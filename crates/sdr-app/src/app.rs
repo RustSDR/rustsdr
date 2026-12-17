@@ -51,6 +51,28 @@ pub(crate) struct ChannelView {
     pub wpm: f32,
     /// Stereo pilot, RDS and sub-audible tones the receiver reports.
     pub heard: crate::ui::sound::Heard,
+    /// Offsets sent to the engine and not yet echoed back, oldest first.
+    pub sent_offsets: Vec<f64>,
+}
+
+impl ChannelView {
+    /// The engine's report of the offset: applied unless it echoes one of ours that a newer one
+    /// we sent replaces (a slow engine would otherwise jump the receiver back for a moment).
+    /// Returns whether it applied.
+    pub(crate) fn offset_reported(&mut self, offset_hz: f64) -> bool {
+        match self.sent_offsets.iter().position(|o| (o - offset_hz).abs() < 0.5) {
+            Some(i) if i + 1 < self.sent_offsets.len() => {
+                self.sent_offsets.drain(..=i);
+                false
+            }
+            _ => {
+                // Our latest, or a move from elsewhere (rigctl, MCP): it is the engine's state now.
+                self.sent_offsets.clear();
+                self.offset_hz = offset_hz;
+                true
+            }
+        }
+    }
 }
 
 /// Visible part of the spectrum: centre (offset from the device centre) and width, in Hz.
@@ -607,6 +629,11 @@ impl App {
         let offset_hz = offset_hz.clamp(-lim, lim);
         if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == id) {
             c.offset_hz = offset_hz;
+            c.sent_offsets.push(offset_hz);
+            // A refused offset is never echoed: keep the list short.
+            if c.sent_offsets.len() > 64 {
+                c.sent_offsets.remove(0);
+            }
         }
         self.rig
             .engine
@@ -895,15 +922,15 @@ impl App {
                         decoded: String::new(),
                         wpm: 0.0,
                         heard: Default::default(),
+                        sent_offsets: Vec::new(),
                     });
                     self.rig.selected = Some(id);
                 }
             }
             Event::ChannelOffset { id, offset_hz } => {
-                if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == id) {
-                    c.offset_hz = offset_hz;
+                if self.rig.channels.iter_mut().find(|c| c.id == id).is_none_or(|c| c.offset_reported(offset_hz)) {
+                    self.on_vfo_moved(id, offset_hz);
                 }
-                self.on_vfo_moved(id, offset_hz);
             }
             Event::ChannelRemoved { id } if self.rig.adsb == Some(id) => self.rig.adsb = None,
             Event::ChannelRemoved { id } => {
@@ -3379,4 +3406,36 @@ fn source_card(ui: &mut egui::Ui, row: &str, icon: &str, title: &str, when: &str
 /// A quiet 🗑 button inside a list card (remove a receiver, close a source).
 fn trash(ui: &mut egui::Ui) -> egui::Response {
     ui.add(egui::Button::new(RichText::new("🗑").color(theme::TEXT_DIM)).frame(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_offset_echoes_are_skipped() {
+        let mut c = ChannelView {
+            id: 1,
+            offset_hz: 0.0,
+            settings: Default::default(),
+            level_db: 0.0,
+            floor_db: None,
+            squelch_open: true,
+            digital: false,
+            color: Color32::WHITE,
+            decoded: String::new(),
+            wpm: 0.0,
+            heard: Default::default(),
+            sent_offsets: vec![100.0, 200.0, 300.0],
+        };
+        c.offset_hz = 300.0;
+        // The echoes of 100 and 200 arrive after 300 was set: the receiver stays on 300.
+        assert!(!c.offset_reported(100.0));
+        assert!(!c.offset_reported(200.0));
+        assert_eq!(c.offset_hz, 300.0);
+        assert!(c.offset_reported(300.0));
+        // Moved from elsewhere (rigctl): applied.
+        assert!(c.offset_reported(-50.0));
+        assert_eq!((c.offset_hz, c.sent_offsets.len()), (-50.0, 0));
+    }
 }

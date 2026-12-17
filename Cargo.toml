@@ -82,6 +82,11 @@ opt-level = 3
 [profile.dev.package.sdr-ch-sstv]
 opt-level = 3
 
+# The receiver every tab starts with (WFM with stereo and RDS): its events and tuning keep up on a slow
+# 3-core CI runner, where the RDS station name and digit steps used to arrive late.
+[profile.dev.package.sdr-ch-radio]
+opt-level = 3
+
 # DAB: 2.048 MS/s OFDM, Viterbi over every FIC and MSC bit; the tests decode seconds of IQ.
 [profile.dev.package.sdr-ch-dab]
 opt-level = 3
