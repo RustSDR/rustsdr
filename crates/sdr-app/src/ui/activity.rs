@@ -1,0 +1,603 @@
+//! The Monitor tab's signal log and frequency × time strip. A range wider than the radio sees at
+//! once is swept: the sweep borrows the radio from the engine, so the spectrum and receivers pause
+//! while it runs. A narrower one is watched live: the log and strip come from the live spectrum. The drone-links mode adds band presets and labels each new
+//! signal from a short IQ snippet (`sdr_session::classify`). Receive only.
+
+use super::space::unix_now;
+use super::theme;
+use crate::app::App;
+use crate::ui::watch::{Heat, Ranges, Sweep, measure_sweep};
+use crate::ui::spectrum::Waterfall;
+use super::rings::{Dot, DotState, rings};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Vec2};
+use sdr_session::relate::{Related, relate, summary};
+use sdr_core::Device;
+use sdr_session::activity::{Signal, Tracker, drone_band_warning, drone_bands, noise_floor};
+use sdr_session::classify::Links;
+use sdr_session::sweep::{Integration, Row, SweepConfig, Sweeper, tuning_step};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
+
+const STRIP_ROWS: f32 = 120.0;
+/// The signal log keeps this many ended signals, the newest.
+const LOG_MAX: usize = 5000;
+
+/// Ended signals go to the log, which drops its oldest beyond `LOG_MAX` (overnight it would only grow).
+fn log_ended(log: &mut Vec<Signal>, ended: impl IntoIterator<Item = Signal>) {
+    log.extend(ended);
+    log.drain(..log.len().saturating_sub(LOG_MAX));
+}
+
+enum Msg {
+    /// Since the last update: signals that ended, those going on, and each bin's highest level.
+    Update {
+        ended: Vec<Signal>,
+        active: Vec<Signal>,
+        levels: Vec<f32>,
+        /// Each sweep's watch-list and heatmap measurements.
+        sweeps: Vec<Sweep>,
+    },
+    /// The sweep stopped; the radio (if it was lent) goes back to the engine.
+    Done(Option<Box<dyn Device>>, Option<String>),
+}
+
+#[derive(Default)]
+pub(crate) struct Activity {
+    /// The watched range, Hz (set by the Monitor when it starts).
+    pub(crate) lo: f64,
+    pub(crate) hi: f64,
+    /// Live watching: the signal tracker, when the strip last got a row, and the overnight
+    /// watch's heatmap columns and ranges.
+    live: Option<Tracker>,
+    strip_at: f64,
+    live_watch: (Vec<(f64, f64)>, Option<Ranges>),
+    /// A sweep asked for while the previous one was still handing the radio back.
+    pub(crate) restart: bool,
+    /// Drone-links mode, and its band preset (index into `drone_bands()`).
+    pub(crate) links: bool,
+    band: usize,
+    /// Dwell mode: ms to stay on each new narrow signal (0 = off).
+    dwell_ms: f64,
+    run: Option<(Arc<AtomicBool>, Receiver<Msg>)>,
+    pub(crate) active: Vec<Signal>,
+    /// Ended signals, oldest first.
+    pub(crate) log: Vec<Signal>,
+    strip: Waterfall,
+    /// Tune here once the radio is back.
+    tune: Option<f64>,
+    error: Option<String>,
+    pub(crate) heat: Heat,
+    /// The log newest first (else by frequency), sorted by `sort` (0 most heard, 1 strongest,
+    /// 2 most recent), as rings instead of rows; and the channels showing their related signals.
+    newest: bool,
+    sort: u8,
+    rings: bool,
+    open: BTreeSet<i64>,
+    /// The log by channel and how the channels relate, and when that was worked out (twice a second is enough).
+    fold: Option<(f64, Vec<Heard>, Related)>,
+}
+
+/// One channel of the signal log: the signals heard on it, folded.
+struct Heard {
+    key: i64,
+    /// The strongest signal's centre and edges.
+    hz: f64,
+    lo: f64,
+    hi: f64,
+    times: u32,
+    airtime: f64,
+    peak_db: f32,
+    /// The latest signal's strength and end, whether one is going on, and its label.
+    last_db: f32,
+    last_s: f64,
+    now: bool,
+    hint: Option<String>,
+}
+
+/// The log (and the signals going on, `true`) by channel: `step` Hz wide from `origin`.
+fn by_channel<'a>(sigs: impl Iterator<Item = (&'a Signal, bool)>, origin: f64, step: f64) -> Vec<Heard> {
+    let mut m: BTreeMap<i64, Heard> = BTreeMap::new();
+    for (s, now) in sigs {
+        let key = ((s.center_hz() - origin) / step).floor() as i64;
+        let h = m.entry(key).or_insert(Heard { key, hz: 0.0, lo: 0.0, hi: 0.0, times: 0, airtime: 0.0, peak_db: f32::MIN, last_db: 0.0, last_s: f64::MIN, now: false, hint: None });
+        (h.times, h.airtime, h.now) = (h.times + 1, h.airtime + s.duration_s(), h.now || now);
+        if s.peak_db > h.peak_db {
+            (h.peak_db, h.hz, h.lo, h.hi) = (s.peak_db, s.center_hz(), s.lo_hz, s.hi_hz);
+        }
+        if s.last_s >= h.last_s {
+            (h.last_s, h.last_db) = (s.last_s, s.peak_db);
+            h.hint = s.hint.as_ref().map(|x| x.text()).or(h.hint.take());
+        }
+    }
+    m.into_values().collect()
+}
+
+/// Sweeps until `stop`, sending an update at most every 250 ms (the demo radio sweeps far faster).
+fn worker(
+    lent: Receiver<Box<dyn Device>>,
+    (from, to): (f64, f64),
+    (links, dwell_s): (bool, f64),
+    (heat, watch): (Vec<(f64, f64)>, Ranges),
+    stop: Arc<AtomicBool>,
+    tx: Sender<Msg>,
+    ctx: egui::Context,
+) {
+    let Ok(mut dev) = lent.recv() else {
+        _ = tx.send(Msg::Done(None, Some("No radio is open.".into())));
+        return;
+    };
+    let tuned = dev.frequency();
+    let mut go = || -> sdr_core::Result<()> {
+        let mut cfg = SweepConfig::new(from, to, 512);
+        cfg.integration = Integration::Spectra(100);
+        let mut sweeper = Sweeper::new(cfg, dev.sample_rate())?;
+        let mut tracker = Tracker::new(10.0, 3.0);
+        tracker.sweep_floor = links;
+        let mut labeller = Links::new();
+        labeller.dwell_s = dwell_s;
+        let (mut ended, mut levels, mut sent) = (Vec::new(), Vec::<f32>::new(), Instant::now());
+        let mut sweeps = Vec::new();
+        while !stop.load(Ordering::Relaxed) {
+            let rows = sweeper.sweep(dev.as_mut())?;
+            let t = unix_now();
+            ended.extend(tracker.update(&rows, t));
+            sweeps.push(measure_sweep(&rows, t, &heat, &watch));
+            if links {
+                labeller.label(dev.as_mut(), &mut tracker, t)?;
+            }
+            let now = rows.iter().flat_map(|r| r.values.iter().copied());
+            if levels.is_empty() {
+                levels = now.collect();
+            } else {
+                levels.iter_mut().zip(now).for_each(|(l, v)| *l = l.max(v));
+            }
+            if sent.elapsed() >= Duration::from_millis(250) {
+                let msg = Msg::Update {
+                    ended: std::mem::take(&mut ended),
+                    active: tracker.active().to_vec(),
+                    levels: std::mem::take(&mut levels),
+                    sweeps: std::mem::take(&mut sweeps),
+                };
+                if tx.send(msg).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+                sent = Instant::now();
+            }
+        }
+        ended.extend(tracker.finish());
+        _ = tx.send(Msg::Update {
+            ended,
+            active: Vec::new(),
+            levels: Vec::new(),
+            sweeps,
+        });
+        Ok(())
+    };
+    let err = go().err().map(|e| e.to_string());
+    _ = dev.set_frequency(tuned);
+    _ = tx.send(Msg::Done(Some(dev), err));
+    ctx.request_repaint();
+}
+
+/// "12:34:56" UTC.
+fn clock(t: f64) -> String {
+    let s = t as i64;
+    format!("{:02}:{:02}:{:02}", s / 3600 % 24, s / 60 % 60, s % 60)
+}
+
+impl App {
+    pub(crate) fn start_activity(&mut self) {
+        let a = &mut self.rig.activity;
+        let (from, to) = (a.lo, a.hi);
+        let links = (a.links, a.dwell_ms / 1e3);
+        a.heat = Heat::new(from, to);
+        let heat = a.heat.cols().to_vec();
+        self.watch_sync();
+        let watch = self.watch.ranges.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lent = self.rig.engine.lend_device();
+        let (flag, ctx) = (stop.clone(), self.ctx.clone());
+        crate::engine::spawn_worker("activity", tx, ctx, |e| Msg::Done(None, Some(e)), move |tx, ctx| worker(lent, (from, to), links, (heat, watch), flag, tx, ctx));
+        let a = &mut self.rig.activity;
+        (a.run, a.error, a.active) = (Some((stop, rx)), None, Vec::new());
+        a.strip.clear();
+    }
+
+    /// A sweep is running (or still handing the radio back).
+    pub(crate) fn activity_running(&self) -> bool {
+        self.rig.activity.run.is_some()
+    }
+
+    pub(crate) fn stop_activity(&mut self) {
+        if let Some((stop, _)) = &self.rig.activity.run {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Polls the sweep every frame (also while the Monitor tab is in the background, so the radio
+    /// comes back); the Monitor tab shows the results.
+    pub(crate) fn activity_frame(&mut self) {
+        let (mut done, mut sweeps, mut swept) = (None, Vec::new(), None);
+        let a = &mut self.rig.activity;
+        if let Some((_, rx)) = &a.run {
+            for msg in rx.try_iter() {
+                match msg {
+                    Msg::Update {
+                        ended,
+                        active,
+                        levels,
+                        sweeps: s,
+                    } => {
+                        sweeps.extend(s);
+                        log_ended(&mut a.log, ended);
+                        a.active = active;
+                        if !levels.is_empty() {
+                            let floor = noise_floor(&levels);
+                            a.strip.push_row(&levels, (floor, floor + 30.0), 1024);
+                            swept = Some(levels);
+                        }
+                    }
+                    Msg::Done(dev, err) => done = Some((dev, err)),
+                }
+            }
+        }
+        self.watch_record(sweeps);
+        // Each sweep also feeds the Monitor's channel bars and getting-closer alert.
+        if let Some(levels) = swept {
+            let (lo, hi) = (self.rig.activity.lo, self.rig.activity.hi);
+            self.sweep_feed((lo + hi) / 2.0, hi - lo, &levels);
+            if self.monitor_sweeping() && !self.rig.paused {
+                if self.rig.sweep_view.is_none() {
+                    (self.rig.view.center, self.rig.view.span) = (0.0, hi - lo);
+                }
+                self.rig.sweep_view = Some(((lo + hi) / 2.0, hi - lo));
+                if self.rig.auto_range {
+                    self.update_auto_range(&levels);
+                }
+                let side = self.ctx.input(|i| i.max_texture_side);
+                self.rig.waterfall.push_row(&levels, self.rig.db_range, side);
+                self.rig.waterfall.stamp((lo + hi) / 2.0, hi - lo);
+                self.rig.spectrum = levels;
+            }
+        }
+        if let Some((dev, err)) = done {
+            if self.rig.sweep_view.take().is_some() {
+                (self.rig.view.center, self.rig.view.span) = (0.0, self.rig.rate);
+            }
+            drop(dev); // the radio goes back to the engine as it drops
+            let a = &mut self.rig.activity;
+            (a.run, a.error) = (None, err);
+            let again = std::mem::take(&mut a.restart);
+            if self.monitor_sweeping() {
+                // The radio comes back on the band's centre (queued when the Monitor started): tune from there.
+                self.rig.center_hz = (self.rig.activity.lo + self.rig.activity.hi) / 2.0;
+            }
+            if let Some(hz) = self.rig.activity.tune.take() {
+                self.tune_to(hz);
+            }
+            self.monitor_sweep_ended(again);
+        }
+        if !self.rig.sweep.monitor_open {
+            // Monitor tab closed: the radio goes back, and nothing starts again by itself.
+            self.stop_activity();
+            self.rig.activity.restart = false;
+        }
+    }
+
+    /// Live watching starts: a fresh tracker, strip and overnight-watch columns for `lo`–`hi` Hz.
+    pub(crate) fn activity_live_start(&mut self, lo: f64, hi: f64) {
+        let a = &mut self.rig.activity;
+        a.heat = Heat::new(lo, hi);
+        let heat = a.heat.cols().to_vec();
+        self.watch_sync();
+        let watch = self.watch.ranges.clone();
+        let a = &mut self.rig.activity;
+        (a.lo, a.hi) = (lo, hi);
+        (a.live, a.live_watch, a.active, a.strip_at, a.error) = (Some(Tracker::new(10.0, 3.0)), (heat, Some(watch)), Vec::new(), 0.0, None);
+        a.strip.clear();
+    }
+
+    /// Live watching ends: signals still going on go to the log.
+    pub(crate) fn activity_live_stop(&mut self) {
+        let a = &mut self.rig.activity;
+        if let Some(mut t) = a.live.take() {
+            log_ended(&mut a.log, t.finish());
+        }
+        a.active.clear();
+    }
+
+    /// One live spectrum (`db` across `rate` Hz around `center`): the part in the watched range
+    /// goes to the signal log, and four times a second to the strip and the overnight watch.
+    pub(crate) fn activity_live(&mut self, center: f64, rate: f64, db: &[f32]) {
+        let a = &mut self.rig.activity;
+        let Some(tracker) = &mut a.live else { return };
+        let n = db.len();
+        let bin = |hz: f64| (((hz - center) / rate + 0.5) * n as f64).clamp(0.0, n as f64) as usize;
+        let (k0, k1) = (bin(a.lo), bin(a.hi));
+        if k1 <= k0 + 1 {
+            return;
+        }
+        let mut values = db[k0..k1].to_vec();
+        // The radio's DC spike in the middle is not a signal.
+        let floor = noise_floor(&values);
+        for k in (n / 2).saturating_sub(3)..(n / 2 + 4).min(n) {
+            if (k0..k1).contains(&k) {
+                values[k - k0] = floor;
+            }
+        }
+        let step = rate / n as f64;
+        let now = std::time::SystemTime::now();
+        let row = Row { start_hz: center - rate / 2.0 + (k0 as f64 + 0.5) * step, step_hz: step, values, samples: 1, started: now, ended: now };
+        let t = unix_now();
+        let ended = tracker.update(std::slice::from_ref(&row), t);
+        log_ended(&mut a.log, ended);
+        a.active = tracker.active().to_vec();
+        if t - a.strip_at < 0.25 {
+            return;
+        }
+        a.strip_at = t;
+        a.strip.push_row(&row.values, (floor, floor + 30.0), 1024);
+        if let (heat, Some(ranges)) = &a.live_watch {
+            let sweep = measure_sweep(std::slice::from_ref(&row), t, heat, ranges);
+            self.watch_record(vec![sweep]);
+        }
+    }
+
+    /// The Monitor's results: the frequency × time strip, the overnight watch, and the signal log.
+    pub(crate) fn activity_results(&mut self, ui: &mut egui::Ui) {
+        if let Some(e) = &self.rig.activity.error {
+            ui.colored_label(theme::BAD, e);
+        }
+        // Occupancy strip: frequency across, newest sweep on top.
+        let a = &mut self.rig.activity;
+        if !a.strip.is_empty()
+            && let Some(tex) = a.strip.texture(ui.ctx())
+        {
+            let (rect, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), STRIP_ROWS),
+                egui::Sense::hover(),
+            );
+            let v = STRIP_ROWS / tex.resolution()[1] as f32;
+            ui.painter().image(
+                tex.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, v)),
+                Color32::WHITE,
+            );
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{:.3} MHz", a.lo / 1e6)).small());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("{:.3} MHz", a.hi / 1e6)).small())
+                });
+            });
+        }
+        let (from, to) = (self.rig.sweep.mon.lo / 1e6, self.rig.sweep.mon.hi / 1e6);
+        self.watch_body(ui, from, to);
+        ui.separator();
+        let a = &mut self.rig.activity;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut a.newest, false, "By frequency").on_hover_text("One row per channel: how often and how long it was heard, its strongest and when last");
+            ui.selectable_value(&mut a.newest, true, "Newest first");
+            ui.separator();
+            ui.selectable_value(&mut a.rings, false, "Log");
+            ui.selectable_value(&mut a.rings, true, "Rings").on_hover_text("Each channel as a dot: the stronger, the nearer the centre; its angle is its frequency");
+            if !a.newest || a.rings {
+                ui.separator();
+                ui.label("Sort by");
+                ui.selectable_value(&mut a.sort, 0, "most heard");
+                ui.selectable_value(&mut a.sort, 1, "strongest");
+                ui.selectable_value(&mut a.sort, 2, "most recent");
+            }
+        });
+        let (mut tune, mut watch) = (None, None);
+        if !self.rig.activity.newest || self.rig.activity.rings {
+            self.log_by_channel(ui);
+            return;
+        }
+        ui.label(
+            RichText::new(
+                "Signals, newest first (times UTC). Click one to tune the selected receiver there; right-click to watch it.",
+            )
+            .small(),
+        );
+        let a = &self.rig.activity;
+        let rows = a.active.len() + a.log.len();
+        let row_h = (ui.text_style_height(&egui::TextStyle::Monospace) + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, rows, |ui, range| {
+                // Only the rows in view: the log can hold thousands.
+                let now = a.active.iter().rev().map(|s| (s, "now"));
+                let all = now.chain(a.log.iter().rev().map(|s| (s, "")));
+                for (s, state) in all.skip(range.start).take(range.len()) {
+                    let mut text = format!(
+                        "{}  {:11.6} MHz  {:6.1} kHz  {:6.1} dB  {:6.1} s  {state}",
+                        clock(s.start_s),
+                        s.center_hz() / 1e6,
+                        s.width_hz() / 1e3,
+                        s.peak_db,
+                        s.duration_s()
+                    );
+                    if let Some(h) = &s.hint {
+                        text = format!("{text:<64}{}", h.text());
+                    }
+                    let row = ui.selectable_label(false, RichText::new(text).monospace());
+                    if row.clicked() {
+                        tune = Some(s.center_hz());
+                    }
+                    row.context_menu(|ui| {
+                        if ui.button("👁  Watch this signal").clicked() {
+                            watch = Some((s.lo_hz, s.hi_hz));
+                        }
+                    });
+                }
+            });
+        self.log_click(tune, watch);
+    }
+
+    /// A signal clicked (tune there, once the sweep hands the radio back) or right-clicked (watch it).
+    fn log_click(&mut self, tune: Option<f64>, watch: Option<(f64, f64)>) {
+        if let Some((lo, hi)) = watch {
+            self.watch_add(lo, hi);
+        }
+        if let Some(hz) = tune {
+            if self.rig.activity.run.is_some() {
+                self.rig.activity.tune = Some(hz);
+                self.stop_activity();
+            } else {
+                self.tune_to(hz);
+            }
+        }
+    }
+
+    /// The signal log by channel (the Monitor's channels), as rows or rings. Related signals
+    /// (harmonics, mixing products, and live also images and the radio's DC spike) fold under the
+    /// channel they come from. Folded every frame: the log holds at most `LOG_MAX` signals.
+    fn log_by_channel(&mut self, ui: &mut egui::Ui) {
+        let now = unix_now();
+        let a = &self.rig.activity;
+        if a.fold.as_ref().is_none_or(|f| now - f.0 >= 0.5) {
+            let mon = &self.rig.sweep.mon;
+            // The Monitor's channels, else 12.5 kHz ones (rounded to the nearest).
+            let (origin, step) = if mon.ch_hz > 0.0 { (mon.lo, mon.ch_hz) } else { (-6.25e3, 12.5e3) };
+            let ch = by_channel(a.active.iter().map(|s| (s, true)).chain(a.log.iter().map(|s| (s, false))), origin, step);
+            // Live: the radio's centre makes images and its DC spike. Swept: no single centre, but a tuning step.
+            let radio = a.live.is_some().then_some((self.rig.center_hz, self.rig.rate));
+            let steps: Vec<(f64, f64, f64)> = if a.run.is_some() { tuning_step(&SweepConfig::new(a.lo, a.hi, 512), self.rig.rate).map(|s| (a.lo, a.hi, s)).into_iter().collect() } else { Vec::new() };
+            let rel = relate(&ch.iter().map(|h| (h.hz, h.hi - h.lo, h.peak_db)).collect::<Vec<_>>(), radio, &steps);
+            self.rig.activity.fold = Some((now, ch, rel));
+        }
+        let a = &self.rig.activity;
+        let mon = &self.rig.sweep.mon;
+        let Some((_, ch, rel)) = &a.fold else { return };
+        let kids = |p: usize| -> Vec<usize> { (0..rel.len()).filter(|&k| k != p && rel[k].is_some_and(|r| r.0 == p)).collect() };
+        let related = |k: usize| rel[k].map_or(String::new(), |(p, r)| r.text(|i| ch[i].hz, p));
+        let mut parents: Vec<usize> = (0..ch.len()).filter(|&i| rel[i].is_none_or(|r| r.0 == i)).collect();
+        match a.sort {
+            1 => parents.sort_by(|&x, &y| ch[y].peak_db.total_cmp(&ch[x].peak_db)),
+            2 => parents.sort_by(|&x, &y| ch[y].last_s.total_cmp(&ch[x].last_s)),
+            _ => parents.sort_by(|&x, &y| ch[y].times.cmp(&ch[x].times)),
+        }
+        let (mut tune, mut watch, mut toggle) = (None, None, None);
+        if a.rings {
+            // The log keeps absolute levels: its weakest signal was about 10 dB (the detection threshold) above the noise.
+            // shortcut: one noise floor for the whole log, so a band with a sloping floor misplaces dots; keep per-signal floors if that matters.
+            let floor = ch.iter().map(|h| h.last_db).reduce(f32::min).unwrap_or(0.0) - 10.0;
+            let dots: Vec<Dot> = parents
+                .iter()
+                .map(|&i| {
+                    let h = &ch[i];
+                    // Watching: the channel's level now and its trend; else the latest strength in the log.
+                    let (above_db, rising) = self.monitor_channel(h.key).unwrap_or((h.last_db - floor, false));
+                    let state = if rising { DotState::Flagged } else if h.now { DotState::Normal } else { DotState::Unknown };
+                    let k = summary(&kids(i).iter().filter_map(|&c| rel[c].map(|r| r.1)).collect::<Vec<_>>());
+                    let label = format!("{:.4} MHz · {above_db:.0} dB above the noise · heard {}×{}{}", h.hz / 1e6, h.times, h.hint.as_ref().map_or(String::new(), |x| format!(" · {x}")), if k.is_empty() { k } else { format!(" · {k}") });
+                    Dot { hz: h.hz, above_db, state, rising, label }
+                })
+                .collect();
+            if let Some(k) = rings(ui, &dots, mon.lo, mon.hi, false) {
+                tune = Some(dots[k].hz);
+            }
+            ui.label(RichText::new("Green: on air now · grey: heard earlier · amber/red pulsing ⬆: 6 dB or more stronger within a minute. Click a dot to tune there.").small().color(theme::TEXT_DIM));
+        } else {
+            ui.label(RichText::new(format!("{} channel(s) (+{} related): frequency, times heard, airtime, strongest, last heard (UTC). Click one to tune the selected receiver there; right-click to watch it.", parents.len(), ch.len() - parents.len())).small());
+            // Each parent, then its related signals when shown.
+            let mut rows: Vec<(usize, bool)> = Vec::new();
+            for &p in &parents {
+                rows.push((p, false));
+                if a.open.contains(&ch[p].key) {
+                    rows.extend(kids(p).into_iter().map(|k| (k, true)));
+                }
+            }
+            let row_h = (ui.text_style_height(&egui::TextStyle::Monospace) + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("log_by_channel").show_rows(ui, row_h, rows.len(), |ui, range| {
+                for &(i, child) in &rows[range] {
+                    let h = &ch[i];
+                    let last = if h.now { "now".to_string() } else { clock(h.last_s) };
+                    let mut text = format!("{:11.6} MHz  {:4}×  {:7.1} s  {:6.1} dB  {last:>8}", h.hz / 1e6, h.times, h.airtime, h.peak_db);
+                    if let Some(x) = &h.hint {
+                        text = format!("{text}  {x}");
+                    }
+                    if rel[i].is_some() {
+                        // A related signal, indented under its parent; or the radio's own spur.
+                        text = format!("{}{text}  · {}", if child { "    " } else { "" }, related(i));
+                    }
+                    ui.horizontal(|ui| {
+                        let row = ui.selectable_label(false, RichText::new(text).monospace());
+                        if row.clicked() {
+                            tune = Some(h.hz);
+                        }
+                        row.context_menu(|ui| {
+                            if ui.button("👁  Watch this signal").clicked() {
+                                watch = Some((h.lo, h.hi));
+                            }
+                        });
+                        let k = if child { Vec::new() } else { kids(i) };
+                        if !k.is_empty() {
+                            let open = a.open.contains(&h.key);
+                            let what = summary(&k.iter().filter_map(|&c| rel[c].map(|r| r.1)).collect::<Vec<_>>());
+                            if ui.small_button(format!("{} {what}", if open { "⏷" } else { "▶" })).clicked() {
+                                toggle = Some(h.key);
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        if let Some(k) = toggle {
+            let open = &mut self.rig.activity.open;
+            if !open.remove(&k) {
+                open.insert(k);
+            }
+        }
+        self.log_click(tune, watch);
+    }
+
+    /// Drone-links switch, band presets, the radio's reach and the receive-only note. Drone links
+    /// always sweep (labelling needs the radio itself).
+    pub(crate) fn drone_links_controls(&mut self, ui: &mut egui::Ui, running: bool) {
+        let driver = self.rig.device.as_ref().map_or("", |d| d.driver.as_str()).to_string();
+        let rate = self.rig.rate;
+        let (a, mon) = (&mut self.rig.activity, &mut self.rig.sweep.mon);
+        ui.add_enabled_ui(!running, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let was = a.links;
+                ui.checkbox(&mut a.links, "Drone links").on_hover_text(
+                    "Label each new signal from a 25 ms snippet: FHSS or LoRa control link, OFDM video/data link, analog FPV video, Wi-Fi or unknown, with a confidence. Labels are hints, not proof.",
+                );
+                if a.links {
+                    let before = a.band;
+                    for (i, b) in drone_bands().iter().enumerate() {
+                        ui.selectable_value(&mut a.band, i, b.0).on_hover_text(b.1);
+                    }
+                    let mut dwell = a.dwell_ms > 0.0;
+                    ui.checkbox(&mut dwell, "Dwell").on_hover_text(
+                        "Stay on each new narrow signal for a moment to count its packets and hops per second, which also firms up the label. Slows the sweep.",
+                    );
+                    if dwell != (a.dwell_ms > 0.0) {
+                        a.dwell_ms = if dwell { 250.0 } else { 0.0 };
+                    }
+                    if dwell {
+                        ui.add(egui::DragValue::new(&mut a.dwell_ms).range(100.0..=500.0).speed(5.0).suffix(" ms"));
+                    }
+                    let b = drone_bands()[a.band];
+                    // Picking a band (or switching the mode on) sets the Monitor's range to it.
+                    if before != a.band || !was {
+                        *mon = crate::ui::sweep::Monitor { band: Some(format!("Drone links {}", b.0)), lo: b.2, hi: b.3, ch_hz: ((b.3 - b.2) / 200.0).max(25e3), kind: "Any signal".into() };
+                    }
+                }
+            });
+        });
+        if a.links {
+            ui.label(RichText::new("Receive only: RustSDR listens and labels; it never transmits, jams or takes over anything. Labels are hints, not proof.").small().color(theme::TEXT_DIM));
+            if let Some(w) = drone_band_warning(&driver, rate, mon.hi) {
+                ui.colored_label(theme::WARN, w);
+            }
+        }
+    }
+}

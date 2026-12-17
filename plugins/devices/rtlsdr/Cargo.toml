@@ -1,0 +1,22 @@
+[package]
+name = "sdr-dev-rtlsdr"
+description = "RTL2832U + R820T/R820T2/R828D, FC2580 and FC0013 driver, implemented from the clean-room spec docs/specs/rtlsdr.md."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-plugin-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sdr-usb = { path = "../../../adapters/usb" }
+
+# Device listing; the browser build reaches nusb's WebUSB backend through sdr-usb.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+nusb = "0.2"
+
+[dev-dependencies]
+pollster = "0.4"

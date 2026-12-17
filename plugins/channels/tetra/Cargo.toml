@@ -1,0 +1,16 @@
+[package]
+name = "sdr-ch-tetra"
+description = "TETRA (TMO) receive-only decoder channel: π/4-DQPSK downlink, cell/network info, CMCE call control, SDS text and LIP positions, and unencrypted ACELP voice. Air-interface encryption is detected and flagged, never decrypted."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

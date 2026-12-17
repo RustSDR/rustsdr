@@ -1,0 +1,62 @@
+# Purpose
+
+RustSDR exists to **learn about radio**: how signals are modulated, how receivers
+work, and how the many protocols that fill the spectrum are built. It is a study tool
+and a bench instrument for software-defined radio — nothing more.
+
+## What it is for
+
+- Understanding RF theory by watching it happen: spectrum, waterfall, modulation,
+  filtering, demodulation, synchronisation, framing.
+- Exploring how open radio standards (ADS-B, AIS, POCSAG, DMR, P25, DAB, …) are
+  structured, using signals you are allowed to receive.
+- Receiving and decoding transmissions on your own equipment, or public broadcasts
+  that anyone may listen to where you live.
+- Teaching, experimenting, and building intuition for digital signal processing.
+
+**Receive first.** RustSDR is built to listen and to measure. It does not jam, spoof,
+inject, or impersonate transmitters. The one exception is sending JS8 and FT8/FT4 text
+through a licensed operator's own transceiver:
+
+- only when the user clicks Send (Enter does not send; an assistant can only stage the
+  message, and only if the user allowed it);
+- only inside the built-in band plan for the user's licence, with the whole signal checked;
+- with VOX, only after the user ticks, once per session, that the rig's dial is on the
+  frequency shown.
+
+See [TRANSMISSION.md](TRANSMISSION.md).
+
+## What it is NOT for
+
+Using this project to attack, intrude on, or interfere with systems you do not own or
+have permission to test is **illegal** in nearly every country, and it is not what this
+project is for. Do not use RustSDR to:
+
+- intercept, decrypt, or act on communications you are not authorised to receive;
+- break into radios, networks, devices, or vehicles;
+- track, locate, or surveil people;
+- disrupt, jam, or spoof any service.
+
+Encrypted traffic stays encrypted. RustSDR decrypts only with a key the user enters for
+their own devices (wM-Bus and Z-Wave per device, Meshtastic/MeshCore channel keys); it
+never guesses, derives or bundles a key. Everything else (TETRA TEA, encrypted digital
+voice, GSM) is flagged, stays silent and is never decoded.
+
+Identities and positions are hidden or coarsened on purpose: people, radios and nodes show
+as per-session labels (*SSI #N*, *Node #N*, *BT #N*) or salted hashes, and positions
+are rounded to about 1 km.
+
+Third-party data (Signal ID, RadioID, licence registers, orbits, speech models) is never
+bundled and is downloaded only when the user asks for it.
+
+On the first start the app asks the user to accept that receiving some signals may be
+forbidden or need a licence where they are; it asks until they accept or quit.
+
+## Your responsibility
+
+Radio law differs by country and by band. **What you are allowed to receive, record,
+decode, and act on is up to you to know and obey.** Receiving a signal is not the same
+as being permitted to use its contents. When in doubt, don't — ask your national
+regulator or a licensed operator first.
+
+Learn the spectrum. Respect it. Stay legal.

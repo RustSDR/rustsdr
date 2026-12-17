@@ -1,0 +1,18 @@
+[package]
+name = "sdr-ch-gsm"
+description = "GSM downlink broadcast decoder (receive-only, SI only) and GSMTAP/pcap export. Decodes only unencrypted FCCH/SCH/BCCH System Information (network/cell identity); never voice, SMS, A5 or subscriber identities."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+# Reuse the clean-room GSM physical/coding/SI core already implemented for cellscan.
+sdr-ch-cellscan = { path = "../cellscan" }
+num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

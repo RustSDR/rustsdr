@@ -1,0 +1,19 @@
+[package]
+name = "sdr-usb"
+description = "USB transport for SDR drivers: vendor control transfers and streaming bulk IN (nusb natively, nusb's WebUSB backend in the browser)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+# The browser build needs --cfg=web_sys_unstable_apis for web-sys's WebUSB bindings: set in .cargo/config.toml.
+[dependencies]
+nusb = "0.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Navigator", "Usb", "UsbDevice", "UsbDeviceFilter", "UsbDeviceRequestOptions", "UsbConfiguration"] }

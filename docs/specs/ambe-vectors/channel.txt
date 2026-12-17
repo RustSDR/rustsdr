@@ -1,0 +1,55 @@
+# Channel-coding vectors. 'air' = bits in transmission order; hex MSB first unless noted.
+# eps0/eps1.. = errors corrected per codeword (Golay24: 4 = detected, uncorrectable).
+
+[ambe2450-dmr-interleave]
+info A0C411B504E30
+air 92C60054EF134A613C
+A_B_C_after_deinterleave A0C44CF2950D6A09C6
+B_prmask 10110011100010001011101
+# cases name the flipped positions in the deinterleaved A|B|C vector (X index 0 = first bit of A)
+case '1 error A' X 0 air 0 -> info A0C411B504E30 eps0 1 eps1 0
+case '2 errors A' X 0,9 air 0,36 -> info A0C411B504E30 eps0 2 eps1 0
+case '3 errors A + 3 errors B' X 0,5,9,24,30,40 air 0,20,36,25,49,18 -> info A0C411B504E30 eps0 3 eps1 3
+case '4 errors A (detected)' X 0,9,17,23 air 0,36,68,21 -> info A0C411B504E30 eps0 4 eps1 0
+case '3 errors in A parity incl. bit 23' X 14,20,23 air 56,9,21 -> info A0C411B504E30 eps0 3 eps1 0
+case 'errors in C only (uncounted)' X 50,60,70 air 58,27,67 -> info A0C411A500E20 eps0 0 eps1 0
+case '4 errors B (miscorrects B)' X 24,25,26,27 air 25,29,33,37 -> info A0CB15B504E30 eps0 0 eps1 3
+
+[ambe2450-dmr-silence]
+air B9E881526173002A6B -> info F801A99F8CE080 (49 bits) eps0 0 eps1 0 b0 124 (silence)
+
+[ambe2400-dstar]
+info B2389301EFC90
+air_bytes_lsb_first 94DE75540E93282972
+case '1 error A' X 3 air 21 -> info B2389301EFC90 eps0 1 eps1 0
+case '3 errors A' X 0,11,22 air 7,69,58 -> info B2389301EFC90 eps0 3 eps1 0
+case '2 errors B' X 30,45 air 33,62 -> info B2389301EFC90 eps0 0 eps1 2
+case '3 errors B incl. its parity bit X47' X 30,40,47 air 33,28,66 -> info B2389381EFC90 eps0 0 eps1 3
+case '4 errors B (detected)' X 24,30,40,46 air 5,33,28,56 -> info B234B301EFC90 eps0 0 eps1 4
+null_frame air_bytes 9E8D3288261A3F61E8 -> info F854AA4EF4050 eps0 0 eps1 0 b0 124 (silence)
+
+[ambe2450-ysf-vd2]
+info A0C411B504E30
+air104 2ECC34710C4C3EFD784D773DEB
+case flip_air_bits 0 -> info A0C411B504E30 repetition_disagreements 1
+case flip_air_bits 0,1 -> info A0C411B504E30 repetition_disagreements 2
+case flip_air_bits 5,50,90 -> info A0C411B504E30 repetition_disagreements 3
+
+[imbe-p25]
+info88 6A72FACA6F3AFFF7DBAA08
+air144 0B8929F4D84241AF3A638C541C010D5D5E25
+c0..c7_after_deinterleave 6A770658BE0B0C29177C74B894009D0B5288
+pr_mask114 000000111111111101111100000100101100110101101000011100001011010101011011101101011111101110100010001110001111101101
+case '1 error c0' X 0 air 0 -> info88 6A72FACA6F3AFFF7DBAA08 eps 1,0,0,0,0,0,0
+case '3 errors c1, 2 errors c2' X 23,30,40,46,50 air 139,37,97,133,14 -> info88 6A72FACA6F3AFFF7DBAA08 eps 0,3,2,0,0,0,0
+case 'c4 bit 14' X 92 air 123 -> info88 6A72FACA6F3AFFF7DBAA08 eps 0,0,0,0,1,0,0
+case 'c4 bit 2' X 104 air 52 -> info88 6A72FACA6F3AFFF7DBAA08 eps 0,0,0,0,1,0,0
+case 'c4 bit 5' X 101 air 35 -> info88 6A72FACA6F3AFFF7DBAA08 eps 0,0,0,0,1,0,0
+case 'c4 bit 7' X 99 air 23 -> info88 6A72FACA6F3AFFF7DBAA08 eps 0,0,0,0,1,0,0
+case 'c5 bit 0' X 121 air 10 -> info88 6A72FACA6F3AFFF7DBAA08 eps 0,0,0,0,0,1,0
+case 'c7 bit 0 (uncoded)' X 143 air 142 -> info88 6A72FACA6F3AFFF7DBAA09 eps 0,0,0,0,0,0,0
+case '4 errors c0 (miscorrects, PR wrong)' X 0,1,2,3 air 0,7,12,19 -> info88 9A35924323B5137BB64788 eps 3,3,3,3,1,1,1
+
+[imbe-ysf-fr]
+info88 6A72FACA6F3AFFF7DBAA08
+air144 0B8929F4D84241AF3A638C541C010D5D5E25

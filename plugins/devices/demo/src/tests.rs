@@ -1,0 +1,1217 @@
+//! Each scene through its real decoder: tune the demo radio there and feed the samples in.
+
+use super::*;
+use sdr_plugin_api::{ChannelOutput, RxChannel};
+use serde_json::Value;
+
+/// Samples of the demo radio tuned to `hz` at `rate`, from UTC `start` for `secs` seconds.
+fn tuned(hz: f64, rate: f64, start: f64, secs: f64) -> Vec<Complex32> {
+    let mut d = DemoDevice::at(start);
+    d.set_sample_rate(rate).unwrap();
+    d.set_frequency(hz).unwrap();
+    let mut out = vec![Complex32::default(); (secs * rate) as usize];
+    for c in out.chunks_mut((rate / 100.0) as usize) {
+        assert_eq!(d.read(c).unwrap(), c.len());
+    }
+    out
+}
+
+/// Runs channel plugin `id` (registered by `register`) over `iq`; events as `{kind, p}`.
+fn decode(
+    register: fn(&mut Registry),
+    id: &str,
+    settings: Value,
+    rate: f64,
+    iq: &[Complex32],
+) -> Vec<Value> {
+    let mut reg = Registry::default();
+    register(&mut reg);
+    let mut ch = reg.rx_channel(id).unwrap().create(settings, rate).unwrap();
+    let mut out = ChannelOutput::default();
+    for c in iq.chunks((rate / 100.0) as usize) {
+        ch.process(c, &mut out);
+    }
+    out.events
+        .into_iter()
+        .map(|e| serde_json::json!({ "kind": e.kind, "p": e.payload }))
+        .collect()
+}
+
+fn of_kind<'a>(ev: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    ev.iter()
+        .filter(|e| e["kind"] == kind)
+        .map(|e| &e["p"])
+        .collect()
+}
+
+#[test]
+fn every_scene_builds_and_fits_its_period() {
+    // The copies in `everywhere::all` are these scenes again.
+    for e in scenes::all().into_iter().chain(scenes::everywhere::extra()) {
+        let (period, bursts) = (e.build)();
+        assert!(period > 0.0 && !bursts.is_empty(), "{}", e.hz);
+        for (start, t) in &bursts {
+            assert!(
+                *start >= 0.0 && *start < period && t.samples() > 1,
+                "{}: {start}",
+                e.hz
+            );
+            assert!(
+                t.freq.is_empty() || t.amp.is_empty() || t.freq.len() == t.amp.len(),
+                "{}",
+                e.hz
+            );
+        }
+    }
+}
+
+#[test]
+fn tunes_and_reports_rates() {
+    let mut d = DemoDevice::at(0.0);
+    assert_eq!((d.frequency(), d.sample_rate()), (START_HZ, 2_048_000.0));
+    assert!(d.set_frequency(50e3).is_err() && d.set_frequency(7e9).is_err());
+    assert!(d.set_frequency(1090e6).is_ok() && d.set_sample_rate(2.4e6).is_ok());
+    assert_eq!(d.sample_rates(), RATES);
+    assert_eq!(DemoDevices.enumerate(), vec![info()]);
+}
+
+/// A quiet band is noise only; the FM band has stations.
+#[test]
+fn noise_floor_and_stations() {
+    let power = |hz: f64| {
+        let iq = tuned(hz, 250e3, 0.0, 0.1);
+        iq.iter().map(|s| s.norm_sqr()).sum::<f32>() / iq.len() as f32
+    };
+    let (quiet, fm) = (power(50e6), power(100.2e6));
+    assert!((quiet / (2.0 * NOISE * NOISE) - 1.0).abs() < 0.1, "{quiet}");
+    assert!(fm > 100.0 * quiet, "{fm} vs {quiet}");
+}
+
+#[test]
+fn fm_stereo_and_rds() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_radio::register,
+        "radio",
+        serde_json::json!({ "mode": "Wfm", "bandwidth_hz": 200e3 }),
+        rate,
+        &tuned(100.2e6, rate, 0.0, 4.0),
+    );
+    assert!(
+        of_kind(&ev, "rds")
+            .iter()
+            .any(|r| r["ps"].as_str().map(str::trim) == Some("RUSTSDR")),
+        "{:?}",
+        of_kind(&ev, "rds")
+    );
+    assert!(of_kind(&ev, "level").iter().any(|l| l["stereo"] == true));
+}
+
+#[test]
+fn aprs_packets() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_aprs::register,
+        "aprs",
+        Value::Null,
+        rate,
+        &tuned(144.8e6, rate, 0.0, 11.0),
+    );
+    let p = of_kind(&ev, "aprs");
+    assert!(p.len() >= 2, "{ev:?}");
+    assert_eq!(p[0]["from"], "OZ1RST-9");
+    assert!(
+        (p[0]["position"]["lat"].as_f64().unwrap() - 55.68).abs() < 0.01,
+        "{}",
+        p[0]
+    );
+}
+
+#[test]
+fn pager_pages() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_pager::register,
+        "pager",
+        Value::Null,
+        rate,
+        &tuned(439.9875e6, rate, 0.0, 6.5),
+    );
+    let p = of_kind(&ev, "pager");
+    assert!(
+        p.iter()
+            .any(|p| p["text"] == "RustSDR demo: welcome to POCSAG paging!"),
+        "{ev:?}"
+    );
+    assert!(p.iter().any(|p| p["text"] == "0123 456 789"), "{ev:?}");
+    // Every third burst is a FLEX frame.
+    let ev = decode(
+        sdr_ch_pager::register,
+        "pager",
+        Value::Null,
+        rate,
+        &tuned(439.9875e6, rate, 23.0, 3.5),
+    );
+    let p = of_kind(&ev, "pager");
+    assert!(
+        p.iter().any(|p| p["protocol"] == "FLEX"
+            && p["address"] == 1_100_001
+            && p["text"] == "RustSDR demo: this page came over FLEX"),
+        "{ev:?}"
+    );
+    assert!(p.iter().any(|p| p["text"] == "5551234"), "{ev:?}");
+}
+
+#[test]
+fn tone_calls() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_tones::register,
+        "tones",
+        Value::Null,
+        rate,
+        &tuned(446.00625e6, rate, 7.0, 5.0),
+    );
+    assert!(
+        of_kind(&ev, "dtmf").iter().any(|p| p["digits"] == "4711#"),
+        "{ev:?}"
+    );
+    let calls: Vec<_> = of_kind(&ev, "selcall")
+        .iter()
+        .map(|p| (p["standard"].clone(), p["code"].clone()))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("ZVEI1".into(), "12345".into()),
+            ("CCIR".into(), "90210".into())
+        ],
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn digital_voice() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_dmr::register,
+        "digital",
+        Value::Null,
+        rate,
+        &tuned(438.6125e6, rate, 0.0, 20.0),
+    );
+    let d = of_kind(&ev, "digital");
+    assert!(
+        d.iter()
+            .any(|p| p["kind"] == "voice" && p["alias"] == "OZ1RST Demo" && p["gps"].is_object()),
+        "{ev:?}"
+    );
+    assert!(
+        d.iter().any(|p| p["text"] == "RustSDR demo: QSY 145.500?"),
+        "{ev:?}"
+    );
+    assert!(
+        d.iter()
+            .any(|p| p["kind"] == "voice_start" && p["slot"] == 2 && p["encrypted"] == true),
+        "{ev:?}"
+    );
+    let ev = decode(
+        sdr_ch_dmr::register,
+        "digital",
+        Value::Null,
+        rate,
+        &tuned(446.103125e6, rate, 0.0, 9.5),
+    );
+    let d = of_kind(&ev, "digital");
+    assert!(
+        d.iter()
+            .any(|p| p["protocol"] == "dPMR" && p["kind"] == "voice_end" && p["src"] == 4_711),
+        "{ev:?}"
+    );
+}
+
+/// The trunked sites: each control channel grants a call, and the call is on the granted channel.
+#[test]
+fn trunked_sites() {
+    let rate = 250e3;
+    let dig = |hz: f64| {
+        let ev = decode(sdr_ch_dmr::register, "digital", Value::Null, rate, &tuned(hz, rate, 0.0, 14.0));
+        of_kind(&ev, "digital").into_iter().cloned().collect::<Vec<_>>()
+    };
+    let has = |d: &[Value], f: &dyn Fn(&Value) -> bool| d.iter().any(f);
+    let t3 = dig(438.6375e6);
+    assert!(has(&t3, &|p| p["kind"] == "grant" && p["freq_hz"] == 438_662_500.0 && p["slot"] == 2 && p["dst"] == 9), "{t3:?}");
+    assert!(has(&t3, &|p| p["kind"] == "data" && p["src"] == 2_380_101 && p["gps"].is_object()), "{t3:?}");
+    let v = dig(438.6625e6);
+    assert!(has(&v, &|p| p["kind"] == "voice_start" && p["slot"] == 2 && p["dst"] == 9), "{v:?}");
+    assert!(has(&v, &|p| p["kind"] == "release"), "{v:?}");
+    let cap = dig(455.0125e6);
+    assert!(has(&cap, &|p| p["kind"] == "grant" && p["channel"] == 2 && p["slot"] == 1 && p["dst"] == 11), "{cap:?}");
+    assert!(has(&dig(455.0375e6), &|p| p["kind"] == "voice_start" && p["dst"] == 11));
+    let p25 = dig(851.03125e6);
+    assert!(has(&p25, &|p| p["kind"] == "grant" && p["freq_hz"] == 851_131_250.0 && p["dst"] == 1001), "{p25:?}");
+    assert!(has(&dig(851.13125e6), &|p| p["kind"] == "voice_start" && p["dst"] == 1001));
+    // The same site also grants a Phase 2 (TDMA) call on slot 2, decoded on its traffic channel.
+    assert!(has(&p25, &|p| p["kind"] == "grant" && p["freq_hz"] == 851_100_000.0 && p["slot"] == 2 && p["dst"] == 2002), "{p25:?}");
+    assert!(has(&dig(851.1e6), &|p| p["kind"] == "voice_start" && p["slot"] == 2 && p["dst"] == 2002 && p["info"] == "Phase 2"), "{:?}", dig(851.1e6));
+}
+
+/// The digital-voice channel's audio RMS on `hz` (its calls carry real vocoder frames).
+fn speech_rms(hz: f64, secs: f64) -> f32 {
+    let rate = 250e3;
+    let mut reg = Registry::default();
+    sdr_ch_dmr::register(&mut reg);
+    let mut ch = reg
+        .rx_channel("digital")
+        .unwrap()
+        .create(Value::Null, rate)
+        .unwrap();
+    let mut out = ChannelOutput::default();
+    for c in tuned(hz, rate, 0.0, secs).chunks((rate / 100.0) as usize) {
+        ch.process(c, &mut out);
+    }
+    (out.audio.iter().map(|x| x * x).sum::<f32>() / out.audio.len().max(1) as f32).sqrt()
+}
+
+#[test]
+fn digital_voice_speech() {
+    // RF → protocol decoder → vocoder → audio: the test signal is about −22 dBFS when it talks.
+    for (name, hz, secs) in [("DMR", 438.6125e6, 8.0), ("dPMR", 446.103125e6, 9.5)] {
+        let r = speech_rms(hz, secs);
+        assert!(r > 0.01, "{name}: speech RMS {r}");
+    }
+}
+
+#[test]
+fn aircraft_messages() {
+    let rate = 250e3;
+    let acars = decode(
+        sdr_ch_acars::register,
+        "acars",
+        Value::Null,
+        rate,
+        &tuned(131.725e6, rate, 0.0, 13.0),
+    );
+    let flights: Vec<_> = of_kind(&acars, "acars")
+        .iter()
+        .map(|p| (p["flight"].clone(), p["crc_ok"].clone()))
+        .collect();
+    assert_eq!(
+        flights,
+        [
+            ("SK1234".into(), true.into()),
+            ("LH8VX".into(), true.into()),
+            ("FR42KD".into(), true.into())
+        ],
+        "{acars:?}"
+    );
+    let vdl2 = decode(
+        sdr_ch_acars::register,
+        "acars",
+        serde_json::json!({ "mode": "vdl2" }),
+        rate,
+        &tuned(136.975e6, rate, 0.0, 10.0),
+    );
+    let icao: Vec<_> = of_kind(&vdl2, "acars")
+        .iter()
+        .map(|p| (p["icao"].clone(), p["reg"].clone()))
+        .collect();
+    assert_eq!(
+        icao,
+        [
+            ("45AC2D".into(), "OY-RSD".into()),
+            ("47A1B2".into(), "LN-RSD".into()),
+            ("3C6589".into(), "D-ARSD".into())
+        ],
+        "{vdl2:?}"
+    );
+}
+
+/// The NAVTEX and DSC cards' presets: 518 kHz tuned USB 1.7 kHz below, and VHF channel 70.
+#[test]
+fn navtex_warning() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_fsk::register,
+        "navtex",
+        Value::Null,
+        rate,
+        &tuned(516.3e3, rate, 0.0, 32.0),
+    );
+    let m = of_kind(&ev, "navtex");
+    assert_eq!(m.len(), 1, "{ev:?}");
+    assert_eq!(
+        (
+            m[0]["station"].as_str(),
+            m[0]["type"].as_str(),
+            m[0]["number"].as_u64()
+        ),
+        (Some("D"), Some("A"), Some(7))
+    );
+    assert!(
+        m[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("BUOY 55-58.2N 012-38.4E OFF STATION."),
+        "{}",
+        m[0]
+    );
+    assert_eq!(m[0]["complete"], true);
+}
+
+#[test]
+fn dsc_calls() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_fsk::register,
+        "dsc",
+        Value::Null,
+        rate,
+        &tuned(156.525e6, rate, 0.0, 14.0),
+    );
+    let c = of_kind(&ev, "dsc");
+    assert_eq!(c.len(), 2, "{ev:?}");
+    assert_eq!(
+        (c[0]["format"].as_str(), c[0]["to"].as_str()),
+        (Some("individual"), Some("219123450"))
+    );
+    assert_eq!(
+        (c[1]["format"].as_str(), c[1]["nature"].as_str()),
+        (Some("distress"), Some("undesignated distress"))
+    );
+    assert_eq!(
+        (c[1]["lat"].as_f64(), c[1]["lon"].as_f64()),
+        (Some(55.75), Some(12.75))
+    );
+}
+
+#[test]
+fn rtty_cq() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_fsk::register,
+        "rtty",
+        Value::Null,
+        rate,
+        &tuned(14.08e6, rate, 0.0, 12.0),
+    );
+    let text: String = of_kind(&ev, "rtty")
+        .iter()
+        .map(|p| p["text"].as_str().unwrap())
+        .collect();
+    assert!(text.contains("CQ CQ CQ DE OZ1RST OZ1RST PSE K"), "{text:?}");
+    assert_eq!(
+        (ev[0]["p"]["baud"].as_f64(), ev[0]["p"]["shift"].as_f64()),
+        (Some(45.45), Some(170.0))
+    );
+}
+
+#[test]
+fn digital_voice_p25_ysf_dstar_m17() {
+    let rate = 250e3;
+    let run = |hz: f64, secs: f64| {
+        let ev = decode(
+            sdr_ch_dmr::register,
+            "digital",
+            Value::Null,
+            rate,
+            &tuned(hz, rate, 0.0, secs),
+        );
+        of_kind(&ev, "digital")
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let d = run(769.24375e6, 5.0);
+    assert!(
+        d.iter()
+            .any(|p| p["protocol"] == "P25" && p["kind"] == "voice_end" && p["dst"] == 1),
+        "{d:?}"
+    );
+    let d = run(439.35e6, 4.5);
+    assert!(
+        d.iter().any(|p| p["protocol"] == "YSF"
+            && p["kind"] == "voice_end"
+            && p["src_call"] == "OZ9TST"),
+        "{d:?}"
+    );
+    let d = run(145.6625e6, 5.0);
+    assert!(
+        d.iter()
+            .any(|p| p["protocol"] == "D-Star" && p["text"] == "RustSDR D-Star demo"),
+        "{d:?}"
+    );
+    let d = run(433.7e6, 9.0);
+    assert!(
+        d.iter()
+            .any(|p| p["protocol"] == "M17" && p["text"] == "RustSDR M17 demo"),
+        "{d:?}"
+    );
+    assert!(
+        d.iter()
+            .any(|p| p["kind"] == "data" && p["text"] == "Hej fra RustSDR via M17"),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn ais_ships() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_ais::register,
+        "ais",
+        Value::Null,
+        rate,
+        &tuned(162e6, rate, 0.0, 15.0),
+    );
+    let m = of_kind(&ev, "ais");
+    assert!(
+        m.iter().any(|m| m["channel"] == "A") && m.iter().any(|m| m["channel"] == "B"),
+        "{ev:?}"
+    );
+    assert!(m.iter().any(|m| m["name"] == "OERESUND FERRY"), "{ev:?}");
+    let pos = m
+        .iter()
+        .find(|m| m["mmsi"] == 265_123_456 && m["lat"].is_number())
+        .expect("NORDIC TRADER position");
+    assert!((pos["lat"].as_f64().unwrap() - 55.8).abs() < 0.01, "{pos}");
+}
+
+#[test]
+fn sonde_balloon() {
+    let rate = 2_048_000.0;
+    let ev = decode(
+        sdr_ch_sonde::register,
+        "sonde",
+        Value::Null,
+        rate,
+        &tuned(405.1e6, rate, 0.0, 12.0),
+    );
+    let s = of_kind(&ev, "sonde");
+    assert!(!s.is_empty(), "no sonde decoded: {ev:?}");
+    assert!(s.iter().all(|m| m["serial"] == "V3920848"), "{s:?}");
+    let pos = s
+        .iter()
+        .find(|m| m["lat"].is_number())
+        .expect("a GPS position");
+    assert!((pos["lat"].as_f64().unwrap() - 55.68).abs() < 0.1, "{pos}");
+    assert!(pos["alt_m"].as_f64().unwrap() > 900.0, "{pos}");
+}
+
+#[test]
+fn adsb_aircraft() {
+    let rate = 2.048e6;
+    let ev = decode(
+        sdr_ch_adsb::register,
+        "adsb",
+        Value::Null,
+        rate,
+        &tuned(1090e6, rate, 0.0, 2.0),
+    );
+    let a = of_kind(&ev, "aircraft");
+    let sas = a
+        .iter()
+        .rev()
+        .find(|a| a["icao"] == "45AC2D")
+        .expect("SAS1234");
+    assert_eq!(sas["callsign"], "SAS1234");
+    assert!(
+        (sas["lat"].as_f64().unwrap() - 55.4).abs() < 0.05
+            && (sas["lon"].as_f64().unwrap() - 12.25).abs() < 0.05,
+        "{sas}"
+    );
+    assert!(
+        (sas["speed_kt"].as_f64().unwrap() - 220.0).abs() < 2.0,
+        "{sas}"
+    );
+    for icao in ["47A1B2", "3C6589", "4CA7B5"] {
+        assert!(a.iter().any(|a| a["icao"] == icao), "{icao}");
+    }
+}
+
+#[test]
+fn ism_devices() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_ism::register,
+        "ism",
+        Value::Null,
+        rate,
+        &tuned(433.92e6, rate, 0.0, 8.0),
+    );
+    let d = of_kind(&ev, "ism");
+    for proto in ["alecto_v3", "newkaku"] {
+        assert!(d.iter().any(|d| d["protocol"] == proto), "{proto}: {ev:?}");
+    }
+    let ev = decode(
+        sdr_ch_ism::register,
+        "ism",
+        Value::Null,
+        rate,
+        &tuned(868.3e6, rate, 0.0, 6.0),
+    );
+    assert!(
+        of_kind(&ev, "ism")
+            .iter()
+            .any(|d| d["protocol"] == "dooya_v4"),
+        "{ev:?}"
+    );
+}
+
+/// Z-Wave on 868.40/868.42 MHz and the meters on 868.95 MHz, through their decoders.
+#[test]
+fn smart_home_packets() {
+    let rate = 409.6e3;
+    let ev = decode(sdr_ch_packets::register, "zwave", Value::Null, rate, &tuned(868.4e6, rate, 0.0, 10.0));
+    let z = of_kind(&ev, "zwave");
+    assert!(z.iter().any(|p| p["summary"] == "singlecast › node 1 · Switch Binary Report · on" && p["rate"] == "R2 40 kbit/s"), "{ev:?}");
+    assert!(z.iter().any(|p| p["id"] == "home E7A12C04 · node 9" && p["rate"] == "R1 9.6 kbit/s"), "{ev:?}");
+    assert!(z.iter().any(|p| p["summary"] == "singlecast › node 1 · Sensor Multilevel Report · air temperature 21.5 °C"), "{ev:?}");
+    assert!(z.iter().any(|p| p["value"] == "electric 1234.56 kWh (import) · was 1231.00, 60 s ago"), "{ev:?}");
+    assert!(z.iter().any(|p| p["encrypted"] == true && p["home_id"] == "E7A12C04" && p["src"] == 1), "{ev:?}");
+    // With the user's key the secured command decrypts.
+    let keys = serde_json::json!({ "keys": { "E7A12C04": { "s0": "000102030405060708090A0B0C0D0E0F" } } });
+    let ev = decode(sdr_ch_packets::register, "zwave", keys, rate, &tuned(868.4e6, rate, 0.0, 10.0));
+    assert!(of_kind(&ev, "zwave").iter().any(|p| p["summary"] == "singlecast › node 2 · S0 · Switch Binary Set · on" && p["decrypted"] == true), "{ev:?}");
+    // With the demo heat meter's key (in scenes.rs) entered, as the owner would.
+    let keys = serde_json::json!({ "keys": { "DEM 27182818": "52757374 53445220 64656D6F 206B6579" } });
+    let ev = decode(sdr_ch_packets::register, "wmbus", keys, rate, &tuned(868.95e6, rate, 0.0, 12.0));
+    let m = of_kind(&ev, "wmbus");
+    assert!(m.iter().any(|p| p["protocol"] == "wM-Bus T1" && p["summary"] == "Water meter · Volume 1234.567 m³ · Flow temperature 11.5 °C"), "{ev:?}");
+    assert!(
+        m.iter().any(|p| p["protocol"] == "wM-Bus C1"
+            && p["encrypted"] == true
+            && p["id"] == "DEM 27182818"
+            && p["summary"] == "Heat meter · decrypted · Energy 4.567 MWh · Volume 1234.56 m³ · Flow temperature 55.3 °C · Return temperature 31.2 °C"),
+        "{ev:?}"
+    );
+}
+
+/// The presence counter sees the four 433.92 MHz devices once each: two sensors, two remotes.
+#[test]
+fn presence_counts_ism_devices() {
+    use sdr_session::presence::{Kind, Presence};
+    let rate = 250e3;
+    // Every device sends at least once in the first 18 s (the last at 17 s), several twice.
+    let ev = decode(
+        sdr_ch_ism::register,
+        "ism",
+        Value::Null,
+        rate,
+        &tuned(433.92e6, rate, 0.0, 18.5),
+    );
+    let mut p = Presence::new(0, Box::new(|| [7; 32]));
+    for e in &ev {
+        p.observe(10, e["kind"].as_str().unwrap(), &e["p"]);
+    }
+    let c = p.counts(10);
+    assert_eq!(c.hour[Kind::Weather as usize], 2, "{ev:?}");
+    assert_eq!(c.hour[Kind::OtherIsm as usize], 2, "{ev:?}");
+    assert_eq!(c.hour[Kind::Tpms as usize], 0);
+}
+
+#[test]
+fn unknown_fsk_is_raw() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_ism::register,
+        "ism",
+        Value::Null,
+        rate,
+        &tuned(315e6, rate, 0.0, 3.0),
+    );
+    assert!(!of_kind(&ev, "ism_raw").is_empty(), "{ev:?}");
+}
+
+#[test]
+fn noaa_apt_lines() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_wxsat::register,
+        "wxsat",
+        serde_json::json!({ "mode": "apt" }),
+        rate,
+        &tuned(137.1e6, rate, 0.0, 4.0),
+    );
+    assert!(
+        of_kind(&ev, "wxsat_line").len() >= 4,
+        "{:?}",
+        of_kind(&ev, "wxsat_status")
+    );
+}
+
+#[test]
+fn sstv_picture() {
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_sstv::register,
+        "sstv",
+        serde_json::json!({ "demod": "usb" }),
+        rate,
+        &tuned(14.230e6, rate, 0.0, 3.0),
+    );
+    let p = of_kind(&ev, "picture");
+    assert_eq!(
+        p.first().map(|p| p["mode"].clone()),
+        Some("Martin M1".into()),
+        "{p:?}"
+    );
+    assert!(of_kind(&ev, "sstv_line").len() >= 3);
+}
+
+#[test]
+fn weather_fax_chart() {
+    // The fax card's preset: 1.9 kHz below the 7.880 MHz carrier, USB.
+    let rate = 250e3;
+    let ev = decode(
+        sdr_ch_sstv::register,
+        "sstv",
+        serde_json::Value::Null,
+        rate,
+        &tuned(7.8781e6, rate, 0.0, 18.0),
+    );
+    let p = of_kind(&ev, "picture");
+    assert_eq!(
+        p.first().map(|p| p["mode"].clone()),
+        Some("Fax IOC 576".into()),
+        "{p:?}"
+    );
+    assert!(of_kind(&ev, "fax_line").len() >= 2);
+}
+
+#[test]
+fn amateur_tv_test_card() {
+    // What the ATV card's "Amateur TV 23 cm" preset does on the demo: 1255 MHz at its widest rate.
+    let rate = 2.4e6;
+    let ev = decode(
+        sdr_ch_atv::register,
+        "atv",
+        serde_json::json!({ "demod": "fm" }),
+        rate,
+        &tuned(1255e6, rate, 0.0, 0.3),
+    );
+    let status = of_kind(&ev, "atv_status")
+        .pop()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        status["standard"] == "625/50" && status["v_locked"] == true,
+        "{status}"
+    );
+    let v = of_kind(&ev, "video").pop().cloned().expect("a picture");
+    assert_eq!(
+        (v["width"].as_u64(), v["height"].as_u64()),
+        (Some(125), Some(576))
+    );
+}
+
+#[test]
+fn meshtastic_longfast() {
+    let rate = 1e6;
+    let ev = decode(
+        sdr_ch_lora::register,
+        "lora",
+        serde_json::json!({ "meshtastic_keys": [["LongFast", "AQ=="]] }),
+        rate,
+        &tuned(869.525e6, rate, 0.0, 4.0),
+    );
+    assert!(
+        ev.iter()
+            .any(|e| e["p"]["kind"] == "nodeinfo" || e["p"]["meshtastic"]["kind"] == "nodeinfo"),
+        "{ev:?}"
+    );
+}
+
+/// `secs` from UTC `start` at `hz` through a channel with an injected clock that follows the
+/// samples; waits for at least `want` events from its background decoder.
+fn one_period(
+    hz: f64,
+    start: f64,
+    secs: f64,
+    want: usize,
+    make: impl FnOnce(Box<dyn Fn() -> f64 + Send>) -> Box<dyn RxChannel>,
+) -> Vec<sdr_core::PluginEvent> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let rate = 250e3;
+    let iq = tuned(hz, rate, start, secs);
+    let now = Arc::new(AtomicU64::new(start.to_bits()));
+    let clock = now.clone();
+    let mut ch = make(Box::new(move || {
+        f64::from_bits(clock.load(Ordering::Relaxed))
+    }));
+    let mut out = ChannelOutput::default();
+    let block = (rate / 100.0) as usize;
+    for (i, c) in iq.chunks(block).enumerate() {
+        now.store(
+            (start + ((i * block + c.len()) as f64 / rate)).to_bits(),
+            Ordering::Relaxed,
+        );
+        ch.process(c, &mut out);
+    }
+    for _ in 0..600 {
+        if out.events.len() >= want {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        ch.process(&[], &mut out);
+    }
+    out.events
+}
+
+/// A whole minute.
+const MINUTE: f64 = 1_700_000_100.0;
+
+#[test]
+#[ignore = "slow in debug builds: a whole JS8 period"]
+fn js8_frames() {
+    let ev = one_period(7.078e6, MINUTE, 16.0, 2, |clock| {
+        Box::new(sdr_ch_js8::Js8::new(Default::default(), 250e3, clock).unwrap())
+    });
+    assert!(
+        ev.iter()
+            .any(|e| e.payload["from"] == "OZ1RST" && e.payload["cmd"] == "CQ CQ CQ"),
+        "{ev:?}"
+    );
+    // The first frame of DL2XYZ's three-frame message.
+    assert!(
+        ev.iter().any(|e| e.payload["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("DL2XYZ:"))),
+        "{ev:?}"
+    );
+}
+
+#[test]
+#[ignore = "slow in debug builds: a whole FT8 period"]
+fn ft8_cqs() {
+    let ev = one_period(14.074e6, MINUTE, 16.0, 2, |clock| {
+        Box::new(sdr_ch_ft8::Ft8::new(Default::default(), 250e3, clock).unwrap())
+    });
+    let texts: Vec<&str> = ev
+        .iter()
+        .filter_map(|e| e.payload["text"].as_str())
+        .collect();
+    assert!(
+        texts.contains(&"CQ OZ1RST JO65") && texts.contains(&"CQ SM5XYZ JO89"),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn wspr_spots() {
+    // A multiple of 240 s: the first slot of the demo's 4-minute WSPR cycle.
+    let ev = one_period(14.0956e6, 1_700_000_160.0, 121.0, 3, |clock| {
+        Box::new(sdr_ch_wspr::Wspr::new(250e3, clock).unwrap())
+    });
+    let calls: Vec<&str> = ev
+        .iter()
+        .filter_map(|e| e.payload["call"].as_str())
+        .collect();
+    for call in ["DL1ABC", "G4XYZ", "SM6DEF"] {
+        assert!(calls.contains(&call), "{ev:?}");
+    }
+}
+
+/// `cargo test --release -p sdr-dev-demo -- --ignored --nocapture realtime`
+#[test]
+#[ignore = "timing: run in release"]
+fn realtime_at_2048k() {
+    for hz in [100e6, 1090e6, 433.92e6, 7.05e6, 1255e6] {
+        let mut d = DemoDevice::at(0.0);
+        d.set_frequency(hz).unwrap();
+        let mut buf = vec![Complex32::default(); 20_480];
+        d.read(&mut buf).unwrap(); // builds the scene
+        let t = std::time::Instant::now();
+        for _ in 0..1000 {
+            d.read(&mut buf).unwrap();
+        }
+        let speed = 10.0 / t.elapsed().as_secs_f64();
+        println!("{:.3} MHz: {speed:.1}x real time", hz / 1e6);
+        assert!(speed > 1.0, "{hz}: {speed}");
+    }
+}
+
+/// The activity monitor over PMR446 channels 1–3: channel 3 talks 8–11.5 s of every 14 s, channel
+/// 1 from 3 s to about 11 s of every 12 s (voice, then DTMF and selective calls).
+#[test]
+fn activity_monitor_logs_pmr446_bursts() {
+    use sdr_session::{activity::Tracker, sweep::*};
+    let mut d = DemoDevice::at(0.0);
+    d.set_sample_rate(250e3).unwrap();
+    let mut sw = Sweeper::new(SweepConfig::new(446.0e6, 446.05e6, 128), 250e3).unwrap();
+    let mut tr = Tracker::new(10.0, 3.0);
+    let mut log = Vec::new();
+    while d.time() < 30.0 {
+        let rows = sw.sweep(&mut d).unwrap();
+        log.extend(tr.update(&rows, d.time()));
+    }
+    log.extend(tr.finish());
+    let near =
+        |s: &sdr_session::activity::Signal, mhz: f64| (s.center_hz() - mhz * 1e6).abs() < 5e3;
+    assert!(
+        log.iter().all(|s| near(s, 446.00625) || near(s, 446.03125)),
+        "{log:?}"
+    );
+    let ch3: Vec<_> = log.iter().filter(|s| near(s, 446.03125)).collect();
+    assert_eq!(ch3.len(), 2, "{log:?}");
+    for (s, start) in ch3.iter().zip([8.0, 22.0]) {
+        assert!(
+            (s.start_s - start).abs() < 0.2 && (s.duration_s() - 3.5).abs() < 0.2,
+            "{s:?}"
+        );
+    }
+    let ch1: Vec<_> = log.iter().filter(|s| near(s, 446.00625)).collect();
+    assert!(
+        ch1.len() >= 2 && (ch1[0].start_s - 3.0).abs() < 0.2,
+        "{log:?}"
+    );
+}
+
+#[test]
+fn dab_ensemble_on_5a() {
+    // What the DAB card does: block 5A at 2.048 MS/s; also through the receiver's resampler.
+    for rate in [2.048e6, 2.4e6] {
+        let ev = decode(
+            sdr_ch_dab::register,
+            "dab",
+            serde_json::json!({}),
+            rate,
+            &tuned(174.928e6, rate, 0.37, 1.5),
+        );
+        let ens = of_kind(&ev, "dab_ensemble")
+            .pop()
+            .cloned()
+            .expect("ensemble");
+        assert_eq!(ens["label"], "RustSDR DAB", "{rate}");
+        assert_eq!(ens["services"].as_array().map(Vec::len), Some(2), "{ens}");
+        let dls = of_kind(&ev, "dab_dls").pop().cloned().unwrap_or_default();
+        assert_eq!(
+            dls["text"], "Now playing: a 1 kHz test tone (MPEG Layer II)",
+            "{rate}"
+        );
+    }
+}
+
+#[test]
+fn dvbt_multiplexes() {
+    // What the DVB-T card's finder sees with the demo at 2.4 MS/s on channels 30 and 38.
+    let rate = 2.4e6;
+    let ev = decode(sdr_ch_dvbt::register, "dvbt", serde_json::json!({ "freq_hz": 546e6 }), rate, &tuned(546e6, rate, 0.0, 0.32));
+    let c = of_kind(&ev, "dvbt_channel").pop().cloned().unwrap_or_default();
+    assert_eq!(
+        (c["kind"].as_str(), c["mode"].as_str(), c["guard"].as_str(), c["constellation"].as_str(), c["code_rate"].as_str(), c["cell_id"].as_u64()),
+        (Some("DVB-T"), Some("2k"), Some("1/8"), Some("16-QAM"), Some("2/3"), Some(0x2A01)),
+        "{c}"
+    );
+    assert!(c["snr_db"].as_f64().unwrap() > 15.0, "{c}");
+    let ev = decode(sdr_ch_dvbt::register, "dvbt", serde_json::json!({ "freq_hz": 610e6 }), rate, &tuned(610e6, rate, 0.0, 0.32));
+    let c = of_kind(&ev, "dvbt_channel").pop().cloned().unwrap_or_default();
+    assert_eq!((c["kind"].as_str(), c["mode"].as_str()), (Some("DVB-T2"), Some("32k")), "{c}");
+    // Between them: nothing.
+    let ev = decode(sdr_ch_dvbt::register, "dvbt", serde_json::Value::Null, rate, &tuned(578e6, rate, 0.0, 0.32));
+    assert_eq!(of_kind(&ev, "dvbt_channel").pop().map(|c| c["kind"].clone()), Some("none".into()));
+}
+
+/// The Remote ID drone on 2.402 GHz through the BLE receiver: its serial, the operator's
+/// position, and a position that moves.
+#[test]
+fn remote_id_drone_flies() {
+    let rate = 4e6;
+    let iq = tuned(2402e6, rate, 0.0, 4.2);
+    let ev = decode(sdr_ch_packets::register, "remote_id", Value::Null, rate, &iq);
+    let r = of_kind(&ev, "remote_id");
+    assert!(r.iter().any(|p| p["id"] == "1596DEMODRONE01"), "{r:?}");
+    assert!(r.iter().any(|p| p["operator_lat"].is_f64()), "{r:?}");
+    let fixes: Vec<(f64, f64)> = r
+        .iter()
+        .filter_map(|p| Some((p["lat"].as_f64()?, p["lon"].as_f64()?)))
+        .collect();
+    assert_eq!(fixes.len(), 5, "one a second: {r:?}");
+    assert!(fixes.windows(2).all(|w| w[0] != w[1]), "it moves: {fixes:?}");
+    assert!(fixes.iter().all(|(la, lo)| (la - 55.68).abs() < 0.01 && (lo - 12.57).abs() < 0.01));
+}
+
+/// The two DECT bases through the band preset at 4 MS/s (carriers 4 and 5 in turn): the one in a
+/// call announces GAP, has one handset and switched encryption on; the other is idle.
+#[test]
+fn dect_bases_in_the_band() {
+    let rate = 4e6;
+    let iq = tuned(sdr_ch_dect::BAND_CENTRE, rate, 0.0, 2.1);
+    let ev = decode(sdr_ch_dect::register, "dect", serde_json::json!({ "preset": "band" }), rate, &iq);
+    let bases = of_kind(&ev, "dect_base");
+    let last = |c: u64| bases.iter().rev().find(|p| p["carrier"] == c).unwrap_or_else(|| panic!("no base on {c}: {bases:?}"));
+    let (busy, idle) = (last(5), last(4));
+    assert_eq!((&busy["gap"], &busy["encrypted"], &busy["handsets"]), (&Value::Bool(true), &Value::Bool(true), &1.into()), "{busy}");
+    assert_eq!((&idle["gap"], &idle["encrypted"], &idle["handsets"]), (&Value::Bool(true), &Value::Null, &0.into()), "{idle}");
+    assert_ne!(busy["id_hash"], idle["id_hash"]);
+    let occ = of_kind(&ev, "dect_occupancy");
+    let slots = |c: u64| -> Vec<usize> {
+        let o = occ.iter().rev().find(|p| p["carrier"] == c).unwrap();
+        (0..24).filter(|&k| o["busy"][k] == true).collect()
+    };
+    assert_eq!((slots(5), slots(4)), (vec![2, 14], vec![7]));
+}
+
+/// The activity monitor's drone-links mode labels the demo's drone links: the FHSS train near
+/// 2.44 GHz, the LoRa control link on 867.5 MHz, the OFDM block on 5.8 GHz and FPV video on R1.
+#[test]
+fn drone_links_are_labelled() {
+    use sdr_session::activity::Tracker;
+    use sdr_session::classify::{Label, Links};
+    use sdr_session::sweep::*;
+    let rate = 2.4e6;
+    for (from, to, want) in [
+        (2.4345e9, 2.4455e9, Label::Fhss),
+        (867.0e6, 868.0e6, Label::Lora),
+        (5.792e9, 5.808e9, Label::Ofdm),
+        (5.652e9, 5.664e9, Label::AnalogFpv),
+    ] {
+        let mut d = DemoDevice::at(0.0);
+        d.set_sample_rate(rate).unwrap();
+        let mut cfg = SweepConfig::new(from, to, 512);
+        cfg.integration = Integration::Spectra(100);
+        let mut sw = Sweeper::new(cfg, rate).unwrap();
+        let mut tr = Tracker::new(10.0, 3.0);
+        tr.sweep_floor = true;
+        let mut links = Links::new();
+        for _ in 0..3 {
+            let rows = sw.sweep(&mut d).unwrap();
+            let t = d.time();
+            tr.update(&rows, t);
+            links.label(&mut d, &mut tr, t).unwrap();
+        }
+        let got: Vec<_> = tr.active().iter().map(|s| (s.center_hz() / 1e6, s.width_hz() / 1e3, s.hint.clone())).collect();
+        let hits = got.iter().filter(|g| g.2.as_ref().is_some_and(|h| h.label == want)).count();
+        assert!(hits > 0 && hits * 2 >= got.len(), "{want:?}: {got:?}");
+    }
+}
+
+/// Dwell mode times the demo's control links: the LoRa link sends 50 packets/s on one channel; the
+/// FHSS link bursts every 2 ms over 16 channels, about a third of which fall in the 2.4 MHz span.
+#[test]
+fn dwell_times_the_demo_control_links() {
+    use sdr_session::activity::Tracker;
+    use sdr_session::classify::{Label, Links};
+    use sdr_session::sweep::*;
+    let rate = 2.4e6;
+    for (from, to, want) in [(2.4345e9, 2.4455e9, Label::Fhss), (867.0e6, 868.0e6, Label::Lora)] {
+        let mut d = DemoDevice::at(0.0);
+        d.set_sample_rate(rate).unwrap();
+        let mut cfg = SweepConfig::new(from, to, 512);
+        cfg.integration = Integration::Spectra(100);
+        let mut sw = Sweeper::new(cfg, rate).unwrap();
+        let mut tr = Tracker::new(10.0, 3.0);
+        tr.sweep_floor = true;
+        let mut links = Links::new();
+        links.dwell_s = 0.2;
+        for _ in 0..2 {
+            let rows = sw.sweep(&mut d).unwrap();
+            let t = d.time();
+            tr.update(&rows, t);
+            links.label(&mut d, &mut tr, t).unwrap();
+        }
+        let hints: Vec<_> = tr.active().iter().filter_map(|s| s.hint.clone()).filter(|h| h.label == want).collect();
+        let ok = |h: &sdr_session::classify::Hint| {
+            let d = h.dwell.as_ref().unwrap();
+            match want {
+                Label::Lora => (40.0..=60.0).contains(&d.packets_per_s) && d.hops_per_s < 5.0,
+                _ => d.channels >= 3 && d.hops_per_s > 50.0,
+            }
+        };
+        eprintln!("{hints:?}");
+        assert!(hints.iter().any(ok), "{want:?}: {hints:?}");
+    }
+}
+
+/// The FPV band scan finds the demo's analog video on Raceband 1 and the OFDM block on F4.
+#[test]
+fn fpv_scan_finds_the_demo_carriers() {
+    let mut d = DemoDevice::at(0.0);
+    d.set_sample_rate(2.4e6).unwrap();
+    let found = sdr_session::fpv::scan(&mut d, &std::sync::atomic::AtomicBool::new(false), |_| {}).unwrap();
+    let on = |name: &str| found.iter().find(|f| f.channel.split('/').any(|c| c == name)).map(|f| f.kind);
+    assert_eq!(on("R1"), Some("analog"), "{found:#?}");
+    assert_eq!(on("F4"), Some("digital"), "{found:#?}");
+}
+
+/// The survey of 438–439 MHz while the demo DMR repeater talks: one carrier, named DMR colour
+/// code 1; and of 446.0–446.2 MHz during a dPMR446 call.
+#[test]
+fn survey_names_dmr_and_dpmr() {
+    use sdr_session::survey::pass;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let identify = |iq: &[Complex32], rate: f64| {
+        sdr_ch_dmr::identify(iq, rate).map(|i| (i.protocol.to_string(), i.code()))
+    };
+    for (start, from, to, hz, what, code) in [
+        (2.5, 438.0e6, 439.0e6, 438.6125e6, "DMR", "CC 1"),
+        (6.5, 446.0e6, 446.2e6, 446.103125e6, "dPMR", "CC 5"),
+    ] {
+        let mut d = DemoDevice::at(start);
+        d.set_sample_rate(1.024e6).unwrap();
+        let mut table = Vec::new();
+        pass(&mut d, from, to, &mut table, &stop, |_| {}, identify).unwrap();
+        let f = table.iter().find(|f| f.hz == hz).unwrap_or_else(|| panic!("{table:?}"));
+        assert_eq!((f.what.as_str(), f.code.as_str(), f.seen), (what, code, 1), "{table:?}");
+    }
+}
+
+/// The GSM beacon scene decodes end to end: the gsm plugin locks the C0 carrier and reads the
+/// broadcast cell identity (network, area, cell, neighbours) — and nothing subscriber-specific.
+#[test]
+fn gsm_cell_broadcast() {
+    let rate = 1.0e6;
+    let ev = decode(
+        sdr_ch_gsm::register,
+        "gsm",
+        serde_json::json!({ "freq_hz": 947.0e6 }),
+        rate,
+        &tuned(947.0e6, rate, 0.0, 2.2),
+    );
+    let cells = of_kind(&ev, "gsm");
+    let c = cells.last().unwrap_or_else(|| panic!("no gsm cell: {ev:?}"));
+    assert_eq!(c["arfcn"], 60);
+    assert_eq!((c["mcc"].as_str(), c["mnc"].as_str()), (Some("238"), Some("20")));
+    assert_eq!((c["lac"].as_u64(), c["cid"].as_u64()), (Some(0x0A2C), Some(0x1D4C)));
+    assert_eq!(c["bsic"], 0x2D);
+    assert!(c["neighbours"].as_array().is_some_and(|n| n.contains(&serde_json::json!(60))), "{c}");
+    // A decoded BCCH block is available for GSMTAP export.
+    assert!(!of_kind(&ev, "gsm_block").is_empty(), "no exportable block");
+    // Privacy: no cleartext subscriber identity anywhere in the output.
+    for e in &ev {
+        assert!(!sdr_ch_gsm::privacy::leaks_identity(&e["p"]), "{e}");
+    }
+}
+
+/// The TETRA cell decodes through the real session pipeline: device IQ → NCO (cell at band centre)
+/// → integer decimation to the channel input rate → the plugin. Cell info, the unencrypted SDS text
+/// and the encrypted-and-flagged call all come through.
+#[test]
+fn tetra_cell_sds_and_encrypted() {
+    use sdr_dsp::{Decimator, Nco};
+    let dev_rate = 240_000.0;
+    let factor = (dev_rate / 54_000.0_f64).floor() as usize;
+    let input_rate = dev_rate / factor as f64;
+    let mut iq = tuned(390.0e6, dev_rate, 0.0, 1.5);
+    Nco::new(0.0, dev_rate).mix(&mut iq);
+    let mut narrow = Vec::new();
+    Decimator::new(factor).process(&iq, &mut narrow);
+    let mut reg = Registry::default();
+    sdr_ch_tetra::register(&mut reg);
+    let mut ch = reg.rx_channel("tetra").unwrap().create(Value::Null, input_rate).unwrap();
+    let mut out = ChannelOutput::default();
+    for c in narrow.chunks((input_rate / 100.0) as usize) {
+        ch.process(c, &mut out);
+    }
+    let ev: Vec<Value> =
+        out.events.iter().map(|e| serde_json::json!({ "kind": e.kind, "p": e.payload })).collect();
+    let cells = of_kind(&ev, "tetra_cell");
+    assert!(!cells.is_empty() && cells[0]["mcc"] == 238, "cell decoded: {ev:?}");
+    assert!(
+        of_kind(&ev, "tetra_sds").iter().any(|s| s["text"] == "RustSDR TETRA OK"),
+        "SDS text decoded"
+    );
+    assert!(
+        of_kind(&ev, "tetra_call").iter().any(|c| c["encrypted"] == true),
+        "encrypted call flagged"
+    );
+    // The encrypted call's speech is kept silent (muted frames); the clear call produced audio.
+    assert!(out.audio.iter().any(|&s| s != 0.0), "clear call produced speech");
+}
+
+/// The Sweep tab's scenes: a steady room bug on 142.35 MHz (and its 2nd harmonic), and a TETRA handset on 382.3125 MHz whose
+/// bursts get 40 dB stronger over each minute.
+#[test]
+fn room_bug_and_tetra_handset() {
+    let power = |hz: f64, start: f64| {
+        let iq = tuned(hz, 250e3, start, 0.2);
+        iq.iter().map(|s| s.norm_sqr()).sum::<f32>() / iq.len() as f32
+    };
+    let quiet = power(50e6, 0.0);
+    assert!(power(142.35e6, 0.0) > 10.0 * quiet && power(142.35e6, 37.0) > 10.0 * quiet);
+    // Its 2nd harmonic on 284.7 MHz, 12 dB weaker: faint across 250 kHz, clear in a sweep's narrow bins.
+    assert!(power(284.7e6, 0.0) > 1.15 * quiet, "{} {quiet}", power(284.7e6, 0.0));
+    let (far, near) = (power(382.3125e6, 120.5), power(382.3125e6, 179.5));
+    assert!(near > 30.0 * quiet && near > 30.0 * far, "{far} {near} {quiet}");
+}
+
+/// What a receiver `off` Hz from the centre of the demo tuned to `hz` at `rate` gets: mixed down and
+/// decimated by `factor`, as the session does.
+fn channel(hz: f64, rate: f64, off: f64, factor: usize, start: f64, secs: f64) -> Vec<Complex32> {
+    let mut iq = tuned(hz, rate, start, secs);
+    sdr_dsp::Nco::new(off, rate).mix(&mut iq);
+    let mut out = Vec::new();
+    sdr_dsp::Decimator::new(factor).process(&iq, &mut out);
+    out
+}
+
+/// The AM test card on 434.25 MHz locks, and the 433 MHz devices beside it still decode: the ISM
+/// card's receiver at 433.92 MHz with 434.25 MHz in its 2.048 MS/s span, and the remote on 434.42.
+#[test]
+fn amateur_tv_on_70cm() {
+    let rate = 4e6;
+    let ev = decode(sdr_ch_atv::register, "atv", serde_json::json!({ "demod": "am" }), rate, &tuned(434.25e6, rate, 0.0, 0.3));
+    let status = of_kind(&ev, "atv_status").pop().cloned().unwrap_or_default();
+    assert!(status["standard"] == "625/50" && status["v_locked"] == true, "{status}");
+    let protocols = |ev: &[Value]| of_kind(ev, "ism").iter().map(|d| d["protocol"].clone()).collect::<Vec<_>>();
+    let ev = decode(sdr_ch_ism::register, "ism", Value::Null, 256e3, &channel(433.408e6, 2.048e6, 512e3, 8, 0.0, 8.0));
+    assert!(["alecto_v3", "newkaku"].iter().all(|p| protocols(&ev).contains(&(*p).into())), "{ev:?}");
+    // Its sidebands stay below the pulse detector: no flood of undecodable bursts.
+    assert!(of_kind(&ev, "ism_raw").len() < 10, "{ev:?}");
+    let ev = decode(sdr_ch_ism::register, "ism", Value::Null, 250e3, &tuned(434.42e6, 250e3, 6.5, 1.5));
+    assert!(protocols(&ev).contains(&"newkaku".into()), "{ev:?}");
+}
+
+/// The kinds only [`scenes::everywhere`] makes, each through its decoder.
+#[test]
+fn everywhere_kinds_decode() {
+    let first = |register: fn(&mut Registry), id: &str, settings: Value, rate: f64, iq: &[Complex32], kind: &str| {
+        of_kind(&decode(register, id, settings, rate, iq), kind).first().map(|p| (*p).clone()).unwrap_or_default()
+    };
+    let z = first(sdr_ch_packets::register, "zigbee", Value::Null, 4e6, &tuned(2480e6, 4e6, 0.2, 0.2), "zigbee");
+    assert_eq!(z["id"], "PAN 1A62 · 0x0001", "{z}");
+    let b = first(sdr_ch_packets::register, "ble_adv", Value::Null, 4e6, &tuned(2426e6, 4e6, 0.0, 0.1), "ble_adv");
+    assert_eq!(b["channel"], 38, "{b}");
+    let m = first(sdr_ch_packets::register, "wmbus", Value::Null, 409.6e3, &tuned(868.3e6, 409.6e3, 9.8, 0.5), "wmbus");
+    assert_eq!((m["protocol"].as_str(), m["id"].as_str()), (Some("wM-Bus S1"), Some("DEM 16180339")), "{m}");
+    let mc = first(sdr_ch_lora::register, "lora", serde_json::json!({ "preset": "MeshCore EU/UK Narrow" }), 1e6, &tuned(869.618e6, 1e6, 7.9, 1.4), "mesh");
+    assert_eq!((mc["kind"].as_str(), mc["name"].as_str()), (Some("advert"), Some("RustSDR demo")), "{mc}");
+    let d = first(sdr_ch_fsk::register, "dsc", serde_json::json!({ "preset": "MF/HF" }), 250e3, &tuned(2185.8e3, 250e3, 1.5, 9.0), "dsc");
+    assert_eq!(d["from_mmsi"], 219_876_540, "{d}");
+    let ev = decode(sdr_ch_fsk::register, "rtty", serde_json::json!({ "preset": "DWD" }), 250e3, &tuned(10.099e6, 250e3, 0.0, 6.0));
+    let text: String = of_kind(&ev, "rtty").iter().filter_map(|p| p["text"].as_str()).collect();
+    assert!(text.contains("DEMO WEATHER"), "{text:?}");
+    let ens = first(sdr_ch_dab::register, "dab", serde_json::json!({}), 2.048e6, &tuned(239.2e6, 2.048e6, 0.37, 1.5), "dab_ensemble");
+    assert_eq!(ens["label"], "RustSDR DAB", "{ens}");
+}
+
+/// FM SSTV on 145.800 MHz, and on 145.500 MHz the picture and then the tone calls.
+#[test]
+fn two_metre_sstv_and_tone_calls() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_sstv::register, "sstv", serde_json::json!({ "demod": "fm" }), rate, &tuned(145.8e6, rate, 0.0, 3.0));
+    assert_eq!(of_kind(&ev, "picture").first().map(|p| p["mode"].clone()), Some("Robot 36".into()), "{ev:?}");
+    let e = scenes::everywhere::all().into_iter().find(|e| e.hz == 145.5e6).expect("2 m calling channel");
+    let picture_s = (e.build)().0 - 8.0;
+    let ev = decode(sdr_ch_tones::register, "tones", Value::Null, rate, &tuned(145.5e6, rate, picture_s + 2.0, 5.0));
+    assert!(of_kind(&ev, "dtmf").iter().any(|p| p["digits"] == "4711#"), "{ev:?}");
+}
+
+#[test]
+#[ignore = "slow in debug builds: a whole FT4 cycle"]
+fn ft4_on_20m() {
+    let ev = one_period(14.08e6, MINUTE, 16.0, 2, |clock| {
+        Box::new(sdr_ch_ft8::Ft8::new(sdr_ch_ft8::Settings { mode: ft8::Mode::Ft4 }, 250e3, clock).unwrap())
+    });
+    let texts: Vec<&str> = ev.iter().filter_map(|e| e.payload["text"].as_str()).collect();
+    assert!(texts.contains(&"CQ OZ1RST JO65"), "{ev:?}");
+}
+
+#[test]
+#[ignore = "slow in debug builds: GLONASS acquisition"]
+fn glonass_satellites() {
+    let ev = decode(sdr_ch_gnss::register, "gnss", serde_json::json!({ "preset": "glonass" }), 4e6, &tuned(1602e6, 4e6, 0.0, 1.0));
+    let g = of_kind(&ev, "gnss").pop().cloned().unwrap_or_default();
+    assert_eq!(g["clock"]["n_tracked"], 3, "{g}");
+}

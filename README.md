@@ -1,0 +1,124 @@
+# RustSDR
+
+A software-defined radio (SDR) app written in Rust: listen, look at the spectrum, and decode what is on air.
+It runs on macOS, Windows, Linux and in the browser, with RTL-SDR, HackRF and Mini SDR (MSi2500) radios, and
+more radios through SoapySDR. It is a clean-room project and receive-only, apart from JS8/FT8 through your own
+licensed transceiver.
+
+**[▶ Try it in your browser](https://rustsdr.github.io/rustsdr/)** · **[Download](https://github.com/RustSDR/rustsdr/releases)** · **[Guide](docs/guide.md)** · [Open work](TODO.md) · [Design notes](KNOWLEDGE.md)
+
+The browser version has a demo radio with signals for every decoder. USB radios work there too, over WebUSB in
+Chrome or Edge.
+
+## What it does
+
+| | |
+|---|---|
+| **Listen** | WFM with stereo and RDS, NFM, AM, SSB, CW · several receivers per radio · recording · speech-to-text transcripts |
+| **Decode** | Digital voice (DMR, P25, NXDN, D-Star, YSF, M17) with trunk following · aircraft (ADS-B, ACARS) · ships (AIS) · pagers · APRS · DAB+ and DRM radio · weather satellites · radiosondes · GPS/Galileo position · TETRA · DECT · GSM cell info · Inmarsat-C · LoRa/Meshtastic · ISM sensors · JS8, FT8 and WSPR |
+| **Watch** | 📶 Monitor: live or swept bands, signal log, rings view, overnight watch · 🛡 Sweep: find unknown transmitters in a room, compare with a saved normal, what your computer gives off · drone links and Remote ID |
+| **Identify** | Signal ID with the Signal Identification Wiki database, and the AI when nothing matches · official licence registers · harmonics and spurs grouped under their source |
+| **Space** | 🌍 Satellite passes, Doppler tracking, alarms · weather pictures · space weather |
+| **Anywhere** | `rustsdr serve`: a web receiver for other devices · `rustsdr-node`: radios on a Raspberry Pi · a command line for scripts · AI assistants through MCP |
+
+Every feature is described in the **[guide](docs/guide.md)**.
+
+## Install
+
+- **macOS:** unzip, then right-click RustSDR.app › Open the first time (the build is not signed).
+- **Windows:** unzip and run RustSDR.exe; at the SmartScreen warning choose *More info › Run anyway*. USB radios need the
+  WinUSB driver: install it with [Zadig](https://zadig.akeo.ie/) (see [WebUSB](docs/guide.md#the-browser-build-and-webusb)).
+- **Linux:** untar, then let your user open the radios without root with the udev rule from this repository:
+  `sudo install -m 0644 scripts/pi/99-rustsdr.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger`.
+  The DVB kernel driver must not hold an RTL-SDR (`rmmod dvb_usb_rtl28xxu` or blacklist it).
+- **Raspberry Pi:** see [docs/raspberry-pi.md](docs/raspberry-pi.md).
+
+On the first start the app shows a short notice: receiving some signals may be forbidden or need a licence where you
+are.
+
+## Quick start
+
+1. Start RustSDR and choose **Try the demo**, or plug in a radio and pick it on the start page.
+2. Click a signal on the spectrum or waterfall to tune to it. Pick the mode (WFM, NFM, AM…) in the top bar.
+3. Open **🔍 Decode** to start a decoder, **📶 Monitor** to watch a band, or **🛡 Sweep** to sweep a room.
+4. Radio not found? *Radio not listed or not working? Diagnose…* on the start page writes a report you can send.
+
+From the command line:
+
+```sh
+rustsdr devices                               # radios and sound outputs
+rustsdr listen -d rtlsdr -f 100.8M -m wfm     # play a station
+rustsdr serve -d rtlsdr -f 100M               # web receiver on http://127.0.0.1:8073
+```
+
+More commands are in the [guide](docs/guide.md#command-line).
+
+## Build from source
+
+Needs Rust (the version is pinned in `rust-toolchain.toml`). On Linux also install
+`libdbus-1-dev libpcap-dev libudev-dev pkg-config cmake clang`.
+
+```sh
+cargo run --release -p sdr-app                     # desktop app (add `-- demo` for the demo radio)
+cargo install --path crates/sdr-server             # the `rustsdr` command line
+(cd crates/sdr-app && trunk serve --release)       # browser build (cargo install trunk)
+cargo test --workspace
+cargo test --release -p sdr-app -- --ignored --nocapture   # real-time budget check
+scripts/macos-app.sh                               # macOS app bundle in target/release/RustSDR.app
+```
+
+### Project layout
+
+The code follows clean architecture: dependencies point inward, from the app to the domain.
+
+| Crate | Layer |
+|---|---|
+| `sdr-core` | Domain: types, ports (`Device`…), `Command`/`Event` protocol |
+| `sdr-dsp` | Leaf DSP library |
+| `sdr-plugin-api` | Plugin contract (`DevicePlugin`, `RxChannelPlugin`, `Registry`, `test_rx_channel`) |
+| `sdr-session` | Use cases: plugin host, DSP pipeline (shift → decimate → channel), spectrum |
+| `sdr-vocoder` | Speech decoders for digital voice: AMBE+2 3600x2450, D-Star AMBE 3600x2400, IMBE 7200x4400, Codec 2 3200/1600 (M17) |
+| `sdr-sat` | Satellites from TLEs: SGP4 position/track, look angles, pass prediction, Doppler, footprint (no I/O) |
+| `sdr-catalog` | Presets as JSON: the built-in `config/*.json` documents merged with the user's own files by key |
+| `sdr-rigctl` | gqrx-compatible rigctl server (lines over 1 KiB and HTTP requests are dropped) |
+| `plugins/devices/file` | IQ file playback: WAV, raw cu8/cs8/cs16/cf32; reads SDR++/gqrx file names |
+| `plugins/devices/demo` | Demo radio: tunes 100 kHz–6 GHz and generates FM, airband, Morse, RTTY, NAVTEX, DSC, JS8, FT8, WSPR, APRS, pagers (POCSAG/FLEX), DTMF/selcall, DMR, dPMR, P25, trunked DMR/Capacity Plus/P25 sites, YSF, D-Star, M17, ISM, ADS-B, ACARS/VDL2, AIS, LoRa, APT, amateur-TV (1255 MHz test card), drone links (FPV video on 5658 MHz, OFDM on 5.8 GHz, FHSS at 2.44 GHz, LoRa control at 867.5 MHz), SSTV, weather fax, a DAB ensemble (block 5A), a DRM shortwave station (3965 kHz), an Inmarsat STD-C EGC broadcast (1537.70 MHz), radiosondes, a TETRA cell, DECT bases, GNSS satellites and a GSM cell in real time |
+| `plugins/channels/radio` | WFM (stereo, RDS, 67/92 kHz SCA subcarrier with MPX view), NFM, AM, DSB, USB, LSB, CW demodulator |
+| `plugins/channels/fsk` | RTTY (auto baud/shift/polarity), NAVTEX (SITOR-B FEC), DSC (VHF channel 70 and MF/HF) |
+| `adapters/audio` | Sound output (cpal; WebAudio in the browser) |
+| `adapters/rig` | Transceiver link for JS8/FT8 transmit: rigctld or VOX, through the transmit lock |
+| `adapters/radioid` | RadioID.net amateur lists: download on request (conditional GET), ID index, repeaters (native only) |
+| `adapters/galileo` | Galileo E1-B spreading codes: taken on request from the EU's Galileo interface document, never shipped (native only) |
+| `sdr-app` | egui desktop + browser UI: spectrum, waterfall, channels |
+| `sdr-mcp` | MCP server: the tools, stdio/HTTP transports, assistant setup (`rustsdr mcp`, Settings › Assistants) |
+| `sdr-server` | The `rustsdr` command line and the web receiver (`rustsdr serve`) |
+| `sdr-node` | `rustsdr-node`: radios and decoders on a Raspberry Pi |
+
+Decoders live in `plugins/channels/`, radio drivers in `plugins/devices/`, and links to the outside world (sound,
+USB, AI, downloads) in `adapters/`. The clean-room specs every decoder is built from are in `docs/specs/`.
+
+## Credits and licensing
+
+RustSDR stands on the shoulders of these projects. Their feature sets, manuals and published protocols define what RustSDR aims to do. Thank you to their authors and communities:
+
+| Project | Original author(s) | License | Used for |
+|---|---|---|---|
+| [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) | Alexandre Rouma (Ryzerth) and contributors | GPL-3.0 | Feature reference (receiver, VFOs, modules) |
+| [SDRangel](https://github.com/f4exb/sdrangel) | Edouard Griffiths (F4EXB) and contributors | GPL-3.0 | Feature reference (channel plugins, features, REST API) |
+| [gqrx](https://github.com/gqrx-sdr/gqrx) | Alexandru Csete (OZ9AEC); maintained by the gqrx-sdr team | GPL-3.0 | Feature reference (receiver, remote control) |
+| [JS8Call](https://github.com/js8call/js8call) | Jordan Sherer (KN4CRD) and contributors | GPL-3.0 | Feature and protocol reference (JS8 messaging) |
+| [WSJT-X](https://wsjt.sourceforge.io/) / FT8 | Joe Taylor (K1JT), Steve Franke (K9AN) and the WSJT team | GPL-3.0 | JS8 is derived from FT8; the published FT8 protocol papers and the WSPR protocol description are a reference |
+| [rtl-sdr / librtlsdr](https://github.com/osmocom/rtl-sdr) | Steve Markgraf, osmocom and contributors | GPL-2.0-or-later | Hardware behaviour, documented as a clean-room spec (docs/specs/) |
+| [HackRF / libhackrf](https://github.com/greatscottgadgets/hackrf) | Michael Ossmann, Great Scott Gadgets and contributors | libhackrf: BSD-3-Clause (tools: GPL-2.0) | USB protocol reference for the HackRF driver |
+
+All names are trademarks of their respective owners. RustSDR is not affiliated with or endorsed by any of these projects.
+
+**How the licenses fit together**
+- **RustSDR's license:** RustSDR is free software under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`, see [LICENSE](LICENSE)). It is compatible with the GPL-3.0 projects above (GPLv3 section 13 allows combining GPLv3 and AGPLv3 work), with GPL-2.0-or-later code such as librtlsdr (via "or later"), and with BSD/MIT/Apache code.
+- **Network use:** if you run a modified RustSDR as a service others use over a network (for example `rustsdr serve`), the AGPL requires you to offer those users the corresponding source code. The web receiver links to the source for this reason; point that link at your modified version.
+- **Clean room:** the GPL projects above are reimplemented, not copied. Implementers never read their source code. Where no public spec exists, one person documents the hardware or protocol behaviour in plain language (`docs/specs/`) and another implements from that spec only. Every external source is logged in [KNOWLEDGE.md § Provenance](KNOWLEDGE.md#provenance-clean-room). Hardware constants (USB ids, register addresses and values) are functional facts and are recorded in the specs as such.
+- **BSD-3-Clause:** if any libhackrf code or text is ever reused, its BSD-3-Clause copyright notice is kept alongside it, as that license requires.
+- **Dependencies:** CI runs `cargo deny check licenses` ([deny.toml](deny.toml)) and fails if a dependency's license is not compatible with AGPL-3.0. Hamlib (LGPL) is used over the network via `rigctld`.
+- **JS8 data tables:** the JS8 text-compression dictionary and LDPC tables are protocol data taken from JS8Call (GPL-3.0); they are distributed under the AGPL-3.0 together with RustSDR.
+- **Galileo spreading codes:** the Galileo E1-B codes are © European Union and published in the Galileo OS SIS ICD under terms that allow using and copying them but not passing that right on. They are therefore not part of RustSDR; the app downloads the ICD from the European GNSS Service Centre only when you ask, and that copy stays under the ICD's terms.
+- **Contributions:** they are accepted under the same license (AGPL-3.0).

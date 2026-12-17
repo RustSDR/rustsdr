@@ -1,0 +1,14 @@
+[package]
+name = "js8"
+description = "JS8 (JS8Call-compatible) modem and message layer, written from docs/specs/js8.md."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+num-complex.workspace = true
+rustfft = "6"
+sdr-dsp.workspace = true
+serde.workspace = true

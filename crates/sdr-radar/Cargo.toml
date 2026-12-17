@@ -1,0 +1,17 @@
+[package]
+name = "sdr-radar"
+description = "Passive bistatic radar: ECA/NLMS clutter cancellation, cross-ambiguity map, CA-CFAR, α-β tracker, bistatic geometry and ADS-B truth. Pure Rust, no I/O beyond readers/writers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustfft = "6"
+sdr-ch-adsb = { path = "../../plugins/channels/adsb" }

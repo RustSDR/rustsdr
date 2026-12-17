@@ -1,0 +1,19 @@
+[package]
+name = "sdr-bluetooth"
+description = "The computer's own Bluetooth as a sensor: drone Remote ID and a BLE device list from advertisements (btleplug; desktop only)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-remoteid = { path = "../../crates/sdr-remoteid" }
+sdr-ch-packets = { path = "../../plugins/channels/packets" }
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+btleplug = "0.13"
+tokio = { version = "1", features = ["rt", "time"] }
+futures = "0.3"

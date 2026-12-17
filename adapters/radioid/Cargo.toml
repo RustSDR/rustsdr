@@ -1,0 +1,13 @@
+[package]
+name = "sdr-radioid"
+description = "RadioID.net's public amateur lists (DMR and NXDN IDs, DMR repeaters): download on request, offline look-ups. Native only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+# Native only: sdr-app depends on this crate only for cfg(not(target_arch = "wasm32")).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+serde_json.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }

@@ -1,0 +1,22 @@
+[
+ {
+  "name": "GSM/LTE 900 uplink: a phone or a mobile-network bug sending nearby (put your own phone in flight mode)",
+  "lo_hz": 880000000,
+  "hi_hz": 915000000
+ },
+ {
+  "name": "1.2 GHz video-sender band",
+  "lo_hz": 1200000000,
+  "hi_hz": 1300000000
+ },
+ {
+  "name": "GSM/LTE 1800 uplink: a phone or a mobile-network bug sending nearby (put your own phone in flight mode)",
+  "lo_hz": 1710000000,
+  "hi_hz": 1785000000
+ },
+ {
+  "name": "DECT: a cordless phone, baby monitor or room listener",
+  "lo_hz": 1880000000,
+  "hi_hz": 1900000000
+ }
+]

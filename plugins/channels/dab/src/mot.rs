@@ -1,0 +1,238 @@
+//! MOT slideshow (EN 300 401 §5.3.3 data groups; EN 301 234 MOT; TS 101 499 SlideShow): MSC data
+//! groups from X-PAD → segments per transport id → header + body → a JPEG or PNG slide with its
+//! name. Header mode only (each picture is one header and one body); directories, scrambled bodies
+//! and trigger times in the future are not handled (a slide shows as soon as it is complete).
+//! See docs/specs/dab.md "MOT slideshow".
+
+use crate::fec::crc_ok;
+use crate::fic::text;
+use std::collections::{BTreeMap, VecDeque};
+
+/// Largest picture kept (TS 101 499 allows 50 kB; some stations send more).
+const MAX_BODY: usize = 256 * 1024;
+/// Objects collected at once, and finished transport ids remembered (so repeats are not re-shown).
+const OBJECTS: usize = 4;
+const DONE: usize = 16;
+
+/// A finished picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slide {
+    pub name: String,
+    pub mime: &'static str,
+    pub data: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Segs {
+    parts: BTreeMap<u16, Vec<u8>>,
+    last: Option<u16>,
+}
+
+impl Segs {
+    fn put(&mut self, n: u16, last: bool, d: &[u8]) {
+        self.parts.entry(n).or_insert_with(|| d.to_vec());
+        if last {
+            self.last = Some(n);
+        }
+    }
+
+    /// All segments 0..=last, joined.
+    fn whole(&self) -> Option<Vec<u8>> {
+        let n = self.last?;
+        (0..=n).map(|k| self.parts.get(&k)).collect::<Option<Vec<_>>>().map(|v| v.into_iter().flatten().copied().collect())
+    }
+}
+
+#[derive(Default)]
+struct Obj {
+    tid: u16,
+    header: Segs,
+    body: Segs,
+}
+
+#[derive(Default)]
+pub struct Mot {
+    objs: VecDeque<Obj>,
+    done: VecDeque<u16>,
+}
+
+/// What a MOT header says about its body.
+struct Header {
+    body_size: usize,
+    content: (u8, u16),
+    name: String,
+}
+
+fn parse_header(h: &[u8]) -> Option<Header> {
+    let core = h.get(..7)?;
+    let body_size = (u32::from_be_bytes([core[0], core[1], core[2], core[3]]) >> 4) as usize;
+    let header_size = (((core[3] & 0x0F) as usize) << 9) | ((core[4] as usize) << 1) | (core[5] >> 7) as usize;
+    let content = ((core[5] >> 1) & 0x3F, (((core[5] & 1) as u16) << 8) | core[6] as u16);
+    let ext = h.get(7..header_size)?;
+    let (mut i, mut name) = (0, String::new());
+    while i < ext.len() {
+        let (pli, id) = (ext[i] >> 6, ext[i] & 0x3F);
+        i += 1;
+        let len = match pli {
+            0 => 0,
+            1 => 1,
+            2 => 4,
+            _ => {
+                let b = *ext.get(i)?;
+                i += 1;
+                if b & 0x80 == 0 {
+                    (b & 0x7F) as usize
+                } else {
+                    i += 1;
+                    (((b & 0x7F) as usize) << 8) | *ext.get(i - 1)? as usize
+                }
+            }
+        };
+        let d = ext.get(i..i + len)?;
+        if id == 0x0C && !d.is_empty() {
+            name = text(d[0] >> 4, &d[1..]);
+        }
+        i += len;
+    }
+    Some(Header { body_size, content, name })
+}
+
+/// JPEG or PNG, by the content type or else by the file's own signature.
+fn mime(content: Option<(u8, u16)>, data: &[u8]) -> Option<&'static str> {
+    match content {
+        Some((2, 1)) => Some("image/jpeg"),
+        Some((2, 3)) => Some("image/png"),
+        _ if data.starts_with(&[0xFF, 0xD8]) => Some("image/jpeg"),
+        _ if data.starts_with(&[0x89, b'P', b'N', b'G']) => Some("image/png"),
+        _ => None,
+    }
+}
+
+impl Mot {
+    /// One MSC data group from X-PAD; a slide when it completes one.
+    pub fn group(&mut self, g: &[u8]) -> Option<Slide> {
+        let (b0, len) = (*g.first()?, g.len());
+        let (ext, crc, seg, ua, kind) = (b0 & 0x80 != 0, b0 & 0x40 != 0, b0 & 0x20 != 0, b0 & 0x10 != 0, b0 & 15);
+        if !(seg && ua && (kind == 3 || kind == 4)) || (crc && !crc_ok(g)) {
+            return None;
+        }
+        let g = &g[..len - if crc { 2 } else { 0 }];
+        let mut i = 2 + if ext { 2 } else { 0 };
+        let s = u16::from_be_bytes([*g.get(i)?, *g.get(i + 1)?]);
+        let (last, n) = (s & 0x8000 != 0, s & 0x7FFF);
+        i += 2;
+        let u = *g.get(i)?;
+        let (has_tid, ulen) = (u & 0x10 != 0, (u & 15) as usize);
+        if !has_tid || ulen < 2 {
+            return None;
+        }
+        let tid = u16::from_be_bytes([*g.get(i + 1)?, *g.get(i + 2)?]);
+        i += 1 + ulen;
+        let size = (u16::from_be_bytes([*g.get(i)?, *g.get(i + 1)?]) & 0x1FFF) as usize;
+        let data = g.get(i + 2..i + 2 + size)?;
+        if self.done.contains(&tid) {
+            return None;
+        }
+        if !self.objs.iter().any(|o| o.tid == tid) {
+            if self.objs.len() == OBJECTS {
+                self.objs.pop_front();
+            }
+            self.objs.push_back(Obj { tid, ..Default::default() });
+        }
+        let o = self.objs.iter_mut().find(|o| o.tid == tid)?;
+        let set = if kind == 3 { &mut o.header } else { &mut o.body };
+        set.put(n, last, data);
+        let body = o.body.whole()?;
+        // Header mode: wait for the header; one that does not parse still lets a plain JPEG/PNG through.
+        let header = parse_header(&o.header.whole()?);
+        if body.len() > MAX_BODY || header.as_ref().is_some_and(|h| h.body_size != body.len()) {
+            self.forget(tid);
+            return None;
+        }
+        let mime = mime(header.as_ref().map(|h| h.content), &body);
+        self.forget(tid);
+        Some(Slide { name: header.map(|h| h.name).unwrap_or_default(), mime: mime?, data: body })
+    }
+
+    fn forget(&mut self, tid: u16) {
+        self.objs.retain(|o| o.tid != tid);
+        if self.done.len() == DONE {
+            self.done.pop_front();
+        }
+        self.done.push_back(tid);
+    }
+}
+
+/// MOT data groups (MSC data group format) for a picture in header mode, segments of `seg` bytes:
+/// the header group(s) first, then the body. For the test modulator and the demo.
+pub fn groups(tid: u16, name: &str, png: bool, body: &[u8], seg: usize) -> Vec<Vec<u8>> {
+    let mut ext = vec![0xC0 | 0x0C, (name.len() + 1) as u8, 4 << 4];
+    ext.extend(name.bytes());
+    ext.extend([0x80 | 0x05, 0, 0, 0, 0]); // TriggerTime: now
+    let hsize = 7 + ext.len();
+    let core = ((body.len() as u64) << 28) | ((hsize as u64) << 15) | (2 << 9) | if png { 3 } else { 1 };
+    let mut header = core.to_be_bytes()[1..].to_vec();
+    header.extend(ext);
+    let mut out = Vec::new();
+    for (kind, data) in [(3u8, &header[..]), (4, body)] {
+        let parts: Vec<&[u8]> = data.chunks(seg).collect();
+        for (n, part) in parts.iter().enumerate() {
+            let last = n + 1 == parts.len();
+            let mut g = vec![0x70 | kind, 0];
+            g.extend(((last as u16) << 15 | n as u16).to_be_bytes());
+            g.extend([0x12]);
+            g.extend(tid.to_be_bytes());
+            g.extend((part.len() as u16).to_be_bytes());
+            g.extend_from_slice(part);
+            let c = crate::fec::crc16(&g);
+            g.extend(c.to_be_bytes());
+            out.push(g);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The worked example in docs/specs/dab.md: body "ABCDE" (transport id 0x1234) and its header
+    /// (JPEG, "a.jpg", trigger now).
+    #[test]
+    fn spec_example_bytes() {
+        let body = [0x74, 0x00, 0x80, 0x00, 0x12, 0x12, 0x34, 0x00, 0x05, 0x41, 0x42, 0x43, 0x44, 0x45, 0x01, 0x7A];
+        let g = groups(0x1234, "a.jpg", false, b"ABCDE", 64);
+        assert_eq!(g[1], body);
+        assert_eq!(g[0].len(), 31);
+        assert_eq!(&g[0][..9], &[0x73, 0x00, 0x80, 0x00, 0x12, 0x12, 0x34, 0x00, 0x14]);
+        assert_eq!(&g[0][9..16], &[0x00, 0x00, 0x00, 0x50, 0x0A, 0x04, 0x01]);
+        assert_eq!(&g[0][29..], &[0xDD, 0xDB]);
+        let mut m = Mot::default();
+        assert_eq!(m.group(&g[0]), None);
+        let s = m.group(&g[1]).expect("a slide");
+        assert_eq!((s.name.as_str(), s.mime, &s.data[..]), ("a.jpg", "image/jpeg", &b"ABCDE"[..]));
+        assert_eq!(m.group(&g[1]), None, "a repeat is not shown again");
+    }
+
+    /// Segments in any order, with repeats, and a body before its header.
+    #[test]
+    fn segments_reassemble_in_any_order() {
+        let pic: Vec<u8> = [&[0x89, b'P', b'N', b'G'][..], &[7u8; 300]].concat();
+        let mut g = groups(9, "logo.png", true, &pic, 64);
+        g.reverse();
+        g.push(g[0].clone());
+        let mut m = Mot::default();
+        let slides: Vec<Slide> = g.iter().filter_map(|x| m.group(x)).collect();
+        assert_eq!(slides.len(), 1);
+        assert_eq!((slides[0].name.as_str(), slides[0].mime, slides[0].data.len()), ("logo.png", "image/png", 304));
+        // A body without its header is not shown yet.
+        let g = groups(11, "late.png", true, &pic, 64);
+        let mut m = Mot::default();
+        assert!(g.iter().skip(1).all(|x| m.group(x).is_none()));
+        assert_eq!(m.group(&g[0]).map(|s| s.name), Some("late.png".into()));
+        let mut bad = groups(10, "x.jpg", false, b"\xFF\xD8abc", 64);
+        bad[1][10] ^= 1;
+        let mut m = Mot::default();
+        assert!(bad.iter().all(|x| m.group(x).is_none()), "a bad CRC is dropped");
+    }
+}

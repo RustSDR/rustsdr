@@ -1,0 +1,75 @@
+# Decoders
+
+Background pages for every decoder and signal tool in RustSDR: what the signal is, where and when to hear it in Denmark and the rest of Europe, what you need, what RustSDR shows, what to check when nothing decodes, and legal and privacy notes. Each file is named after the decoder's id; the decoder's page in the app (click its name in the Decode tab) shows this text.
+
+## Aviation
+
+- [Aircraft map (ADS-B)](adsb.md): airliners' positions, height and speed on 1090 MHz.
+- [ACARS & VDL2](acars.md): text messages between airliners and their airlines.
+
+## Marine
+
+- [Ships (AIS)](ais.md): ship names, positions and courses on a map.
+- [NAVTEX](navtex.md): navigation and weather warnings for ships, on 518 and 490 kHz.
+- [DSC](dsc.md): digital calls between ships and coast stations, including distress alerts.
+- [Inmarsat STD-C EGC](stdc.md): maritime safety broadcasts from satellites on 1.54 GHz.
+
+## Amateur radio
+
+- [APRS](aprs.md): positions, weather and messages on 144.800 MHz.
+- [FT8 / FT4](ft8.md): weak-signal contacts on shortwave.
+- [WSPR](wspr.md): low-power propagation beacons.
+- [JS8 chat](js8.md): keyboard chat on shortwave.
+- [RTTY](rtty.md): radioteletype from amateurs and the German weather service.
+- [Morse code (CW)](cw.md): Morse to text.
+- [Pictures (SSTV, weather fax)](sstv.md): slow-scan TV and radiofax.
+
+## Digital voice
+
+- [Digital voice (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)](digital.md): who is talking, and the speech when it is not encrypted.
+- [TETRA](tetra.md): professional and emergency-service radio; cell info and unencrypted calls and messages.
+- [DECT cordless phones](dect.md): home and office cordless-phone base stations (no speech).
+
+## Broadcast and TV
+
+- [FM radio text (RDS)](rds.md): station names and radio text on FM.
+- [DAB+ digital radio](dab.md): digital radio stations in Band III.
+- [Digital TV (DVB-T)](dvbt.md): finding TV multiplexes and their settings.
+- [Analog TV and FPV video](atv.md): drone FPV cameras and amateur TV.
+- [DRM](drm.md): digital shortwave broadcasting.
+
+## Smart home, meters and mesh radio
+
+- [433 / 868 MHz devices](ism.md): weather stations, remotes, doorbells and other gadgets.
+- [Z-Wave smart home](zwave.md): Z-Wave switches, sensors and locks.
+- [Utility meters (Wireless M-Bus)](wmbus.md): water, heat, gas and electricity meters.
+- [Zigbee](zigbee.md): Zigbee lights and sensors on 2.4 GHz.
+- [Bluetooth LE adverts](ble_adv.md): phones, watches, trackers and beacons announcing themselves.
+- [LoRa · Meshtastic · MeshCore](lora.md): off-grid text messages and positions.
+
+## Weather and satellites
+
+- [Weather satellite pictures](wxsat.md): cloud pictures from Meteor-M satellites.
+- [Radiosondes](sonde.md): weather balloons' position, height and readings.
+- [Satellite navigation](gnss.md): GPS, Galileo and GLONASS satellites in view and a position fix.
+
+## Pagers and tones
+
+- [Pagers (POCSAG / FLEX)](pager.md): pager messages.
+- [DTMF & selective call](tones.md): tone signalling on FM channels.
+
+## Drones
+
+- [Drones (Remote ID)](remote_id.md): drones' electronic number plates.
+- See also [Analog TV and FPV video](atv.md) and the drone-links mode of the [📶 Monitor](activity.md).
+
+## Mobile networks
+
+- [Calibrate (clock error from GSM cells)](cellscan.md): correcting your radio's frequency with a phone mast.
+- [GSM cell info](gsm.md): what nearby GSM cells broadcast about themselves (no calls, no texts).
+
+## Tools
+
+- [What is this signal?](analysis.md): measuring an unknown signal, with an optional AI explanation.
+- [Monitor](activity.md): logging when and where signals appear in a range, or nearby Bluetooth and Wi-Fi devices.
+- [Passive radar](radar.md): aircraft and cars seen by the echoes of broadcast transmitters.

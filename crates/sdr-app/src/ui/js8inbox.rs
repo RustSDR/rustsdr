@@ -1,0 +1,226 @@
+//! JS8 inbox under the JS8 compose box (`docs/specs/js8-messaging.md` section 7): messages for the
+//! user's callsign, relays to and past it, stored messages, and the exact reply JS8Call would send.
+//! Desktop only, like the callsign in the transmit settings it uses.
+// shortcut: automatic replies would be unattended operation; left out on purpose. A reply goes out only when the user clicks Send.
+
+use super::settings::SettingsTab;
+use super::theme;
+use crate::app::{App, fmt_hz};
+use eframe::egui::{self, RichText};
+use sdr_ch_js8::js8::directed::{Inbox, Outcome, Record};
+use sdr_ch_js8::js8::{Submode, build_frames};
+use serde_json::Value;
+use std::path::PathBuf;
+
+#[derive(Default)]
+pub(crate) struct Js8Inbox {
+    inbox: Inbox,
+    loaded: bool,
+    /// Tests: the inbox file to use instead of the config folder.
+    file: Option<PathBuf>,
+}
+
+/// `HH:MM:SS` of a UTC time in seconds.
+fn hms(utc: f64) -> String {
+    let t = utc.rem_euclid(86_400.0) as u64;
+    format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
+}
+
+impl App {
+    /// Keeps the JS8 inbox in `path` instead of the config folder (for UI tests).
+    #[doc(hidden)]
+    pub fn set_js8_inbox_file(&mut self, path: PathBuf) {
+        self.js8 = Js8Inbox { file: Some(path), ..Default::default() };
+    }
+
+    /// Sets the station's callsign and locator as Settings › Transmit would (for UI tests).
+    #[doc(hidden)]
+    pub fn set_station(&mut self, call: &str, grid: &str) {
+        (self.prefs.tx.call, self.prefs.tx.grid) = (call.into(), grid.into());
+    }
+
+    /// Tests (no audio) only ever use the file they set.
+    fn js8_inbox_path(&self) -> Option<PathBuf> {
+        self.js8.file.clone().or_else(|| {
+            self.audio_enabled
+                .then(crate::app::config_dir)
+                .flatten()
+                .map(|d| d.join("js8_inbox.json"))
+        })
+    }
+
+    fn js8_load(&mut self) {
+        if std::mem::replace(&mut self.js8.loaded, true) {
+            return;
+        }
+        let Some(path) = self.js8_inbox_path() else { return };
+        let Ok(saved) = std::fs::read(&path) else { return };
+        match serde_json::from_slice(&saved) {
+            Ok(inbox) => self.js8.inbox = inbox,
+            // Damaged: moved aside (as settings.json), so the next save does not destroy it.
+            Err(e) => {
+                let bad = path.with_extension("json.bad");
+                let kept = match std::fs::rename(&path, &bad) {
+                    Ok(()) => format!("it was kept as {}", bad.display()),
+                    Err(e) => format!("could not keep a copy ({e})"),
+                };
+                self.error(format!("The JS8 inbox could not be read ({e}), so it starts empty; {kept}."));
+            }
+        }
+    }
+
+    /// Your own traffic: kept on this computer only, never sent anywhere.
+    fn js8_save(&mut self) {
+        let Some(path) = self.js8_inbox_path() else { return };
+        let json = serde_json::to_string_pretty(&self.js8.inbox).unwrap_or_default();
+        let res = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| crate::app::write_atomic(&path, json.as_bytes()));
+        if let Err(e) = res {
+            self.error(format!("Could not save the JS8 inbox to {}: {e}", path.display()));
+        }
+    }
+
+    /// A `js8` event: files it for the user's callsign.
+    pub(crate) fn js8_heard(&mut self, p: &Value) {
+        let Ok(rec) = serde_json::from_value::<Record>(p["record"].clone()) else { return };
+        self.js8_load();
+        let dial = self.tx_target("js8").map_or(0.0, |(d, _)| d);
+        let (call, grid) = (self.prefs.tx.call.clone(), self.prefs.tx.grid.clone());
+        if self.js8.inbox.take(&rec, &call, &grid) {
+            for e in self.js8.inbox.entries.iter_mut().filter(|e| e.dial_hz == 0.0) {
+                e.dial_hz = dial;
+            }
+            self.js8_save();
+        }
+    }
+
+    /// The "📥 Inbox" section of the JS8 window.
+    pub(crate) fn js8_inbox_ui(&mut self, ui: &mut egui::Ui) {
+        self.js8_load();
+        let call = self.prefs.tx.call.trim().to_uppercase();
+        let unread = self.js8.inbox.entries.iter().filter(|e| !e.read).count();
+        let title = if unread > 0 { format!("📥 Inbox ({unread} new)") } else { "📥 Inbox".to_string() };
+        let mut changed = false;
+        let mut send: Option<String> = None;
+        let can_send = self.tx_ready().is_some() && !self.tx.busy();
+        let grid = self.prefs.tx.grid.clone();
+        egui::CollapsingHeader::new(RichText::new(title).strong())
+            .id_salt("js8_inbox")
+            .default_open(true)
+            .show(ui, |ui| {
+                if call.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Set your callsign to see messages for you:").color(theme::TEXT_DIM));
+                        if ui.link("Settings › Transmit…").clicked() {
+                            self.show_settings = true;
+                            self.settings_tab = SettingsTab::Transmit;
+                        }
+                    });
+                    return;
+                }
+                let ib = &mut self.js8.inbox;
+                if ib.entries.is_empty() && ib.previews.is_empty() && ib.held.is_empty() {
+                    ui.label(RichText::new(format!("Nothing for {call} yet. Messages to you, relays and the replies JS8Call would send show here.")).color(theme::TEXT_DIM));
+                }
+                egui::ScrollArea::vertical().id_salt("js8_inbox_list").max_height(260.0).show(ui, |ui| {
+                    for (i, e) in ib.entries.iter_mut().enumerate().rev().take(50) {
+                        let mut head = format!("{} · {} · {}", e.kind.label(), e.from, hms(e.utc));
+                        if e.count > 1 {
+                            head += &format!(" · heard {}×", e.count);
+                        }
+                        if e.closed {
+                            head += " · fetched";
+                        }
+                        let text = RichText::new(head);
+                        let shown = egui::CollapsingHeader::new(if e.read { text } else { text.strong().color(theme::ACCENT) })
+                            .id_salt(("js8_entry", i))
+                            .show(ui, |ui| {
+                                let freq = if e.dial_hz > 0.0 { fmt_hz(e.dial_hz + e.offset_hz) } else { format!("{:.0} Hz", e.offset_hz) };
+                                ui.label(RichText::new(format!("to {} · {freq} · {:+} dB", e.to, e.snr)).small().color(theme::TEXT_DIM));
+                                if !e.text.is_empty() {
+                                    ui.add(egui::Label::new(RichText::new(&e.text).monospace()).wrap());
+                                }
+                                if !e.note.is_empty() {
+                                    ui.label(RichText::new(&e.note).small());
+                                }
+                                if !e.suggest.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&e.suggest).monospace());
+                                        if ui.small_button("📋 Copy").on_hover_text("Copy this command").clicked() {
+                                            ui.ctx().copy_text(e.suggest.clone());
+                                        }
+                                    });
+                                }
+                            });
+                        if shown.body_returned.is_some() && !e.read {
+                            e.read = true;
+                            changed = true;
+                        }
+                    }
+                    if !ib.held.is_empty() {
+                        theme::section(ui, "Held for others");
+                        for h in ib.held.iter_mut().rev() {
+                            ui.horizontal(|ui| {
+                                changed |= ui.checkbox(&mut h.delivered, "sent").on_hover_text("Tick once you have sent it to them (a QUERY MSG answer)").changed();
+                                ui.label(RichText::new(format!("#{} for {} from {}: {}", h.id, h.to, h.from, h.text)).monospace());
+                            });
+                        }
+                    }
+                    if !ib.previews.is_empty() {
+                        theme::section_help(ui, "What JS8Call would answer", "With its default settings JS8Call answers these by itself (after you confirm). RustSDR never does: copy the text, or click Send.");
+                    }
+                    for (i, p) in ib.previews.iter().enumerate().take(20) {
+                        ui.label(RichText::new(format!("{}  {}", hms(p.utc), p.request.replace(sdr_ch_js8::js8::message::EOT, "♦"))).monospace().small().color(theme::TEXT_DIM));
+                        let (label, text) = match &p.outcome {
+                            Outcome::Reply(t) => ("Would reply", t),
+                            Outcome::Forward(t) => ("Would forward", t),
+                            Outcome::NoReply(why) => {
+                                ui.label(format!("Would not reply: {why}"));
+                                continue;
+                            }
+                        };
+                        let frames = build_frames(text, &call, &grid, None, p.submode)
+                            .iter()
+                            .map(|f| format!("{} ({})", f.text, f.i3))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{label}:"));
+                            ui.label(RichText::new(text).monospace().strong()).on_hover_text(format!("Frames:\n{frames}"));
+                            if ui.small_button("📋 Copy").on_hover_text("Copy the reply text").clicked() {
+                                ui.ctx().copy_text(text.clone());
+                            }
+                            if can_send {
+                                let b = ui.push_id(("js8_send", i), |ui| ui.small_button("Send")).inner;
+                                if b.on_hover_text("Send this through the transmit box above, in the next period").clicked() {
+                                    send = Some(text.clone());
+                                }
+                            }
+                        });
+                        let offset = if p.hb { "a random free offset 500–1000 Hz" } else { "your own offset" };
+                        let mut how = format!("Checks passed (auto-reply on): JS8Call would send this after you confirm, on {offset}, from {} UTC", hms(p.at));
+                        if p.approximate {
+                            how += " (approximate: RustSDR does not know your idle time or JS8Call version)";
+                        }
+                        if p.submode != Submode::Normal {
+                            how += &format!(" ({})", p.submode.name());
+                        }
+                        ui.label(RichText::new(how).small().color(theme::TEXT_DIM));
+                    }
+                });
+            });
+        if changed {
+            self.js8_save();
+        }
+        if let Some(text) = send
+            && let Some((dial, mode)) = self.tx_ready()
+        {
+            self.tx.to = None;
+            self.tx.text = text.clone();
+            self.start_tx(mode, text, dial, None);
+        }
+        ui.separator();
+    }
+}

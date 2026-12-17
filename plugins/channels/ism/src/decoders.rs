@@ -1,0 +1,1138 @@
+//! Protocol decoders, the router and the identify engine.
+//!
+//! A pulse train is `[mark, gap, mark, gap, …, closing gap]` in µs, so its length (the pulse count)
+//! is twice the number of marks. The router gates on the pulse count, then on the first mark (sync
+//! hint), then tries the decoders in table order; a decoder only accepts after its own timing and
+//! checksum tests, so the first accepted decode wins.
+//!
+//! shortcut: families whose encoding, field layout or check is not stated in the protocol facts
+//! are listed for identification only, not decoded: HomeEasy EU, Eurodomest, Blyss, Conrad RSL, X10,
+//! TRC02, Home Confort, FA500, Powerfix, Koppla, Maclean, Aster, Europe, Unitec, Halemeier,
+//! LightwaveRF, R546, EMW100, SilverCrest, Velleman, Novatys, Steffen, Ningbo, Livolo, Funkbus, RTS,
+//! Brel, Bofu, HRC, Koch, Kingpin, Forest, DIYA, Gaposa, Warema, Oregon/OWL, Cresta/Hideki, Alecto
+//! V1/V2/V4/V5/1300, LaCrosse, UPM, Mebus, Auriol, Eurochron, TFA, FineOffset WH2/WH3/WH5029,
+//! Acurite, InoValley, Marimex, Krippl, Tunex, Biowin, Biltema, WT0122, Firstline, RFTech,
+//! Renkforce, BL999, SL109, FT004, F007, RFXmeter, Revolt, Beurer, X2D, the 67-bit rolling-code
+//! variant, and smoke/doorbell/PIR models with no stated frame. Add each when its frame is known
+//! (ideally from a capture).
+
+use crate::tpms;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decoded {
+    pub protocol: &'static str,
+    pub id: String,
+    pub channel: Option<String>,
+    pub cmd: Option<String>,
+    pub values: Map<String, Value>,
+}
+
+impl Decoded {
+    pub(crate) fn new(protocol: &'static str, id: String) -> Self {
+        Self {
+            protocol,
+            id,
+            channel: None,
+            cmd: None,
+            values: Map::new(),
+        }
+    }
+    fn channel(mut self, c: impl ToString) -> Self {
+        self.channel = Some(c.to_string());
+        self
+    }
+    fn cmd(mut self, c: impl ToString) -> Self {
+        self.cmd = Some(c.to_string());
+        self
+    }
+    pub(crate) fn value(mut self, k: &str, v: Value) -> Self {
+        self.values.insert(k.into(), v);
+        self
+    }
+}
+
+/// Nominal bit timing, for the identify engine: PWM = bit in the mark width, PPM = in the gap width.
+#[derive(Debug, Clone, Copy)]
+pub enum Timing {
+    Pwm(u32, u32),
+    Ppm(u32, u32),
+    Any,
+}
+
+pub type DecodeFn = fn(&[u32]) -> Option<Decoded>;
+
+pub struct Proto {
+    pub name: &'static str,
+    /// Accepted pulse counts (inclusive ranges).
+    pub counts: &'static [(usize, usize)],
+    /// Accepted first-mark width (µs), if the frame starts with a sync mark.
+    pub sync: Option<(u32, u32)>,
+    pub timing: Timing,
+    pub decode: Option<DecodeFn>,
+}
+
+pub(crate) const fn p(
+    name: &'static str,
+    counts: &'static [(usize, usize)],
+    sync: Option<(u32, u32)>,
+    timing: Timing,
+    decode: Option<DecodeFn>,
+) -> Proto {
+    Proto {
+        name,
+        counts,
+        sync,
+        timing,
+        decode,
+    }
+}
+
+use Timing::*;
+
+/// Decoders in priority order (specific before generic), then identify-only entries.
+pub static PROTOCOLS: &[Proto] = &[
+    p(
+        "newkaku",
+        &[(130, 132), (146, 148)],
+        None,
+        Ppm(275, 1375),
+        Some(newkaku),
+    ),
+    p(
+        "dooya_v4",
+        &[(130, 132)],
+        Some((3900, 5700)),
+        Pwm(300, 600),
+        Some(dooya_v4),
+    ),
+    p("kambrook", &[(96, 96)], None, Pwm(300, 600), Some(kambrook)),
+    p(
+        "conrad_pool",
+        &[(80, 82)],
+        None,
+        Pwm(1800, 5500),
+        Some(conrad_pool),
+    ),
+    p(
+        "alecto_v3",
+        &[(92, 98), (126, 126)],
+        None,
+        Any,
+        Some(alecto_v3),
+    ),
+    p(
+        "rolling_code",
+        &[(140, 200)],
+        None,
+        Pwm(400, 800),
+        Some(rolling_code),
+    ),
+    p("tr009", &[(32, 32)], None, Pwm(300, 870), Some(tr009)),
+    p("arc", &[(50, 50)], None, Pwm(350, 1050), Some(arc)),
+    p("pt2262", &[(50, 50)], None, Pwm(350, 1050), Some(pt2262)),
+    p("ev1527", &[(50, 50)], None, Pwm(350, 1050), Some(ev1527)),
+    p("ht6p20", &[(58, 58)], None, Any, Some(ht6p20)),
+    p("bosch", &[(38, 38)], None, Any, Some(bosch)),
+    // Identify only (see the shortcut note at the top).
+    p("homeeasy_eu", &[(116, 116), (130, 130)], None, Any, None),
+    p("eurodomest", &[(50, 50)], None, Any, None),
+    p("blyss", &[(106, 106)], None, Any, None),
+    p("conrad_rsl", &[(66, 68)], None, Any, None),
+    p("x10", &[(66, 69), (84, 86)], None, Any, None),
+    p("trc02", &[(138, 168), (180, 186)], None, Any, None),
+    p("home_confort", &[(100, 100)], None, Any, None),
+    p(
+        "fa500",
+        &[(26, 26), (58, 58)],
+        Some((2000, 20_000)),
+        Any,
+        None,
+    ),
+    p("powerfix", &[(42, 44)], None, Any, None),
+    p("ikea_koppla", &[(36, 52)], None, Any, None),
+    p("maclean", &[(84, 91)], None, Any, None),
+    p("aster", &[(26, 26)], None, Pwm(270, 600), None),
+    p("europe", &[(52, 52)], None, Pwm(450, 840), None),
+    p("unitec", &[(50, 50)], None, Pwm(345, 615), None),
+    p("halemeier", &[(50, 50)], None, Pwm(345, 615), None),
+    p("lightwave", &[(144, 144)], None, Any, None),
+    p("r546", &[(84, 84)], None, Any, None),
+    p("emw100", &[(104, 106)], None, Pwm(330, 660), None),
+    p("silvercrest", &[(62, 66)], None, Any, None),
+    p("velleman", &[(66, 66)], None, Pwm(450, 720), None),
+    p("novatys", &[(138, 138)], None, Any, None),
+    p("steffen", &[(52, 52)], None, Pwm(400, 930), None),
+    p("ningbo", &[(132, 132)], Some((1980, 3630)), Any, None),
+    p("livolo", &[(23, 48)], None, Pwm(100, 300), None),
+    p("funkbus", &[(65, 80)], None, Any, None),
+    p("rts", &[(76, 112), (290, 290), (511, 511)], None, Any, None),
+    p(
+        "brel_motor",
+        &[(82, 82)],
+        Some((3990, 10_000)),
+        Pwm(300, 600),
+        None,
+    ),
+    p("bofu_motor", &[(82, 86)], None, Any, None),
+    p("hrc_motor", &[(98, 100)], None, Pwm(300, 600), None),
+    p("koch", &[(113, 117)], None, Pwm(300, 780), None),
+    p("kingpin", &[(114, 114)], None, Pwm(390, 780), None),
+    p("forest", &[(48, 50)], None, Pwm(700, 1300), None),
+    p("diya", &[(122, 122)], None, Pwm(500, 1100), None),
+    p(
+        "gaposa",
+        &[(130, 130)],
+        Some((1980, 3030)),
+        Pwm(400, 840),
+        None,
+    ),
+    p("warema", &[(48, 50)], None, Pwm(420, 840), None),
+    p("liwin", &[(272, 272)], None, Any, None),
+    p("oregon", &[(50, 290)], None, Any, None),
+    p("cresta", &[(124, 284)], None, Any, None),
+    p("alecto_v1", &[(74, 74)], None, Ppm(1000, 2000), None),
+    p(
+        "alecto_v5",
+        &[(126, 130), (142, 144)],
+        None,
+        Pwm(300, 600),
+        None,
+    ),
+    p("alecto_1300", &[(132, 132)], None, Ppm(1050, 2010), None),
+    p("alecto_v2", &[(284, 286)], None, Any, None),
+    p("globaltronics", &[(74, 78)], None, Any, None),
+    p("lacrosse_v2", &[(102, 102)], None, Any, None),
+    p(
+        "lacrosse_v3",
+        &[
+            (82, 82),
+            (92, 92),
+            (112, 112),
+            (122, 122),
+            (132, 132),
+            (152, 152),
+            (162, 162),
+        ],
+        None,
+        Any,
+        None,
+    ),
+    p("lacrosse_v4b", &[(82, 82), (88, 90)], None, Any, None),
+    p("upm_esic", &[(46, 58)], None, Any, None),
+    p("mebus", &[(58, 58)], None, Any, None),
+    p("auriol", &[(66, 66)], None, Any, None),
+    p("auriol_v3", &[(82, 82)], None, Any, None),
+    p("eurochron", &[(148, 150)], None, Any, None),
+    p("tfa", &[(136, 136)], None, Any, None),
+    p("fineoffset", &[(100, 100), (112, 112)], None, Any, None),
+    p(
+        "wh3",
+        &[(108, 108), (112, 112), (118, 118)],
+        None,
+        Any,
+        None,
+    ),
+    p("wh5029", &[(192, 192)], None, Any, None),
+    p("acurite", &[(176, 292)], None, Any, None),
+    p("acurite_v2", &[(122, 124)], None, Any, None),
+    p("acurite_v3", &[(82, 82)], None, Any, None),
+    p("acurite_899", &[(272, 272)], None, Any, None),
+    p("inovalley", &[(86, 86)], None, Any, None),
+    p("marimex", &[(76, 76)], None, Any, None),
+    p("krippl", &[(90, 90)], None, Pwm(300, 600), None),
+    p("tunex", &[(74, 76)], None, Ppm(780, 1785), None),
+    p("biowin", &[(84, 84)], None, Ppm(1740, 3800), None),
+    p("biltema", &[(44, 44)], None, Ppm(630, 2100), None),
+    p("wt0122", &[(98, 100)], None, Any, None),
+    p("firstline", &[(50, 50)], None, Ppm(2115, 3750), None),
+    p("rftech", &[(50, 50)], None, Ppm(1980, 3990), None),
+    p("renkforce", &[(74, 74)], None, Ppm(870, 1920), Some(renkforce)),
+    p("bl999", &[(74, 74)], None, Any, None),
+    p("sl109", &[(78, 78)], None, Any, None),
+    p("ft004", &[(92, 94)], None, Any, None),
+    p("f007", &[(98, 98), (280, 321)], None, Pwm(300, 600), None),
+    p("rfxmeter", &[(98, 100)], None, Any, None),
+    p("revolt", &[(210, 210)], None, Any, None),
+    p("beurer", &[(168, 178)], None, Pwm(500, 840), None),
+];
+
+fn gated(x: &Proto, p: &[u32]) -> bool {
+    let n = p.len();
+    x.counts.iter().any(|&(lo, hi)| (lo..=hi).contains(&n))
+        && x.sync
+            .is_none_or(|(lo, hi)| p.first().is_some_and(|m| (lo..=hi).contains(m)))
+}
+
+fn enabled(x: &Proto, disabled: &[String]) -> bool {
+    !disabled.iter().any(|d| d.eq_ignore_ascii_case(x.name))
+}
+
+/// These protocols, then the tyre sensors.
+fn all() -> impl Iterator<Item = &'static Proto> {
+    PROTOCOLS.iter().chain(tpms::PROTOCOLS)
+}
+
+/// Pulse-count gate → sync hint → decoders in priority order; the first accepted decode wins.
+/// `key` hashes tyre-sensor IDs (see [`tpms`]): use one per receiver.
+pub fn route(p: &[u32], disabled: &[String], key: &tpms::Key) -> Option<Decoded> {
+    all()
+        .filter(|x| enabled(x, disabled) && gated(x, p))
+        .find_map(|x| x.decode.and_then(|d| d(p)))
+        .map(|d| tpms::hide_id(key, d))
+}
+
+/// A burst holding a frame several times (most sensors repeat theirs with only a few ms between,
+/// shorter than the gap that ends a burst): split it at its pauses and decode each part. Each
+/// pause length of 2 ms or more is tried as the separator; the split that decodes most wins.
+pub fn route_frames(p: &[u32], disabled: &[String], key: &tpms::Key) -> Vec<Decoded> {
+    let mut pauses: Vec<u32> = p.iter().skip(1).step_by(2).copied().filter(|&g| g >= 2000).collect();
+    pauses.sort_unstable_by(|a, b| b.cmp(a));
+    pauses.dedup_by(|a, b| *a * 10 >= *b * 9);
+    let mut best = Vec::new();
+    for &pause in pauses.iter().take(8) {
+        let cut = pause * 9 / 10;
+        let (mut start, mut found) = (0, Vec::new());
+        for i in (1..p.len()).step_by(2) {
+            if p[i] >= cut {
+                found.extend(route(&p[start..=i], disabled, key));
+                start = i + 1;
+            }
+        }
+        if found.len() > best.len() {
+            best = found;
+        }
+    }
+    best
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Guess {
+    pub protocol: String,
+    /// 0–100.
+    pub score: u32,
+}
+
+/// Ranks candidate protocols for an undecoded burst: pulse count (exact 40, within 4: 15), first
+/// mark sync (20), timing (up to 40: share of marks (PWM) or gaps (PPM) within ±25 % of nominal).
+pub fn identify(p: &[u32]) -> Vec<Guess> {
+    let n = p.len();
+    let within = |v: u32, nominal: u32| v.abs_diff(nominal) * 4 <= nominal;
+    let share = |vals: &[u32], s: u32, l: u32| {
+        let ok = vals
+            .iter()
+            .filter(|&&v| within(v, s) || within(v, l))
+            .count();
+        ok as f64 / vals.len().max(1) as f64
+    };
+    let marks: Vec<u32> = p.iter().step_by(2).copied().collect();
+    let gaps: Vec<u32> = p
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .take((n / 2).saturating_sub(1))
+        .copied()
+        .collect();
+    let mut g: Vec<Guess> = all()
+        .filter_map(|x| {
+            let count = if x.counts.iter().any(|&(lo, hi)| (lo..=hi).contains(&n)) {
+                40
+            } else if x.counts.iter().any(|&(lo, hi)| n + 4 >= lo && n <= hi + 4) {
+                15
+            } else {
+                return None;
+            };
+            let sync = if x.sync.is_some_and(|(lo, hi)| (lo..=hi).contains(&p[0])) {
+                20
+            } else {
+                0
+            };
+            let timing = match x.timing {
+                Pwm(s, l) => 40.0 * share(&marks, s, l),
+                Ppm(s, l) => 40.0 * share(&gaps, s, l),
+                Any => 0.0,
+            };
+            Some(Guess {
+                protocol: x.name.into(),
+                score: count + sync + timing.round() as u32,
+            })
+        })
+        .collect();
+    g.sort_by_key(|a| std::cmp::Reverse(a.score));
+    g.truncate(5);
+    g
+}
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+
+fn median(mut v: Vec<u32>) -> u32 {
+    v.sort_unstable();
+    v.get(v.len() / 2).copied().unwrap_or(0)
+}
+
+/// Bits, MSB first, as an integer.
+pub(crate) fn word(bits: &[bool]) -> u64 {
+    bits.iter().fold(0, |a, &b| (a << 1) | b as u64)
+}
+
+/// Bits, MSB first in each byte.
+pub(crate) fn bytes(bits: &[bool]) -> Vec<u8> {
+    bits.chunks(8).map(|c| word(c) as u8).collect()
+}
+
+/// CRC-8, MSB first, init 0.
+pub fn crc8(data: &[u8], poly: u8) -> u8 {
+    data.iter().fold(0u8, |mut c, &b| {
+        c ^= b;
+        for _ in 0..8 {
+            c = if c & 0x80 != 0 {
+                (c << 1) ^ poly
+            } else {
+                c << 1
+            };
+        }
+        c
+    })
+}
+
+/// (mark, gap) pairs.
+fn pairs(p: &[u32]) -> impl Iterator<Item = (u32, u32)> + '_ {
+    p.as_chunks::<2>().0.iter().map(|&[m, g]| (m, g))
+}
+
+/// `n` bits of the generic remote-chip shape: each bit is a (mark, gap) pair of period 4T, a long
+/// mark (3T + T) = 1 and a short mark (T + 3T) = 0, followed by a short sync mark and the closing gap.
+fn chip_bits(p: &[u32], n: usize) -> Option<Vec<bool>> {
+    if p.len() != 2 * n + 2 {
+        return None;
+    }
+    let period = median(pairs(&p[..2 * n]).map(|(m, g)| m + g).collect());
+    if !(600..=2800).contains(&period) {
+        return None;
+    }
+    let bits = pairs(&p[..2 * n])
+        .map(|(m, g)| {
+            let ok = (m + g).abs_diff(period) * 3 <= period && m.max(g) >= 2 * m.min(g);
+            ok.then_some(m > g)
+        })
+        .collect::<Option<Vec<bool>>>()?;
+    (p[2 * n] * 2 < period).then_some(bits)
+}
+
+/// The 12 tri-state symbols of a PT2262-type frame: bit pairs 00 = '0', 11 = '1', 01 = 'F'.
+fn trits(p: &[u32]) -> Option<Vec<char>> {
+    chip_bits(p, 24)?
+        .chunks(2)
+        .map(|b| match (b[0], b[1]) {
+            (false, false) => Some('0'),
+            (true, true) => Some('1'),
+            (false, true) => Some('F'),
+            (true, false) => None,
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Decoders
+
+/// ARC / Kaku code wheel: tri-state frame using only 0 and F. House = trits 0–3, unit = trits 4–7
+/// (F = 1, first trit = LSB), last trit = command (F = ON).
+fn arc(p: &[u32]) -> Option<Decoded> {
+    let t = trits(p)?;
+    if t.contains(&'1') {
+        return None;
+    }
+    let val = |r: &[char]| {
+        r.iter()
+            .enumerate()
+            .fold(0u8, |a, (i, &c)| a | (((c == 'F') as u8) << i))
+    };
+    let house = (b'A' + val(&t[0..4])) as char;
+    let unit = val(&t[4..8]) + 1;
+    Some(
+        Decoded::new("arc", house.to_string())
+            .channel(unit)
+            .cmd(if t[11] == 'F' { "ON" } else { "OFF" }),
+    )
+}
+
+/// PT2262-type tri-state encoder: the 12-symbol code is the ID.
+fn pt2262(p: &[u32]) -> Option<Decoded> {
+    let t = trits(p)?;
+    t.contains(&'1')
+        .then(|| Decoded::new("pt2262", t.iter().collect()))
+}
+
+/// EV1527 learning code: 20-bit address + 4 data bits.
+fn ev1527(p: &[u32]) -> Option<Decoded> {
+    let v = word(&chip_bits(p, 24)?);
+    Some(Decoded::new("ev1527", format!("{:05X}", v >> 4)).channel(format!("{:X}", v & 0xF)))
+}
+
+/// HT6P20: 28 PWM bits; the whole code is reported.
+fn ht6p20(p: &[u32]) -> Option<Decoded> {
+    let v = word(&chip_bits(p, 28)?);
+    Some(Decoded::new("ht6p20", format!("{v:07X}")))
+}
+
+/// NewKaku / AC: optional start (T, ~10T), then 32 (or 36 with dim) bits of 4 pulses — 0 = T,T,T,5T;
+/// 1 = T,5T,T,T; dim marker = T,T,T,T in the on/off position — then a stop mark.
+/// Fields: address 26 b, group 1 b, on/off 1 b, unit 4 b, [dim 4 b].
+fn newkaku(p: &[u32]) -> Option<Decoded> {
+    let t = median(p.iter().step_by(2).copied().collect());
+    if !(150..=500).contains(&t) {
+        return None;
+    }
+    let start = if p[1] > 6 * t { 2 } else { 0 };
+    let body = &p[start..p.len() - 2];
+    if body.len() != 128 && body.len() != 144 {
+        return None;
+    }
+    let short = |x: u32| x * 2 < 5 * t;
+    let long = |x: u32| x > 3 * t && x < 8 * t;
+    let mut bits = Vec::with_capacity(36);
+    let mut dim = false;
+    for (k, q) in body.as_chunks::<4>().0.iter().enumerate() {
+        if !short(q[0]) || !short(q[2]) {
+            return None;
+        }
+        bits.push(match (short(q[1]), long(q[1]), short(q[3]), long(q[3])) {
+            (true, _, _, true) => false,
+            (_, true, true, _) => true,
+            (true, _, true, _) if k == 27 && body.len() == 144 => {
+                dim = true;
+                false
+            }
+            _ => return None,
+        });
+    }
+    if !short(p[p.len() - 2]) || (body.len() == 144) != dim {
+        return None;
+    }
+    let addr = word(&bits[..26]);
+    let group = bits[26];
+    let unit = word(&bits[28..32]);
+    let cmd = match (dim, group, bits[27]) {
+        (true, ..) => "DIM",
+        (_, true, true) => "ALLON",
+        (_, true, false) => "ALLOFF",
+        (_, false, true) => "ON",
+        (_, false, false) => "OFF",
+    };
+    let mut d = Decoded::new("newkaku", format!("{addr:07X}"))
+        .channel(unit)
+        .cmd(cmd);
+    if dim {
+        d = d.value("dim", json!(word(&bits[32..36])));
+    }
+    Some(d)
+}
+
+/// Kambrook: 48 PWM bits (mark ≥ 420 µs = 1), MSB first: sync 0x55, address 24 b, command 8 b,
+/// trailer 0xFF. Channel letter = command >> 4, sub-channel from bits 1–3, state = bit 0.
+fn kambrook(p: &[u32]) -> Option<Decoded> {
+    let bits: Vec<bool> = p.iter().step_by(2).map(|&m| m >= 420).collect();
+    if p.iter().step_by(2).any(|&m| m > 1500) {
+        return None;
+    }
+    let b = bytes(&bits);
+    if b[0] != 0x55 || b[5] != 0xFF {
+        return None;
+    }
+    let addr = (b[1] as u32) << 16 | (b[2] as u32) << 8 | b[3] as u32;
+    let cmd = b[4];
+    let on = cmd & 1 == 1;
+    let sub = ((cmd >> 1) & 7) + 1 - (!on) as u8;
+    let letter = (b'A' + (cmd >> 4)) as char;
+    Some(
+        Decoded::new("kambrook", format!("{addr:06X}"))
+            .channel(format!("{letter}{sub}"))
+            .cmd(if on { "ON" } else { "OFF" }),
+    )
+}
+
+/// Bosch-type remote: 18 bits from (gap, following mark) pairs, bit = mark < gap, every pulse
+/// < 840 µs. ID = bits 17–3 (15 b), switch code = bits 2–0.
+fn bosch(p: &[u32]) -> Option<Decoded> {
+    let mut v = 0u32;
+    for j in 1..=18 {
+        let (g, m) = (p[2 * j - 1], p[2 * j]);
+        if g >= 840 || m >= 840 || m.max(g) * 2 < m.min(g) * 3 {
+            return None;
+        }
+        v = (v << 1) | (m < g) as u32;
+    }
+    let sw = v & 7;
+    let switch = match sw {
+        6 => 0,
+        2 | 4 => 1,
+        _ => 2,
+    };
+    let cmd = match sw {
+        4 => "UP".into(),
+        2 => "DOWN".into(),
+        5 | 6 => "ON".into(),
+        1 => "OFF".into(),
+        x => format!("{x:X}"),
+    };
+    Some(
+        Decoded::new("bosch", format!("{:04X}", (v >> 3) & 0x7FFF))
+            .channel(switch)
+            .cmd(cmd),
+    )
+}
+
+/// TR009: 16 PWM bits (mark 780–960 µs = 1, < 420 µs = 0); check (v >> 10) & 0x1F == 0x0D.
+/// ID = high byte, switch = low byte.
+/// 36 bits by gap width (≈ 0.9 ms = 0, ≈ 1.9 ms = 1) after ≈ 0.5 ms marks, then a mark and a
+/// ≈ 3.9 ms pause: ID 12 b, temperature 12 b signed in 0.1 °C, fixed 0xF, humidity 8 b (%).
+/// Seen on the air from cheap thermo-hygro sensors; the timing windows are wider than nominal
+/// because the slicer reads gaps a little long, and the fixed nibble and the ranges keep noise out.
+fn renkforce(p: &[u32]) -> Option<Decoded> {
+    let mut v = 0u64;
+    for j in 0..36 {
+        let (m, g) = (p[2 * j], p[2 * j + 1]);
+        if m >= 700 {
+            return None;
+        }
+        v = (v << 1)
+            | match g {
+                600..1350 => 0,
+                1350..2500 => 1,
+                _ => return None,
+            };
+    }
+    if (v >> 8) & 0xF != 0xF || p[73] < 2500 {
+        return None;
+    }
+    let raw = ((v >> 12) & 0xFFF) as i32;
+    let t = (if raw >= 0x800 { raw - 0x1000 } else { raw }) as f64 / 10.0;
+    if !(-50.0..=70.0).contains(&t) {
+        return None;
+    }
+    let mut d = Decoded::new("renkforce", format!("{:03X}", v >> 24)).value("temperature_c", json!(t));
+    let hum = v & 0xFF;
+    if hum <= 100 {
+        d = d.value("humidity", json!(hum));
+    }
+    Some(d)
+}
+
+fn tr009(p: &[u32]) -> Option<Decoded> {
+    let bits = p
+        .iter()
+        .step_by(2)
+        .map(|&m| match m {
+            0..420 => Some(false),
+            780..=960 => Some(true),
+            _ => None,
+        })
+        .collect::<Option<Vec<bool>>>()?;
+    let v = word(&bits) as u32;
+    ((v >> 10) & 0x1F == 0x0D).then(|| {
+        Decoded::new("tr009", format!("{:02X}", v >> 8)).channel(format!("{:02X}", v & 0xFF))
+    })
+}
+
+/// Conrad 9771 pool thermometer: 40 PWM bits (mark > 4980 µs = 1, ≤ 2280 µs = 0), first 8 bits 0,
+/// nibble at bit 4 = 1. ID = bits 39–24, temperature = bits 23–14 − 500, in 0.1 °C.
+fn conrad_pool(p: &[u32]) -> Option<Decoded> {
+    [0, 2]
+        .iter()
+        .filter(|&&o| p.len() >= o + 80)
+        .find_map(|&o| {
+            let q = &p[o..o + 80];
+            let bits = pairs(q)
+                .enumerate()
+                .map(|(k, (m, g))| {
+                    let last = k == 39;
+                    if m > 4980 && (last || g <= 4980) {
+                        Some(true)
+                    } else if m <= 2280 && (last || g >= 2280) {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Option<Vec<bool>>>()?;
+            let v = word(&bits);
+            if v >> 32 != 0 || (v >> 4) & 0xF != 1 {
+                return None;
+            }
+            let temp = ((v >> 14) & 0x3FF) as i32 - 500;
+            Some(
+                Decoded::new("conrad_pool", format!("{:04X}", (v >> 24) & 0xFFFF))
+                    .value("temperature_c", json!(temp as f64 / 10.0)),
+            )
+        })
+}
+
+/// Alecto V3 / Fine Offset family: PWM, the frame is the last 40 bits (5 bytes), byte 4 =
+/// CRC-8 (poly 0x31) of bytes 0–3. Layout: type 4 b, ID 8 b, temperature 12 b (bit 11 = sign,
+/// 0.1 °C), humidity 8 b. Which mark width is 1 is not stated: both polarities are tried, the CRC decides.
+fn alecto_v3(p: &[u32]) -> Option<Decoded> {
+    let marks: Vec<u32> = p.iter().step_by(2).copied().collect();
+    let (lo, hi) = (*marks.iter().min()?, *marks.iter().max()?);
+    if hi < lo * 3 / 2 || hi > 3000 {
+        return None;
+    }
+    let thr = (lo + hi) / 2;
+    let bits: Vec<bool> = marks[marks.len() - 40..].iter().map(|&m| m > thr).collect();
+    [false, true].iter().find_map(|&inv| {
+        let b = bytes(&bits.iter().map(|&x| x ^ inv).collect::<Vec<_>>());
+        if crc8(&b[..4], 0x31) != b[4] || b[..4].iter().all(|&x| x == 0) {
+            return None;
+        }
+        let id = (b[0] & 0x0F) << 4 | b[1] >> 4;
+        let raw = ((b[1] & 0x0F) as i32) << 8 | b[2] as i32;
+        let temp = if raw & 0x800 != 0 {
+            -(raw & 0x7FF)
+        } else {
+            raw
+        };
+        Some(
+            Decoded::new("alecto_v3", format!("{id:02X}"))
+                .value("temperature_c", json!(temp as f64 / 10.0))
+                .value("humidity", json!(b[3])),
+        )
+    })
+}
+
+/// Dooya v4 blinds: sync mark 3900–5700 µs + gap, then 64 PWM bits (300/600 µs) = 8 bytes;
+/// sum(bytes 0–6) mod 256 = byte 7. ID = bytes 0–3, switch = byte 4, command code = byte 5.
+fn dooya_v4(p: &[u32]) -> Option<Decoded> {
+    let data = &p[2..130];
+    if data.iter().step_by(2).any(|&m| m > 1000) {
+        return None;
+    }
+    [false, true].iter().find_map(|&inv| {
+        let bits: Vec<bool> = data.iter().step_by(2).map(|&m| (m >= 450) ^ inv).collect();
+        let b = bytes(&bits);
+        let sum = b[..7].iter().fold(0u8, |a, &x| a.wrapping_add(x));
+        (sum == b[7]).then(|| {
+            Decoded::new(
+                "dooya_v4",
+                format!("{:02X}{:02X}{:02X}{:02X}", b[0], b[1], b[2], b[3]),
+            )
+            .channel(format!("{:02X}", b[4]))
+            .value("code", json!(b[5]))
+        })
+    })
+}
+
+/// Rolling-code remotes and alarm sensors (ID only): preamble of equal pulses, a long header gap,
+/// then 66 PWM bits of period 3T (T mark = 1, 2T mark = 0), LSB first: hop 32 b (encrypted, kept
+/// opaque), serial 28 b (the ID), button 4 b, battery-low 1 b, last bit 1 b.
+fn rolling_code(p: &[u32]) -> Option<Decoded> {
+    let t = median(p[..16].to_vec());
+    if !(150..=1000).contains(&t) {
+        return None;
+    }
+    // Header gap: the first gap well over T after at least 8 preamble pairs.
+    let h = (1..p.len().min(80)).step_by(2).find(|&i| p[i] > 4 * t)?;
+    if h < 15 || p[..h].iter().any(|&x| x.abs_diff(t) * 2 > t) || p.len() < h + 1 + 132 {
+        return None;
+    }
+    let data = &p[h + 1..h + 1 + 132];
+    // Within ±40 % of n·T.
+    let near = |x: u32, n: u32| x.abs_diff(n * t) * 5 <= 2 * n * t;
+    let mut v: u128 = 0;
+    for (k, (m, g)) in pairs(data).enumerate() {
+        let one = if near(m, 1) {
+            true
+        } else if near(m, 2) {
+            false
+        } else {
+            return None;
+        };
+        if k < 65 && !near(g, if one { 2 } else { 1 }) {
+            return None;
+        }
+        v |= (one as u128) << k;
+    }
+    let hop = (v & 0xFFFF_FFFF) as u32;
+    let serial = ((v >> 32) & 0x0FFF_FFFF) as u32;
+    let button = ((v >> 60) & 0xF) as u8;
+    let battery_low = (v >> 64) & 1 == 1;
+    Some(
+        Decoded::new("rolling_code", format!("{serial:07X}"))
+            .channel(button)
+            .value("battery_low", json!(battery_low))
+            .value("hop", json!(format!("{hop:08X}"))),
+    )
+}
+
+/// Pulse trains (µs: mark, gap, mark, …) of the devices above, for tests and the demo radio.
+pub mod synth {
+    use super::*;
+
+    /// Generic remote-chip frame: bits as (3T, T) / (T, 3T), then sync mark T and the closing gap.
+    pub fn chip(bits: &[bool], t: u32) -> Vec<u32> {
+        bits.iter()
+            .flat_map(|&b| if b { [3 * t, t] } else { [t, 3 * t] })
+            .chain([t, 31 * t])
+            .collect()
+    }
+
+    pub fn bits_of(v: u64, n: usize) -> Vec<bool> {
+        (0..n).rev().map(|i| (v >> i) & 1 == 1).collect()
+    }
+
+    pub fn trit_frame(code: &str, t: u32) -> Vec<u32> {
+        let bits: Vec<bool> = code
+            .chars()
+            .flat_map(|c| match c {
+                '0' => [false, false],
+                '1' => [true, true],
+                _ => [false, true],
+            })
+            .collect();
+        chip(&bits, t)
+    }
+
+    pub fn newkaku_frame(
+        addr: u32,
+        group: bool,
+        on: bool,
+        unit: u8,
+        dim: Option<u8>,
+        t: u32,
+    ) -> Vec<u32> {
+        let mut p = vec![t, 10 * t];
+        let bit = |p: &mut Vec<u32>, b: Option<bool>| {
+            p.extend(match b {
+                Some(false) => [t, t, t, 5 * t],
+                Some(true) => [t, 5 * t, t, t],
+                None => [t, t, t, t],
+            })
+        };
+        for b in bits_of(addr as u64, 26) {
+            bit(&mut p, Some(b));
+        }
+        bit(&mut p, Some(group));
+        bit(&mut p, if dim.is_some() { None } else { Some(on) });
+        for b in bits_of(unit as u64, 4) {
+            bit(&mut p, Some(b));
+        }
+        if let Some(d) = dim {
+            for b in bits_of(d as u64, 4) {
+                bit(&mut p, Some(b));
+            }
+        }
+        p.extend([t, 40 * t]);
+        p
+    }
+
+    /// PWM frame: 1 = (long, short), 0 = (short, long); the last gap is `end`.
+    pub fn pwm(bits: &[bool], s: u32, l: u32, end: u32) -> Vec<u32> {
+        let mut p: Vec<u32> = bits
+            .iter()
+            .flat_map(|&b| if b { [l, s] } else { [s, l] })
+            .collect();
+        *p.last_mut().unwrap() = end;
+        p
+    }
+
+    pub fn alecto_frame(id: u8, temp_tenths: i32, hum: u8) -> Vec<u32> {
+        let raw = if temp_tenths < 0 {
+            0x800 | (-temp_tenths) as u32
+        } else {
+            temp_tenths as u32
+        };
+        let b = [
+            0x40 | id >> 4,
+            (id & 0xF) << 4 | (raw >> 8) as u8,
+            raw as u8,
+            hum,
+        ];
+        let crc = crc8(&b, 0x31);
+        let mut bits = vec![true; 8];
+        for x in b.iter().chain([&crc]) {
+            bits.extend(bits_of(*x as u64, 8));
+        }
+        // Short mark (500 µs) = 1, long (1500 µs) = 0, gap 1000 µs.
+        let mut p: Vec<u32> = bits
+            .iter()
+            .flat_map(|&b| [if b { 500 } else { 1500 }, 1000])
+            .collect();
+        *p.last_mut().unwrap() = 20_000;
+        p
+    }
+
+    pub fn conrad_frame(id: u16, temp_tenths: i32) -> Vec<u32> {
+        let v = (id as u64) << 24 | ((temp_tenths + 500) as u64 & 0x3FF) << 14 | 0x1 << 4;
+        pwm(&bits_of(v, 40), 1500, 5500, 20_000)
+    }
+
+    pub fn dooya_frame(id: u32, sw: u8, code: u8) -> Vec<u32> {
+        let mut b = id.to_be_bytes().to_vec();
+        b.extend([sw, code, 0x00]);
+        b.push(b.iter().fold(0u8, |a, &x| a.wrapping_add(x)));
+        let bits: Vec<bool> = b.iter().flat_map(|x| bits_of(*x as u64, 8)).collect();
+        let mut p = vec![4500, 1500];
+        p.extend(pwm(&bits, 300, 600, 600));
+        p.extend([300, 20_000]);
+        p
+    }
+
+    pub fn rolling_frame(hop: u32, serial: u32, button: u8, battery_low: bool) -> Vec<u32> {
+        let t = 400;
+        let mut p = Vec::new();
+        for _ in 0..11 {
+            p.extend([t, t]);
+        }
+        p.extend([t, 10 * t]);
+        let v: u128 = hop as u128
+            | (serial as u128) << 32
+            | (button as u128) << 60
+            | (battery_low as u128) << 64
+            | 1 << 65;
+        for k in 0..66 {
+            p.extend(if (v >> k) & 1 == 1 {
+                [t, 2 * t]
+            } else {
+                [2 * t, t]
+            });
+        }
+        *p.last_mut().unwrap() = 39 * t;
+        p
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    pub use super::synth::*;
+    use super::*;
+
+    pub const END: u32 = 7000;
+
+    fn dec(p: &[u32]) -> Decoded {
+        let mut q = p.to_vec();
+        *q.last_mut().unwrap() = END;
+        route(&q, &[], &Default::default()).unwrap_or_else(|| panic!("no decode for {} pulses: {q:?}", q.len()))
+    }
+
+    /// One 36-bit thermo-hygro frame as heard: ~485 µs marks, ~945 / ~1926 µs gaps, then a mark
+    /// and a ~3.9 ms pause.
+    fn th36(word: u64) -> Vec<u32> {
+        let mut p: Vec<u32> = (0..36).rev().flat_map(|i| [484, if word >> i & 1 == 1 { 1926 } else { 945 }]).collect();
+        p.extend([484, 3867]);
+        p
+    }
+
+    #[test]
+    fn thermo_hygro_36_bit_sensors_repeating_their_frame() {
+        // Two sensors heard on 433.92 MHz: a freezer and one outdoors.
+        for (word, id, t, h) in [(0xE7AF3AF31u64, "E7A", -19.8, 49), (0x32A04BF38, "32A", 7.5, 56)] {
+            let d = dec(&th36(word));
+            assert_eq!((d.protocol, d.id.as_str()), ("renkforce", id));
+            assert_eq!((d.values["temperature_c"].as_f64(), d.values["humidity"].as_u64()), (Some(t), Some(h)));
+            // Twelve repeats in one burst (pauses shorter than the burst end), after a stray pulse.
+            let mut burst = vec![23, 6352];
+            (0..12).for_each(|_| burst.extend(th36(word)));
+            *burst.last_mut().unwrap() = END;
+            assert!(route(&burst, &[], &Default::default()).is_none());
+            let all = route_frames(&burst, &[], &Default::default());
+            assert_eq!(all.len(), 12, "{all:?}");
+            assert!(all.iter().all(|x| x.id == id));
+        }
+        // The fixed nibble must be 0xF.
+        assert!(route(&th36(0xE7AF3AE31), &[], &Default::default()).is_none());
+    }
+
+    #[test]
+    fn arc_code_wheel() {
+        // House C (2 = 0F00 LSB first), unit 3 (2 = 0F00), fixed 0FF, F = ON.
+        let d = dec(&trit_frame("0F000F000FFF", 350));
+        assert_eq!(
+            (
+                d.protocol,
+                d.id.as_str(),
+                d.channel.as_deref(),
+                d.cmd.as_deref()
+            ),
+            ("arc", "C", Some("3"), Some("ON"))
+        );
+        let d = dec(&trit_frame("0F000F000FF0", 300));
+        assert_eq!(d.cmd.as_deref(), Some("OFF"));
+    }
+
+    #[test]
+    fn pt2262_and_ev1527_share_the_50_pulse_gate() {
+        let d = dec(&trit_frame("01F10FF0110F", 400));
+        assert_eq!((d.protocol, d.id.as_str()), ("pt2262", "01F10FF0110F"));
+        // A '10' bit pair is not a tri-state symbol, so this one is a learning code.
+        let d = dec(&chip(&bits_of(0xA5C3E7, 24), 320));
+        assert_eq!(
+            (d.protocol, d.id.as_str(), d.channel.as_deref()),
+            ("ev1527", "A5C3E", Some("7"))
+        );
+    }
+
+    #[test]
+    fn ht6p20_code() {
+        let d = dec(&chip(&bits_of(0x9A3_C5B5, 28), 450));
+        assert_eq!((d.protocol, d.id.as_str()), ("ht6p20", "9A3C5B5"));
+    }
+
+    #[test]
+    fn newkaku_frames() {
+        let d = dec(&newkaku_frame(0x12_3456, false, true, 5, None, 275));
+        assert_eq!(
+            (
+                d.protocol,
+                d.id.as_str(),
+                d.channel.as_deref(),
+                d.cmd.as_deref()
+            ),
+            ("newkaku", "0123456", Some("5"), Some("ON"))
+        );
+        let d = dec(&newkaku_frame(0x3FF_FFFF, true, false, 0, None, 300));
+        assert_eq!(
+            (d.id.as_str(), d.cmd.as_deref()),
+            ("3FFFFFF", Some("ALLOFF"))
+        );
+        let d = dec(&newkaku_frame(0x0AB_CDEF, false, true, 15, Some(9), 260));
+        assert_eq!(
+            (d.cmd.as_deref(), d.values["dim"].as_u64()),
+            (Some("DIM"), Some(9))
+        );
+        // Without the start pair (130 pulses).
+        let d = dec(&newkaku_frame(0x12_3456, false, false, 1, None, 275)[2..]);
+        assert_eq!((d.id.as_str(), d.cmd.as_deref()), ("0123456", Some("OFF")));
+    }
+
+    #[test]
+    fn kambrook_frame() {
+        // address 0x1A2B3C, channel C (2), sub-channel bits 2 → 3, state ON.
+        let cmd = 0x20 | 2 << 1 | 1;
+        let v = 0x55u64 << 40 | 0x1A2B3C << 16 | cmd << 8 | 0xFF;
+        let d = dec(&pwm(&bits_of(v, 48), 250, 600, END));
+        assert_eq!(
+            (
+                d.protocol,
+                d.id.as_str(),
+                d.channel.as_deref(),
+                d.cmd.as_deref()
+            ),
+            ("kambrook", "1A2B3C", Some("C3"), Some("ON"))
+        );
+    }
+
+    #[test]
+    fn bosch_frame() {
+        let v: u32 = 0x1234 << 3 | 4;
+        let mut p = vec![300];
+        for b in bits_of(v as u64, 18) {
+            p.extend(if b { [600, 300] } else { [300, 600] });
+        }
+        p.push(END);
+        let d = dec(&p);
+        assert_eq!(
+            (
+                d.protocol,
+                d.id.as_str(),
+                d.channel.as_deref(),
+                d.cmd.as_deref()
+            ),
+            ("bosch", "1234", Some("1"), Some("UP"))
+        );
+    }
+
+    #[test]
+    fn tr009_frame_and_check() {
+        let v = 0x0D << 10 | 0x2 << 8 | 0x41;
+        let d = dec(&pwm(&bits_of(v, 16), 300, 870, END));
+        assert_eq!(
+            (d.protocol, d.id.as_str(), d.channel.as_deref()),
+            ("tr009", "36", Some("41"))
+        );
+        assert!(route(&pwm(&bits_of(0x1234, 16), 300, 870, END), &[], &Default::default()).is_none());
+    }
+
+    #[test]
+    fn conrad_pool_frame() {
+        let d = dec(&conrad_frame(0x00AB, 253));
+        assert_eq!((d.protocol, d.id.as_str()), ("conrad_pool", "00AB"));
+        assert_eq!(d.values["temperature_c"].as_f64(), Some(25.3));
+        assert_eq!(
+            dec(&conrad_frame(0x0012, -45)).values["temperature_c"].as_f64(),
+            Some(-4.5)
+        );
+    }
+
+    #[test]
+    fn alecto_v3_frame_and_crc() {
+        let d = dec(&alecto_frame(0xB7, -123, 56));
+        assert_eq!((d.protocol, d.id.as_str()), ("alecto_v3", "B7"));
+        assert_eq!(
+            (
+                d.values["temperature_c"].as_f64(),
+                d.values["humidity"].as_u64()
+            ),
+            (Some(-12.3), Some(56))
+        );
+        let mut bad = alecto_frame(0xB7, 215, 40);
+        bad[40] = if bad[40] == 500 { 1500 } else { 500 };
+        assert!(route(&bad, &[], &Default::default()).is_none_or(|d| d.protocol != "alecto_v3"));
+    }
+
+    #[test]
+    fn dooya_frame_and_checksum() {
+        let d = dec(&dooya_frame(0xDEAD_BEEF, 0x01, 0x33));
+        assert_eq!(
+            (d.protocol, d.id.as_str(), d.channel.as_deref()),
+            ("dooya_v4", "DEADBEEF", Some("01"))
+        );
+        assert_eq!(d.values["code"].as_u64(), Some(0x33));
+        let mut bad = dooya_frame(0xDEAD_BEEF, 0x01, 0x33);
+        bad[10] = if bad[10] == 300 { 600 } else { 300 };
+        assert!(route(&bad, &[], &Default::default()).is_none());
+    }
+
+    #[test]
+    fn rolling_code_id_only() {
+        let d = dec(&rolling_frame(0xCAFE_F00D, 0x0AB_CDEF, 0x2, true));
+        assert_eq!(
+            (d.protocol, d.id.as_str(), d.channel.as_deref()),
+            ("rolling_code", "0ABCDEF", Some("2"))
+        );
+        assert_eq!(
+            (d.values["battery_low"].as_bool(), d.values["hop"].as_str()),
+            (Some(true), Some("CAFEF00D"))
+        );
+    }
+
+    #[test]
+    fn router_ambiguous_counts() {
+        // 132 pulses: NewKaku (short first mark) vs Dooya (sync first mark).
+        assert_eq!(
+            dec(&newkaku_frame(1, false, true, 0, None, 275)).protocol,
+            "newkaku"
+        );
+        assert_eq!(dec(&dooya_frame(1, 2, 3)).protocol, "dooya_v4");
+        // 50 pulses: ARC beats PT2262 beats EV1527 for a 0/F-only code.
+        let arc = trit_frame("FFFF00000FFF", 350);
+        assert_eq!(dec(&arc).protocol, "arc");
+        let disabled = vec!["ARC".to_string()];
+        let mut q = arc.clone();
+        *q.last_mut().unwrap() = END;
+        assert_eq!(route(&q, &disabled, &Default::default()).unwrap().protocol, "ev1527");
+        // Wrong count: nothing.
+        assert!(route(&q[2..], &[], &Default::default()).is_none());
+    }
+
+    #[test]
+    fn identify_ranks_by_count_sync_and_timing() {
+        let mut p = dooya_frame(1, 2, 3);
+        p[0] = 2500; // sync outside Dooya's range, so no decode; Gaposa-shaped
+        let g = identify(&p);
+        assert!(!g.is_empty() && g.iter().all(|x| x.score <= 100));
+        assert!(g.windows(2).all(|w| w[0].score >= w[1].score));
+        assert!(g.iter().any(|x| x.protocol == "gaposa"), "{g:?}");
+        let g = identify(&pwm(&bits_of(0x5_5555_5555_5555, 52), 330, 660, END));
+        assert_eq!(g[0].protocol, "emw100", "{g:?}");
+    }
+}

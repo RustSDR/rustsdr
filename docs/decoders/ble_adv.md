@@ -1,0 +1,50 @@
+# Bluetooth LE adverts
+
+Phones, watches, trackers and sensors constantly announce themselves over Bluetooth Low Energy, and RustSDR shows what they announce without showing their addresses.
+
+## What it is
+
+Bluetooth Low Energy (BLE) is the low-power side of Bluetooth, added in 2010. Before two BLE devices connect, one of them sends short "advertising" packets so that others can find it. Many devices never connect at all and only advertise: beacons, thermometers, item trackers and contact-tracing apps. An advert can carry a name, the maker (as a company code), the services the device offers, its transmit power and small pieces of data, such as a temperature reading.
+
+Adverts are sent on three channels set aside for this: 37, 38 and 39.
+
+## Where and when to hear it
+
+- **Channel 37, 2402 MHz**
+- **Channel 38, 2426 MHz**
+- **Channel 39, 2480 MHz**
+
+Devices send on all three in turn, so any one channel is enough. Wherever there are people there are adverts: at home you will see your own devices, and in a café or on a train dozens. BLE is short range: usually tens of metres.
+
+## What you need
+
+- **A HackRF** (or another radio that reaches 2.4 GHz at 4 MS/s or more). An RTL-SDR cannot tune this high.
+- **A 2.4 GHz antenna.** A Wi-Fi antenna works well.
+
+## What you will see in RustSDR
+
+Each device appears in the device table as "device #N", with its name if it sends one, the maker from the company code, the services it lists, and what kind of advert it is. iBeacons are recognised. Packets whose checksum fails are listed without content. Drone Remote ID messages found in adverts are reported as well, as the Remote ID decoder does.
+
+## Scan
+
+There is no scan for BLE yet. Cycling through channels 37–39 is planned, but one channel already shows nearly every device.
+
+## Nothing decodes?
+
+- Check that the radio runs at 4 MS/s or more on 2.4 GHz.
+- An RTL-SDR does not reach 2.4 GHz. Use a HackRF.
+- Lower the gain, or move the antenna away from your own Wi-Fi router. Strong Wi-Fi can overload the radio.
+- Try another advertising channel. Wi-Fi traffic can hide one channel but rarely all three.
+- Extended adverts on the secondary channels and the 2 Mbit/s and long-range modes are not decoded yet.
+
+## Legal and privacy
+
+Receiving Bluetooth adverts is generally allowed in Denmark and the rest of the EU, but they come from people's personal devices. RustSDR never shows Bluetooth addresses. Each device gets a number ("device #N") made from a keyed hash kept only in memory. The number lasts for this session only, so a device cannot be recognised the next time. Do not use adverts to follow people. This is not legal advice.
+
+## Links
+
+- [Bluetooth Core Specification](https://www.bluetooth.com/specifications/specs/core-specification/): the standard, including advertising.
+- [Bluetooth Assigned Numbers](https://www.bluetooth.com/specifications/assigned-numbers/): company codes and service numbers.
+- [Wikipedia: Bluetooth Low Energy](https://en.wikipedia.org/wiki/Bluetooth_Low_Energy)
+- [Wikipedia: Bluetooth advertising](https://en.wikipedia.org/wiki/Bluetooth_advertising)
+- [Signal Identification Wiki: Bluetooth Low Energy](https://www.sigidwiki.com/wiki/Bluetooth_Low_Energy)

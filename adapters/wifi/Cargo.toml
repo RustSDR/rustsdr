@@ -1,0 +1,25 @@
+[package]
+name = "sdr-wifi"
+description = "A Wi-Fi dongle in monitor mode as a receive-only drone sensor: Remote ID beacons and NAN, maker/SSID hints, Wi-Fi FPV links, channel occupancy (libpcap + radiotap; Linux only)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-remoteid = { path = "../../crates/sdr-remoteid" }
+sdr-ch-packets = { path = "../../plugins/channels/packets" }
+serde_json.workspace = true
+
+# libpcap is linked on Linux only; other platforms build a stub without it.
+[target.'cfg(target_os = "linux")'.dependencies]
+pcap = "2.5"
+
+# macOS: the Mac's own Wi-Fi scan (CoreWLAN) and the Location permission it needs for names.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSSet", "NSError", "NSEnumerator"] }
+objc2-core-wlan = { version = "0.3", default-features = false, features = ["std", "CWWiFiClient", "CWInterface", "CWNetwork", "CWChannel", "CoreWLANTypes"] }
+objc2-core-location = { version = "0.3", default-features = false, features = ["std", "CLLocationManager"] }

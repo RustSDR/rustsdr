@@ -1,0 +1,49 @@
+# Calibrate (clock error from GSM cells)
+
+Mobile phone masts keep their frequency extremely accurate, and RustSDR uses them to measure and correct your radio's clock error.
+
+## What it is
+
+Every SDR has a crystal that sets its frequency. Cheap crystals are often off by a few parts per million (ppm). At 1 GHz, 10 ppm means 10 kHz: enough to break narrow digital modes. GSM (2G) base stations hold their carrier to within 0.05 ppm. Each cell sends an always-on beacon carrier; measuring where it really appears tells RustSDR how far off your radio is.
+
+This decoder only reads the cell's public broadcast: the network code, area code, cell number and base station code. It never reads calls, text messages, paging or anything that identifies a phone user.
+
+## Where and when to hear it
+
+GSM 900 beacon carriers sit between **925 and 960 MHz** (the downlink: from the mast to the phone):
+
+- **E-GSM, 925.2–934.8 MHz** (channels 975–1023)
+- **GSM 900, 935.2–959.8 MHz** (channels 1–124)
+
+Masts send day and night. Look in the spectrum for a strong, steady carrier about 200 kHz wide and pick the nearest channel. Several European operators are switching their 2G networks off. If there is no GSM near you, `rustsdr calibrate --band LTE --freq <MHz>` measures against an LTE carrier instead, or use *Calibrate…* with any steady signal whose exact frequency you know.
+
+## What you need
+
+- **Any RTL-SDR or HackRF.** No special sample rate.
+- **Any antenna** that works around 900 MHz. The small dongle antenna is usually fine, because masts are strong.
+
+## What you will see in RustSDR
+
+A table of cells with their channel, the offset at which they are heard, the error in ppm, the base station code, network, area and cell number. When the measurement is steady, the result shows the error and its spread. **Apply** sets the correction for this one dongle (by driver and serial number), keeps it, and measures again. The correction is then applied every time that dongle is opened.
+
+## Scan
+
+**Available now:** `rustsdr calibrate` on the command line scans a whole band (E-GSM by default; also GSM900, GSM850, DCS and PCS), measures the strongest carriers and recommends a correction. In the app, you pick one channel on the card.
+
+## Nothing decodes?
+
+- Pick a channel with a strong, always-on 200 kHz carrier. Many channels are empty or used by 4G/5G.
+- A very large clock error can put the carrier outside the window. Check in the spectrum that the carrier sits near the channel you picked.
+- Lower the gain if the spectrum shows many copies of strong masts.
+- Let a cold dongle warm up for a few minutes first.
+- There may be no 2G left in your area. Use LTE or a known signal instead.
+
+## Legal and privacy
+
+Receiving the broadcast part of a mobile network is generally allowed in Denmark and the rest of the EU. RustSDR deliberately reads only the cell information every phone sees before it connects, and never calls, messages, paging or subscriber identities. This is not legal advice.
+
+## Links
+
+- [3GPP TS 45.002](https://www.3gpp.org/DynaReport/45002.htm): how GSM organises its channels in time.
+- [Wikipedia: GSM](https://en.wikipedia.org/wiki/GSM)
+- [Signal Identification Wiki: 2G (GSM)](https://www.sigidwiki.com/wiki/2G_%28GSM%29_Global_System_for_Mobile_Communications)

@@ -1,0 +1,19 @@
+[package]
+name = "sdr-ch-ft8"
+description = "FT8/FT4 receiver channel: USB audio, UTC-aligned periods, decoded messages as events."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+ft8 = { path = "../../../crates/ft8" }
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"

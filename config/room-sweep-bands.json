@@ -1,0 +1,32 @@
+[
+ {
+  "name": "30–500 MHz: VHF/UHF audio bugs, 315/433 MHz remotes",
+  "lo_hz": 30000000,
+  "hi_hz": 500000000
+ },
+ {
+  "name": "863–870 MHz: 868 MHz ISM",
+  "lo_hz": 863000000,
+  "hi_hz": 870000000
+ },
+ {
+  "name": "880–915 MHz: GSM/LTE 900 uplink (phone-network bugs)",
+  "lo_hz": 880000000,
+  "hi_hz": 915000000
+ },
+ {
+  "name": "1.2–1.3 GHz: video senders",
+  "lo_hz": 1200000000,
+  "hi_hz": 1300000000
+ },
+ {
+  "name": "1710–1785 MHz: GSM/LTE 1800 uplink",
+  "lo_hz": 1710000000,
+  "hi_hz": 1785000000
+ },
+ {
+  "name": "1880–1900 MHz: DECT (baby monitors, room listeners)",
+  "lo_hz": 1880000000,
+  "hi_hz": 1900000000
+ }
+]

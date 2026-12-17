@@ -1,0 +1,704 @@
+//! LoRa PHY receiver at one sample per chip (sample rate = bandwidth).
+//!
+//! Dechirp + FFT; preamble = consecutive upchirp windows on the same bin; integer and fractional
+//! CFO/STO from the preamble upchirps (bin, phase step) and the SFD downchirps; sync-word check;
+//! explicit header (8 reduced-rate symbols, CR 4/8); Gray demapping with the -1 shift; diagonal
+//! deinterleaving; Hamming decoding; dewhitening; payload CRC-16. Sources in KNOWLEDGE.md § Provenance.
+
+use num_complex::Complex64;
+use rustfft::{Fft, FftPlanner};
+use sdr_core::Complex32;
+use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
+
+/// Consecutive upchirp windows on (about, ±2 for fractional offsets) the same bin that count as a preamble.
+const DETECT: usize = 4;
+/// Windows after detection in which the SFD downchirps must show up.
+const MAX_SYNC_WINDOWS: u64 = 80;
+/// Half-length of the fractional-delay filter.
+const TAPS: i64 = 16;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub payload: Vec<u8>,
+    /// Coding rate 4/(4+cr), cr 1..=4.
+    pub cr: u8,
+    /// `None` when the header says the packet carries no CRC.
+    pub crc_ok: Option<bool>,
+    pub snr_db: f32,
+    /// Mean power over the packet, dB full scale.
+    pub rssi_db: f32,
+    /// Carrier offset from the channel centre in FFT bins (bandwidth / 2^SF each).
+    pub cfo_bins: f64,
+}
+
+#[derive(Clone, Copy)]
+enum State {
+    Search {
+        pos: u64,
+    },
+    /// Preamble seen; `g0` is the first preamble window moved onto the chirp grid.
+    Sync {
+        g0: u64,
+        resume: u64,
+    },
+    /// Header starts at `start + frac` samples; the CFO `cfo` (bins) is removed from every symbol.
+    Packet {
+        start: u64,
+        frac: f64,
+        cfo: f64,
+    },
+}
+
+pub struct Receiver {
+    sf: usize,
+    n: usize,
+    sync_word: u8,
+    ldro: bool,
+    fft: Arc<dyn Fft<f32>>,
+    /// Base upchirp u[k] = exp(j2π(k²/2N - k/2)).
+    up: Vec<Complex32>,
+    buf: Vec<Complex32>,
+    /// Absolute sample index of `buf[0]`.
+    base: u64,
+    state: State,
+    /// Recent strong search windows: (position, bin).
+    hist: Vec<(u64, usize)>,
+}
+
+/// Low data rate optimisation is mandatory when a symbol lasts longer than 16 ms.
+pub fn ldro_needed(sf: u8, bw_hz: f64) -> bool {
+    (1u64 << sf) as f64 / bw_hz > 0.016
+}
+
+impl Receiver {
+    pub fn new(sf: u8, sync_word: u8, ldro: bool) -> Self {
+        let n = 1usize << sf;
+        let up = (0..n)
+            .map(|k| {
+                let k = k as f64;
+                let ph = TAU * (k * k / (2.0 * n as f64) - k / 2.0);
+                Complex32::new(ph.cos() as f32, ph.sin() as f32)
+            })
+            .collect();
+        Self {
+            sf: sf as usize,
+            n,
+            sync_word,
+            ldro,
+            fft: FftPlanner::new().plan_fft_forward(n),
+            up,
+            buf: Vec::new(),
+            base: 0,
+            state: State::Search { pos: 0 },
+            hist: Vec::new(),
+        }
+    }
+
+    /// Feeds samples at the LoRa bandwidth; returns the frames completed by them.
+    pub fn process(&mut self, x: &[Complex32]) -> Vec<Frame> {
+        self.buf.extend_from_slice(x);
+        let mut frames = Vec::new();
+        while self.step(&mut frames) {}
+        let anchor = match self.state {
+            State::Search { pos } => self.hist.first().map_or(pos, |h| h.0),
+            State::Sync { g0, .. } => g0,
+            State::Packet { start, .. } => start,
+        };
+        let keep = anchor
+            .saturating_sub(self.n as u64)
+            .clamp(self.base, self.end());
+        self.buf.drain(..(keep - self.base) as usize);
+        self.base = keep;
+        frames
+    }
+
+    fn end(&self) -> u64 {
+        self.base + self.buf.len() as u64
+    }
+
+    fn signed(&self, k: usize) -> i64 {
+        let k = k % self.n;
+        if k > self.n / 2 {
+            k as i64 - self.n as i64
+        } else {
+            k as i64
+        }
+    }
+
+    fn dist(&self, a: usize, b: usize) -> usize {
+        self.signed(a + self.n - b % self.n).unsigned_abs() as usize
+    }
+
+    /// Dechirped spectrum of the window starting `frac` (0..1) samples after `at`, with a tone of
+    /// `tone` bins removed first.
+    fn spectrum(&self, at: u64, frac: f64, tone: f64, down: bool) -> Vec<Complex32> {
+        let i0 = (at - self.base) as usize;
+        let x: Vec<Complex32> = if frac == 0.0 {
+            self.buf[i0..i0 + self.n].to_vec()
+        } else {
+            // Fractional delay by windowed sinc: a timing error would put a phase step at the chirp's wrap.
+            let h: Vec<f32> = (1 - TAPS..=TAPS)
+                .map(|k| {
+                    let x = k as f64 - frac;
+                    let w = 0.42
+                        + 0.5 * (PI * x / TAPS as f64).cos()
+                        + 0.08 * (TAU * x / TAPS as f64).cos();
+                    (if x == 0.0 {
+                        1.0
+                    } else {
+                        (PI * x).sin() / (PI * x)
+                    } * w) as f32
+                })
+                .collect();
+            (0..self.n)
+                .map(|i| {
+                    self.buf[i0 + i + 1 - TAPS as usize..=i0 + i + TAPS as usize]
+                        .iter()
+                        .zip(&h)
+                        .map(|(a, b)| a * b)
+                        .sum()
+                })
+                .collect()
+        };
+        let mut v: Vec<Complex32> = x
+            .iter()
+            .zip(&self.up)
+            .enumerate()
+            .map(|(i, (x, u))| {
+                let ph = -TAU * tone * i as f64 / self.n as f64;
+                x * if down { *u } else { u.conj() }
+                    * Complex32::new(ph.cos() as f32, ph.sin() as f32)
+            })
+            .collect();
+        self.fft.process(&mut v);
+        v
+    }
+
+    /// Fractional offset of a tone from bin `k` (Candan's estimator for a rectangular window).
+    fn frac(&self, s: &[Complex32], k: usize) -> f64 {
+        let n = self.n;
+        let (a, b, c) = (s[(k + n - 1) % n], s[k], s[(k + 1) % n]);
+        let d = b * 2.0 - a - c;
+        if d.norm_sqr() == 0.0 {
+            return 0.0;
+        }
+        let x = PI / n as f64;
+        (x.tan() / x * ((a - c) / d).re as f64).clamp(-0.5, 0.5)
+    }
+
+    /// One state-machine step; false when it needs more samples.
+    fn step(&mut self, frames: &mut Vec<Frame>) -> bool {
+        let n = self.n as u64;
+        match self.state {
+            State::Search { pos } => {
+                if pos + n > self.end() {
+                    return false;
+                }
+                let s = self.spectrum(pos, 0.0, 0.0, false);
+                let (k, p, tot) = peak(&s);
+                let close = self.hist.last().is_some_and(|&(_, j)| self.dist(j, k) <= 2);
+                if !strong(p, tot, self.n, 8.0) || !close {
+                    self.hist.clear();
+                }
+                if strong(p, tot, self.n, 8.0) {
+                    self.hist.push((pos, k));
+                }
+                self.state = State::Search { pos: pos + n };
+                if self.hist.len() == DETECT {
+                    // Move the window grid so the preamble lands on bin 0 (median bin, to shrug off a ±1 outlier).
+                    let k0 = self.hist[0].1;
+                    let mut rel: Vec<i64> = self
+                        .hist
+                        .iter()
+                        .map(|h| self.signed(h.1 + self.n - k0))
+                        .collect();
+                    rel.sort_unstable();
+                    let a = self
+                        .signed((k0 as i64 + rel[DETECT / 2]).rem_euclid(self.n as i64) as usize);
+                    let mut g0 = self.hist[0].0 as i64 - a;
+                    if g0 < self.base as i64 {
+                        g0 += n as i64; // stream start: skip the first (partial) preamble window
+                    }
+                    self.state = State::Sync {
+                        g0: g0 as u64,
+                        resume: pos + n,
+                    };
+                    self.hist.clear();
+                }
+                true
+            }
+            State::Sync { g0, resume } => match self.sync(g0) {
+                None => false,
+                Some(None) => {
+                    self.state = State::Search { pos: resume };
+                    true
+                }
+                Some(Some((start, frac, cfo))) => {
+                    self.state = State::Packet { start, frac, cfo };
+                    true
+                }
+            },
+            State::Packet { start, frac, cfo } => {
+                if start + 8 * n + TAPS as u64 > self.end() {
+                    return false;
+                }
+                match self.packet(start, frac, cfo) {
+                    None => self.state = State::Search { pos: start },
+                    Some(None) => return false,
+                    Some(Some((frame, n_sym))) => {
+                        frames.push(frame);
+                        self.state = State::Search {
+                            pos: start + n_sym as u64 * n,
+                        };
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /// Finds the SFD after a detected preamble and estimates the offsets.
+    /// None: need more samples; Some(None): not a packet; Some(Some((header start, fraction, cfo))).
+    #[allow(clippy::type_complexity)]
+    fn sync(&self, g0: u64) -> Option<Option<(u64, f64, f64)>> {
+        let (n, nf) = (self.n as u64, self.n as f64);
+        // Preamble windows: (index, fractional bin, spectrum at bins -1, 0, 1).
+        let mut pre = Vec::new();
+        let mut found = None;
+        let mut weak = 0;
+        for k in 0..MAX_SYNC_WINDOWS {
+            let w = g0 + k * n;
+            if w + n > self.end() {
+                return None;
+            }
+            let su = self.spectrum(w, 0.0, 0.0, false);
+            let sd = self.spectrum(w, 0.0, 0.0, true);
+            let (ku, pu, tu) = peak(&su);
+            let (kd, pd, td) = peak(&sd);
+            if k >= 2 && pd > pu && strong(pd, td, self.n, 8.0) {
+                found = Some((k, self.signed(kd) as f64 + self.frac(&sd, kd)));
+                break;
+            }
+            weak = if strong(pu, tu, self.n, 4.0) || strong(pd, td, self.n, 4.0) {
+                0
+            } else {
+                weak + 1
+            };
+            if weak >= 3 {
+                return Some(None);
+            }
+            let ks = self.signed(ku);
+            if ks.abs() <= 1 {
+                pre.push((
+                    k,
+                    ks as f64 + self.frac(&su, ku),
+                    [su[self.n - 1], su[0], su[1]],
+                ));
+            }
+        }
+        let Some((kw, b)) = found else {
+            return Some(None);
+        };
+        // Keep windows clear of the sync word (the grid may be up to half a symbol off).
+        pre.retain(|p| p.0 + 4 <= kw);
+        if pre.len() < 2 {
+            return Some(None);
+        }
+        // Upchirp windows peak at e = d + f, downchirps at b = f - d (d: grid offset, f: CFO).
+        let e = pre.iter().map(|p| p.1).sum::<f64>() / pre.len() as f64;
+        let r = (e.round() + 1.0).clamp(0.0, 2.0) as usize;
+        // The CFO turns the phase of the same bin by 2πf per window: that gives frac(f) precisely.
+        let rot: Complex64 = pre
+            .windows(2)
+            .filter(|w| w[1].0 == w[0].0 + 1)
+            .map(|w| {
+                let (a, b) = (w[1].2[r], w[0].2[r]);
+                Complex64::new(a.re as f64, a.im as f64) * Complex64::new(b.re as f64, -b.im as f64)
+            })
+            .sum();
+        let f_frac = rot.arg() / TAU;
+        let f = f_frac + ((e + b) / 2.0 - f_frac).round();
+        let d = e - f;
+        let down1 = (g0 + kw * n) as f64 - d;
+        let sym = |at: f64| peak(&self.spectrum(at.floor() as u64, at - at.floor(), f, false)).0;
+        let sw = self.sync_word as usize;
+        if self.dist(sym(down1 - 2.0 * nf), (sw >> 4) * 8) > 2
+            || self.dist(sym(down1 - nf), (sw & 0xF) * 8) > 2
+        {
+            return Some(None);
+        }
+        let x = down1 + 2.25 * nf;
+        Some(Some((x.floor() as u64, x - x.floor(), f)))
+    }
+
+    /// Demodulates the header, then (once all symbols are buffered) the payload.
+    /// None: bad header; Some(None): need more samples; Some(Some((frame, symbols))).
+    fn packet(&self, start: u64, frac: f64, cfo: f64) -> Option<Option<(Frame, usize)>> {
+        let (n, sf, nu) = (self.n as u64, self.sf, self.n);
+        let mut sig = 0.0f64;
+        let mut noise = 0.0f64;
+        let mut demod = |i: usize| {
+            let s = self.spectrum(start + i as u64 * n, frac, cfo, false);
+            let (k, p, tot) = peak(&s);
+            let nb = (tot - p) / (nu - 1) as f32;
+            sig += (p - nb) as f64;
+            noise += (nb * nu as f32) as f64;
+            k
+        };
+        let reduced = |b: usize| gray(((b + 1) % nu) >> 2) as u16;
+        let normal = |b: usize| gray((b + nu - 1) % nu) as u16;
+        let hdr: Vec<u16> = (0..8).map(|i| reduced(demod(i))).collect();
+        let nibs: Vec<u8> = deinterleave(&hdr, sf - 2)
+            .into_iter()
+            .map(|c| hamming_decode(c, 4))
+            .collect();
+        let len = (nibs[0] << 4 | nibs[1]) as usize;
+        let cr = (nibs[2] >> 1) as usize;
+        let has_crc = nibs[2] & 1 == 1;
+        if header_checksum(nibs[0], nibs[1], nibs[2]) != (nibs[3] & 1) << 4 | nibs[4]
+            || !(1..=4).contains(&cr)
+            || len == 0
+        {
+            return None;
+        }
+        let sf_app = if self.ldro { sf - 2 } else { sf };
+        let total = 2 * (len + 2 * has_crc as usize);
+        let blocks = total.saturating_sub(sf - 7).div_ceil(sf_app);
+        let n_sym = 8 + blocks * (4 + cr);
+        if start + n_sym as u64 * n + TAPS as u64 > self.end() {
+            return Some(None);
+        }
+        let mut nibbles = nibs[5..].to_vec();
+        for blk in 0..blocks {
+            let syms: Vec<u16> = (0..4 + cr)
+                .map(|i| {
+                    let b = demod(8 + blk * (4 + cr) + i);
+                    if self.ldro { reduced(b) } else { normal(b) }
+                })
+                .collect();
+            nibbles.extend(
+                deinterleave(&syms, sf_app)
+                    .into_iter()
+                    .map(|c| hamming_decode(c, cr)),
+            );
+        }
+        let bytes: Vec<u8> = nibbles
+            .chunks(2)
+            .map(|c| c[0] | c.get(1).copied().unwrap_or(0) << 4)
+            .collect();
+        let payload: Vec<u8> = bytes[..len]
+            .iter()
+            .zip(whitening())
+            .map(|(a, w)| a ^ w)
+            .collect();
+        let crc_ok = has_crc
+            .then(|| u16::from_le_bytes([bytes[len], bytes[len + 1]]) == payload_crc(&payload));
+        let i0 = (start - self.base) as usize;
+        let span = &self.buf[i0..i0 + n_sym * nu];
+        let power = span.iter().map(|c| c.norm_sqr() as f64).sum::<f64>() / span.len() as f64;
+        let db = |x: f64| (10.0 * x.max(1e-20).log10()) as f32;
+        Some(Some((
+            Frame {
+                payload,
+                cr: cr as u8,
+                crc_ok,
+                snr_db: db(sig.max(0.0) / noise.max(1e-20)),
+                rssi_db: db(power),
+                cfo_bins: cfo,
+            },
+            n_sym,
+        )))
+    }
+}
+
+/// (bin, power, total power) of the strongest bin.
+fn peak(s: &[Complex32]) -> (usize, f32, f32) {
+    let mut best = (0, 0.0);
+    let mut tot = 0.0;
+    for (i, c) in s.iter().enumerate() {
+        let p = c.norm_sqr();
+        tot += p;
+        if p > best.1 {
+            best = (i, p);
+        }
+    }
+    (best.0, best.1, tot)
+}
+
+/// Peak at least `ratio` times the mean of the other bins.
+fn strong(p: f32, tot: f32, n: usize, ratio: f32) -> bool {
+    p > ratio * (tot - p) / (n - 1) as f32
+}
+
+pub(crate) fn gray(x: usize) -> usize {
+    x ^ (x >> 1)
+}
+
+/// Codeword bits, first transmitted bit first (most significant): d0 d1 d2 d3 then parity.
+/// CR 4/5 uses a single even parity bit; 4/6..4/8 are a punctured/extended Hamming(7,4).
+pub(crate) fn hamming_encode(nib: u8, cr: usize) -> u8 {
+    let d = |i: u8| (nib >> i) & 1;
+    let (d0, d1, d2, d3) = (d(0), d(1), d(2), d(3));
+    let p0 = if cr == 1 {
+        d0 ^ d1 ^ d2 ^ d3
+    } else {
+        d0 ^ d1 ^ d2
+    };
+    let bits = [d0, d1, d2, d3, p0, d1 ^ d2 ^ d3, d0 ^ d1 ^ d3, d0 ^ d2 ^ d3];
+    bits[..4 + cr].iter().fold(0, |a, b| (a << 1) | b)
+}
+
+/// 4/7 and 4/8 correct one bit (nearest codeword); 4/5 and 4/6 can only detect, so take the data bits.
+pub(crate) fn hamming_decode(cw: u8, cr: usize) -> u8 {
+    if cr >= 3 {
+        (0..16)
+            .min_by_key(|&v| (hamming_encode(v, cr) ^ cw).count_ones())
+            .unwrap()
+    } else {
+        (0..4).fold(0, |a, i| a | (((cw >> (3 + cr - i)) & 1) << i))
+    }
+}
+
+/// Symbol `i` bit `j` (MSB first) carries bit `i` of codeword `(i - j - 1) mod sf_app`.
+pub(crate) fn deinterleave(syms: &[u16], sf_app: usize) -> Vec<u8> {
+    let cr_app = syms.len();
+    let mut cw = vec![0u8; sf_app];
+    for (i, s) in syms.iter().enumerate() {
+        for j in 0..sf_app {
+            let bit = ((s >> (sf_app - 1 - j)) & 1) as u8;
+            cw[(i + 2 * sf_app - j - 1) % sf_app] |= bit << (cr_app - 1 - i);
+        }
+    }
+    cw
+}
+
+/// Payload whitening sequence: LFSR x^8+x^6+x^5+x^4+1 from 0xFF.
+pub(crate) fn whitening() -> impl Iterator<Item = u8> {
+    let mut w = 0xFFu8;
+    std::iter::repeat_with(move || {
+        let o = w;
+        w = (w << 1) | ((w & 0xB8).count_ones() as u8 & 1);
+        o
+    })
+}
+
+/// Explicit-header checksum over the first three nibbles.
+pub(crate) fn header_checksum(n0: u8, n1: u8, n2: u8) -> u8 {
+    let b = |x: u8, i: u8| (x >> i) & 1;
+    let c4 = b(n0, 3) ^ b(n0, 2) ^ b(n0, 1) ^ b(n0, 0);
+    let c3 = b(n0, 3) ^ b(n1, 3) ^ b(n1, 2) ^ b(n1, 1) ^ b(n2, 0);
+    let c2 = b(n0, 2) ^ b(n1, 3) ^ b(n1, 0) ^ b(n2, 3) ^ b(n2, 1);
+    let c1 = b(n0, 1) ^ b(n1, 2) ^ b(n1, 0) ^ b(n2, 2) ^ b(n2, 1) ^ b(n2, 0);
+    let c0 = b(n0, 0) ^ b(n1, 1) ^ b(n2, 3) ^ b(n2, 2) ^ b(n2, 1) ^ b(n2, 0);
+    c4 << 4 | c3 << 3 | c2 << 2 | c1 << 1 | c0
+}
+
+/// CRC-16/CCITT (poly 0x1021, init 0) over all but the last two payload bytes, XORed with those two.
+pub(crate) fn payload_crc(p: &[u8]) -> u16 {
+    let crc = |d: &[u8]| sdr_dsp::crc::crc16(d, 0x1021, 0);
+    match p.len() {
+        0 | 1 => crc(p),
+        k => crc(&p[..k - 2]) ^ p[k - 1] as u16 ^ (p[k - 2] as u16) << 8,
+    }
+}
+
+/// Transmitter written from the same description as the receiver, for tests and the demo radio.
+pub mod synth {
+    use super::*;
+
+    pub struct Tx {
+        pub sf: u8,
+        pub cr: u8,
+        pub bw: f64,
+        pub sync_word: u8,
+        pub preamble: usize,
+        pub crc: bool,
+    }
+
+    fn gray_inv(mut v: usize) -> usize {
+        let mut x = v;
+        while v > 1 {
+            v >>= 1;
+            x ^= v;
+        }
+        x
+    }
+
+    fn interleave(cw: &[u8], cr_app: usize) -> Vec<u16> {
+        let sf_app = cw.len();
+        (0..cr_app)
+            .map(|i| {
+                (0..sf_app).fold(0u16, |a, j| {
+                    (a << 1)
+                        | ((cw[(i + 2 * sf_app - j - 1) % sf_app] >> (cr_app - 1 - i)) & 1) as u16
+                })
+            })
+            .collect()
+    }
+
+    impl Tx {
+        /// Header and payload symbols (FFT bins).
+        pub fn symbols(&self, payload: &[u8]) -> Vec<usize> {
+            let (sf, cr, n) = (self.sf as usize, self.cr as usize, 1usize << self.sf);
+            let ldro = ldro_needed(self.sf, self.bw);
+            let mut data: Vec<u8> = payload
+                .iter()
+                .zip(whitening())
+                .map(|(a, w)| a ^ w)
+                .collect();
+            if self.crc {
+                data.extend(payload_crc(payload).to_le_bytes());
+            }
+            let mut nibs: Vec<u8> = data.iter().flat_map(|b| [b & 0xF, b >> 4]).collect();
+            let len = payload.len() as u8;
+            let n2 = (self.cr << 1) | self.crc as u8;
+            let chk = header_checksum(len >> 4, len & 0xF, n2);
+            let mut first = vec![len >> 4, len & 0xF, n2, chk >> 4, chk & 0xF];
+            let take = nibs.len().min(sf - 7);
+            first.extend(nibs.drain(..take));
+            first.resize(sf - 2, 0);
+            let reduced = |v: u16| (4 * gray_inv(v as usize) + 1) % n;
+            let mut out: Vec<usize> = interleave(
+                &first
+                    .iter()
+                    .map(|x| hamming_encode(*x, 4))
+                    .collect::<Vec<_>>(),
+                8,
+            )
+            .into_iter()
+            .map(reduced)
+            .collect();
+            let sf_app = if ldro { sf - 2 } else { sf };
+            for chunk in nibs.chunks(sf_app) {
+                let mut c: Vec<u8> = chunk.iter().map(|x| hamming_encode(*x, cr)).collect();
+                c.resize(sf_app, hamming_encode(0, cr));
+                out.extend(interleave(&c, 4 + cr).into_iter().map(|v| {
+                    if ldro {
+                        reduced(v)
+                    } else {
+                        (gray_inv(v as usize) + 1) % n
+                    }
+                }));
+            }
+            out
+        }
+
+        /// Continuous-phase baseband at `fs`, starting `lead_s` in, with a carrier offset and AWGN
+        /// (SNR measured in the LoRa bandwidth, signal power 1).
+        #[allow(clippy::too_many_arguments)]
+        pub fn iq(
+            &self,
+            payload: &[u8],
+            fs: f64,
+            cfo_hz: f64,
+            lead_s: f64,
+            tail_s: f64,
+            snr_db: f64,
+            seed: u64,
+        ) -> Vec<Complex32> {
+            let nf = (1u64 << self.sf) as f64;
+            // (start chip, length in chips, Some(symbol) for an upchirp / None for a downchirp)
+            let mut segs: Vec<(f64, f64, Option<usize>)> = Vec::new();
+            let mut at = 0.0;
+            let mut push = |len: f64, s: Option<usize>| {
+                segs.push((at, len, s));
+                at += len;
+            };
+            for _ in 0..self.preamble {
+                push(nf, Some(0));
+            }
+            push(nf, Some((self.sync_word as usize >> 4) * 8));
+            push(nf, Some((self.sync_word as usize & 0xF) * 8));
+            push(2.25 * nf, None);
+            for s in self.symbols(payload) {
+                push(nf, Some(s));
+            }
+            let dur = at / self.bw;
+            let total = ((lead_s + dur + tail_s) * fs) as usize;
+            let sigma = (fs / self.bw / 10f64.powf(snr_db / 10.0) / 2.0).sqrt();
+            let mut rng = seed.max(1);
+            let mut uniform = move || {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                ((rng >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+            };
+            let mut seg = 0;
+            (0..total)
+                .map(|k| {
+                    let t = k as f64 / fs - lead_s;
+                    let mut x = Complex32::default();
+                    if t >= 0.0 && t < dur {
+                        let tau = t * self.bw;
+                        while tau >= segs[seg].0 + segs[seg].1 {
+                            seg += 1;
+                        }
+                        // Exact phase (cycles) since the segment start; every segment ends on a whole cycle.
+                        let l = tau - segs[seg].0;
+                        let cycles = match segs[seg].2 {
+                            Some(s) => {
+                                (s as f64 * l + l * l / 2.0) / nf
+                                    - l / 2.0
+                                    - (l - (nf - s as f64)).max(0.0)
+                            }
+                            None => {
+                                let r = l % nf;
+                                r / 2.0 - r * r / (2.0 * nf)
+                            }
+                        };
+                        let ph = TAU * ((cycles + cfo_hz * t) % 1.0);
+                        x = Complex32::new(ph.cos() as f32, ph.sin() as f32);
+                    }
+                    let (u1, u2) = (uniform(), uniform());
+                    let r = sigma * (-2.0 * u1.ln()).sqrt();
+                    x + Complex32::new((r * (TAU * u2).cos()) as f32, (r * (TAU * u2).sin()) as f32)
+                })
+                .collect()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coding_round_trips() {
+        for cr in 1..=4 {
+            for v in 0..16 {
+                let cw = hamming_encode(v, cr);
+                assert_eq!(hamming_decode(cw, cr), v);
+                if cr >= 3 {
+                    for bit in 0..4 + cr {
+                        assert_eq!(
+                            hamming_decode(cw ^ (1 << bit), cr),
+                            v,
+                            "cr {cr} v {v} bit {bit}"
+                        );
+                    }
+                }
+            }
+        }
+        // Known start of the whitening sequence.
+        assert_eq!(
+            whitening().take(8).collect::<Vec<_>>(),
+            [0xFF, 0xFE, 0xFC, 0xF8, 0xF0, 0xE1, 0xC2, 0x85]
+        );
+    }
+
+    #[test]
+    fn fractional_bin_estimate() {
+        let mut rx = Receiver::new(8, 0x12, false);
+        let n = rx.n;
+        rx.buf = (0..n)
+            .map(|i| {
+                rx.up[i] * Complex32::from_polar(1.0, (TAU * 10.3 * i as f64 / n as f64) as f32)
+            })
+            .collect();
+        let s = rx.spectrum(0, 0.0, 0.0, false);
+        let (k, ..) = peak(&s);
+        assert_eq!(k, 10);
+        assert!((rx.frac(&s, k) - 0.3).abs() < 0.02, "{}", rx.frac(&s, k));
+    }
+}

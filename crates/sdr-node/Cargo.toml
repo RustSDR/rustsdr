@@ -1,0 +1,37 @@
+[package]
+name = "sdr-node"
+description = "rustsdr-node: shares the radios plugged into a Raspberry Pi (or any computer) with RustSDR over the network."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rustsdr-node"
+path = "src/main.rs"
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+serde_json.workspace = true
+sdr-dev-node = { path = "../../plugins/devices/node" }
+sdr-dev-rtlsdr = { path = "../../plugins/devices/rtlsdr" }
+sdr-dev-hackrf = { path = "../../plugins/devices/hackrf" }
+sdr-dev-msi2500 = { path = "../../plugins/devices/msi2500" }
+sdr-dev-rtltcp = { path = "../../plugins/devices/rtltcp" }
+sdr-dev-demo = { path = "../../plugins/devices/demo" }
+sdr-session = { path = "../sdr-session" }
+# Decoders that can run on the node by themselves (--decode).
+sdr-ch-adsb = { path = "../../plugins/channels/adsb" }
+sdr-ch-ais = { path = "../../plugins/channels/ais" }
+sdr-ch-aprs = { path = "../../plugins/channels/aprs" }
+sdr-ch-dmr = { path = "../../plugins/channels/dmr" }
+sdr-ch-ism = { path = "../../plugins/channels/ism" }
+sdr-ch-lora = { path = "../../plugins/channels/lora" }
+sdr-ch-pager = { path = "../../plugins/channels/pager" }
+sdr-ch-tones = { path = "../../plugins/channels/tones" }
+clap = { version = "4.6.10", features = ["derive"] }
+getrandom = "0.4.4"
+mdns-sd = "0.23"

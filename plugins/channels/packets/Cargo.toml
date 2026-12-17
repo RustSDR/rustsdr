@@ -1,0 +1,16 @@
+[package]
+name = "sdr-ch-packets"
+description = "Smart-home and metering packet decoders: Z-Wave (R1/R2/R3), Wireless M-Bus (T1/C1/S1), Bluetooth LE advertising and IEEE 802.15.4 / Zigbee (2.4 GHz O-QPSK)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+aes = "0.9"
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+serde_json.workspace = true
+sdr-remoteid = { path = "../../../crates/sdr-remoteid" }

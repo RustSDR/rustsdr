@@ -1,0 +1,126 @@
+[
+ {
+  "name": "433 MHz SRD",
+  "from_hz": 433050000,
+  "to_hz": 434790000,
+  "licence": "none",
+  "max_mw": 10
+ },
+ {
+  "name": "868 MHz SRD (1 % duty cycle)",
+  "from_hz": 868000000,
+  "to_hz": 868600000,
+  "licence": "none",
+  "max_mw": 25
+ },
+ {
+  "name": "869.5 MHz SRD (10 % duty cycle)",
+  "from_hz": 869400000,
+  "to_hz": 869650000,
+  "licence": "none",
+  "max_mw": 500
+ },
+ {
+  "name": "2.4 GHz SRD",
+  "from_hz": 2400000000,
+  "to_hz": 2483500000,
+  "licence": "none",
+  "max_mw": 10
+ },
+ {
+  "name": "160 m",
+  "from_hz": 1810000,
+  "to_hz": 2000000,
+  "licence": "amateur"
+ },
+ {
+  "name": "80 m",
+  "from_hz": 3500000,
+  "to_hz": 3800000,
+  "licence": "amateur"
+ },
+ {
+  "name": "60 m",
+  "from_hz": 5351500,
+  "to_hz": 5366500,
+  "licence": "amateur"
+ },
+ {
+  "name": "40 m",
+  "from_hz": 7000000,
+  "to_hz": 7200000,
+  "licence": "amateur"
+ },
+ {
+  "name": "30 m",
+  "from_hz": 10100000,
+  "to_hz": 10150000,
+  "licence": "amateur"
+ },
+ {
+  "name": "20 m",
+  "from_hz": 14000000,
+  "to_hz": 14350000,
+  "licence": "amateur"
+ },
+ {
+  "name": "17 m",
+  "from_hz": 18068000,
+  "to_hz": 18168000,
+  "licence": "amateur"
+ },
+ {
+  "name": "15 m",
+  "from_hz": 21000000,
+  "to_hz": 21450000,
+  "licence": "amateur"
+ },
+ {
+  "name": "12 m",
+  "from_hz": 24890000,
+  "to_hz": 24990000,
+  "licence": "amateur"
+ },
+ {
+  "name": "10 m",
+  "from_hz": 28000000,
+  "to_hz": 29700000,
+  "licence": "amateur"
+ },
+ {
+  "name": "6 m",
+  "from_hz": 50000000,
+  "to_hz": 52000000,
+  "licence": "amateur"
+ },
+ {
+  "name": "2 m",
+  "from_hz": 144000000,
+  "to_hz": 146000000,
+  "licence": "amateur"
+ },
+ {
+  "name": "70 cm",
+  "from_hz": 430000000,
+  "to_hz": 440000000,
+  "licence": "amateur"
+ },
+ {
+  "name": "23 cm",
+  "from_hz": 1240000000,
+  "to_hz": 1300000000,
+  "licence": "amateur"
+ },
+ {
+  "name": "13 cm",
+  "from_hz": 2300000000,
+  "to_hz": 2450000000,
+  "licence": "amateur"
+ },
+ {
+  "name": "6 cm",
+  "from_hz": 5650000000,
+  "to_hz": 5850000000,
+  "licence": "amateur"
+ }
+]

@@ -1,0 +1,18 @@
+[package]
+name = "sdr-ch-drm"
+description = "Digital Radio Mondiale (DRM30) HF/MW broadcast receiver channel: robustness modes A–D OFDM sync and demodulation, pilot channel estimation, QAM demap, convolutional/Viterbi decoding, FAC/SDC/MSC parse to service streams, audio super frame to AAC/HE-AAC (faad2); xHE-AAC detected but not decoded."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+sdr-aac = { path = "../../../adapters/aac" }
+num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustfft = "6"

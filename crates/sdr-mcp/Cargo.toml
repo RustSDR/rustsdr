@@ -1,0 +1,33 @@
+[package]
+name = "sdr-mcp"
+description = "Model Context Protocol server: RustSDR as tools for AI assistants (Claude, ChatGPT, Cursor, VS Code)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-remoteid = { path = "../sdr-remoteid" }
+sdr-core.workspace = true
+sdr-session = { path = "../sdr-session" }
+sdr-ch-radio = { path = "../../plugins/channels/radio" }
+sdr-ch-cellscan = { path = "../../plugins/channels/cellscan" }
+sdr-ch-dmr = { path = "../../plugins/channels/dmr" }
+sdr-ch-analyser = { path = "../../plugins/channels/analyser" }
+sdr-diagnose = { path = "../sdr-diagnose" }
+sdr-sigid = { path = "../../adapters/sigid" }
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1.54.2", features = ["rt", "net", "sync"] }
+sdr-radar = { path = "../sdr-radar" }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+getrandom = "0.4.4"
+sdr-radioid = { path = "../../adapters/radioid" }
+sdr-licences = { path = "../../adapters/licences" }
+
+[dev-dependencies]
+sdr-plugin-api.workspace = true
+sdr-dev-demo = { path = "../../plugins/devices/demo" }

@@ -1,0 +1,876 @@
+//! ADS-B: starting the decoder on a radio, and the Aircraft window (map + list).
+
+use super::theme;
+use crate::app::App;
+use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
+use sdr_ch_adsb::Aircraft;
+use sdr_core::Command;
+use walkers::{HttpOptions, HttpTiles, Map, MapMemory, lat_lon, sources::OpenStreetMap};
+
+/// An aircraft as the window shows it.
+pub(crate) struct Plane {
+    pub a: Aircraft,
+    /// App time (s) of the last update.
+    pub seen: f64,
+    pub trail: Vec<(f64, f64)>,
+}
+
+pub(crate) struct MapView {
+    tiles: HttpTiles,
+    memory: MapMemory,
+    /// Map centred on the aircraft once, so the first fix is in view.
+    framed: bool,
+    follow: Option<String>,
+    /// Your location: what is typed, and whether the next click on the map places the pin.
+    loc_text: String,
+    placing: bool,
+    /// Where the map was right-clicked (its menu offers "Set my location here").
+    menu_at: Option<(f64, f64)>,
+    homed: bool,
+    /// The aircraft picked in the list or on the map (ICAO): its details show under the list.
+    selected: Option<String>,
+}
+
+impl MapView {
+    fn new(ctx: &egui::Context) -> Self {
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut options = HttpOptions::default();
+        // OpenStreetMap's tile policy asks clients to cache tiles.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            options.cache = crate::app::config_dir().map(|d| d.join("tiles"));
+        }
+        let mut memory = MapMemory::default();
+        let _ = memory.set_zoom(6.0);
+        Self {
+            tiles: HttpTiles::with_options(OpenStreetMap, options, ctx.clone()),
+            memory,
+            framed: false,
+            loc_text: String::new(),
+            placing: false,
+            menu_at: None,
+            homed: false,
+            selected: None,
+            follow: None,
+        }
+    }
+}
+
+impl App {
+    /// Tune the current radio to 1090 MHz with a fast enough sample rate and add the decoder.
+    pub(crate) fn start_adsb(&mut self) {
+        let hardware = self.rig.device.as_ref().is_some_and(|d| d.driver != "file");
+        if !hardware {
+            self.error("Aircraft decoding needs a radio (RTL-SDR or HackRF) tuned to 1090 MHz; a recording cannot be retuned. Try the demo radio or plug in a radio.");
+            return;
+        }
+        if self.rig.adsb.is_none() {
+            // 2.4 MS/s where offered (more samples per pulse), else the slowest rate ≥ 2 MS/s.
+            let rates = &self.rig.sample_rates;
+            let rate = rates
+                .iter()
+                .copied()
+                .find(|r| (*r - 2.4e6).abs() < 1.0)
+                .or_else(|| rates.iter().copied().filter(|r| *r >= 2e6).reduce(f64::min));
+            match rate {
+                Some(r) if self.rig.rate < 2e6 => {
+                    self.rig.engine.send(Command::SetSampleRate { hz: r })
+                }
+                None if self.rig.rate < 2e6 => {
+                    self.error(
+                        "This radio cannot use a sample rate of 2 MS/s or more, which ADS-B needs",
+                    );
+                    return;
+                }
+                _ => {}
+            }
+            self.rig.engine.send(Command::SetFrequency {
+                hz: sdr_ch_adsb::FREQ_HZ,
+            });
+            // The receiver on 1090 MHz too, so the readout says where decoding happens; muted.
+            self.receiver_for_decoder(0.0, sdr_ch_radio::Mode::Am, 200_000.0);
+            self.rig.view.center = 0.0;
+            self.rig.engine.send(Command::AddChannel {
+                plugin: "adsb".into(),
+                offset_hz: 0.0,
+                settings: serde_json::Value::Null,
+            });
+            self.rig.adsb_pending = true;
+            if !self.rig.running {
+                self.rig.engine.send(Command::SetRunning(true));
+            }
+        }
+        self.show_aircraft = true;
+        // Bring the map to the front even when its tab was already open behind another view.
+        self.tabs.active = Some("aircraft");
+    }
+
+    pub(crate) fn stop_adsb(&mut self) {
+        if let Some(id) = self.rig.adsb.take() {
+            self.rig.engine.send(Command::RemoveChannel { id });
+        }
+        self.rig.aircraft.clear();
+        self.show_aircraft = false;
+    }
+
+    pub(crate) fn on_aircraft(&mut self, payload: &serde_json::Value) {
+        let Ok(a) = serde_json::from_value::<Aircraft>(payload.clone()) else {
+            return;
+        };
+        if a.gone {
+            self.rig.aircraft.remove(&a.icao);
+            return;
+        }
+        let now = self.now;
+        let p = self
+            .rig
+            .aircraft
+            .entry(a.icao.clone())
+            .or_insert_with(|| Plane {
+                a: a.clone(),
+                seen: now,
+                trail: Vec::new(),
+            });
+        if let (Some(lat), Some(lon)) = (a.lat, a.lon)
+            && p.trail.last() != Some(&(lat, lon))
+        {
+            p.trail.push((lat, lon));
+            if p.trail.len() > 200 {
+                p.trail.remove(0);
+            }
+        }
+        p.a = a;
+        p.seen = now;
+    }
+
+    pub(crate) fn aircraft_window(&mut self, ctx: &egui::Context) {
+        if !self.show_aircraft {
+            return;
+        }
+        self.map.get_or_insert_with(|| MapView::new(ctx));
+        let mut open = true;
+        self.managed_window(
+            ctx,
+            "aircraft",
+            "🗺  Map",
+            &mut open,
+            [1040.0, 640.0],
+            |app, ui| app.aircraft_body(ui, false),
+        );
+        if !open {
+            // Decoders keep running; the cards in the Decode tab stop them.
+            self.show_aircraft = false;
+        }
+    }
+
+    /// Satellites: their own map (track and footprint) beside the pass predictor.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn satellites_window(&mut self, ctx: &egui::Context) {
+        if !self.show_sats {
+            return;
+        }
+        self.sat_map.get_or_insert_with(|| {
+            // Zoomed out: a pass crosses thousands of kilometres.
+            let mut m = MapView::new(ctx);
+            let _ = m.memory.set_zoom(3.0);
+            m
+        });
+        let mut open = true;
+        self.managed_window(ctx, "satellites", "🌍  Satellites", &mut open, [1040.0, 640.0], |app, ui| {
+            app.aircraft_body(ui, true)
+        });
+        self.show_sats = open;
+    }
+
+    /// Your location as text, and the ways to set it: type it, or place the pin on the map.
+    fn location_bar(ui: &mut egui::Ui, map: &mut MapView, loc: Option<(f64, f64)>) -> Option<(f64, f64)> {
+        let mut set = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Your location").strong());
+            match loc {
+                Some((la, lo)) => {
+                    let r = ui.label(format!("{} · {}", crate::ui::location::format(la, lo), crate::ui::location::maidenhead(la, lo)));
+                    r.on_hover_text("Used for distances, satellite passes and Doppler, and nearby licences. Stored on this computer only.");
+                    if ui.small_button("Centre map").on_hover_text("Show your location on the map").clicked() {
+                        map.memory.center_at(lat_lon(la, lo));
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("not set (needed for distances, satellite passes and nearby licences)").color(theme::WARN));
+                }
+            }
+            ui.separator();
+            let place = if map.placing { "Click the map where you are…" } else if loc.is_some() { "Move pin" } else { "Place pin on map" };
+            if ui
+                .add(egui::Button::selectable(map.placing, place))
+                .on_hover_text("Then click the map. You can also right-click anywhere on the map › Set my location here. Esc cancels.")
+                .clicked()
+            {
+                map.placing = !map.placing;
+            }
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut map.loc_text)
+                    .hint_text("or type: 55.676, 12.568 · 55°40'N 12°34'E · JO65hq")
+                    .desired_width(260.0),
+            );
+            let r = theme::named(r, "Type your location");
+            let parsed = crate::ui::location::parse(&map.loc_text);
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.add_enabled(parsed.is_some(), egui::Button::new("Set")).clicked() || enter)
+                && let Some(p) = parsed
+            {
+                set = Some(p);
+                map.loc_text.clear();
+                map.memory.center_at(lat_lon(p.0, p.1));
+            }
+            if !map.loc_text.trim().is_empty() && parsed.is_none() {
+                ui.label(RichText::new("not a position I can read").small().color(theme::WARN));
+            }
+        });
+        set
+    }
+
+    fn aircraft_body(&mut self, ui: &mut egui::Ui, sat: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.update_space();
+        #[cfg(not(target_arch = "wasm32"))]
+        let iss = if sat { self.iss_overlay() } else { None };
+        // APRS stations (red), mesh nodes (green), ships (blue) and WSPR beacons (amber) with a position.
+        let stations: Vec<(f64, f64, String, Color32)> = self
+            .rig
+            .dec
+            .stations
+            .values()
+            .filter(|_| !sat)
+            .filter_map(|s| {
+                let col = match s.symbol.as_str() {
+                    "mesh" => Color32::from_rgb(40, 200, 120),
+                    "ship" => Color32::from_rgb(70, 150, 255),
+                    "wspr" => Color32::from_rgb(240, 180, 40),
+                    "sonde" => Color32::from_rgb(190, 120, 240),
+                    "gnss" => Color32::from_rgb(120, 220, 140),
+                    "tetra" => Color32::from_rgb(255, 150, 60),
+                    _ => Color32::from_rgb(230, 80, 80),
+                };
+                Some((s.lat?, s.lon?, s.call.clone(), col))
+            })
+            .collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut space_action = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let tuned_hz = self
+            .selected_channel()
+            .map(|c| self.rig.center_hz + c.offset_hz);
+        let drones = self.drones_map();
+        let my_loc = self.prefs.location;
+        // A decoder row's "View on map".
+        let goto = if sat { None } else { self.rig.dec.map_goto.take() };
+        let mut new_loc = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let map = if sat { self.sat_map.as_mut() } else { self.map.as_mut() };
+        #[cfg(target_arch = "wasm32")]
+        let map = self.map.as_mut();
+        let Some(map) = map else { return };
+        // Open on your location; the first aircraft or drone heard moves it there once.
+        if !map.homed
+            && let Some((la, lo)) = my_loc
+        {
+            map.memory.center_at(lat_lon(la, lo));
+            map.homed = true;
+        }
+        let now = self.now;
+        // Set when an aircraft is picked in the list; applied after the map borrow ends.
+        let mut open_instr: Option<String> = None;
+        let (stats_msgs, planes) = (self.rig.adsb_messages, &self.rig.aircraft);
+        let mut sorted: Vec<&Plane> = planes.values().filter(|_| !sat).collect();
+        sorted.sort_by(|a, b| {
+            b.a.lat
+                .is_some()
+                .cmp(&a.a.lat.is_some())
+                .then(a.a.callsign.cmp(&b.a.callsign))
+                .then(a.a.icao.cmp(&b.a.icao))
+        });
+        let located: Vec<&Plane> = sorted
+            .iter()
+            .copied()
+            .filter(|p| p.a.lat.is_some())
+            .collect();
+        if !map.framed
+            && let Some(p) = located.first()
+        {
+            map.memory
+                .center_at(lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap()));
+            let _ = map.memory.set_zoom(8.0);
+            map.framed = true;
+        }
+        if !map.framed
+            && !sat
+            && let Some((p, ..)) = drones.drones.first()
+        {
+            map.memory.center_at(lat_lon(p.0, p.1));
+            let _ = map.memory.set_zoom(14.0);
+            map.framed = true;
+        }
+        if let Some((la, lo)) = goto {
+            map.memory.center_at(lat_lon(la, lo));
+            let _ = map.memory.set_zoom(13.0);
+            (map.framed, map.follow) = (true, None);
+        }
+        if let Some(icao) = &map.follow
+            && let Some(p) = planes.get(icao).filter(|p| p.a.lat.is_some())
+        {
+            map.memory
+                .center_at(lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap()));
+        }
+        ui.horizontal(|ui| {
+            let status = if sat {
+                "The selected satellite: where it is now (white), its path (pink) and the area that can hear it (green).".to_string()
+            } else if planes.is_empty() {
+                if self.rig.adsb.is_some() {
+                    "Listening… aircraft appear when they are in range (up to a few hundred km with a good antenna).".to_string()
+                } else {
+                    "Layers: APRS stations, mesh nodes, ships (AIS), weather balloons (radiosondes) and drones (Remote ID). Start Aircraft (ADS-B) in the Decode tab to add planes.".to_string()
+                }
+            } else {
+                format!("{} aircraft · {} on the map · {} messages decoded", planes.len(), located.len(), stats_msgs)
+            };
+            ui.label(RichText::new(status).color(theme::TEXT_DIM));
+        });
+        new_loc = new_loc.or(Self::location_bar(ui, map, my_loc));
+        ui.add_space(4.0);
+        // Lists on the left, the map on the right.
+        egui::Panel::left(if sat { "satellite_panel" } else { "aircraft_list" }).resizable(true).default_size(330.0).min_size(220.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                #[cfg(not(target_arch = "wasm32"))]
+                if sat {
+                    space_action = crate::ui::space::space_panel(&self.space, self.prefs.location, ui, tuned_hz, &self.prefs.sat_alarms);
+                    return;
+                }
+                if !stations.is_empty() {
+                    theme::section(ui, "Stations, mesh nodes and ships");
+                    for (la, lo, name, _) in &stations {
+                        if ui.selectable_label(false, name).on_hover_text("Click to centre the map on it").clicked() {
+                            map.memory.center_at(lat_lon(*la, *lo));
+                        }
+                    }
+                }
+                if !drones.drones.is_empty() {
+                    theme::section(ui, "Drones (Remote ID)");
+                    for ((la, lo), _, name, _) in &drones.drones {
+                        if ui.selectable_label(false, name.replace('\n', " · ")).on_hover_text("Click to centre the map on it").clicked() {
+                            map.memory.center_at(lat_lon(*la, *lo));
+                        }
+                    }
+                }
+                if planes.is_empty() {
+                    if stations.is_empty() && drones.drones.is_empty() {
+                        ui.label(RichText::new("Nothing on the map yet. Aircraft, APRS stations, ships, weather balloons and drones are listed here as they are heard: start their decoder in the Decode tab.").color(theme::TEXT_DIM));
+                    }
+                    return;
+                }
+                theme::section(ui, "Aircraft");
+                egui::Grid::new("planes").striped(true).num_columns(6).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("");
+                    for (h, tip) in [
+                        ("Flight", "Callsign, or the ICAO address when the plane has not sent one. 📍 = position known"),
+                        ("Altitude", "Barometric altitude in feet"),
+                        ("Speed", "Ground speed in knots"),
+                        ("Seen", "Seconds since the last message from this plane"),
+                        ("", ""),
+                    ] {
+                        ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
+                    }
+                    ui.end_row();
+                    for p in &sorted {
+                        theme::copy_json(ui, &serde_json::to_value(&p.a).unwrap_or_default());
+                        let name = p.a.callsign.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| p.a.icao.clone());
+                        let pin = if p.a.lat.is_some() { "📍 " } else { "" };
+                        let picked = map.selected.as_deref() == Some(p.a.icao.as_str());
+                        // ACARS/VDL2 messages from this aircraft, decoded in any tab.
+                        let logs = self.rig.dec.log.iter().chain(self.rigs.iter().flatten().flat_map(|r| r.dec.log.iter()));
+                        let msgs = crate::ui::decoders::acars_for(logs, &p.a.icao, p.a.callsign.as_deref());
+                        let resp = ui.selectable_label(picked, format!("{pin}{name}")).on_hover_text(format!(
+                            "ICAO {}{}{}{}\nClick for its details and to show it on the map",
+                            p.a.icao,
+                            p.a.squawk.map(|s| format!(" · squawk {s:04}")).unwrap_or_default(),
+                            p.a.vrate_fpm.map(|v| format!(" · {v:+} ft/min")).unwrap_or_default(),
+                            if msgs.is_empty() { String::new() } else { format!("\nLatest ACARS:\n{}", msgs.join("\n")) }
+                        ));
+                        if resp.clicked() {
+                            map.selected = if picked { None } else { Some(p.a.icao.clone()) };
+                            if let (Some(la), Some(lo), false) = (p.a.lat, p.a.lon, picked) {
+                                map.memory.center_at(lat_lon(la, lo));
+                            }
+                        }
+                        ui.label(p.a.altitude_ft.map(|a| format!("{a} ft")).unwrap_or("—".into()));
+                        ui.label(p.a.speed_kt.map(|s| format!("{s:.0} kt")).unwrap_or("—".into()));
+                        ui.label(RichText::new(format!("{:.0} s", now - p.seen)).color(theme::TEXT_DIM));
+                        ui.horizontal(|ui| {
+                            let following = map.follow.as_deref() == Some(p.a.icao.as_str());
+                            let r = ui
+                                .add_enabled(p.a.lat.is_some() || following, egui::Button::selectable(following, "Follow").small())
+                                .on_hover_text("Keep the map centred on it as it moves")
+                                .on_disabled_hover_text("No position heard from it yet");
+                            if theme::named(r, &format!("Follow {name}")).clicked() {
+                                map.follow = if following { None } else { Some(p.a.icao.clone()) };
+                                map.selected = Some(p.a.icao.clone());
+                            }
+                            let r = ui
+                                .add(egui::Button::new("Cockpit").small())
+                                .on_hover_text("Its altitude, speed, track and climb as instruments, in a tab of its own");
+                            if theme::named(r, &format!("Cockpit {name}")).clicked() {
+                                open_instr = Some(p.a.icao.clone());
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+                if let Some(p) = map.selected.as_ref().and_then(|k| planes.get(k)) {
+                    let a = &p.a;
+                    theme::section(ui, &format!("✈  {}", a.callsign.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| a.icao.clone())));
+                    let mut rows: Vec<(&str, String)> = vec![("ICAO address", a.icao.clone())];
+                    if let Some(sq) = a.squawk {
+                        let why = match sq {
+                            7500 => " · hijack",
+                            7600 => " · radio failure",
+                            7700 => " · emergency",
+                            _ => "",
+                        };
+                        rows.push(("Squawk", format!("{sq:04}{why}")));
+                    }
+                    let opt = |v: Option<String>| v.unwrap_or_else(|| "—".into());
+                    rows.push(("Altitude", opt(a.altitude_ft.map(|v| format!("{v} ft ({:.0} m)", v as f64 * 0.3048)))));
+                    rows.push(("Ground speed", opt(a.speed_kt.map(|v| format!("{v:.0} kt ({:.0} km/h)", v * 1.852)))));
+                    rows.push(("Track", opt(a.track_deg.map(|v| format!("{v:.0}°")))));
+                    rows.push(("Climb", opt(a.vrate_fpm.map(|v| format!("{v:+} ft/min")))));
+                    rows.push(("Position", opt(a.lat.zip(a.lon).map(|(la, lo)| crate::ui::location::format(la, lo)))));
+                    if let (Some(home), Some(pos)) = (my_loc, a.lat.zip(a.lon)) {
+                        rows.push(("From you", format!("{:.1} km", crate::ui::decoders::distance_km(home, pos))));
+                    }
+                    rows.push(("Messages", format!("{} · last {:.0} s ago", a.messages, now - p.seen)));
+                    egui::Grid::new("plane_detail").num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
+                        for (k, v) in rows {
+                            ui.label(RichText::new(k).color(theme::TEXT_DIM));
+                            ui.label(v);
+                            ui.end_row();
+                        }
+                    });
+                    let logs = self.rig.dec.log.iter().chain(self.rigs.iter().flatten().flat_map(|r| r.dec.log.iter()));
+                    let msgs = crate::ui::decoders::acars_for(logs, &a.icao, a.callsign.as_deref());
+                    if !msgs.is_empty() {
+                        ui.label(RichText::new("Latest ACARS").color(theme::TEXT_DIM));
+                        for m in msgs {
+                            ui.label(RichText::new(m).monospace().small());
+                        }
+                    }
+                }
+            });
+        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new())
+            .show(ui, |ui| {
+                let center = located
+                    .first()
+                    .map(|p| lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap()))
+                    .unwrap_or(lat_lon(54.0, 10.0));
+                Map::new(Some(&mut map.tiles), &mut map.memory, center).show(
+                    ui,
+                    |ui, resp, projector, _mem| {
+                        // Placing the pin: the next click on the map, or the right-click menu.
+                        let at = |p: egui::Pos2| {
+                            let g = projector.unproject(p.to_vec2());
+                            (g.y(), g.x())
+                        };
+                        if map.placing {
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                            }
+                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                map.placing = false;
+                            }
+                            if resp.clicked()
+                                && let Some(p) = resp.interact_pointer_pos()
+                            {
+                                new_loc = Some(at(p));
+                                map.placing = false;
+                            }
+                        }
+                        // A click on a plane picks it (its details show in the list).
+                        if !map.placing
+                            && resp.clicked()
+                            && let Some(at) = resp.interact_pointer_pos()
+                        {
+                            let near = located
+                                .iter()
+                                .map(|p| (p, projector.project(lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap())).to_pos2().distance(at)))
+                                .filter(|(_, d)| *d < 16.0)
+                                .min_by(|a, b| a.1.total_cmp(&b.1));
+                            if let Some((p, _)) = near {
+                                map.selected = Some(p.a.icao.clone());
+                            }
+                        }
+                        if resp.secondary_clicked() {
+                            map.menu_at = resp.interact_pointer_pos().map(at);
+                        }
+                        resp.context_menu(|ui| {
+                            if let Some((la, lo)) = map.menu_at {
+                                ui.label(RichText::new(crate::ui::location::format(la, lo)).small().color(theme::TEXT_DIM));
+                                if ui.button("Set my location here").clicked() {
+                                    new_loc = Some((la, lo));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        let painter = ui.painter();
+                        let pt = |la: f64, lo: f64| projector.project(lat_lon(la, lo)).to_pos2();
+                        // Lines that cross the date line are split so they do not streak across the map.
+                        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+                        let polyline = |pts: &[(f64, f64)], stroke: Stroke| {
+                            for run in pts.chunk_by(|a, b| (a.1 - b.1).abs() < 180.0) {
+                                if run.len() > 1 {
+                                    painter.add(egui::Shape::line(
+                                        run.iter().map(|(la, lo)| pt(*la, *lo)).collect(),
+                                        stroke,
+                                    ));
+                                }
+                            }
+                        };
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(iss) = &iss {
+                            let mut ring = iss.footprint.clone();
+                            ring.push(ring[0]);
+                            polyline(&ring, Stroke::new(1.5, Color32::from_rgb(120, 220, 160)));
+                            polyline(
+                                &iss.track,
+                                Stroke::new(1.5, Color32::from_rgb(255, 120, 200)),
+                            );
+                            let c = pt(iss.pos.lat, iss.pos.lon);
+                            // Body and two solar panels.
+                            painter.rect_filled(
+                                egui::Rect::from_center_size(c, Vec2::new(8.0, 8.0)),
+                                0.0,
+                                Color32::WHITE,
+                            );
+                            for dx in [-11.0, 11.0] {
+                                painter.rect_filled(
+                                    egui::Rect::from_center_size(
+                                        c + Vec2::new(dx, 0.0),
+                                        Vec2::new(10.0, 5.0),
+                                    ),
+                                    0.0,
+                                    Color32::from_rgb(70, 110, 200),
+                                );
+                            }
+                            painter.text(
+                                c + Vec2::new(0.0, 10.0),
+                                egui::Align2::CENTER_TOP,
+                                "ISS",
+                                egui::FontId::proportional(12.0),
+                                Color32::BLACK,
+                            );
+                        }
+                        for (la, lo, name, col) in &stations {
+                            let c = pt(*la, *lo);
+                            painter.circle_filled(c, 5.0, *col);
+                            painter.circle_stroke(c, 5.0, Stroke::new(1.0, Color32::BLACK));
+                            painter.text(
+                                c + Vec2::new(8.0, 0.0),
+                                egui::Align2::LEFT_CENTER,
+                                name,
+                                egui::FontId::proportional(11.5),
+                                Color32::BLACK,
+                            );
+                        }
+                        crate::ui::drones::paint(painter, &pt, &drones);
+                        for p in &located {
+                            if map.selected.as_deref() == Some(p.a.icao.as_str()) {
+                                let c = projector.project(lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap())).to_pos2();
+                                painter.circle_stroke(c, 16.0, Stroke::new(2.0, theme::ACCENT));
+                            }
+                            let pts: Vec<egui::Pos2> = p
+                                .trail
+                                .iter()
+                                .map(|(la, lo)| projector.project(lat_lon(*la, *lo)).to_pos2())
+                                .collect();
+                            if pts.len() > 1 {
+                                painter.add(egui::Shape::line(
+                                    pts,
+                                    Stroke::new(1.5, theme::ACCENT.linear_multiply(0.6)),
+                                ));
+                            }
+                            let pos = projector
+                                .project(lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap()))
+                                .to_pos2();
+                            let heading = p.a.track_deg.unwrap_or(0.0).to_radians() as f32;
+                            let rot = |v: Vec2| {
+                                egui::pos2(
+                                    pos.x + v.x * heading.cos() - v.y * heading.sin(),
+                                    pos.y + v.x * heading.sin() + v.y * heading.cos(),
+                                )
+                            };
+                            let shape = [
+                                Vec2::new(0.0, -11.0),
+                                Vec2::new(7.0, 8.0),
+                                Vec2::new(0.0, 4.0),
+                                Vec2::new(-7.0, 8.0),
+                            ]
+                            .map(rot)
+                            .to_vec();
+                            let fresh = now - p.seen < 15.0;
+                            let fill = if fresh {
+                                Color32::from_rgb(255, 196, 61)
+                            } else {
+                                Color32::from_gray(150)
+                            };
+                            painter.add(egui::Shape::convex_polygon(
+                                shape,
+                                fill,
+                                Stroke::new(1.0, Color32::BLACK),
+                            ));
+                            let label = format!(
+                                "{}\n{}",
+                                p.a.callsign
+                                    .clone()
+                                    .filter(|c| !c.is_empty())
+                                    .unwrap_or_else(|| p.a.icao.clone()),
+                                p.a.altitude_ft
+                                    .map(|a| format!("{a} ft"))
+                                    .unwrap_or_default()
+                            );
+                            let galley = painter.layout_no_wrap(
+                                label,
+                                egui::FontId::proportional(11.5),
+                                Color32::BLACK,
+                            );
+                            let at = pos + Vec2::new(10.0, -6.0);
+                            painter.rect_filled(
+                                egui::Rect::from_min_size(at, galley.size()).expand(3.0),
+                                0.0,
+                                Color32::from_white_alpha(215),
+                            );
+                            painter.galley(at, galley, Color32::BLACK);
+                        }
+                        if let Some((la, lo)) = new_loc.or(my_loc) {
+                            crate::ui::location::paint_pin(painter, pt(la, lo));
+                        }
+                        // OpenStreetMap licence: attribution must be visible.
+                        let r = ui.max_rect();
+                        painter.text(
+                            r.right_bottom() - Vec2::new(6.0, 4.0),
+                            egui::Align2::RIGHT_BOTTOM,
+                            "© OpenStreetMap contributors",
+                            egui::FontId::proportional(11.0),
+                            Color32::from_gray(40),
+                        );
+                    },
+                );
+            });
+        if let Some((la, lo)) = new_loc {
+            self.prefs.location = Some((la, lo));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.space.computed = 0.0;
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(a) = space_action {
+            self.apply_space(a);
+        }
+        if let Some(icao) = open_instr {
+            self.show_instruments = Some(icao);
+        }
+    }
+
+    /// Cockpit-style instrument view for the selected aircraft: a PFD (altitude, ground speed,
+    /// track and vertical-rate gauges) and a small ND (track vector plus nearby traffic).
+    pub(crate) fn instruments_window(&mut self, ctx: &egui::Context) {
+        let Some(icao) = self.show_instruments.clone() else {
+            return;
+        };
+        let Some(plane) = self.rig.aircraft.get(&icao) else {
+            // The aircraft timed out: close the view.
+            self.show_instruments = None;
+            return;
+        };
+        let a = plane.a.clone();
+        // Nearby traffic for the ND: every located aircraft, flagged if it is the selected one.
+        let traffic: Vec<(f64, f64, bool)> = self
+            .rig
+            .aircraft
+            .values()
+            .filter_map(|q| Some((q.a.lat?, q.a.lon?, q.a.icao == icao)))
+            .collect();
+        let mut open = true;
+        let title = format!(
+            "✈  {}",
+            a.callsign.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| a.icao.clone())
+        );
+        let (home, seen_s) = (self.prefs.location, self.now - plane.seen);
+        self.managed_window(ctx, "instruments", &title, &mut open, [820.0, 420.0], |app, ui| {
+            if instruments_body(ui, &a, &traffic, home, seen_s) {
+                app.show_aircraft = true;
+                app.tabs.active = Some("aircraft");
+            }
+        });
+        if !open {
+            self.show_instruments = None;
+        }
+    }
+}
+
+/// The cockpit view of one aircraft: who it is on top, then its instruments side by side, all the
+/// same height with the name above and the reading below. ADS-B carries no attitude, so there is
+/// no horizon. Returns true when "Back to map" was pressed.
+fn instruments_body(ui: &mut egui::Ui, a: &Aircraft, traffic: &[(f64, f64, bool)], home: Option<(f64, f64)>, seen_s: f64) -> bool {
+    use egui::{Align2, FontId, Pos2, Rect, Sense, StrokeKind, pos2};
+    const H: f32 = 180.0;
+
+    // Who and where.
+    let mut back = false;
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let name = a.callsign.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| a.icao.clone());
+        ui.label(RichText::new(format!("✈  {name}")).size(22.0).strong().color(theme::TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            back = ui.button("‹  Back to map").on_hover_text("This view stays open as a tab").clicked();
+        });
+    });
+    let mut facts = vec![format!("ICAO {}", a.icao)];
+    if let Some(sq) = a.squawk {
+        let why = match sq {
+            7500 => " (hijack)",
+            7600 => " (radio failure)",
+            7700 => " (emergency)",
+            _ => "",
+        };
+        facts.push(format!("squawk {sq:04}{why}"));
+    }
+    if let Some(pos) = a.lat.zip(a.lon) {
+        if let Some(h) = home {
+            facts.push(format!("{:.1} km from you", crate::ui::decoders::distance_km(h, pos)));
+        }
+        facts.push(crate::ui::location::format(pos.0, pos.1));
+    }
+    facts.push(format!("heard {:.0} s ago", seen_s.max(0.0)));
+    ui.label(RichText::new(facts.join("   ·   ")).color(theme::TEXT_DIM));
+    ui.add_space(10.0);
+
+    // One instrument: its name above, a box `w` wide and H high, the reading below.
+    let column = |ui: &mut egui::Ui, w: f32, name: &str, tip: &str, value: String, draw: &dyn Fn(&egui::Painter, Rect)| {
+        ui.allocate_ui_with_layout(Vec2::new(w, H + 70.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.label(RichText::new(name).small().color(theme::TEXT_DIM));
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(w, H), Sense::hover());
+            resp.on_hover_text(tip);
+            let p = ui.painter_at(r);
+            p.rect_filled(r, 4.0, theme::RAISED);
+            p.rect_stroke(r, 4.0, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
+            draw(&p, r);
+            ui.add_space(6.0);
+            ui.label(RichText::new(value).size(18.0).strong().color(theme::TEXT));
+        });
+    };
+    // A vertical tape filled to `frac` of its range, with its range written at both ends.
+    let tape = |p: &egui::Painter, r: Rect, frac: Option<f32>, col: Color32, top: &str, bottom: &str, mid: bool| {
+        for i in 0..=8 {
+            let y = r.top() + r.height() * i as f32 / 8.0;
+            p.line_segment([pos2(r.left(), y), pos2(r.left() + 6.0, y)], Stroke::new(1.0, theme::TEXT_FAINT));
+        }
+        if mid {
+            p.line_segment([pos2(r.left(), r.center().y), pos2(r.right(), r.center().y)], Stroke::new(1.0, theme::TEXT_FAINT));
+        }
+        if let Some(f) = frac {
+            let y = r.bottom() - f.clamp(0.0, 1.0) * r.height();
+            let from = if mid { r.center().y } else { r.bottom() };
+            p.rect_filled(Rect::from_x_y_ranges(r.x_range(), y.min(from)..=y.max(from)), 0.0, col.linear_multiply(0.22));
+            p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(2.0, col));
+        }
+        let f = FontId::proportional(10.0);
+        p.text(r.right_top() + Vec2::new(-4.0, 4.0), Align2::RIGHT_TOP, top, f.clone(), theme::TEXT_FAINT);
+        p.text(r.right_bottom() + Vec2::new(-4.0, -4.0), Align2::RIGHT_BOTTOM, bottom, f, theme::TEXT_FAINT);
+    };
+    let or_dash = |v: Option<String>, unit: &str| v.unwrap_or_else(|| format!("— {unit}"));
+
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        let alt = a.altitude_ft;
+        column(ui, 90.0, "Altitude", "Barometric altitude", or_dash(alt.map(|v| format!("{v} ft")), "ft"), &|p, r| {
+            tape(p, r, alt.map(|v| v as f32 / 45_000.0), theme::ACCENT, "45 000", "0", false)
+        });
+        let spd = a.speed_kt;
+        column(ui, 90.0, "Ground speed", "Speed over the ground", or_dash(spd.map(|v| format!("{v:.0} kt")), "kt"), &|p, r| {
+            tape(p, r, spd.map(|v| v as f32 / 600.0), theme::GOOD, "600", "0", false)
+        });
+        let trk = a.track_deg;
+        column(ui, H, "Track", "Direction of travel over the ground", or_dash(trk.map(|v| format!("{v:.0}°")), "°"), &|p, r| {
+            let c = r.center();
+            let rad = r.width().min(r.height()) / 2.0 - 12.0;
+            p.circle_stroke(c, rad, Stroke::new(1.0, theme::BORDER));
+            for deg in (0..360).step_by(30) {
+                let a = (deg as f32 - 90.0).to_radians();
+                let d = Vec2::new(a.cos(), a.sin());
+                p.line_segment([c + d * (rad - 5.0), c + d * rad], Stroke::new(1.0, theme::TEXT_FAINT));
+            }
+            for (deg, lbl) in [(0.0, "N"), (90.0, "E"), (180.0, "S"), (270.0, "W")] {
+                let a = (deg as f32 - 90.0).to_radians();
+                p.text(c + Vec2::new(a.cos(), a.sin()) * (rad - 15.0), Align2::CENTER_CENTER, lbl, FontId::proportional(11.0), theme::TEXT_DIM);
+            }
+            if let Some(t) = trk {
+                let ang = (t as f32 - 90.0).to_radians();
+                let dir = Vec2::new(ang.cos(), ang.sin());
+                let base = Vec2::new(-dir.y, dir.x) * 7.0;
+                p.add(egui::Shape::convex_polygon(
+                    vec![c + dir * (rad - 4.0), c - dir * 6.0 + base, c - dir * 6.0 - base],
+                    theme::WARN,
+                    Stroke::new(1.0, Color32::BLACK),
+                ));
+            }
+        });
+        let vr = a.vrate_fpm;
+        column(ui, 90.0, "Climb", "Vertical rate: above the middle line climbing, below it descending", or_dash(vr.map(|v| format!("{v:+} ft/min")), "ft/min"), &|p, r| {
+            tape(p, r, vr.map(|v| 0.5 + (v as f32 / 12_000.0).clamp(-0.5, 0.5)), theme::ACCENT, "+6000", "−6000", true)
+        });
+        let lat_lon_now = a.lat.zip(a.lon);
+        column(ui, H, "Around it (80 NM)", "Plan view: this aircraft in the middle, north up, other aircraft as dots; the line is one minute ahead", match lat_lon_now {
+            Some(_) => format!("{} nearby", traffic.iter().filter(|t| !t.2).count()),
+            None => "no position yet".into(),
+        }, &|p, r| {
+            let c = r.center();
+            let range_nm = 80.0_f32;
+            let scale = (r.width() / 2.0 - 8.0) / range_nm;
+            for ring in [range_nm / 2.0, range_nm] {
+                p.circle_stroke(c, ring * scale, Stroke::new(1.0, theme::BORDER));
+            }
+            p.text(c - Vec2::new(0.0, range_nm / 2.0 * scale), Align2::CENTER_BOTTOM, "40", FontId::proportional(9.0), theme::TEXT_FAINT);
+            p.text(r.center_top() + Vec2::new(0.0, 3.0), Align2::CENTER_TOP, "N", FontId::proportional(10.0), theme::TEXT_DIM);
+            let Some((lat, lon)) = lat_lon_now else {
+                p.text(c, Align2::CENTER_CENTER, "No position yet", FontId::proportional(12.0), theme::TEXT_DIM);
+                return;
+            };
+            let coslat = lat.to_radians().cos() as f32;
+            let to_screen = |la: f64, lo: f64| -> Pos2 {
+                let dn = ((la - lat) * 60.0) as f32;
+                let de = ((lo - lon) * 60.0) as f32 * coslat;
+                c + Vec2::new(de * scale, -dn * scale)
+            };
+            for (la, lo, _) in traffic.iter().filter(|t| !t.2) {
+                let at = to_screen(*la, *lo);
+                if r.contains(at) {
+                    p.circle_filled(at, 3.0, theme::TEXT_DIM);
+                }
+            }
+            let ang = (a.track_deg.unwrap_or(0.0) as f32 - 90.0).to_radians();
+            let dir = Vec2::new(ang.cos(), ang.sin());
+            if let Some(spd) = a.speed_kt {
+                let ahead = c + dir * ((spd as f32 / 60.0) * scale).min(r.width() / 2.0 - 8.0);
+                p.line_segment([c, ahead], Stroke::new(1.5, theme::WARN));
+            }
+            let side = Vec2::new(-dir.y, dir.x) * 6.0;
+            p.add(egui::Shape::convex_polygon(
+                vec![c + dir * 9.0, c - dir * 5.0 + side, c - dir * 5.0 - side],
+                theme::WARN,
+                Stroke::new(1.0, Color32::BLACK),
+            ));
+        });
+    });
+    back
+}

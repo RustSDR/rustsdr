@@ -1,0 +1,15 @@
+[package]
+name = "sdr-diagnose"
+description = "Report on USB radios RustSDR cannot use yet, for writing a driver (rustsdr diagnose, app Diagnose window)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+nusb = "0.2"
+sdr-usb = { path = "../../adapters/usb" }
+sdr-dev-rtlsdr = { path = "../../plugins/devices/rtlsdr" }
+sdr-dev-hackrf = { path = "../../plugins/devices/hackrf" }
+sdr-dev-msi2500 = { path = "../../plugins/devices/msi2500" }

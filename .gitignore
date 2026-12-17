@@ -1,0 +1,12 @@
+/target
+.DS_Store
+.pi/
+dist/
+# IQ recordings
+*.iq
+*.cu8
+*.cs8
+*.cs16
+*.cf32
+*.sigmf-data
+*.sigmf-meta

@@ -1,0 +1,15 @@
+[package]
+name = "sdr-sat"
+description = "Satellite positions from TLE element sets (SGP4): ground track, footprint, look angles, Doppler and pass prediction. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sgp4 = "2.4"
+sdr-catalog = { path = "../sdr-catalog" }
+sdr-dsp.workspace = true
+serde.workspace = true
+serde_json.workspace = true

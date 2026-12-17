@@ -1,0 +1,17 @@
+[package]
+name = "sdr-ch-radio"
+description = "Analog voice demodulator channel: WFM, NFM, AM, DSB, USB, LSB, CW."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+# Its digital-voice detector, for "mute digital radio".
+sdr-ch-dmr = { path = "../dmr" }
+serde.workspace = true
+serde_json.workspace = true

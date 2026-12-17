@@ -1,0 +1,17 @@
+[package]
+name = "sdr-ch-ism"
+description = "ISM-band (315/433.92/868 MHz) device decoder channel: remotes, switches, weather sensors."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-plugin-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+sdr-dsp.workspace = true

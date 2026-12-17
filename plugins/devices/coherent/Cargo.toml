@@ -1,0 +1,16 @@
+[package]
+name = "sdr-dev-coherent"
+description = "Coherent and synchronised multi-RTL-SDR receiver (KrakenSDR or clock-shared sticks): sample/phase alignment by cross-correlation on a noise source or broadcast signal."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-plugin-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustfft = "6"
+sdr-dev-rtlsdr = { path = "../rtlsdr" }

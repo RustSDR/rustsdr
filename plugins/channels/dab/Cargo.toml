@@ -1,0 +1,19 @@
+[package]
+name = "sdr-ch-dab"
+description = "DAB / DAB+ digital radio receiver channel (mode I): OFDM sync and demodulation, FIC service list, MSC sub-channel decoding, MPEG Layer II and HE-AAC v2 audio, dynamic label text."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+sdr-aac = { path = "../../../adapters/aac" }
+num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustfft = "6"
+base64 = "0.23"

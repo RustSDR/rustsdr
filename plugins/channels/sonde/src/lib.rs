@@ -1,0 +1,899 @@
+//! Radiosonde (weather balloon) decoders: the Vaisala RS41 here, and in their own modules the Graw
+//! DFM-06/09/17 ([`dfm`]), Meteomodem M10/M20 ([`m10`]), Vaisala RS92 ([`rs92`], serial and frame
+//! only: it sends raw GPS, no position), InterMet iMet-4 ([`imet4`]) and iMet-54 ([`imet54`]).
+//! One shared front end (mix, decimate, a narrow and a wide channel filter, FM discriminator) feeds
+//! every type's demodulator at once, so whichever sonde is on the tuned frequency decodes. The other
+//! types follow docs/specs/sonde.md only.
+//!
+//! The RS41 is the most common sonde and the best documented. It sends one 320-byte frame per second as GFSK at 4800 bit/s, on a carrier in
+//! the 400-406 MHz meteorological-aids band, NFM.
+//!
+//! Written from public format descriptions only (the Vaisala RS41-SG / RS41-SGP datasheets and the
+//! bazjo/RS41_Decoding field notes): the fixed 8-byte frame header, the 64-byte XOR whitening mask,
+//! the per-block CRC-16/CCITT, and the STATUS / GPSPOS / MEAS block layouts. No GPL decoder source
+//! was used. The 48 Reed-Solomon parity bytes are not used for correction; each block carries its
+//! own CRC-16, which gates it instead.
+//!
+//! Decoded per frame: serial id, frame number, battery voltage, GPS position + altitude (from the
+//! ECEF coordinates, converted to WGS84) with ground speed and climb rate, and PTU telemetry. The
+//! air temperature uses the documented reference-resistance ratio and the factory temperature
+//! polynomial carried in the calibration subframe; humidity and (on the RS41-SGP) pressure are
+//! reported from the raw measurement ratios and are approximate, since the full factory humidity
+//! and pressure matrices are not publicly documented.
+//!
+//! Emits `sonde` events, each a [`Telemetry`] with its `model` ("RS41", "DFM-09", "M10", …).
+
+use num_complex::Complex32;
+use sdr_core::{Error, PluginEvent, Result};
+use sdr_dsp::audio::{DcBlock, FmDiscriminator};
+use sdr_dsp::{Decimator, Fir, Nco};
+use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub mod dfm;
+pub mod imet4;
+pub mod imet54;
+pub mod m10;
+pub mod rs92;
+
+pub fn register(reg: &mut Registry) {
+    reg.add_rx_channel(SondePlugin);
+}
+
+const BAUD: f64 = 4800.0;
+const FRAME_LEN: usize = 320;
+/// First block header sits just after the frame-type byte at 0x38.
+const BLOCKS_START: usize = 0x39;
+
+/// Whitening mask: the frame is XOR-scrambled byte-for-byte with this 64-byte sequence, repeated.
+const MASK: [u8; 64] = [
+    0x96, 0x83, 0x3E, 0x51, 0xB1, 0x49, 0x08, 0x98, 0x32, 0x05, 0x59, 0x0E, 0xF9, 0x44, 0xC6, 0x26,
+    0x21, 0x60, 0xC2, 0xEA, 0x79, 0x5D, 0x6D, 0xA1, 0x54, 0x69, 0x47, 0x0C, 0xDC, 0xE8, 0x5C, 0xF1,
+    0xF7, 0x76, 0x82, 0x7F, 0x07, 0x99, 0xA2, 0x2C, 0x93, 0x7C, 0x30, 0x63, 0xF5, 0x10, 0x2E, 0x61,
+    0xD0, 0xBC, 0xB4, 0xB6, 0x06, 0xAA, 0xF4, 0x23, 0x78, 0x6E, 0x3B, 0xAE, 0xBF, 0x7B, 0x4C, 0xC1,
+];
+/// Frame bytes 0x00-0x07 after descrambling: identical for every sonde.
+const HEADER: [u8; 8] = [0x86, 0x35, 0xF4, 0x40, 0x93, 0xDF, 0x1A, 0x60];
+/// The same header as sent on air (before descrambling); its bits are the frame sync word.
+const HEADER_RAW: [u8; 8] = [0x10, 0xB6, 0xCA, 0x11, 0x22, 0x96, 0x12, 0xF8];
+
+/// Block IDs (the first byte of each block).
+const B_STATUS: u8 = 0x79;
+const B_MEAS: u8 = 0x7A;
+const B_GPSPOS: u8 = 0x7B;
+
+/// 64-bit sync word: the header bytes on air, each sent least-significant bit first, oldest bit in
+/// the most significant position.
+const SYNC: u64 = {
+    let mut w = 0u64;
+    let mut i = 0;
+    while i < 8 {
+        let b = HEADER_RAW[i];
+        let mut k = 0;
+        while k < 8 {
+            w = (w << 1) | ((b >> k) & 1) as u64;
+            k += 1;
+        }
+        i += 1;
+    }
+    w
+};
+
+/// CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection, no final XOR): the RS41 block check.
+pub fn crc16(data: &[u8]) -> u16 {
+    crc16_init(0xFFFF, data)
+}
+
+/// CRC-16 with poly 0x1021 (not reflected, no final XOR) from `init`.
+fn crc16_init(init: u16, data: &[u8]) -> u16 {
+    sdr_dsp::crc::crc16(data, 0x1021, init)
+}
+
+/// One decoded frame (or, for the DFM, one second). Unavailable values are `None` (serialised as
+/// null). Balloons are keyed by (`model`, `serial`): a bare DFM serial could clash with another type.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Telemetry {
+    /// "RS41", "RS92", "DFM-06", "DFM-09", "DFM-17", "DFM", "PS-15", "M10", "M20", "iMet-4", "iMet-54".
+    pub model: String,
+    /// The serial printed on the sonde, e.g. "P2740387" (RS41), "621347" (DFM), "903-2-12034" (M10).
+    pub serial: String,
+    pub frame: u32,
+    pub battery_v: Option<f64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub alt_m: Option<f64>,
+    /// Horizontal ground speed, m/s.
+    pub speed_ms: Option<f64>,
+    /// Vertical rate (positive up), m/s.
+    pub climb_ms: Option<f64>,
+    pub sats: Option<u8>,
+    pub temperature_c: Option<f64>,
+    /// Relative humidity, %. Approximate (uncalibrated raw ratio).
+    pub humidity_pct: Option<f64>,
+    /// Air pressure, hPa, on sondes with a pressure sensor (RS41-SGP). Approximate.
+    pub pressure_hpa: Option<f64>,
+}
+
+/// The factory calibration, reassembled from the 16-byte fragment each STATUS block carries.
+struct Cal {
+    /// 51 fragments of 16 bytes.
+    data: [u8; 816],
+    got: [bool; 51],
+}
+
+impl Default for Cal {
+    fn default() -> Self {
+        Self {
+            data: [0; 816],
+            got: [false; 51],
+        }
+    }
+}
+
+impl Cal {
+    fn add(&mut self, index: usize, fragment: &[u8]) {
+        if index < 51 && fragment.len() == 16 {
+            self.data[index * 16..index * 16 + 16].copy_from_slice(fragment);
+            self.got[index] = true;
+        }
+    }
+
+    fn f32_at(&self, off: usize) -> Option<f64> {
+        // Each coefficient needs its 4 bytes, so both fragments it may span.
+        let (lo, hi) = (off / 16, (off + 3) / 16);
+        (hi < 51 && self.got[lo] && self.got[hi]).then(|| {
+            let b = [
+                self.data[off],
+                self.data[off + 1],
+                self.data[off + 2],
+                self.data[off + 3],
+            ];
+            f32::from_le_bytes(b) as f64
+        })
+    }
+}
+
+/// Reads a little-endian unsigned integer of `n` bytes from `data` at `off`.
+fn le(data: &[u8], off: usize, n: usize) -> Option<u64> {
+    let bytes = data.get(off..off + n)?;
+    Some(bytes.iter().rev().fold(0u64, |a, &b| (a << 8) | b as u64))
+}
+
+/// Reads a little-endian signed 32-bit integer.
+fn i32_at(data: &[u8], off: usize) -> Option<i32> {
+    le(data, off, 4).map(|v| v as u32 as i32)
+}
+
+/// Reads a little-endian signed 16-bit integer.
+fn i16_at(data: &[u8], off: usize) -> Option<i16> {
+    le(data, off, 2).map(|v| v as u16 as i16)
+}
+
+pub use sdr_dsp::geo::ecef_to_geodetic;
+
+/// A GPS velocity in ECEF (m/s) to local horizontal speed and vertical rate at `lat`/`lon` (degrees).
+fn speed_climb(lat: f64, lon: f64, vx: f64, vy: f64, vz: f64) -> (f64, f64) {
+    let (sl, cl) = lat.to_radians().sin_cos();
+    let (so, co) = lon.to_radians().sin_cos();
+    let east = -so * vx + co * vy;
+    let north = -sl * co * vx - sl * so * vy + cl * vz;
+    let up = cl * co * vx + cl * so * vy + sl * vz;
+    ((east * east + north * north).sqrt(), up)
+}
+
+/// Reads a big-endian unsigned integer of `n` bytes (the DFM, M10/M20 and iMet-54 fields).
+fn be(data: &[u8], off: usize, n: usize) -> Option<u64> {
+    let bytes = data.get(off..off + n)?;
+    Some(bytes.iter().fold(0u64, |a, &b| (a << 8) | b as u64))
+}
+
+/// Days since 1970-01-01 of a Gregorian date (the standard days-from-civil arithmetic).
+fn days(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// Seconds since the GPS epoch (1980-01-06 00:00 UTC, no leap seconds) of a UTC date and time, as
+/// the DFM and M10-Gtop `frame`. `None` before the epoch or past u32.
+fn gps_epoch_secs(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> Option<u32> {
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let t = (days(y, mo, d) - days(1980, 1, 6)) * 86_400 + h * 3600 + mi * 60 + s;
+    u32::try_from(t).ok()
+}
+
+/// Zero-crossing symbol clock: one sample per symbol, taken mid-symbol (as the RS41 slicer always
+/// did, now shared by every type at its own rate).
+struct Slicer {
+    phase: f64,
+    step: f64,
+    last: f32,
+}
+
+impl Slicer {
+    fn new(baud: f64, rate: f64) -> Self {
+        Self { phase: 0.0, step: baud / rate, last: 0.0 }
+    }
+
+    /// Feeds one discriminator sample; returns the (soft) symbol when one is due.
+    fn push(&mut self, d: f32) -> Option<f32> {
+        // Zero crossing: a symbol boundary. Pull the clock so the next slice is mid-symbol.
+        if (d > 0.0) != (self.last > 0.0) {
+            self.phase += (0.5 - self.phase) * 0.3;
+        }
+        self.last = d;
+        self.phase += self.step;
+        (self.phase >= 1.0).then(|| {
+            self.phase -= 1.0;
+            d
+        })
+    }
+}
+
+/// Whether the last `n` symbols of `window` are the sync `pat` (`Some(false)`) or its complement
+/// (`Some(true)`, a discriminator of the other sign), with at most `tol` symbols wrong.
+fn sync(window: u64, pat: u64, n: u32, tol: u32) -> Option<bool> {
+    let mask = if n >= 64 { !0 } else { (1u64 << n) - 1 };
+    let w = window & mask;
+    if (w ^ pat).count_ones() <= tol {
+        Some(false)
+    } else if (w ^ !pat & mask).count_ones() <= tol {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// The spec's plausibility rule: a fix out of range (or lat = lon = 0, "no fix") is dropped, the
+/// rest of the frame kept.
+fn sane(t: &mut Telemetry) {
+    let bad = |v: Option<f64>, ok: &dyn Fn(f64) -> bool| v.is_some_and(|v| !ok(v));
+    if bad(t.lat, &|v| v.abs() <= 90.0)
+        || bad(t.lon, &|v| v.abs() <= 180.0)
+        || bad(t.alt_m, &|v| v > -500.0 && v < 60_000.0)
+        || bad(t.speed_ms, &|v| v < 300.0)
+        || bad(t.climb_ms, &|v| v.abs() < 200.0)
+        || (t.lat == Some(0.0) && t.lon == Some(0.0))
+    {
+        (t.lat, t.lon, t.alt_m, t.speed_ms, t.climb_ms) = (None, None, None, None, None);
+    }
+}
+
+/// A raw uint24 (little-endian) from a measurement triple.
+fn u24(data: &[u8], off: usize) -> Option<f64> {
+    le(data, off, 3).map(|v| v as f64)
+}
+
+/// The resistance ratio of a PTU measurement triple (main, ref1, ref2). `None` if the references
+/// coincide (sensor not ready).
+fn ratio(data: &[u8], off: usize) -> Option<f64> {
+    let (main, r1, r2) = (u24(data, off)?, u24(data, off + 3)?, u24(data, off + 6)?);
+    (r2 != r1).then_some((main - r1) / (r2 - r1))
+}
+
+/// A parsed block: its id and data (head and CRC tail stripped), CRC already checked.
+struct Block<'a> {
+    id: u8,
+    data: &'a [u8],
+}
+
+/// Splits a descrambled, header-verified frame into its CRC-valid blocks.
+fn blocks(frame: &[u8]) -> Vec<Block<'_>> {
+    let mut out = Vec::new();
+    let mut p = BLOCKS_START;
+    while p + 4 <= frame.len() {
+        let id = frame[p];
+        let len = frame[p + 1] as usize;
+        // id 0 is the start of the zero padding after the last block.
+        if id == 0 || p + 4 + len > frame.len() {
+            break;
+        }
+        let data = &frame[p + 2..p + 2 + len];
+        let crc = u16::from_le_bytes([frame[p + 2 + len], frame[p + 3 + len]]);
+        if crc16(data) == crc {
+            out.push(Block { id, data });
+        }
+        p += len + 4;
+    }
+    out
+}
+
+/// Descrambles a 320-byte on-air frame in place.
+fn descramble(frame: &mut [u8]) {
+    for (i, b) in frame.iter_mut().enumerate() {
+        *b ^= MASK[i % 64];
+    }
+}
+
+/// One sonde channel: mix to DC, decimate, then a narrow (RS41, DFM, RS92, iMet-54) and a wide
+/// (M10/M20, iMet-4) channel filter, each FM-demodulated; every type's demodulator runs on its
+/// stream at once. The RS41 part recovers the bit clock, finds the frame sync, packs and
+/// descrambles, then parses; its calibration (needed for temperature) is kept per serial.
+struct Sonde {
+    nco: Nco,
+    dec: Decimator,
+    narrow: Fir,
+    wide: Fir,
+    fm_n: FmDiscriminator,
+    fm_w: FmDiscriminator,
+    dc_n: DcBlock,
+    dc_w: DcBlock,
+    slicer: Slicer,
+    /// Rolling 64-bit window of received bits for sync detection.
+    window: u64,
+    /// When armed: (inverted, bits collected so far).
+    frame: Option<(bool, Vec<bool>)>,
+    cal: HashMap<String, Cal>,
+    dfm: dfm::Dfm,
+    m10: m10::M10,
+    rs92: rs92::Rs92,
+    imet4: imet4::Imet4,
+    imet54: imet54::Imet54,
+    iq: Vec<Complex32>,
+    dec_out: Vec<Complex32>,
+    wide_out: Vec<Complex32>,
+    disc: Vec<f32>,
+    disc_w: Vec<f32>,
+    /// The narrow discriminator before its DC block, for the iMet-54.
+    raw: Vec<f32>,
+}
+
+impl Sonde {
+    fn new(input_rate: f64) -> Self {
+        // ~96 kS/s: 10 samples per M10 chip (the spec wants >= 5), 20 per RS41 bit.
+        let factor = ((input_rate / 96_000.0).floor() as usize).max(1);
+        let rate = input_rate / factor as f64;
+        let taps = ((rate / 1_500.0) as usize) | 1;
+        Self {
+            nco: Nco::new(0.0, input_rate),
+            dec: Decimator::new(factor),
+            // GFSK 4800 bit/s, ~2.4 kHz deviation: ~±7 kHz occupied (DFM and RS92 fit too).
+            narrow: Fir::lowpass(taps, 7_000.0 / rate),
+            // M10 ~9.6 kchip/s at ±5.8 kHz, iMet-4 AFSK: ~±12 kHz.
+            wide: Fir::lowpass(taps, 12_000.0 / rate),
+            fm_n: FmDiscriminator::new(rate, 4_800.0),
+            fm_w: FmDiscriminator::new(rate, 4_800.0),
+            dc_n: DcBlock::new(rate, 50.0),
+            dc_w: DcBlock::new(rate, 50.0),
+            slicer: Slicer::new(BAUD, rate),
+            window: 0,
+            frame: None,
+            cal: HashMap::new(),
+            dfm: dfm::Dfm::new(rate),
+            m10: m10::M10::new(rate),
+            rs92: rs92::Rs92::new(rate),
+            imet4: imet4::Imet4::new(rate),
+            imet54: imet54::Imet54::new(rate),
+            iq: Vec::new(),
+            dec_out: Vec::new(),
+            wide_out: Vec::new(),
+            disc: Vec::new(),
+            disc_w: Vec::new(),
+            raw: Vec::new(),
+        }
+    }
+
+    /// Feeds one recovered bit; returns a descrambled, header-valid frame when one completes.
+    fn push_bit(&mut self, bit: bool) -> Option<[u8; FRAME_LEN]> {
+        self.window = (self.window << 1) | bit as u64;
+        if let Some((inv, bits)) = &mut self.frame {
+            bits.push(bit ^ *inv);
+            if bits.len() == FRAME_LEN * 8 {
+                let (_, bits) = self.frame.take().unwrap();
+                return pack_frame(&bits);
+            }
+            return None;
+        }
+        // Not armed: look for the sync word (either polarity).
+        if self.window == SYNC || self.window == !SYNC {
+            let inv = self.window == !SYNC;
+            // The 64 header bits already in the window begin the frame.
+            let header: Vec<bool> = (0..64).map(|i| ((self.window >> (63 - i)) & 1 == 1) ^ inv).collect();
+            self.frame = Some((inv, header));
+        }
+        None
+    }
+
+    /// Runs every type's demodulator over a block of IQ; returns what decoded, fixes sanity-checked.
+    fn process(&mut self, input: &[Complex32]) -> Vec<Telemetry> {
+        self.iq.clear();
+        self.iq.extend_from_slice(input);
+        self.nco.mix(&mut self.iq);
+        self.dec_out.clear();
+        self.dec.process(&self.iq, &mut self.dec_out);
+        self.wide_out.clear();
+        self.wide_out.extend_from_slice(&self.dec_out);
+        self.narrow.process(&mut self.dec_out);
+        self.wide.process(&mut self.wide_out);
+        self.disc.clear();
+        self.fm_n.process(&self.dec_out, &mut self.disc);
+        self.raw.clear();
+        self.raw.extend_from_slice(&self.disc);
+        self.dc_n.process(&mut self.disc);
+        self.disc_w.clear();
+        self.fm_w.process(&self.wide_out, &mut self.disc_w);
+        self.dc_w.process(&mut self.disc_w);
+        let mut out = Vec::new();
+        let (disc, disc_w, raw) = (std::mem::take(&mut self.disc), std::mem::take(&mut self.disc_w), std::mem::take(&mut self.raw));
+        for ((&d, &w), &r) in disc.iter().zip(&disc_w).zip(&raw) {
+            if let Some(s) = self.slicer.push(d)
+                && let Some(frame) = self.push_bit(s > 0.0)
+            {
+                out.extend(self.decode(&frame));
+            }
+            out.extend(self.dfm.push(d));
+            out.extend(self.rs92.push(d));
+            out.extend(self.imet54.push(r));
+            out.extend(self.m10.push(w));
+            out.extend(self.imet4.push(w));
+        }
+        (self.disc, self.disc_w, self.raw) = (disc, disc_w, raw);
+        // The spec's plausibility rule is for the other types; the RS41 stays as it was (CRC-gated).
+        out.iter_mut().filter(|t| t.model != "RS41").for_each(sane);
+        out
+    }
+
+    /// Decodes a descrambled, header-valid frame into telemetry, updating calibration.
+    fn decode(&mut self, frame: &[u8]) -> Option<Telemetry> {
+        let bs = blocks(frame);
+        let status = bs.iter().find(|b| b.id == B_STATUS)?;
+        let serial: String = status
+            .data
+            .get(0x02..0x0A)?
+            .iter()
+            .take_while(|&&c| c != 0)
+            .map(|&c| c as char)
+            .collect();
+        if serial.is_empty() {
+            return None;
+        }
+        let mut t = Telemetry {
+            model: "RS41".into(),
+            serial: serial.clone(),
+            frame: le(status.data, 0x00, 2)? as u32,
+            battery_v: status.data.get(0x0A).map(|&v| v as f64 / 10.0),
+            ..Default::default()
+        };
+        // Calibration fragment this frame carries.
+        if let (Some(&idx), Some(frag)) = (status.data.get(0x17), status.data.get(0x18..0x28)) {
+            self.cal.entry(serial.clone()).or_default().add(idx as usize, frag);
+        }
+        if let Some(g) = bs.iter().find(|b| b.id == B_GPSPOS) {
+            gps(g.data, &mut t);
+        }
+        if let Some(m) = bs.iter().find(|b| b.id == B_MEAS) {
+            ptu(m.data, self.cal.get(&serial), &mut t);
+        }
+        Some(t)
+    }
+}
+
+/// Packs 2560 recovered bits (LSB first per byte) and descrambles; `None` if the header is wrong.
+fn pack_frame(bits: &[bool]) -> Option<[u8; FRAME_LEN]> {
+    let mut frame = [0u8; FRAME_LEN];
+    for (i, b) in frame.iter_mut().enumerate() {
+        *b = (0..8).fold(0u8, |a, k| a | ((bits[i * 8 + k] as u8) << k));
+    }
+    descramble(&mut frame);
+    (frame[..8] == HEADER).then_some(frame)
+}
+
+/// Fills GPS position, altitude, speed and climb from a GPSPOS block.
+fn gps(data: &[u8], t: &mut Telemetry) {
+    let (Some(x), Some(y), Some(z)) = (i32_at(data, 0x00), i32_at(data, 0x04), i32_at(data, 0x08))
+    else {
+        return;
+    };
+    if x == 0 && y == 0 && z == 0 {
+        return; // no fix
+    }
+    // ECEF position in cm, velocity in cm/s.
+    let (xm, ym, zm) = (x as f64 / 100.0, y as f64 / 100.0, z as f64 / 100.0);
+    let (lat, lon, alt) = ecef_to_geodetic(xm, ym, zm);
+    (t.lat, t.lon, t.alt_m) = (Some(lat), Some(lon), Some(alt));
+    if let (Some(vx), Some(vy), Some(vz)) = (i16_at(data, 0x0C), i16_at(data, 0x0E), i16_at(data, 0x10)) {
+        let (speed, climb) = speed_climb(lat, lon, vx as f64 / 100.0, vy as f64 / 100.0, vz as f64 / 100.0);
+        (t.speed_ms, t.climb_ms) = (Some(speed), Some(climb));
+    }
+    t.sats = data.get(0x12).copied();
+}
+
+/// Subframe offsets of the temperature calibration (little-endian f32 each).
+const CAL_RF1: usize = 0x3D;
+const CAL_RF2: usize = 0x41;
+const CAL_CO: [usize; 3] = [0x4D, 0x51, 0x55];
+const CAL_T: usize = 0x59; // first per-sonde temperature correction term
+
+/// Fills temperature (calibrated when the subframe is in), and the approximate humidity / pressure.
+fn ptu(data: &[u8], cal: Option<&Cal>, t: &mut Telemetry) {
+    t.temperature_c = cal.and_then(|c| temperature(data, c));
+    // Humidity: raw capacitance ratio as a percentage (uncalibrated).
+    t.humidity_pct = ratio(data, 0x09).map(|r| (r * 100.0).clamp(0.0, 100.0));
+    // Pressure (RS41-SGP only): the raw triple is zero on sondes without the sensor.
+    if u24(data, 0x1B) != Some(0.0) {
+        t.pressure_hpa = ratio(data, 0x1B).map(|r| r * 1000.0);
+    }
+}
+
+/// Air temperature in °C from the measurement triple and the factory calibration: the main sensor
+/// resistance from the documented reference-resistance ratio, then the factory polynomial.
+fn temperature(data: &[u8], cal: &Cal) -> Option<f64> {
+    let rb = ratio(data, 0x00)?;
+    let (rf1, rf2) = (cal.f32_at(CAL_RF1)?, cal.f32_at(CAL_RF2)?);
+    let co = [
+        cal.f32_at(CAL_CO[0])?,
+        cal.f32_at(CAL_CO[1])?,
+        cal.f32_at(CAL_CO[2])?,
+    ];
+    let calt = cal.f32_at(CAL_T)?;
+    // Sensor resistance, with the per-sonde linear correction.
+    let rc = (rf1 + (rf2 - rf1) * rb) * (1.0 + calt);
+    Some(co[0] + co[1] * rc + co[2] * rc * rc)
+}
+
+struct SondePlugin;
+
+impl RxChannelPlugin for SondePlugin {
+    fn descriptor(&self) -> ChannelDescriptor {
+        ChannelDescriptor {
+            id: "sonde",
+            name: "Radiosondes (weather balloons)",
+            min_sample_rate: 48_000.0,
+        }
+    }
+
+    fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
+        let mut s = Sonde::new(input_rate);
+        s.set_settings(settings)?;
+        Ok(Box::new(s))
+    }
+}
+
+impl RxChannel for Sonde {
+    fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
+        for t in self.process(iq) {
+            out.events.push(PluginEvent {
+                source: 0,
+                kind: "sonde".into(),
+                payload: serde_json::to_value(&t).unwrap_or_default(),
+            });
+        }
+    }
+
+    fn settings(&self) -> Value {
+        self.imet4.freq_hz.map_or(Value::Null, |f| serde_json::json!({ "freq_hz": f }))
+    }
+
+    fn set_settings(&mut self, settings: Value) -> Result<()> {
+        // Only the tuned frequency (the iMet-4 ID needs it); reject anything else so mistakes are
+        // visible.
+        match settings {
+            Value::Null => Ok(()),
+            Value::Object(m) if m.is_empty() => Ok(()),
+            Value::Object(m) if m.len() == 1 && m.get("freq_hz").is_some_and(Value::is_number) => {
+                self.imet4.freq_hz = m["freq_hz"].as_f64();
+                Ok(())
+            }
+            _ => Err(Error::InvalidArgument("sonde takes only {\"freq_hz\": number}".into())),
+        }
+    }
+}
+
+/// Transmitter side, for tests and the demo radio.
+pub mod synth {
+    use super::*;
+    use std::f64::consts::TAU;
+
+    /// Builds a descrambled RS41 frame from blocks. `blocks` is (id, data); the CRC and framing are
+    /// added here. The caller supplies STATUS, GPSPOS and (optionally) MEAS block data.
+    pub fn frame(blocks: &[(u8, Vec<u8>)]) -> [u8; FRAME_LEN] {
+        let mut f = [0u8; FRAME_LEN];
+        f[..8].copy_from_slice(&HEADER);
+        f[0x38] = 0x0F; // regular frame
+        let mut p = BLOCKS_START;
+        for (id, data) in blocks {
+            f[p] = *id;
+            f[p + 1] = data.len() as u8;
+            f[p + 2..p + 2 + data.len()].copy_from_slice(data);
+            let crc = crc16(data).to_le_bytes();
+            f[p + 2 + data.len()..p + 4 + data.len()].copy_from_slice(&crc);
+            p += data.len() + 4;
+        }
+        f
+    }
+
+    /// A STATUS block carrying frame number, serial, battery, and one calibration fragment.
+    pub fn status(frame_no: u32, serial: &str, battery_v: f64, sub_index: u8, sub_fragment: &[u8; 16]) -> Vec<u8> {
+        let mut d = vec![0u8; 0x28];
+        d[0..2].copy_from_slice(&(frame_no as u16).to_le_bytes());
+        for (i, c) in serial.bytes().take(8).enumerate() {
+            d[2 + i] = c;
+        }
+        d[0x0A] = (battery_v * 10.0).round() as u8;
+        d[0x16] = 50; // highest subframe number
+        d[0x17] = sub_index;
+        d[0x18..0x28].copy_from_slice(sub_fragment);
+        d
+    }
+
+    /// A GPSPOS block from ECEF position (cm) and velocity (cm/s) and a satellite count.
+    pub fn gpspos(ecef_cm: [i32; 3], vel_cms: [i16; 3], sats: u8) -> Vec<u8> {
+        let mut d = vec![0u8; 0x16];
+        for (i, v) in ecef_cm.iter().enumerate() {
+            d[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        for (i, v) in vel_cms.iter().enumerate() {
+            d[0x0C + i * 2..0x0C + i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        d[0x12] = sats;
+        d
+    }
+
+    /// A MEAS block: each argument is a (main, ref1, ref2) measurement triple; pressure may be zeros.
+    pub fn meas(temp: [u32; 3], humi: [u32; 3], humi_temp: [u32; 3], press: [u32; 3]) -> Vec<u8> {
+        let mut d = vec![0u8; 0x2A];
+        for (off, tri) in [(0x00, temp), (0x09, humi), (0x12, humi_temp), (0x1B, press)] {
+            for (i, v) in tri.iter().enumerate() {
+                d[off + i * 3..off + i * 3 + 3].copy_from_slice(&v.to_le_bytes()[..3]);
+            }
+        }
+        d
+    }
+
+    /// Geodetic position (degrees, metres) to ECEF metres (WGS84), for building GPSPOS blocks.
+    pub use sdr_dsp::geo::geodetic_to_ecef;
+
+    /// A full 816-byte calibration subframe set up so [`temperature`] is a simple linear map
+    /// `co0 + co1 * resistance` with the given reference resistances. Returns its 51 fragments.
+    pub fn cal_subframe(rf1: f32, rf2: f32, co0: f32, co1: f32) -> [[u8; 16]; 51] {
+        let mut sub = [0u8; 816];
+        let put = |sub: &mut [u8; 816], off: usize, v: f32| sub[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        put(&mut sub, CAL_RF1, rf1);
+        put(&mut sub, CAL_RF2, rf2);
+        put(&mut sub, CAL_CO[0], co0);
+        put(&mut sub, CAL_CO[1], co1);
+        put(&mut sub, CAL_CO[2], 0.0);
+        put(&mut sub, CAL_T, 0.0);
+        let mut frags = [[0u8; 16]; 51];
+        for (i, f) in frags.iter_mut().enumerate() {
+            f.copy_from_slice(&sub[i * 16..i * 16 + 16]);
+        }
+        frags
+    }
+
+    /// The main temperature measurement count that decodes (with [`cal_subframe`]'s linear map and
+    /// the given reference counts) to `target_c`.
+    pub fn temp_count(target_c: f64, rf1: f64, rf2: f64, co0: f64, co1: f64, ref1: u32, ref2: u32) -> u32 {
+        let rc = (target_c - co0) / co1; // invert the polynomial (co2 = 0, calt = 0)
+        let rb = (rc - rf1) / (rf2 - rf1); // invert the resistance ratio
+        (ref1 as f64 + rb * (ref2 as f64 - ref1 as f64)).round() as u32
+    }
+
+    /// On-air bits of a frame: a short alternating preamble, then the scrambled frame, LSB first.
+    pub fn on_air_bits(frame: &[u8; FRAME_LEN]) -> Vec<bool> {
+        let mut scrambled = *frame;
+        descramble(&mut scrambled); // XOR is its own inverse
+        let mut bits: Vec<bool> = (0..64).map(|i| i % 2 == 0).collect(); // preamble
+        for b in scrambled {
+            bits.extend((0..8).map(|k| (b >> k) & 1 == 1));
+        }
+        bits
+    }
+
+    /// GFSK instantaneous frequency (Hz, ±`dev`) for the bit stream at `rate`, Gaussian-shaped.
+    pub fn gfsk_freq(bits: &[bool], rate: f64, dev: f64) -> Vec<f32> {
+        gfsk_freq_at(bits, BAUD, rate, dev)
+    }
+
+    /// [`gfsk_freq`] for a symbol (or chip) stream at `baud` symbols per second.
+    pub fn gfsk_freq_at(bits: &[bool], baud: f64, rate: f64, dev: f64) -> Vec<f32> {
+        let sps = rate / baud;
+        let sigma = (2f64.ln()).sqrt() / (TAU * 0.5) * sps; // BT 0.5
+        let half = (2.0 * sps).ceil() as i64;
+        let g: Vec<f64> = (-half..=half)
+            .map(|k| (-(k as f64).powi(2) / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let gsum: f64 = g.iter().sum();
+        let n = (bits.len() as f64 * sps) as usize;
+        let nrz: Vec<f64> = (0..n)
+            .map(|i| if bits[(i as f64 / sps) as usize] { 1.0 } else { -1.0 })
+            .collect();
+        (0..n)
+            .map(|i| {
+                let f: f64 = g
+                    .iter()
+                    .enumerate()
+                    .map(|(k, gk)| gk * nrz.get((i as i64 + k as i64 - half).max(0) as usize).copied().unwrap_or(-1.0))
+                    .sum::<f64>()
+                    / gsum;
+                (f * dev) as f32
+            })
+            .collect()
+    }
+
+    /// GFSK complex baseband at `rate`, shifted by `offset` Hz, from a bit stream.
+    pub fn modulate(bits: &[bool], rate: f64, offset: f64, dev: f64) -> Vec<Complex32> {
+        fm_iq(&gfsk_freq(bits, rate, dev), rate, offset)
+    }
+
+    /// Complex baseband at `rate`, shifted by `offset` Hz, from an instantaneous-frequency track.
+    pub fn fm_iq(freq: &[f32], rate: f64, offset: f64) -> Vec<Complex32> {
+        let mut ph = 0f64;
+        freq.iter()
+            .map(|&f| {
+                ph += TAU * (f as f64 + offset) / rate;
+                Complex32::from_polar(1.0, ph as f32)
+            })
+            .collect()
+    }
+
+    /// A position, velocity and UTC time for the other types' synthesisers.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Fix {
+        pub lat: f64,
+        pub lon: f64,
+        pub alt: f64,
+        /// East, north, up, m/s.
+        pub vel: [f64; 3],
+        /// Year, month, day, hour, minute, second (UTC).
+        pub time: [u32; 6],
+        pub sats: u8,
+    }
+}
+
+/// Test helpers shared by the type modules: noisy IQ and a run through the plugin itself.
+#[cfg(test)]
+pub(crate) mod testutil {
+    use super::*;
+
+    /// `freq` (Hz track at `rate`) as IQ with silence either side, a tuning offset and noise.
+    pub fn iq(freq: &[f32], rate: f64, offset: f64) -> Vec<Complex32> {
+        let gap = vec![Complex32::default(); (rate / 20.0) as usize];
+        let mut sig = gap.clone();
+        sig.extend(synth::fm_iq(freq, rate, offset));
+        sig.extend(&gap);
+        let mut x = 1u32;
+        let mut noise = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x as f32 / u32::MAX as f32 - 0.5) * 0.3
+        };
+        sig.iter().map(|&s| s + Complex32::new(noise(), noise())).collect()
+    }
+
+    /// Every `sonde` event the plugin emits for `iq` at `rate`, with `settings`.
+    pub fn run(iq: &[Complex32], rate: f64, settings: Value) -> Vec<Telemetry> {
+        let mut ch = SondePlugin.create(settings, rate).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(4096) {
+            ch.process(c, &mut out);
+        }
+        out.events
+            .into_iter()
+            .map(|e| {
+                assert_eq!(e.kind, "sonde");
+                serde_json::from_value(e.payload).unwrap()
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::synth::*;
+    use super::*;
+
+    const SERIAL: &str = "P2740387";
+    // A linear temperature calibration and reference counts the tests reuse.
+    const RF1: f32 = 750.0;
+    const RF2: f32 = 1100.0;
+    const CO0: f32 = -243.9; // °C at 0 Ω (arbitrary but linear)
+    const CO1: f32 = 0.26;
+    const REF1: u32 = 100_000;
+    const REF2: u32 = 900_000;
+
+    /// Builds a complete frame near Copenhagen with a known temperature and all 51 cal fragments
+    /// pre-loaded into a decoder, then returns the decoder and the frame.
+    fn demo_frame(frame_no: u32, lat: f64, lon: f64, alt: f64, temp_c: f64) -> ([u8; FRAME_LEN], [[u8; 16]; 51]) {
+        let frags = cal_subframe(RF1, RF2, CO0, CO1);
+        let ecef = geodetic_to_ecef(lat, lon, alt);
+        let ecef_cm = ecef.map(|v| (v * 100.0).round() as i32);
+        let tc = temp_count(temp_c, RF1 as f64, RF2 as f64, CO0 as f64, CO1 as f64, REF1, REF2);
+        let f = frame(&[
+            (B_STATUS, status(frame_no, SERIAL, 2.6, (frame_no % 51) as u8, &frags[(frame_no % 51) as usize])),
+            (B_GPSPOS, gpspos(ecef_cm, [0, 0, 500], 9)),
+            (B_MEAS, meas([tc, REF1, REF2], [550_000, 100_000, 900_000], [0, 0, 0], [0, 0, 0])),
+        ]);
+        (f, frags)
+    }
+
+    #[test]
+    fn crc_known_value() {
+        // CRC-16/CCITT-FALSE check value for "123456789".
+        assert_eq!(crc16(b"123456789"), 0x29B1);
+    }
+
+    #[test]
+    fn block_crc_round_trip() {
+        let f = frame(&[(B_GPSPOS, gpspos([1, 2, 3], [0, 0, 0], 5))]);
+        assert_eq!(blocks(&f).len(), 1, "valid block parses");
+        // Corrupt one data byte: the block's CRC rejects it.
+        let mut bad = f;
+        bad[BLOCKS_START + 3] ^= 0x01;
+        assert!(blocks(&bad).is_empty(), "corrupted block dropped");
+    }
+
+    #[test]
+    fn gps_position_decode() {
+        // A hand-built ECEF position round-trips to geodetic within a metre.
+        let (lat, lon, alt) = (55.0, 12.0, 20_000.0);
+        let e = geodetic_to_ecef(lat, lon, alt);
+        let (la, lo, al) = ecef_to_geodetic(e[0], e[1], e[2]);
+        assert!((la - lat).abs() < 1e-6 && (lo - lon).abs() < 1e-6 && (al - alt).abs() < 1.0);
+        // And through a GPSPOS block.
+        let mut t = Telemetry::default();
+        gps(&gpspos(e.map(|v| (v * 100.0).round() as i32), [100, 0, -500], 8), &mut t);
+        assert!((t.lat.unwrap() - lat).abs() < 1e-4 && (t.alt_m.unwrap() - alt).abs() < 2.0);
+        assert_eq!(t.sats, Some(8));
+        assert!(t.climb_ms.unwrap() < 0.0, "descending"); // vz negative -> sinking
+    }
+
+    #[test]
+    fn frame_decode_round_trip() {
+        let (f, frags) = demo_frame(1234, 55.7, 12.5, 18_000.0, -55.0);
+        let mut ch = Sonde::new(48_000.0);
+        // Feed all calibration fragments first (over as many frames as there are), then the frame.
+        for (i, frag) in frags.iter().enumerate() {
+            let fr = frame(&[(B_STATUS, status(i as u32, SERIAL, 2.6, i as u8, frag))]);
+            ch.decode(&fr);
+        }
+        let t = ch.decode(&f).unwrap();
+        assert_eq!(t.serial, SERIAL);
+        assert_eq!(t.frame, 1234);
+        assert!((t.battery_v.unwrap() - 2.6).abs() < 0.05);
+        assert!((t.lat.unwrap() - 55.7).abs() < 1e-4 && (t.lon.unwrap() - 12.5).abs() < 1e-4);
+        assert!((t.alt_m.unwrap() - 18_000.0).abs() < 2.0);
+        assert!((t.temperature_c.unwrap() - -55.0).abs() < 0.2, "temp {:?}", t.temperature_c);
+        assert!(t.humidity_pct.unwrap() > 0.0);
+        assert_eq!(t.pressure_hpa, None); // no pressure sensor in this frame
+    }
+
+    #[test]
+    fn decodes_off_air() {
+        for rate in [48_000.0, 240_000.0] {
+            let (f, _) = demo_frame(7, 55.6, 12.6, 25_000.0, -60.0);
+            let freq = gfsk_freq(&on_air_bits(&f), rate, 2_400.0);
+            let got = testutil::run(&testutil::iq(&freq, rate, 1_200.0), rate, Value::Null);
+            let t = got.last().expect("decoded a frame off air");
+            assert_eq!(t.model, "RS41");
+            assert_eq!(t.serial, SERIAL);
+            assert_eq!(t.frame, 7);
+            assert!((t.lat.unwrap() - 55.6).abs() < 1e-3, "rate {rate}: lat {:?}", t.lat);
+            assert!((t.alt_m.unwrap() - 25_000.0).abs() < 50.0, "rate {rate}");
+        }
+    }
+
+    #[test]
+    fn implausible_fix_dropped() {
+        let fix = |lat, alt| Telemetry { lat: Some(lat), lon: Some(12.0), alt_m: Some(alt), ..Default::default() };
+        for (mut t, kept) in [(fix(55.0, 1_000.0), true), (fix(95.0, 1_000.0), false), (fix(55.0, 70_000.0), false), (fix(0.0, 1.0), true)] {
+            sane(&mut t);
+            assert_eq!(t.lat.is_some(), kept, "{t:?}");
+        }
+        let mut no_fix = Telemetry { lat: Some(0.0), lon: Some(0.0), ..Default::default() };
+        sane(&mut no_fix);
+        assert_eq!(no_fix.lat, None);
+    }
+
+    #[test]
+    fn conformance() {
+        sdr_plugin_api::test_rx_channel(&SondePlugin);
+    }
+}

@@ -1,0 +1,2735 @@
+//! Renders the real UI offscreen for visual review:
+//! `RUSTSDR_SHOTS=/some/dir cargo test --release -p sdr-app --test ui_render -- --ignored`
+
+use egui_kittest::Harness;
+use sdr_app::app::{App, Options};
+
+/// Each test runs its own (unpaced, debug-built) radio engine; one per core starves them all, so
+/// at most `slots()` tests hold an app at once: one per 2.5 cores, 1 to 4 (a 4-core CI machine
+/// runs one). The slot is freed when the test's thread ends.
+fn slots() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| (n.get() * 2 / 5).clamp(1, 4))
+}
+static RUNNING: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+struct Slot;
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *RUNNING.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        RUNNING.1.notify_one();
+    }
+}
+thread_local!(static SLOT: std::cell::RefCell<Option<Slot>> = const { std::cell::RefCell::new(None) });
+
+fn harness(open: Option<&str>) -> Harness<'static, App> {
+    harness_sized(open, (1440.0, 900.0))
+}
+
+/// A harness with a given content size; a tall one fits long lists without scrolling, so every
+/// widget is laid out on screen and clickable.
+fn harness_sized(open: Option<&str>, size: (f32, f32)) -> Harness<'static, App> {
+    if SLOT.with_borrow(Option::is_none) {
+        let mut n = RUNNING.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= slots() {
+            n = RUNNING.1.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        SLOT.set(Some(Slot));
+    }
+    let open = open.map(str::to_string);
+    Harness::builder()
+        .with_size(eframe::egui::Vec2::new(size.0, size.1))
+        .build_eframe(move |cc| App::new(cc, Options { open, audio: false }))
+}
+
+/// Steps frames while the real-time DSP thread produces data.
+fn run_for(h: &mut Harness<'static, App>, ms: u64) {
+    for _ in 0..ms / 20 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Opens a decoder's page (its full card and background) from its row in the Decode catalogue.
+fn open_page(h: &mut Harness<'static, App>, title: &str) {
+    use egui_kittest::kittest::Queryable;
+    h.get_by_label(title).scroll_to_me();
+    run_for(h, 200);
+    h.get_by_label(title).click();
+    run_for(h, 300);
+}
+
+fn save(h: &mut Harness<'static, App>, name: &str) {
+    let img = h.render().expect("render");
+    if let Ok(dir) = std::env::var("RUSTSDR_SHOTS") {
+        img.save(format!("{dir}/{name}.png")).unwrap();
+    }
+}
+
+#[test]
+#[ignore]
+fn render_screens() {
+    let mut h = harness(None);
+    run_for(&mut h, 200);
+    save(&mut h, "welcome");
+
+    let mut h = harness(Some("demo"));
+    run_for(&mut h, 3000);
+    save(&mut h, "demo");
+}
+
+#[test]
+#[ignore]
+fn render_two_sources() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    run_for(&mut h, 1000);
+    h.get_by_label("🔌 Sources").click();
+    run_for(&mut h, 100);
+    h.get_by_label("➕  Add source").click();
+    run_for(&mut h, 200);
+    save(&mut h, "second_tab_welcome");
+    h.get_by_label("Open the demo").click();
+    run_for(&mut h, 3000);
+    save(&mut h, "two_sources");
+}
+
+/// ➕ Add source opens the new-source page (not the start page) and Cancel goes back; the Radio
+/// tab can switch sources from its top.
+#[test]
+fn add_source_page_and_cancel() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📡 Radio").is_some()), "demo did not open");
+    h.get_by_label("📡 Radio").click();
+    run_for(&mut h, 100);
+    assert!(h.query_by_label("Source").is_some(), "no source picker on the Radio tab");
+    h.get_by_label("🔌 Sources").click();
+    run_for(&mut h, 100);
+    h.get_by_label("➕  Add source").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Add a source").is_some()), "no new-source page");
+    assert!(h.query_by_label("Try the demo").is_none(), "showed the start page");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "add_source");
+    }
+    h.get_by_label("Cancel").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Add a source").is_none()), "Cancel did not go back");
+    assert!(h.query_by_label("🔌 Sources").is_some(), "the empty source was not dropped");
+}
+
+/// Steps frames until `cond` holds (the engine answers on its own thread), up to 5 s.
+fn wait_until(
+    h: &mut Harness<'static, App>,
+    cond: impl Fn(&Harness<'static, App>) -> bool,
+) -> bool {
+    // 15 s: under a parallel `cargo test` the demo engine shares the CPU with heavy DSP tests.
+    for _ in 0..750 {
+        h.step();
+        if cond(h) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    false
+}
+
+/// Regression: the VFO card's click area used to cover its ✖ button.
+#[test]
+fn vfo_can_be_removed() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    let removes = |h: &Harness<'static, App>| h.query_all_by_label("Remove receiver").count();
+    // VFO remove buttons appear once there are two VFOs.
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🎧 Receivers (VFO)").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("➕  Add receiver").is_some()),
+        "no Receivers tab"
+    );
+    assert_eq!(removes(&h), 0);
+    h.get_by_label("➕  Add receiver").click();
+    assert!(
+        wait_until(&mut h, |h| removes(h) == 2),
+        "second receiver did not appear"
+    );
+    h.get_all_by_label("Remove receiver")
+        .last()
+        .unwrap()
+        .click();
+    assert!(
+        wait_until(&mut h, |h| removes(h) == 0),
+        "Receiver was not removed"
+    );
+}
+
+#[test]
+#[ignore]
+fn render_morse_decoder() {
+    use eframe::egui::{Event, Key, Modifiers};
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("CW").is_some()));
+    h.get_by_label("CW").click();
+    run_for(&mut h, 300);
+    // The demo's Morse signal: 100.42 MHz, typed (a click is only good to ~2 kHz on a 2 MHz span).
+    h.event(Event::Text("100.42".into()));
+    h.step();
+    h.step();
+    h.event(Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    run_for(&mut h, 9000);
+    save(&mut h, "morse");
+}
+
+#[test]
+#[ignore]
+fn render_welcome_and_channels() {
+    use eframe::egui::{Event, Key, Modifiers};
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    run_for(&mut h, 1500);
+    save(&mut h, "welcome");
+    h.get_by_label("Try the demo").click();
+    assert!(wait_until(&mut h, |h| h
+        .query_by_label("📻  Channels")
+        .is_some()));
+    h.get_by_label("📻  Channels").click();
+    run_for(&mut h, 200);
+    h.event(Event::Text("marine".into()));
+    run_for(&mut h, 300);
+    save(&mut h, "channels");
+    let _ = (Key::Enter, Modifiers::NONE);
+}
+
+/// Typing digits anywhere opens the frequency entry; Enter tunes the VFO.
+#[test]
+fn type_a_frequency() {
+    use eframe::egui::{Event, Key, Modifiers};
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()));
+    h.get_by_label("🎧 Receivers (VFO)").click();
+    assert!(
+        wait_until(&mut h, |h| h
+            .query_by_label_contains("100.2000 MHz")
+            .is_some()),
+        "demo receiver"
+    );
+    h.event(Event::Text("100.35".into()));
+    h.step();
+    h.step();
+    h.event(Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    assert!(
+        wait_until(&mut h, |h| h
+            .query_by_label_contains("100.3500 MHz")
+            .is_some()),
+        "Receiver did not move to 100.35 MHz"
+    );
+}
+
+#[test]
+#[ignore]
+fn render_error_banner() {
+    let mut h = harness(Some("/nonexistent/capture.cu8"));
+    run_for(&mut h, 800);
+    save(&mut h, "error_banner");
+}
+
+#[test]
+#[ignore]
+fn render_menu_and_settings() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h
+        .query_by_label("🔍 Decode")
+        .is_some()));
+    run_for(&mut h, 1500);
+    save(&mut h, "demo_tabs");
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    save(&mut h, "menu");
+    h.get_by_label_contains("Settings…").click();
+    run_for(&mut h, 200);
+    save(&mut h, "settings");
+    h.get_by_label("🖥  Display").click();
+    run_for(&mut h, 200);
+    save(&mut h, "settings_display");
+    h.get_by_label("📡  Transmit (radio)").click();
+    run_for(&mut h, 200);
+    save(&mut h, "settings_transmit");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    save(&mut h, "decode_tab");
+    // The JS8 window's transmit box: greyed out until a callsign is set.
+    h.get_by_label("Start JS8 chat").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start JS8 chat").click();
+    run_for(&mut h, 1500);
+    save(&mut h, "js8_transmit");
+    assert!(
+        h.query_by_label_contains("Cannot transmit: set your callsign")
+            .is_some()
+    );
+}
+
+/// The whole "Try the demo" card is a button, and P freezes the display.
+#[test]
+fn demo_card_click_and_pause() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    run_for(&mut h, 300);
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Try the demo")
+    })
+    .click();
+    let opened = wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some());
+    if !opened || h.query_by_label_contains("Pause display").is_none() {
+        panic!(
+            "opened={opened}; pause={:?} resume={:?}",
+            h.query_by_label_contains("Pause").map(|n| n.rect()),
+            h.query_by_label_contains("display").map(|n| n.rect())
+        );
+    }
+    run_for(&mut h, 500);
+    h.key_press(egui::Key::P);
+    run_for(&mut h, 100);
+    assert!(
+        h.query_by_label_contains("Resume display").is_some(),
+        "P did not pause"
+    );
+    let frozen = h.state().shown_spectrum().to_vec();
+    run_for(&mut h, 600);
+    assert_eq!(
+        h.state().shown_spectrum(),
+        frozen,
+        "spectrum moved while paused"
+    );
+    h.get_by_label_contains("Resume display").click();
+    run_for(&mut h, 600);
+    assert_ne!(
+        h.state().shown_spectrum(),
+        frozen,
+        "spectrum did not resume"
+    );
+}
+
+/// Tool views open as main-area tabs under a spectrum strip; 📻 Spectrum hides them, ✖ closes them.
+#[test]
+fn channels_open_as_a_tab() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h
+        .query_by_label("📻  Channels")
+        .is_some()));
+    h.get_by_label("📻  Channels").click();
+    run_for(&mut h, 300);
+    let search = |h: &Harness<'static, App>| {
+        h.query_by_role(egui::accesskit::Role::TextInput)
+            .map(|n| n.rect().width())
+    };
+    let w = search(&h).expect("the Channels tab shows its search field");
+    assert!(w > 1000.0, "search field {w}: the tab does not fill the main area");
+    save(&mut h, "channels_tab");
+    h.get_by_label("📻  Spectrum").click();
+    run_for(&mut h, 300);
+    assert!(search(&h).is_none(), "the tab still draws behind the spectrum");
+    h.get_by_label("Channels").click();
+    run_for(&mut h, 300);
+    assert!(search(&h).is_some(), "the Channels tab did not come back");
+    h.get_by_label("Close tab").click();
+    run_for(&mut h, 300);
+    assert!(h.query_by_label("Channels").is_none(), "✖ did not close the tab");
+}
+
+/// "What is this signal?" measures the selected VFO and shows the result (no AI key in tests).
+#[test]
+fn analyse_signal() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    run_for(&mut h, 300);
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Try the demo")
+    })
+    .click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()),
+        "demo did not open"
+    );
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "side panel did not appear"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start What is this signal?").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start What is this signal?").click();
+    run_for(&mut h, 100);
+    let shown =
+        |h: &Harness<'static, App>| h.query_by_label_contains("Signal above noise").is_some();
+    assert!(wait_until(&mut h, |h| shown(h)), "no measurements shown");
+    assert!(
+        h.query_by_label_contains("Settings › AI analysis")
+            .is_some(),
+        "missing set-up hint"
+    );
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "analysis");
+    }
+}
+
+/// The demo RS41 radiosonde decodes end to end: its serial and telemetry show in the decoder view,
+/// and it is placed on the map.
+#[test]
+fn demo_sonde_on_map() {
+    use egui_kittest::kittest::Queryable;
+    // A tall window so the whole decoder list lays out on screen (the side panel is in a scroll
+    // area, and a clipped button cannot be clicked), with the sonde card in view.
+    let mut h = harness_sized(Some("demo"), (1440.0, 5200.0));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    // Starting the decoder tunes the demo radio to 405.1 MHz itself. The first click may only add a
+    // receiver (the demo then asks to press Start again), so click Start a few times until running.
+    for _ in 0..4 {
+        if h.query_by_label("Stop Radiosondes (weather balloons)").is_some() {
+            break;
+        }
+        h.get_by_label("Start Radiosondes (weather balloons)").scroll_to_me();
+        run_for(&mut h, 200);
+        h.get_by_label("Start Radiosondes (weather balloons)").click();
+        run_for(&mut h, 300);
+    }
+    assert!(
+        h.query_by_label("Stop Radiosondes (weather balloons)").is_some(),
+        "sonde decoder did not start"
+    );
+    // The demo balloon's serial appears once a frame decodes, with its telemetry panel.
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("V3920848").is_some()),
+        "sonde was not decoded"
+    );
+    assert!(
+        h.query_by_label("TELEMETRY").is_some(),
+        "no telemetry panel for the selected balloon"
+    );
+    // And it is shown on the map.
+    h.get_by_label("Show on the map").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🗺  Map").is_some()),
+        "map did not open with the balloon"
+    );
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "sonde");
+    }
+}
+
+/// The demo GSM beacon decodes end to end: its broadcast cell identity shows in the cell-info
+/// panel, and the decoded System Information can be exported to a Wireshark-readable pcap.
+#[test]
+fn demo_gsm_cell_and_pcap_export() {
+    use egui_kittest::kittest::Queryable;
+    // A very tall window so the whole (long) decoder list lays out unclipped — the GSM card sits
+    // low in the list, and a clipped button cannot be clicked.
+    let mut h = harness_sized(Some("demo"), (1440.0, 9000.0));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    // Starting the decoder tunes the demo radio to 947.0 MHz itself; the first click may only add a
+    // receiver, so click Start a few times until it is running.
+    for _ in 0..6 {
+        if h.query_by_label("Stop GSM cell info").is_some() {
+            break;
+        }
+        h.get_by_label("Start GSM cell info").scroll_to_me();
+        run_for(&mut h, 200);
+        h.get_by_label("Start GSM cell info").click();
+        run_for(&mut h, 300);
+    }
+    assert!(
+        h.query_by_label("Stop GSM cell info").is_some(),
+        "gsm decoder did not start"
+    );
+    // The demo cell's network (MCC 238) appears once an SI block decodes, with the cell-info panel.
+    assert!(
+        // MCC 238 can appear in more than one label (panel + list), so count, don't single-match.
+        wait_until(&mut h, |h| h.query_all_by_label_contains("238").count() > 0),
+        "gsm cell was not decoded"
+    );
+    assert!(h.query_by_label("CELL INFO").is_some(), "no cell-info panel");
+    // The decoded blocks export to a valid pcap: classic libpcap µs magic, then at least one record.
+    let pcap = h.state().gsm_pcap();
+    assert_eq!(&pcap[0..4], &0xa1b2_c3d4u32.to_le_bytes(), "pcap magic");
+    assert!(pcap.len() > 24 + 16, "no exported records: {} bytes", pcap.len());
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "gsm");
+    }
+}
+/// The demo TETRA cell decodes end to end: the unencrypted SDS text shows in the message list, and
+/// the encrypted call is marked (and its speech stays silent — the decoder never decrypts).
+#[test]
+fn demo_tetra_sds_and_encrypted_flag() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 5600.0));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    // Starting the decoder tunes the demo radio to 390.0 MHz itself; the first click may only add a
+    // receiver, so click Start a few times until it is running.
+    for _ in 0..4 {
+        if h.query_by_label("Stop TETRA (professional radio)").is_some() {
+            break;
+        }
+        h.get_by_label("Start TETRA (professional radio)").scroll_to_me();
+        run_for(&mut h, 200);
+        h.get_by_label("Start TETRA (professional radio)").click();
+        run_for(&mut h, 300);
+    }
+    assert!(
+        h.query_by_label("Stop TETRA (professional radio)").is_some(),
+        "TETRA decoder did not start"
+    );
+    // The unencrypted demo SDS appears once a signalling block decodes (the cell loops, so the text
+    // may show on several rows — match any).
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains("RustSDR TETRA OK").count() > 0),
+        "TETRA SDS was not decoded"
+    );
+    // The encrypted call is flagged in the message list (and left silent).
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains("encrypted").count() > 0),
+        "encrypted TETRA call was not flagged"
+    );
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "tetra");
+    }
+}
+
+/// A Space tap starts/stops; holding Space and dragging pans the view instead.
+#[test]
+#[ignore]
+fn space_tap_and_space_drag() {
+    use egui::{Event, PointerButton, Pos2};
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    run_for(&mut h, 300);
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Try the demo")
+    })
+    .click();
+    assert!(wait_until(&mut h, |h| h
+        .query_by_label("🔊 Listen")
+        .is_some()));
+    run_for(&mut h, 300);
+    let (running, _) = h.state().running_and_view();
+    h.key_down(egui::Key::Space);
+    h.step();
+    h.key_up(egui::Key::Space);
+    run_for(&mut h, 100);
+    assert_ne!(
+        h.state().running_and_view().0,
+        running,
+        "Space tap did not start/stop"
+    );
+    h.key_down(egui::Key::Space);
+    h.step();
+    h.key_up(egui::Key::Space);
+    run_for(&mut h, 100);
+    assert_eq!(h.state().running_and_view().0, running);
+
+    // Zoom in so there is room to pan, then Space + drag across the spectrum.
+    h.key_press(egui::Key::ArrowUp);
+    h.key_press(egui::Key::ArrowUp);
+    run_for(&mut h, 100);
+    let before = h.state().running_and_view();
+    let (a, b) = (Pos2::new(900.0, 250.0), Pos2::new(700.0, 250.0));
+    h.key_down(egui::Key::Space);
+    h.event(Event::PointerMoved(a));
+    h.step();
+    h.event(Event::PointerButton {
+        pos: a,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    h.step();
+    for i in 1..=10 {
+        h.event(Event::PointerMoved(a + (b - a) * (i as f32 / 10.0)));
+        h.step();
+    }
+    h.event(Event::PointerButton {
+        pos: b,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    h.step();
+    h.key_up(egui::Key::Space);
+    run_for(&mut h, 100);
+    let after = h.state().running_and_view();
+    assert_eq!(after.0, before.0, "Space + drag must not start/stop");
+    assert!(
+        after.1 > before.1 + 1.0,
+        "dragging left should move the view up in frequency: {before:?} -> {after:?}"
+    );
+}
+
+/// Without a speech model, 💬 on a receiver opens Settings › Transcription (with a model: the Transcript window).
+#[test]
+fn transcribe_button_leads_to_model_settings() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()));
+    h.get_by_label("🎧 Receivers (VFO)").click();
+    assert!(wait_until(&mut h, |h| h
+        .query_by_label("Transcribe")
+        .is_some()));
+    // Under load the row can still move after 💬 first shows, so a click may miss: click again.
+    let opened = (0..4).any(|_| {
+        h.get_by_label("Transcribe").click();
+        wait_until(&mut h, |h| h
+            .query_all_by_label_contains("Whisper speech model")
+            .count()
+            > 0
+            || h.query_all_by_label_contains("Transcribing ").count() > 0)
+    });
+    assert!(opened, "💬 opened neither Settings › Transcription nor a transcript");
+    run_for(&mut h, 300);
+    save(&mut h, "transcription_settings");
+}
+
+/// A Pi nobody paired with yet: the pairing dialog opens, and a refused code says so.
+#[test]
+fn node_pairing_dialog() {
+    use egui_kittest::kittest::Queryable;
+    use sdr_dev_node::proto;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    // A fake node that knows nobody's code.
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let mut s = s;
+            let hello = proto::Hello {
+                version: proto::VERSION,
+                node_id: "fake1".into(),
+                name: "Attic Pi".into(),
+                devices: vec![],
+                nonce: "n".into(),
+                feeds: vec![],
+            };
+            let _ = proto::write_json(&mut s, proto::HELLO, &hello);
+            if let Ok((proto::AUTH, _)) = proto::read_frame(&mut s) {
+                let _ = proto::write_json(
+                    &mut s,
+                    proto::REPLY,
+                    &proto::Reply {
+                        ok: false,
+                        error: Some("wrong pairing code".into()),
+                        state: None,
+                    },
+                );
+            }
+        }
+    });
+    let mut h = harness(Some(&format!("node://{addr}")));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("Attic Pi").is_some()),
+        "pairing dialog"
+    );
+    save(&mut h, "node_pairing");
+    // The code field has focus already.
+    h.event(eframe::egui::Event::Text("ABCD-EFGH-JKMN-PQRS-TVWX".into()));
+    h.step();
+    h.step();
+    h.get_by_label("Pair").click();
+    assert!(
+        wait_until(&mut h, |h| h
+            .query_by_label_contains("not accepted")
+            .is_some()),
+        "refused code"
+    );
+}
+
+/// A live node tab (status dot, Mbit/s on the rate menu). Needs a running rustsdr-node:
+/// `RUSTSDR_NODE_ADDR=127.0.0.1:7373 RUSTSDR_NODE_CODE=… RUSTSDR_SHOTS=dir cargo test … -- --ignored render_node_tab`
+#[test]
+#[ignore]
+fn render_node_tab() {
+    let (Ok(addr), Ok(code)) = (
+        std::env::var("RUSTSDR_NODE_ADDR"),
+        std::env::var("RUSTSDR_NODE_CODE"),
+    ) else {
+        return;
+    };
+    sdr_dev_node::set_key("*", &code);
+    let mut h = harness(Some(&format!("node://{addr}")));
+    run_for(&mut h, 5000);
+    save(&mut h, "node_tab");
+}
+
+/// The log of what a node's own decoders found (`rustsdr-node --decode …`), followed after pairing.
+/// `RUSTSDR_FEED_ADDR=127.0.0.1:7373 RUSTSDR_NODE_CODE=… RUSTSDR_SHOTS=dir cargo test … -- --ignored render_pi_log`
+#[test]
+#[ignore]
+fn render_pi_log() {
+    use egui_kittest::kittest::Queryable;
+    let (Ok(addr), Ok(code)) = (
+        std::env::var("RUSTSDR_FEED_ADDR"),
+        std::env::var("RUSTSDR_NODE_CODE"),
+    ) else {
+        return;
+    };
+    sdr_dev_node::set_key("*", &code);
+    sdr_dev_node::remember(&addr);
+    let mut h = harness(None);
+    let button = |h: &Harness<'static, App>| h.query_by_label_contains("🌐  Pis (").is_some();
+    // The start page looks for nodes every few seconds.
+    let found = (0..4).any(|_| wait_until(&mut h, button));
+    save(&mut h, "pi_log_start");
+    assert!(
+        found,
+        "no button; messages: {}",
+        sdr_dev_node::decoded_len()
+    );
+    run_for(&mut h, 3000);
+    h.get_by_label_contains("🌐  Pis (").click();
+    run_for(&mut h, 500);
+    save(&mut h, "pi_log");
+}
+
+/// The DSC card tunes the demo radio to channel 70 and the decoded calls appear.
+#[test]
+fn dsc_card_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    // The card is far down the tab: scroll it into view first.
+    h.get_by_label("Start DSC (marine distress calls)")
+        .scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start DSC (marine distress calls)").click();
+    // The demo sends a call every 9–11 s; both propose FM telephony.
+    let heard = (0..6).any(|_| {
+        wait_until(&mut h, |h| {
+            h.query_by_label_contains("FM telephony").is_some()
+        })
+    });
+    assert!(heard, "no DSC call decoded");
+}
+
+/// The DAB card tunes the demo radio to block 5A and lists the ensemble's stations, the first playing.
+#[test]
+fn dab_card_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start DAB+ digital radio").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start DAB+ digital radio").click();
+    assert!(
+        wait_until(&mut h, |h| h
+            .query_by_label_contains("RustSDR Tone")
+            .is_some()
+            && h.query_by_label_contains("RustSDR Plus").is_some()),
+        "no DAB station list"
+    );
+    assert!(
+        wait_until(&mut h, |h| h
+            .query_by_label_contains("1 kHz test tone")
+            .is_some()),
+        "no DAB dynamic label"
+    );
+    assert!(
+        wait_until(&mut h, |h| h
+            .query_by_label("Slideshow: rustsdr.png")
+            .is_some()),
+        "no DAB slideshow picture"
+    );
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "dab_slide");
+    }
+}
+
+/// Starting the DRM decoder on the demo radio tunes to the 3965 kHz station and the station-info
+/// panel shows its label.
+#[test]
+fn drm_station_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.query_by_label_contains("Start DRM").expect("DRM decode card").scroll_to_me();
+    run_for(&mut h, 200);
+    h.query_by_label_contains("Start DRM").unwrap().click();
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains("RustSDR DRM").count() > 0),
+        "the DRM station-info panel never showed the demo station"
+    );
+}
+
+/// Starting a voice/data decoder mutes the active receiver's analog audio: the top bar shows the
+/// decoder (not "NFM" with a live speaker), so no raw analog hiss can be heard underneath.
+#[test]
+fn decoder_mutes_analog_audio() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    // Before any decoder: the receiver plays analog audio (the unmuted speaker is shown).
+    assert!(
+        h.query_by_label("🔊").is_some(),
+        "analog audio should play before a decoder starts"
+    );
+    // Start the digital-voice decoder on the active receiver.
+    h.query_by_label_contains("Start Digital voice")
+        .expect("digital decoder card")
+        .scroll_to_me();
+    run_for(&mut h, 200);
+    h.query_by_label_contains("Start Digital voice").unwrap().click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("Decoding").is_some()),
+        "top bar did not switch to the decoder's state"
+    );
+    // The unmute speaker is gone: the demod is muted for as long as the decoder runs.
+    assert!(
+        h.query_by_label("🔊").is_none(),
+        "the receiver still offers to play raw analog audio under the decoder"
+    );
+}
+
+/// A DAB ensemble scan on the demo radio sweeps Band III and lists at least one ensemble.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dab_scan_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    open_page(&mut h, "DAB+ digital radio");
+    h.get_by_label("🔍  Scan ensembles").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("🔍  Scan ensembles").click();
+    // The demo has an ensemble on block 5A; the scan should find and list it.
+    assert!(
+        wait_until(&mut h, |h| h
+            .query_by_label_contains("RustSDR DAB")
+            .is_some()),
+        "the DAB scan listed no ensemble"
+    );
+}
+
+/// The Monitor on a range wider than the radio sees (96–104 MHz on the demo's 4 MS/s) sweeps it: it
+/// borrows the radio, lists the always-on FM stations, fills the overnight watch and the channel
+/// bars, and gives the radio back on Stop. Then a narrow range (99–101 MHz) is watched live, with
+/// the spectrum running, and still logs the stations.
+#[test]
+fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start Monitor").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start Monitor").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Stop watching").is_none(), "started on its own");
+    h.state_mut().monitor_range(96e6, 104e6);
+    run_for(&mut h, 200);
+    assert!(h.query_by_label_contains("it will be swept").is_some(), "no note that it sweeps");
+    // Watch the whole range: its trend, the heatmap and an alert follow from the always-on stations.
+    h.get_by_label("➕  Watch this range").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("no data yet").is_some(), "no watch item");
+    h.get_by_label("▶  Start watching").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("Sweeping 96.000–104.000 MHz").is_some()),
+        "not sweeping"
+    );
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains(" MHz ").count() > 0
+            && h.query_all_by_label_contains("now").count() > 0),
+        "no signal listed"
+    );
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("% busy · peak").is_some()
+            && h.query_by_label_contains("Occupancy heatmap").is_some()),
+        "no trend or heatmap"
+    );
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("is active (").is_some()), "no alert");
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains(" 0 channel(s) heard").is_none()),
+        "the sweep fed no channel"
+    );
+    // The radio is out on loan: the spectrum and waterfall show the swept band instead.
+    assert_eq!(h.state_mut().swept_view(), Some((100e6, 8e6)), "the spectrum does not show the swept band");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "monitor_swept");
+    }
+    // The swept band is look-only: a click in the strip under the tab bar tunes nothing.
+    let offset = h.state().centre_and_offset().1;
+    let r = h.query_all_by_label("📶  Monitor").map(|n| n.rect()).find(|r| r.min.y > 0.0).expect("Monitor tab");
+    let p = egui::Pos2::new(1200.0, r.max.y + 60.0);
+    h.event(egui::Event::PointerMoved(p));
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.step();
+    }
+    h.get_by_label("Stop watching").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("▶  Start watching").is_some()),
+        "the sweep did not stop"
+    );
+    run_for(&mut h, 300);
+    assert_eq!(h.state().centre_and_offset().1, offset, "a click on the swept band tuned the radio");
+    assert_eq!(h.state_mut().swept_view(), None, "the swept band stayed on screen after Stop");
+    // Narrow: live, and the stations are logged from the live spectrum.
+    h.state_mut().monitor_range(99e6, 101e6);
+    run_for(&mut h, 200);
+    h.get_by_label("▶  Start watching").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("Watching 99.000–101.000 MHz").is_some()),
+        "not watching live"
+    );
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains(" 100.2").count() > 0),
+        "the live log did not list the station at 100.2 MHz"
+    );
+    // By frequency (the default): one row per channel; then the same channels as rings.
+    assert!(h.query_by_label_contains("channel(s) (+").is_some(), "no log by frequency");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "monitor_live");
+    }
+    h.get_by_label("Rings").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Rings").click();
+    run_for(&mut h, 300);
+    assert!(h.query_by_label("Signal rings").is_some(), "no rings in the Monitor");
+    h.get_by_label("Signal rings").scroll_to_me();
+    run_for(&mut h, 200);
+    assert!(h.query_all_by_label_contains("dB above the noise · heard").count() > 0, "no channel dots");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "monitor_rings");
+    }
+}
+
+/// A Monitor left running in a tab in the background keeps going: its watch alerts while another
+/// tab is in front.
+#[test]
+fn monitor_keeps_running_in_a_background_tab() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📶  Monitor").is_some()), "no Monitor tab");
+    h.get_by_label("📶  Monitor").click();
+    run_for(&mut h, 200);
+    h.state_mut().monitor_range(96e6, 104e6);
+    run_for(&mut h, 200);
+    h.get_by_label("➕  Watch this range").click();
+    run_for(&mut h, 200);
+    // The alert comes 2 s after the stations are first heard: by then another tab is in front.
+    h.get_by_label("▶  Start watching").click();
+    h.step();
+    h.get_by_label("Menu").click();
+    h.step();
+    h.step();
+    h.get_by_label_contains("New source tab").click();
+    h.step();
+    h.step();
+    assert!(h.query_by_label("Stop watching").is_none(), "the new tab is not in front");
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("is active (").is_some()), "no alert from the tab in the background");
+}
+
+/// Drone-links mode (with dwell) on the demo's 868 MHz band labels the LoRa control link and times
+/// its packets; then the analog TV
+/// card's FPV scan finds the demo's FPV video on Raceband 1, and clicking it starts the decoder.
+#[test]
+fn drone_links_and_fpv_scan_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start Monitor").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start Monitor").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Drone links").click();
+    run_for(&mut h, 200);
+    h.get_by_label("868").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Dwell").click();
+    run_for(&mut h, 200);
+    // The Drones card on the Decode tab says it too, so there can be more than one.
+    assert!(h.query_all_by_label_contains("Receive only: RustSDR listens").count() > 0, "no receive-only note");
+    h.get_by_label("▶  Start watching").click();
+    let labelled = (0..4).any(|_| {
+        wait_until(&mut h, |h| {
+            h.query_all_by_label_contains("LoRa control link (ELRS/Crossfire-like)")
+                .count()
+                > 0
+                && h.query_all_by_label_contains(" packets/s · ").count() > 0
+        })
+    });
+    assert!(labelled, "no LoRa label");
+    h.get_by_label("Stop watching").click();
+    assert!(
+        wait_until(&mut h, |h| h
+            .query_by_label("▶  Start watching")
+            .is_some()),
+        "the sweep did not stop"
+    );
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "drone_links");
+    }
+    // Back to the full spectrum: the Decode tab card is in the side panel.
+    h.get_by_label("Close tab").click();
+    run_for(&mut h, 200);
+    open_page(&mut h, "Analog TV and FPV video");
+    h.get_by_label("🔍  Scan FPV channels").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("🔍  Scan FPV channels").click();
+    // The card can scroll out of view while the list grows; keep bringing it back.
+    // Up to 2 min: under a parallel run the sweep is slow; it always finds R1 once done.
+    let done = (0..240).any(|_| {
+        if let Some(n) = h.query_all_by_label_contains("FPV channels").next().or_else(|| h.query_all_by_label_contains("FPV scan").next()) {
+            n.scroll_to_me();
+        }
+        run_for(&mut h, 500);
+        h.query_by_label_contains("Scan done").is_some()
+    });
+    assert!(done, "the FPV scan did not finish");
+    // The result rows sit under the "Scan done" line; bring them into view before looking.
+    let found = wait_until(&mut h, |h| {
+        if let Some(n) = h.query_by_label_contains("Scan done") {
+            n.scroll_to_me();
+        }
+        if let Some(n) = h.query_by_label_contains("analog   R1 ") {
+            n.scroll_to_me();
+        }
+        h.query_by_label_contains("analog   R1 ").is_some()
+    });
+    assert!(found, "the FPV scan did not find R1");
+    h.get_by_label_contains("analog   R1 ").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("Stop Analog TV and FPV video").is_some()),
+        "the video decoder did not start"
+    );
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "fpv_scan");
+    }
+}
+
+/// The ISM card on the demo radio: the presence counter next to it counts the devices heard.
+#[test]
+fn presence_counter_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start 433 / 868 MHz devices").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start 433 / 868 MHz devices").click();
+    // The demo devices send every 20–45 s.
+    let heard = (0..3).any(|_| {
+        wait_until(&mut h, |h| {
+            h.query_by_label_contains("new today").is_some()
+                && h.query_by_label_contains("This hour: 0 new").is_none()
+        })
+    });
+    assert!(heard, "presence counter counted nothing");
+    h.get_by_label_contains("new today").scroll_to_me();
+    run_for(&mut h, 200);
+    save(&mut h, "presence_counter");
+}
+
+/// The Z-Wave and meter cards on the demo radio: Z-Wave nodes on both European channels (the
+/// default "all channels": 868.40 and 869.85 MHz at once) and a water meter appear in the table.
+#[test]
+fn zwave_and_meters_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    for (card, device) in [
+        ("Start Z-Wave smart home", "home E7A12C04 · node 5"),
+        ("Start Utility meters (Wireless M-Bus)", "DEM 31415926"),
+    ] {
+        h.get_by_label(card).scroll_to_me();
+        run_for(&mut h, 200);
+        h.get_by_label(card).click();
+        // The demo sends every 10–12 s.
+        let heard = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label(device).is_some()));
+        assert!(heard, "{device} not in the device table");
+        if card.contains("Z-Wave") {
+            let r3 = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label("home E7A12C04 · node 12").is_some()));
+            assert!(r3, "the 869.85 MHz node was not heard");
+            // A decoded sensor value from a command class, not just the frame.
+            let temp = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("air temperature 21.5 °C").is_some()));
+            assert!(temp, "the temperature report was not decoded");
+        }
+    }
+    // A decoded meter opens into its frame's bits and bytes.
+    h.query_all_by_label_contains("⏵ ").next().expect("no row to open").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("The frame's bits (after sync), 64 per row").is_some()), "the meter row did not open");
+    assert!(h.query_by_label("Add an AI key in ☰ › Settings › AI analysis to have this pattern explained and its bits decoded.").is_some(), "no AI hint in the opened row");
+    save(&mut h, "meter_open");
+    // The copy button confirms the click.
+    h.query_all_by_label("Copy JSON").next().unwrap().click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Copied").is_some()), "no Copied confirmation");
+    save(&mut h, "meters");
+
+    // The encrypted demo heat meter is listed under Decryption keys; a short key is refused.
+    // (Tests run without audio, which never writes the secrets file.)
+    h.get_by_label("🔑  Decryption keys").click();
+    let listed = (0..3).any(|_| wait_until(&mut h, |h| h.query_all_by_label("DEM 27182818").count() > 0));
+    assert!(listed, "the encrypted meter is not under Decryption keys");
+    h.get_by_label("Key DEM 27182818 AES-128 key").click();
+    run_for(&mut h, 5);
+    // The demo heat meter's key is "RustSDR demo key" in ASCII.
+    h.get_by_label("Key DEM 27182818 AES-128 key").type_text("5275 7374");
+    assert!(wait_until(&mut h, |h| h.query_by_label("needs 32 hex digits (16 bytes)").is_some()), "short key accepted");
+    h.get_by_label("Key DEM 27182818 AES-128 key").type_text(" 5344 5220 6465 6D6F 206B 6579");
+    run_for(&mut h, 5);
+    h.get_by_label("Save key DEM 27182818 AES-128 key").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("•••• saved").is_some()), "key not saved");
+    // The decoder gets the key at once: the meter's next frame decrypts.
+    let ok = (0..4).any(|_| wait_until(&mut h, |h| h.query_by_label("✔ decrypted").is_some()));
+    assert!(ok, "the heat meter did not decrypt with its key");
+    save(&mut h, "keys");
+}
+
+/// Your location: typed on the Map tab, shown with its locator; satellites live in their own tab.
+#[test]
+fn location_on_the_map_and_satellites_apart() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🗺  Map").is_some()), "no Map tab");
+    h.get_by_label("🗺  Map").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Type your location").is_some()), "no location field");
+    assert!(h.query_by_label("Satellite").is_none(), "satellites on the stations map");
+    h.get_by_label("Type your location").click();
+    run_for(&mut h, 5);
+    h.get_by_label("Type your location").type_text("55°40'34\"N 12°34'06\"E");
+    run_for(&mut h, 5);
+    h.get_by_label("Set").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains("JO65gq").count() > 0),
+        "location not set"
+    );
+    save(&mut h, "location");
+    // Your own entry for the station (same NORAD number replaces the built-in one), with its own
+    // orbit lines (no download).
+    let file = std::env::temp_dir().join(format!("rustsdr-sats-ui-{}.json", std::process::id()));
+    std::fs::write(&file, r#"[{"norad": 25544, "name": "My test sat", "about": "Added in satellites.json.",
+        "downlinks": [{"label": "Beacon", "hz": 435500000, "mode": "cw"}],
+        "tle": ["1 25544U 98067A   08264.51782528 -.00002182  00000-0 -11606-4 0  2927",
+                "2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537"]}]"#).unwrap();
+    h.state_mut().set_satellites_file(file.clone());
+    h.get_by_label("🌍  Satellites").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Satellite").is_some()), "no satellite panel");
+    save(&mut h, "satellites");
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains("Beacon · 435.500").count() > 0),
+        "own satellite's downlink missing"
+    );
+    assert!(h.query_by_label("Added in satellites.json.").is_some());
+    // Its own 2008 orbit is used, not the downloaded one.
+    assert!(h.query_all_by_label_contains("Orbit data: 66").next().is_some(), "own orbit lines not used");
+    save(&mut h, "satellites_own");
+    _ = std::fs::remove_file(file);
+}
+
+/// Calibration end to end on the demo radio: a +10 ppm correction on its perfect crystal makes
+/// every signal appear 10 ppm high. Measured on the demo's Morse beacon (a keyed carrier) at 100.42 MHz.
+#[test]
+fn calibration_finds_the_demo_offset() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()),
+        "demo did not open"
+    );
+    h.state_mut()
+        .set_device_settings(serde_json::json!({ "ppm": 10 }));
+    h.get_by_label("📡 Radio").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("Calibrate…").is_some()),
+        "no Calibrate button"
+    );
+    h.get_by_label("Calibrate…").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("▶  Measure").is_some()),
+        "window did not open"
+    );
+    h.state_mut().set_calibration_reference(100.42, false);
+    run_for(&mut h, 5);
+    h.get_by_label("▶  Measure").click();
+    let done = (0..4).any(|_| wait_until(&mut h, |h| h.state().calibration_result().is_some()));
+    assert!(done, "no result");
+    let (seen, spread) = h.state().calibration_result().unwrap().unwrap();
+    assert!(
+        (seen - 10.0).abs() < 1.0 && spread < 0.5,
+        "seen {seen:+.2} ppm ±{spread:.2}"
+    );
+    assert!(h.query_by_label("Save +0 ppm for this dongle").is_some());
+    h.get_by_label("Save +0 ppm for this dongle").click();
+    run_for(&mut h, 20);
+    assert!(
+        wait_until(&mut h, |h| h
+            .query_by_label_contains("Kept for this dongle: +0 ppm")
+            .is_some()),
+        "not kept"
+    );
+    save(&mut h, "calibrate");
+}
+
+/// The DVB-T card's scan on the demo radio: it sweeps the TV bands, finds the demo's DVB-T
+/// multiplex on channel 30 with its settings (and the DVB-T2 one on 38), and a click tunes there.
+#[test]
+fn dvbt_scan_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    open_page(&mut h, "Digital TV (DVB-T)");
+    h.get_by_label("🔍  Scan channels").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("🔍  Scan channels").click();
+    let found = (0..8).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Scan done").is_some()));
+    assert!(found, "scan did not finish");
+    let t = "ch 30 · 546.0 MHz · DVB-T · 2k 1/8 · 16-QAM 2/3 · cell 0x2A01";
+    assert!(h.query_by_label_contains(t).is_some(), "channel 30 not listed");
+    assert!(h.query_by_label_contains("ch 38 · 610.0 MHz · DVB-T2").is_some(), "channel 38 not listed");
+    h.get_by_label_contains(t).click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("Stop Digital TV (DVB-T)").is_some()),
+        "the receiver did not start"
+    );
+    save(&mut h, "dvbt_scan");
+}
+
+/// The start page leads to the radio diagnostics window (not run here: it would probe real USB radios).
+#[test]
+fn diagnose_window_opens_from_the_start_page() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    run_for(&mut h, 200);
+    h.get_by_label("🔍  Radio not listed or not working? Diagnose…").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("▶  Run diagnostics").is_some());
+}
+
+/// Real hardware: an RTL-SDR plugged in. Renders it receiving.
+/// RUSTSDR_SHOTS=<dir> cargo test --release -p sdr-app --test ui_render live_ -- --ignored
+#[test]
+#[ignore]
+fn live_rtlsdr() {
+    let mut h = harness(Some("rtlsdr"));
+    run_for(&mut h, 4000);
+    save(&mut h, "live_rtlsdr");
+    assert!(h.state().running_and_view().0, "the radio did not start");
+}
+
+/// Real hardware: runs the diagnostics on whatever USB radios are plugged in.
+#[test]
+#[ignore]
+fn live_diagnose() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    run_for(&mut h, 200);
+    h.get_by_label("🔍  Radio not listed or not working? Diagnose…").click();
+    run_for(&mut h, 100);
+    h.get_by_label("▶  Run diagnostics").click();
+    for _ in 0..500 {
+        run_for(&mut h, 20);
+        if h.query_by_label("📋  Copy report").is_some() {
+            break;
+        }
+    }
+    save(&mut h, "diagnose");
+    assert!(h.query_by_label("📋  Copy report").is_some(), "no report");
+}
+
+/// Settings › Assistants (MCP) offers the one-click setups. They are not clicked here: they change
+/// other programs' settings.
+#[test]
+fn assistants_settings_show_install_buttons() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    run_for(&mut h, 200);
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label_contains("Settings…").click();
+    run_for(&mut h, 200);
+    h.get_by_label("✨  Assistants (MCP)").click();
+    run_for(&mut h, 300);
+    for label in [
+        "Let assistants use this radio",
+        "Allow assistants to transmit",
+        "Add to Claude Desktop",
+        "Add to Claude Code",
+        "Add to Cursor",
+        "Add to VS Code",
+        "Copy config JSON",
+        "ChatGPT",
+    ] {
+        assert!(h.query_all_by_label_contains(label).next().is_some(), "{label} is missing");
+    }
+    save(&mut h, "settings_assistants");
+}
+
+/// An assistant drives the app over MCP (HTTP): tunes the demo, reads its RDS, lists the tabs, and
+/// is refused when it tries to transmit (off by default).
+#[test]
+fn assistant_controls_the_app_over_mcp() {
+    use serde_json::{Value, json};
+    let mut h = harness(Some("demo"));
+    run_for(&mut h, 500);
+    let token = "test-token-0123456789abcdef";
+    let port = h.state_mut().start_mcp_for_test(token).unwrap();
+    let client = std::thread::spawn(move || {
+        let http = reqwest::blocking::Client::new();
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let call = |tool: &str, args: Value| -> Value {
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+            let text = http.post(&url).bearer_auth(token).body(body.to_string()).send().unwrap().text().unwrap();
+            serde_json::from_str::<Value>(&text).unwrap()["result"].clone()
+        };
+        assert_eq!(http.post(&url).body("{}").send().unwrap().status(), 401);
+        // The demo's first receiver appears once the app has opened it (slow when tests run in parallel).
+        for _ in 0..100 {
+            let s = call("get_status", json!({}));
+            if !s["structuredContent"]["channels"].as_array().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let tuned = call("tune", json!({ "frequency_hz": 100.2e6, "mode": "wfm" }));
+        assert_eq!(tuned["isError"], false, "{tuned}");
+        let mut ps = String::new();
+        for _ in 0..60 {
+            let r = call("read_events", json!({ "kinds": ["rds"] }));
+            if let Some(p) = r["structuredContent"]["events"].as_array().unwrap().iter().rev().find_map(|e| e["data"]["ps"].as_str()) {
+                ps = p.trim().to_string();
+            }
+            if ps == "RUSTSDR" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        assert_eq!(ps, "RUSTSDR");
+        let tabs = call("list_tabs", json!({}));
+        assert_eq!(tabs["structuredContent"]["tabs"][0]["front"], true, "{tabs}");
+        let tx = call("transmit", json!({ "mode": "js8", "message": "CQ" }));
+        assert_eq!(tx["isError"], true);
+        assert!(tx["content"][0]["text"].as_str().unwrap().contains("not allowed assistants to transmit"), "{tx}");
+    });
+    while !client.is_finished() {
+        run_for(&mut h, 100);
+    }
+    client.join().unwrap();
+}
+
+/// With "Allow assistants to transmit" on, an assistant's transmit only stages the message in the
+/// Transmit box: nothing goes out until the user presses Send.
+#[test]
+fn assistant_transmit_only_stages() {
+    use egui_kittest::kittest::Queryable;
+    use serde_json::{Value, json};
+    let mut h = harness(Some("demo"));
+    run_for(&mut h, 500);
+    let token = "test-token-0123456789abcdef";
+    let port = h.state_mut().start_mcp_for_test(token).unwrap();
+    h.state_mut().set_station("OZ7TST", "JO65");
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label_contains("Settings…").click();
+    run_for(&mut h, 200);
+    h.get_by_label("📡  Transmit (radio)").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Radio amateur").click();
+    run_for(&mut h, 100);
+    h.get_by_label("✨  Assistants (MCP)").click();
+    run_for(&mut h, 300);
+    h.get_by_label("Allow assistants to transmit").click();
+    run_for(&mut h, 100);
+    let client = std::thread::spawn(move || {
+        let http = reqwest::blocking::Client::new();
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let call = |tool: &str, args: Value| -> Value {
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+            let text = http.post(&url).bearer_auth(token).body(body.to_string()).send().unwrap().text().unwrap();
+            serde_json::from_str::<Value>(&text).unwrap()["result"].clone()
+        };
+        let started = call("start_decoder", json!({ "decoder": "js8", "band": 0 }));
+        assert_eq!(started["isError"], false, "{started}");
+        // The decoder's receiver appears a moment later.
+        let mut tx = Value::Null;
+        for _ in 0..50 {
+            tx = call("transmit", json!({ "mode": "js8", "message": "CQ" }));
+            if tx["isError"] == false {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        tx
+    });
+    while !client.is_finished() {
+        run_for(&mut h, 100);
+    }
+    let tx = client.join().unwrap();
+    assert_eq!(tx["isError"], false, "{tx}");
+    assert_eq!(tx["structuredContent"]["staged"], "CQ", "{tx}");
+    assert!(h.query_by_label_contains("press Send to transmit").is_some(), "no toast");
+}
+
+/// Opening a source again starts afresh: the old receivers and the decoder stop (none keeps
+/// playing without a row), and nothing errors on the way.
+#[test]
+fn reopening_a_source_stops_its_receivers() {
+    use egui_kittest::kittest::Queryable;
+    use serde_json::{Value, json};
+    let mut h = harness(Some("demo"));
+    run_for(&mut h, 500);
+    let token = "test-token-0123456789abcdef";
+    let port = h.state_mut().start_mcp_for_test(token).unwrap();
+    let client = std::thread::spawn(move || {
+        let http = reqwest::blocking::Client::new();
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let call = |tool: &str, args: Value| -> Value {
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+            let text = http.post(&url).bearer_auth(token).body(body.to_string()).send().unwrap().text().unwrap();
+            serde_json::from_str::<Value>(&text).unwrap()["result"]["structuredContent"].clone()
+        };
+        let ids = |s: &Value| s["channels"].as_array().unwrap().iter().map(|c| c["channel"].as_u64().unwrap()).collect::<Vec<_>>();
+        call("start_decoder", json!({ "decoder": "js8", "band": 0 }));
+        let mut before = Value::Null;
+        for _ in 0..50 {
+            before = call("get_status", json!({}));
+            if before["decoders_running"].as_array().is_some_and(|d| !d.is_empty()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        call("open_device", json!({ "driver": "demo" }));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        (ids(&before), call("get_status", json!({})))
+    });
+    while !client.is_finished() {
+        run_for(&mut h, 100);
+    }
+    let (before, after) = client.join().unwrap();
+    assert!(before.len() >= 2, "no radio and decoder before: {before:?}");
+    let left: Vec<_> = after["channels"].as_array().unwrap().iter().filter(|c| before.contains(&c["channel"].as_u64().unwrap())).collect();
+    assert!(left.is_empty(), "old receivers still running: {left:?}");
+    assert_eq!(after["decoders_running"], json!([]), "{after}");
+    assert_eq!(h.state().decoder_running(), None);
+    assert!(h.query_by_label("📋  Copy error").is_none(), "an error on the way");
+}
+
+/// The Drones card on the demo radio: the demo drone's serial number appears in the drone list.
+#[test]
+fn drones_card_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    let card = "Start Drones (Remote ID)";
+    h.get_by_label(card).scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label(card).click();
+    // The Basic ID comes every 4 s, after the switch to 4 MS/s.
+    let heard = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label("1596DEMODRONE01").is_some()));
+    assert!(heard, "the demo drone is not in the list");
+    save(&mut h, "drones");
+    // On the map, listed with its height once a position came in.
+    h.get_by_label("Show on the map").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("1596DEMODRONE01 · 60 m").is_some()),
+        "the drone is not on the map"
+    );
+    save(&mut h, "drones_map");
+}
+
+/// Names the demo repeater's talkgroup from the call list; the list then shows the alias.
+#[test]
+fn digital_directory_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    let start = "Start Digital voice and speech (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)";
+    h.get_by_label(start).scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label(start).click();
+    // The repeater's group call comes every 30 s.
+    let heard = (0..8).any(|_| wait_until(&mut h, |h| h.query_by_label("TG 238").is_some()));
+    assert!(heard, "no call to TG 238");
+    h.get_by_label("TG 238").click();
+    run_for(&mut h, 200);
+    // The name field has focus already.
+    h.event(eframe::egui::Event::Text("Denmark".into()));
+    h.step();
+    h.step();
+    h.get_by_label("Save").click();
+    assert!(
+        wait_until(&mut h, |h| h
+            .query_by_label_contains("TG 238 (Denmark)")
+            .is_some()),
+        "alias not shown"
+    );
+    save(&mut h, "digital_directory");
+}
+
+/// Opening a synthetic coherent recording (a target 37 samples = 11.09 km out at +40 Hz) shows the
+/// passive radar view, which plays it and lists the detection.
+#[test]
+fn passive_radar_plays_a_synthetic_recording() {
+    use egui_kittest::kittest::Queryable;
+    use sdr_radar::recording::{self, Sidecar};
+    let (fs, n) = (1e6, 1_000_000);
+    let (x, s) = sdr_radar::synth::scene(n, fs, 37, 40.0, 21);
+    let dir = std::env::temp_dir().join(format!("rustsdr-radar-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("scene.cf32");
+    let meta = Sidecar { format: recording::FORMAT.into(), sample_rate: fs, frequencies: vec![100e6; 2], channels: 2, mode: "coherent".into(), start_unix_s: 0.0, calibration: serde_json::Value::Null };
+    std::fs::write(recording::sidecar_path(&file), serde_json::to_string(&meta).unwrap()).unwrap();
+    let mut w = std::io::BufWriter::new(std::fs::File::create(&file).unwrap());
+    recording::write_block(&mut w, &[&x, &s], n).unwrap();
+    drop(w);
+    let mut h = harness(Some(file.to_str().unwrap()));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("Echo at 11.09 km of extra path").is_some()),
+        "no detection at 11.09 km"
+    );
+    assert!(h.query_by_label_contains("nothing is transmitted").is_some());
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "passive_radar");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// "What is this signal?" on a demo signal matches it against a fixture Signal ID database by
+/// itself (no network), and a match opens in Signal ID with its details.
+#[test]
+fn signal_id_what_is_this() {
+    use egui_kittest::kittest::Queryable;
+    let home = std::env::temp_dir().join(format!("rustsdr-sigid-ui-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&home);
+    let db = home.join("sigid");
+    for (id, json) in [
+        ("1", r#"{"pageid":"1","title":"Everywhere beacon","frequency":[{"value":0},{"value":6000000000}],"modulation":[{"value":"FM"}]}"#),
+        ("2", r#"{"pageid":"2","title":"Far away","frequency":[{"value":1}]}"#),
+    ] {
+        std::fs::create_dir_all(db.join(id)).unwrap();
+        std::fs::write(db.join(id).join("signal.json"), json).unwrap();
+    }
+    std::fs::write(db.join("version"), "v1").unwrap();
+    let mut h = harness_sized(None, (1440.0, 1400.0)); // the results list sits below the filters
+    h.state_mut().set_sigid_home(home.clone());
+    run_for(&mut h, 300);
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Try the demo")
+    })
+    .click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "side panel did not appear"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start What is this signal?").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start What is this signal?").click();
+    let found = wait_until(&mut h, |h| h.query_by_label("Everywhere beacon").is_some());
+    assert!(found, "no automatic database match");
+    assert!(h.query_by_label("Far away").is_none());
+    // Classify it yourself: the signal goes to My signals with its recording and measurements.
+    h.get_by_label("💾  Save to My signals").click();
+    run_for(&mut h, 300);
+    let mine: Vec<_> = std::fs::read_dir(home.join("sigid-mine")).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(mine.len(), 1, "not saved");
+    let media = mine[0].join("media");
+    assert!(std::fs::metadata(media.join("capture.cf32")).unwrap().len() > 1000, "no recording");
+    let info: serde_json::Value = serde_json::from_slice(&std::fs::read(media.join("capture.json")).unwrap()).unwrap();
+    assert!(info["rate_hz"].as_f64().unwrap() > 0.0 && info["measurements"]["snr_db"].is_number());
+    assert!(media.join("1.png").is_file(), "no waterfall picture");
+    assert!(h.query_by_label("Your signal").is_some(), "not opened to name it");
+    h.get_by_label("Cancel").click();
+    run_for(&mut h, 200);
+    // Back to the measurement: clicking a match brings the (already open) Signal ID tab forward.
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("🔬  What is this signal?")
+    })
+    .click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("💾  Save to My signals").is_some(), "not back on the measurement");
+    h.get_all_by_label("Everywhere beacon").next().unwrap().click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("0 Hz – 6 GHz").is_some(), "no details");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "signal_id");
+    }
+    _ = std::fs::remove_dir_all(&home);
+}
+
+
+/// The digital-voice survey on the demo radio: 438–439 MHz (the default range) finds the DMR
+/// repeater with its colour code, "➕ Scan list" puts it on the scan list, and scanning hears it.
+#[test]
+fn digital_voice_survey_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    open_page(&mut h, "Digital voice and speech (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)");
+    h.get_by_label("🔍  Survey").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("🔍  Survey").click();
+    // The repeater talks for about 11 s of every 30 s.
+    let found = (0..4).any(|_| {
+        wait_until(&mut h, |h| {
+            // The trunking demo adds more DMR rows in this band, so these labels can repeat.
+            h.query_by_label("438.61250").is_some()
+                && h.query_all_by_label("DMR").count() > 0
+                && h.query_all_by_label("CC 1").count() > 0
+        })
+    });
+    assert!(found, "the survey did not find the DMR repeater");
+    // The table is redrawn after every pass, which can swallow a click; try again until it lands.
+    let listed = (0..5).any(|_| {
+        // Several DMR rows now carry this button; the lowest-frequency row (the repeater) is first.
+        if let Some(b) = h.query_all_by_label("➕  Scan list").next() {
+            b.click();
+        }
+        run_for(&mut h, 300);
+        h.query_by_label("438.61250 MHz").is_some()
+    });
+    assert!(listed, "not on the scan list");
+    h.get_by_label("■  Stop survey").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍  Survey").is_some()),
+        "the survey did not stop"
+    );
+    save(&mut h, "dv_survey");
+    // Scanning the one-line list starts the decoder there, which hears the repeater's calls.
+    h.get_by_label("▶  Scan").click();
+    let heard = (0..4).any(|_| wait_until(&mut h, |h| h.query_by_label("DMR · CC 1").is_some()));
+    assert!(heard, "the scan heard no DMR call");
+    assert!(h.query_by_label("■  Stop scan").is_some());
+}
+
+/// "Save as channel" stores the demo receiver in the channel list (in memory in tests) and lists it.
+#[test]
+fn save_receiver_as_channel() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h
+        .query_by_label("📻  Channels")
+        .is_some()));
+    h.get_by_label("📻  Channels").click();
+    assert!(wait_until(&mut h, |h| h
+        .query_by_label("⭐  Save as channel")
+        .is_some_and(|b| !b.accesskit_node().is_disabled())));
+    h.get_by_label("⭐  Save as channel").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("💾  Save").is_some()));
+    // The form comes first: its name field holds the receiver's frequency and mode.
+    let name = h.get_all_by_role(Role::TextInput).next().unwrap().value().unwrap();
+    assert!(name.contains("MHz") || name.contains("kHz"), "{name:?}");
+    let elsewhere = h.query_all_by_role_and_label(Role::Label, &name).count();
+    h.get_by_label("💾  Save").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("💾  Save").is_none()), "the form closes");
+    run_for(&mut h, 200);
+    // The list is filtered to the new channel, which is in it.
+    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some(name.as_str()));
+    assert_eq!(h.query_all_by_role_and_label(Role::Label, &name).count(), elsewhere + 1, "{name} is not in the list");
+}
+
+
+/// The DECT card on the demo radio (whole band at 4 MS/s: carriers 4 and 5): both demo bases are
+/// counted, and the one in a call shows its encryption.
+#[test]
+fn dect_card_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    let card = "Start DECT cordless phones (base stations)";
+    h.get_by_label(card).scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label(card).click();
+    let heard = (0..2).any(|_| wait_until(&mut h, |h| h.query_by_label("2 base stations heard").is_some()));
+    assert!(heard, "the demo's two DECT bases were not counted");
+    assert!(wait_until(&mut h, |h| h.query_by_label("on").is_some()), "no encrypted call shown");
+    save(&mut h, "dect");
+}
+
+
+/// Trunked radio on the demo: the Tier III site's talkgroup call is followed from the control
+/// channel to its voice channel, and the LRRP report on the control carrier lands in the log.
+#[test]
+fn trunked_call_followed_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    const CARD: &str = "Start Digital voice and speech (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)";
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).scroll_to_me();
+    run_for(&mut h, 200);
+    open_page(&mut h, "Digital voice and speech (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)");
+    h.get_by_value("DMR repeater (70 cm) · 438.6125 MHz").click();
+    run_for(&mut h, 200);
+    // The list scrolls: bring the entry into view first.
+    h.get_by_label("Trunked DMR Tier III control channel · 438.6375 MHz").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Trunked DMR Tier III control channel · 438.6375 MHz").click();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).click();
+    run_for(&mut h, 200);
+    h.get_by_label("Follow trunked calls").click();
+    // The site repeats every 18 s: the call starts 3 s in, the position report 12 s in.
+    let followed = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Following TG 9").is_some()));
+    assert!(followed, "the TG 9 call was not followed");
+    assert!(h.query_by_label_contains("System DMR T3 small 37/3").is_some(), "no system shown");
+    let located = (0..3).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains("55.6761, 12.5683").count() > 0));
+    assert!(located, "no LRRP position");
+}
+
+/// ADS-B on the demo: starting Aircraft opens the map, and selecting an aircraft opens the
+/// cockpit instrument view, whose PFD shows that aircraft's altitude, ground speed and track.
+#[test]
+fn aircraft_instruments_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start Aircraft (ADS-B)").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start Aircraft (ADS-B)").click();
+    // CPR needs an even+odd frame pair before a position appears: give the demo a few tries.
+    let located =
+        (0..4).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains("📍").count() > 0));
+    assert!(located, "no located aircraft on the demo");
+    // The selected receiver moved onto 1090 MHz with the radio, so the readout says where decoding is.
+    let (centre, offset) = h.state().centre_and_offset();
+    assert!((centre + offset - 1090e6).abs() < 1.0, "receiver at {} Hz", centre + offset);
+    // Selecting the aircraft shows its details; Cockpit on its row opens the instruments.
+    h.query_all_by_label_contains("📍").next().unwrap().click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("ICAO address").is_some(), "no details for the selected aircraft");
+    assert!(h.query_by_label("Ground speed").is_some(), "no ground speed in the details");
+    save(&mut h, "aircraft_detail");
+    h.query_all_by_label_contains("Cockpit ").next().unwrap().click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("‹  Back to map").is_some(), "no way back to the map");
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("Climb").is_some()),
+        "the PFD did not open for the selected aircraft"
+    );
+    assert!(h.query_by_label("Track").is_some(), "no heading/track gauge");
+    assert!(h.query_by_label("Around it (80 NM)").is_some(), "no plan view");
+    save(&mut h, "cockpit");
+    assert!(
+        h.query_all_by_label_contains("ft").next().is_some(),
+        "no altitude reading on the PFD"
+    );
+}
+
+/// The P25 site on the demo grants a Phase 2 (TDMA) call: following the control channel tunes a
+/// second receiver to the Phase 2 traffic channel, which decodes it on slot 2, labelled Phase 2.
+#[test]
+fn p25_phase2_call_followed_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    const CARD: &str = "Start Digital voice and speech (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)";
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).scroll_to_me();
+    run_for(&mut h, 200);
+    // Open the band list and pick the P25 control channel.
+    open_page(&mut h, "Digital voice and speech (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)");
+    h.get_by_value("DMR repeater (70 cm) · 438.6125 MHz").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Trunked P25 control channel · 851.03125 MHz").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Trunked P25 control channel · 851.03125 MHz").click();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).click();
+    run_for(&mut h, 200);
+    h.get_by_label("Follow trunked calls").click();
+    // The site repeats every 18 s; the Phase 2 grant (TG 2002, slot 2) is from 11 s to 16 s.
+    let followed = (0..4).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Following TG 2002").is_some()));
+    assert!(followed, "the Phase 2 call was not followed");
+    assert!(h.query_all_by_label_contains("Phase 2").count() > 0, "no Phase 2 label in the call list");
+}
+
+/// GNSS on the demo: starting the satellite-navigation decoder on L1 acquires the demo's GPS and
+/// Galileo satellites and the sky plot shows them with their signal strength.
+#[test]
+fn gnss_sky_plot_shows_satellites() {
+    use egui_kittest::kittest::Queryable;
+    const CARD: &str = "Start Satellite navigation (GPS + Galileo)";
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).click();
+    // Acquisition sweeps every PRN within a fraction of a second; the snapshot event follows ~1 s
+    // later. Four or more of the demo's six satellites should come up.
+    let acquired = (0..3).any(|_| {
+        wait_until(&mut h, |h| {
+            (4..=14).any(|n| h.query_by_label(&format!("{n} satellites")).is_some())
+        })
+    });
+    assert!(acquired, "the demo's GNSS satellites were not acquired");
+    // The sky-plot window opened on Start: its C/N0 panel and clock panel render the acquired SVs.
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("C/N0, dB-Hz").is_some()),
+        "the sky plot did not show the satellites"
+    );
+    assert!(h.query_by_label_contains("tracked ·").is_some(), "no satellite count in the clock panel");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "gnss");
+    }
+}
+
+/// The Inmarsat STD-C EGC card tunes the demo radio to 1537.70 MHz, demodulates the broadcast and
+/// the C/N0 + lock indicator reports it has locked onto the carrier.
+///
+/// This asserts carrier lock, not a decoded message, on purpose: one STD-C TDM frame is 8.64 s, and
+/// the real-time demo engine drops a sample block whenever a render stalls past its backlog, which
+/// punches a gap into that 8.64 s frame and makes a full UW/Viterbi decode flaky through the UI.
+/// The end-to-end message decode off the demo radio is covered reliably by the paced headless test
+/// `tests/stdc_engine.rs`; the list rendering and demod wiring are covered here.
+#[test]
+fn stdc_card_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    // The first click may only add a receiver (the demo asks to press Start again).
+    for _ in 0..4 {
+        if h.query_by_label("Stop Inmarsat STD-C EGC (maritime safety)").is_some() {
+            break;
+        }
+        h.get_by_label("Start Inmarsat STD-C EGC (maritime safety)").scroll_to_me();
+        run_for(&mut h, 100);
+        h.get_by_label("Start Inmarsat STD-C EGC (maritime safety)").click();
+        run_for(&mut h, 300);
+    }
+    assert!(
+        h.query_by_label("Stop Inmarsat STD-C EGC (maritime safety)").is_some(),
+        "STD-C decoder did not start"
+    );
+    // The demod locks onto the demo carrier within a few seconds; the indicator shows it. A decoded
+    // broadcast also appears here when a full 8.64 s frame survives the harness (text set below).
+    let locked = (0..4).any(|_| {
+        wait_until(&mut h, |h| {
+            h.query_by_label_contains("Carrier lock").is_some()
+                || h.query_by_label_contains("Frame sync").is_some()
+                || h.query_all_by_label_contains("NORTH SEA GALE WARNING").count() > 0
+        })
+    });
+    assert!(locked, "STD-C demod did not lock onto the demo carrier");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "stdc");
+    }
+}
+
+/// Marking a box in the waterfall after the fact: the demo's FM station is pulled out of the kept
+/// minute of radio, measured in What is this signal?, then opened as a recording in a new tab.
+#[test]
+fn mark_a_signal_in_the_waterfall() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    let mark = |h: &mut Harness<'static, App>| {
+        h.state_mut().mark((0.0, 0.1), (150e3, 250e3), egui::pos2(600.0, 500.0));
+        run_for(h, 100);
+    };
+    // Off by default: marking says where to turn it on.
+    run_for(&mut h, 500);
+    mark(&mut h);
+    assert!(h.query_by_label_contains("Keep the last minute of radio").is_some(), "no hint to turn the cache on");
+    // On: a second of waterfall, then a box over its top tenth around the station 200 kHz up.
+    h.state_mut().set_keep_last_minute(true);
+    run_for(&mut h, 1500);
+    mark(&mut h);
+    assert!(h.query_by_label_contains("100 kHz wide").is_some(), "no menu for the box");
+    h.get_by_label("🔬  What is this?").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("Signal above noise").is_some()),
+        "not measured"
+    );
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "mark_measured");
+    }
+    mark(&mut h);
+    h.get_by_label("📼  Open as recording").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains("Marked ").count() > 0),
+        "the recording tab did not open"
+    );
+}
+
+/// The Decode tab's search narrows the decoder cards (by name, text or band), says when nothing
+/// matches, and ✖ brings them all back; Settings closes with its own button.
+#[test]
+fn search_decoders_and_close_settings() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Search decoders").click();
+    run_for(&mut h, 100);
+    h.get_by_label("Search decoders").type_text("1090");
+    run_for(&mut h, 200);
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "decoder_search");
+    }
+    assert!(h.query_by_label("Start Aircraft (ADS-B)").is_some(), "ADS-B not found by 1090");
+    assert!(h.query_by_label("Start Morse (CW)").is_none(), "Morse not filtered out");
+    h.get_by_label("Search decoders").type_text("zzz");
+    run_for(&mut h, 200);
+    assert!(h.query_by_label_contains("No decoder matches").is_some());
+    h.get_by_label("Clear search").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Start Morse (CW)").is_some(), "not all back after clearing");
+
+    h.get_by_label("⚙  Settings").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("🎯  Tuning").is_some(), "settings did not open");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "settings");
+    }
+    h.get_by_label("✖  Close settings").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("🎯  Tuning").is_none(), "settings did not close");
+}
+
+/// The GPS tab starts the satellite-navigation decoder itself and lists the demo's satellites.
+#[test]
+fn gps_tab() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🌐  GPS").is_some()), "no GPS tab");
+    h.get_by_label("🌐  GPS").click();
+    run_for(&mut h, 200);
+    h.get_by_label("▶  Start").click();
+    let shown = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label("Elevation").is_some()));
+    assert!(shown, "no satellite table");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        run_for(&mut h, 3000);
+        save(&mut h, "gps");
+    }
+    h.get_by_label("Stop").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("▶  Start").is_some(), "did not stop");
+}
+
+/// An undecoded 433/868 MHz transmission opens into its pulse plots and an AI button.
+#[test]
+fn unknown_pattern_detail() {
+    use egui_kittest::kittest::Queryable;
+    const CARD: &str = "Start 433 / 868 MHz devices";
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).click();
+    let heard = (0..6).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains("unknown pattern").count() > 0));
+    assert!(heard, "no undecoded burst listed");
+    h.query_all_by_label_contains("unknown pattern").next().unwrap().click();
+    run_for(&mut h, 300);
+    assert!(h.query_by_label_contains("The whole burst").is_some(), "no pulse plot");
+    assert!(h.query_by_label_contains("Marks: ").is_some(), "no timing groups");
+    let ai = h.query_by_label("✨  Ask the AI to decode this").is_some() || h.query_by_label_contains("Add an AI key").is_some();
+    assert!(ai, "no AI button or hint");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "unknown_pattern");
+    }
+    // A decoded device opens the same way (its row's protocol has ⏵).
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("⏵ ").count() > 1), "no decoded device to open");
+    let n = h.query_all_by_label_contains("The whole burst").count();
+    h.query_all_by_label_contains("⏵ ").next().unwrap().click();
+    run_for(&mut h, 300);
+    assert!(h.query_all_by_label_contains("The whole burst").count() >= n, "no pulse plot for the decoded device");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "decoded_device_pulses");
+    }
+}
+
+/// Radar with one radio: the demo's FM station, the tab's own radio as the source.
+#[test]
+fn radar_one_radio_echo_test() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📡  Radar").is_some()), "no radar tab");
+    run_for(&mut h, 1000);
+    h.get_by_label("📡  Radar").click();
+    run_for(&mut h, 300);
+    // Every setting explains itself.
+    assert!(h.query_by_label_contains("Longer finds weaker echoes").is_some(), "no explanation under the listening time");
+    h.get_by_label("▶  Start radar with this radio (speeds only)").click();
+    let ran = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("MS/s: range bin").is_some()));
+    assert!(ran, "the one-radio pipeline did not start");
+    assert!(h.query_by_label_contains("No samples").is_none() && h.query_by_label_contains("retuned").is_none());
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Speed across, time downwards").is_some()), "no picture explanation");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        run_for(&mut h, 4000);
+        save(&mut h, "radar_one_radio");
+    }
+}
+
+/// Radar on a GSM mast: Start steps the radio across 935–960 MHz, finds one of the demo's
+/// carriers and listens to it.
+#[test]
+fn radar_finds_a_gsm_mast() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📡  Radar").is_some()), "no radar tab");
+    run_for(&mut h, 1000);
+    h.get_by_label("📡  Radar").click();
+    run_for(&mut h, 300);
+    h.get_by_label("Transmitter kind").click();
+    run_for(&mut h, 100);
+    h.get_by_label("GSM phone mast (935–960 MHz)").click();
+    run_for(&mut h, 100);
+    h.get_by_label("▶  Start radar with this radio (speeds only)").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Looking for the strongest station").is_some()), "no band search");
+    // The demo has carriers on 943.0 and 947.0 MHz (and copies elsewhere in the band).
+    let found = (0..8).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Uses the station your receiver is on, 9").is_some() && h.query_by_label_contains("MHz at 0.205 MS/s").is_some()));
+    assert!(found, "no GSM carrier was found and used");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "radar_gsm");
+    }
+}
+
+/// A decoded row with a position has "View on map", which opens the Map tab there.
+#[test]
+fn view_on_map_from_a_decoder_row() {
+    use egui_kittest::kittest::Queryable;
+    const CARD: &str = "Start APRS (radio amateur positions)";
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).click();
+    let heard = (0..6).any(|_| wait_until(&mut h, |h| h.query_all_by_label("🗺  View on map").count() > 0));
+    assert!(heard, "no row with a View on map button");
+    h.query_all_by_label("🗺  View on map").next().unwrap().click();
+    run_for(&mut h, 500);
+    assert!(h.query_by_label_contains("Layers: APRS stations").is_some(), "the Map tab did not open");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "view_on_map");
+    }
+    // Switching to another decoder clears the shared list: no APRS lines among the ships.
+    h.get_by_label("Start Ships (AIS)").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start Ships (AIS)").click();
+    run_for(&mut h, 500);
+    // On the Decoded tab (the map keeps its stations, which is right).
+    h.get_by_label("🔍  Decoded").click();
+    run_for(&mut h, 200);
+    assert_eq!(h.query_all_by_label_contains("OZ").count(), 0, "APRS lines stayed after switching to AIS");
+    // Back to APRS: its lines come back at once, before the demo sends again. (Under load a click
+    // right after scrolling can miss, so it is retried until the card says Stop.)
+    let started = (0..3).any(|_| {
+        h.get_by_label(CARD).scroll_to_me();
+        run_for(&mut h, 200);
+        if let Some(b) = h.query_by_label(CARD) {
+            b.click();
+        }
+        wait_until(&mut h, |h| h.query_by_label("Stop APRS (radio amateur positions)").is_some())
+    });
+    assert!(started, "APRS did not start again");
+    // Within a second: the demo sends APRS far less often, so these are the lines put aside.
+    let back = (0..50).any(|_| {
+        run_for(&mut h, 20);
+        h.query_all_by_label_contains("OZ").count() > 0
+    });
+    assert!(back, "the APRS lines did not come back");
+}
+
+/// NAVTEX lists only its own messages by station, even straight after another decoder ran.
+#[test]
+fn navtex_on_the_demo_after_another_decoder() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    for card in ["Start APRS (radio amateur positions)", "Start NAVTEX (ship warnings)"] {
+        h.get_by_label(card).scroll_to_me();
+        run_for(&mut h, 200);
+        h.get_by_label(card).click();
+        let _ = wait_until(&mut h, |h| h.query_all_by_label_contains("RustSDR demo").count() > 0);
+    }
+    let heard = (0..10).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains("OERESUND").count() > 0));
+    assert!(heard, "the demo NAVTEX warning never showed");
+    assert_eq!(h.query_all_by_label_contains("No. ??").count(), 0, "rows without a NAVTEX number");
+    assert_eq!(h.query_all_by_label_contains("RustSDR demo").count(), 0, "APRS lines in the NAVTEX view");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "navtex");
+    }
+}
+
+/// Click a digit of the readout and type: Enter moves to the next digit. The mode label is a menu.
+#[test]
+fn type_digits_and_pick_a_mode() {
+    use eframe::egui::{Event, Key, Modifiers};
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()));
+    h.get_by_label("🎧 Receivers (VFO)").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("100.2000 MHz").is_some()), "demo receiver");
+    let key = |h: &mut Harness<'static, App>, key| {
+        h.event(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        h.step();
+    };
+    h.get_by_label("Frequency digit, 100.00 kHz").click();
+    h.step();
+    h.event(Event::Text("3".into()));
+    h.step();
+    key(&mut h, Key::Enter);
+    h.event(Event::Text("5".into()));
+    h.step();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("100.3500 MHz").is_some()), "typed digits did not tune to 100.35 MHz");
+    // ⬆/⬇ step the selected (10 kHz) digit.
+    key(&mut h, Key::ArrowUp);
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("100.3600 MHz").is_some()), "⬆ did not step the digit");
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::ArrowDown);
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("100.3400 MHz").is_some()), "⬇ did not step the digit");
+    key(&mut h, Key::Escape);
+    // The mode menu.
+    let menu = ["WFM ⏷", "NFM ⏷", "USB ⏷", "LSB ⏷", "CW ⏷", "DSB ⏷"].into_iter().find(|l| h.query_by_label(l).is_some()).expect("mode menu");
+    h.get_by_label(menu).click();
+    run_for(&mut h, 200);
+    h.get_by_label("AM").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("AM ⏷").is_some()), "mode did not change to AM");
+}
+
+/// Labels containing every one of `parts`.
+fn labels_with(h: &Harness<'static, App>, parts: &[&str]) -> usize {
+    use egui_kittest::kittest::Queryable;
+    h.query_all_by(|n| n.label().or(n.value()).is_some_and(|l| parts.iter().all(|p| l.contains(p)))).count()
+}
+
+/// Sweep tab, A and B: sweeping the demo flags its room bug (a steady carrier on 142.35 MHz), the
+/// sweep is saved as this place's normal (in a temp folder), and comparing with it does not list
+/// the bug as new.
+#[test]
+fn sweep_room_and_compare_with_normal() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("rustsdr-places-ui-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    h.state_mut().set_places_dir(dir.clone());
+    // A one-entry Signal ID database that matches anything, so flagged rows get a guess.
+    let db = dir.join("sigid").join("1");
+    std::fs::create_dir_all(&db).unwrap();
+    std::fs::write(db.join("signal.json"), r#"{"pageid":"1","title":"Everywhere beacon","frequency":[{"value":0},{"value":6000000000}]}"#).unwrap();
+    std::fs::write(dir.join("sigid").join("version"), "v1").unwrap();
+    h.state_mut().set_sigid_home(dir.clone());
+    assert!(wait_until(&mut h, |h| h.query_by_label("🛡  Sweep").is_some()), "no Sweep tab");
+    h.get_by_label("🛡  Sweep").click();
+    run_for(&mut h, 200);
+    h.get_by_label("🔎  Sweep this room").click();
+    let flagged = (0..4).any(|_| wait_until(&mut h, |h| labels_with(h, &["142.3", "continuous carrier in an odd band"]) > 0));
+    assert!(flagged, "the room bug was not flagged");
+    assert!(h.query_by_label_contains("Look closer (").is_some(), "no Look closer count");
+    assert!(labels_with(&h, &["⚠ ", " · strongest ", "to look closer"]) > 0, "no group with signals to look closer");
+    assert!(h.query_all_by_label("🎯  Tune radio").count() > 0, "no Tune radio");
+    // The bug's 2nd harmonic (284.7 MHz) is folded under it: open each parent's toggle until it shows.
+    let harmonic = |h: &Harness<'static, App>| labels_with(h, &["2nd harmonic of 142.3"]) > 0;
+    let opened = (0..300).any(|_| {
+        if let Some(toggle) = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("▶ ") && l.contains("harmonic"))).next() {
+            toggle.click();
+        }
+        run_for(&mut h, 100);
+        harmonic(&h)
+    });
+    assert!(opened, "the room bug's harmonic is not folded under it");
+    // Tests have no AI key: the report says how to ask the AI about each signal.
+    assert!(h.query_by_label_contains("ask the AI about each signal").is_some(), "no AI hint in the sweep report");
+    assert!(h.query_by_label_contains("only record").is_some(), "no limits in the report");
+    h.get_by_label("■  Stop the sweep").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔎  Sweep this room").is_some()), "the sweep did not stop");
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Signal ID: Everywhere beacon?").count() > 0), "no Signal ID guess on the flagged rows");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "sweep_room");
+    }
+    // Rings: one dot per signal; clicking the bug's dot tunes there with the strength meter.
+    h.get_by_label("Rings").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Signal rings").is_some(), "no rings");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "sweep_rings");
+    }
+    // By its accessibility action: neighbouring dots may overlap it on screen.
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with("142.3") && l.contains("kHz wide"))).click_accesskit();
+    assert!(wait_until(&mut h, |h| h.query_by_label("TUNED TO").is_some() && h.query_by_label_contains("Beep, higher when stronger").is_some()), "a dot did not tune with the meter");
+    h.get_by_label("List").click();
+    run_for(&mut h, 200);
+
+    h.get_by_label("📌 Places").click();
+    run_for(&mut h, 200);
+    h.get_by_label("📌  Save as normal for this place").click();
+    run_for(&mut h, 300);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("Home.json")).expect("not saved")).unwrap();
+    assert!(saved["signals"].as_array().is_some_and(|s| !s.is_empty()) && saved["bins"].as_array().is_some_and(|b| !b.is_empty()));
+    assert!(!String::from_utf8_lossy(&std::fs::read(dir.join("Home.json")).unwrap()).contains("BT #"), "a device identity was stored");
+
+    h.get_by_label("Compare with normal").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Compared with normal for Home, saved on").is_some()), "no comparison");
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Louder than normal, by frequency").is_some()), "no comparison strip");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "sweep_compare");
+    }
+    assert!(
+        (0..4).any(|_| wait_until(&mut h, |h| labels_with(h, &[" · strongest ", " dB above noise"]) > 0)),
+        "the comparison sweep found nothing"
+    );
+    run_for(&mut h, 2000);
+    assert_eq!(labels_with(&h, &["142.3", "new since normal"]), 0, "the bug in the normal picture was listed as new");
+    h.get_by_label("■  Stop the sweep").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Compare with normal").is_some()), "the sweep did not stop");
+    _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Band monitor on its default preset, the European TETRA uplink: the demo's TETRA handset on
+/// 382.3 MHz gets 40 dB stronger each minute; the watch shows a trend arrow and alerts within a
+/// minute at most.
+#[test]
+fn band_monitor_tetra_getting_closer() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📶  Monitor").is_some()), "no Monitor tab");
+    h.get_by_label("📶  Monitor").click();
+    run_for(&mut h, 200);
+    // Opening the tab does not start anything: Start does.
+    assert!(h.query_by_label("Stop watching").is_none(), "the watch started on its own");
+    h.get_by_label("▶  Start watching").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Stop watching").is_some(), "Start did not start the watch");
+    assert!(h.query_by_label_contains("no content and no identities").is_some(), "no note");
+    let arrow = |h: &Harness<'static, App>| ["⬆  stronger", "➡  steady", "⬇  weaker"].iter().any(|a| h.query_by_label(a).is_some());
+    assert!(wait_until(&mut h, arrow), "no trend arrow");
+    assert!(h.query_by_label_contains("Signals that count").is_some(), "no kind picker");
+    // 5 MHz is wider than the demo's 4 MS/s, so it is swept (a Mini SDR at 8 MS/s watches it live).
+    assert!(h.query_by_label_contains("Sweeping 380.000–385.000 MHz").is_some(), "TETRA preset not the default");
+    let alerted = (0..6).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("A TETRA transmitter is getting closer on 382.").is_some()));
+    assert!(alerted, "no TETRA alert");
+    assert!(h.query_by_label("Channel strengths").is_some(), "no channel bar chart");
+    assert!(h.query_by_label_contains(" 0 channel(s) heard").is_none(), "no channel heard");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "band_monitor");
+    }
+}
+
+/// The video card on "Amateur TV 70 cm · 434.25 MHz": the receiver goes to 434.25 MHz and the demo's
+/// AM test card there locks.
+#[test]
+fn amateur_tv_70cm_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    const CARD: &str = "Start Analog TV and FPV video";
+    const BAND: &str = "Amateur TV 70 cm · 434.25 MHz";
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).scroll_to_me();
+    run_for(&mut h, 200);
+    open_page(&mut h, "Analog TV and FPV video");
+    h.get_by_value("FPV Raceband 1 · 5658 MHz").click();
+    run_for(&mut h, 200);
+    h.get_by_label(BAND).scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label(BAND).click();
+    run_for(&mut h, 200);
+    h.get_by_label(CARD).click();
+    let locked = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Locked · 625/50").is_some()));
+    assert!(locked, "no picture on 434.25 MHz");
+    assert!(h.query_all_by_label_contains("434.2500 MHz").count() > 0, "the receiver is not on 434.25 MHz");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "atv_70cm");
+    }
+}
+
+/// Under the waterfall, the colour controls show across the Spectrum page, each explained on hover;
+/// 🎨 Colours in the status bar hides and shows them.
+#[test]
+fn waterfall_colour_gain() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("red = ").is_some()), "no colour strip under the waterfall");
+    assert!(h.query_all_by_label_contains("colour gain").count() > 0 && h.query_all_by_label_contains("noise darkness").count() > 0);
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "colours");
+    }
+    h.get_by_label("🎨  Colours").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("red = ").is_none()), "the strip did not hide");
+}
+
+/// The Decode tab is a short catalogue: search on top, suggestions for the frequency, groups of rows;
+/// a row's name opens the decoder's page with its card and background text.
+#[test]
+fn decode_catalogue_and_a_decoder_page() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 1100.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 300);
+    // The demo opens on FM broadcast (100 MHz): nothing there to suggest besides what is in range.
+    assert!(h.query_by_label_contains("Aviation").is_some(), "no Aviation group");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "decode_catalogue");
+    }
+    open_page(&mut h, "Aircraft (ADS-B)");
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Most airliners broadcast their position").is_some()), "no background text");
+    assert!(h.query_by_label("Start Aircraft (ADS-B)").is_some(), "the page has no Start");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "decoder_page");
+    }
+}
+
+/// Peak hold and averaging sit under the waterfall; a right-click on the spectrum puts a marker
+/// whose frequency and level are listed there, and ✖ removes it.
+#[test]
+fn spectrum_peak_hold_averaging_and_markers() {
+    use egui::{Event, PointerButton, Pos2};
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("Peak hold").is_some()), "no peak hold under the waterfall");
+    assert!(h.query_by_label_contains("Right-click the spectrum").is_some());
+    h.get_by_label("Peak hold").click();
+    run_for(&mut h, 300);
+    assert!(h.query_by_label("Clear peaks").is_some(), "peak hold did not turn on");
+    let p = Pos2::new(900.0, 250.0);
+    h.event(Event::PointerMoved(p));
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: p, button: PointerButton::Secondary, pressed, modifiers: Default::default() });
+        h.step();
+    }
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("M1 ").is_some()), "no marker with a level");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "spectrum_markers");
+    }
+    h.get_by_label("✖").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("M1 ").is_none()), "marker not removed");
+}
+
+/// Scan the channels shown: on the demo, PMR446 channels 1 and 3 send bursts, so a scan of the
+/// PMR446 group stops on one; Stop ends it.
+#[test]
+fn scan_a_channel_list_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📻  Channels").is_some()), "demo did not open");
+    h.get_by_label("📻  Channels").click();
+    run_for(&mut h, 300);
+    h.get_by_label("PMR446").click();
+    run_for(&mut h, 300);
+    h.get_by_label_contains("📡  Scan these").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Scanning ").is_some()), "the scan did not start");
+    // Bursts every 12-14 s, 4 s long; one pass over 16 channels takes about 10 s.
+    let stopped = (0..120).any(|_| {
+        run_for(&mut h, 500);
+        h.query_by_label_contains("Stopped on PMR").is_some()
+    });
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "channel_scan");
+    }
+    assert!(stopped, "the scan never stopped on a PMR446 burst");
+    h.get_by_label("⏹  Stop scan").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("📡  Scan these").is_some()), "Stop did not end the scan");
+}
+
+/// ⏺ Record in the status bar: the sound you hear and the raw radio (IQ), each to a WAV in the
+/// recordings folder (a temp folder here) while the radio keeps running.
+#[test]
+fn record_sound_and_iq_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("rustsdr-rec-ui-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    let mut h = harness(Some("demo"));
+    h.state_mut().set_recordings_dir(dir.clone());
+    assert!(wait_until(&mut h, |h| h.query_by_label("⏺  Record").is_some()), "no Record button");
+    let files = |kind: &str| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().contains(kind)).collect()).unwrap_or_default()
+    };
+    for (item, kind, rate) in [("🔊  Sound (what you hear)", "rustsdr_sound_", 48_000), ("📻  Raw radio (IQ)", "sps.wav", 2_048_000)] {
+        h.get_by_label("⏺  Record").click();
+        run_for(&mut h, 200);
+        h.get_by_label(item).click();
+        assert!(wait_until(&mut h, |h| h.query_by_label_contains("⏹  Recording").is_some()), "{item}: did not start");
+        run_for(&mut h, 1500);
+        h.get_by_label_contains("⏹  Recording").click();
+        assert!(wait_until(&mut h, |h| h.query_by_label("⏺  Record").is_some()), "{item}: did not stop");
+        let f = files(kind);
+        assert_eq!(f.len(), 1, "{item}: {f:?}");
+        let wav = hound::WavReader::open(&f[0]).expect("a readable WAV");
+        assert_eq!((wav.spec().channels, wav.spec().sample_rate), (2, rate), "{item}");
+        assert!(wav.len() > 1000, "{item}: only {} samples", wav.len());
+    }
+    assert!(files("sps.wav")[0].to_string_lossy().contains("Hz_"), "IQ name lacks the frequency");
+    _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Transcript tab: "Include saved days" reads earlier days' transcript.jsonl, and the search
+/// filters by words, MHz or mode.
+#[test]
+fn search_saved_transcripts() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("rustsdr-stt-ui-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("2026-12-01")).unwrap();
+    std::fs::write(
+        dir.join("2026-12-01").join("transcript.jsonl"),
+        concat!(
+            r#"{"time":"2026-12-01T10:00:00+01:00","frequency_hz":118105000.0,"mode":"AM","language":"en","text":"Tower, ready for departure","file":null}"#, "\n",
+            r#"{"time":"2026-12-01T10:05:00+01:00","frequency_hz":446006250.0,"mode":"NFM","language":"da","text":"Kom ind","file":null}"#, "\n",
+        ),
+    )
+    .unwrap();
+    let mut h = harness(Some("demo"));
+    h.state_mut().set_transcripts_dir(dir.clone());
+    assert!(wait_until(&mut h, |h| h.query_by_label("💬  Transcript").is_some()), "no Transcript tab");
+    h.get_by_label("💬  Transcript").click();
+    run_for(&mut h, 300);
+    h.get_by_label("Include saved days").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Tower, ready for departure").is_some() && h.query_by_label("Kom ind").is_some()), "saved lines not listed");
+    h.get_by_label("Search transcripts").click();
+    run_for(&mut h, 100);
+    h.get_by_label("Search transcripts").type_text("446.0");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Tower, ready for departure").is_none() && h.query_by_label("Kom ind").is_some()), "MHz search did not filter");
+    _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sweep tab › This computer: a suggested frequency retunes the radio; the screen test covers the
+/// window with stripes while its load is on, keeps running (marked ♦) while another inner tab is
+/// shown, and Stop ends it early with a result.
+#[test]
+fn own_emissions_screen_test() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🛡  Sweep").is_some()), "no Sweep tab");
+    h.get_by_label("🛡  Sweep").click();
+    run_for(&mut h, 300);
+    // The Room page first; the others one click away.
+    assert!(h.query_by_label("🔎  Sweep this room").is_some() && h.query_by_label("🔲  Test the screen").is_none(), "not on the Room page");
+    h.get_by_label("💻 This computer").click();
+    run_for(&mut h, 200);
+    h.get_by(|n| n.value().is_some_and(|v| v == "Tune the radio to…")).click();
+    run_for(&mut h, 200);
+    h.get_by_label_contains("241.5 MHz · Screen 2560").click();
+    assert!(
+        wait_until(&mut h, |h| { let (c, o) = h.state().centre_and_offset(); (c + o - 241.5e6).abs() < 1.0 }),
+        "the suggested frequency did not retune"
+    );
+    run_for(&mut h, 300);
+    h.get_by_label("🔲  Test the screen").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("🔲  Test the screen").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("load ON").is_some()), "the test did not start");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "emissions_screen");
+    }
+    h.get_by_label("🔎 Room").click();
+    run_for(&mut h, 500);
+    assert!(h.query_by_label("💻 This computer ♦").is_some(), "no running mark on This computer");
+    h.get_by_label("💻 This computer ♦").click();
+    run_for(&mut h, 1500);
+    assert!(h.query_by_label_contains("Testing…").is_some(), "the test stopped when another page was shown");
+    h.get_by_label("■  Stop the test").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Stopped early.").is_some()), "Stop did not end it");
+    assert!(h.query_by_label_contains("followed the load").is_some(), "no result");
+}
+
+/// The Antenna tab: a 2 m dipole by default, live lengths, a ground plane with radials, the spec.
+#[test]
+fn antenna_build_spec() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 1100.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📐  Antenna").is_some()), "no Antenna tab");
+    h.get_by_label("📐  Antenna").click();
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("50.0 cm").next().is_some()), "no dipole arm length");
+    save(&mut h, "antenna_dipole");
+    h.get_by_label("Quarter-wave ground plane").click();
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("4 × 52.5 cm at 45°").next().is_some()), "no radials");
+    save(&mut h, "antenna_groundplane");
+    h.get_by_label("Use the tuned frequency").click_accesskit();
+    run_for(&mut h, 200);
+    save(&mut h, "antenna_tuned");
+    // The demo's 100.2 MHz: λ/4 ≈ 75 cm, so the radiator is in the 70s.
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("100.200 MHz").next().is_some()), "tuned frequency not used");
+    h.get_by_label("V-dipole (weather satellites)").click();
+    run_for(&mut h, 200);
+    save(&mut h, "antenna_vdipole");
+    h.get_by_label("J-pole").click();
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("above the shorted base").next().is_some()), "no J-pole tap");
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("50–500 MHz").next().is_some()), "no J-pole guide");
+    h.get_by_label("Insulated wire").click();
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("insulation × 0.97").next().is_some()), "insulation not applied");
+    run_for(&mut h, 200);
+    save(&mut h, "antenna_jpole");
+    assert!(h.query_by_label("📋  Copy build spec").is_some());
+}
+
+/// Schedule: a job whose window is open starts its decoder on the demo radio; when it ends the
+/// decoder stops and the radio is tuned back.
+#[test]
+fn scheduled_decoding_starts_and_restores() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()), "demo did not open");
+    run_for(&mut h, 300);
+    let before = h.state().centre_and_offset();
+    h.state_mut().schedule_job_now("ft8");
+    assert!(wait_until(&mut h, |h| h.state().decoder_running() == Some("ft8")), "job did not start");
+    assert!(wait_until(&mut h, |h| h.state().centre_and_offset() != before), "the job did not tune");
+    h.get_by_label("🕑  Schedule").click();
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Running now: FT8").next().is_some()), "no running line");
+    run_for(&mut h, 200);
+    save(&mut h, "schedule");
+    h.state_mut().schedule_end_now();
+    assert!(wait_until(&mut h, |h| h.state().decoder_running().is_none()), "job did not stop");
+    assert!(wait_until(&mut h, |h| h.state().centre_and_offset() == before), "tuning not put back");
+}
+
+/// JS8 inbox: the demo's DL2XYZ sends `OZ7TST MSG HI`; with OZ7TST as the station's callsign it
+/// lands in the 📥 Inbox (kept in a temp file) with the reply JS8Call would send, `DL2XYZ ACK`.
+#[test]
+fn js8_inbox_and_reply_preview() {
+    use egui_kittest::kittest::Queryable;
+    let file = std::env::temp_dir().join(format!("rustsdr-js8-inbox-{}.json", std::process::id()));
+    _ = std::fs::remove_file(&file);
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    h.state_mut().set_js8_inbox_file(file.clone());
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start JS8 chat").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start JS8 chat").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Set your callsign to see messages").is_some()), "no callsign hint");
+    h.state_mut().set_station("OZ7TST", "JO65");
+    // The message repeats every 45 s and takes two 15 s periods, plus decoding in a debug build.
+    let seen = (0..8).any(|_| wait_until(&mut h, |h| h.query_all_by_label("DL2XYZ ACK").next().is_some()));
+    save(&mut h, "js8_inbox");
+    assert!(seen, "no reply preview for DL2XYZ's message");
+    assert!(h.query_all_by_label_contains("Message · DL2XYZ").next().is_some(), "no inbox entry");
+    assert!(h.query_all_by_label("📋 Copy").next().is_some(), "no copy button");
+    assert!(h.query_all_by_label("Send").count() <= 1, "a preview Send button without a licence");
+    let saved = std::fs::read_to_string(&file).expect("inbox saved in the temp file");
+    assert!(saved.contains("OZ7TST") && saved.contains("\"HI\""), "{saved}");
+    _ = std::fs::remove_file(&file);
+}
+
+/// A damaged JS8 inbox is kept as `.bad` with an error, not overwritten by the next save.
+#[test]
+fn a_damaged_js8_inbox_is_moved_aside() {
+    use egui_kittest::kittest::Queryable;
+    let file = std::env::temp_dir().join(format!("rustsdr-js8-bad-{}.json", std::process::id()));
+    let bad = file.with_extension("json.bad");
+    std::fs::write(&file, "{ not json").unwrap();
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    h.state_mut().set_js8_inbox_file(file.clone());
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start JS8 chat").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start JS8 chat").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("📋  Copy error").is_some()), "no error shown");
+    assert_eq!(std::fs::read_to_string(&bad).ok().as_deref(), Some("{ not json"), "not kept aside");
+    assert!(!file.exists());
+    _ = std::fs::remove_file(&bad);
+}
+
+/// Band monitor with this computer's Bluetooth: a device heard at -90 dBm and then at -60 dBm is
+/// listed by its session label and alerts as getting closer (no radio needed).
+#[test]
+fn band_monitor_bluetooth_device_getting_closer() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📶  Monitor").is_some()), "no Monitor tab");
+    h.get_by_label("📶  Monitor").click();
+    run_for(&mut h, 200);
+    h.get_by_label("This computer's Bluetooth").click();
+    run_for(&mut h, 200);
+    h.get_by_label("▶  Start watching").click();
+    run_for(&mut h, 200);
+    h.state_mut().inject_ble("BT #7", "Test tag", -90.0, 30.0);
+    run_for(&mut h, 200);
+    h.state_mut().inject_ble("BT #7", "Test tag", -60.0, 0.0);
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("A Bluetooth device (other Bluetooth device · Test tag, BT #7) is getting closer").is_some()), "no alert");
+    assert!(h.query_by_label("BT #7").is_some() && h.query_by_label("-60 dBm").is_some(), "device row missing");
+    run_for(&mut h, 200);
+    save(&mut h, "band_monitor_bt");
+}
+
+/// Band monitor with Wi-Fi scans (the Mac's own Wi-Fi): a network heard at -85 dBm and then at
+/// -55 dBm is listed by its session label and alerts as getting closer.
+#[test]
+fn band_monitor_wifi_network_getting_closer() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📶  Monitor").is_some()), "no Monitor tab");
+    h.get_by_label("📶  Monitor").click();
+    run_for(&mut h, 200);
+    h.get_by_label(if cfg!(target_os = "macos") { "Wi-Fi (nearby networks)" } else { "Wi-Fi (monitor-mode dongle)" }).click();
+    run_for(&mut h, 200);
+    h.get_by_label("▶  Start watching").click();
+    run_for(&mut h, 200);
+    let scan = |rssi: i32| serde_json::json!({ "networks": [
+        { "id": "Wi-Fi #3", "ssid": "Cafe", "channel": 6, "band": "2.4 GHz", "rssi_dbm": rssi },
+        { "id": null, "channel": 36, "band": "5 GHz", "rssi_dbm": -77 },
+    ]});
+    h.state_mut().inject_wifi_scan(scan(-85), 30.0);
+    run_for(&mut h, 200);
+    h.state_mut().inject_wifi_scan(scan(-55), 0.0);
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("A Wi-Fi network (Cafe · channel 6, 2.4 GHz, Wi-Fi #3) is getting closer").is_some()), "no alert");
+    assert!(h.query_by_label("Wi-Fi #3").is_some() && h.query_by_label("-55 dBm").is_some(), "network row missing");
+    assert!(h.query_by_label("5 GHz channel 36").is_some(), "per-channel row missing");
+    run_for(&mut h, 200);
+    save(&mut h, "band_monitor_wifi");
+}
+
+/// First start: the disclaimer covers the app until accepted, the answer goes to the log, and it
+/// is not asked again once accepted.
+#[test]
+fn disclaimer_asked_once() {
+    use egui_kittest::kittest::Queryable;
+    let log = std::env::temp_dir().join(format!("rustsdr-ui-disclaimer-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let mut h = harness(None);
+    h.state_mut().ask_disclaimer(log.clone());
+    run_for(&mut h, 100);
+    assert!(h.query_by_label("Before you start").is_some(), "no disclaimer");
+    assert!(h.query_by_label_contains("licence or permission").is_some(), "no permission text");
+    h.get_by_label("I understand and accept").click();
+    run_for(&mut h, 100);
+    assert!(h.query_by_label("Before you start").is_none(), "still shown after accepting");
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("accepted disclaimer v1"), "not logged: {text}");
+    h.state_mut().ask_disclaimer(log.clone());
+    run_for(&mut h, 100);
+    assert!(h.query_by_label("Before you start").is_none(), "asked again after accepting");
+    let _ = std::fs::remove_file(&log);
+}

@@ -1,0 +1,108 @@
+[
+ {
+  "name": "Any signal",
+  "about": "Everything that stands out from the noise: carriers, voice and data.",
+  "min_hz": 0
+ },
+ {
+  "name": "TETRA",
+  "about": "π/4-DQPSK fills about 19 kHz of its 25 kHz channel evenly; FM or DMR voice, carriers and spurs are narrower and do not count.",
+  "min_hz": 14000
+ },
+ {
+  "name": "DMR",
+  "about": "4FSK, 4800 symbols/s in a 12.5 kHz channel, about 8–10 kHz wide. Same shape as P25 Phase 1, NXDN96, M17, System Fusion and analog narrow FM: tune one and start the DMR decoder to be sure.",
+  "min_hz": 6000,
+  "max_hz": 11000
+ },
+ {
+  "name": "P25 Phase 1",
+  "about": "C4FM, 4800 symbols/s in 12.5 kHz, about 8–10 kHz wide. Same shape as DMR, NXDN96, M17 and analog narrow FM: start the P25 decoder to be sure.",
+  "min_hz": 6000,
+  "max_hz": 11000
+ },
+ {
+  "name": "P25 Phase 2",
+  "about": "H-DQPSK, 6000 symbols/s in 12.5 kHz, about 9–11 kHz wide: a little wider than DMR or Phase 1.",
+  "min_hz": 7000,
+  "max_hz": 12000
+ },
+ {
+  "name": "NXDN96",
+  "about": "4FSK, 4800 symbols/s in 12.5 kHz, about 8 kHz wide. Same shape as DMR and P25 Phase 1.",
+  "min_hz": 6000,
+  "max_hz": 10000
+ },
+ {
+  "name": "NXDN48",
+  "about": "4FSK, 2400 symbols/s in 6.25 kHz, about 4 kHz wide. Same shape as dPMR.",
+  "min_hz": 2000,
+  "max_hz": 6000
+ },
+ {
+  "name": "dPMR",
+  "about": "4FSK, 2400 symbols/s in 6.25 kHz, about 4 kHz wide. Same shape as NXDN48.",
+  "min_hz": 2000,
+  "max_hz": 6000
+ },
+ {
+  "name": "D-STAR",
+  "about": "GMSK at 4800 bit/s, about 5–7 kHz wide: between dPMR and DMR.",
+  "min_hz": 4000,
+  "max_hz": 8000
+ },
+ {
+  "name": "System Fusion (YSF)",
+  "about": "C4FM at 9600 bit/s in 12.5 kHz, about 9–11 kHz wide. Same shape as DMR and P25.",
+  "min_hz": 7000,
+  "max_hz": 12000
+ },
+ {
+  "name": "M17",
+  "about": "4FSK, 4800 symbols/s in a 9 kHz channel, about 8–9 kHz wide. Same shape as DMR.",
+  "min_hz": 6000,
+  "max_hz": 11000
+ },
+ {
+  "name": "TETRAPOL",
+  "about": "GMSK at 8 kbit/s in 10 or 12.5 kHz, about 7 kHz wide.",
+  "min_hz": 5000,
+  "max_hz": 9000
+ },
+ {
+  "name": "Pagers (POCSAG, FLEX)",
+  "about": "2FSK with ±4.5 kHz shift, about 10–13 kHz wide, in short bursts.",
+  "min_hz": 8000,
+  "max_hz": 14000
+ },
+ {
+  "name": "Analog narrow FM (12.5 kHz)",
+  "about": "Voice with ±2.5 kHz deviation, about 6–11 kHz wide. Same shape as DMR and P25.",
+  "min_hz": 6000,
+  "max_hz": 12000
+ },
+ {
+  "name": "Analog FM (25 kHz)",
+  "about": "Voice with ±5 kHz deviation, about 11–16 kHz wide: marine, older services, PMR on 25 kHz.",
+  "min_hz": 11000,
+  "max_hz": 18000
+ },
+ {
+  "name": "AM voice (airband)",
+  "about": "About 5–8 kHz wide with a carrier in the middle.",
+  "min_hz": 4000,
+  "max_hz": 9000
+ },
+ {
+  "name": "SSB voice",
+  "about": "About 2.4 kHz wide, on one side of the dial frequency. Needs channels of 3 kHz.",
+  "min_hz": 1500,
+  "max_hz": 3500
+ },
+ {
+  "name": "LoRa",
+  "about": "Chirps across 125 or 250 kHz. Needs channels of 125 kHz or more.",
+  "min_hz": 90000,
+  "max_hz": 280000
+ }
+]

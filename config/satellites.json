@@ -1,0 +1,58 @@
+[
+  {
+    "norad": 25544,
+    "name": "International Space Station",
+    "about": "Voice, SSTV pictures and APRS packets from the station's radios.",
+    "downlinks": [
+      { "label": "Voice and SSTV (FM)", "hz": 145800000, "mode": "fm" },
+      { "label": "APRS digipeater", "hz": 145825000, "mode": "fm" },
+      { "label": "Cross-band repeater", "hz": 437800000, "mode": "fm" }
+    ]
+  },
+  {
+    "norad": 57166,
+    "name": "Meteor-M N2-3",
+    "about": "Weather pictures of the clouds under it (LRPT, around 137.9 MHz). Start the weather-satellite decoder in the Decode tab."
+  },
+  {
+    "norad": 59051,
+    "name": "Meteor-M N2-4",
+    "about": "Weather pictures of the clouds under it (LRPT, around 137.1 or 137.9 MHz). Start the weather-satellite decoder in the Decode tab."
+  },
+  {
+    "norad": 27607,
+    "name": "SO-50 (SaudiSat-1C)",
+    "about": "Amateur FM repeater: radio amateurs talking during the pass. Often busy at weekends.",
+    "downlinks": [{ "label": "FM repeater", "hz": 436795000, "mode": "fm" }]
+  },
+  {
+    "norad": 43017,
+    "name": "AO-91 (Fox-1B)",
+    "about": "Amateur FM repeater. Its battery is worn, so it mostly works in sunlight.",
+    "downlinks": [{ "label": "FM repeater", "hz": 145960000, "mode": "fm" }]
+  },
+  {
+    "norad": 43678,
+    "name": "PO-101 (Diwata-2)",
+    "about": "Amateur FM repeater, switched on at announced times.",
+    "downlinks": [{ "label": "FM repeater", "hz": 145900000, "mode": "fm" }]
+  },
+  {
+    "norad": 39444,
+    "name": "AO-73 (FUNcube-1)",
+    "about": "Telemetry beacon (BPSK; sounds like a buzz in USB) and a linear transponder for SSB and CW.",
+    "downlinks": [
+      { "label": "Telemetry beacon", "hz": 145935000, "mode": "usb", "bandwidth_hz": 3000 },
+      { "label": "Transponder (SSB/CW)", "hz": 145960000, "mode": "usb", "bandwidth_hz": 3000 }
+    ]
+  },
+  {
+    "norad": 44909,
+    "name": "RS-44",
+    "about": "Linear transponder for SSB and CW contacts (downlink 435.61 to 435.67 MHz) with a CW beacon.",
+    "downlinks": [
+      { "label": "CW beacon", "hz": 435605000, "mode": "cw" },
+      { "label": "Transponder (SSB/CW)", "hz": 435640000, "mode": "usb", "bandwidth_hz": 3000 }
+    ]
+  }
+]

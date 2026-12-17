@@ -1,0 +1,1267 @@
+[
+ {
+  "decoder": "js8",
+  "bands": [
+   {
+    "label": "40 m · 7.078 MHz",
+    "hz": 7078000,
+    "about": "Most active band, day and night, Europe-wide"
+   },
+   {
+    "label": "20 m · 14.078 MHz",
+    "hz": 14078000,
+    "about": "Daytime, worldwide"
+   },
+   {
+    "label": "80 m · 3.578 MHz",
+    "hz": 3578000,
+    "about": "Evenings and nights, nearby countries"
+   },
+   {
+    "label": "30 m · 10.130 MHz",
+    "hz": 10130000,
+    "about": "Day and night, worldwide"
+   },
+   {
+    "label": "17 m · 18.104 MHz",
+    "hz": 18104000,
+    "about": "Daytime, worldwide when the sun is active"
+   },
+   {
+    "label": "15 m · 21.078 MHz",
+    "hz": 21078000,
+    "about": "Daytime, worldwide when the sun is active"
+   },
+   {
+    "label": "10 m · 28.078 MHz",
+    "hz": 28078000,
+    "about": "Daytime, during high solar activity"
+   }
+  ]
+ },
+ {
+  "decoder": "ism",
+  "bands": [
+   {
+    "label": "433.92 MHz",
+    "hz": 433920000,
+    "about": "Most remotes, sockets and weather sensors in Europe"
+   },
+   {
+    "label": "433.30 MHz",
+    "hz": 433300000,
+    "about": "Lower part of the 433 MHz band: some gate, garage and alarm remotes"
+   },
+   {
+    "label": "433.42 MHz",
+    "hz": 433420000,
+    "about": "Motorised blinds and awnings, some gate remotes"
+   },
+   {
+    "label": "434.42 MHz",
+    "hz": 434420000,
+    "about": "Upper part of the 433 MHz band: some remotes and sensors"
+   },
+   {
+    "label": "868.30 MHz",
+    "hz": 868300000,
+    "about": "Newer sensors, alarms and smart-home devices in Europe"
+   },
+   {
+    "label": "868.42 MHz",
+    "hz": 868420000,
+    "about": "Z-Wave smart-home devices (Europe); shown here as FSK frames"
+   },
+   {
+    "label": "915 MHz",
+    "hz": 915000000,
+    "about": "Sensors and remotes in the Americas and Australia"
+   },
+   {
+    "label": "315 MHz",
+    "hz": 315000000,
+    "about": "Car keys and remotes in North America and Asia"
+   }
+  ]
+ },
+ {
+  "decoder": "zwave",
+  "bands": [
+   {
+    "label": "Europe · all channels",
+    "hz": 869125000,
+    "about": "868.40 MHz (9.6 and 40 kbit/s) and 869.85 MHz (100 kbit/s, most newer devices) at once: the radio sits between them at 2 MS/s or more",
+    "preset": "all"
+   },
+   {
+    "label": "Europe · 868.40 MHz",
+    "hz": 868400000,
+    "about": "Z-Wave at 9.6 and 40 kbit/s: almost every Z-Wave device in Europe"
+   },
+   {
+    "label": "Europe · 869.85 MHz",
+    "hz": 869850000,
+    "about": "Z-Wave at 100 kbit/s: newer devices and controllers"
+   },
+   {
+    "label": "North America · all channels",
+    "hz": 912200000,
+    "about": "908.40 MHz (9.6 and 40 kbit/s) and 916.00 MHz (100 kbit/s) at once: needs a radio running at 8.2 MS/s or more (HackRF)",
+    "preset": "all"
+   },
+   {
+    "label": "North America · 908.40 MHz",
+    "hz": 908400000,
+    "about": "Z-Wave at 9.6 and 40 kbit/s in the USA and Canada"
+   },
+   {
+    "label": "North America · 916.00 MHz",
+    "hz": 916000000,
+    "about": "Z-Wave at 100 kbit/s in the USA and Canada"
+   }
+  ]
+ },
+ {
+  "decoder": "wmbus",
+  "bands": [
+   {
+    "label": "868.95 MHz · modes T1 and C1",
+    "hz": 868950000,
+    "about": "Most meters that send on their own, every 10 s to 15 min"
+   },
+   {
+    "label": "868.30 MHz · mode S1",
+    "hz": 868300000,
+    "about": "Meters in the older S1 mode"
+   }
+  ]
+ },
+ {
+  "decoder": "ble_adv",
+  "bands": [
+   {
+    "label": "Channel 37 · 2402 MHz",
+    "hz": 2402000000,
+    "about": "Advertising channel 37"
+   },
+   {
+    "label": "Channel 38 · 2426 MHz",
+    "hz": 2426000000,
+    "about": "Advertising channel 38"
+   },
+   {
+    "label": "Channel 39 · 2480 MHz",
+    "hz": 2480000000,
+    "about": "Advertising channel 39"
+   }
+  ]
+ },
+ {
+  "decoder": "remote_id",
+  "bands": [
+   {
+    "label": "Channel 37 · 2402 MHz",
+    "hz": 2402000000,
+    "about": "Bluetooth LE advertising channel 37, where most drones send"
+   },
+   {
+    "label": "Channel 38 · 2426 MHz",
+    "hz": 2426000000,
+    "about": "Advertising channel 38"
+   },
+   {
+    "label": "Channel 39 · 2480 MHz",
+    "hz": 2480000000,
+    "about": "Advertising channel 39"
+   }
+  ]
+ },
+ {
+  "decoder": "zigbee",
+  "bands": [
+   {
+    "label": "Channel 11 · 2405 MHz",
+    "hz": 2405000000,
+    "about": "Zigbee channel 11, a common default"
+   },
+   {
+    "label": "Channel 15 · 2425 MHz",
+    "hz": 2425000000,
+    "about": "Zigbee channel 15, between Wi-Fi channels 1 and 6"
+   },
+   {
+    "label": "Channel 20 · 2450 MHz",
+    "hz": 2450000000,
+    "about": "Zigbee channel 20, between Wi-Fi channels 6 and 11"
+   },
+   {
+    "label": "Channel 25 · 2475 MHz",
+    "hz": 2475000000,
+    "about": "Zigbee channel 25, above Wi-Fi channel 11"
+   },
+   {
+    "label": "Channel 26 · 2480 MHz",
+    "hz": 2480000000,
+    "about": "Zigbee channel 26, the top channel"
+   }
+  ]
+ },
+ {
+  "decoder": "dect",
+  "bands": [
+   {
+    "label": "Whole band · HackRF 20 MS/s",
+    "hz": 1889568000,
+    "about": "All 10 carriers in turn, 1 s each; at lower rates only those that fit (4 MS/s: carriers 4 and 5)",
+    "preset": "band"
+   },
+   {
+    "label": "Carrier 0 · 1897.344 MHz",
+    "hz": 1897344000,
+    "about": "DECT carrier 0 (top of the band)",
+    "preset": "0"
+   },
+   {
+    "label": "Carrier 1 · 1895.616 MHz",
+    "hz": 1895616000,
+    "about": "DECT carrier 1",
+    "preset": "1"
+   },
+   {
+    "label": "Carrier 2 · 1893.888 MHz",
+    "hz": 1893888000,
+    "about": "DECT carrier 2",
+    "preset": "2"
+   },
+   {
+    "label": "Carrier 3 · 1892.160 MHz",
+    "hz": 1892160000,
+    "about": "DECT carrier 3",
+    "preset": "3"
+   },
+   {
+    "label": "Carrier 4 · 1890.432 MHz",
+    "hz": 1890432000,
+    "about": "DECT carrier 4",
+    "preset": "4"
+   },
+   {
+    "label": "Carrier 5 · 1888.704 MHz",
+    "hz": 1888704000,
+    "about": "DECT carrier 5",
+    "preset": "5"
+   },
+   {
+    "label": "Carrier 6 · 1886.976 MHz",
+    "hz": 1886976000,
+    "about": "DECT carrier 6",
+    "preset": "6"
+   },
+   {
+    "label": "Carrier 7 · 1885.248 MHz",
+    "hz": 1885248000,
+    "about": "DECT carrier 7",
+    "preset": "7"
+   },
+   {
+    "label": "Carrier 8 · 1883.520 MHz",
+    "hz": 1883520000,
+    "about": "DECT carrier 8",
+    "preset": "8"
+   },
+   {
+    "label": "Carrier 9 · 1881.792 MHz",
+    "hz": 1881792000,
+    "about": "DECT carrier 9 (bottom of the band)",
+    "preset": "9"
+   }
+  ]
+ },
+ {
+  "decoder": "aprs",
+  "bands": [
+   {
+    "label": "Europe · 144.800 MHz",
+    "hz": 144800000,
+    "about": "The APRS frequency in Europe and Africa"
+   },
+   {
+    "label": "North America · 144.390 MHz",
+    "hz": 144390000,
+    "about": "The APRS frequency in the USA and Canada"
+   },
+   {
+    "label": "ISS digipeater · 145.825 MHz",
+    "hz": 145825000,
+    "about": "Packets relayed by the space station; only while it passes over"
+   }
+  ]
+ },
+ {
+  "decoder": "ft8",
+  "bands": [
+   {
+    "label": "40 m · 7.074 MHz",
+    "hz": 7074000,
+    "about": "Busiest band, day and night, Europe-wide",
+    "preset": "FT8"
+   },
+   {
+    "label": "20 m · 14.074 MHz",
+    "hz": 14074000,
+    "about": "Daytime long distance, worldwide",
+    "preset": "FT8"
+   },
+   {
+    "label": "80 m · 3.573 MHz",
+    "hz": 3573000,
+    "about": "Evening and night, nearby countries",
+    "preset": "FT8"
+   },
+   {
+    "label": "30 m · 10.136 MHz",
+    "hz": 10136000,
+    "about": "Day and night",
+    "preset": "FT8"
+   },
+   {
+    "label": "17 m · 18.100 MHz",
+    "hz": 18100000,
+    "about": "Daytime long distance",
+    "preset": "FT8"
+   },
+   {
+    "label": "15 m · 21.074 MHz",
+    "hz": 21074000,
+    "about": "Daytime long distance when the sun is active",
+    "preset": "FT8"
+   },
+   {
+    "label": "10 m · 28.074 MHz",
+    "hz": 28074000,
+    "about": "Long distance when the sun is active",
+    "preset": "FT8"
+   },
+   {
+    "label": "6 m · 50.313 MHz",
+    "hz": 50313000,
+    "about": "Summer openings across Europe",
+    "preset": "FT8"
+   },
+   {
+    "label": "FT4 40 m · 7.0475 MHz",
+    "hz": 7047500,
+    "about": "FT4: faster contacts, used in contests",
+    "preset": "FT4"
+   },
+   {
+    "label": "FT4 20 m · 14.080 MHz",
+    "hz": 14080000,
+    "about": "FT4: faster contacts, used in contests",
+    "preset": "FT4"
+   }
+  ]
+ },
+ {
+  "decoder": "wspr",
+  "bands": [
+   {
+    "label": "20 m · 14.0956 MHz",
+    "hz": 14095600,
+    "about": "Busiest band, daytime, worldwide"
+   },
+   {
+    "label": "40 m · 7.0386 MHz",
+    "hz": 7038600,
+    "about": "Day and night, Europe-wide"
+   },
+   {
+    "label": "30 m · 10.1387 MHz",
+    "hz": 10138700,
+    "about": "Day and night, long distance"
+   },
+   {
+    "label": "80 m · 3.5686 MHz",
+    "hz": 3568600,
+    "about": "Evening and night, nearby countries"
+   },
+   {
+    "label": "160 m · 1.8366 MHz",
+    "hz": 1836600,
+    "about": "Night, needs a long antenna"
+   },
+   {
+    "label": "630 m · 0.4742 MHz",
+    "hz": 474200,
+    "about": "Night, very long antenna; few stations"
+   },
+   {
+    "label": "60 m · 5.3647 MHz",
+    "hz": 5364700,
+    "about": "Day and night, nearby countries"
+   },
+   {
+    "label": "17 m · 18.1046 MHz",
+    "hz": 18104600,
+    "about": "Daytime long distance"
+   },
+   {
+    "label": "15 m · 21.0946 MHz",
+    "hz": 21094600,
+    "about": "Daytime long distance when the sun is active"
+   },
+   {
+    "label": "12 m · 24.9246 MHz",
+    "hz": 24924600,
+    "about": "Daytime long distance when the sun is active"
+   },
+   {
+    "label": "10 m · 28.1246 MHz",
+    "hz": 28124600,
+    "about": "Long distance when the sun is active"
+   },
+   {
+    "label": "6 m · 50.293 MHz",
+    "hz": 50293000,
+    "about": "Summer openings across Europe"
+   }
+  ]
+ },
+ {
+  "decoder": "rtty",
+  "bands": [
+   {
+    "label": "20 m · 14.080 MHz",
+    "hz": 14080000,
+    "about": "The amateur RTTY area of 20 m, daytime worldwide; busy in contests at weekends"
+   },
+   {
+    "label": "40 m · 7.040 MHz",
+    "hz": 7040000,
+    "about": "Amateur RTTY on 40 m, evenings across Europe"
+   },
+   {
+    "label": "80 m · 3.590 MHz",
+    "hz": 3590000,
+    "about": "Amateur RTTY on 80 m, evenings and nights"
+   },
+   {
+    "label": "DWD weather · 10.1007 MHz",
+    "hz": 10099000,
+    "about": "German weather service: forecasts and ship reports around the clock, 50 baud, 450 Hz shift. Tuned USB 1.7 kHz below",
+    "preset": "DWD"
+   }
+  ]
+ },
+ {
+  "decoder": "wxsat",
+  "bands": [
+   {
+    "label": "Meteor-M N2-3 · 137.900 MHz (LRPT)",
+    "hz": 137900000,
+    "about": "72k symbols/s OQPSK; check a pass predictor for when it is overhead",
+    "preset": "lrpt"
+   },
+   {
+    "label": "Meteor-M N2-4 · 137.100 MHz (LRPT)",
+    "hz": 137100000,
+    "about": "72k symbols/s OQPSK",
+    "preset": "lrpt"
+   },
+   {
+    "label": "NOAA APT · 137.100 MHz (recordings)",
+    "hz": 137100000,
+    "about": "NOAA-15/18/19 analog pictures; the satellites no longer send, but old recordings decode",
+    "preset": "apt"
+   }
+  ]
+ },
+ {
+  "decoder": "sstv",
+  "bands": [
+   {
+    "label": "SSTV 20 m · 14.230 MHz",
+    "hz": 14230000,
+    "about": "The busiest SSTV frequency, worldwide, daytime (USB)",
+    "preset": "usb"
+   },
+   {
+    "label": "SSTV 20 m · 14.233 MHz",
+    "hz": 14233000,
+    "about": "The second 20 m SSTV frequency (USB)",
+    "preset": "usb"
+   },
+   {
+    "label": "SSTV 40 m · 7.171 MHz",
+    "hz": 7171000,
+    "about": "Europe, afternoons and evenings (USB)",
+    "preset": "usb"
+   },
+   {
+    "label": "SSTV 80 m · 3.735 MHz",
+    "hz": 3735000,
+    "about": "Nearby countries, evenings and nights (USB)",
+    "preset": "usb"
+   },
+   {
+    "label": "SSTV 2 m · 144.500 MHz",
+    "hz": 144500000,
+    "about": "The 2 m SSTV calling frequency (USB)",
+    "preset": "usb"
+   },
+   {
+    "label": "SSTV 2 m FM · 145.500 MHz",
+    "hz": 145500000,
+    "about": "Local SSTV on the FM calling channel",
+    "preset": "fm"
+   },
+   {
+    "label": "ISS SSTV · 145.800 MHz",
+    "hz": 145800000,
+    "about": "The space station during its announced SSTV events, FM, only while it passes over",
+    "preset": "fm"
+   },
+   {
+    "label": "Weather fax DWD · 3.855 MHz",
+    "hz": 3853100,
+    "about": "German weather service (Pinneberg), best at night; tuned 1.9 kHz below the carrier, USB",
+    "preset": "usb"
+   },
+   {
+    "label": "Weather fax DWD · 7.880 MHz",
+    "hz": 7878100,
+    "about": "German weather service (Pinneberg), day and night; tuned 1.9 kHz below the carrier, USB",
+    "preset": "usb"
+   },
+   {
+    "label": "Weather fax DWD · 13.8825 MHz",
+    "hz": 13880600,
+    "about": "German weather service (Pinneberg), daytime; tuned 1.9 kHz below the carrier, USB",
+    "preset": "usb"
+   }
+  ]
+ },
+ {
+  "decoder": "atv",
+  "bands": [
+   {
+    "label": "FPV Raceband 1 · 5658 MHz",
+    "hz": 5658000000,
+    "about": "Drone video, FM. HackRF only (up to 6 GHz)",
+    "preset": "fm"
+   },
+   {
+    "label": "FPV Raceband 4 · 5769 MHz",
+    "hz": 5769000000,
+    "about": "Drone video, FM. HackRF only",
+    "preset": "fm"
+   },
+   {
+    "label": "FPV Raceband 8 · 5917 MHz",
+    "hz": 5917000000,
+    "about": "Drone video, FM. HackRF only",
+    "preset": "fm"
+   },
+   {
+    "label": "FPV band A1 · 5865 MHz",
+    "hz": 5865000000,
+    "about": "Drone video, FM (Boscam band A). HackRF only",
+    "preset": "fm"
+   },
+   {
+    "label": "Amateur TV 23 cm · 1255 MHz",
+    "hz": 1255000000,
+    "about": "Amateur ATV, FM",
+    "preset": "fm"
+   },
+   {
+    "label": "Amateur TV 70 cm · 434.25 MHz",
+    "hz": 434250000,
+    "about": "Amateur ATV, AM (works with an RTL-SDR)",
+    "preset": "am"
+   }
+  ]
+ },
+ {
+  "decoder": "ais",
+  "bands": [
+   {
+    "label": "AIS 161.975 + 162.025 MHz",
+    "hz": 162000000,
+    "about": "Both marine AIS channels; the receiver sits between them"
+   }
+  ]
+ },
+ {
+  "decoder": "sonde",
+  "bands": [
+   {
+    "label": "405.100 MHz",
+    "hz": 405100000,
+    "about": "A common radiosonde frequency; the demo balloon is here"
+   },
+   {
+    "label": "404.000 MHz",
+    "hz": 404000000,
+    "about": "Radiosonde frequency used at many European stations"
+   },
+   {
+    "label": "403.000 MHz",
+    "hz": 403000000,
+    "about": "Lower part of the 400-406 MHz meteorological-aids band"
+   },
+   {
+    "label": "401.000 MHz",
+    "hz": 401000000,
+    "about": "Radiosonde frequency used at some stations"
+   },
+   {
+    "label": "406.000 MHz",
+    "hz": 405900000,
+    "about": "Top of the radiosonde band (listens just below 406 MHz, kept clear for distress beacons)"
+   }
+  ]
+ },
+ {
+  "decoder": "tetra",
+  "bands": [
+   {
+    "label": "390.000 MHz",
+    "hz": 390000000,
+    "about": "The demo TETRA cell is here; also a typical downlink in the 380-400 MHz band"
+   },
+   {
+    "label": "393.000 MHz",
+    "hz": 393000000,
+    "about": "380-400 MHz band used by many European emergency-service TETRA networks"
+   },
+   {
+    "label": "412.000 MHz",
+    "hz": 412000000,
+    "about": "410-430 MHz band used by commercial and transport TETRA networks"
+   },
+   {
+    "label": "420.000 MHz",
+    "hz": 420000000,
+    "about": "Upper part of the 410-430 MHz TETRA band"
+   }
+  ]
+ },
+ {
+  "decoder": "stdc",
+  "bands": [
+   {
+    "label": "AOR-W · 1537.70 MHz",
+    "hz": 1537700000,
+    "about": "Atlantic Ocean Region West NCS common channel (the demo signal is here)"
+   },
+   {
+    "label": "IOR · 1537.10 MHz",
+    "hz": 1537100000,
+    "about": "Indian Ocean Region NCS common channel"
+   },
+   {
+    "label": "AOR-E · 1541.45 MHz",
+    "hz": 1541450000,
+    "about": "Atlantic Ocean Region East NCS common channel"
+   },
+   {
+    "label": "POR · 1541.45 MHz",
+    "hz": 1541450000,
+    "about": "Pacific Ocean Region NCS common channel"
+   }
+  ]
+ },
+ {
+  "decoder": "acars",
+  "bands": [
+   {
+    "label": "ACARS Europe · 131.525 MHz",
+    "hz": 131525000,
+    "about": "European ACARS channel",
+    "preset": "acars"
+   },
+   {
+    "label": "ACARS Europe · 131.725 MHz",
+    "hz": 131725000,
+    "about": "The main European ACARS channel",
+    "preset": "acars"
+   },
+   {
+    "label": "ACARS Europe · 131.825 MHz",
+    "hz": 131825000,
+    "about": "European ACARS channel",
+    "preset": "acars"
+   },
+   {
+    "label": "VDL2 · 136.975 MHz (common signalling)",
+    "hz": 136975000,
+    "about": "The VDL2 channel every aircraft listens to; the busiest",
+    "preset": "vdl2"
+   },
+   {
+    "label": "VDL2 · 136.725 MHz",
+    "hz": 136725000,
+    "about": "VDL2, used in Europe",
+    "preset": "vdl2"
+   },
+   {
+    "label": "VDL2 · 136.775 MHz",
+    "hz": 136775000,
+    "about": "VDL2, used in Europe",
+    "preset": "vdl2"
+   },
+   {
+    "label": "VDL2 · 136.875 MHz",
+    "hz": 136875000,
+    "about": "VDL2, used in Europe",
+    "preset": "vdl2"
+   }
+  ]
+ },
+ {
+  "decoder": "navtex",
+  "bands": [
+   {
+    "label": "0.518 MHz · international (English)",
+    "hz": 516300,
+    "about": "The international NAVTEX channel. Tuned USB 1.7 kHz below, as NAVTEX receivers do"
+   },
+   {
+    "label": "0.490 MHz · national languages",
+    "hz": 488300,
+    "about": "Coast stations in their own language. Tuned USB 1.7 kHz below"
+   },
+   {
+    "label": "4.2095 MHz · tropical / HF",
+    "hz": 4207800,
+    "about": "NAVTEX on shortwave for tropical areas. Tuned USB 1.7 kHz below"
+   }
+  ]
+ },
+ {
+  "decoder": "dsc",
+  "bands": [
+   {
+    "label": "VHF channel 70 · 156.525 MHz",
+    "hz": 156525000,
+    "about": "Calls between ships and coast stations within ~30–50 km",
+    "preset": "VHF"
+   },
+   {
+    "label": "MF 2.1875 MHz",
+    "hz": 2185800,
+    "about": "Medium-wave distress and safety calls, hundreds of km. Tuned USB 1.7 kHz below",
+    "preset": "MF/HF"
+   }
+  ]
+ },
+ {
+  "decoder": "pager",
+  "bands": [
+   {
+    "label": "DAPNET (radio amateurs) · 439.9875 MHz",
+    "hz": 439987500,
+    "about": "The amateur paging network, 1200 baud, active across Europe"
+   },
+   {
+    "label": "Germany e*Message · 466.075 MHz",
+    "hz": 466075000,
+    "about": "A commercial pager network in Germany"
+   }
+  ]
+ },
+ {
+  "decoder": "tones",
+  "bands": [
+   {
+    "label": "PMR446 channel 1 · 446.00625 MHz",
+    "hz": 446006250,
+    "about": "Licence-free walkie-talkies; many groups call each other with tones"
+   },
+   {
+    "label": "2 m calling · 145.500 MHz",
+    "hz": 145500000,
+    "about": "The amateur FM calling channel; repeaters and links are opened with DTMF"
+   }
+  ]
+ },
+ {
+  "decoder": "digital",
+  "bands": [
+   {
+    "label": "DMR repeater (70 cm) · 438.6125 MHz",
+    "hz": 438612500,
+    "about": "A typical amateur DMR repeater output; check your local repeater list"
+   },
+   {
+    "label": "DMR simplex (70 cm) · 433.450 MHz",
+    "hz": 433450000,
+    "about": "The common amateur DMR simplex calling frequency"
+   },
+   {
+    "label": "dPMR446 / DMR446 · 446.103125 MHz",
+    "hz": 446103125,
+    "about": "Licence-free digital walkie-talkies, channel 1 of 446.1–446.2 MHz"
+   },
+   {
+    "label": "dPMR446 / DMR446 · 446.153125 MHz",
+    "hz": 446153125,
+    "about": "Licence-free digital walkie-talkies, channel 5"
+   },
+   {
+    "label": "System Fusion repeater (70 cm) · 439.350 MHz",
+    "hz": 439350000,
+    "about": "A typical C4FM (YSF) repeater output; check your local repeater list"
+   },
+   {
+    "label": "D-Star repeater (2 m) · 145.6625 MHz",
+    "hz": 145662500,
+    "about": "A typical D-Star repeater output; check your local repeater list"
+   },
+   {
+    "label": "Trunked DMR Tier III control channel · 438.6375 MHz",
+    "hz": 438637500,
+    "about": "Where the demo radio has a Tier III site with a position (LRRP) report; on air, use your system's control channel and switch on Follow trunked calls"
+   },
+   {
+    "label": "Trunked Capacity Plus rest channel · 455.0125 MHz",
+    "hz": 455012500,
+    "about": "Where the demo radio has a Capacity Plus site; on air, use any repeater of the site and fill in its channel table"
+   },
+   {
+    "label": "Trunked P25 control channel · 851.03125 MHz",
+    "hz": 851031250,
+    "about": "Where the demo radio has a P25 site; on air, use your system's control channel"
+   },
+   {
+    "label": "P25 calling (US 700 MHz) · 769.24375 MHz",
+    "hz": 769243750,
+    "about": "7CALL50, the US national P25 interoperability calling channel (NAC F7E); US only"
+   }
+  ]
+ },
+ {
+  "decoder": "lora",
+  "bands": [
+   {
+    "label": "Meshtastic Europe 869.525 MHz · LongFast",
+    "hz": 869525000,
+    "about": "The default Meshtastic channel in Europe (EU_868)",
+    "preset": "LongFast"
+   },
+   {
+    "label": "Meshtastic Europe 433.875 MHz · LongFast",
+    "hz": 433875000,
+    "about": "Meshtastic on 433 MHz (EU_433)",
+    "preset": "LongFast"
+   },
+   {
+    "label": "Meshtastic USA 906.875 MHz · LongFast",
+    "hz": 906875000,
+    "about": "The default Meshtastic channel in North America (US)",
+    "preset": "LongFast"
+   },
+   {
+    "label": "MeshCore Europe 869.618 MHz · Narrow",
+    "hz": 869618000,
+    "about": "The MeshCore default in Europe and the UK",
+    "preset": "MeshCore EU/UK Narrow"
+   },
+   {
+    "label": "MeshCore USA 910.525 MHz",
+    "hz": 910525000,
+    "about": "The MeshCore default in the USA and Canada",
+    "preset": "MeshCore US/Canada"
+   }
+  ]
+ },
+ {
+  "decoder": "cellscan",
+  "bands": [
+   {
+    "label": "GSM 900 · ch 1 · 935.2 MHz",
+    "hz": 935200000,
+    "about": "Bottom of the GSM 900 band"
+   },
+   {
+    "label": "GSM 900 · ch 20 · 939.0 MHz",
+    "hz": 939000000,
+    "about": "Beacon channels are spread over the band; try the strongest"
+   },
+   {
+    "label": "GSM 900 · ch 40 · 943.0 MHz",
+    "hz": 943000000,
+    "about": "GSM 900 downlink"
+   },
+   {
+    "label": "GSM 900 · ch 60 · 947.0 MHz",
+    "hz": 947000000,
+    "about": "GSM 900 downlink"
+   },
+   {
+    "label": "GSM 900 · ch 80 · 951.0 MHz",
+    "hz": 951000000,
+    "about": "GSM 900 downlink"
+   },
+   {
+    "label": "GSM 900 · ch 100 · 955.0 MHz",
+    "hz": 955000000,
+    "about": "GSM 900 downlink"
+   },
+   {
+    "label": "GSM 900 · ch 120 · 959.0 MHz",
+    "hz": 959000000,
+    "about": "Top of the GSM 900 band"
+   },
+   {
+    "label": "E-GSM · ch 975 · 925.2 MHz",
+    "hz": 925200000,
+    "about": "Extended GSM band below 935 MHz"
+   },
+   {
+    "label": "E-GSM · ch 1000 · 930.2 MHz",
+    "hz": 930200000,
+    "about": "Extended GSM band"
+   },
+   {
+    "label": "E-GSM · ch 1023 · 934.8 MHz",
+    "hz": 934800000,
+    "about": "Extended GSM band"
+   }
+  ]
+ },
+ {
+  "decoder": "gsm",
+  "bands": [
+   {
+    "label": "GSM 900 · ch 60 · 947.0 MHz",
+    "hz": 947000000,
+    "about": "The demo cell is here; on real air pick the strongest beacon"
+   },
+   {
+    "label": "GSM 900 · ch 1 · 935.2 MHz",
+    "hz": 935200000,
+    "about": "Bottom of the GSM 900 downlink band"
+   },
+   {
+    "label": "GSM 900 · ch 20 · 939.0 MHz",
+    "hz": 939000000,
+    "about": "Beacon channels are spread across the band"
+   },
+   {
+    "label": "GSM 900 · ch 100 · 955.0 MHz",
+    "hz": 955000000,
+    "about": "GSM 900 downlink"
+   },
+   {
+    "label": "E-GSM · ch 975 · 925.2 MHz",
+    "hz": 925200000,
+    "about": "Extended GSM band below 935 MHz"
+   },
+   {
+    "label": "DCS 1800 · ch 512 · 1805.2 MHz",
+    "hz": 1805200000,
+    "about": "Bottom of the DCS 1800 downlink band"
+   }
+  ]
+ },
+ {
+  "decoder": "dvbt",
+  "bands": [
+   {
+    "label": "UHF ch 30 · 546 MHz",
+    "hz": 546000000,
+    "about": "Pick any channel; Scan finds the ones in use"
+   },
+   {
+    "label": "UHF ch 21 · 474 MHz",
+    "hz": 474000000,
+    "about": "Bottom of the UHF TV band"
+   },
+   {
+    "label": "UHF ch 38 · 610 MHz",
+    "hz": 610000000,
+    "about": "Middle of the UHF TV band"
+   },
+   {
+    "label": "UHF ch 48 · 690 MHz",
+    "hz": 690000000,
+    "about": "Top of the UHF TV band below 700 MHz"
+   },
+   {
+    "label": "VHF ch 8 · 198.5 MHz",
+    "hz": 198500000,
+    "about": "Band III, 7 MHz channels"
+   }
+  ]
+ },
+ {
+  "decoder": "dab",
+  "bands": [
+   {
+    "label": "5A · 174.928 MHz",
+    "hz": 174928000,
+    "about": "Band III DAB block 5A"
+   },
+   {
+    "label": "5B · 176.640 MHz",
+    "hz": 176640000,
+    "about": "Band III DAB block 5B"
+   },
+   {
+    "label": "5C · 178.352 MHz",
+    "hz": 178352000,
+    "about": "Band III DAB block 5C"
+   },
+   {
+    "label": "5D · 180.064 MHz",
+    "hz": 180064000,
+    "about": "Band III DAB block 5D"
+   },
+   {
+    "label": "6A · 181.936 MHz",
+    "hz": 181936000,
+    "about": "Band III DAB block 6A"
+   },
+   {
+    "label": "6B · 183.648 MHz",
+    "hz": 183648000,
+    "about": "Band III DAB block 6B"
+   },
+   {
+    "label": "6C · 185.360 MHz",
+    "hz": 185360000,
+    "about": "Band III DAB block 6C"
+   },
+   {
+    "label": "6D · 187.072 MHz",
+    "hz": 187072000,
+    "about": "Band III DAB block 6D"
+   },
+   {
+    "label": "7A · 188.928 MHz",
+    "hz": 188928000,
+    "about": "Band III DAB block 7A"
+   },
+   {
+    "label": "7B · 190.640 MHz",
+    "hz": 190640000,
+    "about": "Band III DAB block 7B"
+   },
+   {
+    "label": "7C · 192.352 MHz",
+    "hz": 192352000,
+    "about": "Band III DAB block 7C"
+   },
+   {
+    "label": "7D · 194.064 MHz",
+    "hz": 194064000,
+    "about": "Band III DAB block 7D"
+   },
+   {
+    "label": "8A · 195.936 MHz",
+    "hz": 195936000,
+    "about": "Band III DAB block 8A"
+   },
+   {
+    "label": "8B · 197.648 MHz",
+    "hz": 197648000,
+    "about": "Band III DAB block 8B"
+   },
+   {
+    "label": "8C · 199.360 MHz",
+    "hz": 199360000,
+    "about": "Band III DAB block 8C"
+   },
+   {
+    "label": "8D · 201.072 MHz",
+    "hz": 201072000,
+    "about": "Band III DAB block 8D"
+   },
+   {
+    "label": "9A · 202.928 MHz",
+    "hz": 202928000,
+    "about": "Band III DAB block 9A"
+   },
+   {
+    "label": "9B · 204.640 MHz",
+    "hz": 204640000,
+    "about": "Band III DAB block 9B"
+   },
+   {
+    "label": "9C · 206.352 MHz",
+    "hz": 206352000,
+    "about": "Band III DAB block 9C"
+   },
+   {
+    "label": "9D · 208.064 MHz",
+    "hz": 208064000,
+    "about": "Band III DAB block 9D"
+   },
+   {
+    "label": "10A · 209.936 MHz",
+    "hz": 209936000,
+    "about": "Band III DAB block 10A"
+   },
+   {
+    "label": "10N · 210.096 MHz",
+    "hz": 210096000,
+    "about": "Band III DAB block 10N"
+   },
+   {
+    "label": "10B · 211.648 MHz",
+    "hz": 211648000,
+    "about": "Band III DAB block 10B"
+   },
+   {
+    "label": "10C · 213.360 MHz",
+    "hz": 213360000,
+    "about": "Band III DAB block 10C"
+   },
+   {
+    "label": "10D · 215.072 MHz",
+    "hz": 215072000,
+    "about": "Band III DAB block 10D"
+   },
+   {
+    "label": "11A · 216.928 MHz",
+    "hz": 216928000,
+    "about": "Band III DAB block 11A"
+   },
+   {
+    "label": "11N · 217.088 MHz",
+    "hz": 217088000,
+    "about": "Band III DAB block 11N"
+   },
+   {
+    "label": "11B · 218.640 MHz",
+    "hz": 218640000,
+    "about": "Band III DAB block 11B"
+   },
+   {
+    "label": "11C · 220.352 MHz",
+    "hz": 220352000,
+    "about": "Band III DAB block 11C"
+   },
+   {
+    "label": "11D · 222.064 MHz",
+    "hz": 222064000,
+    "about": "Band III DAB block 11D"
+   },
+   {
+    "label": "12A · 223.936 MHz",
+    "hz": 223936000,
+    "about": "Band III DAB block 12A"
+   },
+   {
+    "label": "12N · 224.096 MHz",
+    "hz": 224096000,
+    "about": "Band III DAB block 12N"
+   },
+   {
+    "label": "12B · 225.648 MHz",
+    "hz": 225648000,
+    "about": "Band III DAB block 12B"
+   },
+   {
+    "label": "12C · 227.360 MHz",
+    "hz": 227360000,
+    "about": "Band III DAB block 12C"
+   },
+   {
+    "label": "12D · 229.072 MHz",
+    "hz": 229072000,
+    "about": "Band III DAB block 12D"
+   },
+   {
+    "label": "13A · 230.784 MHz",
+    "hz": 230784000,
+    "about": "Band III DAB block 13A"
+   },
+   {
+    "label": "13B · 232.496 MHz",
+    "hz": 232496000,
+    "about": "Band III DAB block 13B"
+   },
+   {
+    "label": "13C · 234.208 MHz",
+    "hz": 234208000,
+    "about": "Band III DAB block 13C"
+   },
+   {
+    "label": "13D · 235.776 MHz",
+    "hz": 235776000,
+    "about": "Band III DAB block 13D"
+   },
+   {
+    "label": "13E · 237.488 MHz",
+    "hz": 237488000,
+    "about": "Band III DAB block 13E"
+   },
+   {
+    "label": "13F · 239.200 MHz",
+    "hz": 239200000,
+    "about": "Band III DAB block 13F"
+   }
+  ]
+ },
+ {
+  "decoder": "drm",
+  "bands": [
+   {
+    "label": "3.965 MHz",
+    "hz": 3965000,
+    "about": "The demo radio's DRM station; a real DRM frequency (49 m band)"
+   },
+   {
+    "label": "5.790 MHz",
+    "hz": 5790000,
+    "about": "DRM on the 49 m broadcast band"
+   },
+   {
+    "label": "6.005 MHz",
+    "hz": 6005000,
+    "about": "DRM on the 49 m broadcast band"
+   },
+   {
+    "label": "9.670 MHz",
+    "hz": 9670000,
+    "about": "DRM on the 31 m broadcast band"
+   },
+   {
+    "label": "15.110 MHz",
+    "hz": 15110000,
+    "about": "DRM on the 19 m broadcast band"
+   }
+  ]
+ },
+ {
+  "decoder": "gnss",
+  "bands": [
+   {
+    "label": "L1 · 1575.42 MHz",
+    "hz": 1575420000,
+    "about": "GPS L1 C/A and Galileo E1 share this centre; needs ~2.5 MS/s or more"
+   },
+   {
+    "label": "L1 GLONASS · 1602 MHz",
+    "hz": 1602000000,
+    "about": "GLONASS L1OF: each satellite on its own channel, 0.5625 MHz apart around 1602 MHz. At 4 MS/s you hear seven of the fourteen: here the middle ones (−3…+3). If too few satellites show, try the low or high half",
+    "preset": "glonass"
+   },
+   {
+    "label": "GLONASS low half · 1599.75 MHz",
+    "hz": 1599750000,
+    "about": "GLONASS channels −7…−1, the lower half of the band, for the satellites the middle setting does not hear",
+    "preset": "glonass-low"
+   },
+   {
+    "label": "GLONASS high half · 1603.69 MHz",
+    "hz": 1603687500,
+    "about": "GLONASS channels 0…+6, the upper half of the band, for the satellites the middle setting does not hear",
+    "preset": "glonass-high"
+   }
+  ]
+ }
+]

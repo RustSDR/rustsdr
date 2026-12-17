@@ -1,0 +1,17 @@
+[package]
+name = "sdr-ch-dmr"
+description = "Digital voice decoder channel (DMR, dPMR, NXDN, P25, YSF, D-Star, M17): calls, IDs, talker alias, GPS, short data, and speech (AMBE+2, D-STAR AMBE, IMBE) through sdr-vocoder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sdr-vocoder = { path = "../../../crates/sdr-vocoder" }

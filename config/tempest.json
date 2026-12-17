@@ -1,0 +1,48 @@
+[
+ {
+  "name": "Screen 2560×1440 at 60 Hz",
+  "why": "pixel clock 241.5 MHz and its harmonics: a screen and its cable radiate them, changing with what is shown",
+  "mhz": [241.5, 483.0, 724.5, 966.0]
+ },
+ {
+  "name": "Screen 1920×1080 at 60 Hz",
+  "why": "pixel clock 148.5 MHz and its harmonics",
+  "mhz": [148.5, 297.0, 445.5, 594.0, 742.5, 891.0]
+ },
+ {
+  "name": "Screen 3840×2160 at 60 Hz",
+  "why": "pixel clock 594 MHz and its 2nd harmonic",
+  "mhz": [594.0, 1188.0]
+ },
+ {
+  "name": "USB 2.0 high speed",
+  "why": "480 Mbit/s signalling on the cable and the hub",
+  "mhz": [480.0]
+ },
+ {
+  "name": "Gigabit Ethernet",
+  "why": "125 MHz symbol clock and its harmonics, from the port and an unshielded cable",
+  "mhz": [125.0, 250.0, 375.0]
+ },
+ {
+  "name": "PCIe reference clock",
+  "why": "100 MHz and its harmonics; spread spectrum makes each a hump about 0.5 % wide",
+  "mhz": [100.0, 200.0, 300.0, 400.0]
+ },
+ {
+  "name": "Common crystals",
+  "why": "24 MHz and its multiples clock USB, audio and many chips",
+  "mhz": [24.0, 48.0, 96.0]
+ },
+ {
+  "name": "DDR4-2133/2400 memory",
+  "why": "memory clock 1066.5 or 1200 MHz",
+  "mhz": [1066.5, 1200.0]
+ },
+ {
+  "name": "Processor voltage regulator",
+  "why": "switching at 300 kHz to 2 MHz and its harmonics, following the processor load: HF only, so it needs RTL direct sampling or an upconverter",
+  "mhz": [0.3, 0.6, 1.0, 2.0],
+  "hf_only": true
+ }
+]

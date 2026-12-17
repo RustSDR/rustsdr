@@ -1,0 +1,373 @@
+//! Use-case layer. Frontends send `Command`s and read `Event`s; they never touch devices or DSP.
+//! The session is synchronous; the frontend decides which thread (or web worker) drives `pump`.
+
+pub mod activity;
+pub mod classify;
+pub mod converter;
+mod engine;
+pub mod fpv;
+pub mod history;
+pub mod presence;
+pub mod relate;
+pub mod roomsweep;
+pub mod scan;
+pub mod survey;
+pub mod sweep;
+pub mod watch;
+pub mod trunk;
+pub use engine::{AudioSink, ChannelTap, Engine};
+
+use sdr_core::{Command, Complex32, Device, DeviceInfo, Error, Event, Result};
+use sdr_dsp::{Decimator, Nco, Spectrum};
+use sdr_plugin_api::{ChannelOutput, Registry, RxChannel};
+use serde_json::Value;
+
+const SPECTRUM_FPS: f64 = 25.0;
+
+struct Slot {
+    id: u32,
+    plugin: String,
+    offset_hz: f64,
+    nco: Nco,
+    decim: Decimator,
+    channel: Box<dyn RxChannel>,
+    scratch: Vec<Complex32>,
+    narrow: Vec<Complex32>,
+}
+
+/// Audio a channel produced during one `pump`.
+pub struct ChannelAudio {
+    pub id: u32,
+    pub rate: f64,
+    /// Mono, or interleaved L,R frames when `stereo`.
+    pub samples: Vec<f32>,
+    pub stereo: bool,
+}
+
+pub struct Session {
+    registry: Registry,
+    device: Option<Box<dyn Device>>,
+    /// The device is out on loan; cleared by OpenDevice/CloseDevice so a late return is dropped.
+    lent: bool,
+    running: bool,
+    channels: Vec<Slot>,
+    next_id: u32,
+    fft_size: usize,
+    spectrum: Option<Spectrum>,
+    iq: Vec<Complex32>,
+    events: Vec<Event>,
+    /// Every block read also goes here, when set (the desktop app's "mark a signal afterwards").
+    history: Option<std::sync::Arc<std::sync::Mutex<history::IqHistory>>>,
+    /// Every block read also goes here, when set (recording IQ to a file).
+    iq_tap: Option<IqTap>,
+}
+
+/// Gets every block of raw IQ as read: (centre Hz, sample rate, samples).
+pub type IqTap = Box<dyn FnMut(f64, f64, &[Complex32]) + Send>;
+
+impl Session {
+    pub fn new(registry: Registry) -> Self {
+        Self {
+            registry,
+            device: None,
+            lent: false,
+            running: false,
+            channels: Vec::new(),
+            next_id: 1,
+            fft_size: 2048,
+            spectrum: None,
+            iq: Vec::new(),
+            events: Vec::new(),
+            history: None,
+            iq_tap: None,
+        }
+    }
+
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running && self.device.is_some()
+    }
+
+    pub fn sample_rate(&self) -> Option<f64> {
+        self.device.as_ref().map(|d| d.sample_rate())
+    }
+
+    /// Lends the open device out (to a sweep that needs it alone); the session idles until
+    /// [`Session::return_device`].
+    pub fn take_device(&mut self) -> Option<Box<dyn Device>> {
+        let d = self.device.take();
+        self.lent |= d.is_some();
+        d
+    }
+
+    /// Takes a lent device back, unless a device was opened or closed meanwhile (then it is dropped).
+    pub fn return_device(&mut self, dev: Box<dyn Device>) {
+        if std::mem::take(&mut self.lent) && self.device.is_none() {
+            self.device = Some(dev);
+        }
+    }
+
+    /// Applies a command. Failures are reported as `Event::Error`, never panics.
+    pub fn handle(&mut self, cmd: Command) {
+        if let Err(e) = self.try_handle(cmd) {
+            self.events.push(Event::Error(e.to_string()));
+        }
+    }
+
+    /// Keeps the raw IQ read from now on in `h` as well.
+    pub fn set_history(&mut self, h: Option<std::sync::Arc<std::sync::Mutex<history::IqHistory>>>) {
+        self.history = h;
+    }
+
+    /// Sends every block of raw IQ read from now on to `tap` too (None: stop).
+    pub fn set_iq_tap(&mut self, tap: Option<IqTap>) {
+        self.iq_tap = tap;
+    }
+
+    pub fn drain_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Reads up to `block_len` samples from the device and runs the spectrum and every channel.
+    /// Returns nothing while stopped. A device read error stops the session and is reported.
+    pub fn pump(&mut self, block_len: usize) -> Vec<ChannelAudio> {
+        if !self.is_running() {
+            return Vec::new();
+        }
+        let dev = self.device.as_mut().expect("checked by is_running");
+        self.iq.resize(block_len, Complex32::default());
+        let n = match dev.read(&mut self.iq) {
+            Ok(n) => n,
+            Err(e) => {
+                self.running = false;
+                self.events.push(Event::Error(e.to_string()));
+                self.events.push(Event::Running(false));
+                return Vec::new();
+            }
+        };
+        let block = &self.iq[..n];
+        if let Some(h) = &self.history {
+            h.lock().unwrap().push(dev.frequency(), dev.sample_rate(), block);
+        }
+        if let Some(tap) = &mut self.iq_tap {
+            tap(dev.frequency(), dev.sample_rate(), block);
+        }
+
+        if let Some(frame) = self.spectrum.as_mut().and_then(|s| s.push(block)) {
+            self.events.push(Event::Spectrum { center_hz: dev.frequency(), sample_rate: dev.sample_rate(), db: frame });
+        }
+
+        let (mut audio, mut crashed) = (Vec::new(), Vec::new());
+        for slot in &mut self.channels {
+            slot.scratch.clear();
+            slot.scratch.extend_from_slice(block);
+            slot.nco.mix(&mut slot.scratch);
+            slot.narrow.clear();
+            slot.decim.process(&slot.scratch, &mut slot.narrow);
+
+            let mut out = ChannelOutput::default();
+            // A bug in one decoder removes that channel, not the whole DSP thread.
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| slot.channel.process(&slot.narrow, &mut out)));
+            if let Err(p) = ran {
+                let why = panic_text(&*p);
+                crashed.push((slot.id, format!("The {} channel stopped after an internal error: {why}", slot.plugin)));
+                continue;
+            }
+            for mut e in out.events {
+                e.source = slot.id;
+                self.events.push(Event::Plugin(e));
+            }
+            if let Some(rate) = slot.channel.audio_rate().filter(|_| !out.audio.is_empty()) {
+                audio.push(ChannelAudio { id: slot.id, rate, samples: out.audio, stereo: out.stereo });
+            }
+        }
+        for (id, why) in crashed {
+            self.channels.retain(|s| s.id != id);
+            self.events.push(Event::Error(why));
+            self.events.push(Event::ChannelRemoved { id });
+        }
+        audio
+    }
+
+    fn try_handle(&mut self, cmd: Command) -> Result<()> {
+        match cmd {
+            Command::ListDevices => {
+                let list = self.registry.devices().iter().flat_map(|p| p.enumerate()).collect();
+                self.events.push(Event::Devices(list));
+            }
+            Command::OpenDevice { driver, id } => {
+                self.remove_channels();
+                let plugin = self.registry.device(&driver).ok_or_else(|| Error::NotFound(format!("device plugin {driver}")))?;
+                let dev: Box<dyn Device> = Box::new(converter::Converter::new(plugin.open(&DeviceInfo { driver, label: id.clone(), id })?));
+                let info = dev.info().clone();
+                self.device = Some(dev);
+                self.lent = false;
+                self.rebuild()?;
+                self.events.push(Event::DeviceOpened(info));
+                self.emit_caps();
+                self.emit_tuning();
+            }
+            Command::CloseDevice => {
+                self.remove_channels();
+                self.device = None;
+                self.lent = false;
+                self.running = false;
+                self.events.push(Event::Running(false));
+                self.events.push(Event::DeviceClosed);
+            }
+            Command::SetRunning(on) => {
+                if on && self.device.is_none() {
+                    return Err(Error::Device("no device open".into()));
+                }
+                self.running = on;
+                self.events.push(Event::Running(on));
+            }
+            Command::SetFrequency { hz } => {
+                let dev = self.device_mut()?;
+                dev.set_frequency(hz)?;
+                let hz = dev.frequency();
+                self.events.push(Event::FrequencyChanged { hz });
+            }
+            Command::SetSampleRate { hz } => {
+                // Check every channel can run at the new rate first, so a rejected rate leaves the device untouched.
+                for slot in &self.channels {
+                    self.channel_plan(&slot.plugin, hz)?;
+                }
+                self.device_mut()?.set_sample_rate(hz)?;
+                self.rebuild()?;
+                self.emit_tuning();
+            }
+            Command::AddChannel { plugin, offset_hz, settings } => {
+                let rate = self.device_mut()?.sample_rate();
+                check_offset(offset_hz, rate)?;
+                let (factor, input_rate) = self.channel_plan(&plugin, rate)?;
+                let p = self.registry.rx_channel(&plugin).expect("checked by channel_plan");
+                let channel = p.create(settings, input_rate)?;
+                let id = self.next_id;
+                self.next_id += 1;
+                self.events.push(Event::ChannelAdded { id, plugin: plugin.clone(), offset_hz, settings: channel.settings() });
+                self.channels.push(Slot {
+                    id,
+                    plugin,
+                    offset_hz,
+                    nco: Nco::new(offset_hz, rate),
+                    decim: Decimator::new(factor),
+                    channel,
+                    scratch: Vec::new(),
+                    narrow: Vec::new(),
+                });
+            }
+            Command::RemoveChannel { id } => {
+                let i = self.slot_index(id)?;
+                self.channels.remove(i);
+                self.events.push(Event::ChannelRemoved { id });
+            }
+            Command::SetChannelOffset { id, offset_hz } => {
+                let rate = self.device_mut()?.sample_rate();
+                check_offset(offset_hz, rate)?;
+                let i = self.slot_index(id)?;
+                let slot = &mut self.channels[i];
+                slot.offset_hz = offset_hz;
+                slot.nco.set_freq(offset_hz, rate);
+                self.events.push(Event::ChannelOffset { id, offset_hz });
+            }
+            Command::SetChannelSettings { id, settings } => {
+                let i = self.slot_index(id)?;
+                let ch = &mut self.channels[i].channel;
+                ch.set_settings(settings)?;
+                self.events.push(Event::ChannelSettings { id, settings: ch.settings() });
+            }
+            Command::SetDeviceSettings(v) => {
+                self.device_mut()?.set_settings(v)?;
+                self.emit_caps();
+                // A converter change moves the shown frequency.
+                let hz = self.device_mut()?.frequency();
+                self.events.push(Event::FrequencyChanged { hz });
+            }
+            Command::SetFftSize(n) => {
+                if !(64..=1 << 18).contains(&n) {
+                    return Err(Error::InvalidArgument(format!("FFT size {n} outside 64..262144")));
+                }
+                self.fft_size = n;
+                self.rebuild()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A new or closed source starts with no channels. Newest first, so a decoder's channels go
+    /// before the VFO it follows (the app stops it on the VFO without removing them again).
+    fn remove_channels(&mut self) {
+        while let Some(s) = self.channels.pop() {
+            self.events.push(Event::ChannelRemoved { id: s.id });
+        }
+    }
+
+    fn emit_caps(&mut self) {
+        if let Some(d) = &self.device {
+            self.events.push(Event::DeviceCaps { sample_rates: d.sample_rates(), settings: d.settings() });
+        }
+    }
+
+    fn emit_tuning(&mut self) {
+        if let Some(d) = &self.device {
+            self.events.push(Event::FrequencyChanged { hz: d.frequency() });
+            self.events.push(Event::SampleRateChanged { hz: d.sample_rate() });
+        }
+    }
+
+    fn device_mut(&mut self) -> Result<&mut Box<dyn Device>> {
+        self.device.as_mut().ok_or_else(|| Error::Device("no device open".into()))
+    }
+
+    fn slot_index(&self, id: u32) -> Result<usize> {
+        self.channels.iter().position(|s| s.id == id).ok_or_else(|| Error::NotFound(format!("channel {id}")))
+    }
+
+    /// Decimation factor and resulting channel input rate for `plugin` at device rate `rate`.
+    fn channel_plan(&self, plugin: &str, rate: f64) -> Result<(usize, f64)> {
+        let p = self.registry.rx_channel(plugin).ok_or_else(|| Error::NotFound(format!("channel plugin {plugin}")))?;
+        let min = p.descriptor().min_sample_rate;
+        // Radios quantise their rate (the MSi2500 gives 2047999.95 for 2.048 MS/s): allow 0.1 % under.
+        if rate < min * 0.999 {
+            return Err(Error::InvalidArgument(format!("{plugin} needs at least {min} S/s, device runs at {rate}")));
+        }
+        let most = ((rate / min).floor() as usize).max(1);
+        let factor = match p.max_sample_rate() {
+            Some(max) => ((rate / max).ceil() as usize).clamp(1, most),
+            None => most,
+        };
+        Ok((factor, rate / factor as f64))
+    }
+
+    /// Device rate or FFT size changed: rebuild the spectrum and re-create channels at their new input rate.
+    fn rebuild(&mut self) -> Result<()> {
+        let Some(rate) = self.sample_rate() else { return Ok(()) };
+        self.spectrum = Some(Spectrum::new(self.fft_size, (rate / SPECTRUM_FPS) as usize));
+        for i in 0..self.channels.len() {
+            let (factor, input_rate) = self.channel_plan(&self.channels[i].plugin, rate)?;
+            let p = self.registry.rx_channel(&self.channels[i].plugin).expect("checked by channel_plan");
+            let settings: Value = self.channels[i].channel.settings();
+            let slot = &mut self.channels[i];
+            slot.channel = p.create(settings, input_rate)?;
+            slot.decim = Decimator::new(factor);
+            slot.nco = Nco::new(slot.offset_hz, rate);
+        }
+        Ok(())
+    }
+}
+
+/// Text of a caught panic, for the error shown to the user.
+pub fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into())
+}
+
+fn check_offset(offset_hz: f64, rate: f64) -> Result<()> {
+    if offset_hz.abs() >= rate / 2.0 {
+        return Err(Error::InvalidArgument(format!("offset {offset_hz} Hz outside ±{} Hz", rate / 2.0)));
+    }
+    Ok(())
+}

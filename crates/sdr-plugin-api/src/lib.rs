@@ -1,0 +1,154 @@
+//! Plugin contract. Plugins are registered statically (`pub fn register(&mut Registry)`)
+//! so the same build works on native and wasm, where `dlopen` does not exist.
+
+use sdr_core::{Complex32, Device, DeviceInfo, PluginEvent, Result};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+
+/// Per-session numbers for identities that must not be shown raw (device addresses, node and
+/// subscriber ids). Only a keyed hash of each id is kept in memory, with a key that is new for
+/// every channel, so an id can be told apart within one session but not recognised in the next.
+#[derive(Default)]
+pub struct Labels {
+    seen: HashMap<u64, u32>,
+    key: std::collections::hash_map::RandomState,
+}
+
+impl Labels {
+    /// 1 for the first id seen, 2 for the next new one, and so on.
+    pub fn number(&mut self, id: &[u8]) -> u32 {
+        // shortcut: forgets everyone after 50 000 devices, a crowd no single receiver hears in one session.
+        if self.seen.len() > 50_000 {
+            self.seen.clear();
+        }
+        let next = self.seen.len() as u32 + 1;
+        *self.seen.entry(self.key.hash_one(id)).or_insert(next)
+    }
+
+    /// "device #N".
+    pub fn label(&mut self, id: &[u8]) -> String {
+        format!("device #{}", self.number(id))
+    }
+}
+
+/// Degrees rounded to 0.01° (about 1 km), so a reported position cannot pin down a person or a home.
+pub fn round_1km(deg: f64) -> f64 {
+    (deg * 100.0).round() / 100.0
+}
+
+pub trait DevicePlugin: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn enumerate(&self) -> Vec<DeviceInfo>;
+    fn open(&self, info: &DeviceInfo) -> Result<Box<dyn Device>>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelDescriptor {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Minimum IQ rate the channel needs. The host decimates by the largest integer factor that
+    /// keeps the rate at or above this, and passes the actual rate to `create`.
+    pub min_sample_rate: f64,
+}
+
+/// What a channel produced from one IQ block.
+#[derive(Debug, Default)]
+pub struct ChannelOutput {
+    /// Audio at `RxChannel::audio_rate()`: mono, or interleaved L,R frames when `stereo`.
+    pub audio: Vec<f32>,
+    pub stereo: bool,
+    /// Decoded data, tagged by the host with the channel id.
+    pub events: Vec<PluginEvent>,
+}
+
+pub trait RxChannelPlugin: Send + Sync {
+    fn descriptor(&self) -> ChannelDescriptor;
+    /// Highest IQ rate the channel can make use of (wideband channels such as video). When set, the
+    /// host decimates by the smallest factor that brings the rate to or below it, never below
+    /// `min_sample_rate`. `None` (the default): decimate as close to `min_sample_rate` as possible.
+    fn max_sample_rate(&self) -> Option<f64> {
+        None
+    }
+    /// `settings` may be `Value::Null`, meaning defaults. `input_rate` >= `min_sample_rate`.
+    fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>>;
+}
+
+pub trait RxChannel: Send {
+    /// `iq` is centred on the channel, at the `input_rate` given to `create`.
+    fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput);
+    fn audio_rate(&self) -> Option<f64> {
+        None
+    }
+    fn settings(&self) -> Value;
+    fn set_settings(&mut self, settings: Value) -> Result<()>;
+}
+
+#[derive(Default)]
+pub struct Registry {
+    devices: Vec<Box<dyn DevicePlugin>>,
+    rx_channels: Vec<Box<dyn RxChannelPlugin>>,
+}
+
+impl Registry {
+    pub fn add_device(&mut self, p: impl DevicePlugin + 'static) {
+        self.devices.push(Box::new(p));
+    }
+
+    pub fn add_rx_channel(&mut self, p: impl RxChannelPlugin + 'static) {
+        self.rx_channels.push(Box::new(p));
+    }
+
+    pub fn devices(&self) -> &[Box<dyn DevicePlugin>] {
+        &self.devices
+    }
+
+    pub fn rx_channels(&self) -> &[Box<dyn RxChannelPlugin>] {
+        &self.rx_channels
+    }
+
+    pub fn device(&self, id: &str) -> Option<&dyn DevicePlugin> {
+        self.devices.iter().find(|p| p.id() == id).map(|p| p.as_ref())
+    }
+
+    pub fn rx_channel(&self, id: &str) -> Option<&dyn RxChannelPlugin> {
+        self.rx_channels.iter().find(|p| p.descriptor().id == id).map(|p| p.as_ref())
+    }
+}
+
+/// Checks every RX channel plugin must pass. Call it from each plugin's tests.
+pub fn test_rx_channel(plugin: &dyn RxChannelPlugin) {
+    let d = plugin.descriptor();
+    assert!(!d.id.is_empty() && !d.name.is_empty(), "descriptor needs id and name");
+    assert!(d.min_sample_rate > 0.0, "{}: min_sample_rate must be positive", d.id);
+    if let Some(max) = plugin.max_sample_rate() {
+        assert!(max >= d.min_sample_rate, "{}: max_sample_rate below min_sample_rate", d.id);
+    }
+
+    let mut ch = plugin.create(Value::Null, d.min_sample_rate).expect("create with default settings");
+    let settings = ch.settings();
+    let mut again = plugin.create(settings.clone(), d.min_sample_rate * 1.7).expect("create from its own settings at another rate");
+    assert_eq!(again.settings(), settings, "{}: settings must round-trip", d.id);
+    ch.set_settings(settings).expect("set_settings with its own settings");
+
+    let mut out = ChannelOutput::default();
+    for len in [0, 1, 7, 4096] {
+        ch.process(&vec![Complex32::new(0.5, -0.5); len], &mut out);
+        again.process(&vec![Complex32::default(); len], &mut out);
+    }
+    // One second of seeded noise (xorshift32), in uneven blocks: no input may panic a decoder.
+    let mut x = 0x9E37_79B9u32;
+    let mut rnd = || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x as f32 / u32::MAX as f32 * 2.0 - 1.0
+    };
+    let noise: Vec<Complex32> = (0..d.min_sample_rate as usize).map(|_| Complex32::new(rnd(), rnd())).collect();
+    for block in noise.chunks(8191) {
+        ch.process(block, &mut out);
+    }
+    if let Some(rate) = ch.audio_rate() {
+        assert!(rate > 0.0, "{}: audio_rate must be positive", d.id);
+    }
+}

@@ -1,0 +1,3431 @@
+//! egui frontend. Talks to the engine only through `Command`/`Event`.
+
+use crate::engine::EngineHandle;
+use crate::ui::{freq::frequency_display, theme};
+use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
+use sdr_ch_radio::{Mode, Sca, Settings as RadioSettings};
+use sdr_core::{Command, DeviceInfo, Event};
+use sdr_dev_file::FileDevices;
+use std::sync::{Arc, Mutex};
+
+/// (name, bytes) of files picked or dropped in the browser, loaded asynchronously.
+type LoadedFiles = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+pub struct Options {
+    /// IQ file to open at start.
+    pub open: Option<String>,
+    /// Start sound output on Start (off in tests).
+    pub audio: bool,
+}
+
+#[derive(Default)]
+pub struct ChannelPicker {
+    pub(crate) open: bool,
+    pub(crate) focus: bool,
+    pub(crate) query: String,
+    pub(crate) group: Option<String>,
+    pub(crate) all: Vec<sdr_ch_radio::presets::Preset>,
+    pub(crate) groups: Vec<String>,
+    /// Problems in the user's channel files, shown at the bottom of the window.
+    pub(crate) problems: Vec<String>,
+    pub(crate) store: crate::ui::channel_lists::UserStore,
+    /// The channel being added or edited, shown above the list.
+    pub(crate) draft: Option<crate::ui::channel_lists::Draft>,
+    /// A scan through the channels shown, while it runs.
+    pub(crate) scan: Option<crate::ui::chanscan::ChanScan>,
+    /// A list picked in the browser's file dialog, read asynchronously.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) imported: Arc<Mutex<Option<(String, String)>>>,
+}
+
+pub(crate) struct ChannelView {
+    pub id: u32,
+    pub offset_hz: f64,
+    pub settings: RadioSettings,
+    pub level_db: f32,
+    /// Slowly rising minimum of the level: the noise floor in this VFO.
+    pub floor_db: Option<f32>,
+    pub squelch_open: bool,
+    /// The radio heard digital voice and muted it (`mute_digital`).
+    pub digital: bool,
+    pub color: Color32,
+    /// Text from the channel's decoder (Morse in CW mode) and its speed estimate.
+    pub decoded: String,
+    pub wpm: f32,
+    /// Stereo pilot, RDS and sub-audible tones the receiver reports.
+    pub heard: crate::ui::sound::Heard,
+}
+
+/// Visible part of the spectrum: centre (offset from the device centre) and width, in Hz.
+#[derive(Clone, Copy)]
+pub(crate) struct View {
+    pub center: f64,
+    pub span: f64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Drag {
+    None,
+    Tune,
+    Move { id: u32, grab: f64 },
+    Edge { id: u32 },
+    Pan,
+    /// Drawing a box on the waterfall, from this corner.
+    Mark { from: egui::Pos2 },
+}
+
+struct Toast {
+    text: String,
+    error: bool,
+    until: f64,
+}
+
+/// One device with its own engine thread, VFOs and display. Several can run at once (tabs).
+pub(crate) struct Rig {
+    pub(crate) engine: EngineHandle,
+    pub(crate) audio: Option<sdr_audio::AudioOut>,
+    pub(crate) sample_rates: Vec<f64>,
+    pub(crate) dev_settings: serde_json::Value,
+    pub(crate) device: Option<DeviceInfo>,
+    pub(crate) running: bool,
+    pub(crate) center_hz: f64,
+    pub(crate) rate: f64,
+    pub(crate) fft_size: usize,
+    pub(crate) channels: Vec<ChannelView>,
+    pub(crate) selected: Option<u32>,
+    pub(crate) spectrum: Vec<f32>,
+    /// While the Monitor sweeps a band (radio lent out): the band's centre and width, drawn instead.
+    pub(crate) sweep_view: Option<(f64, f64)>,
+    /// Averaged and peak-held copies of the spectrum.
+    pub(crate) traces: crate::ui::spectrum::Traces,
+    /// Spectrum markers (absolute Hz), placed with a right-click.
+    pub(crate) markers: Vec<f64>,
+    pub(crate) db_range: (f32, f32),
+    pub(crate) auto_range: bool,
+    /// Spectrum and waterfall frozen (sound keeps playing).
+    pub(crate) paused: bool,
+    pub(crate) waterfall: crate::ui::spectrum::Waterfall,
+    pub(crate) view: View,
+    pub(crate) drag: Drag,
+    /// Space is held to pan; when a drag happened, releasing it must not start/stop.
+    pub(crate) space_panned: bool,
+    pub(crate) step_hz: f64,
+    pub(crate) muted_volume: Option<f32>,
+    /// The first VFOs have been requested for the open source (so a second rate change does not add more).
+    pub(crate) vfos_requested: bool,
+    /// The ADS-B decoder channel, once added.
+    pub(crate) adsb: Option<u32>,
+    /// The last device this tab tried to open, for Retry.
+    pub(crate) last_open: Option<(String, String)>,
+    pub(crate) adsb_pending: bool,
+    pub(crate) adsb_messages: u64,
+    pub(crate) aircraft: std::collections::BTreeMap<String, crate::ui::aircraft::Plane>,
+    /// JS8 / ISM / APRS / LoRa decoder running next to a VFO, and what it heard.
+    pub(crate) dec: crate::ui::decoders::DecoderState,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) stt: crate::ui::transcribe::RigStt,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) activity: crate::ui::activity::Activity,
+    /// The Sweep tab: room sweep, a place's normal, TETRA getting closer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) sweep: crate::ui::sweep::RoomSweep,
+    pub(crate) calibrate: crate::ui::calibrate::Calibrate,
+    /// The last minute of raw IQ, for marking a signal in the waterfall afterwards.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) mark: crate::ui::mark::RigMark,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) rec: crate::ui::record::Recorder,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) emissions: crate::ui::emissions::Emissions,
+}
+
+impl Rig {
+    fn new(files: &FileDevices, ctx: &egui::Context) -> Self {
+        let ctx = ctx.clone();
+        let mut engine = EngineHandle::new(crate::plugins::registry(files.clone()), move || {
+            ctx.request_repaint()
+        });
+        let fft_size = 4096;
+        engine.send(Command::SetFftSize(fft_size));
+        engine.send(Command::ListDevices);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mark = crate::ui::mark::RigMark::new(&mut engine);
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            mark,
+            #[cfg(not(target_arch = "wasm32"))]
+            rec: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            emissions: Default::default(),
+            engine,
+            audio: None,
+            sample_rates: Vec::new(),
+            dev_settings: serde_json::Value::Null,
+            device: None,
+            running: false,
+            center_hz: 0.0,
+            rate: 0.0,
+            fft_size,
+            channels: Vec::new(),
+            selected: None,
+            spectrum: Vec::new(),
+            sweep_view: None,
+            traces: Default::default(),
+            markers: Vec::new(),
+            db_range: (-110.0, -20.0),
+            auto_range: true,
+            paused: false,
+            waterfall: Default::default(),
+            view: View {
+                center: 0.0,
+                span: 1.0,
+            },
+            drag: Drag::None,
+            space_panned: false,
+            step_hz: 12.5e3,
+            muted_volume: None,
+            vfos_requested: false,
+            adsb: None,
+            last_open: None,
+            adsb_pending: false,
+            adsb_messages: 0,
+            aircraft: Default::default(),
+            dec: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            stt: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            activity: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            sweep: Default::default(),
+            calibrate: Default::default(),
+        }
+    }
+
+    /// Short name for the tab: device and tuned frequency.
+    pub(crate) fn title(&self) -> String {
+        match &self.device {
+            Some(d) => format!(
+                "{} · {}",
+                d.label.split(" · ").next().unwrap_or(&d.label),
+                fmt_hz(self.center_hz)
+            ),
+            None => "New source".into(),
+        }
+    }
+}
+
+pub struct App {
+    pub(crate) audio_enabled: bool,
+    /// First start: the disclaimer's log, while it still has to be accepted.
+    pub(crate) disclaimer: Option<std::path::PathBuf>,
+    /// Chosen sound output; `None` = system default.
+    pub(crate) audio_output: Option<String>,
+    /// Remembered between runs; see [`Prefs`].
+    pub(crate) prefs: Prefs,
+    pub(crate) confirm_reset: bool,
+    /// What was last written to disk, to save only on change.
+    saved_prefs: String,
+    pub(crate) errors: Vec<crate::ui::errors::ErrorBanner>,
+    pub(crate) diagnose: crate::ui::diagnose::Diagnose,
+    /// Events being applied belong to a background tab (Retry would act on the wrong one).
+    pub(crate) in_background: bool,
+    show_decoder: bool,
+    decoder_tab: Option<u32>,
+    pub(crate) channels: ChannelPicker,
+    pub(crate) show_aircraft: bool,
+    pub(crate) map: Option<crate::ui::aircraft::MapView>,
+    /// The Satellites tab: its own map, so satellites stay off the stations map.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) sat_map: Option<crate::ui::aircraft::MapView>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) show_sats: bool,
+    /// The GPS tab: sky plot, satellite list and your position from the satellite-navigation decoder.
+    pub(crate) show_gps: bool,
+    /// The Galileo code download (from the GPS tab): running, then its outcome.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) galileo: crate::ui::gnss::Galileo,
+    /// ICAO of the aircraft whose cockpit instrument view is open, if any.
+    pub(crate) show_instruments: Option<String>,
+    pub(crate) drones: crate::ui::drones::Drones,
+    /// Digital voice directory editing, and the RadioID.net lists.
+    pub(crate) talk: crate::ui::talkgroups::Talk,
+    pub(crate) radioid: crate::ui::talkgroups::Names,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) watch: crate::ui::watch::Watch,
+    pub(crate) files: FileDevices,
+    loaded: LoadedFiles,
+    /// A radio connected with "Connect a USB radio…" (WebUSB), set up asynchronously, to open.
+    #[cfg(target_arch = "wasm32")]
+    usb: Arc<Mutex<Option<Result<DeviceInfo, String>>>>,
+    devices: Vec<DeviceInfo>,
+    /// What the open device offers (from `Event::DeviceCaps`).
+    pub(crate) split: f32,
+    toasts: Vec<Toast>,
+    pub(crate) show_help: bool,
+    pub(crate) show_pi_log: bool,
+    pub(crate) show_settings: bool,
+    /// What is typed in the Decode tab's search field.
+    pub(crate) decoder_search: String,
+    /// The decoder whose page is open as a tab (its catalogue key).
+    pub(crate) dec_page: Option<&'static str>,
+    pub(crate) windows: std::collections::HashMap<&'static str, crate::ui::winctl::WinState>,
+    /// The main-area tabs (Spectrum, the main views, open tool views).
+    pub(crate) tabs: crate::ui::winctl::Tabs,
+    pub(crate) show_about: bool,
+    pub(crate) settings_tab: crate::ui::settings::SettingsTab,
+    side_tab: crate::ui::settings::SideTab,
+    /// The left panel folded away (click the active tab to fold or unfold it).
+    side_hidden: bool,
+    path: String,
+    pub(crate) now: f64,
+    /// The device shown now; the others keep running in `rigs` (the active slot is `None`).
+    pub(crate) rig: Rig,
+    pub(crate) rigs: Vec<Option<Rig>>,
+    pub(crate) active: usize,
+    pub(crate) ctx: egui::Context,
+    pub(crate) analysis: Option<crate::ui::analysis::AnalysisView>,
+    pub(crate) show_analysis: bool,
+    pub(crate) ai_keys: std::collections::BTreeMap<String, String>,
+    net_addr: String,
+    /// Address typed for a rustsdr-node (Raspberry Pi).
+    pub(crate) node_addr: String,
+    pub(crate) pairing: Option<crate::ui::nodes::Pairing>,
+    /// When the start page last looked for radios (seconds, egui time).
+    last_scan: f64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) rigctl: Option<crate::ui::network::Rigctl>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) space: crate::ui::space::Space,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) transcripts: crate::ui::transcribe::Transcripts,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) keys: crate::ui::keys::Keys,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) licences: crate::ui::licences::Licences,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) tx: crate::ui::transmit::Tx,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) js8: crate::ui::js8inbox::Js8Inbox,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) mcp: Option<crate::ui::assistants::McpServer>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) radar: crate::ui::radar::Radar,
+    pub(crate) antenna: crate::ui::antenna::Antenna,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) schedule: crate::ui::schedule::Schedule,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) sigid: crate::ui::sigid::SigId,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) space_weather: crate::ui::spaceweather::SpaceWeather,
+}
+
+/// (label, what it is for, bandwidth presets in Hz, tuning step in Hz)
+pub(crate) fn mode_info(m: Mode) -> (&'static str, &'static str, &'static [f64], f64) {
+    match m {
+        Mode::Wfm => (
+            "WFM",
+            "Wide FM: FM broadcast radio, 87.5–108 MHz",
+            &[150e3, 200e3, 250e3],
+            100e3,
+        ),
+        Mode::Nfm => (
+            "NFM",
+            "Narrow FM: walkie-talkies, PMR446, ham repeaters, marine VHF and most other VHF/UHF voice",
+            &[6.25e3, 12.5e3, 25e3],
+            12.5e3,
+        ),
+        Mode::Am => (
+            "AM",
+            "AM: airband (118–137 MHz), medium- and shortwave broadcast",
+            &[6e3, 8.33e3, 10e3, 15e3],
+            5e3,
+        ),
+        Mode::Dsb => (
+            "DSB",
+            "Double sideband: AM without a carrier (rare)",
+            &[4e3, 6e3, 10e3],
+            1e3,
+        ),
+        Mode::Usb => (
+            "USB",
+            "Upper sideband: ham voice above 10 MHz, HF utility, digital modes such as FT8 and JS8",
+            &[2.4e3, 2.8e3, 3.2e3],
+            100.0,
+        ),
+        Mode::Lsb => (
+            "LSB",
+            "Lower sideband: ham voice below 10 MHz",
+            &[2.4e3, 2.8e3, 3.2e3],
+            100.0,
+        ),
+        Mode::Cw => (
+            "CW",
+            "Morse code: narrow filter, signals become an audible tone",
+            &[250.0, 500.0, 1e3],
+            100.0,
+        ),
+    }
+}
+
+const VIEW_WIDTH_TIP: &str = "Sample rate: how much spectrum you see at once. Wider shows more signals but costs more CPU and USB bandwidth; lower it if the audio stutters.";
+const GAIN_TIP: &str = "Amplification at the antenna. Raise it until weak signals stand out from the noise. If the signal meter turns red or ghost signals appear across the waterfall, lower it.";
+
+pub(crate) fn fmt_hz(hz: f64) -> String {
+    let a = hz.abs();
+    if a >= 1e9 {
+        format!("{:.6} GHz", hz / 1e9)
+    } else if a >= 1e6 {
+        format!("{:.4} MHz", hz / 1e6)
+    } else if a >= 1e3 {
+        format!("{:.2} kHz", hz / 1e3)
+    } else {
+        format!("{hz:.0} Hz")
+    }
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, opts: Options) -> Self {
+        theme::apply(&cc.egui_ctx);
+        // Your own presets (docs/config.md); tests run without audio and see only the built-in ones.
+        if opts.audio
+            && let Some(dir) = config_dir()
+        {
+            sdr_catalog::set_user_folder(dir);
+        }
+        let files = FileDevices::default();
+        let rig = Rig::new(&files, &cc.egui_ctx);
+        let (prefs, prefs_error) = if opts.audio {
+            Prefs::load()
+        } else {
+            (Prefs::default(), None)
+        };
+        let mut app = Self {
+            audio_enabled: opts.audio,
+            // Not in tests (no sound): they never touch the real settings folder.
+            disclaimer: config_dir().filter(|_| opts.audio).and_then(|d| crate::ui::disclaimer::pending(d.join("disclaimer.log"))),
+            audio_output: prefs.audio_output.clone(),
+            prefs,
+            confirm_reset: false,
+            saved_prefs: String::new(),
+            errors: Vec::new(),
+            diagnose: Default::default(),
+            in_background: false,
+            show_decoder: true,
+            decoder_tab: None,
+            channels: ChannelPicker {
+                store: if opts.audio {
+                    Default::default()
+                } else {
+                    crate::ui::channel_lists::UserStore::in_memory()
+                },
+                ..Default::default()
+            },
+            show_aircraft: false,
+            map: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            sat_map: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            show_sats: false,
+            show_gps: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            galileo: Default::default(),
+            show_instruments: None,
+            drones: Default::default(),
+            talk: Default::default(),
+            radioid: crate::ui::talkgroups::Names::new(opts.audio, &cc.egui_ctx),
+            #[cfg(not(target_arch = "wasm32"))]
+            watch: Default::default(),
+            files,
+            loaded: Default::default(),
+            #[cfg(target_arch = "wasm32")]
+            usb: Default::default(),
+            devices: Vec::new(),
+            split: 0.4,
+            toasts: Vec::new(),
+            show_help: false,
+            show_pi_log: false,
+            show_settings: false,
+            decoder_search: String::new(),
+            dec_page: None,
+            windows: Default::default(),
+            tabs: Default::default(),
+            show_about: false,
+            settings_tab: Default::default(),
+            side_tab: Default::default(),
+            side_hidden: false,
+            path: String::new(),
+            now: 0.0,
+            rig,
+            rigs: vec![None],
+            active: 0,
+            ctx: cc.egui_ctx.clone(),
+            analysis: None,
+            show_analysis: false,
+            net_addr: String::new(),
+            node_addr: String::new(),
+            pairing: None,
+            last_scan: 0.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            rigctl: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            space: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            transcripts: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            keys: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            licences: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            tx: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            js8: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            radar: Default::default(),
+            antenna: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            schedule: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            sigid: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            space_weather: Default::default(),
+            ai_keys: if opts.audio {
+                crate::ui::analysis::load_keys()
+            } else {
+                Default::default()
+            },
+        };
+        if let Some(e) = prefs_error {
+            app.error(e);
+        }
+        app.init_nodes();
+        #[cfg(not(target_arch = "wasm32"))]
+        app.apply_network();
+        #[cfg(not(target_arch = "wasm32"))]
+        app.apply_mcp();
+        if let Some(path) = opts.open {
+            if path == "demo" {
+                app.open_demo();
+            } else if path.starts_with("node://") {
+                app.open_device(sdr_dev_node::DRIVER, path);
+            } else if let Some(id) = path
+                .strip_prefix("rtlsdr")
+                .filter(|r| r.is_empty() || r.starts_with(':'))
+            {
+                // `sdr-app rtlsdr` (first dongle) or `sdr-app rtlsdr:ID`.
+                app.open_device("rtlsdr", id.trim_start_matches(':').to_string());
+            } else {
+                app.open_file(path);
+            }
+        }
+        app
+    }
+
+    /// The spectrum currently shown (for UI tests).
+    /// Change device settings as the Radio tab would (for UI tests).
+    #[doc(hidden)]
+    pub fn set_device_settings(&mut self, v: serde_json::Value) {
+        self.rig.dev_settings = v.clone();
+        self.rig.engine.send(Command::SetDeviceSettings(v));
+    }
+
+    /// Set the calibration window's reference signal (for UI tests; the window has a field for it).
+    #[doc(hidden)]
+    pub fn set_calibration_reference(&mut self, mhz: f64, wide: bool) {
+        self.rig.calibrate.set_reference(mhz, wide);
+    }
+
+    /// The calibration window's last result: ppm seen and spread, or why it failed (for UI tests).
+    #[doc(hidden)]
+    pub fn calibration_result(&self) -> Option<Result<(f64, f64), String>> {
+        self.rig.calibrate.result()
+    }
+
+    #[doc(hidden)]
+    pub fn shown_spectrum(&self) -> &[f32] {
+        &self.rig.spectrum
+    }
+
+    /// Receiving state and view centre offset in Hz (for UI tests).
+    #[doc(hidden)]
+    pub fn running_and_view(&self) -> (bool, f64) {
+        (self.rig.running, self.rig.view.center)
+    }
+
+    /// The radio's centre and the selected receiver's offset in Hz (for UI tests).
+    #[doc(hidden)]
+    pub fn centre_and_offset(&self) -> (f64, f64) {
+        (self.rig.center_hz, self.selected_channel().map_or(f64::NAN, |c| c.offset_hz))
+    }
+
+    pub(crate) fn toast(&mut self, text: impl Into<String>, error: bool) {
+        let text = text.into();
+        self.toasts.retain(|t| t.text != text);
+        self.toasts.push(Toast {
+            text,
+            error,
+            until: self.now + if error { 8.0 } else { 4.0 },
+        });
+    }
+
+    fn open_file(&mut self, id: String) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::ui::radar::is_recording(&id) {
+            self.radar_play(id);
+            return;
+        }
+        self.path = id.clone();
+        self.open_device("file", id);
+    }
+
+    /// Retry after an error: close whatever is half-open and open the device again.
+    pub(crate) fn reopen(&mut self, driver: &str, id: String) {
+        self.rig.engine.send(Command::CloseDevice);
+        self.rig.engine.send(Command::ListDevices);
+        self.open_device(driver, id);
+    }
+
+    pub(crate) fn open_device(&mut self, driver: &str, id: String) {
+        self.rig.last_open = Some((driver.to_string(), id.clone()));
+        self.rig.vfos_requested = false;
+        self.rig.channels.clear();
+        self.rig.selected = None;
+        self.rig.spectrum.clear();
+        self.rig.waterfall.clear();
+        self.rig.engine.send(Command::OpenDevice {
+            driver: driver.into(),
+            id,
+        });
+    }
+
+    pub(crate) fn open_demo(&mut self) {
+        let d = sdr_dev_demo::info();
+        self.open_device(&d.driver, d.id);
+    }
+
+    pub(crate) fn selected_channel(&self) -> Option<&ChannelView> {
+        self.rig
+            .selected
+            .and_then(|id| self.rig.channels.iter().find(|c| c.id == id))
+    }
+
+    pub(crate) fn send_settings(&mut self, id: u32, s: RadioSettings) {
+        if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == id) {
+            c.settings = s.clone();
+        }
+        self.rig.engine.send(Command::SetChannelSettings {
+            id,
+            settings: serde_json::to_value(s).unwrap(),
+        });
+    }
+
+    pub(crate) fn set_offset(&mut self, id: u32, offset_hz: f64) {
+        let lim = self.rig.rate / 2.0 - 1.0;
+        let offset_hz = offset_hz.clamp(-lim, lim);
+        if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == id) {
+            c.offset_hz = offset_hz;
+        }
+        self.rig
+            .engine
+            .send(Command::SetChannelOffset { id, offset_hz });
+    }
+
+    /// Tune the selected VFO to an absolute frequency.
+    pub(crate) fn tune_to(&mut self, hz: f64) {
+        let Some(id) = self.rig.selected else { return };
+        let off = hz - self.rig.center_hz;
+        if off.abs() < self.rig.rate / 2.0 {
+            self.set_offset(id, off);
+        } else if self.rig.device.as_ref().is_some_and(|d| d.driver != "file") {
+            // Hardware: move the whole receiver and put the VFO in the middle.
+            self.rig.engine.send(Command::SetFrequency { hz });
+            self.set_offset(id, 0.0);
+            self.rig.view.center = 0.0;
+        } else {
+            self.error(format!(
+                "{} is outside this recording ({} – {})",
+                fmt_hz(hz),
+                fmt_hz(self.rig.center_hz - self.rig.rate / 2.0),
+                fmt_hz(self.rig.center_hz + self.rig.rate / 2.0)
+            ));
+        }
+    }
+
+    /// Like [`tune_to`](Self::tune_to), but keeps the receiver at least 150 kHz from the radio's
+    /// centre: a zero-IF radio (Mini SDR, HackRF) has a DC spike there that hides weak device
+    /// bursts. When it has to retune, the receiver goes a quarter of the span beside the centre.
+    pub(crate) fn tune_beside_centre(&mut self, hz: f64) {
+        const CLEAR: f64 = 150e3;
+        let Some(id) = self.rig.selected else { return };
+        let off = hz - self.rig.center_hz;
+        let half = self.rig.rate / 2.0;
+        if self.rig.device.as_ref().is_none_or(|d| d.driver == "file") || (off.abs() >= CLEAR && off.abs() + CLEAR <= half) {
+            return self.tune_to(hz);
+        }
+        let side = (self.rig.rate / 4.0).max(CLEAR);
+        self.rig.engine.send(Command::SetFrequency { hz: hz - side });
+        self.set_offset(id, side);
+        self.rig.view.center = 0.0;
+    }
+
+    pub(crate) fn add_vfo(&mut self, offset_hz: f64) {
+        let mode = self
+            .selected_channel()
+            .map(|c| c.settings.mode)
+            .unwrap_or(Mode::Nfm);
+        let settings = RadioSettings {
+            mode,
+            bandwidth_hz: mode.default_bandwidth(),
+            ..Default::default()
+        };
+        self.rig.engine.send(Command::AddChannel {
+            plugin: "radio".into(),
+            offset_hz,
+            settings: serde_json::to_value(settings).unwrap(),
+        });
+    }
+
+    pub(crate) fn set_running(&mut self, on: bool) {
+        if on {
+            self.start_audio();
+        }
+        self.rig.engine.send(Command::SetRunning(on));
+    }
+
+    fn start_audio(&mut self) {
+        if self.rig.audio.is_some() || !self.audio_enabled {
+            return;
+        }
+        match sdr_audio::start(
+            sdr_ch_radio::AUDIO_RATE as u32,
+            0.5,
+            self.audio_output.as_deref(),
+        ) {
+            Ok((out, producer)) => {
+                self.rig.audio = Some(out);
+                self.rig.engine.set_audio(producer);
+            }
+            Err(e) => self.error(format!("No sound output: {e}")),
+        }
+    }
+
+    /// Switch every tab's sound to another output (`None` = system default).
+    pub(crate) fn set_audio_output(&mut self, output: Option<String>) {
+        self.audio_output = output;
+        for i in 0..self.rigs.len() {
+            let Some(mut r) = self.rigs[i].take() else {
+                continue;
+            };
+            std::mem::swap(&mut self.rig, &mut r);
+            let playing = self.rig.audio.take().is_some();
+            if playing {
+                self.start_audio();
+            }
+            std::mem::swap(&mut self.rig, &mut r);
+            self.rigs[i] = Some(r);
+        }
+        if self.rig.audio.take().is_some() {
+            self.start_audio();
+        }
+    }
+
+    fn apply(&mut self, ev: Event) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let ev = self.name_call(ev);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.rigctl_event(&ev);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.mcp_event(&ev);
+        if let Event::Plugin(p) = &ev {
+            self.presence_observe(&p.kind, &p.payload);
+            if p.kind == "digital" {
+                self.trunk_event(p.source, &p.payload);
+            }
+        }
+        match ev {
+            Event::Devices(list) => self.devices = list,
+            Event::DeviceOpened(info) => {
+                self.toast(format!("Opened {}", info.label), false);
+                // This dongle's own correction wins over the one saved for its kind of radio.
+                let cal = self
+                    .prefs
+                    .calibrations
+                    .get(&format!("{}:{}", info.driver, info.id))
+                    .map(|c| c.ppm);
+                if let Some(ppm) = cal
+                    && !self.prefs.radios.contains_key(&info.driver)
+                {
+                    self.rig.engine.send(Command::SetDeviceSettings(
+                        serde_json::json!({ "ppm": ppm }),
+                    ));
+                }
+                // Hardware comes back the way it was left (recordings carry their own frequency/rate).
+                if let Some(saved) = self
+                    .prefs
+                    .radios
+                    .get(&info.driver)
+                    .filter(|_| !matches!(info.driver.as_str(), "file" | sdr_dev_demo::DRIVER))
+                {
+                    let mut device = saved.device.clone();
+                    if let Some(ppm) = cal {
+                        device["ppm"] = ppm.into();
+                    }
+                    self.rig.engine.send(Command::SetDeviceSettings(device));
+                    self.rig
+                        .engine
+                        .send(Command::SetSampleRate { hz: saved.rate });
+                    self.rig.engine.send(Command::SetFrequency {
+                        hz: saved.center_hz,
+                    });
+                }
+                self.rig.device = Some(info);
+                // Users expect a source to start playing as soon as it is chosen.
+                self.set_running(true);
+            }
+            Event::DeviceCaps {
+                sample_rates,
+                settings,
+            } => {
+                self.rig.sample_rates = sample_rates;
+                self.rig.dev_settings = settings;
+            }
+            Event::DeviceClosed => {
+                if self.rig.dec.running.is_some() {
+                    self.stop_decoder(); // its channels went with the source
+                }
+                self.rig.device = None;
+                self.rig.sample_rates.clear();
+                self.rig.dev_settings = serde_json::Value::Null;
+                self.rig.channels.clear();
+                self.rig.selected = None;
+                self.rig.vfos_requested = false;
+                self.rig.adsb = None;
+                self.rig.aircraft.clear();
+            }
+            Event::Running(on) => self.rig.running = on,
+            Event::FrequencyChanged { hz } => self.rig.center_hz = hz,
+            Event::SampleRateChanged { hz } => {
+                self.rig.rate = hz;
+                self.rig.view = View {
+                    center: 0.0,
+                    span: hz,
+                };
+                let saved = self
+                    .rig
+                    .device
+                    .as_ref()
+                    .and_then(|d| self.prefs.radios.get(&d.driver))
+                    .filter(|r| !r.vfos.is_empty() && !self.is_demo());
+                // A recording opened from a marked box: its receiver goes on the marked signal.
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some((offset_hz, settings)) = self.rig.mark.first_vfo.take() {
+                    self.rig.vfos_requested = true;
+                    self.rig.engine.send(Command::AddChannel {
+                        plugin: "radio".into(),
+                        offset_hz,
+                        settings: serde_json::to_value(settings).unwrap(),
+                    });
+                }
+                if !self.rig.vfos_requested
+                    && let Some(saved) = saved
+                {
+                    self.rig.vfos_requested = true;
+                    for (offset_hz, settings) in saved.vfos.clone() {
+                        self.rig.engine.send(Command::AddChannel {
+                            plugin: "radio".into(),
+                            offset_hz: offset_hz.clamp(-hz / 2.0, hz / 2.0),
+                            settings: serde_json::to_value(settings).unwrap(),
+                        });
+                    }
+                } else if !self.rig.vfos_requested {
+                    self.rig.vfos_requested = true;
+                    // First VFO: broadcast FM when the band looks like it (or the demo), else narrow FM.
+                    let demo = self.is_demo();
+                    let mode = if demo || (87.5e6..108e6).contains(&self.rig.center_hz) {
+                        Mode::Wfm
+                    } else {
+                        Mode::Nfm
+                    };
+                    let offset = if demo { 200e3 } else { 0.0 };
+                    let settings = RadioSettings {
+                        mode,
+                        bandwidth_hz: mode.default_bandwidth(),
+                        ..Default::default()
+                    };
+                    self.rig.step_hz = mode_info(mode).3;
+                    self.rig.engine.send(Command::AddChannel {
+                        plugin: "radio".into(),
+                        offset_hz: offset,
+                        settings: serde_json::to_value(settings).unwrap(),
+                    });
+                }
+            }
+            Event::ChannelAdded { id, plugin, .. } if plugin == "adsb" => {
+                self.rig.adsb = Some(id);
+                self.rig.adsb_pending = false;
+            }
+            Event::ChannelAdded { id, plugin, .. } if plugin == "analyser" => {
+                self.on_analyser_added(id)
+            }
+            Event::ChannelAdded { id, plugin, .. }
+                if crate::ui::decoders::def(&plugin).is_some() =>
+            {
+                self.on_decoder_added(id, &plugin)
+            }
+            Event::ChannelAdded { plugin, .. } if plugin != "radio" => {}
+            Event::ChannelAdded {
+                id,
+                offset_hz,
+                settings,
+                ..
+            } => {
+                if let Ok(settings) = serde_json::from_value(settings) {
+                    let color = theme::VFO_COLORS[(id as usize - 1) % theme::VFO_COLORS.len()];
+                    self.rig.channels.push(ChannelView {
+                        id,
+                        offset_hz,
+                        settings,
+                        level_db: -120.0,
+                        floor_db: None,
+                        squelch_open: true,
+                        digital: false,
+                        color,
+                        decoded: String::new(),
+                        wpm: 0.0,
+                        heard: Default::default(),
+                    });
+                    self.rig.selected = Some(id);
+                }
+            }
+            Event::ChannelOffset { id, offset_hz } => {
+                if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == id) {
+                    c.offset_hz = offset_hz;
+                }
+                self.on_vfo_moved(id, offset_hz);
+            }
+            Event::ChannelRemoved { id } if self.rig.adsb == Some(id) => self.rig.adsb = None,
+            Event::ChannelRemoved { id } => {
+                // The session removed it already (crashed, or the source changed): stopping must not
+                // remove it again. A source change removes newest first, so the decoder's own
+                // channels are gone before its VFO is.
+                // shortcut: an open trunk voice channel is still removed again (one error toast); clear it in TrunkState if that shows up.
+                let dec = &mut self.rig.dec;
+                dec.extra.retain(|&e| e != id);
+                let own = dec.channel == Some(id);
+                if own {
+                    dec.channel = None;
+                }
+                if own || dec.vfo == Some(id) {
+                    self.stop_decoder();
+                }
+                self.rig.channels.retain(|c| c.id != id);
+                if self.rig.selected == Some(id) {
+                    self.rig.selected = self.rig.channels.first().map(|c| c.id);
+                }
+            }
+            Event::ChannelSettings { id, settings } => {
+                if let (Some(c), Ok(s)) = (
+                    self.rig.channels.iter_mut().find(|c| c.id == id),
+                    serde_json::from_value(settings),
+                ) {
+                    c.settings = s;
+                }
+            }
+            Event::Spectrum {
+                center_hz,
+                sample_rate,
+                db,
+            } => {
+                // A frozen picture would sit at the wrong frequencies once the radio retunes.
+                if self.rig.paused
+                    && (center_hz != self.rig.center_hz || sample_rate != self.rig.rate)
+                {
+                    self.rig.paused = false;
+                }
+                self.rig.center_hz = center_hz;
+                self.rig.rate = sample_rate;
+                self.calibrate_feed(center_hz, sample_rate, &db);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.sweep_feed(center_hz, sample_rate, &db);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.emissions_feed(center_hz, sample_rate, &db);
+                if self.rig.paused {
+                    return;
+                }
+                self.rig.rate = sample_rate;
+                if self.rig.auto_range {
+                    self.update_auto_range(&db);
+                }
+                self.rig.waterfall.push_row(
+                    &db,
+                    self.rig.db_range,
+                    self.ctx.input(|i| i.max_texture_side),
+                );
+                #[cfg(not(target_arch = "wasm32"))]
+                self.rig.waterfall.stamp(center_hz, sample_rate);
+                self.rig.traces.feed((center_hz, sample_rate), &db, self.prefs.averaging);
+                self.rig.spectrum = db;
+            }
+            Event::Plugin(p) if p.kind == "level" => {
+                if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == p.source) {
+                    let db = p.payload["db"].as_f64().unwrap_or(-120.0) as f32;
+                    // Fast attack, slow release, like an analog meter.
+                    c.level_db = if db > c.level_db {
+                        db
+                    } else {
+                        c.level_db + 0.3 * (db - c.level_db)
+                    };
+                    c.floor_db = Some(match c.floor_db {
+                        Some(f) if db >= f => f + 0.02,
+                        _ => db,
+                    });
+                    c.squelch_open = p.payload["open"].as_bool().unwrap_or(true);
+                    c.digital = p.payload["digital"].as_bool().unwrap_or(false);
+                    c.heard.on_level(&p.payload);
+                }
+            }
+            Event::Plugin(p) if p.kind == "rds" => {
+                if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == p.source) {
+                    c.heard.rds = Some(p.payload);
+                }
+            }
+            Event::Plugin(p) if p.kind == "mpx" => {
+                if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == p.source) {
+                    c.heard.on_mpx(&p.payload);
+                }
+            }
+            Event::Plugin(p) if p.kind == "aircraft" => self.on_aircraft(&p.payload),
+            Event::Plugin(p) if p.kind == "analysis" => self.on_analysis(p.source, p.payload),
+            Event::Plugin(p) if p.kind == "analysis_iq" => self.on_analysis_iq(p.source, p.payload),
+            Event::Plugin(p) if p.kind == "analysis_timeout" => self.on_analysis_timeout(p.source),
+            Event::Plugin(p)
+                if matches!(
+                    p.kind.as_str(),
+                    "js8"
+                        | "ism"
+                        | "ism_raw"
+                        | "aprs"
+                        | "mesh"
+                        | "lora"
+                        | "pager"
+                        | "dtmf"
+                        | "selcall"
+                        | "digital"
+                        | "acars"
+                        | "rtty"
+                        | "navtex"
+                        | "dsc"
+                        | "ais"
+                        | "sonde"
+                        | "gnss"
+                        | "stdc"
+                        | "ft8"
+                        | "wspr"
+                        | "video"
+                        | "atv_status"
+                        | "dvbt_channel"
+                        | "dvbt_status"
+                        | "dvbt_services"
+                        | "wxsat_line"
+                        | "wxsat_status"
+                        | "cell"
+                        | "calibration"
+                        | "gsm"
+                        | "gsm_block"
+                        | "picture"
+                        | "sstv_line"
+                        | "fax_line"
+                        | "zwave"
+                        | "wmbus"
+                        | "ble_adv"
+                        | "zigbee"
+                        | "dect_base"
+                        | "dect_occupancy"
+                        | "dab_ensemble"
+                        | "dab_dls"
+                        | "dab_slide"
+                        | "dab_status"
+                        | "drm_station"
+                        | "drm_status"
+                        | "tetra_cell"
+                        | "tetra_call"
+                        | "tetra_sds"
+                        | "tetra_lip"
+                ) =>
+            {
+                self.on_decoded(&p.kind, p.payload)
+            }
+            Event::Plugin(p) if p.kind == "remote_id" => self.drones_event(&p.payload),
+            Event::Plugin(p) if p.kind == "adsb" => {
+                self.rig.adsb_messages = p.payload["messages"].as_u64().unwrap_or(0)
+            }
+            Event::Plugin(p) if p.kind == "text" => {
+                if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == p.source) {
+                    c.decoded.push_str(p.payload["text"].as_str().unwrap_or(""));
+                    c.wpm = p.payload["wpm"].as_f64().unwrap_or(0.0) as f32;
+                    // Keep the last ~20k characters.
+                    if c.decoded.len() > 24_000 {
+                        let cut = c.decoded.ceil_char_boundary(c.decoded.len() - 20_000);
+                        c.decoded.drain(..cut);
+                    }
+                }
+            }
+            Event::Plugin(_) => {}
+            Event::Error(e) => {
+                if !self.node_pairing(&e) {
+                    self.error(e)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn is_demo(&self) -> bool {
+        self.rig
+            .device
+            .as_ref()
+            .is_some_and(|d| d.driver == sdr_dev_demo::DRIVER)
+    }
+
+    /// Noise floor at the 20th percentile, top just above the strongest signal.
+    pub(crate) fn update_auto_range(&mut self, db: &[f32]) {
+        let mut sorted = db.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        let floor = sorted[sorted.len() / 5];
+        let peak = sorted[sorted.len() - 1];
+        let lo = floor - 12.0 + self.prefs.noise_shift_db;
+        let want = (lo, ((peak + 8.0).max(floor + 40.0) - self.prefs.colour_gain_db).max(lo + 10.0));
+        let k = if self.rig.waterfall.is_empty() {
+            1.0
+        } else {
+            0.05
+        };
+        self.rig.db_range.0 += k * (want.0 - self.rig.db_range.0);
+        self.rig.db_range.1 += k * (want.1 - self.rig.db_range.1);
+    }
+
+    fn handle_files(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for f in dropped {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.open_file(f.path().display().to_string());
+            #[cfg(target_arch = "wasm32")]
+            {
+                let loaded = self.loaded.clone();
+                let ctx = ctx.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let name = f
+                        .path()
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "dropped".into());
+                    if let Ok(bytes) = f.bytes_async().await {
+                        loaded.lock().unwrap().push((name, bytes));
+                        ctx.request_repaint();
+                    }
+                });
+            }
+        }
+        let loaded = std::mem::take(&mut *self.loaded.lock().unwrap());
+        for (name, bytes) in loaded {
+            self.files.add_bytes(&name, bytes);
+            self.open_file(name);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let usb = self.usb.lock().unwrap().take();
+            match usb {
+                Some(Ok(d)) => {
+                    self.rig.engine.send(Command::ListDevices);
+                    self.open_device(&d.driver, d.id);
+                }
+                Some(Err(e)) => self.toast(e, true),
+                None => {}
+            }
+        }
+    }
+
+    /// Browser: the WebUSB chooser for the radios with a driver, then the driver's start-up over WebUSB.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn connect_usb(&mut self, ctx: &egui::Context) {
+        let (usb, ctx) = (self.usb.clone(), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let ids: Vec<(u16, u16)> = sdr_dev_rtlsdr::IDS.iter().chain(sdr_dev_hackrf::IDS).copied().collect();
+            let r = match sdr_usb::request(&ids).await {
+                Ok(None) => return,
+                Ok(Some(d)) if sdr_dev_hackrf::IDS.contains(&(d.vendor_id(), d.product_id())) => sdr_dev_hackrf::connect(d).await,
+                Ok(Some(d)) => sdr_dev_rtlsdr::connect(d).await,
+                Err(e) => Err(e),
+            };
+            *usb.lock().unwrap() = Some(r);
+            ctx.request_repaint();
+        });
+    }
+
+    pub(crate) fn pick_file(&mut self, ctx: &egui::Context) {
+        let filters = ["wav", "cu8", "cs8", "cs16", "cf32", "fc32", "raw"];
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = ctx;
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("Open an IQ recording")
+                .add_filter("IQ recordings", &filters)
+                .pick_file()
+            {
+                self.open_file(path.display().to_string());
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Open an IQ recording")
+                .add_filter("IQ recordings", &filters);
+            let loaded = self.loaded.clone();
+            let ctx = ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Some(f) = dialog.pick_file().await {
+                    let bytes = f.read().await;
+                    loaded.lock().unwrap().push((f.file_name(), bytes));
+                    ctx.request_repaint();
+                }
+            });
+        }
+    }
+
+    fn keyboard(&mut self, ctx: &egui::Context) {
+        // A focused widget (text field, slider, button) owns the keys.
+        if ctx.egui_wants_keyboard_input() || ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        let (space, left, right, up, down, help, mute, esc, chans, pause) = ctx.input(|i| {
+            use egui::Key;
+            (
+                // Space+drag pans the view, so a tap acts on release (when no pan happened).
+                i.key_released(Key::Space),
+                i.key_pressed(Key::ArrowLeft),
+                i.key_pressed(Key::ArrowRight),
+                i.key_pressed(Key::ArrowUp)
+                    || i.key_pressed(Key::Plus)
+                    || i.key_pressed(Key::Equals),
+                i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::Minus),
+                i.key_pressed(Key::Questionmark) || i.key_pressed(Key::F1),
+                i.key_pressed(Key::M),
+                i.key_pressed(Key::Escape),
+                i.key_pressed(Key::C),
+                i.key_pressed(Key::P),
+            )
+        });
+        if self.rig.device.is_some() && space && !std::mem::take(&mut self.rig.space_panned) {
+            self.set_running(!self.rig.running);
+        }
+        if let Some(off) = self
+            .selected_channel()
+            .map(|c| c.offset_hz)
+            .filter(|_| left || right)
+        {
+            let f = self.rig.center_hz + off;
+            let snapped = (f / self.rig.step_hz).round() * self.rig.step_hz;
+            self.tune_to(if right {
+                snapped + self.rig.step_hz
+            } else {
+                snapped - self.rig.step_hz
+            });
+        }
+        if (up || down) && !crate::ui::freq::digit_selected(ctx) {
+            self.zoom(if up { 0.5 } else { 2.0 }, None);
+        }
+        if help {
+            self.show_help = !self.show_help;
+        }
+        if esc {
+            self.show_help = false;
+            self.show_settings = false;
+            self.show_about = false;
+            self.channels.open = false;
+        }
+        if chans && self.rig.device.is_some() {
+            self.channels.open = !self.channels.open;
+            self.channels.focus = true;
+        }
+        if mute {
+            self.toggle_mute();
+        }
+        if pause && self.rig.device.is_some() {
+            self.rig.paused = !self.rig.paused;
+        }
+    }
+
+    /// Zoom by `factor` (<1 = in), keeping `anchor` = (offset Hz, position in view −0.5..0.5) fixed,
+    /// or the selected VFO when no anchor is given.
+    pub(crate) fn zoom(&mut self, factor: f64, anchor: Option<(f64, f64)>) {
+        if self.rig.rate <= 0.0 {
+            return;
+        }
+        let new_span = (self.rig.view.span * factor).clamp(self.rig.rate / 512.0, self.rig.rate);
+        let (anchor_off, anchor_frac) = anchor.unwrap_or_else(|| {
+            let off = self
+                .selected_channel()
+                .map(|c| c.offset_hz)
+                .unwrap_or(self.rig.view.center);
+            (
+                off,
+                ((off - self.rig.view.center) / self.rig.view.span).clamp(-0.5, 0.5),
+            )
+        });
+        self.rig.view.span = new_span;
+        self.rig.view.center = anchor_off - anchor_frac * new_span;
+        self.clamp_view();
+    }
+
+    /// Tunes after a click or drag on the spectrum, honouring the snap and centring choices.
+    pub(crate) fn click_tune(&mut self, hz: f64, shift: bool, centre: bool) {
+        let step = if self.prefs.snap_clicks != shift {
+            self.rig.step_hz
+        } else {
+            10.0
+        };
+        let hz = (hz / step).round() * step;
+        let hardware = self.rig.device.as_ref().is_some_and(|d| d.driver != "file");
+        if centre && self.prefs.click_centres && hardware {
+            if let Some(id) = self.rig.selected {
+                self.rig.engine.send(Command::SetFrequency { hz });
+                self.set_offset(id, 0.0);
+                self.rig.view.center = 0.0;
+            }
+            return;
+        }
+        self.tune_to(hz);
+        if centre && self.prefs.click_centres {
+            self.rig.view.center = hz - self.rig.center_hz;
+            self.clamp_view();
+        }
+    }
+
+    pub(crate) fn clamp_view(&mut self) {
+        let lim = (self.rig.rate - self.rig.view.span) / 2.0;
+        self.rig.view.center = self.rig.view.center.clamp(-lim, lim);
+    }
+
+    fn toggle_mute(&mut self) {
+        if self.decoder_muting_selected().is_some() {
+            return; // the demod stays muted while a buzz/voice decoder runs on this receiver
+        }
+        let Some(c) = self.selected_channel() else {
+            return;
+        };
+        let (id, mut s) = (c.id, c.settings.clone());
+        match self.rig.muted_volume.take() {
+            Some(v) => s.volume = v,
+            None => {
+                self.rig.muted_volume = Some(s.volume.max(0.05));
+                s.volume = 0.0;
+            }
+        }
+        self.send_settings(id, s);
+    }
+
+    // ---------- Layout ----------
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            self.app_menu(ui);
+            ui.add_space(4.0);
+            // Start / stop: the primary action, always in the same place.
+            let (label, fill) = if self.rig.running { ("■  Stop", theme::BAD.linear_multiply(0.85)) } else { ("▶  Start", theme::GOOD.linear_multiply(0.85)) };
+            let start = egui::Button::new(RichText::new(label).size(15.0).strong().color(Color32::WHITE)).fill(fill).min_size(Vec2::new(96.0, 34.0));
+            if self.rig.device.is_some() && ui.add(start).on_hover_text(if self.rig.running { "Stop receiving: the sound stops and the spectrum freezes. Your receivers and settings stay as they are. (Space)" } else { "Start receiving from this source and play its sound. (Space)" }).clicked() {
+                self.set_running(!self.rig.running);
+            }
+
+            // Source chip.
+            let src = self.rig.device.as_ref().map(|d| d.label.clone()).unwrap_or_else(|| "Choose a source".into());
+            let icon = match self.rig.device.as_ref().map(|d| d.driver.as_str()) {
+                Some("file") => "📁",
+                Some(_) => "📡",
+                None => "○",
+            };
+            ui.menu_button(RichText::new(format!("{icon}  {src}  ⏷")).size(13.5), |ui| {
+                ui.set_min_width(220.0);
+                if ui.button("📁  Open a recording…").on_hover_text("Play back an IQ file (.wav, .cu8, .cs16, .cf32…) in this tab instead of a live radio.").clicked() {
+                    self.pick_file(ui.ctx());
+                    ui.close();
+                }
+                if ui.button("✨  Demo band").on_hover_text("A virtual radio that tunes anywhere, with signals for every decoder. No hardware needed.").clicked() {
+                    self.open_demo();
+                    ui.close();
+                }
+                #[cfg(target_arch = "wasm32")]
+                if ui.button("🔌  Connect a USB radio…").on_hover_text("Choose an RTL-SDR or HackRF plugged into this computer. Needs Chrome or Edge, and the page served over https or from localhost.").clicked() {
+                    self.connect_usb(ui.ctx());
+                    ui.close();
+                }
+                for d in self.devices.clone().into_iter().filter(|d| !matches!(d.driver.as_str(), "file" | sdr_dev_demo::DRIVER)) {
+                    if ui.button(format!("📡  {}", d.label)).on_hover_text(driver_blurb(&d.driver)).clicked() {
+                        self.open_device(&d.driver, d.id.clone());
+                        ui.close();
+                    }
+                }
+                if let Some(hint) = sdr_dev_soapy::install_hint() {
+                    ui.label(RichText::new(hint).small().color(theme::TEXT_FAINT));
+                }
+                if ui.button("🔄  Rescan devices").on_hover_text("Look again for radios: use it after plugging one in.").clicked() {
+                    self.rig.engine.send(Command::ListDevices);
+                }
+                ui.separator();
+                if ui.add_enabled(self.rig.device.is_some(), egui::Button::new("Close source")).on_hover_text("Stop this source and release the device so other programs can use it.").on_disabled_hover_text("No source is open in this tab.").clicked() {
+                    self.rig.engine.send(Command::CloseDevice);
+                    ui.close();
+                }
+
+            })
+            .response
+            .on_hover_text("The source of this tab: a radio, a recording or the demo. Click to switch to another one, rescan for radios, or close it.");
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            if self.rig.device.is_none() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    self.pi_log_button(ui);
+                });
+                return;
+            }
+            // Frequency of the VFO you are listening to.
+            let (hz, color) = self.selected_channel().map(|c| (self.rig.center_hz + c.offset_hz, theme::TEXT)).unwrap_or((self.rig.center_hz, theme::TEXT_DIM));
+            let freq_resp = ui.scope(|ui| frequency_display(ui, hz, color, self.rig.selected.is_some()));
+            if let Some(new) = freq_resp.inner {
+                self.tune_to(new);
+            }
+            freq_resp.response.on_hover_text("Listening frequency. Type a number (433.92, 7074k) and press Enter, or scroll over a digit / click its top or bottom half.");
+            if ui.add(egui::Label::new(RichText::new("Hz").color(theme::TEXT_DIM)).sense(Sense::click())).on_hover_text("Type a frequency (or just start typing digits)").clicked() {
+                crate::ui::freq::open_entry(ui.ctx());
+            }
+            if let Some(id) = self.decoder_muting_selected() {
+                // A decoder is receiving here: don't imply the user is listening to analog NFM.
+                let title = crate::ui::decoders::def(id).map_or(id, |d| d.title);
+                ui.label(RichText::new("Decoding").strong().color(theme::GOOD).size(15.0)).on_hover_text(format!("{title} is receiving on this frequency.\nThe raw analog sound is muted while it runs; stop the decoder in the Decode tab to listen."));
+            } else if let Some(c) = self.selected_channel() {
+                let (id, mut s, col) = (c.id, c.settings.clone(), c.color);
+                let (label, desc, ..) = mode_info(s.mode);
+                ui.menu_button(RichText::new(format!("{label} ⏷")).strong().color(col).size(15.0), |ui| {
+                    for m in Mode::ALL {
+                        let (l, d, ..) = mode_info(m);
+                        if ui.selectable_label(s.mode == m, RichText::new(l).strong()).on_hover_text(d).clicked() {
+                            if s.mode != m {
+                                // Same as the Listen tab's mode buttons: a typical filter and step.
+                                s.mode = m;
+                                s.bandwidth_hz = m.default_bandwidth();
+                                self.rig.step_hz = mode_info(m).3;
+                                self.send_settings(id, s.clone());
+                            }
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(format!("{desc}.\nClick to pick another mode."));
+            }
+
+            if ui.button(RichText::new("📻  Channels").size(13.5)).on_hover_text("Pick a known channel from a searchable list: airband, marine, PMR446, TETRA, amateur… The selected receiver tunes there with the right mode and filter. (C)").clicked() {
+                self.channels.open = !self.channels.open;
+                self.channels.focus = true;
+            }
+
+            ui.add_space(12.0);
+            self.signal_meter(ui);
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(6.0);
+                if theme::named(ui.add(egui::Button::new(RichText::new("?").size(15.0).strong()).min_size(Vec2::splat(30.0))).on_hover_text("How the screen works, the modes, and every keyboard and mouse shortcut. (? or F1)"), "Help").clicked() {
+                    self.show_help = !self.show_help;
+                }
+                self.pi_log_button(ui);
+                let current = self.audio_output.clone().unwrap_or("System default".into());
+                let menu = ui.menu_button(RichText::new("🎧").size(16.0), |ui| {
+                    ui.label(RichText::new("Sound output").small().color(theme::TEXT_DIM));
+                    if ui.selectable_label(self.audio_output.is_none(), "System default").on_hover_text("Follow the output chosen in your operating system's sound settings.").clicked() {
+                        self.set_audio_output(None);
+                        ui.close();
+                    }
+                    for name in sdr_audio::outputs() {
+                        if ui.selectable_label(self.audio_output.as_deref() == Some(&name), &name).on_hover_text("Play the sound of every tab through this device.").clicked() {
+                            self.set_audio_output(Some(name));
+                            ui.close();
+                        }
+                    }
+                });
+                theme::named(menu.response.on_hover_text(format!("Sound output: {current}.\nClick to choose the speakers or headphones. Applies to every tab.")), "Sound output");
+                if self.decoder_muting_selected().is_some() {
+                    // Keep the demod silent for as long as the decoder runs: a retune, the slider
+                    // or M can leave a stray volume, so force it back here every frame.
+                    if let Some(c) = self.selected_channel().filter(|c| c.settings.volume != 0.0) {
+                        let (id, mut s) = (c.id, c.settings.clone());
+                        s.volume = 0.0;
+                        self.send_settings(id, s);
+                    }
+                    ui.add(egui::Label::new(RichText::new("🔇").size(16.0)).sense(Sense::hover())).on_hover_text("Muted while a decoder is receiving on this frequency. Stop the decoder in the Decode tab to hear the radio again.");
+                } else if let Some(c) = self.selected_channel() {
+                    let (id, mut s) = (c.id, c.settings.clone());
+                    let (speaker, mute_tip) = if s.volume == 0.0 { ("🔇", "Unmute the selected receiver, back to its previous volume. (M)") } else { ("🔊", "Mute the selected receiver. Other receivers keep playing. (M)") };
+                    if ui.add(egui::Slider::new(&mut s.volume, 0.0..=2.0).show_value(false)).on_hover_text("Volume of the selected receiver (up to 200 %). Each receiver has its own volume, so you can balance several signals. M mutes.").changed() {
+                        self.rig.muted_volume = None;
+                        self.send_settings(id, s);
+                    }
+                    if ui.add(egui::Button::new(RichText::new(speaker).size(16.0)).frame(false)).on_hover_text(mute_tip).clicked() {
+                        self.toggle_mute();
+                    }
+                }
+            });
+        });
+    }
+
+    /// Horizontal signal meter in dBFS. Click to set the squelch at that level.
+    fn signal_meter(&mut self, ui: &mut egui::Ui) {
+        let Some(c) = self.selected_channel() else {
+            return;
+        };
+        let (id, level, open, mut s) = (c.id, c.level_db, c.squelch_open, c.settings.clone());
+        let (lo, hi) = (-120.0f32, 0.0f32);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(200.0, 30.0), Sense::click_and_drag());
+        let p = ui.painter_at(rect);
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + 4.0),
+            egui::pos2(rect.right(), rect.top() + 14.0),
+        );
+        p.rect_filled(bar, 0.0, theme::BG);
+        let frac = |db: f32| ((db - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let filled = egui::Rect::from_min_max(
+            bar.min,
+            egui::pos2(bar.left() + bar.width() * frac(level), bar.bottom()),
+        );
+        // Red/amber only near full scale, where the radio starts to distort.
+        let col = if !open {
+            theme::TEXT_FAINT
+        } else if level > -3.0 {
+            theme::BAD
+        } else if level > -10.0 {
+            theme::WARN
+        } else {
+            theme::GOOD
+        };
+        p.rect_filled(filled, 0.0, col);
+        if let Some(sq) = s.squelch_db {
+            let x = bar.left() + bar.width() * frac(sq);
+            p.line_segment(
+                [
+                    egui::pos2(x, bar.top() - 3.0),
+                    egui::pos2(x, bar.bottom() + 3.0),
+                ],
+                Stroke::new(2.0, theme::ACCENT),
+            );
+        }
+        let status = if level > -3.0 {
+            format!("Signal {level:.0} dBFS · too strong, lower the gain")
+        } else if open {
+            format!("Signal {level:.0} dBFS")
+        } else {
+            format!("Signal {level:.0} dBFS · squelched")
+        };
+        p.text(
+            egui::pos2(rect.left(), rect.bottom()),
+            egui::Align2::LEFT_BOTTOM,
+            status,
+            egui::FontId::proportional(11.0),
+            theme::TEXT_DIM,
+        );
+        if let Some(pos) = resp
+            .interact_pointer_pos()
+            .filter(|_| resp.clicked() || resp.dragged())
+        {
+            s.squelch_db = Some(lo + (pos.x - bar.left()) / bar.width() * (hi - lo));
+            self.send_settings(id, s);
+        }
+        resp.on_hover_text("Signal strength in the selected receiver, in dBFS (0 = the strongest the radio can take).\nGreen is fine. Amber or red near 0 means the radio is overloaded: lower the gain in the Radio tab.\nClick or drag on the bar to set the squelch: audio is muted while the signal is below the blue marker.");
+    }
+
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::settings::SideTab;
+        if self.side_tab == SideTab::Sources {
+            self.sources_section(ui);
+            return;
+        }
+        let Some(c) = self.selected_channel() else {
+            ui.label(RichText::new("Waiting for the source…").color(theme::TEXT_DIM));
+            return;
+        };
+        let (id, mut s, color) = (c.id, c.settings.clone(), c.color);
+        match self.side_tab {
+            SideTab::Listen | SideTab::Sources => {}
+            SideTab::Receivers => {
+                self.receivers_section(ui);
+                return;
+            }
+            SideTab::Radio => {
+                self.source_picker(ui);
+                if !self.rig.sample_rates.is_empty() || self.rig.dev_settings.is_object() {
+                    self.receiver_section(ui);
+                } else {
+                    ui.label(RichText::new("A recording has no radio settings: its frequency and sample rate were fixed when it was made.").color(theme::TEXT_DIM));
+                }
+                return;
+            }
+            SideTab::Decode => {
+                self.decoders_section(ui);
+                return;
+            }
+        }
+
+        theme::section_help(
+            ui,
+            "Mode",
+            "How the sound is carried on the radio wave. Pick the one the station uses: FM for broadcast and walkie-talkies, AM for aircraft and shortwave broadcast, USB/LSB for hams and HF utility, CW for Morse.",
+        );
+        egui::Grid::new("modes").spacing([6.0, 6.0]).show(ui, |ui| {
+            for (i, m) in Mode::ALL.into_iter().enumerate() {
+                let (label, desc, ..) = mode_info(m);
+                let selected = s.mode == m;
+                let btn = egui::Button::new(RichText::new(label).strong().color(if selected {
+                    Color32::WHITE
+                } else {
+                    theme::TEXT
+                }))
+                .fill(if selected {
+                    color.linear_multiply(0.55)
+                } else {
+                    theme::RAISED
+                })
+                .min_size(Vec2::new(56.0, 30.0));
+                let tip = format!("{desc}.\nSwitches the selected receiver to {label} and picks a typical filter width and tuning step for it.");
+                if ui.add(btn).on_hover_text(tip).clicked() && !selected {
+                    s.mode = m;
+                    s.bandwidth_hz = m.default_bandwidth();
+                    self.rig.step_hz = mode_info(m).3;
+                }
+                if i % 4 == 3 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.label(
+            RichText::new(mode_info(s.mode).1)
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+
+        theme::section_help(
+            ui,
+            "Filter width",
+            "How much of the band around the frequency you hear. Match the channel: too wide adds noise and neighbouring stations, too narrow muffles or garbles the voice.",
+        );
+        ui.horizontal_wrapped(|ui| {
+            for &bw in mode_info(s.mode).2 {
+                let label = if bw >= 1e3 {
+                    format!("{} kHz", bw / 1e3)
+                } else {
+                    format!("{bw} Hz")
+                };
+                if ui
+                    .selectable_label((s.bandwidth_hz - bw).abs() < 1.0, label)
+                    .on_hover_text("A common filter width for this mode. Wider lets in more of the signal (fuller sound, but more noise and neighbours); narrower cuts noise and stations next door.")
+                    .clicked()
+                {
+                    s.bandwidth_hz = bw;
+                }
+            }
+        });
+        let mut khz = s.bandwidth_hz / 1e3;
+        if ui
+            .add(egui::Slider::new(&mut khz, 0.1..=250.0).logarithmic(true).suffix(" kHz").max_decimals(2))
+            .on_hover_text("Any filter width for the selected receiver. Wider lets more of the signal in; narrower cuts noise and interference. Too narrow makes voices muffled or garbled. You can also drag the receiver's edges in the spectrum.")
+            .changed()
+        {
+            s.bandwidth_hz = khz * 1e3;
+        }
+
+        theme::section_help(
+            ui,
+            "Squelch",
+            "Keeps the receiver quiet until something is actually transmitted, so you are not listening to hiss between calls.",
+        );
+        let mut on = s.squelch_db.is_some();
+        if ui
+            .checkbox(&mut on, "Mute when there is no signal")
+            .on_hover_text("Silences the hiss between transmissions, so you only hear someone when they talk. Starts just above the current noise level; fine-tune it with the threshold below.")
+            .changed()
+        {
+            // Just above the noise: silent between transmissions, open as soon as someone talks.
+            s.squelch_db = on.then(|| {
+                self.selected_channel()
+                    .and_then(|c| c.floor_db)
+                    .map(|f| (f + 6.0).round())
+                    .unwrap_or(-60.0)
+            });
+        }
+        if let Some(sq) = &mut s.squelch_db {
+            ui.add(
+                egui::Slider::new(sq, -120.0..=0.0)
+                    .suffix(" dBFS")
+                    .text("threshold"),
+            )
+            .on_hover_text("Sound plays only while the signal is stronger than this. Set it just above the noise (watch the signal meter at the top, or click the meter to set it there). Too high and weak stations stay silent; too low and the hiss comes back.");
+        }
+        if s.mode == Mode::Nfm {
+            ui.checkbox(&mut s.mute_digital, "Mute on digital radio reception")
+                .on_hover_text("Silences the harsh buzz of digital voice (DMR, dPMR, NXDN, P25, YSF, D-Star, M17) on this frequency, so you only hear analog speech. To hear what digital radios say, use Digital voice in Decode instead.");
+            if s.mute_digital && self.selected_channel().is_some_and(|c| c.digital) {
+                ui.label(RichText::new("Muted: digital voice on this frequency").small().color(theme::WARN));
+            }
+        }
+
+        if let Some(c) = self.selected_channel() {
+            crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
+            if s.mode == Mode::Wfm && s.sca != Sca::Off {
+                crate::ui::sound::mpx_view(ui, &c.heard);
+            }
+        }
+        crate::ui::sound::controls(ui, &mut s);
+
+        if s.mode == Mode::Cw {
+            theme::section_help(
+                ui,
+                "Tone pitch",
+                "Morse is a carrier switched on and off; the receiver turns it into a beep at this pitch.",
+            );
+            ui.add(egui::Slider::new(&mut s.cw_pitch_hz, 300.0..=1200.0).suffix(" Hz"))
+                .on_hover_text("Pitch of the beep you hear for Morse. Pick whatever is comfortable; 600–800 Hz is common.");
+        }
+
+        theme::section_help(
+            ui,
+            "Tuning step",
+            "How far the frequency moves per arrow key or snapped click. Channels sit on a fixed grid, so match it and every step lands on a channel.",
+        );
+        egui::ComboBox::from_id_salt("step")
+            .selected_text(fmt_hz(self.rig.step_hz))
+            .show_ui(ui, |ui| {
+                for (st, tip) in [
+                    (10.0, "Very fine tuning"),
+                    (100.0, "SSB, CW and digital modes on shortwave"),
+                    (1e3, "General shortwave browsing"),
+                    (5e3, "AM broadcast and shortwave stations"),
+                    (8.33e3, "European airband channels"),
+                    (12.5e3, "NFM: PMR446, marine, business radio"),
+                    (25e3, "Airband and wide NFM channels"),
+                    (100e3, "FM broadcast stations"),
+                ] {
+                    ui.selectable_value(&mut self.rig.step_hz, st, fmt_hz(st))
+                        .on_hover_text(tip);
+                }
+            })
+            .response
+            .on_hover_text("How far one step moves the selected receiver: the ⬅ / ➡ keys tune by one step, and clicks in the spectrum snap to it when snapping is on (Settings › Tuning, or hold Shift). Changing the mode picks a typical step: 100 kHz for broadcast FM, 12.5 kHz for NFM, 100 Hz for SSB and CW.")
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Tuning step"));
+
+        if Some(&s) != self.selected_channel().map(|c| &c.settings) {
+            self.send_settings(id, s);
+        }
+    }
+
+    /// The receivers (VFOs) on this source: select, remove, transcribe, add.
+    fn receivers_section(&mut self, ui: &mut egui::Ui) {
+        self.source_picker(ui);
+        theme::section(ui, "Receivers (VFO)");
+        ui.label(
+            RichText::new(
+                "Each receiver (VFO, variable-frequency oscillator) listens to its own frequency inside the band the radio sees. You hear all of them together.",
+            )
+            .small()
+            .color(theme::TEXT_DIM),
+        );
+        let mut remove = None;
+        let mut select = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut transcribe = None;
+        for c in &self.rig.channels {
+            let sel = self.rig.selected == Some(c.id);
+            let frame = egui::Frame::new()
+                .fill(if sel { theme::HOVER } else { theme::RAISED })
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .stroke(if sel {
+                    Stroke::new(1.0, c.color)
+                } else {
+                    Stroke::NONE
+                });
+            // Sense on the scope (registered before its contents) so the ✖ button inside stays clickable.
+            let r = ui
+                .scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+                    frame.show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (dot, _) =
+                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().rect_filled(
+                                egui::Rect::from_center_size(dot.center(), Vec2::splat(9.0)),
+                                0.0,
+                                c.color,
+                            );
+                            ui.label(
+                                RichText::new(fmt_hz(self.rig.center_hz + c.offset_hz)).monospace(),
+                            );
+                            ui.label(
+                                RichText::new(mode_info(c.settings.mode).0)
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if self.rig.channels.len() > 1
+                                        && theme::named(
+                                            trash(ui).on_hover_text("Remove this receiver: stop listening to it."),
+                                            "Remove receiver",
+                                        )
+                                        .clicked()
+                                    {
+                                        remove = Some(c.id);
+                                    }
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    if crate::ui::transcribe::row_button(ui, self.rig.stt.is_on(c.id)) {
+                                        transcribe = Some(c.id);
+                                    }
+                                },
+                            );
+                        });
+                    })
+                })
+                .response
+                .on_hover_text("Click to select this receiver: the mode, filter, squelch and volume controls then act on it. In the spectrum, drag its coloured band to move it and drag its edges to change the bandwidth.");
+            if r.clicked() {
+                select = Some(c.id);
+            }
+        }
+        if let Some(id) = select {
+            self.rig.selected = Some(id);
+            if let Some(c) = self.selected_channel() {
+                self.rig.step_hz = mode_info(c.settings.mode).3;
+            }
+        }
+        if let Some(id) = remove {
+            self.rig.engine.send(Command::RemoveChannel { id });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(id) = transcribe {
+            self.toggle_transcribe(id);
+        }
+        if ui
+            .button("➕  Add receiver")
+            .on_hover_text(
+                "Listen to another signal at the same time. The new receiver appears in the middle of the view with the current mode; drag it onto a signal.",
+            )
+            .clicked()
+        {
+            self.add_vfo(self.rig.view.center);
+        }
+    }
+
+    fn decoders_section(&mut self, ui: &mut egui::Ui) {
+        self.decode_catalogue(ui);
+    }
+
+    /// Morse on (selected VFO to CW) or off (every CW VFO back to USB).
+    pub(crate) fn toggle_cw(&mut self, on_now: bool) {
+        if on_now {
+            let cw: Vec<(u32, RadioSettings)> = self
+                .rig
+                .channels
+                .iter()
+                .filter(|c| c.settings.mode == Mode::Cw)
+                .map(|c| (c.id, c.settings.clone()))
+                .collect();
+            for (id, mut s) in cw {
+                s.mode = Mode::Usb;
+                s.bandwidth_hz = s.mode.default_bandwidth();
+                self.send_settings(id, s);
+            }
+        } else if let Some(c) = self.selected_channel() {
+            // Where you tuned and how loud, but nothing else left over from listening.
+            let (id, mut s) = (c.id, crate::ui::decoders::decoder_receiver(&c.settings));
+            s.mode = Mode::Cw;
+            s.bandwidth_hz = s.mode.default_bandwidth();
+            self.send_settings(id, s);
+            self.show_decoder = true;
+        }
+    }
+
+    /// Only one decoder or tool runs at a time: stops every running one.
+    pub(crate) fn stop_decoders(&mut self) {
+        // Closing these stops them (the radio goes back) on the next frame.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.stop_monitors();
+            self.radar.open = false;
+        }
+        if self.rig.adsb.is_some() || self.rig.adsb_pending {
+            self.stop_adsb();
+        }
+        if self
+            .rig
+            .channels
+            .iter()
+            .any(|c| c.settings.mode == Mode::Cw)
+        {
+            self.toggle_cw(true);
+        }
+        self.show_analysis = false;
+        if self.rig.dec.running.is_some() {
+            self.stop_decoder();
+        }
+    }
+
+    /// Searchable list of well-known channels; picking one tunes the selected VFO.
+    fn channel_picker(&mut self, ctx: &egui::Context) {
+        if !self.channels.open || self.rig.device.is_none() {
+            return;
+        }
+        if self.channels.all.is_empty() {
+            self.reload_channels();
+        }
+        let mut open = true;
+        let (mut pick, mut edit, mut delete): (Option<sdr_ch_radio::presets::Preset>, _, _) =
+            (None, None, None);
+        self.managed_window(ctx, "channels", "Channels", &mut open, [460.0, 560.0], |app, ui| {
+                app.channel_editor(ui);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(app.rig.selected.is_some(), egui::Button::new("⭐  Save as channel").small()).on_hover_text("Save the selected receiver (frequency, mode, filter, squelch and decoder) to your channel list").clicked() {
+                        app.draft_from_receiver();
+                    }
+                    app.channel_files(ui);
+                });
+                let picker = &mut app.channels;
+                let search = ui.add(egui::TextEdit::singleline(&mut picker.query).hint_text("Search: name, service or MHz (e.g. \"marine 16\", \"121.5\", \"sine\")").desired_width(f32::INFINITY)).on_hover_text("Filter the list by name, service or frequency. Enter tunes to the first match.");
+                if std::mem::take(&mut picker.focus) {
+                    search.request_focus();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.selectable_label(picker.group.is_none(), "All").on_hover_text("Show channels from every group").clicked() {
+                        picker.group = None;
+                    }
+                    for g in &picker.groups {
+                        if ui.selectable_label(picker.group.as_ref() == Some(g), g).on_hover_text(format!("Show only {g} channels")).clicked() {
+                            picker.group = Some(g.clone());
+                        }
+                    }
+                });
+                #[cfg(not(target_arch = "wasm32"))]
+                ui.horizontal(|ui| {
+                    if ui.small_button("✏  Edit my channels…").on_hover_text("Opens the folder with your channel lists (*.jsonl, one channel per line). Add your own channels there, change or hide built-in ones. A copy of the built-in list (built-in.jsonl.txt) is saved next to it to copy from.").clicked() {
+                        match crate::ui::channel_lists::export_builtin(&picker.store) {
+                            Ok(dir) => crate::ui::channel_lists::reveal(&dir),
+                            Err(e) => picker.problems = vec![format!("Could not create the channel folder: {e}")],
+                        }
+                    }
+                    if ui.small_button("🔄  Reload").on_hover_text("Read your channel files again after editing them").clicked() {
+                        (picker.all, picker.problems) = sdr_ch_radio::presets::load(&picker.store);
+                        picker.groups = sdr_ch_radio::presets::groups(&picker.all);
+                    }
+                });
+                ui.separator();
+                if !picker.problems.is_empty() {
+                    let n = picker.problems.len();
+                    ui.colored_label(theme::WARN, format!("⚠ {n} line(s) in your channel files were skipped"))
+                        .on_hover_text(picker.problems.join("\n"));
+                }
+                // Owned: the scan controls below need the app mutably.
+                let hits: Vec<sdr_ch_radio::presets::Preset> = sdr_ch_radio::presets::search(&picker.all, picker.group.as_deref(), &picker.query).into_iter().cloned().collect();
+                if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && let Some(first) = hits.first() {
+                    pick = Some((*first).clone());
+                }
+                app.chanscan_controls(ui, &hits.iter().collect::<Vec<_>>());
+                ui.separator();
+                if hits.is_empty() {
+                    ui.label(RichText::new("No channel matches. Type a frequency in the display at the top to tune anywhere.").color(theme::TEXT_FAINT));
+                }
+                let row_h = 40.0;
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, hits.len(), |ui, range| {
+                    for preset in &hits[range] {
+                        let (label, ..) = mode_info(preset.mode);
+                        let resp = ui
+                            .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
+                                ui.set_min_size(Vec2::new(ui.available_width(), row_h - 4.0));
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(RichText::new(&preset.name).strong().color(theme::TEXT));
+                                        let note = if preset.note.is_empty() { preset.group.to_string() } else { format!("{} · {}", preset.group, preset.note) };
+                                        ui.label(RichText::new(note).small().color(theme::TEXT_DIM));
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(RichText::new(label).small().strong().color(theme::ACCENT));
+                                        let f = match preset.range {
+                                            Some((to, step)) => format!("{} – {} / {}", fmt_hz(preset.hz), fmt_hz(to), fmt_hz(step)),
+                                            None => fmt_hz(preset.hz),
+                                        };
+                                        ui.label(RichText::new(f).monospace().color(theme::TEXT));
+                                    });
+                                });
+                            })
+                            .response;
+                        if resp.hovered() {
+                            ui.painter().rect_filled(resp.rect, 0.0, theme::RAISED.linear_multiply(0.5));
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("✏  Edit…").clicked() {
+                                edit = Some((*preset).clone());
+                            }
+                            if ui.button("🗑  Delete").on_hover_text("Built-in channels are hidden; your own are removed").clicked() {
+                                delete = Some((*preset).clone());
+                            }
+                        });
+                        if resp.on_hover_text("Tune the selected receiver here, with the right mode and filter width. Right-click to edit or delete.").clicked() {
+                            pick = Some((*preset).clone());
+                        }
+                    }
+                });
+        });
+        self.channels.open = open;
+        if let Some(preset) = pick {
+            self.channels.scan = None; // a channel picked by hand ends the scan
+            self.apply_preset(&preset);
+        }
+        if let Some(p) = edit {
+            self.channels.draft = Some(crate::ui::channel_lists::Draft::of(&p, true));
+        }
+        if let Some(p) = delete {
+            self.delete_channel(&p);
+        }
+    }
+
+    fn apply_preset(&mut self, preset: &sdr_ch_radio::presets::Preset) {
+        if preset.name.contains("ADS-B") {
+            self.start_adsb();
+            return;
+        }
+        if self.rig.selected.is_none() {
+            self.add_vfo(0.0);
+            self.toast(
+                "Added a receiver; pick the channel again once it appears",
+                false,
+            );
+            return;
+        }
+        if let Some(c) = self.selected_channel() {
+            let (id, mut s) = (c.id, c.settings.clone());
+            s.mode = preset.mode;
+            s.bandwidth_hz = preset.bandwidth_hz.min(self.rig.rate * 0.9);
+            s.squelch_db = preset.squelch_db.or(s.squelch_db);
+            self.send_settings(id, s);
+        }
+        self.tune_to(preset.hz);
+        if let Some(d) = preset.decoder.as_deref().and_then(crate::ui::decoders::def) {
+            self.start_decoder(d.id);
+            self.tune_to(preset.hz); // the decoder tunes to its own band first
+        }
+        let note = if preset.note.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", preset.note)
+        };
+        self.toast(
+            format!("{}  {}{note}", preset.name, fmt_hz(preset.hz)),
+            false,
+        );
+    }
+
+    /// Decoded text of the VFOs that have a decoder (Morse in CW mode), one tab each.
+    fn decoder_panel(&mut self, ui: &mut egui::Ui) {
+        let decoding: Vec<u32> = self
+            .rig
+            .channels
+            .iter()
+            .filter(|c| c.settings.mode == Mode::Cw)
+            .map(|c| c.id)
+            .collect();
+        if !self.decoder_tab.is_some_and(|t| decoding.contains(&t)) {
+            self.decoder_tab = self
+                .rig
+                .selected
+                .filter(|s| decoding.contains(s))
+                .or(decoding.first().copied());
+        }
+        let center = self.rig.center_hz;
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("DECODED TEXT")
+                    .small()
+                    .strong()
+                    .color(theme::TEXT_DIM),
+            );
+            ui.add_space(8.0);
+            for c in self
+                .rig
+                .channels
+                .iter()
+                .filter(|c| decoding.contains(&c.id))
+            {
+                let speed = if c.wpm > 0.0 {
+                    format!(" · {:.0} WPM", c.wpm)
+                } else {
+                    String::new()
+                };
+                let label =
+                    RichText::new(format!("Morse  {}{speed}", fmt_hz(center + c.offset_hz))).color(
+                        if self.decoder_tab == Some(c.id) {
+                            c.color
+                        } else {
+                            theme::TEXT_DIM
+                        },
+                    );
+                if ui
+                    .selectable_label(self.decoder_tab == Some(c.id), label)
+                    .on_hover_text("Morse decoded from this receiver. Click to show it.")
+                    .clicked()
+                {
+                    self.decoder_tab = Some(c.id);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("✖")
+                    .on_hover_text("Hide this panel (bring it back from the status bar)")
+                    .clicked()
+                {
+                    self.show_decoder = false;
+                }
+                if ui
+                    .small_button("Clear")
+                    .on_hover_text("Erase the text decoded so far from this receiver")
+                    .clicked()
+                {
+                    clear = true;
+                }
+                if let Some(c) = self
+                    .rig
+                    .channels
+                    .iter()
+                    .find(|c| Some(c.id) == self.decoder_tab)
+                    && ui
+                        .small_button("Copy")
+                        .on_hover_text("Copy the text to the clipboard")
+                        .clicked()
+                {
+                    ui.ctx().copy_text(c.decoded.clone());
+                }
+            });
+        });
+        ui.add_space(4.0);
+        let tab = self.decoder_tab;
+        if let Some(c) = self.rig.channels.iter_mut().find(|c| Some(c.id) == tab) {
+            if clear {
+                c.decoded.clear();
+            }
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                if c.decoded.trim().is_empty() {
+                    ui.label(RichText::new("Listening… Tune the receiver onto a Morse signal (a steady line keyed on and off in the waterfall). Letters appear here as they are decoded; the speed is learned automatically.").color(theme::TEXT_FAINT));
+                } else {
+                    ui.add(egui::Label::new(RichText::new(&c.decoded).monospace().size(16.0).color(theme::TEXT)).wrap());
+                }
+            });
+        }
+    }
+
+    /// Hardware controls. Shown only for settings the device reports, so each driver gets the right subset.
+    fn receiver_section(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Radio hardware");
+        let mut s = self.rig.dev_settings.clone();
+        let mut hand_ppm = None;
+        let mut changed = false;
+        egui::Grid::new("receiver").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+            if !self.rig.sample_rates.is_empty() {
+                ui.label("View width").on_hover_text(VIEW_WIDTH_TIP);
+                egui::ComboBox::from_id_salt("rate").selected_text(fmt_hz(self.rig.rate)).show_ui(ui, |ui| {
+                    for r in self.rig.sample_rates.clone() {
+                        if ui.selectable_label((r - self.rig.rate).abs() < 1.0, crate::ui::nodes::rate_label(&self.rig, r)).clicked() {
+                            self.rig.engine.send(Command::SetSampleRate { hz: r });
+                        }
+                    }
+                }).response.on_hover_text(VIEW_WIDTH_TIP).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "View width (sample rate)"));
+                ui.end_row();
+            }
+            if let Some(gains) = s["gains_db"].as_array().map(|g| g.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>()).filter(|g| !g.is_empty()) {
+                ui.label("Gain").on_hover_text(GAIN_TIP);
+                ui.vertical(|ui| {
+                    let mut auto = s["gain_db"].is_null();
+                    if s["has_auto_gain"].as_bool().unwrap_or(true) && ui.checkbox(&mut auto, "Automatic").on_hover_text("Let the radio pick its own gain. Easy, but manual gain usually does better on weak signals: turn this off and use the slider.").changed() {
+                        s["gain_db"] = if auto { serde_json::Value::Null } else { serde_json::json!(gains[gains.len() / 2]) };
+                        changed = true;
+                    }
+                    if let Some(g) = s["gain_db"].as_f64() {
+                        let mut idx = gains.iter().position(|v| *v >= g - 0.05).unwrap_or(gains.len() - 1);
+                        let label = format!("{:.1} dB", gains[idx]);
+                        let resp = ui.add(egui::Slider::new(&mut idx, 0..=gains.len() - 1).show_value(false).text(label)).on_hover_text(GAIN_TIP);
+                        if resp.changed() {
+                            s["gain_db"] = serde_json::json!(gains[idx]);
+                            changed = true;
+                        }
+                        // Measured on a Mini SDR: at 89 dB its own USB link raised the noise every
+                        // 756 samples by ~7 dB; at 60 dB it was clean.
+                        // shortcut: 75 dB is between the two measurements; refine with more radios.
+                        if g > 75.0 && self.rig.device.as_ref().is_some_and(|d| d.driver == "msi2500") {
+                            ui.label(RichText::new("⚠  Above about 75 dB this radio picks up interference from its own USB link, which hides weak signals and fakes busy ones. Try 50–70 dB.").small().color(theme::WARN));
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+            // HackRF-style separate gain stages.
+            for (key, label, max, step, help) in [
+                ("lna_db", "RF gain", 40, 8, "Low-noise amplifier at the antenna (0–40 dB). Raise it first for weak signals."),
+                ("vga_db", "IF gain", 62, 2, "Baseband amplifier after the mixer (0–62 dB). Use it to fill the display once RF gain is set."),
+            ] {
+                if let Some(mut v) = s[key].as_u64() {
+                    let tip = format!("{help}\nIf the signal meter turns red or ghost signals appear across the waterfall, lower it.");
+                    ui.label(label).on_hover_text(&tip);
+                    if ui.add(egui::Slider::new(&mut v, 0..=max).step_by(step as f64).suffix(" dB")).on_hover_text(&tip).changed() {
+                        s[key] = v.into();
+                        changed = true;
+                    }
+                    ui.end_row();
+                }
+            }
+            if let Some(mut on) = s["amp"].as_bool() {
+                let tip = "Extra RF amplifier. Helps very weak signals, but strong nearby stations will overload it: turn it off if the signal meter goes red.";
+                ui.label("Preamp").on_hover_text(tip);
+                if ui.checkbox(&mut on, "+14 dB").on_hover_text(tip).changed() {
+                    s["amp"] = on.into();
+                    changed = true;
+                }
+                ui.end_row();
+            }
+            if let Some(mut ppm) = s["ppm"].as_i64() {
+                let tip = "Crystal error in parts per million. If stations sit slightly off their known frequency, adjust until they line up. Drag sideways or click to type; most dongles need -5 to +5 ppm, cheap ones up to about 50.";
+                ui.label("Correction").on_hover_text(tip);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::DragValue::new(&mut ppm).range(-200..=200).suffix(" ppm")).on_hover_text(tip).changed() {
+                        s["ppm"] = ppm.into();
+                        changed = true;
+                        hand_ppm = Some(ppm);
+                    }
+                    if ui.small_button("Calibrate…").on_hover_text("Measure the error against a known signal or a phone mast, and keep the correction for this dongle").clicked() {
+                        self.rig.calibrate.open = true;
+                    }
+                });
+                ui.end_row();
+            }
+            if let Some(ds) = s["direct_sampling"].as_u64() {
+                let tip = "Direct sampling receives HF (below ~14 MHz) without the tuner. Needs a dongle with an HF input, e.g. RTL-SDR Blog V3: use the Q input. Leave Off for VHF/UHF.";
+                ui.label("Shortwave").on_hover_text(tip);
+                let names = ["Off", "I input", "Q input (Blog V3)"];
+                egui::ComboBox::from_id_salt("ds").selected_text(names[ds.min(2) as usize]).show_ui(ui, |ui| {
+                    for (i, n) in names.iter().enumerate() {
+                        if ui.selectable_label(ds == i as u64, *n).clicked() && ds != i as u64 {
+                            s["direct_sampling"] = i.into();
+                            changed = true;
+                        }
+                    }
+                }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Shortwave"));
+                ui.end_row();
+            }
+            if let Some(mut on) = s["bias_tee"].as_bool() {
+                let tip = "Sends DC power up the antenna cable for an active antenna or LNA. Leave off for passive antennas: it can damage equipment that is not designed for it.";
+                ui.label("Antenna power").on_hover_text(tip);
+                if ui.checkbox(&mut on, "Bias tee").on_hover_text(tip).changed() {
+                    s["bias_tee"] = on.into();
+                    changed = true;
+                }
+                ui.end_row();
+            }
+            if let Some(lo) = s["converter_hz"].as_f64() {
+                let tip = "A converter in front of the radio: an LNB on a satellite dish, or an up-converter for shortwave. Frequencies are then shown and typed as the real ones. QO-100: 9750 MHz LNB (needs an LNB power injector; the bias tee is too weak).";
+                static KINDS: std::sync::OnceLock<Vec<sdr_catalog::Converter>> = std::sync::OnceLock::new();
+                let kinds = KINDS.get_or_init(|| sdr_catalog::load_once("converters"));
+                ui.label("Converter").on_hover_text(tip);
+                ui.horizontal(|ui| {
+                    let name = kinds.iter().find(|k| (k.hz - lo).abs() < 1.0).map_or("Custom", |k| k.name.as_str());
+                    egui::ComboBox::from_id_salt("converter").selected_text(name).show_ui(ui, |ui| {
+                        for k in kinds {
+                            let (n, hz) = (k.name.as_str(), k.hz);
+                            if ui.selectable_label((hz - lo).abs() < 1.0, n).clicked() {
+                                s["converter_hz"] = hz.into();
+                                changed = true;
+                            }
+                        }
+                    }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Converter"));
+                    let mut mhz = lo / 1e6;
+                    if ui.add(egui::DragValue::new(&mut mhz).speed(1.0).range(-100_000.0..=100_000.0).suffix(" MHz")).on_hover_text("Real frequency minus the radio's frequency: the LNB's LO, or minus the up-converter's LO").changed() {
+                        s["converter_hz"] = (mhz * 1e6).into();
+                        changed = true;
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        if let Some(t) = s["tuner"].as_str().filter(|t| !t.is_empty()) {
+            ui.label(
+                egui::RichText::new(format!("Tuner chip: {t}"))
+                    .small()
+                    .color(theme::TEXT_FAINT),
+            );
+        }
+        if changed {
+            self.rig.dev_settings = s.clone();
+            self.rig.engine.send(Command::SetDeviceSettings(s));
+        }
+        if let Some(ppm) = hand_ppm {
+            self.keep_correction(ppm, "set by hand".into());
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        // Right side first, so the key hints only get the space that is left and never overlap it.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.rig.rate > 0.0 && self.rig.device.is_some() {
+                    let txt = format!(
+                        "Centre {}  ·  {:.3} MS/s  ·  {} per bin  ·  {:.1}× zoom",
+                        fmt_hz(self.rig.center_hz),
+                        self.rig.rate / 1e6,
+                        fmt_hz(self.rig.rate / self.rig.fft_size as f64),
+                        self.rig.rate / self.rig.view.span
+                    );
+                    ui.label(RichText::new(txt).size(11.5).color(theme::TEXT_DIM)).on_hover_text("Centre: the frequency the hardware is tuned to (middle of the band).\nMS/s: sample rate, which sets the view width.\nPer bin: the finest detail the spectrum shows (Settings › Display › Resolution).\nZoom: how far in you are; double-click the spectrum to zoom out fully.");
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.rig.device.is_some() && self.rig.rate > 0.0 {
+                    self.record_button(ui);
+                }
+                if self.rig.device.is_some() {
+                    if ui.add(egui::Button::selectable(!self.prefs.hide_colours, "🎨  Colours")).on_hover_text("Show or hide the waterfall colour controls under the waterfall (Spectrum tab): colour gain to make weak signals stand out, and noise darkness").clicked() {
+                        self.prefs.hide_colours = !self.prefs.hide_colours;
+                        self.save_prefs();
+                    }
+                    let (label, tip) = if self.rig.paused { ("▶  Resume display", "Let the spectrum and waterfall move again (P)") } else { ("⏸  Pause display", "Freeze the spectrum and waterfall to study them; sound keeps playing (P)") };
+                    if ui.add(egui::Button::selectable(self.rig.paused, label)).on_hover_text(tip).clicked() {
+                        self.rig.paused = !self.rig.paused;
+                    }
+                }
+                if !self.show_decoder && self.rig.channels.iter().any(|c| c.settings.mode == Mode::Cw) && ui.small_button("Show decoded text").on_hover_text("Bring back the panel with the decoded Morse text").clicked() {
+                    self.show_decoder = true;
+                }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let hints: &[(&str, &str, &str)] = if self.rig.device.is_some() {
+                    &[
+                        ("Click", "tune", "Click a signal in the spectrum or waterfall to tune the selected receiver to it. Clicking another receiver selects it."),
+                        ("Drag", "move receiver · edges = bandwidth", "Drag a receiver's coloured band to move it; drag its edges to make the filter wider or narrower. Drag it to the left or right edge of the view to keep scrolling onto frequencies that are off-screen."),
+                        ("Scroll", "zoom", "Scroll over the spectrum to zoom in and out around the mouse. Double-click to see the whole band again."),
+                        ("Space + drag", "pan · ruler tunes", "Hold Space (or the right mouse button) and drag the spectrum to slide the view sideways when zoomed in. Hold Space and drag the frequency ruler at the bottom to tune the selected receiver to follow the pointer."),
+                        ("Right-click", "marker", "Right-click the spectrum to put a marker there; its frequency and level are listed under the waterfall. Right-click a marker to remove it."),
+                        #[cfg(not(target_arch = "wasm32"))]
+                        (crate::ui::mark::MARK_KEY, "mark a signal", "Hold Option (Alt) and drag a box around a signal in the waterfall, even one that has already gone: the last minute of radio is kept. Then measure and look it up, or open it as a recording to listen and decode. P freezes the waterfall while you aim."),
+                        ("⬅ ➡", "step", "Arrow keys tune the selected receiver down or up by one tuning step (Listen tab)."),
+                        ("Space", "start/stop", "Tap Space to start or stop receiving."),
+                        ("P", "pause display", "P freezes the spectrum and waterfall so you can study them; sound keeps playing."),
+                        ("?", "help", "? or F1 opens the help with every shortcut."),
+                    ]
+                } else {
+                    &[("?", "help", "? or F1 opens the help with every keyboard and mouse shortcut.")]
+                };
+                let font = egui::FontId::proportional(11.5);
+                for (key, what, tip) in hints {
+                    // Roughly how wide this hint is; drop the rest when it would not fit.
+                    let w = ui.fonts_mut(|f| f.layout_no_wrap(format!(" {key}  {what}"), font.clone(), theme::TEXT).size().x) + 22.0;
+                    if w > ui.available_width() {
+                        break;
+                    }
+                    ui.label(RichText::new(format!(" {key} ")).monospace().size(11.0).color(theme::TEXT).background_color(theme::RAISED)).on_hover_text(*tip);
+                    ui.label(RichText::new(*what).size(11.5).color(theme::TEXT_DIM)).on_hover_text(*tip);
+                    ui.add_space(6.0);
+                }
+            });
+        });
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        // Pis appear and disappear on the network; look again now and then while choosing.
+        if cfg!(not(target_arch = "wasm32")) && self.now - self.last_scan > 4.0 {
+            self.last_scan = self.now;
+            self.rig.engine.send(Command::ListDevices);
+        }
+        let width = 640.0f32.min(ui.available_width() - 32.0);
+        let in_use = self.devices_in_use();
+        let radios: Vec<DeviceInfo> = self
+            .devices
+            .iter()
+            .filter(|d| !matches!(d.driver.as_str(), "file" | sdr_dev_demo::DRIVER))
+            .cloned()
+            .collect();
+        let mut action: Option<Result<DeviceInfo, u8>> = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.08).max(20.0));
+                ui.label(RichText::new("RustSDR").size(40.0).strong().color(theme::TEXT));
+                ui.add_space(4.0);
+                ui.label(RichText::new("Explore the radio spectrum. Choose where the signal comes from to begin.").size(16.0).color(theme::TEXT_DIM));
+                ui.add_space(26.0);
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("YOUR RADIOS").small().strong().color(theme::TEXT_DIM));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("🔄  Rescan").on_hover_text("Look for newly plugged-in devices").clicked() {
+                                self.rig.engine.send(Command::ListDevices);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    theme::card().show(ui, |ui| {
+                        ui.set_width(width - 26.0);
+                        if radios.is_empty() {
+                            ui.label(RichText::new("No radio found").strong().color(theme::TEXT));
+                            ui.label(RichText::new("Plug in an RTL-SDR, HackRF or Mini SDR (MSi2500), then press Rescan. Meanwhile, try the demo below.").color(theme::TEXT_DIM));
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        if ui.button("🔌  Connect a USB radio…").on_hover_text("Choose an RTL-SDR or HackRF plugged into this computer. Needs Chrome or Edge, and the page served over https or from localhost.").clicked() {
+                            self.connect_usb(ui.ctx());
+                        }
+                        if ui.small_button("🔍  Radio not listed or not working? Diagnose…").on_hover_text("Make a report on the connected USB radios, to send to the developers so a driver can be added").clicked() {
+                            self.diagnose.open = true;
+                        }
+                        for (i, d) in radios.iter().enumerate() {
+                            if i > 0 {
+                                ui.separator();
+                            }
+                            let busy = in_use.contains(&d.id);
+                            let tip = if busy { "This radio is already open in another tab. Switch to that tab to use it, or close it there first." } else { "Open this radio in this tab and start receiving." };
+                            let row = theme::clickable(ui, egui::Frame::new().inner_margin(6), !busy, &format!("Open {}", d.label), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(driver_icon(&d.driver)).size(22.0));
+                                    ui.vertical(|ui| {
+                                        ui.label(RichText::new(&d.label).strong().color(theme::TEXT));
+                                        ui.label(RichText::new(driver_blurb(&d.driver)).small().color(theme::TEXT_DIM));
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let (txt, col) = if busy { ("Open in another tab", theme::TEXT_FAINT) } else { ("Open  ›", theme::ACCENT) };
+                                        ui.label(RichText::new(txt).strong().color(col));
+                                    });
+                                });
+                            });
+                            if row.on_hover_text(tip).clicked() {
+                                action = Some(Ok(d.clone()));
+                            }
+                        }
+                    });
+                    ui.add_space(22.0);
+                    ui.label(RichText::new("OTHER WAYS TO START").small().strong().color(theme::TEXT_DIM));
+                    ui.add_space(4.0);
+                    ui.columns(2, |cols| {
+                        let open_tip = format!("Choose an IQ file (.wav, .cu8, .cs8, .cs16, .cf32) and play it back as if it were a live radio. ({})", crate::ui::settings::cmd("O"));
+                        let cards = [
+                            ("📁", "Open a recording", "IQ files from SDR++, SDRangel, gqrx, rtl_sdr or hackrf_transfer. Or drop a file anywhere.", open_tip.as_str()),
+                            ("✨", "Try the demo", "A virtual radio with FM, airband, Morse, aircraft, ships, pagers and more. No hardware needed.", "Open the demo radio to learn the controls: it tunes anywhere and every decoder in the Decode tab has something to show."),
+                        ];
+                        for (k, (ui, (icon, title, body, tip))) in cols.iter_mut().zip(cards).enumerate() {
+                            let resp = theme::clickable(ui, theme::card(), true, title, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.set_height(86.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(icon).size(24.0));
+                                    ui.label(RichText::new(title).size(16.0).strong().color(theme::TEXT));
+                                });
+                                ui.add(egui::Label::new(RichText::new(body).color(theme::TEXT_DIM)).wrap());
+                            });
+                            if resp.on_hover_text(tip).clicked() {
+                                action = Some(Err(k as u8));
+                            }
+                        }
+                    });
+                    ui.add_space(12.0);
+                    if self.path_row(ui, "Or type a path:") {
+                        action = Some(Err(2));
+                    }
+                    if cfg!(not(target_arch = "wasm32")) {
+                        self.node_row(ui, "Or a Raspberry Pi (rustsdr-node):");
+                        if self.rtltcp_row(ui, "Or a radio on the network (rtl_tcp):") {
+                            action = Some(Err(3));
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Or watch for drones with this computer's Bluetooth, no radio needed:").color(theme::TEXT_DIM));
+                            if ui.button("Drones…").on_hover_text("Open the drone list: Remote ID heard by this computer's Bluetooth or, on Linux, a Wi-Fi dongle in monitor mode").clicked() {
+                                self.drones.show = true;
+                            }
+                        });
+                    }
+                });
+            });
+        });
+        if let Some(a) = action {
+            self.start_source(ui.ctx(), a);
+        }
+    }
+
+    /// Opens what the start page or the new-source page picked: a radio, or 0 = choose a file,
+    /// 1 = the demo, 2 = the typed path, 3 = the typed rtl_tcp address.
+    fn start_source(&mut self, ctx: &egui::Context, a: Result<DeviceInfo, u8>) {
+        match a {
+            Ok(d) => self.open_device(&d.driver, d.id),
+            Err(0) => self.pick_file(ctx),
+            Err(1) => self.open_demo(),
+            Err(3) => self.open_device("rtltcp", self.net_addr.trim().to_string()),
+            Err(_) => self.open_file(self.path.trim().to_string()),
+        }
+    }
+
+    /// The typed-path row; true when Open (or Enter) was pressed.
+    fn path_row(&mut self, ui: &mut egui::Ui, label: &str) -> bool {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).color(theme::TEXT_DIM));
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(ui.available_width() - 70.0).hint_text("capture.cu8?rate=2048000&freq=100e6")).on_hover_text("Path to an IQ file on this computer. If the file does not say its sample rate and frequency, add them: ?rate=2048000&freq=100e6. Press Enter to open.");
+            ui.button("Open").on_hover_text("Open the file typed on the left").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+        })
+        .inner
+    }
+
+    /// The rtl_tcp address row; true when Connect (or Enter) was pressed.
+    fn rtltcp_row(&mut self, ui: &mut egui::Ui, label: &str) -> bool {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).color(theme::TEXT_DIM));
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.net_addr).desired_width(ui.available_width() - 80.0).hint_text("host:1234")).on_hover_text("Address of an rtl_tcp server, e.g. 192.168.1.20:1234: a radio plugged into another computer that shares it with rtl_tcp or rustsdr rtl-tcp. Press Enter to connect.");
+            ui.add_enabled(!self.net_addr.trim().is_empty(), egui::Button::new("Connect")).on_hover_text("Connect to the rtl_tcp server and use its radio like a local one").on_disabled_hover_text("Type the server's address on the left first").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+        })
+        .inner
+    }
+
+    /// The page of a source added with ➕ Add source: what a source is, the ones already open, and
+    /// every way to add one, each saying when you would use it.
+    fn new_source_page(&mut self, ui: &mut egui::Ui) {
+        if cfg!(not(target_arch = "wasm32")) && self.now - self.last_scan > 4.0 {
+            self.last_scan = self.now;
+            self.rig.engine.send(Command::ListDevices);
+        }
+        let width = 880.0f32.min(ui.available_width() - 32.0);
+        // The other sources: (index, title, device id).
+        let others: Vec<(usize, String, Option<String>)> = (0..self.rigs.len())
+            .filter(|&i| i != self.active)
+            .filter_map(|i| self.rigs[i].as_ref().map(|r| (i, r.title(), r.device.as_ref().map(|d| d.id.clone()))))
+            .collect();
+        let radios: Vec<DeviceInfo> = self
+            .devices
+            .iter()
+            .filter(|d| !matches!(d.driver.as_str(), "file" | sdr_dev_demo::DRIVER))
+            .cloned()
+            .collect();
+        let (mut action, mut show, mut cancel): (Option<Result<DeviceInfo, u8>>, Option<usize>, bool) = (None, None, false);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    ui.add_space(24.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Add a source").size(26.0).strong().color(theme::TEXT));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Cancel").on_hover_text("Go back without adding a source").clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new("A source is where the signal comes from: a radio, a recording, or a radio on another computer. Every source keeps receiving in the background while you look at another one, so you can record aircraft on one radio while you listen to FM on a second, or compare two antennas.").color(theme::TEXT_DIM)).wrap());
+                    let open: Vec<&str> = others.iter().filter(|o| o.2.is_some()).map(|o| o.1.as_str()).collect();
+                    if !open.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(format!("Open now: {}", open.join("  ·  "))).small().color(theme::TEXT_DIM));
+                    }
+                    ui.add_space(16.0);
+                    ui.columns(2, |cols| {
+                        source_card(&mut cols[0], "local", "📡", "A radio on this computer", "A USB radio plugged in here: RTL-SDR, HackRF or Mini SDR. Each radio can be open in one source at a time.", |ui| {
+                            if radios.is_empty() {
+                                ui.label(RichText::new("No radio found. Plug one in (directly, not through an unpowered hub); it appears here by itself.").color(theme::TEXT));
+                            }
+                            for d in &radios {
+                                let busy = others.iter().find(|o| o.2.as_deref() == Some(d.id.as_str()));
+                                let row = theme::clickable(ui, egui::Frame::new().inner_margin(6), true, &format!("Open {}", d.label), |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(driver_icon(&d.driver)).size(22.0));
+                                        ui.vertical(|ui| {
+                                            ui.label(RichText::new(&d.label).strong().color(theme::TEXT));
+                                            ui.add(egui::Label::new(RichText::new(driver_blurb(&d.driver)).small().color(theme::TEXT_DIM)).wrap());
+                                            if busy.is_some() {
+                                                ui.label(RichText::new("Already open · show it  ›").small().strong().color(theme::ACCENT));
+                                            } else {
+                                                ui.label(RichText::new("Open  ›").small().strong().color(theme::ACCENT));
+                                            }
+                                        });
+                                    });
+                                });
+                                let tip = if busy.is_some() { "This radio is already open in another source: go there." } else { "Open this radio in this source and start receiving." };
+                                if row.on_hover_text(tip).clicked() {
+                                    match busy {
+                                        Some(o) => show = Some(o.0),
+                                        None => action = Some(Ok(d.clone())),
+                                    }
+                                }
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.small_button("🔄  Rescan").on_hover_text("Look for newly plugged-in devices").clicked() {
+                                    self.rig.engine.send(Command::ListDevices);
+                                }
+                                if ui.small_button("🔍  Not listed? Diagnose…").on_hover_text("Make a report on the connected USB radios, to send to the developers so a driver can be added").clicked() {
+                                    self.diagnose.open = true;
+                                }
+                            });
+                        });
+                        if cfg!(not(target_arch = "wasm32")) {
+                            source_card(&mut cols[1], "local", "🌐", "A radio on another computer", "The radio is somewhere else: a Raspberry Pi running rustsdr-node next to your antenna (Pis on this network appear under the radios by themselves), or any computer sharing a radio with rtl_tcp.", |ui| {
+                                self.node_row(ui, "Raspberry Pi:");
+                                if self.rtltcp_row(ui, "rtl_tcp server:") {
+                                    action = Some(Err(3));
+                                }
+                            });
+                        }
+                    });
+                    ui.columns(2, |cols| {
+                        source_card(&mut cols[0], "file", "📁", "A recording", "An IQ file made with RustSDR, SDR++, SDRangel, gqrx, rtl_sdr or hackrf_transfer. It plays like a live radio, so every decoder works on it: good for looking at a catch again. You can also drop a file on the window.", |ui| {
+                            if ui.button("Choose a file…").on_hover_text(format!("Choose an IQ file (.wav, .cu8, .cs8, .cs16, .cf32). ({})", crate::ui::settings::cmd("O"))).clicked() {
+                                action = Some(Err(0));
+                            }
+                            if self.path_row(ui, "or its path:") {
+                                action = Some(Err(2));
+                            }
+                        });
+                        source_card(&mut cols[1], "file", "✨", "The demo radio", "A virtual radio with FM, airband, Morse, aircraft, ships, pagers and more. Good for learning the controls; it can stay open next to a real radio.", |ui| {
+                            if ui.button("Open the demo").clicked() {
+                                action = Some(Err(1));
+                            }
+                        });
+                    });
+                    if cfg!(not(target_arch = "wasm32")) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("No radio at all? This computer's Bluetooth can watch for drones (Remote ID):").color(theme::TEXT_DIM));
+                            if ui.button("Drones…").clicked() {
+                                self.drones.show = true;
+                            }
+                        });
+                    }
+                });
+            });
+        });
+        let me = self.active;
+        if let Some(a) = action {
+            self.start_source(ui.ctx(), a);
+        } else if let Some(i) = show {
+            // Go to the source that has the radio and drop this empty one.
+            self.switch_to(i);
+            self.close_rig(me);
+        } else if cancel {
+            self.close_rig(me);
+        }
+    }
+
+    /// Device ids open in any tab.
+    fn devices_in_use(&self) -> Vec<String> {
+        self.rigs
+            .iter()
+            .flatten()
+            .chain([&self.rig])
+            .filter_map(|r| r.device.as_ref().map(|d| d.id.clone()))
+            .collect()
+    }
+
+    pub(crate) fn switch_to(&mut self, i: usize) {
+        if i == self.active || i >= self.rigs.len() {
+            return;
+        }
+        let next = self.rigs[i].take().expect("inactive tabs hold their rig");
+        self.rigs[self.active] = Some(std::mem::replace(&mut self.rig, next));
+        self.active = i;
+    }
+
+    pub(crate) fn add_rig(&mut self) {
+        self.rigs.push(Some(Rig::new(&self.files, &self.ctx)));
+        self.switch_to(self.rigs.len() - 1);
+        self.side_tab = crate::ui::settings::SideTab::Sources;
+        self.side_hidden = false;
+    }
+
+    /// Close a tab, which stops its engine and releases its device. The last tab goes back to the welcome screen.
+    fn close_rig(&mut self, i: usize) {
+        if self.rigs.len() == 1 {
+            self.rig.engine.send(Command::CloseDevice);
+            return;
+        }
+        if i == self.active {
+            self.switch_to(if i > 0 { i - 1 } else { 1 });
+        }
+        self.rigs.remove(i);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.schedule.tab_closed(i);
+        if self.active > i {
+            self.active -= 1;
+        }
+    }
+
+    /// Events from the tabs in the background: they keep running (and playing) while hidden.
+    fn poll_background(&mut self, dt: f64) {
+        for i in 0..self.rigs.len() {
+            let Some(mut r) = self.rigs[i].take() else {
+                continue;
+            };
+            std::mem::swap(&mut self.rig, &mut r);
+            self.in_background = true;
+            for ev in self.rig.engine.poll(dt) {
+                self.apply(ev);
+            }
+            // Monitors and scans keep going too (none of these draws): logs, alerts, and a
+            // finished scan handing the radio back.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.activity_frame();
+                self.sweep_poll();
+            }
+            self.dvbt_poll();
+            self.dab_poll();
+            self.fpv_poll();
+            self.dvscan_poll();
+            self.in_background = false;
+            std::mem::swap(&mut self.rig, &mut r);
+            self.rigs[i] = Some(r);
+        }
+    }
+
+    /// The row under the top bar: the side panel's tabs.
+    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::settings::SideTab;
+        ui.horizontal_centered(|ui| {
+            let n = self.rigs.len();
+            let sources = if n > 1 { format!("🔌 Sources ({n})") } else { "🔌 Sources".into() };
+            for (tab, label, tip) in [
+                (SideTab::Sources, sources, "The radios and recordings that are open: switch between them, close one, or add another. All of them keep receiving in the background."),
+                (SideTab::Radio, "📡 Radio".to_string(), "The radio hardware: gain, view width (sample rate), frequency correction and antenna power. Recordings have none of these."),
+                (SideTab::Receivers, "🎧 Receivers (VFO)".to_string(), "The receivers on this source (other radio apps call them VFOs): select, add, remove, transcribe."),
+                (SideTab::Listen, "🔊 Listen".to_string(), "What you hear: mode, filter width, squelch and tuning step for the selected receiver."),
+                (SideTab::Decode, "🔍 Decode".to_string(), "Turn signals into data: aircraft on a map (ADS-B), Morse to text, and \"What is this signal?\". One decoder runs at a time."),
+            ] {
+                let on = self.side_tab == tab && !self.side_hidden;
+                let r = ui
+                    .add(egui::Button::selectable(on, label).min_size(Vec2::new(96.0, 26.0)))
+                    .on_hover_text(format!("{tip}\n\nClick the open tab again to hide the panel; click any tab to show it."));
+                if r.clicked() {
+                    self.side_hidden = on;
+                    self.side_tab = tab;
+                }
+            }
+        });
+    }
+
+    /// Top of the Radio tab: switch to another open source (or add one) without going to Sources.
+    fn source_picker(&mut self, ui: &mut egui::Ui) {
+        let titles: Vec<String> = (0..self.rigs.len())
+            .map(|i| if i == self.active { self.rig.title() } else { self.rigs[i].as_ref().map_or_else(String::new, Rig::title) })
+            .collect();
+        let mut pick = None;
+        theme::section(ui, "Source");
+        egui::ComboBox::from_id_salt("source-pick")
+            .width(ui.available_width())
+            .selected_text(&titles[self.active])
+            .show_ui(ui, |ui| {
+                for (i, t) in titles.iter().enumerate() {
+                    if ui.selectable_label(i == self.active, t).clicked() {
+                        pick = Some(i);
+                    }
+                }
+                ui.separator();
+                if ui.selectable_label(false, "➕  Add source…").clicked() {
+                    pick = Some(usize::MAX);
+                }
+            })
+            .response
+            .on_hover_text("The radio or recording these settings belong to. Pick another open source to switch to it; all of them keep receiving in the background.")
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Source"));
+        match pick {
+            Some(usize::MAX) => self.add_rig(),
+            Some(i) => self.switch_to(i),
+            None => {}
+        }
+        ui.add_space(6.0);
+    }
+
+    /// The Sources tab: every open radio or recording, one row each, and Add source.
+    fn sources_section(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Sources");
+        ui.label(RichText::new("Each source is a separate radio or recording. All of them keep receiving and playing in the background; click one to show it.").small().color(theme::TEXT_DIM));
+        ui.vertical(|ui| {
+            let mut action = None;
+            for i in 0..self.rigs.len() {
+                let rig = if i == self.active {
+                    &self.rig
+                } else {
+                    self.rigs[i].as_ref().expect("inactive tab")
+                };
+                let playing = rig.running && rig.device.is_some();
+                let color = theme::VFO_COLORS[i % theme::VFO_COLORS.len()];
+                let sel = i == self.active;
+                let frame = egui::Frame::new()
+                    .fill(if sel { theme::HOVER } else { theme::RAISED })
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .stroke(if sel { Stroke::new(1.0, color) } else { Stroke::NONE });
+                // Sense on the scope (registered before its contents) so the 🗑 button inside stays clickable.
+                let r = ui
+                    .scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+                        frame.show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            // 🗑 first (right edge), then the title shortened with … into what is left.
+                            let row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+                            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if theme::named(
+                                    trash(ui).on_hover_text("Close this source: stops it and releases the device. Closing the last one goes back to the start page."),
+                                    "Close source",
+                                )
+                                .clicked()
+                                {
+                                    action = Some((i, true));
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    if let Some((col, tip)) = crate::ui::nodes::health(rig) {
+                                        let (dot, resp) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                        ui.painter().circle_filled(dot.center(), 4.0, col);
+                                        resp.on_hover_text(tip);
+                                    }
+                                    ui.label(RichText::new(if playing { "🔊" } else { "🔇" }).color(if playing { color } else { theme::TEXT_DIM }));
+                                    ui.add(egui::Label::new(RichText::new(rig.title()).color(if sel { theme::TEXT } else { theme::TEXT_DIM })).truncate());
+                                });
+                            });
+                        })
+                    })
+                    .response
+                    .on_hover_text("Click to show this source. 🔊 means it is playing.");
+                if r.clicked() && action.is_none() {
+                    action = Some((i, false));
+                }
+                ui.add_space(4.0);
+            }
+            ui.add_space(4.0);
+            if ui
+                .button("➕  Add source")
+                .on_hover_text(format!("Open another device or recording and use it at the same time. ({})", crate::ui::settings::cmd("T")))
+                .clicked()
+            {
+                self.add_rig();
+            }
+            match action {
+                Some((i, true)) => self.close_rig(i),
+                Some((i, false)) => self.switch_to(i),
+                None => {}
+            }
+        });
+    }
+
+    fn help_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_help;
+        egui::Window::new("How RustSDR works").open(&mut open).collapsible(false).resizable(false).default_width(540.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            ui.label(RichText::new("Settings are saved automatically; change or reset them under ☰ › Settings.").color(theme::TEXT_DIM));
+            ui.separator();
+            ui.label(RichText::new("The screen").strong());
+            ui.label("The top half is the spectrum: signal strength (up) across frequency (left to right). The bottom half is the waterfall: the same picture scrolling down over time, so you can spot signals that come and go.");
+            ui.add_space(6.0);
+            ui.label(RichText::new("Receivers").strong());
+            ui.label("A receiver (other radio apps call it a VFO) is a listening point you place on a signal; the coloured band shows what it hears. Click a signal to tune to it, drag the band to move it, and drag its edges to change the bandwidth. Add more receivers to listen to several signals at once.");
+            ui.add_space(6.0);
+            ui.label(RichText::new("Modes").strong());
+            egui::Grid::new("help_modes").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                for m in Mode::ALL {
+                    let (l, d, ..) = mode_info(m);
+                    ui.label(RichText::new(l).strong());
+                    ui.label(d);
+                    ui.end_row();
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new("Keyboard and mouse").strong());
+            egui::Grid::new("help_keys").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                for (k, d) in [
+                    ("Space (tap)", "Start / stop"),
+                    ("⬅ / ➡", "Tune down / up by one step"),
+                    ("⬆ / ⬇  or  + / −", "Zoom in / out"),
+                    ("Scroll on the spectrum", "Zoom around the mouse"),
+                    ("Space + drag  or  right-drag", "Pan the view"),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (crate::ui::mark::MARK_KEY, "Box a signal in the waterfall (last minute kept): look it up or open it as a recording"),
+                    ("Scroll on a digit", "Change that digit of the frequency"),
+                    ("Click the signal meter", "Set the squelch level"),
+                    ("M", "Mute / unmute"),
+                    ("C", "Channel picker (airband, marine, PMR…)"),
+                    ("0–9 / Enter", "Type a frequency: 433.92, 7074k, 1.09G"),
+                    ("? or F1", "This help"),
+                ] {
+                    ui.label(RichText::new(k).monospace());
+                    ui.label(d);
+                    ui.end_row();
+                }
+            });
+        });
+        self.show_help = open;
+    }
+
+    fn toasts(&mut self, ctx: &egui::Context) {
+        self.toasts.retain(|t| t.until > self.now);
+        if self.toasts.is_empty() {
+            return;
+        }
+        egui::Area::new(egui::Id::unique("toasts"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -40.0))
+            .show(ctx, |ui| {
+                for t in &self.toasts {
+                    egui::Frame::new()
+                        .fill(theme::RAISED)
+                        .stroke(Stroke::new(
+                            1.0,
+                            if t.error { theme::BAD } else { theme::BORDER },
+                        ))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_max_width(420.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  {}",
+                                    if t.error { "⚠" } else { "✔" },
+                                    t.text
+                                ))
+                                .color(if t.error {
+                                    theme::BAD
+                                } else {
+                                    theme::TEXT
+                                }),
+                            );
+                        });
+                    ui.add_space(6.0);
+                }
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+}
+
+/// Per-user config folder for RustSDR (settings, map tile cache).
+pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
+    let home = std::env::home_dir()?;
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA").map(Into::into).unwrap_or(home)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(Into::into)
+            .unwrap_or(home.join(".config"))
+    };
+    Some(base.join("rustsdr"))
+}
+
+/// Writes `path.tmp`, then renames it over `path`: a crash mid-write never leaves half a file.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = tmp_path(path);
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// `path` with `.tmp` added (settings.json.tmp).
+pub(crate) fn tmp_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".tmp");
+    p.into()
+}
+
+/// Settings kept between runs: the sound output and, per kind of radio, how it was last used.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Prefs {
+    audio_output: Option<String>,
+    /// Waterfall colours with automatic brightness: how many dB lower the hottest colour starts
+    /// (weak signals look brighter), and how far the dark end moves up (hides noise) or down.
+    pub(crate) colour_gain_db: f32,
+    pub(crate) noise_shift_db: f32,
+    /// Keep the last minute of raw radio, to mark a signal after it has gone (Option-drag). Off by
+    /// default: it costs work on the radio's thread for every block.
+    pub(crate) keep_iq: bool,
+    /// Hide the colour controls under the waterfall (🎨 Colours in the status bar).
+    pub(crate) hide_colours: bool,
+    /// Spectrum: keep each frequency's highest level (a second line), and average this many
+    /// frames into the main line (0 or 1 = off).
+    pub(crate) peak_hold: bool,
+    pub(crate) averaging: u8,
+    /// Clicking the spectrum recentres the view on the new frequency.
+    pub(crate) click_centres: bool,
+    /// Clicks snap to the tuning step instead of the exact mouse position.
+    pub(crate) snap_clicks: bool,
+    /// Play the raw analog demod while a data-only decoder (ADS-B, pager, FT8…) runs. Off by
+    /// default so those modes don't hiss; voice/broadcast decoders always replace the analog sound.
+    pub(crate) hear_data_audio: bool,
+    radios: std::collections::HashMap<String, RadioPrefs>,
+    /// Frequency correction per dongle ("driver:id"), applied whenever that dongle opens.
+    pub(crate) calibrations: std::collections::HashMap<String, crate::ui::calibrate::Calibration>,
+    /// Trunked systems' channel tables (channel number → downlink Hz), by system key.
+    pub(crate) trunk_tables: std::collections::BTreeMap<String, std::collections::BTreeMap<u16, f64>>,
+    pub(crate) ai: sdr_ai::Config,
+    /// Where the user is (lat, lon), for satellite passes and Doppler.
+    pub(crate) location: Option<(f64, f64)>,
+    /// Satellites (NORAD numbers) with a pass alarm.
+    pub(crate) sat_alarms: Vec<u64>,
+    /// Background decoding jobs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) schedule: Vec<crate::ui::schedule::Job>,
+    /// rustsdr-node addresses typed on the start page (mDNS finds the others).
+    pub(crate) nodes: Vec<String>,
+    /// Digital voice: talkgroups and radios the user named, prioritised or locked out.
+    pub(crate) talkgroups: Vec<crate::ui::talkgroups::Entry>,
+    /// Country of the DMR repeater list.
+    pub(crate) dmr_country: Option<String>,
+    /// Digital voice scan list.
+    pub(crate) scan_list: Vec<crate::ui::dvscan::ScanEntry>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) net: crate::ui::network::NetPrefs,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) stt: crate::ui::transcribe::SttPrefs,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) tx: crate::ui::transmit::TxPrefs,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) mcp: crate::ui::assistants::McpPrefs,
+    /// The Monitor's overnight watch list.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) watch: crate::ui::watch::WatchPrefs,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct RadioPrefs {
+    center_hz: f64,
+    rate: f64,
+    device: serde_json::Value,
+    vfos: Vec<(f64, RadioSettings)>,
+}
+
+impl Prefs {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn path() -> Option<std::path::PathBuf> {
+        Some(config_dir()?.join("settings.json"))
+    }
+
+    /// The browser build keeps settings in localStorage under this key.
+    #[cfg(target_arch = "wasm32")]
+    const KEY: &str = "rustsdr.settings";
+
+    /// The saved settings, or defaults and an error for the user when the file is damaged (it is
+    /// moved aside to settings.json.bad first, so the next save does not destroy it).
+    fn load() -> (Self, Option<String>) {
+        #[cfg(target_arch = "wasm32")]
+        let saved = crate::ui::channel_lists::local_storage()
+            .and_then(|s| s.get_item(Self::KEY).ok().flatten())
+            .map(String::into_bytes);
+        #[cfg(not(target_arch = "wasm32"))]
+        let saved = Self::path().and_then(|p| std::fs::read(p).ok());
+        match saved.map(|b| serde_json::from_slice(&b)) {
+            None => (Self::default(), None),
+            Some(Ok(p)) => (p, None),
+            #[cfg(target_arch = "wasm32")]
+            Some(Err(_)) => (Self::default(), None),
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(Err(e)) => {
+                let path = Self::path().expect("read above");
+                let bad = path.with_extension("json.bad");
+                let kept = match std::fs::rename(&path, &bad) {
+                    Ok(()) => format!("it was kept as {}", bad.display()),
+                    Err(e) => format!("could not keep a copy ({e})"),
+                };
+                (Self::default(), Some(format!("Your settings could not be read ({e}), so defaults are used; {kept}.")))
+            }
+        }
+    }
+
+    fn write(json: &str) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        return crate::ui::channel_lists::local_storage()
+            .and_then(|s| s.set_item(Self::KEY, json).ok())
+            .ok_or_else(|| "Could not save settings in the browser's storage".to_string());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = Self::path().ok_or("Could not save settings: no config folder")?;
+            path.parent()
+                .and_then(|d| std::fs::create_dir_all(d).ok())
+                .and_then(|_| write_atomic(&path, json.as_bytes()).ok())
+                .ok_or_else(|| format!("Could not save settings to {}", path.display()))
+        }
+    }
+
+    fn remember(&mut self, rig: &Rig) {
+        let Some(dev) = rig.device.as_ref().filter(|d| {
+            !matches!(d.driver.as_str(), "file" | sdr_dev_demo::DRIVER) && rig.rate > 0.0
+        }) else {
+            return;
+        };
+        let vfos = rig
+            .channels
+            .iter()
+            .map(|c| (c.offset_hz, c.settings.clone()))
+            .collect();
+        self.radios.insert(
+            dev.driver.clone(),
+            RadioPrefs {
+                center_hz: rig.center_hz,
+                rate: rig.rate,
+                device: rig.dev_settings.clone(),
+                vfos,
+            },
+        );
+    }
+}
+
+impl App {
+    /// Forget every saved setting and reopen the current source with its defaults.
+    fn reset_settings(&mut self) {
+        // The directory is the user's own data, not a setting.
+        let talkgroups = std::mem::take(&mut self.prefs.talkgroups);
+        self.prefs = Prefs { talkgroups, ..Default::default() };
+        self.set_audio_output(None);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.apply_network();
+        self.rig.fft_size = 4096;
+        self.rig.engine.send(Command::SetFftSize(4096));
+        self.rig.auto_range = true;
+        self.rig.step_hz = 12.5e3;
+        if let Some(d) = self.rig.device.clone() {
+            self.rig.engine.send(Command::CloseDevice);
+            self.open_device(&d.driver, d.id);
+        }
+        self.saved_prefs.clear();
+        self.toast("Settings reset to defaults", false);
+    }
+
+    fn reset_dialog(&mut self, ctx: &egui::Context) {
+        if !self.confirm_reset {
+            return;
+        }
+        let mut choice = None;
+        egui::Modal::new(egui::Id::unique("reset")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new("Reset all settings?").size(17.0).strong());
+            ui.add_space(6.0);
+            ui.label("Forgets the saved frequency, gain, sample rate and receivers of every radio, and the sound output. The current source reopens with its defaults.");
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new("Reset").strong().color(Color32::WHITE)).fill(theme::BAD)).on_hover_text("Forget every saved setting now. This cannot be undone.").clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Cancel").on_hover_text("Keep your settings (Esc)").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    choice = Some(false);
+                }
+            });
+        });
+        if let Some(reset) = choice {
+            self.confirm_reset = false;
+            if reset {
+                self.reset_settings();
+            }
+        }
+    }
+}
+
+impl App {
+    /// Writes the settings file when something changed. Tests (no audio) never touch it.
+    pub(crate) fn save_prefs(&mut self) {
+        if !self.audio_enabled {
+            return;
+        }
+        self.prefs.audio_output = self.audio_output.clone();
+        self.prefs.remember(&self.rig);
+        for rig in self.rigs.iter().flatten() {
+            self.prefs.remember(rig);
+        }
+        let json = serde_json::to_string_pretty(&self.prefs).unwrap_or_default();
+        if json != self.saved_prefs {
+            if let Err(e) = Prefs::write(&json) {
+                self.error(e);
+            }
+            self.saved_prefs = json;
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.save_prefs();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.stop_transcription();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.tx.stop();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let (dt, now) = ctx.input(|i| (i.unstable_dt as f64, i.time));
+        self.now = now;
+        for ev in self.rig.engine.poll(dt) {
+            self.apply(ev);
+        }
+        self.trunk_tick();
+        for e in sdr_catalog::take_errors() {
+            self.error(e);
+        }
+        self.poll_background(dt);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_rigctl();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_mcp();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.drones_poll();
+        self.handle_files(&ctx);
+        self.menu_shortcuts(&ctx);
+        self.keyboard(&ctx);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        self.tx_bar(ui);
+        if !self.errors.is_empty() {
+            egui::Panel::top("errors")
+                .frame(
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgb(58, 24, 28))
+                        .stroke(egui::Stroke::new(1.0, theme::BAD))
+                        .inner_margin(egui::Margin::symmetric(12, 4)),
+                )
+                .show(ui, |ui| self.error_banners(ui));
+        }
+        egui::Panel::top("top")
+            .exact_size(58.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .inner_margin(egui::Margin::symmetric(10, 0)),
+            )
+            .show(ui, |ui| self.top_bar(ui));
+        if self.rigs.len() > 1 || self.rig.device.is_some() {
+            egui::Panel::top("tabs")
+                .exact_size(32.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG)
+                        .inner_margin(egui::Margin::symmetric(10, 0)),
+                )
+                .show(ui, |ui| self.tab_bar(ui));
+        }
+        egui::Panel::bottom("status")
+            .exact_size(28.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| self.status_bar(ui));
+        if (self.rigs.len() > 1 || self.rig.device.is_some()) && !self.side_hidden {
+            egui::Panel::left("side")
+                .default_size(300.0)
+                .resizable(true)
+                .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(14))
+                .show(ui, |ui| {
+                    // The decoder search stays at the top while the catalogue scrolls.
+                    if self.side_tab == crate::ui::settings::SideTab::Decode && self.selected_channel().is_some() {
+                        theme::search_field(ui, &mut self.decoder_search, "Search decoders: a name, band or MHz", "Search decoders");
+                        ui.add_space(4.0);
+                    }
+                    egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
+                });
+        }
+        if self.rig.device.is_some()
+            && self.show_decoder
+            && self
+                .rig
+                .channels
+                .iter()
+                .any(|c| c.settings.mode == Mode::Cw)
+        {
+            egui::Panel::bottom("decoder")
+                .default_size(170.0)
+                .min_size(90.0)
+                .resizable(true)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::PANEL)
+                        .inner_margin(egui::Margin::symmetric(12, 8)),
+                )
+                .show(ui, |ui| self.decoder_panel(ui));
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BG))
+            .show(ui, |ui| {
+                self.tabs.rect = None;
+                if self.rig.device.is_some() || !self.tabs.list.is_empty() {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| self.main_tab_bar(ui));
+                }
+                if self.tabs.active.is_none() {
+                    if self.rig.device.is_some() {
+                        if self.prefs.hide_colours {
+                            self.spectrum_view(ui);
+                        } else {
+                            // Colours and spectrum line options across the bottom, under the waterfall, live.
+                            let full = ui.available_rect_before_wrap();
+                            let (view, strip) = full.split_top_bottom_at_y(full.bottom() - 62.0);
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| self.spectrum_view(ui));
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(strip.shrink2(Vec2::new(10.0, 4.0))), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Waterfall colours").color(theme::TEXT_DIM));
+                                    ui.spacing_mut().item_spacing.x = 14.0;
+                                    self.colour_controls_in(ui, true);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Spectrum line").color(theme::TEXT_DIM));
+                                    ui.spacing_mut().item_spacing.x = 14.0;
+                                    self.trace_controls(ui);
+                                });
+                            });
+                        }
+                    } else if self.rigs.len() > 1 {
+                        self.new_source_page(ui);
+                    } else {
+                        self.welcome(ui);
+                    }
+                } else {
+                    let full = ui.available_rect_before_wrap();
+                    let mut top = full.top();
+                    if self.rig.device.is_some() {
+                        // A compact spectrum + waterfall strip stays above every tab.
+                        let h = (full.height() * 0.25).clamp(90.0, 200.0);
+                        let strip = egui::Rect::from_min_size(full.min, Vec2::new(full.width(), h));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.spectrum_view(ui));
+                        top = strip.bottom() + 6.0;
+                    }
+                    self.tabs.rect = Some(egui::Rect::from_min_max(
+                        egui::pos2(full.left() + 10.0, top),
+                        full.max - Vec2::new(10.0, 6.0),
+                    ));
+                }
+            });
+        self.help_window(&ctx);
+        self.settings_window(&ctx);
+        self.about_window(&ctx);
+        self.disclaimer_window(&ctx);
+        self.channel_picker(&ctx);
+        if self.rig.dec.map_goto.is_some() {
+            self.show_aircraft = true;
+            self.tabs.active = Some("aircraft");
+        }
+        self.aircraft_window(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.satellites_window(&ctx);
+        self.gps_window(&ctx);
+        self.instruments_window(&ctx);
+        self.analysis_window(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.activity_frame();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sweep_frame(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.radar_frame(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.mark_sync();
+        self.dvbt_poll();
+        self.dab_poll();
+        self.fpv_poll();
+        self.dvscan_poll();
+        self.chanscan_poll();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.record_poll();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.emissions_frame(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.prefs.sat_alarms.is_empty() {
+            self.sat_alarms_poll();
+            ctx.request_repaint_after(std::time::Duration::from_secs(20));
+        }
+        self.decoded_window(&ctx);
+        self.antenna_frame(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.schedule_frame(&ctx);
+        self.decoder_page_window(&ctx);
+        self.directory_window(&ctx);
+        self.drones_window(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.transcribe_frame(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.keys_frame(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sigid_frame(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.space_weather_window(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.licences_frame();
+        self.pairing_window(&ctx);
+        self.calibrate_window(&ctx);
+        self.diagnose_window(&ctx);
+        self.pi_log_window(&ctx);
+        self.reset_dialog(&ctx);
+        self.tabs.end_frame();
+        if (now % 2.0) < dt {
+            self.save_prefs();
+        }
+        self.toasts(&ctx);
+
+        // On the web the DSP runs in this loop, so keep frames coming while playing.
+        if cfg!(target_arch = "wasm32")
+            && (self.rig.running || self.rigs.iter().flatten().any(|r| r.running))
+        {
+            ctx.request_repaint();
+        }
+    }
+}
+
+fn driver_icon(driver: &str) -> &'static str {
+    match driver {
+        "hackrf" => "📶",
+        "msi2500" => "📻",
+        "node" => "🌐",
+        _ => "📡",
+    }
+}
+
+fn driver_blurb(driver: &str) -> &'static str {
+    match driver {
+        "rtlsdr" => "Receives 24 MHz – 1.7 GHz (shortwave with direct sampling)",
+        "hackrf" => "Receives 1 MHz – 6 GHz",
+        "msi2500" => "Receives about 0.15 – 30 MHz, 64 – 960 MHz and 1.45 – 1.68 GHz",
+        "node" => "A radio on a Raspberry Pi or another computer running rustsdr-node",
+        "soapy" => "A radio through SoapySDR and its installed module",
+        _ => "SDR receiver",
+    }
+}
+
+/// One way to add a source on the new-source page: icon, title, when you would use it, its
+/// controls. Cards sharing a `row` get the height of the tallest one (as measured last frame).
+fn source_card(ui: &mut egui::Ui, row: &str, icon: &str, title: &str, when: &str, body: impl FnOnce(&mut egui::Ui)) {
+    let id = egui::Id::unique(("source-card-row", row));
+    let frame = ui.ctx().cumulative_frame_nr();
+    // (tallest last frame, this frame's number, tallest so far this frame)
+    let (last, at, now) = ui.ctx().data(|d| d.get_temp::<(f32, u64, f32)>(id)).unwrap_or((0.0, frame, 0.0));
+    let (last, now) = if at == frame { (last, now) } else { (now, 0.0) };
+    let mut height = 0.0;
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_min_height(last);
+        // Left-aligned, not the columns' justified layout: no stretched words or buttons.
+        height = ui
+            .with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon).size(22.0));
+                    ui.label(RichText::new(title).size(16.0).strong().color(theme::TEXT));
+                });
+                ui.add(egui::Label::new(RichText::new(when).color(theme::TEXT_DIM)).wrap());
+                ui.add_space(8.0);
+                body(ui);
+            })
+            .response
+            .rect
+            .height();
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(id, (last, frame, now.max(height))));
+    ui.add_space(12.0);
+}
+
+/// A quiet 🗑 button inside a list card (remove a receiver, close a source).
+fn trash(ui: &mut egui::Ui) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new("🗑").color(theme::TEXT_DIM)).frame(false))
+}

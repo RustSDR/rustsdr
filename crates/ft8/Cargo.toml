@@ -1,0 +1,14 @@
+[package]
+name = "ft8"
+description = "FT8 and FT4 modem, LDPC(174,91) decoder and 77-bit message packing, written from the QEX paper and its public-domain reference files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+num-complex.workspace = true
+rustfft = "6"
+sdr-dsp.workspace = true
+serde.workspace = true

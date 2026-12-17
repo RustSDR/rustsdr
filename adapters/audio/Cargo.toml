@@ -1,0 +1,17 @@
+[package]
+name = "sdr-audio"
+description = "Audio output adapter: cpal (CoreAudio/WASAPI/ALSA/WebAudio) fed by a lock-free ring."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+rtrb = "0.4"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cpal = "0.18"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cpal = { version = "0.18", features = ["wasm-bindgen"] }

@@ -1,0 +1,13 @@
+[package]
+name = "sdr-aac"
+description = "AAC / HE-AAC v2 decoding for DAB+ through the vendored faad2 C library (native only; a stub on wasm)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+# The vendored faad2 sources are GPL-2.0-or-later; the Rust wrapper is the project's AGPL-3.0-only.
+license = "AGPL-3.0-only AND GPL-2.0-or-later"
+build = "build.rs"
+
+[build-dependencies]
+cc = "1"

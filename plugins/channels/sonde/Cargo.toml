@@ -1,0 +1,20 @@
+[package]
+name = "sdr-ch-sonde"
+description = "Radiosonde (weather balloon) decoder channel on 400-406 MHz: Vaisala RS41 and RS92, Graw DFM, Meteomodem M10/M20, InterMet iMet-4/iMet-54. Serial, GPS position and altitude, and PTU telemetry where the type gives it simply."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"

@@ -1,0 +1,61 @@
+# Radiosondes (weather balloons)
+
+Weather services send up balloons with small radio transmitters every day, and RustSDR shows where each balloon is and what it measures.
+
+## What it is
+
+A radiosonde is a small box of sensors hung under a balloon filled with hydrogen or helium. It measures temperature and humidity, and its satellite navigation receiver gives position, height and wind (from how it drifts). It sends all this by radio about once a second. The balloon rises at about 5 m/s to 30 km or more, where it bursts, and the sonde falls back on a small parachute. The flight takes about two hours. Weather forecasts depend on these measurements.
+
+The most common sonde in Europe is the Vaisala RS41. It sends GFSK at 4800 bit/s in the 400–406 MHz band for weather instruments. RustSDR listens for all of these types at once, so whichever is on the frequency decodes:
+
+| Type | Where you hear it | What RustSDR shows |
+|---|---|---|
+| **Vaisala RS41** | Most of Europe, Denmark included | Position, height, speed, climb, battery, temperature; approximate humidity and pressure |
+| **Graw DFM-06 / DFM-09 / DFM-17** (and PS-15) | Germany, Czechia, the Netherlands | Position, height, speed, climb, satellites |
+| **Meteomodem M10 / M20** | France, Belgium, Italy, Spain | Position, height, speed, climb (M10 also satellites) |
+| **InterMet iMet-4** | Some military and research launches | Position, height, temperature, humidity, pressure, battery |
+| **InterMet iMet-54** | Rare in Europe | Position, height, temperature, humidity |
+| **Vaisala RS92** | Now rare | Serial and frame number only, **no position**: the RS92 sends raw satellite measurements, not a position, and working one out needs a satellite navigation solver RustSDR does not have |
+
+The DFM model (DFM-09 or DFM-17) is a guess from what the sonde sends; it shows as plain "DFM" when unsure. The iMet sends no serial number, so RustSDR makes one the way SondeHub does (from its switch-on time and frequency), so the two match.
+
+## Where and when to hear it
+
+Sondes use **400–406 MHz**. Each launch site uses its own frequency; the buttons tune to common ones (401, 403, 404, 405.1 and just below 406 MHz).
+
+Weather services launch them from sites across Europe, at least twice a day, shortly before **00:00 and 12:00 UTC**. Some sites launch more often. In Denmark, DMI launches sondes, and sondes from neighbouring countries often drift over Denmark. At altitude, a sonde can be heard several hundred kilometres away. [SondeHub](https://sondehub.org/) shows the balloons in the air now and their frequencies.
+
+## What you need
+
+- **An RTL-SDR or a HackRF.** Any sample rate works.
+- **An antenna for 400 MHz.** A 70 cm amateur antenna or a vertical quarter-wave whip of about 18 cm. Outdoors and high up is best.
+- **The right frequency** for the sonde you want. Check SondeHub or look in the waterfall.
+
+## What you will see in RustSDR
+
+Each balloon is a row with its type and serial number (the one printed on the sonde), altitude, temperature, position and the time since its last frame. Click a row to open its telemetry: temperature, humidity, pressure, altitude, ground speed, climb rate, battery voltage, number of satellites and frame number. *Show on the map* opens the map with every balloon that sent a position, and each row has its own map button.
+
+On an RS41, temperature appears once the sonde's calibration has arrived, which is sent in pieces over many frames. Its humidity and pressure are approximate, because the full factory calibration for those sensors is not public. DFM, M10 and M20 measurements are not decoded yet (position only). Altitude is height above the WGS84 ellipsoid for the RS41, M10, M20 and older DFMs, and above sea level for newer DFMs and the iMet-54 (the two differ by about 40 m in Denmark).
+
+## Scan
+
+There is no scan for radiosondes. Pick a frequency from the list, or look in the waterfall for a narrow signal in 400–406 MHz that pulses once a second.
+
+## Nothing decodes?
+
+- Check the time. Most sondes are in the air only for about two hours after each launch.
+- Check the type on SondeHub. An RS92 shows its serial but never a position. Other types (Meteo-Radiy, Meisei, LMS6, …) are not decoded.
+- Tune exactly to the sonde's frequency, and correct the clock error first (the Calibrate decoder).
+- Move the antenna outdoors or higher. A sonde low on the horizon or close to landing is much weaker.
+- Lower the gain if strong signals nearby overload the dongle.
+
+## Legal and privacy
+
+Radiosonde telemetry is weather data sent openly, and many hobbyists share what they receive on SondeHub. A sonde's position is the balloon's position, not a person's. If you go to collect a sonde that has landed, respect private land and traffic. This is not legal advice.
+
+## Links
+
+- [WMO](https://wmo.int/): the World Meteorological Organization, which coordinates weather balloon launches.
+- [Wikipedia: Radiosonde](https://en.wikipedia.org/wiki/Radiosonde)
+- [SondeHub](https://sondehub.org/): live map of radiosondes.
+- [Signal Identification Wiki: Vaisala RS41-SG](https://www.sigidwiki.com/wiki/Vaisala_RS41-SG_Weather_Balloon_%28Radiosonde%29)

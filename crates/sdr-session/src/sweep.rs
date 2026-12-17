@@ -1,0 +1,408 @@
+//! Wideband power sweep: hop the device across a range wider than its sample rate and average
+//! power spectra at each hop. Used by `rustsdr power`; call [`Sweeper::sweep`] again and again for
+//! continuous monitoring ([`crate::activity`]).
+
+use sdr_core::{Complex32, Device, Error, Result};
+use sdr_dsp::{PowerAverager, hann};
+use std::time::SystemTime;
+
+/// How long each hop listens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Integration {
+    /// Seconds of samples per hop (rounded up to whole spectra).
+    Seconds(f64),
+    /// Number of spectra averaged per hop.
+    Spectra(usize),
+}
+
+#[derive(Clone, Debug)]
+pub struct SweepConfig {
+    /// Range to cover, Hz. `from_hz == to_hz` means one hop centred there.
+    pub from_hz: f64,
+    pub to_hz: f64,
+    /// FFT size per hop.
+    pub bins: usize,
+    /// Minimum overlap between neighbouring hops, 0..1.
+    pub overlap: f64,
+    /// Share of each hop's edges to throw away (half on each side), 0..1. Hops overlap at least this
+    /// much so the range stays covered.
+    pub crop: f64,
+    pub integration: Integration,
+    /// Window of `bins` values; `None` = Hann.
+    pub window: Option<Vec<f32>>,
+    /// dB to subtract, one value per output bin of a full sweep.
+    pub baseline: Option<Vec<f32>>,
+    /// Linear power instead of dB.
+    pub linear: bool,
+    /// Samples thrown away after each retune while the tuner settles, in seconds.
+    pub settle_s: f64,
+}
+
+impl SweepConfig {
+    pub fn new(from_hz: f64, to_hz: f64, bins: usize) -> Self {
+        Self { from_hz, to_hz, bins, overlap: 0.0, crop: 0.0, integration: Integration::Spectra(16), window: None, baseline: None, linear: false, settle_s: 0.01 }
+    }
+}
+
+/// One tuning step of a sweep.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hop {
+    pub center_hz: f64,
+    /// First FFT bin kept (0 = lowest frequency).
+    pub first_bin: usize,
+    /// Bins kept.
+    pub count: usize,
+    /// Position of the first kept bin within a full sweep.
+    pub index: usize,
+    /// Centre frequency of the first kept bin.
+    pub start_hz: f64,
+}
+
+/// Measured power for one hop.
+#[derive(Clone, Debug)]
+pub struct Row {
+    /// Centre frequency of the first value; value `k` is at `start_hz + k * step_hz`.
+    pub start_hz: f64,
+    pub step_hz: f64,
+    /// dB (full-scale tone = 0 dB), or linear power if asked for.
+    pub values: Vec<f32>,
+    /// Samples averaged.
+    pub samples: usize,
+    pub started: SystemTime,
+    pub ended: SystemTime,
+}
+
+/// Zero-IF tuners (FC2580, HackRF, …) leave a spike at the hop centre (bin `len/2`), which the
+/// activity monitor would log as a signal: replace the centre bin and its neighbours by the mean
+/// of the bins just outside them.
+fn hide_dc(mean: &mut [f32]) {
+    let c = mean.len() / 2;
+    if c >= 3 && c + 3 <= mean.len() {
+        let fill = (mean[c - 2] + mean[c + 2]) / 2.0;
+        mean[c - 1..=c + 1].fill(fill);
+    }
+}
+
+/// Hops that tile `from..to` with bins of `rate / bins`: bin `j` of the sweep covers
+/// `from + j*step ..= from + (j+1)*step`, and the last bin reaches `to` (or just past it).
+pub fn plan(cfg: &SweepConfig, rate: f64) -> Vec<Hop> {
+    let bins = cfg.bins;
+    let step = rate / bins as f64;
+    let keep_max = ((bins as f64 * (1.0 - cfg.overlap.max(cfg.crop))).floor() as usize).clamp(1, bins);
+    let hop = |index: usize, count: usize, start_hz: f64| {
+        let first_bin = (bins - count) / 2;
+        // FFT bin m sits at centre + (m - bins/2) * step.
+        Hop { center_hz: start_hz + (bins / 2) as f64 * step - first_bin as f64 * step, first_bin, count, index, start_hz }
+    };
+    let span = cfg.to_hz - cfg.from_hz;
+    if span <= 0.0 {
+        let first_bin = (bins - keep_max) / 2;
+        return vec![hop(0, keep_max, cfg.from_hz + (first_bin as f64 - (bins / 2) as f64) * step)];
+    }
+    let total = ((span / step - 1e-9).ceil() as usize).max(1);
+    let n = total.div_ceil(keep_max);
+    (0..n)
+        .map(|i| {
+            let (a, b) = (i * total / n, (i + 1) * total / n);
+            hop(a, b - a, cfg.from_hz + (a as f64 + 0.5) * step)
+        })
+        .collect()
+}
+
+/// How far apart neighbouring hops of `cfg` at `rate` are tuned; `None` for a single hop. A spur at
+/// a fixed offset from the tuner repeats at this spacing across a sweep.
+pub fn tuning_step(cfg: &SweepConfig, rate: f64) -> Option<f64> {
+    let h = plan(cfg, rate);
+    (h.len() > 1).then(|| (h[h.len() - 1].center_hz - h[0].center_hz) / (h.len() - 1) as f64)
+}
+
+/// Runs sweeps on a device. Keeps its FFT and buffers between sweeps.
+pub struct Sweeper {
+    cfg: SweepConfig,
+    rate: f64,
+    hops: Vec<Hop>,
+    avg: PowerAverager,
+    buf: Vec<Complex32>,
+    short_reads: usize,
+}
+
+impl Sweeper {
+    pub fn new(cfg: SweepConfig, rate: f64) -> Result<Self> {
+        let bad = |m: String| Err(Error::InvalidArgument(m));
+        if !(4..=1 << 20).contains(&cfg.bins) {
+            return bad(format!("bins must be 4..1048576, not {}", cfg.bins));
+        }
+        if !(0.0..1.0).contains(&cfg.overlap) || !(0.0..1.0).contains(&cfg.crop) {
+            return bad("overlap and crop must be at least 0 % and below 100 %".into());
+        }
+        if cfg.to_hz < cfg.from_hz {
+            return bad(format!("range end {} Hz is below its start {} Hz", cfg.to_hz, cfg.from_hz));
+        }
+        let window = cfg.window.clone().unwrap_or_else(|| hann(cfg.bins));
+        if window.len() != cfg.bins || window.iter().sum::<f32>() <= 0.0 {
+            return bad(format!("the window needs {} values with a positive sum, got {}", cfg.bins, window.len()));
+        }
+        let hops = plan(&cfg, rate);
+        let total = hops.iter().map(|h| h.count).sum::<usize>();
+        if let Some(b) = &cfg.baseline
+            && b.len() != total
+        {
+            return bad(format!("the baseline needs {total} values (one per output bin), got {}", b.len()));
+        }
+        let chunk = cfg.bins * (16_384 / cfg.bins).max(1);
+        Ok(Self { avg: PowerAverager::new(&window), buf: vec![Complex32::default(); chunk], cfg, rate, hops, short_reads: 0 })
+    }
+
+    pub fn hops(&self) -> &[Hop] {
+        &self.hops
+    }
+
+    pub fn step_hz(&self) -> f64 {
+        self.rate / self.cfg.bins as f64
+    }
+
+    /// Output bins per full sweep.
+    pub fn bins_per_sweep(&self) -> usize {
+        self.hops.iter().map(|h| h.count).sum()
+    }
+
+    /// Spectra averaged per hop.
+    pub fn spectra_per_hop(&self) -> usize {
+        match self.cfg.integration {
+            Integration::Seconds(s) => ((s * self.rate / self.cfg.bins as f64).ceil() as usize).max(1),
+            Integration::Spectra(n) => n.max(1),
+        }
+    }
+
+    /// Reads that returned fewer samples than asked for, since the sweeper was made.
+    // shortcut: the Device port has no dropped-sample counter, so short reads are the only sign of loss; add one to the port when a driver can report USB overruns.
+    pub fn short_reads(&self) -> usize {
+        self.short_reads
+    }
+
+    /// One full sweep: one row per hop, lowest frequency first.
+    // shortcut: SystemTime::now panics on wasm32-unknown-unknown; take timestamps from the caller when the browser build sweeps.
+    pub fn sweep(&mut self, dev: &mut dyn Device) -> Result<Vec<Row>> {
+        let bins = self.cfg.bins;
+        let blocks = self.spectra_per_hop();
+        let step = self.step_hz();
+        let mut rows = Vec::with_capacity(self.hops.len());
+        for i in 0..self.hops.len() {
+            let hop = self.hops[i].clone();
+            let started = SystemTime::now();
+            match dev.set_frequency(hop.center_hz) {
+                // Past the top (or bottom) of the radio's range: keep the part that was swept.
+                Err(sdr_core::Error::InvalidArgument(_)) if !rows.is_empty() => break,
+                r => r?,
+            }
+            let mut settle = (self.cfg.settle_s * self.rate) as usize;
+            while settle > 0 {
+                let k = settle.min(self.buf.len());
+                let n = self.read(dev, 0..k)?;
+                settle -= n.min(settle);
+            }
+            let (mut done, mut fill) = (0, 0);
+            while done < blocks {
+                let want = ((blocks - done) * bins - fill).min(self.buf.len() - fill);
+                fill += self.read(dev, fill..fill + want)?;
+                let full = fill / bins;
+                for k in 0..full {
+                    self.avg.add(&self.buf[k * bins..(k + 1) * bins]);
+                }
+                done += full;
+                self.buf.copy_within(full * bins..fill, 0);
+                fill -= full * bins;
+            }
+            let mut mean = self.avg.take_mean();
+            hide_dc(&mut mean);
+            let base = self.cfg.baseline.as_ref().map(|b| &b[hop.index..hop.index + hop.count]);
+            let values = mean[hop.first_bin..hop.first_bin + hop.count]
+                .iter()
+                .enumerate()
+                .map(|(k, &p)| {
+                    let b = base.map_or(0.0, |b| b[k]);
+                    if self.cfg.linear { p / 10f32.powf(b / 10.0) } else { 10.0 * p.max(1e-20).log10() - b }
+                })
+                .collect();
+            rows.push(Row { start_hz: hop.start_hz, step_hz: step, values, samples: blocks * bins, started, ended: SystemTime::now() });
+        }
+        Ok(rows)
+    }
+
+    /// Reads up to `at.len()` samples into that part of the buffer.
+    fn read(&mut self, dev: &mut dyn Device, at: std::ops::Range<usize>) -> Result<usize> {
+        let n = at.len();
+        let got = dev.read(&mut self.buf[at])?;
+        if got == 0 {
+            return Err(Error::Device("the device returned no samples".into()));
+        }
+        if got < n {
+            self.short_reads += 1;
+        }
+        Ok(got)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dc_spike_is_hidden() {
+        let mut m = vec![1.0; 8];
+        m[4] = 100.0;
+        hide_dc(&mut m);
+        assert_eq!(m, vec![1.0; 8]);
+    }
+    use sdr_core::DeviceInfo;
+
+    /// A receiver hearing one tone of amplitude `amp` at `tone_hz`, nothing else; short reads on demand.
+    struct Tone {
+        info: DeviceInfo,
+        freq: f64,
+        rate: f64,
+        tone_hz: f64,
+        amp: f32,
+        t: u64,
+        max_read: usize,
+    }
+
+    impl Tone {
+        fn new(tone_hz: f64, amp: f32) -> Self {
+            Self { info: DeviceInfo { driver: "tone".into(), id: String::new(), label: String::new() }, freq: 100e6, rate: 2.048e6, tone_hz, amp, t: 0, max_read: usize::MAX }
+        }
+    }
+
+    impl Device for Tone {
+        fn info(&self) -> &DeviceInfo {
+            &self.info
+        }
+        fn sample_rate(&self) -> f64 {
+            self.rate
+        }
+        fn set_sample_rate(&mut self, hz: f64) -> Result<()> {
+            self.rate = hz;
+            Ok(())
+        }
+        fn frequency(&self) -> f64 {
+            self.freq
+        }
+        fn set_frequency(&mut self, hz: f64) -> Result<()> {
+            if hz > 103e6 && self.tone_hz < 0.0 {
+                return Err(Error::InvalidArgument("above the range".into()));
+            }
+            self.freq = hz;
+            Ok(())
+        }
+        fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+            let off = self.tone_hz - self.freq;
+            let amp = if off.abs() < self.rate / 2.0 { self.amp } else { 0.0 };
+            let n = buf.len().min(self.max_read);
+            for s in &mut buf[..n] {
+                *s = Complex32::from_polar(amp, (std::f64::consts::TAU * off * self.t as f64 / self.rate).rem_euclid(std::f64::consts::TAU) as f32);
+                self.t += 1;
+            }
+            Ok(n)
+        }
+    }
+
+    fn peak(rows: &[Row]) -> (f64, f32) {
+        rows.iter()
+            .flat_map(|r| r.values.iter().enumerate().map(move |(k, &v)| (r.start_hz + k as f64 * r.step_hz, v)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap()
+    }
+
+    #[test]
+    fn tuning_step_of_a_room_sweep_band() {
+        // 1.2–1.3 GHz at 3.2 MS/s in 512-bin hops: 32 hops, 3.125 MHz apart (seen as a spur comb on an RTL-SDR).
+        let step = tuning_step(&SweepConfig::new(1200e6, 1300e6, 512), 3.2e6).unwrap();
+        assert!((step - 3.125e6).abs() < 10e3, "{step}");
+        assert_eq!(tuning_step(&SweepConfig::new(100e6, 101e6, 512), 3.2e6), None);
+    }
+
+    #[test]
+    fn hops_tile_the_range_exactly_with_the_overlap_asked_for() {
+        let rate = 2.4e6;
+        for (overlap, crop) in [(0.0, 0.0), (0.2, 0.0), (0.1, 0.3), (0.5, 0.5)] {
+            let mut cfg = SweepConfig::new(88e6, 108e6, 500);
+            (cfg.overlap, cfg.crop) = (overlap, crop);
+            let hops = plan(&cfg, rate);
+            let step = rate / 500.0;
+            assert!((hops[0].start_hz - step / 2.0 - 88e6).abs() < 1e-3);
+            let last = hops.last().unwrap();
+            let end = last.start_hz + (last.count as f64 - 0.5) * step;
+            assert!(end >= 108e6 - 1e-3 && end < 108e6 + step, "{end}");
+            for w in hops.windows(2) {
+                assert_eq!(w[1].index, w[0].index + w[0].count);
+                assert!((w[1].start_hz - (w[0].start_hz + w[0].count as f64 * step)).abs() < 1e-3);
+                // Full FFT spans overlap by at least the larger of overlap and crop.
+                let shared = 1.0 - (w[1].center_hz - w[0].center_hz) / rate;
+                assert!(shared >= overlap.max(crop) - 1e-9, "{shared} < {overlap}/{crop}");
+            }
+            for h in &hops {
+                assert!(h.first_bin as f64 >= 500.0 * crop / 2.0 - 1.0);
+            }
+        }
+        // A zero-width range is one hop centred on that frequency.
+        let one = plan(&SweepConfig::new(100e6, 100e6, 512), rate);
+        assert_eq!(one.len(), 1);
+        assert_eq!((one[0].center_hz, one[0].count, one[0].first_bin), (100e6, 512, 0));
+    }
+
+    #[test]
+    fn finds_tone_in_the_right_bin_across_hops() {
+        let mut dev = Tone::new(101.234e6, 0.5);
+        dev.max_read = 1000; // short reads must not lose or misplace samples
+        let mut cfg = SweepConfig::new(95e6, 105e6, 256);
+        cfg.crop = 0.2;
+        let mut sw = Sweeper::new(cfg, dev.rate).unwrap();
+        assert!(sw.hops().len() > 4);
+        let rows = sw.sweep(&mut dev).unwrap();
+        assert_eq!(rows.len(), sw.hops().len());
+        let (hz, db) = peak(&rows);
+        assert!((hz - 101.234e6).abs() <= sw.step_hz() / 2.0, "{hz}");
+        assert!(db > -10.0 && db < -5.0, "{db}");
+        assert!(sw.short_reads() > 0);
+    }
+
+    #[test]
+    fn a_band_running_past_the_radio_keeps_the_part_it_swept() {
+        let mut dev = Tone::new(-1.0, 0.5); // a negative tone marks this radio's top at 103 MHz
+        let mut sw = Sweeper::new(SweepConfig::new(95e6, 105e6, 256), dev.rate).unwrap();
+        let rows = sw.sweep(&mut dev).unwrap();
+        assert!(!rows.is_empty() && rows.len() < sw.hops().len());
+        assert!(rows.iter().all(|r| r.start_hz < 103e6));
+        let mut low = Tone::new(-1.0, 0.5);
+        assert!(Sweeper::new(SweepConfig::new(104e6, 105e6, 256), low.rate).unwrap().sweep(&mut low).is_err());
+    }
+
+    #[test]
+    fn full_scale_tone_on_a_bin_is_zero_db_or_one_linear() {
+        let step = 2.048e6 / 512.0;
+        let mut dev = Tone::new(100e6 + 10.0 * step, 1.0);
+        let mut cfg = SweepConfig::new(100e6, 100e6, 512);
+        let (hz, db) = peak(&Sweeper::new(cfg.clone(), dev.rate).unwrap().sweep(&mut dev).unwrap());
+        assert_eq!(hz, 100e6 + 10.0 * step);
+        assert!(db.abs() < 0.01, "{db}");
+        cfg.linear = true;
+        let (_, p) = peak(&Sweeper::new(cfg, dev.rate).unwrap().sweep(&mut dev).unwrap());
+        assert!((p - 1.0).abs() < 1e-3, "{p}");
+    }
+
+    #[test]
+    fn baseline_is_subtracted_per_bin() {
+        let cfg = SweepConfig::new(99e6, 101e6, 128);
+        let mut dev = Tone::new(100.3e6, 0.3);
+        let mut plain = Sweeper::new(cfg.clone(), dev.rate).unwrap();
+        let n = plain.bins_per_sweep();
+        let before = plain.sweep(&mut dev).unwrap();
+        let baseline: Vec<f32> = (0..n).map(|i| i as f32 * 0.1).collect();
+        assert!(Sweeper::new(SweepConfig { baseline: Some(vec![0.0; n + 1]), ..cfg.clone() }, dev.rate).is_err());
+        let after = Sweeper::new(SweepConfig { baseline: Some(baseline.clone()), ..cfg }, dev.rate).unwrap().sweep(&mut dev).unwrap();
+        let flat = |rows: &[Row]| rows.iter().flat_map(|r| r.values.clone()).collect::<Vec<_>>();
+        for ((b, a), base) in flat(&before).iter().zip(flat(&after)).zip(baseline) {
+            assert!((b - a - base).abs() < 1e-3, "{b} - {a} != {base}");
+        }
+    }
+}

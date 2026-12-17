@@ -1,0 +1,39 @@
+# Presets as JSON
+
+Frequency tables and other presets are JSON documents, not code. The built-in ones are in the
+repository's `config/` folder and compiled into RustSDR. Your own file with the same name in the
+settings folder (macOS: `~/Library/Application Support/rustsdr/`) is merged in when RustSDR reads
+it: an entry with the same `name` replaces the built-in one, a new name is added. A broken file
+is reported in the app and the built-in list is used.
+
+Code reads them through `sdr_catalog` (crates/sdr-catalog): the port is `ConfigSource` (where a
+named document comes from), with the adapters `Builtin` (the `config/` files) and `Folder` (your
+settings folder). `sdr_catalog::load` merges the two by key.
+
+| Document | Used by | Entry fields |
+|---|---|---|
+| `monitor-bands.json` | 📶 Monitor: band presets (*Listen with* Radio) | `group`, `name`, `lo_hz`, `hi_hz`, `channel_hz`, `kind` (a signal-kind name) |
+| `signal-kinds.json` | 📶 Monitor: "Signals that count" | `name`, `about`, `min_hz`, `max_hz` (absent: no upper limit), widths measured 8 dB below the peak |
+| `decoder-bands.json` | Decode tab: where each decoder card can listen | `decoder` (the card's id; your entry replaces that card's whole list), `bands`: `label`, `hz`, `about`, `preset` (plugin preset, absent: its defaults) |
+| `room-sweep-bands.json` | Room sweep: the bands it sweeps | `name`, `lo_hz`, `hi_hz` |
+| `room-sweep-expected.json` | Room sweep: services expected in a band | `name`, `lo_hz`, `hi_hz`, `steady` (sends all the time; absent: false) |
+| `room-sweep-suspect.json` | Room sweep: bands where any signal deserves a look | `name` (why), `lo_hz`, `hi_hz` |
+| `drone-bands.json` | Monitor › Drone links band presets, `rustsdr activity --band` | `id` (short name), `name`, `lo_hz`, `hi_hz` |
+| `converters.json` | 📡 Radio › Converter presets | `name`, `hz` (real frequency minus the radio's: LNB LO, or minus an up-converter's) |
+| `transmit-bands.json` | Transmit lock (CEPT / IARU Region 1) | `name`, `from_hz`, `to_hz`, `licence` (`none` or `amateur`), `max_mw`. Built in only: a file of your own is not read, so it cannot widen the lock |
+| `tempest.json` | Sweep › 💻 This computer: suggested frequencies | `name`, `why` (one line), `mhz` (a list), `hf_only` (needs direct sampling or an upconverter; absent: false) |
+| `satellites.json` | 🛰 Satellites | keyed by `norad`, not `name` (docs/satellites.md) |
+
+The Monitor documents and `satellites.json` are re-read when you change them. The others are
+read once: your changes apply at the next start. The `rustsdr` command line uses the built-in
+documents only.
+
+What stays in code: values that belong to a protocol standard and are used by the DSP or a decoder
+(symbol rates, sync words, a decoder's own channel raster or IF, such as the FPV video channel
+table and its sweep ranges, or the DECT and DVB-T channel maths), the demodulator bandwidth
+choices per mode, the passive-radar illuminator bands (tied to its two modes), test vectors and
+test-only values, and the demo radio's synthetic scenes (plugins/devices/demo: a made-up world, not
+configuration).
+
+*✏ My bands…* in the 📶 Monitor creates `monitor-bands.json` with an example and shows it.
+Changes are picked up within a couple of seconds.

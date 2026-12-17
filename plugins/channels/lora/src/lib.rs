@@ -1,0 +1,433 @@
+//! LoRa receiver channel with Meshtastic and MeshCore decoding.
+//!
+//! The channel slice is resampled to the LoRa bandwidth (one sample per chip) and handed to the PHY
+//! receiver. Every frame becomes a `lora` event; frames that parse as Meshtastic (sync word 0x2B) or
+//! MeshCore (sync word 0x12) packets also become a `mesh` event; for those two sync words the
+//! `lora` event keeps `payload_hex` empty (it would show node numbers in clear).
+
+pub mod meshcore;
+pub mod meshtastic;
+pub mod phy;
+
+use sdr_core::{Complex32, Error, PluginEvent, Result};
+use sdr_dsp::Resampler;
+use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Labels, Registry, RxChannel, RxChannelPlugin};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub fn register(reg: &mut Registry) {
+    reg.add_rx_channel(LoraPlugin);
+}
+
+pub const SYNC_MESHTASTIC: u8 = 0x2B;
+pub const SYNC_MESHCORE: u8 = 0x12;
+
+/// Named presets: (name, SF, bandwidth Hz, sync word). The coding rate comes from each packet's header.
+pub const PRESETS: &[(&str, u8, f64, u8)] = &[
+    ("LongFast", 11, 250e3, SYNC_MESHTASTIC),
+    ("LongModerate", 11, 125e3, SYNC_MESHTASTIC),
+    ("LongSlow", 12, 125e3, SYNC_MESHTASTIC),
+    ("VeryLongSlow", 12, 62.5e3, SYNC_MESHTASTIC),
+    ("LongTurbo", 11, 500e3, SYNC_MESHTASTIC),
+    ("MediumSlow", 10, 250e3, SYNC_MESHTASTIC),
+    ("MediumFast", 9, 250e3, SYNC_MESHTASTIC),
+    ("ShortSlow", 8, 250e3, SYNC_MESHTASTIC),
+    ("ShortFast", 7, 250e3, SYNC_MESHTASTIC),
+    ("ShortTurbo", 7, 500e3, SYNC_MESHTASTIC),
+    // MeshCore community presets (869.618 MHz EU/UK, 910.525 MHz US/Canada).
+    ("MeshCore EU/UK Narrow", 8, 62.5e3, SYNC_MESHCORE),
+    ("MeshCore US/Canada", 7, 62.5e3, SYNC_MESHCORE),
+    ("MeshCore EU/UK Long", 11, 250e3, SYNC_MESHCORE),
+];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub sf: u8,
+    pub bw_hz: f64,
+    pub sync_word: u8,
+    /// A name from `PRESETS`; when set it overrides `sf`, `bw_hz` and `sync_word`.
+    pub preset: Option<String>,
+    /// Meshtastic channels to decrypt: (channel name, base64 PSK). Only keys the user entered are
+    /// tried; the public default channel is `["LongFast", "AQ=="]`.
+    pub meshtastic_keys: Vec<(String, String)>,
+    /// MeshCore group channels to decrypt: (channel name, base64 16-byte key). The public channel
+    /// is `["Public", "izOH6cXN6mrJ5e26oRXNcg=="]`.
+    pub meshcore_keys: Vec<(String, String)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            sf: 11,
+            bw_hz: 250e3,
+            sync_word: SYNC_MESHTASTIC,
+            preset: Some("LongFast".into()),
+            meshtastic_keys: Vec::new(),
+            meshcore_keys: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Applies the preset and checks the values.
+    fn resolve(mut self, input_rate: f64) -> Result<Self> {
+        if let Some(name) = &self.preset {
+            let p = PRESETS
+                .iter()
+                .find(|p| p.0 == name)
+                .ok_or_else(|| Error::InvalidArgument(format!("unknown LoRa preset {name}")))?;
+            (self.sf, self.bw_hz, self.sync_word) = (p.1, p.2, p.3);
+        }
+        if !(7..=12).contains(&self.sf) {
+            return Err(Error::InvalidArgument(format!(
+                "SF{} not supported (7-12)",
+                self.sf
+            )));
+        }
+        if !(self.bw_hz > 0.0 && self.bw_hz <= input_rate) {
+            return Err(Error::InvalidArgument(format!(
+                "bandwidth {} Hz needs an input rate of at least that",
+                self.bw_hz
+            )));
+        }
+        Ok(self)
+    }
+}
+
+pub struct LoraPlugin;
+
+impl RxChannelPlugin for LoraPlugin {
+    fn descriptor(&self) -> ChannelDescriptor {
+        // Enough for the widest (500 kHz) LoRa bandwidth with room for the resampler's filter.
+        ChannelDescriptor {
+            id: "lora",
+            name: "LoRa (Meshtastic, MeshCore)",
+            min_sample_rate: 1_000_000.0,
+        }
+    }
+
+    fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
+        let settings: Settings = if settings.is_null() {
+            Settings::default()
+        } else {
+            serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))?
+        };
+        Ok(Box::new(Lora::new(settings, input_rate)?))
+    }
+}
+
+pub struct Lora {
+    settings: Settings,
+    input_rate: f64,
+    re: Resampler,
+    im: Resampler,
+    rx: phy::Receiver,
+    keys: Vec<meshtastic::Key>,
+    meshcore_keys: Vec<meshcore::Key>,
+    /// Node ids are shown as "Node #N", never raw.
+    labels: Labels,
+}
+
+/// Per-session label for a node id (Meshtastic node number, MeshCore public key).
+pub fn node_label(labels: &mut Labels, id: &[u8]) -> String {
+    format!("Node #{}", labels.number(id))
+}
+
+pub use sdr_plugin_api::round_1km;
+
+impl Lora {
+    fn new(settings: Settings, input_rate: f64) -> Result<Self> {
+        let settings = settings.resolve(input_rate)?;
+        let keys = settings
+            .meshtastic_keys
+            .iter()
+            .map(|(channel, b64)| meshtastic::Key::parse(channel, b64))
+            .collect::<std::result::Result<_, _>>()
+            .map_err(Error::InvalidArgument)?;
+        let meshcore_keys = settings
+            .meshcore_keys
+            .iter()
+            .map(|(channel, b64)| meshcore::Key::parse(channel, b64))
+            .collect::<std::result::Result<_, _>>()
+            .map_err(Error::InvalidArgument)?;
+        Ok(Self {
+            re: Resampler::new(input_rate, settings.bw_hz),
+            im: Resampler::new(input_rate, settings.bw_hz),
+            rx: phy::Receiver::new(
+                settings.sf,
+                settings.sync_word,
+                phy::ldro_needed(settings.sf, settings.bw_hz),
+            ),
+            settings,
+            input_rate,
+            keys,
+            meshcore_keys,
+            labels: Labels::default(),
+        })
+    }
+
+    fn emit(&mut self, f: phy::Frame, out: &mut ChannelOutput) {
+        let s = &self.settings;
+        // Mesh frames carry node numbers and public keys in clear: only their length goes out raw.
+        let mesh_sync = matches!(s.sync_word, SYNC_MESHTASTIC | SYNC_MESHCORE);
+        let hex: String = if mesh_sync { String::new() } else { f.payload.iter().map(|b| format!("{b:02x}")).collect() };
+        let freq_hz = f.cfo_bins * s.bw_hz / (1u64 << s.sf) as f64;
+        out.events.push(PluginEvent {
+            source: 0,
+            kind: "lora".into(),
+            payload: json!({ "sf": s.sf, "bw": s.bw_hz, "cr": format!("4/{}", 4 + f.cr), "crc_ok": f.crc_ok, "snr_db": f.snr_db, "rssi_db": f.rssi_db, "freq_hz": freq_hz, "payload_len": f.payload.len(), "payload_hex": hex }),
+        });
+        if f.crc_ok == Some(false) {
+            return;
+        }
+        let mesh = match s.sync_word {
+            SYNC_MESHTASTIC => meshtastic::decode(&f.payload, &self.keys, &mut self.labels),
+            SYNC_MESHCORE => meshcore::decode(&f.payload, &self.meshcore_keys, &mut self.labels),
+            _ => None,
+        };
+        if let Some(mut m) = mesh {
+            m["snr_db"] = json!(f.snr_db);
+            out.events.push(PluginEvent {
+                source: 0,
+                kind: "mesh".into(),
+                payload: m,
+            });
+        }
+    }
+}
+
+impl RxChannel for Lora {
+    fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
+        let (re, im): (Vec<f32>, Vec<f32>) = iq.iter().map(|c| (c.re, c.im)).unzip();
+        let (mut r, mut i) = (Vec::new(), Vec::new());
+        self.re.process(&re, &mut r);
+        self.im.process(&im, &mut i);
+        let bb: Vec<Complex32> = r
+            .into_iter()
+            .zip(i)
+            .map(|(a, b)| Complex32::new(a, b))
+            .collect();
+        for f in self.rx.process(&bb) {
+            self.emit(f, out);
+        }
+    }
+
+    fn settings(&self) -> Value {
+        serde_json::to_value(&self.settings).unwrap()
+    }
+
+    fn set_settings(&mut self, v: Value) -> Result<()> {
+        let s: Settings =
+            serde_json::from_value(v).map_err(|e| Error::InvalidArgument(e.to_string()))?;
+        *self = Lora::new(s, self.input_rate)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use phy::synth::Tx;
+
+    fn settings(sf: u8, bw: f64, sync_word: u8) -> Value {
+        json!({ "sf": sf, "bw_hz": bw, "sync_word": sync_word, "preset": null })
+    }
+
+    /// Runs `iq` through a channel in uneven chunks; returns the events.
+    fn run(settings: Value, rate: f64, iq: &[Complex32]) -> Vec<PluginEvent> {
+        let mut ch = LoraPlugin.create(settings, rate).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(7_777) {
+            ch.process(c, &mut out);
+        }
+        out.events
+    }
+
+    fn payloads(events: &[PluginEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter(|e| e.kind == "lora" && e.payload["crc_ok"] == true)
+            .map(|e| e.payload["payload_hex"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    fn tx(sf: u8, cr: u8, bw: f64) -> Tx {
+        Tx {
+            sf,
+            cr,
+            bw,
+            sync_word: 0x34,
+            preamble: 8,
+            crc: true,
+        }
+    }
+
+    /// Every SF and CR, with a carrier offset and a fractional timing offset, at a comfortable SNR.
+    #[test]
+    fn round_trip_every_sf_and_cr() {
+        let bw = 125e3;
+        for sf in 7..=12u8 {
+            for cr in 1..=4u8 {
+                let payload: Vec<u8> = (0..9 + sf as usize)
+                    .map(|i| (i * 37 + sf as usize * 11 + cr as usize) as u8)
+                    .collect();
+                let cfo = [-4_000.0, 2_345.6, 7_000.0, -900.0][cr as usize - 1];
+                let lead = 0.0123 + cr as f64 * 1.37e-6;
+                let iq = tx(sf, cr, bw).iq(
+                    &payload,
+                    2.0 * bw,
+                    cfo,
+                    lead,
+                    0.05,
+                    0.0,
+                    sf as u64 * 10 + cr as u64,
+                );
+                let ev = run(settings(sf, bw, 0x34), 2.0 * bw, &iq);
+                assert_eq!(
+                    payloads(&ev),
+                    [hex(&payload)],
+                    "SF{sf} CR4/{}: {ev:?}",
+                    4 + cr
+                );
+                let lora = &ev.iter().find(|e| e.kind == "lora").unwrap().payload;
+                assert_eq!(lora["cr"], format!("4/{}", 4 + cr));
+                assert!(
+                    (lora["freq_hz"].as_f64().unwrap() - cfo).abs() < 50.0,
+                    "SF{sf}: {lora}"
+                );
+                assert!(
+                    (lora["snr_db"].as_f64().unwrap()).abs() < 2.0,
+                    "SF{sf}: {lora}"
+                );
+            }
+        }
+    }
+
+    /// Decodes near the datasheet sensitivity limits (SNR in the LoRa bandwidth).
+    #[test]
+    fn sensitivity() {
+        let bw = 125e3;
+        for (sf, snr) in [(7u8, -6.0), (9, -11.0), (12, -18.0)] {
+            let payload = b"sensitivity test";
+            let mut good = 0;
+            for seed in 0..4 {
+                let iq = tx(sf, 4, bw).iq(
+                    payload,
+                    2.0 * bw,
+                    1_500.0,
+                    0.01 + seed as f64 * 3.3e-6,
+                    0.05,
+                    snr,
+                    99 + seed,
+                );
+                good += (payloads(&run(settings(sf, bw, 0x34), 2.0 * bw, &iq)) == [hex(payload)])
+                    as u32;
+            }
+            assert!(good >= 3, "SF{sf} at {snr} dB: {good}/4");
+        }
+    }
+
+    #[test]
+    fn back_to_back_packets_and_wrong_sync_word() {
+        let bw = 250e3;
+        let t = tx(8, 1, bw);
+        let mut iq = t.iq(b"first", 4.0 * bw, 0.0, 0.003, 0.002, 10.0, 1);
+        iq.extend(t.iq(b"second packet", 4.0 * bw, 0.0, 0.0, 0.002, 10.0, 2));
+        iq.extend(
+            Tx {
+                sync_word: 0x56,
+                ..t
+            }
+            .iq(b"lorawan", 4.0 * bw, 0.0, 0.0, 0.02, 10.0, 3),
+        );
+        assert_eq!(
+            payloads(&run(settings(8, bw, 0x34), 4.0 * bw, &iq)),
+            [hex(b"first"), hex(b"second packet")]
+        );
+    }
+
+    #[test]
+    fn meshtastic_text_end_to_end() {
+        let pkt = meshtastic::synth::packet(0xDEAD_BEEF, 77, 1, b"Hello from LongFast");
+        let t = Tx {
+            sf: 11,
+            cr: 1,
+            bw: 250e3,
+            sync_word: SYNC_MESHTASTIC,
+            preamble: 16,
+            crc: true,
+        };
+        let iq = t.iq(&pkt, 1e6, 3_000.0, 0.02, 0.05, 0.0, 5);
+        // The user typed in the public default key; without it the text stays encrypted.
+        let ev = run(json!({ "meshtastic_keys": [["LongFast", "AQ=="]] }), 1e6, &iq);
+        let mesh = &ev
+            .iter()
+            .find(|e| e.kind == "mesh")
+            .unwrap_or_else(|| panic!("{ev:?}"))
+            .payload;
+        assert_eq!(mesh["network"], "meshtastic");
+        assert_eq!(mesh["kind"], "text");
+        assert_eq!(mesh["text"], "Hello from LongFast");
+        assert_eq!(mesh["from"], "Node #1");
+        let ev = run(Value::Null, 1e6, &iq);
+        let mesh = &ev.iter().find(|e| e.kind == "mesh").unwrap().payload;
+        assert_eq!(mesh["kind"], "encrypted");
+    }
+
+    #[test]
+    fn meshcore_advert_end_to_end() {
+        let pkt = meshcore::synth::advert("Rooftop", 51.5, -0.12);
+        let t = Tx {
+            sf: 8,
+            cr: 4,
+            bw: 62.5e3,
+            sync_word: SYNC_MESHCORE,
+            preamble: 16,
+            crc: true,
+        };
+        let iq = t.iq(&pkt, 1e6, -1_000.0, 0.02, 0.05, 0.0, 6);
+        let ev = run(json!({ "preset": "MeshCore EU/UK Narrow" }), 1e6, &iq);
+        let mesh = &ev
+            .iter()
+            .find(|e| e.kind == "mesh")
+            .unwrap_or_else(|| panic!("{ev:?}"))
+            .payload;
+        assert_eq!(
+            (mesh["kind"].as_str(), mesh["name"].as_str()),
+            (Some("advert"), Some("Rooftop"))
+        );
+    }
+
+    #[test]
+    fn presets_and_keys() {
+        let ch = LoraPlugin
+            .create(
+                json!({ "preset": "ShortTurbo", "meshtastic_keys": [["Private", "AQ=="]] }),
+                1e6,
+            )
+            .unwrap();
+        let s: Settings = serde_json::from_value(ch.settings()).unwrap();
+        assert_eq!((s.sf, s.bw_hz, s.sync_word), (7, 500e3, SYNC_MESHTASTIC));
+        assert!(LoraPlugin.create(json!({ "preset": "Nope" }), 1e6).is_err());
+        assert!(
+            LoraPlugin
+                .create(json!({ "meshtastic_keys": [["x", "!!"]] }), 1e6)
+                .is_err()
+        );
+        assert!(
+            LoraPlugin
+                .create(json!({ "meshcore_keys": [["x", "AQ=="]] }), 1e6)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn conformance() {
+        sdr_plugin_api::test_rx_channel(&LoraPlugin);
+    }
+}

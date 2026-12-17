@@ -1,0 +1,62 @@
+# JS8 chat
+
+JS8 is a slow but very robust text chat mode that radio amateurs use on shortwave, and RustSDR shows the messages it hears.
+
+## What it is
+
+JS8 lets radio amateurs type messages to each other over thousands of kilometres. It borrows the signal design of FT8, so it can be read even when you cannot hear it in the noise. Unlike FT8, it carries free text: conversations, notes for others and "heartbeat" messages that say "I am here", sent to one station, a group or everyone (`@ALLCALL`). Long messages span several 15-second periods.
+
+## Where and when to hear it
+
+JS8 sits a few kHz above FT8 on each band. Listen in USB on the dial frequency:
+
+- **40 m, 7.078 MHz:** the busiest band. Day and night, all over Europe. Evenings are best from Denmark.
+- **20 m, 14.078 MHz:** daytime, with stations far outside Europe.
+- **80 m, 3.578 MHz:** evenings and nights, mostly nearby countries.
+- **30 m, 10.130 MHz:** day and night.
+- **17 m, 15 m and 10 m** (18.104, 21.078, 28.078 MHz): daytime, and only when the sun is active.
+
+Expect a few stations at a time, not the dozens you see on FT8.
+
+## What you need
+
+- **A radio that receives shortwave.** An RTL-SDR needs direct sampling (the Q input on dongles that have one, such as the RTL-SDR Blog V3) for bands up to about 14 MHz, or an upconverter for all of them. A HackRF also covers shortwave.
+- **An HF antenna.** A wire of 10–20 m, outdoors and as high as you can, works far better than anything indoors.
+- **A correct clock.** Your computer's clock must be right to within about one second. Turn on automatic time setting.
+
+## What you will see in RustSDR
+
+At the end of each 15-second period, every message decoded in that period appears in the list: time, signal-to-noise ratio, audio offset, sender, recipient and text. Grid squares (rough locations) are shown when a station sends one. Licensed amateurs who have set up transmitting (Settings › Transmit) get a compose box above the list; click a station to reply to it. A message goes out only when you click **Send** or one of the ready-made message buttons; pressing Enter does not send. Without CAT control (VOX), you first tick *My rig's dial is on …* once per session, and again when the dial changes. AI assistants (MCP) can only put a message in the box; you still click Send.
+
+## Inbox
+
+With your callsign set (Settings › Transmit), the **📥 Inbox** above the list collects what is meant for you:
+
+- **Messages** sent to you (`MSG`), also when they came over relays (shown as `K2DEF via W9XYZ`) or were fetched from a station that stored them.
+- **Waiting:** a station says it holds a message for you, with the command to fetch it (`W9XYZ QUERY MSG 42`).
+- **Overheard deposits** and **relays in transit** to you, and **acks** of your own messages.
+- **Held for others:** messages someone asked your station to store.
+
+Under it, **What JS8Call would answer** shows, for each request to you (`SNR?`, `GRID?`, `HEARING?`, `MSG`, `QUERY MSGS`, heartbeats…), the exact reply JS8Call sends by itself with its default settings, or why it would stay silent. Copy the text, or click **Send** if transmitting is set up. RustSDR never answers by itself. The inbox stays on this computer (`js8_inbox.json` in the settings folder).
+
+## Scan
+
+There is no scan for JS8 yet. Hopping between HF bands on a schedule is planned. For now, pick the band that suits the time of day.
+
+## Nothing decodes?
+
+- Check the computer clock. A few seconds off and nothing decodes.
+- Make sure the mode is USB and the radio is on the dial frequency, not on a signal.
+- On an RTL-SDR, check that direct sampling or the converter setting is on.
+- Lower the gain. Strong broadcast stations near 7 MHz can overload a dongle with no filter in front.
+- Try another band or time. 20 m is often empty at night; 80 m is quiet at midday.
+
+## Legal and privacy
+
+Amateur radio is open by nature: anyone may listen, and messages must not be encrypted. Transmitting needs an amateur radio licence, in Denmark as in every other country. RustSDR only transmits if you have set up a transceiver and confirmed your licence, and only when you click Send. This is not legal advice.
+
+## Links
+
+- [JS8Call](https://js8call.com/): the program that defined JS8, with its guide.
+- [IARU Region 1 band plans](https://www.iaru-r1.org/on-the-air/band-plans/): where each mode belongs on the amateur bands in Europe.
+- [Signal Identification Wiki: JS8](https://www.sigidwiki.com/wiki/JS8)

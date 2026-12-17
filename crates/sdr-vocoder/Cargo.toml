@@ -1,0 +1,10 @@
+[package]
+name = "sdr-vocoder"
+description = "MBE-family speech decoders (AMBE+2 3600x2450, D-STAR AMBE 3600x2400, IMBE 7200x4400) and Codec 2 3200/1600: channel coding, parameters and synthesis to 8 kHz PCM. Written from docs/specs/ambe.md and codec2.md only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]

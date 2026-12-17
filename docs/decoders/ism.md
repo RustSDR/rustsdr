@@ -1,0 +1,53 @@
+# 433 / 868 MHz devices
+
+Weather stations, remote controls, doorbells and many other small gadgets talk on the 433 and 868 MHz bands, and RustSDR shows what they send.
+
+## What it is
+
+The 433 MHz and 868 MHz bands are open to "short-range devices": cheap transmitters that anyone may use without a licence, within power and duty-cycle limits. Thermometers report to a display indoors; remotes switch sockets and open gates, garages and blinds. Each maker uses its own simple data format, usually a short burst of on-off pulses (OOK) or two-tone FSK, repeated a few times.
+
+## Where and when to hear it
+
+- **433.92 MHz:** the busiest frequency. Most remotes, sockets and weather sensors sold in Denmark and the rest of Europe.
+- **433.30, 433.42 and 434.42 MHz:** other parts of the 433 MHz band, used by some gate, garage and alarm remotes and by motorised blinds.
+- **868.30 MHz:** newer sensors, alarms and smart-home devices.
+- **868.42 MHz:** Z-Wave, shown here as FSK frames (the Z-Wave decoder shows more).
+- **915 and 315 MHz:** for devices from outside Europe.
+
+Sensors send every 30–60 seconds; remotes only when someone presses a button.
+
+## What you need
+
+- **Any RTL-SDR or HackRF.** Each choice listens about ±120 kHz around its frequency.
+- **An antenna.** For 433 MHz a quarter-wave whip is about 17 cm; for 868 MHz about 8.6 cm. The small antenna that comes with a dongle often works for devices in your own house.
+
+## What you will see in RustSDR
+
+Each device appears once in a table: its protocol (the chip or brand), its ID, its last readings (such as temperature, humidity, low battery or the button pressed), how many times it was heard and the time since it was last heard. Repeats of the same transmission are folded into one line. Unknown transmissions are grouped by kind: pulse patterns, or FSK frames with their bit rate and bytes. Click a row to see its pulses; *Ask the AI to decode this* sends the bits (no ID of yours) to the AI provider you set up and shows its guess.
+
+The **presence counter** on this card shows how many different devices are around per minute and per hour (sensors, remotes, and also ships and aircraft from those decoders), never which ones.
+
+## Tyre sensors (TPMS)
+
+Every car sold in the EU since 2014 has a pressure sensor in each tyre valve, sending pressure, temperature and a few status bits on 433.92 MHz (315 MHz in the US) about once a minute while the car moves. RustSDR decodes about 30 kinds (VDO/Continental as used by Citroën, Peugeot, Hyundai, Renault, Ford and Mazda; Toyota, Kia, BMW, Porsche, Schrader, and several aftermarket kits) and shows each as "Tyre sensor · 230 kPa · 21 °C". A sensor's ID never changes and could be used to follow a car, so RustSDR never shows, logs or stores it: you see only a short code made from it with a random key that is new each time the receiver starts. The four wheels of one car can be told apart during a session, but the codes mean nothing in the next one, and no pulse pattern is kept for these transmissions.
+
+## Scan
+
+There is no scan for these bands yet; hopping between sub-bands is planned. The 📶 Monitor can show where in the band signals appear.
+
+## Nothing decodes?
+
+- Press a remote or wait a minute for a sensor. Nothing sends all the time.
+- Make sure the device is within the ±120 kHz the receiver listens to. Look for bursts in the waterfall and pick the nearest frequency.
+- Lower the gain. Devices in your own home are very strong and can overload the dongle.
+- Correct the frequency error (ppm) if bursts sit near the edge of the view.
+- A device listed only as a pulse pattern uses a format RustSDR does not know yet.
+
+## Legal and privacy
+
+Receiving these bands is generally allowed in Denmark and the rest of the EU. Your neighbours' devices are their business: do not use what you receive to track people or to replay remote-control codes. The presence counter hashes each ID in memory with a random salt that changes every UTC midnight, keeps only counts, and stores, shows or sends no ID. This is not legal advice.
+
+## Links
+
+- [CEPT ERC Recommendation 70-03](https://docdb.cept.org/document/845): the European rules for short-range devices on 433 and 868 MHz.
+- [Wikipedia: ISM radio band](https://en.wikipedia.org/wiki/ISM_radio_band)

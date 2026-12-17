@@ -1,0 +1,53 @@
+# The browser build at https://rustsdr.github.io/rustsdr/, rebuilt on every push to main.
+# release.yml calls this too, for the web zip on the release page.
+name: Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      skip_deploy:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      # trunk 0.22 finds the crate only from its own folder; it writes crates/sdr-app/dist.
+      - run: trunk build --release --public-url /rustsdr/
+        working-directory: crates/sdr-app
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: crates/sdr-app/dist
+      - run: cd crates/sdr-app/dist && zip -r "../../../RustSDR-${{ github.ref_name }}-web.zip" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustSDR-web
+          path: RustSDR-*-web.zip
+
+  deploy:
+    if: ${{ !inputs.skip_deploy }}
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

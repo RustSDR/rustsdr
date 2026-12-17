@@ -1,0 +1,435 @@
+//! One transmission: build the audio for a JS8 or FT8/FT4 message, check the licence and band,
+//! wait for the protocol's UTC time slot, set the dial, key, play, unkey.
+
+use crate::rigctld::Rigctld;
+use sdr_core::tx::{self, Licence};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Sample rate of the transmit audio (what rig sound cards run at).
+pub const RATE: f64 = 48_000.0;
+/// Set up this long before a slot starts; later than that waits for the next slot.
+const LEAD_S: f64 = 0.3;
+/// The watchdog releases PTT this long after the audio should have ended.
+const GRACE_S: f64 = 2.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Js8(js8::Submode),
+    Ft(ft8::Mode),
+}
+
+impl Mode {
+    pub fn period_s(self) -> f64 {
+        match self {
+            Mode::Js8(m) => m.period_s() as f64,
+            Mode::Ft(m) => m.period_s(),
+        }
+    }
+    fn start_s(self) -> f64 {
+        match self {
+            Mode::Js8(m) => m.start_s(),
+            Mode::Ft(m) => m.start_s(),
+        }
+    }
+    pub fn bandwidth(self) -> f64 {
+        match self {
+            Mode::Js8(m) => m.bandwidth(),
+            Mode::Ft(m) => m.bandwidth(),
+        }
+    }
+}
+
+/// Who transmits. Without a callsign nothing goes out.
+#[derive(Clone, Debug, Default)]
+pub struct Operator {
+    pub call: String,
+    pub grid: String,
+    /// Has a radio amateur licence (else only licence-free bands, i.e. no HF).
+    pub amateur: bool,
+}
+
+/// How the transmitter is keyed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Link {
+    /// Hamlib rigctld at this address: sets the dial and mode, keys PTT.
+    Cat(String),
+    /// No CAT: the rig keys itself on the audio (VOX); the user sets the dial by hand.
+    Vox,
+}
+
+pub struct Job {
+    /// Unit-amplitude audio at [`RATE`], one buffer per time slot.
+    pub slots: Vec<Vec<f32>>,
+    pub period_s: f64,
+    /// Audio starts this long after the slot boundary.
+    pub start_s: f64,
+    /// `Some(p)`: only slots whose number (UTC seconds / period) is even (0) or odd (1).
+    pub parity: Option<u64>,
+    pub dial_hz: f64,
+    /// Audio frequency of the lowest tone.
+    pub audio_hz: f64,
+    pub bandwidth_hz: f64,
+}
+
+impl Job {
+    /// The audio for `text`. JS8: `to` is the station selected for a directed message; long text
+    /// takes several slots. FT8/FT4: a standard message ("CQ OZ1ABC JO65", "K1ABC OZ1ABC -12", …)
+    /// that contains your callsign.
+    pub fn new(mode: Mode, text: &str, op: &Operator, to: Option<&str>, dial_hz: f64, audio_hz: f64) -> Result<Job, String> {
+        if !(100.0..=3000.0).contains(&audio_hz) {
+            return Err("audio offset must be 100–3000 Hz".into());
+        }
+        let call = callsign(op)?;
+        let slots: Vec<Vec<f32>> = match mode {
+            Mode::Js8(m) => js8::build_frames(text, &call, &op.grid, to, m).iter().map(|f| js8::modem::synthesize(&f.tones(m), m, audio_hz, RATE)).collect(),
+            Mode::Ft(m) => {
+                let text = text.trim().to_uppercase();
+                if !text.split_whitespace().any(|w| w.trim_matches(['<', '>']) == call) {
+                    return Err(format!("an {} message must contain your callsign {call}", m.name()));
+                }
+                let bits = ft8::pack(&text).ok_or(format!("\"{text}\" is not a valid {} message", m.name()))?;
+                vec![ft8::modem::waveform(&m.encode(&bits), m, audio_hz, RATE).iter().map(|c| c.im).collect()]
+            }
+        };
+        if slots.is_empty() {
+            return Err("nothing to send".into());
+        }
+        Ok(Job { slots, period_s: mode.period_s(), start_s: mode.start_s(), parity: None, dial_hz, audio_hz, bandwidth_hz: mode.bandwidth() })
+    }
+
+    /// Everything as it would go out, each slot in its own period window: for `--dry-run` and tests.
+    pub fn render(&self, level: f32) -> Vec<f32> {
+        let period = (self.period_s * RATE) as usize;
+        let start = (self.start_s * RATE) as usize;
+        let mut out = vec![0.0; period * self.slots.len()];
+        for (i, s) in self.slots.iter().enumerate() {
+            for (o, x) in out[i * period + start..].iter_mut().zip(s) {
+                *o = x * level;
+            }
+        }
+        out
+    }
+
+    /// Writes [`Job::render`] as a 16-bit mono WAV.
+    pub fn write_wav(&self, level: f32, path: &Path) -> Result<(), String> {
+        let spec = hound::WavSpec { channels: 1, sample_rate: RATE as u32, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+        for s in self.render(level) {
+            w.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16).map_err(|e| e.to_string())?;
+        }
+        w.finalize().map_err(|e| e.to_string())
+    }
+}
+
+fn callsign(op: &Operator) -> Result<String, String> {
+    let call = op.call.trim().to_uppercase();
+    let ok = (3..=11).contains(&call.len())
+        && call.chars().all(|c| c.is_ascii_alphanumeric() || c == '/')
+        && call.chars().any(|c| c.is_ascii_digit())
+        && call.chars().any(|c| c.is_ascii_alphabetic());
+    if ok { Ok(call) } else { Err("set your callsign (Settings › Transmit) before transmitting".into()) }
+}
+
+/// The band segment that allows this job, or why not: callsign set, licence, and the whole signal
+/// (dial + audio offset ± its width) inside a band the licence allows.
+pub fn authorize(job: &Job, op: &Operator) -> Result<String, String> {
+    check(op, job.dial_hz, job.audio_hz, job.bandwidth_hz)
+}
+
+/// [`authorize`] before the audio is built (for greying out buttons).
+pub fn check(op: &Operator, dial_hz: f64, audio_hz: f64, bandwidth_hz: f64) -> Result<String, String> {
+    callsign(op)?;
+    let licences: &[Licence] = if op.amateur { &[Licence::None, Licence::Amateur] } else { &[Licence::None] };
+    // shortcut: IARU Region 1 segments only; take the user's region/segment list once Settings has one.
+    tx::check(dial_hz + audio_hz, 2.0 * bandwidth_hz, licences, &tx::europe()).map(|s| s.name.clone())
+}
+
+/// UTC now, seconds since 1970.
+pub fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// Start (UTC seconds) of the first slot that begins at least [`LEAD_S`] after `now`.
+// shortcut: never starts late inside the current slot; add if waiting a whole period annoys.
+pub fn next_slot(now: f64, period_s: f64, parity: Option<u64>) -> f64 {
+    let mut k = ((now + LEAD_S) / period_s).ceil() as u64;
+    if parity.is_some_and(|p| k % 2 != p) {
+        k += 1;
+    }
+    k as f64 * period_s
+}
+
+/// Sleeps until `t` (UTC seconds); false if `stop` was set first.
+fn wait_until(t: f64, stop: &AtomicBool) -> bool {
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let left = t - now();
+        if left <= 0.0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_secs_f64(left.min(0.05)));
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    /// Waiting for slot `slot` (0-based) of `of`, starting at `at` (UTC seconds).
+    Waiting { at: f64, slot: usize, of: usize },
+    /// PTT keyed, sending slot `slot` of `of`.
+    Keyed { slot: usize, of: usize },
+}
+
+/// Releases PTT and sets `stop` if not disarmed (dropped) within `limit`, from its own connection.
+fn watchdog(limit: Duration, link: &Link, stop: Arc<AtomicBool>) -> mpsc::Sender<()> {
+    let (arm, rx) = mpsc::channel::<()>();
+    let addr = match link {
+        Link::Cat(a) => Some(a.clone()),
+        Link::Vox => None,
+    };
+    std::thread::spawn(move || {
+        if rx.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+            stop.store(true, Ordering::Relaxed);
+            if let Some(a) = addr
+                && let Ok(mut r) = Rigctld::connect(&a)
+            {
+                let _ = r.set_ptt(false);
+            }
+        }
+    });
+    arm
+}
+
+/// Sends the job. Refuses unless [`authorize`] passes. `play` plays one slot's audio and returns
+/// when it has been heard (or `stop` is set). PTT is held only around `play` and released on
+/// every exit; a watchdog releases it if a slot runs over its length + 2 s. Returns the band name.
+pub fn run(
+    job: &Job,
+    op: &Operator,
+    link: &Link,
+    stop: &Arc<AtomicBool>,
+    mut status: impl FnMut(Status),
+    mut play: impl FnMut(&[f32], &AtomicBool) -> Result<(), String>,
+) -> Result<String, String> {
+    let band = authorize(job, op)?;
+    let mut rig = match link {
+        Link::Cat(addr) => {
+            let mut r = Rigctld::connect(addr)?;
+            r.set_frequency(job.dial_hz)?;
+            r.set_data_mode()?;
+            Some(r)
+        }
+        Link::Vox => None,
+    };
+    let of = job.slots.len();
+    for (slot, audio) in job.slots.iter().enumerate() {
+        let at = next_slot(now(), job.period_s, job.parity);
+        status(Status::Waiting { at, slot, of });
+        if !wait_until(at, stop) {
+            return Err("stopped".into());
+        }
+        let limit = job.start_s + audio.len() as f64 / RATE + GRACE_S;
+        let _armed = watchdog(Duration::from_secs_f64(limit), link, stop.clone());
+        let _ptt = match &mut rig {
+            Some(r) => Some(r.key()?),
+            None => None,
+        };
+        status(Status::Keyed { slot, of });
+        if !wait_until(at + job.start_s, stop) {
+            return Err("stopped".into());
+        }
+        play(audio, stop)?;
+        if stop.load(Ordering::Relaxed) {
+            return Err("stopped".into());
+        }
+    }
+    Ok(band)
+}
+
+/// [`run`] playing through the sound output `output` (`None` = default) at `level` (0–1).
+pub fn transmit(job: &Job, op: &Operator, link: &Link, output: Option<&str>, level: f32, stop: &Arc<AtomicBool>, status: impl FnMut(Status)) -> Result<String, String> {
+    authorize(job, op)?;
+    let longest = job.slots.iter().map(Vec::len).max().unwrap_or(0) as f32 / RATE as f32;
+    let (_out, mut ring) = sdr_audio::start(RATE as u32, longest + 1.0, output)?;
+    run(job, op, link, stop, status, |audio, stop| {
+        for s in audio {
+            let s = s * level.clamp(0.0, 1.0);
+            let _ = ring.push(s);
+            let _ = ring.push(s);
+        }
+        // Until the ring has drained, then a little for the device's own buffer.
+        while ring.slots() < ring.buffer().capacity() && !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigctld::fake;
+
+    fn op() -> Operator {
+        Operator { call: "OZ1ABC".into(), grid: "JO65".into(), amateur: true }
+    }
+
+    /// 48 kHz → the decoders' 12 kHz (the signal is far below 6 kHz, so picking samples is fine).
+    fn to_12k(a: &[f32]) -> Vec<f32> {
+        a.iter().step_by(4).copied().collect()
+    }
+
+    fn read_wav(path: &Path) -> Vec<f32> {
+        hound::WavReader::open(path).unwrap().samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect()
+    }
+
+    #[test]
+    fn slots_align_to_utc() {
+        assert_eq!(next_slot(1000.0, 15.0, None), 1005.0);
+        // Too close to a boundary to set up: the next one.
+        assert_eq!(next_slot(1004.8, 15.0, None), 1020.0);
+        assert_eq!(next_slot(1000.0, 7.5, None), 1005.0);
+        // Odd/even 15 s slots (1005 / 15 = 67 is odd).
+        assert_eq!(next_slot(1000.0, 15.0, Some(1)), 1005.0);
+        assert_eq!(next_slot(1000.0, 15.0, Some(0)), 1020.0);
+        for (now, p) in [(1.7e9 + 0.123, 6.0), (1.7e9 + 9.9, 10.0), (1.7e9, 30.0)] {
+            let t = next_slot(now, p, None);
+            assert!(t >= now + LEAD_S && t < now + LEAD_S + p && (t / p).fract() == 0.0, "{t}");
+        }
+    }
+
+    #[test]
+    fn refuses_without_callsign_licence_or_band() {
+        let mut o = op();
+        let ft8 = Mode::Ft(ft8::Mode::Ft8);
+        let job = Job::new(ft8, "CQ OZ1ABC JO65", &o, None, 7.074e6, 1500.0).unwrap();
+        assert_eq!(authorize(&job, &o).unwrap(), "40 m");
+        o.amateur = false;
+        assert!(authorize(&job, &o).unwrap_err().contains("amateur licence"));
+        o = op();
+        o.call = " ".into();
+        assert!(authorize(&job, &o).unwrap_err().contains("callsign"));
+        assert!(Job::new(ft8, "CQ OZ1ABC JO65", &o, None, 7.074e6, 1500.0).is_err());
+        // Outside the band, and running over its top edge.
+        let out = Job::new(ft8, "CQ OZ1ABC JO65", &op(), None, 7.3e6, 1500.0).unwrap();
+        assert!(authorize(&out, &op()).is_err());
+        let edge = Job::new(ft8, "CQ OZ1ABC JO65", &op(), None, 7.1985e6, 1500.0).unwrap();
+        assert!(authorize(&edge, &op()).unwrap_err().contains("edge"));
+        // Someone else's callsign only.
+        assert!(Job::new(ft8, "CQ K1ABC FN42", &op(), None, 7.074e6, 1500.0).is_err());
+        // A refused job never touches the rig.
+        let (addr, st) = fake::spawn();
+        let stop = Arc::new(AtomicBool::new(false));
+        assert!(run(&out, &op(), &Link::Cat(addr), &stop, |_| {}, |_, _| Ok(())).is_err());
+        assert_eq!(st.lock().unwrap().connections, 0);
+    }
+
+    #[test]
+    fn js8_dry_run_decodes() {
+        let dir = std::env::temp_dir().join(format!("rustsdr-js8-{}.wav", std::process::id()));
+        for mode in [js8::Submode::Normal, js8::Submode::Turbo] {
+            let job = Job::new(Mode::Js8(mode), "@ALLCALL CQ CQ CQ JO65", &op(), None, 7.078e6, 1500.0).unwrap();
+            job.write_wav(0.5, &dir).unwrap();
+            let audio = to_12k(&read_wav(&dir));
+            let n = mode.period_s() as usize * 12_000;
+            let got = js8::decode(&audio[..n], mode, &Default::default());
+            let want = js8::build_frames("@ALLCALL CQ CQ CQ JO65", "OZ1ABC", "JO65", None, mode);
+            assert_eq!(got.len(), 1, "{mode:?}");
+            assert_eq!(got[0].frame, want[0]);
+            assert!((got[0].freq_hz - 1500.0).abs() < 2.0);
+            let m = js8::unpack(&got[0].frame).unwrap();
+            assert_eq!(m.from.as_deref(), Some("OZ1ABC"));
+        }
+        let _ = std::fs::remove_file(dir);
+    }
+
+    #[test]
+    fn ft8_and_ft4_dry_run_decode() {
+        let dir = std::env::temp_dir().join(format!("rustsdr-ft8-{}.wav", std::process::id()));
+        for m in ft8::Mode::ALL {
+            let job = Job::new(Mode::Ft(m), "K1ABC OZ1ABC R-12", &op(), None, 7.074e6, 1200.0).unwrap();
+            job.write_wav(0.5, &dir).unwrap();
+            let audio = to_12k(&read_wav(&dir));
+            let got = ft8::decode(&audio[..(m.period_s() * 12_000.0) as usize], m, &Default::default());
+            assert_eq!(got.len(), 1, "{m:?}");
+            let text = ft8::unpack(&got[0].bits.clone().try_into().unwrap(), &mut Default::default()).unwrap().text;
+            assert_eq!(text, "K1ABC OZ1ABC R-12");
+        }
+        let _ = std::fs::remove_file(dir);
+    }
+
+    fn short_job(slots: usize) -> Job {
+        // Tiny periods so the test does not wait for real FT8 slots.
+        let mut j = Job::new(Mode::Ft(ft8::Mode::Ft8), "CQ OZ1ABC JO65", &op(), None, 7.074e6, 1500.0).unwrap();
+        j.slots = vec![vec![0.0; 2400]; slots];
+        j.period_s = 0.5;
+        j.start_s = 0.05;
+        j
+    }
+
+    #[test]
+    fn keys_sets_dial_and_always_unkeys() {
+        let (addr, st) = fake::spawn();
+        let link = Link::Cat(addr);
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut seen = Vec::new();
+        let band = run(&short_job(2), &op(), &link, &stop, |s| seen.push(s), |_, _| {
+            assert!(st.lock().unwrap().ptt, "keyed while playing");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(band, "40 m");
+        let s = st.lock().unwrap();
+        assert_eq!((s.freq, s.mode.as_str()), (7_074_000, "PKTUSB"));
+        assert_eq!(s.ptt_log, [true, false, true, false]);
+        assert!(matches!(seen[1], Status::Keyed { slot: 0, of: 2 }));
+        drop(s);
+
+        // Audio failure and a stop while keyed both release PTT.
+        st.lock().unwrap().ptt_log.clear();
+        assert!(run(&short_job(1), &op(), &link, &stop, |_| {}, |_, _| Err("no sound".into())).is_err());
+        assert!(run(&short_job(1), &op(), &link, &stop, |_| {}, |_, stop| {
+            stop.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+        .is_err());
+        assert_eq!(st.lock().unwrap().ptt_log, [true, false, true, false]);
+    }
+
+    #[test]
+    fn watchdog_unkeys_a_stuck_transmission() {
+        let (addr, st) = fake::spawn();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut job = short_job(1);
+        job.slots[0].truncate(48); // 1 ms of audio: the watchdog fires 2.05 s after keying
+        let t0 = std::time::Instant::now();
+        let r = run(&job, &op(), &Link::Cat(addr), &stop, |_| {}, |_, stop| {
+            // A player that hangs until told to stop.
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(())
+        });
+        assert!(r.is_err());
+        let el = t0.elapsed().as_secs_f64();
+        assert!((2.0..4.0).contains(&el), "{el}");
+        assert!(!st.lock().unwrap().ptt);
+    }
+
+    #[test]
+    fn vox_needs_no_rig() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut played = 0;
+        run(&short_job(2), &op(), &Link::Vox, &stop, |_| {}, |a, _| {
+            played += a.len();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(played, 4800);
+    }
+}

@@ -1,0 +1,4 @@
+# web-sys keeps its WebUSB bindings (used by sdr-usb in the browser build) behind this flag.
+# A RUSTFLAGS environment variable replaces this: add the flag there too if you set one.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg=web_sys_unstable_apis"]

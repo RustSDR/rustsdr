@@ -1,0 +1,2666 @@
+//! Decoders that run as their own channel next to a VFO (JS8, 433/868 MHz devices, APRS): one card
+//! each in the Decode tab, and one window with what they decoded. Only one decoder runs at a time.
+
+use super::theme;
+use crate::app::{App, fmt_hz};
+use eframe::egui::{self, RichText, Vec2};
+use sdr_ch_radio::Mode;
+use sdr_core::Command;
+use sdr_session::presence::{HISTORY_MINUTES, Kind, Presence};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, VecDeque};
+
+/// The wall clock in Unix seconds (UTC), for every module: `web_time` because
+/// `std::time::SystemTime` panics in the browser.
+pub(crate) fn unix_now() -> f64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+pub(crate) struct DecoderDef {
+    /// Channel plugin id, also the event kind it sends.
+    pub id: &'static str,
+    pub title: &'static str,
+    pub what: &'static str,
+    pub mode: Mode,
+    pub bandwidth_hz: f64,
+}
+
+pub(crate) const DECODERS: &[DecoderDef] = &[
+    DecoderDef {
+        id: "js8",
+        title: "JS8 chat",
+        what: "Keyboard-to-keyboard messages between radio amateurs on shortwave, readable far below the noise. Tunes to the JS8 calling frequency of the band you pick (USB). Needs a shortwave-capable radio or an RTL-SDR in shortwave mode, and an HF antenna.",
+        mode: Mode::Usb,
+        bandwidth_hz: 3_200.0,
+    },
+    DecoderDef {
+        id: "ism",
+        title: "433 / 868 MHz devices",
+        what: "Weather stations, thermometers, doorbells, remote-controlled sockets, blinds and car keys nearby. Shows each device it hears and its readings. Anything it cannot decode yet is listed by kind: pulse patterns, or FSK frames with their bit rate and bytes. Each choice below listens about ±120 kHz around it; pick another if your device is elsewhere in the band.",
+        mode: Mode::Am,
+        bandwidth_hz: 10_000.0,
+    },
+    DecoderDef {
+        id: "zwave",
+        title: "Z-Wave smart home",
+        what: "Light switches, plugs, sensors, thermostats and locks of a Z-Wave home network. Shows each network (home ID) and node, the frame type and the command (switch on/off, battery, sensor reports). Secured commands are shown as encrypted.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 200_000.0,
+    },
+    DecoderDef {
+        id: "wmbus",
+        title: "Utility meters (Wireless M-Bus)",
+        what: "Water, heat, gas and electricity meters and heat cost allocators that report by radio. Shows maker, meter number, type and, when the meter does not encrypt, its readings (volume, energy, temperatures). Encrypted meters are only listed.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 200_000.0,
+    },
+    DecoderDef {
+        id: "ble_adv",
+        title: "Bluetooth LE adverts",
+        what: "Phones, watches, trackers, beacons and sensors announcing themselves: name, maker and services. Needs a HackRF (2.4 GHz, 4 MS/s). Addresses are never shown: each device gets a number that lasts only this session.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 2_000_000.0,
+    },
+    DecoderDef {
+        id: "remote_id",
+        title: "Drones (Remote ID)",
+        what: "Drones broadcasting Remote ID (required in the EU and USA): serial number, type, position, height, speed and where the pilot is. Needs a HackRF (2.4 GHz, 4 MS/s) for Bluetooth LE on channel 37; the card below adds this computer's Bluetooth (no SDR) and, on Linux, a Wi-Fi dongle. Receive only.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 2_000_000.0,
+    },
+    DecoderDef {
+        id: "zigbee",
+        title: "Zigbee (IEEE 802.15.4)",
+        what: "Zigbee lights, switches and sensors: network (PAN), short addresses and, when not encrypted, the cluster (on/off, level, temperature…). Most traffic is encrypted and shown as such. Needs a HackRF (2.4 GHz, 4 MS/s). Long (64-bit) addresses are never shown.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 2_000_000.0,
+    },
+    DecoderDef {
+        id: "dect",
+        title: "DECT cordless phones (base stations)",
+        what: "Cordless-phone base stations nearby (DECT, 1880–1900 MHz): whether each supports GAP and what else it announces, which carriers and time slots are busy, how many handsets are in a call, signal level and whether a call switched encryption on. Metadata only: never voice, numbers or handset identities, and nothing is decrypted. Base IDs are codes that change every session. Needs a HackRF: the RTL-SDR's tuner does not reach 1.88 GHz.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 1_728_000.0,
+    },
+    DecoderDef {
+        id: "aprs",
+        title: "APRS (radio amateur positions)",
+        what: "Positions, weather reports and short messages sent by radio amateurs on 2 m. Stations appear on the map. Tunes to the APRS frequency you pick (FM).",
+        mode: Mode::Nfm,
+        bandwidth_hz: 12_500.0,
+    },
+    DecoderDef {
+        id: "ft8",
+        title: "FT8 / FT4 (weak-signal contacts)",
+        what: "The most used digital mode on shortwave: short, automatic contacts between radio amateurs worldwide, decodable far below the noise. Every 15 s (FT8) or 7.5 s (FT4) you see who called whom, their grid square and signal report. Needs the computer clock right to within about a second.",
+        mode: Mode::Usb,
+        bandwidth_hz: 3_200.0,
+    },
+    DecoderDef {
+        id: "wspr",
+        title: "WSPR (propagation beacons)",
+        what: "Tiny beacons, often under a watt, that radio amateurs leave running to test which paths are open. Every 2 minutes (on even UTC minutes) you see who was heard, their grid square, power and signal-to-noise ratio, and how far away they are once your location is set; spots appear on the map. Needs the computer clock right to within about a second. An RTL-SDR needs direct sampling (or an upconverter) for these shortwave frequencies.",
+        mode: Mode::Usb,
+        bandwidth_hz: 3_000.0,
+    },
+    DecoderDef {
+        id: "rtty",
+        title: "RTTY (radioteletype)",
+        what: "Typed text sent as two tones: radio amateurs chatting and in contests, and weather services such as the German DWD. Speed (45–75 baud), shift and polarity are found automatically; the strongest signal within ±3 kHz is decoded. Needs shortwave reception (an RTL-SDR in direct-sampling mode or with an upconverter) and an HF antenna.",
+        mode: Mode::Usb,
+        bandwidth_hz: 3_200.0,
+    },
+    DecoderDef {
+        id: "wxsat",
+        title: "Weather satellite pictures",
+        what: "Pictures of the clouds straight from Russian Meteor-M weather satellites (LRPT) as they pass overhead, 3–4 times a day for about 10 minutes each. Use a V-dipole antenna outdoors: two 53 cm legs 120° apart, lying flat, the V opening towards the south. The older NOAA satellites (APT) are switched off; their mode is kept for recordings.",
+        mode: Mode::Wfm,
+        bandwidth_hz: 150_000.0,
+    },
+    DecoderDef {
+        id: "sstv",
+        title: "Pictures (SSTV, weather fax)",
+        what: "Pictures sent as sound: slow-scan TV between radio amateurs (and from the space station during its SSTV events), and the weather charts the German weather service broadcasts by radiofax. The SSTV mode is found from the code each picture starts with; you see it drawn line by line. Shortwave needs a shortwave-capable radio or an RTL-SDR in shortwave mode.",
+        mode: Mode::Usb,
+        bandwidth_hz: 3_000.0,
+    },
+    DecoderDef {
+        id: "atv",
+        title: "Analog TV and FPV video",
+        what: "Shows analog video pictures: 5.8 GHz drone (FPV) cameras and amateur TV. PAL and NTSC, black-and-white or colour, found automatically. Needs a wide view: a HackRF at 10–20 MS/s gives a sharp colour picture; an RTL-SDR (2.4 MS/s) only a blurry black-and-white one of AM signals.",
+        mode: Mode::Am,
+        bandwidth_hz: 250_000.0,
+    },
+    DecoderDef {
+        id: "ais",
+        title: "Ships (AIS)",
+        what: "Ships report their name, position, speed, course and destination by radio. Ships within range (often 20–40 km from the coast, more with a high antenna) appear on the map. Listens to both AIS channels at once.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 75_000.0,
+    },
+    DecoderDef {
+        id: "sonde",
+        title: "Radiosondes (weather balloons)",
+        what: "Weather balloons (radiosondes) overhead report their position, altitude and temperature by radio twice a day from most airports. Decodes the Vaisala RS41 (serial, GPS position and height, climb rate, battery and temperature), Graw DFM, Meteomodem M10/M20 and InterMet iMet (type, serial, position, height and speed; iMet also its weather readings), and the Vaisala RS92 (serial only: it sends no position). Balloons in range (often hundreds of km at altitude) appear on the map. The demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 20_000.0,
+    },
+    DecoderDef {
+        id: "tetra",
+        title: "TETRA (professional radio)",
+        what: "Who is on a TETRA professional/dispatch network (the radio used by many emergency and transport services): the cell's country and network (MCC/MNC), colour code and location area, call setup/grant/release with the talking parties' IDs (SSI), short data (SDS) text and status messages, and position reports — shown on the map. Unencrypted speech is played. Encrypted calls are detected, marked, and left silent; this receiver never decrypts. The demo radio has a cell on 390.0 MHz.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 25_000.0,
+    },
+    DecoderDef {
+        id: "stdc",
+        title: "Inmarsat STD-C EGC (maritime safety)",
+        what: "Maritime-safety and commercial broadcasts from the Inmarsat-C satellites: SafetyNET navigational and weather warnings, search-and-rescue alerts, and FleetNET group messages. These are broadcast to sea areas, not to any one ship. Needs an L-band (~1.5 GHz) patch or helix antenna aimed at the satellite, with an inline LNA powered through the bias tee (turn it on in device settings); the signal is weak. Only broadcast messages are shown; no individual-vessel traffic is decoded. The demo radio carries one on 1537.70 MHz.",
+        mode: Mode::Usb,
+        bandwidth_hz: 5_000.0,
+    },
+    DecoderDef {
+        id: "acars",
+        title: "ACARS & VDL2 (aircraft messages)",
+        what: "Text messages between airliners and their airlines: departure and arrival reports, weather, fuel, maintenance. ACARS is the older AM signal you can hear as a short buzz; VDL2 is its faster digital successor and also tells which aircraft (ICAO address) sent it. Aircraft heard by ADS-B in another tab show their messages in the map's aircraft list.",
+        mode: Mode::Am,
+        bandwidth_hz: 12_500.0,
+    },
+    DecoderDef {
+        id: "navtex",
+        title: "NAVTEX (ship warnings)",
+        what: "Navigational and weather warnings that coast stations broadcast to ships as text, listed by station and type (navigational warning, weather, search and rescue…). Each station sends in fixed time slots every 4 hours. Needs reception below 30 MHz (direct sampling or an upconverter) and a long-wire antenna; at night 0.518 MHz carries hundreds of kilometres.",
+        mode: Mode::Usb,
+        bandwidth_hz: 3_200.0,
+    },
+    DecoderDef {
+        id: "dsc",
+        title: "DSC (marine distress calls)",
+        what: "Digital selective calls between ships and coast stations: routine calls, safety and urgency calls and distress alerts, with the caller's identity (MMSI). Distress alerts carry a position, which appears on the map. VHF channel 70 is heard near the coast with a marine or 2 m antenna.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 12_500.0,
+    },
+    DecoderDef {
+        id: "pager",
+        title: "Pagers (POCSAG / FLEX)",
+        what: "Pager messages: numeric pages, text pages and tone alerts. POCSAG at 512, 1200 and 2400 baud and FLEX at 1600, 3200 and 6400 bit/s, all found automatically. Pagers still carry fire-brigade alerts, hospital calls and the radio amateur DAPNET network. Each message shows the pager address (capcode). FLEX decoding is new and not yet checked against a real network.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 12_500.0,
+    },
+    DecoderDef {
+        id: "tones",
+        title: "DTMF & selective call",
+        what: "Tone signalling on FM channels: DTMF key strings (repeater and link control, phone patches) and 5-tone selective calls (CCIR, ZVEI, EEA, EIA, found automatically) that groups, fire brigades and taxi fleets use to call one radio.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 12_500.0,
+    },
+    DecoderDef {
+        id: "digital",
+        title: "Digital voice and speech (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)",
+        what: "Who is talking on digital two-way radio: radio IDs, talkgroup or private call, colour code, talker alias, GPS positions and text messages from DMR repeaters and walkie-talkies, dPMR446, NXDN and P25 (with trunking control channels), and callsigns, messages and positions from the amateur modes System Fusion, D-Star and M17. Speech is decoded and played (AMBE+2, D-Star AMBE and P25/YSF IMBE; not M17's Codec 2); encrypted calls are marked and stay silent.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 12_500.0,
+    },
+    DecoderDef {
+        id: "lora",
+        title: "LoRa · Meshtastic · MeshCore",
+        what: "Off-grid text messages, positions and sensor data from Meshtastic and MeshCore mesh radios nearby. Messages are decoded on the channels whose key you enter (decoder settings; the published default keys too), others show as encrypted. Nodes that send their position appear on the map.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 12_500.0,
+    },
+    DecoderDef {
+        id: "cellscan",
+        title: "Calibrate (clock error from GSM cells)",
+        what: "Measures how far off your radio's clock is, using a GSM mobile phone mast as the reference (they are accurate to 0.05 ppm). Pick a channel where the spectrum shows a strong, always-on 200 kHz carrier; the result shows the error and Apply corrects the radio. Reads only the cell's public broadcast (network, area and cell number), never calls or messages. `rustsdr calibrate` scans the whole band for you.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 200_000.0,
+    },
+    DecoderDef {
+        id: "gsm",
+        title: "GSM cell info",
+        what: "Decodes a GSM mobile mast's public broadcast (System Information) and shows the network and cell it identifies: ARFCN, BSIC, MCC/MNC, area (LAC), cell id, access parameters and the neighbour-cell list. Receive-only and broadcast-only — never calls, messages, voice or any subscriber identity. Decoded frames export to a Wireshark .pcap (GSMTAP) or stream live to 127.0.0.1:4729. Pick a strong, always-on 200 kHz carrier; the demo radio has a cell on 947.0 MHz.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 200_000.0,
+    },
+    DecoderDef {
+        id: "dvbt",
+        title: "Digital TV (DVB-T)",
+        what: "Finds digital TV multiplexes: Scan sweeps the TV bands and lists each multiplex with its settings (DVB-T or DVB-T2, carriers, guard interval, modulation, code rate, cell id, signal quality). With a wideband radio such as a HackRF, Start on a DVB-T multiplex also lists its programmes and records one as a .ts file for VLC.",
+        mode: Mode::Am,
+        bandwidth_hz: 250_000.0,
+    },
+    DecoderDef {
+        id: "dab",
+        title: "DAB+ digital radio",
+        what: "Plays DAB and DAB+ digital radio stations (Band III, 174–240 MHz) and shows the station list and the text each station sends (song, show). Pick the block your area uses; an RTL-SDR is enough. The demo radio has an ensemble on 5A.",
+        mode: Mode::Wfm,
+        bandwidth_hz: 200_000.0,
+    },
+    DecoderDef {
+        id: "drm",
+        title: "DRM (Digital Radio Mondiale, shortwave)",
+        what: "Plays DRM digital shortwave/medium-wave broadcasts (robustness modes A–D) and shows the station label, country and services, a live constellation with MER/SNR, and the detected mode. Because DRM is below 30 MHz, a plain RTL-SDR needs its direct-sampling mode (Settings › Device) or an upconverter; the Blog V4 has a built-in one. The demo radio has a station on 3.965 MHz. (Not DMR.)",
+        mode: Mode::Am,
+        bandwidth_hz: 20_000.0,
+    },
+    DecoderDef {
+        id: "gnss",
+        title: "Satellite navigation (GPS + Galileo)",
+        what: "Receives the GPS and Galileo navigation satellites overhead, or the Russian GLONASS ones on their own band, and works out your own position from them. Shows a sky plot of which satellites are in view with their signal strength, and the fix on the map. Needs an active L-band antenna: turn on the receiver's bias tee (RTL-SDR settings), or the satellites are too weak to hear. The demo radio has a set of satellites on L1.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 2_000_000.0,
+    },
+];
+
+/// Draws a QAM constellation scatter (equalised data cells) from a JSON array of `[i, q]` pairs.
+fn constellation(ui: &mut egui::Ui, points: &Value) {
+    let pts: Vec<[f32; 2]> = points
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| {
+                    let p = p.as_array()?;
+                    Some([p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32])
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let size = 170.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 3.0, theme::PANEL);
+    let c = rect.center();
+    let axis = (0.5, theme::BORDER);
+    painter.line_segment([egui::pos2(rect.left(), c.y), egui::pos2(rect.right(), c.y)], axis);
+    painter.line_segment([egui::pos2(c.x, rect.top()), egui::pos2(c.x, rect.bottom())], axis);
+    let sc = size / 2.0 / 1.3;
+    for [i, q] in pts {
+        let p = egui::pos2(c.x + i * sc, c.y - q * sc);
+        if rect.contains(p) {
+            painter.circle_filled(p, 1.3, theme::GOOD);
+        }
+    }
+}
+
+/// (label, Hz, explanation, plugin preset; "" = the plugin's defaults).
+pub(crate) type BandRow = (&'static str, f64, &'static str, &'static str);
+
+impl DecoderDef {
+    /// Where it is used (config/decoder-bands.json, read once).
+    pub(crate) fn bands(&self) -> &'static [BandRow] {
+        static ALL: std::sync::OnceLock<Vec<(&'static str, Vec<BandRow>)>> = std::sync::OnceLock::new();
+        static DEFS: std::sync::OnceLock<Vec<sdr_catalog::DecoderBands>> = std::sync::OnceLock::new();
+        let all = ALL.get_or_init(|| {
+            let defs = DEFS.get_or_init(|| {
+                // A card with no bands in your file keeps the built-in ones: every card needs one.
+                let mut defs: Vec<sdr_catalog::DecoderBands> = sdr_catalog::load_once("decoder-bands");
+                let (base, _) = sdr_catalog::load::<sdr_catalog::DecoderBands>(&sdr_catalog::Builtin, None, "decoder-bands");
+                for d in defs.iter_mut().filter(|d| d.bands.is_empty()) {
+                    d.bands = base.iter().find(|b| b.decoder == d.decoder).map(|b| b.bands.clone()).unwrap_or_default();
+                }
+                defs
+            });
+            defs.iter()
+                .map(|d| (d.decoder.as_str(), d.bands.iter().map(|b| (b.label.as_str(), b.hz, b.about.as_str(), b.preset.as_str())).collect()))
+                .collect()
+        });
+        all.iter().find(|d| d.0 == self.id).map_or(&[], |d| d.1.as_slice())
+    }
+}
+
+pub(crate) fn def(id: &str) -> Option<&'static DecoderDef> {
+    DECODERS.iter().find(|d| d.id == id)
+}
+
+/// Decoders that produce their own sound (voice or broadcast audio) in place of the analog demod:
+/// the raw demod must stay muted whatever the "hear data decoders" setting says, or the user would
+/// hear hiss mixed under the decoded audio. Every other decoder is data-only; whether its raw demod
+/// is muted is the user's `hear_data_audio` choice (default off → muted, so ADS-B/pagers/etc. are
+/// silent out of the box).
+/// The Decode tab's search: the typed words, and how many cards matched this frame.
+pub(crate) struct Search {
+    words: Vec<String>,
+    pub(crate) shown: usize,
+}
+
+impl Search {
+    pub(crate) fn new(text: &str) -> Self {
+        Self { words: text.to_lowercase().split_whitespace().map(String::from).collect(), shown: 0 }
+    }
+
+    /// Whether a card with these texts shows: every typed word is in one of them.
+    pub(crate) fn shows(&mut self, texts: &[&str]) -> bool {
+        let all = texts.join(" ").to_lowercase();
+        let ok = self.words.iter().all(|w| all.contains(w.as_str()));
+        self.shown += ok as usize;
+        ok
+    }
+}
+
+pub(crate) fn plays_own_audio(id: &str) -> bool {
+    matches!(id, "atv" | "dab" | "drm" | "digital" | "tetra")
+}
+
+/// A 433/868 MHz device and its last readings.
+pub(crate) struct Device {
+    /// The decoder that heard it (its event kind: ism, zwave, wmbus, …).
+    pub kind: String,
+    pub protocol: String,
+    pub id: String,
+    pub last: Value,
+    pub count: u32,
+    pub seen: f64,
+}
+
+/// A row's position: its own fields, or (APRS, mesh) where its sender's station was last heard.
+pub(crate) fn row_pos(p: &Value, stations: &BTreeMap<String, Station>) -> Option<(f64, f64)> {
+    for o in [p, &p["position"], &p["gps"], &p["fix"]] {
+        if let (Some(la), Some(lo)) = (o["lat"].as_f64(), o["lon"].as_f64()) {
+            return Some((la, lo));
+        }
+    }
+    let s = stations.get(p["from"].as_str()?)?;
+    s.lat.zip(s.lon)
+}
+
+/// "View on map" on a row with a position; sets `goto`, which opens the Map tab centred there.
+pub(crate) fn map_button(ui: &mut egui::Ui, pos: Option<(f64, f64)>, goto: &mut Option<(f64, f64)>) {
+    if let Some(p) = pos
+        && ui.small_button("🗺  View on map").on_hover_text("Open the Map tab centred here").clicked()
+    {
+        *goto = Some(p);
+    }
+}
+
+/// An APRS station and where it was last.
+pub(crate) struct Station {
+    pub call: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub symbol: String,
+    pub comment: String,
+    pub seen: f64,
+    pub count: u32,
+}
+
+impl Station {
+    fn new(call: String, symbol: &str, seen: f64) -> Self {
+        Self { call, lat: None, lon: None, symbol: symbol.into(), comment: String::new(), seen, count: 0 }
+    }
+}
+
+/// Stations kept per tab; past it the one heard longest ago goes.
+const STATIONS_MAX: usize = 2000;
+
+/// A picture from the SSTV / fax decoder, as RGB rows.
+pub(crate) struct Picture {
+    pub mode: String,
+    pub width: usize,
+    pub rgb: Vec<u8>,
+    pub done: bool,
+    pub tex: Option<egui::TextureHandle>,
+    pub dirty: bool,
+}
+
+/// Pictures kept: the one being received and the last few finished.
+const PICTURES_MAX: usize = 6;
+/// shortcut: rows past this are dropped (a very long fax chart is cut), the largest texture side every GPU takes.
+const PICTURE_ROWS_MAX: usize = 2048;
+
+impl Picture {
+    /// Puts one decoded row (RGB, or grey when `grey`) in place; wrong-sized rows are ignored.
+    fn put_row(&mut self, row: usize, px: &[u8], grey: bool) {
+        let w = self.width * 3;
+        let rgb: Vec<u8> = if grey {
+            px.iter().flat_map(|&v| [v; 3]).collect()
+        } else {
+            px.to_vec()
+        };
+        if rgb.len() != w || w == 0 || row >= PICTURE_ROWS_MAX {
+            return;
+        }
+        if self.rgb.len() < (row + 1) * w {
+            self.rgb.resize((row + 1) * w, 0);
+        }
+        self.rgb[row * w..(row + 1) * w].copy_from_slice(&rgb);
+        self.dirty = true;
+    }
+}
+
+/// Writes an RGB picture to ~/Pictures/RustSDR as PNG, named after `mode`.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_png(mode: &str, rgb: &[u8], width: usize) -> Result<std::path::PathBuf, String> {
+    let dir = std::env::home_dir()
+        .ok_or("no home folder")?
+        .join("Pictures")
+        .join("RustSDR");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let name: String = mode
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let path = dir.join(format!("{name}-{secs}.png"));
+    let h = rgb.len() / (width * 3).max(1);
+    image::save_buffer(
+        &path,
+        rgb,
+        width as u32,
+        h as u32,
+        image::ExtendedColorType::Rgb8,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Half the distance between a region's Z-Wave channels, for "all channels" centred between
+/// them: Europe 868.40 / 869.85 MHz, North America 908.40 / 916.00 MHz.
+fn zwave_split(centre_hz: f64) -> f64 {
+    if centre_hz < 900e6 { 725e3 } else { 3.8e6 }
+}
+
+/// Decoded lines: (app time, text, event).
+pub(crate) type Log = VecDeque<(f64, String, Value)>;
+/// Undecoded transmissions: (app time, event).
+pub(crate) type Raw = VecDeque<(f64, Value)>;
+
+/// What a tab's decoder is doing and what it heard.
+#[derive(Default)]
+pub(crate) struct DecoderState {
+    pub running: Option<&'static str>,
+    /// Channel of the decoder plugin, once added.
+    pub channel: Option<u32>,
+    /// More channels of the same decoder (Z-Wave on every European channel at once), and how
+    /// many are still to be added.
+    pub extra: Vec<u32>,
+    pub extra_pending: usize,
+    /// The VFO it follows.
+    pub vfo: Option<u32>,
+    pub band: BTreeMap<&'static str, usize>,
+    /// (app time, text) lines: JS8 messages, APRS packets.
+    pub log: VecDeque<(f64, String, Value)>,
+    pub devices: BTreeMap<String, Device>,
+    pub raw: VecDeque<(f64, Value)>,
+    /// The decoder started last, so switching to another one clears the shared message list.
+    pub last_started: Option<&'static str>,
+    /// Other decoders' lists, put aside on a switch and back when that decoder starts again.
+    pub aside: BTreeMap<&'static str, (Log, Raw)>,
+    /// A row's "View on map" was pressed: the Map tab opens centred here.
+    pub map_goto: Option<(f64, f64)>,
+    /// The open "Not decoded yet" group, with its plots and AI explanation.
+    pub patterns: super::pattern::Patterns,
+    pub stations: BTreeMap<String, Station>,
+    pub show: bool,
+    /// Latest analog TV picture and the decoder's lock status.
+    pub video: Option<egui::TextureHandle>,
+    pub atv: Value,
+    /// The last `video` event (for a snapshot), and when it came with the frame rate so far.
+    pub video_last: Value,
+    pub video_fps: (f64, f64),
+    /// DAB: last `ensemble`, `dls` and `status` events.
+    pub dab: Value,
+    /// DAB slideshow: the playing station's last picture (station id, name, picture).
+    pub dab_slide: Option<(u64, String, egui::TextureHandle)>,
+    /// DRM: last `station` and `status` events.
+    pub drm: Value,
+    /// Weather satellite picture per channel: (width, 8-bit gray rows); status; channel shown.
+    pub wx: BTreeMap<String, (usize, Vec<u8>)>,
+    pub wx_status: Value,
+    pub wx_show: Option<String>,
+    pub wx_tex: Option<egui::TextureHandle>,
+    pub wx_dirty: bool,
+    /// Last `calibration` event of the cell scanner.
+    pub cal: Value,
+    /// ACARS log filter: registration, flight or ICAO address.
+    pub filter: String,
+    /// RTTY text so far, and what the decoder found (speed, shift).
+    pub text: String,
+    pub status: String,
+    /// SSTV and fax pictures, newest first, and the one shown.
+    pub pics: VecDeque<Picture>,
+    pub pic_sel: usize,
+    /// Counts of distinct devices heard (no IDs; see `sdr_session::presence`).
+    pub presence: Option<sdr_session::presence::Presence>,
+    pub dvbt: super::dvbt::Dvbt,
+    /// DAB band scan: ensembles found by sweeping Band III.
+    pub dab_scan: super::dab::DabScan,
+    pub dect: super::dect::Dect,
+    pub sonde: super::sonde::Sonde,
+    pub gsm: super::gsm::Gsm,
+    pub gnss: super::gnss::Gnss,
+    pub tetra: super::tetra::Tetra,
+    pub stdc: super::stdc::Stdc,
+    pub fpv: super::fpv::Fpv,
+    /// Digital voice scan list and survey.
+    pub dvscan: super::dvscan::DvScan,
+    /// Digital voice: speech not played; DMR slot heard (0 = the one with the call, 3 = both).
+    pub speech_off: bool,
+    pub slot: u8,
+    /// A repeater picked from the list (output Hz, colour code), and the colour code then heard.
+    pub repeater: Option<(f64, u8)>,
+    pub color_code: Option<u8>,
+    /// Digital voice: follow trunked calls (`ui::trunk`).
+    pub follow: bool,
+    pub trunk: sdr_session::trunk::Follower,
+}
+
+const LOG_MAX: usize = 500;
+
+impl App {
+    /// The selected receiver ready for a decoder in `mode`: on `hz` (offset from the radio's
+    /// centre), muted, and nothing left over from listening.
+    pub(crate) fn receiver_for_decoder(&mut self, offset_hz: f64, mode: Mode, bandwidth_hz: f64) {
+        let Some(c) = self.selected_channel() else { return };
+        let (id, mut s) = (c.id, decoder_receiver(&c.settings));
+        (s.mode, s.bandwidth_hz, s.volume) = (mode, bandwidth_hz, 0.0);
+        self.send_settings(id, s);
+        self.set_offset(id, offset_hz);
+    }
+
+    pub(crate) fn start_decoder(&mut self, id: &'static str) {
+        let Some(d) = def(id) else { return };
+        self.stop_decoders();
+        if self.rig.selected.is_none() {
+            self.add_vfo(0.0);
+            self.toast("Added a receiver; press Start again once it appears", false);
+            return;
+        }
+        let bands = d.bands();
+        let (label, hz, _, preset) = *bands.get(*self.rig.dec.band.get(id).unwrap_or(&0)).unwrap_or(&bands[0]);
+        // A channel clicked in the FPV scan list: FM video there.
+        let picked = self.rig.dec.fpv.tune.take().filter(|_| id == "atv");
+        let repeater = self.rig.dec.repeater.take().filter(|_| id == "digital");
+        self.rig.dec.color_code = repeater.map(|r| r.1);
+        let picked = picked.or(repeater.map(|r| r.0));
+        let (hz, preset) = picked.map_or((hz, preset), |f| (f, "fm"));
+        // Both Z-Wave channels at once need a fast radio; say so before changing anything.
+        let need = 2.0 * zwave_split(hz) + 0.55e6;
+        if id == "zwave" && preset == "all" && self.rig.rate < need && !self.rig.sample_rates.iter().any(|r| *r >= need) {
+            self.error(format!("{label} needs a radio that runs at {:.1} MS/s or more (a HackRF does); pick a single channel instead.", need / 1e6));
+            return;
+        }
+        if let Some(c) = self.selected_channel() {
+            let (vid, mut s) = (c.id, decoder_receiver(&c.settings));
+            s.mode = d.mode;
+            s.bandwidth_hz = d.bandwidth_hz;
+            if id == "dsc" && hz < 30e6 {
+                (s.mode, s.bandwidth_hz) = (Mode::Usb, 3_200.0);
+            }
+            if id == "sstv" && preset == "fm" {
+                (s.mode, s.bandwidth_hz) = (Mode::Nfm, 12_500.0);
+            }
+            if plays_own_audio(id) || !self.prefs.hear_data_audio {
+                s.volume = 0.0; // own-audio decoders replace it; data decoders are muted by default
+            }
+            self.send_settings(vid, s);
+        }
+        // Video, and the whole DECT band, need as wide a view as the radio gives (up to 20 MS/s).
+        if (id == "atv" || (id == "dect" && preset == "band"))
+            && let Some(best) = self
+                .rig
+                .sample_rates
+                .iter()
+                .copied()
+                .filter(|r| *r <= 20e6)
+                .reduce(f64::max)
+            && best > self.rig.rate
+        {
+            self.rig.engine.send(Command::SetSampleRate { hz: best });
+        }
+        // DVB-T tunes the radio itself onto the channel (the plugin needs the whole band centred).
+        let dvbt = (id == "dvbt").then(|| {
+            let hz = self.rig.dec.dvbt.tune.take().unwrap_or(hz);
+            self.dvbt_start(hz)
+        });
+        // Bluetooth, 802.15.4 and GNSS (Galileo E1 wants the whole ~4 MHz lobe) need 4 MS/s; take
+        // the lowest rate that gives it.
+        if (matches!(id, "ble_adv" | "remote_id" | "zigbee" | "gnss") || (id == "dect" && preset != "band"))
+            && self.rig.rate < 4e6
+            && let Some(r) = self.rig.sample_rates.iter().copied().filter(|r| *r >= 4e6).reduce(f64::min)
+        {
+            self.rig.engine.send(Command::SetSampleRate { hz: r });
+        }
+        // GSM only needs a 200 kHz channel; drop to ~1 MS/s so the (resampled) decode stays light.
+        if id == "gsm"
+            && self.rig.rate > 1.2e6
+            && let Some(r) = self.rig.sample_rates.iter().copied().filter(|r| (0.6e6..=1.2e6).contains(r)).reduce(f64::max)
+        {
+            self.rig.engine.send(Command::SetSampleRate { hz: r });
+        }
+        // DAB needs 2.048 MS/s (resampled from up to 3.2) with the block in the middle.
+        if id == "dab" {
+            let rates = &self.rig.sample_rates;
+            let ok = |r: &f64| (2.048e6..=3.2e6).contains(r);
+            if !ok(&self.rig.rate)
+                && let Some(r) = rates
+                    .iter()
+                    .copied()
+                    .find(|r| *r == 2.048e6)
+                    .or_else(|| rates.iter().copied().filter(ok).reduce(f64::min))
+            {
+                self.rig.engine.send(Command::SetSampleRate { hz: r });
+            }
+            self.rig.engine.send(Command::SetFrequency { hz });
+            if let Some(v) = self.rig.selected {
+                self.set_offset(v, 0.0);
+            }
+            self.rig.view.center = 0.0;
+            self.rig.dec.dab = Value::Null;
+            self.rig.dec.dab_slide = None;
+        } else if id == "dect" && preset == "band" {
+            // The band centre in the middle of the span.
+            self.rig.engine.send(Command::SetFrequency { hz });
+            if let Some(v) = self.rig.selected {
+                self.set_offset(v, 0.0);
+            }
+            self.rig.view.center = 0.0;
+        } else if id == "zwave" && preset == "all" {
+            // Both of a region's channels in one view: the radio between them, one receiver on
+            // each (also clear of the centre spike).
+            let need = 2.0 * zwave_split(hz) + 0.55e6;
+            if self.rig.rate < need
+                && let Some(r) = self.rig.sample_rates.iter().copied().filter(|r| *r >= need).reduce(f64::min)
+            {
+                self.rig.engine.send(Command::SetSampleRate { hz: r });
+                self.rig.rate = r;
+            }
+            self.rig.engine.send(Command::SetFrequency { hz });
+            if let Some(v) = self.rig.selected {
+                self.set_offset(v, -zwave_split(hz));
+            }
+            self.rig.view.center = 0.0;
+        } else if matches!(id, "ism" | "zwave" | "wmbus") {
+            self.tune_beside_centre(hz);
+        } else if dvbt.is_none() {
+            self.tune_to(hz);
+        }
+        if id == "drm" {
+            self.rig.dec.drm = Value::Null;
+        }
+        let Some(c) = self.selected_channel() else {
+            return;
+        };
+        let (vfo, offset) = (c.id, c.offset_hz);
+        // FT4 bands tell the FT8 plugin which mode to use; other plugins take a named preset.
+        let label = dvbt.as_ref().and_then(|s| s["freq_hz"].as_f64()).or(picked).map_or(label.to_string(), fmt_hz);
+        let settings = if let Some(s) = dvbt {
+            s
+        } else if matches!(id, "cellscan" | "gsm" | "sonde") {
+            json!({ "freq_hz": hz })
+        } else if matches!(id, "wxsat" | "acars") {
+            json!({ "mode": preset })
+        } else if id == "atv" {
+            self.atv_settings(preset)
+        } else if id == "sstv" {
+            json!({ "demod": preset })
+        } else if id == "ft8" {
+            json!({ "mode": if preset.is_empty() { "FT8" } else { preset } })
+        } else if id == "digital" {
+            self.speech_settings()
+        } else if preset.is_empty() {
+            json!({})
+        } else {
+            json!({ "preset": preset })
+        };
+        // The meter and network keys the owner entered (Decryption keys tab).
+        #[cfg(not(target_arch = "wasm32"))]
+        let settings = if matches!(id, "wmbus" | "zwave") {
+            let mut s = settings;
+            s["keys"] = self.key_settings(id);
+            s
+        } else {
+            settings
+        };
+        // The Galileo E1-B codes the user downloaded (GPS tab), for L1.
+        #[cfg(not(target_arch = "wasm32"))]
+        let settings = match crate::app::config_dir().and_then(|d| sdr_galileo::load(&d)) {
+            Some(codes) if id == "gnss" && !preset.starts_with("glonass") => {
+                let mut s = settings;
+                s["e1_codes"] = json!(codes);
+                s
+            }
+            _ => settings,
+        };
+        let all = id == "zwave" && preset == "all";
+        if all {
+            self.rig.engine.send(Command::AddChannel {
+                plugin: id.into(),
+                offset_hz: offset + 2.0 * zwave_split(hz),
+                settings: settings.clone(),
+            });
+        }
+        self.rig.engine.send(Command::AddChannel {
+            plugin: id.into(),
+            offset_hz: offset,
+            settings,
+        });
+        let st = &mut self.rig.dec;
+        st.extra.clear();
+        st.extra_pending = usize::from(all);
+        // Another decoder's lines would mix with this one's: put them aside and bring back this
+        // one's from when it last ran (restarting the same one keeps them).
+        if st.last_started != Some(id) {
+            let (log, raw) = st.aside.remove(id).unwrap_or_default();
+            let old = (std::mem::replace(&mut st.log, log), std::mem::replace(&mut st.raw, raw));
+            if let Some(prev) = st.last_started {
+                st.aside.insert(prev, old);
+            }
+            st.patterns = Default::default();
+            st.stations.clear();
+        }
+        st.last_started = Some(id);
+        st.running = Some(id);
+        st.vfo = Some(vfo);
+        st.channel = None;
+        st.show = true;
+        st.cal = Value::Null;
+        // A new channel hashes base identities with a new key: the old list would double up.
+        if id == "dect" {
+            st.dect = Default::default();
+        }
+        if id == "sonde" {
+            st.sonde = Default::default();
+        }
+        if id == "gsm" {
+            st.gsm = Default::default();
+        }
+        if id == "gnss" {
+            st.gnss = Default::default();
+        }
+        if id == "tetra" {
+            st.tetra = Default::default();
+        }
+        if id == "stdc" {
+            st.stdc = Default::default();
+        }
+        self.toast(format!("{} on {label}", d.title), false);
+    }
+
+    /// The id of a buzz/voice decoder currently decoding on the selected receiver, if any: its
+    /// analog demod audio must stay muted (and the top bar must show the decoder, not "NFM").
+    pub(crate) fn decoder_muting_selected(&self) -> Option<&'static str> {
+        let st = &self.rig.dec;
+        let id = st.running?;
+        ((plays_own_audio(id) || !self.prefs.hear_data_audio)
+            && self.rig.selected.is_some()
+            && st.vfo == self.rig.selected)
+            .then_some(id)
+    }
+
+    pub(crate) fn stop_decoder(&mut self) {
+        self.trunk_stop();
+        let st = &mut self.rig.dec;
+        st.running = None;
+        st.vfo = None;
+        st.extra_pending = 0;
+        for id in st.channel.take().into_iter().chain(std::mem::take(&mut st.extra)) {
+            self.rig.engine.send(Command::RemoveChannel { id });
+        }
+    }
+
+    pub(crate) fn on_decoder_added(&mut self, id: u32, plugin: &str) {
+        let st = &mut self.rig.dec;
+        if plugin == "digital" && st.trunk.voice_pending() {
+            st.trunk.voice_added(id);
+            return;
+        }
+        let mine = st.running == Some(def(plugin).map_or("", |d| d.id));
+        if mine && st.channel.is_none() {
+            st.channel = Some(id);
+        } else if mine && st.extra_pending > 0 {
+            st.extra_pending -= 1;
+            st.extra.push(id);
+        } else {
+            // Left over from a decoder that was stopped before its channel appeared.
+            self.rig.engine.send(Command::RemoveChannel { id });
+        }
+    }
+
+    /// The followed VFO moved: move the decoder with it, and Z-Wave's second channel the same
+    /// distance above it as when it started.
+    pub(crate) fn on_vfo_moved(&mut self, vfo: u32, offset_hz: f64) {
+        if self.rig.dec.vfo != Some(vfo) {
+            return;
+        }
+        let far = offset_hz + 2.0 * zwave_split(self.rig.center_hz);
+        // The two Z-Wave channels are alike, so which id is which does not matter.
+        let moves = self.rig.dec.channel.map(|id| (id, offset_hz)).into_iter().chain(self.rig.dec.extra.iter().map(|&id| (id, far)));
+        for (id, offset_hz) in moves.collect::<Vec<_>>() {
+            self.rig
+                .engine
+                .send(Command::SetChannelOffset { id, offset_hz });
+        }
+    }
+
+    pub(crate) fn on_decoded(&mut self, kind: &str, p: Value) {
+        if kind == "digital" {
+            self.scan_heard(&p);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(kind, "wmbus" | "zwave") {
+            self.keys_heard(kind, &p);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if kind == "js8" {
+            self.js8_heard(&p);
+        }
+        let now = self.now;
+        let st = &mut self.rig.dec;
+        match kind {
+            "dvbt_channel" | "dvbt_status" | "dvbt_services" => st.dvbt.on_event(kind, p),
+            "dect_base" | "dect_occupancy" => st.dect.on_event(kind, p, now),
+            "ais" => {
+                let mmsi = p["mmsi"].as_u64().unwrap_or(0).to_string();
+                let s = st
+                    .stations
+                    .entry(format!("ship {mmsi}"))
+                    .or_insert_with(|| Station::new(mmsi.clone(), "ship", now));
+                s.count += 1;
+                s.seen = now;
+                if let Some(name) = p["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
+                    s.call = format!("{name} ({mmsi})");
+                }
+                if let (Some(la), Some(lo)) = (p["lat"].as_f64(), p["lon"].as_f64()) {
+                    (s.lat, s.lon) = (Some(la), Some(lo));
+                }
+                let mut what = Vec::new();
+                if let Some(v) = p["sog_kn"].as_f64() {
+                    what.push(format!("{v:.1} kn"));
+                }
+                if let Some(v) = p["cog_deg"].as_f64() {
+                    what.push(format!("{v:.0}°"));
+                }
+                for k in ["nav_status", "ship_type", "destination"] {
+                    if let Some(v) = p[k].as_str().filter(|v| !v.is_empty()) {
+                        what.push(v.to_string());
+                    }
+                }
+                s.comment = what.join(" · ");
+                let line = format!("{:<28} {}", s.call, s.comment);
+                st.log.push_front((now, line, p));
+            }
+            "sonde" => {
+                let serial = p["serial"].as_str().unwrap_or("").to_string();
+                if serial.is_empty() {
+                    return;
+                }
+                st.sonde.on_event(p.clone(), now);
+                let name = super::sonde::label(&p);
+                if let (Some(la), Some(lo)) = (p["lat"].as_f64(), p["lon"].as_f64()) {
+                    let s = st
+                        .stations
+                        .entry(format!("sonde {name}"))
+                        .or_insert_with(|| Station::new(name.clone(), "sonde", now));
+                    (s.lat, s.lon, s.seen) = (Some(la), Some(lo), now);
+                    s.count += 1;
+                    let mut what = Vec::new();
+                    if let Some(a) = p["alt_m"].as_f64() {
+                        what.push(format!("{a:.0} m"));
+                    }
+                    if let Some(t) = p["temperature_c"].as_f64() {
+                        what.push(format!("{t:.1} °C"));
+                    }
+                    s.comment = what.join(" · ");
+                }
+                let line = format!(
+                    "{name}  frame {}  {}",
+                    p["frame"].as_u64().unwrap_or(0),
+                    p["alt_m"].as_f64().map_or(String::new(), |a| format!("{a:.0} m"))
+                );
+                st.log.push_front((now, line, p));
+            }
+            "gnss" => {
+                st.gnss.on_event(p.clone(), now);
+                // The computed fix is the user's own position: drop a single marker on the map.
+                if let (Some(la), Some(lo)) = (p["fix"]["lat"].as_f64(), p["fix"]["lon"].as_f64()) {
+                    let s = st.stations.entry("gnss fix".into()).or_insert_with(|| Station::new("Your position (GNSS)".into(), "gnss", now));
+                    (s.lat, s.lon, s.seen) = (Some(la), Some(lo), now);
+                    s.count += 1;
+                    s.comment = format!(
+                        "{} satellites · PDOP {}",
+                        p["clock"]["n_used"].as_u64().unwrap_or(0),
+                        p["clock"]["pdop"].as_f64().map_or("–".into(), |v| format!("{v:.1}"))
+                    );
+                }
+            }
+            "tetra_cell" => {
+                let line = format!(
+                    "cell MCC {} MNC {} CC {} LA {} AIE {}",
+                    p["mcc"].as_u64().unwrap_or(0),
+                    p["mnc"].as_u64().unwrap_or(0),
+                    p["colour_code"].as_u64().unwrap_or(0),
+                    p["la"].as_u64().unwrap_or(0),
+                    if p["aie"].as_bool().unwrap_or(false) { "on" } else { "off" },
+                );
+                st.tetra.on_cell(p.clone());
+                st.log.push_front((now, line, p));
+            }
+            "tetra_call" | "tetra_sds" => {
+                let kind = if kind == "tetra_sds" { "tetra_sds" } else { "tetra_call" };
+                let enc = if p["encrypted"].as_bool().unwrap_or(false) { " [encrypted]" } else { "" };
+                let line = if kind == "tetra_sds" {
+                    format!("SDS {} > {}: {}{enc}", super::tetra::ssi(&p["from_ssi"]), super::tetra::ssi(&p["to_ssi"]), p["text"].as_str().unwrap_or(""))
+                } else {
+                    format!("call {} {}{enc}", p["event"].as_str().unwrap_or(""), super::tetra::ssi(&p["from_ssi"]))
+                };
+                st.tetra.on_message(kind, p.clone(), now);
+                st.log.push_front((now, line, p));
+            }
+            "tetra_lip" => {
+                st.tetra.on_message("tetra_lip", p.clone(), now);
+                if let (Some(la), Some(lo)) = (p["lat"].as_f64(), p["lon"].as_f64()) {
+                    let ssi = super::tetra::ssi(&p["from_ssi"]);
+                    let s = st.stations.entry(format!("tetra {ssi}")).or_insert_with(|| Station::new(ssi.clone(), "tetra", now));
+                    (s.lat, s.lon, s.seen) = (Some(la), Some(lo), now);
+                    s.count += 1;
+                    st.log.push_front((now, format!("LIP {ssi}  {la:.4}, {lo:.4}"), p));
+                }
+            }
+            "stdc" => {
+                // EGC broadcasts and the receiver status; positions are list-only (not mapped).
+                st.stdc.on_event(p, now);
+                return;
+            }
+            "video" => {
+                if let Some(img) = video_image(&p) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    st.fpv.record(&img);
+                    match &mut st.video {
+                        Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                        None => {
+                            st.video = Some(self.ctx.load_texture(
+                                "atv",
+                                img,
+                                egui::TextureOptions::LINEAR,
+                            ))
+                        }
+                    }
+                    let (t, fps) = &mut st.video_fps;
+                    let dt = now - *t;
+                    if dt > 1e-3 {
+                        *fps = if dt < 2.0 { *fps + 0.3 * (1.0 / dt - *fps) } else { 0.0 };
+                        *t = now;
+                    }
+                    st.video_last = p;
+                }
+                return;
+            }
+            "wxsat_line" => {
+                if let (Some(w), Some(px)) = (
+                    p["width"].as_u64(),
+                    p["pixels_b64"].as_str().and_then(base64),
+                ) {
+                    let ch = p["channel"].as_str().unwrap_or("?").to_string();
+                    let e = st.wx.entry(ch.clone()).or_insert((w as usize, Vec::new()));
+                    // shortcut: keeps at most 4000 rows per channel (a full pass); older rows are dropped.
+                    if px.len() == e.0 {
+                        e.1.extend_from_slice(&px);
+                        let cap = e.0 * 4000;
+                        if e.1.len() > cap {
+                            e.1.drain(..e.1.len() - cap);
+                        }
+                    }
+                    st.wx_show.get_or_insert(ch);
+                    st.wx_dirty = true;
+                }
+                return;
+            }
+            "picture" => {
+                if p["status"] == "started" {
+                    st.pics.push_front(Picture {
+                        mode: p["mode"].as_str().unwrap_or("?").to_string(),
+                        width: p["width"].as_u64().unwrap_or(0) as usize,
+                        rgb: Vec::new(),
+                        done: false,
+                        tex: None,
+                        dirty: true,
+                    });
+                    st.pics.truncate(PICTURES_MAX);
+                    st.pic_sel = 0;
+                } else if let Some(pic) = st.pics.front_mut() {
+                    pic.done = true;
+                }
+                return;
+            }
+            "sstv_line" | "fax_line" => {
+                if let (Some(pic), Some(row), Some(px)) = (
+                    st.pics.front_mut().filter(|p| !p.done),
+                    p["row"].as_u64(),
+                    p["pixels_b64"].as_str().and_then(base64),
+                ) {
+                    pic.put_row(row as usize, &px, kind == "fax_line");
+                }
+                return;
+            }
+            "wxsat_status" => {
+                st.wx_status = p;
+                return;
+            }
+            "calibration" => {
+                st.cal = p;
+                return;
+            }
+            "gsm" => {
+                st.gsm.on_cell(p, now);
+                return;
+            }
+            "gsm_block" => {
+                st.gsm.on_block(p);
+                return;
+            }
+            "cell" => {
+                let s = |k: &str| {
+                    p[k].as_str()
+                        .map(str::to_string)
+                        .or(p[k].as_u64().map(|v| v.to_string()))
+                        .unwrap_or("?".into())
+                };
+                let line = format!(
+                    "ch {:<5} {:>+8.0} Hz  {:>+6.2} ppm  BSIC {:<3} {}-{}  LAC {}  CID {}",
+                    s("arfcn"),
+                    p["offset_hz"].as_f64().unwrap_or(0.0),
+                    p["ppm"].as_f64().unwrap_or(0.0),
+                    s("bsic"),
+                    s("mcc"),
+                    s("mnc"),
+                    s("lac"),
+                    s("cid")
+                );
+                st.log.push_front((now, line, p));
+            }
+            "atv_status" => {
+                st.atv = p;
+                return;
+            }
+            "dab_slide" => {
+                // A picture that does not decode is dropped (TS 101 499).
+                if let Some(img) = p["data_b64"]
+                    .as_str()
+                    .and_then(base64)
+                    .and_then(|b| image::load_from_memory(&b).ok())
+                {
+                    let rgba = img.to_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    let img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                    let tex = self.ctx.load_texture("dab-slide", img, egui::TextureOptions::LINEAR);
+                    let name = p["name"].as_str().unwrap_or("").to_string();
+                    st.dab_slide = Some((p["sid"].as_u64().unwrap_or(0), name, tex));
+                }
+                return;
+            }
+            "dab_ensemble" | "dab_dls" | "dab_status" => {
+                st.dab[&kind[4..]] = p;
+                return;
+            }
+            "drm_station" | "drm_status" => {
+                st.drm[&kind[4..]] = p;
+                return;
+            }
+            "ft8" => {
+                let line = format!(
+                    "{:>+4.0} dB  {:>4.1}  {:>5.0} Hz  {}",
+                    p["snr_db"].as_f64().unwrap_or(0.0),
+                    p["dt_s"].as_f64().unwrap_or(0.0),
+                    p["freq_hz"].as_f64().unwrap_or(0.0),
+                    p["text"].as_str().unwrap_or("")
+                );
+                st.log.push_front((now, line, p));
+            }
+            "wspr" => {
+                let call = p["call"].as_str().unwrap_or("?").to_string();
+                let line = format!(
+                    "{:>+4.0} dB  {:>7.1} Hz  {call} {} {} dBm",
+                    p["snr"].as_f64().unwrap_or(0.0),
+                    p["freq_hz"].as_f64().unwrap_or(0.0),
+                    p["grid"].as_str().unwrap_or(""),
+                    p["dbm"].as_i64().unwrap_or(0)
+                );
+                let s = st
+                    .stations
+                    .entry(format!("wspr {call}"))
+                    .or_insert_with(|| Station::new(call.clone(), "wspr", now));
+                s.count += 1;
+                s.seen = now;
+                (s.lat, s.lon) = (p["lat"].as_f64(), p["lon"].as_f64());
+                st.log.push_front((now, line, p));
+            }
+            "pager" => {
+                let line = format!(
+                    "{:<6} {:>8}  {:<7}  {}",
+                    p["protocol"].as_str().unwrap_or(""),
+                    p["address"].as_u64().unwrap_or(0),
+                    p["kind"].as_str().unwrap_or(""),
+                    p["text"]
+                        .as_str()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or("(tone alert)")
+                );
+                st.log.push_front((now, line, p));
+            }
+            "acars" => {
+                let line = format!(
+                    "{:<5} {:<8} {:<7} {:<2} {}{}",
+                    p["source"].as_str().unwrap_or("").to_uppercase(),
+                    p["reg"].as_str().unwrap_or(""),
+                    p["flight"].as_str().unwrap_or(""),
+                    p["label"].as_str().unwrap_or(""),
+                    p["text"].as_str().unwrap_or("").replace(['\r', '\n'], " "),
+                    if p["crc_ok"].as_bool() == Some(false) {
+                        "  (damaged)"
+                    } else {
+                        ""
+                    }
+                );
+                st.log.push_front((now, line, p));
+            }
+            "rtty" => {
+                st.text.push_str(p["text"].as_str().unwrap_or(""));
+                if st.text.len() > 24_000 {
+                    let cut = st.text.ceil_char_boundary(st.text.len() - 20_000);
+                    st.text.drain(..cut);
+                }
+                st.status = format!(
+                    "{} Bd · {} Hz shift{}",
+                    p["baud"].as_f64().unwrap_or(0.0),
+                    p["shift"].as_f64().unwrap_or(0.0),
+                    if p["inverted"] == true {
+                        " · inverted"
+                    } else {
+                        ""
+                    }
+                );
+                return;
+            }
+            "navtex" => {
+                // Stations repeat their messages: keep the latest copy of each.
+                let key =
+                    |v: &Value| (v["station"].clone(), v["type"].clone(), v["number"].clone());
+                st.log.retain(|(_, _, v)| key(v) != key(&p));
+                let line = format!(
+                    "{}{}{}  {}",
+                    p["station"].as_str().unwrap_or("?"),
+                    p["type"].as_str().unwrap_or("?"),
+                    p["number"]
+                        .as_u64()
+                        .map_or("??".into(), |n| format!("{n:02}")),
+                    p["text"]
+                        .as_str()
+                        .unwrap_or("")
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                );
+                st.log.push_front((now, line, p));
+            }
+            "dsc" => {
+                let text = p["text"].as_str().unwrap_or("").to_string();
+                if let (Some(la), Some(lo)) = (p["lat"].as_f64(), p["lon"].as_f64()) {
+                    let mmsi = p["from_mmsi"].as_u64().unwrap_or(0);
+                    let s = st
+                        .stations
+                        .entry(format!("ship {mmsi}"))
+                        .or_insert_with(|| Station::new(format!("{mmsi:09}"), "ship", now));
+                    (s.lat, s.lon, s.seen, s.comment) = (Some(la), Some(lo), now, text.clone());
+                    s.count += 1;
+                }
+                st.log.push_front((now, text, p));
+            }
+            "dtmf" => st.log.push_front((
+                now,
+                format!("DTMF      {}", p["digits"].as_str().unwrap_or("")),
+                p,
+            )),
+            "selcall" => {
+                let line = format!(
+                    "{:<9} {}",
+                    p["standard"].as_str().unwrap_or(""),
+                    p["code"].as_str().unwrap_or("")
+                );
+                st.log.push_front((now, line, p));
+            }
+            "digital" => {
+                // Positions (GPS LC, LRRP, NMEA) on the map, by radio ID; kept for this session only.
+                if let (Some(la), Some(lo), Some(src)) = (p["gps"]["lat"].as_f64(), p["gps"]["lon"].as_f64(), p["src"].as_u64()) {
+                    let proto = p["protocol"].as_str().unwrap_or("");
+                    let s = st.stations.entry(format!("radio {proto} {src}")).or_insert_with(|| Station::new(format!("{proto} {src}"), "radio", now));
+                    (s.lat, s.lon, s.seen) = (Some(la), Some(lo), now);
+                    s.count += 1;
+                }
+                // One row per call: later events of the same call update it.
+                let ongoing = |q: &Value| {
+                    matches!(q["kind"].as_str(), Some("voice_start" | "voice"))
+                        && ["protocol", "slot", "src", "dst", "src_call", "dst_call"]
+                            .iter()
+                            .all(|k| q[k] == p[k])
+                };
+                let row = matches!(p["kind"].as_str(), Some("voice" | "voice_end"))
+                    .then(|| st.log.iter_mut().take(20).find(|(_, _, q)| ongoing(q)))
+                    .flatten();
+                match row {
+                    Some(r) => {
+                        let mut merged = r.2.clone();
+                        for (k, v) in p.as_object().into_iter().flatten() {
+                            merged[k] = v.clone();
+                        }
+                        r.2 = merged;
+                    }
+                    None => st.log.push_front((now, String::new(), p)),
+                }
+            }
+            "js8" => {
+                // Directed messages as JS8Call shows them (`W9XYZ: K1ABC MSG HELLO ♢`), free text as sent.
+                let text = serde_json::from_value::<sdr_ch_js8::js8::directed::Record>(p["record"].clone())
+                    .map_or_else(|_| p["text"].as_str().unwrap_or("").to_string(), |r| r.display());
+                let line = format!(
+                    "{:>+5.0} dB  {:>5.0} Hz  {}",
+                    p["snr"].as_f64().unwrap_or(0.0),
+                    p["freq_hz"].as_f64().unwrap_or(0.0),
+                    // The font has no ♢ (end of transmission).
+                    text.replace(sdr_ch_js8::js8::message::EOT, "♦")
+                );
+                st.log.push_front((now, line, p));
+            }
+            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" => {
+                // Frames that failed their check name nothing reliably.
+                if p["crc_ok"] == false {
+                    return;
+                }
+                let key = format!(
+                    "{} {}",
+                    p["protocol"].as_str().unwrap_or("?"),
+                    p["id"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| p["id"].to_string())
+                );
+                let d = st.devices.entry(key).or_insert_with(|| Device {
+                    kind: kind.to_string(),
+                    protocol: p["protocol"].as_str().unwrap_or("?").to_string(),
+                    id: p["id"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| p["id"].to_string()),
+                    last: Value::Null,
+                    count: 0,
+                    seen: now,
+                });
+                d.count += 1;
+                d.seen = now;
+                d.last = p;
+                // A busy band overnight: keep the 2000 heard most recently.
+                if st.devices.len() > 2000
+                    && let Some(old) = st.devices.iter().min_by(|a, b| a.1.seen.total_cmp(&b.1.seen)).map(|(k, _)| k.clone())
+                {
+                    st.devices.remove(&old);
+                }
+            }
+            "ism_raw" => {
+                st.raw.push_front((now, p));
+                st.raw.truncate(300);
+            }
+            "aprs" => {
+                let from = p["from"].as_str().unwrap_or("?").to_string();
+                let text = match (p["message"].is_object(), p["status"].as_str()) {
+                    (true, _) => format!(
+                        "> {}: {}",
+                        p["message"]["to"].as_str().unwrap_or(""),
+                        p["message"]["text"].as_str().unwrap_or("")
+                    ),
+                    (_, Some(s)) => s.to_string(),
+                    _ => p["comment"]
+                        .as_str()
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or(p["info"].as_str().unwrap_or(""))
+                        .to_string(),
+                };
+                let s = st.stations.entry(from.clone()).or_insert_with(|| Station::new(from.clone(), "", now));
+                s.count += 1;
+                s.seen = now;
+                if let (Some(la), Some(lo)) =
+                    (p["position"]["lat"].as_f64(), p["position"]["lon"].as_f64())
+                {
+                    (s.lat, s.lon) = (Some(la), Some(lo));
+                }
+                if let Some(sym) = p["symbol"].as_array() {
+                    s.symbol = sym.iter().filter_map(|c| c.as_str()).collect();
+                }
+                if !text.is_empty() {
+                    s.comment = text.clone();
+                }
+                st.log.push_front((now, format!("{from:<10} {text}"), p));
+            }
+            "mesh" => {
+                let from = p["from"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| p["from"].to_string());
+                let name = p["name"]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                    .map(|n| format!(" ({n})"))
+                    .unwrap_or_default();
+                let what = p["text"]
+                    .as_str()
+                    .map(|t| format!("“{t}”"))
+                    .unwrap_or_else(|| p["kind"].as_str().unwrap_or("?").to_string());
+                let line = format!(
+                    "{} {from}{name} > {}: {what}",
+                    p["network"].as_str().unwrap_or(""),
+                    p["to"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| p["to"].to_string())
+                );
+                let s = st.stations.entry(from.clone()).or_insert_with(|| Station::new(format!("{from}{name}"), "mesh", now));
+                s.count += 1;
+                s.seen = now;
+                if let (Some(la), Some(lo)) = (p["lat"].as_f64(), p["lon"].as_f64()) {
+                    (s.lat, s.lon) = (Some(la), Some(lo));
+                }
+                s.comment = what;
+                st.log.push_front((now, line, p));
+            }
+            "lora" => {
+                // Raw packets are only listed when nothing above understood them.
+                if p["crc_ok"].as_bool() == Some(true) {
+                    st.raw.push_front((now, p));
+                    st.raw.truncate(50);
+                }
+                return;
+            }
+            _ => return,
+        }
+        st.log.truncate(LOG_MAX);
+        while st.stations.len() > STATIONS_MAX {
+            let oldest = st.stations.iter().min_by(|a, b| a.1.seen.total_cmp(&b.1.seen)).map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                st.stations.remove(&k);
+            }
+        }
+    }
+
+    /// Cards for the channel decoders in the Decode tab.
+    /// One catalogue decoder's card (the Decode list sorts these with the other cards by title).
+    pub(crate) fn decoder_card(&mut self, ui: &mut egui::Ui, search: &mut Search, d: &DecoderDef) {
+        let hw = self.rig.device.as_ref().is_some_and(|d| d.driver != "file");
+        let mut texts = vec![d.title, d.what];
+        texts.extend(d.bands().iter().map(|b| b.0));
+        if !search.shows(&texts) {
+            return;
+        }
+        let on = self.rig.dec.running == Some(d.id);
+        let mut pressed = false;
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (label, fill, tip) = if on {
+                        ("Stop", theme::BAD.linear_multiply(0.6), "Stop this decoder. The receiver stays where it is.")
+                    } else {
+                        ("Start", theme::ACCENT.linear_multiply(0.5), "Tune the selected receiver to the frequency below and start decoding. Any other running decoder stops first.")
+                    };
+                    let btn = egui::Button::new(RichText::new(label).strong()).fill(fill).min_size(Vec2::new(64.0, 26.0));
+                    pressed = theme::named(
+                        ui.add_enabled(hw || on, btn)
+                            .on_hover_text(tip)
+                            .on_disabled_hover_text("Needs a radio (RTL-SDR, HackRF…) or the demo radio: a recording cannot be retuned to this frequency."),
+                        &format!("{label} {}", d.title),
+                    )
+                    .clicked();
+                    // The title takes what the button leaves, wrapping instead of running under it.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(d.title).strong().size(14.5)).wrap());
+                    });
+                });
+            });
+            ui.add(egui::Label::new(RichText::new(d.what).small().color(theme::TEXT_DIM)).wrap());
+            let mut band = *self.rig.dec.band.get(d.id).unwrap_or(&0);
+            egui::ComboBox::from_id_salt(("band", d.id))
+                .width((ui.available_width() - 30.0).max(120.0))
+                .truncate()
+                .selected_text(d.bands().get(band).map_or("", |b| b.0))
+                .show_ui(ui, |ui| {
+                    for (i, (label, _, why, _)) in d.bands().iter().enumerate() {
+                        ui.selectable_value(&mut band, i, *label).on_hover_text(*why);
+                    }
+                })
+                .response
+                .on_hover_text("Which frequency to listen on. Changing it while running retunes the radio.");
+            if band != *self.rig.dec.band.get(d.id).unwrap_or(&0) {
+                self.rig.dec.band.insert(d.id, band);
+                if on {
+                    self.start_decoder(d.id);
+                }
+            }
+            if d.id == "digital" {
+                self.speech_controls(ui);
+                self.directory_controls(ui);
+                self.trunk_controls(ui);
+            }
+            if on {
+                let mut n = match d.id {
+                    "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" => format!("{} devices heard", self.rig.dec.devices.values().filter(|x| x.kind == d.id).count()),
+                    "aprs" => format!("{} stations heard", self.rig.dec.stations.len()),
+                    "remote_id" => format!("{} drones heard", self.drones.list.len()),
+                    "dect" => format!("{} base stations heard", self.rig.dec.dect.bases.len()),
+                    "gnss" => format!(
+                        "{} satellites",
+                        self.rig.dec.gnss.snapshot.as_ref().and_then(|s| s["svs"].as_array().map(Vec::len)).unwrap_or(0)
+                    ),
+                    "lora" => format!("{} nodes · {} messages", self.rig.dec.stations.len(), self.rig.dec.log.len()),
+                    "rtty" => format!("{} characters", self.rig.dec.text.len()),
+                    "sstv" => format!("{} pictures", self.rig.dec.pics.len()),
+                    "dab" => format!("{} stations", self.rig.dec.dab["ensemble"]["services"].as_array().map_or(0, Vec::len)),
+                    "drm" => self.rig.dec.drm["station"]["label"].as_str().filter(|s| !s.is_empty()).map_or_else(|| "searching…".into(), |l| l.to_string()),
+                    _ => match self.rig.dec.log.len() {
+                        1 => "1 message".into(),
+                        n => format!("{n} messages"),
+                    },
+                };
+                if d.id == "cellscan" {
+                    self.calibration_line(ui);
+                }
+                if d.id == "dvbt" {
+                    n = format!("{} multiplexes found", self.rig.dec.dvbt.found.values().filter(|p| p["kind"] != "none").count());
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(n).small().color(theme::GOOD));
+                    if !self.rig.dec.show && ui.small_button("Show").on_hover_text("Open the window with everything decoded so far").clicked() {
+                        self.rig.dec.show = true;
+                    }
+                });
+            }
+        });
+        ui.add_space(6.0);
+        if d.id == "dvbt" {
+            // Inside the card frame would need the frame's closure to borrow `self` twice.
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.dvbt_card(ui, hw);
+            });
+            ui.add_space(6.0);
+        }
+        if d.id == "dab" {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.dab_card(ui, hw);
+            });
+            ui.add_space(6.0);
+        }
+        if d.id == "remote_id" {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.drones_card(ui);
+            });
+            ui.add_space(6.0);
+        }
+        if d.id == "atv" {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.fpv_card(ui, hw);
+            });
+            ui.add_space(6.0);
+        }
+        if d.id == "digital" {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.dvscan_body(ui, hw);
+            });
+            ui.add_space(6.0);
+        }
+        if d.id == "ism" {
+            self.presence_card(ui);
+            ui.add_space(6.0);
+        }
+        if pressed {
+            if on {
+                self.stop_decoder();
+            } else {
+                self.start_decoder(d.id);
+            }
+        }
+    }
+
+    pub(crate) fn speech_settings(&self) -> Value {
+        let rules: Vec<_> = self.prefs.talkgroups.iter().filter(|e| e.priority > 0 || e.lockout).collect();
+        let d = &self.rig.dec;
+        json!({ "voice": !d.speech_off, "slot": d.slot, "rules": rules, "color_code": d.color_code, "protocol": self.scan_protocol() })
+    }
+
+    /// Sends the speech settings (directory rules included) to the running digital decoder.
+    pub(crate) fn resend_speech(&mut self) {
+        if let Some(id) = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("digital")) {
+            let settings = self.speech_settings();
+            self.rig.engine.send(Command::SetChannelSettings { id, settings });
+        }
+    }
+
+    /// Digital voice: speech on/off and which DMR time slot to hear.
+    fn speech_controls(&mut self, ui: &mut egui::Ui) {
+        let st = &mut self.rig.dec;
+        let before = (st.speech_off, st.slot);
+        ui.horizontal(|ui| {
+            let mut on = !st.speech_off;
+            ui.checkbox(&mut on, "Play speech")
+                .on_hover_text("Decode the voice and play it. Encrypted calls stay silent.");
+            st.speech_off = !on;
+            ui.add_enabled_ui(on, |ui| {
+                ui.label(RichText::new("DMR slot").small().color(theme::TEXT_DIM));
+                for (v, label, tip) in [
+                    (0, "Current call", "The time slot whose call started first"),
+                    (1, "1", "Time slot 1 only"),
+                    (2, "2", "Time slot 2 only"),
+                    (3, "Both", "Both time slots mixed"),
+                ] {
+                    ui.selectable_value(&mut st.slot, v, label).on_hover_text(tip);
+                }
+            });
+        });
+        if (st.speech_off, st.slot) != before {
+            self.resend_speech();
+        }
+    }
+
+    /// Feeds a decoded event to the presence counter, which keeps only counts.
+    pub(crate) fn presence_observe(&mut self, kind: &str, payload: &Value) {
+        let now = unix_now() as u64;
+        self.rig
+            .dec
+            .presence
+            .get_or_insert_with(|| {
+                Presence::new(
+                    now,
+                    Box::new(|| {
+                        let mut salt = [0; 32];
+                        getrandom::fill(&mut salt).expect("no random source");
+                        salt
+                    }),
+                )
+            })
+            .observe(now, kind, payload);
+    }
+
+    /// Distinct devices per kind this minute and hour, and one bar per minute of the last hour.
+    fn presence_card(&mut self, ui: &mut egui::Ui) {
+        const RULES: &str = "Counts distinct devices from the IDs the running decoders hear: 433/868 MHz sensors and remotes, AIS ships, ADS-B aircraft.\n\nEach ID is hashed with a random salt that lives only in memory and is replaced at every UTC midnight, so a device cannot be linked from one day to the next. The hashes are kept only for the current minute, hour and day, and dropped when those roll over. Only counts are shown: no ID or hash is stored, exported, sent or displayed, and no single device can be followed.";
+        let now = unix_now() as u64;
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Presence counter").strong().size(14.5))
+                .on_hover_text(RULES);
+            ui.add(egui::Label::new(RichText::new("How many devices are around, never which: IDs are hashed with a salt that changes daily, and only counts are kept.").small().color(theme::TEXT_DIM)).wrap())
+                .on_hover_text(RULES);
+            let Some(p) = self.rig.dec.presence.as_mut() else {
+                return;
+            };
+            let c = p.counts(now);
+            egui::Grid::new("presence").num_columns(3).spacing([16.0, 2.0]).show(ui, |ui| {
+                ui.label("");
+                ui.label(RichText::new("minute").small().color(theme::TEXT_DIM));
+                ui.label(RichText::new("hour").small().color(theme::TEXT_DIM));
+                ui.end_row();
+                for k in Kind::ALL {
+                    ui.label(k.label());
+                    ui.label(c.minute[k as usize].to_string());
+                    ui.label(c.hour[k as usize].to_string());
+                    ui.end_row();
+                }
+            });
+            ui.label(RichText::new(format!("This hour: {} new today · {} heard earlier today", c.new_this_hour, c.seen_earlier_today)).small());
+            let bars: Vec<u32> = p.history().iter().chain([&c.minute]).map(|m| m.iter().sum()).collect();
+            let max = bars.iter().copied().max().unwrap_or(0).max(1) as f32;
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), egui::Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 2.0, theme::PANEL);
+            let w = rect.width() / (HISTORY_MINUTES + 1) as f32;
+            for (i, n) in bars.iter().rev().enumerate() {
+                let x = rect.right() - (i + 1) as f32 * w;
+                let top = rect.bottom() - rect.height() * *n as f32 / max;
+                painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x + 0.5, top), egui::pos2(x + w - 0.5, rect.bottom())), 0.0, theme::ACCENT);
+            }
+            resp.on_hover_text(format!("Distinct devices per minute over the last hour, newest on the right (most: {max})"));
+        });
+    }
+
+    /// "Clock error: +x.xx ppm" and Apply, which corrects the device's `ppm` setting by it.
+    fn calibration_line(&mut self, ui: &mut egui::Ui) {
+        let cal = &self.rig.dec.cal;
+        // Cells appear `ppm` high when the receiver's clock runs that much slow.
+        let Some(ppm) = cal["ppm"].as_f64() else {
+            ui.label(RichText::new("Clock error: measuring…").color(theme::TEXT_DIM));
+            return;
+        };
+        let mut apply = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Clock error: {:+.2} ppm", -ppm)).strong())
+                .on_hover_text(format!(
+                    "±{:.2} ppm over {} measurements",
+                    cal["stddev"].as_f64().unwrap_or(0.0),
+                    cal["samples"].as_u64().unwrap_or(0)
+                ));
+            if let Some(cur) = self.rig.dev_settings["ppm"].as_i64() {
+                let new = cur - ppm.round() as i64;
+                if ui
+                    .add_enabled(new != cur, egui::Button::new("Apply"))
+                    .on_hover_text(format!(
+                        "Set the radio's correction to {new} ppm (now {cur}), keep it for this dongle, and measure again"
+                    ))
+                    .on_disabled_hover_text("The radio is already within 0.5 ppm")
+                    .clicked()
+                {
+                    apply = Some(new);
+                }
+            }
+        });
+        if let Some(new) = apply {
+            let how = format!(
+                "phone mast, ±{:.2} ppm",
+                self.rig.dec.cal["stddev"].as_f64().unwrap_or(0.0)
+            );
+            self.keep_correction(new, how);
+            self.rig.dec.cal = Value::Null;
+            self.start_decoder("cellscan");
+        }
+    }
+
+    pub(crate) fn decoded_window(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.rig.dec.running.filter(|_| self.rig.dec.show) else {
+            return;
+        };
+        let Some(d) = def(id) else { return };
+        let mut open = true;
+        let title = format!("{} · decoded", d.title);
+        self.managed_window(
+            ctx,
+            "decoded",
+            &title,
+            &mut open,
+            [760.0, 460.0],
+            |app, ui| app.decoded_body(ui, id),
+        );
+        if !open {
+            self.rig.dec.show = false;
+        }
+    }
+
+    /// DAB: reception status, the ensemble's stations (click to play one) and the playing one's text.
+    fn dab_body(&mut self, ui: &mut egui::Ui) {
+        let d = &self.rig.dec.dab;
+        let (st, ens) = (&d["status"], &d["ensemble"]);
+        let status = if st["sync"] != true {
+            "Searching for a DAB signal… pick the block your area uses.".to_string()
+        } else {
+            format!(
+                "Locked · {:.0} dB · {:.0} % of the station list received{}",
+                st["snr_db"].as_f64().unwrap_or(0.0),
+                100.0 * st["fic_ok_ratio"].as_f64().unwrap_or(0.0),
+                st["error"]
+                    .as_str()
+                    .map(|e| format!(" · {e}"))
+                    .unwrap_or_default()
+            )
+        };
+        ui.label(RichText::new(status).color(theme::TEXT_DIM)).on_hover_text(
+            "Locked: the radio found the DAB frame timing. The percentage is how much of the station list (FIC) arrives intact; below ~90 % stations drop out.",
+        );
+        if let Some(label) = ens["label"].as_str() {
+            ui.label(RichText::new(label).strong().size(15.0));
+        }
+        let playing = st["playing"].as_u64();
+        let mut pick = None;
+        for s in ens["services"].as_array().into_iter().flatten() {
+            let sid = s["sid"].as_u64();
+            let text = format!(
+                "{}   {} {} kbit/s",
+                s["label"].as_str().unwrap_or("?"),
+                s["kind"].as_str().unwrap_or(""),
+                s["bitrate"].as_u64().unwrap_or(0)
+            );
+            if ui
+                .selectable_label(sid == playing, text)
+                .on_hover_text("Play this station")
+                .clicked()
+            {
+                pick = sid;
+            }
+        }
+        if let Some(a) = st["audio"].as_str() {
+            ui.label(RichText::new(a).small().color(theme::TEXT_DIM));
+        }
+        if d["dls"]["sid"].as_u64() == playing
+            && let Some(t) = d["dls"]["text"].as_str()
+        {
+            ui.add(egui::Label::new(RichText::new(t).italics()).wrap());
+        }
+        if let Some((sid, name, tex)) = &self.rig.dec.dab_slide
+            && Some(*sid) == playing
+        {
+            // Slides are 320 × 240; scale to the panel, never above twice their size.
+            let s = tex.resolution_vec2();
+            let k = (ui.available_width() / s.x).min(2.0);
+            ui.add(egui::Image::new(tex).fit_to_exact_size(s * k));
+            let caption = if name.is_empty() { "Slideshow".to_string() } else { format!("Slideshow: {name}") };
+            ui.label(RichText::new(caption).small().color(theme::TEXT_DIM))
+                .on_hover_text("Pictures the station sends with the sound: album art, logos, news (MOT slideshow).");
+        }
+        if let (Some(sid), Some(id)) = (pick, self.rig.dec.channel) {
+            self.rig.engine.send(Command::SetChannelSettings {
+                id,
+                settings: json!({ "sid": sid }),
+            });
+        }
+    }
+
+    /// DRM: reception status, the station info and service list (click to play one), the detected
+    /// mode, a live constellation and the MER/SNR readout.
+    fn drm_body(&mut self, ui: &mut egui::Ui) {
+        let d = self.rig.dec.drm.clone();
+        let (st, station) = (&d["status"], &d["station"]);
+        let fac = st["fac_lock"] == true;
+        let status = if !fac {
+            "Searching for a DRM signal… on real hardware, HF needs the radio's direct-sampling mode or an upconverter.".to_string()
+        } else {
+            format!(
+                "Locked · mode {} · {} kHz · {:.0} dB SNR · {:.0} dB MER{}",
+                st["mode"].as_str().unwrap_or("?"),
+                st["so_khz"].as_f64().map(|v| format!("{v:.0}")).unwrap_or_else(|| "?".into()),
+                st["snr_db"].as_f64().unwrap_or(0.0),
+                st["mer_db"].as_f64().unwrap_or(0.0),
+                st["error"].as_str().map(|e| format!(" · {e}")).unwrap_or_default(),
+            )
+        };
+        ui.label(RichText::new(status).color(theme::TEXT_DIM)).on_hover_text(
+            "Locked: the receiver found the OFDM frame timing and decoded the FAC. MER/SNR show the signal quality; below ~15 dB audio breaks up.",
+        );
+        let label = station["label"].as_str().unwrap_or("").trim();
+        if !label.is_empty() {
+            ui.label(RichText::new(label).strong().size(15.0));
+        }
+        let mut meta = Vec::new();
+        for k in ["country", "language"] {
+            if let Some(v) = station[k].as_str().filter(|v| !v.is_empty()) {
+                meta.push(v.to_string());
+            }
+        }
+        if !meta.is_empty() {
+            ui.label(RichText::new(meta.join(" · ")).small().color(theme::TEXT_DIM));
+        }
+        let mut pick = None;
+        for s in station["services"].as_array().into_iter().flatten() {
+            let text = format!(
+                "{}   {}",
+                s["label"].as_str().unwrap_or("?"),
+                s["codec"].as_str().unwrap_or(""),
+            );
+            if ui.selectable_label(false, text).on_hover_text("Play this service").clicked() {
+                pick = s["id"].as_u64();
+            }
+        }
+        if let Some(a) = st["audio"].as_str().filter(|a| !a.is_empty()) {
+            ui.label(RichText::new(a).small().color(theme::TEXT_DIM));
+        }
+        constellation(ui, &st["constellation"]);
+        if let (Some(id), Some(sid)) = (self.rig.dec.channel, pick) {
+            self.rig.engine.send(Command::SetChannelSettings {
+                id,
+                settings: json!({ "service": sid }),
+            });
+        }
+    }
+
+    fn decoded_body(&mut self, ui: &mut egui::Ui, id: &str) {
+        if id == "remote_id" {
+            self.drones_body(ui);
+            return;
+        }
+        if id == "dect" {
+            self.dect_body(ui);
+            return;
+        }
+        if id == "sonde" {
+            egui::ScrollArea::vertical().id_salt("decoded_sonde").show(ui, |ui| self.sonde_body(ui));
+            return;
+        }
+        if id == "gsm" {
+            egui::ScrollArea::vertical().id_salt("decoded_gsm").show(ui, |ui| self.gsm_body(ui));
+            return;
+        }
+        if id == "gnss" {
+            egui::ScrollArea::vertical().id_salt("decoded_gnss").show(ui, |ui| self.gnss_body(ui));
+            return;
+        }
+        if id == "tetra" {
+            egui::ScrollArea::vertical().id_salt("decoded_tetra").show(ui, |ui| self.tetra_body(ui));
+            return;
+        }
+        if id == "stdc" {
+            egui::ScrollArea::vertical().id_salt("decoded_stdc").show(ui, |ui| self.stdc_body(ui));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(id, "js8" | "ft8") {
+            self.tx_compose(ui, id);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == "js8" {
+            self.js8_inbox_ui(ui);
+        }
+        let now = self.now;
+        let ago = |t: f64| {
+            let s = (now - t).max(0.0);
+            if s < 60.0 {
+                format!("{s:.0} s")
+            } else {
+                format!("{:.0} min", s / 60.0)
+            }
+        };
+        let ai_cfg = self.ai_ready().then(|| self.ai_config());
+        let (home, dial) = (
+            self.prefs.location,
+            self.rig
+                .dec
+                .vfo
+                .and_then(|v| self.rig.channels.iter().find(|c| c.id == v))
+                .map(|c| self.rig.center_hz + c.offset_hz),
+        );
+        let st = &mut self.rig.dec;
+        ui.horizontal(|ui| {
+            if let Some(vfo) = st
+                .vfo
+                .and_then(|v| self.rig.channels.iter().find(|c| c.id == v))
+            {
+                ui.label(
+                    // MHz like the band list and the readout, also below 1 MHz (NAVTEX 0.518).
+                    RichText::new(format!("{:.4} MHz", (self.rig.center_hz + vfo.offset_hz) / 1e6))
+                        .monospace()
+                        .strong(),
+                );
+            }
+            if ui
+                .button("Clear")
+                .on_hover_text("Forget everything decoded so far")
+                .clicked()
+            {
+                st.log.clear();
+                st.devices.clear();
+                st.raw.clear();
+                st.stations.clear();
+                st.wx.clear();
+                st.wx_show = None;
+                st.wx_tex = None;
+                st.text.clear();
+                st.pics.clear();
+            }
+            if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc")
+                && ui
+                    .button("Show on the map")
+                    .on_hover_text("Open the map with every station that sent its position")
+                    .clicked()
+            {
+                self.show_aircraft = true;
+            }
+        });
+        ui.separator();
+        if id == "dvbt" {
+            self.dvbt_body(ui);
+            return;
+        }
+        if id == "wxsat" {
+            let a = &st.wx_status;
+            let stage = a["stage"].as_str().unwrap_or("searching");
+            let mut line = format!(
+                "{} · {stage}",
+                a["mode"].as_str().unwrap_or("").to_uppercase()
+            );
+            if let Some(n) = a["frames_ok"].as_u64() {
+                line += &format!(" · {n} frames");
+            }
+            if let Some(n) = a["lines"].as_u64() {
+                line += &format!(" · {n} lines");
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(line).color(theme::TEXT_DIM)).on_hover_text(
+                    "Searching: no satellite signal yet (is one overhead?). Viterbi/frames locked: the data is coming in. Packets/lines: the picture is being built.",
+                );
+                let chans: Vec<String> = st.wx.keys().cloned().collect();
+                for c in chans {
+                    let name = match c.as_str() {
+                        "64" => "Visible 1",
+                        "65" => "Visible 2",
+                        "66" => "Near infrared",
+                        "67" => "Infrared 1",
+                        "68" => "Infrared 2",
+                        "69" => "Infrared 3",
+                        "AB" => "APT (both halves)",
+                        other => other,
+                    };
+                    if ui.selectable_label(st.wx_show.as_deref() == Some(c.as_str()), name)
+                        .on_hover_text("Show this channel of the camera; infrared also works at night")
+                        .clicked()
+                    {
+                        st.wx_show = Some(c);
+                        st.wx_dirty = true;
+                    }
+                }
+            });
+            if std::mem::take(&mut st.wx_dirty)
+                && let Some((w, rows)) = st.wx_show.as_ref().and_then(|c| st.wx.get(c))
+                && *w > 0
+                && rows.len() >= *w
+            {
+                let img =
+                    egui::ColorImage::from_gray([*w, rows.len() / w], &rows[..rows.len() / w * w]);
+                match &mut st.wx_tex {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => {
+                        st.wx_tex = Some(ui.ctx().load_texture(
+                            "wxsat",
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        ))
+                    }
+                }
+            }
+            if let Some(t) = &st.wx_tex {
+                let size = t.resolution_vec2();
+                let w = ui.available_width();
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Image::new((t.id(), size))
+                                .fit_to_exact_size(egui::vec2(w, w * size.y / size.x)),
+                        );
+                    });
+            } else {
+                ui.label(
+                    RichText::new(
+                        "The picture appears here line by line while a satellite passes.",
+                    )
+                    .color(theme::TEXT_DIM),
+                );
+            }
+            return;
+        }
+        if id == "sstv" {
+            for (i, pic) in st.pics.iter_mut().enumerate() {
+                if std::mem::take(&mut pic.dirty) && pic.width > 0 && !pic.rgb.is_empty() {
+                    let img = egui::ColorImage::from_rgb(
+                        [pic.width, pic.rgb.len() / (pic.width * 3)],
+                        &pic.rgb,
+                    );
+                    match &mut pic.tex {
+                        Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                        None => {
+                            pic.tex = Some(ui.ctx().load_texture(
+                                format!("picture {i}"),
+                                img,
+                                egui::TextureOptions::LINEAR,
+                            ))
+                        }
+                    }
+                }
+            }
+            let sel = st.pic_sel.min(st.pics.len().saturating_sub(1));
+            #[allow(unused_mut)]
+            let mut saved: Option<Result<std::path::PathBuf, String>> = None;
+            ui.horizontal(|ui| {
+                let Some(p) = st.pics.get(sel) else {
+                    ui.label(RichText::new("Listening… a picture appears line by line once one starts: SSTV with its opening code, a fax chart with its start tone. 20 m SSTV is busiest at weekends.").color(theme::TEXT_DIM));
+                    return;
+                };
+                let rows = p.rgb.len() / (p.width * 3).max(1);
+                let state = if p.done { "done" } else { "receiving…" };
+                ui.label(RichText::new(format!("{} · {}×{rows} · {state}", p.mode, p.width)).color(theme::TEXT_DIM));
+                #[cfg(not(target_arch = "wasm32"))]
+                if ui.button("Save PNG").on_hover_text("Save this picture in Pictures/RustSDR in your home folder").clicked() {
+                    saved = Some(save_png(&p.mode, &p.rgb, p.width));
+                }
+            });
+            if st.pics.len() > 1 {
+                ui.horizontal(|ui| {
+                    for (i, p) in st.pics.iter().enumerate() {
+                        let Some(t) = &p.tex else { continue };
+                        let s = t.resolution_vec2();
+                        let img = egui::Image::new((t.id(), s))
+                            .fit_to_exact_size(egui::vec2(64.0 * s.x / s.y.max(1.0), 64.0))
+                            .sense(egui::Sense::click());
+                        if ui
+                            .add(img)
+                            .on_hover_text(format!("{}: show this picture", p.mode))
+                            .clicked()
+                        {
+                            st.pic_sel = i;
+                        }
+                    }
+                });
+            }
+            if let Some(t) = st.pics.get(sel).and_then(|p| p.tex.as_ref()) {
+                let size = t.resolution_vec2();
+                let w = ui.available_width().min(size.x * 3.0);
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Image::new((t.id(), size))
+                                .fit_to_exact_size(egui::vec2(w, w * size.y / size.x)),
+                        );
+                    });
+            }
+            match saved {
+                Some(Ok(path)) => self.toast(format!("Saved {}", path.display()), false),
+                Some(Err(e)) => self.toast(format!("Could not save the picture: {e}"), true),
+                None => {}
+            }
+            return;
+        }
+        if id == "atv" {
+            let a = &st.atv;
+            let status = match (a["standard"].as_str(), a["h_locked"].as_bool() == Some(true) && a["v_locked"].as_bool() == Some(true)) {
+                (Some(std), true) => format!(
+                    "Locked · {std} · {}{}",
+                    if a["colour"].as_bool() == Some(true) { "colour" } else { "black and white" },
+                    a["snr_db"].as_f64().map(|s| format!(" · {s:.0} dB")).unwrap_or_default()
+                ),
+                _ => "Searching for a video signal… tune exactly onto it; FM drone video looks like a wide, flat block about 10–20 MHz wide.".into(),
+            };
+            #[allow(unused_mut)]
+            let mut saved: Option<Result<std::path::PathBuf, String>> = None;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(status).color(theme::TEXT_DIM)).on_hover_text(
+                    "Locked means the picture's line and frame timing were found. 625/50 is PAL (Europe), 525/60 is NTSC (Americas, Japan). Colour needs at least about 10 MS/s. Sound on a 6.5 MHz subcarrier plays when the radio runs at 14 MS/s or more.",
+                );
+                let (t, fps) = st.video_fps;
+                if now - t < 2.0 {
+                    ui.label(RichText::new(format!("{fps:.0} frames/s")).color(theme::TEXT_DIM))
+                        .on_hover_text("Pictures shown per second (at most 10)");
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if !st.video_last.is_null()
+                    && ui.button("Snapshot").on_hover_text("Save the current picture as PNG in Pictures/RustSDR in your home folder").clicked()
+                    && let Some(img) = video_image(&st.video_last)
+                {
+                    let rgb: Vec<u8> = img.pixels().iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
+                    saved = Some(save_png("video", &rgb, st.video_last["width"].as_u64().unwrap_or(0) as usize));
+                }
+            });
+            if let Some(t) = &st.video {
+                let size = t.resolution_vec2();
+                let avail = ui.available_size();
+                // Show at 4:3, as large as fits.
+                let w = avail.x.min(avail.y * 4.0 / 3.0).max(80.0);
+                ui.centered_and_justified(|ui| {
+                    ui.add(
+                        egui::Image::new((t.id(), size))
+                            .fit_to_exact_size(egui::vec2(w, w * 3.0 / 4.0)),
+                    );
+                });
+            }
+            match saved {
+                Some(Ok(path)) => self.toast(format!("Saved {}", path.display()), false),
+                Some(Err(e)) => self.toast(format!("Could not save the picture: {e}"), true),
+                None => {}
+            }
+            return;
+        }
+        if id == "dab" {
+            self.dab_body(ui);
+            return;
+        }
+        if id == "drm" {
+            self.drm_body(ui);
+            return;
+        }
+        if id == "rtty" {
+            let status = if st.status.is_empty() {
+                "Searching for a tone pair…"
+            } else {
+                st.status.as_str()
+            };
+            ui.label(RichText::new(status).color(theme::TEXT_DIM))
+                .on_hover_text("Found automatically: speed in baud, the distance between the two tones, and whether mark is the lower tone (inverted).");
+            egui::ScrollArea::vertical()
+                .stick_to_bottom(true)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&st.text).monospace()).wrap());
+                });
+            return;
+        }
+        // A JS8/FT8 line clicked: reply to that station.
+        let mut picked: Option<Value> = None;
+        let pickable = matches!(id, "js8" | "ft8") && !cfg!(target_arch = "wasm32");
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match id {
+            "wspr" => {
+                if st.log.is_empty() {
+                    ui.label(RichText::new("Listening… spots appear at the end of each 2-minute slot (even UTC minutes). To see distances, set your location on the Map tab (Place pin on map, or type it).").color(theme::TEXT_DIM));
+                }
+                egui::Grid::new("wspr").striped(true).num_columns(8).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for (h, tip) in [
+                        ("UTC", "Start of the 2-minute slot"),
+                        ("Call", "The beacon's callsign"),
+                        ("Grid", "Its Maidenhead grid square"),
+                        ("dBm", "Transmit power it reports: 30 dBm = 1 W, 37 dBm = 5 W, 23 dBm = 0.2 W"),
+                        ("SNR", "Signal-to-noise ratio in 2500 Hz; WSPR decodes down to about −29 dB"),
+                        ("MHz", "Frequency of the signal"),
+                        ("Drift", "Frequency drift, Hz per minute"),
+                        ("km", "Distance from your location to the centre of its grid square"),
+                    ] {
+                        ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
+                    }
+                    ui.end_row();
+                    for (_, _, p) in &st.log {
+                        let t = p["time"].as_f64().unwrap_or(0.0).rem_euclid(86_400.0) as u64;
+                        ui.label(RichText::new(format!("{:02}:{:02}", t / 3600, t / 60 % 60)).monospace());
+                        ui.label(RichText::new(p["call"].as_str().unwrap_or("")).monospace().strong());
+                        ui.label(RichText::new(p["grid"].as_str().unwrap_or("")).monospace());
+                        ui.label(p["dbm"].as_i64().unwrap_or(0).to_string());
+                        ui.label(format!("{:+.0}", p["snr"].as_f64().unwrap_or(0.0)));
+                        let audio = p["freq_hz"].as_f64().unwrap_or(0.0);
+                        ui.label(RichText::new(dial.map_or(format!("+{audio:.0} Hz"), |d| format!("{:.6}", (d + audio) / 1e6))).monospace());
+                        ui.label(format!("{:+.1}", p["drift"].as_f64().unwrap_or(0.0)));
+                        let pos = p["lat"].as_f64().zip(p["lon"].as_f64());
+                        let km = home.zip(pos).map(|(a, b)| distance_km(a, b));
+                        ui.horizontal(|ui| {
+                            ui.label(km.map_or("–".into(), |k| format!("{k:.0}")));
+                            map_button(ui, pos, &mut st.map_goto);
+                        });
+                        ui.end_row();
+                    }
+                });
+            }
+            "navtex" => {
+                if st.log.is_empty() {
+                    ui.label(RichText::new("Listening… each coast station sends in its own 10-minute slot every 4 hours; messages appear when they are complete.").color(theme::TEXT_DIM));
+                }
+                let mut groups = BTreeMap::<(String, String), Vec<_>>::new();
+                // Only NAVTEX messages (they carry a station letter); other decoders' lines never show here.
+                for e in st.log.iter().filter(|e| e.2["station"].is_string()) {
+                    let k = |f: &str| e.2[f].as_str().unwrap_or("?").to_string();
+                    groups.entry((k("station"), k("type"))).or_default().push(e);
+                }
+                for ((station, kind), msgs) in groups {
+                    let name = msgs[0].2["type_name"].as_str().unwrap_or("");
+                    egui::CollapsingHeader::new(format!("Station {station} · {kind} {name} ({})", msgs.len()))
+                        .id_salt(("navtex", &station, &kind))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for (t, _, m) in msgs {
+                                let mut head = format!("No. {}", m["number"].as_u64().map_or("??".into(), |n| format!("{n:02}")));
+                                if m["complete"] == false {
+                                    head += " · incomplete";
+                                }
+                                ui.label(RichText::new(format!("{head} · {}", ago(*t))).small().color(theme::TEXT_DIM));
+                                ui.add(egui::Label::new(RichText::new(m["text"].as_str().unwrap_or("")).monospace()).wrap());
+                                ui.add_space(4.0);
+                            }
+                        });
+                }
+            }
+            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" => {
+                if !st.devices.values().any(|d| d.kind == id) {
+                    let hint = match id {
+                        "zwave" => "Listening… Z-Wave devices send when used or when they report (sensors every few minutes; switch a light to test).",
+                        "wmbus" => "Listening… meters send every 10 s to 15 min.",
+                        "ble_adv" | "zigbee" => "Listening… needs a radio running at 4 MS/s or more on 2.4 GHz (HackRF).",
+                        _ => "Listening… devices appear when they transmit (most sensors every 30–60 s; press a remote to test).",
+                    };
+                    ui.label(RichText::new(hint).color(theme::TEXT_DIM));
+                }
+                egui::Grid::new("devices").striped(true).num_columns(6).spacing([12.0, 6.0]).show(ui, |ui| {
+                    ui.label("");
+                    for (h, tip) in [
+                        ("Device", "The protocol (the kind of chip or brand) it uses"),
+                        ("ID", "The device's own code; it changes on some sensors when the battery is replaced"),
+                        ("Readings", "The last values it sent"),
+                        ("Heard", "How many times"),
+                        ("Last", "Time since the last transmission"),
+                    ] {
+                        ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
+                    }
+                    ui.end_row();
+                    // Only what this decoder heard (the list keeps the others for when they run again).
+                    let mut devs: Vec<&Device> = st.devices.values().filter(|d| d.kind == id).collect();
+                    devs.sort_by(|a, b| b.seen.total_cmp(&a.seen));
+                    for d in devs {
+                        theme::copy_json(ui, &d.last);
+                        // ISM devices carry their burst, packet decoders their frame: open it like an undecoded pattern.
+                        if d.last["pulses_us"].is_array() || d.last["frame_hex"].is_string() {
+                            let key = format!("dev {} {}", d.protocol, d.id);
+                            let open = st.patterns.selected.as_deref() == Some(key.as_str());
+                            if ui.selectable_label(open, format!("{} {}", if open { "⏷" } else { "⏵" }, d.protocol)).on_hover_text("Show its pulses or bits, and ask the AI to explain them").clicked() {
+                                st.patterns.selected = (!open).then_some(key);
+                            }
+                        } else if let Some(maker) = d.protocol.strip_prefix("tpms_") {
+                            ui.label(format!("Tyre sensor ({maker})")).on_hover_text("Car tyre-pressure sensor. Its ID is shown only as a code that is new every session");
+                        } else {
+                            ui.label(&d.protocol);
+                        }
+                        let tyre = d.protocol.starts_with("tpms_") && !d.id.is_empty();
+                        ui.label(RichText::new(if tyre { format!("#{}", d.id) } else { d.id.clone() }).monospace());
+                        ui.label(readings(&d.last)).on_hover_ui(|ui| _ = ui.label(serde_json::to_string_pretty(&d.last).unwrap_or_default()));
+                        ui.label(d.count.to_string());
+                        ui.label(RichText::new(ago(d.seen)).color(theme::TEXT_DIM));
+                        ui.end_row();
+                    }
+                });
+                if let Some(d) = st.devices.values().filter(|d| d.kind == id).find(|d| st.patterns.selected.as_deref() == Some(format!("dev {} {}", d.protocol, d.id).as_str())) {
+                    let key = format!("dev {} {}", d.protocol, d.id);
+                    theme::section(ui, &format!("{} {} · {}", d.protocol, d.id, readings(&d.last)));
+                    super::pattern::detail(ui, &mut st.patterns, &key, &d.last, d.count as usize, dial, ai_cfg.clone());
+                }
+                if !st.raw.is_empty() {
+                    theme::section(ui, "Not decoded yet");
+                    ui.label(RichText::new("Transmissions no decoder understood, grouped by kind. Click one to see its pulses and ask the AI what it could be.").small().color(theme::TEXT_DIM));
+                    // (description, newest time, count, newest payload), newest group first.
+                    let mut groups: Vec<(String, f64, usize, &Value)> = Vec::new();
+                    for (t, r) in &st.raw {
+                        let d = raw_kind(r);
+                        match groups.iter_mut().find(|g| g.0 == d) {
+                            Some(g) => g.2 += 1,
+                            None => groups.push((d, *t, 1, r)),
+                        }
+                    }
+                    for (d, t, n, r) in groups.iter().take(15) {
+                        let detail = match r["frame"]["hex"].as_str() {
+                            Some(hex) => format!("Newest frame, hex:\n{hex}"),
+                            None => format!(
+                                "Pulse and gap lengths in µs:\n{}",
+                                r["pulses_us"].as_array().map(|p| p.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+                            ),
+                        };
+                        let open = st.patterns.selected.as_deref() == Some(d.as_str());
+                        if ui.selectable_label(open, format!("{} {}  ·  {n}×  ·  {d}", if open { "⏷" } else { "⏵" }, ago(*t))).on_hover_text(detail).clicked() {
+                            st.patterns.selected = (!open).then(|| d.clone());
+                        }
+                        if open {
+                            super::pattern::detail(ui, &mut st.patterns, d, r, *n, dial, ai_cfg.clone());
+                        }
+                    }
+                }
+            }
+            "digital" => {
+                if st.log.is_empty() {
+                    ui.label(RichText::new("Listening… calls appear when someone keys up. Repeaters send both time slots; IDs are radio IDs (DMR, NXDN, P25) or callsigns (YSF, D-Star, M17). P25 control channels list grants and site information.").color(theme::TEXT_DIM));
+                }
+                egui::Grid::new("calls").striped(true).num_columns(8).spacing([12.0, 6.0]).show(ui, |ui| {
+                    ui.label("");
+                    for (h, tip) in [
+                        ("Time", "When the call started"),
+                        ("Protocol", "DMR (with colour code), dPMR (channel code), NXDN (RAN), P25 (NAC), YSF, D-Star or M17"),
+                        ("Slot", "DMR time slot 1 or 2"),
+                        ("From › To", "Radio ID › talkgroup (TG) or radio ID (private call), or callsign › callsign. Click an ID to name it, give it a priority or lock it out."),
+                        ("Alias", "Talker alias: the name or callsign the radio sends"),
+                        ("GPS", "Position sent during the call"),
+                        ("", "Duration, text message or what else was sent"),
+                    ] {
+                        ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
+                    }
+                    ui.end_row();
+                    let (dir, names) = (&self.prefs.talkgroups, &self.radioid);
+                    for (t, _, p) in &st.log {
+                        theme::copy_json(ui, p);
+                        let n = |k: &str| p[k].as_u64();
+                        // Locked-out calls stay listed (to unlock them), greyed.
+                        let locked = super::talkgroups::locked(dir, p);
+                        ui.visuals_mut().override_text_color = locked.then_some(theme::TEXT_FAINT);
+                        ui.label(RichText::new(ago(*t)).small().color(theme::TEXT_DIM));
+                        let code = n("color_code").map(|c| format!(" · CC {c}")).or(n("ran").map(|r| format!(" · RAN {r}"))).or(n("nac").map(|c| format!(" · NAC {c:03X}")));
+                        ui.label(format!("{}{}", p["protocol"].as_str().unwrap_or("?"), code.unwrap_or_default()));
+                        ui.label(n("slot").map(|s| s.to_string()).unwrap_or_default());
+                        if let Some(e) = super::talkgroups::who(ui, p, dir, names) {
+                            self.talk.show_edit(e);
+                        }
+                        ui.label(p["alias"].as_str().unwrap_or(""));
+                        ui.horizontal(|ui| {
+                            let pos = p["gps"]["lat"].as_f64().zip(p["gps"]["lon"].as_f64());
+                            ui.label(pos.map_or(String::new(), |(la, lo)| format!("{la:.4}, {lo:.4}")));
+                            map_button(ui, pos, &mut st.map_goto);
+                        });
+                        ui.horizontal(|ui| {
+                            if p["encrypted"] == true {
+                                ui.label(RichText::new("ENCRYPTED").small().strong().color(theme::BAD));
+                            }
+                            if locked {
+                                ui.label(RichText::new("LOCKED OUT").small().strong());
+                            }
+                            let mut what = match p["kind"].as_str() {
+                                Some("voice_start" | "voice") => "talking…".to_string(),
+                                Some("voice_end") => format!("{:.1} s", p["duration_s"].as_f64().unwrap_or(0.0)),
+                                _ => p["text"].as_str().or(p["info"].as_str()).unwrap_or("").to_string(),
+                            };
+                            if matches!(p["kind"].as_str(), Some("voice_start" | "voice" | "voice_end")) {
+                                for k in ["text", "info"] {
+                                    if let Some(t) = p[k].as_str() {
+                                        what = format!("{what} · {t}");
+                                    }
+                                }
+                            }
+                            ui.label(what);
+                        });
+                        ui.end_row();
+                    }
+                });
+            }
+            _ => {
+                if st.log.is_empty() {
+                    let hint = if id == "js8" {
+                        "Listening… JS8 decodes at the end of each 15 s period. Most activity is in the evening on 40 m."
+                    } else if id == "ft8" {
+                        "Listening… decodes appear at the end of each period. Columns: signal-to-noise, time offset, audio frequency, message."
+                    } else if id == "ais" {
+                        "Listening… ships send their position every 2–10 s while moving, every 3 min at anchor; names every 6 min."
+                    } else if id == "pager" {
+                        "Listening… pager networks send in bursts. Columns: protocol, pager address (capcode), type, message."
+                    } else if id == "acars" {
+                        "Listening… airliners send messages every few minutes, more around airports. Columns: system, registration, flight, label (message type), text."
+                    } else if id == "tones" {
+                        "Listening… key strings appear once the keys stop; selective calls show their standard and the 5-digit code."
+                    } else if id == "cellscan" {
+                        "Listening… a GSM cell reports about once a second. Columns: channel, offset, ppm, base station code, network, area, cell."
+                    } else if id == "dsc" {
+                        "Listening… ships call each other and coast stations now and then; distress alerts are rare and show their position on the map."
+                    } else if id == "lora" {
+                        "Listening… mesh nodes send node info every few hours and positions every 15–30 min; messages whenever someone writes."
+                    } else {
+                        "Listening… APRS stations send every few minutes. An outdoor 2 m antenna helps a lot."
+                    };
+                    ui.label(RichText::new(hint).color(theme::TEXT_DIM));
+                }
+                if id == "acars" {
+                    ui.horizontal(|ui| {
+                        ui.label("Filter");
+                        ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("registration, flight or ICAO address").desired_width(220.0))
+                            .on_hover_text("Show only messages whose registration, flight or aircraft address contains this");
+                    });
+                }
+                let f = st.filter.trim().to_uppercase();
+                for (t, line, raw) in st.log.iter().filter(|(_, _, p)| id != "acars" || f.is_empty() || ["reg", "flight", "icao"].iter().any(|k| p[k].as_str().is_some_and(|v| v.to_uppercase().contains(&f)))) {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(ago(*t)).small().color(theme::TEXT_DIM));
+                        theme::copy_json(ui, raw);
+                        map_button(ui, row_pos(raw, &st.stations), &mut st.map_goto);
+                        let mut text = egui::Label::new(RichText::new(line).monospace());
+                        if pickable {
+                            text = text.sense(egui::Sense::click());
+                        }
+                        let tip = |ui: &mut egui::Ui| {
+                            if pickable {
+                                ui.label("Click to reply to this station");
+                            }
+                            ui.label(serde_json::to_string_pretty(raw).unwrap_or_default());
+                        };
+                        if ui.add(text).on_hover_ui(tip).clicked() {
+                            picked = Some(raw.clone());
+                        }
+                    });
+                }
+            }
+        });
+        if let Some(_p) = picked {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.tx_pick(&_p);
+        }
+    }
+}
+
+/// Great-circle distance between two (lat, lon) points in degrees.
+pub(crate) fn distance_km(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (la1, la2) = (a.0.to_radians(), b.0.to_radians());
+    let h = ((la2 - la1) / 2.0).sin().powi(2)
+        + la1.cos() * la2.cos() * ((b.1 - a.1).to_radians() / 2.0).sin().powi(2);
+    2.0 * 6371.0 * h.sqrt().min(1.0).asin()
+}
+
+/// The latest ACARS/VDL2 lines (newest first) of an aircraft: same ICAO address, same flight as
+/// its callsign, or a registration that VDL2 tied to that address.
+// shortcut: ACARS flight ids use IATA airline codes (SK1234) and ADS-B callsigns ICAO ones (SAS1234); they only match when equal, or through the registration.
+pub(crate) fn acars_for<'a>(
+    logs: impl Iterator<Item = &'a (f64, String, Value)> + Clone,
+    icao: &str,
+    callsign: Option<&str>,
+) -> Vec<&'a str> {
+    let acars = logs.filter(|(_, _, p)| p["label"].is_string());
+    let regs: Vec<&str> = acars
+        .clone()
+        .filter(|(_, _, p)| p["icao"] == icao)
+        .filter_map(|(_, _, p)| p["reg"].as_str())
+        .collect();
+    acars
+        .filter(|(_, _, p)| {
+            p["icao"] == icao
+                || callsign.is_some_and(|c| !c.is_empty() && p["flight"] == c)
+                || p["reg"]
+                    .as_str()
+                    .is_some_and(|r| !r.is_empty() && regs.contains(&r))
+        })
+        .map(|(_, line, _)| line.as_str())
+        .take(3)
+        .collect()
+}
+
+/// "21.4 °C · 56 % · battery low" (tyre sensors: "230 kPa · 21.0 °C") from an `ism` event.
+fn readings(p: &Value) -> String {
+    let v = &p["values"];
+    let mut parts = Vec::new();
+    if let Some(k) = v["pressure_kpa"].as_f64() {
+        parts.push(format!("{k:.0} kPa"));
+    } else if let (Some(a), Some(b)) = (v["pressure_psi_smd3ma4"].as_f64(), v["pressure_psi_nis315g3"].as_f64()) {
+        parts.push(format!("{a:.1} or {b:.1} PSI"));
+    }
+    if let Some(t) = v["temperature_c"].as_f64() {
+        parts.push(format!("{t:.1} °C"));
+    }
+    if let Some(h) = v["humidity"].as_f64() {
+        parts.push(format!("{h:.0} %"));
+    }
+    if let Some(c) = p["cmd"].as_str().filter(|c| !c.is_empty()) {
+        parts.push(c.to_string());
+    }
+    if let Some(ch) = p["channel"].as_u64() {
+        parts.push(format!("channel {ch}"));
+    }
+    if v["battery_low"].as_bool() == Some(true) {
+        parts.push("battery low".into());
+    }
+    // Z-Wave, meters, Bluetooth, Zigbee: the decoder's own one-line summary.
+    if let Some(s) = p["summary"].as_str() {
+        parts.push(s.to_string());
+    }
+    parts.join(" · ")
+}
+
+/// A `video` event's picture (gray8 or rgb8, base64) as an image.
+fn video_image(p: &Value) -> Option<egui::ColorImage> {
+    let (w, h) = (
+        p["width"].as_u64()? as usize,
+        p["height"].as_u64()? as usize,
+    );
+    let px = base64(p["pixels_b64"].as_str()?)?;
+    let size = [w, h];
+    match p["format"].as_str()? {
+        "gray8" if px.len() == w * h => Some(egui::ColorImage::from_gray(size, &px)),
+        "rgb8" if px.len() == w * h * 3 => Some(egui::ColorImage::from_rgb(size, &px)),
+        _ => None,
+    }
+}
+
+/// Standard base64 (with or without padding); `None` on any invalid character.
+fn base64(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let bytes = s.trim_end_matches('=').as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for &c in bytes {
+        acc = (acc << 6) | val(c)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// One line describing an undecoded 433/868 MHz burst, the same for repeats of one kind of device.
+fn raw_kind(r: &Value) -> String {
+    let f = &r["frame"];
+    if let Some(rate) = f["bitrate"].as_f64() {
+        let bytes = f["hex"].as_str().map_or(0, |h| h.len() / 2);
+        let coding = if f["manchester"].as_bool() == Some(true) { "Manchester" } else { "NRZ" };
+        // Lengths vary with repeats and noise at the end: bucket them so one device stays one line.
+        return format!("FSK {:.1} kbit/s {coding} · sync {} · ~{} bytes", rate / 1e3, f["sync"].as_str().unwrap_or("?"), (bytes + 4) / 8 * 8);
+    }
+    let n = r["pulses_us"].as_array().map_or(0, |p| p.len());
+    let guess = r["guess"][0]["protocol"].as_str().filter(|_| r["guess"][0]["score"].as_u64().unwrap_or(0) >= 80);
+    match guess {
+        Some(g) => format!("pulses · {n} · close to {g}, but its checks failed"),
+        None => format!("pulses · {n} · unknown pattern"),
+    }
+}
+
+/// A receiver as a decoder needs it: everything from listening that could hide or bend the signal
+/// (squelch, tone squelch, notches, noise reduction, manual gain, sync AM, subcarriers, digital
+/// mute) back to its default; only the listener's own preferences kept.
+pub(crate) fn decoder_receiver(old: &sdr_ch_radio::Settings) -> sdr_ch_radio::Settings {
+    sdr_ch_radio::Settings {
+        volume: old.volume,
+        deemphasis_us: old.deemphasis_us,
+        cw_pitch_hz: old.cw_pitch_hz,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn distances() {
+        // Copenhagen – London ≈ 955 km; antipodes ≈ half the circumference.
+        let d = super::distance_km((55.68, 12.57), (51.51, -0.13));
+        assert!((d - 955.0).abs() < 10.0, "{d}");
+        assert!((super::distance_km((0.0, 0.0), (0.0, 180.0)) - 20_015.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn acars_lines_follow_address_flight_and_registration() {
+        let e = |line: &str, p: serde_json::Value| (0.0, line.to_string(), p);
+        let log = [
+            e(
+                "a",
+                serde_json::json!({"label": "H1", "icao": "45AC2D", "reg": "OY-RSD", "flight": "SK1234"}),
+            ),
+            e(
+                "b",
+                serde_json::json!({"label": "H1", "reg": "OY-RSD", "flight": "SK1234"}),
+            ),
+            e(
+                "c",
+                serde_json::json!({"label": "Q0", "reg": "D-ARSD", "flight": "SAS1234"}),
+            ),
+            e(
+                "d",
+                serde_json::json!({"label": "H1", "reg": "EI-RSD", "flight": "FR42KD"}),
+            ),
+            e("e", serde_json::json!({"address": 1, "text": "pager"})),
+        ];
+        assert_eq!(
+            super::acars_for(log.iter(), "45AC2D", Some("SAS1234")),
+            ["a", "b", "c"]
+        );
+        assert!(super::acars_for(log.iter(), "4CA7B5", Some("RYR42KD")).is_empty());
+    }
+
+    #[test]
+    fn base64_decodes() {
+        assert_eq!(super::base64("TWFu").unwrap(), b"Man");
+        assert_eq!(super::base64("TWE=").unwrap(), b"Ma");
+        assert_eq!(super::base64("TQ==").unwrap(), b"M");
+        assert!(super::base64("T@==").is_none());
+    }
+
+    #[test]
+    fn picture_rows_land_in_place() {
+        let mut p = super::Picture {
+            mode: "Fax".into(),
+            width: 2,
+            rgb: Vec::new(),
+            done: false,
+            tex: None,
+            dirty: false,
+        };
+        p.put_row(1, &[10, 20], true);
+        assert_eq!(p.rgb, [0, 0, 0, 0, 0, 0, 10, 10, 10, 20, 20, 20]);
+        p.put_row(0, &[1, 2, 3, 4, 5, 6], false);
+        assert_eq!(&p.rgb[..6], &[1, 2, 3, 4, 5, 6]);
+        // Wrong width is refused.
+        p.put_row(2, &[1, 2, 3], false);
+        assert_eq!(p.rgb.len(), 12);
+    }
+
+    #[test]
+    fn video_event_becomes_an_image() {
+        let p =
+            serde_json::json!({"width": 2, "height": 1, "format": "gray8", "pixels_b64": "AP8="});
+        let img = super::video_image(&p).unwrap();
+        assert_eq!(img.resolution(), [2, 1]);
+        assert_eq!(img.pixels()[1], eframe::egui::Color32::WHITE);
+        // Wrong size is refused rather than drawn garbled.
+        assert!(super::video_image(&serde_json::json!({"width": 3, "height": 1, "format": "gray8", "pixels_b64": "AP8="})).is_none());
+    }
+
+    /// Every card has its bands in config/decoder-bands.json; DECT's whole-band entry is the band centre.
+    #[test]
+    fn every_card_has_bands() {
+        let empty: Vec<&str> = super::DECODERS.iter().filter(|d| d.bands().is_empty()).map(|d| d.id).collect();
+        assert!(empty.is_empty(), "no bands for {empty:?}");
+        assert_eq!(super::def("dect").unwrap().bands()[0].1, sdr_ch_dect::BAND_CENTRE);
+    }
+
+    /// Every band of every decoder card has a demo-radio signal reaching within ±0.8 MHz of it, so the
+    /// demo works wherever a card is started. Bands added later need one too.
+    #[test]
+    fn demo_has_a_signal_on_every_band() {
+        // (card, band): no signal of the right kind can be made on the demo radio.
+        const NONE: &[(&str, &str)] = &[
+            // No LRPT synthesiser outside the wxsat tests (137.100 MHz has the APT picture).
+            ("wxsat", "Meteor-M N2-3 · 137.900 MHz (LRPT)"),
+            ("wxsat", "Meteor-M N2-4 · 137.100 MHz (LRPT)"),
+            // Both channels at once need 8.2 MS/s; the demo radio stops at 4 (each channel has one).
+            ("zwave", "North America · all channels"),
+            // The demo fills Band III with DAB: blocks 8A–8D sit on VHF channel 8.
+            ("dvbt", "VHF ch 8 · 198.5 MHz"),
+            // 160 kHz from the A blocks, where the demo's ensembles are; a real one uses either.
+            ("dab", "10N · 210.096 MHz"),
+            ("dab", "11N · 217.088 MHz"),
+            ("dab", "12N · 224.096 MHz"),
+        ];
+        let signals = sdr_dev_demo::signals();
+        let missing: Vec<String> = super::DECODERS
+            .iter()
+            .flat_map(|d| d.bands().iter().map(move |b| (d.id, b.0, b.1)))
+            .filter(|(id, label, _)| !NONE.contains(&(*id, *label)))
+            .filter(|(_, _, hz)| !signals.iter().any(|(s, half)| (s - hz).abs() <= 0.8e6 + half))
+            .map(|(id, label, _)| format!("{id}: {label}"))
+            .collect();
+        assert!(missing.is_empty(), "no demo signal for {missing:#?}");
+    }
+}

@@ -1,0 +1,127 @@
+# Builds every platform on a v* tag and publishes them as a GitHub release (run by hand: build only).
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    strategy:
+      matrix:
+        include:
+          # macos-latest is Apple Silicon and follows GitHub's current image (macos-14 is retired).
+          - { runner: macos-latest, arch: aarch64 }
+          # The last Intel macOS image (macos-13 is retired).
+          - { runner: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/macos-app.sh
+      - run: cargo build --release -p sdr-server -p sdr-node
+      - run: |
+          d="RustSDR-${{ github.ref_name }}-macos-${{ matrix.arch }}"
+          mkdir "$d"
+          ditto target/release/RustSDR.app "$d/RustSDR.app"
+          cp target/release/rustsdr target/release/rustsdr-node "$d/"
+          ditto -c -k --keepParent "$d" "$d.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustSDR-macos-${{ matrix.arch }}
+          path: RustSDR-*.zip
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      # bindgen (whisper-rs) finds libclang in the LLVM that windows-latest ships.
+      - run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p sdr-app -p sdr-server -p sdr-node
+      - run: |
+          $d = "RustSDR-${{ github.ref_name }}-windows-x86_64"
+          New-Item -ItemType Directory $d | Out-Null
+          Copy-Item target/release/sdr-app.exe "$d/RustSDR.exe"
+          Copy-Item target/release/rustsdr.exe, target/release/rustsdr-node.exe $d
+          Set-Content "$d/README-windows.txt" @(
+            'These builds are unsigned: if SmartScreen says "Windows protected your PC", click More info, then Run anyway.',
+            'USB radios (RTL-SDR, HackRF, ...) need the WinUSB driver: install it once with Zadig (https://zadig.akeo.ie), pick the radio and WinUSB.',
+            'RustSDR.exe is the app; rustsdr.exe is the command line and web server; rustsdr-node.exe shares this computer''s radios over the network.'
+          )
+          Compress-Archive -Path $d -DestinationPath "$d.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustSDR-windows-x86_64
+          path: RustSDR-*.zip
+
+  linux:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, arch: x86_64 }
+          # 22.04 (glibc 2.35), not 24.04: the binaries must run on Raspberry Pi OS bookworm (glibc 2.36).
+          - { runner: ubuntu-22.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          command -v rustup || { curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
+          rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libpcap-dev pkg-config cmake clang libclang-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p sdr-app -p sdr-server -p sdr-node
+      - run: |
+          d="RustSDR-${{ github.ref_name }}-linux-${{ matrix.arch }}"
+          mkdir "$d"
+          cp target/release/sdr-app "$d/rustsdr-gui"
+          cp target/release/rustsdr target/release/rustsdr-node "$d/"
+          cp scripts/pi/99-rustsdr.rules scripts/pi/rustsdr-node.service scripts/pi/install.sh "$d/"
+          cat > "$d/README-linux.txt" <<'EOF'
+          rustsdr-gui is the app; rustsdr is the command line and web server; rustsdr-node shares this computer's radios over the network.
+          Run-time libraries (Debian, Ubuntu, Raspberry Pi OS): sudo apt install libasound2 libdbus-1-3 libpcap0.8
+          USB radios without root: sudo cp 99-rustsdr.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules, then replug the radio.
+          Run rustsdr-node as a service (e.g. on a Raspberry Pi): ./install.sh from this folder.
+          EOF
+          tar czf "$d.tar.gz" "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustSDR-linux-${{ matrix.arch }}
+          path: RustSDR-*.tar.gz
+
+  web:
+    uses: ./.github/workflows/pages.yml
+    with:
+      skip_deploy: true
+
+  release:
+    needs: [macos, windows, linux, web]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: RustSDR-*
+          merge-multiple: true
+          path: out
+      - run: cd out && sha256sum RustSDR-* > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          body: |
+            These builds are unsigned, so each system asks once before it opens them. Check a download with `sha256sum -c SHA256SUMS --ignore-missing`.
+
+            - **macOS** (`aarch64` = Apple silicon, `x86_64` = Intel): unzip, then run `xattr -dr com.apple.quarantine` on the unzipped folder, or open RustSDR.app once and click **Open Anyway** in System Settings > Privacy & Security.
+            - **Windows**: unzip and start RustSDR.exe; at the SmartScreen warning click **More info**, then **Run anyway**. USB radios need the WinUSB driver, installed once with [Zadig](https://zadig.akeo.ie).
+            - **Linux** (`x86_64`, `aarch64` for a Raspberry Pi 4/5 with a 64-bit OS): `tar xzf` and run `./rustsdr-gui`; README-linux.txt has the udev rule and the node service.
+            - **Browser**: https://rustsdr.github.io/rustsdr/ (USB radios need Chrome or Edge, for WebUSB).

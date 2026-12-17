@@ -1,0 +1,18 @@
+[package]
+name = "sdr-sigid"
+description = "Signal identification: downloads the Signal Identification Wiki database (Artemis-Database) on request, and looks signals up by frequency or text."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+# Download and unpacking are native only.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+flate2 = "1"
+tar = { version = "0.4", default-features = false }

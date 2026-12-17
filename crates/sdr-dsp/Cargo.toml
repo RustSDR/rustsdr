@@ -1,0 +1,12 @@
+[package]
+name = "sdr-dsp"
+description = "Leaf DSP library: oscillators, filters, decimators."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+num-complex.workspace = true
+rustfft = "6"

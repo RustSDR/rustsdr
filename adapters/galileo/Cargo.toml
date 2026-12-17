@@ -1,0 +1,15 @@
+[package]
+name = "sdr-galileo"
+description = "Adapter: the Galileo E1-B primary codes, downloaded on request from the official OS SIS ICD (a PDF attachment) and kept in the settings folder; never shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+
+# Download and unpacking are native only.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+flate2 = "1"

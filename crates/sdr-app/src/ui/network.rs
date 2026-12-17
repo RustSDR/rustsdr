@@ -1,0 +1,190 @@
+//! Remote control and audio for other programs: a gqrx-compatible rigctl server (gpredict,
+//! Hamlib clients, loggers) and UDP audio (decoders such as multimon-ng, fldigi, WSJT-X helpers).
+//! Desktop only. Both follow the radio tab in front.
+
+use super::theme;
+use crate::app::App;
+use eframe::egui::{self, RichText};
+use sdr_core::{Command, Event};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct NetPrefs {
+    pub rigctl: bool,
+    pub rigctl_port: u16,
+    pub udp: bool,
+    pub udp_target: String,
+}
+
+impl Default for NetPrefs {
+    fn default() -> Self {
+        Self {
+            rigctl: false,
+            rigctl_port: 7356,
+            udp: false,
+            udp_target: "127.0.0.1:7355".into(),
+        }
+    }
+}
+
+pub(crate) struct Rigctl {
+    rig: Arc<Mutex<sdr_rigctl::Rig>>,
+    _server: sdr_rigctl::net::Server,
+    commands: Receiver<Command>,
+    /// Which tab the rig state describes.
+    tab: usize,
+}
+
+/// One UDP target for the whole app; every tab's sound sink sends through it.
+pub(crate) static UDP: Mutex<Option<sdr_audio::UdpAudio>> = Mutex::new(None);
+impl App {
+    /// Starts or stops the servers to match the preferences. Errors are shown and the switch turned off.
+    pub(crate) fn apply_network(&mut self) {
+        let want = self.prefs.net.clone();
+        match (&self.rigctl, want.rigctl) {
+            (None, true) => {
+                let rig = Arc::new(Mutex::new(sdr_rigctl::Rig::new()));
+                let (tx, rx) = channel();
+                let ctx = self.ctx.clone();
+                match sdr_rigctl::net::spawn(
+                    ("127.0.0.1", want.rigctl_port),
+                    rig.clone(),
+                    move |c| {
+                        _ = tx.send(c);
+                        ctx.request_repaint();
+                    },
+                ) {
+                    Ok(server) => {
+                        self.rigctl = Some(Rigctl {
+                            rig,
+                            _server: server,
+                            commands: rx,
+                            tab: usize::MAX,
+                        });
+                    }
+                    Err(e) => {
+                        self.prefs.net.rigctl = false;
+                        self.error(format!("Remote control port {}: {e}", want.rigctl_port));
+                    }
+                }
+            }
+            (Some(_), false) => self.rigctl = None,
+            _ => {}
+        }
+        let mut udp = UDP.lock().unwrap();
+        if want.udp && udp.is_none() {
+            match sdr_audio::UdpAudio::new(want.udp_target.trim()) {
+                Ok(u) => *udp = Some(u),
+                Err(e) => {
+                    drop(udp);
+                    self.prefs.net.udp = false;
+                    self.error(format!("UDP audio to {}: {e}", want.udp_target));
+                }
+            }
+        } else if !want.udp {
+            *udp = None;
+        }
+    }
+
+    /// Per frame: run commands from remote clients on the radio in front.
+    pub(crate) fn poll_rigctl(&mut self) {
+        let Some(r) = &mut self.rigctl else { return };
+        if r.tab != self.active {
+            // New tab in front: describe it from scratch.
+            let mut rig = sdr_rigctl::Rig::new();
+            let s = &self.rig;
+            rig.update(&Event::DeviceCaps {
+                sample_rates: s.sample_rates.clone(),
+                settings: s.dev_settings.clone(),
+            });
+            rig.update(&Event::FrequencyChanged { hz: s.center_hz });
+            rig.update(&Event::SampleRateChanged { hz: s.rate });
+            rig.update(&Event::Running(s.running));
+            for c in &s.channels {
+                rig.update(&Event::ChannelAdded {
+                    id: c.id,
+                    plugin: "radio".into(),
+                    offset_hz: c.offset_hz,
+                    settings: serde_json::to_value(&c.settings).unwrap_or_default(),
+                });
+            }
+            *r.rig.lock().unwrap() = rig;
+            r.tab = self.active;
+        }
+        r.rig.lock().unwrap().select(self.rig.selected);
+        let cmds: Vec<Command> = r.commands.try_iter().collect();
+        for c in cmds {
+            self.rig.engine.send(c);
+        }
+    }
+
+    /// Feeds an event of the radio in front to the rigctl state.
+    pub(crate) fn rigctl_event(&mut self, ev: &Event) {
+        if !self.in_background
+            && let Some(r) = &self.rigctl
+        {
+            r.rig.lock().unwrap().update(ev);
+        }
+    }
+
+    pub(crate) fn network_settings(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Remote control (rigctl)");
+        ui.label("Lets other programs tune this radio over the network, the same way they control gqrx: gpredict for satellite Doppler, Hamlib clients, loggers.");
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            changed |= ui
+                .checkbox(&mut self.prefs.net.rigctl, "Allow remote control on port")
+                .on_hover_text("Runs a gqrx-compatible rigctl server so programs such as gpredict can read and set the frequency and mode of the tab in front. Only programs on this computer can connect.")
+                .changed();
+            ui.add_enabled(
+                !self.prefs.net.rigctl,
+                egui::DragValue::new(&mut self.prefs.net.rigctl_port).range(1024..=65535),
+            )
+            .on_hover_text("TCP port for rigctl. gqrx uses 7356; set the same number in the other program.")
+            .on_disabled_hover_text("Turn remote control off to change the port");
+        });
+        let status = match &self.rigctl {
+            Some(_) => (
+                format!(
+                    "Listening on 127.0.0.1:{} (this computer only)",
+                    self.prefs.net.rigctl_port
+                ),
+                theme::GOOD,
+            ),
+            None => ("Off".into(), theme::TEXT_DIM),
+        };
+        ui.label(RichText::new(status.0).small().color(status.1));
+
+        theme::section(ui, "Audio over the network (UDP)");
+        ui.label("Sends what you hear as 16-bit mono 48 kHz UDP packets, like gqrx, for decoder programs such as multimon-ng or fldigi.");
+        ui.horizontal(|ui| {
+            changed |= ui
+                .checkbox(&mut self.prefs.net.udp, "Send audio to")
+                .on_hover_text("Streams the sound you hear to another program as UDP packets, while it keeps playing here")
+                .changed();
+            ui.add_enabled(
+                !self.prefs.net.udp,
+                egui::TextEdit::singleline(&mut self.prefs.net.udp_target)
+                    .hint_text("127.0.0.1:7355")
+                    .desired_width(160.0),
+            )
+            .on_hover_text("Address and port the audio goes to, e.g. 127.0.0.1:7355 (gqrx's default) for a decoder on this computer")
+            .on_disabled_hover_text("Turn sending off to change the address");
+        });
+        if UDP.lock().unwrap().is_some() {
+            ui.label(
+                RichText::new(format!("Sending to {}", self.prefs.net.udp_target))
+                    .small()
+                    .color(theme::GOOD),
+            );
+        }
+
+        theme::section(ui, "Share this radio (rtl_tcp)");
+        ui.label(RichText::new("To let another computer use this radio, close it here and run  rustsdr rtl-tcp --device rtlsdr --listen 0.0.0.0:1234  (no button for that yet). To use a radio shared by another computer, type its address on the start page under “Or a radio on the network”.").small().color(theme::TEXT_DIM));
+        if changed {
+            self.apply_network();
+        }
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "sdr-stt"
+description = "Speech-to-text adapter: local Whisper (whisper.cpp) transcription of receiver audio, model download, recordings with transcripts. Native only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+# Native only: sdr-app depends on this crate only for cfg(not(target_arch = "wasm32")).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sdr-dsp.workspace = true
+serde_json.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+hound = "3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))'.dependencies]
+whisper-rs = "0.16"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"] }

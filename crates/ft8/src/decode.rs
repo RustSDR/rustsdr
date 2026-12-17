@@ -1,0 +1,694 @@
+//! Receive side: finds and decodes FT8/FT4 signals in one period of 12 kHz audio.
+//!
+//! Same structure as our JS8 decoder (`crates/js8/src/decode.rs`): coarse Costas search on a
+//! spectrogram, then per candidate a narrow complex baseband, fine time/frequency on the sync
+//! symbols, per-symbol tone powers → bit LLRs (three metrics), LDPC belief propagation, CRC-14.
+//! Decoded signals are subtracted and the search repeated so weaker ones underneath show up.
+
+use crate::ldpc;
+use crate::modem::{Mode, crc14, waveform};
+use num_complex::Complex32;
+use sdr_dsp::{cis, ln_i0};
+use rustfft::{Fft, FftPlanner};
+use serde::Serialize;
+use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
+
+/// Audio sample rate the decoder works at.
+pub const RATE: f64 = 12_000.0;
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Lowest and highest tone-0 frequency searched (Hz).
+    pub min_hz: f64,
+    pub max_hz: f64,
+    /// Decode passes (each after subtracting what the previous ones found).
+    pub passes: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            min_hz: 100.0,
+            max_hz: 3_000.0,
+            passes: 3,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Decoded {
+    pub mode: Mode,
+    /// The 77 message bits (unscrambled); see [`crate::unpack`].
+    pub bits: Vec<u8>,
+    /// Audio frequency of tone 0 (Hz).
+    pub freq_hz: f64,
+    /// Start of the first symbol relative to (period start + 0.5 s), seconds.
+    pub dt_s: f64,
+    /// SNR in a 2500 Hz bandwidth (dB).
+    pub snr_db: i32,
+    /// LDPC hard errors corrected.
+    pub errors: usize,
+}
+
+struct Params {
+    nsps: usize,
+    nstep: usize,
+    nmax: usize,
+    /// Coarse time search, ± quarter symbols.
+    jz: isize,
+    /// Baseband samples per symbol.
+    nds: usize,
+    ndown: usize,
+    /// Edge taper of the baseband filter (FFT bins) and ndfft1 = nsps · ndd ≥ the window.
+    ndd: usize,
+    /// Candidate de-duplication distance (Hz).
+    az: f64,
+}
+
+impl Params {
+    fn new(mode: Mode) -> Self {
+        let nsps = mode.nsps();
+        let (jz, nds, ndd, az) = match mode {
+            Mode::Ft8 => (62, 32, 100, 4.0),
+            Mode::Ft4 => (100, 16, 160, 12.0),
+        };
+        Self {
+            nsps,
+            nstep: nsps / 4,
+            nmax: (mode.period_s() * RATE) as usize,
+            jz,
+            nds,
+            ndown: nsps / nds,
+            ndd,
+            az,
+        }
+    }
+    fn ndfft1(&self) -> usize {
+        self.nsps * self.ndd
+    }
+    fn fs2(&self) -> f64 {
+        RATE / self.ndown as f64
+    }
+}
+
+struct Candidate {
+    f1: f64,
+    /// Start of symbol 0, in samples from the window start.
+    s0: isize,
+}
+
+struct Found {
+    d: Decoded,
+    tones: Vec<u8>,
+    s0: isize,
+}
+
+struct Decoder<'a> {
+    mode: Mode,
+    p: Params,
+    opts: &'a Options,
+    planner: FftPlanner<f32>,
+    /// `twiddle[tone][t] = e^{-i 2π tone t / nds}`.
+    twiddle: Vec<Vec<Complex32>>,
+    data: Vec<usize>,
+}
+
+/// Decodes every signal of `mode` in `audio`: 12 kHz samples starting at a period boundary
+/// (missing samples count as silence). The scale of the samples does not matter.
+pub fn decode(audio: &[f32], mode: Mode, opts: &Options) -> Vec<Decoded> {
+    let mut dec = Decoder::new(mode, opts);
+    let mut dd = vec![0f32; dec.p.nmax];
+    let n = audio.len().min(dec.p.nmax);
+    dd[..n].copy_from_slice(&audio[..n]);
+    let mut found: Vec<Decoded> = Vec::new();
+    for pass in 0..opts.passes.max(1) {
+        let cands = dec.candidates(&dd);
+        let spectrum = dec.spectrum(&dd);
+        let mut fresh: Vec<Found> = Vec::new();
+        for c in cands {
+            let Some(f) = dec.decode_one(&spectrum, &c) else {
+                continue;
+            };
+            if found.iter().any(|d| d.bits == f.d.bits) {
+                continue;
+            }
+            found.push(f.d.clone());
+            fresh.push(f);
+        }
+        if fresh.is_empty() || pass + 1 == opts.passes {
+            break;
+        }
+        for f in &fresh {
+            dec.subtract(&mut dd, f);
+        }
+    }
+    found
+}
+
+impl<'a> Decoder<'a> {
+    fn new(mode: Mode, opts: &'a Options) -> Self {
+        let p = Params::new(mode);
+        let twiddle = (0..mode.tones())
+            .map(|k| {
+                (0..p.nds)
+                    .map(|t| cis(-TAU * (k * t) as f64 / p.nds as f64))
+                    .collect()
+            })
+            .collect();
+        Self {
+            mode,
+            p,
+            opts,
+            planner: FftPlanner::new(),
+            twiddle,
+            data: mode.data_symbols(),
+        }
+    }
+
+    fn fft(&mut self, n: usize, inverse: bool) -> Arc<dyn Fft<f32>> {
+        if inverse {
+            self.planner.plan_fft_inverse(n)
+        } else {
+            self.planner.plan_fft_forward(n)
+        }
+    }
+
+    /// Coarse sync: spectrogram at a quarter-symbol step and half-tone bins, sync score per bin and lag.
+    fn candidates(&mut self, dd: &[f32]) -> Vec<Candidate> {
+        let (nsps, nstep, ntones) = (self.p.nsps, self.p.nstep, self.mode.tones());
+        let nfft1 = 2 * nsps;
+        let nhsym = self.p.nmax / nstep - 3;
+        let n = nfft1 as f64;
+        let win: Vec<f32> = (0..nfft1)
+            .map(|i| {
+                let x = TAU * i as f64 / n;
+                (0.363_581_9 - 0.489_177_5 * x.cos() + 0.136_599_5 * (2.0 * x).cos()
+                    - 0.010_641_1 * (3.0 * x).cos()) as f32
+            })
+            .collect();
+        let fft = self.fft(nfft1, false);
+        let mut buf = vec![Complex32::default(); nfft1];
+        let s: Vec<Vec<f32>> = (0..nhsym)
+            .map(|j| {
+                for (i, b) in buf.iter_mut().enumerate() {
+                    *b =
+                        Complex32::new(dd.get(j * nstep + i).copied().unwrap_or(0.0) * win[i], 0.0);
+                }
+                fft.process(&mut buf);
+                buf[..nsps].iter().map(|c| c.norm_sqr()).collect()
+            })
+            .collect();
+
+        let df = RATE / nfft1 as f64;
+        let ia = ((self.opts.min_hz / df).round() as usize).max(1);
+        let ib = ((self.opts.max_hz / df).round() as usize).min(nsps - 2 * ntones);
+        if ia >= ib {
+            return Vec::new();
+        }
+        // Spectrogram frame index centred on symbol 0 when DT = 0 (each frame spans 2 symbols).
+        let jc = (self.mode.start_s() * RATE / nstep as f64).round() as isize - 2;
+        let sync = self.mode.sync();
+        let nb = sync.len();
+        let mut best = vec![(0f32, 0isize); ib - ia + 1];
+        for (bi, i) in (ia..=ib).enumerate() {
+            for j in jc - self.p.jz..=jc + self.p.jz {
+                let (mut t, mut t0) = ([0f32; 4], [0f32; 4]);
+                for (b, (start, pattern)) in sync.iter().enumerate() {
+                    for (k, tone) in pattern.iter().enumerate() {
+                        let m = j + 4 * (start + k) as isize;
+                        if m < 0 || m >= nhsym as isize {
+                            continue;
+                        }
+                        let row = &s[m as usize];
+                        t[b] += row[i + 2 * *tone as usize];
+                        t0[b] += (0..ntones).map(|f| row[i + 2 * f]).sum::<f32>();
+                    }
+                }
+                let metric = |r: std::ops::Range<usize>| {
+                    let (st, st0) = (t[r.clone()].iter().sum::<f32>(), t0[r].iter().sum::<f32>());
+                    let den = (st0 - st) / (ntones - 1) as f32;
+                    if den > 0.0 { st / den } else { 0.0 }
+                };
+                // All blocks, or all but the first/last (a signal cut off at the period edge).
+                let m = metric(0..nb).max(metric(0..nb - 1)).max(metric(1..nb));
+                if m > best[bi].0 {
+                    best[bi] = (m, j);
+                }
+            }
+        }
+        let mut sorted: Vec<f32> = best.iter().map(|b| b.0).collect();
+        sorted.sort_by(f32::total_cmp);
+        let norm = sorted[sorted.len() * 4 / 10].max(1e-30);
+        let mut order: Vec<usize> = (0..best.len()).collect();
+        order.sort_by(|a, b| best[*b].0.total_cmp(&best[*a].0));
+        let mut taken = vec![false; best.len()];
+        let reach = (self.p.az / df) as usize;
+        let mut out = Vec::new();
+        for bi in order {
+            if best[bi].0 / norm < 1.5 || out.len() >= 300 {
+                break;
+            }
+            if taken[bi] {
+                continue;
+            }
+            taken[bi.saturating_sub(reach)..(bi + reach + 1).min(best.len())].fill(true);
+            out.push(Candidate {
+                f1: (ia + bi) as f64 * df,
+                s0: (best[bi].1 + 2) * nstep as isize,
+            });
+        }
+        out
+    }
+
+    /// Spectrum of the whole window, zero-padded, for the per-candidate basebands.
+    fn spectrum(&mut self, dd: &[f32]) -> Vec<Complex32> {
+        let n = self.p.ndfft1();
+        let mut x: Vec<Complex32> = dd.iter().map(|v| Complex32::new(*v, 0.0)).collect();
+        x.resize(n, Complex32::default());
+        self.fft(n, false).process(&mut x);
+        x.truncate(n / 2);
+        x
+    }
+
+    /// Complex baseband around `f1` (tone 0 at 0 Hz), `nds` samples per symbol.
+    fn baseband(&mut self, spectrum: &[Complex32], f1: f64) -> Vec<Complex32> {
+        let ndfft1 = self.p.ndfft1();
+        let nfft2 = ndfft1 / self.p.ndown;
+        let df2 = RATE / ndfft1 as f64;
+        let baud = self.mode.baud();
+        let lo = ((f1 - 1.5 * baud) / df2).round().max(0.0) as usize;
+        let hi = (((f1 + (self.mode.tones() as f64 + 0.5) * baud) / df2).round() as usize)
+            .min(spectrum.len() - 1);
+        let k0 = (f1 / df2).round() as isize;
+        let ndd = self.p.ndd;
+        let mut cd = vec![Complex32::default(); nfft2];
+        for k in lo..=hi {
+            let edge = (k - lo).min(hi - k);
+            let w = if edge <= ndd {
+                0.5 * (1.0 - (PI * edge as f64 / ndd as f64).cos())
+            } else {
+                1.0
+            };
+            cd[(k as isize - k0).rem_euclid(nfft2 as isize) as usize] = spectrum[k] * w as f32;
+        }
+        self.fft(nfft2, true).process(&mut cd);
+        let scale = 1.0 / nfft2 as f32;
+        cd.iter_mut().for_each(|c| *c *= scale);
+        cd
+    }
+
+    /// Correlation of `nds` samples of `cd` from `start` with tone `tone`, optionally shifted by `shift`.
+    fn tone_corr(
+        &self,
+        cd: &[Complex32],
+        start: isize,
+        tone: usize,
+        shift: Option<&[Complex32]>,
+    ) -> Complex32 {
+        let tw = &self.twiddle[tone];
+        let mut acc = Complex32::default();
+        for t in 0..self.p.nds {
+            let i = start + t as isize;
+            if i >= 0 && (i as usize) < cd.len() {
+                let w = shift.map_or(tw[t], |s| tw[t] * s[t]);
+                acc += cd[i as usize] * w;
+            }
+        }
+        acc
+    }
+
+    /// Sync power with symbol 0 at `i0`.
+    fn sync_power(&self, cd: &[Complex32], i0: isize, shift: Option<&[Complex32]>) -> f32 {
+        let nds = self.p.nds as isize;
+        let mut total = 0.0;
+        for (start, pattern) in self.mode.sync() {
+            for (k, tone) in pattern.iter().enumerate() {
+                total += self
+                    .tone_corr(cd, i0 + (start + k) as isize * nds, *tone as usize, shift)
+                    .norm_sqr();
+            }
+        }
+        total
+    }
+
+    fn best_time(&self, cd: &[Complex32], around: isize, reach: isize) -> isize {
+        (around - reach..=around + reach)
+            .max_by(|a, b| {
+                self.sync_power(cd, *a, None)
+                    .total_cmp(&self.sync_power(cd, *b, None))
+            })
+            .unwrap()
+    }
+
+    fn decode_one(&mut self, spectrum: &[Complex32], c: &Candidate) -> Option<Found> {
+        let (nds, fs2, mode) = (self.p.nds, self.p.fs2(), self.mode);
+        let ntones = mode.tones();
+        let mut cd = self.baseband(spectrum, c.f1);
+        // Fine time, then fine frequency (±a quarter tone), then time again.
+        let coarse = (c.s0 as f64 / self.p.ndown as f64).round() as isize;
+        let mut i0 = self.best_time(&cd, coarse, nds as isize / 2);
+        let span = mode.baud() / 4.0;
+        let (mut best_d, mut best_p) = (0.0, f32::MIN);
+        for k in -5..=5 {
+            let d = span * k as f64 / 5.0;
+            let shift: Vec<Complex32> = (0..nds).map(|t| cis(-TAU * d * t as f64 / fs2)).collect();
+            let pw = self.sync_power(&cd, i0, Some(&shift));
+            if pw > best_p {
+                (best_d, best_p) = (d, pw);
+            }
+        }
+        for (t, v) in cd.iter_mut().enumerate() {
+            *v *= cis(-TAU * best_d * t as f64 / fs2);
+        }
+        let f1 = c.f1 + best_d;
+        i0 = self.best_time(&cd, i0, 3);
+
+        // Power in each tone, for every symbol.
+        let s2: Vec<Vec<f32>> = (0..mode.nsym())
+            .map(|k| {
+                (0..ntones)
+                    .map(|tone| {
+                        self.tone_corr(&cd, i0 + (k * nds) as isize, tone, None)
+                            .norm_sqr()
+                    })
+                    .collect()
+            })
+            .collect();
+        let argmax = |ps: &[f32]| {
+            (0..ps.len())
+                .max_by(|a, b| ps[*a].total_cmp(&ps[*b]))
+                .unwrap()
+        };
+        let (mut nsync, mut hard_sync) = (0, 0);
+        for (start, pattern) in mode.sync() {
+            for (k, tone) in pattern.iter().enumerate() {
+                nsync += 1;
+                hard_sync += (argmax(&s2[start + k]) == *tone as usize) as usize;
+            }
+        }
+        if hard_sync * 3 < nsync {
+            return None;
+        }
+
+        // Bit metrics (positive = 1). A: magnitudes; B: log magnitudes; C: Rician log-likelihoods
+        // with noise and signal power estimated from the frame itself.
+        let bps = mode.bits_per_symbol();
+        let gray = mode.gray();
+        let ones = |b: usize, t: usize| gray[t] >> (bps - 1 - b) & 1 == 1;
+        let mut llr_a = [0f32; ldpc::N];
+        let mut llr_b = [0f32; ldpc::N];
+        let mut llr_c = [0f32; ldpc::N];
+        let sum = |ps: &[f32]| ps.iter().sum::<f32>();
+        let peak = |ps: &[f32]| ps.iter().fold(0f32, |a, b| a.max(*b));
+        let n0 = s2
+            .iter()
+            .map(|ps| (sum(ps) - peak(ps)) / (ntones - 1) as f32)
+            .sum::<f32>() as f64
+            / s2.len() as f64;
+        let smax = s2.iter().map(|ps| peak(ps)).sum::<f32>() as f64 / s2.len() as f64;
+        let sig = (smax - n0).max(0.1 * n0);
+        for (j, k) in self.data.iter().enumerate() {
+            let mag: Vec<f32> = s2[*k].iter().map(|p| p.sqrt()).collect();
+            let lt: Vec<f64> = s2[*k]
+                .iter()
+                .map(|p| ln_i0(2.0 * (sig * *p as f64).sqrt() / n0.max(1e-30)))
+                .collect();
+            for b in 0..bps {
+                let max_where = |one: bool, f: &dyn Fn(f32) -> f32| {
+                    (0..ntones)
+                        .filter(|t| ones(b, *t) == one)
+                        .map(|t| f(mag[t]))
+                        .fold(f32::MIN, f32::max)
+                };
+                let lse = |one: bool| {
+                    let v: Vec<f64> = (0..ntones)
+                        .filter(|t| ones(b, *t) == one)
+                        .map(|t| lt[t])
+                        .collect();
+                    let mx = v.iter().cloned().fold(f64::MIN, f64::max);
+                    mx + v.iter().map(|x| (x - mx).exp()).sum::<f64>().ln()
+                };
+                let i = bps * j + b;
+                llr_a[i] = max_where(true, &|x| x) - max_where(false, &|x| x);
+                llr_b[i] = max_where(true, &|x| (x + 1e-32).ln())
+                    - max_where(false, &|x| (x + 1e-32).ln());
+                llr_c[i] = (lse(true) - lse(false)).clamp(-25.0, 25.0) as f32;
+            }
+        }
+        for l in [&mut llr_a, &mut llr_b] {
+            let n = l.len() as f32;
+            let mean = l.iter().sum::<f32>() / n;
+            let var = l.iter().map(|x| x * x).sum::<f32>() / n - mean * mean;
+            let sd = if var > 0.0 { var.sqrt() } else { 1.0 };
+            l.iter_mut().for_each(|x| *x *= 2.83 / sd);
+        }
+
+        for llr in [&llr_c, &llr_a, &llr_b] {
+            let Some((cw, nh)) = ldpc::decode(llr, 30) else {
+                continue;
+            };
+            if nh >= 60 {
+                continue;
+            }
+            let crc = cw[77..91].iter().fold(0u16, |a, b| a * 2 + *b as u16);
+            if crc14(&cw[..77]) != crc {
+                continue;
+            }
+            let sent: [u8; 77] = cw[..77].try_into().unwrap();
+            let bits = mode.scramble(&sent);
+            let tones = mode.encode(&bits);
+            // SNR: tone power above the mean of the other bins, scaled from one bin (= baud) to 2500 Hz.
+            let (mut sp, mut np) = (0f64, 0f64);
+            for (k, t) in tones.iter().enumerate() {
+                let ps = &s2[k];
+                sp += ps[*t as usize] as f64;
+                np += (sum(ps) - ps[*t as usize]) as f64 / (ntones - 1) as f64;
+            }
+            let ratio = ((sp - np) / np.max(1e-30)).max(1e-6) * mode.baud() / 2500.0;
+            let snr_db = (10.0 * ratio.log10()).round().max(-60.0) as i32;
+            let s0 = i0 * self.p.ndown as isize;
+            let d = Decoded {
+                mode,
+                bits: bits.to_vec(),
+                freq_hz: f1,
+                dt_s: s0 as f64 / RATE - mode.start_s(),
+                snr_db,
+                errors: nh,
+            };
+            return Some(Found { d, tones, s0 });
+        }
+        None
+    }
+
+    /// Removes a decoded signal from `dd`: its complex amplitude is tracked by low-pass filtering
+    /// `dd · conj(reference)`, then `2·Re(amplitude · reference)` is subtracted.
+    fn subtract(&mut self, dd: &mut [f32], f: &Found) {
+        const HALF: usize = 700;
+        let reference = waveform(&f.tones, self.mode, f.d.freq_hz, RATE);
+        let n = reference.len();
+        let len_dd = dd.len();
+        let at = |t: usize| {
+            let i = f.s0 + t as isize;
+            (i >= 0 && (i as usize) < len_dd).then_some(i as usize)
+        };
+        let len = (n + 2 * HALF + 1).next_power_of_two();
+        let mut z = vec![Complex32::default(); len];
+        for t in 0..n {
+            if let Some(i) = at(t) {
+                z[t] = reference[t].conj() * dd[i];
+            }
+        }
+        let shape = |j: usize| {
+            (PI * (j as f64 - HALF as f64) / (2 * HALF) as f64)
+                .cos()
+                .powi(2)
+        };
+        let wsum: f64 = (0..=2 * HALF).map(shape).sum();
+        let mut w = vec![Complex32::default(); len];
+        for j in 0..=2 * HALF {
+            w[(j as isize - HALF as isize).rem_euclid(len as isize) as usize] =
+                Complex32::new((shape(j) / wsum) as f32, 0.0);
+        }
+        let fwd = self.fft(len, false);
+        fwd.process(&mut z);
+        fwd.process(&mut w);
+        for (a, b) in z.iter_mut().zip(&w) {
+            *a *= b / len as f32;
+        }
+        self.fft(len, true).process(&mut z);
+        for t in 0..n {
+            if let Some(i) = at(t) {
+                dd[i] -= 2.0 * (z[t] * reference[t]).re;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::message::{CallHashes, pack, unpack};
+
+    /// Gaussian noise from a fixed seed (xorshift + Box–Muller).
+    pub fn noise(n: usize, sigma: f64, seed: u64) -> Vec<f32> {
+        let mut x = seed.max(1);
+        let mut uni = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) as f64 / (1u64 << 53) as f64
+        };
+        (0..n)
+            .map(|_| (sigma * (-2.0 * uni().max(1e-300).ln()).sqrt() * (TAU * uni()).cos()) as f32)
+            .collect()
+    }
+
+    /// Noise σ for a unit-amplitude real sine to sit at `snr_db` in 2500 Hz, at 12 kHz.
+    pub fn sigma_for(snr_db: f64) -> f64 {
+        (0.5 / (10f64.powf(snr_db / 10.0) * 2500.0 / 6000.0)).sqrt()
+    }
+
+    pub fn add_signal(win: &mut [f32], text: &str, mode: Mode, f0: f64, dt: f64, amp: f32) {
+        let tones = mode.encode(&pack(text).unwrap());
+        let sig = waveform(&tones, mode, f0, RATE);
+        let start = ((mode.start_s() + dt) * RATE).round() as isize;
+        for (k, s) in sig.iter().enumerate() {
+            let i = start + k as isize;
+            if i >= 0 && (i as usize) < win.len() {
+                win[i as usize] += amp * s.im;
+            }
+        }
+    }
+
+    fn window(mode: Mode, snr_db: f64, seed: u64) -> Vec<f32> {
+        noise((mode.period_s() * RATE) as usize, sigma_for(snr_db), seed)
+    }
+
+    fn texts(out: &[Decoded]) -> Vec<String> {
+        let mut h = CallHashes::default();
+        out.iter()
+            .map(|d| {
+                unpack(&d.bits.clone().try_into().unwrap(), &mut h)
+                    .unwrap()
+                    .text
+            })
+            .collect()
+    }
+
+    fn opts() -> Options {
+        Options {
+            min_hz: 200.0,
+            max_hz: 3000.0,
+            passes: 3,
+        }
+    }
+
+    #[test]
+    fn decodes_both_modes_with_offsets() {
+        for (k, (mode, snr)) in [(Mode::Ft8, -18.0), (Mode::Ft4, -12.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut win = window(mode, snr, 11 + k as u64);
+            add_signal(&mut win, "CQ K1ABC FN42", mode, 1234.5, 0.37, 1.0);
+            let out = decode(&win, mode, &opts());
+            assert_eq!(texts(&out), ["CQ K1ABC FN42"], "{mode:?}");
+            let d = &out[0];
+            assert!((d.freq_hz - 1234.5).abs() < mode.baud() / 10.0, "{d:?}");
+            assert!((d.dt_s - 0.37).abs() < 0.03, "{d:?}");
+            assert!((d.snr_db as f64 - snr).abs() <= 3.0, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn decodes_several_and_one_under_another_by_subtraction() {
+        let mode = Mode::Ft8;
+        let mut win = window(mode, -10.0, 5);
+        add_signal(&mut win, "CQ K1ABC FN42", mode, 700.0, -0.8, 1.0);
+        add_signal(&mut win, "K1ABC W9XYZ -11", mode, 1500.0, 0.0, 1.0);
+        // Overlapping in frequency, 6 dB weaker.
+        add_signal(&mut win, "W9XYZ K1ABC R-09", mode, 1512.5, 0.4, 0.5);
+        let mut got = texts(&decode(&win, mode, &opts()));
+        got.sort();
+        assert_eq!(
+            got,
+            ["CQ K1ABC FN42", "K1ABC W9XYZ -11", "W9XYZ K1ABC R-09"]
+        );
+    }
+
+    #[test]
+    fn noise_alone_decodes_nothing() {
+        for mode in Mode::ALL {
+            assert!(decode(&window(mode, -10.0, 99), mode, &opts()).is_empty());
+        }
+    }
+
+    /// Decode rate vs SNR (`cargo test --release -p ft8 sensitivity -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn sensitivity() {
+        for mode in Mode::ALL {
+            let mut line = format!("{:4}", mode.name());
+            for snr in (-24..=-10).step_by(2) {
+                let trials = 20;
+                let ok = (0..trials)
+                    .filter(|s| {
+                        let mut win = window(mode, snr as f64, 1000 + *s as u64);
+                        let f = 600.0 + 77.3 * *s as f64;
+                        add_signal(
+                            &mut win,
+                            "K1ABC W9XYZ EN37",
+                            mode,
+                            f,
+                            0.1 * (*s % 7) as f64 - 0.3,
+                            1.0,
+                        );
+                        texts(&decode(&win, mode, &opts())) == ["K1ABC W9XYZ EN37"]
+                    })
+                    .count();
+                line += &format!(" {snr}dB:{:3}%", ok * 100 / trials);
+            }
+            println!("{line}");
+        }
+    }
+
+    /// Real recordings (`FT8_WAV_DIR=… cargo test --release -p ft8 wav -- --ignored --nocapture`):
+    /// every `<name>.wav` (12 kHz 16-bit mono, one period) is decoded and printed.
+    #[test]
+    #[ignore]
+    fn wav() {
+        let Ok(dir) = std::env::var("FT8_WAV_DIR") else {
+            return;
+        };
+        let mut paths: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "wav"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            let bytes = std::fs::read(&p).unwrap();
+            let audio: Vec<f32> = bytes[44..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_le_bytes(*b) as f32)
+                .collect();
+            let out = decode(&audio, Mode::Ft8, &opts());
+            println!("== {} ({} decodes)", p.display(), out.len());
+            let mut h = CallHashes::default();
+            for d in &out {
+                let m = unpack(&d.bits.clone().try_into().unwrap(), &mut h);
+                println!(
+                    "{:4} {:5.1} {:5.0} {}",
+                    d.snr_db,
+                    d.dt_s,
+                    d.freq_hz,
+                    m.map_or("?".into(), |m| m.text)
+                );
+            }
+        }
+    }
+}

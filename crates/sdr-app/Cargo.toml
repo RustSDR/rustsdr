@@ -1,0 +1,110 @@
+[package]
+name = "sdr-app"
+description = "Desktop and browser frontend (egui)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-remoteid = { path = "../sdr-remoteid" }
+sdr-core.workspace = true
+sdr-session = { path = "../sdr-session" }
+sdr-plugin-api.workspace = true
+sdr-ch-radio = { path = "../../plugins/channels/radio" }
+sdr-dsp = { path = "../sdr-dsp" }
+sdr-dev-file = { path = "../../plugins/devices/file" }
+sdr-dev-demo = { path = "../../plugins/devices/demo" }
+sdr-dev-rtlsdr = { path = "../../plugins/devices/rtlsdr" }
+sdr-dev-hackrf = { path = "../../plugins/devices/hackrf" }
+sdr-dev-msi2500 = { path = "../../plugins/devices/msi2500" }
+sdr-dev-soapy = { path = "../../plugins/devices/soapy" }
+sdr-dev-rtltcp = { path = "../../plugins/devices/rtltcp" }
+sdr-dev-node = { path = "../../plugins/devices/node" }
+sdr-diagnose = { path = "../sdr-diagnose" }
+sdr-rigctl = { path = "../sdr-rigctl" }
+sdr-audio = { path = "../../adapters/audio" }
+serde_json.workspace = true
+eframe = "0.38"
+serde.workspace = true
+walkers = "0.68"
+sdr-ch-adsb = { path = "../../plugins/channels/adsb" }
+sdr-ch-analyser = { path = "../../plugins/channels/analyser" }
+sdr-ai = { path = "../../adapters/ai" }
+sdr-sat = { path = "../sdr-sat" }
+sdr-catalog = { path = "../sdr-catalog" }
+sdr-ch-ism = { path = "../../plugins/channels/ism" }
+sdr-ch-js8 = { path = "../../plugins/channels/js8" }
+sdr-ch-ft8 = { path = "../../plugins/channels/ft8" }
+sdr-ch-aprs = { path = "../../plugins/channels/aprs" }
+sdr-ch-ais = { path = "../../plugins/channels/ais" }
+sdr-ch-atv = { path = "../../plugins/channels/atv" }
+sdr-ch-dab = { path = "../../plugins/channels/dab" }
+sdr-ch-lora = { path = "../../plugins/channels/lora" }
+sdr-ch-pager = { path = "../../plugins/channels/pager" }
+sdr-ch-tones = { path = "../../plugins/channels/tones" }
+sdr-ch-dmr = { path = "../../plugins/channels/dmr" }
+sdr-ch-acars = { path = "../../plugins/channels/acars" }
+sdr-ch-fsk = { path = "../../plugins/channels/fsk" }
+sdr-ch-wxsat = { path = "../../plugins/channels/wxsat" }
+sdr-ch-cellscan = { path = "../../plugins/channels/cellscan" }
+sdr-ch-wspr = { path = "../../plugins/channels/wspr" }
+sdr-ch-sstv = { path = "../../plugins/channels/sstv" }
+sdr-ch-packets = { path = "../../plugins/channels/packets" }
+sdr-ch-dect = { path = "../../plugins/channels/dect" }
+sdr-ch-dvbt = { path = "../../plugins/channels/dvbt" }
+sdr-ch-sonde = { path = "../../plugins/channels/sonde" }
+sdr-ch-gsm = { path = "../../plugins/channels/gsm" }
+sdr-ch-drm = { path = "../../plugins/channels/drm" }
+sdr-ch-gnss = { path = "../../plugins/channels/gnss" }
+sdr-ch-tetra = { path = "../../plugins/channels/tetra" }
+sdr-ch-stdc = { path = "../../plugins/channels/stdc" }
+# Symbol/emoji fallback fonts so icons (▶ ■ 🔊 …) render everywhere.
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+rfd = "0.18"
+# Presence counter: its daily salt, and UTC time that also works in the browser.
+getrandom = { version = "0.4.4", features = ["wasm_js"] }
+web-time = "1"
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+sha2 = "0.11"
+base64 = "0.23"
+
+# PNG for saved pictures; JPEG and PNG for DAB slideshow pictures.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+sdr-stt = { path = "../../adapters/stt" }
+# Local clock times for satellite passes (already built for sdr-stt).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+sdr-radioid = { path = "../../adapters/radioid" }
+sdr-sigid = { path = "../../adapters/sigid" }
+sdr-galileo = { path = "../../adapters/galileo" }
+hound = "3"
+# Plays the Signal ID wiki clips (Ogg Vorbis) in the app.
+lewton = "0.10"
+sdr-licences = { path = "../../adapters/licences" }
+sdr-rig = { path = "../../adapters/rig" }
+sdr-mcp = { path = "../sdr-mcp" }
+sdr-bluetooth = { path = "../../adapters/bluetooth" }
+sdr-wifi = { path = "../../adapters/wifi" }
+sdr-radar = { path = "../sdr-radar" }
+sdr-dev-coherent = { path = "../../plugins/devices/coherent" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Name the macOS application menu (About/Hide/Quit) "RustSDR" instead of the binary name.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# "Connect a USB radio…": the WebUSB device chooser.
+sdr-usb = { path = "../../adapters/usb" }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "Storage"] }
+
+[dev-dependencies]
+hound = "3"
+sdr-radar = { path = "../sdr-radar" }
+egui_kittest = { version = "0.38", features = ["snapshot", "wgpu", "eframe"] }

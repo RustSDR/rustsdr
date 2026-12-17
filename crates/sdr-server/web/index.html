@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustSDR web receiver</title>
+<style>
+  :root {
+    --bg: #0b0e13; --panel: #12161d; --raised: #1a2029; --hover: #222a35; --border: #2a3340;
+    --text: #e6ebf2; --dim: #9aa6b5; --faint: #5f6b7a; --accent: #5aa9ff; --good: #5ed68a; --warn: #f2b84b; --bad: #ef5d5d;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header, .bar2 { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .bar2 { gap: 8px; padding: 6px 14px; font-size: 13px; }
+  .brand { font-weight: 700; letter-spacing: .3px; }
+  .brand small { display: block; font-weight: 400; color: var(--faint); font-size: 11px; }
+  #freq { font: 600 30px/1 ui-monospace, "SF Mono", Menlo, monospace; background: none; border: 1px solid transparent; color: var(--text); width: 9.5ch; padding: 2px 4px; }
+  #freq:hover, #freq:focus { border-color: var(--border); outline: none; background: var(--raised); }
+  .unit { color: var(--dim); margin-left: -8px; }
+  button, select, input[type=number], input[list] { font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--border); padding: 6px 11px; cursor: pointer; }
+  select, input[type=number], input[list] { padding: 4px 6px; cursor: auto; }
+  input[type=number] { width: 7ch; }
+  button:hover { background: var(--hover); }
+  button.on { background: var(--accent); border-color: var(--accent); color: #06121f; font-weight: 600; }
+  button.small { padding: 2px 8px; font-size: 12px; }
+  #listen { background: var(--good); border-color: var(--good); color: #06150c; font-weight: 700; padding: 8px 16px; }
+  #listen.playing { background: var(--bad); border-color: var(--bad); color: #fff; }
+  .modes { display: flex; gap: 4px; flex-wrap: wrap; }
+  .meter { width: 160px; }
+  .meter .bar { height: 8px; background: var(--raised); overflow: hidden; position: relative; cursor: pointer; }
+  .meter .sq { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--accent); display: none; }
+  .meter .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .meter button.sqbtn { font-size: 11px; padding: 1px 7px; }
+  .meter .fill { height: 100%; width: 0; background: var(--good); transition: width .1s; }
+  .meter .label { color: var(--dim); font-size: 12px; }
+  .spacer { flex: 1; }
+  label { display: flex; align-items: center; gap: 6px; color: var(--dim); }
+  #status { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; }
+  #dot { width: 9px; height: 9px; background: var(--warn); }
+  .vfo { display: inline-flex; }
+  .vfo button { padding: 3px 8px; }
+  main { position: relative; flex: 1; min-height: 0; display: flex; }
+  #wrap { position: relative; flex: 1; min-width: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; }
+  aside { width: 320px; overflow: auto; background: var(--panel); border-left: 1px solid var(--border); padding: 10px 12px; display: none; }
+  aside.show { display: block; }
+  aside h3 { margin: 0 0 6px; font-size: 11px; letter-spacing: .5px; color: var(--dim); }
+  #morse { font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; margin-bottom: 14px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  td, th { text-align: left; padding: 2px 4px; border-bottom: 1px solid var(--border); }
+  th { color: var(--dim); font-weight: 500; }
+  details#more { background: var(--panel); border-bottom: 1px solid var(--border); }
+  details#more summary { padding: 4px 14px; color: var(--dim); cursor: pointer; font-size: 13px; }
+  #settings { display: flex; flex-wrap: wrap; gap: 14px; padding: 6px 14px 10px; font-size: 13px; }
+  #hint { position: absolute; left: 50%; top: 68%; transform: translate(-50%, -50%); background: rgba(18,22,29,.92); border: 1px solid var(--border); padding: 18px 22px; text-align: center; max-width: 420px; }
+  #hint b { display: block; font-size: 17px; margin-bottom: 6px; }
+  #hint p { margin: 0 0 12px; color: var(--dim); }
+  #banner { display: none; gap: 12px; align-items: flex-start; padding: 10px 14px; background: #2a1517; border-bottom: 1px solid var(--bad); }
+  #banner b { display: block; }
+  #banner p { margin: 2px 0; color: var(--dim); }
+  #banner details { color: var(--faint); font-size: 12px; }
+  footer { display: flex; gap: 16px; flex-wrap: wrap; padding: 6px 14px; color: var(--faint); font-size: 12px; border-top: 1px solid var(--border); background: var(--bg); }
+  kbd { background: var(--raised); border: 1px solid var(--border); padding: 0 5px; color: var(--dim); font-size: 11px; }
+  #toast { position: fixed; right: 14px; bottom: 40px; background: var(--raised); border: 1px solid var(--bad); padding: 10px 14px; display: none; max-width: 360px; }
+  .ro .tune-only { display: none; }
+  .phone { display: none; }
+  /* Phones: smaller header, big step buttons, side panel below the waterfall, controls fold away. */
+  @media (max-width: 720px) {
+    header { gap: 8px; padding: 8px; }
+    #freq { font-size: 22px; }
+    .meter { width: 110px; }
+    .phone { display: inline-block; }
+    .phone button { padding: 10px 16px; }
+    footer .keys { display: none; }
+    main { flex-direction: column; }
+    aside { width: auto; max-height: 35%; border-left: 0; border-top: 1px solid var(--border); }
+    body.folded .foldable { display: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">RustSDR<small id="device">connecting…</small></div>
+  <span class="phone tune-only"><button id="down" aria-label="Step down">◀</button></span>
+  <input id="freq" value="—" aria-label="Frequency in MHz" title="Type a frequency in MHz and press Enter. Scroll to step." spellcheck="false">
+  <span class="unit">MHz</span>
+  <span class="phone tune-only"><button id="up" aria-label="Step up">▶</button></span>
+  <div class="modes tune-only foldable" id="modes" role="group" aria-label="Demodulation mode"></div>
+  <div class="meter" title="Signal level. Click the bar to mute audio below that level (squelch).">
+    <div class="bar" id="levelBar"><div class="fill" id="level"></div><div class="sq" id="sqMark"></div></div>
+    <div class="row"><div class="label" id="levelText">Signal —</div><button class="sqbtn" id="sqBtn" title="Squelch: mute the hiss when nobody is transmitting">Squelch off</button></div>
+  </div>
+  <div class="spacer"></div>
+  <label class="vol">🔊 <input type="range" id="vol" min="0" max="1.5" step="0.01" value="1" aria-label="Volume"></label>
+  <button id="pause" class="foldable" title="Freeze the spectrum and waterfall; sound keeps playing (P)" aria-pressed="false">⏸ Pause</button>
+  <button id="listen" title="Start or stop the sound (Space)">▶ Listen</button>
+  <button id="fold" class="phone" title="Show or hide the controls" aria-label="Show or hide the controls">☰</button>
+  <div id="status"><span id="dot"></span><span id="statusText">Connecting</span></div>
+</header>
+<div class="bar2 foldable">
+  <input id="chan" list="chanList" placeholder="Channel: name or MHz…" aria-label="Channel" title="Pick a known channel: the receiver tunes there with the right mode and filter" size="26">
+  <datalist id="chanList"></datalist>
+  <label class="tune-only" title="How far scrolling, the arrow keys and clicks step">Step <select id="step"></select></label>
+  <label class="tune-only" title="Filter width of this receiver">Filter <input type="number" id="bw" min="0.05" max="1000" step="0.1"> kHz</label>
+  <span class="spacer"></span>
+  <span id="vfos" role="group" aria-label="Receivers"></span>
+  <button id="addVfo" class="small tune-only" title="Another receiver inside the same band, with its own sound">+ Receiver</button>
+</div>
+<details id="more" class="foldable"><summary>⚙ Radio and display</summary><div id="settings">
+  <label class="tune-only" title="How much of the band the radio takes in">Sample rate <select id="rate"></select></label>
+  <span id="devSettings" class="tune-only"></span>
+  <label class="tune-only" title="Spectrum resolution (FFT size); this changes it for everyone listening">Resolution <select id="fft"></select></label>
+  <label title="Waterfall brightness (only in this browser)">Brightness <input type="range" id="bright" min="-30" max="30" step="1"></label>
+  <button id="adsb" class="small tune-only" title="Tune to 1090 MHz and list the aircraft heard">✈ Aircraft</button>
+</div></details>
+<div id="banner" role="alert"><div style="flex:1"><b id="bTitle"></b><p id="bFix"></p><details><summary>Details</summary><code id="bRaw"></code></details></div><button class="small" id="bClose" aria-label="Close">✕</button></div>
+<main>
+  <div id="wrap">
+    <canvas id="view" aria-label="Spectrum and waterfall. Click to tune."></canvas>
+    <div id="hint"><b>Live radio from a remote receiver</b><p>Click a signal in the waterfall to tune to it, then press Listen. Browsers need a click before they may play sound.</p><button id="hintListen">▶ Listen</button></div>
+  </div>
+  <aside id="side">
+    <div id="morseBox"><h3>DECODED MORSE</h3><div id="morse"></div></div>
+    <div id="planes"><h3>AIRCRAFT <button class="small tune-only" id="adsbStop">Stop</button></h3><table><thead><tr><th>Flight</th><th>Alt ft</th><th>kt</th><th>Position</th><th>Seen</th></tr></thead><tbody id="planeRows"></tbody></table></div>
+  </aside>
+</main>
+<footer>
+  <span class="keys"><kbd>Click</kbd> tune</span><span class="keys"><kbd>Drag</kbd> fine-tune</span><span class="keys"><kbd>Scroll</kbd> / <kbd>←</kbd><kbd>→</kbd> step</span><span class="keys"><kbd>Space</kbd> listen</span><span class="keys"><kbd>P</kbd> pause display</span>
+  <span class="spacer"></span><span id="info"></span>
+  <a href="https://github.com/RustSDR/rustsdr" target="_blank" rel="noopener" style="color:inherit" title="RustSDR is free software (AGPL-3.0): get the source code">Source (AGPL-3.0)</a>
+</footer>
+<div id="toast" role="alert"></div>
+<script>
+"use strict";
+const MODES = [["Wfm","WFM",200e3,100e3],["Nfm","NFM",12.5e3,12.5e3],["Am","AM",10e3,5e3],["Dsb","DSB",6e3,1e3],["Usb","USB",2.7e3,100],["Lsb","LSB",2.7e3,100],["Cw","CW",500,10]];
+const STEPS = [0, 10, 100, 1e3, 5e3, 6.25e3, 8.33e3, 9e3, 10e3, 12.5e3, 25e3, 100e3];
+const $ = id => document.getElementById(id);
+const token = new URLSearchParams(location.search).get("token");
+const st = { center: 0, rate: 0, running: false, vfos: {}, sel: null, readOnly: false, spectrum: null, level: -120, caps: null, adsb: null, planes: {}, morse: "" };
+Object.defineProperty(st, "channel", { get: () => st.vfos[st.sel] || null });
+let ws, audio = null, gain = null;
+// This browser's own settings: volume, step, brightness and muted receivers.
+const prefs = Object.assign({ vol: 1, step: 0, bright: 0 }, (() => { try { return JSON.parse(localStorage.getItem("rustsdr.web")) || {}; } catch { return {}; } })());
+const savePrefs = () => { try { localStorage.setItem("rustsdr.web", JSON.stringify(prefs)); } catch {} };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const withToken = path => { const u = new URL(path, location.href); if (token) u.searchParams.set("token", token); return u; };
+
+// ---------- connection ----------
+function connect() {
+  const url = withToken("ws");
+  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { st.vfos = {}; st.sel = null; setStatus("Connected", "var(--good)"); };
+  ws.onclose = () => { setStatus("Reconnecting…", "var(--warn)"); setTimeout(connect, 1500); };
+  ws.onmessage = m => typeof m.data === "string" ? onEvent(JSON.parse(m.data)) : onBinary(m.data);
+}
+function send(cmd) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(cmd)); }
+function setStatus(text, color) { $("statusText").textContent = text; $("dot").style.background = color; }
+function toast(text) { const t = $("toast"); t.textContent = text; t.style.display = "block"; clearTimeout(t.timer); t.timer = setTimeout(() => t.style.display = "none", 5000); }
+function banner(e) { $("bTitle").textContent = e.title; $("bFix").textContent = e.fix; $("bRaw").textContent = e.raw; $("banner").style.display = "flex"; }
+$("bClose").onclick = () => $("banner").style.display = "none";
+
+function onEvent(e) {
+  const [kind, v] = Object.entries(e)[0];
+  const vfo = v && st.vfos[v.id];
+  switch (kind) {
+    case "Hello": st.readOnly = v.read_only; document.body.classList.toggle("ro", v.read_only); break;
+    case "DeviceOpened": $("device").textContent = v.label; break;
+    case "DeviceCaps": st.caps = v; renderSettings(); break;
+    case "SampleRateChanged": st.rate = v.hz; renderSettings(); break;
+    case "FrequencyChanged": st.center = v.hz; updateFreq(); break;
+    case "Running": st.running = v; setStatus(v ? "Connected" : "Receiver stopped", v ? "var(--good)" : "var(--warn)"); break;
+    case "ChannelAdded":
+      if (v.plugin === "adsb") { st.adsb = v.id; renderSide(); break; }
+      if (v.plugin !== "radio") break;
+      st.vfos[v.id] = { id: v.id, offset: v.offset_hz, settings: v.settings };
+      if (st.sel == null) st.sel = v.id;
+      changed(); break;
+    case "ChannelOffset": if (vfo) { vfo.offset = v.offset_hz; changed(); } break;
+    case "ChannelSettings": if (vfo) { vfo.settings = v.settings; changed(); } break;
+    case "ChannelRemoved":
+      if (v.id === st.adsb) { st.adsb = null; st.planes = {}; renderSide(); }
+      delete st.vfos[v.id];
+      if (st.sel === v.id) { const ids = Object.keys(st.vfos); st.sel = ids.length ? +ids[0] : null; }
+      changed(); break;
+    case "Plugin":
+      if (v.kind === "level" && v.source === st.sel) setLevel(v.payload.db, v.payload.open);
+      if (v.kind === "text" && v.payload.decoder === "morse") { st.morse = (st.morse + v.payload.text).slice(-4000); renderSide(); }
+      if (v.kind === "aircraft") { if (v.payload.gone) delete st.planes[v.payload.icao]; else st.planes[v.payload.icao] = { ...v.payload, at: Date.now() }; renderSide(); }
+      break;
+    case "Explain": banner(v); break;
+    case "Error": toast(v); break;
+  }
+}
+function changed() { updateFreq(); renderModes(); renderSquelch(); renderVfos(); draw(); }
+
+function onBinary(buf) {
+  const b = new Uint8Array(buf);
+  if (b[0] === 1) {
+    const dv = new DataView(buf);
+    const c = dv.getFloat64(1, true), r = dv.getFloat64(9, true);
+    if (st.paused && (c !== st.center || r !== st.rate)) setPaused(false); // retuned: a frozen picture would be wrong
+    st.center = c; st.rate = r;
+    if (st.paused) return;
+    st.spectrum = b.subarray(17);
+    pushWaterfall(st.spectrum); draw(); updateFreq();
+  } else if (b[0] === 3 && audio) {
+    playPcm(new DataView(buf).getUint32(1, true), new Int16Array(buf.slice(5)));
+  }
+}
+
+// ---------- audio: one stream per receiver, each with its own mute ----------
+const streams = {};
+function startAudio() {
+  audio = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+  gain = audio.createGain(); gain.gain.value = prefs.vol; gain.connect(audio.destination);
+}
+function stream(id) {
+  let s = streams[id];
+  if (!s || s.ctx !== audio) { s = streams[id] = { ctx: audio, head: 0, gain: audio.createGain() }; s.gain.connect(gain); }
+  s.gain.gain.value = st.vfos[id] && st.vfos[id].muted ? 0 : 1;
+  return s;
+}
+function playPcm(id, pcm) {
+  const s = stream(id), buf = audio.createBuffer(1, pcm.length, 48000), ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const now = audio.currentTime;
+  // Keep ~250 ms of jitter buffer; resync if the network stalled or we fell far behind.
+  if (s.head < now + 0.05 || s.head > now + 1.0) s.head = now + 0.25;
+  const src = audio.createBufferSource(); src.buffer = buf; src.connect(s.gain); src.start(s.head);
+  s.head += buf.duration;
+}
+function toggleListen() {
+  if (audio) { audio.close(); audio = null; } else startAudio();
+  $("listen").textContent = audio ? "■ Stop" : "▶ Listen";
+  $("listen").classList.toggle("playing", !!audio);
+  $("hint").style.display = "none";
+}
+$("listen").onclick = toggleListen;
+$("hintListen").onclick = toggleListen;
+$("vol").value = prefs.vol;
+$("vol").oninput = () => { prefs.vol = +$("vol").value; savePrefs(); if (gain) gain.gain.value = prefs.vol; };
+
+// ---------- receivers ----------
+function renderVfos() {
+  const el = $("vfos"); el.innerHTML = "";
+  const ids = Object.keys(st.vfos).map(Number);
+  ids.forEach((id, n) => {
+    const v = st.vfos[id], span = document.createElement("span"); span.className = "vfo";
+    const label = `${"ABCDEFGH"[n]} ${((st.center + v.offset) / 1e6).toFixed(4)} ${(MODES.find(m => m[0] === v.settings.mode) || MODES[0])[1]}`;
+    const pick = document.createElement("button"); pick.textContent = label; pick.className = id === st.sel ? "on" : "";
+    pick.title = "Tune and adjust this receiver"; pick.onclick = () => { st.sel = id; changed(); };
+    const mute = document.createElement("button"); mute.textContent = v.muted ? "🔇" : "🔊"; mute.title = "Mute this receiver (only for you)";
+    mute.onclick = () => { v.muted = !v.muted; if (audio) stream(id); renderVfos(); };
+    span.append(pick, mute);
+    if (ids.length > 1 && !st.readOnly) { const x = document.createElement("button"); x.textContent = "✕"; x.title = "Remove this receiver"; x.onclick = () => send({ RemoveChannel: { id } }); span.append(x); }
+    el.append(span);
+  });
+}
+$("addVfo").onclick = () => {
+  const c = st.channel, off = c ? c.offset + 25e3 : 0;
+  send({ AddChannel: { plugin: "radio", offset_hz: Math.max(-st.rate * 0.45, Math.min(st.rate * 0.45, off)), settings: c ? c.settings : null } });
+};
+
+// ---------- tuning ----------
+const modeInfo = () => MODES.find(m => st.channel && m[0] === st.channel.settings.mode) || MODES[0];
+const stepHz = () => prefs.step || modeInfo()[3];
+function tuneTo(hz) {
+  if (!st.channel || st.readOnly) return;
+  const step = stepHz();
+  hz = Math.round(hz / step) * step;
+  if (Math.abs(hz - st.center) < st.rate * 0.45) send({ SetChannelOffset: { id: st.channel.id, offset_hz: hz - st.center } });
+  else send({ SetFrequency: { hz: hz - st.channel.offset } });
+  st.channel.offset = hz - st.center; updateFreq(); draw();
+}
+function updateFreq() {
+  if (document.activeElement === $("freq") || !st.channel) return;
+  $("freq").value = ((st.center + st.channel.offset) / 1e6).toFixed(4);
+  if (document.activeElement !== $("bw")) $("bw").value = +(st.channel.settings.bandwidth_hz / 1e3).toFixed(2);
+  $("info").textContent = `Centre ${(st.center / 1e6).toFixed(3)} MHz · ${(st.rate / 1e6).toFixed(3)} MS/s`;
+}
+$("freq").addEventListener("keydown", e => {
+  if (e.key === "Enter") { const mhz = parseFloat($("freq").value); if (mhz > 0) tuneTo(mhz * 1e6); $("freq").blur(); }
+  if (e.key === "Escape") $("freq").blur();
+});
+$("freq").addEventListener("blur", updateFreq);
+$("freq").addEventListener("wheel", e => { e.preventDefault(); step(e.deltaY < 0 ? 1 : -1); });
+const step = n => st.channel && tuneTo(st.center + st.channel.offset + n * stepHz());
+$("up").onclick = () => step(1);
+$("down").onclick = () => step(-1);
+const setSettings = patch => st.channel && !st.readOnly && send({ SetChannelSettings: { id: st.channel.id, settings: { ...st.channel.settings, ...patch } } });
+
+for (const s of STEPS) $("step").add(new Option(s ? (s >= 1e3 ? `${s / 1e3} kHz` : `${s} Hz`) : "Auto (mode)", s));
+$("step").value = prefs.step;
+$("step").onchange = () => { prefs.step = +$("step").value; savePrefs(); };
+$("bw").onchange = () => { const k = parseFloat($("bw").value); if (k > 0) setSettings({ bandwidth_hz: k * 1e3 }); };
+
+// Channel picker: the same list as the desktop app, plus the operator's own channels.
+let channels = [];
+fetch(withToken("channels")).then(r => r.ok ? r.json() : { channels: [] }).then(d => {
+  channels = d.channels;
+  const list = $("chanList");
+  channels.forEach((c, i) => { const o = document.createElement("option"); o.value = `${c.name} · ${c.mhz.toFixed(4)} MHz`; o.label = c.group; o.dataset.i = i; list.append(o); });
+}).catch(() => {});
+$("chan").onchange = () => {
+  const c = channels.find(c => `${c.name} · ${c.mhz.toFixed(4)} MHz` === $("chan").value);
+  if (!c || !st.channel) return;
+  const mode = (MODES.find(m => m[1] === (c.mode || "NFM").toUpperCase()) || MODES[1]);
+  setSettings({ mode: mode[0], bandwidth_hz: Math.min(c.bandwidth_hz || mode[2], st.rate * 0.9), ...(c.squelch_db != null ? { squelch_db: c.squelch_db } : {}) });
+  tuneTo(c.mhz * 1e6);
+  $("chan").value = ""; $("chan").blur();
+  toast(`${c.name}${c.note ? " — " + c.note : ""}`);
+};
+
+function renderModes() {
+  const el = $("modes"); el.innerHTML = "";
+  for (const [id, label, bw] of MODES) {
+    const b = document.createElement("button");
+    b.textContent = label; b.className = st.channel && st.channel.settings.mode === id ? "on" : "";
+    b.onclick = () => setSettings({ mode: id, bandwidth_hz: bw });
+    el.appendChild(b);
+  }
+}
+function setLevel(db, open) {
+  st.level = db;
+  // Noise floor: follows drops at once, creeps up slowly (so speech does not raise it).
+  st.floor = st.floor == null || db < st.floor ? db : st.floor + 0.02;
+  $("level").style.width = Math.max(0, Math.min(100, (db + 100) * 1.25)) + "%";
+  $("level").style.background = open === false ? "var(--faint)" : db > -40 ? "var(--warn)" : "var(--good)";
+  $("levelText").textContent = `Signal ${db.toFixed(0)} dBFS${open === false ? " · squelched" : ""}`;
+}
+// Squelch: the meter spans -100…-20 dBFS.
+const dbToPct = db => Math.max(0, Math.min(100, (db + 100) * 1.25));
+const setSquelch = db => setSettings({ squelch_db: db });
+function renderSquelch() {
+  const sq = st.channel && st.channel.settings.squelch_db;
+  $("sqMark").style.display = sq == null ? "none" : "block";
+  if (sq != null) $("sqMark").style.left = dbToPct(sq) + "%";
+  $("sqBtn").textContent = sq == null ? "Squelch off" : `Squelch ${sq.toFixed(0)} dB`;
+  $("sqBtn").className = "sqbtn" + (sq == null ? "" : " on");
+}
+$("levelBar").onclick = e => { const r = e.currentTarget.getBoundingClientRect(); setSquelch((e.clientX - r.left) / r.width * 80 - 100); };
+$("sqBtn").onclick = () => setSquelch(st.channel && st.channel.settings.squelch_db != null ? null : Math.round((st.floor ?? st.level) + 6));
+
+// ---------- radio and display settings ----------
+for (const n of [512, 1024, 2048, 4096, 8192, 16384]) $("fft").add(new Option(`${n} bins`, n));
+$("fft").value = 2048;
+$("fft").onchange = () => send({ SetFftSize: +$("fft").value });
+$("bright").value = prefs.bright;
+$("bright").oninput = () => { prefs.bright = +$("bright").value; savePrefs(); draw(); };
+$("rate").onchange = () => send({ SetSampleRate: { hz: +$("rate").value } });
+function renderSettings() {
+  const caps = st.caps; if (!caps) return;
+  const sel = $("rate"); sel.innerHTML = "";
+  for (const r of caps.sample_rates) sel.add(new Option(`${(r / 1e6).toFixed(3)} MS/s`, r));
+  sel.value = st.rate;
+  // Numbers and on/off switches from the device's own settings (gain, ppm, AGC …); antenna power stays with the operator.
+  const box = $("devSettings"); box.innerHTML = "";
+  for (const [k, v] of Object.entries(caps.settings || {})) {
+    const name = k.replace(/_db$/, " (dB)").replace(/_/g, " ");
+    const lab = document.createElement("label"); lab.textContent = name;
+    const put = val => send({ SetDeviceSettings: { ...caps.settings, [k]: val } });
+    if (typeof v === "boolean") {
+      const c = document.createElement("input"); c.type = "checkbox"; c.checked = v;
+      if (k === "bias_tee") { c.disabled = true; lab.title = "Antenna power can only be changed by the operator"; }
+      c.onchange = () => put(c.checked); lab.append(c);
+    } else if (typeof v === "number" || v === null) {
+      const n = document.createElement("input"); n.type = "number"; n.value = v ?? ""; n.placeholder = "auto"; n.step = "any";
+      n.onchange = () => put(n.value === "" ? null : +n.value); lab.append(n);
+    } else continue;
+    box.append(lab);
+  }
+}
+$("adsb").onclick = () => {
+  if (st.adsb != null) return;
+  const rates = (st.caps && st.caps.sample_rates) || [];
+  const r = rates.find(r => Math.abs(r - 2.4e6) < 1) || rates.filter(r => r >= 2e6).sort((a, b) => a - b)[0];
+  if (st.rate < 2e6 && !r) return toast("This radio cannot use 2 MS/s, which aircraft (ADS-B) need");
+  if (st.rate < 2e6) send({ SetSampleRate: { hz: r } });
+  send({ SetFrequency: { hz: 1090e6 } });
+  send({ AddChannel: { plugin: "adsb", offset_hz: 0, settings: null } });
+  send({ SetRunning: true });
+};
+$("adsbStop").onclick = () => st.adsb != null && send({ RemoveChannel: { id: st.adsb } });
+
+// ---------- decoders ----------
+function renderSide() {
+  $("morse").textContent = st.morse;
+  $("morseBox").style.display = st.morse ? "block" : "none";
+  $("planes").style.display = st.adsb != null ? "block" : "none";
+  $("side").classList.toggle("show", !!st.morse || st.adsb != null);
+  const rows = Object.values(st.planes).sort((a, b) => (a.callsign || a.icao).localeCompare(b.callsign || b.icao));
+  $("planeRows").innerHTML = rows.map(a => `<tr><td>${esc(a.callsign || a.icao)}</td><td>${a.altitude_ft ?? ""}</td><td>${a.speed_kt != null ? Math.round(a.speed_kt) : ""}</td><td>${a.lat != null ? `${a.lat.toFixed(3)}, ${a.lon.toFixed(3)}` : ""}</td><td>${Math.round((Date.now() - a.at) / 1000)} s</td></tr>`).join("");
+}
+
+function setPaused(on) {
+  st.paused = on;
+  $("pause").textContent = on ? "▶ Resume" : "⏸ Pause";
+  $("pause").setAttribute("aria-pressed", on);
+  $("pause").className = (on ? "on " : "") + "foldable";
+  draw();
+}
+$("pause").onclick = () => setPaused(!st.paused);
+$("fold").onclick = () => document.body.classList.toggle("folded");
+document.addEventListener("keydown", e => {
+  if (["INPUT", "SELECT"].includes(e.target.tagName)) return;
+  if (e.key === "p" || e.key === "P") setPaused(!st.paused);
+  if (e.key === " ") { e.preventDefault(); toggleListen(); }
+  if (e.key === "ArrowLeft") step(-1);
+  if (e.key === "ArrowRight") step(1);
+});
+
+// ---------- drawing ----------
+const canvas = $("view"), ctx = canvas.getContext("2d");
+const WF_ROWS = 400, SPLIT = 0.36;
+let wf = null, wfWidth = 0;
+function colormap(t) { // dark blue → cyan → yellow → white, like the desktop app
+  const stops = [[8,16,48],[20,60,140],[30,170,200],[240,220,80],[255,255,255]];
+  const x = Math.min(0.9999, Math.max(0, t)) * (stops.length - 1), i = Math.floor(x), f = x - i;
+  return stops[i].map((c, k) => c + (stops[i + 1][k] - c) * f);
+}
+// Auto levels: floor at the 20th percentile, moved by the brightness setting.
+function levels(s) { const a = Array.from(s).sort((x, y) => x - y); const lo = a[Math.floor(a.length * 0.2)] - 6 - prefs.bright; const hi = Math.max(a[a.length - 1] + 6, lo + 40) - prefs.bright; return [lo, hi]; }
+function pushWaterfall(s) {
+  if (!wf || wfWidth !== s.length) {
+    wfWidth = s.length; wf = ctx.createImageData(wfWidth, WF_ROWS);
+    const [r, g, b] = colormap(0);
+    for (let i = 0; i < wf.data.length; i += 4) { wf.data[i] = r; wf.data[i+1] = g; wf.data[i+2] = b; wf.data[i+3] = 255; }
+  }
+  const [lo, hi] = levels(s), d = wf.data, row = wfWidth * 4;
+  d.copyWithin(row, 0, d.length - row);
+  for (let i = 0; i < wfWidth; i++) { const [r, g, b] = colormap((s[i] - lo) / (hi - lo)); d[i*4] = r; d[i*4+1] = g; d[i*4+2] = b; d[i*4+3] = 255; }
+}
+let off = document.createElement("canvas");
+function draw() {
+  const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#0b0e13"; ctx.fillRect(0, 0, W, H);
+  const s = st.spectrum; if (!s) return;
+  const sh = Math.round(H * SPLIT), axis = 22, [lo, hi] = levels(s);
+  const y = v => sh - (v - lo) / (hi - lo) * (sh - 10);
+  // grid + trace
+  ctx.strokeStyle = "#1c232d"; ctx.lineWidth = 1;
+  for (let k = 1; k < 4; k++) { ctx.beginPath(); ctx.moveTo(0, sh * k / 4); ctx.lineTo(W, sh * k / 4); ctx.stroke(); }
+  const grad = ctx.createLinearGradient(0, 0, 0, sh); grad.addColorStop(0, "rgba(90,169,255,.45)"); grad.addColorStop(1, "rgba(90,169,255,.02)");
+  ctx.beginPath(); ctx.moveTo(0, sh);
+  for (let i = 0; i < s.length; i++) ctx.lineTo(i / (s.length - 1) * W, Math.min(sh, y(s[i])));
+  ctx.lineTo(W, sh); ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
+  ctx.beginPath();
+  for (let i = 0; i < s.length; i++) ctx[i ? "lineTo" : "moveTo"](i / (s.length - 1) * W, Math.min(sh, y(s[i])));
+  ctx.strokeStyle = "#5aa9ff"; ctx.lineWidth = 1.2; ctx.stroke();
+  // axis
+  ctx.fillStyle = "#12161d"; ctx.fillRect(0, sh, W, axis);
+  ctx.fillStyle = "#9aa6b5"; ctx.font = "11px system-ui"; ctx.textAlign = "center";
+  const span = st.rate, tick = niceStep(span / Math.max(2, W / 110));
+  for (let f = Math.ceil((st.center - span / 2) / tick) * tick; f < st.center + span / 2; f += tick) {
+    const x = (f - st.center + span / 2) / span * W;
+    if (x < 30 || x > W - 30) continue;
+    ctx.fillText((f / 1e6).toFixed(tick >= 1e5 ? 1 : tick >= 1e4 ? 2 : 3), x, sh + 15);
+  }
+  // waterfall
+  if (wf) {
+    off.width = wf.width; off.height = wf.height; off.getContext("2d").putImageData(wf, 0, 0);
+    ctx.imageSmoothingEnabled = true; ctx.drawImage(off, 0, 0, wf.width, wf.height, 0, sh + axis, W, H - sh - axis);
+  }
+  // receivers; the selected one is brighter and labelled
+  for (const v of Object.values(st.vfos)) {
+    const on = v.id === st.sel, bw = v.settings.bandwidth_hz, cx = (v.offset + span / 2) / span * W, half = Math.max(2, bw / span * W / 2);
+    ctx.fillStyle = on ? "rgba(90,169,255,.16)" : "rgba(154,166,181,.10)"; ctx.fillRect(cx - half, 0, half * 2, H);
+    ctx.strokeStyle = on ? "rgba(90,169,255,.9)" : "rgba(154,166,181,.6)"; ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, H); ctx.stroke();
+    if (!on) continue;
+    const label = `${modeInfo()[1]}  ${((st.center + v.offset) / 1e6).toFixed(4)} MHz`;
+    ctx.font = "12px system-ui"; const tw = ctx.measureText(label).width + 12, lx = Math.min(W - tw - 4, Math.max(4, cx - tw / 2));
+    ctx.fillStyle = "#5aa9ff"; ctx.fillRect(lx, 6, tw, 18); ctx.fillStyle = "#06121f"; ctx.textAlign = "left"; ctx.fillText(label, lx + 6, 19);
+  }
+  if (st.paused) { ctx.save(); ctx.fillStyle = "#ffc43d"; ctx.font = "13px system-ui, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "top"; ctx.fillText("⏸  PAUSED · press P to resume", 10, 8); ctx.restore(); }
+}
+function niceStep(raw) { const m = Math.pow(10, Math.floor(Math.log10(raw))); return [1, 2, 5, 10].map(k => k * m).find(s => s >= raw); }
+const hzAt = x => st.center - st.rate / 2 + x / canvas.clientWidth * st.rate;
+let dragging = false;
+canvas.addEventListener("pointerdown", e => { dragging = true; canvas.setPointerCapture(e.pointerId); tuneTo(hzAt(e.offsetX)); });
+canvas.addEventListener("pointermove", e => { if (dragging) tuneTo(hzAt(e.offsetX)); });
+canvas.addEventListener("pointerup", () => dragging = false);
+canvas.addEventListener("wheel", e => { e.preventDefault(); step(e.deltaY < 0 ? 1 : -1); }, { passive: false });
+window.addEventListener("resize", draw);
+setInterval(() => st.adsb != null && renderSide(), 1000);
+renderModes();
+connect();
+</script>
+</body>
+</html>

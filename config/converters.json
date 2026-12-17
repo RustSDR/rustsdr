@@ -1,0 +1,22 @@
+[
+ {
+  "name": "None",
+  "hz": 0
+ },
+ {
+  "name": "LNB 9750 MHz (QO-100, Ku low band)",
+  "hz": 9750000000
+ },
+ {
+  "name": "LNB 10600 MHz (Ku high band)",
+  "hz": 10600000000
+ },
+ {
+  "name": "LNB 9000 MHz",
+  "hz": 9000000000
+ },
+ {
+  "name": "Up-converter 125 MHz (shortwave)",
+  "hz": -125000000
+ }
+]

@@ -1,0 +1,12 @@
+[package]
+name = "sdr-catalog"
+description = "Frequency tables and other presets as JSON: built-in defaults in config/ plus the user's own files, merged by name. A port (ConfigSource) with built-in and folder adapters."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

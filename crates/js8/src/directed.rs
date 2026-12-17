@@ -1,0 +1,1015 @@
+//! The message layer on top of reassembly (`docs/specs/js8-messaging.md`): command records, who
+//! they are for, relay paths, the user's inbox, and a preview of the reply JS8Call would send.
+//! Pure (no clock, no I/O) and receive-only: nothing here sends or queues anything.
+
+use crate::message::{
+    EOT, Kind, Message, PLACEHOLDER, command_code, command_text, format_snr, has_checksum,
+    is_callsign, is_snr_cmd, pack_grid,
+};
+use crate::modem::Submode;
+use serde::{Deserialize, Serialize};
+
+/// One complete directed message, heartbeat or CQ (spec section 2).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Record {
+    pub from: String,
+    /// A callsign, `@ALLCALL`, a group, or `@HB` for heartbeats.
+    pub to: String,
+    /// T6 command text with its leading space (` SNR?`, `>`, ` MSG TO:`), ` HEARTBEAT` or ` CQ`.
+    pub cmd: String,
+    /// The number: `-07` for SNR commands, else plain, or empty.
+    pub extra: String,
+    pub grid: String,
+    /// Data text, checksum removed, trimmed.
+    pub text: String,
+    /// SNR, audio offset (Hz) and DT of the directed (header) frame.
+    pub snr: i32,
+    pub offset_hz: f64,
+    pub dt: f64,
+    /// UTC (s) of the period of the first frame, and of the last one.
+    pub utc: f64,
+    pub end_utc: f64,
+    pub submode: Submode,
+    /// A LAST flag ended it (false: closed by the 60 s timeout).
+    pub last: bool,
+    /// The route back, nearest hop first (`R2>R1>ORIG`), for relayed commands; else empty.
+    pub path: String,
+}
+
+impl Record {
+    /// A reassembled message as a record; `None` for free text and lone compound frames. Times and
+    /// offset come from [`Message::head`]; SNR, DT and submode are the caller's.
+    pub fn from_message(m: &Message) -> Option<Record> {
+        let (to, cmd) = match m.kind {
+            Kind::Heartbeat => ("@HB".to_string(), " HEARTBEAT".to_string()),
+            Kind::Cq => ("@ALLCALL".to_string(), " CQ".to_string()),
+            Kind::Directed | Kind::CompoundDirected => {
+                (m.to.clone()?, command_text(m.cmd?).to_string())
+            }
+            _ => return None,
+        };
+        let extra = match (m.num, m.cmd) {
+            (Some(n), Some(c)) if is_snr_cmd(c) => format_snr(n),
+            (Some(n), _) => n.to_string(),
+            _ => String::new(),
+        };
+        let text = m.text.trim_end();
+        let text = if m.cmd.is_some_and(has_checksum) { text.trim_start() } else { text };
+        let head = m.head.unwrap_or(crate::message::Head { start_s: 0.0, at_s: 0.0, freq_hz: 0.0 });
+        Some(Record {
+            from: m.from.clone()?,
+            to,
+            cmd,
+            extra,
+            grid: m.grid.clone().unwrap_or_default(),
+            text: text.to_string(),
+            offset_hz: head.freq_hz,
+            utc: head.start_s,
+            end_utc: head.start_s,
+            last: m.last,
+            ..Default::default()
+        })
+    }
+
+    /// The line JS8Call shows (1.3 gap 2): `W9XYZ: K1ABC MSG HELLO ♢ `.
+    pub fn display(&self) -> String {
+        let mut s = format!("{}: {}", self.from, self.to);
+        if self.cmd == " CQ" {
+            s = format!("{s} {}", self.text);
+        } else {
+            s += &self.cmd;
+            for part in [&self.extra, &self.text] {
+                if !part.is_empty() {
+                    s = format!("{s} {part}");
+                }
+            }
+        }
+        if !self.grid.is_empty() && matches!(self.cmd.as_str(), " CQ" | " HEARTBEAT") {
+            s = format!("{s} {}", self.grid);
+        }
+        if self.last {
+            s = format!("{} {EOT} ", s.trim_end());
+        }
+        s
+    }
+}
+
+// ---------------------------------------------------------------- callsigns (1.4, 2.1, 3.1)
+
+/// `BASE(c)` (1.4): `K1ABC/P` → `K1ABC`, `VK2/K1ABC` → `K1ABC`.
+pub fn base_call(c: &str) -> String {
+    let c = c.trim().to_uppercase();
+    match c.split_once('/') {
+        Some((a, b)) if b.len() >= a.len() => b.to_string(),
+        Some((a, _)) => a.to_string(),
+        None => c,
+    }
+}
+
+/// `to` contains `@ALLCALL` or `@HB`.
+pub fn is_all_call(to: &str) -> bool {
+    to.contains("@ALLCALL") || to.contains("@HB")
+}
+
+/// "To me" exactly as JS8Call has it: `to = MYCALL` or `to = BASE(MYCALL)` (so `K1ABC/P` is not
+/// to `K1ABC`, but `K1ABC` is to `K1ABC/P`).
+pub fn is_to_me(to: &str, my_call: &str) -> bool {
+    to == my_call || to == base_call(my_call)
+}
+
+fn word_char(c: Option<&u8>) -> bool {
+    c.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+}
+
+/// Ends (byte offsets) of the relay-style callsigns (3.1) that start at `s[0]`, in the order a
+/// backtracking regex tries them:
+/// `(?:[A-Z0-9]{1,4}/)?[A-Z0-9]?[A-Z0-9][0-9][A-Z]{0,3}(?:/[A-Z0-9]{1,4})?`.
+fn relay_calls(s: &[u8]) -> Vec<usize> {
+    let an = |i: usize| s.get(i).is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    let mut starts: Vec<usize> = (1..=4)
+        .rev()
+        .filter(|&k| (0..k).all(an) && s.get(k) == Some(&b'/'))
+        .map(|k| k + 1)
+        .collect();
+    starts.push(0);
+    let mut out = Vec::new();
+    for p in starts {
+        for opt in [1, 0] {
+            let b = p + opt;
+            if (opt == 1 && !an(p)) || !an(b) || !s.get(b + 1).is_some_and(u8::is_ascii_digit) {
+                continue;
+            }
+            let letters = (0..3)
+                .take_while(|l| s.get(b + 2 + l).is_some_and(u8::is_ascii_uppercase))
+                .count();
+            for l in (0..=letters).rev() {
+                let e = b + 2 + l;
+                if s.get(e) == Some(&b'/') {
+                    let n = (0..4).take_while(|k| an(e + 1 + k)).count();
+                    out.extend((1..=n).rev().map(|k| e + 1 + k));
+                }
+                out.push(e);
+            }
+        }
+    }
+    out
+}
+
+/// `w` is exactly one relay-style callsign.
+fn is_relay_call(w: &str) -> bool {
+    relay_calls(w.as_bytes()).contains(&w.len())
+}
+
+/// The callsigns of `*DE*` / `VIA` trailers in `t`, in order of appearance (4.3).
+fn trailers(t: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut words = t.split_whitespace().enumerate().peekable();
+    while let Some((i, w)) = words.next() {
+        if i == 0 || !(w == "*DE*" || w == "VIA") {
+            continue;
+        }
+        if let Some((_, next)) = words.peek() {
+            let b = next.as_bytes();
+            if let Some(e) = relay_calls(b).into_iter().find(|&e| !word_char(b.get(e))) {
+                out.push(next[..e].to_string());
+                words.next();
+            }
+        }
+    }
+    out
+}
+
+/// `from`, then the trailer callsigns of `text` last first: the route back (4.3).
+fn path_from(from: &str, text: &str) -> String {
+    let mut p = vec![from.to_string()];
+    p.extend(trailers(text).into_iter().rev());
+    p.join(">")
+}
+
+/// A path as JS8Call's inbox shows it (4.4): `R2>R1>ORIG` → `ORIG via R1 via R2`.
+pub fn path_display(path: &str) -> String {
+    path.split('>').rev().collect::<Vec<_>>().join(" via ")
+}
+
+/// The leading relay chain of a `>` record's text (`R2>K1ABC MSG HI` → `[R2, K1ABC]`, `MSG HI`).
+fn relay_chain(t: &str) -> (Vec<&str>, &str) {
+    let b = t.as_bytes();
+    let (mut pos, mut calls) = (0, Vec::new());
+    while let Some(e) = relay_calls(&b[pos..])
+        .into_iter()
+        .find(|&e| matches!(b.get(pos + e), Some(b'>' | b' ') | None))
+    {
+        calls.push(&t[pos..pos + e]);
+        let sep = b.get(pos + e).copied();
+        pos = (pos + e + 1).min(t.len());
+        if sep != Some(b'>') {
+            break;
+        }
+    }
+    (calls, &t[pos..])
+}
+
+/// Commands JS8Call answers by itself (T6 "Auto-reply = yes").
+const AUTO_REPLY: [u8; 13] = [0, 2, 3, 4, 6, 9, 10, 11, 12, 13, 14, 16, 30];
+
+/// What a relay station does with a `>` record that is to it (4.2, 4.3).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hop {
+    /// Pass it on with this text.
+    Forward(String),
+    /// It ends here. `cmd`: the command inside it, re-dispatched with the path.
+    Final { path: String, cmd: Option<Box<Record>> },
+}
+
+/// Forward or final hop for a `>` record (4.2/4.3).
+pub fn relay(r: &Record) -> Hop {
+    let t = r.text.as_bytes();
+    if let Some(e) = relay_calls(t)
+        .into_iter()
+        .find(|&e| matches!(t.get(e), Some(b'>' | b' ')) && word_char(t.get(e + 1)))
+    {
+        return Hop::Forward(format!("{}>{} *DE* {}", &r.text[..e], &r.text[e + 1..], r.from));
+    }
+    let path = path_from(&r.from, &r.text);
+    let cmd = (!r.text.starts_with("ACK"))
+        .then(|| split_command(&r.text))
+        .flatten()
+        .filter(|(code, _)| AUTO_REPLY.contains(code))
+        .map(|(code, text)| {
+            Box::new(Record {
+                cmd: command_text(code).to_string(),
+                text,
+                path: path.clone(),
+                ..r.clone()
+            })
+        });
+    Hop::Final { path, cmd }
+}
+
+/// The command at the start of a final hop's text (4.3 step 2): (T6 code, the remaining words).
+fn split_command(t: &str) -> Option<(u8, String)> {
+    let mut words: Vec<&str> = t.split(' ').collect();
+    let w = words[0];
+    if w.is_empty() {
+        return None;
+    }
+    let mut code = command_code(&format!(" {w}")).or_else(|| command_code(w))?;
+    words.remove(0);
+    match (w, words.first().copied()) {
+        ("MSG", Some("TO:")) | ("QUERY", Some("MSGS" | "MSGS?" | "CALL")) => {
+            code = if w == "MSG" { 10 } else if words[0] == "CALL" { 13 } else { 12 };
+            words.remove(0);
+        }
+        ("MSG", Some(n)) if n.starts_with("TO:") => {
+            code = 10;
+            words[0] = &n[3..];
+        }
+        _ => {}
+    }
+    Some((code, words.join(" ")))
+}
+
+/// Seconds as JS8Call writes an age on air (3.2): `NOW`, `15S`, `3M`, `2H`, `1D`.
+pub fn age(d: f64) -> String {
+    let d = d.max(0.0) as u64;
+    match d {
+        86_400.. => format!("{}D", d / 86_400),
+        3_600.. => format!("{}H", d / 3_600),
+        60.. => format!("{}M", d / 60),
+        15.. => format!("{}S", d - d % 15),
+        _ => "NOW".into(),
+    }
+}
+
+// ---------------------------------------------------------------- inbox (7.1)
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EntryKind {
+    #[default]
+    Message,
+    /// A relay ended here with plain text (JS8Call shows it but does not file it).
+    Relayed,
+    /// The answer to `QUERY MSG N`: a stored message fetched from a station.
+    Delivered,
+    /// A station holds a message for the user.
+    Waiting,
+    /// Someone asked a station to store a message for the user.
+    Overheard,
+    /// A relay on its way to the user.
+    InTransit,
+    Ack,
+}
+
+impl EntryKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            EntryKind::Message => "Message",
+            EntryKind::Relayed => "Relayed",
+            EntryKind::Delivered => "Delivered from store",
+            EntryKind::Waiting => "Waiting",
+            EntryKind::Overheard => "Overheard deposit",
+            EntryKind::InTransit => "In transit",
+            EntryKind::Ack => "Ack",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    pub kind: EntryKind,
+    /// Sender as shown: the path per 4.4 for relays (`K2DEF via W9XYZ`).
+    pub from: String,
+    pub to: String,
+    pub path: String,
+    pub text: String,
+    /// `sent to K1ABC/P`, `originally from K2DEF`, `W9XYZ holds message 42 for you` …
+    pub note: String,
+    /// A command for the user to send: `W9XYZ MSG [MESSAGE]`, `W9XYZ QUERY MSG 42`.
+    pub suggest: String,
+    pub utc: f64,
+    pub offset_hz: f64,
+    /// The receiver's dial frequency then (Hz), filled in by the app; 0 = unknown.
+    pub dial_hz: f64,
+    pub snr: i32,
+    /// Heard this many times (resends within 30 min).
+    pub count: u32,
+    pub read: bool,
+    /// A Waiting entry whose message has since arrived.
+    pub closed: bool,
+    /// Duplicate key: the record's from, to, command and text.
+    pub key: String,
+}
+
+/// A message someone asked the user's station to store for another (Held for others).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Held {
+    /// RustSDR's own ID: from 1, never reused.
+    pub id: u64,
+    /// The destination as received (`BASE` is applied only when matching; open question 7).
+    pub to: String,
+    pub from: String,
+    pub path: String,
+    pub text: String,
+    pub utc: f64,
+    /// The user ticked "sent".
+    pub delivered: bool,
+}
+
+/// What JS8Call would do with a record (7.2).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    /// The exact upper-cased text it would send.
+    Reply(String),
+    /// The relay text it would pass on.
+    Forward(String),
+    /// Why it would stay silent.
+    NoReply(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    /// The request as JS8Call shows it.
+    pub request: String,
+    pub utc: f64,
+    pub submode: Submode,
+    pub outcome: Outcome,
+    /// A heartbeat acknowledgement: goes on a random free offset 500–1000 Hz, not the own one.
+    pub hb: bool,
+    /// Built with values RustSDR cannot know (`<MYVERSION>`, idle time).
+    pub approximate: bool,
+    /// Earliest period start (UTC s) it could go out in (6.5).
+    pub at: f64,
+}
+
+/// Why a reply was not built, for the "would not reply" row.
+const NOTHING: &str = "nothing to answer";
+const NOT_ALLCALL: &str = "not answered for @ALLCALL";
+
+/// The user's JS8 traffic: inbox entries, messages held for others (both kept on disk), plus
+/// what was heard and the reply previews (this session only).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Inbox {
+    /// Oldest first.
+    pub entries: Vec<Entry>,
+    pub held: Vec<Held>,
+    pub last_id: u64,
+    /// (callsign, SNR, UTC) of every sender decoded, newest last.
+    #[serde(skip)]
+    pub heard: Vec<(String, i32, f64)>,
+    /// All-call senders answered, and when (gate 5).
+    #[serde(skip)]
+    answered: Vec<(String, f64)>,
+    /// Newest first.
+    #[serde(skip)]
+    pub previews: Vec<Preview>,
+}
+
+impl Inbox {
+    /// Takes one record heard while the user is `my_call` (grid `my_grid`): files inbox entries and
+    /// adds a reply preview. True when what is kept on disk changed.
+    pub fn take(&mut self, r: &Record, my_call: &str, my_grid: &str) -> bool {
+        let me = my_call.trim().to_uppercase();
+        if me.is_empty() || r.from.is_empty() {
+            return false;
+        }
+        let missing = r.from == PLACEHOLDER || r.to == PLACEHOLDER;
+        if !missing {
+            self.heard.retain(|h| h.0 != r.from);
+            self.heard.push((r.from.clone(), r.snr, r.utc));
+            if self.heard.len() > 200 {
+                self.heard.remove(0);
+            }
+        }
+        let before = (self.entries.len(), self.held.len(), self.entries.iter().map(|e| e.count).sum::<u32>());
+        if !missing {
+            self.file(r, &me);
+        }
+        if let Some(p) = self.preview(r, &me, &my_grid.trim().to_uppercase()) {
+            self.previews.insert(0, p);
+            self.previews.truncate(50);
+        }
+        before != (self.entries.len(), self.held.len(), self.entries.iter().map(|e| e.count).sum::<u32>())
+    }
+
+    fn add(&mut self, r: &Record, kind: EntryKind, text: &str, note: String, suggest: String) {
+        let key = format!("{}|{}|{}|{}", r.from, r.to, r.cmd, r.text);
+        // Senders resend when no ACK comes: one entry, counted.
+        if let Some(e) = self.entries.iter_mut().find(|e| e.key == key && (r.utc - e.utc).abs() < 1800.0) {
+            e.count += 1;
+            e.utc = r.utc;
+            return;
+        }
+        let path = if r.path.is_empty() { r.from.clone() } else { r.path.clone() };
+        self.entries.push(Entry {
+            kind,
+            from: path_display(&path),
+            to: r.to.clone(),
+            path,
+            text: text.to_string(),
+            note,
+            suggest,
+            utc: r.utc,
+            offset_hz: r.offset_hz,
+            snr: r.snr,
+            count: 1,
+            key,
+            ..Default::default()
+        });
+    }
+
+    /// Inbox entries for one record (7.1).
+    fn file(&mut self, r: &Record, me: &str) {
+        let to_me = is_to_me(&r.to, me);
+        // RustSDR extension (2.1): sent to another form of the user's callsign.
+        let variant = !to_me && !r.to.starts_with('@') && base_call(&r.to) == base_call(me);
+        let mine = to_me || variant;
+        let sent_to = if variant { format!("sent to {}", r.to) } else { String::new() };
+        let reply_to = if r.path.is_empty() { &r.from } else { &r.path };
+        match r.cmd.as_str() {
+            " MSG" if mine => {
+                let orig = r
+                    .text
+                    .rsplit_once(" FROM ")
+                    .map(|(_, c)| c)
+                    .filter(|c| is_relay_call(c));
+                let suggest = format!("{reply_to} MSG [MESSAGE]");
+                match orig {
+                    Some(o) => {
+                        // shortcut: the answer does not say which ID it was; closes the oldest open Waiting entry from that holder.
+                        if let Some(w) = self.entries.iter_mut().find(|e| {
+                            e.kind == EntryKind::Waiting && !e.closed && e.key.starts_with(&format!("{}|", r.from))
+                        }) {
+                            w.closed = true;
+                        }
+                        let note = [sent_to, format!("originally from {o}")].join(" ").trim().to_string();
+                        self.add(r, EntryKind::Delivered, &r.text, note, suggest);
+                    }
+                    None => self.add(r, EntryKind::Message, &r.text, sent_to, suggest),
+                }
+            }
+            " MSG TO:" => {
+                let (c2, rest) = r.text.split_once(' ').unwrap_or((&r.text, ""));
+                let rest = rest.trim();
+                if to_me {
+                    let dup = self.held.iter().any(|h| {
+                        h.to == c2 && h.from == r.from && h.text == rest && (r.utc - h.utc).abs() < 1800.0
+                    });
+                    if !dup && !rest.is_empty() {
+                        self.last_id += 1;
+                        self.held.push(Held {
+                            id: self.last_id,
+                            to: c2.to_string(),
+                            from: r.from.clone(),
+                            path: path_from(&r.from, rest),
+                            text: rest.to_string(),
+                            utc: r.utc,
+                            delivered: false,
+                        });
+                    }
+                } else if c2 == me || c2 == base_call(me) {
+                    let note = format!("{} asked {} to store for you", r.from, r.to);
+                    self.add(r, EntryKind::Overheard, rest, note, String::new());
+                }
+            }
+            ">" if to_me => match relay(r) {
+                Hop::Forward(_) => {}
+                Hop::Final { cmd: Some(c), .. } => self.file(&c, me),
+                Hop::Final { path, cmd: None } => {
+                    let r = Record { path, ..r.clone() };
+                    if r.text.starts_with("ACK") {
+                        let note = format!("your message was acknowledged by {}", path_display(&r.path));
+                        self.add(&r, EntryKind::Ack, &r.text, note, String::new());
+                    } else {
+                        let suggest = format!("{} MSG [MESSAGE]", r.path);
+                        self.add(&r, EntryKind::Relayed, &r.text, "relayed".into(), suggest);
+                    }
+                }
+            },
+            ">" => {
+                let (chain, rest) = relay_chain(&r.text);
+                let named = |c: &&str| is_to_me(c, me);
+                if chain.first().is_some_and(named) || chain.last().is_some_and(named) {
+                    let before: Vec<&str> = chain.iter().take_while(|c| !named(c)).copied().collect();
+                    let via = std::iter::once(r.to.as_str()).chain(before).collect::<Vec<_>>().join(", ");
+                    self.add(r, EntryKind::InTransit, rest, format!("relay to you via {via}"), String::new());
+                }
+            }
+            " YES" | " HEARTBEAT SNR" if mine => {
+                if let Some(n) = r.text.strip_prefix("MSG ID ").and_then(|n| n.trim().parse::<u64>().ok()) {
+                    let note = [format!("{} holds message {n} for you", r.from), sent_to].join(" · ");
+                    let note = note.trim_end_matches(" · ").to_string();
+                    self.add(r, EntryKind::Waiting, &r.text, note, format!("{} QUERY MSG {n}", r.from));
+                }
+            }
+            " ACK" if mine => {
+                let note = [format!("your message was acknowledged by {}", r.from), sent_to].join(" · ");
+                self.add(r, EntryKind::Ack, "", note.trim_end_matches(" · ").to_string(), String::new());
+            }
+            _ => {}
+        }
+    }
+
+    /// The next stored message for `x` (5.2), personal messages only.
+    // shortcut: groups are not joinable in RustSDR yet, so the group fallback (48 h, per-callsign delivery) is left out; add it with a groups setting.
+    fn next_id(&self, x: &str) -> Option<u64> {
+        let find = |x: &str| {
+            self.held
+                .iter()
+                .filter(|h| !h.delivered && !h.text.trim().is_empty() && base_call(&h.to).eq_ignore_ascii_case(x))
+                .map(|h| h.id)
+                .min()
+        };
+        find(x).or_else(|| find(&base_call(x)))
+    }
+
+    /// The reply preview for one record (7.2); `None` when the record is not for the user.
+    // shortcut: gates 4 (allow/block lists), 6 (idle), 10 (you are typing), 11 (message in progress) and the heartbeat "no buffer open / no call selected" checks are taken as passed: RustSDR cannot see the user's JS8Call. Model them if a JS8Call API link is added.
+    fn preview(&mut self, r: &Record, me: &str, grid: &str) -> Option<Preview> {
+        let all = is_all_call(&r.to);
+        let missing = r.from == PLACEHOLDER || r.to == PLACEHOLDER;
+        if !all && !is_to_me(&r.to, me) && !missing {
+            return None;
+        }
+        let mut p = Preview {
+            request: r.display(),
+            utc: r.utc,
+            submode: r.submode,
+            outcome: Outcome::NoReply(NOTHING.into()),
+            hb: r.cmd == " HEARTBEAT",
+            approximate: false,
+            at: r.end_utc + r.submode.period_s() as f64,
+        };
+        let outcome = if missing {
+            // Gate 1: only shown when the destination is still the user (or unknown).
+            if !is_to_me(&r.to, me) && r.to != PLACEHOLDER {
+                return None;
+            }
+            Err("compound callsign missing".to_string())
+        } else {
+            self.reply(r, all, grid, &mut p)
+        };
+        p.outcome = match outcome {
+            Ok(o) => {
+                // Gate 5 (checked once a reply exists, so silent commands keep their own reason).
+                if all {
+                    if self.answered.iter().any(|(c, t)| *c == r.from && r.utc - t < 900.0) {
+                        Outcome::NoReply("answered this station < 15 min ago".into())
+                    } else {
+                        self.answered.retain(|(c, _)| *c != r.from);
+                        self.answered.push((r.from.clone(), r.utc));
+                        o
+                    }
+                } else {
+                    o
+                }
+            }
+            Err(why) => {
+                // Unanswerable all-call traffic (every CQ) would only fill the list.
+                if all && (why == NOTHING || why == NOT_ALLCALL) {
+                    return None;
+                }
+                Outcome::NoReply(why)
+            }
+        };
+        Some(p)
+    }
+
+    /// Sections 4 and 6.2/6.3: the reply text, or why there is none.
+    fn reply(&self, r: &Record, all: bool, grid: &str, p: &mut Preview) -> Result<Outcome, String> {
+        // Gate 7 and 5.3: relayed requests are answered along the path.
+        let req = if r.path.is_empty() { r.from.as_str() } else { r.path.as_str() };
+        let requester = req.rsplit('>').next().unwrap_or(req);
+        let not_all = |s: String| if all { Err(NOT_ALLCALL.to_string()) } else { Ok(Outcome::Reply(s)) };
+        let up = |o: Result<Outcome, String>| {
+            o.map(|o| match o {
+                Outcome::Reply(s) => Outcome::Reply(s.trim().to_uppercase()),
+                Outcome::Forward(s) => Outcome::Forward(s.trim().to_uppercase()),
+                n => n,
+            })
+        };
+        let snr = format_snr(r.snr);
+        up(match r.cmd.as_str() {
+            " SNR?" => not_all(format!("{req} SNR {snr}")),
+            " INFO?" if all => Err(NOT_ALLCALL.into()),
+            " INFO?" => Err("no info text set".into()),
+            " STATUS?" => {
+                // shortcut: JS8Call's default status `IDLE <MYIDLE> VERSION <MYVERSION>` with idle 0M and no version; add a status setting if anyone asks.
+                p.approximate = true;
+                not_all(format!("{req} STATUS IDLE 0M VERSION"))
+            }
+            " GRID?" if !all && grid.is_empty() => Err("no grid set (Settings › Transmit › Locator)".into()),
+            " GRID?" => not_all(format!("{req} GRID {grid}")),
+            " HEARING?" => {
+                let calls: Vec<&str> = self
+                    .heard
+                    .iter()
+                    .rev()
+                    .map(|h| h.0.as_str())
+                    .filter(|c| *c != req)
+                    .take(4)
+                    .collect();
+                not_all([format!("{req} HEARING"), calls.join(" ")].join(" "))
+            }
+            ">" if all => Err(NOT_ALLCALL.into()),
+            ">" => match relay(r) {
+                Hop::Forward(t) => Ok(Outcome::Forward(t)),
+                Hop::Final { .. } if r.text.starts_with("ACK") => {
+                    Err("an acknowledgement coming back: nothing to send".into())
+                }
+                Hop::Final { path, cmd: Some(c) } => {
+                    let c = Record { path, ..*c };
+                    return self.reply(&c, all, grid, p);
+                }
+                Hop::Final { path, cmd: None } => Ok(Outcome::Reply(format!("{path} ACK"))),
+            },
+            " MSG TO:" => {
+                let stored = r.text.split_once(' ').map_or("", |s| s.1);
+                let path = if r.path.is_empty() { path_from(&r.from, stored) } else { r.path.clone() };
+                not_all(format!("{path} ACK"))
+            }
+            " AGN?" if all => Err(NOT_ALLCALL.into()),
+            " AGN?" => Err("would repeat your last transmission, which RustSDR does not know".into()),
+            " MSG" => not_all(format!("{req} ACK")),
+            " QUERY" if all => Err(NOT_ALLCALL.into()),
+            " QUERY" => {
+                let n = r.text.strip_prefix("MSG ").and_then(|n| n.trim().parse::<u64>().ok());
+                let held = n.and_then(|n| self.held.iter().find(|h| h.id == n));
+                match held {
+                    None => Err(format!("no stored message {}", n.map_or("?".into(), |n| n.to_string()))),
+                    Some(h) if h.text.trim().is_empty() => Err("stored message is empty".into()),
+                    Some(h) => {
+                        let to = base_call(&h.to);
+                        if h.to.starts_with('@') || to == requester || to == base_call(requester) {
+                            Ok(Outcome::Reply(format!("{req} MSG {} FROM {}", h.text, h.from)))
+                        } else {
+                            Err(format!("message {} is not for {requester}", h.id))
+                        }
+                    }
+                }
+            }
+            " QUERY MSGS" => match self.next_id(requester) {
+                Some(n) => Ok(Outcome::Reply(format!("{req} YES MSG ID {n}"))),
+                None if all => Err(format!("nothing held for {requester}")),
+                None => Ok(Outcome::Reply(format!("{req} NO"))),
+            },
+            " QUERY CALL" => {
+                let c = r
+                    .text
+                    .split(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '@' || c == '/'))
+                    .find(|w| is_callsign(w) && !(pack_grid(w).is_some() && *w != "RR73"))
+                    .ok_or("no callsign in the query")?;
+                let now = r.end_utc + r.submode.period_s() as f64;
+                match self.heard.iter().rev().find(|h| h.0 == c || base_call(&h.0) == base_call(c)) {
+                    Some(h) => Ok(Outcome::Reply(format!("{req} YES {} ({})", format_snr(h.1), age(now - h.2)))),
+                    None => Err(format!("{c} not heard")),
+                }
+            }
+            " HEARTBEAT" => {
+                if r.submode == Submode::Turbo {
+                    Err("Turbo sends no heartbeat acknowledgements".into())
+                } else {
+                    let id = self.next_id(&r.from).map_or(String::new(), |n| format!(" MSG ID {n}"));
+                    Ok(Outcome::Reply(format!("{} HEARTBEAT SNR {snr}{id}", r.from)))
+                }
+            }
+            _ => Err(NOTHING.into()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::Reassembler;
+    use crate::modem::Frame;
+    use crate::{Submode, build_frames};
+
+    const ME: &str = "K1ABC";
+    const GRID: &str = "FN42";
+
+    /// Frames sent in consecutive periods from `t0` at 1500 Hz → records, all at `snr`.
+    fn records(frames: &[(&str, u8)], mode: Submode, t0: f64, snr: i32) -> Vec<Record> {
+        let mut r = Reassembler::new(mode);
+        let p = mode.period_s() as f64;
+        let mut out = Vec::new();
+        for (k, (t, i3)) in frames.iter().enumerate() {
+            let now = t0 + k as f64 * p;
+            for m in r.push(&Frame::new(*t, *i3), 1500.0, now) {
+                let mut rec = Record::from_message(&m).expect("a record");
+                (rec.snr, rec.end_utc, rec.submode) = (snr, now, mode);
+                out.push(rec);
+            }
+        }
+        out
+    }
+
+    fn one(frames: &[(&str, u8)], snr: i32) -> Record {
+        let mut v = records(frames, Submode::Normal, 1_000.0, snr);
+        assert_eq!(v.len(), 1, "{v:?}");
+        v.remove(0)
+    }
+
+    fn reply(inbox: &mut Inbox, r: &Record) -> Option<Outcome> {
+        inbox.take(r, ME, GRID);
+        inbox.previews.first().filter(|p| p.utc == r.utc && p.request == r.display()).map(|p| p.outcome.clone())
+    }
+
+    fn says(s: &str) -> Option<Outcome> {
+        Some(Outcome::Reply(s.into()))
+    }
+
+    /// The frames `build_frames` makes for a reply from K1ABC.
+    fn frames_of(text: &str) -> Vec<(String, u8)> {
+        build_frames(text, ME, GRID, None, Submode::Normal).into_iter().map(|f| (f.text, f.i3)).collect()
+    }
+
+    fn fr(v: &[(&str, u8)]) -> Vec<(String, u8)> {
+        v.iter().map(|(t, i)| (t.to_string(), *i)).collect()
+    }
+
+    #[test]
+    fn base_and_to_me() {
+        for (c, b) in [("K1ABC/P", "K1ABC"), ("VK2/K1ABC", "K1ABC"), ("K1ABC/MM", "K1ABC"), ("EA8/DL1XYZ", "DL1XYZ")] {
+            assert_eq!(base_call(c), b);
+        }
+        assert!(!is_to_me("K1ABC/P", "K1ABC"), "the /P quirk");
+        assert!(is_to_me("K1ABC", "K1ABC/P"));
+        assert!(is_to_me("K1ABC", "K1ABC"));
+        assert!(is_all_call("@ALLCALL") && is_all_call("@HB") && !is_all_call("@ARES"));
+        assert_eq!(age(17.0), "15S");
+        assert_eq!((age(5.0), age(200.0), age(7_300.0), age(90_000.0)), ("NOW".into(), "3M".into(), "2H".into(), "1D".into()));
+    }
+
+    #[test]
+    fn relay_paths() {
+        let r = |from: &str, text: &str| Record { from: from.into(), to: ME.into(), cmd: ">".into(), text: text.into(), ..Default::default() };
+        assert_eq!(relay(&r("K2DEF", "K1ABC MSG HI THERE")), Hop::Forward("K1ABC>MSG HI THERE *DE* K2DEF".into()));
+        assert_eq!(relay(&r("R1", "R2>K9XX HI *DE* K1ORG")), Hop::Forward("R2>K9XX HI *DE* K1ORG *DE* R1".into()));
+        assert_eq!(relay(&r("R2", "HI *DE* K1ORG *DE* R1")), Hop::Final { path: "R2>R1>K1ORG".into(), cmd: None });
+        // The spec's 4.3 example uses K1ORIG, which has 4 letters after the digit and so is no
+        // relay-style callsign by 3.1: the rule wins, that trailer is not taken.
+        assert_eq!(path_from("R2", "HI *DE* K1ORIG *DE* R1"), "R2>R1");
+        assert_eq!(path_display("R2>R1>K1ORIG"), "K1ORIG via R1 via R2");
+        assert_eq!(path_display("W9XYZ"), "W9XYZ");
+        // `VIA` trailers and callsigns ending at punctuation count; a trailer at the start does not.
+        assert_eq!(path_from("R2", "HI VIA K1ORG/P, BYE"), "R2>K1ORG/P");
+        assert_eq!(path_from("R2", "*DE* K1ORG"), "R2");
+        // Final hop with a command: re-dispatched with the path.
+        let Hop::Final { cmd: Some(c), .. } = relay(&r("W9XYZ", "MSG TO:K9XX SEE YOU *DE* K2DEF")) else { panic!() };
+        assert_eq!((c.cmd.as_str(), c.text.as_str(), c.path.as_str()), (" MSG TO:", "K9XX SEE YOU *DE* K2DEF", "W9XYZ>K2DEF"));
+        let Hop::Final { cmd: Some(c), .. } = relay(&r("W9XYZ", "QUERY MSGS")) else { panic!() };
+        assert_eq!(c.cmd, " QUERY MSGS");
+        // A callsign-shaped first word is forwarded, as JS8Call does (open question 5).
+        assert!(matches!(relay(&r("W9XYZ", "73 TNX")), Hop::Forward(_)));
+        assert_eq!(relay_chain("R2>K1ABC HI"), (vec!["R2", "K1ABC"], "HI"));
+        assert_eq!(relay_chain("K1ABC>MSG HI"), (vec!["K1ABC"], "MSG HI"));
+    }
+
+    #[test]
+    fn all_32_commands_parse() {
+        for code in 0..32u8 {
+            let from = if code == 29 { "W9XYZ" } else { "K2DEF" };
+            let line = format!("{ME}{} -07 MORE", command_text(code));
+            let r = records(
+                &build_frames(&line, from, GRID, None, Submode::Normal).iter().map(|f| (f.text.as_str(), f.i3)).collect::<Vec<_>>(),
+                Submode::Normal,
+                0.0,
+                0,
+            );
+            let r = r.last().unwrap_or_else(|| panic!("{code} {line}"));
+            assert_eq!((r.from.as_str(), r.to.as_str(), r.cmd.as_str()), (from, ME, command_text(code)), "{line}");
+        }
+    }
+
+    #[test]
+    fn e1_snr_query() {
+        let r = one(&[("VoxlT-uOHm00", 3)], -7);
+        assert_eq!((r.display().as_str(), r.cmd.as_str(), r.text.as_str()), ("W9XYZ: K1ABC SNR? ♢ ", " SNR?", ""));
+        let mut inbox = Inbox::default();
+        assert_eq!(reply(&mut inbox, &r), says("W9XYZ SNR -07"));
+        assert!(inbox.entries.is_empty());
+        assert_eq!(frames_of("W9XYZ SNR -07"), fr(&[("Vk64SVBkztaO", 3)]));
+        assert_eq!(inbox.previews[0].at, 1_015.0);
+    }
+
+    #[test]
+    fn e2_msg_to_me() {
+        let frames = [("VoxlT-uOHma0", 1), ("tYuNk3TyyjcV", 0), ("y9R7++++++++", 2)];
+        let r = one(&frames, -10);
+        assert_eq!((r.cmd.as_str(), r.text.as_str()), (" MSG", "HELLO FROM DENMARK"));
+        assert_eq!(r.display(), "W9XYZ: K1ABC MSG HELLO FROM DENMARK ♢ ");
+        assert_eq!((r.utc, r.end_utc), (1_000.0, 1_030.0), "filed with the first frame's time");
+        let mut inbox = Inbox::default();
+        assert_eq!(reply(&mut inbox, &r), says("W9XYZ ACK"));
+        let e = &inbox.entries[0];
+        assert_eq!((e.kind, e.from.as_str(), e.path.as_str(), e.text.as_str()), (EntryKind::Message, "W9XYZ", "W9XYZ", "HELLO FROM DENMARK"));
+        assert_eq!(e.suggest, "W9XYZ MSG [MESSAGE]");
+        assert_eq!(frames_of("W9XYZ ACK"), fr(&[("Vk64SVBkzsu0", 3)]));
+        // A resend within 30 min counts, the same message in Fast is the same record.
+        let mut again = r.clone();
+        again.utc += 600.0;
+        inbox.take(&again, ME, GRID);
+        assert_eq!((inbox.entries.len(), inbox.entries[0].count), (1, 2));
+        let fast = records(&[("VoxlT-uOHma0", 1), ("UBXUuDtposP+", 4), ("mbiV++++++++", 6)], Submode::Fast, 0.0, 0);
+        assert_eq!((fast[0].cmd.as_str(), fast[0].text.as_str()), (" MSG", "HELLO FROM DENMARK"));
+    }
+
+    #[test]
+    fn e3_relay() {
+        let mut inbox = Inbox::default();
+        let hop1 = one(&[("Vk8lzVBkzsK0", 1), ("iX4+EBNGL7nr", 0), ("zuianGd+++++", 2)], -9);
+        assert_eq!((hop1.from.as_str(), hop1.to.as_str(), hop1.cmd.as_str(), hop1.text.as_str()), ("K2DEF", "W9XYZ", ">", "K1ABC MSG HI THERE"));
+        assert_eq!(reply(&mut inbox, &hop1), None, "not to me");
+        let e = &inbox.entries[0];
+        assert_eq!((e.kind, e.note.as_str(), e.text.as_str()), (EntryKind::InTransit, "relay to you via W9XYZ", "MSG HI THERE"));
+        assert_eq!(relay(&hop1), Hop::Forward("K1ABC>MSG HI THERE *DE* K2DEF".into()));
+
+        let hop2 = one(&[("VoxlT-uOHmK0", 1), ("vTBWJz7rZyn+", 0), ("zR9BCyxIy8u7", 0), ("sF++++++++++", 2)], -9);
+        assert_eq!(hop2.text, "MSG HI THERE *DE* K2DEF");
+        assert_eq!(reply(&mut inbox, &hop2), says("W9XYZ>K2DEF ACK"));
+        let e = &inbox.entries[1];
+        assert_eq!((e.kind, e.from.as_str(), e.path.as_str(), e.text.as_str()), (EntryKind::Message, "K2DEF via W9XYZ", "W9XYZ>K2DEF", "HI THERE *DE* K2DEF"));
+        assert_eq!(e.suggest, "W9XYZ>K2DEF MSG [MESSAGE]");
+        assert_eq!(frames_of("W9XYZ>K2DEF ACK"), fr(&[("Vk64SVBkzsK0", 1), ("iWdk4fuv4WG6", 2)]));
+
+        // At the relay station W9XYZ, the hop-1 record would be forwarded.
+        let mut relay_inbox = Inbox::default();
+        relay_inbox.take(&hop1, "W9XYZ", "EN52");
+        assert_eq!(relay_inbox.previews[0].outcome, Outcome::Forward("K1ABC>MSG HI THERE *DE* K2DEF".into()));
+        // A relayed text without a command, and an ACK coming back.
+        let plain = Record { from: "W9XYZ".into(), to: ME.into(), cmd: ">".into(), text: "GOOD LUCK *DE* K2DEF".into(), utc: 5_000.0, ..Default::default() };
+        assert_eq!(reply(&mut inbox, &plain), says("W9XYZ>K2DEF ACK"));
+        assert_eq!(inbox.entries.last().unwrap().kind, EntryKind::Relayed);
+        let ack = Record { text: "ACK *DE* K2DEF".into(), utc: 6_000.0, ..plain };
+        assert!(matches!(reply(&mut inbox, &ack), Some(Outcome::NoReply(_))));
+        let e = inbox.entries.last().unwrap();
+        assert_eq!((e.kind, e.note.as_str()), (EntryKind::Ack, "your message was acknowledged by K2DEF via W9XYZ"));
+    }
+
+    #[test]
+    fn e4_store_and_forward() {
+        let mut inbox = Inbox::default();
+        let deposit = one(&[("Vk8lzVBkzse0", 1), ("iX4+EBIH3+Qc", 0), ("ns2vDIhNDgaZ", 2)], -9);
+        assert_eq!((deposit.cmd.as_str(), deposit.text.as_str()), (" MSG TO:", "K1ABC SEE YOU AT 1800Z"));
+        assert_eq!(reply(&mut inbox, &deposit), None);
+        let e = &inbox.entries[0];
+        assert_eq!((e.kind, e.note.as_str(), e.text.as_str()), (EntryKind::Overheard, "K2DEF asked W9XYZ to store for you", "SEE YOU AT 1800Z"));
+        // What W9XYZ answers K2DEF.
+        let mut w9 = Inbox::default();
+        w9.take(&deposit, "W9XYZ", "EN52");
+        assert_eq!(w9.previews[0].outcome, Outcome::Reply("K2DEF ACK".into()));
+        assert_eq!((w9.held[0].to.as_str(), w9.held[0].from.as_str(), w9.held[0].text.as_str()), ("K1ABC", "K2DEF", "SEE YOU AT 1800Z"));
+
+        let hb = one(&[("VoxlT-uOHnqJ", 1), ("vTA7BTAV++++", 2)], -9);
+        assert_eq!((hb.cmd.as_str(), hb.extra.as_str(), hb.text.as_str()), (" HEARTBEAT SNR", "-12", "MSG ID 42"));
+        assert!(matches!(reply(&mut inbox, &hb), Some(Outcome::NoReply(_))), "HEARTBEAT SNR is not answered");
+        let w = &inbox.entries[1];
+        assert_eq!((w.kind, w.note.as_str(), w.suggest.as_str()), (EntryKind::Waiting, "W9XYZ holds message 42 for you", "W9XYZ QUERY MSG 42"));
+        assert_eq!(frames_of(&w.suggest), fr(&[("Vk64SVBkzsi0", 1), ("vTDqkYMf3+++", 2)]));
+
+        let fetched = one(&[("VoxlT-uOHma0", 1), ("s03+Z8EmN9gK", 0), ("xNk3abcUTfR+", 0), ("vH8CK+++++++", 2)], -9);
+        assert_eq!(fetched.text, "SEE YOU AT 1800Z FROM K2DEF");
+        assert_eq!(reply(&mut inbox, &fetched), says("W9XYZ ACK"));
+        let d = &inbox.entries[2];
+        assert_eq!((d.kind, d.note.as_str()), (EntryKind::Delivered, "originally from K2DEF"));
+        assert!(inbox.entries[1].closed, "the Waiting entry is closed");
+    }
+
+    #[test]
+    fn e5_query_msgs() {
+        let mut inbox = Inbox::default();
+        let deposit = Record { from: "K2DEF".into(), to: ME.into(), cmd: " MSG TO:".into(), text: "W9XYZ MEET AT 1800Z".into(), ..Default::default() };
+        assert_eq!(reply(&mut inbox, &deposit), says("K2DEF ACK"));
+        assert_eq!((inbox.held[0].id, inbox.held[0].to.as_str(), inbox.held[0].text.as_str()), (1, "W9XYZ", "MEET AT 1800Z"));
+
+        let q = one(&[("VoxlT-uOHmm0", 3)], -9);
+        assert_eq!(q.cmd, " QUERY MSGS");
+        assert_eq!(reply(&mut inbox, &q), says("W9XYZ YES MSG ID 1"));
+        assert_eq!(frames_of("W9XYZ YES MSG ID 1"), fr(&[("Vk64SVBkzti0", 1), ("vTA7BO7+++++", 2)]));
+        assert_eq!(reply(&mut Inbox::default(), &q), says("W9XYZ NO"));
+        assert_eq!(frames_of("W9XYZ NO"), fr(&[("Vk64SVBkzte0", 3)]));
+
+        let fetch = Record { from: "W9XYZ".into(), to: ME.into(), cmd: " QUERY".into(), text: "MSG 1".into(), utc: 2_000.0, ..Default::default() };
+        let text = "W9XYZ MSG MEET AT 1800Z FROM K2DEF";
+        assert_eq!(reply(&mut inbox, &fetch), says(text));
+        assert_eq!(frames_of(text), fr(&[("Vk64SVBkzsa0", 1), ("-X91s2vDIhM+", 0), ("zmSaippjBnId", 0), ("z0++++++++++", 2)]));
+        // Someone else may not fetch it.
+        let other = Record { from: "N0XYZ".into(), ..fetch.clone() };
+        assert!(matches!(reply(&mut inbox, &other), Some(Outcome::NoReply(_))));
+
+        // All-call: YES only when something is held for the asker.
+        let all = one(&[("Vk8lzVGGOqm0", 3)], -9);
+        assert_eq!((all.from.as_str(), all.to.as_str()), ("K2DEF", "@ALLCALL"));
+        assert_eq!(reply(&mut inbox, &all), Some(Outcome::NoReply("nothing held for K2DEF".into())));
+        let mut w9 = Record { from: "W9XYZ".into(), ..all };
+        w9.utc = 3_000.0;
+        assert_eq!(reply(&mut inbox, &w9), says("W9XYZ YES MSG ID 1"));
+    }
+
+    #[test]
+    fn e6_heartbeat() {
+        let hb = one(&[("3+8PChtXOiZO", 3)], -12);
+        assert_eq!((hb.from.as_str(), hb.to.as_str(), hb.cmd.as_str(), hb.grid.as_str()), ("W9XYZ", "@HB", " HEARTBEAT", "FN31"));
+        let mut inbox = Inbox::default();
+        assert_eq!(reply(&mut inbox, &hb), says("W9XYZ HEARTBEAT SNR -12"));
+        assert!(inbox.previews[0].hb);
+        assert_eq!(frames_of("W9XYZ HEARTBEAT SNR -12"), fr(&[("Vk64SVBkztqJ", 3)]));
+        let again = Record { utc: hb.utc + 600.0, ..hb.clone() };
+        assert_eq!(reply(&mut inbox, &again), Some(Outcome::NoReply("answered this station < 15 min ago".into())));
+        let turbo = Record { submode: Submode::Turbo, from: "N0XYZ".into(), ..hb.clone() };
+        assert!(matches!(reply(&mut inbox, &turbo), Some(Outcome::NoReply(_))));
+        // With E5's held message.
+        let mut held = Inbox::default();
+        held.take(&Record { from: "K2DEF".into(), to: ME.into(), cmd: " MSG TO:".into(), text: "W9XYZ MEET AT 1800Z".into(), ..Default::default() }, ME, GRID);
+        assert_eq!(reply(&mut held, &hb), says("W9XYZ HEARTBEAT SNR -12 MSG ID 1"));
+        assert_eq!(frames_of("W9XYZ HEARTBEAT SNR -12 MSG ID 1"), fr(&[("Vk64SVBkztqJ", 1), ("vTA7BO7+++++", 2)]));
+    }
+
+    #[test]
+    fn e7_query_call_hearing_grid() {
+        let mut inbox = Inbox::default();
+        let q = one(&[("VoxlT-uOHmq0", 1), ("v9PddQN9D0wd", 2)], -9);
+        assert_eq!((q.cmd.as_str(), q.text.as_str()), (" QUERY CALL", "K2DEF"));
+        assert!(matches!(reply(&mut inbox, &q), Some(Outcome::NoReply(_))), "K2DEF not heard");
+        // K2DEF heard at −5 dB, 17 s before the reply is built (one period after the query's last frame).
+        let now = q.end_utc + 15.0;
+        inbox.take(&Record { from: "K2DEF".into(), to: "@HB".into(), cmd: " HEARTBEAT".into(), snr: -5, utc: now - 17.0, ..Default::default() }, ME, GRID);
+        let q = Record { utc: q.utc + 1.0, ..q };
+        assert_eq!(reply(&mut inbox, &q), says("W9XYZ YES -05 (15S)"));
+        assert_eq!(frames_of("W9XYZ YES -05 (15S)"), fr(&[("Vk64SVBkzti0", 1), ("vDIi3IB1W6KP", 2)]));
+
+        let mut inbox = Inbox::default();
+        for c in ["N0XYZ", "K2DEF"] {
+            inbox.take(&Record { from: c.into(), to: "W1AW".into(), cmd: " SNR?".into(), ..Default::default() }, ME, GRID);
+        }
+        let h = one(&[("VoxlT-uOHmC0", 3)], -9);
+        assert_eq!(reply(&mut inbox, &h), says("W9XYZ HEARING K2DEF N0XYZ"));
+        assert_eq!(frames_of("W9XYZ HEARING K2DEF N0XYZ"), fr(&[("Vk64SVBkzsW0", 1), ("iWdk4jojGCG+", 2)]));
+
+        let g = one(&[("VoxlT-uOHmG0", 3)], -9);
+        assert_eq!(reply(&mut inbox, &g), says("W9XYZ GRID FN42"));
+        assert_eq!(frames_of("W9XYZ GRID FN42"), fr(&[("Vk64SVBkzsy0", 1), ("uskC++++++++", 2)]));
+    }
+
+    #[test]
+    fn e8_lost_middle_frame() {
+        assert!(records(&[("Vk8lzVBkzse0", 1), ("ns2vDIhNDgaZ", 2)], Submode::Normal, 0.0, 0).is_empty());
+    }
+
+    #[test]
+    fn e9_compound() {
+        let r = one(&[("AURtg4xDWiD0", 1), ("J+8PCiY-W+KO", 0), ("t0b-tvC+++++", 2)], -9);
+        assert_eq!((r.from.as_str(), r.to.as_str(), r.cmd.as_str(), r.text.as_str()), ("K1ABC/P", "W9XYZ/MM", " MSG", "HI"));
+        let mut mm = Inbox::default();
+        mm.take(&r, "W9XYZ/MM", GRID);
+        assert_eq!(mm.previews[0].outcome, Outcome::Reply("K1ABC/P ACK".into()));
+        let mut plain = Inbox::default();
+        plain.take(&r, "W9XYZ", GRID);
+        assert!(plain.previews.is_empty(), "not to me: no preview");
+        assert_eq!((plain.entries[0].kind, plain.entries[0].note.as_str()), (EntryKind::Message, "sent to W9XYZ/MM"));
+    }
+}

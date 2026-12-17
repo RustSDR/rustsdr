@@ -1,0 +1,867 @@
+//! "What is this signal?": capture the selected VFO with the analyser channel, show the
+//! measurements, and (optionally) ask an AI model to explain them.
+
+use super::theme;
+use crate::app::{App, fmt_hz};
+use eframe::egui::{self, RichText, Stroke, Vec2};
+use sdr_core::Command;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::mpsc::Receiver;
+
+/// Signal ID matches: (title, frequencies and why, folder).
+#[cfg(target_arch = "wasm32")]
+type DbMatches = Vec<(String, String, std::path::PathBuf)>;
+
+/// How long "What is this signal?" waits for a signal to come on.
+const WAIT_MS: f64 = 120_000.0;
+
+pub(crate) enum Ai {
+    Off(String),
+    Running(Receiver<Result<sdr_ai::Analysis, String>>),
+    Done(Result<sdr_ai::Analysis, String>),
+}
+
+pub(crate) struct AnalysisView {
+    freq_hz: f64,
+    pub(crate) vfo: u32,
+    channel: Option<u32>,
+    pub(crate) measurements: Option<Value>,
+    ai: Ai,
+    /// Measured for the Signal ID window ("What is this?"), not for this window.
+    for_sigid: bool,
+    /// Keep re-measuring so the numbers track the signal live (AI explanation paused while on).
+    auto: bool,
+    /// The captured IQ: (sample rate, base64 of interleaved f32), kept if the user saves the signal.
+    pub(crate) iq: Option<(f64, String)>,
+    /// Nothing came on while waiting.
+    timed_out: bool,
+}
+
+/// The AES-256 key for secrets.json, from a password built into RustSDR.
+// shortcut: the password ships with the (open) source, so this stops casual reading and
+// accidental sharing of the file, not someone who has both; the OS keychain would stop that.
+fn secrets_cipher() -> aes_gcm::Aes256Gcm {
+    use aes_gcm::KeyInit;
+    use sha2::Digest;
+    let key = sha2::Sha256::digest(b"RustSDR secrets v1: keys stay on this computer");
+    aes_gcm::Aes256Gcm::new(&key)
+}
+
+/// Encrypts the keys: {"v":1,"nonce":…,"data":…} (AES-256-GCM, base64).
+fn seal(keys: &BTreeMap<String, String>) -> Option<String> {
+    use aes_gcm::aead::Aead;
+    use base64::Engine;
+    let mut nonce = [0u8; 12];
+    getrandom::fill(&mut nonce).ok()?;
+    let plain = serde_json::to_vec(keys).ok()?;
+    let data = secrets_cipher().encrypt((&nonce).into(), plain.as_slice()).ok()?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    serde_json::to_string_pretty(&serde_json::json!({"v": 1, "nonce": b64.encode(nonce), "data": b64.encode(data)})).ok()
+}
+
+/// The keys from secrets.json: encrypted, or the older plain map. None if it can't be read.
+fn open_sealed(text: &str) -> Option<(BTreeMap<String, String>, bool)> {
+    use aes_gcm::aead::Aead;
+    use base64::Engine;
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v["v"] != 1 {
+        return Some((serde_json::from_value(v).ok()?, true));
+    }
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let nonce: [u8; 12] = b64.decode(v["nonce"].as_str()?).ok()?.try_into().ok()?;
+    let data = b64.decode(v["data"].as_str()?).ok()?;
+    let plain = secrets_cipher().decrypt((&nonce).into(), data.as_slice()).ok()?;
+    Some((serde_json::from_slice(&plain).ok()?, false))
+}
+
+/// API keys, pairing codes and tokens: secrets.json next to settings.json, AES-encrypted and
+/// readable by this user alone. An older plain file is encrypted on first load.
+pub(crate) fn load_keys() -> BTreeMap<String, String> {
+    let Some(text) = crate::app::config_dir().and_then(|d| std::fs::read_to_string(d.join("secrets.json")).ok()) else {
+        return BTreeMap::new();
+    };
+    match open_sealed(&text) {
+        Some((keys, plain)) => {
+            if plain {
+                let _ = save_keys(&keys);
+            }
+            keys
+        }
+        None => {
+            // Keep the unreadable file rather than overwrite it on the next save.
+            if let Some(d) = crate::app::config_dir() {
+                let _ = std::fs::rename(d.join("secrets.json"), d.join("secrets.unreadable.json"));
+            }
+            BTreeMap::new()
+        }
+    }
+}
+
+/// Writes secrets.json. Only the App calls this, through [`App::save_secrets`].
+fn save_keys(keys: &BTreeMap<String, String>) -> std::io::Result<()> {
+    let Some(dir) = crate::app::config_dir() else {
+        return Ok(());
+    };
+    let sealed = seal(keys).ok_or_else(|| std::io::Error::other("could not encrypt"))?;
+    std::fs::create_dir_all(&dir)?;
+    // Written whole to a new temp file (so its mode applies), then renamed over the old one.
+    let path = dir.join("secrets.json");
+    let tmp = crate::app::tmp_path(&path);
+    _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    use std::io::Write;
+    opts.open(&tmp)?.write_all(sealed.as_bytes())?;
+    std::fs::rename(&tmp, &path)
+}
+
+impl App {
+    /// Saves the secrets, except in tests and other runs that never loaded them (`audio` off):
+    /// writing there would replace the user's real file with the test's keys.
+    pub(crate) fn save_secrets(&self) -> std::io::Result<()> {
+        if !self.audio_enabled {
+            return Ok(());
+        }
+        save_keys(&self.ai_keys)
+    }
+}
+
+/// The AI model's answer: modulation, how sure, the explanation, candidates and next steps. With
+/// `actionable`, a button to switch to the suggested decoder; returns it when clicked.
+pub(crate) fn show_answer(ui: &mut egui::Ui, r: &sdr_ai::Analysis, actionable: bool) -> Option<(String, Option<f64>)> {
+    let mut apply = None;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(&r.modulation).strong().size(16.0));
+        if !r.encoding.is_empty() {
+            ui.label(
+                RichText::new(format!("· {}", r.encoding))
+                    .color(theme::TEXT_DIM),
+            );
+        }
+        let (rect, bar) =
+            ui.allocate_exact_size(Vec2::new(80.0, 8.0), egui::Sense::hover());
+        bar.on_hover_text("How sure the AI model says it is. Treat it as a hint, not proof.");
+        ui.painter().rect_filled(rect, 0.0, theme::RAISED);
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(
+                rect.min,
+                Vec2::new(80.0 * r.confidence as f32, 8.0),
+            ),
+            0.0,
+            theme::GOOD,
+        );
+        ui.label(
+            RichText::new(format!("{:.0} % sure", r.confidence * 100.0))
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+    });
+    ui.add(egui::Label::new(&r.explanation).wrap());
+    if let Some(d) = &r.decoding {
+        ui.add_space(4.0);
+        let bits = d.frame_bits.map(|n| format!(" · {n:.0}-bit frame")).unwrap_or_default();
+        ui.label(RichText::new(format!("What the bits say{bits}")).color(theme::TEXT_DIM))
+            .on_hover_text("The AI model's reading of the bits RustSDR sliced from the pulses. A best guess: check it against the device's display.");
+        ui.label(RichText::new(&d.summary).strong());
+        if !d.fields.is_empty() {
+            egui::Grid::new(ui.next_auto_id()).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+                for h in ["Field", "Bits", "Raw", "Value"] {
+                    ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM));
+                }
+                ui.end_row();
+                for f in &d.fields {
+                    ui.label(&f.name);
+                    ui.label(RichText::new(&f.bits).monospace());
+                    ui.label(RichText::new(&f.raw).monospace());
+                    ui.label(&f.value);
+                    ui.end_row();
+                }
+            });
+        }
+        if !d.checks.is_empty() {
+            ui.add(egui::Label::new(RichText::new(format!("Checked: {}", d.checks)).small().color(theme::TEXT_DIM)).wrap());
+        }
+    }
+    if !r.likely_protocols.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Could be").color(theme::TEXT_DIM));
+        for p in &r.likely_protocols {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&p.name).strong());
+                ui.label(RichText::new(&p.why).color(theme::TEXT_DIM));
+            });
+        }
+    }
+    if !r.next_steps.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new("To be sure").color(theme::TEXT_DIM));
+        for s in &r.next_steps {
+            ui.label(format!("•  {s}"));
+        }
+    }
+    if actionable && r.suggested_decoder != "none" {
+        ui.add_space(8.0);
+        let label = format!(
+            "Use {}{}",
+            r.suggested_decoder.to_uppercase(),
+            r.suggested_bandwidth_hz
+                .map(|b| format!(" · {}", fmt_hz(b)))
+                .unwrap_or_default()
+        );
+        if ui
+            .add(
+                egui::Button::new(RichText::new(label).strong())
+                    .fill(theme::ACCENT.linear_multiply(0.5)),
+            )
+            .on_hover_text("Switch the analysed receiver to this mode and filter width, or start this decoder")
+            .clicked()
+        {
+            apply = Some((r.suggested_decoder.clone(), r.suggested_bandwidth_hz));
+        }
+    }
+    apply
+}
+
+fn key_name(p: sdr_ai::Provider) -> &'static str {
+    match p {
+        sdr_ai::Provider::Claude => "claude",
+        sdr_ai::Provider::OpenAi => "openai",
+        sdr_ai::Provider::Ollama => "ollama",
+    }
+}
+
+impl App {
+    pub(crate) fn ai_config(&self) -> sdr_ai::Config {
+        let mut c = self.prefs.ai.clone();
+        c.api_key = self
+            .ai_keys
+            .get(key_name(c.provider))
+            .cloned()
+            .unwrap_or_default();
+        c
+    }
+
+    pub(crate) fn ai_ready(&self) -> bool {
+        let c = self.ai_config();
+        // No HTTP client (or threads) in the browser build yet.
+        !cfg!(target_arch = "wasm32")
+            && !c.model().is_empty()
+            && (c.provider == sdr_ai::Provider::Ollama || c.key().is_some())
+    }
+
+    /// Starts capturing the selected VFO for analysis.
+    pub(crate) fn start_analysis(&mut self) {
+        self.start_capture(false);
+    }
+
+    /// Captures the selected VFO: 1.5 s for this window, 3 s (enough for frame periods) for Signal ID.
+    pub(crate) fn start_capture(&mut self, for_sigid: bool) {
+        let Some(c) = self.selected_channel() else {
+            return;
+        };
+        let (vfo, offset, bw) = (c.id, c.offset_hz, c.settings.bandwidth_hz);
+        if let Some(id) = self.analysis.as_ref().and_then(|a| a.channel) {
+            self.rig.engine.send(Command::RemoveChannel { id });
+        }
+        self.rig.engine.send(Command::AddChannel {
+            plugin: "analyser".into(),
+            offset_hz: offset,
+            // Waits up to 2 minutes for the signal to come on, so a burst is caught from its start.
+            settings: json!({
+                "bandwidth_hz": bw.max(5_000.0),
+                "capture_ms": if for_sigid { 3000.0 } else { 1500.0 },
+                "wait_ms": WAIT_MS,
+                "keep_iq": true,
+            }),
+        });
+        if !self.rig.running {
+            self.rig.engine.send(Command::SetRunning(true));
+        }
+        // Carry auto-repeat across captures of the same signal.
+        let auto = !for_sigid && self.analysis.as_ref().is_some_and(|a| a.auto && a.vfo == vfo);
+        self.analysis = Some(AnalysisView {
+            freq_hz: self.rig.center_hz + offset,
+            vfo,
+            channel: None,
+            measurements: None,
+            ai: Ai::Off(String::new()),
+            for_sigid,
+            auto,
+            iq: None,
+            timed_out: false,
+        });
+        self.show_analysis |= !for_sigid;
+    }
+
+    pub(crate) fn on_analyser_added(&mut self, id: u32) {
+        match &mut self.analysis {
+            Some(a) if a.channel.is_none() && a.measurements.is_none() => a.channel = Some(id),
+            // Stale capture (window closed meanwhile).
+            _ => self.rig.engine.send(Command::RemoveChannel { id }),
+        }
+    }
+
+    pub(crate) fn on_analysis(&mut self, source: u32, m: Value) {
+        self.rig.engine.send(Command::RemoveChannel { id: source });
+        let Some(a) = self.analysis.as_mut().filter(|a| a.channel == Some(source)) else {
+            return;
+        };
+        a.channel = None;
+        self.analysis_ready(m);
+    }
+
+    /// Shows measurements made elsewhere (a box marked in the waterfall) with their IQ.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn show_measured(&mut self, freq_hz: f64, m: Value, iq: Option<(f64, String)>) {
+        if let Some(id) = self.analysis.take().and_then(|a| a.channel) {
+            self.rig.engine.send(Command::RemoveChannel { id });
+        }
+        self.analysis = Some(AnalysisView {
+            freq_hz,
+            vfo: self.rig.selected.unwrap_or(0),
+            channel: None,
+            measurements: None,
+            ai: Ai::Off(String::new()),
+            for_sigid: false,
+            auto: false,
+            iq,
+            timed_out: false,
+        });
+        self.show_analysis = true;
+        self.tabs.active = Some("analysis");
+        self.analysis_ready(m);
+    }
+
+    /// The current analysis's measurements arrived: show them and ask the AI.
+    fn analysis_ready(&mut self, m: Value) {
+        let ready = self.ai_ready();
+        let cfg = self.ai_config();
+        let Some(a) = self.analysis.as_mut() else {
+            return;
+        };
+        if a.for_sigid {
+            let hz = a.freq_hz;
+            a.measurements = Some(m.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            self.sigid_measured(hz, &m);
+            #[cfg(target_arch = "wasm32")]
+            let _ = hz;
+            return;
+        }
+        a.measurements = Some(m.clone());
+        let auto = a.auto;
+        a.ai = if auto {
+            Ai::Off("Auto-repeat on; turn it off for an AI explanation.".into())
+        } else if ready {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (freq, meas) = (a.freq_hz, m);
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(sdr_ai::analyse(&cfg, freq, &meas));
+                ctx.request_repaint();
+            });
+            Ai::Running(rx)
+        } else {
+            Ai::Off(format!(
+                "Add a {} key in ☰ › Settings › AI analysis to get an explanation.",
+                cfg.provider.label()
+            ))
+        };
+        // Keep measuring the same signal while auto-repeat is on.
+        if auto {
+            self.start_capture(false);
+        }
+    }
+
+    /// The capture's IQ arrives just before its measurements.
+    pub(crate) fn on_analysis_iq(&mut self, source: u32, p: Value) {
+        if let Some(a) = self.analysis.as_mut().filter(|a| a.channel == Some(source))
+            && let (Some(rate), Some(b64)) = (p["rate_hz"].as_f64(), p["cf32"].as_str())
+        {
+            a.iq = Some((rate, b64.to_string()));
+        }
+    }
+
+    /// Nothing came on in the waiting time.
+    pub(crate) fn on_analysis_timeout(&mut self, source: u32) {
+        self.rig.engine.send(Command::RemoveChannel { id: source });
+        if let Some(a) = self.analysis.as_mut().filter(|a| a.channel == Some(source)) {
+            (a.channel, a.timed_out, a.auto) = (None, true, false);
+            #[cfg(not(target_arch = "wasm32"))]
+            if a.for_sigid {
+                self.sigid.measuring = false;
+            }
+        }
+    }
+
+    pub(crate) fn analysis_window(&mut self, ctx: &egui::Context) {
+        if !self.show_analysis {
+            return;
+        }
+        if let Some(Ai::Running(rx)) = self.analysis.as_ref().map(|a| &a.ai)
+            && let Ok(r) = rx.try_recv()
+        {
+            self.analysis.as_mut().unwrap().ai = Ai::Done(r);
+        }
+        let mut open = true;
+        self.managed_window(
+            ctx,
+            "analysis",
+            "🔬  What is this signal?",
+            &mut open,
+            [640.0, 560.0],
+            |app, ui| app.analysis_body(ui),
+        );
+        if !open {
+            self.show_analysis = false;
+            if let Some(id) = self.analysis.take().and_then(|a| a.channel) {
+                self.rig.engine.send(Command::RemoveChannel { id });
+            }
+        }
+    }
+
+    fn analysis_body(&mut self, ui: &mut egui::Ui) {
+        // Signal ID database matches for the measurement, looked up automatically:
+        // None = no measurement yet (or the web build), Some(None) = no database.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (db, downloading) = {
+            let m = self.analysis.as_ref().and_then(|a| a.measurements.clone().map(|m| (a.freq_hz, m)));
+            (m.map(|(hz, m)| self.sigid_matches(hz, &m, 5)), self.sigid_downloading())
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (db, downloading): (Option<Option<DbMatches>>, bool) = (None, false);
+        let mut download = false;
+        let Some(a) = &self.analysis else {
+            ui.label("Select a receiver on a signal, then press Analyse.");
+            return;
+        };
+        let mut apply = None;
+        let mut again = false;
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut classify = false;
+        let mut set_auto = None;
+        let mut lookup = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(fmt_hz(a.freq_hz))
+                        .monospace()
+                        .size(18.0)
+                        .strong(),
+                );
+                let Some(m) = &a.measurements else {
+                    if a.timed_out {
+                        ui.label(RichText::new("Nothing came on in 2 minutes.").strong());
+                        ui.label(RichText::new("Check the receiver is on the signal, or press Listen again when it is about to transmit (press the remote, key the radio).").color(theme::TEXT_DIM));
+                        if ui.button("↻  Listen again").clicked() {
+                            again = true;
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Waiting for the signal to come on (up to 2 minutes)…");
+                        });
+                        ui.label(RichText::new("A signal that is already on is measured at once. One that comes and goes (a remote, a sensor, someone talking) is recorded from just before it starts, for 1.5 s.").small().color(theme::TEXT_DIM));
+                    }
+                    return;
+                };
+                theme::section(ui, "Measured here");
+                ui.label(
+                    RichText::new(m["local_guess"].as_str().unwrap_or("?"))
+                        .strong()
+                        .size(15.0),
+                );
+                if let Ok(meas) =
+                    serde_json::from_value::<sdr_ch_analyser::Measurements>(m.clone())
+                {
+                    for c in sdr_ch_analyser::classify(a.freq_hz, &meas) {
+                        ui.label(
+                            RichText::new(format!("• {}  ({:.0}%)", c.name, c.confidence * 100.0))
+                                .color(theme::TEXT_DIM),
+                        )
+                        .on_hover_text(c.why);
+                    }
+                }
+                if let Some(db) = &db {
+                    theme::section(ui, "In the signal database");
+                    match db {
+                        None if downloading => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Downloading the signal database… matches appear here when it is done.");
+                            });
+                        }
+                        None => {
+                            ui.add(egui::Label::new(RichText::new("Download the Signal Identification Wiki database once (about 300 MB) and every signal you measure is matched against it automatically.").color(theme::TEXT_DIM)).wrap());
+                            if ui.button("⬇  Download the signal database").on_hover_text("Fetches the database from GitHub now; nothing is downloaded until you press this").clicked() {
+                                download = true;
+                            }
+                        }
+                        Some(v) if v.is_empty() => {
+                            ui.label(RichText::new("Nothing in the database fits these measurements.").color(theme::TEXT_DIM));
+                        }
+                        Some(v) => {
+                            ui.label(RichText::new("Closest by frequency, width and repetition; click one for its waterfall picture and sound.").small().color(theme::TEXT_DIM));
+                            for (title, detail, dir) in v {
+                                if ui.selectable_label(false, RichText::new(title).strong()).on_hover_text("Show it in Signal ID").clicked() {
+                                    lookup = Some((m.clone(), Some(dir.clone())));
+                                }
+                                ui.label(RichText::new(detail).small().color(theme::TEXT_DIM));
+                            }
+                            if ui.button("🔎  All matches and filters").on_hover_text("Open Signal ID with these measurements as the filter").clicked() {
+                                lookup = Some((m.clone(), None));
+                            }
+                        }
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        theme::section(ui, "Classify it yourself");
+                        ui.add(egui::Label::new(RichText::new("Keep it in My signals with its waterfall picture, a sound clip, this recording (IQ) and these measurements, then give it a name and a description. Your own signals are matched first next time.").color(theme::TEXT_DIM)).wrap());
+                        if ui.button("💾  Save to My signals").clicked() {
+                            classify = true;
+                        }
+                    }
+                    theme::section(ui, "Measurements");
+                }
+                let num = |k: &str| m[k].as_f64();
+                egui::Grid::new("meas")
+                    .num_columns(2)
+                    .spacing([16.0, 4.0])
+                    .show(ui, |ui| {
+                        let mut row = |k: &str, tip: &str, v: String| {
+                            ui.label(RichText::new(k).color(theme::TEXT_DIM)).on_hover_text(tip);
+                            ui.label(v);
+                            ui.end_row();
+                        };
+                        if let Some(v) = num("snr_db") {
+                            row("Signal above noise", "Signal-to-noise ratio: how far the signal stands above the background noise. Below about 10 dB the other numbers get unreliable.", format!("{v:.0} dB"));
+                        }
+                        if let Some(v) = num("occupied_bw_hz") {
+                            row("Occupied bandwidth", "How wide the signal is: the range that holds most of its power.", fmt_hz(v));
+                        }
+                        if let Some(v) = num("symbol_rate_baud") {
+                            row("Symbol rate", "How many symbols (on/off pulses or tone changes) the signal sends per second.", format!("{v:.0} baud"));
+                        }
+                        if let Some(v) = num("fsk_shift_hz") {
+                            row("FSK shift", "Distance between the tones of a frequency-shift keyed signal.", fmt_hz(v));
+                        }
+                        if let Some(v) = num("duty_cycle") {
+                            row("On time", "Share of the time the signal is transmitting. Low values mean short bursts.", format!("{:.0} %", v * 100.0));
+                        }
+                        if let Some(v) = num("envelope_depth") {
+                            let s = if v < 0.1 { format!("constant ({v:.2})") } else { format!("varies ({v:.2})") };
+                            row("Envelope", "How much the signal's strength varies while on. Near zero is constant-envelope (FM, FSK, PSK); higher means amplitude carries information (AM, OOK).", s);
+                        }
+                        if let Some(v) = m["bursts"].as_u64().filter(|&v| v > 0) {
+                            row("Bursts", "How many separate on/off bursts were seen in the capture.", v.to_string());
+                        }
+                        if let Some(p) = m["acf_ms"].as_array().and_then(|a| a.first()).and_then(Value::as_f64) {
+                            row("Frame period", "How often the signal repeats itself — the spacing of its frames or packets.", format!("{p:.1} ms"));
+                        }
+                        let clusters = |k: &str| {
+                            m[k].as_array()
+                                .map(|c| {
+                                    c.iter()
+                                        .map(|c| {
+                                            format!(
+                                                "{:.0} µs ×{}",
+                                                c["us"].as_f64().unwrap_or(0.0),
+                                                c["count"]
+                                            )
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                })
+                                .unwrap_or_default()
+                        };
+                        let marks = clusters("mark_us");
+                        if !marks.is_empty() {
+                            row("Pulse lengths", "The most common lengths of the 'on' pulses, with how often each was seen.", marks);
+                        }
+                        let gaps = clusters("gap_us");
+                        if !gaps.is_empty() {
+                            row("Gap lengths", "The most common lengths of the pauses between pulses, with how often each was seen.", gaps);
+                        }
+                    });
+                // Mini spectrum.
+                if let Some(bins) = m["spectrum_db"].as_array() {
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width().min(560.0), 70.0),
+                        egui::Sense::hover(),
+                    );
+                    resp.on_hover_text("Close-up spectrum of the signal around the receiver; the width is shown at the top right.");
+                    let p = ui.painter_at(rect);
+                    p.rect_filled(rect, 0.0, theme::BG);
+                    let n = bins.len().max(1) as f32;
+                    let pts: Vec<egui::Pos2> = bins
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            egui::pos2(
+                                rect.left() + rect.width() * (i as f32 + 0.5) / n,
+                                rect.top()
+                                    + rect.height()
+                                        * (-(v.as_f64().unwrap_or(-60.0) as f32) / 60.0)
+                                            .clamp(0.0, 1.0),
+                            )
+                        })
+                        .collect();
+                    p.add(egui::Shape::line(pts, Stroke::new(1.5, theme::ACCENT)));
+                    p.text(
+                        rect.right_top() + Vec2::new(-4.0, 2.0),
+                        egui::Align2::RIGHT_TOP,
+                        format!("±{}", fmt_hz(num("spectrum_span_hz").unwrap_or(0.0) / 2.0)),
+                        egui::FontId::proportional(10.0),
+                        theme::TEXT_DIM,
+                    );
+                }
+
+                theme::section(ui, "AI explanation");
+                match &a.ai {
+                    Ai::Off(why) => {
+                        ui.label(RichText::new(why).color(theme::TEXT_DIM));
+                    }
+                    Ai::Running(_) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(format!(
+                                "Asking {}… (only the numbers above are sent)",
+                                self.prefs.ai.provider.label()
+                            ));
+                        });
+                    }
+                    Ai::Done(Err(e)) => {
+                        ui.label(RichText::new(format!("⚠  {e}")).color(theme::BAD));
+                    }
+                    Ai::Done(Ok(r)) => {
+                        if let Some(x) = show_answer(ui, r, true) {
+                            apply = Some(x);
+                        }
+                    }
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("↻  Analyse again")
+                        .on_hover_text("Measure the signal again, e.g. after retuning or once it transmits again")
+                        .clicked()
+                    {
+                        again = true;
+                    }
+                    let mut auto_now = a.auto;
+                    if ui
+                        .checkbox(&mut auto_now, "Auto-repeat")
+                        .on_hover_text("Keep re-measuring so the numbers track the signal live. The AI explanation is paused while this is on.")
+                        .changed()
+                    {
+                        set_auto = Some(auto_now);
+                    }
+                });
+            });
+        let vfo = a.vfo;
+        if let Some((dec, bw)) = apply {
+            self.apply_suggestion(vfo, &dec, bw);
+        }
+        if let Some(v) = set_auto {
+            if let Some(a) = self.analysis.as_mut() {
+                a.auto = v;
+            }
+            // Turning it on kicks off the repeating loop; on_analysis keeps it going.
+            if v && self.analysis.as_ref().is_some_and(|a| a.channel.is_none()) {
+                again = true;
+            }
+        }
+        if again {
+            self.start_analysis();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if classify {
+            self.sigid_classify();
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = classify;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some((m, pick)) = lookup {
+                let hz = self.analysis.as_ref().map_or(0.0, |a| a.freq_hz);
+                self.sigid_open_match(hz, &m, pick);
+            }
+            if download {
+                self.sigid_download();
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (lookup, download);
+    }
+
+    fn apply_suggestion(&mut self, vfo: u32, decoder: &str, bw: Option<f64>) {
+        use sdr_ch_radio::Mode;
+        let mode = match decoder {
+            "nfm" => Some(Mode::Nfm),
+            "wfm" => Some(Mode::Wfm),
+            "am" => Some(Mode::Am),
+            "usb" => Some(Mode::Usb),
+            "lsb" => Some(Mode::Lsb),
+            "cw" => Some(Mode::Cw),
+            _ => None,
+        };
+        if let Some(mode) = mode
+            && let Some(c) = self.rig.channels.iter().find(|c| c.id == vfo)
+        {
+            let mut s = c.settings.clone();
+            s.mode = mode;
+            s.bandwidth_hz = bw.unwrap_or_else(|| mode.default_bandwidth());
+            self.send_settings(vfo, s);
+            return;
+        }
+        match decoder {
+            "adsb" => self.start_adsb(),
+            other => {
+                let offset = self
+                    .rig
+                    .channels
+                    .iter()
+                    .find(|c| c.id == vfo)
+                    .map(|c| c.offset_hz)
+                    .unwrap_or(0.0);
+                if crate::plugins::has_channel(other) {
+                    self.rig.engine.send(Command::AddChannel {
+                        plugin: other.into(),
+                        offset_hz: offset,
+                        settings: json!({}),
+                    });
+                    self.toast(format!("{} decoder started", other.to_uppercase()), false);
+                } else {
+                    self.toast(
+                        format!(
+                            "The {} decoder is not available in this build yet",
+                            other.to_uppercase()
+                        ),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(crate) fn ai_settings(&mut self, ui: &mut egui::Ui) {
+        ui.label("Select a receiver on an unknown signal and press 🔬 Analyse (Decode tab). RustSDR measures it here; an AI model can then explain what it probably is and which decoder to use.");
+        ui.add_space(4.0);
+        ui.label(RichText::new("Privacy: only the measurements (frequency, spectrum shape, pulse timings) are sent, never audio or recordings.").small().color(theme::TEXT_DIM));
+        theme::section(ui, "Provider");
+        for p in sdr_ai::Provider::ALL {
+            let tip = if p == sdr_ai::Provider::Ollama {
+                "Runs a model on your own computer: free and private, needs Ollama installed"
+            } else {
+                "A cloud AI service: needs an API key from the provider below"
+            };
+            if ui
+                .radio(self.prefs.ai.provider == p, p.label())
+                .on_hover_text(tip)
+                .clicked()
+            {
+                self.prefs.ai.provider = p;
+                self.prefs.ai.model.clear();
+            }
+        }
+        let p = self.prefs.ai.provider;
+        egui::Grid::new("ai")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Model");
+                let hint = if p.default_model().is_empty() {
+                    "model name, e.g. from your account".to_string()
+                } else {
+                    p.default_model().to_string()
+                };
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.prefs.ai.model)
+                        .hint_text(hint)
+                        .desired_width(260.0),
+                )
+                .on_hover_text("Which model to ask. Leave empty to use the default shown in grey.");
+                ui.end_row();
+                if p == sdr_ai::Provider::Ollama {
+                    ui.label("Server");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.prefs.ai.ollama_url)
+                            .hint_text("http://localhost:11434")
+                            .desired_width(260.0),
+                    )
+                    .on_hover_text("Address of your Ollama server. Leave empty for Ollama on this computer.");
+                    ui.end_row();
+                } else {
+                    ui.label("API key");
+                    let mut key = self.ai_keys.get(key_name(p)).cloned().unwrap_or_default();
+                    let env = p.key_env().unwrap_or("");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut key)
+                                .password(true)
+                                .hint_text(format!("or set {env}"))
+                                .desired_width(260.0),
+                        )
+                        .on_hover_text(format!("Your secret key from the provider. Saved on this computer only. Leave empty to use the {env} environment variable instead."))
+                        .changed()
+                    {
+                        self.ai_keys
+                            .insert(key_name(p).into(), key.trim().to_string());
+                        if self.save_secrets().is_err() {
+                            self.error("Could not save the API key to settings");
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.add_space(4.0);
+        let status = if self.ai_ready() {
+            ("Ready", theme::GOOD)
+        } else {
+            ("Not set up yet", theme::WARN)
+        };
+        ui.label(RichText::new(status.0).color(status.1));
+        if p == sdr_ai::Provider::Claude {
+            ui.label(RichText::new("Get a key at console.anthropic.com. Keys are stored on this computer only, AES-encrypted and readable by your user alone.").small().color(theme::TEXT_DIM));
+        } else if p != sdr_ai::Provider::Ollama {
+            ui.label(
+                RichText::new(
+                    "Keys are stored on this computer only, AES-encrypted and readable by your user alone.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+        } else {
+            ui.label(
+                RichText::new(
+                    "Runs fully on your computer. Install Ollama and pull a model first.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_round_trip_encrypted() {
+        let keys = BTreeMap::from([("claude".to_string(), "sk-ant-test-123".to_string())]);
+        let sealed = seal(&keys).unwrap();
+        assert!(!sealed.contains("sk-ant"), "key readable in the file: {sealed}");
+        assert_eq!(open_sealed(&sealed), Some((keys.clone(), false)));
+        // The old plain file still reads (and is then re-saved encrypted).
+        assert_eq!(open_sealed(r#"{"claude":"sk-ant-test-123"}"#), Some((keys, true)));
+        // Tampered data is refused, not read as garbage.
+        let mut v: Value = serde_json::from_str(&sealed).unwrap();
+        v["data"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        assert_eq!(open_sealed(&v.to_string()), None);
+    }
+}

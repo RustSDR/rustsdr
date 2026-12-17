@@ -1,0 +1,328 @@
+//! Proves the plugin contract end to end with a fake device and a fake channel plugin.
+
+use sdr_core::{Command, Complex32, Device, DeviceInfo, Event, PluginEvent, Result};
+use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, DevicePlugin, Registry, RxChannel, RxChannelPlugin, test_rx_channel};
+use sdr_session::{Engine, Session};
+use serde_json::{Value, json};
+use std::f64::consts::TAU;
+
+/// Emits a unit tone `TONE_HZ` above the tuned frequency.
+const TONE_HZ: f64 = 100_000.0;
+
+struct ToneDevice {
+    info: DeviceInfo,
+    rate: f64,
+    freq: f64,
+    phase: f64,
+}
+
+impl Device for ToneDevice {
+    fn info(&self) -> &DeviceInfo {
+        &self.info
+    }
+    fn sample_rate(&self) -> f64 {
+        self.rate
+    }
+    fn set_sample_rate(&mut self, hz: f64) -> Result<()> {
+        self.rate = hz;
+        Ok(())
+    }
+    fn frequency(&self) -> f64 {
+        self.freq
+    }
+    fn set_frequency(&mut self, hz: f64) -> Result<()> {
+        self.freq = hz;
+        Ok(())
+    }
+    fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+        for s in buf.iter_mut() {
+            *s = Complex32::from_polar(1.0, self.phase as f32);
+            self.phase = (self.phase + TAU * TONE_HZ / self.rate) % TAU;
+        }
+        Ok(buf.len())
+    }
+}
+
+struct FakeDevices;
+
+impl DevicePlugin for FakeDevices {
+    fn id(&self) -> &'static str {
+        "fake"
+    }
+    fn enumerate(&self) -> Vec<DeviceInfo> {
+        vec![DeviceInfo { driver: "fake".into(), id: "0".into(), label: "Tone".into() }]
+    }
+    fn open(&self, info: &DeviceInfo) -> Result<Box<dyn Device>> {
+        Ok(Box::new(ToneDevice { info: info.clone(), rate: 1_000_000.0, freq: 100e6, phase: 0.0 }))
+    }
+}
+
+/// Reports mean power of each block; `gain` scales it, `stereo` outputs (I, Q) frames as audio.
+struct PowerMeter {
+    gain: f32,
+    stereo: bool,
+}
+
+impl RxChannel for PowerMeter {
+    fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
+        if iq.is_empty() {
+            return;
+        }
+        assert!(self.gain >= 0.0, "negative gain"); // a decoder bug, for the panic test
+        let p = self.gain * iq.iter().map(|s| s.norm_sqr()).sum::<f32>() / iq.len() as f32;
+        out.events.push(PluginEvent { source: 0, kind: "power".into(), payload: json!(p) });
+        if self.stereo {
+            out.audio.extend(iq.iter().flat_map(|s| [s.re, s.im]));
+        } else {
+            out.audio.extend(iq.iter().map(|s| s.re));
+        }
+        out.stereo = self.stereo;
+    }
+    fn audio_rate(&self) -> Option<f64> {
+        Some(50_000.0)
+    }
+    fn settings(&self) -> Value {
+        json!({ "gain": self.gain, "stereo": self.stereo })
+    }
+    fn set_settings(&mut self, v: Value) -> Result<()> {
+        self.gain = v.get("gain").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+        self.stereo = v.get("stereo").and_then(Value::as_bool).unwrap_or(false);
+        Ok(())
+    }
+}
+
+struct PowerMeterPlugin;
+
+impl RxChannelPlugin for PowerMeterPlugin {
+    fn descriptor(&self) -> ChannelDescriptor {
+        ChannelDescriptor { id: "power", name: "Power meter", min_sample_rate: 50_000.0 }
+    }
+    fn create(&self, settings: Value, _input_rate: f64) -> Result<Box<dyn RxChannel>> {
+        let mut ch = PowerMeter { gain: 1.0, stereo: false };
+        ch.set_settings(settings)?;
+        Ok(Box::new(ch))
+    }
+}
+
+/// A wideband channel: runs on anything from 50 kS/s but can use up to 400 kS/s.
+struct WidePlugin;
+
+impl RxChannelPlugin for WidePlugin {
+    fn descriptor(&self) -> ChannelDescriptor {
+        ChannelDescriptor { id: "wide", name: "Wide", min_sample_rate: 50_000.0 }
+    }
+    fn max_sample_rate(&self) -> Option<f64> {
+        Some(400_000.0)
+    }
+    fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
+        PowerMeterPlugin.create(settings, input_rate)
+    }
+}
+
+fn session() -> Session {
+    let mut reg = Registry::default();
+    reg.add_device(FakeDevices);
+    reg.add_rx_channel(PowerMeterPlugin);
+    reg.add_rx_channel(WidePlugin);
+    let mut s = Session::new(reg);
+    s.handle(Command::OpenDevice { driver: "fake".into(), id: "0".into() });
+    s.handle(Command::SetRunning(true));
+    s
+}
+
+fn last_power(events: &[Event], id: u32) -> f64 {
+    events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::Plugin(p) if p.source == id && p.kind == "power" => p.payload.as_f64(),
+            _ => None,
+        })
+        .expect("power event")
+}
+
+#[test]
+fn fake_channel_passes_conformance() {
+    test_rx_channel(&PowerMeterPlugin);
+}
+
+#[test]
+fn channel_on_tone_sees_it_and_channel_off_tone_does_not() {
+    let mut s = session();
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: Value::Null });
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: -200_000.0, settings: Value::Null });
+    let added: Vec<u32> = s.drain_events().iter().filter_map(|e| if let Event::ChannelAdded { id, .. } = e { Some(*id) } else { None }).collect();
+    assert_eq!(added, [1, 2]);
+
+    let mut audio = Vec::new();
+    for _ in 0..5 {
+        audio = s.pump(20_000);
+    }
+    let ev = s.drain_events();
+    assert!(last_power(&ev, 1) > 0.95, "on-tone power {}", last_power(&ev, 1));
+    assert!(last_power(&ev, 2) < 1e-3, "off-tone power {}", last_power(&ev, 2));
+    // 20 000 samples at 1 MS/s decimated 20x to 50 kS/s.
+    assert!(audio.iter().all(|a| a.rate == 50_000.0 && a.samples.len().abs_diff(1000) <= 1));
+}
+
+#[test]
+fn a_channel_that_panics_is_removed_and_the_others_keep_running() {
+    let mut s = session();
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: json!({ "gain": -1.0 }) });
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: Value::Null });
+    s.drain_events();
+    s.pump(20_000);
+    let ev = s.drain_events();
+    assert!(ev.iter().any(|e| matches!(e, Event::Error(m) if m.contains("negative gain"))), "{ev:?}");
+    assert!(ev.contains(&Event::ChannelRemoved { id: 1 }));
+    s.pump(20_000);
+    assert!(last_power(&s.drain_events(), 2) > 0.95);
+}
+
+#[test]
+fn wideband_channel_gets_the_highest_rate_up_to_its_max() {
+    test_rx_channel(&WidePlugin);
+    let mut s = session();
+    s.handle(Command::AddChannel { plugin: "wide".into(), offset_hz: 0.0, settings: Value::Null });
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: 0.0, settings: Value::Null });
+    // 1 MS/s: wide decimates by 3 (333 kS/s <= 400 kS/s), power by 20 (its minimum).
+    s.pump(300_000);
+    let lens = |a: Vec<sdr_session::ChannelAudio>| a.iter().map(|a| a.samples.len()).collect::<Vec<_>>();
+    assert_eq!(lens(s.pump(300_000)), [100_000, 15_000]);
+    // At 300 kS/s the wide channel runs undecimated.
+    s.handle(Command::SetSampleRate { hz: 300_000.0 });
+    s.pump(30_000);
+    assert_eq!(lens(s.pump(30_000)), [30_000, 5_000]);
+}
+
+#[test]
+fn non_integer_rate_ratio_is_accepted_and_spectrum_flows() {
+    let mut s = session();
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: Value::Null });
+    s.handle(Command::SetSampleRate { hz: 1_234_567.0 });
+    for _ in 0..10 {
+        s.pump(50_000);
+    }
+    let ev = s.drain_events();
+    assert!(!ev.iter().any(|e| matches!(e, Event::Error(_))), "{ev:?}");
+    assert!(last_power(&ev, 1) > 0.95);
+    assert!(ev.iter().any(|e| matches!(e, Event::Spectrum { db, .. } if db.len() == 2048)));
+}
+
+#[test]
+fn a_rate_rounded_just_under_the_minimum_is_accepted() {
+    // The MSi2500 reports 2047999.95 for 2.048 MS/s; same shape, scaled to the 50 kS/s minimum.
+    let mut s = session();
+    s.handle(Command::SetSampleRate { hz: 49_999.99 });
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: 0.0, settings: Value::Null });
+    s.pump(10_000);
+    let ev = s.drain_events();
+    assert!(!ev.iter().any(|e| matches!(e, Event::Error(_))), "{ev:?}");
+}
+
+#[test]
+fn settings_and_errors_flow_through_events() {
+    let mut s = session();
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: 0.0, settings: json!({ "gain": 2.0 }) });
+    s.handle(Command::SetChannelSettings { id: 1, settings: json!({ "gain": 3.0 }) });
+    s.handle(Command::AddChannel { plugin: "nope".into(), offset_hz: 0.0, settings: Value::Null });
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: 600_000.0, settings: Value::Null });
+    // Below the channel's minimum rate: rejected, device rate unchanged.
+    s.handle(Command::SetSampleRate { hz: 10_000.0 });
+    assert_eq!(s.sample_rate(), Some(1_000_000.0));
+
+    let ev = s.drain_events();
+    assert!(ev.contains(&Event::ChannelSettings { id: 1, settings: json!({ "gain": 3.0, "stereo": false }) }));
+    let errors = ev.iter().filter(|e| matches!(e, Event::Error(_))).count();
+    assert_eq!(errors, 3, "{ev:?}");
+
+    // Commands and events cross the web-worker / REST boundary as JSON.
+    let cmd = Command::SetFrequency { hz: 145.5e6 };
+    let back: Command = serde_json::from_str(&serde_json::to_string(&cmd).unwrap()).unwrap();
+    assert_eq!(back, cmd);
+}
+
+#[test]
+fn engine_mixes_mono_and_stereo_channels_into_stereo_frames() {
+    for stereo in [false, true] {
+        let mut s = session();
+        s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: json!({ "stereo": stereo }) });
+        let mut engine = Engine::from_session(s);
+        let mix = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = mix.clone();
+        engine.set_audio(Box::new(move |m| sink.lock().unwrap().extend_from_slice(m)));
+        engine.step(0.05);
+        let mix = mix.lock().unwrap();
+        // 0.05 s at 50 kS/s = 2500 frames, two samples each.
+        assert!(mix.len().abs_diff(5000) <= 4, "{}", mix.len());
+        // The channel sees its tone at 0 Hz: I = 1, Q = 0.
+        let f = &mix[mix.len() - 2..];
+        if stereo {
+            assert!((f[0] - 1.0).abs() < 1e-3 && f[1].abs() < 1e-3, "{f:?}");
+        } else {
+            assert!((f[0] - 1.0).abs() < 1e-3 && f[0] == f[1], "{f:?}");
+        }
+    }
+}
+
+#[test]
+fn channel_tap_gets_only_its_channel_and_the_mix_is_unchanged() {
+    let mut s = session();
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: json!({}) });
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: 0.0, settings: json!({ "stereo": true }) });
+    let mut engine = Engine::from_session(s);
+    let mix = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = mix.clone();
+    engine.set_audio(Box::new(move |m| sink.lock().unwrap().extend_from_slice(m)));
+    let tapped = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let t = tapped.clone();
+    engine.set_channel_tap(1, Some(Box::new(move |a| t.lock().unwrap().push((a.id, a.rate, a.stereo, a.samples)))));
+    engine.step(0.05);
+    {
+        let got = tapped.lock().unwrap();
+        assert!(!got.is_empty() && got.iter().all(|(id, rate, stereo, _)| *id == 1 && *rate == 50_000.0 && !stereo));
+        let n: usize = got.iter().map(|g| g.3.len()).sum();
+        assert!(n.abs_diff(2500) <= 2, "{n}");
+        // Channel 1 sits on the tone: I = 1.
+        assert!((got.last().unwrap().3.last().unwrap() - 1.0).abs() < 1e-3);
+        assert!(mix.lock().unwrap().len().abs_diff(5000) <= 4);
+    }
+    engine.set_channel_tap(1, None);
+    let before = tapped.lock().unwrap().len();
+    engine.step(0.05);
+    assert_eq!(tapped.lock().unwrap().len(), before);
+}
+
+#[test]
+fn a_device_returned_after_close_is_dropped() {
+    let mut s = session();
+    let dev = s.take_device().expect("lent");
+    s.handle(Command::CloseDevice);
+    s.return_device(dev);
+    s.handle(Command::SetRunning(true));
+    assert!(s.take_device().is_none(), "closed while lent: must not come back");
+
+    let mut s = session();
+    let dev = s.take_device().expect("lent");
+    s.return_device(dev);
+    assert!(s.take_device().is_some(), "a normal return is kept");
+}
+
+#[test]
+fn opening_or_closing_a_source_removes_every_channel_newest_first() {
+    let mut s = session();
+    for _ in 0..2 {
+        s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: Value::Null });
+    }
+    s.drain_events();
+    s.handle(Command::OpenDevice { driver: "fake".into(), id: "0".into() });
+    let removed = |ev: Vec<Event>| ev.iter().filter_map(|e| if let Event::ChannelRemoved { id } = e { Some(*id) } else { None }).collect::<Vec<_>>();
+    assert_eq!(removed(s.drain_events()), [2, 1]);
+    s.pump(20_000);
+    assert!(!s.drain_events().iter().any(|e| matches!(e, Event::Plugin(_))), "no channel left running");
+
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: Value::Null });
+    s.drain_events();
+    s.handle(Command::CloseDevice);
+    assert_eq!(removed(s.drain_events()), [3]);
+}

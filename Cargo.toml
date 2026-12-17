@@ -1,0 +1,106 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "plugins/*/*", "adapters/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/RustSDR/rustsdr"
+# Dependencies (egui 0.38, walkers, parlance) need at least 1.96; only 1.98 (rust-toolchain.toml) is tested.
+rust-version = "1.98"
+
+[workspace.dependencies]
+sdr-core = { path = "crates/sdr-core" }
+sdr-dsp = { path = "crates/sdr-dsp" }
+sdr-plugin-api = { path = "crates/sdr-plugin-api" }
+num-complex = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# DSP runs in real time even in debug builds (tests and `cargo run` pace by the wall clock).
+[profile.dev.package.sdr-dsp]
+opt-level = 3
+[profile.dev.package.ft8]
+opt-level = 3
+[profile.dev.package.wspr]
+opt-level = 3
+[profile.dev.package.sdr-ch-wspr]
+opt-level = 3
+
+# The FSK text decoders' tests decode tens of seconds of IQ.
+[profile.dev.package.sdr-ch-fsk]
+opt-level = 3
+
+[profile.dev.package.sdr-ch-atv]
+opt-level = 3
+
+# OFDM, Viterbi and RS decode whole multiplexes in the tests and the demo radio's scan.
+[profile.dev.package.sdr-ch-dvbt]
+opt-level = 3
+
+# Viterbi and the PSK demodulator also pace with real time; their tests decode seconds of IQ.
+[profile.dev.package.sdr-ch-wxsat]
+opt-level = 3
+
+# Viterbi over a 10240-symbol frame and the BPSK demod pace with real time in the demo.
+[profile.dev.package.sdr-ch-stdc]
+opt-level = 3
+
+# The demo radio generates its band in real time; keep it smooth in debug builds too.
+[profile.dev.package.sdr-dev-demo]
+opt-level = 3
+# The drone-link classifier (FFT autocorrelation, LoRa dechirping) runs per detected signal.
+[profile.dev.package.sdr-session]
+opt-level = 3
+
+# FCCH/SCH/BCCH demodulation and the LTE PSS search run in real time; their tests decode seconds of IQ.
+[profile.dev.package.sdr-ch-cellscan]
+opt-level = 3
+
+# The 4-FSK correlators and Viterbi decoders run per sample; tests decode seconds of IQ.
+[profile.dev.package.sdr-ch-dmr]
+opt-level = 3
+
+# Speech synthesis (a 256-point DFT pair per 20 ms frame and stream) must keep up in debug builds.
+[profile.dev.package.sdr-vocoder]
+opt-level = 3
+
+# MSK and D8PSK demodulation pace with real time; the tests decode seconds of IQ.
+[profile.dev.package.sdr-ch-acars]
+opt-level = 3
+
+# Z-Wave, wM-Bus, BLE and 802.15.4 demodulators run per sample; tests decode seconds of IQ at up to 4 MS/s.
+[profile.dev.package.sdr-ch-packets]
+opt-level = 3
+
+# SSTV and fax tests decode minutes of audio.
+[profile.dev.package.sdr-ch-sstv]
+opt-level = 3
+
+# DAB: 2.048 MS/s OFDM, Viterbi over every FIC and MSC bit; the tests decode seconds of IQ.
+[profile.dev.package.sdr-ch-dab]
+opt-level = 3
+
+# faad2 (C, built by cc) decodes DAB+ audio live.
+[profile.dev.package.sdr-aac]
+opt-level = 3
+
+# Passive radar: ECA solves and CAF maps over seconds of IQ in the tests and `rustsdr radar`.
+[profile.dev.package.sdr-radar]
+opt-level = 3
+
+# Licence register import parses hundreds of MB of CSV and zip.
+[profile.dev.package.sdr-licences]
+opt-level = 3
+[profile.dev.package.zip]
+opt-level = 3
+[profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+# Every spectrum, the radar and the demo radio's tests run FFTs; unoptimised they starve the UI tests.
+[profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.primal-check]
+opt-level = 3

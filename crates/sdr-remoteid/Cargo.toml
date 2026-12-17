@@ -1,0 +1,11 @@
+[package]
+name = "sdr-remoteid"
+description = "Drone Remote ID (ASTM F3411 / ASD-STAN EN 4709-002) message parser and encoder, and its Bluetooth and Wi-Fi framings."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true

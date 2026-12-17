@@ -1,0 +1,15 @@
+[package]
+name = "sdr-ch-dect"
+description = "DECT / GAP cordless-phone metadata (receive only): base stations (identity hashed), GAP and capabilities, carriers and slots in use, active handsets, signal level and encryption start. No voice, no B-field."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+serde_json.workspace = true
+sdr-ch-packets = { path = "../packets" }

@@ -1,0 +1,16 @@
+[package]
+name = "sdr-ch-aprs"
+description = "APRS / AX.25 1200 baud packet decoder channel (AFSK Bell 202 over FM): positions, messages, status."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

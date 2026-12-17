@@ -1,0 +1,244 @@
+//! Packet decoders for smart-home radios and utility meters, one channel plugin each:
+//! - `zwave`: Z-Wave (ITU-T G.9959) R1 9.6 kbit/s Manchester, R2 40 kbit/s NRZ, R3 100 kbit/s GFSK.
+//! - `wmbus`: Wireless M-Bus (EN 13757-4 / OMS) modes T1, C1 (frame formats A and B) and S1.
+//! - `ble_adv`: Bluetooth LE advertising (1 Mbit/s GFSK, channels 37/38/39).
+//! - `zigbee`: IEEE 802.15.4 2.4 GHz O-QPSK with Zigbee NWK/APS headers.
+//! - `remote_id`: drone Remote ID (ASTM F3411) in BLE adverts; the `ble_adv` receiver reporting
+//!   only `remote_id` events (`ble_adv` sends them too, next to its own).
+//!
+//! Each sends events of its own kind with at least `{protocol, id, crc_ok, summary}`; frames whose
+//! check fails are reported with `crc_ok: false` and no decoded content. Written from the public
+//! specifications only; see docs/specs/packets.md.
+//!
+//! Z-Wave frames are decrypted only with network keys the user enters for their own network,
+//! passed as the channel's settings: `{"keys": {"<HomeID hex>": {"s0": "<32 hex>", "s2_unauth": …,
+//! "s2_auth": …, "s2_access": …}}}`. The settings read back say only which keys are set.
+//!
+//! Privacy: Bluetooth device addresses and 802.15.4 extended (64-bit) addresses are never put in
+//! an event. They become "device #N", numbered in order of first appearance per channel, so a
+//! device can be told apart within one session but not recognised in the next.
+
+pub mod ble;
+pub mod phy;
+pub mod wmbus;
+pub mod zigbee;
+pub mod zwave;
+pub mod zwave_cc;
+pub mod zwave_sec;
+
+use sdr_core::{Error, Result};
+use sdr_plugin_api::{ChannelDescriptor, Registry, RxChannel, RxChannelPlugin};
+use serde_json::{Value, json};
+
+pub fn register(reg: &mut Registry) {
+    for p in [
+        Proto::ZWave,
+        Proto::WMBus,
+        Proto::Ble,
+        Proto::Zigbee,
+        Proto::RemoteId,
+    ] {
+        reg.add_rx_channel(Plugin(p));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Proto {
+    ZWave,
+    WMBus,
+    Ble,
+    Zigbee,
+    RemoteId,
+}
+
+struct Plugin(Proto);
+
+impl RxChannelPlugin for Plugin {
+    fn descriptor(&self) -> ChannelDescriptor {
+        let (id, name, min_sample_rate) = match self.0 {
+            Proto::ZWave => (
+                "zwave",
+                "Z-Wave (868.40 / 908.40 MHz, R3 on 869.85 / 916 MHz)",
+                zwave::MIN_RATE,
+            ),
+            Proto::WMBus => (
+                "wmbus",
+                "Wireless M-Bus meters (T1/C1 868.95 MHz, S1 868.3 MHz)",
+                wmbus::MIN_RATE,
+            ),
+            Proto::Ble => (
+                "ble_adv",
+                "Bluetooth LE advertising (2402/2426/2480 MHz)",
+                ble::MIN_RATE,
+            ),
+            Proto::Zigbee => (
+                "zigbee",
+                "Zigbee / IEEE 802.15.4 (2.4 GHz)",
+                zigbee::MIN_RATE,
+            ),
+            Proto::RemoteId => (
+                "remote_id",
+                "Drone Remote ID over Bluetooth LE (2402/2426/2480 MHz)",
+                ble::MIN_RATE,
+            ),
+        };
+        ChannelDescriptor {
+            id,
+            name,
+            min_sample_rate,
+        }
+    }
+
+    fn create(&self, settings: Value, rate: f64) -> Result<Box<dyn RxChannel>> {
+        check_settings(&settings)?;
+        Ok(match self.0 {
+            Proto::ZWave => Box::new(zwave::Rx::with_settings(rate, &settings)?),
+            Proto::WMBus => {
+                // The owner's meter keys (see `wmbus`).
+                let mut rx = wmbus::Rx::new(rate);
+                rx.set_settings(settings)?;
+                Box::new(rx)
+            }
+            Proto::Ble => Box::new(ble::Rx::new(rate)),
+            Proto::Zigbee => Box::new(zigbee::Rx::new(rate)),
+            Proto::RemoteId => Box::new(ble::Rx::remote_id(rate)),
+        })
+    }
+}
+
+/// No settings: every rate and mode of a protocol runs at once. The app's `{preset}` is ignored.
+/// Z-Wave alone also takes the user's network keys (`zwave_sec::Security::set`).
+fn check_settings(v: &Value) -> Result<()> {
+    if v.is_null() || v.is_object() {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument("settings must be an object".into()))
+    }
+}
+
+fn no_settings() -> Value {
+    json!({})
+}
+
+pub use sdr_plugin_api::Labels;
+
+/// Bytes as hex, for payloads.
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect()
+}
+
+/// Bits (first transmitted first) to bytes, MSB first in each byte.
+pub fn bytes_msb(bits: &[bool]) -> Vec<u8> {
+    bits.as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| c.iter().fold(0, |a, &b| (a << 1) | b as u8))
+        .collect()
+}
+
+/// Bits to bytes, LSB first in each byte (Bluetooth, 802.15.4).
+pub fn bytes_lsb(bits: &[bool]) -> Vec<u8> {
+    bits.as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| c.iter().rev().fold(0, |a, &b| (a << 1) | b as u8))
+        .collect()
+}
+
+/// An event for a frame whose check failed: nothing in it can be trusted.
+fn crc_failed(protocol: &str) -> Value {
+    json!({ "protocol": protocol, "id": "", "crc_ok": false, "summary": "check failed" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conformance() {
+        let mut reg = Registry::default();
+        register(&mut reg);
+        assert_eq!(reg.rx_channels().len(), 5);
+        for p in reg.rx_channels() {
+            sdr_plugin_api::test_rx_channel(p.as_ref());
+        }
+    }
+
+    #[test]
+    fn labels_number_devices_without_keeping_addresses() {
+        let mut l = Labels::default();
+        assert_eq!(l.label(&[1, 2, 3, 4, 5, 6]), "device #1");
+        assert_eq!(l.label(&[6, 5, 4, 3, 2, 1]), "device #2");
+        assert_eq!(l.label(&[1, 2, 3, 4, 5, 6]), "device #1");
+    }
+
+    #[test]
+    fn bit_orders() {
+        let bits = [true, false, false, false, false, false, false, true];
+        assert_eq!(bytes_msb(&bits), [0x81]);
+        let bits = [true, true, false, false, false, false, false, false];
+        assert_eq!(
+            (bytes_msb(&bits), bytes_lsb(&bits)),
+            (vec![0xC0], vec![0x03])
+        );
+    }
+}
+
+/// Real recordings, not committed: `PACKETS_CU8=<file> PACKETS_RATE=1024000 PACKETS_SHIFT=<Hz from
+/// the recording's centre to the channel centre> PACKETS_PLUGIN=zwave cargo test -p sdr-ch-packets -- --ignored --nocapture`.
+#[cfg(test)]
+mod recordings {
+    use super::*;
+    use sdr_core::Complex32;
+    use sdr_plugin_api::ChannelOutput;
+
+    pub fn run(path: &str, rate: f64, shift: f64, plugin: &str) -> Vec<Value> {
+        let raw = std::fs::read(path).expect("recording");
+        let mut iq: Vec<Complex32> = raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| Complex32::new((p[0] as f32 - 127.5) / 128.0, (p[1] as f32 - 127.5) / 128.0))
+            .collect();
+        sdr_dsp::Nco::new(shift, rate).mix(&mut iq);
+        let mut reg = Registry::default();
+        register(&mut reg);
+        let p = reg.rx_channel(plugin).unwrap();
+        let factor = ((rate / p.descriptor().min_sample_rate).floor() as usize).max(1);
+        let mut dec = sdr_dsp::Decimator::new(factor);
+        let mut ch = p.create(Value::Null, rate / factor as f64).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(65_536) {
+            let mut d = Vec::new();
+            dec.process(c, &mut d);
+            ch.process(&d, &mut out);
+        }
+        out.events.into_iter().map(|e| e.payload).collect()
+    }
+
+    #[test]
+    #[ignore]
+    fn recording() {
+        let Ok(path) = std::env::var("PACKETS_CU8") else {
+            return;
+        };
+        let num = |k: &str, d: f64| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(d)
+        };
+        let plugin = std::env::var("PACKETS_PLUGIN").unwrap_or("zwave".into());
+        let ev = run(
+            &path,
+            num("PACKETS_RATE", 1.024e6),
+            num("PACKETS_SHIFT", 0.0),
+            &plugin,
+        );
+        let ok = ev.iter().filter(|e| e["crc_ok"] == true).count();
+        for e in &ev {
+            println!("{e}");
+        }
+        println!("{ok} of {} frames passed their check", ev.len());
+    }
+}

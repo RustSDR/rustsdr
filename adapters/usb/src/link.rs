@@ -1,0 +1,150 @@
+//! Between a synchronous `Device` and the async task that owns the radio in the browser: commands
+//! go one way, sample bytes and errors the other. Plain data behind a mutex, so the `Device` that
+//! holds one stays `Send` while the WebUSB objects live only inside the task.
+
+use std::collections::VecDeque;
+use std::future::poll_fn;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Poll, Waker};
+
+pub struct Link<C>(Arc<Mutex<State<C>>>);
+
+struct State<C> {
+    cmds: VecDeque<C>,
+    waker: Option<Waker>,
+    bytes: VecDeque<u8>,
+    cap: usize,
+    error: Option<String>,
+    closed: bool,
+}
+
+impl<C> Clone for Link<C> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<C> Link<C> {
+    /// Keeps at most `cap` sample bytes: when the reader falls behind, the oldest are dropped.
+    pub fn new(cap: usize) -> Self {
+        Self(Arc::new(Mutex::new(State { cmds: VecDeque::new(), waker: None, bytes: VecDeque::new(), cap, error: None, closed: false })))
+    }
+
+    fn state(&self) -> MutexGuard<'_, State<C>> {
+        self.0.lock().unwrap()
+    }
+
+    fn wake(&self, f: impl FnOnce(&mut State<C>)) {
+        let w = {
+            let mut s = self.state();
+            f(&mut s);
+            s.waker.take()
+        };
+        if let Some(w) = w {
+            w.wake();
+        }
+    }
+
+    pub fn send(&self, cmd: C) {
+        self.wake(|s| s.cmds.push_back(cmd));
+    }
+
+    /// Ends the task: `recv` returns `None` from now on.
+    pub fn close(&self) {
+        self.wake(|s| s.closed = true);
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.state().closed
+    }
+
+    /// The next command, waiting for one; `None` once closed.
+    pub async fn recv(&self) -> Option<C> {
+        poll_fn(|cx| {
+            let mut s = self.state();
+            if s.closed {
+                return Poll::Ready(None);
+            }
+            match s.cmds.pop_front() {
+                Some(c) => Poll::Ready(Some(c)),
+                None => {
+                    s.waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        })
+        .await
+    }
+
+    /// Appends received bytes, dropping the oldest beyond the cap (whole I/Q pairs).
+    pub fn push(&self, data: &[u8]) {
+        let mut s = self.state();
+        s.bytes.extend(data);
+        let over = s.bytes.len().saturating_sub(s.cap).next_multiple_of(2).min(s.bytes.len());
+        s.bytes.drain(..over);
+    }
+
+    /// Moves up to `max` bytes (whole I/Q pairs) into `out`, replacing what it held.
+    pub fn take(&self, max: usize, out: &mut Vec<u8>) {
+        let mut s = self.state();
+        let n = s.bytes.len().min(max) & !1;
+        out.clear();
+        out.extend(s.bytes.drain(..n));
+    }
+
+    /// Reports an error to the reader; the first one is kept until taken.
+    pub fn fail(&self, e: String) {
+        self.state().error.get_or_insert(e);
+    }
+
+    pub fn take_error(&self) -> Option<String> {
+        self.state().error.take()
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::Link;
+
+    #[test]
+    fn commands_in_order_then_none_after_close() {
+        let l = Link::new(16);
+        l.send(1);
+        l.send(2);
+        assert_eq!(pollster::block_on(l.recv()), Some(1));
+        assert_eq!(pollster::block_on(l.recv()), Some(2));
+        let other = l.clone();
+        // Waits for a command sent later from elsewhere.
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            other.send(3);
+        });
+        assert_eq!(pollster::block_on(l.recv()), Some(3));
+        t.join().unwrap();
+        l.send(4);
+        l.close();
+        assert_eq!(pollster::block_on(l.recv()), None);
+    }
+
+    #[test]
+    fn bytes_capped_oldest_first_in_whole_pairs() {
+        let l: Link<()> = Link::new(4);
+        l.push(&[1, 2, 3, 4, 5, 6]);
+        let mut out = Vec::new();
+        l.take(3, &mut out);
+        assert_eq!(out, [3, 4]);
+        l.take(100, &mut out);
+        assert_eq!(out, [5, 6]);
+        l.take(100, &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn first_error_kept_until_taken() {
+        let l: Link<()> = Link::new(4);
+        l.fail("a".into());
+        l.fail("b".into());
+        assert_eq!(l.take_error().as_deref(), Some("a"));
+        assert_eq!(l.take_error(), None);
+    }
+}

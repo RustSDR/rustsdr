@@ -1,0 +1,203 @@
+//! `rustsdr`: the headless frontend. Every subcommand drives the same `Session` the desktop app uses.
+
+mod power;
+mod radar;
+mod activity;
+mod calibrate;
+mod licences;
+mod mcp;
+mod radioid;
+mod remote;
+mod rtltcp;
+mod sigid;
+mod source;
+mod survey;
+mod transmit;
+mod web;
+
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Parser)]
+#[command(name = "rustsdr", version, about = "RustSDR from the command line: list devices, listen, record IQ, serve a web receiver, control it remotely.")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// List connected SDR devices and sound outputs.
+    Devices,
+    /// Demodulate a station and play it (or save it as WAV).
+    ///
+    /// Example: rustsdr listen --device rtlsdr --freq 100.8M --mode wfm
+    Listen {
+        #[command(flatten)]
+        source: source::SourceArgs,
+        #[command(flatten)]
+        radio: source::RadioArgs,
+        #[command(flatten)]
+        interop: source::InteropArgs,
+        /// Write audio to this WAV file instead of playing it.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Stop after this many seconds.
+        #[arg(long)]
+        seconds: Option<f64>,
+        /// Sound output name (see `rustsdr devices`); default: system default.
+        #[arg(long)]
+        output: Option<String>,
+    },
+    /// Record raw IQ samples to a file (.cu8, .cs8, .cs16, .cf32 or .wav).
+    ///
+    /// Example: rustsdr record --device rtlsdr --freq 433.92M --rate 2.048M --seconds 10 --out keyfob.cu8
+    ///
+    /// Several coherent RTL-SDRs (interleaved cf32 + a .json sidecar): rustsdr record --coherent kraken --freq 99.9M --gain 30 --seconds 20 --out fm.cf32
+    Record {
+        #[command(flatten)]
+        source: source::SourceArgs,
+        #[command(flatten)]
+        coherent: radar::CoherentArgs,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 10.0)]
+        seconds: f64,
+    },
+    /// Passive radar on a `record --coherent` file: prints detections and tracks as JSON lines, saves delay-Doppler images.
+    ///
+    /// Example: rustsdr radar fm.cf32 --illuminator fm --cpi 1 --out radar-png --adsb adsb.jsonl --tx 55.68,12.52,250 --rx 55.70,12.40
+    Radar(radar::RadarArgs),
+    /// Run a web receiver: spectrum, waterfall, tuning and live audio in any browser.
+    ///
+    /// Local only by default. To listen from elsewhere, bind to all interfaces
+    /// (--listen 0.0.0.0:8073); a password token is then required and printed at start.
+    Serve {
+        #[command(flatten)]
+        source: source::SourceArgs,
+        #[command(flatten)]
+        radio: source::RadioArgs,
+        #[command(flatten)]
+        interop: source::InteropArgs,
+        #[command(flatten)]
+        web: web::WebArgs,
+    },
+    /// Share a device with other programs (SDR++, gqrx, SDR#, …) as an rtl_tcp server.
+    ///
+    /// Example: rustsdr rtl-tcp --device rtlsdr --listen 0.0.0.0:1234
+    RtlTcp {
+        #[command(flatten)]
+        source: source::SourceArgs,
+        /// Address to listen on. Anyone who can reach it can use the device; 0.0.0.0 opens it to the network.
+        #[arg(long, default_value = "127.0.0.1:1234")]
+        listen: std::net::SocketAddr,
+    },
+    /// Control a running `rustsdr serve` (tune, change mode, gain, …).
+    Remote(remote::RemoteArgs),
+    /// Sweep a frequency range and log its power spectrum (text, rtl_power CSV or a matrix file).
+    ///
+    /// Example: rustsdr power --device rtlsdr --freq 88M:108M --bins 256 --time 1 --format csv --out fm.csv
+    Power(power::PowerArgs),
+    /// Watch a range and log each signal once: when it started, where, how wide, how strong, how long.
+    ///
+    /// Example: rustsdr activity --device rtlsdr --freq 430M:440M --threshold 10 --gap 3 --format csv --out uhf.csv
+    Activity(activity::ActivityArgs),
+    /// Find digital-voice carriers in a band and name their protocol, colour code, NAC or RAN.
+    ///
+    /// Example: rustsdr survey 438M 439M --device rtlsdr --passes 5
+    Survey(survey::SurveyArgs),
+    /// Stream from a device and check it delivers its nominal sample rate without losing samples.
+    ///
+    /// Example: rustsdr test --device rtlsdr --rate 2.4M --seconds 30
+    ///
+    /// Coherent sync accuracy and drift: rustsdr test --coherent 1000,1001 --freq 99.9M --seconds 600
+    Test(power::TestArgs),
+    /// Measure the receiver's clock error (ppm) against GSM or LTE base stations.
+    ///
+    /// Example: rustsdr calibrate --device rtlsdr --band EGSM   (or --freq 935.2M for one channel)
+    Calibrate(calibrate::CalibrateArgs),
+    /// Send a JS8 or FT8/FT4 message through your transceiver (Hamlib rigctld or VOX).
+    ///
+    /// Example: rustsdr transmit --rig 127.0.0.1:4532 --audio-out "USB Audio CODEC" --mode js8 --dial 7.078M --offset 1500 --message "@ALLCALL CQ CQ CQ JO65" --call OZ1ABC --licence amateur
+    /// Add --dry-run to write transmit.wav instead of keying the rig.
+    Transmit(transmit::TransmitArgs),
+    /// Who holds a licence for a frequency (open government registers), or download one.
+    ///
+    /// Example: rustsdr licences download ca   (then: rustsdr licences 156.8M --near 44.65,-63.57)
+    Licences(licences::LicencesArgs),
+    /// Let AI assistants (Claude, ChatGPT, Cursor, VS Code…) use the radio: an MCP server on stdio.
+    ///
+    /// Example (own session): rustsdr mcp --device demo
+    /// Example (control the running app): rustsdr mcp --connect http://127.0.0.1:7357/mcp
+    Mcp(mcp::McpArgs),
+    /// Download RadioID.net's amateur DMR/NXDN ID and repeater lists (only changed ones), or look up an ID.
+    ///
+    /// Example: rustsdr radioid download   then   rustsdr radioid 2620001
+    Radioid(radioid::RadioidArgs),
+    /// Identify a signal with the Signal Identification Wiki database (downloaded once on request).
+    ///
+    /// Example: rustsdr sigid download   then   rustsdr sigid 4625k --bandwidth 3k   or   rustsdr sigid --search buzzer
+    Sigid(sigid::SigidArgs),
+    /// Report on connected USB radios RustSDR cannot use yet, as Markdown to send to the developers
+    /// (or to an AI assistant) so a driver can be written. Close other programs using the radio first.
+    ///
+    /// Example: rustsdr diagnose --out radio-report.md
+    Diagnose {
+        /// Also list USB devices that do not look like radios.
+        #[arg(long)]
+        all: bool,
+        /// Write the report to this file instead of the screen.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+    // Ctrl-C stops long-running commands cleanly (WAV files get finalized, devices closed).
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        flag.store(true, Ordering::Relaxed);
+    });
+    let result = match cli.cmd {
+        Cmd::Devices => source::list_devices(),
+        Cmd::Listen { source, radio, interop, out, seconds, output } => tokio::task::spawn_blocking(move || source::listen(&source, &radio, &interop, out, seconds, output, &stop)).await.expect("listen task"),
+        Cmd::Record { source, coherent, out, seconds } => tokio::task::spawn_blocking(move || match coherent.coherent {
+            Some(_) => radar::open(&source, &coherent).and_then(|mut dev| radar::record(&mut dev, &out, seconds, &stop)),
+            None => source::record(&source, &out, seconds, &stop),
+        }).await.expect("record task"),
+        Cmd::Radar(args) => tokio::task::spawn_blocking(move || radar::radar(&args, &stop)).await.expect("radar task"),
+        Cmd::Serve { source, radio, interop, web } => web::serve(source, radio, interop, web, stop).await,
+        Cmd::RtlTcp { source, listen } => tokio::task::spawn_blocking(move || rtltcp::serve(&source, listen, &stop)).await.expect("rtl_tcp task"),
+        Cmd::Remote(args) => remote::run(args),
+        Cmd::Power(args) => tokio::task::spawn_blocking(move || power::power(&args, &stop)).await.expect("power task"),
+        Cmd::Activity(args) => tokio::task::spawn_blocking(move || activity::run(&args, &stop)).await.expect("activity task"),
+        Cmd::Survey(args) => tokio::task::spawn_blocking(move || survey::run(&args, &stop)).await.expect("survey task"),
+        Cmd::Test(args) => tokio::task::spawn_blocking(move || power::test(&args, &stop)).await.expect("test task"),
+        Cmd::Calibrate(args) => tokio::task::spawn_blocking(move || calibrate::run(&args, &stop)).await.expect("calibrate task"),
+        Cmd::Transmit(args) => tokio::task::spawn_blocking(move || transmit::run(&args, &stop)).await.expect("transmit task"),
+        Cmd::Licences(args) => tokio::task::spawn_blocking(move || licences::run(&args, &stop)).await.expect("licences task"),
+        Cmd::Mcp(args) => tokio::task::spawn_blocking(move || mcp::run(args, &stop)).await.expect("mcp task"),
+        Cmd::Radioid(args) => tokio::task::spawn_blocking(move || radioid::run(&args)).await.expect("radioid task"),
+        Cmd::Sigid(args) => tokio::task::spawn_blocking(move || sigid::run(&args, &stop)).await.expect("sigid task"),
+        Cmd::Diagnose { all, out } => {
+            let report = tokio::task::spawn_blocking(move || sdr_diagnose::report(all)).await.expect("diagnose task");
+            match out {
+                Some(path) => std::fs::write(&path, report).map(|_| eprintln!("Report written to {}", path.display())).map_err(|e| format!("{}: {e}", path.display())),
+                None => {
+                    print!("{report}");
+                    Ok(())
+                }
+            }
+        }
+    };
+    if let Err(e) = result {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}

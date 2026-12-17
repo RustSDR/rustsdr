@@ -1,0 +1,1526 @@
+//! The Sweep tab: three receive-only jobs behind three buttons.
+//! - Sweep this room: borrow the radio (like the Monitor's sweep) and sweep the bands covert
+//!   transmitters use, name each signal (`sdr_session::roomsweep`), list the ones to look closer at,
+//!   and find one by its strength with a meter and a hot/cold beep.
+//! - Save as normal / Compare with normal: a place's normal RF picture in `places/<name>.json`.
+//! - Band monitor (its own tab): every channel of a band from the live spectrum, counting the
+//!   signals of one kind (any, TETRA, narrow FM/DMR, dPMR/NXDN48), alerting when the strongest gets
+//!   closer with `sdr_session::watch::Rising`.
+//!
+//! Levels, frequencies and kinds only: nothing is decoded and no device identity is kept.
+
+use super::space::unix_now;
+use super::theme;
+use crate::app::App;
+use eframe::egui::{self, RichText, Vec2};
+use sdr_core::{Command, Device};
+use sdr_catalog::{Band, SignalKind};
+use sdr_session::activity::noise_floor;
+use sdr_session::classify;
+use super::rings::{Dot, DotState, rings};
+use sdr_session::relate::{Related, relate, summary};
+use sdr_session::roomsweep::{BANDS, Baseline, Change, Found, TRACKERS, ble_kind};
+use sdr_session::sweep::{Integration, SweepConfig, Sweeper, tuning_step};
+use sdr_session::watch::{History, Rising, change_db, smoothed};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+
+/// Passes over every band: about 5 minutes on a Mini SDR or RTL-SDR at 2 MS/s.
+const PASSES: u32 = 20;
+/// New look-closer signals looked at (a short snippet each) per band and pass.
+const SNIPPETS: usize = 8;
+
+/// The band monitor's settings: the preset it came from (`None`: your own range), the range and
+/// channel width, and the kind of signal that counts (by name, from `signal-kinds`). The presets
+/// and kinds are JSON (`config/monitor-bands.json`, `config/signal-kinds.json`, plus your own files
+/// of the same names in the settings folder), read through `sdr_catalog`.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Monitor {
+    pub band: Option<String>,
+    pub lo: f64,
+    pub hi: f64,
+    pub ch_hz: f64,
+    pub kind: String,
+}
+
+impl Monitor {
+    pub(crate) fn from(b: &Band) -> Self {
+        // The user's monitor-bands.json may have the ends swapped or no channel width.
+        Self { band: Some(b.name.clone()), lo: b.lo_hz.min(b.hi_hz), hi: b.lo_hz.max(b.hi_hz), ch_hz: b.channel_hz.max(1e3), kind: b.kind.clone() }
+    }
+    fn name(&self) -> &str {
+        self.band.as_deref().unwrap_or("Your own range")
+    }
+}
+
+impl Default for Monitor {
+    fn default() -> Self {
+        Self::from(&MonitorCatalogue::default().bands[0])
+    }
+}
+
+/// The band presets and signal kinds, and when the user's files were last looked at.
+pub(crate) struct MonitorCatalogue {
+    pub bands: Vec<Band>,
+    pub kinds: Vec<SignalKind>,
+    pub err: Option<String>,
+    checked: f64,
+    stamp: Option<(Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
+}
+
+impl Default for MonitorCatalogue {
+    fn default() -> Self {
+        Self::load(None)
+    }
+}
+
+impl MonitorCatalogue {
+    fn load(user: Option<&dyn sdr_catalog::ConfigSource>) -> Self {
+        let (bands, e1) = sdr_catalog::load::<Band>(&sdr_catalog::Builtin, user, "monitor-bands");
+        let (kinds, e2) = sdr_catalog::load::<SignalKind>(&sdr_catalog::Builtin, user, "signal-kinds");
+        Self { bands, kinds, err: e1.or(e2), checked: 0.0, stamp: None }
+    }
+    /// The kind by name; "Any signal" (always first) when it is not known.
+    pub(crate) fn kind(&self, name: &str) -> &SignalKind {
+        self.kinds.iter().find(|k| k.name == name).unwrap_or(&self.kinds[0])
+    }
+}
+
+const LIMITS: [&str; 5] = [
+    "Devices that only record (and are collected later) send nothing, so no radio sweep can see them: look for them too.",
+    "Some bugs send only now and then, or only when there is sound: leave the Monitor's Watch running overnight.",
+    "Wi-Fi cameras and anything else at 2.4 or 5 GHz is above this radio's range (Mini SDR up to 2 GHz, RTL-SDR up to 1.77 GHz).",
+    "Wi-Fi scanning in RustSDR needs Linux and a monitor-mode Wi-Fi dongle.",
+    "Names come from the frequency and the shape of a signal: a hint, not proof.",
+];
+
+enum Msg {
+    /// What the sweep found so far, the step it is on, and how far it is (0..1).
+    Found(Box<Found>, String, f32),
+    /// A band the radio could not sweep (out of its range).
+    Skipped(String),
+    Done(Option<Box<dyn Device>>, Option<String>),
+}
+
+#[derive(Default)]
+pub(crate) struct RoomSweep {
+    pub(crate) open: bool,
+    run: Option<(Arc<AtomicBool>, Receiver<Msg>)>,
+    found: Found,
+    step: String,
+    progress: f32,
+    skipped: Vec<String>,
+    error: Option<String>,
+    /// App time the last sweep started (Bluetooth devices heard since then count).
+    started: f64,
+    /// Unix time it started, for the report.
+    started_unix: f64,
+    /// "Licensed to …" for look-closer signals, filled when the sweep ends.
+    licensed: BTreeMap<usize, String>,
+    /// The closest Signal ID database entry for look-closer signals, if the database is downloaded.
+    sigid: BTreeMap<usize, String>,
+    /// Look for Bluetooth trackers too.
+    no_bluetooth: bool,
+    place: String,
+    places: Option<Vec<String>>,
+    /// Override of the places folder (tests).
+    places_dir: Option<PathBuf>,
+    /// Save the sweep as normal when it ends.
+    save_when_done: bool,
+    /// Comparing with this place's normal (place, its picture).
+    compare: Option<(String, Baseline)>,
+    /// Tune radio: the frequency, and its level and the noise floor from the latest spectrum.
+    find: Option<f64>,
+    /// Hot/cold beep while tuned (off unless ticked).
+    find_beep: bool,
+    find_level: Option<(f32, f32)>,
+    /// Tune here once the radio is back.
+    tune: Option<f64>,
+    last_beep: f64,
+    beep: Option<(sdr_audio::AudioOut, sdr_audio::Producer<f32>)>,
+    watch: Option<BandWatch>,
+    /// What the band monitor watches, and its presets.
+    pub(crate) mon: Monitor,
+    pub(crate) cat: MonitorCatalogue,
+    /// Radio band, Bluetooth or Wi-Fi; and the Bluetooth/Wi-Fi watch.
+    pub(crate) mon_source: super::devmon::Source,
+    pub(crate) dev: Option<super::devmon::DevWatch>,
+    /// The "Band monitor" tab is open.
+    pub(crate) monitor_open: bool,
+    /// The sample rate before the watch raised it, put back when it stops.
+    monitor_prev_rate: Option<f64>,
+    /// The AI's view of a flagged signal, by its frequency.
+    ai: BTreeMap<String, super::analysis::Ai>,
+    /// The report as rings instead of a list.
+    rings: bool,
+    /// The inner tab shown: 0 Room, 1 Places, 2 Band monitor, 3 This computer.
+    page: usize,
+    /// How each found signal relates to another (`sdr_session::relate`), worked out as the sweep reports.
+    rel: Related,
+}
+
+struct BandWatch {
+    history: History,
+    rule: Rising,
+    /// Strongest channel in the latest spectrum: (Hz, dB above the floor).
+    strongest: Option<(f64, f32)>,
+    alerts: u32,
+    /// Every 25 kHz channel heard so far, by its number in the band.
+    channels: BTreeMap<i64, Chan>,
+    /// Unix time the watch started: the first spectra still show the old tuning.
+    started: f64,
+    /// Wider than the radio sees at once: swept (Activity's sweep feeds it) instead of live.
+    swept: bool,
+}
+
+impl BandWatch {
+    fn new(swept: bool) -> Self {
+        Self { history: History::default(), rule: Rising::new(10.0, 60.0), strongest: None, alerts: 0, channels: BTreeMap::new(), started: unix_now(), swept }
+    }
+}
+
+/// One TETRA channel's strength, dB above the noise.
+#[derive(Default)]
+struct Chan {
+    /// Now: rises at once, falls slowly (handsets send in bursts).
+    level: f32,
+    peak: f32,
+    /// Unix time it was last above the detection threshold.
+    heard: f64,
+    /// One level per second, the last 70 s, for the trend.
+    samples: Vec<(f64, f32)>,
+}
+
+impl Chan {
+    fn add(&mut self, t: f64, above: f32) {
+        self.level = if above > self.level { above } else { 0.9 * self.level + 0.1 * above };
+        self.peak = self.peak.max(above);
+        if above > HEARD_DB {
+            self.heard = t;
+        }
+        if self.samples.last().is_none_or(|s| t - s.0 >= 1.0) {
+            self.samples.push((t, self.level));
+            if self.samples.len() > 70 {
+                self.samples.remove(0);
+            }
+        }
+    }
+
+    /// Change over the last ~10 s.
+    fn trend(&self, t: f64) -> Option<f32> {
+        let old = self.samples.iter().rev().find(|s| t - s.0 >= 10.0)?;
+        Some(self.level - old.1)
+    }
+}
+
+/// A desktop notification: macOS Notification Centre or Linux notify-send; nothing elsewhere or
+/// when it fails. Our own fixed text only, so quoting is simple.
+pub(crate) fn system_notice(title: &str, text: &str) {
+    let clean = |s: &str| s.replace(['"', '\\'], "");
+    #[cfg(target_os = "macos")]
+    let cmd = std::process::Command::new("osascript")
+        .arg("-e")
+        .arg(format!("display notification \"{}\" with title \"RustSDR\" subtitle \"{}\"", clean(text), clean(title)))
+        .spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cmd = std::process::Command::new("notify-send").args(["RustSDR: ".to_string() + &clean(title), clean(text)]).spawn();
+    #[cfg(any(target_os = "macos", all(unix, not(target_os = "macos"))))]
+    if let Ok(mut c) = cmd {
+        // Reap it off the UI thread.
+        std::thread::spawn(move || c.wait());
+    }
+    #[cfg(not(unix))]
+    let _ = (title, text, clean);
+}
+
+/// One row per swept band, each 100 kHz slice coloured by how much stronger it is now than its
+/// strongest in the normal picture: amber from +5 dB, red from +10. Hover for the numbers.
+fn diff_strip(ui: &mut egui::Ui, base: &Baseline, found: &Found) {
+    let bins = base.bin_changes(found);
+    if bins.is_empty() {
+        return;
+    }
+    ui.label(RichText::new("Louder than normal, by frequency (amber +5 dB, red +10 dB):").small().color(theme::TEXT_DIM));
+    let font = egui::FontId::proportional(10.0);
+    for (name, lo, hi) in BANDS {
+        let row: Vec<&(f64, f32)> = bins.iter().filter(|b| b.0 >= lo && b.0 < hi).collect();
+        if row.is_empty() {
+            continue;
+        }
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), egui::Sense::hover());
+        let label_w = 150.0;
+        let strip = egui::Rect::from_min_max(rect.min + Vec2::new(label_w, 2.0), rect.max - Vec2::new(0.0, 2.0));
+        let p = ui.painter();
+        p.text(rect.left_center(), egui::Align2::LEFT_CENTER, name.split(':').next().unwrap_or(name), font.clone(), theme::TEXT_DIM);
+        p.rect_filled(strip, 0.0, egui::Color32::BLACK);
+        let x = |hz: f64| strip.left() + ((hz - lo) / (hi - lo)) as f32 * strip.width();
+        for &&(start, d) in &row {
+            let col = if d >= 10.0 { theme::BAD } else if d >= 5.0 { theme::WARN } else { continue };
+            p.rect_filled(egui::Rect::from_x_y_ranges(x(start)..=x(start + 100e3).max(x(start) + 1.0), strip.y_range()), 0.0, col);
+        }
+        if let Some(pos) = resp.hover_pos().filter(|q| strip.contains(*q)) {
+            let hz = lo + ((pos.x - strip.left()) / strip.width()) as f64 * (hi - lo);
+            let near = row.iter().min_by(|a, b| (a.0 + 50e3 - hz).abs().total_cmp(&(b.0 + 50e3 - hz).abs()));
+            if let Some(&&(start, d)) = near {
+                resp.on_hover_text_at_pointer(format!("{:.1}–{:.1} MHz\n{d:+.0} dB against its strongest in the normal picture", start / 1e6, (start + 100e3) / 1e6));
+            }
+        }
+    }
+}
+
+/// How wide a signal is: the channel's bins (`ch`, dB) within 8 dB of its peak, in Hz.
+fn occupied_hz(ch: &[f32], peak: f32, bin_hz: f64) -> f64 {
+    ch.iter().filter(|&&d| d >= peak - 8.0).count() as f64 * bin_hz
+}
+
+/// A channel's level, dB above `floor`, counting only signals whose width suits `kind`: the
+/// average of the bins within 8 dB of the peak, which plain noise leaves a few dB up while one noisy bin can be 15 dB up. 0 when nothing of that kind is there.
+fn level(ch: &[f32], floor: f32, bin_hz: f64, kind: &SignalKind) -> f32 {
+    let peak = ch.iter().copied().fold(f32::MIN, f32::max);
+    if ch.is_empty() || !kind.fits(occupied_hz(ch, peak, bin_hz)) {
+        return 0.0;
+    }
+    let near: Vec<f32> = ch.iter().copied().filter(|&d| d >= peak - 8.0).collect();
+    (near.iter().sum::<f32>() / near.len() as f32 - floor).max(0.0)
+}
+
+/// A channel counts as heard when its signal averages this far above the noise (plain noise
+/// averages a few dB up over the bins near its peak).
+const HEARD_DB: f32 = 8.0;
+
+fn date(unix: f64) -> String {
+    chrono::DateTime::from_timestamp(unix as i64, 0).map_or_else(String::new, |d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+}
+
+/// A file name for a place: letters, digits, spaces, '-' and '_' only.
+fn file_name(place: &str) -> String {
+    let s: String = place.chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect();
+    if s.trim().is_empty() { "place".into() } else { s.trim().into() }
+}
+
+/// Sweeps every band `PASSES` times (or until `stop`), sending what it found after each band.
+fn worker(lent: Receiver<Box<dyn Device>>, stop: Arc<AtomicBool>, tx: Sender<Msg>, ctx: egui::Context) {
+    let Ok(mut dev) = lent.recv() else {
+        _ = tx.send(Msg::Done(None, Some("No radio is open.".into())));
+        return;
+    };
+    let tuned = dev.frequency();
+    let rate = dev.sample_rate();
+    let mut sweepers: Vec<Option<Sweeper>> = BANDS
+        .iter()
+        .map(|b| {
+            let mut cfg = SweepConfig::new(b.1, b.2, 512);
+            cfg.integration = Integration::Spectra(64);
+            Sweeper::new(cfg, rate).ok()
+        })
+        .collect();
+    let mut found = Found::default();
+    let total = (PASSES as usize * BANDS.len()) as f32;
+    'all: for pass in 0..PASSES {
+        for (b, band) in BANDS.iter().enumerate() {
+            if stop.load(Ordering::Relaxed) {
+                break 'all;
+            }
+            let Some(sw) = &mut sweepers[b] else { continue };
+            let rows = match sw.sweep(dev.as_mut()) {
+                Ok(r) => r,
+                Err(e) => {
+                    sweepers[b] = None;
+                    _ = tx.send(Msg::Skipped(format!("{}: {e}", band.0)));
+                    continue;
+                }
+            };
+            let new = found.add(b, &rows);
+            // A short snippet of each new look-closer signal says what kind it looks like.
+            let look: Vec<usize> = new.into_iter().filter(|&i| !found.name(i).normal).take(SNIPPETS).collect();
+            for i in look {
+                let (hz, width) = (found.signals[i].center_hz(), found.signals[i].width_hz());
+                if let Ok(iq) = classify::snippet(dev.as_mut(), hz) {
+                    let f = classify::features(&iq, rate, width);
+                    found.signals[i].hint = Some(classify::classify(&f, width, 0));
+                }
+            }
+            let step = format!("Pass {} of {PASSES}: {}", pass + 1, band.0);
+            let done = (pass as usize * BANDS.len() + b + 1) as f32 / total;
+            if tx.send(Msg::Found(Box::new(found.clone()), step, done)).is_err() {
+                break 'all;
+            }
+            ctx.request_repaint();
+        }
+        if sweepers.iter().all(Option::is_none) {
+            break;
+        }
+    }
+    let err = sweepers.iter().all(Option::is_none).then(|| "The radio could not sweep any of the bands.".to_string());
+    _ = dev.set_frequency(tuned);
+    _ = tx.send(Msg::Done(Some(dev), err));
+    ctx.request_repaint();
+}
+
+impl App {
+    /// Points the places folder somewhere else (for UI tests, so they never write the user's files).
+    #[doc(hidden)]
+    pub fn set_places_dir(&mut self, dir: PathBuf) {
+        self.rig.sweep.places_dir = Some(dir);
+        self.rig.sweep.places = None;
+    }
+
+    pub(crate) fn open_sweep(&mut self) {
+        self.rig.sweep.open = true;
+    }
+
+    fn places_dir(&self) -> Option<PathBuf> {
+        self.rig.sweep.places_dir.clone().or_else(|| crate::app::config_dir().map(|d| d.join("places")))
+    }
+
+    fn place_path(&self) -> Option<PathBuf> {
+        Some(self.places_dir()?.join(format!("{}.json", file_name(&self.rig.sweep.place))))
+    }
+
+    /// Starting one monitor stops the others (Activity, Room sweep, Band monitor, Tune radio), so
+    /// only one uses the radio at a time. A stopped sweep hands the radio back a moment later;
+    /// the engine keeps the next one's request until then.
+    pub(crate) fn stop_monitors(&mut self) {
+        self.stop_activity();
+        self.stop_room_sweep();
+        if self.rig.sweep.watch.is_some() {
+            self.monitor_toggle();
+        }
+        let s = &mut self.rig.sweep;
+        (s.dev, s.find) = (None, None);
+        self.rig.activity.restart = false;
+    }
+
+    fn start_room_sweep(&mut self) {
+        if self.rig.sweep.run.is_some() {
+            return;
+        }
+        self.stop_monitors();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lent = self.rig.engine.lend_device();
+        let (flag, ctx) = (stop.clone(), self.ctx.clone());
+        crate::engine::spawn_worker("room sweep", tx, ctx, |e| Msg::Done(None, Some(e)), move |tx, ctx| worker(lent, flag, tx, ctx));
+        // Off in tests: no Bluetooth permission prompt there.
+        if !self.rig.sweep.no_bluetooth && self.audio_enabled && self.drones.bt.is_none() {
+            self.drones.bt = Some(sdr_bluetooth::Scanner::start());
+        }
+        let s = &mut self.rig.sweep;
+        (s.run, s.error, s.found, s.progress) = (Some((stop, rx)), None, Found::default(), 0.0);
+        (s.started, s.started_unix, s.step) = (self.now, unix_now(), "Starting…".into());
+        s.skipped.clear();
+        s.licensed.clear();
+        s.sigid.clear();
+    }
+
+    fn stop_room_sweep(&mut self) {
+        if let Some((stop, _)) = &self.rig.sweep.run {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Bluetooth kinds heard since the sweep started, and how many of each.
+    fn bt_counts(&self) -> BTreeMap<String, u32> {
+        let mut out = BTreeMap::new();
+        for (p, t) in self.drones.ble.values() {
+            if *t >= self.rig.sweep.started {
+                *out.entry(ble_kind(p).to_string()).or_insert(0) += 1;
+            }
+        }
+        out
+    }
+
+    fn save_normal(&mut self) {
+        let s = &mut self.rig.sweep;
+        if s.run.is_some() || s.found.passes.iter().all(|&p| p == 0) {
+            s.save_when_done = true;
+            if s.run.is_none() {
+                s.compare = None;
+                self.start_room_sweep();
+            }
+            return;
+        }
+        let bt = self.bt_counts();
+        let s = &self.rig.sweep;
+        let base = Baseline::new(&s.found, bt, s.started_unix);
+        let place = s.place.clone();
+        let Some(path) = self.place_path() else { return };
+        let res = std::fs::create_dir_all(path.parent().unwrap_or(&path))
+            .and_then(|_| crate::app::write_atomic(&path, &serde_json::to_vec_pretty(&base).unwrap_or_default()));
+        match res {
+            Ok(()) => self.toast(format!("Saved as normal for {place}"), false),
+            Err(e) => self.error(format!("Could not write {}: {e}", path.display())),
+        }
+        self.rig.sweep.places = None;
+    }
+
+    fn compare_normal(&mut self) {
+        let Some(path) = self.place_path() else { return };
+        let place = self.rig.sweep.place.clone();
+        let base = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Baseline>(&b).map_err(|e| e.to_string()));
+        match base {
+            Ok(b) => {
+                self.rig.sweep.compare = Some((place, b));
+                self.rig.sweep.save_when_done = false;
+                self.start_room_sweep();
+            }
+            Err(e) => self.toast(format!("No normal saved for {place} yet ({e}): sweep there and press Save as normal first."), true),
+        }
+    }
+
+    /// Your own `monitor-bands.json` / `signal-kinds.json` (settings folder), re-read when they
+    /// change. Not in tests (they run without sound), so tests see the built-in lists only.
+    fn monitor_catalogue(&mut self) {
+        let now = unix_now();
+        let s = &mut self.rig.sweep;
+        if !self.audio_enabled || now - s.cat.checked < 2.0 {
+            return;
+        }
+        s.cat.checked = now;
+        let Some(dir) = crate::app::config_dir() else { return };
+        let folder = sdr_catalog::Folder(dir);
+        let mtime = |n: &str| std::fs::metadata(folder.path(n)).and_then(|m| m.modified()).ok();
+        let stamp = (mtime("monitor-bands"), mtime("signal-kinds"));
+        if s.cat.stamp == Some(stamp) {
+            return;
+        }
+        s.cat = MonitorCatalogue::load(Some(&folder));
+        (s.cat.checked, s.cat.stamp) = (now, Some(stamp));
+    }
+
+    /// "✏ My bands…": creates `monitor-bands.json` with an example if it is missing and shows it.
+    fn edit_monitor_bands(&mut self) {
+        let Some(path) = crate::app::config_dir().map(|d| sdr_catalog::Folder(d).path("monitor-bands")) else { return };
+        if !path.exists() {
+            let _ = path.parent().map(std::fs::create_dir_all);
+            if let Err(e) = std::fs::write(&path, sdr_catalog::EXAMPLE_BANDS) {
+                return self.toast(format!("Could not create {}: {e}", path.display()), true);
+            }
+        }
+        crate::ui::channel_lists::reveal(&path);
+    }
+
+    /// Tests: "Your own range" `lo`–`hi` Hz, 200 channels, any signal (the band list is a combo box).
+    pub fn monitor_range(&mut self, lo: f64, hi: f64) {
+        self.rig.sweep.mon = Monitor { band: None, lo, hi, ch_hz: ((hi - lo) / 200.0).max(1e3), kind: "Any signal".into() };
+    }
+
+    /// The Monitor's channel `c` (its number in the band): its level over the last ~10 s, dB above
+    /// the noise, and whether it rose 6 dB or more within the last minute (the getting-closer
+    /// rule, per channel, from its one-a-second levels).
+    pub(crate) fn monitor_channel(&self, c: i64) -> Option<(f32, bool)> {
+        let ch = self.rig.sweep.watch.as_ref()?.channels.get(&c)?;
+        let now = unix_now();
+        let within = |secs: f64| ch.samples.iter().filter(move |s| now - s.0 <= secs).map(|s| s.1);
+        let low = within(60.0).reduce(f32::min);
+        Some((within(10.0).fold(ch.level, f32::max), low.is_some_and(|l| ch.level - l >= 6.0)))
+    }
+
+    /// The Monitor is sweeping its band (the radio is lent to the sweep).
+    pub(crate) fn monitor_sweeping(&self) -> bool {
+        self.rig.sweep.watch.as_ref().is_some_and(|w| w.swept)
+    }
+
+    /// Tests: the band the spectrum shows instead of the radio's view while the Monitor sweeps.
+    pub fn swept_view(&self) -> Option<(f64, f64)> {
+        self.rig.sweep_view
+    }
+
+    /// Whether the range fits in what the radio sees at once (then it is watched live). Drone
+    /// links always sweep: labelling a signal needs the radio itself.
+    fn monitor_fits(&self) -> bool {
+        let width = self.rig.sweep.mon.hi - self.rig.sweep.mon.lo;
+        let rates = &self.rig.sample_rates;
+        !self.rig.activity.links && if rates.is_empty() { self.rig.rate >= width } else { rates.iter().any(|&r| r >= width) }
+    }
+
+    pub(crate) fn monitor_toggle(&mut self) {
+        let s = &mut self.rig.sweep;
+        if let Some(w) = s.watch.take() {
+            if w.swept {
+                self.stop_activity();
+            } else {
+                if let Some(hz) = s.monitor_prev_rate.take() {
+                    self.rig.engine.send(Command::SetSampleRate { hz });
+                    // Now, not when the engine confirms: a restart right after compares with it.
+                    self.rig.rate = hz;
+                }
+                self.activity_live_stop();
+            }
+            return;
+        }
+        // Starting stops every other user of the radio (decoders and monitors).
+        self.stop_decoders();
+        if !self.monitor_fits() {
+            // The previous sweep still has the radio: start once it is handed back.
+            if self.activity_running() {
+                self.rig.activity.restart = true;
+                return;
+            }
+            (self.rig.activity.lo, self.rig.activity.hi) = (self.rig.sweep.mon.lo, self.rig.sweep.mon.hi);
+            self.start_activity();
+            self.rig.sweep.watch = Some(BandWatch::new(true));
+            // Queued until the sweep hands the radio back, so it comes back on the band.
+            self.rig.engine.send(Command::SetFrequency { hz: (self.rig.sweep.mon.lo + self.rig.sweep.mon.hi) / 2.0 });
+            return;
+        }
+        let s = &mut self.rig.sweep;
+        // Wide enough for the whole band if the radio can, else its widest (4 MS/s on a Mini SDR).
+        let (lo, hi) = (s.mon.lo, s.mon.hi);
+        let rates = &self.rig.sample_rates;
+        let best = rates.iter().copied().filter(|&r| r >= hi - lo).reduce(f64::min).or_else(|| rates.iter().copied().reduce(f64::max));
+        if let Some(r) = best.filter(|&r| r > self.rig.rate) {
+            s.monitor_prev_rate = Some(self.rig.rate);
+            self.rig.engine.send(Command::SetSampleRate { hz: r });
+        }
+        let s = &mut self.rig.sweep;
+        s.watch = Some(BandWatch::new(false));
+        let (lo, hi) = (s.mon.lo, s.mon.hi);
+        self.rig.engine.send(Command::SetFrequency { hz: (lo + hi) / 2.0 });
+        self.rig.view.center = 0.0;
+        self.activity_live_start(lo, hi);
+    }
+
+    /// The sweep stopped (Stop, an error, or a signal clicked to tune to): the watch ends with
+    /// it, or starts again if a new sweep was waiting for the radio.
+    pub(crate) fn monitor_sweep_ended(&mut self, again: bool) {
+        if self.rig.sweep.watch.as_ref().is_some_and(|w| w.swept) {
+            self.rig.sweep.watch = None;
+        }
+        if again && self.rig.sweep.monitor_open {
+            self.monitor_toggle();
+        }
+    }
+
+    /// A short tone (hot/cold for Tune radio, and the band monitor's alert); nothing without sound output.
+    fn sweep_beep(&mut self, pitch: f32, secs: f32) {
+        if !self.audio_enabled {
+            return;
+        }
+        let rate = sdr_ch_radio::AUDIO_RATE as f32;
+        let s = &mut self.rig.sweep;
+        if s.beep.is_none() {
+            s.beep = sdr_audio::start(rate as u32, 1.0, self.audio_output.as_deref()).ok();
+        }
+        let Some((_, p)) = &mut s.beep else { return };
+        let n = ((secs * rate) as usize).min(p.slots() / 2);
+        for i in 0..n {
+            let t = i as f32 / rate;
+            let v = 0.25 * (1.0 - t / secs) * (std::f32::consts::TAU * pitch * t).sin();
+            _ = p.push(v);
+            _ = p.push(v);
+        }
+    }
+
+    /// Every spectrum frame: Tune radio's level, and the band monitor.
+    pub(crate) fn sweep_feed(&mut self, center: f64, rate: f64, db: &[f32]) {
+        let s = &mut self.rig.sweep;
+        if (s.find.is_none() && s.watch.is_none()) || db.is_empty() {
+            return;
+        }
+        let n = db.len();
+        let bin = |hz: f64| (((hz - center) / rate + 0.5) * n as f64).clamp(0.0, n as f64) as usize;
+        let floor = noise_floor(db);
+        // Leave out the radio's DC spike in the middle of a live spectrum; a sweep's middle is a real channel.
+        let swept = s.watch.as_ref().is_some_and(|w| w.swept);
+        // `hi` may be past the spectrum (a frequency off its edge): clamp it.
+        let peak = |lo: usize, hi: usize| (lo..hi.min(n)).filter(|k| swept || k.abs_diff(n / 2) > 3).max_by(|&a, &b| db[a].total_cmp(&db[b]));
+        if let Some(hz) = s.find {
+            let k = peak(bin(hz - 10e3), bin(hz + 10e3) + 1);
+            s.find_level = k.map(|k| (db[k], floor));
+        }
+        let mut alert = None;
+        if let Some(w) = &mut s.watch {
+            let (lo, hi, step) = (s.mon.lo, s.mon.hi, s.mon.ch_hz);
+            let kind = s.cat.kind(&s.mon.kind).clone();
+            let now = unix_now();
+            // Each channel the radio covers: its strongest bin.
+            let (a, b) = (lo.max(center - rate / 2.0), hi.min(center + rate / 2.0));
+            let (first, last) = (((a - lo) / step).ceil() as i64, ((b - lo) / step).floor() as i64 - 1);
+            let bin_hz = rate / n as f64;
+            let mut best: Option<(f64, f32)> = None;
+            for c in (first..=last).filter(|_| now - w.started >= 2.0) {
+                let f = lo + c as f64 * step;
+                let (k0, k1) = (bin(f), bin(f + step).max(bin(f) + 1));
+                if peak(k0, k1).is_some() {
+                    // A signal of another kind counts as no signal on this channel.
+                    let above = level(&db[k0..k1], floor, bin_hz, &kind);
+                    if above > HEARD_DB || w.channels.contains_key(&c) {
+                        w.channels.entry(c).or_default().add(now, above);
+                    }
+                    if above > 0.0 && best.is_none_or(|b| above > b.1) {
+                        best = Some((f + step / 2.0, above));
+                    }
+                }
+            }
+            if now - w.started >= 2.0 {
+                let above = best.map_or(0.0, |b| b.1);
+                w.history.add(now, floor + above, above > HEARD_DB);
+                w.strongest = best;
+                if let Some(rise) = w.rule.check(&w.history) {
+                    w.alerts += 1;
+                    alert = Some(rise);
+                }
+            }
+        }
+        if self.rig.sweep.watch.as_ref().is_some_and(|w| !w.swept) {
+            self.activity_live(center, rate, db);
+        }
+        if let Some(rise) = alert {
+            let at = self.rig.sweep.watch.as_ref().and_then(|w| w.strongest).map_or(String::new(), |(hz, _)| format!(" on {:.4} MHz", hz / 1e6));
+            let kind = &self.rig.sweep.cat.kind(&self.rig.sweep.mon.kind).name;
+            let what = if kind == "Any signal" { "A transmitter".to_string() } else { format!("A {kind} transmitter") };
+            self.toast(format!("🚨  {what} is getting closer{at}: {rise:.0} dB stronger within a minute"), false);
+            self.sweep_beep(1200.0, 0.4);
+            // Also outside the app (not in tests, which run without sound).
+            if self.audio_enabled {
+                system_notice(&format!("{what} is getting closer"), &format!("{rise:.0} dB stronger within a minute{at}"));
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+            }
+        }
+    }
+
+    /// Polls the sweep (also while the tab is closed or in the background, so the radio comes
+    /// back). Draws nothing.
+    pub(crate) fn sweep_poll(&mut self) {
+        let mut done = None;
+        let s = &mut self.rig.sweep;
+        let mut found = false;
+        if let Some((_, rx)) = &s.run {
+            for msg in rx.try_iter() {
+                match msg {
+                    Msg::Found(f, step, p) => (s.found, s.step, s.progress, found) = (*f, step, p, true),
+                    Msg::Skipped(why) => s.skipped.push(why),
+                    Msg::Done(dev, err) => done = Some((dev, err)),
+                }
+            }
+        }
+        if found {
+            // Related signals and spurs; swept band by band, so no single radio centre, but each band's tuning step.
+            let rate = self.rig.rate;
+            let steps: Vec<(f64, f64, f64)> = BANDS.iter().filter_map(|&(_, lo, hi)| Some((lo, hi, tuning_step(&SweepConfig::new(lo, hi, 512), rate)?))).collect();
+            let sigs: Vec<(f64, f64, f32)> = s.found.signals.iter().map(|x| (x.center_hz(), x.width_hz(), x.peak_db)).collect();
+            s.rel = relate(&sigs, None, &steps);
+        }
+        if let Some((dev, err)) = done {
+            drop(dev); // the radio goes back to the engine as it drops
+            let s = &mut self.rig.sweep;
+            (s.run, s.error) = (None, err);
+            s.step = "Done".into();
+            let f = &self.rig.sweep.found;
+            let look: Vec<(usize, f64)> = (0..f.signals.len()).filter(|&i| !f.name(i).normal).map(|i| (i, f.signals[i].center_hz())).collect();
+            // Signal ID reads the downloaded database (tests point it at a fixture, never the user's).
+            let sigid = self.audio_enabled || self.sigid.home.is_some();
+            for (i, hz) in look {
+                if let Some(l) = self.licences_at(hz, 12.5e3, 1).first() {
+                    self.rig.sweep.licensed.insert(i, l.summary());
+                }
+                let width = self.rig.sweep.found.signals[i].width_hz();
+                if sigid && let Some(m) = self.sigid_matches(hz, &serde_json::json!({ "occupied_bw_hz": width }), 1).and_then(|v| v.into_iter().next()) {
+                    self.rig.sweep.sigid.insert(i, m.0);
+                }
+            }
+            let swept = self.rig.sweep.found.passes.iter().any(|&p| p > 0);
+            if std::mem::take(&mut self.rig.sweep.save_when_done) && swept {
+                self.save_normal();
+            }
+            if let Some(hz) = self.rig.sweep.tune.take() {
+                self.tune_to(hz);
+            }
+        }
+    }
+
+    /// Polls the sweep and shows the tab.
+    pub(crate) fn sweep_frame(&mut self, ctx: &egui::Context) {
+        self.sweep_poll();
+        let s = &self.rig.sweep;
+        if let (Some(_), true, Some((level, floor))) = (s.find, s.find_beep, s.find_level)
+            && self.now - s.last_beep >= 0.5
+        {
+            // Hot/cold: the closer (stronger), the higher the beep.
+            self.rig.sweep.last_beep = self.now;
+            self.sweep_beep(300.0 + 25.0 * (level - floor).clamp(0.0, 60.0), 0.12);
+        }
+        self.monitor_frame(ctx);
+        if !self.rig.sweep.open {
+            self.stop_room_sweep();
+            self.rig.sweep.find = None;
+            return;
+        }
+        let mut open = true;
+        self.managed_window(ctx, "sweep", "🛡  Sweep", &mut open, [900.0, 700.0], |app, ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| app.sweep_body(ui));
+        });
+        self.rig.sweep.open = open;
+        if self.rig.sweep.find.is_some() || self.rig.sweep.watch.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn sweep_body(&mut self, ui: &mut egui::Ui) {
+        let running = self.rig.sweep.run.is_some();
+        ui.heading("Sweep: is anything here listening?");
+        ui.label(RichText::new("Receive only: levels, frequencies and kinds. Nothing is decoded and no device identities are kept.").small().color(theme::TEXT_DIM));
+        // Inner tabs; ♦ marks the one whose job runs (jobs keep running whichever is shown).
+        let comparing = running && self.rig.sweep.compare.is_some();
+        let busy = [running && !comparing, comparing || self.rig.sweep.save_when_done, self.rig.sweep.watch.is_some(), self.emissions_running()];
+        ui.horizontal(|ui| {
+            for (k, name) in ["🔎 Room", "📌 Places", "📶 Band monitor", "💻 This computer"].into_iter().enumerate() {
+                let text = if busy[k] { format!("{name} ♦") } else { name.to_string() };
+                ui.selectable_value(&mut self.rig.sweep.page, k, text);
+            }
+        });
+        ui.separator();
+        match self.rig.sweep.page {
+            1 => self.places_page(ui, running),
+            2 => {
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("📶  Band monitor").size(15.0)).on_hover_text("Open the tab that shows every channel of a band and alerts when a transmitter gets closer").clicked() {
+                        self.rig.sweep.monitor_open = true;
+                    }
+                    ui.label(RichText::new("Every channel of a band (TETRA uplinks, PMR446, marine, airband or your own range): its strength, and an alert when a transmitter gets closer.").small().color(theme::TEXT_DIM));
+                });
+            }
+            3 => self.emissions_section(ui),
+            _ => self.room_page(ui, running),
+        }
+    }
+
+    /// Sweep this room, the meter and the report.
+    fn room_page(&mut self, ui: &mut egui::Ui, running: bool) {
+        ui.horizontal(|ui| {
+            let label = if running { "■  Stop the sweep" } else { "🔎  Sweep this room" };
+            if ui.add(egui::Button::new(RichText::new(label).size(15.0)).min_size(Vec2::new(260.0, 30.0))).clicked() {
+                if running { self.stop_room_sweep() } else { self.rig.sweep.compare = None; self.start_room_sweep() }
+            }
+            ui.label(RichText::new("Sweeps the bands bugs, phone-network bugs, video senders and baby monitors use, about 5 minutes. The spectrum pauses meanwhile.").small());
+        });
+        let mut bt = !self.rig.sweep.no_bluetooth;
+        if ui.checkbox(&mut bt, "Also look for Bluetooth trackers (AirTag, Tile, SmartTag)").on_hover_text("Uses this computer's Bluetooth. Kinds and counts only, never addresses.").changed() {
+            self.rig.sweep.no_bluetooth = !bt;
+        }
+        self.find_view(ui);
+        self.report(ui);
+    }
+
+    /// A place's normal: save it, compare with it, and the comparison.
+    fn places_page(&mut self, ui: &mut egui::Ui, running: bool) {
+        if self.rig.sweep.place.is_empty() {
+            self.rig.sweep.place = "Home".into();
+        }
+        if self.rig.sweep.places.is_none() {
+            let dir = self.places_dir();
+            let mut v: Vec<String> = dir.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(str::to_string)).collect();
+            v.sort();
+            self.rig.sweep.places = Some(v);
+        }
+        ui.horizontal(|ui| {
+            let s = &mut self.rig.sweep;
+            ui.label("Place");
+            ui.add(egui::TextEdit::singleline(&mut s.place).desired_width(160.0));
+            egui::ComboBox::from_id_salt("sweep_places").selected_text("Saved places").show_ui(ui, |ui| {
+                for p in s.places.iter().flatten() {
+                    if ui.selectable_label(s.place == *p, p).clicked() {
+                        s.place = p.clone();
+                    }
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            if ui.add(egui::Button::new(RichText::new("📌  Save as normal for this place").size(15.0)).min_size(Vec2::new(260.0, 30.0))).on_hover_text("Saves the last sweep (or sweeps first) as this place's normal RF picture: levels per 100 kHz, the signals and Bluetooth kinds. No addresses, no content.").clicked() {
+                self.save_normal();
+            }
+            if running {
+                if ui.add(egui::Button::new(RichText::new("■  Stop the sweep").size(15.0)).min_size(Vec2::new(200.0, 30.0))).clicked() {
+                    self.stop_room_sweep();
+                }
+            } else if ui.add(egui::Button::new(RichText::new("Compare with normal").size(15.0)).min_size(Vec2::new(200.0, 30.0))).on_hover_text("Sweeps again and lists what is new or 10 dB stronger than this place's normal").clicked() {
+                self.compare_normal();
+            }
+        });
+        if self.rig.sweep.save_when_done {
+            ui.label(RichText::new(format!("Will be saved as normal for {} when the sweep ends.", self.rig.sweep.place)).small().color(theme::WARN));
+        }
+        self.find_view(ui);
+        self.report(ui);
+    }
+
+    /// The "Band monitor" tab; closing it stops the watch.
+    fn monitor_frame(&mut self, ctx: &egui::Context) {
+        if !self.rig.sweep.monitor_open {
+            if self.rig.sweep.watch.is_some() {
+                self.monitor_toggle();
+            }
+            self.rig.sweep.dev = None;
+            return;
+        }
+        self.devmon_poll();
+        let mut open = true;
+        self.managed_window(ctx, "band_monitor", "📶  Monitor", &mut open, [900.0, 700.0], |app, ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("band_monitor").show(ui, |ui| app.monitor_body(ui));
+        });
+        self.rig.sweep.monitor_open = open;
+    }
+
+    fn monitor_body(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Monitor");
+        ui.label(RichText::new("Watches every channel of a band, or every Bluetooth device or Wi-Fi channel, at once, and logs each signal. A signal's strength shows roughly how close its transmitter is: a rising one is getting closer. For TETRA, watch the uplink, where handsets and vehicle radios send; the base stations on the downlink stay constant.").small().color(theme::TEXT_DIM));
+        {
+            use super::devmon::Source;
+            let before = self.rig.sweep.mon_source;
+            let s = &mut self.rig.sweep;
+            ui.horizontal(|ui| {
+                ui.label("Listen with");
+                ui.selectable_value(&mut s.mon_source, Source::Radio, "Radio (a frequency band)");
+                ui.selectable_value(&mut s.mon_source, Source::Bluetooth, "This computer's Bluetooth");
+                ui.selectable_value(&mut s.mon_source, Source::Wifi, if cfg!(target_os = "macos") { "Wi-Fi (nearby networks)" } else { "Wi-Fi (monitor-mode dongle)" });
+            });
+            if s.mon_source != before {
+                // Switching stops what was watched; the new source starts with its button.
+                s.dev = None;
+                if s.watch.is_some() {
+                    self.monitor_toggle();
+                }
+            }
+            if self.rig.sweep.mon_source != Source::Radio {
+                self.devmon_body(ui);
+                return;
+            }
+        }
+        let on = self.rig.sweep.watch.is_some();
+        ui.horizontal(|ui| {
+            let label = if on { "Stop watching" } else { "▶  Start watching" };
+            let b = egui::Button::new(RichText::new(label).strong().size(15.0)).fill(if on { theme::BAD.linear_multiply(0.6) } else { theme::ACCENT.linear_multiply(0.5) }).min_size(Vec2::new(170.0, 30.0));
+            if ui.add(b).on_hover_text("Tunes the radio to the band (or sweeps it, if it is wider than the radio sees at once), lists each channel's strength, logs each signal and alerts when the strongest one gets 10 dB stronger within a minute. Stops any other monitor (Room sweep, Bluetooth/Wi-Fi) and decoder.").clicked() {
+                self.monitor_toggle();
+            }
+        });
+        self.monitor_catalogue();
+        let s = &mut self.rig.sweep;
+        let before = s.mon.clone();
+        egui::Grid::new("monitor_cfg").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label("Band");
+            egui::ComboBox::from_id_salt("monitor_band").selected_text(s.mon.name()).width(380.0).height(600.0).show_ui(ui, |ui| {
+                for (i, b) in s.cat.bands.iter().enumerate() {
+                    if i == 0 || s.cat.bands[i - 1].group != b.group {
+                        ui.label(RichText::new(&b.group).small().strong().color(theme::TEXT_DIM));
+                    }
+                    if ui.selectable_label(s.mon.band.as_deref() == Some(b.name.as_str()), &b.name).clicked() {
+                        s.mon = Monitor::from(b);
+                    }
+                }
+                ui.separator();
+                if ui.selectable_label(s.mon.band.is_none(), "Your own range").clicked() {
+                    s.mon.band = None;
+                }
+            });
+            ui.end_row();
+            ui.label("Range");
+            ui.horizontal(|ui| {
+                let custom = s.mon.band.is_none();
+                let (mut lo, mut hi) = (s.mon.lo / 1e6, s.mon.hi / 1e6);
+                ui.add_enabled(custom, egui::DragValue::new(&mut lo).range(0.1..=6000.0).speed(0.01).suffix(" MHz").max_decimals(4));
+                ui.label("to");
+                ui.add_enabled(custom, egui::DragValue::new(&mut hi).range(0.1..=6000.0).speed(0.01).suffix(" MHz").max_decimals(4));
+                if custom {
+                    (s.mon.lo, s.mon.hi) = (lo.min(hi) * 1e6, (hi.max(lo) * 1e6).max(lo.min(hi) * 1e6 + 1e3));
+                }
+                ui.label("channels");
+                let mut khz = s.mon.ch_hz / 1e3;
+                ui.add(egui::DragValue::new(&mut khz).range(0.1..=2000.0).speed(0.05).suffix(" kHz").max_decimals(3))
+                    .on_hover_text("Channel width: 3 kHz for SSB, 6.25, 8.33, 12.5 or 25 kHz for voice, 125 kHz for LoRa; one bar per channel.");
+                // At most 5000 bars.
+                s.mon.ch_hz = (khz * 1e3).max((s.mon.hi - s.mon.lo) / 5000.0);
+            });
+            ui.end_row();
+            ui.label("Signals that count");
+            egui::ComboBox::from_id_salt("monitor_protocol").selected_text(s.cat.kind(&s.mon.kind).name.clone()).width(380.0).height(500.0).show_ui(ui, |ui| {
+                for k in &s.cat.kinds {
+                    ui.selectable_value(&mut s.mon.kind, k.name.clone(), &k.name).on_hover_text(&k.about);
+                }
+            });
+            ui.end_row();
+        });
+        let kind = s.cat.kind(&s.mon.kind);
+        ui.label(RichText::new(&kind.about).small().color(theme::TEXT_DIM));
+        let mut edit = false;
+        ui.horizontal(|ui| {
+            edit = ui.small_button("✏  My bands…").on_hover_text("Add or change bands in monitor-bands.json (and signal kinds in signal-kinds.json) in the settings folder; an entry with a built-in name replaces it. Read again when saved.").clicked();
+            if let Some(e) = &s.cat.err {
+                ui.label(RichText::new(format!("⚠ {e}: using the built-in list")).small().color(theme::WARN));
+            }
+        });
+        let bin_hz = self.rig.rate / self.rig.fft_size.max(1) as f64;
+        if kind.min_hz > 0.0 && kind.min_hz < 3.0 * bin_hz {
+            ui.label(RichText::new(format!("The spectrum's bins are {:.0} Hz wide here, too coarse to judge a signal this narrow: some will be missed.", bin_hz)).small().color(theme::WARN));
+        }
+        if edit {
+            self.edit_monitor_bands();
+        }
+        self.drone_links_controls(ui, on);
+        let s = &mut self.rig.sweep;
+        // Another band or kind while watching: start over.
+        if on && s.mon != before {
+            self.monitor_toggle();
+            self.monitor_toggle();
+        }
+        if let Some(w) = &self.rig.sweep.watch {
+            let (lo, hi) = (self.rig.sweep.mon.lo, self.rig.sweep.mon.hi);
+            let how = if w.swept { "Sweeping" } else { "Watching" };
+            ui.label(RichText::new(format!("📶  {how} {:.3}–{:.3} MHz · {} channel(s) heard · alerts when a transmitter gets 10 dB stronger within a minute", lo / 1e6, hi / 1e6, w.channels.len())).color(theme::GOOD));
+            if w.swept {
+                ui.label(RichText::new("Wider than the radio sees at once, so it is swept: the spectrum and waterfall show the band, one line per sweep; receivers pause until you press Stop, and each channel is measured once per sweep.").small().color(theme::TEXT_DIM));
+            }
+        } else if self.rig.device.is_none() {
+            ui.label(RichText::new("Open a radio (or the demo) first.").color(theme::WARN));
+        } else if !self.monitor_fits() {
+            ui.label(RichText::new("This range is wider than the radio sees at once: it will be swept: the spectrum shows the band one sweep at a time, and receivers pause while it runs.").small().color(theme::TEXT_DIM));
+        }
+        ui.label(RichText::new("Signal strength only: no content and no identities. Radio detectors may be restricted in some countries; follow local law.").small().color(theme::TEXT_DIM));
+        self.monitor_view(ui);
+        self.monitor_channels(ui);
+        self.activity_results(ui);
+    }
+
+    /// Every channel of the band as a bar: strength now (dB above the noise), the peak as a
+    /// tick, red when rising. Hover a bar for its details.
+    fn monitor_channels(&mut self, ui: &mut egui::Ui) {
+        let (center, rate) = (self.rig.center_hz, self.rig.rate);
+        let s = &self.rig.sweep;
+        let Some(w) = &s.watch else { return };
+        let (lo, hi, step) = (s.mon.lo, s.mon.hi, s.mon.ch_hz);
+        let now = unix_now();
+        let n = ((hi - lo) / step).round() as usize;
+        theme::section(ui, &format!("Channels: {} heard", w.channels.len()));
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 180.0), egui::Sense::hover());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Channel strengths"));
+        let plot = egui::Rect::from_min_max(rect.min + Vec2::new(34.0, 4.0), rect.max - Vec2::new(0.0, 18.0));
+        let p = ui.painter();
+        p.rect_filled(plot, 0.0, egui::Color32::BLACK);
+        let bw = plot.width() / n as f32;
+        let x = |c: usize| plot.left() + c as f32 * bw;
+        let y = |db: f32| plot.bottom() - (db / 50.0).clamp(0.0, 1.0) * plot.height();
+        let font = egui::FontId::proportional(10.0);
+        for db in [0.0, 25.0, 50.0] {
+            p.text(egui::pos2(plot.left() - 4.0, y(db)), egui::Align2::RIGHT_CENTER, format!("{db:.0} dB"), font.clone(), theme::TEXT_DIM);
+        }
+        // Parts of the band the radio does not cover now (a sweep covers it all).
+        let (a, b) = if w.swept { (lo, hi) } else { (lo.max(center - rate / 2.0), hi.min(center + rate / 2.0)) };
+        for (from, to) in [(lo, a), (b, hi)] {
+            if to > from {
+                let r = egui::Rect::from_x_y_ranges(plot.left() + ((from - lo) / (hi - lo)) as f32 * plot.width()..=plot.left() + ((to - lo) / (hi - lo)) as f32 * plot.width(), plot.y_range());
+                p.rect_filled(r, 0.0, theme::PANEL);
+                p.text(r.center(), egui::Align2::CENTER_CENTER, "not covered", font.clone(), theme::TEXT_FAINT);
+            }
+        }
+        for (&c, ch) in &w.channels {
+            let Ok(i) = usize::try_from(c) else { continue };
+            if i >= n {
+                continue;
+            }
+            let rising = ch.trend(now).is_some_and(|d| d >= 3.0);
+            let col = if rising || ch.level > 30.0 { theme::BAD } else if ch.level > 15.0 { theme::WARN } else { theme::GOOD };
+            // A 1 px black gap separates neighbours.
+            let r = egui::Rect::from_min_max(egui::pos2(x(i), y(ch.level)), egui::pos2(x(i + 1) - 1.0, plot.bottom()));
+            p.rect_filled(r, 0.0, col);
+            p.line_segment([egui::pos2(x(i), y(ch.peak)), egui::pos2(x(i + 1) - 1.0, y(ch.peak))], egui::Stroke::new(1.5, theme::TEXT_DIM));
+        }
+        // MHz labels under the plot.
+        let tick = [0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0].into_iter().find(|t| (hi - lo) / 1e6 / t <= 10.0).unwrap_or(10.0);
+        let decimals = if tick < 0.1 { 3 } else if tick < 1.0 { 2 } else { 0 };
+        let mut k = (lo / 1e6 / tick).ceil();
+        while k * tick * 1e6 <= hi {
+            let f = k * tick;
+            let fx = plot.left() + ((f * 1e6 - lo) / (hi - lo)) as f32 * plot.width();
+            p.line_segment([egui::pos2(fx, plot.bottom()), egui::pos2(fx, plot.bottom() + 3.0)], egui::Stroke::new(1.0, theme::TEXT_DIM));
+            p.text(egui::pos2(fx, plot.bottom() + 4.0), egui::Align2::CENTER_TOP, format!("{f:.decimals$} MHz"), font.clone(), theme::TEXT_DIM);
+            k += 1.0;
+        }
+        if let Some(pos) = resp.hover_pos().filter(|q| plot.contains(*q)) {
+            let i = ((pos.x - plot.left()) / bw) as i64;
+            let fc = lo + (i as f64 + 0.5) * step;
+            p.rect_stroke(egui::Rect::from_min_max(egui::pos2(x(i as usize), plot.top()), egui::pos2(x(i as usize + 1) - 1.0, plot.bottom())), 0.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+            let text = match w.channels.get(&i) {
+                Some(ch) => {
+                    let trend = match ch.trend(now) {
+                        Some(d) if d >= 3.0 => format!("⬆ rising {d:+.0} dB"),
+                        Some(d) if d <= -3.0 => format!("⬇ falling {d:.0} dB"),
+                        Some(_) => "➡ steady".into(),
+                        None => "trend in a few seconds".into(),
+                    };
+                    let ago = now - ch.heard;
+                    let heard = if ago < 2.0 { "now".into() } else if ago < 60.0 { format!("{ago:.0} s ago") } else { format!("{:.0} min ago", ago / 60.0) };
+                    format!("{:.4} MHz\nNow {:.0} dB above the noise · peak {:.0} dB\n{trend} · last heard {heard}", fc / 1e6, ch.level, ch.peak)
+                }
+                None => format!("{:.4} MHz\nNothing heard yet", fc / 1e6),
+            };
+            resp.on_hover_text_at_pointer(text);
+        }
+    }
+
+    fn monitor_view(&mut self, ui: &mut egui::Ui) {
+        let (center, rate) = (self.rig.center_hz, self.rig.rate);
+        let s = &self.rig.sweep;
+        let Some(w) = &s.watch else { return };
+        let (lo, hi) = (s.mon.lo, s.mon.hi);
+        let (a, b) = (lo.max(center - rate / 2.0), hi.min(center + rate / 2.0));
+        if !w.swept && b - a < hi - lo {
+            ui.label(RichText::new(format!("At this sample rate the radio covers {:.2}–{:.2} MHz of the band.", a / 1e6, b / 1e6)).small().color(theme::WARN));
+        }
+        let arrow = match change_db(&w.history, 10.0) {
+            Some(d) if d >= 3.0 => ("⬆  stronger", theme::BAD),
+            Some(d) if d <= -3.0 => ("⬇  weaker", theme::GOOD),
+            Some(_) => ("➡  steady", theme::TEXT),
+            None => ("listening…", theme::TEXT_DIM),
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(arrow.0).size(20.0).color(arrow.1));
+            if let Some((hz, above)) = w.strongest {
+                ui.label(RichText::new(format!("strongest {:.4} MHz, {above:.0} dB above the noise", hz / 1e6)).monospace());
+            }
+            if w.alerts > 0 {
+                ui.label(RichText::new(format!("{} alert(s)", w.alerts)).color(theme::WARN));
+            }
+        });
+        // Strength over the last two minutes (smoothed 1 s peaks), newest right.
+        let pts = smoothed(&w.history);
+        let pts = &pts[pts.len().saturating_sub(120)..];
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 80.0), egui::Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, 2.0, theme::PANEL);
+        if let (Some(lo), Some(hi)) = (pts.iter().map(|x| x.1).reduce(f32::min), pts.iter().map(|x| x.1).reduce(f32::max)) {
+            let span = (hi - lo).max(10.0);
+            let line = pts.iter().enumerate().map(|(i, x)| {
+                egui::pos2(rect.right() - (pts.len() - 1 - i) as f32 * rect.width() / 120.0, rect.bottom() - (x.1 - lo) / span * rect.height())
+            });
+            p.add(egui::Shape::line(line.collect(), egui::Stroke::new(1.5, theme::ACCENT)));
+            let font = egui::FontId::proportional(10.0);
+            p.text(rect.left_top() + Vec2::new(3.0, 2.0), egui::Align2::LEFT_TOP, format!("{:.0} dB", lo + span), font.clone(), theme::TEXT_DIM);
+            p.text(rect.left_bottom() + Vec2::new(3.0, -2.0), egui::Align2::LEFT_BOTTOM, format!("{lo:.0} dB · last 2 minutes"), font, theme::TEXT_DIM);
+        }
+    }
+
+    fn find_view(&mut self, ui: &mut egui::Ui) {
+        let Some(hz) = self.rig.sweep.find else { return };
+        theme::section(ui, "Tuned to");
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{:.4} MHz", hz / 1e6)).size(18.0).monospace());
+            ui.checkbox(&mut self.rig.sweep.find_beep, "🔊  Beep, higher when stronger");
+            if ui.button("🗙  Close").clicked() {
+                self.rig.sweep.find = None;
+            }
+        });
+        let above = self.rig.sweep.find_level.map(|(l, f)| l - f);
+        let text = above.map_or("waiting for the radio…".into(), |a| format!("{a:.0} dB above the noise"));
+        ui.add(egui::ProgressBar::new(above.unwrap_or(0.0).clamp(0.0, 60.0) / 60.0).desired_height(30.0).text(RichText::new(text).size(16.0)));
+        ui.label(RichText::new("Walk around slowly: the bar grows (and the beep, if ticked, rises) as you get closer. Lower the gain when the bar stays full.").small().color(theme::TEXT_DIM));
+    }
+
+    fn report(&mut self, ui: &mut egui::Ui) {
+        use super::analysis::Ai;
+        for a in self.rig.sweep.ai.values_mut() {
+            if let Ai::Running(rx) = a
+                && let Ok(r) = rx.try_recv()
+            {
+                *a = Ai::Done(r);
+            }
+        }
+        let ai_cfg = self.ai_ready().then(|| self.ai_config());
+        let mut ask: Option<(String, serde_json::Value, f64)> = None;
+        let s = &self.rig.sweep;
+        if s.run.is_none() && s.found.passes.iter().all(|&p| p == 0) && s.error.is_none() {
+            return;
+        }
+        theme::section(ui, "Report");
+        if s.run.is_some() {
+            ui.add(egui::ProgressBar::new(s.progress).text(s.step.as_str()));
+        }
+        if let Some(e) = &s.error {
+            ui.colored_label(theme::BAD, e);
+        }
+        for why in &s.skipped {
+            ui.label(RichText::new(format!("Not swept: {why}")).small().color(theme::TEXT_DIM));
+        }
+        let bt = self.bt_counts();
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.rig.sweep.rings, false, "List");
+            ui.selectable_value(&mut self.rig.sweep.rings, true, "Rings").on_hover_text("Each signal as a dot: the stronger, the nearer the centre; its angle is its frequency");
+        });
+        let s = &self.rig.sweep;
+        let mut find = None;
+        let mut close: Option<String> = None;
+        // A row; `kids` ("1 harmonic") ends it with a toggle that shows its related signals. Returns whether they show.
+        let mut row = |ui: &mut egui::Ui, i: usize, text: String, kids: String| {
+            let x = &s.found.signals[i];
+            let key = format!("{:.4}", x.center_hz() / 1e6);
+            let id = egui::Id::unique(("sweep_related", &key));
+            let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("🎯  Tune radio").on_hover_text("Stop the sweep, tune the radio there and show a strength meter (a hot/cold beep if you tick it)").clicked() {
+                    find = Some(x.center_hz());
+                }
+                if let Some(cfg) = &ai_cfg
+                    && !matches!(s.ai.get(&key), Some(Ai::Running(_) | Ai::Done(Ok(_))))
+                    && ui.small_button("✨  Ask the AI").on_hover_text(format!("Ask {} what this could be. Sends only these numbers (frequency, width, strength, why it was flagged), never audio or IQ.", cfg.provider.label())).clicked()
+                {
+                    let v = s.found.name(i);
+                    let m = serde_json::json!({
+                        "source": "a sweep of the user's own room for devices that could be listening or watching (counter-surveillance, receive only); this signal was flagged 'look closer'",
+                        "center_mhz": x.center_hz() / 1e6,
+                        "width_khz": x.width_hz() / 1e3,
+                        "above_noise_db": x.above_db,
+                        "why_flagged": v.reasons,
+                        "band_service_guess": v.service,
+                        "licence_register": s.licensed.get(&i),
+                        "signal_id_database_guess": s.sigid.get(&i),
+                        "question": "What kind of transmitter is this most likely, is it expected in a home or hotel, and how could the user tell a bug from an ordinary device?",
+                    });
+                    ask = Some((key.clone(), m, x.center_hz()));
+                }
+                ui.add(egui::Label::new(RichText::new(text).monospace()).wrap());
+                if !kids.is_empty() && ui.small_button(format!("{} {kids}", if open { "⏷" } else { "▶" })).on_hover_text("Signals that come from this one (harmonics, mixing products): show or hide them").clicked() {
+                    open = !open;
+                    ui.data_mut(|d| d.insert_temp(id, open));
+                }
+            });
+            match s.ai.get(&key) {
+                Some(Ai::Running(_)) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Asking the AI… (only the numbers are sent)").small());
+                    });
+                }
+                Some(Ai::Done(Ok(a))) => {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        if ui.small_button("🗙  Close").clicked() {
+                            close = Some(key.clone());
+                        }
+                        super::analysis::show_answer(ui, a, false);
+                    });
+                }
+                Some(Ai::Done(Err(e))) => _ = ui.horizontal(|ui| {
+                    if ui.small_button("🗙").clicked() {
+                        close = Some(key.clone());
+                    }
+                    ui.label(RichText::new(format!("⚠  {e}")).color(theme::BAD));
+                }),
+                _ => {}
+            }
+            open
+        };
+        let line = |i: usize| {
+            let x = &s.found.signals[i];
+            format!("{:.4} MHz · {:.0} kHz wide · {:.0} dB above the noise", x.center_hz() / 1e6, x.width_hz() / 1e3, x.above_db)
+        };
+        let sigs: Vec<(f64, f64, f32)> = s.found.signals.iter().map(|x| (x.center_hz(), x.width_hz(), x.peak_db)).collect();
+        let names: Vec<_> = (0..sigs.len()).map(|i| s.found.name(i)).collect();
+        // Worked out as the sweep reports (`sweep_poll`); none for a sweep that just started.
+        let none = vec![None; sigs.len()];
+        let rel = if s.rel.len() == sigs.len() { &s.rel } else { &none };
+        let related = |k: usize| rel[k].map_or(String::new(), |(p, r)| r.text(|i| sigs[i].0, p));
+        let mut kids_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (k, r) in rel.iter().enumerate() {
+            if let Some((p, _)) = r.filter(|r| r.0 != k) {
+                kids_of.entry(p).or_default().push(k);
+            }
+        }
+        let kids = |p: usize| kids_of.get(&p).cloned().unwrap_or_default();
+        let kids_text = |p: usize| summary(&kids(p).iter().filter_map(|&k| rel[k].map(|r| r.1)).collect::<Vec<_>>());
+        let group = |i: usize| names[i].service.or_else(|| BANDS.iter().nth(s.found.signals[i].band).map(|b| b.0)).unwrap_or("Unknown");
+        // Look closer: odd, and not related to another signal or one of the radio's own spurs.
+        let flag = |i: usize| if rel[i].is_none() { names[i].rank } else { 0 };
+        let above = |i: usize| s.found.signals[i].above_db;
+        // Oddest first, then strongest.
+        let mut look: Vec<usize> = (0..sigs.len()).filter(|&i| flag(i) > 0).collect();
+        look.sort_by(|&a, &b| flag(b).cmp(&flag(a)).then(above(b).total_cmp(&above(a))));
+        let text = |i: usize| {
+            let mut text = line(i);
+            if flag(i) > 0 {
+                text += &format!(" · {}", names[i].reasons.join("; "));
+            }
+            if rel[i].is_some() {
+                text += &format!(" · {}", related(i));
+            }
+            if let Some(l) = s.licensed.get(&i) {
+                text += &format!(" · {l}");
+            }
+            if let Some(g) = s.sigid.get(&i) {
+                text += &format!(" · Signal ID: {g}?");
+            }
+            text
+        };
+        let changes = s.compare.as_ref().map(|(_, base)| base.compare(&s.found, &bt)).unwrap_or_default();
+        if let Some((place, base)) = &s.compare {
+            let when = date(base.saved_unix);
+            ui.label(RichText::new(format!("Compared with normal for {place}, saved on {when}: {} change(s)", changes.len())).strong());
+            diff_strip(ui, base, &s.found);
+            for c in changes.iter().filter(|_| !s.rings) {
+                match c {
+                    Change::New(i) => _ = row(ui, *i, format!("{} · new since normal was saved on {when}", line(*i)), String::new()),
+                    Change::Stronger(i, d) => _ = row(ui, *i, format!("{} · {d:.0} dB stronger than normal", line(*i)), String::new()),
+                    Change::Bluetooth(kind, n) => _ = ui.label(RichText::new(format!("Bluetooth: {n} × {kind}, more than normal")).color(theme::WARN)),
+                }
+            }
+        } else {
+            ui.label(RichText::new(format!("Look closer ({})", look.len())).strong().color(if look.is_empty() { theme::GOOD } else { theme::WARN }));
+            if ai_cfg.is_none() && !look.is_empty() {
+                ui.label(RichText::new("Add an AI key in ☰ › Settings › AI analysis to ask the AI about each signal.").small().color(theme::TEXT_DIM));
+            }
+        }
+        // Parents: signals not related to another (a spur comb's strongest is its own parent).
+        let parents: Vec<usize> = (0..sigs.len()).filter(|&i| rel[i].is_none_or(|r| r.0 == i)).collect();
+        if s.rings {
+            // Rising: stronger than this place's normal.
+            let rising: Vec<usize> = changes.iter().filter_map(|c| if let Change::Stronger(i, _) = c { Some(*i) } else { None }).collect();
+            let dots: Vec<Dot> = parents
+                .iter()
+                .map(|&i| {
+                    let state = if flag(i) > 0 { DotState::Flagged } else if rel[i].is_none() && names[i].service.is_some() { DotState::Normal } else { DotState::Unknown };
+                    let k = kids_text(i);
+                    let label = format!("{} · {}{}", line(i), group(i), if k.is_empty() { k } else { format!(" · {k}") });
+                    Dot { hz: sigs[i].0, above_db: above(i), state, rising: rising.contains(&i), label }
+                })
+                .collect();
+            // The swept bands span 24 MHz to 2 GHz: a log scale spreads them out.
+            if let Some(k) = rings(ui, &dots, 24e6, 2e9, true) {
+                find = Some(dots[k].hz);
+            }
+            ui.label(RichText::new("Nearer the centre = stronger. Green: expected · grey: the radio's own spurs · amber/red: look closer · pulsing ⬆: 10 dB or more stronger than normal. Click a dot to tune there.").small().color(theme::TEXT_DIM));
+        } else {
+            // Groups by service (else band): those with signals to look closer at first, open; normal ones folded.
+            let mut groups: Vec<(&str, Vec<usize>, usize)> = Vec::new();
+            for (i, r) in rel.iter().enumerate() {
+                let g = group(i);
+                let at = groups.iter().position(|x| x.0 == g).unwrap_or_else(|| {
+                    groups.push((g, Vec::new(), 0));
+                    groups.len() - 1
+                });
+                if r.is_none_or(|r| r.0 == i) { groups[at].1.push(i) } else { groups[at].2 += 1 }
+            }
+            groups.retain(|g| !g.1.is_empty());
+            let oddest = |g: &[usize]| g.iter().map(|&i| flag(i)).max().unwrap_or(0);
+            let strongest = |g: &[usize]| g.iter().map(|&i| above(i)).fold(0.0, f32::max);
+            groups.sort_by_key(|g| std::cmp::Reverse((oddest(&g.1), g.0 == "Unknown")));
+            // A signal and the signals related to it.
+            let mut one = |ui: &mut egui::Ui, i: usize| {
+                if row(ui, i, text(i), kids_text(i)) {
+                    ui.indent(("sweep_kids", i), |ui| {
+                        for k in kids(i) {
+                            row(ui, k, format!("{} · {}", line(k), related(k)), String::new());
+                        }
+                    });
+                }
+            };
+            for (name, mut members, extra) in groups {
+                let flagged = members.iter().filter(|&&i| flag(i) > 0).count();
+                let mut head = format!("{name} · {} signal{}", members.len(), if members.len() == 1 { "" } else { "s" });
+                if extra > 0 {
+                    head += &format!(" (+{extra} related)");
+                }
+                head += &format!(" · strongest {:.0} dB above noise", strongest(&members));
+                if flagged > 0 {
+                    head = format!("⚠ {head} · {flagged} to look closer");
+                }
+                // Neighbours within 200 kHz fold into one cluster row (3 or more); oddest, then strongest, first.
+                members.sort_by(|&a, &b| sigs[a].0.total_cmp(&sigs[b].0));
+                let mut items: Vec<Vec<usize>> = Vec::new();
+                for i in members {
+                    match items.last_mut() {
+                        Some(c) if sigs[i].0 - sigs[c[c.len() - 1]].0 <= 200e3 => c.push(i),
+                        _ => items.push(vec![i]),
+                    }
+                }
+                let mut items: Vec<Vec<usize>> = items.into_iter().flat_map(|c| if c.len() >= 3 { vec![c] } else { c.into_iter().map(|i| vec![i]).collect() }).collect();
+                items.sort_by(|a, b| oddest(b).cmp(&oddest(a)).then(strongest(b).total_cmp(&strongest(a))));
+                let head = RichText::new(head).color(if flagged > 0 { theme::WARN } else { theme::TEXT });
+                egui::CollapsingHeader::new(head).id_salt(("sweep_group", name)).default_open(flagged > 0).show(ui, |ui| {
+                    let mut item = |ui: &mut egui::Ui, c: &[usize]| {
+                        if let [i] = c {
+                            return one(ui, *i);
+                        }
+                        let flagged = c.iter().filter(|&&i| flag(i) > 0).count();
+                        let mut head = format!("{} signals {:.2}–{:.2} MHz, strongest {:.0} dB", c.len(), sigs[c[0]].0 / 1e6, sigs[c[c.len() - 1]].0 / 1e6, strongest(c));
+                        if flagged > 0 {
+                            head = format!("⚠ {head} · {flagged} to look closer");
+                        }
+                        egui::CollapsingHeader::new(head).id_salt(("sweep_cluster", c[0])).show(ui, |ui| {
+                            for &i in c {
+                                one(ui, i);
+                            }
+                        });
+                    };
+                    // The 10 oddest rows; the rest folded.
+                    for c in items.iter().take(10) {
+                        item(ui, c);
+                    }
+                    if items.len() > 10 {
+                        egui::CollapsingHeader::new(format!("{} more here", items.len() - 10)).id_salt(("sweep_more", name)).show(ui, |ui| {
+                            for c in &items[10..] {
+                                item(ui, c);
+                            }
+                        });
+                    }
+                });
+            }
+        }
+        if !bt.is_empty() {
+            let trackers: u32 = bt.iter().filter(|(k, _)| TRACKERS.contains(&k.as_str())).map(|(_, n)| n).sum();
+            ui.label(RichText::new(format!("Bluetooth: {} device(s), {trackers} tracker(s)", bt.values().sum::<u32>())).strong().color(if trackers > 0 { theme::WARN } else { theme::TEXT }));
+            for (kind, n) in &bt {
+                ui.label(RichText::new(format!("{n} × {kind}")).small());
+            }
+        }
+        theme::section(ui, "What a sweep cannot tell");
+        for l in LIMITS {
+            ui.label(RichText::new(format!("· {l}")).small().color(theme::TEXT_DIM));
+        }
+        let report = serde_json::json!({
+            "swept_unix": s.started_unix.round(),
+            "look_closer": look.iter().map(|&i| {
+                let x = &s.found.signals[i];
+                serde_json::json!({ "mhz": x.center_hz() / 1e6, "width_khz": x.width_hz() / 1e3, "above_noise_db": x.above_db, "reasons": s.found.name(i).reasons, "licence": s.licensed.get(&i), "signal_id": s.sigid.get(&i), "group": group(i) })
+            }).collect::<Vec<_>>(),
+            "normal": s.found.signals.iter().enumerate().filter(|(i, _)| !look.contains(i)).map(|(i, x)| serde_json::json!({ "mhz": x.center_hz() / 1e6, "service": names[i].service, "group": group(i), "related": rel[i].map(|_| related(i)) })).collect::<Vec<_>>(),
+            "bluetooth": bt,
+            "limits": LIMITS,
+        });
+        if let Some(cfg) = &ai_cfg
+            && !look.is_empty()
+        {
+            const KEY: &str = "whole sweep";
+            match s.ai.get(KEY) {
+                Some(Ai::Running(_)) => _ = ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Asking the AI about the whole sweep…").small());
+                }),
+                Some(Ai::Done(Ok(a))) => _ = egui::Frame::group(ui.style()).show(ui, |ui| {
+                    if ui.small_button("🗙  Close").clicked() {
+                        close = Some(KEY.into());
+                    }
+                    super::analysis::show_answer(ui, a, false)
+                }),
+                done => {
+                    if let Some(Ai::Done(Err(e))) = done {
+                        ui.label(RichText::new(format!("⚠  {e}")).color(theme::BAD));
+                    }
+                    if ui.button("✨  Ask the AI about the whole sweep").on_hover_text(format!("Send {} this report (frequencies, widths, levels, reasons, Bluetooth counts; never audio, IQ or device addresses) for one overall read of the room.", cfg.provider.label())).clicked() {
+                        let mut m = report.clone();
+                        m["source"] = "a sweep of the user's own room for devices that could be listening or watching (counter-surveillance, receive only)".into();
+                        m["question"] = "Taken together, does anything here look like a bug or tracker rather than ordinary devices and neighbours? Which signals should the user check first by tuning the radio to them and walking around with the strength meter, and how? Put the overall read in explanation and the order of checks in next_steps.".into();
+                        ask = Some((KEY.into(), m, 0.0));
+                    }
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Report as JSON");
+            theme::copy_json(ui, &report);
+            if ui.small_button("💾  Save report…").clicked()
+                && let Some(path) = rfd::FileDialog::new().set_file_name("rustsdr-room-sweep.json").save_file()
+                && let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&report).unwrap_or_default())
+            {
+                self.error(format!("Could not write {}: {e}", path.display()));
+            }
+        });
+        if let Some(key) = close {
+            self.rig.sweep.ai.remove(&key);
+        }
+        if let (Some((key, m, hz)), Some(cfg)) = (ask, ai_cfg) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(sdr_ai::analyse(&cfg, hz, &m));
+                ctx.request_repaint();
+            });
+            self.rig.sweep.ai.insert(key, Ai::Running(rx));
+        }
+        if let Some(hz) = find {
+            // Also stops the room sweep (the radio comes back, then tunes there).
+            self.stop_monitors();
+            let s = &mut self.rig.sweep;
+            (s.find, s.find_level) = (Some(hz), None);
+            if s.run.is_some() {
+                s.tune = Some(hz);
+            } else {
+                self.tune_to(hz);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{level, occupied_hz, Monitor, MonitorCatalogue, HEARD_DB};
+
+    #[test]
+    fn default_is_the_european_tetra_uplink() {
+        let m = Monitor::default();
+        assert!(m.lo == 380e6 && m.hi == 385e6 && m.kind == "TETRA");
+    }
+
+    /// One 25 kHz channel at 976 Hz per bin (4 MS/s, 4096 bins): `width` Hz at -40 dB on a -80 dB floor.
+    fn channel(width: f64) -> Vec<f32> {
+        (0..26).map(|j| if ((j as f64 - 12.5) * 976.0).abs() < width / 2.0 { -40.0 } else { -80.0 }).collect()
+    }
+
+    #[test]
+    fn each_kind_counts_its_own_width() {
+        let cat = MonitorCatalogue::default();
+        let tetra = |w: f64| level(&channel(w), -80.0, 976.0, cat.kind("TETRA")) > 0.0;
+        assert!((occupied_hz(&channel(19e3), -40.0, 976.0) - 19e3).abs() < 1.5e3);
+        assert!(tetra(19e3), "TETRA, ~19 kHz");
+        assert!(!tetra(10e3), "FM or DMR voice, ~10 kHz");
+        assert!(!tetra(1e3), "a carrier or spur");
+        let kind = |name: &str| cat.kinds.iter().find(|k| k.name == name).unwrap().clone();
+        // DMR: the 9 kHz signal yes, TETRA and a carrier no.
+        let dmr = |w: f64| level(&channel(w), -80.0, 976.0, &kind("DMR")) > 0.0;
+        assert!(dmr(9e3) && !dmr(19e3) && !dmr(1e3));
+        // dPMR about 4 kHz; DMR-wide signals do not count.
+        assert!(level(&channel(4e3), -80.0, 976.0, &kind("dPMR")) > 0.0 && level(&channel(10e3), -80.0, 976.0, &kind("dPMR")) == 0.0);
+        // Any signal: all of them, at their level.
+        for w in [1e3, 4e3, 10e3, 19e3] {
+            assert!((level(&channel(w), -80.0, 976.0, cat.kind("Any signal")) - 40.0).abs() < 0.1, "{w}");
+        }
+    }
+
+    /// Plain noise is flat, so it passes the shape test; its level must still stay below heard.
+    #[test]
+    fn noise_is_not_heard() {
+        let cat = MonitorCatalogue::default();
+        let mut x = 0x2468_ace1u32;
+        let mut noise = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            -80.0 + (x as f32 / u32::MAX as f32 - 0.5) * 16.0
+        };
+        // 200 noisy channels with ±8 dB bin-to-bin spread: none averages up to heard, whatever counts.
+        for _ in 0..200 {
+            let ch: Vec<f32> = (0..26).map(|_| noise()).collect();
+            for k in &cat.kinds {
+                assert!(level(&ch, -80.0, 976.0, k) < HEARD_DB, "{}", k.name);
+            }
+        }
+        assert!((level(&channel(19e3), -80.0, 976.0, cat.kind("TETRA")) - 40.0).abs() < 0.1, "TETRA at its level");
+        assert_eq!(level(&channel(10e3), -80.0, 976.0, cat.kind("TETRA")), 0.0, "voice is not TETRA");
+    }
+
+    /// A Monitor waiting for the radio (`restart`) never starts by itself once stopped or closed.
+    /// Set directly: on the demo radio the pending state lasts under two frames.
+    #[test]
+    fn stopped_or_closed_monitor_does_not_restart() {
+        use crate::app::{App, Options};
+        let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc, Options { open: None, audio: false }));
+        let app = h.state_mut();
+        app.rig.activity.restart = true;
+        app.stop_monitors();
+        assert!(!app.rig.activity.restart, "Stop left the Monitor pending");
+        app.rig.activity.restart = true;
+        app.rig.sweep.monitor_open = false;
+        app.activity_frame();
+        assert!(!app.rig.activity.restart, "closing the tab left the Monitor pending");
+    }
+}

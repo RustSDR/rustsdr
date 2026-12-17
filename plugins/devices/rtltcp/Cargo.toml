@@ -1,0 +1,15 @@
+[package]
+name = "sdr-dev-rtltcp"
+description = "rtl_tcp network client device (and the wire format, shared with the rtl_tcp server in sdr-server)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-plugin-api.workspace = true
+serde_json.workspace = true
+# Reuses the RTL-SDR settings shape and gain table, so the UI treats both the same.
+sdr-dev-rtlsdr = { path = "../rtlsdr" }

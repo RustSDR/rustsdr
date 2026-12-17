@@ -1,0 +1,49 @@
+[package]
+name = "sdr-dev-demo"
+description = "Demo radio: a virtual receiver that tunes 100 kHz–6 GHz and generates realistic signals (FM, airband, Morse, RTTY, NAVTEX, DSC, JS8, FT8, WSPR, APRS, pagers, DTMF/selcall, DMR, dPMR, ISM, ADS-B, ACARS/VDL2, AIS, LoRa, NOAA APT, SSTV, weather fax, amateur TV, DAB/DAB+) in real time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+serde_json.workspace = true
+js8 = { path = "../../../crates/js8" }
+ft8 = { path = "../../../crates/ft8" }
+wspr = { path = "../../../crates/wspr" }
+sdr-ch-js8 = { path = "../../channels/js8" }
+sdr-ch-aprs = { path = "../../channels/aprs" }
+sdr-ch-pager = { path = "../../channels/pager" }
+sdr-ch-tones = { path = "../../channels/tones" }
+sdr-ch-dmr = { path = "../../channels/dmr" }
+sdr-ch-acars = { path = "../../channels/acars" }
+sdr-ch-fsk = { path = "../../channels/fsk" }
+sdr-ch-ais = { path = "../../channels/ais" }
+sdr-ch-adsb = { path = "../../channels/adsb" }
+sdr-ch-sonde = { path = "../../channels/sonde" }
+sdr-ch-gnss = { path = "../../channels/gnss" }
+sdr-ch-tetra = { path = "../../channels/tetra" }
+sdr-ch-stdc = { path = "../../channels/stdc" }
+sdr-ch-ism = { path = "../../channels/ism" }
+sdr-ch-lora = { path = "../../channels/lora" }
+sdr-ch-wxsat = { path = "../../channels/wxsat" }
+sdr-ch-atv = { path = "../../channels/atv" }
+sdr-ch-sstv = { path = "../../channels/sstv" }
+sdr-ch-packets = { path = "../../channels/packets" }
+sdr-ch-dect = { path = "../../channels/dect" }
+sdr-remoteid = { path = "../../../crates/sdr-remoteid" }
+sdr-ch-dab = { path = "../../channels/dab" }
+sdr-ch-drm = { path = "../../channels/drm" }
+sdr-ch-dvbt = { path = "../../channels/dvbt" }
+sdr-ch-cellscan = { path = "../../channels/cellscan" }
+sdr-ch-gsm = { path = "../../channels/gsm" }
+
+[dev-dependencies]
+sdr-session = { path = "../../../crates/sdr-session" }
+sdr-ch-radio = { path = "../../channels/radio" }
+sdr-ch-ft8 = { path = "../../channels/ft8" }
+sdr-ch-wspr = { path = "../../channels/wspr" }

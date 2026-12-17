@@ -1,0 +1,47 @@
+# DAB+ digital radio
+
+DAB and DAB+ carry many radio stations together in one digital signal, and RustSDR plays them and shows what each station sends.
+
+## What it is
+
+Digital Audio Broadcasting was developed in Europe from the late 1980s. Instead of one station per frequency, as on FM, a DAB transmitter sends an **ensemble** (also called a multiplex): one signal about 1.5 MHz wide that carries a dozen or more stations. Each station also sends a short text, such as the song or show playing. The first version, DAB, uses MPEG Layer II audio. **DAB+** uses the more efficient HE-AAC audio, so more stations fit in the same space. Most new services in Europe use DAB+. Denmark was one of the early countries to adopt DAB and now broadcasts DAB+ nationally.
+
+## Where and when to hear it
+
+DAB uses **Band III, 174–240 MHz**, divided into blocks named **5A to 13F**. Each ensemble uses one block. Which blocks are used depends on where you are: national ensembles use the same block over large areas, and local and regional ensembles use others. Transmitters run day and night.
+
+Denmark has national DAB+ ensembles that cover most of the country. RustSDR's demo radio has a test ensemble on block 5A.
+
+## What you need
+
+- **Any RTL-SDR.** The decoder works at 2.048 MS/s, which every RTL-SDR can do. A HackRF works too.
+- **An antenna for Band III.** DAB is usually sent with vertical polarisation. A vertical quarter-wave whip for about 200 MHz is around 37 cm. The dongle's small antenna works near a transmitter; an outdoor antenna helps elsewhere.
+
+## What you will see in RustSDR
+
+Once RustSDR locks onto an ensemble, it shows the ensemble name and its station list, with each station's name, type (DAB or DAB+) and bit rate. Pick a station to play it in stereo. The "now playing" text the station sends appears under it, and so do the pictures many stations send with the sound (album art, logos, news), with the picture's name. The status line shows signal quality and how much of the station list has been received.
+
+## Scan
+
+**Available now:** *Scan ensembles* sweeps the Band III blocks 5A–13F and lists every DAB ensemble it hears, with its stations and signal quality. The radio is busy for 20–90 seconds while it scans. It needs a radio (or the demo radio), not a recording, and is not in the browser build.
+
+## Nothing decodes?
+
+- Pick the right block. "Searching for a DAB signal…" means there is no ensemble on that block here.
+- Look at the spectrum: an ensemble is a flat block about 1.5 MHz wide.
+- Lower the gain. Overload breaks the signal even when it looks strong.
+- Correct the frequency error (ppm) if lock comes and goes.
+- If the station list appears but there is no sound, the signal is too weak for the audio: improve the antenna.
+- Hold the antenna vertical and try another position in the room.
+
+## Legal and privacy
+
+DAB is broadcast radio for the public. Listening is allowed. This is not legal advice.
+
+## Links
+
+- [ETSI EN 300 401](https://www.etsi.org/deliver/etsi_en/300400_300499/300401/02.01.01_60/en_300401v020101p.pdf): the DAB system standard.
+- [ETSI TS 102 563](https://www.etsi.org/deliver/etsi_ts/102500_102599/102563/02.01.01_60/ts_102563v020101p.pdf): DAB+ audio.
+- [Wikipedia: Digital Audio Broadcasting](https://en.wikipedia.org/wiki/Digital_Audio_Broadcasting)
+- [Wikipedia: Band III](https://en.wikipedia.org/wiki/Band_III): the block frequencies.
+- [Signal Identification Wiki: Digital Audio Broadcasting (DAB)](https://www.sigidwiki.com/wiki/Digital_Audio_Broadcasting_%28DAB%29)

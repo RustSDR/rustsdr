@@ -1,0 +1,44 @@
+[
+ {
+  "id": "433",
+  "name": "433 MHz (LoRa/FSK control links)",
+  "lo_hz": 433050000,
+  "hi_hz": 434790000
+ },
+ {
+  "id": "868",
+  "name": "868 MHz (ELRS, Crossfire, FrSky R9 in Europe)",
+  "lo_hz": 863000000,
+  "hi_hz": 870000000
+ },
+ {
+  "id": "915",
+  "name": "915 MHz (ELRS, Crossfire in the Americas)",
+  "lo_hz": 902000000,
+  "hi_hz": 928000000
+ },
+ {
+  "id": "1.2G",
+  "name": "1.2/1.3 GHz (analog video, long-range)",
+  "lo_hz": 1000000000,
+  "hi_hz": 1370000000
+ },
+ {
+  "id": "2.4G",
+  "name": "2.4 GHz (ELRS, FrSky, DJI, Wi-Fi)",
+  "lo_hz": 2400000000,
+  "hi_hz": 2483500000
+ },
+ {
+  "id": "5.8G",
+  "name": "5.8 GHz (FPV video, DJI, Wi-Fi)",
+  "lo_hz": 5645000000,
+  "hi_hz": 5945000000
+ },
+ {
+  "id": "5.8G-low",
+  "name": "5.3–5.6 GHz (FPV low band L)",
+  "lo_hz": 5320000000,
+  "hi_hz": 5645000000
+ }
+]

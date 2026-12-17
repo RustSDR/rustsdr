@@ -1,0 +1,546 @@
+# RustSDR guide
+
+Everything RustSDR does, feature by feature. Install and quick start are in the [README](../README.md).
+
+- [The desktop app](#the-desktop-app): first start, radios, tuning, calibration, converters, channels, tools
+- [Watching bands](#watching-bands): Monitor, overnight watch, Sweep, drone links, passive radar, Bluetooth and Wi-Fi
+- [Decoders](#decoders): digital voice, trunking, DECT, radiosondes, GSM, DRM, GNSS, TETRA, STD-C, ADS-B, Remote ID
+- [Satellites and passes](#satellites-and-passes)
+- [Identifying signals](#identifying-signals): Signal ID, licence registers, space weather
+- [Command line](#command-line)
+- [Listening from anywhere](#listening-from-anywhere-rustsdr-serve)
+- [Radios on Raspberry Pis](#radios-on-raspberry-pis-rustsdr-node)
+- [AI assistants (MCP)](#ai-assistants-mcp)
+- [The browser build and WebUSB](#the-browser-build-and-webusb)
+
+## The desktop app
+
+### First start
+
+On the first start the app asks you to accept a short notice: receiving some signals may be forbidden or need a
+licence where you are. It asks once; each answer is added to `disclaimer.log` in the settings folder.
+
+Frequency tables (decoder bands, Monitor bands, room-sweep bands, drone bands, converters, satellites) are JSON in
+`config/`, built in. A file of the same name in your settings folder overrides entries by key; the transmit band
+plan is built in only. See [docs/config.md](docs/config.md).
+
+Files the app keeps (settings, secrets, the JS8 inbox, a place's normal) are written to a temporary file and then
+renamed, so a crash never leaves half a file. A damaged settings or inbox file is kept as `.bad` and defaults are
+used.
+
+### Radios
+
+Supported hardware: RTL-SDR (RTL2832U + R820T/R828D, or FC2580 / FC0013 on older DVB-T sticks), HackRF One, and MSi2500 "mini SDR"
+dongles (MSI.SDR / SDRplay RSP1 clones). Several can run at once: each gets its own tab.
+
+Other radios (Airspy, SDRplay RSP1A/RSP2/RSPdx, PlutoSDR, LimeSDR, …) work through [SoapySDR](https://github.com/pothosware/SoapySDR)
+when it and the module for the radio are installed (`brew install soapysdr soapyairspy`, or `apt install libsoapysdr0.8
+soapysdr0.8-module-airspy`). RustSDR loads libSoapySDR when it starts and lists each radio it finds; without it, nothing changes.
+Gain is the radio's overall gain (or its AGC); RTL-SDR and HackRF keep their native drivers.
+
+Radio not listed or not working? `rustsdr diagnose --out radio-report.md`, or *Radio not listed or not working? Diagnose…*
+on the start page, makes a Markdown report (USB descriptors, and for RTL2832U sticks the chips on the tuner's I2C bus;
+no serial numbers) to send to the developers or give to an AI assistant so a driver can be written. TV sticks whose
+chips only deliver decoded TV (e.g. the Elgato EyeTV Hybrid) cannot work as an SDR; the report says so.
+
+### Tuning and the waterfall
+
+Click or drag on the spectrum/waterfall to tune the selected channel. Drag a receiver's coloured
+band to the left or right edge of the view to keep scrolling onto frequencies that are off-screen.
+Hold Space and drag the spectrum to pan; hold Space and drag the frequency ruler to tune the
+selected receiver so it follows the pointer. Starting an audio/data decoder (digital voice, DAB,
+video, …) mutes that receiver's raw analog audio for as long as the decoder runs, and the top bar
+shows *Decoding* in place of the analog mode.
+
+### Calibration in the app
+
+📡 Radio → Correction → *Calibrate…* measures the clock error against a
+steady signal whose frequency you know (a carrier or Morse beacon; an FM station to about ±2 ppm),
+or against a GSM/LTE mast, and keeps the correction for that one dongle (by driver and serial). It
+is applied every time that dongle is opened. `sdr-app rtlsdr[:ID]` opens a dongle at start.
+
+### Converters and LNBs
+
+`--set converter_hz=9750e6` (or 📡 Radio › Converter in the app) tells
+RustSDR an LNB or converter shifts the signal by that much, so you tune and read real frequencies:
+`-f 10489.75M` on QO-100 tunes the radio to 739.75 MHz. Use a negative value for an up-converter
+(`converter_hz=-125e6` for a 125 MHz shortwave up-converter). A satellite LNB needs 13–18 V from
+a separate bias-T injector; the radio's own bias tee (about 4.5 V on an RTL-SDR) is too weak for it.
+
+### Channel lists
+
+📻 Channels lists the built-in channels and yours. **⭐ Save as channel** stores the selected
+receiver (frequency, mode, filter, squelch and its running decoder); right-click a channel to
+edit or delete it. **Import** adds a `.jsonl` list, **Export** saves the channels shown. Your lists
+are `<config>/channels/*.jsonl` (in the browser build: its local storage), one JSON object per line:
+
+```jsonl
+{"group":"Airband","name":"Copenhagen Tower","mhz":118.105,"mode":"AM","bandwidth_hz":8000,"note":"EKCH"}
+{"group":"Scan","name":"Airband","mhz":118.0,"to_mhz":137.0,"step_khz":25,"mode":"AM"}
+{"group":"Mine","name":"Pager","mhz":466.075,"squelch_db":-50,"decoder":"pager"}
+{"group":"PMR446","name":"PMR ch 1","mhz":446.00625,"hide":true}
+```
+
+### More tools
+
+- **⏺ Record** (status bar): the sound, or raw IQ as WAV, to `~/RustSDR/Recordings`. A file never
+  overwrites another: a name that exists gets `-2`, `-3`… The IQ file stops on retune and at 4 GB.
+- **💬 Transcript:** local speech-to-text per receiver (Whisper), with search, saved days and export
+  to `.csv` or `.txt`. In the CSV, a cell that starts with `=`, `+`, `-` or `@` is neutralised so a
+  spreadsheet does not run it. Cleaning up old transcripts only deletes day folders that hold a
+  `transcript.jsonl`.
+- **🕑 Schedule:** run a decoder on one of its bands every day between two times, or during every
+  pass of a satellite above a chosen elevation. The tuning is put back afterwards; a job never
+  interrupts a decoder you started. Jobs survive deleting other jobs and switching tabs, and a daily
+  job fires once per local day, also across daylight-saving changes.
+- **📐 Antenna:** cut lengths, choke and a drawing for a dipole, ground plane, V-dipole or J-pole
+  from a frequency range.
+- **🔑 Decryption keys:** wM-Bus and Z-Wave devices you own can be decrypted with a key you enter
+  per device. LoRa Meshtastic/MeshCore channels decrypt only with keys you add to the decoder's
+  settings (`meshtastic_keys`, `meshcore_keys`); there are no built-in keys. Mesh nodes show as
+  *Node #N* (MeshCore path hops as *Repeater #N*), positions are rounded to about 1 km, and mesh
+  frames carry no raw payload hex. The keys list keeps the 2000 devices heard most recently.
+- **Transmit (JS8 and FT8/FT4):** through your own transceiver (rigctld, or VOX with a sound card),
+  inside the bands your licence allows (`config/transmit-bands.json`, built in). A message goes out
+  only when you click *Send*; Enter does not send. With VOX you first tick, once per session, that
+  your rig's dial is on the frequency shown. See [TRANSMISSION.md](TRANSMISSION.md).
+- **Stations:** the list of stations a decoder heard belongs to that decoder: starting another clears
+  it, and it keeps the 2000 heard most recently.
+- **When something breaks:** a decoder that crashes is removed with an error, and the radio carries
+  on. Commands sent while a sweep has the radio are queued and applied when it comes back (only the
+  newest tune, sample rate and device settings); if opening a radio fails meanwhile, the sweep keeps
+  it. Switching source removes the old source's receivers and decoders. An RTL-SDR's bias tee is
+  switched off when it opens and when it closes.
+
+## Watching bands
+
+### 📶 Monitor
+
+one tab, one Start. *Listen with* picks the radio (a frequency band), this
+computer's Bluetooth or Wi-Fi. A band that fits in what the radio sees at once is watched live and
+the spectrum keeps running. A wider band, or *Drone links*, is swept: the spectrum and waterfall
+then show the swept band, one line per sweep, receivers pause, clicks in that view do nothing, and
+on Stop the radio comes back tuned to the band's centre. The tab shows a bar per channel, a level
+chart, a frequency × time strip, the overnight watch and a signal log (the newest 5000): *By frequency*
+(one row per channel: times heard, airtime, strongest, last heard, with harmonics and spurs folded under
+their source), *Newest first*, or *Rings* (a dot per channel, nearer the centre when stronger, pulsing when
+6 dB stronger within a minute). It alerts
+when a signal gets 10 dB stronger within 60 s ("getting closer"). Presets include the TETRA uplink
+(380–385 MHz: swept on an RTL-SDR, live on a Mini SDR at 8 MS/s), PMR446, marine, airband and every
+amateur band. Opening the tab starts nothing; starting one monitor stops the others; a running
+monitor keeps going when its radio tab is in the background. The band and kind you pick are not
+saved between runs yet.
+
+### Overnight watch
+
+in the 📶 Monitor, *Watch this range* (or right-click a signal) adds a
+named range or channel to a watch list kept in the settings. Each item gets busy %, peak and mean
+level and a transmission count per 1 s, 1 min and 1 h (kept 15 min, 1 day and 30 days in memory),
+a trend chart, and an optional notice when it stays active; the swept range gets an occupancy
+heatmap. Rollups and the signal list export as CSV. Writing the 1-minute history to disk is off by
+default (then kept 7 days unless you change it); only frequencies and levels are stored.
+
+### 🛡 Sweep
+
+a separate tab with four pages: 🔎 Room, 📌 Places, 📶 Band monitor and 💻 This
+computer; a job keeps running whichever page is shown, and its page is marked ♦. *Sweep this room* sweeps the bands covert transmitters use
+and lists what to look at; *Save as normal* / *Compare with normal* keep a place's normal RF picture;
+*Tune radio* tunes to one signal and shows its strength (with an optional hot/cold beep); *This computer* lists what your own computer gives off,
+with suggested frequencies to tune to first (pixel clocks of common screens, USB 2.0, Gigabit Ethernet, PCIe,
+crystals, DDR4; config/tempest.json).
+The report groups signals by service (else band), the ones to look closer at first and open; within a group,
+neighbours within 200 kHz fold into one row and the ten oddest rows show. Harmonics, mixing products and the
+radio's own spurs (a crystal comb, a spur in every tuning step) fold under the signal they come from and do
+not count as look closer. *Rings* shows each signal as a dot, the stronger the nearer the centre, around the
+dial by frequency; click one to tune there. "Appeared during the sweep" needs two passes without it, then two
+with it.
+
+### Drone links (receive only)
+
+the 📶 Monitor's *Drone links* switch (or `rustsdr activity
+--band 433|868|915|1.2G|2.4G|5.8G|5.8G-low`, or `--drone-links` with `--freq`) takes a 25 ms snippet
+at each new signal and labels it: FHSS or LoRa control link, OFDM video/data link, analog FPV
+video, Wi-Fi or unknown, with a confidence. Labels are hints, not proof. *Dwell* (`--dwell 0.25`)
+stays 100–500 ms on each narrow signal and adds its packets and hops per second. An RTL-SDR reaches the
+433–915 MHz and 1.2 GHz bands; 2.4 and 5.8 GHz need a HackRF, ideally at 20 MS/s. The analog TV
+card's *Scan FPV channels* sweeps the 5.8 GHz bands R, A, B, E, F, L and 1.2/1.3 GHz once and marks
+each busy channel analog or digital; click one to watch it. The same card sets the sound
+carrier (off/5.5/6.0/6.5 MHz), noise reduction (1–4 frames), de-emphasis and deviation, and
+records the pictures as a PNG sequence in Movies/RustSDR. Sources: [docs/specs/drone-links.md](docs/specs/drone-links.md).
+
+### Passive radar (receive only)
+
+`rustsdr record --coherent kraken -f 98.5M --seconds 60 --out
+fm.cf32` records two or more clock-shared RTL-SDRs (or a KrakenSDR), `rustsdr radar fm.cf32`
+prints detections and tracks (`--adsb log --tx lat,lon --rx lat,lon` compares with aircraft,
+`--doppler-only` gives a Doppler-versus-time waterfall for close movers). In the app, the Decode
+tab's *Passive radar* card (or opening such a recording) shows the delay-Doppler map live, with
+detections, tracks and the ADS-B aircraft this tab decodes. Notes: [docs/specs/radar.md](docs/specs/radar.md).
+
+### Bluetooth and Wi-Fi
+
+The 📶 Monitor can also listen with this computer's Bluetooth: each advertising device is a
+per-session label (*BT #N*) with its kind, name and level; addresses are never shown or kept.
+On macOS it can also listen with the Mac's own Wi-Fi (no dongle): it scans
+for nearby networks every 15 s (a scan briefly takes the Wi-Fi link off its channel) and lists
+each network as *Wi-Fi #N* (numbered per session; addresses are never shown or kept) with its
+name, channel and level, alerting when one gets closer. macOS only gives network names and
+addresses to apps with Location access: until you click *Allow Location access* (the app bundle
+from `scripts/macos-app.sh` carries the `NSLocationUsageDescription` text), it shows the
+strongest level per channel instead. Your location is never read or stored.
+
+## Decoders
+
+Every decoder runs from the Decode tab. On the command line, `--decode PLUGIN` runs a decoder next to the station and prints what it finds as JSON lines on
+stdout (status stays on stderr), e.g. `rustsdr listen -d rtlsdr -f 446.00625M -m nfm --decode tones | jq`.
+
+### Digital voice speech
+
+the `digital` decoder (app: Decode › Digital voice and speech) plays the
+speech of DMR, dPMR, NXDN and System Fusion (AMBE+2), D-Star (AMBE) and P25 Phase 1 and YSF voice
+FR (IMBE), with a software vocoder (`crates/sdr-vocoder`). P25 Phase 2 (two-slot TDMA) voice is
+decoded too (6000 Bd TDMA front end), as AMBE+2 on each slot. M17 voice plays through Codec 2
+(3200 and 1600). DMR plays the slot with the current call, or slot 1, 2 or both. Encrypted calls
+are marked and stay silent. On the command line: `rustsdr listen -d rtlsdr -f 438.6125M -m nfm --volume 0 --decode digital`.
+
+### Talkgroups and radios
+
+click an ID in the call list to name it, give it a priority (with DMR
+slot "Current call", the most important call on air is the one played) or lock it out (muted and
+greyed, still listed). Only entries you set are saved, in the settings file; IDs merely heard are
+forgotten when the app closes. Directory › Import reads DSD+ `.groups` / `.radios` files (DSD+
+priority 50 = none, override HIGH = 1, L/O or a negative priority = locked out). Directory ›
+Download fetches RadioID.net's amateur DMR and NXDN ID lists and DMR repeater list (~25 MB, only
+when pressed; Update asks for changed lists only) into `<config>/radioid/`: unnamed DMR/NXDN IDs
+then show a callsign and first name, Repeaters lists a country's repeaters (click one to listen on
+its output and colour code) and marks them on the waterfall. On the command line:
+`rustsdr radioid download`, `rustsdr radioid 2620001`; `--decode digital` and assistants (MCP) get
+`from_name` / `to_name`. Data: RadioID.net.
+
+### Scan list and survey (DSD+-style)
+
+under the digital-voice card, the *scan list* tunes each
+frequency in turn, dwells 2 s, stays while a call is heard (3 s hang time) and moves on; lines can
+be locked out or tied to a protocol and colour code/NAC/RAN, and a DSD+-style list (one frequency
+per line, `;` for comments and locked-out lines) can be imported. The list is kept in the settings.
+*Survey* sweeps a band again and again, listens to each carrier for 1.5 s and names its protocol
+from the decoder's syncs and frames; the table exports as CSV and any row goes onto the scan list.
+NXDN, M17 and short dPMR bursts are only named once a frame decodes (their syncs are too short to
+trust alone). Same survey from the command line: `rustsdr survey 438M 439M`.
+
+### DECT cordless phones
+
+Decode › *DECT cordless phones (base stations)* lists the base stations
+nearby (as a code that changes every session), whether they support GAP and what else they
+announce, busy carriers and slots, handsets in a call, signal level and whether a call switched
+encryption on. Metadata only: no voice, numbers or handset identities, nothing decrypted. Needs a
+HackRF (1880–1900 MHz is above the RTL-SDR's tuner); *Whole band* at 20 MS/s watches all 10
+carriers in turn. The demo radio has two bases on 1888.704 and 1890.432 MHz.
+
+### Radiosondes (weather balloons)
+
+Decode › *Radiosondes (weather balloons)* decodes the common
+Vaisala RS41 (GFSK, 4800 bit/s, 400–406 MHz): each balloon's serial, GPS position and altitude,
+climb rate, battery and air temperature, with humidity and (on the RS41-SGP) pressure as
+approximate readings. Balloons appear on the map and get a telemetry panel; positions are public
+(it is a balloon) and shown in full. Frames are checked with their per-block CRC (Reed-Solomon
+correction is not applied). Graw DFM-06/09/17, Meteomodem M10/M20 and InterMet iMet-4/iMet-54 are
+decoded too, with no setting: every type's demodulator runs at once. RS92 gives its serial and
+frame number only (no position yet). The demo radio has an RS41 ascending over the Øresund on
+405.1 MHz, a DFM-09 on 405.3 MHz and an M10 on 404.5 MHz. Field layouts come from public
+documentation (`docs/specs/sonde.md`).
+
+### GSM cell info (broadcast only)
+
+Decode › *GSM cell info* reads a GSM mast's public broadcast
+(System Information on BCCH) and shows the network and cell it identifies: ARFCN, BSIC (NCC/BCC),
+MCC/MNC, area (LAC), cell id, access parameters (T3212, RXLEV-ACCESS-MIN, CCCH config) and the
+neighbour-cell ARFCN list, in a cell-info panel. It is strictly **receive-only and broadcast-only**:
+it decodes only the unencrypted FCCH/SCH/BCCH/SI — never voice, SMS, dedicated channels or A5, and
+there is no speech path in the code at all. It never decodes, shows, logs or exports any subscriber
+identity (IMSI/TMSI); any Mobile Identity that a future statistics path might see is salted-hashed
+with a per-run key (discarded at exit) or dropped at the point of parse, and the pcap writer refuses
+any paging (PCH) frame. This is the same boundary `cellscan` respects. Decoded SI blocks export to a
+Wireshark-readable **.pcap as GSMTAP**, built when you click Save (native `LINKTYPE_GSMTAP_UM`, or an Ethernet-wrapped mode so
+one file can also carry other RustSDR decoders on UDP ports) and can stream live to `127.0.0.1:4729`
+for Wireshark's `gsmtap` dissector. The GSM physical layer and coding are reused from `cellscan`; the
+demo radio has a cell on 947.0 MHz. Built from 3GPP specs; the neighbour-list parse covers the
+bitmap-0 format and is round-trip-verified, not yet checked off-air.
+
+### DRM (Digital Radio Mondiale)
+
+Decode › *DRM (Digital Radio Mondiale, shortwave)* plays DRM30
+digital shortwave/medium-wave broadcasts (robustness modes A–D). It shows the station label, country
+and service list, a live QAM constellation with MER/SNR, and the detected mode. AAC and HE-AAC audio
+decode through the vendored faad2 (as DAB+ does); xHE-AAC/USAC services are detected and shown as
+"not decoded" (faad2 has no USAC). Because DRM is below 30 MHz, a plain RTL-SDR needs its
+direct-sampling mode (Settings › Device) or an upconverter — the Blog V4 has one built in. The demo
+radio has a station on 3965 kHz. Built from `docs/specs/drm.md`; not DMR.
+
+### Satellite navigation (GNSS)
+
+Decode › *Satellite navigation (GPS + Galileo)* receives the GPS
+L1 C/A and Galileo E1 navigation satellites on 1575.42 MHz (and, on its own band, GLONASS L1OF
+around 1602 MHz: the seven FDMA channels that fit in 4 MS/s) and works out your own position from
+them. It acquires each PRN (parallel code-phase FFT + Doppler search), tracks it (DLL + FLL-assisted
+Costas PLL), decodes the navigation message, computes satellite positions from the ephemeris, forms
+pseudoranges and solves a least-squares position/time fix. The card shows a sky plot of the
+satellites in view with their C/N0, GPS and Galileo distinguished, a clock/time panel (GPS week and
+time of week, UTC, DOP, clock bias, fix status) and the fix on the map. L-band needs an **active
+antenna with a bias tee** — turn the receiver's `bias_tee` setting on, or the satellites are too
+weak to acquire. The fix is your own location: it is shown in full in the live UI, but any MCP or
+CLI output rounds it to about a kilometre, like operator positions. The demo radio has a set of GPS
+and Galileo satellites on L1. Built clean-room from the signal standards and public GNSS textbook
+material (`docs/specs/gnss.md`); the GPS navigation message follows the IS-GPS-200 layout. The first
+fix takes about 30 s after a satellite is tracked (one pass of subframes 1–3). Galileo needs its
+spreading codes, which the EU publishes in the Galileo interface document but which RustSDR may not
+include: the GPS tab's *Download the Galileo codes* button fetches that document (about 5 MB) from the
+European GNSS Service Centre and keeps only the code table in the settings folder. With them, Galileo
+satellites are found, their I/NAV message is decoded and they count in the fix. GLONASS corrects
+single bit errors in its strings and is tested on synthetic signals only; BeiDou B1I is
+not implemented. The 🌐 GPS tab next to Satellites starts it and shows the sky plot, position,
+clock and every satellite.
+
+### TETRA (professional radio)
+
+Decode › *TETRA (professional radio)* follows a TETRA (TMO) downlink
+(π/4-DQPSK, 18 ksym/s, 25 kHz): the cell's country/network (MCC/MNC), colour code and location area
+with neighbour cells, CMCE call setup/grant/release with the parties as per-session labels
+(*SSI #N*; the numbers themselves are not shown or kept), SDS text and status messages, LIP
+position reports (on the map, rounded to about 1 km), and unencrypted ACELP speech played as audio.
+*Watch the TETRA uplink…* opens the 📶 Monitor on 380–385 MHz. A
+message list and a cell-info panel show it; the demo radio has a cell on 390.0 MHz. **Receive-only,
+unencrypted only, and it never decrypts:** TEA1–TEA4 are not implemented and no TETRA key is ever
+derived or applied — air-interface encryption is detected (the SYSINFO AIE flag and the MAC
+encryption-mode field), flagged, and such calls are left silent and undecoded. Built clean-room from
+the public ETSI standards; the exact ETSI tables the spec marks `[verify]` still need confirming, so
+field layouts round-trip against the built-in transmitter but are not yet validated against a real
+cell. SNDCP packet data and uplink traffic are out of scope.
+
+### Inmarsat STD-C EGC (maritime safety)
+
+Decode › *Inmarsat STD-C EGC (maritime safety)* receives
+the Inmarsat-C satellite broadcasts on the L-band NCS common channel (~1537–1545 MHz, BPSK 1200
+sym/s TDM): SafetyNET navigational and weather warnings and search-and-rescue alerts, plus FleetNET
+group messages, shown as a message list with a C/N0 + lock indicator. Each packet's check value is
+verified; an EGC message split over frames (0xBD/0xBE) is joined, and one whose rest never arrives
+is shown marked *(incomplete)*. **Broadcast only** — these go
+to sea areas, not to one ship; no individual-vessel traffic, position or identity is ever decoded.
+Needs an L-band patch/helix aimed at the satellite with an inline LNA powered through the bias tee
+(a weak signal). Area positions are listed by NAVAREA number and raw bytes, not plotted: the
+SafetyNET lat/lon packing is still an open question in the spec. The unique word, code taps,
+descrambler and bit order are confirmed in the spec; the decoder is tested on synthetic frames until
+a real capture is on hand. The demo radio carries one on 1537.70 MHz.
+
+### Trunked radio
+
+on a control or rest channel the `digital` decoder reports channel grants,
+releases and the site: DMR Tier III (including absolute-frequency grants and the CACH Short LC),
+Motorola Capacity Plus and Connect Plus, Hytera XPT, P25 Phase 1 and Phase 2 (with the IDEN_UP and
+IDEN_UP_TDMA channel plans; a Phase 2 call is followed to its TDMA traffic channel and shown in the
+same call list, labelled Phase 2) and NXDN Type-C. *Follow trunked calls* on the digital-voice card stays on the control channel and
+plays each call: a second receiver opens on the voice channel when it lies inside the radio's
+view, otherwise the radio retunes and comes back after a 2 s hang time. Systems that do not send
+their frequencies (Capacity Plus, Connect Plus, XPT, NXDN) need a channel table (channel number →
+frequency), entered on the card or imported from a DSD+ `.frequencies` file. Position reports sent
+as packet data (Motorola LRRP over IP/UDP, Tier III NMEA) show on the map by radio ID, for this
+session only. Encrypted calls stay silent, Phase 1 and Phase 2 alike; there is no key entry. The
+demo radio has a Tier III site (438.6375 MHz, with an LRRP report), a Capacity Plus site
+(455.0125 MHz) and a P25 site (851.03125 MHz) that grants both a Phase 1 and a Phase 2 call. P25
+Phase 2 TDMA grants are followed to the right carrier and slot with the scrambler seed; Phase 2 and
+NXDN control channels are tested on synthetic signals only. Vendor fields come from public reverse engineering and are marked unchecked
+(`shortcut:`) until real captures confirm them (spec: `docs/specs/trunking.md`).
+
+### Aircraft (ADS-B)
+
+Decode › *Aircraft (ADS-B)* retunes the radio to 1090 MHz and shows planes
+around you on the 🗺 Map tab, with a trail per aircraft and a list of callsign, altitude, speed and
+age. Selecting an aircraft (on the list) opens a cockpit-style instrument view: a PFD with tape and
+dial gauges for altitude, ground speed, track and vertical rate, and a small ND showing its track
+vector and the nearby traffic. ADS-B carries no attitude, so there is no artificial horizon.
+Positions come from an even/odd pair of position messages; the receiver's own location is not used
+as a first reference. The demo radio has aircraft overhead.
+
+### Drones (Remote ID)
+
+Decode › *Drones (Remote ID)* lists drones that broadcast Remote ID (ASTM F3411 / EN 4709-002):
+serial number, type, height, speed, heading, distance from you, and their tracks on the map. It
+hears them three ways: a HackRF on Bluetooth LE channel 37 (2.402 GHz, 4 MS/s); this computer's
+own Bluetooth, no radio needed (*Use this computer's Bluetooth*, also from the welcome screen);
+and on Linux a Wi-Fi dongle in monitor mode (beacons and NAN, plus hints from maker prefixes and
+network names, Wi-Fi FPV links and channel use). Receive only. Pilots' positions are rounded to
+about 1 km unless you switch on *Show operator positions* for the session; nothing is logged
+unless you switch logging on (operator IDs hashed, 30 days). The demo radio has a drone flying a
+circle over Copenhagen. Build notes: Linux needs `libdbus-1-dev` (Bluetooth) and `libpcap-dev`
+(Wi-Fi); a macOS app bundle needs `NSBluetoothAlwaysUsageDescription` in its `Info.plist` (there
+is no bundle yet: `cargo run` from a terminal uses the terminal's Bluetooth permission).
+
+## Satellites and passes
+
+The 🌍 Satellites tab tracks satellites (`sdr-sat`: TLE parsing, SGP4 propagation, look angles, pass
+prediction and Doppler). Pick a satellite — the International Space Station, Meteor-M N2-3/N2-4
+for weather pictures, or one of the amateur satellites (SO-50, AO-91, PO-101, AO-73, RS-44); add
+your own in `satellites.json` ([docs/satellites.md](docs/satellites.md)) — and it shows where it is now, its ground track, the footprint it can reach,
+the upcoming passes over you (start time, length, maximum elevation) and a polar *sky track* of the
+next pass (the arc it draws across the sky, north up). Set *your* location with *Set to map centre*;
+it is stored on this computer only and used for pass times and Doppler. Orbit element sets are
+downloaded from CelesTrak only when you press *Update orbit* (with a time-out); only satellites with
+a pass alarm (🔔, a notice 5 minutes before each pass above 10°) refresh their orbit by themselves,
+once a day. Nothing is bundled. For the ISS, one click tunes a downlink (FM) and keeps
+correcting its Doppler shift while it passes; for the weather satellites, tune the LRPT downlink in
+the Decode tab (*Weather satellite pictures*, 137.100/137.900 MHz) and turn on *Track Doppler* so
+the receiver follows the shift through the pass. Desktop only.
+
+## Identifying signals
+
+### Signal ID: what is this signal?
+
+☰ › *Signal ID…* (or the *Signal ID* card) looks signals up in the Signal Identification Wiki
+database: about 580 signal descriptions with waterfall pictures and sound clips, packaged by the
+Artemis-Database project. It is not shipped with RustSDR: press *Download* (about 300 MB from
+GitHub, once; *Check for update* asks GitHub for a newer release) and it is kept in the settings
+folder under `sigid/`. Filter by text, frequency, bandwidth, ACF (frame period), modulation, mode,
+location, category and database version; *What is this?* measures the selected receiver for 3 s
+and fills the filters in. Your own signals (with a waterfall snapshot and a sound clip) live in
+`sigid-mine/` and can be exported and imported as `.tar`. On the command line:
+`rustsdr sigid download`, then `rustsdr sigid 4625k --bandwidth 3k` or `rustsdr sigid --search
+stanag`; AI assistants get the MCP tool `identify_signal`.
+
+After *What is this?*, *Ask the AI what this is* sends the measurements (never audio or IQ) and the
+closest database names to the AI provider set in Settings › AI analysis; when nothing matches, the
+button says so.
+
+### Space weather
+
+☰ › *Space weather…* shows NOAA SWPC's K index, R/S/G scales, X-ray flux and alerts, fetched only
+while it is open.
+
+### Who is licensed on this frequency?
+
+Settings › Licences downloads an official open licence register (USA: FCC ULS, public domain;
+Canada: ISED TAFL, Open Government Licence – Canada; Finland: Traficom radio and TV stations).
+Hovering over the spectrum then shows *Licensed to: name · service · town*, nearest to your
+location first. Nothing is shipped with RustSDR and nothing is downloaded until you press the
+button; the app keeps only frequency, licensee, service, town/coordinates and licence id/expiry
+(no addresses, no amateur licences) in the settings folder. On the command line:
+`rustsdr licences download ca`, then `rustsdr licences 156.8M --near 44.65,-63.57`. Other countries
+(Denmark, UK, Australia, …) publish no open bulk register; see [docs/specs/licences.md](docs/specs/licences.md).
+
+## Command line
+
+```sh
+cargo install --path crates/sdr-server        # installs `rustsdr`
+rustsdr devices                               # SDRs and sound outputs
+rustsdr listen -d rtlsdr -f 100.8M -m wfm     # play a station (Ctrl-C to stop)
+rustsdr listen -d msi2500 -f 98.3M --out fm.wav --seconds 30
+rustsdr listen -d hackrf -f 145.5M -m nfm --squelch -60 --gain 40 --set amp=true
+rustsdr record -d rtlsdr -f 433.92M -r 2.048M --seconds 10 --out keyfob.cu8
+rustsdr listen -d "keyfob.cu8?rate=2048000&freq=433920000" -m am
+rustsdr power -d rtlsdr -f 88M:108M -b 256 -t 1 --format csv -o fm.csv   # sweep a range (rtl_power-style CSV)
+rustsdr power -d rtlsdr -f 430M:440M --crop 20 --continue --elapsed 1h --format matrix -o uhf   # uhf.bin + uhf.met
+rustsdr activity -d rtlsdr -f 430M:440M --threshold 10 --gap 3 --format csv -o uhf.csv   # one line per signal: start, MHz, width, peak, duration
+rustsdr activity -d rtlsdr -f 446.0M:446.2M --rollup 1m --format csv -o pmr.csv   # per minute: busy %, peak/mean dB, transmissions
+rustsdr activity -d hackrf -r 20M --band 2.4G   # drone links: adds a hint per signal (FHSS, LoRa, OFDM, analog FPV, Wi-Fi), receive only
+rustsdr test -d rtlsdr -r 2.4M --seconds 30   # measured vs nominal sample rate (ppm), short reads
+rustsdr survey 438M 439M -d rtlsdr --passes 5   # digital-voice carriers: MHz, protocol, colour code/NAC/RAN, level, seen
+rustsdr rtl-tcp -d rtlsdr --listen 0.0.0.0:1234   # share the radio with SDR++, gqrx, SDR#… (only this machine may switch the bias tee)
+rustsdr calibrate -d rtlsdr --band EGSM --gsmtap [::1]:4729   # clock error from GSM masts; GSMTAP to an IPv4 or IPv6 address
+rustsdr transmit --rig 127.0.0.1:4532 --mode js8 --dial 7.078M --message "HB" --call OZ1ABC --licence amateur --dry-run   # writes transmit.wav
+```
+
+`power` hops across ranges wider than the sample rate and averages each hop (`--time` seconds or
+`--repeats` spectra). Output is `text` (frequency/power pairs), `csv` (one line per hop) or
+`matrix` (f32 rows plus a `.met` description); `--baseline` subtracts a per-bin dB file and
+`--linear` gives linear power. Ctrl-C ends after the current sweep.
+
+`--device` takes `rtlsdr`, `hackrf`, `msi2500` (or `driver:ID` from `rustsdr devices`), `demo`,
+or an IQ file. Any device setting can be given with `--set key=value` (for example `ppm=3`,
+`bias_tee=true`, `direct_sampling=2`).
+
+Open a recording in the app at start with `cargo run --release -p sdr-app -- path/to/iq.wav`, or drop
+an IQ file on the browser page. Raw IQ files need their rate (and optionally frequency) after the path:
+`capture.cu8?rate=2048000&freq=100e6`.
+
+## Listening from anywhere (`rustsdr serve`)
+
+```sh
+rustsdr serve -d rtlsdr -f 100M                       # http://127.0.0.1:8073 on this machine
+rustsdr serve -d rtlsdr -f 100M --listen 0.0.0.0:8073 # other machines: prints a link with a token
+```
+
+The browser page shows the spectrum and waterfall; click a signal to tune it, pick a mode or a
+known channel, and press Listen to hear it live. It also has several receivers (each with its own
+sound and mute), step and filter width, gain and sample rate, decoded Morse, an aircraft list,
+the app's error explanations, and a phone layout. Volume, step and brightness are kept in the
+browser. Everyone connected shares the same radio. `--read-only` lets people listen without
+tuning. Remote users can tune and change gain, but cannot open devices or files or switch
+antenna power. Without a token the server lets in only pages from this machine (a loopback `Host`
+and `Origin`), so another website cannot reach it through your browser. At most 8 receivers can be
+open at once.
+
+`--channels my.jsonl` adds your own channel list (the format below) to the picker, served at
+`GET /channels`; `--edit-channels` also lets users who may tune replace it with `PUT /channels`
+(a JSON array of channels, checked before it is saved).
+
+Control a running server from a script or another computer:
+
+```sh
+export RUSTSDR_TOKEN=…                         # the token printed by `serve`
+rustsdr remote --server http://host:8073 tune 101.2M
+rustsdr remote --server http://host:8073 mode nfm
+rustsdr remote --server http://host:8073 state
+```
+
+**Over the internet:** the server speaks plain HTTP. Either reach it over a VPN (Tailscale,
+WireGuard) or put it behind an HTTPS reverse proxy, for example with Caddy:
+`caddy reverse-proxy --from sdr.example.com --to 127.0.0.1:8073`. Then keep
+`rustsdr serve` on 127.0.0.1 and set `--token` anyway, because the token is what keeps
+strangers out.
+
+## Radios on Raspberry Pis (`rustsdr-node`)
+
+Run `rustsdr-node` on a Pi (or any computer) with radios plugged in, and use them from RustSDR on
+another machine: one tab per Pi, all playing at once. Pis on the same network appear under
+**Your radios** by themselves; pair once with the code the node prints. The Pi can thin out the
+samples so a radio fits over Wi-Fi or Tailscale. A Pi can also run decoders by itself around the
+clock (`rustsdr-node --decode adsb@1090M`) and send only what they find; RustSDR shows it under
+**🌐 Pis**. A node takes at most 32 connections, and a client must authenticate within 10 s
+(an auth frame of at most 4 KiB). Setup, install script and bandwidth table: [docs/raspberry-pi.md](docs/raspberry-pi.md).
+
+```sh
+cargo build --release -p sdr-node && ./scripts/pi/install.sh target/release/rustsdr-node
+```
+
+## AI assistants (MCP)
+
+Claude, ChatGPT, Cursor, VS Code and other assistants can use the radio through the Model Context
+Protocol: tune, read the spectrum and the signal list, measure a signal automatically (modulation,
+bandwidth, symbol rate, SNR…) and identify it, start decoders and read what they heard
+(RDS, aircraft, ships, sensors, pagers, FT8/JS8/WSPR spots…), sweep a band, watch for activity,
+record IQ and calibrate the receiver. Every tool is listed in [docs/mcp.md](docs/mcp.md). Some
+things stay with you: assistants cannot switch the bias tee (antenna power), downloads are a click
+in the app, and recordings are capped at 4 GiB and never overwrite a file.
+
+- **Desktop app:** Settings › Assistants (MCP) › *Let assistants use this radio* starts an endpoint
+  on `http://127.0.0.1:7357/mcp` (this computer only, token required). Then press *Add to Claude
+  Desktop*, *Add to Claude Code*, *Add to Cursor*, *Add to VS Code* or *Copy config JSON*. The
+  assistant controls the tab in front.
+- **Headless:** `rustsdr mcp --device demo` (or `-d rtlsdr -f 100M`) is an MCP server on stdio with
+  its own receiver. Add `--http 127.0.0.1:7357` to also serve Streamable HTTP.
+- **Bridge:** `rustsdr mcp --connect http://127.0.0.1:7357/mcp` lets stdio-only clients drive the
+  running app; it reads the token from the app's secrets file.
+- **ChatGPT** only connects to HTTPS servers on the internet: the panel in Settings shows the
+  address and token; exposing the endpoint (Tailscale Funnel, a reverse proxy) is your choice.
+
+Assistants never transmit. With *Allow assistants to transmit* on (off by default) they can only
+prepare a message in the Transmit box, within the bands your licence allows; it goes out when you press Send.
+
+## The browser build and WebUSB
+
+Radios in the browser (WebUSB): *Connect a USB radio…* in the source menu (or on the start page) opens the browser's
+device chooser for RTL-SDR sticks and HackRFs; the same driver code as the desktop app then runs over WebUSB. Chrome or
+Edge only (others say "Your browser has no WebUSB"), and the page must be served over https or from `localhost`
+(`trunk serve` is). On Linux the user needs access to the device (a udev rule, as for the desktop app) and the DVB
+kernel driver must not hold an RTL-SDR (`rmmod dvb_usb_rtl28xxu` or blacklist it); on Windows the radio needs the WinUSB
+driver (install it with Zadig). The build sets `--cfg=web_sys_unstable_apis` for wasm32 in `.cargo/config.toml`; a
+`RUSTFLAGS` environment variable replaces it, so add the flag there if you set one.

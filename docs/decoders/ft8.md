@@ -1,0 +1,56 @@
+# FT8 / FT4 (weak-signal contacts)
+
+FT8 and FT4 are the most used digital modes on shortwave: short, automatic contacts between radio amateurs, and RustSDR shows who called whom.
+
+## What it is
+
+FT8 was designed by Joe Taylor (K1JT) and Steve Franke (K9AN) and appeared in 2017. Within a few years it became the most used mode on the amateur bands. Each transmission lasts under 13 seconds inside a fixed 15-second period, and stations take turns. A contact is a short, fixed exchange: call signs, a grid square (a rough location) and a signal report. Because the messages are short and strongly protected, they decode at signal levels you cannot hear. FT4 is a faster cousin with 7.5-second periods, popular in contests.
+
+## Where and when to hear it
+
+Listen in USB on the dial frequency. From Denmark:
+
+- **40 m, 7.074 MHz:** the busiest band, day and night, all of Europe.
+- **20 m, 14.074 MHz:** daytime, often worldwide.
+- **80 m, 3.573 MHz:** evenings and nights, nearby countries.
+- **30 m, 10.136 MHz:** day and night.
+- **17 m, 15 m, 10 m** (18.100, 21.074, 28.074 MHz): daytime, when the sun is active.
+- **6 m, 50.313 MHz:** mostly summer, when sporadic-E openings link Denmark with the rest of Europe.
+- **FT4:** 7.0475 and 14.080 MHz, busiest during contest weekends.
+
+On a busy evening you can see dozens of stations in one period.
+
+## What you need
+
+- **Shortwave reception.** An RTL-SDR needs direct sampling (up to about 14 MHz) or an upconverter. A HackRF covers shortwave too. For 6 m any RTL-SDR works as it is.
+- **An antenna.** A wire of 10–20 m outdoors is a good start. Even a poor antenna hears FT8 on 40 m in the evening.
+- **A correct clock.** The computer's clock must be right to within about one second.
+
+## What you will see in RustSDR
+
+At the end of each period, the decoded messages appear: signal-to-noise ratio, time offset, audio frequency, and the message itself, such as `CQ OZ1ABC JO55`. RustSDR picks out the calling and called station, the grid square and the signal report. Licensed amateurs who have set up transmitting (Settings › Transmit) get a compose box above the list; click a station to reply to it. A message goes out only when you click **Send** or one of the ready-made message buttons; pressing Enter does not send. Without CAT control (VOX), you first tick *My rig's dial is on …* once per session, and again when the dial changes. AI assistants (MCP) can only put a message in the box; you still click Send.
+
+## Scan
+
+There is no scan for FT8 yet. Hopping between HF bands on a schedule is planned. For now, choose a band that is open at this time of day.
+
+## Nothing decodes?
+
+- Check the computer clock first. Most "no decodes" problems are a clock that is a few seconds off.
+- Make sure the mode is USB and you are on the dial frequency, so the tones fall 0–3 kHz above it.
+- On an RTL-SDR, turn on direct sampling or set the converter offset.
+- Lower the gain if the waterfall is full of copies of strong stations.
+- Pick FT4 frequencies for FT4 and FT8 frequencies for FT8: the band buttons set the right one.
+- Try another band or time of day. Higher bands close at night.
+
+## Legal and privacy
+
+Amateur radio is public and unencrypted, so listening is fine. Transmitting needs an amateur radio licence. RustSDR only transmits when you have set up a transceiver and confirmed your licence, and only when you click Send. This is not legal advice.
+
+## Links
+
+- [The FT4 and FT8 Communication Protocols (QEX article)](https://wsjt.sourceforge.io/FT4_FT8_QEX.pdf): the published description of both modes.
+- [WSJT project](https://wsjt.sourceforge.io/): the home of FT8 and FT4.
+- [Wikipedia: FT8](https://en.wikipedia.org/wiki/FT8)
+- [Signal Identification Wiki: FT8](https://www.sigidwiki.com/wiki/FT8)
+- [IARU Region 1 band plans](https://www.iaru-r1.org/on-the-air/band-plans/)

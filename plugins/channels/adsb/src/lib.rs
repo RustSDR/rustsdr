@@ -1,0 +1,419 @@
+//! ADS-B / Mode S receiver channel for 1090 MHz. Emits `aircraft` events (one JSON object per
+//! aircraft, a few times a second) and an `adsb` stats event.
+//!
+//! Demodulation: magnitude, linearly resampled to 8 MS/s (4 samples per 0.5 µs chip), preamble
+//! search at both sample phases, PPM bits, CRC-24 with single-bit repair for DF17/18.
+
+pub mod modes;
+pub mod synth;
+
+use modes::{Info, crc_remainder, field, len_for_df};
+use sdr_core::{Complex32, Error, PluginEvent, Result};
+use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub fn register(reg: &mut Registry) {
+    reg.add_rx_channel(AdsbPlugin);
+}
+
+/// Mode S downlink frequency.
+pub const FREQ_HZ: f64 = 1_090_000_000.0;
+/// Samples per µs after resampling (4 per 0.5 µs chip, so a chip's centre is always well inside it).
+const SPU: usize = 8;
+/// Longest message: 8 µs preamble + 112 µs data.
+const MSG_SAMPLES: usize = (8 + 112) * SPU;
+/// Aircraft not heard for this long (s) are dropped.
+const STALE_S: f64 = 60.0;
+/// How often (s) changed aircraft are reported.
+const REPORT_S: f64 = 0.25;
+/// Global CPR fixes further than ~300 NM from the receiver are rejected as decode errors.
+const MAX_RANGE_KM: f64 = 555.0;
+
+/// Equirectangular distance (km) between two lat/lon points; good enough at a few hundred km.
+fn approx_km(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let dlon = (b.1 - a.1 + 180.0).rem_euclid(360.0) - 180.0;
+    let x = dlon.to_radians() * ((a.0 + b.0) / 2.0).to_radians().cos();
+    6371.0 * x.hypot((b.0 - a.0).to_radians())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Receiver position, to reject global position decodes more than ~300 NM away.
+    pub receiver: Option<(f64, f64)>,
+}
+
+/// What we know about one aircraft. Serialized as the `aircraft` event payload.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Aircraft {
+    /// ICAO 24-bit address, hex.
+    pub icao: String,
+    pub callsign: Option<String>,
+    pub altitude_ft: Option<i32>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub speed_kt: Option<f64>,
+    pub track_deg: Option<f64>,
+    pub vrate_fpm: Option<i32>,
+    pub squawk: Option<u16>,
+    pub messages: u32,
+    /// Seconds since this aircraft was last heard (0 when the event is sent).
+    pub age_s: f64,
+    /// Set in the final event for an aircraft that timed out.
+    pub gone: bool,
+}
+
+pub struct AdsbPlugin;
+
+impl RxChannelPlugin for AdsbPlugin {
+    fn descriptor(&self) -> ChannelDescriptor {
+        ChannelDescriptor { id: "adsb", name: "ADS-B aircraft", min_sample_rate: 2_000_000.0 }
+    }
+
+    fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
+        let settings: Settings = if settings.is_null() { Settings::default() } else { serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))? };
+        if input_rate < 2_000_000.0 {
+            return Err(Error::InvalidArgument("ADS-B needs at least 2 MS/s".into()));
+        }
+        Ok(Box::new(Adsb::new(settings, input_rate)))
+    }
+}
+
+struct Track {
+    a: Aircraft,
+    last_s: f64,
+    even: Option<((u32, u32), f64)>,
+    odd: Option<((u32, u32), f64)>,
+    dirty: bool,
+}
+
+pub struct Adsb {
+    settings: Settings,
+    /// Input samples per output (8 MS/s) sample.
+    step: f64,
+    /// Fractional read position into the current block (may be negative: into `prev`).
+    pos: f64,
+    prev: f32,
+    mag: Vec<f32>,
+    noise: f32,
+    now_s: f64,
+    next_report_s: f64,
+    tracks: HashMap<u32, Track>,
+    syndromes: Vec<u32>,
+    good: u32,
+}
+
+impl Adsb {
+    fn new(settings: Settings, input_rate: f64) -> Self {
+        // CRC of each single-bit error pattern in a 112-bit message, to repair one flipped bit.
+        let syndromes = (0..112)
+            .map(|k| {
+                let mut b = vec![0u8; 112];
+                b[k] = 1;
+                crc_remainder(&b)
+            })
+            .collect();
+        Self { settings, step: input_rate / (SPU as f64 * 1e6), pos: 0.0, prev: 0.0, mag: Vec::new(), noise: 0.0, now_s: 0.0, next_report_s: 0.0, tracks: HashMap::new(), syndromes, good: 0 }
+    }
+
+    /// Magnitudes resampled to 8 MS/s, appended to `self.mag`.
+    fn resample(&mut self, iq: &[Complex32]) {
+        let at = |i: isize, prev: f32| if i < 0 { prev } else { iq[i as usize].norm() };
+        while self.pos < iq.len() as f64 - 1.0 {
+            let i = self.pos.floor() as isize;
+            let f = (self.pos - i as f64) as f32;
+            let (a, b) = (at(i, self.prev), at(i + 1, self.prev));
+            self.mag.push(a + (b - a) * f);
+            self.pos += self.step;
+        }
+        self.pos -= iq.len() as f64;
+        if let Some(last) = iq.last() {
+            self.prev = last.norm();
+        }
+    }
+
+    /// Scans `self.mag` for messages, keeping the tail that may hold a message cut off by the block end.
+    fn scan(&mut self) -> usize {
+        let m = &self.mag;
+        let mut found = Vec::new();
+        let mut i = 0;
+        let mut sum = 0.0f64;
+        while i + MSG_SAMPLES + 3 * SPU < m.len() {
+            sum += m[i] as f64;
+            // Energy in the centre of the 0.5 µs chip starting at `us`, for a start sample `at`.
+            let c = |at: usize, us: f64| {
+                let k = at + (us * SPU as f64) as usize;
+                (m[k + 1] + m[k + 2]) * 0.5
+            };
+            // Preamble: pulses at 0, 1, 3.5, 4.5 µs, gaps elsewhere until the data at 8 µs.
+            let contrast = |at: usize| {
+                let high = (c(at, 0.0) + c(at, 1.0) + c(at, 3.5) + c(at, 4.5)) / 4.0;
+                let low = [0.5, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5].iter().map(|u| c(at, *u)).sum::<f32>() / 12.0;
+                (high, low)
+            };
+            let (high, low) = contrast(i);
+            if high > 3.0 * self.noise.max(1e-6) && high > 2.0 * low {
+                // The first match is usually early: take the best-aligned start within the next µs,
+                // then decode at a few samples around it (the CRC rejects anything wrong).
+                let best = (i..i + SPU).max_by(|&a, &b| {
+                    let (ha, la) = contrast(a);
+                    let (hb, lb) = contrast(b);
+                    (ha - la).total_cmp(&(hb - lb))
+                }).unwrap();
+                let decoded = (best.saturating_sub(2).max(i)..=best + 2).find_map(|start| {
+                    // PPM: each 1 µs bit is a pulse in its first (1) or second (0) half.
+                    let bit = |k: usize| {
+                        let s = start + (8 + k) * SPU;
+                        (m[s + 1] + m[s + 2] > m[s + 5] + m[s + 6]) as u8
+                    };
+                    let df = (0..5).fold(0, |a, k| (a << 1) | bit(k) as u32);
+                    let n = len_for_df(df);
+                    self.check((0..n).map(bit).collect()).map(|(bits, icao)| (bits, icao, n, start))
+                });
+                if let Some((bits, icao, n, start)) = decoded {
+                    found.push((bits, icao));
+                    i = start + (8 + n) * SPU;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        if i > 0 {
+            // Slow average of the magnitude: the noise floor (bursts are too rare to move it).
+            let avg = (sum / i as f64) as f32;
+            self.noise = if self.noise == 0.0 { avg } else { 0.99 * self.noise + 0.01 * avg };
+        }
+        for (bits, icao) in found {
+            self.good += 1;
+            self.update(&bits, icao);
+        }
+        i
+    }
+
+    /// CRC check (with one-bit repair for ADS-B). Returns the message and its aircraft address.
+    fn check(&self, mut bits: Vec<u8>) -> Option<(Vec<u8>, u32)> {
+        let df = field(&bits, 0, 5);
+        let rem = crc_remainder(&bits);
+        match df {
+            17 | 18 => {
+                if rem != 0 {
+                    let k = self.syndromes.iter().position(|s| *s == rem)?;
+                    if k < 5 {
+                        return None; // a repaired DF would change the format; not trustworthy
+                    }
+                    bits[k] ^= 1;
+                }
+                let icao = field(&bits, 8, 24);
+                Some((bits, icao))
+            }
+            11 => (rem & !0x7F == 0).then(|| (field(&bits, 8, 24), bits)).map(|(a, b)| (b, a)),
+            // Address/parity overlay: only trust addresses we already know from DF11/17/18.
+            0 | 4 | 5 | 16 | 20 | 21 => self.tracks.contains_key(&rem).then_some((bits, rem)),
+            _ => None,
+        }
+    }
+
+    fn update(&mut self, bits: &[u8], icao: u32) {
+        let info: Info = modes::decode(bits, icao);
+        let now = self.now_s;
+        let receiver = self.settings.receiver;
+        let t = self.tracks.entry(icao).or_insert_with(|| Track { a: Aircraft { icao: format!("{icao:06X}"), ..Default::default() }, last_s: now, even: None, odd: None, dirty: true });
+        t.last_s = now;
+        t.dirty = true;
+        t.a.messages += 1;
+        let a = &mut t.a;
+        if info.callsign.is_some() {
+            a.callsign = info.callsign;
+        }
+        if info.altitude_ft.is_some() {
+            a.altitude_ft = info.altitude_ft;
+        }
+        if info.squawk.is_some() {
+            a.squawk = info.squawk;
+        }
+        if info.speed_kt.is_some() {
+            a.speed_kt = info.speed_kt;
+            a.track_deg = info.track_deg;
+        }
+        if info.vrate_fpm.is_some() {
+            a.vrate_fpm = info.vrate_fpm;
+        }
+        if let Some((odd, lat, lon)) = info.cpr {
+            if odd {
+                t.odd = Some(((lat, lon), now));
+            } else {
+                t.even = Some(((lat, lon), now));
+            }
+            // Prefer a local decode next to the aircraft's own last fix; otherwise a fresh even/odd pair
+            // (< 10 s apart). The receiver is no local reference: that is only unambiguous within half a
+            // latitude zone (~180 NM), less than the receiver can hear. It only rejects far global fixes.
+            let own = t.a.lat.zip(t.a.lon);
+            let fix = match (own, t.even, t.odd) {
+                (Some(r), ..) => Some(modes::cpr_local(odd, (lat, lon), r)),
+                (None, Some((e, te)), Some((o, to))) if (te - to).abs() < 10.0 => {
+                    modes::cpr_global(e, o, odd).filter(|&p| receiver.is_none_or(|r| approx_km(r, p) < MAX_RANGE_KM))
+                }
+                _ => None,
+            };
+            if let Some((la, lo)) = fix {
+                // A local decode is only trusted if it moved a plausible distance.
+                let jump = own.is_some_and(|(rla, rlo)| (la - rla).abs() > 1.0 || ((lo - rlo + 180.0).rem_euclid(360.0) - 180.0).abs() > 1.5);
+                if !jump {
+                    t.a.lat = Some(la);
+                    t.a.lon = Some(lo);
+                } else {
+                    t.a.lat = None;
+                    t.a.lon = None;
+                }
+            }
+        }
+    }
+
+    fn report(&mut self, out: &mut ChannelOutput) {
+        let now = self.now_s;
+        for t in self.tracks.values_mut().filter(|t| t.dirty) {
+            t.dirty = false;
+            t.a.age_s = now - t.last_s;
+            out.events.push(PluginEvent { source: 0, kind: "aircraft".into(), payload: serde_json::to_value(&t.a).unwrap() });
+        }
+        self.tracks.retain(|_, t| {
+            let stale = now - t.last_s > STALE_S;
+            if stale {
+                let gone = Aircraft { gone: true, ..t.a.clone() };
+                out.events.push(PluginEvent { source: 0, kind: "aircraft".into(), payload: serde_json::to_value(gone).unwrap() });
+            }
+            !stale
+        });
+        out.events.push(PluginEvent { source: 0, kind: "adsb".into(), payload: serde_json::json!({ "messages": self.good, "aircraft": self.tracks.len() }) });
+    }
+}
+
+impl RxChannel for Adsb {
+    fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
+        if iq.is_empty() {
+            return;
+        }
+        self.resample(iq);
+        self.now_s += iq.len() as f64 / (self.step * SPU as f64 * 1e6);
+        let used = self.scan();
+        self.mag.drain(..used);
+        if self.now_s >= self.next_report_s {
+            self.next_report_s = self.now_s + REPORT_S;
+            self.report(out);
+        }
+    }
+
+    fn settings(&self) -> Value {
+        serde_json::to_value(&self.settings).unwrap()
+    }
+
+    fn set_settings(&mut self, v: Value) -> Result<()> {
+        self.settings = serde_json::from_value(v).map_err(|e| Error::InvalidArgument(e.to_string()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PPM-modulated burst of `hex` at `rate`, preceded by `lead` µs of silence, plus mild noise.
+    fn burst(hex: &str, rate: f64, lead: f64) -> Vec<Complex32> {
+        let bits = modes::from_hex(hex);
+        let dur = lead + 8.0 + bits.len() as f64 + 20.0;
+        let mut x = 7u32;
+        let on_at = |t: f64| {
+            if t < 0.0 {
+                false
+            } else if t < 8.0 {
+                [(0.0, 0.5), (1.0, 1.5), (3.5, 4.0), (4.5, 5.0)].iter().any(|(a, b)| t >= *a && t < *b)
+            } else {
+                let k = (t - 8.0) as usize;
+                k < bits.len() && ((t - 8.0).fract() < 0.5) == (bits[k] == 1)
+            }
+        };
+        (0..(dur * rate / 1e6) as usize)
+            .map(|n| {
+                // Average over the sample period, like the tuner's anti-alias filter + ADC.
+                let on = (0..16).filter(|j| on_at((n as f64 + *j as f64 / 16.0) * 1e6 / rate - lead)).count() as f32 / 16.0;
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let noise = (x as f32 / u32::MAX as f32 - 0.5) * 0.02;
+                Complex32::new(0.5 * on + noise, noise)
+            })
+            .collect()
+    }
+
+    fn run(rate: f64, msgs: &[&str]) -> Vec<Aircraft> {
+        let mut ch = AdsbPlugin.create(Value::Null, rate).unwrap();
+        let mut iq = Vec::new();
+        for (k, m) in msgs.iter().enumerate() {
+            iq.extend(burst(m, rate, 30.0 + k as f64 * 7.0));
+        }
+        iq.extend(vec![Complex32::default(); (rate * 0.3) as usize]);
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(16_384) {
+            ch.process(c, &mut out);
+        }
+        let mut seen: HashMap<String, Aircraft> = HashMap::new();
+        for e in out.events.iter().filter(|e| e.kind == "aircraft") {
+            let a: Aircraft = serde_json::from_value(e.payload.clone()).unwrap();
+            seen.insert(a.icao.clone(), a);
+        }
+        seen.into_values().collect()
+    }
+
+    #[test]
+    fn demodulates_at_common_rates() {
+        for rate in [2_000_000.0, 2_048_000.0, 2_400_000.0, 8_000_000.0] {
+            let planes = run(rate, &["8D4840D6202CC371C32CE0576098", "8D40621D58C382D690C8AC2863A7", "8D40621D58C386435CC412692AD6", "8D485020994409940838175B284F"]);
+            let klm = planes.iter().find(|a| a.icao == "4840D6").unwrap_or_else(|| panic!("{rate}: {planes:?}"));
+            assert_eq!(klm.callsign.as_deref(), Some("KLM1023"));
+            let p = planes.iter().find(|a| a.icao == "40621D").expect("position aircraft");
+            // The odd frame came last, so the fix is the odd frame's position (worked example values).
+            assert!((p.lat.unwrap() - 52.26578).abs() < 1e-4 && (p.lon.unwrap() - 3.93891).abs() < 1e-4, "{rate}: {p:?}");
+            assert_eq!(p.altitude_ft, Some(38_000));
+            let v = planes.iter().find(|a| a.icao == "485020").unwrap_or_else(|| panic!("{rate}: velocity aircraft missing: {planes:?}"));
+            assert_eq!(v.vrate_fpm, Some(-832));
+        }
+    }
+
+    #[test]
+    fn distant_aircraft_needs_a_pair() {
+        let mut ch = Adsb::new(Settings { receiver: Some((52.0, 4.0)) }, 2_000_000.0);
+        let pos = |ch: &Adsb| ch.tracks[&0xABCDEF].a.lat.zip(ch.tracks[&0xABCDEF].a.lon);
+        // 55.3 N is ~200 NM north: one frame alone gives no position (a local decode against the
+        // receiver would land half a zone off, at ~49.3 N).
+        ch.update(&synth::position(0xABCDEF, 55.3, 4.0, 30_000, false), 0xABCDEF);
+        assert_eq!(pos(&ch), None);
+        ch.now_s = 1.0;
+        ch.update(&synth::position(0xABCDEF, 55.3, 4.0, 30_000, true), 0xABCDEF);
+        let (la, lo) = pos(&ch).unwrap();
+        assert!((la - 55.3).abs() < 1e-3 && (lo - 4.0).abs() < 1e-3, "{la} {lo}");
+        // Later single frames decode locally against the aircraft's own fix.
+        ch.now_s = 2.0;
+        ch.update(&synth::position(0xABCDEF, 55.35, 4.05, 30_000, false), 0xABCDEF);
+        let (la, lo) = pos(&ch).unwrap();
+        assert!((la - 55.35).abs() < 1e-3 && (lo - 4.05).abs() < 1e-3, "{la} {lo}");
+        // A pair ~500 NM away is out of range and rejected.
+        ch.update(&synth::position(0x123456, 60.3, 4.0, 30_000, false), 0x123456);
+        ch.update(&synth::position(0x123456, 60.3, 4.0, 30_000, true), 0x123456);
+        assert_eq!(ch.tracks[&0x123456].a.lat, None);
+    }
+
+    #[test]
+    fn repairs_one_flipped_bit() {
+        let mut b = modes::from_hex("8D4840D6202CC371C32CE0576098");
+        b[60] ^= 1;
+        let planes = run(2_400_000.0, &[&modes::to_hex(&b)]);
+        assert_eq!(planes[0].callsign.as_deref(), Some("KLM1023"));
+    }
+
+    #[test]
+    fn conformance() {
+        sdr_plugin_api::test_rx_channel(&AdsbPlugin);
+    }
+}

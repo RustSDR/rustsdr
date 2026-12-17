@@ -1,0 +1,99 @@
+# Spec: smart-home and metering packets (Z-Wave, Wireless M-Bus, Bluetooth LE advertising, IEEE 802.15.4 / Zigbee)
+
+- **Spec author:** a spec author, from public specifications only (no implementation of any of these protocols was read). These are open standards, so the same agent also implemented them (`plugins/channels/packets`).
+- **Sources:** (rows in `KNOWLEDGE.md` § Provenance)
+  - ITU-T G.9959 (01/2015), freely downloadable from itu.int: PHY clause 7.1 (rates, modulation, symbol mapping, preamble, SOF, EOF), MAC clause 8.1.3 (MPDU fields, frame control, header types, multicast mask, checksum, CRC-16).
+  - EN 13757-4 as profiled by the OMS specification (Open Metering System, volume 2), general knowledge of the published documents: mode T/C/S chip rates, headers and sync words, 3-out-of-6 table, frame formats A and B, CRC polynomial; EN 13757-3 DIF/VIF coding for the data records. Not re-read for this spec; see open questions.
+  - Bluetooth Core Specification (Vol 6 Part B: air interface packets, whitening, CRC; Vol 3 Part C / Core Specification Supplement: AD types) and the Bluetooth SIG Assigned Numbers (company identifiers, 16-bit UUIDs).
+  - IEEE 802.15.4 (2.4 GHz O-QPSK PHY: chip table, half-sine shaping, PPDU; MAC frame format and FCS); Zigbee specification (NWK frame control and header, APS data frame header); Zigbee Cluster Library (cluster ids).
+  - The Z-Wave Alliance application command class specification (command class ids and the Set/Get/Report numbers used).
+  - Black-box observation: a 40 s RTL-SDR recording at 868.3 MHz of a working Z-Wave network (not committed). It confirmed the R1/R2 PHY and MAC and showed the layout of the routing header that G.9959 leaves out of scope (below).
+- **Checks** come from the CRC catalogue check values of the named algorithms ("123456789") and from round trips through our own transmitters.
+
+## Implementation status
+- **Implemented in:** `plugins/channels/packets/src/` (`phy.rs` common receiver, `zwave.rs`, `wmbus.rs`, `ble.rs`, `zigbee.rs`); the layers above the link layer are in `wmbus/` (`app.rs`, `records.rs`, `crypto.rs`, spec `wmbus-application.md`) and `zwave_cc.rs`, `zwave_sec.rs` (spec `zwave-commands.md`). Per-session "device #N" numbering is the shared `Labels` in `crates/sdr-plugin-api/src/lib.rs`. CRC-16 for Z-Wave R3 and the 802.15.4 FCS comes from `crates/sdr-dsp/src/crc.rs` (`crc16`, `crc16_lsb`); the wM-Bus CRC (0x3D65, inverted) is still its own function in `wmbus.rs`.
+- **Done:** every section below: common receiver, Z-Wave R1/R2/R3 with multicast mask and the observed routing header, wM-Bus T1/C1 (formats A and B)/S1, BLE advertising on 37/38/39, 802.15.4 O-QPSK with MAC, Zigbee NWK and unsecured APS headers.
+- **Partial:** Z-Wave R3 routed frames (header type 8) are not unpacked. Zigbee reads 2003/2006 addressing only.
+- **Not implemented:** Zigbee 868 MHz BPSK, Z-Wave Long Range, BLE 2 Mbit/s and coded PHYs, extended advertising on secondary channels, 802.15.4 frame version 2 header IEs.
+- **Tests:** `check_values` (CRC check values) in `zwave.rs`, `wmbus.rs`, `ble.rs`; `round_trip_all_rates`, `recorded_r1_frame_round_trip`, `routed_frames_from_a_recording`, `multicast_mask` (`zwave.rs`); `round_trip_all_modes`, `records_and_header` (`wmbus.rs`); `round_trip_each_channel`, `decodes_ad_structures_without_addresses` (`ble.rs`); `chip_table`, `decodes_mac_nwk_aps`, `round_trip_with_noise_and_offset` (`zigbee.rs`); `fsk_round_trip`, `grab_finds_inverted_sync` (`phy.rs`); `conformance`, `labels_number_devices_without_keeping_addresses` (`lib.rs`); `check_values` in `crates/sdr-dsp/src/crc.rs`; demo radio `smart_home_packets` (`plugins/devices/demo/src/tests.rs`).
+- **Deviations from this spec:** wM-Bus and Z-Wave are no longer only "shown as encrypted": they decrypt with a key the user entered per device (per meter, or per Z-Wave HomeID); everything else stays opaque. The common receiver does not freeze the slicer threshold during an 802.15.4 frame.
+- **`shortcut:` limits in the code:**
+  - `zwave.rs`: routing header layout read from recordings, not G.9959; R3 routed frames not unpacked.
+  - `zigbee.rs`: slicer threshold not frozen during a frame (MSK chips are balanced enough).
+  - `zigbee.rs`: 2003/2006 addressing only; frame version 2 PAN ID rules and header IEs not read.
+  - `wmbus/app.rs`: two limits, listed in `wmbus-application.md`.
+  - `crates/sdr-plugin-api/src/lib.rs` (`Labels`): forgets every device after 50 000 in one session.
+
+## Behaviour
+
+### Common receiver
+One 2-FSK receiver per data rate: mix to the carrier, low-pass (cutoff deviation + 0.8 × symbol rate), FM discriminator, moving average over 0.6 symbol, symbol clock pulled 15 % towards each zero crossing, slicing threshold halfway between the tracked high and low levels at the symbol centres (frozen during a frame). When the signal power (averaged over one symbol) jumps above 10× its 32-symbol average, a burst has started: the threshold restarts centred and the first two symbols do not move it, because noise between bursts leaves it anywhere and BLE's 8-bit preamble is too short to pull it back. A sync pattern (preamble tail + sync word, 32 symbols, exact, either polarity) starts a frame; the protocol's length field says how many symbols follow.
+
+### Z-Wave (G.9959)
+| Rate | Bit rate | Coding | Modulation | Separation | Carrier |
+|---|---|---|---|---|---|
+| R1 | 9.6 kbit/s (19.2 kbaud) | Manchester | FSK | 40 kHz | channel + 20 kHz |
+| R2 | 40 kbit/s | NRZ | FSK | 40 kHz | channel |
+| R3 | 100 kbit/s | NRZ | GFSK BT 0.6 | 58 kHz | channel |
+
+- EU channel B 868.40 MHz (R1 at 868.42), channel A 869.85 MHz (R3); US 908.40 / 916.00 MHz. Data rate accuracy and carrier error ±27 ppm.
+- NRZ: symbol 0 = centre + separation/2, symbol 1 = centre − separation/2. Manchester: 0 = low-to-high frequency step, 1 = high-to-low.
+- Preamble bytes 0x55, at least 10 (R1/R2), 24 or 40 (R3); SOF 0xF0; R1 ends with 8 symbols without transition (EOF). Bits MSB first.
+- MPDU (channel configurations 1/2, R1/R2): HomeID (4), source node (1), frame control (2), length (1: whole MPDU incl. checksum), destination node (1), payload, checksum (1).
+- Channel configuration 3 (R3): the same, but a sequence-number byte follows the length; CRC-16 (2) at the end.
+- Frame control byte 1: bit 7 routed (R1/R2), bit 6 ack request, bit 5 low power, bit 4 speed modified, bits 3–0 header type (1 singlecast, 2 multicast, 3 ack, 8 routed (R3)). Byte 2 (R1/R2): bits 6–5 beaming, bits 3–0 sequence number.
+- Destination 0xFF = broadcast. Multicast: control byte (bits 7–5 address offset × 32, bits 4–0 mask length) and mask bytes; bit k of mask byte i = node offset + 8i + k + 1.
+- Checksum R1/R2: XOR of every byte from HomeID to payload, starting from 0xFF. R3: CRC-16 x^16+x^12+x^5+1, initial 0x1D0F, sent high byte first.
+- Length limits used: 10–64 (R1/R2), 12–170 (R3).
+- Routing header (observed, R1/R2 routed frames): status byte, then a byte whose high nibble is the number of repeaters (low nibble: hop index), then the repeaters' node ids; the command follows. Routed acknowledgements have nothing after the repeaters.
+- Command classes shown by name (0x20 Basic, 0x25 Switch Binary, 0x26 Switch Multilevel, 0x30/0x31 Sensor Binary/Multilevel, 0x32 Meter, 0x71 Notification, 0x80 Battery, 0x84 Wake Up, 0x98/0x9F Security S0/S2 = encrypted, …); Set (1) / Get (2) / Report (3) for Basic, Switch Binary/Multilevel and Battery with their value.
+  - Superseded by `zwave-commands.md`: `zwave_cc.rs` decodes every command class listed there, and S0/S2 frames are decrypted with network keys the user entered for their own HomeID. Without such a key they are still shown as encrypted.
+
+### Wireless M-Bus (EN 13757-4, OMS)
+| Mode | Frequency | Chip rate | Coding | Deviation |
+|---|---|---|---|---|
+| T1 | 868.95 MHz | 100 kchip/s | 3-out-of-6 | ±50 kHz |
+| C1 | 868.95 MHz | 100 kchip/s | NRZ | ±45 kHz |
+| S1 | 868.30 MHz | 32.768 kchip/s | Manchester | ±50 kHz |
+
+- T and C header: preamble (01)×n then 0000111101; the last 16 chips form 0x543D. C follows with 0x54CD (frame format A) or 0x543D (format B). T data are 3-out-of-6 code words (high nibble first): 0→010110, 1→001101, 2→001110, 3→001011, 4→011100, 5→011001, 6→011010, 7→010011, 8→101100, 9→100101, A→100110, B→100011, C→110100, D→110001, E→110010, F→101001.
+- S header: preamble (01)×n then 000111011010010110, then Manchester data. The Manchester convention is not assumed: the receiver uses the one under which the first block's CRC passes.
+- Frame format A: block 1 = L, C, M (2, little endian), A (ID 4 bytes BCD little endian, version, device type) + CRC; then blocks of 16 bytes + CRC, the last shorter. L counts the bytes after L without CRCs. Format B: L counts the CRCs too; one CRC ends block 2 (frame ≤ 128 bytes from L), a longer frame has block 3 with its own CRC.
+- CRC: x^16+x^13+x^12+x^11+x^10+x^8+x^6+x^5+x^2+1 (0x3D65), initial 0, result inverted, sent high byte first.
+- Manufacturer: three letters of 5 bits each (bits 14–10, 9–5, 4–0), value + 64.
+- CI 0x7A: short transport layer (access number, status, configuration 2 bytes); 0x72: long (ID, M, version, type, then the same 4 bytes); 0x78: no transport layer; 0x8C: short extended link layer (2 bytes), then the next CI; 0x8D: extended link layer with encryption. Configuration bits 12–8 = security mode; non-zero = encrypted (was: "shown, never decrypted"; the implementation decrypts modes 5 and 7 and ELL AES-CTR with a key the owner entered for that meter, per `wmbus-application.md` §4; other frames stay opaque).
+- Records (EN 13757-3): DIF bits 3–0 data coding (0 none, 1–4 int 8–32, 5 real32, 6 int48, 7 int64, 9–C BCD 2–8 digits, E BCD 12 digits, D variable), bits 5–4 function, bit 6 storage LSB, bit 7 DIFE follows; 0x2F idle filler; 0x0F/0x1F manufacturer data ends the records. VIF bit 7 = VIFE follows. Shown: storage 0, instantaneous, no DIFE, with VIF energy Wh (E000 0nnn, 10^(nnn−3) Wh), energy J, volume (E001 0nnn, 10^(nnn−6) m³), mass, power, volume flow, flow/return/external temperature (10^(nn−3) °C), temperature difference, pressure, heat cost allocator units.
+  - The "Shown:" subset is superseded: `wmbus/records.rs` walks every record with all data codings, DIFEs, VIF/VIFE tables and storage numbers as `wmbus-application.md` §5 describes.
+
+### Bluetooth LE advertising (Core Spec Vol 6 Part B)
+- 1 Mbit/s GFSK, BT 0.5, modulation index 0.5 (±250 kHz); binary 1 = positive deviation. Channels 37/38/39 = 2402/2426/2480 MHz.
+- Packet: preamble 8 bits (alternating, first bit equals the access address LSB), access address 0x8E89BED6, PDU (header 2 bytes + payload), CRC 3 bytes. Everything LSB first; the CRC is sent from register position 23 down.
+- Whitening of PDU and CRC: 7-bit LFSR x^7+x^4+1; position 0 preset to 1, positions 1–6 to the channel index (MSB in position 1); output = position 6, fed back to position 0 and XORed into position 4.
+- CRC-24 x^24+x^10+x^9+x^6+x^4+x^3+x+1 over the PDU, register preset 0x555555 (position 0 = LSB).
+- The receiver does not need to know the channel: the three seeds give three lengths; the frame ends at the first whose CRC passes.
+- Header byte 0: bits 3–0 PDU type (ADV_IND, ADV_DIRECT_IND, ADV_NONCONN_IND, SCAN_REQ, SCAN_RSP, CONNECT_IND, ADV_SCAN_IND, ADV_EXT_IND), bit 6 TxAdd (random address), bit 7 RxAdd; byte 1 length. Payload: AdvA (6) + AD structures (length, type, data): 0x01 flags, 0x02/0x03 16-bit UUIDs, 0x06/0x07 128-bit UUIDs, 0x08/0x09 name, 0x0A TX power, 0x16 service data, 0xFF manufacturer data (company id, little endian). Apple data starting 02 15 = iBeacon.
+- Project privacy rule: addresses are replaced by "device #N", numbered per channel in order of first appearance, from a keyed hash kept in memory only.
+
+### IEEE 802.15.4 2.4 GHz / Zigbee
+- 250 kbit/s, 4 bits per symbol (low nibble of each byte first), 32 chips per symbol, 2 Mchip/s O-QPSK: even chips on I, odd chips on Q delayed by one chip, half-sine pulses sin(πt/2Tc) over 2Tc. Channel k (11–26) at 2405 + 5(k − 11) MHz.
+- Symbol 0 chips c0…c31 = 11011001110000110101001000101110; symbols 1–7 rotate it right by 4k chips; 8–15 are 0–7 with odd-indexed chips inverted.
+- Equivalent to MSK: each chip interval turns the phase ±90°, its sign set by two neighbouring chips. The receiver demodulates frequency, matches 31 of 32 interval signs per symbol (the first depends on the previous symbol), and finds the SFD as the 64 intervals of symbols 7, A after the zero preamble (≤ 8 mismatches).
+- PPDU: preamble 4 zero bytes, SFD 0xA7, PHR (bits 6–0 frame length), PSDU. FCS: CRC-16 x^16+x^12+x^5+1, initial 0, bits LSB first (CRC-16/KERMIT), low byte first.
+- MAC frame control: bits 2–0 type (beacon, data, ack, command), bit 3 security, bit 6 PAN ID compression, bits 11–10 destination address mode, bits 15–14 source mode (2 short, 3 extended). Sequence number, destination PAN + address, source PAN (absent when compressed) + address.
+- Zigbee NWK frame control: bits 1–0 type (data, command), bits 5–2 protocol version (2), bit 8 multicast, bit 9 security, bit 10 source route, bit 11 destination IEEE address present, bit 12 source IEEE present; then destination, source (2 each), radius, sequence number, optional IEEE addresses, multicast control, source route (count, index, relays). Secured NWK frames are shown as encrypted.
+- APS data frame (unsecured only): control (bits 1–0 type, 3–2 delivery mode, bit 5 security), destination endpoint (or group address when delivery = 3), cluster, profile, source endpoint, counter.
+- Extended addresses become "device #N" like Bluetooth addresses; short addresses are shown.
+
+## Test vectors
+- CRC check values for "123456789": Z-Wave R3 CRC-16 (initial 0x1D0F) 0xE5CC; wM-Bus CRC 0xC2B7; BLE CRC-24 0xC25A56 (reflected form); 802.15.4 FCS 0x2189. All four are asserted in tests: `check_values` in `zwave.rs`, `wmbus.rs`, `ble.rs`, and `chip_table` in `zigbee.rs` (which also checks the three chip rows below); 0x2189 (KERMIT) also by `check_values` in `crates/sdr-dsp/src/crc.rs`. The BLE whitening outputs are asserted in `ble.rs` `check_values`.
+- 802.15.4 chips: symbol 1 = 11101101100111000011010100100010, symbol 8 = 10001100100101100000011101111011, symbol 15 = 11001001011000000111011110111000.
+- BLE whitening, channel 37, first 7 outputs worked by hand from the register description: 1 0 1 1 0 0 0.
+- Z-Wave R1 frame from the recording: C4 2E E6 CA 01 81 04 0D 18 03 10 22 99 = home C42EE6CA, node 1, routed singlecast to node 24 via repeater 34 (checksum 0x99 verified).
+
+## Open questions
+- wM-Bus facts (3-out-of-6 table, sync words, format B block split, Manchester convention of S mode) are from memory of the published documents and have only been checked against our own transmitter, not a real meter.
+  Still open: the link-layer facts are still checked only by `round_trip_all_modes`. The layers above them now pass the published OMS Annex N frames (`oms_mode5`, `oms_mode7`, `oms_mode5_partly_encrypted_via_adapter` in `wmbus/app.rs`), but those start after the CRCs, so they do not test the PHY.
+- The Z-Wave routing header layout is inferred from one recording; some frames show more repeaters than plausible, so a header extension probably exists.
+  Still open: `routed_frames_from_a_recording` (`zwave.rs`) covers the observed layout only; R3 routed frames are not unpacked.
+- Zigbee frame version 2 (802.15.4-2015) addressing and header IEs are not read; Zigbee 868 MHz BPSK and Z-Wave Long Range are not implemented.
+- BLE has not been tested on air (needs a HackRF); 2 Mbit/s and coded PHYs and extended advertising on secondary channels are not decoded.

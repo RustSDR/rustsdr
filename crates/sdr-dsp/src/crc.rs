@@ -1,0 +1,38 @@
+//! CRC-16 shared by the decoders. Any final inversion or XOR is left to the caller.
+
+/// MSB-first CRC-16 over bits (`poly` unreflected, e.g. 0x1021), from `init`, no final XOR.
+pub fn crc16_bits(bits: impl IntoIterator<Item = bool>, poly: u16, init: u16) -> u16 {
+    bits.into_iter().fold(init, |c, b| if (c >> 15 == 1) ^ b { (c << 1) ^ poly } else { c << 1 })
+}
+
+/// MSB-first CRC-16 over bytes (each byte MSB first), from `init`, no final XOR.
+pub fn crc16(data: &[u8], poly: u16, init: u16) -> u16 {
+    crc16_bits(data.iter().flat_map(|&b| (0..8).rev().map(move |i| b >> i & 1 == 1)), poly, init)
+}
+
+/// Reflected (LSB-first) CRC-16 over bytes; `poly` reflected (0x8408 for x^16 + x^12 + x^5 + 1),
+/// from `init`, no final XOR.
+pub fn crc16_lsb(data: &[u8], poly: u16, init: u16) -> u16 {
+    data.iter().fold(init, |mut c, &b| {
+        c ^= b as u16;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ poly } else { c >> 1 };
+        }
+        c
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The catalogue check values for "123456789".
+    #[test]
+    fn check_values() {
+        let d = b"123456789";
+        assert_eq!(crc16(d, 0x1021, 0xFFFF), 0x29B1); // CCITT-FALSE
+        assert_eq!(crc16(d, 0x1021, 0), 0x31C3); // XMODEM
+        assert_eq!(!crc16_lsb(d, 0x8408, 0xFFFF), 0x906E); // X.25
+        assert_eq!(crc16_lsb(d, 0x8408, 0), 0x2189); // KERMIT
+    }
+}

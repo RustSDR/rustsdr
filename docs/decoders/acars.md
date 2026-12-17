@@ -1,0 +1,49 @@
+# ACARS & VDL2 (aircraft messages)
+
+ACARS and VDL2 carry short text messages between airliners and their airlines, and RustSDR shows those messages.
+
+## What it is
+
+ACARS (Aircraft Communications Addressing and Reporting System) dates from the late 1970s. It lets an aircraft and its airline exchange short messages without a voice call: departure and arrival times, fuel, weather, delays, technical reports and much more. The classic signal is AM at 2400 bit/s; you can hear it as a short, harsh buzz. VDL Mode 2 (VDL2) is the faster digital successor (31.5 kbit/s). It carries the same kind of messages, and also the aircraft's 24-bit ICAO address. In Europe, much of the traffic has moved to VDL2.
+
+## Where and when to hear it
+
+Both live just above the voice airband:
+
+- **ACARS:** 131.525, 131.725 (the main European channel) and 131.825 MHz.
+- **VDL2:** 136.975 MHz (the common channel every aircraft listens to, and the busiest), plus 136.725, 136.775 and 136.875 MHz.
+
+In Denmark you hear aircraft around Copenhagen Airport (Kastrup) and Billund, and the steady stream of flights crossing Danish airspace. Traffic follows the flight schedule: busy from early morning to late evening, quiet in the small hours. Aircraft high up are heard from far away; aircraft on the ground only from close by.
+
+## What you need
+
+- **Any RTL-SDR or HackRF.** No special sample rate.
+- **An airband antenna.** A vertical for 118–137 MHz is best. A quarter-wave whip for 131 MHz is about 57 cm. A 2 m amateur antenna also works.
+- **Outdoors and high** if you can. A view towards the airport helps for ground traffic.
+
+## What you will see in RustSDR
+
+Each message shows whether it came by ACARS or VDL2, the aircraft registration, flight number, message label and the text. Messages that span several blocks are joined; damaged ones are marked. VDL2 messages also carry the aircraft's ICAO address, and a filter box shows only messages for one registration, flight or address. If ADS-B runs in another tab, the aircraft list on the map shows the latest ACARS messages for each plane.
+
+## Scan
+
+There is no scan yet. Listening to all European ACARS channels at once is planned. Pick 131.725 MHz for ACARS or 136.975 MHz for VDL2 to start.
+
+## Nothing decodes?
+
+- Pick the right mode: ACARS channels need the ACARS setting and VDL2 channels the VDL2 setting. The band buttons set this for you.
+- Correct the frequency error (ppm). VDL2 is sensitive to a dongle that is a few kHz off.
+- Lower the gain. Strong FM broadcast and pager signals can overload the dongle; an FM band-stop filter helps.
+- Try during the day. At night there are few flights.
+- Messages marked damaged mean the signal is weak: improve the antenna before anything else.
+
+## Legal and privacy
+
+ACARS and VDL2 messages are sent unencrypted, but they are company communications, not broadcasts for the public. In Denmark and the rest of the EU, you may generally receive them, but you should not publish or use their content. Some messages mention crew or passengers. This is not legal advice.
+
+## Links
+
+- [Wikipedia: ACARS](https://en.wikipedia.org/wiki/ACARS)
+- [Wikipedia: VHF Data Link](https://en.wikipedia.org/wiki/VHF_Data_Link)
+- [Signal Identification Wiki: ACARS](https://www.sigidwiki.com/wiki/Aircraft_Communications_Addressing_and_Reporting_System_%28ACARS%29)
+- [Signal Identification Wiki: VDL Mode 2](https://www.sigidwiki.com/wiki/VHF_Data_Link_-_Mode_2_%28VDL-M2%29)

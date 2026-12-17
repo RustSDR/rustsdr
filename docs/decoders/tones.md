@@ -1,0 +1,53 @@
+# DTMF & selective call
+
+Tone signalling is a way to send digits over a voice radio channel, and RustSDR shows the key strings and selective calls it hears.
+
+## What it is
+
+**DTMF** (dual-tone multi-frequency) is the "touch tone" from telephones: each key is a pair of tones. On the radio, people use it to open and control repeaters, switch links on and off, or dial a phone number through a radio.
+
+**Selective calling (selcall)** sends a short sequence of single tones, usually five, one after another. Each radio listens for its own code and only opens its speaker when it hears it. Fire brigades, taxi fleets, companies and groups of walkie-talkie users have used it to call one radio or a group without everyone hearing everything. Several tone sets exist, with slightly different tones and timing: CCIR, ZVEI, EEA, EIA and variants.
+
+## Where and when to hear it
+
+Tone signalling appears on many FM channels:
+
+- **PMR446, 446.00625 MHz (channel 1):** licence-free walkie-talkies. Some groups call each other with tones.
+- **2 m, 145.500 MHz:** the amateur FM calling channel. DTMF is common on repeater inputs and outputs nearby.
+
+You will also find tones on business radio channels and amateur repeaters. Activity depends a lot on where you are and the time of day.
+
+## What you need
+
+- **Any RTL-SDR or HackRF.** No special sample rate.
+- **An antenna for the band.** For 446 MHz a quarter-wave whip is about 17 cm; for 2 m about 50 cm.
+- PMR446 radios have low power. You will mostly hear users within a few kilometres.
+
+## What you will see in RustSDR
+
+DTMF key strings appear once the keys stop for a second, for example `*123#`. Selective calls appear with the tone standard it found (CCIR, ZVEI1/2/3, EEA, EIA and others) and the code, usually five digits. Each line also shows how far from the channel centre the signal was.
+
+## Scan
+
+There is no scan for tone signalling. The 📶 Monitor can show which channels on a band are in use; start the decoder on one of them.
+
+## Nothing decodes?
+
+- Make sure the channel is in NFM and centred on the signal.
+- Check that the squelch is not cutting off the start of the transmission.
+- Very short or quiet tones can be missed. A stronger signal helps.
+- Selective call standards are close to each other. If the code looks wrong, the sender may use a variant RustSDR does not know.
+- Lower the gain if nearby transmitters overload the dongle.
+
+## Legal and privacy
+
+Tone codes on amateur and PMR446 channels are open. Codes on business, taxi or emergency channels are part of private communications. In Denmark and the rest of the EU you should not share or use them, and never send them yourself to trigger someone else's radios. This is not legal advice.
+
+## Links
+
+- [Wikipedia: DTMF signaling](https://en.wikipedia.org/wiki/DTMF_signaling)
+- [Wikipedia: Selective calling](https://en.wikipedia.org/wiki/Selective_calling)
+- [Wikipedia: PMR446](https://en.wikipedia.org/wiki/PMR446)
+- [Signal Identification Wiki: Dual Tone Multi Frequency (DTMF)](https://www.sigidwiki.com/wiki/Dual_Tone_Multi_Frequency_%28DTMF%29)
+- [Signal Identification Wiki: CCIR Selcall](https://www.sigidwiki.com/wiki/CCIR_Selcall)
+- [Signal Identification Wiki: ZVEI Selcall](https://www.sigidwiki.com/wiki/ZVEI_Selcall)
