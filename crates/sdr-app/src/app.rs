@@ -33,6 +33,8 @@ pub struct ChannelPicker {
     pub(crate) draft: Option<crate::ui::channel_lists::Draft>,
     /// A scan through the channels shown, while it runs.
     pub(crate) scan: Option<crate::ui::chanscan::ChanScan>,
+    /// The channels the search shows, for (query, group); cleared when the lists load.
+    pub(crate) shown: Option<(String, Option<String>, std::sync::Arc<[sdr_ch_radio::presets::Preset]>)>,
 }
 
 pub(crate) struct ChannelView {
@@ -1115,10 +1117,11 @@ impl App {
 
     /// Noise floor at the 20th percentile, top just above the strongest signal.
     pub(crate) fn update_auto_range(&mut self, db: &[f32]) {
-        let mut sorted = db.to_vec();
-        sorted.sort_by(f32::total_cmp);
-        let floor = sorted[sorted.len() / 5];
-        let peak = sorted[sorted.len() - 1];
+        if db.is_empty() {
+            return;
+        }
+        let floor = sdr_session::activity::noise_floor(db);
+        let peak = db.iter().copied().fold(f32::MIN, f32::max);
         let lo = floor - 12.0 + self.prefs.noise_shift_db;
         let want = (lo, ((peak + 8.0).max(floor + 40.0) - self.prefs.colour_gain_db).max(lo + 10.0));
         let k = if self.rig.waterfall.is_empty() {
@@ -1950,6 +1953,7 @@ impl App {
                     if ui.small_button("🔄  Reload").on_hover_text("Read your channel files again after editing them").clicked() {
                         (picker.all, picker.problems) = sdr_ch_radio::presets::load(&picker.store);
                         picker.groups = sdr_ch_radio::presets::groups(&picker.all);
+                        picker.shown = None;
                     }
                 });
                 ui.separator();
@@ -1959,7 +1963,12 @@ impl App {
                         .on_hover_text(picker.problems.join("\n"));
                 }
                 // Owned: the scan controls below need the app mutably.
-                let hits: Vec<sdr_ch_radio::presets::Preset> = sdr_ch_radio::presets::search(&picker.all, picker.group.as_deref(), &picker.query).into_iter().cloned().collect();
+                // Searched again only when the query, the group or the lists change.
+                if picker.shown.as_ref().is_none_or(|(q, g, _)| *q != picker.query || *g != picker.group) {
+                    let hits = sdr_ch_radio::presets::search(&picker.all, picker.group.as_deref(), &picker.query).into_iter().cloned().collect();
+                    picker.shown = Some((picker.query.clone(), picker.group.clone(), hits));
+                }
+                let hits = picker.shown.as_ref().map(|(.., h)| h.clone()).unwrap_or_else(|| std::sync::Arc::from([]));
                 if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && let Some(first) = hits.first() {
                     pick = Some((*first).clone());
                 }

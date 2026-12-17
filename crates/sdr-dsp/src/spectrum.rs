@@ -56,9 +56,11 @@ impl Spectrum {
             self.counter += 1;
             if self.counter == n {
                 self.fft.process(&mut self.buf);
-                let db: Vec<f32> = (0..n).map(|i| self.buf[(i + n / 2) % n].norm_sqr().max(1e-20).log10() * 10.0).collect();
+                // Negative frequencies first, straight into the average (no division or copy per bin).
+                let (pos, neg) = self.buf.split_at(n / 2);
+                let db = neg.iter().chain(pos).map(|z| z.norm_sqr().max(1e-20).log10() * 10.0);
                 if self.avg.len() != n {
-                    self.avg = db;
+                    self.avg = db.collect();
                 } else {
                     self.avg.iter_mut().zip(db).for_each(|(a, d)| *a += self.alpha * (d - *a));
                 }
@@ -113,8 +115,10 @@ impl PowerAverager {
         self.buf.clear();
         self.buf.extend(block.iter().zip(&self.window).map(|(s, w)| s * w));
         self.fft.process(&mut self.buf);
-        for (i, acc) in self.sum.iter_mut().enumerate() {
-            *acc += self.buf[(i + n / 2) % n].norm_sqr() as f64;
+        // Negative frequencies first (the upper half of the FFT), without a division per bin.
+        let (pos, neg) = self.buf.split_at(n / 2);
+        for (acc, z) in self.sum.iter_mut().zip(neg.iter().chain(pos)) {
+            *acc += z.norm_sqr() as f64;
         }
         self.count += 1;
     }

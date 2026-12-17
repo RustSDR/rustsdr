@@ -138,7 +138,7 @@ impl App {
                 if (f, r) != (freq, rate) {
                     // One file holds one frequency and rate: its name and header say which.
                     *h.lock().unwrap() = Some("the radio was retuned (a recording keeps one frequency)".into());
-                } else if write(w, block.iter().flat_map(|s| [s.re, s.im]).collect::<Vec<_>>().into_iter(), &b, &h) {
+                } else if write(w, (0..2 * block.len()).map(|k| if k % 2 == 0 { block[k / 2].re } else { block[k / 2].im }), &b, &h) {
                     return;
                 }
                 *g = None; // dropping the writer finishes the file

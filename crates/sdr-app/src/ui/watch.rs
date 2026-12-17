@@ -65,13 +65,18 @@ pub(crate) struct Watch {
 pub(crate) struct Heat {
     cols: Vec<(f64, f64)>,
     rows: Vec<History>,
+    /// The picture and what it shows (newest period start, period, columns, sweeps in the newest
+    /// periods): drawn again only when a sweep changes it.
+    picture: Option<(HeatKey, egui::TextureHandle)>,
 }
+
+type HeatKey = (u64, usize, usize, u64);
 
 impl Heat {
     pub(crate) fn new(from: f64, to: f64) -> Self {
         let w = (to - from) / HEAT_COLS as f64;
         let cols = (0..HEAT_COLS).map(|i| (from + i as f64 * w, from + (i + 1) as f64 * w)).collect();
-        Self { cols, rows: vec![History::default(); HEAT_COLS] }
+        Self { cols, rows: vec![History::default(); HEAT_COLS], picture: None }
     }
     pub(crate) fn cols(&self) -> &[(f64, f64)] {
         &self.cols
@@ -294,7 +299,7 @@ impl App {
                     self.save_csv("rustsdr-signals.csv", &csv);
                 }
             });
-            let heat = &self.rig.activity.heat;
+            let heat = &mut self.rig.activity.heat;
             if !heat.rows.is_empty() {
                 ui.label(RichText::new(format!("Occupancy heatmap, busy % per {} (frequency up, time across, newest right)", PERIOD_NAMES[period])).small());
                 heatmap(ui, heat, period);
@@ -337,20 +342,38 @@ fn trend(ui: &mut egui::Ui, q: Option<&std::collections::VecDeque<Rollup>>, peri
 }
 
 /// Frequency × time occupancy of the swept range at `period`, newest right.
-fn heatmap(ui: &mut egui::Ui, heat: &Heat, period: usize) {
+fn heatmap(ui: &mut egui::Ui, heat: &mut Heat, period: usize) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 128.0), egui::Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 2.0, theme::PANEL);
     let step = PERIODS[period].0;
     let Some(newest) = heat.rows.iter().filter_map(|h| h.levels[period].back()).map(|r| r.start_s).reduce(f64::max) else { return };
-    let (w, h) = (4.0, rect.height() / heat.rows.len() as f32);
-    let n = (rect.width() / w) as usize;
-    for (c, hist) in heat.rows.iter().enumerate() {
-        let y = rect.bottom() - (c + 1) as f32 * h;
-        for r in hist.levels[period].iter().rev().take_while(|r| r.start_s > newest - n as f64 * step) {
-            let x = rect.right() - (((newest - r.start_s) / step) as f32 + 1.0) * w;
-            p.rect_filled(Rect::from_min_size(egui::pos2(x, y), Vec2::new(w, h)), 0.0, busy_colour(r.busy_share()));
+    // One pixel per period (4 points wide) and frequency column, as a picture.
+    let n = ((rect.width() / 4.0) as usize).max(1);
+    let sweeps = heat.rows.iter().filter_map(|h| h.levels[period].back()).map(|r| r.sweeps as u64).sum();
+    let key = (newest.to_bits(), period, n, sweeps);
+    if heat.picture.as_ref().is_none_or(|(k, _)| *k != key) {
+        let rows = heat.rows.len();
+        let mut img = egui::ColorImage::filled([n, rows], Color32::TRANSPARENT);
+        for (c, hist) in heat.rows.iter().enumerate() {
+            for r in hist.levels[period].iter().rev().take_while(|r| r.start_s > newest - n as f64 * step) {
+                let x = n - 1 - ((newest - r.start_s) / step) as usize;
+                img[(x, rows - 1 - c)] = busy_colour(r.busy_share());
+            }
         }
+        let tex = match heat.picture.take() {
+            Some((_, mut t)) => {
+                t.set(img, egui::TextureOptions::NEAREST);
+                t
+            }
+            None => ui.ctx().load_texture("heatmap", img, egui::TextureOptions::NEAREST),
+        };
+        heat.picture = Some((key, tex));
+    }
+    if let Some((_, tex)) = &heat.picture {
+        let w = n as f32 * 4.0;
+        let at = Rect::from_min_max(egui::pos2(rect.right() - w, rect.top()), rect.max);
+        p.image(tex.id(), at, Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
     }
     let lo = heat.cols.first().map_or(0.0, |c| c.0);
     let hi = heat.cols.last().map_or(0.0, |c| c.1);

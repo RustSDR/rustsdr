@@ -1016,10 +1016,30 @@ fn radioid_lookup(a: &Value) -> Result<Value, String> {
     radioid_in(&cfg, a)
 }
 
+/// The RadioID lists, read (tens of MB) once and again only when a download replaced them.
+#[cfg(not(target_arch = "wasm32"))]
+fn radioid_names(cfg: &std::path::Path) -> std::sync::Arc<sdr_radioid::Names> {
+    use std::sync::{Arc, Mutex};
+    type Key = (std::path::PathBuf, [Option<std::time::SystemTime>; 2]);
+    static NAMES: Mutex<Option<(Key, Arc<sdr_radioid::Names>)>> = Mutex::new(None);
+    let dir = sdr_radioid::dir(cfg);
+    let changed = |f: &str| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok();
+    let key = (cfg.to_path_buf(), [changed("user.csv"), changed("nxdn.csv")]);
+    let mut cache = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    match &*cache {
+        Some((k, n)) if *k == key => n.clone(),
+        _ => {
+            let n = Arc::new(sdr_radioid::Names::new(cfg));
+            *cache = Some((key, n.clone()));
+            n
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn radioid_in(cfg: &std::path::Path, a: &Value) -> Result<Value, String> {
     let id = need(a, "id")? as u32;
-    let names = sdr_radioid::Names::new(cfg);
+    let names = radioid_names(cfg);
     let protocols = match text(a, "protocol") {
         Some(p) => vec![p.to_uppercase()],
         None => vec!["DMR".into(), "NXDN".into()],

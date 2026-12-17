@@ -288,6 +288,14 @@ impl App {
             self.space.passes.retain(|p| p.set > now);
             self.space.computed = now;
         }
+    }
+
+    /// Keeps the receiver on the followed satellite's Doppler-shifted frequency, whichever tab is
+    /// in front (once a second).
+    pub(crate) fn sat_follow(&mut self) {
+        let now = unix_now();
+        let obs = self.observer();
+        let Some(sat) = &self.space.sat else { return };
         if let (Some(hz), Some(o)) = (self.space.follow, obs)
             && now - self.space.last_follow > 1.0
             && let Some(look) = sat.look(o, now)

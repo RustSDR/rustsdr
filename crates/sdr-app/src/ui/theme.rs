@@ -113,12 +113,17 @@ pub fn section_help(ui: &mut egui::Ui, title: &str, help: &str) {
 
 /// A quiet copy button (two pages, one over the other) that copies `v` as pretty JSON.
 pub fn copy_json(ui: &mut egui::Ui, v: &serde_json::Value) {
+    copy_json_with(ui, || v.clone());
+}
+
+/// [`copy_json`] for data that costs something to put together: built only on a click.
+pub fn copy_json_with(ui: &mut egui::Ui, v: impl FnOnce() -> serde_json::Value) {
     let size = egui::Vec2::splat(ui.spacing().interact_size.y);
     let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
     let r = named(r.on_hover_text("Copy all of this device's data (JSON)"), "Copy JSON");
     let now = ui.input(|i| i.time);
     if r.clicked() {
-        ui.ctx().copy_text(serde_json::to_string_pretty(v).unwrap_or_default());
+        ui.ctx().copy_text(serde_json::to_string_pretty(&v()).unwrap_or_default());
         ui.ctx().data_mut(|d| d.insert_temp(r.id, now));
     }
     // For a moment after a click: a green tick and "Copied" instead of the pages.

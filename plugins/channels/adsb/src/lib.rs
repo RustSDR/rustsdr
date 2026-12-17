@@ -103,6 +103,8 @@ pub struct Adsb {
     tracks: HashMap<u32, Track>,
     syndromes: Vec<u32>,
     good: u32,
+    /// This block's magnitudes, each worked out once (resampling reads each about 3 times at 2.4 MS/s).
+    abs: Vec<f32>,
 }
 
 impl Adsb {
@@ -115,12 +117,15 @@ impl Adsb {
                 crc_remainder(&b)
             })
             .collect();
-        Self { settings, step: input_rate / (SPU as f64 * 1e6), pos: 0.0, prev: 0.0, mag: Vec::new(), noise: 0.0, now_s: 0.0, next_report_s: 0.0, tracks: HashMap::new(), syndromes, good: 0 }
+        Self { settings, step: input_rate / (SPU as f64 * 1e6), pos: 0.0, prev: 0.0, mag: Vec::new(), noise: 0.0, now_s: 0.0, next_report_s: 0.0, tracks: HashMap::new(), syndromes, good: 0, abs: Vec::new() }
     }
 
     /// Magnitudes resampled to 8 MS/s, appended to `self.mag`.
     fn resample(&mut self, iq: &[Complex32]) {
-        let at = |i: isize, prev: f32| if i < 0 { prev } else { iq[i as usize].norm() };
+        self.abs.clear();
+        self.abs.extend(iq.iter().map(|z| z.norm()));
+        let abs = &self.abs;
+        let at = |i: isize, prev: f32| if i < 0 { prev } else { abs[i as usize] };
         while self.pos < iq.len() as f64 - 1.0 {
             let i = self.pos.floor() as isize;
             let f = (self.pos - i as f64) as f32;
@@ -129,8 +134,8 @@ impl Adsb {
             self.pos += self.step;
         }
         self.pos -= iq.len() as f64;
-        if let Some(last) = iq.last() {
-            self.prev = last.norm();
+        if let Some(&last) = self.abs.last() {
+            self.prev = last;
         }
     }
 

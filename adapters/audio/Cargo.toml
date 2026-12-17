@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 rtrb = "0.4"
+web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cpal = "0.18"

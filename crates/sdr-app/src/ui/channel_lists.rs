@@ -173,6 +173,7 @@ impl App {
         let p = &mut self.channels;
         (p.all, p.problems) = presets::load(&p.store);
         p.groups = presets::groups(&p.all);
+        p.shown = None;
     }
 
     /// Writes `entry` into the app's list in place of the channel `group`/`name` (or removes it).

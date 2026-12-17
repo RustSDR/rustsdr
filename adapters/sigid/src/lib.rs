@@ -190,6 +190,8 @@ impl Filter {
 #[derive(Clone, Debug)]
 pub struct Hit<'a> {
     pub signal: &'a Signal,
+    /// Its place in the list searched.
+    pub index: usize,
     pub score: f64,
     pub why: Vec<String>,
 }
@@ -216,7 +218,8 @@ pub fn find<'a>(signals: &'a [Signal], f: &Filter) -> Vec<Hit<'a>> {
     let has = |s: &str| s.to_lowercase().contains(&text);
     let mut hits: Vec<Hit> = signals
         .iter()
-        .filter_map(|s| {
+        .enumerate()
+        .filter_map(|(index, s)| {
             let (mut score, mut why) = (0.0, Vec::new());
             if f.since.is_some_and(|v| s.added_since < v)
                 || !chips(&f.modulation, s.modulation.iter().map(|i| &i.value))
@@ -287,6 +290,7 @@ pub fn find<'a>(signals: &'a [Signal], f: &Filter) -> Vec<Hit<'a>> {
                 }
             }
             Some(Hit {
+                index,
                 signal: s,
                 score,
                 why,

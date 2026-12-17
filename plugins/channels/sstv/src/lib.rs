@@ -102,8 +102,13 @@ impl Freqs {
         ((self.cum_at(b) - self.cum_at(a)) / (b - a)) as f32
     }
 
+    /// Keeps at least the last `keep` positions. Trimmed only once twice that piled up, so the
+    /// history moves once per `keep` samples instead of on every block.
     fn trim(&mut self, keep: usize) {
-        let drop = self.f.len().saturating_sub(keep);
+        if self.f.len() < 2 * keep {
+            return;
+        }
+        let drop = self.f.len() - keep;
         self.f.drain(..drop);
         self.cum.drain(..drop);
         self.base += drop;

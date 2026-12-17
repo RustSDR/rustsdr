@@ -33,9 +33,12 @@ impl Signal {
 
 /// Noise floor of one hop: the 20th percentile of its bins, so signals filling most of a hop still leave noise to measure.
 pub fn noise_floor(values: &[f32]) -> f32 {
+    if values.is_empty() {
+        return f32::NEG_INFINITY;
+    }
+    // The value a fifth of the way up, found in linear time (a full sort was most of a sweep's cost).
     let mut v = values.to_vec();
-    v.sort_by(f32::total_cmp);
-    v.get(v.len() / 5).copied().unwrap_or(f32::NEG_INFINITY)
+    *v.select_nth_unstable_by(values.len() / 5, f32::total_cmp).1
 }
 
 /// Signals in one sweep (rows in dB, lowest frequency first, as [`crate::sweep::Sweeper::sweep`]
@@ -158,6 +161,16 @@ pub fn drone_band_warning(driver: &str, rate: f64, to: f64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noise_floor_is_the_fifth_percentile() {
+        let v: Vec<f32> = (0..1000).map(|i| ((i * 7919) % 1000) as f32).collect();
+        let mut sorted = v.clone();
+        sorted.sort_by(f32::total_cmp);
+        assert_eq!(noise_floor(&v), sorted[200]);
+        assert_eq!(noise_floor(&[]), f32::NEG_INFINITY);
+        assert_eq!(noise_floor(&[3.0]), 3.0);
+    }
     use web_time::SystemTime;
 
     const STEP: f64 = 1e3;

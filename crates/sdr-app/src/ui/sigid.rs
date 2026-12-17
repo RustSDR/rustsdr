@@ -121,6 +121,10 @@ impl Draft {
 #[derive(Default)]
 pub(crate) struct SigId {
     pub(crate) show: bool,
+    /// Loads of `signals` so far: a search result is kept until the filter or the list changes.
+    loads: u64,
+    /// The last searches: filter, load, and the hits (index into `signals`, why), closest first.
+    found: Vec<(Filter, u64, Hits)>,
     /// Where `sigid/` and `sigid-mine/` live instead of the settings folder (tests).
     pub(crate) home: Option<PathBuf>,
     signals: Option<Vec<Signal>>,
@@ -146,6 +150,8 @@ pub(crate) struct SigId {
     clip: Option<Clip>,
     player: Option<Player>,
 }
+
+type Hits = std::sync::Arc<[(usize, Vec<String>)]>;
 
 /// A sound clip playing in the app.
 struct Player {
@@ -335,13 +341,14 @@ impl App {
         if self.sigid.signals.is_none() {
             self.sigid_load();
         }
-        let all = self.sigid.signals.as_deref().filter(|a| !a.is_empty())?;
+        self.sigid.signals.as_deref().filter(|a| !a.is_empty())?;
         let (bw, acf) = measured(m);
-        let hits = sdr_sigid::find(all, &Filter::measured(hz, bw, acf));
+        let hits = self.sigid_find(&Filter::measured(hz, bw, acf));
+        let all = self.sigid.signals.as_deref()?;
         Some(
             hits.iter()
                 .take(n)
-                .map(|h| (h.signal.title.clone(), format!("{}  ·  {}", h.signal.frequency_text(), h.why.join("; ")), h.signal.dir.clone()))
+                .map(|(i, why)| (all[*i].title.clone(), format!("{}  ·  {}", all[*i].frequency_text(), why.join("; ")), all[*i].dir.clone()))
                 .collect(),
         )
     }
@@ -380,6 +387,23 @@ impl App {
         let v = all.iter().map(|s| s.added_since).filter(|v| *v > 0);
         s.versions = (v.clone().min().unwrap_or(0), v.max().unwrap_or(0));
         s.signals = Some(all);
+        s.loads += 1;
+    }
+
+    /// The database search for `f`, done once per filter and load (the tab and "What is this
+    /// signal?" each keep theirs). Empty while nothing is loaded.
+    fn sigid_find(&mut self, f: &Filter) -> Hits {
+        let s = &mut self.sigid;
+        let Some(all) = s.signals.as_deref() else { return Hits::from([]) };
+        if let Some((.., h)) = s.found.iter().find(|(g, l, _)| g == f && *l == s.loads) {
+            return h.clone();
+        }
+        let hits: Hits = sdr_sigid::find(all, f).into_iter().map(|h| (h.index, h.why)).collect();
+        s.found.push((f.clone(), s.loads, hits.clone()));
+        if s.found.len() > 2 {
+            s.found.remove(0);
+        }
+        hits
     }
 
     fn sigid_start(&mut self, downloading: bool) {
@@ -673,27 +697,27 @@ impl App {
     fn sigid_results(&mut self, ui: &mut egui::Ui) {
         self.sigid_mine_row(ui);
         ui.separator();
-        let s = &self.sigid;
-        let all = s.signals.as_deref().unwrap_or_default();
-        let hits = sdr_sigid::find(all, &s.filter);
+        let hits = self.sigid_find(&self.sigid.filter.clone());
         ui.label(
             RichText::new(format!("{} matches, closest first", hits.len()))
                 .small()
                 .color(theme::TEXT_DIM),
         );
-        let closest: Vec<String> = hits.iter().take(5).map(|h| h.signal.title.clone()).collect();
+        let s = &self.sigid;
+        let all = s.signals.as_deref().unwrap_or_default();
+        let closest: Vec<String> = hits.iter().take(5).map(|(i, _)| all[*i].title.clone()).collect();
         let none = hits.is_empty();
         let mut pick = None;
         self.sigid_ask_ai(ui, &closest, none);
         let s = &self.sigid;
-        let hits = sdr_sigid::find(s.signals.as_deref().unwrap_or_default(), &s.filter);
-        for h in hits.iter().take(200) {
-            let sig = h.signal;
+        let all = s.signals.as_deref().unwrap_or_default();
+        for (i, why) in hits.iter().take(200) {
+            let sig = &all[*i];
             let on = s.picked.as_ref() == Some(&sig.dir);
             let mine = if sig.mine { "★ " } else { "" };
             let r = ui.selectable_label(on, RichText::new(format!("{mine}{}", sig.title)).strong());
             ui.label(
-                RichText::new(format!("{}  ·  {}", sig.frequency_text(), h.why.join("; ")))
+                RichText::new(format!("{}  ·  {}", sig.frequency_text(), why.join("; ")))
                     .small()
                     .color(theme::TEXT_DIM),
             );

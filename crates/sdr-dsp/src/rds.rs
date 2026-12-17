@@ -334,8 +334,8 @@ impl RdsDecoder {
 
 /// Recovers RDS bits from the FM multiplex and feeds them to an `RdsDecoder`.
 pub struct Rds {
-    nco_phase: f64,
-    nco_step: f64,
+    /// Down from the 57 kHz subcarrier: a rotating phasor, not a sine per sample.
+    nco: crate::Nco,
     mixed: Vec<Complex32>,
     decim: Decimator,
     lpf: Fir,
@@ -366,8 +366,7 @@ impl Rds {
         let wn = TAU * 15.0 / rate;
         let sps = rate / CHIP_RATE;
         Self {
-            nco_phase: 0.0,
-            nco_step: TAU * SUBCARRIER_HZ / mpx_rate,
+            nco: crate::Nco::new(SUBCARRIER_HZ, mpx_rate),
             mixed: Vec::new(),
             decim: Decimator::new(factor),
             lpf: Fir::lowpass(((8.0 * rate / 2_400.0) as usize) | 1, 2_400.0 / rate),
@@ -391,14 +390,8 @@ impl Rds {
 
     pub fn process(&mut self, mpx: &[f32]) {
         self.mixed.clear();
-        for &x in mpx {
-            let (s, c) = self.nco_phase.sin_cos();
-            self.mixed.push(Complex32::new(x * c as f32, -x * s as f32));
-            self.nco_phase += self.nco_step;
-            if self.nco_phase > TAU {
-                self.nco_phase -= TAU;
-            }
-        }
+        self.mixed.extend(mpx.iter().map(|&x| Complex32::new(x, 0.0)));
+        self.nco.mix(&mut self.mixed);
         self.base.clear();
         self.decim.process(&self.mixed, &mut self.base);
         self.lpf.process(&mut self.base);

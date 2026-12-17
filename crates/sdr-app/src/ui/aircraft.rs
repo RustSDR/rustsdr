@@ -168,6 +168,7 @@ impl App {
         if !self.show_sats {
             return;
         }
+        self.sat_follow();
         self.sat_map.get_or_insert_with(|| {
             // Zoomed out: a pass crosses thousands of kilometres.
             let mut m = MapView::new(ctx);
@@ -230,7 +231,10 @@ impl App {
     }
 
     fn aircraft_body(&mut self, ui: &mut egui::Ui, sat: bool) {
-        self.update_space();
+        // The track and a day of passes: only the Satellites tab shows them.
+        if sat {
+            self.update_space();
+        }
         let iss = if sat { self.iss_overlay() } else { None };
         // APRS stations (red), mesh nodes (green), ships (blue) and WSPR beacons (amber) with a position.
         let stations: Vec<(f64, f64, String, Color32)> = self
@@ -373,20 +377,22 @@ impl App {
                     }
                     ui.end_row();
                     for p in &sorted {
-                        theme::copy_json(ui, &serde_json::to_value(&p.a).unwrap_or_default());
+                        theme::copy_json_with(ui, || serde_json::to_value(&p.a).unwrap_or_default());
                         let name = p.a.callsign.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| p.a.icao.clone());
                         let pin = if p.a.lat.is_some() { "📍 " } else { "" };
                         let picked = map.selected.as_deref() == Some(p.a.icao.as_str());
-                        // ACARS/VDL2 messages from this aircraft, decoded in any tab.
-                        let logs = self.rig.dec.log.iter().chain(self.rigs.iter().flatten().flat_map(|r| r.dec.log.iter()));
-                        let msgs = crate::ui::decoders::acars_for(logs, &p.a.icao, p.a.callsign.as_deref());
-                        let resp = ui.selectable_label(picked, format!("{pin}{name}")).on_hover_text(format!(
-                            "ICAO {}{}{}{}\nClick for its details and to show it on the map",
-                            p.a.icao,
-                            p.a.squawk.map(|s| format!(" · squawk {s:04}")).unwrap_or_default(),
-                            p.a.vrate_fpm.map(|v| format!(" · {v:+} ft/min")).unwrap_or_default(),
-                            if msgs.is_empty() { String::new() } else { format!("\nLatest ACARS:\n{}", msgs.join("\n")) }
-                        ));
+                        // Built on hover only: ACARS/VDL2 messages from this aircraft, decoded in any tab.
+                        let resp = ui.selectable_label(picked, format!("{pin}{name}")).on_hover_ui(|ui| {
+                            let logs = self.rig.dec.log.iter().chain(self.rigs.iter().flatten().flat_map(|r| r.dec.log.iter()));
+                            let msgs = crate::ui::decoders::acars_for(logs, &p.a.icao, p.a.callsign.as_deref());
+                            ui.label(format!(
+                                "ICAO {}{}{}{}\nClick for its details and to show it on the map",
+                                p.a.icao,
+                                p.a.squawk.map(|s| format!(" · squawk {s:04}")).unwrap_or_default(),
+                                p.a.vrate_fpm.map(|v| format!(" · {v:+} ft/min")).unwrap_or_default(),
+                                if msgs.is_empty() { String::new() } else { format!("\nLatest ACARS:\n{}", msgs.join("\n")) }
+                            ));
+                        });
                         if resp.clicked() {
                             map.selected = if picked { None } else { Some(p.a.icao.clone()) };
                             if let (Some(la), Some(lo), false) = (p.a.lat, p.a.lon, picked) {

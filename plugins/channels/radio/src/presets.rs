@@ -786,12 +786,15 @@ fn check(e: &Entry) -> Result<(), String> {
 
 /// Every frequency (Hz) a channel stands for: one, or each step of a range including both ends.
 pub fn expand(p: &Preset) -> Vec<f64> {
-    let Some((to, step)) = p.range else {
-        return vec![p.hz];
-    };
+    let step = p.range.map_or(0.0, |r| r.1);
+    (0..count(p)).map(|i| (p.hz + i as f64 * step).round()).collect()
+}
+
+/// How many frequencies [`expand`] gives, without listing them.
+pub fn count(p: &Preset) -> usize {
+    let Some((to, step)) = p.range else { return 1 };
     // A hair of slack so 118.000–137.000 in 25 kHz steps includes 137.000 despite rounding.
-    let n = (((to - p.hz) / step + 1e-6).floor() as usize).min(MAX_RANGE_STEPS);
-    (0..=n).map(|i| (p.hz + i as f64 * step).round()).collect()
+    (((to - p.hz) / step + 1e-6).floor() as usize).min(MAX_RANGE_STEPS) + 1
 }
 
 /// Puts `entry` on the line of the list that has the same group and name (or at the end), or removes
@@ -839,14 +842,21 @@ pub fn parse_jsonl(text: &str) -> (Vec<Entry>, Vec<String>) {
 
 /// Built-in channels with the user's lines applied in order: same group+name replaces, `hide` removes,
 /// anything else is added.
-pub fn merge(mut presets: Vec<Preset>, entries: &[Entry]) -> Vec<Preset> {
+pub fn merge(presets: Vec<Preset>, entries: &[Entry]) -> Vec<Preset> {
+    // Each group+name's places in the list, first first: a lookup per line instead of a scan
+    // (lists run to thousands of lines). Removed places stay as None until the end.
+    let mut at: std::collections::HashMap<(String, String), Vec<usize>> = std::collections::HashMap::new();
+    for (i, p) in presets.iter().enumerate() {
+        at.entry((p.group.clone(), p.name.clone())).or_default().push(i);
+    }
+    let mut presets: Vec<Option<Preset>> = presets.into_iter().map(Some).collect();
     for e in entries {
-        let at = presets
-            .iter()
-            .position(|p| p.group == e.group && p.name == e.name);
+        let key = (e.group.clone(), e.name.clone());
+        let first = at.get(&key).and_then(|v| v.first().copied());
         if e.hide {
-            if let Some(i) = at {
-                presets.remove(i);
+            if let Some(i) = first {
+                presets[i] = None;
+                at.get_mut(&key).map(|v| v.remove(0));
             }
             continue;
         }
@@ -865,12 +875,15 @@ pub fn merge(mut presets: Vec<Preset>, entries: &[Entry]) -> Vec<Preset> {
             squelch_db: e.squelch_db,
             decoder: e.decoder.clone(),
         };
-        match at {
-            Some(i) => presets[i] = p,
-            None => presets.push(p),
+        match first {
+            Some(i) => presets[i] = Some(p),
+            None => {
+                at.entry(key).or_default().push(presets.len());
+                presets.push(Some(p));
+            }
         }
     }
-    presets
+    presets.into_iter().flatten().collect()
 }
 
 /// Built-in channels plus every list in the store. Returns the problems found, prefixed by file name.

@@ -181,8 +181,14 @@ pub fn features(iq: &[Complex32], rate: f64, width_hz: f64) -> Features {
     }
     let mean = iq.iter().sum::<Complex32>() / iq.len() as f32;
     let x: Vec<Complex32> = iq.iter().map(|&v| v - mean).collect();
-    let mut planner = FftPlanner::<f32>::new();
-    let own = own_band(&x, rate, (0.6 * width_hz).max(25e3), &mut planner);
+    // Each FFT size is planned once per thread: snippets are large and mostly not powers of two.
+    thread_local!(static PLANNER: std::cell::RefCell<FftPlanner<f32>> = std::cell::RefCell::new(FftPlanner::new()));
+    PLANNER.with_borrow_mut(|planner| measure(&mut f, &x, rate, width_hz, planner));
+    f
+}
+
+fn measure(f: &mut Features, x: &[Complex32], rate: f64, width_hz: f64, planner: &mut FftPlanner<f32>) {
+    let own = own_band(x, rate, (0.6 * width_hz).max(25e3), planner);
 
     // Averaged periodogram, 512 bins, Hann.
     const N: usize = 512;
@@ -222,11 +228,10 @@ pub fn features(iq: &[Complex32], rate: f64, width_hz: f64) -> Features {
     f.flatness = gm / am;
     f.noise_bin = floor;
 
-    bursts(&mut f, &x, rate, floor);
-    f.chirp = chirp(&own, rate, &mut planner);
+    bursts(f, x, rate, floor);
+    f.chirp = chirp(&own, rate, planner);
     f.line = line_score(&own, rate);
-    f.cp = cyclic_prefix(&own, rate, &mut planner);
-    f
+    f.cp = cyclic_prefix(&own, rate, planner);
 }
 
 /// `x` with everything more than `half_hz` from the centre removed (brick wall over the whole

@@ -114,7 +114,12 @@ pub(crate) struct Transcripts {
     saved: Option<(Vec<record::Row>, usize)>,
     download: Option<Download>,
     pruned: bool,
+    /// The lines the list shows and what they were picked from (line count and newest, saved days,
+    /// query): filtered again only when one of those changes, not every frame.
+    shown: Option<(ShownFrom, std::sync::Arc<[record::Row]>)>,
 }
+
+type ShownFrom = (usize, u64, Option<(usize, usize)>, String);
 
 /// The 💬 toggle in a receiver row. Returns true when clicked.
 pub(crate) fn row_button(ui: &mut egui::Ui, on: bool) -> bool {
@@ -263,14 +268,20 @@ impl App {
         {
             self.transcripts.saved = with_saved.then(|| (record::load_all(dir.as_deref().expect("enabled only with a folder")), self.transcripts.lines.len()));
         }
-        // This session's lines (those since the saved days were read, when they are included).
-        let since = self.transcripts.saved.as_ref().map_or(0, |s| s.1.min(self.transcripts.lines.len()));
-        let live: Vec<record::Row> = self.transcripts.lines[since..]
-            .iter()
-            .map(|l| record::Row::new(l.unix, l.freq_hz, l.mode, &l.language, &l.text, l.file.as_ref().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned())))
-            .collect();
         let query = self.transcripts.query.trim().to_string();
-        let shown: Vec<record::Row> = self.transcripts.saved.iter().flat_map(|s| s.0.iter()).chain(&live).filter(|r| r.matches(&query)).cloned().collect();
+        let t = &mut self.transcripts;
+        let from: ShownFrom = (t.lines.len(), t.lines.last().map_or(0, |l| l.unix.to_bits()), t.saved.as_ref().map(|s| (s.0.len(), s.1)), query.clone());
+        if t.shown.as_ref().is_none_or(|(f, _)| *f != from) {
+            // This session's lines (those since the saved days were read, when they are included).
+            let since = t.saved.as_ref().map_or(0, |s| s.1.min(t.lines.len()));
+            let live: Vec<record::Row> = t.lines[since..]
+                .iter()
+                .map(|l| record::Row::new(l.unix, l.freq_hz, l.mode, &l.language, &l.text, l.file.as_ref().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned())))
+                .collect();
+            let rows: std::sync::Arc<[record::Row]> = t.saved.iter().flat_map(|s| s.0.iter()).chain(&live).filter(|r| r.matches(&query)).cloned().collect();
+            t.shown = Some((from, rows));
+        }
+        let shown = t.shown.as_ref().map(|(_, r)| r.clone()).unwrap_or_else(|| std::sync::Arc::from([]));
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!shown.is_empty(), egui::Button::new("📋  Copy"))
@@ -335,7 +346,7 @@ impl App {
                     ui.label(RichText::new(empty).color(theme::TEXT_FAINT));
                 }
                 let full_date = self.transcripts.saved.is_some();
-                for r in &shown {
+                for r in shown.iter() {
                     ui.horizontal_wrapped(|ui| {
                         let time = if full_date { &r.time[..] } else { r.time.get(11..).unwrap_or(&r.time) };
                         ui.label(RichText::new(time).monospace().color(theme::TEXT_DIM));

@@ -139,12 +139,12 @@ impl App {
         if self.rig.dec.running != Some("digital") {
             self.rig.dec.dvscan.scanner = None;
         }
-        let list: Vec<(f64, bool)> = self
-            .prefs
-            .scan_list
-            .iter()
-            .map(|e| (e.hz, e.locked_out))
-            .collect();
+        // The scan list is copied for the scanner only (this runs every frame, on every tab).
+        let list: Vec<(f64, bool)> = if self.rig.dec.dvscan.scanner.is_some() {
+            self.prefs.scan_list.iter().map(|e| (e.hz, e.locked_out)).collect()
+        } else {
+            Vec::new()
+        };
         let now = self.now;
         if let Some((_, hz)) = self
             .rig

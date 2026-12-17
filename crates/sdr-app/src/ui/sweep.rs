@@ -19,7 +19,7 @@ use sdr_session::activity::noise_floor;
 use sdr_session::classify;
 use super::rings::{Dot, DotState, rings};
 use sdr_session::relate::{Related, relate, summary};
-use sdr_session::roomsweep::{BANDS, Baseline, Change, Found, TRACKERS, ble_kind};
+use sdr_session::roomsweep::{BANDS, Baseline, Change, Found, TRACKERS, Verdict, ble_kind};
 use sdr_session::sweep::{Integration, SweepConfig, Sweeper, tuning_step};
 use sdr_session::watch::{History, Rising, change_db, smoothed};
 use std::collections::BTreeMap;
@@ -164,6 +164,8 @@ pub(crate) struct RoomSweep {
     page: usize,
     /// How each found signal relates to another (`sdr_session::relate`), worked out as the sweep reports.
     rel: Related,
+    /// What each found signal is (normal here or look closer), worked out with `rel`.
+    names: Vec<Verdict>,
 }
 
 struct BandWatch {
@@ -762,6 +764,7 @@ impl App {
             let steps: Vec<(f64, f64, f64)> = BANDS.iter().filter_map(|&(_, lo, hi)| Some((lo, hi, tuning_step(&SweepConfig::new(lo, hi, 512), rate)?))).collect();
             let sigs: Vec<(f64, f64, f32)> = s.found.signals.iter().map(|x| (x.center_hz(), x.width_hz(), x.peak_db)).collect();
             s.rel = relate(&sigs, None, &steps);
+            s.names = (0..sigs.len()).map(|i| s.found.name(i)).collect();
         }
         if let Some(err) = done {
             let s = &mut self.rig.sweep;
@@ -1291,7 +1294,13 @@ impl App {
             format!("{:.4} MHz · {:.0} kHz wide · {:.0} dB above the noise", x.center_hz() / 1e6, x.width_hz() / 1e3, x.above_db)
         };
         let sigs: Vec<(f64, f64, f32)> = s.found.signals.iter().map(|x| (x.center_hz(), x.width_hz(), x.peak_db)).collect();
-        let names: Vec<_> = (0..sigs.len()).map(|i| s.found.name(i)).collect();
+        let fresh: Vec<Verdict>;
+        let names = if s.names.len() == sigs.len() {
+            &s.names
+        } else {
+            fresh = (0..sigs.len()).map(|i| s.found.name(i)).collect();
+            &fresh
+        };
         // Worked out as the sweep reports (`sweep_poll`); none for a sweep that just started.
         let none = vec![None; sigs.len()];
         let rel = if s.rel.len() == sigs.len() { &s.rel } else { &none };
@@ -1452,16 +1461,20 @@ impl App {
         for l in LIMITS {
             ui.label(RichText::new(format!("· {l}")).small().color(theme::TEXT_DIM));
         }
-        let report = serde_json::json!({
-            "swept_unix": s.started_unix.round(),
-            "look_closer": look.iter().map(|&i| {
-                let x = &s.found.signals[i];
-                serde_json::json!({ "mhz": x.center_hz() / 1e6, "width_khz": x.width_hz() / 1e3, "above_noise_db": x.above_db, "reasons": s.found.name(i).reasons, "licence": s.licensed.get(&i), "signal_id": s.sigid.get(&i), "group": group(i) })
-            }).collect::<Vec<_>>(),
-            "normal": s.found.signals.iter().enumerate().filter(|(i, _)| !look.contains(i)).map(|(i, x)| serde_json::json!({ "mhz": x.center_hz() / 1e6, "service": names[i].service, "group": group(i), "related": rel[i].map(|_| related(i)) })).collect::<Vec<_>>(),
-            "bluetooth": bt,
-            "limits": LIMITS,
-        });
+        // Built only when copied, saved or sent.
+        let report = || {
+            let closer: std::collections::HashSet<usize> = look.iter().copied().collect();
+            serde_json::json!({
+                "swept_unix": s.started_unix.round(),
+                "look_closer": look.iter().map(|&i| {
+                    let x = &s.found.signals[i];
+                    serde_json::json!({ "mhz": x.center_hz() / 1e6, "width_khz": x.width_hz() / 1e3, "above_noise_db": x.above_db, "reasons": names[i].reasons, "licence": s.licensed.get(&i), "signal_id": s.sigid.get(&i), "group": group(i) })
+                }).collect::<Vec<_>>(),
+                "normal": s.found.signals.iter().enumerate().filter(|(i, _)| !closer.contains(i)).map(|(i, x)| serde_json::json!({ "mhz": x.center_hz() / 1e6, "service": names[i].service, "group": group(i), "related": rel[i].map(|_| related(i)) })).collect::<Vec<_>>(),
+                "bluetooth": bt,
+                "limits": LIMITS,
+            })
+        };
         if let Some(cfg) = &ai_cfg
             && !look.is_empty()
         {
@@ -1482,7 +1495,7 @@ impl App {
                         ui.label(RichText::new(format!("⚠  {e}")).color(theme::BAD));
                     }
                     if ui.button("✨  Ask the AI about the whole sweep").on_hover_text(format!("Send {} this report (frequencies, widths, levels, reasons, Bluetooth counts; never audio, IQ or device addresses) for one overall read of the room.", cfg.provider.label())).clicked() {
-                        let mut m = report.clone();
+                        let mut m = report();
                         m["source"] = "a sweep of the user's own room for devices that could be listening or watching (counter-surveillance, receive only)".into();
                         m["question"] = "Taken together, does anything here look like a bug or tracker rather than ordinary devices and neighbours? Which signals should the user check first by tuning the radio to them and walking around with the strength meter, and how? Put the overall read in explanation and the order of checks in next_steps.".into();
                         ask = Some((KEY.into(), m, 0.0));
@@ -1490,13 +1503,16 @@ impl App {
                 }
             }
         }
-        ui.horizontal(|ui| {
-            ui.label("Report as JSON");
-            theme::copy_json(ui, &report);
-            if ui.small_button("💾  Save report…").clicked() {
-                self.save_as("rustsdr-room-sweep.json", &serde_json::to_vec_pretty(&report).unwrap_or_default());
-            }
-        });
+        let save = ui
+            .horizontal(|ui| {
+                ui.label("Report as JSON");
+                theme::copy_json_with(ui, report);
+                ui.small_button("💾  Save report…").clicked().then(|| serde_json::to_vec_pretty(&report()).unwrap_or_default())
+            })
+            .inner;
+        if let Some(json) = save {
+            self.save_as("rustsdr-room-sweep.json", &json);
+        }
         if let Some(key) = close {
             self.rig.sweep.ai.remove(&key);
         }

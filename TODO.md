@@ -180,6 +180,36 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Stale `shortcut:` comments in `crates/sdr-remoteid/src/lib.rs` (app code and NAN service name are confirmed now).
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
+### Work done more often than needed (from the CPU audit), worst first
+
+Signal path, per sample or block:
+- [ ] GNSS tracking: an f64 `sin_cos` per sample per satellite (up to 14 × 4 MS/s); use a rotating phasor and step the chip index once per period (`gnss/src/track.rs`).
+- [ ] GNSS acquisition: 21 Doppler bins × 10 periods of FFT pairs every 10 ms; cache `conj(FFT(code))` per PRN, shift bins for Doppler instead of re-mixing, and slow the sweep once satellites are tracked (`gnss/src/acquire.rs`).
+- [ ] Channels at the same offset each mix and decimate the full-rate block (radio + decoder + analyser on one VFO): mix once per offset and decimate once per (offset, factor) in `Session::pump`.
+- [ ] LoRa: the header is demodulated again on every 10 ms call until the payload is in, and sync rescans windows it already did; keep both in the packet state (`lora/src/phy.rs`).
+- [ ] Resampler: a table interpolation per tap per output; precompute a polyphase bank (`sdr-dsp/src/resample.rs`).
+- [ ] `Fir` multiplies by complex taps that are real (low-pass, centred band-pass); keep real taps as `Decimator` does.
+- [ ] FT8/JS8/WSPR channel filters: 241–481 direct-form taps per input sample; decimate first or filter by FFT.
+- [ ] Meteor LRPT acquisition recomputes the window norm for each of 8 mappings, over 16384 offsets per CADU (`wxsat/src/lrpt.rs`).
+- [ ] TETRA training search: about 33 `atan2` per sample with no early exit; decide each symbol once into a buffer (`tetra/src/burst.rs`).
+- [ ] DMR/P25/YSF/M17 sync correlators recompute the same window statistics per pattern (`dmr/src/lib.rs`).
+- [ ] DVB-T and DAB OFDM: trig per sample and per carrier, and new buffers per symbol; use phasors and scratch buffers.
+- [ ] Drone classifier LoRa search: reference chirps rebuilt per snippet and bandwidths searched that the signal's width rules out (`sdr-session/src/classify.rs`).
+- [ ] Selcall runs ZVEI1/2/3 and PZVEI on the same 70 ms windows; CTCSS runs 50 Goertzels at the IF rate instead of after decimation.
+- [ ] DRM equalises each symbol many times while searching; DMR and DRM Viterbis allocate per trellis step; the MBE vocoder uses a direct 256-point DFT.
+- [ ] FT8 call-hash table grows for the life of the channel and is searched linearly.
+- [ ] Room sweep: the whole result is cloned after every band and `Found::add` searches linearly; send only what changed.
+- [ ] Coherent calibration FFTs the reference channel again for every channel.
+- [ ] Each sweep hop's noise floor is worked out three times (tracker, watch ranges, heat map); pass the floors in.
+
+App, per frame or per event:
+- [ ] Map tab stations (up to 2000), the ISM device grid (up to 2000), the DMR repeater list, the Pi log (500), TETRA messages and an imported DV scan list are laid out in full every frame; draw with `show_rows` or cache the rows.
+- [ ] The device monitor rebuilds every BLE and Wi-Fi row each frame though only new ones count (`ui/devmon.rs`).
+- [ ] The MCP event log serialises every payload to measure it and copies each spectrum; `mpx` fills the log (`sdr-mcp/src/live.rs`).
+- [ ] MCP `identify_signal` reads the whole signal database per call.
+- [ ] `rustsdr radar --adsb` scans the whole ADS-B log per interval; walk it once with a cursor.
+- [ ] Satellite pass paths and sky chart: about 80 SGP4 look-ups per frame; cache per selected pass.
+
 ### Debt: `shortcut:` comments (198 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 33, many `[U]` vendor layouts to check against real captures.

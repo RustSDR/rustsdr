@@ -81,7 +81,7 @@ impl App {
     pub(crate) fn chanscan_controls(&mut self, ui: &mut egui::Ui, shown: &[&Preset]) {
         let now = self.now;
         let Some(sc) = &mut self.channels.scan else {
-            let n: usize = shown.iter().map(|p| expand(p).len()).sum::<usize>().min(MAX);
+            let n: usize = shown.iter().map(|p| sdr_ch_radio::presets::count(p)).sum::<usize>().min(MAX);
             let why = if self.rig.selected.is_none() {
                 Some("Add a receiver first")
             } else if self.rig.dec.running.is_some() {

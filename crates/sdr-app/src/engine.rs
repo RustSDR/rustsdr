@@ -40,6 +40,10 @@ pub struct EngineHandle {
     tx: std::sync::mpsc::Sender<Msg>,
     #[cfg(not(target_arch = "wasm32"))]
     rx: std::sync::mpsc::Receiver<Vec<Event>>,
+    /// Batches sent and not yet polled: while frames stop (a minimised window), the engine drops
+    /// spectra instead of queueing megabytes of them.
+    #[cfg(not(target_arch = "wasm32"))]
+    waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(target_arch = "wasm32")]
     engine: Engine,
     #[cfg(target_arch = "wasm32")]
@@ -58,12 +62,18 @@ enum Msg {
     Recorder(Option<sdr_session::AudioSink>),
 }
 
+/// Unread event batches (5 ms apart) before the engine stops sending spectra.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_WAITING: usize = 200;
+
 #[cfg(not(target_arch = "wasm32"))]
 impl EngineHandle {
     pub fn new(registry: Registry, repaint: impl Fn() + Send + 'static) -> Self {
         use std::time::{Duration, Instant};
         let (tx, cmd_rx) = std::sync::mpsc::channel::<Msg>();
         let (ev_tx, rx) = std::sync::mpsc::channel();
+        let waiting = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let queued = waiting.clone();
         std::thread::Builder::new()
             .name("dsp".into())
             .spawn(move || {
@@ -95,17 +105,22 @@ impl EngineHandle {
                     });
                     events.extend(crashed);
                     last = now;
+                    // A second of batches unread: the newest spectrum is all the screen needs then.
+                    if queued.load(std::sync::atomic::Ordering::Relaxed) > MAX_WAITING {
+                        events.retain(|e| !matches!(e, Event::Spectrum { .. }));
+                    }
                     if !events.is_empty() {
                         if ev_tx.send(events).is_err() {
                             return;
                         }
+                        queued.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         repaint();
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
             })
             .expect("spawn dsp thread");
-        Self { tx, rx }
+        Self { tx, rx, waiting }
     }
 
     pub fn send(&mut self, cmd: Command) {
@@ -137,7 +152,9 @@ impl EngineHandle {
     }
 
     pub fn poll(&mut self, _dt: f64) -> Vec<Event> {
-        self.rx.try_iter().flatten().collect()
+        let batches: Vec<Vec<Event>> = self.rx.try_iter().collect();
+        self.waiting.fetch_sub(batches.len(), std::sync::atomic::Ordering::Relaxed);
+        batches.into_iter().flatten().collect()
     }
 
     /// Lends the open device out (the receiver yields `None` when there is none); the engine

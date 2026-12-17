@@ -3,8 +3,7 @@
 
 use crate::code::Code;
 use num_complex::{Complex32, Complex64};
-use rustfft::{Fft, FftPlanner};
-use std::sync::Arc;
+use rustfft::FftPlanner;
 
 /// Result of acquiring one PRN.
 #[derive(Clone, Debug)]
@@ -31,9 +30,10 @@ pub fn acquire(iq: &[Complex32], fs: f64, code: &Code, doppler_hz: f64, bin_hz: 
     if iq.len() < n {
         return None;
     }
-    let mut planner = FftPlanner::<f32>::new();
-    let fwd = planner.plan_fft_forward(n);
-    let inv = planner.plan_fft_inverse(n);
+    // Planned once per size and thread: the live scanner calls this every 10 ms, and GNSS sizes
+    // (2046, 4092, 16368, …) are slow to plan.
+    thread_local!(static PLANNER: std::cell::RefCell<FftPlanner<f32>> = std::cell::RefCell::new(FftPlanner::new()));
+    let (fwd, inv) = PLANNER.with_borrow_mut(|p| (p.plan_fft_forward(n), p.plan_fft_inverse(n)));
 
     // conj(FFT(code)), computed once.
     let mut code_f: Vec<Complex32> = replica.iter().map(|&c| Complex32::new(c, 0.0)).collect();
@@ -126,14 +126,6 @@ fn second_peak(surface: &[f32], peak_idx: usize, n: usize) -> (f32, f32) {
 /// The best Doppler bin width for a coherent integration time, spec §3 (`≈ 1/(2·T_coh)`).
 pub fn bin_width(coherent_s: f64) -> f64 {
     1.0 / (2.0 * coherent_s)
-}
-
-type FftPair = (Arc<dyn Fft<f32>>, Arc<dyn Fft<f32>>);
-
-/// A reusable forward/inverse FFT pair, so the live scanner does not re-plan each code period.
-pub fn plan(n: usize) -> FftPair {
-    let mut p = FftPlanner::<f32>::new();
-    (p.plan_fft_forward(n), p.plan_fft_inverse(n))
 }
 
 #[cfg(test)]

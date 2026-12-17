@@ -174,14 +174,14 @@ impl App {
                                 continue;
                             }
                         };
-                        let frames = build_frames(text, &call, &grid, None, p.submode)
-                            .iter()
-                            .map(|f| format!("{} ({})", f.text, f.i3))
-                            .collect::<Vec<_>>()
-                            .join("\n");
+                        // Encoded only on hover.
+                        let frames = |ui: &mut egui::Ui| {
+                            let f = build_frames(text, &call, &grid, None, p.submode).iter().map(|f| format!("{} ({})", f.text, f.i3)).collect::<Vec<_>>().join("\n");
+                            ui.label(format!("Frames:\n{f}"));
+                        };
                         ui.horizontal(|ui| {
                             ui.label(format!("{label}:"));
-                            ui.label(RichText::new(text).monospace().strong()).on_hover_text(format!("Frames:\n{frames}"));
+                            ui.label(RichText::new(text).monospace().strong()).on_hover_ui(frames);
                             if ui.small_button("📋 Copy").on_hover_text("Copy the reply text").clicked() {
                                 ui.ctx().copy_text(text.clone());
                             }

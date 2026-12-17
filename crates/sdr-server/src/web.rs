@@ -174,6 +174,11 @@ fn random_token() -> Result<String, String> {
 fn vfo_audio(audio_out: broadcast::Sender<Message>, id: u32) -> sdr_session::ChannelTap {
     let mut pcm: Vec<u8> = Vec::with_capacity(5 + AUDIO_CHUNK * 2);
     Box::new(move |ch| {
+        // No browser connected: nothing to encode.
+        if audio_out.receiver_count() == 0 {
+            pcm.clear();
+            return;
+        }
         // shortcut: browsers get mono (L+R)/2 to halve bandwidth; send stereo if users ask for it.
         let mono: Vec<f32> = if ch.stereo { ch.samples.as_chunks::<2>().0.iter().map(|[l, r]| (l + r) / 2.0).collect() } else { ch.samples };
         for s in mono {
@@ -245,7 +250,10 @@ fn spawn_engine(mut engine: Engine, commands: mpsc::Receiver<Command>, out: broa
                         }
                         _ => {
                             snapshot.lock().unwrap().update(&e);
-                            if let Ok(text) = serde_json::to_string(&e) {
+                            // The snapshot keeps the state for browsers that connect later; encode only for one connected now.
+                            if out.receiver_count() > 0
+                                && let Ok(text) = serde_json::to_string(&e)
+                            {
                                 let _ = out.send(Message::Text(text.into()));
                             }
                         }

@@ -10,7 +10,7 @@ use crate::engine::RadioJob;
 use crate::ui::watch::{Heat, Ranges, Sweep, measure_sweep};
 use crate::ui::spectrum::Waterfall;
 use super::rings::{Dot, DotState, rings};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Vec2};
+use eframe::egui::{self, Pos2, Rect, RichText, Vec2};
 use sdr_session::relate::{Related, relate, summary};
 use sdr_core::Device;
 use sdr_session::activity::{Signal, Tracker, drone_band_warning, drone_bands, noise_floor};
@@ -25,6 +25,9 @@ use web_time::{Duration, Instant};
 const STRIP_ROWS: f32 = 120.0;
 /// The signal log keeps this many ended signals, the newest.
 const LOG_MAX: usize = 5000;
+/// What the Monitor log's fold was worked out from: log length and newest end, live signals,
+/// radio centre, channel step.
+type FoldFrom = (usize, u64, usize, u64, u64);
 
 /// Ended signals go to the log, which drops its oldest beyond `LOG_MAX` (overnight it would only grow).
 fn log_ended(log: &mut Vec<Signal>, ended: impl IntoIterator<Item = Signal>) {
@@ -77,8 +80,10 @@ pub(crate) struct Activity {
     sort: u8,
     rings: bool,
     open: BTreeSet<i64>,
-    /// The log by channel and how the channels relate, and when that was worked out (twice a second is enough).
+    /// The log by channel and how the channels relate, when that was worked out and from what
+    /// (twice a second at most, and only when the log, the live signals or the tuning changed).
     fold: Option<(f64, Vec<Heard>, Related)>,
+    fold_from: Option<FoldFrom>,
 }
 
 /// One channel of the signal log: the signals heard on it, folded.
@@ -403,20 +408,13 @@ impl App {
         }
         // Occupancy strip: frequency across, newest sweep on top.
         let a = &mut self.rig.activity;
-        if !a.strip.is_empty()
-            && let Some(tex) = a.strip.texture(ui.ctx())
-        {
+        if !a.strip.is_empty() {
             let (rect, _) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), STRIP_ROWS),
                 egui::Sense::hover(),
             );
-            let v = STRIP_ROWS / tex.resolution()[1] as f32;
-            ui.painter().image(
-                tex.id(),
-                rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, v)),
-                Color32::WHITE,
-            );
+            let v = STRIP_ROWS / Waterfall::ROWS as f32;
+            a.strip.paint(ui.painter(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, v)));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{:.3} MHz", a.lo / 1e6)).small());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -509,7 +507,10 @@ impl App {
     fn log_by_channel(&mut self, ui: &mut egui::Ui) {
         let now = unix_now();
         let a = &self.rig.activity;
-        if a.fold.as_ref().is_none_or(|f| now - f.0 >= 0.5) {
+        // Live signals change in place, so any of them means fold again; else the log's length and newest end say it all.
+        let from: FoldFrom = (a.log.len(), a.log.last().map_or(0, |s| s.last_s.to_bits()), a.active.len(), self.rig.center_hz.to_bits(), self.rig.sweep.mon.ch_hz.to_bits());
+        let changed = a.fold_from != Some(from) || !a.active.is_empty();
+        if a.fold.as_ref().is_none_or(|f| now - f.0 >= 0.5 && changed) {
             let mon = &self.rig.sweep.mon;
             // The Monitor's channels, else 12.5 kHz ones (rounded to the nearest).
             let (origin, step) = if mon.ch_hz > 0.0 { (mon.lo, mon.ch_hz) } else { (-6.25e3, 12.5e3) };
@@ -519,11 +520,19 @@ impl App {
             let steps: Vec<(f64, f64, f64)> = if a.run.is_some() { tuning_step(&SweepConfig::new(a.lo, a.hi, 512), self.rig.rate).map(|s| (a.lo, a.hi, s)).into_iter().collect() } else { Vec::new() };
             let rel = relate(&ch.iter().map(|h| (h.hz, h.hi - h.lo, h.peak_db)).collect::<Vec<_>>(), radio, &steps);
             self.rig.activity.fold = Some((now, ch, rel));
+            self.rig.activity.fold_from = Some(from);
         }
         let a = &self.rig.activity;
         let mon = &self.rig.sweep.mon;
         let Some((_, ch, rel)) = &a.fold else { return };
-        let kids = |p: usize| -> Vec<usize> { (0..rel.len()).filter(|&k| k != p && rel[k].is_some_and(|r| r.0 == p)).collect() };
+        // Each parent's related signals, in one pass (not a scan of the log per parent).
+        let mut kids_of: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+        for (k, r) in rel.iter().enumerate() {
+            if let Some((p, _)) = r.filter(|r| r.0 != k) {
+                kids_of.entry(p).or_default().push(k);
+            }
+        }
+        let kids = |p: usize| -> Vec<usize> { kids_of.get(&p).cloned().unwrap_or_default() };
         let related = |k: usize| rel[k].map_or(String::new(), |(p, r)| r.text(|i| ch[i].hz, p));
         let mut parents: Vec<usize> = (0..ch.len()).filter(|&i| rel[i].is_none_or(|r| r.0 == i)).collect();
         match a.sort {

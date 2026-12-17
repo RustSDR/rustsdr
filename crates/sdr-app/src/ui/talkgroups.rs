@@ -91,6 +91,8 @@ fn network(p: &Value) -> Option<u32> {
 
 /// The entry for one side of a call (a talkgroup when `group`, else a radio); one named on this
 /// system wins over one for any system.
+/// One lookup per event (naming calls as they arrive, desktop); a whole list uses an [`Index`].
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn find<'a>(dir: &'a [Entry], p: &Value, group: bool, id: u32) -> Option<&'a Entry> {
     let (proto, net) = (p["protocol"].as_str()?, network(p));
     dir.iter()
@@ -99,9 +101,39 @@ pub(crate) fn find<'a>(dir: &'a [Entry], p: &Value, group: bool, id: u32) -> Opt
         .max_by_key(|e| e.network.is_some())
 }
 
+/// The directory by (protocol, talkgroup or radio, ID): built once for a whole call list, so
+/// each row looks its IDs up directly instead of scanning a directory of thousands (DSD+ import).
+pub(crate) struct Index<'a>(std::collections::HashMap<(&'a str, bool, u32), Vec<&'a Entry>>);
+
+impl<'a> Index<'a> {
+    pub(crate) fn new(dir: &'a [Entry]) -> Self {
+        let mut m = std::collections::HashMap::<_, Vec<_>>::new();
+        for e in dir {
+            m.entry((e.protocol.as_str(), e.group, e.id)).or_default().push(e);
+        }
+        Self(m)
+    }
+
+    /// As [`find`].
+    fn find(&self, p: &Value, group: bool, id: u32) -> Option<&'a Entry> {
+        let (proto, net) = (p["protocol"].as_str()?, network(p));
+        self.0
+            .get(&(proto, group, id))?
+            .iter()
+            .copied()
+            .filter(|e| e.network.is_none_or(|n| net == Some(n)))
+            .max_by_key(|e| e.network.is_some())
+    }
+}
+
 /// The user's alias, else (radios) the RadioID callsign and first name.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn name(dir: &[Entry], names: &Names, p: &Value, group: bool, id: u32) -> Option<String> {
-    let alias = find(dir, p, group, id).map(|e| e.alias.trim()).filter(|a| !a.is_empty());
+    alias_or_name(find(dir, p, group, id), names, p, group, id)
+}
+
+fn alias_or_name(e: Option<&Entry>, names: &Names, p: &Value, group: bool, id: u32) -> Option<String> {
+    let alias = e.map(|e| e.alias.trim()).filter(|a| !a.is_empty());
     alias
         .map(str::to_string)
         .or_else(|| (!group).then(|| names.name(p["protocol"].as_str()?, id)).flatten())
@@ -113,13 +145,13 @@ fn ids(p: &Value) -> [(bool, u32); 2] {
 }
 
 /// A call whose talkgroup or caller is locked out.
-pub(crate) fn locked(dir: &[Entry], p: &Value) -> bool {
-    ids(p).iter().any(|&(g, id)| find(dir, p, g, id).is_some_and(|e| e.lockout))
+pub(crate) fn locked(dir: &Index, p: &Value) -> bool {
+    ids(p).iter().any(|&(g, id)| dir.find(p, g, id).is_some_and(|e| e.lockout))
 }
 
 /// The "From › To" cell of a call: each ID with its name, clickable to edit its entry. Returns
 /// the entry to edit when one was clicked.
-pub(crate) fn who(ui: &mut egui::Ui, p: &Value, dir: &[Entry], names: &Names) -> Option<Entry> {
+pub(crate) fn who(ui: &mut egui::Ui, p: &Value, dir: &Index, names: &Names) -> Option<Entry> {
     if let Some(f) = p["src_call"].as_str() {
         ui.label(RichText::new(format!("{f} › {}", p["dst_call"].as_str().unwrap_or(""))).monospace());
         return None;
@@ -135,8 +167,8 @@ pub(crate) fn who(ui: &mut egui::Ui, p: &Value, dir: &[Entry], names: &Names) ->
             if i == 1 {
                 ui.label(RichText::new("›").monospace());
             }
-            let e = find(dir, p, group, id);
-            let named = name(dir, names, p, group, id).map(|n| format!(" ({n})"));
+            let e = dir.find(p, group, id);
+            let named = alias_or_name(e, names, p, group, id).map(|n| format!(" ({n})"));
             let tg = if group { "TG " } else { "" };
             let mut text = RichText::new(format!("{tg}{id}{}", named.unwrap_or_default())).monospace();
             if e.is_some_and(|e| e.lockout) {
@@ -354,10 +386,15 @@ impl App {
         let text = String::from_utf8_lossy(&bytes);
         let new = parse_dsdplus(&text, radios);
         let n = new.len();
-        for e in new {
-            self.prefs.talkgroups.retain(|x| x.key() != e.key());
-            self.prefs.talkgroups.push(e);
+        // One pass, not a scan of the directory per line: a later line for the same ID wins,
+        // over an earlier one and over what was there.
+        let mut last = std::collections::HashMap::new();
+        for (i, e) in new.iter().enumerate() {
+            last.insert(e.key(), i);
         }
+        self.prefs.talkgroups.retain(|x| !last.contains_key(&x.key()));
+        let keep: Vec<bool> = new.iter().enumerate().map(|(i, e)| last[&e.key()] == i).collect();
+        self.prefs.talkgroups.extend(new.iter().zip(keep).filter(|(_, k)| *k).map(|(e, _)| e.clone()));
         self.save_entry(Entry::default()); // sorts and sends the rules
         self.toast(format!("Imported {n} entries from {name}"), false);
     }
@@ -408,6 +445,9 @@ DMR, 1, -1, 2620002, 50, Normal, 9, 2026/01/02 10:00, \"\"
         assert_eq!(find(&dir, &call(1, 1), true, 238).unwrap().alias, "CC1");
         assert_eq!(find(&dir, &call(2, 1), true, 238).unwrap().alias, "Any");
         assert!(find(&dir, &call(1, 1), false, 238).is_none(), "a radio 238 is not TG 238");
-        assert!(locked(&dir, &call(1, 5)) && !locked(&dir, &call(1, 6)));
+        let index = Index::new(&dir);
+        assert!(locked(&index, &call(1, 5)) && !locked(&index, &call(1, 6)));
+        assert_eq!(index.find(&call(1, 1), true, 238).unwrap().alias, "CC1");
+        assert_eq!(index.find(&call(2, 1), true, 238).unwrap().alias, "Any");
     }
 }

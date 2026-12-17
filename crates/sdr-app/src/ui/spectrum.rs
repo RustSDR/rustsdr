@@ -14,18 +14,25 @@ const AXIS_H: f32 = 22.0;
 const EDGE_GRAB_PX: f32 = 6.0;
 
 /// Waterfall history at full FFT resolution; the visible part is cropped with texture UVs.
+/// A ring of rows: a new row overwrites the oldest and only it goes to the GPU, so a row costs
+/// one row's work however tall the history.
 #[derive(Default)]
 pub struct Waterfall {
     width: usize,
     rows: usize,
     pixels: Vec<Color32>,
+    /// Ring index of the newest row.
+    head: usize,
     texture: Option<TextureHandle>,
-    dirty: bool,
+    /// Rows pushed since the last upload (newest first from `head`).
+    fresh: usize,
     /// When each row was drawn and the (centre, rate) it shows, newest first.
     meta: std::collections::VecDeque<(web_time::Instant, f64, f64)>,
 }
 
 impl Waterfall {
+    pub(crate) const ROWS: usize = WF_ROWS;
+
     pub fn clear(&mut self) {
         *self = Self {
             texture: self.texture.take(),
@@ -54,13 +61,20 @@ impl Waterfall {
             self.pixels = vec![theme::colormap(0.0); self.width * WF_ROWS];
             self.rows = 0;
             self.meta.clear();
+            self.texture = None;
         }
-        self.pixels.rotate_right(self.width);
-        for (p, v) in self.pixels[..self.width].iter_mut().zip(db) {
+        self.head = (self.head + WF_ROWS - 1) % WF_ROWS;
+        let w = self.width;
+        for (p, v) in self.pixels[self.head * w..(self.head + 1) * w].iter_mut().zip(db) {
             *p = theme::colormap(((v - lo) / (hi - lo)).clamp(0.0, 1.0));
         }
         self.rows = (self.rows + 1).min(WF_ROWS);
-        self.dirty = true;
+        self.fresh = (self.fresh + 1).min(WF_ROWS);
+    }
+
+    /// Ring index of the row `r` rows older than the newest.
+    fn ring(&self, r: usize) -> usize {
+        (self.head + r) % WF_ROWS
     }
 
     /// Records the time and tuning of the row just pushed.
@@ -86,29 +100,58 @@ impl Waterfall {
             return None;
         }
         let rgba = (0..self.rows)
+            .map(|r| self.ring(r))
             .flat_map(|r| &self.pixels[r * w + c0..r * w + c1])
             .flat_map(|p| p.to_array())
             .collect();
         Some((rgba, (c1 - c0) as u32, self.rows as u32))
     }
 
-    pub(crate) fn texture(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
+    fn texture(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
         if self.width == 0 {
             return None;
         }
-        if self.dirty || self.texture.is_none() {
-            let img = ColorImage::new([self.width, WF_ROWS], self.pixels.clone());
-            match &mut self.texture {
-                Some(t) if t.resolution() == [self.width, WF_ROWS] => {
-                    t.set(img, TextureOptions::LINEAR)
-                }
-                _ => {
-                    self.texture = Some(ctx.load_texture("waterfall", img, TextureOptions::LINEAR))
+        let w = self.width;
+        let new: Vec<usize> = (0..self.fresh).map(|r| self.ring(r)).collect();
+        match &mut self.texture {
+            // Only the new rows; most of the time one.
+            Some(t) if self.fresh < WF_ROWS / 4 => {
+                for r in new {
+                    let row = ColorImage::new([w, 1], self.pixels[r * w..(r + 1) * w].to_vec());
+                    t.set_partial([0, r], row, TextureOptions::LINEAR);
                 }
             }
-            self.dirty = false;
+            t => {
+                let img = ColorImage::new([w, WF_ROWS], self.pixels.clone());
+                match t {
+                    Some(t) => t.set(img, TextureOptions::LINEAR),
+                    None => *t = Some(ctx.load_texture("waterfall", img, TextureOptions::LINEAR)),
+                }
+            }
         }
+        self.fresh = 0;
         self.texture.as_ref()
+    }
+
+    /// Paints the part `uv` of the history (u across the width, v from the newest row at 0 to the
+    /// oldest at 1) into `rect`: in two pieces where the ring wraps.
+    pub(crate) fn paint(&mut self, painter: &egui::Painter, rect: Rect, uv: Rect) {
+        let head = self.head as f32 / WF_ROWS as f32;
+        let Some(tex) = self.texture(painter.ctx()) else { return };
+        let (v0, v1) = (uv.min.y, uv.max.y);
+        let cut = 1.0 - head; // Below this the rows sit after `head` in the ring, above it before.
+        let y = |v: f32| rect.top() + (v - v0) / (v1 - v0) * rect.height();
+        for (a, b) in [(v0, v1.min(cut)), (v0.max(cut), v1)] {
+            if b > a {
+                let p = if a < cut { a + head } else { a - cut };
+                painter.image(
+                    tex.id(),
+                    Rect::from_x_y_ranges(rect.x_range(), y(a)..=y(b)),
+                    Rect::from_min_max(Pos2::new(uv.min.x, p), Pos2::new(uv.max.x, p + (b - a))),
+                    Color32::WHITE,
+                );
+            }
+        }
     }
 }
 
@@ -316,16 +359,9 @@ impl App {
         }
 
         // Waterfall.
-        if let Some(tex) = self.rig.waterfall.texture(ui.ctx()) {
-            let u0 = ((vc - vs / 2.0) / rate + 0.5) as f32;
-            let u1 = ((vc + vs / 2.0) / rate + 0.5) as f32;
-            painter.image(
-                tex.id(),
-                wf,
-                Rect::from_min_max(Pos2::new(u0, 0.0), Pos2::new(u1, 1.0)),
-                Color32::WHITE,
-            );
-        }
+        let u0 = ((vc - vs / 2.0) / rate + 0.5) as f32;
+        let u1 = ((vc + vs / 2.0) / rate + 0.5) as f32;
+        self.rig.waterfall.paint(&painter, wf, Rect::from_min_max(Pos2::new(u0, 0.0), Pos2::new(u1, 1.0)));
 
         #[cfg(not(target_arch = "wasm32"))]
         self.repeater_markers(&painter, wf, &x_of);
@@ -635,16 +671,12 @@ impl App {
 
     /// Peak hold, averaging and the marker list, for the strip under the waterfall.
     pub(crate) fn trace_controls(&mut self, ui: &mut egui::Ui) {
-        let before = (self.prefs.peak_hold, self.prefs.averaging);
         ui.checkbox(&mut self.prefs.peak_hold, "Peak hold").on_hover_text("A second, orange line keeps the highest level each frequency has reached, so a short burst (a remote control, a data packet) stays visible after it is gone. Starts again when you retune.");
         if self.prefs.peak_hold && ui.small_button("Clear peaks").on_hover_text("Start the peak line again from now").clicked() {
             self.rig.traces.peak.clear();
         }
         ui.add(egui::Slider::new(&mut self.prefs.averaging, 1..=30).text("averaging").suffix(" frames"))
             .on_hover_text("Averages this many spectrum frames into the line: the noise gets smoother, so a weak steady signal stands out of it. Short bursts get flattened; use peak hold for those. 1 = off. The waterfall is not averaged.");
-        if (self.prefs.peak_hold, self.prefs.averaging) != before {
-            self.save_prefs();
-        }
         if self.rig.markers.is_empty() {
             ui.label(egui::RichText::new("Right-click the spectrum to put a marker").small().color(theme::TEXT_DIM));
         }
@@ -669,6 +701,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waterfall_history_stays_newest_first_when_the_ring_wraps() {
+        let mut w = Waterfall::default();
+        for i in 0..WF_ROWS + 5 {
+            w.push_row(&[i as f32, 0.0], (0.0, (WF_ROWS + 5) as f32), 4096);
+        }
+        let (rgba, width, rows) = w.crop_rgba(0.0, 1.0).unwrap();
+        assert_eq!((width, rows as usize), (2, WF_ROWS));
+        let first = |r: usize| [rgba[r * 8], rgba[r * 8 + 1], rgba[r * 8 + 2]];
+        let colour = |v: usize| theme::colormap(v as f32 / (WF_ROWS + 5) as f32).to_array();
+        assert_eq!(first(0), colour(WF_ROWS + 4)[..3]);
+        assert_eq!(first(WF_ROWS - 1), colour(5)[..3]);
+    }
 
     #[test]
     fn average_and_peak_follow_frames_and_restart_on_retune() {

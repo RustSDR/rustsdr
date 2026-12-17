@@ -294,10 +294,14 @@ impl App {
     /// Callsigns of the chosen country's repeaters whose output is in view, at the top of the
     /// waterfall.
     pub(crate) fn repeater_markers(&self, painter: &egui::Painter, wf: egui::Rect, x_of: &dyn Fn(f64) -> f32) {
+        if self.radioid.repeaters.is_empty() {
+            return;
+        }
         let country = self.country();
-        for r in self.radioid.repeaters.iter().filter(|r| r.country == country) {
+        // The frequency test first: it drops nearly all of a large list before the text compare.
+        for r in &self.radioid.repeaters {
             let x = x_of(r.freq_hz - self.rig.center_hz);
-            if !(wf.left()..=wf.right()).contains(&x) {
+            if !(wf.left()..=wf.right()).contains(&x) || r.country != country {
                 continue;
             }
             painter.vline(x, wf.top()..=wf.top() + 8.0, egui::Stroke::new(1.0, theme::WARN));

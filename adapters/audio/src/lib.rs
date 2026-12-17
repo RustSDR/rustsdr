@@ -8,8 +8,26 @@ pub struct AudioOut {
     _stream: cpal::Stream,
 }
 
-/// Names of the sound outputs, the system default first.
+/// Names of the sound outputs, the system default first. Asked of the system at most every 2 s
+/// (menus call this every frame; listing opens every device on some systems), so a device plugged
+/// in shows within 2 s.
 pub fn outputs() -> Vec<String> {
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use web_time::Instant;
+    static LAST: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, names)) = &*last
+        && t.elapsed() < Duration::from_secs(2)
+    {
+        return names.clone();
+    }
+    let names = list_outputs();
+    *last = Some((Instant::now(), names.clone()));
+    names
+}
+
+fn list_outputs() -> Vec<String> {
     let host = cpal::default_host();
     let default = host.default_output_device().map(|d| d.to_string());
     let mut names: Vec<String> = host.output_devices().map(|it| it.map(|d| d.to_string()).collect()).unwrap_or_default();

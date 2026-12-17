@@ -451,7 +451,6 @@ impl App {
         };
         let r = ui.checkbox(&mut self.rig.auto_range, "Automatic");
         explain(ui, r, "Follows the band as it changes: the noise stays dark blue and the strongest signal is the hottest colour. New lines of the waterfall use the colours; older lines keep theirs.");
-        let before = (self.prefs.colour_gain_db, self.prefs.noise_shift_db);
         if self.rig.auto_range {
             let top = (self.rig.db_range.1 - self.rig.db_range.0 - 12.0 + self.prefs.noise_shift_db).max(0.0);
             let r = ui.add(egui::Slider::new(&mut self.prefs.colour_gain_db, 0.0..=40.0).text("colour gain").suffix(" dB").fixed_decimals(0));
@@ -471,9 +470,6 @@ impl App {
             explain(ui, r, "Signals at or above this level are the hottest colour. Lower it to make weak signals stand out.");
             let r = ui.add(egui::Slider::new(&mut self.rig.db_range.0, -160.0..=-20.0).text("darkest").suffix(" dB"));
             explain(ui, r, "Anything at or below this level is black. Raise it to just above the noise to hide the noise.");
-        }
-        if (self.prefs.colour_gain_db, self.prefs.noise_shift_db) != before {
-            self.save_prefs();
         }
     }
 

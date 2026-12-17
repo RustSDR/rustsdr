@@ -2263,15 +2263,18 @@ impl App {
                         }
                     }
                     for (d, t, n, r) in groups.iter().take(15) {
-                        let detail = match r["frame"]["hex"].as_str() {
-                            Some(hex) => format!("Newest frame, hex:\n{hex}"),
-                            None => format!(
-                                "Pulse and gap lengths in µs:\n{}",
-                                r["pulses_us"].as_array().map(|p| p.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
-                            ),
+                        // Thousands of numbers: put together only on hover.
+                        let detail = |ui: &mut egui::Ui| {
+                            ui.label(match r["frame"]["hex"].as_str() {
+                                Some(hex) => format!("Newest frame, hex:\n{hex}"),
+                                None => format!(
+                                    "Pulse and gap lengths in µs:\n{}",
+                                    r["pulses_us"].as_array().map(|p| p.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+                                ),
+                            });
                         };
                         let open = st.patterns.selected.as_deref() == Some(d.as_str());
-                        if ui.selectable_label(open, format!("{} {}  ·  {n}×  ·  {d}", if open { "⏷" } else { "⏵" }, ago(*t))).on_hover_text(detail).clicked() {
+                        if ui.selectable_label(open, format!("{} {}  ·  {n}×  ·  {d}", if open { "⏷" } else { "⏵" }, ago(*t))).on_hover_ui(detail).clicked() {
                             st.patterns.selected = (!open).then(|| d.clone());
                         }
                         if open {
@@ -2298,7 +2301,7 @@ impl App {
                         ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
                     }
                     ui.end_row();
-                    let (dir, names) = (&self.prefs.talkgroups, &self.radioid);
+                    let (dir, names) = (&super::talkgroups::Index::new(&self.prefs.talkgroups), &self.radioid);
                     for (t, _, p) in &st.log {
                         theme::copy_json(ui, p);
                         let n = |k: &str| p[k].as_u64();
