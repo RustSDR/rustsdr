@@ -332,7 +332,7 @@ impl Baseline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::SystemTime;
+    use web_time::SystemTime;
 
     /// One hop of 400 bins of 5 kHz from `start`, noise at -100 dB with `carriers` (Hz, dB).
     fn rows(start: f64, carriers: &[(f64, f32)]) -> Vec<Row> {

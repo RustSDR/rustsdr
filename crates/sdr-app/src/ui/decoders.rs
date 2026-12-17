@@ -713,7 +713,6 @@ impl App {
             json!({ "preset": preset })
         };
         // The meter and network keys the owner entered (Decryption keys tab).
-        #[cfg(not(target_arch = "wasm32"))]
         let settings = if matches!(id, "wmbus" | "zwave") {
             let mut s = settings;
             s["keys"] = self.key_settings(id);
@@ -846,7 +845,6 @@ impl App {
         if kind == "digital" {
             self.scan_heard(&p);
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if matches!(kind, "wmbus" | "zwave") {
             self.keys_heard(kind, &p);
         }

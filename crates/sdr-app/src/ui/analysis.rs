@@ -75,10 +75,12 @@ fn open_sealed(text: &str) -> Option<(BTreeMap<String, String>, bool)> {
     Some((serde_json::from_slice(&plain).ok()?, false))
 }
 
-/// API keys, pairing codes and tokens: secrets.json next to settings.json, AES-encrypted and
-/// readable by this user alone. An older plain file is encrypted on first load.
+/// API keys, pairing codes and tokens: secrets.json next to settings.json (in the browser, its
+/// local storage), AES-encrypted and readable by this user alone. An older plain file is
+/// encrypted on first load.
 pub(crate) fn load_keys() -> BTreeMap<String, String> {
-    let Some(text) = crate::app::config_dir().and_then(|d| std::fs::read_to_string(d.join("secrets.json")).ok()) else {
+    let store = crate::platform::Store::user();
+    let Some(text) = store.read("secrets.json") else {
         return BTreeMap::new();
     };
     match open_sealed(&text) {
@@ -90,38 +92,22 @@ pub(crate) fn load_keys() -> BTreeMap<String, String> {
         }
         None => {
             // Keep the unreadable file rather than overwrite it on the next save.
-            if let Some(d) = crate::app::config_dir() {
-                let _ = std::fs::rename(d.join("secrets.json"), d.join("secrets.unreadable.json"));
-            }
+            _ = store.rename("secrets.json", "secrets.unreadable.json");
             BTreeMap::new()
         }
     }
 }
 
 /// Writes secrets.json. Only the App calls this, through [`App::save_secrets`].
-fn save_keys(keys: &BTreeMap<String, String>) -> std::io::Result<()> {
-    let Some(dir) = crate::app::config_dir() else {
-        return Ok(());
-    };
-    let sealed = seal(keys).ok_or_else(|| std::io::Error::other("could not encrypt"))?;
-    std::fs::create_dir_all(&dir)?;
-    // Written whole to a new temp file (so its mode applies), then renamed over the old one.
-    let path = dir.join("secrets.json");
-    let tmp = crate::app::tmp_path(&path);
-    _ = std::fs::remove_file(&tmp);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    use std::io::Write;
-    opts.open(&tmp)?.write_all(sealed.as_bytes())?;
-    std::fs::rename(&tmp, &path)
+fn save_keys(keys: &BTreeMap<String, String>) -> Result<(), String> {
+    let sealed = seal(keys).ok_or("could not encrypt the keys")?;
+    crate::platform::Store::user().write("secrets.json", &sealed, true)
 }
 
 impl App {
     /// Saves the secrets, except in tests and other runs that never loaded them (`audio` off):
     /// writing there would replace the user's real file with the test's keys.
-    pub(crate) fn save_secrets(&self) -> std::io::Result<()> {
+    pub(crate) fn save_secrets(&self) -> Result<(), String> {
         if !self.audio_enabled {
             return Ok(());
         }

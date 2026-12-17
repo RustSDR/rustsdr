@@ -63,6 +63,8 @@ sdr-ch-stdc = { path = "../../plugins/channels/stdc" }
 # Symbol/emoji fallback fonts so icons (▶ ■ 🔊 …) render everywhere.
 egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
 rfd = "0.18"
+# Dates and times; the local time zone comes from crate::platform::local.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # Presence counter: its daily salt, and UTC time that also works in the browser.
 getrandom = { version = "0.4.4", features = ["wasm_js"] }
 web-time = "1"
@@ -76,7 +78,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 sdr-stt = { path = "../../adapters/stt" }
-# Local clock times for satellite passes (already built for sdr-stt).
+# The local time zone (the browser asks JavaScript's Date instead: crate::platform::local).
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sdr-radioid = { path = "../../adapters/radioid" }
 sdr-sigid = { path = "../../adapters/sigid" }
@@ -102,7 +104,8 @@ objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString"] }
 sdr-usb = { path = "../../adapters/usb" }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "Storage"] }
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "Storage", "Response", "Blob", "Url", "HtmlAnchorElement", "Element"] }
 
 [dev-dependencies]
 hound = "3"

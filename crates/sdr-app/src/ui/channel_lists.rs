@@ -1,5 +1,6 @@
-//! Adapter for the channel-list port: user lists are `*.jsonl` files in `<config>/channels/` on the
-//! desktop and `localStorage` entries in the browser; tests keep them in memory. Also the Channels
+//! Adapter for the channel-list port: user lists are `*.jsonl` files in `channels/` of the app's
+//! storage (`crate::platform::Store`: the settings folder, or the browser's storage); tests keep
+//! them in memory. Also the Channels
 //! view's editor: "Save as channel", edit, delete, import and export.
 
 use crate::app::{App, fmt_hz};
@@ -26,6 +27,11 @@ impl UserStore {
         }
     }
 
+    /// The user's lists: `channels/` in the settings folder, or the browser's storage.
+    fn files() -> crate::platform::Store {
+        crate::platform::Store::user().sub("channels")
+    }
+
     fn read(&self, name: &str) -> String {
         self.lists()
             .into_iter()
@@ -40,58 +46,19 @@ pub(crate) fn folder() -> Option<std::path::PathBuf> {
     crate::app::config_dir().map(|d| d.join("channels"))
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn local_storage() -> Option<web_sys::Storage> {
-    web_sys::window()?.local_storage().ok()?
-}
-
-/// Prefix of the browser's localStorage keys that hold channel lists.
-#[cfg(target_arch = "wasm32")]
-const KEY: &str = "rustsdr.channels/";
-
 impl ChannelStore for UserStore {
     fn lists(&self) -> Vec<(String, String)> {
         if let Some(m) = &self.memory {
             return m.lock().unwrap().clone().into_iter().collect();
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let Some(s) = local_storage() else {
-                return Vec::new();
-            };
-            let mut out: Vec<(String, String)> = (0..s.length().unwrap_or(0))
-                .filter_map(|i| s.key(i).ok().flatten())
-                .filter_map(|k| {
-                    let name = k.strip_prefix(KEY)?.to_string();
-                    Some((name, s.get_item(&k).ok()??))
-                })
-                .collect();
-            out.sort();
-            out
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let Some(dir) = folder() else {
-                return Vec::new();
-            };
-            let mut files: Vec<_> = std::fs::read_dir(dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-                .collect();
-            files.sort(); // apply in name order, so later files win
-            files
-                .into_iter()
-                .filter_map(|p| {
-                    Some((
-                        p.file_name()?.to_string_lossy().into_owned(),
-                        std::fs::read_to_string(&p).ok()?,
-                    ))
-                })
-                .collect()
-        }
+        // In name order, so later files win.
+        let files = Self::files();
+        files
+            .list()
+            .into_iter()
+            .filter(|n| n.ends_with(".jsonl"))
+            .filter_map(|n| Some((n.clone(), files.read(&n)?)))
+            .collect()
     }
 
     fn save(&self, name: &str, contents: &str) -> Result<(), String> {
@@ -99,19 +66,7 @@ impl ChannelStore for UserStore {
             m.lock().unwrap().insert(name.into(), contents.into());
             return Ok(());
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            local_storage()
-                .ok_or("this browser keeps no local storage")?
-                .set_item(&format!("{KEY}{name}"), contents)
-                .map_err(|_| "the browser's storage is full or blocked".to_string())
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let dir = folder().ok_or("no config folder")?;
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            std::fs::write(dir.join(name), contents).map_err(|e| e.to_string())
-        }
+        Self::files().write(name, contents, false)
     }
 }
 
@@ -464,42 +419,7 @@ impl App {
             )
             .clicked()
         {
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Channel list", &["jsonl"])
-                .pick_file()
-            {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                match std::fs::read_to_string(&path) {
-                    Ok(text) => self.import_channels(&name, &text),
-                    Err(e) => self.toast(format!("Could not read {}: {e}", path.display()), true),
-                }
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                let (into, ctx) = (self.channels.imported.clone(), ui.ctx().clone());
-                wasm_bindgen_futures::spawn_local(async move {
-                    if let Some(f) = rfd::AsyncFileDialog::new()
-                        .add_filter("Channel list", &["jsonl"])
-                        .pick_file()
-                        .await
-                    {
-                        let text = String::from_utf8_lossy(&f.read().await).into_owned();
-                        *into.lock().unwrap() = Some((f.file_name(), text));
-                        ctx.request_repaint();
-                    }
-                });
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let picked = self.channels.imported.lock().unwrap().take();
-            if let Some((name, text)) = picked {
-                self.import_channels(&name, &text);
-            }
+            self.choose_file("Channel list", &["jsonl"], |app, name, bytes| app.import_channels(&name, &String::from_utf8_lossy(&bytes)));
         }
         if ui
             .small_button("📤  Export…")
@@ -514,29 +434,7 @@ impl App {
                 .cloned()
                 .collect();
             let text = presets::to_jsonl(&shown);
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Channel list", &["jsonl"])
-                .set_file_name("channels.jsonl")
-                .save_file()
-            {
-                match std::fs::write(&path, text) {
-                    Ok(()) => self.toast(
-                        format!("Saved {} channel(s) to {}", shown.len(), path.display()),
-                        false,
-                    ),
-                    Err(e) => self.toast(format!("Could not save {}: {e}", path.display()), true),
-                }
-            }
-            // shortcut: the browser build copies the list instead of downloading a file; add a download if users ask.
-            #[cfg(target_arch = "wasm32")]
-            {
-                ui.ctx().copy_text(text);
-                self.toast(
-                    format!("Copied {} channel(s) as a .jsonl list", shown.len()),
-                    false,
-                );
-            }
+            self.save_as("channels.jsonl", text.as_bytes());
         }
     }
 }

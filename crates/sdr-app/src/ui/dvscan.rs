@@ -243,21 +243,16 @@ impl App {
                 st.add.clear();
                 self.prefs.scan_list.push(e);
             }
-            #[cfg(not(target_arch = "wasm32"))]
             if ui
                 .button("📂  Import…")
                 .on_hover_text("A DSD+-style scan list: one frequency per line, ; for comments and locked-out lines")
                 .clicked()
-                && let Some(path) = rfd::FileDialog::new().pick_file()
             {
-                match std::fs::read_to_string(&path) {
-                    Ok(t) => {
-                        let mut v = parse_scan_list(&t);
-                        self.toast(format!("{} frequencies imported", v.len()), false);
-                        self.prefs.scan_list.append(&mut v);
-                    }
-                    Err(e) => self.error(format!("Could not read {}: {e}", path.display())),
-                }
+                self.choose_file("Scan list", &["txt", "csv", "lst"], |app, _, bytes| {
+                    let mut v = parse_scan_list(&String::from_utf8_lossy(&bytes));
+                    app.toast(format!("{} frequencies imported", v.len()), false);
+                    app.prefs.scan_list.append(&mut v);
+                });
             }
             if self.rig.dec.dvscan.scanner.is_some() {
                 if ui.button("■  Stop scan").clicked() {
@@ -385,16 +380,9 @@ impl App {
             );
             self.prefs.scan_list.push(e);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if ui.button("💾  Export CSV…").clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .set_file_name("rustsdr-survey.csv")
-                .save_file()
-        {
-            match std::fs::write(&path, sdr_session::survey::csv(&self.rig.dec.dvscan.found)) {
-                Ok(()) => self.toast(format!("Saved {}", path.display()), false),
-                Err(e) => self.error(format!("Could not write {}: {e}", path.display())),
-            }
+        if ui.button("💾  Export CSV…").clicked() {
+            let csv = sdr_session::survey::csv(&self.rig.dec.dvscan.found);
+            self.save_as("rustsdr-survey.csv", csv.as_bytes());
         }
     }
 }

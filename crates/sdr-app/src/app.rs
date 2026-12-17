@@ -33,9 +33,6 @@ pub struct ChannelPicker {
     pub(crate) draft: Option<crate::ui::channel_lists::Draft>,
     /// A scan through the channels shown, while it runs.
     pub(crate) scan: Option<crate::ui::chanscan::ChanScan>,
-    /// A list picked in the browser's file dialog, read asynchronously.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) imported: Arc<Mutex<Option<(String, String)>>>,
 }
 
 pub(crate) struct ChannelView {
@@ -124,10 +121,8 @@ pub(crate) struct Rig {
     pub(crate) dec: crate::ui::decoders::DecoderState,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) stt: crate::ui::transcribe::RigStt,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) activity: crate::ui::activity::Activity,
     /// The Sweep tab: room sweep, a place's normal, TETRA getting closer.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sweep: crate::ui::sweep::RoomSweep,
     pub(crate) calibrate: crate::ui::calibrate::Calibrate,
     /// The last minute of raw IQ, for marking a signal in the waterfall afterwards.
@@ -193,9 +188,7 @@ impl Rig {
             dec: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             stt: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             activity: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             sweep: Default::default(),
             calibrate: Default::default(),
         }
@@ -250,7 +243,6 @@ pub struct App {
     /// Digital voice directory editing, and the RadioID.net lists.
     pub(crate) talk: crate::ui::talkgroups::Talk,
     pub(crate) radioid: crate::ui::talkgroups::Names,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) watch: crate::ui::watch::Watch,
     pub(crate) files: FileDevices,
     loaded: LoadedFiles,
@@ -283,6 +275,8 @@ pub struct App {
     pub(crate) rigs: Vec<Option<Rig>>,
     pub(crate) active: usize,
     pub(crate) ctx: egui::Context,
+    /// Files the user is picking, and what each is for (see [`App::choose_file`]).
+    pub(crate) picks: Vec<crate::platform::Pick>,
     pub(crate) analysis: Option<crate::ui::analysis::AnalysisView>,
     pub(crate) show_analysis: bool,
     pub(crate) ai_keys: std::collections::BTreeMap<String, String>,
@@ -298,7 +292,6 @@ pub struct App {
     pub(crate) space: crate::ui::space::Space,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) transcripts: crate::ui::transcribe::Transcripts,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) keys: crate::ui::keys::Keys,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) licences: crate::ui::licences::Licences,
@@ -315,8 +308,7 @@ pub struct App {
     pub(crate) schedule: crate::ui::schedule::Schedule,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sigid: crate::ui::sigid::SigId,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) space_weather: crate::ui::spaceweather::SpaceWeather,
+        pub(crate) space_weather: crate::ui::spaceweather::SpaceWeather,
 }
 
 /// (label, what it is for, bandwidth presets in Hz, tuning step in Hz)
@@ -386,6 +378,8 @@ pub(crate) fn fmt_hz(hz: f64) -> String {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: Options) -> Self {
         theme::apply(&cc.egui_ctx);
+        #[cfg(target_arch = "wasm32")]
+        crate::platform::move_old_browser_keys();
         // Your own presets (docs/config.md); tests run without audio and see only the built-in ones.
         if opts.audio
             && let Some(dir) = config_dir()
@@ -433,7 +427,6 @@ impl App {
             drones: Default::default(),
             talk: Default::default(),
             radioid: crate::ui::talkgroups::Names::new(opts.audio, &cc.egui_ctx),
-            #[cfg(not(target_arch = "wasm32"))]
             watch: Default::default(),
             files,
             loaded: Default::default(),
@@ -459,6 +452,7 @@ impl App {
             rigs: vec![None],
             active: 0,
             ctx: cc.egui_ctx.clone(),
+            picks: Vec::new(),
             analysis: None,
             show_analysis: false,
             net_addr: String::new(),
@@ -471,7 +465,6 @@ impl App {
             space: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             transcripts: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             keys: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             licences: Default::default(),
@@ -488,8 +481,7 @@ impl App {
             schedule: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             sigid: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            space_weather: Default::default(),
+                        space_weather: Default::default(),
             ai_keys: if opts.audio {
                 crate::ui::analysis::load_keys()
             } else {
@@ -946,7 +938,6 @@ impl App {
                 self.rig.center_hz = center_hz;
                 self.rig.rate = sample_rate;
                 self.calibrate_feed(center_hz, sample_rate, &db);
-                #[cfg(not(target_arch = "wasm32"))]
                 self.sweep_feed(center_hz, sample_rate, &db);
                 #[cfg(not(target_arch = "wasm32"))]
                 self.emissions_feed(center_hz, sample_rate, &db);
@@ -2676,11 +2667,8 @@ impl App {
             }
             // Monitors and scans keep going too (none of these draws): logs, alerts, and a
             // finished scan handing the radio back.
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.activity_frame();
-                self.sweep_poll();
-            }
+            self.activity_frame();
+            self.sweep_poll();
             self.dvbt_poll();
             self.dab_poll();
             self.fpv_poll();
@@ -2918,14 +2906,7 @@ pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
     Some(base.join("rustsdr"))
 }
 
-/// Writes `path.tmp`, then renames it over `path`: a crash mid-write never leaves half a file.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = tmp_path(path);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
-}
-
 /// `path` with `.tmp` added (settings.json.tmp).
 pub(crate) fn tmp_path(path: &std::path::Path) -> std::path::PathBuf {
     let mut p = path.as_os_str().to_owned();
@@ -2988,7 +2969,6 @@ pub(crate) struct Prefs {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mcp: crate::ui::assistants::McpPrefs,
     /// The Monitor's overnight watch list.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) watch: crate::ui::watch::WatchPrefs,
 }
 
@@ -3001,35 +2981,16 @@ struct RadioPrefs {
 }
 
 impl Prefs {
-    #[cfg(not(target_arch = "wasm32"))]
-    fn path() -> Option<std::path::PathBuf> {
-        Some(config_dir()?.join("settings.json"))
-    }
-
-    /// The browser build keeps settings in localStorage under this key.
-    #[cfg(target_arch = "wasm32")]
-    const KEY: &str = "rustsdr.settings";
-
-    /// The saved settings, or defaults and an error for the user when the file is damaged (it is
-    /// moved aside to settings.json.bad first, so the next save does not destroy it).
+    /// The saved settings, or defaults and an error for the user when they are damaged (they are
+    /// set aside as settings.json.bad first, so the next save does not destroy them).
     fn load() -> (Self, Option<String>) {
-        #[cfg(target_arch = "wasm32")]
-        let saved = crate::ui::channel_lists::local_storage()
-            .and_then(|s| s.get_item(Self::KEY).ok().flatten())
-            .map(String::into_bytes);
-        #[cfg(not(target_arch = "wasm32"))]
-        let saved = Self::path().and_then(|p| std::fs::read(p).ok());
-        match saved.map(|b| serde_json::from_slice(&b)) {
+        let store = crate::platform::Store::user();
+        match store.read("settings.json").map(|t| serde_json::from_str(&t)) {
             None => (Self::default(), None),
             Some(Ok(p)) => (p, None),
-            #[cfg(target_arch = "wasm32")]
-            Some(Err(_)) => (Self::default(), None),
-            #[cfg(not(target_arch = "wasm32"))]
             Some(Err(e)) => {
-                let path = Self::path().expect("read above");
-                let bad = path.with_extension("json.bad");
-                let kept = match std::fs::rename(&path, &bad) {
-                    Ok(()) => format!("it was kept as {}", bad.display()),
+                let kept = match store.rename("settings.json", "settings.json.bad") {
+                    Ok(()) => format!("they were kept as {}", store.path("settings.json.bad").map_or_else(|| "settings.json.bad".into(), |p| p.display().to_string())),
                     Err(e) => format!("could not keep a copy ({e})"),
                 };
                 (Self::default(), Some(format!("Your settings could not be read ({e}), so defaults are used; {kept}.")))
@@ -3038,18 +2999,7 @@ impl Prefs {
     }
 
     fn write(json: &str) -> Result<(), String> {
-        #[cfg(target_arch = "wasm32")]
-        return crate::ui::channel_lists::local_storage()
-            .and_then(|s| s.set_item(Self::KEY, json).ok())
-            .ok_or_else(|| "Could not save settings in the browser's storage".to_string());
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let path = Self::path().ok_or("Could not save settings: no config folder")?;
-            path.parent()
-                .and_then(|d| std::fs::create_dir_all(d).ok())
-                .and_then(|_| write_atomic(&path, json.as_bytes()).ok())
-                .ok_or_else(|| format!("Could not save settings to {}", path.display()))
-        }
+        crate::platform::Store::user().write("settings.json", json, false)
     }
 
     fn remember(&mut self, rig: &Rig) {
@@ -3315,9 +3265,8 @@ impl eframe::App for App {
         self.gps_window(&ctx);
         self.instruments_window(&ctx);
         self.analysis_window(&ctx);
-        #[cfg(not(target_arch = "wasm32"))]
+        self.picks_frame();
         self.activity_frame();
-        #[cfg(not(target_arch = "wasm32"))]
         self.sweep_frame(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.radar_frame(&ctx);
@@ -3346,11 +3295,9 @@ impl eframe::App for App {
         self.drones_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.transcribe_frame(&ctx);
-        #[cfg(not(target_arch = "wasm32"))]
         self.keys_frame(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.sigid_frame(&ctx);
-        #[cfg(not(target_arch = "wasm32"))]
         self.space_weather_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.licences_frame();

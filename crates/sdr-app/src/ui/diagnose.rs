@@ -124,16 +124,8 @@ impl App {
                     ui.ctx().copy_text(r.clone());
                     self.toast("Report copied", false);
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                if ui.button("💾  Save…").clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("rustsdr-radio-report.md")
-                        .save_file()
-                {
-                    match std::fs::write(&path, &r) {
-                        Ok(()) => self.toast(format!("Saved {}", path.display()), false),
-                        Err(e) => self.error(format!("Could not write {}: {e}", path.display())),
-                    }
+                if ui.button("💾  Save…").clicked() {
+                    self.save_as("rustsdr-radio-report.md", r.as_bytes());
                 }
             }
         });

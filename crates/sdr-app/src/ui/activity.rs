@@ -3,9 +3,10 @@
 //! while it runs. A narrower one is watched live: the log and strip come from the live spectrum. The drone-links mode adds band presets and labels each new
 //! signal from a short IQ snippet (`sdr_session::classify`). Receive only.
 
-use super::space::unix_now;
+use super::decoders::unix_now;
 use super::theme;
 use crate::app::App;
+use crate::engine::RadioJob;
 use crate::ui::watch::{Heat, Ranges, Sweep, measure_sweep};
 use crate::ui::spectrum::Waterfall;
 use super::rings::{Dot, DotState, rings};
@@ -18,8 +19,8 @@ use sdr_session::sweep::{Integration, Row, SweepConfig, Sweeper, tuning_step};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use web_time::{Duration, Instant};
 
 const STRIP_ROWS: f32 = 120.0;
 /// The signal log keeps this many ended signals, the newest.
@@ -40,8 +41,8 @@ enum Msg {
         /// Each sweep's watch-list and heatmap measurements.
         sweeps: Vec<Sweep>,
     },
-    /// The sweep stopped; the radio (if it was lent) goes back to the engine.
-    Done(Option<Box<dyn Device>>, Option<String>),
+    /// The sweep stopped (and why, if it failed); the radio has gone back to the engine.
+    Done(Option<String>),
 }
 
 #[derive(Default)]
@@ -116,71 +117,111 @@ fn by_channel<'a>(sigs: impl Iterator<Item = (&'a Signal, bool)>, origin: f64, s
 }
 
 /// Sweeps until `stop`, sending an update at most every 250 ms (the demo radio sweeps far faster).
-fn worker(
-    lent: Receiver<Box<dyn Device>>,
-    (from, to): (f64, f64),
-    (links, dwell_s): (bool, f64),
-    (heat, watch): (Vec<(f64, f64)>, Ranges),
+/// The engine steps it with the radio (see [`RadioJob`]).
+struct Job {
+    range: (f64, f64),
+    links: bool,
+    dwell_s: f64,
+    heat: Vec<(f64, f64)>,
+    watch: Ranges,
     stop: Arc<AtomicBool>,
     tx: Sender<Msg>,
     ctx: egui::Context,
-) {
-    let Ok(mut dev) = lent.recv() else {
-        _ = tx.send(Msg::Done(None, Some("No radio is open.".into())));
-        return;
-    };
-    let tuned = dev.frequency();
-    let mut go = || -> sdr_core::Result<()> {
-        let mut cfg = SweepConfig::new(from, to, 512);
-        cfg.integration = Integration::Spectra(100);
-        let mut sweeper = Sweeper::new(cfg, dev.sample_rate())?;
-        let mut tracker = Tracker::new(10.0, 3.0);
-        tracker.sweep_floor = links;
-        let mut labeller = Links::new();
-        labeller.dwell_s = dwell_s;
-        let (mut ended, mut levels, mut sent) = (Vec::new(), Vec::<f32>::new(), Instant::now());
-        let mut sweeps = Vec::new();
-        while !stop.load(Ordering::Relaxed) {
-            let rows = sweeper.sweep(dev.as_mut())?;
-            let t = unix_now();
-            ended.extend(tracker.update(&rows, t));
-            sweeps.push(measure_sweep(&rows, t, &heat, &watch));
-            if links {
-                labeller.label(dev.as_mut(), &mut tracker, t)?;
-            }
-            let now = rows.iter().flat_map(|r| r.values.iter().copied());
-            if levels.is_empty() {
-                levels = now.collect();
-            } else {
-                levels.iter_mut().zip(now).for_each(|(l, v)| *l = l.max(v));
-            }
-            if sent.elapsed() >= Duration::from_millis(250) {
-                let msg = Msg::Update {
-                    ended: std::mem::take(&mut ended),
-                    active: tracker.active().to_vec(),
-                    levels: std::mem::take(&mut levels),
-                    sweeps: std::mem::take(&mut sweeps),
-                };
-                if tx.send(msg).is_err() {
-                    break;
-                }
-                ctx.request_repaint();
-                sent = Instant::now();
-            }
+    /// Set up on the first step, which has the radio.
+    run: Option<Run>,
+    done: bool,
+}
+
+struct Run {
+    /// Where the radio was tuned: it goes back there.
+    tuned: f64,
+    sweeper: Sweeper,
+    tracker: Tracker,
+    labeller: Links,
+    ended: Vec<Signal>,
+    levels: Vec<f32>,
+    sweeps: Vec<Sweep>,
+    sent: Instant,
+}
+
+impl Job {
+    /// One step of the sweep; true once stopped.
+    fn step(&mut self, dev: &mut dyn Device, budget: usize) -> sdr_core::Result<bool> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Ok(true);
         }
-        ended.extend(tracker.finish());
-        _ = tx.send(Msg::Update {
-            ended,
-            active: Vec::new(),
-            levels: Vec::new(),
-            sweeps,
-        });
-        Ok(())
-    };
-    let err = go().err().map(|e| e.to_string());
-    _ = dev.set_frequency(tuned);
-    _ = tx.send(Msg::Done(Some(dev), err));
-    ctx.request_repaint();
+        let run = match &mut self.run {
+            Some(r) => r,
+            None => {
+                let mut cfg = SweepConfig::new(self.range.0, self.range.1, 512);
+                cfg.integration = Integration::Spectra(100);
+                let mut tracker = Tracker::new(10.0, 3.0);
+                tracker.sweep_floor = self.links;
+                let mut labeller = Links::new();
+                labeller.dwell_s = self.dwell_s;
+                let sweeper = Sweeper::new(cfg, dev.sample_rate())?;
+                self.run.insert(Run { tuned: dev.frequency(), sweeper, tracker, labeller, ended: Vec::new(), levels: Vec::new(), sweeps: Vec::new(), sent: Instant::now() })
+            }
+        };
+        let Some(rows) = run.sweeper.poll(dev, budget)? else { return Ok(false) };
+        let t = unix_now();
+        run.ended.extend(run.tracker.update(&rows, t));
+        run.sweeps.push(measure_sweep(&rows, t, &self.heat, &self.watch));
+        if self.links {
+            // A browser radio may have no samples waiting for a snippet: that signal stays
+            // unlabelled. A radio that is really gone fails the next sweep.
+            _ = run.labeller.label(dev, &mut run.tracker, t);
+        }
+        let now = rows.iter().flat_map(|r| r.values.iter().copied());
+        if run.levels.is_empty() {
+            run.levels = now.collect();
+        } else {
+            run.levels.iter_mut().zip(now).for_each(|(l, v)| *l = l.max(v));
+        }
+        if run.sent.elapsed() >= Duration::from_millis(250) {
+            let msg = Msg::Update {
+                ended: std::mem::take(&mut run.ended),
+                active: run.tracker.active().to_vec(),
+                levels: std::mem::take(&mut run.levels),
+                sweeps: std::mem::take(&mut run.sweeps),
+            };
+            if self.tx.send(msg).is_err() {
+                return Ok(true);
+            }
+            self.ctx.request_repaint();
+            run.sent = Instant::now();
+        }
+        Ok(false)
+    }
+}
+
+impl RadioJob for Job {
+    fn poll(&mut self, dev: &mut dyn Device, budget: usize) -> bool {
+        let err = match self.step(dev, budget) {
+            Ok(false) => return false,
+            Ok(true) => None,
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(mut run) = self.run.take() {
+            run.ended.extend(run.tracker.finish());
+            _ = self.tx.send(Msg::Update { ended: run.ended, active: Vec::new(), levels: Vec::new(), sweeps: run.sweeps });
+            _ = dev.set_frequency(run.tuned);
+        }
+        _ = self.tx.send(Msg::Done(err));
+        self.ctx.request_repaint();
+        self.done = true;
+        true
+    }
+}
+
+impl Drop for Job {
+    /// Dropped by the engine before it finished: there was no radio, or it was closed.
+    fn drop(&mut self) {
+        if !self.done {
+            _ = self.tx.send(Msg::Done(Some("No radio is open.".into())));
+            self.ctx.request_repaint();
+        }
+    }
 }
 
 /// "12:34:56" UTC.
@@ -200,9 +241,8 @@ impl App {
         let watch = self.watch.ranges.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
-        let lent = self.rig.engine.lend_device();
-        let (flag, ctx) = (stop.clone(), self.ctx.clone());
-        crate::engine::spawn_worker("activity", tx, ctx, |e| Msg::Done(None, Some(e)), move |tx, ctx| worker(lent, (from, to), links, (heat, watch), flag, tx, ctx));
+        let job = Job { range: (from, to), links: links.0, dwell_s: links.1, heat, watch, stop: stop.clone(), tx, ctx: self.ctx.clone(), run: None, done: false };
+        self.rig.engine.run_job(Box::new(job));
         let a = &mut self.rig.activity;
         (a.run, a.error, a.active) = (Some((stop, rx)), None, Vec::new());
         a.strip.clear();
@@ -225,7 +265,13 @@ impl App {
         let (mut done, mut sweeps, mut swept) = (None, Vec::new(), None);
         let a = &mut self.rig.activity;
         if let Some((_, rx)) = &a.run {
-            for msg in rx.try_iter() {
+            loop {
+                let msg = match rx.try_recv() {
+                    Ok(m) => m,
+                    // The engine has the job until it sends Done: gone without it means a panic (the engine reported it).
+                    Err(TryRecvError::Disconnected) => Msg::Done(Some("The sweep stopped.".into())),
+                    Err(TryRecvError::Empty) => break,
+                };
                 match msg {
                     Msg::Update {
                         ended,
@@ -242,7 +288,10 @@ impl App {
                             swept = Some(levels);
                         }
                     }
-                    Msg::Done(dev, err) => done = Some((dev, err)),
+                    Msg::Done(err) => {
+                        done = Some(err);
+                        break;
+                    }
                 }
             }
         }
@@ -261,15 +310,15 @@ impl App {
                 }
                 let side = self.ctx.input(|i| i.max_texture_side);
                 self.rig.waterfall.push_row(&levels, self.rig.db_range, side);
+                #[cfg(not(target_arch = "wasm32"))]
                 self.rig.waterfall.stamp((lo + hi) / 2.0, hi - lo);
                 self.rig.spectrum = levels;
             }
         }
-        if let Some((dev, err)) = done {
+        if let Some(err) = done {
             if self.rig.sweep_view.take().is_some() {
                 (self.rig.view.center, self.rig.view.span) = (0.0, self.rig.rate);
             }
-            drop(dev); // the radio goes back to the engine as it drops
             let a = &mut self.rig.activity;
             (a.run, a.error) = (None, err);
             let again = std::mem::take(&mut a.restart);
@@ -331,7 +380,7 @@ impl App {
             }
         }
         let step = rate / n as f64;
-        let now = std::time::SystemTime::now();
+        let now = web_time::SystemTime::now();
         let row = Row { start_hz: center - rate / 2.0 + (k0 as f64 + 0.5) * step, step_hz: step, values, samples: 1, started: now, ended: now };
         let t = unix_now();
         let ended = tracker.update(std::slice::from_ref(&row), t);

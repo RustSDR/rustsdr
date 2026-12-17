@@ -1,4 +1,3 @@
-#[cfg(not(target_arch = "wasm32"))]
 pub mod activity;
 pub mod disclaimer;
 #[cfg(not(target_arch = "wasm32"))]
@@ -7,7 +6,6 @@ pub mod aircraft;
 pub mod analysis;
 pub mod antenna;
 pub mod location;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod keys;
 pub mod calibrate;
 pub mod channel_lists;
@@ -32,7 +30,6 @@ pub mod nodes;
 pub mod radioid;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod radar;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod rings;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scan;
@@ -58,10 +55,8 @@ pub mod sound;
 pub mod space;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod schedule;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod spaceweather;
 pub mod spectrum;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod sweep;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod devmon;
@@ -71,7 +66,6 @@ pub mod theme;
 pub mod transcribe;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transmit;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod watch;
 pub mod trunk;
 pub mod winctl;

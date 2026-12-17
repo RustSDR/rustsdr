@@ -158,7 +158,7 @@ pub fn drone_band_warning(driver: &str, rate: f64, to: f64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::SystemTime;
+    use web_time::SystemTime;
 
     const STEP: f64 = 1e3;
 

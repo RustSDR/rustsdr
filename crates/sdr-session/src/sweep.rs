@@ -4,7 +4,7 @@
 
 use sdr_core::{Complex32, Device, Error, Result};
 use sdr_dsp::{PowerAverager, hann};
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 /// How long each hop listens.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,6 +124,22 @@ pub struct Sweeper {
     avg: PowerAverager,
     buf: Vec<Complex32>,
     short_reads: usize,
+    /// Where the sweep in progress is (see [`Sweeper::poll`]).
+    at: Progress,
+}
+
+/// A sweep in progress: the hop, and how far its settling and averaging have got.
+#[derive(Default)]
+struct Progress {
+    hop: usize,
+    tuned: bool,
+    started: Option<SystemTime>,
+    /// Samples still to drop after tuning.
+    settle: usize,
+    /// Spectra averaged, and samples waiting in `buf` for the next spectrum.
+    done: usize,
+    fill: usize,
+    rows: Vec<Row>,
 }
 
 impl Sweeper {
@@ -150,7 +166,7 @@ impl Sweeper {
             return bad(format!("the baseline needs {total} values (one per output bin), got {}", b.len()));
         }
         let chunk = cfg.bins * (16_384 / cfg.bins).max(1);
-        Ok(Self { avg: PowerAverager::new(&window), buf: vec![Complex32::default(); chunk], cfg, rate, hops, short_reads: 0 })
+        Ok(Self { avg: PowerAverager::new(&window), buf: vec![Complex32::default(); chunk], cfg, rate, hops, short_reads: 0, at: Progress::default() })
     }
 
     pub fn hops(&self) -> &[Hop] {
@@ -180,38 +196,65 @@ impl Sweeper {
         self.short_reads
     }
 
-    /// One full sweep: one row per hop, lowest frequency first.
-    // shortcut: SystemTime::now panics on wasm32-unknown-unknown; take timestamps from the caller when the browser build sweeps.
+    /// One full sweep: one row per hop, lowest frequency first. For a device whose reads wait for
+    /// samples; one that has none is an error.
     pub fn sweep(&mut self, dev: &mut dyn Device) -> Result<Vec<Row>> {
-        let bins = self.cfg.bins;
-        let blocks = self.spectra_per_hop();
-        let step = self.step_hz();
-        let mut rows = Vec::with_capacity(self.hops.len());
-        for i in 0..self.hops.len() {
-            let hop = self.hops[i].clone();
-            let started = SystemTime::now();
-            match dev.set_frequency(hop.center_hz) {
-                // Past the top (or bottom) of the radio's range: keep the part that was swept.
-                Err(sdr_core::Error::InvalidArgument(_)) if !rows.is_empty() => break,
-                r => r?,
+        self.poll(dev, usize::MAX)?.ok_or_else(|| Error::Device("the device returned no samples".into()))
+    }
+
+    /// Carries the sweep on with at most `budget` samples, and returns its rows once it is
+    /// complete. `None`: not complete yet, because the budget is used up or the device has no
+    /// samples waiting (a browser radio delivers them between frames); call again to go on.
+    pub fn poll(&mut self, dev: &mut dyn Device, budget: usize) -> Result<Option<Vec<Row>>> {
+        let (bins, blocks) = (self.cfg.bins, self.spectra_per_hop());
+        let mut left = budget;
+        loop {
+            let at = &mut self.at;
+            let Some(hop) = self.hops.get(at.hop).cloned() else {
+                let rows = std::mem::take(&mut self.at).rows;
+                return Ok(Some(rows));
+            };
+            if !at.tuned {
+                match dev.set_frequency(hop.center_hz) {
+                    // Past the top (or bottom) of the radio's range: keep the part that was swept.
+                    Err(Error::InvalidArgument(_)) if !at.rows.is_empty() => {
+                        at.hop = self.hops.len();
+                        continue;
+                    }
+                    r => r?,
+                }
+                (at.tuned, at.started) = (true, Some(SystemTime::now()));
+                at.settle = (self.cfg.settle_s * self.rate) as usize;
             }
-            let mut settle = (self.cfg.settle_s * self.rate) as usize;
-            while settle > 0 {
-                let k = settle.min(self.buf.len());
-                let n = self.read(dev, 0..k)?;
-                settle -= n.min(settle);
-            }
-            let (mut done, mut fill) = (0, 0);
-            while done < blocks {
-                let want = ((blocks - done) * bins - fill).min(self.buf.len() - fill);
-                fill += self.read(dev, fill..fill + want)?;
-                let full = fill / bins;
+            if at.settle > 0 || at.done < blocks {
+                let (from, want) = if at.settle > 0 {
+                    (0, at.settle.min(self.buf.len()))
+                } else {
+                    (at.fill, ((blocks - at.done) * bins - at.fill).min(self.buf.len() - at.fill))
+                };
+                let want = want.min(left);
+                if want == 0 {
+                    return Ok(None);
+                }
+                let n = self.read(dev, from..from + want)?;
+                if n == 0 {
+                    return Ok(None);
+                }
+                left -= n;
+                let at = &mut self.at;
+                if at.settle > 0 {
+                    at.settle -= n.min(at.settle);
+                    continue;
+                }
+                at.fill += n;
+                let full = at.fill / bins;
                 for k in 0..full {
                     self.avg.add(&self.buf[k * bins..(k + 1) * bins]);
                 }
-                done += full;
-                self.buf.copy_within(full * bins..fill, 0);
-                fill -= full * bins;
+                at.done += full;
+                self.buf.copy_within(full * bins..at.fill, 0);
+                at.fill -= full * bins;
+                continue;
             }
             let mut mean = self.avg.take_mean();
             hide_dc(&mut mean);
@@ -224,19 +267,18 @@ impl Sweeper {
                     if self.cfg.linear { p / 10f32.powf(b / 10.0) } else { 10.0 * p.max(1e-20).log10() - b }
                 })
                 .collect();
-            rows.push(Row { start_hz: hop.start_hz, step_hz: step, values, samples: blocks * bins, started, ended: SystemTime::now() });
+            let at = &mut self.at;
+            let started = at.started.take().unwrap_or_else(SystemTime::now);
+            at.rows.push(Row { start_hz: hop.start_hz, step_hz: self.rate / bins as f64, values, samples: blocks * bins, started, ended: SystemTime::now() });
+            (at.hop, at.tuned, at.done, at.fill) = (at.hop + 1, false, 0, 0);
         }
-        Ok(rows)
     }
 
     /// Reads up to `at.len()` samples into that part of the buffer.
     fn read(&mut self, dev: &mut dyn Device, at: std::ops::Range<usize>) -> Result<usize> {
         let n = at.len();
         let got = dev.read(&mut self.buf[at])?;
-        if got == 0 {
-            return Err(Error::Device("the device returned no samples".into()));
-        }
-        if got < n {
+        if got > 0 && got < n {
             self.short_reads += 1;
         }
         Ok(got)
@@ -311,6 +353,46 @@ mod tests {
             .flat_map(|r| r.values.iter().enumerate().map(move |(k, &v)| (r.start_hz + k as f64 * r.step_hz, v)))
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap()
+    }
+
+    /// A browser radio: reads give what has arrived, nothing on every third call. Sliced into small
+    /// budgets, the sweep comes out as one done in a single call, and "no samples" is no error.
+    #[test]
+    fn poll_resumes_across_empty_reads_and_budgets() {
+        struct Gappy(Tone, u32);
+        impl Device for Gappy {
+            fn info(&self) -> &DeviceInfo { self.0.info() }
+            fn sample_rate(&self) -> f64 { self.0.sample_rate() }
+            fn set_sample_rate(&mut self, hz: f64) -> Result<()> { self.0.set_sample_rate(hz) }
+            fn frequency(&self) -> f64 { self.0.frequency() }
+            fn set_frequency(&mut self, hz: f64) -> Result<()> { self.0.set_frequency(hz) }
+            fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+                self.1 += 1;
+                if self.1.is_multiple_of(3) { Ok(0) } else { self.0.read(buf) }
+            }
+        }
+        let cfg = || {
+            let mut c = SweepConfig::new(99e6, 105e6, 256);
+            c.integration = Integration::Spectra(8);
+            c
+        };
+        let whole = Sweeper::new(cfg(), 2.048e6).unwrap().sweep(&mut Tone::new(101.3e6, 0.5)).unwrap();
+        let mut s = Sweeper::new(cfg(), 2.048e6).unwrap();
+        let mut dev = Gappy(Tone::new(101.3e6, 0.5), 0);
+        let mut polls = 0;
+        let rows = loop {
+            polls += 1;
+            assert!(polls < 10_000, "never finished");
+            if let Some(r) = s.poll(&mut dev, 700).unwrap() {
+                break r;
+            }
+        };
+        assert!(polls > 20, "budget not respected: {polls} polls");
+        assert_eq!(rows.len(), whole.len());
+        assert!((peak(&rows).0 - peak(&whole).0).abs() < 1.0);
+        assert!((peak(&rows).1 - peak(&whole).1).abs() < 0.5);
+        // The next poll starts a fresh sweep.
+        assert!(s.poll(&mut dev, 10).unwrap().is_none());
     }
 
     #[test]

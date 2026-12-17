@@ -2,5 +2,6 @@
 
 pub mod app;
 mod engine;
+mod platform;
 mod plugins;
 mod ui;

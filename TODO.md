@@ -120,6 +120,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] An rtl_tcp "Share this radio" button in the app (today: `rustsdr rtl-tcp` or `rustsdr-node --rtl-tcp`).
 - [ ] Remote listening: HTTPS and Opus audio; UDP audio in stereo and audio over TCP (SDR++, gqrx); one output device per VFO (SDR++).
 - [ ] Web receiver: an aircraft map on the web page (needs a tile source the operator chooses).
+- [ ] Move the tools that borrow the radio from a thread (DAB scan, DVB-T scan, FPV scan, band scan, DV scan, MCP jobs) to `RadioJob`s, so they run in the browser too; `spawn_worker`, `Loan` and the thread borrower then go.
 - [ ] Browser build: DSP in a Web Worker (it runs on the UI thread today); AI analysis via fetch().
 - [ ] MCP: trunk following; drone/radar/DF need hardware. The recording size check fails only after the job has started.
 - [ ] Network inputs: SpyServer, rsp_tcp, KiwiSDR and SDR++ Server clients, only with a public protocol description; raw IQ over TCP/UDP; sound card as IQ input; SigMF file input and a local loopback input/output (SDRangel); a UDP transport for nodes.

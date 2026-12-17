@@ -19,6 +19,21 @@ fn ring_sink(mut p: Producer<f32>) -> AudioSink {
     })
 }
 
+/// A tool that needs the radio to itself for a while (a sweep). The engine lends it the radio and
+/// steps it: on the engine's thread on the desktop, in the page's frame loop in the browser, so one
+/// tool runs on both. The radio goes back once `poll` says it is finished, or when the engine
+/// drops the job (no radio open, or the radio was closed meanwhile); a job tells its tab so in its
+/// `Drop`. Tools that block on the radio from their own thread borrow it with `lend_device`
+/// instead (desktop only).
+pub(crate) trait RadioJob: Send {
+    /// Goes on, reading about `budget` samples at most; true once finished.
+    fn poll(&mut self, dev: &mut dyn sdr_core::Device, budget: usize) -> bool;
+}
+
+/// Each engine step lets a job read this much signal: a radio whose reads wait blocks that long
+/// at most, and the demo radio (which never waits) gives no more than this per step.
+const JOB_STEP_S: f64 = 0.1;
+
 /// What the UI holds: same API on native (thread) and web (inline).
 pub struct EngineHandle {
     #[cfg(not(target_arch = "wasm32"))]
@@ -27,6 +42,8 @@ pub struct EngineHandle {
     rx: std::sync::mpsc::Receiver<Vec<Event>>,
     #[cfg(target_arch = "wasm32")]
     engine: Engine,
+    #[cfg(target_arch = "wasm32")]
+    loans: Loans,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,6 +52,7 @@ enum Msg {
     Audio(Producer<f32>),
     Tap(u32, Option<sdr_session::ChannelTap>),
     Lend(std::sync::mpsc::Sender<Box<dyn sdr_core::Device>>),
+    Job(Box<dyn RadioJob>),
     History(Option<std::sync::Arc<std::sync::Mutex<sdr_session::history::IqHistory>>>),
     IqTap(Option<sdr_session::IqTap>),
     Recorder(Option<sdr_session::AudioSink>),
@@ -61,18 +79,21 @@ impl EngineHandle {
                             Ok(Msg::History(h)) => engine.session_mut().set_history(h),
                             Ok(Msg::IqTap(t)) => engine.session_mut().set_iq_tap(t),
                             Ok(Msg::Recorder(r)) => engine.set_recorder(r),
-                            Ok(Msg::Lend(to)) => loans.lend(&mut engine, to),
+                            Ok(Msg::Lend(to)) => loans.lend(&mut engine, Borrower::Thread(to)),
+                            Ok(Msg::Job(job)) => loans.lend(&mut engine, Borrower::Job(job)),
                             Err(std::sync::mpsc::TryRecvError::Empty) => break,
                             Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
                         }
                     }
                     loans.poll(&mut engine);
+                    let crashed = loans.step_job();
                     let now = Instant::now();
                     let dt = (now - last).as_secs_f64();
-                    let events = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.step(dt))).unwrap_or_else(|p| {
+                    let mut events = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.step(dt))).unwrap_or_else(|p| {
                         engine.handle(Command::SetRunning(false));
                         vec![Event::Error(format!("The radio stopped after an internal error: {}", sdr_session::panic_text(&*p)))]
                     });
+                    events.extend(crashed);
                     last = now;
                     if !events.is_empty() {
                         if ev_tx.send(events).is_err() {
@@ -127,6 +148,11 @@ impl EngineHandle {
         from
     }
 
+    /// Lends the radio to `job` (after the borrower before it, if one has it) and steps it.
+    pub(crate) fn run_job(&mut self, job: Box<dyn RadioJob>) {
+        _ = self.tx.send(Msg::Job(job));
+    }
+
 }
 
 /// Spawns a worker that borrows the radio. If it panics, `crashed(text)` goes to its tab on `tx`
@@ -152,8 +178,14 @@ pub(crate) fn spawn_worker<M: Send + 'static>(
         .expect("spawn worker thread");
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 type Back = (u64, Box<dyn sdr_core::Device>);
+
+/// Who borrows the radio: a worker thread (desktop only), or a job the engine steps.
+enum Borrower {
+    #[cfg(not(target_arch = "wasm32"))]
+    Thread(std::sync::mpsc::Sender<Box<dyn sdr_core::Device>>),
+    Job(Box<dyn RadioJob>),
+}
 
 /// The radio as a worker borrows it: it goes back to the engine when dropped, also when the worker
 /// panics or its result is never read.
@@ -205,8 +237,8 @@ impl sdr_core::Device for Loan {
     }
 }
 
-/// The radio out on loan to a tab's worker, one at a time.
-#[cfg(not(target_arch = "wasm32"))]
+/// The one place the radio is handed out: to a tab's worker or job, one at a time, while the
+/// session idles. What is sent for the radio meanwhile waits here.
 struct Loans {
     /// Counts OpenDevice/CloseDevice: a loan from an earlier open is dropped when it comes back,
     /// so a closed radio is never taken back (and its USB interface is released).
@@ -215,34 +247,55 @@ struct Loans {
     out: Option<u64>,
     /// Borrow requests made while it is out, served as it comes back (one monitor stopping, the
     /// next one starting).
-    waiting: Vec<std::sync::mpsc::Sender<Box<dyn sdr_core::Device>>>,
+    waiting: Vec<Borrower>,
     /// Commands sent while it is out, replayed in order once it is back in the session.
     queued: Vec<Command>,
     back: (std::sync::mpsc::Sender<Back>, std::sync::mpsc::Receiver<Back>),
+    /// The job that has the radio, and the radio.
+    job: Option<(Box<dyn RadioJob>, Box<dyn sdr_core::Device>)>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Loans {
     fn new() -> Self {
-        Self { open: 0, out: None, waiting: Vec::new(), queued: Vec::new(), back: std::sync::mpsc::channel() }
+        Self { open: 0, out: None, waiting: Vec::new(), queued: Vec::new(), back: std::sync::mpsc::channel(), job: None }
     }
 
     fn lent(&self) -> bool {
         self.out == Some(self.open)
     }
 
-    fn lend(&mut self, engine: &mut Engine, to: std::sync::mpsc::Sender<Box<dyn sdr_core::Device>>) {
+    fn lend(&mut self, engine: &mut Engine, b: Borrower) {
         match engine.session_mut().take_device() {
-            Some(d) => self.give(d, to),
-            None if self.lent() => self.waiting.push(to),
-            None => {} // no radio: the borrower sees the sender gone
+            Some(d) => self.give(d, b),
+            None if self.lent() => self.waiting.push(b),
+            None => {} // no radio: a worker sees the sender gone, a job is dropped
         }
     }
 
-    /// A borrower that gave up drops the loan, which comes back through [`Loans::poll`].
-    fn give(&mut self, d: Box<dyn sdr_core::Device>, to: std::sync::mpsc::Sender<Box<dyn sdr_core::Device>>) {
+    /// A worker that gave up drops the loan, which comes back through [`Loans::poll`].
+    fn give(&mut self, d: Box<dyn sdr_core::Device>, b: Borrower) {
         self.out = Some(self.open);
-        _ = to.send(Box::new(Loan { dev: Some(d), open: self.open, back: self.back.0.clone() }));
+        match b {
+            #[cfg(not(target_arch = "wasm32"))]
+            Borrower::Thread(to) => _ = to.send(Box::new(Loan { dev: Some(d), open: self.open, back: self.back.0.clone() })),
+            Borrower::Job(job) => self.job = Some((job, d)),
+        }
+    }
+
+    /// Steps the job that has the radio. Once it is finished, or the radio was closed meanwhile,
+    /// the radio goes back through [`Loans::poll`]. A job that panics is dropped and the error returned.
+    fn step_job(&mut self) -> Option<Event> {
+        let (job, dev) = self.job.as_mut()?;
+        let open = self.out.unwrap_or(self.open);
+        let budget = (dev.sample_rate() * JOB_STEP_S) as usize;
+        let r = if open == self.open { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.poll(dev.as_mut(), budget))) } else { Ok(true) };
+        if matches!(r, Ok(false)) {
+            return None;
+        }
+        let (job, dev) = self.job.take()?;
+        drop(job);
+        _ = self.back.0.send((open, dev));
+        r.err().map(|p| Event::Error(format!("A sweep stopped after an internal error: {}", sdr_session::panic_text(&*p))))
     }
 
     /// Commands that need the radio wait while it is out ("no device open" otherwise). Opening or
@@ -302,13 +355,16 @@ impl Loans {
 #[cfg(target_arch = "wasm32")]
 impl EngineHandle {
     pub fn new(registry: Registry, _repaint: impl Fn() + Send + 'static) -> Self {
-        Self {
-            engine: Engine::new(registry),
-        }
+        Self { engine: Engine::new(registry), loans: Loans::new() }
     }
 
     pub fn send(&mut self, cmd: Command) {
-        self.engine.handle(cmd);
+        self.loans.cmd(&mut self.engine, cmd);
+    }
+
+    /// Lends the radio to `job` (after the job before it, if one has it) and steps it each frame.
+    pub(crate) fn run_job(&mut self, job: Box<dyn RadioJob>) {
+        self.loans.lend(&mut self.engine, Borrower::Job(job));
     }
 
     pub fn set_audio(&mut self, p: Producer<f32>) {
@@ -316,7 +372,11 @@ impl EngineHandle {
     }
 
     pub fn poll(&mut self, dt: f64) -> Vec<Event> {
-        self.engine.step(dt)
+        self.loans.poll(&mut self.engine);
+        let crashed = self.loans.step_job();
+        let mut events = self.engine.step(dt);
+        events.extend(crashed);
+        events
     }
 }
 
@@ -337,7 +397,7 @@ mod tests {
 
     fn borrow(l: &mut Loans, e: &mut Engine) -> Receiver<Box<dyn sdr_core::Device>> {
         let (to, from) = channel();
-        l.lend(e, to);
+        l.lend(e, Borrower::Thread(to));
         from
     }
 
@@ -424,5 +484,72 @@ mod tests {
         assert!(e.session().sample_rate().is_none());
         assert!(waiter.recv().is_err(), "the waiter hears there is no radio");
         assert!(!l.lent());
+    }
+
+    /// Reads `left` samples in steps, then finishes; says whether it was dropped unfinished.
+    struct Count {
+        left: usize,
+        dropped: std::sync::mpsc::Sender<bool>,
+    }
+
+    impl RadioJob for Count {
+        fn poll(&mut self, dev: &mut dyn sdr_core::Device, budget: usize) -> bool {
+            let mut buf = vec![sdr_core::Complex32::default(); budget.min(self.left)];
+            self.left -= dev.read(&mut buf).unwrap();
+            self.left == 0
+        }
+    }
+
+    impl Drop for Count {
+        fn drop(&mut self) {
+            _ = self.dropped.send(self.left > 0);
+        }
+    }
+
+    fn job(l: &mut Loans, e: &mut Engine, left: usize) -> Receiver<bool> {
+        let (dropped, rx) = channel();
+        l.lend(e, Borrower::Job(Box::new(Count { left, dropped })));
+        rx
+    }
+
+    #[test]
+    fn a_job_is_stepped_then_gives_the_radio_back() {
+        let (mut l, mut e) = (Loans::new(), engine());
+        let done = job(&mut l, &mut e, 1_000_000);
+        l.cmd(&mut e, Command::SetFrequency { hz: 100e6 });
+        let mut steps = 0;
+        while l.job.is_some() {
+            assert!(l.step_job().is_none());
+            steps += 1;
+        }
+        assert!(steps > 1, "the budget splits the work into steps");
+        assert_eq!(done.try_recv(), Ok(false), "finished, not dropped");
+        l.poll(&mut e);
+        assert!(e.session().sample_rate().is_some() && !l.lent());
+        assert!(e.step(0.0).contains(&Event::FrequencyChanged { hz: 100e6 }), "the queue is replayed");
+    }
+
+    #[test]
+    fn a_job_waits_for_a_worker_and_a_close_drops_it() {
+        let (mut l, mut e) = (Loans::new(), engine());
+        let dev = borrow(&mut l, &mut e).try_recv().unwrap();
+        let dropped = job(&mut l, &mut e, usize::MAX);
+        assert!(l.job.is_none(), "waiting");
+        drop(dev);
+        l.poll(&mut e);
+        assert!(l.job.is_some(), "the job got the radio as it came back");
+        assert!(l.step_job().is_none());
+        l.cmd(&mut e, Command::CloseDevice);
+        l.step_job();
+        assert_eq!(dropped.try_recv(), Ok(true), "dropped unfinished, so its tab hears");
+        l.poll(&mut e);
+        assert!(!l.lent() && e.session().sample_rate().is_none());
+    }
+
+    #[test]
+    fn a_job_without_a_radio_is_dropped() {
+        let mut l = Loans::new();
+        let mut e = Engine::new(Registry::default());
+        assert_eq!(job(&mut l, &mut e, 1).try_recv(), Ok(true));
     }
 }

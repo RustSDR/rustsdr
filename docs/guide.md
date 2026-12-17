@@ -544,3 +544,9 @@ Edge only (others say "Your browser has no WebUSB"), and the page must be served
 kernel driver must not hold an RTL-SDR (`rmmod dvb_usb_rtl28xxu` or blacklist it); on Windows the radio needs the WinUSB
 driver (install it with Zadig). The build sets `--cfg=web_sys_unstable_apis` for wasm32 in `.cargo/config.toml`; a
 `RUSTFLAGS` environment variable replaces it, so add the flag there if you set one.
+
+Sweep (Room, Places and Band monitor), Monitor, Space weather and Decryption keys work in the browser as on the
+desktop, on the demo radio or a WebUSB radio. Settings, channel lists, keys, places and the JS8 inbox are kept in the
+browser's storage for the site (a few MB in all); saved reports and exports arrive as downloads, and imports open a
+file you pick. Left out there: Sweep › This computer, Bluetooth and Wi-Fi watching, your own band list, and licence
+and Signal ID names for what a sweep found. Satellites, Signal ID, Radar, Schedule and Transcript are desktop only.

@@ -15,4 +15,6 @@ sdr-plugin-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
+# std::time on native; the browser clock on wasm32, where std::time::SystemTime::now panics.
+web-time = "1"
 rustfft = "6"

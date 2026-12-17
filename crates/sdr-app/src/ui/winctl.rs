@@ -49,9 +49,7 @@ const MAIN: &[(&str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
     ("satellites", "🌍  Satellites"),
     ("gps", "🌐  GPS"),
-    #[cfg(not(target_arch = "wasm32"))]
     ("sweep", "🛡  Sweep"),
-    #[cfg(not(target_arch = "wasm32"))]
     ("band_monitor", "📶  Monitor"),
     #[cfg(not(target_arch = "wasm32"))]
     ("sigid", "🔬  Signal ID"),
@@ -62,7 +60,6 @@ const MAIN: &[(&str, &str)] = &[
     ("schedule", "🕑  Schedule"),
     #[cfg(not(target_arch = "wasm32"))]
     ("transcript", "💬  Transcript"),
-    #[cfg(not(target_arch = "wasm32"))]
     ("keys", "🔑  Decryption keys"),
     ("settings", "⚙  Settings"),
 ];
@@ -234,9 +231,7 @@ impl App {
             "antenna" => self.antenna.open = true,
             #[cfg(not(target_arch = "wasm32"))]
             "schedule" => self.schedule.open = true,
-            #[cfg(not(target_arch = "wasm32"))]
             "sweep" => self.open_sweep(),
-            #[cfg(not(target_arch = "wasm32"))]
             "band_monitor" => self.rig.sweep.monitor_open = true,
             #[cfg(not(target_arch = "wasm32"))]
             "sigid" => self.open_sigid(),
@@ -244,7 +239,6 @@ impl App {
             "radar" => self.radar.open = true,
             #[cfg(not(target_arch = "wasm32"))]
             "transcript" => self.transcripts.show = true,
-            #[cfg(not(target_arch = "wasm32"))]
             "keys" => self.keys.show = true,
             _ => {}
         }

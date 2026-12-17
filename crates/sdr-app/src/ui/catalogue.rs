@@ -14,7 +14,6 @@ pub(crate) enum Card {
     Adsb,
     Cw,
     What,
-    #[cfg(not(target_arch = "wasm32"))]
     Activity,
     #[cfg(not(target_arch = "wasm32"))]
     Radar,
@@ -90,8 +89,9 @@ impl Card {
     /// All cards, sorted by title.
     pub(crate) fn all() -> Vec<Card> {
         let mut v = vec![Card::Adsb, Card::Cw, Card::What];
+        v.push(Card::Activity);
         #[cfg(not(target_arch = "wasm32"))]
-        v.extend([Card::Activity, Card::Radar]);
+        v.push(Card::Radar);
         v.extend(DECODERS.iter().map(Card::Dec));
         v.sort_by_cached_key(|c| c.title().to_lowercase());
         v
@@ -102,7 +102,6 @@ impl Card {
             Card::Adsb => "adsb",
             Card::Cw => "cw",
             Card::What => "analysis",
-            #[cfg(not(target_arch = "wasm32"))]
             Card::Activity => "activity",
             #[cfg(not(target_arch = "wasm32"))]
             Card::Radar => "radar",
@@ -116,7 +115,6 @@ impl Card {
             Card::Adsb => "Aircraft (ADS-B)",
             Card::Cw => "Morse (CW)",
             Card::What => "What is this signal?",
-            #[cfg(not(target_arch = "wasm32"))]
             Card::Activity => "Monitor",
             #[cfg(not(target_arch = "wasm32"))]
             Card::Radar => "Passive radar",
@@ -129,7 +127,6 @@ impl Card {
             Card::Adsb => "Shows planes around you on a map. Retunes this radio to 1090 MHz; an antenna made for 1090 MHz works best.",
             Card::Cw => "Turns Morse code into text in a panel at the bottom. Switches the selected receiver to CW; tune so the tone sits in the middle of the filter.",
             Card::What => "Waits for the signal under the selected receiver to come on (up to 2 minutes), records it and measures it (bandwidth, pulses, FSK tones, symbol rate). It matches it against your own signals and the Signal Identification Wiki database (downloaded once, about 300 MB) and, if set up in Settings, asks an AI model what it probably is. Save it to My signals with its recording and waterfall to classify it yourself.",
-            #[cfg(not(target_arch = "wasm32"))]
             Card::Activity => "Watches a frequency range and logs when and where signals appear, with how long they lasted. A range wider than the radio sees at once is swept, which needs the radio to itself: the spectrum and receivers pause meanwhile.",
             #[cfg(not(target_arch = "wasm32"))]
             Card::Radar => "Finds aircraft, cars and ships live by the echoes of a broadcast transmitter (FM, DAB, DVB-T). Full radar needs two receivers sharing a clock (a KrakenSDR or two RTL-SDRs); one radio can test that echoes come in. Can also play a recording. Receive only.",
@@ -213,7 +210,6 @@ impl App {
             Card::Adsb => self.rig.adsb.is_some() || self.rig.adsb_pending,
             Card::Cw => self.rig.channels.iter().any(|c| c.settings.mode == Mode::Cw),
             Card::What => self.show_analysis,
-            #[cfg(not(target_arch = "wasm32"))]
             Card::Activity => self.rig.sweep.monitor_open,
             #[cfg(not(target_arch = "wasm32"))]
             Card::Radar => self.radar.open,
@@ -227,7 +223,6 @@ impl App {
         match c {
             Card::Adsb => (!self.hw()).then_some("Needs a radio (RTL-SDR or HackRF), not a recording"),
             Card::What => self.selected_channel().is_none().then_some("Add a receiver and put it on a signal first"),
-            #[cfg(not(target_arch = "wasm32"))]
             Card::Activity => (!self.hw()).then_some("Needs a radio (or the demo), not a recording"),
             Card::Dec(_) => (!self.hw() && !on).then_some("Needs a radio (RTL-SDR, HackRF…) or the demo radio: a recording cannot be retuned to this frequency."),
             _ => None,
@@ -260,7 +255,6 @@ impl App {
                     self.start_analysis();
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
             Card::Activity => {
                 // Only opens the tab: its Start stops the others.
                 self.rig.sweep.monitor_open = !on;
@@ -298,7 +292,6 @@ impl App {
         let title = match c {
             Card::Adsb => "✈  Aircraft (ADS-B)",
             Card::What => "🔬  What is this signal?",
-            #[cfg(not(target_arch = "wasm32"))]
             Card::Activity => "📶  Monitor",
             #[cfg(not(target_arch = "wasm32"))]
             Card::Radar => "📡  Passive radar",

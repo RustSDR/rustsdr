@@ -52,7 +52,6 @@ impl App {
             let s = (now - t).max(0.0);
             if s < 60.0 { format!("{s:.0} s") } else { format!("{:.0} min", s / 60.0) }
         };
-        #[cfg(not(target_arch = "wasm32"))]
         if ui.small_button("📶  Watch the TETRA uplink…").on_hover_text("Opens the Band monitor on the TETRA uplink, where handsets and vehicle radios send: each channel's strength, and an alert when one gets closer (signal strength only)").clicked() {
             // A watch running on another band would go on measuring with the new band's channels.
             self.stop_monitors();

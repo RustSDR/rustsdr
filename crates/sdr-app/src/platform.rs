@@ -1,0 +1,387 @@
+//! What the app needs from the platform it runs on, each with a desktop and a browser version:
+//! downloads, kept files, local time, and saving or opening a file the user picks. UI code uses
+//! these instead of `reqwest`, `std::fs`, chrono's `Local` or file dialogs, so it runs in both.
+
+use crate::app::App;
+#[cfg(not(target_arch = "wasm32"))]
+use chrono::TimeZone;
+use eframe::egui;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+
+/// A result on its way (a download, a file the user is picking, background work); the UI polls it
+/// each frame and is woken when it arrives.
+pub(crate) struct Pending<T>(Receiver<T>);
+
+/// Where a [`Pending`] result is.
+pub(crate) enum Got<T> {
+    Waiting,
+    Done(T),
+    /// Gone without a result: a picker closed without a file, or the work panicked.
+    Gone,
+}
+
+impl<T> Pending<T> {
+    pub(crate) fn check(&self) -> Got<T> {
+        match self.0.try_recv() {
+            Ok(v) => Got::Done(v),
+            Err(TryRecvError::Empty) => Got::Waiting,
+            Err(TryRecvError::Disconnected) => Got::Gone,
+        }
+    }
+
+}
+
+/// A sender that wakes the UI after each send.
+fn waking<T>(ctx: &egui::Context) -> (impl Fn(T) + 'static, Pending<T>)
+where
+    T: Send + 'static,
+{
+    let (tx, rx): (Sender<T>, _) = channel();
+    let ctx = ctx.clone();
+    (
+        move |v| {
+            _ = tx.send(v);
+            ctx.request_repaint();
+        },
+        Pending(rx),
+    )
+}
+
+/// A download on its way: the bytes, or why not.
+pub(crate) type Download = Pending<Result<Vec<u8>, String>>;
+
+/// Starts downloading `url`. In the browser the site must allow downloads from web pages (CORS);
+/// many do not, and then the error says so.
+pub(crate) fn download(ctx: &egui::Context, url: &str) -> Download {
+    let (done, pending) = waking(ctx);
+    let url = url.to_string();
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::spawn(move || done(get(&url)));
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(async move { done(web::fetch(&url).await) });
+    pending
+}
+
+/// Downloads `url` now (desktop: blocks the calling thread).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn get(url: &str) -> Result<Vec<u8>, String> {
+    reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .user_agent("RustSDR")
+        .build()
+        .and_then(|c| c.get(url).send())
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.bytes())
+        .map(|b| b.to_vec())
+        .map_err(|e| e.to_string())
+}
+
+/// Saves `bytes` as a file the user picks (desktop: a save dialog; browser: a download named
+/// `name`). `Ok(None)`: the user cancelled. `Ok(Some(where))`: saved, and where.
+pub(crate) fn save_file(name: &str, bytes: &[u8]) -> Result<Option<String>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() else { return Ok(None) };
+        std::fs::write(&path, bytes).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        Ok(Some(path.display().to_string()))
+    }
+    #[cfg(target_arch = "wasm32")]
+    web::save(name, bytes).map(|()| Some(format!("{name} (your browser's downloads)")))
+}
+
+/// Lets the user pick a file to open (`what` names it in the picker, `exts` are the extensions
+/// shown): its name and contents. Nothing arrives if the picker is closed without one.
+pub(crate) fn open_file(ctx: &egui::Context, what: &str, exts: &[&str]) -> Pending<(String, Vec<u8>)> {
+    let (done, pending) = waking(ctx);
+    // Desktop: the dialog opens on the UI thread (macOS requires it) and blocks it, as a dialog does.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = rfd::FileDialog::new().add_filter(what, exts).pick_file()
+        && let Ok(bytes) = std::fs::read(&path)
+    {
+        done((path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()), bytes));
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let dialog = rfd::AsyncFileDialog::new().add_filter(what, exts);
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Some(f) = dialog.pick_file().await {
+                done((f.file_name(), f.read().await));
+            }
+        });
+    }
+    pending
+}
+
+/// Small files the app keeps, by name such as `Home.json`: in the settings folder (or a
+/// subfolder) on the desktop, in the browser's local storage (a few MB in all, per site) on the
+/// web. Tests point one at a temporary folder, so they never touch the user's files.
+#[derive(Clone, Debug)]
+pub(crate) struct Store {
+    /// Desktop: the folder (None without a home folder). Browser: the key prefix.
+    #[cfg(not(target_arch = "wasm32"))]
+    root: Option<std::path::PathBuf>,
+    #[cfg(target_arch = "wasm32")]
+    root: String,
+}
+
+impl Store {
+    /// The user's own: the settings folder, or the browser's storage for this site.
+    pub(crate) fn user() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        return Self { root: crate::app::config_dir() };
+        #[cfg(target_arch = "wasm32")]
+        Self { root: "rustsdr/".into() }
+    }
+
+    /// Files in folder `dir` (one level, no '/').
+    pub(crate) fn sub(&self, dir: &str) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        return Self { root: self.root.as_ref().map(|r| r.join(dir)) };
+        #[cfg(target_arch = "wasm32")]
+        Self { root: format!("{}{dir}/", self.root) }
+    }
+
+    /// Files in `dir` instead (tests).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn at(dir: std::path::PathBuf) -> Self {
+        Self { root: Some(dir) }
+    }
+
+    /// Where the desktop keeps `name` (None without a home folder, and in the browser).
+    pub(crate) fn path(&self, name: &str) -> Option<std::path::PathBuf> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.root.as_ref().map(|r| r.join(name));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = name;
+            None
+        }
+    }
+
+    pub(crate) fn read(&self, name: &str) -> Option<String> {
+        #[cfg(target_arch = "wasm32")]
+        return web::local()?.get_item(&format!("{}{name}", self.root)).ok()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        std::fs::read_to_string(self.path(name)?).ok()
+    }
+
+    /// Replaces `name` whole (a crash mid-write never leaves half a file). `private`: readable by
+    /// this user alone on the desktop (keys and tokens).
+    pub(crate) fn write(&self, name: &str, text: &str, private: bool) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = private;
+            web::local()
+                .and_then(|s| s.set_item(&format!("{}{name}", self.root), text).ok())
+                .ok_or_else(|| format!("Could not keep {name} in the browser's storage (it may be full)"))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = self.path(name).ok_or_else(|| format!("Could not save {name}: no settings folder"))?;
+            let err = |e: std::io::Error| format!("Could not write {}: {e}", path.display());
+            std::fs::create_dir_all(path.parent().unwrap_or(&path)).map_err(err)?;
+            let tmp = crate::app::tmp_path(&path);
+            _ = std::fs::remove_file(&tmp);
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            if private {
+                std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+            }
+            #[cfg(not(unix))]
+            let _ = private;
+            std::io::Write::write_all(&mut opts.open(&tmp).map_err(err)?, text.as_bytes()).map_err(err)?;
+            std::fs::rename(&tmp, &path).map_err(err)
+        }
+    }
+
+    /// Keeps `name` as `to` instead (a damaged file set aside before it is overwritten).
+    pub(crate) fn rename(&self, name: &str, to: &str) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let s = web::local().ok_or("no browser storage")?;
+            let text = self.read(name).ok_or_else(|| format!("{name} is not there"))?;
+            s.set_item(&format!("{}{to}", self.root), &text).map_err(|_| "the browser's storage is full".to_string())?;
+            _ = s.remove_item(&format!("{}{name}", self.root));
+            Ok(())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (a, b) = self.path(name).zip(self.path(to)).ok_or("no settings folder")?;
+            std::fs::rename(a, b).map_err(|e| e.to_string())
+        }
+    }
+
+    /// The names of its files (not those in subfolders), sorted.
+    pub(crate) fn list(&self) -> Vec<String> {
+        #[cfg(target_arch = "wasm32")]
+        let mut v: Vec<String> = {
+            let Some(s) = web::local() else { return Vec::new() };
+            (0..s.length().unwrap_or(0))
+                .filter_map(|i| s.key(i).ok().flatten())
+                .filter_map(|k| k.strip_prefix(&self.root).filter(|n| !n.contains('/')).map(str::to_string))
+                .collect()
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut v: Vec<String> = self
+            .root
+            .as_ref()
+            .and_then(|d| std::fs::read_dir(d).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+/// Older browser builds kept the settings and channel lists under other keys: moves them, once.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn move_old_browser_keys() {
+    let Some(s) = web::local() else { return };
+    let keys: Vec<String> = (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok().flatten()).collect();
+    for k in keys {
+        let new = match k.strip_prefix("rustsdr.channels/") {
+            Some(n) => format!("rustsdr/channels/{n}"),
+            None if k == "rustsdr.settings" => "rustsdr/settings.json".into(),
+            None => continue,
+        };
+        if let Ok(Some(v)) = s.get_item(&k)
+            && s.set_item(&new, &v).is_ok()
+        {
+            _ = s.remove_item(&k);
+        }
+    }
+}
+
+/// `unix` (seconds) as a local date and time, in this computer's time zone.
+pub(crate) fn local(unix: f64) -> chrono::DateTime<chrono::FixedOffset> {
+    let utc = chrono::DateTime::from_timestamp(unix.floor() as i64, 0).unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let offset_s = chrono::Local.offset_from_utc_datetime(&utc.naive_utc()).local_minus_utc();
+    #[cfg(target_arch = "wasm32")]
+    let offset_s = -(js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(unix * 1e3)).get_timezone_offset() * 60.0) as i32;
+    utc.with_timezone(&chrono::FixedOffset::east_opt(offset_s).unwrap_or(chrono::FixedOffset::east_opt(0).expect("zero offset")))
+}
+
+/// A file being picked, and what to do with it: [`App::choose_file`].
+pub(crate) type Pick = (Pending<(String, Vec<u8>)>, fn(&mut App, String, Vec<u8>));
+
+impl App {
+    /// Saves `bytes` as a file the user picks, named `name`, and says where (or why not).
+    /// True once saved.
+    pub(crate) fn save_as(&mut self, name: &str, bytes: &[u8]) -> bool {
+        match save_file(name, bytes) {
+            Ok(Some(at)) => {
+                self.toast(format!("Saved {at}"), false);
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                self.error(e);
+                false
+            }
+        }
+    }
+
+    /// Lets the user pick a file (`what`, with extensions `exts`); `then` gets its name and
+    /// contents once it is read (in the browser, a frame or more later).
+    pub(crate) fn choose_file(&mut self, what: &str, exts: &[&str], then: fn(&mut App, String, Vec<u8>)) {
+        let p = open_file(&self.ctx, what, exts);
+        self.picks.push((p, then));
+    }
+
+    /// Hands picked files on; drops pickers that were closed without one.
+    pub(crate) fn picks_frame(&mut self) {
+        let mut i = 0;
+        while i < self.picks.len() {
+            match self.picks[i].0.check() {
+                Got::Waiting => i += 1,
+                Got::Done((name, bytes)) => {
+                    let (_, then) = self.picks.remove(i);
+                    then(self, name, bytes);
+                }
+                Got::Gone => _ = self.picks.remove(i),
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+
+    pub(super) fn local() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok()?
+    }
+
+    fn text(e: JsValue) -> String {
+        e.as_string().unwrap_or_else(|| format!("{e:?}"))
+    }
+
+    pub(super) async fn fetch(url: &str) -> Result<Vec<u8>, String> {
+        let w = web_sys::window().ok_or("no browser window")?;
+        let resp: web_sys::Response = JsFuture::from(w.fetch_with_str(url))
+            .await
+            .map_err(|_| format!("Could not download {url}: the site is offline, or it does not allow downloads from a web page (the desktop app has no such limit)"))?
+            .dyn_into()
+            .map_err(text)?;
+        if !resp.ok() {
+            return Err(format!("{url}: HTTP {}", resp.status()));
+        }
+        let buf = JsFuture::from(resp.array_buffer().map_err(text)?).await.map_err(text)?;
+        Ok(js_sys::Uint8Array::new(&buf).to_vec())
+    }
+
+    /// Hands `bytes` to the browser as a download named `name`.
+    pub(super) fn save(name: &str, bytes: &[u8]) -> Result<(), String> {
+        let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
+        let blob = web_sys::Blob::new_with_u8_array_sequence(&parts).map_err(text)?;
+        let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(text)?;
+        let doc = web_sys::window().and_then(|w| w.document()).ok_or("no browser window")?;
+        let a: web_sys::HtmlAnchorElement = doc.create_element("a").map_err(text)?.dyn_into().map_err(|_| "no link element")?;
+        a.set_href(&url);
+        a.set_download(name);
+        a.click();
+        web_sys::Url::revoke_object_url(&url).map_err(text)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_writes_reads_lists_and_renames() {
+        let dir = std::env::temp_dir().join(format!("rustsdr-store-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        let s = Store::at(dir.clone()).sub("places");
+        assert_eq!(s.read("Home.json"), None);
+        s.write("Home.json", "{}", false).unwrap();
+        s.write("Car.json", "[1]", true).unwrap();
+        s.write("Home.json", "{\"a\":1}", false).unwrap();
+        assert_eq!(s.read("Home.json").as_deref(), Some("{\"a\":1}"), "replaced whole");
+        assert_eq!(s.list(), ["Car.json", "Home.json"], "sorted, no temp files left");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(s.path("Car.json").unwrap()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "private: this user only");
+        }
+        s.rename("Home.json", "Home.json.bad").unwrap();
+        assert_eq!(s.read("Home.json"), None);
+        assert!(s.rename("Home.json", "x").is_err());
+        assert_eq!(s.list(), ["Car.json", "Home.json.bad"]);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_time_keeps_the_instant() {
+        let t = 1_700_000_000.0;
+        assert_eq!(local(t).timestamp(), 1_700_000_000);
+    }
+}

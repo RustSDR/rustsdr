@@ -9,7 +9,7 @@
 //!
 //! Levels, frequencies and kinds only: nothing is decoded and no device identity is kept.
 
-use super::space::unix_now;
+use super::decoders::unix_now;
 use super::theme;
 use crate::app::App;
 use eframe::egui::{self, RichText, Vec2};
@@ -23,10 +23,11 @@ use sdr_session::roomsweep::{BANDS, Baseline, Change, Found, TRACKERS, ble_kind}
 use sdr_session::sweep::{Integration, SweepConfig, Sweeper, tuning_step};
 use sdr_session::watch::{History, Rising, change_db, smoothed};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use crate::engine::RadioJob;
+use crate::platform::Store;
 
 /// Passes over every band: about 5 minutes on a Mini SDR or RTL-SDR at 2 MS/s.
 const PASSES: u32 = 20;
@@ -102,7 +103,8 @@ enum Msg {
     Found(Box<Found>, String, f32),
     /// A band the radio could not sweep (out of its range).
     Skipped(String),
-    Done(Option<Box<dyn Device>>, Option<String>),
+    /// The sweep stopped (and why, if it failed); the radio has gone back to the engine.
+    Done(Option<String>),
 }
 
 #[derive(Default)]
@@ -126,8 +128,8 @@ pub(crate) struct RoomSweep {
     no_bluetooth: bool,
     place: String,
     places: Option<Vec<String>>,
-    /// Override of the places folder (tests).
-    places_dir: Option<PathBuf>,
+    /// Where the places are kept, when not the user's own (tests).
+    places_store: Option<Store>,
     /// Save the sweep as normal when it ends.
     save_when_done: bool,
     /// Comparing with this place's normal (place, its picture).
@@ -146,7 +148,9 @@ pub(crate) struct RoomSweep {
     pub(crate) mon: Monitor,
     pub(crate) cat: MonitorCatalogue,
     /// Radio band, Bluetooth or Wi-Fi; and the Bluetooth/Wi-Fi watch.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mon_source: super::devmon::Source,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) dev: Option<super::devmon::DevWatch>,
     /// The "Band monitor" tab is open.
     pub(crate) monitor_open: bool,
@@ -292,7 +296,7 @@ fn level(ch: &[f32], floor: f32, bin_hz: f64, kind: &SignalKind) -> f32 {
 const HEARD_DB: f32 = 8.0;
 
 fn date(unix: f64) -> String {
-    chrono::DateTime::from_timestamp(unix as i64, 0).map_or_else(String::new, |d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+    crate::platform::local(unix).format("%Y-%m-%d %H:%M").to_string()
 }
 
 /// A file name for a place: letters, digits, spaces, '-' and '_' only.
@@ -302,69 +306,116 @@ fn file_name(place: &str) -> String {
 }
 
 /// Sweeps every band `PASSES` times (or until `stop`), sending what it found after each band.
-fn worker(lent: Receiver<Box<dyn Device>>, stop: Arc<AtomicBool>, tx: Sender<Msg>, ctx: egui::Context) {
-    let Ok(mut dev) = lent.recv() else {
-        _ = tx.send(Msg::Done(None, Some("No radio is open.".into())));
-        return;
-    };
-    let tuned = dev.frequency();
-    let rate = dev.sample_rate();
-    let mut sweepers: Vec<Option<Sweeper>> = BANDS
-        .iter()
-        .map(|b| {
-            let mut cfg = SweepConfig::new(b.1, b.2, 512);
-            cfg.integration = Integration::Spectra(64);
-            Sweeper::new(cfg, rate).ok()
-        })
-        .collect();
-    let mut found = Found::default();
-    let total = (PASSES as usize * BANDS.len()) as f32;
-    'all: for pass in 0..PASSES {
-        for (b, band) in BANDS.iter().enumerate() {
-            if stop.load(Ordering::Relaxed) {
-                break 'all;
-            }
-            let Some(sw) = &mut sweepers[b] else { continue };
-            let rows = match sw.sweep(dev.as_mut()) {
-                Ok(r) => r,
-                Err(e) => {
-                    sweepers[b] = None;
-                    _ = tx.send(Msg::Skipped(format!("{}: {e}", band.0)));
-                    continue;
-                }
-            };
-            let new = found.add(b, &rows);
-            // A short snippet of each new look-closer signal says what kind it looks like.
-            let look: Vec<usize> = new.into_iter().filter(|&i| !found.name(i).normal).take(SNIPPETS).collect();
-            for i in look {
-                let (hz, width) = (found.signals[i].center_hz(), found.signals[i].width_hz());
-                if let Ok(iq) = classify::snippet(dev.as_mut(), hz) {
-                    let f = classify::features(&iq, rate, width);
-                    found.signals[i].hint = Some(classify::classify(&f, width, 0));
-                }
-            }
-            let step = format!("Pass {} of {PASSES}: {}", pass + 1, band.0);
-            let done = (pass as usize * BANDS.len() + b + 1) as f32 / total;
-            if tx.send(Msg::Found(Box::new(found.clone()), step, done)).is_err() {
-                break 'all;
-            }
-            ctx.request_repaint();
+/// The engine steps it with the radio (see [`RadioJob`]).
+struct Job {
+    stop: Arc<AtomicBool>,
+    tx: Sender<Msg>,
+    ctx: egui::Context,
+    /// Where the radio was tuned (it goes back there), and a sweeper per band (`None`: the
+    /// radio cannot sweep it). Set up on the first step, which has the radio.
+    tuned: f64,
+    sweepers: Vec<Option<Sweeper>>,
+    found: Found,
+    /// The pass and band being swept.
+    pass: u32,
+    band: usize,
+    done: bool,
+}
+
+impl Job {
+    fn new(stop: Arc<AtomicBool>, tx: Sender<Msg>, ctx: egui::Context) -> Self {
+        Self { stop, tx, ctx, tuned: 0.0, sweepers: Vec::new(), found: Found::default(), pass: 0, band: 0, done: false }
+    }
+
+    /// One step; true once every pass is done, or stopped.
+    fn step(&mut self, dev: &mut dyn Device, budget: usize) -> bool {
+        if self.stop.load(Ordering::Relaxed) {
+            return true;
         }
-        if sweepers.iter().all(Option::is_none) {
-            break;
+        let rate = dev.sample_rate();
+        if self.sweepers.is_empty() {
+            self.tuned = dev.frequency();
+            self.sweepers = BANDS
+                .iter()
+                .map(|b| {
+                    let mut cfg = SweepConfig::new(b.1, b.2, 512);
+                    cfg.integration = Integration::Spectra(64);
+                    Sweeper::new(cfg, rate).ok()
+                })
+                .collect();
+        }
+        let (b, band) = (self.band, BANDS.iter().nth(self.band).expect("band index within BANDS"));
+        if let Some(sw) = &mut self.sweepers[b] {
+            match sw.poll(dev, budget) {
+                Ok(None) => return false,
+                Ok(Some(rows)) => {
+                    let found = &mut self.found;
+                    let new = found.add(b, &rows);
+                    // A short snippet of each new look-closer signal says what kind it looks like
+                    // (none from a browser radio that has no samples waiting).
+                    let look: Vec<usize> = new.into_iter().filter(|&i| !found.name(i).normal).take(SNIPPETS).collect();
+                    for i in look {
+                        let (hz, width) = (found.signals[i].center_hz(), found.signals[i].width_hz());
+                        if let Ok(iq) = classify::snippet(dev, hz) {
+                            let f = classify::features(&iq, rate, width);
+                            found.signals[i].hint = Some(classify::classify(&f, width, 0));
+                        }
+                    }
+                    let total = (PASSES as usize * BANDS.len()) as f32;
+                    let step = format!("Pass {} of {PASSES}: {}", self.pass + 1, band.0);
+                    let done = (self.pass as usize * BANDS.len() + b + 1) as f32 / total;
+                    if self.tx.send(Msg::Found(Box::new(self.found.clone()), step, done)).is_err() {
+                        return true;
+                    }
+                    self.ctx.request_repaint();
+                }
+                Err(e) => {
+                    self.sweepers[b] = None;
+                    _ = self.tx.send(Msg::Skipped(format!("{}: {e}", band.0)));
+                }
+            }
+        }
+        self.band += 1;
+        if self.band == BANDS.len() {
+            (self.band, self.pass) = (0, self.pass + 1);
+            if self.pass == PASSES || self.sweepers.iter().all(Option::is_none) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl RadioJob for Job {
+    fn poll(&mut self, dev: &mut dyn Device, budget: usize) -> bool {
+        if !self.step(dev, budget) {
+            return false;
+        }
+        let err = self.sweepers.iter().all(Option::is_none).then(|| "The radio could not sweep any of the bands.".to_string());
+        _ = dev.set_frequency(self.tuned);
+        _ = self.tx.send(Msg::Done(err));
+        self.ctx.request_repaint();
+        self.done = true;
+        true
+    }
+}
+
+impl Drop for Job {
+    /// Dropped by the engine before it finished: there was no radio, or it was closed.
+    fn drop(&mut self) {
+        if !self.done {
+            _ = self.tx.send(Msg::Done(Some("No radio is open.".into())));
+            self.ctx.request_repaint();
         }
     }
-    let err = sweepers.iter().all(Option::is_none).then(|| "The radio could not sweep any of the bands.".to_string());
-    _ = dev.set_frequency(tuned);
-    _ = tx.send(Msg::Done(Some(dev), err));
-    ctx.request_repaint();
 }
 
 impl App {
     /// Points the places folder somewhere else (for UI tests, so they never write the user's files).
     #[doc(hidden)]
-    pub fn set_places_dir(&mut self, dir: PathBuf) {
-        self.rig.sweep.places_dir = Some(dir);
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_places_dir(&mut self, dir: std::path::PathBuf) {
+        self.rig.sweep.places_store = Some(Store::at(dir));
         self.rig.sweep.places = None;
     }
 
@@ -372,12 +423,9 @@ impl App {
         self.rig.sweep.open = true;
     }
 
-    fn places_dir(&self) -> Option<PathBuf> {
-        self.rig.sweep.places_dir.clone().or_else(|| crate::app::config_dir().map(|d| d.join("places")))
-    }
-
-    fn place_path(&self) -> Option<PathBuf> {
-        Some(self.places_dir()?.join(format!("{}.json", file_name(&self.rig.sweep.place))))
+    /// The places: each one's normal as `<place>.json`.
+    fn places(&self) -> Store {
+        self.rig.sweep.places_store.clone().unwrap_or_else(|| Store::user().sub("places"))
     }
 
     /// Starting one monitor stops the others (Activity, Room sweep, Band monitor, Tune radio), so
@@ -390,7 +438,11 @@ impl App {
             self.monitor_toggle();
         }
         let s = &mut self.rig.sweep;
-        (s.dev, s.find) = (None, None);
+        s.find = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            s.dev = None;
+        }
         self.rig.activity.restart = false;
     }
 
@@ -401,10 +453,9 @@ impl App {
         self.stop_monitors();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
-        let lent = self.rig.engine.lend_device();
-        let (flag, ctx) = (stop.clone(), self.ctx.clone());
-        crate::engine::spawn_worker("room sweep", tx, ctx, |e| Msg::Done(None, Some(e)), move |tx, ctx| worker(lent, flag, tx, ctx));
+        self.rig.engine.run_job(Box::new(Job::new(stop.clone(), tx, self.ctx.clone())));
         // Off in tests: no Bluetooth permission prompt there.
+        #[cfg(not(target_arch = "wasm32"))]
         if !self.rig.sweep.no_bluetooth && self.audio_enabled && self.drones.bt.is_none() {
             self.drones.bt = Some(sdr_bluetooth::Scanner::start());
         }
@@ -447,20 +498,17 @@ impl App {
         let s = &self.rig.sweep;
         let base = Baseline::new(&s.found, bt, s.started_unix);
         let place = s.place.clone();
-        let Some(path) = self.place_path() else { return };
-        let res = std::fs::create_dir_all(path.parent().unwrap_or(&path))
-            .and_then(|_| crate::app::write_atomic(&path, &serde_json::to_vec_pretty(&base).unwrap_or_default()));
-        match res {
+        let json = serde_json::to_string_pretty(&base).unwrap_or_default();
+        match self.places().write(&format!("{}.json", file_name(&place)), &json, false) {
             Ok(()) => self.toast(format!("Saved as normal for {place}"), false),
-            Err(e) => self.error(format!("Could not write {}: {e}", path.display())),
+            Err(e) => self.error(e),
         }
         self.rig.sweep.places = None;
     }
 
     fn compare_normal(&mut self) {
-        let Some(path) = self.place_path() else { return };
         let place = self.rig.sweep.place.clone();
-        let base = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Baseline>(&b).map_err(|e| e.to_string()));
+        let base = self.places().read(&format!("{}.json", file_name(&place))).ok_or_else(|| "none found".to_string()).and_then(|t| serde_json::from_str::<Baseline>(&t).map_err(|e| e.to_string()));
         match base {
             Ok(b) => {
                 self.rig.sweep.compare = Some((place, b));
@@ -491,6 +539,7 @@ impl App {
         (s.cat.checked, s.cat.stamp) = (now, Some(stamp));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// "✏ My bands…": creates `monitor-bands.json` with an example if it is missing and shows it.
     fn edit_monitor_bands(&mut self) {
         let Some(path) = crate::app::config_dir().map(|d| sdr_catalog::Folder(d).path("monitor-bands")) else { return };
@@ -690,11 +739,20 @@ impl App {
         let s = &mut self.rig.sweep;
         let mut found = false;
         if let Some((_, rx)) = &s.run {
-            for msg in rx.try_iter() {
-                match msg {
-                    Msg::Found(f, step, p) => (s.found, s.step, s.progress, found) = (*f, step, p, true),
-                    Msg::Skipped(why) => s.skipped.push(why),
-                    Msg::Done(dev, err) => done = Some((dev, err)),
+            loop {
+                match rx.try_recv() {
+                    Ok(Msg::Found(f, step, p)) => (s.found, s.step, s.progress, found) = (*f, step, p, true),
+                    Ok(Msg::Skipped(why)) => s.skipped.push(why),
+                    Ok(Msg::Done(err)) => {
+                        done = Some(err);
+                        break;
+                    }
+                    // The engine has the job until it sends Done: gone without it means a panic (the engine reported it).
+                    Err(TryRecvError::Disconnected) => {
+                        done = Some(Some("The sweep stopped.".into()));
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
                 }
             }
         }
@@ -705,11 +763,13 @@ impl App {
             let sigs: Vec<(f64, f64, f32)> = s.found.signals.iter().map(|x| (x.center_hz(), x.width_hz(), x.peak_db)).collect();
             s.rel = relate(&sigs, None, &steps);
         }
-        if let Some((dev, err)) = done {
-            drop(dev); // the radio goes back to the engine as it drops
+        if let Some(err) = done {
             let s = &mut self.rig.sweep;
             (s.run, s.error) = (None, err);
             s.step = "Done".into();
+            // Licences and Signal ID read downloaded databases (desktop only).
+            #[cfg(not(target_arch = "wasm32"))]
+            {
             let f = &self.rig.sweep.found;
             let look: Vec<(usize, f64)> = (0..f.signals.len()).filter(|&i| !f.name(i).normal).map(|i| (i, f.signals[i].center_hz())).collect();
             // Signal ID reads the downloaded database (tests point it at a fixture, never the user's).
@@ -722,6 +782,7 @@ impl App {
                 if sigid && let Some(m) = self.sigid_matches(hz, &serde_json::json!({ "occupied_bw_hz": width }), 1).and_then(|v| v.into_iter().next()) {
                     self.rig.sweep.sigid.insert(i, m.0);
                 }
+            }
             }
             let swept = self.rig.sweep.found.passes.iter().any(|&p| p > 0);
             if std::mem::take(&mut self.rig.sweep.save_when_done) && swept {
@@ -766,9 +827,17 @@ impl App {
         ui.label(RichText::new("Receive only: levels, frequencies and kinds. Nothing is decoded and no device identities are kept.").small().color(theme::TEXT_DIM));
         // Inner tabs; ♦ marks the one whose job runs (jobs keep running whichever is shown).
         let comparing = running && self.rig.sweep.compare.is_some();
-        let busy = [running && !comparing, comparing || self.rig.sweep.save_when_done, self.rig.sweep.watch.is_some(), self.emissions_running()];
+        #[cfg(not(target_arch = "wasm32"))]
+        let computer = self.emissions_running();
+        #[cfg(target_arch = "wasm32")]
+        let computer = false;
+        let busy = [running && !comparing, comparing || self.rig.sweep.save_when_done, self.rig.sweep.watch.is_some(), computer];
         ui.horizontal(|ui| {
             for (k, name) in ["🔎 Room", "📌 Places", "📶 Band monitor", "💻 This computer"].into_iter().enumerate() {
+                // The browser cannot see this computer's own emissions.
+                if cfg!(target_arch = "wasm32") && k == 3 {
+                    continue;
+                }
                 let text = if busy[k] { format!("{name} ♦") } else { name.to_string() };
                 ui.selectable_value(&mut self.rig.sweep.page, k, text);
             }
@@ -784,6 +853,7 @@ impl App {
                     ui.label(RichText::new("Every channel of a band (TETRA uplinks, PMR446, marine, airband or your own range): its strength, and an alert when a transmitter gets closer.").small().color(theme::TEXT_DIM));
                 });
             }
+            #[cfg(not(target_arch = "wasm32"))]
             3 => self.emissions_section(ui),
             _ => self.room_page(ui, running),
         }
@@ -812,9 +882,7 @@ impl App {
             self.rig.sweep.place = "Home".into();
         }
         if self.rig.sweep.places.is_none() {
-            let dir = self.places_dir();
-            let mut v: Vec<String> = dir.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(str::to_string)).collect();
-            v.sort();
+            let v = self.places().list().into_iter().filter_map(|n| n.strip_suffix(".json").map(str::to_string)).collect();
             self.rig.sweep.places = Some(v);
         }
         ui.horizontal(|ui| {
@@ -854,9 +922,13 @@ impl App {
             if self.rig.sweep.watch.is_some() {
                 self.monitor_toggle();
             }
-            self.rig.sweep.dev = None;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.rig.sweep.dev = None;
+            }
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         self.devmon_poll();
         let mut open = true;
         self.managed_window(ctx, "band_monitor", "📶  Monitor", &mut open, [900.0, 700.0], |app, ui| {
@@ -868,6 +940,7 @@ impl App {
     fn monitor_body(&mut self, ui: &mut egui::Ui) {
         ui.heading("Monitor");
         ui.label(RichText::new("Watches every channel of a band, or every Bluetooth device or Wi-Fi channel, at once, and logs each signal. A signal's strength shows roughly how close its transmitter is: a rising one is getting closer. For TETRA, watch the uplink, where handsets and vehicle radios send; the base stations on the downlink stay constant.").small().color(theme::TEXT_DIM));
+        #[cfg(not(target_arch = "wasm32"))]
         {
             use super::devmon::Source;
             let before = self.rig.sweep.mon_source;
@@ -948,7 +1021,8 @@ impl App {
         ui.label(RichText::new(&kind.about).small().color(theme::TEXT_DIM));
         let mut edit = false;
         ui.horizontal(|ui| {
-            edit = ui.small_button("✏  My bands…").on_hover_text("Add or change bands in monitor-bands.json (and signal kinds in signal-kinds.json) in the settings folder; an entry with a built-in name replaces it. Read again when saved.").clicked();
+            // The browser has no settings folder.
+            edit = !cfg!(target_arch = "wasm32") && ui.small_button("✏  My bands…").on_hover_text("Add or change bands in monitor-bands.json (and signal kinds in signal-kinds.json) in the settings folder; an entry with a built-in name replaces it. Read again when saved.").clicked();
             if let Some(e) = &s.cat.err {
                 ui.label(RichText::new(format!("⚠ {e}: using the built-in list")).small().color(theme::WARN));
             }
@@ -957,6 +1031,7 @@ impl App {
         if kind.min_hz > 0.0 && kind.min_hz < 3.0 * bin_hz {
             ui.label(RichText::new(format!("The spectrum's bins are {:.0} Hz wide here, too coarse to judge a signal this narrow: some will be missed.", bin_hz)).small().color(theme::WARN));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if edit {
             self.edit_monitor_bands();
         }
@@ -1418,11 +1493,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Report as JSON");
             theme::copy_json(ui, &report);
-            if ui.small_button("💾  Save report…").clicked()
-                && let Some(path) = rfd::FileDialog::new().set_file_name("rustsdr-room-sweep.json").save_file()
-                && let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&report).unwrap_or_default())
-            {
-                self.error(format!("Could not write {}: {e}", path.display()));
+            if ui.small_button("💾  Save report…").clicked() {
+                self.save_as("rustsdr-room-sweep.json", &serde_json::to_vec_pretty(&report).unwrap_or_default());
             }
         });
         if let Some(key) = close {

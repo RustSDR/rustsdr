@@ -1,6 +1,5 @@
 //! JS8 inbox under the JS8 compose box (`docs/specs/js8-messaging.md` section 7): messages for the
 //! user's callsign, relays to and past it, stored messages, and the exact reply JS8Call would send.
-//! Desktop only, like the callsign in the transmit settings it uses.
 // shortcut: automatic replies would be unattended operation; left out on purpose. A reply goes out only when the user clicks Send.
 
 use super::settings::SettingsTab;
@@ -10,14 +9,14 @@ use eframe::egui::{self, RichText};
 use sdr_ch_js8::js8::directed::{Inbox, Outcome, Record};
 use sdr_ch_js8::js8::{Submode, build_frames};
 use serde_json::Value;
-use std::path::PathBuf;
+use crate::platform::Store;
 
 #[derive(Default)]
 pub(crate) struct Js8Inbox {
     inbox: Inbox,
     loaded: bool,
-    /// Tests: the inbox file to use instead of the config folder.
-    file: Option<PathBuf>,
+    /// Tests: where to keep the inbox instead of the user's storage.
+    file: Option<(Store, String)>,
 }
 
 /// `HH:MM:SS` of a UTC time in seconds.
@@ -29,8 +28,11 @@ fn hms(utc: f64) -> String {
 impl App {
     /// Keeps the JS8 inbox in `path` instead of the config folder (for UI tests).
     #[doc(hidden)]
-    pub fn set_js8_inbox_file(&mut self, path: PathBuf) {
-        self.js8 = Js8Inbox { file: Some(path), ..Default::default() };
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_js8_inbox_file(&mut self, path: std::path::PathBuf) {
+        let name = path.file_name().map_or_else(|| "js8_inbox.json".into(), |n| n.to_string_lossy().into_owned());
+        let dir = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        self.js8 = Js8Inbox { file: Some((Store::at(dir), name)), ..Default::default() };
     }
 
     /// Sets the station's callsign and locator as Settings › Transmit would (for UI tests).
@@ -39,29 +41,24 @@ impl App {
         (self.prefs.tx.call, self.prefs.tx.grid) = (call.into(), grid.into());
     }
 
-    /// Tests (no audio) only ever use the file they set.
-    fn js8_inbox_path(&self) -> Option<PathBuf> {
-        self.js8.file.clone().or_else(|| {
-            self.audio_enabled
-                .then(crate::app::config_dir)
-                .flatten()
-                .map(|d| d.join("js8_inbox.json"))
-        })
+    /// Where the inbox is kept, and its name. Tests (no audio) only ever use the file they set.
+    fn js8_inbox_file(&self) -> Option<(Store, String)> {
+        self.js8.file.clone().or_else(|| self.audio_enabled.then(|| (Store::user(), "js8_inbox.json".into())))
     }
 
     fn js8_load(&mut self) {
         if std::mem::replace(&mut self.js8.loaded, true) {
             return;
         }
-        let Some(path) = self.js8_inbox_path() else { return };
-        let Ok(saved) = std::fs::read(&path) else { return };
-        match serde_json::from_slice(&saved) {
+        let Some((store, name)) = self.js8_inbox_file() else { return };
+        let Some(saved) = store.read(&name) else { return };
+        match serde_json::from_str(&saved) {
             Ok(inbox) => self.js8.inbox = inbox,
             // Damaged: moved aside (as settings.json), so the next save does not destroy it.
             Err(e) => {
-                let bad = path.with_extension("json.bad");
-                let kept = match std::fs::rename(&path, &bad) {
-                    Ok(()) => format!("it was kept as {}", bad.display()),
+                let bad = format!("{name}.bad");
+                let kept = match store.rename(&name, &bad) {
+                    Ok(()) => format!("it was kept as {}", store.path(&bad).map_or(bad, |p| p.display().to_string())),
                     Err(e) => format!("could not keep a copy ({e})"),
                 };
                 self.error(format!("The JS8 inbox could not be read ({e}), so it starts empty; {kept}."));
@@ -71,14 +68,10 @@ impl App {
 
     /// Your own traffic: kept on this computer only, never sent anywhere.
     fn js8_save(&mut self) {
-        let Some(path) = self.js8_inbox_path() else { return };
+        let Some((store, name)) = self.js8_inbox_file() else { return };
         let json = serde_json::to_string_pretty(&self.js8.inbox).unwrap_or_default();
-        let res = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| crate::app::write_atomic(&path, json.as_bytes()));
-        if let Err(e) = res {
-            self.error(format!("Could not save the JS8 inbox to {}: {e}", path.display()));
+        if let Err(e) = store.write(&name, &json, false) {
+            self.error(format!("Could not save the JS8 inbox: {e}"));
         }
     }
 

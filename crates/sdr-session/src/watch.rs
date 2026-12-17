@@ -203,7 +203,7 @@ impl Rising {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::SystemTime;
+    use web_time::SystemTime;
 
     #[test]
     fn rollups_per_period() {

@@ -183,21 +183,18 @@ impl App {
         });
         let link = if g.mode_ethernet { "LINKTYPE_ETHERNET" } else { "LINKTYPE_GSMTAP_UM" };
         ui.label(RichText::new(format!("{} block(s) ready · link-type {link} · {} written", g.blocks.len(), g.written)).small().color(theme::TEXT_DIM));
-        #[cfg(not(target_arch = "wasm32"))]
         {
             let blocks = g.blocks.len();
             ui.horizontal(|ui| {
-                if ui.add_enabled(blocks > 0, egui::Button::new("Save pcap…")).on_hover_text("Write the collected GSMTAP blocks to a .pcap file").clicked()
-                    && let Some(path) = rfd::FileDialog::new().add_filter("pcap", &["pcap"]).set_file_name("rustsdr-gsm.pcap").save_file()
-                {
-                    match std::fs::write(&path, self.rig.dec.gsm.build_pcap()) {
-                        Ok(()) => {
-                            self.rig.dec.gsm.written = blocks;
-                            self.toast(format!("Saved {}", path.display()), false);
-                        }
-                        Err(e) => self.toast(format!("Could not save the pcap: {e}"), true),
+                if ui.add_enabled(blocks > 0, egui::Button::new("Save pcap…")).on_hover_text("Write the collected GSMTAP blocks to a .pcap file").clicked() {
+                    let pcap = self.rig.dec.gsm.build_pcap();
+                    if self.save_as("rustsdr-gsm.pcap", &pcap) {
+                        self.rig.dec.gsm.written = blocks;
                     }
                 }
+                // A web page cannot send UDP: live GSMTAP is desktop only.
+                #[cfg(not(target_arch = "wasm32"))]
+                {
                 let g = &mut self.rig.dec.gsm;
                 let mut live = g.loopback.is_some();
                 if ui.checkbox(&mut live, "Stream to 127.0.0.1:4729").on_hover_text("Live GSMTAP: watch System Information arrive in Wireshark. Copy the command and run it in a terminal.").changed() {
@@ -206,6 +203,7 @@ impl App {
                 if ui.button("📋  Copy Wireshark command").on_hover_text(WIRESHARK).clicked() {
                     ui.ctx().copy_text(WIRESHARK.into());
                     self.toast("Copied. Paste it into a terminal; Wireshark opens already capturing", false);
+                }
                 }
             });
         }

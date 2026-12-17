@@ -528,12 +528,8 @@ impl App {
                 if ui.button("📋  Copy build spec").on_hover_text("Copy the build spec (Markdown) to paste anywhere.").clicked() {
                     ui.ctx().copy_text(spec.clone());
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                if ui.button("💾  Save build spec…").clicked()
-                    && let Some(path) = rfd::FileDialog::new().set_file_name(format!("antenna-{:.0}MHz.md", d.centre_mhz)).add_filter("Markdown", &["md"]).save_file()
-                    && let Err(e) = std::fs::write(&path, &spec)
-                {
-                    self.toast(format!("Could not save: {e}"), true);
+                if ui.button("💾  Save build spec…").clicked() {
+                    self.save_as(&format!("antenna-{:.0}MHz.md", d.centre_mhz), spec.as_bytes());
                 }
             });
             ui.add_space(4.0);

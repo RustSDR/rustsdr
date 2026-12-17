@@ -307,13 +307,12 @@ impl App {
                 .small()
                 .color(theme::TEXT_DIM),
         );
-        #[cfg(not(target_arch = "wasm32"))]
         if ui
             .button("Import DSD+ file…")
             .on_hover_text("Names, priorities and lockouts from a DSD+ .groups or .radios file (records without any are skipped)")
             .clicked()
         {
-            self.import_dsdplus();
+            self.choose_file("DSD+ groups or radios", &["groups", "radios"], Self::import_dsdplus);
         }
         let (mut edit, mut delete) = (None, None);
         egui::ScrollArea::vertical().max_height(260.0).id_salt("directory").show(ui, |ui| {
@@ -350,16 +349,9 @@ impl App {
         self.radioid_section(ui);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn import_dsdplus(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("DSD+ groups or radios", &["groups", "radios"]).pick_file() else {
-            return;
-        };
-        let radios = path.extension().is_some_and(|x| x.eq_ignore_ascii_case("radios"));
-        let text = match std::fs::read(&path) {
-            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-            Err(e) => return self.error(format!("{}: {e}", path.display())),
-        };
+    fn import_dsdplus(&mut self, name: String, bytes: Vec<u8>) {
+        let radios = name.to_ascii_lowercase().ends_with(".radios");
+        let text = String::from_utf8_lossy(&bytes);
         let new = parse_dsdplus(&text, radios);
         let n = new.len();
         for e in new {
@@ -367,7 +359,7 @@ impl App {
             self.prefs.talkgroups.push(e);
         }
         self.save_entry(Entry::default()); // sorts and sends the rules
-        self.toast(format!("Imported {n} entries from {}", path.display()), false);
+        self.toast(format!("Imported {n} entries from {name}"), false);
     }
 }
 

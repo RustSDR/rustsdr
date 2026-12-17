@@ -5035,6 +5035,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hound",
  "image",
+ "js-sys",
  "lewton",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -5885,6 +5886,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "web-time",
 ]
 
 [[package]]

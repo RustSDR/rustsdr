@@ -6,7 +6,6 @@
 use super::theme;
 use crate::app::App;
 use eframe::egui::{self, Color32, Rect, RichText, Vec2};
-use sdr_session::activity::Signal;
 use sdr_session::sweep::Row;
 use sdr_session::watch::{CSV_HEADER, History, PERIODS, Rollup, measure};
 use std::collections::HashMap;
@@ -304,17 +303,12 @@ impl App {
     }
 
     fn save_csv(&mut self, name: &str, csv: &str) {
-        if let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() {
-            match std::fs::write(&path, csv) {
-                Ok(()) => self.toast(format!("Saved {}", path.display()), false),
-                Err(e) => self.error(format!("Could not write {}: {e}", path.display())),
-            }
-        }
+        self.save_as(name, csv.as_bytes());
     }
 }
 
 /// `start_unix,mhz,width_khz,peak_db,duration_s,hint`, oldest first.
-fn signals_csv<'a>(signals: impl Iterator<Item = &'a Signal>) -> String {
+fn signals_csv<'a>(signals: impl Iterator<Item = &'a sdr_session::activity::Signal>) -> String {
     let mut out = String::from("start_unix,mhz,width_khz,peak_db,duration_s,hint\n");
     for s in signals {
         let hint = s.hint.as_ref().map_or(String::new(), |h| h.text().replace(',', " "));
@@ -371,7 +365,7 @@ mod tests {
 
     #[test]
     fn signals_csv_lines() {
-        let s = Signal { lo_hz: 433.91e6, hi_hz: 433.93e6, peak_db: -23.44, start_s: 1_709_210_096.0, last_s: 1_709_210_101.25, hint: None };
+        let s = sdr_session::activity::Signal { lo_hz: 433.91e6, hi_hz: 433.93e6, peak_db: -23.44, start_s: 1_709_210_096.0, last_s: 1_709_210_101.25, hint: None };
         assert_eq!(signals_csv([s].iter()), "start_unix,mhz,width_khz,peak_db,duration_s,hint\n1709210096,433.920000,20.0,-23.4,5.2,\n");
     }
 }

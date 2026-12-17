@@ -1,14 +1,14 @@
 //! Space weather window: what the Sun and the Earth's magnetic field are doing to HF propagation
 //! now. NOAA SWPC's public JSON (planetary K index, NOAA R/S/G scales, GOES X-ray flux, alerts),
-//! fetched only while the window is open and at most every 15 minutes. Desktop only.
+//! fetched only while the window is open and at most every 15 minutes.
 // shortcut: no MUF or E-skip maps; SWPC publishes no JSON feed for them. Add one if a documented public feed turns up.
 
 use super::theme;
 use crate::app::App;
 use eframe::egui::{self, RichText};
 use serde_json::Value;
-use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use crate::platform::{Download, Got, download};
+use web_time::{Duration, Instant};
 
 const BASE: &str = "https://services.swpc.noaa.gov/";
 const MAX_AGE: Duration = Duration::from_secs(15 * 60);
@@ -32,8 +32,12 @@ pub(crate) struct Report {
 pub(crate) struct SpaceWeather {
     pub(crate) show: bool,
     report: Option<(Instant, Result<Report, String>)>,
-    pending: Option<Receiver<Result<Report, String>>>,
+    /// The four feeds on their way (see `FEEDS`), and those that have arrived.
+    pending: Vec<(Download, Option<String>)>,
 }
+
+/// The planetary K index, the NOAA scales, the GOES X-ray flux and the alerts.
+const FEEDS: [&str; 4] = ["products/noaa-planetary-k-index.json", "products/noaa-scales.json", "json/goes/primary/xrays-6-hour.json", "products/alerts.json"];
 
 /// "A5.0", "C2.4", "X1.2": the GOES class of a 0.1–0.8 nm flux in W/m².
 fn flare_class(flux: f64) -> String {
@@ -102,45 +106,30 @@ fn parse(kp: &str, scales: &str, xray: &str, alerts: &str) -> Report {
     }
 }
 
-fn fetch() -> Result<Report, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let get = |path: &str| {
-        client
-            .get(format!("{BASE}{path}"))
-            .send()
-            .and_then(|r| r.error_for_status())
-            .and_then(|r| r.text())
-            .map_err(|e| format!("space weather: {e}"))
-    };
-    Ok(parse(
-        &get("products/noaa-planetary-k-index.json")?,
-        &get("products/noaa-scales.json")?,
-        &get("json/goes/primary/xrays-6-hour.json")?,
-        &get("products/alerts.json")?,
-    ))
-}
-
 impl App {
     pub(crate) fn space_weather_window(&mut self, ctx: &egui::Context) {
         let sw = &mut self.space_weather;
-        if let Some(r) = sw.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            (sw.report, sw.pending) = (Some((Instant::now(), r)), None);
+        let mut failed = None;
+        for (p, got) in sw.pending.iter_mut().filter(|(_, g)| g.is_none()) {
+            match p.check() {
+                Got::Waiting => {}
+                Got::Done(Ok(b)) => *got = Some(String::from_utf8_lossy(&b).into_owned()),
+                Got::Done(Err(e)) => failed = Some(format!("space weather: {e}")),
+                Got::Gone => failed = Some("space weather: the download stopped".into()),
+            }
+        }
+        if let Some(e) = failed {
+            (sw.report, sw.pending) = (Some((Instant::now(), Err(e))), Vec::new());
+        } else if !sw.pending.is_empty() && sw.pending.iter().all(|(_, g)| g.is_some()) {
+            let t: Vec<String> = std::mem::take(&mut sw.pending).into_iter().filter_map(|(_, g)| g).collect();
+            sw.report = Some((Instant::now(), Ok(parse(&t[0], &t[1], &t[2], &t[3]))));
         }
         if !sw.show {
             return;
         }
         let stale = sw.report.as_ref().is_none_or(|r| r.0.elapsed() > MAX_AGE);
-        if stale && sw.pending.is_none() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                _ = tx.send(fetch());
-                ctx.request_repaint();
-            });
-            sw.pending = Some(rx);
+        if stale && sw.pending.is_empty() {
+            sw.pending = FEEDS.iter().map(|f| (download(ctx, &format!("{BASE}{f}")), None)).collect();
         }
         let mut open = true;
         self.managed_window(
@@ -258,7 +247,8 @@ mod tests {
     #[test]
     #[ignore]
     fn live_feeds() {
-        let r = fetch().unwrap();
+        let t: Vec<String> = FEEDS.iter().map(|f| String::from_utf8(crate::platform::get(&format!("{BASE}{f}")).unwrap()).unwrap()).collect();
+        let r = parse(&t[0], &t[1], &t[2], &t[3]);
         assert!(r.kp.is_some() && r.scales.len() == 3 && r.xray.is_some(), "{r:?}");
     }
 }
