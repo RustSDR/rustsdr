@@ -86,6 +86,10 @@ opt-level = 3
 [profile.dev.package.sdr-ch-dab]
 opt-level = 3
 
+# DRM: OFDM demodulation, MLC decoding and the FAC/SDC search run in real time on the demo station.
+[profile.dev.package.sdr-ch-drm]
+opt-level = 3
+
 # faad2 (C, built by cc) decodes DAB+ audio live.
 [profile.dev.package.sdr-aac]
 opt-level = 3
