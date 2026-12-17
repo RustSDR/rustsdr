@@ -310,7 +310,6 @@ impl App {
                 }
                 let side = self.ctx.input(|i| i.max_texture_side);
                 self.rig.waterfall.push_row(&levels, self.rig.db_range, side);
-                #[cfg(not(target_arch = "wasm32"))]
                 self.rig.waterfall.stamp((lo + hi) / 2.0, hi - lo);
                 self.rig.spectrum = levels;
             }

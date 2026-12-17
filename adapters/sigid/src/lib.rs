@@ -297,17 +297,7 @@ pub fn find<'a>(signals: &'a [Signal], f: &Filter) -> Vec<Hit<'a>> {
     hits
 }
 
-/// "4.625 MHz", "12.5 kHz", "300 Hz".
-pub fn format_hz(hz: f64) -> String {
-    let (v, unit) = match hz.abs() {
-        a if a >= 1e9 => (hz / 1e9, "GHz"),
-        a if a >= 1e6 => (hz / 1e6, "MHz"),
-        a if a >= 1e3 => (hz / 1e3, "kHz"),
-        _ => (hz, "Hz"),
-    };
-    let s = format!("{v:.6}");
-    format!("{} {unit}", s.trim_end_matches('0').trim_end_matches('.'))
-}
+pub use sdr_core::format_hz;
 
 #[cfg(test)]
 mod tests {

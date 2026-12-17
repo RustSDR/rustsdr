@@ -18,9 +18,7 @@ pub(crate) struct Fpv {
     set: sdr_ch_atv::Settings,
     #[cfg(not(target_arch = "wasm32"))]
     rec: Option<rec::Rec>,
-    #[cfg(not(target_arch = "wasm32"))]
     note: String,
-    #[cfg(not(target_arch = "wasm32"))]
     scan: Option<scan::Run>,
 }
 
@@ -114,9 +112,6 @@ impl App {
             )
             .wrap(),
         );
-        #[cfg(target_arch = "wasm32")]
-        let _ = hw; // the scan borrows the radio from the engine, which the browser build does not do
-        #[cfg(not(target_arch = "wasm32"))]
         {
             let scanning = self.rig.dec.fpv.scan.is_some();
             ui.horizontal(|ui| {
@@ -133,11 +128,12 @@ impl App {
                     .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
                     .clicked()
                 {
-                    let lent = self.rig.engine.lend_device();
                     let st = &mut self.rig.dec.fpv;
                     st.found.clear();
                     st.note = "Sweeping…".into();
-                    st.scan = Some(scan::start(lent, self.ctx.clone()));
+                    let (run, job) = scan::start(self.ctx.clone());
+                    st.scan = Some(run);
+                    self.rig.engine.run_job(job);
                 }
                 ui.label(RichText::new(&self.rig.dec.fpv.note).small().color(theme::TEXT_DIM));
             });
@@ -173,47 +169,44 @@ impl App {
         }
     }
 
-    /// Polled every frame: scan progress, and the radio coming back.
+    /// Polled every frame: scan progress and its result.
     pub(crate) fn fpv_poll(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let Some(run) = &self.rig.dec.fpv.scan else {
-                return;
-            };
-            let msgs: Vec<scan::Msg> = run.rx.try_iter().collect();
-            for msg in msgs {
-                match msg {
-                    scan::Msg::Note(n) => self.rig.dec.fpv.note = n,
-                    scan::Msg::Done(dev, result) => {
-                        drop(dev); // the radio goes back to the engine as it drops
-                        let st = &mut self.rig.dec.fpv;
-                        st.scan = None;
-                        match result {
-                            Ok(found) => {
-                                st.note = format!("Scan done: {} busy channel(s)", found.len());
-                                st.found = found;
-                            }
-                            Err(e) => st.note = e,
-                        }
-                    }
+        let Some(run) = &self.rig.dec.fpv.scan else {
+            return;
+        };
+        let msgs: Vec<scan::Msg> = run.rx.try_iter().collect();
+        for msg in msgs {
+            let st = &mut self.rig.dec.fpv;
+            match msg {
+                scan::Msg::Note(n) => st.note = n,
+                scan::Msg::Done(Ok(found)) => {
+                    st.scan = None;
+                    st.note = format!("Scan done: {} busy channel(s)", found.len());
+                    st.found = found;
+                }
+                scan::Msg::Done(Err(e)) => {
+                    st.scan = None;
+                    st.note = e;
                 }
             }
         }
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+/// The scan as a job the engine steps with the radio (on the desktop's radio thread, or each
+/// frame in the browser).
 mod scan {
+    use crate::engine::RadioJob;
     use eframe::egui;
     use sdr_core::Device;
-    use sdr_session::fpv::Found;
+    use sdr_session::fpv::{Found, Scan};
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     pub(super) enum Msg {
         Note(String),
-        Done(Option<Box<dyn Device>>, Result<Vec<Found>, String>),
+        Done(Result<Vec<Found>, String>),
     }
 
     pub(super) struct Run {
@@ -221,33 +214,52 @@ mod scan {
         pub(super) rx: Receiver<Msg>,
     }
 
-    pub(super) fn start(lent: Receiver<Box<dyn Device>>, ctx: egui::Context) -> Run {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = channel();
-        let flag = stop.clone();
-        crate::engine::spawn_worker("fpv scan", tx, ctx, |e| Msg::Done(None, Err(e)), move |tx, ctx| worker(lent, flag, tx, ctx));
-        Run { stop, rx }
-    }
-
-    fn worker(
-        lent: Receiver<Box<dyn Device>>,
+    struct Job {
+        scan: Scan,
         stop: Arc<AtomicBool>,
         tx: Sender<Msg>,
         ctx: egui::Context,
-    ) {
-        let Ok(mut dev) = lent.recv() else {
-            _ = tx.send(Msg::Done(None, Err("No radio is open.".into())));
-            return;
-        };
-        let tuned = dev.frequency();
-        let note = |n: String| {
-            _ = tx.send(Msg::Note(n));
-            ctx.request_repaint();
-        };
-        let result = sdr_session::fpv::scan(dev.as_mut(), &stop, note).map_err(|e| e.to_string());
-        _ = dev.set_frequency(tuned);
-        _ = tx.send(Msg::Done(Some(dev), result));
-        ctx.request_repaint();
+        /// Where the radio was, to go back there.
+        tuned: Option<f64>,
+        done: bool,
+    }
+
+    pub(super) fn start(ctx: egui::Context) -> (Run, Box<dyn RadioJob>) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = channel();
+        let job = Job { scan: Scan::default(), stop: stop.clone(), tx, ctx, tuned: None, done: false };
+        (Run { stop, rx }, Box::new(job))
+    }
+
+    impl RadioJob for Job {
+        fn poll(&mut self, dev: &mut dyn Device, budget: usize) -> bool {
+            let tuned = *self.tuned.get_or_insert_with(|| dev.frequency());
+            let (tx, ctx) = (&self.tx, &self.ctx);
+            let mut note = |n: String| {
+                _ = tx.send(Msg::Note(n));
+                ctx.request_repaint();
+            };
+            let result = match self.scan.poll(dev, &self.stop, budget, &mut note) {
+                Ok(None) => return false,
+                Ok(Some(found)) => Ok(found),
+                Err(e) => Err(e.to_string()),
+            };
+            _ = dev.set_frequency(tuned);
+            _ = self.tx.send(Msg::Done(result));
+            self.ctx.request_repaint();
+            self.done = true;
+            true
+        }
+    }
+
+    impl Drop for Job {
+        /// Dropped by the engine before it finished: there was no radio, or it was closed.
+        fn drop(&mut self) {
+            if !self.done {
+                _ = self.tx.send(Msg::Done(Err("No radio is open.".into())));
+                self.ctx.request_repaint();
+            }
+        }
     }
 }
 

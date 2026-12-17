@@ -549,8 +549,11 @@ kernel driver must not hold an RTL-SDR (`rmmod dvb_usb_rtl28xxu` or blacklist it
 driver (install it with Zadig). The build sets `--cfg=web_sys_unstable_apis` for wasm32 in `.cargo/config.toml`; a
 `RUSTFLAGS` environment variable replaces it, so add the flag there if you set one.
 
-Sweep (Room, Places and Band monitor), Monitor, Space weather and Decryption keys work in the browser as on the
-desktop, on the demo radio or a WebUSB radio. Settings, channel lists, keys, places and the JS8 inbox are kept in the
-browser's storage for the site (a few MB in all); saved reports and exports arrive as downloads, and imports open a
-file you pick. Left out there: Sweep › This computer, Bluetooth and Wi-Fi watching, your own band list, and licence
-and Signal ID names for what a sweep found. Satellites, Signal ID, Radar, Schedule and Transcript are desktop only.
+Sweep (Room, Places and Band monitor), Monitor, Satellites (with pass alarms as messages in the page), Schedule,
+Space weather, Decryption keys, the FPV band scan, ⏺ Record and marking a signal in the waterfall work in the browser as on the desktop,
+on the demo radio or a WebUSB radio. A recording is kept in memory (up to 500 MB) and downloaded when it stops.
+Settings, channel lists, keys, places, your satellites.json, orbit data and the JS8 inbox are kept in the browser's
+storage for the site (a few MB in all); saved reports, exports and pictures arrive as downloads, and imports (channel
+lists, DSD+ files, satellites.json) open a file you pick. Left out there: Sweep › This computer, Bluetooth and Wi-Fi
+watching, your own band list, and licence and Signal ID names for what a sweep found. Signal ID, Radar and Transcript
+are desktop only.

@@ -300,7 +300,6 @@ impl App {
     }
 
     /// Shows measurements made elsewhere (a box marked in the waterfall) with their IQ.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn show_measured(&mut self, freq_hz: f64, m: Value, iq: Option<(f64, String)>) {
         if let Some(id) = self.analysis.take().and_then(|a| a.channel) {
             self.rig.engine.send(Command::RemoveChannel { id });

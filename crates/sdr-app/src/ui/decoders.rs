@@ -429,38 +429,31 @@ impl Picture {
     }
 }
 
-/// Writes an RGB picture to ~/Pictures/RustSDR as PNG, named after `mode`.
-#[cfg(not(target_arch = "wasm32"))]
-fn save_png(mode: &str, rgb: &[u8], width: usize) -> Result<std::path::PathBuf, String> {
-    let dir = std::env::home_dir()
-        .ok_or("no home folder")?
-        .join("Pictures")
-        .join("RustSDR");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let name: String = mode
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let path = dir.join(format!("{name}-{secs}.png"));
+/// Saves an RGB picture as PNG named after `mode`: in Pictures/RustSDR in the home folder on the
+/// desktop, as a download in the browser. Returns where it went.
+fn save_png(mode: &str, rgb: &[u8], width: usize) -> Result<String, String> {
     let h = rgb.len() / (width * 3).max(1);
-    image::save_buffer(
-        &path,
+    let mut png = Vec::new();
+    image::ImageEncoder::write_image(
+        image::codecs::png::PngEncoder::new(&mut png),
         rgb,
         width as u32,
         h as u32,
         image::ExtendedColorType::Rgb8,
     )
     .map_err(|e| e.to_string())?;
-    Ok(path)
+    let stem: String = mode.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let name = format!("{stem}-{}.png", unix_now() as u64);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = std::env::home_dir().ok_or("no home folder")?.join("Pictures").join("RustSDR");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join(name);
+        std::fs::write(&path, png).map_err(|e| e.to_string())?;
+        Ok(path.display().to_string())
+    }
+    #[cfg(target_arch = "wasm32")]
+    crate::platform::save_file(&name, &png).map(|at| at.unwrap_or(name))
 }
 
 /// Half the distance between a region's Z-Wave channels, for "all channels" centred between
@@ -2012,7 +2005,7 @@ impl App {
             }
             let sel = st.pic_sel.min(st.pics.len().saturating_sub(1));
             #[allow(unused_mut)]
-            let mut saved: Option<Result<std::path::PathBuf, String>> = None;
+            let mut saved: Option<Result<String, String>> = None;
             ui.horizontal(|ui| {
                 let Some(p) = st.pics.get(sel) else {
                     ui.label(RichText::new("Listening… a picture appears line by line once one starts: SSTV with its opening code, a fax chart with its start tone. 20 m SSTV is busiest at weekends.").color(theme::TEXT_DIM));
@@ -2021,7 +2014,6 @@ impl App {
                 let rows = p.rgb.len() / (p.width * 3).max(1);
                 let state = if p.done { "done" } else { "receiving…" };
                 ui.label(RichText::new(format!("{} · {}×{rows} · {state}", p.mode, p.width)).color(theme::TEXT_DIM));
-                #[cfg(not(target_arch = "wasm32"))]
                 if ui.button("Save PNG").on_hover_text("Save this picture in Pictures/RustSDR in your home folder").clicked() {
                     saved = Some(save_png(&p.mode, &p.rgb, p.width));
                 }
@@ -2058,7 +2050,7 @@ impl App {
                     });
             }
             match saved {
-                Some(Ok(path)) => self.toast(format!("Saved {}", path.display()), false),
+                Some(Ok(at)) => self.toast(format!("Saved {at}"), false),
                 Some(Err(e)) => self.toast(format!("Could not save the picture: {e}"), true),
                 None => {}
             }
@@ -2075,7 +2067,7 @@ impl App {
                 _ => "Searching for a video signal… tune exactly onto it; FM drone video looks like a wide, flat block about 10–20 MHz wide.".into(),
             };
             #[allow(unused_mut)]
-            let mut saved: Option<Result<std::path::PathBuf, String>> = None;
+            let mut saved: Option<Result<String, String>> = None;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(status).color(theme::TEXT_DIM)).on_hover_text(
                     "Locked means the picture's line and frame timing were found. 625/50 is PAL (Europe), 525/60 is NTSC (Americas, Japan). Colour needs at least about 10 MS/s. Sound on a 6.5 MHz subcarrier plays when the radio runs at 14 MS/s or more.",
@@ -2085,7 +2077,6 @@ impl App {
                     ui.label(RichText::new(format!("{fps:.0} frames/s")).color(theme::TEXT_DIM))
                         .on_hover_text("Pictures shown per second (at most 10)");
                 }
-                #[cfg(not(target_arch = "wasm32"))]
                 if !st.video_last.is_null()
                     && ui.button("Snapshot").on_hover_text("Save the current picture as PNG in Pictures/RustSDR in your home folder").clicked()
                     && let Some(img) = video_image(&st.video_last)
@@ -2107,7 +2098,7 @@ impl App {
                 });
             }
             match saved {
-                Some(Ok(path)) => self.toast(format!("Saved {}", path.display()), false),
+                Some(Ok(at)) => self.toast(format!("Saved {at}"), false),
                 Some(Err(e)) => self.toast(format!("Could not save the picture: {e}"), true),
                 None => {}
             }

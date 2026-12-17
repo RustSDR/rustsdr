@@ -74,6 +74,8 @@ base64 = "0.23"
 
 # PNG for saved pictures; JPEG and PNG for DAB slideshow pictures.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Recordings (WAV), on the desktop to a file, in the browser in memory.
+hound = "3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
@@ -83,7 +85,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 sdr-radioid = { path = "../../adapters/radioid" }
 sdr-sigid = { path = "../../adapters/sigid" }
 sdr-galileo = { path = "../../adapters/galileo" }
-hound = "3"
 # Plays the Signal ID wiki clips (Ogg Vorbis) in the app.
 lewton = "0.10"
 sdr-licences = { path = "../../adapters/licences" }
@@ -108,6 +109,5 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "Storage", "Response", "Blob", "Url", "HtmlAnchorElement", "Element"] }
 
 [dev-dependencies]
-hound = "3"
 sdr-radar = { path = "../sdr-radar" }
 egui_kittest = { version = "0.38", features = ["snapshot", "wgpu", "eframe"] }

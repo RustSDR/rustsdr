@@ -1079,6 +1079,9 @@ fn drone_links_and_fpv_scan_on_the_demo() {
         h.query_by_label_contains("analog   R1 ").is_some()
     });
     assert!(found, "the FPV scan did not find R1");
+    // Let it scroll into view: a row outside the visible area takes no clicks.
+    h.get_by_label_contains("analog   R1 ").scroll_to_me();
+    run_for(&mut h, 500);
     h.get_by_label_contains("analog   R1 ").click();
     assert!(
         wait_until(&mut h, |h| h.query_by_label("Stop Analog TV and FPV video").is_some()),
@@ -1197,12 +1200,13 @@ fn location_on_the_map_and_satellites_apart() {
     save(&mut h, "location");
     // Your own entry for the station (same NORAD number replaces the built-in one), with its own
     // orbit lines (no download).
-    let file = std::env::temp_dir().join(format!("rustsdr-sats-ui-{}.json", std::process::id()));
-    std::fs::write(&file, r#"[{"norad": 25544, "name": "My test sat", "about": "Added in satellites.json.",
+    let dir = std::env::temp_dir().join(format!("rustsdr-sats-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("satellites.json"), r#"[{"norad": 25544, "name": "My test sat", "about": "Added in satellites.json.",
         "downlinks": [{"label": "Beacon", "hz": 435500000, "mode": "cw"}],
         "tle": ["1 25544U 98067A   08264.51782528 -.00002182  00000-0 -11606-4 0  2927",
                 "2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537"]}]"#).unwrap();
-    h.state_mut().set_satellites_file(file.clone());
+    h.state_mut().set_satellites_dir(dir.clone());
     h.get_by_label("🌍  Satellites").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Satellite").is_some()), "no satellite panel");
     save(&mut h, "satellites");
@@ -1214,7 +1218,7 @@ fn location_on_the_map_and_satellites_apart() {
     // Its own 2008 orbit is used, not the downloaded one.
     assert!(h.query_all_by_label_contains("Orbit data: 66").next().is_some(), "own orbit lines not used");
     save(&mut h, "satellites_own");
-    _ = std::fs::remove_file(file);
+    _ = std::fs::remove_dir_all(dir);
 }
 
 /// Calibration end to end on the demo radio: a +10 ppm correction on its perfect crystal makes

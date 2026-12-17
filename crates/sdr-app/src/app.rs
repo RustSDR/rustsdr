@@ -128,9 +128,7 @@ pub(crate) struct Rig {
     pub(crate) sweep: crate::ui::sweep::RoomSweep,
     pub(crate) calibrate: crate::ui::calibrate::Calibrate,
     /// The last minute of raw IQ, for marking a signal in the waterfall afterwards.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mark: crate::ui::mark::RigMark,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) rec: crate::ui::record::Recorder,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) emissions: crate::ui::emissions::Emissions,
@@ -145,12 +143,9 @@ impl Rig {
         let fft_size = 4096;
         engine.send(Command::SetFftSize(fft_size));
         engine.send(Command::ListDevices);
-        #[cfg(not(target_arch = "wasm32"))]
         let mark = crate::ui::mark::RigMark::new(&mut engine);
         Self {
-            #[cfg(not(target_arch = "wasm32"))]
             mark,
-            #[cfg(not(target_arch = "wasm32"))]
             rec: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             emissions: Default::default(),
@@ -231,9 +226,7 @@ pub struct App {
     pub(crate) show_aircraft: bool,
     pub(crate) map: Option<crate::ui::aircraft::MapView>,
     /// The Satellites tab: its own map, so satellites stay off the stations map.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sat_map: Option<crate::ui::aircraft::MapView>,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) show_sats: bool,
     /// The GPS tab: sky plot, satellite list and your position from the satellite-navigation decoder.
     pub(crate) show_gps: bool,
@@ -291,7 +284,6 @@ pub struct App {
     last_scan: f64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) rigctl: Option<crate::ui::network::Rigctl>,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) space: crate::ui::space::Space,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) transcripts: crate::ui::transcribe::Transcripts,
@@ -307,7 +299,6 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) radar: crate::ui::radar::Radar,
     pub(crate) antenna: crate::ui::antenna::Antenna,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) schedule: crate::ui::schedule::Schedule,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sigid: crate::ui::sigid::SigId,
@@ -419,9 +410,7 @@ impl App {
             },
             show_aircraft: false,
             map: None,
-            #[cfg(not(target_arch = "wasm32"))]
             sat_map: None,
-            #[cfg(not(target_arch = "wasm32"))]
             show_sats: false,
             show_gps: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -464,7 +453,6 @@ impl App {
             last_scan: 0.0,
             #[cfg(not(target_arch = "wasm32"))]
             rigctl: None,
-            #[cfg(not(target_arch = "wasm32"))]
             space: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             transcripts: Default::default(),
@@ -480,7 +468,6 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             radar: Default::default(),
             antenna: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             schedule: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             sigid: Default::default(),
@@ -833,7 +820,6 @@ impl App {
                     .and_then(|d| self.prefs.radios.get(&d.driver))
                     .filter(|r| !r.vfos.is_empty() && !self.is_demo());
                 // A recording opened from a marked box: its receiver goes on the marked signal.
-                #[cfg(not(target_arch = "wasm32"))]
                 if let Some((offset_hz, settings)) = self.rig.mark.first_vfo.take() {
                     self.rig.vfos_requested = true;
                     self.rig.engine.send(Command::AddChannel {
@@ -976,7 +962,6 @@ impl App {
                     self.rig.db_range,
                     self.ctx.input(|i| i.max_texture_side),
                 );
-                #[cfg(not(target_arch = "wasm32"))]
                 self.rig.waterfall.stamp(center_hz, sample_rate);
                 self.rig.traces.feed((center_hz, sample_rate), &db, self.prefs.averaging);
                 self.rig.spectrum = db;
@@ -2310,7 +2295,6 @@ impl App {
                     );
                     ui.label(RichText::new(txt).size(11.5).color(theme::TEXT_DIM)).on_hover_text("Centre: the frequency the hardware is tuned to (middle of the band).\nMS/s: sample rate, which sets the view width.\nPer bin: the finest detail the spectrum shows (Settings › Display › Resolution).\nZoom: how far in you are; double-click the spectrum to zoom out fully.");
                 }
-                #[cfg(not(target_arch = "wasm32"))]
                 if self.rig.device.is_some() && self.rig.rate > 0.0 {
                     self.record_button(ui);
                 }
@@ -2335,7 +2319,6 @@ impl App {
                         ("Scroll", "zoom", "Scroll over the spectrum to zoom in and out around the mouse. Double-click to see the whole band again."),
                         ("Space + drag", "pan · ruler tunes", "Hold Space (or the right mouse button) and drag the spectrum to slide the view sideways when zoomed in. Hold Space and drag the frequency ruler at the bottom to tune the selected receiver to follow the pointer."),
                         ("Right-click", "marker", "Right-click the spectrum to put a marker there; its frequency and level are listed under the waterfall. Right-click a marker to remove it."),
-                        #[cfg(not(target_arch = "wasm32"))]
                         (crate::ui::mark::MARK_KEY, "mark a signal", "Hold Option (Alt) and drag a box around a signal in the waterfall, even one that has already gone: the last minute of radio is kept. Then measure and look it up, or open it as a recording to listen and decode. P freezes the waterfall while you aim."),
                         ("⬅ ➡", "step", "Arrow keys tune the selected receiver down or up by one tuning step (Listen tab)."),
                         ("Space", "start/stop", "Tap Space to start or stop receiving."),
@@ -2676,7 +2659,6 @@ impl App {
             self.switch_to(if i > 0 { i - 1 } else { 1 });
         }
         self.rigs.remove(i);
-        #[cfg(not(target_arch = "wasm32"))]
         self.schedule.tab_closed(i);
         if self.active > i {
             self.active -= 1;
@@ -2864,7 +2846,6 @@ impl App {
                     ("⬆ / ⬇  or  + / −", "Zoom in / out"),
                     ("Scroll on the spectrum", "Zoom around the mouse"),
                     ("Space + drag  or  right-drag", "Pan the view"),
-                    #[cfg(not(target_arch = "wasm32"))]
                     (crate::ui::mark::MARK_KEY, "Box a signal in the waterfall (last minute kept): look it up or open it as a recording"),
                     ("Scroll on a digit", "Change that digit of the frequency"),
                     ("Click the signal meter", "Set the squelch level"),
@@ -2979,7 +2960,6 @@ pub(crate) struct Prefs {
     /// Satellites (NORAD numbers) with a pass alarm.
     pub(crate) sat_alarms: Vec<u64>,
     /// Background decoding jobs.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) schedule: Vec<crate::ui::schedule::Job>,
     /// rustsdr-node addresses typed on the start page (mDNS finds the others).
     pub(crate) nodes: Vec<String>,
@@ -3289,7 +3269,6 @@ impl eframe::App for App {
             self.tabs.active = Some("aircraft");
         }
         self.aircraft_window(&ctx);
-        #[cfg(not(target_arch = "wasm32"))]
         self.satellites_window(&ctx);
         self.gps_window(&ctx);
         self.instruments_window(&ctx);
@@ -3299,25 +3278,21 @@ impl eframe::App for App {
         self.sweep_frame(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.radar_frame(&ctx);
-        #[cfg(not(target_arch = "wasm32"))]
         self.mark_sync();
         self.dvbt_poll();
         self.dab_poll();
         self.fpv_poll();
         self.dvscan_poll();
         self.chanscan_poll();
-        #[cfg(not(target_arch = "wasm32"))]
         self.record_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.emissions_frame(&ctx);
-        #[cfg(not(target_arch = "wasm32"))]
         if !self.prefs.sat_alarms.is_empty() {
             self.sat_alarms_poll();
             ctx.request_repaint_after(std::time::Duration::from_secs(20));
         }
         self.decoded_window(&ctx);
         self.antenna_frame(&ctx);
-        #[cfg(not(target_arch = "wasm32"))]
         self.schedule_frame(&ctx);
         self.decoder_page_window(&ctx);
         self.directory_window(&ctx);

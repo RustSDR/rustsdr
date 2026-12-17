@@ -267,6 +267,19 @@ pub(crate) fn local(unix: f64) -> chrono::DateTime<chrono::FixedOffset> {
     utc.with_timezone(&chrono::FixedOffset::east_opt(offset_s).unwrap_or(chrono::FixedOffset::east_opt(0).expect("zero offset")))
 }
 
+/// A local date and time as Unix seconds: none in a spring-forward gap (the browser moves it past
+/// the gap instead), the earlier of two when the clocks go back.
+pub(crate) fn from_local(n: chrono::NaiveDateTime) -> chrono::LocalResult<i64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return chrono::TimeZone::from_local_datetime(&chrono::Local, &n).map(|t| t.timestamp());
+    #[cfg(target_arch = "wasm32")]
+    {
+        use chrono::{Datelike, Timelike};
+        let d = js_sys::Date::new_with_year_month_day_hr_min_sec(n.year() as u32, n.month0() as i32, n.day() as i32, n.hour() as i32, n.minute() as i32, n.second() as i32);
+        chrono::LocalResult::Single((d.get_time() / 1e3).floor() as i64)
+    }
+}
+
 /// A file being picked, and what to do with it: [`App::choose_file`].
 pub(crate) type Pick = (Pending<(String, Vec<u8>)>, fn(&mut App, String, Vec<u8>));
 

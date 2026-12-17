@@ -55,9 +55,8 @@ pub(crate) struct Schedule {
 
 /// The window of a daily job that contains `now` (local time), if any, and the local date it opened on.
 pub(crate) fn daily_window(start: u16, end: u16, now: f64) -> Option<(f64, f64, chrono::NaiveDate)> {
-    use chrono::{Local, TimeZone};
-    let today = Local.timestamp_opt(now as i64, 0).single()?.date_naive();
-    daily_window_in(start, end, now, today, |n| Local.from_local_datetime(&n).map(|t| t.timestamp()))
+    let today = crate::platform::local(now).date_naive();
+    daily_window_in(start, end, now, today, crate::platform::from_local)
 }
 
 /// `daily_window` with the time zone as `resolve` (local time to Unix s). The window opens once per
@@ -84,8 +83,8 @@ fn daily_window_in(
 impl App {
     /// Tests: a daily job for `decoder` whose window is open now; `end_now` closes the running one.
     pub fn schedule_job_now(&mut self, decoder: &str) {
-        use chrono::{Local, Timelike};
-        let t = Local::now();
+        use chrono::Timelike;
+        let t = crate::platform::local(crate::ui::space::unix_now());
         let m = (t.hour() * 60 + t.minute()) as u16;
         self.prefs.schedule.push(Job { decoder: decoder.into(), band: 0, when: When::Daily { start: m, end: (m + 2) % 1440 }, on: true });
         self.schedule.checked = 0.0;
@@ -128,7 +127,7 @@ impl App {
                 self.space.refresh_catalogue(now);
                 let sc = &mut self.schedule;
                 if sc.passes.get(&norad).is_none_or(|p| now - p.1 > 600.0) {
-                    let sat = self.space.cat.iter().find(|e| e.norad == norad).and_then(crate::ui::space::load_orbit);
+                    let sat = self.space.cat.iter().find(|e| e.norad == norad).and_then(|e| crate::ui::space::load_orbit(e, &self.space.store()));
                     let list = sat.map(|s| s.passes(obs, now - 3600.0, 24.0).iter().map(|p| (p.rise, p.set, p.max_elevation)).collect()).unwrap_or_default();
                     sc.passes.insert(norad, (list, now));
                 }
@@ -332,8 +331,7 @@ impl App {
 
 /// "21:42" in local time.
 fn clock(t: f64) -> String {
-    use chrono::{Local, TimeZone};
-    Local.timestamp_opt(t as i64, 0).single().map_or_else(String::new, |t| t.format("%H:%M").to_string())
+    crate::platform::local(t).format("%H:%M").to_string()
 }
 
 #[cfg(test)]

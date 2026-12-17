@@ -64,6 +64,18 @@ pub trait Device: Send {
     }
 }
 
+/// "4.625 MHz", "12.5 kHz", "300 Hz": as few digits as the value needs.
+pub fn format_hz(hz: f64) -> String {
+    let (v, unit) = match hz.abs() {
+        a if a >= 1e9 => (hz / 1e9, "GHz"),
+        a if a >= 1e6 => (hz / 1e6, "MHz"),
+        a if a >= 1e3 => (hz / 1e3, "kHz"),
+        _ => (hz, "Hz"),
+    };
+    let s = format!("{v:.6}");
+    format!("{} {unit}", s.trim_end_matches('0').trim_end_matches('.'))
+}
+
 /// "24–1766 MHz", "0.5–28.8 and 24–1766 MHz".
 pub fn describe_ranges(ranges: &[(f64, f64)]) -> String {
     let mhz = |hz: f64| format!("{}", (hz / 1e3).round() / 1e3);

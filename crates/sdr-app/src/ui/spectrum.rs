@@ -22,8 +22,7 @@ pub struct Waterfall {
     texture: Option<TextureHandle>,
     dirty: bool,
     /// When each row was drawn and the (centre, rate) it shows, newest first.
-    #[cfg(not(target_arch = "wasm32"))]
-    meta: std::collections::VecDeque<(std::time::Instant, f64, f64)>,
+    meta: std::collections::VecDeque<(web_time::Instant, f64, f64)>,
 }
 
 impl Waterfall {
@@ -54,7 +53,6 @@ impl Waterfall {
             self.width = db.len();
             self.pixels = vec![theme::colormap(0.0); self.width * WF_ROWS];
             self.rows = 0;
-            #[cfg(not(target_arch = "wasm32"))]
             self.meta.clear();
         }
         self.pixels.rotate_right(self.width);
@@ -66,16 +64,14 @@ impl Waterfall {
     }
 
     /// Records the time and tuning of the row just pushed.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn stamp(&mut self, centre_hz: f64, rate: f64) {
-        self.meta.push_front((std::time::Instant::now(), centre_hz, rate));
+        self.meta.push_front((web_time::Instant::now(), centre_hz, rate));
         self.meta.truncate(self.rows);
     }
 
     /// The row at `frac` of the waterfall's height (0 = top, newest): when it was drawn and its
     /// (centre, rate).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn row_at(&self, frac: f32) -> Option<(std::time::Instant, f64, f64)> {
+    pub(crate) fn row_at(&self, frac: f32) -> Option<(web_time::Instant, f64, f64)> {
         self.meta.get((frac.clamp(0.0, 1.0) * WF_ROWS as f32) as usize).copied()
     }
 
@@ -506,7 +502,7 @@ impl App {
             });
         }
         // ⌥/Alt + drag on the waterfall marks a box around a signal heard earlier.
-        let alt = cfg!(not(target_arch = "wasm32")) && ui.input(|i| i.modifiers.alt);
+        let alt = ui.input(|i| i.modifiers.alt);
         if space_held && resp.drag_started_by(egui::PointerButton::Primary) {
             self.rig.drag = Drag::Pan;
             self.rig.space_panned = true;
@@ -584,7 +580,6 @@ impl App {
                 Drag::None => {}
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if resp.drag_stopped()
             && let Drag::Mark { from } = self.rig.drag
             && let Some(pos) = resp.interact_pointer_pos()
@@ -598,7 +593,6 @@ impl App {
         if resp.drag_stopped() {
             self.rig.drag = Drag::None;
         }
-        #[cfg(not(target_arch = "wasm32"))]
         self.mark_menu(ui.ctx());
         if resp.clicked()
             && !space_held

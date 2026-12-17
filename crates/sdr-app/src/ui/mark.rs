@@ -42,7 +42,11 @@ impl App {
     /// Each frame: keep the last minute of radio only while Settings asks for it or the one-radio
     /// radar reads it. Off by default: it packs every block of samples on the radio's thread.
     pub(crate) fn mark_sync(&mut self) {
-        let want = self.prefs.keep_iq || self.radar.uses_history;
+        #[cfg(not(target_arch = "wasm32"))]
+        let radar = self.radar.uses_history;
+        #[cfg(target_arch = "wasm32")]
+        let radar = false;
+        let want = self.prefs.keep_iq || radar;
         let m = &mut self.rig.mark;
         if want != m.kept {
             m.kept = want;
@@ -109,7 +113,7 @@ impl App {
         let mut act = None;
         egui::Area::new(egui::Id::unique("mark-menu")).fixed_pos(m.at).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new(format!("{}  ·  {} wide  ·  {secs:.1} s", fmt_hz(m.centre()), sdr_sigid::format_hz(m.width()))).strong());
+                ui.label(RichText::new(format!("{}  ·  {} wide  ·  {secs:.1} s", fmt_hz(m.centre()), sdr_core::format_hz(m.width()))).strong());
                 ui.horizontal(|ui| {
                     if ui.button("🔬  What is this?").on_hover_text("Measure what you marked and look it up in your own signals, the signal database and (if set up) an AI model. The selected receiver moves onto it.").clicked() {
                         act = Some(1);
@@ -170,7 +174,7 @@ impl App {
         let peak = m.slice.iq.iter().map(|z| z.re.abs().max(z.im.abs())).fold(1e-12f32, f32::max);
         let k = 32767.0 / peak;
         let bytes: Vec<u8> = m.slice.iq.iter().flat_map(|z| [((z.re * k) as i16).to_le_bytes(), ((z.im * k) as i16).to_le_bytes()]).flatten().collect();
-        let name = format!("Marked {} at {}", fmt_hz(m.centre()), chrono::Local::now().format("%H:%M:%S"));
+        let name = format!("Marked {} at {}", fmt_hz(m.centre()), crate::platform::local(crate::ui::decoders::unix_now()).format("%H:%M:%S"));
         self.files.add_bytes(&name, bytes);
         let mut s = self.selected_channel().map(|c| c.settings.clone()).unwrap_or_default();
         s.bandwidth_hz = m.width();

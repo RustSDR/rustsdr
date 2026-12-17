@@ -4,7 +4,8 @@
 use sdr_core::Complex32;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 pub struct Block {
     /// When its last sample was read.

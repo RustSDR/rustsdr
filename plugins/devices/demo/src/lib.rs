@@ -84,6 +84,19 @@ impl DemoDevice {
         d
     }
 
+    /// Back on the clock when more than a second off: after a pause (the reader fell behind, as a
+    /// real radio drops samples), and at a retune (`ahead_too`) also when a sweep read faster than
+    /// real time. Never ahead mid-read: the jump would cut through a signal being captured.
+    fn follow_clock(&mut self, ahead_too: bool) {
+        if let Some(clock) = self.clock {
+            let now = clock();
+            let off = now - self.time();
+            if off > 1.0 || (ahead_too && off < -1.0) {
+                (self.epoch, self.secs) = (now.floor(), now - now.floor());
+            }
+        }
+    }
+
     /// A device whose first sample is at `utc` seconds and that never looks at a clock.
     pub fn at(utc: f64) -> Self {
         let n = 1 << LUT_BITS;
@@ -160,6 +173,7 @@ impl Device for DemoDevice {
             ));
         }
         self.freq = hz;
+        self.follow_clock(true);
         Ok(())
     }
     fn settings(&self) -> serde_json::Value {
@@ -174,12 +188,7 @@ impl Device for DemoDevice {
         Ok(())
     }
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
-        if let Some(clock) = self.clock {
-            let now = clock();
-            if (now - self.time()).abs() > 1.0 {
-                (self.epoch, self.secs) = (now.floor(), now - now.floor());
-            }
-        }
+        self.follow_clock(false);
         self.noise(buf);
         // A correction of p ppm on a perfect crystal tunes the LO p ppm low.
         let lo_hz = self.freq * (1.0 - self.ppm as f64 / 1e6);

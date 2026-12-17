@@ -2,8 +2,7 @@
 //! over you, one click to tune its downlinks (with Doppler correction), and an alarm before passes.
 //! The list is built in plus the user's own satellites.json (`sdr_sat::catalogue`). Orbit elements
 //! come from CelesTrak when you ask (and for satellites with an alarm, at most once a day) and are cached, unless
-//! an entry carries its own TLE lines. Desktop only.
-// shortcut: no browser build (needs a wasm clock and fetch()); add when the web app gets the map.
+//! an entry carries its own TLE lines. Both go through `platform::Store` (the browser's storage on the web).
 
 use super::theme;
 use crate::app::{App, fmt_hz};
@@ -11,8 +10,8 @@ use eframe::egui::{self, RichText};
 use sdr_ch_radio::Mode;
 use sdr_sat::catalogue::{Downlink, Entry};
 use sdr_sat::{Geo, Pass, Satellite};
+use crate::platform::{Download, Got, Store};
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::Receiver;
 
 const MAX_AGE_S: f64 = 24.0 * 3600.0;
 /// Pass alarm: how long before the satellite comes up, and the lowest pass worth a notice.
@@ -25,16 +24,16 @@ fn tle_url(norad: u64) -> String {
 
 pub(crate) use super::decoders::unix_now;
 
-fn cache_path(norad: u64) -> Option<std::path::PathBuf> {
-    crate::app::config_dir().map(|d| d.join("tle").join(format!("{norad}.txt")))
+fn cache_name(norad: u64) -> String {
+    format!("{norad}.txt")
 }
 
-/// The orbit of `e`: its own TLE lines, else the cached download.
-pub(crate) fn load_orbit(e: &Entry) -> Option<Satellite> {
+/// The orbit of `e`: its own TLE lines, else the download cached in `store`'s "tle" folder.
+pub(crate) fn load_orbit(e: &Entry, store: &Store) -> Option<Satellite> {
     if let Some([l1, l2]) = &e.tle {
         return Satellite::from_tle(Some(e.name.clone()), l1, l2).ok();
     }
-    let text = std::fs::read_to_string(cache_path(e.norad)?).ok()?;
+    let text = store.sub("tle").read(&cache_name(e.norad))?;
     sdr_sat::parse_tle(&text).into_iter().next()
 }
 
@@ -62,7 +61,10 @@ fn alarm_due<'a>(passes: &'a [Pass], now: f64, done: &HashSet<i64>) -> Option<&'
 pub(crate) struct Space {
     sat: Option<Satellite>,
     status: String,
-    fetching: Option<Receiver<Result<String, String>>>,
+    fetching: Option<Download>,
+    /// When each satellite's orbit was last downloaded this session (no second automatic try
+    /// within a day when CelesTrak has nothing newer).
+    fetched: HashMap<u64, f64>,
     /// Ground track for the next orbit and when it was computed.
     track: Vec<(f64, f64)>,
     passes: Vec<Pass>,
@@ -73,12 +75,12 @@ pub(crate) struct Space {
     /// NORAD number of the satellite shown and tracked (0: the first in the list).
     selected: u64,
     /// The satellite list (built in + satellites.json), any error reading the user file, and that
-    /// file's modification time when last read (re-read when it changes).
+    /// file's text when last read (re-read when it changes).
     pub(crate) cat: Vec<Entry>,
     cat_err: Option<String>,
-    cat_read: (f64, Option<std::time::SystemTime>),
-    /// Tests point this elsewhere; `None` = satellites.json in the config folder.
-    pub(crate) file: Option<std::path::PathBuf>,
+    cat_read: (f64, Option<String>),
+    /// Tests point this elsewhere; `None` = the user's (satellites.json, and the "tle" folder).
+    pub(crate) store: Option<Store>,
     /// Pass alarms: orbit and passes per alarmed satellite (recomputed every 10 min), and the
     /// passes already announced (NORAD, rise).
     alarm: HashMap<u64, (Satellite, Vec<Pass>, f64)>,
@@ -102,8 +104,8 @@ impl Space {
         self.cat.iter().find(|e| e.norad == self.selected).or(self.cat.first())
     }
 
-    fn user_file(&self) -> Option<std::path::PathBuf> {
-        self.file.clone().or_else(|| crate::app::config_dir().map(|d| d.join("satellites.json")))
+    pub(crate) fn store(&self) -> Store {
+        self.store.clone().unwrap_or_else(Store::user)
     }
 
     /// Reads the list at start and whenever satellites.json changes (checked every 2 s).
@@ -111,38 +113,49 @@ impl Space {
         if !self.cat.is_empty() && now - self.cat_read.0 < 2.0 {
             return;
         }
-        let path = self.user_file();
-        let mtime = path.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
-        if self.cat.is_empty() || mtime != self.cat_read.1 {
-            let text = path.and_then(|p| std::fs::read_to_string(p).ok());
+        let text = self.store().read(USER_FILE);
+        if self.cat.is_empty() || text != self.cat_read.1 {
             (self.cat, self.cat_err) = sdr_sat::catalogue::catalogue(text.as_deref());
             self.alarm.clear();
             // The entry may now carry other orbit lines: load the orbit again.
             self.sat = None;
             self.computed = 0.0;
         }
-        self.cat_read = (now, mtime);
+        self.cat_read = (now, text);
     }
 }
 
+const USER_FILE: &str = "satellites.json";
+
 impl App {
-    /// Tests: read the user's satellite list from `path` instead of the config folder.
-    pub fn set_satellites_file(&mut self, path: std::path::PathBuf) {
-        self.space.file = Some(path);
+    /// Tests: keep satellites.json and the orbit cache in `dir` instead of the config folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_satellites_dir(&mut self, dir: std::path::PathBuf) {
+        self.space.store = Some(Store::at(dir));
         self.space.cat.clear();
     }
 
-    /// Your satellites.json, created with an example entry if it does not exist yet, opened in
-    /// the system's editor.
+    /// Your satellites.json, created with an example entry if it does not exist yet: opened in
+    /// the system's editor on the desktop; in the browser, a file you pick replaces it.
     pub(crate) fn edit_satellites(&mut self) {
-        let Some(path) = self.space.user_file() else { return };
-        if !path.exists() {
-            let _ = path.parent().map(std::fs::create_dir_all);
-            if let Err(e) = std::fs::write(&path, sdr_sat::catalogue::EXAMPLE) {
-                return self.toast(format!("Could not create {}: {e}", path.display()), true);
-            }
+        let store = self.space.store();
+        if store.read(USER_FILE).is_none()
+            && let Err(e) = store.write(USER_FILE, sdr_sat::catalogue::EXAMPLE, false)
+        {
+            return self.error(format!("Could not create {USER_FILE}: {e}"));
         }
-        crate::ui::channel_lists::reveal(&path);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = store.path(USER_FILE) {
+            crate::ui::channel_lists::reveal(&path);
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.choose_file("Satellite list (satellites.json)", &["json"], |app, _, bytes| {
+            let text = String::from_utf8_lossy(&bytes);
+            match app.space.store().write(USER_FILE, &text, false) {
+                Ok(()) => app.space.cat.clear(),
+                Err(e) => app.error(e),
+            }
+        });
     }
 
     /// Per frame (from the main loop, so it works with the map closed): a notice a few minutes
@@ -160,7 +173,7 @@ impl App {
             let sp = &mut self.space;
             let Some(e) = sp.cat.iter().find(|e| e.norad == norad) else { continue };
             if sp.alarm.get(&norad).is_none_or(|a| now - a.2 > 600.0) {
-                let Some(sat) = load_orbit(e) else { continue };
+                let Some(sat) = load_orbit(e, &sp.store()) else { continue };
                 let passes = sat.passes(obs, now, 24.0);
                 sp.alarm.insert(norad, (sat, passes, now));
             }
@@ -193,24 +206,23 @@ impl App {
         let sp = &mut self.space;
         if e.tle.is_some() {
             if sp.sat.is_none() {
-                sp.sat = load_orbit(&e);
+                sp.sat = load_orbit(&e, &sp.store());
                 if sp.sat.is_none() {
                     sp.status = "The TLE lines in your satellites.json could not be read.".into();
                 }
             }
             return;
         }
-        if let Some(rx) = &sp.fetching {
-            match rx.try_recv() {
-                Ok(Ok(text)) => {
+        let cache = sp.store().sub("tle");
+        if let Some(d) = &sp.fetching {
+            match d.check() {
+                Got::Done(Ok(bytes)) => {
                     sp.fetching = None;
+                    let text = String::from_utf8_lossy(&bytes);
                     sp.sat = sdr_sat::parse_tle(&text).into_iter().next();
                     // Only real orbit data replaces the cache (not "No GP data found").
-                    if sp.sat.is_some()
-                        && let Some(p) = cache_path(norad)
-                    {
-                        let _ = p.parent().map(std::fs::create_dir_all);
-                        let _ = std::fs::write(p, &text);
+                    if sp.sat.is_some() {
+                        let _ = cache.write(&cache_name(norad), &text, false);
                     }
                     sp.computed = 0.0;
                     sp.status = if sp.sat.is_some() {
@@ -219,52 +231,31 @@ impl App {
                         "The orbit data could not be read.".into()
                     };
                 }
-                Ok(Err(e)) => {
+                Got::Done(Err(e)) => {
                     sp.fetching = None;
                     if sp.sat.is_none() {
-                        sp.status = format!(
-                            "Could not download the orbit data ({e}). Check the internet connection."
-                        );
+                        sp.status = format!("Could not download the orbit data ({e}). Check the internet connection.");
                     }
                 }
-                Err(_) => {}
+                Got::Gone => sp.fetching = None,
+                Got::Waiting => {}
             }
             return;
         }
         if sp.sat.is_none()
-            && let Some(text) = cache_path(norad).and_then(|p| std::fs::read_to_string(p).ok())
+            && let Some(text) = cache.read(&cache_name(norad))
         {
             sp.sat = sdr_sat::parse_tle(&text).into_iter().next();
         }
-        let stale = sp
-            .sat
-            .as_ref()
-            .is_none_or(|s| unix_now() - s.epoch_unix() > MAX_AGE_S * 2.0);
-        let cache_old = cache_path(norad)
-            .and_then(|p| std::fs::metadata(p).ok())
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.elapsed().ok())
-            .is_none_or(|age| age.as_secs_f64() > MAX_AGE_S);
+        let now = unix_now();
+        let stale = sp.sat.as_ref().is_none_or(|s| now - s.epoch_unix() > MAX_AGE_S * 2.0);
+        let tried = sp.fetched.get(&norad).is_some_and(|t| now - t < MAX_AGE_S);
         // Tests (no audio) never download or write the cache.
-        let auto = self.audio_enabled && alarmed && stale && cache_old && sp.status.is_empty();
+        let auto = self.audio_enabled && alarmed && stale && !tried && sp.status.is_empty();
         if sp.force_fetch || auto {
             sp.force_fetch = false;
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = self.ctx.clone();
-            let url = tle_url(norad);
-            std::thread::spawn(move || {
-                let r = reqwest::blocking::Client::builder()
-                    .timeout(std::time::Duration::from_secs(20))
-                    .user_agent("RustSDR")
-                    .build()
-                    .and_then(|c| c.get(&url).send())
-                    .and_then(|r| r.error_for_status())
-                    .and_then(|r| r.text())
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(r);
-                ctx.request_repaint();
-            });
-            sp.fetching = Some(rx);
+            sp.fetched.insert(norad, now);
+            sp.fetching = Some(crate::platform::download(&self.ctx, &tle_url(norad)));
             if sp.sat.is_none() {
                 sp.status = "Downloading the orbit…".into();
             }
@@ -377,11 +368,7 @@ pub(crate) enum SpaceAction {
 
 /// "Today 21:42", "Tomorrow 03:10", "Tue 14:05", in local time.
 fn clock(t: f64, now: f64) -> String {
-    use chrono::{Local, TimeZone};
-    let at = |t: f64| Local.timestamp_opt(t as i64, 0).single();
-    let (Some(at), Some(today)) = (at(t), at(now)) else {
-        return String::new();
-    };
+    let (at, today) = (crate::platform::local(t), crate::platform::local(now));
     let day = match (at.date_naive() - today.date_naive()).num_days() {
         0 => "Today".to_string(),
         1 => "Tomorrow".to_string(),
@@ -392,8 +379,7 @@ fn clock(t: f64, now: f64) -> String {
 
 /// "21:42" in local time.
 fn hhmm(t: f64) -> String {
-    use chrono::{Local, TimeZone};
-    Local.timestamp_opt(t as i64, 0).single().map_or_else(String::new, |t| t.format("%H:%M").to_string())
+    crate::platform::local(t).format("%H:%M").to_string()
 }
 
 /// "in 25 min", "in 3 h 05 min".

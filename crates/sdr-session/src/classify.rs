@@ -112,28 +112,63 @@ pub fn snippet(dev: &mut dyn Device, hz: f64) -> Result<Vec<Complex32>> {
 
 /// Tunes to `hz` and reads `n` samples after 10 ms for the tuner to settle.
 pub fn capture(dev: &mut dyn Device, hz: f64, n: usize) -> Result<Vec<Complex32>> {
-    dev.set_frequency(hz)?;
-    let rate = dev.sample_rate();
-    let mut buf = vec![Complex32::default(); 16_384];
-    let mut settle = (rate * 0.01) as usize;
-    while settle > 0 {
-        let k = settle.min(buf.len());
-        settle -= dev.read(&mut buf[..k])?.clamp(1, k);
+    Capture::new(hz, n)
+        .poll(dev, usize::MAX)?
+        .ok_or_else(|| sdr_core::Error::Device("the device returned no samples".into()))
+}
+
+/// [`capture`] a piece at a time, for a radio that delivers samples between frames (browser).
+pub struct Capture {
+    hz: f64,
+    n: usize,
+    /// Samples still to skip while the tuner settles; `None` until tuned.
+    settle: Option<usize>,
+    out: Vec<Complex32>,
+    got: usize,
+}
+
+impl Capture {
+    pub fn new(hz: f64, n: usize) -> Self {
+        Self { hz, n, settle: None, out: Vec::new(), got: 0 }
     }
-    let mut out = vec![Complex32::default(); n];
-    let mut got = 0;
-    while got < n {
+
+    /// One [`snippet`] at `hz`.
+    pub fn snippet(dev: &dyn Device, hz: f64) -> Self {
+        Self::new(hz, snippet_len(dev.sample_rate()))
+    }
+
+    /// Goes on reading at most about `budget` samples; the capture once complete. `None`: not yet
+    /// (the budget is used up, or the radio has no samples waiting).
+    pub fn poll(&mut self, dev: &mut dyn Device, budget: usize) -> Result<Option<Vec<Complex32>>> {
         // Short reads: the demo radio repeats its shortest schedules (32 ms) once per read at most.
-        let k = (n - got).min(16_384);
-        let r = dev.read(&mut out[got..got + k])?;
-        if r == 0 {
-            return Err(sdr_core::Error::Device(
-                "the device returned no samples".into(),
-            ));
+        const CHUNK: usize = 16_384;
+        let settle = match &mut self.settle {
+            Some(s) => s,
+            None => {
+                dev.set_frequency(self.hz)?;
+                self.out = vec![Complex32::default(); self.n.max(CHUNK)];
+                self.settle.insert((dev.sample_rate() * 0.01) as usize)
+            }
+        };
+        let mut left = budget;
+        while *settle > 0 || self.got < self.n {
+            let k = if *settle > 0 { (*settle).min(CHUNK) } else { (self.n - self.got).min(CHUNK) }.min(left);
+            let at = if *settle > 0 { 0 } else { self.got };
+            let r = if k == 0 { 0 } else { dev.read(&mut self.out[at..at + k])? };
+            if r == 0 {
+                return Ok(None);
+            }
+            left -= r.min(left);
+            if *settle > 0 {
+                *settle -= r.min(*settle);
+            } else {
+                self.got += r;
+            }
         }
-        got += r;
+        let mut out = std::mem::take(&mut self.out);
+        out.truncate(self.n);
+        Ok(Some(out))
     }
-    Ok(out)
 }
 
 /// Features of a snippet centred on a signal `width_hz` wide (from the sweep). Bursts are measured
@@ -582,6 +617,51 @@ mod tests {
     use super::*;
 
     const RATE: f64 = 2.4e6;
+
+    /// Counts its samples (0, 1, 2, …) and has none waiting on every third read.
+    struct Counter(sdr_core::DeviceInfo, u64, u32);
+    impl Device for Counter {
+        fn info(&self) -> &sdr_core::DeviceInfo {
+            &self.0
+        }
+        fn sample_rate(&self) -> f64 {
+            1e6
+        }
+        fn set_sample_rate(&mut self, _: f64) -> Result<()> {
+            Ok(())
+        }
+        fn frequency(&self) -> f64 {
+            0.0
+        }
+        fn set_frequency(&mut self, _: f64) -> Result<()> {
+            Ok(())
+        }
+        fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+            self.2 += 1;
+            if self.2.is_multiple_of(3) {
+                return Ok(0);
+            }
+            for s in buf.iter_mut() {
+                *s = Complex32::new(self.1 as f32, 0.0);
+                self.1 += 1;
+            }
+            Ok(buf.len())
+        }
+    }
+
+    #[test]
+    fn capture_resumes_across_empty_reads_and_budgets() {
+        let mut dev = Counter(sdr_core::DeviceInfo { driver: String::new(), id: String::new(), label: String::new() }, 0, 0);
+        let mut c = Capture::new(0.0, 40_000);
+        let out = loop {
+            if let Some(out) = c.poll(&mut dev, 3_000).unwrap() {
+                break out;
+            }
+        };
+        // 10 ms skipped while the tuner settles (10 000 samples at 1 MS/s), then every sample once.
+        assert_eq!(out.len(), 40_000);
+        assert!(out.iter().enumerate().all(|(i, z)| z.re == (10_000 + i) as f32));
+    }
 
     struct Rng(u64);
     impl Rng {

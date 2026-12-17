@@ -1,0 +1,4 @@
+# Text files keep LF on every platform: tests read fixtures and specs with include_str! and split on "\n".
+* text=auto eol=lf
+# The FT8 tables are kept byte for byte as published (CRLF).
+crates/ft8/data/*.txt -text

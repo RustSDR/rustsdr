@@ -5895,6 +5895,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "reqwest",
+ "sdr-core",
  "serde",
  "serde_json",
  "tar",

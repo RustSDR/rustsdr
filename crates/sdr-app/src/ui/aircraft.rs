@@ -164,7 +164,6 @@ impl App {
     }
 
     /// Satellites: their own map (track and footprint) beside the pass predictor.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn satellites_window(&mut self, ctx: &egui::Context) {
         if !self.show_sats {
             return;
@@ -231,9 +230,7 @@ impl App {
     }
 
     fn aircraft_body(&mut self, ui: &mut egui::Ui, sat: bool) {
-        #[cfg(not(target_arch = "wasm32"))]
         self.update_space();
-        #[cfg(not(target_arch = "wasm32"))]
         let iss = if sat { self.iss_overlay() } else { None };
         // APRS stations (red), mesh nodes (green), ships (blue) and WSPR beacons (amber) with a position.
         let stations: Vec<(f64, f64, String, Color32)> = self
@@ -255,9 +252,7 @@ impl App {
                 Some((s.lat?, s.lon?, s.call.clone(), col))
             })
             .collect();
-        #[cfg(not(target_arch = "wasm32"))]
         let mut space_action = None;
-        #[cfg(not(target_arch = "wasm32"))]
         let tuned_hz = self
             .selected_channel()
             .map(|c| self.rig.center_hz + c.offset_hz);
@@ -266,10 +261,7 @@ impl App {
         // A decoder row's "View on map".
         let goto = if sat { None } else { self.rig.dec.map_goto.take() };
         let mut new_loc = None;
-        #[cfg(not(target_arch = "wasm32"))]
         let map = if sat { self.sat_map.as_mut() } else { self.map.as_mut() };
-        #[cfg(target_arch = "wasm32")]
-        let map = self.map.as_mut();
         let Some(map) = map else { return };
         // Open on your location; the first aircraft or drone heard moves it there once.
         if !map.homed
@@ -341,7 +333,6 @@ impl App {
         // Lists on the left, the map on the right.
         egui::Panel::left(if sat { "satellite_panel" } else { "aircraft_list" }).resizable(true).default_size(330.0).min_size(220.0).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                #[cfg(not(target_arch = "wasm32"))]
                 if sat {
                     space_action = crate::ui::space::space_panel(&self.space, self.prefs.location, ui, tuned_hz, &self.prefs.sat_alarms);
                     return;
@@ -535,7 +526,6 @@ impl App {
                                 }
                             }
                         };
-                        #[cfg(not(target_arch = "wasm32"))]
                         if let Some(iss) = &iss {
                             let mut ring = iss.footprint.clone();
                             ring.push(ring[0]);
@@ -667,12 +657,8 @@ impl App {
             });
         if let Some((la, lo)) = new_loc {
             self.prefs.location = Some((la, lo));
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.space.computed = 0.0;
-            }
+            self.space.computed = 0.0;
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(a) = space_action {
             self.apply_space(a);
         }

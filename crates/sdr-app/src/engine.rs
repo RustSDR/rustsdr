@@ -371,6 +371,18 @@ impl EngineHandle {
         self.engine.set_audio(ring_sink(p));
     }
 
+    pub fn set_history(&mut self, h: Option<std::sync::Arc<std::sync::Mutex<sdr_session::history::IqHistory>>>) {
+        self.engine.session_mut().set_history(h);
+    }
+
+    pub fn set_iq_tap(&mut self, tap: Option<sdr_session::IqTap>) {
+        self.engine.session_mut().set_iq_tap(tap);
+    }
+
+    pub fn set_recorder(&mut self, rec: Option<sdr_session::AudioSink>) {
+        self.engine.set_recorder(rec);
+    }
+
     pub fn poll(&mut self, dt: f64) -> Vec<Event> {
         self.loans.poll(&mut self.engine);
         let crashed = self.loans.step_job();

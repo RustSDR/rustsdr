@@ -35,9 +35,7 @@ pub mod rings;
 pub mod scan;
 pub mod settings;
 pub mod catalogue;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod mark;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod record;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod emissions;
@@ -51,9 +49,7 @@ pub mod sonde;
 pub mod tetra;
 pub mod stdc;
 pub mod sound;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod space;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod schedule;
 pub mod spaceweather;
 pub mod spectrum;

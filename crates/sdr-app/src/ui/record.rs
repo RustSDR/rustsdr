@@ -1,6 +1,7 @@
 //! Record from the app, while the radio keeps running: the raw radio (IQ) as a 2-channel 16-bit WAV
 //! that RustSDR and other SDR programs open again (sample rate in the header, frequency in the name),
-//! or the sound you hear as a stereo WAV. Files go to ~/RustSDR/Recordings.
+//! or the sound you hear as a stereo WAV. Files go to ~/RustSDR/Recordings; in the browser the file
+//! is kept in memory and downloaded when the recording stops.
 
 use super::theme;
 use crate::app::{App, fmt_hz};
@@ -10,10 +11,40 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-type Wav = hound::WavWriter<std::io::BufWriter<std::fs::File>>;
+#[cfg(not(target_arch = "wasm32"))]
+type Out = std::io::BufWriter<std::fs::File>;
+#[cfg(target_arch = "wasm32")]
+type Out = Mem;
+type Wav = hound::WavWriter<Out>;
 
-/// WAV sizes are 32-bit: stop a little before 4 GiB.
-const MAX_BYTES: u64 = 4_000_000_000;
+/// WAV sizes are 32-bit: stop a little before 4 GiB. The browser holds the file in memory until
+/// it is downloaded, so it stops sooner there.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_BYTES: (u64, &str) = (4_000_000_000, "4 GB size limit of a WAV file");
+#[cfg(target_arch = "wasm32")]
+const MAX_BYTES: (u64, &str) = (500_000_000, "500 MB the browser keeps for a recording");
+
+/// The file being written, in memory (browser); a clone reads it back once finished.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Default)]
+pub(crate) struct Mem(Arc<Mutex<std::io::Cursor<Vec<u8>>>>);
+
+#[cfg(target_arch = "wasm32")]
+impl std::io::Write for Mem {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl std::io::Seek for Mem {
+    fn seek(&mut self, p: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.0.lock().unwrap().seek(p)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Kind {
@@ -23,7 +54,10 @@ pub(crate) enum Kind {
 
 pub(crate) struct Recording {
     kind: Kind,
+    /// Desktop: the file. Browser: its name (the download's).
     path: PathBuf,
+    #[cfg(target_arch = "wasm32")]
+    mem: Mem,
     started: f64,
     writer: Arc<Mutex<Option<Wav>>>,
     bytes: Arc<AtomicU64>,
@@ -47,8 +81,8 @@ fn write(w: &mut Wav, samples: impl ExactSizeIterator<Item = f32>, bytes: &Atomi
     }
     let why = if let Err(e) = out.flush() {
         Some(format!("could not write the file ({e}); is the disk full?"))
-    } else if bytes.fetch_add(2 * n as u64, Ordering::Relaxed) > MAX_BYTES {
-        Some("it reached the 4 GB size limit of a WAV file".into())
+    } else if bytes.fetch_add(2 * n as u64, Ordering::Relaxed) > MAX_BYTES.0 {
+        Some(format!("it reached the {}", MAX_BYTES.1))
     } else {
         None
     };
@@ -62,11 +96,14 @@ impl App {
     }
 
     pub(crate) fn start_recording(&mut self, kind: Kind) {
+        #[cfg(not(target_arch = "wasm32"))]
         let Some(dir) = self.rig.rec.dir.clone().or_else(sdr_mcp::recordings_dir) else {
             return self.toast("No home folder to save recordings in", true);
         };
+        #[cfg(target_arch = "wasm32")]
+        let dir = PathBuf::new();
         let (freq, rate) = (self.rig.center_hz, self.rig.rate);
-        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let unix = crate::ui::decoders::unix_now() as u64;
         let (name, wav_rate) = match kind {
             // `_<freq>Hz_` is the SDR++ naming RustSDR's file player reads the frequency from.
             Kind::Iq => (format!("rustsdr_{unix}_{freq:.0}Hz_{rate:.0}sps.wav"), rate as u32),
@@ -78,10 +115,15 @@ impl App {
         let path = dir.join(name);
         let spec = hound::WavSpec { channels: 2, sample_rate: wav_rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
         // Never over an earlier recording: a new name (`-2`) when one started within the same second.
+        #[cfg(not(target_arch = "wasm32"))]
         let made = std::fs::create_dir_all(&dir)
             .and_then(|_| sdr_stt::record::create_new(&path))
             .map_err(|e| e.to_string())
             .and_then(|(p, f)| Ok((hound::WavWriter::new(std::io::BufWriter::new(f), spec).map_err(|e| e.to_string())?, p)));
+        #[cfg(target_arch = "wasm32")]
+        let mem = Mem::default();
+        #[cfg(target_arch = "wasm32")]
+        let made = hound::WavWriter::new(mem.clone(), spec).map(|w| (w, path.clone())).map_err(|e| e.to_string());
         let (w, path) = match made {
             Ok(w) => w,
             Err(e) => return self.toast(format!("Could not start recording: {}: {e}", path.display()), true),
@@ -110,7 +152,16 @@ impl App {
                 }
             }))),
         }
-        self.rig.rec.now = Some(Recording { kind, path, started: self.now, writer, bytes, halted });
+        self.rig.rec.now = Some(Recording {
+            kind,
+            path,
+            #[cfg(target_arch = "wasm32")]
+            mem,
+            started: self.now,
+            writer,
+            bytes,
+            halted,
+        });
     }
 
     pub(crate) fn stop_recording(&mut self, why: Option<String>) {
@@ -121,6 +172,15 @@ impl App {
         }
         let done = r.writer.lock().unwrap().take().map_or(Ok(()), |w| w.finalize());
         let file = r.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        #[cfg(target_arch = "wasm32")]
+        if done.is_ok() {
+            let wav = std::mem::take(r.mem.0.lock().unwrap().get_mut());
+            if let Some(w) = &why {
+                self.toast(format!("Recording stopped because {w}."), true);
+            }
+            self.save_as(&file, &wav);
+            return;
+        }
         match (done, why) {
             (Err(e), _) => self.toast(format!("Recording {file} may be cut short: {e}"), true),
             (Ok(()), Some(w)) => self.toast(format!("Recording stopped because {w}. Saved {file} in Recordings."), true),
@@ -144,7 +204,8 @@ impl App {
             let mb = r.bytes.load(Ordering::Relaxed) as f64 / 1e6;
             let what = if r.kind == Kind::Iq { "IQ" } else { "sound" };
             let text = RichText::new(format!("⏹  Recording {what} {}:{:02} · {mb:.0} MB", secs / 60, secs % 60)).color(theme::BAD);
-            if ui.button(text).on_hover_text(format!("Click to stop. Saving to {}", r.path.display())).clicked() {
+            let at = if cfg!(target_arch = "wasm32") { "it downloads when it stops".to_string() } else { format!("saving to {}", r.path.display()) };
+            if ui.button(text).on_hover_text(format!("Click to stop; {at}")).clicked() {
                 self.stop_recording(None);
             }
             return;
@@ -160,6 +221,7 @@ impl App {
                 self.start_recording(Kind::Sound);
                 ui.close();
             }
+            #[cfg(not(target_arch = "wasm32"))]
             if ui.button("📂  Open the Recordings folder").clicked() {
                 if let Some(dir) = self.rig.rec.dir.clone().or_else(sdr_mcp::recordings_dir) {
                     crate::ui::channel_lists::reveal(&dir);

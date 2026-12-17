@@ -46,7 +46,6 @@ impl Tabs {
 const MAIN: &[(&str, &str)] = &[
     ("decoded", "🔍  Decoded"),
     ("aircraft", "🗺  Map"),
-    #[cfg(not(target_arch = "wasm32"))]
     ("satellites", "🌍  Satellites"),
     ("gps", "🌐  GPS"),
     ("sweep", "🛡  Sweep"),
@@ -56,7 +55,6 @@ const MAIN: &[(&str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
     ("radar", "📡  Radar"),
     ("antenna", "📐  Antenna"),
-    #[cfg(not(target_arch = "wasm32"))]
     ("schedule", "🕑  Schedule"),
     #[cfg(not(target_arch = "wasm32"))]
     ("transcript", "💬  Transcript"),
@@ -224,12 +222,10 @@ impl App {
         match key {
             "decoded" => self.rig.dec.show = true,
             "aircraft" => self.show_aircraft = true,
-            #[cfg(not(target_arch = "wasm32"))]
             "satellites" => self.show_sats = true,
             "gps" => self.show_gps = true,
             "settings" => self.show_settings = true,
             "antenna" => self.antenna.open = true,
-            #[cfg(not(target_arch = "wasm32"))]
             "schedule" => self.schedule.open = true,
             "sweep" => self.open_sweep(),
             "band_monitor" => self.rig.sweep.monitor_open = true,

@@ -180,6 +180,16 @@ impl App {
             .show(ui, |ui| self.trunk_table_body(ui));
     }
 
+    /// The channels of a DSD+ .frequencies file, added to the table of the system heard.
+    fn import_trunk_table(&mut self, _name: String, bytes: Vec<u8>) {
+        let sys = self.rig.dec.trunk.system.clone().unwrap_or_else(|| "default".into());
+        let lines = sdr_session::trunk::parse_frequencies(&String::from_utf8_lossy(&bytes));
+        self.toast(format!("{} channels imported", lines.len()), false);
+        let table = self.prefs.trunk_tables.entry(sys).or_default();
+        table.extend(lines.into_iter().map(|l| (l.channel, l.hz)));
+        self.trunk_tables_sync();
+    }
+
     /// LCN (or LPCN / NXDN channel) → downlink frequency for the system heard, saved in the
     /// settings. Tier III and P25 systems send their frequencies themselves.
     fn trunk_table_body(&mut self, ui: &mut egui::Ui) {
@@ -239,24 +249,12 @@ impl App {
                         .map_or(self.trunk_view().control_hz, |r| r.1 + 25e3),
                 ));
             }
-            #[cfg(not(target_arch = "wasm32"))]
             if ui
                 .small_button("Import DSD+ …")
                 .on_hover_text("Read the channels of a DSD+ .frequencies file into this table")
                 .clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .set_title("DSD+ frequencies file")
-                    .add_filter("DSD+ frequencies", &["frequencies", "txt"])
-                    .pick_file()
             {
-                match std::fs::read_to_string(&path) {
-                    Ok(t) => {
-                        let lines = sdr_session::trunk::parse_frequencies(&t);
-                        self.toast(format!("{} channels imported", lines.len()), false);
-                        rows.extend(lines.into_iter().map(|l| (l.channel, l.hz)));
-                    }
-                    Err(e) => self.error(format!("Could not read {}: {e}", path.display())),
-                }
+                self.choose_file("DSD+ frequencies", &["frequencies", "txt"], App::import_trunk_table);
             }
         });
         if rows != before {
