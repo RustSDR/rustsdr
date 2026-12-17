@@ -47,8 +47,11 @@ pub fn actual_rate(rate: f64) -> Result<f64> {
     Ok(freq as f64 / div as f64)
 }
 
+/// Where the HackRF tunes, Hz.
+pub const RANGE: (f64, f64) = (1e6, 6e9);
+
 pub fn check_frequency(hz: f64) -> Result<()> {
-    if !(1e6..=6e9).contains(&hz) {
+    if !(RANGE.0..=RANGE.1).contains(&hz) {
         return Err(format!("{:.3} MHz is outside the HackRF's 1 MHz – 6 GHz", hz / 1e6));
     }
     Ok(())

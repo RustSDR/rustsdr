@@ -57,6 +57,74 @@ pub trait Device: Send {
     fn set_settings(&mut self, _settings: serde_json::Value) -> Result<()> {
         Err(Error::InvalidArgument("this device has no settings".into()))
     }
+    /// Where it can tune, Hz, lowest first (several for a tuner with gaps, and they can change
+    /// with its settings, e.g. direct sampling); empty if not known.
+    fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+        Vec::new()
+    }
+}
+
+/// "24–1766 MHz", "0.5–28.8 and 24–1766 MHz".
+pub fn describe_ranges(ranges: &[(f64, f64)]) -> String {
+    let mhz = |hz: f64| format!("{}", (hz / 1e3).round() / 1e3);
+    let parts: Vec<String> = ranges.iter().map(|&(lo, hi)| format!("{}–{}", mhz(lo), mhz(hi))).collect();
+    match parts.split_last() {
+        None => String::new(),
+        Some((last, [])) => format!("{last} MHz"),
+        Some((last, rest)) => format!("{} and {last} MHz", rest.join(", ")),
+    }
+}
+
+/// Whether `dev` can tune to `hz`; if not, an error that says its range. Unknown ranges pass.
+pub fn check_frequency(dev: &dyn Device, hz: f64) -> Result<()> {
+    let r = dev.frequency_ranges();
+    if r.is_empty() || r.iter().any(|&(lo, hi)| (lo..=hi).contains(&hz)) {
+        return Ok(());
+    }
+    Err(Error::InvalidArgument(format!(
+        "{} MHz is not possible on {}: it receives {}",
+        (hz / 1e3).round() / 1e3,
+        if dev.info().label.is_empty() { "this radio" } else { &dev.info().label },
+        describe_ranges(&r)
+    )))
+}
+
+/// Decorator: refuses a frequency the radio cannot tune to before the radio is touched (some
+/// drivers drop the stream on a failed tune), with an error that says its range.
+pub struct InRange(pub Box<dyn Device>);
+
+impl Device for InRange {
+    fn info(&self) -> &DeviceInfo {
+        self.0.info()
+    }
+    fn sample_rate(&self) -> f64 {
+        self.0.sample_rate()
+    }
+    fn set_sample_rate(&mut self, hz: f64) -> Result<()> {
+        self.0.set_sample_rate(hz)
+    }
+    fn frequency(&self) -> f64 {
+        self.0.frequency()
+    }
+    fn set_frequency(&mut self, hz: f64) -> Result<()> {
+        check_frequency(&*self.0, hz)?;
+        self.0.set_frequency(hz)
+    }
+    fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+        self.0.read(buf)
+    }
+    fn sample_rates(&self) -> Vec<f64> {
+        self.0.sample_rates()
+    }
+    fn settings(&self) -> serde_json::Value {
+        self.0.settings()
+    }
+    fn set_settings(&mut self, settings: serde_json::Value) -> Result<()> {
+        self.0.set_settings(settings)
+    }
+    fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+        self.0.frequency_ranges()
+    }
 }
 
 /// Port: N phase-coherent receivers on one clock (KrakenSDR, clock-shared RTL-SDRs), for passive
@@ -130,10 +198,13 @@ pub enum Event {
     DeviceOpened(DeviceInfo),
     DeviceClosed,
     Running(bool),
-    /// What the open device offers: selectable sample rates and its current settings.
+    /// What the open device offers: selectable sample rates, its current settings, and where it
+    /// can tune (Hz; empty if not known).
     DeviceCaps {
         sample_rates: Vec<f64>,
         settings: serde_json::Value,
+        #[serde(default)]
+        frequency_ranges: Vec<(f64, f64)>,
     },
     FrequencyChanged {
         hz: f64,

@@ -97,8 +97,11 @@ pub fn bw_code(rate: f64) -> u32 {
 }
 
 /// Tuner words for a frequency (§5.2, §5.3, §5.4): (GPIO word, reg0, reg3, reg5, reg2, is AM).
+/// Where the tuner tunes, Hz (the low end as `tune_words` accepts it).
+pub const RANGE: (f64, f64) = (0.0, 2.4e9);
+
 pub fn tune_words(f_rf: f64, bw: u32) -> Result<(u32, u32, u32, u32, u32, bool)> {
-    if !(0.0..=2.4e9).contains(&f_rf) {
+    if !(RANGE.0..=RANGE.1).contains(&f_rf) {
         return Err(format!("{:.3} MHz is outside the tuner's range (up to 2.4 GHz)", f_rf / 1e6));
     }
     let f = f_rf.round() as u64;

@@ -94,6 +94,7 @@ impl Live {
             Event::DeviceCaps {
                 sample_rates,
                 settings,
+                ..
             } => {
                 (self.sample_rates, self.device_settings) = (sample_rates.clone(), settings.clone())
             }

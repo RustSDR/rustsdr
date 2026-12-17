@@ -34,6 +34,9 @@ impl Device for ToneDevice {
         self.freq = hz;
         Ok(())
     }
+    fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+        vec![(24e6, 1766e6)]
+    }
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
         for s in buf.iter_mut() {
             *s = Complex32::from_polar(1.0, self.phase as f32);
@@ -325,4 +328,28 @@ fn opening_or_closing_a_source_removes_every_channel_newest_first() {
     s.drain_events();
     s.handle(Command::CloseDevice);
     assert_eq!(removed(s.drain_events()), [3]);
+}
+
+/// A frequency the radio cannot reach is refused before the radio is touched, with its range;
+/// with an up-converter the range moves by the converter's offset.
+#[test]
+fn out_of_range_frequency_is_refused_with_the_range() {
+    let mut s = session();
+    let caps = s.drain_events().into_iter().find_map(|e| match e {
+        Event::DeviceCaps { frequency_ranges, .. } => Some(frequency_ranges),
+        _ => None,
+    });
+    assert_eq!(caps, Some(vec![(24e6, 1766e6)]));
+    s.handle(Command::SetFrequency { hz: 7.1e6 });
+    let ev = s.drain_events();
+    assert!(
+        matches!(&ev[..], [Event::Error(m)] if m.contains("7.1 MHz is not possible") && m.contains("24–1766 MHz")),
+        "{ev:?}"
+    );
+    // A 125 MHz up-converter: the radio tunes f + 125 MHz, so 7.1 MHz is now reachable.
+    s.handle(Command::SetDeviceSettings(serde_json::json!({ "converter_hz": -125e6 })));
+    s.handle(Command::SetFrequency { hz: 7.1e6 });
+    let ev = s.drain_events();
+    assert!(ev.contains(&Event::FrequencyChanged { hz: 7.1e6 }), "{ev:?}");
+    assert!(ev.iter().any(|e| matches!(e, Event::DeviceCaps { frequency_ranges, .. } if frequency_ranges == &vec![(0.0, 1641e6)])), "{ev:?}");
 }

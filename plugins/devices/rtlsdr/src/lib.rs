@@ -104,6 +104,22 @@ impl Default for Settings {
     }
 }
 
+/// Where the stick can tune, Hz: 0.5–28.8 MHz in direct sampling, else the tuner's range as this
+/// driver accepts it (an R82xx locks 24–1766 MHz; RTL-SDR Blog V4 sticks convert HF up from 0.5
+/// MHz). `tuner` as in [`Settings::tuner`]; empty when the tuner is unknown.
+pub fn frequency_ranges(tuner: &str, blog: bool, direct_sampling: u8) -> Vec<(f64, f64)> {
+    if direct_sampling != 0 {
+        return vec![(0.5e6, 28.8e6)];
+    }
+    match tuner {
+        "R820T" | "R828D" if blog => vec![(0.5e6, 1766e6)],
+        "R820T" | "R828D" => vec![(24e6, 1766e6)],
+        "Fc0013" => vec![(13.4e6, 1897e6)],
+        "Fc2580" => vec![(1e6, 1850e6)],
+        _ => Vec::new(),
+    }
+}
+
 /// 16 transfers of 64 KiB: ~14 ms of samples each at 2.4 MS/s, ~200 ms buffered in total.
 const TRANSFERS: usize = 16;
 const TRANSFER_LEN: usize = 64 * 1024;
@@ -522,6 +538,10 @@ mod web {
         fn sample_rates(&self) -> Vec<f64> {
             SAMPLE_RATES.to_vec()
         }
+        fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+            // The driver runs in a task here; the label carries the model ("RTL-SDR Blog V4").
+            frequency_ranges(&self.settings.tuner, self.info.label.starts_with("RTL-SDR Blog V4"), self.settings.direct_sampling)
+        }
         fn settings(&self) -> Value {
             serde_json::to_value(&self.settings).expect("settings serialize")
         }
@@ -580,6 +600,9 @@ impl Device for native::RtlDevice {
             self.pos += take * 2;
         }
         Ok(n)
+    }
+    fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+        frequency_ranges(&format!("{:?}", self.rtl.tuner), self.rtl.model != rtl::Model::Generic, self.rtl.direct_sampling)
     }
     fn sample_rates(&self) -> Vec<f64> {
         SAMPLE_RATES.to_vec()

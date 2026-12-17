@@ -272,6 +272,7 @@ impl App {
                 Event::DeviceCaps {
                     sample_rates: r.sample_rates.clone(),
                     settings: r.dev_settings.clone(),
+                    frequency_ranges: r.frequency_ranges.clone(),
                 },
                 Event::FrequencyChanged { hz: r.center_hz },
                 Event::SampleRateChanged { hz: r.rate },

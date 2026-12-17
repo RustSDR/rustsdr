@@ -76,10 +76,11 @@ fn open_page(h: &mut Harness<'static, App>, title: &str) {
     run_for(h, 300);
 }
 
+/// Saves a screenshot when RUSTSDR_SHOTS names a folder. Otherwise nothing is rendered: a GPU
+/// render (software on CI) only makes the picture, and can time out on a busy machine.
 fn save(h: &mut Harness<'static, App>, name: &str) {
-    let img = h.render().expect("render");
     if let Ok(dir) = std::env::var("RUSTSDR_SHOTS") {
-        img.save(format!("{dir}/{name}.png")).unwrap();
+        h.render().expect("render").save(format!("{dir}/{name}.png")).unwrap();
     }
 }
 
@@ -2238,6 +2239,29 @@ fn type_digits_and_pick_a_mode() {
     run_for(&mut h, 200);
     h.get_by_label("AM").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("AM ⏷").is_some()), "mode did not change to AM");
+}
+
+/// A typed frequency the radio cannot reach is refused with its range, and nothing is retuned.
+#[test]
+fn a_frequency_out_of_range_is_refused() {
+    use eframe::egui::{Event, Key, Modifiers};
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()));
+    h.get_by_label("🎧 Receivers (VFO)").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("100.2000 MHz").is_some()), "demo receiver");
+    // "Hz" next to the readout opens the typed entry.
+    h.get_by_label("Hz").click();
+    run_for(&mut h, 100);
+    h.event(Event::Text("7g".into()));
+    h.step();
+    h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("is not possible on this radio: it receives 0.1–6000 MHz").is_some()),
+        "no out-of-range message"
+    );
+    run_for(&mut h, 300);
+    assert!(h.query_by_label_contains("100.2000 MHz").is_some(), "the receiver moved");
 }
 
 /// Labels containing every one of `parts`.

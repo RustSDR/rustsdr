@@ -40,6 +40,9 @@ impl Device for Converter {
     fn sample_rates(&self) -> Vec<f64> {
         self.inner.sample_rates()
     }
+    fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+        self.inner.frequency_ranges().into_iter().map(|(lo, hi)| ((lo + self.lo).max(0.0), hi + self.lo)).filter(|(lo, hi)| hi > lo).collect()
+    }
     fn settings(&self) -> Value {
         let mut s = match self.inner.settings() {
             Value::Object(m) => Value::Object(m),

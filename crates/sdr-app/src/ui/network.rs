@@ -98,6 +98,7 @@ impl App {
             rig.update(&Event::DeviceCaps {
                 sample_rates: s.sample_rates.clone(),
                 settings: s.dev_settings.clone(),
+                frequency_ranges: s.frequency_ranges.clone(),
             });
             rig.update(&Event::FrequencyChanged { hz: s.center_hz });
             rig.update(&Event::SampleRateChanged { hz: s.rate });

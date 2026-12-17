@@ -144,6 +144,9 @@ impl Device for DemoDevice {
         self.rate = hz;
         Ok(())
     }
+    fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+        vec![RANGE_HZ]
+    }
     fn sample_rates(&self) -> Vec<f64> {
         RATES.to_vec()
     }

@@ -312,7 +312,10 @@ mod web {
             self.link.take(buf.len() * 2, &mut self.bytes);
             Ok(cs8(&self.bytes, buf))
         }
-        fn sample_rates(&self) -> Vec<f64> {
+        fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+        vec![hackrf::RANGE]
+    }
+    fn sample_rates(&self) -> Vec<f64> {
             SAMPLE_RATES.to_vec()
         }
         fn settings(&self) -> Value {
@@ -370,6 +373,9 @@ impl Device for native::HackRfDevice {
             self.pos += take * 2;
         }
         Ok(n)
+    }
+    fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+        vec![hackrf::RANGE]
     }
     fn sample_rates(&self) -> Vec<f64> {
         SAMPLE_RATES.to_vec()

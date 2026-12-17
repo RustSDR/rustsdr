@@ -201,7 +201,9 @@ impl Session {
             Command::OpenDevice { driver, id } => {
                 self.remove_channels();
                 let plugin = self.registry.device(&driver).ok_or_else(|| Error::NotFound(format!("device plugin {driver}")))?;
-                let dev: Box<dyn Device> = Box::new(converter::Converter::new(plugin.open(&DeviceInfo { driver, label: id.clone(), id })?));
+                // Outermost, the range check: a frequency the radio cannot reach (after the
+                // converter's shift) is refused before the radio is touched, also by tools it is lent to.
+                let dev: Box<dyn Device> = Box::new(sdr_core::InRange(Box::new(converter::Converter::new(plugin.open(&DeviceInfo { driver, label: id.clone(), id })?))));
                 let info = dev.info().clone();
                 self.device = Some(dev);
                 self.lent = false;
@@ -308,7 +310,7 @@ impl Session {
 
     fn emit_caps(&mut self) {
         if let Some(d) = &self.device {
-            self.events.push(Event::DeviceCaps { sample_rates: d.sample_rates(), settings: d.settings() });
+            self.events.push(Event::DeviceCaps { sample_rates: d.sample_rates(), settings: d.settings(), frequency_ranges: d.frequency_ranges() });
         }
     }
 

@@ -228,6 +228,11 @@ mod native {
             }
             Ok(buf.len())
         }
+        fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+            // shortcut: rtl_tcp does not say if it is a Blog V4, so its HF up-conversion (from 0.5 MHz)
+            // is refused below 24 MHz on an R82xx; send the model in the header if that matters.
+            sdr_dev_rtlsdr::frequency_ranges(&self.settings.tuner, false, self.settings.direct_sampling)
+        }
         fn sample_rates(&self) -> Vec<f64> {
             SAMPLE_RATES.to_vec()
         }

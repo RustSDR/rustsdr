@@ -70,6 +70,7 @@ api! {
     SoapySDRDevice_getSampleRateRange: fn(*const SoapyDevice, c_int, usize, *mut usize) -> *mut Range;
     SoapySDRDevice_setBandwidth: fn(*mut SoapyDevice, c_int, usize, f64) -> c_int;
     SoapySDRDevice_getBandwidthRange: fn(*const SoapyDevice, c_int, usize, *mut usize) -> *mut Range;
+    SoapySDRDevice_getFrequencyRange: fn(*const SoapyDevice, c_int, usize, *mut usize) -> *mut Range;
 }
 
 /// The first candidate that loads, has a supported ABI and every symbol.
@@ -131,6 +132,8 @@ pub struct SoapyDev {
     rate: f64,
     freq: f64,
     rates: Vec<f64>,
+    /// Where it tunes (min, max) Hz, as the SoapySDR driver reports it.
+    tunes: Vec<(f64, f64)>,
     gain: Range,
     settings: Settings,
 }
@@ -164,6 +167,7 @@ pub fn open(api: Option<&'static Api>, info: &DeviceInfo) -> Result<SoapyDev> {
         rate: 0.0,
         freq: 0.0,
         rates: Vec::new(),
+        tunes: Vec::new(),
         gain: Range { min: 0.0, max: 0.0, step: 0.0 },
         settings: Settings { tuner: format!("{driver} via SoapySDR"), ..Default::default() },
     };
@@ -177,6 +181,8 @@ pub fn open(api: Option<&'static Api>, info: &DeviceInfo) -> Result<SoapyDev> {
         }
         let mut n = 0;
         d.rates = rates_from_ranges(&take_ranges(api, (api.SoapySDRDevice_getSampleRateRange)(dev, RX, 0, &mut n), n));
+        let mut n = 0;
+        d.tunes = take_ranges(api, (api.SoapySDRDevice_getFrequencyRange)(dev, RX, 0, &mut n), n).iter().map(|r| (r.min, r.max)).filter(|(lo, hi)| hi > lo).collect();
         d.gain = (api.SoapySDRDevice_getGainRange)(dev, RX, 0);
         d.settings.gains_db = gain_steps(d.gain);
         d.settings.has_auto_gain = (api.SoapySDRDevice_hasGainMode)(dev, RX, 0);
@@ -262,6 +268,9 @@ impl Device for SoapyDev {
     }
     fn frequency(&self) -> f64 {
         self.freq
+    }
+    fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+        self.tunes.clone()
     }
     fn set_frequency(&mut self, hz: f64) -> Result<()> {
         self.check(unsafe { (self.api.SoapySDRDevice_setFrequency)(self.dev, RX, 0, hz, null()) }, "tuning")?;

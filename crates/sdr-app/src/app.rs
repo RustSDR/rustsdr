@@ -82,6 +82,8 @@ pub(crate) struct Rig {
     pub(crate) engine: EngineHandle,
     pub(crate) audio: Option<sdr_audio::AudioOut>,
     pub(crate) sample_rates: Vec<f64>,
+    /// Where the radio can tune, Hz (empty: not known).
+    pub(crate) frequency_ranges: Vec<(f64, f64)>,
     pub(crate) dev_settings: serde_json::Value,
     pub(crate) device: Option<DeviceInfo>,
     pub(crate) running: bool,
@@ -155,6 +157,7 @@ impl Rig {
             engine,
             audio: None,
             sample_rates: Vec::new(),
+            frequency_ranges: Vec::new(),
             dev_settings: serde_json::Value::Null,
             device: None,
             running: false,
@@ -623,9 +626,23 @@ impl App {
             .send(Command::SetChannelOffset { id, offset_hz });
     }
 
+    /// Whether the radio can reach `hz`; if not, tells the user its range (and nothing is tuned).
+    pub(crate) fn reachable(&mut self, hz: f64) -> bool {
+        let r = &self.rig.frequency_ranges;
+        if r.is_empty() || r.iter().any(|&(lo, hi)| (lo..=hi).contains(&hz)) {
+            return true;
+        }
+        let range = sdr_core::describe_ranges(r);
+        self.toast(format!("{} is not possible on this radio: it receives {range}", fmt_hz(hz)), true);
+        false
+    }
+
     /// Tune the selected VFO to an absolute frequency.
     pub(crate) fn tune_to(&mut self, hz: f64) {
         let Some(id) = self.rig.selected else { return };
+        if !self.reachable(hz) {
+            return;
+        }
         let off = hz - self.rig.center_hz;
         if off.abs() < self.rig.rate / 2.0 {
             self.set_offset(id, off);
@@ -656,6 +673,9 @@ impl App {
             return self.tune_to(hz);
         }
         let side = (self.rig.rate / 4.0).max(CLEAR);
+        if !self.reachable(hz - side) {
+            return;
+        }
         self.rig.engine.send(Command::SetFrequency { hz: hz - side });
         self.set_offset(id, side);
         self.rig.view.center = 0.0;
@@ -778,8 +798,10 @@ impl App {
             Event::DeviceCaps {
                 sample_rates,
                 settings,
+                frequency_ranges,
             } => {
                 self.rig.sample_rates = sample_rates;
+                self.rig.frequency_ranges = frequency_ranges;
                 self.rig.dev_settings = settings;
             }
             Event::DeviceClosed => {
@@ -788,6 +810,7 @@ impl App {
                 }
                 self.rig.device = None;
                 self.rig.sample_rates.clear();
+                self.rig.frequency_ranges.clear();
                 self.rig.dev_settings = serde_json::Value::Null;
                 self.rig.channels.clear();
                 self.rig.selected = None;
@@ -2128,6 +2151,12 @@ impl App {
         let mut hand_ppm = None;
         let mut changed = false;
         egui::Grid::new("receiver").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+            if !self.rig.frequency_ranges.is_empty() {
+                ui.label("Tunes");
+                ui.label(sdr_core::describe_ranges(&self.rig.frequency_ranges))
+                    .on_hover_text("Where this radio can tune (with the converter's shift). Other frequencies are refused with a message, and the radio is not retuned.");
+                ui.end_row();
+            }
             if !self.rig.sample_rates.is_empty() {
                 ui.label("View width").on_hover_text(VIEW_WIDTH_TIP);
                 egui::ComboBox::from_id_salt("rate").selected_text(fmt_hz(self.rig.rate)).show_ui(ui, |ui| {

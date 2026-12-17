@@ -171,6 +171,13 @@ Every rtl-sdr.com tutorial the user listed was read. Status: ✅ built (Round 10
 From the plan the project started with. Open items from it are in
 TODO.md; finished task lists are in git history.
 
+**Every radio has a tuning range**
+- `Device::frequency_ranges` (empty: not known) comes from each driver: the RTL-SDR's tuner and direct
+  sampling, HackRF, MSi2500, the SoapySDR driver's own ranges, rtl_tcp by its tuner, the demo radio. The
+  session wraps the opened radio in `sdr_core::InRange` outside the converter, so every path (the app,
+  MCP, rigctl, tools the radio is lent to) gets "X MHz is not possible on <radio>: it receives …" before
+  the radio is touched. `Event::DeviceCaps` carries the ranges; the app checks them first and shows a toast.
+
 **The radio is handed out in one place**
 - `Loans` in `sdr-app/src/engine.rs` lends the open radio to one tool at a time (a sweep needs it alone); the session
   idles until it is back, and commands sent meanwhile wait there and are replayed in order. A tool is a `RadioJob` the

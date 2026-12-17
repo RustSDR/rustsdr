@@ -424,6 +424,7 @@ mod tests {
         r.update(&Event::DeviceCaps {
             sample_rates: vec![],
             settings: json!({"gain_db": 20.0, "gains_db": [0.0], "ppm": 0}),
+            frequency_ranges: vec![],
         });
         r.update(&Event::ChannelAdded { id: 3, plugin: "radio".into(), offset_hz: 200e3, settings: json!({"mode": "Wfm", "bandwidth_hz": 200000.0, "volume": 1.0, "squelch_db": null}) });
         r

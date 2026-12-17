@@ -192,6 +192,9 @@ mod native {
             }
             Ok(n)
         }
+        fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+            vec![msi::RANGE]
+        }
         fn sample_rates(&self) -> Vec<f64> {
             SAMPLE_RATES.to_vec()
         }
