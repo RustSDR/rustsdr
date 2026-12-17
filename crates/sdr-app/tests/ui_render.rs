@@ -36,10 +36,27 @@ fn harness_sized(open: Option<&str>, size: (f32, f32)) -> Harness<'static, App> 
         *n += 1;
         SLOT.set(Some(Slot));
     }
+    let wait = open.is_some();
     let open = open.map(str::to_string);
-    Harness::builder()
+    let mut h = Harness::builder()
         .with_size(eframe::egui::Vec2::new(size.0, size.1))
-        .build_eframe(move |cc| App::new(cc, Options { open, audio: false }))
+        .build_eframe(move |cc| App::new(cc, Options { open, audio: false }));
+    // The source opens on the engine thread. Until it has a receiver and a first spectrum the
+    // side panel says "Waiting for the source…", and when they arrive the layout shifts; a slow
+    // machine (CI) would otherwise click into that change. A source that never opens is left to
+    // the test to report.
+    if wait {
+        for _ in 0..1500 {
+            h.step();
+            let s = h.state();
+            if !s.centre_and_offset().1.is_nan() && !s.shown_spectrum().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        run_for(&mut h, 200);
+    }
+    h
 }
 
 /// Steps frames while the real-time DSP thread produces data.
@@ -1231,7 +1248,7 @@ fn calibration_finds_the_demo_offset() {
         (seen - 10.0).abs() < 1.0 && spread < 0.5,
         "seen {seen:+.2} ppm ±{spread:.2}"
     );
-    assert!(h.query_by_label("Save +0 ppm for this dongle").is_some());
+    assert!(wait_until(&mut h, |h| h.query_by_label("Save +0 ppm for this dongle").is_some()), "no Save button");
     h.get_by_label("Save +0 ppm for this dongle").click();
     run_for(&mut h, 20);
     assert!(

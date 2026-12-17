@@ -54,6 +54,10 @@ opt-level = 3
 [profile.dev.package.sdr-session]
 opt-level = 3
 
+# GNSS acquisition correlates 10 ms windows and tracking runs per code period, in real time.
+[profile.dev.package.sdr-ch-gnss]
+opt-level = 3
+
 # FCCH/SCH/BCCH demodulation and the LTE PSS search run in real time; their tests decode seconds of IQ.
 [profile.dev.package.sdr-ch-cellscan]
 opt-level = 3
