@@ -60,6 +60,9 @@ fn parse(v: Value) -> Result<Settings> {
 }
 
 type Batch = (f64, Vec<Decoded>);
+/// A period to decode: its start (UTC), its audio, the submode and the decoder options.
+#[cfg(not(target_arch = "wasm32"))]
+type Period = (f64, Vec<f32>, Submode, Options);
 
 pub struct Js8 {
     settings: Settings,
@@ -81,6 +84,10 @@ pub struct Js8 {
     recent: Vec<(f64, Decoded)>,
     #[cfg(not(target_arch = "wasm32"))]
     done: (std::sync::mpsc::Sender<Batch>, std::sync::mpsc::Receiver<Batch>),
+    /// Periods waiting for this channel's decoder thread: one thread, so they decode in order
+    /// (a message spans periods; its header frame must reach the reassembler first).
+    #[cfg(not(target_arch = "wasm32"))]
+    work: Option<std::sync::mpsc::Sender<Period>>,
     #[cfg(target_arch = "wasm32")]
     done: Vec<Batch>,
 }
@@ -108,6 +115,8 @@ impl Js8 {
             real: 0,
             #[cfg(not(target_arch = "wasm32"))]
             done: std::sync::mpsc::channel(),
+            #[cfg(not(target_arch = "wasm32"))]
+            work: None,
             #[cfg(target_arch = "wasm32")]
             done: Vec::new(),
         })
@@ -124,9 +133,21 @@ impl Js8 {
         let opts = Options { min_hz: 100.0, max_hz: AUDIO_TOP_HZ - mode.bandwidth() };
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // A period takes up to a few hundred ms to decode: keep it off the DSP thread.
-            let tx = self.done.0.clone();
-            std::thread::spawn(move || tx.send((utc, js8::decode(&audio, mode, &opts))));
+            // A period takes up to a few hundred ms to decode: keep it off the DSP thread. The
+            // thread ends when the channel is dropped (its queue closes).
+            let done = self.done.0.clone();
+            let work = self.work.get_or_insert_with(|| {
+                let (tx, rx) = std::sync::mpsc::channel::<Period>();
+                std::thread::spawn(move || {
+                    for (utc, audio, mode, opts) in rx {
+                        if done.send((utc, js8::decode(&audio, mode, &opts))).is_err() {
+                            break;
+                        }
+                    }
+                });
+                tx
+            });
+            _ = work.send((utc, audio, mode, opts));
         }
         // shortcut: no threads in the browser, so decode inline; move to a web worker if it stutters.
         #[cfg(target_arch = "wasm32")]

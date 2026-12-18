@@ -1392,9 +1392,12 @@ fn assistant_controls_the_app_over_mcp() {
         }
         let tuned = call("tune", json!({ "frequency_hz": 100.2e6, "mode": "wfm" }));
         assert_eq!(tuned["isError"], false, "{tuned}");
-        let mut ps = String::new();
-        for _ in 0..60 {
-            let r = call("read_events", json!({ "kinds": ["rds"] }));
+        // Paged with the cursor, as a client should: without it every call returns the oldest 100,
+        // which on a slow machine are all partial RDS updates from before the name was complete.
+        let (mut ps, mut since) = (String::new(), 0);
+        for _ in 0..120 {
+            let r = call("read_events", json!({ "kinds": ["rds"], "since": since }));
+            since = r["structuredContent"]["next"].as_u64().unwrap_or(since);
             if let Some(p) = r["structuredContent"]["events"].as_array().unwrap().iter().rev().find_map(|e| e["data"]["ps"].as_str()) {
                 ps = p.trim().to_string();
             }
