@@ -151,6 +151,8 @@ pub(crate) struct Rig {
     /// The Sweep tab: room sweep, a place's normal, TETRA getting closer.
     pub(crate) sweep: crate::ui::sweep::RoomSweep,
     pub(crate) calibrate: crate::ui::calibrate::Calibrate,
+    /// The radio as it was before a tool took it: back when the last one lets go (`ui::radio_use`).
+    pub(crate) radio_before: Option<crate::ui::radio_use::Before>,
     /// The last minute of raw IQ, for marking a signal in the waterfall afterwards.
     pub(crate) mark: crate::ui::mark::RigMark,
     pub(crate) rec: crate::ui::record::Recorder,
@@ -213,6 +215,7 @@ impl Rig {
             activity: Default::default(),
             sweep: Default::default(),
             calibrate: Default::default(),
+            radio_before: None,
         }
     }
 
@@ -561,6 +564,27 @@ impl App {
 
     /// The radio's centre and the selected receiver's offset in Hz (for UI tests).
     #[doc(hidden)]
+    pub fn receiver_mode_and_width(&self) -> Option<(String, f64)> {
+        self.selected_channel().map(|c| (format!("{:?}", c.settings.mode), c.settings.bandwidth_hz))
+    }
+
+    /// Starts a decoder by id, or stops the running one with `None`.
+    #[doc(hidden)]
+    pub fn run_decoder(&mut self, id: Option<&str>) {
+        match id.and_then(crate::ui::decoders::def) {
+            Some(d) => self.start_decoder(d.id),
+            None if id == Some("adsb") => self.start_adsb(),
+            None => self.stop_decoders(),
+        }
+    }
+
+    /// What is using the radio, by name (`ui::radio_use`).
+    #[doc(hidden)]
+    pub fn radio_in_use(&self) -> Vec<String> {
+        self.radio_users().into_iter().map(|u| u.1).collect()
+    }
+
+    #[doc(hidden)]
     pub fn centre_and_offset(&self) -> (f64, f64) {
         (self.rig.center_hz, self.selected_channel().map_or(f64::NAN, |c| c.offset_hz))
     }
@@ -892,8 +916,12 @@ impl App {
                 }
             }
             Event::ChannelAdded { id, plugin, .. } if plugin == "adsb" => {
-                self.rig.adsb = Some(id);
-                self.rig.adsb_pending = false;
+                if std::mem::take(&mut self.rig.adsb_pending) {
+                    self.rig.adsb = Some(id);
+                } else {
+                    // Stopped before its channel appeared.
+                    self.rig.engine.send(Command::RemoveChannel { id });
+                }
             }
             Event::ChannelAdded { id, plugin, .. } if plugin == "analyser" => {
                 self.on_analyser_added(id)
@@ -1463,9 +1491,37 @@ impl App {
             }
 
             ui.add_space(12.0);
-            self.signal_meter(ui);
+            // Meter and volume share what the buttons on the right leave (measured last frame), so
+            // in a narrow window they shrink instead of being drawn over each other.
+            let right_id = egui::Id::unique("top bar right width");
+            let right_w = ui.ctx().data(|d| d.get_temp::<f32>(right_id)).unwrap_or(110.0);
+            let spare = ui.available_width() - right_w - 60.0;
+            let meter_w = (spare * 0.55).clamp(60.0, 200.0);
+            self.signal_meter(ui, meter_w);
+            ui.spacing_mut().slider_width = (spare - meter_w).clamp(40.0, 150.0);
+            if self.decoder_muting_selected().is_some() {
+                // Keep the demod silent for as long as the decoder runs: a retune, the slider
+                // or M can leave a stray volume, so force it back here every frame.
+                if let Some(c) = self.selected_channel().filter(|c| c.settings.volume != 0.0) {
+                    let (id, mut s) = (c.id, c.settings.clone());
+                    s.volume = 0.0;
+                    self.send_settings(id, s);
+                }
+                ui.add(egui::Label::new(RichText::new("🔇").size(16.0)).sense(Sense::hover())).on_hover_text("Muted while a decoder is receiving on this frequency. Stop the decoder in the Decode tab to hear the radio again.");
+            } else if let Some(c) = self.selected_channel() {
+                let (id, mut s) = (c.id, c.settings.clone());
+                let (speaker, mute_tip) = if s.volume == 0.0 { ("🔇", "Unmute the selected receiver, back to its previous volume. (M)") } else { ("🔊", "Mute the selected receiver. Other receivers keep playing. (M)") };
+                if ui.add(egui::Button::new(RichText::new(speaker).size(16.0)).frame(false)).on_hover_text(mute_tip).clicked() {
+                    self.toggle_mute();
+                }
+                if ui.add(egui::Slider::new(&mut s.volume, 0.0..=2.0).show_value(false)).on_hover_text("Volume of the selected receiver (up to 200 %). Each receiver has its own volume, so you can balance several signals. M mutes.").changed() {
+                    self.rig.muted_volume = None;
+                    self.send_settings(id, s);
+                }
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let right = ui.max_rect().right();
                 ui.add_space(6.0);
                 if theme::named(ui.add(egui::Button::new(RichText::new("?").size(15.0).strong()).min_size(Vec2::splat(30.0))).on_hover_text("How the screen works, the modes, and every keyboard and mouse shortcut. (? or F1)"), "Help").clicked() {
                     self.show_help = !self.show_help;
@@ -1486,38 +1542,20 @@ impl App {
                     }
                 });
                 theme::named(menu.response.on_hover_text(format!("Sound output: {current}.\nClick to choose the speakers or headphones. Applies to every tab.")), "Sound output");
-                if self.decoder_muting_selected().is_some() {
-                    // Keep the demod silent for as long as the decoder runs: a retune, the slider
-                    // or M can leave a stray volume, so force it back here every frame.
-                    if let Some(c) = self.selected_channel().filter(|c| c.settings.volume != 0.0) {
-                        let (id, mut s) = (c.id, c.settings.clone());
-                        s.volume = 0.0;
-                        self.send_settings(id, s);
-                    }
-                    ui.add(egui::Label::new(RichText::new("🔇").size(16.0)).sense(Sense::hover())).on_hover_text("Muted while a decoder is receiving on this frequency. Stop the decoder in the Decode tab to hear the radio again.");
-                } else if let Some(c) = self.selected_channel() {
-                    let (id, mut s) = (c.id, c.settings.clone());
-                    let (speaker, mute_tip) = if s.volume == 0.0 { ("🔇", "Unmute the selected receiver, back to its previous volume. (M)") } else { ("🔊", "Mute the selected receiver. Other receivers keep playing. (M)") };
-                    if ui.add(egui::Slider::new(&mut s.volume, 0.0..=2.0).show_value(false)).on_hover_text("Volume of the selected receiver (up to 200 %). Each receiver has its own volume, so you can balance several signals. M mutes.").changed() {
-                        self.rig.muted_volume = None;
-                        self.send_settings(id, s);
-                    }
-                    if ui.add(egui::Button::new(RichText::new(speaker).size(16.0)).frame(false)).on_hover_text(mute_tip).clicked() {
-                        self.toggle_mute();
-                    }
-                }
+                let w = right - ui.min_rect().left();
+                ui.ctx().data_mut(|d| d.insert_temp(right_id, w));
             });
         });
     }
 
     /// Horizontal signal meter in dBFS. Click to set the squelch at that level.
-    fn signal_meter(&mut self, ui: &mut egui::Ui) {
+    fn signal_meter(&mut self, ui: &mut egui::Ui, width: f32) {
         let Some(c) = self.selected_channel() else {
             return;
         };
         let (id, level, open, mut s) = (c.id, c.level_db, c.squelch_open, c.settings.clone());
         let (lo, hi) = (-120.0f32, 0.0f32);
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(200.0, 30.0), Sense::click_and_drag());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click_and_drag());
         let p = ui.painter_at(rect);
         let bar = egui::Rect::from_min_max(
             egui::pos2(rect.left(), rect.top() + 4.0),
@@ -1906,6 +1944,8 @@ impl App {
         if self.rig.dec.running.is_some() {
             self.stop_decoder();
         }
+        // Scans, calibration, satellite following: the rest of `ui::radio_use`.
+        self.stop_radio_users();
     }
 
     /// Searchable list of well-known channels; picking one tunes the selected VFO.
@@ -2052,6 +2092,7 @@ impl App {
             self.send_settings(id, s);
         }
         self.tune_to(preset.hz);
+        self.keep_radio_here();
         if let Some(d) = preset.decoder.as_deref().and_then(crate::ui::decoders::def) {
             self.start_decoder(d.id);
             self.tune_to(preset.hz); // the decoder tunes to its own band first
@@ -2348,6 +2389,7 @@ impl App {
                     self.show_decoder = true;
                 }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                self.radio_use_status(ui);
                 let hints: &[(&str, &str, &str)] = if self.rig.device.is_some() {
                     &[
                         ("Click", "tune", "Click a signal in the spectrum or waterfall to tune the selected receiver to it. Clicking another receiver selects it."),
@@ -3320,6 +3362,7 @@ impl eframe::App for App {
         self.fpv_poll();
         self.dvscan_poll();
         self.chanscan_poll();
+        self.radio_use_poll();
         self.record_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.emissions_frame(&ctx);

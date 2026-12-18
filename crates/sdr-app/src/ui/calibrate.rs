@@ -163,6 +163,7 @@ impl App {
     }
 
     fn start_measuring(&mut self) {
+        self.claim_radio("calibrate");
         let f_true = self.rig.calibrate.freq_mhz * 1e6;
         let (half, want) = if self.rig.calibrate.wide {
             (100e3, SECONDS_FM)
@@ -321,6 +322,17 @@ impl App {
         if ui.button("Open the mast measurement").clicked() {
             self.start_decoder("cellscan");
         }
+    }
+}
+
+impl Calibrate {
+    /// A measurement is running (`ui::radio_use`).
+    pub(super) fn measuring(&self) -> bool {
+        self.run.is_some()
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.run = None;
     }
 }
 

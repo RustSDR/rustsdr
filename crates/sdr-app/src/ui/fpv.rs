@@ -128,6 +128,7 @@ impl App {
                     .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
                     .clicked()
                 {
+                    self.claim_radio("atv");
                     let st = &mut self.rig.dec.fpv;
                     st.found.clear();
                     st.note = "Sweeping…".into();
@@ -348,5 +349,13 @@ mod rec {
             assert!(dir.join("frame-000001.png").exists());
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+}
+
+/// The flag that stops the FPV band scan, while it runs (`ui::radio_use`).
+#[cfg(not(target_arch = "wasm32"))]
+impl Fpv {
+    pub(super) fn scan_stop(&self) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.scan.as_ref().map(|r| &r.stop)
     }
 }

@@ -117,6 +117,7 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn dab_scan(&mut self) {
+        self.claim_radio("dab");
         // DAB needs 2.048 MS/s or more; take a rate the plugin can resample from.
         let ok = |r: &f64| (2.046e6..=3.2e6).contains(r); // radios round 2.048 MS/s slightly down
         if !ok(&self.rig.rate)
@@ -149,5 +150,13 @@ impl App {
         if let Some(run) = &self.rig.dec.dab_scan.scan {
             run.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+}
+
+/// The flag that stops the ensemble scan, while it runs (`ui::radio_use`).
+#[cfg(not(target_arch = "wasm32"))]
+impl DabScan {
+    pub(super) fn scan_stop(&self) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.scan.as_ref().map(|r| &r.stop)
     }
 }

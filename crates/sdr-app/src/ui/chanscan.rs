@@ -84,8 +84,6 @@ impl App {
             let n: usize = shown.iter().map(|p| sdr_ch_radio::presets::count(p)).sum::<usize>().min(MAX);
             let why = if self.rig.selected.is_none() {
                 Some("Add a receiver first")
-            } else if self.rig.dec.running.is_some() {
-                Some("Stop the decoder first: the scan retunes the radio")
             } else {
                 (n == 0).then_some("No channels shown")
             };
@@ -93,6 +91,7 @@ impl App {
                 .on_hover_text(format!("Steps through the channels shown below (pick a group or search to narrow it), {DWELL_S} s each. It stops where a signal is above the noise, stays while it lasts and {HANG_S:.0} s after, then moves on."))
                 .on_disabled_hover_text(why.unwrap_or_default());
             if b.clicked() {
+                self.claim_radio("chanscan");
                 self.channels.scan = Some(ChanScan::new(shown));
             }
             return;

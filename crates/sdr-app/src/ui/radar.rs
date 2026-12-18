@@ -361,6 +361,7 @@ impl App {
     }
 
     fn radar_start(&mut self, src: Source) {
+        self.claim_radio("radar");
         self.radar_stop();
         let r = &mut self.radar;
         let stop = Arc::new(AtomicBool::new(false));
@@ -375,7 +376,7 @@ impl App {
         r.waterfall = Waterfall::default();
     }
 
-    fn radar_stop(&mut self) {
+    pub(super) fn radar_stop(&mut self) {
         if let Some(run) = &self.radar.run {
             run.stop.store(true, Ordering::Relaxed);
         }
@@ -391,6 +392,7 @@ impl App {
     /// Start radar: on the receiver's station if it is already in the chosen band, otherwise
     /// after stepping across the band for the strongest one.
     fn radar_go(&mut self) {
+        self.claim_radio("radar");
         let (lo, hi) = self.radar.illum.band();
         if let Some(hz) = self.radar_at().filter(|f| (lo..=hi).contains(f)) {
             return self.radar_single(hz);
@@ -754,6 +756,13 @@ impl App {
             self.radar_start(src);
         }
         });
+    }
+}
+
+impl Radar {
+    /// Stepping across the band, waiting to start, or running (`ui::radio_use`).
+    pub(super) fn busy(&self) -> bool {
+        self.run.is_some() || self.find.is_some() || self.start_at.is_some()
     }
 }
 

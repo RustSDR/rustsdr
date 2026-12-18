@@ -168,6 +168,17 @@ pub(crate) struct RoomSweep {
     names: Vec<Verdict>,
 }
 
+impl RoomSweep {
+    /// The room sweep and the band monitor are running (`ui::radio_use`).
+    pub(super) fn sweeping(&self) -> bool {
+        self.run.is_some()
+    }
+
+    pub(super) fn watching(&self) -> bool {
+        self.watch.is_some()
+    }
+}
+
 struct BandWatch {
     history: History,
     rule: Rising,
@@ -452,6 +463,7 @@ impl App {
         if self.rig.sweep.run.is_some() {
             return;
         }
+        self.claim_radio("sweep");
         self.stop_monitors();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -603,7 +615,8 @@ impl App {
             }
             return;
         }
-        // Starting stops every other user of the radio (decoders and monitors).
+        // Starting stops every other user of the radio (decoders, scans, monitors).
+        self.claim_radio("monitor");
         self.stop_decoders();
         if !self.monitor_fits() {
             // The previous sweep still has the radio: start once it is handed back.
@@ -1527,6 +1540,7 @@ impl App {
         }
         if let Some(hz) = find {
             // Also stops the room sweep (the radio comes back, then tunes there).
+            self.keep_radio_here();
             self.stop_monitors();
             let s = &mut self.rig.sweep;
             (s.find, s.find_level) = (Some(hz), None);

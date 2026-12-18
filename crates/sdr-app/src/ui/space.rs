@@ -347,7 +347,10 @@ impl App {
             SpaceAction::Unfollow => self.space.follow = None,
             // The current VFO frequency is the downlink: nudge it for Doppler without changing mode,
             // so weather-satellite modes (wxsat APT/LRPT) and any other mode keep their settings.
-            SpaceAction::Follow(hz) => self.space.follow = self.prefs.location.map(|_| hz),
+            SpaceAction::Follow(hz) => {
+                self.claim_radio("sat");
+                self.space.follow = self.prefs.location.map(|_| hz);
+            }
             SpaceAction::Tune(d) => {
                 let hz = d.hz;
                 if let Some(c) = self.selected_channel() {

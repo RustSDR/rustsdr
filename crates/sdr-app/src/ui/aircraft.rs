@@ -65,6 +65,7 @@ impl App {
             return;
         }
         if self.rig.adsb.is_none() {
+            self.claim_radio("adsb");
             // 2.4 MS/s where offered (more samples per pulse), else the slowest rate ≥ 2 MS/s.
             let rates = &self.rig.sample_rates;
             let rate = rates
@@ -109,6 +110,7 @@ impl App {
         if let Some(id) = self.rig.adsb.take() {
             self.rig.engine.send(Command::RemoveChannel { id });
         }
+        self.rig.adsb_pending = false; // a channel still on its way is removed when it comes
         self.rig.aircraft.clear();
         self.show_aircraft = false;
     }

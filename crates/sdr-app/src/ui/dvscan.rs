@@ -315,6 +315,7 @@ impl App {
                 .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
                 .clicked()
             {
+                self.claim_radio("digital");
                 self.rig.dec.dvscan.scanner = None;
                 let lent = self.rig.engine.lend_device();
                 let st = &mut self.rig.dec.dvscan;
@@ -452,6 +453,14 @@ mod survey {
         _ = dev.set_frequency(tuned);
         _ = tx.send(Msg::Done(Some(dev), err));
         ctx.request_repaint();
+    }
+}
+
+/// The flag that stops the survey, while it runs (`ui::radio_use`).
+#[cfg(not(target_arch = "wasm32"))]
+impl DvScan {
+    pub(super) fn survey_stop(&self) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.survey.as_ref().map(|r| &r.stop)
     }
 }
 

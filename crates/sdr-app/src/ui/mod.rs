@@ -30,6 +30,7 @@ pub mod nodes;
 pub mod radioid;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod radar;
+pub mod radio_use;
 pub mod rings;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scan;

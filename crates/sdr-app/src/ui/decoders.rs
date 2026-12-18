@@ -562,7 +562,11 @@ impl App {
 
     pub(crate) fn start_decoder(&mut self, id: &'static str) {
         let Some(d) = def(id) else { return };
-        self.stop_decoders();
+        self.claim_radio(id);
+        self.show_analysis = false;
+        if self.rig.dec.running.is_some() {
+            self.stop_decoder(); // the same decoder, restarted on another band
+        }
         if self.rig.selected.is_none() {
             self.add_vfo(0.0);
             self.toast("Added a receiver; press Start again once it appears", false);

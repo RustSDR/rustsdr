@@ -265,6 +265,7 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn dvbt_scan(&mut self) {
+        self.claim_radio("dvbt");
         // VHF band III (channels 5–12) and UHF 21–48, each swept as its own segment so a radio that
         // cannot reach VHF skips just that band.
         let band = |first: u32, last: u32, note: &str| {
@@ -295,5 +296,13 @@ impl App {
         if let Some(run) = &self.rig.dec.dvbt.scan {
             run.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+}
+
+/// The flag that stops the channel scan, while it runs (`ui::radio_use`).
+#[cfg(not(target_arch = "wasm32"))]
+impl Dvbt {
+    pub(super) fn scan_stop(&self) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.scan.as_ref().map(|r| &r.stop)
     }
 }

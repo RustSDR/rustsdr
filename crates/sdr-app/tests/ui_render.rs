@@ -2781,3 +2781,47 @@ fn disclaimer_asked_once() {
     assert!(h.query_by_label("Before you start").is_none(), "asked again after accepting");
     let _ = std::fs::remove_file(&log);
 }
+
+/// A tool borrows the radio and the listening receiver (GNSS retunes to 1575 MHz and sets NFM with
+/// a 2 MHz filter): when the last one stops, the radio is back where it was, so the next thing heard
+/// is the station you were on, not wideband noise.
+#[test]
+fn stopping_a_tool_gives_the_radio_back() {
+    let mut h = harness(Some("demo"));
+    let (before, at) = (h.state().receiver_mode_and_width().unwrap(), h.state().centre_and_offset());
+    h.state_mut().run_decoder(Some("gnss"));
+    run_for(&mut h, 300);
+    assert_eq!(h.state().receiver_mode_and_width().unwrap(), ("Nfm".to_string(), 2e6));
+    assert_ne!(h.state().centre_and_offset(), at);
+    // Switching tools keeps the first "before", not the one GNSS left.
+    h.state_mut().run_decoder(Some("aprs"));
+    run_for(&mut h, 300);
+    h.state_mut().run_decoder(None);
+    run_for(&mut h, 500);
+    assert_eq!(h.state().receiver_mode_and_width().unwrap(), before);
+    let now = h.state().centre_and_offset();
+    assert!((now.0 - at.0).abs() < 1.0 && (now.1 - at.1).abs() < 1.0, "{now:?} vs {at:?}");
+}
+
+/// One thing uses the radio at a time: starting aircraft (ADS-B) stops GPS, and the status bar
+/// says what has the radio.
+#[test]
+fn starting_a_tool_stops_the_one_using_the_radio() {
+    let mut h = harness(Some("demo"));
+    h.state_mut().run_decoder(Some("gnss"));
+    run_for(&mut h, 200);
+    assert_eq!(h.state().radio_in_use().len(), 1, "{:?}", h.state().radio_in_use());
+    h.state_mut().run_decoder(Some("adsb"));
+    run_for(&mut h, 200);
+    assert_eq!(h.state().radio_in_use(), ["Aircraft (ADS-B)"]);
+    use egui_kittest::kittest::Queryable;
+    h.get_by_label("Radio: Aircraft (ADS-B)");
+    h.get_by_label("Stop radio use").click();
+    run_for(&mut h, 500);
+    assert!(h.state().radio_in_use().is_empty(), "{:?}", h.state().radio_in_use());
+    // Stopped while still starting (its channel not added yet): it stays stopped.
+    h.state_mut().run_decoder(Some("adsb"));
+    h.state_mut().run_decoder(None);
+    run_for(&mut h, 500);
+    assert!(h.state().radio_in_use().is_empty(), "{:?}", h.state().radio_in_use());
+}

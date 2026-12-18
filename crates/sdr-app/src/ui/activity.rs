@@ -492,6 +492,7 @@ impl App {
             self.watch_add(lo, hi);
         }
         if let Some(hz) = tune {
+            self.keep_radio_here();
             if self.rig.activity.run.is_some() {
                 self.rig.activity.tune = Some(hz);
                 self.stop_activity();
