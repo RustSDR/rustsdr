@@ -2906,4 +2906,17 @@ fn calibration_on_fm_stations_needs_no_frequency() {
     let (seen, spread) = h.state().calibration_result().unwrap().unwrap();
     assert!((seen - 10.0).abs() < 1.5 && spread < 1.0, "seen {seen:+.2} ppm ±{spread:.2}");
     assert!(wait_until(&mut h, |h| h.query_by_label("Save +0 ppm for this dongle").is_some()), "no Save button");
+    // GPS L1: the decoder starts from here and waits for a position (the demo sends no orbits).
+    // Without a receiver the first press adds one, as on the Decode tab.
+    let waiting = (0..2).any(|_| {
+        if let Some(b) = h.query_by_label("Start the GPS decoder") {
+            b.scroll_to_me();
+        }
+        run_for(&mut h, 5);
+        if let Some(b) = h.query_by_label("Start the GPS decoder") {
+            b.click();
+        }
+        wait_until(&mut h, |h| h.query_by_label_contains("Waiting for a position fix").is_some())
+    });
+    assert!(waiting, "GPS section not waiting for a fix");
 }

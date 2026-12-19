@@ -286,6 +286,11 @@ impl Gnss {
             })
             .collect();
         let used = self.sats.iter().filter(|s| s.state().is_some()).count();
+        // With a fix, every satellite's Doppler is known: what is left over is the radio's own
+        // frequency error, the same for all of them (calibration).
+        let mut each: Vec<f64> = fix_pos.map_or(Vec::new(), |rx| self.sats.iter().filter_map(|s| s.doppler_error_ppm(&rx)).collect());
+        let n_freq = each.len();
+        let freq_ppm = freq_error_ppm(&mut each);
         let fix_json = match (&fix, fix_pos) {
             (Some(_), Some(p)) => {
                 let (lat, lon, alt) = pvt::ecef_to_geodetic(p[0], p[1], p[2]);
@@ -307,12 +312,54 @@ impl Gnss {
                 "hdop": fix.as_ref().map(|f| (f.hdop * 10.0).round() / 10.0),
                 "vdop": fix.as_ref().map(|f| (f.vdop * 10.0).round() / 10.0),
                 "clock_bias_m": fix.as_ref().map(|f| f.clock_bias.round()),
+                "freq_error_ppm": freq_ppm.map(|p| (p * 1000.0).round() / 1000.0),
+                "freq_error_n": freq_ppm.map(|_| n_freq),
             }
         })
     }
 }
 
+/// The Doppler (Hz) a receiver at rest at `rx` should see from a satellite that moves from
+/// `a` to `b` over one second (ECEF, so the receiver's own turn with the Earth is in it), on a
+/// carrier of `f` Hz: the range rate, plus the satellite clock's own rate.
+fn predicted_doppler(rx: &[f64; 3], a: &pvt::SvState, b: &pvt::SvState, f: f64) -> f64 {
+    let mid = [(a.pos[0] + b.pos[0]) / 2.0, (a.pos[1] + b.pos[1]) / 2.0, (a.pos[2] + b.pos[2]) / 2.0];
+    let los = [mid[0] - rx[0], mid[1] - rx[1], mid[2] - rx[2]];
+    let r = (los[0] * los[0] + los[1] * los[1] + los[2] * los[2]).sqrt();
+    let rate: f64 = (0..3).map(|i| (b.pos[i] - a.pos[i]) * los[i] / r).sum();
+    -rate * f / pvt::C + (b.clock - a.clock) * f
+}
+
+/// The median of each satellite's (measured − predicted) Doppler as ppm of its carrier: how far
+/// high the radio sees every signal. At least 4 satellites.
+fn freq_error_ppm(each: &mut [f64]) -> Option<f64> {
+    each.sort_by(f64::total_cmp);
+    (each.len() >= 4).then(|| each[each.len() / 2])
+}
+
 impl Sat {
+    fn sv_at(&self, t: f64) -> Option<pvt::SvState> {
+        Some(match self.ch.sys() {
+            Sys::Glonass => glonass::sv_state(self.glo_eph.as_ref()?, t),
+            _ => pvt::sv_state(self.eph.as_ref()?, t),
+        })
+    }
+
+    fn carrier_hz(&self) -> f64 {
+        match self.ch.sys() {
+            Sys::Glonass => glonass::BASE_HZ + glonass::offset_hz(self.id),
+            _ => 1_575_420_000.0,
+        }
+    }
+
+    /// This satellite's (measured − predicted) Doppler in ppm of its carrier, with a fix at `rx`.
+    fn doppler_error_ppm(&self, rx: &[f64; 3]) -> Option<f64> {
+        let (t, _) = self.state()?;
+        let f = self.carrier_hz();
+        let predicted = predicted_doppler(rx, &self.sv_at(t - 0.5)?, &self.sv_at(t + 0.5)?, f);
+        Some((self.ch.doppler_hz() - predicted) / f * 1e6)
+    }
+
     /// Transmit time (satellite clock) now, and the satellite's position and clock there, once
     /// both a time and an ephemeris have decoded (spec §8).
     fn state(&self) -> Option<(f64, pvt::SvState)> {
@@ -428,6 +475,22 @@ impl RxChannel for Gnss {
 
 #[cfg(test)]
 mod tests {
+    /// A satellite 20 000 km straight up, falling towards the receiver at 500 m/s: +2.6 kHz on
+    /// L1; one passing sideways: none. A radio 2 ppm low sees each 2 ppm of its carrier low.
+    #[test]
+    fn doppler_left_over_is_the_radio_error() {
+        use super::{freq_error_ppm, predicted_doppler, pvt::SvState};
+        let (rx, f) = ([6.371e6, 0.0, 0.0], 1_575_420_000.0);
+        let at = |x: f64, y: f64| SvState { pos: [x, y, 0.0], clock: 0.0 };
+        let down = predicted_doppler(&rx, &at(2.6371e7 + 250.0, 0.0), &at(2.6371e7 - 250.0, 0.0), f);
+        assert!((down - 500.0 * f / super::pvt::C).abs() < 0.01, "{down}");
+        let side = predicted_doppler(&rx, &at(2.6371e7, -250.0), &at(2.6371e7, 250.0), f);
+        assert!(side.abs() < 0.01, "{side}");
+        let mut each = vec![-2.01, -1.99, -2.0, -2.02, 15.0];
+        assert_eq!(freq_error_ppm(&mut each), Some(-2.0));
+        assert_eq!(freq_error_ppm(&mut [1.0, 2.0, 3.0]), None);
+    }
+
     use super::*;
     use pvt::geodetic_to_ecef;
 

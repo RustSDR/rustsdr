@@ -376,8 +376,10 @@ impl App {
             "calibrate",
             "🎯  Calibrate this radio",
             &mut open,
-            [460.0, 420.0],
-            |app, ui| app.calibrate_body(ui),
+            [460.0, 560.0],
+            |app, ui| {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| app.calibrate_body(ui));
+            },
         );
         if !open {
             self.rig.calibrate.open = false;
@@ -512,6 +514,40 @@ impl App {
         if ui.button("Open the mast measurement").clicked() {
             self.start_decoder("cellscan");
         }
+        ui.separator();
+        self.gps_calibration(ui, cur);
+    }
+}
+
+impl App {
+    /// GPS L1: once the GPS decoder has a position fix, every satellite's Doppler is known, and
+    /// what is left over is this radio's error.
+    fn gps_calibration(&mut self, ui: &mut egui::Ui, cur: i64) {
+        ui.label(RichText::new("3. GPS satellites (L1, 1575.42 MHz)").strong());
+        ui.add(egui::Label::new(RichText::new("Satellite clocks are atomic, and once the GPS decoder knows where you are it knows each satellite's Doppler: the rest is this radio's error, the same on every satellite. Needs an active GPS antenna (turn on Antenna power) with a view of the sky, and a radio that reaches 1575 MHz; the first position takes a minute or more.").small().color(theme::TEXT_DIM)).wrap());
+        if self.rig.dec.running != Some("gnss") {
+            if ui.button("Start the GPS decoder").clicked() {
+                self.start_decoder("gnss");
+                // Stay here to watch the result; its messages stay one click away (Decoded tab).
+                self.rig.dec.show = false;
+            }
+            return;
+        }
+        let clock = self.rig.dec.gnss.snapshot.as_ref().map(|p| p["clock"].clone()).unwrap_or_default();
+        let Some(seen) = clock["freq_error_ppm"].as_f64() else {
+            ui.label(RichText::new(format!("Waiting for a position fix… {} satellites tracked, {} usable", clock["n_tracked"].as_u64().unwrap_or(0), clock["n_used"].as_u64().unwrap_or(0))).color(theme::TEXT_DIM));
+            return;
+        };
+        let n = clock["freq_error_n"].as_u64().unwrap_or(0);
+        let new = cur - seen.round() as i64;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Clock error: {:+.2} ppm", -seen)).strong())
+                .on_hover_text(format!("The middle value of {n} satellites, each Doppler against the one its orbit and your position give. Updates every second."));
+            if ui.button(format!("Save {new:+} ppm for this dongle")).on_hover_text("Set the correction and apply it whenever this dongle is opened. Afterwards this should read near 0.").clicked() {
+                self.keep_correction(new, format!("GPS L1, {n} satellites"));
+                self.toast(format!("Correction {new:+} ppm kept for this dongle"), false);
+            }
+        });
     }
 }
 
