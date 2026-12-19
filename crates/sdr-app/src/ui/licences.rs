@@ -107,7 +107,11 @@ impl App {
             Some(Ok((found, total))) => {
                 egui::Grid::new("dk-register").num_columns(5).striped(true).spacing([12.0, 2.0]).show(ui, |ui| {
                     for l in found {
-                        ui.label(fmt_hz(l.freq_hz as f64));
+                        // A licence for a whole band shows the band.
+                        ui.label(match l.bandwidth_hz.filter(|b| *b >= 200_000) {
+                            Some(b) => format!("{}–{}", fmt_hz((l.freq_hz - b / 2) as f64), fmt_hz((l.freq_hz + b / 2) as f64)),
+                            None => fmt_hz(l.freq_hz as f64),
+                        });
                         ui.label(RichText::new(&l.licensee).strong());
                         ui.label(&l.service);
                         ui.label(match l.distance_km {
