@@ -2867,3 +2867,23 @@ fn a_decoder_mute_can_be_lifted() {
     run_for(&mut h, 300);
     assert_eq!(h.state().selected_volume(), 0.0);
 }
+
+/// Meshtastic on the demo radio: without a channel key the node's packets show as encrypted and
+/// the page says how to read them; one click adds the public LongFast channel and the decoder,
+/// restarted with it, reads the node's info, position and text.
+#[test]
+fn meshtastic_reads_with_the_public_channel_key() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    h.state_mut().run_decoder(Some("lora"));
+    let heard = (0..4).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains(": encrypted").next().is_some()));
+    assert!(heard, "no encrypted Meshtastic packet heard");
+    assert!(h.query_by_label_contains("No mesh channel keys yet").is_some(), "no hint about keys");
+    h.query_all_by_label("🔑  Decryption keys").next().unwrap().click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("➕  Public Meshtastic channel (LongFast)").is_some()), "no public channel button");
+    h.get_by_label("➕  Public Meshtastic channel (LongFast)").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Meshtastic · LongFast").is_some()), "channel not saved");
+    h.get_by_label("🔍  Decoded").click();
+    let read = (0..6).any(|_| wait_until(&mut h, |h| ["nodeinfo", "position", "Hello mesh"].iter().any(|w| h.query_all_by_label_contains(w).next().is_some())));
+    assert!(read, "nothing decrypted with the public key");
+}

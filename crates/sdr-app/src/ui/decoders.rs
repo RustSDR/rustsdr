@@ -207,7 +207,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "lora",
         title: "LoRa · Meshtastic · MeshCore",
-        what: "Off-grid text messages, positions and sensor data from Meshtastic and MeshCore mesh radios nearby. Messages are decoded on the channels whose key you enter (decoder settings; the published default keys too), others show as encrypted. Nodes that send their position appear on the map.",
+        what: "Off-grid text messages, positions and sensor data from Meshtastic and MeshCore mesh radios nearby. Messages are decoded on the channels whose key you enter in Decryption keys (one click adds the public default channels), others show as encrypted. Nodes that send their position appear on the map.",
         mode: Mode::Nfm,
         bandwidth_hz: 12_500.0,
     },
@@ -733,6 +733,13 @@ impl App {
         let settings = if matches!(id, "wmbus" | "zwave") {
             let mut s = settings;
             s["keys"] = self.key_settings(id);
+            s
+        } else if id == "lora" {
+            // Mesh channel keys the user entered, and the carrier (it corrects a drifting clock).
+            let mut s = settings;
+            s["meshtastic_keys"] = json!(self.mesh_keys("meshtastic"));
+            s["meshcore_keys"] = json!(self.mesh_keys("meshcore"));
+            s["rf_hz"] = json!(hz);
             s
         } else {
             settings
@@ -1881,6 +1888,7 @@ impl App {
             }
         };
         let ai_cfg = self.ai_ready().then(|| self.ai_config());
+        let no_mesh_keys = self.mesh_keys("meshtastic").is_empty() && self.mesh_keys("meshcore").is_empty();
         let (home, dial) = (
             self.prefs.location,
             self.rig
@@ -2157,6 +2165,7 @@ impl App {
         let mut picked: Option<Value> = None;
         // From the "Not decoded yet" list: a decoder to start, or a Markdown overview to save.
         let (mut start, mut export): (Option<&'static str>, Option<String>) = (None, None);
+        let mut open_keys = false;
         let pickable = matches!(id, "js8" | "ft8") && !cfg!(target_arch = "wasm32");
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match id {
             "wspr" => {
@@ -2409,6 +2418,12 @@ impl App {
                     };
                     ui.label(RichText::new(hint).color(theme::TEXT_DIM));
                 }
+                if id == "lora" && no_mesh_keys {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("No mesh channel keys yet: messages show only as \"encrypted\". Add the public channels (or your own) to read them.").color(theme::WARN));
+                        open_keys |= ui.button("🔑  Decryption keys").clicked();
+                    });
+                }
                 if id == "acars" {
                     ui.horizontal(|ui| {
                         ui.label("Filter");
@@ -2445,6 +2460,9 @@ impl App {
         }
         if let Some(id) = start {
             self.start_decoder(id);
+        }
+        if open_keys {
+            self.keys.show = true;
         }
         if let Some(md) = export {
             match crate::platform::save_file("undecoded-signals.md", md.as_bytes()) {

@@ -54,6 +54,9 @@ pub struct Settings {
     /// MeshCore group channels to decrypt: (channel name, base64 16-byte key). The public channel
     /// is `["Public", "izOH6cXN6mrJ5e26oRXNcg=="]`.
     pub meshcore_keys: Vec<(String, String)>,
+    /// The carrier frequency, Hz, when known: corrects the symbol drift of a transmitter whose
+    /// crystal is off (long packets at SF11 and SF12 fail without it).
+    pub rf_hz: Option<f64>,
 }
 
 impl Default for Settings {
@@ -65,6 +68,7 @@ impl Default for Settings {
             preset: Some("LongFast".into()),
             meshtastic_keys: Vec::new(),
             meshcore_keys: Vec::new(),
+            rf_hz: None,
         }
     }
 }
@@ -151,14 +155,12 @@ impl Lora {
             .map(|(channel, b64)| meshcore::Key::parse(channel, b64))
             .collect::<std::result::Result<_, _>>()
             .map_err(Error::InvalidArgument)?;
+        let mut rx = phy::Receiver::new(settings.sf, settings.sync_word, phy::ldro_needed(settings.sf, settings.bw_hz));
+        rx.clock = settings.rf_hz.filter(|f| *f > 0.0).map_or(0.0, |f| settings.bw_hz / f);
         Ok(Self {
             re: Resampler::new(input_rate, settings.bw_hz),
             im: Resampler::new(input_rate, settings.bw_hz),
-            rx: phy::Receiver::new(
-                settings.sf,
-                settings.sync_word,
-                phy::ldro_needed(settings.sf, settings.bw_hz),
-            ),
+            rx,
             settings,
             input_rate,
             keys,
@@ -265,6 +267,26 @@ mod tests {
             preamble: 8,
             crc: true,
         }
+    }
+
+    /// A Meshtastic LongFast-sized packet (SF11, 250 kHz, 60 bytes) from a transmitter whose
+    /// crystal is off: at 869.5 MHz, 20 ppm moves the carrier 17 kHz and shifts the packet's last
+    /// symbols about two and a half chips. Without the drift correction 10 ppm already failed.
+    #[test]
+    fn long_packets_from_a_drifting_clock() {
+        let (sf, bw, fs) = (11u8, 250e3, 1e6);
+        let payload: Vec<u8> = (0..60).map(|i| (i * 53 + 7) as u8).collect();
+        let t = Tx { preamble: 16, ..tx(sf, 1, bw) };
+        let mut failed = Vec::new();
+        for ppm in [0.0, 10.0, -10.0, 20.0, -20.0, 30.0, -30.0] {
+            let iq = t.iq_clock(&payload, fs, ppm * 1e-6 * 869.525e6, ppm, 0.02, 0.05, 0.0, 9);
+            let mut set = settings(sf, bw, 0x34);
+            set["rf_hz"] = json!(869.525e6);
+            if payloads(&run(set, fs, &iq)) != [hex(&payload)] {
+                failed.push(ppm);
+            }
+        }
+        assert!(failed.is_empty(), "not decoded at {failed:?} ppm");
     }
 
     /// Every SF and CR, with a carrier offset and a fractional timing offset, at a comfortable SNR.

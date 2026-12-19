@@ -110,8 +110,81 @@ impl App {
         Value::Object(out)
     }
 
-    /// Hand the saved keys to the running wM-Bus and Z-Wave decoders (every source).
+    /// Mesh channel keys the user saved for `net` ("meshtastic" or "meshcore"): (channel, base64).
+    pub(crate) fn mesh_keys(&self, net: &str) -> Vec<(String, String)> {
+        self.ai_keys.iter().filter_map(|(name, b64)| Some((name.strip_prefix(net)?.strip_prefix(':')?.to_string(), b64.clone()))).collect()
+    }
+
+    /// Meshtastic and MeshCore channels: the saved ones, one click for the public channels, and a
+    /// row to add another (channel name and its base64 key from the app's channel settings).
+    fn mesh_keys_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        theme::section(ui, "Mesh channels (Meshtastic, MeshCore)");
+        ui.label(RichText::new("LoRa mesh messages are encrypted per channel. The public default channels use published keys; add them to read what is sent there, and your own channel with the key your Meshtastic or MeshCore app shows (channel settings, base64).").small().color(theme::TEXT_DIM));
+        let mut changed = false;
+        for net in ["meshtastic", "meshcore"] {
+            for (channel, _) in self.mesh_keys(net) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} · {channel}", if net == "meshtastic" { "Meshtastic" } else { "MeshCore" })).strong());
+                    ui.label(RichText::new("•••• saved").color(theme::GOOD));
+                    if theme::named(ui.button("🗑").on_hover_text("Forget this channel key"), &format!("Forget {net} {channel}")).clicked() {
+                        self.ai_keys.remove(&format!("{net}:{channel}"));
+                        changed = true;
+                    }
+                });
+            }
+        }
+        ui.horizontal(|ui| {
+            for (net, channel, key, label) in [
+                ("meshtastic", "LongFast", "AQ==", "➕  Public Meshtastic channel (LongFast)"),
+                ("meshcore", "Public", "izOH6cXN6mrJ5e26oRXNcg==", "➕  Public MeshCore channel"),
+            ] {
+                let name = format!("{net}:{channel}");
+                if !self.ai_keys.contains_key(&name) && ui.button(label).on_hover_text("The default channel's key is published by the project; everyone on that channel can read it.").clicked() {
+                    self.ai_keys.insert(name, key.into());
+                    changed = true;
+                }
+            }
+        });
+        let t = &mut self.keys.typing;
+        ui.horizontal(|ui| {
+            let net = t.entry("mesh:net".into()).or_insert_with(|| "meshtastic".into());
+            egui::ComboBox::from_id_salt("mesh_net").selected_text(if net == "meshtastic" { "Meshtastic" } else { "MeshCore" }).show_ui(ui, |ui| {
+                ui.selectable_value(net, "meshtastic".into(), "Meshtastic");
+                ui.selectable_value(net, "meshcore".into(), "MeshCore");
+            });
+        });
+        let net = t["mesh:net"].clone();
+        let channel = t.entry("mesh:channel".into()).or_default().trim().to_string();
+        let key = t.entry("mesh:key".into()).or_default().trim().to_string();
+        let ok = if channel.is_empty() || key.is_empty() {
+            Err(String::new())
+        } else if net == "meshtastic" {
+            sdr_ch_lora::meshtastic::Key::parse(&channel, &key).map(|_| ())
+        } else {
+            sdr_ch_lora::meshcore::Key::parse(&channel, &key).map(|_| ())
+        };
+        ui.horizontal(|ui| {
+            theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("mesh:channel").unwrap()).hint_text("channel name").desired_width(140.0)), "Mesh channel name");
+            theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("mesh:key").unwrap()).password(true).hint_text("key, base64").desired_width(240.0)), "Mesh channel key");
+            if theme::named(ui.add_enabled(ok.is_ok(), egui::Button::new("Save")), "Save mesh channel key").clicked() {
+                self.ai_keys.insert(format!("{net}:{channel}"), key.clone());
+                t.remove("mesh:channel");
+                t.remove("mesh:key");
+                changed = true;
+            }
+            if let Err(e) = &ok && !e.is_empty() {
+                ui.label(RichText::new(e).small().color(theme::WARN));
+            }
+        });
+        changed
+    }
+
+    /// Hand the saved keys to the running wM-Bus and Z-Wave decoders (every source); a running
+    /// LoRa decoder restarts with the new mesh keys.
     fn send_keys(&mut self) {
+        if self.rig.dec.running == Some("lora") {
+            self.start_decoder("lora");
+        }
         let keys = [("wmbus", self.key_settings("wmbus")), ("zwave", self.key_settings("zwave"))];
         for rig in std::iter::once(&mut self.rig).chain(self.rigs.iter_mut().flatten()) {
             let Some((_, k)) = keys.iter().find(|(kind, _)| rig.dec.running == Some(*kind)) else { continue };
@@ -145,6 +218,12 @@ impl App {
                 .color(theme::TEXT_DIM),
         );
         ui.add_space(6.0);
+        if self.mesh_keys_ui(ui) {
+            if self.save_secrets().is_err() {
+                self.toast("Could not save the key file", true);
+            }
+            self.send_keys();
+        }
         // Heard this session, plus devices with a saved key that have not been heard yet.
         let mut rows: Vec<(String, String)> = self.keys.heard.keys().cloned().collect();
         for name in self.ai_keys.keys() {

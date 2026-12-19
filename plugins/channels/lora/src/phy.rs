@@ -64,6 +64,10 @@ pub struct Receiver {
     state: State,
     /// Recent strong search windows: (position, bin).
     hist: Vec<(u64, usize)>,
+    /// Bandwidth over carrier frequency, when the carrier is known: the transmitter's carrier and
+    /// chip clock come from one crystal, so a carrier off by `cfo` bins means its symbols drift by
+    /// `cfo × clock` chips each. 0: not known, no drift correction.
+    pub clock: f64,
 }
 
 /// Low data rate optimisation is mandatory when a symbol lasts longer than 16 ms.
@@ -92,6 +96,7 @@ impl Receiver {
             base: 0,
             state: State::Search { pos: 0 },
             hist: Vec::new(),
+            clock: 0.0,
         }
     }
 
@@ -318,8 +323,14 @@ impl Receiver {
             })
             .sum();
         let f_frac = rot.arg() / TAU;
-        let f = f_frac + ((e + b) / 2.0 - f_frac).round();
-        let d = e - f;
+        // With a drifting clock the grid offset grows by `slope` chips a window: `e` holds it at
+        // the preamble's middle `km`, `b` at the down-chirp `kw`; carry it forward to each.
+        let km = pre.iter().map(|p| p.0 as f64).sum::<f64>() / pre.len() as f64;
+        let rough = f_frac + ((e + b) / 2.0 - f_frac).round();
+        let slope = rough * self.clock;
+        let f = f_frac + ((e + b) / 2.0 + slope * (kw as f64 - km) / 2.0 - f_frac).round();
+        let slope = f * self.clock;
+        let d = e - f + slope * (kw as f64 - km);
         let down1 = (g0 + kw * n) as f64 - d;
         let sym = |at: f64| peak(&self.spectrum(at.floor() as u64, at - at.floor(), f, false)).0;
         let sw = self.sync_word as usize;
@@ -328,7 +339,7 @@ impl Receiver {
         {
             return Some(None);
         }
-        let x = down1 + 2.25 * nf;
+        let x = down1 + 2.25 * nf - 2.25 * slope;
         Some(Some((x.floor() as u64, x - x.floor(), f)))
     }
 
@@ -338,8 +349,12 @@ impl Receiver {
         let (n, sf, nu) = (self.n as u64, self.sf, self.n);
         let mut sig = 0.0f64;
         let mut noise = 0.0f64;
+        // A fast transmitter clock (positive offset) brings each symbol that share of a symbol early.
+        let drift = -cfo * self.clock;
         let mut demod = |i: usize| {
-            let s = self.spectrum(start + i as u64 * n, frac, cfo, false);
+            let at = frac + drift * i as f64;
+            let whole = at.floor();
+            let s = self.spectrum((start as i64 + i as i64 * n as i64 + whole as i64) as u64, at - whole, cfo, false);
             let (k, p, tot) = peak(&s);
             let nb = (tot - p) / (nu - 1) as f32;
             sig += (p - nb) as f64;
@@ -366,7 +381,7 @@ impl Receiver {
         let total = 2 * (len + 2 * has_crc as usize);
         let blocks = total.saturating_sub(sf - 7).div_ceil(sf_app);
         let n_sym = 8 + blocks * (4 + cr);
-        if start + n_sym as u64 * n + TAPS as u64 > self.end() {
+        if start + n_sym as u64 * n + TAPS as u64 + (drift.abs() * n_sym as f64).ceil() as u64 > self.end() {
             return Some(None);
         }
         let mut nibbles = nibs[5..].to_vec();
@@ -587,16 +602,25 @@ pub mod synth {
         /// Continuous-phase baseband at `fs`, starting `lead_s` in, with a carrier offset and AWGN
         /// (SNR measured in the LoRa bandwidth, signal power 1).
         #[allow(clippy::too_many_arguments)]
-        pub fn iq(
+        pub fn iq(&self, payload: &[u8], fs: f64, cfo_hz: f64, lead_s: f64, tail_s: f64, snr_db: f64, seed: u64) -> Vec<Complex32> {
+            self.iq_clock(payload, fs, cfo_hz, 0.0, lead_s, tail_s, snr_db, seed)
+        }
+
+        /// As [`Tx::iq`], from a transmitter whose clock runs `ppm` fast: its chips come that much
+        /// quicker (its carrier is off by the same share; pass that as `cfo_hz`).
+        #[allow(clippy::too_many_arguments)]
+        pub fn iq_clock(
             &self,
             payload: &[u8],
             fs: f64,
             cfo_hz: f64,
+            ppm: f64,
             lead_s: f64,
             tail_s: f64,
             snr_db: f64,
             seed: u64,
         ) -> Vec<Complex32> {
+            let chip_rate = self.bw * (1.0 + ppm * 1e-6);
             let nf = (1u64 << self.sf) as f64;
             // (start chip, length in chips, Some(symbol) for an upchirp / None for a downchirp)
             let mut segs: Vec<(f64, f64, Option<usize>)> = Vec::new();
@@ -614,7 +638,7 @@ pub mod synth {
             for s in self.symbols(payload) {
                 push(nf, Some(s));
             }
-            let dur = at / self.bw;
+            let dur = at / chip_rate;
             let total = ((lead_s + dur + tail_s) * fs) as usize;
             let sigma = (fs / self.bw / 10f64.powf(snr_db / 10.0) / 2.0).sqrt();
             let mut rng = seed.max(1);
@@ -630,7 +654,7 @@ pub mod synth {
                     let t = k as f64 / fs - lead_s;
                     let mut x = Complex32::default();
                     if t >= 0.0 && t < dur {
-                        let tau = t * self.bw;
+                        let tau = t * chip_rate;
                         while tau >= segs[seg].0 + segs[seg].1 {
                             seg += 1;
                         }
