@@ -2155,6 +2155,8 @@ impl App {
         }
         // A JS8/FT8 line clicked: reply to that station.
         let mut picked: Option<Value> = None;
+        // From the "Not decoded yet" list: a decoder to start, or a Markdown overview to save.
+        let (mut start, mut export): (Option<&'static str>, Option<String>) = (None, None);
         let pickable = matches!(id, "js8" | "ft8") && !cfg!(target_arch = "wasm32");
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match id {
             "wspr" => {
@@ -2277,11 +2279,16 @@ impl App {
                 }
                 if !st.raw.is_empty() {
                     theme::section(ui, "Not decoded yet");
-                    ui.label(RichText::new("Transmissions no decoder understood, grouped by kind. Click one to see its pulses and ask the AI what it could be.").small().color(theme::TEXT_DIM));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Transmissions no decoder understood, grouped by kind. Click one to see its pulses and ask the AI what it could be.").small().color(theme::TEXT_DIM));
+                        if ui.button("📝  Export all").on_hover_text("Save every group as one Markdown overview (timings, bits, frequency) to give to an AI yourself. Nothing is sent anywhere.").clicked() {
+                            export = Some(raw_markdown(&st.raw, dial, now));
+                        }
+                    });
                     // (description, newest time, count, newest payload), newest group first.
                     let mut groups: Vec<(String, f64, usize, &Value)> = Vec::new();
                     for (t, r) in &st.raw {
-                        let d = raw_kind(r);
+                        let d = raw_kind(r, dial);
                         match groups.iter_mut().find(|g| g.0 == d) {
                             Some(g) => g.2 += 1,
                             None => groups.push((d, *t, 1, r)),
@@ -2303,6 +2310,12 @@ impl App {
                             st.patterns.selected = (!open).then(|| d.clone());
                         }
                         if open {
+                            if let Some((what, decoder)) = likely(&r["frame"], dial.map(|f| f + r["freq_hz"].as_f64().unwrap_or(0.0))) {
+                                let title = def(decoder).map_or(decoder, |d| d.title);
+                                if ui.button(format!("▶  Start the {title} decoder")).on_hover_text(format!("Its bit rate, coding and frequency match {what}, which this decoder does not read.")).clicked() {
+                                    start = Some(decoder);
+                                }
+                            }
                             super::pattern::detail(ui, &mut st.patterns, d, r, *n, dial, ai_cfg.clone());
                         }
                     }
@@ -2430,6 +2443,16 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             self.tx_pick(&_p);
         }
+        if let Some(id) = start {
+            self.start_decoder(id);
+        }
+        if let Some(md) = export {
+            match crate::platform::save_file("undecoded-signals.md", md.as_bytes()) {
+                Ok(Some(at)) => self.toast(format!("Saved {at}"), false),
+                Ok(None) => {}
+                Err(e) => self.toast(e, true),
+            }
+        }
     }
 }
 
@@ -2538,14 +2561,76 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// One line describing an undecoded 433/868 MHz burst, the same for repeats of one kind of device.
-fn raw_kind(r: &Value) -> String {
+/// What an undecoded FSK frame probably is, from its bit rate, coding and carrier (Hz), and the
+/// decoder that reads it. Z-Wave (ITU-T G.9959): R1 9.6 kbit/s Manchester (19.2 kchip/s when read
+/// as NRZ), R2 40 kbit/s, R3 100 kbit/s; Wireless M-Bus (EN 13757-4): S mode 16.4 kbit/s
+/// Manchester at 868.3 MHz, T/C mode 100 kchip/s at 868.95 MHz.
+fn likely(f: &Value, hz: Option<f64>) -> Option<(&'static str, &'static str)> {
+    let (rate, hz) = (f["bitrate"].as_f64()?, hz?);
+    let manchester = f["manchester"].as_bool() == Some(true);
+    let near = |mhz: &[f64]| mhz.iter().any(|m| (hz - m * 1e6).abs() < 150e3);
+    let at = |r: f64| (rate / r - 1.0).abs() < 0.06;
+    const ZWAVE: [f64; 6] = [868.40, 868.42, 869.85, 908.40, 908.42, 916.00];
+    if near(&[868.95]) && at(100e3) && !manchester {
+        Some(("Wireless M-Bus T/C mode (a utility meter)", "wmbus"))
+    } else if near(&[868.30]) && at(16.384e3) && manchester {
+        Some(("Wireless M-Bus S mode (a utility meter)", "wmbus"))
+    } else if near(&ZWAVE) && ((at(9.6e3) && manchester) || (at(19.2e3) && !manchester)) {
+        Some(("Z-Wave R1 (9.6 kbit/s)", "zwave"))
+    } else if near(&ZWAVE) && at(40e3) && !manchester {
+        Some(("Z-Wave R2 (40 kbit/s)", "zwave"))
+    } else if near(&ZWAVE) && at(100e3) && !manchester {
+        Some(("Z-Wave R3 (100 kbit/s)", "zwave"))
+    } else {
+        None
+    }
+}
+
+/// Every undecoded group as one Markdown overview to give to an AI by hand: what was measured,
+/// how often, and the numbers (the same ones "Ask the AI" sends). `dial`: the receiver, Hz.
+fn raw_markdown(raw: &Raw, dial: Option<f64>, now: f64) -> String {
+    let mut groups: Vec<(String, f64, usize, &Value)> = Vec::new();
+    for (t, r) in raw {
+        let d = raw_kind(r, dial);
+        match groups.iter_mut().find(|g| g.0 == d) {
+            Some(g) => g.2 += 1,
+            None => groups.push((d, *t, 1, r)),
+        }
+    }
+    let mut md = String::from("# Undecoded radio transmissions\n\n");
+    md += &format!(
+        "Heard by RustSDR's 315/433/868 MHz decoder{} (receive-only). {} transmissions in {} groups that none of its decoders understood. \
+         For each group: what kind of device it is likely to be, how its bits are laid out, and what its fields mean where they can be read. \
+         Pulse lengths are in µs, alternating carrier on and off; FSK frames are the bytes after the sync word.\n",
+        dial.map_or(String::new(), |f| format!(" tuned to {:.4} MHz", f / 1e6)),
+        raw.len(),
+        groups.len()
+    );
+    for (i, (d, t, n, r)) in groups.iter().enumerate() {
+        let carrier = dial.map(|f| f + r["freq_hz"].as_f64().unwrap_or(0.0));
+        md += &format!("\n## {}. {d}\n\n", i + 1);
+        md += &format!("- Heard {n}×, the last {:.0} s before this export\n", (now - t).max(0.0));
+        if let Some(f) = carrier {
+            md += &format!("- Carrier {:.4} MHz\n", f / 1e6);
+        }
+        if let Some((what, _)) = likely(&r["frame"], carrier) {
+            md += &format!("- Bit rate, coding and frequency match {what}\n");
+        }
+        md += &format!("\n```json\n{}\n```\n", serde_json::to_string_pretty(&super::pattern::measurements(r, *n)).unwrap_or_default());
+    }
+    md
+}
+
+/// One line describing an undecoded 433/868 MHz burst, the same for repeats of one kind of device;
+/// what it probably is when its rate, coding and frequency say so. `dial`: the receiver, Hz.
+fn raw_kind(r: &Value, dial: Option<f64>) -> String {
     let f = &r["frame"];
     if let Some(rate) = f["bitrate"].as_f64() {
         let bytes = f["hex"].as_str().map_or(0, |h| h.len() / 2);
         let coding = if f["manchester"].as_bool() == Some(true) { "Manchester" } else { "NRZ" };
+        let hint = likely(f, dial.map(|d| d + r["freq_hz"].as_f64().unwrap_or(0.0))).map_or(String::new(), |(what, _)| format!(" · probably {what}"));
         // Lengths vary with repeats and noise at the end: bucket them so one device stays one line.
-        return format!("FSK {:.1} kbit/s {coding} · sync {} · ~{} bytes", rate / 1e3, f["sync"].as_str().unwrap_or("?"), (bytes + 4) / 8 * 8);
+        return format!("FSK {:.1} kbit/s {coding} · sync {} · ~{} bytes{hint}", rate / 1e3, f["sync"].as_str().unwrap_or("?"), (bytes + 4) / 8 * 8);
     }
     let n = r["pulses_us"].as_array().map_or(0, |p| p.len());
     let guess = r["guess"][0]["protocol"].as_str().filter(|_| r["guess"][0]["score"].as_u64().unwrap_or(0) >= 80);
@@ -2569,6 +2654,34 @@ pub(crate) fn decoder_receiver(old: &sdr_ch_radio::Settings) -> sdr_ch_radio::Se
 
 #[cfg(test)]
 mod tests {
+    /// Channels and decoders take their facts from the service catalogue: every built-in channel is
+    /// heard the way a service at its frequency says (its listen mode, with that width or one within
+    /// its occupied range), and every decoder card is backed by a service.
+    #[test]
+    fn undecoded_frames_name_z_wave_and_export_as_markdown() {
+        let frame = |rate: f64, manchester: bool| serde_json::json!({ "bitrate": rate, "manchester": manchester, "sync": "5555", "hex": "F0A1B2C3" });
+        let eu = Some(868.42e6);
+        assert_eq!(super::likely(&frame(9.5e3, true), eu).unwrap().1, "zwave");
+        assert_eq!(super::likely(&frame(19.1e3, false), eu).unwrap().0, "Z-Wave R1 (9.6 kbit/s)");
+        assert_eq!(super::likely(&frame(40e3, false), Some(908.42e6)).unwrap().0, "Z-Wave R2 (40 kbit/s)");
+        assert_eq!(super::likely(&frame(100e3, false), Some(868.95e6)).unwrap().1, "wmbus");
+        // Wrong rate, wrong place, or no frequency: no guess.
+        assert!(super::likely(&frame(126.9e3, false), eu).is_none());
+        assert!(super::likely(&frame(9.6e3, true), Some(433.92e6)).is_none());
+        assert!(super::likely(&frame(9.6e3, true), None).is_none());
+
+        let mut raw = super::Raw::new();
+        raw.push_back((1.0, serde_json::json!({ "frame": frame(9.6e3, true), "freq_hz": 0.0, "fsk": true })));
+        raw.push_back((2.0, serde_json::json!({ "frame": frame(9.6e3, true), "freq_hz": 0.0, "fsk": true })));
+        raw.push_back((3.0, serde_json::json!({ "pulses_us": [400, 800, 400, 1200], "freq_hz": 0.0 })));
+        let md = super::raw_markdown(&raw, eu, 10.0);
+        assert!(md.contains("3 transmissions in 2 groups"), "{md}");
+        assert!(md.contains("## 1. FSK 9.6 kbit/s Manchester · sync 5555 · ~8 bytes · probably Z-Wave R1"), "{md}");
+        assert!(md.contains("Heard 2×, the last 9 s before"), "{md}");
+        assert!(md.contains("## 2. pulses · 4 · unknown pattern"), "{md}");
+        assert_eq!(md.matches("```json").count(), 2);
+    }
+
     #[test]
     fn distances() {
         // Copenhagen – London ≈ 955 km; antipodes ≈ half the circumference.
