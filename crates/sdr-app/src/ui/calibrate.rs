@@ -6,6 +6,10 @@
 //! GSM/LTE mast through the cell-scanner card. The known-signal measurement averages the full
 //! spectrum for one second at a time and takes the power-weighted centre of the signal above the
 //! local noise floor, eight times; the spread of those eight is shown as the uncertainty.
+//!
+//! Automatic: the radio (borrowed) sweeps 88–108 MHz and every broadcast FM station is measured
+//! against its 50 kHz channel; not in the browser, which cannot lend the radio to a worker.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 use super::decoders::unix_now;
 use super::theme;
@@ -46,6 +50,20 @@ struct Run {
     want: usize,
 }
 
+/// The automatic measurement on FM stations, running on a borrowed radio.
+struct Auto {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<AutoMsg>,
+    /// Share of the band done.
+    done: f32,
+}
+
+enum AutoMsg {
+    Done(f32),
+    /// (median ppm, its uncertainty, stations) or why not.
+    Result(Result<(f64, f64, usize), String>),
+}
+
 #[derive(Default)]
 pub(crate) struct Calibrate {
     pub(crate) open: bool,
@@ -53,6 +71,9 @@ pub(crate) struct Calibrate {
     /// FM broadcast (±100 kHz) rather than a narrow carrier (±6 kHz).
     wide: bool,
     run: Option<Run>,
+    job: Option<Auto>,
+    /// The last measurement used this many FM stations.
+    auto: Option<usize>,
     /// (ppm seen, spread) of the last measurement, or why it failed.
     result: Option<Result<(f64, f64), String>>,
 }
@@ -90,6 +111,118 @@ pub(crate) fn centroid(lin: &[f64], rate: f64, off: f64, half: f64) -> Option<f6
         peak = peak.max(lin[i]);
     }
     (peak >= 4.0 * floor && w > 0.0).then(|| wf / w)
+}
+
+/// Broadcast FM channels sit on a 50 kHz grid (most on 100 kHz). An error under 20 kHz (±200
+/// ppm at 100 MHz, far more than any dongle) still names the right channel.
+const FM_GRID: f64 = 50e3;
+
+/// Seconds the automatic measurement listens at each step across the FM band: every sample, so
+/// a station's audio averages out.
+const PER_STEP_S: f64 = 2.0;
+
+/// (channel, ppm) of each FM broadcast station in one sweep row (linear power, value `k` at
+/// `start + k·step`, tuned to `center`): something at least 50 kHz wide whose centre stands
+/// within 20 kHz of a channel, and the strongest of anything within 150 kHz (a strong station
+/// also fills the channels beside it). The zero-IF spike's neighbourhood is left out.
+pub(crate) fn fm_stations(lin: &[f32], start: f64, step: f64, center: f64) -> Vec<(f64, f64)> {
+    let hz = |i: usize| start + i as f64 * step;
+    let (lo, hi) = ((start + 100e3).max(87.5e6), (hz(lin.len().saturating_sub(1)) - 100e3).min(108e6));
+    // (channel, centre, power) of each candidate.
+    let mut found: Vec<(f64, f64, f64)> = Vec::new();
+    let mut g = (lo / FM_GRID).ceil() * FM_GRID;
+    while g <= hi {
+        let idx = |w: f64| (0..lin.len()).filter(move |&i| (hz(i) - g).abs() <= w);
+        let mut ring: Vec<f64> = idx(250e3).map(|i| lin[i] as f64).collect();
+        ring.sort_by(f64::total_cmp);
+        let floor = ring.get(ring.len() / 5).copied().unwrap_or(0.0);
+        let (mut w, mut wf, mut wide) = (0.0, 0.0, 0.0);
+        // A station swings up to ±75 kHz (more with stereo and RDS): all of it counts, or the
+        // centre follows the audio.
+        for i in idx(100e3) {
+            let p = (lin[i] as f64 - floor).max(0.0);
+            (w, wf) = (w + p, wf + p * hz(i));
+            wide += if lin[i] as f64 > 4.0 * floor { step } else { 0.0 };
+        }
+        if (g - center).abs() > 100e3 && w > 0.0 && wide >= 50e3 && (wf / w - g).abs() < 20e3 {
+            found.push((g, wf / w, w));
+        }
+        g += FM_GRID;
+    }
+    found
+        .iter()
+        .filter(|a| !found.iter().any(|b| (b.0 - a.0).abs() < 150e3 && b.2 > a.2))
+        .map(|(g, c, _)| (*g, (c - g) / g * 1e6))
+        .collect()
+}
+
+/// Where the radio listens, one step after another, to cover 88–108 MHz. Half-view steps: a
+/// station at one view's edge or centre spike is well inside the next.
+fn fm_steps(rate: f64) -> Vec<f64> {
+    let step = 0.4 * rate;
+    let k = (20e6 / step).ceil() as usize + 1;
+    (0..k).map(|i| 88e6 + step * i as f64).collect()
+}
+
+/// Each station's mean, then the median over the stations and its uncertainty (from their
+/// spread); at least 3 stations.
+fn fm_result(stations: &[(f64, f64)]) -> Result<(f64, f64, usize), String> {
+    let mut by: std::collections::BTreeMap<u64, (f64, f64)> = Default::default();
+    for &(g, p) in stations {
+        let e = by.entry(g as u64).or_default();
+        (e.0, e.1) = (e.0 + p, e.1 + 1.0);
+    }
+    let mut each: Vec<f64> = by.values().map(|(s, n)| s / n).collect();
+    let n = each.len();
+    match median(&mut each) {
+        Some(m) if n >= 3 => {
+            let mut dev: Vec<f64> = each.iter().map(|p| (p - m).abs()).collect();
+            let mad = median(&mut dev).unwrap_or(0.0);
+            Ok((m, 1.4826 * mad / (n as f64).sqrt(), n))
+        }
+        _ => Err(format!("Only {n} FM stations heard across 88–108 MHz: connect an antenna for the FM band, or use a known signal below.")),
+    }
+}
+
+/// The worker: sweeps 88–108 MHz on the borrowed radio, then tunes it back.
+#[cfg(not(target_arch = "wasm32"))]
+fn fm_worker(lent: std::sync::mpsc::Receiver<Box<dyn sdr_core::Device>>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>, tx: std::sync::mpsc::Sender<AutoMsg>, ctx: egui::Context) {
+    use sdr_session::sweep::{Integration, SweepConfig, Sweeper};
+    let send = |m| {
+        _ = tx.send(m);
+        ctx.request_repaint();
+    };
+    let Ok(mut dev) = lent.recv() else {
+        return send(AutoMsg::Result(Err("No radio is open.".into())));
+    };
+    let (tuned, rate) = (dev.frequency(), dev.sample_rate());
+    let bins = ((rate / 1e3) as usize).next_power_of_two().clamp(1024, 1 << 16);
+    let steps = fm_steps(rate);
+    let mut stations = Vec::new();
+    for (k, &c) in steps.iter().enumerate() {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let mut cfg = SweepConfig::new(c, c, bins);
+        (cfg.linear, cfg.crop, cfg.integration) = (true, 0.2, Integration::Seconds(PER_STEP_S));
+        match Sweeper::new(cfg, rate).and_then(|mut s| s.sweep(dev.as_mut())) {
+            Ok(rows) => {
+                for r in rows {
+                    stations.extend(fm_stations(&r.values, r.start_hz, r.step_hz, c));
+                }
+            }
+            Err(e) => return send(AutoMsg::Result(Err(format!("The radio could not tune to {:.1} MHz: {e}", c / 1e6)))),
+        }
+        send(AutoMsg::Done((k + 1) as f32 / steps.len() as f32));
+    }
+    _ = dev.set_frequency(tuned);
+    send(AutoMsg::Result(fm_result(&stations)));
+}
+
+/// The median, or None for an empty list.
+fn median(v: &mut [f64]) -> Option<f64> {
+    v.sort_by(f64::total_cmp);
+    (!v.is_empty()).then(|| v[v.len() / 2])
 }
 
 /// "driver:id" of the open radio; `None` for recordings. (The demo radio counts, to try it out.)
@@ -147,6 +280,7 @@ impl App {
             let seen = std::mem::take(&mut r.seen);
             let f = r.f_true;
             self.rig.calibrate.run = None;
+            self.rig.calibrate.auto = None;
             self.rig.calibrate.result = Some(if seen.len() < want / 2 {
                 Err(format!(
                     "No steady signal found at {:.6} MHz. Check the frequency, the antenna, or try the other signal type.",
@@ -162,8 +296,39 @@ impl App {
         }
     }
 
+    /// Measure against every FM station, stepping across 88–108 MHz on the borrowed radio.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_auto(&mut self) {
+        self.claim_radio("calibrate");
+        let lent = self.rig.engine.lend_device();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let flag = stop.clone();
+        crate::engine::spawn_worker("FM calibration", tx, self.ctx.clone(), |e| AutoMsg::Result(Err(e)), move |tx, ctx| fm_worker(lent, flag, tx, ctx));
+        self.rig.calibrate.result = None;
+        self.rig.calibrate.job = Some(Auto { stop, rx, done: 0.0 });
+    }
+
+    /// Every frame while the automatic measurement runs: progress and the result.
+    fn auto_poll(&mut self) {
+        let Some(job) = self.rig.calibrate.job.as_mut() else { return };
+        for m in job.rx.try_iter().collect::<Vec<_>>() {
+            match m {
+                AutoMsg::Done(d) => job.done = d,
+                AutoMsg::Result(r) => {
+                    self.rig.calibrate.job = None;
+                    self.rig.calibrate.freq_mhz = 98.0;
+                    self.rig.calibrate.auto = r.as_ref().ok().map(|x| x.2);
+                    self.rig.calibrate.result = Some(r.map(|(m, s, _)| (m, s)));
+                    return;
+                }
+            }
+        }
+    }
+
     fn start_measuring(&mut self) {
         self.claim_radio("calibrate");
+        self.rig.calibrate.auto = None;
         let f_true = self.rig.calibrate.freq_mhz * 1e6;
         let (half, want) = if self.rig.calibrate.wide {
             (100e3, SECONDS_FM)
@@ -204,6 +369,7 @@ impl App {
         if self.rig.calibrate.run.is_some() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
+        self.auto_poll();
         let mut open = true;
         self.managed_window(
             ctx,
@@ -215,7 +381,7 @@ impl App {
         );
         if !open {
             self.rig.calibrate.open = false;
-            self.rig.calibrate.run = None;
+            self.rig.calibrate.cancel();
         }
     }
 
@@ -253,6 +419,25 @@ impl App {
         }
         ui.separator();
 
+        ui.label(RichText::new("Automatic: FM broadcast stations").strong());
+        ui.add(egui::Label::new(RichText::new("Broadcast FM stations sit on a fixed channel grid, so each one shows how far off the radio is. The radio steps across 88–108 MHz, measures every station it hears and takes the middle value: about ±1 ppm in about a minute (faster on wide radios), no frequency to type.").small().color(theme::TEXT_DIM)).wrap());
+        #[cfg(not(target_arch = "wasm32"))]
+        match self.rig.calibrate.job.as_ref().map(|j| j.done) {
+            Some(done) => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::ProgressBar::new(done).desired_width(200.0).text(format!("Sweeping the FM band… {:.0} %", done * 100.0)));
+                    if ui.button("Cancel").clicked() {
+                        self.rig.calibrate.cancel();
+                    }
+                });
+            }
+            None => {
+                if ui.add_enabled(self.rig.calibrate.run.is_none(), egui::Button::new("⚡  Measure on FM stations")).clicked() {
+                    self.start_auto();
+                }
+            }
+        }
+        ui.separator();
         ui.label(RichText::new("1. A signal whose exact frequency you know").strong());
         ui.add(egui::Label::new(RichText::new("Best: an unmodulated carrier or a Morse beacon whose frequency is published (narrow). An FM broadcast station works too, but only to about ±2 ppm. Avoid tone-modulated signals: the tone biases the centre. Works on every radio and band.").small().color(theme::TEXT_DIM)).wrap());
         let measuring = self.rig.calibrate.run.is_some();
@@ -293,19 +478,24 @@ impl App {
                     RichText::new(format!("Clock error: {:+.2} ppm (±{spread:.2})", -seen))
                         .strong(),
                 )
-                .on_hover_text(format!(
-                    "The signal appears {:+.0} Hz from {f:.6} MHz",
-                    seen * f
-                ));
+                .on_hover_text(match self.rig.calibrate.auto {
+                    Some(n) => format!("Middle value of {n} FM stations across 88–108 MHz, each against its channel"),
+                    None => format!("The signal appears {:+.0} Hz from {f:.6} MHz", seen * f),
+                });
                 ui.horizontal(|ui| {
-                    let what = if self.rig.calibrate.wide { "FM station" } else { "carrier" };
+                    let what = match self.rig.calibrate.auto {
+                        Some(n) => format!("{n} FM stations"),
+                        None if self.rig.calibrate.wide => "FM station".into(),
+                        None => "carrier".into(),
+                    };
                     if ui
                         .add_enabled(spread < 1.5, egui::Button::new(format!("Save {new:+} ppm for this dongle")))
                         .on_hover_text("Set the correction and apply it whenever this dongle is opened. Measure again afterwards: it should read near 0.")
                         .on_disabled_hover_text("Uncertain by more than 1.5 ppm: measure again, or use a steadier or stronger signal")
                         .clicked()
                     {
-                        self.keep_correction(new, format!("{f:.3} MHz {what}, ±{spread:.1} ppm"));
+                        let how = if self.rig.calibrate.auto.is_some() { format!("{what}, ±{spread:.1} ppm") } else { format!("{f:.3} MHz {what}, ±{spread:.1} ppm") };
+                        self.keep_correction(new, how);
                         self.rig.calibrate.result = None;
                         self.toast(format!("Correction {new:+} ppm kept for this dongle"), false);
                     }
@@ -328,11 +518,15 @@ impl App {
 impl Calibrate {
     /// A measurement is running (`ui::radio_use`).
     pub(super) fn measuring(&self) -> bool {
-        self.run.is_some()
+        self.run.is_some() || self.job.is_some()
     }
 
+    /// Stops either measurement; a stopped sweep hands the radio back.
     pub(super) fn cancel(&mut self) {
         self.run = None;
+        if let Some(j) = self.job.take() {
+            j.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 
@@ -351,5 +545,33 @@ mod tests {
         let c = centroid(&lin, rate, 100e3, 6e3).unwrap();
         assert!((c - 100_125.0).abs() < 1.0, "{c}");
         assert!(centroid(&vec![1.0; n], rate, 100e3, 6e3).is_none());
+    }
+
+    #[test]
+    fn fm_stations_show_the_clock_error() {
+        // A 1 kHz-bin row around 100 MHz; a radio 30 ppm fast puts each station 30 ppm high.
+        // Stations on 99.5, 100.3 and 100.55 (a 50 kHz channel), ±40 kHz wide; a narrow carrier
+        // on 99.8 is no broadcast station.
+        let (n, step, center) = (1640, 1e3, 100e6);
+        let start = center - n as f64 / 2.0 * step;
+        let mut lin = vec![1.0f32; n];
+        lin[((99.8e6 - start) / step) as usize] += 1e5;
+        for f in [99.5e6, 100.3e6, 100.55e6] {
+            let seen = f * (1.0 + 30e-6);
+            for (i, v) in lin.iter_mut().enumerate() {
+                let hz = start + i as f64 * step;
+                if (hz - seen).abs() < 40e3 {
+                    *v += (1000.0 * (1.0 - (hz - seen).abs() / 40e3)) as f32;
+                }
+            }
+        }
+        let each = fm_stations(&lin, start, step, center);
+        assert_eq!(each.iter().map(|e| e.0).collect::<Vec<_>>(), [99.5e6, 100.3e6, 100.55e6]);
+        let (m, spread, k) = fm_result(&each).unwrap();
+        assert!((m - 30.0).abs() < 1.0 && spread < 1.0 && k == 3, "{each:?}");
+        assert!(fm_stations(&vec![1.0; n], start, step, center).is_empty());
+        assert!(fm_result(&each[..2]).is_err());
+        let steps = fm_steps(2.048e6);
+        assert!(steps[0] - 0.4 * 2.048e6 <= 88e6 && steps[steps.len() - 1] + 0.4 * 2.048e6 >= 108e6, "{steps:?}");
     }
 }

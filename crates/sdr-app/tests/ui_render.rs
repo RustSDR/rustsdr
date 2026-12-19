@@ -2887,3 +2887,23 @@ fn meshtastic_reads_with_the_public_channel_key() {
     let read = (0..6).any(|_| wait_until(&mut h, |h| ["nodeinfo", "position", "Hello mesh"].iter().any(|w| h.query_all_by_label_contains(w).next().is_some())));
     assert!(read, "nothing decrypted with the public key");
 }
+
+/// Automatic calibration on the demo radio: with a +10 ppm correction every FM station appears
+/// 10 ppm high, and one click measures that on the stations in view, with no frequency typed.
+#[test]
+fn calibration_on_fm_stations_needs_no_frequency() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()), "demo did not open");
+    h.state_mut().set_device_settings(serde_json::json!({ "ppm": 10 }));
+    h.get_by_label("📡 Radio").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Calibrate…").is_some()), "no Calibrate button");
+    h.get_by_label("Calibrate…").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("⚡  Measure on FM stations").is_some()), "no automatic button");
+    h.get_by_label("⚡  Measure on FM stations").click();
+    let done = (0..8).any(|_| wait_until(&mut h, |h| h.state().calibration_result().is_some()));
+    assert!(done, "no result");
+    let (seen, spread) = h.state().calibration_result().unwrap().unwrap();
+    assert!((seen - 10.0).abs() < 1.5 && spread < 1.0, "seen {seen:+.2} ppm ±{spread:.2}");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Save +0 ppm for this dongle").is_some()), "no Save button");
+}
