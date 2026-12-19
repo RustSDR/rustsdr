@@ -650,6 +650,9 @@ impl App {
                     row("Repeats every", format!("{acf} ms"));
                 }
             });
+            // Half the measured width either side (at least a narrow channel) finds the licence it falls in.
+            let tol = bw.map_or(12.5e3, |b| b / 2.0).clamp(6.25e3, 1e6);
+            self.dk_register_ui(ui, hz, tol);
             ui.add_space(4.0);
             let hits = self.sigid_find(&self.sigid.filter.clone());
             let all = self.sigid.signals.as_deref().unwrap_or_default();

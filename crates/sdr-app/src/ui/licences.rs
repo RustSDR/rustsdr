@@ -2,6 +2,7 @@
 //! [`App::licences_at`] show who is licensed on a frequency.
 
 use super::theme;
+use crate::app::fmt_hz;
 use crate::app::App;
 use eframe::egui::{self, RichText};
 use sdr_licences::{Licence, SOURCES, Source};
@@ -15,9 +16,20 @@ struct Download {
     result: Arc<Mutex<Option<Result<usize, String>>>>,
 }
 
+/// The licences found and how many the register has in all, or why it failed.
+type DkAnswer = Result<(Vec<Licence>, usize), String>;
+
+/// A live question to the Danish register: the frequency and tolerance asked, and its answer.
+pub(crate) struct DkLookup {
+    hz: f64,
+    tol: f64,
+    result: Arc<Mutex<Option<DkAnswer>>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Licences {
     download: Option<Download>,
+    pub(crate) dk: Option<DkLookup>,
     /// Last cursor lookup: (frequency bucket, tolerance) and its lines.
     cache: Option<((u64, u64), Vec<String>)>,
 }
@@ -52,6 +64,65 @@ impl App {
             .collect();
         self.licences.cache = Some((key, lines.clone()));
         lines
+    }
+
+    /// Signal Analysis: asks the Danish frequency register live (one request, on click) who holds
+    /// a licence to send within `tol` of `hz`, and lists them nearest first.
+    pub(crate) fn dk_register_ui(&mut self, ui: &mut egui::Ui, hz: f64, tol: f64) {
+        let (lo, hi) = ((hz - tol).max(0.0) as u64, (hz + tol) as u64);
+        let ask = ui
+            .button("🔎  Who may send here? (Danish frequency register)")
+            .on_hover_text(format!(
+                "Asks the Danish Agency for Digital Government's public frequency register (frekvensregister.sdfi.dk) which licences send between {} and {}: holder, service, place and how far from you. Only the frequency is sent. Licence-free devices (433/868 MHz sensors, PMR446) have no licence.",
+                fmt_hz(lo as f64),
+                fmt_hz(hi as f64)
+            ))
+            .clicked();
+        if ask {
+            let result = Arc::new(Mutex::new(None));
+            let (r, ctx, near) = (result.clone(), ui.ctx().clone(), self.prefs.location);
+            std::thread::spawn(move || {
+                let got = sdr_licences::dk::lookup(hz.max(0.0) as u64, tol as u64, near);
+                *r.lock().unwrap() = Some(got);
+                ctx.request_repaint();
+            });
+            self.licences.dk = Some(DkLookup { hz, tol, result });
+        }
+        let Some(dk) = self.licences.dk.as_ref().filter(|d| d.hz == hz && d.tol == tol) else { return };
+        let link = sdr_licences::dk::url(lo, hi);
+        match &*dk.result.lock().unwrap() {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Asking the Danish frequency register…");
+                });
+            }
+            Some(Err(e)) => {
+                ui.colored_label(theme::BAD, e);
+            }
+            Some(Ok((found, total))) if found.is_empty() => {
+                ui.label(RichText::new("No Danish licence sends here: a licence-free device, a foreign station, or one without a licence.").color(theme::TEXT_DIM));
+                ui.hyperlink_to(RichText::new("Open the search in the register").small(), &link);
+            }
+            Some(Ok((found, total))) => {
+                egui::Grid::new("dk-register").num_columns(5).striped(true).spacing([12.0, 2.0]).show(ui, |ui| {
+                    for l in found {
+                        ui.label(fmt_hz(l.freq_hz as f64));
+                        ui.label(RichText::new(&l.licensee).strong());
+                        ui.label(&l.service);
+                        ui.label(match l.distance_km {
+                            Some(d) => format!("{} ({d:.0} km)", l.town),
+                            None => l.town.clone(),
+                        });
+                        ui.label(RichText::new(&l.id).small().color(theme::TEXT_DIM))
+                            .on_hover_text(format!("Licence {} · expires {}", l.id, if l.expiry.is_empty() { "?" } else { &l.expiry }));
+                        ui.end_row();
+                    }
+                });
+                let more = if *total > found.len() { format!("{} of {total} shown: open the whole list in the register", found.len()) } else { "Open in the register".into() };
+                ui.hyperlink_to(RichText::new(more).small(), &link);
+            }
+        }
     }
 
     /// Every frame: finish a download.

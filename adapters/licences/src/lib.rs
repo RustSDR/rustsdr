@@ -3,6 +3,7 @@
 //! looked up by frequency. Which registers and why: `docs/specs/licences.md`.
 #![cfg(not(target_arch = "wasm32"))]
 
+pub mod dk;
 mod import;
 
 use std::fs::File;

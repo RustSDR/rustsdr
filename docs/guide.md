@@ -414,6 +414,12 @@ After *Analyse this frequency*, *Ask the AI what this is* sends the measurements
 closest database names to the AI provider set in Settings › AI analysis; when nothing matches, the
 button says so.
 
+*Who may send here?* asks the Danish frequency register (frekvensregister.sdfi.dk) live which
+licences send within half the measured width of the frequency: holder, service, town, licence
+number and how far away, nearest first (Settings › location). Only the frequency is sent, and only
+when you press it; nothing is stored. The register shows its first 10; a link opens the whole list.
+Licence-free devices (433/868 MHz sensors, PMR446) have no licence to find.
+
 ### Space weather
 
 ☰ › *Space weather…* shows NOAA SWPC's K index, R/S/G scales, X-ray flux and alerts, fetched only
