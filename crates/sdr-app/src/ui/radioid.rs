@@ -39,6 +39,8 @@ pub(crate) struct RadioId {
     pub(crate) show: bool,
     /// Downloaded from the Repeaters button: open the list once it is loaded.
     open_when_loaded: bool,
+    /// The repeater list's search text.
+    search: String,
 }
 
 impl RadioId {
@@ -56,6 +58,7 @@ impl RadioId {
             loading: None,
             show: false,
             open_when_loaded: false,
+            search: String::new(),
         };
         r.reload();
         r
@@ -263,8 +266,11 @@ impl App {
         if country != self.country() {
             self.prefs.dmr_country = Some(country.clone());
         }
-        let list: Vec<&Repeater> = self.radioid.repeaters.iter().filter(|r| r.country == country).collect();
-        ui.label(RichText::new(format!("{} repeaters. Click one to listen with the digital voice decoder on its output and colour code.", list.len())).small().color(theme::TEXT_DIM));
+        theme::search_field(ui, &mut self.radioid.search, "Search: callsign, town, network or MHz (434.6)", "Search repeaters");
+        let all = self.radioid.repeaters.iter().filter(|r| r.country == country).count();
+        let list: Vec<&Repeater> = self.radioid.repeaters.iter().filter(|r| r.country == country && matches(r, &self.radioid.search)).collect();
+        let count = if list.len() == all { format!("{all} repeaters") } else { format!("{} of {all} repeaters", list.len()) };
+        ui.label(RichText::new(format!("{count}. Click one to listen with the digital voice decoder on its output and colour code.")).small().color(theme::TEXT_DIM));
         let mut pick = None;
         egui::ScrollArea::vertical().id_salt("rptrs").show(ui, |ui| {
             egui::Grid::new("rptrs").striped(true).num_columns(6).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -292,23 +298,68 @@ impl App {
     }
 
     /// Callsigns of the chosen country's repeaters whose output is in view, at the top of the
-    /// waterfall.
+    /// waterfall: every output gets a tick; repeaters on one frequency share a label ("OZ0AMG +1"),
+    /// and labels go in up to three rows where they fit, so they never overlap.
     pub(crate) fn repeater_markers(&self, painter: &egui::Painter, wf: egui::Rect, x_of: &dyn Fn(f64) -> f32) {
         if self.radioid.repeaters.is_empty() {
             return;
         }
         let country = self.country();
         // The frequency test first: it drops nearly all of a large list before the text compare.
+        let mut here: Vec<(f32, u64, &str)> = Vec::new();
         for r in &self.radioid.repeaters {
             let x = x_of(r.freq_hz - self.rig.center_hz);
-            if !(wf.left()..=wf.right()).contains(&x) || r.country != country {
-                continue;
+            if (wf.left()..=wf.right()).contains(&x) && r.country == country {
+                here.push((x, r.freq_hz.round() as u64, &r.callsign));
             }
-            painter.vline(x, wf.top()..=wf.top() + 8.0, egui::Stroke::new(1.0, theme::WARN));
-            let g = painter.layout_no_wrap(r.callsign.clone(), egui::FontId::proportional(10.5), theme::WARN);
-            let at = egui::Pos2::new(x + 3.0, wf.top() + 1.0);
+        }
+        here.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(b.2)));
+        const ROWS: usize = 3;
+        let font = egui::FontId::proportional(10.5);
+        let row_h = 13.0;
+        let mut row_end = [f32::NEG_INFINITY; ROWS];
+        let mut k = 0;
+        while k < here.len() {
+            let (x, hz, call) = here[k];
+            let same = here[k..].iter().take_while(|h| h.1 == hz).count();
+            k += same;
+            let text = if same > 1 { format!("{call} +{}", same - 1) } else { call.to_string() };
+            let g = painter.layout_no_wrap(text, font.clone(), theme::WARN);
+            let Some(row) = row_end.iter().position(|&end| x + 3.0 > end + 4.0) else {
+                painter.vline(x, wf.top()..=wf.top() + 6.0, egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.6)));
+                continue;
+            };
+            let at = egui::Pos2::new(x + 3.0, wf.top() + 1.0 + row as f32 * row_h);
+            row_end[row] = at.x + g.size().x;
+            painter.vline(x, wf.top()..=at.y + row_h - 2.0, egui::Stroke::new(1.0, theme::WARN));
             painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(1.0), 2.0, theme::BG.gamma_multiply(0.8));
             painter.galley(at, g, theme::WARN);
+        }
+    }
+}
+
+/// The search over a repeater: words in its callsign, town or network (any case), or a number as
+/// the start of its output frequency in MHz ("434.6" finds 434.6000–434.6999).
+fn matches(r: &Repeater, search: &str) -> bool {
+    search.split_whitespace().all(|w| {
+        let w = w.to_lowercase();
+        let mhz = format!("{:.4}", r.freq_hz / 1e6);
+        mhz.starts_with(&w) || [&r.callsign, &r.city, &r.network].iter().any(|f| f.to_lowercase().contains(&w))
+    })
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn finds_by_callsign_town_network_or_frequency() {
+        let r = Repeater { callsign: "OZ0KAR".into(), city: "Herlev".into(), country: "Denmark".into(), freq_hz: 434.625e6, offset: "-2.000".into(), color_code: 14, network: "BM".into() };
+        for hit in ["", "oz0k", "herlev", "bm", "434.6", "434.625", "Herlev bm"] {
+            assert!(matches(&r, hit), "{hit}");
+        }
+        for miss in ["oz1", "434.7", "herlev dmr-plus"] {
+            assert!(!matches(&r, miss), "{miss}");
         }
     }
 }
