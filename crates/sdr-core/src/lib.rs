@@ -242,6 +242,12 @@ pub enum Event {
         settings: serde_json::Value,
     },
     Plugin(PluginEvent),
+    /// How hard the radio's converter is driven, about twice a second: its strongest sample in dBFS
+    /// (0 = full scale) and the share of samples at full scale (clipped: the gain is too high).
+    InputLevel {
+        peak_dbfs: f32,
+        clipped: f32,
+    },
     /// Power spectrum in dB across the device bandwidth, lowest frequency first.
     Spectrum {
         center_hz: f64,

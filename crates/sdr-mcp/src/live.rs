@@ -136,6 +136,7 @@ impl Live {
                 (self.center_hz, self.rate) = (*center_hz, *sample_rate);
                 self.spectrum = Some((*center_hz, *sample_rate, db.clone()));
             }
+            Event::InputLevel { .. } => {}
             Event::Plugin(p) => {
                 if let Some(c) = self.channels.get_mut(&p.source) {
                     match p.kind.as_str() {

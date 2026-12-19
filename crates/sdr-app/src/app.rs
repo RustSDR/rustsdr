@@ -109,6 +109,12 @@ pub(crate) struct Rig {
     /// Where the radio can tune, Hz (empty: not known).
     pub(crate) frequency_ranges: Vec<(f64, f64)>,
     pub(crate) dev_settings: serde_json::Value,
+    /// RustSDR sets the gain itself (see [`App::auto_gain_step`]), not the radio's own AGC.
+    pub(crate) auto_gain: bool,
+    /// The converter's last `InputLevel`: peak dBFS and the clipped share; and when the gain last
+    /// changed by itself (app time).
+    pub(crate) input: Option<(f32, f32)>,
+    pub(crate) gain_changed_at: f64,
     pub(crate) device: Option<DeviceInfo>,
     pub(crate) running: bool,
     pub(crate) center_hz: f64,
@@ -191,6 +197,9 @@ impl Rig {
             sample_rates: Vec::new(),
             frequency_ranges: Vec::new(),
             dev_settings: serde_json::Value::Null,
+            auto_gain: false,
+            input: None,
+            gain_changed_at: 0.0,
             device: None,
             running: false,
             center_hz: 0.0,
@@ -392,6 +401,21 @@ pub(crate) fn mode_info(m: Mode) -> (&'static str, &'static str, &'static [f64],
 }
 
 const VIEW_WIDTH_TIP: &str = "Sample rate: how much spectrum you see at once. Wider shows more signals but costs more CPU and USB bandwidth; lower it if the audio stutters.";
+/// The next automatic gain from the radio's gain steps, the current gain `g`, a ceiling, the
+/// converter's peak and clipped share, and the seconds since the gain last changed; `None`: stay.
+fn gain_target(gains: &[f64], g: f64, max: f64, peak_dbfs: f32, clipped: f32, since: f64) -> Option<f64> {
+    let hot = clipped > 1e-4 || peak_dbfs > -1.0;
+    let quiet = clipped == 0.0 && peak_dbfs < -12.0 && since > 5.0;
+    let t = if hot {
+        gains.iter().copied().rfind(|&v| v <= g - 3.0).or(gains.first().copied())
+    } else if quiet {
+        gains.iter().copied().find(|&v| v >= g + 2.0).filter(|&v| v <= max)
+    } else {
+        None
+    };
+    t.filter(|t| (t - g).abs() > 0.05)
+}
+
 const GAIN_TIP: &str = "Amplification at the antenna. Raise it until weak signals stand out from the noise. If the signal meter turns red or ghost signals appear across the waterfall, lower it.";
 
 pub(crate) fn fmt_hz(hz: f64) -> String {
@@ -840,6 +864,10 @@ impl App {
             }
         }
         match ev {
+            Event::InputLevel { peak_dbfs, clipped } => {
+                self.rig.input = Some((peak_dbfs, clipped));
+                self.auto_gain_step(peak_dbfs, clipped);
+            }
             Event::Devices(list) => self.devices = list,
             Event::DeviceOpened(info) => {
                 self.toast(format!("Opened {}", info.label), false);
@@ -863,6 +891,7 @@ impl App {
                     .get(&info.driver)
                     .filter(|_| !matches!(info.driver.as_str(), "file" | sdr_dev_demo::DRIVER))
                 {
+                    self.rig.auto_gain = saved.auto_gain;
                     let mut device = saved.device.clone();
                     if let Some(ppm) = cal {
                         device["ppm"] = ppm.into();
@@ -889,6 +918,7 @@ impl App {
                 self.rig.dev_settings = settings;
             }
             Event::DeviceClosed => {
+                self.rig.input = None;
                 if self.rig.dec.running.is_some() {
                     self.stop_decoder(); // its channels went with the source
                 }
@@ -902,7 +932,12 @@ impl App {
                 self.rig.adsb = None;
                 self.rig.aircraft.clear();
             }
-            Event::Running(on) => self.rig.running = on,
+            Event::Running(on) => {
+                self.rig.running = on;
+                if !on {
+                    self.rig.input = None;
+                }
+            }
             Event::FrequencyChanged { hz } => self.rig.center_hz = hz,
             Event::SampleRateChanged { hz } => {
                 self.rig.rate = hz;
@@ -1633,7 +1668,10 @@ impl App {
                 Stroke::new(2.0, theme::ACCENT),
             );
         }
-        let status = if level > -3.0 {
+        let overloaded = self.rig.input.is_some_and(|(peak, clipped)| clipped > 1e-4 || peak > -1.0);
+        let status = if overloaded {
+            format!("Signal {level:.0} dBFS · the radio is overloaded (clipping): lower the gain")
+        } else if level > -3.0 {
             format!("Signal {level:.0} dBFS · too strong, lower the gain")
         } else if open {
             format!("Signal {level:.0} dBFS")
@@ -2252,6 +2290,24 @@ impl App {
     }
 
     /// Hardware controls. Shown only for settings the device reports, so each driver gets the right subset.
+    /// Automatic gain, from how hard the converter is driven: a notch (about 3 dB) down while it
+    /// clips or peaks within 1 dB of full scale, about 2 dB up after 5 s with more than 12 dB of
+    /// headroom. Between the two it stays put, so it does not hunt.
+    pub(crate) fn auto_gain_step(&mut self, peak_dbfs: f32, clipped: f32) {
+        if !self.rig.auto_gain {
+            return;
+        }
+        let gains: Vec<f64> = self.rig.dev_settings["gains_db"].as_array().map(|g| g.iter().filter_map(|v| v.as_f64()).collect()).unwrap_or_default();
+        let Some(g) = self.rig.dev_settings["gain_db"].as_f64() else { return };
+        // The Mini SDR's own USB link interferes above about 75 dB (see the Radio tab's warning).
+        let max = if self.rig.device.as_ref().is_some_and(|d| d.driver == "msi2500") { 70.0 } else { f64::INFINITY };
+        if let Some(t) = gain_target(&gains, g, max, peak_dbfs, clipped, self.now - self.rig.gain_changed_at) {
+            self.rig.dev_settings["gain_db"] = t.into();
+            self.rig.gain_changed_at = self.now;
+            self.rig.engine.send(Command::SetDeviceSettings(serde_json::json!({ "gain_db": t })));
+        }
+    }
+
     fn receiver_section(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Radio hardware");
         let mut s = self.rig.dev_settings.clone();
@@ -2278,10 +2334,17 @@ impl App {
             if let Some(gains) = s["gains_db"].as_array().map(|g| g.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>()).filter(|g| !g.is_empty()) {
                 ui.label("Gain").on_hover_text(GAIN_TIP);
                 ui.vertical(|ui| {
-                    let mut auto = s["gain_db"].is_null();
-                    if s["has_auto_gain"].as_bool().unwrap_or(true) && ui.checkbox(&mut auto, "Automatic").on_hover_text("Let the radio pick its own gain. Easy, but manual gain usually does better on weak signals: turn this off and use the slider.").changed() {
-                        s["gain_db"] = if auto { serde_json::Value::Null } else { serde_json::json!(gains[gains.len() / 2]) };
-                        changed = true;
+                    if ui
+                        .checkbox(&mut self.rig.auto_gain, "Automatic")
+                        .on_hover_text("RustSDR sets the gain: lower while the radio is overloaded (its converter clips), higher when there is plenty of room. Moving the slider turns this off.")
+                        .changed()
+                    {
+                        // From the radio's own AGC (no number) to a number RustSDR can step.
+                        if s["gain_db"].is_null() {
+                            s["gain_db"] = serde_json::json!(gains[gains.len() / 2]);
+                            changed = true;
+                        }
+                        self.rig.gain_changed_at = 0.0;
                     }
                     if let Some(g) = s["gain_db"].as_f64() {
                         let mut idx = gains.iter().position(|v| *v >= g - 0.05).unwrap_or(gains.len() - 1);
@@ -2289,7 +2352,16 @@ impl App {
                         let resp = ui.add(egui::Slider::new(&mut idx, 0..=gains.len() - 1).show_value(false).text(label)).on_hover_text(GAIN_TIP);
                         if resp.changed() {
                             s["gain_db"] = serde_json::json!(gains[idx]);
+                            self.rig.auto_gain = false;
                             changed = true;
+                        }
+                        if let Some((peak, clipped)) = self.rig.input {
+                            let (text, colour) = if clipped > 1e-4 || peak > -1.0 {
+                                (format!("Overloaded: {:.2} % of samples clip. Lower the gain.", clipped * 100.0), theme::BAD)
+                            } else {
+                                (format!("Peak {peak:.0} dBFS: {:.0} dB of room before the radio overloads", -peak), theme::TEXT_DIM)
+                            };
+                            ui.label(RichText::new(text).small().color(colour));
                         }
                         // Measured on a Mini SDR: at 89 dB its own USB link raised the noise every
                         // 756 samples by ~7 dB; at 60 dB it was clean.
@@ -3109,6 +3181,8 @@ struct RadioPrefs {
     center_hz: f64,
     rate: f64,
     device: serde_json::Value,
+    #[serde(default)]
+    auto_gain: bool,
     vfos: Vec<(f64, RadioSettings)>,
 }
 
@@ -3151,6 +3225,7 @@ impl Prefs {
                 center_hz: rig.center_hz,
                 rate: rig.rate,
                 device: rig.dev_settings.clone(),
+                auto_gain: rig.auto_gain,
                 vfos,
             },
         );
@@ -3507,6 +3582,24 @@ fn trash(ui: &mut egui::Ui) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn automatic_gain_backs_off_when_clipping_and_creeps_up_with_room() {
+        let gains: Vec<f64> = vec![0.0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9, 25.4, 28.0, 29.7, 32.8, 33.8, 36.4, 37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5, 48.0, 49.6];
+        let t = |g, peak, clipped, since| super::gain_target(&gains, g, f64::INFINITY, peak, clipped, since);
+        // Clipping: about 3 dB down at once, however recently it changed.
+        assert_eq!(t(22.9, -0.2, 0.002, 0.0), Some(19.7));
+        // Peak at full scale, nothing counted as clipped yet: down too.
+        assert_eq!(t(22.9, -0.5, 0.0, 0.0), Some(19.7));
+        // Plenty of room for 5 s: about 2 dB up; not sooner; and not past the ceiling.
+        assert_eq!(t(22.9, -20.0, 0.0, 6.0), Some(25.4));
+        assert_eq!(t(22.9, -20.0, 0.0, 2.0), None);
+        assert_eq!(super::gain_target(&gains, 22.9, 24.0, -20.0, 0.0, 6.0), None);
+        // In between: stays.
+        assert_eq!(t(22.9, -6.0, 0.0, 60.0), None);
+        // At the bottom it stays at the bottom.
+        assert_eq!(t(0.0, 0.0, 0.01, 0.0), None);
+    }
+
     use super::*;
 
     #[test]

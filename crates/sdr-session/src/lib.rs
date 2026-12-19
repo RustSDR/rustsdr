@@ -44,6 +44,10 @@ pub struct ChannelAudio {
     pub stereo: bool,
 }
 
+/// |I| or |Q| at or above this (of full scale 1.0) counts as clipped: an 8-bit radio's top few
+/// codes, so a converter at its limit is caught without counting ordinary strong samples.
+const CLIP: f32 = 0.984;
+
 pub struct Session {
     registry: Registry,
     device: Option<Box<dyn Device>>,
@@ -61,6 +65,8 @@ pub struct Session {
     /// Every block read also goes here, when set (recording IQ to a file).
     iq_tap: Option<IqTap>,
     pace: Pace,
+    /// Samples, clipped samples and the peak (largest |I| or |Q|) since the last `InputLevel`.
+    input: (usize, usize, f32),
 }
 
 /// How long the radio's delivery is measured before it is judged.
@@ -134,6 +140,7 @@ impl Session {
             history: None,
             iq_tap: None,
             pace: Pace::default(),
+            input: (0, 0, 0.0),
         }
     }
 
@@ -209,6 +216,18 @@ impl Session {
             && let Some(warning) = self.pace.judge(share, dev.sample_rate())
         {
             self.events.push(Event::Error(warning));
+        }
+        // Clipping: a sample whose I or Q sits at the converter's limit.
+        let (seen, clipped, peak) = &mut self.input;
+        for z in block {
+            let m = z.re.abs().max(z.im.abs());
+            *peak = peak.max(m);
+            *clipped += (m >= CLIP) as usize;
+        }
+        *seen += n;
+        if *seen as f64 >= dev.sample_rate() / 2.0 {
+            self.events.push(Event::InputLevel { peak_dbfs: 20.0 * peak.max(1e-6).log10(), clipped: *clipped as f32 / *seen as f32 });
+            self.input = (0, 0, 0.0);
         }
         if let Some(h) = &self.history {
             h.lock().unwrap().push(dev.frequency(), dev.sample_rate(), block);
