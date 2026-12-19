@@ -210,9 +210,10 @@ impl App {
             Card::Adsb => self.rig.adsb.is_some() || self.rig.adsb_pending,
             Card::Cw => self.rig.channels.iter().any(|c| c.settings.mode == Mode::Cw),
             Card::What => self.show_analysis,
-            Card::Activity => self.rig.sweep.monitor_open,
+            // Running means using the radio now (as the status bar says), not just an open tab.
+            Card::Activity => self.rig.sweep.watching() || self.activity_running(),
             #[cfg(not(target_arch = "wasm32"))]
-            Card::Radar => self.radar.open,
+            Card::Radar => self.radar.busy(),
             Card::Dec(d) => self.rig.dec.running == Some(d.id),
         }
     }
@@ -256,13 +257,20 @@ impl App {
                 }
             }
             Card::Activity => {
-                // Only opens the tab: its Start stops the others.
-                self.rig.sweep.monitor_open = !on;
+                if on {
+                    self.stop_monitors();
+                } else {
+                    // Only opens the tab: its Start takes the radio and stops the others.
+                    self.rig.sweep.monitor_open = true;
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             Card::Radar => {
-                self.stop_decoders();
-                self.radar.open = !on;
+                if on {
+                    self.radar_stop();
+                } else {
+                    self.radar.open = true;
+                }
             }
             Card::Dec(d) => {
                 if on {
@@ -287,7 +295,7 @@ impl App {
                 if wpm > 0.0 { format!("about {wpm:.0} words per minute") } else { "listening…".into() }
             }
             Card::What => String::new(),
-            _ => if on { "open in a tab".into() } else { String::new() },
+            _ => if on { "running: see its tab".into() } else { String::new() },
         };
         let title = match c {
             Card::Adsb => "✈  Aircraft (ADS-B)",
