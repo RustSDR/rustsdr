@@ -40,7 +40,8 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         title: "433 / 868 MHz devices",
         what: "Weather stations, thermometers, doorbells, remote-controlled sockets, blinds and car keys nearby. Shows each device it hears and its readings. Anything it cannot decode yet is listed by kind: pulse patterns, or FSK frames with their bit rate and bytes. Each choice below listens about ±120 kHz around it; pick another if your device is elsewhere in the band.",
         mode: Mode::Am,
-        bandwidth_hz: 10_000.0,
+        // The plugin decodes ±120 kHz around the frequency: the receiver shows (and hears) all of it.
+        bandwidth_hz: 240_000.0,
     },
     DecoderDef {
         id: "zwave",
@@ -236,7 +237,8 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         title: "DAB+ digital radio",
         what: "Plays DAB and DAB+ digital radio stations (Band III, 174–240 MHz) and shows the station list and the text each station sends (song, show). Pick the block your area uses; an RTL-SDR is enough. The demo radio has an ensemble on 5A.",
         mode: Mode::Wfm,
-        bandwidth_hz: 200_000.0,
+        // The whole ensemble block the plugin decodes (it plays the station itself).
+        bandwidth_hz: 1_536_000.0,
     },
     DecoderDef {
         id: "drm",
@@ -592,6 +594,11 @@ impl App {
             s.bandwidth_hz = d.bandwidth_hz;
             if id == "dsc" && hz < 30e6 {
                 (s.mode, s.bandwidth_hz) = (Mode::Usb, 3_200.0);
+            }
+            if id == "lora"
+                && let Some(p) = sdr_ch_lora::PRESETS.iter().find(|p| p.0 == preset)
+            {
+                s.bandwidth_hz = p.2;
             }
             if id == "sstv" && preset == "fm" {
                 (s.mode, s.bandwidth_hz) = (Mode::Nfm, 12_500.0);
