@@ -117,7 +117,7 @@ pub(crate) fn guide(ui: &mut egui::Ui, edge_kmh: Option<f64>) {
         };
         row(ui, theme::WARN, "Slanting trace", "Something moving: its speed changes as it goes (a plane coming closer slides towards the middle as it passes, then continues on the left). These are listed as movers.");
         row(ui, theme::BAD, "Straight line", "The same speed for many seconds: interference, a spur in the radio or the station's own pattern. Left out.");
-        row(ui, Color32::from_rgb(200, 120, 255), "Mirror pair", "The same speed both closer and away, equally strong: the radio's own image or the station's modulation, never one thing. Left out.");
+        row(ui, Color32::from_rgb(200, 120, 255), "Mirror pair", "The same speed both closer and away: the radio's own mirror image, from its I and Q paths being slightly unequal. RustSDR evens them out first, so this mostly disappears; a pair that stays at one speed is left out as a steady line.");
         row(ui, theme::TEXT_DIM, "Lone dots", "Noise. Something only counts as a mover when it is seen in three pictures out of about four.");
         row(ui, theme::TEXT_DIM, "At the edges", "The end of the speed range, where the filter folds signals in. Left out.");
     });

@@ -299,6 +299,9 @@ fn open(src: Source) -> Result<(Reader, f64, f64, bool), String> {
                     }
                 }
                 let x: Vec<Complex32> = buf.drain(..n).collect();
+                // The reference is rebuilt from the received signal: balance it first, or it carries the mirror too.
+                let mut x = x;
+                sdr_radar::iq::balance(&mut x);
                 Ok(vec![sdr_radar::regenerate_fm(&x), x])
             });
             Ok((read, rate / factor as f64, freq_hz, false))

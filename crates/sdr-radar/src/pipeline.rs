@@ -116,6 +116,11 @@ impl Pipeline {
 
     /// One CPI of reference `x` and surveillance `s` (`cpi_n` samples each).
     pub fn process(&mut self, x: &[Complex32], s: &[Complex32]) -> Cpi {
+        // Balanced I/Q first, so no echo shows a mirror at the opposite speed.
+        let (mut x, mut s) = (x.to_vec(), s.to_vec());
+        crate::iq::balance(&mut x);
+        crate::iq::balance(&mut s);
+        let (x, s) = (&x[..], &s[..]);
         let clean = match self.params.nlms {
             Some(mu) => nlms(x, s, self.params.taps, mu),
             None => eca(x, s, self.params.taps),
@@ -170,25 +175,11 @@ impl Pipeline {
     }
 }
 
-/// Drops what cannot be a moving echo:
-/// - peaks in the three outermost Doppler bins (the filter's edge, where aliases fold in);
-/// - images: a peak whose mirror speed (same delay, opposite Doppler) is within 3 dB of it.
-///   One echo moves one way; equal power both ways is IQ imbalance or a symmetric modulation of
-///   the station (GSM slots, hum), and of a real echo and its weaker image only the echo stays.
+/// Drops peaks in the three outermost Doppler bins: the edge of the filter, where aliases fold in
+/// and no moving echo can be told from them.
 fn real_echoes(map: &Map, found: Vec<Detection>) -> Vec<Detection> {
     let w = map.dopplers;
-    found
-        .into_iter()
-        .filter(|d| {
-            let k = d.doppler;
-            if k < 3 || k + 3 >= w {
-                return false;
-            }
-            let mirror = w - k; // bin w/2 is 0 Hz
-            let image = (mirror.saturating_sub(1)..=(mirror + 1).min(w - 1)).map(|m| map.at(d.delay, m)).fold(0.0f32, f32::max);
-            mirror == k || image < 0.5 * map.at(d.delay, k)
-        })
-        .collect()
+    found.into_iter().filter(|d| d.doppler >= 3 && d.doppler + 3 < w).collect()
 }
 
 impl Cpi {
@@ -299,20 +290,12 @@ mod tests {
         assert!(hit, "{:?}", cpi.detections);
     }
 
-    /// A tone at +f and an equal one at −f (an image, or the station's symmetric modulation) is no
-    /// echo; a strong tone with a 10 dB weaker image is, on its own side only; the edge bins never are.
     #[test]
-    fn mirror_pairs_and_edges_are_not_echoes() {
+    fn the_edge_bins_are_not_echoes() {
         let w = 64;
-        let mut m = Map { delays: 1, dopplers: w, doppler_step: 1.0, power: vec![1.0; w] };
+        let m = Map { delays: 1, dopplers: w, doppler_step: 1.0, power: vec![1.0; w] };
         let d = |k| Detection { delay: 0, doppler: k, snr_db: 20.0 };
-        m.power[w / 2 + 10] = 100.0;
-        m.power[w / 2 - 10] = 90.0;
-        m.power[w / 2 + 20] = 100.0;
-        m.power[w / 2 - 20] = 10.0;
-        m.power[1] = 100.0;
-        let kept = real_echoes(&m, vec![d(w / 2 + 10), d(w / 2 - 10), d(w / 2 + 20), d(w / 2 - 20), d(1)]);
-        assert_eq!(kept, vec![d(w / 2 + 20)]);
+        assert_eq!(real_echoes(&m, vec![d(1), d(w / 2 + 10), d(w - 2)]), vec![d(w / 2 + 10)]);
     }
 
     #[test]
