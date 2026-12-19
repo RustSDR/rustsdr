@@ -723,14 +723,16 @@ impl App {
 
     /// Like [`tune_to`](Self::tune_to), but keeps the receiver at least 150 kHz from the radio's
     /// centre: a zero-IF radio (Mini SDR, HackRF) has a DC spike there that hides weak device
-    /// bursts. When it has to retune, the receiver goes a quarter of the span beside the centre.
+    /// bursts. When it has to retune, the receiver goes a quarter of the span beside the centre and
+    /// the view zooms to (at most) half the span around it, so the receiver stays in the middle.
     pub(crate) fn tune_beside_centre(&mut self, hz: f64) {
         const CLEAR: f64 = 150e3;
         let Some(id) = self.rig.selected else { return };
         let off = hz - self.rig.center_hz;
         let half = self.rig.rate / 2.0;
         if self.rig.device.as_ref().is_none_or(|d| d.driver == "file") || (off.abs() >= CLEAR && off.abs() + CLEAR <= half) {
-            return self.tune_to(hz);
+            self.tune_to(hz);
+            return self.centre_view_on(off);
         }
         let side = (self.rig.rate / 4.0).max(CLEAR);
         if !self.reachable(hz - side) {
@@ -738,7 +740,16 @@ impl App {
         }
         self.rig.engine.send(Command::SetFrequency { hz: hz - side });
         self.set_offset(id, side);
-        self.rig.view.center = 0.0;
+        self.centre_view_on(side);
+    }
+
+    /// Puts offset `off` in the middle of the view, zooming in as far as that needs.
+    fn centre_view_on(&mut self, off: f64) {
+        if off.abs() < self.rig.rate / 2.0 {
+            self.rig.view.span = self.rig.view.span.min((self.rig.rate - 2.0 * off.abs()).max(self.rig.rate / 8.0));
+            self.rig.view.center = off;
+            self.clamp_view();
+        }
     }
 
     pub(crate) fn add_vfo(&mut self, offset_hz: f64) {
