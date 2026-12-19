@@ -81,3 +81,83 @@ pub(crate) fn rings(ui: &mut egui::Ui, dots: &[Dot], lo_hz: f64, hi_hz: f64, log
     }
     clicked
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+/// A device on the dBm radar: its level, colour, label, whether it is rising, and how long since
+/// it was last heard.
+pub(crate) struct Blip {
+    pub id: String,
+    pub dbm: f32,
+    pub colour: Color32,
+    pub label: String,
+    pub rising: bool,
+    pub quiet_s: f64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// A fixed angle (0..1 of a turn) for a device, from its label: one receiver cannot tell
+/// direction, so the angle only keeps each dot in its place.
+fn angle_of(id: &str) -> f32 {
+    let h = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+    (h % 3600) as f32 / 3600.0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// The dBm radar for Bluetooth and Wi-Fi: the louder, the nearer the centre (rings at −40, −60,
+/// −80 and −100 dBm); dots not heard for 30 s fade. Hover a dot for its label.
+pub(crate) fn dbm_radar(ui: &mut egui::Ui, blips: &[Blip]) {
+    let side = ui.available_width().min(460.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Signal radar"));
+    let (c, r) = (rect.center(), side / 2.0 - 12.0);
+    // −30 dBm (touching) at the centre, −105 dBm at the edge.
+    let radius = |dbm: f32| ((-30.0 - dbm) / 75.0).clamp(0.0, 1.0) * r;
+    let p = ui.painter();
+    let faint = egui::Stroke::new(1.0, theme::BORDER);
+    let font = egui::FontId::proportional(10.0);
+    p.line_segment([c - Vec2::X * r, c + Vec2::X * r], faint);
+    p.line_segment([c - Vec2::Y * r, c + Vec2::Y * r], faint);
+    for dbm in [-40.0, -60.0, -80.0, -100.0] {
+        p.circle_stroke(c, radius(dbm), faint);
+        p.text(c + Vec2::new(3.0, -radius(dbm)), egui::Align2::LEFT_BOTTOM, format!("{dbm:.0} dBm"), font.clone(), theme::TEXT_FAINT);
+    }
+    let t = ui.input(|i| i.time) as f32;
+    // The strongest few get a name beside their dot; the rest on hover.
+    let mut order: Vec<usize> = (0..blips.len()).collect();
+    order.sort_by(|&a, &b| blips[b].dbm.total_cmp(&blips[a].dbm));
+    let named: Vec<usize> = order.iter().copied().filter(|&i| blips[i].quiet_s < 30.0).take(8).collect();
+    for &i in order.iter().rev() {
+        let b = &blips[i];
+        let a = angle_of(&b.id) * std::f32::consts::TAU;
+        let pos: Pos2 = c + radius(b.dbm) * Vec2::new(a.sin(), -a.cos());
+        let gone = b.quiet_s >= 30.0;
+        let col = if gone { b.colour.gamma_multiply(0.3) } else { b.colour };
+        let size = if b.rising && !gone { 4.5 + 1.5 * (t * 6.0).sin() } else { 4.0 };
+        let hit = ui.interact(egui::Rect::from_center_size(pos, Vec2::splat(12.0)), resp.id.with(i), egui::Sense::hover());
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &b.label));
+        let p = ui.painter();
+        if b.rising && !gone {
+            p.circle_stroke(pos, size + 4.0, egui::Stroke::new(1.0, col.gamma_multiply(0.6)));
+        }
+        p.circle_filled(pos, size, col);
+        if named.contains(&i) || hit.hovered() {
+            let arrow = if b.rising && !gone { " ⬆" } else { "" };
+            p.text(pos + Vec2::new(7.0, 0.0), egui::Align2::LEFT_CENTER, format!("{} · {:.0} dBm{arrow}", b.id, b.dbm), font.clone(), if gone { theme::TEXT_FAINT } else { theme::TEXT });
+        }
+        hit.on_hover_text(format!("{}\n{:.0} dBm{}", b.label, b.dbm, if gone { format!(", last heard {:.0} s ago", b.quiet_s) } else { String::new() }));
+    }
+    if blips.iter().any(|b| b.rising && b.quiet_s < 30.0) {
+        ui.ctx().request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_device_keeps_its_angle() {
+        let a = super::angle_of("BT #3");
+        assert_eq!(a, super::angle_of("BT #3"));
+        assert!((0.0..1.0).contains(&a));
+        assert_ne!(a, super::angle_of("BT #4"));
+    }
+}

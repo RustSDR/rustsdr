@@ -111,6 +111,44 @@ fn wifi_rows(scan: &Value) -> Vec<(String, String, f32)> {
     rows
 }
 
+/// The group a device or channel is shown in on the radar, from its description and label.
+fn kind_name(what: &str, id: &str) -> &'static str {
+    if sdr_session::roomsweep::TRACKERS.iter().any(|k| what.starts_with(k)) {
+        "Tracker"
+    } else if what.starts_with("drone") {
+        "Drone"
+    } else if what.starts_with("Apple") {
+        "Apple"
+    } else if what.starts_with("unnamed") {
+        "Unnamed, close by"
+    } else if what.contains("2.4 GHz") || id.starts_with("2.4 GHz") {
+        "Wi-Fi 2.4 GHz"
+    } else if what.contains("5 GHz") || id.starts_with("5 GHz") {
+        "Wi-Fi 5 GHz"
+    } else if what.contains("6 GHz") || id.starts_with("6 GHz") {
+        "Wi-Fi 6 GHz"
+    } else if id.starts_with("Wi-Fi") {
+        "Wi-Fi"
+    } else {
+        "Other"
+    }
+}
+
+fn colour(what: &str, id: &str) -> egui::Color32 {
+    let p = theme::VFO_COLORS;
+    match kind_name(what, id) {
+        "Tracker" => theme::BAD,
+        "Drone" => theme::WARN,
+        "Apple" => p[4],
+        "Unnamed, close by" => p[5],
+        "Wi-Fi 2.4 GHz" => p[0],
+        "Wi-Fi 5 GHz" => p[2],
+        "Wi-Fi 6 GHz" => p[3],
+        "Wi-Fi" => p[0],
+        _ => theme::TEXT_DIM,
+    }
+}
+
 impl App {
     /// Every frame while the band monitor watches Bluetooth or Wi-Fi: new readings, and alerts.
     pub(crate) fn devmon_poll(&mut self) {
@@ -261,6 +299,27 @@ impl App {
             _ => "device(s)",
         };
         ui.label(RichText::new(format!("{} {what} heard in the last 2 minutes · {} alert(s) · alerts when one gets 10 dB stronger within a minute", rows.len(), w.alerts)).color(theme::GOOD));
+        let blips: Vec<super::rings::Blip> = rows
+            .iter()
+            .filter_map(|(id, t)| {
+                let (at, dbm) = *t.samples.last()?;
+                Some(super::rings::Blip { id: id.to_string(), dbm, colour: colour(&t.what, id), label: t.what.clone(), rising: t.trend().is_some_and(|d| d >= 3.0), quiet_s: now - at })
+            })
+            .collect();
+        ui.horizontal_top(|ui| {
+            super::rings::dbm_radar(ui, &blips);
+            ui.vertical(|ui| {
+                let mut kinds: BTreeMap<&'static str, (egui::Color32, usize)> = BTreeMap::new();
+                for (id, t) in &rows {
+                    kinds.entry(kind_name(&t.what, id)).or_insert((colour(&t.what, id), 0)).1 += 1;
+                }
+                for (k, (col, n)) in kinds {
+                    ui.label(RichText::new(format!("■  {k}  {n}")).color(col));
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("Nearer the centre is louder: roughly closer. The direction of a dot means nothing (one receiver cannot tell where a device is), so each keeps a fixed angle. ⬆ and a ring: getting stronger. Faded: not heard for 30 s.").small().color(theme::TEXT_DIM));
+            });
+        });
         egui::Grid::new("devmon").num_columns(4).striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
             for h in ["", "What", "Signal", "Trend"] {
                 ui.label(RichText::new(h).small().color(theme::TEXT_DIM));
@@ -313,6 +372,15 @@ mod tests {
         assert!(w.add("BT #2", "x".into(), 0.0, -110.0).is_none() && w.add("BT #2", "x".into(), 30.0, -95.0).is_none());
         // A rise spread over more than a minute does not count.
         assert!(w.add("BT #3", "x".into(), 0.0, -90.0).is_none() && w.add("BT #3", "x".into(), 90.0, -75.0).is_none());
+    }
+
+    #[test]
+    fn radar_groups_by_kind() {
+        assert_eq!(kind_name("Tile tracker", "BT #1"), "Tracker");
+        assert_eq!(kind_name("Apple device · iPhone", "BT #2"), "Apple");
+        assert_eq!(kind_name("Home · channel 6, 2.4 GHz", "Wi-Fi #1"), "Wi-Fi 2.4 GHz");
+        assert_eq!(kind_name("2 network(s), the strongest shown", "5 GHz channel 36"), "Wi-Fi 5 GHz");
+        assert_eq!(kind_name("other Bluetooth device", "BT #9"), "Other");
     }
 
     #[test]
