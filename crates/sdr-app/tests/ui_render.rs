@@ -1390,6 +1390,10 @@ fn assistant_controls_the_app_over_mcp() {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        // 1 MS/s: a slow runner keeps up with it in a debug build; at 2 MS/s the demo falls behind,
+        // skips ahead like a radio dropping samples, and RDS never syncs.
+        let set = call("set_device_settings", json!({ "sample_rate_hz": 1e6 }));
+        assert_eq!(set["isError"], false, "{set}");
         let tuned = call("tune", json!({ "frequency_hz": 100.2e6, "mode": "wfm" }));
         assert_eq!(tuned["isError"], false, "{tuned}");
         // Paged with the cursor, as a client should: without it every call returns the oldest 100,
