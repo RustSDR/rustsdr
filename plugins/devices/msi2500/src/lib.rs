@@ -165,6 +165,10 @@ mod native {
         fn info(&self) -> &DeviceInfo {
             &self.info
         }
+        /// One transfer: 1024-byte blocks of at most 504 samples each.
+        fn stale_after_retune(&self) -> usize {
+            TRANSFER_LEN / 1024 * 504
+        }
         fn sample_rate(&self) -> f64 {
             self.dev.rate
         }

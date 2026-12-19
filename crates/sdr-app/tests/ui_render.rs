@@ -909,7 +909,7 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
     assert!(h.query_by_label("no data yet").is_some(), "no watch item");
     h.get_by_label("▶  Start watching").click();
     assert!(
-        wait_until(&mut h, |h| h.query_by_label_contains("Sweeping 96.000–104.000 MHz").is_some()),
+        wait_until(&mut h, |h| h.query_by_label_contains("96.000–104.000 MHz · ").is_some()),
         "not sweeping"
     );
     assert!(
@@ -955,7 +955,7 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
     run_for(&mut h, 200);
     h.get_by_label("▶  Start watching").click();
     assert!(
-        wait_until(&mut h, |h| h.query_by_label_contains("Watching 99.000–101.000 MHz").is_some()),
+        wait_until(&mut h, |h| h.query_by_label_contains("Watching: 99.000–101.000 MHz").is_some()),
         "not watching live"
     );
     assert!(

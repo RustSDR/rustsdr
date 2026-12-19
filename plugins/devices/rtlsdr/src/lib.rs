@@ -574,6 +574,10 @@ impl Device for native::RtlDevice {
     fn info(&self) -> &DeviceInfo {
         &self.info
     }
+    /// One transfer of 8-bit I/Q pairs.
+    fn stale_after_retune(&self) -> usize {
+        TRANSFER_LEN / 2
+    }
     fn sample_rate(&self) -> f64 {
         self.rtl.rate
     }

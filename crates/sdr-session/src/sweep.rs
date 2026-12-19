@@ -34,7 +34,8 @@ pub struct SweepConfig {
     pub baseline: Option<Vec<f32>>,
     /// Linear power instead of dB.
     pub linear: bool,
-    /// Samples thrown away after each retune while the tuner settles, in seconds.
+    /// Time thrown away after each retune while the tuner settles, in seconds; on top of it go the
+    /// samples that arrived while retuning and the transfer the radio was filling.
     pub settle_s: f64,
 }
 
@@ -220,6 +221,7 @@ impl Sweeper {
                 return Ok(Some(rows));
             };
             if !at.tuned {
+                let t0 = web_time::Instant::now();
                 match dev.set_frequency(hop.center_hz) {
                     // Past the top (or bottom) of the radio's range: keep the part that was swept.
                     Err(Error::InvalidArgument(_)) if !at.rows.is_empty() => {
@@ -229,7 +231,9 @@ impl Sweeper {
                     r => r?,
                 }
                 (at.tuned, at.started) = (true, Some(SystemTime::now()));
-                at.settle = (self.cfg.settle_s * self.rate) as usize;
+                // The samples that arrived while it retuned, and the transfer it was filling, are
+                // still from the old frequency: they go too.
+                at.settle = ((self.cfg.settle_s + t0.elapsed().as_secs_f64()) * self.rate) as usize + dev.stale_after_retune();
             }
             if at.settle > 0 || at.done < blocks {
                 let (from, want) = if at.settle > 0 {
@@ -398,6 +402,47 @@ mod tests {
         assert!((peak(&rows).1 - peak(&whole).1).abs() < 0.5);
         // The next poll starts a fresh sweep.
         assert!(s.poll(&mut dev, 10).unwrap().is_none());
+    }
+
+    /// A USB radio: after a retune it still hands out a transfer of samples from the old
+    /// frequency (here a strong tone), and retuning takes 20 ms. The sweep throws those away, so
+    /// the old tone does not show up in the next hop.
+    #[test]
+    fn samples_from_before_a_retune_are_thrown_away() {
+        struct Laggy(Tone, usize, f64);
+        const STALE: usize = 20_000;
+        impl Device for Laggy {
+            fn info(&self) -> &DeviceInfo { self.0.info() }
+            fn sample_rate(&self) -> f64 { self.0.sample_rate() }
+            fn set_sample_rate(&mut self, hz: f64) -> Result<()> { self.0.set_sample_rate(hz) }
+            fn frequency(&self) -> f64 { self.0.frequency() }
+            fn set_frequency(&mut self, hz: f64) -> Result<()> {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                // What it was filling, and what arrived meanwhile, is from the old frequency.
+                (self.1, self.2) = (STALE + (0.02 * self.0.rate) as usize, self.0.freq);
+                self.0.set_frequency(hz)
+            }
+            fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+                let n = buf.len().min(self.1);
+                if n > 0 {
+                    let now = std::mem::replace(&mut self.0.freq, self.2);
+                    self.0.read(&mut buf[..n])?;
+                    self.0.freq = now;
+                    self.1 -= n;
+                    return Ok(n);
+                }
+                self.0.read(buf)
+            }
+            fn stale_after_retune(&self) -> usize { STALE }
+        }
+        // Hops of 2.048 MHz: the tone sits in the first one only.
+        let mut cfg = SweepConfig::new(99e6, 105e6, 256);
+        cfg.integration = Integration::Spectra(8);
+        let rows = Sweeper::new(cfg, 2.048e6).unwrap().sweep(&mut Laggy(Tone::new(99.5e6, 0.5), 0, 0.0)).unwrap();
+        let first_end = rows[0].start_hz + rows[0].values.len() as f64 * rows[0].step_hz;
+        let leaked = rows[1..].iter().flat_map(|r| r.values.iter()).fold(f32::MIN, |a, &b| a.max(b));
+        assert!(rows[0].values.iter().any(|&v| v > -20.0), "the tone is missing from its own hop");
+        assert!(leaked < -60.0, "the old tone leaked into later hops at {leaked} dB (first hop ends {first_end})");
     }
 
     #[test]

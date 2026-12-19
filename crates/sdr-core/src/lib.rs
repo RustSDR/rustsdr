@@ -46,6 +46,11 @@ pub trait Device: Send {
     fn set_frequency(&mut self, hz: f64) -> Result<()>;
     /// Fill `buf` with IQ samples; returns how many were written.
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize>;
+    /// Samples a read may still return from before the last retune: the USB transfer the driver
+    /// was filling when it retuned. A sweep throws them away (and what arrived while retuning).
+    fn stale_after_retune(&self) -> usize {
+        0
+    }
     /// Sample rates the user can choose from; empty means fixed.
     fn sample_rates(&self) -> Vec<f64> {
         Vec::new()
