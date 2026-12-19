@@ -589,6 +589,15 @@ impl App {
         }
     }
 
+    /// Starts the band monitor on the catalogue band whose name contains `name`, or stops it.
+    #[doc(hidden)]
+    pub fn watch_band(&mut self, name: Option<&str>) {
+        if let Some(b) = name.and_then(|n| self.rig.sweep.cat.bands.iter().find(|b| b.name.contains(n))) {
+            self.rig.sweep.mon = crate::ui::sweep::Monitor::from(b);
+        }
+        self.monitor_toggle();
+    }
+
     /// What is using the radio, by name (`ui::radio_use`).
     #[doc(hidden)]
     pub fn radio_in_use(&self) -> Vec<String> {

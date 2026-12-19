@@ -52,8 +52,40 @@ impl Monitor {
         // The user's monitor-bands.json may have the ends swapped or no channel width.
         Self { band: Some(b.name.clone()), lo: b.lo_hz.min(b.hi_hz), hi: b.lo_hz.max(b.hi_hz), ch_hz: b.channel_hz.max(1e3), kind: b.kind.clone() }
     }
+    /// A channel range from the channel lists (`from_mhz`, `to_mhz`, `step_khz`), as a band.
+    fn from_range(p: &sdr_ch_radio::presets::Preset) -> Option<Self> {
+        let (last, step) = p.range?;
+        let name = format!("{} · {} (channels)", p.group, p.name);
+        Some(Self { band: Some(name), lo: p.hz.min(last), hi: p.hz.max(last), ch_hz: step.max(1e3), kind: "Any signal".into() })
+    }
+
     fn name(&self) -> &str {
         self.band.as_deref().unwrap_or("Your own range")
+    }
+}
+
+impl App {
+    /// The listening receiver takes the band's modulation, so a signal clicked in the monitor is
+    /// heard right (AM on the airband): the mode most channels in the band use, from the channel
+    /// lists. It goes back when the monitor stops (`ui::radio_use`).
+    fn monitor_listen_mode(&mut self) {
+        if self.channels.all.is_empty() {
+            self.reload_channels();
+        }
+        let (lo, hi) = (self.rig.sweep.mon.lo, self.rig.sweep.mon.hi);
+        let mut votes: Vec<(sdr_ch_radio::Mode, f64, usize)> = Vec::new();
+        for p in self.channels.all.iter().filter(|p| (lo..=hi).contains(&p.hz)) {
+            match votes.iter_mut().find(|v| v.0 == p.mode) {
+                Some(v) => v.2 += 1,
+                None => votes.push((p.mode, p.bandwidth_hz, 1)),
+            }
+        }
+        let Some(&(mode, bw, _)) = votes.iter().max_by_key(|v| v.2) else { return };
+        if let Some(c) = self.selected_channel().filter(|c| c.settings.mode != mode) {
+            let (id, mut s) = (c.id, c.settings.clone());
+            (s.mode, s.bandwidth_hz) = (mode, bw.min(self.rig.rate * 0.9));
+            self.send_settings(id, s);
+        }
     }
 }
 
@@ -618,6 +650,7 @@ impl App {
         // Starting stops every other user of the radio (decoders, scans, monitors).
         self.claim_radio("monitor");
         self.stop_decoders();
+        self.monitor_listen_mode();
         if !self.monitor_fits() {
             // The previous sweep still has the radio: start once it is handed back.
             if self.activity_running() {
@@ -988,6 +1021,11 @@ impl App {
             }
         });
         self.monitor_catalogue();
+        if self.channels.all.is_empty() {
+            self.reload_channels();
+        }
+        // Channel ranges in the channel lists (from_mhz … to_mhz in steps) can be watched as bands.
+        let ranges: Vec<Monitor> = self.channels.all.iter().filter_map(Monitor::from_range).collect();
         let s = &mut self.rig.sweep;
         let before = s.mon.clone();
         egui::Grid::new("monitor_cfg").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -999,6 +1037,14 @@ impl App {
                     }
                     if ui.selectable_label(s.mon.band.as_deref() == Some(b.name.as_str()), &b.name).clicked() {
                         s.mon = Monitor::from(b);
+                    }
+                }
+                if !ranges.is_empty() {
+                    ui.label(RichText::new("Channel ranges from your channel lists").small().strong().color(theme::TEXT_DIM));
+                }
+                for m in ranges {
+                    if ui.selectable_label(s.mon.band == m.band, m.name()).clicked() {
+                        s.mon = m;
                     }
                 }
                 ui.separator();

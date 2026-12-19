@@ -2825,3 +2825,22 @@ fn starting_a_tool_stops_the_one_using_the_radio() {
     run_for(&mut h, 500);
     assert!(h.state().radio_in_use().is_empty(), "{:?}", h.state().radio_in_use());
 }
+
+/// Watching the airband sets the listening receiver to AM (the mode of the airband channels), so a
+/// signal clicked in the monitor is heard right; it is back as it was when the watch stops.
+#[test]
+fn watching_the_airband_listens_in_am() {
+    let mut h = harness(Some("demo"));
+    use egui_kittest::kittest::Queryable;
+    let before = h.state().receiver_mode_and_width().unwrap();
+    assert!(wait_until(&mut h, |h| h.query_by_label("📶  Monitor").is_some()), "no Monitor tab");
+    h.get_by_label("📶  Monitor").click();
+    run_for(&mut h, 200);
+    h.state_mut().watch_band(Some("Airband"));
+    run_for(&mut h, 300);
+    assert_eq!(h.state().receiver_mode_and_width().unwrap().0, "Am");
+    h.state_mut().watch_band(None);
+    run_for(&mut h, 3000);
+    assert!(h.state().radio_in_use().is_empty(), "{:?}", h.state().radio_in_use());
+    assert_eq!(h.state().receiver_mode_and_width().unwrap(), before);
+}
