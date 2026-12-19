@@ -43,6 +43,10 @@ enum Msg {
         levels: Vec<f32>,
         /// Each sweep's watch-list and heatmap measurements.
         sweeps: Vec<Sweep>,
+        /// The band as it stands: the last whole sweep with the hops done since laid over it,
+        /// for the spectrum line between sweeps (empty: nothing new); and seconds per sweep.
+        live: Vec<f32>,
+        sweep_s: f32,
     },
     /// The sweep stopped (and why, if it failed); the radio has gone back to the engine.
     Done(Option<String>),
@@ -60,6 +64,8 @@ pub(crate) struct Activity {
     live_watch: (Vec<(f64, f64)>, Option<Ranges>),
     /// A sweep asked for while the previous one was still handing the radio back.
     pub(crate) restart: bool,
+    /// Seconds one sweep of the band takes (0 = not measured yet).
+    pub(crate) sweep_s: f32,
     /// Drone-links mode, and its band preset (index into `drone_bands()`).
     pub(crate) links: bool,
     band: usize,
@@ -147,6 +153,10 @@ struct Run {
     levels: Vec<f32>,
     sweeps: Vec<Sweep>,
     sent: Instant,
+    /// The last whole sweep, when it ended, and how long it took.
+    last: Vec<f32>,
+    last_at: Instant,
+    sweep_s: f32,
 }
 
 impl Job {
@@ -165,14 +175,47 @@ impl Job {
                 let mut labeller = Links::new();
                 labeller.dwell_s = self.dwell_s;
                 let sweeper = Sweeper::new(cfg, dev.sample_rate())?;
-                self.run.insert(Run { tuned: dev.frequency(), sweeper, tracker, labeller, ended: Vec::new(), levels: Vec::new(), sweeps: Vec::new(), sent: Instant::now() })
+                self.run.insert(Run { tuned: dev.frequency(), sweeper, tracker, labeller, ended: Vec::new(), levels: Vec::new(), sweeps: Vec::new(), sent: Instant::now(), last: Vec::new(), last_at: Instant::now(), sweep_s: 0.0 })
             }
         };
-        let Some(rows) = run.sweeper.poll(dev, budget)? else { return Ok(false) };
+        let done = run.sweeper.poll(dev, budget)?;
+        if let Some(rows) = done {
+            run.sweep(dev, rows, (&self.heat, &self.watch, self.links));
+        }
+        if run.sent.elapsed() >= Duration::from_millis(100) {
+            // Each hop shows as soon as it is measured, not only once the whole band is swept.
+            let mut live = Vec::new();
+            let fresh: Vec<f32> = run.sweeper.rows_so_far().iter().flat_map(|r| r.values.iter().copied()).collect();
+            if !fresh.is_empty() && fresh.len() <= run.last.len() {
+                live = run.last.clone();
+                live[..fresh.len()].copy_from_slice(&fresh);
+            }
+            let msg = Msg::Update {
+                ended: std::mem::take(&mut run.ended),
+                active: run.tracker.active().to_vec(),
+                levels: std::mem::take(&mut run.levels),
+                sweeps: std::mem::take(&mut run.sweeps),
+                live,
+                sweep_s: run.sweep_s,
+            };
+            if self.tx.send(msg).is_err() {
+                return Ok(true);
+            }
+            self.ctx.request_repaint();
+            run.sent = Instant::now();
+        }
+        Ok(false)
+    }
+}
+
+impl Run {
+    /// A whole sweep is in: signals, measurements and the band's levels.
+    fn sweep(&mut self, dev: &mut dyn Device, rows: Vec<Row>, (heat, watch, links): (&[(f64, f64)], &Ranges, bool)) {
+        let run = self;
         let t = unix_now();
         run.ended.extend(run.tracker.update(&rows, t));
-        run.sweeps.push(measure_sweep(&rows, t, &self.heat, &self.watch));
-        if self.links {
+        run.sweeps.push(measure_sweep(&rows, t, heat, watch));
+        if links {
             // A browser radio may have no samples waiting for a snippet: that signal stays
             // unlabelled. A radio that is really gone fails the next sweep.
             _ = run.labeller.label(dev, &mut run.tracker, t);
@@ -183,20 +226,9 @@ impl Job {
         } else {
             run.levels.iter_mut().zip(now).for_each(|(l, v)| *l = l.max(v));
         }
-        if run.sent.elapsed() >= Duration::from_millis(250) {
-            let msg = Msg::Update {
-                ended: std::mem::take(&mut run.ended),
-                active: run.tracker.active().to_vec(),
-                levels: std::mem::take(&mut run.levels),
-                sweeps: std::mem::take(&mut run.sweeps),
-            };
-            if self.tx.send(msg).is_err() {
-                return Ok(true);
-            }
-            self.ctx.request_repaint();
-            run.sent = Instant::now();
-        }
-        Ok(false)
+        run.last = rows.iter().flat_map(|r| r.values.iter().copied()).collect();
+        run.sweep_s = run.last_at.elapsed().as_secs_f32();
+        run.last_at = Instant::now();
     }
 }
 
@@ -209,7 +241,7 @@ impl RadioJob for Job {
         };
         if let Some(mut run) = self.run.take() {
             run.ended.extend(run.tracker.finish());
-            _ = self.tx.send(Msg::Update { ended: run.ended, active: Vec::new(), levels: Vec::new(), sweeps: run.sweeps });
+            _ = self.tx.send(Msg::Update { ended: run.ended, active: Vec::new(), levels: Vec::new(), sweeps: run.sweeps, live: Vec::new(), sweep_s: run.sweep_s });
             _ = dev.set_frequency(run.tuned);
         }
         _ = self.tx.send(Msg::Done(err));
@@ -267,7 +299,7 @@ impl App {
     /// Polls the sweep every frame (also while the Monitor tab is in the background, so the radio
     /// comes back); the Monitor tab shows the results.
     pub(crate) fn activity_frame(&mut self) {
-        let (mut done, mut sweeps, mut swept) = (None, Vec::new(), None);
+        let (mut done, mut sweeps, mut swept, mut live) = (None, Vec::new(), None, None);
         let a = &mut self.rig.activity;
         if let Some((_, rx)) = &a.run {
             loop {
@@ -283,8 +315,14 @@ impl App {
                         active,
                         levels,
                         sweeps: s,
+                        live: l,
+                        sweep_s,
                     } => {
                         sweeps.extend(s);
+                        a.sweep_s = sweep_s;
+                        if !l.is_empty() {
+                            live = Some(l);
+                        }
                         log_ended(&mut a.log, ended);
                         a.active = active;
                         if !levels.is_empty() {
@@ -302,6 +340,7 @@ impl App {
         }
         self.watch_record(sweeps);
         // Each sweep also feeds the Monitor's channel bars and getting-closer alert.
+        let whole = swept.is_some();
         if let Some(levels) = swept {
             let (lo, hi) = (self.rig.activity.lo, self.rig.activity.hi);
             self.sweep_feed((lo + hi) / 2.0, hi - lo, &levels);
@@ -318,6 +357,10 @@ impl App {
                 self.rig.waterfall.stamp((lo + hi) / 2.0, hi - lo);
                 self.rig.spectrum = levels;
             }
+        }
+        // Between whole sweeps the spectrum line follows each hop as it is measured.
+        if let Some(l) = live.filter(|_| !whole && self.monitor_sweeping() && !self.rig.paused && self.rig.sweep_view.is_some()) {
+            self.rig.spectrum = l;
         }
         if let Some(err) = done {
             if self.rig.sweep_view.take().is_some() {

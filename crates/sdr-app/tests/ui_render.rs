@@ -2383,7 +2383,7 @@ fn band_monitor_tetra_getting_closer() {
     assert!(wait_until(&mut h, arrow), "no trend arrow");
     assert!(h.query_by_label_contains("Signals that count").is_some(), "no kind picker");
     // 5 MHz is wider than the demo's 4 MS/s, so it is swept (a Mini SDR at 8 MS/s watches it live).
-    assert!(h.query_by_label_contains("Sweeping 380.000–385.000 MHz").is_some(), "TETRA preset not the default");
+    assert!(h.query_by_label_contains("380.000–385.000 MHz · ").is_some(), "TETRA preset not the default");
     let alerted = (0..6).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("A TETRA transmitter is getting closer on 382.").is_some()));
     assert!(alerted, "no TETRA alert");
     assert!(h.query_by_label("Channel strengths").is_some(), "no channel bar chart");

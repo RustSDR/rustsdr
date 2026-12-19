@@ -169,6 +169,11 @@ impl Sweeper {
         Ok(Self { avg: PowerAverager::new(&window), buf: vec![Complex32::default(); chunk], cfg, rate, hops, short_reads: 0, at: Progress::default() })
     }
 
+    /// The rows of the sweep under way, lowest hop first (empty between sweeps).
+    pub fn rows_so_far(&self) -> &[Row] {
+        &self.at.rows
+    }
+
     pub fn hops(&self) -> &[Hop] {
         &self.hops
     }

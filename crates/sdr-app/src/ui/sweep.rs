@@ -1106,10 +1106,15 @@ impl App {
         }
         if let Some(w) = &self.rig.sweep.watch {
             let (lo, hi) = (self.rig.sweep.mon.lo, self.rig.sweep.mon.hi);
-            let how = if w.swept { "Sweeping" } else { "Watching" };
-            ui.label(RichText::new(format!("📶  {how} {:.3}–{:.3} MHz · {} channel(s) heard · alerts when a transmitter gets 10 dB stronger within a minute", lo / 1e6, hi / 1e6, w.channels.len())).color(theme::GOOD));
+            let sweep_s = self.rig.activity.sweep_s;
+            let how = match (w.swept, sweep_s > 0.0) {
+                (true, true) => format!("Sweeping (one pass every {sweep_s:.1} s)"),
+                (true, false) => "Sweeping".into(),
+                _ => "Watching".into(),
+            };
+            ui.label(RichText::new(format!("📶  {how}: {:.3}–{:.3} MHz · {} channel(s) heard · alerts when a transmitter gets 10 dB stronger within a minute", lo / 1e6, hi / 1e6, w.channels.len())).color(theme::GOOD));
             if w.swept {
-                ui.label(RichText::new("Wider than the radio sees at once, so it is swept: the spectrum and waterfall show the band, one line per sweep; receivers pause until you press Stop, and each channel is measured once per sweep.").small().color(theme::TEXT_DIM));
+                ui.label(RichText::new("Wider than the radio sees at once, so it is swept: each hop retunes the radio, so a pass takes a moment; the spectrum line updates hop by hop, the waterfall gets one line per pass; receivers pause until you press Stop, and each channel is measured once per sweep.").small().color(theme::TEXT_DIM));
             }
         } else if self.rig.device.is_none() {
             ui.label(RichText::new("Open a radio (or the demo) first.").color(theme::WARN));
