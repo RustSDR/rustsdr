@@ -702,6 +702,10 @@ impl App {
             return;
         };
         let (vfo, offset) = (c.id, c.offset_hz);
+        // The decoded frequency in the middle of the view (Z-Wave on both channels shows the pair).
+        if !(id == "zwave" && preset == "all") {
+            self.centre_view_on(offset);
+        }
         // FT4 bands tell the FT8 plugin which mode to use; other plugins take a named preset.
         let label = dvbt.as_ref().and_then(|s| s["freq_hz"].as_f64()).or(picked).map_or(label.to_string(), fmt_hz);
         let settings = if let Some(s) = dvbt {

@@ -359,7 +359,7 @@ impl App {
                     s.bandwidth_hz = d.bandwidth_hz.unwrap_or(if s.mode == Mode::Nfm { 15_000.0 } else { s.mode.default_bandwidth() });
                     self.send_settings(id, s);
                 }
-                self.tune_to(hz);
+                self.tune_centred(hz);
                 self.space.follow = self.prefs.location.map(|_| hz);
             }
         }

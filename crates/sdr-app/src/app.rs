@@ -706,6 +706,10 @@ impl App {
         let off = hz - self.rig.center_hz;
         if off.abs() < self.rig.rate / 2.0 {
             self.set_offset(id, off);
+            // Out of view or in its outer tenth: bring it to the middle (a step inside the view stays put).
+            if (off - self.rig.view.center).abs() > 0.4 * self.rig.view.span {
+                self.centre_view_on(off);
+            }
         } else if self.rig.device.as_ref().is_some_and(|d| d.driver != "file") {
             // Hardware: move the whole receiver and put the VFO in the middle.
             self.rig.engine.send(Command::SetFrequency { hz });
@@ -718,6 +722,15 @@ impl App {
                 fmt_hz(self.rig.center_hz - self.rig.rate / 2.0),
                 fmt_hz(self.rig.center_hz + self.rig.rate / 2.0)
             ));
+        }
+    }
+
+    /// [`tune_to`](Self::tune_to) for a tool or a pick (a channel, a found signal, a satellite): the
+    /// receiver also goes to the middle of the view.
+    pub(crate) fn tune_centred(&mut self, hz: f64) {
+        self.tune_to(hz);
+        if let Some(off) = self.selected_channel().map(|c| c.offset_hz) {
+            self.centre_view_on(off);
         }
     }
 
@@ -744,7 +757,7 @@ impl App {
     }
 
     /// Puts offset `off` in the middle of the view, zooming in as far as that needs.
-    fn centre_view_on(&mut self, off: f64) {
+    pub(crate) fn centre_view_on(&mut self, off: f64) {
         if off.abs() < self.rig.rate / 2.0 {
             self.rig.view.span = self.rig.view.span.min((self.rig.rate - 2.0 * off.abs()).max(self.rig.rate / 8.0));
             self.rig.view.center = off;
@@ -2123,11 +2136,11 @@ impl App {
             s.squelch_db = preset.squelch_db.or(s.squelch_db);
             self.send_settings(id, s);
         }
-        self.tune_to(preset.hz);
+        self.tune_centred(preset.hz);
         self.keep_radio_here();
         if let Some(d) = preset.decoder.as_deref().and_then(crate::ui::decoders::def) {
             self.start_decoder(d.id);
-            self.tune_to(preset.hz); // the decoder tunes to its own band first
+            self.tune_centred(preset.hz); // the decoder tunes to its own band first
         }
         let note = if preset.note.is_empty() {
             String::new()

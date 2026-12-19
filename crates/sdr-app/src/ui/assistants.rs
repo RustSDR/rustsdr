@@ -131,7 +131,7 @@ impl Host for AppHost {
             }
             app.start_decoder(d.id);
             if let Some(hz) = frequency_hz {
-                app.tune_to(hz);
+                app.tune_centred(hz);
             }
             Ok(format!("{} started", d.title))
         })?

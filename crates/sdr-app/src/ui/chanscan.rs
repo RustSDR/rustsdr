@@ -74,7 +74,7 @@ impl App {
             s.bandwidth_hz = p.bandwidth_hz.min(self.rig.rate * 0.9);
             self.send_settings(id, s);
         }
-        self.tune_to(hz);
+        self.tune_centred(hz);
     }
 
     /// Scan controls above the channel list; `shown` is what the list shows now.

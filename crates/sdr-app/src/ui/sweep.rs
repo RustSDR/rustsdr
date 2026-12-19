@@ -838,7 +838,7 @@ impl App {
                 self.save_normal();
             }
             if let Some(hz) = self.rig.sweep.tune.take() {
-                self.tune_to(hz);
+                self.tune_centred(hz);
             }
         }
     }
@@ -1593,7 +1593,7 @@ impl App {
             if s.run.is_some() {
                 s.tune = Some(hz);
             } else {
-                self.tune_to(hz);
+                self.tune_centred(hz);
             }
         }
     }

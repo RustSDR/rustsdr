@@ -225,7 +225,7 @@ impl App {
             ui.label(RichText::new("then press a test below").small().color(theme::TEXT_DIM));
         });
         if let Some(hz) = tune {
-            self.tune_to(hz);
+            self.tune_centred(hz);
         }
         let now = self.now;
         if let Some(r) = &self.rig.emissions.run {
@@ -261,7 +261,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{}  +{:.0} dB  ~{}", fmt_hz(f.hz), f.rise_db, fmt_hz(f.width_hz))).monospace());
                 if ui.small_button("Tune here").clicked() {
-                    self.tune_to(f.hz);
+                    self.tune_centred(f.hz);
                 }
             });
         }

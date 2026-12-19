@@ -331,7 +331,7 @@ impl App {
                 self.rig.center_hz = (self.rig.activity.lo + self.rig.activity.hi) / 2.0;
             }
             if let Some(hz) = self.rig.activity.tune.take() {
-                self.tune_to(hz);
+                self.tune_centred(hz);
             }
             self.monitor_sweep_ended(again);
         }
@@ -497,7 +497,7 @@ impl App {
                 self.rig.activity.tune = Some(hz);
                 self.stop_activity();
             } else {
-                self.tune_to(hz);
+                self.tune_centred(hz);
             }
         }
     }

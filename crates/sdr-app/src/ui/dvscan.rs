@@ -154,7 +154,7 @@ impl App {
             .as_mut()
             .and_then(|s| s.tick(now, &list))
         {
-            self.tune_to(hz);
+            self.tune_centred(hz);
             if let Some(id) = self.rig.dec.channel {
                 let settings = self.speech_settings();
                 self.rig
