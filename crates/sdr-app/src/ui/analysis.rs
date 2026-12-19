@@ -492,12 +492,12 @@ impl App {
                         Some(v) => {
                             ui.label(RichText::new("Closest by frequency, width and repetition; click one for its waterfall picture and sound.").small().color(theme::TEXT_DIM));
                             for (title, detail, dir) in v {
-                                if ui.selectable_label(false, RichText::new(title).strong()).on_hover_text("Show it in Signal ID").clicked() {
+                                if ui.selectable_label(false, RichText::new(title).strong()).on_hover_text("Show it in Signal Analysis").clicked() {
                                     lookup = Some((m.clone(), Some(dir.clone())));
                                 }
                                 ui.label(RichText::new(detail).small().color(theme::TEXT_DIM));
                             }
-                            if ui.button("🔎  All matches and filters").on_hover_text("Open Signal ID with these measurements as the filter").clicked() {
+                            if ui.button("🔎  All matches and filters").on_hover_text("Open Signal Analysis with these measurements as the filter").clicked() {
                                 lookup = Some((m.clone(), None));
                             }
                         }

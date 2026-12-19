@@ -51,7 +51,7 @@ const MAIN: &[(&str, &str)] = &[
     ("sweep", "🛡  Sweep"),
     ("band_monitor", "📶  Monitor"),
     #[cfg(not(target_arch = "wasm32"))]
-    ("sigid", "🔬  Signal ID"),
+    ("sigid", "🔬  Signal Analysis"),
     #[cfg(not(target_arch = "wasm32"))]
     ("radar", "📡  Radar"),
     ("antenna", "📐  Antenna"),

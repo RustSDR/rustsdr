@@ -117,7 +117,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 if ui
-                    .add(egui::Button::new("🔎  Signal ID…").min_size(Vec2::new(250.0, 0.0)))
+                    .add(egui::Button::new("🔬  Signal Analysis…").min_size(Vec2::new(250.0, 0.0)))
                     .on_hover_text("What could this signal be? The Signal Identification Wiki database (downloaded on request) and your own signals")
                     .clicked()
                 {

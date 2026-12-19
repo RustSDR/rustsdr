@@ -1,6 +1,6 @@
-//! Signal ID window: the Signal Identification Wiki database (downloaded from GitHub only when
+//! Signal Analysis tab: the Signal Identification Wiki database (downloaded from GitHub only when
 //! the user presses Download), filters and ranked matches, a details view with the waterfall
-//! picture and sound clip, "What is this?" (measures the selected receiver with the analyser and
+//! picture and sound clip, "Analyse this frequency" (measures the selected receiver with the analyser and
 //! fills in the filters) and the user's own signals (add, edit, delete, save from the radio,
 //! import/export). Desktop only.
 
@@ -133,8 +133,7 @@ pub(crate) struct SigId {
     chips: [Vec<String>; 4],
     versions: (u32, u32),
     filter: Filter,
-    /// What "What is this?" measured: the summary, and the frequency and analyser numbers.
-    measured: Option<String>,
+    /// What "Analyse this frequency" measured: the frequency and the analyser's numbers.
     measured_raw: Option<(f64, serde_json::Value)>,
     /// The AI's answer about the measured signal.
     ai: Option<super::analysis::Ai>,
@@ -208,6 +207,19 @@ fn measured(m: &serde_json::Value) -> (Option<f64>, Option<f64>) {
 }
 
 /// Distinct values, most common first.
+/// One line for a measurement: "446.3994 MHz · unmodulated carrier · about 98 Hz wide".
+fn summary(hz: f64, m: &serde_json::Value) -> String {
+    let (bw, acf) = measured(m);
+    let mut text = format!("{} · {}", fmt_hz(hz), m["local_guess"].as_str().unwrap_or("?"));
+    if let Some(bw) = bw {
+        text += &format!(" · about {} wide", fmt_hz(bw));
+    }
+    if let Some(acf) = acf {
+        text += &format!(" · repeats every {acf} ms");
+    }
+    text
+}
+
 fn by_count<'a>(values: impl Iterator<Item = &'a String>) -> Vec<String> {
     let mut n = std::collections::HashMap::<&str, usize>::new();
     values.for_each(|v| *n.entry(v).or_default() += 1);
@@ -310,7 +322,7 @@ impl App {
     fn sigid_measure(&mut self) {
         self.start_capture(true);
         self.sigid.measuring = true;
-        self.sigid.measured = None;
+        (self.sigid.measured_raw, self.sigid.ai) = (None, None);
     }
 
     /// The analyser's measurements for "What is this?".
@@ -319,18 +331,6 @@ impl App {
         let s = &mut self.sigid;
         s.measuring = false;
         s.filter = Filter::measured(hz, bw, acf);
-        let mut text = format!(
-            "{} · {}",
-            fmt_hz(hz),
-            m["local_guess"].as_str().unwrap_or("?")
-        );
-        if let Some(bw) = bw {
-            text += &format!(" · about {} wide", sdr_sigid::format_hz(bw));
-        }
-        if let Some(acf) = acf {
-            text += &format!(" · repeats every {acf} ms");
-        }
-        s.measured = Some(text);
         (s.measured_raw, s.ai) = (Some((hz, m.clone())), None);
         s.show = true;
     }
@@ -485,7 +485,7 @@ impl App {
         self.managed_window(
             ctx,
             "sigid",
-            "🔎  Signal ID",
+            "🔬  Signal Analysis",
             &mut open,
             [1000.0, 680.0],
             |app, ui| app.sigid_body(ui),
@@ -497,12 +497,15 @@ impl App {
 
     fn sigid_body(&mut self, ui: &mut egui::Ui) {
         self.sigid_database_row(ui);
+        self.sigid_mine_row(ui);
         ui.separator();
         ui.columns(2, |cols| {
             egui::ScrollArea::vertical()
                 .id_salt("sigid-left")
                 .auto_shrink([false, false])
                 .show(&mut cols[0], |ui| {
+                    self.sigid_analyse_card(ui);
+                    ui.add_space(8.0);
                     self.sigid_filters(ui);
                     self.sigid_results(ui);
                 });
@@ -580,135 +583,205 @@ impl App {
         }
     }
 
-    fn sigid_filters(&mut self, ui: &mut egui::Ui) {
+    /// The top card: which receiver is measured, "Analyse this frequency", and what it found, with
+    /// the AI and saving next to the result.
+    fn sigid_analyse_card(&mut self, ui: &mut egui::Ui) {
         let rx = self.sigid_receiver();
         let can_measure = rx.is_some() && self.rig.device.is_some() && !self.sigid.measuring;
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(can_measure, egui::Button::new("🔍  What is this?"))
-                .on_hover_text("Listen to the selected receiver for 3 s, measure its bandwidth, modulation and repetition (ACF), and fill in the filters")
-                .on_disabled_hover_text("Open a radio and select a receiver on a signal first")
-                .clicked()
-            {
-                self.sigid_measure();
-            }
+        let transcribing = rx.is_some_and(|r| self.rig.stt.0.contains_key(&r.0));
+        if self.sigid.clip_secs == 0.0 {
+            self.sigid.clip_secs = 15.0;
+        }
+        let (mut analyse, mut save) = (false, false);
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Analyse a signal").strong().size(16.0));
+            let what = match rx {
+                Some((_, hz, bw, mode)) => format!("Selected receiver: {} · {mode} · {} wide", fmt_hz(hz), fmt_hz(bw)),
+                None => "Click the signal in the waterfall to put a receiver on it.".to_string(),
+            };
+            ui.label(RichText::new(what).color(theme::TEXT_DIM));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let b = egui::Button::new(RichText::new("🔬  Analyse this frequency").strong().size(15.0))
+                    .fill(theme::ACCENT.linear_multiply(0.5))
+                    .min_size(egui::vec2(220.0, 32.0));
+                analyse = ui
+                    .add_enabled(can_measure, b)
+                    .on_hover_text("Listen to the selected receiver for 3 s, measure its width, modulation and repetition, and list the signals that match")
+                    .on_disabled_hover_text("Open a radio and select a receiver on a signal first")
+                    .clicked();
+                save = ui
+                    .add_enabled(rx.is_some() && self.sigid.clip.is_none(), egui::Button::new("💾  Save this signal"))
+                    .on_hover_text("Keep the selected receiver's signal in My signals: frequency, bandwidth and mode, a waterfall picture and a sound clip")
+                    .on_disabled_hover_text("Select a receiver first (or wait for the clip being recorded)")
+                    .clicked();
+                ui.add(egui::DragValue::new(&mut self.sigid.clip_secs).range(10.0..=60.0).suffix(" s clip"))
+                    .on_hover_text("Length of the sound clip saved with the signal");
+                if transcribing {
+                    ui.label(RichText::new("(no clip while transcribing)").small().color(theme::TEXT_DIM));
+                }
+            });
             if self.sigid.measuring {
-                ui.spinner();
-                ui.label("Listening for 3 s…");
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Listening for 3 s…");
+                });
             }
-            if let Some(m) = &self.sigid.measured {
-                ui.label(RichText::new(format!("Measured: {m}")).color(theme::ACCENT));
+            if let Some(c) = &self.sigid.clip {
+                let got = c.buf.lock().map_or(0.0, |b| b.1.len() as f64 / b.0.max(1.0));
+                ui.add(egui::ProgressBar::new((got / c.secs) as f32).text("Recording the sound clip…"));
             }
+            let Some((hz, m)) = self.sigid.measured_raw.clone() else { return };
+            let (bw, acf) = measured(&m);
+            ui.add_space(6.0);
+            egui::Grid::new("sigid-measured").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                let mut row = |k: &str, v: String| {
+                    ui.label(RichText::new(k).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(v).strong());
+                    ui.end_row();
+                };
+                row("Frequency", fmt_hz(hz));
+                row("Looks like", m["local_guess"].as_str().unwrap_or("?").to_string());
+                if let Some(bw) = bw {
+                    row("Width", format!("about {}", fmt_hz(bw)));
+                }
+                if let Some(acf) = acf {
+                    row("Repeats every", format!("{acf} ms"));
+                }
+            });
+            ui.add_space(4.0);
+            let hits = self.sigid_find(&self.sigid.filter.clone());
+            let all = self.sigid.signals.as_deref().unwrap_or_default();
+            let closest: Vec<String> = hits.iter().take(5).map(|(i, _)| all[*i].title.clone()).collect();
+            self.sigid_ask_ai(ui, &closest, hits.is_empty());
         });
+        if analyse {
+            self.sigid_measure();
+        }
+        if save
+            && let Some(r) = rx
+            && let Some(home) = self.sigid_home()
+        {
+            self.sigid_save_this(&home, r, !transcribing);
+        }
+    }
+
+    fn sigid_filters(&mut self, ui: &mut egui::Ui) {
+        let rx = self.sigid_receiver();
         let s = &mut self.sigid;
         let f = &mut s.filter;
-        ui.horizontal(|ui| {
-            ui.label("Name or text");
-            ui.add(
-                egui::TextEdit::singleline(&mut f.text)
-                    .hint_text("e.g. STANAG, buzzer, radar")
-                    .desired_width(f32::INFINITY),
-            );
-        });
-        let here = rx.map_or(10e6, |r| r.1);
-        range_row(
-            ui,
-            "Frequency",
-            "Signals listed at or around this frequency. The tolerance is at least half the signal's own bandwidth and 5 kHz.",
-            &mut f.freq,
-            (here, 0.0),
-            1e6,
-            " MHz",
-        );
-        let bw = rx.map_or(3e3, |r| r.2);
-        range_row(
-            ui,
-            "Bandwidth",
-            "Signals with a listed bandwidth in this range",
-            &mut f.bandwidth,
-            (bw, bw / 2.0),
-            1e3,
-            " kHz",
-        );
-        range_row(
-            ui,
-            "ACF",
-            "Autocorrelation: the time after which the signal repeats itself (frame period), in ms",
-            &mut f.acf,
-            (100.0, 5.0),
-            1.0,
-            " ms",
-        );
-        ui.horizontal(|ui| {
-            let mut on = f.since.is_some();
-            ui.checkbox(&mut on, "Added since database version")
-                .on_hover_text("Only signals added in this version of the database or later");
-            if on != f.since.is_some() {
-                f.since = on.then_some(s.versions.1);
-            }
-            if let Some(v) = &mut f.since {
-                ui.add(
-                    egui::DragValue::new(v).range(s.versions.0..=s.versions.1.max(s.versions.0)),
-                );
-            }
-        });
-        ui.checkbox(
-            &mut f.lenient,
-            "Include signals that list no bandwidth or ACF",
-        )
-        .on_hover_text("Most pages list no ACF; ranked below the ones that match");
-        for (i, (name, picked)) in [
-            ("Modulation", &mut f.modulation),
-            ("Mode", &mut f.mode),
-            ("Location", &mut f.location),
-            ("Category", &mut f.category),
+        theme::section(ui, "Matching signals");
+        theme::search_field(ui, &mut f.text, "Search by name or text, e.g. STANAG, buzzer, radar", "Search signals");
+        let active: Vec<&str> = [
+            ("frequency", f.freq.is_some()),
+            ("bandwidth", f.bandwidth.is_some()),
+            ("ACF", f.acf.is_some()),
+            ("version", f.since.is_some()),
+            ("modulation", !f.modulation.is_empty()),
+            ("mode", !f.mode.is_empty()),
+            ("location", !f.location.is_empty()),
+            ("category", !f.category.is_empty()),
         ]
         .into_iter()
-        .enumerate()
-        {
-            let title = if picked.is_empty() {
-                name.to_string()
-            } else {
-                format!("{name}: {}", picked.join(", "))
-            };
-            egui::CollapsingHeader::new(title)
-                .id_salt(name)
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for c in &s.chips[i] {
-                            let on = picked.contains(c);
-                            if ui.selectable_label(on, c).clicked() {
-                                if on {
-                                    picked.retain(|p| p != c);
-                                } else {
-                                    picked.push(c.clone());
+        .filter_map(|(k, on)| on.then_some(k))
+        .collect();
+        let title = if active.is_empty() { "Filters".to_string() } else { format!("Filters: {}", active.join(", ")) };
+        let mut clear = false;
+        egui::CollapsingHeader::new(title).id_salt("sigid-filters").show(ui, |ui| {
+            let here = rx.map_or(10e6, |r| r.1);
+            range_row(
+                ui,
+                "Frequency",
+                "Signals listed at or around this frequency. The tolerance is at least half the signal's own bandwidth and 5 kHz.",
+                &mut f.freq,
+                (here, 0.0),
+                1e6,
+                " MHz",
+            );
+            let bw = rx.map_or(3e3, |r| r.2);
+            range_row(
+                ui,
+                "Bandwidth",
+                "Signals with a listed bandwidth in this range",
+                &mut f.bandwidth,
+                (bw, bw / 2.0),
+                1e3,
+                " kHz",
+            );
+            range_row(
+                ui,
+                "ACF",
+                "Autocorrelation: the time after which the signal repeats itself (frame period), in ms",
+                &mut f.acf,
+                (100.0, 5.0),
+                1.0,
+                " ms",
+            );
+            ui.horizontal(|ui| {
+                let mut on = f.since.is_some();
+                ui.checkbox(&mut on, "Added since database version")
+                    .on_hover_text("Only signals added in this version of the database or later");
+                if on != f.since.is_some() {
+                    f.since = on.then_some(s.versions.1);
+                }
+                if let Some(v) = &mut f.since {
+                    ui.add(
+                        egui::DragValue::new(v).range(s.versions.0..=s.versions.1.max(s.versions.0)),
+                    );
+                }
+            });
+            ui.checkbox(
+                &mut f.lenient,
+                "Include signals that list no bandwidth or ACF",
+            )
+            .on_hover_text("Most pages list no ACF; ranked below the ones that match");
+            for (i, (name, picked)) in [
+                ("Modulation", &mut f.modulation),
+                ("Mode", &mut f.mode),
+                ("Location", &mut f.location),
+                ("Category", &mut f.category),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let title = if picked.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{name}: {}", picked.join(", "))
+                };
+                egui::CollapsingHeader::new(title)
+                    .id_salt(name)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for c in &s.chips[i] {
+                                let on = picked.contains(c);
+                                if ui.selectable_label(on, c).clicked() {
+                                    if on {
+                                        picked.retain(|p| p != c);
+                                    } else {
+                                        picked.push(c.clone());
+                                    }
                                 }
                             }
-                        }
+                        });
                     });
-                });
-        }
-        if ui.small_button("Clear filters").clicked() {
+            }
+            clear = ui.small_button("Clear filters").clicked();
+        });
+        if clear {
             s.filter = Filter::default();
-            s.measured = None;
         }
     }
 
     fn sigid_results(&mut self, ui: &mut egui::Ui) {
-        self.sigid_mine_row(ui);
-        ui.separator();
         let hits = self.sigid_find(&self.sigid.filter.clone());
         ui.label(
             RichText::new(format!("{} matches, closest first", hits.len()))
                 .small()
                 .color(theme::TEXT_DIM),
         );
-        let s = &self.sigid;
-        let all = s.signals.as_deref().unwrap_or_default();
-        let closest: Vec<String> = hits.iter().take(5).map(|(i, _)| all[*i].title.clone()).collect();
-        let none = hits.is_empty();
         let mut pick = None;
-        self.sigid_ask_ai(ui, &closest, none);
         let s = &self.sigid;
         let all = s.signals.as_deref().unwrap_or_default();
         for (i, why) in hits.iter().take(200) {
@@ -731,7 +804,7 @@ impl App {
         }
     }
 
-    /// After "What is this?": ask the AI about the measured signal (only its numbers are sent).
+    /// After "Analyse this frequency": ask the AI about the measured signal (only its numbers are sent).
     fn sigid_ask_ai(&mut self, ui: &mut egui::Ui, closest: &[String], none: bool) {
         use super::analysis::Ai;
         let Some((hz, m)) = self.sigid.measured_raw.clone() else { return };
@@ -763,7 +836,7 @@ impl App {
                     let label = if none { "✨  Nothing matches: ask the AI what this is" } else { "✨  Ask the AI what this is" };
                     if ui.button(label).on_hover_text(format!("Send {} the measurements (frequency, bandwidth, modulation guess, repetition) and the closest database names; never audio or IQ.", cfg.provider.label())).clicked() {
                         let mut q = m.clone();
-                        q["source"] = "the user's own receiver, measured by RustSDR's 'What is this?' (receive only)".into();
+                        q["source"] = "the user's own receiver, measured by RustSDR's 'Analyse this frequency' (receive only)".into();
                         q["signal_database_closest"] = closest.into();
                         q["question"] = if none {
                             "No entry in the Signal Identification Wiki database matches these measurements. What kind of transmitter or device is this most likely, and how could the user confirm it?"
@@ -787,37 +860,16 @@ impl App {
         }
     }
 
-    /// New / Save this signal / Import / Export.
+    /// My signals: New / Import / Export (saving the receiver's signal is in the analyse card).
     fn sigid_mine_row(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "My signals");
         let rx = self.sigid_receiver();
-        let transcribing = rx.is_some_and(|r| self.rig.stt.0.contains_key(&r.0));
-        if self.sigid.clip_secs == 0.0 {
-            self.sigid.clip_secs = 15.0;
-        }
-        let (mut new, mut save, mut import, mut export) = (false, false, false, false);
+        let (mut new, mut import, mut export) = (false, false, false);
         ui.horizontal_wrapped(|ui| {
+            ui.label("My signals:");
             new = ui.button("➕  New").on_hover_text("Describe a signal of your own").clicked();
-            save = ui
-                .add_enabled(rx.is_some() && self.sigid.clip.is_none(), egui::Button::new("💾  Save this signal"))
-                .on_hover_text("Save the selected receiver's signal as one of yours: frequency, bandwidth and mode, a waterfall picture and a sound clip")
-                .on_disabled_hover_text("Select a receiver first (or wait for the clip being recorded)")
-                .clicked();
-            ui.add(egui::DragValue::new(&mut self.sigid.clip_secs).range(10.0..=60.0).suffix(" s clip"))
-                .on_hover_text("Length of the sound clip saved with the signal");
-            if transcribing {
-                ui.label(RichText::new("(no clip while transcribing)").small().color(theme::TEXT_DIM));
-            }
             import = ui.button("Import…").on_hover_text("Add signals from a .tar exported by RustSDR").clicked();
             export = ui.button("Export…").on_hover_text("Save your signals as a .tar to share or back up").clicked();
         });
-        if let Some(c) = &self.sigid.clip {
-            let got = c
-                .buf
-                .lock()
-                .map_or(0.0, |b| b.1.len() as f64 / b.0.max(1.0));
-            ui.add(egui::ProgressBar::new((got / c.secs) as f32).text("Recording the sound clip…"));
-        }
         let Some(home) = self.sigid_home() else {
             return;
         };
@@ -836,9 +888,6 @@ impl App {
                 ..Default::default()
             };
             self.sigid.draft = Some(Draft::new(sig));
-        }
-        if save && let Some(r) = rx {
-            self.sigid_save_this(&home, r, !transcribing);
         }
         if import
             && let Some(p) = rfd::FileDialog::new()
@@ -916,7 +965,7 @@ impl App {
                 value: mode.to_string(),
                 description: String::new(),
             }],
-            short_description: self.sigid.measured.clone().unwrap_or_default(),
+            short_description: self.sigid.measured_raw.as_ref().map(|(hz, m)| summary(*hz, m)).unwrap_or_default(),
             mine: true,
             ..Default::default()
         };

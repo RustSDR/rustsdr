@@ -162,7 +162,7 @@ const TOOLS: &[Tool] = &[
     ),
     t(
         "identify_signal",
-        "What could a signal be? Ranked candidates from the Signal Identification Wiki database (installed on request in RustSDR's Signal ID window or with `rustsdr sigid download`), with why each matched.",
+        "What could a signal be? Ranked candidates from the Signal Identification Wiki database (installed on request in RustSDR's Signal Analysis tab or with `rustsdr sigid download`), with why each matched.",
         &[
             ("frequency_hz", "number", "Centre frequency, Hz"),
             (
@@ -1112,7 +1112,7 @@ fn identify_signal(a: &Value) -> Result<Value, String> {
     #[cfg(target_arch = "wasm32")]
     let all = Vec::new();
     if all.is_empty() {
-        return Err("The signal database is not installed. Download it in RustSDR (☰ › Signal ID) or run `rustsdr sigid download` (about 300 MB from GitHub).".into());
+        return Err("The signal database is not installed. Download it in RustSDR (the Signal Analysis tab) or run `rustsdr sigid download` (about 300 MB from GitHub).".into());
     }
     let f = sdr_sigid::Filter::measured(hz, num(a, "bandwidth_hz"), num(a, "acf_ms"));
     let hits = sdr_sigid::find(&all, &f);
