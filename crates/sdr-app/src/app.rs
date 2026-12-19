@@ -622,6 +622,12 @@ impl App {
         self.monitor_toggle();
     }
 
+    /// The selected receiver's volume (for UI tests).
+    #[doc(hidden)]
+    pub fn selected_volume(&self) -> f32 {
+        self.selected_channel().map_or(f32::NAN, |c| c.settings.volume)
+    }
+
     /// What is using the radio, by name (`ui::radio_use`).
     #[doc(hidden)]
     pub fn radio_in_use(&self) -> Vec<String> {
@@ -1444,8 +1450,15 @@ impl App {
     }
 
     fn toggle_mute(&mut self) {
-        if self.decoder_muting_selected().is_some() {
-            return; // the demod stays muted while a buzz/voice decoder runs on this receiver
+        // A decoder mutes its receiver; unmuting overrides that until the decoder stops.
+        if self.decoder_muting_selected().is_some() && !self.rig.dec.unmuted {
+            self.rig.dec.unmuted = true;
+            if let Some(c) = self.selected_channel() {
+                let (id, mut s) = (c.id, c.settings.clone());
+                s.volume = self.rig.muted_volume.take().unwrap_or(1.0);
+                self.send_settings(id, s);
+            }
+            return;
         }
         let Some(c) = self.selected_channel() else {
             return;
@@ -1542,7 +1555,7 @@ impl App {
             if let Some(id) = self.decoder_muting_selected() {
                 // A decoder is receiving here: don't imply the user is listening to analog NFM.
                 let title = crate::ui::decoders::def(id).map_or(id, |d| d.title);
-                ui.label(RichText::new("Decoding").strong().color(theme::GOOD).size(15.0)).on_hover_text(format!("{title} is receiving on this frequency.\nThe raw analog sound is muted while it runs; stop the decoder in the Decode tab to listen."));
+                ui.label(RichText::new("Decoding").strong().color(theme::GOOD).size(15.0)).on_hover_text(format!("{title} is receiving on this frequency.\nThe raw analog sound is muted while it runs; click the speaker (or press M) to hear it anyway."));
             } else if let Some(c) = self.selected_channel() {
                 let (id, mut s, col) = (c.id, c.settings.clone(), c.color);
                 let (label, desc, ..) = mode_info(s.mode);
@@ -1579,15 +1592,17 @@ impl App {
             let meter_w = (spare * 0.55).clamp(60.0, 200.0);
             self.signal_meter(ui, meter_w);
             ui.spacing_mut().slider_width = (spare - meter_w).clamp(40.0, 150.0);
-            if self.decoder_muting_selected().is_some() {
-                // Keep the demod silent for as long as the decoder runs: a retune, the slider
-                // or M can leave a stray volume, so force it back here every frame.
+            if self.decoder_muting_selected().is_some() && !self.rig.dec.unmuted {
+                // Keep the demod silent for as long as the decoder runs, unless unmuted by hand:
+                // a retune can leave a stray volume, so force it back here every frame.
                 if let Some(c) = self.selected_channel().filter(|c| c.settings.volume != 0.0) {
                     let (id, mut s) = (c.id, c.settings.clone());
                     s.volume = 0.0;
                     self.send_settings(id, s);
                 }
-                ui.add(egui::Label::new(RichText::new("🔇").size(16.0)).sense(Sense::hover())).on_hover_text("Muted while a decoder is receiving on this frequency. Stop the decoder in the Decode tab to hear the radio again.");
+                if ui.add(egui::Button::new(RichText::new("🔇").size(16.0)).frame(false)).on_hover_text("Muted while a decoder is receiving on this frequency. Click to hear the radio anyway (M).").clicked() {
+                    self.toggle_mute();
+                }
             } else if let Some(c) = self.selected_channel() {
                 let (id, mut s) = (c.id, c.settings.clone());
                 let (speaker, mute_tip) = if s.volume == 0.0 { ("🔇", "Unmute the selected receiver, back to its previous volume. (M)") } else { ("🔊", "Mute the selected receiver. Other receivers keep playing. (M)") };

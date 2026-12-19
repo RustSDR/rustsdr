@@ -481,6 +481,8 @@ pub(crate) struct DecoderState {
     pub extra_pending: usize,
     /// The VFO it follows.
     pub vfo: Option<u32>,
+    /// The user unmuted the receiver while the decoder runs: hear it anyway, until the decoder stops.
+    pub unmuted: bool,
     pub band: BTreeMap<&'static str, usize>,
     /// (app time, text) lines: JS8 messages, APRS packets.
     pub log: VecDeque<(f64, String, Value)>,
@@ -816,6 +818,7 @@ impl App {
         let st = &mut self.rig.dec;
         st.running = None;
         st.vfo = None;
+        st.unmuted = false;
         st.extra_pending = 0;
         for id in st.channel.take().into_iter().chain(std::mem::take(&mut st.extra)) {
             self.rig.engine.send(Command::RemoveChannel { id });

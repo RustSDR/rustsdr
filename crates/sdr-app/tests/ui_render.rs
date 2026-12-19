@@ -2848,3 +2848,22 @@ fn watching_the_airband_listens_in_am() {
     assert!(h.state().radio_in_use().is_empty(), "{:?}", h.state().radio_in_use());
     assert_eq!(h.state().receiver_mode_and_width().unwrap(), before);
 }
+
+/// A data decoder mutes its receiver, but M (or the speaker) unmutes it anyway and it stays heard
+/// while the decoder runs; the next decoder starts muted again.
+#[test]
+fn a_decoder_mute_can_be_lifted() {
+    let mut h = harness(Some("demo"));
+    h.state_mut().run_decoder(Some("aprs"));
+    run_for(&mut h, 300);
+    assert_eq!(h.state().selected_volume(), 0.0);
+    h.key_press(egui::Key::M);
+    run_for(&mut h, 100);
+    assert!(h.state().selected_volume() > 0.0, "still muted");
+    run_for(&mut h, 200);
+    assert!(h.state().selected_volume() > 0.0, "muted again by itself");
+    h.state_mut().run_decoder(None);
+    h.state_mut().run_decoder(Some("aprs"));
+    run_for(&mut h, 300);
+    assert_eq!(h.state().selected_volume(), 0.0);
+}
