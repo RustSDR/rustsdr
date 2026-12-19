@@ -1588,33 +1588,7 @@ impl App {
             // in a narrow window they shrink instead of being drawn over each other.
             let right_id = egui::Id::unique("top bar right width");
             let right_w = ui.ctx().data(|d| d.get_temp::<f32>(right_id)).unwrap_or(110.0);
-            let spare = ui.available_width() - right_w - 60.0;
-            let meter_w = (spare * 0.55).clamp(60.0, 200.0);
-            self.signal_meter(ui, meter_w);
-            ui.spacing_mut().slider_width = (spare - meter_w).clamp(40.0, 150.0);
-            if self.decoder_muting_selected().is_some() && !self.rig.dec.unmuted {
-                // Keep the demod silent for as long as the decoder runs, unless unmuted by hand:
-                // a retune can leave a stray volume, so force it back here every frame.
-                if let Some(c) = self.selected_channel().filter(|c| c.settings.volume != 0.0) {
-                    let (id, mut s) = (c.id, c.settings.clone());
-                    s.volume = 0.0;
-                    self.send_settings(id, s);
-                }
-                if ui.add(egui::Button::new(RichText::new("🔇").size(16.0)).frame(false)).on_hover_text("Muted while a decoder is receiving on this frequency. Click to hear the radio anyway (M).").clicked() {
-                    self.toggle_mute();
-                }
-            } else if let Some(c) = self.selected_channel() {
-                let (id, mut s) = (c.id, c.settings.clone());
-                let (speaker, mute_tip) = if s.volume == 0.0 { ("🔇", "Unmute the selected receiver, back to its previous volume. (M)") } else { ("🔊", "Mute the selected receiver. Other receivers keep playing. (M)") };
-                if ui.add(egui::Button::new(RichText::new(speaker).size(16.0)).frame(false)).on_hover_text(mute_tip).clicked() {
-                    self.toggle_mute();
-                }
-                if ui.add(egui::Slider::new(&mut s.volume, 0.0..=2.0).show_value(false)).on_hover_text("Volume of the selected receiver (up to 200 %). Each receiver has its own volume, so you can balance several signals. M mutes.").changed() {
-                    self.rig.muted_volume = None;
-                    self.send_settings(id, s);
-                }
-            }
-
+            self.signal_meter(ui, (ui.available_width() - right_w - 16.0).clamp(60.0, 360.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let right = ui.max_rect().right();
                 ui.add_space(6.0);
@@ -1637,10 +1611,40 @@ impl App {
                     }
                 });
                 theme::named(menu.response.on_hover_text(format!("Sound output: {current}.\nClick to choose the speakers or headphones. Applies to every tab.")), "Sound output");
+                ui.add_space(8.0);
+                self.volume_controls(ui);
                 let w = right - ui.min_rect().left();
                 ui.ctx().data_mut(|d| d.insert_temp(right_id, w));
             });
         });
+    }
+
+    /// Mute and volume of the selected receiver, in the top bar's right-to-left group.
+    fn volume_controls(&mut self, ui: &mut egui::Ui) {
+        if self.decoder_muting_selected().is_some() && !self.rig.dec.unmuted {
+            // Keep the demod silent for as long as the decoder runs, unless unmuted by hand:
+            // a retune can leave a stray volume, so force it back here every frame.
+            if let Some(c) = self.selected_channel().filter(|c| c.settings.volume != 0.0) {
+                let (id, mut s) = (c.id, c.settings.clone());
+                s.volume = 0.0;
+                self.send_settings(id, s);
+            }
+            if ui.add(egui::Button::new(RichText::new("🔇").size(16.0)).frame(false)).on_hover_text("Muted while a decoder is receiving on this frequency. Click to hear the radio anyway (M).").clicked() {
+                self.toggle_mute();
+            }
+        } else if let Some(c) = self.selected_channel() {
+            let (id, mut s) = (c.id, c.settings.clone());
+            let (speaker, mute_tip) = if s.volume == 0.0 { ("🔇", "Unmute the selected receiver, back to its previous volume. (M)") } else { ("🔊", "Mute the selected receiver. Other receivers keep playing. (M)") };
+            // Right to left: the slider first, so the speaker sits on its left.
+            ui.spacing_mut().slider_width = 110.0;
+            if ui.add(egui::Slider::new(&mut s.volume, 0.0..=2.0).show_value(false)).on_hover_text("Volume of the selected receiver (up to 200 %). Each receiver has its own volume, so you can balance several signals. M mutes.").changed() {
+                self.rig.muted_volume = None;
+                self.send_settings(id, s);
+            }
+            if ui.add(egui::Button::new(RichText::new(speaker).size(16.0)).frame(false)).on_hover_text(mute_tip).clicked() {
+                self.toggle_mute();
+            }
+        }
     }
 
     /// Horizontal signal meter in dBFS. Click to set the squelch at that level.
@@ -1685,7 +1689,7 @@ impl App {
         }
         let overloaded = self.rig.input.is_some_and(|(peak, clipped)| clipped > 1e-4 || peak > -1.0);
         let status = if overloaded {
-            format!("Signal {level:.0} dBFS · the radio is overloaded (clipping): lower the gain")
+            format!("Signal {level:.0} dBFS · radio overloaded, lower the gain")
         } else if level > -3.0 {
             format!("Signal {level:.0} dBFS · too strong, lower the gain")
         } else if open {
