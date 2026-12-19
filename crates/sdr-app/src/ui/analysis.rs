@@ -36,6 +36,8 @@ pub(crate) struct AnalysisView {
     pub(crate) iq: Option<(f64, String)>,
     /// Nothing came on while waiting.
     timed_out: bool,
+    /// The signal came on: the capture is running.
+    started: bool,
 }
 
 /// The AES-256 key for secrets.json, from a password built into RustSDR.
@@ -278,6 +280,7 @@ impl App {
             auto,
             iq: None,
             timed_out: false,
+            started: false,
         });
         self.show_analysis |= !for_sigid;
     }
@@ -314,6 +317,7 @@ impl App {
             auto: false,
             iq,
             timed_out: false,
+            started: false,
         });
         self.show_analysis = true;
         self.tabs.active = Some("analysis");
@@ -368,6 +372,28 @@ impl App {
         {
             a.iq = Some((rate, b64.to_string()));
         }
+    }
+
+    /// The signal came on and the capture began.
+    pub(crate) fn on_analysis_started(&mut self, source: u32) {
+        if let Some(a) = self.analysis.as_mut().filter(|a| a.channel == Some(source)) {
+            a.started = true;
+        }
+    }
+
+    /// For Signal Analysis: (capture running, nothing came on) of its last capture.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn sigid_capture_state(&self) -> (bool, bool) {
+        self.analysis.as_ref().filter(|a| a.for_sigid).map_or((false, false), |a| (a.started, a.timed_out))
+    }
+
+    /// Stops a capture that is still waiting or listening.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn stop_capture(&mut self) {
+        if let Some(id) = self.analysis.take().and_then(|a| a.channel) {
+            self.rig.engine.send(Command::RemoveChannel { id });
+        }
+        self.sigid.measuring = false;
     }
 
     /// Nothing came on in the waiting time.

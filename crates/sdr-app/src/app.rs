@@ -1086,6 +1086,7 @@ impl App {
             Event::Plugin(p) if p.kind == "analysis" => self.on_analysis(p.source, p.payload),
             Event::Plugin(p) if p.kind == "analysis_iq" => self.on_analysis_iq(p.source, p.payload),
             Event::Plugin(p) if p.kind == "analysis_timeout" => self.on_analysis_timeout(p.source),
+            Event::Plugin(p) if p.kind == "analysis_started" => self.on_analysis_started(p.source),
             Event::Plugin(p)
                 if matches!(
                     p.kind.as_str(),

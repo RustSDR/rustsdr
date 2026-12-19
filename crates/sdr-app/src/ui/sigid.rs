@@ -622,11 +622,25 @@ impl App {
                     ui.label(RichText::new("(no clip while transcribing)").small().color(theme::TEXT_DIM));
                 }
             });
+            let (started, timed_out) = self.sigid_capture_state();
             if self.sigid.measuring {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Listening for 3 s…");
+                    ui.label(if started {
+                        "Listening for 3 s…"
+                    } else {
+                        "Waiting for the signal to come on (up to 2 minutes), then listening for 3 s…"
+                    });
+                    if ui.button("Stop").clicked() {
+                        self.stop_capture();
+                    }
                 });
+            } else if timed_out && self.sigid.measured_raw.is_none() {
+                ui.label(RichText::new("Nothing rose above the noise in 2 minutes.").strong());
+                ui.label(
+                    RichText::new("Check the receiver sits on the signal, or press Analyse just before it sends (press the remote, key the radio).")
+                        .color(theme::TEXT_DIM),
+                );
             }
             if let Some(c) = &self.sigid.clip {
                 let got = c.buf.lock().map_or(0.0, |b| b.1.len() as f64 / b.0.max(1.0));

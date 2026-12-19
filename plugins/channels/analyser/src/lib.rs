@@ -146,7 +146,8 @@ impl Analyser {
                 pre: Default::default(),
                 pre_len: (rate * 0.02) as usize,
                 block: (0.0, 0),
-                block_len: ((rate * 0.005) as usize).max(1),
+                // Short blocks, so a burst of a few hundred µs (ADS-B, a sensor) still stands out.
+                block_len: ((rate * 0.000_1) as usize).max(32),
                 seen: 0,
                 limit: (rate * wait_ms / 1e3) as usize,
             }),
@@ -189,10 +190,11 @@ impl Analyser {
             }
             let p = w.block.0 / w.block.1 as f32;
             w.block = (0.0, 0);
-            if p > floor * 10.0 {
+            if p > floor * 4.0 {
                 self.buf.extend(w.pre.drain(..));
                 self.buf.extend_from_slice(&fresh[i + 1..]);
                 self.wait = None;
+                out.events.push(PluginEvent { source: 0, kind: "analysis_started".into(), payload: serde_json::Value::Null });
                 return true;
             }
             if w.seen >= w.limit {
@@ -205,7 +207,7 @@ impl Analyser {
                 return false;
             }
             // Follow a slowly changing noise level, not the signal.
-            if p < floor * 3.0 {
+            if p < floor * 2.0 {
                 w.floor = Some(floor * 0.99 + p * 0.01);
             }
         }
@@ -738,13 +740,13 @@ mod tests {
         }
         let ev = run(serde_json::json!({"bandwidth_hz": 50e3, "capture_ms": 200.0, "wait_ms": 5000.0, "keep_iq": true}), rate, &iq);
         let kinds: Vec<&str> = ev.iter().map(|e| e.kind.as_str()).collect();
-        assert_eq!(kinds, ["analysis_iq", "analysis"]);
-        let m: Measurements = serde_json::from_value(ev[1].payload.clone()).unwrap();
+        assert_eq!(kinds, ["analysis_started", "analysis_iq", "analysis"]);
+        let m: Measurements = serde_json::from_value(ev[2].payload.clone()).unwrap();
         // Captured during the burst (from ≤ 20 ms before it), so mostly on.
         assert!(m.snr_db > 20.0 && m.duty_cycle > 0.8, "{m:?}");
         use base64::Engine;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(ev[0].payload["cf32"].as_str().unwrap()).unwrap();
-        let r = ev[0].payload["rate_hz"].as_f64().unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(ev[1].payload["cf32"].as_str().unwrap()).unwrap();
+        let r = ev[1].payload["rate_hz"].as_f64().unwrap();
         assert_eq!(bytes.len(), (r * 0.2) as usize * 8);
     }
 
@@ -756,6 +758,21 @@ mod tests {
             .collect();
         let ev = run(serde_json::json!({"bandwidth_hz": 50e3, "capture_ms": 300.0, "wait_ms": 120000.0}), rate, &iq);
         assert_eq!(ev.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["analysis"]);
+    }
+
+    /// ADS-B-like: 120 µs replies a few dB above the noise, now and then.
+    #[test]
+    fn short_weak_bursts_start_the_capture() {
+        let rate = 250_000.0;
+        let mut iq = noise((rate * 2.0) as usize, 0.01);
+        let (every, len) = ((rate * 0.05) as usize, (rate * 120e-6) as usize);
+        for (i, z) in iq.iter_mut().enumerate().skip(rate as usize) {
+            if i % every < len {
+                *z += Complex32::from_polar(0.012, 0.0); // about 9 dB above the noise
+            }
+        }
+        let ev = run(serde_json::json!({"bandwidth_hz": 200e3, "capture_ms": 300.0, "wait_ms": 120000.0}), rate, &iq);
+        assert_eq!(ev.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["analysis_started", "analysis"]);
     }
 
     #[test]
