@@ -22,6 +22,35 @@ impl Map {
     pub fn doppler_hz(&self, bin: f64) -> f64 {
         (bin - (self.dopplers / 2) as f64) * self.doppler_step
     }
+
+    /// The peak at bin `k` to a fraction of a bin: a parabola through it and its neighbours (in
+    /// dB), so a speed moves smoothly instead of jumping a whole bin.
+    pub fn peak_bin(&self, delay: usize, k: usize) -> f64 {
+        if k == 0 || k + 1 >= self.dopplers {
+            return k as f64;
+        }
+        let db = |k| 10.0 * (self.at(delay, k).max(1e-30) as f64).log10();
+        let (a, b, c) = (db(k - 1), db(k), db(k + 1));
+        let den = a - 2.0 * b + c;
+        if den >= 0.0 {
+            return k as f64;
+        }
+        k as f64 + (0.5 * (a - c) / den).clamp(-0.5, 0.5)
+    }
+}
+
+#[cfg(test)]
+mod peak_tests {
+    use super::*;
+
+    #[test]
+    fn a_peak_between_bins_is_placed_between_them() {
+        // Equal neighbours: on the bin; a stronger right neighbour: right of it.
+        let m = |p: Vec<f32>| Map { delays: 1, dopplers: p.len(), doppler_step: 1.0, power: p };
+        assert_eq!(m(vec![1.0, 10.0, 100.0, 10.0, 1.0]).peak_bin(0, 2), 2.0);
+        let f = m(vec![1.0, 10.0, 100.0, 50.0, 1.0]).peak_bin(0, 2);
+        assert!(f > 2.1 && f < 2.5, "{f}");
+    }
 }
 
 /// Map over delays `0..delays` samples. Doppler span is ±fs/(2·batch), resolution fs/(batch·batches)

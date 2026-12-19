@@ -45,6 +45,8 @@ pub struct Pipeline {
     /// Samples per CPI (whole batches).
     pub cpi_n: usize,
     tracker: Tracker,
+    /// The Doppler-only row averaged over the last few CPIs, for its detections.
+    doppler_avg: Vec<f32>,
 }
 
 /// What one CPI gives.
@@ -90,6 +92,7 @@ impl Pipeline {
             delays,
             cpi_n,
             tracker,
+            doppler_avg: Vec::new(),
         }
     }
 
@@ -118,7 +121,7 @@ impl Pipeline {
             None => eca(x, s, self.params.taps),
         };
         let map = caf(x, &clean, self.fs, self.batch, self.delays);
-        let detections = cfar(&map, (2, 2), (6, 8), self.params.threshold_db);
+        let detections = real_echoes(&map, cfar(&map, (2, 2), (6, 8), self.params.threshold_db));
         let (bin_m, lambda) = (C / self.fs, C / self.freq);
         let meas: Vec<(f64, f64)> = detections
             .iter()
@@ -143,7 +146,18 @@ impl Pipeline {
             doppler_step: map.doppler_step,
             power: map.power[..map.dopplers].to_vec(),
         };
-        let doppler_peaks = cfar(&doppler, (0, 2), (0, 8), self.params.threshold_db);
+        // Non-coherent integration: noise averages down, an echo (which moves slowly between
+        // CPIs) stays; a new Doppler grid starts over.
+        let row = &doppler.power;
+        if self.doppler_avg.len() == row.len() {
+            for (a, p) in self.doppler_avg.iter_mut().zip(row) {
+                *a = 0.5 * *a + 0.5 * p;
+            }
+        } else {
+            self.doppler_avg = row.clone();
+        }
+        let avg = Map { power: self.doppler_avg.clone(), ..doppler.clone() };
+        let doppler_peaks = real_echoes(&avg, cfar(&avg, (0, 2), (0, 8), self.params.threshold_db));
         Cpi {
             map,
             detections,
@@ -154,6 +168,27 @@ impl Pipeline {
             freq: self.freq,
         }
     }
+}
+
+/// Drops what cannot be a moving echo:
+/// - peaks in the three outermost Doppler bins (the filter's edge, where aliases fold in);
+/// - images: a peak whose mirror speed (same delay, opposite Doppler) is within 3 dB of it.
+///   One echo moves one way; equal power both ways is IQ imbalance or a symmetric modulation of
+///   the station (GSM slots, hum), and of a real echo and its weaker image only the echo stays.
+fn real_echoes(map: &Map, found: Vec<Detection>) -> Vec<Detection> {
+    let w = map.dopplers;
+    found
+        .into_iter()
+        .filter(|d| {
+            let k = d.doppler;
+            if k < 3 || k + 3 >= w {
+                return false;
+            }
+            let mirror = w - k; // bin w/2 is 0 Hz
+            let image = (mirror.saturating_sub(1)..=(mirror + 1).min(w - 1)).map(|m| map.at(d.delay, m)).fold(0.0f32, f32::max);
+            mirror == k || image < 0.5 * map.at(d.delay, k)
+        })
+        .collect()
 }
 
 impl Cpi {
@@ -262,6 +297,22 @@ mod tests {
             det.delay.abs_diff(delay) <= 1 && (cpi.map.doppler_hz(det.doppler as f64) - dop).abs() <= 2.0 * cpi.map.doppler_step
         });
         assert!(hit, "{:?}", cpi.detections);
+    }
+
+    /// A tone at +f and an equal one at −f (an image, or the station's symmetric modulation) is no
+    /// echo; a strong tone with a 10 dB weaker image is, on its own side only; the edge bins never are.
+    #[test]
+    fn mirror_pairs_and_edges_are_not_echoes() {
+        let w = 64;
+        let mut m = Map { delays: 1, dopplers: w, doppler_step: 1.0, power: vec![1.0; w] };
+        let d = |k| Detection { delay: 0, doppler: k, snr_db: 20.0 };
+        m.power[w / 2 + 10] = 100.0;
+        m.power[w / 2 - 10] = 90.0;
+        m.power[w / 2 + 20] = 100.0;
+        m.power[w / 2 - 20] = 10.0;
+        m.power[1] = 100.0;
+        let kept = real_echoes(&m, vec![d(w / 2 + 10), d(w / 2 - 10), d(w / 2 + 20), d(w / 2 - 20), d(1)]);
+        assert_eq!(kept, vec![d(w / 2 + 20)]);
     }
 
     #[test]

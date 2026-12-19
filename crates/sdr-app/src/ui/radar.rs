@@ -26,6 +26,9 @@ const WATERFALL_ROWS: usize = 120;
 /// A Doppler-only peak that keeps to one speed for this many pictures (about 5 s at 0.5 s) is a
 /// steady line: interference, a spur or the transmitter's own pattern, not something moving.
 const STEADY: u32 = 10;
+/// A Doppler-only peak counts as a mover from this count (see `count_peaks`): three pictures out of
+/// about four, so a noise peak that comes back once is not one.
+const MOVER: u32 = 5;
 
 enum Msg {
     Note(String),
@@ -118,12 +121,14 @@ pub(crate) struct Radar {
     /// The transmitter frequency in use, for the explanations.
     freq: f64,
     /// Per Doppler bin: how many recent pictures had a peak there (+2 per hit, −1 per miss).
-    steady: Vec<u32>,
+    steady: (Vec<u32>, Vec<u32>),
     run: Option<Run>,
     note: String,
     last: Option<(Box<Cpi>, Vec<Truth>)>,
     waterfall: Waterfall,
     tex: Option<egui::TextureHandle>,
+    /// Showing "How to read it" instead of the radar.
+    guide: bool,
 }
 
 impl Default for Radar {
@@ -143,13 +148,14 @@ impl Default for Radar {
             find: None,
             start_at: None,
             freq: 100e6,
-            steady: Vec::new(),
+            steady: Default::default(),
             uses_history: false,
             run: None,
             note: String::new(),
             last: None,
             waterfall: Waterfall::default(),
             tex: None,
+            guide: false,
         }
     }
 }
@@ -179,16 +185,26 @@ fn strongest(db: &[f32], centre: f64, rate: f64, illum: Illum) -> Option<(f32, f
         .max_by(|x, y| x.0.total_cmp(&y.0))
 }
 
-/// Per Doppler bin, how steadily a peak has been there: +2 for a picture with a peak at most two bins
-/// away (so a mover whose speed drifts still counts twice), −1 without. A spot counts as a mover from 3 (two pictures in a row) and as a steady line
-/// from `2 * STEADY`.
-fn count_peaks(steady: &mut Vec<u32>, n: usize, peaks: &[sdr_radar::Detection]) {
-    if steady.len() != n {
-        *steady = vec![0; n];
+/// Per Doppler bin, two counts of the pictures with a peak there. `steady`: +2 for a peak at most
+/// two bins away, −1 without; a steady line from `2 * STEADY`. `track`: follows a peak as its speed
+/// drifts (+2 on the best count within three bins of the last picture, −1 without), so a mover
+/// counts from `MOVER` (three pictures out of about four) however fast its speed changes.
+fn count_peaks(counts: &mut (Vec<u32>, Vec<u32>), n: usize, peaks: &[sdr_radar::Detection]) {
+    let (steady, track) = counts;
+    if steady.len() != n || track.len() != n {
+        (*steady, *track) = (vec![0; n], vec![0; n]);
     }
     for (k, c) in steady.iter_mut().enumerate() {
         let hit = peaks.iter().any(|d| d.doppler.abs_diff(k) <= 2);
         *c = if hit { (*c + 2).min(4 * STEADY) } else { c.saturating_sub(1) };
+    }
+    let old = track.clone();
+    for (k, c) in track.iter_mut().enumerate() {
+        *c = if peaks.iter().any(|d| d.doppler.abs_diff(k) <= 1) {
+            (old[k.saturating_sub(3)..(k + 4).min(n)].iter().copied().max().unwrap_or(0) + 2).min(4 * STEADY)
+        } else {
+            c.saturating_sub(1)
+        };
     }
 }
 
@@ -571,6 +587,16 @@ impl App {
             ui.add(egui::Label::new(RichText::new(text).small().color(theme::TEXT_DIM)).wrap());
             ui.add_space(6.0);
         };
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.radar.guide, false, "📡  Radar");
+            ui.selectable_value(&mut self.radar.guide, true, "❓  How to read it").on_hover_text("Pictures of what the radar shows and what it leaves out");
+        });
+        ui.separator();
+        if self.radar.guide {
+            let edge = self.radar.last.as_ref().map(|(cpi, _)| cpi.map.doppler_step * (cpi.map.dopplers / 2) as f64 * C / self.radar.freq.max(1.0) * 3.6);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| super::radar_guide::guide(ui, edge));
+            return;
+        }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.label(RichText::new("See things that move (aircraft, cars, ships) by their echoes").strong().size(15.0));
         explain(ui, "A strong transmitter you can already hear lights up everything around it. Things that move send back faint echoes whose pitch is shifted by their speed (the Doppler effect, like a passing siren). The radar compares the echoes with the station itself and shows what moves and how fast. Your radio only listens: nothing is transmitted.");
@@ -639,23 +665,27 @@ impl App {
                 explain(ui, &format!("Speed across (right: coming closer, left: moving away, edges ±{kmh:.0} km/h), distance upwards (0 … {:.0} km of extra path). The middle column is everything standing still. Cyan: echoes found; green: aircraft from ADS-B where their echo should be.", cpi.map.delays as f64 * cpi.bin_m / 1e3));
             }
             let step = cpi.doppler.doppler_step;
-            let count = |d: &sdr_radar::Detection| r.steady.get(d.doppler).copied().unwrap_or(0);
+            let count = |d: &sdr_radar::Detection| r.steady.0.get(d.doppler).copied().unwrap_or(0);
+            let tracked = |d: &sdr_radar::Detection| r.steady.1.get(d.doppler).copied().unwrap_or(0);
             let is_steady = |d: &sdr_radar::Detection| count(d) >= 2 * STEADY;
             let lines = if r.doppler_only { cpi.doppler_peaks.iter().filter(|d| is_steady(d)).count() } else { 0 };
             let moving: Vec<String> = if r.doppler_only {
                 cpi.doppler_peaks
                     .iter()
-                    // Seen in two pictures in a row near this speed (a lone noise spike is not), and
+                    // Seen in three pictures out of about four near this speed (noise is not), and
                     // not a steady line.
-                    .filter(|d| (3..2 * STEADY).contains(&count(d)))
-                    .map(|d| cpi.doppler.doppler_hz(d.doppler as f64))
+                    .filter(|d| tracked(d) >= MOVER && !is_steady(d))
+                    .map(|d| cpi.doppler.doppler_hz(cpi.doppler.peak_bin(0, d.doppler)))
                     .filter(|fd| fd.abs() > 1.5 * step)
-                    .map(|fd| format!("Something {} at {:.0} km/h", if fd > 0.0 { "coming closer" } else { "moving away" }, (fd * lambda).abs() * 3.6))
+                    .map(|fd| {
+                        let kmh = (fd * lambda).abs() * 3.6;
+                        format!("Something {} at {kmh:.0} km/h: probably {}", if fd > 0.0 { "coming closer" } else { "moving away" }, super::radar_guide::what_moves(kmh))
+                    })
                     .collect()
             } else {
                 let tracks = cpi.tracks.iter().map(|t| format!("Track {}: {:.1} km of extra path, {} at {:.0} km/h, seen {} times", t.id, t.range_m / 1e3, if t.rate_m_s < 0.0 { "coming closer" } else { "moving away" }, t.rate_m_s.abs() * 3.6, t.hits));
                 let echoes = cpi.detections.iter().map(|d| {
-                    let fd = cpi.map.doppler_hz(d.doppler as f64);
+                    let fd = cpi.map.doppler_hz(cpi.map.peak_bin(d.delay, d.doppler));
                     format!("Echo at {:.2} km of extra path, {} at {:.0} km/h, {:.0} dB above the noise", cpi.range_m(d) / 1e3, if fd > 0.0 { "coming closer" } else { "moving away" }, (fd * lambda).abs() * 3.6, d.snr_db)
                 });
                 tracks.chain(echoes).collect()
@@ -775,15 +805,24 @@ mod tests {
     #[test]
     fn steady_lines_and_movers() {
         let at = |doppler| sdr_radar::Detection { delay: 0, doppler, snr_db: 20.0 };
-        let mut c = Vec::new();
+        let mut c = Default::default();
         count_peaks(&mut c, 64, &[at(10)]);
-        assert!(c[10] < 3, "one picture is not a mover yet");
+        assert!(c.1[10] < MOVER, "one picture is not a mover yet");
+        count_peaks(&mut c, 64, &[]);
+        count_peaks(&mut c, 64, &[at(10)]);
+        assert!(c.1[10] < MOVER, "two pictures out of three are not a mover yet");
+        count_peaks(&mut c, 64, &[at(10)]);
+        assert!(c.1[10] >= MOVER, "three out of four are");
+        // A mover drifting 2 bins a picture, beside a line at one speed.
         for k in 0..STEADY {
             count_peaks(&mut c, 64, &[at(10), at(30 + 2 * k as usize)]);
         }
-        assert!(c[10] >= 2 * STEADY, "a line at one speed is steady");
-        let mover = c[30 + 2 * (STEADY as usize - 1)];
-        assert!((3..2 * STEADY).contains(&mover), "a peak that changes speed stays a mover: {mover}");
+        assert!(c.0[10] >= 2 * STEADY, "a line at one speed is steady");
+        let at_mover = 30 + 2 * (STEADY as usize - 1);
+        assert!(c.1[at_mover] >= MOVER && c.0[at_mover] < 2 * STEADY, "a peak that changes speed stays a mover: {:?}", (c.0[at_mover], c.1[at_mover]));
+        // A lone spike now and then elsewhere is not.
+        count_peaks(&mut c, 64, &[at(10), at(5)]);
+        assert!(c.1[5] < MOVER);
     }
 
     #[test]
