@@ -193,9 +193,10 @@ pub(crate) fn rate_label(rig: &Rig, rate: f64) -> String {
         .filter(|d| d.driver == sdr_dev_node::DRIVER)
         .and_then(|d| sdr_dev_node::health(&d.id))
         .and_then(|h| h.mbps(rate));
+    let lossy = if rig.loses_samples(rate) { "  ·  may lose samples" } else { "" };
     match mbps {
-        Some(m) => format!("{}  ·  {m:.0} Mbit/s", fmt_hz(rate)),
-        None => fmt_hz(rate),
+        Some(m) => format!("{}  ·  {m:.0} Mbit/s{lossy}", fmt_hz(rate)),
+        None => format!("{}{lossy}", fmt_hz(rate)),
     }
 }
 

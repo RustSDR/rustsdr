@@ -605,9 +605,8 @@ impl App {
         if (id == "atv" || (id == "dect" && preset == "band"))
             && let Some(best) = self
                 .rig
-                .sample_rates
-                .iter()
-                .copied()
+                .steady_rates()
+                .into_iter()
                 .filter(|r| *r <= 20e6)
                 .reduce(f64::max)
             && best > self.rig.rate
@@ -624,6 +623,14 @@ impl App {
         if (matches!(id, "ble_adv" | "remote_id" | "zigbee" | "gnss") || (id == "dect" && preset != "band"))
             && self.rig.rate < 4e6
             && let Some(r) = self.rig.sample_rates.iter().copied().filter(|r| *r >= 4e6).reduce(f64::min)
+        {
+            self.rig.engine.send(Command::SetSampleRate { hz: r });
+        }
+        // Without 4 MS/s (an RTL-SDR), GPS L1 C/A fits in 2.048 MS/s: no faster, so no samples are lost.
+        if id == "gnss"
+            && !self.rig.sample_rates.iter().any(|r| *r >= 4e6)
+            && let Some(r) = self.rig.steady_rates().into_iter().filter(|r| *r >= 2e6).reduce(f64::min)
+            && r != self.rig.rate
         {
             self.rig.engine.send(Command::SetSampleRate { hz: r });
         }

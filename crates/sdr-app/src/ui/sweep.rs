@@ -596,7 +596,7 @@ impl App {
     /// links always sweep: labelling a signal needs the radio itself.
     fn monitor_fits(&self) -> bool {
         let width = self.rig.sweep.mon.hi - self.rig.sweep.mon.lo;
-        let rates = &self.rig.sample_rates;
+        let rates = self.rig.steady_rates();
         !self.rig.activity.links && if rates.is_empty() { self.rig.rate >= width } else { rates.iter().any(|&r| r >= width) }
     }
 
@@ -631,10 +631,10 @@ impl App {
             self.rig.engine.send(Command::SetFrequency { hz: (self.rig.sweep.mon.lo + self.rig.sweep.mon.hi) / 2.0 });
             return;
         }
-        let s = &mut self.rig.sweep;
         // Wide enough for the whole band if the radio can, else its widest (4 MS/s on a Mini SDR).
+        let rates = self.rig.steady_rates();
+        let s = &mut self.rig.sweep;
         let (lo, hi) = (s.mon.lo, s.mon.hi);
-        let rates = &self.rig.sample_rates;
         let best = rates.iter().copied().filter(|&r| r >= hi - lo).reduce(f64::min).or_else(|| rates.iter().copied().reduce(f64::max));
         if let Some(r) = best.filter(|&r| r > self.rig.rate) {
             s.monitor_prev_rate = Some(self.rig.rate);

@@ -60,6 +60,59 @@ pub struct Session {
     history: Option<std::sync::Arc<std::sync::Mutex<history::IqHistory>>>,
     /// Every block read also goes here, when set (recording IQ to a file).
     iq_tap: Option<IqTap>,
+    pace: Pace,
+}
+
+/// How long the radio's delivery is measured before it is judged.
+const PACE_S: f64 = 3.0;
+
+/// Whether the radio delivers its sample rate. Fewer samples than the clock says means some were
+/// lost: an RTL-SDR above 2.4 MS/s, or processing that cannot keep up. Either way the sound breaks
+/// up and the waterfall gets dark lines, so it is said once, with what to do.
+#[derive(Default)]
+struct Pace {
+    /// When the window began, at which (rate, centre), and the last block's time.
+    start: Option<(web_time::Instant, f64, f64)>,
+    last: Option<web_time::Instant>,
+    samples: u64,
+    warned: bool,
+}
+
+impl Pace {
+    /// Counts `n` samples read at `rate` and `centre`; once a window ends, the share delivered.
+    /// A new rate or centre, or a pause (stopped, radio lent out), starts a new window.
+    fn count(&mut self, now: web_time::Instant, rate: f64, centre: f64, n: usize) -> Option<f64> {
+        let paused = self.last.is_none_or(|t| (now - t).as_secs_f64() > 0.5);
+        self.last = Some(now);
+        let Some((t0, ..)) = self.start.filter(|&(_, r, c)| r == rate && c == centre && !paused) else {
+            (self.start, self.samples) = (Some((now, rate, centre)), 0);
+            return None;
+        };
+        self.samples += n as u64;
+        let dt = (now - t0).as_secs_f64();
+        if dt < PACE_S {
+            return None;
+        }
+        let share = self.samples as f64 / (rate * dt);
+        (self.start, self.samples) = (Some((now, rate, centre)), 0);
+        Some(share)
+    }
+
+    /// The warning to give for a window's share, once per spell of losses.
+    fn judge(&mut self, share: f64, rate: f64) -> Option<String> {
+        if share >= 0.98 {
+            self.warned = false;
+        }
+        if share >= 0.95 || self.warned {
+            return None;
+        }
+        self.warned = true;
+        Some(format!(
+            "The radio delivers only {:.0} % of its {:.2} MS/s: samples are lost, so the sound breaks up and the waterfall shows dark lines. Lower the view width (sample rate) in the Radio tab; an RTL-SDR is steady up to 2.4 MS/s.",
+            share * 100.0,
+            rate / 1e6
+        ))
+    }
 }
 
 /// Gets every block of raw IQ as read: (centre Hz, sample rate, samples).
@@ -80,6 +133,7 @@ impl Session {
             events: Vec::new(),
             history: None,
             iq_tap: None,
+            pace: Pace::default(),
         }
     }
 
@@ -149,6 +203,13 @@ impl Session {
             }
         };
         let block = &self.iq[..n];
+        // Recordings and the demo radio make their samples on demand: nothing to lose.
+        if !matches!(dev.info().driver.as_str(), "file" | "demo")
+            && let Some(share) = self.pace.count(web_time::Instant::now(), dev.sample_rate(), dev.frequency(), n)
+            && let Some(warning) = self.pace.judge(share, dev.sample_rate())
+        {
+            self.events.push(Event::Error(warning));
+        }
         if let Some(h) = &self.history {
             h.lock().unwrap().push(dev.frequency(), dev.sample_rate(), block);
         }
@@ -372,4 +433,36 @@ fn check_offset(offset_hz: f64, rate: f64) -> Result<()> {
         return Err(Error::InvalidArgument(format!("offset {offset_hz} Hz outside ±{} Hz", rate / 2.0)));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::Pace;
+    use std::time::Duration;
+
+    /// Feeds `share` of `rate` in 10 ms blocks for `secs`, from `t`; returns the shares judged.
+    fn feed(p: &mut Pace, t: &mut web_time::Instant, rate: f64, share: f64, secs: f64) -> Vec<f64> {
+        let mut out = Vec::new();
+        for _ in 0..(secs * 100.0) as usize {
+            *t += Duration::from_millis(10);
+            out.extend(p.count(*t, rate, 100e6, (rate * share / 100.0) as usize));
+        }
+        out
+    }
+
+    #[test]
+    fn losses_are_said_once_per_spell() {
+        let (mut p, mut t) = (Pace::default(), web_time::Instant::now());
+        let full = feed(&mut p, &mut t, 2.4e6, 1.0, 7.0);
+        assert!(!full.is_empty() && full.iter().all(|s| (s - 1.0).abs() < 0.01), "{full:?}");
+        assert!(full.iter().all(|&s| p.judge(s, 2.4e6).is_none()));
+        let short = feed(&mut p, &mut t, 3.2e6, 0.9, 7.0);
+        assert!(short.iter().all(|s| (s - 0.9).abs() < 0.01), "{short:?}");
+        let said: Vec<String> = short.iter().filter_map(|&s| p.judge(s, 3.2e6)).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("90 %") && said[0].contains("3.20 MS/s"), "{}", said[0]);
+        // A pause (radio lent out) starts over instead of counting the gap as lost.
+        t += Duration::from_secs(5);
+        assert!(feed(&mut p, &mut t, 3.2e6, 1.0, 1.0).is_empty());
+    }
 }
