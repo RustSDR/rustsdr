@@ -51,6 +51,7 @@ pub const GROUPS: &[&str] = &[
     "TETRA",
     "Amateur",
     "HF digital",
+    "Shortwave utility",
     "CB",
     "Satellites",
     "Broadcast",
@@ -644,6 +645,14 @@ pub fn all() -> Vec<Preset> {
             Am,
             10_000.0,
             "Needs direct sampling on the RTL-SDR",
+        ),
+        p(
+            "Shortwave utility",
+            "The Buzzer (UVB-76)",
+            4.625,
+            Usb,
+            2_800.0,
+            "Russian shortwave marker: a buzz around the clock, now and then a voice reading code words. Best at night in Europe. Needs direct sampling on the RTL-SDR",
         ),
     ]);
     v.extend(DAB_BLOCKS.iter().map(|&(name, mhz)| {
