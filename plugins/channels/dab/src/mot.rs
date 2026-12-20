@@ -1,8 +1,14 @@
 //! MOT slideshow (EN 300 401 §5.3.3 data groups; EN 301 234 MOT; TS 101 499 SlideShow): MSC data
 //! groups from X-PAD → segments per transport id → header + body → a JPEG or PNG slide with its
-//! name. Header mode only (each picture is one header and one body); directories, scrambled bodies
+//! name. Header mode for the slideshow (each picture is one header and one body); scrambled bodies
 //! and trigger times in the future are not handled (a slide shows as soon as it is complete).
 //! See docs/specs/dab.md "MOT slideshow".
+//!
+//! [`Directory`] is MOT directory mode (EN 301 234 §7.2), as SPI uses it: a directory (data group
+//! type 6) lists every object's header, and bodies (type 4) are matched to it by transport id. Ported
+//! from SDRangel `modemdr/mot.cpp` `MOTDirectoryDecoder` (GPL-3.0-or-later, © Jon Beniston, M7RCE).
+// shortcut: compressed directories (type 7) and gzip bodies are dropped; add a deflate decoder
+// if stations send them.
 
 use crate::fec::crc_ok;
 use crate::fic::text;
@@ -59,8 +65,11 @@ pub struct Mot {
 /// What a MOT header says about its body.
 struct Header {
     body_size: usize,
+    header_size: usize,
     content: (u8, u16),
     name: String,
+    /// Every header extension parameter, by id.
+    params: BTreeMap<u8, Vec<u8>>,
 }
 
 fn parse_header(h: &[u8]) -> Option<Header> {
@@ -69,7 +78,7 @@ fn parse_header(h: &[u8]) -> Option<Header> {
     let header_size = (((core[3] & 0x0F) as usize) << 9) | ((core[4] as usize) << 1) | (core[5] >> 7) as usize;
     let content = ((core[5] >> 1) & 0x3F, (((core[5] & 1) as u16) << 8) | core[6] as u16);
     let ext = h.get(7..header_size)?;
-    let (mut i, mut name) = (0, String::new());
+    let (mut i, mut name, mut params) = (0, String::new(), BTreeMap::new());
     while i < ext.len() {
         let (pli, id) = (ext[i] >> 6, ext[i] & 0x3F);
         i += 1;
@@ -92,9 +101,33 @@ fn parse_header(h: &[u8]) -> Option<Header> {
         if id == 0x0C && !d.is_empty() {
             name = text(d[0] >> 4, &d[1..]);
         }
+        params.insert(id, d.to_vec());
         i += len;
     }
-    Some(Header { body_size, content, name })
+    Some(Header { body_size, header_size, content, name, params })
+}
+
+/// One MOT segment of an MSC data group of a type in `kinds`: (type, last, number, transport id, data).
+fn segment(g: &[u8], kinds: &[u8]) -> Option<(u8, bool, u16, u16, Vec<u8>)> {
+    let (b0, len) = (*g.first()?, g.len());
+    let (ext, crc, seg, ua, kind) = (b0 & 0x80 != 0, b0 & 0x40 != 0, b0 & 0x20 != 0, b0 & 0x10 != 0, b0 & 15);
+    if !(seg && ua && kinds.contains(&kind)) || len < 4 || (crc && !crc_ok(g)) {
+        return None;
+    }
+    let g = &g[..len - if crc { 2 } else { 0 }];
+    let mut i = 2 + if ext { 2 } else { 0 };
+    let s = u16::from_be_bytes([*g.get(i)?, *g.get(i + 1)?]);
+    i += 2;
+    let u = *g.get(i)?;
+    let (has_tid, ulen) = (u & 0x10 != 0, (u & 15) as usize);
+    if !has_tid || ulen < 2 {
+        return None;
+    }
+    let tid = u16::from_be_bytes([*g.get(i + 1)?, *g.get(i + 2)?]);
+    i += 1 + ulen;
+    let size = (u16::from_be_bytes([*g.get(i)?, *g.get(i + 1)?]) & 0x1FFF) as usize;
+    let data = g.get(i + 2..i + 2 + size)?;
+    Some((kind, s & 0x8000 != 0, s & 0x7FFF, tid, data.to_vec()))
 }
 
 /// JPEG or PNG, by the content type or else by the file's own signature.
@@ -111,25 +144,8 @@ fn mime(content: Option<(u8, u16)>, data: &[u8]) -> Option<&'static str> {
 impl Mot {
     /// One MSC data group from X-PAD; a slide when it completes one.
     pub fn group(&mut self, g: &[u8]) -> Option<Slide> {
-        let (b0, len) = (*g.first()?, g.len());
-        let (ext, crc, seg, ua, kind) = (b0 & 0x80 != 0, b0 & 0x40 != 0, b0 & 0x20 != 0, b0 & 0x10 != 0, b0 & 15);
-        if !(seg && ua && (kind == 3 || kind == 4)) || (crc && !crc_ok(g)) {
-            return None;
-        }
-        let g = &g[..len - if crc { 2 } else { 0 }];
-        let mut i = 2 + if ext { 2 } else { 0 };
-        let s = u16::from_be_bytes([*g.get(i)?, *g.get(i + 1)?]);
-        let (last, n) = (s & 0x8000 != 0, s & 0x7FFF);
-        i += 2;
-        let u = *g.get(i)?;
-        let (has_tid, ulen) = (u & 0x10 != 0, (u & 15) as usize);
-        if !has_tid || ulen < 2 {
-            return None;
-        }
-        let tid = u16::from_be_bytes([*g.get(i + 1)?, *g.get(i + 2)?]);
-        i += 1 + ulen;
-        let size = (u16::from_be_bytes([*g.get(i)?, *g.get(i + 1)?]) & 0x1FFF) as usize;
-        let data = g.get(i + 2..i + 2 + size)?;
+        let (kind, last, n, tid, data) = segment(g, &[3, 4])?;
+        let data = &data[..];
         if self.done.contains(&tid) {
             return None;
         }
@@ -163,6 +179,122 @@ impl Mot {
     }
 }
 
+/// A file of an MOT directory.
+#[derive(Clone, Debug, PartialEq)]
+pub struct File {
+    pub tid: u16,
+    pub content: (u8, u16),
+    /// Header parameters, by id (the application's own are 0x25 and up).
+    pub params: BTreeMap<u8, Vec<u8>>,
+    pub data: Vec<u8>,
+}
+
+/// The listing of one directory entry, without its body.
+struct Entry {
+    name: String,
+    content: (u8, u16),
+    params: BTreeMap<u8, Vec<u8>>,
+    body_size: usize,
+}
+
+/// Bodies being collected at once, and the most bytes kept in files (broadcast data is untrusted).
+const BODIES: usize = 64;
+const MAX_FILES_BYTES: usize = 8 * 1024 * 1024;
+
+/// MOT directory mode: the files of the current directory received so far, by ContentName.
+#[derive(Default)]
+pub struct Directory {
+    dir: Option<(u16, Segs)>,
+    dir_tid: Option<u16>,
+    entries: BTreeMap<u16, Entry>,
+    bodies: BTreeMap<u16, Segs>,
+    pub files: BTreeMap<String, File>,
+}
+
+impl Directory {
+    /// One MSC data group; true when a file arrived or the directory changed.
+    pub fn group(&mut self, g: &[u8]) -> bool {
+        let Some((kind, last, n, tid, data)) = segment(g, &[4, 6]) else {
+            return false;
+        };
+        if kind == 6 {
+            if self.dir_tid == Some(tid) {
+                return false; // a repeat of the current directory
+            }
+            if self.dir.as_ref().is_none_or(|d| d.0 != tid) {
+                self.dir = Some((tid, Segs::default()));
+            }
+            let (_, segs) = self.dir.as_mut().expect("set above");
+            segs.put(n, last, &data);
+            let Some(whole) = segs.whole() else { return false };
+            self.dir = None;
+            return self.apply(tid, &whole);
+        }
+        if self.files.values().any(|f| f.tid == tid) {
+            return false;
+        }
+        if !self.bodies.contains_key(&tid) && self.bodies.len() >= BODIES {
+            self.bodies.pop_first();
+        }
+        let b = self.bodies.entry(tid).or_default();
+        b.put(n, last, &data);
+        b.whole().is_some() && self.file(tid)
+    }
+
+    /// Files a complete body if the directory lists it.
+    fn file(&mut self, tid: u16) -> bool {
+        let (Some(e), Some(body)) = (self.entries.get(&tid), self.bodies.get(&tid).and_then(Segs::whole)) else {
+            return false;
+        };
+        self.bodies.remove(&tid);
+        let used: usize = self.files.values().map(|f| f.data.len()).sum();
+        // Scrambled (CAInfo) and compressed (CompressionType) objects are not decoded.
+        if body.len() != e.body_size
+            || e.params.contains_key(&0x23)
+            || e.params.get(&0x11).is_some_and(|c| c.first() != Some(&0))
+            || e.name.is_empty()
+            || used + body.len() > MAX_FILES_BYTES
+        {
+            return false;
+        }
+        let f = File { tid, content: e.content, params: e.params.clone(), data: body };
+        self.files.insert(e.name.clone(), f);
+        true
+    }
+
+    /// A complete directory (EN 301 234 §7.2.3): size, objects, carousel period, segment size and
+    /// the extension, then per object its transport id and header.
+    fn apply(&mut self, tid: u16, d: &[u8]) -> bool {
+        if d.len() < 13 || d[0] & 0xC0 != 0 {
+            return false;
+        }
+        let size = (u32::from_be_bytes([d[0] & 0x3F, d[1], d[2], d[3]]) as usize).min(d.len());
+        let objects = u16::from_be_bytes([d[4], d[5]]) as usize;
+        let mut i = 13 + u16::from_be_bytes([d[11], d[12]]) as usize;
+        let mut entries = BTreeMap::new();
+        for _ in 0..objects {
+            let Some(h) = d.get(i + 2..size).and_then(parse_header) else {
+                return false;
+            };
+            let name = h.name.trim_start_matches('/').to_string();
+            entries.insert(
+                u16::from_be_bytes([d[i], d[i + 1]]),
+                Entry { name, content: h.content, params: h.params, body_size: h.body_size },
+            );
+            i += 2 + h.header_size;
+        }
+        self.dir_tid = Some(tid);
+        // Files the new directory no longer lists are gone; a new version replaces one on arrival.
+        self.files.retain(|name, f| entries.get(&f.tid).is_some_and(|e| &e.name == name));
+        self.entries = entries;
+        let waiting: Vec<u16> = self.bodies.keys().copied().collect();
+        for t in waiting {
+            self.file(t);
+        }
+        true
+    }
+}
+
 /// MOT data groups (MSC data group format) for a picture in header mode, segments of `seg` bytes:
 /// the header group(s) first, then the body. For the test modulator and the demo.
 pub fn groups(tid: u16, name: &str, png: bool, body: &[u8], seg: usize) -> Vec<Vec<u8>> {
@@ -192,9 +324,87 @@ pub fn groups(tid: u16, name: &str, png: bool, body: &[u8], seg: usize) -> Vec<V
     out
 }
 
+/// A file for [`directory_groups`]: name, content type, extra header parameters, body.
+pub type DirFile<'a> = (&'a str, (u8, u16), Vec<(u8, Vec<u8>)>, &'a [u8]);
+
+/// MOT data groups for a directory listing `files` (name, content type, extra parameters, body)
+/// and the bodies, in segments of `seg` bytes, with transport ids from 1 (the directory's is 0).
+/// For tests and the demo.
+pub fn directory_groups(files: &[DirFile], seg: usize) -> Vec<Vec<u8>> {
+    let mut entries = Vec::new();
+    for (k, (name, (ty, sub), params, body)) in files.iter().enumerate() {
+        let mut ext = vec![0xC0 | 0x0C, (name.len() + 1) as u8, 0];
+        ext.extend(name.bytes());
+        for (id, v) in params {
+            ext.extend([0xC0 | id, v.len() as u8]);
+            ext.extend(v);
+        }
+        let core = ((body.len() as u64) << 28) | (((7 + ext.len()) as u64) << 15) | ((*ty as u64) << 9) | *sub as u64;
+        entries.extend((k as u16 + 1).to_be_bytes());
+        entries.extend(&core.to_be_bytes()[1..]);
+        entries.extend(ext);
+    }
+    let mut dir = (13 + entries.len() as u32).to_be_bytes().to_vec();
+    dir.extend((files.len() as u16).to_be_bytes());
+    dir.extend([0, 0, 10, 0, 0, 0, 0]); // carousel period 1 s, segment size, no extension
+    dir.extend(entries);
+    let mut out = Vec::new();
+    let objects = std::iter::once((6u8, 0u16, &dir[..])).chain(files.iter().enumerate().map(|(k, f)| (4, k as u16 + 1, f.3)));
+    for (kind, tid, data) in objects {
+        let parts: Vec<&[u8]> = data.chunks(seg).collect();
+        for (n, part) in parts.iter().enumerate() {
+            let mut g = vec![0x70 | kind, 0];
+            g.extend((((n + 1 == parts.len()) as u16) << 15 | n as u16).to_be_bytes());
+            g.push(0x12);
+            g.extend(tid.to_be_bytes());
+            g.extend((part.len() as u16).to_be_bytes());
+            g.extend_from_slice(part);
+            let c = crate::fec::crc16(&g);
+            g.extend(c.to_be_bytes());
+            out.push(g);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A directory with two files, bodies before and after it, a repeat, and a new directory that
+    /// drops one file.
+    #[test]
+    fn directory_mode() {
+        let g = directory_groups(
+            &[
+                ("/a.bin", (7, 1), vec![(0x27, vec![0x00, 0xD2, 0x01])], b"first body"),
+                ("b.png", (2, 3), vec![], &[9u8; 100]),
+            ],
+            40,
+        );
+        // The directory's segments, then the bodies: 1 + 3 segments.
+        let (dir, bodies) = g.split_at(g.len() - 4);
+        let mut d = Directory::default();
+        assert!(!d.group(&bodies[0]), "a body before its directory waits");
+        let changed: Vec<bool> = dir.iter().map(|x| d.group(x)).collect();
+        assert_eq!(changed.last(), Some(&true));
+        assert_eq!(d.files["a.bin"].data, b"first body");
+        assert_eq!(d.files["a.bin"].content, (7, 1));
+        assert_eq!(d.files["a.bin"].params[&0x27], [0x00, 0xD2, 0x01]);
+        assert!(bodies[1..].iter().any(|x| d.group(x)));
+        assert_eq!(d.files["b.png"].data.len(), 100);
+        assert!(!d.group(&bodies[0]), "a repeat changes nothing");
+        assert!(!d.group(&dir[0]), "nor does the same directory");
+        let g2 = directory_groups(&[("a.bin", (7, 1), vec![], b"first body")], 200);
+        // A new directory (another transport id) that lists only a.bin.
+        let mut new_dir = g2[0].clone();
+        new_dir[6] = 9; // directory transport id 0x0009
+        let n = new_dir.len();
+        let c = crate::fec::crc16(&new_dir[..n - 2]);
+        new_dir[n - 2..].copy_from_slice(&c.to_be_bytes());
+        assert!(d.group(&new_dir));
+        assert_eq!(d.files.keys().collect::<Vec<_>>(), ["a.bin"]);
+    }
 
     /// The worked example in docs/specs/dab.md: body "ABCDE" (transport id 0x1234) and its header
     /// (JPEG, "a.jpg", trigger now).

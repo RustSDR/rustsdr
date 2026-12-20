@@ -1168,7 +1168,7 @@ impl App {
                 }
                 return;
             }
-            "dab_ensemble" | "dab_dls" | "dab_status" => {
+            "dab_ensemble" | "dab_dls" | "dab_status" | "dab_epg" => {
                 st.dab[&kind[4..]] = p;
                 return;
             }
@@ -1836,6 +1836,26 @@ impl App {
             && let Some(t) = d["dls"]["text"].as_str()
         {
             ui.add(egui::Label::new(RichText::new(t).italics()).wrap());
+            // DL Plus: the artist and title the station tags in the text.
+            let tag = |ty: u64| {
+                d["dls"]["tags"].as_array().into_iter().flatten().find(|x| x["type"].as_u64() == Some(ty)).and_then(|x| x["text"].as_str())
+            };
+            let song: Vec<&str> = [tag(4), tag(1)].into_iter().flatten().collect();
+            if !song.is_empty() {
+                ui.label(RichText::new(song.join(" – ")).strong())
+                    .on_hover_text("Artist and title, as the station tags them in its text (DL Plus).");
+            }
+        }
+        if d["epg"]["sid"].as_u64() == playing {
+            for (k, what) in [("now", "Now"), ("next", "Next")] {
+                let p = &d["epg"][k];
+                let Some(name) = p["name"].as_str() else { continue };
+                let hm = |t: i64| format!("{:02}:{:02}", t.rem_euclid(86_400) / 3600, t.rem_euclid(3600) / 60);
+                let start = p["start"].as_i64().unwrap_or(0);
+                let end = start + p["duration"].as_i64().unwrap_or(0);
+                ui.label(format!("{what}: {name} ({}–{} UTC)", hm(start), hm(end)))
+                    .on_hover_text(p["description"].as_str().filter(|s| !s.is_empty()).unwrap_or("From the station's programme guide (SPI)."));
+            }
         }
         if let Some((sid, name, tex)) = &self.rig.dec.dab_slide
             && Some(*sid) == playing

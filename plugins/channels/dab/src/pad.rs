@@ -1,6 +1,9 @@
 //! Programme associated data (EN 300 401 §7.4): F-PAD, short and variable-size X-PAD with contents
 //! indicators, the dynamic label (DLS) data groups, and MOT data groups (AppTy 1 length indicator,
 //! 12/13 data group; see `mot`). Also builds PAD for the test modulator.
+//!
+//! DL Plus (TS 102 980 §7) tags the parts of the label (artist, title, …); ported from SDRangel
+//! `modemdab/dabpad.cpp` (GPL-3.0-or-later, © Jon Beniston, M7RCE).
 
 use crate::fec::{crc_ok, crc16};
 use crate::fic::text;
@@ -20,6 +23,9 @@ pub struct Pad {
     segs: [Option<Vec<u8>>; 8],
     last: Option<usize>,
     pub label: String,
+    label_bytes: Vec<u8>,
+    /// DL Plus tags of the label: (content type, text).
+    pub tags: Vec<(u8, String)>,
     /// MOT: the data group length indicator being collected, the length it announced, and the
     /// MSC data group being collected with its length.
     len_buf: Vec<u8>,
@@ -155,7 +161,17 @@ impl Pad {
         if c {
             if cmd == 1 && !self.label.is_empty() {
                 self.label.clear();
+                self.tags.clear();
                 return Some(String::new());
+            }
+            // DL Plus in one segment (every tags command fits in one); the link bit names the label.
+            let (first, last, link) = (g[0] & 0x40 != 0, g[0] & 0x20 != 0, g[1] & 0x80 != 0);
+            if cmd == 2 && first && last && self.toggle == Some(link) {
+                let tags = self.dl_plus(&g[2..total - 2])?;
+                if tags != self.tags {
+                    self.tags = tags;
+                    return Some(self.label.clone());
+                }
             }
             return None;
         }
@@ -187,10 +203,40 @@ impl Pad {
             .copied()
             .collect();
         let label = text(self.charset, &bytes).trim().to_string();
+        if bytes != self.label_bytes {
+            self.tags.clear();
+        }
+        self.label_bytes = bytes;
         (label != self.label).then(|| {
             self.label = label.clone();
             label
         })
+    }
+
+    /// A DL Plus tags command: up to four (content type, start, length) in characters of the label.
+    fn dl_plus(&self, c: &[u8]) -> Option<Vec<(u8, String)>> {
+        if c.first()? >> 4 != 0 {
+            return None; // only the tags command is defined
+        }
+        let b = &self.label_bytes;
+        // Character starts: UTF-8 and UTF-16 count characters, not bytes.
+        let starts: Vec<usize> = match self.charset {
+            15 => (0..b.len()).filter(|&i| b[i] & 0xC0 != 0x80).collect(),
+            6 => (0..b.len()).step_by(2).collect(),
+            _ => (0..b.len()).collect(),
+        };
+        let mut out = Vec::new();
+        for t in c[1..].chunks(3).take((c[0] as usize & 3) + 1) {
+            let [ty, start, len] = *t else { break };
+            let (ty, start) = (ty & 0x7F, (start & 0x7F) as usize);
+            let end = (start + (len & 0x7F) as usize + 1).min(starts.len());
+            if ty == 0 || start >= end {
+                continue;
+            }
+            let to = starts.get(end).copied().unwrap_or(b.len());
+            out.push((ty, text(self.charset, &b[starts[start]..to]).trim().to_string()));
+        }
+        Some(out)
     }
 }
 
@@ -224,6 +270,42 @@ pub fn dls_groups(text: &str, toggle: bool) -> Vec<Vec<u8>> {
             g
         })
         .collect()
+}
+
+/// A DL Plus command data group tagging the label sent with `toggle`: (content type, start, length).
+pub fn dl_plus_group(tags: &[(u8, u8, u8)], toggle: bool) -> Vec<u8> {
+    let body: Vec<u8> = std::iter::once(tags.len() as u8 - 1)
+        .chain(tags.iter().flat_map(|&(t, s, l)| [t, s, l - 1]))
+        .collect();
+    let mut g = vec![((toggle as u8) << 7) | 0x70 | 2, ((toggle as u8) << 7) | (body.len() as u8 - 1)];
+    g.extend(body);
+    let c = crc16(&g);
+    g.extend(c.to_be_bytes());
+    g
+}
+
+/// DL Plus content type names (TS 102 980 table 2) used in the view.
+pub fn dl_plus_name(ty: u8) -> &'static str {
+    match ty {
+        1 => "title",
+        2 => "album",
+        3 => "track",
+        4 => "artist",
+        5 => "composition",
+        8 => "composer",
+        9 => "band",
+        12 => "news",
+        31 => "station",
+        33 => "programme",
+        34 => "next programme",
+        36 => "host",
+        39 => "homepage",
+        41 => "hotline",
+        42 => "studio phone",
+        46 => "hotline email",
+        47 => "studio email",
+        _ => "",
+    }
 }
 
 /// PAD fields (X-PAD in transmitted order, then the two F-PAD bytes) carrying `groups` as DLS in
@@ -287,6 +369,33 @@ mod tests {
             }
         }
         assert_eq!(got.as_deref(), Some(msg));
+    }
+
+    /// "Artist - Title" tagged as ITEM.ARTIST (4) and ITEM.TITLE (1), with a UTF-8 label so the
+    /// positions count characters; a command with the other toggle is ignored.
+    #[test]
+    fn dl_plus_tags() {
+        let msg = "Björk - Jóga";
+        let mut groups = dls_groups(msg, true);
+        // The UTF-8 label: set the charset nibble of the first segment to 15 and redo its CRC.
+        let g = &mut groups[0];
+        g[1] = 0xF0;
+        let n = g.len();
+        let c = crc16(&g[..n - 2]);
+        g[n - 2..].copy_from_slice(&c.to_be_bytes());
+        groups.push(dl_plus_group(&[(4, 0, 5), (1, 8, 4)], false));
+        groups.push(dl_plus_group(&[(4, 0, 5), (1, 8, 4)], true));
+        let mut pad = Pad::default();
+        let mut seen = Vec::new();
+        for f in pad_fields(&groups) {
+            let (x, fp) = f.split_at(f.len() - 2);
+            if pad.feed(x, [fp[0], fp[1]], true).is_some() {
+                seen.push(pad.tags.clone());
+            }
+        }
+        assert_eq!(pad.label, msg);
+        assert_eq!(seen.len(), 2, "the label, then its tags");
+        assert_eq!(pad.tags, [(4, "Björk".to_string()), (1, "Jóga".to_string())]);
     }
 
     #[test]

@@ -19,7 +19,7 @@ Denmark has national DAB+ ensembles that cover most of the country. RustSDR's de
 
 ## What you will see in RustSDR
 
-Once RustSDR locks onto an ensemble, it shows the ensemble name and its station list, with each station's name, type (DAB or DAB+) and bit rate. Pick a station to play it in stereo. The "now playing" text the station sends appears under it, and so do the pictures many stations send with the sound (album art, logos, news), with the picture's name. The status line shows signal quality and how much of the station list has been received.
+Once RustSDR locks onto an ensemble, it shows the ensemble name and its station list, with each station's name, type (DAB or DAB+) and bit rate. Pick a station to play it in stereo. The "now playing" text the station sends appears under it. When the station marks the artist and title in that text (DL Plus), they show in bold. If the ensemble has a programme guide (SPI), the programme on now and the next one show with their times in UTC. You also see the pictures many stations send with the sound (album art, logos, news), with the picture's name. The status line shows signal quality and how much of the station list has been received.
 
 Under **Ensemble data** you see more of what the ensemble sends:
 
@@ -31,6 +31,10 @@ Under **Ensemble data** you see more of what the ensemble sends:
 ## Scan
 
 **Available now:** *Scan ensembles* sweeps the Band III blocks 5A–13F and lists every DAB ensemble it hears, with its stations and signal quality. The radio is busy for 20–90 seconds while it scans. It needs a radio (or the demo radio), not a recording, and is not in the browser build.
+
+## Recordings
+
+You can play back a DAB capture instead of a live radio. A welle.io or rtl_sdr raw file opens with its format and rate added to the name, for example `capture.raw?fmt=u8&rate=2048000` (welle.io's `s8` and `s16le` work too).
 
 ## Nothing decodes?
 

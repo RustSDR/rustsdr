@@ -1231,6 +1231,7 @@ impl App {
                         | "dect_occupancy"
                         | "dab_ensemble"
                         | "dab_dls"
+                        | "dab_epg"
                         | "dab_slide"
                         | "dab_status"
                         | "drm_station"

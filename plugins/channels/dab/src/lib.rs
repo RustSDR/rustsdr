@@ -14,10 +14,13 @@
 //!   announcements_on: [{cluster, type, subch}], links: [{lsn, hard, active, international, key, ids}],
 //!   frequencies: [{kind, id, other_ensemble, mhz}]}: the ensemble, the transmitters heard ([`tii`]),
 //!   announcements and service following.
-//! - `dab_dls` {sid, text}: the playing service's dynamic label ("now playing").
+//! - `dab_dls` {sid, text, tags: [{type, name, text}]}: the playing service's dynamic label ("now
+//!   playing") with its DL Plus tags (type 4 artist, 1 title, …).
+//! - `dab_epg` {sid, now, next}: the playing service's programme now and next ({name, description,
+//!   start, duration}, UTC seconds) from the ensemble's SPI service ([`spi`]), by the ensemble time.
 //! - `dab_slide` {sid, name, mime, data_b64}: a slideshow picture (JPEG or PNG) from MOT ([`mot`]).
 //! - `dab_status` {sync, snr_db, fic_ok_ratio, freq_offset_hz, playing, audio, superframe_sync, error} 2×/s.
-// shortcut: no DL Plus, packet-mode data (slideshow in its own sub-channel) or
+// shortcut: packet-mode data is read for SPI only (no slideshow in its own sub-channel), and no
 // reconfiguration handling beyond re-reading FIG 0/1.
 
 pub mod dabplus;
@@ -28,6 +31,7 @@ pub mod msc;
 pub mod ofdm;
 pub mod mot;
 pub mod pad;
+pub mod spi;
 pub mod synth;
 pub mod tables;
 pub mod tii;
@@ -174,6 +178,15 @@ impl AudioOut {
     }
 }
 
+/// The ensemble's SPI service: its packet sub-channel, MOT directory and schedules.
+struct Spi {
+    pc: fic::PacketComponent,
+    msc: msc::Decoder,
+    packets: msc::Packets,
+    dir: mot::Directory,
+    schedules: std::collections::BTreeMap<u32, Vec<spi::Programme>>,
+}
+
 /// Re and im resamplers with their input and output buffers.
 type IqResampler = (Resampler, Resampler, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>);
 
@@ -195,6 +208,8 @@ struct Dab {
     next_status: f64,
     next_ens: f64,
     sent_ens: Value,
+    spi: Option<Spi>,
+    sent_epg: Value,
     error: Option<String>,
 }
 
@@ -231,6 +246,8 @@ impl Dab {
             next_status: 0.5,
             next_ens: 0.0,
             sent_ens: Value::Null,
+            spi: None,
+            sent_epg: Value::Null,
             error: None,
         }
     }
@@ -415,13 +432,62 @@ impl Dab {
                 }),
             });
         }
+        let tags: Vec<Value> = p
+            .pad
+            .tags
+            .iter()
+            .map(|(t, x)| json!({ "type": t, "name": pad::dl_plus_name(*t), "text": x }))
+            .collect();
         for text in dls {
             out.events.push(PluginEvent {
                 source: 0,
                 kind: "dab_dls".into(),
-                payload: json!({ "sid": p.sid, "text": text }),
+                payload: json!({ "sid": p.sid, "text": text, "tags": tags }),
             });
         }
+    }
+
+    /// Starts reading the ensemble's SPI service once FIG 0/3, 0/13 (and 0/8) name it.
+    fn select_spi(&mut self) {
+        let Some((_, pc)) = self.ens.find_app(fic::UA_SPI) else { return };
+        if self.spi.as_ref().is_some_and(|s| s.pc == pc) || !pc.data_groups {
+            return;
+        }
+        let Some(msc) = self.ens.subchannels.get(&pc.subch).and_then(|s| msc::Decoder::new(*s)) else {
+            return;
+        };
+        self.spi = Some(Spi {
+            pc,
+            msc,
+            packets: msc::Packets::new(pc.address),
+            dir: mot::Directory::default(),
+            schedules: Default::default(),
+        });
+    }
+
+    fn spi_cif(&mut self, soft: &[f32]) {
+        let Some(s) = &mut self.spi else { return };
+        let Some(lf) = s.msc.cif(soft) else { return };
+        let mut changed = false;
+        for g in s.packets.frame(&lf) {
+            changed |= s.dir.group(&g);
+        }
+        if changed {
+            s.schedules = spi::schedules(&s.dir.files);
+        }
+    }
+
+    /// The playing service's programme now and next, by the ensemble's time (FIG 0/10).
+    fn epg_json(&self) -> Value {
+        let (Some(s), Some(p), Some(t)) = (&self.spi, &self.player, self.ens.time) else {
+            return Value::Null;
+        };
+        let Some(list) = s.schedules.get(&p.sid) else { return Value::Null };
+        let j = |p: Option<&spi::Programme>| {
+            p.map(|p| json!({ "name": p.name, "description": p.description, "start": p.start, "duration": p.duration }))
+        };
+        let (now, next) = spi::now_next(list, t);
+        json!({ "sid": p.sid, "now": j(now), "next": j(next) })
     }
 
     fn ensemble_json(&self) -> Value {
@@ -505,6 +571,15 @@ impl Dab {
             }
         }
         if self.t >= self.next_status {
+            let epg = self.epg_json();
+            if epg != self.sent_epg && !epg.is_null() {
+                out.events.push(PluginEvent {
+                    source: 0,
+                    kind: "dab_epg".into(),
+                    payload: epg.clone(),
+                });
+            }
+            self.sent_epg = epg;
             self.next_status = self.t + 0.5;
             let p = self.player.as_ref();
             let sf_sync = p.and_then(|p| match &p.codec {
@@ -557,8 +632,10 @@ impl RxChannel for Dab {
             self.tii.push(&f.null);
             self.fic(&f.fic);
             self.select();
+            self.select_spi();
             for cif in f.msc.as_chunks::<{ ofdm::CIF_BITS }>().0 {
                 self.cif(cif, out);
+                self.spi_cif(cif);
             }
         }
         if !self.demod.locked && self.player.is_some() && self.t > self.next_ens + 5.0 {
@@ -566,6 +643,7 @@ impl RxChannel for Dab {
             self.player = None;
             self.ens = fic::Ensemble::default();
             self.tii = tii::Tii::default();
+            self.spi = None;
             self.sent_ens = Value::Null;
         }
         self.events(out);

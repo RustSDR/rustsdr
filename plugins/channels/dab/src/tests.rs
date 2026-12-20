@@ -98,6 +98,13 @@ fn mp2_service_through_noise_and_frequency_offset() {
     );
     let slide = last(&out, "dab_slide").expect("a slideshow picture");
     assert_eq!((&slide["name"], &slide["mime"]), (&json!("rustsdr.png"), &json!("image/png")));
+    // The programme guide from the SPI service in its packet-mode sub-channel.
+    let epg = last(&out, "dab_epg").expect("a programme guide");
+    assert_eq!(epg["sid"], 0xD201);
+    assert_eq!(epg["now"]["name"], "RustSDR Tone test programme");
+    assert_eq!(epg["next"]["name"], "RustSDR News");
+    assert_eq!(epg["next"]["start"], synth::DEMO_TIME - synth::DEMO_TIME % 3600 + 3600);
+    assert!(ens["services"][0]["apps"].as_array().unwrap().is_empty());
     use base64::Engine;
     let data = base64::engine::general_purpose::STANDARD.decode(slide["data_b64"].as_str().unwrap()).unwrap();
     assert_eq!(data, crate::synth::DEMO_SLIDE);
@@ -141,6 +148,8 @@ fn dab_plus_service_at_another_sample_rate() {
     );
     let slide = last(&out, "dab_slide").expect("a slideshow picture");
     assert_eq!((&slide["name"], &slide["mime"]), (&json!("rustsdr.png"), &json!("image/png")));
+    let epg = last(&out, "dab_epg").expect("a programme guide");
+    assert_eq!((&epg["sid"], &epg["now"]["name"]), (&json!(0xD202), &json!("RustSDR Plus test programme")));
     use base64::Engine;
     let data = base64::engine::general_purpose::STANDARD.decode(slide["data_b64"].as_str().unwrap()).unwrap();
     assert_eq!(data, crate::synth::DEMO_SLIDE);
@@ -159,4 +168,28 @@ fn dab_plus_service_at_another_sample_rate() {
             "AAC produced no sound"
         );
     }
+}
+
+/// A real Band III capture: unsigned 8-bit IQ at 2.048 MS/s (rtl_sdr / welle.io raw), path in
+/// `RUSTSDR_DAB_RAW`. Run with `cargo test -p sdr-ch-dab real_capture -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_capture() {
+    let path = std::env::var("RUSTSDR_DAB_RAW").expect("RUSTSDR_DAB_RAW");
+    let raw = std::fs::read(path).unwrap();
+    let iq: Vec<Complex32> = raw
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| Complex32::new((c[0] as f32 - 127.5) / 128.0, (c[1] as f32 - 127.5) / 128.0))
+        .collect();
+    let out = run(json!({}), &iq, ofdm::RATE);
+    let count = |k: &str| out.events.iter().filter(|e| e.kind == k).count();
+    for k in ["dab_ensemble", "dab_status", "dab_dls", "dab_epg", "dab_slide"] {
+        eprintln!("{k}: {} events, last {}", count(k), last(&out, k).map(|v| v.to_string().chars().take(600).collect::<String>()).unwrap_or_default());
+    }
+    if let Some(e) = last(&out, "dab_ensemble") {
+        eprintln!("tii {} services {}", e["tii"], e["services"].as_array().unwrap().iter().map(|s| format!("{} {} {}", s["label"], s["apps"], s["announcements"])).collect::<Vec<_>>().join(" | "));
+    }
+    assert!(last(&out, "dab_ensemble").is_some(), "no ensemble");
 }

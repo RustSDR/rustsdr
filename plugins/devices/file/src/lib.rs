@@ -69,9 +69,10 @@ impl DevicePlugin for FileDevices {
         } else {
             let fmt = param("fmt").or_else(|| lower.rsplit('.').next().map(str::to_string)).unwrap_or_default();
             let fmt = match fmt.as_str() {
-                "cu8" => RawFmt::Cu8,
-                "cs8" => RawFmt::Cs8,
-                "cs16" => RawFmt::Cs16,
+                // u8, s8 and s16le are welle.io's names for its raw files.
+                "cu8" | "u8" => RawFmt::Cu8,
+                "cs8" | "s8" => RawFmt::Cs8,
+                "cs16" | "s16le" => RawFmt::Cs16,
                 // gqrx writes complex float32 with a .raw extension.
                 "cf32" | "fc32" | "raw" => RawFmt::Cf32,
                 other => return Err(Error::Device(format!("{name}: unknown IQ format '{other}', add ?fmt=cu8|cs8|cs16|cf32"))),

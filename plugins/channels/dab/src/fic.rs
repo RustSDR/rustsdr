@@ -610,6 +610,31 @@ pub mod build {
         fig(0, body)
     }
 
+    /// FIG 0/2 for a data service with one packet-mode component (primary).
+    pub fn packet_service(sid: u16, scid: u16) -> Vec<u8> {
+        let [a, b] = sid.to_be_bytes();
+        fig(0, vec![0x02, a, b, 0x01, 0xC0 | (scid >> 6) as u8, ((scid as u8 & 63) << 2) | 2])
+    }
+
+    /// FIG 0/3: a packet-mode component in data groups (DSCTy 60, MOT).
+    pub fn packet_component(scid: u16, subch: u8, address: u16) -> Vec<u8> {
+        fig(0, vec![0x03, (scid >> 4) as u8, (scid as u8 & 15) << 4, 60, (subch << 2) | (address >> 8) as u8, address as u8])
+    }
+
+    /// FIG 0/13: one user application without data for the primary component of `sid`.
+    pub fn user_app(sid: u16, ua: u16) -> Vec<u8> {
+        let [a, b] = sid.to_be_bytes();
+        fig(0, vec![0x0D, a, b, 0x01, (ua >> 3) as u8, (ua as u8 & 7) << 5])
+    }
+
+    /// FIG 0/10, short form: date and time (UTC seconds; whole minutes are sent).
+    pub fn time(utc: i64) -> Vec<u8> {
+        let mjd = (utc.div_euclid(86_400) + 40_587) as u32;
+        let s = utc.rem_euclid(86_400) as u32;
+        let (h, m) = (s / 3600, s / 60 % 60);
+        fig(0, vec![0x0A, (mjd >> 10) as u8 & 0x7F, (mjd >> 2) as u8, ((mjd & 3) << 6) as u8 | (h >> 2) as u8, ((h & 3) << 6) as u8 | m as u8])
+    }
+
     /// FIG 1/0 (`sid` = None, `id` = EId) or 1/1 label, 16 characters padded with spaces.
     pub fn label(ext: u8, id: u16, text: &str) -> Vec<u8> {
         let mut body = vec![ext];

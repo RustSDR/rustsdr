@@ -1,6 +1,6 @@
 //! A DAB transmitter written from the same specifications, for tests and the demo radio: an
-//! ensemble of MPEG Layer II and DAB+ services carrying a tone and a dynamic label, as complex
-//! baseband at 2.048 MS/s.
+//! ensemble of MPEG Layer II and DAB+ services carrying a tone and a dynamic label, and an SPI
+//! programme guide in a packet-mode sub-channel, as complex baseband at 2.048 MS/s.
 
 use crate::dabplus;
 use crate::fec::{Protection, conv_encode, prbs, unpack};
@@ -64,6 +64,41 @@ const DAB_PLUS: Config = Config {
     stereo: false,
 };
 
+/// The ensemble time the test transmitter sends (FIG 0/10): MJD 60000, 12:34 UTC.
+pub const DEMO_TIME: i64 = 1_677_328_440;
+/// SId, SCId, packet address and bit rate of the SPI data service.
+const SPI_SID: u16 = 0xD2E0;
+const SPI_SCID: u16 = 1;
+const SPI_ADDRESS: u16 = 0x101;
+const SPI_KBPS: u16 = 16;
+
+/// The SPI carousel: an MOT directory with one programme information object per service (a
+/// programme on now and the news after it), as packets, one logical frame per CIF.
+fn spi_stream(services: &[Service], cifs: usize) -> Vec<u8> {
+    let start = DEMO_TIME - DEMO_TIME % 3600;
+    let pis: Vec<Vec<u8>> = services
+        .iter()
+        .map(|s| {
+            let now = format!("{} test programme", s.label);
+            crate::spi::build_pi(s.sid, &[(&now, start, 3600), ("RustSDR News", start + 3600, 600)])
+        })
+        .collect();
+    let names: Vec<String> = services.iter().map(|s| format!("pi{:04X}.bin", s.sid)).collect();
+    let files: Vec<crate::mot::DirFile> =
+        names.iter().zip(&pis).map(|(n, pi)| (n.as_str(), (7, 1), vec![], &pi[..])).collect();
+    let mut cont = 0;
+    let mut out: Vec<u8> = crate::mot::directory_groups(&files, 120)
+        .iter()
+        .flat_map(|g| crate::msc::packets(SPI_ADDRESS, g, 24, &mut cont))
+        .collect();
+    let lf = SPI_KBPS as usize * 3;
+    assert!(out.len() <= cifs * lf, "SPI carousel too long for the period");
+    while out.len() < cifs * lf {
+        out.extend(crate::msc::packets(0, &[0], 24, &mut 0)); // padding packets
+    }
+    out
+}
+
 /// `frames` transmission frames (a multiple of 5, i.e. of 480 ms) that repeat seamlessly: the
 /// content is periodic and the interleavers and encoders run one period ahead.
 pub fn ensemble(eid: u16, label: &str, services: &[Service], frames: usize) -> Vec<Complex32> {
@@ -95,6 +130,20 @@ pub fn ensemble(eid: u16, label: &str, services: &[Service], frames: usize) -> V
             sub
         })
         .collect();
+    let mut subs = subs;
+    let spi_sub = Subchannel {
+        id: services.len() as u8 + 1,
+        start,
+        prot: Protection::Eep { set_b: false, level: 3, size: 6 * (SPI_KBPS / 8) },
+    };
+    subs.push(spi_sub);
+    let spi = spi_stream(services, 4 * frames);
+    let spi_figs = build::fib(&[
+        build::packet_service(SPI_SID, SPI_SCID),
+        build::packet_component(SPI_SCID, spi_sub.id, SPI_ADDRESS),
+        build::user_app(SPI_SID, crate::fic::UA_SPI),
+        build::time(DEMO_TIME),
+    ]);
     let mut encoders: Vec<Encoder> = subs.iter().map(Encoder::new).collect();
     let mut mp2: Vec<mp2::Encoder> = services
         .iter()
@@ -133,12 +182,15 @@ pub fn ensemble(eid: u16, label: &str, services: &[Service], frames: usize) -> V
         let mut msc = Vec::with_capacity(4 * CIF_BITS);
         for c in 0..4 {
             let cif = (4 * f + c) % cifs;
-            // FIC: ensemble and service organisation, and one service label per CIF.
-            let s = &services[cif % services.len()];
+            // FIC: ensemble and service organisation, and one service label or the data service per CIF.
+            let k = cif % (services.len() + 1);
             let fibs = [
                 info[0],
                 info[1],
-                build::fib(&[build::label(1, s.sid, s.label)]),
+                match services.get(k) {
+                    Some(s) => build::fib(&[build::label(1, s.sid, s.label)]),
+                    None => spi_figs,
+                },
             ];
             let mut bits = unpack(&fibs.concat());
             for (b, p) in bits.iter_mut().zip(&fic_prbs) {
@@ -192,6 +244,11 @@ pub fn ensemble(eid: u16, label: &str, services: &[Service], frames: usize) -> V
                 let a = subs[i].start as usize * 64;
                 bits[a..a + cbits.len()].copy_from_slice(&cbits);
             }
+            let n = services.len();
+            let lf = &spi[cif * SPI_KBPS as usize * 3..][..SPI_KBPS as usize * 3];
+            let cbits = encoders[n].frame(lf);
+            let a = subs[n].start as usize * 64;
+            bits[a..a + cbits.len()].copy_from_slice(&cbits);
             msc.extend(bits);
         }
         if f >= frames {
