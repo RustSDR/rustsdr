@@ -1,0 +1,35 @@
+# Third-party software and data in this repository
+
+Every piece of code, table or data in this repository that comes from another project is listed here: what it
+is, where it is, and its license. RustSDR as a whole is distributed under the AGPL-3.0-only; each piece below
+keeps its own license and copyright notice as well.
+
+Libraries that Cargo downloads at build time are not in the repository and are not listed here: CI checks their
+licenses with `cargo deny check licenses` ([deny.toml](deny.toml)). Sources that were only read (standards,
+manuals, other projects' code) are logged in [KNOWLEDGE.md § Provenance](KNOWLEDGE.md#provenance).
+
+| Software or data | Version | License | Where in this repo | What it is used for | Changes |
+|---|---|---|---|---|---|
+| [FAAD2](https://github.com/knik0/faad2), © M. Bakker, Nero AG and contributors | 2.11.4 | GPL-2.0-or-later | `adapters/aac/faad2/` (license in `COPYING`) | AAC / HE-AAC audio for DAB+ and DRM | None; built with `cc` |
+| [JS8Call](https://github.com/js8call/js8call), © Jordan Sherer (KN4CRD) and contributors | a7ff1be0b389 | GPL-3.0 | `crates/js8/data/jsc.txt`, `crates/js8/data/ldpc_gen.txt`, `crates/js8/data/ldpc_check.txt` | JS8 text-compression dictionary and LDPC tables (protocol data) | Converted to plain text |
+| FT4/FT8 protocol files (`generator.dat`, `parity.dat`), Joe Taylor (K1JT), Steve Franke (K9AN), Bill Somerville (G4WJS) | the paper's reference archive `ft4_ft8_protocols.tgz` | Public domain (paper § 9) | `crates/ft8/data/generator.txt`, `crates/ft8/data/parity.txt` | FT8 LDPC(174,91) code | Converted to plain text |
+| [rtl_433](https://github.com/merbanan/rtl_433), © Benjamin Larsson and contributors | 9abb1f4 | GPL-2.0-or-later | Sample payloads in `docs/specs/tpms.md` and the tests in `plugins/channels/ism/src/tpms.rs` | Test vectors for the tyre-pressure sensor decoders | Payloads only, from the device files' comments |
+| [RS radiosonde decoders](https://github.com/rs1729/RS) (zilog80), field notes `imet/imet54.txt` | a696210 | GPL-3.0 | One iMet-54 frame in `docs/specs/sonde.md` and the tests in `plugins/channels/sonde/src/imet54.rs` | Test vector for the iMet-54 decoder | Zero-padded |
+
+## Adding to this list
+
+Code or data from another project may be used when its license is compatible with AGPL-3.0-only:
+
+- **Yes:** AGPL-3.0, GPL-3.0 and GPL-3.0-or-later, GPL-2.0-or-later, LGPL-2.1 and later, LGPL-3.0, MPL-2.0,
+  Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0, Unlicense, CC0 and public domain.
+- **No:** GPL-2.0-only, non-commercial or no-derivatives licenses (CC BY-NC, CC BY-ND), "source available"
+  licenses, code without any license, and leaked or proprietary code.
+- **Never** patents: designs come from standards, published papers and textbooks, not from patent documents.
+
+When something is copied, ported or translated (code, tables, test data), in the same change:
+
+1. Add a row above: name with authors, the version or commit, the license, the path in this repo, the use and any
+   changes.
+2. Keep the original copyright and license notice in the copied files, or at the top of the Rust file that
+   ports them (`// Ported from <project> <file> (<license>), © <authors>.`).
+3. Add the source to [KNOWLEDGE.md § Provenance](KNOWLEDGE.md#provenance).

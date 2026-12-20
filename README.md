@@ -2,7 +2,7 @@
 
 A software-defined radio (SDR) app written in Rust: listen, look at the spectrum, and decode what is on air.
 It runs on macOS, Windows, Linux and in the browser, with RTL-SDR, HackRF and Mini SDR (MSi2500) radios, and
-more radios through SoapySDR. It is a clean-room project and receive-only, apart from JS8/FT8 through your own
+more radios through SoapySDR. It is open source (AGPL-3.0) and receive-only, apart from JS8/FT8 through your own
 licensed transceiver.
 
 **[▶ Try it in your browser](https://rustsdr.github.io/rustsdr/)** · **[Download](https://github.com/RustSDR/rustsdr/releases)** · **[Guide](docs/guide.md)** · [Open work](TODO.md) · [Design notes](KNOWLEDGE.md)
@@ -95,7 +95,7 @@ The code follows clean architecture: dependencies point inward, from the app to 
 | `sdr-node` | `rustsdr-node`: radios and decoders on a Raspberry Pi |
 
 Decoders live in `plugins/channels/`, radio drivers in `plugins/devices/`, and links to the outside world (sound,
-USB, AI, downloads) in `adapters/`. The clean-room specs every decoder is built from are in `docs/specs/`.
+USB, AI, downloads) in `adapters/`. The specs the decoders are built from are in `docs/specs/`.
 
 ## Credits and licensing
 
@@ -116,9 +116,9 @@ All names are trademarks of their respective owners. RustSDR is not affiliated w
 **How the licenses fit together**
 - **RustSDR's license:** RustSDR is free software under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`, see [LICENSE](LICENSE)). It is compatible with the GPL-3.0 projects above (GPLv3 section 13 allows combining GPLv3 and AGPLv3 work), with GPL-2.0-or-later code such as librtlsdr (via "or later"), and with BSD/MIT/Apache code.
 - **Network use:** if you run a modified RustSDR as a service others use over a network (for example `rustsdr serve`), the AGPL requires you to offer those users the corresponding source code. The web receiver links to the source for this reason; point that link at your modified version.
-- **Clean room:** the GPL projects above are reimplemented, not copied. Implementers never read their source code. Where no public spec exists, one person documents the hardware or protocol behaviour in plain language (`docs/specs/`) and another implements from that spec only. Every external source is logged in [KNOWLEDGE.md § Provenance](KNOWLEDGE.md#provenance-clean-room). Hardware constants (USB ids, register addresses and values) are functional facts and are recorded in the specs as such.
+- **Code from other projects:** code under a license compatible with AGPL-3.0-only (GPL-3.0, GPL-2.0-or-later, LGPL, MPL-2.0, Apache-2.0, MIT, BSD, …) may be read and reused. Everything copied, ported or translated into this repository is listed in [THIRD_PARTY.md](THIRD_PARTY.md) with its license, and keeps its copyright notice. GPL-2.0-only and unlicensed code are not used, and designs are never taken from patents. Every external source is logged in [KNOWLEDGE.md § Provenance](KNOWLEDGE.md#provenance). Much of RustSDR was written clean-room from specs in plain language (`docs/specs/`); those specs stay.
 - **BSD-3-Clause:** if any libhackrf code or text is ever reused, its BSD-3-Clause copyright notice is kept alongside it, as that license requires.
 - **Dependencies:** CI runs `cargo deny check licenses` ([deny.toml](deny.toml)) and fails if a dependency's license is not compatible with AGPL-3.0. Hamlib (LGPL) is used over the network via `rigctld`.
-- **JS8 data tables:** the JS8 text-compression dictionary and LDPC tables are protocol data taken from JS8Call (GPL-3.0); they are distributed under the AGPL-3.0 together with RustSDR.
+- **Included third-party code and data:** FAAD2 (GPL-2.0-or-later), the JS8Call tables (GPL-3.0) and a few test vectors; see [THIRD_PARTY.md](THIRD_PARTY.md).
 - **Galileo spreading codes:** the Galileo E1-B codes are © European Union and published in the Galileo OS SIS ICD under terms that allow using and copying them but not passing that right on. They are therefore not part of RustSDR; the app downloads the ICD from the European GNSS Service Centre only when you ask, and that copy stays under the ICD's terms.
 - **Contributions:** they are accepted under the same license (AGPL-3.0).

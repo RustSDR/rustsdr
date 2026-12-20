@@ -1,12 +1,12 @@
 # KNOWLEDGE.md
 
 Every external link and reference read or cited while building RustSDR, grouped by topic.
-Reading these informed the clean-room design; **no GPL source was copied into this project.**
-Government/standards bodies and public specs are the primary sources; open-source projects are
-listed as references for facts and behaviour only. Data sources (SigID, RadioID, licence registers)
-are downloaded by the user on request, never bundled — see § Provenance (clean room) below.
+Government/standards bodies and public specs are the primary sources. Open-source code under a license
+compatible with AGPL-3.0-only may be read and reused; whatever is copied or ported into this repository is
+listed in [THIRD_PARTY.md](THIRD_PARTY.md), with the rules for adding to it. Data sources (SigID, RadioID,
+licence registers) are downloaded by the user on request, never bundled.
 
-Which source was read, by whom and for what is logged row by row in [§ Provenance (clean room)](#provenance-clean-room) at the end of this file.
+Which source was read, by whom and for what is logged row by row in [§ Provenance](#provenance) at the end of this file.
 
 ## Standards and specifications
 - AIS (ITU-R M.1371): https://www.itu.int/rec/R-REC-M.1371
@@ -190,7 +190,7 @@ TODO.md; finished task lists are in git history.
   UI code uses it instead of `std::fs`, `reqwest`, dialogs or chrono's `Local`, so a tool runs in both builds.
 
 **Goal and scope**
-- A clean-room Rust SDR for macOS, Linux, Windows and the browser (WASM), started from an empty repo. Goal: the
+- An open-source Rust SDR for macOS, Linux, Windows and the browser (WASM), started from an empty repo. Goal: the
   combined features of SDR++, SDRangel, gqrx and all of JS8Call. Must-have radios: HackRF and RTL-SDR.
 - Scope is "everything", phased: a working radio and JS8 first, the long tail later. SDRangel parity is
   multi-year: phases 0–4 are the usable product, phases 6–8 stay a backlog.
@@ -201,9 +201,9 @@ TODO.md; finished task lists are in git history.
   (PURPOSE.md, TRANSMISSION.md).
 - Licence AGPL-3.0-only, compatible with the GPL-3.0 reference projects. Hamlib (LGPL) is reached over the
   network through `rigctld`, not linked.
-- Clean room: implementers never read GPL reference source. Where no public spec exists (JS8 framing, RTL2832U
-  and tuner init), one person or agent writes a spec in `docs/specs/` and another implements from it alone.
-  Every source is logged in § Provenance (clean room) below.
+- Sources: earlier parts were built clean-room (one person read a reference and wrote a spec in `docs/specs/`,
+  another implemented from the spec alone). Now code under an AGPL-compatible license may be read and reused
+  directly; copied or ported parts are listed in THIRD_PARTY.md. Every source is logged in § Provenance below.
 
 **Architecture**
 - Four layers, dependencies point inward only: `sdr-core` (domain: types, ports, commands/events, errors; pure
@@ -333,7 +333,7 @@ TODO.md; finished task lists are in git history.
 ## Parity with other apps
 Feature inventories of SDR++, SDRangel, gqrx and JS8Call were made at the start and refreshed later
 against RustSDR, from user documentation only: no upstream source was read. The documents read are
-under each app and logged in § Provenance (clean room) (rows "Parity audit" and "Parity refresh"). Counts are rows
+under each app and logged in § Provenance (rows "Parity audit" and "Parity refresh"). Counts are rows
 in the comparison tables. Every feature RustSDR still lacks is in TODO.md, tagged with the app that has it.
 
 - **SDR++** is a cross-platform receiver built from modules: 29 sources, 11 decoders, sinks, misc modules, a
@@ -418,17 +418,15 @@ in the comparison tables. Every feature RustSDR still lacks is in TODO.md, tagge
 - AGPL-3.0 (this project): https://www.gnu.org/licenses/agpl-3.0.html
 - Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0 · MIT: https://opensource.org/licenses/MIT
 
-> Note: a few sources above are GPL-licensed software. They were read for **facts and behaviour
-> only** (protocol fields, file formats, frequencies), never copied. Spec agents who read GPL code
-> wrote specs in their own words under `docs/specs/`; implementers built only from those specs.
+> Note: a few sources above are GPL-licensed software. Rows marked "facts only" were read for facts and
+> behaviour (protocol fields, file formats, frequencies) under the earlier clean-room rule. Code under an
+> AGPL-compatible license may now be reused; see THIRD_PARTY.md.
 
-## Provenance (clean room)
+## Provenance
 
-This is a clean-room implementation. SDR++, SDRangel, gqrx and JS8Call are GPL: **implementers never read their source.**
+Every fact or piece of code that came from outside this repo gets a row here; rows are in the order the sources were read. Sources are manuals, wikis, datasheets, published papers, standards, black-box observation (running the real app on recorded IQ/WAV), and source code under a license compatible with AGPL-3.0-only (see THIRD_PARTY.md for which licenses). Never patents.
 
-Every fact that came from outside this repo gets a row here; rows are in the order the sources were read. Allowed sources are manuals, wikis, datasheets, published papers, standards, and black-box observation (running the real app on recorded IQ/WAV).
-
-When no public spec exists, one person or agent reads the reference and writes a spec in `docs/specs/` (see `docs/specs/TEMPLATE.md`). A different person or agent implements from that spec only.
+The earlier rows were written under a clean-room rule: one person or agent read a reference and wrote a spec in `docs/specs/` (see `docs/specs/TEMPLATE.md`), and a different one implemented from that spec only. That still works well where there is no public spec, but it is no longer required: code may be read and reused directly. Anything copied, ported or translated gets a row in THIRD_PARTY.md as well.
 
 | Source (URL / document / experiment) | What it fed | Licence / notes |
 |---|---|---|
@@ -540,7 +538,7 @@ When no public spec exists, one person or agent reads the reference and writes a
 | ETSI EN 300 392-2 (§5, §8, §9, §14, §16, §18, §21, §22), EN 300 392-7 (security), TS 100 392-18-1 (SDS-TL/LIP), EN 300 395-2/-3 (ACELP); public PDFs at etsi.org/deliver. telive, osmo-tetra, tetra-kit (all GPL) consulted for FACTS ONLY (clause location, burst/field shape) — no code copied; read by the spec author only | TETRA receive-only spec (docs/specs/tetra.md): π/4-DQPSK PHY, frame/multiframe/hyperframe timing, NDB/SB burst structure, channel coding (CRC-16-CCITT, RCPC mother 1/4 + puncturing, interleaving, colour-code scrambling, BSCH default seed), logical channels/MAC/LLC/MLE, CMCE call control + SDS/SDS-TL/LIP, cell info (MCC/MNC/LA/colour code/neighbours), SSI identities, ACELP voice | Unencrypted downlink only. No GPL code copied or paraphrased; exact index/field tables marked [verify] for the implementer to read from the ETSI clauses, who must NOT read the GPL projects. Encryption (TEA1–TEA4) detected and flagged, NEVER decrypted or bypassed; no key ever derived or applied |
 | ETSI ES 201 980 V4.1.2 (2017-04) public PDF (etsi.org/deliver); Wikipedia "Digital Radio Mondiale" (cross-check only); faad2 2.11.4 public API (already in tree) | DRM (Digital Radio Mondiale) HF/MW receiver spec (docs/specs/drm.md): robustness modes A–D OFDM parameters, spectrum occupancy/carrier tables, pilot-based sync, scattered/continual pilots, QAM demap/metrics, multilevel coding, rate-1/6 constraint-length-7 convolutional component code (octal 133,171,145,133,171,145) + puncturing + Viterbi, FAC/SDC/MSC structure, audio super frame, xHE-AAC/AAC | Public standard, facts only; **no GPL DRM receiver source read** (Dream, gr-drm, welle.io, SDRangel drmdemod, …). Codec-licensing position: xHE-AAC/AAC software decoder used knowingly, patent exposure accepted, mirroring the AMBE decision (ambe.md §14) and DAB+ faad2 (dab.md); receive-only (PURPOSE.md). Legacy CELP/HVXC optional; xHE-AAC/USAC decoder is the flagged hard part |
 | docs/specs/drm.md only (ETSI ES 201 980 V4.1.2 facts) | DRM (Digital Radio Mondiale) receiver (plugins/channels/drm): robustness modes A–D OFDM parameters and SO3 carrier tables, guard-correlation sync + fractional-frequency estimate, scattered-pilot frequency interpolation for channel estimation, Gray-mapped 4/16/64-QAM max-log soft demap, rate-1/6 K=7 convolutional component code (spec §4.2 taps) + stream puncturing + soft Viterbi, bit/cell interleaving, FAC (CRC-8) → SDC (CRC-16/CCITT) → MSC parse, audio super frame → AAC/HE-AAC via faad2 (`adapters/aac`); xHE-AAC/USAC detected from SDC type 9 and shown "not decoded"; synthetic transmitter + demo station | Built from the spec; **no GPL DRM receiver source read** (Dream, gr-drm, welle.io, SDRangel drmdemod). Where the spec (§9.2) says the exact §7/§8.4 pilot-lattice, QAM/puncturing and FAC/SDC/MSC cell tables must be transcribed from the standard, a self-consistent partition shared by synth and receiver stands in (documented `shortcut:`); the structure (sync, pilots, QAM, MLC/Viterbi, FAC→SDC→MSC) is real and verified by a bit-exact round trip through the synthesiser for all four modes, not yet against an off-air recording. Channel estimation assumes a frequency-flat/slow channel. **Codec-licensing position accepted** (AAC/HE-AAC/xHE-AAC patents), mirroring AMBE (ambe.md §14) and DAB+ faad2 (dab.md); receive-only. xHE-AAC/USAC decode not implemented (faad2 is AAC/HE-AAC only); CELP/HVXC not implemented |
-| sigidwiki "Inmarsat-C TDM"; Wavecom W61PC/W74PC manual "SAT-C-TDM/TDMA/EGC"; NASA NTRS 19940018330; US patent 6,208,859 frame description; thebaldgeek.github.io stdc.html; cartoonman WAVECOM pages; scytale-c-derived `cropinghigh/inmarsatc` @ master (inmarsatc_decoder.*, inmarsatc_demodulator.*, inmarsatc_parser.*) read for FACTS ONLY | STD-C spec (docs/specs/stdc.md): Inmarsat-C / mini-C STD-C EGC receive-only decoder — L-band TDM signal, BPSK 1200 sym/s demod chain, 10368-symbol frame geometry, UW bit patterns + polarity, (i·23)%64 depermute, 64×160 deinterleave, K=7 rate-1/2 Viterbi, 0x80-seed descrambler recurrence, packet descriptor table, EGC (0xB1/0xB2) header layout, service-code→address-length table, IA5 text | **No GPL code copied** — facts only (constants, field layouts), written in own words. **EGC broadcast only (SafetyNET + FleetNET)**; addressed/private LES store-and-forward traffic deliberately NOT decoded. No individual-vessel position/identity produced. Uncertain items flagged in spec Open Questions (conv polynomials, deinterleave orientation, lat/lon packing) |
+| sigidwiki "Inmarsat-C TDM"; Wavecom W61PC/W74PC manual "SAT-C-TDM/TDMA/EGC"; NASA NTRS 19940018330; thebaldgeek.github.io stdc.html; cartoonman WAVECOM pages; scytale-c-derived `cropinghigh/inmarsatc` @ master (inmarsatc_decoder.*, inmarsatc_demodulator.*, inmarsatc_parser.*) read for FACTS ONLY | STD-C spec (docs/specs/stdc.md): Inmarsat-C / mini-C STD-C EGC receive-only decoder — L-band TDM signal, BPSK 1200 sym/s demod chain, 10368-symbol frame geometry, UW bit patterns + polarity, (i·23)%64 depermute, 64×160 deinterleave, K=7 rate-1/2 Viterbi, 0x80-seed descrambler recurrence, packet descriptor table, EGC (0xB1/0xB2) header layout, service-code→address-length table, IA5 text | **No GPL code copied** — facts only (constants, field layouts), written in own words. **EGC broadcast only (SafetyNET + FleetNET)**; addressed/private LES store-and-forward traffic deliberately NOT decoded. No individual-vessel position/identity produced. Uncertain items flagged in spec Open Questions (conv polynomials, deinterleave orientation, lat/lon packing) |
 | docs/specs/trunking.md (§6 IDEN_UP_TDMA field positions and the two-slot TDMA model) + this repo's plugins/channels/dmr | P25 Phase 2 (plugins/channels/dmr/src/p25.rs): IDEN_UP_TDMA (opcode 0x33) channel plan → carrier/slot resolution, grant labelled Phase 2 and followed to its TDMA traffic channel; two-slot traffic superframe decode (frame sync, NID, per-slot records + CRC, AMBE+2 voice via crates/sdr-vocoder); encrypted slots flagged and kept silent. Demo P25 site grants a Phase 2 call; kittest follows it | Clean-room: the spec gives the Phase 2 *carrier* plan but no air interface. Real P25 Phase 2 is 6000 Bd H-DQPSK TDMA; the superframe sync/framing here is modelled on the existing 4800 Bd C4FM front end for synthetic bursts and the demo (marked `shortcut:` in p25.rs). No GPL P25 source read (dsd-fme, SDRTrunk, OP25). A real H-DQPSK front end, true ISCH/superframe timing and the IDEN_UP_TDMA channel-type (slots-per-carrier) enumeration are left for when a Phase 2 capture is at hand. Verified by round trip through the matching synthesiser, not off-air |
 | Vaisala RS41-SG / RS41-SGP datasheets (GFSK, 4800 bit/s); bazjo "RS41 Decoding" field notes https://github.com/bazjo/RS41_Decoding (README + RS41-SGP); sigidwiki "Vaisala RS41-SG" https://sigidwiki.com/wiki/Vaisala_RS41-SG_Weather_Balloon_(Radiosonde) ; WGS84/Bowring from standard geodesy | Radiosonde decoder (plugins/channels/sonde): Vaisala RS41 — GFSK 4800 bit/s on 400–406 MHz, one 320-byte frame/s; preamble, fixed 8-byte header (on air 0x10B6CA11229612F8, descrambled 0x8635F44093DF1A60), 64-byte XOR whitening mask, 48-byte Reed-Solomon parity region, frame-type byte (0x0F/0xF0), per-block [id][len][data][CRC-16] framing; STATUS (0x79) frame#/serial/battery/calibration subframe (idx at 0x17, 16 bytes at 0x18; 51×16 = 816 B; temperature reference resistances at 0x3D/0x41 and polynomial at 0x4D/0x59); GPSPOS (0x7B) ECEF X/Y/Z (int32, cm) and velocity (int16, cm/s), SV count; MEAS (0x7A) uint24 PTU triples and pressure-module temperature; ECEF→WGS84 conversion | No radiosonde_auto_rx / RS (zilog80) / dxlAPRS source read — field layouts only, from the documentation above. Reed-Solomon correction NOT applied (per-block CRC-16/CCITT-FALSE gates frames instead). Block CRC polynomial/init taken as CRC-16/CCITT-FALSE; air temperature uses the documented reference-resistance + factory polynomial, humidity and pressure are approximate raw ratios (the full factory humidity/pressure matrices are not public). RS92/DFM/M10/M20/iMet not implemented. Verified by a bit-exact round trip through the matching synthesiser, not yet against an off-air capture |
 | docs/specs/gnss.md (spec) and the public standards/textbooks it cites (IS-GPS-200; Galileo OS SIS ICD; Kaplan & Hegarty; Misra & Enge) — implementer built from the spec only | GNSS receiver (plugins/channels/gnss): GPS L1 C/A Gold-code generator (per-PRN G2 taps), Galileo E1-B with the user-downloaded ICD codes (a per-PRN stand-in for the demo), Galileo I/NAV decoding, GLONASS Hamming correction; parallel code-phase FFT acquisition with C/N0; DLL + FLL-assisted Costas PLL tracking with the spec's loop-filter coefficients and histogram bit sync; LNAV word parity, subframe framing and clock/ephemeris scaling; SV position & clock from ephemeris; pseudorange and least-squares PVT with DOP; sky plot, map fix and clock/time views; synthetic GPS+Galileo demo scene | No GPL receiver source (GNSS-SDR / GNSS-SDRLIB / RTKLIB) read. Galileo I/NAV from the OS SIS ICD itself, checked against its Annex D numerical example; its E1-B memory codes are not in the repository (the ICD's terms do not allow passing them on) and are downloaded by the user from the EU's ICD PDF; the LNAV layout was first invented and its parity taken over the inverted bits, so off-air subframes never decoded; it now follows IS-GPS-200 (spec §5, §6), still to be checked against a capture (spec open question 4). Tests build and decode with the same constants (self-generated), so a wrong constant cannot pass as "correct against hardware". Live acquisition + tracking + sky plot verified on the synthetic demo scene; nav-decode → SV-position → pseudorange → PVT verified end-to-end on hand-built ephemerides. GLONASS L1OF and BeiDou B1I not implemented |

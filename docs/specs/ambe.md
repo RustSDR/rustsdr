@@ -608,7 +608,7 @@ Start every call from this state. A codec instance belongs to one stream (one DM
 
 ### 14. Patent and licence notes
 
-- **Patents.** MBE, IMBE and AMBE are DVSI technology covered by patents. The basic IMBE patents have expired. Some AMBE+2 half-rate patents may still be in force (mbelib-neo's research record lists US 8,359,197, projected to 2028-05-20, and a watchlist). The mbelib README carries a patent notice. Nothing here is a legal opinion.
+- **Patents.** MBE, IMBE and AMBE are DVSI technology covered by patents. The basic IMBE patents have expired. Some AMBE+2 half-rate patents may still be in force. The mbelib README carries a patent notice. Nothing here is a legal opinion.
 - **Copyright.** This spec is a fresh description in the author's words. No reference code, and no code-shaped pseudocode from it, was copied. Numeric tables are reproduced because they are needed for interoperability; they derive from the TIA standards as transcribed by the sources.
 - **Source licences:**
   - mbelib, dsd, dsd-fme (most files): ISC.

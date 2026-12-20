@@ -164,7 +164,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Prebuilt packages and nightly builds; a Pi package for the desktop app; a Docker image.
 - [ ] CHANGELOG.md.
 - [ ] SECURITY.md: how to report a vulnerability.
-- [ ] CONTRIBUTING.md with the clean-room rules: contributors must not paste GPL code; specs first (`docs/specs/TEMPLATE.md`), then code.
+- [ ] CONTRIBUTING.md: code from AGPL-compatible projects only, each copied part listed in THIRD_PARTY.md (rules there); specs (`docs/specs/TEMPLATE.md`) where no public one exists.
 - [ ] Issue and PR templates.
 - [ ] Dependency majors to upgrade later: see `cargo outdated`.
 - [ ] Ports: Android (SDR++, SDRangel), BSD (SDR++).

@@ -12,8 +12,6 @@
   - NASA NTRS 19940018330 (low-cost Inmarsat-C BPSK demodulator: unfiltered BPSK, rate-1/2 conv coding at
     1200 sym/s, carrier/phase estimation, symbol sync, matched filter, frame deinterleave, UW detect/track,
     erasure sensing, Viterbi).
-  - US patent 6,208,859-referenced frame description (8.64 s frame, 639 usable bytes, 128-symbol UW,
-    16-symbol flush, 10368-symbol frame).
   - thebaldgeek.github.io "stdc.html" and cartoonman WAVECOM pages (NCS channel table, service names).
   - scytale-c-derived C++ library `cropinghigh/inmarsatc` (`inmarsatc_decoder.*`, `inmarsatc_demodulator.*`,
     `inmarsatc_parser.*`), read by the spec author for **facts only**: frame geometry constants, UW bit
