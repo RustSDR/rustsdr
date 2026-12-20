@@ -237,7 +237,7 @@ impl App {
         if sat {
             self.update_space();
         }
-        let iss = if sat { self.iss_overlay() } else { None };
+        let overlay = if sat { self.sat_overlay() } else { None };
         // APRS stations (red), mesh nodes (green), ships (blue) and WSPR beacons (amber) with a position.
         let stations: Vec<(f64, f64, String, Color32)> = self
             .rig
@@ -534,7 +534,7 @@ impl App {
                                 }
                             }
                         };
-                        if let Some(iss) = &iss {
+                        if let Some(iss) = &overlay {
                             let mut ring = iss.footprint.clone();
                             ring.push(ring[0]);
                             polyline(&ring, Stroke::new(1.5, Color32::from_rgb(120, 220, 160)));
@@ -562,7 +562,7 @@ impl App {
                             painter.text(
                                 c + Vec2::new(0.0, 10.0),
                                 egui::Align2::CENTER_TOP,
-                                "ISS",
+                                &iss.name,
                                 egui::FontId::proportional(12.0),
                                 Color32::BLACK,
                             );

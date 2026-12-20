@@ -91,8 +91,9 @@ pub(crate) struct Space {
     pass_sel: Option<f64>,
 }
 
-/// What the map draws for the ISS.
-pub(crate) struct IssOverlay {
+/// What the map draws for the selected satellite.
+pub(crate) struct SatOverlay {
+    pub name: String,
     pub pos: Geo,
     pub track: Vec<(f64, f64)>,
     pub footprint: Vec<(f64, f64)>,
@@ -307,10 +308,11 @@ impl App {
         }
     }
 
-    pub(crate) fn iss_overlay(&self) -> Option<IssOverlay> {
+    pub(crate) fn sat_overlay(&self) -> Option<SatOverlay> {
         let sat = self.space.sat.as_ref()?;
         let pos = sat.position(unix_now())?;
-        Some(IssOverlay {
+        Some(SatOverlay {
+            name: self.space.entry().map_or_else(|| sat.name.clone(), |e| e.name.clone()),
             pos,
             track: self.space.track.clone(),
             footprint: sdr_sat::footprint(pos, 72),
