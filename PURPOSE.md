@@ -47,6 +47,8 @@ Three things are never built, whatever another open-source decoder does:
 - **No decryption with a publicly known or maker-wide key.** Examples are Zigbee's default
   trust-centre link key and a meter maker's fixed descrambling key (Diehl IZAR). These would
   open every network or meter in range, not only your own.
+  A channel that a network itself publishes as public, such as Meshtastic's default LongFast
+  channel, is not covered: anyone in that network is meant to read it.
 - **No rolling codes.** Codes from car keys, garage doors and remotes are never stored, replayed,
   predicted or recovered. A remote's fixed ID and which button was pressed may be shown.
 - **No transmitting** beyond the one path in [TRANSMISSION.md](TRANSMISSION.md), until that is
