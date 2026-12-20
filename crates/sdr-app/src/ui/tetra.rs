@@ -88,19 +88,6 @@ impl App {
                 );
                 ui.end_row();
             });
-            if let Some(ns) = c["neighbours"].as_array().filter(|n| !n.is_empty()) {
-                ui.label(RichText::new("Neighbour cells").small().strong().color(theme::TEXT_DIM));
-                egui::Grid::new("tetra_neigh").striped(true).num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
-                    ui.label(RichText::new("Carrier").small().color(theme::TEXT_DIM));
-                    ui.label(RichText::new("LA").small().color(theme::TEXT_DIM));
-                    ui.end_row();
-                    for n in ns {
-                        ui.label(RichText::new(n["carrier"].as_u64().unwrap_or(0).to_string()).monospace());
-                        ui.label(RichText::new(n["la"].as_u64().unwrap_or(0).to_string()).monospace());
-                        ui.end_row();
-                    }
-                });
-            }
         }
 
         if self.rig.dec.tetra.messages.is_empty() {

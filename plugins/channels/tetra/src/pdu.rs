@@ -1,15 +1,15 @@
-//! TETRA signalling PDUs: the MAC / LLC / MLE routing (EN 300 392-2 §21/§22/§18), the CMCE call
-//! control and SDS PDUs (§14), the SYNC/SYSINFO broadcast content and its D-MLE extensions (§18/§16),
-//! and the SDS-TL / LIP decode (TS 100 392-18-1).
+//! TETRA signalling PDUs, bit-exact: SYNC and SYSINFO (EN 300 392-2 §21.4.4, D-MLE-SYNC/-SYSINFO §18),
+//! ACCESS-ASSIGN (§21.4.7), MAC-RESOURCE with its address and channel allocation (§21.4.3.1, §21.5.2),
+//! the LLC basic link (§22), MLE routing (§18), and the CMCE call-control and SDS PDUs (§14) with
+//! SDS-TL text and LIP short location reports (TS 100 392-18-1).
 //!
-//! The parsers read *unencrypted* content only. Air-interface encryption is read from clear
-//! signalling — the MAC encryption-mode field and the SYSINFO air-interface-encryption flag — and
-//! enciphered PDUs are flagged, never deciphered (see §6 of the spec and `enforce` below). No TEA
-//! algorithm and no key routine exists in this file or anywhere in the crate.
+//! MAC field layouts ported from osmo-tetra `src/tetra_mac_pdu.c`, `src/tetra_upper_mac.c`,
+//! `src/tetra_llc_pdu.c` and `src/lower_mac/tetra_lower_mac.c` (AGPL-3.0-or-later, © Harald Welte); CMCE,
+//! SDS-TL and LIP layouts ported from dsd-neo `src/protocol/tetra/tetra_mle.c` (GPL-3.0-or-later) and
+//! `src/core/gps/dsd_gps.c` (ISC), © the dsd-neo contributors.
 //!
-//! The exact field widths and orders are EN 300 392-2 §21/§14 and TS 100 392-18-1 `[verify]`: the
-//! layout here is self-consistent (the builders in `synth` and these parsers agree, so PDUs
-//! round-trip) but is not the clause-exact bit map.
+//! Only *unencrypted* content is read. A MAC-RESOURCE whose encryption mode is set has its TM-SDU left
+//! unread ([`Resource::encrypted`]); no cipher or key routine exists anywhere in this crate.
 
 use serde::Serialize;
 
@@ -21,22 +21,17 @@ pub struct BitWriter {
 
 impl BitWriter {
     pub fn put(&mut self, value: u64, width: usize) {
-        for i in (0..width).rev() {
-            self.bits.push((value >> i) & 1 == 1);
-        }
+        self.bits.extend((0..width).rev().map(|i| (value >> i) & 1 == 1));
     }
     pub fn put_bool(&mut self, b: bool) {
         self.bits.push(b);
-    }
-    pub fn put_bits(&mut self, bits: &[bool]) {
-        self.bits.extend_from_slice(bits);
     }
 }
 
 /// Reads fields MSB-first from a bit slice; out-of-range reads return `None`.
 pub struct BitReader<'a> {
     bits: &'a [bool],
-    pos: usize,
+    pub pos: usize,
 }
 
 impl<'a> BitReader<'a> {
@@ -44,15 +39,9 @@ impl<'a> BitReader<'a> {
         Self { bits, pos: 0 }
     }
     pub fn get(&mut self, width: usize) -> Option<u64> {
-        if self.pos + width > self.bits.len() {
-            return None;
-        }
-        let mut v = 0u64;
-        for _ in 0..width {
-            v = (v << 1) | self.bits[self.pos] as u64;
-            self.pos += 1;
-        }
-        Some(v)
+        let v = self.bits.get(self.pos..self.pos + width)?;
+        self.pos += width;
+        Some(v.iter().fold(0, |a, &b| a << 1 | b as u64))
     }
     pub fn get_bool(&mut self) -> Option<bool> {
         self.get(1).map(|v| v == 1)
@@ -60,395 +49,591 @@ impl<'a> BitReader<'a> {
     pub fn remaining(&self) -> usize {
         self.bits.len().saturating_sub(self.pos)
     }
-    pub fn get_bits(&mut self, n: usize) -> Option<Vec<bool>> {
-        (self.pos + n <= self.bits.len()).then(|| {
-            let v = self.bits[self.pos..self.pos + n].to_vec();
-            self.pos += n;
-            v
-        })
-    }
 }
 
-/// type-1 payload lengths (bits) of each logical block, chosen so the coding chain yields the spec's
-/// type-5 sizes (BSCH 120, BNCH/SCH-HD 216, SCH/F 432).
-pub const BSCH_LEN: usize = 60;
-pub const SCH_HD_LEN: usize = 124;
-pub const SCH_F_LEN: usize = 268;
-
-/// MAC PDU type (the first field of a logical block's type-1 payload).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum MacType {
-    Sync,
-    SysInfo,
-    Resource,
-    Traffic,
-}
-
-impl MacType {
-    fn code(self) -> u64 {
-        match self {
-            MacType::Sync => 0,
-            MacType::SysInfo => 1,
-            MacType::Resource => 2,
-            MacType::Traffic => 3,
-        }
-    }
-    fn from(v: u64) -> Option<Self> {
-        Some(match v {
-            0 => MacType::Sync,
-            1 => MacType::SysInfo,
-            2 => MacType::Resource,
-            3 => MacType::Traffic,
-            _ => return None,
-        })
-    }
-}
-
-/// A neighbour cell advertised in D-NWRK-BROADCAST / D-MLE.
-#[derive(Clone, Debug, Serialize, PartialEq)]
-pub struct Neighbour {
-    pub carrier: u16,
-    pub la: u16,
-}
-
-/// Cell / network information from SYNC + SYSINFO (and their D-MLE extensions).
+/// Cell / network information from SYNC + SYSINFO.
 #[derive(Clone, Debug, Serialize, PartialEq, Default)]
 pub struct Cell {
     pub mcc: u16,
     pub mnc: u16,
     pub colour_code: u8,
     pub la: u16,
+    /// Main carrier number (SYSINFO).
     pub carrier: u16,
-    /// Air-interface encryption advertised on (SYSINFO security class / AIE flag).
+    /// Air-interface encryption advertised in the BS service details.
     pub aie: bool,
-    pub neighbours: Vec<Neighbour>,
 }
 
-/// CMCE call-control / SDS content handed up from one signalling block.
+// ---------- SYNC (BSCH, 60 bits) ----------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sync {
+    pub colour_code: u8,
+    /// Timeslot 1..=4, frame 1..=18, multiframe 1..=60 of this burst.
+    pub tn: u8,
+    pub frame: u8,
+    pub multiframe: u8,
+    pub mcc: u16,
+    pub mnc: u16,
+}
+
+pub fn build_sync(s: &Sync) -> Vec<bool> {
+    let mut w = BitWriter::default();
+    w.put(0, 4); // system code
+    w.put(s.colour_code as u64, 6);
+    w.put(s.tn.saturating_sub(1) as u64, 2);
+    w.put(s.frame as u64, 5);
+    w.put(s.multiframe as u64, 6);
+    w.put(0, 8); // sharing mode, TS reserved frames, U-plane DTX, frame 18 extension, reserved
+    w.put(s.mcc as u64, 10);
+    w.put(s.mnc as u64, 14);
+    w.put(0, 5); // neighbour cell broadcast, cell service level, late entry
+    w.bits
+}
+
+pub fn parse_sync(b: &[bool]) -> Option<Sync> {
+    let mut r = BitReader::new(b);
+    r.get(4)?;
+    let colour_code = r.get(6)? as u8;
+    let tn = r.get(2)? as u8 + 1;
+    let frame = r.get(5)? as u8;
+    let multiframe = r.get(6)? as u8;
+    r.get(8)?;
+    let mcc = r.get(10)? as u16;
+    let mnc = r.get(14)? as u16;
+    Some(Sync { colour_code, tn, frame, multiframe, mcc, mnc })
+}
+
+// ---------- SYSINFO (BNCH, 124 bits) ----------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SysInfo {
+    pub carrier: u16,
+    pub la: u16,
+    pub aie: bool,
+}
+
+/// BS service details bit for air-interface encryption.
+const SERVICE_AIE: u64 = 1 << 1;
+
+pub fn build_sysinfo(si: &SysInfo) -> Vec<bool> {
+    let mut w = BitWriter::default();
+    w.put(0b10, 2); // MAC broadcast
+    w.put(0b00, 2); // SYSINFO
+    w.put(si.carrier as u64, 12);
+    w.put(4, 4); // frequency band (400 MHz)
+    w.put(0, 2 + 3 + 1 + 2 + 3 + 4 + 4 + 4); // offset, duplex, reverse, CSCH, power, rxlev, access, timeout
+    w.put(0, 1 + 16); // hyperframe number follows; hyperframe 0
+    w.put(0, 2 + 20); // optional field: even multiframe definition
+    // D-MLE-SYSINFO: location area, subscriber class, BS service details.
+    w.put(si.la as u64, 14);
+    w.put(0xFFFF, 16);
+    w.put(if si.aie { SERVICE_AIE } else { 0 } | 1 << 5, 12);
+    debug_assert_eq!(w.bits.len(), 124);
+    w.bits
+}
+
+pub fn parse_sysinfo(b: &[bool]) -> Option<SysInfo> {
+    let mut r = BitReader::new(b.get(..124)?);
+    if r.get(4)? != 0b1000 {
+        return None;
+    }
+    let carrier = r.get(12)? as u16;
+    r.pos = 82;
+    let la = r.get(14)? as u16;
+    r.get(16)?;
+    let services = r.get(12)?;
+    Some(SysInfo { carrier, la, aie: services & SERVICE_AIE != 0 })
+}
+
+// ---------- ACCESS-ASSIGN (AACH, 14 bits) ----------
+
+/// ACCESS-ASSIGN for a slot: with a traffic usage marker (4..=63) the downlink slot carries that
+/// call's traffic, otherwise it is common control.
+pub fn build_access_assign(traffic: Option<u8>) -> u16 {
+    match traffic {
+        Some(um) => 3 << 12 | (um as u16 & 0x3F) << 6,
+        None => 0,
+    }
+}
+
+/// The downlink traffic usage marker an ACCESS-ASSIGN gives its slot, if any. In frame 18 both
+/// fields are access fields, so there is none.
+pub fn access_assign_traffic(info: u16, frame18: bool) -> Option<u8> {
+    let (header, field1) = (info >> 12 & 3, (info >> 6 & 0x3F) as u8);
+    (!frame18 && header != 0 && field1 >= 4).then_some(field1)
+}
+
+// ---------- MAC-RESOURCE ----------
+
+/// A MAC-RESOURCE: who it addresses, whether its TM-SDU is enciphered, and the TM-SDU when clear.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resource {
+    /// PDU length in bits; `None` when it fills the rest of the block (fragment start, stolen slot).
+    pub length: Option<usize>,
+    pub encrypted: bool,
+    pub ssi: Option<u32>,
+    pub usage_marker: Option<u8>,
+    /// The TM-SDU (an LLC PDU); empty when encrypted.
+    pub sdu: Vec<bool>,
+}
+
+/// Builds a MAC-RESOURCE carrying the MLE PDU `cmce` (from the `cmce_*` builders) in an LLC BL-UDATA, padded with null bits to `block_len`.
+/// A nonzero `encryption_mode` marks the TM-SDU as enciphered (the builder still writes it clear so the
+/// receiver's refusal to read it can be tested).
+pub fn build_resource(ssi: u32, usage_marker: Option<u8>, encryption_mode: u8, cmce: &[bool], block_len: usize) -> Vec<bool> {
+    let mut sdu = BitWriter::default();
+    sdu.put(0b0010, 4); // LLC BL-UDATA
+    sdu.bits.extend_from_slice(cmce);
+    let header = 16 + if usage_marker.is_some() { 30 } else { 24 } + 3;
+    let total = header + sdu.bits.len();
+    let octets = total.div_ceil(8);
+    let mut w = BitWriter::default();
+    w.put(0b00, 2);
+    w.put_bool(octets * 8 != total); // fill bits
+    w.put_bool(false); // position of grant
+    w.put(encryption_mode as u64, 2);
+    w.put_bool(false); // random access flag
+    w.put(octets as u64, 6);
+    match usage_marker {
+        Some(um) => {
+            w.put(6, 3);
+            w.put(ssi as u64, 24);
+            w.put(um as u64, 6);
+        }
+        None => {
+            w.put(1, 3);
+            w.put(ssi as u64, 24);
+        }
+    }
+    w.put(0, 3); // no power control, slot granting or channel allocation
+    w.bits.extend(sdu.bits);
+    if octets * 8 != total {
+        w.put_bool(true);
+    }
+    assert!(octets <= 0x3A && octets * 8 <= block_len, "PDU too long for one block (needs fragmentation)");
+    w.bits.resize(block_len, false);
+    w.bits
+}
+
+/// Parses the MAC-RESOURCE at the start of `b`. `None` for a null PDU or a malformed one.
+pub fn parse_resource(b: &[bool]) -> Option<Resource> {
+    let mut r = BitReader::new(b);
+    if r.get(2)? != 0 {
+        return None;
+    }
+    let fill = r.get_bool()?;
+    r.get(1)?;
+    let encrypted = r.get(2)? != 0;
+    r.get(1)?;
+    let length = match r.get(6)? as usize {
+        li @ 1..=0x3A => Some(li * 8),
+        0x3E | 0x3F => None,
+        _ => return None,
+    };
+    let (ssi, usage_marker) = match r.get(3)? {
+        0 => return None,
+        1 | 3 | 4 => (Some(r.get(24)? as u32), None),
+        2 => {
+            r.get(10)?; // event label only
+            (None, None)
+        }
+        6 => (Some(r.get(24)? as u32), Some(r.get(6)? as u8)),
+        _ => {
+            let ssi = r.get(24)? as u32;
+            r.get(10)?;
+            (Some(ssi), None)
+        }
+    };
+    let mut end = length.map_or(b.len(), |l| l.min(b.len()));
+    if fill {
+        // Fill bits: a 1 then zeros up to the PDU's end.
+        while end > r.pos && !b[end - 1] {
+            end -= 1;
+        }
+        end = end.saturating_sub(1);
+    }
+    if r.get_bool()? {
+        r.get(4)?; // power control
+    }
+    if r.get_bool()? {
+        r.get(8)?; // slot granting
+    }
+    let chan_alloc = r.get_bool()?;
+    if encrypted {
+        // HARD RULE: the rest (channel allocation included) is ciphertext; it is not read.
+        return Some(Resource { length, encrypted, ssi, usage_marker, sdu: Vec::new() });
+    }
+    if chan_alloc {
+        skip_chan_alloc(&mut r)?;
+    }
+    let sdu = b.get(r.pos..end).unwrap_or_default().to_vec();
+    Some(Resource { length, encrypted, ssi, usage_marker, sdu })
+}
+
+/// Steps over a channel allocation element (§21.5.2).
+fn skip_chan_alloc(r: &mut BitReader) -> Option<()> {
+    r.get(2 + 4)?; // allocation type, timeslot
+    let ul_dl = r.get(2)?;
+    r.get(1 + 1 + 12)?; // CLCH permission, cell change, carrier
+    if r.get_bool()? {
+        r.get(10)?; // extended carrier numbering
+    }
+    if r.get(2)? == 0 {
+        r.get(2)?; // frame 18 monitoring
+    }
+    if ul_dl == 0 {
+        r.get(2 + 3 + 3 + 3 + 3 + 3 + 4 + 5)?; // augmented channel allocation
+        if r.get(2)? == 1 {
+            r.get(11)?; // napping information
+        }
+        r.get(4)?;
+        for _ in 0..2 {
+            if r.get_bool()? {
+                r.get(16)?;
+            }
+        }
+        r.get(1)?;
+    }
+    Some(())
+}
+
+// ---------- LLC / MLE ----------
+
+/// The TL-SDU (MLE PDU) of a basic-link LLC PDU; `None` for advanced-link PDUs (not decoded).
+pub fn llc_tl_sdu(b: &[bool]) -> Option<&[bool]> {
+    let t = BitReader::new(b).get(4)?;
+    let header = [6, 5, 4, 5][t as usize % 4];
+    let fcs = match t {
+        0..=3 => 0,
+        4..=7 => 32,
+        _ => return None,
+    };
+    b.get(header..b.len().checked_sub(fcs)?)
+}
+
+/// MLE protocol discriminator of CMCE.
+const MLE_CMCE: u64 = 2;
+
+// ---------- CMCE ----------
+
+/// CMCE content of one TL-SDU. Parties are SSIs; the addressed party is the MAC-RESOURCE's SSI.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmce {
-    /// D-SETUP: a call is being set up.
-    Setup { from_ssi: u32, to_ssi: u32, usage_marker: u8, encrypted: bool },
-    /// D-TX GRANTED: the floor is granted to a party (ties a usage marker to a traffic slot).
-    TxGranted { from_ssi: u32, usage_marker: u8, encrypted: bool },
-    /// D-RELEASE: the call is cleared.
-    Release { usage_marker: u8 },
-    /// D-SDS-DATA text (PID 0x02 simple, 0x82 with SDS-TL).
-    SdsText { from_ssi: u32, to_ssi: u32, pid: u8, coding: u8, text: String },
-    /// D-SDS-DATA LIP position (PID 0x0A).
-    Lip { from_ssi: u32, lat: f64, lon: f64 },
-    /// D-STATUS pre-coded status value.
-    Status { from_ssi: u32, to_ssi: u32, value: u16 },
+    /// D-SETUP; `encrypted` is the basic service's end-to-end encryption flag.
+    Setup { call_id: u16, calling: Option<u32>, encrypted: bool },
+    /// D-TX GRANTED; `encrypted` is its encryption control.
+    TxGranted { call_id: u16, party: Option<u32>, encrypted: bool },
+    /// D-RELEASE.
+    Release { call_id: u16 },
+    /// D-SDS-DATA text (PIDs 2, 9 simple; 130, 137 with SDS-TL).
+    SdsText { calling: Option<u32>, pid: u8, coding: u8, text: String },
+    /// D-SDS-DATA LIP short location report (PID 10).
+    Lip { calling: Option<u32>, lat: f64, lon: f64 },
+    /// D-STATUS pre-coded status.
+    Status { calling: Option<u32>, value: u16 },
 }
 
-/// What a decoded signalling block carried.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Block {
-    Sync { colour_code: u8, mcc: u16, mnc: u16 },
-    SysInfo { carrier: u16, la: u16, aie: bool, neighbours: Vec<Neighbour> },
-    /// A MAC-RESOURCE whose TM-SDU is enciphered (encryption-mode nonzero): detected, not decoded.
-    Encrypted { from_ssi: u32 },
-    Cmce(Cmce),
-    /// A traffic (speech) block for the call on `usage_marker`; `encrypted` set when the call is
-    /// under air-interface/end-to-end encryption, in which case the speech bits must stay silent.
-    Traffic { usage_marker: u8, encrypted: bool, speech: Vec<bool> },
-}
+const D_RELEASE: u64 = 6;
+const D_SETUP: u64 = 7;
+const D_STATUS: u64 = 8;
+const D_TX_GRANTED: u64 = 11;
+const D_SDS_DATA: u64 = 15;
+const PID_LIP: u8 = 10;
 
-/// MLE protocol discriminators (§18): routing of the TM-SDU above LLC.
-const MLE_CMCE: u64 = 1;
-
-// ---------- SYNC / SYSINFO ----------
-
-pub fn build_sync(cc: u8, mcc: u16, mnc: u16) -> Vec<bool> {
-    let mut w = BitWriter::default();
-    w.put(MacType::Sync.code(), 3);
-    w.put(cc as u64, 6);
-    // D-MLE-SYNC appendix: MCC (10) + MNC (14).
-    w.put(mcc as u64, 10);
-    w.put(mnc as u64, 14);
-    w.bits.resize(BSCH_LEN, false);
-    w.bits
-}
-
-pub fn build_sysinfo(carrier: u16, la: u16, aie: bool, neighbours: &[Neighbour]) -> Vec<bool> {
-    let mut w = BitWriter::default();
-    w.put(MacType::SysInfo.code(), 3);
-    w.put(carrier as u64, 12);
-    // D-MLE-SYSINFO: Location Area (14) + the air-interface-encryption flag.
-    w.put(la as u64, 14);
-    w.put_bool(aie);
-    w.put(neighbours.len() as u64, 4);
-    for n in neighbours {
-        w.put(n.carrier as u64, 12);
-        w.put(n.la as u64, 14);
+/// The CMCE PDU in an MLE PDU (TL-SDU), if it is one this decoder reads.
+pub fn parse_mle(tl_sdu: &[bool]) -> Option<Cmce> {
+    let mut r = BitReader::new(tl_sdu);
+    if r.get(3)? != MLE_CMCE {
+        return None; // MM, SNDCP and MLE are not decoded
     }
-    w.bits.resize(SCH_HD_LEN, false);
-    w.bits
-}
-
-// ---------- MAC-RESOURCE wrapping a CMCE PDU ----------
-
-/// Builds a MAC-RESOURCE SCH/HD block carrying a CMCE PDU. `encryption_mode` is the clear MAC field:
-/// nonzero means the TM-SDU would be ciphertext (the builder still writes the clear bits so the
-/// detector can be tested; a real sender would encipher them).
-pub fn build_resource(addr_ssi: u32, encryption_mode: u8, cmce: &[bool]) -> Vec<bool> {
-    let mut w = BitWriter::default();
-    w.put(MacType::Resource.code(), 3);
-    w.put(addr_ssi as u64, 24); // addressed SSI
-    w.put(encryption_mode as u64, 2); // clear encryption-mode field (0 = clear)
-    // LLC basic-link header (BL-DATA), then MLE protocol discriminator, then the CMCE PDU.
-    w.put(0b0001, 4); // LLC PDU type (BL-DATA)
-    w.put(MLE_CMCE, 3);
-    w.put_bits(cmce);
-    assert!(w.bits.len() <= SCH_F_LEN, "CMCE PDU too long for one SCH/F block (needs MAC fragmentation)");
-    w.bits.resize(SCH_F_LEN, false);
-    w.bits
-}
-
-/// Builds a traffic (speech) SCH/F block: the usage marker that ties it to a call, the clear
-/// encryption flag (so the receiver keeps enciphered speech silent), then the 137-bit ACELP frame.
-pub fn build_traffic(usage_marker: u8, encrypted: bool, speech: &[bool]) -> Vec<bool> {
-    let mut w = BitWriter::default();
-    w.put(MacType::Traffic.code(), 3);
-    w.put(usage_marker as u64, 6);
-    w.put_bool(encrypted);
-    w.put_bits(speech);
-    assert!(w.bits.len() <= SCH_F_LEN, "speech frame too long for one SCH/F block");
-    w.bits.resize(SCH_F_LEN, false);
-    w.bits
-}
-
-// ---------- CMCE PDUs ----------
-
-const CMCE_SETUP: u64 = 1;
-const CMCE_TX_GRANTED: u64 = 2;
-const CMCE_RELEASE: u64 = 3;
-const CMCE_SDS_DATA: u64 = 4;
-const CMCE_STATUS: u64 = 5;
-
-pub fn cmce_setup(from_ssi: u32, to_ssi: u32, usage_marker: u8, encrypted: bool) -> Vec<bool> {
-    let mut w = BitWriter::default();
-    w.put(CMCE_SETUP, 5);
-    w.put(from_ssi as u64, 24);
-    w.put(to_ssi as u64, 24);
-    w.put(usage_marker as u64, 6);
-    w.put_bool(encrypted); // basic-service security flag
-    w.bits
-}
-
-pub fn cmce_tx_granted(from_ssi: u32, usage_marker: u8, encrypted: bool) -> Vec<bool> {
-    let mut w = BitWriter::default();
-    w.put(CMCE_TX_GRANTED, 5);
-    w.put(from_ssi as u64, 24);
-    w.put(usage_marker as u64, 6);
-    w.put_bool(encrypted);
-    w.bits
-}
-
-pub fn cmce_release(usage_marker: u8) -> Vec<bool> {
-    let mut w = BitWriter::default();
-    w.put(CMCE_RELEASE, 5);
-    w.put(usage_marker as u64, 6);
-    w.bits
-}
-
-pub fn cmce_sds_text(from_ssi: u32, to_ssi: u32, pid: u8, coding: u8, text: &str) -> Vec<bool> {
-    let mut w = BitWriter::default();
-    w.put(CMCE_SDS_DATA, 5);
-    w.put(from_ssi as u64, 24);
-    w.put(to_ssi as u64, 24);
-    w.put(pid as u64, 8);
-    // SDS-TL header present for PID 0x82 (message type + reference); otherwise straight to the text.
-    if pid == 0x82 {
-        w.put(0, 4); // SDS-TL message type (SDS-TRANSFER)
-        w.put_bool(false); // delivery-report-request
-        w.put(0, 8); // message reference
-    }
-    w.put(coding as u64, 8); // text-coding scheme octet
-    w.put(text.len() as u64, 8);
-    for b in text.bytes() {
-        w.put(b as u64, 8);
-    }
-    w.bits
-}
-
-pub fn cmce_lip(from_ssi: u32, lat: f64, lon: f64) -> Vec<bool> {
-    let mut w = BitWriter::default();
-    w.put(CMCE_SDS_DATA, 5);
-    w.put(from_ssi as u64, 24);
-    w.put(0, 24); // to (broadcast)
-    w.put(0x0A, 8); // PID = LIP
-    w.put(0, 2); // LIP PDU type (short location report)
-    // Longitude: 25-bit two's-complement fraction of ±180°; latitude: 24-bit of ±90°.
-    // shortcut: widths/scaling are TS 100 392-18-1 `[verify]`; these round-trip but confirm the clause.
-    w.put(lip_encode(lon, 180.0, 25), 25);
-    w.put(lip_encode(lat, 90.0, 24), 24);
-    w.bits
-}
-
-pub fn cmce_status(from_ssi: u32, to_ssi: u32, value: u16) -> Vec<bool> {
-    let mut w = BitWriter::default();
-    w.put(CMCE_STATUS, 5);
-    w.put(from_ssi as u64, 24);
-    w.put(to_ssi as u64, 24);
-    w.put(value as u64, 16);
-    w.bits
-}
-
-fn lip_encode(deg: f64, full: f64, bits: usize) -> u64 {
-    let scale = (1u64 << (bits - 1)) as f64;
-    let q = (deg / full * scale).round() as i64;
-    (q as u64) & ((1u64 << bits) - 1)
-}
-
-fn lip_decode(raw: u64, full: f64, bits: usize) -> f64 {
-    let sign = 1u64 << (bits - 1);
-    let signed = if raw & sign != 0 {
-        (raw as i64) - (1i64 << bits)
-    } else {
-        raw as i64
-    };
-    signed as f64 / (sign as f64) * full
-}
-
-// ---------- Parsing ----------
-
-/// Parses a decoded type-1 signalling block. `seed_known` tells whether the cell colour code is yet
-/// known (BSCH is always parseable; other blocks come pre-descrambled by the caller).
-pub fn parse_block(type1: &[bool]) -> Option<Block> {
-    let mut r = BitReader::new(type1);
-    match MacType::from(r.get(3)?)? {
-        MacType::Sync => {
-            let cc = r.get(6)? as u8;
-            let mcc = r.get(10)? as u16;
-            let mnc = r.get(14)? as u16;
-            Some(Block::Sync { colour_code: cc, mcc, mnc })
-        }
-        MacType::SysInfo => {
-            let carrier = r.get(12)? as u16;
-            let la = r.get(14)? as u16;
-            let aie = r.get_bool()?;
-            let n = r.get(4)? as usize;
-            let mut neighbours = Vec::new();
-            for _ in 0..n {
-                neighbours.push(Neighbour { carrier: r.get(12)? as u16, la: r.get(14)? as u16 });
-            }
-            Some(Block::SysInfo { carrier, la, aie, neighbours })
-        }
-        MacType::Resource => {
-            let addr = r.get(24)? as u32;
-            let enc_mode = r.get(2)?;
-            if enc_mode != 0 {
-                // HARD RULE: the TM-SDU is ciphertext. Do not read it, do not descramble-to-plaintext.
-                return Some(Block::Encrypted { from_ssi: addr });
-            }
-            let _llc = r.get(4)?;
-            let disc = r.get(3)?;
-            if disc != MLE_CMCE {
-                return None; // MM / SNDCP are not decoded
-            }
-            parse_cmce(&mut r).map(Block::Cmce)
-        }
-        MacType::Traffic => {
-            let usage_marker = r.get(6)? as u8;
-            let encrypted = r.get_bool()?;
-            let speech = r.get_bits(r.remaining())?;
-            Some(Block::Traffic { usage_marker, encrypted, speech })
-        }
-    }
-}
-
-fn parse_cmce(r: &mut BitReader) -> Option<Cmce> {
     match r.get(5)? {
-        CMCE_SETUP => Some(Cmce::Setup {
-            from_ssi: r.get(24)? as u32,
-            to_ssi: r.get(24)? as u32,
-            usage_marker: r.get(6)? as u8,
-            encrypted: r.get_bool()?,
-        }),
-        CMCE_TX_GRANTED => Some(Cmce::TxGranted {
-            from_ssi: r.get(24)? as u32,
-            usage_marker: r.get(6)? as u8,
-            encrypted: r.get_bool()?,
-        }),
-        CMCE_RELEASE => Some(Cmce::Release { usage_marker: r.get(6)? as u8 }),
-        CMCE_STATUS => Some(Cmce::Status {
-            from_ssi: r.get(24)? as u32,
-            to_ssi: r.get(24)? as u32,
-            value: r.get(16)? as u16,
-        }),
-        CMCE_SDS_DATA => {
-            let from_ssi = r.get(24)? as u32;
-            let to_ssi = r.get(24)? as u32;
-            let pid = r.get(8)? as u8;
-            if pid == 0x0A {
-                let _lip_type = r.get(2)?;
-                let lon = lip_decode(r.get(25)?, 180.0, 25);
-                let lat = lip_decode(r.get(24)?, 90.0, 24);
-                return Some(Cmce::Lip { from_ssi, lat, lon });
+        D_SETUP => {
+            let call_id = r.get(14)? as u16;
+            r.get(4 + 1 + 1)?; // call time-out, hook method, simplex/duplex
+            let basic = r.get(8)?;
+            r.get(2 + 1 + 4)?; // transmission grant, request permission, priority
+            let mut calling = None;
+            if r.get_bool()? {
+                type2(&mut r, 6)?; // notification indicator
+                type2(&mut r, 24)?; // temporary address
+                if r.get_bool()? {
+                    calling = party(&mut r)?;
+                }
             }
-            if pid == 0x82 {
-                let _mtype = r.get(4)?;
-                let _dr = r.get_bool()?;
-                let _ref = r.get(8)?;
+            Some(Cmce::Setup { call_id, calling, encrypted: basic >> 4 & 1 == 1 })
+        }
+        D_TX_GRANTED => {
+            let call_id = r.get(14)? as u16;
+            r.get(2 + 1)?; // transmission grant, request permission
+            let encrypted = r.get_bool()?;
+            r.get(1)?;
+            let mut party_ssi = None;
+            if r.get_bool()? {
+                type2(&mut r, 6)?;
+                if r.get_bool()? {
+                    party_ssi = party(&mut r)?;
+                }
             }
-            let coding = r.get(8)? as u8;
-            let len = r.get(8)? as usize;
-            let mut text = String::new();
-            for _ in 0..len {
-                text.push(r.get(8)? as u8 as char);
+            Some(Cmce::TxGranted { call_id, party: party_ssi, encrypted })
+        }
+        D_RELEASE => Some(Cmce::Release { call_id: r.get(14)? as u16 }),
+        D_STATUS => {
+            let calling = party(&mut r)?;
+            Some(Cmce::Status { calling, value: r.get(16)? as u16 })
+        }
+        D_SDS_DATA => {
+            let calling = party(&mut r)?;
+            if r.get(2)? != 3 {
+                return None; // user-defined data 1..3 (no protocol identifier)
             }
-            Some(Cmce::SdsText { from_ssi, to_ssi, pid, coding, text })
+            let len = r.get(11)? as usize;
+            let start = r.pos;
+            let data = tl_sdu.get(start..start + len)?;
+            sds_user_data(data, calling)
         }
         _ => None,
     }
+}
+
+/// A type-2 element: its P-bit, then `width` bits when present.
+fn type2(r: &mut BitReader, width: usize) -> Option<Option<u64>> {
+    Some(if r.get_bool()? { Some(r.get(width)?) } else { None })
+}
+
+/// A party type identifier and its address: an SSI (01) or an SSI with extension (10). `None` for a
+/// reserved type, whose address length is unknown.
+fn party(r: &mut BitReader) -> Option<Option<u32>> {
+    match r.get(2)? {
+        1 => Some(Some(r.get(24)? as u32)),
+        2 => {
+            let ssi = r.get(24)? as u32;
+            r.get(24)?;
+            Some(Some(ssi))
+        }
+        _ => None,
+    }
+}
+
+/// The SDS user data of type 4: protocol identifier, the SDS-TL header for PIDs ≥ 128, then text or
+/// a LIP short location report.
+fn sds_user_data(data: &[bool], calling: Option<u32>) -> Option<Cmce> {
+    let mut r = BitReader::new(data);
+    let pid = r.get(8)? as u8;
+    if pid >= 128 {
+        // SDS-TL: only SDS-TRANSFER carries a message; reports and acks are not shown.
+        if r.get(4)? != 0 {
+            return None;
+        }
+        r.get(3)?; // delivery report request, service selection
+        if r.get_bool()? {
+            return None; // shortcut: store-and-forward addressing not read; add it when seen on air.
+        }
+        r.get(8)?; // message reference
+    }
+    match pid {
+        2 | 9 | 130 | 137 => {
+            let timestamp = r.get_bool()?;
+            let coding = r.get(7)? as u8;
+            if timestamp && pid >= 128 {
+                r.get(24)?;
+            }
+            let text = text(&mut r, coding)?;
+            Some(Cmce::SdsText { calling, pid, coding, text })
+        }
+        PID_LIP => {
+            if r.get(2)? != 0 {
+                return None; // long location reports are not decoded
+            }
+            r.get(2)?; // time elapsed
+            let lon = lip_decode(r.get(25)?, 180.0, 25);
+            let lat = lip_decode(r.get(24)?, 90.0, 24);
+            Some(Cmce::Lip { calling, lat, lon })
+        }
+        _ => None,
+    }
+}
+
+/// Text in an 8-bit coding (read as Latin-1) or UCS-2 (26).
+// shortcut: the 8-bit codings other than ISO 8859-1 (1) are shown as Latin-1 and the GSM 7-bit
+// alphabet (0) is not decoded; add their tables when messages in them turn up.
+fn text(r: &mut BitReader, coding: u8) -> Option<String> {
+    match coding {
+        1..=25 | 27 => Some((0..r.remaining() / 8).filter_map(|_| r.get(8)).map(|b| b as u8 as char).collect()),
+        26 => char::decode_utf16((0..r.remaining() / 16).filter_map(|_| r.get(16).map(|u| u as u16)))
+            .collect::<Result<String, _>>()
+            .ok(),
+        _ => None,
+    }
+}
+
+fn lip_encode(deg: f64, full: f64, bits: usize) -> u64 {
+    let q = (deg / full * (1u64 << (bits - 1)) as f64).round() as i64;
+    (q as u64) & ((1u64 << bits) - 1)
+}
+
+/// A two's-complement fraction of ±`full` degrees.
+fn lip_decode(raw: u64, full: f64, bits: usize) -> f64 {
+    let sign = 1u64 << (bits - 1);
+    let signed = if raw & sign != 0 { raw as i64 - (1i64 << bits) } else { raw as i64 };
+    signed as f64 / sign as f64 * full
+}
+
+// ---------- CMCE builders (the synthetic transmitter) ----------
+
+fn put_party(w: &mut BitWriter, ssi: u32) {
+    w.put(1, 2);
+    w.put(ssi as u64, 24);
+}
+
+pub fn cmce_setup(call_id: u16, calling: u32, encrypted: bool) -> Vec<bool> {
+    let mut w = BitWriter::default();
+    w.put(MLE_CMCE, 3);
+    w.put(D_SETUP, 5);
+    w.put(call_id as u64, 14);
+    w.put(0, 4 + 1 + 1);
+    // Basic service: speech (000), encryption flag, point-to-multipoint (01), TCH/S (00).
+    w.put((encrypted as u64) << 4 | 1 << 2, 8);
+    w.put(0, 2 + 1 + 4);
+    w.put_bool(true); // O-bit
+    w.put(0, 2); // no notification indicator, no temporary address
+    w.put_bool(true);
+    put_party(&mut w, calling);
+    w.put_bool(false); // no type-3 elements
+    w.bits
+}
+
+pub fn cmce_tx_granted(call_id: u16, party: u32, encrypted: bool) -> Vec<bool> {
+    let mut w = BitWriter::default();
+    w.put(MLE_CMCE, 3);
+    w.put(D_TX_GRANTED, 5);
+    w.put(call_id as u64, 14);
+    w.put(0, 3);
+    w.put_bool(encrypted);
+    w.put(0, 1);
+    w.put_bool(true);
+    w.put(0, 1);
+    w.put_bool(true);
+    put_party(&mut w, party);
+    w.put_bool(false);
+    w.bits
+}
+
+pub fn cmce_release(call_id: u16) -> Vec<bool> {
+    let mut w = BitWriter::default();
+    w.put(MLE_CMCE, 3);
+    w.put(D_RELEASE, 5);
+    w.put(call_id as u64, 14);
+    w.put(0, 5); // disconnect cause
+    w.put_bool(false);
+    w.bits
+}
+
+fn sds_data(calling: u32, user_data: &[bool]) -> Vec<bool> {
+    let mut w = BitWriter::default();
+    w.put(MLE_CMCE, 3);
+    w.put(D_SDS_DATA, 5);
+    put_party(&mut w, calling);
+    w.put(3, 2);
+    w.put(user_data.len() as u64, 11);
+    w.bits.extend_from_slice(user_data);
+    w.put_bool(false);
+    w.bits
+}
+
+/// An SDS text in coding `coding` (1 = Latin-1); PIDs ≥ 128 get an SDS-TL SDS-TRANSFER header.
+pub fn cmce_sds_text(calling: u32, pid: u8, coding: u8, text: &str) -> Vec<bool> {
+    let mut u = BitWriter::default();
+    u.put(pid as u64, 8);
+    if pid >= 128 {
+        u.put(0, 4 + 3 + 1 + 8); // SDS-TRANSFER, no report, no store-and-forward, reference 0
+    }
+    u.put_bool(false); // no time stamp
+    u.put(coding as u64, 7);
+    for c in text.chars() {
+        u.put(c as u64 & 0xFF, 8);
+    }
+    sds_data(calling, &u.bits)
+}
+
+/// A LIP short location report (76 bits).
+pub fn cmce_lip(calling: u32, lat: f64, lon: f64) -> Vec<bool> {
+    let mut u = BitWriter::default();
+    u.put(PID_LIP as u64, 8);
+    u.put(0, 2 + 2); // short report, time elapsed < 5 s
+    u.put(lip_encode(lon, 180.0, 25), 25);
+    u.put(lip_encode(lat, 90.0, 24), 24);
+    u.put(2, 3); // position error < 20 m
+    u.put(0, 7 + 4 + 1 + 8); // velocity, direction, reason for sending
+    sds_data(calling, &u.bits)
+}
+
+pub fn cmce_status(calling: u32, value: u16) -> Vec<bool> {
+    let mut w = BitWriter::default();
+    w.put(MLE_CMCE, 3);
+    w.put(D_STATUS, 5);
+    put_party(&mut w, calling);
+    w.put(value as u64, 16);
+    w.put_bool(false);
+    w.bits
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn sync_sysinfo_round_trip() {
-        let s = build_sync(5, 238, 1000);
-        assert!(matches!(parse_block(&s), Some(Block::Sync { colour_code: 5, mcc: 238, mnc: 1000 })));
-        let n = vec![Neighbour { carrier: 100, la: 7 }];
-        let si = build_sysinfo(3600, 42, false, &n);
-        let Some(Block::SysInfo { carrier, la, aie, neighbours }) = parse_block(&si) else {
-            panic!("sysinfo");
-        };
-        assert_eq!((carrier, la, aie), (3600, 42, false));
-        assert_eq!(neighbours, n);
+    fn cmce_of(block: &[bool]) -> Option<Cmce> {
+        parse_mle(llc_tl_sdu(&parse_resource(block)?.sdu)?)
     }
 
     #[test]
-    fn cmce_sds_and_lip_parse() {
-        let sds = build_resource(0, 0, &cmce_sds_text(1001, 2002, 0x82, 0x01, "QSY 2"));
-        let Some(Block::Cmce(Cmce::SdsText { from_ssi, to_ssi, text, .. })) = parse_block(&sds) else {
-            panic!("sds");
-        };
-        assert_eq!((from_ssi, to_ssi, text.as_str()), (1001, 2002, "QSY 2"));
+    fn sync_sysinfo_round_trip() {
+        let s = Sync { colour_code: 44, tn: 1, frame: 18, multiframe: 7, mcc: 250, mnc: 13 };
+        let b = build_sync(&s);
+        assert_eq!(b.len(), 60);
+        assert_eq!(parse_sync(&b), Some(s));
+        let si = SysInfo { carrier: 3600, la: 42, aie: true };
+        assert_eq!(parse_sysinfo(&build_sysinfo(&si)), Some(si));
+    }
 
-        let lip = build_resource(0, 0, &cmce_lip(1001, 55.6761, 12.5683));
-        let Some(Block::Cmce(Cmce::Lip { lat, lon, .. })) = parse_block(&lip) else {
+    #[test]
+    fn access_assign_marks_traffic() {
+        assert_eq!(access_assign_traffic(build_access_assign(Some(6)), false), Some(6));
+        assert_eq!(access_assign_traffic(build_access_assign(Some(6)), true), None);
+        assert_eq!(access_assign_traffic(build_access_assign(None), false), None);
+    }
+
+    #[test]
+    fn cmce_round_trips() {
+        let sds = build_resource(2002, None, 0, &cmce_sds_text(1001, 130, 1, "QSY 2"), 268);
+        let r = parse_resource(&sds).unwrap();
+        assert_eq!((r.ssi, r.encrypted), (Some(2002), false));
+        assert_eq!(
+            cmce_of(&sds),
+            Some(Cmce::SdsText { calling: Some(1001), pid: 130, coding: 1, text: "QSY 2".into() })
+        );
+        let Some(Cmce::Lip { lat, lon, .. }) = cmce_of(&build_resource(0, None, 0, &cmce_lip(1001, 55.6761, 12.5683), 268))
+        else {
             panic!("lip");
         };
         assert!((lat - 55.6761).abs() < 1e-3 && (lon - 12.5683).abs() < 1e-3, "lat {lat} lon {lon}");
+        let setup = build_resource(238, Some(6), 0, &cmce_setup(77, 16_000_101, true), 268);
+        assert_eq!(parse_resource(&setup).unwrap().usage_marker, Some(6));
+        assert_eq!(cmce_of(&setup), Some(Cmce::Setup { call_id: 77, calling: Some(16_000_101), encrypted: true }));
+        let grant = build_resource(238, None, 0, &cmce_tx_granted(77, 5, false), 124);
+        assert_eq!(cmce_of(&grant), Some(Cmce::TxGranted { call_id: 77, party: Some(5), encrypted: false }));
+        assert_eq!(cmce_of(&build_resource(1, None, 0, &cmce_release(77), 124)), Some(Cmce::Release { call_id: 77 }));
+        assert_eq!(
+            cmce_of(&build_resource(1, None, 0, &cmce_status(9, 0x8002), 124)),
+            Some(Cmce::Status { calling: Some(9), value: 0x8002 })
+        );
     }
 
+    /// A MAC-RESOURCE with a nonzero encryption mode is flagged and its TM-SDU never read.
     #[test]
     fn encryption_mode_blocks_payload() {
-        // A MAC-RESOURCE with a nonzero encryption-mode field is flagged, its TM-SDU never parsed.
-        let enc = build_resource(1234, 1, &cmce_sds_text(1, 2, 0x02, 0x01, "secret text"));
-        assert_eq!(parse_block(&enc), Some(Block::Encrypted { from_ssi: 1234 }));
-    }
-
-    #[test]
-    fn call_setup_round_trip() {
-        let b = build_resource(0, 0, &cmce_setup(16_000_101, 238, 3, false));
-        assert!(matches!(
-            parse_block(&b),
-            Some(Block::Cmce(Cmce::Setup { from_ssi: 16_000_101, to_ssi: 238, usage_marker: 3, encrypted: false }))
-        ));
+        let r = parse_resource(&build_resource(1234, Some(5), 1, &cmce_sds_text(1, 2, 1, "secret"), 268)).unwrap();
+        assert!(r.encrypted && r.sdu.is_empty());
+        assert_eq!((r.ssi, r.usage_marker), (Some(1234), Some(5)));
     }
 }

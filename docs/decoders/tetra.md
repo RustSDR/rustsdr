@@ -25,15 +25,15 @@ In Denmark, the emergency services use SINE, a national TETRA network. Expect it
 
 ## What you will see in RustSDR
 
-The **Cell / network** panel shows the country and network code (MCC / MNC), colour code, location area, carrier number and whether air-interface encryption is on. Below it is a list of neighbour cells with their carrier and location area.
+The **Cell / network** panel shows the country and network code (MCC / MNC), colour code, location area, main carrier number and whether air-interface encryption is on.
 
 **Calls & messages** lists each event: call setup, transmit granted, call released, encrypted call, SDS text or status, and position reports. Each row gives the sending and receiving radio or group, and the content: message text, status value or position. Radio and group numbers (SSIs) are never shown: each becomes a label such as *SSI #3*, numbered in the order heard, so you can follow who talks to whom in one session but not recognise a radio in the next. Encrypted traffic is marked **encrypted (silent)** and its content is not read.
 
-Unencrypted speech is played. Encrypted speech is never decrypted; RustSDR keeps it silent. There is no cipher and no key anywhere in RustSDR.
+Speech is not decoded yet on a real network: calls show in the list, but their audio stays silent. The demo cell's call does play. Encrypted speech is never decrypted; RustSDR keeps it silent. There is no cipher and no key anywhere in RustSDR.
 
 Position reports have a map button, and *Show on the map* opens the map with every TETRA position heard. Positions are rounded to about 1 km.
 
-The decoder has so far been tested on the demo radio's cell (390.0 MHz), not on a real network.
+The decoder has been tested on three real recordings of two networks, and on the demo radio's cell (390.0 MHz). Messages split over several slots (long texts, some call setups) are not put back together yet, so some are missed.
 
 ## Scan
 
@@ -44,7 +44,7 @@ There is no frequency scan in the decoder: tune to a carrier you see in the wate
 - Tune to the centre of a steady 25 kHz carrier. DMR and other narrow signals (12.5 kHz) are not TETRA.
 - Correct the clock error first (the Calibrate decoder). A few kHz off is enough to lose the carrier.
 - Lower the gain if strong nearby signals overload the dongle.
-- The cell panel appears but calls stay silent: the network is encrypted. That is expected, and RustSDR stays silent on purpose.
+- The cell panel appears but calls stay silent: speech is not decoded yet, and on an encrypted network it never will be. That is expected.
 - Only the base station downlink of a trunked network is decoded. Direct mode (radio to radio) and the uplink are not.
 
 ## Legal and privacy

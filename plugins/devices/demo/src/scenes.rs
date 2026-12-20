@@ -1750,32 +1750,31 @@ fn gsm_cell() -> Emitter {
 /// position, an unencrypted group call (decoded to speech), and an **encrypted** call whose setup is
 /// flagged and whose traffic the decoder leaves silent. Continuous π/4-DQPSK downlink, looped.
 fn tetra_cell() -> Emitter {
-    use sdr_ch_tetra::pdu::{self, Neighbour};
-    use sdr_ch_tetra::{acelp, synth};
+    use sdr_ch_tetra::{acelp, pdu, synth};
     emitter(390.0e6, 12.5e3, 0.08, || {
         let rate = 96_000.0;
         let (mcc, mnc, cc, carrier, la) = (238u16, 1000u16, 5u8, 3600u16, 42u16);
         // 137 ACELP bits that drive the voiced synthesiser (made-up SSIs above real ranges).
         let speech: Vec<bool> = (0..acelp::FRAME_BITS).map(|i| i % 3 == 0 || i % 7 == 1).collect();
-        let neigh = [Neighbour { carrier: 3700, la: 43 }];
+        let ndb = |ssi, um, cmce: &[bool]| synth::ndb_resource(mcc, mnc, cc, ssi, um, 0, cmce);
         let mut d = Vec::new();
         // One signalling + traffic cycle; the SB at the start re-syncs the loop each period.
-        d.extend(synth::sb_burst(cc, mcc, mnc, carrier, la, false, &neigh));
-        d.extend(synth::ndb_resource(mcc, mnc, cc, 0, 0, &pdu::cmce_sds_text(16_000_101, 238, 0x82, 0x01, "RustSDR TETRA OK")));
-        d.extend(synth::ndb_resource(mcc, mnc, cc, 0, 0, &pdu::cmce_lip(16_000_101, 55.6761, 12.5683)));
-        // Unencrypted group call on usage marker 3.
-        d.extend(synth::ndb_resource(mcc, mnc, cc, 0, 0, &pdu::cmce_setup(16_000_202, 238, 3, false)));
-        d.extend(synth::ndb_resource(mcc, mnc, cc, 0, 0, &pdu::cmce_tx_granted(16_000_202, 3, false)));
+        d.extend(synth::sb_burst(cc, mcc, mnc, carrier, la, false));
+        d.extend(ndb(238, None, &pdu::cmce_sds_text(16_000_101, 130, 1, "RustSDR TETRA OK")));
+        d.extend(ndb(0, None, &pdu::cmce_lip(16_000_101, 55.6761, 12.5683)));
+        // Unencrypted group call on usage marker 6.
+        d.extend(ndb(238, Some(6), &pdu::cmce_setup(1, 16_000_202, false)));
+        d.extend(ndb(238, Some(6), &pdu::cmce_tx_granted(1, 16_000_202, false)));
         for _ in 0..10 {
-            d.extend(synth::tch_burst(mcc, mnc, cc, 3, false, &speech));
+            d.extend(synth::tch_burst(mcc, mnc, cc, 6, &speech));
         }
-        d.extend(synth::ndb_resource(mcc, mnc, cc, 0, 0, &pdu::cmce_release(3)));
-        // Encrypted call on usage marker 5: flagged, traffic kept silent by the decoder.
-        d.extend(synth::ndb_resource(mcc, mnc, cc, 0, 0, &pdu::cmce_setup(16_000_303, 238, 5, true)));
+        d.extend(ndb(238, None, &pdu::cmce_release(1)));
+        // Encrypted call on usage marker 7: flagged, traffic kept silent by the decoder.
+        d.extend(ndb(238, Some(7), &pdu::cmce_setup(2, 16_000_303, true)));
         for _ in 0..10 {
-            d.extend(synth::tch_burst(mcc, mnc, cc, 5, true, &speech));
+            d.extend(synth::tch_burst(mcc, mnc, cc, 7, &speech));
         }
-        d.extend(synth::ndb_resource(mcc, mnc, cc, 0, 0, &pdu::cmce_release(5)));
+        d.extend(ndb(238, None, &pdu::cmce_release(2)));
         let freq = iq_to_freq(&synth::modulate(&d, rate, 0.0), rate);
         looped(Track::fm(rate, freq))
     })

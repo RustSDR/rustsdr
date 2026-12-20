@@ -151,7 +151,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "tetra",
         title: "TETRA (professional radio)",
-        what: "Who is on a TETRA professional/dispatch network (the radio used by many emergency and transport services): the cell's country and network (MCC/MNC), colour code and location area, call setup/grant/release with the talking parties' IDs (SSI), short data (SDS) text and status messages, and position reports — shown on the map. Unencrypted speech is played. Encrypted calls are detected, marked, and left silent; this receiver never decrypts. The demo radio has a cell on 390.0 MHz.",
+        what: "Who is on a TETRA professional/dispatch network (the radio used by many emergency and transport services): the cell's country and network (MCC/MNC), colour code and location area, call setup/grant/release with the talking parties' IDs (SSI), short data (SDS) text and status messages, and position reports — shown on the map. Speech is not decoded yet (the demo cell's call plays). Encrypted calls are detected, marked, and left silent; this receiver never decrypts. The demo radio has a cell on 390.0 MHz.",
         mode: Mode::Nfm,
         bandwidth_hz: 25_000.0,
     },

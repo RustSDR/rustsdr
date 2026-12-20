@@ -69,6 +69,28 @@ pub fn cis(x: f64) -> Complex32 {
     Complex32::new(x.cos() as f32, x.sin() as f32)
 }
 
+/// Root-raised-cosine taps, `sps` samples per symbol, `span` symbols each side, unit DC gain.
+pub fn rrc_taps(sps: f32, alpha: f32, span: f32) -> Vec<f32> {
+    let half = (span * sps).ceil() as i32;
+    let mut taps: Vec<f32> = (-half..=half).map(|i| rrc(i as f32 / sps, alpha)).collect();
+    let sum: f32 = taps.iter().sum();
+    taps.iter_mut().for_each(|t| *t /= sum);
+    taps
+}
+
+/// Root-raised-cosine impulse response at `t` symbols.
+pub fn rrc(t: f32, a: f32) -> f32 {
+    if t.abs() < 1e-6 {
+        return 1.0 - a + 4.0 * a / std::f32::consts::PI;
+    }
+    if ((4.0 * a * t).abs() - 1.0).abs() < 1e-4 {
+        let x = std::f32::consts::PI / (4.0 * a);
+        return a / 2f32.sqrt() * ((1.0 + 2.0 / std::f32::consts::PI) * x.sin() + (1.0 - 2.0 / std::f32::consts::PI) * x.cos());
+    }
+    ((std::f32::consts::PI * t * (1.0 - a)).sin() + 4.0 * a * t * (std::f32::consts::PI * t * (1.0 + a)).cos())
+        / (std::f32::consts::PI * t * (1.0 - (4.0 * a * t).powi(2)))
+}
+
 /// Windowed-sinc (Blackman) low-pass taps, cutoff given as a fraction of the sample rate (0..0.5).
 pub fn lowpass_taps(num_taps: usize, cutoff: f64) -> Vec<f32> {
     let m = (num_taps - 1) as f64;

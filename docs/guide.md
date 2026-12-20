@@ -324,18 +324,19 @@ position, clock and every satellite.
 ### TETRA (professional radio)
 
 Decode › *TETRA (professional radio)* follows a TETRA (TMO) downlink
-(π/4-DQPSK, 18 ksym/s, 25 kHz): the cell's country/network (MCC/MNC), colour code and location area
-with neighbour cells, CMCE call setup/grant/release with the parties as per-session labels
-(*SSI #N*; the numbers themselves are not shown or kept), SDS text and status messages, LIP
-position reports (on the map, rounded to about 1 km), and unencrypted ACELP speech played as audio.
+(π/4-DQPSK, 18 ksym/s, 25 kHz): the cell's country/network (MCC/MNC), colour code, location area
+and main carrier, CMCE call setup/grant/release with the parties as per-session labels
+(*SSI #N*; the numbers themselves are not shown or kept), SDS text and status messages, and LIP
+position reports (on the map, rounded to about 1 km). Real TETRA speech is not decoded yet; the
+demo cell's call plays.
 *Watch the TETRA uplink…* opens the 📶 Band monitor on 380–385 MHz. A
 message list and a cell-info panel show it; the demo radio has a cell on 390.0 MHz. **Receive-only,
 unencrypted only, and it never decrypts:** TEA1–TEA4 are not implemented and no TETRA key is ever
 derived or applied — air-interface encryption is detected (the SYSINFO AIE flag and the MAC
-encryption-mode field), flagged, and such calls are left silent and undecoded. Built clean-room from
-the public ETSI standards; the exact ETSI tables the spec marks `[verify]` still need confirming, so
-field layouts round-trip against the built-in transmitter but are not yet validated against a real
-cell. SNDCP packet data and uplink traffic are out of scope.
+encryption-mode field), flagged, and such calls are left silent and undecoded. The burst layouts,
+coding and MAC tables are ported from osmo-tetra and the call/SDS layouts from dsd-neo; it reads
+real cells (checked on three recordings of two networks). Messages fragmented over several slots
+are not reassembled yet. SNDCP packet data and uplink traffic are out of scope.
 
 ### Inmarsat STD-C EGC (maritime safety)
 

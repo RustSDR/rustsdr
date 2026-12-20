@@ -1,7 +1,7 @@
-//! End-to-end tests: synthetic bursts through the whole receive chain, and the encryption hard rule.
+//! End-to-end tests: synthetic slots through the whole receive chain, the encryption hard rule, and an
+//! optional real recording.
 
 use super::*;
-use pdu::Neighbour;
 
 const MCC: u16 = 238;
 const MNC: u16 = 1000;
@@ -21,14 +21,19 @@ fn rand_bits(seed: u64, n: usize) -> Vec<bool> {
         .collect()
 }
 
-/// Modulates a sequence of bursts (each its own preamble/training/payload) back-to-back, with a
-/// tuning offset and light noise, and runs it through a `Tetra` channel. Returns the events and the
-/// audio it produced.
-fn run(bursts: &[Vec<u8>], rate: f64) -> (Vec<PluginEvent>, Vec<f32>) {
-    let mut iq = Vec::new();
-    for b in bursts {
-        iq.extend(synth::modulate(b, rate, 800.0));
-    }
+fn sb(aie: bool) -> Vec<u8> {
+    synth::sb_burst(CC, MCC, MNC, CARRIER, LA, aie)
+}
+
+fn ndb(ssi: u32, um: Option<u8>, enc_mode: u8, cmce: &[bool]) -> Vec<u8> {
+    synth::ndb_resource(MCC, MNC, CC, ssi, um, enc_mode, cmce)
+}
+
+/// Modulates slots back to back (a continuous downlink) with a tuning offset and light noise, runs them
+/// through a `Tetra` channel and returns its events and audio.
+fn run(slots: &[Vec<u8>], rate: f64) -> (Vec<PluginEvent>, Vec<f32>) {
+    let mut dibits: Vec<u8> = slots.concat();
+    dibits.extend(ndb(0, None, 0, &pdu::cmce_release(0))); // the receiver reads a slot once the next has begun
     let mut x = 1u32;
     let mut noise = || {
         x ^= x << 13;
@@ -36,7 +41,8 @@ fn run(bursts: &[Vec<u8>], rate: f64) -> (Vec<PluginEvent>, Vec<f32>) {
         x ^= x << 5;
         (x as f32 / u32::MAX as f32 - 0.5) * 0.04
     };
-    let iq: Vec<Complex32> = iq.iter().map(|&s| s + Complex32::new(noise(), noise())).collect();
+    let iq: Vec<Complex32> =
+        synth::modulate(&dibits, rate, 800.0).iter().map(|&s| s + Complex32::new(noise(), noise())).collect();
     let mut ch = Tetra::new(rate);
     let mut out = ChannelOutput::default();
     for chunk in iq.chunks(2048) {
@@ -54,114 +60,119 @@ fn conformance() {
     sdr_plugin_api::test_rx_channel(&TetraPlugin);
 }
 
-/// A full unencrypted scene — SYNC/SYSINFO, an SDS text, a LIP position, a call setup+grant — plus
-/// an encrypted-and-flagged call, decodes end to end at a realistic (non-multiple) sample rate.
+/// A full unencrypted scene — SYNC/SYSINFO, an SDS text, a LIP position, a call setup + grant with
+/// traffic — plus an encrypted-and-flagged call, decodes end to end at a realistic sample rate.
 #[test]
 fn scene_decodes_end_to_end() {
     let speech = rand_bits(42, acelp::FRAME_BITS);
-    let neigh = vec![Neighbour { carrier: 3700, la: 43 }];
-    let bursts = vec![
-        synth::sb_burst(CC, MCC, MNC, CARRIER, LA, true, &neigh),
-        synth::ndb_resource(MCC, MNC, CC, 0, 0, &pdu::cmce_sds_text(16_000_101, 238, 0x82, 0x01, "NET DOWN AT 1500")),
-        synth::ndb_resource(MCC, MNC, CC, 0, 0, &pdu::cmce_lip(16_000_101, 55.6761, 12.5683)),
-        synth::ndb_resource(MCC, MNC, CC, 0, 0, &pdu::cmce_setup(16_000_202, 238, 3, false)),
-        synth::ndb_resource(MCC, MNC, CC, 0, 0, &pdu::cmce_tx_granted(16_000_202, 3, false)),
-        synth::tch_burst(MCC, MNC, CC, 3, false, &speech),
-        // An encrypted call: set up with the security flag, its traffic flagged and silent.
-        synth::ndb_resource(MCC, MNC, CC, 0, 0, &pdu::cmce_setup(16_000_303, 238, 5, true)),
-        synth::tch_burst(MCC, MNC, CC, 5, true, &speech),
+    let slots = vec![
+        sb(true),
+        ndb(238, None, 0, &pdu::cmce_sds_text(16_000_101, 130, 1, "NET DOWN AT 1500")),
+        ndb(0, None, 0, &pdu::cmce_lip(16_000_101, 55.6761, 12.5683)),
+        ndb(238, Some(6), 0, &pdu::cmce_setup(1, 16_000_202, false)),
+        ndb(238, Some(6), 0, &pdu::cmce_tx_granted(1, 16_000_202, false)),
+        synth::tch_burst(MCC, MNC, CC, 6, &speech),
+        // An encrypted call: set up with the end-to-end encryption flag, its traffic silent.
+        ndb(238, Some(7), 0, &pdu::cmce_setup(2, 16_000_303, true)),
+        synth::tch_burst(MCC, MNC, CC, 7, &speech),
     ];
-    let (events, audio) = run(&bursts, 96_000.0);
+    let (events, audio) = run(&slots, 96_000.0);
 
     let cells = by_kind(&events, "tetra_cell");
-    assert!(!cells.is_empty(), "a cell was decoded");
+    assert_eq!(cells.len(), 1, "one cell, shown once: {cells:?}");
     let cell = cells[0];
-    assert_eq!(cell["mcc"], MCC);
-    assert_eq!(cell["mnc"], MNC);
-    assert_eq!(cell["colour_code"], CC);
-    assert_eq!(cell["la"], LA);
+    assert_eq!((cell["mcc"].as_u64(), cell["mnc"].as_u64(), cell["colour_code"].as_u64()), (Some(238), Some(1000), Some(5)));
+    assert_eq!((cell["la"].as_u64(), cell["carrier"].as_u64()), (Some(42), Some(3600)));
     assert_eq!(cell["aie"], true, "air-interface encryption flag surfaced");
 
     let sds = by_kind(&events, "tetra_sds");
-    assert!(sds.iter().any(|s| s["text"] == "NET DOWN AT 1500"), "SDS text decoded: {sds:?}");
-    // Identities are per-session labels: 16 000 101 is "SSI #1" (in the SDS and the LIP), 238 "SSI #2".
-    assert!(sds.iter().any(|s| s["from_ssi"] == "SSI #1" && s["to_ssi"] == "SSI #2"), "{sds:?}");
-
+    // Identities are per-session labels: 238 is "SSI #1", 16 000 101 "SSI #2".
+    assert!(
+        sds.iter().any(|s| s["text"] == "NET DOWN AT 1500" && s["from_ssi"] == "SSI #2" && s["to_ssi"] == "SSI #1"),
+        "SDS text decoded: {sds:?}"
+    );
     let lip = by_kind(&events, "tetra_lip");
     assert!(
         lip.iter().any(|l| l["lat"].as_f64() == Some(55.68) && l["lon"].as_f64() == Some(12.57)),
         "LIP position decoded: {lip:?}"
     );
-
     let calls = by_kind(&events, "tetra_call");
     assert!(
-        calls.iter().any(|c| c["event"] == "setup" && c["encrypted"] == false && c["from_ssi"] == "SSI #3"),
+        calls.iter().any(|c| c["event"] == "setup" && c["encrypted"] == false && c["usage_marker"] == 6),
         "clear call setup: {calls:?}"
     );
+    assert!(calls.iter().any(|c| c["event"] == "grant"), "grant: {calls:?}");
     assert!(
-        calls.iter().any(|c| c["event"] == "setup" && c["encrypted"] == true && c["from_ssi"] == "SSI #4"),
+        calls.iter().any(|c| c["event"] == "setup" && c["encrypted"] == true && c["usage_marker"] == 7),
         "encrypted call flagged: {calls:?}"
     );
-
-    assert!(audio.iter().any(|&s| s != 0.0), "the clear call produced speech");
+    assert_eq!(audio.len(), 2 * acelp::FRAME_SAMPLES, "one frame per traffic slot");
+    assert!(audio[..acelp::FRAME_SAMPLES].iter().any(|&s| s != 0.0), "the clear call produced speech");
+    assert!(audio[acelp::FRAME_SAMPLES..].iter().all(|&s| s == 0.0), "the encrypted call stayed silent");
 }
 
-/// The encryption hard rule: an encrypted call's traffic is routed to silence, never the synthesiser,
-/// even though the demo bits would decode. A clear call on the same cell does produce audio.
-#[test]
-fn encrypted_traffic_is_silent() {
-    let speech = rand_bits(7, acelp::FRAME_BITS);
-    let mut rx = Receiver::default();
-    // Learn the cell so NDB/TCH can be descrambled.
-    let sb = synth::sb_burst(CC, MCC, MNC, CARRIER, LA, false, &[]);
-    feed(&mut rx, &sb);
-    assert!(rx.cell_id.is_some(), "cell learned from SYNC");
-
-    // An encrypted call (usage 5) then its traffic → appended audio must be all zeros.
-    feed(&mut rx, &synth::ndb_resource(MCC, MNC, CC, 0, 0, &pdu::cmce_setup(1, 238, 5, true)));
-    rx.audio.clear();
-    feed(&mut rx, &synth::tch_burst(MCC, MNC, CC, 5, true, &speech));
-    assert_eq!(rx.audio.len(), acelp::FRAME_SAMPLES, "one frame of audio emitted");
-    assert!(rx.audio.iter().all(|&s| s == 0.0), "encrypted speech stays silent");
-
-    // A clear call (usage 3) then its traffic → audio has sound.
-    feed(&mut rx, &synth::ndb_resource(MCC, MNC, CC, 0, 0, &pdu::cmce_setup(2, 238, 3, false)));
-    rx.audio.clear();
-    feed(&mut rx, &synth::tch_burst(MCC, MNC, CC, 3, false, &speech));
-    assert!(rx.audio.iter().any(|&s| s != 0.0), "clear speech is audible");
-}
-
-/// A MAC-RESOURCE whose encryption-mode field is set is flagged as an encrypted call and its TM-SDU
-/// is never parsed.
+/// The encryption hard rule: a MAC-RESOURCE with its encryption mode set is flagged as an encrypted
+/// call, its TM-SDU is never read, and that call's traffic is silent.
 #[test]
 fn encryption_mode_flagged_never_parsed() {
+    let speech = rand_bits(7, acelp::FRAME_BITS);
     let mut rx = Receiver::default();
-    feed(&mut rx, &synth::sb_burst(CC, MCC, MNC, CARRIER, LA, true, &[]));
+    feed(&mut rx, &sb(true));
+    assert!(rx.cell_id.is_some(), "cell learned from SYNC");
     rx.events.clear();
-    // enc_mode = 1: the TM-SDU (an SDS text here) must never surface as plaintext.
-    feed(&mut rx, &synth::ndb_resource(MCC, MNC, CC, 4242, 1, &pdu::cmce_sds_text(1, 2, 0x02, 0x01, "SECRET")));
+    feed(&mut rx, &ndb(4242, Some(9), 1, &pdu::cmce_sds_text(1, 2, 1, "SECRET")));
     let calls = by_kind(&rx.events, "tetra_call");
-    assert!(
-        calls.iter().any(|c| c["event"] == "encrypted" && c["encrypted"] == true),
-        "encrypted MAC flagged: {calls:?}"
-    );
+    assert!(calls.iter().any(|c| c["event"] == "encrypted" && c["encrypted"] == true), "{calls:?}");
     assert!(by_kind(&rx.events, "tetra_sds").is_empty(), "no SDS plaintext from an encrypted MAC");
+    feed(&mut rx, &synth::tch_burst(MCC, MNC, CC, 9, &speech));
+    assert_eq!(rx.audio.len(), acelp::FRAME_SAMPLES);
+    assert!(rx.audio.iter().all(|&s| s == 0.0), "encrypted call stays silent");
 }
 
-/// Feeds the dibits of one burst straight into a `Receiver` (no modem) for deterministic tests.
+/// Feeds one slot's dibits straight into a `Receiver` (no modem), told apart by its training sequence.
 fn feed(rx: &mut Receiver, dibits: &[u8]) {
-    // Strip the preamble + training to recover the payload type-5 bits, then route by burst kind.
-    for kind in BurstKind::ALL {
-        let tr = kind.training();
-        let plen = kind.payload_bits();
-        if dibits.len() >= burst::PREAMBLE.len() + tr.len() + plen / 2
-            && dibits[burst::PREAMBLE.len()..burst::PREAMBLE.len() + tr.len()] == *tr
-        {
-            let start = burst::PREAMBLE.len() + tr.len();
-            let payload = burst::dibits_to_bits(&dibits[start..start + plen / 2]);
-            rx.burst(kind, &payload);
-            return;
-        }
+    let bits = burst::dibits_to_bits(dibits);
+    let sb = sb(false);
+    let kind = if burst::dibits_to_bits(&sb)[214..252] == bits[214..252] { SlotKind::Sync } else { SlotKind::Full };
+    let soft = bits.iter().map(|&b| if b { 1.0 } else { -1.0 }).collect();
+    rx.slot(&Slot { kind, soft, gap: Some(0) });
+}
+
+/// A real recording: `RUSTSDR_TETRA_IQ` names a headerless IQ file of a TETRA downlink,
+/// `RUSTSDR_TETRA_RATE` its sample rate (default 50000) and `RUSTSDR_TETRA_FORMAT` `cs16` (default) or
+/// `cu8`. Prints the cell and how many SYNC / SYSINFO PDUs and CRC-clean blocks decoded.
+#[test]
+#[ignore]
+fn real_tetra_recording() {
+    let Ok(path) = std::env::var("RUSTSDR_TETRA_IQ") else { return };
+    let rate: f64 = std::env::var("RUSTSDR_TETRA_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(50_000.0);
+    let raw = std::fs::read(&path).expect("read recording");
+    let iq: Vec<Complex32> = match std::env::var("RUSTSDR_TETRA_FORMAT").as_deref() {
+        Ok("cu8") => raw.chunks(2).map(|c| Complex32::new(c[0] as f32 - 127.5, c[1] as f32 - 127.5) / 128.0).collect(),
+        _ => raw
+            .chunks(4)
+            .map(|c| {
+                let s = |i: usize| i16::from_le_bytes([c[i], c[i + 1]]) as f32 / 32768.0;
+                Complex32::new(s(0), s(2))
+            })
+            .collect(),
+    };
+    let mut ch = Tetra::new(rate);
+    let mut out = ChannelOutput::default();
+    for chunk in iq.chunks((rate / 100.0) as usize) {
+        ch.process(chunk, &mut out);
     }
-    panic!("no known training sequence in burst");
+    for e in &out.events {
+        println!("{} {}", e.kind, e.payload);
+    }
+    let rx = &ch.rx;
+    println!(
+        "cell {:?}: {} SYNC, {} SYSINFO, {} CRC-clean signalling blocks in {:.1} s",
+        rx.cell_id,
+        rx.syncs,
+        rx.sysinfos,
+        rx.blocks,
+        iq.len() as f64 / rate
+    );
+    assert!(rx.syncs > 0, "no SYNC decoded");
 }

@@ -1,109 +1,84 @@
-//! TETRA channel coding: the type-1 → type-5 chain (EN 300 392-2 §8), built clean-room from the
-//! spec's structural description. Every numeric table the spec marks `[verify]` is implemented at
-//! the standard value it gives and flagged with a `shortcut:` note that the exact ETSI clause still
-//! has to confirm it. The encoder and decoder here are each other's inverse, so synthetic blocks
-//! round-trip through the whole chain (the project's DECT/sonde test style).
+//! TETRA channel coding: the type-1 → type-5 chain (EN 300 392-2 §8) and the AACH Reed-Muller code.
 //!
-//! Stages, in order:
+//! Ported from osmo-tetra `src/lower_mac/` — `crc_simple.c` (AGPL-3.0-or-later, © Holger Hans Peter
+//! Freyther), `tetra_conv_enc.c`, `tetra_interleave.c`, `tetra_scramb.c`, `tetra_rm3014.c` and the block
+//! table in `tetra_lower_mac.c` (AGPL-3.0-or-later, © Harald Welte).
+//!
 //! ```text
 //! type-1  → +CRC-16 + 4 tail           → type-2
-//!         → RCPC 1/4 mother + puncture  → type-3
-//!         → block interleave            → type-4
-//!         → ⊕ colour-code scramble      → type-5
+//!         → RCPC 1/4 mother, rate 2/3   → type-3
+//!         → block interleave (K, a)     → type-4
+//!         → ⊕ colour-code scrambling    → type-5
 //! ```
+//! The receive side works on soft bits (positive means 1), so the Viterbi decoder sees how sure each
+//! bit is.
 
-/// CRC-16-CCITT (generator x^16 + x^12 + x^5 + 1 = 0x1021), computed over a bit slice MSB-first with
-/// init 0xFFFF.
-// shortcut: init value / bit-feed order are the common CCITT-FALSE choice; EN 300 392-2 §8.2.1 is the
-// authority — confirm the init and feed order against the clause before trusting on-air captures.
+/// One logical block's sizes: type-1 bits and the interleaver step `a` (EN 300 392-2 §8.2.4.1).
+#[derive(Clone, Copy)]
+pub struct BlockKind {
+    pub type1: usize,
+    pub a: usize,
+}
+
+/// BSCH (SYNC): 60 type-1 bits, 120 on air.
+pub const BSCH: BlockKind = BlockKind { type1: 60, a: 11 };
+/// BNCH, SCH/HD and STCH (one half slot): 124 type-1 bits, 216 on air.
+pub const HALF: BlockKind = BlockKind { type1: 124, a: 101 };
+/// SCH/F (a full slot): 268 type-1 bits, 432 on air.
+pub const FULL: BlockKind = BlockKind { type1: 268, a: 103 };
+
+/// The CRC register after running over a block and its (inverted) CRC.
+const CRC_OK: u16 = 0x1D0F;
+
+/// CRC-16-CCITT (x^16 + x^12 + x^5 + 1) over bits, MSB first, from 0xFFFF; the block carries it inverted.
 pub fn crc16(bits: &[bool]) -> u16 {
     sdr_dsp::crc::crc16_bits(bits.iter().copied(), 0x1021, 0xFFFF)
 }
 
-/// Constraint length K = 5 (4 memory bits): the mother code's register holds the current input bit
-/// in bit 0 and the 4 previous inputs in bits 1..=4.
-pub const K: usize = 5;
-
-/// The four rate-1/4 mother-code generator polynomials, as bitmasks over the 5-bit register.
-// shortcut: these are standard K=5 1/4-rate generators (good distance, used widely); EN 300 392-2
-// §8.2.3.1 lists the exact TETRA polynomials — swap these for the clause's values before on-air use.
-const GENERATORS: [u8; 4] = [0b11001, 0b10111, 0b11101, 0b11011];
+/// The four rate-1/4 mother-code generators over a register whose bit 0 is the newest input:
+/// G1 = 1+D+D⁴, G2 = 1+D²+D³+D⁴, G3 = 1+D+D²+D⁴, G4 = 1+D+D³+D⁴ (§8.2.3.1.1).
+const GENERATORS: [u8; 4] = [0b10011, 0b11101, 0b10111, 0b11011];
 
 fn parity(x: u8) -> bool {
-    (x.count_ones() & 1) == 1
+    x.count_ones() & 1 == 1
 }
 
-/// RCPC mother encode (rate 1/4): each input bit yields 4 coded bits. The caller supplies a type-2
-/// block whose last 4 bits are the zero tail that flushes the register.
+/// RCPC mother encode (rate 1/4): each input bit yields 4 coded bits.
 pub fn conv_encode(type2: &[bool]) -> Vec<bool> {
     let mut reg = 0u8;
     let mut out = Vec::with_capacity(type2.len() * 4);
     for &b in type2 {
         reg = ((reg << 1) | b as u8) & 0x1F;
-        for g in GENERATORS {
-            out.push(parity(reg & g));
+        out.extend(GENERATORS.iter().map(|&g| parity(reg & g)));
+    }
+    out
+}
+
+/// Rate 2/3 puncturing (§8.2.3.1.3): of every 8 mother bits the 1st, 2nd and 5th are sent.
+const KEEP_23: [bool; 8] = [true, true, false, false, true, false, false, false];
+
+pub fn puncture(mother: &[bool]) -> Vec<bool> {
+    mother.iter().enumerate().filter(|(i, _)| KEEP_23[i % 8]).map(|(_, &b)| b).collect()
+}
+
+/// Soft type-3 bits back to a mother-length stream; punctured positions are 0.0 erasures.
+pub fn depuncture(type3: &[f32], type2_len: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; type2_len * 4];
+    let mut src = type3.iter();
+    for (i, o) in out.iter_mut().enumerate() {
+        if KEEP_23[i % 8]
+            && let Some(&s) = src.next()
+        {
+            *o = s;
         }
     }
     out
 }
 
-/// Coding rates we use. Signalling is 2/3; speech sub-blocks would use 8/12 and 8/18 but the demo
-/// speech path (see `acelp`) carries its frame through the 2/3 signalling chain for simplicity.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Rate {
-    /// Punctured to 2/3: 2 info bits → 3 coded bits.
-    R23,
-    /// The unpunctured 1/4 mother code (strongest; used by the error-recovery test).
-    Mother,
-}
-
-/// Period-2 puncturing mask over the 8 mother bits produced by 2 input bits, keeping 3 (→ rate 2/3).
-// shortcut: a valid 8→3 puncturing pattern; EN 300 392-2 §8.2.3.1.3 gives the per-rate index lists —
-// copy those verbatim before trusting interoperability with real equipment.
-const PUNCTURE_23: [bool; 8] = [
-    true, false, false, true, false, false, true, false,
-];
-
-/// Punctures a mother-code stream to `rate` (type-3). For `R23` the mother length must be a multiple
-/// of 8 (i.e. the type-2 length a multiple of 2).
-pub fn puncture(mother: &[bool], rate: Rate) -> Vec<bool> {
-    match rate {
-        Rate::Mother => mother.to_vec(),
-        Rate::R23 => mother
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| PUNCTURE_23[i % 8])
-            .map(|(_, &b)| b)
-            .collect(),
-    }
-}
-
-/// Depunctures a received type-3 block back to a soft mother-length stream: kept positions take the
-/// hard bit as ±1, punctured positions become 0.0 (an erasure the Viterbi decoder ignores).
-pub fn depuncture(type3: &[bool], rate: Rate, type2_len: usize) -> Vec<f32> {
-    let mother_len = type2_len * 4;
-    match rate {
-        Rate::Mother => type3.iter().map(|&b| if b { 1.0 } else { -1.0 }).collect(),
-        Rate::R23 => {
-            let mut out = vec![0.0f32; mother_len];
-            let mut src = type3.iter();
-            for (i, o) in out.iter_mut().enumerate() {
-                if PUNCTURE_23[i % 8]
-                    && let Some(&b) = src.next()
-                {
-                    *o = if b { 1.0 } else { -1.0 };
-                }
-            }
-            out
-        }
-    }
-}
-
-/// Soft-decision Viterbi decode of a rate-1/4 mother-code stream (`soft`, ±1 with 0.0 erasures) back
-/// to `type2_len` type-2 bits. The encoder ends in a known zero state (the 4 tail bits), which the
-/// decoder uses to pick the final survivor.
+/// Soft-decision Viterbi decode of the rate-1/4 mother code (soft values, positive = 1, 0.0 erasures)
+/// to `type2_len` bits. The 4 tail bits end the encoder in state 0, where the trace-back starts.
 pub fn viterbi(soft: &[f32], type2_len: usize) -> Vec<bool> {
-    const STATES: usize = 1 << (K - 1); // 16
+    const STATES: usize = 16;
     let mut metric = [f32::NEG_INFINITY; STATES];
     metric[0] = 0.0;
     let mut back = vec![[0u8; STATES]; type2_len];
@@ -114,18 +89,13 @@ pub fn viterbi(soft: &[f32], type2_len: usize) -> Vec<bool> {
             if m == f32::NEG_INFINITY {
                 continue;
             }
-            for bit in [0u8, 1] {
-                let reg = (((s << 1) | bit as usize) & 0x1F) as u8;
+            for bit in 0..2 {
+                let reg = (((s << 1) | bit) & 0x1F) as u8;
                 let ns = reg as usize & (STATES - 1);
-                // Correlation branch metric: expected coded bit ±1 times the soft value.
-                let mut bm = 0.0f32;
-                for (k, g) in GENERATORS.iter().enumerate() {
-                    let exp = if parity(reg & g) { 1.0 } else { -1.0 };
-                    bm += exp * chunk[k];
-                }
-                let cand = m + bm;
-                if cand > next[ns] {
-                    next[ns] = cand;
+                let bm: f32 =
+                    GENERATORS.iter().zip(chunk).map(|(&g, &c)| if parity(reg & g) { c } else { -c }).sum();
+                if m + bm > next[ns] {
+                    next[ns] = m + bm;
                     nb[ns] = s as u8;
                 }
             }
@@ -133,119 +103,122 @@ pub fn viterbi(soft: &[f32], type2_len: usize) -> Vec<bool> {
         metric = next;
         back[t] = nb;
     }
-    // Trace back from state 0 (the tail flushes the register to zero).
     let mut state = 0usize;
     let mut bits = vec![false; type2_len];
     for t in (0..type2_len).rev() {
-        let prev = back[t][state] as usize;
-        // The input bit is the LSB that moved `prev` to `state`.
-        bits[t] = (state & 1) == 1;
-        state = prev;
+        bits[t] = state & 1 == 1;
+        state = back[t][state] as usize;
     }
     bits
 }
 
-/// A fixed block interleaver: a coprime step permutation over the block length (invertible).
-// shortcut: EN 300 392-2 §8.2.4 gives the exact i = f(k) permutations; this coprime-step interleaver
-// provides the same time-spreading for round-trip tests but is not the clause's table.
-const INTERLEAVE_STEP: usize = 103;
-
-pub fn interleave(type3: &[bool]) -> Vec<bool> {
-    let n = type3.len();
-    let step = coprime_step(n);
-    let mut out = vec![false; n];
-    for (k, &b) in type3.iter().enumerate() {
-        out[(k * step) % n] = b;
+/// Block interleaving (§8.2.4.1): type-3 bit i (1-based) goes to position 1 + (a·i mod K).
+pub fn interleave<T: Copy + Default>(type3: &[T], a: usize) -> Vec<T> {
+    let k = type3.len();
+    let mut out = vec![T::default(); k];
+    for (i, &b) in type3.iter().enumerate() {
+        out[(a * (i + 1)) % k] = b;
     }
     out
 }
 
-pub fn deinterleave(type4: &[bool]) -> Vec<bool> {
-    let n = type4.len();
-    let step = coprime_step(n);
-    let mut out = vec![false; n];
-    for (k, o) in out.iter_mut().enumerate() {
-        *o = type4[(k * step) % n];
-    }
-    out
+pub fn deinterleave<T: Copy>(type4: &[T], a: usize) -> Vec<T> {
+    let k = type4.len();
+    (1..=k).map(|i| type4[(a * i) % k]).collect()
 }
 
-/// A step coprime to `n` near `INTERLEAVE_STEP`, so the permutation is a bijection for any length.
-fn coprime_step(n: usize) -> usize {
-    let mut s = INTERLEAVE_STEP % n.max(1);
-    while s < 2 || gcd(s, n) != 1 {
-        s += 1;
-    }
-    s
-}
+/// The scrambling seed of SYNC (BSCH): the cell is not known yet, so its colour code counts as 0.
+pub const BSCH_SEED: u32 = 3;
 
-fn gcd(a: usize, b: usize) -> usize {
-    if b == 0 { a } else { gcd(b, a % b) }
-}
-
-/// The scrambling seed from the cell's extended colour code. BSCH uses colour code 0 (the default
-/// seed) so the SYNC PDU is readable before the cell identity is known.
-// shortcut: EN 300 392-2 §8.2.5 defines the extended-colour-code derivation and LFSR taps; this mixes
-// MCC/MNC/CC into a 32-bit seed for a reproducible PN sequence, which round-trips but is not the clause.
+/// The scrambling seed from the extended colour code (MCC, MNC, colour code), §8.2.5.2.
 pub fn colour_seed(mcc: u16, mnc: u16, colour_code: u8) -> u32 {
-    if colour_code == 0 {
-        return 0x0003_0000; // default seed for BSCH (any fixed nonzero constant)
-    }
-    let ext = (mcc as u32) << 20 | (mnc as u32) << 6 | colour_code as u32;
-    // Avalanche so neighbouring colour codes give very different sequences.
-    let mut x = ext.wrapping_mul(0x9E37_79B1) ^ 0x5A5A_5A5A;
-    x ^= x >> 15;
-    x | 1
+    let ext = (colour_code as u32 & 0x3F) | (mnc as u32 & 0x3FFF) << 6 | (mcc as u32 & 0x3FF) << 20;
+    ext << 2 | BSCH_SEED
 }
 
-/// XOR a block with the PN sequence from `seed` (a Galois LFSR). Self-inverse, so the same call both
-/// scrambles (type-4 → type-5) and descrambles (type-5 → type-4).
+/// The scrambling sequence: a 32-stage Fibonacci LFSR with taps 32 26 23 22 16 12 11 10 8 7 5 4 2 1.
+pub fn scrambler(seed: u32) -> impl Iterator<Item = bool> {
+    const TAPS: [u32; 14] = [32, 26, 23, 22, 16, 12, 11, 10, 8, 7, 5, 4, 2, 1];
+    let mut lfsr = seed;
+    std::iter::repeat_with(move || {
+        let bit = TAPS.iter().fold(0, |a, &t| a ^ (lfsr >> (32 - t))) & 1;
+        lfsr = (lfsr >> 1) | (bit << 31);
+        bit == 1
+    })
+}
+
 pub fn scramble(bits: &[bool], seed: u32) -> Vec<bool> {
-    let mut lfsr = seed | 1;
-    bits.iter()
-        .map(|&b| {
-            // 32-bit maximal-length Galois LFSR (taps 0xA3000000).
-            let out = lfsr & 1 == 1;
-            lfsr >>= 1;
-            if out {
-                lfsr ^= 0xA300_0000;
-            }
-            b ^ out
-        })
-        .collect()
+    bits.iter().zip(scrambler(seed)).map(|(&b, s)| b ^ s).collect()
 }
 
-/// Full type-1 → type-5 encode of one logical block: add CRC + tail, convolutional-encode, puncture,
-/// interleave and scramble. The returned length is deterministic from `type1.len()` and `rate`.
-pub fn encode_block(type1: &[bool], rate: Rate, seed: u32) -> Vec<bool> {
+/// Descrambles soft bits: a scrambling 1 flips the sign.
+pub fn descramble(soft: &[f32], seed: u32) -> Vec<f32> {
+    soft.iter().zip(scrambler(seed)).map(|(&v, s)| if s { -v } else { v }).collect()
+}
+
+/// Full type-1 → type-5 encode of one logical block.
+pub fn encode_block(type1: &[bool], kind: BlockKind, seed: u32) -> Vec<bool> {
+    debug_assert_eq!(type1.len(), kind.type1);
     let mut type2 = type1.to_vec();
-    let crc = crc16(type1);
+    let crc = !crc16(type1);
     type2.extend((0..16).map(|i| (crc >> (15 - i)) & 1 == 1));
-    type2.extend([false; 4]); // tail
-    let type3 = puncture(&conv_encode(&type2), rate);
-    let type4 = interleave(&type3);
-    scramble(&type4, seed)
+    type2.extend([false; 4]);
+    scramble(&interleave(&puncture(&conv_encode(&type2)), kind.a), seed)
 }
 
-/// The on-air (type-5) length for a `type1_len`-bit block at `rate`.
-pub fn type5_len(type1_len: usize, rate: Rate) -> usize {
-    let type2 = type1_len + 16 + 4;
-    match rate {
-        Rate::Mother => type2 * 4,
-        Rate::R23 => type2 * 4 * 3 / 8,
+/// Full type-5 (soft) → type-1 decode. `None` when the CRC fails (noise, or another cell's code).
+pub fn decode_block(type5: &[f32], kind: BlockKind, seed: u32) -> Option<Vec<bool>> {
+    let type2_len = kind.type1 + 16 + 4;
+    let type3 = deinterleave(&descramble(type5, seed), kind.a);
+    let type2 = viterbi(&depuncture(&type3, type2_len), type2_len);
+    (crc16(&type2[..kind.type1 + 16]) == CRC_OK).then(|| type2[..kind.type1].to_vec())
+}
+
+/// Reed-Muller (30,14) generator, the 16 parity columns of each row (§8.2.3.2); the code is systematic.
+const RM_GEN: [u16; 14] = [
+    0b1001101101100000,
+    0b0010110111100000,
+    0b1111110000100000,
+    0b1110000000111100,
+    0b1001100000111010,
+    0b0101010000110110,
+    0b0010110000101110,
+    0b1111111111011111,
+    0b1000001100111001,
+    0b0100001010110101,
+    0b0010000110101101,
+    0b0001001001110011,
+    0b0000100101101011,
+    0b0000010011100111,
+];
+
+/// The 30-bit RM codeword of 14 info bits (MSB first: info bits, then parity).
+pub fn rm_encode(info: u16) -> u32 {
+    let parity = (0..14).filter(|i| info >> (13 - i) & 1 == 1).fold(0u16, |p, i| p ^ RM_GEN[i]);
+    (info as u32 & 0x3FFF) << 16 | parity as u32
+}
+
+/// The AACH (broadcast block): ACCESS-ASSIGN's 14 bits, RM-coded and scrambled to 30 type-5 bits.
+pub fn encode_aach(info: u16, seed: u32) -> Vec<bool> {
+    let cw = rm_encode(info);
+    scramble(&(0..30).map(|i| cw >> (29 - i) & 1 == 1).collect::<Vec<_>>(), seed)
+}
+
+/// Decodes an AACH by picking the nearest codeword (soft correlation over all 2^14); `None` when even
+/// that one is more than 3 hard bit errors away (the code corrects 3).
+pub fn decode_aach(soft: &[f32], seed: u32) -> Option<u16> {
+    let s = descramble(soft, seed);
+    let hard = s.iter().fold(0u32, |a, &v| a << 1 | (v > 0.0) as u32);
+    if rm_encode((hard >> 16) as u16) == hard {
+        return Some((hard >> 16) as u16); // already a codeword: the usual case
     }
-}
-
-/// Full type-5 → type-1 decode. Returns `None` if the CRC fails (a bad or enciphered block).
-pub fn decode_block(type5: &[bool], type1_len: usize, rate: Rate, seed: u32) -> Option<Vec<bool>> {
-    let type2_len = type1_len + 16 + 4;
-    let type4 = scramble(type5, seed);
-    let type3 = deinterleave(&type4);
-    let soft = depuncture(&type3, rate, type2_len);
-    let type2 = viterbi(&soft, type2_len);
-    let info = &type2[..type1_len];
-    let got = (0..16).fold(0u16, |a, i| (a << 1) | type2[type1_len + i] as u16);
-    (crc16(info) == got).then(|| info.to_vec())
+    let (info, _) = (0..1u16 << 14)
+        .map(|info| {
+            let cw = rm_encode(info);
+            (info, s.iter().enumerate().map(|(i, &v)| if cw >> (29 - i) & 1 == 1 { v } else { -v }).sum::<f32>())
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    ((rm_encode(info) ^ hard).count_ones() <= 3).then_some(info)
 }
 
 #[cfg(test)]
@@ -264,40 +237,56 @@ mod tests {
             .collect()
     }
 
+    fn soft(b: &[bool]) -> Vec<f32> {
+        b.iter().map(|&b| if b { 1.0 } else { -1.0 }).collect()
+    }
+
     #[test]
     fn crc_detects_single_flip() {
         let b = bits(1, 124);
-        let c = crc16(&b);
         let mut bad = b.clone();
         bad[50] ^= true;
-        assert_ne!(crc16(&bad), c, "a flipped bit must change the CRC");
+        assert_ne!(crc16(&bad), crc16(&b));
     }
 
+    /// Every block kind round-trips; type-5 lengths are the on-air sizes 120 / 216 / 432.
     #[test]
-    fn block_round_trips_clean() {
-        for len in [60, 124, 268] {
-            let t1 = bits(len as u64, len);
-            let t5 = encode_block(&t1, Rate::R23, 0x1234_5678);
-            assert_eq!(t5.len(), type5_len(len, Rate::R23));
-            let back = decode_block(&t5, len, Rate::R23, 0x1234_5678).expect("clean decode");
-            assert_eq!(back, t1, "len {len} round-trips");
+    fn blocks_round_trip_and_correct_errors() {
+        for (kind, on_air) in [(BSCH, 120), (HALF, 216), (FULL, 432)] {
+            let t1 = bits(kind.type1 as u64, kind.type1);
+            let seed = colour_seed(250, 13, 44);
+            let mut t5 = encode_block(&t1, kind, seed);
+            assert_eq!(t5.len(), on_air);
+            for i in [5, on_air - 9] {
+                t5[i] ^= true;
+            }
+            assert_eq!(decode_block(&soft(&t5), kind, seed), Some(t1), "{on_air}");
+            assert!(decode_block(&soft(&t5), kind, colour_seed(250, 13, 45)).is_none(), "wrong colour code");
         }
     }
 
+    /// The extended colour code lands in bits 2..31 of the seed; the BSCH uses colour code 0.
     #[test]
-    fn mother_code_corrects_one_error() {
-        let t1 = bits(9, 80);
-        let t5 = encode_block(&t1, Rate::Mother, 0xABCD);
-        let mut errd = t5.clone();
-        errd[30] ^= true; // one channel error
-        let back = decode_block(&errd, 80, Rate::Mother, 0xABCD).expect("corrects one error");
-        assert_eq!(back, t1);
+    fn scrambling_seed_layout() {
+        assert_eq!(colour_seed(0, 0, 0), BSCH_SEED);
+        assert_eq!(colour_seed(250, 13, 44), (44 | 13 << 6 | 250 << 20) << 2 | 3);
     }
 
     #[test]
-    fn wrong_seed_fails_crc() {
-        let t1 = bits(3, 124);
-        let t5 = encode_block(&t1, Rate::R23, 0x1111);
-        assert!(decode_block(&t5, 124, Rate::R23, 0x2222).is_none(), "wrong scramble → CRC fails");
+    fn interleaver_is_a_permutation() {
+        let x: Vec<u16> = (0..432).collect();
+        let y = interleave(&x, 103);
+        assert_eq!(y[103], 0, "bit 1 goes to position 1 + a");
+        assert_eq!(deinterleave(&y, 103), x);
+    }
+
+    #[test]
+    fn aach_corrects_three_errors() {
+        let seed = colour_seed(238, 1000, 5);
+        let mut b = encode_aach(0x3123, seed);
+        for i in [1, 14, 28] {
+            b[i] ^= true;
+        }
+        assert_eq!(decode_aach(&soft(&b), seed), Some(0x3123));
     }
 }

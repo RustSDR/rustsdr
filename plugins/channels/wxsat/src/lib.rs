@@ -412,8 +412,8 @@ mod tests {
                 let (mut i, mut q) = (0.0, 0.0);
                 for m in (c - 6).max(0)..(c + 7).min(sym.len() as i64) {
                     let s = sym[m as usize];
-                    i += s.0 * demod::rrc(t - m as f32, 0.6);
-                    q += s.1 * demod::rrc(t - m as f32 - qd, 0.6);
+                    i += s.0 * sdr_dsp::rrc(t - m as f32, 0.6);
+                    q += s.1 * sdr_dsp::rrc(t - m as f32 - qd, 0.6);
                 }
                 let ph = TAU * offset_hz * k as f32 / rate as f32;
                 Complex32::new(i, q) * Complex32::from_polar(1.0, ph)

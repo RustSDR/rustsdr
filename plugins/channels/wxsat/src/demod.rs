@@ -4,29 +4,9 @@
 
 use num_complex::Complex32;
 use sdr_dsp::Fir;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
-/// Root-raised-cosine taps, `sps` samples per symbol, `span` symbols each side, unit DC gain.
-pub fn rrc_taps(sps: f32, alpha: f32, span: f32) -> Vec<f32> {
-    let half = (span * sps).ceil() as i32;
-    let mut taps: Vec<f32> = (-half..=half).map(|i| rrc(i as f32 / sps, alpha)).collect();
-    let sum: f32 = taps.iter().sum();
-    taps.iter_mut().for_each(|t| *t /= sum);
-    taps
-}
-
-/// Root-raised-cosine impulse response at `t` symbols.
-pub fn rrc(t: f32, a: f32) -> f32 {
-    if t.abs() < 1e-6 {
-        return 1.0 - a + 4.0 * a / PI;
-    }
-    if ((4.0 * a * t).abs() - 1.0).abs() < 1e-4 {
-        let x = PI / (4.0 * a);
-        return a / 2f32.sqrt() * ((1.0 + 2.0 / PI) * x.sin() + (1.0 - 2.0 / PI) * x.cos());
-    }
-    ((PI * t * (1.0 - a)).sin() + 4.0 * a * t * (PI * t * (1.0 + a)).cos())
-        / (PI * t * (1.0 - (4.0 * a * t).powi(2)))
-}
+use sdr_dsp::rrc_taps;
 
 /// Proportional and integral gains of a second-order loop with noise bandwidth `bn`
 /// (per update) and damping 0.707.
