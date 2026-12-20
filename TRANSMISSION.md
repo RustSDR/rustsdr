@@ -54,6 +54,40 @@ up to 20 MS/s. Earlier RustSDR notes raised these TX ideas (all would need the g
 FreeDV voice beacon, JS8/FT8 HF transmit (through an upconverter/amp), ATV (analog TV) transmit, and
 SSTV. None are built: RustSDR uses the HackRF for receive only.
 
+## References for transmitting later
+
+Transmitting may be added to RustSDR later. Until it is decided, nothing here is built; this lists the open-source
+projects to start from, what each transmits, what it needs and what the law says. The list comes from the
+"supported open-source projects and software" of an AD9361 transmit-capable board (openwifi, srsRAN, Open5G-PHY,
+gps-sdr-sim; GNU Radio, SDR#, SDRangel, Matlab Simulink, Gqrx, STASAGEN, DragonOS, SigDigger). STASAGEN, described
+only as "a signal generator framework for testing", could not be found. What these projects offer for *receive* is in
+[docs/open-source-survey.md](docs/open-source-survey.md).
+
+Everything here stays research only, under the TRANSMISSION.md stance and its gate. **Transmitting GNSS or cellular
+signals over the air without authorisation is illegal in essentially every country**, and so is running a Wi-Fi or
+cellular base station outside licence-exempt rules. A licence to experiment does not cover jamming or spoofing.
+
+| Item | What it transmits | Hardware it needs | License | Legal note | Receive-only use? |
+|---|---|---|---|---|---|
+| **openwifi** | A full Wi-Fi AP or station (802.11a/g/n, 2.4 and 5 GHz) running as a normal Linux network interface. | Zynq + AD9361 boards (ZC706/ZedBoard + FMCOMMS, ADRV9361, ANTSDR/E310, Neptune SDR …). Not HackRF. | AGPL-3.0 | Wi-Fi bands are licence-exempt only for certified equipment within power, DFS (radar detection at 5 GHz) and spectrum-mask limits. An unfiltered or unconformant SDR transmitter is not certified. Its research features (CSMA off, custom timing, injection) can break those rules and disturb other users. Treat it as lab or shielded-box use. | Yes. Its monitor mode and CSI/IQ capture are receive-only, but they run on the board, not in RustSDR. |
+| **srsRAN 4G / srsRAN Project → OCUDU** | LTE eNB and 5G NR gNB (base stations); the srsUE stack also transmits uplink. | USRP B2xx/X3xx/N3xx, bladeRF, LimeSDR, AD9361 boards. Usually a GPSDO for timing. Commercial UEs need a programmable SIM. | 4G AGPL-3.0. OCUDU BSD-3-Clause style. | **Illegal over the air on cellular bands without a spectrum licence or test permit.** Use RF cables with attenuators, a shielded box, or licensed test spectrum only. Interferes with public mobile networks and emergency calls. | Yes: cell search, MIB/SIB decoding and the measurement tools (covered by the cellular agent and `cellscan`). |
+| **Open5G-PHY** (catkira/open5G_phy) | UE-side 5G NR lower PHY. The repo is mainly receive (SSB sync, PBCH); its transmit parts are partial. | Zynq + AD9361 FPGA. | AGPL-3.0 | As for cellular: no over-the-air transmit without authorisation. | Its receive chain is FPGA only and archived. Nothing to use. |
+| **gps-sdr-sim** | Simulated GPS L1 C/A constellation as an IQ file, which a TX SDR (HackRF, bladeRF, Pluto, USRP) replays. | Any TX SDR. A TCXO or external clock is advised. | MIT | **GPS spoofing over the air is illegal and dangerous**: it can mislead aircraft, ships, telecom timing and every receiver nearby. The only acceptable setups are: (a) conducted into a single receiver through coax with heavy attenuation (and a DC block for active-antenna bias), or (b) inside an RF-shielded enclosure. Both still need local rules checked. Never radiate. | **Yes, the main use for RustSDR:** offline IQ files for testing the GNSS decoder (Part 1 note), with no RF at all. |
+| **GNU Radio** | Anything a flow graph builds: modulators for most modes, gr-dtv DVB-T/T2/S2 and ATSC transmitters, gr-ieee802-11 TX, gr-lora_sdr TX, and more. | Any TX SDR (USRP, HackRF, bladeRF, Pluto, LimeSDR). | GPL-3.0 | Each mode falls under the licence rules of its band. Amateur modes need an amateur licence and the right band. Broadcast, cellular and GNSS modes are illegal over the air without authorisation. | Yes: the receive blocks are reference material (Part 1). |
+| **SDRangel** | 23 TX channels: AM, NFM, WFM, SSB, ATV, DATV (DVB-S/S2), FreeDV, M17, digital voice (moddse), packet/APRS, AIS, PSK31, RTTY, radio paging, ChirpChat/LoRa, Meshtastic, Meshcore, 802.15.4, file and UDP sources. Also `cellulartx` plus the **Cellular feature: analogue cellular base stations** (NMT-450/900, AMPS, TACS) that phones register on. | HackRF, LimeSDR, PlutoSDR, bladeRF, USRP, AD9361 boards. | GPL-3.0 | Amateur modes (FreeDV, M17, PSK31, RTTY, packet, DATV, ATV) are legal only for licensed amateurs on their bands. **AIS, pager, Meshtastic outside SRD rules and the cellular base stations are illegal over the air without authorisation.** AIS TX can endanger ships. | Yes, its RX plugins (Part 1 note). The FreeDV, M17 and PSK31 modulators would be the natural references if TRANSMISSION.md's licensed-amateur path ever widens. |
+| **Gqrx** | Nothing (receive only). | — | GPL-3.0 | — | Receive only. |
+| **SDR#** | Nothing (receive only). | — | proprietary | — | Receive only. |
+| **SigDigger** | Nothing (receive and analysis). | — | LGPL-3.0 | — | Receive only. |
+| **DragonOS** | Bundles transmit tools: OpenBTS and YateBTS (GSM base stations), HackRF GPS sim, rpitx-type tools, GNU Radio and SDRangel TX. | Various. | Mixed | The GSM BTS and GPS sim tools are **illegal over the air without authorisation**. Same cable or shield rule as above. | Mostly receive tools (Part 1). |
+| **Matlab Simulink** | Waveform generation for any standard (toolboxes), sent to radios through vendor support packages. | Pluto, USRP, AD9361 boards. | Proprietary | Same band rules as GNU Radio. | Interop through SigMF files only. |
+| **STASAGEN** | Unknown; described as a "signal generator framework for testing". | — | unknown | Treat it like any signal generator: cable or shielded box only, unless operating under a licence on the band. | Unknown. |
+
+- **Never, even later:** transmitting cellular (srsRAN/OCUDU, OpenBTS/YateBTS, SDRangel Cellular) or GNSS
+  (gps-sdr-sim) signals over the air. gps-sdr-sim is used only to write IQ *files* that test the GNSS receiver offline.
+- **Likely first, if amateur transmit is widened:** SDRangel's FreeDV, M17 and PSK31 modulators (GPL-3.0), under the
+  gate above.
+- **Not relevant:** openwifi is an FPGA access point, not something RustSDR would run.
+
 ## Legitimate alternatives that need no transmitter
 - **Loopback/offline testing:** feed synthesised IQ into the receive path (the demo device and the
   file source already do this) to exercise decoders without any RF.

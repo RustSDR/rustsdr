@@ -42,6 +42,16 @@ their own devices (wM-Bus and Z-Wave per device, Meshtastic/MeshCore channel key
 never guesses, derives or bundles a key. Everything else (TETRA TEA, encrypted digital
 voice, GSM) is flagged, stays silent and is never decoded.
 
+Three things are never built, whatever another open-source decoder does:
+
+- **No decryption with a publicly known or maker-wide key.** Examples are Zigbee's default
+  trust-centre link key and a meter maker's fixed descrambling key (Diehl IZAR). These would
+  open every network or meter in range, not only your own.
+- **No rolling codes.** Codes from car keys, garage doors and remotes are never stored, replayed,
+  predicted or recovered. A remote's fixed ID and which button was pressed may be shown.
+- **No transmitting** beyond the one path in [TRANSMISSION.md](TRANSMISSION.md), until that is
+  decided separately.
+
 Identities and positions are hidden or coarsened on purpose: people, radios and nodes show
 as per-session labels (*SSI #N*, *Node #N*, *BT #N*) or salted hashes, and positions
 are rounded to about 1 km.

@@ -60,6 +60,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 ## 2. Decoders
 
+- [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first. Most urgent: Meteor-M LRPT needs NRZ-M differential decoding (the live satellites use it); DRM needs the real ES 201 980 tables (SDRangel `modemdrm`); TETRA needs real tables (osmo-tetra); every decoder still unchecked on a real recording gets one from the survey's list.
+- [ ] Missing decoders from the survey: LoRa APRS (433.775 MHz), LTE cell info (PCI/MIB), COSPAS-SARSAT 406 MHz, cubesat telemetry (gr-satellites), Inmarsat aero, MDC1200/FleetSync and MPT1327, DAB SPI/EPG and TII, RDS extras (redsea), 868 MHz FSK weather sensors (rtl_433).
 - [ ] YSF data and GPS frames.
 - [ ] DMR confirmed data; DMR rate 1 data.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).

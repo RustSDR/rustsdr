@@ -111,6 +111,8 @@ RustSDR stands on the shoulders of these projects. Their feature sets, manuals a
 | [rtl-sdr / librtlsdr](https://github.com/osmocom/rtl-sdr) | Steve Markgraf, osmocom and contributors | GPL-2.0-or-later | Hardware behaviour, documented as a clean-room spec (docs/specs/) |
 | [HackRF / libhackrf](https://github.com/greatscottgadgets/hackrf) | Michael Ossmann, Great Scott Gadgets and contributors | libhackrf: BSD-3-Clause (tools: GPL-2.0) | USB protocol reference for the HackRF driver |
 
+[docs/open-source-survey.md](docs/open-source-survey.md) compares every RustSDR decoder with the open-source decoders for the same signals and lists what to port next.
+
 All names are trademarks of their respective owners. RustSDR is not affiliated with or endorsed by any of these projects.
 
 **How the licenses fit together**
