@@ -3,7 +3,7 @@
 Everything RustSDR does, feature by feature. Install and quick start are in the [README](../README.md).
 
 - [The desktop app](#the-desktop-app): first start, radios, tuning, calibration, converters, channels, tools
-- [Watching bands](#watching-bands): Monitor, overnight watch, Sweep, drone links, passive radar, Bluetooth and Wi-Fi
+- [Watching bands](#watching-bands): Survey (band monitor, overnight watch, room sweep), drone links, passive radar, Bluetooth and Wi-Fi
 - [Decoders](#decoders): digital voice, trunking, DECT, radiosondes, GSM, DRM, GNSS, TETRA, STD-C, ADS-B, Remote ID
 - [Satellites and passes](#satellites-and-passes)
 - [Identifying signals](#identifying-signals): the Identify tab, licence registers, space weather
@@ -14,6 +14,22 @@ Everything RustSDR does, feature by feature. Install and quick start are in the 
 - [The browser build and WebUSB](#the-browser-build-and-webusb)
 
 ## The desktop app
+
+### Finding your way
+
+The rail on the left has the six areas:
+
+- **📻 Listen**: the spectrum and waterfall. The side panel has 🔌 Sources, 📡 Radio, 🎧 Receivers and
+  🔊 Sound (mode, filter, squelch).
+- **🔍 Decode**: the decoders, in the side panel; what one decodes shows in its 🔍 Decoded tab.
+- **🔬 Identify**: what a signal is (measure it, likely matches, ask the AI) and the signal database.
+- **🛡 Survey**: what is around you (🔎 Room, 📌 Places, 📶 Band monitor, 💻 This computer).
+- **🗺 Map**: where things are (aircraft, ships, stations, balloons, drones, your GPS fix) and the satellites.
+- **Tools ⏷**: passive radar, transcripts, the antenna calculator, the schedule, decryption keys and settings.
+
+Clicking Listen or Decode again hides the side panel. Views open as tabs above the main area, under a strip
+of the spectrum; ⬈ *Pop out* puts one in its own window. Calibrating the radio (FM stations, a known signal,
+a phone mast or GPS) is under 📡 Radio › *Calibrate…*.
 
 ### First start
 

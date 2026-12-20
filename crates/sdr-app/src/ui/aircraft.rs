@@ -326,20 +326,19 @@ impl App {
             map.memory
                 .center_at(lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap()));
         }
-        ui.horizontal(|ui| {
-            let status = if sat {
-                "The selected satellite: where it is now (white), its path (pink) and the area that can hear it (green).".to_string()
-            } else if planes.is_empty() {
-                if self.rig.adsb.is_some() {
-                    "Listening… aircraft appear when they are in range (up to a few hundred km with a good antenna).".to_string()
-                } else {
-                    "Layers: APRS stations, mesh nodes, ships (AIS), weather balloons (radiosondes) and drones (Remote ID). Start Aircraft (ADS-B) in the Decode tab to add planes.".to_string()
-                }
+        // Wraps: a long line would widen the tab past the screen and push the location's Set off it.
+        let status = if sat {
+            "The selected satellite: where it is now (white), its path (pink) and the area that can hear it (green).".to_string()
+        } else if planes.is_empty() {
+            if self.rig.adsb.is_some() {
+                "Listening… aircraft appear when they are in range (up to a few hundred km with a good antenna).".to_string()
             } else {
-                format!("{} aircraft · {} on the map · {} messages decoded", planes.len(), located.len(), stats_msgs)
-            };
-            ui.label(RichText::new(status).color(theme::TEXT_DIM));
-        });
+                "Layers: APRS stations, mesh nodes, ships (AIS), weather balloons (radiosondes) and drones (Remote ID). Start Aircraft (ADS-B) in the Decode tab to add planes.".to_string()
+            }
+        } else {
+            format!("{} aircraft · {} on the map · {} messages decoded", planes.len(), located.len(), stats_msgs)
+        };
+        ui.add(egui::Label::new(RichText::new(status).color(theme::TEXT_DIM)).wrap());
         new_loc = new_loc.or(Self::location_bar(ui, map, my_loc));
         ui.add_space(4.0);
         // Lists on the left, the map on the right.

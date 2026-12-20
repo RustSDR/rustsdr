@@ -42,20 +42,12 @@ impl Tabs {
     }
 }
 
-/// The main views, always in the tab bar (key, label). Other tool views add a tab when opened.
-const MAIN: &[(&str, &str)] = &[
-    ("decoded", "🔍  Decoded"),
-    ("aircraft", "🗺  Map"),
-    ("sweep", "🛡  Survey"),
-    ("identify", "🔬  Identify"),
+/// Views used now and then: in the rail's Tools menu, a tab only while open (key, label).
+const TOOLS: &[(&str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
-    ("radar", "📡  Radar"),
+    ("radar", "📡  Passive radar"),
     #[cfg(not(target_arch = "wasm32"))]
     ("transcript", "💬  Transcript"),
-];
-
-/// Views used now and then: in the Tools menu, a tab only while open.
-const TOOLS: &[(&str, &str)] = &[
     ("antenna", "📐  Antenna"),
     ("schedule", "🕑  Schedule"),
     ("keys", "🔑  Decryption keys"),
@@ -133,11 +125,9 @@ impl App {
         self.windows.insert(key, st);
     }
 
-    /// 📻 Spectrum, the main views and any open tool views; ✖ closes a view, ⬈ pops it out.
+    /// 📻 Spectrum and the views that are open; ✖ closes a view, ⬈ pops it out.
     pub(crate) fn main_tab_bar(&mut self, ui: &mut egui::Ui) {
-        let tab = |ui: &mut egui::Ui, on: bool, enabled: bool, label: &str| {
-            ui.add_enabled(enabled, egui::Button::selectable(on, label))
-        };
+        let tab = |ui: &mut egui::Ui, on: bool, label: &str| ui.add(egui::Button::selectable(on, label));
         let close = |ui: &mut egui::Ui| {
             theme::named(
                 ui.add(egui::Button::new(egui::RichText::new("✖").small()).frame(false))
@@ -149,61 +139,25 @@ impl App {
         // Wraps onto a second row rather than pushing tabs (and their ✖) off screen.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            if tab(ui, self.tabs.active.is_none(), true, "📻  Spectrum")
+            if tab(ui, self.tabs.active.is_none(), "📻  Spectrum")
                 .on_hover_text("The full spectrum and waterfall")
                 .clicked()
             {
                 self.tabs.active = None;
             }
-            for &(key, label) in MAIN {
-                let open = self.tabs.list.iter().any(|t| t.0 == key);
-                let (can, why) = self.can_open(key);
-                let r = tab(ui, self.tabs.active == Some(key), open || can, label)
-                    .on_disabled_hover_text(why);
-                if r.clicked() {
-                    if open {
-                        // Clicking the tab in front again goes back to the spectrum.
-                        self.tabs.active = (self.tabs.active != Some(key)).then_some(key);
-                    } else {
-                        self.open_view(key);
-                    }
-                }
-                if open && close(ui) {
-                    self.tabs.close = Some(key);
-                }
-                ui.add_space(6.0);
-            }
-            let mut pick = None;
-            ui.menu_button("Tools ⏷", |ui| {
-                for &(key, label) in TOOLS {
-                    if ui.button(label).clicked() {
-                        pick = Some(key);
-                        ui.close();
-                    }
-                }
-            })
-            .response
-            .on_hover_text("Antenna calculator, background schedule, decryption keys and settings");
-            if let Some(key) = pick {
-                if self.tabs.list.iter().any(|t| t.0 == key) {
-                    self.tabs.active = Some(key);
-                } else {
-                    self.open_view(key);
-                }
-            }
-            ui.add_space(6.0);
-            let tools: Vec<(&'static str, String)> = self
-                .tabs
-                .list
-                .iter()
-                .filter(|t| !MAIN.iter().any(|m| m.0 == t.0))
-                .cloned()
-                .collect();
-            if !tools.is_empty() {
+            let open: Vec<(&'static str, String)> = self.tabs.list.clone();
+            if !open.is_empty() || self.rig.dec.running.is_some() {
                 ui.separator();
             }
-            for (key, title) in tools {
-                if tab(ui, self.tabs.active == Some(key), true, &title).clicked() {
+            // While a decoder runs, what it decodes is one click away even after its tab was closed.
+            if self.rig.dec.running.is_some() && !open.iter().any(|t| t.0 == "decoded") && tab(ui, false, "🔍  Decoded").clicked() {
+                self.open_view("decoded");
+            }
+            for (key, title) in open {
+                // Clicking the tab in front again goes back to the spectrum.
+                // The decoder's own name is on the tab's view; the tab keeps one short name.
+                let title = if key == "decoded" { "🔍  Decoded".to_string() } else { title };
+                if tab(ui, self.tabs.active == Some(key), &title).clicked() {
                     self.tabs.active = (self.tabs.active != Some(key)).then_some(key);
                 }
                 if close(ui) {
@@ -227,11 +181,29 @@ impl App {
         });
     }
 
-    /// Whether a main view's tab can open now, and why not.
-    fn can_open(&self, key: &str) -> (bool, &'static str) {
-        match key {
-            "decoded" => (self.rig.dec.running.is_some(), "Start a decoder first (the Decode tab on the left)"),
-            _ => (true, ""),
+    /// Shows a view: brings its tab forward, or opens it (its tab appears when it next draws).
+    pub(crate) fn go_to(&mut self, key: &str) {
+        match self.tabs.list.iter().find(|t| t.0 == key) {
+            Some(t) => self.tabs.active = Some(t.0),
+            None => self.open_view(key),
+        }
+    }
+
+    /// The rail's Tools menu.
+    pub(crate) fn tools_menu(&mut self, ui: &mut egui::Ui) {
+        let mut pick = None;
+        ui.menu_button("Tools ⏷", |ui| {
+            for &(key, label) in TOOLS {
+                if ui.button(label).clicked() {
+                    pick = Some(key);
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Passive radar, transcripts, the antenna calculator, background schedule, decryption keys and settings");
+        if let Some(key) = pick {
+            self.go_to(key);
         }
     }
 

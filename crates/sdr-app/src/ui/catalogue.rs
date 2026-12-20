@@ -45,7 +45,6 @@ const DOCS: &[(&str, &str)] = &[
     ("aprs", include_str!("../../../../docs/decoders/aprs.md")),
     ("atv", include_str!("../../../../docs/decoders/atv.md")),
     ("ble_adv", include_str!("../../../../docs/decoders/ble_adv.md")),
-    ("cellscan", include_str!("../../../../docs/decoders/cellscan.md")),
     ("cw", include_str!("../../../../docs/decoders/cw.md")),
     ("dab", include_str!("../../../../docs/decoders/dab.md")),
     ("dect", include_str!("../../../../docs/decoders/dect.md")),

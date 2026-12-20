@@ -2944,29 +2944,64 @@ impl App {
         }
     }
 
-    /// The row under the top bar: the side panel's tabs.
-    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+    /// The left rail: where to go. Spectrum and Decode pick what the side panel shows (click the
+    /// one in front again to hide the panel); Identify, Survey and Map open their tab; Tools lists
+    /// the views used now and then.
+    fn rail(&mut self, ui: &mut egui::Ui) {
         use crate::ui::settings::SideTab;
-        ui.horizontal_centered(|ui| {
+        let decode = self.side_tab == SideTab::Decode;
+        let shown = !self.side_hidden;
+        let active = self.tabs.active;
+        let item = |ui: &mut egui::Ui, on: bool, label: &str, tip: &str| {
+            ui.add(egui::Button::selectable(on, RichText::new(label).size(14.0)).min_size(Vec2::new(ui.available_width(), 34.0)))
+                .on_hover_text(tip)
+                .clicked()
+        };
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if item(ui, !decode && active.is_none(), "📻 Listen", "The spectrum and waterfall; the side panel has the radio, its receivers and what you hear. Click again to hide the side panel.") {
+            self.side_hidden = !decode && shown && active.is_none();
+            if decode {
+                self.side_tab = SideTab::Listen;
+            }
+            self.tabs.active = None;
+        }
+        if item(ui, decode, "🔍 Decode", "Turn signals into data: pick a decoder in the side panel; what it decodes shows in its Decoded tab. One decoder runs at a time. Click again to hide the side panel.") {
+            self.side_hidden = decode && shown;
+            self.side_tab = SideTab::Decode;
+        }
+        for (key, label, tip) in [
+            ("identify", "🔬 Identify", "What is this signal? Measure it, see its likely matches, ask the AI, or browse the signal database."),
+            ("sweep", "🛡 Survey", "What is around you: sweep a room, compare with a place's normal, watch a band (or Bluetooth and Wi-Fi), and what this computer gives off."),
+            ("aircraft", "🗺 Map", "Where things are: aircraft, ships, stations, balloons, drones and your GPS fix, or the satellites and their passes."),
+        ] {
+            if item(ui, active == Some(key), label, tip) {
+                self.go_to(key);
+            }
+        }
+        ui.separator();
+        self.tools_menu(ui);
+    }
+
+    /// The radio's own tabs at the top of the side panel: sources, radio, receivers, listening.
+    fn radio_tabs(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::settings::SideTab;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             let n = self.rigs.len();
             let sources = if n > 1 { format!("🔌 Sources ({n})") } else { "🔌 Sources".into() };
             for (tab, label, tip) in [
                 (SideTab::Sources, sources, "The radios and recordings that are open: switch between them, close one, or add another. All of them keep receiving in the background."),
                 (SideTab::Radio, "📡 Radio".to_string(), "The radio hardware: gain, view width (sample rate), frequency correction and antenna power. Recordings have none of these."),
                 (SideTab::Receivers, "🎧 Receivers (VFO)".to_string(), "The receivers on this source (other radio apps call them VFOs): select, add, remove, transcribe."),
-                (SideTab::Listen, "🔊 Listen".to_string(), "What you hear: mode, filter width, squelch and tuning step for the selected receiver."),
-                (SideTab::Decode, "🔍 Decode".to_string(), "Turn signals into data: aircraft on a map (ADS-B), Morse to text, and \"What is this signal?\". One decoder runs at a time."),
+                (SideTab::Listen, "🔊 Sound".to_string(), "What you hear: mode, filter width, squelch and tuning step for the selected receiver."),
             ] {
-                let on = self.side_tab == tab && !self.side_hidden;
-                let r = ui
-                    .add(egui::Button::selectable(on, label).min_size(Vec2::new(96.0, 26.0)))
-                    .on_hover_text(format!("{tip}\n\nClick the open tab again to hide the panel; click any tab to show it."));
-                if r.clicked() {
-                    self.side_hidden = on;
+                if ui.add(egui::Button::selectable(self.side_tab == tab, label)).on_hover_text(tip).clicked() {
                     self.side_tab = tab;
                 }
             }
         });
+        ui.add_space(6.0);
     }
 
     /// Top of the Radio tab: switch to another open source (or add one) without going to Sources.
@@ -3413,16 +3448,6 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::symmetric(10, 0)),
             )
             .show(ui, |ui| self.top_bar(ui));
-        if self.rigs.len() > 1 || self.rig.device.is_some() {
-            egui::Panel::top("tabs")
-                .exact_size(32.0)
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme::BG)
-                        .inner_margin(egui::Margin::symmetric(10, 0)),
-                )
-                .show(ui, |ui| self.tab_bar(ui));
-        }
         egui::Panel::bottom("status")
             .exact_size(28.0)
             .frame(
@@ -3431,12 +3456,20 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::symmetric(12, 0)),
             )
             .show(ui, |ui| self.status_bar(ui));
+        if self.rigs.len() > 1 || self.rig.device.is_some() {
+            egui::Panel::left("rail")
+                .exact_size(116.0)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(8, 0)))
+                .show(ui, |ui| self.rail(ui));
+        }
         if (self.rigs.len() > 1 || self.rig.device.is_some()) && !self.side_hidden {
             egui::Panel::left("side")
                 .default_size(300.0)
                 .resizable(true)
                 .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(14))
                 .show(ui, |ui| {
+                    self.radio_tabs(ui);
                     // The decoder search stays at the top while the catalogue scrolls.
                     if self.side_tab == crate::ui::settings::SideTab::Decode && self.selected_channel().is_some() {
                         theme::search_field(ui, &mut self.decoder_search, "Search decoders: a name, band or MHz", "Search decoders");

@@ -70,8 +70,8 @@ fn run_for(h: &mut Harness<'static, App>, ms: u64) {
 /// Opens the Survey tab on its Band monitor page.
 fn open_band_monitor(h: &mut Harness<'static, App>) {
     use egui_kittest::kittest::Queryable;
-    assert!(wait_until(h, |h| h.query_by_label("🛡  Survey").is_some()), "no Survey tab");
-    h.get_by_label("🛡  Survey").click();
+    assert!(wait_until(h, |h| h.query_by_label("🛡 Survey").is_some()), "no Survey in the rail");
+    h.get_by_label("🛡 Survey").click();
     assert!(wait_until(h, |h| h.query_by_label("📶 Band monitor").is_some()), "no Band monitor page");
     h.get_by_label("📶 Band monitor").click();
     run_for(h, 100);
@@ -179,7 +179,7 @@ fn vfo_can_be_removed() {
     let removes = |h: &Harness<'static, App>| h.query_all_by_label("Remove receiver").count();
     // VFO remove buttons appear once there are two VFOs.
     assert!(
-        wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()),
+        wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()),
         "demo did not open"
     );
     h.get_by_label("🎧 Receivers (VFO)").click();
@@ -253,7 +253,7 @@ fn type_a_frequency() {
     use eframe::egui::{Event, Key, Modifiers};
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()));
     h.get_by_label("🎧 Receivers (VFO)").click();
     assert!(
         wait_until(&mut h, |h| h
@@ -334,7 +334,7 @@ fn demo_card_click_and_pause() {
         n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Try the demo")
     })
     .click();
-    let opened = wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some());
+    let opened = wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some());
     if !opened || h.query_by_label_contains("Pause display").is_none() {
         panic!(
             "opened={opened}; pause={:?} resume={:?}",
@@ -380,7 +380,7 @@ fn channels_open_as_a_tab() {
             .map(|n| n.rect().width())
     };
     let w = search(&h).expect("the Channels tab shows its search field");
-    assert!(w > 1000.0, "search field {w}: the tab does not fill the main area");
+    assert!(w > 850.0, "search field {w}: the tab does not fill the main area");
     save(&mut h, "channels_tab");
     h.get_by_label("📻  Spectrum").click();
     run_for(&mut h, 300);
@@ -404,7 +404,7 @@ fn analyse_signal() {
     })
     .click();
     assert!(
-        wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()),
+        wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()),
         "demo did not open"
     );
     assert!(
@@ -579,7 +579,7 @@ fn space_tap_and_space_drag() {
     })
     .click();
     assert!(wait_until(&mut h, |h| h
-        .query_by_label("🔊 Listen")
+        .query_by_label("🔊 Sound")
         .is_some()));
     run_for(&mut h, 300);
     let (running, _) = h.state().running_and_view();
@@ -640,7 +640,7 @@ fn space_tap_and_space_drag() {
 fn transcribe_button_leads_to_model_settings() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()));
     h.get_by_label("🎧 Receivers (VFO)").click();
     assert!(wait_until(&mut h, |h| h
         .query_by_label("Transcribe")
@@ -1203,8 +1203,8 @@ fn zwave_and_meters_on_the_demo() {
 fn location_on_the_map_and_satellites_apart() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("🗺  Map").is_some()), "no Map tab");
-    h.get_by_label("🗺  Map").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("🗺 Map").is_some()), "no Map in the rail");
+    h.get_by_label("🗺 Map").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Type your location").is_some()), "no location field");
     assert!(h.query_by_label("Satellite").is_none(), "satellites on the stations map");
     h.get_by_label("Type your location").click();
@@ -1247,7 +1247,7 @@ fn calibration_finds_the_demo_offset() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
     assert!(
-        wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()),
+        wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()),
         "demo did not open"
     );
     h.state_mut()
@@ -2119,9 +2119,8 @@ fn unknown_pattern_detail() {
 fn radar_one_radio_echo_test() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
-    assert!(wait_until(&mut h, |h| h.query_by_label("📡  Radar").is_some()), "no radar tab");
     run_for(&mut h, 1000);
-    h.get_by_label("📡  Radar").click();
+    open_tool(&mut h, "📡  Passive radar");
     run_for(&mut h, 300);
     // Every setting explains itself.
     assert!(h.query_by_label_contains("Longer finds weaker echoes").is_some(), "no explanation under the listening time");
@@ -2142,9 +2141,8 @@ fn radar_one_radio_echo_test() {
 fn radar_finds_a_gsm_mast() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
-    assert!(wait_until(&mut h, |h| h.query_by_label("📡  Radar").is_some()), "no radar tab");
     run_for(&mut h, 1000);
-    h.get_by_label("📡  Radar").click();
+    open_tool(&mut h, "📡  Passive radar");
     run_for(&mut h, 300);
     h.get_by_label("Transmitter kind").click();
     run_for(&mut h, 100);
@@ -2237,7 +2235,7 @@ fn type_digits_and_pick_a_mode() {
     use eframe::egui::{Event, Key, Modifiers};
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()));
     h.get_by_label("🎧 Receivers (VFO)").click();
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("100.2000 MHz").is_some()), "demo receiver");
     let key = |h: &mut Harness<'static, App>, key| {
@@ -2273,7 +2271,7 @@ fn a_frequency_out_of_range_is_refused() {
     use eframe::egui::{Event, Key, Modifiers};
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()));
     h.get_by_label("🎧 Receivers (VFO)").click();
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("100.2000 MHz").is_some()), "demo receiver");
     // "Hz" next to the readout opens the typed entry.
@@ -2312,8 +2310,8 @@ fn sweep_room_and_compare_with_normal() {
     std::fs::write(db.join("signal.json"), r#"{"pageid":"1","title":"Everywhere beacon","frequency":[{"value":0},{"value":6000000000}]}"#).unwrap();
     std::fs::write(dir.join("sigid").join("version"), "v1").unwrap();
     h.state_mut().set_sigid_home(dir.clone());
-    assert!(wait_until(&mut h, |h| h.query_by_label("🛡  Survey").is_some()), "no Survey tab");
-    h.get_by_label("🛡  Survey").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("🛡 Survey").is_some()), "no Survey in the rail");
+    h.get_by_label("🛡 Survey").click();
     run_for(&mut h, 200);
     h.get_by_label("🔎  Sweep this room").click();
     let flagged = (0..4).any(|_| wait_until(&mut h, |h| labels_with(h, &["142.3", "continuous carrier in an odd band"]) > 0));
@@ -2575,8 +2573,7 @@ fn search_saved_transcripts() {
     .unwrap();
     let mut h = harness(Some("demo"));
     h.state_mut().set_transcripts_dir(dir.clone());
-    assert!(wait_until(&mut h, |h| h.query_by_label("💬  Transcript").is_some()), "no Transcript tab");
-    h.get_by_label("💬  Transcript").click();
+    open_tool(&mut h, "💬  Transcript");
     run_for(&mut h, 300);
     h.get_by_label("Include saved days").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Tower, ready for departure").is_some() && h.query_by_label("Kom ind").is_some()), "saved lines not listed");
@@ -2594,8 +2591,8 @@ fn search_saved_transcripts() {
 fn own_emissions_screen_test() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
-    assert!(wait_until(&mut h, |h| h.query_by_label("🛡  Survey").is_some()), "no Survey tab");
-    h.get_by_label("🛡  Survey").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("🛡 Survey").is_some()), "no Survey in the rail");
+    h.get_by_label("🛡 Survey").click();
     run_for(&mut h, 300);
     // The Room page first; the others one click away.
     assert!(h.query_by_label("🔎  Sweep this room").is_some() && h.query_by_label("🔲  Test the screen").is_none(), "not on the Room page");
@@ -2662,7 +2659,7 @@ fn antenna_build_spec() {
 fn scheduled_decoding_starts_and_restores() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()), "demo did not open");
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
     run_for(&mut h, 300);
     let before = h.state().centre_and_offset();
     h.state_mut().schedule_job_now("ft8");
@@ -2907,7 +2904,7 @@ fn meshtastic_reads_with_the_public_channel_key() {
 fn calibration_on_fm_stations_needs_no_frequency() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Listen").is_some()), "demo did not open");
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
     h.state_mut().set_device_settings(serde_json::json!({ "ppm": 10 }));
     h.get_by_label("📡 Radio").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Calibrate…").is_some()), "no Calibrate button");
