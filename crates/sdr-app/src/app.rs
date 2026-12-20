@@ -603,6 +603,33 @@ impl App {
         self.selected_channel().map(|c| (format!("{:?}", c.settings.mode), c.settings.bandwidth_hz))
     }
 
+    /// Plugin events so far by kind: how many and the latest (UI tests check each decoder).
+    #[doc(hidden)]
+    pub fn event_kinds(&self) -> std::collections::BTreeMap<String, (usize, serde_json::Value)> {
+        self.rig.dec.kinds.clone()
+    }
+
+    /// The Decode tab's decoders, and the lines the running one has listed, newest first.
+    #[doc(hidden)]
+    pub fn decoder_ids() -> Vec<&'static str> {
+        crate::ui::decoders::DECODERS.iter().map(|d| d.id).collect()
+    }
+
+    /// Picks the band whose label contains `part` on a decoder's card.
+    #[doc(hidden)]
+    pub fn choose_band(&mut self, id: &str, part: &str) {
+        if let Some(d) = crate::ui::decoders::def(id)
+            && let Some(i) = d.bands().iter().position(|b| b.0.contains(part))
+        {
+            self.rig.dec.band.insert(d.id, i);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn decoded_lines(&self) -> Vec<String> {
+        self.rig.dec.log.iter().map(|l| l.1.clone()).collect()
+    }
+
     /// Starts a decoder by id, or stops the running one with `None`.
     #[doc(hidden)]
     pub fn run_decoder(&mut self, id: Option<&str>) {
@@ -864,6 +891,17 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         self.mcp_event(&ev);
         if let Event::Plugin(p) = &ev {
+            // The latest of each kind, but a picture's first only (its pixels are large).
+            let big = p.payload.get("pixels_b64").is_some() || p.payload.get("data_b64").is_some();
+            match self.rig.dec.kinds.get_mut(&p.kind) {
+                Some(n) => {
+                    n.0 += 1;
+                    if !big {
+                        n.1 = p.payload.clone();
+                    }
+                }
+                None => _ = self.rig.dec.kinds.insert(p.kind.clone(), (1, p.payload.clone())),
+            }
             self.presence_observe(&p.kind, &p.payload);
             if p.kind == "digital" {
                 self.trunk_event(p.source, &p.payload);

@@ -520,6 +520,8 @@ pub(crate) struct DecoderState {
     pub cal: Value,
     /// Last `lora_heard` event: packets found, damaged, unreadable headers, other networks.
     pub lora: Value,
+    /// Plugin events heard by kind: how many, and the latest (a picture's first).
+    pub kinds: BTreeMap<String, (usize, Value)>,
     /// ACARS log filter: registration, flight or ICAO address.
     pub filter: String,
     /// RTTY text so far, and what the decoder found (speed, shift).

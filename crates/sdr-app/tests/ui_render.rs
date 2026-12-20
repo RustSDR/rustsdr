@@ -2921,3 +2921,67 @@ fn calibration_on_fm_stations_needs_no_frequency() {
     });
     assert!(waiting, "GPS section not waiting for a fix");
 }
+
+/// Every decoder on the demo radio, started from the Decode tab as a user would: each must
+/// decode something on its first band. Prints what each one heard, for a look by eye.
+/// `cargo test --release -p sdr-app --test ui_render every_decoder -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn every_decoder_decodes_on_the_demo_radio() {
+    let only = std::env::var("RUSTSDR_DECODERS").ok();
+    let mut ids: Vec<&str> = App::decoder_ids();
+    ids.push("adsb");
+    ids.retain(|id| only.as_deref().is_none_or(|o| o.split(',').any(|x| x == *id)));
+    let secs = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let status = |k: &str| k.ends_with("_status") || matches!(k, "lora_heard" | "ism_raw" | "level" | "rds" | "mpx");
+    let report: Vec<(String, bool)> = std::thread::scope(|sc| {
+        let jobs: Vec<_> = ids
+            .iter()
+            .map(|&id| {
+                sc.spawn(move || {
+                    let mut h = harness(Some("demo"));
+                    run_for(&mut h, 1000);
+                    let before = h.state().event_kinds();
+                    // The demo has no Meteor LRPT signal; its APT picture is on the card's third band.
+                    if id == "wxsat" {
+                        h.state_mut().choose_band(id, "NOAA APT");
+                    }
+                    // Without a receiver the first start adds one, as on the Decode tab.
+                    h.state_mut().run_decoder(Some(id));
+                    run_for(&mut h, 1000);
+                    h.state_mut().run_decoder(Some(id));
+                    let new = |h: &Harness<'static, App>| {
+                        h.state().event_kinds().into_iter().filter(|(k, (n, _))| !status(k) && before.get(k).is_none_or(|b| b.0 < *n)).collect::<Vec<_>>()
+                    };
+                    let t = std::time::Instant::now();
+                    // WSPR decodes once per 2-minute period, after the transmission ends.
+                    while t.elapsed().as_secs() < 300 && new(&h).is_empty() {
+                        run_for(&mut h, 500);
+                    }
+                    run_for(&mut h, secs("RUSTSDR_AFTER_S", 4) * 1000);
+                    let heard = new(&h);
+                    let mut out = format!("== {id} after {:.0} s: {}\n", t.elapsed().as_secs_f32(), if heard.is_empty() { "NOTHING DECODED" } else { "ok" });
+                    for (k, (n, mut p)) in h.state().event_kinds() {
+                        // Long lists (constellations, pulse trains) hide the rest of the line.
+                        if let Some(o) = p.as_object_mut() {
+                            o.retain(|_, v| v.as_array().is_none_or(|a| a.len() <= 12));
+                        }
+                        let mut s = p.to_string();
+                        s.truncate(s.char_indices().nth(260).map_or(s.len(), |c| c.0));
+                        out += &format!("   {k} ×{n}: {s}\n");
+                    }
+                    for l in h.state().decoded_lines().iter().take(6) {
+                        out += &format!("   | {l}\n");
+                    }
+                    (out, !heard.is_empty())
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().unwrap()).collect()
+    });
+    for (r, _) in &report {
+        println!("{r}");
+    }
+    let failed: Vec<&str> = report.iter().zip(&ids).filter(|(r, _)| !r.1).map(|(_, id)| *id).collect();
+    assert!(failed.is_empty(), "decoded nothing: {failed:?}");
+}
