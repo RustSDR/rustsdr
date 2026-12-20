@@ -47,17 +47,47 @@ pub struct Settings {
 
 /// What we know about one aircraft. Serialized as the `aircraft` event payload.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Aircraft {
-    /// ICAO 24-bit address, hex.
+    /// ICAO 24-bit address, hex; "~" first for a TIS-B/ADS-R address that is not an ICAO one.
     pub icao: String,
     pub callsign: Option<String>,
     pub altitude_ft: Option<i32>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
+    /// Ground speed (kt) and true track.
     pub speed_kt: Option<f64>,
     pub track_deg: Option<f64>,
     pub vrate_fpm: Option<i32>,
     pub squawk: Option<u16>,
+    pub on_ground: bool,
+    /// "TIS-B" or "ADS-R" when a ground station relays it; none for the aircraft's own ADS-B.
+    pub source: Option<String>,
+    /// Heading (magnetic from Comm-B, true or magnetic from ADS-B).
+    pub heading_deg: Option<f64>,
+    pub ias_kt: Option<f64>,
+    pub tas_kt: Option<f64>,
+    pub mach: Option<f64>,
+    pub roll_deg: Option<f64>,
+    /// Altitude, pressure setting (hPa) and heading selected on the autopilot, and its modes.
+    pub sel_alt_ft: Option<i32>,
+    pub baro_hpa: Option<f64>,
+    pub sel_heading_deg: Option<f64>,
+    pub autopilot: Option<String>,
+    pub emergency: Option<String>,
+    /// Latest ACAS resolution advisory.
+    pub acas_ra: Option<String>,
+    /// Wind and static air temperature measured by the aircraft (BDS 4,4).
+    pub wind_kt: Option<f64>,
+    pub wind_deg: Option<f64>,
+    pub temp_c: Option<f64>,
+    /// ADS-B version and position quality: accuracy (NACp), integrity (NIC) and source integrity (SIL).
+    pub adsb_version: Option<u8>,
+    pub nac_p: Option<u8>,
+    pub nic: Option<u8>,
+    pub sil: Option<u8>,
+    /// Comm-B registers read from its replies, e.g. "4,0".
+    pub commb: Vec<String>,
     pub messages: u32,
     /// Seconds since this aircraft was last heard (0 when the event is sent).
     pub age_s: f64,
@@ -81,12 +111,16 @@ impl RxChannelPlugin for AdsbPlugin {
     }
 }
 
+#[derive(Default)]
 struct Track {
     a: Aircraft,
     last_s: f64,
     even: Option<((u32, u32), f64)>,
     odd: Option<((u32, u32), f64)>,
     dirty: bool,
+    /// BDS 1,7 capability map and how many times in a row it was heard.
+    caps: (u32, u32),
+    nic_a: bool,
 }
 
 pub struct Adsb {
@@ -202,6 +236,8 @@ impl Adsb {
         let df = field(&bits, 0, 5);
         let rem = crc_remainder(&bits);
         match df {
+            // DF18 TIS-B/ADS-R management and reserved formats carry no aircraft.
+            18 if matches!(field(&bits, 5, 3), 4 | 7) => None,
             17 | 18 => {
                 if rem != 0 {
                     let k = self.syndromes.iter().position(|s| *s == rem)?;
@@ -220,30 +256,67 @@ impl Adsb {
         }
     }
 
+    /// What is known about an aircraft, to read its Comm-B replies.
+    fn known(&self, icao: u32) -> modes::Known {
+        self.tracks.get(&icao).map_or_else(Default::default, |t| modes::Known {
+            speed_kt: t.a.speed_kt,
+            track_deg: t.a.track_deg,
+            heading_deg: t.a.heading_deg,
+            tas_kt: t.a.tas_kt,
+            ias_kt: t.a.ias_kt,
+            mach: t.a.mach,
+            caps: (t.caps.1 >= 2).then_some(t.caps.0),
+        })
+    }
+
     fn update(&mut self, bits: &[u8], icao: u32) {
-        let info: Info = modes::decode(bits, icao);
+        let info: Info = modes::decode_with(bits, icao, &self.known(icao));
         let now = self.now_s;
         let receiver = self.settings.receiver;
-        let t = self.tracks.entry(icao).or_insert_with(|| Track { a: Aircraft { icao: format!("{icao:06X}"), ..Default::default() }, last_s: now, even: None, odd: None, dirty: true });
+        // Non-ICAO TIS-B/ADS-R addresses get a track of their own.
+        let key = icao | (info.non_icao as u32) << 24;
+        let name = if info.non_icao { format!("~{icao:06X}") } else { format!("{icao:06X}") };
+        let t = self.tracks.entry(key).or_insert_with(|| Track { a: Aircraft { icao: name, ..Default::default() }, last_s: now, dirty: true, ..Default::default() });
         t.last_s = now;
         t.dirty = true;
         t.a.messages += 1;
         let a = &mut t.a;
-        if info.callsign.is_some() {
-            a.callsign = info.callsign;
+        macro_rules! keep {
+            ($($f:ident),*) => { $( if info.$f.is_some() { a.$f = info.$f.clone(); } )* };
         }
-        if info.altitude_ft.is_some() {
-            a.altitude_ft = info.altitude_ft;
+        keep!(callsign, altitude_ft, squawk, speed_kt, track_deg, vrate_fpm, heading_deg, ias_kt, tas_kt, mach, roll_deg, sel_alt_ft, baro_hpa, sel_heading_deg, autopilot, acas_ra, wind_kt, wind_deg, temp_c, adsb_version, nac_p, sil);
+        if matches!(field(bits, 0, 5), 17 | 18) {
+            a.source = info.source.map(Into::into);
         }
-        if info.squawk.is_some() {
-            a.squawk = info.squawk;
+        if let Some(g) = info.on_ground {
+            a.on_ground = g;
         }
-        if info.speed_kt.is_some() {
-            a.speed_kt = info.speed_kt;
-            a.track_deg = info.track_deg;
+        if let Some(e) = &info.emergency {
+            a.emergency = (!e.is_empty()).then(|| e.clone());
         }
-        if info.vrate_fpm.is_some() {
-            a.vrate_fpm = info.vrate_fpm;
+        if let Some(b) = info.bds.filter(|b| !a.commb.iter().any(|x| x == b)) {
+            a.commb.push(b.into());
+            a.commb.sort();
+        }
+        if let Some(c) = info.caps {
+            t.caps = if t.caps.0 == c { (c, t.caps.1 + 1) } else { (c, 1) };
+        }
+        if let Some(n) = info.nic_a {
+            t.nic_a = n;
+        }
+        if let Some((tc, nic_b)) = info.pos_tc {
+            t.a.nic = modes::nic(tc, t.nic_a, nic_b);
+        }
+        if let Some((odd, lat, lon)) = info.cpr.filter(|_| info.surface) {
+            // Ground traffic is near the receiver: one surface frame decodes against the aircraft's own
+            // last fix or the receiver position.
+            // shortcut: no surface fix without either, add an even/odd global decode if that matters.
+            let own = t.a.lat.zip(t.a.lon);
+            if let Some((la, lo)) = own.or(receiver).map(|r| modes::cpr_local(odd, (lat, lon), r, true)) {
+                t.a.lat = Some(la);
+                t.a.lon = Some(lo);
+            }
+            return;
         }
         if let Some((odd, lat, lon)) = info.cpr {
             if odd {
@@ -256,7 +329,7 @@ impl Adsb {
             // latitude zone (~180 NM), less than the receiver can hear. It only rejects far global fixes.
             let own = t.a.lat.zip(t.a.lon);
             let fix = match (own, t.even, t.odd) {
-                (Some(r), ..) => Some(modes::cpr_local(odd, (lat, lon), r)),
+                (Some(r), ..) => Some(modes::cpr_local(odd, (lat, lon), r, false)),
                 (None, Some((e, te)), Some((o, to))) if (te - to).abs() < 10.0 => {
                     modes::cpr_global(e, o, odd).filter(|&p| receiver.is_none_or(|r| approx_km(r, p) < MAX_RANGE_KM))
                 }
@@ -415,6 +488,80 @@ mod tests {
         b[60] ^= 1;
         let planes = run(2_400_000.0, &[&modes::to_hex(&b)]);
         assert_eq!(planes[0].callsign.as_deref(), Some("KLM1023"));
+    }
+
+    /// Aircraft seen, and how many of them have each field set.
+    fn summary(planes: &[Aircraft]) -> String {
+        let mut n: std::collections::BTreeMap<String, usize> = Default::default();
+        for a in planes {
+            for (k, v) in serde_json::to_value(a).unwrap().as_object().unwrap() {
+                if !v.is_null() && v != false && v != &serde_json::json!([]) {
+                    *n.entry(k.clone()).or_default() += 1;
+                }
+            }
+        }
+        format!("{} aircraft; with each field: {n:?}", planes.len())
+    }
+
+    /// antirez dump1090 `testfiles/modes1.bin` (8-bit IQ at 2 MS/s):
+    /// `RUSTSDR_MODES1_BIN=path cargo test -p sdr-ch-adsb real_modes1_recording -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_modes1_recording() {
+        let raw = std::fs::read(std::env::var("RUSTSDR_MODES1_BIN").expect("RUSTSDR_MODES1_BIN")).unwrap();
+        let iq: Vec<Complex32> = raw.as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i as f32 - 127.5, q as f32 - 127.5) / 128.0).collect();
+        let mut ch = Adsb::new(Settings::default(), 2_000_000.0);
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(16_384) {
+            ch.process(c, &mut out);
+        }
+        ch.process(&vec![Complex32::default(); 600_000], &mut out);
+        let mut seen: HashMap<String, Aircraft> = HashMap::new();
+        for e in out.events.iter().filter(|e| e.kind == "aircraft") {
+            let a: Aircraft = serde_json::from_value(e.payload.clone()).unwrap();
+            seen.insert(a.icao.clone(), a);
+        }
+        let planes: Vec<Aircraft> = seen.into_values().collect();
+        println!("{} messages; {}", ch.good, summary(&planes));
+        for a in &planes {
+            println!("{a:?}");
+        }
+        assert!(ch.good > 0);
+    }
+
+    /// Real messages as `*hex;` lines (rsadsb/adsb_deku `libadsb_deku/tests/lax-messages.txt`):
+    /// `RUSTSDR_ADSB_AVR=path cargo test -p sdr-ch-adsb real_avr_messages -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_avr_messages() {
+        let text = std::fs::read_to_string(std::env::var("RUSTSDR_ADSB_AVR").expect("RUSTSDR_ADSB_AVR")).unwrap();
+        // Recorded near Los Angeles airport.
+        let mut ch = Adsb::new(Settings { receiver: Some((33.94, -118.41)) }, 2_000_000.0);
+        let (mut lines, mut used) = (0, 0);
+        let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+        for l in text.lines() {
+            let hex = l.trim().trim_start_matches('*').trim_end_matches(';');
+            if hex.len() != 14 && hex.len() != 28 {
+                continue;
+            }
+            lines += 1;
+            if let Some((bits, icao)) = ch.check(modes::from_hex(hex)) {
+                used += 1;
+                let i = modes::decode_with(&bits, icao, &ch.known(icao));
+                let df = field(&bits, 0, 5);
+                let kind = match (df, i.bds, i.source) {
+                    (20 | 21, Some(b), _) => format!("BDS {b}"),
+                    (20 | 21, None, _) => "Comm-B not read".into(),
+                    (17 | 18, _, s) => format!("{} TC {}", s.unwrap_or("ADS-B"), field(&bits, 32, 5)),
+                    _ => format!("DF{df}"),
+                };
+                *kinds.entry(kind).or_default() += 1;
+                ch.update(&bits, icao);
+            }
+        }
+        let planes: Vec<Aircraft> = ch.tracks.values().map(|t| t.a.clone()).collect();
+        println!("{used} of {lines} messages used: {kinds:?}\n{}", summary(&planes));
+        assert!(used > 0);
     }
 
     #[test]

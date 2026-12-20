@@ -393,10 +393,14 @@ impl App {
                             let logs = self.rig.dec.log.iter().chain(self.rigs.iter().flatten().flat_map(|r| r.dec.log.iter()));
                             let msgs = crate::ui::decoders::acars_for(logs, &p.a.icao, p.a.callsign.as_deref());
                             ui.label(format!(
-                                "ICAO {}{}{}{}\nClick for its details and to show it on the map",
+                                "ICAO {}{}{}{}{}\nClick for its details and to show it on the map",
                                 p.a.icao,
                                 p.a.squawk.map(|s| format!(" · squawk {s:04}")).unwrap_or_default(),
                                 p.a.vrate_fpm.map(|v| format!(" · {v:+} ft/min")).unwrap_or_default(),
+                                [p.a.emergency.as_ref().map(|e| format!("\nEmergency: {e}")), p.a.acas_ra.as_ref().map(|r| format!("\nACAS RA: {r}")), p.a.source.as_ref().map(|s| format!("\nRelayed by {s}"))]
+                                    .into_iter()
+                                    .flatten()
+                                    .collect::<String>(),
                                 if msgs.is_empty() { String::new() } else { format!("\nLatest ACARS:\n{}", msgs.join("\n")) }
                             ));
                         });
@@ -447,6 +451,33 @@ impl App {
                     rows.push(("Ground speed", opt(a.speed_kt.map(|v| format!("{v:.0} kt ({:.0} km/h)", v * 1.852)))));
                     rows.push(("Track", opt(a.track_deg.map(|v| format!("{v:.0}°")))));
                     rows.push(("Climb", opt(a.vrate_fpm.map(|v| format!("{v:+} ft/min")))));
+                    // Mode S EHS / ADS-B extras: only the ones this aircraft sent.
+                    let air = [a.ias_kt.map(|v| format!("IAS {v:.0} kt")), a.tas_kt.map(|v| format!("TAS {v:.0} kt")), a.mach.map(|v| format!("Mach {v:.2}"))];
+                    let air: Vec<String> = air.into_iter().flatten().collect();
+                    let wind = a.wind_kt.zip(a.wind_deg).map(|(s, d)| format!("{d:.0}° {s:.0} kt")).into_iter().chain(a.temp_c.map(|t| format!("{t:.1} °C")));
+                    let wind: Vec<String> = wind.collect();
+                    let quality = [a.adsb_version.map(|v| format!("ADS-B v{v}")), a.nac_p.map(|v| format!("NACp {v}")), a.nic.map(|v| format!("NIC {v}")), a.sil.map(|v| format!("SIL {v}"))];
+                    let quality: Vec<String> = quality.into_iter().flatten().collect();
+                    for (k, v) in [
+                        ("Emergency", a.emergency.clone()),
+                        ("ACAS RA", a.acas_ra.clone()),
+                        ("Relayed by", a.source.as_ref().map(|s| format!("{s} ground station"))),
+                        ("On the ground", a.on_ground.then(|| "yes".to_string())),
+                        ("Heading", a.heading_deg.map(|v| format!("{v:.0}°"))),
+                        ("Airspeed", (!air.is_empty()).then(|| air.join(" · "))),
+                        ("Roll", a.roll_deg.map(|v| format!("{v:+.0}°"))),
+                        ("Selected altitude", a.sel_alt_ft.map(|v| format!("{v} ft"))),
+                        ("Selected heading", a.sel_heading_deg.map(|v| format!("{v:.0}°"))),
+                        ("Pressure setting", a.baro_hpa.map(|v| format!("{v:.1} hPa"))),
+                        ("Autopilot", a.autopilot.clone()),
+                        ("Wind, temperature", (!wind.is_empty()).then(|| wind.join(" · "))),
+                        ("Position quality", (!quality.is_empty()).then(|| quality.join(" · "))),
+                        ("Comm-B registers", (!a.commb.is_empty()).then(|| a.commb.join(" "))),
+                    ] {
+                        if let Some(v) = v {
+                            rows.push((k, v));
+                        }
+                    }
                     rows.push(("Position", opt(a.lat.zip(a.lon).map(|(la, lo)| crate::ui::location::format(la, lo)))));
                     if let (Some(home), Some(pos)) = (my_loc, a.lat.zip(a.lon)) {
                         rows.push(("From you", format!("{:.1} km", crate::ui::decoders::distance_km(home, pos))));
@@ -750,6 +781,8 @@ fn instruments_body(ui: &mut egui::Ui, a: &Aircraft, traffic: &[(f64, f64, bool)
         }
         facts.push(crate::ui::location::format(pos.0, pos.1));
     }
+    facts.extend(a.emergency.as_ref().map(|e| format!("emergency: {e}")));
+    facts.extend(a.on_ground.then(|| "on the ground".to_string()));
     facts.push(format!("heard {:.0} s ago", seen_s.max(0.0)));
     ui.label(RichText::new(facts.join("   ·   ")).color(theme::TEXT_DIM));
     ui.add_space(10.0);

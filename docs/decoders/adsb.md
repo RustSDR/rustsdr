@@ -19,7 +19,13 @@ Everything is on **1090 MHz**. In Denmark you see traffic to and from Copenhagen
 
 ## What you will see in RustSDR
 
-Starting the decoder brings up the 🗺 Map tab, with a list of aircraft beside the map. The list gives each aircraft's flight number (or its ICAO address if no call sign has been sent), altitude in feet, speed in knots and seconds since it was last heard. Hover for the squawk code and climb rate. A pin marks aircraft with a known position. Click an aircraft to centre the map on it; *Follow* keeps it centred as it moves, and *Cockpit* opens its altitude, speed, track and climb as instruments in a tab of its own. The map also shows ships, APRS stations, mesh radios, drones and the space station.
+Starting the decoder brings up the 🗺 Map tab, with a list of aircraft beside the map. The list gives each aircraft's flight number (or its ICAO address if no call sign has been sent), altitude in feet, speed in knots and seconds since it was last heard. Hover for the squawk code, climb rate and any emergency. A pin marks aircraft with a known position. Click an aircraft to centre the map on it and see its details; *Follow* keeps it centred as it moves, and *Cockpit* opens its altitude, speed, track and climb as instruments in a tab of its own. The map also shows ships, APRS stations, mesh radios, drones and the space station.
+
+The details show more when the aircraft sends it:
+
+- **From radar replies (Mode S EHS, Comm-B).** Most airliners in Europe answer radar questions with extra data: the altitude and pressure setting selected on the autopilot, heading, roll, airspeed (IAS, TAS, Mach) and climb rate, and sometimes wind and temperature. The replies do not say which kind they are, so RustSDR reads one only when just one kind fits and it agrees with what the aircraft's ADS-B says. The registers read are listed under *Comm-B registers*.
+- **From ADS-B.** Aircraft on the ground (taxiing at the airport), airspeed and heading, emergency state (medical, minimum fuel, no radio …), collision-avoidance advisories (ACAS RA), autopilot settings and modes, and the ADS-B version and position quality (NACp, NIC, SIL). Ground positions need your location in the settings, or an earlier airborne position of the same aircraft.
+- **Relayed traffic.** In some countries ground stations repeat traffic on 1090 MHz: *TIS-B* (from radar) and *ADS-R* (from other ADS-B links). These are marked *Relayed by*. A relayed aircraft without an ICAO address is shown with a `~` before its number.
 
 ## Scan
 
