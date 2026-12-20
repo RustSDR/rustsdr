@@ -77,7 +77,7 @@ const DOCS: &[(&str, &str)] = &[
 ];
 
 /// The tab key of the decoder page.
-const PAGE: &str = "decoder_page";
+pub(crate) const PAGE: &str = "decoder_page";
 
 impl PartialEq for Card {
     fn eq(&self, other: &Self) -> bool {

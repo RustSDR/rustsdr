@@ -25,7 +25,7 @@ The rail on the left has the six areas:
 - **🔬 Identify**: what a signal is (measure it, likely matches, ask the AI) and the signal database.
 - **🛡 Survey**: what is around you (🔎 Room, 📌 Places, 📶 Band monitor, 💻 This computer).
 - **🗺 Map**: where things are (aircraft, ships, stations, balloons, drones, your GPS fix) and the satellites.
-- **Tools ⏷**: passive radar, transcripts, the antenna calculator, the schedule, decryption keys and settings.
+- **Tools**: passive radar, transcripts, the antenna calculator, the schedule and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail.
 
 Clicking Listen or Decode again hides the side panel. Views open as tabs above the main area, under a strip
 of the spectrum; ⬈ *Pop out* puts one in its own window. Calibrating the radio (FM stations, a known signal,

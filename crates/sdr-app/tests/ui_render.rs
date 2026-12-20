@@ -80,9 +80,7 @@ fn open_band_monitor(h: &mut Harness<'static, App>) {
 /// Opens a view from the Tools menu in the main tab bar.
 fn open_tool(h: &mut Harness<'static, App>, label: &str) {
     use egui_kittest::kittest::Queryable;
-    assert!(wait_until(h, |h| h.query_by_label("Tools ⏷").is_some()), "no Tools menu");
-    h.get_by_label("Tools ⏷").click();
-    assert!(wait_until(h, |h| h.query_by_label(label).is_some()), "no {label} in Tools");
+    assert!(wait_until(h, |h| h.query_by_label(label).is_some()), "no {label} in the rail");
     h.get_by_label(label).click();
     run_for(h, 200);
 }
@@ -114,6 +112,18 @@ fn render_screens() {
     let mut h = harness(Some("demo"));
     run_for(&mut h, 3000);
     save(&mut h, "demo");
+
+    use egui_kittest::kittest::Queryable;
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 300);
+    save(&mut h, "decode");
+    h.get_by_label("🗺 Map").click();
+    run_for(&mut h, 500);
+    save(&mut h, "map");
+    h.get_by_label("🔊 Sound").click();
+    h.get_by_label("📻 Listen").click();
+    run_for(&mut h, 300);
+    save(&mut h, "sound");
 }
 
 #[test]
@@ -1180,7 +1190,7 @@ fn zwave_and_meters_on_the_demo() {
 
     // The encrypted demo heat meter is listed under Decryption keys; a short key is refused.
     // (Tests run without audio, which never writes the secrets file.)
-    open_tool(&mut h, "🔑  Decryption keys");
+    open_tool(&mut h, "🔑 Keys");
     let listed = (0..3).any(|_| wait_until(&mut h, |h| h.query_all_by_label("DEM 27182818").count() > 0));
     assert!(listed, "the encrypted meter is not under Decryption keys");
     h.get_by_label("Key DEM 27182818 AES-128 key").click();
@@ -2050,7 +2060,7 @@ fn search_decoders_and_close_settings() {
     run_for(&mut h, 200);
     assert!(h.query_by_label("Start Morse (CW)").is_some(), "not all back after clearing");
 
-    open_tool(&mut h, "⚙  Settings");
+    open_tool(&mut h, "⚙ Settings");
     assert!(h.query_by_label("🎯  Tuning").is_some(), "settings did not open");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "settings");
@@ -2120,7 +2130,7 @@ fn radar_one_radio_echo_test() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
     run_for(&mut h, 1000);
-    open_tool(&mut h, "📡  Passive radar");
+    open_tool(&mut h, "📡 Radar");
     run_for(&mut h, 300);
     // Every setting explains itself.
     assert!(h.query_by_label_contains("Longer finds weaker echoes").is_some(), "no explanation under the listening time");
@@ -2142,7 +2152,7 @@ fn radar_finds_a_gsm_mast() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
     run_for(&mut h, 1000);
-    open_tool(&mut h, "📡  Passive radar");
+    open_tool(&mut h, "📡 Radar");
     run_for(&mut h, 300);
     h.get_by_label("Transmitter kind").click();
     run_for(&mut h, 100);
@@ -2573,7 +2583,7 @@ fn search_saved_transcripts() {
     .unwrap();
     let mut h = harness(Some("demo"));
     h.state_mut().set_transcripts_dir(dir.clone());
-    open_tool(&mut h, "💬  Transcript");
+    open_tool(&mut h, "💬 Transcript");
     run_for(&mut h, 300);
     h.get_by_label("Include saved days").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Tower, ready for departure").is_some() && h.query_by_label("Kom ind").is_some()), "saved lines not listed");
@@ -2629,7 +2639,7 @@ fn own_emissions_screen_test() {
 fn antenna_build_spec() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness_sized(Some("demo"), (1440.0, 1100.0));
-    open_tool(&mut h, "📐  Antenna");
+    open_tool(&mut h, "📐 Antenna");
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("50.0 cm").next().is_some()), "no dipole arm length");
     save(&mut h, "antenna_dipole");
     h.get_by_label("Quarter-wave ground plane").click();
@@ -2665,7 +2675,7 @@ fn scheduled_decoding_starts_and_restores() {
     h.state_mut().schedule_job_now("ft8");
     assert!(wait_until(&mut h, |h| h.state().decoder_running() == Some("ft8")), "job did not start");
     assert!(wait_until(&mut h, |h| h.state().centre_and_offset() != before), "the job did not tune");
-    open_tool(&mut h, "🕑  Schedule");
+    open_tool(&mut h, "🕑 Schedule");
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Running now: FT8").next().is_some()), "no running line");
     run_for(&mut h, 200);
     save(&mut h, "schedule");

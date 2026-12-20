@@ -42,16 +42,16 @@ impl Tabs {
     }
 }
 
-/// Views used now and then: in the rail's Tools menu, a tab only while open (key, label).
-const TOOLS: &[(&str, &str)] = &[
+/// Views used now and then, listed under Tools in the rail; a tab only while open
+/// (key, rail label, full name for the hover text).
+pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
-    ("radar", "📡  Passive radar"),
+    ("radar", "📡 Radar", "Passive radar: see aircraft by their echoes of FM or TV transmitters"),
     #[cfg(not(target_arch = "wasm32"))]
-    ("transcript", "💬  Transcript"),
-    ("antenna", "📐  Antenna"),
-    ("schedule", "🕑  Schedule"),
-    ("keys", "🔑  Decryption keys"),
-    ("settings", "⚙  Settings"),
+    ("transcript", "💬 Transcript", "Transcript: speech from the receivers as text"),
+    ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more"),
+    ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves"),
+    ("keys", "🔑 Keys", "Decryption keys for your own meters and devices"),
 ];
 
 impl App {
@@ -186,24 +186,6 @@ impl App {
         match self.tabs.list.iter().find(|t| t.0 == key) {
             Some(t) => self.tabs.active = Some(t.0),
             None => self.open_view(key),
-        }
-    }
-
-    /// The rail's Tools menu.
-    pub(crate) fn tools_menu(&mut self, ui: &mut egui::Ui) {
-        let mut pick = None;
-        ui.menu_button("Tools ⏷", |ui| {
-            for &(key, label) in TOOLS {
-                if ui.button(label).clicked() {
-                    pick = Some(key);
-                    ui.close();
-                }
-            }
-        })
-        .response
-        .on_hover_text("Passive radar, transcripts, the antenna calculator, background schedule, decryption keys and settings");
-        if let Some(key) = pick {
-            self.go_to(key);
         }
     }
 
