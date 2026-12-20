@@ -264,12 +264,10 @@ error-concealment / frame-loss path rather than stalling.
 - **CELP, HVXC** (speech-only) — deprecated and removed when xHE-AAC was adopted; effectively absent
   on air. **Optional / skip** unless a decoder is handed historical recordings.
 
-### 6.3 Codec-licensing note
-> xHE-AAC (MPEG-D USAC), AAC, HE-AAC and SBR are covered by patents and are normally licensed
-> (Via LA / Fraunhofer and others). This receive-only learning project uses a software decoder, as
-> for the AMBE voice codecs (`docs/specs/ambe.md` §14) and for DAB+ AAC via faad2 (`docs/specs/dab.md`).
-> Some AAC/USAC patents may still be in force in some jurisdictions. Nothing here is a legal opinion.
-> The decoder is used for reception/learning only (see `PURPOSE.md`), never for transmission.
+### 6.3 Codec note
+> xHE-AAC (MPEG-D USAC), AAC, HE-AAC and SBR are decoded in software, as for the AMBE voice codecs
+> (`docs/specs/ambe.md` §14) and for DAB+ AAC via faad2 (`docs/specs/dab.md`). The decoder is used for
+> reception only (see `PURPOSE.md`), never for transmission.
 
 ---
 

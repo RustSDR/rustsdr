@@ -4,7 +4,7 @@
 - **Implementer:** the implementer. Implement from this document, `ambe-tables.md` and `ambe-vectors/` only; never open the reference sources.
 - **Sources:** (all rows also in `KNOWLEDGE.md` § Provenance)
   - mbelib, https://github.com/szechyjs/mbelib, commit `9a04ed5`, ISC. Read: the three codec decoders, the error-correction file, the synthesis file and the constant headers (tables). Its tables were the starting point for `ambe-tables.md`.
-  - mbelib-neo, https://github.com/arancormonk/mbelib-neo, commit `2c67e24`, GPL-2.0-or-later (with ISC upstream parts). Read: the decoder sources, the tone header, `docs/dvsi-parity.md` (measurements against a DVSI AMBE-3000 chip) and `legal/patents.md`. Its encoders were **compiled outside the repo** to produce the test frames (section 15).
+  - mbelib-neo, https://github.com/arancormonk/mbelib-neo, commit `2c67e24`, GPL-2.0-or-later (with ISC upstream parts). Read: the decoder sources, the tone header, `docs/dvsi-parity.md` (measurements against a DVSI AMBE-3000 chip). Its encoders were **compiled outside the repo** to produce the test frames (section 15).
   - JMBE, https://github.com/DSheirer/jmbe, commit `4a4ec40`, GPL-3.0. Read: the AMBE and IMBE frame and parameter classes, the tone enumeration, the legacy synthesizer (it follows TIA-102.BABA equations 105 to 142 closely). Used to cross-check tables and the synthesis.
   - greyfoxsolid/vocoder, https://github.com/greyfoxsolid/vocoder, commit `d519d0c`, GPL-3.0 as a whole (it bundles mbelib from DroidStar under ISC, Pavel Yazev's IMBE vocoder under GPL-3.0-or-later and MMDVMHost tables under GPL-2.0-or-later). Read: `NOTICE.md` (D-STAR constants measured on a DVSI chip), the test program and the Yazev unvoiced synthesis. Its two real-radio prompt files `test/refframes/*.ambe` (G4KLX gateway prompts, GPL-2.0-or-later) were decoded **outside the repo** to validate the deinterleaving, FEC and the D-STAR pitch law; they are not committed.
   - dmrgo, https://github.com/USA-RedDragon/dmrgo (package `v2/vocoder`, https://pkg.go.dev/github.com/USA-RedDragon/dmrgo/v2/vocoder), commit `3f03e03`, MIT. The package holds only the 72-bit AMBE+2 channel coding (interleave rule, Golay, PR mask) and one silence frame; no speech codec. Used to cross-check section 3.
@@ -606,9 +606,8 @@ Start every call from this state. A codec instance belongs to one stream (one DM
 | D-STAR voicing | band rule (6.3) | Optional: DVSI also voices a band when the band 250 Hz above is voiced |
 | Encrypted voice | — | Recommended: mute |
 
-### 14. Patent and licence notes
+### 14. Licence notes
 
-- **Patents.** MBE, IMBE and AMBE are DVSI technology covered by patents. The basic IMBE patents have expired. Some AMBE+2 half-rate patents may still be in force. The mbelib README carries a patent notice. Nothing here is a legal opinion.
 - **Copyright.** This spec is a fresh description in the author's words. No reference code, and no code-shaped pseudocode from it, was copied. Numeric tables are reproduced because they are needed for interoperability; they derive from the TIA standards as transcribed by the sources.
 - **Source licences:**
   - mbelib, dsd, dsd-fme (most files): ISC.
@@ -658,7 +657,7 @@ All files are in `docs/specs/ambe-vectors/`.
 ## Open questions
 
 1. **P25 Phase 2.** The AMBE+2 frame is as in section 3. The burst layout, interleave and scrambling of the 4V/2V bursts are not specified, because there is no decoder in the repo to hook into. Write a separate spec when Phase 2 TDMA is added. **Resolved:** `docs/specs/p25p2.md` covers the bursts; `p25p2.rs` passes each 72-bit frame to `ambe2450` (test `t6_silence_4v` decodes four silence frames from a 4V burst).
-2. **AMBE+2 voicing codebook.** JMBE's rows 1, 3, 11, 13 and 15 differ from mbelib's (used here). No chip measurement settles it. mbelib-neo's patent notes mention that rows 16..31 are all unvoiced in the patent description, which matches both.
+2. **AMBE+2 voicing codebook.** JMBE's rows 1, 3, 11, 13 and 15 differ from mbelib's (used here). No chip measurement settles it. Rows 16..31 are all unvoiced in both.
 3. **AMBE+2 pitch table.** JMBE's f0 entries 20..30, 66..76 and 111..119 differ slightly (under 0.5 %) from mbelib's (used here).
 4. **AMBE+2 erasure classes** (b0 120..123, and 126..127 without the tone signature). Here they mute and reset. mbelib does the same. DVSI may instead play comfort noise. Still open: the implementation mutes and resets as specified (`Parsed::Erasure` in `lib.rs`); DVSI behaviour is unchecked.
 5. **NXDN96 voice.** dsd-fme reports only EHR (AMBE+2) on NXDN96 and has never seen EFR. EFR (full-rate) is not covered. Still open: EHR on NXDN96 decodes (`speech_frames_per_protocol`, synthetic RF); EFR is not implemented.

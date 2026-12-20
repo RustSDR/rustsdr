@@ -355,8 +355,7 @@ Following: grant 0x03 → tune LCN, slot; Terminate 0x0C on that slot or `hang` 
 ---
 
 ## 5. Hytera XPT (extended pseudo trunking) [U throughout]
-Public facts are thin (one decoder notes its first layout came from a Hytera patent); covered here as far as two
-decoders agree. Feature set **0x68** (sometimes 0x08).
+Public facts are thin; covered here as far as two decoders agree. Feature set **0x68** (sometimes 0x08).
 
 ### 5.1 Model
 Repeaters (LCN 1–8 or more; LSN as in §2) share free-repeater information; idle radios sit on their **home
