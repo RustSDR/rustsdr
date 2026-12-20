@@ -7,6 +7,7 @@ pub mod cw;
 pub mod dtmf;
 pub mod geo;
 pub mod ldpc;
+pub mod packet;
 pub mod rds;
 pub mod resample;
 pub mod rs;

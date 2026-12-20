@@ -5057,6 +5057,7 @@ dependencies = [
  "sdr-ch-dmr",
  "sdr-ch-drm",
  "sdr-ch-dvbt",
+ "sdr-ch-flow",
  "sdr-ch-fsk",
  "sdr-ch-ft8",
  "sdr-ch-gnss",
@@ -5286,6 +5287,19 @@ version = "0.1.0"
 dependencies = [
  "num-complex",
  "rustfft",
+ "sdr-core",
+ "sdr-dsp",
+ "sdr-plugin-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sdr-ch-flow"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "sdr-ch-aprs",
  "sdr-core",
  "sdr-dsp",
  "sdr-plugin-api",
@@ -5847,6 +5861,7 @@ dependencies = [
  "sdr-ch-dmr",
  "sdr-ch-drm",
  "sdr-ch-dvbt",
+ "sdr-ch-flow",
  "sdr-ch-fsk",
  "sdr-ch-ft8",
  "sdr-ch-gnss",

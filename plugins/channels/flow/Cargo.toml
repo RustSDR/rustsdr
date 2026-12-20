@@ -1,0 +1,17 @@
+[package]
+name = "sdr-ch-flow"
+description = "Flowgraph channel: runs a graph of DSP blocks (filters, demodulators, bit and packet blocks, probes) on a receiver's IQ."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+sdr-ch-aprs = { path = "../aprs" }
+num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

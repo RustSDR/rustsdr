@@ -1,0 +1,430 @@
+//! The block palette: what each kind is (ports, parameters) and its thin wrapper over `sdr-dsp`.
+
+use crate::{BlockSpec, Buf, PortType};
+use num_complex::Complex32;
+use sdr_core::PluginEvent;
+use sdr_dsp::audio::{Agc, CarrierAgc, DcBlock, Deemphasis, FmDiscriminator};
+use sdr_dsp::packet::{HdlcDeframer, Nrzi, ToneDiscriminator, ZeroCrossingClock};
+use sdr_dsp::{Decimator, Fir, Nco, Resampler, Spectrum};
+use sdr_plugin_api::ChannelOutput;
+use serde_json::json;
+use std::collections::VecDeque;
+
+use PortType::{Bytes, Complex, Packets, Real};
+
+/// The audio rate of "Audio out".
+pub const AUDIO_RATE: f64 = 48_000.0;
+/// Probes send at most this many updates a second, each with at most `PROBE_POINTS` points.
+const PROBE_HZ: f64 = 15.0;
+const PROBE_POINTS: usize = 1024;
+
+/// A number parameter, or a choice when `choices` is not empty (then `default` is the index).
+pub struct Param {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub default: f64,
+    pub range: (f64, f64),
+    pub choices: &'static [&'static str],
+}
+
+pub struct Kind {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub group: &'static str,
+    pub help: &'static str,
+    pub inputs: &'static [PortType],
+    pub outputs: &'static [PortType],
+    pub params: &'static [Param],
+}
+
+const fn num(key: &'static str, label: &'static str, default: f64, lo: f64, hi: f64) -> Param {
+    Param { key, label, default, range: (lo, hi), choices: &[] }
+}
+
+const fn pick(key: &'static str, label: &'static str, choices: &'static [&'static str]) -> Param {
+    Param { key, label, default: 0.0, range: (0.0, 0.0), choices }
+}
+
+const fn kind(
+    id: &'static str,
+    name: &'static str,
+    group: &'static str,
+    help: &'static str,
+    inputs: &'static [PortType],
+    outputs: &'static [PortType],
+    params: &'static [Param],
+) -> Kind {
+    Kind { id, name, group, help, inputs, outputs, params }
+}
+
+/// Palette groups in display order.
+pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Math", "Bits", "Output", "Probes"];
+
+pub const KINDS: &[Kind] = &[
+    kind("iq_in", "Receiver IQ", "Source", "The receiver's IQ, centred on it, decimated to about this rate.", &[], &[Complex], &[num("rate_hz", "Rate (Hz)", 48_000.0, 1_000.0, 2_500_000.0)]),
+    kind("shift", "Frequency shift", "Filters", "Moves a signal at this offset down to the centre.", &[Complex], &[Complex], &[num("freq_hz", "Offset (Hz)", 0.0, -1_250_000.0, 1_250_000.0)]),
+    kind("low_pass", "Low-pass", "Filters", "Keeps ± the cutoff around the centre.", &[Complex], &[Complex], &[num("cutoff_hz", "Cutoff (Hz)", 5_000.0, 10.0, 1_250_000.0), num("taps", "Taps", 65.0, 9.0, 1023.0)]),
+    kind("decimate", "Decimate", "Filters", "Low-pass, then keeps one sample in N.", &[Complex], &[Complex], &[num("factor", "Factor", 2.0, 1.0, 100.0)]),
+    kind("resample", "Resample", "Filters", "Changes the rate of a real signal.", &[Real], &[Real], &[num("rate_hz", "Rate (Hz)", 48_000.0, 100.0, 1_000_000.0)]),
+    kind("dc_block", "DC block", "Filters", "Removes the steady part (an FM offset, an AM carrier).", &[Real], &[Real], &[num("cutoff_hz", "Cutoff (Hz)", 30.0, 0.1, 1_000.0)]),
+    kind("deemphasis", "De-emphasis", "Filters", "FM de-emphasis: 50 µs in Europe, 75 µs in the Americas.", &[Real], &[Real], &[num("tau_us", "Time constant (µs)", 50.0, 1.0, 2_000.0)]),
+    kind("am_demod", "AM demod", "Demod", "Envelope divided by the carrier: the modulation.", &[Complex], &[Real], &[]),
+    kind("fm_demod", "FM demod", "Demod", "Quadrature discriminator; 1.0 out at the deviation.", &[Complex], &[Real], &[num("deviation_hz", "Deviation (Hz)", 5_000.0, 10.0, 200_000.0)]),
+    kind("agc", "AGC", "Demod", "Keeps the level near the target.", &[Real], &[Real], &[num("attack_ms", "Attack (ms)", 2.0, 0.0, 1_000.0), num("decay_ms", "Decay (ms)", 300.0, 1.0, 10_000.0), num("target", "Target", 0.5, 0.01, 1.0)]),
+    kind("squelch", "Squelch", "Demod", "Passes the signal while its power is above the threshold, silence otherwise.", &[Complex], &[Complex], &[num("threshold_db", "Threshold (dBFS)", -60.0, -140.0, 0.0)]),
+    kind("afsk_demod", "AFSK tones", "Demod", "Mark minus space tone strength over one bit (> 0 is mark).", &[Real], &[Real], &[num("mark_hz", "Mark (Hz)", 1_200.0, 10.0, 20_000.0), num("space_hz", "Space (Hz)", 2_200.0, 10.0, 20_000.0), num("baud", "Baud", 1_200.0, 1.0, 100_000.0)]),
+    kind("complex_to", "Complex to real", "Math", "One part of each complex sample.", &[Complex], &[Real], &[pick("part", "Part", &["magnitude", "phase", "real", "imaginary", "power"])]),
+    kind("math", "Math", "Math", "Each sample times, plus, or the absolute value.", &[Real], &[Real], &[pick("op", "Operation", &["multiply", "add", "absolute"]), num("value", "Value", 1.0, -1e6, 1e6)]),
+    kind("moving_average", "Moving average", "Math", "Mean of the last N samples.", &[Real], &[Real], &[num("length", "Length", 8.0, 1.0, 4_096.0)]),
+    kind("clock_recovery", "Clock recovery", "Bits", "One sample per symbol, timed from the zero crossings.", &[Real], &[Real], &[num("baud", "Baud", 1_200.0, 1.0, 100_000.0)]),
+    kind("slicer", "Binary slicer", "Bits", "1 above zero, 0 below.", &[Real], &[Bytes], &[]),
+    kind("nrzi", "NRZI decode", "Bits", "No change = 1, a change = 0.", &[Bytes], &[Bytes], &[]),
+    kind("hdlc", "HDLC deframe", "Bits", "Flags, bit unstuffing and the CRC-16 check; frames out.", &[Bytes], &[Packets], &[]),
+    kind("audio_out", "Audio out", "Output", "Plays the signal (one per graph).", &[Real], &[], &[num("volume", "Volume", 1.0, 0.0, 4.0)]),
+    kind("text_out", "Text out", "Output", "Lists each frame: AX.25 as text, hex or plain text.", &[Packets], &[], &[pick("format", "Format", &["ax25", "hex", "text"])]),
+    kind("scope", "Scope", "Probes", "The signal against time.", &[Real], &[], &[]),
+    kind("spectrum", "Spectrum", "Probes", "Power against frequency.", &[Complex], &[], &[]),
+    kind("constellation", "Constellation", "Probes", "I against Q.", &[Complex], &[], &[]),
+    kind("eye", "Eye", "Probes", "Two-symbol traces on top of each other.", &[Real], &[], &[num("baud", "Baud", 1_200.0, 1.0, 100_000.0)]),
+];
+
+pub fn kind_of(id: &str) -> Option<&'static Kind> {
+    KINDS.iter().find(|k| k.id == id)
+}
+
+/// A running block. `iq` is the channel input (only "Receiver IQ" reads it); sinks write to `out`.
+pub trait Block: Send {
+    fn work(&mut self, iq: &[Complex32], ins: &[&Buf], outs: &mut [Buf], out: &mut ChannelOutput);
+}
+
+/// Builds a block for input rate `rate`; returns it with its output rate.
+pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String> {
+    let n = |k: &str| spec.num(k);
+    let id = spec.id.clone();
+    let b: (Box<dyn Block>, f64) = match spec.kind.as_str() {
+        "iq_in" => {
+            let factor = ((rate / n("rate_hz")).floor() as usize).max(1);
+            (Box::new(IqIn(Decimator::new(factor))), rate / factor as f64)
+        }
+        "shift" => (Box::new(Shift(Nco::new(n("freq_hz"), rate))), rate),
+        "low_pass" => {
+            let taps = (n("taps") as usize).clamp(9, 1023) | 1;
+            (Box::new(LowPass(Fir::lowpass(taps, (n("cutoff_hz") / rate).min(0.5)))), rate)
+        }
+        "decimate" => {
+            let f = (n("factor") as usize).max(1);
+            (Box::new(Decimate(Decimator::new(f))), rate / f as f64)
+        }
+        "resample" => {
+            let to = n("rate_hz").max(1.0);
+            (Box::new(Resample(Resampler::new(rate, to))), to)
+        }
+        "dc_block" => (Box::new(RealOp(Box::new(DcBlock::new(rate, n("cutoff_hz"))))), rate),
+        "deemphasis" => (Box::new(RealOp(Box::new(Deemphasis::new(rate, n("tau_us") * 1e-6)))), rate),
+        "agc" => {
+            let agc = Agc::new(rate, n("attack_ms") * 1e-3, n("decay_ms") * 1e-3, 0.0, n("target") as f32);
+            (Box::new(RealOp(Box::new(agc))), rate)
+        }
+        "am_demod" => (Box::new(AmDemod(CarrierAgc::new(rate, 0.1))), rate),
+        "fm_demod" => (Box::new(FmDemod(FmDiscriminator::new(rate, n("deviation_hz").max(1.0)))), rate),
+        "squelch" => (Box::new(Squelch { threshold: n("threshold_db") as f32, open: false }), rate),
+        "afsk_demod" => {
+            let t = ToneDiscriminator::new(rate, n("mark_hz"), n("space_hz"), n("baud").max(1.0));
+            (Box::new(Afsk(t)), rate)
+        }
+        "complex_to" => (Box::new(ComplexTo(spec.choice("part"))), rate),
+        "math" => (Box::new(Math(spec.choice("op"), n("value") as f32)), rate),
+        "moving_average" => {
+            let len = (n("length") as usize).clamp(1, 4096);
+            (Box::new(MovingAverage { hist: VecDeque::from(vec![0.0; len]), sum: 0.0 }), rate)
+        }
+        "clock_recovery" => {
+            let baud = n("baud").clamp(1.0, rate / 2.0);
+            (Box::new(Clock(ZeroCrossingClock::new(rate, baud))), baud)
+        }
+        "slicer" => (Box::new(Slicer), rate),
+        "nrzi" => (Box::new(NrziBlock(Nrzi::default())), rate),
+        "hdlc" => (Box::new(Hdlc(HdlcDeframer::default())), rate),
+        "audio_out" => (Box::new(AudioOut(Resampler::new(rate, AUDIO_RATE), n("volume") as f32, Vec::new())), rate),
+        "text_out" => (Box::new(TextOut { id, format: spec.choice("format") }), rate),
+        "scope" | "eye" | "constellation" | "spectrum" => {
+            let probe = Probe {
+                id,
+                kind: kind_of(&spec.kind).map_or("", |k| k.id),
+                rate,
+                every: (rate / PROBE_HZ).max(1.0) as usize,
+                count: 0,
+                real: VecDeque::new(),
+                iq: VecDeque::new(),
+                spectrum: (spec.kind == "spectrum").then(|| Spectrum::new(512, 512)),
+                last: None,
+                sps: rate / n("baud").max(1.0),
+            };
+            (Box::new(probe), rate)
+        }
+        other => return Err(format!("{}: unknown block kind \"{other}\"", spec.id)),
+    };
+    Ok(b)
+}
+
+struct IqIn(Decimator);
+impl Block for IqIn {
+    fn work(&mut self, iq: &[Complex32], _: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        self.0.process(iq, &mut outs[0].c);
+    }
+}
+
+struct Shift(Nco);
+impl Block for Shift {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        outs[0].c.extend_from_slice(&ins[0].c);
+        self.0.mix(&mut outs[0].c);
+    }
+}
+
+struct LowPass(Fir);
+impl Block for LowPass {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        outs[0].c.extend_from_slice(&ins[0].c);
+        self.0.process(&mut outs[0].c);
+    }
+}
+
+struct Decimate(Decimator);
+impl Block for Decimate {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        self.0.process(&ins[0].c, &mut outs[0].c);
+    }
+}
+
+struct Resample(Resampler);
+impl Block for Resample {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        self.0.process(&ins[0].r, &mut outs[0].r);
+    }
+}
+
+/// An in-place real filter from `sdr-dsp`.
+trait InPlace: Send {
+    fn run(&mut self, buf: &mut [f32]);
+}
+impl InPlace for DcBlock {
+    fn run(&mut self, buf: &mut [f32]) {
+        self.process(buf)
+    }
+}
+impl InPlace for Deemphasis {
+    fn run(&mut self, buf: &mut [f32]) {
+        self.process(buf)
+    }
+}
+impl InPlace for Agc {
+    fn run(&mut self, buf: &mut [f32]) {
+        self.process(buf)
+    }
+}
+
+struct RealOp(Box<dyn InPlace>);
+impl Block for RealOp {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        outs[0].r.extend_from_slice(&ins[0].r);
+        self.0.run(&mut outs[0].r);
+    }
+}
+
+struct AmDemod(CarrierAgc);
+impl Block for AmDemod {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        outs[0].r.extend(ins[0].c.iter().map(|s| s.norm()));
+        self.0.process(&mut outs[0].r);
+    }
+}
+
+struct FmDemod(FmDiscriminator);
+impl Block for FmDemod {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        self.0.process(&ins[0].c, &mut outs[0].r);
+    }
+}
+
+struct Squelch {
+    threshold: f32,
+    open: bool,
+}
+impl Block for Squelch {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        let x = &ins[0].c;
+        if x.is_empty() {
+            return;
+        }
+        let db = 10.0 * (x.iter().map(|s| s.norm_sqr()).sum::<f32>() / x.len() as f32).max(1e-20).log10();
+        // 2 dB hysteresis so it does not chatter at the threshold.
+        self.open = db >= self.threshold - if self.open { 2.0 } else { 0.0 };
+        if self.open {
+            outs[0].c.extend_from_slice(x);
+        } else {
+            outs[0].c.resize(x.len(), Complex32::default());
+        }
+    }
+}
+
+struct Afsk(ToneDiscriminator);
+impl Block for Afsk {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        self.0.process(&ins[0].r, &mut outs[0].r);
+    }
+}
+
+struct ComplexTo(usize);
+impl Block for ComplexTo {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        let f: fn(&Complex32) -> f32 = match self.0 {
+            0 => |s| s.norm(),
+            1 => |s| s.arg(),
+            2 => |s| s.re,
+            3 => |s| s.im,
+            _ => |s| s.norm_sqr(),
+        };
+        outs[0].r.extend(ins[0].c.iter().map(f));
+    }
+}
+
+struct Math(usize, f32);
+impl Block for Math {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        let v = self.1;
+        let x = ins[0].r.iter();
+        match self.0 {
+            0 => outs[0].r.extend(x.map(|s| s * v)),
+            1 => outs[0].r.extend(x.map(|s| s + v)),
+            _ => outs[0].r.extend(x.map(|s| s.abs())),
+        }
+    }
+}
+
+struct MovingAverage {
+    hist: VecDeque<f32>,
+    sum: f64,
+}
+impl Block for MovingAverage {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        let n = self.hist.len() as f64;
+        for &s in &ins[0].r {
+            self.sum += s as f64 - self.hist.pop_front().unwrap_or(0.0) as f64;
+            self.hist.push_back(s);
+            outs[0].r.push((self.sum / n) as f32);
+        }
+    }
+}
+
+struct Clock(ZeroCrossingClock);
+impl Block for Clock {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        self.0.process(&ins[0].r, &mut outs[0].r);
+    }
+}
+
+struct Slicer;
+impl Block for Slicer {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        outs[0].b.extend(ins[0].r.iter().map(|&s| u8::from(s > 0.0)));
+    }
+}
+
+struct NrziBlock(Nrzi);
+impl Block for NrziBlock {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        outs[0].b.extend(ins[0].b.iter().map(|&b| u8::from(self.0.decode(b != 0))));
+    }
+}
+
+struct Hdlc(HdlcDeframer);
+impl Block for Hdlc {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        outs[0].p.extend(ins[0].b.iter().filter_map(|&b| self.0.push(b != 0)));
+    }
+}
+
+struct AudioOut(Resampler, f32, Vec<f32>);
+impl Block for AudioOut {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], _: &mut [Buf], out: &mut ChannelOutput) {
+        self.2.clear();
+        self.0.process(&ins[0].r, &mut self.2);
+        let v = self.1;
+        out.audio.extend(self.2.iter().map(|s| (s * v).clamp(-1.0, 1.0)));
+    }
+}
+
+struct TextOut {
+    id: String,
+    format: usize,
+}
+impl Block for TextOut {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], _: &mut [Buf], out: &mut ChannelOutput) {
+        for f in &ins[0].p {
+            let hex = || f.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+            let text = match self.format {
+                0 => sdr_ch_aprs::parse_frame(f).map_or_else(hex, |p| {
+                    let path: String = p.path.iter().map(|h| format!(",{h}")).collect();
+                    format!("{}>{}{path}:{}", p.from, p.to, p.info)
+                }),
+                1 => hex(),
+                _ => String::from_utf8_lossy(f).into_owned(),
+            };
+            out.events.push(PluginEvent { source: 0, kind: "flow_text".into(), payload: json!({ "block": self.id, "text": text }) });
+        }
+    }
+}
+
+/// Scope, Eye, Constellation and Spectrum: `flow_probe` events, at most 15 a second.
+struct Probe {
+    id: String,
+    kind: &'static str,
+    rate: f64,
+    every: usize,
+    count: usize,
+    real: VecDeque<f32>,
+    iq: VecDeque<Complex32>,
+    spectrum: Option<Spectrum>,
+    last: Option<Vec<f32>>,
+    sps: f64,
+}
+impl Block for Probe {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], _: &mut [Buf], out: &mut ChannelOutput) {
+        let (r, c) = (&ins[0].r, &ins[0].c);
+        if let Some(s) = &mut self.spectrum {
+            if let Some(f) = s.push(c) {
+                self.last = Some(f);
+            }
+        } else {
+            let keep = |q: &mut VecDeque<_>| q.drain(..q.len().saturating_sub(PROBE_POINTS)).for_each(drop);
+            self.real.extend(r.iter().copied());
+            keep(&mut self.real);
+            let n = if self.kind == "constellation" { PROBE_POINTS / 2 } else { PROBE_POINTS };
+            self.iq.extend(c.iter().copied());
+            self.iq.drain(..self.iq.len().saturating_sub(n)).for_each(drop);
+        }
+        self.count += r.len() + c.len();
+        if self.count < self.every {
+            return;
+        }
+        self.count = 0;
+        let round = |v: f32| (v * 1e4).round() / 1e4;
+        let points = match self.kind {
+            "spectrum" => match self.last.take() {
+                Some(f) => json!(f.iter().map(|&v| round(v)).collect::<Vec<_>>()),
+                None => return,
+            },
+            "constellation" => json!(self.iq.iter().map(|s| [round(s.re), round(s.im)]).collect::<Vec<_>>()),
+            _ => json!(self.real.iter().map(|&v| round(v)).collect::<Vec<_>>()),
+        };
+        if points.as_array().is_some_and(|a| a.is_empty()) {
+            return;
+        }
+        out.events.push(PluginEvent {
+            source: 0,
+            kind: "flow_probe".into(),
+            payload: json!({ "block": self.id, "probe": self.kind, "rate": self.rate, "sps": self.sps, "points": points }),
+        });
+    }
+}

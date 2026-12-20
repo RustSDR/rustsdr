@@ -49,6 +49,7 @@ sdr-ch-drm = { path = "../../plugins/channels/drm" }
 sdr-ch-gnss = { path = "../../plugins/channels/gnss" }
 sdr-ch-tetra = { path = "../../plugins/channels/tetra" }
 sdr-ch-stdc = { path = "../../plugins/channels/stdc" }
+sdr-ch-flow = { path = "../../plugins/channels/flow" }
 sdr-dev-file = { path = "../../plugins/devices/file" }
 sdr-dev-demo = { path = "../../plugins/devices/demo" }
 sdr-dev-rtlsdr = { path = "../../plugins/devices/rtlsdr" }

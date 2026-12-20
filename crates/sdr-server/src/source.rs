@@ -56,6 +56,7 @@ pub fn registry(files: FileDevices) -> Registry {
     sdr_ch_gnss::register(&mut reg);
     sdr_ch_tetra::register(&mut reg);
     sdr_ch_stdc::register(&mut reg);
+    sdr_ch_flow::register(&mut reg);
     reg
 }
 

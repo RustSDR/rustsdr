@@ -78,6 +78,10 @@ opt-level = 3
 [profile.dev.package.sdr-ch-packets]
 opt-level = 3
 
+# The flowgraph's blocks run per sample at up to 2.5 MS/s, also in the UI tests.
+[profile.dev.package.sdr-ch-flow]
+opt-level = 3
+
 # SSTV and fax tests decode minutes of audio.
 [profile.dev.package.sdr-ch-sstv]
 opt-level = 3

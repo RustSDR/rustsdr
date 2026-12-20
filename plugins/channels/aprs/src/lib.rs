@@ -7,19 +7,19 @@ use num_complex::Complex32;
 use sdr_core::{Error, PluginEvent, Result};
 use sdr_dsp::Decimator;
 use sdr_dsp::audio::FmDiscriminator;
+use sdr_dsp::packet::{HdlcDeframer, Nrzi, ToneDiscriminator, ZeroCrossingClock};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(AprsPlugin);
 }
 
-const BAUD: f32 = 1200.0;
-const MARK: f32 = 1200.0;
-const SPACE: f32 = 2200.0;
+const BAUD: f64 = 1200.0;
+const MARK: f64 = 1200.0;
+const SPACE: f64 = 2200.0;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -74,140 +74,40 @@ impl RxChannelPlugin for AprsPlugin {
 
 /// Audio-domain AFSK demodulator and HDLC deframer; usable on its own for sound-card input.
 pub struct Afsk {
-    mark: (f32, f32),
-    space: (f32, f32),
-    /// Last bit-length of mixed samples, for the moving averages.
-    hist: VecDeque<(Complex32, Complex32)>,
-    sum: (Complex32, Complex32),
-    phase: f32,
-    step: f32,
-    last_d: f32,
-    last_bit: bool,
-    ones: u32,
-    byte: u8,
-    nbits: u32,
-    frame: Vec<u8>,
-    in_frame: bool,
+    tones: ToneDiscriminator,
+    clock: ZeroCrossingClock,
+    nrzi: Nrzi,
+    hdlc: HdlcDeframer,
+    soft: Vec<f32>,
+    symbols: Vec<f32>,
 }
 
 impl Afsk {
     pub fn new(audio_rate: f64) -> Self {
-        let rate = audio_rate as f32;
-        let len = (rate / BAUD).round() as usize;
         Self {
-            mark: (0.0, TAU * MARK / rate),
-            space: (0.0, TAU * SPACE / rate),
-            hist: VecDeque::from(vec![(Complex32::default(), Complex32::default()); len]),
-            sum: (Complex32::default(), Complex32::default()),
-            phase: 0.0,
-            step: BAUD / rate,
-            last_d: 0.0,
-            last_bit: false,
-            ones: 0,
-            byte: 0,
-            nbits: 0,
-            frame: Vec::new(),
-            in_frame: false,
+            tones: ToneDiscriminator::new(audio_rate, MARK, SPACE, BAUD),
+            clock: ZeroCrossingClock::new(audio_rate, BAUD),
+            nrzi: Nrzi::default(),
+            hdlc: HdlcDeframer::default(),
+            soft: Vec::new(),
+            symbols: Vec::new(),
         }
     }
 
     /// Feeds audio; returns every frame whose CRC checks (without the CRC bytes).
     pub fn process(&mut self, audio: &[f32]) -> Vec<Vec<u8>> {
-        let mut frames = Vec::new();
-        for &a in audio {
-            // Correlate with both tones over one bit time.
-            let m = Complex32::from_polar(a, -self.mark.0);
-            let s = Complex32::from_polar(a, -self.space.0);
-            self.mark.0 = (self.mark.0 + self.mark.1) % TAU;
-            self.space.0 = (self.space.0 + self.space.1) % TAU;
-            let (om, os) = self.hist.pop_front().unwrap_or_default();
-            self.hist.push_back((m, s));
-            self.sum.0 += m - om;
-            self.sum.1 += s - os;
-            let d = self.sum.0.norm() - self.sum.1.norm();
-            // Clock recovery: a tone change marks a bit boundary; sampling should be half a bit later.
-            if (d > 0.0) != (self.last_d > 0.0) {
-                self.phase += (0.5 - self.phase) * 0.25;
-            }
-            self.last_d = d;
-            self.phase += self.step;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
-                let tone = d > 0.0;
-                // NRZI: no change = 1, change = 0.
-                let bit = tone == self.last_bit;
-                self.last_bit = tone;
-                if let Some(f) = self.hdlc(bit) {
-                    frames.push(f);
-                }
-            }
-        }
-        frames
-    }
-
-    fn hdlc(&mut self, bit: bool) -> Option<Vec<u8>> {
-        if bit {
-            self.ones += 1;
-            if self.ones > 6 {
-                // Seven ones: abort / idle.
-                self.in_frame = false;
-                return None;
-            }
-            self.push_bit(true);
-            return None;
-        }
-        let ones = self.ones;
-        self.ones = 0;
-        match ones {
-            5 => None, // stuffed zero
-            6 => {
-                // Flag 01111110: the six ones were pushed as data, drop them with the leading zero.
-                let mut out = None;
-                if self.in_frame && self.nbits == 7 && self.frame.len() >= 18 {
-                    // `push_bit` already took the 0 and six 1s of the flag as 7 bits of a new byte.
-                    let f = std::mem::take(&mut self.frame);
-                    if crc_ok(&f) {
-                        out = Some(f[..f.len() - 2].to_vec());
-                    }
-                }
-                self.frame.clear();
-                self.in_frame = true;
-                self.byte = 0;
-                self.nbits = 0;
-                out
-            }
-            _ => {
-                self.push_bit(false);
-                None
-            }
-        }
-    }
-
-    fn push_bit(&mut self, bit: bool) {
-        if !self.in_frame {
-            return;
-        }
-        // LSB first.
-        self.byte = (self.byte >> 1) | if bit { 0x80 } else { 0 };
-        self.nbits += 1;
-        if self.nbits == 8 {
-            self.frame.push(self.byte);
-            self.nbits = 0;
-            if self.frame.len() > 400 {
-                self.in_frame = false;
-            }
-        }
+        self.soft.clear();
+        self.tones.process(audio, &mut self.soft);
+        self.symbols.clear();
+        self.clock.process(&self.soft, &mut self.symbols);
+        let (nrzi, hdlc) = (&mut self.nrzi, &mut self.hdlc);
+        self.symbols.iter().filter_map(|&d| hdlc.push(nrzi.decode(d > 0.0))).collect()
     }
 }
 
 /// CRC-16/X.25 over `data` (reflected 0x1021, init 0xFFFF, final XOR 0xFFFF).
 pub fn crc16(data: &[u8]) -> u16 {
-    !sdr_dsp::crc::crc16_lsb(data, 0x8408, 0xFFFF)
-}
-
-fn crc_ok(f: &[u8]) -> bool {
-    let n = f.len();
-    n >= 3 && crc16(&f[..n - 2]) == u16::from_le_bytes([f[n - 2], f[n - 1]])
+    sdr_dsp::packet::crc16_x25(data)
 }
 
 fn callsign(a: &[u8]) -> String {
@@ -511,10 +411,10 @@ pub mod synth {
             if !bit {
                 tone = !tone;
             }
-            t += rate / BAUD;
+            t += rate / BAUD as f32;
             while t >= 1.0 {
                 t -= 1.0;
-                ph += TAU * if tone { MARK } else { SPACE } / rate;
+                ph += TAU * if tone { MARK } else { SPACE } as f32 / rate;
                 out.push(ph.sin() * 0.5);
             }
         }
