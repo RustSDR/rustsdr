@@ -1150,6 +1150,7 @@ impl App {
                         | "aprs"
                         | "mesh"
                         | "lora"
+                        | "lora_heard"
                         | "pager"
                         | "dtmf"
                         | "selcall"

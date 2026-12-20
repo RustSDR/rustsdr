@@ -518,6 +518,8 @@ pub(crate) struct DecoderState {
     pub wx_dirty: bool,
     /// Last `calibration` event of the cell scanner.
     pub cal: Value,
+    /// Last `lora_heard` event: packets found, damaged, unreadable headers, other networks.
+    pub lora: Value,
     /// ACARS log filter: registration, flight or ICAO address.
     pub filter: String,
     /// RTTY text so far, and what the decoder found (speed, shift).
@@ -787,6 +789,7 @@ impl App {
         st.channel = None;
         st.show = true;
         st.cal = Value::Null;
+        st.lora = Value::Null;
         // A new channel hashes base identities with a new key: the old list would double up.
         if id == "dect" {
             st.dect = Default::default();
@@ -882,6 +885,7 @@ impl App {
         match kind {
             "dvbt_channel" | "dvbt_status" | "dvbt_services" => st.dvbt.on_event(kind, p),
             "dect_base" | "dect_occupancy" => st.dect.on_event(kind, p, now),
+            "lora_heard" => st.lora = p,
             "ais" => {
                 let mmsi = p["mmsi"].as_u64().unwrap_or(0).to_string();
                 let s = st
@@ -2417,6 +2421,17 @@ impl App {
                         "Listening… APRS stations send every few minutes. An outdoor 2 m antenna helps a lot."
                     };
                     ui.label(RichText::new(hint).color(theme::TEXT_DIM));
+                }
+                if id == "lora" && !st.lora.is_null() {
+                    let n = |k: &str| st.lora[k].as_u64().unwrap_or(0);
+                    let mut line = format!("Heard {} LoRa packets on this preset", n("packets"));
+                    if n("damaged") + n("bad_header") > 0 {
+                        line += &format!(" · {} too weak or damaged to read", n("damaged") + n("bad_header"));
+                    }
+                    if n("other_sync") > 0 {
+                        line += &format!(" · {} from another LoRa network or preset", n("other_sync"));
+                    }
+                    ui.label(RichText::new(line).color(theme::TEXT_DIM));
                 }
                 if id == "lora" && no_mesh_keys {
                     ui.horizontal(|ui| {

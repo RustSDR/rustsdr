@@ -131,6 +131,9 @@ pub struct Lora {
     meshcore_keys: Vec<meshcore::Key>,
     /// Node ids are shown as "Node #N", never raw.
     labels: Labels,
+    /// Packets that failed their CRC, and the counts last reported in a `lora_heard` event.
+    damaged: u64,
+    reported: [u64; 4],
 }
 
 /// Per-session label for a node id (Meshtastic node number, MeshCore public key).
@@ -166,6 +169,8 @@ impl Lora {
             keys,
             meshcore_keys,
             labels: Labels::default(),
+            damaged: 0,
+            reported: [0; 4],
         })
     }
 
@@ -181,6 +186,7 @@ impl Lora {
             payload: json!({ "sf": s.sf, "bw": s.bw_hz, "cr": format!("4/{}", 4 + f.cr), "crc_ok": f.crc_ok, "snr_db": f.snr_db, "rssi_db": f.rssi_db, "freq_hz": freq_hz, "payload_len": f.payload.len(), "payload_hex": hex }),
         });
         if f.crc_ok == Some(false) {
+            self.damaged += 1;
             return;
         }
         let mesh = match s.sync_word {
@@ -212,6 +218,15 @@ impl RxChannel for Lora {
             .collect();
         for f in self.rx.process(&bb) {
             self.emit(f, out);
+        }
+        let now = [self.rx.found, self.damaged, self.rx.bad_headers, self.rx.other_sync];
+        if now != self.reported {
+            self.reported = now;
+            out.events.push(PluginEvent {
+                source: 0,
+                kind: "lora_heard".into(),
+                payload: json!({ "packets": now[0], "damaged": now[1], "bad_header": now[2], "other_sync": now[3] }),
+            });
         }
     }
 
@@ -367,10 +382,11 @@ mod tests {
             }
             .iq(b"lorawan", 4.0 * bw, 0.0, 0.0, 0.02, 10.0, 3),
         );
-        assert_eq!(
-            payloads(&run(settings(8, bw, 0x34), 4.0 * bw, &iq)),
-            [hex(b"first"), hex(b"second packet")]
-        );
+        let ev = run(settings(8, bw, 0x34), 4.0 * bw, &iq);
+        assert_eq!(payloads(&ev), [hex(b"first"), hex(b"second packet")]);
+        // The other network's packet is counted, so reception shows even when nothing decodes.
+        let heard = &ev.iter().rfind(|e| e.kind == "lora_heard").unwrap().payload;
+        assert_eq!((heard["packets"].as_u64(), heard["other_sync"].as_u64()), (Some(2), Some(1)));
     }
 
     #[test]

@@ -68,6 +68,14 @@ pub struct Receiver {
     /// chip clock come from one crystal, so a carrier off by `cfo` bins means its symbols drift by
     /// `cfo × clock` chips each. 0: not known, no drift correction.
     pub clock: f64,
+    /// Packets found (preamble and sync word), headers that failed their checksum, and preambles
+    /// with another sync word (another LoRa network or preset): shows on-air reception even when
+    /// nothing decodes.
+    pub found: u64,
+    pub bad_headers: u64,
+    pub other_sync: u64,
+    /// Search resumes no earlier than here (past a preamble already turned down).
+    skip: u64,
 }
 
 /// Low data rate optimisation is mandatory when a symbol lasts longer than 16 ms.
@@ -97,6 +105,10 @@ impl Receiver {
             state: State::Search { pos: 0 },
             hist: Vec::new(),
             clock: 0.0,
+            found: 0,
+            bad_headers: 0,
+            other_sync: 0,
+            skip: 0,
         }
     }
 
@@ -236,10 +248,11 @@ impl Receiver {
             State::Sync { g0, resume } => match self.sync(g0) {
                 None => false,
                 Some(None) => {
-                    self.state = State::Search { pos: resume };
+                    self.state = State::Search { pos: resume.max(self.skip) };
                     true
                 }
                 Some(Some((start, frac, cfo))) => {
+                    self.found += 1;
                     self.state = State::Packet { start, frac, cfo };
                     true
                 }
@@ -249,7 +262,10 @@ impl Receiver {
                     return false;
                 }
                 match self.packet(start, frac, cfo) {
-                    None => self.state = State::Search { pos: start },
+                    None => {
+                        self.bad_headers += 1;
+                        self.state = State::Search { pos: start };
+                    }
                     Some(None) => return false,
                     Some(Some((frame, n_sym))) => {
                         frames.push(frame);
@@ -266,7 +282,7 @@ impl Receiver {
     /// Finds the SFD after a detected preamble and estimates the offsets.
     /// None: need more samples; Some(None): not a packet; Some(Some((header start, fraction, cfo))).
     #[allow(clippy::type_complexity)]
-    fn sync(&self, g0: u64) -> Option<Option<(u64, f64, f64)>> {
+    fn sync(&mut self, g0: u64) -> Option<Option<(u64, f64, f64)>> {
         let (n, nf) = (self.n as u64, self.n as f64);
         // Preamble windows: (index, fractional bin, spectrum at bins -1, 0, 1).
         let mut pre = Vec::new();
@@ -337,6 +353,8 @@ impl Receiver {
         if self.dist(sym(down1 - 2.0 * nf), (sw >> 4) * 8) > 2
             || self.dist(sym(down1 - nf), (sw & 0xF) * 8) > 2
         {
+            self.other_sync += 1;
+            self.skip = down1 as u64; // its other preamble windows would count it again
             return Some(None);
         }
         let x = down1 + 2.25 * nf - 2.25 * slope;

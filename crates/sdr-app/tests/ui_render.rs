@@ -2879,6 +2879,7 @@ fn meshtastic_reads_with_the_public_channel_key() {
     let heard = (0..4).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains(": encrypted").next().is_some()));
     assert!(heard, "no encrypted Meshtastic packet heard");
     assert!(h.query_by_label_contains("No mesh channel keys yet").is_some(), "no hint about keys");
+    assert!(h.query_by_label_contains("LoRa packets on this preset").is_some(), "no count of packets heard");
     h.query_all_by_label("🔑  Decryption keys").next().unwrap().click();
     assert!(wait_until(&mut h, |h| h.query_by_label("➕  Public Meshtastic channel (LongFast)").is_some()), "no public channel button");
     h.get_by_label("➕  Public Meshtastic channel (LongFast)").click();
