@@ -689,6 +689,21 @@
   ]
  },
  {
+  "decoder": "vor",
+  "bands": [
+   {
+    "label": "VOR · 114.500 MHz",
+    "hz": 114500000,
+    "about": "The demo radio's VOR is here; on air, tune your nearest VOR (108–118 MHz) from an aviation chart"
+   },
+   {
+    "label": "ILS localizer · 110.300 MHz",
+    "hz": 110300000,
+    "about": "The demo radio's localizer is here; localizers use odd tenths from 108.10 to 111.95 MHz, glideslopes 329–335 MHz"
+   }
+  ]
+ },
+ {
   "decoder": "acars",
   "bands": [
    {

@@ -488,6 +488,19 @@ fn distress_beacon_self_test() {
 }
 
 #[test]
+fn vor_and_localizer() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_vor::register, "vor", Value::Null, rate, &tuned(114.5e6, rate, 0.0, 6.0));
+    let r = of_kind(&ev, "vor");
+    let last = r.last().expect("a VOR reading");
+    assert!((last["radial"].as_f64().unwrap() - 123.0).abs() < 1.0, "{last}");
+    let ev = decode(sdr_ch_vor::register, "vor", Value::Null, rate, &tuned(110.3e6, rate, 0.0, 4.0));
+    let last = *of_kind(&ev, "vor").last().expect("a localizer reading");
+    assert_eq!(last["type"], "localizer", "{last}");
+    assert!((last["ddm"].as_f64().unwrap() - 0.05).abs() < 0.005, "{last}");
+}
+
+#[test]
 fn sonde_balloon() {
     let rate = 2_048_000.0;
     let ev = decode(

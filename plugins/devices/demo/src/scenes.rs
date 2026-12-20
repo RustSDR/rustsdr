@@ -320,6 +320,7 @@ pub fn all() -> Vec<Emitter> {
     v.push(dfm_sonde());
     v.push(m10_sonde());
     v.push(distress_beacon());
+    v.extend(navaids());
     v.push(gsm_cell());
     v.push(tetra_cell());
     v.push(room_bug(142.35e6, 0.02));
@@ -1674,6 +1675,17 @@ fn distress_beacon() -> Emitter {
         let bits = sdr_ch_sarsat::synth::self_test_plb(55.6761, 12.5683);
         (10.0, vec![(2.0, Track::fm(rate, sdr_ch_sarsat::synth::freq(&bits, rate)))])
     })
+}
+
+/// Aviation navaids: a VOR on 114.5 MHz seen on radial 123° (ident RSD) and an ILS localizer on
+/// 110.3 MHz a little left of the course (DDM +0.05, ident IRS). 12 s loops: whole 30 Hz cycles.
+fn navaids() -> [Emitter; 2] {
+    use sdr_ch_vor::synth;
+    let rate = 48_000.0;
+    [
+        emitter(114.5e6, 11e3, 0.05, move || looped(Track::am(rate, synth::vor(123.0, "RSD", 12.0, rate)))),
+        emitter(110.3e6, 1.2e3, 0.05, move || looped(Track::am(rate, synth::ils(0.05, 0.4, "IRS", 12.0, rate)))),
+    ]
 }
 
 /// A Graw DFM-09 radiosonde on 405.300 MHz: Manchester 2-FSK frames back to back (a 20 s flight

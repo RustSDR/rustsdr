@@ -187,34 +187,37 @@ fn decode(sym: &str) -> Option<&'static str> {
     })
 }
 
+/// Key-down per sample for `text` (letters, digits, spaces) at `wpm`, sample rate `rate`, with
+/// 10 dits of silence after it: for tests and the demo radio.
+pub fn keying(text: &str, wpm: f64, rate: f64) -> Vec<bool> {
+    const ALL: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const CODES: [&str; 36] = [
+        ".-", "-...", "-.-.", "-..", ".", "..-.", "--.", "....", "..", ".---", "-.-", ".-..", "--", "-.", "---", ".--.", "--.-", ".-.", "...", "-", "..-", "...-",
+        ".--", "-..-", "-.--", "--..", "-----", ".----", "..---", "...--", "....-", ".....", "-....", "--...", "---..", "----.",
+    ];
+    let unit = (1.2 / wpm * rate) as usize;
+    let mut on = Vec::new();
+    for word in text.split(' ') {
+        for c in word.chars().filter_map(|c| ALL.find(c)) {
+            for e in CODES[c].chars() {
+                on.extend(std::iter::repeat_n(true, if e == '.' { unit } else { 3 * unit }));
+                on.extend(std::iter::repeat_n(false, unit));
+            }
+            on.extend(std::iter::repeat_n(false, 2 * unit));
+        }
+        on.extend(std::iter::repeat_n(false, 4 * unit));
+    }
+    on.extend(std::iter::repeat_n(false, 10 * unit));
+    on
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn encode(c: char) -> &'static str {
-        let all = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-        let codes = [
-            ".-", "-...", "-.-.", "-..", ".", "..-.", "--.", "....", "..", ".---", "-.-", ".-..", "--", "-.", "---", ".--.", "--.-", ".-.", "...", "-", "..-", "...-",
-            ".--", "-..-", "-.--", "--..", "-----", ".----", "..---", "...--", "....-", ".....", "-....", "--...", "---..", "----.",
-        ];
-        codes[all.find(c).unwrap()]
-    }
-
     /// Keyed carrier at baseband with noise: `text` at `wpm`, sample rate `rate`.
     fn key(text: &str, wpm: f64, rate: f64, noise: f32) -> Vec<Complex32> {
-        let unit = (1.2 / wpm * rate) as usize;
-        let mut on = Vec::new();
-        for word in text.split(' ') {
-            for c in word.chars() {
-                for e in encode(c).chars() {
-                    on.extend(std::iter::repeat_n(true, if e == '.' { unit } else { 3 * unit }));
-                    on.extend(std::iter::repeat_n(false, unit));
-                }
-                on.extend(std::iter::repeat_n(false, 2 * unit));
-            }
-            on.extend(std::iter::repeat_n(false, 4 * unit));
-        }
-        on.extend(std::iter::repeat_n(false, 10 * unit));
+        let on = keying(text, wpm, rate);
         // Deterministic pseudo-random noise.
         let mut x = 12345u32;
         let mut rnd = || {

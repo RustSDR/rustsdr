@@ -56,6 +56,7 @@ sdr-ch-dect = { path = "../../plugins/channels/dect" }
 sdr-ch-dvbt = { path = "../../plugins/channels/dvbt" }
 sdr-ch-sonde = { path = "../../plugins/channels/sonde" }
 sdr-ch-sarsat = { path = "../../plugins/channels/sarsat" }
+sdr-ch-vor = { path = "../../plugins/channels/vor" }
 sdr-ch-gsm = { path = "../../plugins/channels/gsm" }
 sdr-ch-drm = { path = "../../plugins/channels/drm" }
 sdr-ch-gnss = { path = "../../plugins/channels/gnss" }

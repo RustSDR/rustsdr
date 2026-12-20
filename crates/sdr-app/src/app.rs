@@ -1204,6 +1204,7 @@ impl App {
                         | "ais"
                         | "sonde"
                         | "sarsat"
+                        | "vor"
                         | "gnss"
                         | "stdc"
                         | "ft8"

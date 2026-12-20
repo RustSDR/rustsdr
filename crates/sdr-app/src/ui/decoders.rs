@@ -163,6 +163,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 5_000.0,
     },
     DecoderDef {
+        id: "vor",
+        title: "VOR & ILS (aviation navaids)",
+        what: "The beacons aircraft steer by. A VOR tells which radial you are on: your direction from the station in degrees, with a quality figure. An ILS localizer or glideslope tells how far off the approach course or glide path you are (DDM) and which way to fly. Both send a Morse ident, shown as letters. Tune your nearest VOR or ILS from an aviation chart; the demo radio has a VOR on 114.5 MHz and a localizer on 110.3 MHz.",
+        mode: Mode::Am,
+        bandwidth_hz: 25_000.0,
+    },
+    DecoderDef {
         id: "acars",
         title: "ACARS & VDL2 (aircraft messages)",
         what: "Text messages between airliners and their airlines: departure and arrival reports, weather, fuel, maintenance. ACARS is the older AM signal you can hear as a short buzz; VDL2 is its faster digital successor and also tells which aircraft (ICAO address) sent it. Aircraft heard by ADS-B in another tab show their messages in the map's aircraft list.",
@@ -532,6 +539,8 @@ pub(crate) struct DecoderState {
     pub cal: Value,
     /// Last `lora_heard` event: packets found, damaged, unreadable headers, other networks.
     pub lora: Value,
+    /// Last `vor` reading and when it came.
+    pub vor: (f64, Value),
     /// Plugin events heard by kind: how many, and the latest (a picture's first).
     pub kinds: BTreeMap<String, (usize, Value)>,
     /// ACARS log filter: registration, flight or ICAO address.
@@ -904,6 +913,7 @@ impl App {
             "dvbt_channel" | "dvbt_status" | "dvbt_services" => st.dvbt.on_event(kind, p),
             "dect_base" | "dect_occupancy" => st.dect.on_event(kind, p, now),
             "lora_heard" => st.lora = p,
+            "vor" => st.vor = (now, p),
             "ais" => {
                 let mmsi = p["mmsi"].as_u64().unwrap_or(0).to_string();
                 let s = st
@@ -1534,6 +1544,7 @@ impl App {
                         self.rig.dec.gnss.snapshot.as_ref().and_then(|s| s["svs"].as_array().map(Vec::len)).unwrap_or(0)
                     ),
                     "lora" => format!("{} nodes · {} messages", self.rig.dec.stations.len(), self.rig.dec.log.len()),
+                    "vor" => vor_line(&self.rig.dec.vor.1),
                     "rtty" => format!("{} characters", self.rig.dec.text.len()),
                     "sstv" => format!("{} pictures", self.rig.dec.pics.len()),
                     "dab" => format!("{} stations", self.rig.dec.dab["ensemble"]["services"].as_array().map_or(0, Vec::len)),
@@ -1997,6 +2008,21 @@ impl App {
         ui.separator();
         if id == "dvbt" {
             self.dvbt_body(ui);
+            return;
+        }
+        if id == "vor" {
+            let (t, p) = &st.vor;
+            ui.label(RichText::new(vor_line(p)).heading());
+            let note = if p.is_null() {
+                "Listening… a reading comes once a second while a VOR or ILS is heard. The ident is keyed every 10–30 s."
+            } else if self.now - t > 3.0 {
+                "Signal lost: this is the last reading."
+            } else if p["type"] == "vor" {
+                "Radial: your direction from the station, against magnetic north. Quality: how steady the last 5 s were (100 % = steady)."
+            } else {
+                "DDM: difference in depth of modulation, 90 Hz tone minus 150 Hz tone. Full needle deflection is about 0.155 (localizer) or 0.175 (glideslope)."
+            };
+            ui.label(RichText::new(note).color(theme::TEXT_DIM));
             return;
         }
         if id == "wxsat" {
@@ -2563,6 +2589,24 @@ pub(crate) fn distance_km(a: (f64, f64), b: (f64, f64)) -> f64 {
 /// The latest ACARS/VDL2 lines (newest first) of an aircraft: same ICAO address, same flight as
 /// its callsign, or a registration that VDL2 tied to that address.
 // shortcut: ACARS flight ids use IATA airline codes (SK1234) and ADS-B callsigns ICAO ones (SAS1234); they only match when equal, or through the registration.
+/// One line for a `vor` reading.
+fn vor_line(p: &Value) -> String {
+    let ident = p["ident"].as_str().filter(|s| !s.is_empty()).map_or(String::new(), |s| format!(" {s}"));
+    let ddm = p["ddm"].as_f64().unwrap_or(0.0);
+    // ICAO: 90 Hz predominates left of the localizer course (seen on approach) and above the glide path.
+    let steer = |plus: &str, minus: &str, on: &str| if ddm.abs() < 0.005 { on.to_string() } else if ddm > 0.0 { plus.to_string() } else { minus.to_string() };
+    match p["type"].as_str() {
+        Some("vor") => format!(
+            "VOR{ident} · radial {:.0}° FROM the station · quality {:.0} %",
+            p["radial"].as_f64().unwrap_or(0.0),
+            100.0 * p["quality"].as_f64().unwrap_or(0.0)
+        ),
+        Some("localizer") => format!("Localizer{ident} · DDM {ddm:+.3} · {}", steer("fly right", "fly left", "on course")),
+        Some("glideslope") => format!("Glideslope{ident} · DDM {ddm:+.3} · {}", steer("fly down", "fly up", "on the glide path")),
+        _ => "No VOR or ILS heard yet".into(),
+    }
+}
+
 pub(crate) fn acars_for<'a>(
     logs: impl Iterator<Item = &'a (f64, String, Value)> + Clone,
     icao: &str,
