@@ -293,25 +293,24 @@ Connect Plus.
 
 ### 4.2 Site Status CSBK (FID 0x10, CSBKO 0x3E)
 - Bits 16–17 **segment / fragment indicator**: 3 = single block, 2 = first of several, 1 = last, 0 = middle.
-- Bit 18 = slot this CSBK was sent in [U]; bit 19 reserved [U]; **bits 20–23 rest LSN** (one source reads bits 19–23
-  as a 5-bit rest LSN; identical for LSN < 16) [U].
+- Bit 18 = slot this CSBK was sent in [U]; **bits 19–23 rest LSN** (5 bits, as SDRTrunk reads it).
 - From bit 24 a variable list (all on the concatenated message):
   1. Octet: activity bitmap for LSN 1–8 (MSB = LSN 1). For each set bit, in order, one octet = the **talkgroup**
      (8 bits) active on that LSN.
-  2. Octet: activity bitmap for LSN 9–16, followed by one TG octet per set bit. Present only if non-zero; one source
-     always reserves the octet [U].
-  3. Octet: private/data flag; non-zero (0x80 or 0x90 seen) means a private/data bitmap follows [U].
-  4. Octet: bitmap of LSN 1–8 carrying private or data calls, then one **16-bit target radio ID** per set bit; then
-     the same for LSN 9–16 [U].
+  2. Octet: activity bitmap for LSN 9–16, followed by one TG octet per set bit. The octet is always there
+     (SDRTrunk).
+  3. Octet: private/data flag; its first bit set (0x80 or 0x90 seen) means a private/data bitmap follows.
+  4. Octet: bitmap of LSN 1–8 carrying private or data calls, then one **16-bit target radio ID** per set bit
+     (SDRTrunk reads no bitmap for LSN 9–16).
 - **Multi-block**: when the list does not fit, segments 2 → 0 … → 1 follow on the same slot; each continuation
   contributes its **octets 3–9** (7 octets), appended after the 10 octets of the first block. Parse the activity list
   only once the last segment arrived; show "active, TG not yet known" before that.
 - Talkgroup IDs are 8 bits and radio IDs 16 bits here; voice LCs on the traffic channel carry the full 24-bit fields
   (§4.5), whose upper bits are normally 0. Store tables by the 8/16-bit value.
 
-### 4.3 Rest channel Short LC (SLCO 15, bits 4–11 = 0x10) [U]
-Bits 12–14 unknown; **bits 15–19 rest LSN** (one source: bits 16–19); **bits 20–24 site number** (one source: bits
-22–24); bits 25–27 unknown. Carried on every carrier of the site, so a voice receiver always knows where the rest
+### 4.3 Rest channel Short LC (SLCO 15, bits 4–11 = 0x10)
+Bits 12–14 unknown; **bits 15–19 rest LSN**; **bits 20–24 site number** (both as SDRTrunk reads them); bits 25–27
+unknown. Carried on every carrier of the site, so a voice receiver always knows where the rest
 channel went.
 
 ### 4.4 Neighbour list CSBK (FID 0x10, CSBKO 0x3B) [U]
@@ -324,8 +323,8 @@ count; then up to six (neighbour site 4 bits, neighbour rest LSN 4 bits) pairs a
   standard LC already decoded) [U for the other option bits].
 - FLCO 4 wide-area (Linked Cap+) group voice: bits 16–23 service options; 24–39 unknown; **40–47 talkgroup (8
   bits)**; 48–50 unused; **51–55 rest LSN**; **56–71 source radio (16 bits)** [U].
-- FLCO 0x20 / 0x23 (group / private with "RAS"), 0x21 encryption parameters, 0x10–0x17 Capacity Max variants: show,
-  do not interpret [U].
+- FLCO 0x10 Capacity Max group voice: the standard layout (SDRTrunk). FLCO 0x20 / 0x23 (group / private with
+  "RAS"), 0x21 encryption parameters, other Capacity Max variants: show, do not interpret [U].
 - Existing `Dmr::lc` already accepts FLCO 0/3 for any FID ("manufacturer feature sets keep this layout"): keep that.
 
 Other FID 0x10 CSBKs seen: 0x1F/0x20 call alert / ack, 0x29/0x2A enhanced data revert window announcement / grant
@@ -375,7 +374,8 @@ repeater**; a call goes to the **free repeater** announced on air. LCN → frequ
 Bits 12–15 free repeater; 16–19 priority-call repeater; 20–27 priority-call hashed address (only zeros observed).
 
 ### 5.4 XPT link control
-- FLCO 0/3 with FID 0x68: talkgroup / target 16 bits at bits 32–47, source 16 bits at 56–71 (Hytera full LC layout).
+- FLCO 3 with FID 0x68: target 16 bits at bits 32–47, source 16 bits at 56–71 (Hytera full LC layout). FLCO 0 with
+  FID 0x68: the standard 24-bit layout (SDRTrunk `HyteraGroupVoiceChannelUser`).
 - **FLCO 9 "XPT channel grant"**: bits 16–19 = repeater (LCN) carrying the call; target 32–47; source 56–71. A
   captured example was a terminator with LC (vector X2), so it probably tells radios on one repeater where the call
   continues.
@@ -537,7 +537,10 @@ traffic channel). Message layouts are in TS 1-F §8 and the SCCH in TS 1-A; they
    4009 OTAP, 4012 battery management, 4013 job tickets; 5016 ETSI text (UTF-16BE); 5017 ETSI LIP (TS 100 392-18-1);
    P25 49198 Tier 2 location (LRRP-like). Decode only 4001 (and 5017 if LIP is added); report the rest by name.
 
-### 8.2 Motorola LRRP (UDP port 4001) [U for everything except the position, time and heading]
+### 8.2 Motorola LRRP (UDP port 4001)
+Token IDs and lengths below were checked against SDRTrunk's `lrrp/token` classes and its unit-test packets: 0x55 is
+15 octets, 0x69 is 11 (3-octet altitude), 0x6C is in 1/100 mph, 0x54 and the other flag tokens have no value; 0x6A
+and 0x70 are unknown. Responses are types 0x07, 0x0B, 0x0D, 0x11 and 0x15; every other type is a request.
 - Octet 0 = message type; octet 1 = number of octets that follow; then tokens.
 
 | Type | Message |
@@ -591,8 +594,8 @@ format; octet 1 SAP 4 ‖ **UDT format** 4; 2–4 target; 5–7 source; octet 8 
 - Long NMEA specified (UAB 1, two blocks): the same, with UTC seconds 6, and block 2 = spare 7, COG 9 (degrees),
   spare 64.
 - Latitude = NDEG + (NMIN + NMINF/10000)/60, negative if NS = 0; longitude likewise with EW.
-UDT format 6 = IP address; LIP over UDT (up to 46 octets, TS 100 392-18-1) and LIP over UDP 5017: **not covered**
-(the TETRA LIP short report is the obvious next step).
+UDT format 6 = IP address; LIP over UDT (up to 46 octets, TS 100 392-18-1): not covered. LIP over UDP 5017: the short
+and long location reports, starting at the 2-bit PDU type (no protocol identifier octet), as SDRTrunk reads them.
 Embedded "GPS Info" full LC (FLCO 8) is already decoded.
 
 ---

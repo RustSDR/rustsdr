@@ -386,9 +386,8 @@ pub fn sys_parms_slc(control: bool, syscode: u16, counter: u16) -> u32 {
 }
 
 /// Capacity Plus site status (single block): rest LSN and the active (LSN, TG) pairs.
-// shortcut: [U] per spec §4.2, the Cap+ layout; check against a real capture.
 pub fn capplus_status(rest: u8, active: &[(u8, u8)]) -> [u8; 10] {
-    let mut b = [0x80 | 0x3E, 0x10, 0xC0 | (rest & 15), 0, 0, 0, 0, 0, 0, 0];
+    let mut b = [0x80 | 0x3E, 0x10, 0xC0 | (rest & 31), 0, 0, 0, 0, 0, 0, 0];
     let mut a: Vec<_> = active.iter().filter(|a| (1..=8).contains(&a.0)).collect();
     a.sort();
     for (at, &&(lsn, tg)) in (4..).zip(&a) {

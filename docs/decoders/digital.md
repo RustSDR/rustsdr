@@ -29,7 +29,7 @@ Danish police, fire and ambulance services use the national TETRA network (SINE)
 
 ## What you will see in RustSDR
 
-Each call shows the system (with its colour code, channel code, RAN or NAC), the radio ID and the talkgroup or called radio, or call signs for amateur modes, the talker alias, any position sent during the call, and the duration or message. Text messages and positions appear as they arrive. For DMR you can choose to play slot 1, slot 2, both, or the slot whose call started first. P25 control channels are decoded too.
+Each call shows the system (with its colour code, channel code, RAN or NAC), the radio ID and the talkgroup or called radio, or call signs for amateur modes, the talker alias, any position sent during the call, and the duration or message. Text messages and positions appear as they arrive; DMR radios send positions as Motorola LRRP or ETSI LIP reports, and requests for them are listed too (for example "every 600 s"). For DMR you can choose to play slot 1, slot 2, both, or the slot whose call started first. P25 control channels are decoded too.
 
 ## P25 Phase 2
 

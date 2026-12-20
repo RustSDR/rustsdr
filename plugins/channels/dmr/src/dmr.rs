@@ -489,14 +489,16 @@ impl Dmr {
     fn lc(&mut self, slot: usize, s: i64, lc: &[u8; 9], header: bool, out: &mut Vec<Digital>) {
         let (flco, fid) = (lc[0] & 0x3F, lc[1]);
         let f = |at, n| trunk::field(lc, at, n) as u32;
-        // shortcut: [U] per spec §4.5/§5.4, vendor LC address positions; check against a real capture.
+        // Vendor layouts as SDRTrunk's full LC classes read them: Hytera private calls (and XPT)
+        // carry 16-bit IDs at 32 and 56, every other voice user 24-bit IDs at 24 and 48.
+        // shortcut: a conventional Hytera private call with IDs above 65535 is cut to 16 bits
+        // (SDRTrunk does the same); check against a capture of one.
         let call = match (flco, fid) {
-            (FLCO_GROUP | FLCO_PRIVATE, trunk::FID_XPT) => {
-                Some((flco == FLCO_GROUP, f(32, 16), f(56, 16)))
-            }
-            // Manufacturer feature sets keep this layout for voice calls too.
-            (FLCO_GROUP | FLCO_PRIVATE, _) => {
-                Some((flco == FLCO_GROUP, id3(&lc[3..6]), id3(&lc[6..9])))
+            (FLCO_PRIVATE, trunk::FID_XPT) => Some((false, f(32, 16), f(56, 16))),
+            // Manufacturer feature sets keep this layout for voice calls too; Capacity Max group
+            // voice (FLCO 16) has it as well.
+            (FLCO_GROUP | FLCO_PRIVATE, _) | (16, trunk::FID_CAPPLUS) => {
+                Some((flco != FLCO_PRIVATE, id3(&lc[3..6]), id3(&lc[6..9])))
             }
             // Linked Capacity Plus wide-area group voice: 8-bit TG, 16-bit source.
             (4, trunk::FID_CAPPLUS) => Some((true, f(40, 8), f(56, 16))),
@@ -806,7 +808,11 @@ impl Dmr {
             } else {
                 sp
             };
-            let r = (port == 4001).then(|| lrrp::lrrp(payload)).flatten();
+            let r = match port {
+                4001 => lrrp::lrrp(payload),
+                5017 => lrrp::lip(payload),
+                _ => None,
+            };
             info = match &r {
                 Some(r) => r.what.clone(),
                 None => format!(
@@ -1099,7 +1105,8 @@ impl Dmr {
                     .copied()
                     .collect();
                 for (i, &(state, addr)) in e.iter().enumerate() {
-                    // shortcut: [U] per spec §5.2, state 3 with address 0 = repeater not present.
+                    // shortcut: [U] per spec §5.2, state 3 with address 0 = repeater not present
+                    // (no usable second source for the XPT site status); check against a capture.
                     if state == 2 || state == 3 && addr != 0 {
                         now.push((6 * seq + i as u8 + 1, addr as u32, state == 3));
                     }
@@ -1173,6 +1180,29 @@ mod tests {
                 assert!((a ^ b).count_ones() >= 10, "{a:x} {b:x}");
             }
         }
+    }
+
+    /// Vendor voice LCs: SDRTrunk `LCMessageFactoryTest` (a Motorola call heard on air,
+    /// encrypted) and the Hytera private and Capacity Max layouts.
+    #[test]
+    fn vendor_voice_lc_addresses() {
+        let start = |lc: [u8; 9]| {
+            let mut out = Vec::new();
+            Dmr::default().lc(0, 0, &lc, true, &mut out);
+            let d = out.pop().unwrap();
+            (d.call, d.src, d.dst, d.encrypted)
+        };
+        let moto = [0x00, 0x10, 0x40, 0x58, 0x5C, 0xC4, 0x29, 0x83, 0x79];
+        assert_eq!(start(moto), ("group".into(), 2_720_633, 5_790_916, true));
+        let capmax = [0x10, 0x10, 0x00, 0x58, 0x5C, 0xC4, 0x29, 0x83, 0x79];
+        assert_eq!(start(capmax), ("group".into(), 2_720_633, 5_790_916, false));
+        let hytera_group = [0x00, 0x68, 0x00, 0x27, 0xFB, 0x5B, 0x27, 0xFB, 0x5C];
+        assert_eq!(
+            start(hytera_group),
+            ("group".into(), 2_620_252, 2_620_251, false)
+        );
+        let hytera_private = [0x03, 0x68, 0x00, 0x10, 0x00, 0x34, 0x00, 0x2A, 0xF9];
+        assert_eq!(start(hytera_private), ("private".into(), 11_001, 52, false));
     }
 
     #[test]

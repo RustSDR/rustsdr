@@ -1,6 +1,10 @@
 //! DMR trunking PDUs, field extraction only: Tier III (ETSI TS 102 361-4, feature set 0),
 //! Motorola Capacity Plus (0x10) and Connect Plus (0x06), Hytera XPT (0x68), and the Short LCs
 //! of the CACH. `Dmr` turns them into `grant`/`release`/`site` events.
+//!
+//! Vendor field positions checked against and ported from SDRTrunk
+//! `module/decode/dmr/message/data/{csbk,lc}/{motorola,hytera,shorty}` (GPL-3.0-or-later,
+//! © Dennis Sheirer).
 
 use crate::Digital;
 
@@ -107,9 +111,12 @@ pub fn csbk(b: &[u8], tier3: bool) -> Option<Pdu> {
             syscode: f(40, 16) as u16,
         },
         (0, 0x39) => Pdu::Move(f(44, 12) as u16),
-        // shortcut: [U] per spec §4.2, Cap+ site status fields; check against a real capture.
-        (FID_CAPPLUS, 0x3E) => Pdu::CapStatus(f(16, 2) as u8, f(20, 4) as u8, b[..10].to_vec()),
-        // shortcut: [U] per spec §4.6, Con+ grant/terminate layout; check against a real capture.
+        // Segment indicator 16–17, rest LSN 19–23 (SDRTrunk `CapacityPlusSiteStatus`).
+        (FID_CAPPLUS, 0x3E) => Pdu::CapStatus(f(16, 2) as u8, f(19, 5) as u8, b[..10].to_vec()),
+        // Source 16–39, talkgroup 40–63, LSN + 1 at 64–68 (= LCN 64–67, slot 68) as in SDRTrunk
+        // `ConnectPlusVoiceChannelUser`.
+        // shortcut: octet 9 = 3 for a private call comes from one capture (SDRTrunk leaves the
+        // octet unknown and takes every call as a talkgroup); check against more captures.
         (FID_CONPLUS, 0x03) => {
             let mut d = ev("grant", "conplus");
             (d.src, d.dst) = (f(16, 24) as u32, f(40, 24) as u32);
@@ -134,7 +141,8 @@ pub fn csbk(b: &[u8], tier3: bool) -> Option<Pdu> {
             d.info = Some("terminate channel grant".into());
             Pdu::Release(d)
         }
-        // shortcut: [U] per spec §5.2, XPT site status; check against a real capture.
+        // shortcut: [U] per spec §5.2, XPT site status: the only other decoder's layout of this block
+        // differs and has no source we may use; check against a real capture.
         (FID_XPT, 0x0A) => Pdu::XptStatus(
             f(0, 2) as u8,
             f(16, 4) as u8,
@@ -175,9 +183,12 @@ pub fn lsn(l: u8) -> (u16, u8) {
     ((l as u16).div_ceil(2), 2 - l % 2)
 }
 
-/// Cap+ site status (all blocks joined): (LSN, TG or radio, group) for every active LSN.
-// shortcut: [U] per spec §4.2, the LSN 9–16 bitmap is read as always present and the
-// private/data list as flag, bitmap, 16-bit IDs; check against a real capture.
+/// Cap+ site status (all blocks joined): (LSN, TG or radio, group) for every active LSN. As
+/// SDRTrunk `CapacityPlusSiteStatus` reads it: both voice bitmaps (LSN 1–8, 9–16) always take an
+/// octet, each followed by an 8-bit TG per set bit; then an octet whose first bit flags a bitmap of
+/// LSN 1–8 with private or data calls, each followed by a 16-bit radio ID.
+// shortcut: joining continuation blocks (octets 3–9 each) is per spec §4.2 only; SDRTrunk reads
+// each block alone. Check against a real multi-block capture.
 pub fn capplus_active(m: &[u8]) -> Vec<(u8, u32, bool)> {
     let mut v = Vec::new();
     let mut at = 3;
@@ -195,17 +206,15 @@ pub fn capplus_active(m: &[u8]) -> Vec<(u8, u32, bool)> {
             }
         }
     }
-    if next().is_some_and(|flag| flag != 0) {
-        for base in [0u8, 8] {
-            let Some(map) = next() else { return v };
-            for i in 0..8 {
-                if map >> (7 - i) & 1 == 1 {
-                    let (Some(h), Some(l)) = (next(), next()) else {
-                        return v;
-                    };
-                    v.retain(|e| e.0 != base + i + 1);
-                    v.push((base + i + 1, u16::from_be_bytes([h, l]) as u32, false));
-                }
+    if next().is_some_and(|flag| flag & 0x80 != 0) {
+        let Some(map) = next() else { return v };
+        for i in 0..8 {
+            if map >> (7 - i) & 1 == 1 {
+                let (Some(h), Some(l)) = (next(), next()) else {
+                    return v;
+                };
+                v.retain(|e| e.0 != i + 1);
+                v.push((i + 1, u16::from_be_bytes([h, l]) as u32, false));
             }
         }
     }
@@ -230,9 +239,10 @@ pub fn slc(v: u32) -> Slc {
     let f = |at: u32, n: u32| (v >> (28 - at - n) & ((1 << n) - 1)) as u16;
     match f(0, 4) {
         2 | 3 => Slc::SysParms(f(4, 14) << 2),
-        // shortcut: [U] per spec §4.3/§4.6/§5.3, vendor Short LC fields; check against a real capture.
+        // Field positions as SDRTrunk's `CapacityPlusRestChannel`, `HyteraXPTChannel` and
+        // `ConnectPlus*Channel` read them.
         15 if f(4, 8) == 0x10 => Slc::CapRest(f(15, 5) as u8, f(20, 5) as u8),
-        8 if f(4, 8) == 0x68 => Slc::Xpt(f(12, 4) as u8),
+        8 if matches!(f(4, 8), 0 | 0x68) => Slc::Xpt(f(12, 4) as u8),
         9 | 10 => Slc::ConPlus(f(0, 4) == 10, f(4, 12), f(16, 8) as u8),
         _ => Slc::Other,
     }
@@ -342,6 +352,18 @@ mod tests {
         };
         assert_eq!(capplus_active(&m), [(1, 11, true), (3, 22, true)]);
         assert_eq!(lsn(3), (2, 1));
+    }
+
+    /// Layouts as SDRTrunk reads them: a 5-bit rest LSN, and the private/data list flagged by the
+    /// first bit of its octet with one bitmap (LSN 1–8) of 16-bit radio IDs.
+    #[test]
+    fn capplus_rest_lsn_16_and_private_list() {
+        let b = [0xBE, 0x10, 0xD0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(csbk(&b, false), Some(Pdu::CapStatus(3, 16, b.to_vec())));
+        let m = [0xBE, 0x10, 0xC1, 0x80, 5, 0, 0x90, 0x40, 0x12, 0x34];
+        assert_eq!(capplus_active(&m), [(1, 5, true), (2, 0x1234, false)]);
+        assert_eq!(slc(0x800_3000), Slc::Xpt(3));
+        assert_eq!(slc(0x868_3000), Slc::Xpt(3));
     }
 
     #[test]

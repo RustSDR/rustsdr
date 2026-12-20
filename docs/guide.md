@@ -366,7 +366,7 @@ plays each call: a second receiver opens on the voice channel when it lies insid
 view, otherwise the radio retunes and comes back after a 2 s hang time. Systems that do not send
 their frequencies (Capacity Plus, Connect Plus, XPT, NXDN) need a channel table (channel number →
 frequency), entered on the card or imported from a DSD+ `.frequencies` file. Position reports sent
-as packet data (Motorola LRRP over IP/UDP, Tier III NMEA) show on the map by radio ID, for this
+as packet data (Motorola LRRP and ETSI LIP over IP/UDP, Tier III NMEA) show on the map by radio ID, for this
 session only. Encrypted calls stay silent, Phase 1 and Phase 2 alike; there is no key entry. The
 demo radio has a Tier III site (438.6375 MHz, with an LRRP report), a Capacity Plus site
 (455.0125 MHz) and a P25 site (851.03125 MHz) that grants both a Phase 1 and a Phase 2 call. P25
