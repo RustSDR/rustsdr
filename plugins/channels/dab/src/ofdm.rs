@@ -100,10 +100,12 @@ impl Modulator {
     }
 }
 
-/// One demodulated frame: soft bits (positive = 0) of the FIC (4 × 2 304) and the MSC (4 CIFs).
+/// One demodulated frame: soft bits (positive = 0) of the FIC (4 × 2 304) and the MSC (4 CIFs),
+/// and the null symbol's power spectrum (FFT bin order) for TII.
 pub struct Frame {
     pub fic: Vec<f32>,
     pub msc: Vec<f32>,
+    pub null: Vec<f32>,
 }
 
 /// Receiver state, fed with IQ at 2.048 MS/s.
@@ -315,6 +317,7 @@ impl Demod {
             snr
         };
 
+        let null = self.fft_at(fs + (T_NULL - T_U) / 2, nco).iter().map(|c| c.norm_sqr()).collect();
         let mut prev = self.fft_at(win(1), nco);
         let mut bits = Vec::with_capacity((SYMBOLS - 1) * SYMBOL_BITS);
         for l in 2..=SYMBOLS {
@@ -332,7 +335,7 @@ impl Demod {
         self.locked = true;
         self.skip(fs);
         let msc = bits.split_off(3 * SYMBOL_BITS);
-        Some(Frame { fic: bits, msc })
+        Some(Frame { fic: bits, msc, null })
     }
 
     /// Moves on to the frame after the one at `fs`.

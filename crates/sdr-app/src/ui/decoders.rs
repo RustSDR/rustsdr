@@ -1831,6 +1831,7 @@ impl App {
         if let Some(a) = st["audio"].as_str() {
             ui.label(RichText::new(a).small().color(theme::TEXT_DIM));
         }
+        dab_ensemble_data(ui, ens);
         if d["dls"]["sid"].as_u64() == playing
             && let Some(t) = d["dls"]["text"].as_str()
         {
@@ -2629,6 +2630,62 @@ pub(crate) fn acars_for<'a>(
         .map(|(_, line, _)| line.as_str())
         .take(3)
         .collect()
+}
+
+/// DAB: the transmitters heard (TII), announcements and service following, as plain lines.
+fn dab_ensemble_data(ui: &mut egui::Ui, ens: &Value) {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut lines = Vec::new();
+    let tii: Vec<String> = list(&ens["tii"])
+        .iter()
+        .map(|t| format!("{}/{} ({} dB)", t["main"], t["sub"], t["level_db"]))
+        .collect();
+    if !tii.is_empty() {
+        lines.push(format!("Transmitters (main/sub ID): {}", tii.join(", ")));
+    }
+    for a in list(&ens["announcements_on"]) {
+        lines.push(format!("Announcement now: {} (cluster {}, sub-channel {})", a["type"].as_str().unwrap_or("?"), a["cluster"], a["subch"]));
+    }
+    for s in list(&ens["services"]) {
+        let name = s["label"].as_str().unwrap_or("?");
+        let join = |k: &str| list(&s[k]).iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>().join(", ");
+        for (k, what) in [("announcements", "announcements"), ("apps", "data")] {
+            let v = join(k);
+            if !v.is_empty() {
+                lines.push(format!("{name} {what}: {v}"));
+            }
+        }
+        let also: Vec<String> = list(&s["also_in"]).iter().filter_map(|e| e.as_u64()).map(|e| format!("{e:04X}")).collect();
+        if !also.is_empty() {
+            lines.push(format!("{name} also in ensembles {}", also.join(", ")));
+        }
+    }
+    for l in list(&ens["links"]) {
+        let ids: Vec<String> = list(&l["ids"]).iter().filter_map(|e| e.as_u64()).map(|e| format!("{e:04X}")).collect();
+        lines.push(format!(
+            "Linked set {:03X}{}: {:04X} = {}",
+            l["lsn"].as_u64().unwrap_or(0),
+            if l["active"] == true { " (active)" } else { "" },
+            l["key"].as_u64().unwrap_or(0),
+            ids.join(", ")
+        ));
+    }
+    for f in list(&ens["frequencies"]) {
+        let mhz: Vec<String> = list(&f["mhz"]).iter().filter_map(|m| m.as_f64()).map(|m| format!("{m:.3}")).collect();
+        lines.push(format!("{} {:04X}: {} MHz", f["kind"].as_str().unwrap_or("?"), f["id"].as_u64().unwrap_or(0), mhz.join(", ")));
+    }
+    if lines.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new("Ensemble data")
+        .id_salt("dab-ensemble-data")
+        .show(ui, |ui| {
+            for l in lines {
+                ui.label(RichText::new(l).small().color(theme::TEXT_DIM));
+            }
+        })
+        .header_response
+        .on_hover_text("Transmitter IDs heard in the null symbol (TII; no transmitter list is included), announcements, and where the same stations are on other ensembles or FM.");
 }
 
 /// "21.4 °C · 56 % · battery low" (tyre sensors: "230 kPa · 21.0 °C") from an `ism` event.

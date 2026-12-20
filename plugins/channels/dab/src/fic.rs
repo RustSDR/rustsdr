@@ -1,5 +1,10 @@
 //! Fast Information Channel: FIB check and FIG parsing into the ensemble's service list
 //! (EN 300 401 §5.2, §6.2.1, §6.3.1, §6.4.1, §8.1.13–14), and FIB building for the test modulator.
+//! Also packet-mode components and user applications (FIG 0/3, 0/8, 0/13), the time (0/10),
+//! announcements (0/18, 0/19) and service following (0/6, 0/21, 0/24), kept as data for the view.
+//!
+//! FIG 0/3, 0/6, 0/8, 0/10, 0/13, 0/18, 0/19, 0/21 and 0/24 ported from SDRangel
+//! `modemdab/dabensemble.cpp` (GPL-3.0-or-later, © Jon Beniston, M7RCE).
 
 use crate::fec::{Protection, crc_ok, crc16};
 use crate::tables::EBU_LATIN;
@@ -23,6 +28,67 @@ pub struct Service {
     pub audio: Option<(u8, u8)>,
 }
 
+/// A packet-mode service component (FIG 0/3): sub-channel, packet address, data groups used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PacketComponent {
+    pub subch: u8,
+    pub address: u16,
+    pub data_groups: bool,
+}
+
+/// A linkage set (FIG 0/6): services that carry the same programme elsewhere.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Linkage {
+    pub lsn: u16,
+    pub active: bool,
+    pub hard: bool,
+    pub international: bool,
+    pub key: u32,
+    pub ids: Vec<u32>,
+}
+
+/// Announcement types (EN 300 401 table 14), by flag bit.
+pub const ANNOUNCEMENTS: [&str; 11] = [
+    "Alarm",
+    "Road traffic",
+    "Transport",
+    "Warning",
+    "News",
+    "Weather",
+    "Event",
+    "Special event",
+    "Programme information",
+    "Sport",
+    "Finance",
+];
+
+/// Names of the announcement flags set in `flags`.
+pub fn announcement_names(flags: u16) -> Vec<&'static str> {
+    (0..ANNOUNCEMENTS.len())
+        .filter(|b| flags & (1 << b) != 0)
+        .map(|b| ANNOUNCEMENTS[b])
+        .collect()
+}
+
+/// User application type of SPI (TS 101 756 table 16).
+pub const UA_SPI: u16 = 7;
+
+/// A short name for a user application type (TS 101 756 table 16).
+pub fn app_name(ty: u16) -> String {
+    match ty {
+        2 => "Slideshow".into(),
+        3 => "Broadcast Website".into(),
+        4 => "TPEG".into(),
+        5 => "DGPS".into(),
+        6 => "TMC".into(),
+        7 => "SPI (programme guide)".into(),
+        8 => "DAB Java".into(),
+        9 => "DMB".into(),
+        0x44A => "Journaline".into(),
+        t => format!("application 0x{t:03X}"),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ensemble {
     pub eid: Option<u16>,
@@ -30,6 +96,26 @@ pub struct Ensemble {
     pub subchannels: BTreeMap<u8, Subchannel>,
     /// In order of first appearance.
     pub services: Vec<Service>,
+    /// Packet-mode components of each service (FIG 0/2 TMId 3): (SId, SCId, primary).
+    pub packet_services: Vec<(u32, u16, bool)>,
+    /// FIG 0/3, by SCId.
+    pub packets: BTreeMap<u16, PacketComponent>,
+    /// FIG 0/8, by (SId, SCIdS): `Ok(SubChId)` (short form) or `Err(SCId)` (long form).
+    pub globals: BTreeMap<(u32, u8), std::result::Result<u8, u16>>,
+    /// FIG 0/13 user application types, by (SId, SCIdS).
+    pub apps: BTreeMap<(u32, u8), Vec<u16>>,
+    /// FIG 0/10: UTC, seconds since 1970.
+    pub time: Option<i64>,
+    /// FIG 0/18: announcement types each service supports (flags) and its clusters.
+    pub announce_support: BTreeMap<u32, (u16, Vec<u8>)>,
+    /// FIG 0/19: announcements on now, by cluster: (flags, sub-channel).
+    pub announcements: BTreeMap<u8, (u16, u8)>,
+    /// FIG 0/6, by (P/D, S/H, ILS, LSN).
+    pub links: BTreeMap<(bool, bool, bool, u16), Linkage>,
+    /// FIG 0/21 frequency lists, by (other ensemble, R&M, id): Hz.
+    pub frequencies: BTreeMap<(bool, u8, u32), Vec<u64>>,
+    /// FIG 0/24: other ensembles that carry a service, by SId.
+    pub other_ensembles: BTreeMap<u32, Vec<u16>>,
 }
 
 impl Ensemble {
@@ -70,9 +156,18 @@ impl Ensemble {
     }
 
     fn fig0(&mut self, b: &[u8]) {
-        let (cn, pd, ext) = (b[0] >> 7, (b[0] >> 5) & 1, b[0] & 31);
+        let (cn, oe, pd, ext) = (b[0] >> 7, b[0] & 0x40 != 0, (b[0] >> 5) & 1, b[0] & 31);
         let d = &b[1..];
         match ext {
+            3 if cn == 0 => self.fig0_3(d),
+            6 => self.fig0_6(d, cn != 0, pd != 0),
+            8 if cn == 0 => self.fig0_8(d, pd != 0),
+            10 => self.fig0_10(d),
+            13 if cn == 0 => self.fig0_13(d, pd != 0),
+            18 if !oe => self.fig0_18(d),
+            19 if !oe => self.fig0_19(d),
+            21 => self.fig0_21(d, cn != 0, oe),
+            24 => self.fig0_24(d, cn != 0, pd != 0),
             0 if d.len() >= 2 => self.eid = Some(u16::from_be_bytes([d[0], d[1]])),
             1 if cn == 0 => {
                 let mut d = d;
@@ -125,6 +220,13 @@ impl Ensemble {
                                 audio = Some(a);
                             }
                         }
+                        // TMId 11: packet data; SCId, P/S, CA.
+                        if c[0] >> 6 == 3 {
+                            let p = (sid, ((c[0] as u16 & 63) << 6) | (c[1] >> 2) as u16, c[1] & 2 != 0);
+                            if !self.packet_services.iter().any(|q| q.0 == p.0 && q.1 == p.1) {
+                                self.packet_services.push(p);
+                            }
+                        }
                     }
                     if audio.is_some() {
                         self.service(sid).audio = audio;
@@ -134,6 +236,269 @@ impl Ensemble {
             }
             _ => {}
         }
+    }
+
+    /// FIG 0/3: packet-mode component → sub-channel and packet address.
+    fn fig0_3(&mut self, d: &[u8]) {
+        let mut d = d;
+        while d.len() >= 5 {
+            let scid = ((d[0] as u16) << 4) | (d[1] >> 4) as u16;
+            let pc = PacketComponent {
+                data_groups: d[2] & 0x80 == 0,
+                subch: d[3] >> 2,
+                address: ((d[3] as u16 & 3) << 8) | d[4] as u16,
+            };
+            let n = 5 + if d[1] & 1 != 0 { 2 } else { 0 };
+            self.packets.insert(scid, pc);
+            d = d.get(n..).unwrap_or(&[]);
+        }
+    }
+
+    /// FIG 0/6: service linking.
+    fn fig0_6(&mut self, d: &[u8], cn: bool, pd: bool) {
+        let mut i = 0;
+        while i + 2 <= d.len() {
+            let (id_list, active, hard, intl) =
+                (d[i] & 0x80 != 0, d[i] & 0x40 != 0, d[i] & 0x20 != 0, d[i] & 0x10 != 0);
+            let lsn = ((d[i] as u16 & 15) << 8) | d[i + 1] as u16;
+            i += 2;
+            let key = (pd, hard, intl, lsn);
+            if !id_list {
+                // Change event: the set is being changed.
+                self.links.remove(&key);
+                continue;
+            }
+            let Some(&h) = d.get(i) else { return };
+            let (idlq, count) = ((h >> 5) & 3, (h & 15) as usize);
+            i += 1;
+            let size = if pd { 4 } else if intl { 3 } else { 2 };
+            let Some(list) = d.get(i..i + count * size) else { return };
+            i += count * size;
+            let ids: Vec<u32> = list
+                .chunks(size)
+                .map(|c| match size {
+                    4 => u32::from_be_bytes([c[0], c[1], c[2], c[3]]) & if idlq == 3 { 0xFF_FFFF } else { !0 },
+                    // Short-form international: the ECC byte is the identifier's MSB for DRM only.
+                    3 => (u16::from_be_bytes([c[1], c[2]]) as u32) | if idlq == 3 { (c[0] as u32) << 16 } else { 0 },
+                    _ => u16::from_be_bytes([c[0], c[1]]) as u32,
+                })
+                .collect();
+            if lsn == 0 || ids.is_empty() || (self.links.len() >= 64 && !self.links.contains_key(&key)) {
+                continue;
+            }
+            let set = self.links.entry(key).or_default();
+            (set.lsn, set.active, set.hard, set.international) = (lsn, active, hard, intl);
+            let mut rest = &ids[..];
+            if !cn {
+                // The start of the set: the key service, then the others.
+                set.key = ids[0];
+                set.ids.clear();
+                rest = &ids[1..];
+            }
+            for &id in rest {
+                if !set.ids.contains(&id) && set.ids.len() < 64 {
+                    set.ids.push(id);
+                }
+            }
+        }
+    }
+
+    /// FIG 0/8: service component global definition.
+    fn fig0_8(&mut self, d: &[u8], pd: bool) {
+        let sl = if pd { 4 } else { 2 };
+        let mut i = 0;
+        while i + sl + 2 <= d.len() {
+            let sid = sid(&d[i..i + sl]);
+            i += sl;
+            let (ext, scids) = (d[i] & 0x80 != 0, d[i] & 15);
+            i += 1;
+            let v = if d[i] & 0x80 == 0 {
+                i += 1;
+                Ok(d[i - 1] & 63)
+            } else {
+                let Some(b) = d.get(i + 1) else { break };
+                i += 2;
+                Err(((d[i - 2] as u16 & 15) << 8) | *b as u16)
+            };
+            i += ext as usize;
+            self.globals.insert((sid, scids), v);
+        }
+    }
+
+    /// FIG 0/10: date and time (MJD, UTC).
+    fn fig0_10(&mut self, d: &[u8]) {
+        if d.len() < 4 {
+            return;
+        }
+        let mjd = ((d[0] as i64 & 0x7F) << 10) | ((d[1] as i64) << 2) | (d[2] >> 6) as i64;
+        let long = d[2] & 0x08 != 0;
+        let (h, m) = (((d[2] as i64 & 7) << 2) | (d[3] >> 6) as i64, (d[3] & 63) as i64);
+        let s = if long && d.len() >= 6 { (d[4] >> 2) as i64 } else { 0 };
+        if h < 24 && m < 60 && s < 60 {
+            self.time = Some((mjd - 40_587) * 86_400 + h * 3600 + m * 60 + s);
+        }
+    }
+
+    /// FIG 0/13: user applications of a service component.
+    fn fig0_13(&mut self, d: &[u8], pd: bool) {
+        let sl = if pd { 4 } else { 2 };
+        let mut i = 0;
+        while i + sl < d.len() {
+            let sid = sid(&d[i..i + sl]);
+            i += sl;
+            let (scids, n) = (d[i] >> 4, d[i] & 15);
+            i += 1;
+            let mut apps = Vec::new();
+            for _ in 0..n {
+                let Some(h) = d.get(i..i + 2) else { break };
+                apps.push(((h[0] as u16) << 3) | (h[1] >> 5) as u16);
+                i += 2 + (h[1] & 31) as usize;
+            }
+            self.apps.insert((sid, scids), apps);
+        }
+    }
+
+    /// FIG 0/18: announcement support.
+    fn fig0_18(&mut self, d: &[u8]) {
+        let mut d = d;
+        while d.len() >= 5 {
+            let sid = u16::from_be_bytes([d[0], d[1]]) as u32;
+            let n = (d[4] & 31) as usize;
+            let Some(clusters) = d.get(5..5 + n) else { return };
+            if self.announce_support.len() < 64 || self.announce_support.contains_key(&sid) {
+                self.announce_support
+                    .insert(sid, (u16::from_be_bytes([d[2], d[3]]), clusters.to_vec()));
+            }
+            d = &d[5 + n..];
+        }
+    }
+
+    /// FIG 0/19: announcement switching; flags 0 ends the cluster's announcement.
+    fn fig0_19(&mut self, d: &[u8]) {
+        let mut d = d;
+        while d.len() >= 4 {
+            let (cluster, flags) = (d[0], u16::from_be_bytes([d[1], d[2]]));
+            let subch = d[3] & 63;
+            d = d.get(if d[3] & 0x40 != 0 { 5 } else { 4 }..).unwrap_or(&[]);
+            if cluster == 0 {
+                continue;
+            }
+            // One type at a time; alarms only in cluster 0xFF.
+            if flags == 0 || !flags.is_power_of_two() || (cluster == 0xFF) != (flags == 1) {
+                self.announcements.remove(&cluster);
+            } else {
+                self.announcements.insert(cluster, (flags, subch));
+            }
+        }
+    }
+
+    /// FIG 0/21: frequency information (other ensembles, FM, DRM, AMSS).
+    fn fig0_21(&mut self, d: &[u8], cn: bool, oe: bool) {
+        let mut i = 0;
+        while i + 2 <= d.len() {
+            let end = d.len().min(i + 2 + (d[i + 1] & 31) as usize);
+            i += 2;
+            while i + 3 <= end {
+                let mut id = u16::from_be_bytes([d[i], d[i + 1]]) as u32;
+                let (rm, n) = (d[i + 2] >> 4, (d[i + 2] & 7) as usize);
+                i += 3;
+                let Some(list) = d.get(i..i + n).filter(|_| i + n <= end) else { return };
+                i += n;
+                let freqs: Vec<u64> = match rm {
+                    0 => list
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|c| (((c[0] as u64 & 7) << 16) | ((c[1] as u64) << 8) | c[2] as u64) * 16_000)
+                        .filter(|&f| f > 0)
+                        .collect(),
+                    8 => list
+                        .iter()
+                        .filter(|&&b| (1..=204).contains(&b))
+                        .map(|&b| 87_500_000 + b as u64 * 100_000)
+                        .collect(),
+                    6 | 14 if !list.is_empty() => {
+                        id |= (list[0] as u32) << 16;
+                        list[1..]
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|c| {
+                                let f = (((c[0] & 0x7F) as u64) << 8) | c[1] as u64;
+                                f * if rm == 6 && c[0] & 0x80 != 0 { 10_000 } else { 1_000 }
+                            })
+                            .filter(|&f| f > 0)
+                            .collect()
+                    }
+                    _ => continue,
+                };
+                let key = (oe, rm, id);
+                if n == 0 {
+                    self.frequencies.remove(&key);
+                    continue;
+                }
+                if self.frequencies.len() >= 64 && !self.frequencies.contains_key(&key) {
+                    continue;
+                }
+                let e = self.frequencies.entry(key).or_default();
+                if !cn {
+                    e.clear();
+                }
+                for f in freqs {
+                    if !e.contains(&f) && e.len() < 64 {
+                        e.push(f);
+                    }
+                }
+            }
+            i = end;
+        }
+    }
+
+    /// FIG 0/24: the other ensembles a service is in.
+    fn fig0_24(&mut self, d: &[u8], cn: bool, pd: bool) {
+        let sl = if pd { 4 } else { 2 };
+        let mut i = 0;
+        while i + sl < d.len() {
+            let sid = sid(&d[i..i + sl]);
+            let n = (d[i + sl] & 15) as usize;
+            i += sl + 1;
+            let Some(list) = d.get(i..i + 2 * n) else { return };
+            i += 2 * n;
+            if n == 0 {
+                self.other_ensembles.remove(&sid);
+                continue;
+            }
+            if self.other_ensembles.len() >= 64 && !self.other_ensembles.contains_key(&sid) {
+                continue;
+            }
+            let e = self.other_ensembles.entry(sid).or_default();
+            if !cn {
+                e.clear();
+            }
+            for c in list.as_chunks::<2>().0 {
+                let eid = u16::from_be_bytes([c[0], c[1]]);
+                if !e.contains(&eid) && e.len() < 64 {
+                    e.push(eid);
+                }
+            }
+        }
+    }
+
+    /// The packet component carrying user application `ua` for any service: (SId, component).
+    pub fn find_app(&self, ua: u16) -> Option<(u32, PacketComponent)> {
+        self.apps.iter().find_map(|(&(sid, scids), apps)| {
+            if !apps.contains(&ua) {
+                return None;
+            }
+            let scid = match self.globals.get(&(sid, scids)) {
+                Some(Err(scid)) => *scid,
+                Some(Ok(_)) => return None,
+                // Without FIG 0/8 only the primary component (SCIdS 0) is known.
+                None if scids == 0 => self.packet_services.iter().find(|p| p.0 == sid && p.2)?.1,
+                None => return None,
+            };
+            Some((sid, *self.packets.get(&scid)?))
+        })
     }
 
     fn fig1(&mut self, b: &[u8]) {
@@ -157,6 +522,11 @@ impl Ensemble {
             _ => {}
         }
     }
+}
+
+/// A 16- or 32-bit SId.
+fn sid(b: &[u8]) -> u32 {
+    b.iter().fold(0, |a, &x| (a << 8) | x as u32)
 }
 
 /// Text in a DAB character set (TS 101 756 table 1): 0 EBU Latin, 6 UTF-16 BE, 15 UTF-8. Stops at
@@ -319,6 +689,58 @@ mod tests {
         let mut bad = fibs[0];
         bad[3] ^= 1;
         assert!(!Ensemble::default().fib(&bad));
+    }
+
+    /// Hand-built FIGs, field by field from EN 300 401 §6, §8.1.
+    #[test]
+    fn data_service_and_service_following_figs() {
+        let fig = |body: &[u8]| [&[body.len() as u8][..], body].concat();
+        let figs = [
+            // 0/2: SId D301, one component, TMId 3 SCId 0x005, primary.
+            fig(&[0x02, 0xD3, 0x01, 0x01, 0xC0, 0x16]),
+            // 0/3: SCId 0x005 → sub-channel 9, packet address 0x101, data groups.
+            fig(&[0x03, 0x00, 0x50, 0x3C, (9 << 2) | 1, 0x01]),
+            // 0/13: SId D301 SCIdS 0, one application: type 7 with 2 bytes of data.
+            fig(&[0x0D, 0xD3, 0x01, 0x01, 0x00, 0xE2, 0xAA, 0xBB]),
+            // 0/10: MJD 60000, 12:34 UTC, short form.
+            fig(&[0x0A, (60000u32 >> 10) as u8, (60000u32 >> 2) as u8, ((60000u32 & 3) << 6) as u8 | 3, 34]),
+        ];
+        let figs2 = [
+            // 0/18: SId D201 supports road traffic and news (bits 1 and 4), cluster 3.
+            fig(&[0x12, 0xD2, 0x01, 0x00, 0x12, 0x01, 0x03]),
+            // 0/19: cluster 3 is on now: news, sub-channel 2.
+            fig(&[0x13, 0x03, 0x00, 0x10, 0x02]),
+            // 0/24: SId D201 is also in ensembles E1 and E2.
+            fig(&[0x18, 0xD2, 0x01, 0x02, 0xE0, 0x01, 0xE0, 0x02]),
+        ];
+        let figs3 = [
+            // 0/6: LSN 0x123, active, hard, IdList with key D201 and one more, D901.
+            fig(&[0x06, 0xE1, 0x23, 0x02, 0xD2, 0x01, 0xD9, 0x01]),
+            // 0/21: other ensemble 0xE002 on 202.928 MHz (12683 × 16 kHz), and FM 99.9 MHz for PI D201.
+            fig(&[0x55, 0x00, 0x0A, 0xE0, 0x02, 0x03, 0x00, 0x31, 0x8B, 0xD2, 0x01, 0x81, 124]),
+        ];
+        let mut e = Ensemble::default();
+        for f in [&figs[..], &figs2[..], &figs3[..]] {
+            assert!(e.fib(&build::fib(f)));
+        }
+        let (sid, pc) = e.find_app(UA_SPI).expect("SPI component");
+        assert_eq!((sid, pc.subch, pc.address, pc.data_groups), (0xD301, 9, 0x101, true));
+        assert_eq!(e.time, Some(1_677_328_440));
+        assert_eq!(e.announce_support[&0xD201], (0x12, vec![3]));
+        assert_eq!(announcement_names(0x12), ["Road traffic", "News"]);
+        assert_eq!(e.announcements[&3], (0x10, 2));
+        assert_eq!(e.other_ensembles[&0xD201], [0xE001, 0xE002]);
+        let l = &e.links[&(false, true, false, 0x123)];
+        assert_eq!((l.active, l.key, &l.ids[..]), (true, 0xD201, &[0xD901][..]));
+        assert_eq!(e.frequencies[&(true, 0, 0xE002)], [202_928_000]);
+        assert_eq!(e.frequencies[&(true, 8, 0xD201)], [99_900_000]);
+        // 0/19 with no flags ends the announcement; 0/8 long form maps SCIdS 1 to SCId 5.
+        assert!(e.fib(&build::fib(&[
+            fig(&[0x13, 0x03, 0x00, 0x00, 0x02]),
+            fig(&[0x08, 0xD3, 0x01, 0x01, 0x80, 0x05]),
+        ])));
+        assert!(e.announcements.is_empty());
+        assert_eq!(e.globals[&(0xD301, 1)], Err(5));
     }
 
     #[test]

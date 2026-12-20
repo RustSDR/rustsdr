@@ -9,11 +9,15 @@
 //! `sdr-aac`) → 48 kHz stereo audio. PAD gives the dynamic label ([`pad`]).
 //!
 //! Settings `{sid}`: the service to play (`null` = the first audio service). Events:
-//! - `dab_ensemble` {label, eid, services: [{sid, label, kind: "DAB" | "DAB+", bitrate, subch, protection}]}
+//! - `dab_ensemble` {label, eid, services: [{sid, label, kind: "DAB" | "DAB+", bitrate, subch, protection,
+//!   announcements: [type], apps: [name], also_in: [EId]}], tii: [{main, sub, level_db}],
+//!   announcements_on: [{cluster, type, subch}], links: [{lsn, hard, active, international, key, ids}],
+//!   frequencies: [{kind, id, other_ensemble, mhz}]}: the ensemble, the transmitters heard ([`tii`]),
+//!   announcements and service following.
 //! - `dab_dls` {sid, text}: the playing service's dynamic label ("now playing").
 //! - `dab_slide` {sid, name, mime, data_b64}: a slideshow picture (JPEG or PNG) from MOT ([`mot`]).
 //! - `dab_status` {sync, snr_db, fic_ok_ratio, freq_offset_hz, playing, audio, superframe_sync, error} 2×/s.
-// shortcut: no DL Plus, TII, packet-mode data (slideshow in its own sub-channel) or
+// shortcut: no DL Plus, packet-mode data (slideshow in its own sub-channel) or
 // reconfiguration handling beyond re-reading FIG 0/1.
 
 pub mod dabplus;
@@ -26,6 +30,7 @@ pub mod mot;
 pub mod pad;
 pub mod synth;
 pub mod tables;
+pub mod tii;
 
 use num_complex::Complex32;
 use sdr_core::{Error, PluginEvent, Result};
@@ -182,6 +187,7 @@ struct Dab {
     fic_profile: fec::Profile,
     fic_prbs: Vec<u8>,
     ens: fic::Ensemble,
+    tii: tii::Tii,
     fibs: (u32, u32),
     player: Option<Player>,
     audio: AudioOut,
@@ -214,6 +220,7 @@ impl Dab {
             fic_profile: fec::Profile::fic(),
             fic_prbs: fec::prbs(768),
             ens: fic::Ensemble::default(),
+            tii: tii::Tii::default(),
             fibs: (0, 0),
             player: None,
             audio: AudioOut {
@@ -418,6 +425,7 @@ impl Dab {
     }
 
     fn ensemble_json(&self) -> Value {
+        let e = &self.ens;
         let services: Vec<Value> = self
             .ens
             .services
@@ -425,7 +433,15 @@ impl Dab {
             .filter_map(|s| {
                 let (subch, ascty) = s.audio?;
                 let sub = self.ens.subchannels.get(&subch);
+                let apps: Vec<String> = e
+                    .apps
+                    .range((s.sid, 0)..=(s.sid, 15))
+                    .flat_map(|(_, a)| a.iter().map(|&t| fic::app_name(t)))
+                    .collect();
                 Some(json!({
+                    "announcements": e.announce_support.get(&s.sid).map(|a| fic::announcement_names(a.0)).unwrap_or_default(),
+                    "apps": apps,
+                    "also_in": e.other_ensembles.get(&s.sid).cloned().unwrap_or_default(),
                     "sid": s.sid,
                     "label": s.label,
                     "kind": if ascty == fic::ASCTY_DAB_PLUS { "DAB+" } else if ascty == 0 { "DAB" } else { "other" },
@@ -435,7 +451,44 @@ impl Dab {
                 }))
             })
             .collect();
-        json!({ "label": self.ens.label, "eid": self.ens.eid, "services": services })
+        let tii: Vec<Value> = self
+            .tii
+            .found
+            .iter()
+            .map(|t| json!({ "main": t.main, "sub": t.sub, "level_db": t.level_db.round() }))
+            .collect();
+        let on: Vec<Value> = e
+            .announcements
+            .iter()
+            .map(|(c, (f, subch))| json!({ "cluster": c, "type": fic::announcement_names(*f).join(", "), "subch": subch }))
+            .collect();
+        let links: Vec<Value> = e
+            .links
+            .values()
+            .map(|l| json!({ "lsn": l.lsn, "hard": l.hard, "active": l.active, "international": l.international, "key": l.key, "ids": l.ids }))
+            .collect();
+        let freqs: Vec<Value> = e
+            .frequencies
+            .iter()
+            .map(|(&(oe, rm, id), f)| {
+                let kind = match rm {
+                    0 => "DAB ensemble",
+                    8 => "FM",
+                    6 => "DRM",
+                    _ => "AMSS",
+                };
+                json!({ "kind": kind, "id": id, "other_ensemble": oe, "mhz": f.iter().map(|&h| h as f64 / 1e6).collect::<Vec<_>>() })
+            })
+            .collect();
+        json!({
+            "label": self.ens.label,
+            "eid": self.ens.eid,
+            "services": services,
+            "tii": tii,
+            "announcements_on": on,
+            "links": links,
+            "frequencies": freqs,
+        })
     }
 
     fn events(&mut self, out: &mut ChannelOutput) {
@@ -501,6 +554,7 @@ impl RxChannel for Dab {
         }
         self.demod.push(&self.native, &mut self.frames);
         for f in std::mem::take(&mut self.frames) {
+            self.tii.push(&f.null);
             self.fic(&f.fic);
             self.select();
             for cif in f.msc.as_chunks::<{ ofdm::CIF_BITS }>().0 {
@@ -511,6 +565,7 @@ impl RxChannel for Dab {
             // Signal gone for a while: forget the ensemble so a retune starts clean.
             self.player = None;
             self.ens = fic::Ensemble::default();
+            self.tii = tii::Tii::default();
             self.sent_ens = Value::Null;
         }
         self.events(out);

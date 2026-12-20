@@ -24,12 +24,12 @@
 ## Implementation status
 - **Implemented in:** `plugins/channels/dab` (`ofdm.rs`, `fec.rs`, `fic.rs`, `msc.rs`, `mp2.rs`, `dabplus.rs`, `pad.rs`, `mot.rs`, `tables.rs`, `synth.rs`, `lib.rs`); HE-AAC through `adapters/aac` (vendored faad2 2.11.4, built by `build.rs`; no C build on wasm32). Input from 2.048 MS/s up to 3.2 MS/s, resampled to 2.048 MS/s.
 - **Shared code:** RS(120,110) uses the one Reed-Solomon GF(2^8) coder in `crates/sdr-dsp/src/rs.rs` (also DVB-T RS(204,188)); the FIB/PAD/AU/MOT CRC-16 is `crates/sdr-dsp/src/crc.rs`. The rate-1/4 Viterbi and the Fire code stay DAB's own in `fec.rs`; the K = 7 r = 1/2 decoder in `crates/sdr-dsp/src/viterbi.rs` is not used.
-- **Done:** transmission frame, PRS, frequency and time interleaving, energy dispersal, convolutional code with EEP and UEP, FIC (FIG 0/0, 0/1, 0/2, 1/0, 1/1), MPEG Layer II, DAB+ super frames and AUs to faad2, PAD with dynamic label, and the MOT slideshow in X-PAD (header mode).
-- **Not implemented:** TII, FIG 0/8, FIG 0/13, packet mode, DL Plus, MOT directory mode, TriggerTime scheduling.
-- **Tests:** `tests.rs`: `mp2_service_through_noise_and_frequency_offset`, `dab_plus_service_at_another_sample_rate` (both also check a `dab_slide`), `conformance`; unit tests `fec::prbs_starts_as_in_table_12`, `fec::crc_and_firecode`, `fec::every_uep_profile_fills_its_sub_channel`, `fec::eep_profiles_fill_their_sub_channels`, `fec::viterbi_round_trip_with_noise_and_puncturing`, `fec::rs_corrects_five_bytes`, `ofdm::interleaver_matches_table_25`, `fic::figs_round_trip`, `fic::character_sets`, `mp2::layer_ii_round_trip_of_a_tone`, `dabplus::super_frame_round_trip_with_byte_errors`, `pad::short_xpad_with_continuation`, `mot::spec_example_bytes`, `mot::segments_reassemble_in_any_order`; `adapters/aac`: `asc_layouts`, `faad_accepts_every_dab_plus_configuration`.
+- **Done:** transmission frame, PRS, frequency and time interleaving, energy dispersal, convolutional code with EEP and UEP, FIC (FIG 0/0, 0/1, 0/2, 0/3, 0/6, 0/8, 0/10, 0/13, 0/18, 0/19, 0/21, 0/24, 1/0, 1/1), TII (main and sub ID with relative level, `tii.rs`), MPEG Layer II, DAB+ super frames and AUs to faad2, PAD with dynamic label, and the MOT slideshow in X-PAD (header mode).
+- **Not implemented:** packet mode, DL Plus, MOT directory mode, TriggerTime scheduling.
+- **Tests:** `tests.rs`: `mp2_service_through_noise_and_frequency_offset`, `dab_plus_service_at_another_sample_rate` (both also check a `dab_slide`), `conformance`; unit tests `fec::prbs_starts_as_in_table_12`, `fec::crc_and_firecode`, `fec::every_uep_profile_fills_its_sub_channel`, `fec::eep_profiles_fill_their_sub_channels`, `fec::viterbi_round_trip_with_noise_and_puncturing`, `fec::rs_corrects_five_bytes`, `ofdm::interleaver_matches_table_25`, `fic::figs_round_trip`, `fic::data_service_and_service_following_figs`, `fic::character_sets`, `tii::finds_two_transmitters_through_the_demodulator`, `tii::nothing_in_noise`, `tii::patterns_match_table_26`, `mp2::layer_ii_round_trip_of_a_tone`, `dabplus::super_frame_round_trip_with_byte_errors`, `pad::short_xpad_with_continuation`, `mot::spec_example_bytes`, `mot::segments_reassemble_in_any_order`; `adapters/aac`: `asc_layouts`, `faad_accepts_every_dab_plus_configuration`.
 - **Deviations from this spec:** MOT bodies are kept up to 256 kB, not 50 kB; a slide is shown as soon as it is complete, whatever its TriggerTime; a slide whose content type is not 2/1 or 2/3 is still shown when its bytes start with a JPEG or PNG signature (see "MOT slideshow", step 5).
 - **`shortcut:` limits in the code:**
-  - `lib.rs`: no DL Plus, TII, packet-mode data or reconfiguration handling beyond re-reading FIG 0/1.
+  - `lib.rs`: no DL Plus, packet-mode data or reconfiguration handling beyond re-reading FIG 0/1.
   - `mp2.rs`: the encoder's analysis matrix is recomputed per call (only the test modulator uses it).
 
 ## Behaviour
@@ -206,7 +206,7 @@ or 2.
   X-PAD is specified below ("MOT slideshow"), not yet implemented; its own open questions are listed there.
   **Resolved** for the slideshow: MOT in X-PAD is implemented in `mot.rs` and `pad.rs`, and a
   `dab_slide` event is checked end to end in `mp2_service_through_noise_and_frequency_offset` and
-  `dab_plus_service_at_another_sample_rate`. Still open: TII, FIG 0/8, FIG 0/13, packet mode and DL Plus.
+  `dab_plus_service_at_another_sample_rate`. TII and FIG 0/8, 0/13 are now decoded (`tii.rs`, `fic.rs`). Still open: packet mode and DL Plus.
 
 ## MOT slideshow (X-PAD data groups, MOT, slideshow)
 
