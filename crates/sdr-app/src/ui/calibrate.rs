@@ -510,9 +510,16 @@ impl App {
         }
         ui.separator();
         ui.label(RichText::new("2. A mobile phone mast (most precise)").strong());
-        ui.add(egui::Label::new(RichText::new("GSM 900 and LTE masts are accurate to 0.05 ppm. Opens the Calibrate card: pick a channel with a strong carrier, then press Apply there; the result is kept for this dongle too. Needs a radio that reaches 935–960 MHz (GSM) or the LTE band.").small().color(theme::TEXT_DIM)).wrap());
-        if ui.button("Open the mast measurement").clicked() {
+        ui.add(egui::Label::new(RichText::new("GSM 900 and LTE masts are accurate to 0.05 ppm. The receiver goes to a GSM channel; if no mast is heard there, tune it to a strong, always-on 200 kHz carrier and start again. Needs a radio that reaches 935–960 MHz (GSM) or the LTE band.").small().color(theme::TEXT_DIM)).wrap());
+        if self.rig.dec.running == Some("cellscan") {
+            self.calibration_line(ui);
+            if ui.button("Stop").clicked() {
+                self.stop_decoders();
+            }
+        } else if ui.button("Measure on a phone mast").clicked() {
             self.start_decoder("cellscan");
+            // Stay here to watch the result; the cells it hears stay one click away (Decoded tab).
+            self.rig.dec.show = false;
         }
         ui.separator();
         self.gps_calibration(ui, cur);

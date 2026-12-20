@@ -92,7 +92,8 @@ impl Card {
         v.push(Card::Activity);
         #[cfg(not(target_arch = "wasm32"))]
         v.push(Card::Radar);
-        v.extend(DECODERS.iter().map(Card::Dec));
+        // The phone-mast measurement lives with the other ways to calibrate (Radio › Calibrate…).
+        v.extend(DECODERS.iter().filter(|d| d.id != "cellscan").map(Card::Dec));
         v.sort_by_cached_key(|c| c.title().to_lowercase());
         v
     }

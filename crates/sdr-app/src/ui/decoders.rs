@@ -1666,7 +1666,7 @@ impl App {
     }
 
     /// "Clock error: +x.xx ppm" and Apply, which corrects the device's `ppm` setting by it.
-    fn calibration_line(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn calibration_line(&mut self, ui: &mut egui::Ui) {
         let cal = &self.rig.dec.cal;
         // Cells appear `ppm` high when the receiver's clock runs that much slow.
         let Some(ppm) = cal["ppm"].as_f64() else {
@@ -1702,7 +1702,10 @@ impl App {
             );
             self.keep_correction(new, how);
             self.rig.dec.cal = Value::Null;
+            // Measure again, from wherever this was pressed (the Calibrate tab or Decoded).
+            let show = self.rig.dec.show;
             self.start_decoder("cellscan");
+            self.rig.dec.show = show;
         }
     }
 

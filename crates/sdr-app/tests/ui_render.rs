@@ -2919,6 +2919,19 @@ fn calibration_on_fm_stations_needs_no_frequency() {
     let (seen, spread) = h.state().calibration_result().unwrap().unwrap();
     assert!((seen - 10.0).abs() < 1.5 && spread < 1.0, "seen {seen:+.2} ppm ±{spread:.2}");
     assert!(wait_until(&mut h, |h| h.query_by_label("Save +0 ppm for this dongle").is_some()), "no Save button");
+    // A phone mast, measured from here (the demo has a GSM cell on the first channel).
+    let mast = (0..2).any(|_| {
+        if let Some(b) = h.query_by_label("Measure on a phone mast") {
+            b.scroll_to_me();
+        }
+        run_for(&mut h, 5);
+        if let Some(b) = h.query_by_label("Measure on a phone mast") {
+            b.click();
+        }
+        wait_until(&mut h, |h| h.query_by_label("Apply").is_some())
+    });
+    assert!(mast, "no phone-mast result in Calibrate");
+    h.state_mut().run_decoder(None);
     // GPS L1: the decoder starts from here and waits for a position (the demo sends no orbits).
     // Without a receiver the first press adds one, as on the Decode tab.
     let waiting = (0..2).any(|_| {

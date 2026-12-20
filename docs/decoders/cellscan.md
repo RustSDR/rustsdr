@@ -1,6 +1,6 @@
 # Calibrate (clock error from GSM cells)
 
-Mobile phone masts keep their frequency extremely accurate, and RustSDR uses them to measure and correct your radio's clock error.
+Mobile phone masts keep their frequency extremely accurate, and RustSDR uses them to measure and correct your radio's clock error. Start it in 📡 Radio › *Calibrate…* › *Measure on a phone mast*, next to the other ways to calibrate (FM stations, a known signal, GPS).
 
 ## What it is
 
