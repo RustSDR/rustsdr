@@ -15,9 +15,12 @@ The most common sonde in Europe is the Vaisala RS41. It sends GFSK at 4800 bit/s
 | **Meteomodem M10 / M20** | France, Belgium, Italy, Spain | Position, height, speed, climb, temperature, humidity, battery (M10 also satellites; M20 pressure where fitted) |
 | **InterMet iMet-4** | Some military and research launches | Position, height, temperature, humidity, pressure, battery |
 | **InterMet iMet-54** | Rare in Europe | Position, height, temperature, humidity |
+| **Meisei iMS-100 / RS-11G** | Japan | Position, height, speed, temperature, humidity (RS-11G also climb) |
+| **Meteolabor SRS-C50** | Switzerland | Position, height, temperature, humidity |
+| **Meteo-Radiy MRZ-N1** | Russia and Belarus; can drift over the Baltic | Position, height, speed, climb, satellites, temperature, humidity |
 | **Vaisala RS92** | Now rare | Serial and frame number only, **no position**: the RS92 sends raw satellite measurements, not a position, and not the satellites' orbits that working one out needs |
 
-The DFM model (DFM-09 or DFM-17) is a guess from what the sonde sends; it shows as plain "DFM" when unsure. The iMet sends no serial number, so RustSDR makes one the way SondeHub does (from its switch-on time and frequency), so the two match.
+The DFM model (DFM-09 or DFM-17) is a guess from what the sonde sends; it shows as plain "DFM" when unsure. The iMet sends no serial number, so RustSDR makes one the way SondeHub does (from its switch-on time and frequency), so the two match. A Meisei or an MRZ-N1 sends its serial in pieces, so it appears after a few seconds (up to 16 s for the MRZ-N1). The Meisei, SRS-C50 and MRZ-N1 decoders have not yet been checked on a real recording.
 
 ## Where and when to hear it
 
@@ -35,7 +38,7 @@ Weather services launch them from sites across Europe, at least twice a day, sho
 
 Each balloon is a row with its type and serial number (the one printed on the sonde), altitude, temperature, position and the time since its last frame. Click a row to open its telemetry: temperature, humidity, pressure, altitude, ground speed, climb rate, battery voltage, number of satellites and frame number. *Show on the map* opens the map with every balloon that sent a position, and each row has its own map button.
 
-On an RS41, temperature appears once the sonde's calibration has arrived, which is sent in pieces over many frames. Its humidity and pressure are approximate, because the full factory calibration for those sensors is not public. DFM, M10 and M20 temperature and humidity come from the sensors' published curves rather than each sonde's factory calibration, so they are less exact than a type that sends calibrated values; a PS-15 sends no measurements. Altitude is height above the WGS84 ellipsoid for the RS41, M10, M20 and older DFMs, and above sea level for newer DFMs and the iMet-54 (the two differ by about 40 m in Denmark).
+On an RS41, temperature appears once the sonde's calibration has arrived, which is sent in pieces over many frames. Its humidity and pressure are approximate, because the full factory calibration for those sensors is not public. DFM, M10 and M20 temperature and humidity come from the sensors' published curves rather than each sonde's factory calibration, so they are less exact than a type that sends calibrated values; a PS-15 sends no measurements. Altitude is height above the WGS84 ellipsoid for the RS41, M10, M20 and older DFMs, and above sea level for newer DFMs, the iMet-54 and the SRS-C50 (the two differ by about 40 m in Denmark).
 
 ## Scan
 
@@ -44,7 +47,7 @@ There is no scan for radiosondes. Pick a frequency from the list, or look in the
 ## Nothing decodes?
 
 - Check the time. Most sondes are in the air only for about two hours after each launch.
-- Check the type on SondeHub. An RS92 shows its serial but never a position. Other types (Meteo-Radiy, Meisei, LMS6, …) are not decoded.
+- Check the type on SondeHub. An RS92 shows its serial but never a position. Other types (Lockheed Martin LMS6, Meteo-Radiy MRZ-H1, Meteosis, Changfeng, …) are not decoded.
 - Tune to within about 3 kHz of the sonde's frequency, and correct the clock error first (📡 Radio › *Calibrate…*). RustSDR repairs up to 12 wrong bytes in each half of an RS41 frame and follows a small frequency offset from frame to frame, but the first frame needs the receiver close.
 - Move the antenna outdoors or higher. A sonde low on the horizon or close to landing is much weaker.
 - Lower the gain if strong signals nearby overload the dongle.

@@ -80,13 +80,13 @@ struct Gps {
     vel: Option<[f64; 3]>,
 }
 
-/// One iMet-4 receiver: tone detector, UART, packet parser.
-pub struct Imet4 {
-    /// The tuned frequency, for the ID; `None` if the app did not say.
-    pub freq_hz: Option<f64>,
-    clock: fn() -> f64,
+/// Two-tone AFSK on the FM audio and an async 8N1 UART (LSB first) after it; the iMet-4 and the
+/// SRS-C50 use it at their own rates and tones.
+pub struct Afsk {
     rate: f64,
-    /// Samples per bit, and the tone oscillators' phases and steps.
+    /// The tones for a 1 and a 0, Hz.
+    tones: [f64; 2],
+    /// Samples per bit, and the tone oscillators' phases.
     spb: f64,
     ph: [f64; 2],
     /// One-bit sliding sums of the audio mixed with each tone, and the ring they slide over.
@@ -96,19 +96,14 @@ pub struct Imet4 {
     last: f64,
     /// UART: samples since the start edge, and the data bits so far; `None` while idle.
     uart: Option<(f64, u16)>,
-    bytes: Vec<u8>,
-    gps: Option<Gps>,
-    /// The ID, with the packet number it was last seen at.
-    id: Option<(String, u16)>,
 }
 
-impl Imet4 {
-    pub fn new(rate: f64) -> Self {
-        let spb = rate / BAUD;
+impl Afsk {
+    pub fn new(rate: f64, baud: f64, one: f64, zero: f64) -> Self {
+        let spb = rate / baud;
         Self {
-            freq_hz: None,
-            clock: system_clock,
             rate,
+            tones: [one, zero],
             spb,
             ph: [0.0; 2],
             acc: [Complex64::default(); 2],
@@ -116,17 +111,14 @@ impl Imet4 {
             at: 0,
             last: 0.0,
             uart: None,
-            bytes: Vec::new(),
-            gps: None,
-            id: None,
         }
     }
 
-    /// Feeds one discriminator (audio) sample.
-    pub fn push(&mut self, d: f32) -> Option<Telemetry> {
-        // Mark minus space energy over the last bit: > 0 is a 1.
+    /// Feeds one discriminator (audio) sample; returns a byte when one completes.
+    pub fn push(&mut self, d: f32) -> Option<u8> {
+        // One-tone minus zero-tone energy over the last bit: > 0 is a 1.
         let mut p = [Complex64::default(); 2];
-        for (k, f) in [MARK, SPACE].into_iter().enumerate() {
+        for (k, f) in self.tones.into_iter().enumerate() {
             p[k] = Complex64::from_polar(d as f64, -self.ph[k]);
             self.ph[k] = (self.ph[k] + TAU * f / self.rate) % TAU;
             self.acc[k] += p[k] - self.ring[self.at][k];
@@ -136,7 +128,7 @@ impl Imet4 {
         let v = self.acc[0].norm_sqr() - self.acc[1].norm_sqr();
         let byte = self.uart(v);
         self.last = v;
-        self.packet(byte?)
+        byte
     }
 
     /// Async 8N1: a 1 -> 0 edge starts a byte; the detector lags half a bit, so bit k is read
@@ -160,6 +152,37 @@ impl Imet4 {
         let byte = *bits as u8;
         self.uart = None;
         (v > 0.0).then_some(byte) // stop bit must be a 1
+    }
+}
+
+/// One iMet-4 receiver: AFSK and UART, packet parser.
+pub struct Imet4 {
+    /// The tuned frequency, for the ID; `None` if the app did not say.
+    pub freq_hz: Option<f64>,
+    clock: fn() -> f64,
+    afsk: Afsk,
+    bytes: Vec<u8>,
+    gps: Option<Gps>,
+    /// The ID, with the packet number it was last seen at.
+    id: Option<(String, u16)>,
+}
+
+impl Imet4 {
+    pub fn new(rate: f64) -> Self {
+        Self {
+            freq_hz: None,
+            clock: system_clock,
+            afsk: Afsk::new(rate, BAUD, MARK, SPACE),
+            bytes: Vec::new(),
+            gps: None,
+            id: None,
+        }
+    }
+
+    /// Feeds one discriminator (audio) sample.
+    pub fn push(&mut self, d: f32) -> Option<Telemetry> {
+        let byte = self.afsk.push(d)?;
+        self.packet(byte)
     }
 
     /// Adds a byte to the packet buffer; returns telemetry when a PTU packet completes.

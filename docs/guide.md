@@ -286,8 +286,8 @@ Vaisala RS41 (GFSK, 4800 bit/s, 400–406 MHz): each balloon's serial, GPS posit
 climb rate, battery and air temperature, with humidity and (on the RS41-SGP) pressure as
 approximate readings. Balloons appear on the map and get a telemetry panel; positions are public
 (it is a balloon) and shown in full. Frames are repaired with Reed-Solomon and checked with their
-per-block CRC. Graw DFM-06/09/17, Meteomodem M10/M20 and InterMet iMet-4/iMet-54 are
-decoded too, with their temperature (and humidity, pressure and battery where the type sends them),
+per-block CRC. Graw DFM-06/09/17, Meteomodem M10/M20, InterMet iMet-4/iMet-54, Meisei iMS-100/RS-11G,
+Meteolabor SRS-C50 and Meteo-Radiy MRZ-N1 are decoded too, with their temperature (and humidity, pressure and battery where the type sends them),
 with no setting: every type's demodulator runs at once. RS92 gives its serial and frame number
 only: it sends no satellite orbits, so no position. The demo radio has an RS41 ascending over the Øresund on
 405.1 MHz, a DFM-09 on 405.3 MHz and an M10 on 404.5 MHz. Field layouts come from public

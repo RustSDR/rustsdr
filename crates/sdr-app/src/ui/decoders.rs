@@ -144,7 +144,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "sonde",
         title: "Radiosondes (weather balloons)",
-        what: "Weather balloons (radiosondes) overhead report their position, altitude and temperature by radio twice a day from most airports. Decodes the Vaisala RS41 (serial, GPS position and height, climb rate, battery and temperature), Graw DFM, Meteomodem M10/M20 and InterMet iMet (type, serial, position, height, speed and weather readings), and the Vaisala RS92 (serial only: it sends no position). Balloons in range (often hundreds of km at altitude) appear on the map. The demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.",
+        what: "Weather balloons (radiosondes) overhead report their position, altitude and temperature by radio twice a day from most airports. Decodes the Vaisala RS41 (serial, GPS position and height, climb rate, battery and temperature), Graw DFM, Meteomodem M10/M20, InterMet iMet, Meisei iMS-100/RS-11G, Meteolabor SRS-C50 and Meteo-Radiy MRZ-N1 (type, serial, position, height, speed and weather readings), and the Vaisala RS92 (serial only: it sends no position). Balloons in range (often hundreds of km at altitude) appear on the map. The demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.",
         mode: Mode::Nfm,
         bandwidth_hz: 20_000.0,
     },

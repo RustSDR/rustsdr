@@ -66,7 +66,7 @@ impl App {
             ui.label("");
             for (h, tip) in [
                 ("Sonde", "The sonde type and the serial number printed on it"),
-                ("Altitude", "Height from the sonde's GPS: above the WGS84 ellipsoid, or above sea level for some types (newer DFM, iMet)"),
+                ("Altitude", "Height from the sonde's GPS: above the WGS84 ellipsoid, or above sea level for some types (newer DFM, iMet, SRS-C50)"),
                 ("Temperature", "Air temperature from the sonde's calibrated sensor (appears once the calibration has been received)"),
                 ("Position", "Latitude and longitude from the sonde's GPS"),
                 ("Last", "Time since its last frame"),

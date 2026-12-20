@@ -1,6 +1,8 @@
 //! Radiosonde (weather balloon) decoders: the Vaisala RS41 here, and in their own modules the Graw
 //! DFM-06/09/17 ([`dfm`]), Meteomodem M10/M20 ([`m10`]), Vaisala RS92 ([`rs92`], serial and frame
-//! only: it sends raw GPS, no position), InterMet iMet-4 ([`imet4`]) and iMet-54 ([`imet54`]).
+//! only: it sends raw GPS, no position), InterMet iMet-4 ([`imet4`]) and iMet-54 ([`imet54`]),
+//! Meisei iMS-100 and RS-11G ([`meisei`]), Meteolabor SRS-C50 ([`c50`]) and Meteo-Radiy MRZ-N1
+//! ([`mrz`]).
 //! One shared front end (mix, decimate, a narrow and a wide channel filter, FM discriminator) feeds
 //! every type's demodulator at once, so whichever sonde is on the tuned frequency decodes. The other
 //! types follow docs/specs/sonde.md, with the DFM, M10 and M20 measurements ported from zilog80's
@@ -34,10 +36,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
+pub mod c50;
 pub mod dfm;
 pub mod imet4;
 pub mod imet54;
 pub mod m10;
+pub mod meisei;
+pub mod mrz;
 pub mod rs92;
 
 pub fn register(reg: &mut Registry) {
@@ -103,7 +108,8 @@ fn crc16_init(init: u16, data: &[u8]) -> u16 {
 /// null). Balloons are keyed by (`model`, `serial`): a bare DFM serial could clash with another type.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Telemetry {
-    /// "RS41", "RS92", "DFM-06", "DFM-09", "DFM-17", "DFM", "PS-15", "M10", "M20", "iMet-4", "iMet-54".
+    /// "RS41", "RS92", "DFM-06", "DFM-09", "DFM-17", "DFM", "PS-15", "M10", "M20", "iMet-4", "iMet-54",
+    /// "iMS-100", "RS-11G", "SRS-C50", "MRZ-N1".
     pub model: String,
     /// The serial printed on the sonde, e.g. "P2740387" (RS41), "621347" (DFM), "903-2-12034" (M10).
     pub serial: String,
@@ -388,8 +394,8 @@ fn descramble(frame: &mut [u8]) {
     }
 }
 
-/// One sonde channel: mix to DC, decimate, then a narrow (RS41, DFM, RS92, iMet-54) and a wide
-/// (M10/M20, iMet-4) channel filter, each FM-demodulated; every type's demodulator runs on its
+/// One sonde channel: mix to DC, decimate, then a narrow (RS41, DFM, RS92, iMet-54, Meisei,
+/// MRZ-N1) and a wide (M10/M20, iMet-4, SRS-C50) channel filter, each FM-demodulated; every type's demodulator runs on its
 /// stream at once. The RS41 part recovers the bit clock, finds the frame sync, packs and
 /// descrambles, then parses; its calibration (needed for temperature) is kept per serial.
 struct Sonde {
@@ -421,6 +427,9 @@ struct Sonde {
     rs92: rs92::Rs92,
     imet4: imet4::Imet4,
     imet54: imet54::Imet54,
+    meisei: meisei::Meisei,
+    mrz: mrz::Mrz,
+    c50: c50::C50,
     iq: Vec<Complex32>,
     dec_out: Vec<Complex32>,
     wide_out: Vec<Complex32>,
@@ -461,6 +470,9 @@ impl Sonde {
             rs92: rs92::Rs92::new(rate),
             imet4: imet4::Imet4::new(rate),
             imet54: imet54::Imet54::new(rate),
+            meisei: meisei::Meisei::new(rate),
+            mrz: mrz::Mrz::new(rate),
+            c50: c50::C50::new(rate),
             iq: Vec::new(),
             dec_out: Vec::new(),
             wide_out: Vec::new(),
@@ -531,8 +543,11 @@ impl Sonde {
             self.dfm.push(d),
             self.rs92.push(d),
             self.imet54.push(r),
+            self.meisei.push(d),
+            self.mrz.push(d),
             self.m10.push(w),
             self.imet4.push(w),
+            self.c50.push(w),
         ]
         .into_iter()
         .flatten()
