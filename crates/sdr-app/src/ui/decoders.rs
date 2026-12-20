@@ -925,10 +925,25 @@ impl App {
                 if let Some(v) = p["cog_deg"].as_f64() {
                     what.push(format!("{v:.0}°"));
                 }
-                for k in ["nav_status", "ship_type", "destination"] {
+                for k in ["nav_status", "ship_type", "destination", "aid_type"] {
                     if let Some(v) = p[k].as_str().filter(|v| !v.is_empty()) {
                         what.push(v.to_string());
                     }
+                }
+                if let Some(a) = p["alt_m"].as_u64() {
+                    what.push(format!("SAR aircraft at {a} m"));
+                }
+                let met = &p["met"];
+                if let (Some(w), Some(d)) = (met["wind_kn"].as_u64(), met["wind_deg"].as_u64()) {
+                    what.push(format!("wind {d}° {w} kn"));
+                }
+                for (k, unit) in [("air_temp_c", "°C air"), ("pressure_hpa", "hPa"), ("water_level_m", "m water level"), ("wave_m", "m waves"), ("water_temp_c", "°C water")] {
+                    if let Some(v) = met[k].as_f64() {
+                        what.push(format!("{v} {unit}"));
+                    }
+                }
+                if let Some(t) = p["text"].as_str() {
+                    what.push(format!("\"{t}\""));
                 }
                 s.comment = what.join(" · ");
                 let line = format!("{:<28} {}", s.call, s.comment);

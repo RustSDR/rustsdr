@@ -20,7 +20,7 @@ Denmark is a very good place for AIS. Busy shipping lanes pass through the Øres
 
 ## What you will see in RustSDR
 
-Each ship is listed by name and MMSI, with its speed, course, navigation status, ship type and destination as they arrive. Ships that have sent a position appear on the map (*Show on the map*). On the command line (`--decode ais`) each message also carries its raw `!AIVDM` sentences, the standard text form other programs read. The presence counter (on the 433/868 MHz devices card) can count ships heard per minute and hour, without keeping who they were.
+Each ship is listed by name and MMSI, with its speed, course, navigation status, ship type and destination as they arrive. Ships that have sent a position appear on the map (*Show on the map*). Every AIS message type is read: besides ships you see base stations, buoys and lighthouses (with their kind, also virtual ones), search and rescue aircraft with their altitude, safety messages as text, weather and sea state from coast stations (wind, temperature, pressure, water level, waves), and inland vessel data. Other binary messages keep their application number and raw data. On the command line (`--decode ais`) each message also carries its raw `!AIVDM` sentences, the standard text form other programs read. The presence counter (on the 433/868 MHz devices card) can count ships heard per minute and hour, without keeping who they were.
 
 ## Scan
 
@@ -32,6 +32,7 @@ No scan is needed: both AIS channels are received together.
 - Correct the frequency error (ppm). A cheap dongle off by a few kHz loses AIS.
 - Look for short bursts in the waterfall at ±25 kHz. No bursts: check the antenna and its height.
 - Lower the gain if a nearby strong transmitter overloads the dongle.
+- Each channel samples the bits at six clock phases at once, so a short or weak burst is read even when one clock misses it.
 - Inland, try a higher spot or a window facing the sea.
 
 ## Legal and privacy

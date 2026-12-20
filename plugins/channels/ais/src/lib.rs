@@ -3,6 +3,12 @@
 //! (flags, bit stuffing, CRC-16/X.25, bytes LSB first on air) → message bits MSB first.
 //! Written from ITU-R M.1371 and the public AIVDM/AIVDO protocol description (field tables).
 //! Emits `ais` events: [`Message`], each carrying its `!AIVDM` sentences.
+//!
+//! Message types 6–27 and the inland static data (DAC 200 FI 10): ported from ship162 (rs162)
+//! `crates/rs162/src/decode/ais/type*.rs` (MIT, © Xavier Olive). Meteorological and hydrological
+//! data (DAC 1 FI 31) from the gpsd AIVDM/AIVDO document (BSD-2-Clause, © the GPSD project), whose
+//! `test/sample.aivdm` and `.js.chk` are the test fixture in `testdata/`. Several bit-clock phases
+//! side by side, as in ship162 `crates/rs162/src/dsp/ais.rs` (MIT).
 
 use num_complex::Complex32;
 use sdr_core::{Error, PluginEvent, Result};
@@ -17,6 +23,8 @@ pub fn register(reg: &mut Registry) {
 }
 
 const BAUD: f64 = 9600.0;
+/// Free-running bit clocks per channel, besides the one that follows the zero crossings.
+const PHASES: usize = 5;
 /// Channel A/B offsets from the 162.000 MHz centre.
 const OFFSETS: [(char, f64); 2] = [('A', -25_000.0), ('B', 25_000.0)];
 
@@ -37,8 +45,10 @@ pub struct Settings {
 
 /// One decoded AIS message. Unavailable values are `None` (serialised as null).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Message {
-    /// position, base_station, static, aid, other
+    /// position, base_station, static, aid, sar_aircraft, time, binary, ack, inquiry, safety,
+    /// assignment, dgnss, data_link, channel, other
     pub kind: String,
     pub msg_type: u8,
     pub mmsi: u32,
@@ -59,8 +69,46 @@ pub struct Message {
     pub length_m: Option<u16>,
     pub width_m: Option<u16>,
     pub imo: Option<u32>,
+    pub draught_m: Option<f64>,
+    /// The station addressed (first one for acknowledgements and interrogations).
+    pub dest_mmsi: Option<u32>,
+    /// Safety-related text (types 12 and 14).
+    pub text: Option<String>,
+    /// UTC from a base station or a mobile's time reply, "YYYY-MM-DDTHH:MM:SSZ".
+    pub time: Option<String>,
+    /// Altitude of a search and rescue aircraft (m).
+    pub alt_m: Option<u16>,
+    pub aid_type: Option<String>,
+    pub virtual_aid: Option<bool>,
+    /// Application of a binary message: designated area code and function identifier.
+    pub dac: Option<u16>,
+    pub fi: Option<u8>,
+    /// Binary payload not read further, as "bits:hex".
+    pub data: Option<String>,
+    /// European inland vessel number (DAC 200 FI 10).
+    pub eni: Option<String>,
+    /// Weather and sea state (DAC 1 FI 31).
+    pub met: Option<Met>,
     /// The message as NMEA 0183 `!AIVDM` sentence(s).
     pub nmea: Vec<String>,
+}
+
+/// Meteorological and hydrological data from a station (DAC 1 FI 31).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Met {
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub wind_kn: Option<u8>,
+    pub gust_kn: Option<u8>,
+    pub wind_deg: Option<u16>,
+    pub air_temp_c: Option<f64>,
+    pub humidity_pct: Option<u8>,
+    pub pressure_hpa: Option<u16>,
+    pub visibility_nm: Option<f64>,
+    pub water_level_m: Option<f64>,
+    pub wave_m: Option<f64>,
+    pub water_temp_c: Option<f64>,
 }
 
 struct AisPlugin;
@@ -153,7 +201,15 @@ impl Hdlc {
     }
 }
 
-/// One AIS channel: mix to DC, filter, FM-demodulate, recover the clock, slice, NRZI, HDLC.
+/// One bit clock: where in the bit it samples, the last level (for NRZI) and its HDLC deframer.
+#[derive(Default)]
+struct Slicer {
+    phase: f64,
+    last_level: bool,
+    hdlc: Hdlc,
+}
+
+/// One AIS channel: mix to DC, filter, FM-demodulate, slice at several bit-clock phases, NRZI, HDLC.
 struct Demod {
     name: char,
     nco: Nco,
@@ -161,11 +217,15 @@ struct Demod {
     fir: Fir,
     fm: FmDiscriminator,
     dc: DcBlock,
-    phase: f64,
     step: f64,
     last: f32,
-    last_level: bool,
-    hdlc: Hdlc,
+    /// The first follows the zero crossings; the others run free, spread over one bit, so that one of
+    /// them samples near the middle of every bit of a short burst the first locks onto too late.
+    slicers: Vec<Slicer>,
+    /// Frames already sent and the sample they ended at, so another slicer's copy is dropped.
+    recent: Vec<(u64, Vec<u8>)>,
+    sample: u64,
+    rate: f64,
     iq: Vec<Complex32>,
     dec_out: Vec<Complex32>,
     disc: Vec<f32>,
@@ -185,11 +245,12 @@ impl Demod {
             fm: FmDiscriminator::new(rate, 2_400.0),
             // Removes tuning offset; slow enough not to sag over the 6-bit runs HDLC allows.
             dc: DcBlock::new(rate, 30.0),
-            phase: 0.0,
             step: BAUD / rate,
             last: 0.0,
-            last_level: false,
-            hdlc: Hdlc::default(),
+            slicers: (0..=PHASES).map(|k| Slicer { phase: k.saturating_sub(1) as f64 / PHASES as f64, ..Default::default() }).collect(),
+            recent: Vec::new(),
+            sample: 0,
+            rate,
             iq: Vec::new(),
             dec_out: Vec::new(),
             disc: Vec::new(),
@@ -208,21 +269,31 @@ impl Demod {
         self.dc.process(&mut self.disc);
         let mut frames = Vec::new();
         for &d in &self.disc {
+            self.sample += 1;
             // A zero crossing is a bit boundary: pull the clock so the next sample is mid-bit.
             if (d > 0.0) != (self.last > 0.0) {
-                self.phase += (0.5 - self.phase) * 0.3;
+                let p = &mut self.slicers[0].phase;
+                *p += (0.5 - *p) * 0.3;
             }
             self.last = d;
-            self.phase += self.step;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
-                let level = d > 0.0;
-                // NRZI: no change = 1, change = 0.
-                let bit = level == self.last_level;
-                self.last_level = level;
-                frames.extend(self.hdlc.push(bit));
+            for s in &mut self.slicers {
+                s.phase += self.step;
+                if s.phase >= 1.0 {
+                    s.phase -= 1.0;
+                    let level = d > 0.0;
+                    // NRZI: no change = 1, change = 0.
+                    let bit = level == s.last_level;
+                    s.last_level = level;
+                    if let Some(f) = s.hdlc.push(bit).filter(|f| !self.recent.iter().any(|(_, r)| r == f)) {
+                        self.recent.push((self.sample, f.clone()));
+                        frames.push(f);
+                    }
+                }
             }
         }
+        // The slicers finish one burst within a bit or two; 50 ms is far shorter than any repeat.
+        let keep = (self.rate * 0.05) as u64;
+        self.recent.retain(|(t, _)| self.sample - t < keep);
         frames
     }
 }
@@ -253,7 +324,7 @@ impl Bits<'_> {
         }
     }
 
-    /// Six-bit text: 0–31 → '@'..'_', 32–63 → ' '..'?'; trailing '@' and spaces are padding.
+    /// Six-bit text: 0–31 → '@'..'_', 32–63 → ' '..'?'; '@' ends the text, trailing spaces are padding.
     fn text(&self, start: usize, len: usize) -> Option<String> {
         let s: String = (start..start + len)
             .step_by(6)
@@ -261,8 +332,9 @@ impl Bits<'_> {
                 let v = self.u(i, 6) as u8;
                 (if v < 32 { v + 64 } else { v }) as char
             })
+            .take_while(|&c| c != '@')
             .collect();
-        let s = s.trim_end_matches(['@', ' ']).trim();
+        let s = s.trim();
         (!s.is_empty()).then(|| s.to_string())
     }
 
@@ -303,11 +375,23 @@ pub fn decode(bits: &[bool]) -> Message {
     let n = bits.len();
     // Shortest acceptable length per type; type 5 is often a few bits short in the wild.
     let min = match msg_type {
-        1..=4 | 18 => 168,
+        // Position reports end at bit 149; real ones are sometimes cut short after it.
+        1..=3 => 149,
+        4 | 9 | 11 | 18 => 168,
         5 => 420,
+        6 | 15 => 88,
+        7 | 10 | 12 | 13 => 72,
+        8 => 56,
+        14 | 25 => 40,
+        16 => 92,
+        17 => 80,
         19 => 312,
+        20 => 70,
         21 => 272,
+        22 => 145,
+        23 => 154,
         24 => 160,
+        26 => 60,
         27 => 96,
         _ => usize::MAX,
     };
@@ -317,6 +401,14 @@ pub fn decode(bits: &[bool]) -> Message {
     let sog = |v: u32| (v < 1023).then(|| v as f64 / 10.0);
     let cog = |v: u32| (v < 3600).then(|| v as f64 / 10.0);
     let heading = |v: u32| (v < 360).then_some(v as u16);
+    // Text from `at` to the end of the message, whole characters only.
+    let text_to_end = |at: usize| b.text(at, n.saturating_sub(at) / 6 * 6);
+    // Payload from `at` to `end` as gpsd prints it: "bits:hex".
+    let data = |at: usize, end: usize| {
+        let bits = &bits[at.min(end)..end];
+        let hex: String = bits.chunks(8).map(|c| format!("{:02x}", c.iter().chain([false; 8].iter()).take(8).fold(0u8, |a, &b| (a << 1) | b as u8))).collect();
+        Some(format!("{}:{hex}", bits.len()))
+    };
     match msg_type {
         1..=3 => {
             m.kind = "position".into();
@@ -326,8 +418,10 @@ pub fn decode(bits: &[bool]) -> Message {
             m.cog_deg = cog(b.u(116, 12));
             m.heading_deg = heading(b.u(128, 9));
         }
-        4 => {
-            m.kind = "base_station".into();
+        4 | 11 => {
+            m.kind = if msg_type == 4 { "base_station" } else { "time" }.into();
+            let (y, mo, d, h, mi, s) = (b.u(38, 14), b.u(52, 4), b.u(56, 5), b.u(61, 5), b.u(66, 6), b.u(72, 6));
+            m.time = (y > 0 && mo > 0 && d > 0 && h < 24 && mi < 60 && s < 60).then(|| format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z"));
             [m.lat, m.lon] = b.lat_lon(79, 28, 27, 600_000.0);
         }
         5 => {
@@ -346,7 +440,63 @@ pub fn decode(bits: &[bool]) -> Message {
                 };
                 format!("{mo:02}-{d:02}{t}")
             });
+            m.draught_m = Some(b.u(294, 8)).filter(|&v| v > 0).map(|v| v as f64 / 10.0);
             m.destination = b.text(302, 120.min(n - 302) / 6 * 6);
+        }
+        6 | 8 => {
+            m.kind = "binary".into();
+            // Type 6 is addressed: sequence number, destination and retransmit flag come first.
+            let at = if msg_type == 6 { 72 } else { 40 };
+            if msg_type == 6 {
+                m.dest_mmsi = Some(b.u(40, 30));
+            }
+            let (dac, fi) = (b.u(at, 10) as u16, b.u(at + 10, 6) as u8);
+            (m.dac, m.fi) = (Some(dac), Some(fi));
+            match (msg_type, dac, fi) {
+                (8, 200, 10) if n >= 168 => {
+                    // Inland ship static and voyage data: lengths in 0.1 m, draught in 0.01 m.
+                    m.eni = b.text(56, 48);
+                    let dm = |v: u32| (v > 0).then(|| ((v + 5) / 10) as u16);
+                    (m.length_m, m.width_m) = (dm(b.u(104, 13)), dm(b.u(117, 10)));
+                    m.draught_m = Some(b.u(144, 11)).filter(|&v| v > 0).map(|v| v as f64 / 100.0);
+                }
+                (8, 1, 31) if n >= 350 => m.met = Some(met(&b)),
+                _ => m.data = data(at + 16, n),
+            }
+        }
+        7 | 13 => {
+            m.kind = "ack".into();
+            m.dest_mmsi = Some(b.u(40, 30));
+        }
+        9 => {
+            m.kind = "sar_aircraft".into();
+            m.alt_m = Some(b.u(38, 12) as u16).filter(|&v| v < 4095);
+            m.sog_kn = Some(b.u(50, 10)).filter(|&v| v < 1023).map(f64::from);
+            [m.lat, m.lon] = b.lat_lon(61, 28, 27, 600_000.0);
+            m.cog_deg = cog(b.u(116, 12));
+        }
+        10 | 15 => {
+            m.kind = "inquiry".into();
+            m.dest_mmsi = Some(b.u(40, 30));
+        }
+        12 => {
+            m.kind = "safety".into();
+            m.dest_mmsi = Some(b.u(40, 30));
+            m.text = text_to_end(72);
+        }
+        14 => {
+            m.kind = "safety".into();
+            m.text = text_to_end(40);
+        }
+        16 => {
+            m.kind = "assignment".into();
+            m.dest_mmsi = Some(b.u(40, 30));
+        }
+        17 => {
+            m.kind = "dgnss".into();
+            // Reference station position in 0.1 minutes.
+            [m.lat, m.lon] = b.lat_lon(40, 18, 17, 600.0);
+            m.data = data(80, n);
         }
         18 | 19 => {
             m.kind = "position".into();
@@ -360,12 +510,23 @@ pub fn decode(bits: &[bool]) -> Message {
                 [m.length_m, m.width_m] = b.dims(271);
             }
         }
+        20 => m.kind = "data_link".into(),
         21 => {
             m.kind = "aid".into();
-            m.name = b.text(43, 120);
+            m.aid_type = AID_TYPES.get(b.u(38, 5) as usize).map(|s| s.to_string());
+            // A name of the full 20 characters may go on in an extension after the fixed part.
+            m.name = b.text(43, 120).map(|name| if name.len() < 20 { name } else { name + &b.text(272, n.saturating_sub(272) / 6 * 6).unwrap_or_default() });
             [m.lat, m.lon] = b.lat_lon(164, 28, 27, 600_000.0);
             [m.length_m, m.width_m] = b.dims(219);
+            m.virtual_aid = Some(bits[269]);
         }
+        22 => {
+            m.kind = "channel".into();
+            if bits[139] {
+                m.dest_mmsi = Some(b.u(69, 30));
+            }
+        }
+        23 => m.kind = "assignment".into(),
         24 => {
             m.kind = "static".into();
             if b.u(38, 2) == 0 {
@@ -379,6 +540,20 @@ pub fn decode(bits: &[bool]) -> Message {
                 }
             }
         }
+        25 | 26 => {
+            m.kind = "binary".into();
+            let mut at = 40;
+            if bits[38] {
+                m.dest_mmsi = Some(b.u(40, 30));
+                at = 70;
+            }
+            if bits[39] {
+                (m.dac, m.fi) = (Some(b.u(at, 10) as u16), Some(b.u(at + 10, 6) as u8));
+                at += 16;
+            }
+            // Type 26 ends with 20 bits of radio status.
+            m.data = data(at, if msg_type == 26 { n.saturating_sub(20) } else { n });
+        }
         27 => {
             m.kind = "position".into();
             m.nav_status = nav_status(b.u(40, 4));
@@ -390,6 +565,36 @@ pub fn decode(bits: &[bool]) -> Message {
     }
     m
 }
+
+/// Meteorological and hydrological data (DAC 1 FI 31, IMO SN.1/Circ.289), sentinels as `None`.
+fn met(b: &Bits) -> Met {
+    let [lat, lon] = b.lat_lon(56, 25, 24, 60_000.0);
+    let u = |at, len, na: u32| Some(b.u(at, len)).filter(|&v| v < na);
+    Met {
+        lat,
+        lon,
+        wind_kn: u(122, 7, 127).map(|v| v as u8),
+        gust_kn: u(129, 7, 127).map(|v| v as u8),
+        wind_deg: u(136, 9, 360).map(|v| v as u16),
+        air_temp_c: Some(b.i(154, 11)).filter(|&v| v != -1024).map(|v| v as f64 / 10.0),
+        humidity_pct: u(165, 7, 101).map(|v| v as u8),
+        pressure_hpa: u(182, 9, 403).map(|v| v as u16 + 799),
+        visibility_nm: u(194, 7, 127).map(|v| v as f64 / 10.0),
+        water_level_m: u(201, 12, 4001).map(|v| v as f64 / 100.0 - 10.0),
+        wave_m: u(276, 8, 251).map(|v| v as f64 / 10.0),
+        water_temp_c: Some(b.i(326, 10)).filter(|&v| v != 501).map(|v| v as f64 / 10.0),
+    }
+}
+
+const AID_TYPES: [&str; 32] = [
+    "Default", "Reference point", "RACON", "Fixed structure off shore", "Spare", "Light, without sectors",
+    "Light, with sectors", "Leading light front", "Leading light rear", "Beacon, cardinal N", "Beacon, cardinal E",
+    "Beacon, cardinal S", "Beacon, cardinal W", "Beacon, port hand", "Beacon, starboard hand",
+    "Beacon, preferred channel port hand", "Beacon, preferred channel starboard hand", "Beacon, isolated danger",
+    "Beacon, safe water", "Beacon, special mark", "Cardinal mark N", "Cardinal mark E", "Cardinal mark S",
+    "Cardinal mark W", "Port hand mark", "Starboard hand mark", "Preferred channel port hand",
+    "Preferred channel starboard hand", "Isolated danger", "Safe water", "Special mark", "Light vessel, LANBY or rig",
+];
 
 fn nav_status(v: u32) -> Option<String> {
     Some(
@@ -735,6 +940,7 @@ pub mod synth {
 mod tests {
     use super::synth::*;
     use super::*;
+    use std::collections::HashMap;
 
     fn type1() -> Vec<bool> {
         position(219_000_123, -55.7, 12.5, 12.3, 234.5, 233)
@@ -934,10 +1140,119 @@ mod tests {
             assert!(v[k].is_null(), "{k}: {v}");
         }
         // Unknown types and short messages are "other".
-        b[0..6].copy_from_slice(&[false, false, true, false, false, false]); // type 8
+        b[0..6].copy_from_slice(&[false, true, true, true, true, false]); // type 30
         assert_eq!(decode(&b).kind, "other");
         b[0..6].copy_from_slice(&[false, false, false, true, false, true]); // type 5, too short
         assert_eq!(decode(&b).kind, "other");
+    }
+
+    /// Every message in gpsd's `test/sample.aivdm` against gpsd's own decode in `sample.aivdm.js.chk`.
+    #[test]
+    fn gpsd_golden_sample() {
+        // Fragments of one message share a sequence id and channel, and may interleave with others.
+        let mut groups: Vec<Vec<&str>> = Vec::new();
+        let mut open: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
+        for l in include_str!("../testdata/sample.aivdm").lines().filter(|l| l.starts_with('!')) {
+            let f: Vec<&str> = l.split(',').collect();
+            let part = open.entry((f[3], f[4])).or_default();
+            part.push(l);
+            if f[1] == f[2] {
+                groups.push(open.remove(&(f[3], f[4])).unwrap());
+            }
+        }
+        let want: Vec<Value> = include_str!("../testdata/sample.aivdm.js.chk").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let (mut checked, mut bad) = (0, Vec::new());
+        let mut groups = groups.iter();
+        for w in &want {
+            // gpsd holds back some type 24 part A messages, so not every group has a line.
+            let m = groups.by_ref().map(|g| decode(&parse_nmea(g).unwrap_or_else(|| panic!("{g:?}")).0)).find(|m| m.msg_type != 24 || (m.msg_type as u64, m.mmsi as u64) == (24, w["mmsi"].as_u64().unwrap())).unwrap();
+            assert_eq!((m.msg_type as u64, m.mmsi as u64), (w["type"].as_u64().unwrap(), w["mmsi"].as_u64().unwrap()));
+            assert_ne!(m.kind, "other", "{m:?}");
+            let got = serde_json::to_value(&m).unwrap();
+            let met = &got["met"];
+            let dest = if w["dest_mmsi"].is_null() { "mmsi1" } else { "dest_mmsi" };
+            let name = if m.msg_type == 21 { "name" } else { "shipname" };
+            let mut pairs = vec![
+                ("lat", &got["lat"]),
+                ("lon", &got["lon"]),
+                ("speed", &got["sog_kn"]),
+                ("course", &got["cog_deg"]),
+                ("heading", &got["heading_deg"]),
+                (name, &got["name"]),
+                ("callsign", &got["callsign"]),
+                ("destination", &got["destination"]),
+                ("imo", &got["imo"]),
+                (dest, &got["dest_mmsi"]),
+                ("text", &got["text"]),
+                ("dac", &got["dac"]),
+                ("fid", &got["fi"]),
+                ("data", &got["data"]),
+                ("alt", &got["alt_m"]),
+                ("virtual_aid", &got["virtual_aid"]),
+                ("timestamp", &got["time"]),
+                ("vin", &got["eni"]),
+                ("wspeed", &met["wind_kn"]),
+                ("wgust", &met["gust_kn"]),
+                ("wdir", &met["wind_deg"]),
+                ("airtemp", &met["air_temp_c"]),
+                ("humidity", &met["humidity_pct"]),
+                ("pressure", &met["pressure_hpa"]),
+                ("visibility", &met["visibility_nm"]),
+                ("waterlevel", &met["water_level_m"]),
+                ("waveheight", &met["wave_m"]),
+                ("watertemp", &met["water_temp_c"]),
+            ];
+            if m.msg_type == 5 {
+                pairs.push(("draught", &got["draught_m"]));
+            }
+            if m.met.is_some() {
+                pairs.extend([("lat", &met["lat"]), ("lon", &met["lon"])]);
+            }
+            // gpsd prints type 17 positions and IMO 289 values with one decimal.
+            let tol = if m.msg_type == 17 || m.met.is_some() { 0.05 } else { 1e-4 };
+            for (k, ours) in pairs {
+                let theirs = &w[k];
+                // Compare what both sides have; gpsd prints "not available" values as numbers.
+                // gpsd reads type 25/26 payloads at other offsets than its own document; we follow
+                // the document (and ship162).
+                if ours.is_null() || theirs.is_null() || (k == "data" && m.msg_type >= 25) {
+                    continue;
+                }
+                checked += 1;
+                let same = match (ours.as_f64(), theirs.as_f64()) {
+                    (Some(a), Some(b)) => (a - b).abs() < tol + 1e-6 * b.abs(),
+                    _ => ours.as_str().map(str::trim) == theirs.as_str().map(|t| t.trim_end_matches('@').trim()) || ours == theirs,
+                };
+                if !same {
+                    bad.push(format!("type {} {k}: ours {ours} gpsd {theirs}", m.msg_type));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{checked} checked, {} differ:\n{}", bad.len(), bad.join("\n"));
+        assert!(checked > 200, "{checked}");
+    }
+
+    /// ship162 `crates/rs162/data/ais_96k.bin` (8-bit IQ at 96 kS/s on 162.000 MHz):
+    /// `RUSTSDR_AIS_IQ=path cargo test -p sdr-ch-ais real_ais_recording -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_ais_recording() {
+        let raw = std::fs::read(std::env::var("RUSTSDR_AIS_IQ").expect("RUSTSDR_AIS_IQ")).unwrap();
+        let mut iq: Vec<Complex32> = raw.as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i as f32 - 127.5, q as f32 - 127.5) / 128.0).collect();
+        let mut ch = AisPlugin.create(Value::Null, 96_000.0).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks_mut(4096) {
+            ch.process(c, &mut out);
+        }
+        let ms: Vec<Message> = out.events.iter().map(|e| serde_json::from_value(e.payload.clone()).unwrap()).collect();
+        let mut types: std::collections::BTreeMap<u8, usize> = Default::default();
+        for m in &ms {
+            *types.entry(m.msg_type).or_default() += 1;
+        }
+        let ships: std::collections::BTreeSet<u32> = ms.iter().map(|m| m.mmsi).collect();
+        let other = ms.iter().filter(|m| m.kind == "other").count();
+        println!("{} messages from {} stations, {other} not decoded; by type {types:?}", ms.len(), ships.len());
+        assert!(!ms.is_empty());
     }
 
     #[test]
