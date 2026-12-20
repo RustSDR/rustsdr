@@ -321,6 +321,8 @@ pub struct App {
     pub(crate) picks: Vec<crate::platform::Pick>,
     pub(crate) analysis: Option<crate::ui::analysis::AnalysisView>,
     pub(crate) show_analysis: bool,
+    /// The Identify tab shows the signal database (desktop) rather than the measured signal.
+    pub(crate) identify_db: bool,
     pub(crate) ai_keys: std::collections::BTreeMap<String, String>,
     net_addr: String,
     /// Address typed for a rustsdr-node (Raspberry Pi).
@@ -507,6 +509,7 @@ impl App {
             picks: Vec::new(),
             analysis: None,
             show_analysis: false,
+            identify_db: false,
             net_addr: String::new(),
             node_addr: String::new(),
             pairing: None,
@@ -3524,7 +3527,7 @@ impl eframe::App for App {
         }
         self.aircraft_window(&ctx);
         self.instruments_window(&ctx);
-        self.analysis_window(&ctx);
+        self.identify_window(&ctx);
         self.picks_frame();
         self.activity_frame();
         self.sweep_frame(&ctx);
@@ -3554,7 +3557,7 @@ impl eframe::App for App {
         self.transcribe_frame(&ctx);
         self.keys_frame(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
-        self.sigid_frame(&ctx);
+        self.sigid_frame();
         self.space_weather_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.licences_frame();

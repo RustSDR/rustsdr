@@ -48,8 +48,7 @@ const MAIN: &[(&str, &str)] = &[
     ("aircraft", "🗺  Map"),
     ("sweep", "🛡  Sweep"),
     ("band_monitor", "📶  Monitor"),
-    #[cfg(not(target_arch = "wasm32"))]
-    ("sigid", "🔬  Signal Analysis"),
+    ("identify", "🔬  Identify"),
     #[cfg(not(target_arch = "wasm32"))]
     ("radar", "📡  Radar"),
     #[cfg(not(target_arch = "wasm32"))]
@@ -248,8 +247,10 @@ impl App {
             "schedule" => self.schedule.open = true,
             "sweep" => self.open_sweep(),
             "band_monitor" => self.rig.sweep.monitor_open = true,
+            // On the measurement when there is one, else (desktop) the database.
             #[cfg(not(target_arch = "wasm32"))]
-            "sigid" => self.open_sigid(),
+            "identify" if self.analysis.is_none() => self.open_sigid(),
+            "identify" => self.show_identify(false),
             #[cfg(not(target_arch = "wasm32"))]
             "radar" => self.radar.open = true,
             #[cfg(not(target_arch = "wasm32"))]

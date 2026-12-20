@@ -15,7 +15,7 @@ Many signals look alike in a waterfall: a short burst could be a car key, a sens
 - A close-up spectrum and a first guess at the modulation, made on your computer.
 - **Likely signal types:** about 30 known services matched by frequency and shape (ADS-B, AIS, pagers, TETRA, LoRa, GSM, DVB-T and more), each naming the decoder to try.
 
-*Save to My signals* keeps the signal with its waterfall picture, a sound clip and the recording, and opens it in Signal Analysis to name.
+*Save to My signals* keeps the signal with its waterfall picture, a sound clip and the recording, and opens it in Identify's signal database to name.
 
 If you set it up, an AI model then explains what the signal probably is, how sure it is, and offers to switch the receiver to the right mode or start the matching decoder.
 

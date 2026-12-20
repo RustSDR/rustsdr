@@ -1668,11 +1668,8 @@ fn signal_id_what_is_this() {
     assert!(h.query_by_label("Your signal").is_some(), "not opened to name it");
     h.get_by_label("Cancel").click();
     run_for(&mut h, 200);
-    // Back to the measurement: clicking a match brings the (already open) Signal ID tab forward.
-    h.get_by(|n| {
-        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("🔬  What is this signal?")
-    })
-    .click();
+    // Back to the measurement: Identify's other view; clicking a match brings the database forward.
+    h.get_by_label("This signal").click();
     run_for(&mut h, 200);
     assert!(h.query_by_label("💾  Save to My signals").is_some(), "not back on the measurement");
     h.get_all_by_label("Everywhere beacon").next().unwrap().click();

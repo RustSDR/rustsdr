@@ -1,4 +1,4 @@
-//! Signal Analysis tab: the Signal Identification Wiki database (downloaded from GitHub only when
+//! Identify tab › Signal database: the Signal Identification Wiki database (downloaded from GitHub only when
 //! the user presses Download), filters and ranked matches, a details view with the waterfall
 //! picture and sound clip, "Analyse this frequency" (measures the selected receiver with the analyser and
 //! fills in the filters) and the user's own signals (add, edit, delete, save from the radio,
@@ -312,7 +312,7 @@ impl App {
 
     /// Opens the window on the selected receiver's frequency.
     pub(crate) fn open_sigid(&mut self) {
-        self.sigid.show = true;
+        self.show_identify(true);
         if let Some((_, hz, ..)) = self.sigid_receiver() {
             self.sigid.filter.freq = Some((hz, 0.0));
         }
@@ -353,13 +353,13 @@ impl App {
         )
     }
 
-    /// Opens the Signal ID tab on a measurement, showing `pick` (a match's folder) in detail.
+    /// Opens Identify's signal database on a measurement, showing `pick` (a match's folder) in detail.
     pub(crate) fn sigid_open_match(&mut self, hz: f64, m: &serde_json::Value, pick: Option<PathBuf>) {
         self.sigid_measured(hz, m);
         let s = &mut self.sigid;
         (s.picked, s.draft, s.confirm_delete) = (pick, None, false);
-        // The tab may already be open behind this one: bring it forward.
-        self.tabs.active = Some("sigid");
+        // The tab may already be open on the measurement: bring the database forward.
+        self.show_identify(true);
     }
 
     /// Downloads the database ("What is this signal?" offers it when there is none).
@@ -443,8 +443,8 @@ impl App {
         self.sigid.job = Some(job);
     }
 
-    /// Every frame: finish downloads and sound clips, draw the window when open.
-    pub(crate) fn sigid_frame(&mut self, ctx: &egui::Context) {
+    /// Every frame: finish downloads and sound clips; load the database once its view is open.
+    pub(crate) fn sigid_frame(&mut self) {
         let (mut msgs, mut ended) = (Vec::new(), false);
         if let Some(j) = &self.sigid.job {
             loop {
@@ -478,24 +478,13 @@ impl App {
         if !self.sigid.show {
             return;
         }
+        // Drawn in the Identify tab (`identify_window`).
         if self.sigid.signals.is_none() {
             self.sigid_load();
         }
-        let mut open = true;
-        self.managed_window(
-            ctx,
-            "sigid",
-            "🔬  Signal Analysis",
-            &mut open,
-            [1000.0, 680.0],
-            |app, ui| app.sigid_body(ui),
-        );
-        if !open {
-            self.sigid.show = false;
-        }
     }
 
-    fn sigid_body(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn sigid_body(&mut self, ui: &mut egui::Ui) {
         self.sigid_database_row(ui);
         self.sigid_mine_row(ui);
         ui.separator();
@@ -940,8 +929,7 @@ impl App {
         };
         let transcribing = self.rig.stt.0.contains_key(&rx.0);
         self.sigid_save_this(&home, rx, !transcribing && self.sigid.clip.is_none());
-        self.sigid.show = true;
-        self.tabs.active = Some("sigid");
+        self.show_identify(true);
     }
 
     /// Saves the selected receiver as a new own signal with a waterfall picture, starts its sound

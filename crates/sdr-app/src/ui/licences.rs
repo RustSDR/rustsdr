@@ -66,7 +66,7 @@ impl App {
         lines
     }
 
-    /// Signal Analysis: asks the Danish frequency register live (one request, on click) who holds
+    /// Identify: asks the Danish frequency register live (one request, on click) who holds
     /// a licence to send within `tol` of `hz`, and lists them nearest first.
     pub(crate) fn dk_register_ui(&mut self, ui: &mut egui::Ui, hz: f64, tol: f64) {
         let (lo, hi) = ((hz - tol).max(0.0) as u64, (hz + tol) as u64);

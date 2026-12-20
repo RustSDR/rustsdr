@@ -282,7 +282,9 @@ impl App {
             timed_out: false,
             started: false,
         });
-        self.show_analysis |= !for_sigid;
+        if !for_sigid {
+            self.show_identify(false);
+        }
     }
 
     pub(crate) fn on_analyser_added(&mut self, id: u32) {
@@ -319,8 +321,7 @@ impl App {
             timed_out: false,
             started: false,
         });
-        self.show_analysis = true;
-        self.tabs.active = Some("analysis");
+        self.show_identify(false);
         self.analysis_ready(m);
     }
 
@@ -381,7 +382,7 @@ impl App {
         }
     }
 
-    /// For Signal Analysis: (capture running, nothing came on) of its last capture.
+    /// For the signal database: (capture running, nothing came on) of its last capture.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn sigid_capture_state(&self) -> (bool, bool) {
         self.analysis.as_ref().filter(|a| a.for_sigid).map_or((false, false), |a| (a.started, a.timed_out))
@@ -408,8 +409,25 @@ impl App {
         }
     }
 
-    pub(crate) fn analysis_window(&mut self, ctx: &egui::Context) {
-        if !self.show_analysis {
+    /// Brings the Identify tab forward on the measured signal, or on the signal database.
+    pub(crate) fn show_identify(&mut self, db: bool) {
+        self.identify_db = db;
+        #[cfg(not(target_arch = "wasm32"))]
+        if db {
+            self.sigid.show = true;
+        }
+        self.show_analysis |= !db;
+        self.tabs.active = Some("identify");
+    }
+
+    /// The Identify tab: "This signal" (a capture's measurements, its likely matches and the AI)
+    /// and, on the desktop, the signal database to browse, filter and add your own signals to.
+    pub(crate) fn identify_window(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let db_open = self.sigid.show;
+        #[cfg(target_arch = "wasm32")]
+        let db_open = false;
+        if !self.show_analysis && !db_open {
             return;
         }
         if let Some(Ai::Running(rx)) = self.analysis.as_ref().map(|a| &a.ai)
@@ -418,16 +436,31 @@ impl App {
             self.analysis.as_mut().unwrap().ai = Ai::Done(r);
         }
         let mut open = true;
-        self.managed_window(
-            ctx,
-            "analysis",
-            "🔬  What is this signal?",
-            &mut open,
-            [640.0, 560.0],
-            |app, ui| app.analysis_body(ui),
-        );
+        self.managed_window(ctx, "identify", "🔬  Identify", &mut open, [1000.0, 680.0], |app, ui| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::selectable(!app.identify_db, "This signal")).on_hover_text("Measure the selected receiver's signal: what it looks like, its likely matches and the AI's view").clicked() {
+                        app.show_identify(false);
+                    }
+                    if ui.add(egui::Button::selectable(app.identify_db, "Signal database")).on_hover_text("Browse and filter the Signal Identification Wiki and your own signals").clicked() {
+                        app.show_identify(true);
+                    }
+                });
+                ui.separator();
+                if app.identify_db {
+                    app.sigid_body(ui);
+                    return;
+                }
+            }
+            app.analysis_body(ui);
+        });
         if !open {
             self.show_analysis = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.sigid.show = false;
+            }
             if let Some(id) = self.analysis.take().and_then(|a| a.channel) {
                 self.rig.engine.send(Command::RemoveChannel { id });
             }
@@ -446,7 +479,10 @@ impl App {
         let (db, downloading): (Option<Option<DbMatches>>, bool) = (None, false);
         let mut download = false;
         let Some(a) = &self.analysis else {
-            ui.label("Select a receiver on a signal, then press Analyse.");
+            ui.label("Put a receiver on the signal, then measure it: its width, shape, timing and modulation, and what it most likely is.");
+            if ui.button("🔬  Measure the selected receiver").clicked() {
+                self.start_analysis();
+            }
             return;
         };
         let mut apply = None;
@@ -518,12 +554,12 @@ impl App {
                         Some(v) => {
                             ui.label(RichText::new("Closest by frequency, width and repetition; click one for its waterfall picture and sound.").small().color(theme::TEXT_DIM));
                             for (title, detail, dir) in v {
-                                if ui.selectable_label(false, RichText::new(title).strong()).on_hover_text("Show it in Signal Analysis").clicked() {
+                                if ui.selectable_label(false, RichText::new(title).strong()).on_hover_text("Show it in the signal database").clicked() {
                                     lookup = Some((m.clone(), Some(dir.clone())));
                                 }
                                 ui.label(RichText::new(detail).small().color(theme::TEXT_DIM));
                             }
-                            if ui.button("🔎  All matches and filters").on_hover_text("Open Signal Analysis with these measurements as the filter").clicked() {
+                            if ui.button("🔎  All matches and filters").on_hover_text("Open the signal database with these measurements as the filter").clicked() {
                                 lookup = Some((m.clone(), None));
                             }
                         }

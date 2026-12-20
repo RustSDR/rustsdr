@@ -17,7 +17,7 @@ Chrome or Edge.
 | **Listen** | WFM with stereo and RDS, NFM, AM, SSB, CW · several receivers per radio · recording · speech-to-text transcripts |
 | **Decode** | Digital voice (DMR, P25, NXDN, D-Star, YSF, M17) with trunk following · aircraft (ADS-B, ACARS) · ships (AIS) · pagers · APRS · DAB+ and DRM radio · weather satellites · radiosondes · GPS/Galileo position · TETRA · DECT · GSM cell info · Inmarsat-C · LoRa/Meshtastic · ISM sensors · JS8, FT8 and WSPR |
 | **Watch** | 📶 Monitor: live or swept bands, signal log, rings view, overnight watch · 🛡 Sweep: find unknown transmitters in a room, compare with a saved normal, what your computer gives off · drone links and Remote ID |
-| **Identify** | Signal Analysis: measure a signal and match it against the Signal Identification Wiki database, and the AI when nothing matches · official licence registers · harmonics and spurs grouped under their source |
+| **Identify** | The Identify tab: measure a signal and match it against the Signal Identification Wiki database, and the AI when nothing matches · official licence registers · harmonics and spurs grouped under their source |
 | **Space** | 🌍 Satellite passes, Doppler tracking, alarms · weather pictures · space weather |
 | **Anywhere** | `rustsdr serve`: a web receiver for other devices · `rustsdr-node`: radios on a Raspberry Pi · a command line for scripts · AI assistants through MCP |
 

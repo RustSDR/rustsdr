@@ -6,7 +6,7 @@ Everything RustSDR does, feature by feature. Install and quick start are in the 
 - [Watching bands](#watching-bands): Monitor, overnight watch, Sweep, drone links, passive radar, Bluetooth and Wi-Fi
 - [Decoders](#decoders): digital voice, trunking, DECT, radiosondes, GSM, DRM, GNSS, TETRA, STD-C, ADS-B, Remote ID
 - [Satellites and passes](#satellites-and-passes)
-- [Identifying signals](#identifying-signals): Signal Analysis, licence registers, space weather
+- [Identifying signals](#identifying-signals): the Identify tab, licence registers, space weather
 - [Command line](#command-line)
 - [Listening from anywhere](#listening-from-anywhere-rustsdr-serve)
 - [Radios on Raspberry Pis](#radios-on-raspberry-pis-rustsdr-node)
@@ -397,9 +397,11 @@ the receiver follows the shift through the pass. Desktop only.
 
 ## Identifying signals
 
-### Signal Analysis: what is this signal?
+### Identify: what is this signal?
 
-The *Signal Analysis* tab (☰ › *Signal Analysis…*) looks signals up in the Signal Identification Wiki
+The 🔬 *Identify* tab has two views. *This signal* measures the selected receiver (width, shape,
+timing, modulation), lists its likeliest matches and can ask the AI; start it there or with *What is
+this signal?* in the Decode tab. *Signal database* (☰ › *Identify…*) looks signals up in the Signal Identification Wiki
 database: about 580 signal descriptions with waterfall pictures and sound clips, packaged by the
 Artemis-Database project. It is not shipped with RustSDR: press *Download* (about 300 MB from
 GitHub, once; *Check for update* asks GitHub for a newer release) and it is kept in the settings
@@ -561,5 +563,5 @@ on the demo radio or a WebUSB radio. A recording is kept in memory (up to 500 MB
 Settings, channel lists, keys, places, your satellites.json, orbit data and the JS8 inbox are kept in the browser's
 storage for the site (a few MB in all); saved reports, exports and pictures arrive as downloads, and imports (channel
 lists, DSD+ files, satellites.json) open a file you pick. Left out there: Sweep › This computer, Bluetooth and Wi-Fi
-watching, your own band list, and licence and signal-database names for what a sweep found. Signal Analysis, Radar and Transcript
+watching, your own band list, and licence and signal-database names for what a sweep found. Identify's signal database, Radar and Transcript
 are desktop only.
