@@ -2587,10 +2587,17 @@ fn readings(p: &Value) -> String {
     if let Some(h) = v["humidity"].as_f64() {
         parts.push(format!("{h:.0} %"));
     }
+    if let Some(w) = v["wind_avg_m_s"].as_f64() {
+        parts.push(format!("wind {w:.1} m/s"));
+    }
+    if let Some(r) = v["rain_mm"].as_f64() {
+        parts.push(format!("rain {r:.1} mm"));
+    }
     if let Some(c) = p["cmd"].as_str().filter(|c| !c.is_empty()) {
         parts.push(c.to_string());
     }
-    if let Some(ch) = p["channel"].as_u64() {
+    // ISM decoders send the channel as text.
+    if let Some(ch) = p["channel"].as_u64().map(|c| c.to_string()).or_else(|| p["channel"].as_str().map(str::to_string)) {
         parts.push(format!("channel {ch}"));
     }
     if v["battery_low"].as_bool() == Some(true) {

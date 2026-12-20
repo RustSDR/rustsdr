@@ -27,6 +27,15 @@ Each device appears once in a table: its protocol (the chip or brand), its ID, i
 
 The **presence counter** on this card shows how many different devices are around per minute and per hour (sensors, remotes, and also ships and aircraft from those decoders), never which ones.
 
+## Weather sensors
+
+RustSDR reads the full readings of the most common European weather sensors: temperature, humidity, wind speed and direction, rain, battery and channel, and light and UV where the sensor sends them.
+
+- **868 MHz (FSK):** LaCrosse IT+ (TX29, TX35), Bresser 5-in-1, 6-in-1 and 7-in-1, Fine Offset / Ecowitt WH1080, WH24, WH65 and WH31E/WH31B/WH40 (also sold as Froggit and Ambient Weather).
+- **433 MHz (OOK):** Oregon Scientific (v2.1 and v3 sensors), Hideki / Cresta, LaCrosse TX141 and TX141W (also TFA 30.3221.02), Rubicson, Nexus, Prologue, TFA Twin Plus and the TFA pool thermometer, and the Auriol HG02832, AFW2A1, AHFL and AFT77B2 from Lidl.
+
+Each frame must pass its checksum, or come several times the same, before it is shown. Many sensors pick a new ID when their batteries are changed; the ID tells your sensors apart, nothing more.
+
 ## Tyre sensors (TPMS)
 
 Every car sold in the EU since 2014 has a pressure sensor in each tyre valve, sending pressure, temperature and a few status bits on 433.92 MHz (315 MHz in the US) about once a minute while the car moves. RustSDR decodes about 30 kinds (VDO/Continental as used by Citroën, Peugeot, Hyundai, Renault, Ford and Mazda; Toyota, Kia, BMW, Porsche, Schrader, and several aftermarket kits) and shows each as "Tyre sensor · 230 kPa · 21 °C". A sensor's ID never changes and could be used to follow a car, so RustSDR never shows, logs or stores it: you see only a short code made from it with a random key that is new each time the receiver starts. The four wheels of one car can be told apart during a session, but the codes mean nothing in the next one, and no pulse pattern is kept for these transmissions.

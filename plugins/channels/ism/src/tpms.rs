@@ -92,7 +92,7 @@ enum Code {
 /// Line bits (mark = 1) at the clock fitted near `nominal` µs (§3.2: the mean of the 1-T runs, within
 /// ±15 %): one idle gap half-bit before the first mark (lost by the front end, §3.3), the runs, and
 /// 3 half-bits of the closing gap (§3.1). `invert` flips all of them (FSK polarity, §3.4).
-fn line(p: &[u32], nominal: f64, invert: bool) -> Option<Vec<bool>> {
+pub(crate) fn line(p: &[u32], nominal: f64, invert: bool) -> Option<Vec<bool>> {
     let (_, runs) = p.split_last()?;
     let ones: Vec<f64> = runs.iter().map(|&w| w as f64).filter(|w| (w / nominal - 1.0).abs() < 0.4).collect();
     if ones.len() < 8 {

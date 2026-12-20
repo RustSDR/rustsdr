@@ -9,14 +9,14 @@
 //! are listed for identification only, not decoded: HomeEasy EU, Eurodomest, Blyss, Conrad RSL, X10,
 //! TRC02, Home Confort, FA500, Powerfix, Koppla, Maclean, Aster, Europe, Unitec, Halemeier,
 //! LightwaveRF, R546, EMW100, SilverCrest, Velleman, Novatys, Steffen, Ningbo, Livolo, Funkbus, RTS,
-//! Brel, Bofu, HRC, Koch, Kingpin, Forest, DIYA, Gaposa, Warema, Oregon/OWL, Cresta/Hideki, Alecto
-//! V1/V2/V4/V5/1300, LaCrosse, UPM, Mebus, Auriol, Eurochron, TFA, FineOffset WH2/WH3/WH5029,
-//! Acurite, InoValley, Marimex, Krippl, Tunex, Biowin, Biltema, WT0122, Firstline, RFTech,
-//! Renkforce, BL999, SL109, FT004, F007, RFXmeter, Revolt, Beurer, X2D, the 67-bit rolling-code
-//! variant, and smoke/doorbell/PIR models with no stated frame. Add each when its frame is known
-//! (ideally from a capture).
+//! Brel, Bofu, HRC, Koch, Kingpin, Forest, DIYA, Gaposa, Warema, Oregon v1/OWL, Alecto
+//! V1/V2/V4/V5/1300, LaCrosse V2/V3/V4b, UPM, Mebus, the older Auriol models, Eurochron, the TFA
+//! models not in [`weather`], FineOffset WH2/WH3/WH5029, Acurite, InoValley, Marimex, Krippl, Tunex,
+//! Biowin, Biltema, WT0122, Firstline, RFTech, BL999, SL109, FT004, F007, RFXmeter, Revolt, Beurer,
+//! X2D, the 67-bit rolling-code variant, and smoke/doorbell/PIR models with no stated frame. Add
+//! each when its frame is known (ideally from a capture). Weather sensors are in [`weather`].
 
-use crate::tpms;
+use crate::{tpms, weather};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -39,7 +39,7 @@ impl Decoded {
             values: Map::new(),
         }
     }
-    fn channel(mut self, c: impl ToString) -> Self {
+    pub(crate) fn channel(mut self, c: impl ToString) -> Self {
         self.channel = Some(c.to_string());
         self
     }
@@ -190,8 +190,6 @@ pub static PROTOCOLS: &[Proto] = &[
     ),
     p("warema", &[(48, 50)], None, Pwm(420, 840), None),
     p("liwin", &[(272, 272)], None, Any, None),
-    p("oregon", &[(50, 290)], None, Any, None),
-    p("cresta", &[(124, 284)], None, Any, None),
     p("alecto_v1", &[(74, 74)], None, Ppm(1000, 2000), None),
     p(
         "alecto_v5",
@@ -248,7 +246,6 @@ pub static PROTOCOLS: &[Proto] = &[
     p("wt0122", &[(98, 100)], None, Any, None),
     p("firstline", &[(50, 50)], None, Ppm(2115, 3750), None),
     p("rftech", &[(50, 50)], None, Ppm(1980, 3990), None),
-    p("renkforce", &[(74, 74)], None, Ppm(870, 1920), Some(renkforce)),
     p("bl999", &[(74, 74)], None, Any, None),
     p("sl109", &[(78, 78)], None, Any, None),
     p("ft004", &[(92, 94)], None, Any, None),
@@ -269,9 +266,9 @@ fn enabled(x: &Proto, disabled: &[String]) -> bool {
     !disabled.iter().any(|d| d.eq_ignore_ascii_case(x.name))
 }
 
-/// These protocols, then the tyre sensors.
+/// These protocols, the weather sensors, then the tyre sensors.
 fn all() -> impl Iterator<Item = &'static Proto> {
-    PROTOCOLS.iter().chain(tpms::PROTOCOLS)
+    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS)
 }
 
 /// Pulse-count gate → sync hint → decoders in priority order; the first accepted decode wins.
@@ -336,7 +333,10 @@ pub fn identify(p: &[u32]) -> Vec<Guess> {
         .collect();
     let mut g: Vec<Guess> = all()
         .filter_map(|x| {
-            let count = if x.counts.iter().any(|&(lo, hi)| (lo..=hi).contains(&n)) {
+            // The weather decoders take any length: only their timing counts.
+            let count = if x.counts == weather::ANY {
+                0
+            } else if x.counts.iter().any(|&(lo, hi)| (lo..=hi).contains(&n)) {
                 40
             } else if x.counts.iter().any(|&(lo, hi)| n + 4 >= lo && n <= hi + 4) {
                 15
@@ -358,6 +358,7 @@ pub fn identify(p: &[u32]) -> Vec<Guess> {
                 score: count + sync + timing.round() as u32,
             })
         })
+        .filter(|g| g.score > 0)
         .collect();
     g.sort_by_key(|a| std::cmp::Reverse(a.score));
     g.truncate(5);
@@ -586,40 +587,6 @@ fn bosch(p: &[u32]) -> Option<Decoded> {
 
 /// TR009: 16 PWM bits (mark 780–960 µs = 1, < 420 µs = 0); check (v >> 10) & 0x1F == 0x0D.
 /// ID = high byte, switch = low byte.
-/// 36 bits by gap width (≈ 0.9 ms = 0, ≈ 1.9 ms = 1) after ≈ 0.5 ms marks, then a mark and a
-/// ≈ 3.9 ms pause: ID 12 b, temperature 12 b signed in 0.1 °C, fixed 0xF, humidity 8 b (%).
-/// Seen on the air from cheap thermo-hygro sensors; the timing windows are wider than nominal
-/// because the slicer reads gaps a little long, and the fixed nibble and the ranges keep noise out.
-fn renkforce(p: &[u32]) -> Option<Decoded> {
-    let mut v = 0u64;
-    for j in 0..36 {
-        let (m, g) = (p[2 * j], p[2 * j + 1]);
-        if m >= 700 {
-            return None;
-        }
-        v = (v << 1)
-            | match g {
-                600..1350 => 0,
-                1350..2500 => 1,
-                _ => return None,
-            };
-    }
-    if (v >> 8) & 0xF != 0xF || p[73] < 2500 {
-        return None;
-    }
-    let raw = ((v >> 12) & 0xFFF) as i32;
-    let t = (if raw >= 0x800 { raw - 0x1000 } else { raw }) as f64 / 10.0;
-    if !(-50.0..=70.0).contains(&t) {
-        return None;
-    }
-    let mut d = Decoded::new("renkforce", format!("{:03X}", v >> 24)).value("temperature_c", json!(t));
-    let hum = v & 0xFF;
-    if hum <= 100 {
-        d = d.value("humidity", json!(hum));
-    }
-    Some(d)
-}
-
 fn tr009(p: &[u32]) -> Option<Decoded> {
     let bits = p
         .iter()
@@ -924,22 +891,22 @@ pub mod tests {
 
     #[test]
     fn thermo_hygro_36_bit_sensors_repeating_their_frame() {
-        // Two sensors heard on 433.92 MHz: a freezer and one outdoors.
-        for (word, id, t, h) in [(0xE7AF3AF31u64, "E7A", -19.8, 49), (0x32A04BF38, "32A", 7.5, 56)] {
-            let d = dec(&th36(word));
-            assert_eq!((d.protocol, d.id.as_str()), ("renkforce", id));
-            assert_eq!((d.values["temperature_c"].as_f64(), d.values["humidity"].as_u64()), (Some(t), Some(h)));
+        // Two Nexus-protocol sensors heard on 433.92 MHz: a freezer and one outdoors.
+        for (word, id, ch, t, h) in [(0xE7AF3AF31u64, "E7", "3", -19.8, 49), (0x32A04BF38, "32", "3", 7.5, 56)] {
             // Twelve repeats in one burst (pauses shorter than the burst end), after a stray pulse.
             let mut burst = vec![23, 6352];
             (0..12).for_each(|_| burst.extend(th36(word)));
             *burst.last_mut().unwrap() = END;
-            assert!(route(&burst, &[], &Default::default()).is_none());
-            let all = route_frames(&burst, &[], &Default::default());
-            assert_eq!(all.len(), 12, "{all:?}");
-            assert!(all.iter().all(|x| x.id == id));
+            let d = route(&burst, &[], &Default::default()).unwrap();
+            assert_eq!((d.protocol, d.id.as_str(), d.channel.as_deref()), ("nexus", id, Some(ch)));
+            assert_eq!((d.values["temperature_c"].as_f64(), d.values["humidity"].as_u64()), (Some(t), Some(h)));
+            // One frame alone has no check: not enough.
+            assert!(route(&th36(word), &[], &Default::default()).is_none());
         }
         // The fixed nibble must be 0xF.
-        assert!(route(&th36(0xE7AF3AE31), &[], &Default::default()).is_none());
+        let mut burst = Vec::new();
+        (0..12).for_each(|_| burst.extend(th36(0xE7AF3AE31)));
+        assert!(route(&burst, &[], &Default::default()).is_none());
     }
 
     #[test]

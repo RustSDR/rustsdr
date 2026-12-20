@@ -14,6 +14,7 @@ pub mod decoders;
 pub mod frontend;
 pub mod fsk;
 pub mod tpms;
+pub mod weather;
 
 use frontend::{Burst, FrontEnd};
 use sdr_core::{Complex32, Error, PluginEvent, Result};
@@ -46,7 +47,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             min_pulse_us: 25,
-            max_gap_us: 7000,
+            // Prologue, TFA and Auriol sensors pause up to ~9 ms between their rows.
+            max_gap_us: 10_000,
             raw_events: true,
             protocols_disabled: Vec::new(),
         }
@@ -403,6 +405,133 @@ mod tests {
         }
         // Each receiver has its own key.
         assert_ne!(ids[0], ids[1]);
+    }
+
+    /// NRZ bits (MSB first) as a pulse train at `us` per bit: runs of equal bits, first a mark.
+    fn nrz_pulses(hex: &str, us: f64) -> Vec<u32> {
+        let bits: Vec<bool> = hex.chars().flat_map(|c| { let v = c.to_digit(16).unwrap(); (0..4).rev().map(move |i| v >> i & 1 == 1) }).collect();
+        let mut p: Vec<u32> = bits.chunk_by(|a, b| a == b).skip_while(|r| !r[0]).map(|r| (r.len() as f64 * us).round() as u32).collect();
+        if p.len() % 2 == 1 {
+            p.push(20_000);
+        }
+        *p.last_mut().unwrap() = 20_000;
+        p
+    }
+
+    /// An 868 MHz LaCrosse IT+ (TX29) frame through FSK and a Nexus sensor's twelve repeats through OOK.
+    #[test]
+    fn weather_sensors_through_rf() {
+        let frame = nrz_pulses("aaaaaa2dd49284486aec", 57.0);
+        for rate in [250_000.0, 1_000_000.0] {
+            let d = devices(&run(std::slice::from_ref(&frame), rate, true, Value::Null));
+            assert_eq!(d.len(), 1, "{rate}: {d:?}");
+            assert_eq!((d[0].protocol.as_str(), d[0].id.as_str()), ("lacrosse_it", "0A"));
+            assert_eq!(d[0].values["temperature_c"], 4.8);
+        }
+        let word = 0x32A04BF38u64;
+        let mut f: Vec<u32> = (0..36).rev().flat_map(|i| [500, if word >> i & 1 == 1 { 2000 } else { 1000 }]).collect();
+        f.extend([500, 4000]);
+        let d = devices(&run(&vec![f; 12], 1_000_000.0, false, Value::Null));
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!((d[0].protocol.as_str(), d[0].id.as_str(), d[0].values["humidity"].as_u64()), ("nexus", "32", Some(56)));
+    }
+
+    /// rtl_433_tests recordings (github.com/merbanan/rtl_433_tests; no licence, so read only from a local
+    /// copy, never committed): every `.cu8` under `RUSTSDR_ISM_DIR` with a `.json` naming a weather
+    /// family decoded here goes through the receiver. Per family: files where every expected reading came out.
+    #[test]
+    #[ignore]
+    fn real_weather_recordings() {
+        let Ok(dir) = std::env::var("RUSTSDR_ISM_DIR") else { return };
+        let family = |model: &str| -> Option<&str> {
+            let m = |p: &str| model.starts_with(p);
+            Some(match () {
+                _ if m("LaCrosse-TX29") || m("LaCrosse-TX35") => "lacrosse_it",
+                _ if m("Bresser-5in1") || m("Bresser-ProRain") => "bresser_5in1",
+                _ if m("Bresser-6in1") => "bresser_6in1",
+                _ if m("Bresser-7in1") => "bresser_7in1",
+                _ if m("Fineoffset-WH24") || m("Fineoffset-WH65") || m("Fineoffset-WS69") => "fineoffset_wh24",
+                _ if m("AmbientWeather-WH31") || m("EcoWitt-WH40") => "ecowitt_wh31",
+                _ if m("Fineoffset-WHx080") => "fineoffset_wh1080",
+                _ if m("Oregon-") && !m("Oregon-CM") && !m("Oregon-v1") => "oregon",
+                _ if m("Hideki-") => "cresta",
+                _ if m("LaCrosse-TX141") || m("TFA-303221") => "lacrosse_tx141",
+                _ if m("Rubicson-Temperature") => "rubicson",
+                _ if m("Nexus-T") => "nexus",
+                _ if m("Prologue-") => "prologue",
+                _ if m("TFA-TwinPlus") => "tfa_twin_plus",
+                _ if m("TFA-Pool") => "tfa_pool",
+                _ if m("Auriol-HG02832") => "auriol_hg02832",
+                _ if m("Auriol-AFW2A1") => "auriol_afw2a1",
+                _ if m("Auriol-AHFL") => "auriol_ahfl",
+                _ if m("Auriol-AFT77B2") => "auriol_aft77b2",
+                _ => return None,
+            })
+        };
+        let mut files = Vec::new();
+        let mut todo = vec![std::path::PathBuf::from(dir)];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    todo.push(p);
+                } else if p.extension().is_some_and(|x| x == "cu8") && p.with_extension("json").exists() {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        let mut tally: std::collections::BTreeMap<&str, (u32, u32)> = Default::default();
+        let mut extra = 0;
+        for f in files {
+            let text = std::fs::read_to_string(f.with_extension("json")).unwrap_or_default();
+            let want: Vec<(&str, Value)> = text
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .filter(|v| v["subtype"].as_u64().is_none_or(|s| s == 0) || v["model"] != "Fineoffset-WHx080")
+                .filter_map(|v| Some((family(v["model"].as_str()?)?, v)))
+                .collect();
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            let rate = name.split(['_', '.']).find_map(|s| s.strip_suffix('k')?.parse::<f64>().ok()).unwrap_or(250.0) * 1000.0;
+            let raw = std::fs::read(&f).unwrap();
+            let mut iq: Vec<Complex32> = raw.as_chunks::<2>().0.iter().map(|c| Complex32::new((c[0] as f32 - 127.5) / 127.5, (c[1] as f32 - 127.5) / 127.5)).collect();
+            iq.extend(vec![Complex32::default(); (rate * 0.6) as usize]);
+            let mut ch = IsmPlugin.create(Value::Null, rate).unwrap();
+            let mut out = ChannelOutput::default();
+            for c in iq.chunks(8192) {
+                ch.process(c, &mut out);
+            }
+            let got = devices(&out.events);
+            let close = |a: &Value, b: &Value, tol: f64| a.as_f64().is_none_or(|a| b.as_f64().is_some_and(|b| (a - b).abs() <= tol));
+            let ok = want.iter().all(|(fam, v)| {
+                got.iter().any(|d| {
+                    d.protocol == *fam
+                        && close(&v["temperature_C"], &d.values.get("temperature_c").cloned().unwrap_or(Value::Null), 0.11)
+                        && close(&v["humidity"], &d.values.get("humidity").cloned().unwrap_or(Value::Null), 0.6)
+                        && close(&v["rain_mm"], &d.values.get("rain_mm").cloned().unwrap_or(Value::Null), 0.6)
+                        && v["id"].as_u64().is_none_or(|id| u64::from_str_radix(&d.id, 16) == Ok(id))
+                        && v["battery_ok"].as_f64().zip(d.values.get("battery_low").and_then(Value::as_bool)).is_none_or(|(ok, low)| (ok >= 0.5) != low)
+                })
+            });
+            // A weather decode the reference did not report in this file is a false one.
+            let wrong: Vec<_> = got.iter().filter(|d| weather::PROTOCOLS.iter().any(|x| x.name == d.protocol) && !want.iter().any(|w| w.0 == d.protocol)).collect();
+            if !wrong.is_empty() {
+                println!("WRONG {}: {:?}", f.display(), wrong.iter().map(|d| (&d.protocol, &d.id, &d.values)).collect::<Vec<_>>());
+            }
+            extra += wrong.len();
+            let Some(first) = want.first() else { continue };
+            let t = tally.entry(first.0).or_default();
+            t.1 += 1;
+            t.0 += ok as u32;
+            if !ok {
+                let g: Vec<_> = got.iter().map(|d| (&d.protocol, &d.id, &d.values)).collect();
+                println!("MISS {}: want {:?} got {g:?}", f.display(), want.iter().map(|w| w.1.to_string()).collect::<Vec<_>>());
+            }
+        }
+        for (fam, (ok, n)) in &tally {
+            println!("{fam}: {ok} of {n} files");
+        }
+        println!("weather decodes the reference did not report: {extra}");
     }
 
     #[test]
