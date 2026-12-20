@@ -11,7 +11,11 @@ fn main() -> eframe::Result {
     objc2_foundation::NSProcessInfo::processInfo()
         .setProcessName(&objc2_foundation::NSString::from_str("RustSDR"));
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]),
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 800.0])
+            .with_icon(icon())
+            // Linux desktops match the window to rustsdr.desktop (assets/icons/linux) by this.
+            .with_app_id("rustsdr"),
         ..Default::default()
     };
     // `sdr-app <iq-file>` opens the file at start; also `demo`, `rtlsdr[:ID]` or `node://…`.
@@ -24,6 +28,14 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc, opts)))),
     )
+}
+
+/// The window and taskbar icon (the .app bundle uses rustsdr.icns instead).
+#[cfg(not(target_arch = "wasm32"))]
+fn icon() -> eframe::egui::IconData {
+    let png = include_bytes!("../../../assets/icons/linux/hicolor/256x256/apps/rustsdr.png");
+    let img = image::load_from_memory(png).expect("built-in icon").into_rgba8();
+    eframe::egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
 }
 
 #[cfg(target_arch = "wasm32")]

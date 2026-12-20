@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RustSDR
+Comment=Receive-only software-defined radio
+Exec=sdr-app
+Icon=rustsdr
+Terminal=false
+Categories=HamRadio;AudioVideo;Science;
+StartupWMClass=rustsdr

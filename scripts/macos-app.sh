@@ -5,7 +5,8 @@ set -eu
 cd "$(dirname "$0")/.."
 cargo build --release -p sdr-app
 app=target/release/RustSDR.app
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp assets/icons/macos/rustsdr.icns "$app/Contents/Resources/rustsdr.icns"
 # A fresh file, not an overwrite: macOS caches a binary's signature per file and kills the app
 # ("Code Signature Invalid") when the old one's bytes change under it.
 rm -f "$app/Contents/MacOS/RustSDR"
@@ -19,6 +20,7 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundleName</key><string>RustSDR</string>
   <key>CFBundleDisplayName</key><string>RustSDR</string>
   <key>CFBundleExecutable</key><string>RustSDR</string>
+  <key>CFBundleIconFile</key><string>rustsdr</string>
   <key>CFBundleIdentifier</key><string>org.rustsdr.app</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version:-0.1.0}</string>
