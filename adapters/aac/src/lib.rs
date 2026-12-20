@@ -1,4 +1,5 @@
-//! AAC decoding for DAB+ (HE-AAC v2: AAC-LC 960 + SBR + PS) behind a small trait, so the codec can be
+//! AAC decoding for DAB+ (HE-AAC v2: AAC-LC 960 + SBR + PS) and DRM (faad2's DRM mode: error-robust
+//! AAC 960 with the frame CRC, SBR and DRM parametric stereo) behind a small trait, so the codec can be
 //! swapped later. The implementation wraps the vendored faad2 2.11.4 C library (GPL-2.0-or-later),
 //! used only through its public API (`neaacdec.h`). On wasm32 there is no C build: [`open`] reports
 //! that DAB+ audio needs the desktop app.
@@ -74,6 +75,20 @@ pub fn open(cfg: &Config) -> Result<Box<dyn AacDecoder>, String> {
     imp::open(cfg)
 }
 
+/// Opens a DRM AAC decoder: `core_rate` 12 or 24 kHz, and SBR, stereo, parametric stereo. Each
+/// access unit given to [`AacDecoder::decode`] starts with its DRM CRC byte.
+pub fn open_drm(core_rate: u32, sbr: bool, stereo: bool, ps: bool) -> Result<Box<dyn AacDecoder>, String> {
+    // faad2's DRMCH_MONO, DRMCH_STEREO, DRMCH_SBR_MONO, DRMCH_SBR_STEREO, DRMCH_SBR_PS_STEREO.
+    let channels = match (sbr, stereo, ps) {
+        (true, _, true) => 5,
+        (true, true, false) => 4,
+        (true, false, false) => 3,
+        (false, true, _) => 2,
+        (false, false, _) => 1,
+    };
+    imp::open_drm(core_rate, channels)
+}
+
 #[derive(Default)]
 struct Bits {
     out: Vec<u8>,
@@ -101,6 +116,10 @@ impl Bits {
 mod imp {
     pub fn open(_: &super::Config) -> Result<Box<dyn super::AacDecoder>, String> {
         Err("DAB+ audio needs the desktop app".into())
+    }
+
+    pub fn open_drm(_: u32, _: u8) -> Result<Box<dyn super::AacDecoder>, String> {
+        Err("DRM audio needs the desktop app".into())
     }
 }
 
@@ -156,6 +175,7 @@ mod imp {
             buf: *mut c_uchar,
             len: c_ulong,
         ) -> *mut c_void;
+        fn NeAACDecInitDRM(h: *mut *mut c_void, rate: c_ulong, channels: c_uchar) -> c_char;
         fn NeAACDecGetErrorMessage(code: c_uchar) -> *mut c_char;
         fn NeAACDecClose(h: *mut c_void);
     }
@@ -199,6 +219,21 @@ mod imp {
             {
                 return Err("faad2 rejected the DAB+ audio configuration".into());
             }
+            Ok(Box::new(dec))
+        }
+    }
+
+    pub fn open_drm(rate: u32, channels: u8) -> Result<Box<dyn AacDecoder>, String> {
+        // SAFETY: NeAACDecInitDRM replaces the handle it is given with a new one, which `dec` then owns.
+        unsafe {
+            let mut dec = Faad { h: NeAACDecOpen(), buf: Vec::new() };
+            if dec.h.is_null() || NeAACDecInitDRM(&mut dec.h, rate as c_ulong, channels) != 0 || dec.h.is_null() {
+                return Err("faad2 rejected the DRM audio configuration".into());
+            }
+            let c = NeAACDecGetCurrentConfiguration(dec.h);
+            (*c).output_format = FAAD_FMT_FLOAT;
+            (*c).down_matrix = 0;
+            NeAACDecSetConfiguration(dec.h, c);
             Ok(Box::new(dec))
         }
     }
@@ -278,6 +313,14 @@ mod tests {
                 .is_ok(),
                 "{dac_rate} {sbr} {ps} {stereo}"
             );
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn faad_accepts_every_drm_configuration() {
+        for (rate, sbr, stereo, ps) in [(24_000, false, false, false), (24_000, false, true, false), (12_000, true, false, false), (12_000, true, true, false), (12_000, true, true, true)] {
+            assert!(open_drm(rate, sbr, stereo, ps).is_ok(), "{rate} {sbr} {stereo} {ps}");
         }
     }
 }

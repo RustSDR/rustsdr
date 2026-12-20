@@ -32,7 +32,7 @@ The Decoded tab shows a status line. While searching it says "Searching for a DR
 
 RustSDR plays AAC and HE-AAC audio. **xHE-AAC is not decoded yet:** such a service is listed and marked "xHE-AAC (not decoded)", and it stays silent. The old CELP and HVXC speech codecs are not supported either. DRM+ (the VHF version, 100 kHz wide) is not supported.
 
-The decoder has been tested on synthetic signals and the demo radio, not yet on a real broadcast.
+The decoder has been tested on recordings of real broadcasts in modes A, B and C: it shows the station and plays the audio. A station that uses hierarchical modulation is not decoded; this is rare.
 
 ## Scan
 

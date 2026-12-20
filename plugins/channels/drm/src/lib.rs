@@ -1,12 +1,12 @@
-//! Digital Radio Mondiale (DRM30) receiver for HF/MW broadcast, robustness modes A–D, written from
-//! the public standard alone (notes in docs/specs/drm.md). **Not DMR** — DRM is the COFDM broadcast
-//! standard below 30 MHz.
+//! Digital Radio Mondiale (DRM30) receiver for HF/MW broadcast, robustness modes A–D, with the cell
+//! tables and coding of ETSI ES 201 980 (notes in docs/specs/drm.md). **Not DMR** — DRM is the
+//! COFDM broadcast standard below 30 MHz.
 //!
-//! Pipeline: IQ (resampled to 12 kHz) → [`ofdm::Demod`] (guard-correlation sync, pilot channel
-//! estimation, QAM soft-demap, convolutional/Viterbi decode) → FAC (channel params) → SDC (station,
-//! labels, audio config) → MSC (service streams) → audio super frame → AAC/HE-AAC via `sdr-aac`
-//! (faad2) → 48 kHz audio. **xHE-AAC/USAC** services are detected from the SDC and shown as
-//! "xHE-AAC (not decoded)".
+//! Pipeline: IQ (resampled to 12 kHz) → [`ofdm::Demod`] (guard-correlation sync, reference-cell
+//! frequency and frame sync, pilot channel estimation, multilevel Viterbi decoding) → FAC (channel
+//! params) → SDC (station, labels, audio config) → MSC (service streams) → AAC audio super frame →
+//! AAC/HE-AAC via faad2's DRM mode (`sdr-aac`) → 48 kHz audio. **xHE-AAC/USAC** services are
+//! detected from the SDC and shown as "xHE-AAC (not decoded)".
 //!
 //! HF reception needs the RTL-SDR `direct_sampling` setting (or an upconverter); see the Decode card.
 //!
@@ -45,7 +45,7 @@ const MAX_FIFO_S: f64 = 1.5;
 #[serde(default)]
 pub struct Settings {
     /// Service id to play; `None` = the first audio service.
-    pub service: Option<u16>,
+    pub service: Option<u32>,
 }
 
 struct DrmPlugin;
@@ -138,6 +138,8 @@ impl AudioOut {
 /// Re and im resamplers with their scratch buffers.
 type IqResampler = (Resampler, Resampler, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>);
 
+type AacConfig = (u32, bool, bool, bool);
+
 struct Drm {
     s: Settings,
     rate: f64,
@@ -145,7 +147,10 @@ struct Drm {
     native: Vec<Complex32>,
     demod: ofdm::Demod,
     station: Option<Station>,
-    aac: Option<(sdr_aac::Config, Box<dyn sdr_aac::AacDecoder>)>,
+    /// DRM AAC decoder and its (core rate, SBR, stereo, PS).
+    aac: Option<(AacConfig, Box<dyn sdr_aac::AacDecoder>)>,
+    /// Access units faad2 decoded.
+    aus: u32,
     audio: AudioOut,
     audio_desc: String,
     audio_lock: bool,
@@ -170,6 +175,7 @@ impl Drm {
             demod: ofdm::Demod::default(),
             station: None,
             aac: None,
+            aus: 0,
             audio: AudioOut { buffering: true, ..Default::default() },
             audio_desc: String::new(),
             audio_lock: false,
@@ -198,22 +204,29 @@ impl Drm {
         self.audio_lock = false;
         if let Some(i) = idx {
             let svc = &station.services[i];
-            if svc.codec == Codec::XHeAac {
-                self.audio_desc = "xHE-AAC (not decoded)".into();
-                // shortcut: xHE-AAC/USAC decode not implemented, needs a USAC decoder (faad2 is
-                // AAC/HE-AAC only). The stream is detected and shown, never emitted as noise.
-                self.aac = None;
-            } else if let Some(stream) = dec.streams.get(i) {
-                self.decode_audio(svc, stream);
+            let part_a = station.mux.streams.get(svc.stream as usize).map_or(0, |s| s.0 as usize);
+            for frame in &dec.frames {
+                match svc.codec {
+                    _ if !svc.audio => self.audio_desc = "data service (not played)".into(),
+                    // shortcut: xHE-AAC/USAC decode not implemented, needs a USAC decoder (faad2 is
+                    // AAC/HE-AAC only). The stream is detected and shown, never emitted as noise.
+                    Codec::XHeAac | Codec::Other => {
+                        self.audio_desc = format!("{} (not decoded)", svc.codec.label());
+                        self.aac = None;
+                    }
+                    Codec::Aac | Codec::HeAac => self.decode_audio(svc, &frame[i], part_a),
+                }
             }
         }
         self.station = Some(station);
     }
 
-    fn decode_audio(&mut self, svc: &frame::Service, stream: &[u8]) {
-        let cfg = sdr_aac::Config { dac_rate: svc.dac_rate, sbr: svc.sbr, ps: false, stereo: svc.stereo };
+    /// Plays one 400 ms logical frame of an AAC service.
+    fn decode_audio(&mut self, svc: &frame::Service, stream: &[u8], part_a: usize) {
+        let core = if svc.sbr { svc.dac_rate / 2 } else { svc.dac_rate };
+        let cfg = (core, svc.sbr, svc.stereo, svc.ps);
         if self.aac.as_ref().is_none_or(|a| a.0 != cfg) {
-            match sdr_aac::open(&cfg) {
+            match sdr_aac::open_drm(core, svc.sbr, svc.stereo, svc.ps) {
                 Ok(d) => {
                     self.aac = Some((cfg, d));
                     self.error = None;
@@ -230,7 +243,10 @@ impl Drm {
             if svc.stereo { "stereo" } else { "mono" },
             svc.dac_rate / 1000
         );
-        let Some(aus) = frame::super_frame_aus(stream) else {
+        // The text message rides in the last 4 bytes of each frame.
+        let audio = if svc.text { &stream[..stream.len().saturating_sub(4)] } else { stream };
+        let aus = frame::aac_frames(core).and_then(|n| frame::super_frame_aus(audio, n, part_a));
+        let Some(aus) = aus else {
             self.audio.silence(0.4);
             return;
         };
@@ -242,6 +258,7 @@ impl Drm {
                     let samples = pcm.samples.to_vec();
                     self.audio.push(&samples, rate, ch);
                     self.audio_lock = true;
+                    self.aus += 1;
                 }
                 _ => self.audio.silence(au_s),
             }
@@ -257,7 +274,7 @@ impl Drm {
                 json!({
                     "id": s.id,
                     "label": s.label,
-                    "codec": s.codec.label(),
+                    "codec": if s.audio { s.codec.label() } else { "data" },
                     "dac_rate": s.dac_rate,
                     "audio": s.audio,
                 })
@@ -322,7 +339,7 @@ impl RxChannel for Drm {
         }
         let native = std::mem::take(&mut self.native);
         self.demod.push(&native);
-        if let Some(dec) = self.demod.decoded.take() {
+        for dec in std::mem::take(&mut self.demod.decoded) {
             self.on_super_frame(dec);
         }
         self.native = native;
@@ -352,8 +369,8 @@ impl RxChannel for Drm {
 }
 
 /// Builds a synthetic DRM baseband signal (12 kHz) for the demo radio and tests: one station with
-/// the given services, repeated for `super_frames` × 1.2 s. `streams` is one MSC byte stream (audio
-/// super frame) per service.
+/// the given services, repeated for `super_frames` × 1.2 s. `streams` is one MSC logical frame (an
+/// AAC super frame, see [`frame::super_frame`]) per service, sent every 400 ms.
 pub fn synth(mode: modes::Mode, station: &Station, streams: &[Vec<u8>], super_frames: usize) -> Vec<Complex32> {
     ofdm::modulate(mode, station, streams, super_frames)
 }

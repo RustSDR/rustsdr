@@ -65,7 +65,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] YSF data and GPS frames.
 - [ ] DMR confirmed data; DMR rate 1 data.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
-- [ ] DRM: xHE-AAC/USAC services are detected, not played.
+- [ ] DRM: xHE-AAC/USAC services are detected, not played. libxaac (Apache-2.0) decodes USAC; it needs the SDC type 9 configuration turned into an AudioSpecificConfig and the xHE-AAC super frame parsed (ES 201 980 §5.3.2). The FM Gold recording in docs/specs/drm.md §8 can test it.
 - [ ] DAB slideshow in its own packet-mode sub-channel; future trigger times.
 - [ ] LRPT uses one VCDU counter for all virtual channels.
 - [ ] LRPT loses frames to carrier/timing slips while the loops settle: 11 of the 20 frames in a 2.4 s Meteor-M N2-4 cut (a narrower timing loop got all 20 there but broke the short synthetic tests). The 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording.
@@ -198,7 +198,7 @@ Signal path, per sample or block:
 - [ ] DVB-T and DAB OFDM: trig per sample and per carrier, and new buffers per symbol; use phasors and scratch buffers.
 - [ ] Drone classifier LoRa search: reference chirps rebuilt per snippet and bandwidths searched that the signal's width rules out (`sdr-session/src/classify.rs`).
 - [ ] Selcall runs ZVEI1/2/3 and PZVEI on the same 70 ms windows; CTCSS runs 50 Goertzels at the IF rate instead of after decimation.
-- [ ] DRM equalises each symbol many times while searching; DMR and DRM Viterbis allocate per trellis step; the MBE vocoder uses a direct 256-point DFT.
+- [ ] The DMR Viterbi allocates per trellis step; the MBE vocoder uses a direct 256-point DFT.
 - [ ] FT8 call-hash table grows for the life of the channel and is searched linearly.
 - [ ] Room sweep: the whole result is cloned after every band and `Found::add` searches linearly; send only what changed.
 - [ ] Coherent calibration FFTs the reference channel again for every channel.
@@ -219,7 +219,7 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/tetra`: 13 (ETSI clauses still to confirm).
 - [ ] `crates/sdr-session`: 11.
 - [ ] `plugins/channels/gnss`: 10.
-- [ ] `plugins/channels/sonde` 7, `drm` 7, `ism` 6, `acars` 6.
+- [ ] `plugins/channels/sonde` 7, `drm` 4, `ism` 6, `acars` 6.
 - [ ] `crates/sdr-server` 6, `crates/sdr-dsp` 5, `crates/js8` 4, `crates/sdr-remoteid` 3, other crates 8.
 - [ ] `plugins/channels/packets` 5, `dvbt` 4, `atv` 4, `cellscan` 3, other channel plugins 15.
 - [ ] Device plugins 9 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`, …); adapters 11 (`rig` 3, `licences` 2, …).

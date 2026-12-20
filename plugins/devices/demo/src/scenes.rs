@@ -1992,8 +1992,7 @@ fn drm_station() -> IqEmitter {
         build: || {
             use sdr_ch_drm::frame::{Codec, Service, Station};
             let station = Station {
-                label: String::new(),
-                language: "en".into(),
+                language: "eng".into(),
                 country: "DK".into(),
                 services: vec![Service {
                     id: 0x1A01,
@@ -2003,8 +2002,11 @@ fn drm_station() -> IqEmitter {
                     dac_rate: 24_000,
                     sbr: true,
                     stereo: false,
-                    stream_bytes: 0,
+                    ps: false,
+                    text: false,
+                    stream: 0,
                 }],
+                ..Default::default()
             };
             let aus: Vec<Vec<u8>> = (0..5).map(|k| vec![0x21, k, 0xAB, 0xCD, 0xEF, 0x10, 0x20]).collect();
             let stream = sdr_ch_drm::frame::super_frame(&aus);

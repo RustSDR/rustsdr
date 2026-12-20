@@ -26,16 +26,14 @@
 ## Implementation status
 - **Implemented in:** `plugins/channels/drm` (`modes.rs`, `ofdm.rs`, `fec.rs`, `frame.rs`, `lib.rs`); AAC/HE-AAC through `adapters/aac` (faad2). Input from 12 kHz up to 2.4 MS/s, resampled to 12 kHz.
 - **Shared code:** the SDC CRC-16 is `crates/sdr-dsp/src/crc.rs`. The rate-1/6 Viterbi stays DRM's own in `fec.rs`; the K = 7 r = 1/2 decoder in `crates/sdr-dsp/src/viterbi.rs` is not used.
-- **Done:** modes A–D with the exact Tu/Tg/Ns of Table 2.1 (§2); guard-correlation timing, mode detection and fractional frequency offset (§2.4); pilot-based channel estimate and equaliser (§3.2); Gray 4/16/64-QAM with max-log soft demap (§3.3); the §4.2 mother code with a soft Viterbi; FAC → SDC → MSC → audio super frame → faad2 (§5, §6.1); xHE-AAC detected and shown as "xHE-AAC (not decoded)"; MER/SNR and lock states in `drm_status` (§7).
-- **Partial:** only spectrum occupancy 3 is laid out (§2.3). The pilot lattice, the FAC/SDC/MSC cell partition, puncturing, interleaving and the FAC/SDC/super-frame bit layouts are a self-consistent stand-in shared by `synth` and receiver, not the ES 201 980 tables (§3.1, §4.3, §4.4, §5).
-- **Not implemented:** multilevel coding (§4.1: each region uses one code and one QAM), the 2 s / 400 ms cell interleaver (§4.4: the FAC flag is carried but not acted on), hierarchical modulation, AFS, xHE-AAC decoding, CELP/HVXC, text message, Journaline, mode E.
-- **Tests:** `tests.rs`: `ofdm_sync_mode_b`, `ofdm_all_modes`, `ofdm_with_offset_and_noise`, `viterbi_decodes_coded_block`, `qam_demap_recovers_bits`, `fac_crc8_round_trip`, `sdc_crc16_round_trip`, `super_frame_round_trip`, `grid_partitions_all_carriers`, `xhe_aac_detected_not_decoded`, `plugin_decodes_resampled`, `conformance`. All on the crate's own synthetic signal.
-- **Deviations from this spec:** because of the stand-in tables above, the receiver decodes only its own synthetic transmitter, not on-air DRM. Puncturing keeps the first n mother-code streams (FAC 3, SDC and MSC 2) instead of Tables 27/28. FAC: CRC-8 with x⁸ + x² + x + 1, register 0; FAC symbols are each frame's last 2 symbols, SDC the first 3 of the super frame; at most 2 services.
+- **Done:** modes A–D with the exact Tu/Tg/Ns of Table 2.1 (§2) and every spectrum occupancy 0–5; the ES 201 980 cell tables (frequency, time and gain references, FAC cell positions, SDC and MSC cells, MSC capacity Tables 41–45); guard-correlation timing, mode detection and fractional frequency offset, integer offset from the frequency references, frame start from the time references (§2.4); timing and frequency tracking; channel estimate from the gain references (§3.2); the standard 4/16/64-QAM mapping (§3.3); multilevel coding with iterated decoding, Tables 13/14 puncturing, bit interleaving, 400 ms and 2 s cell interleaving, energy dispersal (§4); FAC with CRC-8, SDC entities 0, 1, 9 and 12 with CRC-16, equal and unequal MSC protection (§5); AAC super frame (frame borders, CRC bytes, higher-protected part) → faad2 in DRM mode, text message bytes stripped (§6.1); xHE-AAC detected and shown as "xHE-AAC (not decoded)"; MER/SNR and lock states in `drm_status` (§7).
+- **Ported code:** the cell tables and coding layouts follow SDRangel `modemdrm` (GPL-3.0-or-later, see THIRD_PARTY.md); the synthetic transmitter uses the same tables, so the round-trip tests check the real layout.
+- **Not implemented:** hierarchical 64-QAM (MSC modes 1 and 2), AFS, CA, reconfiguration, xHE-AAC decoding, CELP/HVXC, text message display, Journaline, mode E.
+- **Tests:** `tests.rs`: `fac_crc8_round_trip`, `sdc_crc16_round_trip`, `super_frame_round_trip`, `viterbi_decodes_punctured_blocks`, `fac_fills_its_cells`, `grid_matches_capacity_tables`, `mlc_round_trip`, `interleaver_is_a_permutation`, `ofdm_sync_mode_b`, `ofdm_all_modes`, `ofdm_with_offset_and_noise`, `xhe_aac_detected_not_decoded`, `plugin_decodes_resampled`, `conformance`; `real_drm_recording` (ignored) runs a recording from `RUSTSDR_DRM_FILE`.
+- **Shared code:** the SDC CRC-16 is `crates/sdr-dsp/src/crc.rs`. The rate-1/6 Viterbi stays DRM's own in `fec.rs`; the K = 7 r = 1/2 decoder in `crates/sdr-dsp/src/viterbi.rs` is not used.
 - **`shortcut:` limits in the code:**
   - `lib.rs`: xHE-AAC/USAC not decoded (faad2 has no USAC); CELP/HVXC not implemented.
-  - `ofdm.rs`: channel estimation assumes a flat or slowly varying channel (frequency interpolation only, no 2-D Wiener).
-  - `modes.rs`: pilot lattice (spacing 4, step 1), FAC and SDC regions are a stand-in for the ES 201 980 §7/§8.4 cell tables.
-  - `frame.rs`: FAC/SDC/MSC fields are a subset, not the exact §6 bit tables (no real AFS, CA, reconfiguration).
+  - `ofdm.rs`: the channel estimate interpolates linearly in time, then in frequency (no 2-D Wiener filter); hierarchical 64-QAM not decoded.
 
 ---
 
@@ -123,8 +121,8 @@ the gain reference (scattered) pilots are used for channel estimation (§3).
 - **Gain reference (scattered) pilots:** cells of known amplitude (boosted) and phase, placed on a
   diagonal time/frequency lattice so that over a few symbols every carrier is sampled. Pattern:
   within a symbol they repeat every `x` carriers and shift by `y` carriers each symbol (mode-
-  dependent; e.g. mode B: spacing 4 in frequency, step 1 per symbol, period 4 symbols). Use the
-  ES 201 980 §8.4 tables for the exact (x,y) and boost per mode. These give the raw channel samples
+  dependent: carrier k = k0 + x·(s mod y) + x·y·p, with (x, y, k0) = A (4, 5, 2), B (2, 3, 1),
+  C (2, 2, 1), D (1, 3, 1); the outermost gain cells are boosted to amplitude 2. These give the raw channel samples
   H(k,s) = received/known.
 - **Frequency reference pilots:** three fixed carriers (near 750/2250/3000 Hz offsets) with known
   phase; for AFC/acquisition, not for equalisation.
@@ -175,10 +173,10 @@ soft-demap per level → per-level Viterbi → reassemble the information bits.
   punctured positions before the trellis.
 
 ### 4.3 Puncturing (§7.3)
-Higher rates come from puncturing the rate-1/6 mother code (ES 201 980 Table 27 puncturing
-patterns, indexed by rate index rp; tail bits use the separate Table 28 patterns). The FAC punctures
+Higher rates come from puncturing the rate-1/6 mother code (ES 201 980 Table 13 puncturing
+patterns; tail bits use the separate Table 14 patterns). The FAC punctures
 all bits with a fixed pattern; MSC/SDC puncture the information part per the chosen protection level
-and puncture the 36 tail bits per Table 28. The receiver must insert erasures at exactly these
+and puncture the 36 tail bits per Table 14. The receiver must insert erasures at exactly these
 positions — the pattern is selected by the code-rate index read from the FAC/SDC (MSC) and SDC
 mode (SDC), so decode FAC first.
 
@@ -286,17 +284,27 @@ error-concealment / frame-loss path rather than stalling.
 
 ---
 
-## 8. Test vectors (to capture later → `testdata/`)
-No hardware capture yet. Plan: (a) a recorded off-air DRM30 IQ at 12 kHz (public DRM sample
-recordings exist) through sync→FAC, asserting the decoded SO/mode/number-of-services against the
-known station; (b) self-check of the convolutional encoder/Viterbi on a random bit stream (encode
-with the §4.2 taps, add noise, decode, assert BER→0 at high SNR); (c) a known SDC block → assert the
-16-bit CRC passes and the label string decodes. Scripts go outside the repo; only derived vectors
-are committed.
+## 8. Test vectors
+Real recordings: Dream's on-air samples (SourceForge project "drm", `samples/DRM sample
+recordings`), 48 kHz real audio IF with DRM centred on 12 kHz. Their license is not stated, so they
+are not in the repository; `real_drm_recording` reads one from `RUSTSDR_DRM_FILE` (a WAV; convert
+the FLAC first). Results:
 
-(b) is done by `viterbi_decodes_coded_block`; (c) is covered on synthetic blocks by
-`sdc_crc16_round_trip` and, for the label, `plugin_decodes_resampled`. (a) is still missing: there is no
-off-air recording, and the stand-in cell tables could not decode one yet.
+| Recording | Mode, SO, MSC | Station | FAC / SDC / MSC frames | AAC frames |
+|---|---|---|---|---|
+| RTL_ModeB_10kHz (40.8 s) | B, 3, 64-QAM | RTL DRM | 100 / 33 / 92 | 920 |
+| Deutschlandradio_ModeA_10kHz (36.6 s) | A, 2, 64-QAM UEP | DeutschlandRadio | 90 / 30 / 86 | 849 |
+| DW_ModeB_10kHz (44.1 s) | B, 3, 64-QAM UEP | DW DRM | 108 / 36 / 101 | 1010 |
+| VoiceOfRussia_ModeB_10kHz (62.2 s) | B, 3, 64-QAM | Voice of Russia | 153 / 51 / 146 | 1460 |
+| BouquetFlevoNL_ModeB_10kHz_14kbps (39.5 s) | B, 3, 16-QAM, 400 ms | Bouquet Flevo NL | 97 / 32 / 96 | 960 |
+| RNWB_ModeC_10kHz (57.2 s) | C, 3, 16-QAM | RNWB | 141 / 47 / 134 | 670 |
+| ProjectQoSAM_ModeC_10kHz (54.3 s) | C, 3, 16-QAM | Project QoSAM | 134 / 44 / 128 | 640 |
+| FMGold_xHE_ModeB_9khz (64.7 s) | A, 2, 16-QAM | FM Gold (xHE-AAC) | 152 / 51 / 143 | not decoded |
+| BBCWS648 (60 s) | none found | — | 0 / 0 / 0 | 0 |
+
+The stand-in tables decoded none of these (a few FAC false positives, no SDC). BBCWS648 is medium
+wave with a strong AM carrier at the centre; the receiver does not lock on it yet. No mode D
+recording was tried.
 
 ## 9. Open questions / flagged uncertain or optional
 1. **xHE-AAC decoder** (hardest): faad2 does not cover USAC. Need to pick/port a USAC-capable
@@ -304,13 +312,13 @@ off-air recording, and the stand-in cell tables could not decode one yet.
    concealment paths (FD/TCX vs ACELP) add work. **Highest risk.**
    Still open: xHE-AAC services are detected from SDC type 9 and shown as "xHE-AAC (not
    decoded)" (`xhe_aac_detected_not_decoded`, `shortcut:` in `lib.rs`); no USAC decoder is wired in.
+   libxaac (Apache-2.0, C, like faad2) is a candidate.
 2. **Exact pilot lattices and QAM/puncturing tables** (ES 201 980 §7.5/§7.6/§8.4): transcribed as
    described here but the full per-mode numeric tables must be copied from the standard before
    implementation; this spec gives structure, not every table cell.
-   Still open: the code uses a self-consistent stand-in (`modes.rs` `Grid`, `frame.rs`), so it
-   round-trips its own signal but not on-air DRM.
+   **Resolved:** `modes.rs` and `fec.rs` hold the real tables, checked on the recordings in §8.
 3. **Hierarchical modulation (HMsym/HMmix, VSPP)** — rarely used on air. **Optional**; ship SM first.
-   Still open: only SM is implemented.
+   Still open: only SM is implemented (`ofdm.rs` `shortcut:`).
 4. **Journaline, EPG, Slideshow (MOT), and other data applications** — **optional**, after audio +
    station text work. Still open: none implemented.
 5. **CELP/HVXC legacy speech codecs** — **optional/skip** (deprecated, effectively off-air).

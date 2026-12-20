@@ -1,137 +1,243 @@
-//! DRM OFDM modulator and receiver at the 12 kHz baseband (docs/specs/drm.md §2, §3). The modulator
-//! builds whole transmission super frames (3 × 400 ms) for every robustness mode; the receiver syncs
-//! by guard correlation, estimates the channel from the scattered pilots (frequency interpolation),
-//! demaps the QAM cells to soft bits and recovers FAC → SDC → MSC.
+//! DRM OFDM modulator and receiver at the 12 kHz baseband (ETSI ES 201 980 §7, §8). The modulator
+//! builds whole transmission super frames (3 × 400 ms) for every robustness mode with the real cell
+//! tables and coding. The receiver finds the mode and symbol timing by guard correlation, the
+//! fractional frequency offset from its phase, the integer carrier offset from the frequency
+//! reference cells and the frame start from the time reference cells; it estimates the channel
+//! from the gain references and decodes FAC → SDC → MSC (cell deinterleaving, multilevel Viterbi).
 //!
-//! shortcut: channel estimation assumes a frequency-flat / smoothly-varying channel (pilot frequency
-//! interpolation, adequate for AWGN, ground wave and the synthetic signal); full 2-D Wiener
-//! interpolation across the scattered-pilot lattice is the upgrade for fast, deeply dispersive HF.
+//! The coding layouts (FAC/SDC rates and interleavers, the MSC protection profiles of Tables 30–32,
+//! the UEP split and the cell deinterleaver) are ported from SDRangel `modemdrm/drmfac.cpp`,
+//! `drmsdc.cpp` and `drmmsc.cpp` (GPL-3.0-or-later), © Jon Beniston, M7RCE.
+//!
+//! shortcut: the channel estimate interpolates the gain references linearly, first in time and
+//! then in frequency, not with a 2-D Wiener filter; fine for ground wave and moderate sky wave,
+//! upgrade for fast, deeply fading HF paths.
 
-use crate::fec::{self, Qam};
-use crate::frame::{self, Fac, Station, FAC_INFO_BITS};
-use crate::modes::{Cell, Grid, Mode};
-use num_complex::Complex32;
+use crate::fec::{self, Level, Punct, Qam, Rate};
+use crate::frame::{self, Fac, FacService, Mux, Sdc, Station};
+use crate::modes::{self, Grid, Mode, FRAMES, RATE};
+use num_complex::{Complex32, Complex64};
 use rustfft::{Fft, FftPlanner};
+use std::collections::VecDeque;
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
-// Protection (puncturing keep-streams) and the SDC's fixed information-block size.
-const FAC_KEEP: usize = 3;
-const SDC_KEEP: usize = 2;
-const MSC_KEEP: usize = 2;
-const SDC_INFO_BITS: usize = 320;
-
 fn bin(k: i32, fft: usize) -> usize {
-    (k.rem_euclid(fft as i32)) as usize
+    k.rem_euclid(fft as i32) as usize
 }
 
-/// Cells (symbol, carrier-index) of one region in one frame, in canonical (symbol, carrier) order.
-fn region_coords(grid: &Grid, want: Cell, super_first: bool) -> Vec<(usize, usize)> {
-    let ns = grid.mode.symbols_per_frame();
-    (0..ns).flat_map(|s| grid.cells_of(s, want, super_first).into_iter().map(move |i| (s, i))).collect()
+// ---------- Coding layouts ----------
+
+/// FAC: 72 bits at rate 3/5 (the pattern continues over the tail), bit interleaver 21, 4-QAM.
+fn fac_level() -> Level {
+    Level::eep(Rate::R3_5, frame::FAC_BITS, None, 21)
 }
 
-/// Encodes `info` and maps it onto exactly `cells` QAM cells (convolutional code + interleave).
-fn encode_region(info: &[u8], keep: usize, qam: Qam, cells: usize) -> Vec<Complex32> {
-    let coded = fec::encode(info, keep);
-    let mut bits = fec::interleave(&coded);
-    let cap = cells * qam.bits();
-    assert!(bits.len() <= cap, "region holds {cap} bits, need {}", bits.len());
-    bits.resize(cap, 0);
-    bits.chunks(qam.bits()).map(|c| fec::map(c, qam)).collect()
-}
-
-/// Inverse of [`encode_region`]: soft-demaps the cells and Viterbi-decodes `info_len` bits.
-fn decode_region(cells: &[Complex32], keep: usize, qam: Qam, info_len: usize, snr: f32) -> Vec<u8> {
-    let mut soft = Vec::with_capacity(cells.len() * qam.bits());
-    for &c in cells {
-        fec::demap(c, qam, snr, &mut soft);
+/// SDC levels for SDC mode 0 (16-QAM: rates 1/3 and 2/3) or 1 (4-QAM: rate 1/2) over `cells`.
+fn sdc_levels(sdc_mode: u8, cells: usize) -> (Qam, Vec<Level>) {
+    let avail = 2 * cells - 12;
+    if sdc_mode == 1 {
+        (Qam::Q4, vec![Level::eep(Rate::R1_2, avail / 2, Some(0), 21)])
+    } else {
+        let (u, r) = (avail / 3, avail % 3);
+        (Qam::Q16, vec![Level::eep(Rate::R1_3, u, Some(r), 13), Level::eep(Rate::R2_3, 2 * u, Some(r), 21)])
     }
-    soft.truncate((info_len + 6) * keep);
-    let de = fec::deinterleave(&soft);
-    fec::viterbi(&de, keep, info_len)
 }
 
-/// Length-prefixes `content` (12-bit length) and zero-pads to `fixed` bits, so the SDC can be
-/// Viterbi-decoded before its real length is known.
-fn len_prefixed(content: &[u8], fixed: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(fixed);
-    let n = content.len() as u64;
-    out.extend((0..12).map(|i| ((n >> (11 - i)) & 1) as u8));
-    out.extend_from_slice(content);
-    out.resize(fixed, 0);
+/// QAM, (rate, bit-interleaver multiplier) per level, and the number of levels.
+type Profile = (Qam, [(Rate, usize); 3], usize);
+
+/// Level rates and bit-interleaver multipliers for an MSC mode and protection level (Tables 30, 32).
+/// shortcut: hierarchical 64-QAM (MSC modes 1 and 2) is not decoded; rare on air, add if one shows up.
+fn msc_profile(msc_mode: u8, prot: u8) -> Option<Profile> {
+    use Rate::*;
+    let none = (R1_6, 0);
+    Some(match (msc_mode, prot) {
+        (3, 0) => (Qam::Q16, [(R1_3, 13), (R2_3, 21), none], 2),
+        (3, 1) => (Qam::Q16, [(R1_2, 13), (R3_4, 21), none], 2),
+        (0, 0) => (Qam::Q64, [(R1_4, 0), (R1_2, 13), (R3_4, 21)], 3),
+        (0, 1) => (Qam::Q64, [(R1_3, 0), (R2_3, 13), (R4_5, 21)], 3),
+        (0, 2) => (Qam::Q64, [(R1_2, 0), (R3_4, 13), (R7_8, 21)], 3),
+        (0, 3) => (Qam::Q64, [(R2_3, 0), (R4_5, 13), (R8_9, 21)], 3),
+        _ => return None,
+    })
+}
+
+/// MSC levels for a multiplex frame of `n` cells: part A (the streams' higher-protected bytes) in
+/// the first N1 cells, part B in the rest (§7.2.1).
+fn msc_levels(msc_mode: u8, mux: &Mux, n: usize) -> Option<(Qam, Vec<Level>)> {
+    let (q, lo, nl) = msc_profile(msc_mode, mux.prot_b)?;
+    let part_a: usize = mux.streams.iter().map(|s| s.0 as usize).sum();
+    let (hi, n1) = if part_a > 0 {
+        let (_, hi, _) = msc_profile(msc_mode, mux.prot_a)?;
+        let lcm = hi[..nl].iter().fold(1, |a, r| lcm(a, r.0.frac().1));
+        let per: usize = hi[..nl].iter().map(|r| 2 * r.0.frac().0 * (lcm / r.0.frac().1)).sum();
+        let n1 = (8 * part_a).div_ceil(per) * lcm;
+        if n1 + 20 > n {
+            return None;
+        }
+        (hi, n1)
+    } else {
+        (lo, 0)
+    };
+    let avail = 2 * (n - n1) - 12;
+    let levels = (0..nl)
+        .map(|l| {
+            let ((hr, t0), (lr, _)) = (hi[l], lo[l]);
+            let ((hn, hd), (ln, ld)) = (hr.frac(), lr.frac());
+            let punct = Punct { hi: hr, n_hi: 2 * n1 * hn / hd, lo: lr, n_lo: ln * (avail / ld), tail: Some(avail % ld) };
+            Level { punct, t0, split: 2 * n1 }
+        })
+        .collect();
+    Some((q, levels))
+}
+
+fn lcm(a: usize, b: usize) -> usize {
+    let (mut x, mut y) = (a, b);
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    a / x * b
+}
+
+/// Splits a block of information bits over the levels: every level's part A bits, then part B.
+fn split_levels(levels: &[Level], bits: &[u8]) -> Vec<Vec<u8>> {
+    let mut it = bits.iter().copied();
+    let mut out: Vec<Vec<u8>> = levels.iter().map(|l| it.by_ref().take(l.punct.n_hi).collect()).collect();
+    for (o, l) in out.iter_mut().zip(levels) {
+        o.extend(it.by_ref().take(l.punct.n_lo));
+    }
     out
 }
 
-/// Reads back a [`len_prefixed`] block: the content bits, or `None` if the length is impossible.
-fn un_prefixed(info: &[u8]) -> Option<&[u8]> {
-    let n = info.get(..12)?.iter().fold(0usize, |a, &b| (a << 1) | b as usize);
-    info.get(12..12 + n)
+/// Inverse of [`split_levels`].
+fn join_levels(levels: &[Level], info: &[Vec<u8>]) -> Vec<u8> {
+    let mut out: Vec<u8> = levels.iter().zip(info).flat_map(|(l, i)| i[..l.punct.n_hi].to_vec()).collect();
+    out.extend(levels.iter().zip(info).flat_map(|(l, i)| i[l.punct.n_hi..].to_vec()));
+    out
+}
+
+/// Cell deinterleaver (§7.6): within a multiplex frame by the multiplier-5 permutation, and for long
+/// interleaving cell i of a frame from the frame i mod 5 before.
+#[derive(Default)]
+struct CellDeint {
+    frames: VecDeque<Vec<(Complex32, f32)>>,
+}
+
+impl CellDeint {
+    fn push(&mut self, cells: Vec<(Complex32, f32)>, long: bool) -> Option<Vec<(Complex32, f32)>> {
+        let depth = if long { 5 } else { 1 };
+        if self.frames.front().is_some_and(|f| f.len() != cells.len()) {
+            self.frames.clear();
+        }
+        self.frames.push_back(cells);
+        while self.frames.len() > depth {
+            self.frames.pop_front();
+        }
+        if self.frames.len() < depth {
+            return None;
+        }
+        let n = self.frames[0].len();
+        let mut out = vec![(Complex32::default(), 0.0); n];
+        for (i, &p) in fec::permutation(n, 5).iter().enumerate() {
+            out[p] = self.frames[i % depth][i];
+        }
+        Some(out)
+    }
 }
 
 // ---------- Modulator ----------
 
-/// Builds `super_frames` transmission super frames of mode `mode` at 12 kHz: the FAC describes the
-/// channel, the SDC the station, and the MSC carries one stream per service (`msc_streams`).
-pub fn modulate(mode: Mode, station: &Station, msc_streams: &[Vec<u8>], super_frames: usize) -> Vec<Complex32> {
-    let grid = Grid::new(mode);
-    let fft = mode.fft();
-    let guard = mode.guard();
-    let ns = mode.symbols_per_frame();
-    let (sdc_qam, msc_qam) = (Qam::Q16, Qam::Q16);
+/// Synthetic transmitter settings: 10 kHz, 64-QAM MSC at protection level 1, 16-QAM SDC, short
+/// interleaving.
+const TX_SO: u8 = 3;
+const TX_MSC_MODE: u8 = 0;
+const TX_PROT: u8 = 1;
+const TX_SDC_MODE: u8 = 0;
 
-    // Fill the per-service stream lengths into the station the SDC advertises.
-    let mut station = station.clone();
-    for (s, stream) in station.services.iter_mut().zip(msc_streams) {
-        s.stream_bytes = stream.len() as u16;
+/// Builds `super_frames` transmission super frames of mode `mode` at 12 kHz: the FAC describes the
+/// channel and the services, the SDC the station, and the MSC carries one stream per service
+/// (`msc_streams`, the same logical frame every 400 ms).
+pub fn modulate(mode: Mode, station: &Station, msc_streams: &[Vec<u8>], super_frames: usize) -> Vec<Complex32> {
+    let grid = Grid::new(mode, TX_SO).expect("SO 3 exists in every mode");
+    let (fft, guard, ns) = (mode.fft(), mode.guard(), mode.symbols_per_frame());
+    let mut st = station.clone();
+    st.mux = Mux { prot_a: 0, prot_b: TX_PROT, streams: msc_streams.iter().map(|s| (0, s.len() as u16)).collect() };
+    for (i, s) in st.services.iter_mut().enumerate() {
+        s.stream = i.min(3) as u8;
     }
 
-    let fac_tmpl = Fac {
-        frame_index: 0,
-        so: 3,
-        interleaver_long: false,
-        msc_qam,
-        sdc_qam,
-        service_ids: station.services.iter().map(|s| s.id).collect(),
-    };
+    // SDC.
+    let (sq, slv) = sdc_levels(TX_SDC_MODE, grid.sdc.len());
+    let info: usize = slv.iter().map(|l| l.punct.info_len()).sum();
+    let data = modes::sdc_data_bytes(mode, TX_SO, TX_SDC_MODE).expect("SDC length");
+    let mut bits = frame::sdc_bits(&st, data, info);
+    fec::disperse(&mut bits);
+    let sdc_cells = fec::mlc_encode(sq, &slv, &split_levels(&slv, &bits));
 
-    // Region cell coordinates (same every super frame).
-    let sdc_coords = region_coords(&grid, Cell::Sdc, true);
-    let msc_coords: Vec<Vec<(usize, usize)>> =
-        (0..3).map(|f| region_coords(&grid, Cell::Msc, f == 0)).collect();
-    let fac_coords = region_coords(&grid, Cell::Fac, false);
+    // MSC: one multiplex frame, cell-interleaved, three per super frame, then the dummy cells.
+    let (nsfa, nmux) = modes::msc_capacity(mode, TX_SO).expect("MSC capacity");
+    let (mq, mlv) = msc_levels(TX_MSC_MODE, &st.mux, nmux).expect("MSC levels");
+    let info: usize = mlv.iter().map(|l| l.punct.info_len()).sum();
+    let mut bits = fec::unpack(&msc_streams.concat());
+    assert!(bits.len() <= info, "MSC streams too long: {} > {info} bits", bits.len());
+    bits.resize(info, 0);
+    fec::disperse(&mut bits);
+    let mux_cells = fec::mlc_encode(mq, &mlv, &split_levels(&mlv, &bits));
+    let tx = fec::interleave(&mux_cells, 5);
+    let mut msc_cells: Vec<Complex32> = (0..FRAMES).flat_map(|_| tx.iter().copied()).collect();
+    msc_cells.resize(nsfa, Complex32::new(std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2));
 
-    // Encoded cell streams.
-    let sdc_info = len_prefixed(&frame::sdc_to_bits(&station), SDC_INFO_BITS);
-    let sdc_cells = encode_region(&sdc_info, SDC_KEEP, sdc_qam, sdc_coords.len());
-    let msc_info = fec::unpack(&msc_streams.concat());
-    let msc_total: usize = msc_coords.iter().map(Vec::len).sum();
-    let msc_cells = encode_region(&msc_info, MSC_KEEP, msc_qam, msc_total);
-
-    let mut planner = FftPlanner::new();
-    let ifft = planner.plan_fft_inverse(fft);
+    let count = st.services.len().clamp(1, 4);
+    let services_code = if count == 4 { 0 } else { (count as u8) << 2 };
+    let ifft = FftPlanner::new().plan_fft_inverse(fft);
     let mut out = Vec::new();
+    let mut frame_no = 0usize;
     for _ in 0..super_frames {
-        let mut sdc_it = sdc_cells.iter();
         let mut msc_it = msc_cells.iter();
-        for f in 0..3usize {
-            let mut fac = fac_tmpl.clone();
-            fac.frame_index = f as u8;
-            let fac_cells = encode_region(&fac.to_bits(), FAC_KEEP, Qam::Q4, fac_coords.len());
-            let mut fac_it = fac_cells.iter();
-            for s in 0..ns {
-                let mut spec = vec![Complex32::default(); fft];
-                for (i, &k) in grid.carriers.iter().enumerate() {
-                    let v = match grid.cell(s, i, f == 0) {
-                        Cell::Pilot => grid.pilot_value(s, i),
-                        Cell::Fac => *fac_it.next().expect("fac cells"),
-                        Cell::Sdc => *sdc_it.next().expect("sdc cells"),
-                        Cell::Msc => *msc_it.next().expect("msc cells"),
-                    };
-                    spec[bin(k, fft)] = v;
+        for f in 0..FRAMES {
+            let svc = st.services.get(frame_no % count);
+            let fac = Fac {
+                identity: f as u8,
+                so: TX_SO,
+                short_interleave: true,
+                msc_mode: TX_MSC_MODE,
+                sdc_mode: TX_SDC_MODE,
+                services_code,
+                service: FacService {
+                    id: svc.map_or(0, |s| s.id),
+                    short_id: (frame_no % count) as u8,
+                    data: svc.is_some_and(|s| !s.audio),
+                    language: 0,
+                },
+            };
+            frame_no += 1;
+            let mut bits = fac.to_bits();
+            fec::disperse(&mut bits);
+            let fac_cells = fec::mlc_encode(Qam::Q4, &[fac_level()], &[bits]);
+            let mut spec = vec![vec![Complex32::default(); fft]; ns];
+            for (s, row) in spec.iter_mut().enumerate() {
+                for k in grid.kmin..=grid.kmax {
+                    if let Some(v) = grid.reference(s, k) {
+                        row[bin(k, fft)] = v;
+                    }
                 }
-                ifft.process(&mut spec);
-                out.extend_from_slice(&spec[fft - guard..]); // cyclic-prefix guard
-                out.extend_from_slice(&spec);
+            }
+            for (&(s, k), &v) in grid.fac.iter().zip(&fac_cells) {
+                spec[s][bin(k, fft)] = v;
+            }
+            if f == 0 {
+                for (&(s, k), &v) in grid.sdc.iter().zip(&sdc_cells) {
+                    spec[s][bin(k, fft)] = v;
+                }
+            }
+            for &(s, k) in &grid.msc[f] {
+                spec[s][bin(k, fft)] = *msc_it.next().expect("MSC cells");
+            }
+            for mut sym in spec {
+                ifft.process(&mut sym);
+                out.extend_from_slice(&sym[fft - guard..]); // cyclic-prefix guard
+                out.extend_from_slice(&sym);
             }
         }
     }
@@ -140,78 +246,127 @@ pub fn modulate(mode: Mode, station: &Station, msc_streams: &[Vec<u8>], super_fr
 
 // ---------- Receiver ----------
 
-/// Per-symbol channel-equalised cells plus a pilot-based SNR estimate.
-struct EqSym {
-    /// Equalised value of each active carrier.
-    eq: Vec<Complex32>,
-    snr: f32,
-}
-
 /// What the receiver recovered from a completed super frame.
 pub struct Decoded {
     pub station: Station,
-    /// One MSC stream per service (the audio super frames).
-    pub streams: Vec<Vec<u8>>,
+    /// Per multiplex frame (400 ms each), per service of `station`: its logical frame, part A
+    /// bytes then part B bytes.
+    pub frames: Vec<Vec<Vec<u8>>>,
     pub constellation: Vec<[f32; 2]>,
     pub mer_db: f32,
+}
+
+/// Blocks decoded since the start: FAC and SDC with a good CRC, MSC multiplex frames.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    pub fac: u32,
+    pub sdc: u32,
+    pub mux: u32,
+}
+
+/// One received symbol: its index in the frame and its FFT bins.
+struct Sym {
+    s: usize,
+    spec: Vec<Complex32>,
+}
+
+/// One frame of equalised cells: `cells[s][k − kmin]` and the channel gain |H|.
+struct EqFrame {
+    cells: Vec<Vec<Complex32>>,
+    gain: Vec<Vec<f32>>,
+}
+
+impl EqFrame {
+    fn take(&self, grid: &Grid, at: &[(usize, i32)]) -> (Vec<Complex32>, Vec<f32>) {
+        at.iter().map(|&(s, k)| (self.cells[s][(k - grid.kmin) as usize], self.gain[s][(k - grid.kmin) as usize])).unzip()
+    }
+}
+
+enum Sync {
+    /// Looking for a DRM signal (mode and symbol timing).
+    Search,
+    /// Collecting symbols to find the integer carrier offset.
+    Freq(Vec<Vec<Complex32>>),
+    /// Looking for the time reference symbol; the time-reference metric of the recent symbols.
+    Frame(VecDeque<f32>),
+    Locked,
 }
 
 /// DRM receiver fed 12 kHz complex baseband.
 pub struct Demod {
     mode: Option<Mode>,
-    grid: Option<Grid>,
     fft: Option<Arc<dyn Fft<f32>>>,
     buf: Vec<Complex32>,
-    /// Symbol index (within a frame) of the next symbol, once frame-locked.
-    next_s: Option<usize>,
-    /// Raw spectra of the frame being assembled.
-    frame_buf: Vec<Vec<Complex32>>,
-    /// Raw spectra of the frames collected for the current super frame.
-    sf: Vec<Vec<Vec<Complex32>>>,
+    nco_hz: f64,
+    nco_ph: f64,
+    /// Index in `buf` of the next symbol's guard start (fractional, tracked).
+    pos: f64,
+    /// Guard correlation around `pos`, averaged over symbols.
+    corr: Vec<f32>,
+    sync: Sync,
+    syms: VecDeque<Sym>,
+    next_s: usize,
+    grid: Option<Grid>,
+    /// Equalised frames of the super frame being collected, with their FAC.
+    sf: Vec<(EqFrame, Fac)>,
+    deint: CellDeint,
+    sdc: Sdc,
+    fac_services: [Option<FacService>; 4],
     misses: u32,
     pub fac: Option<Fac>,
     pub fac_locked: bool,
     pub snr_db: f32,
     pub freq_hz: f64,
-    pub decoded: Option<Decoded>,
+    pub stats: Stats,
+    pub decoded: Vec<Decoded>,
 }
 
 impl Default for Demod {
     fn default() -> Self {
         Self {
             mode: None,
-            grid: None,
             fft: None,
             buf: Vec::new(),
-            next_s: None,
-            frame_buf: Vec::new(),
+            nco_hz: 0.0,
+            nco_ph: 0.0,
+            pos: 0.0,
+            corr: Vec::new(),
+            sync: Sync::Search,
+            syms: VecDeque::new(),
+            next_s: 0,
+            grid: None,
             sf: Vec::new(),
+            deint: CellDeint::default(),
+            sdc: Sdc::default(),
+            fac_services: [None; 4],
             misses: 0,
             fac: None,
             fac_locked: false,
             snr_db: 0.0,
             freq_hz: 0.0,
-            decoded: None,
+            stats: Stats::default(),
+            decoded: Vec::new(),
         }
     }
 }
 
 /// Symbols averaged when searching for the robustness mode and symbol timing.
-const DETECT_SYMS: usize = 4;
+const DETECT_SYMS: usize = 8;
 const MAX_SYMBOL: usize = 320;
+/// Integer carrier offset search range (Hz).
+const SEARCH_HZ: f64 = 2_000.0;
 
 impl Demod {
-    pub fn locked(&self) -> bool {
-        self.fac_locked
-    }
-
     pub fn mode(&self) -> Option<Mode> {
         self.mode
     }
 
     pub fn push(&mut self, iq: &[Complex32]) {
-        self.buf.extend_from_slice(iq);
-        self.decoded = None;
+        let step = TAU * self.nco_hz / RATE;
+        for &x in iq {
+            self.buf.push(x * Complex32::from_polar(1.0, -self.nco_ph as f32));
+            self.nco_ph = (self.nco_ph + step) % TAU;
+        }
         loop {
             match self.mode {
                 None => {
@@ -219,14 +374,13 @@ impl Demod {
                         return;
                     }
                     if !self.detect() {
-                        // Drop a chunk and try again later.
-                        self.buf.drain(..MAX_SYMBOL);
+                        self.buf.drain(..DETECT_SYMS * MAX_SYMBOL / 2);
                         return;
                     }
                 }
                 Some(mode) => {
-                    let need = mode.symbol_len() + mode.fft();
-                    if self.buf.len() < need {
+                    let w = Self::window(mode);
+                    if self.buf.len() < self.pos.round() as usize + w + mode.symbol_len() + mode.fft() + 2 {
                         return;
                     }
                     self.step(mode);
@@ -235,367 +389,412 @@ impl Demod {
         }
     }
 
-    /// Finds the robustness mode and the symbol start from the normalised guard correlation
-    /// (|Σ x·x*(delayed)| / energy ∈ [0,1], ≈1 at the true mode's guard start, small otherwise).
+    /// Changes the mixer frequency by `dhz`, also for the samples already buffered.
+    fn retune(&mut self, dhz: f64) {
+        let n = self.buf.len() as f64;
+        for (i, x) in self.buf.iter_mut().enumerate() {
+            *x *= Complex32::from_polar(1.0, (-TAU * dhz * (i as f64 - n) / RATE) as f32);
+        }
+        self.nco_hz += dhz;
+        self.freq_hz = self.nco_hz;
+    }
+
+    /// Timing search half-width (samples) around the expected guard start.
+    fn window(mode: Mode) -> usize {
+        (mode.guard() / 4).max(2)
+    }
+
+    /// Finds the robustness mode, the symbol start and the fractional frequency offset from the
+    /// normalised guard correlation (≈1 at the true mode's guard start, small otherwise).
     fn detect(&mut self) -> bool {
-        let mut best: Option<(Mode, usize, f32)> = None;
-        for &mode in &Mode::ALL {
+        let mut best: Option<(Mode, usize, f32, Complex32)> = None;
+        for mode in Mode::ALL {
             let (sl, g, u) = (mode.symbol_len(), mode.guard(), mode.fft());
-            if self.buf.len() < (DETECT_SYMS + 1) * sl {
-                continue;
-            }
-            let mut metric = vec![0f32; sl];
-            for (phi, m) in metric.iter_mut().enumerate() {
-                let mut acc = 0f32;
+            let mut peak = (0, 0f32, Complex32::default());
+            for phi in 0..sl {
+                let (mut acc, mut sum) = (0f32, Complex32::default());
                 for k in 0..DETECT_SYMS {
                     let base = phi + k * sl;
-                    let (mut c, mut p1, mut p2) = (Complex32::default(), 0f32, 0f32);
+                    let (mut c, mut e) = (Complex32::default(), 0f32);
                     for j in 0..g {
                         let (a, b) = (self.buf[base + j], self.buf[base + j + u]);
                         c += a * b.conj();
-                        p1 += a.norm_sqr();
-                        p2 += b.norm_sqr();
+                        e += 0.5 * (a.norm_sqr() + b.norm_sqr());
                     }
-                    let e = 0.5 * (p1 + p2);
                     acc += if e > 0.0 { c.norm() / e } else { 0.0 };
+                    sum += c;
                 }
-                *m = acc / DETECT_SYMS as f32;
+                let m = acc / DETECT_SYMS as f32;
+                if m > peak.1 {
+                    peak = (phi, m, sum);
+                }
             }
-            let (peak_i, peak) = metric.iter().enumerate().fold((0, 0f32), |a, (i, &v)| if v > a.1 { (i, v) } else { a });
-            if best.is_none_or(|b| peak > b.2) {
-                best = Some((mode, peak_i, peak));
+            if best.is_none_or(|b| peak.1 > b.2) {
+                best = Some((mode, peak.0, peak.1, peak.2));
             }
         }
-        let Some((mode, phi, score)) = best else { return false };
-        if score < 0.4 {
+        let Some((mode, phi, score, c)) = best else { return false };
+        if score < 0.35 {
             return false;
         }
         self.mode = Some(mode);
-        self.grid = Some(Grid::new(mode));
         self.fft = Some(FftPlanner::new().plan_fft_forward(mode.fft()));
-        self.buf.drain(..phi); // buf[0] is now a symbol (guard) start
+        self.pos = if phi < Self::window(mode) { phi + mode.symbol_len() } else { phi } as f64;
+        self.corr = vec![0.0; 2 * Self::window(mode) + 1];
+        self.sync = Sync::Freq(Vec::new());
+        self.retune(-(c.arg() as f64) * mode.spacing_hz() / TAU);
         true
     }
 
-    /// Demodulates one symbol: refine timing, correct fractional frequency, FFT, and feed the
-    /// frame/super-frame assembly. The guard start is expected near `buf[w]`.
+    /// Demodulates one symbol: tracks timing and frequency on the guard correlation, takes the FFT
+    /// and passes the spectrum on.
     fn step(&mut self, mode: Mode) {
-        let (sl, g, u) = (mode.symbol_len(), mode.guard(), mode.fft());
-        let w = (g / 4).max(1);
-        // Refine the guard-correlation peak over candidates 0..=2w.
-        let mut best = (0usize, 0f32, Complex32::default());
-        for cand in 0..=2 * w {
-            if cand + g + u > self.buf.len() {
-                break;
-            }
-            let mut c = Complex32::default();
+        let (sl, g, n) = (mode.symbol_len(), mode.guard(), mode.fft());
+        let w = Self::window(mode) as isize;
+        let base = self.pos.round() as isize;
+        let mut cs = Vec::with_capacity(self.corr.len());
+        for (d, avg) in (-w..=w).zip(self.corr.iter_mut()) {
+            let c0 = (base + d).max(0) as usize;
+            let (mut c, mut e) = (Complex32::default(), 0f32);
             for j in 0..g {
-                c += self.buf[cand + j] * self.buf[cand + j + u].conj();
+                let (a, b) = (self.buf[c0 + j], self.buf[c0 + j + n]);
+                c += a * b.conj();
+                e += 0.5 * (a.norm_sqr() + b.norm_sqr());
             }
-            if c.norm() > best.1 {
-                best = (cand, c.norm(), c);
+            *avg = 0.9 * *avg + 0.1 * if e > 0.0 { c.norm() / e } else { 0.0 };
+            cs.push(c);
+        }
+        let dbest = (0..self.corr.len()).max_by(|&a, &b| self.corr[a].total_cmp(&self.corr[b])).unwrap_or(0);
+        // Frequency: the guard correlation phase is −2π·Δf·Tu.
+        let err_hz = -(cs[dbest].arg() as f64) * mode.spacing_hz() / TAU;
+        self.nco_hz += 0.05 * err_hz;
+        self.freq_hz = self.nco_hz;
+        // Timing: move slowly towards the averaged peak; keep the average aligned to the new base.
+        self.pos += 0.1 * (dbest as f64 - w as f64);
+        let shift = self.pos.round() as isize - base;
+        if shift > 0 {
+            self.corr.rotate_left(shift as usize);
+        } else if shift < 0 {
+            self.corr.rotate_right((-shift) as usize);
+        }
+
+        // FFT from a little before the end of the guard, phase-corrected to the tracked timing so
+        // whole-sample window steps do not show up in the channel estimate.
+        let tu = self.pos + g as f64;
+        let st = (tu - (g / 8) as f64).round().max(0.0) as usize;
+        let mut win = self.buf[st..st + n].to_vec();
+        self.fft.as_ref().unwrap().process(&mut win);
+        let dt = st as f64 - tu;
+        for (b, x) in win.iter_mut().enumerate() {
+            let k = if b < n / 2 { b as f64 } else { b as f64 - n as f64 };
+            *x *= Complex32::from_polar(1.0, (-TAU * k * dt / n as f64) as f32);
+        }
+        self.pos += sl as f64;
+        if self.pos > (2 * MAX_SYMBOL) as f64 {
+            let d = self.pos as usize - MAX_SYMBOL;
+            self.buf.drain(..d);
+            self.pos -= d as f64;
+        }
+        self.symbol(mode, win);
+    }
+
+    fn symbol(&mut self, mode: Mode, spec: Vec<Complex32>) {
+        let ns = mode.symbols_per_frame();
+        match &mut self.sync {
+            Sync::Search => {}
+            Sync::Freq(specs) => {
+                specs.push(spec);
+                if specs.len() >= ns {
+                    let specs = std::mem::take(specs);
+                    match int_offset(mode, &specs) {
+                        Some(o) => {
+                            self.retune(o as f64 * mode.spacing_hz());
+                            self.sync = Sync::Frame(VecDeque::new());
+                        }
+                        None => self.lose(),
+                    }
+                }
+            }
+            Sync::Frame(metrics) => {
+                metrics.push_back(time_ref_metric(mode, &spec));
+                self.syms.push_back(Sym { s: 0, spec });
+                if metrics.len() > ns {
+                    metrics.pop_front();
+                }
+                while self.syms.len() > 2 * ns {
+                    self.syms.pop_front();
+                }
+                if metrics.len() == ns {
+                    let mut sorted: Vec<f32> = metrics.iter().copied().collect();
+                    sorted.sort_by(|a, b| b.total_cmp(a));
+                    if sorted[0] > 0.5 && sorted[0] > 1.6 * sorted[1] {
+                        let j = metrics.iter().position(|&m| m == sorted[0]).unwrap();
+                        // Symbol j of the window is s = 0; number the buffered symbols back from it.
+                        let newest = ns - 1 - j;
+                        let len = self.syms.len();
+                        for (t, sym) in self.syms.iter_mut().enumerate() {
+                            sym.s = (newest + ns * len - (len - 1 - t)) % ns;
+                        }
+                        self.next_s = (newest + 1) % ns;
+                        self.grid = Grid::new(mode, 3);
+                        self.sync = Sync::Locked;
+                    }
+                }
+            }
+            Sync::Locked => {
+                self.syms.push_back(Sym { s: self.next_s, spec });
+                self.next_s = (self.next_s + 1) % ns;
+                self.try_frame(mode);
             }
         }
-        let cand = best.0;
-        // Fractional carrier offset from the correlation phase.
-        let cfo = -best.2.arg() as f64 / (std::f64::consts::TAU * u as f64);
-        self.freq_hz = cfo * crate::modes::RATE;
-        let gstart = cand + g; // useful-part start
-        if gstart + u > self.buf.len() {
+    }
+
+    /// Equalises and decodes a frame once its symbols and the gain references after it are in.
+    fn try_frame(&mut self, mode: Mode) {
+        let ns = mode.symbols_per_frame();
+        let Some(y) = self.grid.as_ref().map(|g| g.pilot_period()) else { return };
+        let Some(p) = self.syms.iter().position(|s| s.s == 0) else { return };
+        if p + ns + y - 1 > self.syms.len() {
             return;
         }
-        let mut win: Vec<Complex32> = (0..u)
-            .map(|i| {
-                let rot = Complex32::from_polar(1.0, (-std::f64::consts::TAU * cfo * i as f64) as f32);
-                self.buf[gstart + i] * rot
-            })
-            .collect();
-        self.fft.as_ref().unwrap().clone().process(&mut win);
-        // Advance one symbol, keeping the next guard start near buf[w].
-        let advance = (cand + sl).saturating_sub(w).max(1);
-        self.buf.drain(..advance.min(self.buf.len()));
-
-        self.assemble(win);
+        self.frame(p);
+        // Keep the frame's last y − 1 symbols for the next frame's interpolation (none if lock was lost).
+        let keep_from = (p + ns - (y - 1)).min(self.syms.len());
+        self.syms.drain(..keep_from);
     }
 
-    /// Adds a symbol spectrum to the frame being built; on a full frame, decode its FAC and, when a
-    /// super frame completes, decode SDC + MSC.
-    fn assemble(&mut self, spec: Vec<Complex32>) {
-        let mode = self.mode.unwrap();
-        let ns = mode.symbols_per_frame();
-        match self.next_s {
-            None => {
-                // Not frame-locked: buffer and search for the frame rotation each symbol.
-                self.frame_buf.push(spec);
-                if self.frame_buf.len() > ns {
-                    self.frame_buf.remove(0);
-                }
-                if self.frame_buf.len() == ns
-                    && let Some(o) = self.search_rotation()
-                {
-                    // The newest buffered symbol has s = (o + ns - 1) mod ns; the next is o.
-                    self.next_s = Some(o % ns);
-                    self.frame_buf.clear();
-                    self.sf.clear();
-                }
-            }
-            Some(s) => {
-                if s == 0 {
-                    self.frame_buf.clear();
-                }
-                self.frame_buf.push(spec);
-                self.next_s = Some((s + 1) % ns);
-                if self.frame_buf.len() == ns {
-                    self.complete_frame();
-                }
-            }
-        }
-    }
-
-    /// Searches the buffered frame for the rotation whose FAC CRC passes.
-    fn search_rotation(&mut self) -> Option<usize> {
-        let mode = self.mode.unwrap();
-        let ns = mode.symbols_per_frame();
-        for o in 0..ns {
-            // Interpret buffered symbol p as s = (o + p) mod ns.
-            let frame: Vec<&Vec<Complex32>> = (0..ns)
-                .map(|s| {
-                    let p = (s + ns - o % ns) % ns; // position with that s
-                    &self.frame_buf[p]
-                })
-                .collect();
-            if let Some(fac) = self.decode_fac(&frame) {
-                self.fac = Some(fac);
-                self.fac_locked = true;
-                self.misses = 0;
-                return Some(o);
-            }
-        }
-        None
-    }
-
-    /// Decodes and CRC-checks the FAC from a frame's ordered symbol spectra.
-    fn decode_fac(&self, frame: &[&Vec<Complex32>]) -> Option<Fac> {
+    /// Channel estimate and equalisation of the frame starting at `syms[p]`: each gain-reference
+    /// carrier is interpolated in time between its observations y symbols apart, then the channel is
+    /// interpolated in frequency over all carriers.
+    fn equalize(&self, p: usize) -> EqFrame {
         let grid = self.grid.as_ref().unwrap();
-        let mut cells = Vec::new();
-        let mut snr_acc = 0.0;
-        let mut syms = 0;
-        for (s, spec) in frame.iter().enumerate() {
-            let want = grid.cells_of(s, Cell::Fac, false);
-            if want.is_empty() {
-                continue;
+        let (n, ns, y) = (grid.mode.fft(), grid.mode.symbols_per_frame(), grid.pilot_period());
+        let width = (grid.kmax - grid.kmin + 1) as usize;
+        let obs = |j: isize, k: i32| -> Option<Complex32> {
+            let sym = self.syms.get(usize::try_from(j).ok()?)?;
+            grid.reference(sym.s, k).map(|v| sym.spec[bin(k, n)] / v)
+        };
+        let mut cells = vec![vec![Complex32::default(); width]; ns];
+        let mut gain = vec![vec![0f32; width]; ns];
+        for s in 0..ns {
+            let idx = (p + s) as isize;
+            let mut pts: Vec<(i32, Complex32)> = Vec::new();
+            for k in grid.kmin..=grid.kmax {
+                let Some(r) = grid.gain_phase_of(k) else { continue };
+                let back = (s % y + y - r) % y;
+                let fwd = (y - back) % y;
+                let h = match (obs(idx - back as isize, k), obs(idx + fwd as isize, k)) {
+                    (Some(a), Some(b)) if fwd > 0 => a + (b - a) * (back as f32 / y as f32),
+                    (Some(a), _) => a,
+                    (None, Some(b)) => b,
+                    (None, None) => continue,
+                };
+                pts.push((k, h));
             }
-            let eq = self.equalize(s, spec);
-            for &i in &want {
-                cells.push(eq.eq[i]);
+            let spec = &self.syms[p + s].spec;
+            let mut j = 0;
+            for k in grid.kmin..=grid.kmax {
+                while j + 1 < pts.len() && pts[j + 1].0 <= k {
+                    j += 1;
+                }
+                let h = match (pts.get(j), pts.get(j + 1)) {
+                    (Some(&(k0, h0)), Some(&(k1, h1))) if k > k0 => h0 + (h1 - h0) * ((k - k0) as f32 / (k1 - k0) as f32),
+                    (Some(&(_, h0)), _) => h0,
+                    _ => Complex32::new(1.0, 0.0),
+                };
+                let i = (k - grid.kmin) as usize;
+                if h.norm_sqr() > 1e-12 {
+                    cells[s][i] = spec[bin(k, n)] / h;
+                    gain[s][i] = h.norm();
+                }
             }
-            snr_acc += eq.snr;
-            syms += 1;
         }
-        let snr = if syms > 0 { snr_acc / syms as f32 } else { 1.0 };
-        let bits = decode_region(&cells, FAC_KEEP, Qam::Q4, FAC_INFO_BITS, snr);
-        Fac::parse(&bits)
+        EqFrame { cells, gain }
     }
 
-    /// A frame is complete: refresh the FAC and collect frames into a super frame.
-    fn complete_frame(&mut self) {
-        let frame: Vec<&Vec<Complex32>> = self.frame_buf.iter().collect();
-        let Some(fac) = self.decode_fac(&frame) else {
+    /// Decodes and checks the FAC of an equalised frame.
+    fn decode_fac(&self, eq: &EqFrame) -> Option<Fac> {
+        let grid = self.grid.as_ref()?;
+        let (cells, rel) = eq.take(grid, &grid.fac);
+        let mut bits = fec::mlc_decode(Qam::Q4, &[fac_level()], &cells, &rel, false, 0)?.pop()?;
+        fec::disperse(&mut bits);
+        Fac::parse(&bits).filter(|f| modes::spectrum(grid.mode, f.so).is_some())
+    }
+
+    fn frame(&mut self, p: usize) {
+        let mode = self.mode.unwrap();
+        let mut eq = self.equalize(p);
+        let Some(fac) = self.decode_fac(&eq) else {
             self.misses += 1;
+            self.sf.clear();
+            self.deint = CellDeint::default();
             if self.misses >= 3 {
+                self.fac_locked = false;
+            }
+            if self.misses >= 8 {
                 self.lose();
             }
             return;
         };
-        self.misses = 0;
-        self.snr_db = self.frame_snr();
-        let fi = fac.frame_index as usize;
-        self.fac = Some(fac);
-        self.fac_locked = true;
-        if fi == self.sf.len() {
-            self.sf.push(self.frame_buf.clone());
-        } else if fi == 0 {
-            self.sf = vec![self.frame_buf.clone()];
-        } else {
-            self.sf.clear();
+        if self.grid.as_ref().is_some_and(|g| g.so != fac.so) {
+            self.grid = Grid::new(mode, fac.so);
+            eq = self.equalize(p);
         }
-        if self.sf.len() == 3 {
-            self.decoded = self.decode_super();
+        self.misses = 0;
+        self.stats.fac += 1;
+        self.fac_locked = true;
+        self.fac = Some(fac);
+        self.fac_services[fac.service.short_id as usize] = Some(fac.service);
+        let grid = self.grid.as_ref().unwrap();
+        let (cells, _) = eq.take(grid, &grid.fac);
+        self.snr_db = mer(&cells, Qam::Q4);
+
+        let fi = fac.frame_index();
+        if fi == 0 {
+            self.sf.clear();
+            self.decode_sdc(&eq, &fac);
+        }
+        if fi != self.sf.len() {
+            self.sf.clear();
+            self.deint = CellDeint::default();
+            return;
+        }
+        self.sf.push((eq, fac));
+        if self.sf.len() == FRAMES {
+            self.decode_msc();
             self.sf.clear();
         }
     }
 
-    fn frame_snr(&self) -> f32 {
-        let mut acc = 0.0;
-        for (s, spec) in self.frame_buf.iter().enumerate() {
-            acc += self.equalize(s, spec).snr;
+    fn decode_sdc(&mut self, eq: &EqFrame, fac: &Fac) {
+        let grid = self.grid.as_ref().unwrap();
+        let Some(data) = modes::sdc_data_bytes(grid.mode, fac.so, fac.sdc_mode) else { return };
+        let (cells, rel) = eq.take(grid, &grid.sdc);
+        let (q, levels) = sdc_levels(fac.sdc_mode, cells.len());
+        let Some(info) = fec::mlc_decode(q, &levels, &cells, &rel, false, 0) else { return };
+        let mut bits = join_levels(&levels, &info);
+        fec::disperse(&mut bits);
+        if self.sdc.merge(&bits, data) {
+            self.stats.sdc += 1;
         }
-        let m = acc / self.frame_buf.len().max(1) as f32;
-        (10.0 * m.max(1e-3).log10()).clamp(-10.0, 60.0)
+    }
+
+    /// Decodes the three multiplex frames of a completed super frame.
+    fn decode_msc(&mut self) {
+        let grid = self.grid.as_ref().unwrap();
+        let fac = self.sf[FRAMES - 1].1;
+        let Some((nsfa, nmux)) = modes::msc_capacity(grid.mode, fac.so) else { return };
+        let (mut cells, mut rel) = (Vec::with_capacity(nsfa), Vec::with_capacity(nsfa));
+        for (f, (eq, _)) in self.sf.iter().enumerate() {
+            let (c, r) = eq.take(grid, &grid.msc[f]);
+            cells.extend(c);
+            rel.extend(r);
+        }
+        let Some(mux) = self.sdc.mux.clone() else { return };
+        let Some((q, levels)) = msc_levels(fac.msc_mode, &mux, nmux) else { return };
+        let station = self.sdc.station(&self.fac_services, fac.services());
+        let mut frames = Vec::new();
+        for m in 0..FRAMES {
+            let r = m * nmux..(m + 1) * nmux;
+            let tx: Vec<(Complex32, f32)> = cells[r.clone()].iter().copied().zip(rel[r].iter().copied()).collect();
+            let Some(frame) = self.deint.push(tx, !fac.short_interleave) else { continue };
+            let (c, r): (Vec<Complex32>, Vec<f32>) = frame.into_iter().unzip();
+            let Some(info) = fec::mlc_decode(q, &levels, &c, &r, true, 4) else { continue };
+            self.stats.mux += 1;
+            let mut bits = join_levels(&levels, &info);
+            fec::disperse(&mut bits);
+            let bytes = fec::pack(&bits);
+            // Every stream's part A, then every stream's part B.
+            let total_a: usize = mux.streams.iter().map(|s| s.0 as usize).sum();
+            let (mut pa, mut pb) = (0, total_a);
+            let streams: Vec<Vec<u8>> = mux
+                .streams
+                .iter()
+                .map(|&(a, b)| {
+                    let mut v = bytes.get(pa..pa + a as usize).unwrap_or(&[]).to_vec();
+                    v.extend_from_slice(bytes.get(pb..pb + b as usize).unwrap_or(&[]));
+                    (pa, pb) = (pa + a as usize, pb + b as usize);
+                    v
+                })
+                .collect();
+            frames.push(station.services.iter().map(|s| streams.get(s.stream as usize).cloned().unwrap_or_default()).collect());
+        }
+        let constellation: Vec<[f32; 2]> = cells.iter().take(256).map(|c| [c.re, c.im]).collect();
+        let mer_db = mer(&cells[..3 * nmux], q);
+        self.decoded.push(Decoded { station, frames, constellation, mer_db });
     }
 
     fn lose(&mut self) {
-        self.next_s = None;
-        self.fac_locked = false;
-        self.sf.clear();
-        self.frame_buf.clear();
-    }
-
-    /// Decodes SDC (station) and MSC (service streams) from the three collected frames.
-    fn decode_super(&self) -> Option<Decoded> {
-        let grid = self.grid.as_ref().unwrap();
-        let fac = self.fac.as_ref()?;
-        let ns = grid.mode.symbols_per_frame();
-
-        // SDC: frame 0, the first SDC symbols.
-        let (mut sdc_cells, mut snr_acc, mut syms) = (Vec::new(), 0.0f32, 0);
-        for (s, spec) in self.sf[0].iter().enumerate() {
-            let want = grid.cells_of(s, Cell::Sdc, true);
-            if want.is_empty() {
-                continue;
-            }
-            let eq = self.equalize(s, spec);
-            sdc_cells.extend(want.iter().map(|&i| eq.eq[i]));
-            snr_acc += eq.snr;
-            syms += 1;
-        }
-        let sdc_snr = if syms > 0 { snr_acc / syms as f32 } else { 1.0 };
-        let sdc_bits = decode_region(&sdc_cells, SDC_KEEP, fac.sdc_qam, SDC_INFO_BITS, sdc_snr);
-        let content = un_prefixed(&sdc_bits)?;
-        let mut station = frame::sdc_parse(content)?;
-        if let Some(first) = station.services.first() {
-            station.label = first.label.clone();
-        }
-
-        // MSC: all MSC cells across the three frames.
-        let (mut msc_cells, mut cons) = (Vec::new(), Vec::new());
-        let (mut m_snr, mut m_syms) = (0.0f32, 0);
-        for (f, frame) in self.sf.iter().enumerate() {
-            for (s, spec) in frame.iter().enumerate() {
-                let want = grid.cells_of(s, Cell::Msc, f == 0);
-                if want.is_empty() {
-                    continue;
-                }
-                let eq = self.equalize(s, spec);
-                for &i in &want {
-                    msc_cells.push(eq.eq[i]);
-                    if cons.len() < 256 {
-                        cons.push([eq.eq[i].re, eq.eq[i].im]);
-                    }
-                }
-                m_snr += eq.snr;
-                m_syms += 1;
-            }
-        }
-        let msc_snr = if m_syms > 0 { m_snr / m_syms as f32 } else { 1.0 };
-        let msc_bits_len: usize = station.services.iter().map(|s| s.stream_bytes as usize * 8).sum();
-        let msc_bits = decode_region(&msc_cells, MSC_KEEP, fac.msc_qam, msc_bits_len, msc_snr);
-        let bytes = fec::pack(&msc_bits);
-        let mut streams = Vec::new();
-        let mut p = 0;
-        for s in &station.services {
-            let n = s.stream_bytes as usize;
-            streams.push(bytes.get(p..p + n).unwrap_or(&[]).to_vec());
-            p += n;
-        }
-        let mer_db = mer(&cons, fac.msc_qam);
-        let _ = ns;
-        Some(Decoded { station, streams, constellation: cons, mer_db })
-    }
-
-    /// Channel estimation and equalisation for one symbol (pilot frequency interpolation).
-    fn equalize(&self, s: usize, spec: &[Complex32]) -> EqSym {
-        let grid = self.grid.as_ref().unwrap();
-        let fft = grid.mode.fft();
-        let n = grid.carriers.len();
-        let y: Vec<Complex32> = grid.carriers.iter().map(|&k| spec[bin(k, fft)]).collect();
-        // Raw channel at the pilots.
-        let pilots = grid.cells_of(s, Cell::Pilot, false);
-        let (mut idx, mut hp) = (Vec::new(), Vec::new());
-        for &i in &pilots {
-            let pv = grid.pilot_value(s, i);
-            if pv.norm() > 0.0 {
-                idx.push(i);
-                hp.push(y[i] / pv);
-            }
-        }
-        let h = interp(&idx, &hp, n);
-        // SNR from the pilot residual.
-        let (mut sp, mut np) = (0.0f32, 0.0f32);
-        for &i in &idx {
-            let ideal = h[i] * grid.pilot_value(s, i);
-            sp += ideal.norm_sqr();
-            np += (y[i] - ideal).norm_sqr();
-        }
-        let snr = if np > 0.0 { sp / np } else { 1e3 };
-        let eq: Vec<Complex32> = (0..n)
-            .map(|i| if h[i].norm() > 1e-9 { y[i] / h[i] } else { Complex32::default() })
-            .collect();
-        EqSym { eq, snr }
+        *self = Demod { stats: self.stats, ..Demod::default() };
     }
 }
 
-/// Linear interpolation of sparse samples `(idx, val)` (idx sorted ascending) over `0..n`, with flat
-/// extrapolation beyond the ends.
-fn interp(idx: &[usize], val: &[Complex32], n: usize) -> Vec<Complex32> {
-    if idx.is_empty() {
-        return vec![Complex32::new(1.0, 0.0); n];
-    }
-    let mut out = vec![Complex32::default(); n];
-    for (i, o) in out.iter_mut().enumerate() {
-        match idx.binary_search(&i) {
-            Ok(p) => *o = val[p],
-            Err(p) => {
-                if p == 0 {
-                    *o = val[0];
-                } else if p >= idx.len() {
-                    *o = val[idx.len() - 1];
-                } else {
-                    let (a, b) = (idx[p - 1], idx[p]);
-                    let t = (i - a) as f32 / (b - a) as f32;
-                    *o = val[p - 1] + (val[p] - val[p - 1]) * t;
+/// The integer carrier offset that puts the three frequency reference carriers on bins whose phase
+/// stays constant from symbol to symbol (mode D's 7 and 21 alternate, which keeps the product
+/// coherent too). `None` if no offset fits well.
+fn int_offset(mode: Mode, specs: &[Vec<Complex32>]) -> Option<i32> {
+    let n = mode.fft();
+    let range = (SEARCH_HZ / mode.spacing_hz()) as i32;
+    let metric = |o: i32| -> f32 {
+        mode.freq_pilots()
+            .iter()
+            .map(|&k| {
+                let b = bin(k + o, n);
+                let (mut acc, mut e) = (Complex32::default(), 0f32);
+                for t in 1..specs.len() {
+                    acc += specs[t][b] * specs[t - 1][b].conj();
+                    e += specs[t][b].norm() * specs[t - 1][b].norm();
                 }
-            }
-        }
-    }
-    out
+                if e > 0.0 { acc.norm() / e } else { 0.0 }
+            })
+            .sum()
+    };
+    let (o, m) = (-range..=range).map(|o| (o, metric(o))).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    (m > 1.5).then_some(o)
 }
 
-/// Modulation error ratio (dB) over equalised cells vs their nearest constellation point.
-fn mer(cons: &[[f32; 2]], qam: Qam) -> f32 {
-    if cons.is_empty() {
-        return 0.0;
+/// How well a symbol matches the time reference cells of symbol 0, from the products of nearby
+/// cells (so the channel phase cancels): ≈1 on symbol 0, small elsewhere.
+fn time_ref_metric(mode: Mode, spec: &[Complex32]) -> f32 {
+    let n = mode.fft();
+    let refs = modes::time_refs(mode);
+    let (mut acc, mut e) = (Complex64::default(), 0f64);
+    for (i, &(k1, p1)) in refs.iter().enumerate() {
+        for &(k2, p2) in &refs[i + 1..] {
+            if k2 - k1 > 2 {
+                break;
+            }
+            let (a, b) = (spec[bin(k1, n)], spec[bin(k2, n)]);
+            let want = Complex64::from_polar(1.0, TAU * (p1 - p2) as f64 / 1024.0);
+            let got = Complex64::new(a.re as f64, a.im as f64) * Complex64::new(b.re as f64, -b.im as f64);
+            acc += got * want.conj();
+            e += got.norm();
+        }
     }
-    let (mut sig, mut err) = (0.0f32, 0.0f32);
-    for &[re, im] in cons {
-        let c = Complex32::new(re, im);
-        let ideal = nearest(c, qam);
+    if e > 0.0 { (acc.norm() / e) as f32 } else { 0.0 }
+}
+
+/// Modulation error ratio (dB) of equalised cells against their nearest constellation point.
+fn mer(cells: &[Complex32], q: Qam) -> f32 {
+    let m = q.bits_per_axis();
+    let slice = |x: f32| (0..1usize << m).map(|c| fec::amp(q, c)).min_by(|a, b| (x - a).abs().total_cmp(&(x - b).abs())).unwrap_or(0.0);
+    let (mut sig, mut err) = (0f32, 0f32);
+    for c in cells {
+        let ideal = Complex32::new(slice(c.re), slice(c.im));
         sig += ideal.norm_sqr();
         err += (c - ideal).norm_sqr();
     }
-    if err <= 0.0 {
-        return 60.0;
+    if cells.is_empty() {
+        0.0
+    } else if err <= 0.0 {
+        60.0
+    } else {
+        (10.0 * (sig / err).log10()).clamp(-10.0, 60.0)
     }
-    (10.0 * (sig / err).log10()).clamp(-10.0, 60.0)
 }
 
-/// Nearest constellation point of `c` for `qam` (per-axis slicing).
-fn nearest(c: Complex32, qam: Qam) -> Complex32 {
-    let m = qam.bits_per_axis();
-    let scale = {
-        let pam = 1i32 << m;
-        1.0 / (2.0 * ((pam * pam - 1) as f32 / 3.0)).sqrt()
-    };
-    let slice = |x: f32| {
-        let mut best = (f32::INFINITY, 0.0f32);
-        for v in 0..(1i32 << m) {
-            let amp = (2 * v + 1 - (1 << m)) as f32 * scale;
-            let d = (x - amp).abs();
-            if d < best.0 {
-                best = (d, amp);
-            }
-        }
-        best.1
-    };
-    Complex32::new(slice(c.re), slice(c.im))
+#[cfg(test)]
+pub(crate) fn test_layouts(mode: Mode, mux: &Mux) -> (Vec<Level>, usize) {
+    let (_, nmux) = modes::msc_capacity(mode, 3).unwrap();
+    (msc_levels(TX_MSC_MODE, mux, nmux).unwrap().1, nmux)
 }

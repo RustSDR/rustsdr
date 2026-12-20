@@ -1,6 +1,6 @@
 use super::*;
-use crate::fec::{self, Qam};
-use crate::frame::{self, Codec, Fac, Service, Station};
+use crate::fec::{self, Level, Punct, Qam, Rate};
+use crate::frame::{self, Codec, Fac, FacService, Sdc, Service, Station};
 use crate::modes::{Grid, Mode};
 use num_complex::Complex32;
 
@@ -13,12 +13,14 @@ impl Rng {
         self.0 ^= self.0 << 5;
         self.0 as f32 / u32::MAX as f32 - 0.5
     }
+    fn bits(&mut self, n: usize) -> Vec<u8> {
+        (0..n).map(|_| (self.next_f() > 0.0) as u8).collect()
+    }
 }
 
 fn demo_station() -> Station {
     Station {
-        label: String::new(),
-        language: "en".into(),
+        language: "eng".into(),
         country: "DK".into(),
         services: vec![Service {
             id: 0x1A01,
@@ -28,8 +30,11 @@ fn demo_station() -> Station {
             dac_rate: 24_000,
             sbr: true,
             stereo: false,
-            stream_bytes: 0,
+            ps: false,
+            text: false,
+            stream: 0,
         }],
+        ..Default::default()
     }
 }
 
@@ -40,19 +45,33 @@ fn demo_super_frame() -> Vec<u8> {
     frame::super_frame(&aus)
 }
 
+fn run(iq: &[Complex32], chunk: usize) -> (ofdm::Demod, Option<ofdm::Decoded>) {
+    let mut d = ofdm::Demod::default();
+    let mut got = None;
+    for ch in iq.chunks(chunk) {
+        d.push(ch);
+        if let Some(dec) = d.decoded.pop() {
+            got = Some(dec);
+        }
+    }
+    (d, got)
+}
+
 #[test]
 fn fac_crc8_round_trip() {
     let fac = Fac {
-        frame_index: 2,
+        identity: 2,
         so: 3,
-        interleaver_long: true,
-        msc_qam: Qam::Q16,
-        sdc_qam: Qam::Q4,
-        service_ids: vec![0x1A01, 0x1A02],
+        short_interleave: false,
+        msc_mode: 0,
+        sdc_mode: 1,
+        services_code: 4,
+        service: FacService { id: 0xE1C234, short_id: 1, data: false, language: 5 },
     };
     let bits = fac.to_bits();
-    let got = Fac::parse(&bits).expect("FAC parses");
-    assert_eq!(got, fac);
+    assert_eq!(bits.len(), frame::FAC_BITS);
+    assert_eq!(Fac::parse(&bits), Some(fac));
+    assert_eq!(fac.services(), 1);
     // A single flipped bit must fail the CRC-8.
     let mut bad = bits.clone();
     bad[5] ^= 1;
@@ -61,65 +80,123 @@ fn fac_crc8_round_trip() {
 
 #[test]
 fn sdc_crc16_round_trip() {
-    let st = demo_station();
-    let bits = frame::sdc_to_bits(&st);
-    let got = frame::sdc_parse(&bits).expect("SDC parses");
+    let mut st = demo_station();
+    st.mux.streams = vec![(0, 46)];
+    st.mux.prot_b = 1;
+    let bits = frame::sdc_bits(&st, 76, 700);
+    let mut sdc = Sdc::default();
+    assert!(sdc.merge(&bits, 76));
+    let fac = [Some(FacService { id: 0x1A01, short_id: 0, data: false, language: 0 }), None, None, None];
+    let got = sdc.station(&fac, 1);
     assert_eq!(got.services[0].label, "RustSDR DRM");
     assert_eq!(got.services[0].codec, Codec::HeAac);
-    assert_eq!(got.country, "DK");
+    assert_eq!(got.services[0].dac_rate, 24_000);
+    assert_eq!((got.language.as_str(), got.country.as_str()), ("eng", "DK"));
+    assert_eq!(got.mux, st.mux);
     // A flipped payload bit must fail the CRC-16.
     let mut bad = bits.clone();
     bad[10] ^= 1;
-    assert!(frame::sdc_parse(&bad).is_none(), "corrupt SDC rejected");
+    assert!(!Sdc::default().merge(&bad, 76), "corrupt SDC rejected");
 }
 
 #[test]
 fn super_frame_round_trip() {
-    let aus: Vec<Vec<u8>> = vec![vec![1, 2, 3], vec![4, 5], vec![6, 7, 8, 9]];
-    let sf = frame::super_frame(&aus);
-    assert_eq!(frame::super_frame_aus(&sf), Some(aus));
-    assert!(frame::super_frame_aus(&[]).is_none());
+    for n in [5, 10] {
+        let aus: Vec<Vec<u8>> = (0..n).map(|k| vec![k as u8; 3 + k]).collect();
+        let sf = frame::super_frame(&aus);
+        let got = frame::super_frame_aus(&sf, n, 0).expect("parses");
+        let want: Vec<Vec<u8>> = aus.iter().map(|a| [&[0u8][..], a].concat()).collect();
+        assert_eq!(got, want);
+    }
+    assert!(frame::super_frame_aus(&[1, 2], 5, 0).is_none());
 }
 
 #[test]
-fn viterbi_decodes_coded_block() {
+fn viterbi_decodes_punctured_blocks() {
     let mut rng = Rng(0x1234_5678);
-    let info: Vec<u8> = (0..300).map(|_| (rng.next_f() > 0.0) as u8).collect();
-    for keep in [2usize, 3, 4, 6] {
-        let coded = fec::encode(&info, keep);
-        // Soft bits with noise (positive = bit 0); high SNR, so the BER goes to zero.
-        let soft: Vec<f32> = coded.iter().map(|&b| (if b == 0 { 1.0 } else { -1.0 }) + 0.25 * rng.next_f()).collect();
-        let dec = fec::viterbi(&soft, keep, info.len());
-        assert_eq!(dec, info, "keep={keep}");
+    use Rate::*;
+    for (p, n) in [
+        (Punct::eep(R3_5, 72, None), 72),
+        (Punct::eep(R1_2, 300, Some(0)), 300),
+        (Punct::eep(R4_7, 400, Some(5)), 400),
+        (Punct { hi: R1_3, n_hi: 120, lo: R7_8, n_lo: 350, tail: Some(11) }, 470),
+        (Punct::eep(R8_9, 512, Some(9)), 512),
+    ] {
+        let info = rng.bits(n);
+        let coded = fec::encode(&info, &p);
+        assert_eq!(coded.len(), p.coded_len());
+        let soft: Vec<f32> = coded.iter().map(|&b| (if b == 0 { 1.0 } else { -1.0 }) + 0.5 * rng.next_f()).collect();
+        assert_eq!(fec::viterbi(&soft, &p).as_deref(), Some(&info[..]), "{p:?}");
     }
 }
 
+/// FAC: 72 bits at rate 3/5 fill exactly the 65 FAC cells of every mode.
 #[test]
-fn qam_demap_recovers_bits() {
-    for q in [Qam::Q4, Qam::Q16, Qam::Q64] {
-        let mut rng = Rng(42);
-        for _ in 0..200 {
-            let bits: Vec<u8> = (0..q.bits()).map(|_| (rng.next_f() > 0.0) as u8).collect();
-            let cell = fec::map(&bits, q);
-            let mut soft = Vec::new();
-            fec::demap(cell, q, 1.0, &mut soft);
-            let hard: Vec<u8> = soft.iter().map(|&s| (s < 0.0) as u8).collect();
-            assert_eq!(hard, bits, "{q:?}");
-        }
-    }
-}
-
-#[test]
-fn grid_partitions_all_carriers() {
+fn fac_fills_its_cells() {
     for mode in Mode::ALL {
-        let grid = Grid::new(mode);
-        // Every active carrier is a pilot, FAC, SDC or MSC cell in every symbol.
-        for s in 0..mode.symbols_per_frame() {
-            for i in 0..grid.carriers.len() {
-                let _ = grid.cell(s, i, true);
+        let grid = Grid::new(mode, 3).unwrap();
+        assert_eq!(2 * grid.fac.len(), Punct::eep(Rate::R3_5, frame::FAC_BITS, None).coded_len(), "{mode:?}");
+    }
+}
+
+/// The cell map matches the standard's MSC capacities (Tables 41–45), SDC cell counts and SDC
+/// lengths (Table 21).
+#[test]
+fn grid_matches_capacity_tables() {
+    const SDC_CELLS: [[usize; 6]; 4] =
+        [[167, 190, 359, 405, 754, 846], [130, 150, 282, 322, 588, 662], [0, 0, 0, 288, 0, 607], [0, 0, 0, 152, 0, 332]];
+    for mode in Mode::ALL {
+        for so in 0..6 {
+            let Some(grid) = Grid::new(mode, so) else { continue };
+            assert_eq!(grid.sdc.len(), SDC_CELLS[mode.index()][so as usize], "{mode:?} SO{so} SDC cells");
+            let (nsfa, nmux) = modes::msc_capacity(mode, so).unwrap();
+            let cells: usize = grid.msc.iter().map(Vec::len).sum();
+            assert_eq!(cells, nsfa, "{mode:?} SO{so}");
+            assert!(3 * nmux <= nsfa);
+            for sdc_mode in 0..2 {
+                let len = modes::sdc_data_bytes(mode, so, sdc_mode).unwrap();
+                let avail = 2 * grid.sdc.len() - 12;
+                let info = if sdc_mode == 1 { avail / 2 } else { avail / 3 * 3 };
+                assert!(4 + 8 * len + 16 <= info, "{mode:?} SO{so} SDC{sdc_mode}");
+                assert!(4 + 8 * (len + 1) + 16 > info, "{mode:?} SO{so} SDC{sdc_mode}: table length is the largest that fits");
             }
         }
     }
+}
+
+/// 64-QAM with unequal protection through multilevel coding, with noise.
+#[test]
+fn mlc_round_trip() {
+    let mut rng = Rng(42);
+    let mux = frame::Mux { prot_a: 0, prot_b: 1, streams: vec![(40, 200)] };
+    let (levels, n) = ofdm::test_layouts(Mode::B, &mux);
+    assert_eq!(levels.len(), 3);
+    for l in &levels {
+        assert_eq!(fec::encode(&vec![0; l.punct.info_len()], &l.punct).len(), 2 * n);
+    }
+    let info: Vec<Vec<u8>> = levels.iter().map(|l| rng.bits(l.punct.info_len())).collect();
+    let cells: Vec<Complex32> = fec::mlc_encode(Qam::Q64, &levels, &info)
+        .iter()
+        .map(|c| c + Complex32::new(0.05 * rng.next_f(), 0.05 * rng.next_f()))
+        .collect();
+    let got = fec::mlc_decode(Qam::Q64, &levels, &cells, &vec![1.0; n], true, 4).unwrap();
+    assert_eq!(got, info);
+    // 16-QAM SDC levels.
+    let levels = [Level::eep(Rate::R1_3, 100, Some(2), 13), Level::eep(Rate::R2_3, 200, Some(2), 21)];
+    let info: Vec<Vec<u8>> = levels.iter().map(|l| rng.bits(l.punct.info_len())).collect();
+    let cells = fec::mlc_encode(Qam::Q16, &levels, &info);
+    assert_eq!(fec::mlc_decode(Qam::Q16, &levels, &cells, &vec![1.0; cells.len()], false, 0).unwrap(), info);
+}
+
+#[test]
+fn interleaver_is_a_permutation() {
+    for (n, t0) in [(130, 21), (1000, 13), (2337, 5)] {
+        let mut p = fec::permutation(n, t0);
+        p.sort_unstable();
+        assert!(p.iter().enumerate().all(|(i, &v)| i == v), "{n} {t0}");
+    }
+    let x: Vec<f32> = (0..100).map(|i| i as f32).collect();
+    assert_eq!(fec::deinterleave(&fec::interleave(&x, 13), 13), x);
 }
 
 /// OFDM sync + full FAC→SDC→MSC recovery on a clean synthetic mode-B super frame.
@@ -127,20 +204,14 @@ fn grid_partitions_all_carriers() {
 fn ofdm_sync_mode_b() {
     let station = demo_station();
     let streams = vec![demo_super_frame()];
-    let iq = synth(Mode::B, &station, &streams, 4);
-    let mut d = ofdm::Demod::default();
-    let mut got = None;
-    for ch in iq.chunks(4096) {
-        d.push(ch);
-        if let Some(dec) = d.decoded.take() {
-            got = Some(dec);
-        }
-    }
+    let (d, got) = run(&synth(Mode::B, &station, &streams, 4), 4096);
     assert_eq!(d.mode(), Some(Mode::B), "mode B detected");
     let dec = got.expect("recovered a super frame");
     assert_eq!(dec.station.services[0].label, "RustSDR DRM");
+    assert_eq!(dec.station.services[0].id, 0x1A01);
     assert_eq!(dec.station.country, "DK");
-    assert_eq!(dec.streams[0], streams[0], "MSC stream recovered");
+    assert_eq!(dec.frames.len(), 3);
+    assert_eq!(dec.frames[0][0], streams[0], "MSC stream recovered");
     assert!(dec.mer_db > 15.0, "clean MER, got {}", dec.mer_db);
 }
 
@@ -148,48 +219,36 @@ fn ofdm_sync_mode_b() {
 #[test]
 fn ofdm_all_modes() {
     for mode in Mode::ALL {
-        let station = demo_station();
         let streams = vec![demo_super_frame()];
-        let iq = synth(mode, &station, &streams, 4);
-        let mut d = ofdm::Demod::default();
-        let mut got = None;
-        for ch in iq.chunks(4096) {
-            d.push(ch);
-            if let Some(dec) = d.decoded.take() {
-                got = Some(dec);
-            }
-        }
+        let (_, got) = run(&synth(mode, &demo_station(), &streams, 4), 4096);
         let dec = got.unwrap_or_else(|| panic!("{mode:?}: no super frame"));
         assert_eq!(dec.station.services[0].label, "RustSDR DRM", "{mode:?}");
+        assert_eq!(dec.frames[2][0], streams[0], "{mode:?}");
     }
 }
 
-/// Sync survives a small frequency offset and additive noise (the demo/HF path).
+/// Sync survives a frequency offset of a few carriers plus a fraction, and noise (the HF path).
 #[test]
 fn ofdm_with_offset_and_noise() {
-    let station = demo_station();
     let streams = vec![demo_super_frame()];
-    let clean = synth(Mode::B, &station, &streams, 5);
+    let clean = synth(Mode::B, &demo_station(), &streams, 5);
+    let rms = (clean.iter().map(|c| c.norm_sqr()).sum::<f32>() / clean.len() as f32).sqrt();
     let mut rng = Rng(0xBEEF);
-    let foff = 7.0; // Hz, within half a carrier spacing
+    let foff = 3.0 * Mode::B.spacing_hz() + 7.0;
     let iq: Vec<Complex32> = clean
         .iter()
         .enumerate()
         .map(|(n, &s)| {
             let rot = Complex32::from_polar(1.0, (std::f64::consts::TAU * foff * n as f64 / modes::RATE) as f32);
-            s * rot + Complex32::new(0.02 * rng.next_f(), 0.02 * rng.next_f())
+            // About 20 dB SNR.
+            s * rot + Complex32::new(rng.next_f(), rng.next_f()) * (0.35 * rms)
         })
         .collect();
-    let mut d = ofdm::Demod::default();
-    let mut got = None;
-    for ch in iq.chunks(2048) {
-        d.push(ch);
-        if let Some(dec) = d.decoded.take() {
-            got = Some(dec);
-        }
-    }
+    let (d, got) = run(&iq, 2048);
     let dec = got.expect("recovered despite offset + noise");
     assert_eq!(dec.station.services[0].label, "RustSDR DRM");
+    assert_eq!(dec.frames[0][0], streams[0]);
+    assert!((d.freq_hz - foff).abs() < 2.0, "offset {} Hz, want {foff}", d.freq_hz);
 }
 
 /// xHE-AAC is detected from the SDC and reported, not decoded as noise.
@@ -197,9 +256,10 @@ fn ofdm_with_offset_and_noise() {
 fn xhe_aac_detected_not_decoded() {
     let mut station = demo_station();
     station.services[0].codec = Codec::XHeAac;
-    let bits = frame::sdc_to_bits(&station);
-    let got = frame::sdc_parse(&bits).unwrap();
-    assert_eq!(got.services[0].codec, Codec::XHeAac);
+    station.services[0].sbr = false;
+    let mut sdc = Sdc::default();
+    assert!(sdc.merge(&frame::sdc_bits(&station, 76, 700), 76));
+    assert_eq!(sdc.station(&[None; 4], 1).services[0].codec, Codec::XHeAac);
 }
 
 /// The whole plugin, fed IQ at a non-12 kHz rate (as the host hands it): it resamples, decodes and
@@ -207,9 +267,8 @@ fn xhe_aac_detected_not_decoded() {
 #[test]
 fn plugin_decodes_resampled() {
     use sdr_plugin_api::{ChannelOutput, RxChannelPlugin};
-    let station = demo_station();
     let streams = vec![demo_super_frame()];
-    let iq12 = synth(Mode::B, &station, &streams, 6);
+    let iq12 = synth(Mode::B, &demo_station(), &streams, 6);
     // Upsample 12 kHz → 12.5 kHz, the rate the host delivers after decimating 250 kS/s by 20.
     let (re, im): (Vec<f32>, Vec<f32>) = iq12.iter().map(|c| (c.re, c.im)).unzip();
     let mut rr = sdr_dsp::Resampler::new(12_000.0, 12_500.0);
@@ -234,4 +293,55 @@ fn plugin_decodes_resampled() {
 #[test]
 fn conformance() {
     sdr_plugin_api::test_rx_channel(&DrmPlugin);
+}
+
+/// A real recording: Dream's on-air samples (SourceForge project "drm", `samples/DRM sample
+/// recordings`) are 48 kHz real audio-IF FLAC with the DRM signal centred on 12 kHz; convert to WAV
+/// first (`ffmpeg -i x.flac x.wav`). A 2-channel 16-bit WAV is taken as I/Q.
+/// `RUSTSDR_DRM_FILE=x.wav [RUSTSDR_DRM_IF=12000] cargo test --release -p sdr-ch-drm real_drm_recording -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_drm_recording() {
+    let wav = std::fs::read(std::env::var("RUSTSDR_DRM_FILE").expect("RUSTSDR_DRM_FILE")).unwrap();
+    let if_hz: f64 = std::env::var("RUSTSDR_DRM_IF").ok().and_then(|v| v.parse().ok()).unwrap_or(12_000.0);
+    let channels = u16::from_le_bytes([wav[22], wav[23]]) as usize;
+    let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
+    let data = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
+    let x: Vec<f32> = wav[data..].as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b) as f32 / 32768.0).collect();
+    let iq: Vec<Complex32> = if channels == 2 {
+        x.as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i, q)).collect()
+    } else {
+        let w = std::f64::consts::TAU * if_hz / rate;
+        x.iter().enumerate().map(|(n, &v)| v * Complex32::from_polar(1.0, (-w * n as f64) as f32)).collect()
+    };
+    let mut ch = Drm::new(Settings::default(), rate);
+    let mut out = sdr_plugin_api::ChannelOutput::default();
+    let (mut sum, mut peak, mut count) = (0f64, 0f32, 0usize);
+    for c in iq.chunks(4800) {
+        out.events.clear();
+        out.audio.clear();
+        ch.process(c, &mut out);
+        sum += out.audio.iter().map(|&v| (v * v) as f64).sum::<f64>();
+        peak = out.audio.iter().fold(peak, |p, v| p.max(v.abs()));
+        count += out.audio.len();
+    }
+    let s = ch.demod.stats;
+    println!(
+        "{:.1} s: mode {:?}, FAC {} blocks, SDC {} blocks, MSC {} multiplex frames, {} AAC frames decoded; offset {:.1} Hz, SNR {:.1} dB, MER {:.1} dB",
+        iq.len() as f64 / rate,
+        ch.demod.mode(),
+        s.fac,
+        s.sdc,
+        s.mux,
+        ch.aus,
+        ch.demod.freq_hz,
+        ch.demod.snr_db,
+        ch.mer_db
+    );
+    println!("station: {}", ch.station_json());
+    if let (Some(f), Some(st)) = (ch.demod.fac, &ch.station) {
+        println!("FAC: SO {} MSC mode {} SDC mode {} short interleaving {}; multiplex {:?}", f.so, f.msc_mode, f.sdc_mode, f.short_interleave, st.mux);
+    }
+    println!("audio: {} {:?}, RMS {:.3}, peak {:.3}", ch.audio_desc, ch.error, (sum / count.max(1) as f64).sqrt(), peak);
+    assert!(s.fac > 0, "no FAC decoded");
 }

@@ -1,5 +1,6 @@
 //! Builds the vendored faad2 2.11.4 (faad2/libfaad, GPL-2.0-or-later) with the defines its CMake
-//! build uses, so no system library is needed. Nothing is built for wasm32 (see src/lib.rs).
+//! build uses, plus DRM_SUPPORT (its DRM audio mode, which leaves the other object types as they
+//! are), so no system library is needed. Nothing is built for wasm32 (see src/lib.rs).
 
 fn main() {
     println!("cargo:rerun-if-changed=faad2");
@@ -22,6 +23,7 @@ fn main() {
         .define("HAVE_SYS_TYPES_H", "1")
         .define("PACKAGE_VERSION", "\"2.11.4\"")
         .define("APPLY_DRC", None)
+        .define("DRM_SUPPORT", None)
         .warnings(false)
         .opt_level(2);
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
