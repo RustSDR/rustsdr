@@ -450,7 +450,7 @@ impl App {
                 .on_hover_text("Open the map with the drones' positions and tracks")
                 .clicked()
             {
-                self.show_aircraft = true;
+                self.show_map();
             }
             if ui
                 .button("Clear")

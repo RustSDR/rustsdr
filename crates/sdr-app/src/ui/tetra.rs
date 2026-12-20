@@ -112,7 +112,7 @@ impl App {
             .on_hover_text("Open the map with every TETRA position report (LIP)")
             .clicked()
         {
-            self.show_aircraft = true;
+            self.show_map();
         }
         let t = &self.rig.dec.tetra;
         egui::Grid::new("tetra_msgs").striped(true).num_columns(5).spacing([14.0, 4.0]).show(ui, |ui| {

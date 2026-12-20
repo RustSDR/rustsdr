@@ -145,32 +145,19 @@ impl App {
         p.seen = now;
     }
 
+    /// Opens the Map on the stations around you (aircraft, ships, APRS, mesh nodes…).
+    pub(crate) fn show_map(&mut self) {
+        self.show_aircraft = true;
+        self.map_sats = false;
+    }
+
     pub(crate) fn aircraft_window(&mut self, ctx: &egui::Context) {
+        // Doppler following goes on whichever tab is in front.
+        self.sat_follow();
         if !self.show_aircraft {
             return;
         }
         self.map.get_or_insert_with(|| MapView::new(ctx));
-        let mut open = true;
-        self.managed_window(
-            ctx,
-            "aircraft",
-            "🗺  Map",
-            &mut open,
-            [1040.0, 640.0],
-            |app, ui| app.aircraft_body(ui, false),
-        );
-        if !open {
-            // Decoders keep running; the cards in the Decode tab stop them.
-            self.show_aircraft = false;
-        }
-    }
-
-    /// Satellites: their own map (track and footprint) beside the pass predictor.
-    pub(crate) fn satellites_window(&mut self, ctx: &egui::Context) {
-        if !self.show_sats {
-            return;
-        }
-        self.sat_follow();
         self.sat_map.get_or_insert_with(|| {
             // Zoomed out: a pass crosses thousands of kilometres.
             let mut m = MapView::new(ctx);
@@ -178,10 +165,29 @@ impl App {
             m
         });
         let mut open = true;
-        self.managed_window(ctx, "satellites", "🌍  Satellites", &mut open, [1040.0, 640.0], |app, ui| {
-            app.aircraft_body(ui, true)
-        });
-        self.show_sats = open;
+        self.managed_window(
+            ctx,
+            "aircraft",
+            "🗺  Map",
+            &mut open,
+            [1040.0, 640.0],
+            |app, ui| {
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::selectable(!app.map_sats, "✈  Around you")).on_hover_text("Aircraft, ships, APRS stations, mesh nodes, balloons, drones and your GPS fix").clicked() {
+                        app.map_sats = false;
+                    }
+                    if ui.add(egui::Button::selectable(app.map_sats, "🌍  Satellites")).on_hover_text("A satellite's track, the area that can hear it, its passes over you and Doppler tuning").clicked() {
+                        app.map_sats = true;
+                    }
+                });
+                let sat = app.map_sats;
+                app.aircraft_body(ui, sat)
+            },
+        );
+        if !open {
+            // Decoders keep running; the cards in the Decode tab stop them.
+            self.show_aircraft = false;
+        }
     }
 
     /// Your location as text, and the ways to set it: type it, or place the pin on the map.
@@ -233,7 +239,7 @@ impl App {
     }
 
     fn aircraft_body(&mut self, ui: &mut egui::Ui, sat: bool) {
-        // The track and a day of passes: only the Satellites tab shows them.
+        // The track and a day of passes: only the Map's satellite view shows them.
         if sat {
             self.update_space();
         }

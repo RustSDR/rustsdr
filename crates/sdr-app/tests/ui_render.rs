@@ -67,6 +67,16 @@ fn run_for(h: &mut Harness<'static, App>, ms: u64) {
     }
 }
 
+/// Opens a view from the Tools menu in the main tab bar.
+fn open_tool(h: &mut Harness<'static, App>, label: &str) {
+    use egui_kittest::kittest::Queryable;
+    assert!(wait_until(h, |h| h.query_by_label("Tools ⏷").is_some()), "no Tools menu");
+    h.get_by_label("Tools ⏷").click();
+    assert!(wait_until(h, |h| h.query_by_label(label).is_some()), "no {label} in Tools");
+    h.get_by_label(label).click();
+    run_for(h, 200);
+}
+
 /// Opens a decoder's page (its full card and background) from its row in the Decode catalogue.
 fn open_page(h: &mut Harness<'static, App>, title: &str) {
     use egui_kittest::kittest::Queryable;
@@ -1161,7 +1171,7 @@ fn zwave_and_meters_on_the_demo() {
 
     // The encrypted demo heat meter is listed under Decryption keys; a short key is refused.
     // (Tests run without audio, which never writes the secrets file.)
-    h.get_by_label("🔑  Decryption keys").click();
+    open_tool(&mut h, "🔑  Decryption keys");
     let listed = (0..3).any(|_| wait_until(&mut h, |h| h.query_all_by_label("DEM 27182818").count() > 0));
     assert!(listed, "the encrypted meter is not under Decryption keys");
     h.get_by_label("Key DEM 27182818 AES-128 key").click();
@@ -1179,7 +1189,7 @@ fn zwave_and_meters_on_the_demo() {
     save(&mut h, "keys");
 }
 
-/// Your location: typed on the Map tab, shown with its locator; satellites live in their own tab.
+/// Your location: typed on the Map tab, shown with its locator; satellites are the Map's other view.
 #[test]
 fn location_on_the_map_and_satellites_apart() {
     use egui_kittest::kittest::Queryable;
@@ -1909,9 +1919,9 @@ fn gnss_sky_plot_shows_satellites() {
         })
     });
     assert!(acquired, "the demo's GNSS satellites were not acquired");
-    // The sky-plot window opened on Start: its C/N0 panel and clock panel render the acquired SVs.
+    // The Decoded view opened on Start: its satellite table and clock panel render the acquired SVs.
     assert!(
-        wait_until(&mut h, |h| h.query_by_label_contains("C/N0, dB-Hz").is_some()),
+        wait_until(&mut h, |h| h.query_by_label("Elevation").is_some()),
         "the sky plot did not show the satellites"
     );
     assert!(h.query_by_label_contains("tracked ·").is_some(), "no satellite count in the clock panel");
@@ -2034,8 +2044,7 @@ fn search_decoders_and_close_settings() {
     run_for(&mut h, 200);
     assert!(h.query_by_label("Start Morse (CW)").is_some(), "not all back after clearing");
 
-    h.get_by_label("⚙  Settings").click();
-    run_for(&mut h, 200);
+    open_tool(&mut h, "⚙  Settings");
     assert!(h.query_by_label("🎯  Tuning").is_some(), "settings did not open");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "settings");
@@ -2045,24 +2054,24 @@ fn search_decoders_and_close_settings() {
     assert!(h.query_by_label("🎯  Tuning").is_none(), "settings did not close");
 }
 
-/// The GPS tab starts the satellite-navigation decoder itself and lists the demo's satellites.
+/// The GPS decoder's Decoded view lists the demo's satellites, and Stop there ends it.
 #[test]
 fn gps_tab() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("🌐  GPS").is_some()), "no GPS tab");
-    h.get_by_label("🌐  GPS").click();
-    run_for(&mut h, 200);
-    h.get_by_label("▶  Start").click();
+    // Without a receiver the first start adds one, as on the Decode tab.
+    h.state_mut().run_decoder(Some("gnss"));
+    run_for(&mut h, 1000);
+    h.state_mut().run_decoder(Some("gnss"));
     let shown = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label("Elevation").is_some()));
     assert!(shown, "no satellite table");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         run_for(&mut h, 3000);
         save(&mut h, "gps");
     }
-    h.get_by_label("Stop").click();
-    run_for(&mut h, 200);
-    assert!(h.query_by_label("▶  Start").is_some(), "did not stop");
+    // The view's own Stop (the status bar may have one too).
+    h.query_all_by_label("Stop").next().unwrap().click();
+    assert!(wait_until(&mut h, |h| h.state().decoder_running().is_none()), "did not stop");
 }
 
 /// An undecoded 433/868 MHz transmission opens into its pulse plots and an AI button.
@@ -2618,8 +2627,7 @@ fn own_emissions_screen_test() {
 fn antenna_build_spec() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness_sized(Some("demo"), (1440.0, 1100.0));
-    assert!(wait_until(&mut h, |h| h.query_by_label("📐  Antenna").is_some()), "no Antenna tab");
-    h.get_by_label("📐  Antenna").click();
+    open_tool(&mut h, "📐  Antenna");
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("50.0 cm").next().is_some()), "no dipole arm length");
     save(&mut h, "antenna_dipole");
     h.get_by_label("Quarter-wave ground plane").click();
@@ -2655,7 +2663,7 @@ fn scheduled_decoding_starts_and_restores() {
     h.state_mut().schedule_job_now("ft8");
     assert!(wait_until(&mut h, |h| h.state().decoder_running() == Some("ft8")), "job did not start");
     assert!(wait_until(&mut h, |h| h.state().centre_and_offset() != before), "the job did not tune");
-    h.get_by_label("🕑  Schedule").click();
+    open_tool(&mut h, "🕑  Schedule");
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Running now: FT8").next().is_some()), "no running line");
     run_for(&mut h, 200);
     save(&mut h, "schedule");
@@ -2882,6 +2890,9 @@ fn meshtastic_reads_with_the_public_channel_key() {
     assert!(h.query_by_label_contains("LoRa packets on this preset").is_some(), "no count of packets heard");
     h.query_all_by_label("🔑  Decryption keys").next().unwrap().click();
     assert!(wait_until(&mut h, |h| h.query_by_label("➕  Public Meshtastic channel (LongFast)").is_some()), "no public channel button");
+    // The mesh section may sit below the fold of the keys view.
+    h.get_by_label("➕  Public Meshtastic channel (LongFast)").scroll_to_me();
+    run_for(&mut h, 200);
     h.get_by_label("➕  Public Meshtastic channel (LongFast)").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Meshtastic · LongFast").is_some()), "channel not saved");
     h.get_by_label("🔍  Decoded").click();

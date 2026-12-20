@@ -1,6 +1,6 @@
 # Your own satellites
 
-The Satellites tab lists a built-in set (the ISS, two Meteor weather satellites and several amateur
+The Map's 🌍 Satellites view lists a built-in set (the ISS, two Meteor weather satellites and several amateur
 satellites). Add more with **✏ My satellites…**: it opens `satellites.json` in the RustSDR settings
 folder (on macOS `~/Library/Application Support/rustsdr/`), created with one example the first
 time. Saved changes show up at once.

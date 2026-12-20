@@ -272,12 +272,11 @@ pub struct App {
     pub(crate) channels: ChannelPicker,
     pub(crate) show_aircraft: bool,
     pub(crate) map: Option<crate::ui::aircraft::MapView>,
-    /// The Satellites tab: its own map, so satellites stay off the stations map.
+    /// The Map's satellite view: its own map, so satellites stay off the stations map.
     pub(crate) sat_map: Option<crate::ui::aircraft::MapView>,
-    pub(crate) show_sats: bool,
-    /// The GPS tab: sky plot, satellite list and your position from the satellite-navigation decoder.
-    pub(crate) show_gps: bool,
-    /// The Galileo code download (from the GPS tab): running, then its outcome.
+    /// The Map shows satellites (their tracks and passes) instead of the stations around you.
+    pub(crate) map_sats: bool,
+    /// The Galileo code download (GPS decoder card or view): running, then its outcome.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) galileo: crate::ui::gnss::Galileo,
     /// ICAO of the aircraft whose cockpit instrument view is open, if any.
@@ -473,8 +472,7 @@ impl App {
             show_aircraft: false,
             map: None,
             sat_map: None,
-            show_sats: false,
-            show_gps: false,
+            map_sats: false,
             #[cfg(not(target_arch = "wasm32"))]
             galileo: Default::default(),
             show_instruments: None,
@@ -3521,12 +3519,10 @@ impl eframe::App for App {
         self.disclaimer_window(&ctx);
         self.channel_picker(&ctx);
         if self.rig.dec.map_goto.is_some() {
-            self.show_aircraft = true;
+            self.show_map();
             self.tabs.active = Some("aircraft");
         }
         self.aircraft_window(&ctx);
-        self.satellites_window(&ctx);
-        self.gps_window(&ctx);
         self.instruments_window(&ctx);
         self.analysis_window(&ctx);
         self.picks_frame();

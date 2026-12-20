@@ -111,7 +111,7 @@ impl App {
                 .on_hover_text("The map: the space station with its passes over you, APRS stations, mesh nodes and aircraft from the running decoders")
                 .clicked()
             {
-                self.show_aircraft = true;
+                self.show_map();
                 ui.close();
             }
             #[cfg(not(target_arch = "wasm32"))]

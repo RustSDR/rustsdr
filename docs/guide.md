@@ -298,12 +298,12 @@ and Galileo satellites on L1. Built clean-room from the signal standards and pub
 material (`docs/specs/gnss.md`); the GPS navigation message follows the IS-GPS-200 layout. The first
 fix takes about 30 s after a satellite is tracked (one pass of subframes 1–3). Galileo needs its
 spreading codes, which the EU publishes in the Galileo interface document but which RustSDR may not
-include: the GPS tab's *Download the Galileo codes* button fetches that document (about 5 MB) from the
+include: the *Download the Galileo codes* button (on the GPS decoder's card and its decoded view) fetches that document (about 5 MB) from the
 European GNSS Service Centre and keeps only the code table in the settings folder. With them, Galileo
 satellites are found, their I/NAV message is decoded and they count in the fix. GLONASS corrects
 single bit errors in its strings and is tested on synthetic signals only; BeiDou B1I is
-not implemented. The 🌐 GPS tab next to Satellites starts it and shows the sky plot, position,
-clock and every satellite.
+not implemented. Start it on its card in the Decode tab; its decoded view shows the sky plot,
+position, clock and every satellite.
 
 ### TETRA (professional radio)
 
@@ -381,7 +381,7 @@ is no bundle yet: `cargo run` from a terminal uses the terminal's Bluetooth perm
 
 ## Satellites and passes
 
-The 🌍 Satellites tab tracks satellites (`sdr-sat`: TLE parsing, SGP4 propagation, look angles, pass
+The 🗺 Map's 🌍 Satellites view tracks satellites (`sdr-sat`: TLE parsing, SGP4 propagation, look angles, pass
 prediction and Doppler). Pick a satellite — the International Space Station, Meteor-M N2-3/N2-4
 for weather pictures, or one of the amateur satellites (SO-50, AO-91, PO-101, AO-73, RS-44); add
 your own in `satellites.json` ([docs/satellites.md](docs/satellites.md)) — and it shows where it is now, its ground track, the footprint it can reach,

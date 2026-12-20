@@ -56,7 +56,7 @@ impl App {
             .on_hover_text("Open the map with every balloon that sent its position")
             .clicked()
         {
-            self.show_aircraft = true;
+            self.show_map();
         }
         let s = &mut self.rig.dec.sonde;
         // Most recently heard first.

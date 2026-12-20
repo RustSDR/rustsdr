@@ -52,74 +52,24 @@ fn sys_color(sys: &str) -> Color32 {
 }
 
 impl App {
-    pub(crate) fn gnss_body(&mut self, ui: &mut egui::Ui) {
-        let Some(snap) = self.rig.dec.gnss.snapshot.clone() else {
-            ui.label(RichText::new("Listening… satellites appear within a few seconds once the receiver is on L1 (1575.42 MHz) with an active antenna. Turn the bias tee on in the RTL-SDR settings. The demo radio has a set of satellites here.").color(theme::TEXT_DIM));
-            return;
-        };
-        let empty = Vec::new();
-        let svs = snap["svs"].as_array().unwrap_or(&empty);
-        ui.horizontal(|ui| {
-            if ui.button("🌐  Open the GPS tab").clicked() {
-                self.show_gps = true;
-            }
-            if ui
-                .button("Show the fix on the map")
-                .on_hover_text("Open the map; the computed position is marked once four or more satellites have been decoded")
-                .clicked()
-            {
-                self.show_aircraft = true;
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal_top(|ui| {
-            sky_plot(ui, svs, 240.0);
-            ui.add_space(12.0);
-            cn0_bars(ui, svs);
-        });
-        theme::section(ui, "Clock & fix");
-        clock_panel(ui, &snap);
-    }
-
-    /// The GPS tab: start the decoder from here, then the sky plot, your position and clock, and a
-    /// row per satellite.
-    pub(crate) fn gps_window(&mut self, ctx: &egui::Context) {
-        if !self.show_gps {
-            return;
-        }
-        let mut open = true;
-        self.managed_window(ctx, "gps", "🌐  GPS", &mut open, [1000.0, 640.0], |app, ui| app.gps_body(ui));
-        self.show_gps = open;
-    }
-
-    fn gps_body(&mut self, ui: &mut egui::Ui) {
-        let running = self.rig.dec.running == Some("gnss");
+    /// The GPS decoder's Decoded view: the sky plot, your position and clock, and a row per
+    /// satellite.
+    pub(crate) fn gps_body(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("Satellite navigation");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if running {
-                    if ui.add(egui::Button::new("Stop").fill(theme::BAD.linear_multiply(0.6))).clicked() {
-                        self.stop_decoders();
-                    }
-                    if ui.button("Show on the map").clicked() {
-                        self.show_aircraft = true;
-                    }
-                } else if ui.add(egui::Button::new("▶  Start").fill(theme::ACCENT.linear_multiply(0.6))).on_hover_text("Retune the selected receiver to L1 (1575.42 MHz) and start decoding").clicked() {
-                    self.start_decoder("gnss");
-                    // This tab shows it all; don't bring the Decoded view to the front.
-                    self.rig.dec.show = false;
+                if ui.add(egui::Button::new("Stop").fill(theme::BAD.linear_multiply(0.6))).clicked() {
+                    self.stop_decoders();
+                }
+                if ui.button("Show on the map").clicked() {
+                    self.show_map();
                 }
             });
         });
         #[cfg(not(target_arch = "wasm32"))]
-        self.galileo_codes(ui, running);
-        let snap = self.rig.dec.gnss.snapshot.clone().filter(|_| running);
-        let Some(snap) = snap else {
-            ui.label(RichText::new(if running {
-                "Listening… satellites appear within a few seconds with an active L-band antenna (bias tee on). The demo radio has a set of satellites here."
-            } else {
-                "Press Start to receive the GPS and Galileo satellites overhead (or GLONASS: pick its band on the Decode card) and work out your position from them. Needs an active L-band antenna: turn on the radio's bias tee in its settings."
-            }).color(theme::TEXT_DIM));
+        self.galileo_codes(ui, true);
+        let Some(snap) = self.rig.dec.gnss.snapshot.clone() else {
+            ui.label(RichText::new("Listening… satellites appear within a few seconds with an active L-band antenna (bias tee on). The demo radio has a set of satellites here.").color(theme::TEXT_DIM));
             return;
         };
         let empty = Vec::new();
@@ -143,7 +93,7 @@ impl App {
 impl App {
     /// Galileo's spreading codes may not be shipped with RustSDR: offer to fetch them from the EU's
     /// official document, and restart a running decoder once they are in.
-    fn galileo_codes(&mut self, ui: &mut egui::Ui, running: bool) {
+    pub(crate) fn galileo_codes(&mut self, ui: &mut egui::Ui, running: bool) {
         let g = &mut self.galileo;
         if let Some(rx) = &g.job {
             match rx.try_recv() {
@@ -268,36 +218,6 @@ fn sat_table(ui: &mut egui::Ui, svs: &[Value]) {
             p.text(c, egui::Align2::CENTER_CENTER, "no fix yet", egui::FontId::proportional(11.0), theme::TEXT_DIM);
         }
     }
-
-/// A C/N0 bar per satellite (dB-Hz), green when used in the fix, grey when only tracked.
-fn cn0_bars(ui: &mut egui::Ui, svs: &[Value]) {
-    ui.vertical(|ui| {
-        ui.label(RichText::new("Signal strength (C/N0, dB-Hz)").small().strong().color(theme::TEXT_DIM));
-        if svs.is_empty() {
-            ui.label(RichText::new("no satellites yet").color(theme::TEXT_DIM));
-            return;
-        }
-        let mut rows: Vec<&Value> = svs.iter().collect();
-        rows.sort_by(|a, b| b["cn0"].as_f64().unwrap_or(0.0).total_cmp(&a["cn0"].as_f64().unwrap_or(0.0)));
-        for sv in rows {
-            let cn0 = sv["cn0"].as_f64().unwrap_or(0.0);
-            let used = sv["state"].as_str() == Some("used");
-            let col = if used { theme::GOOD } else { Color32::from_gray(140) };
-            ui.horizontal(|ui| {
-                let tag = sv_tag(sv);
-                ui.label(RichText::new(tag).monospace().color(sys_color(sv["sys"].as_str().unwrap_or(""))));
-                let (bar, _) = ui.allocate_exact_size(Vec2::new(120.0, 10.0), egui::Sense::hover());
-                let frac = ((cn0 - 20.0) / 30.0).clamp(0.0, 1.0) as f32; // 20..50 dB-Hz
-                let p = ui.painter_at(bar);
-                p.rect_filled(bar, 2.0, theme::TEXT_DIM.linear_multiply(0.25));
-                let mut fill = bar;
-                fill.set_width(bar.width() * frac);
-                p.rect_filled(fill, 2.0, col);
-                ui.label(RichText::new(format!("{cn0:.0}")).small().monospace());
-            });
-        }
-    });
-}
 
 /// GPS week/time, UTC, satellite counts, DOP, clock bias and fix status (spec §12).
 fn clock_panel(ui: &mut egui::Ui, snap: &Value) {

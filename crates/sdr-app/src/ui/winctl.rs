@@ -46,18 +46,20 @@ impl Tabs {
 const MAIN: &[(&str, &str)] = &[
     ("decoded", "🔍  Decoded"),
     ("aircraft", "🗺  Map"),
-    ("satellites", "🌍  Satellites"),
-    ("gps", "🌐  GPS"),
     ("sweep", "🛡  Sweep"),
     ("band_monitor", "📶  Monitor"),
     #[cfg(not(target_arch = "wasm32"))]
     ("sigid", "🔬  Signal Analysis"),
     #[cfg(not(target_arch = "wasm32"))]
     ("radar", "📡  Radar"),
-    ("antenna", "📐  Antenna"),
-    ("schedule", "🕑  Schedule"),
     #[cfg(not(target_arch = "wasm32"))]
     ("transcript", "💬  Transcript"),
+];
+
+/// Views used now and then: in the Tools menu, a tab only while open.
+const TOOLS: &[(&str, &str)] = &[
+    ("antenna", "📐  Antenna"),
+    ("schedule", "🕑  Schedule"),
     ("keys", "🔑  Decryption keys"),
     ("settings", "⚙  Settings"),
 ];
@@ -173,6 +175,25 @@ impl App {
                 }
                 ui.add_space(6.0);
             }
+            let mut pick = None;
+            ui.menu_button("Tools ⏷", |ui| {
+                for &(key, label) in TOOLS {
+                    if ui.button(label).clicked() {
+                        pick = Some(key);
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Antenna calculator, background schedule, decryption keys and settings");
+            if let Some(key) = pick {
+                if self.tabs.list.iter().any(|t| t.0 == key) {
+                    self.tabs.active = Some(key);
+                } else {
+                    self.open_view(key);
+                }
+            }
+            ui.add_space(6.0);
             let tools: Vec<(&'static str, String)> = self
                 .tabs
                 .list
@@ -222,8 +243,6 @@ impl App {
         match key {
             "decoded" => self.rig.dec.show = true,
             "aircraft" => self.show_aircraft = true,
-            "satellites" => self.show_sats = true,
-            "gps" => self.show_gps = true,
             "settings" => self.show_settings = true,
             "antenna" => self.antenna.open = true,
             "schedule" => self.schedule.open = true,

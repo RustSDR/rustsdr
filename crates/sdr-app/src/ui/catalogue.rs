@@ -309,7 +309,7 @@ impl App {
             self.card_toggle(c);
         }
         if c == Card::Adsb && on && !self.show_aircraft && ui.button("Show the map").on_hover_text("Open the window with the aircraft map and list.").clicked() {
-            self.show_aircraft = true;
+            self.show_map();
         }
     }
 

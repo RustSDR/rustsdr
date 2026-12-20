@@ -748,7 +748,7 @@ impl App {
         } else {
             settings
         };
-        // The Galileo E1-B codes the user downloaded (GPS tab), for L1.
+        // The Galileo E1-B codes the user downloaded (GPS card), for L1.
         #[cfg(not(target_arch = "wasm32"))]
         let settings = match crate::app::config_dir().and_then(|d| sdr_galileo::load(&d)) {
             Some(codes) if id == "gnss" && !preset.starts_with("glonass") => {
@@ -1499,6 +1499,10 @@ impl App {
                 if d.id == "cellscan" {
                     self.calibration_line(ui);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if d.id == "gnss" {
+                    self.galileo_codes(ui, true);
+                }
                 if d.id == "dvbt" {
                     n = format!("{} multiplexes found", self.rig.dec.dvbt.found.values().filter(|p| p["kind"] != "none").count());
                 }
@@ -1865,7 +1869,7 @@ impl App {
             return;
         }
         if id == "gnss" {
-            egui::ScrollArea::vertical().id_salt("decoded_gnss").show(ui, |ui| self.gnss_body(ui));
+            egui::ScrollArea::vertical().id_salt("decoded_gnss").show(ui, |ui| self.gps_body(ui));
             return;
         }
         if id == "tetra" {
@@ -1937,7 +1941,7 @@ impl App {
                     .on_hover_text("Open the map with every station that sent its position")
                     .clicked()
             {
-                self.show_aircraft = true;
+                (self.show_aircraft, self.map_sats) = (true, false); // show_map(), with `st` borrowed
             }
         });
         ui.separator();
