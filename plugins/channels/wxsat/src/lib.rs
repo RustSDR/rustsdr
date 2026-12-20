@@ -1,5 +1,6 @@
 //! Weather-satellite pictures. `apt`: NOAA APT (FM, 2400 Hz AM subcarrier, 2 lines/s).
-//! `lrpt`: Meteor-M LRPT (72 ksym/s QPSK or OQPSK, CCSDS coding, MSU-MR JPEG-like segments).
+//! `lrpt`: Meteor-M LRPT (72 ksym/s QPSK or OQPSK, CCSDS coding, NRZ-M or not, MSU-MR JPEG-like
+//! segments). `lrpt80`: the 80 ksym/s interleaved mode of Meteor-M N2-3 and N2-4.
 //!
 //! Events:
 //! - `wxsat_line` `{ mode, line, width, channel, pixels_b64 }`: one 8-bit grey row. APT sends
@@ -31,7 +32,7 @@ pub fn register(reg: &mut Registry) {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// "apt" or "lrpt".
+    /// "apt", "lrpt" or "lrpt80".
     pub mode: String,
     pub lrpt_symbol_rate: u32,
     /// Offset QPSK (Meteor-M N2-3, N2-4); false for plain QPSK.
@@ -90,8 +91,15 @@ impl Wxsat {
                     rate,
                     settings.lrpt_symbol_rate as f64,
                     settings.lrpt_oqpsk,
+                    false,
                 )))
             }
+            "lrpt80" => Decoder::Lrpt(Box::new(lrpt::Lrpt::new(
+                rate,
+                80_000.0,
+                settings.lrpt_oqpsk,
+                true,
+            ))),
             _ => {
                 return Err(Error::InvalidArgument(format!(
                     "bad wxsat settings {settings:?}"
@@ -287,7 +295,7 @@ mod tests {
     }
 
     /// Builds MSU-MR packets for `strips` × 196 blocks of a synthetic image (APID 64).
-    fn image_packets(strips: usize, pixel: impl Fn(usize, usize) -> u8) -> Vec<u8> {
+    pub(crate) fn image_packets(strips: usize, pixel: impl Fn(usize, usize) -> u8) -> Vec<u8> {
         let enc = jpeg::Decoder::default();
         let mut stream = Vec::new();
         let mut seq = 0u16;
@@ -311,7 +319,7 @@ mod tests {
     }
 
     /// Packet stream → VCDUs → RS → randomise → ASM → convolutional code → soft-free bits.
-    fn cadu_bits(stream: &[u8], fill_before: usize, fill_after: usize) -> Vec<u8> {
+    pub(crate) fn cadu_bits(stream: &[u8], fill_before: usize, fill_after: usize) -> Vec<u8> {
         let rs = fec::Rs::default();
         let pn = fec::pn_sequence(1020);
         let zone = 882;
@@ -358,7 +366,7 @@ mod tests {
             let mut cadu = [0u8; 1020];
             for i in 0..4 {
                 let msg: Vec<u8> = (0..223).map(|j| f[j * 4 + i]).collect();
-                let par = rs.encode_dual(&msg);
+                let par = rs.encode(&msg);
                 for j in 0..255 {
                     cadu[j * 4 + i] = if j < 223 { msg[j] } else { par[j - 223] };
                 }
@@ -417,12 +425,26 @@ mod tests {
     const OFFSET_HZ: f32 = 2500.0;
     const NOISE: f32 = 1.5;
 
-    fn lrpt_end_to_end(oqpsk: bool) {
+    /// NRZ-M: each bit flips the line level, as Meteor-M N2-3 and N2-4 code their data.
+    pub(crate) fn nrzm(bits: &[u8]) -> Vec<u8> {
+        let mut level = 0;
+        bits.iter()
+            .map(|b| {
+                level ^= b;
+                level
+            })
+            .collect()
+    }
+
+    fn lrpt_end_to_end(oqpsk: bool, diff: bool) {
         let pixel = |x: usize, y: usize| {
             (40.0 + 150.0 * x as f32 / 1568.0 + 40.0 * ((x + 3 * y) as f32 / 30.0).sin()) as u8
         };
         let stream = image_packets(2, pixel);
-        let bits = cadu_bits(&stream, 4, 4);
+        let mut bits = cadu_bits(&stream, 4, 4);
+        if diff {
+            bits = nrzm(&bits);
+        }
         let rate = 250_000.0;
         let mut iq = psk_iq(&bits, rate, oqpsk, OFFSET_HZ, NOISE);
         // One quiet second so a final status event reports the totals.
@@ -455,12 +477,57 @@ mod tests {
 
     #[test]
     fn lrpt_oqpsk_end_to_end() {
-        lrpt_end_to_end(true);
+        lrpt_end_to_end(true, false);
     }
 
     #[test]
     fn lrpt_qpsk_end_to_end() {
-        lrpt_end_to_end(false);
+        lrpt_end_to_end(false, false);
+    }
+
+    /// Meteor-M N2-3 / N2-4: differentially coded OQPSK.
+    #[test]
+    fn lrpt_oqpsk_nrzm_end_to_end() {
+        lrpt_end_to_end(true, true);
+    }
+
+    /// A real pass: RTL-SDR cu8 I/Q, e.g. the 2.4 s Meteor-M N2-4 cut in RodeanAzari's
+    /// ccsds-meteor-lrpt-receiver (`data/samples`, MIT; 1.024 MS/s, signal 150 kHz above centre):
+    /// `RUSTSDR_LRPT_IQ=path cargo test -p sdr-ch-wxsat real_lrpt_recording -- --ignored --nocapture`,
+    /// with `RUSTSDR_LRPT_RATE` and `RUSTSDR_LRPT_OFFSET_HZ` for other recordings.
+    #[test]
+    #[ignore]
+    fn real_lrpt_recording() {
+        let env = |k: &str, d: f64| std::env::var(k).map_or(d, |v| v.parse().unwrap());
+        let raw =
+            std::fs::read(std::env::var("RUSTSDR_LRPT_IQ").expect("RUSTSDR_LRPT_IQ")).unwrap();
+        let rate = env("RUSTSDR_LRPT_RATE", 1_024_000.0);
+        let w = -std::f64::consts::TAU * env("RUSTSDR_LRPT_OFFSET_HZ", 150_000.0) / rate;
+        let mut iq: Vec<Complex32> = raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(n, p)| {
+                let x = Complex32::new(p[0] as f32 - 127.5, p[1] as f32 - 127.5) / 128.0;
+                x * Complex32::from_polar(1.0, ((w * n as f64) % std::f64::consts::TAU) as f32)
+            })
+            .collect();
+        iq.extend(vec![Complex32::default(); rate as usize]);
+        let mut ch = WxsatPlugin.create(json!({ "mode": "lrpt" }), rate).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(16_384) {
+            ch.process(c, &mut out);
+        }
+        let status = out
+            .events
+            .iter()
+            .rev()
+            .find(|e| e.kind == "wxsat_status")
+            .unwrap();
+        let rows = out.events.iter().filter(|e| e.kind == "wxsat_line").count();
+        println!("{} image rows, {}", rows, status.payload);
+        assert!(status.payload["frames_ok"].as_u64().unwrap() > 0);
     }
 
     #[test]
@@ -470,6 +537,8 @@ mod tests {
         let mut ch = WxsatPlugin.create(lrpt.clone(), 250_000.0).unwrap();
         assert_eq!(ch.settings(), lrpt);
         let mut out = ChannelOutput::default();
+        ch.process(&vec![Complex32::new(0.3, 0.1); 50_000], &mut out);
+        ch.set_settings(json!({ "mode": "lrpt80" })).unwrap();
         ch.process(&vec![Complex32::new(0.3, 0.1); 50_000], &mut out);
         ch.set_settings(json!({ "mode": "apt" })).unwrap();
         assert!(ch.set_settings(json!({ "mode": "hrpt" })).is_err());

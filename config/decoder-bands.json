@@ -469,6 +469,12 @@
     "preset": "lrpt"
    },
    {
+    "label": "Meteor-M 80k · 137.900 MHz (LRPT)",
+    "hz": 137900000,
+    "about": "80k symbols/s interleaved mode, sent on some passes; try it when 72k finds nothing",
+    "preset": "lrpt80"
+   },
+   {
     "label": "NOAA APT · 137.100 MHz (recordings)",
     "hz": 137100000,
     "about": "NOAA-15/18/19 analog pictures; the satellites no longer send, but old recordings decode",

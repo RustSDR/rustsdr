@@ -1,7 +1,11 @@
-//! Meteor-M LRPT: QPSK/OQPSK soft symbols → encoded-ASM acquisition (resolves the 8 phase /
-//! mirror ambiguities and, for OQPSK, the I/Q pairing) → Viterbi → ASM frame sync →
-//! derandomise → RS(255,223) ×4 interleave (dual basis) → VCDU → M_PDU → CCSDS source packets →
+//! Meteor-M LRPT: QPSK/OQPSK soft symbols → (80k mode: marker sync and deinterleave) →
+//! encoded-ASM acquisition (resolves the 8 phase / mirror ambiguities, for OQPSK the I/Q pairing,
+//! and whether the data is NRZ-M coded) → Viterbi → (NRZ-M decode) → ASM frame sync →
+//! derandomise → RS(255,223) ×4 interleave → VCDU → M_PDU → CCSDS source packets →
 //! MSU-MR image segments (APID 64–69) → 8-row strips 1568 px wide.
+//!
+//! The 80k deinterleaver is ported from meteor_decode `deinterleave/deinterleave.c` (MIT,
+//! © dbdexter-dev).
 
 use crate::demod::Psk;
 use crate::fec::{self, ASM, Rs, Viterbi};
@@ -50,9 +54,14 @@ pub struct Lrpt {
     oqpsk: bool,
     iq: Vec<Complex32>,
     soft: Vec<f32>,
-    template: Vec<f32>,
+    /// Encoded ASM: plain, and NRZ-M coded (Meteor-M N2-3, N2-4).
+    templates: [Vec<f32>; 2],
     /// Soft-pair mapping (bit 0 swap, bit 1 negate first, bit 2 negate second) once acquired.
     map: Option<u8>,
+    /// The acquired marker was the NRZ-M one: decode NRZ-M after the Viterbi decoder.
+    diff: bool,
+    level: u8,
+    deint: Option<Box<Deint>>,
     vit: Viterbi,
     bits: Vec<u8>,
     misses: u32,
@@ -66,7 +75,8 @@ pub struct Lrpt {
 }
 
 impl Lrpt {
-    pub fn new(input_rate: f64, symbol_rate: f64, oqpsk: bool) -> Self {
+    /// `interleaved`: the 80k mode with sync markers and a convolutional interleaver.
+    pub fn new(input_rate: f64, symbol_rate: f64, oqpsk: bool, interleaved: bool) -> Self {
         // Keep at least ~3 samples per symbol.
         let factor = ((input_rate / (3.0 * symbol_rate)).floor() as usize).max(1);
         Self {
@@ -75,8 +85,11 @@ impl Lrpt {
             oqpsk,
             iq: Vec::new(),
             soft: Vec::new(),
-            template: fec::asm_template(),
+            templates: [fec::asm_template(false), fec::asm_template(true)],
             map: None,
+            diff: false,
+            level: 0,
+            deint: interleaved.then(|| Box::new(Deint::new())),
             vit: Viterbi::default(),
             bits: Vec::new(),
             misses: 0,
@@ -97,7 +110,13 @@ impl Lrpt {
     pub fn process(&mut self, iq: &[Complex32], rows: &mut Vec<Row>) {
         self.iq.clear();
         self.dec.process(iq, &mut self.iq);
-        self.psk.process(&self.iq, &mut self.soft);
+        match &mut self.deint {
+            Some(d) => {
+                self.psk.process(&self.iq, &mut d.raw);
+                d.process(&mut self.soft);
+            }
+            None => self.psk.process(&self.iq, &mut self.soft),
+        }
         loop {
             match self.map {
                 None => {
@@ -112,7 +131,13 @@ impl Lrpt {
                         self.vit.push(a, b);
                     }
                     self.soft.drain(..n);
+                    let new = self.bits.len();
                     self.vit.take(&mut self.bits);
+                    if self.diff {
+                        for b in &mut self.bits[new..] {
+                            (*b, self.level) = (*b ^ self.level, *b);
+                        }
+                    }
                     self.frames(rows);
                     break;
                 }
@@ -123,28 +148,31 @@ impl Lrpt {
     /// Searches one CADU of soft bits for the encoded ASM under every ambiguity; returns true
     /// if it consumed input (so the caller may continue).
     fn acquire(&mut self) -> bool {
-        let tl = self.template.len();
+        let tl = self.templates[0].len();
         // Two CADUs: the marker must repeat one CADU later with the same mapping, so a lock
         // taken while the carrier loop is still slipping is not accepted.
         if self.soft.len() < 2 * CADU_SOFT + tl {
             return false;
         }
         let step = if self.oqpsk { 1 } else { 2 };
-        let mut best = (0.0f32, 0usize, 0u8);
+        let mut best = (0.0f32, 0usize, 0u8, false);
         for p in (0..CADU_SOFT).step_by(step) {
-            for m in 0..8u8 {
-                let c = self.correlate(p, m);
+            for diff in [false, true] {
+                let (c, m) = self.correlate(p, diff);
                 if c > best.0 {
-                    best = (c, p, m);
+                    best = (c, p, m, diff);
                 }
             }
         }
-        let (c, p, m) = best;
-        if c > 0.7 && self.correlate(p + CADU_SOFT, m) > 0.7 {
+        let (c, p, m, diff) = best;
+        let again = self.correlate(p + CADU_SOFT, diff);
+        // NRZ-M: each frame's marker may come out inverted (the line level before it differs).
+        if c > 0.7 && again.0 > 0.7 && (again.1 == m || diff && again.1 == m ^ 6) {
             // Start decoding at the ASM's first coded symbol when it is in the buffer.
             let start = if p >= 12 { p - 12 } else { p };
             self.soft.drain(..start);
             self.map = Some(m);
+            self.diff = diff;
             self.vit = Viterbi::default();
             self.bits.clear();
             self.misses = 0;
@@ -155,20 +183,30 @@ impl Lrpt {
         true
     }
 
-    /// Normalised correlation of the encoded-ASM template at soft index `p` under mapping `m`.
-    fn correlate(&self, p: usize, m: u8) -> f32 {
-        let w = &self.soft[p..p + self.template.len()];
+    /// Best normalised correlation of an encoded-ASM template at soft index `p`, and its mapping.
+    fn correlate(&self, p: usize, diff: bool) -> (f32, u8) {
+        let t = &self.templates[diff as usize];
+        let w = &self.soft[p..p + t.len()];
         let norm: f32 = w.iter().map(|v| v.abs()).sum::<f32>().max(1e-9);
-        w.as_chunks::<2>()
-            .0
-            .iter()
-            .zip(self.template.as_chunks::<2>().0)
-            .map(|(s, t)| {
-                let (a, b) = mapped(m, s[0], s[1]);
-                a * t[0] + b * t[1]
+        // a·t0, b·t1, then swapped b·t0, a·t1: every mapping is a signed sum of one pair.
+        let mut s = [0f32; 4];
+        for (x, y) in w.as_chunks::<2>().0.iter().zip(t.as_chunks::<2>().0) {
+            s[0] += x[0] * y[0];
+            s[1] += x[1] * y[1];
+            s[2] += x[1] * y[0];
+            s[3] += x[0] * y[1];
+        }
+        (0..8u8)
+            .map(|m| {
+                let (u, v) = if m & 1 != 0 {
+                    (s[2], s[3])
+                } else {
+                    (s[0], s[1])
+                };
+                let (u, v) = mapped(m & 6, u, v);
+                ((u + v) / norm, m)
             })
-            .sum::<f32>()
-            / norm
+            .fold((f32::MIN, 0), |a, b| if b.0 > a.0 { b } else { a })
     }
 
     fn unlock(&mut self) {
@@ -222,7 +260,7 @@ impl Lrpt {
     fn correct(&mut self, frame: &mut [u8]) -> bool {
         for i in 0..4 {
             let mut cw: Vec<u8> = (0..fec::RS_N).map(|j| frame[j * 4 + i]).collect();
-            let Some(n) = self.rs.decode_dual(&mut cw) else {
+            let Some(n) = self.rs.decode(&mut cw) else {
                 return false;
             };
             self.stats.rs_errors += n as u64;
@@ -319,6 +357,114 @@ fn flush(apid: u16, ch: &mut Channel, rows: &mut Vec<Row>) {
     ch.rows.fill(0);
 }
 
+// 80k interleaved mode: every 80 soft bits are an 8-bit marker 0x27, then 72 data bits that
+// went through a convolutional interleaver of 36 branches, branch k delayed k × 36 × 2048 bits.
+const MARKER: u8 = 0x27;
+const STRIDE: usize = 80;
+const BRANCHES: usize = 36;
+const BRANCH_DELAY: usize = BRANCHES * 2048;
+const DEINT_LEN: usize = BRANCHES * BRANCH_DELAY;
+/// Strides summed when searching for the marker.
+const MARKER_SEARCH: usize = 16;
+
+struct Deint {
+    /// Demodulated soft bits, marker and data.
+    raw: Vec<f32>,
+    buf: Vec<f32>,
+    pos: usize,
+    /// Mapping found from the marker, which must be undone before the bits are spread apart.
+    map: Option<u8>,
+    quality: f32,
+}
+
+impl Deint {
+    fn new() -> Self {
+        Self {
+            raw: Vec::new(),
+            buf: vec![0.0; DEINT_LEN],
+            pos: 0,
+            map: None,
+            quality: 0.0,
+        }
+    }
+
+    /// Normalised correlation of the marker at raw index `p` under mapping `m`.
+    fn marker(&self, p: usize, m: u8) -> f32 {
+        let w = &self.raw[p..p + 8];
+        let norm: f32 = w.iter().map(|v| v.abs()).sum::<f32>().max(1e-9);
+        let bit = |k: usize| {
+            if (MARKER >> (7 - k)) & 1 == 1 {
+                1.0
+            } else {
+                -1.0
+            }
+        };
+        w.as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(k, s)| {
+                let (a, b) = mapped(m, s[0], s[1]);
+                a * bit(2 * k) + b * bit(2 * k + 1)
+            })
+            .sum::<f32>()
+            / norm
+    }
+
+    /// Strips the markers and appends deinterleaved soft bits to `out`.
+    fn process(&mut self, out: &mut Vec<f32>) {
+        let mut i = 0;
+        loop {
+            let Some(m) = self.map else {
+                if self.raw.len() < i + (MARKER_SEARCH + 1) * STRIDE {
+                    break;
+                }
+                let mut best = (0.0f32, 0usize, 0u8);
+                for p in i..i + STRIDE {
+                    for m in 0..8u8 {
+                        let c = (0..MARKER_SEARCH)
+                            .map(|k| self.marker(p + k * STRIDE, m))
+                            .sum::<f32>();
+                        if c > best.0 {
+                            best = (c, p, m);
+                        }
+                    }
+                }
+                if best.0 > 0.6 * MARKER_SEARCH as f32 {
+                    (i, self.map, self.quality) = (best.1, Some(best.2), 1.0);
+                } else {
+                    i += MARKER_SEARCH * STRIDE;
+                }
+                continue;
+            };
+            if self.raw.len() < i + STRIDE {
+                break;
+            }
+            self.quality += (self.marker(i, m) - self.quality) * 0.05;
+            if self.quality < 0.3 {
+                self.map = None;
+                continue;
+            }
+            for (j, p) in self.raw[i + 8..i + STRIDE]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+            {
+                let (a, b) = mapped(m, p[0], p[1]);
+                for (k, x) in [(2 * j, a), (2 * j + 1, b)] {
+                    let delay = (k % BRANCHES) * BRANCH_DELAY;
+                    self.buf[(self.pos + DEINT_LEN - delay) % DEINT_LEN] = x;
+                    out.push(self.buf[(self.pos + BRANCH_DELAY) % DEINT_LEN]);
+                    self.pos = (self.pos + 1) % DEINT_LEN;
+                }
+            }
+            i += STRIDE;
+        }
+        self.raw.drain(..i);
+    }
+}
+
 /// Applies one of the 8 symmetries of the QPSK square to a soft pair.
 fn mapped(m: u8, a: f32, b: f32) -> (f32, f32) {
     let (a, b) = if m & 1 != 0 { (b, a) } else { (a, b) };
@@ -354,7 +500,10 @@ mod tests {
                 let mut f = vec![0xFF; FRAME_BYTES];
                 f[..2].copy_from_slice(&[0x40, 5]);
                 f[2..5].copy_from_slice(&(k as u32).to_be_bytes()[1..]);
-                let fhp = starts.iter().find(|&&p| p / zone == k).map_or(0x7FF, |p| p % zone);
+                let fhp = starts
+                    .iter()
+                    .find(|&&p| p / zone == k)
+                    .map_or(0x7FF, |p| p % zone);
                 f[8..10].copy_from_slice(&(fhp as u16).to_be_bytes());
                 f[10..10 + c.len()].copy_from_slice(c);
                 f
@@ -363,11 +512,66 @@ mod tests {
     }
 
     fn packets(frames: &[&Vec<u8>]) -> u64 {
-        let mut l = Lrpt::new(1e6, 72_000.0, false);
+        let mut l = Lrpt::new(1e6, 72_000.0, false, false);
         for f in frames {
             l.vcdu(f, &mut Vec::new());
         }
         l.stats.packets
+    }
+
+    /// 80k mode without the demodulator: NRZ-M, convolutional code, interleaver, markers, and a
+    /// 90° turn starting at an odd soft bit; one full 8-row strip must come out.
+    #[test]
+    fn interleaved_nrzm_decodes() {
+        let stream = crate::tests::image_packets(2, |x, y| (x + y) as u8);
+        let bits = crate::tests::nrzm(&crate::tests::cadu_bits(&stream, 2, 2));
+        let mut coded = Vec::new();
+        fec::conv_encode(&bits, &mut 0, &mut coded);
+        // Pad so the deinterleaver delay (35 branch delays) is flushed out.
+        let total = coded.len() + (BRANCHES - 1) * BRANCH_DELAY;
+        // Slots the data does not reach carry random bits, as on air.
+        let mut x = 5u32;
+        let mut tx: Vec<f32> = (0..total)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                if x & 1 == 1 { 1.0 } else { -1.0 }
+            })
+            .collect();
+        for (t, &c) in coded.iter().enumerate() {
+            tx[t + (t % BRANCHES) * BRANCH_DELAY] = if c == 1 { 1.0 } else { -1.0 };
+        }
+        let mut raw = vec![0.2f32; 13];
+        for block in tx.chunks(STRIDE - 8) {
+            raw.extend((0..8).map(|k| {
+                if (MARKER >> (7 - k)) & 1 == 1 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }));
+            raw.extend(block);
+        }
+        for p in raw[13..].as_chunks_mut::<2>().0 {
+            *p = [-p[1], p[0]];
+        }
+        let mut l = Lrpt::new(250_000.0, 80_000.0, true, true);
+        let mut rows = Vec::new();
+        for c in raw.chunks(50_000) {
+            l.deint
+                .as_mut()
+                .expect("interleaved")
+                .raw
+                .extend_from_slice(c);
+            l.process(&[], &mut rows);
+        }
+        assert!(l.stats.frames_ok >= 4, "frames ok {}", l.stats.frames_ok);
+        assert_eq!(rows.len(), 8);
+        assert!(
+            rows.iter()
+                .all(|r| r.apid == 64 && r.pixels[100].abs_diff(100 + r.line as u8) < 8)
+        );
     }
 
     #[test]
@@ -376,7 +580,11 @@ mod tests {
         assert_eq!(packets(&[&f[0], &f[1]]), 2);
         let mut late = f[1].clone();
         late[4] = 7; // counter 7, not 1
-        assert_eq!(packets(&[&f[0], &late]), 1, "only the packet starting in the second frame");
+        assert_eq!(
+            packets(&[&f[0], &late]),
+            1,
+            "only the packet starting in the second frame"
+        );
     }
 
     #[test]

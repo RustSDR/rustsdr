@@ -4,13 +4,13 @@ Russian Meteor-M weather satellites send cloud pictures as they pass overhead, a
 
 ## What it is
 
-Weather satellites in low, polar orbits photograph the Earth in strips as they fly from pole to pole. Some send their pictures straight down to anyone who listens. The Russian **Meteor-M** satellites use LRPT (Low Rate Picture Transmission): a digital signal at 72,000 symbols per second with error correction, carrying several camera channels, visible light and infrared. The picture is about 1 km per pixel, enough to see clouds, coastlines and snow.
+Weather satellites in low, polar orbits photograph the Earth in strips as they fly from pole to pole. Some send their pictures straight down to anyone who listens. The Russian **Meteor-M** satellites use LRPT (Low Rate Picture Transmission): a digital signal at 72,000 symbols per second (80,000 on some passes) with error correction, carrying several camera channels, visible light and infrared. The picture is about 1 km per pixel, enough to see clouds, coastlines and snow.
 
 For decades the American **NOAA** satellites sent analog APT pictures on 137 MHz. They have been switched off, but RustSDR still decodes APT from old recordings.
 
 ## Where and when to hear it
 
-- **Meteor-M LRPT, 137.100 or 137.900 MHz:** the operator sometimes changes which satellite uses which frequency, so try both. RustSDR has buttons for Meteor-M N2-3 and N2-4.
+- **Meteor-M LRPT, 137.100 or 137.900 MHz:** the operator sometimes changes which satellite uses which frequency, so try both. RustSDR has buttons for Meteor-M N2-3 and N2-4, and one for the 80k mode that some passes use. N2-3 and N2-4 code their data differentially; RustSDR finds out by itself whether a signal is coded that way, so older recordings still decode.
 
 Each satellite passes over Denmark a few times a day, at roughly the same local times each day. A good pass lasts about 10–15 minutes from horizon to horizon. Passes high in the sky give the best pictures. A pass predictor website or app tells you when and how high.
 
@@ -36,6 +36,7 @@ A scan does not fit satellites. Instead, the 🗺 Map's satellite panel shows th
 - Put the antenna outdoors with a clear view of the sky.
 - Lower the gain if FM broadcast or pager signals overload the dongle.
 - Correct the frequency error (ppm).
+- If the status stays at *searching* during a strong pass, try the 80k button: the satellite may be sending its 80k mode.
 - A signal with no lock in the middle of a pass is often too weak: improve the antenna before anything else.
 
 ## Legal and privacy

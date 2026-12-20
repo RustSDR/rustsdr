@@ -1,6 +1,7 @@
 //! CCSDS channel coding (TM Synchronization and Channel Coding, CCSDS 131.0-B):
 //! r=1/2 k=7 convolutional code with a soft-decision Viterbi decoder, attached sync marker,
-//! pseudo-randomiser, and Reed–Solomon (255,223) with Berlekamp dual-basis symbols.
+//! pseudo-randomiser, and Reed–Solomon (255,223) in the conventional basis (Meteor does not use
+//! the CCSDS dual basis).
 
 /// Attached sync marker that starts every CADU.
 pub const ASM: u32 = 0x1ACF_FC1D;
@@ -24,8 +25,17 @@ pub fn conv_encode(bits: &[u8], state: &mut u8, out: &mut Vec<u8>) {
 }
 
 /// Encoded ASM bits 6..32 (the first six depend on the previous frame), as ±1 for correlation.
-pub fn asm_template() -> Vec<f32> {
-    let bits: Vec<u8> = (0..32).map(|i| ((ASM >> (31 - i)) & 1) as u8).collect();
+/// `diff`: the data is NRZ-M coded before the convolutional code (Meteor-M N2-3, N2-4); the
+/// unknown starting level only flips the sign, which the mapping search covers.
+pub fn asm_template(diff: bool) -> Vec<f32> {
+    let mut level = 0;
+    let bits: Vec<u8> = (0..32)
+        .map(|i| {
+            let b = ((ASM >> (31 - i)) & 1) as u8;
+            level ^= b;
+            if diff { level } else { b }
+        })
+        .collect();
     let mut enc = Vec::new();
     conv_encode(&bits, &mut 0, &mut enc);
     enc[12..]
@@ -87,9 +97,6 @@ pub struct Rs {
     log: [u16; 256],
     /// Generator polynomial, highest degree first (monic, 33 coefficients).
     generator: Vec<u8>,
-    /// Conventional ↔ Berlekamp dual-basis byte representation.
-    pub to_dual: [u8; 256],
-    pub from_dual: [u8; 256],
 }
 
 pub const RS_N: usize = 255;
@@ -117,8 +124,6 @@ impl Default for Rs {
             exp,
             log,
             generator: vec![1],
-            to_dual: [0; 256],
-            from_dual: [0; 256],
         };
         for j in 0..NROOTS {
             let root = rs.alpha(PRIM * (FCR + j));
@@ -129,25 +134,6 @@ impl Default for Rs {
                 *gi ^= rs.mul(prev, root);
             }
             rs.generator = g;
-        }
-        // Dual basis: bit k (MSB first) of the dual form of z is Tr(β^k · z), β = α^117.
-        let trace = |z: u8| {
-            let (mut t, mut p) = (0u8, z);
-            for _ in 0..8 {
-                t ^= p;
-                p = rs.mul(p, p);
-            }
-            t & 1
-        };
-        let mut to_dual = [0u8; 256];
-        for z in 0..=255u8 {
-            for k in 0..8 {
-                to_dual[z as usize] |= trace(rs.mul(rs.alpha(117 * k), z)) << (7 - k);
-            }
-        }
-        rs.to_dual = to_dual;
-        for (z, &d) in to_dual.iter().enumerate() {
-            rs.from_dual[d as usize] = z as u8;
         }
         rs
     }
@@ -268,23 +254,6 @@ impl Rs {
         }
         (found == l).then_some(found)
     }
-
-    /// Decodes a dual-basis codeword (as transmitted) in place.
-    pub fn decode_dual(&self, cw: &mut [u8]) -> Option<usize> {
-        let mut conv: Vec<u8> = cw.iter().map(|&b| self.from_dual[b as usize]).collect();
-        let n = self.decode(&mut conv)?;
-        for (c, v) in cw.iter_mut().zip(conv) {
-            *c = self.to_dual[v as usize];
-        }
-        Some(n)
-    }
-
-    #[cfg(test)]
-    /// Dual-basis parity for a dual-basis message.
-    pub fn encode_dual(&self, msg: &[u8]) -> [u8; NROOTS] {
-        let conv: Vec<u8> = msg.iter().map(|&b| self.from_dual[b as usize]).collect();
-        self.encode(&conv).map(|p| self.to_dual[p as usize])
-    }
 }
 
 #[cfg(test)]
@@ -333,16 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn dual_basis_matches_ccsds_table() {
-        let rs = Rs::default();
-        // CCSDS 131.0-B Annex: conventional → dual basis matrix, rows for α⁷ … α⁰.
-        let rows = [0x8D, 0xEF, 0xEC, 0x86, 0xFA, 0x99, 0xAF, 0x7B];
-        for (j, &r) in rows.iter().enumerate() {
-            assert_eq!(rs.to_dual[1 << (7 - j)], r);
-        }
-    }
-
-    #[test]
     fn rs_generator_is_palindromic_and_corrects_16() {
         let rs = Rs::default();
         let g = &rs.generator;
@@ -354,23 +313,37 @@ mod tests {
         let mut seed = 99;
         let msg: Vec<u8> = (0..RS_K).map(|_| rng(&mut seed) as u8).collect();
         let mut cw = msg.clone();
-        cw.extend(rs.encode_dual(&msg));
+        cw.extend(rs.encode(&msg));
         let mut c = cw.clone();
-        assert_eq!(rs.decode_dual(&mut c), Some(0));
+        assert_eq!(rs.decode(&mut c), Some(0));
         for k in 0..16 {
             c[(k * 37 + 3) % RS_N] ^= (k as u8).wrapping_mul(29) | 1;
         }
-        assert_eq!(rs.decode_dual(&mut c), Some(16));
+        assert_eq!(rs.decode(&mut c), Some(16));
         assert_eq!(c, cw);
         for k in 0..17 {
             c[(k * 13 + 1) % RS_N] ^= 0x5A;
         }
-        let r = rs.decode_dual(&mut c);
+        let r = rs.decode(&mut c);
         assert!(r.is_none() || c != cw, "17 errors cannot be corrected");
     }
 
     #[test]
-    fn asm_template_has_52_symbols() {
-        assert_eq!(asm_template().len(), 52);
+    fn asm_templates_match_satdump_sync_words() {
+        // SatDump's encoded Meteor sync words (plain, NRZ-M), inverted; symbols 12..64.
+        for (diff, word) in [
+            (false, 0xfca2_b63d_b00d_9794u64),
+            (true, 0xfc4e_f4fd_0cc2_df89),
+        ] {
+            let t = asm_template(diff);
+            assert_eq!(t.len(), 52);
+            for (i, &v) in t.iter().enumerate() {
+                assert_eq!(
+                    v < 0.0,
+                    (word >> (51 - i)) & 1 == 1,
+                    "diff {diff} symbol {i}"
+                );
+            }
+        }
     }
 }

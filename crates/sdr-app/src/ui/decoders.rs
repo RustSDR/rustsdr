@@ -2820,6 +2820,7 @@ mod tests {
             // No LRPT synthesiser outside the wxsat tests (137.100 MHz has the APT picture).
             ("wxsat", "Meteor-M N2-3 · 137.900 MHz (LRPT)"),
             ("wxsat", "Meteor-M N2-4 · 137.100 MHz (LRPT)"),
+            ("wxsat", "Meteor-M 80k · 137.900 MHz (LRPT)"),
             // Both channels at once need 8.2 MS/s; the demo radio stops at 4 (each channel has one).
             ("zwave", "North America · all channels"),
             // The demo fills Band III with DAB: blocks 8A–8D sit on VHF channel 8.

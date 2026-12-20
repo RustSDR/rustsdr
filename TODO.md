@@ -60,7 +60,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 ## 2. Decoders
 
-- [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first. Most urgent: Meteor-M LRPT needs NRZ-M differential decoding (the live satellites use it); DRM needs the real ES 201 980 tables (SDRangel `modemdrm`); TETRA needs real tables (osmo-tetra); every decoder still unchecked on a real recording gets one from the survey's list.
+- [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first. Most urgent: DRM needs the real ES 201 980 tables (SDRangel `modemdrm`); TETRA needs real tables (osmo-tetra); every decoder still unchecked on a real recording gets one from the survey's list.
 - [ ] Missing decoders from the survey: LoRa APRS (433.775 MHz), LTE cell info (PCI/MIB), COSPAS-SARSAT 406 MHz, cubesat telemetry (gr-satellites), Inmarsat aero, MDC1200/FleetSync and MPT1327, DAB SPI/EPG and TII, RDS extras (redsea), 868 MHz FSK weather sensors (rtl_433).
 - [ ] YSF data and GPS frames.
 - [ ] DMR confirmed data; DMR rate 1 data.
@@ -68,6 +68,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] DRM: xHE-AAC/USAC services are detected, not played.
 - [ ] DAB slideshow in its own packet-mode sub-channel; future trigger times.
 - [ ] LRPT uses one VCDU counter for all virtual channels.
+- [ ] LRPT loses frames to carrier/timing slips while the loops settle: 11 of the 20 frames in a 2.4 s Meteor-M N2-4 cut (a narrower timing loop got all 20 there but broke the short synthetic tests). The 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording.
 - [ ] MeshCore hop labels share their numbering with node labels.
 - [ ] Protocol catalogue: KNX-RF/EnOcean, Sigfox, NRF24, DECT NR+, Matter-over-Thread presence, a Wi-Fi beacon list from the SDR (only if worth it); Z-Wave Long Range (headers), wM-Bus N mode (169 MHz); BLE 2M/coded PHY, Zigbee 868/915 BPSK (SDRangel), a Zigbee network map; LTE MIB/SIB and an LTE band scan; GNSS BeiDou B1I.
 - [ ] Radiosondes: RS92 position (GPS pseudorange solver); DFM/M10/M20 sensor readings (PTU); radiosonde charts (SDRangel).
@@ -192,7 +193,6 @@ Signal path, per sample or block:
 - [ ] Resampler: a table interpolation per tap per output; precompute a polyphase bank (`sdr-dsp/src/resample.rs`).
 - [ ] `Fir` multiplies by complex taps that are real (low-pass, centred band-pass); keep real taps as `Decimator` does.
 - [ ] FT8/JS8/WSPR channel filters: 241–481 direct-form taps per input sample; decimate first or filter by FFT.
-- [ ] Meteor LRPT acquisition recomputes the window norm for each of 8 mappings, over 16384 offsets per CADU (`wxsat/src/lrpt.rs`).
 - [ ] TETRA training search: about 33 `atan2` per sample with no early exit; decide each symbol once into a buffer (`tetra/src/burst.rs`).
 - [ ] DMR/P25/YSF/M17 sync correlators recompute the same window statistics per pattern (`dmr/src/lib.rs`).
 - [ ] DVB-T and DAB OFDM: trig per sample and per carrier, and new buffers per symbol; use phasors and scratch buffers.
