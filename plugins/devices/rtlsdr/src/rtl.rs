@@ -1,9 +1,11 @@
 //! RTL2832U + R82xx driver logic over an async USB control-transfer port.
-//! Implemented from docs/specs/rtlsdr.md; section numbers refer to that spec.
+//! Implemented from docs/specs/rtlsdr.md; section numbers refer to that spec. The E4000 and FC0012
+//! hooks are ported from osmocom rtl-sdr `src/librtlsdr.c` (GPL-2.0-or-later, © Steve Markgraf,
+//! Dimitri Stolnikov); their registers are in `e4k` and `fc0012`.
 //! Async so the same code drives nusb natively (blocking wrapper) and WebUSB in the browser.
 
 use crate::calc::{self, XTAL};
-use crate::{fc0013, fc2580};
+use crate::{e4k, fc0012, fc0013, fc2580};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -292,6 +294,20 @@ impl<U: Usb> Rtl<U> {
                 self.r82_init().await?;
                 self.repeater(false).await
             }
+            Tuner::E4000 => {
+                self.i2c_addr = e4k::ADDR;
+                self.tuner_xtal = XTAL;
+                self.fc_demod_setup().await?;
+                self.e4k_init().await?;
+                self.repeater(false).await
+            }
+            Tuner::Fc0012 => {
+                self.i2c_addr = 0xC6;
+                self.tuner_xtal = XTAL;
+                self.fc_demod_setup().await?;
+                self.fc12_init().await?;
+                self.repeater(false).await
+            }
             Tuner::Fc0013 => {
                 self.i2c_addr = 0xC6;
                 self.tuner_xtal = XTAL;
@@ -310,12 +326,6 @@ impl<U: Usb> Rtl<U> {
                 self.repeater(false).await?;
                 // §5 step 4: still usable for HF through direct sampling.
                 self.set_direct_sampling(1).await
-            }
-            other => {
-                self.repeater(false).await?;
-                Err(format!(
-                    "{other:?} tuner detected; only R820T/R820T2/R828D, FC2580 and FC0013 tuners are supported"
-                ))
             }
         }
     }
@@ -342,6 +352,13 @@ impl<U: Usb> Rtl<U> {
             self.repeater(true).await?;
             self.r82_set_bandwidth(self.bandwidth.unwrap_or(self.rate))
                 .await?;
+            self.repeater(false).await?;
+        }
+        if self.tuner_ready && self.direct_sampling == 0 && self.tuner == Tuner::E4000 {
+            // librtlsdr `e4000_set_bw`: all three IF filters to the rate.
+            let bw = self.bandwidth.unwrap_or(self.rate) as u32;
+            self.repeater(true).await?;
+            self.e4k_masks(&e4k::filters(bw, bw, bw)).await?;
             self.repeater(false).await?;
         }
         self.demod_write(1, 0x9f, &((ratio >> 16) as u16).to_be_bytes())
@@ -440,13 +457,19 @@ impl<U: Usb> Rtl<U> {
 
     // ---------- §13 FC0013 ----------
 
-    async fn fc13_read(&mut self, reg: u8) -> Result<u8> {
-        self.i2c_write(0xC6, &[reg]).await?;
-        self.i2c_read(0xC6, 1)
+    /// One tuner register: pointer, then one byte.
+    async fn tuner_read(&mut self, addr: u8, reg: u8) -> Result<u8> {
+        self.i2c_write(addr, &[reg]).await?;
+        self.i2c_read(addr, 1)
             .await?
             .first()
             .copied()
             .ok_or_else(|| "short I2C read".into())
+    }
+
+    /// FC0013 (and FC0012, at the same address) register read.
+    async fn fc13_read(&mut self, reg: u8) -> Result<u8> {
+        self.tuner_read(0xC6, reg).await
     }
 
     async fn fc13_write(&mut self, reg: u8, val: u8) -> Result<()> {
@@ -517,6 +540,101 @@ impl<U: Usb> Rtl<U> {
         self.fc13_write(0x13, 0x0A).await?;
         if let Some(g) = gain {
             self.fc13_mask(0x14, 0xE0, fc0013::lna_code(g)).await?;
+        }
+        Ok(())
+    }
+
+    // ---------- E4000 (librtlsdr / tuner_e4k.c) ----------
+
+    /// `e4k_reg_set_mask`: no write when the bits already match.
+    async fn e4k_masks(&mut self, writes: &[(u8, u8, u8)]) -> Result<()> {
+        for &(reg, mask, val) in writes {
+            let v = self.tuner_read(e4k::ADDR, reg).await?;
+            if v & mask != val {
+                self.i2c_write(e4k::ADDR, &[reg, (v & !mask) | (val & mask)]).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `e4k_init` (repeater on): automatic gain, narrowest IF filters.
+    async fn e4k_init(&mut self) -> Result<()> {
+        // A dummy read first, which the chip does not acknowledge.
+        let _ = self.tuner_read(e4k::ADDR, 0).await;
+        for &(reg, val) in &e4k::INIT {
+            self.i2c_write(e4k::ADDR, &[reg, val]).await?;
+        }
+        self.e4k_masks(&e4k::gain_mode(true)).await?;
+        self.e4k_masks(&e4k::gain_mode(false)).await?;
+        self.e4k_masks(&e4k::INIT_IF).await?;
+        self.e4k_masks(&e4k::filters(1_900_000, 1_000_000, 2_150_000)).await?;
+        self.e4k_masks(&e4k::INIT_END).await?;
+        self.tuner_ready = true;
+        Ok(())
+    }
+
+    /// `e4k_tune_freq` (repeater on): PLL, band, RF filter, then the lock bit. ppm corrects the
+    /// tuner crystal (it is the RTL's own).
+    async fn e4k_tune(&mut self, f_rf: f64) -> Result<()> {
+        let p = e4k::pll(f_rf.round() as u64, self.xtal_corrected(self.tuner_xtal) as u64)?;
+        for (reg, val) in [(e4k::SYNTH7, p.synth7), (e4k::SYNTH3, p.z), (e4k::SYNTH4, p.x as u8), (e4k::SYNTH5, (p.x >> 8) as u8)] {
+            self.i2c_write(e4k::ADDR, &[reg, val]).await?;
+        }
+        let (band, bias) = e4k::band(p.flo);
+        self.i2c_write(e4k::ADDR, &[e4k::BIAS, bias]).await?;
+        // The reference clears the band first: without it there is a gap at 325–350 MHz.
+        self.e4k_masks(&[(e4k::SYNTH1, 0x06, 0), (e4k::SYNTH1, 0x06, band << 1), (e4k::FILT1, 0x0F, e4k::rf_filter(p.flo))]).await?;
+        if self.tuner_read(e4k::ADDR, e4k::SYNTH1).await? & 0x01 == 0 {
+            return Err(format!("the E4000 PLL did not lock at {:.3} MHz", f_rf / 1e6));
+        }
+        Ok(())
+    }
+
+    /// `e4000_set_gain` and `e4k_enable_manual_gain` (repeater on).
+    async fn e4k_gain(&mut self, gain: Option<i32>) -> Result<()> {
+        self.e4k_masks(&e4k::gain_mode(gain.is_some())).await?;
+        match gain {
+            Some(g) => self.e4k_masks(&e4k::gain(g)).await,
+            None => Ok(()),
+        }
+    }
+
+    // ---------- FC0012 (librtlsdr / tuner_fc0012.c) ----------
+
+    /// `fc0012_init` (repeater on).
+    async fn fc12_init(&mut self) -> Result<()> {
+        for (i, v) in fc0012::INIT.iter().enumerate() {
+            self.fc13_write(0x01 + i as u8, *v).await?;
+        }
+        self.tuner_ready = true;
+        Ok(())
+    }
+
+    /// librtlsdr `fc0012_set_freq` (repeater on): GPIO 6 picks the V or U band filter, then
+    /// `fc0012_set_params`: PLL, VCO calibration and at most one VCO switch.
+    async fn fc12_tune(&mut self, f_rf: f64) -> Result<()> {
+        let f = f_rf.round() as u64;
+        let p = fc0012::pll(f, self.xtal_corrected(self.tuner_xtal) as u64)?;
+        self.gpio_set(6, f > 300_000_000).await?;
+        for (i, v) in p.regs.iter().enumerate() {
+            self.fc13_write(0x01 + i as u8, *v).await?;
+        }
+        for v in [0x80, 0x00, 0x00] {
+            self.fc13_write(0x0E, v).await?;
+        }
+        let c = self.fc13_read(0x0E).await? & 0x3F;
+        let r6 = p.regs[5];
+        let switch = if p.high_vco && c > 0x3C {
+            Some(r6 & !0x08)
+        } else if !p.high_vco && c < 0x02 {
+            Some(r6 | 0x08)
+        } else {
+            None
+        };
+        if let Some(r6) = switch {
+            self.fc13_write(0x06, r6).await?;
+            self.fc13_write(0x0E, 0x80).await?;
+            self.fc13_write(0x0E, 0x00).await?;
         }
         Ok(())
     }
@@ -786,6 +904,10 @@ impl<U: Usb> Rtl<U> {
             self.fc_tune(f_rf).await
         } else if self.tuner == Tuner::Fc0013 {
             self.fc13_tune(f_rf).await
+        } else if self.tuner == Tuner::E4000 {
+            self.e4k_tune(f_rf).await
+        } else if self.tuner == Tuner::Fc0012 {
+            self.fc12_tune(f_rf).await
         } else {
             self.r82_tune(f_rf).await
         };
@@ -804,6 +926,20 @@ impl<U: Usb> Rtl<U> {
         self.repeater(true).await?;
         if self.tuner == Tuner::Fc0013 {
             let r = self.fc13_gain(gain).await;
+            self.repeater(false).await?;
+            return r;
+        }
+        if self.tuner == Tuner::E4000 {
+            let r = self.e4k_gain(gain).await;
+            self.repeater(false).await?;
+            return r;
+        }
+        if self.tuner == Tuner::Fc0012 {
+            // The FC0012 has no gain mode (librtlsdr ignores it): automatic leaves the LNA as it is.
+            let r = match gain {
+                Some(g) => self.fc13_mask(0x13, 0xE0, fc0012::lna_code(g)).await,
+                None => Ok(()),
+            };
             self.repeater(false).await?;
             return r;
         }
@@ -862,6 +998,9 @@ impl<U: Usb> Rtl<U> {
                 self.r82_standby().await?;
                 self.repeater(false).await?;
             }
+            if self.tuner_ready && self.tuner == Tuner::E4000 {
+                self.e4k_standby().await?;
+            }
             self.demod_write(1, 0xb1, &[0x1A]).await?;
             self.demod_write(1, 0x15, &[0x00]).await?;
             self.demod_write(0, 0x08, &[0x4D]).await?;
@@ -874,10 +1013,11 @@ impl<U: Usb> Rtl<U> {
             // §12.8 / §13.9: full init again, then the demod as in §10.1 "Disable". The caller
             // (set_settings) re-applies the gain afterwards.
             self.repeater(true).await?;
-            if self.tuner == Tuner::Fc0013 {
-                self.fc13_init().await?;
-            } else {
-                self.fc_init().await?;
+            match self.tuner {
+                Tuner::Fc0013 => self.fc13_init().await?,
+                Tuner::Fc0012 => self.fc12_init().await?,
+                Tuner::E4000 => self.e4k_init().await?,
+                _ => self.fc_init().await?,
             }
             self.repeater(false).await?;
             self.fc_demod_setup().await?;
@@ -901,6 +1041,14 @@ impl<U: Usb> Rtl<U> {
             self.set_frequency(self.freq).await?;
         }
         Ok(())
+    }
+
+    /// `e4k_standby`, as librtlsdr's tuner exit: MASTER1 bit 1 low.
+    async fn e4k_standby(&mut self) -> Result<()> {
+        self.repeater(true).await?;
+        self.e4k_masks(&[(e4k::MASTER1, 0x02, 0x00)]).await?;
+        self.tuner_ready = false;
+        self.repeater(false).await
     }
 
     /// §8.11.
@@ -940,6 +1088,9 @@ impl<U: Usb> Rtl<U> {
             self.repeater(true).await?;
             self.r82_standby().await?;
             self.repeater(false).await?;
+        }
+        if self.tuner_ready && self.tuner == Tuner::E4000 {
+            self.e4k_standby().await?;
         }
         self.block_write(BLOCK_SYS, 0x3000, &[0x20]).await
     }
@@ -1136,6 +1287,116 @@ pub(crate) mod tests {
         let off = w.iter().position(|x| *x == (0x3001, 0x0210, vec![0x00])).expect("GPIO 0 low");
         let down = w.iter().position(|x| *x == (0x3000, 0x0210, vec![0x20])).expect("power down");
         assert!(off < down, "{w:x?}");
+    }
+
+    /// An E4000 (I2C 0xC8) or FC0012 (0xC6) as a register file: reads give back what was written,
+    /// starting from zero with the chip id and, on the E4000, the PLL lock bit. `vco` is what the
+    /// FC0012 reports for its VCO voltage. Logs the tuner's register writes.
+    pub struct TunerFake {
+        addr: u8,
+        regs: [u8; 256],
+        ptr: u8,
+        vco: u8,
+        pub log: Vec<(u8, u8)>,
+        pub usb: Vec<(u16, u16, Vec<u8>)>,
+    }
+
+    impl TunerFake {
+        fn e4000() -> Self {
+            let mut regs = [0; 256];
+            (regs[0x02], regs[0x07]) = (0x40, 0x01);
+            TunerFake { addr: 0xC8, regs, ptr: 0, vco: 0x20, log: Vec::new(), usb: Vec::new() }
+        }
+        fn fc0012() -> Self {
+            let mut regs = [0; 256];
+            regs[0x00] = 0xA1;
+            TunerFake { addr: 0xC6, regs, ptr: 0, vco: 0x20, log: Vec::new(), usb: Vec::new() }
+        }
+    }
+
+    impl sdr_usb::Control for TunerFake {
+        async fn control_in(&mut self, _req: u8, value: u16, index: u16, len: u16) -> Result<Vec<u8>> {
+            match index {
+                0x0600 if value != self.addr as u16 => Err("i2c nak".into()),
+                0x0600 if self.addr == 0xC6 && self.ptr == 0x0E => Ok(vec![self.vco]),
+                0x0600 => Ok(vec![self.regs[self.ptr as usize]]),
+                _ => Ok(vec![0; len as usize]),
+            }
+        }
+        async fn control_out(&mut self, _req: u8, value: u16, index: u16, data: &[u8]) -> Result<()> {
+            if index == 0x0610 {
+                if value != self.addr as u16 {
+                    return Err("i2c nak".into());
+                }
+                self.ptr = data[0];
+                if let [reg, val] = data {
+                    self.regs[*reg as usize] = *val;
+                    self.log.push((*reg, *val));
+                }
+            }
+            self.usb.push((value, index, data.to_vec()));
+            Ok(())
+        }
+    }
+
+    /// The I2C writes match those `e4k_init`, `e4k_tune_freq`, `e4000_set_gain` and
+    /// `e4k_enable_manual_gain` make on the same register file (the C code compiled with I2C stubs).
+    #[test]
+    fn e4000_writes_what_the_c_code_writes() {
+        let mut rtl = pollster::block_on(Rtl::open(TunerFake::e4000(), "Realtek", "RTL2838UHIDIR")).unwrap();
+        assert_eq!(rtl.tuner, Tuner::E4000);
+        let init = [
+            (0x00, 0x07), (0x05, 0x00), (0x06, 0x00), (0x7A, 0x96), (0x7E, 0x01), (0x7F, 0xFE), (0x82, 0x00), (0x86, 0x50), (0x87, 0x20), (0x88, 0x01),
+            (0x9F, 0x7F), (0xA0, 0x07), (0x1D, 0x10), (0x1E, 0x04), (0x1F, 0x1A), (0x1A, 0x09), (0x20, 0x01), (0x16, 0x01), (0x17, 0x02), (0x17, 0x12),
+            (0x11, 0xF0), (0x11, 0xFF), (0x12, 0x1F),
+        ];
+        assert_eq!(rtl.usb.log, init);
+        rtl.usb.log.clear();
+        pollster::block_on(rtl.set_frequency(433_920_000.0)).unwrap();
+        assert_eq!(rtl.usb.log, [(0x0D, 0x02), (0x09, 0x5A), (0x0A, 0x66), (0x0B, 0x66), (0x78, 0x03), (0x07, 0x05), (0x10, 0x03)]);
+        rtl.usb.log.clear();
+        pollster::block_on(rtl.set_frequency(1_575_420_000.0)).unwrap();
+        assert_eq!(rtl.usb.log, [(0x0D, 0x00), (0x09, 0x6D), (0x0A, 0x77), (0x0B, 0x67), (0x78, 0x00), (0x07, 0x01), (0x07, 0x07), (0x10, 0x09)]);
+        rtl.usb.log.clear();
+        pollster::block_on(rtl.set_gain(Some(420))).unwrap();
+        assert_eq!(rtl.usb.log, [(0x1A, 0x00), (0x20, 0x00), (0x14, 0x0E), (0x15, 0x01)]);
+        rtl.usb.log.clear();
+        pollster::block_on(rtl.set_gain(None)).unwrap();
+        assert_eq!(rtl.usb.log, [(0x1A, 0x09), (0x20, 0x01)]);
+        rtl.usb.log.clear();
+        pollster::block_on(rtl.set_sample_rate(2_400_000.0)).unwrap();
+        // From the narrowest filters (0x11 = 0xFF): mixer 2.3, RC 2.6, channel 2.4 MHz.
+        assert_eq!(rtl.usb.log, [(0x11, 0xEF), (0x11, 0xEC), (0x12, 0x1A)]);
+        // No lock: an error, as in the reference.
+        rtl.usb.regs[0x07] = 0x00;
+        assert!(pollster::block_on(rtl.set_frequency(100e6)).is_err());
+        rtl.usb.log.clear();
+        pollster::block_on(rtl.close()).unwrap();
+        assert_eq!(rtl.usb.log, [(0x00, 0x05)]); // standby
+    }
+
+    /// As above for `fc0012_init`, `fc0012_set_params` (VCO switch included) and `fc0012_set_gain`;
+    /// plus librtlsdr's GPIO 6 band switch.
+    #[test]
+    fn fc0012_writes_what_the_c_code_writes() {
+        let mut rtl = pollster::block_on(Rtl::open(TunerFake::fc0012(), "Realtek", "RTL2838UHIDIR")).unwrap();
+        assert_eq!(rtl.tuner, Tuner::Fc0012);
+        let init: Vec<(u8, u8)> = (1..).zip([0x05, 0x10, 0x00, 0x00, 0x0F, 0x00, 0x20, 0xFF, 0x6E, 0xB8, 0x82, 0xFE, 0x02, 0x00, 0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x04]).collect();
+        assert_eq!(rtl.usb.log, init);
+        rtl.usb.log.clear();
+        pollster::block_on(rtl.set_frequency(433_920_000.0)).unwrap();
+        assert_eq!(rtl.usb.log, [(0x01, 0x09), (0x02, 0x1D), (0x03, 0x08), (0x04, 0x88), (0x05, 0x17), (0x06, 0xAA), (0x0E, 0x80), (0x0E, 0x00), (0x0E, 0x00)]);
+        assert!(rtl.usb.usb.contains(&(0x3001, 0x0210, vec![0x40])), "GPIO 6 high above 300 MHz");
+        rtl.usb.vco = 0x3D;
+        rtl.usb.log.clear();
+        pollster::block_on(rtl.set_frequency(800e6)).unwrap();
+        assert_eq!(rtl.usb.log[9..], [(0x06, 0xA2), (0x0E, 0x80), (0x0E, 0x00)]);
+        rtl.usb.regs[0x13] = 0xE5;
+        rtl.usb.log.clear();
+        pollster::block_on(rtl.set_gain(Some(179))).unwrap();
+        pollster::block_on(rtl.set_gain(None)).unwrap();
+        assert_eq!(rtl.usb.log, [(0x13, 0xF7)]);
+        assert!(pollster::block_on(rtl.set_frequency(1000e6)).is_err());
     }
 
     #[test]

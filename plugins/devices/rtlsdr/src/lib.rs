@@ -3,6 +3,8 @@
 //! browser through a task that owns the driver and talks WebUSB (`web`).
 
 pub mod calc;
+pub mod e4k;
+pub mod fc0012;
 pub mod fc0013;
 pub mod fc2580;
 pub mod rtl;
@@ -114,10 +116,25 @@ pub fn frequency_ranges(tuner: &str, blog: bool, direct_sampling: u8) -> Vec<(f6
     match tuner {
         "R820T" | "R828D" if blog => vec![(0.5e6, 1766e6)],
         "R820T" | "R828D" => vec![(24e6, 1766e6)],
+        "E4000" => vec![(50e6, 2200e6)],
+        "Fc0012" => vec![(13.5e6, 948.6e6)],
         "Fc0013" => vec![(13.4e6, 1897e6)],
         "Fc2580" => vec![(1e6, 1850e6)],
         _ => Vec::new(),
     }
+}
+
+/// The gains a tuner offers, dB, as librtlsdr's `rtlsdr_get_tuner_gains` lists them (none for the
+/// FC2580, which has no gain control: the app hides the slider). `tuner` as in [`Settings::tuner`].
+pub fn tuner_gains(tuner: &str) -> Vec<f32> {
+    let tenths: &[i32] = match tuner {
+        "R820T" | "R828D" => &calc::GAINS,
+        "E4000" => &e4k::GAINS,
+        "Fc0012" => &fc0012::GAINS,
+        "Fc0013" => &fc0013::GAINS,
+        _ => &[],
+    };
+    tenths.iter().map(|g| *g as f32 / 10.0).collect()
 }
 
 /// 16 transfers of 64 KiB: ~14 ms of samples each at 2.4 MS/s, ~200 ms buffered in total.
@@ -148,12 +165,7 @@ async fn start<U: rtl::Usb>(rtl: &mut rtl::Rtl<U>) -> rtl::Result<Settings> {
         direct_sampling: rtl.direct_sampling,
         ..Default::default()
     };
-    if rtl.tuner == rtl::Tuner::Fc2580 {
-        settings.gains_db.clear(); // §12.8: no tuner gain control; the app hides the gain slider
-    }
-    if rtl.tuner == rtl::Tuner::Fc0013 {
-        settings.gains_db = fc0013::GAINS.iter().map(|g| *g as f32 / 10.0).collect();
-    }
+    settings.gains_db = tuner_gains(&settings.tuner);
     Ok(settings)
 }
 
@@ -694,6 +706,14 @@ mod shared_tests {
         assert!(check(&s, &Settings { ppm: 2000, ..s.clone() }).is_err());
         let unknown = Settings { tuner: "Unknown".into(), direct_sampling: 1, ..s.clone() };
         assert!(check(&unknown, &Settings { direct_sampling: 0, ..s }).is_err());
+    }
+
+    /// librtlsdr's `rtlsdr_get_tuner_gains` lists, also what an rtl_tcp client offers.
+    #[test]
+    fn gains_per_tuner() {
+        let len = |t| tuner_gains(t).len();
+        assert_eq!([len("R820T"), len("E4000"), len("Fc0012"), len("Fc0013"), len("Fc2580"), len("Unknown")], [29, 14, 5, 23, 0, 0]);
+        assert_eq!((tuner_gains("E4000")[13], tuner_gains("Fc0012")[0]), (42.0, -9.9));
     }
 
     #[test]

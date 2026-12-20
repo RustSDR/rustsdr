@@ -46,7 +46,7 @@ used.
 
 ### Radios
 
-Supported hardware: RTL-SDR (RTL2832U + R820T/R828D, or FC2580 / FC0013 on older DVB-T sticks), HackRF One, and MSi2500 "mini SDR"
+Supported hardware: RTL-SDR (RTL2832U + R820T/R828D, or FC2580 / FC0013 / E4000 / FC0012 on older DVB-T sticks; E4000 and FC0012 are untested on hardware), HackRF One, and MSi2500 "mini SDR"
 dongles (MSI.SDR / SDRplay RSP1 clones). Several can run at once: each gets its own tab.
 
 Other radios (Airspy, SDRplay RSP1A/RSP2/RSPdx, PlutoSDR, LimeSDR, …) work through [SoapySDR](https://github.com/pothosware/SoapySDR)

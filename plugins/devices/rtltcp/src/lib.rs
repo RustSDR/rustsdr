@@ -153,14 +153,11 @@ mod native {
             let (tuner, _gains) = proto::parse_header(&h)
                 .ok_or_else(|| Error::Device(format!("{addr} is not an rtl_tcp server")))?;
             let tuner = proto::tuner_name(tuner);
-            let mut settings = Settings {
+            let settings = Settings {
                 tuner: tuner.into(),
+                gains_db: sdr_dev_rtlsdr::tuner_gains(tuner),
                 ..Default::default()
             };
-            if !tuner.starts_with('R') {
-                // shortcut: only the R820T/R828D gain table is known here; other tuners take any value.
-                settings.gains_db.clear();
-            }
             let info = DeviceInfo {
                 driver: "rtltcp".into(),
                 id: format!("rtltcp://{addr}"),

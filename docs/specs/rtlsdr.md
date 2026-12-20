@@ -11,7 +11,7 @@
 ## Implementation status
 
 - **Implemented in:** `plugins/devices/rtlsdr/src/` (`rtl.rs` driver over an async control-transfer port, `calc.rs` register maths, `fc2580.rs`, `fc0013.rs`, `lib.rs` device plugin for nusb and WebUSB). USB transport and bulk streaming: `adapters/usb/src/lib.rs`. The rtl_tcp server (`plugins/devices/rtltcp/src/server.rs`) shares a local stick over the network.
-- **Done:** 1 (ids, endpoint, cu8 format), 2, 3, 4, 5 (E4000 and FC0012 are detected and refused with an error; an unknown tuner opens in direct sampling mode 1), 6, 7, 8 (R820T/R820T2/R828D, Blog V4 and V4L input switching, generic R828D input), 9.1–9.5, 10.1, 10.3 (GPIO 0), 10.5, 11, 12 and 13.
+- **Done:** 1 (ids, endpoint, cu8 format), 2, 3, 4, 5 (an unknown tuner opens in direct sampling mode 1), E4000 and FC0012 (ported from osmocom's `tuner_e4k.c` and `tuner_fc0012.c` in `e4k.rs` and `fc0012.rs`, not in this spec; untested on hardware), 6, 7, 8 (R820T/R820T2/R828D, Blog V4 and V4L input switching, generic R828D input), 9.1–9.5, 10.1, 10.3 (GPIO 0), 10.5, 11, 12 and 13.
 - **Partial:** 10.4: EEPROM read only (`Rtl::read_eeprom`, not called by the app); no write. 8.8: the IF filter follows the sample rate; there is no separate bandwidth setting. 5.2: no user crystal override.
 - **Not implemented:** 10.2, 12.9, 13.10 offset tuning; Blog fork automatic direct sampling (10.1); EEPROM-forced bias tee (10.3); isochronous or other transfer types.
 - **Added (not in this spec):** a `dither` setting (R0x12 bit 4, 1 = off) that coherent receivers turn off; a check that stops with an error when the stick keeps replaying one sample block (`repeats` in `lib.rs`).
@@ -329,7 +329,7 @@ After baseband init (section 4):
 
 4. If nothing matches, the tuner is "unknown": enable direct-sampling mode on input I (section 10.1) so the device is still usable for HF on modified hardware.
 5. **FC2580** is supported: see section 12. **FC0013** is supported: see section 13. Note that the FC0013 probe (order 2) runs before the GPIO 4 reset pulse, so no GPIO is touched for an FC0013.
-6. E4000, FC0012: **detected but unsupported** in this project. Report the tuner type, return an "unsupported tuner" error (or fall back to direct sampling), do not attempt to tune.
+6. E4000, FC0012: supported by a direct port of the reference's tuner files (`plugins/devices/rtlsdr/src/e4k.rs`, `fc0012.rs`), not described in this spec.
 
 #### 5.1 RTL-SDR Blog model detection
 

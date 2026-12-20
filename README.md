@@ -110,7 +110,7 @@ RustSDR stands on the shoulders of these projects. Their feature sets, manuals a
 | [gqrx](https://github.com/gqrx-sdr/gqrx) | Alexandru Csete (OZ9AEC); maintained by the gqrx-sdr team | GPL-3.0 | Feature reference (receiver, remote control) |
 | [JS8Call](https://github.com/js8call/js8call) | Jordan Sherer (KN4CRD) and contributors | GPL-3.0 | Feature and protocol reference (JS8 messaging) |
 | [WSJT-X](https://wsjt.sourceforge.io/) / FT8 | Joe Taylor (K1JT), Steve Franke (K9AN) and the WSJT team | GPL-3.0 | JS8 is derived from FT8; the published FT8 protocol papers and the WSPR protocol description are a reference |
-| [rtl-sdr / librtlsdr](https://github.com/osmocom/rtl-sdr) | Steve Markgraf, osmocom and contributors | GPL-2.0-or-later | Hardware behaviour, documented as a clean-room spec (docs/specs/) |
+| [rtl-sdr / librtlsdr](https://github.com/osmocom/rtl-sdr) | Steve Markgraf, osmocom and contributors | GPL-2.0-or-later | Hardware behaviour, documented as a clean-room spec (docs/specs/); the E4000 and FC0012 tuner drivers are ported from it |
 | [HackRF / libhackrf](https://github.com/greatscottgadgets/hackrf) | Michael Ossmann, Great Scott Gadgets and contributors | libhackrf: BSD-3-Clause (tools: GPL-2.0) | USB protocol reference for the HackRF driver |
 
 [docs/open-source-survey.md](docs/open-source-survey.md) compares every RustSDR decoder with the open-source decoders for the same signals and lists what to port next.
