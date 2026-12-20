@@ -23,6 +23,7 @@ Background pages for every decoder and signal tool in RustSDR: what the signal i
 - [WSPR](wspr.md): low-power propagation beacons.
 - [JS8 chat](js8.md): keyboard chat on shortwave.
 - [RTTY](rtty.md): radioteletype from amateurs and the German weather service.
+- [PSK31](psk.md): keyboard chat between radio amateurs, every signal in the passband at once.
 - [Morse code (CW)](cw.md): Morse to text.
 - [Pictures (SSTV, weather fax)](sstv.md): slow-scan TV and radiofax.
 

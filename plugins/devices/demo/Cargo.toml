@@ -22,6 +22,7 @@ sdr-ch-tones = { path = "../../channels/tones" }
 sdr-ch-dmr = { path = "../../channels/dmr" }
 sdr-ch-acars = { path = "../../channels/acars" }
 sdr-ch-fsk = { path = "../../channels/fsk" }
+sdr-ch-psk = { path = "../../channels/psk" }
 sdr-ch-ais = { path = "../../channels/ais" }
 sdr-ch-adsb = { path = "../../channels/adsb" }
 sdr-ch-sonde = { path = "../../channels/sonde" }

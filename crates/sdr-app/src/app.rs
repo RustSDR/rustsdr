@@ -1201,6 +1201,7 @@ impl App {
                         | "digital"
                         | "acars"
                         | "rtty"
+                        | "psk"
                         | "navtex"
                         | "dsc"
                         | "ais"

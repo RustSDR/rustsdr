@@ -454,6 +454,36 @@
   ]
  },
  {
+  "decoder": "psk",
+  "bands": [
+   {
+    "label": "20 m · 14.070 MHz",
+    "hz": 14070000,
+    "about": "The busiest PSK area, daytime worldwide"
+   },
+   {
+    "label": "40 m · 7.040 MHz",
+    "hz": 7040000,
+    "about": "PSK on 40 m, evenings across Europe"
+   },
+   {
+    "label": "80 m · 3.580 MHz",
+    "hz": 3580000,
+    "about": "PSK on 80 m, evenings and nights"
+   },
+   {
+    "label": "15 m · 21.070 MHz",
+    "hz": 21070000,
+    "about": "Daytime when 15 m is open"
+   },
+   {
+    "label": "10 m · 28.120 MHz",
+    "hz": 28120000,
+    "about": "Daytime when 10 m is open"
+   }
+  ]
+ },
+ {
   "decoder": "wxsat",
   "bands": [
    {

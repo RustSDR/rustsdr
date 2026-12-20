@@ -386,6 +386,17 @@ fn dsc_calls() {
 }
 
 #[test]
+fn psk_band() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_psk::register, "psk", Value::Null, rate, &tuned(14.07e6, rate, 0.0, 12.0));
+    let line = |mode: &str| -> String {
+        of_kind(&ev, "psk").iter().filter(|p| p["mode"] == mode).map(|p| p["text"].as_str().unwrap()).collect()
+    };
+    assert!(line("BPSK31").contains("CQ CQ de OZ1RST OZ1RST pse k"), "{ev:?}");
+    assert!(line("BPSK63").contains("OZ7PSK de DL2ABC: tnx for the QSO, 73"), "{ev:?}");
+}
+
+#[test]
 fn rtty_cq() {
     let rate = 250e3;
     let ev = decode(

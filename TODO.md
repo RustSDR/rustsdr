@@ -72,7 +72,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] MeshCore hop labels share their numbering with node labels.
 - [ ] Protocol catalogue: KNX-RF/EnOcean, Sigfox, NRF24, DECT NR+, Matter-over-Thread presence, a Wi-Fi beacon list from the SDR (only if worth it); Z-Wave Long Range (headers), wM-Bus N mode (169 MHz); BLE 2M/coded PHY, Zigbee 868/915 BPSK (SDRangel), a Zigbee network map; LTE MIB/SIB and an LTE band scan; GNSS BeiDou B1I.
 - [ ] Radiosondes: RS92 position (GPS pseudorange solver); DFM/M10/M20 sensor readings (PTU); radiosonde charts (SDRangel).
-- [ ] PSK31 (SDRangel, OpenWebRX+), FreeDV (SDRangel), HFDL and UAT (SDRangel, OpenWebRX+), VOR/ILS (SDRangel, SDR++), aviation SELCAL, Angel61 voice, end-of-train, GSC paging (SDRangel), radio clocks DCF77/MSF/TDF/WWVB (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
+- [ ] QPSK31/63 and PSKR (fldigi), FreeDV (SDRangel), HFDL and UAT (SDRangel, OpenWebRX+), VOR/ILS (SDRangel, SDR++), aviation SELCAL, Angel61 voice, end-of-train, GSC paging (SDRangel), radio clocks DCF77/MSF/TDF/WWVB (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
 - [ ] APRS 9600 baud (G3RUH) and satellite packet on the same AX.25 layer (SDRangel); APRS weather and telemetry as values (SDRangel); optional APRS-IS upload as an iGate, off by default.
 - [ ] AIS: NMEA forwarding to OpenCPN.
 - [ ] Constellations for M17 and the other digital decoders (SDR++); Meteor LRPT soft-symbol output (SDR++).

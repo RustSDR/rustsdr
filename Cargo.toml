@@ -32,6 +32,9 @@ opt-level = 3
 [profile.dev.package.sdr-ch-fsk]
 opt-level = 3
 
+[profile.dev.package.sdr-ch-psk]
+opt-level = 3
+
 [profile.dev.package.sdr-ch-atv]
 opt-level = 3
 

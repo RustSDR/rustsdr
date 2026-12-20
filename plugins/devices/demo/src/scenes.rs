@@ -295,6 +295,8 @@ pub fn all() -> Vec<Emitter> {
         navtex(),
         dsc_calls(),
         rtty(),
+        psk(14.071e6, 31.25, "CQ CQ de OZ1RST OZ1RST pse k\n"),
+        psk(14.0716e6, 62.5, "OZ7PSK de DL2ABC: tnx for the QSO, 73\n"),
         p25_conventional(),
         ysf_repeater(),
         dstar_repeater(),
@@ -1085,6 +1087,15 @@ fn rtty() -> Emitter {
             ),
         );
         (t.duration() + 4.0, vec![(0.0, t)])
+    })
+}
+
+/// PSK on 20 m, 1.0 and 1.6 kHz above the 14.070 MHz dial (USB).
+fn psk(hz: f64, baud: f64, text: &'static str) -> Emitter {
+    emitter(hz, 150.0, 0.01, move || {
+        let rate = 2_000.0;
+        let t = Track::am(rate, sdr_ch_psk::synth::bpsk(text, baud, rate));
+        (t.duration() + 3.0, vec![(0.0, t)])
     })
 }
 

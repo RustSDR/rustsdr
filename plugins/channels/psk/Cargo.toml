@@ -1,0 +1,15 @@
+[package]
+name = "sdr-ch-psk"
+description = "PSK31, PSK63 and PSK125 keyboard modes: every BPSK signal in the passband at once."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+num-complex.workspace = true
+serde_json.workspace = true

@@ -62,6 +62,7 @@ const DOCS: &[(&str, &str)] = &[
     ("pager", include_str!("../../../../docs/decoders/pager.md")),
     ("radar", include_str!("../../../../docs/decoders/radar.md")),
     ("remote_id", include_str!("../../../../docs/decoders/remote_id.md")),
+    ("psk", include_str!("../../../../docs/decoders/psk.md")),
     ("rtty", include_str!("../../../../docs/decoders/rtty.md")),
     ("sonde", include_str!("../../../../docs/decoders/sonde.md")),
     ("sarsat", include_str!("../../../../docs/decoders/sarsat.md")),
@@ -158,7 +159,7 @@ impl Card {
         match self.key() {
             "adsb" | "acars" | "vor" => "Aviation",
             "ais" | "navtex" | "dsc" | "stdc" | "sarsat" => "Marine",
-            "aprs" | "ft8" | "wspr" | "js8" | "rtty" | "cw" | "sstv" => "Amateur radio",
+            "aprs" | "ft8" | "wspr" | "js8" | "rtty" | "psk" | "cw" | "sstv" => "Amateur radio",
             "digital" | "tetra" | "dect" => "Digital voice",
             "dab" | "dvbt" | "drm" | "atv" => "Broadcast and TV",
             "ism" | "zwave" | "wmbus" | "zigbee" | "ble_adv" | "lora" => "Smart home, meters and mesh radio",

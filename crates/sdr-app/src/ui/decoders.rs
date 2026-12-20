@@ -114,6 +114,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 3_200.0,
     },
     DecoderDef {
+        id: "psk",
+        title: "PSK31 (keyboard chat)",
+        what: "Radio amateurs typing to each other live, letter by letter, in narrow signals about 60 Hz wide. Every PSK31, PSK63 and PSK125 signal in the passband is decoded at once, each on its own line with its audio frequency, so you see the whole band segment like a PSK reporter. Needs shortwave reception (an RTL-SDR in direct-sampling mode or with an upconverter) and an HF antenna.",
+        mode: Mode::Usb,
+        bandwidth_hz: 3_200.0,
+    },
+    DecoderDef {
         id: "wxsat",
         title: "Weather satellite pictures",
         what: "Pictures of the clouds straight from Russian Meteor-M weather satellites (LRPT) as they pass overhead, 3–4 times a day for about 10 minutes each. Use a V-dipole antenna outdoors: two 53 cm legs 120° apart, lying flat, the V opening towards the south. The older NOAA satellites (APT) are switched off; their mode is kept for recordings.",
@@ -548,6 +555,8 @@ pub(crate) struct DecoderState {
     /// RTTY text so far, and what the decoder found (speed, shift).
     pub text: String,
     pub status: String,
+    /// PSK: per signal (the decoder's id), its audio frequency, mode and text so far.
+    pub psk: BTreeMap<u64, (f64, String, String)>,
     /// SSTV and fax pictures, newest first, and the one shown.
     pub pics: VecDeque<Picture>,
     pub pic_sel: usize,
@@ -1251,6 +1260,21 @@ impl App {
                 );
                 return;
             }
+            "psk" => {
+                let line = st.psk.entry(p["ch"].as_u64().unwrap_or(0)).or_default();
+                line.0 = p["freq_hz"].as_f64().unwrap_or(0.0);
+                line.1 = p["mode"].as_str().unwrap_or("").into();
+                line.2.push_str(p["text"].as_str().unwrap_or(""));
+                if line.2.len() > 4_000 {
+                    let cut = line.2.ceil_char_boundary(line.2.len() - 3_000);
+                    line.2.drain(..cut);
+                }
+                // Ids only grow: keep the newest signals.
+                while st.psk.len() > 40 {
+                    st.psk.pop_first();
+                }
+                return;
+            }
             "navtex" => {
                 // Stations repeat their messages: keep the latest copy of each.
                 let key =
@@ -1568,6 +1592,7 @@ impl App {
                     "lora" => format!("{} nodes · {} messages", self.rig.dec.stations.len(), self.rig.dec.log.len()),
                     "vor" => vor_line(&self.rig.dec.vor.1),
                     "rtty" => format!("{} characters", self.rig.dec.text.len()),
+                    "psk" => format!("{} signals", self.rig.dec.psk.len()),
                     "sstv" => format!("{} pictures", self.rig.dec.pics.len()),
                     "dab" => format!("{} stations", self.rig.dec.dab["ensemble"]["services"].as_array().map_or(0, Vec::len)),
                     "drm" => self.rig.dec.drm["station"]["label"].as_str().filter(|s| !s.is_empty()).map_or_else(|| "searching…".into(), |l| l.to_string()),
@@ -2037,6 +2062,7 @@ impl App {
                 st.wx_show = None;
                 st.wx_tex = None;
                 st.text.clear();
+                st.psk.clear();
                 st.pics.clear();
             }
             if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc" | "sarsat")
@@ -2288,6 +2314,26 @@ impl App {
                 .show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(&st.text).monospace()).wrap());
                 });
+            return;
+        }
+        if id == "psk" {
+            if st.psk.is_empty() {
+                ui.label(RichText::new("Searching for PSK signals…").color(theme::TEXT_DIM));
+            }
+            let mut rows: Vec<_> = st.psk.values().collect();
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                for (hz, mode, text) in rows {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{hz:>6.0} Hz {mode:<8}")).monospace().color(theme::TEXT_DIM))
+                            .on_hover_text("Audio frequency of the signal (USB) and its speed, found automatically");
+                        // The newest text, on one line.
+                        let flat = text.replace(['\r', '\n'], " ");
+                        let tail = &flat[flat.floor_char_boundary(flat.len().saturating_sub(160))..];
+                        ui.add(egui::Label::new(RichText::new(tail).monospace()).truncate());
+                    });
+                }
+            });
             return;
         }
         // A JS8/FT8 line clicked: reply to that station.
