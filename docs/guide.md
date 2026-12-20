@@ -25,7 +25,7 @@ The rail on the left has the six areas:
 - **🔬 Identify**: what a signal is (measure it, likely matches, ask the AI) and the signal database.
 - **🛡 Survey**: what is around you (🔎 Room, 📌 Places, 📶 Band monitor, 💻 This computer).
 - **🗺 Map**: where things are (aircraft, ships, stations, balloons, drones, your GPS fix) and the satellites.
-- **Tools**: passive radar, transcripts, the antenna calculator, the schedule and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail.
+- **Tools**: passive radar, transcripts, the antenna calculator, the schedule, the flowgraph and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail.
 
 Clicking Listen or Decode again hides the side panel. Views open as tabs above the main area, under a strip
 of the spectrum; ⬈ *Pop out* puts one in its own window. Calibrating the radio (FM stations, a known signal,
@@ -131,6 +131,28 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   newest tune, sample rate and device settings); if opening a radio fails meanwhile, the sweep keeps
   it. Switching source removes the old source's receivers and decoders. An RTL-SDR's bias tee is
   switched off when it opens and when it closes.
+
+### 🔀 Flowgraph
+
+Build your own receiver from blocks, the way GNU Radio does, and run it on a receiver (🔀 Flowgraph in the rail).
+
+- **Blocks:** pick one in the palette on the left: Receiver IQ (the source), filters, AM and FM
+  demodulators, AGC, squelch, AFSK tones, math, clock recovery, binary slicer, NRZI, HDLC, Audio out,
+  Text out, and the Scope, Spectrum, Constellation and Eye probes.
+- **Wiring:** drag from an output dot to an input dot. Dots are coloured by what flows: complex IQ,
+  real samples, bits, or frames; only the same kind connects. Click an input dot to disconnect it.
+  Drag a block to move it; Delete or 🗑 removes the selected one.
+- **Parameters:** click a block to change its parameters on the right.
+- **Examples ⏷:** an NFM receiver that plays its audio, and AFSK1200 packet radio that lists AX.25
+  and APRS frames as text. **Open** and **Save** keep a graph as a JSON file.
+- **▶ Run on receiver:** the graph runs on the selected receiver's signal, as its decoder: another
+  decoder on that radio stops, the receiver's own sound is muted, and dragging the receiver retunes
+  the graph. While it runs, changes take effect at once. Probes draw inside their boxes, Text out
+  lines appear on the right.
+- **Receive-only:** there are no blocks that transmit.
+
+The same graph runs without the app: add a `flow` channel with the graph as its settings over REST
+or MCP. The design is in [specs/flowgraph.md](specs/flowgraph.md).
 
 ## Watching bands
 

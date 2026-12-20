@@ -118,6 +118,15 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Digital FPV from a ground station (RTP video and MAVLink), only if wanted.
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
 
+### Flowgraph (design and order in docs/specs/flowgraph.md)
+- [ ] Sync and demod blocks: the `wxsat` PSK and `packets` FSK demodulators into `sdr-dsp`; Costas, Symbol sync, FLL band-edge, complex AGC, IQ balance, Hilbert, FFT filter; Histogram and Bit-raster probes.
+- [ ] SigDigger estimators and inspectors: FAC and nonlinear baud estimators, x²/x⁴/x⁸ and cyclostationary spectra (also in the analyser); "Inspect in flowgraph" with CMA equaliser and symbol recorder.
+- [ ] Bits and FEC blocks: access-code correlator, descramblers, pack/unpack, differential decoding, Viterbi, Reed-Solomon, CRC-16/32, IL2P, Wpcr, Burst to PDU.
+- [ ] .grc import: YAML reader, id mapping table, parameter expression evaluator, placeholder report.
+- [ ] Files and time window: SigMF reader; "Run on marked signal" over IQ marked in the waterfall.
+- [ ] Long tail: FFT channel filter and polyphase channelizer, impairment blocks, drift and power inspectors, generic OFDM, wavelets, socket/ZeroMQ outputs, a per-instance sample-rate hook in `sdr-plugin-api`; blocks with two inputs (the engine lines up their lengths).
+- [ ] ⏸ Transmit blocks (modulators, encoders, radio sinks), only once transmit is opened, behind `sdr_core::tx::check`.
+
 ## 4. Devices and remote
 
 - [ ] An rtl_tcp "Share this radio" button in the app (today: `rustsdr rtl-tcp` or `rustsdr-node --rtl-tcp`).

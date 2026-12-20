@@ -349,7 +349,12 @@ impl Search {
 }
 
 pub(crate) fn plays_own_audio(id: &str) -> bool {
-    matches!(id, "atv" | "dab" | "drm" | "digital" | "tetra")
+    matches!(id, "atv" | "dab" | "drm" | "digital" | "tetra" | "flow")
+}
+
+/// A running decoder's name; the flowgraph (Tools) is not a card but counts as one.
+pub(crate) fn title(id: &str) -> &str {
+    def(id).map_or(if id == "flow" { "Flowgraph" } else { id }, |d| d.title)
 }
 
 /// A 433/868 MHz device and its last readings.
@@ -854,7 +859,7 @@ impl App {
             st.trunk.voice_added(id);
             return;
         }
-        let mine = st.running == Some(def(plugin).map_or("", |d| d.id));
+        let mine = st.running == Some(plugin);
         if mine && st.channel.is_none() {
             st.channel = Some(id);
         } else if mine && st.extra_pending > 0 {

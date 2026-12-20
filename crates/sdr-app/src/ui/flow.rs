@@ -1,0 +1,412 @@
+//! The Flowgraph tab: build a GNU Radio-style graph of DSP blocks on a canvas and run it on the
+//! selected receiver, where it counts as that receiver's decoder (the `flow` channel plugin).
+//! Probes draw inside their own boxes; Text out lines list on the right.
+
+use super::theme;
+use crate::app::App;
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
+use sdr_ch_flow::{BlockSpec, GROUPS, Graph, KINDS, Kind, PortType, kind_of};
+use sdr_core::Command;
+use serde_json::Value;
+use std::collections::{BTreeMap, VecDeque};
+
+#[derive(Default)]
+pub(crate) struct FlowView {
+    pub(crate) open: bool,
+    graph: Graph,
+    selected: Option<String>,
+    /// How far the canvas is panned (drag the background).
+    pan: Vec2,
+    /// An edge being dragged from (block, output port).
+    wire: Option<(String, usize)>,
+    /// The graph the running channel has, to send changes on.
+    sent: Option<Graph>,
+    /// Latest `flow_probe` payload per probe block, and Text out lines (newest first).
+    probes: BTreeMap<String, Value>,
+    texts: VecDeque<String>,
+}
+
+const BOX: Vec2 = vec2(130.0, 44.0);
+const PROBE_BOX: Vec2 = vec2(170.0, 110.0);
+const TEXT_MAX: usize = 500;
+
+fn port_color(t: PortType) -> Color32 {
+    match t {
+        PortType::Complex => theme::ACCENT,
+        PortType::Real => theme::GOOD,
+        PortType::Bytes => theme::WARN,
+        PortType::Packets => Color32::from_rgb(190, 140, 255),
+    }
+}
+
+fn is_probe(k: &Kind) -> bool {
+    k.group == "Probes"
+}
+
+/// A block's box on the canvas, `origin` being the canvas's top left.
+fn block_rect(b: &BlockSpec, origin: Pos2) -> Rect {
+    let size = if kind_of(&b.kind).is_some_and(is_probe) { PROBE_BOX } else { BOX };
+    Rect::from_min_size(origin + vec2(b.pos[0], b.pos[1]), size)
+}
+
+/// Where port `i` of `n` sits on the left (inputs) or right (outputs) edge.
+fn port_pos(r: Rect, i: usize, n: usize, output: bool) -> Pos2 {
+    let y = r.top() + r.height() * (i as f32 + 1.0) / (n as f32 + 1.0);
+    pos2(if output { r.right() } else { r.left() }, y)
+}
+
+fn wire(p: &egui::Painter, a: Pos2, b: Pos2, color: Color32) {
+    let dx = ((b.x - a.x).abs() / 2.0).max(30.0);
+    let pts = [a, a + vec2(dx, 0.0), b - vec2(dx, 0.0), b];
+    p.add(egui::epaint::CubicBezierShape::from_points_stroke(pts, false, Color32::TRANSPARENT, Stroke::new(2.0, color)));
+}
+
+impl FlowView {
+    pub(crate) fn on_event(&mut self, kind: &str, p: Value) {
+        let block = p["block"].as_str().unwrap_or_default().to_string();
+        if kind == "flow_probe" {
+            self.probes.insert(block, p);
+        } else if let Some(t) = p["text"].as_str() {
+            self.texts.push_front(format!("{block}: {t}"));
+            self.texts.truncate(TEXT_MAX);
+        }
+    }
+
+    fn load(&mut self, g: Graph) {
+        self.graph = g;
+        self.selected = None;
+        self.pan = Vec2::ZERO;
+        self.probes.clear();
+    }
+
+    /// A new block of `kind` below the others, with the kind's name and a number as its id.
+    fn add(&mut self, kind: &Kind) {
+        let id = (1..).map(|n| format!("{}{n}", kind.id)).find(|id| !self.graph.blocks.iter().any(|b| &b.id == id)).unwrap_or_default();
+        let y = self.graph.blocks.iter().map(|b| b.pos[1]).fold(-60.0, f32::max) + 70.0;
+        self.graph.blocks.push(BlockSpec { id: id.clone(), kind: kind.id.into(), pos: [20.0, y.max(20.0)], ..Default::default() });
+        self.selected = Some(id);
+    }
+
+    fn delete(&mut self, id: &str) {
+        self.graph.blocks.retain(|b| b.id != id);
+        self.graph.edges.retain(|e| e.0 != id && e.2 != id);
+        self.probes.remove(id);
+        self.selected = None;
+    }
+}
+
+impl App {
+    pub(crate) fn flow_frame(&mut self, ctx: &egui::Context) {
+        if self.running_flow() && self.flow.sent.as_ref() != Some(&self.flow.graph) && sdr_ch_flow::check(&self.flow.graph).is_ok() {
+            // Live: parameters change in place, new wiring rebuilds the graph in the plugin.
+            if let Some(id) = self.rig.dec.channel {
+                let settings = serde_json::to_value(&self.flow.graph).unwrap_or_default();
+                self.rig.engine.send(Command::SetChannelSettings { id, settings });
+                self.flow.sent = Some(self.flow.graph.clone());
+            }
+        }
+        if !self.flow.open {
+            return;
+        }
+        let mut open = true;
+        self.managed_window(ctx, "flow", "🔀  Flowgraph", &mut open, [1100.0, 640.0], |app, ui| app.flow_body(ui));
+        if !open {
+            self.flow.open = false;
+        }
+    }
+
+    fn running_flow(&self) -> bool {
+        self.rig.dec.running == Some("flow")
+    }
+
+    /// Runs the graph on the selected receiver, as its decoder.
+    fn flow_run(&mut self) {
+        if let Err(e) = sdr_ch_flow::check(&self.flow.graph) {
+            self.error(format!("The flowgraph cannot run: {e}"));
+            return;
+        }
+        self.claim_radio("flow");
+        if self.rig.dec.running.is_some() {
+            self.stop_decoder();
+        }
+        let Some(c) = self.selected_channel() else {
+            self.add_vfo(0.0);
+            self.toast("Added a receiver; press Run again once it appears", false);
+            return;
+        };
+        let (vfo, offset_hz) = (c.id, c.offset_hz);
+        let settings = serde_json::to_value(&self.flow.graph).unwrap_or_default();
+        self.rig.engine.send(Command::AddChannel { plugin: "flow".into(), offset_hz, settings });
+        let st = &mut self.rig.dec;
+        (st.running, st.vfo, st.channel) = (Some("flow"), Some(vfo), None);
+        self.flow.sent = Some(self.flow.graph.clone());
+        self.flow.probes.clear();
+        self.flow.texts.clear();
+    }
+
+    fn flow_body(&mut self, ui: &mut egui::Ui) {
+        let check = sdr_ch_flow::check(&self.flow.graph);
+        ui.horizontal(|ui| {
+            let mut pick = None;
+            ui.menu_button("Examples ⏷", |ui| {
+                for (name, g) in sdr_ch_flow::examples() {
+                    if ui.button(name).clicked() {
+                        pick = Some(g);
+                        ui.close();
+                    }
+                }
+            });
+            if let Some(g) = pick {
+                self.flow.load(g);
+            }
+            if ui.button("📂 Open…").on_hover_text("Open a flowgraph saved as JSON").clicked() {
+                self.choose_file("Flowgraph", &["json"], |app, name, bytes| match serde_json::from_slice::<Graph>(&bytes) {
+                    Ok(g) => app.flow.load(g),
+                    Err(e) => app.error(format!("{name} is not a flowgraph: {e}")),
+                });
+            }
+            if ui.button("💾 Save…").on_hover_text("Save this flowgraph as JSON").clicked() {
+                let bytes = serde_json::to_vec_pretty(&self.flow.graph).unwrap_or_default();
+                self.save_as("flowgraph.json", &bytes);
+            }
+            if ui.button("🗋 New").on_hover_text("Start an empty graph").clicked() {
+                self.flow.load(Graph::default());
+            }
+            ui.separator();
+            if self.running_flow() {
+                if ui.button("⏹ Stop").clicked() {
+                    self.stop_decoder();
+                }
+                ui.label(RichText::new("Running on the selected receiver; changes apply as you make them").color(theme::GOOD));
+            } else {
+                let run = ui.add_enabled(check.is_ok() && !self.flow.graph.blocks.is_empty(), egui::Button::new("▶ Run on receiver"));
+                if run.on_hover_text("Run this graph on the selected receiver, as its decoder: drag the receiver to retune it").clicked() {
+                    self.flow_run();
+                }
+                let (text, color) = match &check {
+                    Err(e) if !self.flow.graph.blocks.is_empty() => (e.as_str(), theme::BAD),
+                    _ => ("Add blocks from the left; drag from an output dot to an input dot to connect, drag the background to pan", theme::TEXT_DIM),
+                };
+                ui.label(RichText::new(text).color(color));
+            }
+        });
+        ui.add_space(4.0);
+        let full = ui.available_rect_before_wrap();
+        let left = Rect::from_min_size(full.min, vec2(150.0, full.height()));
+        let right = Rect::from_min_max(pos2(full.right() - 250.0, full.top()), full.max);
+        let canvas = Rect::from_min_max(pos2(left.right() + 6.0, full.top()), pos2(right.left() - 6.0, full.bottom()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| self.flow_palette(ui));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(canvas), |ui| self.flow_canvas(ui, canvas));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| self.flow_params(ui));
+    }
+
+    fn flow_palette(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().id_salt("flow_palette").show(ui, |ui| {
+            for group in GROUPS {
+                ui.label(RichText::new(*group).small().color(theme::TEXT_DIM));
+                for k in KINDS.iter().filter(|k| k.group == *group) {
+                    if ui.add_sized([140.0, 20.0], egui::Button::new(k.name)).on_hover_text(k.help).clicked() {
+                        self.flow.add(k);
+                    }
+                }
+                ui.add_space(4.0);
+            }
+        });
+    }
+
+    fn flow_canvas(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let bg = ui.interact(rect, egui::Id::unique("flow_bg"), Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, theme::BG);
+        let f = &mut self.flow;
+        if bg.clicked() {
+            f.selected = None;
+        }
+        if bg.dragged() {
+            f.pan += bg.drag_delta();
+        }
+        let origin = rect.min + f.pan;
+        // Edges under the blocks.
+        for (from, op, to, ip) in &f.graph.edges {
+            let (Some(a), Some(b)) = (f.graph.blocks.iter().find(|b| &b.id == from), f.graph.blocks.iter().find(|b| &b.id == to)) else { continue };
+            let (Some(ka), Some(kb)) = (kind_of(&a.kind), kind_of(&b.kind)) else { continue };
+            let color = ka.outputs.get(*op).map_or(theme::BAD, |t| port_color(*t));
+            wire(&painter, port_pos(block_rect(a, origin), *op, ka.outputs.len(), true), port_pos(block_rect(b, origin), *ip, kb.inputs.len(), false), color);
+        }
+        let mut connect: Option<(String, usize, String, usize)> = None;
+        let mut disconnect = None;
+        for i in 0..f.graph.blocks.len() {
+            let b = &f.graph.blocks[i];
+            let Some(k) = kind_of(&b.kind) else { continue };
+            let r = block_rect(b, origin);
+            let resp = ui.interact(r, egui::Id::unique(("flow_block", &b.id)), Sense::click_and_drag());
+            let selected = f.selected.as_deref() == Some(b.id.as_str());
+            painter.rect_filled(r, 5.0, if selected { theme::HOVER } else { theme::RAISED });
+            painter.rect_stroke(r, 5.0, Stroke::new(1.0, if selected { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Inside);
+            painter.text(r.left_top() + vec2(8.0, 5.0), egui::Align2::LEFT_TOP, k.name, egui::FontId::proportional(13.0), theme::TEXT);
+            painter.text(r.left_top() + vec2(8.0, 22.0), egui::Align2::LEFT_TOP, &b.id, egui::FontId::proportional(11.0), theme::TEXT_FAINT);
+            if is_probe(k) {
+                let plot = Rect::from_min_max(r.left_top() + vec2(8.0, 38.0), r.right_bottom() - vec2(8.0, 6.0));
+                draw_probe(&painter, plot, f.probes.get(&b.id));
+            }
+            for (j, t) in k.inputs.iter().enumerate() {
+                let p = port_pos(r, j, k.inputs.len(), false);
+                painter.circle_filled(p, 5.0, port_color(*t));
+                let pr = ui.interact(Rect::from_center_size(p, Vec2::splat(14.0)), egui::Id::unique(("flow_in", &b.id, j)), Sense::click());
+                if pr.on_hover_text(format!("{} input; click to disconnect", t.name())).clicked() {
+                    disconnect = Some((b.id.clone(), j));
+                }
+            }
+            for (j, t) in k.outputs.iter().enumerate() {
+                let p = port_pos(r, j, k.outputs.len(), true);
+                painter.circle_filled(p, 5.0, port_color(*t));
+                let pr = ui.interact(Rect::from_center_size(p, Vec2::splat(14.0)), egui::Id::unique(("flow_out", &b.id, j)), Sense::drag());
+                if pr.drag_started() {
+                    f.wire = Some((b.id.clone(), j));
+                }
+                if pr.dragged() && let Some(to) = pr.interact_pointer_pos() {
+                    wire(&painter, p, to, port_color(*t));
+                }
+                if pr.drag_stopped()
+                    && let Some(at) = pr.interact_pointer_pos()
+                    && let Some((from, op)) = f.wire.take()
+                {
+                    // The input dot under the pointer, if any.
+                    connect = f.graph.blocks.iter().find_map(|d| {
+                        let kd = kind_of(&d.kind)?;
+                        let rd = block_rect(d, origin);
+                        (0..kd.inputs.len()).find(|&q| port_pos(rd, q, kd.inputs.len(), false).distance(at) < 10.0).map(|q| (from.clone(), op, d.id.clone(), q))
+                    });
+                }
+            }
+            if resp.clicked() || resp.drag_started() {
+                f.selected = Some(f.graph.blocks[i].id.clone());
+            }
+            if resp.dragged() {
+                let d = resp.drag_delta();
+                let b = &mut f.graph.blocks[i];
+                b.pos = [(b.pos[0] + d.x).max(0.0), (b.pos[1] + d.y).max(0.0)];
+            }
+        }
+        if let Some((to, ip)) = disconnect {
+            f.graph.edges.retain(|e| !(e.2 == to && e.3 == ip));
+        }
+        if let Some(e) = connect {
+            // A new edge replaces the one that fed that input.
+            f.graph.edges.retain(|x| !(x.2 == e.2 && x.3 == e.3));
+            f.graph.edges.push(e);
+        }
+        if let Some(id) = f.selected.clone()
+            && ui.input(|i| i.key_pressed(egui::Key::Delete))
+            && !ui.ctx().egui_wants_keyboard_input()
+        {
+            f.delete(&id);
+        }
+        if f.graph.blocks.is_empty() {
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Pick a block on the left, or load one of the Examples", egui::FontId::proportional(14.0), theme::TEXT_DIM);
+        }
+    }
+
+    fn flow_params(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().id_salt("flow_params").show(ui, |ui| {
+            let f = &mut self.flow;
+            let sel = f.selected.clone().and_then(|id| f.graph.blocks.iter().position(|b| b.id == id));
+            match sel {
+                Some(i) => {
+                    let b = &mut f.graph.blocks[i];
+                    let Some(k) = kind_of(&b.kind) else { return };
+                    theme::section(ui, k.name);
+                    ui.label(RichText::new(k.help).small().color(theme::TEXT_DIM));
+                    let ports = |ts: &[PortType]| ts.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ");
+                    ui.label(RichText::new(format!("In: {}  ·  Out: {}", ports(k.inputs), ports(k.outputs))).small().color(theme::TEXT_FAINT));
+                    egui::Grid::new("flow_param_grid").num_columns(2).show(ui, |ui| {
+                        for p in k.params {
+                            ui.label(p.label);
+                            if p.choices.is_empty() {
+                                let mut v = b.num(p.key);
+                                let speed = ((p.range.1 - p.range.0) / 2000.0).max(0.01);
+                                if ui.add(egui::DragValue::new(&mut v).range(p.range.0..=p.range.1).speed(speed)).changed() {
+                                    b.params.insert(p.key.into(), v.into());
+                                }
+                            } else {
+                                let mut c = b.choice(p.key);
+                                egui::ComboBox::from_id_salt(("flow_choice", p.key)).selected_text(p.choices[c]).show_ui(ui, |ui| {
+                                    for (n, name) in p.choices.iter().enumerate() {
+                                        ui.selectable_value(&mut c, n, *name);
+                                    }
+                                });
+                                if c != b.choice(p.key) {
+                                    b.params.insert(p.key.into(), p.choices[c].into());
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let id = b.id.clone();
+                    if ui.button("🗑 Delete block").on_hover_text("Also the Delete key").clicked() {
+                        f.delete(&id);
+                    }
+                }
+                None => {
+                    theme::section(ui, "Block");
+                    ui.label(RichText::new("Click a block to see and change its parameters. While the graph runs they change live.").small().color(theme::TEXT_DIM));
+                }
+            }
+            if !f.texts.is_empty() || f.graph.blocks.iter().any(|b| b.kind == "text_out") {
+                theme::section(ui, "Text out");
+                if f.texts.is_empty() {
+                    ui.label(RichText::new("Nothing yet").small().color(theme::TEXT_DIM));
+                }
+                for t in &f.texts {
+                    ui.add(egui::Label::new(RichText::new(t).monospace().small()).wrap());
+                }
+            }
+        });
+    }
+}
+
+/// A probe's last update drawn into `r`: scope and spectrum as lines, constellation as dots, eye
+/// as two-symbol traces on top of each other.
+fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
+    p.rect_filled(r, 2.0, theme::BG);
+    let Some(v) = v else {
+        p.text(r.center(), egui::Align2::CENTER_CENTER, "no data yet", egui::FontId::proportional(10.0), theme::TEXT_FAINT);
+        return;
+    };
+    let pts = v["points"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let nums: Vec<f32> = pts.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect();
+    let stroke = Stroke::new(1.0, theme::GOOD);
+    let line = |ys: &[f32], lo: f32, hi: f32| -> Vec<Pos2> {
+        let span = (hi - lo).max(1e-9);
+        let n = (ys.len().max(2) - 1) as f32;
+        ys.iter().enumerate().map(|(i, y)| pos2(r.left() + r.width() * i as f32 / n, r.bottom() - r.height() * (y - lo) / span)).collect()
+    };
+    let peak = nums.iter().fold(1e-9f32, |m, v| m.max(v.abs()));
+    match v["probe"].as_str() {
+        Some("spectrum") => {
+            let (lo, hi) = nums.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+            p.line(line(&nums, lo, hi), stroke);
+        }
+        Some("constellation") => {
+            let iq: Vec<(f32, f32)> = pts.iter().filter_map(|x| Some((x[0].as_f64()? as f32, x[1].as_f64()? as f32))).collect();
+            let peak = iq.iter().fold(1e-9f32, |m, (i, q)| m.max(i.abs()).max(q.abs()));
+            let s = r.height().min(r.width()) / 2.0 / peak;
+            for (i, q) in iq {
+                p.circle_filled(r.center() + vec2(i * s, -q * s), 1.0, theme::GOOD);
+            }
+        }
+        Some("eye") => {
+            let sps = v["sps"].as_f64().unwrap_or(1.0).max(1.0);
+            let mut k = 0.0;
+            while (k + 2.0 * sps) as usize <= nums.len() {
+                let trace = &nums[k as usize..(k + 2.0 * sps) as usize];
+                p.line(line(trace, -peak, peak), Stroke::new(1.0, theme::GOOD.gamma_multiply(0.5)));
+                k += sps;
+            }
+        }
+        _ => {
+            p.line(line(&nums, -peak, peak), stroke);
+        }
+    }
+}

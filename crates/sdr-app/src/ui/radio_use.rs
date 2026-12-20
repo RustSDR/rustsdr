@@ -26,7 +26,7 @@ impl App {
     pub(crate) fn radio_users(&self) -> Vec<(&'static str, String)> {
         let mut u: Vec<(&'static str, String)> = Vec::new();
         if let Some(id) = self.rig.dec.running {
-            u.push((id, super::decoders::def(id).map_or(id, |d| d.title).to_string()));
+            u.push((id, super::decoders::title(id).to_string()));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {

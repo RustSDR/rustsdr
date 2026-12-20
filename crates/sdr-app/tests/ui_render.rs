@@ -3017,3 +3017,23 @@ fn every_decoder_decodes_on_the_demo_radio() {
     let failed: Vec<&str> = report.iter().zip(&ids).filter(|(r, _)| !r.1).map(|(_, id)| *id).collect();
     assert!(failed.is_empty(), "decoded nothing: {failed:?}");
 }
+
+/// Flowgraph: the NFM example loads from Examples and runs on the demo's receiver as its decoder,
+/// with live probe updates; Stop lets the radio go.
+#[test]
+fn flowgraph_runs_the_nfm_example_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    open_tool(&mut h, "🔀 Flowgraph");
+    h.get_by_label("Examples ⏷").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("NFM receiver to audio").is_some()), "no NFM example");
+    h.get_by_label("NFM receiver to audio").click();
+    run_for(&mut h, 200);
+    h.get_by_label("▶ Run on receiver").click();
+    assert!(wait_until(&mut h, |h| h.state().decoder_running() == Some("flow")), "the flowgraph did not start");
+    assert!(wait_until(&mut h, |h| h.state().event_kinds().get("flow_probe").is_some_and(|k| k.0 >= 2)), "no probe updates");
+    run_for(&mut h, 300);
+    save(&mut h, "flowgraph_nfm");
+    h.get_by_label("⏹ Stop").click();
+    assert!(wait_until(&mut h, |h| h.state().decoder_running().is_none()), "the flowgraph did not stop");
+}

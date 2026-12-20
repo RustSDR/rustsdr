@@ -348,6 +348,7 @@ pub struct App {
     pub(crate) radar: crate::ui::radar::Radar,
     pub(crate) antenna: crate::ui::antenna::Antenna,
     pub(crate) schedule: crate::ui::schedule::Schedule,
+    pub(crate) flow: crate::ui::flow::FlowView,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sigid: crate::ui::sigid::SigId,
         pub(crate) space_weather: crate::ui::spaceweather::SpaceWeather,
@@ -531,6 +532,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             radar: Default::default(),
             antenna: Default::default(),
+            flow: Default::default(),
             schedule: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             sigid: Default::default(),
@@ -1051,7 +1053,7 @@ impl App {
                 self.on_analyser_added(id)
             }
             Event::ChannelAdded { id, plugin, .. }
-                if crate::ui::decoders::def(&plugin).is_some() =>
+                if plugin == "flow" || crate::ui::decoders::def(&plugin).is_some() =>
             {
                 self.on_decoder_added(id, &plugin)
             }
@@ -1176,6 +1178,7 @@ impl App {
                 }
             }
             Event::Plugin(p) if p.kind == "aircraft" => self.on_aircraft(&p.payload),
+            Event::Plugin(p) if p.kind.starts_with("flow_") => self.flow.on_event(&p.kind, p.payload),
             Event::Plugin(p) if p.kind == "analysis" => self.on_analysis(p.source, p.payload),
             Event::Plugin(p) if p.kind == "analysis_iq" => self.on_analysis_iq(p.source, p.payload),
             Event::Plugin(p) if p.kind == "analysis_timeout" => self.on_analysis_timeout(p.source),
@@ -1595,7 +1598,7 @@ impl App {
             }
             if let Some(id) = self.decoder_muting_selected() {
                 // A decoder is receiving here: don't imply the user is listening to analog NFM.
-                let title = crate::ui::decoders::def(id).map_or(id, |d| d.title);
+                let title = crate::ui::decoders::title(id);
                 ui.label(RichText::new("Decoding").strong().color(theme::GOOD).size(15.0)).on_hover_text(format!("{title} is receiving on this frequency.\nThe raw analog sound is muted while it runs; click the speaker (or press M) to hear it anyway."));
             } else if let Some(c) = self.selected_channel() {
                 let (id, mut s, col) = (c.id, c.settings.clone(), c.color);
@@ -3621,6 +3624,7 @@ impl eframe::App for App {
         self.decoded_window(&ctx);
         self.antenna_frame(&ctx);
         self.schedule_frame(&ctx);
+        self.flow_frame(&ctx);
         self.decoder_page_window(&ctx);
         self.directory_window(&ctx);
         self.drones_window(&ctx);
