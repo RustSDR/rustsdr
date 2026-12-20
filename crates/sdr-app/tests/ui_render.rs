@@ -1797,7 +1797,7 @@ fn dect_card_on_the_demo() {
 fn trunked_call_followed_on_the_demo() {
     use egui_kittest::kittest::Queryable;
     const CARD: &str = "Start Digital voice and speech (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)";
-    let mut h = harness(Some("demo"));
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0)); // the followed call sits below the card
     assert!(
         wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
         "demo did not open"
@@ -1875,7 +1875,7 @@ fn aircraft_instruments_on_the_demo() {
 fn p25_phase2_call_followed_on_the_demo() {
     use egui_kittest::kittest::Queryable;
     const CARD: &str = "Start Digital voice and speech (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)";
-    let mut h = harness(Some("demo"));
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0)); // the followed call sits below the card
     assert!(
         wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
         "demo did not open"

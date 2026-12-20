@@ -599,6 +599,16 @@
   ]
  },
  {
+  "decoder": "sarsat",
+  "bands": [
+   {
+    "label": "406.031 MHz · all first-generation channels",
+    "hz": 406031000,
+    "about": "Hears beacons on 406.022–406.040 MHz at once"
+   }
+  ]
+ },
+ {
   "decoder": "sonde",
   "bands": [
    {

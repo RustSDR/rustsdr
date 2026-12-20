@@ -184,6 +184,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 12_500.0,
     },
     DecoderDef {
+        id: "sarsat",
+        title: "Distress beacons (COSPAS-SARSAT 406 MHz)",
+        what: "Emergency beacons of ships (EPIRB), aircraft (ELT) and hikers (PLB) calling the rescue satellites on 406 MHz: the beacon's 15-character ID, its country, the kind of beacon and, from beacons with GPS, its position on the map (rounded to about 1 km). Self-tests are marked; real alerts are rare. First-generation beacons only.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 40_000.0,
+    },
+    DecoderDef {
         id: "pager",
         title: "Pagers (POCSAG / FLEX)",
         what: "Pager messages: numeric pages, text pages and tone alerts. POCSAG at 512, 1200 and 2400 baud and FLEX at 1600, 3200 and 6400 bit/s, all found automatically. Pagers still carry fire-brigade alerts, hospital calls and the radio amateur DAPNET network. Each message shows the pager address (capcode). FLEX decoding is new and not yet checked against a real network.",
@@ -1248,6 +1255,22 @@ impl App {
                 }
                 st.log.push_front((now, text, p));
             }
+            "sarsat" => {
+                let id = p["hex_id"].as_str().unwrap_or("?").to_string();
+                let what = format!(
+                    "{} · country {} · {}{}",
+                    p["protocol"].as_str().unwrap_or(""),
+                    p["country"],
+                    if p["self_test"] == true { "self-test" } else { "ALERT" },
+                    if p["bch2_ok"] == false { " · second check failed" } else { "" }
+                );
+                if let (Some(la), Some(lo)) = (p["lat"].as_f64(), p["lon"].as_f64()) {
+                    let s = st.stations.entry(format!("beacon {id}")).or_insert_with(|| Station::new(id.clone(), "beacon", now));
+                    (s.lat, s.lon, s.seen, s.comment) = (Some(la), Some(lo), now, what.clone());
+                    s.count += 1;
+                }
+                st.log.push_front((now, format!("{id}  {what}"), p));
+            }
             "dtmf" => st.log.push_front((
                 now,
                 format!("DTMF      {}", p["digits"].as_str().unwrap_or("")),
@@ -1942,7 +1965,7 @@ impl App {
                 st.text.clear();
                 st.pics.clear();
             }
-            if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc")
+            if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc" | "sarsat")
                 && ui
                     .button("Show on the map")
                     .on_hover_text("Open the map with every station that sent its position")
@@ -2428,6 +2451,8 @@ impl App {
                         "Listening… a GSM cell reports about once a second. Columns: channel, offset, ppm, base station code, network, area, cell."
                     } else if id == "dsc" {
                         "Listening… ships call each other and coast stations now and then; distress alerts are rare and show their position on the map."
+                    } else if id == "sarsat" {
+                        "Listening… a beacon sends a half-second burst every 50 s when on, or one burst for a self-test. Most days there is nothing to hear."
                     } else if id == "lora" {
                         "Listening… mesh nodes send node info every few hours and positions every 15–30 min; messages whenever someone writes. LoRa APRS stations send every few minutes."
                     } else {

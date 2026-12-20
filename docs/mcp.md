@@ -109,7 +109,7 @@ One line per app function and how an assistant reaches it. Kept in step as featu
 | Identify a signal against the Signal ID Wiki | `identify_signal` |
 | Who is a DMR / NXDN radio ID | `radioid_lookup` |
 | Who is licensed on a frequency | `licence_lookup` |
-| Every decoder (ADS-B, AIS, ACARS, pagers, DMR/P25/NXDN/YSF/D-Star/M17, DAB, DECT, GNSS, TETRA, STD-C, GSM, DRM, radiosonde, SCA, SSTV, LoRa…) | `list_decoders`, `start_decoder`, `stop_decoder`, `read_events` |
+| Every decoder (ADS-B, AIS, ACARS, pagers, DMR/P25/NXDN/YSF/D-Star/M17, DAB, DECT, GNSS, TETRA, STD-C, GSM, DRM, radiosonde, 406 MHz beacons, SCA, SSTV, LoRa…) | `list_decoders`, `start_decoder`, `stop_decoder`, `read_events` |
 | Record raw IQ, and replay it | `start_recording`, then `open_device driver=file` |
 | Passive radar on a two-receiver recording | `passive_radar` |
 | Wideband sweep (rtl_power) | `start_sweep` |

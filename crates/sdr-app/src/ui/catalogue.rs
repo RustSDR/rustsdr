@@ -64,6 +64,7 @@ const DOCS: &[(&str, &str)] = &[
     ("remote_id", include_str!("../../../../docs/decoders/remote_id.md")),
     ("rtty", include_str!("../../../../docs/decoders/rtty.md")),
     ("sonde", include_str!("../../../../docs/decoders/sonde.md")),
+    ("sarsat", include_str!("../../../../docs/decoders/sarsat.md")),
     ("sstv", include_str!("../../../../docs/decoders/sstv.md")),
     ("stdc", include_str!("../../../../docs/decoders/stdc.md")),
     ("tetra", include_str!("../../../../docs/decoders/tetra.md")),
@@ -155,7 +156,7 @@ impl Card {
     pub(crate) fn group(self) -> &'static str {
         match self.key() {
             "adsb" | "acars" => "Aviation",
-            "ais" | "navtex" | "dsc" | "stdc" => "Marine",
+            "ais" | "navtex" | "dsc" | "stdc" | "sarsat" => "Marine",
             "aprs" | "ft8" | "wspr" | "js8" | "rtty" | "cw" | "sstv" => "Amateur radio",
             "digital" | "tetra" | "dect" => "Digital voice",
             "dab" | "dvbt" | "drm" | "atv" => "Broadcast and TV",

@@ -1200,6 +1200,7 @@ impl App {
                         | "dsc"
                         | "ais"
                         | "sonde"
+                        | "sarsat"
                         | "gnss"
                         | "stdc"
                         | "ft8"

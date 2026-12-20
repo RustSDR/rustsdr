@@ -15,7 +15,7 @@ Chrome or Edge.
 | | |
 |---|---|
 | **Listen** | WFM with stereo and RDS, NFM, AM, SSB, CW · several receivers per radio · recording · speech-to-text transcripts |
-| **Decode** | Digital voice (DMR, P25, NXDN, D-Star, YSF, M17) with trunk following · aircraft (ADS-B, ACARS) · ships (AIS) · pagers · APRS · DAB+ and DRM radio · weather satellites · radiosondes · GPS/Galileo position · TETRA · DECT · GSM cell info · Inmarsat-C · LoRa/Meshtastic and LoRa APRS · ISM sensors · JS8, FT8 and WSPR |
+| **Decode** | Digital voice (DMR, P25, NXDN, D-Star, YSF, M17) with trunk following · aircraft (ADS-B, ACARS) · ships (AIS) · pagers · APRS · DAB+ and DRM radio · weather satellites · radiosondes · 406 MHz distress beacons · GPS/Galileo position · TETRA · DECT · GSM cell info · Inmarsat-C · LoRa/Meshtastic and LoRa APRS · ISM sensors · JS8, FT8 and WSPR |
 | **Watch** | 🛡 Survey › 📶 Band monitor: live or swept bands, signal log, rings view, overnight watch · 🔎 Room: find unknown transmitters in a room, compare with a saved normal, what your computer gives off · drone links and Remote ID |
 | **Identify** | The Identify tab: measure a signal and match it against the Signal Identification Wiki database, and the AI when nothing matches · official licence registers · harmonics and spurs grouped under their source |
 | **Space** | 🌍 Satellite passes, Doppler tracking, alarms · weather pictures · space weather |
@@ -82,7 +82,7 @@ The code follows clean architecture: dependencies point inward, from the app to 
 | `sdr-catalog` | Presets as JSON: the built-in `config/*.json` documents merged with the user's own files by key |
 | `sdr-rigctl` | gqrx-compatible rigctl server (lines over 1 KiB and HTTP requests are dropped) |
 | `plugins/devices/file` | IQ file playback: WAV, raw cu8/cs8/cs16/cf32; reads SDR++/gqrx file names |
-| `plugins/devices/demo` | Demo radio: tunes 100 kHz–6 GHz and generates FM, airband, Morse, RTTY, NAVTEX, DSC, JS8, FT8, WSPR, APRS, pagers (POCSAG/FLEX), DTMF/selcall, DMR, dPMR, P25, trunked DMR/Capacity Plus/P25 sites, YSF, D-Star, M17, ISM, ADS-B, ACARS/VDL2, AIS, LoRa, APT, amateur-TV (1255 MHz test card), drone links (FPV video on 5658 MHz, OFDM on 5.8 GHz, FHSS at 2.44 GHz, LoRa control at 867.5 MHz), SSTV, weather fax, a DAB ensemble (block 5A), a DRM shortwave station (3965 kHz), an Inmarsat STD-C EGC broadcast (1537.70 MHz), radiosondes, a TETRA cell, DECT bases, GNSS satellites and a GSM cell in real time |
+| `plugins/devices/demo` | Demo radio: tunes 100 kHz–6 GHz and generates FM, airband, Morse, RTTY, NAVTEX, DSC, JS8, FT8, WSPR, APRS, pagers (POCSAG/FLEX), DTMF/selcall, DMR, dPMR, P25, trunked DMR/Capacity Plus/P25 sites, YSF, D-Star, M17, ISM, ADS-B, ACARS/VDL2, AIS, LoRa, APT, amateur-TV (1255 MHz test card), drone links (FPV video on 5658 MHz, OFDM on 5.8 GHz, FHSS at 2.44 GHz, LoRa control at 867.5 MHz), SSTV, weather fax, a DAB ensemble (block 5A), a DRM shortwave station (3965 kHz), an Inmarsat STD-C EGC broadcast (1537.70 MHz), radiosondes, a 406 MHz distress beacon, a TETRA cell, DECT bases, GNSS satellites and a GSM cell in real time |
 | `plugins/channels/radio` | WFM (stereo, RDS, 67/92 kHz SCA subcarrier with MPX view), NFM, AM, DSB, USB, LSB, CW demodulator |
 | `plugins/channels/fsk` | RTTY (auto baud/shift/polarity), NAVTEX (SITOR-B FEC), DSC (VHF channel 70 and MF/HF) |
 | `adapters/audio` | Sound output (cpal; WebAudio in the browser) |

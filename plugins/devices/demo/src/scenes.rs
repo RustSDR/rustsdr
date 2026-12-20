@@ -319,6 +319,7 @@ pub fn all() -> Vec<Emitter> {
     v.push(sonde());
     v.push(dfm_sonde());
     v.push(m10_sonde());
+    v.push(distress_beacon());
     v.push(gsm_cell());
     v.push(tetra_cell());
     v.push(room_bug(142.35e6, 0.02));
@@ -1662,6 +1663,16 @@ fn sonde() -> Emitter {
             bursts.push((t, Track::fm(rate, freq)));
         }
         (30.0, bursts)
+    })
+}
+
+/// A 406 MHz personal locator beacon on 406.028 MHz pressing its self-test every 10 s (a real one
+/// sends one burst per press), with a GPS position in Copenhagen.
+fn distress_beacon() -> Emitter {
+    emitter(406.028e6, 2e3, 0.05, || {
+        let rate = 48_000.0;
+        let bits = sdr_ch_sarsat::synth::self_test_plb(55.6761, 12.5683);
+        (10.0, vec![(2.0, Track::fm(rate, sdr_ch_sarsat::synth::freq(&bits, rate)))])
     })
 }
 

@@ -5067,6 +5067,7 @@ dependencies = [
  "sdr-ch-packets",
  "sdr-ch-pager",
  "sdr-ch-radio",
+ "sdr-ch-sarsat",
  "sdr-ch-sonde",
  "sdr-ch-sstv",
  "sdr-ch-stdc",
@@ -5420,6 +5421,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-ch-sarsat"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "rustfft",
+ "sdr-core",
+ "sdr-dsp",
+ "sdr-plugin-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sdr-ch-sonde"
 version = "0.1.0"
 dependencies = [
@@ -5557,6 +5571,7 @@ dependencies = [
  "sdr-ch-packets",
  "sdr-ch-pager",
  "sdr-ch-radio",
+ "sdr-ch-sarsat",
  "sdr-ch-sonde",
  "sdr-ch-sstv",
  "sdr-ch-stdc",
@@ -5842,6 +5857,7 @@ dependencies = [
  "sdr-ch-packets",
  "sdr-ch-pager",
  "sdr-ch-radio",
+ "sdr-ch-sarsat",
  "sdr-ch-sonde",
  "sdr-ch-sstv",
  "sdr-ch-stdc",

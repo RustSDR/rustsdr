@@ -12,6 +12,7 @@ Background pages for every decoder and signal tool in RustSDR: what the signal i
 - [Ships (AIS)](ais.md): ship names, positions and courses on a map.
 - [NAVTEX](navtex.md): navigation and weather warnings for ships, on 518 and 490 kHz.
 - [DSC](dsc.md): digital calls between ships and coast stations, including distress alerts.
+- [Distress beacons (COSPAS-SARSAT)](sarsat.md): emergency beacons of ships, aircraft and hikers on 406 MHz, with their identity and position.
 - [Inmarsat STD-C EGC](stdc.md): maritime safety broadcasts from satellites on 1.54 GHz.
 
 ## Amateur radio

@@ -37,6 +37,7 @@ pub fn registry(files: FileDevices) -> Registry {
     sdr_ch_dect::register(&mut reg);
     sdr_ch_dvbt::register(&mut reg);
     sdr_ch_sonde::register(&mut reg);
+    sdr_ch_sarsat::register(&mut reg);
     sdr_ch_gsm::register(&mut reg);
     sdr_ch_drm::register(&mut reg);
     sdr_ch_gnss::register(&mut reg);

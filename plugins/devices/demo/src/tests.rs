@@ -478,6 +478,16 @@ fn ais_ships() {
 }
 
 #[test]
+fn distress_beacon_self_test() {
+    let rate = 2_048_000.0;
+    let ev = decode(sdr_ch_sarsat::register, "sarsat", Value::Null, rate, &tuned(406.031e6, rate, 0.0, 4.0));
+    let b = of_kind(&ev, "sarsat");
+    assert!(!b.is_empty(), "no beacon decoded: {ev:?}");
+    assert_eq!((b[0]["self_test"].as_bool(), b[0]["country"].as_u64()), (Some(true), Some(219)), "{b:?}");
+    assert_eq!((b[0]["lat"].as_f64(), b[0]["lon"].as_f64()), (Some(55.68), Some(12.57)), "{b:?}");
+}
+
+#[test]
 fn sonde_balloon() {
     let rate = 2_048_000.0;
     let ev = decode(
