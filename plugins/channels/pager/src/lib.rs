@@ -52,8 +52,8 @@ impl Default for Settings {
 pub struct Page {
     pub protocol: String,
     pub baud: u32,
-    /// Capcode: 18 address bits × 8 + frame number.
-    pub address: u32,
+    /// Capcode. POCSAG: 18 address bits × 8 + frame number.
+    pub address: u64,
     pub function: u8,
     /// numeric, alpha or tone.
     pub kind: String,
@@ -142,6 +142,41 @@ fn alpha(data: &[u32]) -> String {
         }
     }
     s.trim_end_matches(['\0', '\x03', '\x04']).to_string()
+}
+
+/// Numeric or alpha: function 0 means numeric and the others alpha, but some networks misuse
+/// the function bits. Like multimon-ng `pocsag.c`, each reading gets a content score and below 20
+/// counts as unsure; the other reading wins only if the function's reading is unsure and it is not.
+fn guess(function: u8, num: String, alp: String) -> (&'static str, String) {
+    let n: i32 = num
+        .chars()
+        .enumerate()
+        .map(|(i, c)| match c {
+            'U' => -10,
+            '(' | ')' => -5,
+            ' ' | '*' | '-' => -2,
+            _ if i < 10 => 5,
+            _ => 0,
+        })
+        .sum();
+    let a: i32 = alp
+        .chars()
+        .map(|c| match c {
+            '\x01'..='\x1F' | '\x7F' => -5,
+            '!'..='/' | ':'..='@' | '['..='`' | '{'..='~' => -2,
+            _ => 1,
+        })
+        .sum();
+    let numeric = if function == 0 {
+        n >= 20 || a < 20
+    } else {
+        n >= 20 && a < 20
+    };
+    if numeric {
+        ("numeric", num)
+    } else {
+        ("alpha", alp)
+    }
 }
 
 struct Msg {
@@ -352,6 +387,23 @@ impl RxChannel for Pager {
         self.dec.process(iq, &mut self.iq);
         self.audio.clear();
         self.fm.process(&self.iq, &mut self.audio);
+        self.decode_audio(out);
+    }
+
+    fn settings(&self) -> Value {
+        serde_json::to_value(&self.settings).unwrap_or_default()
+    }
+
+    fn set_settings(&mut self, settings: Value) -> Result<()> {
+        self.settings =
+            serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))?;
+        Ok(())
+    }
+}
+
+impl Pager {
+    /// Decodes `self.audio`: FM-demodulated samples at the channel rate.
+    fn decode_audio(&mut self, out: &mut ChannelOutput) {
         let s = &self.settings;
         let mut done = Vec::new();
         for rx in self
@@ -365,26 +417,21 @@ impl RxChannel for Pager {
                 }
             }
             for m in done.drain(..) {
-                let kind = match (m.data.is_empty() && !m.truncated, m.function) {
-                    (true, _) => "tone",
-                    (false, 0) => "numeric",
-                    _ => "alpha",
+                let (kind, mut text) = if m.data.is_empty() && !m.truncated {
+                    ("tone", String::new())
+                } else {
+                    guess(m.function, numeric(&m.data), alpha(&m.data))
                 };
                 if kind == "tone" && !s.show_tone_only {
                     continue;
                 }
-                let mut text = match kind {
-                    "numeric" => numeric(&m.data),
-                    "alpha" => alpha(&m.data),
-                    _ => String::new(),
-                };
                 if m.truncated {
                     text += TRUNCATED;
                 }
                 let page = Page {
                     protocol: "POCSAG".into(),
                     baud: rx.baud,
-                    address: m.address,
+                    address: m.address.into(),
                     function: m.function,
                     kind: kind.into(),
                     text,
@@ -404,16 +451,6 @@ impl RxChannel for Pager {
                 }
             }
         }
-    }
-
-    fn settings(&self) -> Value {
-        serde_json::to_value(&self.settings).unwrap_or_default()
-    }
-
-    fn set_settings(&mut self, settings: Value) -> Result<()> {
-        self.settings =
-            serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))?;
-        Ok(())
     }
 }
 
@@ -665,6 +702,27 @@ mod tests {
     }
 
     #[test]
+    fn content_overrides_misused_function_bits() {
+        let msgs = [
+            (8_001, message(8_001, 3, "5551234", true)),
+            (8_002, message(8_002, 0, ALPHA, false)),
+            (8_003, message(8_003, 2, "Hi", false)),
+        ];
+        let p = decode(
+            &modulate(&transmission(&msgs, &|_| 0), 1200.0, false, 0.0, 0.2),
+            Value::Null,
+        );
+        let got: Vec<_> = p
+            .iter()
+            .map(|p| (p.kind.as_str(), p.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [("numeric", "5551234"), ("alpha", ALPHA), ("alpha", "Hi")]
+        );
+    }
+
+    #[test]
     fn settings_filter_baud_polarity_and_tone() {
         let msgs = [
             (8_001, message(8_001, 0, "123", true)),
@@ -679,6 +737,54 @@ mod tests {
         assert_eq!(p[0].text, "123");
         assert!(decode(&iq, serde_json::json!({"inverted": false})).is_empty());
         assert!(decode(&iq, serde_json::json!({"baud": 512})).is_empty());
+    }
+
+    /// A real recording: `RUSTSDR_PAGER_FILE` names a 16-bit mono WAV of FM-demodulated audio (as in
+    /// multimon-ng's samples, converted from FLAC) or a headerless cf32 IQ file (as in SigMF) at
+    /// `RUSTSDR_PAGER_RATE` (default 48000). Prints every page.
+    /// `RUSTSDR_PAGER_FILE=x.wav cargo test --release -p sdr-ch-pager real_pager_recording -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_pager_recording() {
+        let path = std::env::var("RUSTSDR_PAGER_FILE").expect("RUSTSDR_PAGER_FILE");
+        let raw = std::fs::read(&path).unwrap();
+        let mut out = ChannelOutput::default();
+        if path.ends_with(".wav") {
+            let rate = u32::from_le_bytes(raw[24..28].try_into().unwrap()) as f64;
+            let data = raw.windows(4).position(|w| w == b"data").unwrap() + 8;
+            let mut p = Pager::new(Settings::default(), rate);
+            p.audio = raw[data..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 8192.0)
+                .collect();
+            p.decode_audio(&mut out);
+        } else {
+            let rate = std::env::var("RUSTSDR_PAGER_RATE").map_or(48_000.0, |v| v.parse().unwrap());
+            let iq: Vec<Complex32> = raw
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| {
+                    let f = |i: usize| f32::from_le_bytes(c[i..i + 4].try_into().unwrap());
+                    Complex32::new(f(0), f(4))
+                })
+                .collect();
+            let mut ch = PagerPlugin.create(Value::Null, rate).unwrap();
+            for chunk in iq.chunks(4096) {
+                ch.process(chunk, &mut out);
+            }
+        }
+        for e in &out.events {
+            let p: Page = serde_json::from_value(e.payload.clone()).unwrap();
+            println!(
+                "{} {} {} {} f{} {} {:?}",
+                p.protocol, p.baud, p.phase, p.address, p.function, p.kind, p.text
+            );
+        }
+        println!("{} pages", out.events.len());
+        assert!(!out.events.is_empty());
     }
 
     #[test]

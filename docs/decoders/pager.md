@@ -22,7 +22,16 @@ Other pager networks use frequencies that vary by country and service. The 📶 
 
 ## What you will see in RustSDR
 
-Each message shows the protocol, the pager address (capcode), the type (numeric, text or tone-only alert) and the message. POCSAG at all three speeds and FLEX are recognised automatically, in either polarity. When a word is too damaged to correct, the message stops there and ends with ` [...]`, so you know text is missing. FLEX decoding is new and has not yet been checked against a real network.
+Each message shows the protocol, the pager address (capcode), the type (numeric, text or tone-only alert) and the message. POCSAG at all three speeds and FLEX at all four (1600, 3200 and 6400 bit/s, 2- and 4-level) are recognised automatically, in either polarity.
+
+- **Damaged text.** In POCSAG, when a word is too damaged to correct, the message stops there and ends with ` [...]`. In FLEX each word holds three whole characters, so a damaged word shows as `???` and the rest of the message is kept.
+- **Checksums.** FLEX messages carry their own checksums. A message that fails them although every word looked fine is a wrong decode, and is not shown.
+- **Long FLEX messages** can be split over several frames. RustSDR joins the pieces into one message. If a piece is missing, ` [...]` marks the gap; a message whose start was missed begins with `[...]`.
+- **Long FLEX addresses** (capcodes above about 2 million, common in the USA) are shown like short ones.
+- **Numeric or text in POCSAG.** The function number usually says which it is, but some networks use it differently. When the message clearly reads as digits but not as text, or the other way round, RustSDR goes by the content.
+- **FLEX group pages** go to a temporary address (2029568 to 2029583). RustSDR shows that address, not the list of pagers in the group.
+
+FLEX and POCSAG were checked on real recordings: Dutch P2000 FLEX at 1600 bit/s, US FLEX at 3200 and 6400 bit/s (a long address and pages split over two frames), and POCSAG at 512, 1200 and 2400 baud.
 
 ## Scan
 
