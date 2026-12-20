@@ -201,7 +201,7 @@ impl App {
         self.rig.emissions.run.is_some()
     }
 
-    /// The Sweep tab's section on this computer's own emissions.
+    /// The Survey tab's section on this computer's own emissions.
     pub(crate) fn emissions_section(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "This computer");
         ui.label(RichText::new("Finds what this computer or its screen gives off: RustSDR switches a load on and off every 2 seconds for half a minute and lists the frequencies that rise and fall with it. Receive only, your own equipment only; nothing is recorded or reconstructed. Keep the antenna near the computer and the radio on one band meanwhile.").small().color(theme::TEXT_DIM));

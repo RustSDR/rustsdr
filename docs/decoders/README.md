@@ -61,7 +61,7 @@ Background pages for every decoder and signal tool in RustSDR: what the signal i
 ## Drones
 
 - [Drones (Remote ID)](remote_id.md): drones' electronic number plates.
-- See also [Analog TV and FPV video](atv.md) and the drone-links mode of the [📶 Monitor](activity.md).
+- See also [Analog TV and FPV video](atv.md) and the drone-links mode of the [📶 Band monitor](activity.md).
 
 ## Mobile networks
 

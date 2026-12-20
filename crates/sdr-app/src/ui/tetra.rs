@@ -59,7 +59,7 @@ impl App {
             if sw.mon.kind != "TETRA" && let Some(b) = sw.cat.bands.iter().find(|b| b.kind == "TETRA") {
                 sw.mon = crate::ui::sweep::Monitor::from(b);
             }
-            self.rig.sweep.monitor_open = true;
+            self.open_monitor();
         }
         let t = &self.rig.dec.tetra;
         if t.cell.is_none() && t.messages.is_empty() {

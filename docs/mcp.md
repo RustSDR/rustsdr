@@ -114,7 +114,7 @@ One line per app function and how an assistant reaches it. Kept in step as featu
 | Passive radar on a two-receiver recording | `passive_radar` |
 | Wideband sweep (rtl_power) | `start_sweep` |
 | Survey a band for digital-voice carriers | `start_survey` |
-| 📶 Monitor (a swept band), with rollups | `start_activity_monitor` |
+| 📶 Band monitor (a swept band), with rollups | `start_activity_monitor` |
 | Clock calibration from GSM/LTE | `start_calibration` |
 | Background jobs | `job_status`, `stop_job` |
 | Hardware diagnostics | `radio_diagnostics` |
@@ -128,5 +128,5 @@ One line per app function and how an assistant reaches it. Kept in step as featu
 - Database downloads (Signal ID, RadioID, licence registers) — a deliberate user action in the app or CLI; MCP tools only read what is already downloaded.
 - Choosing the machine's sound device (`listen --output`) — app / CLI only, by design. Over MCP, audio is only each receiver's volume; `start_recording` saves raw IQ, not sound.
 - Transcript search/export, saving/editing/importing channels — app / CLI.
-- The bias tee (antenna power), the Monitor's Bluetooth/Wi-Fi sources, the Sweep tab and the Schedule — app only.
+- The bias tee (antenna power), the Monitor's Bluetooth/Wi-Fi sources, the Survey tab and the Schedule — app only.
 - Trunk-call following (runs only for the front radio tab), direction finding and passive-radar coherent *capture* (`rustsdr record --coherent`) — app / CLI / hardware; not exposed over MCP. Processing such a recording is: `passive_radar`.

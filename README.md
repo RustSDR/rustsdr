@@ -16,7 +16,7 @@ Chrome or Edge.
 |---|---|
 | **Listen** | WFM with stereo and RDS, NFM, AM, SSB, CW · several receivers per radio · recording · speech-to-text transcripts |
 | **Decode** | Digital voice (DMR, P25, NXDN, D-Star, YSF, M17) with trunk following · aircraft (ADS-B, ACARS) · ships (AIS) · pagers · APRS · DAB+ and DRM radio · weather satellites · radiosondes · GPS/Galileo position · TETRA · DECT · GSM cell info · Inmarsat-C · LoRa/Meshtastic · ISM sensors · JS8, FT8 and WSPR |
-| **Watch** | 📶 Monitor: live or swept bands, signal log, rings view, overnight watch · 🛡 Sweep: find unknown transmitters in a room, compare with a saved normal, what your computer gives off · drone links and Remote ID |
+| **Watch** | 🛡 Survey › 📶 Band monitor: live or swept bands, signal log, rings view, overnight watch · 🔎 Room: find unknown transmitters in a room, compare with a saved normal, what your computer gives off · drone links and Remote ID |
 | **Identify** | The Identify tab: measure a signal and match it against the Signal Identification Wiki database, and the AI when nothing matches · official licence registers · harmonics and spurs grouped under their source |
 | **Space** | 🌍 Satellite passes, Doppler tracking, alarms · weather pictures · space weather |
 | **Anywhere** | `rustsdr serve`: a web receiver for other devices · `rustsdr-node`: radios on a Raspberry Pi · a command line for scripts · AI assistants through MCP |
@@ -40,7 +40,7 @@ are.
 
 1. Start RustSDR and choose **Try the demo**, or plug in a radio and pick it on the start page.
 2. Click a signal on the spectrum or waterfall to tune to it. Pick the mode (WFM, NFM, AM…) in the top bar.
-3. Open **🔍 Decode** to start a decoder, **📶 Monitor** to watch a band, or **🛡 Sweep** to sweep a room.
+3. Open **🔍 Decode** to start a decoder, or **🛡 Survey** to watch a band or sweep a room.
 4. Radio not found? *Radio not listed or not working? Diagnose…* on the start page writes a report you can send.
 
 From the command line:

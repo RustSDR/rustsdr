@@ -34,7 +34,7 @@ The measurements with short explanations, the close-up spectrum, and, with AI se
 
 ## Scan
 
-No scan. To find signals first, use the 📶 Monitor, then measure one.
+No scan. To find signals first, use the 📶 Band monitor, then measure one.
 
 ## Nothing decodes?
 

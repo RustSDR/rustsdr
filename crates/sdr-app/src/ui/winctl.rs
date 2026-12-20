@@ -46,8 +46,7 @@ impl Tabs {
 const MAIN: &[(&str, &str)] = &[
     ("decoded", "🔍  Decoded"),
     ("aircraft", "🗺  Map"),
-    ("sweep", "🛡  Sweep"),
-    ("band_monitor", "📶  Monitor"),
+    ("sweep", "🛡  Survey"),
     ("identify", "🔬  Identify"),
     #[cfg(not(target_arch = "wasm32"))]
     ("radar", "📡  Radar"),
@@ -232,7 +231,6 @@ impl App {
     fn can_open(&self, key: &str) -> (bool, &'static str) {
         match key {
             "decoded" => (self.rig.dec.running.is_some(), "Start a decoder first (the Decode tab on the left)"),
-            "sweep" => (self.rig.device.is_some(), "Open a radio (or the demo) first"),
             _ => (true, ""),
         }
     }
@@ -246,7 +244,6 @@ impl App {
             "antenna" => self.antenna.open = true,
             "schedule" => self.schedule.open = true,
             "sweep" => self.open_sweep(),
-            "band_monitor" => self.rig.sweep.monitor_open = true,
             // On the measurement when there is one, else (desktop) the database.
             #[cfg(not(target_arch = "wasm32"))]
             "identify" if self.analysis.is_none() => self.open_sigid(),

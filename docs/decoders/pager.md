@@ -13,7 +13,7 @@ There are two common formats. **POCSAG** dates from the early 1980s and runs at 
 - **DAPNET, 439.9875 MHz:** the amateur pager network, 1200 baud. It has transmitters in many European countries; whether one covers you depends on where you live.
 - **Germany, 466.075 MHz:** the e*Message commercial pager network, heard in Germany and near the border.
 
-Other pager networks use frequencies that vary by country and service. The 📶 Monitor can help you find bursts of data on a band. Pager traffic comes in bursts; busy networks send something every few seconds.
+Other pager networks use frequencies that vary by country and service. The 📶 Band monitor can help you find bursts of data on a band. Pager traffic comes in bursts; busy networks send something every few seconds.
 
 ## What you need
 
@@ -26,7 +26,7 @@ Each message shows the protocol, the pager address (capcode), the type (numeric,
 
 ## Scan
 
-There is no scan for pager bands yet; it is planned. For now, use the 📶 Monitor to find busy frequencies, then start the decoder there.
+There is no scan for pager bands yet; it is planned. For now, use the 📶 Band monitor to find busy frequencies, then start the decoder there.
 
 ## Nothing decodes?
 

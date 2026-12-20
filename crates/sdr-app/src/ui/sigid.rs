@@ -332,7 +332,7 @@ impl App {
         s.measuring = false;
         s.filter = Filter::measured(hz, bw, acf);
         (s.measured_raw, s.ai) = (Some((hz, m.clone())), None);
-        s.show = true;
+        self.show_identify(true);
     }
 
     /// The closest database signals for a measurement, as (title, frequencies and why, folder),

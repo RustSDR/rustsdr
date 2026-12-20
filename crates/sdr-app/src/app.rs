@@ -154,7 +154,7 @@ pub(crate) struct Rig {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) stt: crate::ui::transcribe::RigStt,
     pub(crate) activity: crate::ui::activity::Activity,
-    /// The Sweep tab: room sweep, a place's normal, TETRA getting closer.
+    /// The Survey tab: room sweep, a place's normal, the band monitor, this computer.
     pub(crate) sweep: crate::ui::sweep::RoomSweep,
     pub(crate) calibrate: crate::ui::calibrate::Calibrate,
     /// The radio as it was before a tool took it: back when the last one lets go (`ui::radio_use`).

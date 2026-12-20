@@ -28,7 +28,7 @@ There is no separate decoder to start: RDS is decoded by the receiver in **WFM**
 
 ## Scan
 
-There is no FM station scan yet. Listing every FM station with its RDS name is planned. For now, click on peaks in the spectrum between 87.5 and 108 MHz, or use the 📶 Monitor.
+There is no FM station scan yet. Listing every FM station with its RDS name is planned. For now, click on peaks in the spectrum between 87.5 and 108 MHz, or use the 📶 Band monitor.
 
 ## Nothing decodes?
 

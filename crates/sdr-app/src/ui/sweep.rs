@@ -1,4 +1,4 @@
-//! The Sweep tab: three receive-only jobs behind three buttons.
+//! The Survey tab: receive-only jobs on four pages (Room, Places, Band monitor, This computer).
 //! - Sweep this room: borrow the radio (like the Monitor's sweep) and sweep the bands covert
 //!   transmitters use, name each signal (`sdr_session::roomsweep`), list the ones to look closer at,
 //!   and find one by its strength with a meter and a hot/cold beep.
@@ -184,8 +184,6 @@ pub(crate) struct RoomSweep {
     pub(crate) mon_source: super::devmon::Source,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) dev: Option<super::devmon::DevWatch>,
-    /// The "Band monitor" tab is open.
-    pub(crate) monitor_open: bool,
     /// The sample rate before the watch raised it, put back when it stops.
     monitor_prev_rate: Option<f64>,
     /// The AI's view of a flagged signal, by its frequency.
@@ -468,6 +466,12 @@ impl App {
         self.rig.sweep.open = true;
     }
 
+    /// Opens the Survey tab on its band monitor.
+    pub(crate) fn open_monitor(&mut self) {
+        (self.rig.sweep.open, self.rig.sweep.page) = (true, 2);
+        self.tabs.active = Some("sweep");
+    }
+
     /// The places: each one's normal as `<place>.json`.
     fn places(&self) -> Store {
         self.rig.sweep.places_store.clone().unwrap_or_else(|| Store::user().sub("places"))
@@ -687,7 +691,7 @@ impl App {
         if self.rig.sweep.watch.as_ref().is_some_and(|w| w.swept) {
             self.rig.sweep.watch = None;
         }
-        if again && self.rig.sweep.monitor_open {
+        if again && self.rig.sweep.open {
             self.monitor_toggle();
         }
     }
@@ -854,14 +858,14 @@ impl App {
             self.rig.sweep.last_beep = self.now;
             self.sweep_beep(300.0 + 25.0 * (level - floor).clamp(0.0, 60.0), 0.12);
         }
-        self.monitor_frame(ctx);
+        self.monitor_frame();
         if !self.rig.sweep.open {
             self.stop_room_sweep();
             self.rig.sweep.find = None;
             return;
         }
         let mut open = true;
-        self.managed_window(ctx, "sweep", "🛡  Sweep", &mut open, [900.0, 700.0], |app, ui| {
+        self.managed_window(ctx, "sweep", "🛡  Survey", &mut open, [900.0, 700.0], |app, ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| app.sweep_body(ui));
         });
         self.rig.sweep.open = open;
@@ -872,8 +876,8 @@ impl App {
 
     fn sweep_body(&mut self, ui: &mut egui::Ui) {
         let running = self.rig.sweep.run.is_some();
-        ui.heading("Sweep: is anything here listening?");
-        ui.label(RichText::new("Receive only: levels, frequencies and kinds. Nothing is decoded and no device identities are kept.").small().color(theme::TEXT_DIM));
+        ui.heading("Survey: what is around you");
+        ui.label(RichText::new("Receive only: levels, frequencies and kinds. Nothing is decoded and no device identities are kept. A job keeps running (♦) whichever page is shown, until this tab closes.").small().color(theme::TEXT_DIM));
         // Inner tabs; ♦ marks the one whose job runs (jobs keep running whichever is shown).
         let comparing = running && self.rig.sweep.compare.is_some();
         #[cfg(not(target_arch = "wasm32"))]
@@ -894,14 +898,7 @@ impl App {
         ui.separator();
         match self.rig.sweep.page {
             1 => self.places_page(ui, running),
-            2 => {
-                ui.horizontal(|ui| {
-                    if ui.button(RichText::new("📶  Band monitor").size(15.0)).on_hover_text("Open the tab that shows every channel of a band and alerts when a transmitter gets closer").clicked() {
-                        self.rig.sweep.monitor_open = true;
-                    }
-                    ui.label(RichText::new("Every channel of a band (TETRA uplinks, PMR446, marine, airband or your own range): its strength, and an alert when a transmitter gets closer.").small().color(theme::TEXT_DIM));
-                });
-            }
+            2 => self.monitor_body(ui),
             #[cfg(not(target_arch = "wasm32"))]
             3 => self.emissions_section(ui),
             _ => self.room_page(ui, running),
@@ -912,7 +909,8 @@ impl App {
     fn room_page(&mut self, ui: &mut egui::Ui, running: bool) {
         ui.horizontal(|ui| {
             let label = if running { "■  Stop the sweep" } else { "🔎  Sweep this room" };
-            if ui.add(egui::Button::new(RichText::new(label).size(15.0)).min_size(Vec2::new(260.0, 30.0))).clicked() {
+            let can = running || self.rig.device.is_some();
+            if ui.add_enabled(can, egui::Button::new(RichText::new(label).size(15.0)).min_size(Vec2::new(260.0, 30.0))).on_disabled_hover_text("Open a radio (or the demo) first").clicked() {
                 if running { self.stop_room_sweep() } else { self.rig.sweep.compare = None; self.start_room_sweep() }
             }
             ui.label(RichText::new("Sweeps the bands bugs, phone-network bugs, video senders and baby monitors use, about 5 minutes. The spectrum pauses meanwhile.").small());
@@ -965,9 +963,12 @@ impl App {
         self.report(ui);
     }
 
-    /// The "Band monitor" tab; closing it stops the watch.
-    fn monitor_frame(&mut self, ctx: &egui::Context) {
-        if !self.rig.sweep.monitor_open {
+    /// The band monitor (a page of the Survey tab); closing the tab stops the watch.
+    fn monitor_frame(&mut self) {
+        if self.rig.sweep.open {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.devmon_poll();
+        } else {
             if self.rig.sweep.watch.is_some() {
                 self.monitor_toggle();
             }
@@ -975,19 +976,11 @@ impl App {
             {
                 self.rig.sweep.dev = None;
             }
-            return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        self.devmon_poll();
-        let mut open = true;
-        self.managed_window(ctx, "band_monitor", "📶  Monitor", &mut open, [900.0, 700.0], |app, ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("band_monitor").show(ui, |ui| app.monitor_body(ui));
-        });
-        self.rig.sweep.monitor_open = open;
     }
 
     fn monitor_body(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Monitor");
+        ui.heading("Band monitor");
         ui.label(RichText::new("Watches every channel of a band, or every Bluetooth device or Wi-Fi channel, at once, and logs each signal. A signal's strength shows roughly how close its transmitter is: a rising one is getting closer. For TETRA, watch the uplink, where handsets and vehicle radios send; the base stations on the downlink stay constant.").small().color(theme::TEXT_DIM));
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1672,7 +1665,7 @@ mod tests {
         app.stop_monitors();
         assert!(!app.rig.activity.restart, "Stop left the Monitor pending");
         app.rig.activity.restart = true;
-        app.rig.sweep.monitor_open = false;
+        app.rig.sweep.open = false;
         app.activity_frame();
         assert!(!app.rig.activity.restart, "closing the tab left the Monitor pending");
     }

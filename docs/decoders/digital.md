@@ -41,7 +41,7 @@ On an NXDN Type-C control channel (NXDN48 or NXDN96) RustSDR shows the site (sys
 
 ## Scan
 
-**Available now:** under the card, the *scan list* tunes each frequency in turn, stays 2 seconds, and stays longer while a call is heard (3 seconds after it ends). Lines can be locked out or tied to a system and colour code, NAC or RAN, and a DSD+ list can be imported. *Survey* sweeps a band again and again and names the system on each carrier; any row can go onto the scan list. *Repeaters* (after the RadioID.net download in the Directory) lists a country's amateur DMR repeaters; click one to listen. The 📶 Monitor also shows which channels are in use.
+**Available now:** under the card, the *scan list* tunes each frequency in turn, stays 2 seconds, and stays longer while a call is heard (3 seconds after it ends). Lines can be locked out or tied to a system and colour code, NAC or RAN, and a DSD+ list can be imported. *Survey* sweeps a band again and again and names the system on each carrier; any row can go onto the scan list. *Repeaters* (after the RadioID.net download in the Directory) lists a country's amateur DMR repeaters; click one to listen. The 📶 Band monitor also shows which channels are in use.
 
 ## Nothing decodes?
 

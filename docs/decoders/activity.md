@@ -1,6 +1,6 @@
 # Monitor
 
-The 📶 Monitor tab watches a range of frequencies and writes down every signal that appears, when, where and for how long. It also shows each channel's strength and alerts when a transmitter gets closer (see the TETRA page), and it can listen with this computer's Bluetooth or Wi-Fi instead of the radio.
+The 📶 Band monitor (a page of the 🛡 Survey tab) watches a range of frequencies and writes down every signal that appears, when, where and for how long. It also shows each channel's strength and alerts when a transmitter gets closer (see the TETRA page), and it can listen with this computer's Bluetooth or Wi-Fi instead of the radio.
 
 ## What it is
 

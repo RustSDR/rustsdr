@@ -27,7 +27,7 @@ Each drone appears in a list with its serial number, type, height, speed, headin
 
 ## Scan
 
-There is no Remote ID scan; channel 37 or the computer's Bluetooth is enough. To see other drone radio links (control and video), use the 📶 Monitor's *Drone links* mode or the analog TV card's FPV scan.
+There is no Remote ID scan; channel 37 or the computer's Bluetooth is enough. To see other drone radio links (control and video), use the 📶 Band monitor's *Drone links* mode or the analog TV card's FPV scan.
 
 ## Nothing decodes?
 

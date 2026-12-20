@@ -118,9 +118,9 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 
 ## Watching bands
 
-### 📶 Monitor
+### 🛡 Survey › 📶 Band monitor
 
-one tab, one Start. *Listen with* picks the radio (a frequency band), this
+A page of the 🛡 Survey tab, one Start. *Listen with* picks the radio (a frequency band), this
 computer's Bluetooth or Wi-Fi. A band that fits in what the radio sees at once is watched live and
 the spectrum keeps running. A wider band, or *Drone links*, is swept: the spectrum and waterfall
 then show the swept band, one line per sweep, receivers pause, clicks in that view do nothing, and
@@ -137,16 +137,16 @@ saved between runs yet.
 
 ### Overnight watch
 
-in the 📶 Monitor, *Watch this range* (or right-click a signal) adds a
+in the 📶 Band monitor, *Watch this range* (or right-click a signal) adds a
 named range or channel to a watch list kept in the settings. Each item gets busy %, peak and mean
 level and a transmission count per 1 s, 1 min and 1 h (kept 15 min, 1 day and 30 days in memory),
 a trend chart, and an optional notice when it stays active; the swept range gets an occupancy
 heatmap. Rollups and the signal list export as CSV. Writing the 1-minute history to disk is off by
 default (then kept 7 days unless you change it); only frequencies and levels are stored.
 
-### 🛡 Sweep
+### 🛡 Survey
 
-a separate tab with four pages: 🔎 Room, 📌 Places, 📶 Band monitor and 💻 This
+One tab with four pages: 🔎 Room, 📌 Places, 📶 Band monitor and 💻 This
 computer; a job keeps running whichever page is shown, and its page is marked ♦. *Sweep this room* sweeps the bands covert transmitters use
 and lists what to look at; *Save as normal* / *Compare with normal* keep a place's normal RF picture;
 *Tune radio* tunes to one signal and shows its strength (with an optional hot/cold beep); *This computer* lists what your own computer gives off,
@@ -161,7 +161,7 @@ with it.
 
 ### Drone links (receive only)
 
-the 📶 Monitor's *Drone links* switch (or `rustsdr activity
+the 📶 Band monitor's *Drone links* switch (or `rustsdr activity
 --band 433|868|915|1.2G|2.4G|5.8G|5.8G-low`, or `--drone-links` with `--freq`) takes a 25 ms snippet
 at each new signal and labels it: FHSS or LoRa control link, OFDM video/data link, analog FPV
 video, Wi-Fi or unknown, with a confidence. Labels are hints, not proof. *Dwell* (`--dwell 0.25`)
@@ -183,7 +183,7 @@ detections, tracks and the ADS-B aircraft this tab decodes. Notes: [docs/specs/r
 
 ### Bluetooth and Wi-Fi
 
-The 📶 Monitor can also listen with this computer's Bluetooth: each advertising device is a
+The 📶 Band monitor can also listen with this computer's Bluetooth: each advertising device is a
 per-session label (*BT #N*) with its kind, name and level; addresses are never shown or kept.
 On macOS it can also listen with the Mac's own Wi-Fi (no dongle): it scans
 for nearby networks every 15 s (a scan briefly takes the Wi-Fi link off its channel) and lists
@@ -312,7 +312,7 @@ Decode › *TETRA (professional radio)* follows a TETRA (TMO) downlink
 with neighbour cells, CMCE call setup/grant/release with the parties as per-session labels
 (*SSI #N*; the numbers themselves are not shown or kept), SDS text and status messages, LIP
 position reports (on the map, rounded to about 1 km), and unencrypted ACELP speech played as audio.
-*Watch the TETRA uplink…* opens the 📶 Monitor on 380–385 MHz. A
+*Watch the TETRA uplink…* opens the 📶 Band monitor on 380–385 MHz. A
 message list and a cell-info panel show it; the demo radio has a cell on 390.0 MHz. **Receive-only,
 unencrypted only, and it never decrypts:** TEA1–TEA4 are not implemented and no TETRA key is ever
 derived or applied — air-interface encryption is detected (the SYSINFO AIE flag and the MAC

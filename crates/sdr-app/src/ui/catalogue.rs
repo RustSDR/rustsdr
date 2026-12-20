@@ -115,7 +115,7 @@ impl Card {
             Card::Adsb => "Aircraft (ADS-B)",
             Card::Cw => "Morse (CW)",
             Card::What => "What is this signal?",
-            Card::Activity => "Monitor",
+            Card::Activity => "Band monitor",
             #[cfg(not(target_arch = "wasm32"))]
             Card::Radar => "Passive radar",
             Card::Dec(d) => d.title,
@@ -261,7 +261,7 @@ impl App {
                     self.stop_monitors();
                 } else {
                     // Only opens the tab: its Start takes the radio and stops the others.
-                    self.rig.sweep.monitor_open = true;
+                    self.open_monitor();
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -300,7 +300,7 @@ impl App {
         let title = match c {
             Card::Adsb => "✈  Aircraft (ADS-B)",
             Card::What => "🔬  What is this signal?",
-            Card::Activity => "📶  Monitor",
+            Card::Activity => "📶  Band monitor",
             #[cfg(not(target_arch = "wasm32"))]
             Card::Radar => "📡  Passive radar",
             _ => c.title(),

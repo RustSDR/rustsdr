@@ -29,7 +29,7 @@ DTMF key strings appear once the keys stop for a second, for example `*123#`. Se
 
 ## Scan
 
-There is no scan for tone signalling. The 📶 Monitor can show which channels on a band are in use; start the decoder on one of them.
+There is no scan for tone signalling. The 📶 Band monitor can show which channels on a band are in use; start the decoder on one of them.
 
 ## Nothing decodes?
 

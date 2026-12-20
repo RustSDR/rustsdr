@@ -12,8 +12,8 @@ settings folder). `sdr_catalog::load` merges the two by key.
 
 | Document | Used by | Entry fields |
 |---|---|---|
-| `monitor-bands.json` | 📶 Monitor: band presets (*Listen with* Radio) | `group`, `name`, `lo_hz`, `hi_hz`, `channel_hz`, `kind` (a signal-kind name) |
-| `signal-kinds.json` | 📶 Monitor: "Signals that count" | `name`, `about`, `min_hz`, `max_hz` (absent: no upper limit), widths measured 8 dB below the peak |
+| `monitor-bands.json` | 📶 Band monitor: band presets (*Listen with* Radio) | `group`, `name`, `lo_hz`, `hi_hz`, `channel_hz`, `kind` (a signal-kind name) |
+| `signal-kinds.json` | 📶 Band monitor: "Signals that count" | `name`, `about`, `min_hz`, `max_hz` (absent: no upper limit), widths measured 8 dB below the peak |
 | `decoder-bands.json` | Decode tab: where each decoder card can listen | `decoder` (the card's id; your entry replaces that card's whole list), `bands`: `label`, `hz`, `about`, `preset` (plugin preset, absent: its defaults) |
 | `room-sweep-bands.json` | Room sweep: the bands it sweeps | `name`, `lo_hz`, `hi_hz` |
 | `room-sweep-expected.json` | Room sweep: services expected in a band | `name`, `lo_hz`, `hi_hz`, `steady` (sends all the time; absent: false) |
@@ -35,5 +35,5 @@ choices per mode, the passive-radar illuminator bands (tied to its two modes), t
 test-only values, and the demo radio's synthetic scenes (plugins/devices/demo: a made-up world, not
 configuration).
 
-*✏ My bands…* in the 📶 Monitor creates `monitor-bands.json` with an example and shows it.
+*✏ My bands…* in the 📶 Band monitor creates `monitor-bands.json` with an example and shows it.
 Changes are picked up within a couple of seconds.

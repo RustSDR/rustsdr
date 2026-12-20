@@ -1,4 +1,4 @@
-//! The Monitor tab's signal log and frequency × time strip. A range wider than the radio sees at
+//! The band monitor's (Survey tab) signal log and frequency × time strip. A range wider than the radio sees at
 //! once is swept: the sweep borrows the radio from the engine, so the spectrum and receivers pause
 //! while it runs. A narrower one is watched live: the log and strip come from the live spectrum. The drone-links mode adds band presets and labels each new
 //! signal from a short IQ snippet (`sdr_session::classify`). Receive only.
@@ -378,8 +378,8 @@ impl App {
             }
             self.monitor_sweep_ended(again);
         }
-        if !self.rig.sweep.monitor_open {
-            // Monitor tab closed: the radio goes back, and nothing starts again by itself.
+        if !self.rig.sweep.open {
+            // Survey tab closed: the radio goes back, and nothing starts again by itself.
             self.stop_activity();
             self.rig.activity.restart = false;
         }

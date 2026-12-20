@@ -67,6 +67,16 @@ fn run_for(h: &mut Harness<'static, App>, ms: u64) {
     }
 }
 
+/// Opens the Survey tab on its Band monitor page.
+fn open_band_monitor(h: &mut Harness<'static, App>) {
+    use egui_kittest::kittest::Queryable;
+    assert!(wait_until(h, |h| h.query_by_label("🛡  Survey").is_some()), "no Survey tab");
+    h.get_by_label("🛡  Survey").click();
+    assert!(wait_until(h, |h| h.query_by_label("📶 Band monitor").is_some()), "no Band monitor page");
+    h.get_by_label("📶 Band monitor").click();
+    run_for(h, 100);
+}
+
 /// Opens a view from the Tools menu in the main tab bar.
 fn open_tool(h: &mut Harness<'static, App>, label: &str) {
     use egui_kittest::kittest::Queryable;
@@ -905,9 +915,9 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
     );
     h.get_by_label("🔍 Decode").click();
     run_for(&mut h, 200);
-    h.get_by_label("Start Monitor").scroll_to_me();
+    h.get_by_label("Start Band monitor").scroll_to_me();
     run_for(&mut h, 200);
-    h.get_by_label("Start Monitor").click();
+    h.get_by_label("Start Band monitor").click();
     run_for(&mut h, 200);
     assert!(h.query_by_label("Stop watching").is_none(), "started on its own");
     h.state_mut().monitor_range(96e6, 104e6);
@@ -944,7 +954,7 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
     }
     // The swept band is look-only: a click in the strip under the tab bar tunes nothing.
     let offset = h.state().centre_and_offset().1;
-    let r = h.query_all_by_label("📶  Monitor").map(|n| n.rect()).find(|r| r.min.y > 0.0).expect("Monitor tab");
+    let r = h.query_all_by_label("🛡  Survey").map(|n| n.rect()).find(|r| r.min.y > 0.0).expect("Survey tab");
     let p = egui::Pos2::new(1200.0, r.max.y + 60.0);
     h.event(egui::Event::PointerMoved(p));
     h.step();
@@ -996,8 +1006,7 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
 fn monitor_keeps_running_in_a_background_tab() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("📶  Monitor").is_some()), "no Monitor tab");
-    h.get_by_label("📶  Monitor").click();
+    open_band_monitor(&mut h);
     run_for(&mut h, 200);
     h.state_mut().monitor_range(96e6, 104e6);
     run_for(&mut h, 200);
@@ -1029,9 +1038,9 @@ fn drone_links_and_fpv_scan_on_the_demo() {
     );
     h.get_by_label("🔍 Decode").click();
     run_for(&mut h, 200);
-    h.get_by_label("Start Monitor").scroll_to_me();
+    h.get_by_label("Start Band monitor").scroll_to_me();
     run_for(&mut h, 200);
-    h.get_by_label("Start Monitor").click();
+    h.get_by_label("Start Band monitor").click();
     run_for(&mut h, 200);
     h.get_by_label("Drone links").click();
     run_for(&mut h, 200);
@@ -2303,8 +2312,8 @@ fn sweep_room_and_compare_with_normal() {
     std::fs::write(db.join("signal.json"), r#"{"pageid":"1","title":"Everywhere beacon","frequency":[{"value":0},{"value":6000000000}]}"#).unwrap();
     std::fs::write(dir.join("sigid").join("version"), "v1").unwrap();
     h.state_mut().set_sigid_home(dir.clone());
-    assert!(wait_until(&mut h, |h| h.query_by_label("🛡  Sweep").is_some()), "no Sweep tab");
-    h.get_by_label("🛡  Sweep").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("🛡  Survey").is_some()), "no Survey tab");
+    h.get_by_label("🛡  Survey").click();
     run_for(&mut h, 200);
     h.get_by_label("🔎  Sweep this room").click();
     let flagged = (0..4).any(|_| wait_until(&mut h, |h| labels_with(h, &["142.3", "continuous carrier in an odd band"]) > 0));
@@ -2376,8 +2385,7 @@ fn sweep_room_and_compare_with_normal() {
 fn band_monitor_tetra_getting_closer() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("📶  Monitor").is_some()), "no Monitor tab");
-    h.get_by_label("📶  Monitor").click();
+    open_band_monitor(&mut h);
     run_for(&mut h, 200);
     // Opening the tab does not start anything: Start does.
     assert!(h.query_by_label("Stop watching").is_none(), "the watch started on its own");
@@ -2586,8 +2594,8 @@ fn search_saved_transcripts() {
 fn own_emissions_screen_test() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
-    assert!(wait_until(&mut h, |h| h.query_by_label("🛡  Sweep").is_some()), "no Sweep tab");
-    h.get_by_label("🛡  Sweep").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("🛡  Survey").is_some()), "no Survey tab");
+    h.get_by_label("🛡  Survey").click();
     run_for(&mut h, 300);
     // The Room page first; the others one click away.
     assert!(h.query_by_label("🔎  Sweep this room").is_some() && h.query_by_label("🔲  Test the screen").is_none(), "not on the Room page");
@@ -2725,8 +2733,7 @@ fn a_damaged_js8_inbox_is_moved_aside() {
 fn band_monitor_bluetooth_device_getting_closer() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("📶  Monitor").is_some()), "no Monitor tab");
-    h.get_by_label("📶  Monitor").click();
+    open_band_monitor(&mut h);
     run_for(&mut h, 200);
     h.get_by_label("This computer's Bluetooth").click();
     run_for(&mut h, 200);
@@ -2747,8 +2754,7 @@ fn band_monitor_bluetooth_device_getting_closer() {
 fn band_monitor_wifi_network_getting_closer() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("📶  Monitor").is_some()), "no Monitor tab");
-    h.get_by_label("📶  Monitor").click();
+    open_band_monitor(&mut h);
     run_for(&mut h, 200);
     h.get_by_label(if cfg!(target_os = "macos") { "Wi-Fi (nearby networks)" } else { "Wi-Fi (monitor-mode dongle)" }).click();
     run_for(&mut h, 200);
@@ -2840,10 +2846,8 @@ fn starting_a_tool_stops_the_one_using_the_radio() {
 #[test]
 fn watching_the_airband_listens_in_am() {
     let mut h = harness(Some("demo"));
-    use egui_kittest::kittest::Queryable;
     let before = h.state().receiver_mode_and_width().unwrap();
-    assert!(wait_until(&mut h, |h| h.query_by_label("📶  Monitor").is_some()), "no Monitor tab");
-    h.get_by_label("📶  Monitor").click();
+    open_band_monitor(&mut h);
     run_for(&mut h, 200);
     h.state_mut().watch_band(Some("Airband"));
     run_for(&mut h, 300);
