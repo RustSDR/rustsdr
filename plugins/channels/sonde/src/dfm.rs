@@ -2,8 +2,11 @@
 //! Manchester, 280-bit frames back to back (sync 0x45CF, then a CONF block of 7 and two DAT blocks
 //! of 13 interleaved extended-Hamming [8,4] codewords). There is no CRC: Hamming, the packet ID
 //! cycle, the frame counter and plausibility are the checks. One event per second, on packet 8.
+//!
+//! The serial channel rule, the temperature and the battery voltage are ported from zilog80's
+//! rs1729/RS `demod/mod/dfm09mod.c` (`conf_out`, `get_Temp`; GPL-3.0, © zilog80; see THIRD_PARTY.md).
 
-use super::{Slicer, Telemetry, gps_epoch_secs, sync};
+use super::{Slicer, Telemetry, gps_epoch_secs, steinhart, sync};
 
 pub const CHIP_RATE: f64 = 2500.0;
 /// Sync word 0x45CF as Manchester chips (1 -> 01, 0 -> 10).
@@ -79,9 +82,14 @@ pub struct Dfm {
     diff: Option<u32>,
     /// DFM-06: the empty channel 5 packet was seen.
     dfm06: bool,
-    /// Highest serial channel seen, and the halves it carried.
+    /// The last empty CONF channel (the serial comes next), the highest 0xC channel (the
+    /// fallback), the serial channel in use and the halves it carried.
+    nul_ch: u8,
     max_ch: u8,
+    sn_ch: u8,
     half: [Option<u32>; 2],
+    /// The 24-bit measurement CONF channels 0-8 (PTU and status).
+    meas: [Option<u32>; 9],
     /// Last assembled (channel, serial), and the accepted one.
     cand: Option<(u8, u32)>,
     serial: Option<(u8, u32)>,
@@ -96,8 +104,11 @@ impl Dfm {
             pkts: [None; 9],
             diff: None,
             dfm06: false,
+            nul_ch: 0,
             max_ch: 0,
+            sn_ch: 0,
             half: [None; 2],
+            meas: [None; 9],
             cand: None,
             serial: None,
         }
@@ -138,9 +149,15 @@ impl Dfm {
         out
     }
 
-    /// A CONF packet: collects the serial (and the DFM-06 marker).
+    /// A CONF packet: collects the measurements, the serial (and the DFM-06 marker).
     fn conf(&mut self, c: &[u8]) {
         let ch = c[0];
+        if let Some(m) = self.meas.get_mut(ch as usize) {
+            *m = Some(value(&c[1..7]) as u32);
+        }
+        if ch > 4 && c[2..].iter().all(|&n| n == 0) {
+            self.nul_ch = ch;
+        }
         if ch == 5 && matches!(c[1], 0xA | 0xB) && c[2..].iter().all(|&n| n == 0) {
             self.dfm06 = true;
         } else if self.dfm06 && ch == 6 {
@@ -149,12 +166,14 @@ impl Dfm {
                 self.candidate(6, s);
             }
         } else if ch >= 6 && matches!(c[1], 0xC | 0x0) && c[6] <= 1 {
-            // shortcut: the serial channel is taken as the highest one seen with this shape; a
-            // corrupted higher channel would hide it until the next sonde (state is never aged).
-            if ch > self.max_ch {
-                (self.max_ch, self.half) = (ch, [None; 2]);
+            // The serial follows the empty channel; the highest 0xC channel is the fallback.
+            if c[1] == 0xC {
+                self.max_ch = self.max_ch.max(ch);
             }
-            if ch == self.max_ch {
+            if ch == self.nul_ch + 1 || ch == self.max_ch {
+                if ch != self.sn_ch {
+                    (self.sn_ch, self.half) = (ch, [None; 2]);
+                }
                 self.half[c[6] as usize] = Some(value(&c[2..6]) as u32);
                 if let [Some(hi), Some(lo)] = self.half {
                     self.candidate(ch, hi << 16 | lo);
@@ -169,7 +188,7 @@ impl Dfm {
             self.serial = Some((ch, s));
         } else {
             if self.serial.is_some_and(|x| x != (ch, s)) {
-                (self.serial, self.pkts, self.diff) = (None, [None; 9], None);
+                (self.serial, self.pkts, self.diff, self.meas) = (None, [None; 9], None, [None; 9]);
             }
             self.cand = Some((ch, s));
         }
@@ -223,9 +242,43 @@ impl Dfm {
             speed_ms: Some(speed * 0.01),
             climb_ms: Some(climb * 0.01),
             sats: Some(f(32, 8) as u8),
+            temperature_c: self.temperature(ch),
+            battery_v: self.battery(ch),
             ..Default::default()
         })
     }
+
+    /// Whether the temperature sits on channels 1, 5, 6 (sondes with a pressure sensor) rather
+    /// than 0, 3, 4.
+    fn p_sensor(&self, ch: u8) -> bool {
+        ch >= 0xD || (ch == 0xC && self.meas[6].is_some_and(|v| fl24(v) < 220e3))
+    }
+
+    /// Air temperature, °C: the thermistor against the reference resistor (220 kΩ, 332 kΩ on the
+    /// DFM-17), then a Steinhart-Hart fit of the thermistor's table. `None` on a PS-15 (no PTU).
+    fn temperature(&self, ch: u8) -> Option<f64> {
+        if !matches!(ch, 6 | 0xA..=0xD) {
+            return None;
+        }
+        let p = self.p_sensor(ch);
+        let m = |k: usize| self.meas[k].map(fl24);
+        let (f, f1, f2) = if p { (m(1)?, m(5)?, m(6)?) } else { (m(0)?, m(3)?, m(4)?) };
+        let rf = if ch >= 0xD || (matches!(ch, 0xB | 0xC) && !p) { 332e3 } else { 220e3 };
+        let r = if f * f1 * f2 == 0.0 { 0.0 } else { (f - f1) * rf / f2 };
+        steinhart(r, [1.09698417e-3, 2.39564629e-4, 2.48821437e-6, 5.84354921e-8])
+    }
+
+    /// Battery voltage on a DFM-09 or later: the inner 16 bits of channel 5 (7 with a pressure
+    /// sensor), in mV.
+    fn battery(&self, ch: u8) -> Option<f64> {
+        let k = if self.p_sensor(ch) { 7 } else { 5 };
+        (ch >= 0xA).then(|| self.meas[k].map(|v| (v >> 4 & 0xFFFF) as f64 / 1000.0)).flatten()
+    }
+}
+
+/// A 24-bit CONF measurement: 4-bit exponent, 20-bit mantissa (`fl24`).
+fn fl24(v: u32) -> f64 {
+    (v & 0xF_FFFF) as f64 / (1u32 << (v >> 20)) as f64
 }
 
 /// Transmitter side (mode 2), for tests and the demo radio.
@@ -398,6 +451,27 @@ mod tests {
         assert!((t.speed_ms.unwrap() - 12.34).abs() < 1e-9 && (t.climb_ms.unwrap() - 5.12).abs() < 1e-9);
     }
 
+    /// Channels 0, 3, 4 put the thermistor at 5 kΩ (25 °C) against 20 kΩ and 220 kΩ; channel 5
+    /// says 3.3 V. The serial channel follows the empty channel 7 (zilog80's rule).
+    #[test]
+    fn temperature_battery_and_serial_channel() {
+        let mut dfm = Dfm::new(48_000.0);
+        let conf = |ch: u8, v: u32| -> [u8; 7] { std::array::from_fn(|k| if k == 0 { ch } else { (v >> (4 * (6 - k))) as u8 & 0xF }) };
+        for (ch, v) in [(0, 25_000), (3, 20_000), (4, 220_000), (5, 3300 << 4), (7, 0x70_0000)] {
+            dfm.conf(&conf(ch, v));
+        }
+        for k in 0..4 {
+            let mut c = conf_serial(8, 621_347, k % 2);
+            c[1] = 0; // not the 0xC shape: only the empty-channel rule finds it
+            dfm.conf(&c);
+        }
+        assert_eq!(dfm.serial, Some((8, 621_347)), "channel 8 follows the empty channel 7");
+        dfm.serial = Some((0xA, 621_347)); // read as a DFM-09
+        let t = second(&example(), 0x2A).iter().find_map(|p| dfm.dat(value(p))).unwrap();
+        assert!((t.temperature_c.unwrap() - 25.0).abs() < 0.05, "{t:?}");
+        assert_eq!(t.battery_v, Some(3.3));
+    }
+
     #[test]
     fn counter_jump_drops_the_second() {
         let mut dfm = Dfm::new(48_000.0);
@@ -412,6 +486,14 @@ mod tests {
         assert_eq!(feed(&f, 11), 1);
         f.time[5] += 1;
         assert_eq!(feed(&f, 50), 0, "counter jumped");
+    }
+
+    /// A real recording, 8-bit IQ or FM audio WAV (e.g. rs1729/RS `iq/dfmIQ.wav`):
+    /// `RUSTSDR_DFM_WAV=path cargo test -p sdr-ch-sonde real_dfm_recording -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_dfm_recording() {
+        assert!(crate::testutil::recording("RUSTSDR_DFM_WAV", "DFM") > 0);
     }
 
     #[test]

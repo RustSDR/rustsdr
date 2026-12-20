@@ -1,8 +1,9 @@
 //! Vaisala RS92-SGP, from docs/specs/sonde.md §4: GFSK at 4800 chips/s, Manchester (0 -> 10,
 //! 1 -> 01), bytes async 8N1 LSB first, a 240-byte frame a second with header 2A×5 10 and CRC-16
-//! blocks. **No position**: the RS92 sends raw GPS pseudoranges, which need a GPS solver and orbit
-//! data (out of scope), so the event carries the serial and frame number only. PTU needs the
-//! 512-byte calibration and is not decoded either.
+//! blocks. **No position**: the RS92 sends raw GPS pseudoranges but no ephemeris or almanac, and a
+//! fix needs the satellites' orbits; zilog80's rs92mod.c (rs1729/RS) reads them from an almanac or
+//! RINEX file the user downloads. RustSDR bundles no such data, so the event carries the serial and
+//! frame number only. PTU needs the 512-byte calibration and is not decoded either.
 
 use super::{Slicer, Telemetry, crc16, le, sync};
 
@@ -86,7 +87,8 @@ pub mod synth {
         let mut f = [0u8; FRAME_LEN];
         f[..6].copy_from_slice(&[0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x10]);
         f[0x08..0x0A].copy_from_slice(&frame_no.to_le_bytes());
-        // shortcut: bytes 0A-0B are undocumented; the spec's example has spaces there.
+        // Bytes 0A-0B are unused (zilog80's rs92mod.c reads the serial from 0C too); the spec's
+        // example has spaces there.
         f[0x0A..0x0C].copy_from_slice(b"  ");
         f[0x0C..0x14].copy_from_slice(&serial.as_bytes()[..8]);
         f[0x1A..0x1C].copy_from_slice(&freq_value.to_le_bytes());

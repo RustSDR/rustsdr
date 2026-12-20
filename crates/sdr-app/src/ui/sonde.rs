@@ -117,7 +117,7 @@ impl App {
                     ui.end_row();
                 }
             });
-            ui.label(RichText::new("RS41: humidity and (where fitted) pressure are approximate, since the full factory calibration for those sensors is not public. iMet sondes send calibrated values. DFM, M10 and M20 measurements are not decoded yet, and an RS92 sends no position (only raw GPS data).").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("RS41: humidity and (where fitted) pressure are approximate, since the full factory calibration for those sensors is not public. iMet sondes send calibrated values. DFM (temperature, battery), M10 and M20 (temperature, humidity, M20 pressure where fitted) use the sensors' published curves. An RS92 sends no position (only raw GPS data without the satellite orbits).").small().color(theme::TEXT_DIM));
         }
     }
 }

@@ -2,11 +2,15 @@
 //! chips/s, biphase-mark (a bit is 1 when its two chips differ), a 32-chip sync, then a frame of
 //! L + 1 bytes (byte 0 = L) sent MSB first and closed by a 16-bit checksum. Byte 1 says which
 //! layout: 0x9F/0x8F M10 (Trimble GPS), 0xAF M10 (Gtop GPS), 0x20 M20.
+//!
+//! Temperature, humidity, pressure and battery are ported from zilog80's rs1729/RS
+//! `demod/mod/m10mod.c` (M10) and `demod/mod/mXXmod.c` (M20; its humidity formula credits DF9DQ)
+//! (`get_Temp`, `get_Tntc2`, `get_RH`, `get_P`, `get_BatV`; GPL-3.0, © zilog80; see THIRD_PARTY.md).
 
-use super::{Slicer, Telemetry, be, gps_epoch_secs, sync};
+use super::{Slicer, Telemetry, be, gps_epoch_secs, le, steinhart, sync};
 
-/// shortcut: one slicer between the M10's 9616 and the M20's 9600 chips/s; its clock loop absorbs
-/// the 0.1 % either way. Two slicers if a real capture disagrees.
+/// One slicer between the M10's 9614-9616 and the M20's 9600-9604 chips/s (zilog80's measured
+/// rates): its clock loop absorbs the 0.1 % either way, as the test at both real rates shows.
 pub const CHIP_RATE: f64 = 9608.0;
 const SYNC: u64 = 0b1100_1100_1100_1100_1010_0110_0100_1100;
 /// The longest frame (L = 0x76 with auxiliary data); shorter ones just read past their end.
@@ -78,7 +82,60 @@ fn trimble(f: &[u8]) -> Option<Telemetry> {
         velocity(&mut t, i16_be(f, 4)? * 0.005, i16_be(f, 6)? * 0.005, i16_be(f, 8)? * 0.005);
         t.sats = Some(f[0x1E]);
     }
+    m10_ptu(f, &mut t);
     Some(t)
+}
+
+/// The Shibaura PB5-41E thermistor's Steinhart-Hart fit, and the M10 board's series and parallel
+/// resistors for the three ranges.
+const NTC: [f64; 4] = [1.07303516e-3, 2.41296733e-4, 2.26744154e-6, 6.52855181e-8];
+const RS: [f64; 3] = [12.1e3, 36.5e3, 475.0e3];
+const RP: [f64; 3] = [1e20, 330.0e3, 2000.0e3];
+
+/// The main thermistor, °C, from a 12-bit ADC reading in range `sc` (0-2).
+fn ntc(adc: u16, sc: usize) -> Option<f64> {
+    let x = (4095.0 - adc as f64) / adc as f64;
+    let r = RS.get(sc).map_or(-1.0, |rs| rs / (x - rs / RP[sc]));
+    steinhart(r, NTC).filter(|t| (-120.0..60.0).contains(t))
+}
+
+/// M10 (Trimble): temperature, humidity (U.P.S.I. sensor against its 55 % reference count, with
+/// zilog80's cold correction) and battery.
+fn m10_ptu(f: &[u8], t: &mut Telemetry) {
+    let u16le = |o| le(f, o, 2).map(|v| v as u16);
+    t.temperature_c = u16le(0x3F).and_then(|a| ntc(a.wrapping_sub(0xA000), f[0x3E] as usize));
+    if let (Some(rh), Some(r55), Some(tc)) = (le(f, 0x35, 3), le(f, 0x32, 3), t.temperature_c) {
+        let mut h = (rh as f64 / r55 as f64 - 0.8955) / 0.002;
+        if tc < 0.0 {
+            h -= tc / 5.5;
+        }
+        if tc < -30.0 {
+            h *= 1.0 + (-30.0 - tc) / 75.0;
+        }
+        t.humidity_pct = (r55 > 0).then_some(h.clamp(0.0, 100.0));
+    }
+    t.battery_v = u16le(0x45).filter(|&a| a > 0).map(|a| 2.709 * a as f64 * 2.5 / 1023.0);
+}
+
+/// M20: temperature, humidity (DF9DQ's formula with the humidity sensor's own thermistor),
+/// pressure where fitted, and battery.
+fn m20_ptu(f: &[u8], t: &mut Telemetry) {
+    let Some(adc) = le(f, 0x04, 2) else { return };
+    // The range sits in the top bits: 0-4095, 4096-8191, 8192-12287.
+    let sc = (adc as usize / 4096).min(2);
+    t.temperature_c = ntc(adc as u16 - 4096 * sc as u16, sc);
+    let (Some(hum), Some(cal), Some(a2)) = (le(f, 0x02, 2), le(f, 0x2F, 2), le(f, 0x06, 2).filter(|a| (1..4095).contains(a))) else {
+        return;
+    };
+    let tu = 1.0 / (1.0 / 298.15 + (22.1e3 * a2 as f64 / (4095.0 - a2 as f64) / 2.2e3).ln() / 3650.0) - 273.15;
+    let x = 4.16e9 / ((hum as f64 + 80_000.0) * 6.4e8 / (cal as f64 + 80_000.0) * (1.0 - 5.8e-4 * (tu - 25.0)));
+    let h = 10.087 * x * x * x - 211.62 * x * x + 1388.2 * x - 2797.0;
+    t.humidity_pct = (hum < 48_000 && h > -20.0 && h < 120.0).then_some(h.clamp(0.0, 100.0));
+    // Firmware 7 and later send a third pressure byte at 0x16.
+    let low = if f.get(0x43).is_some_and(|&v| v >= 7) { f[0x16] as u64 } else { 0 };
+    let p = (le(f, 0x24, 2).unwrap_or(0) << 8 | low) as f64 / 4096.0;
+    t.pressure_hpa = (p > 0.0 && p <= 2560.0).then_some(p);
+    t.battery_v = f.get(0x26).filter(|&&v| v > 0).map(|&v| v as f64 * 3.3 / 255.0);
 }
 
 /// M10 with the Gtop GPS (type 0xAF).
@@ -119,6 +176,7 @@ fn m20(f: &[u8]) -> Option<Telemetry> {
         ..Default::default()
     };
     velocity(&mut t, i16_be(f, 0x0B)? * 0.01, i16_be(f, 0x0D)? * 0.01, i16_be(f, 0x18)? * 0.01);
+    m20_ptu(f, &mut t);
     Some(t)
 }
 
@@ -169,7 +227,7 @@ pub mod synth {
     }
 
     /// Writes the checksum over bytes 0..L-1 into the frame's last two bytes (L = len - 1).
-    fn seal(f: &mut [u8]) {
+    pub fn seal(f: &mut [u8]) {
         let l = f.len() - 1;
         let c = checksum(&f[..l - 1]);
         f[l - 1..].copy_from_slice(&c.to_be_bytes());
@@ -296,6 +354,39 @@ mod tests {
         assert_eq!(m20_serial(0), None, "no serial yet");
     }
 
+    /// A 15 kΩ thermistor is 0 °C; humidity 50 % of the 55 % reference count (scaled); 3.97 V.
+    #[test]
+    fn m10_ptu() {
+        let mut f = m10_frame(&fix(), 2449, 214_260_000, [0x02, 0x00, 0x93, 0xF2, 0x27], 0x2A);
+        f[0x32..0x35].copy_from_slice(&1_000_000u32.to_le_bytes()[..3]);
+        f[0x35..0x38].copy_from_slice(&995_500u32.to_le_bytes()[..3]);
+        (f[0x3E], f[0x3F], f[0x40]) = (0, (2267 + 0xA000u16) as u8, ((2267 + 0xA000u16) >> 8) as u8);
+        f[0x45..0x47].copy_from_slice(&600u16.to_le_bytes());
+        seal(&mut f);
+        let t = decode(&f).unwrap();
+        assert!(t.temperature_c.unwrap().abs() < 0.1, "{t:?}");
+        assert!((t.humidity_pct.unwrap() - 50.0).abs() < 0.5, "{t:?}");
+        assert!((t.battery_v.unwrap() - 3.972).abs() < 0.01, "{t:?}");
+        assert_eq!(t.pressure_hpa, None);
+    }
+
+    /// The M20: 0 °C in range 1, humidity with its sensor at 25 °C, 1013.25 hPa, 2.59 V.
+    #[test]
+    fn m20_ptu() {
+        let mut f = m20_frame(&fix(), 2449, 214_260, 0x8564D4, 0x2A);
+        f[0x02..0x04].copy_from_slice(&43_223u16.to_le_bytes());
+        f[0x04..0x06].copy_from_slice(&(4096 + 1156u16).to_le_bytes());
+        f[0x06..0x08].copy_from_slice(&371u16.to_le_bytes());
+        f[0x24..0x26].copy_from_slice(&16_212u16.to_le_bytes());
+        f[0x26] = 0xC8;
+        seal(&mut f);
+        let t = decode(&f).unwrap();
+        assert!(t.temperature_c.unwrap().abs() < 0.1, "{t:?}");
+        assert!((t.humidity_pct.unwrap() - 50.0).abs() < 1.0, "{t:?}");
+        assert_eq!(t.pressure_hpa, Some(1013.25));
+        assert!((t.battery_v.unwrap() - 2.588).abs() < 0.001);
+    }
+
     #[test]
     fn gtop_layout() {
         let mut f = vec![0u8; 0x65];
@@ -318,13 +409,16 @@ mod tests {
     #[test]
     fn decodes_off_air_through_the_plugin() {
         let rate = 96_000.0;
-        let mut air = chips(&m10_frame(&fix(), 2449, 214_260_000, [0x02, 0x00, 0x93, 0xF2, 0x27], 0x2A));
-        air.extend(vec![false; 400]); // the receiver reads up to the longest frame
+        // Each at its real rate (zilog80: M10 9614-9616, M20 9600-9604 chips/s).
+        let mut m10 = chips(&m10_frame(&fix(), 2449, 214_260_000, [0x02, 0x00, 0x93, 0xF2, 0x27], 0x2A));
+        m10.extend(vec![false; 400]); // the receiver reads up to the longest frame
         let mut fx = fix();
         fx.alt = 1234.56;
-        air.extend(chips(&m20_frame(&fx, 2449, 214_261, 0x8564D4, 0x2B)));
-        air.extend(vec![false; 400]);
-        let freq = crate::synth::gfsk_freq_at(&air, CHIP_RATE, rate, 5_800.0);
+        let mut m20 = chips(&m20_frame(&fx, 2449, 214_261, 0x8564D4, 0x2B));
+        m20.extend(vec![false; 400]);
+        let mut freq = crate::synth::gfsk_freq_at(&m10, 9616.0, rate, 5_800.0);
+        freq.extend(vec![0.0; 4800]); // a pause between the two sondes
+        freq.extend(crate::synth::gfsk_freq_at(&m20, 9600.0, rate, 5_800.0));
         let got = crate::testutil::run(&crate::testutil::iq(&freq, rate, -1_500.0), rate, serde_json::Value::Null);
         let models: Vec<&str> = got.iter().map(|t| t.model.as_str()).collect();
         assert_eq!(models, ["M10", "M20"], "{got:?}");

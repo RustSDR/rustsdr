@@ -3,7 +3,8 @@
 //! only: it sends raw GPS, no position), InterMet iMet-4 ([`imet4`]) and iMet-54 ([`imet54`]).
 //! One shared front end (mix, decimate, a narrow and a wide channel filter, FM discriminator) feeds
 //! every type's demodulator at once, so whichever sonde is on the tuned frequency decodes. The other
-//! types follow docs/specs/sonde.md only.
+//! types follow docs/specs/sonde.md, with the DFM, M10 and M20 measurements ported from zilog80's
+//! decoders (see their modules).
 //!
 //! The RS41 is the most common sonde and the best documented. It sends one 320-byte frame per second as GFSK at 4800 bit/s, on a carrier in
 //! the 400-406 MHz meteorological-aids band, NFM.
@@ -117,9 +118,10 @@ pub struct Telemetry {
     pub climb_ms: Option<f64>,
     pub sats: Option<u8>,
     pub temperature_c: Option<f64>,
-    /// Relative humidity, %. Approximate (uncalibrated raw ratio).
+    /// Relative humidity, %. Approximate on the RS41 (uncalibrated raw ratio).
     pub humidity_pct: Option<f64>,
-    /// Air pressure, hPa, on sondes with a pressure sensor (RS41-SGP). Approximate.
+    /// Air pressure, hPa, on sondes with a pressure sensor (RS41-SGP, some M20). Approximate on
+    /// the RS41.
     pub pressure_hpa: Option<f64>,
 }
 
@@ -213,6 +215,13 @@ fn gps_epoch_secs(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> Option<u3
     }
     let t = (days(y, mo, d) - days(1980, 1, 6)) * 86_400 + h * 3600 + mi * 60 + s;
     u32::try_from(t).ok()
+}
+
+/// Thermistor temperature, °C, from its resistance (Ω) and a Steinhart-Hart fit
+/// 1/T = p0 + p1 ln R + p2 ln² R + p3 ln³ R; `None` without a resistance.
+fn steinhart(r: f64, p: [f64; 4]) -> Option<f64> {
+    let l = r.ln();
+    (r > 0.0).then(|| 1.0 / (p[0] + p[1] * l + p[2] * l * l + p[3] * l * l * l) - 273.15)
 }
 
 /// Zero-crossing symbol clock: one sample per symbol, taken mid-symbol (as the RS41 slicer always
@@ -507,17 +516,26 @@ impl Sonde {
         let mut out = Vec::new();
         let (disc, disc_w, raw) = (std::mem::take(&mut self.disc), std::mem::take(&mut self.disc_w), std::mem::take(&mut self.raw));
         for ((&d, &w), &r) in disc.iter().zip(&disc_w).zip(&raw) {
-            out.extend(self.rs41(d, r));
-            out.extend(self.dfm.push(d));
-            out.extend(self.rs92.push(d));
-            out.extend(self.imet54.push(r));
-            out.extend(self.m10.push(w));
-            out.extend(self.imet4.push(w));
+            out.extend(self.demod(d, w, r));
         }
         (self.disc, self.disc_w, self.raw) = (disc, disc_w, raw);
         // The spec's plausibility rule is for the other types; the RS41 stays as it was (CRC-gated).
         out.iter_mut().filter(|t| t.model != "RS41").for_each(sane);
         out
+    }
+
+    /// Every type's demodulator on one sample: `d` narrow and DC-blocked, `w` wide, `r` narrow raw.
+    fn demod(&mut self, d: f32, w: f32, r: f32) -> impl Iterator<Item = Telemetry> {
+        [
+            self.rs41(d, r),
+            self.dfm.push(d),
+            self.rs92.push(d),
+            self.imet54.push(r),
+            self.m10.push(w),
+            self.imet4.push(w),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     /// The RS41 on one discriminator sample (`d` DC-blocked, `r` raw).
@@ -883,6 +901,47 @@ pub(crate) mod testutil {
         sig.iter().map(|&s| s + Complex32::new(noise(), noise())).collect()
     }
 
+    /// Prints and counts the `model` events (by prefix) of the real recording the env var `var`
+    /// names: an 8-bit WAV of IQ (two channels, through the whole plugin) or FM audio (one channel,
+    /// through every demodulator).
+    pub fn recording(var: &str, model: &str) -> usize {
+        let wav = std::fs::read(std::env::var(var).unwrap_or_else(|_| panic!("set {var}"))).unwrap();
+        let channels = u16::from_le_bytes([wav[22], wav[23]]);
+        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
+        let data = &wav[wav.windows(4).position(|w| w == b"data").unwrap() + 8..];
+        let x = |b: u8| (b as f32 - 127.5) / 128.0;
+        let got = if channels == 2 {
+            // A sonde off the recording's centre: RUSTSDR_WAV_OFFSET_HZ moves it to the middle.
+            let off: f64 = std::env::var("RUSTSDR_WAV_OFFSET_HZ").map_or(0.0, |v| v.parse().unwrap());
+            let iq: Vec<Complex32> = data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .map(|(n, c)| Complex32::new(x(c[0]), x(c[1])) * Complex32::from_polar(1.0, (-std::f64::consts::TAU * off * n as f64 / rate) as f32))
+                .collect();
+            run(&iq, rate, Value::Null)
+        } else {
+            let (mut ch, mut dc) = (Sonde::new(rate), DcBlock::new(rate, 50.0));
+            let mut got = Vec::new();
+            for &b in data {
+                let mut d = [x(b)];
+                dc.process(&mut d);
+                got.extend(ch.demod(d[0], d[0], x(b)));
+            }
+            got
+        };
+        let got: Vec<_> = got.into_iter().filter(|t| t.model.starts_with(model)).collect();
+        for t in &got {
+            println!(
+                "{} {} #{} {:?} {:?} {:?} m {:?} °C {:?} % {:?} hPa {:?} V",
+                t.model, t.serial, t.frame, t.lat, t.lon, t.alt_m, t.temperature_c, t.humidity_pct, t.pressure_hpa, t.battery_v
+            );
+        }
+        println!("{} {model} events", got.len());
+        got.len()
+    }
+
     /// Every `sonde` event the plugin emits for `iq` at `rate`, with `settings`.
     pub fn run(iq: &[Complex32], rate: f64, settings: Value) -> Vec<Telemetry> {
         let mut ch = SondePlugin.create(settings, rate).unwrap();
@@ -1027,24 +1086,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_rs41_recording() {
-        let path = std::env::var("RUSTSDR_RS41_WAV").expect("RUSTSDR_RS41_WAV");
-        let wav = std::fs::read(path).unwrap();
-        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
-        let data = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
-        let mut ch = Sonde::new(rate);
-        let mut dc = DcBlock::new(rate, 50.0);
-        let mut got = Vec::new();
-        for &b in &wav[data..] {
-            let r = (b as f32 - 128.0) / 128.0;
-            let mut d = [r];
-            dc.process(&mut d);
-            got.extend(ch.rs41(d[0], r));
-        }
-        for t in &got {
-            println!("{} #{} {:?} {:?} {:?} {:?}°C", t.serial, t.frame, t.lat, t.lon, t.alt_m, t.temperature_c);
-        }
-        println!("{} frames", got.len());
-        assert!(!got.is_empty());
+        assert!(testutil::recording("RUSTSDR_RS41_WAV", "RS41") > 0);
     }
 
     #[test]

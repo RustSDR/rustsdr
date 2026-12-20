@@ -285,10 +285,11 @@ Decode › *Radiosondes (weather balloons)* decodes the common
 Vaisala RS41 (GFSK, 4800 bit/s, 400–406 MHz): each balloon's serial, GPS position and altitude,
 climb rate, battery and air temperature, with humidity and (on the RS41-SGP) pressure as
 approximate readings. Balloons appear on the map and get a telemetry panel; positions are public
-(it is a balloon) and shown in full. Frames are checked with their per-block CRC (Reed-Solomon
-correction is not applied). Graw DFM-06/09/17, Meteomodem M10/M20 and InterMet iMet-4/iMet-54 are
-decoded too, with no setting: every type's demodulator runs at once. RS92 gives its serial and
-frame number only (no position yet). The demo radio has an RS41 ascending over the Øresund on
+(it is a balloon) and shown in full. Frames are repaired with Reed-Solomon and checked with their
+per-block CRC. Graw DFM-06/09/17, Meteomodem M10/M20 and InterMet iMet-4/iMet-54 are
+decoded too, with their temperature (and humidity, pressure and battery where the type sends them),
+with no setting: every type's demodulator runs at once. RS92 gives its serial and frame number
+only: it sends no satellite orbits, so no position. The demo radio has an RS41 ascending over the Øresund on
 405.1 MHz, a DFM-09 on 405.3 MHz and an M10 on 404.5 MHz. Field layouts come from public
 documentation (`docs/specs/sonde.md`).
 
