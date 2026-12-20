@@ -207,7 +207,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "tones",
         title: "DTMF & selective call",
-        what: "Tone signalling on FM channels: DTMF key strings (repeater and link control, phone patches) and 5-tone selective calls (CCIR, ZVEI, EEA, EIA, found automatically) that groups, fire brigades and taxi fleets use to call one radio.",
+        what: "Tone signalling on FM channels: DTMF key strings (repeater and link control, phone patches), 5-tone selective calls (CCIR, ZVEI, EEA, EIA, found automatically) that groups, fire brigades and taxi fleets use to call one radio, and the short data bursts (MDC1200, FleetSync) that name the radio at the start or end of a call, with emergency and status.",
         mode: Mode::Nfm,
         bandwidth_hz: 12_500.0,
     },
@@ -1312,6 +1312,28 @@ impl App {
                     p["standard"].as_str().unwrap_or(""),
                     p["code"].as_str().unwrap_or("")
                 );
+                st.log.push_front((now, line, p));
+            }
+            "mdc1200" => {
+                let s = |k: &str| p[k].as_str().unwrap_or("");
+                let mut line = format!("MDC1200   unit {}  {}", s("unit"), s("meaning"));
+                if let Some(n) = p["number"].as_u64() {
+                    line += &format!(" {n}");
+                }
+                if p["from"].is_string() {
+                    line += &format!("  from {}", s("from"));
+                }
+                st.log.push_front((now, line, p));
+            }
+            "fleetsync" => {
+                let s = |k: &str| p[k].as_str().unwrap_or("");
+                let mut line = format!("{:<12} {} ➡ {}  {}", s("version"), s("from"), s("to"), s("kind"));
+                if let Some(n) = p["status"].as_u64() {
+                    line += &format!(" {n}");
+                }
+                if p["ptt"].is_string() {
+                    line += &format!(" ({})", s("ptt"));
+                }
                 st.log.push_front((now, line, p));
             }
             "digital" => {
@@ -2518,7 +2540,7 @@ impl App {
                     } else if id == "acars" {
                         "Listening… airliners send messages every few minutes, more around airports. Columns: system, registration, flight, label (message type), text."
                     } else if id == "tones" {
-                        "Listening… key strings appear once the keys stop; selective calls show their standard and the 5-digit code."
+                        "Listening… key strings appear once the keys stop; selective calls show their standard and the 5-digit code; MDC1200 and FleetSync bursts show the radio's ID."
                     } else if id == "cellscan" {
                         "Listening… a GSM cell reports about once a second. Columns: channel, offset, ppm, base station code, network, area, cell."
                     } else if id == "dsc" {

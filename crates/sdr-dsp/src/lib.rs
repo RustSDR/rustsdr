@@ -5,6 +5,7 @@ pub mod audio;
 pub mod crc;
 pub mod cw;
 pub mod dtmf;
+pub mod ffsk;
 pub mod geo;
 pub mod ldpc;
 pub mod packet;

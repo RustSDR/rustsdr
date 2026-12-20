@@ -1196,6 +1196,8 @@ impl App {
                         | "pager"
                         | "dtmf"
                         | "selcall"
+                        | "mdc1200"
+                        | "fleetsync"
                         | "digital"
                         | "acars"
                         | "rtty"

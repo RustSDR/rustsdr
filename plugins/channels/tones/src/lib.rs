@@ -1,12 +1,19 @@
-//! Tone signalling on NFM channels: DTMF key strings and sequential-tone selective calls
-//! (CCIR, ZVEI1/2/3, PZVEI, DZVEI, EEA, EIA). FM → 8 kHz audio → Goertzel detectors in sdr_dsp.
-//! Emits `dtmf` {digits, freq_hz} once the keys stop for a second, and `selcall`
-//! {standard, code, freq_hz} per call; `freq_hz` is the carrier offset from the channel centre.
+//! Tone signalling on NFM channels: DTMF key strings, sequential-tone selective calls
+//! (CCIR, ZVEI1/2/3, PZVEI, DZVEI, EEA, EIA) and the 1200 baud FFSK ID bursts of MDC1200 and
+//! FleetSync. FM → 8 kHz audio → Goertzel detectors and the FFSK demodulator in sdr_dsp.
+//! Emits `dtmf` {digits, freq_hz} once the keys stop for a second, `selcall`
+//! {standard, code, freq_hz} per call, and `mdc1200` / `fleetsync` per burst (see
+//! [`mdc1200::payload`], [`fleetsync::payload`]); `freq_hz` is the carrier offset from the
+//! channel centre.
+
+pub mod fleetsync;
+pub mod mdc1200;
 
 use num_complex::Complex32;
 use sdr_core::{Error, PluginEvent, Result};
 use sdr_dsp::audio::FmDiscriminator;
 use sdr_dsp::dtmf::DtmfDetector;
+use sdr_dsp::ffsk::FfskDemod;
 use sdr_dsp::selcall::{self, SelcallDetector};
 use sdr_dsp::{Decimator, Resampler};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
@@ -28,11 +35,13 @@ pub struct Settings {
     pub dtmf: bool,
     /// "auto", "off" or a standard: CCIR, ZVEI1, ZVEI2, ZVEI3, PZVEI, DZVEI, EEA, EIA.
     pub selcall: String,
+    /// MDC1200 and FleetSync bursts.
+    pub ffsk: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { dtmf: true, selcall: "auto".into() }
+        Self { dtmf: true, selcall: "auto".into(), ffsk: true }
     }
 }
 
@@ -73,6 +82,10 @@ impl RxChannelPlugin for TonesPlugin {
             key_dc: Vec::new(),
             since_key: 0,
             call_dc: Vec::new(),
+            ffsk: FfskDemod::new(RATE),
+            bits: Vec::new(),
+            mdc: Default::default(),
+            fleetsync: Default::default(),
         }))
     }
 }
@@ -94,6 +107,10 @@ struct Tones {
     key_dc: Vec<f32>,
     since_key: usize,
     call_dc: Vec<f32>,
+    ffsk: FfskDemod,
+    bits: Vec<f32>,
+    mdc: mdc1200::Mdc1200,
+    fleetsync: fleetsync::FleetSync,
 }
 
 fn mean_hz(v: &mut Vec<f32>) -> f32 {
@@ -137,6 +154,17 @@ impl RxChannel for Tones {
             for c in calls {
                 event("selcall", json!({ "standard": c.standard, "code": c.code, "freq_hz": mean_hz(&mut self.call_dc) }));
             }
+        }
+        if self.settings.ffsk {
+            self.bits.clear();
+            self.ffsk.process(&self.audio, &mut self.bits);
+            let (mut mdc, mut fs) = (Vec::new(), Vec::new());
+            for &b in &self.bits {
+                self.mdc.push(b, &mut mdc);
+                self.fleetsync.push(b, &mut fs);
+            }
+            mdc.into_iter().for_each(|p| event("mdc1200", p));
+            fs.into_iter().for_each(|p| event("fleetsync", p));
         }
     }
 
@@ -243,6 +271,45 @@ mod tests {
             assert!(decode(&iq, json!({ "selcall": "off" })).is_empty());
         }
         assert!(TonesPlugin.create(json!({ "selcall": "nope" }), 48_000.0).is_err());
+    }
+
+    fn ffsk(bits: Vec<bool>) -> Vec<f32> {
+        sdr_dsp::ffsk::modulate(bits, 48_000.0).into_iter().map(|a| 0.7 * a).collect()
+    }
+
+    #[test]
+    fn mdc1200_and_fleetsync_over_fm() {
+        // A call alert (two blocks) then a key-up ANI, with noise and a carrier offset.
+        let mut audio = ffsk(mdc1200::burst(&[(0x35, 0x89, 0x5678), (0x83, 0x0D, 0x1234)]));
+        audio.extend(vec![0.0; 4_800]);
+        audio.extend(ffsk(fleetsync::burst(&[0xFE80_0830_5305_9B6C])));
+        let ev = decode(&modulate(&audio, 500.0, 0.3), Value::Null);
+        let kinds: Vec<&str> = ev.iter().map(|e| e.0.as_str()).collect();
+        assert_eq!(kinds, ["mdc1200", "fleetsync"], "{ev:?}");
+        assert_eq!((ev[0].1["unit"].as_str(), ev[0].1["from"].as_str(), ev[0].1["meaning"].as_str()), (Some("5678"), Some("1234"), Some("Call alert")));
+        assert_eq!((ev[1].1["from"].as_str(), ev[1].1["ptt"].as_str()), (Some("107-1772"), Some("start")));
+        assert!(decode(&modulate(&audio, 500.0, 0.3), json!({ "ffsk": false })).is_empty());
+    }
+
+    /// Off-air captures (cf32 IQ, 48 kS/s, carrier at 0 Hz) in the directory `RUSTSDR_FFSK_DIR`:
+    /// GopherTrunk's `mdc1200_unit1777`, `fleetsync1_fleet107` and `fleetsync2_fleet107`
+    /// (`.sigmf-data`). `RUSTSDR_FFSK_DIR=dir cargo test -p sdr-ch-tones real_ffsk -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_ffsk_recordings() {
+        let dir = std::env::var("RUSTSDR_FFSK_DIR").expect("RUSTSDR_FFSK_DIR");
+        for (name, kind, want) in [
+            ("mdc1200_unit1777_offair_48k", "mdc1200", 1),
+            ("fleetsync1_fleet107_offair_48k", "fleetsync", 2),
+            ("fleetsync2_fleet107_offair_48k", "fleetsync", 2),
+        ] {
+            let raw = std::fs::read(format!("{dir}/{name}.sigmf-data")).expect(name);
+            let f: Vec<f32> = raw.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+            let iq: Vec<Complex32> = f.as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i, q)).collect();
+            let ev: Vec<_> = decode(&iq, Value::Null).into_iter().filter(|e| e.0 == kind).collect();
+            println!("{name}: {ev:?}");
+            assert_eq!(ev.len(), want, "{name}");
+        }
     }
 
     #[test]
