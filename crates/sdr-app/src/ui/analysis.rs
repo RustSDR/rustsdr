@@ -765,6 +765,14 @@ impl App {
             self.send_settings(vfo, s);
             return;
         }
+        // One of RustSDR's decoders: start it on the analysed frequency.
+        if let Some(d) = crate::ui::decoders::def(decoder).filter(|_| decoder != "adsb")
+            && let Some(c) = self.rig.channels.iter().find(|c| c.id == vfo)
+        {
+            self.rig.dec.at = Some(self.rig.center_hz + c.offset_hz);
+            self.start_decoder(d.id);
+            return;
+        }
         match decoder {
             "adsb" => self.start_adsb(),
             other => {

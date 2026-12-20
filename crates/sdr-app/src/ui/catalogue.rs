@@ -473,6 +473,14 @@ mod tests {
     use super::*;
 
     /// Every card sits in a named group, has a unique key, and a doc (when it has one) is found.
+    /// The AI can suggest every decoder (so it names RustSDR's own, not other programs).
+    #[test]
+    fn the_ai_knows_every_decoder() {
+        for d in super::DECODERS {
+            assert!(sdr_ai::DECODERS.contains(&d.id), "{} missing from sdr_ai::DECODERS", d.id);
+        }
+    }
+
     #[test]
     fn every_card_has_a_group_and_a_unique_key() {
         let all = Card::all();

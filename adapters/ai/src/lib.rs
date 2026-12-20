@@ -201,8 +201,11 @@ pub fn bit_frames(p: &[u64]) -> Value {
 }
 
 /// What RustSDR can switch to, so the model's suggestion is actionable.
-pub const DECODERS: [&str; 12] = [
+pub const DECODERS: &[&str] = &[
     "none", "nfm", "wfm", "am", "usb", "lsb", "cw", "adsb", "ism", "lora", "js8", "raw",
+    "zwave", "wmbus", "ble_adv", "remote_id", "zigbee", "dect", "aprs", "ft8", "wspr", "rtty", "wxsat",
+    "sstv", "atv", "ais", "sonde", "tetra", "stdc", "acars", "navtex", "dsc", "pager", "tones",
+    "digital", "cellscan", "gsm", "dvbt", "dab", "drm", "gnss",
 ];
 
 fn nullable(t: &str) -> Value {
@@ -256,8 +259,15 @@ FSK frequency levels, an estimated symbol rate and a simple local guess. Identif
 line coding and the most likely protocols or devices for that frequency band (ISM remotes and \
 sensors, LoRa, pagers, telemetry, voice, broadcast, aviation, marine…). Be honest about uncertainty \
 and say what extra observation would settle it. Pick suggested_decoder from the allowed list: nfm, \
-wfm, am, usb, lsb and cw are audio demodulators; adsb, ism, lora and js8 are decoders; raw is IQ; \
-none if nothing fits. Write the explanation for a curious non-expert. \
+wfm, am, usb, lsb and cw are audio demodulators; raw is IQ; none if nothing fits. The rest are \
+RustSDR's own decoders, started on this signal's frequency: adsb (aircraft 1090 MHz), ism (433/868 MHz \
+sensors and remotes), zwave, wmbus (utility meters), ble_adv (Bluetooth LE), remote_id (drones), zigbee, \
+dect, aprs, ft8 (FT8/FT4), wspr, js8, rtty, wxsat (NOAA APT, Meteor LRPT), sstv, atv (analog TV, FPV \
+video), ais (ships), sonde (radiosondes: RS41, DFM, M10/M20, iMet, RS92), tetra, stdc (Inmarsat-C), \
+acars, navtex, dsc, pager (POCSAG/FLEX), tones (CTCSS/DCS/DTMF/selcall), digital (DMR, D-STAR, YSF, \
+P25, NXDN, dPMR, M17), lora (LoRa, Meshtastic, MeshCore), cellscan (GSM clock calibration), gsm, dvbt, \
+dab, drm, gnss (GPS/Galileo). When one of them fits, suggest it and, in next_steps, say to start it in \
+RustSDR rather than naming other programs. Write the explanation for a curious non-expert. \
 When bit_frames are given (bits RustSDR sliced from the pulse timings), actually decode them in \
 decoding: find the frame length and repeats, propose the field layout (ID, channel, button, battery, \
 temperature, humidity, counter, checksum…) with each field's bit range, raw bits and decoded value, \

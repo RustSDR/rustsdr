@@ -549,6 +549,8 @@ pub(crate) struct DecoderState {
     pub slot: u8,
     /// A repeater picked from the list (output Hz, colour code), and the colour code then heard.
     pub repeater: Option<(f64, u8)>,
+    /// Start the next decoder here (Hz) instead of on its first band: the signal Identify analysed.
+    pub at: Option<f64>,
     pub color_code: Option<u8>,
     /// Digital voice: follow trunked calls (`ui::trunk`).
     pub follow: bool,
@@ -569,6 +571,7 @@ impl App {
     }
 
     pub(crate) fn start_decoder(&mut self, id: &'static str) {
+        let at = self.rig.dec.at.take();
         let Some(d) = def(id) else { return };
         self.claim_radio(id);
         self.show_analysis = false;
@@ -588,6 +591,7 @@ impl App {
         self.rig.dec.color_code = repeater.map(|r| r.1);
         let picked = picked.or(repeater.map(|r| r.0));
         let (hz, preset) = picked.map_or((hz, preset), |f| (f, "fm"));
+        let hz = at.unwrap_or(hz);
         // Both Z-Wave channels at once need a fast radio; say so before changing anything.
         let need = 2.0 * zwave_split(hz) + 0.55e6;
         if id == "zwave" && preset == "all" && self.rig.rate < need && !self.rig.sample_rates.iter().any(|r| *r >= need) {
