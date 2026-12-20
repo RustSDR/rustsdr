@@ -45,10 +45,12 @@ impl Heard {
 pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) {
     if mode == Mode::Wfm {
         let rds = h.rds.as_ref();
-        let ps = rds
-            .and_then(|r| r["ps"].as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let text = |key: &str| {
+            rds.and_then(|r| r[key].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        let ps = text("ps");
         if ps.is_some() || h.stereo {
             theme::section(ui, "Station");
             ui.horizontal(|ui| {
@@ -62,21 +64,65 @@ pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) {
                             "The station sends stereo and the signal is clean enough to decode it",
                         );
                 }
-                if let Some(pty) = rds
-                    .and_then(|r| r["pty_name"].as_str())
-                    .filter(|s| !s.is_empty())
-                {
-                    ui.label(RichText::new(pty).small().color(theme::TEXT_DIM))
-                        .on_hover_text("Programme type (RDS)");
+                for (key, tip) in [
+                    ("long_ps", "Long station name (RDS)"),
+                    ("pty_name", "Programme type (RDS)"),
+                    ("ptyn", "Programme type in the station's own words (RDS)"),
+                    ("country", "Country, from the station's country code (RDS)"),
+                ] {
+                    if let Some(t) = text(key) {
+                        ui.label(RichText::new(t).small().color(theme::TEXT_DIM))
+                            .on_hover_text(tip);
+                    }
                 }
             });
-            if let Some(rt) = rds
-                .and_then(|r| r["rt"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+            if let Some(rt) = text("rt") {
                 ui.add(egui::Label::new(RichText::new(rt).color(theme::TEXT_DIM)).wrap())
                     .on_hover_text("Radio text: song, show or news, sent by the station (RDS)");
+            }
+            // RadioText+ marks which part of the radio text is the artist and the title.
+            let tag = |k: &str| rds.and_then(|r| r["rt_plus"][k].as_str()).unwrap_or("");
+            let now = match (tag("item.artist"), tag("item.title")) {
+                ("", "") => String::new(),
+                (a, "") | ("", a) => a.to_string(),
+                (a, t) => format!("{a} – {t}"),
+            };
+            if !now.is_empty() {
+                ui.label(RichText::new(format!("Now playing: {now}")).small().color(theme::TEXT))
+                    .on_hover_text("Artist and title, tagged by the station (RadioText+)");
+            }
+            let mhz = |v: &Value| {
+                v.as_array()
+                    .map(|a| a.iter().filter_map(Value::as_f64).map(|k| format!("{:.1}", k / 1000.0)).collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default()
+            };
+            let af = rds.map(|r| mhz(&r["af_khz"])).unwrap_or_default();
+            if !af.is_empty() {
+                ui.label(RichText::new(format!("Same programme on {af} MHz")).small().color(theme::TEXT_DIM))
+                    .on_hover_text("Other frequencies with the same programme (RDS alternative frequencies)");
+            }
+            let others: Vec<String> = rds
+                .and_then(|r| r["eon"].as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|on| {
+                            let ps = on["ps"].as_str().filter(|s| !s.is_empty())?;
+                            let f = mhz(&on["af_khz"]);
+                            Some(if f.is_empty() { ps.to_string() } else { format!("{ps} ({f} MHz)") })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !others.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("Same broadcaster: {}", others.join(", ")))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    )
+                    .wrap(),
+                )
+                .on_hover_text("Other stations of this broadcaster and their frequencies (RDS EON)");
             }
         }
     }

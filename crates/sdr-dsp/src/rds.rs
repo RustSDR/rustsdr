@@ -4,10 +4,19 @@
 //! Receive path: mix 57 kHz to 0 Hz → decimate to ~19 kHz → low-pass → Costas loop →
 //! integrate-and-dump at the 2375/s chip rate with early-late timing → pair chips into bits →
 //! differential decode → block sync on the 10-bit offset words → error correction → groups.
-//! Decoded: PI, PTY, TP, TA, PS (0A/0B), RadioText (2A/2B), clock-time (4A).
+//! Decoded: PI, PTY (RDS or North American RBDS names), TP, TA, PS (0A/0B), alternative
+//! frequencies (0A, methods A and B), extended country code (1A), RadioText (2A/2B), RadioText+
+//! (via 3A), clock-time (4A), programme type name (10A), other networks (EON, 14A/14B) and
+//! long PS (15A). Text uses the full RDS character table, so accented letters come out right.
+//!
+//! Ported from redsea (github.com/windytan/redsea, `src/text/rdsstring.cc`, `src/tables.cc`,
+//! `src/station.cc`, `src/util/util.cc`; ISC/MIT, © Oona Räisänen): the G0 character table, the
+//! RBDS PTY names, the ECC country table, the RadioText+ content types, the AF list rules and the
+//! group 1A/3A/10A/14/15A layouts. The tests use redsea's `test/components-hex.cc` groups.
 
 use crate::{Decimator, Fir};
 use num_complex::Complex32;
+use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
 const SUBCARRIER_HZ: f64 = 57_000.0;
@@ -35,7 +44,6 @@ pub fn block(data: u16, offset: usize) -> u32 {
 }
 
 /// Programme type names (RDS, Europe).
-// shortcut: RBDS (North America) uses a different PTY table; add it with a region setting.
 pub const PTY_NAMES: [&str; 32] = [
     "None",
     "News",
@@ -71,6 +79,95 @@ pub const PTY_NAMES: [&str; 32] = [
     "Alarm",
 ];
 
+/// Programme type names (RBDS, North America); 27 and 28 are unassigned.
+#[rustfmt::skip]
+pub const RBDS_PTY_NAMES: [&str; 32] = [
+    "None", "News", "Information", "Sports", "Talk", "Rock", "Classic Rock", "Adult Hits",
+    "Soft Rock", "Top 40", "Country", "Oldies", "Soft", "Nostalgia", "Jazz", "Classical",
+    "Rhythm and Blues", "Soft Rhythm and Blues", "Language", "Religious Music", "Religious Talk",
+    "Personality", "Public", "College", "Spanish Talk", "Spanish Music", "Hip Hop", "", "",
+    "Weather", "Emergency Test", "Emergency",
+];
+
+/// RDS G0 character table (EN 50067 Annex E): byte → character.
+#[rustfmt::skip]
+const G0: [char; 256] = [
+    ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', '\n', ' ', ' ', '\r', ' ', ' ',
+    ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', '\u{00AD}',
+    ' ', '!', '"', '#', '¤', '%', '&', '\'', '(', ')', '*', '+', ',', '-', '.', '/',
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', ';', '<', '=', '>', '?',
+    '@', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O',
+    'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '[', '\\', ']', '―', '_',
+    '‖', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o',
+    'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', '{', '|', '}', '¯', ' ',
+    'á', 'à', 'é', 'è', 'í', 'ì', 'ó', 'ò', 'ú', 'ù', 'Ñ', 'Ç', 'Ş', 'β', '¡', 'Ĳ',
+    'â', 'ä', 'ê', 'ë', 'î', 'ï', 'ô', 'ö', 'û', 'ü', 'ñ', 'ç', 'ş', 'ǧ', 'ı', 'ĳ',
+    'ª', 'α', '©', '‰', 'Ǧ', 'ě', 'ň', 'ő', 'π', '€', '£', '$', '←', '↑', '→', '↓',
+    'º', '¹', '²', '³', '±', 'İ', 'ń', 'ű', 'µ', '¿', '÷', '°', '¼', '½', '¾', '§',
+    'Á', 'À', 'É', 'È', 'Í', 'Ì', 'Ó', 'Ò', 'Ú', 'Ù', 'Ř', 'Č', 'Š', 'Ž', 'Ð', 'Ŀ',
+    'Â', 'Ä', 'Ê', 'Ë', 'Î', 'Ï', 'Ô', 'Ö', 'Û', 'Ü', 'ř', 'č', 'š', 'ž', 'đ', 'ŀ',
+    'Ã', 'Å', 'Æ', 'Œ', 'ŷ', 'Ý', 'Õ', 'Ø', 'Þ', 'Ŋ', 'Ŕ', 'Ć', 'Ś', 'Ź', 'Ŧ', 'ð',
+    'ã', 'å', 'æ', 'œ', 'ŵ', 'ý', 'õ', 'ø', 'þ', 'ŋ', 'ŕ', 'ć', 'ś', 'ź', 'ŧ', ' ',
+];
+
+/// Countries by extended country code (group 1A), then the PI's first digit 1–F.
+#[rustfmt::skip]
+const ECC_COUNTRIES: [(u8, &str); 20] = [
+    (0xA0, "United States|United States|United States|United States|United States|United States|United States|United States|United States|United States|United States||United States|United States|"),
+    (0xA1, "||||||||||Canada|Canada|Canada|Canada|Greenland"),
+    (0xA2, "Anguilla|Antigua and Barbuda|Ecuador|Falkland Islands|Barbados|Belize|Cayman Islands|Costa Rica|Cuba|Argentina|Brazil|Bermuda|Netherlands Antilles|Guadeloupe|Bahamas"),
+    (0xA3, "Bolivia|Colombia|Jamaica|Martinique|French Guiana|Paraguay|Nicaragua||Panama|Dominica|Dominican Republic|Chile|Grenada|Turks and Caicos Islands|Guyana"),
+    (0xA4, "Guatemala|Honduras|Aruba||Montserrat|Trinidad and Tobago|Peru|Suriname|Uruguay|Saint Kitts and Nevis|Saint Lucia|El Salvador|Haiti|Venezuela|"),
+    (0xA5, "||||||||||Mexico|Saint Vincent and the Grenadines|Mexico|Mexico|Mexico"),
+    (0xA6, "||||||||||||||Saint Pierre and Miquelon"),
+    (0xD0, "Cameroon|Central African Republic|Djibouti|Madagascar|Mali|Angola|Equatorial Guinea|Gabon|Guinea|South Africa|Burkina Faso|Congo|Togo|Benin|Malawi"),
+    (0xD1, "Namibia|Liberia|Ghana|Mauritania|São Tomé and Príncipe|Cape Verde|Senegal|Gambia|Burundi||Botswana|Comoros|Tanzania|Ethiopia|Nigeria"),
+    (0xD2, "Sierra Leone|Zimbabwe|Mozambique|Uganda|Eswatini|Kenya|Somalia|Niger|Chad|Guinea-Bissau|DR Congo|Côte d'Ivoire|Tanzania|Zambia|"),
+    (0xD3, "||Western Sahara||Rwanda|Lesotho||Seychelles||Mauritius||Sudan|||"),
+    (0xE0, "Germany|Algeria|Andorra|Israel|Italy|Belgium|Russia|Palestine|Albania|Austria|Hungary|Malta|Germany||Egypt"),
+    (0xE1, "Greece|Cyprus|San Marino|Switzerland|Jordan|Finland|Luxembourg|Bulgaria|Denmark|Gibraltar|Iraq|United Kingdom|Libya|Romania|France"),
+    (0xE2, "Morocco|Czechia|Poland|Vatican|Slovakia|Syria|Tunisia||Liechtenstein|Iceland|Monaco|Lithuania|Serbia|Spain|Norway"),
+    (0xE3, "Montenegro|Ireland|Turkey|North Macedonia||||Netherlands|Latvia|Lebanon|Azerbaijan|Croatia|Kazakhstan|Sweden|Belarus"),
+    (0xE4, "Moldova|Estonia|Kyrgyzstan|||Ukraine|Kosovo|Portugal|Slovenia|Armenia||Georgia|||Bosnia and Herzegovina"),
+    (0xF0, "Australia|Australia|Australia|Australia|Australia|Australia|Australia|Australia|Saudi Arabia|Afghanistan|Myanmar|China|North Korea|Bahrain|Malaysia"),
+    (0xF1, "Kiribati|Bhutan|Bangladesh|Pakistan|Fiji|Oman|Nauru|Iran|New Zealand|Solomon Islands|Brunei|Sri Lanka|Taiwan|South Korea|Hong Kong"),
+    (0xF2, "Kuwait|Qatar|Cambodia|Samoa|India|Macao|Vietnam|Philippines|Japan|Singapore|Maldives|Indonesia|United Arab Emirates|Nepal|Vanuatu"),
+    (0xF3, "Laos|Thailand|Tonga||||||Papua New Guinea||Yemen|||Micronesia|Mongolia"),
+];
+
+/// RadioText+ content types (RDS Forum R06/040_1).
+#[rustfmt::skip]
+const RT_PLUS_TYPES: [&str; 64] = [
+    "dummy_class", "item.title", "item.album", "item.tracknumber", "item.artist", "item.composition",
+    "item.movement", "item.conductor", "item.composer", "item.band", "item.comment", "item.genre",
+    "info.news", "info.news.local", "info.stockmarket", "info.sport", "info.lottery", "info.horoscope",
+    "info.daily_diversion", "info.health", "info.event", "info.scene", "info.cinema", "info.tv",
+    "info.date_time", "info.weather", "info.traffic", "info.alarm", "info.advertisement", "info.url",
+    "info.other", "stationname.short", "stationname.long", "programme.now", "programme.next",
+    "programme.part", "programme.host", "programme.editorial_staff", "programme.frequency",
+    "programme.homepage", "programme.subchannel", "phone.hotline", "phone.studio", "phone.other",
+    "sms.studio", "sms.other", "email.hotline", "email.studio", "email.other", "mms.other", "chat",
+    "chat.centre", "vote.question", "vote.centre", "unknown", "unknown", "unknown", "unknown",
+    "unknown", "place", "appointment", "identifier", "purchase", "get_data",
+];
+
+/// Another station of the same broadcaster (EON, group 14).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OtherNetwork {
+    ps: [u8; 8],
+    /// Its frequencies in kHz, sorted.
+    pub af: Vec<u32>,
+    pub pty: Option<u8>,
+    pub tp: bool,
+    pub ta: bool,
+}
+
+impl OtherNetwork {
+    pub fn ps(&self) -> String {
+        text(&self.ps).trim().to_string()
+    }
+}
+
 /// What has been decoded so far.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RdsState {
@@ -83,22 +180,108 @@ pub struct RdsState {
     rt_ab: Option<bool>,
     /// Local time as ISO 8601, e.g. "2026-12-12T11:30+01:00".
     pub ct: Option<String>,
+    /// Alternative frequencies of this programme in kHz (AF methods A and B), sorted.
+    pub af: Vec<u32>,
+    /// Regional variants in kHz (AF method B), sorted.
+    pub af_regional: Vec<u32>,
+    /// Extended country code (group 1A).
+    pub ecc: Option<u8>,
+    ptyn: [u8; 8],
+    ptyn_ab: Option<bool>,
+    long_ps: [u8; 32],
+    /// Other stations of the same broadcaster (EON), by PI.
+    pub eon: BTreeMap<u16, OtherNetwork>,
+    /// RadioText+ tags: (content type, text), e.g. ("item.title", "…").
+    pub rt_plus: Vec<(&'static str, String)>,
+    /// North American PTY names (RBDS). Set by the receiver (75 µs de-emphasis); a North
+    /// American extended country code also selects them.
+    pub rbds: bool,
 }
 
-/// RDS characters 0x20–0x7E are ASCII-like; anything else becomes '?'.
-// shortcut: the full IEC 62106 Annex E code table (accented letters) is not mapped.
+/// RDS bytes to text through the G0 table.
 fn text(b: &[u8]) -> String {
-    b.iter()
-        .map(|&c| {
-            if (0x20..0x7F).contains(&c) {
-                c as char
-            } else if c == 0 {
-                ' '
-            } else {
-                '?'
+    b.iter().map(|&c| G0[c as usize]).collect()
+}
+
+/// Kilohertz for an AF code (EN 50067 3.2.1.6): FM 87.6–107.9 MHz, or LF/MF after code 250.
+fn af_khz(code: u8, lf_mf: bool) -> Option<u32> {
+    let c = code as u32;
+    match (lf_mf, code) {
+        (false, 1..=204) => Some(87_500 + 100 * c),
+        (true, 1..=15) => Some(144 + 9 * c),
+        (true, 16..=135) => Some(522 + 9 * (c - 15)),
+        _ => None,
+    }
+}
+
+/// An AF list being received two codes at a time (redsea `AltFreqList`).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct AfList {
+    expected: usize,
+    got: Vec<u32>,
+    lf_mf: bool,
+}
+
+impl AfList {
+    fn push(&mut self, code: u8) {
+        let khz = af_khz(code, std::mem::take(&mut self.lf_mf));
+        match (khz, code) {
+            (Some(k), _) if self.expected > 0 => {
+                if self.got.len() < self.expected {
+                    self.got.push(k);
+                } else {
+                    *self = Self::default();
+                }
             }
-        })
-        .collect()
+            // Filler, or "no AF exists".
+            (_, 205 | 224) => {}
+            (_, 225..=249) => {
+                self.expected = code as usize - 224;
+                self.got.clear();
+            }
+            (_, 250) => self.lf_mf = true,
+            _ => *self = Self::default(),
+        }
+    }
+
+    /// The whole list once all its frequencies are in; then it starts over.
+    fn take(&mut self) -> Option<Vec<u32>> {
+        (self.expected > 0 && self.got.len() == self.expected).then(|| std::mem::take(self).got)
+    }
+}
+
+/// Splits a complete AF list into (same programme, regional variants). Method A is one plain
+/// list. Method B starts with the tuned frequency and pairs every other one with it; a pair in
+/// descending order marks a regional variant. A method B list with repeats is dropped (noise).
+fn split_af(list: &[u32]) -> Option<(Vec<u32>, Vec<u32>)> {
+    let tuned = list[0];
+    let (pairs, _) = list[1..].as_chunks::<2>();
+    let method_b = list.len() >= 3
+        && list.len() % 2 == 1
+        && pairs.iter().all(|&[a, b]| a == tuned || b == tuned);
+    if !method_b {
+        return Some((list.to_vec(), Vec::new()));
+    }
+    let (mut same, mut regional) = (vec![tuned], Vec::new());
+    for &[a, b] in pairs {
+        let other = if a == tuned { b } else { a };
+        if a < b { &mut same } else { &mut regional }.push(other);
+    }
+    let mut unique: Vec<u32> = same[1..].iter().chain(&regional).copied().collect();
+    unique.sort_unstable();
+    unique.dedup();
+    (unique.len() == list.len() / 2).then_some((same, regional))
+}
+
+/// Adds `new` to a sorted list; true when anything was added.
+fn merge(list: &mut Vec<u32>, new: &[u32]) -> bool {
+    let n = list.len();
+    for &f in new {
+        if let Err(i) = list.binary_search(&f) {
+            list.insert(i, f);
+        }
+    }
+    list.len() != n
 }
 
 impl Default for RdsState {
@@ -112,6 +295,15 @@ impl Default for RdsState {
             rt: [b' '; 64],
             rt_ab: None,
             ct: None,
+            af: Vec::new(),
+            af_regional: Vec::new(),
+            ecc: None,
+            ptyn: [b' '; 8],
+            ptyn_ab: None,
+            long_ps: [0; 32],
+            eon: BTreeMap::new(),
+            rt_plus: Vec::new(),
+            rbds: false,
         }
     }
 }
@@ -127,8 +319,50 @@ impl RdsState {
         text(&self.rt[..end]).trim_end().to_string()
     }
 
+    /// Programme type name (group 10A), e.g. a music style more precise than the PTY.
+    pub fn ptyn(&self) -> String {
+        let end = self.ptyn.iter().position(|&c| c == 0x0D).unwrap_or(8);
+        text(&self.ptyn[..end]).trim().to_string()
+    }
+
+    /// Long PS (group 15A): up to 32 bytes of UTF-8, ended by 0x0D or zero padding.
+    pub fn long_ps(&self) -> String {
+        let end = self
+            .long_ps
+            .iter()
+            .position(|&c| c == 0x0D || c == 0)
+            .unwrap_or(32);
+        String::from_utf8_lossy(&self.long_ps[..end])
+            .trim()
+            .to_string()
+    }
+
+    /// Country from the extended country code and the PI's first digit.
+    pub fn country(&self) -> Option<&'static str> {
+        let (ecc, cc) = (self.ecc?, (self.pi? >> 12) as usize);
+        let row = ECC_COUNTRIES.iter().find(|r| r.0 == ecc)?.1;
+        row.split('|')
+            .nth(cc.checked_sub(1)?)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// True when PTY codes use the North American (RBDS) names.
+    pub fn is_rbds(&self) -> bool {
+        self.rbds || matches!(self.ecc, Some(0xA0..=0xA6))
+    }
+
+    /// Name of a PTY code in this station's table (RDS or RBDS).
+    pub fn pty_label(&self, pty: u8) -> &'static str {
+        let table = if self.is_rbds() {
+            &RBDS_PTY_NAMES
+        } else {
+            &PTY_NAMES
+        };
+        table[pty as usize & 31]
+    }
+
     pub fn pty_name(&self) -> &'static str {
-        PTY_NAMES[self.pty as usize & 31]
+        self.pty_label(self.pty)
     }
 }
 
@@ -160,6 +394,12 @@ pub struct RdsDecoder {
     fixes: Vec<u32>,
     pub state: RdsState,
     changed: bool,
+    af_list: AfList,
+    eon_af: BTreeMap<u16, AfList>,
+    /// Group type code (type << 1 | version B) that carries RadioText+, from group 3A.
+    rt_plus_group: Option<u16>,
+    /// RadioText+ item toggle and item-running bits.
+    rt_plus_item: Option<(bool, bool)>,
 }
 
 impl RdsDecoder {
@@ -200,7 +440,9 @@ impl RdsDecoder {
             let kind = if kind == 4 { 2 } else { kind };
             if let Some((k0, b0)) = self.hunt {
                 let gap = self.bits - b0;
-                if gap.is_multiple_of(26) && gap <= 26 * 8 && (gap / 26) as usize % 4 == (kind + 4 - k0) % 4
+                if gap.is_multiple_of(26)
+                    && gap <= 26 * 8
+                    && (gap / 26) as usize % 4 == (kind + 4 - k0) % 4
                 {
                     self.synced = true;
                     self.bad = 0;
@@ -281,10 +523,31 @@ impl RdsDecoder {
         match gtype {
             0 => {
                 Self::set(&mut st.ta, b >> 4 & 1 == 1, ch);
+                if !version_b {
+                    match c {
+                        Some(c) => {
+                            self.af_list.push((c >> 8) as u8);
+                            self.af_list.push(c as u8);
+                        }
+                        // A lost block would mix two lists.
+                        None => self.af_list = AfList::default(),
+                    }
+                    if let Some((same, regional)) =
+                        self.af_list.take().as_deref().and_then(split_af)
+                    {
+                        *ch |= merge(&mut st.af, &same) | merge(&mut st.af_regional, &regional);
+                    }
+                }
                 if let Some(d) = d {
                     let i = (b & 3) as usize * 2;
                     Self::set(&mut st.ps[i], (d >> 8) as u8, ch);
                     Self::set(&mut st.ps[i + 1], d as u8, ch);
+                }
+            }
+            1 if !version_b => {
+                // Slow labelling code variant 0: the extended country code.
+                if let Some(c) = c.filter(|c| c >> 12 & 7 == 0 && c & 0xFF != 0) {
+                    Self::set(&mut st.ecc, Some(c as u8), ch);
                 }
             }
             2 => {
@@ -307,24 +570,138 @@ impl RdsDecoder {
                     }
                 }
             }
+            3 if !version_b => {
+                // Open data application announcement; only RadioText+ (AID 0x4BD7) is used.
+                if d == Some(0x4BD7) {
+                    self.rt_plus_group = Some(b & 31);
+                }
+            }
             4 if !version_b => {
                 if let (Some(c), Some(d)) = (c, d) {
                     let mjd = ((b as u32 & 3) << 15) | (c as u32 >> 1);
-                    let utc_min = ((((c & 1) << 4) | (d >> 12)) as i32) * 60 + (d >> 6 & 63) as i32;
+                    let (hour, minute) =
+                        ((((c & 1) << 4) | (d >> 12)) as i32, (d >> 6 & 63) as i32);
                     let offset = (d & 31) as i32 * 30 * if d >> 5 & 1 == 1 { -1 } else { 1 };
-                    let local = utc_min + offset;
-                    let day = mjd as i32 + local.div_euclid(1440);
-                    let (y, m, dd) = mjd_to_date(day.max(0) as u32);
-                    let local = local.rem_euclid(1440);
-                    let ct = format!(
-                        "{y:04}-{m:02}-{dd:02}T{:02}:{:02}{}{:02}:{:02}",
-                        local / 60,
-                        local % 60,
-                        if offset < 0 { '-' } else { '+' },
-                        offset.abs() / 60,
-                        offset.abs() % 60
-                    );
-                    Self::set(&mut st.ct, Some(ct), ch);
+                    // Earlier MJDs give negative dates.
+                    if mjd >= 15079 && hour <= 23 && minute <= 59 && offset.abs() <= 14 * 60 {
+                        let local = hour * 60 + minute + offset;
+                        let day = mjd as i32 + local.div_euclid(1440);
+                        let (y, m, dd) = mjd_to_date(day as u32);
+                        let local = local.rem_euclid(1440);
+                        let ct = format!(
+                            "{y:04}-{m:02}-{dd:02}T{:02}:{:02}{}{:02}:{:02}",
+                            local / 60,
+                            local % 60,
+                            if offset < 0 { '-' } else { '+' },
+                            offset.abs() / 60,
+                            offset.abs() % 60
+                        );
+                        Self::set(&mut st.ct, Some(ct), ch);
+                    }
+                }
+            }
+            10 if !version_b => {
+                let ab = b >> 4 & 1 == 1;
+                if st.ptyn_ab != Some(ab) {
+                    st.ptyn_ab = Some(ab);
+                    st.ptyn = [b' '; 8];
+                    *ch = true;
+                }
+                if let (Some(c), Some(d)) = (c, d) {
+                    let i = (b & 1) as usize * 4;
+                    for (k, byte) in c
+                        .to_be_bytes()
+                        .into_iter()
+                        .chain(d.to_be_bytes())
+                        .enumerate()
+                    {
+                        Self::set(&mut st.ptyn[i + k], byte, ch);
+                    }
+                }
+            }
+            14 => {
+                let Some(on_pi) = d else { return };
+                // Bounds the map if corrupted PIs slip through.
+                if st.eon.len() >= 32 && !st.eon.contains_key(&on_pi) {
+                    return;
+                }
+                let mut on = st.eon.get(&on_pi).cloned().unwrap_or_default();
+                on.tp = b >> 4 & 1 == 1;
+                if version_b {
+                    on.ta = b >> 3 & 1 == 1;
+                } else if let Some(c) = c {
+                    match b & 15 {
+                        v @ 0..=3 => on.ps[v as usize * 2..v as usize * 2 + 2]
+                            .copy_from_slice(&c.to_be_bytes()),
+                        4 => {
+                            let list = self.eon_af.entry(on_pi).or_default();
+                            list.push((c >> 8) as u8);
+                            list.push(c as u8);
+                            if let Some(af) = list.take() {
+                                merge(&mut on.af, &af);
+                            }
+                        }
+                        // Mapped frequencies: tuned (high byte) → the other network's (low byte).
+                        5..=9 => {
+                            merge(&mut on.af, af_khz(c as u8, false).as_slice());
+                        }
+                        13 => {
+                            on.pty = Some((c >> 11 & 31) as u8);
+                            on.ta = c & 1 == 1;
+                        }
+                        _ => {}
+                    }
+                }
+                if st.eon.get(&on_pi) != Some(&on) {
+                    st.eon.insert(on_pi, on);
+                    *ch = true;
+                }
+            }
+            _ if self.rt_plus_group == Some(b >> 11) => {
+                let item = (b >> 4 & 1 == 1, b >> 3 & 1 == 1);
+                if self.rt_plus_item != Some(item) {
+                    self.rt_plus_item = Some(item);
+                    Self::set(&mut st.rt_plus, Vec::new(), ch);
+                }
+                let Some(c) = c else { return };
+                // (content type, start, length); the length field counts additional characters.
+                let mut tags = vec![(
+                    ((b & 7) << 3 | c >> 13) as usize,
+                    (c >> 7 & 63) as usize,
+                    (c >> 1 & 63) as usize + 1,
+                )];
+                if let Some(d) = d {
+                    tags.push((
+                        ((c & 1) << 5 | d >> 11) as usize,
+                        (d >> 5 & 63) as usize,
+                        (d & 31) as usize + 1,
+                    ));
+                }
+                // Some encoders count the length one too long, so trailing spaces are trimmed.
+                let tags: Vec<(&'static str, String)> = tags
+                    .into_iter()
+                    .filter(|&(kind, start, _)| kind != 0 && start < 64)
+                    .map(|(kind, start, len)| {
+                        (
+                            RT_PLUS_TYPES[kind],
+                            text(&st.rt[start..(start + len).min(64)])
+                                .trim_end()
+                                .to_string(),
+                        )
+                    })
+                    .filter(|t| !t.1.is_empty())
+                    .collect();
+                if !tags.is_empty() {
+                    Self::set(&mut st.rt_plus, tags, ch);
+                }
+            }
+            15 if !version_b => {
+                let i = (b & 7) as usize * 4;
+                for (k, w) in [(0, c), (2, d)] {
+                    if let Some(w) = w {
+                        Self::set(&mut st.long_ps[i + k], (w >> 8) as u8, ch);
+                        Self::set(&mut st.long_ps[i + k + 1], w as u8, ch);
+                    }
                 }
             }
             _ => {}
@@ -390,7 +767,8 @@ impl Rds {
 
     pub fn process(&mut self, mpx: &[f32]) {
         self.mixed.clear();
-        self.mixed.extend(mpx.iter().map(|&x| Complex32::new(x, 0.0)));
+        self.mixed
+            .extend(mpx.iter().map(|&x| Complex32::new(x, 0.0)));
         self.nco.mix(&mut self.mixed);
         self.base.clear();
         self.decim.process(&self.mixed, &mut self.base);
@@ -585,5 +963,166 @@ pub(crate) mod tests {
         }
         assert!(rds.decoder.synced());
         check(&rds.decoder.state);
+    }
+
+    /// Groups from redsea's `test/components-hex.cc` (real stations), checked against the values
+    /// redsea's JSON gives for them.
+    #[rustfmt::skip]
+    mod redsea {
+        use super::super::*;
+
+        fn feed(dec: &mut RdsDecoder, groups: &[u64]) {
+            for &g in groups {
+                dec.group = [3, 2, 1, 0].map(|k| Some((g >> (16 * k)) as u16));
+                dec.c_prime = false;
+                dec.decode_group();
+            }
+        }
+
+        fn hex(groups: &[u64]) -> RdsState {
+            let mut dec = RdsDecoder::new();
+            feed(&mut dec, groups);
+            dec.state
+        }
+
+        #[test]
+        fn ps_and_pty() {
+            let st = hex(&[0x6204_0130_966B_594C, 0x6204_0131_93CD_4520, 0x6204_0132_E472_5833, 0x6204_0137_966B_4D20]);
+            assert_eq!((st.ps().as_str(), st.pty_name(), st.tp, st.ta), ("YLE X3M ", "Varied", false, true));
+            let st = hex(&[0x9423_0800_0000_2020, 0x9423_0801_0000_4B52, 0x9423_0802_0000_4B41, 0x9423_0807_0000_2020]);
+            assert_eq!(st.ps(), "  KRKA  ");
+        }
+
+        #[test]
+        fn radiotext_with_accents() {
+            let mut g = vec![0x6205_2440_5665_6761, 0x6205_2441_204B_7691, 0x6205_2442_6C6C_2020];
+            g.extend((3..16).map(|s| 0x6205_2440_2020_2020 | (s << 32)));
+            assert_eq!(hex(&g).rt(), "Vega Kväll");
+        }
+
+        #[test]
+        fn g0_table_has_nordic_letters() {
+            assert_eq!(text(&[0xF1, 0xF7, 0xE1, 0xE7, 0xE2, 0xF2]), "åøÅØÆæ");
+            assert_eq!(text(&[0x91, 0x97, 0x99, 0x8D]), "äöüβ");
+        }
+
+        #[test]
+        fn ptyn() {
+            assert_eq!(hex(&[0x3ABC_A750_4352_492E, 0x3ABC_A751_434E_0D0D]).ptyn(), "CRI.CN");
+        }
+
+        #[test]
+        fn ecc_country() {
+            let st = hex(&[0x6201_10E0_00E1_7C54, 0x6201_10E0_3027_7C54]);
+            assert_eq!((st.ecc, st.country()), (Some(0xE1), Some("Finland")));
+            for (_, row) in ECC_COUNTRIES {
+                assert_eq!(row.split('|').count(), 15, "{row}");
+            }
+            // Denmark: PI 9xxx, ECC E1.
+            let st = RdsState { pi: Some(0x9201), ecc: Some(0xE1), ..Default::default() };
+            assert_eq!(st.country(), Some("Denmark"));
+        }
+
+        #[test]
+        fn rbds_pty_names() {
+            // PTY 6: Drama in Europe, Classic Rock in North America.
+            let mut st = hex(&[0x4569_40DD_CD92_3BAE]);
+            assert_eq!(st.pty_name(), "Drama");
+            st.rbds = true;
+            assert_eq!(st.pty_name(), "Classic Rock");
+            let st = RdsState { pty: 9, ecc: Some(0xA0), ..Default::default() };
+            assert_eq!(st.pty_name(), "Top 40");
+        }
+
+        #[test]
+        fn radiotext_plus() {
+            let mut g = vec![0x53C5_3558_0000_4BD7, 0x53C5_C548_8020_0A6A];
+            g.extend([
+                0x53C5_2550_4649_4F52, 0x53C5_2551_454C_4C41, 0x53C5_2552_204D_414E, 0x53C5_2553_4E4F_4941,
+                0x53C5_2554_202D_2047, 0x53C5_2555_4C49_2041, 0x53C5_2556_4D41_4E54, 0x53C5_2557_4920_2020,
+            ]);
+            g.extend((8..16).map(|s| 0x53C5_2550_2020_2020 | (s << 32)));
+            g.push(0x53C5_C548_8020_0A6A);
+            let tags = hex(&g).rt_plus;
+            assert_eq!(tags, [("item.artist", "FIORELLA MANNOIA".into()), ("item.title", "GLI AMANTI".into())]);
+
+            // Characters, not UTF-8 bytes, count: "Stürmer".
+            let g = [
+                0xD318_3558_0000_4BD7, 0xD318_C558_8D20_0DCF, 0xD318_2540_6A65_747A, 0xD318_2541_7420_6175,
+                0xD318_2542_6620_414E, 0xD318_2543_5445_4E4E, 0xD318_2544_4520_4241, 0xD318_2545_5945_524E,
+                0xD318_2546_3A20_4368, 0xD318_2547_7269_7374, 0xD318_2548_696E_6120, 0xD318_2549_5374_9972,
+                0xD318_254A_6D65_7220, 0xD318_254B_2D20_4569, 0xD318_254C_6E20_5465, 0xD318_254D_696C_2076,
+                0xD318_254E_6F6E_206D, 0xD318_254F_6972_2020, 0xD318_C558_8D20_0DCF,
+            ];
+            let tags = hex(&g).rt_plus;
+            assert_eq!(tags, [("item.artist", "Christina Stürmer".into()), ("item.title", "Ein Teil von mir".into())]);
+        }
+
+        #[test]
+        fn long_ps() {
+            let st = hex(&[
+                0x49B1_F180_4272_6565, 0x49B1_F181_7A65_2031, 0x49B1_F182_3030_2E36, 0x49B1_F183_2047_6F6C,
+                0x49B1_F184_6420_436F, 0x49B1_F185_6173_7400, 0x49B1_F186_0000_0000, 0x49B1_F187_0000_0000,
+            ]);
+            assert_eq!(st.long_ps(), "Breeze 100.6 Gold Coast");
+            let st = hex(&[0x6255_F520_4AC3_A452, 0x6255_F521_5649_5241, 0x6255_F522_4449_4F0D]);
+            assert_eq!(st.long_ps(), "JäRVIRADIO");
+        }
+
+        #[test]
+        fn alternative_frequencies() {
+            // Method A.
+            let st = hex(&[0x6201_00F7_E704_5349, 0x6201_00F0_2217_594C, 0x6201_00F1_1139_4520, 0x6201_00F2_0A14_594B]);
+            assert_eq!(st.af, [87_900, 88_500, 89_200, 89_500, 89_800, 90_900, 93_200]);
+            assert!(st.af_regional.is_empty());
+            let a = [87_900, 90_900, 89_800, 89_200, 93_200, 88_500, 89_500];
+            assert_eq!(split_af(&a), Some((a.to_vec(), vec![])));
+
+            // Method B: 94.0 MHz's list.
+            let st = hex(&[
+                0x6403_0447_F741_4920, 0x6403_0440_415F_594C, 0x6403_0441_4441_4520, 0x6403_0442_5541_484B,
+                0x6403_0447_1C41_4920, 0x6403_0440_6841_594C, 0x6403_0441_5E41_4520, 0x6403_0442_414B_484B,
+                0x6403_0447_4156_4920, 0x6403_0440_CB41_594C, 0x6403_0441_B741_4520, 0x6403_0442_4174_484B,
+            ]);
+            let codes = [0x41, 0x41, 0x5F, 0x44, 0x41, 0x55, 0x41, 0x1C, 0x41, 0x68, 0x41, 0x5E, 0x41, 0x41, 0x4B, 0x41, 0x56, 0xCB, 0x41, 0xB7, 0x41, 0x41, 0x74];
+            let list: Vec<u32> = codes.iter().map(|&c| af_khz(c, false).unwrap()).collect();
+            let (same, regional) = split_af(&list).unwrap();
+            assert_eq!(same, [94_000, 97_000, 90_300, 95_000, 96_100, 99_100]);
+            assert_eq!(regional, [94_300, 96_000, 97_900, 96_900, 107_800, 105_800]);
+            assert_eq!(st.af, [90_300, 94_000, 95_000, 96_100, 97_000, 99_100]);
+            assert_eq!(st.af_regional, [94_300, 96_000, 96_900, 97_900, 105_800, 107_800]);
+        }
+
+        #[test]
+        fn clock_time() {
+            let ct = |g: u64| hex(&[g]).ct;
+            assert_eq!(ct(0xD314_41C1_C3EF_5AC4).as_deref(), Some("2017-04-04T23:43+02:00"));
+            assert_eq!(ct(0xD42A_4541_C86E_D482).as_deref(), Some("2018-11-01T14:18+01:00"));
+            assert_eq!(ct(0x4569_40DD_CD92_3BAE).as_deref(), Some("2020-08-19T20:46-07:00"));
+            assert_eq!(ct(0x22E1_4581_C1E7_4280).as_deref(), Some("2016-07-18T20:10+00:00"));
+            assert_eq!(ct(0xF201_441D_D299_5EC4).as_deref(), Some("2022-05-25T23:59+02:00"));
+            assert_eq!(ct(0xF201_441D_D299_6004).as_deref(), Some("2022-05-26T00:00+02:00"));
+            assert_eq!(ct(0xF201_441D_D299_7EC4).as_deref(), Some("2022-05-26T01:59+02:00"));
+            assert_eq!(ct(0xF201_441D_D29A_0004).as_deref(), Some("2022-05-26T02:00+02:00"));
+            assert_eq!(ct(0xD314_41C0_7530_5AC4), None, "MJD 15000 is invalid");
+        }
+
+        #[test]
+        fn eon() {
+            let st = hex(&[
+                0x6202_E150_594C_6203, 0x6202_E151_4553_6203, 0x6202_E152_554F_6203, 0x6202_E153_4D49_6203,
+                0x6202_E155_2C41_6203, 0x6202_E15C_0000_6203, 0x6202_E15D_4800_6203, 0x6202_E15E_7C83_6203,
+            ]);
+            let on = &st.eon[&0x6203];
+            assert_eq!((on.ps().as_str(), on.af.as_slice(), on.tp, on.ta), ("YLESUOMI", &[94_000][..], true, false));
+            assert_eq!(on.pty.map(|p| st.pty_label(p)), Some("Varied"));
+
+            let st = hex(&[0xD220_EA90_D220_D313]);
+            let on = &st.eon[&0xD313];
+            assert_eq!((on.tp, on.ta), (true, false));
+
+            let st = hex(&[0x53C5_E554_E2AD_53C6, 0x53C5_E554_C2CD_53C6]);
+            assert_eq!(st.eon[&0x53C6].af, [104_800, 106_900]);
+        }
     }
 }

@@ -60,8 +60,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 ## 2. Decoders
 
-- [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first. Most urgent: DRM needs the real ES 201 980 tables (SDRangel `modemdrm`); TETRA needs real tables (osmo-tetra); every decoder still unchecked on a real recording gets one from the survey's list.
-- [ ] Missing decoders from the survey: LoRa APRS (433.775 MHz), LTE cell info (PCI/MIB), COSPAS-SARSAT 406 MHz, cubesat telemetry (gr-satellites), Inmarsat aero, MDC1200/FleetSync and MPT1327, DAB SPI/EPG and TII, RDS extras (redsea), 868 MHz FSK weather sensors (rtl_433).
+- [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first: every decoder still unchecked on a real recording gets one from the survey's list.
+- [ ] Missing decoders from the survey: LoRa APRS (433.775 MHz), LTE cell info (PCI/MIB), COSPAS-SARSAT 406 MHz, cubesat telemetry (gr-satellites), Inmarsat aero, MDC1200/FleetSync and MPT1327, DAB SPI/EPG and TII, RDS TMC traffic messages (redsea; the location tables are third-party data, download only), 868 MHz FSK weather sensors (rtl_433).
 - [ ] YSF data and GPS frames.
 - [ ] DMR confirmed data; DMR rate 1 data.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
@@ -105,7 +105,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Licence registers: US import peaks ~1 GB (in-memory sort); hover shows on the spectrum, not yet on the selected receiver.
 - [ ] Spectrum (SDR++, gqrx, SDRangel): min hold, FFT window, overlap and averaging modes, colour maps, FPS cap, peak-hold speed, Fill/Histogram modes and trace styles, dBm/dBV and linear scale, separate plot and waterfall dB ranges, zoom on power and time axes, zoom buttons, grid intensity, band-plan overlay (SDR++ has 22 regional plans), saved channels drawn with tags and colours, peak markers, measurements (channel power, SNR, occupied bandwidth, ACP, THD, SINAD, SFDR, mask test), spectrum calibration, a status line with RBW and cursor power, phosphor display, 3D spectrogram, spectrum memories, export as CSV or image.
 - [ ] Waterfall (gqrx, SDR++, SDRangel): timestamps and time span, Avg/Sync modes, save as image, clear, show/hide, placement.
-- [ ] Receiver (gqrx, SDR++, SDRangel): filter shapes and asymmetric cut, SSB filter bank, RIT, binaural and flip, NB2, WFM OIRT stereo, stereo blend and the RDS AF list, noise reduction for NFM/WFM, squelch gate and delta squelch, CTCSS notch, audio high-pass, AM boxcar filter, receive profiles, audio FFT/waterfall, AFC, demod scope and audio analyser, "no limits" tuning, an off switch per receiver, an RNNoise-style denoiser.
+- [ ] Receiver (gqrx, SDR++, SDRangel): filter shapes and asymmetric cut, SSB filter bank, RIT, binaural and flip, NB2, WFM OIRT stereo, stereo blend and retuning to an RDS alternative frequency, noise reduction for NFM/WFM, squelch gate and delta squelch, CTCSS notch, audio high-pass, AM boxcar filter, receive profiles, audio FFT/waterfall, AFC, demod scope and audio analyser, "no limits" tuning, an off switch per receiver, an RNNoise-style denoiser.
 - [ ] Recording (SDR++, gqrx, SDRangel): per-VFO sound files, skip silence, a level meter, choice of folder, record only while the squelch is open, recordings on a schedule, −6 dB headroom, SigMF IQ, `.sdriq`, playback seek/loop, WAV playback through the audio panel.
 - [ ] Window (SDR++, gqrx, SDRangel): fullscreen (F11), light and other themes, a manual high-DPI scale, editable VFO colours, gqrx-style hotkeys and configurable key bindings, named configurations, feature presets, a saved panel layout and tiled workspaces, a reorderable side panel, scroll to tune, a release update check.
 - [ ] Map and space (SDRangel): rotator control (GS-232/SPID/rotctld), star tracker, sky map, radio astronomy and noise figure, SID chart, aircraft/airport databases, weather and OpenSky, ACARS merged into the aircraft list, 3D globe, heat maps, imagery. Map overlays: repeaters, EiBi, other web SDRs (OpenWebRX+).
@@ -232,7 +232,7 @@ The ones users will notice most:
 - [ ] A marked recording stays in memory until the app quits (`ui/mark.rs`).
 - [ ] Long weather-fax charts are cut at the GPU's texture limit (`ui/decoders.rs`).
 - [ ] The web receiver sends uncompressed mono PCM, ~768 kbit/s per listener (`sdr-server/src/web.rs`); `rustsdr remote` speaks http:// only (`remote.rs`).
-- [ ] Accented letters come out wrong in RDS text and DVB-T service names (`sdr-dsp/src/rds.rs`, `dvbt/src/ts.rs`); RBDS uses the European PTY table.
+- [ ] Accented letters come out wrong in DVB-T service names (`dvbt/src/ts.rs`).
 - [ ] M17 lost frames are not filled with silence, so the audio runs together (`dmr/src/m17.rs`).
 - [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread (`sdr-app/src/engine.rs`).
 

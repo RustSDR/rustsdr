@@ -6,8 +6,9 @@
 //! Settings (JSON, every field optional; see [`Settings`]) and events:
 //! - "level" `{db, open, stereo, ctcss, dcs}` 20×/s: channel power in dBFS, squelch state, whether
 //!   the output is stereo now, and the CTCSS tone (Hz) / DCS code (octal digits) heard, if any.
-//! - "rds" `{pi, ps, rt, pty, pty_name, tp, ta, ct}` when WFM RDS data changes (`pi` as hex text,
-//!   `ct` as local ISO 8601 time with offset).
+//! - "rds" `{pi, ps, rt, pty, pty_name, tp, ta, ct, ptyn, long_ps, country, af_khz, af_regional_khz,
+//!   rt_plus, eon}` when WFM RDS data changes (`pi` as hex text, `ct` as local ISO 8601 time with
+//!   offset, `rt_plus` as {content type: text}, `eon` as [{pi, ps, af_khz, pty_name, tp, ta}]).
 //! - "text" `{text, decoder: "morse", wpm}` in CW mode.
 
 use sdr_core::{Complex32, Error, PluginEvent, Result};
@@ -349,7 +350,12 @@ impl RxChannel for Radio {
                     kind: "rds".into(),
                     payload: serde_json::json!({
                         "pi": st.pi.map(|pi| format!("{pi:04X}")), "ps": st.ps(), "rt": st.rt(), "pty": st.pty, "pty_name": st.pty_name(),
-                        "tp": st.tp, "ta": st.ta, "ct": st.ct,
+                        "tp": st.tp, "ta": st.ta, "ct": st.ct, "ptyn": st.ptyn(), "long_ps": st.long_ps(),
+                        "country": st.country(), "af_khz": st.af, "af_regional_khz": st.af_regional,
+                        "rt_plus": st.rt_plus.iter().map(|(k, v)| (k.to_string(), Value::from(v.as_str()))).collect::<serde_json::Map<_, _>>(),
+                        "eon": st.eon.iter().map(|(pi, on)| serde_json::json!({
+                            "pi": format!("{pi:04X}"), "ps": on.ps(), "af_khz": on.af, "pty_name": on.pty.map(|p| st.pty_label(p)), "tp": on.tp, "ta": on.ta,
+                        })).collect::<Vec<_>>(),
                     }),
                 });
             }
@@ -597,7 +603,12 @@ impl Chain {
                 .map(|f| [Biquad::notch(rate, f, 10.0), Biquad::notch(rate, f, 10.0)]),
             stereo,
             sca,
-            rds: wfm.then(|| Rds::new(rate)),
+            rds: wfm.then(|| {
+                let mut rds = Rds::new(rate);
+                // 75 µs de-emphasis means the Americas, where RBDS programme types are used.
+                rds.decoder.state.rbds = s.deemphasis_us > 60.0;
+                rds
+            }),
             tones: (fm && s.mode == Mode::Nfm)
                 .then(|| (CtcssDetector::new(rate), DcsDetector::new(rate))),
             resampler: Resampler::new(rate, AUDIO_RATE),

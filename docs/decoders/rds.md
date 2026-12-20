@@ -12,6 +12,12 @@ The Radio Data System (RDS) was introduced in Europe in the 1980s. It hides a sl
 - **PI:** a code that identifies the station.
 - **TP/TA:** whether the station carries traffic announcements, and whether one is on now.
 - **CT:** the clock time.
+- **AF (alternative frequencies):** other frequencies with the same programme, and regional variants.
+- **PTYN:** the programme type in the station's own words, such as "Hits".
+- **Long PS:** a longer station name, up to 32 characters.
+- **ECC:** the country code, so RustSDR can name the country.
+- **EON:** other stations of the same broadcaster, with their names and frequencies.
+- **RadioText+:** marks which part of the radio text is the artist and which is the title.
 
 ## Where and when to hear it
 
@@ -24,7 +30,9 @@ RDS is part of FM broadcast radio, **87.5–108 MHz**. In Denmark, as in the res
 
 ## What you will see in RustSDR
 
-There is no separate decoder to start: RDS is decoded by the receiver in **WFM** mode. Tune to an FM station and the panel above the receiver controls shows the station name in large letters, a STEREO mark when the station sends stereo cleanly, the programme type, and the radio text below. On the command line and for AI assistants, the PI code, traffic flags and clock time are available too.
+There is no separate decoder to start: RDS is decoded by the receiver in **WFM** mode. Tune to an FM station and the panel above the receiver controls shows the station name in large letters, a STEREO mark when the station sends stereo cleanly, the long name, the programme type (and its own words for it), the country, and the radio text below. Below the text: "Now playing" with artist and title when the station tags them, the other frequencies of the programme, and the broadcaster's other stations. Accented letters such as æ, ø and å come out right. On the command line and for AI assistants, the PI code, traffic flags, clock time and regional frequencies are available too.
+
+In North America stations use RBDS, where the programme type numbers mean other things (Top 40, Classic Rock, …). RustSDR uses those names when the receiver's de-emphasis is set to 75 µs (Americas) or the station's country code is North American.
 
 ## Scan
 
