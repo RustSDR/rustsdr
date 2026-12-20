@@ -255,6 +255,24 @@ pub fn parse_frame(f: &[u8]) -> Option<Packet> {
     Some(p)
 }
 
+/// Parses a TNC2 text packet, `FROM>TO,PATH:info` (LoRa APRS, APRS-IS).
+pub fn parse_tnc2(s: &[u8]) -> Option<Packet> {
+    let colon = s.iter().position(|&b| b == b':')?;
+    let (head, info) = (String::from_utf8_lossy(&s[..colon]), &s[colon + 1..]);
+    let (from, rest) = head.split_once('>')?;
+    let mut calls = rest.split(',').map(str::to_string);
+    let to = calls.next().filter(|t| !t.is_empty() && !from.is_empty())?;
+    let mut p = Packet {
+        from: from.to_string(),
+        path: calls.collect(),
+        info: String::from_utf8_lossy(info).into_owned(),
+        ..Default::default()
+    };
+    parse_info(&mut p, info, to.split('-').next().unwrap_or(""));
+    p.to = to;
+    Some(p)
+}
+
 fn parse_info(p: &mut Packet, info: &[u8], dest: &str) {
     let text = String::from_utf8_lossy(info).into_owned();
     let Some(&dti) = info.first() else { return };
@@ -610,6 +628,17 @@ mod tests {
             "{pos:?}"
         );
         assert_eq!(p.kind, "mic-e");
+    }
+
+    #[test]
+    fn parses_tnc2_text() {
+        let p = parse_tnc2(b"OZ1ABC-7>APLRT1,WIDE1-1:=5540.12N/01234.56E>LoRa").unwrap();
+        assert_eq!((p.from.as_str(), p.to.as_str()), ("OZ1ABC-7", "APLRT1"));
+        assert_eq!(p.path, ["WIDE1-1"]);
+        assert_eq!(p.comment, "LoRa");
+        assert!(p.position.is_some());
+        assert!(parse_tnc2(b"no header").is_none());
+        assert!(parse_tnc2(b">APRS:!x").is_none());
     }
 
     #[test]

@@ -45,7 +45,7 @@ Background pages for every decoder and signal tool in RustSDR: what the signal i
 - [Utility meters (Wireless M-Bus)](wmbus.md): water, heat, gas and electricity meters.
 - [Zigbee](zigbee.md): Zigbee lights and sensors on 2.4 GHz.
 - [Bluetooth LE adverts](ble_adv.md): phones, watches, trackers and beacons announcing themselves.
-- [LoRa · Meshtastic · MeshCore](lora.md): off-grid text messages and positions.
+- [LoRa · Meshtastic · MeshCore](lora.md): off-grid text messages and positions, and LoRa APRS.
 
 ## Weather and satellites
 

@@ -879,6 +879,12 @@
     "hz": 910525000,
     "about": "The MeshCore default in the USA and Canada",
     "preset": "MeshCore US/Canada"
+   },
+   {
+    "label": "LoRa APRS Europe 433.775 MHz",
+    "hz": 433775000,
+    "about": "Radio amateur positions over LoRa (SF12, 125 kHz); stations appear on the map",
+    "preset": "LoRa APRS"
    }
   ]
  },

@@ -3,7 +3,8 @@
 //! The channel slice is resampled to the LoRa bandwidth (one sample per chip) and handed to the PHY
 //! receiver. Every frame becomes a `lora` event; frames that parse as Meshtastic (sync word 0x2B) or
 //! MeshCore (sync word 0x12) packets also become a `mesh` event; for those two sync words the
-//! `lora` event keeps `payload_hex` empty (it would show node numbers in clear).
+//! `lora` event keeps `payload_hex` empty (it would show node numbers in clear). LoRa APRS frames
+//! (payload `<` 0xFF 0x01 then a TNC2 text packet) become `aprs` events like the 2 m APRS decoder's.
 
 pub mod meshcore;
 pub mod meshtastic;
@@ -21,6 +22,8 @@ pub fn register(reg: &mut Registry) {
 
 pub const SYNC_MESHTASTIC: u8 = 0x2B;
 pub const SYNC_MESHCORE: u8 = 0x12;
+/// LoRa APRS shares MeshCore's sync word; its payload prefix tells them apart.
+pub const LORA_APRS_PREFIX: &[u8] = b"<\xff\x01";
 
 /// Named presets: (name, SF, bandwidth Hz, sync word). The coding rate comes from each packet's header.
 pub const PRESETS: &[(&str, u8, f64, u8)] = &[
@@ -38,6 +41,8 @@ pub const PRESETS: &[(&str, u8, f64, u8)] = &[
     ("MeshCore EU/UK Narrow", 8, 62.5e3, SYNC_MESHCORE),
     ("MeshCore US/Canada", 7, 62.5e3, SYNC_MESHCORE),
     ("MeshCore EU/UK Long", 11, 250e3, SYNC_MESHCORE),
+    // LoRa APRS (433.775 MHz in Europe), CR 4/5.
+    ("LoRa APRS", 12, 125e3, 0x12),
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,7 +111,7 @@ impl RxChannelPlugin for LoraPlugin {
         // Enough for the widest (500 kHz) LoRa bandwidth with room for the resampler's filter.
         ChannelDescriptor {
             id: "lora",
-            name: "LoRa (Meshtastic, MeshCore)",
+            name: "LoRa (Meshtastic, MeshCore, APRS)",
             min_sample_rate: 1_000_000.0,
         }
     }
@@ -187,6 +192,14 @@ impl Lora {
         });
         if f.crc_ok == Some(false) {
             self.damaged += 1;
+            return;
+        }
+        if let Some(p) = f.payload.strip_prefix(LORA_APRS_PREFIX).and_then(sdr_ch_aprs::parse_tnc2) {
+            out.events.push(PluginEvent {
+                source: 0,
+                kind: "aprs".into(),
+                payload: serde_json::to_value(&p).unwrap_or_default(),
+            });
             return;
         }
         let mesh = match s.sync_word {
@@ -439,6 +452,31 @@ mod tests {
             (mesh["kind"].as_str(), mesh["name"].as_str()),
             (Some("advert"), Some("Rooftop"))
         );
+    }
+
+    #[test]
+    fn lora_aprs_end_to_end() {
+        let pkt = [LORA_APRS_PREFIX, b"OZ1ABC-7>APLRT1,WIDE1-1:!5540.12N/01234.56E>LoRa test"].concat();
+        let t = Tx {
+            sf: 12,
+            cr: 1,
+            bw: 125e3,
+            sync_word: 0x12,
+            preamble: 8,
+            crc: true,
+        };
+        let iq = t.iq(&pkt, 250e3, 1_200.0, 0.02, 0.05, 0.0, 7);
+        let ev = run(json!({ "preset": "LoRa APRS" }), 250e3, &iq);
+        let aprs = &ev
+            .iter()
+            .find(|e| e.kind == "aprs")
+            .unwrap_or_else(|| panic!("{ev:?}"))
+            .payload;
+        assert_eq!(aprs["from"], "OZ1ABC-7");
+        assert_eq!(aprs["comment"], "LoRa test");
+        let (lat, lon) = (aprs["position"]["lat"].as_f64().unwrap(), aprs["position"]["lon"].as_f64().unwrap());
+        assert!((lat - 55.668_67).abs() < 1e-4 && (lon - 12.576).abs() < 1e-4, "{aprs}");
+        assert!(!ev.iter().any(|e| e.kind == "mesh"));
     }
 
     #[test]

@@ -11,6 +11,7 @@ The Automatic Packet Reporting System was created by Bob Bruninga (WB4APR) in th
 - **Europe, 144.800 MHz (FM):** the APRS frequency in Denmark and the rest of Europe. Packets come every few minutes from fixed stations and more often from moving ones.
 - **North America, 144.390 MHz:** for listeners there.
 - **ISS digipeater, 145.825 MHz:** the space station relays packets while it passes over. Expect a burst of activity for a few minutes per pass.
+- **LoRa APRS, 433.775 MHz:** APRS packets sent with LoRa instead of FM tones. Decode these with the LoRa decoder and its *LoRa APRS* band (see [lora.md](lora.md)); they show in the same way, on the map too.
 
 Activity is usually higher near cities and along main roads, and wherever a digipeater on a high site relays traffic.
 

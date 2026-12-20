@@ -5374,6 +5374,7 @@ dependencies = [
  "base64 0.23.1",
  "num-complex",
  "rustfft",
+ "sdr-ch-aprs",
  "sdr-core",
  "sdr-dsp",
  "sdr-plugin-api",
