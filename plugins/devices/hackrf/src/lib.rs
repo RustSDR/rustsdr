@@ -125,6 +125,8 @@ mod native {
         pub pending: Vec<u8>,
         pub pos: usize,
         pub settings: Settings,
+        /// While a firmware sweep runs: the offset its block headers leave out.
+        pub sweep: Option<u32>,
     }
 
     pub fn open(info: &DeviceInfo) -> Result<HackRfDevice> {
@@ -133,7 +135,7 @@ mod native {
         let bulk = usb.bulk_in(0x81, TRANSFERS, TRANSFER_LEN).map_err(Error::Device)?;
         let mut dev = block_on(hackrf::HackRf::open(usb)).map_err(Error::Device)?;
         let settings = block_on(start(&mut dev)).map_err(Error::Device)?;
-        Ok(HackRfDevice { info, dev, bulk, pending: Vec::new(), pos: 0, settings })
+        Ok(HackRfDevice { info, dev, bulk, pending: Vec::new(), pos: 0, settings, sweep: None })
     }
 
     impl HackRfDevice {
@@ -146,6 +148,50 @@ mod native {
             self.pending.extend_from_slice(chunk);
             self.pos = 0;
             Ok(())
+        }
+
+        /// Drops what is in flight, so no block from before reaches the next read.
+        fn flush(&mut self) {
+            self.bulk.stop();
+            self.pending.clear();
+            self.pos = 0;
+        }
+
+        pub fn start_sweep(&mut self, sweep: &hackrf::Sweep) -> Result<()> {
+            self.flush();
+            self.sweep = None;
+            block_on(self.dev.start_sweep(sweep)).map_err(Error::InvalidArgument)?;
+            self.sweep = Some(sweep.offset);
+            self.bulk.submit_all();
+            Ok(())
+        }
+
+        /// Back to plain reception at the frequency it had: the next read starts it.
+        pub fn stop_sweep(&mut self) -> Result<()> {
+            if self.sweep.take().is_some() {
+                self.flush();
+                block_on(self.dev.set_mode(hackrf::MODE_OFF)).map_err(Error::Device)?;
+                block_on(self.dev.set_frequency(self.dev.freq)).map_err(Error::Device)?;
+            }
+            Ok(())
+        }
+
+        /// The next tagged block into `buf`: its centre, Hz.
+        pub fn read_sweep(&mut self, buf: &mut [Complex32]) -> Result<f64> {
+            let offset = self.sweep.ok_or_else(|| Error::InvalidArgument("no HackRF sweep is running".into()))?;
+            loop {
+                let end = self.pos + hackrf::SWEEP_BLOCK;
+                if end > self.pending.len() {
+                    self.next_bytes()?;
+                    continue;
+                }
+                let block = &self.pending[end - hackrf::SWEEP_BLOCK..end];
+                self.pos = end;
+                if let Some((hz, iq)) = hackrf::sweep_block(block, offset) {
+                    cs8(iq, buf);
+                    return Ok(hz as f64);
+                }
+            }
         }
     }
 
@@ -363,9 +409,11 @@ impl Device for native::HackRfDevice {
         self.dev.freq
     }
     fn set_frequency(&mut self, hz: f64) -> Result<()> {
+        self.stop_sweep()?;
         sdr_usb::block_on(self.dev.set_frequency(hz)).map_err(Error::InvalidArgument)
     }
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+        self.stop_sweep()?;
         let mut n = 0;
         while n < buf.len() {
             if self.pos + 2 > self.pending.len() {
@@ -394,6 +442,19 @@ impl Device for native::HackRfDevice {
         self.settings = merged(&self.settings, new);
         Ok(())
     }
+    fn sweep_block(&self) -> usize {
+        hackrf::SWEEP_SAMPLES
+    }
+    fn start_sweep(&mut self, first_hz: f64, step_hz: f64, hops: usize, blocks: usize) -> Result<()> {
+        let sweep = hackrf::Sweep::new(first_hz, step_hz, hops, blocks).map_err(Error::InvalidArgument)?;
+        native::HackRfDevice::start_sweep(self, &sweep)
+    }
+    fn read_sweep(&mut self, buf: &mut [Complex32]) -> Result<f64> {
+        native::HackRfDevice::read_sweep(self, buf)
+    }
+    fn stop_sweep(&mut self) -> Result<()> {
+        native::HackRfDevice::stop_sweep(self)
+    }
 }
 
 /// Native and browser run these same steps over their own transport; the recording fake stands in for both.
@@ -417,6 +478,25 @@ mod shared_tests {
         assert_eq!(merged(&s, Settings { lna_db: 21, vga_db: 33, ..new }).lna_db, 16);
         assert!(check(&Settings { vga_db: 64, ..s }).is_err());
         assert!(hackrf::check_frequency(7e9).is_err());
+    }
+
+    /// With a HackRF plugged in: a firmware sweep of 2400–2500 MHz tags blocks with the five
+    /// centres asked for (plus none other), and plain reception works again after it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[ignore = "needs a HackRF"]
+    fn live_firmware_sweep() {
+        let mut d = HackRfPlugin.open(&DeviceInfo { driver: "hackrf".into(), id: String::new(), label: String::new() }).unwrap();
+        d.set_sample_rate(20e6).unwrap();
+        d.start_sweep(2410e6, 20e6, 5, 1).unwrap();
+        let mut buf = vec![Complex32::default(); d.sweep_block()];
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..200 {
+            seen.insert(d.read_sweep(&mut buf).unwrap() as u64);
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [2_410_000_000, 2_430_000_000, 2_450_000_000, 2_470_000_000, 2_490_000_000]);
+        d.stop_sweep().unwrap();
+        assert_eq!(d.read(&mut buf).unwrap(), buf.len());
     }
 
     #[test]

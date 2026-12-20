@@ -40,6 +40,21 @@ impl Device for Converter {
     fn sample_rates(&self) -> Vec<f64> {
         self.inner.sample_rates()
     }
+    fn stale_after_retune(&self) -> usize {
+        self.inner.stale_after_retune()
+    }
+    fn sweep_block(&self) -> usize {
+        self.inner.sweep_block()
+    }
+    fn start_sweep(&mut self, first_hz: f64, step_hz: f64, hops: usize, blocks: usize) -> Result<()> {
+        self.inner.start_sweep(first_hz - self.lo, step_hz, hops, blocks)
+    }
+    fn read_sweep(&mut self, buf: &mut [Complex32]) -> Result<f64> {
+        Ok(self.inner.read_sweep(buf)? + self.lo)
+    }
+    fn stop_sweep(&mut self) -> Result<()> {
+        self.inner.stop_sweep()
+    }
     fn frequency_ranges(&self) -> Vec<(f64, f64)> {
         self.inner.frequency_ranges().into_iter().map(|(lo, hi)| ((lo + self.lo).max(0.0), hi + self.lo)).filter(|(lo, hi)| hi > lo).collect()
     }

@@ -87,25 +87,31 @@ fn hide_dc(mean: &mut [f32]) {
 /// Hops that tile `from..to` with bins of `rate / bins`: bin `j` of the sweep covers
 /// `from + j*step ..= from + (j+1)*step`, and the last bin reaches `to` (or just past it).
 pub fn plan(cfg: &SweepConfig, rate: f64) -> Vec<Hop> {
+    layout(cfg, rate, false)
+}
+
+/// [`plan`]; `even`: the hops are all the same distance apart, as a firmware sweep steps, and the
+/// last one keeps only the bins it needs. Otherwise the bins are shared out evenly.
+fn layout(cfg: &SweepConfig, rate: f64, even: bool) -> Vec<Hop> {
     let bins = cfg.bins;
     let step = rate / bins as f64;
     let keep_max = ((bins as f64 * (1.0 - cfg.overlap.max(cfg.crop))).floor() as usize).clamp(1, bins);
-    let hop = |index: usize, count: usize, start_hz: f64| {
-        let first_bin = (bins - count) / 2;
+    let hop = |index: usize, count: usize, first_bin: usize, start_hz: f64| {
         // FFT bin m sits at centre + (m - bins/2) * step.
         Hop { center_hz: start_hz + (bins / 2) as f64 * step - first_bin as f64 * step, first_bin, count, index, start_hz }
     };
     let span = cfg.to_hz - cfg.from_hz;
     if span <= 0.0 {
         let first_bin = (bins - keep_max) / 2;
-        return vec![hop(0, keep_max, cfg.from_hz + (first_bin as f64 - (bins / 2) as f64) * step)];
+        return vec![hop(0, keep_max, first_bin, cfg.from_hz + (first_bin as f64 - (bins / 2) as f64) * step)];
     }
     let total = ((span / step - 1e-9).ceil() as usize).max(1);
     let n = total.div_ceil(keep_max);
     (0..n)
         .map(|i| {
-            let (a, b) = (i * total / n, (i + 1) * total / n);
-            hop(a, b - a, cfg.from_hz + (a as f64 + 0.5) * step)
+            let (a, b) = if even { (i * keep_max, ((i + 1) * keep_max).min(total)) } else { (i * total / n, (i + 1) * total / n) };
+            let first_bin = (bins - if even { keep_max } else { b - a }) / 2;
+            hop(a, b - a, first_bin, cfg.from_hz + (a as f64 + 0.5) * step)
         })
         .collect()
 }
@@ -141,6 +147,12 @@ struct Progress {
     done: usize,
     fill: usize,
     rows: Vec<Row>,
+    /// Whether this sweep has asked the radio for a firmware sweep yet.
+    asked: bool,
+    /// A firmware sweep under way: its evenly spaced hops and their spacing, Hz.
+    firmware: Option<(Vec<Hop>, f64)>,
+    /// Firmware blocks read since one belonged to the hop being measured.
+    idle: usize,
 }
 
 impl Sweeper {
@@ -212,6 +224,18 @@ impl Sweeper {
     /// complete. `None`: not complete yet, because the budget is used up or the device has no
     /// samples waiting (a browser radio delivers them between frames); call again to go on.
     pub fn poll(&mut self, dev: &mut dyn Device, budget: usize) -> Result<Option<Vec<Row>>> {
+        if !self.at.asked {
+            self.at.asked = true;
+            self.at.firmware = self.start_firmware(dev);
+        }
+        if self.at.firmware.is_some() {
+            let r = self.poll_firmware(dev, budget);
+            if r.is_err() {
+                self.at = Progress::default();
+                _ = dev.stop_sweep();
+            }
+            return r;
+        }
         let (bins, blocks) = (self.cfg.bins, self.spectra_per_hop());
         let mut left = budget;
         loop {
@@ -265,21 +289,89 @@ impl Sweeper {
                 at.fill -= full * bins;
                 continue;
             }
-            let mut mean = self.avg.take_mean();
-            hide_dc(&mut mean);
-            let base = self.cfg.baseline.as_ref().map(|b| &b[hop.index..hop.index + hop.count]);
-            let values = mean[hop.first_bin..hop.first_bin + hop.count]
-                .iter()
-                .enumerate()
-                .map(|(k, &p)| {
-                    let b = base.map_or(0.0, |b| b[k]);
-                    if self.cfg.linear { p / 10f32.powf(b / 10.0) } else { 10.0 * p.max(1e-20).log10() - b }
-                })
-                .collect();
+            let started = self.at.started.take();
+            let row = self.finish(&hop, started);
             let at = &mut self.at;
-            let started = at.started.take().unwrap_or_else(SystemTime::now);
-            at.rows.push(Row { start_hz: hop.start_hz, step_hz: self.rate / bins as f64, values, samples: blocks * bins, started, ended: SystemTime::now() });
+            at.rows.push(row);
             (at.hop, at.tuned, at.done, at.fill) = (at.hop + 1, false, 0, 0);
+        }
+    }
+
+    /// The mean of what was averaged for `hop`, as its row.
+    fn finish(&mut self, hop: &Hop, started: Option<SystemTime>) -> Row {
+        let mut mean = self.avg.take_mean();
+        hide_dc(&mut mean);
+        let base = self.cfg.baseline.as_ref().map(|b| &b[hop.index..hop.index + hop.count]);
+        let values = mean[hop.first_bin..hop.first_bin + hop.count]
+            .iter()
+            .enumerate()
+            .map(|(k, &p)| {
+                let b = base.map_or(0.0, |b| b[k]);
+                if self.cfg.linear { p / 10f32.powf(b / 10.0) } else { 10.0 * p.max(1e-20).log10() - b }
+            })
+            .collect();
+        let bins = self.cfg.bins;
+        Row { start_hz: hop.start_hz, step_hz: self.rate / bins as f64, values, samples: self.spectra_per_hop() * bins, started: started.unwrap_or_else(SystemTime::now), ended: SystemTime::now() }
+    }
+
+    /// Asks a radio that can step itself through the hops (the HackRF's firmware sweep) to do so.
+    /// `None`: it cannot, a spectrum does not fit one of its blocks, or there is only one hop.
+    fn start_firmware(&mut self, dev: &mut dyn Device) -> Option<(Vec<Hop>, f64)> {
+        let (block, bins) = (dev.sweep_block(), self.cfg.bins);
+        let hops = layout(&self.cfg, self.rate, true);
+        if block < bins || hops.len() < 2 {
+            return None;
+        }
+        let spacing = hops[1].center_hz - hops[0].center_hz;
+        dev.start_sweep(hops[0].center_hz, spacing, hops.len(), self.spectra_per_hop().div_ceil(block / bins)).ok()?;
+        if self.buf.len() < block {
+            self.buf.resize(block, Complex32::default());
+        }
+        Some((hops, spacing))
+    }
+
+    /// [`Sweeper::poll`] for a firmware sweep: each block is tagged with its centre, so there is
+    /// no retune to wait for and nothing to throw away. Spectra come from the end of each block.
+    fn poll_firmware(&mut self, dev: &mut dyn Device, budget: usize) -> Result<Option<Vec<Row>>> {
+        let (block, bins, spectra) = (dev.sweep_block(), self.cfg.bins, self.spectra_per_hop());
+        let per_block = block / bins;
+        let mut left = budget;
+        loop {
+            let (hops, spacing) = self.at.firmware.as_ref().expect("a firmware sweep");
+            let (first, spacing, steps) = (hops[0].center_hz, *spacing, hops.len());
+            let Some(hop) = hops.get(self.at.hop).cloned() else {
+                dev.stop_sweep()?;
+                return Ok(Some(std::mem::take(&mut self.at).rows));
+            };
+            if left == 0 {
+                return Ok(None);
+            }
+            let centre = dev.read_sweep(&mut self.buf[..block])?;
+            left = left.saturating_sub(block);
+            let at = &mut self.at;
+            if ((centre - first) / spacing).round() != at.hop as f64 {
+                // A whole pass of the radio (with the steps it may add above 1 MHz) went by without it.
+                at.idle += 1;
+                if at.idle > 2 * (steps + (1e6 / spacing) as usize + 2) * spectra.div_ceil(per_block) + 64 {
+                    return Err(Error::Device(format!("the radio's sweep never reached {:.3} MHz", hop.center_hz / 1e6)));
+                }
+                continue;
+            }
+            at.idle = 0;
+            at.started.get_or_insert_with(SystemTime::now);
+            let take = per_block.min(spectra - at.done);
+            for j in (1..=take).rev() {
+                self.avg.add(&self.buf[block - j * bins..block - (j - 1) * bins]);
+            }
+            let at = &mut self.at;
+            at.done += take;
+            if at.done == spectra {
+                let started = at.started.take();
+                let row = self.finish(&hop, started);
+                let at = &mut self.at;
+                at.rows.push(row);
+                (at.hop, at.done) = (at.hop + 1, 0);
+            }
         }
     }
 
@@ -445,6 +537,75 @@ mod tests {
         assert!(leaked < -60.0, "the old tone leaked into later hops at {leaked} dB (first hop ends {first_end})");
     }
 
+    /// A radio with a firmware sweep (as the HackRF's): it starts part-way through its steps, runs
+    /// two steps past the last hop and tags each block. The sweep uses only tagged blocks, never
+    /// retunes, ends the firmware sweep, and finds the tone where a retuned sweep does.
+    #[test]
+    fn firmware_sweep_uses_tagged_blocks_in_order() {
+        struct Firmware {
+            tone: Tone,
+            plan: Option<(f64, f64, usize, usize)>,
+            step: usize,
+            block: usize,
+            retunes: usize,
+        }
+        impl Device for Firmware {
+            fn info(&self) -> &DeviceInfo { self.tone.info() }
+            fn sample_rate(&self) -> f64 { self.tone.sample_rate() }
+            fn set_sample_rate(&mut self, hz: f64) -> Result<()> { self.tone.set_sample_rate(hz) }
+            fn frequency(&self) -> f64 { self.tone.frequency() }
+            fn set_frequency(&mut self, hz: f64) -> Result<()> {
+                self.retunes += 1;
+                self.tone.set_frequency(hz)
+            }
+            fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> { self.tone.read(buf) }
+            fn sweep_block(&self) -> usize { 8187 }
+            fn start_sweep(&mut self, first_hz: f64, step_hz: f64, hops: usize, blocks: usize) -> Result<()> {
+                (self.plan, self.step, self.block) = (Some((first_hz.round(), step_hz.round(), hops, blocks)), 3, 0);
+                Ok(())
+            }
+            fn read_sweep(&mut self, buf: &mut [Complex32]) -> Result<f64> {
+                let (first, step, hops, blocks) = self.plan.expect("a sweep running");
+                let centre = first + (self.step % (hops + 2)) as f64 * step;
+                self.tone.freq = centre;
+                self.tone.read(&mut buf[..8187])?;
+                self.block += 1;
+                if self.block == blocks {
+                    (self.step, self.block) = (self.step + 1, 0);
+                }
+                Ok(centre)
+            }
+            fn stop_sweep(&mut self) -> Result<()> {
+                self.plan = None;
+                Ok(())
+            }
+        }
+        let mut cfg = SweepConfig::new(95e6, 105e6, 256);
+        (cfg.crop, cfg.integration) = (0.2, Integration::Spectra(64));
+        let retuned = Sweeper::new(cfg.clone(), 2.048e6).unwrap().sweep(&mut Tone::new(101.234e6, 0.5)).unwrap();
+        let mut dev = Firmware { tone: Tone::new(101.234e6, 0.5), plan: None, step: 0, block: 0, retunes: 0 };
+        let mut sw = Sweeper::new(cfg, 2.048e6).unwrap();
+        let mut polls = 0;
+        let rows = loop {
+            polls += 1;
+            if let Some(r) = sw.poll(&mut dev, 20_000).unwrap() {
+                break r;
+            }
+        };
+        assert!(polls > 10, "the budget was not kept: {polls} poll(s)");
+        assert_eq!((dev.retunes, dev.plan), (0, None));
+        assert_eq!(rows.len(), sw.hops().len());
+        assert_eq!(rows.iter().map(|r| r.values.len()).sum::<usize>(), sw.bins_per_sweep());
+        for w in rows.windows(2) {
+            assert!((w[1].start_hz - (w[0].start_hz + w[0].values.len() as f64 * w[0].step_hz)).abs() < 1e-3);
+        }
+        let ((hz, db), (want_hz, want_db)) = (peak(&rows), peak(&retuned));
+        assert!((hz - want_hz).abs() < 1.0 && (db - want_db).abs() < 0.5, "{hz} {db} vs {want_hz} {want_db}");
+        // 64 spectra of 256 from blocks of 8187 samples: 31 a block, so 3 blocks a step.
+        sw.poll(&mut dev, 1).unwrap();
+        assert_eq!(dev.plan.map(|p| p.3), Some(3));
+    }
+
     #[test]
     fn tuning_step_of_a_room_sweep_band() {
         // 1.2–1.3 GHz at 3.2 MS/s in 512-bin hops: 32 hops, 3.125 MHz apart (seen as a spur comb on an RTL-SDR).
@@ -475,6 +636,15 @@ mod tests {
             for h in &hops {
                 assert!(h.first_bin as f64 >= 500.0 * crop / 2.0 - 1.0);
             }
+        }
+        // Evenly spaced, as a firmware sweep steps: the same bins, the same tiling.
+        let cfg = SweepConfig::new(88e6, 108e6, 500);
+        let (even, shared) = (layout(&cfg, rate, true), plan(&cfg, rate));
+        assert_eq!(even.len(), shared.len());
+        assert_eq!(even.iter().map(|h| h.count).sum::<usize>(), shared.iter().map(|h| h.count).sum::<usize>());
+        for w in even.windows(3) {
+            assert!((w[2].center_hz - 2.0 * w[1].center_hz + w[0].center_hz).abs() < 1e-3);
+            assert_eq!(w[1].index, w[0].index + w[0].count);
         }
         // A zero-width range is one hop centred on that frequency.
         let one = plan(&SweepConfig::new(100e6, 100e6, 512), rate);

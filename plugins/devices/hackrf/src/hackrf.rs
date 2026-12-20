@@ -1,5 +1,8 @@
 //! HackRF USB protocol. Request numbers, payload layouts and the baseband-filter table follow
 //! libhackrf (BSD-3-Clause, Copyright (c) 2012-2026 Great Scott Gadgets, Jared Boone, Benjamin Vernoux).
+//! Firmware sweep: request layout ported from libhackrf `hackrf_init_sweep` (BSD-3-Clause, as above);
+//! block header and stepping from hackrf-tools `hackrf_sweep.c` and firmware `usb_api_sweep.c`
+//! (GPL-2.0-or-later, © Great Scott Gadgets, Dominic Spill, Mike Walters).
 
 use sdr_usb::Control;
 
@@ -15,9 +18,65 @@ const AMP_ENABLE: u8 = 17;
 const SET_LNA_GAIN: u8 = 19;
 const SET_VGA_GAIN: u8 = 20;
 const ANTENNA_ENABLE: u8 = 23;
+const INIT_SWEEP: u8 = 26;
 
 pub const MODE_OFF: u16 = 0;
 pub const MODE_RECEIVE: u16 = 1;
+pub const MODE_RX_SWEEP: u16 = 5;
+
+/// A sweep block: `0x7F 0x7F`, the step's frequency (u64 LE, Hz, without the offset), then 8-bit I/Q.
+pub const SWEEP_BLOCK: usize = 16_384;
+const SWEEP_HEADER: usize = 10;
+/// Samples in one sweep block.
+pub const SWEEP_SAMPLES: usize = (SWEEP_BLOCK - SWEEP_HEADER) / 2;
+
+/// One firmware sweep range in the form `hackrf_init_sweep` takes. The firmware tunes
+/// `start_mhz·1e6 + k·step + offset` while `start_mhz·1e6 + k·step < stop_mhz·1e6`, captures
+/// `blocks` blocks at each (with two thrown away after every retune), then starts over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sweep {
+    pub start_mhz: u16,
+    pub stop_mhz: u16,
+    pub step: u32,
+    pub offset: u32,
+    pub blocks: u32,
+}
+
+impl Sweep {
+    /// Centres `first_hz + k * step_hz` for `k in 0..hops`, rounded to whole hertz. The range
+    /// stops above the last centre, so a step below 1 MHz may run a few extra steps.
+    pub fn new(first_hz: f64, step_hz: f64, hops: usize, blocks: usize) -> Result<Self> {
+        let (first, step) = (first_hz.round() as u64, step_hz.round() as u64);
+        let last = first + step * hops.saturating_sub(1) as u64;
+        check_frequency(first as f64)?;
+        check_frequency(last as f64)?;
+        if !(1..=u32::MAX as u64).contains(&step) || !(1..=(u32::MAX as usize / SWEEP_BLOCK)).contains(&blocks) {
+            return Err(format!("a HackRF sweep cannot step {step} Hz with {blocks} blocks a step"));
+        }
+        let start = first / 1_000_000;
+        let offset = (first - start * 1_000_000) as u32;
+        let stop = (last - offset as u64) / 1_000_000 + 1;
+        Ok(Sweep { start_mhz: start as u16, stop_mhz: stop as u16, step: step as u32, offset, blocks: blocks as u32 })
+    }
+
+    /// The `INIT_SWEEP` request as libhackrf sends it: (value, index, data). Linear style.
+    pub fn request(&self) -> (u16, u16, Vec<u8>) {
+        let bytes = self.blocks * SWEEP_BLOCK as u32;
+        let mut d = self.step.to_le_bytes().to_vec();
+        d.extend_from_slice(&self.offset.to_le_bytes());
+        d.push(0); // LINEAR
+        d.extend_from_slice(&self.start_mhz.to_le_bytes());
+        d.extend_from_slice(&self.stop_mhz.to_le_bytes());
+        ((bytes & 0xFFFF) as u16, (bytes >> 16) as u16, d)
+    }
+}
+
+/// A sweep block's tuned centre (header frequency + `offset`) and its I/Q bytes; `None` if the
+/// block has no sweep header.
+pub fn sweep_block(block: &[u8], offset: u32) -> Option<(u64, &[u8])> {
+    let (head, iq) = block.split_at_checked(SWEEP_HEADER)?;
+    (head[..2] == [0x7F, 0x7F]).then(|| (u64::from_le_bytes(head[2..].try_into().unwrap()) + offset as u64, iq))
+}
 
 /// MAX2837 baseband filter bandwidths (Hz).
 const FILTERS: [u32; 16] = [
@@ -131,6 +190,14 @@ impl<U: Control> HackRf<U> {
         }
     }
 
+    /// Sets up a firmware sweep and starts it (transceiver mode RX_SWEEP).
+    pub async fn start_sweep(&mut self, sweep: &Sweep) -> Result<()> {
+        let (value, index, data) = sweep.request();
+        self.set_mode(MODE_OFF).await?;
+        self.usb.control_out(INIT_SWEEP, value, index, &data).await?;
+        self.set_mode(MODE_RX_SWEEP).await
+    }
+
     /// The +14 dB RF amplifier.
     pub async fn set_amp(&mut self, on: bool) -> Result<()> {
         self.usb.control_out(AMP_ENABLE, on as u16, 0, &[]).await
@@ -202,5 +269,53 @@ pub(crate) mod tests {
         assert!(w.contains(&(BASEBAND_FILTER_BANDWIDTH_SET, 0xCFC0, 0x006A, vec![]))); // 75 % of 10 MS/s → 7 MHz filter
         assert!(pollster::block_on(h.set_frequency(7e9)).is_err());
         assert!(pollster::block_on(h.set_sample_rate(1e6)).is_err());
+    }
+
+    /// Laid out byte for byte as `hackrf_init_sweep` packs hackrf_sweep's defaults for 2400–2500
+    /// MHz (20 MHz steps, 7.5 MHz offset), here in linear style.
+    #[test]
+    fn sweep_request_matches_libhackrf() {
+        let s = Sweep { start_mhz: 2400, stop_mhz: 2500, step: 20_000_000, offset: 7_500_000, blocks: 1 };
+        let data = vec![0x00, 0x2D, 0x31, 0x01, 0xE0, 0x70, 0x72, 0x00, 0, 0x60, 0x09, 0xC4, 0x09];
+        assert_eq!(s.request(), (0x4000, 0, data));
+        // num_bytes goes in value (low half) and index (high half): 5 blocks = 81 920 bytes.
+        let five = Sweep { blocks: 5, ..s.clone() }.request();
+        assert_eq!((five.0, five.1), (0x4000, 1));
+        let mut h = pollster::block_on(HackRf::open(Fake::default())).unwrap();
+        h.usb.0.clear();
+        pollster::block_on(h.start_sweep(&s)).unwrap();
+        assert_eq!(h.usb.0.iter().map(|w| (w.0, w.1)).collect::<Vec<_>>(), [(SET_TRANSCEIVER_MODE, 0), (INIT_SWEEP, 0x4000), (SET_TRANSCEIVER_MODE, 5)]);
+    }
+
+    /// Centres to the firmware's terms: whole MHz to start from, the rest as the offset, and a stop
+    /// that the firmware's `freq + step >= stop` ends on right after the last centre.
+    #[test]
+    fn sweep_from_centres() {
+        let s = Sweep::new(2407.5e6, 20e6, 5, 2).unwrap();
+        assert_eq!(s, Sweep { start_mhz: 2407, stop_mhz: 2488, step: 20_000_000, offset: 500_000, blocks: 2 });
+        // The firmware's steps: header frequency + offset, until the next one reaches the stop.
+        let mut tags = vec![s.start_mhz as u64 * 1_000_000];
+        while tags.last().unwrap() + (s.step as u64) < s.stop_mhz as u64 * 1_000_000 {
+            tags.push(tags.last().unwrap() + s.step as u64);
+        }
+        let centres: Vec<u64> = tags.iter().map(|t| t + s.offset as u64).collect();
+        assert_eq!(centres, [2_407_500_000, 2_427_500_000, 2_447_500_000, 2_467_500_000, 2_487_500_000]);
+        // Fractional hertz round; a range off the radio or an empty step is refused.
+        assert_eq!(Sweep::new(100_000_000.4, 1_999_999.6, 3, 1).unwrap().step, 2_000_000);
+        assert!(Sweep::new(5990e6, 20e6, 2, 1).is_err());
+        assert!(Sweep::new(100e6, 0.2, 2, 1).is_err());
+        assert!(Sweep::new(100e6, 1e6, 2, 0).is_err());
+    }
+
+    #[test]
+    fn sweep_block_header() {
+        let mut block = vec![0u8; SWEEP_BLOCK];
+        block[..10].copy_from_slice(&[0x7F, 0x7F, 0x00, 0x18, 0x0D, 0x8F, 0, 0, 0, 0]); // 2400 000 000 Hz
+        block[10] = 0x81;
+        let (hz, iq) = sweep_block(&block, 7_500_000).unwrap();
+        assert_eq!((hz, iq.len(), iq[0]), (2_407_500_000, SWEEP_SAMPLES * 2, 0x81));
+        block[1] = 0x7E;
+        assert!(sweep_block(&block, 0).is_none());
+        assert!(sweep_block(&block[..5], 0).is_none());
     }
 }

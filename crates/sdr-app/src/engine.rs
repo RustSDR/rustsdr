@@ -252,6 +252,24 @@ impl sdr_core::Device for Loan {
     fn set_settings(&mut self, settings: serde_json::Value) -> sdr_core::Result<()> {
         self.dev.as_mut().unwrap().set_settings(settings)
     }
+    fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+        self.dev.as_ref().unwrap().frequency_ranges()
+    }
+    fn stale_after_retune(&self) -> usize {
+        self.dev.as_ref().unwrap().stale_after_retune()
+    }
+    fn sweep_block(&self) -> usize {
+        self.dev.as_ref().unwrap().sweep_block()
+    }
+    fn start_sweep(&mut self, first_hz: f64, step_hz: f64, hops: usize, blocks: usize) -> sdr_core::Result<()> {
+        self.dev.as_mut().unwrap().start_sweep(first_hz, step_hz, hops, blocks)
+    }
+    fn read_sweep(&mut self, buf: &mut [sdr_core::Complex32]) -> sdr_core::Result<f64> {
+        self.dev.as_mut().unwrap().read_sweep(buf)
+    }
+    fn stop_sweep(&mut self) -> sdr_core::Result<()> {
+        self.dev.as_mut().unwrap().stop_sweep()
+    }
 }
 
 /// The one place the radio is handed out: to a tab's worker or job, one at a time, while the

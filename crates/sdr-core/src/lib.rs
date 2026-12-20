@@ -67,6 +67,26 @@ pub trait Device: Send {
     fn frequency_ranges(&self) -> Vec<(f64, f64)> {
         Vec::new()
     }
+    /// Samples in one block of a firmware sweep (the HackRF's), 0 if the radio has none: a sweep
+    /// then retunes it hop by hop.
+    fn sweep_block(&self) -> usize {
+        0
+    }
+    /// Starts a firmware sweep: the radio steps itself through `first_hz + k * step_hz` for
+    /// `k in 0..hops`, `blocks` blocks at each, and starts over. It may round to whole hertz.
+    fn start_sweep(&mut self, _first_hz: f64, _step_hz: f64, _hops: usize, _blocks: usize) -> Result<()> {
+        Err(Error::InvalidArgument("this radio has no firmware sweep".into()))
+    }
+    /// The next block of a running firmware sweep into `buf` (at least [`Device::sweep_block`]
+    /// long): its centre frequency, Hz. May belong to a step past the last hop.
+    fn read_sweep(&mut self, _buf: &mut [Complex32]) -> Result<f64> {
+        Err(Error::InvalidArgument("this radio has no firmware sweep".into()))
+    }
+    /// Ends a firmware sweep: back to plain reception at [`Device::frequency`]. Reading or
+    /// retuning also ends it.
+    fn stop_sweep(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// "4.625 MHz", "12.5 kHz", "300 Hz": as few digits as the value needs.
@@ -141,6 +161,23 @@ impl Device for InRange {
     }
     fn frequency_ranges(&self) -> Vec<(f64, f64)> {
         self.0.frequency_ranges()
+    }
+    fn stale_after_retune(&self) -> usize {
+        self.0.stale_after_retune()
+    }
+    fn sweep_block(&self) -> usize {
+        self.0.sweep_block()
+    }
+    fn start_sweep(&mut self, first_hz: f64, step_hz: f64, hops: usize, blocks: usize) -> Result<()> {
+        check_frequency(&*self.0, first_hz)?;
+        check_frequency(&*self.0, first_hz + (hops.max(1) - 1) as f64 * step_hz)?;
+        self.0.start_sweep(first_hz, step_hz, hops, blocks)
+    }
+    fn read_sweep(&mut self, buf: &mut [Complex32]) -> Result<f64> {
+        self.0.read_sweep(buf)
+    }
+    fn stop_sweep(&mut self) -> Result<()> {
+        self.0.stop_sweep()
     }
 }
 

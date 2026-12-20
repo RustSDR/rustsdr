@@ -504,7 +504,10 @@ rustsdr transmit --rig 127.0.0.1:4532 --mode js8 --dial 7.078M --message "HB" --
 `power` hops across ranges wider than the sample rate and averages each hop (`--time` seconds or
 `--repeats` spectra). Output is `text` (frequency/power pairs), `csv` (one line per hop) or
 `matrix` (f32 rows plus a `.met` description); `--baseline` subtracts a per-bin dB file and
-`--linear` gives linear power. Ctrl-C ends after the current sweep.
+`--linear` gives linear power. Ctrl-C ends after the current sweep. A HackRF steps itself through
+the hops (its firmware sweep) and tags each block with its frequency, so no hop waits for a retune;
+this needs `--bins` of 8187 or fewer. The band monitor and the room sweep use it too. Other radios
+are retuned hop by hop.
 
 `--device` takes `rtlsdr`, `hackrf`, `msi2500` (or `driver:ID` from `rustsdr devices`), `demo`,
 or an IQ file. Any device setting can be given with `--set key=value` (for example `ppm=3`,
