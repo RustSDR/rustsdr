@@ -232,7 +232,6 @@ The ones users will notice most:
 - [ ] A marked recording stays in memory until the app quits (`ui/mark.rs`).
 - [ ] Long weather-fax charts are cut at the GPU's texture limit (`ui/decoders.rs`).
 - [ ] The web receiver sends uncompressed mono PCM, ~768 kbit/s per listener (`sdr-server/src/web.rs`); `rustsdr remote` speaks http:// only (`remote.rs`).
-- [ ] Accented letters come out wrong in DVB-T service names (`dvbt/src/ts.rs`).
 - [ ] M17 lost frames are not filled with silence, so the audio runs together (`dmr/src/m17.rs`).
 - [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread (`sdr-app/src/engine.rs`).
 

@@ -28,7 +28,7 @@ TV channels in Europe are numbered:
 
 ## What you will see in RustSDR
 
-After a scan, a list of channels found, each with its frequency, power and settings (DVB-T or DVB-T2, carriers, guard interval, modulation, code rate, cell ID, signal quality). Click one to tune there. With a HackRF on a DVB-T multiplex, you also see the programme list and a record button.
+After a scan, a list of channels found, each with its frequency, power and settings (DVB-T or DVB-T2, carriers, guard interval, modulation, code rate, cell ID, signal quality). Click one to tune there. With a HackRF on a DVB-T multiplex, you also see the programme list and a record button. Programme names with accented letters (æ, ø, å and others) come out right in every character set DVB-T uses for Latin, Cyrillic, Greek, Arabic, Hebrew and Thai names; the two-byte sets (Unicode, Chinese, Korean) are not read yet.
 
 ## Scan
 

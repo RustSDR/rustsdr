@@ -1,6 +1,8 @@
 //! MPEG transport stream (ITU-T H.222.0): packet headers, PSI sections (PAT, PMT) and the DVB
 //! Service Description Table (EN 300 468), turned into a service list; and a filter that keeps
 //! one service (with a PAT listing only it) for recording.
+//! Text uses the character tables of EN 300 468 annex A (the default table is ISO/IEC 6937 with €;
+//! the ISO/IEC 8859 parts follow the Unicode mappings).
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -131,18 +133,98 @@ fn descriptors(mut d: &[u8]) -> Vec<(u8, &[u8])> {
     v
 }
 
-/// DVB text (EN 300 468 annex A). Latin-1 is used for the default table and ISO 8859 parts, which
-/// is right for ASCII and close for Western European names.
-// shortcut: ISO 6937 accents and non-Latin ISO 8859 parts come out as Latin-1; add their tables when a service name looks wrong.
+/// Upper halves (0xA0–0xFF) of ISO/IEC 8859 parts 2–11 and 13–15 (Unicode mappings); NUL marks
+/// an unassigned byte. Part 1 is the byte value itself.
+#[rustfmt::skip]
+const ISO8859: [&str; 13] = [
+    "\u{A0}Ą˘Ł¤ĽŚ§¨ŠŞŤŹ\u{AD}ŽŻ°ą˛ł´ľśˇ¸šşťź˝žżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙", // part 2
+    "\u{A0}Ħ˘£¤\u{0}Ĥ§¨İŞĞĴ\u{AD}\u{0}Ż°ħ²³´µĥ·¸ışğĵ½\u{0}żÀÁÂ\u{0}ÄĊĈÇÈÉÊËÌÍÎÏ\u{0}ÑÒÓÔĠÖ×ĜÙÚÛÜŬŜßàáâ\u{0}äċĉçèéêëìíîï\u{0}ñòóôġö÷ĝùúûüŭŝ˙", // part 3
+    "\u{A0}ĄĸŖ¤ĨĻ§¨ŠĒĢŦ\u{AD}Ž¯°ą˛ŗ´ĩļˇ¸šēģŧŊžŋĀÁÂÃÄÅÆĮČÉĘËĖÍÎĪĐŅŌĶÔÕÖ×ØŲÚÛÜŨŪßāáâãäåæįčéęëėíîīđņōķôõö÷øųúûüũū˙", // part 4
+    "\u{A0}ЁЂЃЄЅІЇЈЉЊЋЌ\u{AD}ЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя№ёђѓєѕіїјљњћќ§ўџ", // part 5
+    "\u{A0}\u{0}\u{0}\u{0}¤\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{60C}\u{AD}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{61B}\u{0}\u{0}\u{0}\u{61F}\u{0}\u{621}\u{622}\u{623}\u{624}\u{625}\u{626}\u{627}\u{628}\u{629}\u{62A}\u{62B}\u{62C}\u{62D}\u{62E}\u{62F}\u{630}\u{631}\u{632}\u{633}\u{634}\u{635}\u{636}\u{637}\u{638}\u{639}\u{63A}\u{0}\u{0}\u{0}\u{0}\u{0}\u{640}\u{641}\u{642}\u{643}\u{644}\u{645}\u{646}\u{647}\u{648}\u{649}\u{64A}\u{64B}\u{64C}\u{64D}\u{64E}\u{64F}\u{650}\u{651}\u{652}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}", // part 6
+    "\u{A0}‘’£€₯¦§¨©ͺ«¬\u{AD}\u{0}―°±²³΄΅Ά·ΈΉΊ»Ό½ΎΏΐΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡ\u{0}ΣΤΥΦΧΨΩΪΫάέήίΰαβγδεζηθικλμνξοπρςστυφχψωϊϋόύώ\u{0}", // part 7
+    "\u{A0}\u{0}¢£¤¥¦§¨©×«¬\u{AD}®¯°±²³´µ¶·¸¹÷»¼½¾\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}‗\u{5D0}\u{5D1}\u{5D2}\u{5D3}\u{5D4}\u{5D5}\u{5D6}\u{5D7}\u{5D8}\u{5D9}\u{5DA}\u{5DB}\u{5DC}\u{5DD}\u{5DE}\u{5DF}\u{5E0}\u{5E1}\u{5E2}\u{5E3}\u{5E4}\u{5E5}\u{5E6}\u{5E7}\u{5E8}\u{5E9}\u{5EA}\u{0}\u{0}\u{200E}\u{200F}\u{0}", // part 8
+    "\u{A0}¡¢£¤¥¦§¨©ª«¬\u{AD}®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏĞÑÒÓÔÕÖ×ØÙÚÛÜİŞßàáâãäåæçèéêëìíîïğñòóôõö÷øùúûüışÿ", // part 9
+    "\u{A0}ĄĒĢĪĨĶ§ĻĐŠŦŽ\u{AD}ŪŊ°ąēģīĩķ·ļđšŧž―ūŋĀÁÂÃÄÅÆĮČÉĘËĖÍÎÏÐŅŌÓÔÕÖŨØŲÚÛÜÝÞßāáâãäåæįčéęëėíîïðņōóôõöũøųúûüýþĸ", // part 10
+    "\u{A0}กขฃคฅฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรฤลฦวศษสหฬอฮฯะัาำิีึืฺุู\u{0}\u{0}\u{0}\u{0}฿เแโใไๅๆ็่้๊๋์ํ๎๏๐๑๒๓๔๕๖๗๘๙๚๛\u{0}\u{0}\u{0}\u{0}", // part 11
+    "\u{A0}”¢£¤„¦§Ø©Ŗ«¬\u{AD}®Æ°±²³“µ¶·ø¹ŗ»¼½¾æĄĮĀĆÄÅĘĒČÉŹĖĢĶĪĻŠŃŅÓŌÕÖ×ŲŁŚŪÜŻŽßąįāćäåęēčéźėģķīļšńņóōõö÷ųłśūüżž’", // part 13
+    "\u{A0}Ḃḃ£ĊċḊ§Ẁ©ẂḋỲ\u{AD}®ŸḞḟĠġṀṁ¶ṖẁṗẃṠỳẄẅṡÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏŴÑÒÓÔÕÖṪØÙÚÛÜÝŶßàáâãäåæçèéêëìíîïŵñòóôõöṫøùúûüýŷÿ", // part 14
+    "\u{A0}¡¢£€¥Š§š©ª«¬\u{AD}®¯°±²³Žµ¶·ž¹º»ŒœŸ¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ", // part 15
+];
+
+/// Upper half of the default table (EN 300 468 figure A.1: ISO/IEC 6937 plus € at 0xA4). 0xC1–0xCF
+/// are the diacritics, which come before their letter (see `COMPOSE`).
+const ISO6937: &str = "\u{A0}¡¢£€¥\u{0}§¤‘“«←↑→↓°±²³×µ¶·÷’”»¼½¾¿\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}―¹®©™♪¬¦\u{0}\u{0}\u{0}\u{0}⅛⅜⅝⅞ΩÆĐªĦ\u{0}ĲĿŁØŒºÞŦŊŉĸæđðħıĳŀłøœßþŧŋ\u{AD}";
+
+/// ISO 6937 diacritic → (letters it goes on, the accented letters), e.g. 0xCA + 'a' = 'å'.
+#[rustfmt::skip]
+const COMPOSE: [(u8, &str, &str); 13] = [
+    (0xC1, "AEINOUWYaeinouwy", "ÀÈÌǸÒÙẀỲàèìǹòùẁỳ"),
+    (0xC2, "ACEGIKLMNOPRSUWYZacegiklmnoprsuwyz", "ÁĆÉǴÍḰĹḾŃÓṔŔŚÚẂÝŹáćéǵíḱĺḿńóṕŕśúẃýź"),
+    (0xC3, "ACEGHIJOSUWYZaceghijosuwyz", "ÂĈÊĜĤÎĴÔŜÛŴŶẐâĉêĝĥîĵôŝûŵŷẑ"),
+    (0xC4, "AEINOUVYaeinouvy", "ÃẼĨÑÕŨṼỸãẽĩñõũṽỹ"),
+    (0xC5, "AEGIOUYaegiouy", "ĀĒḠĪŌŪȲāēḡīōūȳ"),
+    (0xC6, "AEGIOUaegiou", "ĂĔĞĬŎŬăĕğĭŏŭ"),
+    (0xC7, "ABCDEFGHIMNOPRSTWXYZabcdefghmnoprstwxyz", "ȦḂĊḊĖḞĠḢİṀṄȮṖṘṠṪẆẊẎŻȧḃċḋėḟġḣṁṅȯṗṙṡṫẇẋẏż"),
+    (0xC8, "AEHIOUWXYaehiotuwxy", "ÄËḦÏÖÜẄẌŸäëḧïöẗüẅẍÿ"),
+    (0xCA, "AUauwy", "ÅŮåůẘẙ"),
+    (0xCB, "CDEGHKLNRSTcdeghklnrst", "ÇḐȨĢḨĶĻŅŖŞŢçḑȩģḩķļņŗşţ"),
+    (0xCD, "OUou", "ŐŰőű"),
+    (0xCE, "AEIOUaeiou", "ĄĘĮǪŲąęįǫų"),
+    (0xCF, "ACDEGHIKLNORSTUZacdeghijklnorstuz", "ǍČĎĚǦȞǏǨĽŇǑŘŠŤǓŽǎčďěǧȟǐǰǩľňǒřšťǔž"),
+];
+
+/// DVB text (EN 300 468 annex A): the default table (ISO 6937 with €), the ISO 8859 parts
+/// selected by a first byte 0x01–0x0B or 0x10 0x00 n, and UTF-8 (0x15). Emphasis on/off (0x86/0x87)
+/// and other control codes are dropped; CR/LF (0x8A) becomes a space. Other tables (0x11–0x14,
+/// 0x1F) are read as Latin-1.
 pub fn dvb_text(b: &[u8]) -> String {
-    let (b, utf8) = match b.first() {
-        Some(0x15) => (&b[1..], true),
-        Some(0x10) => (b.get(3..).unwrap_or(&[]), false),
-        Some(&c) if c < 0x20 => (&b[1..], false),
-        _ => (b, false),
+    // Part 0 is the default table.
+    let (part, b) = match b.first() {
+        Some(0x15) => {
+            let s = String::from_utf8_lossy(&b[1..]);
+            let s = s.chars().filter_map(|c| match c as u32 {
+                0xE08A => Some(' '),
+                0xE080..=0xE09F => None,
+                _ => (!c.is_control()).then_some(c),
+            });
+            return s.collect::<String>().trim().to_string();
+        }
+        Some(&n @ 0x01..=0x0B) => (n as usize + 4, &b[1..]),
+        Some(0x10) => (b.get(2).map_or(1, |&n| n as usize), b.get(3..).unwrap_or(&[])),
+        Some(&c) if c < 0x20 => (1, &b[1..]),
+        _ => (0, b),
     };
-    let s = if utf8 { String::from_utf8_lossy(b).into_owned() } else { b.iter().map(|&c| c as char).collect() };
-    s.chars().filter(|c| !matches!(*c as u32, 0x80..=0x9F) && !c.is_control()).collect::<String>().trim().to_string()
+    let upper = |table: &str, c: u8| table.chars().nth(c as usize - 0xA0).filter(|&c| c != '\0');
+    let mut out = String::new();
+    let mut accent = None;
+    for &c in b {
+        let ch = match c {
+            0x8A => Some(' '),
+            0x20..=0x7E => Some(c as char),
+            0xA0..=0xFF => match part {
+                0 if (0xC1..=0xCF).contains(&c) => {
+                    accent = Some(c);
+                    continue;
+                }
+                0 => upper(ISO6937, c),
+                1 => Some(c as char),
+                2..=11 => upper(ISO8859[part - 2], c),
+                13..=15 => upper(ISO8859[part - 3], c),
+                _ => Some(c as char),
+            },
+            _ => None,
+        };
+        let Some(ch) = ch else { continue };
+        // An accent with a letter it does not go on is dropped.
+        let mark = accent.take();
+        let ch = match COMPOSE.iter().find(|m| Some(m.0) == mark) {
+            Some(m) => m.1.chars().position(|b| b == ch).and_then(|i| m.2.chars().nth(i)).unwrap_or(ch),
+            None => ch,
+        };
+        out.push(ch);
+    }
+    out.trim().to_string()
 }
 
 /// Reassembles sections from packets of one PID.
@@ -378,7 +460,25 @@ mod tests {
         let mut d2 = Demux::default();
         d2.push(&pat[0]);
         assert_eq!(d2.services.keys().copied().collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn dvb_text_character_tables() {
+        assert!(ISO8859.iter().chain([&ISO6937]).all(|t| t.chars().count() == 96));
+        assert!(COMPOSE.iter().all(|m| m.1.chars().count() == m.2.chars().count()));
+        // Danish letters in the default table (ISO 6937: å is ring + a), ISO 8859-9 and -15.
+        assert_eq!(dvb_text(b"\xCAarhus TV \xF1\xF9\xCAa \xE1\xE9\xCAA"), "århus TV æøå ÆØÅ");
+        assert_eq!(dvb_text(b"\x05Gr\xf8n \xe6\xe5 \xc6\xd8\xc5"), "Grøn æå ÆØÅ");
+        assert_eq!(dvb_text(b"\x0BGr\xf8n \xe6\xe5 \xa4"), "Grøn æå €");
+        assert_eq!(dvb_text(b"\x10\x00\x0FGr\xf8n"), "Grøn");
+        assert_eq!(dvb_text(b"\x10\x00\x01K\xf8ge"), "Køge");
         assert_eq!(dvb_text(b"\x15Gr\xc3\xb8n"), "Grøn");
+        assert_eq!(dvb_text(b"\x15A\xee\x82\x8aB\xee\x82\x86"), "A B");
+        // Cyrillic (ISO 8859-5) and the € the default table adds.
+        assert_eq!(dvb_text(b"\x01\xbf\xd5\xe0\xd2\xeb\xd9"), "Первый");
+        assert_eq!(dvb_text(b"5 \xA4"), "5 €");
+        // Emphasis on/off are dropped, CR/LF is a space, an accent on a digit is dropped.
         assert_eq!(dvb_text(b"DR\x86 K\x87"), "DR K");
+        assert_eq!(dvb_text(b"News\x8ANow \xC27"), "News Now 7");
     }
 }
