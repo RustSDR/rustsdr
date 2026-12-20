@@ -8,11 +8,12 @@
 //! The RS41 is the most common sonde and the best documented. It sends one 320-byte frame per second as GFSK at 4800 bit/s, on a carrier in
 //! the 400-406 MHz meteorological-aids band, NFM.
 //!
-//! Written from public format descriptions only (the Vaisala RS41-SG / RS41-SGP datasheets and the
+//! Written from public format descriptions (the Vaisala RS41-SG / RS41-SGP datasheets and the
 //! bazjo/RS41_Decoding field notes): the fixed 8-byte frame header, the 64-byte XOR whitening mask,
-//! the per-block CRC-16/CCITT, and the STATUS / GPSPOS / MEAS block layouts. No GPL decoder source
-//! was used. The 48 Reed-Solomon parity bytes are not used for correction; each block carries its
-//! own CRC-16, which gates it instead.
+//! the per-block CRC-16/CCITT, and the STATUS / GPSPOS / MEAS block layouts. Ported from zilog80's
+//! RS decoders (rs1729/RS `rs41mod.c`, `demod_mod.c`, GPL-3.0, © zilog80; see THIRD_PARTY.md): the
+//! Reed-Solomon codeword layout (`rs41_ecc`), the extended 518-byte frame, the temperature formula
+//! (`get_T`), sync with up to 4 wrong bits, and taking the frequency offset from the frame itself.
 //!
 //! Decoded per frame: serial id, frame number, battery voltage, GPS position + altitude (from the
 //! ECEF coordinates, converted to WGS84) with ground speed and climb rate, and PTU telemetry. The
@@ -43,7 +44,13 @@ pub fn register(reg: &mut Registry) {
 }
 
 const BAUD: f64 = 4800.0;
+/// A regular frame (type byte 0x0F); extended frames (0xF0) are [`FRAME_MAX`] bytes.
 const FRAME_LEN: usize = 320;
+const FRAME_MAX: usize = 518;
+/// Reed-Solomon: two interleaved RS(255,231) codewords, parity at bytes 8..56, data from byte 56.
+const RS_PAR: usize = 24;
+const RS_MSG: usize = 231;
+const MSG_POS: usize = 56;
 /// First block header sits just after the frame-type byte at 0x38.
 const BLOCKS_START: usize = 0x39;
 
@@ -304,7 +311,68 @@ fn blocks(frame: &[u8]) -> Vec<Block<'_>> {
     out
 }
 
-/// Descrambles a 320-byte on-air frame in place.
+/// The two Reed-Solomon codewords of a descrambled 518-byte frame, highest degree first (as
+/// `sdr_dsp::rs` wants; `rs41_ecc` keeps them lowest degree first): data bytes 56+2i (+1 for the
+/// second), then parity bytes 8..32 (and 32..56), each reversed.
+fn codeword(frame: &[u8; FRAME_MAX], k: usize) -> [u8; 255] {
+    let mut cw = [0u8; 255];
+    for j in 0..RS_MSG {
+        cw[j] = frame[MSG_POS + 2 * (RS_MSG - 1 - j) + k];
+    }
+    for j in 0..RS_PAR {
+        cw[RS_MSG + j] = frame[8 + k * RS_PAR + RS_PAR - 1 - j];
+    }
+    cw
+}
+
+/// Writes a codeword back into the frame (the inverse of [`codeword`]).
+fn put_codeword(frame: &mut [u8; FRAME_MAX], k: usize, cw: &[u8; 255]) {
+    for j in 0..RS_MSG {
+        frame[MSG_POS + 2 * (RS_MSG - 1 - j) + k] = cw[j];
+    }
+    for j in 0..RS_PAR {
+        frame[8 + k * RS_PAR + RS_PAR - 1 - j] = cw[RS_MSG + j];
+    }
+}
+
+/// Corrects up to 12 byte errors in each codeword of a descrambled frame (bytes past its length
+/// zeroed first). Returns the bytes corrected, or `None` when a codeword is beyond repair (the frame
+/// is then left as it was: its blocks' CRCs still pick out the good ones).
+fn correct(frame: &mut [u8; FRAME_MAX]) -> Option<usize> {
+    let (mut a, mut b) = (codeword(frame, 0), codeword(frame, 1));
+    let n = sdr_dsp::rs::rs_decode(&mut a, RS_PAR)? + sdr_dsp::rs::rs_decode(&mut b, RS_PAR)?;
+    put_codeword(frame, 0, &a);
+    put_codeword(frame, 1, &b);
+    Some(n)
+}
+
+/// The frame length its type byte says: 320 for 0x0F, 518 for 0xF0, by a majority of the bits.
+fn frame_len(ty: u8) -> usize {
+    if (ty & 0x0F).count_ones() >= (ty >> 4).count_ones() { FRAME_LEN } else { FRAME_MAX }
+}
+
+/// Averages each sample with the bit before it (one symbol long): with the zero-crossing clock this
+/// samples the sum over each bit, not one point of it, which is worth several dB on weak sondes.
+struct Boxcar {
+    buf: Vec<f32>,
+    i: usize,
+    sum: f32,
+}
+
+impl Boxcar {
+    fn new(n: usize) -> Self {
+        Self { buf: vec![0.0; n.max(1)], i: 0, sum: 0.0 }
+    }
+
+    fn push(&mut self, x: f32) -> f32 {
+        self.sum += x - self.buf[self.i];
+        self.buf[self.i] = x;
+        self.i = (self.i + 1) % self.buf.len();
+        self.sum
+    }
+}
+
+/// Descrambles an on-air frame in place.
 fn descramble(frame: &mut [u8]) {
     for (i, b) in frame.iter_mut().enumerate() {
         *b ^= MASK[i % 64];
@@ -325,6 +393,15 @@ struct Sonde {
     dc_n: DcBlock,
     dc_w: DcBlock,
     slicer: Slicer,
+    boxcar: Boxcar,
+    /// The RS41's frequency offset at the discriminator, from the last frame (the scrambled data
+    /// averages to zero), and samples since that frame; within a few seconds the next frame is
+    /// sliced against it rather than the DC block, which smears a burst's first bits.
+    offset: f32,
+    since: usize,
+    rate: f64,
+    /// Discriminator sum and count over the frame being read (its first 320 bytes).
+    acc: (f64, usize),
     /// Rolling 64-bit window of received bits for sync detection.
     window: u64,
     /// When armed: (inverted, bits collected so far).
@@ -362,6 +439,11 @@ impl Sonde {
             dc_n: DcBlock::new(rate, 50.0),
             dc_w: DcBlock::new(rate, 50.0),
             slicer: Slicer::new(BAUD, rate),
+            boxcar: Boxcar::new((rate / BAUD).round() as usize),
+            offset: 0.0,
+            since: usize::MAX,
+            rate,
+            acc: (0.0, 0),
             window: 0,
             frame: None,
             cal: HashMap::new(),
@@ -380,19 +462,22 @@ impl Sonde {
     }
 
     /// Feeds one recovered bit; returns a descrambled, header-valid frame when one completes.
-    fn push_bit(&mut self, bit: bool) -> Option<[u8; FRAME_LEN]> {
+    fn push_bit(&mut self, bit: bool) -> Option<Vec<u8>> {
         self.window = (self.window << 1) | bit as u64;
         if let Some((inv, bits)) = &mut self.frame {
             bits.push(bit ^ *inv);
-            if bits.len() == FRAME_LEN * 8 {
-                let (_, bits) = self.frame.take().unwrap();
+            // A regular frame ends at 320 bytes (its type byte says which): don't wait for 518.
+            let ty = || (0..8).fold(0u8, |a, k| a | ((bits[0x38 * 8 + k] as u8) << k)) ^ MASK[0x38];
+            if bits.len() == FRAME_MAX * 8 || (bits.len() == FRAME_LEN * 8 && frame_len(ty()) == FRAME_LEN) {
+                let (_, mut bits) = self.frame.take().unwrap();
+                bits.resize(FRAME_MAX * 8, false);
                 return pack_frame(&bits);
             }
             return None;
         }
-        // Not armed: look for the sync word (either polarity).
-        if self.window == SYNC || self.window == !SYNC {
-            let inv = self.window == !SYNC;
+        // Not armed: look for the sync word (either polarity), up to 4 bits wrong.
+        if let Some(inv) = sync(self.window, SYNC, 64, 4) {
+            self.acc = (0.0, 0);
             // The 64 header bits already in the window begin the frame.
             let header: Vec<bool> = (0..64).map(|i| ((self.window >> (63 - i)) & 1 == 1) ^ inv).collect();
             self.frame = Some((inv, header));
@@ -422,11 +507,7 @@ impl Sonde {
         let mut out = Vec::new();
         let (disc, disc_w, raw) = (std::mem::take(&mut self.disc), std::mem::take(&mut self.disc_w), std::mem::take(&mut self.raw));
         for ((&d, &w), &r) in disc.iter().zip(&disc_w).zip(&raw) {
-            if let Some(s) = self.slicer.push(d)
-                && let Some(frame) = self.push_bit(s > 0.0)
-            {
-                out.extend(self.decode(&frame));
-            }
+            out.extend(self.rs41(d, r));
             out.extend(self.dfm.push(d));
             out.extend(self.rs92.push(d));
             out.extend(self.imet54.push(r));
@@ -437,6 +518,23 @@ impl Sonde {
         // The spec's plausibility rule is for the other types; the RS41 stays as it was (CRC-gated).
         out.iter_mut().filter(|t| t.model != "RS41").for_each(sane);
         out
+    }
+
+    /// The RS41 on one discriminator sample (`d` DC-blocked, `r` raw).
+    fn rs41(&mut self, d: f32, r: f32) -> Option<Telemetry> {
+        // Within 3 s of a frame its offset is known: slice against it. Otherwise the DC block.
+        self.since = self.since.saturating_add(1);
+        let x = if (self.since as f64) < 3.0 * self.rate { r - self.offset } else { d };
+        if self.frame.as_ref().is_some_and(|f| f.1.len() < FRAME_LEN * 8) {
+            self.acc = (self.acc.0 + r as f64, self.acc.1 + 1);
+        }
+        let s = self.slicer.push(self.boxcar.push(x))?;
+        let frame = self.push_bit(s > 0.0)?;
+        let t = self.decode(&frame);
+        if t.is_some() && self.acc.1 > 0 {
+            (self.offset, self.since) = ((self.acc.0 / self.acc.1 as f64) as f32, 0);
+        }
+        t
     }
 
     /// Decodes a descrambled, header-valid frame into telemetry, updating calibration.
@@ -474,14 +572,19 @@ impl Sonde {
     }
 }
 
-/// Packs 2560 recovered bits (LSB first per byte) and descrambles; `None` if the header is wrong.
-fn pack_frame(bits: &[bool]) -> Option<[u8; FRAME_LEN]> {
-    let mut frame = [0u8; FRAME_LEN];
+/// Packs 518 bytes of recovered bits (LSB first per byte), descrambles, cuts to the frame's length
+/// and corrects it. The header was found with up to 4 bits wrong, so it is set to what it must be.
+fn pack_frame(bits: &[bool]) -> Option<Vec<u8>> {
+    let mut frame = [0u8; FRAME_MAX];
     for (i, b) in frame.iter_mut().enumerate() {
         *b = (0..8).fold(0u8, |a, k| a | ((bits[i * 8 + k] as u8) << k));
     }
     descramble(&mut frame);
-    (frame[..8] == HEADER).then_some(frame)
+    frame[..8].copy_from_slice(&HEADER);
+    let len = frame_len(frame[0x38]);
+    frame[len..].fill(0);
+    _ = correct(&mut frame);
+    Some(frame[..len].to_vec())
 }
 
 /// Fills GPS position, altitude, speed and climb from a GPSPOS block.
@@ -508,7 +611,8 @@ fn gps(data: &[u8], t: &mut Telemetry) {
 const CAL_RF1: usize = 0x3D;
 const CAL_RF2: usize = 0x41;
 const CAL_CO: [usize; 3] = [0x4D, 0x51, 0x55];
-const CAL_T: usize = 0x59; // first per-sonde temperature correction term
+/// The per-sonde temperature correction (calT): a resistance factor, an offset and a gain.
+const CAL_T: [usize; 3] = [0x59, 0x5D, 0x61];
 
 /// Fills temperature (calibrated when the subframe is in), and the approximate humidity / pressure.
 fn ptu(data: &[u8], cal: Option<&Cal>, t: &mut Telemetry) {
@@ -522,7 +626,8 @@ fn ptu(data: &[u8], cal: Option<&Cal>, t: &mut Telemetry) {
 }
 
 /// Air temperature in °C from the measurement triple and the factory calibration: the main sensor
-/// resistance from the documented reference-resistance ratio, then the factory polynomial.
+/// resistance from the documented reference-resistance ratio, then the factory polynomial with the
+/// per-sonde correction (`get_T` in rs41mod.c).
 fn temperature(data: &[u8], cal: &Cal) -> Option<f64> {
     let rb = ratio(data, 0x00)?;
     let (rf1, rf2) = (cal.f32_at(CAL_RF1)?, cal.f32_at(CAL_RF2)?);
@@ -531,10 +636,9 @@ fn temperature(data: &[u8], cal: &Cal) -> Option<f64> {
         cal.f32_at(CAL_CO[1])?,
         cal.f32_at(CAL_CO[2])?,
     ];
-    let calt = cal.f32_at(CAL_T)?;
-    // Sensor resistance, with the per-sonde linear correction.
-    let rc = (rf1 + (rf2 - rf1) * rb) * (1.0 + calt);
-    Some(co[0] + co[1] * rc + co[2] * rc * rc)
+    let c = [cal.f32_at(CAL_T[0])?, cal.f32_at(CAL_T[1])?, cal.f32_at(CAL_T[2])?];
+    let r = (rf1 + (rf2 - rf1) * rb) * c[0];
+    Some((co[0] + co[1] * r + co[2] * r * r + c[1]) * (1.0 + c[2]))
 }
 
 struct SondePlugin;
@@ -590,8 +694,8 @@ pub mod synth {
     use super::*;
     use std::f64::consts::TAU;
 
-    /// Builds a descrambled RS41 frame from blocks. `blocks` is (id, data); the CRC and framing are
-    /// added here. The caller supplies STATUS, GPSPOS and (optionally) MEAS block data.
+    /// Builds a descrambled RS41 frame from blocks. `blocks` is (id, data); the CRC, framing and
+    /// Reed-Solomon parity are added here. The caller supplies STATUS, GPSPOS and (optionally) MEAS.
     pub fn frame(blocks: &[(u8, Vec<u8>)]) -> [u8; FRAME_LEN] {
         let mut f = [0u8; FRAME_LEN];
         f[..8].copy_from_slice(&HEADER);
@@ -604,6 +708,15 @@ pub mod synth {
             let crc = crc16(data).to_le_bytes();
             f[p + 2 + data.len()..p + 4 + data.len()].copy_from_slice(&crc);
             p += data.len() + 4;
+        }
+        let mut x = [0u8; FRAME_MAX];
+        x[..FRAME_LEN].copy_from_slice(&f);
+        for k in 0..2 {
+            let cw = codeword(&x, k);
+            let par = sdr_dsp::rs::rs_parity(&cw[..RS_MSG], RS_PAR);
+            for (j, p) in par.iter().enumerate() {
+                f[8 + k * RS_PAR + RS_PAR - 1 - j] = *p;
+            }
         }
         f
     }
@@ -659,7 +772,9 @@ pub mod synth {
         put(&mut sub, CAL_CO[0], co0);
         put(&mut sub, CAL_CO[1], co1);
         put(&mut sub, CAL_CO[2], 0.0);
-        put(&mut sub, CAL_T, 0.0);
+        put(&mut sub, CAL_T[0], 1.0);
+        put(&mut sub, CAL_T[1], 0.0);
+        put(&mut sub, CAL_T[2], 0.0);
         let mut frags = [[0u8; 16]; 51];
         for (i, f) in frags.iter_mut().enumerate() {
             f.copy_from_slice(&sub[i * 16..i * 16 + 16]);
@@ -863,6 +978,73 @@ mod tests {
         assert!((t.temperature_c.unwrap() - -55.0).abs() < 0.2, "temp {:?}", t.temperature_c);
         assert!(t.humidity_pct.unwrap() > 0.0);
         assert_eq!(t.pressure_hpa, None); // no pressure sensor in this frame
+    }
+
+    /// Reed-Solomon puts back bytes a weak signal got wrong: 5 in each codeword, and a wrong
+    /// frame-type bit, would otherwise fail the GPS block's CRC.
+    #[test]
+    fn reed_solomon_repairs_a_damaged_frame() {
+        let (f, _) = demo_frame(9, 55.6, 12.6, 21_000.0, -50.0);
+        let mut bits = on_air_bits(&f)[64..].to_vec(); // no preamble
+        for byte in (0x70..0x7A).chain([0x38]) {
+            bits[byte * 8 + 3] ^= true;
+        }
+        let damaged = {
+            let mut x = [0u8; FRAME_MAX];
+            for (i, b) in x.iter_mut().take(FRAME_LEN).enumerate() {
+                *b = (0..8).fold(0u8, |a, k| a | ((bits[i * 8 + k] as u8) << k));
+            }
+            descramble(&mut x);
+            x
+        };
+        assert!(!blocks(&damaged[..FRAME_LEN]).iter().any(|b| b.id == B_GPSPOS), "the damage should break the GPS block");
+        bits.resize(FRAME_MAX * 8, false);
+        let fixed = pack_frame(&bits).unwrap();
+        assert_eq!(fixed.len(), FRAME_LEN);
+        assert_eq!(&fixed[..], &f[..]);
+        assert_eq!((frame_len(0x0F), frame_len(0xF0), frame_len(0x0E)), (FRAME_LEN, FRAME_MAX, FRAME_LEN));
+    }
+
+    /// Frames with no preamble, 2 kHz off tune, one a second: the header is found even with bits
+    /// wrong, and from the second frame on the offset is taken from the frame before.
+    #[test]
+    fn frames_without_preamble_off_tune() {
+        let rate = 96_000.0;
+        let mut freq = Vec::new();
+        for n in 0..3 {
+            let (f, _) = demo_frame(20 + n, 55.6, 12.6, 21_000.0, -50.0);
+            let mut sec = gfsk_freq(&on_air_bits(&f)[64..], rate, 2_400.0);
+            sec.resize(rate as usize, 0.0);
+            freq.extend(sec);
+        }
+        let got = testutil::run(&testutil::iq(&freq, rate, 2_000.0), rate, Value::Null);
+        let frames: Vec<u32> = got.iter().filter(|t| t.model == "RS41").map(|t| t.frame).collect();
+        assert!(frames.contains(&21) && frames.contains(&22), "decoded {frames:?}");
+    }
+
+    /// A real recording, FM-demodulated, 8-bit mono WAV (e.g. rs1729/RS `rs41/wav/*.wav`):
+    /// `RUSTSDR_RS41_WAV=path cargo test -p sdr-ch-sonde real_rs41_recording -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_rs41_recording() {
+        let path = std::env::var("RUSTSDR_RS41_WAV").expect("RUSTSDR_RS41_WAV");
+        let wav = std::fs::read(path).unwrap();
+        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
+        let data = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
+        let mut ch = Sonde::new(rate);
+        let mut dc = DcBlock::new(rate, 50.0);
+        let mut got = Vec::new();
+        for &b in &wav[data..] {
+            let r = (b as f32 - 128.0) / 128.0;
+            let mut d = [r];
+            dc.process(&mut d);
+            got.extend(ch.rs41(d[0], r));
+        }
+        for t in &got {
+            println!("{} #{} {:?} {:?} {:?} {:?}°C", t.serial, t.frame, t.lat, t.lon, t.alt_m, t.temperature_c);
+        }
+        println!("{} frames", got.len());
+        assert!(!got.is_empty());
     }
 
     #[test]

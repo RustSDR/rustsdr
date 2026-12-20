@@ -150,7 +150,7 @@ impl M10 {
             let bytes: Vec<u8> = bits.chunks(8).map(|b| b.iter().fold(0, |a, &x| a << 1 | x as u8)).collect();
             return decode(&bytes);
         }
-        if sync(self.window, SYNC, 32, 1).is_some() {
+        if sync(self.window, SYNC, 32, 2).is_some() {
             self.chips = Some(Vec::with_capacity(16 * MAX_LEN));
         }
         None

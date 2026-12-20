@@ -15,6 +15,7 @@ manuals, other projects' code) are logged in [KNOWLEDGE.md § Provenance](KNOWLE
 | FT4/FT8 protocol files (`generator.dat`, `parity.dat`), Joe Taylor (K1JT), Steve Franke (K9AN), Bill Somerville (G4WJS) | the paper's reference archive `ft4_ft8_protocols.tgz` | Public domain (paper § 9) | `crates/ft8/data/generator.txt`, `crates/ft8/data/parity.txt` | FT8 LDPC(174,91) code | Converted to plain text |
 | [rtl_433](https://github.com/merbanan/rtl_433), © Benjamin Larsson and contributors | 9abb1f4 | GPL-2.0-or-later | Sample payloads in `docs/specs/tpms.md` and the tests in `plugins/channels/ism/src/tpms.rs` | Test vectors for the tyre-pressure sensor decoders | Payloads only, from the device files' comments |
 | [RS radiosonde decoders](https://github.com/rs1729/RS) (zilog80), field notes `imet/imet54.txt` | a696210 | GPL-3.0 | One iMet-54 frame in `docs/specs/sonde.md` and the tests in `plugins/channels/sonde/src/imet54.rs` | Test vector for the iMet-54 decoder | Zero-padded |
+| [RS radiosonde decoders](https://github.com/rs1729/RS) (zilog80), `demod/mod/rs41mod.c`, `demod/mod/demod_mod.c` | master | GPL-3.0 | `plugins/channels/sonde/src/lib.rs` (RS41) | Reed-Solomon codeword layout (`rs41_ecc`), regular and extended frame lengths (`frametype`), temperature formula (`get_T`), header search with up to 4 wrong bits, frequency offset taken from the frame | Ported to Rust onto RustSDR's own Reed-Solomon decoder (`sdr-dsp`) |
 
 ## Adding to this list
 

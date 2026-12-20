@@ -45,7 +45,7 @@ There is no scan for radiosondes. Pick a frequency from the list, or look in the
 
 - Check the time. Most sondes are in the air only for about two hours after each launch.
 - Check the type on SondeHub. An RS92 shows its serial but never a position. Other types (Meteo-Radiy, Meisei, LMS6, …) are not decoded.
-- Tune exactly to the sonde's frequency, and correct the clock error first (the Calibrate decoder).
+- Tune to within about 3 kHz of the sonde's frequency, and correct the clock error first (📡 Radio › *Calibrate…*). RustSDR repairs up to 12 wrong bytes in each half of an RS41 frame and follows a small frequency offset from frame to frame, but the first frame needs the receiver close.
 - Move the antenna outdoors or higher. A sonde low on the horizon or close to landing is much weaker.
 - Lower the gain if strong signals nearby overload the dongle.
 
