@@ -21,16 +21,14 @@ Conventions used everywhere below:
 - **Implemented in:** `plugins/channels/dmr/src/`: `trunk_dmr.rs` (Tier III, Cap+, Con+, XPT CSBK and Short LC fields), `dmr.rs` (CACH Short LC, MBC, rate ¾ and confirmed data, IP data, UDT, vendor LCs, learned LPCN table, trunk event repeat filter), `fec.rs` (Hamming (17,12), CRC-8, CRC-9, rate ¾ trellis), `lrrp.rs` (IPv4/UDP full and compressed, LRRP, UDT NMEA), `p25.rs` (Phase 1 trunking), `nxdn.rs` (RCCH; see `docs/specs/nxdn-cc.md`), `synth.rs` (encoders). Follower: `crates/sdr-session/src/trunk.rs`; UI: `crates/sdr-app/src/ui/trunk.rs`, `talkgroups.rs`. Demo: `tier3_site`, `capplus_site`, `p25_site` in `plugins/devices/demo/src/scenes.rs` (the Tier III site also sends the LRRP report). Golay words are decoded by the vocoder crate's syndrome decoder (`sdr_vocoder::fec::golay24_decode`, commit d7905fb).
 - **Done:** §2.2 state machine (Idle/Tuning/Following/Hang, tune timeout, hang, preemption, grant queue); §3 Tier III incl. Short LC, MBC/CG_AP, C_ALOHA, C_BCAST, P_CLEAR, the 0x38 clash; §4.2, §4.3, §4.5, §4.6 Cap+ and Con+; §5 XPT; §6.1 P25 0x00, 0x02 (both halves), 0x03, 0x04, 0x06, IDEN offsets, deferred grants; §6.2 LC 0x02, TDULC 0x0F; §7 NXDN Type-C and Type-D; §8 IP/UDP, LRRP, UDT NMEA; §10.2 events and fields.
 - **Partial:** §9: the follower ranks only emergency above the rest (`Follower::grant_allowed`). The user's lockouts and priorities (`Rule`, `rank` in `lib.rs`) decide playback, not which grant is followed. Hold, kind filters and allow-list are not implemented. §6.1: IDENs are cleared when the site changes, not stored per site key. §10.4 demo: no Con+, XPT or NXDN Type-C site.
-- **Not implemented:** §3.6 item 4 (fixed Tier III plan); §4.4 Cap+ neighbour list; DMR rate 1 data; P25 0x08/0x09, 0x14 and manufacturer TSBKs; Tier III vendor FIDs (§12.7).
+- **Not implemented:** §3.6 item 4 (fixed Tier III plan); §4.4 Cap+ neighbour list; P25 0x08/0x09, 0x14 and the fields of manufacturer TSBKs (Motorola and L3Harris ones are named only); Tier III vendor FIDs (§12.7).
+- **Real sites:** a Capacity Max site recorded off air sends every CSBK with a checksum that is not the standard one; a CSBK whose CRC fails is read once the identical block repeats within 10 s (SDRTrunk's rule, per opcode and residual there).
 - **Deviations from this spec:** channel tables (§10.2) are not in the decoder `Settings`; they live in `Follower::tables`, filled by the user or from a DSD+ `.frequencies` file (`parse_frequencies`).
-- **Tests:** `trunk_dmr.rs`: `t1_tv_grant`, `t2_mbc_absolute_grant`, `t3_t4_t5_aloha_bcast_clear`, `opcode_0x38_by_tier`, `c1_c2_capplus_site_status`, `n1_n2_connect_plus_grants`, `x1_x2_xpt`, `short_lc_contents`. `fec.rs`: `short_lc_vectors_t6_t7_c3`, `crc9_and_rate34_trellis_round_trip`. `lrrp.rs`: `l1_lrrp_location`, `l2_ipv4_udp_and_l4_compressed_header`, `l5_short_nmea`, `requests_and_unknown_tokens_do_not_invent_positions`. `p25.rs`: `trunking_vectors_p1_to_p7`. `tests.rs`: `dmr_tier3_control_channel_and_lrrp`, `lrrp_packet_vectors_l1_l2_l3`, `capacity_plus_rest_channel`, `p25_control_channel`, `nxdn_type_c_control_channel`. `crates/sdr-session/src/trunk.rs`: `follows_a_grant_on_a_second_receiver_and_comes_back`, `busy_grants_wait_unless_they_outrank_the_call`, `rest_channel_moves_the_control_receiver`, `outside_the_capture_retunes_and_returns`. `crates/sdr-app/tests/ui_render.rs`: `trunked_call_followed_on_the_demo`.
+- **Tests:** `trunk_dmr.rs`: `t1_tv_grant`, `t2_mbc_absolute_grant`, `t3_t4_t5_aloha_bcast_clear`, `opcode_0x38_by_tier`, `c1_c2_capplus_site_status`, `n1_n2_connect_plus_grants`, `x1_x2_xpt`, `short_lc_contents`. `fec.rs`: `short_lc_vectors_t6_t7_c3`, `crc9_and_rate34_trellis_round_trip`, `trellis34_matches_sdrtrunk`, `trellis34_vector_from_p25rs`. `dmr.rs`: `confirmed_block_crc9_vectors`, `rate_1_confirmed_block`, `csbk_alert_check_emergency`, `vendor_voice_lc_addresses`, `repeated_csbk_with_odd_checksum`, `repeated_terminators_report_one_call`. `lrrp.rs`: `l1_lrrp_location`, `l2_ipv4_udp_and_l4_compressed_header`, `l5_short_nmea`, `requests_and_unknown_tokens_do_not_invent_positions`, `lrrp_requests_from_sdrtrunk`, `lip_short_report`, `lip_long_report`. `p25.rs`: `trunking_vectors_p1_to_p7`, `tables_match_sdrtrunk`, `trellis_vector_from_p25rs`, `vendor_tsbks_are_named_once`. `tests.rs`: `dmr_tier3_control_channel_and_lrrp`, `lrrp_packet_vectors_l1_l2_l3`, `capacity_plus_rest_channel`, `p25_control_channel`, `nxdn_type_c_control_channel`. `crates/sdr-session/src/trunk.rs`: `follows_a_grant_on_a_second_receiver_and_comes_back`, `busy_grants_wait_unless_they_outrank_the_call`, `rest_channel_moves_the_control_receiver`, `outside_the_capture_retunes_and_returns`. `crates/sdr-app/tests/ui_render.rs`: `trunked_call_followed_on_the_demo`.
 - **`shortcut:` limits in the code:**
-  - `trunk_dmr.rs`: Cap+ site status fields, Con+ grant/terminate layout, XPT site status and vendor Short LC fields are [U]; the Cap+ LSN 9-16 bitmap is read as always present.
-  - `dmr.rs`: vendor LC address positions [U]; rate 1 data not decoded; RS(12,9) only checks; UDT appended-block CRC not checked; XPT state 3 with address 0 = repeater not present [U]; ISO-8859 parts read as Latin-1.
-  - `fec.rs`: rate ¾ transition table written from memory of table B.8.
-  - `lrrp.rs`: LRRP tokens other than position, time and heading are [U].
-  - `synth.rs`: Cap+ layout per §4.2 [U].
-  - `p25.rs`: Hamming (10,6), Golay and trellis tables written from memory, not checked against the printed matrices; the 64th bit is sent as 0; MFID ≠ 0 TSBKs skipped.
+  - `trunk_dmr.rs`: XPT site status [U] (no usable second source); Con+ octet 9 = 3 for a private call from one capture; Cap+ continuation blocks joined per §4.2 only. Cap+, Con+ and vendor Short LC fields are checked against SDRTrunk.
+  - `dmr.rs`: Hytera private-call IDs cut to 16 bits; RS(12,9) only checks; UDT appended-block CRC not checked; XPT state 3 with address 0 = repeater not present [U]; ISO-8859 parts read as Latin-1. Rate 1 data, the CRC-9 masks and the vendor voice LCs are checked against SDRTrunk's test vectors.
+  - `p25.rs`: the 64th NID bit is sent as 0; Motorola and L3Harris TSBKs are named, their fields not read. The Hamming (10,6) and trellis tables match SDRTrunk's.
   - `lib.rs`: a call is ranked per block (~85 ms), so a late-joined call keeps the previous call's rank until its IDs are heard.
   - `crates/sdr-session/src/trunk.rs`: a call whose end was missed is dropped after 60 s without events; DSD+ files take the TX column as downlink.
 
@@ -51,7 +49,7 @@ Conventions used everywhere below:
 | Encoders for tests/demo: `lc_block`, `crc_block`, `data_burst`, `cach`, `p25::tsbk`, `tsbk_encode`, `p25_control`, `facch1_encode`, `sacch_encode` | `dmr.rs`, `p25.rs`, `nxdn.rs`, `synth.rs` | done |
 
 This table is the state before the trunking work. Since then, confirmed data, rate ¾, MBC,
-Short LC in CACH and the NXDN control channel are done; rate 1 data is still not decoded (`shortcut:` in `dmr.rs`).
+Short LC in CACH, the NXDN control channel and rate 1 data are done.
 
 Data types (TS 102 361-1 table 9.22): 0 PI header, 1 voice LC header, 2 terminator with LC, 3 CSBK, **4 MBC header,
 5 MBC continuation**, 6 data header, 7 rate ½ data, **8 rate ¾ data**, 9 idle, **10 rate 1 data**, 11 unified single
@@ -626,7 +624,7 @@ VCALL_ASSGN/_DUP.
 ## 10. Implementation notes for RustSDR
 
 ### 10.1 Where the parsing goes (`plugins/channels/dmr/src`)
-Done as listed, except DMR rate 1 data and per-site IDEN tables. "Today" below means before that work.
+Done as listed, except per-site IDEN tables. "Today" below means before that work.
 - `fec.rs`: add `HAMMING_17_12` (§3.2 parity table), a Short-LC de-interleave + CRC-8 check, the DMR rate ¾ trellis
   encoder/Viterbi (§8.1.4) and CRC-9.
 - `dmr.rs`:

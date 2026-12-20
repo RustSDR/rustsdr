@@ -524,8 +524,8 @@ pub fn dpmr_scramble(bits: &mut [bool]) {
 }
 
 // ---------- Trellis codes: DMR rate ¾ data (B.2.4), P25 TSBK rate ½ ----------
-// shortcut: the rate ¾ transition table is written from memory of TS 102 361-1 table B.8 (it is
-// the same as TIA-102.BAAA's); check against a real rate ¾ capture when one is available.
+// The rate ¾ table and the point order match SDRTrunk's `DMR_3_4_Node` and its
+// `DataBlock3_4RateTrellisTest` (test `trellis34_matches_sdrtrunk`).
 
 /// Constellation point → its two dibits (table B.7, the same as P25).
 pub const POINTS: [u8; 16] = [
@@ -730,6 +730,42 @@ mod tests {
             .map(|d| c.encode(d).count_ones())
             .min()
             .unwrap()
+    }
+
+    /// SDRTrunk `DMR_3_4_Node.DMR_TRANSITION_MATRIX` (GPL-3.0-or-later, © Dennis Sheirer): the
+    /// transmitted 4-bit value by [state][input tribit].
+    #[test]
+    fn trellis34_matches_sdrtrunk() {
+        const SDRTRUNK: [[u8; 8]; 8] = [
+            [2, 13, 14, 1, 7, 8, 11, 4],
+            [14, 1, 7, 8, 11, 4, 2, 13],
+            [10, 5, 6, 9, 15, 0, 3, 12],
+            [6, 9, 15, 0, 3, 12, 10, 5],
+            [15, 0, 3, 12, 10, 5, 6, 9],
+            [3, 12, 10, 5, 6, 9, 15, 0],
+            [7, 8, 11, 4, 2, 13, 14, 1],
+            [11, 4, 2, 13, 14, 1, 7, 8],
+        ];
+        for s in 0..8 {
+            for t in 0..8 {
+                assert_eq!(POINTS[TRELLIS34[s][t] as usize], SDRTRUNK[s][t]);
+            }
+        }
+    }
+
+    /// The rate ¾ encoder test of kchmck/p25.rs `coding/trellis.rs` (MIT, © Mick Koch): input
+    /// tribits and the two dibits sent for each.
+    #[test]
+    fn trellis34_vector_from_p25rs() {
+        let want = [
+            (0, 0b0010), (0, 0b0010), (1, 0b1101), (2, 0b0111), (4, 0b1111),
+            (5, 0b0101), (6, 0b1111), (7, 0b0001), (0, 0b1011), (7, 0b0100),
+        ];
+        let mut state = 0;
+        for (u, w) in want {
+            assert_eq!(POINTS[TRELLIS34[state][u] as usize], w, "input {u}");
+            state = u;
+        }
     }
 
     #[test]

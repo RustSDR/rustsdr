@@ -233,6 +233,10 @@ pub struct Digital {
     pub speed_raw: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<String>,
+    /// Voice (voice, voice_end): bit errors the vocoder FEC corrected so far in the call, in % of
+    /// the bits it checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ber: Option<f32>,
 }
 
 // ---------- 4-FSK front end ----------
@@ -868,6 +872,8 @@ struct DigitalChannel {
     /// The last call heard per (protocol, DMR slot), kept after it ends so its last frames are
     /// still ranked as its own.
     calls: Vec<Digital>,
+    /// Bit errors and bits checked in the current call per (protocol, DMR slot).
+    errors: Vec<(&'static str, u8, u32, u32)>,
 }
 
 impl DigitalChannel {
@@ -891,6 +897,7 @@ impl DigitalChannel {
             voice: Vec::new(),
             speech: Default::default(),
             calls: Vec::new(),
+            errors: Vec::new(),
         }
     }
 }
@@ -927,6 +934,23 @@ impl RxChannel for DigitalChannel {
         // Frames of this block only (left in `voice` when speech is off).
         self.voice.clear();
         self.rx.take_voice(&mut self.voice);
+        // BER per call. shortcut: the frames of the block (~85 ms) a call starts in are not
+        // counted for it (they may end the call before); count per frame if that matters.
+        for v in &self.voice {
+            let Some((e, n)) = speech::frame_errors(v) else { continue };
+            match self.errors.iter_mut().find(|t| (t.0, t.1) == (v.protocol, v.slot)) {
+                Some(t) => (t.2, t.3) = (t.2 + e, t.3 + n),
+                None => self.errors.push((v.protocol, v.slot, e, n)),
+            }
+        }
+        for e in &mut self.events {
+            let at = |t: &&mut (&str, u8, u32, u32)| (t.0, t.1) == (e.protocol.as_str(), e.slot.unwrap_or(0));
+            match (e.kind.as_str(), self.errors.iter_mut().find(at)) {
+                ("voice_start", Some(t)) => (t.2, t.3) = (0, 0),
+                ("voice" | "voice_end", Some(t)) if t.3 > 0 => e.ber = Some(100.0 * t.2 as f32 / t.3 as f32),
+                _ => {}
+            }
+        }
         if self.settings.voice {
             for v in self.voice.drain(..) {
                 let call = self

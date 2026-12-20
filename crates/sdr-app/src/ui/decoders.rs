@@ -2428,6 +2428,11 @@ impl App {
                                 }
                             }
                             ui.label(what);
+                            if let Some(b) = p["ber"].as_f64() {
+                                let c = if b < 2.0 { theme::GOOD } else if b < 5.0 { theme::WARN } else { theme::BAD };
+                                ui.label(RichText::new(format!("BER {b:.1} %")).small().color(c))
+                                    .on_hover_text("Bit error rate: bits the voice error correction had to fix, in % of those it checks. Below 2 % sounds clean, above 5 % breaks up.");
+                            }
                         });
                         ui.end_row();
                     }

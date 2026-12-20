@@ -1,8 +1,13 @@
 //! DMR Tier II (ETSI TS 102 361-1/-2/-3): 30 ms slots of 12 CACH symbols + a 132-symbol burst
 //! (54 payload, 24 sync/embedded, 54 payload). Both slots, CACH TACT and Short LC, slot type,
 //! BPTC(196,96) headers, terminators, CSBKs, MBCs and data headers, embedded LC (talker alias,
-//! GPS), short data, packet data (rate ½ and ¾, confirmed or not) with IP/UDP and LRRP. Trunking
+//! GPS), short data, packet data (rate ½, ¾ and 1, confirmed or not) with IP/UDP and LRRP. Trunking
 //! (Tier III, Capacity Plus, Connect Plus, XPT) is reported as `grant`/`release`/`site` events.
+//!
+//! Vendor voice LCs, rate 1 data and the confirmed-block CRC-9 vectors are ported from SDRTrunk
+//! `module/decode/dmr/message/{lc/full,data/block,data/packet}` and its tests (GPL-3.0-or-later,
+//! © Dennis Sheirer); the call alert, radio check and emergency CSBKs from MMDVMHost
+//! `DMRCSBK.cpp` (GPL-2.0-or-later, © Jonathan Naylor G4KLX).
 
 use crate::fec::*;
 use crate::trunk_dmr::{self as trunk, Pdu, Slc};
@@ -32,6 +37,7 @@ pub const DT_DATA_HEADER: u8 = 6;
 pub const DT_RATE_HALF: u8 = 7;
 pub const DT_RATE_34: u8 = 8;
 pub const DT_IDLE: u8 = 9;
+pub const DT_RATE_1: u8 = 10;
 /// CRC masks (table B.21).
 pub const MASK_VOICE_LC: u32 = 0x96_9696;
 pub const MASK_TERMINATOR: u32 = 0x99_9999;
@@ -259,6 +265,8 @@ struct Slot {
     mbc: Option<(Vec<u8>, Vec<u8>)>,
     /// Cap+ multi-block site status so far.
     cap: Vec<u8>,
+    /// LC of the last terminator, which repeaters repeat through their hang time.
+    term: Option<[u8; 9]>,
 }
 
 impl Default for Slot {
@@ -273,6 +281,7 @@ impl Default for Slot {
             last_csbk: None,
             mbc: None,
             cap: Vec::new(),
+            term: None,
         }
     }
 }
@@ -300,6 +309,10 @@ pub struct Dmr {
     active: Vec<(u8, u32, bool)>,
     /// Cap+ rest LSN last reported.
     rest: Option<u8>,
+    /// CSBKs whose CRC failed, with when (kept 10 s): see [`Dmr::repeated`].
+    odd: Vec<(Vec<u8>, i64)>,
+    /// The last sync heard was a mobile station's (no CACH).
+    ms: bool,
 }
 
 impl Default for Dmr {
@@ -318,11 +331,25 @@ impl Default for Dmr {
             seen: Vec::new(),
             active: Vec::new(),
             rest: None,
+            odd: Vec::new(),
+            ms: false,
         }
     }
 }
 
 impl Dmr {
+    /// Some sites send every CSBK with a checksum that is not the standard one (a Capacity Max
+    /// site recorded off air does). A block whose CRC fails is taken as read when the same block
+    /// came within 10 s, as SDRTrunk's `DMRCrcMaskManager` takes a residual seen twice per opcode.
+    fn repeated(&mut self, s: i64, b: &[u8]) -> bool {
+        self.odd.retain(|(_, t)| s - t < 10 * RATE as i64);
+        if self.odd.iter().any(|(o, _)| o == b) {
+            return true;
+        }
+        self.odd.push((b.to_vec(), s));
+        false
+    }
+
     pub fn on_sync(&mut self, f: &Front, s: &Found) {
         // While locked, only syncs on the slot grid count; a clear one elsewhere re-times.
         // Near the expected position the best-correlating phase wins.
@@ -391,12 +418,19 @@ impl Dmr {
             return;
         };
         let (cach, burst) = b.split_at(24);
-        let word = HAMMING_7_4.correct(val(&TACT_POS.map(|i| cach[i])) as u32);
-        let tact = word.map(|t| (t >> 5 & 1) as usize);
-        self.short_lc(s, word.map(|t| (t >> 3 & 3) as u8), cach, out);
         let sync = val(&burst[108..156]);
         let dist = |i: usize| (SYNCS[i] ^ sync).count_ones();
         let mut kind = (0..8).find(|&i| dist(i) <= 4);
+        // Radios (MS syncs, as in direct mode) send no CACH: any 7 bits pass Hamming (7,4), so
+        // its slot bit would be noise. Their slots alternate.
+        match kind {
+            Some(2 | 3) => self.ms = true,
+            Some(0 | 1) => self.ms = false,
+            _ => {}
+        }
+        let word = HAMMING_7_4.correct(val(&TACT_POS.map(|i| cach[i])) as u32).filter(|_| !self.ms);
+        let tact = word.map(|t| (t >> 5 & 1) as usize);
+        self.short_lc(s, word.map(|t| (t >> 3 & 3) as u8), cach, out);
         // In a call the next voice sync is expected: accept it with more errors.
         if kind.is_none() {
             let slot = tact.unwrap_or(1 - self.last_slot);
@@ -590,7 +624,14 @@ impl Dmr {
             self.data_block(slot, &trellis34_decode(&info), 0x1FF, out);
             return;
         }
-        // shortcut: rate 1 data (data type 10) is not decoded; add it when a capture shows it.
+        // Rate 1: block bits 0–95, 4 pad bits, bits 96–191 (TS 102 361-1 B.2.5; as SDRTrunk's
+        // `DataBlock1Rate` and its `ConfirmedDataBlockCRCTest` lay it out).
+        if dt == DT_RATE_1 {
+            self.slots[slot].cc = Some(cc);
+            let b: Vec<bool> = info[..96].iter().chain(&info[100..]).copied().collect();
+            self.data_block(slot, &bits_to_bytes(&b), 0x10F, out);
+            return;
+        }
         let Some(i) = bptc196_decode(&info) else {
             return;
         };
@@ -612,7 +653,10 @@ impl Dmr {
                 }
                 if dt == DT_VOICE_LC {
                     self.lc(slot, s, &lc, true, out);
-                } else {
+                } else if self.slots[slot].call.is_some() || self.slots[slot].term != Some(lc) {
+                    // Repeaters repeat the terminator through their hang time: a call joined
+                    // there is reported once, not once per terminator.
+                    self.slots[slot].term = Some(lc);
                     if let Some(c) = &mut self.slots[slot].call {
                         c.last = s;
                     }
@@ -620,7 +664,7 @@ impl Dmr {
                     self.end(slot, out);
                 }
             }
-            DT_CSBK if crc_ok(MASK_CSBK) => self.csbk(slot, s, &b, out),
+            DT_CSBK if crc_ok(MASK_CSBK) || self.repeated(s, &b) => self.csbk(slot, s, &b, out),
             DT_MBC_HEADER if crc_ok(MASK_MBC_HEADER) => {
                 self.slots[slot].mbc = Some((b[..10].to_vec(), Vec::new()));
             }
@@ -645,7 +689,7 @@ impl Dmr {
         }
     }
 
-    /// A rate ½ or ¾ data block (`mask`: its CRC-9 mask) of the packet being received.
+    /// A rate ½, ¾ or 1 data block (`mask`: its CRC-9 mask) of the packet being received.
     fn data_block(&mut self, slot: usize, b: &[u8], mask: u16, out: &mut Vec<Digital>) {
         let Some(rx) = &mut self.slots[slot].data else {
             return;
@@ -691,11 +735,26 @@ impl Dmr {
             return;
         }
         let st = &self.slots[slot];
+        // Call alert, radio check, emergency, ACKU and MAINT as MMDVMHost's `DMRCSBK.cpp` reads
+        // them (any feature set there; here the standard one and Motorola's, as SDRTrunk names
+        // Motorola's 0x1F/0x20). On a Tier III carrier 0x1F/0x20 are other PDUs.
+        let moto = fid == 0 || fid == trunk::FID_CAPPLUS;
         let name = match (fid, op) {
             (0, 0x04) => Some("unit-to-unit voice request"),
             (0, 0x05) => Some("unit-to-unit answer"),
             (0, 0x07) => Some("channel timing"),
+            // Capacity Max, as SDRTrunk's CSBK `Opcode` names them.
+            (trunk::FID_CAPPLUS, 25) => Some("Capacity Max ALOHA"),
+            (trunk::FID_CAPPLUS, 33) => Some("Capacity Max channel update (open mode)"),
+            (trunk::FID_CAPPLUS, 34) => Some("Capacity Max channel update (advantage mode)"),
+            (_, 0x1F) if moto && !self.tier3 => Some("call alert"),
+            (_, 0x20) if moto && !self.tier3 => Some("call alert acknowledge"),
+            (0, 0x21) => Some("acknowledge"),
+            (_, 0x24) if moto && b[3] == 0x80 => Some("radio check"),
+            (_, 0x24) if moto => Some("radio check answer"),
             (0, 0x26) => Some("negative acknowledge"),
+            (_, 0x27) if moto => Some("emergency"),
+            (0, 0x2A) => Some("maintenance"),
             (0, 0x38) => Some("BS outbound activation"),
             (0, 0x3D) => Some("preamble"),
             _ => None,
@@ -714,14 +773,21 @@ impl Dmr {
             })),
             ..Default::default()
         };
-        if matches!((fid, op), (0, 0x04 | 0x05 | 0x38 | 0x3D)) {
+        let ids = matches!((fid, op), (0, 0x04 | 0x05 | 0x21 | 0x26 | 0x2A | 0x38 | 0x3D))
+            || name.is_some() && moto && matches!(op, 0x1F | 0x20 | 0x24 | 0x27);
+        if ids {
             (d.dst, d.src) = (id3(&b[4..7]), id3(&b[7..10]));
-            d.call = if op == 0x3D && b[2] & 0x40 != 0 || op == 0x38 {
+            // NACK and a radio check answer name the sender first.
+            if op == 0x26 || op == 0x24 && b[3] != 0x80 {
+                (d.dst, d.src) = (d.src, d.dst);
+            }
+            d.call = if op == 0x3D && b[2] & 0x40 != 0 || op == 0x38 || op == 0x27 {
                 "group"
             } else {
                 "private"
             }
             .into();
+            d.emergency = op == 0x27;
         }
         out.push(d);
     }
@@ -1180,6 +1246,102 @@ mod tests {
                 assert!((a ^ b).count_ones() >= 10, "{a:x} {b:x}");
             }
         }
+    }
+
+    /// Confirmed blocks whose CRC-9 two other decoders computed (SDRTrunk
+    /// `ConfirmedDataBlockCRCTest`): rate ½, ¾ and 1, each with its mask.
+    #[test]
+    fn confirmed_block_crc9_vectors() {
+        let hex = |h: &str| -> Vec<u8> {
+            (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect()
+        };
+        for (h, mask) in [
+            ("743E6C892461F810A2A06879", 0x0F0),
+            ("BF27070AD590BE8277BD154AC2DFFB053E37", 0x1FF),
+            ("08D005CE2BE83E109A9297ACF682EEB125ACAB8B6FD3A15E", 0x10F),
+            ("00C448454C4C4F21FCA6DD35", 0x0F0),
+            ("00724500001C000100004011000055E670A4", 0x1FF),
+        ] {
+            let b = hex(h);
+            let c = ((b[0] & 1) as u16) << 8 | b[1] as u16;
+            assert_eq!(crc9(&b[2..], b[0] >> 1, mask), c, "{h}");
+        }
+    }
+
+    /// A one-block confirmed packet at rate 1 through `data`: header, then the 24-octet block.
+    #[test]
+    fn rate_1_confirmed_block() {
+        let mut d = Dmr::default();
+        let mut out = Vec::new();
+        let h = [0x03, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0xC8, 0x01, 0x00];
+        d.data_header(0, &h, &mut out);
+        let mut blk = vec![0u8; 24];
+        blk[2..20].copy_from_slice(b"Rate one block 18!");
+        let crc = crc32_dmr(&blk[2..20]);
+        blk[20..].copy_from_slice(&crc.to_le_bytes());
+        let c = crc9(&blk[2..], 0, 0x10F);
+        (blk[0], blk[1]) = ((c >> 8) as u8, c as u8);
+        let bits = bytes_to_bits(&blk);
+        let mut burst = data_burst(1, DT_RATE_1, &[0; 12], SYNCS[1]);
+        let info: Vec<bool> = bits[..96].iter().copied().chain([false; 4]).chain(bits[96..].iter().copied()).collect();
+        burst[..98].copy_from_slice(&info[..98]);
+        burst[166..].copy_from_slice(&info[98..]);
+        d.data(0, 0, &burst, &mut out);
+        let e = out.pop().unwrap();
+        assert_eq!((e.kind.as_str(), e.src, e.dst), ("data", 200, 100));
+        assert_eq!(e.info.as_deref(), Some("confirmed data packet · 18 bytes"));
+    }
+
+    /// A grant off a Capacity Max site whose CSBK checksums are not the standard ones: the
+    /// first copy is dropped, the identical second one read.
+    #[test]
+    fn repeated_csbk_with_odd_checksum() {
+        let mut d = Dmr::default();
+        let mut out = Vec::new();
+        let mut b = [0xB3, 0x00, 0x02, 0xA0, 0x00, 0x27, 0x0B, 0x00, 0x27, 0x0F, 0, 0];
+        let crc = crc_ccitt(&b[..10]) ^ 0xEAAD;
+        b[10..].copy_from_slice(&crc.to_be_bytes());
+        let burst = data_burst(10, DT_CSBK, &b, SYNCS[0]);
+        d.data(1, 0, &burst, &mut out);
+        assert!(out.is_empty(), "{out:?}");
+        d.data(1, 2880, &burst, &mut out);
+        assert_eq!(out.first().and_then(|e| e.channel), Some(42), "{out:?}");
+    }
+
+    /// Terminators repeated through a repeater's hang time: the call joined there is reported
+    /// once.
+    #[test]
+    fn repeated_terminators_report_one_call() {
+        let mut d = Dmr::default();
+        let mut out = Vec::new();
+        let lc = [0, 0, 0, 0, 0, 24, 0x40, 0x39, 0x68];
+        let b = lc_block(&lc, MASK_TERMINATOR);
+        for k in 0..3 {
+            d.data(0, k * 1440, &data_burst(12, DT_TERMINATOR, &b, SYNCS[0]), &mut out);
+        }
+        let kinds: Vec<&str> = out.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["voice_start", "voice_end"], "{out:?}");
+    }
+
+    /// CSBK names MMDVMHost knows: call alert (Motorola feature set), radio check and its answer
+    /// (IDs swapped), emergency (a group call).
+    #[test]
+    fn csbk_alert_check_emergency() {
+        let mut d = Dmr::default();
+        let mut out = Vec::new();
+        let mut b = [0x9F, 0x10, 0, 0, 0, 0, 100, 0, 0, 200];
+        let mut said = |b: &[u8]| {
+            d.csbk(0, 0, b, &mut out);
+            let e = out.pop().unwrap();
+            (e.info.unwrap(), e.src, e.dst, e.call, e.emergency)
+        };
+        assert_eq!(said(&b), ("call alert".into(), 200, 100, "private".into(), false));
+        (b[0], b[3]) = (0x24, 0x80);
+        assert_eq!(said(&b).0, "radio check");
+        b[3] = 0;
+        assert_eq!(said(&b), ("radio check answer".into(), 100, 200, "private".into(), false));
+        b[0] = 0x27;
+        assert_eq!(said(&b), ("emergency".into(), 200, 100, "group".into(), true));
     }
 
     /// Vendor voice LCs: SDRTrunk `LCMessageFactoryTest` (a Motorola call heard on air,

@@ -3,9 +3,12 @@
 //! BCH(63,16)); a status symbol follows every 35 dibits. A voice call is an HDU (MI, ALGID, KID,
 //! TGID), LDU1 (link control: talkgroup or unit, source) / LDU2 (encryption sync) pairs and a TDU
 //! or TDULC. Control channels send TSDUs of 1–3 TSBKs (rate ½ trellis).
-// shortcut: the Hamming (10,6), Golay and trellis tables are written from memory of the standard,
-// not checked against its printed matrices; receive falls back to the raw data bits + Reed-Solomon
-// where it can. Check against a real capture when one is available.
+//!
+//! The Hamming (10,6) and rate ½ trellis tables match SDRTrunk's `edac/Hamming10` and
+//! `edac/trellis/P25_1_2_Node` (test `tables_match_sdrtrunk`); the Motorola and L3Harris TSBK
+//! names are ported from SDRTrunk `module/decode/p25/phase1/message/tsbk/Opcode` (GPL-3.0-or-later,
+//! © Dennis Sheirer). Control channels and a voice channel recorded off air decode with them (the
+//! ignored test `real_recording`).
 
 use crate::dmr::id3;
 use crate::fec::*;
@@ -202,6 +205,35 @@ fn ldu_lc_bits(b: &[bool]) -> Vec<bool> {
         .iter()
         .flat_map(|&at| b[at..at + 40].to_vec())
         .collect()
+}
+
+/// Manufacturer and the name of a vendor TSBK (MFID 0x90 Motorola, 0xA4 L3Harris), as SDRTrunk's
+/// `p25/phase1/message/tsbk/Opcode` names them; "" for an opcode it does not name.
+fn vendor_tsbk(mfid: u8, op: u8) -> Option<(&'static str, &'static str)> {
+    Some(match mfid {
+        0x90 => (
+            "Motorola",
+            match op {
+                0 => "group regroup add (patch)",
+                1 => "group regroup delete",
+                2 => "patch group voice grant",
+                3 => "patch group voice grant update",
+                4 => "extended function",
+                5 => "traffic channel ID",
+                6 => "queued",
+                7 => "deny",
+                8 => "acknowledge",
+                9 => "system loading",
+                10 => "emergency alarm",
+                11 => "control channel base station ID",
+                14 => "control channel planned shutdown",
+                22 => "TDMA data channel",
+                _ => "",
+            },
+        ),
+        0xA4 => ("L3Harris", if op == 48 { "group regroup command" } else { "" }),
+        _ => return None,
+    })
 }
 
 // ---------- TSBK: rate ½ trellis, 49 constellation points interleaved ----------
@@ -896,8 +928,23 @@ impl P25 {
     }
 
     fn tsbk(&mut self, s: i64, t: &[u8; 12], out: &mut Vec<Digital>) {
-        // shortcut: manufacturer-specific TSBKs (MFID ≠ 0) are skipped.
         if t[1] != 0 {
+            // Manufacturer TSBKs, named as SDRTrunk's `tsbk/{motorola,harris}` classes name them.
+            // shortcut: only named, their fields (patch groups, base station ID) are not read; add
+            // them when a capture with them is available.
+            let (op, name) = (t[0] & 0x3F, vendor_tsbk(t[1], t[0] & 0x3F));
+            let Some((maker, name)) = name else { return };
+            let d = Digital {
+                protocol: "P25".into(),
+                kind: "control".into(),
+                nac: self.nac,
+                info: Some(match name {
+                    "" => format!("{maker} TSBK opcode {op}"),
+                    n => format!("{maker}: {n}"),
+                }),
+                ..Default::default()
+            };
+            self.report(s, d, out);
             return;
         }
         let a = &t[2..10];
@@ -1084,6 +1131,45 @@ impl P25 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SDRTrunk `Hamming10.CHECKSUMS` and `P25_1_2_Node.TRANSITION_MATRIX` (GPL-3.0-or-later,
+    /// © Dennis Sheirer): the parity of each data bit and the transmitted 4-bit value by
+    /// [state][input dibit].
+    #[test]
+    fn tables_match_sdrtrunk() {
+        assert_eq!(HAMMING_10_6.parity, [0xE, 0xD, 0xB, 0x7, 0x3, 0xC]);
+        let sdrtrunk = [[2, 12, 1, 15], [14, 0, 13, 3], [9, 7, 10, 4], [5, 11, 6, 8]];
+        for (s, row) in sdrtrunk.iter().enumerate() {
+            for (u, &v) in row.iter().enumerate() {
+                assert_eq!(POINTS[TRELLIS[s][u] as usize], v);
+            }
+        }
+    }
+
+    /// The rate ½ encoder test of kchmck/p25.rs `coding/trellis.rs` (MIT, © Mick Koch): input
+    /// dibits and the two dibits sent for each.
+    #[test]
+    fn trellis_vector_from_p25rs() {
+        let mut state = 0;
+        for (u, want) in [(0, 0b0010), (0, 0b0010), (1, 0b1100), (1, 0b0000), (2, 0b1101), (2, 0b1010), (3, 0b0100), (3, 0b1000)] {
+            assert_eq!(POINTS[TRELLIS[state][u] as usize], want, "input {u}");
+            state = u;
+        }
+    }
+
+    #[test]
+    fn vendor_tsbks_are_named_once() {
+        let mut p = P25::default();
+        let mut out = Vec::new();
+        let mut t = tsbk(true, 9, [0; 8]);
+        t[1] = 0x90;
+        p.tsbk(0, &t, &mut out);
+        p.tsbk(1, &t, &mut out);
+        t[1] = 0x55;
+        p.tsbk(2, &t, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].info.as_deref(), Some("Motorola: system loading"));
+    }
 
     #[test]
     fn bch_nid_has_distance_23_and_corrects_11() {

@@ -43,6 +43,19 @@ impl VoiceCodec for Mbe {
     }
 }
 
+/// Bit errors the vocoder's FEC found in one frame, and the bits that FEC covers (Golay and
+/// Hamming code words, YSF's repetition code); `None` for M17, whose Codec 2 has none.
+pub(crate) fn frame_errors(v: &Voice) -> Option<(u32, u32)> {
+    let bits: Vec<bool> = v.frame.iter().map(|&b| b != 0).collect();
+    Some(match (v.protocol, v.frame.len()) {
+        ("M17", _) => return None,
+        ("D-Star", _) => (sdr_vocoder::dstar(&v.frame).et, 48),
+        (_, 144) => (sdr_vocoder::imbe(&bits).et, 4 * 23 + 3 * 15),
+        (_, 104) => (sdr_vocoder::vd2(&bits).et, 81),
+        _ => (sdr_vocoder::ambe2450(&bits).et, 24 + 23),
+    })
+}
+
 /// Playback starts this long after a stream's first frame, so frames that arrive in batches (a
 /// DMR burst is 60 ms, a P25 LDU 180 ms, a D-STAR superframe 420 ms) play without gaps.
 const START: usize = (0.1 * RATE) as usize;

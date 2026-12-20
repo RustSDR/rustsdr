@@ -123,6 +123,8 @@ fn check_dmr(ev: &[Digital]) {
     let e1 = ends.iter().find(|e| e.slot == Some(1)).expect("slot 1 end");
     // 8 superframes of 360 ms.
     assert!((e1.duration_s.unwrap() - 2.9).abs() < 0.3, "{e1:?}");
+    // Strong signal: the vocoder FEC finds (almost) no bit errors.
+    assert!(e1.ber.unwrap() < 0.5, "{e1:?}");
     assert!(ends.iter().any(|e| e.slot == Some(2)));
     let sms = kinds(ev, "data");
     assert_eq!(sms.len(), 1, "{ev:?}");
@@ -328,6 +330,7 @@ fn p25_conventional_calls() {
         "{:?}",
         end[0]
     );
+    assert!(end[0].ber.unwrap() < 0.5, "{:?}", end[0]);
     // Encrypted unit-to-unit call, inverted receiver.
     let d = p25_voice(&p25_call(false, 0x84), 2);
     let s = serde_json::json!({"protocol": "p25", "invert": true});
@@ -1513,4 +1516,82 @@ fn digital_watch_trips_on_digital_only() {
         })
         .collect();
     assert_eq!(run(&fm(&track, 0.0, 0.1, false)), 0, "analog FM");
+}
+
+/// A real recording through the whole channel, with a summary per protocol printed. Env:
+/// `RUSTSDR_DV_IQ` (path), `RUSTSDR_DV_FORMAT` (cu8, cs16 or cf32; default cu8), `RUSTSDR_DV_RATE`
+/// (Hz, default 48000), `RUSTSDR_DV_PROTOCOL` (default auto), `RUSTSDR_DV_INVERT` (1 = inverted).
+/// `RUSTSDR_DV_EXPECT` (optional) is text every event's JSON taken together must contain, e.g.
+/// `"src":3191868`.
+#[test]
+#[ignore = "needs a recording: RUSTSDR_DV_IQ"]
+fn real_recording() {
+    let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+    let raw = std::fs::read(env("RUSTSDR_DV_IQ", "")).expect("RUSTSDR_DV_IQ");
+    let iq: Vec<Complex32> = match env("RUSTSDR_DV_FORMAT", "cu8").as_str() {
+        "cu8" => (raw.as_chunks::<2>().0.iter())
+            .map(|c| Complex32::new(c[0] as f32 - 127.5, c[1] as f32 - 127.5) / 127.5)
+            .collect(),
+        "cs16" => (raw.as_chunks::<4>().0.iter())
+            .map(|c| {
+                let s = |k: usize| i16::from_le_bytes([c[k], c[k + 1]]) as f32 / 32768.0;
+                Complex32::new(s(0), s(2))
+            })
+            .collect(),
+        "cf32" => (raw.as_chunks::<8>().0.iter())
+            .map(|c| {
+                let s = |k: usize| f32::from_le_bytes(c[k..k + 4].try_into().unwrap());
+                Complex32::new(s(0), s(4))
+            })
+            .collect(),
+        f => panic!("RUSTSDR_DV_FORMAT {f}"),
+    };
+    let rate: f64 = env("RUSTSDR_DV_RATE", "48000").parse().unwrap();
+    let settings = Settings {
+        protocol: env("RUSTSDR_DV_PROTOCOL", "auto"),
+        invert: env("RUSTSDR_DV_INVERT", "0") == "1",
+        voice: false,
+        ..Default::default()
+    };
+    let mut ch = DigitalChannel::new(settings, rate);
+    ch.rx.syncs = Some(Vec::new());
+    let mut out = ChannelOutput::default();
+    let (mut frames, mut errs, mut bits) = (std::collections::BTreeMap::new(), 0, 0);
+    // 2 s of silence (a squelched receiver) after it, so calls still open end with their BER.
+    let tail = vec![Complex32::new(0.0, 0.0); 2 * rate as usize];
+    for c in iq.chunks(4096).chain(tail.chunks(4096)) {
+        ch.process(c, &mut out);
+        for v in &ch.voice {
+            *frames.entry(v.protocol).or_insert(0) += 1;
+            if let Some((e, n)) = speech::frame_errors(v) {
+                (errs, bits) = (errs + e, bits + n);
+            }
+        }
+    }
+    let mut syncs = std::collections::BTreeMap::new();
+    for (p, _, _) in ch.rx.syncs.take().unwrap() {
+        *syncs.entry(format!("{p:?}")).or_insert(0) += 1;
+    }
+    let ev: Vec<Digital> = (out.events.iter())
+        .map(|e| serde_json::from_value(e.payload.clone()).unwrap())
+        .collect();
+    println!(
+        "{:.2} s, syncs {syncs:?}, voice frames {frames:?}",
+        iq.len() as f64 / rate
+    );
+    if bits > 0 {
+        println!(
+            "FEC bit errors {errs}/{bits} = {:.2} %",
+            100.0 * errs as f64 / bits as f64
+        );
+    }
+    for e in &ev {
+        println!("{}", serde_json::to_string(e).unwrap());
+    }
+    let all: String = ev
+        .iter()
+        .map(|e| serde_json::to_string(e).unwrap())
+        .collect();
+    let want = env("RUSTSDR_DV_EXPECT", "");
+    assert!(all.contains(&want), "no {want}");
 }
