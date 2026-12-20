@@ -1595,3 +1595,52 @@ fn real_recording() {
     let want = env("RUSTSDR_DV_EXPECT", "");
     assert!(all.contains(&want), "no {want}");
 }
+
+/// An MPT 1327 control channel: preamble and SYNC, then slots of a system codeword (CCSC) and
+/// an address codeword, as FFSK at 2 kHz peak deviation with noise and both polarities.
+#[test]
+fn mpt1327_control_channel() {
+    let ccsc = 0x1234_4221_AAAA_C4D7u64;
+    // GTC: prefix 12, called 345, calling 678, channel 123; then an ALOHA.
+    let gtc = mpt1327::encode(1 << 47 | 12 << 40 | 345 << 27 | 123 << 15 | 678 << 2);
+    let aloha = 0x8000_0402_B800_565Eu64;
+    let mut bits: Vec<bool> = (0..32).map(|k| k % 2 == 0).collect();
+    bits.extend((0..16).rev().map(|k| mpt1327::SYNC >> k & 1 == 1));
+    for w in [gtc, ccsc, aloha, ccsc, gtc, ccsc] {
+        bits.extend((0..64).rev().map(|k| w >> k & 1 == 1));
+    }
+    let track: Vec<f32> = sdr_dsp::ffsk::modulate(bits, RATE).iter().map(|a| a * 2_000.0).collect();
+    for inverted in [false, true] {
+        let ev = decode(&fm(&track, 700.0, 0.25, inverted), Value::Null);
+        let k: Vec<&str> = ev.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(k, ["grant", "site", "control"], "{ev:?}");
+        let g = &ev[0];
+        assert_eq!((g.protocol.as_str(), g.src, g.dst, g.channel), ("MPT1327", 12 << 13 | 678, 12 << 13 | 345, Some(123)));
+        assert_eq!(ev[2].system.as_deref(), Some("MPT1327 1234"));
+        assert_eq!(ev[2].info.as_deref(), Some("ALH 0/0 channel 10"));
+        assert!(decode(&fm(&track, 700.0, 0.25, inverted), serde_json::json!({ "protocol": "dmr" })).is_empty());
+    }
+}
+
+/// The sigidwiki MPT 1327 recordings as 48 kHz mono f32 discriminator audio
+/// (`ffmpeg -i <file> -ac 1 -ar 48000 -f f32le <stem>.f32`) in `RUSTSDR_MPT1327_DIR`:
+/// `RUSTSDR_MPT1327_DIR=dir cargo test -p sdr-ch-dmr real_mpt1327 -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_mpt1327_recordings() {
+    let dir = std::env::var("RUSTSDR_MPT1327_DIR").expect("RUSTSDR_MPT1327_DIR");
+    for (stem, system) in [("Pitlaptop2", Some("MPT1327 5009")), ("MPT1327_Sound", Some("MPT1327 5109")), ("MPT1327_423.6_1", None)] {
+        let raw = std::fs::read(format!("{dir}/{stem}.f32")).expect(stem);
+        let mut rx = Receiver::new("mpt1327");
+        let mut ev = Vec::new();
+        for b in raw.as_chunks::<4>().0 {
+            rx.push(f32::from_le_bytes(*b), &mut ev);
+        }
+        for e in &ev {
+            println!("{stem}: {} {:?} {:?} {}>{} {:?}", e.kind, e.system, e.info, e.src, e.dst, e.channel);
+        }
+        println!("{stem}: {} events", ev.len());
+        assert!(!ev.is_empty(), "{stem}");
+        assert_eq!(ev.iter().find(|e| e.kind == "site").and_then(|e| e.system.as_deref()), system, "{stem}");
+    }
+}

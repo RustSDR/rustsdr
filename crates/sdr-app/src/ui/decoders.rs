@@ -214,7 +214,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "digital",
         title: "Digital voice and speech (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)",
-        what: "Who is talking on digital two-way radio: radio IDs, talkgroup or private call, colour code, talker alias, GPS positions and text messages from DMR repeaters and walkie-talkies, dPMR446, NXDN and P25 (with trunking control channels), and callsigns, messages and positions from the amateur modes System Fusion, D-Star and M17. Speech is decoded and played (AMBE+2, D-Star AMBE and P25/YSF IMBE; not M17's Codec 2); encrypted calls are marked and stay silent.",
+        what: "Who is talking on digital two-way radio: radio IDs, talkgroup or private call, colour code, talker alias, GPS positions and text messages from DMR repeaters and walkie-talkies, dPMR446, NXDN and P25 (with trunking control channels), the MPT 1327 analog trunking control channels, and callsigns, messages and positions from the amateur modes System Fusion, D-Star and M17. Speech is decoded and played (AMBE+2, D-Star AMBE and P25/YSF IMBE; not M17's Codec 2); encrypted calls are marked and stay silent.",
         mode: Mode::Nfm,
         bandwidth_hz: 12_500.0,
     },
@@ -2461,13 +2461,13 @@ impl App {
             }
             "digital" => {
                 if st.log.is_empty() {
-                    ui.label(RichText::new("Listening… calls appear when someone keys up. Repeaters send both time slots; IDs are radio IDs (DMR, NXDN, P25) or callsigns (YSF, D-Star, M17). P25 control channels list grants and site information.").color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Listening… calls appear when someone keys up. Repeaters send both time slots; IDs are radio IDs (DMR, NXDN, P25) or callsigns (YSF, D-Star, M17). P25 and MPT 1327 control channels list grants and site information.").color(theme::TEXT_DIM));
                 }
                 egui::Grid::new("calls").striped(true).num_columns(8).spacing([12.0, 6.0]).show(ui, |ui| {
                     ui.label("");
                     for (h, tip) in [
                         ("Time", "When the call started"),
-                        ("Protocol", "DMR (with colour code), dPMR (channel code), NXDN (RAN), P25 (NAC), YSF, D-Star or M17"),
+                        ("Protocol", "DMR (with colour code), dPMR (channel code), NXDN (RAN), P25 (NAC), YSF, D-Star, M17 or MPT1327"),
                         ("Slot", "DMR time slot 1 or 2"),
                         ("From › To", "Radio ID › talkgroup (TG) or radio ID (private call), or callsign › callsign. Click an ID to name it, give it a priority or lock it out."),
                         ("Alias", "Talker alias: the name or callsign the radio sends"),

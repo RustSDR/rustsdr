@@ -1,7 +1,8 @@
 //! Digital voice decoder: DMR (ETSI TS 102 361-1/-2/-3), dPMR (ETSI TS 102 490 /
 //! TS 102 658), NXDN (NXDN TS 1-A), P25 Phase 1 (TIA-102.BAAA/AABB), Yaesu System Fusion, D-STAR
 //! (JARL) and M17. Written from those public specifications alone; P25 Phase 2 (TDMA traffic
-//! channels) from docs/specs/p25p2.md.
+//! channels) from docs/specs/p25p2.md. Also MPT 1327 trunking control channels (1200 baud FFSK
+//! on the same FM stream, see [`mpt1327`]).
 //!
 //! One shared front end: FM discriminator → 48 kS/s → a short boxcar → sync correlators that give
 //! symbol timing and the ±1/±3 levels → slicer. 4800 symbols/s for DMR, NXDN96, P25, YSF and M17,
@@ -20,6 +21,7 @@ mod dmr;
 mod dpmr;
 mod dstar;
 mod m17;
+mod mpt1327;
 mod nxdn;
 mod p25;
 pub mod p25p2;
@@ -76,7 +78,7 @@ pub(crate) fn air(b: &[bool]) -> Vec<u8> {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// auto, dmr, dpmr, nxdn48, nxdn96, p25, ysf, dstar or m17.
+    /// auto, dmr, dpmr, nxdn48, nxdn96, p25, ysf, dstar, m17 or mpt1327.
     pub protocol: String,
     /// Receivers whose FM output is upside down.
     pub invert: bool,
@@ -164,7 +166,7 @@ pub struct Gps {
 /// A `digital` event.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct Digital {
-    /// DMR, dPMR, NXDN48, NXDN96, P25, YSF, D-Star or M17.
+    /// DMR, dPMR, NXDN48, NXDN96, P25, YSF, D-Star, M17 or MPT1327.
     pub protocol: String,
     /// voice_start, voice (new alias/GPS/text during a call), voice_end, data, csbk/control, or
     /// for trunked systems grant (channel assignment), release (call cleared) and site.
@@ -501,6 +503,7 @@ pub(crate) struct Receiver {
     ysf: Option<ysf::Ysf>,
     dstar: Option<dstar::Dstar>,
     m17: Option<m17::M17>,
+    mpt1327: Option<mpt1327::Mpt1327>,
     found: Vec<Found>,
     /// Every sync found (owner, pattern, first symbol), when asked for by [`identify`].
     syncs: Option<Vec<(Proto, u8, i64)>>,
@@ -533,8 +536,8 @@ impl Receiver {
     }
 
     pub fn new(protocol: &str) -> Self {
-        const ALL: [&str; 8] = [
-            "dmr", "dpmr", "nxdn48", "nxdn96", "p25", "ysf", "dstar", "m17",
+        const ALL: [&str; 9] = [
+            "dmr", "dpmr", "nxdn48", "nxdn96", "p25", "ysf", "dstar", "m17", "mpt1327",
         ];
         let on = |p: &str| protocol == p || !ALL.contains(&protocol);
         let mut r = Self {
@@ -549,6 +552,7 @@ impl Receiver {
             ysf: on("ysf").then(ysf::Ysf::default),
             dstar: on("dstar").then(dstar::Dstar::default),
             m17: on("m17").then(m17::M17::default),
+            mpt1327: on("mpt1327").then(mpt1327::Mpt1327::default),
             found: Vec::new(),
             syncs: None,
         };
@@ -598,6 +602,9 @@ impl Receiver {
     }
 
     pub fn push(&mut self, x: f32, out: &mut Vec<Digital>) {
+        if let Some(m) = &mut self.mpt1327 {
+            m.push(x, out);
+        }
         for k in 0..3 {
             let f = match k {
                 0 => &mut self.fast,
