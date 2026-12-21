@@ -22,6 +22,7 @@ const NOT_LOGGED: &[&str] = &[
     "adsb",
     "analysis",
     "gsm_block",
+    "mpx",
 ];
 
 pub struct Channel {
@@ -63,15 +64,26 @@ pub(crate) fn unix_now() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
+/// About how long `v` is as JSON, without writing it out (a number counts 6, true/false/null 5).
+fn json_len(v: &Value) -> usize {
+    match v {
+        Value::String(s) => s.len() + 2,
+        Value::Array(a) => a.iter().map(|x| json_len(x) + 1).sum::<usize>() + 2,
+        Value::Object(o) => o.iter().map(|(k, x)| k.len() + 4 + json_len(x)).sum::<usize>() + 2,
+        Value::Number(_) => 6,
+        _ => 5,
+    }
+}
+
 /// Drops the bulky fields of a large payload.
 fn trim(p: &Value) -> Value {
-    if p.to_string().len() <= PAYLOAD_MAX {
+    if json_len(p) <= PAYLOAD_MAX {
         return p.clone();
     }
     match p.as_object() {
         Some(o) => Value::Object(
             o.iter()
-                .filter(|(_, v)| v.to_string().len() < 200)
+                .filter(|(_, v)| json_len(v) < 200)
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .chain([("omitted".to_string(), json!("large fields left out"))])
                 .collect(),
@@ -134,7 +146,10 @@ impl Live {
                 db,
             } => {
                 (self.center_hz, self.rate) = (*center_hz, *sample_rate);
-                self.spectrum = Some((*center_hz, *sample_rate, db.clone()));
+                // Into the last frame's buffer: no new allocation per frame.
+                let (c, r, bins) = self.spectrum.get_or_insert_with(Default::default);
+                (*c, *r) = (*center_hz, *sample_rate);
+                bins.clone_from(db);
             }
             Event::InputLevel { .. } => {}
             Event::Plugin(p) => {
@@ -232,6 +247,16 @@ impl Live {
 mod tests {
     use super::*;
     use sdr_core::PluginEvent;
+
+    #[test]
+    fn large_payloads_are_trimmed_and_the_size_estimate_is_close() {
+        let small = json!({ "call": "OZ1ABC", "n": 3, "ok": true, "list": [1, 2, 3] });
+        let real = small.to_string().len();
+        assert!((real / 2..=real * 2).contains(&json_len(&small)), "{} vs {real}", json_len(&small));
+        assert_eq!(trim(&small), small);
+        let big = json!({ "call": "OZ1ABC", "samples": vec![0.5; 2000] });
+        assert_eq!(trim(&big), json!({ "call": "OZ1ABC", "omitted": "large fields left out" }));
+    }
 
     #[test]
     fn events_page_with_a_cursor_and_filter() {
