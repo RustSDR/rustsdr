@@ -36,23 +36,52 @@ fn list_outputs() -> Vec<String> {
     names
 }
 
+/// Linear interpolation from the stream's rate to the sound card's, one stereo frame at a time.
+struct Rate {
+    /// Input frames per output frame.
+    step: f64,
+    pos: f64,
+    a: (f32, f32),
+    b: (f32, f32),
+}
+
+impl Rate {
+    fn new(from: u32, to: u32) -> Self {
+        // pos 2: the first call takes two frames, so the first output is the first input frame.
+        Self { step: from as f64 / to as f64, pos: 2.0, a: (0.0, 0.0), b: (0.0, 0.0) }
+    }
+
+    /// The next output frame; `pop` gives the next input frame.
+    fn next(&mut self, mut pop: impl FnMut() -> (f32, f32)) -> (f32, f32) {
+        while self.pos >= 1.0 {
+            (self.a, self.b) = (self.b, pop());
+            self.pos -= 1.0;
+        }
+        let k = self.pos as f32;
+        self.pos += self.step;
+        (self.a.0 + (self.b.0 - self.a.0) * k, self.a.1 + (self.b.1 - self.a.1) * k)
+    }
+}
+
 /// Opens an output device (`None` = system default) at `rate` Hz. The producer takes interleaved
 /// stereo (L,R); a mono device gets their average, extra channels get silence. The ring holds
-/// `buffer_s` seconds; when it runs dry the output is silent.
-// shortcut: fails if the device cannot run at `rate`; add output resampling if a user hits that.
+/// `buffer_s` seconds; when it runs dry the output is silent. A sound card that cannot run at
+/// `rate` runs at its own rate and the sound is resampled (linear interpolation).
 pub fn start(rate: u32, buffer_s: f32, output: Option<&str>) -> Result<(AudioOut, Producer<f32>), String> {
     let host = cpal::default_host();
     let device = match output {
         Some(name) => host.output_devices().map_err(|e| e.to_string())?.find(|d| d.to_string() == name).ok_or(format!("sound output \"{name}\" not found"))?,
         None => host.default_output_device().ok_or("no audio output device")?,
     };
-    let config = device
-        .supported_output_configs()
-        .map_err(|e| e.to_string())?
-        .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
+    let float: Vec<_> = device.supported_output_configs().map_err(|e| e.to_string())?.filter(|c| c.sample_format() == cpal::SampleFormat::F32).collect();
+    let config = float
+        .iter()
         .find_map(|c| c.try_with_sample_rate(rate))
-        .ok_or(format!("audio output does not support {rate} Hz float"))?;
+        .or_else(|| device.default_output_config().ok().filter(|c| c.sample_format() == cpal::SampleFormat::F32))
+        .or_else(|| float.first().map(|c| c.with_max_sample_rate()))
+        .ok_or("audio output does not take float samples")?;
     let channels = config.channels() as usize;
+    let mut resample = Rate::new(rate, config.sample_rate());
     let (producer, mut consumer) = rtrb::RingBuffer::new(2 * (rate as f32 * buffer_s) as usize);
     let stream = device
         .build_output_stream(
@@ -60,7 +89,7 @@ pub fn start(rate: u32, buffer_s: f32, output: Option<&str>) -> Result<(AudioOut
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 for frame in data.chunks_mut(channels) {
                     // Pop whole frames only, so the sides never swap.
-                    let (l, r) = if consumer.slots() >= 2 { (consumer.pop().unwrap_or(0.0), consumer.pop().unwrap_or(0.0)) } else { (0.0, 0.0) };
+                    let (l, r) = resample.next(|| if consumer.slots() >= 2 { (consumer.pop().unwrap_or(0.0), consumer.pop().unwrap_or(0.0)) } else { (0.0, 0.0) });
                     match frame {
                         [m] => *m = (l + r) / 2.0,
                         [a, b, rest @ ..] => {
@@ -119,6 +148,22 @@ impl UdpAudio {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    #[test]
+    fn resamples_to_the_sound_cards_rate() {
+        // A ramp at 48 kHz played on a 44.1 kHz card: each output frame is the ramp at its time.
+        let mut n = 0.0;
+        let mut r = super::Rate::new(48_000, 44_100);
+        let out: Vec<f32> = (0..441).map(|_| r.next(|| { n += 1.0; (n, -n) }).0).collect();
+        for (i, y) in out.iter().enumerate().skip(1) {
+            assert!((y - (1.0 + i as f32 * 48_000.0 / 44_100.0)).abs() < 1e-3, "{i}: {y}");
+        }
+        // Same rate: every input frame comes out once, in order.
+        let mut n = 0.0;
+        let mut r = super::Rate::new(48_000, 48_000);
+        let same: Vec<(f32, f32)> = (0..5).map(|_| r.next(|| { n += 1.0; (n, -n) })).collect();
+        assert_eq!(same, [(1.0, -1.0), (2.0, -2.0), (3.0, -3.0), (4.0, -4.0), (5.0, -5.0)]);
+    }
+
     #[test]
     fn udp_sends_s16le() {
         let rx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();

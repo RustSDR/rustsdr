@@ -125,7 +125,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Skimmers (CW, RTTY); chat and callsign lookup; PSKReporter/WSPRnet upload (OpenWebRX+).
 - [ ] Scanner: level, linger time and interval for range scans (SDR++); a multi-frequency scan list in the CLI (rtl_fm style).
 - [ ] Transcription: CUDA/Vulkan builds of Whisper.
-- [ ] UX leftovers: master volume and mute per tab plus per-VFO volume; dim out-of-range presets; queue a preset when no VFO exists; keep VFO labels inside the view; document double-click and axis drag in Help; drawn icons instead of emoji; "Channels" → "Presets" naming, also in the CLI; CLI help text; a `remote state` summary (`--json` for raw); the same meter scale and units on desktop and web; audio resampling for sound cards that are not 48 kHz; file/audio clock-drift correction.
+- [ ] UX leftovers: master volume and mute per tab plus per-VFO volume; dim out-of-range presets; queue a preset when no VFO exists; keep VFO labels inside the view; document double-click and axis drag in Help; drawn icons instead of emoji; "Channels" → "Presets" naming, also in the CLI; CLI help text; a `remote state` summary (`--json` for raw); the same meter scale and units on desktop and web; file/audio clock-drift correction.
 - [ ] Antenna tab ideas: Yagi, discone, QFH, a dish calculator (SDRangel), SWR/bandwidth estimate.
 - [ ] Digital FPV from a ground station (RTP video and MAVLink), only if wanted.
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
@@ -246,7 +246,6 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] Device plugins 9 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`, …); adapters 11 (`rig` 3, `licences` 2, …).
 
 The ones users will notice most:
-- [ ] Audio output fails if the sound card cannot run at the stream rate: no resampling (`adapters/audio`).
 - [ ] Marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`); a thread on the desktop, and the Web Worker (§ 4) in the browser.
 - [ ] `rustsdr remote` speaks http:// only (`sdr-server/src/remote.rs`).
 - [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread (`sdr-app/src/engine.rs`).
