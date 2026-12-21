@@ -299,6 +299,7 @@ fn conformance() {
 /// recordings`) are 48 kHz real audio-IF FLAC with the DRM signal centred on 12 kHz; convert to WAV
 /// first (`ffmpeg -i x.flac x.wav`). A 2-channel 16-bit WAV is taken as I/Q.
 /// `RUSTSDR_DRM_FILE=x.wav [RUSTSDR_DRM_IF=12000] cargo test --release -p sdr-ch-drm real_drm_recording -- --ignored --nocapture`.
+/// `RUSTSDR_DRM_IF` is the signal's centre in Hz; a negative value reads a flipped spectrum.
 #[test]
 #[ignore]
 fn real_drm_recording() {

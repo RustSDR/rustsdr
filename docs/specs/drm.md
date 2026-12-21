@@ -300,11 +300,19 @@ the FLAC first). Results:
 | RNWB_ModeC_10kHz (57.2 s) | C, 3, 16-QAM | RNWB | 141 / 47 / 134 | 670 |
 | ProjectQoSAM_ModeC_10kHz (54.3 s) | C, 3, 16-QAM | Project QoSAM | 134 / 44 / 128 | 640 |
 | FMGold_xHE_ModeB_9khz (64.7 s) | A, 2, 16-QAM | FM Gold (xHE-AAC) | 152 / 51 / 143 | not decoded |
+| RTLwithSlideshow_ModeB_10kHz (170 s) | B, 3, 64-QAM UEP | RTL DRM + RTL Data | 423 / 140 / 419 | 2697 |
+| DWwithJournaline_ModeB_10kHz (114 s) | B, 3, 64-QAM UEP | DW DRM | 283 / 94 / 278 | 2730 |
+| cvc_bws (434 s) | A, 3 | CVC + DRM Service B | 1062 / 331 / 1038 | 2759 (weak, MER 9 dB) |
+| R_Nigeria_Mode_C_10kHz_flipped_spectrum (64 s), IF −8650 | C, 3, 16-QAM | Voice Of Nigeria | 155 / 46 / 142 | 702 |
+| DreamWebcamApp_ModeA_10kHz (54 s) | A, 3, 64-QAM UEP | Dream WebCam App (data only) | 133 / 44 / 128 | — |
+| vtc_mot (127 s) | A, 3, 16-QAM | VTC Sea Trial (data only) | 309 / 103 / 295 | — |
 | BBCWS648 (60 s) | none found | — | 0 / 0 / 0 | 0 |
+| Dream_crash (747 s) | none found | — | 1 / 0 / 0 | 0 |
 
 The stand-in tables decoded none of these (a few FAC false positives, no SDC). BBCWS648 is medium
-wave with a strong AM carrier at the centre; the receiver does not lock on it yet. No mode D
-recording was tried.
+wave with a strong AM carrier at the centre and a DRM signal only about 5 dB above the noise.
+Dream_crash is a 5 kHz signal with a strong tone beside it; the mode detection picks a different
+mode on each part of it, as a steady tone correlates at every lag. No mode D recording was tried.
 
 ## 9. Open questions / flagged uncertain or optional
 1. **xHE-AAC decoder** (hardest): faad2 does not cover USAC. Need to pick/port a USAC-capable

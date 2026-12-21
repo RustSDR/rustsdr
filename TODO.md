@@ -66,6 +66,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] DMR confirmed data; DMR rate 1 data.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
 - [ ] DRM: xHE-AAC/USAC services are detected, not played. libxaac (Apache-2.0) decodes USAC; it needs the SDC type 9 configuration turned into an AudioSpecificConfig and the xHE-AAC super frame parsed (ES 201 980 §5.3.2). The FM Gold recording in docs/specs/drm.md §8 can test it.
+- [ ] DRM: a strong steady tone in the band (an AM carrier beside the signal) spoils the mode detection, since it correlates at every lag; notch tones before the guard correlation. Dream's BBCWS648 and Dream_crash recordings (docs/specs/drm.md §8) show it.
 - [ ] DAB slideshow in its own packet-mode sub-channel; future trigger times.
 - [ ] LRPT uses one VCDU counter for all virtual channels.
 - [ ] LRPT loses frames to carrier/timing slips while the loops settle: 11 of the 20 frames in a 2.4 s Meteor-M N2-4 cut (a narrower timing loop got all 20 there but broke the short synthetic tests). The 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording.
