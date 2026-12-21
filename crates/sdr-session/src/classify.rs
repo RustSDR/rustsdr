@@ -229,7 +229,7 @@ fn measure(f: &mut Features, x: &[Complex32], rate: f64, width_hz: f64, planner:
     f.noise_bin = floor;
 
     bursts(f, x, rate, floor);
-    f.chirp = chirp(&own, rate, planner);
+    f.chirp = chirp(&own, rate, width_hz, planner);
     f.line = line_score(&own, rate);
     f.cp = cyclic_prefix(&own, rate, planner);
 }
@@ -375,18 +375,21 @@ pub fn refine(mut h: Hint, d: Dwell) -> Hint {
 /// Standard LoRa bandwidths: SX127x (125/250/500 kHz) and SX128x (203/406/812/1625 kHz).
 const LORA_BW: [f64; 7] = [125e3, 250e3, 500e3, 203.125e3, 406.25e3, 812.5e3, 1625e3];
 
-/// Best dechirped peak-to-mean over every bandwidth and spreading factor that fits, on the three
-/// strongest symbol-long windows. A matching chirp becomes one tone (two across its wrap); a
+/// Best dechirped peak-to-mean over every bandwidth and spreading factor that fits (the rate, and
+/// within 3× of the signal's measured width), on the three strongest symbol-long windows. A matching chirp becomes one tone (two across its wrap); a
 /// steady tone also peaks a little (by the oversampling, rate / bandwidth), so the same window
 /// dechirped the other way must stay low.
-fn chirp(x: &[Complex32], rate: f64, planner: &mut FftPlanner<f32>) -> Option<(f64, u8, f32)> {
+fn chirp(x: &[Complex32], rate: f64, width_hz: f64, planner: &mut FftPlanner<f32>) -> Option<(f64, u8, f32)> {
+    // Reference chirps per (rate, bandwidth, spreading factor), kept: every snippet uses the same ones.
+    type Key = (u64, u64, u8);
+    thread_local!(static REFS: std::cell::RefCell<std::collections::HashMap<Key, std::rc::Rc<[Complex32]>>> = Default::default());
     let mut energy = vec![0f64; x.len() + 1];
     for (i, v) in x.iter().enumerate() {
         energy[i + 1] = energy[i] + v.norm_sqr() as f64;
     }
     let mut best: Option<(f64, u8, f32)> = None;
     for bw in LORA_BW {
-        if bw > rate * 0.95 {
+        if bw > rate * 0.95 || (width_hz > 0.0 && !(width_hz / 3.0..=width_hz * 3.0).contains(&bw)) {
             continue;
         }
         for sf in 5u8..=12 {
@@ -398,16 +401,25 @@ fn chirp(x: &[Complex32], rate: f64, planner: &mut FftPlanner<f32>) -> Option<(f
             let fft = planner.plan_fft_forward(m);
             // Slope bw/t Hz/s; reference exp(-iπ k τ²) (its conjugate is the mirror test).
             let k = bw / t;
-            let reference: Vec<Complex32> = (0..m)
-                .map(|i| {
-                    let tau = i as f64 / rate;
-                    Complex32::from_polar(1.0, (-PI * k * tau * tau).rem_euclid(TAU) as f32)
-                })
-                .collect();
+            let reference = REFS.with_borrow_mut(|refs| {
+                if refs.len() > 256 {
+                    refs.clear(); // the rate changed many times
+                }
+                refs.entry((rate.to_bits(), bw.to_bits(), sf))
+                    .or_insert_with(|| {
+                        (0..m)
+                            .map(|i| {
+                                let tau = i as f64 / rate;
+                                Complex32::from_polar(1.0, (-PI * k * tau * tau).rem_euclid(TAU) as f32)
+                            })
+                            .collect()
+                    })
+                    .clone()
+            });
             let peak = |s: usize, conj: bool| {
                 let mut y: Vec<Complex32> = x[s..s + m]
                     .iter()
-                    .zip(&reference)
+                    .zip(reference.iter())
                     .map(|(a, r)| a * if conj { r.conj() } else { *r })
                     .collect();
                 fft.process(&mut y);
@@ -738,9 +750,14 @@ mod tests {
                 }
             })
             .collect();
-        let h = label(&with_noise(x, 0.1, 1), RATE, 500e3, 0);
+        let x = with_noise(x, 0.1, 1);
+        let h = label(&x, RATE, 500e3, 0);
         assert_eq!(h.label, Label::Lora, "{h:?}");
         assert!(h.confidence > 0.6);
+        // The signal's width rules bandwidths out: no LoRa bandwidth is within 3× of 20 kHz.
+        let mut planner = FftPlanner::new();
+        assert_eq!(chirp(&x, RATE, 500e3, &mut planner).map(|c| (c.0, c.1)), Some((500e3, 7)));
+        assert_eq!(chirp(&x, RATE, 20e3, &mut planner), None);
     }
 
     /// Composite-like line: sync tip, then a ramp and a bar of picture, FM ±600 kHz.
