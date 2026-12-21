@@ -411,9 +411,26 @@ fn compass(az: f64) -> &'static str {
     P[((az.rem_euclid(360.0) + 22.5) / 45.0) as usize % 8]
 }
 
+/// `sat.look` for the fixed times of a pass (rise, set, peak, the sky arc), remembered: the pass
+/// list and sky chart are drawn every frame but their points only change with new passes.
+fn pass_look(sat: &Satellite, obs: Geo, t: f64) -> Option<sdr_sat::Look> {
+    // The orbit's epoch too: a new download of the same satellite must not get old answers.
+    type Key = (u64, u64, u64, u64, u64);
+    thread_local! {
+        static SEEN: std::cell::RefCell<HashMap<Key, Option<sdr_sat::Look>>> = Default::default();
+    }
+    let key = (sat.norad_id, sat.epoch_unix().to_bits(), obs.lat.to_bits(), obs.lon.to_bits(), t.to_bits());
+    SEEN.with_borrow_mut(|m| {
+        if m.len() > 4096 {
+            m.clear();
+        }
+        *m.entry(key).or_insert_with(|| sat.look(obs, t))
+    })
+}
+
 /// "SW to NE": where a pass comes up and goes down.
 fn path(sat: &Satellite, obs: Geo, p: &Pass) -> String {
-    let at = |t| sat.look(obs, t).map_or("?", |l| compass(l.azimuth));
+    let at = |t| pass_look(sat, obs, t).map_or("?", |l| compass(l.azimuth));
     format!("{} to {}", at(p.rise), at(p.set))
 }
 
@@ -638,7 +655,7 @@ fn draw_sky_track(ui: &mut egui::Ui, sat: &Satellite, obs: Geo, pass: &Pass) {
     let pts: Vec<Pos2> = (0..=n)
         .filter_map(|i| {
             let t = pass.rise + (pass.set - pass.rise) * i as f64 / n as f64;
-            let l = sat.look(obs, t)?;
+            let l = pass_look(sat, obs, t)?;
             (l.elevation >= 0.0).then(|| sky(l.azimuth, l.elevation))
         })
         .collect();
@@ -652,7 +669,7 @@ fn draw_sky_track(ui: &mut egui::Ui, sat: &Satellite, obs: Geo, pass: &Pass) {
             painter.text(*p + out, Align2::CENTER_CENTER, hhmm(t), FontId::proportional(11.0), col);
         }
     }
-    if let Some(l) = sat.look(obs, pass.peak) {
+    if let Some(l) = pass_look(sat, obs, pass.peak) {
         let top = sky(l.azimuth, l.elevation);
         painter.circle_stroke(top, 3.0, Stroke::new(1.0, theme::TEXT));
         painter.text(top + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, format!("{:.0}°", l.elevation), FontId::proportional(11.0), theme::TEXT);
@@ -692,6 +709,10 @@ mod tests {
         };
         let passes = sat.passes(obs, sat.epoch_unix(), 24.0);
         assert!(!passes.is_empty(), "the TLE should yield passes over the day");
+        // Remembered look-ups give what the orbit gives, the second time too.
+        let peak = passes[0].peak;
+        assert_eq!(pass_look(&sat, obs, peak), sat.look(obs, peak));
+        assert_eq!(pass_look(&sat, obs, peak), sat.look(obs, peak));
         let sp = Space {
             sat: Some(sat),
             passes,
