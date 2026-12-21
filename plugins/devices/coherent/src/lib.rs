@@ -15,7 +15,7 @@
 pub mod align;
 pub mod synth;
 
-pub use align::{Estimate, Stability, estimate, stability};
+pub use align::{Estimate, Stability, estimate, estimate_each, stability};
 use sdr_core::{Complex32, Device, DeviceInfo, Error, MultiDevice, Result};
 use sdr_plugin_api::DevicePlugin;
 use serde::Serialize;
@@ -269,7 +269,8 @@ impl Coherent {
         let blocks: Vec<_> = (0..self.devs.len())
             .map(|c| self.raw(c, self.cal_len))
             .collect::<Result<_>>()?;
-        Ok(blocks.iter().map(|b| estimate(&blocks[0], b)).collect())
+        let all: Vec<&[Complex32]> = blocks.iter().map(|b| b.as_slice()).collect();
+        Ok(estimate_each(&blocks[0], &all))
     }
 
     /// Sync-then-retune; see the module docs. Returns the per-channel result.
@@ -281,7 +282,8 @@ impl Coherent {
         let raw: Vec<_> = (0..self.devs.len())
             .map(|c| self.raw(c, self.cal_len))
             .collect::<Result<_>>()?;
-        let delays: Vec<isize> = raw.iter().map(|b| estimate(&raw[0], b).delay).collect();
+        let all: Vec<&[Complex32]> = raw.iter().map(|b| b.as_slice()).collect();
+        let delays: Vec<isize> = estimate_each(&raw[0], &all).iter().map(|e| e.delay).collect();
         let first = *delays.iter().min().expect("channels");
         let skipped: Vec<usize> = delays.iter().map(|d| (d - first) as usize).collect();
         for (c, &k) in skipped.iter().enumerate() {

@@ -222,7 +222,6 @@ Signal path, per sample or block:
 - [ ] The DMR Viterbi allocates per trellis step; the MBE vocoder uses a direct 256-point DFT.
 - [ ] FT8 call-hash table grows for the life of the channel and is searched linearly.
 - [ ] Room sweep: the whole result is cloned after every band and `Found::add` searches linearly; send only what changed.
-- [ ] Coherent calibration FFTs the reference channel again for every channel.
 
 ### Debt: `shortcut:` comments (168 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:

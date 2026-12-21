@@ -19,9 +19,15 @@ pub struct Estimate {
 }
 
 pub fn estimate(reference: &[Complex32], other: &[Complex32]) -> Estimate {
-    let n = reference.len().min(other.len());
+    estimate_each(reference, &[other])[0]
+}
+
+/// [`estimate`] for each of `others` against one reference, whose FFT is taken once. All are cut
+/// to the shortest length.
+pub fn estimate_each(reference: &[Complex32], others: &[&[Complex32]]) -> Vec<Estimate> {
+    let n = others.iter().map(|o| o.len()).fold(reference.len(), usize::min);
     if n == 0 {
-        return Estimate::default();
+        return vec![Estimate::default(); others.len()];
     }
     let size = (2 * n).next_power_of_two();
     let mut planner = FftPlanner::<f32>::new();
@@ -34,43 +40,50 @@ pub fn estimate(reference: &[Complex32], other: &[Complex32]) -> Estimate {
         v.resize(size, Complex32::default());
         v
     };
-    let (mut r, mut o) = (pad(reference), pad(other));
-    fwd.process(&mut r);
-    fwd.process(&mut o);
-    for (oi, ri) in o.iter_mut().zip(&r) {
-        *oi *= ri.conj();
-    }
-    inv.process(&mut o); // o[l] = Σ other[k + l] · reference*[k], negative l wrapped to the end
-    let (best, _) = o
-        .iter()
-        .enumerate()
-        .max_by(|a, b| a.1.norm_sqr().total_cmp(&b.1.norm_sqr()))
-        .expect("non-empty");
-    let at = |i: isize| o[i.rem_euclid(size as isize) as usize].norm();
-    let delay = if best >= size / 2 {
-        best as isize - size as isize
-    } else {
-        best as isize
-    };
-    let (a, b, c) = (at(delay - 1), at(delay), at(delay + 1));
-    let den = a - 2.0 * b + c;
-    let frac = if den.abs() > 0.0 {
-        (0.5 * (a - c) / den).clamp(-0.5, 0.5)
-    } else {
-        0.0
-    };
     let energy = |x: &[Complex32]| x[..n].iter().map(|z| z.norm_sqr()).sum::<f32>();
-    let norm = (energy(reference) * energy(other)).sqrt() * size as f32;
-    Estimate {
-        delay,
-        frac,
-        phase_rad: o[best].arg(),
-        coherence: if norm > 0.0 {
-            o[best].norm() / norm
-        } else {
-            0.0
-        },
-    }
+    let mut r = pad(reference);
+    fwd.process(&mut r);
+    let ref_energy = energy(reference);
+    others
+        .iter()
+        .map(|other| {
+            let mut o = pad(other);
+            fwd.process(&mut o);
+            for (oi, ri) in o.iter_mut().zip(&r) {
+                *oi *= ri.conj();
+            }
+            inv.process(&mut o); // o[l] = Σ other[k + l] · reference*[k], negative l wrapped to the end
+            let (best, _) = o
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.norm_sqr().total_cmp(&b.1.norm_sqr()))
+                .expect("non-empty");
+            let at = |i: isize| o[i.rem_euclid(size as isize) as usize].norm();
+            let delay = if best >= size / 2 {
+                best as isize - size as isize
+            } else {
+                best as isize
+            };
+            let (a, b, c) = (at(delay - 1), at(delay), at(delay + 1));
+            let den = a - 2.0 * b + c;
+            let frac = if den.abs() > 0.0 {
+                (0.5 * (a - c) / den).clamp(-0.5, 0.5)
+            } else {
+                0.0
+            };
+            let norm = (ref_energy * energy(other)).sqrt() * size as f32;
+            Estimate {
+                delay,
+                frac,
+                phase_rad: o[best].arg(),
+                coherence: if norm > 0.0 {
+                    o[best].norm() / norm
+                } else {
+                    0.0
+                },
+            }
+        })
+        .collect()
 }
 
 /// Residual delay, phase spread and phase drift of one channel over repeated estimates
@@ -149,6 +162,17 @@ mod tests {
             let overlap = 1.0 - lag.unsigned_abs() as f32 / 16_000.0;
             assert!((e.coherence - overlap).abs() < 0.02, "{e:?}");
         }
+    }
+
+    #[test]
+    fn each_against_one_reference_matches_one_at_a_time() {
+        let x: Vec<Complex32> = (0..4096).map(|k| Complex32::from_polar(1.0, (k * k % 977) as f32 * 0.37)).collect();
+        let late: Vec<Complex32> = x[7..].iter().map(|z| z * Complex32::from_polar(1.0, 0.8)).collect();
+        let early: Vec<Complex32> = std::iter::repeat_n(Complex32::default(), 3).chain(x.iter().copied()).collect();
+        let each = estimate_each(&x, &[&x, &late, &early]);
+        let m = late.len(); // all are cut to the shortest
+        assert_eq!(each, [estimate(&x[..m], &x[..m]), estimate(&x[..m], &late), estimate(&x[..m], &early[..m])]);
+        assert_eq!((each[0].delay, each[1].delay, each[2].delay), (0, -7, 3));
     }
 
     #[test]
