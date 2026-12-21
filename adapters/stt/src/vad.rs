@@ -1,10 +1,14 @@
 //! Cuts a receiver's audio into transmissions. A closed squelch gives digital silence, so one
-//! energy threshold handles both squelch close and pauses in speech.
-// shortcut: absolute energy threshold, so an open squelch on pure noise counts as speech (Whisper's
-// no-speech check then drops it); track the noise floor if users transcribe without squelch.
+//! energy threshold handles both squelch close and pauses in speech. With the squelch open, the
+//! noise floor is tracked: it drops at once to a quieter frame and rises over seconds, so steady
+//! noise stops counting while speech, which dips between syllables, keeps standing out.
 
 /// Frames quieter than this RMS are silence (about -40 dBFS).
 const THRESHOLD: f32 = 0.01;
+/// Sound counts when its RMS is this many times the noise floor (about 10 dB).
+const OVER_FLOOR: f32 = 3.0;
+/// How far the floor rises toward a louder frame, per frame (about a 5 s time constant).
+const FLOOR_RISE: f32 = 0.004;
 const FRAME_S: f64 = 0.02;
 /// Silence this long ends a transmission.
 pub const SILENCE_S: f64 = 0.6;
@@ -32,6 +36,8 @@ pub struct Segmenter {
     buf: Vec<f32>,
     acc: f32,
     n: usize,
+    /// Frame RMS of the noise floor.
+    floor: f32,
     active: bool,
     voiced: usize,
     silence: usize,
@@ -72,7 +78,9 @@ impl Segmenter {
     }
 
     fn end_frame(&mut self, out: &mut Vec<Chunk>) {
-        let loud = (self.acc / self.n as f32).sqrt() > THRESHOLD;
+        let rms = (self.acc / self.n as f32).sqrt();
+        self.floor = if rms < self.floor { rms } else { self.floor + (rms - self.floor) * FLOOR_RISE };
+        let loud = rms > THRESHOLD.max(self.floor * OVER_FLOOR);
         let frame = self.n;
         (self.acc, self.n) = (0.0, 0);
         let s = |secs: f64| (secs * self.rate) as usize;
@@ -124,9 +132,24 @@ mod tests {
 
     const RATE: f64 = 12_000.0;
 
+    /// Speech-like sound: a tone whose loudness rises and falls four times a second (syllables).
     fn tone(secs: f64) -> Vec<f32> {
         (0..(secs * RATE) as usize)
-            .map(|i| 0.3 * (i as f32 * 0.2).sin())
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                0.3 * (0.55 + 0.45 * (std::f32::consts::TAU * 4.0 * t).sin()) * (i as f32 * 0.2).sin()
+            })
+            .collect()
+    }
+
+    /// Hiss at about `rms`, as an open squelch gives.
+    fn noise(secs: f64, rms: f32, seed: u32) -> Vec<f32> {
+        let mut x = seed;
+        (0..(secs * RATE) as usize)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                rms * 1.73 * ((x >> 8) as f32 / (1 << 23) as f32 - 1.0)
+            })
             .collect()
     }
 
@@ -199,6 +222,22 @@ mod tests {
             out.iter()
                 .all(|c| c.samples.len() as f64 <= MAX_S * RATE + 1.0)
         );
+    }
+
+    #[test]
+    fn an_open_squelch_on_noise_is_not_speech_but_speech_over_it_is() {
+        // 30 s of hiss: at most one short piece while the floor settles.
+        let out = run(&noise(30.0, 0.1, 1));
+        assert!(out.len() <= 1 && out.iter().all(|c| c.end_unix - c.start_unix < 5.0), "{:?}", out.iter().map(|c| c.end_unix - c.start_unix).collect::<Vec<_>>());
+        // Speech 10 s into the hiss is found, starting near where it starts.
+        let mut audio = noise(30.0, 0.05, 2);
+        for (a, s) in audio[(10.0 * RATE) as usize..].iter_mut().zip(tone(3.0)) {
+            *a += s;
+        }
+        let out = run(&audio);
+        let speech: Vec<_> = out.iter().filter(|c| c.start_unix > 1005.0).collect();
+        assert_eq!(speech.len(), 1, "{:?}", out.iter().map(|c| (c.start_unix, c.end_unix)).collect::<Vec<_>>());
+        assert!((speech[0].start_unix - 1009.7).abs() < 0.3, "{}", speech[0].start_unix);
     }
 
     #[test]

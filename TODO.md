@@ -247,7 +247,6 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 
 The ones users will notice most:
 - [ ] Audio output fails if the sound card cannot run at the stream rate: no resampling (`adapters/audio`).
-- [ ] An open squelch on pure noise counts as speech for transcription (`adapters/stt/src/vad.rs`).
 - [ ] Marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`); a thread on the desktop, and the Web Worker (§ 4) in the browser.
 - [ ] `rustsdr remote` speaks http:// only (`sdr-server/src/remote.rs`).
 - [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread (`sdr-app/src/engine.rs`).
