@@ -59,12 +59,11 @@ pub struct Call {
     pub tone_ms: f32,
 }
 
-/// One standard's detector.
+/// One standard's detector: which tone each window holds, and the calls they spell.
 struct Detector {
     std: &'static Standard,
-    coef: [f32; 16],
     rate: f32,
-    buf: Vec<f32>,
+    /// Window length and step, samples.
     n: usize,
     hop: usize,
     /// Windows analysed so far (the clock, in hops).
@@ -82,9 +81,7 @@ impl Detector {
         let n = (rate * std.tone_ms as f64 / 2000.0).round() as usize;
         Self {
             std,
-            coef: std.tones.map(|f| goertzel_coef(f as f64, rate)),
             rate: rate as f32,
-            buf: Vec::with_capacity(n),
             n,
             hop: (n / 4).max(1),
             hops: 0,
@@ -100,44 +97,33 @@ impl Detector {
         self.cur.is_some() && self.silent == 0
     }
 
-    fn process(&mut self, audio: &[f32], out: &mut Vec<Call>) {
-        for &x in audio {
-            self.buf.push(x);
-            if self.buf.len() < self.n {
-                continue;
-            }
-            let tone = self.tone(&self.buf);
-            self.buf.drain(..self.hop);
-            self.hops += 1;
-            match tone {
+    /// One window: `p` its power at each of the standard's 16 tones, `ac` its total power.
+    fn step(&mut self, p: [f32; 16], ac: f32, out: &mut Vec<Call>) {
+        let best = (0..16).fold(0, |b, i| if p[i] > p[b] { i } else { b });
+        // The tone that carries most of the window's power, if any.
+        let tone = (p[best] / 2.0 > 0.6 * ac).then_some(best);
+        self.hops += 1;
+        match tone {
                 Some(t) => {
-                    self.silent = 0;
-                    match &mut self.cur {
-                        Some((c, k, _)) if *c == t => *k += 1,
-                        _ => {
-                            self.close_tone();
-                            self.cur = Some((t, 1, self.hops));
-                        }
-                    }
-                    self.last = self.hops;
-                }
-                None => {
-                    self.silent += 1;
-                    // One tone length of silence ends the call.
-                    if self.silent == 8 {
+                self.silent = 0;
+                match &mut self.cur {
+                    Some((c, k, _)) if *c == t => *k += 1,
+                    _ => {
                         self.close_tone();
-                        out.extend(self.finish());
+                        self.cur = Some((t, 1, self.hops));
                     }
+                }
+                self.last = self.hops;
+            }
+            None => {
+                self.silent += 1;
+                // One tone length of silence ends the call.
+                if self.silent == 8 {
+                    self.close_tone();
+                    out.extend(self.finish());
                 }
             }
         }
-    }
-
-    /// The tone that carries most of a window's power, if any.
-    fn tone(&self, w: &[f32]) -> Option<usize> {
-        let p = self.coef.map(|c| goertzel(w, c));
-        let best = (0..16).fold(0, |b, i| if p[i] > p[b] { i } else { b });
-        (p[best] / 2.0 > 0.6 * ac_power(w)).then_some(best)
     }
 
     fn close_tone(&mut self) {
@@ -175,9 +161,61 @@ impl Detector {
     }
 }
 
+/// Detectors with the same window length, fed from one buffer: each tone frequency's power is
+/// worked out once per window for all of them (ZVEI1/2/3 and PZVEI share most of theirs).
+struct Group {
+    n: usize,
+    hop: usize,
+    buf: Vec<f32>,
+    /// Each distinct frequency (Hz) and its Goertzel coefficient, and its power in the last window.
+    coef: Vec<(f32, f32)>,
+    power: Vec<f32>,
+    /// Each detector, with where its 16 tones are in `coef`.
+    dets: Vec<(Detector, [usize; 16])>,
+}
+
+impl Group {
+    /// Puts `det` in the group with its window length, or a new one.
+    fn add(groups: &mut Vec<Group>, det: Detector, rate: f64) {
+        let g = match groups.iter().position(|g| g.n == det.n) {
+            Some(g) => g,
+            None => {
+                groups.push(Group { n: det.n, hop: det.hop, buf: Vec::with_capacity(det.n), coef: Vec::new(), power: Vec::new(), dets: Vec::new() });
+                groups.len() - 1
+            }
+        };
+        let group = &mut groups[g];
+        let at = det.std.tones.map(|hz| {
+            group.coef.iter().position(|c| c.0 == hz).unwrap_or_else(|| {
+                group.coef.push((hz, goertzel_coef(hz as f64, rate)));
+                group.coef.len() - 1
+            })
+        });
+        group.power.resize(group.coef.len(), 0.0);
+        group.dets.push((det, at));
+    }
+
+    fn process(&mut self, audio: &[f32], out: &mut Vec<Call>) {
+        for &x in audio {
+            self.buf.push(x);
+            if self.buf.len() < self.n {
+                continue;
+            }
+            for (p, &(_, c)) in self.power.iter_mut().zip(&self.coef) {
+                *p = goertzel(&self.buf, c);
+            }
+            let ac = ac_power(&self.buf);
+            self.buf.drain(..self.hop);
+            for (d, at) in &mut self.dets {
+                d.step(at.map(|i| self.power[i]), ac, out);
+            }
+        }
+    }
+}
+
 /// Selcall decoder for one standard, or all of them (automatic).
 pub struct SelcallDetector {
-    dets: Vec<Detector>,
+    groups: Vec<Group>,
     pending: Vec<Call>,
     /// Samples left before the best pending call is chosen.
     wait: usize,
@@ -187,23 +225,23 @@ pub struct SelcallDetector {
 impl SelcallDetector {
     /// `standard`: `None` listens for every standard.
     pub fn new(standard: Option<&'static Standard>, sample_rate: f64) -> Self {
-        let dets = match standard {
-            Some(s) => vec![Detector::new(s, sample_rate)],
-            None => STANDARDS.iter().map(|s| Detector::new(s, sample_rate)).collect(),
-        };
-        Self { dets, pending: Vec::new(), wait: 0, hold: (sample_rate * 0.3) as usize }
+        let mut groups = Vec::new();
+        for s in standard.map_or(&STANDARDS[..], std::slice::from_ref) {
+            Group::add(&mut groups, Detector::new(s, sample_rate), sample_rate);
+        }
+        Self { groups, pending: Vec::new(), wait: 0, hold: (sample_rate * 0.3) as usize }
     }
 
     /// True while a tone of a possible call is being heard.
     pub fn busy(&self) -> bool {
-        self.dets.iter().any(Detector::busy)
+        self.groups.iter().flat_map(|g| &g.dets).any(|(d, _)| d.busy())
     }
 
     /// Appends each call heard to `out`.
     pub fn process(&mut self, audio: &[f32], out: &mut Vec<Call>) {
         let had = !self.pending.is_empty();
-        for d in &mut self.dets {
-            d.process(audio, &mut self.pending);
+        for g in &mut self.groups {
+            g.process(audio, &mut self.pending);
         }
         if self.pending.is_empty() {
             return;
@@ -213,7 +251,7 @@ impl SelcallDetector {
             self.wait = self.hold;
         }
         self.wait = self.wait.saturating_sub(audio.len());
-        if self.wait == 0 || self.dets.len() == 1 {
+        if self.wait == 0 || self.groups.iter().map(|g| g.dets.len()).sum::<usize>() == 1 {
             let fit = |c: &Call| {
                 let nominal = standard(c.standard).map_or(1.0, |s| s.tone_ms);
                 (c.tone_ms / nominal).ln().abs()
@@ -231,6 +269,14 @@ mod tests {
     use std::f64::consts::TAU;
 
     const RATE: f64 = 8_000.0;
+
+    #[test]
+    fn standards_with_one_window_length_share_their_tones() {
+        let d = SelcallDetector::new(None, RATE);
+        let seventy = d.groups.iter().find(|g| g.dets.len() == 4).expect("ZVEI1/2/3 and PZVEI together");
+        assert!(seventy.coef.len() < 4 * 16, "{} Goertzels instead of 64", seventy.coef.len());
+        assert_eq!(d.groups.iter().map(|g| g.dets.len()).sum::<usize>(), STANDARDS.len());
+    }
 
     fn call(std: &Standard, code: &str, noise: f32) -> Vec<f32> {
         let mut seed = 0x1234_5679u32;
