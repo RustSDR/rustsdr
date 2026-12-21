@@ -204,7 +204,7 @@ pub fn bit_frames(p: &[u64]) -> Value {
 pub const DECODERS: &[&str] = &[
     "none", "nfm", "wfm", "am", "usb", "lsb", "cw", "adsb", "ism", "lora", "js8", "raw",
     "zwave", "wmbus", "ble_adv", "remote_id", "zigbee", "dect", "aprs", "ft8", "wspr", "rtty", "psk", "wxsat", "cubesat",
-    "sstv", "atv", "ais", "sonde", "sarsat", "tetra", "stdc", "acars", "vor", "navtex", "dsc", "pager", "tones",
+    "sstv", "atv", "ais", "sonde", "sarsat", "tetra", "stdc", "acars", "hfdl", "vor", "navtex", "dsc", "pager", "tones",
     "digital", "cellscan", "gsm", "dvbt", "dab", "drm", "gnss",
 ];
 
@@ -264,7 +264,7 @@ RustSDR's own decoders, started on this signal's frequency: adsb (aircraft 1090 
 sensors and remotes), zwave, wmbus (utility meters), ble_adv (Bluetooth LE), remote_id (drones), zigbee, \
 dect, aprs, ft8 (FT8/FT4), wspr, js8, rtty, psk (PSK31/63/125), wxsat (NOAA APT, Meteor LRPT), cubesat (amateur satellite packets: AX.25 1200/9600, AX100), sstv, atv (analog TV, FPV \
 video), ais (ships), sonde (radiosondes: RS41, DFM, M10/M20, iMet, RS92, Meisei, SRS-C50, MRZ-N1), tetra, stdc (Inmarsat-C), \
-acars, navtex, dsc, pager (POCSAG/FLEX), tones (CTCSS/DCS/DTMF/selcall), digital (DMR, D-STAR, YSF, \
+acars, hfdl (aircraft messages and positions on shortwave), navtex, dsc, pager (POCSAG/FLEX), tones (CTCSS/DCS/DTMF/selcall), digital (DMR, D-STAR, YSF, \
 P25, NXDN, dPMR, M17, MPT 1327 control channels), lora (LoRa, Meshtastic, MeshCore), cellscan (GSM clock calibration), gsm, dvbt, \
 dab, drm, gnss (GPS/Galileo). When one of them fits, suggest it and, in next_steps, say to start it in \
 RustSDR rather than naming other programs. Write the explanation for a curious non-expert. \

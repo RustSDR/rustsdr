@@ -337,6 +337,16 @@ fn aircraft_messages() {
     );
 }
 
+#[test]
+fn hfdl_on_8977_khz() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_acars::register, "hfdl", Value::Null, rate, &tuned(8.977e6, rate, 0.0, 12.0));
+    let kinds: Vec<_> = of_kind(&ev, "hfdl").iter().map(|p| p["type"].clone()).collect();
+    assert_eq!(kinds, ["squitter", "performance"], "{ev:?}");
+    let acars = of_kind(&ev, "acars");
+    assert_eq!((acars[0]["source"].as_str(), acars[0]["flight"].as_str()), (Some("hfdl"), Some("FR42KD")), "{ev:?}");
+}
+
 /// The NAVTEX and DSC cards' presets: 518 kHz tuned USB 1.7 kHz below, and VHF channel 70.
 #[test]
 fn navtex_warning() {

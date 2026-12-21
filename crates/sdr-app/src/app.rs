@@ -1200,6 +1200,7 @@ impl App {
                         | "fleetsync"
                         | "digital"
                         | "acars"
+                        | "hfdl"
                         | "rtty"
                         | "psk"
                         | "cubesat"

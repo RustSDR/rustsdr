@@ -332,6 +332,7 @@ pub fn all() -> Vec<Emitter> {
     v.push(tetra_handset());
     v.extend(aircraft());
     v.extend(datalink());
+    v.extend([hfdl(8.977e6), hfdl(11.184e6)]);
     v.extend(pictures());
     v
 }
@@ -1977,6 +1978,19 @@ fn datalink() -> Vec<Emitter> {
         )
     });
     vec![acars, vdl2]
+}
+
+/// HFDL on the USB dial `hz` (the bursts sit 1440 Hz above it): ground station 3's squitter
+/// every 32 s and one aircraft's performance report and ACARS message.
+fn hfdl(hz: f64) -> Emitter {
+    use sdr_ch_acars::synth::{self as dl, Message, hfdl_pdu as pdu};
+    emitter(hz + 1_440.0, 1.2e3, 0.03, || {
+        let rate = 12_000.0;
+        let track = |iq: Vec<Complex32>| Track { rate, freq: iq_to_freq(&iq, rate), amp: vec![1.0; iq.len()] };
+        let m = Message::downlink("EI-RSD", "FR42KD", "H1", "D07A", "POS N53200W015100 FL360");
+        let mpdu = pdu::downlink(3, 0x21, &[pdu::performance("RYR42KD", 53.33, -15.17), pdu::acars(&dl::encode(&m))]);
+        (32.0, vec![(1.0, track(dl::hfdl_burst(&pdu::squitter(3, 1, 52), 300, rate))), (5.0, track(dl::hfdl_burst(&mpdu, 1200, rate)))])
+    })
 }
 
 /// Pictures on shortwave: a Martin M1 SSTV test card on 14.230 MHz (USB dial; the tones sit

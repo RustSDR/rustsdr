@@ -3,8 +3,13 @@
 //! Emits `acars` {freq_hz, mode, reg, flight, label, block, msg_no, text, crc_ok, source,
 //! icao?, station?} per message, multi-block messages joined; `freq_hz` is the carrier offset
 //! from the channel centre, `icao`/`station` the aircraft and ground addresses (VDL2 only).
+//! The `hfdl` channel (mode "hfdl") decodes HF Data Link on the dial frequency (USB): ACARS
+//! messages as `acars` events with `source` "hfdl", the rest as `hfdl` events {type, gs_id,
+//! text, icao?, flight?, lat?, lon?}.
 // shortcut: no positions are taken from the message text (formats differ per label and airline); add parsers for common position-report labels when the map wants them.
 
+pub mod hfdl;
+pub mod hfdl_pdu;
 pub mod message;
 pub mod msk;
 pub mod rs;
@@ -20,6 +25,7 @@ use std::collections::HashMap;
 
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(AcarsPlugin);
+    reg.add_rx_channel(HfdlPlugin);
 }
 
 /// Blocks of a message that wait longer than this for the rest are dropped.
@@ -41,12 +47,14 @@ impl Default for Settings {
 enum Rx {
     Acars(msk::Receiver),
     Vdl2(vdl2::Receiver),
+    Hfdl(Box<(hfdl::Receiver, hfdl_pdu::Parser)>),
 }
 
 fn receiver(s: &Settings, rate: f64) -> Result<Rx> {
     match s.mode.as_str() {
         "acars" => Ok(Rx::Acars(msk::Receiver::new(rate))),
         "vdl2" => Ok(Rx::Vdl2(vdl2::Receiver::new(rate))),
+        "hfdl" => Ok(Rx::Hfdl(Box::new((hfdl::Receiver::new(rate), hfdl_pdu::Parser::default())))),
         m => Err(Error::InvalidArgument(format!("unknown mode {m}: acars or vdl2"))),
     }
 }
@@ -60,7 +68,20 @@ impl RxChannelPlugin for AcarsPlugin {
 
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
         let s: Settings = serde_json::from_value(settings).unwrap_or_default();
-        Ok(Box::new(Channel { rx: receiver(&s, input_rate)?, settings: s, rate: input_rate, secs: 0.0, partial: HashMap::new(), blocks: Vec::new(), bursts: Vec::new() }))
+        Channel::boxed(s, input_rate)
+    }
+}
+
+/// HF Data Link: its own channel (USB on the dial frequency), the same `acars` events.
+struct HfdlPlugin;
+
+impl RxChannelPlugin for HfdlPlugin {
+    fn descriptor(&self) -> ChannelDescriptor {
+        ChannelDescriptor { id: "hfdl", name: "HFDL", min_sample_rate: 12_000.0 }
+    }
+
+    fn create(&self, _settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
+        Channel::boxed(Settings { mode: "hfdl".into() }, input_rate)
     }
 }
 
@@ -76,6 +97,10 @@ struct Channel {
 }
 
 impl Channel {
+    fn boxed(s: Settings, rate: f64) -> Result<Box<dyn RxChannel>> {
+        Ok(Box::new(Channel { rx: receiver(&s, rate)?, settings: s, rate, secs: 0.0, partial: HashMap::new(), blocks: Vec::new(), bursts: Vec::new() }))
+    }
+
     /// Joins the blocks of one message; `Some` once it is complete.
     fn join(&mut self, m: Message) -> Option<Message> {
         self.partial.retain(|_, (_, t)| self.secs - *t < PARTIAL_S);
@@ -114,6 +139,27 @@ impl RxChannel for Channel {
         match &mut self.rx {
             Rx::Acars(rx) => rx.process(iq, &mut self.blocks),
             Rx::Vdl2(rx) => rx.process(iq, &mut self.bursts),
+            Rx::Hfdl(h) => {
+                let (rx, parser) = &mut **h;
+                let mut outs = Vec::new();
+                for b in rx.process(iq) {
+                    outs.extend(parser.parse(&b.payload, b.bps, self.secs).into_iter().map(|o| (b.freq_hz, o)));
+                }
+                for (freq, o) in outs {
+                    match o {
+                        hfdl_pdu::Out::Event(mut p) => {
+                            p["freq_hz"] = freq.into();
+                            out.events.push(PluginEvent { source: 0, kind: "hfdl".into(), payload: p });
+                        }
+                        // The LPDU check already vouches for the block; its BCS is checked too.
+                        hfdl_pdu::Out::Acars(block, link) => {
+                            if let Some((m, ok)) = message::decode(&block) {
+                                self.emit(m, ok, "hfdl", freq, link, out);
+                            }
+                        }
+                    }
+                }
+            }
         }
         for (freq, block) in std::mem::take(&mut self.blocks) {
             let Some((m, ok)) = message::decode(&block) else { continue };
@@ -179,6 +225,15 @@ pub mod synth {
         let info = [&[0xFF, 0xFF, 0x01][..], &encode(m)].concat();
         let f = Avlc { dst: (GROUND << 24) | station, src: (AIRCRAFT << 24) | icao, ground: false, response: false, control: 0x03, info };
         modulate(&[f.encode()], rate)
+    }
+
+    pub use crate::hfdl_pdu::build as hfdl_pdu;
+
+    /// HFDL: one single-slot burst carrying `payload` at `bps`, complex baseband at `rate`
+    /// centred on the burst (the dial frequency is 1440 Hz below).
+    pub fn hfdl_burst(payload: &[u8], bps: u32, rate: f64) -> Vec<Complex32> {
+        let s = crate::hfdl::SETTINGS.iter().find(|s| s.bps == bps).unwrap_or(&crate::hfdl::SETTINGS[0]);
+        crate::hfdl::modulate(payload, s, rate, 0.0)
     }
 }
 
@@ -267,11 +322,81 @@ mod tests {
 
     #[test]
     fn settings_and_conformance() {
-        assert!(AcarsPlugin.create(json!({ "mode": "hfdl" }), 1e6).is_err());
+        assert!(AcarsPlugin.create(json!({ "mode": "hf" }), 1e6).is_err());
         let mut ch = AcarsPlugin.create(Value::Null, 1e6).unwrap();
         assert_eq!(ch.settings(), json!({ "mode": "acars" }));
         ch.set_settings(json!({ "mode": "vdl2" })).unwrap();
         assert_eq!(ch.settings()["mode"], "vdl2");
         sdr_plugin_api::test_rx_channel(&AcarsPlugin);
+        sdr_plugin_api::test_rx_channel(&HfdlPlugin);
+    }
+
+    /// One HFDL burst at `rate`, its carrier `offset` Hz off, in noise of `sigma` per component.
+    fn hfdl_iq(payload: &[u8], s: &hfdl::Setting, rate: f64, offset: f64, sigma: f32) -> Vec<Complex32> {
+        let mut g = noise(0x4FD1 + s.bps);
+        let pad = vec![Complex32::default(); (0.3 * rate) as usize];
+        [&pad[..], &hfdl::modulate(payload, s, rate, hfdl::SUBCARRIER_HZ + offset), &pad]
+            .concat()
+            .into_iter()
+            .map(|x| x + Complex32::new(g() * sigma, g() * sigma))
+            .collect()
+    }
+
+    fn hfdl_decode(iq: &[Complex32], rate: f64) -> Vec<(String, Value)> {
+        let mut ch = HfdlPlugin.create(Value::Null, rate).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(4096) {
+            ch.process(c, &mut out);
+        }
+        out.events.into_iter().map(|e| (e.kind, e.payload)).collect()
+    }
+
+    #[test]
+    fn hfdl_every_rate_with_noise_and_offset() {
+        use hfdl_pdu::build;
+        let m = Message::downlink("EI-DEO", "EI105", "H1", "D01A", "#DFB/PER FL380");
+        let mpdu = build::downlink(7, 0x21, &[build::performance("EI105", 53.42, -20.11), build::acars(&message::encode(&m))]);
+        // About 9 dB SNR in 3 kHz at 48 kHz.
+        let rate = 48_000.0;
+        for (i, s) in hfdl::SETTINGS.iter().enumerate() {
+            let offset = [12.0, -7.0, 4.0, -15.0][i % 4];
+            // A squitter is the only PDU small enough for 300 bit/s.
+            let payload = if s.bps == 300 { build::squitter(7, 100 + i as u16, 52) } else { mpdu.clone() };
+            let ev = hfdl_decode(&hfdl_iq(&payload, s, rate, offset, 1.0), rate);
+            if s.bps == 300 {
+                let (kind, p) = &ev[0];
+                assert_eq!((kind.as_str(), p["type"].as_str(), p["gs_id"].as_u64(), p["frame_index"].as_u64()), ("hfdl", Some("squitter"), Some(7), Some(100 + i as u64)), "{s:?}");
+            } else {
+                assert_eq!(ev.len(), 2, "{s:?}: {ev:?}");
+                let pos = &ev[0].1;
+                assert_eq!((pos["type"].as_str(), pos["flight"].as_str(), pos["gs_id"].as_u64()), (Some("performance"), Some("EI105"), Some(7)));
+                assert!((pos["lat"].as_f64().unwrap() - 53.42).abs() < 1e-3, "{pos}");
+                let (kind, a) = &ev[1];
+                assert_eq!((kind.as_str(), a["source"].as_str(), a["reg"].as_str(), a["flight"].as_str()), ("acars", Some("hfdl"), Some("EI-DEO"), Some("EI105")));
+                assert_eq!((a["text"].as_str(), a["crc_ok"].as_bool(), a["bps"].as_u64()), (Some(m.text.as_str()), Some(true), Some(s.bps as u64)));
+            }
+            assert!((ev[0].1["freq_hz"].as_f64().unwrap() - offset).abs() < 3.0, "{s:?}: {}", ev[0].1);
+        }
+    }
+
+    /// An off-air capture: `RUSTSDR_HFDL_WAV=path cargo test -p sdr-ch-acars real_hfdl_recording
+    /// -- --ignored --nocapture` (stereo IQ WAV, 16-bit or float, centred on the dial frequency).
+    #[test]
+    #[ignore]
+    fn real_hfdl_recording() {
+        let wav = std::fs::read(std::env::var("RUSTSDR_HFDL_WAV").expect("set RUSTSDR_HFDL_WAV")).unwrap();
+        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
+        let float = u16::from_le_bytes([wav[20], wav[21]]) == 3;
+        let data = &wav[wav.windows(4).position(|w| w == b"data").unwrap() + 8..];
+        let iq: Vec<Complex32> = if float {
+            data.as_chunks::<8>().0.iter().map(|c| Complex32::new(f32::from_le_bytes(c[..4].try_into().unwrap()), f32::from_le_bytes(c[4..].try_into().unwrap()))).collect()
+        } else {
+            data.as_chunks::<4>().0.iter().map(|c| Complex32::new(i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0, i16::from_le_bytes([c[2], c[3]]) as f32 / 32768.0)).collect()
+        };
+        let ev = hfdl_decode(&iq, rate);
+        for (k, p) in &ev {
+            println!("{k} {p}");
+        }
+        assert!(!ev.is_empty());
     }
 }

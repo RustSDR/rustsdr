@@ -191,6 +191,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 12_500.0,
     },
     DecoderDef {
+        id: "hfdl",
+        title: "HFDL (aircraft messages on shortwave)",
+        what: "Airliners over the oceans and far from land send their ACARS messages and positions on shortwave, to a handful of ground stations around the world (Shannon and Reykjavik are heard well in Europe). Shows the ground stations' squitters, aircraft logging on and off, their positions on the map and their ACARS messages. Tune a ground station's frequency in USB. Needs shortwave reception (an RTL-SDR in direct-sampling mode or with an upconverter) and a long wire or HF antenna.",
+        mode: Mode::Usb,
+        bandwidth_hz: 3_200.0,
+    },
+    DecoderDef {
         id: "navtex",
         title: "NAVTEX (ship warnings)",
         what: "Navigational and weather warnings that coast stations broadcast to ships as text, listed by station and type (navigational warning, weather, search and rescue…). Each station sends in fixed time slots every 4 hours. Needs reception below 30 MHz (direct sampling or an upconverter) and a long-wire antenna; at night 0.518 MHz carries hundreds of kilometres.",
@@ -1265,6 +1272,31 @@ impl App {
                 );
                 st.log.push_front((now, line, p));
             }
+            "hfdl" => {
+                // Aircraft positions (performance and frequency data) and ground stations from the
+                // system table, on the map; kept for this session only.
+                let gs = p["gs_id"].as_u64().unwrap_or(0);
+                let mut put = |key: String, call: String, la: Option<f64>, lo: Option<f64>, what: &str| {
+                    if let (Some(la), Some(lo)) = (la, lo) {
+                        let s = st.stations.entry(key).or_insert_with(|| Station::new(call, "hfdl", now));
+                        (s.lat, s.lon, s.seen, s.comment) = (Some(la), Some(lo), now, what.to_string());
+                        s.count += 1;
+                    }
+                };
+                let text = p["text"].as_str().unwrap_or("");
+                if p["type"] == "squitter" {
+                    put(format!("hfdl gs {gs}"), format!("HFDL ground station {gs}"), p["lat"].as_f64(), p["lon"].as_f64(), text);
+                } else if let Some(who) = p["icao"].as_str().or(p["flight"].as_str()) {
+                    let call = p["flight"].as_str().filter(|f| !f.is_empty()).unwrap_or(who).to_string();
+                    put(format!("hfdl {who}"), call, p["lat"].as_f64(), p["lon"].as_f64(), text);
+                }
+                for g in p["stations"].as_array().into_iter().flatten() {
+                    let id = g["gs_id"].as_u64().unwrap_or(0);
+                    put(format!("hfdl gs {id}"), format!("HFDL ground station {id}"), g["lat"].as_f64(), g["lon"].as_f64(), "");
+                }
+                let line = format!("HFDL  GS {gs:<3} {}", text);
+                st.log.push_front((now, line, p));
+            }
             "rtty" => {
                 st.text.push_str(p["text"].as_str().unwrap_or(""));
                 if st.text.len() > 24_000 {
@@ -2088,7 +2120,7 @@ impl App {
                 st.psk.clear();
                 st.pics.clear();
             }
-            if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc" | "sarsat")
+            if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc" | "sarsat" | "hfdl")
                 && ui
                     .button("Show on the map")
                     .on_hover_text("Open the map with every station that sent its position")
@@ -2610,6 +2642,8 @@ impl App {
                         "Listening… a satellite is heard only while it passes over, a few times a day for about 10 minutes. Keep it tuned through its Doppler shift."
                     } else if id == "acars" {
                         "Listening… airliners send messages every few minutes, more around airports. Columns: system, registration, flight, label (message type), text."
+                    } else if id == "hfdl" {
+                        "Listening… each ground station sends a squitter every 32 s on its frequencies in use; aircraft answer in short bursts. Try 8977, 11184 or 13276 kHz in the evening. Columns: system, registration, flight, label, text; or the ground station and what happened."
                     } else if id == "tones" {
                         "Listening… key strings appear once the keys stop; selective calls show their standard and the 5-digit code; MDC1200 and FleetSync bursts show the radio's ID."
                     } else if id == "cellscan" {
@@ -2642,7 +2676,7 @@ impl App {
                         open_keys |= ui.button("🔑  Decryption keys").clicked();
                     });
                 }
-                if id == "acars" {
+                if matches!(id, "acars" | "hfdl") {
                     ui.horizontal(|ui| {
                         ui.label("Filter");
                         ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("registration, flight or ICAO address").desired_width(220.0))
@@ -2657,7 +2691,7 @@ impl App {
                     });
                 }
                 let f = st.filter.trim().to_uppercase();
-                for (t, line, raw) in st.log.iter().filter(|(_, _, p)| id != "acars" || f.is_empty() || ["reg", "flight", "icao"].iter().any(|k| p[k].as_str().is_some_and(|v| v.to_uppercase().contains(&f)))) {
+                for (t, line, raw) in st.log.iter().filter(|(_, _, p)| !matches!(id, "acars" | "hfdl") || f.is_empty() || ["reg", "flight", "icao"].iter().any(|k| p[k].as_str().is_some_and(|v| v.to_uppercase().contains(&f)))) {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(ago(*t)).small().color(theme::TEXT_DIM));
                         theme::copy_json(ui, raw);

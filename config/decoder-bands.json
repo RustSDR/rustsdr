@@ -796,6 +796,41 @@
   ]
  },
  {
+  "decoder": "hfdl",
+  "bands": [
+   {
+    "label": "HFDL · 8977 kHz",
+    "hz": 8977000,
+    "about": "Reykjavik; evenings and nights"
+   },
+   {
+    "label": "HFDL · 10081 kHz",
+    "hz": 10081000,
+    "about": "Shannon"
+   },
+   {
+    "label": "HFDL · 11184 kHz",
+    "hz": 11184000,
+    "about": "Reykjavik; daytime"
+   },
+   {
+    "label": "HFDL · 11384 kHz",
+    "hz": 11384000,
+    "about": "Shannon; daytime"
+   },
+   {
+    "label": "HFDL · 13276 kHz",
+    "hz": 13276000,
+    "about": "North America and the Pacific; daytime"
+   },
+   {
+    "label": "HFDL · 17919 kHz",
+    "hz": 17919000,
+    "about": "North America and the Pacific; daytime, high sun"
+   }
+  ]
+ },
+ {
   "decoder": "navtex",
   "bands": [
    {

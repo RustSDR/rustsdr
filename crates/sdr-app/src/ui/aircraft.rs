@@ -259,6 +259,7 @@ impl App {
                     "sonde" => Color32::from_rgb(190, 120, 240),
                     "gnss" => Color32::from_rgb(120, 220, 140),
                     "tetra" => Color32::from_rgb(255, 150, 60),
+                    "hfdl" => Color32::from_rgb(90, 210, 230),
                     _ => Color32::from_rgb(230, 80, 80),
                 };
                 Some((s.lat?, s.lon?, s.call.clone(), col))

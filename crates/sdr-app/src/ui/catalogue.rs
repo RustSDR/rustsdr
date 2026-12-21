@@ -38,6 +38,7 @@ const GROUPS: &[&str] = &[
 /// Background text per decoder id; a decoder without one shows its short description.
 const DOCS: &[(&str, &str)] = &[
     ("acars", include_str!("../../../../docs/decoders/acars.md")),
+    ("hfdl", include_str!("../../../../docs/decoders/hfdl.md")),
     ("activity", include_str!("../../../../docs/decoders/activity.md")),
     ("adsb", include_str!("../../../../docs/decoders/adsb.md")),
     ("ais", include_str!("../../../../docs/decoders/ais.md")),
@@ -158,7 +159,7 @@ impl Card {
 
     pub(crate) fn group(self) -> &'static str {
         match self.key() {
-            "adsb" | "acars" | "vor" => "Aviation",
+            "adsb" | "acars" | "hfdl" | "vor" => "Aviation",
             "ais" | "navtex" | "dsc" | "stdc" | "sarsat" => "Marine",
             "aprs" | "ft8" | "wspr" | "js8" | "rtty" | "psk" | "cw" | "sstv" => "Amateur radio",
             "digital" | "tetra" | "dect" => "Digital voice",
