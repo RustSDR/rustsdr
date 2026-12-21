@@ -43,7 +43,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] P25 Phase 2 on a real system; NXDN control channel on a real site.
 - [ ] A trunked DMR/P25/NXDN system: call following and LRRP; Cap+/Con+/XPT and LRRP token layouts are `shortcut: [U]`.
 - [ ] Real off-air digital voice: DMR, dPMR, NXDN, P25, YSF, D-Star and M17.
-- [ ] DAB slideshow on a real station (MOT field layouts are [unverified]); first real DAB and DVB-T decode (Band III / UHF antenna).
+- [ ] DAB slideshow and programme guide (SPI/EPG) on a real station (MOT field layouts are [unverified]); first real DAB and DVB-T decode (Band III / UHF antenna).
 - [ ] STD-C: one real capture end to end.
 - [ ] TPMS on a real car: FSK polarity per radio, the Kia check, SMD3MA4/NIS315G3 pressure scale, 315 MHz tuning.
 - [ ] GNSS (GPS, Galileo, GLONASS) with an active L-band antenna; DRM on an HF path.
@@ -51,6 +51,13 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] ADS-B with a 1090 MHz antenna.
 - [ ] Remote ID with a real drone or a test app; the Wi-Fi beacon vendor type 0x0D needs F3411 or a real capture.
 - [ ] The two unknown FSK groups at 868 MHz (~79 and ~50 kbit/s): a ~60 s IQ recording at 868.3 MHz.
+- [ ] VOR reads 21–23° low on the martinber recordings (their audio chain or ours?); ILS has not been tried on air.
+- [ ] HFDL finds 25 bursts where dumphfdl finds 37 frames on the same sigidwiki recording; Inmarsat aero on a real 1545 MHz signal (the band list is unverified).
+- [ ] PSK31/63/125 on a real HF signal (the test samples look synthetic).
+- [ ] MPT1327 on a real site: auto mode can take other FFSK for MPT1327, and trunk following can tune to an analog voice channel.
+- [ ] Cubesats: 2 of the 11 satellite recordings do not decode.
+- [ ] Burst decoders (ISM, Z-Wave, wM-Bus, BLE, LoRa, DECT) with a slow hardware AGC: do bursts get lost?
+- [ ] The mesh frequencies in Decryption keys › How to add a key (Meshtastic 869.525/433.875/906.875 MHz, MeshCore 869.618/910.525 MHz) on a real mesh.
 
 ### Needs hardware we don't have
 - [ ] HackRF One: first real run of the driver; FPV video on a real transmitter, throughput at 14–20 MS/s in release; DECT (1880–1900 MHz); 2.4 GHz protocols; Remote ID over Bluetooth coded PHY; DJI DroneID (opt-in); DVB-S/S2 (DATV on QO-100, needs an LNB and a 13–18 V bias-T).
@@ -61,7 +68,11 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ## 2. Decoders
 
 - [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first: every decoder still unchecked on a real recording gets one from the survey's list.
-- [ ] Missing decoders from the survey: LTE cell info (PCI/MIB), COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings), cubesat telemetry (gr-satellites), Inmarsat aero, MDC1200/FleetSync and MPT1327, DAB SPI/EPG and TII, RDS TMC traffic messages (redsea; the location tables are third-party data, download only), 868 MHz FSK weather sensors (rtl_433).
+- [ ] Bring the survey up to date: mark the rows of § What to do first that are done (LoRa APRS, PSK31, HFDL, cubesats, COSPAS-SARSAT, ADS-B Comm-B, AIS types, FLEX, ISM weather sensors, RDS); note that DAB-Radio has real raw IQ recordings; redo the web searches that failed for APRS and Identify/analysis.
+- [ ] Missing decoders from the survey: LTE cell info (PCI/MIB), COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings), RDS TMC traffic messages (redsea; the location tables are third-party data, download only).
+- [ ] RDS: check the Nigeria country entry against the standard's table (it was written from memory).
+- [ ] DMR text: reuse the DVB-T ISO 8859 character tables.
+- [ ] Decoder start: BLE, Zigbee, DECT and GNSS can land on the radio's centre spike when it retunes; a high sample rate left by an earlier decoder (20 MS/s after ATV) still works but costs CPU, so restore a lower one; `min_rate` builds a plugin registry on every Start.
 - [ ] YSF data and GPS frames.
 - [ ] DMR confirmed data; DMR rate 1 data.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
@@ -72,8 +83,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] LRPT loses frames to carrier/timing slips while the loops settle: 11 of the 20 frames in a 2.4 s Meteor-M N2-4 cut (a narrower timing loop got all 20 there but broke the short synthetic tests). The 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording.
 - [ ] MeshCore hop labels share their numbering with node labels.
 - [ ] Protocol catalogue: KNX-RF/EnOcean, Sigfox, NRF24, DECT NR+, Matter-over-Thread presence, a Wi-Fi beacon list from the SDR (only if worth it); Z-Wave Long Range (headers), wM-Bus N mode (169 MHz); BLE 2M/coded PHY, Zigbee 868/915 BPSK (SDRangel), a Zigbee network map; LTE MIB/SIB and an LTE band scan; GNSS BeiDou B1I.
-- [ ] Radiosondes: RS92 position (GPS pseudorange solver); DFM/M10/M20 sensor readings (PTU); radiosonde charts (SDRangel).
-- [ ] QPSK31/63 and PSKR (fldigi), FreeDV (SDRangel), UAT (SDRangel, OpenWebRX+), HFDL on several frequencies at once (dumphfdl), VOR/ILS (SDRangel, SDR++), aviation SELCAL, Angel61 voice, end-of-train, GSC paging (SDRangel), radio clocks DCF77/MSF/TDF/WWVB (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
+- [ ] Radiosondes: RS92 position (GPS pseudorange solver); radiosonde charts (SDRangel).
+- [ ] QPSK31/63 and PSKR (fldigi), FreeDV (SDRangel), UAT (SDRangel, OpenWebRX+), HFDL on several frequencies at once (dumphfdl), aviation SELCAL, Angel61 voice, end-of-train, GSC paging (SDRangel), radio clocks DCF77/MSF/TDF/WWVB (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
 - [ ] Cubesats: telemetry values per satellite (SatNOGS Kaitai layouts, downloaded on request only); BPSK, AO-40 FEC, CCSDS and the other gr-satellites families; AX100 Reed-Solomon mode, AX100 with the convolutional code, GOMspace U482C (4800 Bd AFSK); Doppler from the satellite tracker inside the decoder.
 - [ ] APRS 9600 baud (the cubesat decoder's G3RUH receiver) in the APRS decoder (SDRangel); APRS weather and telemetry as values (SDRangel); optional APRS-IS upload as an iGate, off by default.
 - [ ] AIS: NMEA forwarding to OpenCPN.
@@ -189,6 +200,8 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden IQ files in `testdata/` for every decoder (none yet), e.g. ADS-B frames, AIS messages, an RDS PS name.
 - [ ] CAT test against `rigctld -m 1` (the Hamlib dummy rig) in CI.
 - [ ] A test with a real panicking plugin.
+- [ ] `ui_render` `every_decoder_decodes_on_the_demo_radio` (ignored) stops on a debug assert: the APT image texture is 2080 px wide, over the test's 2048 px limit.
+- [ ] `ui_render` `stopping_a_tool_gives_the_radio_back` failed once on a busy machine: flaky under load.
 - [ ] Shared code: still per plugin are RS(63,35), RS(44,16) and CRC-12 (DMR), the TETRA K=5 Viterbi, the DAB/DRM/DVB-T Viterbis, and the wM-Bus and TPMS CRC-16s; sdr-remoteid has its own `round_1km`.
 - [ ] Stale `shortcut:` comments in `crates/sdr-remoteid/src/lib.rs` (app code and NAN service name are confirmed now).
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
