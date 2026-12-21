@@ -160,7 +160,6 @@ impl Rs {
         }
     }
 
-    #[cfg(test)]
     /// Parity bytes for a 223-byte message (conventional representation).
     pub fn encode(&self, msg: &[u8]) -> [u8; NROOTS] {
         let mut par = [0u8; NROOTS];

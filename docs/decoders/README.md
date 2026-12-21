@@ -53,6 +53,7 @@ Background pages for every decoder and signal tool in RustSDR: what the signal i
 ## Weather and satellites
 
 - [Weather satellite pictures](wxsat.md): cloud pictures from Meteor-M satellites.
+- [Amateur satellites](cubesat.md): telemetry packets from cubesats as they pass overhead.
 - [Radiosondes](sonde.md): weather balloons' position, height and readings.
 - [Satellite navigation](gnss.md): GPS, Galileo and GLONASS satellites in view and a position fix.
 

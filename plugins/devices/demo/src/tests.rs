@@ -128,6 +128,16 @@ fn aprs_packets() {
 }
 
 #[test]
+fn cubesat_passes() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_cubesat::register, "cubesat", Value::Null, rate, &tuned(145.9e6, rate, 0.0, 4.0));
+    assert!(of_kind(&ev, "cubesat").iter().any(|p| p["from"] == "RS0SAT" && p["mode"] == "AFSK 1200"), "{ev:?}");
+    let ev = decode(sdr_ch_cubesat::register, "cubesat", Value::Null, rate, &tuned(436.5e6, rate, 0.0, 18.0));
+    let modes: Vec<_> = of_kind(&ev, "cubesat").iter().map(|p| p["mode"].clone()).collect();
+    assert!(modes.contains(&"G3RUH 9600".into()) && modes.contains(&"AX100 9600".into()), "{ev:?}");
+}
+
+#[test]
 fn pager_pages() {
     let rate = 250e3;
     let ev = decode(

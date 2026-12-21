@@ -110,7 +110,8 @@ pub fn crc16(data: &[u8]) -> u16 {
     sdr_dsp::packet::crc16_x25(data)
 }
 
-fn callsign(a: &[u8]) -> String {
+/// One 7-byte AX.25 address as text: "OZ1ABC-9", with `*` when the has-been-repeated bit is set.
+pub fn callsign(a: &[u8]) -> String {
     let call: String = a[..6]
         .iter()
         .map(|&b| (b >> 1) as char)
@@ -387,8 +388,8 @@ pub mod synth {
         f
     }
 
-    /// Frame → HDLC bits (stuffed, with flags) → NRZI tones → AFSK audio (amplitude 0.5).
-    pub fn afsk_audio(f: &[u8], rate: f32) -> Vec<f32> {
+    /// Frame → HDLC bits: 30 flags, the bit-stuffed frame LSB first, 4 flags.
+    pub fn hdlc_bits(f: &[u8]) -> Vec<bool> {
         let mut bits = Vec::new();
         let flag = |bits: &mut Vec<bool>| (0..8).for_each(|i| bits.push((0x7Eu8 >> i) & 1 == 1));
         (0..30).for_each(|_| flag(&mut bits));
@@ -405,6 +406,12 @@ pub mod synth {
             }
         }
         (0..4).for_each(|_| flag(&mut bits));
+        bits
+    }
+
+    /// Frame → HDLC bits (stuffed, with flags) → NRZI tones → AFSK audio (amplitude 0.5).
+    pub fn afsk_audio(f: &[u8], rate: f32) -> Vec<f32> {
+        let bits = hdlc_bits(f);
         let (mut tone, mut ph, mut t) = (true, 0f32, 0f32);
         let mut out = Vec::new();
         for bit in bits {

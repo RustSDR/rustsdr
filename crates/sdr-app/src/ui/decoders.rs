@@ -128,6 +128,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 150_000.0,
     },
     DecoderDef {
+        id: "cubesat",
+        title: "Amateur satellites (cubesat telemetry)",
+        what: "Telemetry packets from small amateur and university satellites (cubesats) as they pass overhead, about 10 minutes at a time: AX.25 at 1200 baud (AFSK) and 4800/9600 baud (G3RUH FSK), and GOMspace AX100 frames. Each frame shows the callsigns and its bytes as hex and text; type the satellite's name to label what you receive. Tune the satellite's downlink yourself; the decoder does not follow the Doppler shift (up to ±10 kHz on 70 cm) by itself, so turn on Track Doppler for the satellite in the Map's Satellites view. Telemetry values per satellite are not decoded.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 25_000.0,
+    },
+    DecoderDef {
         id: "sstv",
         title: "Pictures (SSTV, weather fax)",
         what: "Pictures sent as sound: slow-scan TV between radio amateurs (and from the space station during its SSTV events), and the weather charts the German weather service broadcasts by radiofax. The SSTV mode is found from the code each picture starts with; you see it drawn line by line. Shortwave needs a shortwave-capable radio or an RTL-SDR in shortwave mode.",
@@ -552,6 +559,8 @@ pub(crate) struct DecoderState {
     pub kinds: BTreeMap<String, (usize, Value)>,
     /// ACARS log filter: registration, flight or ICAO address.
     pub filter: String,
+    /// Cubesat: the satellite name the user typed, put on each frame received.
+    pub sat: String,
     /// RTTY text so far, and what the decoder found (speed, shift).
     pub text: String,
     pub status: String,
@@ -1223,6 +1232,20 @@ impl App {
                         .as_str()
                         .filter(|t| !t.is_empty())
                         .unwrap_or("(tone alert)")
+                );
+                st.log.push_front((now, line, p));
+            }
+            "cubesat" => {
+                let mut p = p;
+                p["satellite"] = st.sat.trim().into();
+                let calls = if p["from"] == "" { String::new() } else { format!("{}>{} ", p["from"].as_str().unwrap_or(""), p["to"].as_str().unwrap_or("")) };
+                let line = format!(
+                    "{:<12} {:<10} {calls}{} bytes  {}\n{}",
+                    p["satellite"].as_str().unwrap_or(""),
+                    p["mode"].as_str().unwrap_or(""),
+                    p["len"],
+                    p["text"].as_str().unwrap_or(""),
+                    p["hex"].as_str().unwrap_or("")
                 );
                 st.log.push_front((now, line, p));
             }
@@ -2583,6 +2606,8 @@ impl App {
                         "Listening… ships send their position every 2–10 s while moving, every 3 min at anchor; names every 6 min."
                     } else if id == "pager" {
                         "Listening… pager networks send in bursts. Columns: protocol, pager address (capcode), type, message."
+                    } else if id == "cubesat" {
+                        "Listening… a satellite is heard only while it passes over, a few times a day for about 10 minutes. Keep it tuned through its Doppler shift."
                     } else if id == "acars" {
                         "Listening… airliners send messages every few minutes, more around airports. Columns: system, registration, flight, label (message type), text."
                     } else if id == "tones" {
@@ -2622,6 +2647,13 @@ impl App {
                         ui.label("Filter");
                         ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("registration, flight or ICAO address").desired_width(220.0))
                             .on_hover_text("Show only messages whose registration, flight or aircraft address contains this");
+                    });
+                }
+                if id == "cubesat" {
+                    ui.horizontal(|ui| {
+                        ui.label("Satellite");
+                        ui.add(egui::TextEdit::singleline(&mut st.sat).hint_text("name, e.g. Suomi 100").desired_width(220.0))
+                            .on_hover_text("Put this name on the frames received from now on");
                     });
                 }
                 let f = st.filter.trim().to_uppercase();

@@ -14,7 +14,8 @@ mod apt;
 /// NOAA APT transmitter side, for tests and the demo radio.
 pub use apt::synth as apt_synth;
 mod demod;
-mod fec;
+/// CCSDS coding; the cubesat decoder reuses the Reed-Solomon (255,223) code and the randomiser.
+pub mod fec;
 mod jpeg;
 mod lrpt;
 

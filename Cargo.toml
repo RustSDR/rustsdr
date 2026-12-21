@@ -35,6 +35,9 @@ opt-level = 3
 [profile.dev.package.sdr-ch-psk]
 opt-level = 3
 
+[profile.dev.package.sdr-ch-cubesat]
+opt-level = 3
+
 [profile.dev.package.sdr-ch-atv]
 opt-level = 3
 

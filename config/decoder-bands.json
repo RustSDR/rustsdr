@@ -484,6 +484,21 @@
   ]
  },
  {
+  "decoder": "cubesat",
+  "bands": [
+   {
+    "label": "70 cm satellites · 435–438 MHz",
+    "hz": 436500000,
+    "about": "Where most cubesats send telemetry: tune the satellite's own downlink and follow its Doppler shift (up to ±10 kHz)"
+   },
+   {
+    "label": "2 m satellites · 145.800–146.000 MHz",
+    "hz": 145900000,
+    "about": "Amateur satellite downlinks on 2 m: tune the satellite's own downlink and follow its Doppler shift (up to ±3.5 kHz)"
+   }
+  ]
+ },
+ {
   "decoder": "wxsat",
   "bands": [
    {

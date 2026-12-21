@@ -1202,6 +1202,7 @@ impl App {
                         | "acars"
                         | "rtty"
                         | "psk"
+                        | "cubesat"
                         | "navtex"
                         | "dsc"
                         | "ais"

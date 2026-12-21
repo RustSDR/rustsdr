@@ -288,6 +288,8 @@ pub fn all() -> Vec<Emitter> {
     wspr_beacons(&mut v);
     v.extend([
         aprs(),
+        cubesat_2m(),
+        cubesat_70cm(),
         pager(),
         tone_calls(),
         dmr_repeater(),
@@ -633,6 +635,29 @@ fn aprs() -> Emitter {
                     .collect(),
             )
         })
+    })
+}
+
+/// A cubesat beacon on 145.900 MHz: AX.25 at 1200 Bd AFSK every 10 s (Doppler not simulated).
+fn cubesat_2m() -> Emitter {
+    use sdr_ch_aprs::synth::{afsk_audio, frame};
+    emitter(145.9e6, 6e3, 0.05, || {
+        let rate = 48_000.0;
+        every(30.0, 2.0, 10.0, |k| {
+            let info = format!("RustSDR demo cubesat: battery 7.{k} V, 21 C");
+            Track::fm(rate, afsk_audio(&frame("RS0SAT", "CQ", &[], &info), rate as f32).into_iter().map(|a| a * 6_000.0).collect())
+        })
+    })
+}
+
+/// A cubesat on 436.500 MHz: AX.25 at 9600 Bd G3RUH, then a GOMspace AX100 frame, every 15 s.
+fn cubesat_70cm() -> Emitter {
+    use sdr_ch_cubesat::synth::{ax100, g3ruh};
+    emitter(436.5e6, 10e3, 0.05, || {
+        let rate = 96_000.0;
+        let fm = |x: Vec<f32>| Track::fm(rate, x.into_iter().map(|v| v * 3_000.0).collect());
+        let tlm = sdr_ch_aprs::synth::frame("RS1SAT", "TLM", &[], "RustSDR demo cubesat telemetry");
+        (30.0, vec![(1.0, fm(g3ruh(&tlm, 9600.0, rate))), (16.0, fm(ax100(b"\x01\x02CSP demo payload", 9600.0, rate)))])
     })
 }
 

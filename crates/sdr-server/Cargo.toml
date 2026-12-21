@@ -35,6 +35,7 @@ sdr-ch-dmr = { path = "../../plugins/channels/dmr" }
 sdr-ch-acars = { path = "../../plugins/channels/acars" }
 sdr-ch-fsk = { path = "../../plugins/channels/fsk" }
 sdr-ch-psk = { path = "../../plugins/channels/psk" }
+sdr-ch-cubesat = { path = "../../plugins/channels/cubesat" }
 sdr-ch-wxsat = { path = "../../plugins/channels/wxsat" }
 sdr-ch-cellscan = { path = "../../plugins/channels/cellscan" }
 sdr-dsp.workspace = true

@@ -42,6 +42,7 @@ pub fn registry(files: FileDevices) -> Registry {
     sdr_ch_acars::register(&mut reg);
     sdr_ch_fsk::register(&mut reg);
     sdr_ch_psk::register(&mut reg);
+    sdr_ch_cubesat::register(&mut reg);
     sdr_ch_atv::register(&mut reg);
     sdr_ch_dab::register(&mut reg);
     sdr_ch_wxsat::register(&mut reg);
