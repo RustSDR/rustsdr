@@ -613,7 +613,8 @@ impl App {
             });
             let (started, timed_out) = self.sigid_capture_state();
             if self.sigid.measuring {
-                ui.horizontal(|ui| {
+                // Wrapped: a one-line label plus Stop would widen the card over the right column.
+                ui.horizontal_wrapped(|ui| {
                     ui.spinner();
                     ui.label(if started {
                         "Listening for 3 s…"

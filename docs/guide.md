@@ -21,14 +21,14 @@ The rail on the left has the six areas:
 
 - **📻 Listen**: the spectrum and waterfall. The side panel has 🔌 Sources, 📡 Radio, 🎧 Receivers and
   🔊 Sound (mode, filter, squelch).
-- **🔍 Decode**: the decoders, in the side panel; what one decodes shows in its 🔍 Decoded tab.
+- **🔍 Decode**: the decoders, in the side panel; what one decodes shows in its 🔍 Decoded tab. The running decoder stays at the top while the list scrolls.
 - **🔬 Identify**: what a signal is (measure it, likely matches, ask the AI) and the signal database.
 - **🛡 Survey**: what is around you (🔎 Room, 📌 Places, 📶 Band monitor, 💻 This computer).
 - **🗺 Map**: where things are (aircraft, ships, stations, balloons, drones, your GPS fix) and the satellites.
-- **Tools**: passive radar, transcripts, the antenna calculator, the schedule, the flowgraph and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail.
+- **Tools**: passive radar, transcripts, the antenna calculator, the schedule, the flowgraph and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail. Drag the rail's right edge to make it wider.
 
 Clicking Listen or Decode again hides the side panel. Views open as tabs above the main area, under a strip
-of the spectrum; ⬈ *Pop out* puts one in its own window. Calibrating the radio (FM stations, a known signal,
+of the spectrum (drag its lower edge to resize it); ⬈ *Pop out* puts one in its own window. Calibrating the radio (FM stations, a known signal,
 a phone mast or GPS) is under 📡 Radio › *Calibrate…*.
 
 ### First start

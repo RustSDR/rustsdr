@@ -346,23 +346,31 @@ impl App {
         self.tabs.active = Some(PAGE);
     }
 
-    /// The Decode side tab, under its search field (drawn above the scroll area).
+    /// The running decoders, drawn above the scroll area so they stay in view.
+    pub(crate) fn decode_running(&mut self, ui: &mut egui::Ui) {
+        let page = self.dec_page.filter(|_| self.tabs.active == Some(PAGE));
+        let running: Vec<Card> = Card::all().into_iter().filter(|&c| self.card_on(c)).collect();
+        if running.is_empty() {
+            return;
+        }
+        theme::section(ui, "Running");
+        for c in running {
+            if page == Some(c.key()) {
+                ui.label(RichText::new(format!("{}: open in the tab", c.title())).color(theme::GOOD));
+            } else {
+                self.full_card(ui, c);
+            }
+        }
+        ui.add_space(4.0);
+    }
+
+    /// The Decode side tab's list, under the search field and the running decoders.
     pub(crate) fn decode_catalogue(&mut self, ui: &mut egui::Ui) {
         let page = self.dec_page.filter(|_| self.tabs.active == Some(PAGE));
         let mut search = Search::new(&self.decoder_search);
         let searching = !self.decoder_search.trim().is_empty();
         let cards = Card::all();
         let running: Vec<Card> = cards.iter().copied().filter(|&c| self.card_on(c)).collect();
-        if !running.is_empty() {
-            theme::section(ui, "Running");
-            for c in &running {
-                if page == Some(c.key()) {
-                    ui.label(RichText::new(format!("{}: open in the tab", c.title())).color(theme::GOOD));
-                } else {
-                    self.full_card(ui, *c);
-                }
-            }
-        }
         let rest: Vec<Card> = cards.into_iter().filter(|c| !running.contains(c) && search.shows(&c.texts())).collect();
         let (lo, hi) = (self.rig.center_hz - self.rig.rate / 2.0, self.rig.center_hz + self.rig.rate / 2.0);
         let here = |c: &Card| self.rig.rate > 0.0 && c.freqs().iter().any(|f| (lo..=hi).contains(f));

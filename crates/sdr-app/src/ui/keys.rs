@@ -33,6 +33,18 @@ pub(crate) fn clean(s: &str) -> Option<String> {
     (h.len() == 32 && h.chars().all(|c| c.is_ascii_hexdigit())).then(|| h.to_ascii_uppercase())
 }
 
+/// A mesh channel key as typed → base64, as the decoders take it. Hex (16 or 32 bytes, spaces,
+/// colons and dashes allowed) is converted; anything else is kept for the decoder to check.
+pub(crate) fn mesh_b64(s: &str) -> String {
+    use base64::Engine;
+    let h: String = s.chars().filter(|c| !matches!(c, ' ' | ':' | '-')).collect();
+    if (h.len() == 32 || h.len() == 64) && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        let bytes: Vec<u8> = (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0)).collect();
+        return base64::engine::general_purpose::STANDARD.encode(bytes);
+    }
+    s.trim().to_string()
+}
+
 /// One encrypted device heard this session.
 pub(crate) struct Heard {
     what: String,
@@ -119,7 +131,22 @@ impl App {
     /// row to add another (channel name and its base64 key from the app's channel settings).
     fn mesh_keys_ui(&mut self, ui: &mut egui::Ui) -> bool {
         theme::section(ui, "Mesh channels (Meshtastic, MeshCore)");
-        ui.label(RichText::new("LoRa mesh messages are encrypted per channel. The public default channels use published keys; add them to read what is sent there, and your own channel with the key your Meshtastic or MeshCore app shows (channel settings, base64).").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("LoRa mesh messages are encrypted per channel. The public default channels use published keys; add them to read what is sent there, and your own channel with the key your Meshtastic or MeshCore app shows.").small().color(theme::TEXT_DIM));
+        egui::CollapsingHeader::new("How to add a key, key formats and where to listen").id_salt("mesh-keys-help").show(ui, |ui| {
+            for line in [
+                "Channel name: exactly as in the app; capitals matter. A Meshtastic default channel is named after its preset (LongFast, MediumFast, …).",
+                "Meshtastic key: the PSK from the app's channel settings, in base64. AQ== is the published default; a full key is 16 or 32 bytes.",
+                "MeshCore key: 16 bytes, in base64 or hex (32 hex digits).",
+                "Hex keys are accepted for both and saved as base64.",
+                "Meshtastic Europe: 869.525 MHz, LongFast (SF11, 250 kHz). Some areas run MediumFast on the same frequency: add the MediumFast channel and pick that preset on the decoder card.",
+                "Meshtastic 433 MHz: 433.875 MHz. Meshtastic US: 906.875 MHz.",
+                "MeshCore Europe and UK: 869.618 MHz, 62.5 kHz, SF8 (the Narrow preset). MeshCore US: 910.525 MHz.",
+                "LoRa APRS (433.775 MHz) is not encrypted and needs no key.",
+                "Private channels and direct messages stay encrypted unless you add their key. No key helps if nothing is heard: check the antenna, gain and preset.",
+            ] {
+                ui.label(RichText::new(format!("•  {line}")).small());
+            }
+        });
         let mut changed = false;
         for net in ["meshtastic", "meshcore"] {
             for (channel, _) in self.mesh_keys(net) {
@@ -133,9 +160,10 @@ impl App {
                 });
             }
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (net, channel, key, label) in [
                 ("meshtastic", "LongFast", "AQ==", "➕  Public Meshtastic channel (LongFast)"),
+                ("meshtastic", "MediumFast", "AQ==", "➕  Public Meshtastic channel (MediumFast)"),
                 ("meshcore", "Public", "izOH6cXN6mrJ5e26oRXNcg==", "➕  Public MeshCore channel"),
             ] {
                 let name = format!("{net}:{channel}");
@@ -155,7 +183,7 @@ impl App {
         });
         let net = t["mesh:net"].clone();
         let channel = t.entry("mesh:channel".into()).or_default().trim().to_string();
-        let key = t.entry("mesh:key".into()).or_default().trim().to_string();
+        let key = mesh_b64(t.entry("mesh:key".into()).or_default());
         let ok = if channel.is_empty() || key.is_empty() {
             Err(String::new())
         } else if net == "meshtastic" {
@@ -165,7 +193,7 @@ impl App {
         };
         ui.horizontal(|ui| {
             theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("mesh:channel").unwrap()).hint_text("channel name").desired_width(140.0)), "Mesh channel name");
-            theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("mesh:key").unwrap()).password(true).hint_text("key, base64").desired_width(240.0)), "Mesh channel key");
+            theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("mesh:key").unwrap()).password(true).hint_text("key, base64 or hex").desired_width(240.0)), "Mesh channel key");
             if theme::named(ui.add_enabled(ok.is_ok(), egui::Button::new("Save")), "Save mesh channel key").clicked() {
                 self.ai_keys.insert(format!("{net}:{channel}"), key.clone());
                 t.remove("mesh:channel");
@@ -327,5 +355,13 @@ mod tests {
         assert_eq!(super::clean("00112233 44556677:8899aabb-ccddeeff").as_deref(), Some("00112233445566778899AABBCCDDEEFF"));
         assert_eq!(super::clean("0011"), None);
         assert_eq!(super::clean("zz112233445566778899aabbccddeeff"), None);
+    }
+
+    #[test]
+    fn mesh_keys_take_hex_or_base64() {
+        // The MeshCore public key, as its docs print it in hex, is the base64 the decoder takes.
+        assert_eq!(super::mesh_b64("8b3387e9c5cdea6ac9e5edbaa115cd72"), "izOH6cXN6mrJ5e26oRXNcg==");
+        assert_eq!(super::mesh_b64(" AQ== "), "AQ==");
+        assert_eq!(super::mesh_b64("d4f1bb3a20290759f0bcffabcf4e6901"), "1PG7OiApB1nwvP+rz05pAQ==");
     }
 }

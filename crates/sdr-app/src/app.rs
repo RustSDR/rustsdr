@@ -3505,8 +3505,9 @@ impl eframe::App for App {
             .show(ui, |ui| self.status_bar(ui));
         if self.rigs.len() > 1 || self.rig.device.is_some() {
             egui::Panel::left("rail")
-                .exact_size(132.0)
-                .resizable(false)
+                .default_size(132.0)
+                .size_range(120.0..=260.0)
+                .resizable(true)
                 .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(8, 0)))
                 .show(ui, |ui| self.rail(ui));
         }
@@ -3522,6 +3523,7 @@ impl eframe::App for App {
                     if self.side_tab == crate::ui::settings::SideTab::Decode && self.selected_channel().is_some() {
                         theme::search_field(ui, &mut self.decoder_search, "Search decoders: a name, band or MHz", "Search decoders");
                         ui.add_space(4.0);
+                        self.decode_running(ui);
                     }
                     egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
                 });
@@ -3585,10 +3587,22 @@ impl eframe::App for App {
                     let full = ui.available_rect_before_wrap();
                     let mut top = full.top();
                     if self.rig.device.is_some() {
-                        // A compact spectrum + waterfall strip stays above every tab.
-                        let h = (full.height() * 0.25).clamp(90.0, 200.0);
+                        // A spectrum + waterfall strip stays above every tab; drag its lower edge to resize it.
+                        let id = egui::Id::unique("strip-height");
+                        let max = (full.height() - 120.0).max(60.0);
+                        let saved = ui.ctx().data_mut(|d| d.get_persisted::<f32>(id));
+                        let h = saved.unwrap_or((full.height() * 0.25).clamp(90.0, 200.0)).clamp(60.0, max);
                         let strip = egui::Rect::from_min_size(full.min, Vec2::new(full.width(), h));
                         ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.spectrum_view(ui));
+                        let grip = egui::Rect::from_min_size(egui::pos2(full.left(), strip.bottom()), Vec2::new(full.width(), 6.0));
+                        let r = ui.interact(grip, id, egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text("Drag to make the spectrum and waterfall taller or shorter");
+                        if r.dragged() {
+                            let nh = (h + r.drag_delta().y).clamp(60.0, max);
+                            ui.ctx().data_mut(|d| d.insert_persisted(id, nh));
+                        }
+                        if r.hovered() || r.dragged() {
+                            ui.painter().hline(grip.x_range(), grip.center().y, egui::Stroke::new(2.0, theme::ACCENT));
+                        }
                         top = strip.bottom() + 6.0;
                     }
                     self.tabs.rect = Some(egui::Rect::from_min_max(
