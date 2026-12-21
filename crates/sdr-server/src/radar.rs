@@ -10,7 +10,6 @@ use sdr_radar::{C, geometry::expected};
 use sdr_radar::pipeline::Waterfall;
 use sdr_radar::recording::{self, Sidecar};
 use sdr_radar::{Params, Pipeline};
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -200,20 +199,34 @@ fn read_adsb(path: &Path) -> Result<Vec<(Option<f64>, sdr_ch_adsb::Aircraft)>, S
             out.push((t, a));
         }
     }
+    // In time order (untimed lines first, in file order), for `Truth` to walk once.
+    out.sort_by(|a, b| a.0.unwrap_or(f64::NEG_INFINITY).total_cmp(&b.0.unwrap_or(f64::NEG_INFINITY)));
     Ok(out)
 }
 
-/// Each aircraft's latest state at time `t` (or its last state in an untimed log).
-fn aircraft_at(log: &[(Option<f64>, sdr_ch_adsb::Aircraft)], t: f64) -> Vec<&sdr_ch_adsb::Aircraft> {
-    let mut latest: HashMap<&str, &sdr_ch_adsb::Aircraft> = HashMap::new();
-    for (lt, a) in log {
-        if lt.is_none_or(|lt| lt <= t) && !a.gone {
-            latest.insert(&a.icao, a);
-        }
+/// Walks the ADS-B log once while the radar's time moves forward.
+struct Truth<'a> {
+    log: &'a [(Option<f64>, sdr_ch_adsb::Aircraft)],
+    next: usize,
+    latest: std::collections::BTreeMap<&'a str, &'a sdr_ch_adsb::Aircraft>,
+}
+
+impl<'a> Truth<'a> {
+    fn new(log: &'a [(Option<f64>, sdr_ch_adsb::Aircraft)]) -> Self {
+        Self { log, next: 0, latest: Default::default() }
     }
-    let mut v: Vec<_> = latest.into_values().collect();
-    v.sort_by(|a, b| a.icao.cmp(&b.icao));
-    v
+
+    /// Each aircraft's latest state at time `t` (or its last state in an untimed log), by ICAO
+    /// address; `t` must not go back.
+    fn at(&mut self, t: f64) -> Vec<&'a sdr_ch_adsb::Aircraft> {
+        while let Some((_, a)) = self.log.get(self.next).filter(|(lt, _)| lt.is_none_or(|lt| lt <= t)) {
+            if !a.gone {
+                self.latest.insert(&a.icao, a);
+            }
+            self.next += 1;
+        }
+        self.latest.values().copied().collect()
+    }
 }
 
 pub fn radar(a: &RadarArgs, stop: &AtomicBool) -> Result<(), String> {
@@ -251,6 +264,7 @@ fn run(a: &RadarArgs, stop: &AtomicBool, emit: &mut dyn FnMut(serde_json::Value)
         }
         None => Vec::new(),
     };
+    let mut truth_at = Truth::new(&adsb);
     if let Some(dir) = &a.out {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -282,7 +296,7 @@ fn run(a: &RadarArgs, stop: &AtomicBool, emit: &mut dyn FnMut(serde_json::Value)
             emit(serde_json::json!({ "kind": "track", "cpi": cpi, "t": t, "track": tr }));
         }
         let truth = match (a.tx, a.rx) {
-            (Some(tx), Some(rx)) => out.truth(tx, rx, aircraft_at(&adsb, t)),
+            (Some(tx), Some(rx)) => out.truth(tx, rx, truth_at.at(t)),
             _ => Vec::new(),
         };
         for tr in &truth {
@@ -420,9 +434,10 @@ mod tests {
             {\"kind\":\"level\",\"data\":{}}\nnot json\n").unwrap();
         let log = read_adsb(&p).unwrap();
         assert_eq!(log.len(), 2);
-        assert_eq!(aircraft_at(&log, 15.0)[0].lat, Some(55.0));
-        assert_eq!(aircraft_at(&log, 25.0)[0].lat, Some(55.1));
-        assert!(aircraft_at(&log, 5.0).is_empty());
+        let mut truth = Truth::new(&log);
+        assert!(truth.at(5.0).is_empty());
+        assert_eq!(truth.at(15.0)[0].lat, Some(55.0));
+        assert_eq!(truth.at(25.0)[0].lat, Some(55.1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
