@@ -61,8 +61,10 @@ pub(crate) struct Tx {
     pub text: String,
     pub to: Option<Picked>,
     running: Option<Running>,
-    /// Result of "Test connection".
+    /// Result of "Test connection", and the test still running (on its own thread: an address
+    /// that does not answer takes up to 2 s).
     test: Option<Result<String, String>>,
+    testing: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// VOX (no CAT to set the rig): the dial the user confirmed their rig is on, this session.
     vox_dial: Option<f64>,
 }
@@ -511,16 +513,24 @@ impl App {
                 egui::TextEdit::singleline(&mut p.rigctld).desired_width(150.0),
             )
             .on_hover_text("Address of rigctld, normally 127.0.0.1:4532");
-            // shortcut: tests on the UI thread (up to 2 s when the address does not answer); move to a thread if that annoys.
+            if let Some(r) = self.tx.testing.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                (self.tx.test, self.tx.testing) = (Some(r), None);
+            }
             if ui
-                .add_enabled(!p.vox, egui::Button::new("Test"))
+                .add_enabled(!p.vox && self.tx.testing.is_none(), egui::Button::new("Test"))
                 .on_hover_text("Read the rig's frequency and mode")
                 .clicked()
             {
-                self.tx.test =
-                    Some(sdr_rig::Rigctld::connect(&p.rigctld).and_then(|mut r| {
-                        Ok(format!("{} · {}", fmt_hz(r.frequency()?), r.mode()?))
-                    }));
+                let (tx, rx) = std::sync::mpsc::channel();
+                let (addr, ctx) = (p.rigctld.clone(), ui.ctx().clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(sdr_rig::Rigctld::connect(&addr).and_then(|mut r| Ok(format!("{} · {}", fmt_hz(r.frequency()?), r.mode()?))));
+                    ctx.request_repaint();
+                });
+                (self.tx.test, self.tx.testing) = (None, Some(rx));
+            }
+            if self.tx.testing.is_some() {
+                ui.spinner();
             }
         });
         match &self.tx.test {

@@ -250,7 +250,7 @@ The ones users will notice most:
 - [ ] Audio output fails if the sound card cannot run at the stream rate: no resampling (`adapters/audio`).
 - [ ] An open squelch on pure noise counts as speech for transcription (`adapters/stt/src/vad.rs`).
 - [ ] A trunked voice channel can show an error toast on a source switch (`crates/sdr-app/src/app.rs`).
-- [ ] Testing a rig address blocks the UI up to 2 s (`ui/transmit.rs`); marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`).
+- [ ] Marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`); a thread on the desktop, and the Web Worker (§ 4) in the browser.
 - [ ] `rustsdr remote` speaks http:// only (`sdr-server/src/remote.rs`).
 - [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread (`sdr-app/src/engine.rs`).
 
