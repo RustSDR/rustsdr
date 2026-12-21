@@ -13,6 +13,7 @@ mod tables;
 
 use fec::{Info, val};
 use std::f64::consts::{PI, TAU};
+use rustfft::num_complex::Complex64;
 use tables::*;
 
 pub use fec::{ambe2450, dstar, imbe, vd2};
@@ -393,36 +394,30 @@ fn ws(n: i64) -> f64 {
 
 /// 256-point real DFT (bins 0..=128) and its Hermitian inverse.
 struct Dft {
-    cos: [f64; 256],
-    sin: [f64; 256],
+    fwd: std::sync::Arc<dyn rustfft::Fft<f64>>,
+    inv: std::sync::Arc<dyn rustfft::Fft<f64>>,
 }
 
 impl Dft {
     fn new() -> Self {
-        Self {
-            cos: std::array::from_fn(|i| (TAU * i as f64 / 256.0).cos()),
-            sin: std::array::from_fn(|i| (TAU * i as f64 / 256.0).sin()),
-        }
+        let mut planner = rustfft::FftPlanner::new();
+        Self { fwd: planner.plan_fft_forward(256), inv: planner.plan_fft_inverse(256) }
     }
 
     fn forward(&self, x: &[f64; 256]) -> [(f64, f64); 129] {
-        std::array::from_fn(|k| {
-            x.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, &v)| {
-                let j = k * i % 256;
-                (re + v * self.cos[j], im - v * self.sin[j])
-            })
-        })
+        let mut v = x.map(|r| Complex64::new(r, 0.0));
+        self.fwd.process(&mut v);
+        std::array::from_fn(|k| (v[k].re, v[k].im))
     }
 
+    /// The real signal whose spectrum is `y` (bins 128..255 are the conjugates of 128..1).
     fn inverse(&self, y: &[(f64, f64); 129]) -> [f64; 256] {
-        std::array::from_fn(|i| {
-            let mut s = y[0].0 + y[128].0 * if i % 2 == 0 { 1.0 } else { -1.0 };
-            for (k, &(re, im)) in y.iter().enumerate().take(128).skip(1) {
-                let j = k * i % 256;
-                s += 2.0 * (re * self.cos[j] - im * self.sin[j]);
-            }
-            s / 256.0
-        })
+        let mut v: [Complex64; 256] = std::array::from_fn(|k| {
+            let (re, im) = y[k.min(256 - k)];
+            Complex64::new(re, if k > 128 { -im } else { im })
+        });
+        self.inv.process(&mut v);
+        v.map(|z| z.re / 256.0)
     }
 }
 

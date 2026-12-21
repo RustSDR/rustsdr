@@ -6003,6 +6003,9 @@ dependencies = [
 [[package]]
 name = "sdr-vocoder"
 version = "0.1.0"
+dependencies = [
+ "rustfft",
+]
 
 [[package]]
 name = "sdr-wifi"

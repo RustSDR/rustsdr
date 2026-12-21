@@ -372,3 +372,17 @@ fn tone_frames() {
         );
     }
 }
+
+#[test]
+fn dft_matches_its_definition_and_inverts() {
+    let x: [f64; 256] = std::array::from_fn(|i| ((i * 37 % 101) as f64 - 50.0) / 7.0);
+    let d = Dft::new();
+    let y = d.forward(&x);
+    for (k, &(re, im)) in y.iter().enumerate() {
+        let w = |i: usize| TAU * (k * i % 256) as f64 / 256.0;
+        let (dre, dim) = x.iter().enumerate().fold((0.0, 0.0), |(a, b), (i, &v)| (a + v * w(i).cos(), b - v * w(i).sin()));
+        assert!((re - dre).abs() < 1e-9 && (im - dim).abs() < 1e-9, "bin {k}");
+    }
+    let back = d.inverse(&y);
+    assert!(back.iter().zip(&x).all(|(a, b)| (a - b).abs() < 1e-9));
+}

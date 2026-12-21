@@ -219,7 +219,6 @@ Signal path, per sample or block:
 - [ ] DVB-T and DAB OFDM: trig per sample and per carrier, and new buffers per symbol; use phasors and scratch buffers.
 - [ ] Drone classifier LoRa search: reference chirps rebuilt per snippet and bandwidths searched that the signal's width rules out (`sdr-session/src/classify.rs`).
 - [ ] Selcall runs ZVEI1/2/3 and PZVEI on the same 70 ms windows; CTCSS runs 50 Goertzels at the IF rate instead of after decimation.
-- [ ] The MBE vocoder uses a direct 256-point DFT.
 
 ### Debt: `shortcut:` comments (168 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
