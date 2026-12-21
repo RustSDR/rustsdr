@@ -23,6 +23,16 @@ impl FileDevices {
     pub fn add_bytes(&self, name: &str, bytes: Vec<u8>) {
         self.memory.lock().unwrap().insert(name.to_string(), Arc::new(bytes));
     }
+
+    /// The names of the in-memory files.
+    pub fn names(&self) -> Vec<String> {
+        self.memory.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// Forgets an in-memory file; its bytes are freed once no open device still plays them.
+    pub fn remove(&self, name: &str) {
+        self.memory.lock().unwrap().remove(name);
+    }
 }
 
 pub fn register(reg: &mut Registry, devices: FileDevices) {

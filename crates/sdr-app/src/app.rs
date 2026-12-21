@@ -594,6 +594,12 @@ impl App {
         &self.rig.spectrum
     }
 
+    /// In-memory recordings (dropped files, marked boxes), for UI tests.
+    #[doc(hidden)]
+    pub fn memory_files(&self) -> Vec<String> {
+        self.files.names()
+    }
+
     /// Receiving state and view centre offset in Hz (for UI tests).
     #[doc(hidden)]
     pub fn running_and_view(&self) -> (bool, f64) {
@@ -2921,16 +2927,25 @@ impl App {
     /// Close a tab, which stops its engine and releases its device. The last tab goes back to the welcome screen.
     fn close_rig(&mut self, i: usize) {
         if self.rigs.len() == 1 {
+            self.free_marked(self.rig.device.clone());
             self.rig.engine.send(Command::CloseDevice);
             return;
         }
         if i == self.active {
             self.switch_to(if i > 0 { i - 1 } else { 1 });
         }
+        self.free_marked(self.rigs[i].as_ref().and_then(|r| r.device.clone()));
         self.rigs.remove(i);
         self.schedule.tab_closed(i);
         if self.active > i {
             self.active -= 1;
+        }
+    }
+
+    /// A recording opened from a marked box lives only in memory: closing its tab frees it.
+    fn free_marked(&self, dev: Option<sdr_core::DeviceInfo>) {
+        if let Some(d) = dev.filter(|d| d.driver == "file" && d.id.starts_with(crate::ui::mark::MARKED)) {
+            self.files.remove(d.id.split('?').next().unwrap_or_default());
         }
     }
 

@@ -17,6 +17,9 @@ const MAX_SAMPLES: usize = 16 << 20;
 /// The key to hold while dragging a box (Option on a Mac).
 pub(crate) const MARK_KEY: &str = if cfg!(target_os = "macos") { "Option + drag" } else { "Alt + drag" };
 
+/// How the in-memory recordings of marked boxes are named.
+pub(crate) const MARKED: &str = "Marked";
+
 pub(crate) struct RigMark {
     pub(crate) history: Arc<Mutex<IqHistory>>,
     /// The receiver to put on a recording opened from a box, once its sample rate is known.
@@ -167,14 +170,14 @@ impl App {
 
     /// Opens the box in a new tab as a repeating recording (the whole band, so any decoder can
     /// run on it) with a receiver on the marked signal.
-    // shortcut: the recording stays in memory until the app quits; free it when its tab closes if people mark a lot.
+    // Its bytes are freed when its tab closes (`free_marked`).
     fn mark_open(&mut self) {
         let Some(m) = self.rig.mark.marked.take() else { return };
         // 16-bit I/Q: half the size of f32 and finer than the 8 bits kept.
         let peak = m.slice.iq.iter().map(|z| z.re.abs().max(z.im.abs())).fold(1e-12f32, f32::max);
         let k = 32767.0 / peak;
         let bytes: Vec<u8> = m.slice.iq.iter().flat_map(|z| [((z.re * k) as i16).to_le_bytes(), ((z.im * k) as i16).to_le_bytes()]).flatten().collect();
-        let name = format!("Marked {} at {}", fmt_hz(m.centre()), crate::platform::local(crate::ui::decoders::unix_now()).format("%H:%M:%S"));
+        let name = format!("{MARKED} {} at {}", fmt_hz(m.centre()), crate::platform::local(crate::ui::decoders::unix_now()).format("%H:%M:%S"));
         self.files.add_bytes(&name, bytes);
         let mut s = self.selected_channel().map(|c| c.settings.clone()).unwrap_or_default();
         s.bandwidth_hz = m.width();

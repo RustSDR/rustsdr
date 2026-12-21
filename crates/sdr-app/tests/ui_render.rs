@@ -2030,6 +2030,13 @@ fn mark_a_signal_in_the_waterfall() {
         wait_until(&mut h, |h| h.query_all_by_label_contains("Marked ").count() > 0),
         "the recording tab did not open"
     );
+    // Closing its tab frees the recording.
+    assert!(h.state().memory_files().iter().any(|n| n.starts_with("Marked ")));
+    h.get_all_by_label("Close source").last().unwrap().click();
+    assert!(
+        wait_until(&mut h, |h| !h.state().memory_files().iter().any(|n| n.starts_with("Marked "))),
+        "the marked recording is still in memory"
+    );
 }
 
 /// The Decode tab's search narrows the decoder cards (by name, text or band), says when nothing
