@@ -136,15 +136,20 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 
 Build your own receiver from blocks, the way GNU Radio does, and run it on a receiver (🔀 Flowgraph in the rail).
 
-- **Blocks:** pick one in the palette on the left: Receiver IQ (the source), filters, AM and FM
-  demodulators, AGC, squelch, AFSK tones, math, clock recovery, binary slicer, NRZI, HDLC, Audio out,
-  Text out, and the Scope, Spectrum, Constellation and Eye probes.
+- **Blocks:** pick one in the palette on the left: Receiver IQ (the source); filters (low-pass, FFT
+  low-pass for long filters, RRC, IQ balance, Hilbert and more); AM, FM, PSK and FSK demodulators,
+  AGC (real and complex), squelch, AFSK tones; sync blocks (FLL band-edge, Symbol sync with Gardner
+  or Mueller-Müller, Costas loop for BPSK, QPSK and 8PSK); math; clock recovery, binary and PSK
+  slicers, NRZI, HDLC; Audio out, Text out; and the Scope, Spectrum, Constellation, Eye, Histogram
+  and Bit raster probes.
 - **Wiring:** drag from an output dot to an input dot. Dots are coloured by what flows: complex IQ,
   real samples, bits, or frames; only the same kind connects. Click an input dot to disconnect it.
   Drag a block to move it; Delete or 🗑 removes the selected one.
 - **Parameters:** click a block to change its parameters on the right.
-- **Examples ⏷:** an NFM receiver that plays its audio, and AFSK1200 packet radio that lists AX.25
-  and APRS frames as text. **Open** and **Save** keep a graph as a JSON file.
+- **Examples ⏷:** an NFM receiver that plays its audio, AFSK1200 packet radio that lists AX.25
+  and APRS frames as text, and "QPSK by hand", which demodulates an unknown QPSK signal step by step
+  (AGC, FLL, RRC, symbol sync, Costas) into a constellation, a histogram and a bit raster: set the
+  baud in the FLL, RRC and Symbol sync blocks to the signal's. **Open** and **Save** keep a graph as a JSON file.
 - **▶ Run on receiver:** the graph runs on the selected receiver's signal, as its decoder: another
   decoder on that radio stops, the receiver's own sound is muted, and dragging the receiver retunes
   the graph. While it runs, changes take effect at once. Probes draw inside their boxes, Text out

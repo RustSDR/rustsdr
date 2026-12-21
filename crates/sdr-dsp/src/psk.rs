@@ -1,16 +1,15 @@
 //! QPSK / OQPSK demodulator: root-raised-cosine matched filter, AGC, Gardner timing recovery
 //! with cubic interpolation, and a decision-directed Costas loop. Output is a soft-bit stream
-//! interleaved I, Q, I, Q … (for OQPSK each Q is taken half a symbol after its I).
+//! interleaved I, Q, I, Q … (for OQPSK each Q is taken half a symbol after its I). Used by the
+//! Meteor LRPT decoder and the flowgraph's PSK demod block.
 
+use crate::{Fir, rrc_taps};
 use num_complex::Complex32;
-use sdr_dsp::Fir;
 use std::f32::consts::TAU;
-
-use sdr_dsp::rrc_taps;
 
 /// Proportional and integral gains of a second-order loop with noise bandwidth `bn`
 /// (per update) and damping 0.707.
-fn loop_gains(bn: f32) -> (f32, f32) {
+pub fn loop_gains(bn: f32) -> (f32, f32) {
     let z = std::f32::consts::FRAC_1_SQRT_2;
     let th = bn / (z + 0.25 / z);
     let d = 1.0 + 2.0 * z * th + th * th;
@@ -138,14 +137,14 @@ impl Psk {
             }
             self.mid_next = !self.mid_next;
         }
-        let drop = (self.t as usize).saturating_sub(1);
+        let drop = (self.t as usize).saturating_sub(1).min(self.buf.len());
         self.buf.drain(..drop);
         self.t -= drop as f32;
     }
 }
 
 /// Catmull-Rom interpolation between p[1] and p[2].
-fn cubic(p: &[Complex32], mu: f32) -> Complex32 {
+pub fn cubic(p: &[Complex32], mu: f32) -> Complex32 {
     let (p0, p1, p2, p3) = (p[0], p[1], p[2], p[3]);
     p1 + (p2 - p0 + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3 + ((p1 - p2) * 3.0 + p3 - p0) * mu) * mu)
         * (0.5 * mu)

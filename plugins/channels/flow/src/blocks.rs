@@ -4,8 +4,12 @@ use crate::{BlockSpec, Buf, PortType};
 use num_complex::Complex32;
 use sdr_core::PluginEvent;
 use sdr_dsp::audio::{Agc, CarrierAgc, DcBlock, Deemphasis, FmDiscriminator};
+use sdr_dsp::filter::{ComplexAgc, FftFilter, Hilbert, IqBalance};
+use sdr_dsp::fsk::Fsk;
 use sdr_dsp::packet::{HdlcDeframer, Nrzi, ToneDiscriminator, ZeroCrossingClock};
-use sdr_dsp::{Decimator, Fir, Nco, Resampler, Spectrum};
+use sdr_dsp::psk::Psk;
+use sdr_dsp::sync::{Costas, FllBandEdge, SymbolSync, Ted};
+use sdr_dsp::{Decimator, Fir, Nco, Resampler, Spectrum, lowpass_taps, rrc_taps};
 use sdr_plugin_api::ChannelOutput;
 use serde_json::json;
 use std::collections::VecDeque;
@@ -58,7 +62,10 @@ const fn kind(
 }
 
 /// Palette groups in display order.
-pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Math", "Bits", "Output", "Probes"];
+pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Sync", "Math", "Bits", "Output", "Probes"];
+
+/// Constellation sizes of Costas and PSK slicer, in the order of their choices.
+const ORDERS: [u32; 3] = [2, 4, 8];
 
 pub const KINDS: &[Kind] = &[
     kind("iq_in", "Receiver IQ", "Source", "The receiver's IQ, centred on it, decimated to about this rate.", &[], &[Complex], &[num("rate_hz", "Rate (Hz)", 48_000.0, 1_000.0, 2_500_000.0)]),
@@ -66,18 +73,29 @@ pub const KINDS: &[Kind] = &[
     kind("low_pass", "Low-pass", "Filters", "Keeps ± the cutoff around the centre.", &[Complex], &[Complex], &[num("cutoff_hz", "Cutoff (Hz)", 5_000.0, 10.0, 1_250_000.0), num("taps", "Taps", 65.0, 9.0, 1023.0)]),
     kind("decimate", "Decimate", "Filters", "Low-pass, then keeps one sample in N.", &[Complex], &[Complex], &[num("factor", "Factor", 2.0, 1.0, 100.0)]),
     kind("resample", "Resample", "Filters", "Changes the rate of a real signal.", &[Real], &[Real], &[num("rate_hz", "Rate (Hz)", 48_000.0, 100.0, 1_000_000.0)]),
+    kind("fft_low_pass", "FFT low-pass", "Filters", "Low-pass by fast convolution (overlap-save), for long filters.", &[Complex], &[Complex], &[num("cutoff_hz", "Cutoff (Hz)", 5_000.0, 10.0, 1_250_000.0), num("taps", "Taps", 1023.0, 9.0, 16_383.0)]),
+    kind("rrc", "RRC filter", "Filters", "Root-raised-cosine matched filter for PSK.", &[Complex], &[Complex], &[num("baud", "Baud", 2_400.0, 1.0, 1_000_000.0), num("rolloff", "Roll-off", 0.35, 0.05, 1.0)]),
+    kind("iq_balance", "IQ balance", "Filters", "Removes the DC spike and the mirror images of an unbalanced receiver.", &[Complex], &[Complex], &[num("tau_ms", "Averaging (ms)", 200.0, 1.0, 10_000.0)]),
+    kind("hilbert", "Hilbert", "Filters", "Real signal to complex (analytic): a tone at +f stays only at +f.", &[Real], &[Complex], &[num("taps", "Taps", 65.0, 3.0, 1023.0)]),
     kind("dc_block", "DC block", "Filters", "Removes the steady part (an FM offset, an AM carrier).", &[Real], &[Real], &[num("cutoff_hz", "Cutoff (Hz)", 30.0, 0.1, 1_000.0)]),
     kind("deemphasis", "De-emphasis", "Filters", "FM de-emphasis: 50 µs in Europe, 75 µs in the Americas.", &[Real], &[Real], &[num("tau_us", "Time constant (µs)", 50.0, 1.0, 2_000.0)]),
     kind("am_demod", "AM demod", "Demod", "Envelope divided by the carrier: the modulation.", &[Complex], &[Real], &[]),
     kind("fm_demod", "FM demod", "Demod", "Quadrature discriminator; 1.0 out at the deviation.", &[Complex], &[Real], &[num("deviation_hz", "Deviation (Hz)", 5_000.0, 10.0, 200_000.0)]),
     kind("agc", "AGC", "Demod", "Keeps the level near the target.", &[Real], &[Real], &[num("attack_ms", "Attack (ms)", 2.0, 0.0, 1_000.0), num("decay_ms", "Decay (ms)", 300.0, 1.0, 10_000.0), num("target", "Target", 0.5, 0.01, 1.0)]),
+    kind("complex_agc", "Complex AGC", "Demod", "Keeps the magnitude of complex samples at the reference.", &[Complex], &[Complex], &[num("attack_ms", "Attack (ms)", 2.0, 0.01, 1_000.0), num("decay_ms", "Decay (ms)", 50.0, 0.1, 10_000.0), num("reference", "Reference", 1.0, 0.01, 10.0)]),
+    kind("psk_demod", "PSK demod", "Demod", "QPSK or OQPSK: RRC (roll-off 0.6), AGC, Gardner clock and Costas in one; soft bits I, Q, I, Q … out.", &[Complex], &[Real], &[num("baud", "Baud", 72_000.0, 1.0, 1_000_000.0), pick("mode", "Mode", &["qpsk", "oqpsk"])]),
+    kind("fsk_demod", "FSK demod", "Demod", "2-FSK centred on 0 Hz: discriminator, adaptive threshold and clock; 1 = the higher tone.", &[Complex], &[Bytes], &[num("baud", "Baud", 9_600.0, 1.0, 1_000_000.0), num("deviation_hz", "Deviation (Hz)", 4_800.0, 10.0, 500_000.0)]),
     kind("squelch", "Squelch", "Demod", "Passes the signal while its power is above the threshold, silence otherwise.", &[Complex], &[Complex], &[num("threshold_db", "Threshold (dBFS)", -60.0, -140.0, 0.0)]),
     kind("afsk_demod", "AFSK tones", "Demod", "Mark minus space tone strength over one bit (> 0 is mark).", &[Real], &[Real], &[num("mark_hz", "Mark (Hz)", 1_200.0, 10.0, 20_000.0), num("space_hz", "Space (Hz)", 2_200.0, 10.0, 20_000.0), num("baud", "Baud", 1_200.0, 1.0, 100_000.0)]),
+    kind("fll", "FLL band-edge", "Sync", "Pulls a PSK signal's centre to 0 Hz before the matched filter; put a complex AGC before it.", &[Complex], &[Complex], &[num("baud", "Baud", 2_400.0, 1.0, 1_000_000.0), num("rolloff", "Roll-off", 0.35, 0.05, 1.0), num("taps", "Taps", 45.0, 5.0, 511.0), num("loop_bw", "Loop bandwidth", 0.004, 0.0001, 0.1)]),
+    kind("symbol_sync", "Symbol sync", "Sync", "One sample per symbol at the symbol centres (Gardner, or Mueller-Müller after the carrier is locked).", &[Complex], &[Complex], &[num("baud", "Baud", 2_400.0, 1.0, 1_000_000.0), pick("ted", "Detector", &["gardner", "mueller-muller"]), num("loop_bw", "Loop bandwidth", 0.01, 0.0005, 0.2)]),
+    kind("costas", "Costas loop", "Sync", "Locks the carrier of PSK symbols: BPSK on the I axis, QPSK on the diagonals.", &[Complex], &[Complex], &[pick("order", "Type", &["bpsk", "qpsk", "8psk"]), num("loop_bw", "Loop bandwidth", 0.0628, 0.001, 0.5)]),
     kind("complex_to", "Complex to real", "Math", "One part of each complex sample.", &[Complex], &[Real], &[pick("part", "Part", &["magnitude", "phase", "real", "imaginary", "power"])]),
     kind("math", "Math", "Math", "Each sample times, plus, or the absolute value.", &[Real], &[Real], &[pick("op", "Operation", &["multiply", "add", "absolute"]), num("value", "Value", 1.0, -1e6, 1e6)]),
     kind("moving_average", "Moving average", "Math", "Mean of the last N samples.", &[Real], &[Real], &[num("length", "Length", 8.0, 1.0, 4_096.0)]),
     kind("clock_recovery", "Clock recovery", "Bits", "One sample per symbol, timed from the zero crossings.", &[Real], &[Real], &[num("baud", "Baud", 1_200.0, 1.0, 100_000.0)]),
     kind("slicer", "Binary slicer", "Bits", "1 above zero, 0 below.", &[Real], &[Bytes], &[]),
+    kind("psk_slicer", "PSK slicer", "Bits", "Each symbol to its bits: BPSK 1, QPSK 2 (I then Q, 1 above zero), 8PSK 3 (Gray).", &[Complex], &[Bytes], &[pick("order", "Type", &["bpsk", "qpsk", "8psk"])]),
     kind("nrzi", "NRZI decode", "Bits", "No change = 1, a change = 0.", &[Bytes], &[Bytes], &[]),
     kind("hdlc", "HDLC deframe", "Bits", "Flags, bit unstuffing and the CRC-16 check; frames out.", &[Bytes], &[Packets], &[]),
     kind("audio_out", "Audio out", "Output", "Plays the signal (one per graph).", &[Real], &[], &[num("volume", "Volume", 1.0, 0.0, 4.0)]),
@@ -86,6 +104,8 @@ pub const KINDS: &[Kind] = &[
     kind("spectrum", "Spectrum", "Probes", "Power against frequency.", &[Complex], &[], &[]),
     kind("constellation", "Constellation", "Probes", "I against Q.", &[Complex], &[], &[]),
     kind("eye", "Eye", "Probes", "Two-symbol traces on top of each other.", &[Real], &[], &[num("baud", "Baud", 1_200.0, 1.0, 100_000.0)]),
+    kind("histogram", "Histogram", "Probes", "How often each value occurs: two peaks for clean binary symbols.", &[Real], &[], &[]),
+    kind("bit_raster", "Bit raster", "Probes", "Bits as a picture, a set number per row: repeating frames show as stripes.", &[Bytes], &[], &[num("width", "Bits per row", 64.0, 8.0, 512.0)]),
 ];
 
 pub fn kind_of(id: &str) -> Option<&'static Kind> {
@@ -119,6 +139,43 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
             let to = n("rate_hz").max(1.0);
             (Box::new(Resample(Resampler::new(rate, to))), to)
         }
+        "fft_low_pass" => {
+            let taps = (n("taps") as usize).clamp(9, 16_383) | 1;
+            let t: Vec<Complex32> = lowpass_taps(taps, (n("cutoff_hz") / rate).min(0.5)).into_iter().map(|t| Complex32::new(t, 0.0)).collect();
+            (Box::new(FftLowPass(FftFilter::new(&t))), rate)
+        }
+        "rrc" => {
+            let t = rrc_taps((rate / n("baud").max(1.0)) as f32, n("rolloff") as f32, 6.0);
+            (Box::new(LowPass(Fir::new(t.into_iter().map(|t| Complex32::new(t, 0.0)).collect()))), rate)
+        }
+        "iq_balance" => (Box::new(InPlaceC(Box::new(IqBalance::new((n("tau_ms") * 1e-3 * rate) as f32)))), rate),
+        "hilbert" => (Box::new(HilbertBlock(Hilbert::new(n("taps") as usize))), rate),
+        "complex_agc" => {
+            let per = |ms: f64| (1.0 / (ms * 1e-3 * rate).max(1.0)) as f32;
+            (Box::new(InPlaceC(Box::new(ComplexAgc::new(per(n("attack_ms")), per(n("decay_ms")), n("reference") as f32)))), rate)
+        }
+        "psk_demod" => {
+            let baud = n("baud").clamp(1.0, rate / 2.0);
+            (Box::new(PskDemod(Psk::new(rate, baud, spec.choice("mode") == 1))), 2.0 * baud)
+        }
+        "fsk_demod" => {
+            let baud = n("baud").clamp(1.0, rate / 2.0);
+            (Box::new(FskDemod(Fsk::new(rate, 0.0, baud, n("deviation_hz").max(1.0)))), baud)
+        }
+        "fll" => {
+            let f = FllBandEdge::new((rate / n("baud").max(1.0)) as f32, n("rolloff") as f32, n("taps") as usize, n("loop_bw") as f32);
+            (Box::new(InPlaceC(Box::new(f))), rate)
+        }
+        "symbol_sync" => {
+            let baud = n("baud").clamp(1.0, rate / 1.5);
+            let ted = if spec.choice("ted") == 1 { Ted::MuellerMuller } else { Ted::Gardner };
+            (Box::new(Sync(SymbolSync::new((rate / baud) as f32, ted, n("loop_bw") as f32))), baud)
+        }
+        "costas" => (Box::new(InPlaceC(Box::new(Costas::new(ORDERS[spec.choice("order")], n("loop_bw") as f32)))), rate),
+        "psk_slicer" => {
+            let order = spec.choice("order");
+            (Box::new(PskSlicer(order)), rate * (order + 1) as f64)
+        }
         "dc_block" => (Box::new(RealOp(Box::new(DcBlock::new(rate, n("cutoff_hz"))))), rate),
         "deemphasis" => (Box::new(RealOp(Box::new(Deemphasis::new(rate, n("tau_us") * 1e-6)))), rate),
         "agc" => {
@@ -147,7 +204,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
         "hdlc" => (Box::new(Hdlc(HdlcDeframer::default())), rate),
         "audio_out" => (Box::new(AudioOut(Resampler::new(rate, AUDIO_RATE), n("volume") as f32, Vec::new())), rate),
         "text_out" => (Box::new(TextOut { id, format: spec.choice("format") }), rate),
-        "scope" | "eye" | "constellation" | "spectrum" => {
+        "scope" | "eye" | "constellation" | "spectrum" | "histogram" | "bit_raster" => {
             let probe = Probe {
                 id,
                 kind: kind_of(&spec.kind).map_or("", |k| k.id),
@@ -159,6 +216,8 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
                 spectrum: (spec.kind == "spectrum").then(|| Spectrum::new(512, 512)),
                 last: None,
                 sps: rate / n("baud").max(1.0),
+                bits: VecDeque::new(),
+                width: (n("width") as usize).clamp(8, 512),
             };
             (Box::new(probe), rate)
         }
@@ -229,6 +288,88 @@ impl Block for RealOp {
     fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
         outs[0].r.extend_from_slice(&ins[0].r);
         self.0.run(&mut outs[0].r);
+    }
+}
+
+/// An in-place complex block from `sdr-dsp`.
+trait InPlaceComplex: Send {
+    fn run(&mut self, buf: &mut [Complex32]);
+}
+macro_rules! in_place_complex {
+    ($($t:ty),*) => {$(
+        impl InPlaceComplex for $t {
+            fn run(&mut self, buf: &mut [Complex32]) {
+                self.process(buf)
+            }
+        }
+    )*};
+}
+in_place_complex!(IqBalance, ComplexAgc, FllBandEdge, Costas);
+
+struct InPlaceC(Box<dyn InPlaceComplex>);
+impl Block for InPlaceC {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        outs[0].c.extend_from_slice(&ins[0].c);
+        self.0.run(&mut outs[0].c);
+    }
+}
+
+struct FftLowPass(FftFilter);
+impl Block for FftLowPass {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        self.0.process(&ins[0].c, &mut outs[0].c);
+    }
+}
+
+struct HilbertBlock(Hilbert);
+impl Block for HilbertBlock {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        self.0.process(&ins[0].r, &mut outs[0].c);
+    }
+}
+
+struct PskDemod(Psk);
+impl Block for PskDemod {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        self.0.process(&ins[0].c, &mut outs[0].r);
+    }
+}
+
+struct FskDemod(Fsk);
+impl Block for FskDemod {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        let out = &mut outs[0].b;
+        self.0.process(&ins[0].c, |s| {
+            out.push(u8::from(s));
+            false
+        });
+    }
+}
+
+struct Sync(SymbolSync);
+impl Block for Sync {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        self.0.process(&ins[0].c, &mut outs[0].c);
+    }
+}
+
+/// Index into `ORDERS`: 0 BPSK, 1 QPSK, 2 8PSK.
+struct PskSlicer(usize);
+impl Block for PskSlicer {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        let out = &mut outs[0].b;
+        for s in &ins[0].c {
+            match self.0 {
+                0 => out.push(u8::from(s.re > 0.0)),
+                1 => out.extend([u8::from(s.re > 0.0), u8::from(s.im > 0.0)]),
+                _ => {
+                    // Costas locks 8PSK at odd multiples of 22.5°: sector k, Gray-coded, MSB first.
+                    let k = (s.arg().rem_euclid(std::f32::consts::TAU) / (std::f32::consts::PI / 4.0)) as u8 & 7;
+                    let g = k ^ (k >> 1);
+                    out.extend([g >> 2 & 1, g >> 1 & 1, g & 1]);
+                }
+            }
+        }
     }
 }
 
@@ -376,7 +517,9 @@ impl Block for TextOut {
     }
 }
 
-/// Scope, Eye, Constellation and Spectrum: `flow_probe` events, at most 15 a second.
+/// Scope, Eye, Constellation, Spectrum, Histogram and Bit raster: `flow_probe` events, at most 15
+/// a second. A histogram sends 64 counts over ± `range`; a bit raster its last bits, in whole rows
+/// of `width`.
 struct Probe {
     id: String,
     kind: &'static str,
@@ -388,34 +531,46 @@ struct Probe {
     spectrum: Option<Spectrum>,
     last: Option<Vec<f32>>,
     sps: f64,
+    bits: VecDeque<u8>,
+    width: usize,
 }
 impl Block for Probe {
     fn work(&mut self, _: &[Complex32], ins: &[&Buf], _: &mut [Buf], out: &mut ChannelOutput) {
-        let (r, c) = (&ins[0].r, &ins[0].c);
+        let (r, c, b) = (&ins[0].r, &ins[0].c, &ins[0].b);
         if let Some(s) = &mut self.spectrum {
             if let Some(f) = s.push(c) {
                 self.last = Some(f);
             }
         } else {
-            let keep = |q: &mut VecDeque<_>| q.drain(..q.len().saturating_sub(PROBE_POINTS)).for_each(drop);
+            fn keep<T>(q: &mut VecDeque<T>) {
+                q.drain(..q.len().saturating_sub(PROBE_POINTS)).for_each(drop);
+            }
             self.real.extend(r.iter().copied());
             keep(&mut self.real);
             let n = if self.kind == "constellation" { PROBE_POINTS / 2 } else { PROBE_POINTS };
             self.iq.extend(c.iter().copied());
             self.iq.drain(..self.iq.len().saturating_sub(n)).for_each(drop);
+            self.bits.extend(b.iter().copied());
+            keep(&mut self.bits);
         }
-        self.count += r.len() + c.len();
+        self.count += r.len() + c.len() + b.len();
         if self.count < self.every {
             return;
         }
         self.count = 0;
         let round = |v: f32| (v * 1e4).round() / 1e4;
+        let peak = self.real.iter().fold(1e-9f32, |m, v| m.max(v.abs()));
         let points = match self.kind {
             "spectrum" => match self.last.take() {
                 Some(f) => json!(f.iter().map(|&v| round(v)).collect::<Vec<_>>()),
                 None => return,
             },
             "constellation" => json!(self.iq.iter().map(|s| [round(s.re), round(s.im)]).collect::<Vec<_>>()),
+            "histogram" => json!(histogram(self.real.make_contiguous(), peak)),
+            "bit_raster" => {
+                let skip = self.bits.len() % self.width;
+                json!(self.bits.iter().skip(skip).copied().collect::<Vec<_>>())
+            }
             _ => json!(self.real.iter().map(|&v| round(v)).collect::<Vec<_>>()),
         };
         if points.as_array().is_some_and(|a| a.is_empty()) {
@@ -424,7 +579,16 @@ impl Block for Probe {
         out.events.push(PluginEvent {
             source: 0,
             kind: "flow_probe".into(),
-            payload: json!({ "block": self.id, "probe": self.kind, "rate": self.rate, "sps": self.sps, "points": points }),
+            payload: json!({ "block": self.id, "probe": self.kind, "rate": self.rate, "sps": self.sps, "width": self.width, "range": round(peak), "points": points }),
         });
     }
+}
+
+/// Counts in 64 bins over ± `peak`.
+fn histogram(x: &[f32], peak: f32) -> Vec<u32> {
+    let mut h = vec![0; 64];
+    for v in x {
+        h[(((v / peak + 1.0) * 32.0) as usize).min(63)] += 1;
+    }
+    h
 }

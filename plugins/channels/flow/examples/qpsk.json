@@ -1,0 +1,29 @@
+{
+  "blocks": [
+    { "id": "iq", "kind": "iq_in", "params": { "rate_hz": 48000 }, "pos": [10, 20] },
+    { "id": "agc", "kind": "complex_agc", "params": { "attack_ms": 2, "decay_ms": 50, "reference": 1 }, "pos": [165, 20] },
+    { "id": "fll", "kind": "fll", "params": { "baud": 4800, "rolloff": 0.35, "taps": 45, "loop_bw": 0.004 }, "pos": [320, 20] },
+    { "id": "rrc", "kind": "rrc", "params": { "baud": 4800, "rolloff": 0.35 }, "pos": [10, 100] },
+    { "id": "sync", "kind": "symbol_sync", "params": { "baud": 4800, "ted": "gardner", "loop_bw": 0.01 }, "pos": [165, 100] },
+    { "id": "costas", "kind": "costas", "params": { "order": "qpsk", "loop_bw": 0.0628 }, "pos": [320, 100] },
+    { "id": "slicer", "kind": "psk_slicer", "params": { "order": "qpsk" }, "pos": [10, 180] },
+    { "id": "real", "kind": "complex_to", "params": { "part": "real" }, "pos": [165, 180] },
+    { "id": "spectrum", "kind": "spectrum", "params": {}, "pos": [10, 260] },
+    { "id": "constellation", "kind": "constellation", "params": {}, "pos": [200, 260] },
+    { "id": "histogram", "kind": "histogram", "params": {}, "pos": [390, 260] },
+    { "id": "raster", "kind": "bit_raster", "params": { "width": 64 }, "pos": [390, 120] }
+  ],
+  "edges": [
+    ["iq", 0, "agc", 0],
+    ["agc", 0, "fll", 0],
+    ["fll", 0, "rrc", 0],
+    ["rrc", 0, "sync", 0],
+    ["sync", 0, "costas", 0],
+    ["costas", 0, "slicer", 0],
+    ["costas", 0, "real", 0],
+    ["iq", 0, "spectrum", 0],
+    ["costas", 0, "constellation", 0],
+    ["real", 0, "histogram", 0],
+    ["slicer", 0, "raster", 0]
+  ]
+}

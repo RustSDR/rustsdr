@@ -12,4 +12,6 @@ sdr-core.workspace = true
 sdr-dsp.workspace = true
 sdr-plugin-api.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
 sdr-ch-packets = { path = "../packets" }

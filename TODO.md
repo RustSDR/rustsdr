@@ -120,7 +120,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
 
 ### Flowgraph (design and order in docs/specs/flowgraph.md)
-- [ ] Sync and demod blocks: the `wxsat` PSK and `packets` FSK demodulators into `sdr-dsp`; Costas, Symbol sync, FLL band-edge, complex AGC, IQ balance, Hilbert, FFT filter; Histogram and Bit-raster probes.
 - [ ] SigDigger estimators and inspectors: FAC and nonlinear baud estimators, x²/x⁴/x⁸ and cyclostationary spectra (also in the analyser); "Inspect in flowgraph" with CMA equaliser and symbol recorder.
 - [ ] Bits and FEC blocks: access-code correlator, descramblers, pack/unpack, differential decoding, Viterbi, Reed-Solomon, CRC-16/32, IL2P, Wpcr, Burst to PDU.
 - [ ] .grc import: YAML reader, id mapping table, parameter expression evaluator, placeholder report.

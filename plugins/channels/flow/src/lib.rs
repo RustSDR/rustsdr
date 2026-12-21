@@ -5,7 +5,7 @@
 //! - Ports are typed: complex samples, real samples, bytes (one bit per byte) and packets (frames).
 //! - The graph is checked when built (kinds, port types, every input wired once, no loops) and its
 //!   blocks run once per IQ block in a fixed (topological) order. Loops that need feedback (clock
-//!   recovery, AGC) live inside a block.
+//!   recovery, AGC, Costas, FLL) live inside a block.
 //! - Changing only parameters rebuilds just the changed blocks; changing the wiring rebuilds all.
 //!
 //! Emits `flow_text` `{block, text}` from Text out and `flow_probe` `{block, probe, rate, sps,
@@ -90,6 +90,7 @@ pub fn examples() -> Vec<(&'static str, Graph)> {
     [
         ("NFM receiver to audio", include_str!("../examples/nfm.json")),
         ("AFSK1200 packet (AX.25/APRS) to text", include_str!("../examples/afsk1200.json")),
+        ("QPSK by hand: FLL, AGC, RRC, symbol sync, Costas", include_str!("../examples/qpsk.json")),
     ]
     .into_iter()
     .filter_map(|(name, json)| Some((name, serde_json::from_str(json).ok()?)))

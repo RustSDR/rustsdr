@@ -7,7 +7,7 @@
 //! The 80k deinterleaver is ported from meteor_decode `deinterleave/deinterleave.c` (MIT,
 //! © dbdexter-dev).
 
-use crate::demod::Psk;
+use sdr_dsp::psk::Psk;
 use crate::fec::{self, ASM, Rs, Viterbi};
 use crate::jpeg;
 use num_complex::Complex32;

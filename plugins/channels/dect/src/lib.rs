@@ -9,12 +9,12 @@
 //! broadcast and system information only. Base identities (RFPI) are never put in an event; each
 //! becomes a keyed hash whose key is new for every receiver.
 //!
-//! The 2-FSK receiver is the shared one from `sdr-ch-packets`.
+//! The 2-FSK receiver is the shared one in `sdr-dsp` (`fsk::Fsk`).
 
 pub mod mac;
 
 use mac::Tail;
-use sdr_ch_packets::phy::Fsk;
+use sdr_dsp::fsk::Fsk;
 use sdr_core::{Complex32, Error, PluginEvent, Result};
 use sdr_dsp::{Decimator, Nco};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};

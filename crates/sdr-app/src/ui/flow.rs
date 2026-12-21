@@ -367,7 +367,7 @@ impl App {
 }
 
 /// A probe's last update drawn into `r`: scope and spectrum as lines, constellation as dots, eye
-/// as two-symbol traces on top of each other.
+/// as two-symbol traces on top of each other, histogram as bars, bit raster as rows of lit cells.
 fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
     p.rect_filled(r, 2.0, theme::BG);
     let Some(v) = v else {
@@ -394,6 +394,25 @@ fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
             let s = r.height().min(r.width()) / 2.0 / peak;
             for (i, q) in iq {
                 p.circle_filled(r.center() + vec2(i * s, -q * s), 1.0, theme::GOOD);
+            }
+        }
+        Some("histogram") => {
+            let top = nums.iter().fold(1.0f32, |m, &v| m.max(v));
+            let w = r.width() / nums.len().max(1) as f32;
+            for (i, &v) in nums.iter().enumerate() {
+                let x = r.left() + w * i as f32;
+                p.rect_filled(Rect::from_min_max(pos2(x, r.bottom() - r.height() * v / top), pos2(x + w, r.bottom())), 0.0, theme::GOOD);
+            }
+        }
+        Some("bit_raster") => {
+            let width = v["width"].as_u64().unwrap_or(64).max(1) as usize;
+            let rows = nums.len().div_ceil(width).max(1);
+            let cell = vec2(r.width() / width as f32, r.height() / rows as f32);
+            for (i, &b) in nums.iter().enumerate() {
+                if b > 0.0 {
+                    let at = r.min + vec2(cell.x * (i % width) as f32, cell.y * (i / width) as f32);
+                    p.rect_filled(Rect::from_min_size(at, cell), 0.0, theme::GOOD);
+                }
             }
         }
         Some("eye") => {

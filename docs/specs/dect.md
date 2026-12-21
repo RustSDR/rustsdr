@@ -10,7 +10,7 @@
   All free from etsi.org.
 
 ## Implementation status
-- **Implemented in:** `plugins/channels/dect/src/lib.rs` (receiver, bearers, slots, events) and `plugins/channels/dect/src/mac.rs` (S-field sync words, R-CRC, A-field header, NT/QT/MT tails, capabilities). The 2-FSK demodulator is the shared one from `sdr-ch-packets` (`phy::Fsk`).
+- **Implemented in:** `plugins/channels/dect/src/lib.rs` (receiver, bearers, slots, events) and `plugins/channels/dect/src/mac.rs` (S-field sync words, R-CRC, A-field header, NT/QT/MT tails, capabilities). The 2-FSK demodulator is the shared one in `sdr-dsp` (`fsk::Fsk`).
 - **Done:** every part of "Behaviour": physical layer, A-field and R-CRC, NT, QT (static system information and fixed part capabilities), MT encryption control, bearers, slots, handset count, encryption state, plugin settings and both events.
 - **Not implemented (on purpose, see Scope):** B-field, CT, PT, handset identities, any decryption.
 - **Tests:** `mac.rs`: `crc_round_trip_and_single_errors`, `header_and_identity`, `system_information`, `capabilities_and_gap`, `encryption_control`; `lib.rs`: `hunt_tells_base_from_handset`, `base_in_a_call_on_one_carrier`, `band_preset_finds_the_carrier`, `whole_band_at_20_msps`, `conformance`. All on synthetic GFSK bursts.

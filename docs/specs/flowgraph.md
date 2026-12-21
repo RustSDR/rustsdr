@@ -6,11 +6,16 @@ receiver's IQ. Receive-only.
 ## Implementation status
 - **Implemented in:** `plugins/channels/flow` (engine, blocks, examples), `crates/sdr-dsp/src/packet.rs`
   (AFSK tones, zero-crossing clock, NRZI, HDLC, shared with `plugins/channels/aprs`),
-  `crates/sdr-app/src/ui/flow.rs` (the tab).
-- **Done:** build steps 1 and 2 below, with the Scope, Spectrum, Constellation and Eye probes.
+  `crates/sdr-dsp/src/{psk,fsk}.rs` (the Meteor PSK and 2-FSK demodulators, shared with `wxsat` and
+  `packets`), `crates/sdr-dsp/src/{sync,filter}.rs` (Costas, Symbol sync, FLL band-edge, complex AGC,
+  IQ balance, Hilbert, FFT filter), `crates/sdr-app/src/ui/flow.rs` (the tab).
+- **Done:** build steps 1, 2 and 3 below, with the Scope, Spectrum, Constellation, Eye, Histogram
+  and Bit raster probes.
 - **Tests:** `sdr-ch-flow` `conformance`, `runs_in_topological_order`, `rejects_bad_graphs`,
   `two_block_chain`, `afsk1200_example_decodes_the_aprs_test_frame`, `nfm_example_plays_audio`,
-  `settings_round_trip_and_live_parameters`; `sdr-dsp` `packet::tests`; `sdr-app --test ui_render`
+  `settings_round_trip_and_live_parameters`, `qpsk_example_locks_on_a_synthetic_signal`,
+  `demod_and_filter_blocks_run_in_a_graph`; `sdr-dsp` `packet::tests`, `sync::tests`,
+  `filter::tests`, `fsk::tests`; `sdr-app --test ui_render`
   `flowgraph_runs_the_nfm_example_on_the_demo`.
 - **Deviations:** the Number probe of the first version became an Eye probe. No v1 block has two
   inputs, so the engine does not yet line up inputs of different lengths. One Audio out per graph.
@@ -62,7 +67,7 @@ rustradio's MIT code is a good source to port blocks from where RustSDR has none
   (a block's output rate is a function of its input rate and parameters).
 - **Run:** once per IQ block every block runs once, in that order. Each output is a buffer the
   blocks after it read; an output may feed several inputs.
-- **Feedback** (clock recovery, AGC, later Costas) lives inside a block, as in GNU Radio.
+- **Feedback** (clock recovery, AGC, Costas, FLL) lives inside a block, as in GNU Radio.
 - **Changes:** with the same blocks and wiring only blocks whose parameters changed are rebuilt (the
   others keep their state); if that changes a rate, or the wiring changed, the whole graph is rebuilt.
 - **No stream tags** in this version.
@@ -75,8 +80,9 @@ rustradio's MIT code is a good source to port blocks from where RustSDR has none
   receiver's own sound.
 - **Text out** turns each frame into a `flow_text` event `{block, text}`: AX.25 as
   `FROM>TO,PATH:info`, hex, or plain text.
-- **Probes** send `flow_probe` events `{block, probe, rate, sps, points}`: at most 15 a second, at
-  most 1024 points each (counted in samples, so it holds for any rate).
+- **Probes** send `flow_probe` events `{block, probe, rate, sps, width, range, points}`: at most 15
+  a second, at most 1024 points each (counted in samples, so it holds for any rate). A histogram's
+  points are 64 counts over ± `range`; a bit raster's are its last bits in whole rows of `width`.
 
 ## Blocks in the first version
 
@@ -93,6 +99,28 @@ rustradio's MIT code is a good source to port blocks from where RustSDR has none
 The AFSK tones, clock, NRZI and HDLC code came out of the APRS decoder into `sdr_dsp::packet`; the
 APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly what it decodes.
 
+## Blocks added in step 3
+
+| Group | Block | Wraps |
+|---|---|---|
+| Filters | FFT low-pass, RRC filter, IQ balance, Hilbert | `filter::{FftFilter, IqBalance, Hilbert}`, `Fir` + `rrc_taps` |
+| Demod | Complex AGC, PSK demod (QPSK/OQPSK), FSK demod | `filter::ComplexAgc`, `psk::Psk`, `fsk::Fsk` |
+| Sync | FLL band-edge, Symbol sync (Gardner, Mueller-Müller), Costas loop (BPSK, QPSK, 8PSK) | `sync::{FllBandEdge, SymbolSync, Costas}` |
+| Bits | PSK slicer (1, 2 or 3 bits a symbol; 8PSK Gray-coded) | — |
+| Probes | Histogram, Bit raster | — |
+
+- The PSK demodulator of the Meteor LRPT decoder and the 2-FSK receiver of the BLE, wM-Bus and
+  Zigbee decoders moved into `sdr_dsp::psk` and `sdr_dsp::fsk`; the decoders run on the moved code.
+- Costas, FLL band-edge and the timing error formulas are ported from GNU Radio; complex AGC, IQ
+  balance, Hilbert and the FFT filter from rustradio (see THIRD_PARTY.md). The FFT filter uses
+  overlap-save and gives the same output as the direct FIR.
+- The FLL's error grows with the signal's power, so it goes after a complex AGC. The Costas loop
+  locks BPSK on the I axis, QPSK on the diagonals and 8PSK at odd multiples of 22.5°.
+- **"QPSK by hand"** example: Receiver IQ ➡ Complex AGC ➡ FLL ➡ RRC ➡ Symbol sync ➡ Costas ➡
+  PSK slicer ➡ Bit raster, with Spectrum, Constellation and Histogram probes. It locks on a weak
+  RRC-shaped QPSK signal 700 Hz off with noise and gives back the sent bits (up to the Costas loop's
+  quarter-turn ambiguity).
+
 ## Receive-only
 
 - The palette has no modulators and no radio sinks; the engine has no transmit path.
@@ -107,7 +135,8 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
 - Drag a block to move it; drag from an output dot to an input dot to connect (a new edge replaces
   the old one into that input); click an input dot to disconnect; Delete or 🗑 removes a block.
 - Probes draw inside their own box.
-- Examples ⏷ (NFM receiver to audio; AFSK1200 packet to text), Open and Save (JSON), New.
+- Examples ⏷ (NFM receiver to audio; AFSK1200 packet to text; QPSK by hand), Open and Save (JSON),
+  New.
 - ▶ Run on receiver attaches the graph to the selected receiver; dragging the receiver retunes it.
   While it runs, every change is sent to the plugin.
 
@@ -119,7 +148,7 @@ Each step is usable on its own.
 3. **Sync and demod blocks:** move the PSK demodulator (Costas + Gardner) of `wxsat` and the FSK
    demodulator of `packets` into `sdr-dsp`; add Costas, Symbol sync and FLL band-edge (from GNU
    Radio), complex AGC, IQ balance, Hilbert and FFT filter (from rustradio), and the Histogram and
-   Bit-raster probes. With these a user can demodulate an unknown PSK or FSK signal by hand.
+   Bit-raster probes. With these a user can demodulate an unknown PSK or FSK signal by hand. Done.
 4. **SigDigger estimators and inspectors:** FAC and nonlinear baud estimators and the x²/x⁴/x⁸ and
    cyclostationary spectrum sources (suscan), also in the analyser so Identify says "QPSK at 2400 Bd";
    "Inspect in flowgraph" opens PSK/FSK/ASK inspector graphs pre-filled, with a CMA equaliser
