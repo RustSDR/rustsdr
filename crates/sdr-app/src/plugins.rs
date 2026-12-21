@@ -54,3 +54,8 @@ pub fn registry(files: FileDevices) -> Registry {
 pub fn has_channel(id: &str) -> bool {
     registry(Default::default()).rx_channel(id).is_some()
 }
+
+/// The lowest IQ rate a channel plugin accepts (0 if there is none with this id).
+pub fn min_rate(id: &str) -> f64 {
+    registry(Default::default()).rx_channel(id).map_or(0.0, |p| p.descriptor().min_sample_rate)
+}

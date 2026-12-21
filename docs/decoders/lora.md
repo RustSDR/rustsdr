@@ -52,7 +52,7 @@ There is no scan for LoRa yet. Hopping between the EU 868 MHz channels is planne
 - Wait. Nodes may be quiet for many minutes.
 - Lower the gain if the 868 MHz band is crowded with strong nearby devices (smart meters, alarms).
 - If frames are listed but messages are not, they are encrypted: add the channel's key (see Channel keys).
-- Check that nodes near you use the default settings; groups with custom settings cannot be heard with the presets.
+- Check that nodes near you use the default settings. For a group with custom settings, add a band to your own `decoder-bands.json` with its frequency, `bandwidth_hz` and `settings` such as `{"preset": null, "sf": 8, "bw_hz": 62500, "sync_word": 18}` (see docs/config.md).
 
 ## Legal and privacy
 

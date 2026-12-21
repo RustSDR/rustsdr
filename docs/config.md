@@ -14,7 +14,7 @@ settings folder). `sdr_catalog::load` merges the two by key.
 |---|---|---|
 | `monitor-bands.json` | 📶 Band monitor: band presets (*Listen with* Radio) | `group`, `name`, `lo_hz`, `hi_hz`, `channel_hz`, `kind` (a signal-kind name) |
 | `signal-kinds.json` | 📶 Band monitor: "Signals that count" | `name`, `about`, `min_hz`, `max_hz` (absent: no upper limit), widths measured 8 dB below the peak |
-| `decoder-bands.json` | Decode tab: where each decoder card can listen | `decoder` (the card's id; your entry replaces that card's whole list), `bands`: `label`, `hz`, `about`, `preset` (plugin preset, absent: its defaults) |
+| `decoder-bands.json` | Decode tab: where each decoder card can listen | `decoder` (the card's id; your entry replaces that card's whole list), `bands`: `label`, `hz`, `about`, `preset` (plugin preset, absent: its defaults), and what Start sets on the radio: `mode` (receiver mode: `Nfm`, `Wfm`, `Am`, `Usb`, `Lsb`, `Dsb`, `Cw`) and `bandwidth_hz` (absent: the card's own), `sample_rate_hz` (lowest rate wanted; the radio takes the lowest it offers at or above it, else its fastest; never below what the decoder accepts), `settings` (an object merged into the decoder's settings, e.g. LoRa `{"preset": null, "sf": 8, "bw_hz": 62500, "sync_word": 18}`). A band that leaves these out takes them from the built-in band with the same `hz` and `preset` |
 | `room-sweep-bands.json` | Room sweep: the bands it sweeps | `name`, `lo_hz`, `hi_hz` |
 | `room-sweep-expected.json` | Room sweep: services expected in a band | `name`, `lo_hz`, `hi_hz`, `steady` (sends all the time; absent: false) |
 | `room-sweep-suspect.json` | Room sweep: bands where any signal deserves a look | `name` (why), `lo_hz`, `hi_hz` |

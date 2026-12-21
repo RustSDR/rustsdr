@@ -280,7 +280,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         title: "DRM (Digital Radio Mondiale, shortwave)",
         what: "Plays DRM digital shortwave/medium-wave broadcasts (robustness modes A–D) and shows the station label, country and services, a live constellation with MER/SNR, and the detected mode. Because DRM is below 30 MHz, a plain RTL-SDR needs its direct-sampling mode (Settings › Device) or an upconverter; the Blog V4 has a built-in one. The demo radio has a station on 3.965 MHz. (Not DMR.)",
         mode: Mode::Am,
-        bandwidth_hz: 20_000.0,
+        bandwidth_hz: 10_000.0,
     },
     DecoderDef {
         id: "gnss",
@@ -324,22 +324,45 @@ fn constellation(ui: &mut egui::Ui, points: &Value) {
 /// (label, Hz, explanation, plugin preset; "" = the plugin's defaults).
 pub(crate) type BandRow = (&'static str, f64, &'static str, &'static str);
 
+/// config/decoder-bands.json with your own file over it, read once.
+fn decoder_bands() -> &'static [sdr_catalog::DecoderBands] {
+    static DEFS: std::sync::OnceLock<Vec<sdr_catalog::DecoderBands>> = std::sync::OnceLock::new();
+    DEFS.get_or_init(|| {
+        let mut defs: Vec<sdr_catalog::DecoderBands> = sdr_catalog::load_once("decoder-bands");
+        let (base, _) = sdr_catalog::load::<sdr_catalog::DecoderBands>(&sdr_catalog::Builtin, None, "decoder-bands");
+        for d in &mut defs {
+            let Some(base) = base.iter().find(|b| b.decoder == d.decoder) else { continue };
+            // A card with no bands in your file keeps the built-in ones: every card needs one.
+            if d.bands.is_empty() {
+                d.bands = base.bands.clone();
+            }
+            // Radio fields an older file leaves out come from the built-in band with the same
+            // frequency and preset.
+            for b in &mut d.bands {
+                let Some(o) = base.bands.iter().find(|o| o.hz == b.hz && o.preset == b.preset) else { continue };
+                b.mode = b.mode.take().or_else(|| o.mode.clone());
+                b.bandwidth_hz = b.bandwidth_hz.or(o.bandwidth_hz);
+                b.sample_rate_hz = b.sample_rate_hz.or(o.sample_rate_hz);
+                b.settings = b.settings.take().or_else(|| o.settings.clone());
+            }
+        }
+        defs
+    })
+}
+
 impl DecoderDef {
+    /// Band `i` with its radio needs (the first band if `i` is out of range).
+    pub(crate) fn band(&self, i: usize) -> &'static sdr_catalog::DecoderBand {
+        let bands = &decoder_bands().iter().find(|d| d.decoder == self.id).expect("every card has bands").bands;
+        bands.get(i).unwrap_or(&bands[0])
+    }
+
     /// Where it is used (config/decoder-bands.json, read once).
     pub(crate) fn bands(&self) -> &'static [BandRow] {
         static ALL: std::sync::OnceLock<Vec<(&'static str, Vec<BandRow>)>> = std::sync::OnceLock::new();
-        static DEFS: std::sync::OnceLock<Vec<sdr_catalog::DecoderBands>> = std::sync::OnceLock::new();
         let all = ALL.get_or_init(|| {
-            let defs = DEFS.get_or_init(|| {
-                // A card with no bands in your file keeps the built-in ones: every card needs one.
-                let mut defs: Vec<sdr_catalog::DecoderBands> = sdr_catalog::load_once("decoder-bands");
-                let (base, _) = sdr_catalog::load::<sdr_catalog::DecoderBands>(&sdr_catalog::Builtin, None, "decoder-bands");
-                for d in defs.iter_mut().filter(|d| d.bands.is_empty()) {
-                    d.bands = base.iter().find(|b| b.decoder == d.decoder).map(|b| b.bands.clone()).unwrap_or_default();
-                }
-                defs
-            });
-            defs.iter()
+            decoder_bands()
+                .iter()
                 .map(|d| (d.decoder.as_str(), d.bands.iter().map(|b| (b.label.as_str(), b.hz, b.about.as_str(), b.preset.as_str())).collect()))
                 .collect()
         });
@@ -629,8 +652,8 @@ impl App {
             self.toast("Added a receiver; press Start again once it appears", false);
             return;
         }
-        let bands = d.bands();
-        let (label, hz, _, preset) = *bands.get(*self.rig.dec.band.get(id).unwrap_or(&0)).unwrap_or(&bands[0]);
+        let band = d.band(*self.rig.dec.band.get(id).unwrap_or(&0));
+        let (label, hz, preset) = (band.label.as_str(), band.hz, band.preset.as_str());
         // A channel clicked in the FPV scan list: FM video there.
         let picked = self.rig.dec.fpv.tune.take().filter(|_| id == "atv");
         let repeater = self.rig.dec.repeater.take().filter(|_| id == "digital");
@@ -638,73 +661,61 @@ impl App {
         let picked = picked.or(repeater.map(|r| r.0));
         let (hz, preset) = picked.map_or((hz, preset), |f| (f, "fm"));
         let hz = at.unwrap_or(hz);
+        // The band's sample rate, never below what the plugin accepts.
+        let need = band.sample_rate_hz.unwrap_or(0.0).max(crate::plugins::min_rate(id));
         // Both Z-Wave channels at once need a fast radio; say so before changing anything.
-        let need = 2.0 * zwave_split(hz) + 0.55e6;
         if id == "zwave" && preset == "all" && self.rig.rate < need && !self.rig.sample_rates.iter().any(|r| *r >= need) {
             self.error(format!("{label} needs a radio that runs at {:.1} MS/s or more (a HackRF does); pick a single channel instead.", need / 1e6));
             return;
         }
         if let Some(c) = self.selected_channel() {
             let (vid, mut s) = (c.id, decoder_receiver(&c.settings));
-            s.mode = d.mode;
-            s.bandwidth_hz = d.bandwidth_hz;
-            if id == "dsc" && hz < 30e6 {
-                (s.mode, s.bandwidth_hz) = (Mode::Usb, 3_200.0);
-            }
-            if id == "lora"
-                && let Some(p) = sdr_ch_lora::PRESETS.iter().find(|p| p.0 == preset)
-            {
-                s.bandwidth_hz = p.2;
-            }
-            if id == "sstv" && preset == "fm" {
-                (s.mode, s.bandwidth_hz) = (Mode::Nfm, 12_500.0);
-            }
+            s.mode = band.mode.as_ref().and_then(|m| serde_json::from_value(json!(m)).ok()).unwrap_or(d.mode);
+            s.bandwidth_hz = band.bandwidth_hz.unwrap_or(d.bandwidth_hz);
             if plays_own_audio(id) || !self.prefs.hear_data_audio {
                 s.volume = 0.0; // own-audio decoders replace it; data decoders are muted by default
             }
             self.send_settings(vid, s);
         }
-        // Video, and the whole DECT band, need as wide a view as the radio gives (up to 20 MS/s).
-        if (id == "atv" || (id == "dect" && preset == "band"))
-            && let Some(best) = self
-                .rig
-                .steady_rates()
-                .into_iter()
-                .filter(|r| *r <= 20e6)
-                .reduce(f64::max)
-            && best > self.rig.rate
+        // Without 4 MS/s (an RTL-SDR), GPS L1 C/A fits in 2.048 MS/s: no faster, so no samples are
+        // lost (code: config only gives a minimum rate).
+        let rtl_gnss = id == "gnss" && !self.rig.sample_rates.iter().any(|r| *r >= 4e6);
+        if rtl_gnss
+            && let Some(r) = self.rig.steady_rates().into_iter().filter(|r| *r >= 2e6).reduce(f64::min)
+            && r != self.rig.rate
         {
-            self.rig.engine.send(Command::SetSampleRate { hz: best });
+            self.rig.engine.send(Command::SetSampleRate { hz: r });
+        }
+        // Below the band's rate: the lowest rate the radio offers at or above it (one it delivers
+        // without losses first), else its fastest lossless one (video and the whole DECT band ask
+        // for 20 MS/s and take what the radio gives).
+        let steady = self.rig.steady_rates();
+        let at_least = |rates: &[f64]| rates.iter().copied().filter(|r| *r >= need * 0.999).reduce(f64::min);
+        if !rtl_gnss
+            && self.rig.rate < need * 0.999
+            && let Some(r) = at_least(&steady)
+                .or_else(|| at_least(&self.rig.sample_rates))
+                .or_else(|| steady.iter().copied().reduce(f64::max))
+                .filter(|r| *r > self.rig.rate)
+        {
+            self.rig.engine.send(Command::SetSampleRate { hz: r });
+            self.rig.rate = r;
         }
         // DVB-T tunes the radio itself onto the channel (the plugin needs the whole band centred).
         let dvbt = (id == "dvbt").then(|| {
             let hz = self.rig.dec.dvbt.tune.take().unwrap_or(hz);
             self.dvbt_start(hz)
         });
-        // Bluetooth, 802.15.4 and GNSS (Galileo E1 wants the whole ~4 MHz lobe) need 4 MS/s; take
-        // the lowest rate that gives it.
-        if (matches!(id, "ble_adv" | "remote_id" | "zigbee" | "gnss") || (id == "dect" && preset != "band"))
-            && self.rig.rate < 4e6
-            && let Some(r) = self.rig.sample_rates.iter().copied().filter(|r| *r >= 4e6).reduce(f64::min)
-        {
-            self.rig.engine.send(Command::SetSampleRate { hz: r });
-        }
-        // Without 4 MS/s (an RTL-SDR), GPS L1 C/A fits in 2.048 MS/s: no faster, so no samples are lost.
-        if id == "gnss"
-            && !self.rig.sample_rates.iter().any(|r| *r >= 4e6)
-            && let Some(r) = self.rig.steady_rates().into_iter().filter(|r| *r >= 2e6).reduce(f64::min)
-            && r != self.rig.rate
-        {
-            self.rig.engine.send(Command::SetSampleRate { hz: r });
-        }
-        // GSM only needs a 200 kHz channel; drop to ~1 MS/s so the (resampled) decode stays light.
+        // GSM only needs a 200 kHz channel; drop to ~1 MS/s so the (resampled) decode stays light
+        // (code: config only gives a minimum rate).
         if id == "gsm"
             && self.rig.rate > 1.2e6
             && let Some(r) = self.rig.sample_rates.iter().copied().filter(|r| (0.6e6..=1.2e6).contains(r)).reduce(f64::max)
         {
             self.rig.engine.send(Command::SetSampleRate { hz: r });
         }
-        // DAB needs 2.048 MS/s (resampled from up to 3.2) with the block in the middle.
+        // DAB needs 2.048 MS/s (resampled from up to 3.2) with the block in the middle (code: a rate
+        // range and centre placement are more than config says).
         if id == "dab" {
             let rates = &self.rig.sample_rates;
             let ok = |r: &f64| (2.048e6..=3.2e6).contains(r);
@@ -733,20 +744,14 @@ impl App {
             self.rig.view.center = 0.0;
         } else if id == "zwave" && preset == "all" {
             // Both of a region's channels in one view: the radio between them, one receiver on
-            // each (also clear of the centre spike).
-            let need = 2.0 * zwave_split(hz) + 0.55e6;
-            if self.rig.rate < need
-                && let Some(r) = self.rig.sample_rates.iter().copied().filter(|r| *r >= need).reduce(f64::min)
-            {
-                self.rig.engine.send(Command::SetSampleRate { hz: r });
-                self.rig.rate = r;
-            }
+            // each (also clear of the centre spike); its band asks for the rate that fits both.
             self.rig.engine.send(Command::SetFrequency { hz });
             if let Some(v) = self.rig.selected {
                 self.set_offset(v, -zwave_split(hz));
             }
             self.rig.view.center = 0.0;
         } else if matches!(id, "ism" | "zwave" | "wmbus") {
+            // Weak bursts must stay off a zero-IF radio's centre spike (code: needs the radio's rate).
             self.tune_beside_centre(hz);
         } else if dvbt.is_none() {
             self.tune_to(hz);
@@ -762,7 +767,8 @@ impl App {
         if !(id == "zwave" && preset == "all") {
             self.centre_view_on(offset);
         }
-        // FT4 bands tell the FT8 plugin which mode to use; other plugins take a named preset.
+        // FT4 bands tell the FT8 plugin which mode to use; other plugins take a named preset (code:
+        // each plugin names its preset differently, and older files only have `preset`).
         let label = dvbt.as_ref().and_then(|s| s["freq_hz"].as_f64()).or(picked).map_or(label.to_string(), fmt_hz);
         let settings = if let Some(s) = dvbt {
             s
@@ -783,6 +789,11 @@ impl App {
         } else {
             json!({ "preset": preset })
         };
+        // The band's own plugin settings over those.
+        let mut settings = settings;
+        if let (Some(o), Some(extra)) = (settings.as_object_mut(), band.settings.as_ref().and_then(Value::as_object)) {
+            o.extend(extra.clone());
+        }
         // The meter and network keys the owner entered (Decryption keys tab).
         let settings = if matches!(id, "wmbus" | "zwave") {
             let mut s = settings;
@@ -3121,6 +3132,29 @@ mod tests {
         let empty: Vec<&str> = super::DECODERS.iter().filter(|d| d.bands().is_empty()).map(|d| d.id).collect();
         assert!(empty.is_empty(), "no bands for {empty:?}");
         assert_eq!(super::def("dect").unwrap().bands()[0].1, sdr_ch_dect::BAND_CENTRE);
+    }
+
+    /// Every built-in band gives the receiver a real mode and a bandwidth the decoder's sample rate
+    /// carries, and every LoRa band shows its preset's bandwidth.
+    #[test]
+    fn bands_set_the_radio() {
+        let (all, _) = sdr_catalog::load::<sdr_catalog::DecoderBands>(&sdr_catalog::Builtin, None, "decoder-bands");
+        for e in &all {
+            let d = super::def(&e.decoder).unwrap();
+            for b in &e.bands {
+                let at = format!("{}: {}", d.id, b.label);
+                let mode = b.mode.as_ref().map(|m| serde_json::from_value::<super::Mode>(serde_json::json!(m)));
+                assert!(mode.is_none_or(|m| m.is_ok()), "{at}: mode");
+                let bw = b.bandwidth_hz.unwrap_or(d.bandwidth_hz);
+                let rate = b.sample_rate_hz.unwrap_or(0.0).max(crate::plugins::min_rate(d.id));
+                assert!(bw > 0.0 && bw <= rate, "{at}: bandwidth {bw} above the sample rate {rate}");
+                assert!(b.settings.as_ref().is_none_or(serde_json::Value::is_object), "{at}: settings");
+                if d.id == "lora" {
+                    let p = sdr_ch_lora::PRESETS.iter().find(|p| p.0 == b.preset).expect("a LoRa preset");
+                    assert_eq!(bw, p.2, "{at}");
+                }
+            }
+        }
     }
 
     /// Every band of every decoder card has a demo-radio signal reaching within ±0.8 MHz of it, so the

@@ -91,7 +91,8 @@
     "label": "Europe · all channels",
     "hz": 869125000,
     "about": "868.40 MHz (9.6 and 40 kbit/s) and 869.85 MHz (100 kbit/s, most newer devices) at once: the radio sits between them at 2 MS/s or more",
-    "preset": "all"
+    "preset": "all",
+    "sample_rate_hz": 2000000
    },
    {
     "label": "Europe · 868.40 MHz",
@@ -107,7 +108,8 @@
     "label": "North America · all channels",
     "hz": 912200000,
     "about": "908.40 MHz (9.6 and 40 kbit/s) and 916.00 MHz (100 kbit/s) at once: needs a radio running at 8.2 MS/s or more (HackRF)",
-    "preset": "all"
+    "preset": "all",
+    "sample_rate_hz": 8150000
    },
    {
     "label": "North America · 908.40 MHz",
@@ -213,7 +215,8 @@
     "label": "Whole band · HackRF 20 MS/s",
     "hz": 1889568000,
     "about": "All 10 carriers in turn, 1 s each; at lower rates only those that fit (4 MS/s: carriers 4 and 5)",
-    "preset": "band"
+    "preset": "band",
+    "sample_rate_hz": 20000000
    },
    {
     "label": "Carrier 0 · 1897.344 MHz",
@@ -523,7 +526,8 @@
     "label": "NOAA APT · 137.100 MHz (recordings)",
     "hz": 137100000,
     "about": "NOAA-15/18/19 analog pictures; the satellites no longer send, but old recordings decode",
-    "preset": "apt"
+    "preset": "apt",
+    "bandwidth_hz": 40000
    }
   ]
  },
@@ -564,13 +568,17 @@
     "label": "SSTV 2 m FM · 145.500 MHz",
     "hz": 145500000,
     "about": "Local SSTV on the FM calling channel",
-    "preset": "fm"
+    "preset": "fm",
+    "mode": "Nfm",
+    "bandwidth_hz": 12500
    },
    {
     "label": "ISS SSTV · 145.800 MHz",
     "hz": 145800000,
     "about": "The space station during its announced SSTV events, FM, only while it passes over",
-    "preset": "fm"
+    "preset": "fm",
+    "mode": "Nfm",
+    "bandwidth_hz": 12500
    },
    {
     "label": "Weather fax DWD · 3.855 MHz",
@@ -599,37 +607,43 @@
     "label": "FPV Raceband 1 · 5658 MHz",
     "hz": 5658000000,
     "about": "Drone video, FM. HackRF only (up to 6 GHz)",
-    "preset": "fm"
+    "preset": "fm",
+    "sample_rate_hz": 20000000
    },
    {
     "label": "FPV Raceband 4 · 5769 MHz",
     "hz": 5769000000,
     "about": "Drone video, FM. HackRF only",
-    "preset": "fm"
+    "preset": "fm",
+    "sample_rate_hz": 20000000
    },
    {
     "label": "FPV Raceband 8 · 5917 MHz",
     "hz": 5917000000,
     "about": "Drone video, FM. HackRF only",
-    "preset": "fm"
+    "preset": "fm",
+    "sample_rate_hz": 20000000
    },
    {
     "label": "FPV band A1 · 5865 MHz",
     "hz": 5865000000,
     "about": "Drone video, FM (Boscam band A). HackRF only",
-    "preset": "fm"
+    "preset": "fm",
+    "sample_rate_hz": 20000000
    },
    {
     "label": "Amateur TV 23 cm · 1255 MHz",
     "hz": 1255000000,
     "about": "Amateur ATV, FM",
-    "preset": "fm"
+    "preset": "fm",
+    "sample_rate_hz": 20000000
    },
    {
     "label": "Amateur TV 70 cm · 434.25 MHz",
     "hz": 434250000,
     "about": "Amateur ATV, AM (works with an RTL-SDR)",
-    "preset": "am"
+    "preset": "am",
+    "sample_rate_hz": 20000000
    }
   ]
  },
@@ -773,43 +787,50 @@
     "label": "VDL2 · 136.975 MHz (common signalling)",
     "hz": 136975000,
     "about": "The VDL2 channel every aircraft listens to; the busiest",
-    "preset": "vdl2"
+    "preset": "vdl2",
+    "bandwidth_hz": 25000
    },
    {
     "label": "VDL2 · 136.725 MHz",
     "hz": 136725000,
     "about": "VDL2, used in Europe",
-    "preset": "vdl2"
+    "preset": "vdl2",
+    "bandwidth_hz": 25000
    },
    {
     "label": "VDL2 · 136.775 MHz",
     "hz": 136775000,
     "about": "VDL2, used in Europe",
-    "preset": "vdl2"
+    "preset": "vdl2",
+    "bandwidth_hz": 25000
    },
    {
     "label": "VDL2 · 136.875 MHz",
     "hz": 136875000,
     "about": "VDL2, used in Europe",
-    "preset": "vdl2"
+    "preset": "vdl2",
+    "bandwidth_hz": 25000
    },
    {
     "label": "Inmarsat aero 1200 · 1545.035 MHz",
     "hz": 1545035000,
     "about": "Classic Aero P-channel at 1200 bit/s (ground to aircraft) from the satellite at 54° W; other P-channels lie between 1545 and 1547 MHz. Needs an L-band patch antenna",
-    "preset": "aero1200"
+    "preset": "aero1200",
+    "bandwidth_hz": 5000
    },
    {
     "label": "Inmarsat aero 1200 · 1545.123 MHz",
     "hz": 1545123000,
     "about": "Classic Aero P-channel at 1200 bit/s",
-    "preset": "aero1200"
+    "preset": "aero1200",
+    "bandwidth_hz": 5000
    },
    {
     "label": "Inmarsat aero 600 · 1545.003 MHz",
     "hz": 1545003000,
     "about": "Classic Aero P-channel at 600 bit/s; 600 bit/s channels lie between 1545.003 and 1545.223 MHz. Tune onto the narrow carrier",
-    "preset": "aero600"
+    "preset": "aero600",
+    "bandwidth_hz": 5000
    }
   ]
  },
@@ -881,7 +902,9 @@
     "label": "MF 2.1875 MHz",
     "hz": 2185800,
     "about": "Medium-wave distress and safety calls, hundreds of km. Tuned USB 1.7 kHz below",
-    "preset": "MF/HF"
+    "preset": "MF/HF",
+    "mode": "Usb",
+    "bandwidth_hz": 3200
    }
   ]
  },
@@ -977,37 +1000,43 @@
     "label": "Meshtastic Europe 869.525 MHz · LongFast",
     "hz": 869525000,
     "about": "The default Meshtastic channel in Europe (EU_868)",
-    "preset": "LongFast"
+    "preset": "LongFast",
+    "bandwidth_hz": 250000
    },
    {
     "label": "Meshtastic Europe 433.875 MHz · LongFast",
     "hz": 433875000,
     "about": "Meshtastic on 433 MHz (EU_433)",
-    "preset": "LongFast"
+    "preset": "LongFast",
+    "bandwidth_hz": 250000
    },
    {
     "label": "Meshtastic USA 906.875 MHz · LongFast",
     "hz": 906875000,
     "about": "The default Meshtastic channel in North America (US)",
-    "preset": "LongFast"
+    "preset": "LongFast",
+    "bandwidth_hz": 250000
    },
    {
     "label": "MeshCore Europe 869.618 MHz · Narrow",
     "hz": 869618000,
     "about": "The MeshCore default in Europe and the UK",
-    "preset": "MeshCore EU/UK Narrow"
+    "preset": "MeshCore EU/UK Narrow",
+    "bandwidth_hz": 62500
    },
    {
     "label": "MeshCore USA 910.525 MHz",
     "hz": 910525000,
     "about": "The MeshCore default in the USA and Canada",
-    "preset": "MeshCore US/Canada"
+    "preset": "MeshCore US/Canada",
+    "bandwidth_hz": 62500
    },
    {
     "label": "LoRa APRS Europe 433.775 MHz",
     "hz": 433775000,
     "about": "Radio amateur positions over LoRa (SF12, 125 kHz); stations appear on the map",
-    "preset": "LoRa APRS"
+    "preset": "LoRa APRS",
+    "bandwidth_hz": 125000
    }
   ]
  },
@@ -1377,25 +1406,29 @@
    {
     "label": "L1 · 1575.42 MHz",
     "hz": 1575420000,
-    "about": "GPS L1 C/A and Galileo E1 share this centre; needs ~2.5 MS/s or more"
+    "about": "GPS L1 C/A and Galileo E1 share this centre; needs ~2.5 MS/s or more",
+    "sample_rate_hz": 4000000
    },
    {
     "label": "L1 GLONASS · 1602 MHz",
     "hz": 1602000000,
     "about": "GLONASS L1OF: each satellite on its own channel, 0.5625 MHz apart around 1602 MHz. At 4 MS/s you hear seven of the fourteen: here the middle ones (−3…+3). If too few satellites show, try the low or high half",
-    "preset": "glonass"
+    "preset": "glonass",
+    "sample_rate_hz": 4000000
    },
    {
     "label": "GLONASS low half · 1599.75 MHz",
     "hz": 1599750000,
     "about": "GLONASS channels −7…−1, the lower half of the band, for the satellites the middle setting does not hear",
-    "preset": "glonass-low"
+    "preset": "glonass-low",
+    "sample_rate_hz": 4000000
    },
    {
     "label": "GLONASS high half · 1603.69 MHz",
     "hz": 1603687500,
     "about": "GLONASS channels 0…+6, the upper half of the band, for the satellites the middle setting does not hear",
-    "preset": "glonass-high"
+    "preset": "glonass-high",
+    "sample_rate_hz": 4000000
    }
   ]
  }

@@ -177,6 +177,18 @@ pub struct DecoderBand {
     /// Plugin preset; "" = the plugin's defaults.
     #[serde(default)]
     pub preset: String,
+    /// Receiver mode ("Nfm", "Usb", …); absent: the card's own.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Receiver bandwidth; absent: the card's own.
+    #[serde(default)]
+    pub bandwidth_hz: Option<f64>,
+    /// Lowest sample rate wanted here, above the plugin's own minimum; absent: the plugin's minimum.
+    #[serde(default)]
+    pub sample_rate_hz: Option<f64>,
+    /// Merged into the plugin's settings.
+    #[serde(default)]
+    pub settings: Option<serde_json::Value>,
 }
 
 impl Keyed for DecoderBands {
