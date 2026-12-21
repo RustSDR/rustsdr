@@ -62,6 +62,7 @@ pub mod sweep;
 pub mod devmon;
 pub mod talkgroups;
 pub mod theme;
+pub mod tiles;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transcribe;
 #[cfg(not(target_arch = "wasm32"))]

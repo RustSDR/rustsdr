@@ -465,14 +465,14 @@ pub(crate) struct Picture {
     pub width: usize,
     pub rgb: Vec<u8>,
     pub done: bool,
-    pub tex: Option<egui::TextureHandle>,
+    pub tex: super::tiles::Tiles,
     pub dirty: bool,
 }
 
 /// Pictures kept: the one being received and the last few finished.
 const PICTURES_MAX: usize = 6;
-/// shortcut: rows past this are dropped (a very long fax chart is cut), the largest texture side every GPU takes.
-const PICTURE_ROWS_MAX: usize = 2048;
+/// Rows past this are dropped: about 45 MB for a fax chart, ten times a usual one.
+const PICTURE_ROWS_MAX: usize = 8192;
 
 impl Picture {
     /// Puts one decoded row (RGB, or grey when `grey`) in place; wrong-sized rows are ignored.
@@ -577,7 +577,7 @@ pub(crate) struct DecoderState {
     pub wx: BTreeMap<String, (usize, Vec<u8>)>,
     pub wx_status: Value,
     pub wx_show: Option<String>,
-    pub wx_tex: Option<egui::TextureHandle>,
+    pub wx_tex: super::tiles::Tiles,
     pub wx_dirty: bool,
     /// Last `calibration` event of the cell scanner.
     pub cal: Value,
@@ -1128,7 +1128,7 @@ impl App {
                         width: p["width"].as_u64().unwrap_or(0) as usize,
                         rgb: Vec::new(),
                         done: false,
-                        tex: None,
+                        tex: Default::default(),
                         dirty: true,
                     });
                     st.pics.truncate(PICTURES_MAX);
@@ -2126,7 +2126,7 @@ impl App {
                 st.stations.clear();
                 st.wx.clear();
                 st.wx_show = None;
-                st.wx_tex = None;
+                st.wx_tex = Default::default();
                 st.text.clear();
                 st.psk.clear();
                 st.pics.clear();
@@ -2205,29 +2205,15 @@ impl App {
             {
                 let img =
                     egui::ColorImage::from_gray([*w, rows.len() / w], &rows[..rows.len() / w * w]);
-                match &mut st.wx_tex {
-                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                    None => {
-                        st.wx_tex = Some(ui.ctx().load_texture(
-                            "wxsat",
-                            img,
-                            egui::TextureOptions::LINEAR,
-                        ))
-                    }
-                }
+                st.wx_tex.set(ui.ctx(), "wxsat", &img);
             }
-            if let Some(t) = &st.wx_tex {
-                let size = t.resolution_vec2();
+            let size = st.wx_tex.size();
+            if size.x > 0.0 {
                 let w = ui.available_width();
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Image::new((t.id(), size))
-                                .fit_to_exact_size(egui::vec2(w, w * size.y / size.x)),
-                        );
-                    });
+                    .show(ui, |ui| st.wx_tex.show(ui, egui::vec2(w, w * size.y / size.x), egui::Sense::hover()));
             } else {
                 ui.label(
                     RichText::new(
@@ -2245,16 +2231,7 @@ impl App {
                         [pic.width, pic.rgb.len() / (pic.width * 3)],
                         &pic.rgb,
                     );
-                    match &mut pic.tex {
-                        Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                        None => {
-                            pic.tex = Some(ui.ctx().load_texture(
-                                format!("picture {i}"),
-                                img,
-                                egui::TextureOptions::LINEAR,
-                            ))
-                        }
-                    }
+                    pic.tex.set(ui.ctx(), &format!("picture {i}"), &img);
                 }
             }
             let sel = st.pic_sel.min(st.pics.len().saturating_sub(1));
@@ -2275,13 +2252,12 @@ impl App {
             if st.pics.len() > 1 {
                 ui.horizontal(|ui| {
                     for (i, p) in st.pics.iter().enumerate() {
-                        let Some(t) = &p.tex else { continue };
-                        let s = t.resolution_vec2();
-                        let img = egui::Image::new((t.id(), s))
-                            .fit_to_exact_size(egui::vec2(64.0 * s.x / s.y.max(1.0), 64.0))
-                            .sense(egui::Sense::click());
-                        if ui
-                            .add(img)
+                        let s = p.tex.size();
+                        if s.x == 0.0 {
+                            continue;
+                        }
+                        if p.tex
+                            .show(ui, egui::vec2(64.0 * s.x / s.y.max(1.0), 64.0), egui::Sense::click())
                             .on_hover_text(format!("{}: show this picture", p.mode))
                             .clicked()
                         {
@@ -2290,18 +2266,13 @@ impl App {
                     }
                 });
             }
-            if let Some(t) = st.pics.get(sel).and_then(|p| p.tex.as_ref()) {
-                let size = t.resolution_vec2();
+            if let Some(p) = st.pics.get(sel).filter(|p| p.tex.size().x > 0.0) {
+                let size = p.tex.size();
                 let w = ui.available_width().min(size.x * 3.0);
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Image::new((t.id(), size))
-                                .fit_to_exact_size(egui::vec2(w, w * size.y / size.x)),
-                        );
-                    });
+                    .show(ui, |ui| p.tex.show(ui, egui::vec2(w, w * size.y / size.x), egui::Sense::hover()));
             }
             match saved {
                 Some(Ok(at)) => self.toast(format!("Saved {at}"), false),
@@ -3103,7 +3074,7 @@ mod tests {
             width: 2,
             rgb: Vec::new(),
             done: false,
-            tex: None,
+            tex: Default::default(),
             dirty: false,
         };
         p.put_row(1, &[10, 20], true);

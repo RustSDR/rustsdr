@@ -200,7 +200,6 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden IQ files in `testdata/` for every decoder (none yet), e.g. ADS-B frames, AIS messages, an RDS PS name.
 - [ ] CAT test against `rigctld -m 1` (the Hamlib dummy rig) in CI.
 - [ ] A test with a real panicking plugin.
-- [ ] `ui_render` `every_decoder_decodes_on_the_demo_radio` (ignored) stops on a debug assert: the APT image texture is 2080 px wide, over the test's 2048 px limit.
 - [ ] `ui_render` `stopping_a_tool_gives_the_radio_back` failed once on a busy machine: flaky under load.
 - [ ] Shared code: still per plugin are RS(63,35), RS(44,16) and CRC-12 (DMR), the TETRA K=5 Viterbi, the DAB/DRM/DVB-T Viterbis, and the wM-Bus and TPMS CRC-16s; sdr-remoteid has its own `round_1km`.
 - [ ] Stale `shortcut:` comments in `crates/sdr-remoteid/src/lib.rs` (app code and NAN service name are confirmed now).
@@ -253,7 +252,6 @@ The ones users will notice most:
 - [ ] A trunked voice channel can show an error toast on a source switch (`crates/sdr-app/src/app.rs`).
 - [ ] Testing a rig address blocks the UI up to 2 s (`ui/transmit.rs`); marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`).
 - [ ] A marked recording stays in memory until the app quits (`ui/mark.rs`).
-- [ ] Long weather-fax charts are cut at the GPU's texture limit (`ui/decoders.rs`).
 - [ ] `rustsdr remote` speaks http:// only (`sdr-server/src/remote.rs`).
 - [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread (`sdr-app/src/engine.rs`).
 
