@@ -438,6 +438,8 @@ impl App {
             if let Some(p) = split_resp.interact_pointer_pos() {
                 self.click_tune(self.rig.center_hz + off_of(p.x), shift, false);
             }
+            // Releasing Space after tuning is not a tap (which would start or stop the radio).
+            self.rig.space_panned = true;
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         } else {
             if split_resp.hovered() || split_resp.dragged() {
