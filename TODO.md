@@ -233,17 +233,17 @@ App, per frame or per event:
 - [ ] `rustsdr radar --adsb` scans the whole ADS-B log per interval; walk it once with a cursor.
 - [ ] Satellite pass paths and sky chart: about 80 SGP4 look-ups per frame; cache per selected pass.
 
-### Debt: `shortcut:` comments (198 in code)
+### Debt: `shortcut:` comments (168 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
-- [ ] `plugins/channels/dmr` (digital voice and trunking): 33, many `[U]` vendor layouts to check against real captures.
-- [ ] `crates/sdr-app` (UI): 28.
-- [ ] `plugins/channels/tetra`: 13 (ETSI clauses still to confirm).
-- [ ] `crates/sdr-session`: 11.
-- [ ] `plugins/channels/gnss`: 10.
-- [ ] `plugins/channels/sonde` 7, `drm` 4, `ism` 6, `acars` 6.
-- [ ] `crates/sdr-server` 6, `crates/sdr-dsp` 5, `crates/js8` 4, `crates/sdr-remoteid` 3, other crates 8.
-- [ ] `plugins/channels/packets` 5, `dvbt` 4, `atv` 4, `cellscan` 3, other channel plugins 15.
-- [ ] Device plugins 9 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`, …); adapters 11 (`rig` 3, `licences` 2, …).
+- [ ] `plugins/channels/dmr` (digital voice and trunking): 26, many `[U]` vendor layouts to check against real captures.
+- [ ] `crates/sdr-app` (UI): 23.
+- [ ] `plugins/channels/tetra`: 6 (ETSI clauses still to confirm).
+- [ ] `crates/sdr-session`: 10.
+- [ ] `plugins/channels/gnss`: 6.
+- [ ] `plugins/channels/sonde` 4, `drm` 4, `ism` 7, `acars` 6.
+- [ ] `crates/sdr-server` 5, `crates/sdr-dsp` 3, `crates/js8` 4, `crates/sdr-remoteid` 3, other crates 8.
+- [ ] `plugins/channels/packets` 5, `dvbt` 3, `atv` 4, `cellscan` 3, `dab` 6, other channel plugins 14.
+- [ ] Device plugins 9 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`); adapters 9 (`rig` 3, `licences` 2, …).
 
 The ones users will notice most:
 - [ ] Marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`); a thread on the desktop, and the Web Worker (§ 4) in the browser.
