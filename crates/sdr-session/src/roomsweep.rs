@@ -90,6 +90,15 @@ impl Seen {
     }
 }
 
+/// One band's part of a [`Found`] after a sweep of it: its signals, passes and the bins it swept.
+#[derive(Clone, Debug)]
+pub struct BandUpdate {
+    band: usize,
+    signals: Vec<Seen>,
+    passes: u32,
+    bins: Vec<(u64, Vec<(f32, bool)>)>,
+}
+
 /// What a sweep found so far.
 #[derive(Clone, Debug)]
 pub struct Found {
@@ -113,9 +122,13 @@ impl Found {
         let pass = self.passes[band];
         self.passes[band] += 1;
         let floor = noise_floor(&rows.iter().flat_map(|r| r.values.iter().copied()).collect::<Vec<_>>());
+        // This band's signals: together, sorted and not overlapping (the merge below keeps them so).
+        let (at, end) = (self.signals.partition_point(|s| s.band < band), self.signals.partition_point(|s| s.band <= band));
         for d in detect(rows, THRESHOLD_DB, 0.0) {
             let above = d.peak_db - floor;
-            match self.signals.iter_mut().find(|s| s.band == band && d.lo_hz <= s.hi_hz && d.hi_hz >= s.lo_hz) {
+            let mine = &mut self.signals[at..end];
+            let first = mine.partition_point(|s| s.hi_hz < d.lo_hz);
+            match mine.get_mut(first).filter(|s| s.lo_hz <= d.hi_hz) {
                 Some(s) => {
                     (s.lo_hz, s.hi_hz) = (s.lo_hz.min(d.lo_hz), s.hi_hz.max(d.hi_hz));
                     (s.peak_db, s.above_db) = (s.peak_db.max(d.peak_db), s.above_db.max(above));
@@ -155,6 +168,27 @@ impl Found {
             self.bins.entry(k).or_default().push(v);
         }
         (0..self.signals.len()).filter(|&i| self.signals[i].first_pass == pass).collect()
+    }
+
+    /// What the last [`Found::add`] of `band` (with these `rows`) changed, for [`Found::apply`] on a copy.
+    pub fn update(&self, band: usize, rows: &[Row]) -> BandUpdate {
+        let key = |hz: f64| (hz / BIN_HZ) as u64;
+        let lo = rows.first().map_or(0, |r| key(r.start_hz));
+        let hi = rows.last().map_or(0, |r| key(r.start_hz + r.values.len() as f64 * r.step_hz));
+        BandUpdate {
+            band,
+            signals: self.signals.iter().filter(|s| s.band == band).cloned().collect(),
+            passes: self.passes[band],
+            bins: self.bins.range(lo..=hi).map(|(k, v)| (*k, v.clone())).collect(),
+        }
+    }
+
+    /// Brings a copy up to date with a [`BandUpdate`].
+    pub fn apply(&mut self, c: BandUpdate) {
+        self.passes[c.band] = c.passes;
+        let (at, end) = (self.signals.partition_point(|s| s.band < c.band), self.signals.partition_point(|s| s.band <= c.band));
+        self.signals.splice(at..end, c.signals);
+        self.bins.extend(c.bins);
     }
 
     /// [`name`] for signal `i`.
@@ -353,6 +387,28 @@ mod tests {
 
     fn at(f: &Found, mhz: f64) -> usize {
         f.signals.iter().position(|s| (s.center_hz() - mhz * 1e6).abs() < 10e3).expect("found")
+    }
+
+    /// A copy kept up to date with each band's update equals the whole result.
+    #[test]
+    fn band_updates_rebuild_the_result() {
+        assert!(BANDS.len() >= 3);
+        let (mut all, mut copy) = (Found::default(), Found::default());
+        type Pass = (usize, f64, &'static [(f64, f32)]);
+        let passes: [Pass; 5] = [
+            (1, 400e6, &[(400.5e6, -60.0)]),
+            (0, 141e6, &[(141.5e6, -60.0), (142.0e6, -55.0)]),
+            (2, 860e6, &[]),
+            (0, 141e6, &[(141.5e6, -62.0), (142.6e6, -50.0)]),
+            (1, 400e6, &[(400.5e6, -58.0), (401.0e6, -70.0)]),
+        ];
+        for (band, start, carriers) in passes {
+            let r = rows(start, carriers);
+            all.add(band, &r);
+            copy.apply(all.update(band, &r));
+            assert_eq!((&copy.signals, &copy.passes, &copy.bins), (&all.signals, &all.passes, &all.bins));
+        }
+        assert_eq!(all.signals.len(), 5);
     }
 
     #[test]

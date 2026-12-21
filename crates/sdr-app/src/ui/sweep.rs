@@ -19,7 +19,7 @@ use sdr_session::activity::noise_floor;
 use sdr_session::classify;
 use super::rings::{Dot, DotState, rings};
 use sdr_session::relate::{Related, relate, summary};
-use sdr_session::roomsweep::{BANDS, Baseline, Change, Found, TRACKERS, Verdict, ble_kind};
+use sdr_session::roomsweep::{BANDS, BandUpdate, Baseline, Change, Found, TRACKERS, Verdict, ble_kind};
 use sdr_session::sweep::{Integration, SweepConfig, Sweeper, tuning_step};
 use sdr_session::watch::{History, Rising, change_db, smoothed};
 use std::collections::BTreeMap;
@@ -132,7 +132,8 @@ const LIMITS: [&str; 5] = [
 
 enum Msg {
     /// What the sweep found so far, the step it is on, and how far it is (0..1).
-    Found(Box<Found>, String, f32),
+    /// What one band's sweep changed (the job keeps the whole result).
+    Found(Box<BandUpdate>, String, f32),
     /// A band the radio could not sweep (out of its range).
     Skipped(String),
     /// The sweep stopped (and why, if it failed); the radio has gone back to the engine.
@@ -407,7 +408,7 @@ impl Job {
                     let total = (PASSES as usize * BANDS.len()) as f32;
                     let step = format!("Pass {} of {PASSES}: {}", self.pass + 1, band.0);
                     let done = (self.pass as usize * BANDS.len() + b + 1) as f32 / total;
-                    if self.tx.send(Msg::Found(Box::new(self.found.clone()), step, done)).is_err() {
+                    if self.tx.send(Msg::Found(Box::new(self.found.update(b, &rows)), step, done)).is_err() {
                         return true;
                     }
                     self.ctx.request_repaint();
@@ -793,7 +794,10 @@ impl App {
         if let Some((_, rx)) = &s.run {
             loop {
                 match rx.try_recv() {
-                    Ok(Msg::Found(f, step, p)) => (s.found, s.step, s.progress, found) = (*f, step, p, true),
+                    Ok(Msg::Found(c, step, p)) => {
+                        s.found.apply(*c);
+                        (s.step, s.progress, found) = (step, p, true);
+                    }
                     Ok(Msg::Skipped(why)) => s.skipped.push(why),
                     Ok(Msg::Done(err)) => {
                         done = Some(err);
