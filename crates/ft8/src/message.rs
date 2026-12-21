@@ -6,7 +6,7 @@
 //! 1 standard (/R), 2 EU VHF (/P), 3 RTTY Roundup, 4 nonstandard call, 5 EU VHF with hashes.
 
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 const NTOKENS: u32 = 2_063_592;
 const MAX22: u32 = 4_194_304;
@@ -49,23 +49,36 @@ pub struct Message {
     pub report_db: Option<i32>,
 }
 
-/// Callsigns seen in full, by their 22-bit hash, to resolve `<...>` in later messages.
+/// Callsigns seen in full, by their 22-bit hash, to resolve `<...>` in later messages: the
+/// [`CALLS_KEPT`] heard most recently.
 #[derive(Clone, Debug, Default)]
-pub struct CallHashes(HashMap<u32, String>);
+pub struct CallHashes {
+    /// Hash: (call, when it was last heard, counting inserts).
+    calls: BTreeMap<u32, (String, u64)>,
+    inserts: u64,
+}
+
+/// Calls [`CallHashes`] keeps; the one heard longest ago makes room.
+pub const CALLS_KEPT: usize = 1000;
 
 impl CallHashes {
     pub fn insert(&mut self, call: &str) {
-        if let Some(h) = hash22(call) {
-            self.0.insert(h, call.to_string());
+        let Some(h) = hash22(call) else { return };
+        self.inserts += 1;
+        self.calls.insert(h, (call.to_string(), self.inserts));
+        if self.calls.len() > CALLS_KEPT
+            && let Some(old) = self.calls.iter().min_by_key(|(_, v)| v.1).map(|(k, _)| *k)
+        {
+            self.calls.remove(&old);
         }
     }
     /// Looks up an `bits`-bit hash (10, 12 or 22): the shorter ones are prefixes of the 22-bit one.
     fn get(&self, h: u32, bits: u32) -> Option<&str> {
         let shift = 22 - bits;
-        self.0
-            .iter()
-            .find(|(k, _)| *k >> shift == h)
-            .map(|(_, v)| v.as_str())
+        self.calls
+            .range(h << shift..=(h << shift) | ((1 << shift) - 1))
+            .next()
+            .map(|(_, v)| v.0.as_str())
     }
     fn show(&self, h: u32, bits: u32) -> String {
         format!("<{}>", self.get(h, bits).unwrap_or("..."))
@@ -839,6 +852,27 @@ mod tests {
                 .collect();
         let m = unpack(&bits.try_into().unwrap(), &mut CallHashes::default()).unwrap();
         assert_eq!(m.text, "CQ K1JT FN20");
+    }
+
+    #[test]
+    fn the_call_table_keeps_the_calls_heard_last() {
+        let mut h = CallHashes::default();
+        // K0AAA, K1AAA, … K9AAA, K0AAB, …: a digit and three letters.
+        let letter = |n: usize| (b'A' + (n % 26) as u8) as char;
+        let call = |i: usize| format!("K{}{}{}{}", i % 10, letter(i / 6760), letter(i / 260), letter(i / 10));
+        let calls: Vec<String> = (0..CALLS_KEPT + 50).map(call).collect();
+        let hashes: Vec<u32> = calls.iter().map(|c| hash22(c).unwrap()).collect();
+        assert_eq!(hashes.iter().collect::<std::collections::BTreeSet<_>>().len(), calls.len(), "test calls hash apart");
+        h.insert(&calls[0]);
+        for c in &calls[1..] {
+            h.insert(&calls[0]); // heard again and again: never the oldest
+            h.insert(c);
+        }
+        assert_eq!(h.calls.len(), CALLS_KEPT);
+        assert_eq!(h.get(hashes[0], 22), Some(calls[0].as_str()));
+        assert_eq!(h.get(hashes[1], 22), None, "heard longest ago: gone");
+        let last = calls.last().unwrap();
+        assert_eq!(h.get(hashes.last().unwrap() >> 10, 12), Some(last.as_str()));
     }
 
     #[test]
