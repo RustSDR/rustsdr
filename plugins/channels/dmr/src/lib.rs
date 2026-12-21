@@ -324,6 +324,8 @@ pub(crate) struct Front {
     /// Absolute index of `buf[0]`.
     base: i64,
     pats: Vec<Pattern>,
+    /// This sample's window sums (pattern length, Σx, Σx²): patterns of one length share them.
+    sums: Vec<(usize, f32, f32)>,
 }
 
 impl Front {
@@ -335,6 +337,7 @@ impl Front {
             buf: Vec::new(),
             base: 0,
             pats: Vec::new(),
+            sums: Vec::new(),
         }
     }
 
@@ -391,6 +394,7 @@ impl Front {
         let len = self.buf.len() as i64;
         let now = self.now();
         let sps = self.sps;
+        self.sums.clear();
         for p in &mut self.pats {
             let n = p.syms.len() as i64;
             let span = (n - 1) * sps;
@@ -398,13 +402,16 @@ impl Front {
                 continue;
             }
             let i0 = (len - 1 - span) as usize;
-            let (mut sx, mut sxx, mut ssx) = (0f32, 0f32, 0f32);
-            for (k, s) in p.syms.iter().enumerate() {
-                let x = self.buf[i0 + k * sps as usize];
-                sx += x;
-                sxx += x * x;
-                ssx += s * x;
-            }
+            let window = (0..n as usize).map(|k| self.buf[i0 + k * sps as usize]);
+            let (sx, sxx) = match self.sums.iter().find(|w| w.0 == n as usize) {
+                Some(&(_, sx, sxx)) => (sx, sxx),
+                None => {
+                    let (sx, sxx) = window.clone().fold((0f32, 0f32), |(a, b), x| (a + x, b + x * x));
+                    self.sums.push((n as usize, sx, sxx));
+                    (sx, sxx)
+                }
+            };
+            let ssx = window.zip(&p.syms).fold(0f32, |a, (x, s)| a + s * x);
             let var = sxx - sx * sx / n as f32;
             let c = if var > 1e-12 {
                 ssx / (var * p.energy).sqrt()
