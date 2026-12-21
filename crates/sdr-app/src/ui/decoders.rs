@@ -2471,7 +2471,12 @@ impl App {
                     // Only what this decoder heard (the list keeps the others for when they run again).
                     let mut devs: Vec<&Device> = st.devices.values().filter(|d| d.kind == id).collect();
                     devs.sort_by(|a, b| b.seen.total_cmp(&a.seen));
+                    let h = ui.spacing().interact_size.y;
                     for d in devs {
+                        if theme::off_screen(ui, h) {
+                            ui.end_row();
+                            continue;
+                        }
                         theme::copy_json(ui, &d.last);
                         // ISM devices carry their burst, packet decoders their frame: open it like an undecoded pattern.
                         if d.last["pulses_us"].is_array() || d.last["frame_hex"].is_string() {

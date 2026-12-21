@@ -112,6 +112,18 @@ pub fn section_help(ui: &mut egui::Ui, title: &str, help: &str) {
 }
 
 /// A quiet copy button (two pages, one over the other) that copies `v` as pretty JSON.
+/// For long lists: true when a row `h` high at the cursor is out of view. The row then only takes
+/// its space (the scroll bar stays right) and nothing is formatted or laid out; in a `Grid`, end
+/// the row after it.
+pub fn off_screen(ui: &mut egui::Ui, h: f32) -> bool {
+    let (top, clip) = (ui.cursor().top(), ui.clip_rect());
+    let off = top > clip.bottom() || top + h < clip.top();
+    if off {
+        ui.allocate_space(egui::vec2(0.0, h));
+    }
+    off
+}
+
 pub fn copy_json(ui: &mut egui::Ui, v: &serde_json::Value) {
     copy_json_with(ui, || v.clone());
 }
@@ -258,4 +270,31 @@ pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint: &str, name: &str
         }
     }
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn rows_out_of_view_are_only_space() {
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                egui::Grid::new("rows").show(ui, |ui| {
+                    let h = ui.text_style_height(&egui::TextStyle::Body);
+                    for i in 0..1000 {
+                        if super::off_screen(ui, h) {
+                            ui.end_row();
+                            continue;
+                        }
+                        ui.label(format!("row {i}"));
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+        h.run();
+        assert!(h.query_by_label("row 0").is_some(), "the rows in view are drawn");
+        assert!(h.query_by_label("row 999").is_none(), "the rest are not");
+    }
 }

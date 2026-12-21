@@ -351,7 +351,11 @@ impl App {
                 }
                 if !stations.is_empty() {
                     theme::section(ui, "Stations, mesh nodes and ships");
+                    let h = ui.spacing().interact_size.y;
                     for (la, lo, name, _) in &stations {
+                        if theme::off_screen(ui, h) {
+                            continue;
+                        }
                         if ui.selectable_label(false, name).on_hover_text("Click to centre the map on it").clicked() {
                             map.memory.center_at(lat_lon(*la, *lo));
                         }
@@ -606,6 +610,9 @@ impl App {
                         }
                         for (la, lo, name, col) in &stations {
                             let c = pt(*la, *lo);
+                            if !painter.clip_rect().expand(80.0).contains(c) {
+                                continue;
+                            }
                             painter.circle_filled(c, 5.0, *col);
                             painter.circle_stroke(c, 5.0, Stroke::new(1.0, Color32::BLACK));
                             painter.text(

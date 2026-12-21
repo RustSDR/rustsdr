@@ -113,7 +113,12 @@ impl App {
                 ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
             }
             ui.end_row();
+            let h = ui.text_style_height(&egui::TextStyle::Body);
             for (time, kind, p) in &t.messages {
+                if theme::off_screen(ui, h) {
+                    ui.end_row();
+                    continue;
+                }
                 let enc = p["encrypted"].as_bool().unwrap_or(false);
                 let (event, from, to, content) = describe(kind, p);
                 ui.label(RichText::new(ago(*time)).color(theme::TEXT_DIM));

@@ -278,7 +278,12 @@ impl App {
                     ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM));
                 }
                 ui.end_row();
+                let h = ui.text_style_height(&egui::TextStyle::Monospace);
                 for r in list {
+                    if theme::off_screen(ui, h) {
+                        ui.end_row();
+                        continue;
+                    }
                     if ui.add(egui::Button::new(RichText::new(&r.callsign).monospace()).small()).on_hover_text("Listen to this repeater").clicked() {
                         pick = Some((r.freq_hz, r.color_code));
                     }

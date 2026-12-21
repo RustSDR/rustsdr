@@ -205,7 +205,12 @@ impl App {
             .num_columns(6)
             .spacing([10.0, 2.0])
             .show(ui, |ui| {
+                let h = ui.spacing().interact_size.y;
                 for (i, e) in self.prefs.scan_list.iter_mut().enumerate() {
+                    if theme::off_screen(ui, h) {
+                        ui.end_row();
+                        continue;
+                    }
                     let mhz = RichText::new(format!("{:.5} MHz", e.hz / 1e6)).monospace();
                     ui.label(if current == Some(i) {
                         mhz.color(theme::GOOD).strong()

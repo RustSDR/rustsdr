@@ -50,7 +50,12 @@ impl App {
                             .striped(true)
                             .spacing([12.0, 4.0])
                             .show(ui, |ui| {
+                                let h = ui.text_style_height(&egui::TextStyle::Body);
                                 for (node, d) in rows.iter().rev() {
+                                    if theme::off_screen(ui, h) {
+                                        ui.end_row();
+                                        continue;
+                                    }
                                     let t = d.time as u64 % 86_400;
                                     ui.label(
                                         RichText::new(format!(
