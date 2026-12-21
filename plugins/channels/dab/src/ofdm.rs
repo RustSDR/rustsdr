@@ -3,7 +3,7 @@
 //! impulse response, FFT, differential QPSK and frequency de-interleaving to soft bits.
 
 use crate::tables::{PRS_GROUPS, PRS_H};
-use num_complex::Complex32;
+use num_complex::{Complex32, Complex64};
 use rustfft::{Fft, FftPlanner};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -193,19 +193,24 @@ impl Demod {
     }
 
     fn fft_at(&mut self, start: usize, nco: (f64, f64)) -> Vec<Complex32> {
-        let (ph0, step) = nco;
-        let mut v: Vec<Complex32> = self.buf[start..start + T_U]
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                s * Complex32::from_polar(
-                    1.0,
-                    (ph0 + step * (start + i) as f64).rem_euclid(TAU) as f32,
-                )
-            })
-            .collect();
-        self.fft.process(&mut v);
+        let mut v = Vec::with_capacity(T_U);
+        self.fft_into(start, nco, &mut v);
         v
+    }
+
+    /// The spectrum of the `T_U` samples from `start`, mixed by the NCO, into `v`.
+    fn fft_into(&mut self, start: usize, nco: (f64, f64), v: &mut Vec<Complex32>) {
+        let (ph0, step) = nco;
+        // A phasor turned by `step` each sample (in f64: no drift over a symbol), not a sine per sample.
+        let turn = Complex64::from_polar(1.0, step);
+        let mut p = Complex64::from_polar(1.0, (ph0 + step * start as f64).rem_euclid(TAU));
+        v.clear();
+        v.extend(self.buf[start..start + T_U].iter().map(|s| {
+            let o = s * Complex32::new(p.re as f32, p.im as f32);
+            p *= turn;
+            o
+        }));
+        self.fft.process(v);
     }
 
     /// Demodulates the frame whose null symbol starts at `fs`, tracks timing and frequency, and
@@ -319,18 +324,20 @@ impl Demod {
 
         let null = self.fft_at(fs + (T_NULL - T_U) / 2, nco).iter().map(|c| c.norm_sqr()).collect();
         let mut prev = self.fft_at(win(1), nco);
+        let mut y = Vec::with_capacity(T_U);
         let mut bits = Vec::with_capacity((SYMBOLS - 1) * SYMBOL_BITS);
         for l in 2..=SYMBOLS {
-            let y = self.fft_at(win(l), nco);
-            let d: Vec<Complex32> = self.bins.iter().map(|&b| y[b] * prev[b].conj()).collect();
-            let scale = K as f32 / d.iter().map(|c| c.norm()).sum::<f32>().max(1e-20);
+            self.fft_into(win(l), nco, &mut y);
+            let d = |b: usize| y[b] * prev[b].conj();
+            let scale = K as f32 / self.bins.iter().map(|&b| d(b).norm()).sum::<f32>().max(1e-20);
             let start = bits.len();
             bits.resize(start + SYMBOL_BITS, 0.0);
-            for (n, c) in d.iter().enumerate() {
+            for (n, &b) in self.bins.iter().enumerate() {
+                let c = d(b);
                 bits[start + n] = c.re * scale;
                 bits[start + n + K] = c.im * scale;
             }
-            prev = y;
+            std::mem::swap(&mut prev, &mut y);
         }
         self.locked = true;
         self.skip(fs);

@@ -216,7 +216,7 @@ Signal path, per sample or block:
 - [ ] FT8/JS8/WSPR channel filters: 241–481 direct-form taps per input sample; decimate first or filter by FFT.
 - [ ] TETRA training search: about 33 `atan2` per sample with no early exit; decide each symbol once into a buffer (`tetra/src/burst.rs`).
 - [ ] DMR/P25/YSF/M17 sync correlators recompute the same window statistics per pattern (`dmr/src/lib.rs`).
-- [ ] DVB-T and DAB OFDM: trig per sample and per carrier, and new buffers per symbol; use phasors and scratch buffers.
+- [ ] DVB-T OFDM: trig per sample and per carrier, and new buffers per symbol; use phasors and scratch buffers.
 
 ### Debt: `shortcut:` comments (168 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
