@@ -8,7 +8,7 @@ use crate::fec::{self, Dispersal, Forney, Viterbi};
 use crate::finder::Finding;
 use crate::inner;
 use crate::ofdm::{CodeRate, Constellation, Guard, Layout, Mode};
-use num_complex::Complex32;
+use num_complex::{Complex32, Complex64};
 use rustfft::{Fft, FftPlanner};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -69,6 +69,16 @@ pub struct Rx {
     since_sync: usize,
     disp: Dispersal,
     pub stats: Stats,
+    /// A symbol's samples, then its spectrum; its carriers in order (kept between symbols).
+    y: Vec<Complex32>,
+    yk: Vec<Complex32>,
+}
+
+/// e^{i(a + b·n)} for n = 0, 1, …: a phasor turned by `b` each step (in f64, so it does not drift
+/// over a symbol), instead of a sine and cosine per sample or carrier.
+fn phasors(a: f64, b: f64) -> impl Iterator<Item = Complex32> {
+    let turn = Complex64::from_polar(1.0, b);
+    std::iter::successors(Some(Complex64::from_polar(1.0, a)), move |p| Some(p * turn)).map(|p| Complex32::new(p.re as f32, p.im as f32))
 }
 
 impl Rx {
@@ -117,6 +127,8 @@ impl Rx {
             since_sync: 0,
             disp: Dispersal::default(),
             stats: Stats::default(),
+            y: Vec::with_capacity(nu),
+            yk: Vec::with_capacity(mode.kmax() + 1),
         })
     }
 
@@ -147,14 +159,18 @@ impl Rx {
         let w = self.pos + ng / 2;
         let ph = self.nco_phase + TAU * self.offset_hz * (w as f64 - self.nco_at as f64) / self.fs;
         let step = TAU * self.offset_hz / self.fs;
-        let mut y: Vec<Complex32> = (0..nu).map(|n| self.buf[s + ng / 2 + n] * Complex32::from_polar(1.0, -(ph + step * n as f64) as f32)).collect();
+        let (mut y, mut yk) = (std::mem::take(&mut self.y), std::mem::take(&mut self.yk));
+        y.clear();
+        y.extend(self.buf[s + ng / 2..][..nu].iter().zip(phasors(-ph, -step)).map(|(x, p)| x * p));
         self.fft.process(&mut y);
         let lay = &self.layout;
         // Undo the predicted timing error: carrier k' turns by 2π k' τ / N.
         self.tau += self.dtau;
         let kc = lay.kc as f64;
-        let slope = |tau: f64, k: usize| Complex32::from_polar(1.0, (-TAU * (k as f64 - kc) * tau / nu as f64) as f32);
-        let mut yk: Vec<Complex32> = (0..=lay.kmax).map(|k| y[lay.bin(k, nu)] * slope(self.tau, k)).collect();
+        // Carrier k turned by −2π (k − kc) τ / N.
+        let b = -TAU * self.tau / nu as f64;
+        yk.clear();
+        yk.extend((0..=lay.kmax).zip(phasors(-b * kc, b)).map(|(k, p)| y[lay.bin(k, nu)] * p));
         let l = self.l;
         if self.warm >= 4 {
             // Phase of each continual pilot against the estimate: common phase + slope × k'.
@@ -171,7 +187,7 @@ impl Rx {
                 let dt = b * nu as f64 / TAU;
                 self.tau += dt;
                 self.dtau += 0.05 * dt;
-                yk.iter_mut().enumerate().for_each(|(k, v)| *v *= Complex32::from_polar(1.0, (-a - b * (k as f64 - kc)) as f32));
+                yk.iter_mut().zip(phasors(b * kc - a, -b)).for_each(|(v, p)| *v *= p);
                 let ts = (nu + ng) as f64 / self.fs;
                 self.nco_phase = (self.nco_phase + TAU * self.offset_hz * (self.pos as f64 - self.nco_at as f64) / self.fs) % TAU;
                 self.nco_at = self.pos;
@@ -198,6 +214,7 @@ impl Rx {
         self.l = (l + 1) % 68;
         if self.warm < 4 {
             self.warm += 1;
+            (self.y, self.yk) = (y, yk);
             return;
         }
         // Equalise and demap the data cells in carrier order (y_q), then undo the interleavers.
@@ -209,12 +226,16 @@ impl Rx {
             let z = if p > 0.0 { yk[k as usize] / h } else { Complex32::default() };
             self.cst.demap(z, p, &mut soft);
             if j % 8 == 0 && p > 0.0 {
-                let hard: Vec<u8> = soft[soft.len() - v..].iter().map(|&b| (b < 0.0) as u8).collect();
-                let e = z - self.cst.map(&hard);
-                self.mer.0 += (p * self.cst.map(&hard).norm_sqr()) as f64;
+                // Up to 6 bits a cell (64-QAM).
+                let mut bits = [0u8; 8];
+                bits.iter_mut().zip(&soft[soft.len() - v..]).for_each(|(h, &b)| *h = (b < 0.0) as u8);
+                let ideal = self.cst.map(&bits[..v]);
+                let e = z - ideal;
+                self.mer.0 += (p * ideal.norm_sqr()) as f64;
                 self.mer.1 += (p * e.norm_sqr()) as f64;
             }
         }
+        (self.y, self.yk) = (y, yk);
         let mut words = vec![0f32; soft.len()];
         for (q, &hq) in self.perm.iter().enumerate() {
             // Even symbols: y_H(q) = y'_q; odd: y_q = y'_H(q).
