@@ -6,7 +6,8 @@
 use ft8::decode::{Options, RATE};
 use ft8::{CallHashes, Decoded, Message, Mode};
 use sdr_core::{Complex32, Error, PluginEvent, Result};
-use sdr_dsp::{Fir, Resampler};
+use sdr_dsp::filter::FftFilter;
+use sdr_dsp::{Resampler, bandpass_taps};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -78,7 +79,7 @@ pub struct Ft8 {
     settings: Settings,
     input_rate: f64,
     clock: Clock,
-    filter: Fir,
+    filter: FftFilter,
     resampler: Resampler,
     iq: Vec<Complex32>,
     audio: Vec<f32>,
@@ -111,7 +112,7 @@ impl Ft8 {
             settings,
             input_rate,
             clock,
-            filter: Fir::bandpass(taps, 0.0, AUDIO_TOP_HZ / input_rate),
+            filter: FftFilter::new(&bandpass_taps(taps, 0.0, AUDIO_TOP_HZ / input_rate)),
             resampler: Resampler::new(input_rate, RATE),
             iq: Vec::new(),
             audio: Vec::new(),
@@ -207,8 +208,7 @@ impl RxChannel for Ft8 {
         }
         // USB: one-sided filter, then the real part is the audio.
         self.iq.clear();
-        self.iq.extend_from_slice(iq);
-        self.filter.process(&mut self.iq);
+        self.filter.process(iq, &mut self.iq);
         let re: Vec<f32> = self.iq.iter().map(|c| c.re).collect();
         self.audio.clear();
         self.resampler.process(&re, &mut self.audio);

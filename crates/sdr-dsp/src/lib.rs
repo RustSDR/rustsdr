@@ -113,6 +113,18 @@ pub fn lowpass_taps(num_taps: usize, cutoff: f64) -> Vec<f32> {
     taps.into_iter().map(|t| t as f32).collect()
 }
 
+/// Taps for [`Fir::bandpass`] (or [`filter::FftFilter`]): passband `[low, high]` as fractions of the
+/// sample rate; may be one-sided (e.g. 0..0.1 for USB).
+pub fn bandpass_taps(num_taps: usize, low: f64, high: f64) -> Vec<Complex32> {
+    let center = (low + high) / 2.0;
+    let m = (num_taps - 1) as f64 / 2.0;
+    lowpass_taps(num_taps, (high - low) / 2.0)
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| Complex32::from_polar(t, (TAU * center * (i as f64 - m)) as f32))
+        .collect()
+}
+
 /// Complex-tap FIR filter (complex taps allow one-sided passbands for SSB).
 pub struct Fir {
     taps: Vec<Complex32>,
@@ -131,14 +143,7 @@ impl Fir {
 
     /// Passband `[low, high]` as fractions of the sample rate; may be one-sided (e.g. 0..0.1 for USB).
     pub fn bandpass(num_taps: usize, low: f64, high: f64) -> Self {
-        let center = (low + high) / 2.0;
-        let m = (num_taps - 1) as f64 / 2.0;
-        let taps = lowpass_taps(num_taps, (high - low) / 2.0)
-            .into_iter()
-            .enumerate()
-            .map(|(i, t)| Complex32::from_polar(t, (TAU * center * (i as f64 - m)) as f32))
-            .collect();
-        Self::new(taps)
+        Self::new(bandpass_taps(num_taps, low, high))
     }
 
     pub fn process(&mut self, buf: &mut [Complex32]) {

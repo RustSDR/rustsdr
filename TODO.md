@@ -213,7 +213,6 @@ Signal path, per sample or block:
 - [ ] LoRa: the header is demodulated again on every 10 ms call until the payload is in, and sync rescans windows it already did; keep both in the packet state (`lora/src/phy.rs`).
 - [ ] Resampler: a table interpolation per tap per output; precompute a polyphase bank (`sdr-dsp/src/resample.rs`).
 - [ ] `Fir` multiplies by complex taps that are real (low-pass, centred band-pass); keep real taps as `Decimator` does.
-- [ ] FT8/JS8/WSPR channel filters: 241–481 direct-form taps per input sample; decimate first or filter by FFT.
 
 ### Debt: `shortcut:` comments (168 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:

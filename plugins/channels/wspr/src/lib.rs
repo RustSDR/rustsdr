@@ -4,7 +4,8 @@
 //! spot: `{call, grid, dbm, snr, freq_hz, drift, dt_s, time}` (see [`event`]).
 
 use sdr_core::{Complex32, Error, PluginEvent, Result};
-use sdr_dsp::{Decimator, Fir, Resampler};
+use sdr_dsp::filter::FftFilter;
+use sdr_dsp::{Decimator, Resampler, bandpass_taps};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde_json::Value;
 use wspr::decode::{RATE, SLOT_S, START_S};
@@ -55,7 +56,9 @@ pub struct Wspr {
     dec: Decimator,
     /// Rate after the decimator.
     rate: f64,
-    filter: Fir,
+    filter: FftFilter,
+    /// Decimated samples before the filter.
+    decimated: Vec<Complex32>,
     resampler: Resampler,
     iq: Vec<Complex32>,
     audio: Vec<f32>,
@@ -82,7 +85,7 @@ impl Wspr {
                 "WSPR needs at least {RATE} S/s"
             )));
         }
-        // Decimate to 12–24 kS/s first so the narrow one-sided filter stays cheap.
+        // Decimate to 12–24 kS/s first so the narrow one-sided filter stays short.
         let factor = ((input_rate / RATE) as usize).max(1);
         let rate = input_rate / factor as f64;
         let taps = ((rate / 25.0) as usize) | 1;
@@ -90,7 +93,8 @@ impl Wspr {
             clock,
             dec: Decimator::new(factor),
             rate,
-            filter: Fir::bandpass(taps, AUDIO_LO_HZ / rate, AUDIO_HI_HZ / rate),
+            filter: FftFilter::new(&bandpass_taps(taps, AUDIO_LO_HZ / rate, AUDIO_HI_HZ / rate)),
+            decimated: Vec::new(),
             resampler: Resampler::new(rate, RATE),
             iq: Vec::new(),
             audio: Vec::new(),
@@ -164,9 +168,10 @@ impl RxChannel for Wspr {
             return;
         }
         // USB: decimate, one-sided filter, then the real part is the audio.
+        self.decimated.clear();
+        self.dec.process(iq, &mut self.decimated);
         self.iq.clear();
-        self.dec.process(iq, &mut self.iq);
-        self.filter.process(&mut self.iq);
+        self.filter.process(&self.decimated, &mut self.iq);
         let re: Vec<f32> = self.iq.iter().map(|c| c.re).collect();
         self.audio.clear();
         self.resampler.process(&re, &mut self.audio);
