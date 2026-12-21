@@ -218,7 +218,6 @@ Signal path, per sample or block:
 - [ ] DMR/P25/YSF/M17 sync correlators recompute the same window statistics per pattern (`dmr/src/lib.rs`).
 - [ ] DVB-T and DAB OFDM: trig per sample and per carrier, and new buffers per symbol; use phasors and scratch buffers.
 - [ ] Drone classifier LoRa search: reference chirps rebuilt per snippet and bandwidths searched that the signal's width rules out (`sdr-session/src/classify.rs`).
-- [ ] CTCSS runs 50 Goertzels at the IF rate instead of after decimation.
 
 ### Debt: `shortcut:` comments (168 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:

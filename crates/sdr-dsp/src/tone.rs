@@ -48,6 +48,9 @@ fn subaudio_lowpass(rate: f64) -> [Biquad; 2] {
 
 pub struct CtcssDetector {
     lp: [Biquad; 2],
+    /// The tone filters see every `step`-th low-passed sample (about 2 kHz).
+    step: usize,
+    skip: usize,
     coef: Vec<f32>,
     state: Vec<(f32, f32)>,
     block: usize,
@@ -58,17 +61,22 @@ pub struct CtcssDetector {
 
 impl CtcssDetector {
     pub fn new(sample_rate: f64) -> Self {
+        // The 300 Hz low-pass leaves nothing near 2 kHz that could alias onto the tones (67–254 Hz).
+        let step = ((sample_rate / 2000.0) as usize).max(1);
+        let rate = sample_rate / step as f64;
         let coef = CTCSS_TONES
             .iter()
-            .map(|f| (2.0 * (std::f64::consts::TAU * *f as f64 / sample_rate).cos()) as f32)
+            .map(|f| (2.0 * (std::f64::consts::TAU * *f as f64 / rate).cos()) as f32)
             .collect();
         // 0.4 s blocks resolve the closest tones (2.4 Hz apart) to about one bin.
         // shortcut: ~0.4–0.8 s to open; add a faster coarse pre-detector if users find it slow.
         Self {
             lp: subaudio_lowpass(sample_rate),
+            step,
+            skip: 0,
             coef,
             state: vec![(0.0, 0.0); CTCSS_TONES.len()],
-            block: (sample_rate * 0.4) as usize,
+            block: (rate * 0.4) as usize,
             n: 0,
             energy: 0.0,
             tone: None,
@@ -84,6 +92,11 @@ impl CtcssDetector {
         for &x in audio {
             let y = self.lp[0].run(x);
             let y = self.lp[1].run(y);
+            self.skip += 1;
+            if self.skip < self.step {
+                continue;
+            }
+            self.skip = 0;
             self.energy += y * y;
             for (c, (s1, s2)) in self.coef.iter().zip(&mut self.state) {
                 let s0 = y + c * *s1 - *s2;
@@ -239,8 +252,8 @@ mod tests {
 
     const RATE: f64 = 15_625.0;
 
-    fn voice(i: usize) -> f32 {
-        let t = i as f64 / RATE;
+    fn voice(i: usize, rate: f64) -> f32 {
+        let t = i as f64 / rate;
         (0.5 * (TAU * 700.0 * t).sin() + 0.3 * (TAU * 1300.0 * t).sin()) as f32
     }
 
@@ -251,17 +264,21 @@ mod tests {
 
     #[test]
     fn ctcss_finds_the_tone_under_voice() {
-        for f in [67.0f32, 159.8, 162.2, 254.1] {
-            let mut d = CtcssDetector::new(RATE);
-            let x: Vec<f32> = (0..RATE as usize)
-                .map(|i| 0.1 * (TAU * f as f64 * i as f64 / RATE).sin() as f32 + voice(i))
-                .collect();
-            d.process(&x);
-            assert_eq!(d.tone(), Some(f));
+        // A narrow FM channel's rate and a sound card's (more samples skipped before the tone filters).
+        for rate in [RATE, 48_000.0] {
+            let voice = |i: usize| voice(i, rate);
+            for f in [67.0f32, 159.8, 162.2, 254.1] {
+                let mut d = CtcssDetector::new(rate);
+                let x: Vec<f32> = (0..rate as usize)
+                    .map(|i| 0.1 * (TAU * f as f64 * i as f64 / rate).sin() as f32 + voice(i))
+                    .collect();
+                d.process(&x);
+                assert_eq!(d.tone(), Some(f), "{f} Hz at {rate} Hz");
+            }
+            let mut d = CtcssDetector::new(rate);
+            d.process(&(0..rate as usize).map(voice).collect::<Vec<_>>());
+            assert_eq!(d.tone(), None);
         }
-        let mut d = CtcssDetector::new(RATE);
-        d.process(&(0..RATE as usize).map(voice).collect::<Vec<_>>());
-        assert_eq!(d.tone(), None);
     }
 
     #[test]
@@ -296,7 +313,7 @@ mod tests {
                 } else {
                     -0.1
                 };
-                level + 0.3 * voice(i)
+                level + 0.3 * voice(i, RATE)
             })
             .collect();
         d.process(&x);
