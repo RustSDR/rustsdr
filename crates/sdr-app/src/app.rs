@@ -1488,7 +1488,11 @@ impl App {
             }
             return;
         }
+        // The pointer is on screen, so the view stays as it is: tune_to would re-centre and zoom
+        // in when the click is near the edge.
+        let view = (self.rig.view.center, self.rig.view.span);
         self.tune_to(hz);
+        (self.rig.view.center, self.rig.view.span) = view;
         if centre && self.prefs.click_centres {
             self.rig.view.center = hz - self.rig.center_hz;
             self.clamp_view();
