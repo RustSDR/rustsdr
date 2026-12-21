@@ -141,6 +141,14 @@ impl Follower {
         self.voice_id = Some(id);
     }
 
+    /// The voice receiver is gone without being asked to close (a source switch removed it):
+    /// forget it, so stopping does not remove it again and the next call opens a new one.
+    pub fn voice_removed(&mut self, id: u32) {
+        if self.voice_id == Some(id) {
+            (self.voice_open, self.voice_id) = (false, None);
+        }
+    }
+
     /// Whether events from channel `id` are the followed call's: the voice receiver, or in
     /// single-receiver mode the control receiver while it sits on the voice channel.
     pub fn is_voice(&self, id: u32, control: Option<u32>) -> bool {
@@ -474,6 +482,12 @@ mod tests {
         // The next grant reuses the open receiver.
         let a = f.on_event(30.0, false, &grant(10, 6, 1, Some(438.675e6)));
         assert!(matches!(a[..], [Action::Move { .. }]), "{a:?}");
+        // A source switch removes the voice receiver: stopping does not remove it again, and the
+        // next call opens a new one.
+        f.voice_removed(7);
+        assert!(!f.stop().contains(&Action::Close));
+        let a = f.on_event(40.0, false, &grant(11, 6, 1, Some(438.675e6)));
+        assert!(matches!(a[..], [Action::Open { .. }]), "{a:?}");
     }
 
     #[test]

@@ -1099,8 +1099,8 @@ impl App {
                 // The session removed it already (crashed, or the source changed): stopping must not
                 // remove it again. A source change removes newest first, so the decoder's own
                 // channels are gone before its VFO is.
-                // shortcut: an open trunk voice channel is still removed again (one error toast); clear it in TrunkState if that shows up.
                 let dec = &mut self.rig.dec;
+                dec.trunk.voice_removed(id);
                 dec.extra.retain(|&e| e != id);
                 let own = dec.channel == Some(id);
                 if own {

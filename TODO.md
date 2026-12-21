@@ -107,7 +107,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] TEMPEST "Try them all": run the test on each suggested frequency in turn; needs a queue in the emissions test runner that waits for each retune to settle.
 - [ ] Monitor Rings: "rising" per channel (today only channels in the live watch can rise; logged signals never do).
 - [ ] 📶 Monitor settings are not saved between runs: band, range and "Signals that count" start from the default (the overnight watch list is saved).
-- [ ] A trunked decoder's voice channel can give one error banner on a source switch.
 - [ ] Only the newest SetDeviceSettings is kept while the radio is lent: a partial one drops an earlier one with other keys (`shortcut:` in engine.rs).
 - [ ] Trunk following runs only for the front radio tab.
 - [ ] Conversation hunter: one radio sweeps a wide span and logs bursts above the noise floor; a second radio (or a receiver on the same one) jumps to each active frequency and stays while the squelch is open. Constant carriers ignored. Activity list, lockouts.
@@ -249,7 +248,6 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 The ones users will notice most:
 - [ ] Audio output fails if the sound card cannot run at the stream rate: no resampling (`adapters/audio`).
 - [ ] An open squelch on pure noise counts as speech for transcription (`adapters/stt/src/vad.rs`).
-- [ ] A trunked voice channel can show an error toast on a source switch (`crates/sdr-app/src/app.rs`).
 - [ ] Marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`); a thread on the desktop, and the Web Worker (§ 4) in the browser.
 - [ ] `rustsdr remote` speaks http:// only (`sdr-server/src/remote.rs`).
 - [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread (`sdr-app/src/engine.rs`).
