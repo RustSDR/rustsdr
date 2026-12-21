@@ -2,7 +2,6 @@
 //! mean level, transmissions), kept in memory with a bounded size, and an alert once a range has
 //! stayed active long enough. Frequencies and levels only.
 
-use crate::activity::noise_floor;
 use crate::sweep::Row;
 use std::collections::VecDeque;
 
@@ -79,9 +78,14 @@ impl Rollup {
 /// `threshold_db` above its hop's noise floor. `None` where the sweep does not reach the range. A
 /// range narrower than a bin (one channel, `lo == hi`) takes the bin it falls in.
 pub fn measure(rows: &[Row], ranges: &[(f64, f64)], threshold_db: f32) -> Vec<Option<(f32, bool)>> {
+    measure_floored(rows, &crate::activity::floors(rows), ranges, threshold_db)
+}
+
+/// [`measure`] with each hop's floor given ([`crate::activity::floors`]).
+pub fn measure_floored(rows: &[Row], floors: &[f32], ranges: &[(f64, f64)], threshold_db: f32) -> Vec<Option<(f32, bool)>> {
     let mut out = vec![None; ranges.len()];
-    for r in rows {
-        let limit = noise_floor(&r.values) + threshold_db;
+    for (r, floor) in rows.iter().zip(floors) {
+        let limit = floor + threshold_db;
         // Bin k spans start + (k ± 0.5) step.
         let bin = |hz: f64| ((hz - r.start_hz) / r.step_hz + 0.5).floor();
         for (o, &(lo, hi)) in out.iter_mut().zip(ranges) {

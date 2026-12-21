@@ -41,6 +41,12 @@ pub fn noise_floor(values: &[f32]) -> f32 {
     *v.select_nth_unstable_by(values.len() / 5, f32::total_cmp).1
 }
 
+/// Each hop's [`noise_floor`]: work it out once per sweep and pass it to [`Tracker::update_floored`]
+/// and [`crate::watch::measure_floored`].
+pub fn floors(rows: &[Row]) -> Vec<f32> {
+    rows.iter().map(|r| noise_floor(&r.values)).collect()
+}
+
 /// Signals in one sweep (rows in dB, lowest frequency first, as [`crate::sweep::Sweeper::sweep`]
 /// returns them): bins more than `threshold_db` above their hop's floor, neighbours merged. Hops
 /// tile the range without gaps, so a signal across a hop boundary comes out once.
@@ -52,11 +58,16 @@ pub fn detect(rows: &[Row], threshold_db: f32, t_s: f64) -> Vec<Signal> {
 /// wider than a hop (FPV video, OFDM links) is not lost in the hops it fills; then a hop's floor
 /// still counts when it is lower (gain ripple between hops).
 pub fn detect_with(rows: &[Row], threshold_db: f32, t_s: f64, sweep_floor: bool) -> Vec<Signal> {
+    detect_floored(rows, &floors(rows), threshold_db, t_s, sweep_floor)
+}
+
+/// [`detect_with`] with each hop's floor given.
+fn detect_floored(rows: &[Row], floors: &[f32], threshold_db: f32, t_s: f64, sweep_floor: bool) -> Vec<Signal> {
     let mut found = Vec::new();
     let mut open: Option<Signal> = None;
     let all = if sweep_floor { noise_floor(&rows.iter().flat_map(|r| r.values.iter().copied()).collect::<Vec<_>>()) } else { f32::INFINITY };
-    for r in rows {
-        let limit = noise_floor(&r.values).min(all) + threshold_db;
+    for (r, floor) in rows.iter().zip(floors) {
+        let limit = floor.min(all) + threshold_db;
         for (k, &v) in r.values.iter().enumerate() {
             if v <= limit {
                 found.extend(open.take());
@@ -89,7 +100,12 @@ impl Tracker {
     /// Feeds one sweep taken at `t_s`; returns the signals that ended.
     // shortcut: a detection joins the first active signal it overlaps and widens it, so a wandering signal can swallow a quiet neighbour; match by centre if busy bands need it.
     pub fn update(&mut self, rows: &[Row], t_s: f64) -> Vec<Signal> {
-        for d in detect_with(rows, self.threshold_db, t_s, self.sweep_floor) {
+        self.update_floored(rows, &floors(rows), t_s)
+    }
+
+    /// [`Tracker::update`] with each hop's floor given ([`floors`]).
+    pub fn update_floored(&mut self, rows: &[Row], floors: &[f32], t_s: f64) -> Vec<Signal> {
+        for d in detect_floored(rows, floors, self.threshold_db, t_s, self.sweep_floor) {
             match self.active.iter_mut().find(|s| d.lo_hz < s.hi_hz && d.hi_hz > s.lo_hz) {
                 Some(s) => {
                     s.lo_hz = s.lo_hz.min(d.lo_hz);

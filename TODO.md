@@ -223,9 +223,6 @@ Signal path, per sample or block:
 - [ ] FT8 call-hash table grows for the life of the channel and is searched linearly.
 - [ ] Room sweep: the whole result is cloned after every band and `Found::add` searches linearly; send only what changed.
 - [ ] Coherent calibration FFTs the reference channel again for every channel.
-- [ ] Each sweep hop's noise floor is worked out three times (tracker, watch ranges, heat map); pass the floors in.
-
-App, per frame or per event:
 
 ### Debt: `shortcut:` comments (168 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:

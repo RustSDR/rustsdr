@@ -7,7 +7,7 @@ use super::theme;
 use crate::app::App;
 use eframe::egui::{self, Color32, Rect, RichText, Vec2};
 use sdr_session::sweep::Row;
-use sdr_session::watch::{CSV_HEADER, History, PERIODS, Rollup, measure};
+use sdr_session::watch::{CSV_HEADER, History, PERIODS, Rollup, measure_floored};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -90,10 +90,10 @@ pub(crate) struct Sweep {
     watch: Vec<((f64, f64), Measured)>,
 }
 
-pub(crate) fn measure_sweep(rows: &[Row], t: f64, heat_cols: &[(f64, f64)], ranges: &Mutex<Vec<(f64, f64)>>) -> Sweep {
+pub(crate) fn measure_sweep(rows: &[Row], floors: &[f32], t: f64, heat_cols: &[(f64, f64)], ranges: &Mutex<Vec<(f64, f64)>>) -> Sweep {
     let ranges = ranges.lock().map(|r| r.clone()).unwrap_or_default();
-    let watch = ranges.iter().copied().zip(measure(rows, &ranges, THRESHOLD_DB)).collect();
-    Sweep { t, heat: measure(rows, heat_cols, THRESHOLD_DB), watch }
+    let watch = ranges.iter().copied().zip(measure_floored(rows, floors, &ranges, THRESHOLD_DB)).collect();
+    Sweep { t, heat: measure_floored(rows, floors, heat_cols, THRESHOLD_DB), watch }
 }
 
 fn range(i: &WatchItem) -> (f64, f64) {

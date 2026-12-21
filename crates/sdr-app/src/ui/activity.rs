@@ -213,8 +213,10 @@ impl Run {
     fn sweep(&mut self, dev: &mut dyn Device, rows: Vec<Row>, (heat, watch, links): (&[(f64, f64)], &Ranges, bool)) {
         let run = self;
         let t = unix_now();
-        run.ended.extend(run.tracker.update(&rows, t));
-        run.sweeps.push(measure_sweep(&rows, t, heat, watch));
+        // Each hop's noise floor once, for the tracker, the watch ranges and the heat map.
+        let floors = sdr_session::activity::floors(&rows);
+        run.ended.extend(run.tracker.update_floored(&rows, &floors, t));
+        run.sweeps.push(measure_sweep(&rows, &floors, t, heat, watch));
         if links {
             // A browser radio may have no samples waiting for a snippet: that signal stays
             // unlabelled. A radio that is really gone fails the next sweep.
@@ -430,7 +432,8 @@ impl App {
         let now = web_time::SystemTime::now();
         let row = Row { start_hz: center - rate / 2.0 + (k0 as f64 + 0.5) * step, step_hz: step, values, samples: 1, started: now, ended: now };
         let t = unix_now();
-        let ended = tracker.update(std::slice::from_ref(&row), t);
+        let floors = sdr_session::activity::floors(std::slice::from_ref(&row));
+        let ended = tracker.update_floored(std::slice::from_ref(&row), &floors, t);
         log_ended(&mut a.log, ended);
         a.active = tracker.active().to_vec();
         if t - a.strip_at < 0.25 {
@@ -439,7 +442,7 @@ impl App {
         a.strip_at = t;
         a.strip.push_row(&row.values, (floor, floor + 30.0), 1024);
         if let (heat, Some(ranges)) = &a.live_watch {
-            let sweep = measure_sweep(std::slice::from_ref(&row), t, heat, ranges);
+            let sweep = measure_sweep(std::slice::from_ref(&row), &floors, t, heat, ranges);
             self.watch_record(vec![sweep]);
         }
     }
