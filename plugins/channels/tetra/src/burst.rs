@@ -178,9 +178,10 @@ pub struct Demod {
     frac: f64,
     last_in: Complex32,
     rrc: Fir,
-    /// Filtered samples at `WORK_RATE`, and their one-symbol differential products.
+    /// Filtered samples at `WORK_RATE`, their one-symbol differential products and those's magnitudes.
     work: Vec<Complex32>,
     diff: Vec<Complex32>,
+    mag: Vec<f32>,
     /// Search position when unlocked.
     cursor: usize,
     /// Sampling instant of symbol 0 of the next slot when locked.
@@ -204,6 +205,7 @@ impl Demod {
             rrc: Fir::new(taps),
             work: Vec::new(),
             diff: Vec::new(),
+            mag: Vec::new(),
             cursor: 0,
             next: None,
             misses: 0,
@@ -231,6 +233,7 @@ impl Demod {
         for i in self.diff.len()..self.work.len() {
             let d = if i >= SPS { self.work[i] * self.work[i - SPS].conj() } else { Complex32::default() };
             self.diff.push(d);
+            self.mag.push(d.norm());
         }
         let mut out = Vec::new();
         loop {
@@ -250,6 +253,7 @@ impl Demod {
         if keep > 0 {
             self.work.drain(..keep);
             self.diff.drain(..keep);
+            self.mag.drain(..keep);
             self.cursor = self.cursor.saturating_sub(keep);
             self.next = self.next.map(|n| n - keep);
         }
@@ -261,11 +265,24 @@ impl Demod {
     fn score(&self, at: usize, seq: &[Complex32]) -> f32 {
         let (mut c, mut e) = (Complex32::default(), 0.0f32);
         for (j, s) in seq.iter().enumerate() {
-            let d = self.sample(at + j * SPS);
-            c += d * s.conj();
-            e += d.norm();
+            let i = at + j * SPS;
+            c += self.sample(i) * s.conj();
+            e += self.mag[i];
         }
         if e > 0.0 { c.norm() / e } else { 0.0 }
+    }
+
+    /// [`Demod::score`] as received and mirrored, in one pass: (normal, inverted).
+    fn scores(&self, at: usize, seq: &[Complex32]) -> (f32, f32) {
+        let (mut c, mut m, mut e) = (Complex32::default(), Complex32::default(), 0.0f32);
+        for (j, s) in seq.iter().enumerate() {
+            let i = at + j * SPS;
+            let d = self.diff[i];
+            c += d * s.conj();
+            m += d.conj() * s.conj();
+            e += self.mag[i];
+        }
+        if e > 0.0 { (c.norm() / e, m.norm() / e) } else { (0.0, 0.0) }
     }
 
     /// The differential product at `i`, un-mirrored.
@@ -279,12 +296,9 @@ impl Demod {
         let span = self.y.len() * SPS;
         while self.cursor + span + SPS < self.diff.len() {
             let c = self.cursor;
-            if c >= SPS
-                && [false, true].into_iter().any(|inv| {
-                    self.inverted = inv;
-                    self.score(c, &self.y) > ACQUIRE
-                })
-            {
+            let (normal, mirrored) = if c >= SPS { self.scores(c, &self.y) } else { (0.0, 0.0) };
+            if normal > ACQUIRE || mirrored > ACQUIRE {
+                self.inverted = normal <= ACQUIRE;
                 let best = (c..c + SPS).max_by(|&a, &b| self.score(a, &self.y).total_cmp(&self.score(b, &self.y)));
                 let mut start = best.unwrap_or(c) as isize - (SB_TRAIN / 2 * SPS) as isize;
                 while start < SPS as isize {
