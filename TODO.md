@@ -229,7 +229,6 @@ App, per frame or per event:
 - [ ] Map tab stations (up to 2000), the ISM device grid (up to 2000), the DMR repeater list, the Pi log (500), TETRA messages and an imported DV scan list are laid out in full every frame; draw with `show_rows` or cache the rows.
 - [ ] The device monitor rebuilds every BLE and Wi-Fi row each frame though only new ones count (`ui/devmon.rs`).
 - [ ] The MCP event log serialises every payload to measure it and copies each spectrum; `mpx` fills the log (`sdr-mcp/src/live.rs`).
-- [ ] MCP `identify_signal` reads the whole signal database per call.
 
 ### Debt: `shortcut:` comments (168 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:

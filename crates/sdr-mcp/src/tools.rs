@@ -1102,15 +1102,34 @@ fn licence_in(cfg: &std::path::Path, a: &Value) -> Result<Value, String> {
     Ok(json!({ "licences": licences }))
 }
 
+/// The signal database and the user's own signals, read from disk only when the installed
+/// version or one of the user's signals changed (it is thousands of files).
+#[cfg(not(target_arch = "wasm32"))]
+fn signal_database(config: &std::path::Path) -> std::sync::Arc<Vec<sdr_sigid::Signal>> {
+    type Key = (Option<String>, usize, Option<std::time::SystemTime>);
+    static DB: std::sync::Mutex<Option<(Key, std::sync::Arc<Vec<sdr_sigid::Signal>>)>> = std::sync::Mutex::new(None);
+    let mine: Vec<_> = std::fs::read_dir(sdr_sigid::mine_dir(config)).into_iter().flatten().flatten().filter_map(|e| e.path().join("signal.json").metadata().ok()?.modified().ok()).collect();
+    let key = (sdr_sigid::installed(config), mine.len(), mine.into_iter().max());
+    let mut db = DB.lock().unwrap_or_else(|e| e.into_inner());
+    match &*db {
+        Some((k, all)) if *k == key => all.clone(),
+        _ => {
+            let all = std::sync::Arc::new(sdr_sigid::load_all(config));
+            *db = Some((key, all.clone()));
+            all
+        }
+    }
+}
+
 /// Runs tool `name`; `None` if there is no such tool (or this host does not offer it).
 fn identify_signal(a: &Value) -> Result<Value, String> {
     let hz = need(a, "frequency_hz")?;
     #[cfg(not(target_arch = "wasm32"))]
     let all = crate::net::config_dir()
-        .map(|c| sdr_sigid::load_all(&c))
+        .map(|c| signal_database(&c))
         .unwrap_or_default();
     #[cfg(target_arch = "wasm32")]
-    let all = Vec::new();
+    let all = std::sync::Arc::new(Vec::new());
     if all.is_empty() {
         return Err("The signal database is not installed. Download it in RustSDR (the Identify tab, Signal database) or run `rustsdr sigid download` (about 300 MB from GitHub).".into());
     }
@@ -1375,6 +1394,20 @@ pub(crate) fn call(
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_signal_database_is_read_again_only_when_it_changes() {
+        let dir = std::env::temp_dir().join(format!("rustsdr-sigid-cache-{}", std::process::id()));
+        let sig = |id: &str| sdr_sigid::Signal { pageid: id.into(), title: format!("Signal {id}"), ..Default::default() };
+        sdr_sigid::save_mine(&dir, &sig("1")).unwrap();
+        let a = signal_database(&dir);
+        assert_eq!(a.len(), 1);
+        assert!(std::sync::Arc::ptr_eq(&a, &signal_database(&dir)), "read from disk again");
+        sdr_sigid::save_mine(&dir, &sig("2")).unwrap();
+        assert_eq!(signal_database(&dir).len(), 2, "a new signal of the user's is seen");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// passive_radar finds the synthetic target's Doppler in a two-channel recording, and refuses
     /// files outside the recordings folder.
