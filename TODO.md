@@ -254,7 +254,7 @@ The ones users will notice most:
 - [ ] Testing a rig address blocks the UI up to 2 s (`ui/transmit.rs`); marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`).
 - [ ] A marked recording stays in memory until the app quits (`ui/mark.rs`).
 - [ ] Long weather-fax charts are cut at the GPU's texture limit (`ui/decoders.rs`).
-- [ ] The web receiver sends uncompressed mono PCM, ~768 kbit/s per listener (`sdr-server/src/web.rs`); `rustsdr remote` speaks http:// only (`remote.rs`).
+- [ ] `rustsdr remote` speaks http:// only (`sdr-server/src/remote.rs`).
 - [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread (`sdr-app/src/engine.rs`).
 
 ## 9. Open questions

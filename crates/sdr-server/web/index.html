@@ -208,9 +208,29 @@ function onBinary(buf) {
     if (st.paused) return;
     st.spectrum = b.subarray(17);
     pushWaterfall(st.spectrum); draw(); updateFreq();
-  } else if (b[0] === 3 && audio) {
-    playPcm(new DataView(buf).getUint32(1, true), new Int16Array(buf.slice(5)));
+  } else if (b[0] === 4 && audio) {
+    playPcm(new DataView(buf).getUint32(1, true), adpcm(b));
   }
+}
+
+// IMA ADPCM, 4 bits a sample: each frame starts from the predictor and step index in its header.
+const ADPCM_STEPS = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552,
+  1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767];
+const STEP_MOVE = [-1, -1, -1, -1, 2, 4, 6, 8];
+function adpcm(b) {
+  let pred = new DataView(b.buffer).getInt16(5, true), idx = b[7];
+  const out = new Float32Array((b.length - 8) * 2);
+  for (let i = 0; i < out.length; i++) {
+    const code = (b[8 + (i >> 1)] >> ((i & 1) * 4)) & 15, step = ADPCM_STEPS[idx];
+    let d = step >> 3;
+    if (code & 4) d += step;
+    if (code & 2) d += step >> 1;
+    if (code & 1) d += step >> 2;
+    pred = Math.max(-32768, Math.min(32767, code & 8 ? pred - d : pred + d));
+    idx = Math.max(0, Math.min(88, idx + STEP_MOVE[code & 7]));
+    out[i] = pred / 32768;
+  }
+  return out;
 }
 
 // ---------- audio: one stream per receiver, each with its own mute ----------
@@ -227,7 +247,7 @@ function stream(id) {
 }
 function playPcm(id, pcm) {
   const s = stream(id), buf = audio.createBuffer(1, pcm.length, 48000), ch = buf.getChannelData(0);
-  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  ch.set(pcm);
   const now = audio.currentTime;
   // Keep ~250 ms of jitter buffer; resync if the network stalled or we fell far behind.
   if (s.head < now + 0.05 || s.head > now + 1.0) s.head = now + 0.25;

@@ -25,8 +25,8 @@ const PAGE: &str = include_str!("../web/index.html");
 /// Spectrum frames sent to browsers: at most this many bins (max-pooled) and frames per second.
 const NET_BINS: usize = 1024;
 const NET_FPS: f64 = 15.0;
-/// Audio is sent in 50 ms chunks of 16-bit PCM at the channel audio rate.
-// shortcut: uncompressed PCM is ~768 kbit/s per listener; add Opus if listeners are on slow links.
+/// Audio is sent in 50 ms chunks at the channel audio rate, IMA ADPCM coded (4 bits a sample,
+/// ~192 kbit/s per listener).
 const AUDIO_CHUNK: usize = sdr_ch_radio::AUDIO_RATE as usize / 20;
 const MAX_CHANNELS: usize = 8;
 /// Most channels a PUT /channels list may hold, and the longest name, group or note.
@@ -169,10 +169,73 @@ fn random_token() -> Result<String, String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// One receiver's audio for browsers: 50 ms binary frames of [3][id u32][S16LE…], so each browser
+/// IMA ADPCM (the public IMA/DVI algorithm): 4 bits a sample, a quarter of 16-bit PCM.
+#[derive(Clone, Copy, Default)]
+struct Adpcm {
+    pred: i32,
+    index: i32,
+}
+
+impl Adpcm {
+    const STEPS: [i32; 89] = [
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552,
+        1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+    ];
+    const INDEX: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
+
+    /// One 4-bit code → the next sample; the encoder runs it too, so both sides stay in step.
+    fn decode(&mut self, code: u8) -> i16 {
+        let step = Self::STEPS[self.index as usize];
+        let mut d = step >> 3;
+        if code & 4 != 0 {
+            d += step;
+        }
+        if code & 2 != 0 {
+            d += step >> 1;
+        }
+        if code & 1 != 0 {
+            d += step >> 2;
+        }
+        self.pred = (if code & 8 != 0 { self.pred - d } else { self.pred + d }).clamp(-32768, 32767);
+        self.index = (self.index + Self::INDEX[(code & 7) as usize]).clamp(0, 88);
+        self.pred as i16
+    }
+
+    fn encode(&mut self, s: i16) -> u8 {
+        let step = Self::STEPS[self.index as usize];
+        let mut d = s as i32 - self.pred;
+        let mut code = 0;
+        if d < 0 {
+            code = 8;
+            d = -d;
+        }
+        for (bit, part) in [(4, step), (2, step >> 1), (1, step >> 2)] {
+            if d >= part {
+                code |= bit;
+                d -= part;
+            }
+        }
+        self.decode(code);
+        code
+    }
+}
+
+/// One 50 ms audio frame: [4][id u32][predictor i16][step index u8][codes, low nibble first].
+/// Each frame starts from the state in its header, so a dropped frame spoils nothing after it.
+fn adpcm_frame(id: u32, state: &mut Adpcm, samples: &[i16]) -> Vec<u8> {
+    let mut f = vec![4];
+    f.extend(id.to_le_bytes());
+    f.extend((state.pred as i16).to_le_bytes());
+    f.push(state.index as u8);
+    f.extend(samples.chunks(2).map(|p| state.encode(p[0]) | p.get(1).map_or(0, |&b| state.encode(b)) << 4));
+    f
+}
+
+/// One receiver's audio for browsers: 50 ms ADPCM frames ([`adpcm_frame`]), so each browser
 /// mixes the receivers itself, with its own volume per receiver.
 fn vfo_audio(audio_out: broadcast::Sender<Message>, id: u32) -> sdr_session::ChannelTap {
-    let mut pcm: Vec<u8> = Vec::with_capacity(5 + AUDIO_CHUNK * 2);
+    let mut pcm: Vec<i16> = Vec::with_capacity(AUDIO_CHUNK);
+    let mut state = Adpcm::default();
     Box::new(move |ch| {
         // No browser connected: nothing to encode.
         if audio_out.receiver_count() == 0 {
@@ -182,14 +245,11 @@ fn vfo_audio(audio_out: broadcast::Sender<Message>, id: u32) -> sdr_session::Cha
         // shortcut: browsers get mono (L+R)/2 to halve bandwidth; send stereo if users ask for it.
         let mono: Vec<f32> = if ch.stereo { ch.samples.as_chunks::<2>().0.iter().map(|[l, r]| (l + r) / 2.0).collect() } else { ch.samples };
         for s in mono {
-            if pcm.is_empty() {
-                pcm.push(3);
-                pcm.extend(id.to_le_bytes());
-            }
-            pcm.extend(((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
-            if pcm.len() > AUDIO_CHUNK * 2 {
+            pcm.push((s.clamp(-1.0, 1.0) * 32767.0) as i16);
+            if pcm.len() == AUDIO_CHUNK {
                 // No listeners is fine: send fails and the chunk is dropped.
-                let _ = audio_out.send(Message::Binary(std::mem::take(&mut pcm).into()));
+                let _ = audio_out.send(Message::Binary(adpcm_frame(id, &mut state, &pcm).into()));
+                pcm.clear();
             }
         }
     })
@@ -502,6 +562,23 @@ mod tests {
         assert_eq!(names, ["Tower"]);
         assert_eq!(v["editable"], true);
         std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn adpcm_audio_is_a_quarter_size_and_sounds_the_same() {
+        let tone: Vec<i16> = (0..AUDIO_CHUNK).map(|n| (12000.0 * (n as f32 * 0.07).sin()) as i16).collect();
+        let mut enc = Adpcm::default();
+        let f = adpcm_frame(7, &mut enc, &tone);
+        assert_eq!((f[0], u32::from_le_bytes(f[1..5].try_into().unwrap()), f.len()), (4, 7, 8 + AUDIO_CHUNK / 2));
+        // Decode as the browser does, from the header's state.
+        let mut dec = Adpcm { pred: i16::from_le_bytes([f[5], f[6]]) as i32, index: f[7] as i32 };
+        let out: Vec<i16> = f[8..].iter().flat_map(|b| [b & 15, b >> 4]).map(|c| dec.decode(c)).collect();
+        let err: f64 = tone.iter().zip(&out).skip(100).map(|(a, b)| (*a as f64 - *b as f64).powi(2)).sum();
+        let sig: f64 = tone.iter().skip(100).map(|a| (*a as f64).powi(2)).sum();
+        assert!(10.0 * (sig / err).log10() > 20.0, "SNR {:.1} dB", 10.0 * (sig / err).log10());
+        // The next frame's header carries the state the first one ended in.
+        let g = adpcm_frame(7, &mut enc, &tone);
+        assert_eq!(i16::from_le_bytes([g[5], g[6]]) as i32, dec.pred);
     }
 
     #[test]
