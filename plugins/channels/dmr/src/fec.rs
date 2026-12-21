@@ -620,10 +620,12 @@ pub fn viterbi_k(coded: &[Option<bool>], k: u32, g: [u32; 2]) -> Vec<bool> {
     let states = 1usize << (k - 1);
     let mut cost = vec![u32::MAX / 2; states];
     cost[0] = 0;
-    let mut hist: Vec<Vec<u16>> = Vec::with_capacity(n);
+    // One allocation for the whole trellis: step i's survivors are hist[i * states..][..states].
+    let mut hist = vec![0u16; n * states];
+    let mut next = vec![0u32; states];
     for i in 0..n {
-        let mut next = vec![u32::MAX / 2; states];
-        let mut from = vec![0u16; states];
+        next.fill(u32::MAX / 2);
+        let from = &mut hist[i * states..][..states];
         for (s, &c) in cost.iter().enumerate() {
             for u in 0..2 {
                 let reg = (s << 1 | u) as u32;
@@ -639,14 +641,13 @@ pub fn viterbi_k(coded: &[Option<bool>], k: u32, g: [u32; 2]) -> Vec<bool> {
                 }
             }
         }
-        cost = next;
-        hist.push(from);
+        std::mem::swap(&mut cost, &mut next);
     }
     let mut s = 0usize;
     let mut out = vec![false; n];
     for i in (0..n).rev() {
         out[i] = s & 1 == 1;
-        s = hist[i][s] as usize;
+        s = hist[i * states + s] as usize;
     }
     out
 }
