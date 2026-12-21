@@ -14,6 +14,11 @@ pub struct Mbe(Option<Decoder>, Option<Codec2>);
 impl VoiceCodec for Mbe {
     fn decode(&mut self, protocol: &str, frame: &[u8], pcm: &mut Vec<i16>) {
         if protocol == "M17" {
+            // An empty frame stands for one lost in a fade: 40 ms of silence.
+            if frame.is_empty() {
+                pcm.extend([0; 320]);
+                return;
+            }
             let mode = if frame.len() == 16 {
                 Mode::C3200
             } else {

@@ -377,13 +377,11 @@ impl M17 {
             return;
         };
         if let Some(c) = &mut self.call
-            && frames_after(s, c.last, sps).is_some_and(|k| (1..=6).contains(&k))
+            && let Some(k) = frames_after(s, c.last, sps).filter(|k| (1..=6).contains(k))
         {
             c.last = s;
             // FN (2 octets), then the payload. Only frames whose LICH decoded: an 8-symbol sync
             // also matches noise.
-            // shortcut: lost frames (FN gaps) are not filled with silence, the audio just runs
-            // short; add it if real captures with fades sound choppy.
             let typ = u16::from_be_bytes([c.lsf[12], c.lsf[13]]);
             let n = match typ >> 1 & 3 {
                 2 => 16,
@@ -391,6 +389,11 @@ impl M17 {
                 _ => 0,
             };
             if n > 0 {
+                // Frames lost in a fade play as 40 ms of silence each (an empty frame), so the
+                // speech after them keeps its timing.
+                for _ in 1..k {
+                    self.voice.push(Voice { protocol: "M17", slot: 0, frame: Vec::new(), encrypted: typ >> 3 & 3 != 0 });
+                }
                 let p = bits_to_bytes(&unconv(&t3[96..], 144, &P2));
                 self.voice.push(Voice {
                     protocol: "M17",

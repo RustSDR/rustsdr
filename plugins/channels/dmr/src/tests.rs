@@ -935,6 +935,26 @@ fn m17_packet_sms() {
 }
 
 #[test]
+fn m17_lost_frames_play_as_silence() {
+    let c = M17Call {
+        frames: 30,
+        ..m17_call()
+    };
+    let mut iq = modulate(&m17_voice(&c, 5), 4800.0, DEV_M17, 300.0, 0.05, false);
+    // A fade of about two frames in the middle of the call.
+    let mid = iq.len() / 2;
+    let fade = (0.08 * RATE) as usize;
+    iq[mid..mid + fade].iter_mut().for_each(|x| *x = Complex32::new(0.0, 0.0));
+    let v = frames_of(&iq, "m17");
+    let lost = v.iter().filter(|f| f.frame.is_empty()).count();
+    assert!((1..=3).contains(&lost), "{lost} silent frames");
+    assert!((28..=30).contains(&v.len()), "{} frames in all", v.len());
+    let mut pcm = Vec::new();
+    Mbe::default().decode("M17", &[], &mut pcm);
+    assert_eq!(pcm, vec![0; 320], "a lost frame is 40 ms of silence");
+}
+
+#[test]
 fn m17_codec2_voice_plays() {
     let c = M17Call {
         frames: 30,
