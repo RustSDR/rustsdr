@@ -175,20 +175,26 @@ const COMPOSE: [(u8, &str, &str); 13] = [
 ];
 
 /// DVB text (EN 300 468 annex A): the default table (ISO 6937 with €), the ISO 8859 parts
-/// selected by a first byte 0x01–0x0B or 0x10 0x00 n, and UTF-8 (0x15). Emphasis on/off (0x86/0x87)
-/// and other control codes are dropped; CR/LF (0x8A) becomes a space. Other tables (0x11–0x14,
-/// 0x1F) are read as Latin-1.
+/// selected by a first byte 0x01–0x0B or 0x10 0x00 n, two-byte Unicode (0x11) and UTF-8 (0x15).
+/// Emphasis on/off (0x86/0x87) and other control codes are dropped; CR/LF (0x8A) becomes a space.
+/// The Korean and Chinese tables (0x12–0x14) and 0x1F are read as Latin-1.
 pub fn dvb_text(b: &[u8]) -> String {
+    let unicode = |s: &mut dyn Iterator<Item = char>| {
+        s.filter_map(|c| match c as u32 {
+            0xE08A => Some(' '),
+            0xE080..=0xE09F => None,
+            _ => (!c.is_control()).then_some(c),
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+    };
     // Part 0 is the default table.
     let (part, b) = match b.first() {
-        Some(0x15) => {
-            let s = String::from_utf8_lossy(&b[1..]);
-            let s = s.chars().filter_map(|c| match c as u32 {
-                0xE08A => Some(' '),
-                0xE080..=0xE09F => None,
-                _ => (!c.is_control()).then_some(c),
-            });
-            return s.collect::<String>().trim().to_string();
+        Some(0x15) => return unicode(&mut String::from_utf8_lossy(&b[1..]).chars()),
+        Some(0x11) => {
+            let units = b[1..].as_chunks::<2>().0.iter().map(|&p| u16::from_be_bytes(p));
+            return unicode(&mut char::decode_utf16(units).map(|c| c.unwrap_or('\u{FFFD}')));
         }
         Some(&n @ 0x01..=0x0B) => (n as usize + 4, &b[1..]),
         Some(0x10) => (b.get(2).map_or(1, |&n| n as usize), b.get(3..).unwrap_or(&[])),
@@ -474,6 +480,7 @@ mod tests {
         assert_eq!(dvb_text(b"\x10\x00\x01K\xf8ge"), "Køge");
         assert_eq!(dvb_text(b"\x15Gr\xc3\xb8n"), "Grøn");
         assert_eq!(dvb_text(b"\x15A\xee\x82\x8aB\xee\x82\x86"), "A B");
+        assert_eq!(dvb_text(b"\x11\x00K\x00\xf8\xe0\x8a\x04\x1f"), "Kø П");
         // Cyrillic (ISO 8859-5) and the € the default table adds.
         assert_eq!(dvb_text(b"\x01\xbf\xd5\xe0\xd2\xeb\xd9"), "Первый");
         assert_eq!(dvb_text(b"5 \xA4"), "5 €");
