@@ -35,6 +35,9 @@ pub(crate) struct DevWatch {
     alerts: u32,
     /// Wi-Fi without a dongle: the last `wifi_scan` (and its app time).
     scan: Option<(Value, f64)>,
+    /// `scan` is not counted yet; the app time of the channel summary counted last.
+    scan_new: bool,
+    channels_read: f64,
     /// The Mac's own Wi-Fi scanner and its status.
     #[cfg(target_os = "macos")]
     mac: Option<sdr_wifi::MacScanner>,
@@ -77,6 +80,11 @@ impl Track {
 }
 
 impl DevWatch {
+    /// Whether a reading at `t` from `id` is new (not counted yet).
+    fn fresh(&self, id: &str, t: f64) -> bool {
+        self.tracks.get(id).and_then(|tr| tr.samples.last()).is_none_or(|s| s.0 < t)
+    }
+
     /// One reading; `Some(rise)` when it should alert.
     pub(crate) fn add(&mut self, id: &str, what: String, t: f64, dbm: f32) -> Option<f32> {
         let tr = self.tracks.entry(id.to_string()).or_default();
@@ -159,6 +167,9 @@ impl App {
             Source::Radio => {}
             Source::Bluetooth => {
                 for (id, (p, t)) in &self.drones.ble {
+                    if !w.fresh(id, *t) {
+                        continue;
+                    }
                     let kind = ble_kind(p);
                     if w.only.as_deref().is_some_and(|k| k != kind) {
                         continue;
@@ -177,12 +188,13 @@ impl App {
                 #[cfg(target_os = "macos")]
                 for ev in w.mac.as_ref().map(|s| s.poll()).unwrap_or_default() {
                     match ev.kind.as_str() {
-                        "wifi_scan" => w.scan = Some((ev.payload, self.now)),
+                        "wifi_scan" => (w.scan, w.scan_new) = (Some((ev.payload, self.now)), true),
                         "wifi_status" => w.status = ev.payload["message"].as_str().unwrap_or("").into(),
                         _ => {}
                     }
                 }
-                if let Some((rows, t)) = w.scan.as_ref().map(|(s, t)| (wifi_rows(s), *t)) {
+                if let Some((rows, t)) = w.scan.as_ref().filter(|_| w.scan_new).map(|(s, t)| (wifi_rows(s), *t)) {
+                    w.scan_new = false;
                     for (id, what, dbm) in rows {
                         let name = if id.starts_with("Wi-Fi #") { format!("A Wi-Fi network ({what}, {id})") } else { format!("A Wi-Fi transmitter on {id}") };
                         if let Some(rise) = w.add(&id, what, t, dbm) {
@@ -192,7 +204,9 @@ impl App {
                 }
                 // The channel summary's arrival time: a sample per summary, not per frame.
                 let now = self.drones.channels_at;
-                for c in self.drones.channels["channels"].as_array().into_iter().flatten() {
+                let new = now > w.channels_read;
+                w.channels_read = now;
+                for c in self.drones.channels["channels"].as_array().into_iter().flatten().filter(|_| new) {
                     let (Some(ch), Some(dbm)) = (c["channel"].as_u64(), c["rssi_max_dbm"].as_f64()) else { continue };
                     let id = format!("Wi-Fi channel {ch}");
                     let what = format!("{:.0} MHz · {} device(s)", c["freq_mhz"].as_f64().unwrap_or(0.0), c["devices"].as_u64().unwrap_or(0));
@@ -351,7 +365,7 @@ impl App {
     pub fn inject_wifi_scan(&mut self, scan: Value, ago: f64) {
         let now = self.now;
         if let Some(w) = &mut self.rig.sweep.dev {
-            w.scan = Some((scan, now - ago));
+            (w.scan, w.scan_new) = (Some((scan, now - ago)), true);
         }
     }
 }
@@ -363,7 +377,9 @@ mod tests {
     #[test]
     fn alerts_once_when_a_device_gets_closer() {
         let mut w = DevWatch::default();
+        assert!(w.fresh("BT #1", 0.0));
         assert!(w.add("BT #1", "x".into(), 0.0, -90.0).is_none());
+        assert!(!w.fresh("BT #1", 0.0) && w.fresh("BT #1", 1.0), "a reading counts once");
         assert!(w.add("BT #1", "x".into(), 20.0, -85.0).is_none(), "5 dB is not enough");
         let rise = w.add("BT #1", "x".into(), 40.0, -70.0).expect("20 dB within a minute");
         assert!((rise - 20.0).abs() < 1e-3);
