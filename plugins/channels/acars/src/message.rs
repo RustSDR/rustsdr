@@ -60,7 +60,7 @@ pub fn parity_ok(c: u8) -> bool {
 }
 
 /// BCS: CRC-16 with polynomial x^16 + x^12 + x^5 + 1, bits taken lsb first (the order they are sent), initial value 0.
-// shortcut: bit order and initial value follow the public description of ARINC 618, checked only against our own encoder; confirm on a real recording.
+// Checked on a real recording: all 8 ACARS blocks of JAERO's 600 bit/s aero sample match.
 pub fn crc16(data: &[u8]) -> u16 {
     sdr_dsp::crc::crc16_lsb(data, 0x8408, 0)
 }
@@ -140,6 +140,33 @@ pub fn decode(block: &[u8]) -> Option<(Message, bool)> {
     Some((m, ok))
 }
 
+/// Latitude, longitude (degrees) and altitude (ft) of an ADS-C downlink whose first group is a
+/// basic report (periodic, event or emergency), from text like `/AKLCDYA.ADS.N705DN07EEE1…19F4`:
+/// after the ground address, "ADS", the 7-character registration, the report in hex and a CRC-16
+/// over "ADS", the registration and the report octets. Layout and scales as JAERO
+/// `JAERO/arincparse.cpp` (MIT, © Jonathan Olds) reads them.
+pub fn adsc_position(text: &str) -> Option<(f64, f64, i32)> {
+    let (_, rest) = text.split_once('/')?.1.split_once('.')?;
+    let rest = rest.trim_end();
+    if !rest.starts_with("ADS") || rest.len() < 3 + 7 + 22 + 4 || !rest.is_ascii() {
+        return None;
+    }
+    let (head, crc) = rest.split_at(rest.len() - 4);
+    let hex = &head[10..];
+    let oct: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect::<Option<_>>()?;
+    let sum = [&head.as_bytes()[..10], &oct].concat();
+    if !sdr_dsp::crc::crc16(&sum, 0x1021, 0xFFFF) != u16::from_str_radix(crc, 16).ok()? || !matches!(oct[0], 7 | 9 | 10 | 18 | 19 | 20) {
+        return None;
+    }
+    let v = oct[1..11].iter().fold(0u128, |a, &b| (a << 8) | b as u128);
+    let field = |at: u32, n: u32| {
+        let x = ((v >> (80 - at - n)) & ((1 << n) - 1)) as i64;
+        if x >> (n - 1) == 1 { x - (1 << n) } else { x }
+    };
+    let deg = 180.0 / (1 << 20) as f64;
+    Some((field(0, 21) as f64 * deg, field(21, 21) as f64 * deg, field(42, 16) as i32 * 4))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +199,16 @@ mod tests {
         bad[20] ^= 1;
         bad[21] ^= 1;
         assert!(!decode(&bad).unwrap().1);
+    }
+
+    /// The basic report quoted in JAERO's ADS-C parser, its CRC intact; one wrong digit fails it.
+    #[test]
+    fn adsc_basic_report() {
+        let t = "/AKLCDYA.ADS.N705DN07EEE19454DAC7D010D21D0DEEEC44556208024029F0588C71D7884D000E13B90F00000F12C1A280001029305F1019F4";
+        let (lat, lon, alt) = adsc_position(t).unwrap();
+        assert!((lat + 24.07345).abs() < 1e-4 && (lon + 165.08417).abs() < 1e-4 && alt == 32_000, "{lat} {lon} {alt}");
+        assert_eq!(adsc_position(&t.replace("19F4", "19F5")), None);
+        assert_eq!(adsc_position("/BNECAYA.ADS.HL82170801140A241FAA"), None);
     }
 
     #[test]

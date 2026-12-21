@@ -1,13 +1,18 @@
-//! Aircraft data link messages around 131–137 MHz: ACARS (AM, 2400 bit/s MSK, ARINC 618) and
-//! VDL Mode 2 (D8PSK 31.5 kbit/s with ACARS over AVLC). Settings `{mode: "acars" | "vdl2"}`.
+//! Aircraft data link messages: ACARS (AM, 2400 bit/s MSK, ARINC 618) and VDL Mode 2 (D8PSK
+//! 31.5 kbit/s with ACARS over AVLC) around 131–137 MHz, and ACARS over the Inmarsat Classic Aero
+//! P-channel (600 or 1200 bit/s, ground to aircraft) at 1545–1547 MHz. Settings
+//! `{mode: "acars" | "vdl2" | "aero600" | "aero1200"}`.
 //! Emits `acars` {freq_hz, mode, reg, flight, label, block, msg_no, text, crc_ok, source,
-//! icao?, station?} per message, multi-block messages joined; `freq_hz` is the carrier offset
-//! from the channel centre, `icao`/`station` the aircraft and ground addresses (VDL2 only).
+//! icao?, station?, ges?} per message, multi-block messages joined; `freq_hz` is the carrier offset
+//! from the channel centre, `icao`/`station` the aircraft and ground addresses (VDL2; aero gives
+//! the aircraft address and the ground earth station `ges`). An ADS-C basic report in a message
+//! also emits an `aircraft` event (the ADS-B tracker's shape) so the plane shows on the map.
 //! The `hfdl` channel (mode "hfdl") decodes HF Data Link on the dial frequency (USB): ACARS
 //! messages as `acars` events with `source` "hfdl", the rest as `hfdl` events {type, gs_id,
 //! text, icao?, flight?, lat?, lon?}.
-// shortcut: no positions are taken from the message text (formats differ per label and airline); add parsers for common position-report labels when the map wants them.
+// shortcut: other position formats in message text (they differ per label and airline) are not read; add parsers for common position-report labels when the map wants them.
 
+pub mod aero;
 pub mod hfdl;
 pub mod hfdl_pdu;
 pub mod message;
@@ -34,7 +39,7 @@ const PARTIAL_S: f64 = 60.0;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// "acars" or "vdl2".
+    /// "acars", "vdl2", "aero600" or "aero1200".
     pub mode: String,
 }
 
@@ -48,6 +53,7 @@ enum Rx {
     Acars(msk::Receiver),
     Vdl2(vdl2::Receiver),
     Hfdl(Box<(hfdl::Receiver, hfdl_pdu::Parser)>),
+    Aero(Box<aero::Receiver>),
 }
 
 fn receiver(s: &Settings, rate: f64) -> Result<Rx> {
@@ -55,7 +61,9 @@ fn receiver(s: &Settings, rate: f64) -> Result<Rx> {
         "acars" => Ok(Rx::Acars(msk::Receiver::new(rate))),
         "vdl2" => Ok(Rx::Vdl2(vdl2::Receiver::new(rate))),
         "hfdl" => Ok(Rx::Hfdl(Box::new((hfdl::Receiver::new(rate), hfdl_pdu::Parser::default())))),
-        m => Err(Error::InvalidArgument(format!("unknown mode {m}: acars or vdl2"))),
+        "aero600" => Ok(Rx::Aero(Box::new(aero::Receiver::new(rate, 600.0)))),
+        "aero1200" => Ok(Rx::Aero(Box::new(aero::Receiver::new(rate, 1200.0)))),
+        m => Err(Error::InvalidArgument(format!("unknown mode {m}: acars, vdl2, hfdl, aero600 or aero1200"))),
     }
 }
 
@@ -63,7 +71,7 @@ struct AcarsPlugin;
 
 impl RxChannelPlugin for AcarsPlugin {
     fn descriptor(&self) -> ChannelDescriptor {
-        ChannelDescriptor { id: "acars", name: "ACARS & VDL2", min_sample_rate: 100_000.0 }
+        ChannelDescriptor { id: "acars", name: "ACARS, VDL2 & Inmarsat aero", min_sample_rate: 100_000.0 }
     }
 
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
@@ -94,11 +102,12 @@ struct Channel {
     partial: HashMap<String, (Message, f64)>,
     blocks: Vec<(f32, Vec<u8>)>,
     bursts: Vec<(f32, Vec<Vec<u8>>)>,
+    user: Vec<aero::UserData>,
 }
 
 impl Channel {
     fn boxed(s: Settings, rate: f64) -> Result<Box<dyn RxChannel>> {
-        Ok(Box::new(Channel { rx: receiver(&s, rate)?, settings: s, rate, secs: 0.0, partial: HashMap::new(), blocks: Vec::new(), bursts: Vec::new() }))
+        Ok(Box::new(Channel { rx: receiver(&s, rate)?, settings: s, rate, secs: 0.0, partial: HashMap::new(), blocks: Vec::new(), bursts: Vec::new(), user: Vec::new() }))
     }
 
     /// Joins the blocks of one message; `Some` once it is complete.
@@ -128,6 +137,14 @@ impl Channel {
         });
         if let (Some(p), Value::Object(e)) = (p.as_object_mut(), extra) {
             p.extend(e);
+        }
+        // An ADS-C position goes on the map, keyed by the aircraft address or else the registration.
+        let key = p["icao"].as_str().map(str::to_string).or_else(|| (!m.reg.is_empty()).then(|| format!("~{}", m.reg)));
+        if let (Some(icao), Some((lat, lon, alt))) = (key, message::adsc_position(&m.text)) {
+            let r4 = |v: f64| (v * 1e4).round() / 1e4;
+            let via = if source == "aero" { "Inmarsat".to_string() } else { source.to_uppercase() };
+            let a = json!({ "icao": icao, "callsign": (!m.flight.is_empty()).then_some(&m.flight), "lat": r4(lat), "lon": r4(lon), "altitude_ft": alt, "source": via });
+            out.events.push(PluginEvent { source: 0, kind: "aircraft".into(), payload: a });
         }
         out.events.push(PluginEvent { source: 0, kind: "acars".into(), payload: p });
     }
@@ -160,6 +177,15 @@ impl RxChannel for Channel {
                     }
                 }
             }
+            Rx::Aero(rx) => rx.process(iq, &mut self.user),
+        }
+        for u in std::mem::take(&mut self.user) {
+            // ACARS in aero user data: FF FF, SOH, then the block through ETX, BCS and DEL. Each SU
+            // passed its CRC, so the BCS is not needed.
+            // shortcut: user data that is not ACARS (other ARINC 622 applications) is dropped.
+            let Some(b) = u.data.strip_prefix(&[0xFF, 0xFF, message::SOH][..]) else { continue };
+            let Some((m, _)) = message::decode(b) else { continue };
+            self.emit(m, true, "aero", 0.0, json!({ "icao": format!("{:06X}", u.aes), "ges": format!("{:02X}", u.ges) }), out);
         }
         for (freq, block) in std::mem::take(&mut self.blocks) {
             let Some((m, ok)) = message::decode(&block) else { continue };
@@ -234,6 +260,14 @@ pub mod synth {
     pub fn hfdl_burst(payload: &[u8], bps: u32, rate: f64) -> Vec<Complex32> {
         let s = crate::hfdl::SETTINGS.iter().find(|s| s.bps == bps).unwrap_or(&crate::hfdl::SETTINGS[0]);
         crate::hfdl::modulate(payload, s, rate, 0.0)
+    }
+
+    /// Inmarsat aero: a P-channel at `bit_rate` carrying `m` as ACARS user data for aircraft
+    /// `aes` from ground station `ges`, complex baseband at `rate`.
+    pub fn aero_channel(aes: u32, ges: u8, m: &Message, bit_rate: f64, rate: f64) -> Vec<Complex32> {
+        use crate::aero::synth::{bits, modulate, user_data_sus};
+        let data = [&[0xFF, 0xFF, crate::message::SOH][..], &encode(m), &[crate::message::DEL]].concat();
+        modulate(&bits(&user_data_sus(aes, ges, 0x10, &data), bit_rate), bit_rate, rate)
     }
 }
 
@@ -320,9 +354,32 @@ mod tests {
         assert!((p["freq_hz"].as_f64().unwrap() + 900.0).abs() < 60.0, "{p}");
     }
 
+    /// ACARS over the aero P-channel; an ADS-C basic report in it also puts the plane on the map.
+    #[test]
+    fn aero_acars_and_adsc_through_the_channel() {
+        let rate = 100_000.0;
+        let text = "/AKLCDYA.ADS.N705DN07EEE19454DAC7D010D21D0DEEEC44556208024029F0588C71D7884D000E13B90F00000F12C1A280001029305F1019F4";
+        let m = Message { label: "B6".into(), ..Message::downlink("N705DN", "DL0040", "B6", "F58A", text) };
+        let iq = crate::aero::tests::noisy(&synth::aero_channel(0xA9B3C4, 0x82, &m, 1200.0, rate), rate, 200.0, 1.0);
+        let mut ch = AcarsPlugin.create(json!({ "mode": "aero1200" }), rate).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(4096) {
+            ch.process(c, &mut out);
+        }
+        let ev: Vec<_> = out.events.iter().map(|e| (e.kind.as_str(), &e.payload)).collect();
+        assert_eq!(ev.len(), 2, "{ev:?}");
+        let (_, a) = ev[0];
+        assert_eq!((ev[0].0, a["icao"].as_str(), a["callsign"].as_str(), a["altitude_ft"].as_i64(), a["source"].as_str()), ("aircraft", Some("A9B3C4"), Some("DL0040"), Some(32_000), Some("Inmarsat")));
+        assert_eq!((a["lat"].as_f64(), a["lon"].as_f64()), (Some(-24.0734), Some(-165.0842)));
+        let (_, p) = ev[1];
+        assert_eq!((p["source"].as_str(), p["icao"].as_str(), p["ges"].as_str(), p["reg"].as_str(), p["label"].as_str()), (Some("aero"), Some("A9B3C4"), Some("82"), Some("N705DN"), Some("B6")));
+        assert_eq!(p["text"], text);
+    }
+
     #[test]
     fn settings_and_conformance() {
         assert!(AcarsPlugin.create(json!({ "mode": "hf" }), 1e6).is_err());
+        assert!(AcarsPlugin.create(json!({ "mode": "aero600" }), 1e6).is_ok());
         let mut ch = AcarsPlugin.create(Value::Null, 1e6).unwrap();
         assert_eq!(ch.settings(), json!({ "mode": "acars" }));
         ch.set_settings(json!({ "mode": "vdl2" })).unwrap();

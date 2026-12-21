@@ -46,17 +46,23 @@ pub struct ZeroCrossingClock {
     phase: f32,
     step: f32,
     last: f32,
+    gain: f32,
 }
 
 impl ZeroCrossingClock {
     pub fn new(rate: f64, baud: f64) -> Self {
-        Self { phase: 0.0, step: (baud / rate) as f32, last: 0.0 }
+        Self::with_gain(rate, baud, 0.25)
+    }
+
+    /// `gain`: how far each sign change pulls the sample point (0.25 by default; less is steadier in noise).
+    pub fn with_gain(rate: f64, baud: f64, gain: f32) -> Self {
+        Self { phase: 0.0, step: (baud / rate) as f32, last: 0.0, gain }
     }
 
     pub fn process(&mut self, x: &[f32], out: &mut Vec<f32>) {
         for &d in x {
             if (d > 0.0) != (self.last > 0.0) {
-                self.phase += (0.5 - self.phase) * 0.25;
+                self.phase += (0.5 - self.phase) * self.gain;
             }
             self.last = d;
             self.phase += self.step;

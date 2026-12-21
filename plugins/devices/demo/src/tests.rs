@@ -335,6 +335,22 @@ fn aircraft_messages() {
         ],
         "{vdl2:?}"
     );
+    let aero = decode(
+        sdr_ch_acars::register,
+        "acars",
+        serde_json::json!({ "mode": "aero1200" }),
+        rate,
+        &tuned(1545.035e6, rate, 0.0, 12.0),
+    );
+    let up: Vec<_> = of_kind(&aero, "acars")
+        .iter()
+        .map(|p| (p["icao"].clone(), p["reg"].clone(), p["source"].clone()))
+        .collect();
+    assert_eq!(
+        up.first(),
+        Some(&("45AC2D".into(), "OY-RSD".into(), "aero".into())),
+        "{aero:?}"
+    );
 }
 
 #[test]

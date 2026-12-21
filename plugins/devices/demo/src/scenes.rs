@@ -2048,7 +2048,7 @@ pub struct IqEmitter {
 }
 
 pub fn iq_all() -> Vec<IqEmitter> {
-    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc()]
+    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel()]
 }
 
 /// A DRM (Digital Radio Mondiale) HF broadcast on 3965 kHz (a real DRM30 frequency), robustness
@@ -2114,6 +2114,23 @@ fn stdc_egc() -> IqEmitter {
         half_bw: 4_000.0,
         level: 0.06,
         build: || (48_000.0, sdr_ch_stdc::synth::demo_frame_iq(48_000.0, 1)),
+        built: None,
+        phase: 0,
+    }
+}
+
+/// Inmarsat Classic Aero P-channel at 1200 bit/s on 1545.035 MHz: a ground station sends an
+/// ACARS weather uplink to OY-RSD, looped (about 5 s of frames). Weak and narrow, like STD-C.
+fn aero_p_channel() -> IqEmitter {
+    IqEmitter {
+        hz: 1545.035e6,
+        half_bw: 2_000.0,
+        level: 0.06,
+        build: || {
+            use sdr_ch_acars::synth::{Message, aero_channel};
+            let m = Message { block: 'A', ..Message::downlink("OY-RSD", "", "QD", "", "METAR EKCH 35005KT CAVOK 10/04 Q1023") };
+            (24_000.0, aero_channel(0x45AC2D, 0x82, &m, 1200.0, 24_000.0))
+        },
         built: None,
         phase: 0,
     }

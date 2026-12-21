@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-acars"
-description = "Aircraft data link decoder channel: ACARS (AM-MSK 2400 bps, ARINC 618) and VDL Mode 2 (D8PSK, Reed-Solomon, AVLC, ACARS over AVLC)."
+description = "Aircraft data link decoder channel: ACARS (AM-MSK 2400 bps, ARINC 618), VDL Mode 2 (D8PSK, Reed-Solomon, AVLC, ACARS over AVLC) and the Inmarsat Classic Aero P-channel (600/1200 bps, ACARS in user data signal units)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

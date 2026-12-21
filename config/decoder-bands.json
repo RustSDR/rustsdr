@@ -792,6 +792,24 @@
     "hz": 136875000,
     "about": "VDL2, used in Europe",
     "preset": "vdl2"
+   },
+   {
+    "label": "Inmarsat aero 1200 · 1545.035 MHz",
+    "hz": 1545035000,
+    "about": "Classic Aero P-channel at 1200 bit/s (ground to aircraft) from the satellite at 54° W; other P-channels lie between 1545 and 1547 MHz. Needs an L-band patch antenna",
+    "preset": "aero1200"
+   },
+   {
+    "label": "Inmarsat aero 1200 · 1545.123 MHz",
+    "hz": 1545123000,
+    "about": "Classic Aero P-channel at 1200 bit/s",
+    "preset": "aero1200"
+   },
+   {
+    "label": "Inmarsat aero 600 · 1545.003 MHz",
+    "hz": 1545003000,
+    "about": "Classic Aero P-channel at 600 bit/s; 600 bit/s channels lie between 1545.003 and 1545.223 MHz. Tune onto the narrow carrier",
+    "preset": "aero600"
    }
   ]
  },

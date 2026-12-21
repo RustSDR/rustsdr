@@ -186,7 +186,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "acars",
         title: "ACARS & VDL2 (aircraft messages)",
-        what: "Text messages between airliners and their airlines: departure and arrival reports, weather, fuel, maintenance. ACARS is the older AM signal you can hear as a short buzz; VDL2 is its faster digital successor and also tells which aircraft (ICAO address) sent it. Aircraft heard by ADS-B in another tab show their messages in the map's aircraft list.",
+        what: "Text messages between airliners and their airlines: departure and arrival reports, weather, fuel, maintenance. ACARS is the older AM signal you can hear as a short buzz; VDL2 is its faster digital successor and also tells which aircraft (ICAO address) sent it. Over the oceans the same messages go by Inmarsat satellite: the aero bands (1545 MHz, an L-band patch as for STD-C) show what ground stations send to aircraft. ADS-C position reports put the plane on the map. Aircraft heard by ADS-B in another tab show their messages in the map's aircraft list.",
         mode: Mode::Am,
         bandwidth_hz: 12_500.0,
     },
@@ -2641,7 +2641,7 @@ impl App {
                     } else if id == "cubesat" {
                         "Listening… a satellite is heard only while it passes over, a few times a day for about 10 minutes. Keep it tuned through its Doppler shift."
                     } else if id == "acars" {
-                        "Listening… airliners send messages every few minutes, more around airports. Columns: system, registration, flight, label (message type), text."
+                        "Listening… airliners send messages every few minutes, more around airports; an aero satellite channel sends every few seconds. Columns: system, registration, flight, label (message type), text."
                     } else if id == "hfdl" {
                         "Listening… each ground station sends a squitter every 32 s on its frequencies in use; aircraft answer in short bursts. Try 8977, 11184 or 13276 kHz in the evening. Columns: system, registration, flight, label, text; or the ground station and what happened."
                     } else if id == "tones" {

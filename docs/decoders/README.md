@@ -5,7 +5,7 @@ Background pages for every decoder and signal tool in RustSDR: what the signal i
 ## Aviation
 
 - [Aircraft map (ADS-B)](adsb.md): airliners' positions, height and speed on 1090 MHz.
-- [ACARS & VDL2](acars.md): text messages between airliners and their airlines.
+- [ACARS & VDL2](acars.md): text messages between airliners and their airlines, also by Inmarsat satellite.
 - [HFDL](hfdl.md): aircraft messages and positions on shortwave.
 - [VOR & ILS](vor.md): the radial you are on from a VOR beacon, and how far off an ILS approach course you are, with the station's Morse ident.
 
