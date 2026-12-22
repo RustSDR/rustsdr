@@ -42,18 +42,7 @@ const THREE_OF_SIX: [u8; 16] = [
 
 /// CRC-16/EN-13757: x^16+x^13+x^12+x^11+x^10+x^8+x^6+x^5+x^2+1 (0x3D65), initial 0, result inverted.
 pub fn crc16(b: &[u8]) -> u16 {
-    let mut crc = 0u16;
-    for &x in b {
-        crc ^= (x as u16) << 8;
-        for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 {
-                (crc << 1) ^ 0x3D65
-            } else {
-                crc << 1
-            };
-        }
-    }
-    !crc
+    !sdr_dsp::crc::crc16(b, 0x3D65, 0)
 }
 
 /// 12 chips › one byte (high nibble first); `None` for chips that are not a code word.

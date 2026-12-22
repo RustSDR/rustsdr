@@ -169,15 +169,7 @@ fn crc8(data: &[u8], poly: u8, init: u8) -> u8 {
     })
 }
 
-fn crc16(data: &[u8], poly: u16, init: u16) -> u16 {
-    data.iter().fold(init, |mut c, &b| {
-        c ^= (b as u16) << 8;
-        for _ in 0..8 {
-            c = if c & 0x8000 != 0 { (c << 1) ^ poly } else { c << 1 };
-        }
-        c
-    })
-}
+use sdr_dsp::crc::crc16;
 
 fn xor(d: &[u8]) -> u8 {
     d.iter().fold(0, |a, b| a ^ b)

@@ -9,9 +9,7 @@ license.workspace = true
 
 [dependencies]
 sdr-core.workspace = true
+sdr-dsp.workspace = true
 sdr-plugin-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-sdr-dsp.workspace = true
