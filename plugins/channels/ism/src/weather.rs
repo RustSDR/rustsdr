@@ -188,7 +188,7 @@ pub(crate) fn nibble_sum(data: &[u8]) -> u32 {
 }
 
 /// rtl_433's `lfsr_digest16`: key shifts right, data MSB first.
-fn lfsr16(data: &[u8], gen_: u16, mut key: u16) -> u16 {
+pub(crate) fn lfsr16(data: &[u8], gen_: u16, mut key: u16) -> u16 {
     let mut s = 0;
     for &d in data {
         for i in (0..8).rev() {
