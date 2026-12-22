@@ -9,8 +9,8 @@ use sdr_core::Complex32;
 
 /// Bursts with fewer pulses are noise.
 pub const MIN_PULSES: usize = 20;
-/// Longer bursts are cut (the longest documented frames have ~511 pulses).
-pub const MAX_PULSES: usize = 1024;
+/// Longer bursts are cut (the longest documented frames, ERT IDM meter readings, have ~1100 pulses).
+pub const MAX_PULSES: usize = 2048;
 /// Envelope / frequency smoothing time constant (µs).
 const SMOOTH_US: f64 = 4.0;
 /// Noise floor = the quietest of the last `NOISE_BLOCKS` mean levels over `NOISE_BLOCK_US`, so bursts

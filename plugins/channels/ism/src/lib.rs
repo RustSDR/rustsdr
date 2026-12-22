@@ -17,6 +17,7 @@ pub mod energy;
 pub mod frontend;
 pub mod fsk;
 pub mod heating;
+pub mod meters;
 pub mod remotes;
 pub mod sensors;
 pub mod tpms;
