@@ -15,7 +15,7 @@ use crate::{Labels, bytes_lsb};
 use sdr_core::{Complex32, Error, PluginEvent, Result};
 use sdr_plugin_api::{ChannelOutput, RxChannel};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// The owner's sensor keys by device address (MSB first, as written).
 pub type Keys = HashMap<[u8; 6], [u8; 16]>;
@@ -111,6 +111,26 @@ pub struct Rx {
     stable: Option<[u8; 16]>,
     /// The loudest 64-sample block's power since the current frame began.
     peak: f32,
+    scan: ScanCache,
+}
+
+/// The last scan response data of up to 256 advertisers, merged into their next advert before
+/// the sensor decoders read it (SwitchBot sends its model in one and its readings in the other).
+/// Keyed by address inside the decoder only; the address is never output.
+#[derive(Default)]
+pub struct ScanCache(VecDeque<([u8; 6], Vec<u8>)>);
+
+impl ScanCache {
+    fn put(&mut self, addr: [u8; 6], data: &[u8]) {
+        self.0.retain(|e| e.0 != addr);
+        if self.0.len() == 256 {
+            self.0.pop_front();
+        }
+        self.0.push_back((addr, data.to_vec()));
+    }
+    fn get(&self, addr: &[u8; 6]) -> Option<&[u8]> {
+        self.0.iter().find(|e| &e.0 == addr).map(|e| &e.1[..])
+    }
 }
 
 impl Rx {
@@ -124,6 +144,7 @@ impl Rx {
             keys: Keys::new(),
             stable: None,
             peak: 0.0,
+            scan: ScanCache::default(),
         }
     }
 
@@ -158,7 +179,7 @@ impl RxChannel for Rx {
             let Some(c) = channel(&f) else { continue };
             let d: Vec<bool> = f.iter().zip(whitening(c)).map(|(b, w)| b ^ w).collect();
             let pdu = bytes_lsb(&d[..d.len() - 24]);
-            let mut payload = decode(&pdu, c, &mut self.labels, &self.keys);
+            let mut payload = decode_with(&pdu, c, &mut self.labels, &self.keys, &mut self.scan);
             payload["rssi_db"] = json!((100.0 * (peak.max(1e-12) as f64).log10()).round() / 10.0);
             // Adverts that name a model, a local name or a known vendor: a stable ID for Home
             // Assistant, never the address.
@@ -314,6 +335,18 @@ const PDU_TYPES: [&str; 8] = [
 /// Decodes an advertising PDU (header + payload) heard on `channel`; a sensor whose address has
 /// a key in `keys` is decrypted with it.
 pub fn decode(pdu: &[u8], channel: u8, labels: &mut Labels, keys: &Keys) -> Value {
+    decode_with(pdu, channel, labels, keys, &mut ScanCache::default())
+}
+
+/// [`decode`], remembering scan responses in `scan` and reading an advert together with the last
+/// scan response of the same advertiser.
+pub fn decode_with(
+    pdu: &[u8],
+    channel: u8,
+    labels: &mut Labels,
+    keys: &Keys,
+    scan: &mut ScanCache,
+) -> Value {
     let ty = (pdu[0] & 0x0F) as usize;
     let random = pdu[0] & 0x40 != 0;
     let body = &pdu[2..];
@@ -342,60 +375,82 @@ pub fn decode(pdu: &[u8], channel: u8, labels: &mut Labels, keys: &Keys) -> Valu
     let mut summary = vec![name.to_string()];
     if matches!(ty, 0 | 2 | 4 | 6) {
         let mut services = Vec::new();
-        let (mut sd, mut mfg, mut local) = (Vec::new(), None, None);
-        let mut ad = body.get(6..).unwrap_or(&[]);
-        while let [len, rest @ ..] = ad {
-            let len = *len as usize;
-            if len == 0 || rest.len() < len {
-                break;
+        let (mut sd, mut mfg, mut local) = (Vec::new(), Vec::new(), None);
+        let own = body.get(6..).unwrap_or(&[]);
+        let addr: Option<[u8; 6]> = adv.and_then(|a| a.try_into().ok());
+        // The last scan response of this advertiser, read with an advert for the sensors only.
+        let extra = match (ty, addr) {
+            (4, Some(a)) if !own.is_empty() => {
+                scan.put(a, own);
+                Vec::new()
             }
-            let (t, data) = (rest[0], &rest[1..len]);
-            match t {
-                0x01 if !data.is_empty() => p["flags"] = json!(data[0]),
-                0x02 | 0x03 => services.extend(
-                    data.as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|u| service(u16::from_le_bytes([u[0], u[1]]))),
-                ),
-                0x06 | 0x07 => services.extend(
-                    data.as_chunks::<16>()
-                        .0
-                        .iter()
-                        .map(|_| "128-bit UUID".to_string()),
-                ),
-                0x08 | 0x09 => {
-                    let n = String::from_utf8_lossy(data).to_string();
-                    summary.push(format!("\"{n}\""));
-                    p["name"] = json!(n);
-                    local = Some(n);
+            (0 | 6, Some(a)) => scan.get(&a).map(<[u8]>::to_vec).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        for (mut ad, merged) in [(own, false), (&extra[..], true)] {
+            while let [len, rest @ ..] = ad {
+                let len = *len as usize;
+                if len == 0 || rest.len() < len {
+                    break;
                 }
-                0x0A if !data.is_empty() => p["tx_power_dbm"] = json!(data[0] as i8),
-                0x16 if data.len() >= 2 => {
-                    let uuid = u16::from_le_bytes([data[0], data[1]]);
-                    if uuid == sdr_remoteid::BLE_UUID
-                        && let Some(m) = sdr_remoteid::from_ble_service_data(&data[2..])
-                    {
-                        p["remote_id"] = sdr_remoteid::to_json(&m);
+                let (t, data) = (rest[0], &rest[1..len]);
+                match t {
+                    0x08 | 0x09 if merged => {
+                        local.get_or_insert_with(|| String::from_utf8_lossy(data).to_string());
                     }
-                    sd.push((uuid, &data[2..]));
-                    services.push(service(uuid))
+                    0x16 if merged && data.len() >= 2 => {
+                        sd.push((u16::from_le_bytes([data[0], data[1]]), &data[2..]))
+                    }
+                    0xFF if merged && data.len() >= 2 => {
+                        mfg.push((u16::from_le_bytes([data[0], data[1]]), &data[2..]))
+                    }
+                    _ if merged => {}
+                    0x01 if !data.is_empty() => p["flags"] = json!(data[0]),
+                    0x02 | 0x03 => services.extend(
+                        data.as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|u| service(u16::from_le_bytes([u[0], u[1]]))),
+                    ),
+                    0x06 | 0x07 => services.extend(
+                        data.as_chunks::<16>()
+                            .0
+                            .iter()
+                            .map(|_| "128-bit UUID".to_string()),
+                    ),
+                    0x08 | 0x09 => {
+                        let n = String::from_utf8_lossy(data).to_string();
+                        summary.push(format!("\"{n}\""));
+                        p["name"] = json!(n);
+                        local = Some(n);
+                    }
+                    0x0A if !data.is_empty() => p["tx_power_dbm"] = json!(data[0] as i8),
+                    0x16 if data.len() >= 2 => {
+                        let uuid = u16::from_le_bytes([data[0], data[1]]);
+                        if uuid == sdr_remoteid::BLE_UUID
+                            && let Some(m) = sdr_remoteid::from_ble_service_data(&data[2..])
+                        {
+                            p["remote_id"] = sdr_remoteid::to_json(&m);
+                        }
+                        sd.push((uuid, &data[2..]));
+                        services.push(service(uuid))
+                    }
+                    0xFF if data.len() >= 2 => {
+                        let cid = u16::from_le_bytes([data[0], data[1]]);
+                        mfg.push((cid, &data[2..]));
+                        let c = company(cid);
+                        // Apple's iBeacon layout: type 0x02, length 0x15.
+                        let beacon = data.len() >= 4 && data[..4] == [0x4C, 0x00, 0x02, 0x15];
+                        summary.push(if beacon { "iBeacon".into() } else { c.clone() });
+                        p["company"] = json!(c);
+                    }
+                    _ => {}
                 }
-                0xFF if data.len() >= 2 => {
-                    let cid = u16::from_le_bytes([data[0], data[1]]);
-                    mfg = Some((cid, &data[2..]));
-                    let c = company(cid);
-                    // Apple's iBeacon layout: type 0x02, length 0x15.
-                    let beacon = data.len() >= 4 && data[..4] == [0x4C, 0x00, 0x02, 0x15];
-                    summary.push(if beacon { "iBeacon".into() } else { c.clone() });
-                    p["company"] = json!(c);
-                }
-                _ => {}
+                ad = &rest[len..];
             }
-            ad = &rest[len..];
         }
         if let Some((model, values)) =
-            crate::ble_sensors::decode_keyed(&sd, mfg, local.as_deref(), key)
+            crate::ble_sensors::decode_keyed(&sd, &mfg, local.as_deref(), key)
         {
             summary.push(model.into());
             p["model"] = json!(model);
@@ -519,6 +574,47 @@ mod tests {
         assert_eq!(p["model"], "bthome");
         assert_eq!(p["values"]["temperature_c"], 17.94);
         assert_eq!(p["summary"], "ADV_IND · bthome · UUID 0xFCD2");
+    }
+
+    /// Two manufacturer records in one advert: the Govee record is read although Apple's iBeacon
+    /// comes after it.
+    #[test]
+    fn every_manufacturer_record() {
+        let mut ad = vec![9, 0xFF, 0x88, 0xEC, 0x00, 0x03, 0x41, 0xC2, 0x64, 0x00, 26, 0xFF];
+        ad.extend([0x4C, 0x00, 0x02, 0x15]);
+        ad.extend([0x11; 16]);
+        ad.extend([0, 1, 0, 2, 0xC5]);
+        let p = decode(&adv(0, [1, 2, 3, 4, 5, 6], false, &ad), 37, &mut Labels::default(), &Keys::new());
+        assert_eq!(p["values"]["temperature_c"], 21.3, "{p}");
+        assert_eq!(p["values"]["battery_pct"], 100);
+    }
+
+    /// A SwitchBot hub names its model in the scan response and sends its readings in the advert:
+    /// the two are read together, per advertiser, and the address stays out of the event.
+    #[test]
+    fn scan_response_merged() {
+        let mut ad = vec![20, 0xFF, 0x69, 0x09];
+        ad.extend([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0xFF, 0x66, 0x54, 0x1A, 0xF1, 0x82]);
+        ad.extend([0x07, 0x9A, 0x32, 0x00]);
+        let rsp = [5, 0x16, 0x3D, 0xFD, 0x76, 0x00];
+        let (hub, other) = ([0x31, 0x32, 0x33, 0x34, 0x35, 0x36], [9, 8, 7, 6, 5, 4]);
+        let (mut l, k, mut scan) = (Labels::default(), Keys::new(), ScanCache::default());
+        let p = decode_with(&adv(0, hub, false, &ad), 37, &mut l, &k, &mut scan);
+        assert_ne!(p["model"], "switchbot_hub2");
+        decode_with(&adv(4, hub, false, &rsp), 37, &mut l, &k, &mut scan);
+        let p = decode_with(&adv(0, hub, false, &ad), 37, &mut l, &k, &mut scan);
+        assert_eq!(p["model"], "switchbot_hub2", "{p}");
+        assert_eq!(p["values"]["temperature_c"], 26.7);
+        assert!(!p.to_string().contains("3132"), "{p}");
+        // Another advertiser does not get this one's scan response.
+        let p = decode_with(&adv(0, other, false, &ad), 37, &mut l, &k, &mut scan);
+        assert_ne!(p["model"], "switchbot_hub2");
+        // The cache holds at most 256 advertisers.
+        for i in 0..300u16 {
+            let [a, b] = i.to_le_bytes();
+            decode_with(&adv(4, [a, b, 0, 0, 0, 1], false, &rsp), 37, &mut l, &k, &mut scan);
+        }
+        assert_eq!(scan.0.len(), 256);
     }
 
     /// The bthome.io encrypted example: decrypted only for the address the key was entered for,

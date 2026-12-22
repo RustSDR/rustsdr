@@ -54,28 +54,33 @@ pub fn decode(
     manufacturer: Option<(u16, &[u8])>,
     name: Option<&str>,
 ) -> Option<(&'static str, Values)> {
-    decode_keyed(service_data, manufacturer, name, None)
+    decode_keyed(service_data, manufacturer.as_slice(), name, None)
 }
 
-/// [`decode`] with the key the owner entered for this sender, if any.
+/// [`decode`] with every manufacturer record of the advert and the key the owner entered for this
+/// sender, if any. Each decoder in turn is shown each record, so a sensor's record is read even
+/// when another one (an Apple iBeacon, say) comes before or after it.
 pub fn decode_keyed(
     service_data: &[(u16, &[u8])],
-    manufacturer: Option<(u16, &[u8])>,
+    manufacturer: &[(u16, &[u8])],
     name: Option<&str>,
     key: Option<([u8; 6], [u8; 16])>,
 ) -> Option<(&'static str, Values)> {
-    let a = Adv {
-        service: service_data,
-        mfg: manufacturer,
-        name,
-        key,
-    };
+    let advs: Vec<Adv> = if manufacturer.is_empty() { vec![None] } else { manufacturer.iter().copied().map(Some).collect() }
+        .into_iter()
+        .map(|mfg| Adv {
+            service: service_data,
+            mfg,
+            name,
+            key,
+        })
+        .collect();
     DECODERS
         .iter()
         .chain(crate::ble_sensors_b::DECODERS_B)
         .chain(crate::ble_sensors_d::DECODERS_D)
         .chain(crate::ble_sensors_c::DECODERS_C)
-        .find_map(|d| d(&a))
+        .find_map(|d| advs.iter().find_map(|a| d(a)))
 }
 
 fn u16le(s: &[u8], i: usize) -> Option<u16> {
@@ -995,7 +1000,7 @@ mod tests {
             bytes(mac).try_into().unwrap(),
             bytes(key).try_into().unwrap(),
         ));
-        let r = decode_keyed(&[(uuid, &bytes(svc)[..])], None, None, k).unwrap();
+        let r = decode_keyed(&[(uuid, &bytes(svc)[..])], &[], None, k).unwrap();
         (r.0, Value::Object(r.1))
     }
 

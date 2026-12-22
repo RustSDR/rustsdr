@@ -33,7 +33,7 @@ Readings from these sensors are shown without connecting to them, straight from 
 - **Xiaomi MiBeacon**: about 100 models (thermometers, plant sensors, motion and door sensors, remotes, dimmers, cubes, locks, scales, the body thermometer); encrypted ones with your key.
 - **Custom thermometer firmware** (ATC1441, PVVX), **b-parasite** and the pink **MiFlora**.
 - **SwitchBot**: meters, hubs, contact, motion and presence sensors, leak detectors, plugs, relays, bots, curtains, blinds, roller shades, locks, keypads, the radiator thermostat, humidifiers, air purifiers, fans, vacuums, lights and art frames.
-- **Govee**: thermometers and hygrometers, BBQ and meat probes with their alarm temperatures, presence sensors and buttons.
+- **Govee**: thermometers and hygrometers, BBQ and meat probes with their alarm temperatures, presence sensors, and the H5121–H5126 and H5130 motion, door, vibration, pressure sensors and buttons.
 - **ThermoPro**: TP34x/35x/39x/59x hygrometers and the TempSpike TP96x/TP97x meat probes.
 - **Inkbird**: IBS-TH, IBS-P02B, ITH-11-B/13-B/21-B, IAM-T2 and the iBBQ probes.
 - **Ruuvi**: RuuviTag (formats 3 and 5) and Ruuvi Air (formats 6 and E1: particles, CO2, VOC, NOx, light, sound).
@@ -47,7 +47,7 @@ Readings from these sensors are shown without connecting to them, straight from 
 - **Chef iQ** CQ60 meat probe, **Kegtron** keg monitor and the **Fjäråskupan** cooker hood.
 - **Victron** chargers and battery monitors, with your key.
 
-Not read: Govee's H5121–H5126 security sensors, and SwitchBot models that send their model only in the scan response.
+A device that sends part of its data in the scan response (SwitchBot) is read with its advert.
 
 ## Scan
 

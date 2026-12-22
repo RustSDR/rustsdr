@@ -130,9 +130,71 @@ fn govee_le(d: &[u8]) -> Values {
     v
 }
 
+/// Govee H5121–H5126 and H5130 security sensors and buttons, 24 bytes: a 4-byte time d[2..6],
+/// 16 scrambled bytes d[6..22] and their CRC-16 (0x1021, start 0x1D0F, BE) d[22..24]. The
+/// scrambling is fixed obfuscation, not an owner's secret: the AES-128 key is the packet's own
+/// time field followed by zeros, applied to the byte-reversed block (as govee-ble does), the
+/// same kind of thing as whitening. Unscrambled: model id p[2], battery p[4], state p[5].
+fn govee_h512x(d: &[u8], name: &str) -> Option<(&'static str, Values)> {
+    use aes::cipher::{Array, BlockCipherDecrypt, KeyInit};
+    let mut crc = 0x1D0Fu16;
+    for &b in &d[6..22] {
+        crc ^= (b as u16) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { crc << 1 ^ 0x1021 } else { crc << 1 };
+        }
+    }
+    if crc != u16::from_be_bytes([d[22], d[23]]) {
+        return None;
+    }
+    let mut key = [0u8; 16];
+    key[12..].copy_from_slice(&d[2..6]);
+    key[12..].reverse();
+    let mut block: [u8; 16] = std::array::from_fn(|i| d[21 - i]);
+    let mut b = Array::from(block);
+    aes::Aes128::new(&key.into()).decrypt_block(&mut b);
+    block = b.into();
+    block.reverse();
+    let id = block[2];
+    let is = |n: &str, i: u8| name.contains(n) || id == i;
+    let model = if is("GV5121", 3) {
+        "govee_h5121"
+    } else if is("GV5122", 8) {
+        "govee_h5122"
+    } else if is("GV5123", 2) {
+        "govee_h5123"
+    } else if is("GV5124", 9) {
+        "govee_h5124"
+    } else if is("GV5125", 10) {
+        "govee_h5125"
+    } else if is("GV5126", 11) {
+        "govee_h5126"
+    } else if is("GV5130", 13) {
+        "govee_h5130"
+    } else {
+        return None;
+    };
+    let s = block[5];
+    let mut v = Values::new();
+    put(&mut v, "battery_pct", block[4]);
+    match model {
+        "govee_h5121" => put(&mut v, "motion", s == 1),
+        "govee_h5123" => put(&mut v, "open", s == 2),
+        "govee_h5124" => put(&mut v, "vibration", s == 1),
+        "govee_h5130" => {
+            put(&mut v, "button", s & 0x10 != 0);
+            if s != 0x10 {
+                put(&mut v, "present", s & 1 != 0);
+            }
+        }
+        _ => put(&mut v, "button", s),
+    }
+    Some((model, v))
+}
+
 /// Govee thermometers, hygrometers, air monitors and meat probes, told apart by the length of
 /// the manufacturer data (after the company id), the company id and the name, in the order
-/// govee-ble tries them. The H512x security sensors scramble their data and are not read.
+/// govee-ble tries them.
 fn govee(a: &Adv) -> Option<(&'static str, Values)> {
     let (cid, mut d) = a.mfg.filter(|m| m.0 != 0x004C)?;
     // An iBeacon ("INTELLI_ROCKS") appended to the data is cut off.
@@ -141,6 +203,9 @@ fn govee(a: &Adv) -> Option<(&'static str, Values)> {
     }
     let name = a.name.unwrap_or("");
     let has = |s: &str| name.contains(s);
+    if d.len() == 24 {
+        return govee_h512x(d, name);
+    }
     let mut v = Values::new();
     let model = match d.len() {
         6 if (d.starts_with(&[0xEC, 0, 1, 1]) || d.starts_with(&[0xEC, 0, 2, 1]))
@@ -728,6 +793,18 @@ mod tests {
         assert!(dec("GVH5106_1234", "020001010deeaa6f", "").is_none());
     }
 
+    /// govee-ble's H5121 motion and H5123 window adverts, and one with a broken CRC.
+    #[test]
+    fn govee_security_sensors() {
+        let r = ok("GV5121195A", "88ef59940000f0b91937ae50b6372c866ac2f3d061e717c02cef", "");
+        assert_eq!(r, ("govee_h5121", json!({"battery_pct": 100, "motion": true})));
+        let r = ok("GV51230B3D", "88ef3dec0000de4377d55e55f991496e36bdc67f8b2c27067497", "");
+        assert_eq!(r, ("govee_h5123", json!({"battery_pct": 100, "open": true})));
+        let r = ok("GV51230B3D", "88ef3dec000159db6bd9bed7aff72a26aa4bd72dfa94573e5be9", "");
+        assert_eq!(r.1["open"], false);
+        assert!(dec("GV5121195A", "88ef59940000f0b91937ae50b6372c866ac2f3d061e717c00000", "").is_none());
+    }
+
     /// Adverts from govee-ble's tests (company id first, little-endian).
     #[test]
     fn govee_library_vectors() {
@@ -1020,7 +1097,7 @@ mod tests {
     fn victron_keyed(adv: &str, key: &str) -> (&'static str, Value) {
         let m = bytes(adv);
         let k = Some(([0; 6], bytes(key).try_into().unwrap()));
-        let r = crate::ble_sensors::decode_keyed(&[], Some((0x02E1, &m[..])), None, k).unwrap();
+        let r = crate::ble_sensors::decode_keyed(&[], &[(0x02E1, &m[..])], None, k).unwrap();
         (r.0, Value::Object(r.1))
     }
 

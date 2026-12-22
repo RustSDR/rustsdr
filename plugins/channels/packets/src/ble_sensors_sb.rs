@@ -6,9 +6,8 @@
 //! Ported from PySwitchbot (github.com/sblibs/pySwitchbot, `adv_parser.py`, `adv_parsers/`,
 //! `const/`), MIT, © the PySwitchbot authors; see THIRD_PARTY.md.
 //!
-//! shortcut: a model is found only when the service data is in the same packet as the
-//! manufacturer data (or for meters, by name); models seen only in scan responses would need
-//! the two packets joined per device.
+//! The service data and the manufacturer data may come in separate packets: `ble` reads an advert
+//! together with the same advertiser's last scan response.
 
 use crate::ble_sensors::{Adv, Values};
 use serde_json::Value;
