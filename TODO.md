@@ -191,7 +191,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 
 - [ ] An overnight soak test: memory and CPU over a long Monitor and decoder run.
 - [ ] Accessibility: try the app with a screen reader (VoiceOver, NVDA); the custom views are labelled.
-- [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B and FT8 so far. Wire up the openly licensed recordings listed in testdata/README.md (cubesats, HFDL, aero, STD-C, VDL2, DSC, SARSAT, ISM, APT, DAB); no open AIS or RDS recording found yet.
+- [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8 and cubesats so far. Wire up the openly licensed recordings listed in testdata/README.md (HFDL, aero, STD-C, VDL2, DSC, SARSAT, ISM, APT, DAB); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
 ### Debt: `shortcut:` comments (166 in code)

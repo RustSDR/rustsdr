@@ -25,6 +25,15 @@ if [ ! -s ft8/.done ]; then
     touch ft8/.done
 fi
 
+# Cubesats: daniestevez/satellite-recordings (Unlicense), FM-demodulated WAVs; name and frames found.
+sats="swiatowid-ax25:2 us01:1 koyo:3 quetzal1:1 facsat_1:8 suomi_100:2 ty_4:3 innosat_2:7 luojia-1:8"
+for s in $sats; do
+    get "https://raw.githubusercontent.com/daniestevez/satellite-recordings/952ddfe53f62a150c53559249c83370630254cab/${s%:*}.wav" "cubesat/${s%:*}.wav"
+done
+
 cd ..
 RUSTSDR_MODES1_BIN="$here/adsb/modes1.bin" cargo test --release -q -p sdr-ch-adsb real_modes1_recording -- --ignored
 FT8_WAV_DIR="$here/ft8" cargo test --release -q -p ft8 wav -- --ignored
+for s in $sats; do
+    RUSTSDR_CUBESAT_WAV="$here/cubesat/${s%:*}.wav" RUSTSDR_CUBESAT_MIN="${s#*:}" cargo test --release -q -p sdr-ch-cubesat real_recording -- --ignored
+done

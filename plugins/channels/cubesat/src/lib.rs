@@ -386,7 +386,8 @@ mod tests {
 
     /// FM-demodulated 16-bit mono WAVs from daniestevez/satellite-recordings, e.g. `us01.wav`
     /// (9600 G3RUH), `swiatowid-ax25.wav` (1200 AFSK), `suomi_100.wav` (AX100):
-    /// `RUSTSDR_CUBESAT_WAV=path cargo test -p sdr-ch-cubesat real_recording -- --ignored --nocapture`.
+    /// `RUSTSDR_CUBESAT_WAV=path cargo test -p sdr-ch-cubesat real_recording -- --ignored --nocapture`;
+    /// `RUSTSDR_CUBESAT_MIN=n` asks for at least n frames (testdata/golden.sh).
     #[test]
     #[ignore]
     fn real_recording() {
@@ -401,7 +402,8 @@ mod tests {
             println!("{}", describe(mode, f));
         }
         println!("{} frames", got.len());
-        assert!(!got.is_empty());
+        let min = std::env::var("RUSTSDR_CUBESAT_MIN").map_or(1, |v| v.parse().unwrap());
+        assert!(got.len() >= min, "{} frames, want {min}", got.len());
     }
 
     #[test]

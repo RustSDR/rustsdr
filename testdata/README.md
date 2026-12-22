@@ -3,18 +3,19 @@
 `testdata/golden.sh` downloads real recordings that other open-source projects publish under an
 open licence, at a pinned commit, and runs our decoders on them. Each test checks what the decoder
 must still find, so a change that decodes less fails. The recordings stay in this folder and are
-never committed (`.gitignore`); the first run downloads about 23 MB.
+never committed (`.gitignore`); the first run downloads about 27 MB.
 
 | Decoder | Recording | Source and licence | Check |
 |---|---|---|---|
 | ADS-B | `adsb/modes1.bin`, 8-bit IQ at 2 MS/s | antirez/dump1090 `testfiles/` (BSD-3-Clause) | at least 319 messages; one aircraft, 4D2023 AMC421, at its position |
 | FT8 | `ft8/*.wav`, 62 periods at 12 kHz with WSJT-X's decodes in `*.txt` | kgoba/ft8_lib `test/wav/` (MIT) | at least 85% of WSJT-X's decodes (90% when added) |
+| Cubesats | `cubesat/*.wav`, nine FM-demodulated satellite passes (AX.25 AFSK, G3RUH 4800/9600, AX100) | daniestevez/satellite-recordings (Unlicense) | at least the frames each gave when added (1 to 8 per file) |
 
 Openly licensed recordings for more decoders, still to wire up:
 
 | Decoder | Recording | Source and licence |
 |---|---|---|
-| Cubesats, packet | about 100 satellite WAVs | daniestevez/satellite-recordings (Unlicense) |
+| Cubesats, packet | about 90 more satellite WAVs | daniestevez/satellite-recordings (Unlicense) |
 | HFDL, Inmarsat aero, STD-C, VDL2 | `*_offair_*.i16`, `*burst*.i16`, `stdc_egc_14s.i16` | airframesio/xng `crates/xng-mode-*/tests/data/` (Apache-2.0) |
 | DSC | VHF calls as WAV | airframesio/xng `crates/xng-mode-dsc/tests/testdata/vhf/` (Apache-2.0) |
 | COSPAS-SARSAT | `sarsat_37500.cs16`, second-generation `sgb_*.cs8` | airframesio/xng `bench/data/` (Apache-2.0) |
