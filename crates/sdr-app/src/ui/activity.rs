@@ -488,12 +488,15 @@ impl App {
         ui.separator();
         let a = &mut self.rig.activity;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut a.newest, false, "By frequency").on_hover_text("One row per channel: how often and how long it was heard, its strongest and when last");
-            ui.selectable_value(&mut a.newest, true, "Newest first");
-            ui.separator();
             ui.selectable_value(&mut a.rings, false, "Log");
             ui.selectable_value(&mut a.rings, true, "Rings").on_hover_text("Each channel as a dot: the stronger, the nearer the centre; its angle is its frequency");
-            if !a.newest || a.rings {
+            // A dot sits at its frequency and strength: the rings have no order to choose.
+            if !a.rings {
+                ui.separator();
+                ui.selectable_value(&mut a.newest, false, "By frequency").on_hover_text("One row per channel: how often and how long it was heard, its strongest and when last");
+                ui.selectable_value(&mut a.newest, true, "Newest first");
+            }
+            if !a.newest && !a.rings {
                 ui.separator();
                 ui.label("Sort by");
                 ui.selectable_value(&mut a.sort, 0, "most heard");
