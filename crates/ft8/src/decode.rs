@@ -654,7 +654,8 @@ pub(crate) mod tests {
     }
 
     /// Real recordings (`FT8_WAV_DIR=… cargo test --release -p ft8 wav -- --ignored --nocapture`):
-    /// every `<name>.wav` (12 kHz 16-bit mono, one period) is decoded and printed.
+    /// every `<name>.wav` (12 kHz 16-bit mono, one period) is decoded and printed. Beside a
+    /// `<name>.txt` of WSJT-X decodes (ft8_lib's format), at least 85% of those must be found.
     #[test]
     #[ignore]
     fn wav() {
@@ -668,6 +669,7 @@ pub(crate) mod tests {
             .filter(|p| p.extension().is_some_and(|e| e == "wav"))
             .collect();
         paths.sort();
+        let (mut wanted, mut found) = (0, 0);
         for p in paths {
             let bytes = std::fs::read(&p).unwrap();
             let audio: Vec<f32> = bytes[44..]
@@ -679,16 +681,23 @@ pub(crate) mod tests {
             let out = decode(&audio, Mode::Ft8, &opts());
             println!("== {} ({} decodes)", p.display(), out.len());
             let mut h = CallHashes::default();
+            let mut texts = Vec::new();
             for d in &out {
                 let m = unpack(&d.bits.clone().try_into().unwrap(), &mut h);
-                println!(
-                    "{:4} {:5.1} {:5.0} {}",
-                    d.snr_db,
-                    d.dt_s,
-                    d.freq_hz,
-                    m.map_or("?".into(), |m| m.text)
-                );
+                let text = m.map_or("?".into(), |m| m.text);
+                println!("{:4} {:5.1} {:5.0} {text}", d.snr_db, d.dt_s, d.freq_hz);
+                texts.push(text);
+            }
+            // `110130 -6  0.7  683 ~  CQ TA6CQ KN70      AS Turkey`: the text ends at a double space.
+            if let Ok(reference) = std::fs::read_to_string(p.with_extension("txt")) {
+                for line in reference.lines().filter_map(|l| l.split_once('~')) {
+                    let text = line.1.trim().split("  ").next().unwrap_or("");
+                    wanted += 1;
+                    found += usize::from(texts.iter().any(|t| t == text));
+                }
             }
         }
+        println!("{found} of {wanted} WSJT-X decodes found");
+        assert!(found * 100 >= wanted * 85, "{found} of {wanted} WSJT-X decodes found");
     }
 }

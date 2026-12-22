@@ -526,7 +526,11 @@ mod tests {
         for a in &planes {
             println!("{a:?}");
         }
-        assert!(ch.good > 0);
+        // What this decoder read from the file when the check was added: fewer is a regression.
+        assert!(ch.good >= 319, "{} messages", ch.good);
+        let [a] = &planes[..] else { panic!("{} aircraft", planes.len()) };
+        assert_eq!((a.icao.as_str(), a.callsign.as_deref()), ("4D2023", Some("AMC421")));
+        assert!((a.lat.unwrap() - 36.956).abs() < 0.01 && (a.lon.unwrap() - 13.858).abs() < 0.01);
     }
 
     /// Real messages as `*hex;` lines (rsadsb/adsb_deku `libadsb_deku/tests/lax-messages.txt`):

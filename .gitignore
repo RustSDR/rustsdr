@@ -10,3 +10,8 @@ dist/
 *.cf32
 *.sigmf-data
 *.sigmf-meta
+
+# Golden-test recordings, downloaded by testdata/golden.sh
+/testdata/*
+!/testdata/README.md
+!/testdata/golden.sh
