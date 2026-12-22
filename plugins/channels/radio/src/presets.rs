@@ -607,7 +607,7 @@ pub fn all() -> Vec<Preset> {
             "Satellites",
             "Meteor-M LRPT",
             137.9,
-            Nfm,
+            Wfm,
             150_000.0,
             "Digital weather images: Decode › Weather satellite pictures",
         ),
@@ -661,7 +661,7 @@ pub fn all() -> Vec<Preset> {
             format!("DAB block {name}"),
             mhz,
             Wfm,
-            200_000.0,
+            1_536_000.0,
             "Digital radio multiplex: play it with the DAB decoder (Decode tab)",
         )
     }));

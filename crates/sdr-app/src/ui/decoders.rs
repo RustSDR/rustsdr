@@ -3049,6 +3049,28 @@ mod tests {
     }
 
     #[test]
+    fn channels_and_decoders_agree_with_the_services() {
+        let all = sdr_catalog::services();
+        let mut bad = Vec::new();
+        for p in sdr_ch_radio::presets::all() {
+            let mode = format!("{:?}", p.mode);
+            let span = [p.hz - p.bandwidth_hz / 2.0, p.hz + p.bandwidth_hz / 2.0];
+            let fits = sdr_catalog::services_at(all, p.hz).iter().any(|s| {
+                s.listen.mode == mode && (p.bandwidth_hz == s.listen.bandwidth_hz || (s.width_hz[0]..=s.width_hz[1]).contains(&p.bandwidth_hz))
+                    // A band overview (TETRA's whole network) spans one of the service's ranges.
+                    || s.ranges_hz.contains(&span)
+            });
+            if !fits {
+                bad.push(format!("{} / {} at {} Hz: {mode} {} Hz", p.group, p.name, p.hz, p.bandwidth_hz));
+            }
+        }
+        assert!(bad.is_empty(), "{} channels disagree with the services:\n{}", bad.len(), bad.join("\n"));
+        for d in super::DECODERS {
+            assert!(all.iter().any(|s| s.decode.iter().any(|x| x.id == d.id)), "no service has decoder {}", d.id);
+        }
+    }
+
+    #[test]
     fn distances() {
         // Copenhagen – London ≈ 955 km; antipodes ≈ half the circumference.
         let d = super::distance_km((55.68, 12.57), (51.51, -0.13));

@@ -101,8 +101,8 @@
  },
  {
   "name": "LoRa",
-  "about": "Chirps across 125 or 250 kHz. Needs channels of 125 kHz or more.",
-  "min_hz": 90000,
-  "max_hz": 280000
+  "about": "Chirps across 62.5–500 kHz. Needs channels of 125 kHz or more.",
+  "min_hz": 50000,
+  "max_hz": 550000
  }
 ]

@@ -31,6 +31,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("transmit-bands", include_str!("../../../config/transmit-bands.json")),
     ("satellites", include_str!("../../../config/satellites.json")),
     ("tempest", include_str!("../../../config/tempest.json")),
+    ("services", include_str!("../../../config/services.json")),
 ];
 
 impl ConfigSource for Builtin {
@@ -260,6 +261,177 @@ impl Keyed for Clock {
     }
 }
 
+/// A radio service or signal class (`services`): the one place for where it is, how wide, how it is
+/// modulated, how to hear it and which decoders read it. Decode, Monitor, Channels, Sweep and the
+/// signal identifier all take these facts from here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Service {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub about: String,
+    /// Where it is, `[lo, hi]` Hz. Empty: a signal class that can be anywhere (narrow FM voice, SSB).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ranges_hz: Vec<[f64; 2]>,
+    /// Channel spacing; 0 when there is no raster.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub raster_hz: f64,
+    /// Typical occupied width, `[min, max]` Hz.
+    pub width_hz: [f64; 2],
+    /// Modulation family: AM, NFM, WFM, USB, OOK, 2FSK, 4FSK, GFSK, GMSK, AFSK, BPSK, QPSK,
+    /// π/4-DQPSK, D8PSK, OFDM, chirp, DSSS, pulse, analog video…
+    pub modulation: String,
+    /// Symbol rates, baud.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbol_rate: Vec<f64>,
+    /// FSK tone offsets from the centre, Hz (4FSK: the four levels).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fsk_levels_hz: Vec<f64>,
+    /// Audio tones of an AFSK signal after FM/AM demodulation, Hz.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub afsk_hz: Vec<f64>,
+    /// Subcarriers or pilots in the demodulated baseband, Hz (FM stereo pilot, RDS, VOR).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subcarriers_hz: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ofdm: Option<Ofdm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tdma: Option<Tdma>,
+    /// Analog video: the line rate, Hz (15 625 for 625-line, 15 734 for 525-line).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_rate_hz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chirp: Option<Chirp>,
+    /// Spread spectrum: the spreading code's period, ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_ms: Option<f64>,
+    /// How to hear one channel of it.
+    pub listen: Listen,
+    /// The decoders that read it, and the receiver each wants.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decode: Vec<Decode>,
+    /// Listed as a signal kind in the Monitor under this name, recognised by `width_hz`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// How a room sweep treats it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<SweepRole>,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ofdm {
+    /// Useful symbol times, µs (one per mode or FFT size).
+    pub useful_us: Vec<f64>,
+    /// Guard (cyclic prefix) fractions of the useful time.
+    #[serde(default)]
+    pub guard: Vec<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tdma {
+    pub slot_us: f64,
+    pub frame_us: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Chirp {
+    pub bandwidth_hz: Vec<f64>,
+    pub spreading_factor: Vec<u8>,
+}
+
+/// A receiver setting: the radio plugin's mode name (Wfm, Nfm, Am, Dsb, Usb, Lsb, Cw) and filter width.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Listen {
+    pub mode: String,
+    pub bandwidth_hz: f64,
+}
+
+/// A decoder (Decode tab id) that reads the service; `preset` is its band preset ("" = any), and
+/// mode/width the receiver while it runs (default: [`Service::listen`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Decode {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth_hz: Option<f64>,
+}
+
+/// "expected" (normal around here; `steady` when it sends all the time) or "suspect" (look closer).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SweepRole {
+    pub role: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steady: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl Keyed for Service {
+    fn key(&self) -> &str {
+        &self.id
+    }
+}
+
+impl Service {
+    /// A class that can be anywhere (no ranges).
+    pub fn generic(&self) -> bool {
+        self.ranges_hz.is_empty()
+    }
+
+    pub fn covers(&self, hz: f64) -> bool {
+        self.generic() || self.ranges_hz.iter().any(|r| (r[0]..=r[1]).contains(&hz))
+    }
+
+    /// Total width of its ranges; generic classes count as endless.
+    pub fn span_hz(&self) -> f64 {
+        if self.generic() {
+            f64::INFINITY
+        } else {
+            self.ranges_hz.iter().map(|r| r[1] - r[0]).sum()
+        }
+    }
+
+    /// The receiver for decoder `id`: (mode, bandwidth).
+    pub fn decode_receiver<'a>(&'a self, d: &'a Decode) -> (&'a str, f64) {
+        (d.mode.as_deref().unwrap_or(&self.listen.mode), d.bandwidth_hz.unwrap_or(self.listen.bandwidth_hz))
+    }
+}
+
+/// The built-in services with the user's `services.json` merged in, read once.
+pub fn services() -> &'static [Service] {
+    static ALL: OnceLock<Vec<Service>> = OnceLock::new();
+    ALL.get_or_init(|| load_once("services"))
+}
+
+/// The services at `hz`, most specific first (narrowest ranges; classes that can be anywhere last).
+pub fn services_at(all: &[Service], hz: f64) -> Vec<&Service> {
+    let mut v: Vec<&Service> = all.iter().filter(|s| s.covers(hz)).collect();
+    v.sort_by(|a, b| a.span_hz().total_cmp(&b.span_hz()));
+    v
+}
+
+/// The service and decoder entry for running decoder `id` (band preset `preset`) at `hz`: the most
+/// specific service that has this decoder, preferring one whose preset matches.
+pub fn decode_at<'a>(all: &'a [Service], id: &str, hz: f64, preset: &str) -> Option<(&'a Service, &'a Decode)> {
+    let hits: Vec<(&Service, &Decode)> = services_at(all, hz)
+        .into_iter()
+        .flat_map(|s| s.decode.iter().filter(|d| d.id == id).map(move |d| (s, d)))
+        .collect();
+    hits.iter().find(|(_, d)| !preset.is_empty() && d.preset == preset).or(hits.first()).copied()
+}
+
+/// The receiver modes [`Listen::mode`] may name (the radio plugin's `Mode`).
+pub const MODES: &[&str] = &["Wfm", "Nfm", "Am", "Dsb", "Usb", "Lsb", "Cw"];
+
 /// An example user file for `monitor-bands`: one band the built-in list does not have.
 pub const EXAMPLE_BANDS: &str = r#"[
   {
@@ -306,6 +478,54 @@ mod tests {
         assert!(load::<DroneBand>(&Builtin, None, "drone-bands").0.iter().all(|b| b.lo_hz < b.hi_hz));
         assert!(load::<Clock>(&Builtin, None, "tempest").0.iter().all(|c| !c.mhz.is_empty() && !c.why.is_empty()));
         assert_eq!(load::<Converter>(&Builtin, None, "converters").0[0].hz, 0.0);
+    }
+
+    /// The services are the one source of facts: well formed, and every other list agrees with them.
+    #[test]
+    fn services_are_sound_and_the_other_lists_agree() {
+        let (all, e) = load::<Service>(&Builtin, None, "services");
+        assert!(e.is_none() && !all.is_empty());
+        let mut ids = std::collections::HashSet::new();
+        let mut kinds = std::collections::HashSet::new();
+        for s in &all {
+            assert!(ids.insert(&s.id), "duplicate service {}", s.id);
+            assert!(s.ranges_hz.iter().all(|r| r[0] < r[1]), "{}: a range ends before it starts", s.id);
+            assert!(0.0 < s.width_hz[0] && s.width_hz[0] <= s.width_hz[1], "{}: width", s.id);
+            assert!(MODES.contains(&s.listen.mode.as_str()) && s.listen.bandwidth_hz > 0.0, "{}: listen", s.id);
+            for d in &s.decode {
+                let (mode, bw) = s.decode_receiver(d);
+                assert!(MODES.contains(&mode) && bw > 0.0, "{}: decoder {}", s.id, d.id);
+            }
+            if let Some(k) = &s.kind {
+                assert!(kinds.insert(k.clone()), "kind {k} named twice");
+            }
+            assert!(s.sweep.as_ref().is_none_or(|w| w.role == "expected" || w.role == "suspect"), "{}: sweep role", s.id);
+        }
+        // Every band a decoder card offers lies in a service that names that decoder.
+        let (decs, _) = load::<DecoderBands>(&Builtin, None, "decoder-bands");
+        for d in &decs {
+            for b in &d.bands {
+                assert!(decode_at(&all, &d.decoder, b.hz, &b.preset).is_some(), "{} band {} ({} Hz) is in no service with that decoder", d.decoder, b.label, b.hz);
+            }
+        }
+        // The Monitor's signal kinds are services' kinds, with the same widths.
+        let (sk, _) = load::<SignalKind>(&Builtin, None, "signal-kinds");
+        for k in sk.iter().filter(|k| k.name != "Any signal") {
+            let s = all.iter().find(|s| s.kind.as_ref() == Some(&k.name)).unwrap_or_else(|| panic!("kind {} has no service", k.name));
+            assert!(k.min_hz == s.width_hz[0] && k.max_hz.unwrap_or(f64::INFINITY) >= s.width_hz[1], "kind {}: {}–{:?} Hz vs the service's {:?}", k.name, k.min_hz, k.max_hz, s.width_hz);
+        }
+    }
+
+    #[test]
+    fn the_most_specific_service_comes_first() {
+        let (all, _) = load::<Service>(&Builtin, None, "services");
+        let at = services_at(&all, 446.006_25e6);
+        assert_eq!(at[0].id, "pmr446", "{:?}", at.iter().map(|s| &s.id).collect::<Vec<_>>());
+        assert!(at.last().unwrap().generic());
+        let (s, d) = decode_at(&all, "sstv", 145.8e6, "fm").unwrap();
+        assert_eq!((s.id.as_str(), s.decode_receiver(d)), ("sstv_fm", ("Nfm", 12_500.0)));
+        let (s, d) = decode_at(&all, "ais", 162e6, "").unwrap();
+        assert_eq!((s.id.as_str(), s.decode_receiver(d)), ("ais", ("Nfm", 75_000.0)));
     }
 
     #[test]

@@ -1596,7 +1596,8 @@ fn digital_directory_on_the_demo() {
     let heard = (0..8).any(|_| wait_until(&mut h, |h| h.query_by_label("TG 238").is_some()));
     assert!(heard, "no call to TG 238");
     h.get_by_label("TG 238").click();
-    run_for(&mut h, 200);
+    // Under load the name field can take a few frames to open.
+    assert!(wait_until(&mut h, |h| h.query_by_label("Save").is_some()), "no name field");
     // The name field has focus already.
     h.event(eframe::egui::Event::Text("Denmark".into()));
     h.step();
