@@ -70,7 +70,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 - [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first: every decoder still unchecked on a real recording gets one from the survey's list.
 - [ ] Bring the survey up to date: mark the rows of § What to do first that are done (LoRa APRS, PSK31, HFDL, cubesats, COSPAS-SARSAT, ADS-B Comm-B, AIS types, FLEX, ISM weather sensors, RDS); note that DAB-Radio has real raw IQ recordings; redo the web searches that failed for APRS and Identify/analysis.
-- [ ] Missing decoders from the survey: LTE cell info (PCI/MIB), COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings), RDS TMC traffic messages (redsea; the location tables are third-party data, download only).
+- [ ] Missing decoders from the survey: LTE MIB (the cell search already gives the PCI), COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings), RDS TMC traffic messages (redsea; the location tables are third-party data, download only).
 - [ ] RDS: check the Nigeria country entry against the standard's table (it was written from memory).
 - [ ] DMR text: reuse the DVB-T ISO 8859 character tables.
 - [ ] Decoder start: BLE, Zigbee, DECT and GNSS can land on the radio's centre spike when it retunes; a high sample rate left by an earlier decoder (20 MS/s after ATV) still works but costs CPU, so restore a lower one; `min_rate` builds a plugin registry on every Start.
@@ -87,7 +87,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] QPSK31/63 and PSKR (fldigi), FreeDV (SDRangel), UAT (SDRangel, OpenWebRX+), HFDL on several frequencies at once (dumphfdl), aviation SELCAL, Angel61 voice, end-of-train, GSC paging (SDRangel), radio clocks DCF77/MSF/TDF/WWVB (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
 - [ ] Cubesats: telemetry values per satellite (SatNOGS Kaitai layouts, downloaded on request only); BPSK, AO-40 FEC, CCSDS and the other gr-satellites families; AX100 Reed-Solomon mode, AX100 with the convolutional code, GOMspace U482C (4800 Bd AFSK); Doppler from the satellite tracker inside the decoder.
 - [ ] APRS 9600 baud (the cubesat decoder's G3RUH receiver) in the APRS decoder (SDRangel); APRS weather and telemetry as values (SDRangel); optional APRS-IS upload as an iGate, off by default.
-- [ ] AIS: NMEA forwarding to OpenCPN.
+- [ ] AIS: NMEA forwarding to OpenCPN (the `!AIVDM` sentences are built; UDP/TCP output is missing).
 - [ ] Constellations for M17 and the other digital decoders (SDR++); Meteor LRPT soft-symbol output (SDR++).
 - [ ] NOAA HRPT (SDR++); GOES HRIT and MetOp AHRPT; LRPT/APT map overlay (SDRangel); DJI DroneID (opt-in, SDRangel); DVB-S/S2 (DATV), DVB-S2X and HbbTV (SDRangel); SECAM in the ATV encoder.
 - [ ] STD-C area positions on the map (lat/lon packing unverified).
@@ -111,7 +111,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Trunk following runs only for the front radio tab.
 - [ ] Conversation hunter: one radio sweeps a wide span and logs bursts above the noise floor; a second radio (or a receiver on the same one) jumps to each active frequency and stays while the squelch is open. Constant carriers ignored. Activity list, lockouts.
 - [ ] Activity monitor: "busier than usual" trends, the week grid, 1 s rows on disk (planned: 1 s 7 days, 1 min 90 days, 1 h for ever); a gap before a transmission ends; a busiest list; webhook and desktop notifications; short IQ/audio snippets of new activity with click-to-listen; a zoomable 1 s timeline; Parquet export; a second radio sweeping while the first listens.
-- [ ] Channels: frequency ranges in the activity monitor and scanner.
 - [ ] Passive radar: GMSK demod-and-remodulate for a cleaner GSM reference with two receivers.
 - [ ] Signal ID: a download that stops partway does not resume. Space weather: no MUF/E-skip (no documented SWPC JSON feed).
 - [ ] Licence registers: US import peaks ~1 GB (in-memory sort); hover shows on the spectrum, not yet on the selected receiver.
@@ -125,7 +124,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Skimmers (CW, RTTY); chat and callsign lookup; PSKReporter/WSPRnet upload (OpenWebRX+).
 - [ ] Scanner: level, linger time and interval for range scans (SDR++); a multi-frequency scan list in the CLI (rtl_fm style).
 - [ ] Transcription: CUDA/Vulkan builds of Whisper.
-- [ ] UX leftovers: master volume and mute per tab plus per-VFO volume; dim out-of-range presets; queue a preset when no VFO exists; keep VFO labels inside the view; document double-click and axis drag in Help; drawn icons instead of emoji; "Channels" → "Presets" naming, also in the CLI; CLI help text; a `remote state` summary (`--json` for raw); the same meter scale and units on desktop and web; file/audio clock-drift correction.
+- [ ] UX leftovers: a master volume and mute per radio tab (volume and mute act on the selected receiver today); dim out-of-range presets; queue a preset when no VFO exists; keep VFO labels inside the view; document double-click and axis drag in Help; drawn icons instead of emoji; "Channels" → "Presets" naming, also in the CLI; CLI help text; a `remote state` summary (`--json` for raw); the same meter scale and units on desktop and web; file/audio clock-drift correction.
 - [ ] Antenna tab ideas: Yagi, discone, QFH, a dish calculator (SDRangel), SWR/bandwidth estimate.
 - [ ] Digital FPV from a ground station (RTP video and MAVLink), only if wanted.
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
@@ -150,7 +149,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] IQ out (SDRangel, SDR++): IQ over UDP, a per-channel IQ sink with SigMF, a remote sink with FEC, per-channel rtl_tcp or WebSocket IQ.
 - [ ] Input corrections (SDR++, gqrx, SDRangel): invert IQ, user decimation, IQ/DC correction and balance toggles, fractional PPM on every radio, offset tuning, baseband filter bandwidth, antenna choice, SDRplay IF mode and notch, Airspy HF+ AGC/attenuation/HF LNA, BladeRF bias tee.
 - [ ] Native Airspy, Airspy HF+, SDRplay v3, Pluto, Lime and BladeRF drivers (today through SoapySDR). Not supported at all: FUNcube Pro/Pro+, Perseus, RFspace/NetSDR, Hermes Lite 2/HPSDR/Red Pitaya, Fobos, RFNM, Harogic, Aaronia Spectran, HydraSDR, DragonLabs, SDDC/RX888, KC SDR, XTRX, FreeSRP, UmTRX.
-- [ ] rigctl `RECORD`/`AOS`/`LOS`/`IQRECORD` start the ⏺ recorder; rigctl `RDS` and `p RDS_*` read the RDS decoder (gqrx); an allowlist if the server ever serves other hosts; a rigctl client that follows the rig's dial as its panadapter (SDR++).
+- [ ] rigctl `RECORD`/`AOS`/`LOS`/`IQRECORD` start the ⏺ recorder (parsed today, but nothing reads the flag); rigctl `RDS` and `p RDS_*` read the RDS decoder (gqrx); an allowlist if the server ever serves other hosts; a rigctl client that follows the rig's dial as its panadapter (SDR++).
 - [ ] A REST API (SDRangel-style) with SwaggerUI docs, a reverse API and a scripting API; a WebSocket spectrum server; MCP tools that manage configurations.
 - [ ] Pi node: setup file on the boot partition, logs in RAM, watchdog, A/B updates; a WebSocket transport for nodes; several listeners per radio; the Pi's own Bluetooth in the presence counter.
 - [ ] Transmit on the HackRF, research only (TRANSMISSION.md; every path needs the transmit rules in KNOWLEDGE.md: explicit enable, per-segment power limit, SRD duty-cycle limit, timeout, ON AIR state): modulators (AM, NFM, WFM, SSB, file and test source first; SDRangel's long list after), PTT interlock, other TX outputs (SDRangel), JS8 and ATV transmit, transmitting as your own devices (never rolling-code replay).
@@ -217,6 +216,4 @@ The ones users will notice most:
 - [ ] Repeater list country: default is Denmark; no offline country-from-location lookup yet. Add one?
 - [ ] Artemis on macOS: set up a permanent `~/Artemis` copy, or leave it in a temp folder?
 - [ ] Export back to DSD+ file formats (import only today)?
-- [ ] JS8Call replies: keep them click-to-send, or allow automatic replies like JS8Call?
 - [ ] Zigbee: decrypt with the user's own network key? Today only wM-Bus, Z-Wave and LoRa decrypt, each with a key the user entered.
-- [ ] Third-party plugins loaded at run time (SDR++): not in v1 by design; if wanted, a WASM-component host over the same traits.
