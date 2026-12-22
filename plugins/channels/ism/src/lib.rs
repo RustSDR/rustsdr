@@ -15,6 +15,7 @@ pub mod blinds;
 pub mod decoders;
 pub mod frontend;
 pub mod fsk;
+pub mod heating;
 pub mod remotes;
 pub mod tpms;
 pub mod weather;

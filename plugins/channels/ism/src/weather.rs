@@ -127,7 +127,7 @@ pub(crate) fn mc_zerobit(p: &[u32], short: u32, reset: u32) -> Vec<Row> {
 
 /// OOK differential Manchester: a full-bit mark or gap is 0, two half-bit ones are 1; anything
 /// else ends the row.
-fn dmc(p: &[u32], short: u32, long: u32, tol: u32, reset: u32) -> Vec<Row> {
+pub(crate) fn dmc(p: &[u32], short: u32, long: u32, tol: u32, reset: u32) -> Vec<Row> {
     let near = |w: u32, n: u32| w.abs_diff(n) < tol;
     let (mut rows, mut i) = (vec![Row::new()], 0);
     while i < p.len() {
