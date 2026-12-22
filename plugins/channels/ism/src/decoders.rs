@@ -208,7 +208,6 @@ pub static PROTOCOLS: &[Proto] = &[
         Any,
         None,
     ),
-    p("upm_esic", &[(46, 58)], None, Any, None),
     p("mebus", &[(58, 58)], None, Any, None),
     p("auriol", &[(66, 66)], None, Any, None),
     p("auriol_v3", &[(82, 82)], None, Any, None),
@@ -246,7 +245,7 @@ fn enabled(x: &Proto, disabled: &[String]) -> bool {
 
 /// These protocols, the weather sensors, then the tyre sensors.
 fn all() -> impl Iterator<Item = &'static Proto> {
-    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS).chain(crate::weather_b::PROTOCOLS).chain(crate::heating::PROTOCOLS).chain(crate::energy::PROTOCOLS)
+    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS).chain(crate::weather_b::PROTOCOLS).chain(crate::heating::PROTOCOLS).chain(crate::energy::PROTOCOLS).chain(crate::weather_c::PROTOCOLS)
 }
 
 /// Every protocol name `protocols_disabled` can hold, in routing order.
