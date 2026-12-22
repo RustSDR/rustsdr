@@ -438,6 +438,7 @@ mod tests {
 
     /// An off-air capture: `RUSTSDR_HFDL_WAV=path cargo test -p sdr-ch-acars real_hfdl_recording
     /// -- --ignored --nocapture` (stereo IQ WAV, 16-bit or float, centred on the dial frequency).
+    /// `RUSTSDR_HFDL_EXPECT=text`: some event must contain that text (testdata/golden.sh).
     #[test]
     #[ignore]
     fn real_hfdl_recording() {
@@ -451,9 +452,13 @@ mod tests {
             data.as_chunks::<4>().0.iter().map(|c| Complex32::new(i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0, i16::from_le_bytes([c[2], c[3]]) as f32 / 32768.0)).collect()
         };
         let ev = hfdl_decode(&iq, rate);
-        for (k, p) in &ev {
-            println!("{k} {p}");
+        let lines: Vec<String> = ev.iter().map(|(k, p)| format!("{k} {p}")).collect();
+        for l in &lines {
+            println!("{l}");
         }
         assert!(!ev.is_empty());
+        if let Ok(want) = std::env::var("RUSTSDR_HFDL_EXPECT") {
+            assert!(lines.iter().any(|l| l.contains(&want)), "no event with {want}");
+        }
     }
 }

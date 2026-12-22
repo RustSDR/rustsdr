@@ -53,6 +53,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] The two unknown FSK groups at 868 MHz (~79 and ~50 kbit/s): a ~60 s IQ recording at 868.3 MHz.
 - [ ] VOR reads 21–23° low on the martinber recordings (their audio chain or ours?); ILS has not been tried on air.
 - [ ] HFDL finds 25 bursts where dumphfdl finds 37 frames on the same sigidwiki recording; Inmarsat aero on a real 1545 MHz signal (the band list is unverified).
+- [ ] Inmarsat aero: JAERO's 1200 bit/s C-band T-channel burst samples (xng `1200bps_burst*.i16`) decode nothing, as only the continuous P channel is read; on JAERO's 600 bit/s sample xng also finds a message from HL8217 that we miss (we read the one from B-16333).
 - [ ] PSK31/63/125 on a real HF signal (the test samples look synthetic).
 - [ ] MPT1327 on a real site: auto mode can take other FFSK for MPT1327, and trunk following can tune to an analog voice channel.
 - [ ] Cubesats: 2 of the 11 satellite recordings do not decode.
@@ -74,7 +75,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] DMR text: reuse the DVB-T ISO 8859 character tables.
 - [ ] Decoder start: BLE, Zigbee, DECT and GNSS can land on the radio's centre spike when it retunes; a high sample rate left by an earlier decoder (20 MS/s after ATV) still works but costs CPU, so restore a lower one; `min_rate` builds a plugin registry on every Start.
 - [ ] YSF data and GPS frames.
-- [ ] DMR confirmed data; DMR rate 1 data.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
 - [ ] DRM: xHE-AAC/USAC services are detected, not played. libxaac (Apache-2.0) decodes USAC; it needs the SDC type 9 configuration turned into an AudioSpecificConfig and the xHE-AAC super frame parsed (ES 201 980 §5.3.2). The FM Gold recording in docs/specs/drm.md §8 can test it.
 - [ ] DRM: a strong steady tone in the band (an AM carrier beside the signal) spoils the mode detection, since it correlates at every lag; notch tones before the guard correlation. Dream's BBCWS648 and Dream_crash recordings (docs/specs/drm.md §8) show it.
@@ -191,7 +191,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 
 - [ ] An overnight soak test: memory and CPU over a long Monitor and decoder run.
 - [ ] Accessibility: try the app with a screen reader (VoiceOver, NVDA); the custom views are labelled.
-- [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8 and cubesats so far. Wire up the openly licensed recordings listed in testdata/README.md (HFDL, aero, STD-C, VDL2, DSC, SARSAT, ISM, APT, DAB); no open AIS or RDS recording found yet.
+- [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL and aero so far. Wire up the openly licensed recordings listed in testdata/README.md (STD-C, VDL2, DSC, SARSAT, ISM, APT, DAB); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
 ### Debt: `shortcut:` comments (166 in code)

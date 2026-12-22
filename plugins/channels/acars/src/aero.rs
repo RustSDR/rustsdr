@@ -406,7 +406,8 @@ pub(crate) mod tests {
 
     /// A real P-channel recording: 16-bit mono WAV of the USB audio (as JAERO takes it), the
     /// carrier anywhere in 500–3500 Hz. Prints the SUs that pass their CRC and the messages.
-    /// `RUSTSDR_AERO_WAV=path RUSTSDR_AERO_BPS=600 cargo test -p sdr-ch-acars real_aero_recording -- --ignored --nocapture`.
+    /// `RUSTSDR_AERO_WAV=path RUSTSDR_AERO_BPS=600 cargo test -p sdr-ch-acars real_aero_recording -- --ignored --nocapture`;
+    /// `RUSTSDR_AERO_EXPECT=text`: some message must contain that text (testdata/golden.sh).
     #[test]
     #[ignore]
     fn real_aero_recording() {
@@ -439,5 +440,8 @@ pub(crate) mod tests {
         }
         println!("carrier {f0} Hz, {} SUs passed their CRC, {} user data messages", rx.good_sus, out.len());
         assert!(rx.good_sus > 0);
+        if let Ok(want) = std::env::var("RUSTSDR_AERO_EXPECT") {
+            assert!(out.iter().any(|u| u.data.iter().map(|&b| (b & 0x7F) as char).collect::<String>().contains(&want)), "no message with {want}");
+        }
     }
 }
