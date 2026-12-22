@@ -2,13 +2,18 @@
 //! no SDR needed. It scans for advertisements and sends, as plugin events:
 //! - `remote_id`: drone Remote ID (service data UUID 0xFFFA), the same payload as the SDR
 //!   receiver's, with `source: "Bluetooth"`;
-//! - `ble_device`: a device list entry (name, services, maker, Apple advert type, signal strength);
+//! - `ble_device`: a device list entry (name, services, maker, Apple advert type, signal strength,
+//!   and [`classify`]'s type, confidence and finder-tag verdict), with `key`: a salted hash of the
+//!   address that stays the same across sessions for the same salt, so a device can be recognised
+//!   without its address being kept;
 //! - `bluetooth_status`: `{state: "scanning" | "error", message}`.
 //!
 //! Device addresses are never sent: each becomes "BT #N", numbered per session (see
 //! [`sdr_ch_packets::Labels`]). Desktop only; on wasm `Scanner::start` reports an error.
 //! macOS asks the user for Bluetooth access the first time (the app bundle needs
 //! `NSBluetoothAlwaysUsageDescription` in its Info.plist; see README).
+
+pub mod classify;
 
 use sdr_core::PluginEvent;
 use serde_json::{Value, json};
@@ -23,8 +28,16 @@ pub struct Scanner {
 }
 
 impl Scanner {
-    /// Starts scanning on the first Bluetooth adapter, on a thread of its own.
+    /// Starts scanning on the first Bluetooth adapter, on a thread of its own, with a key salt of
+    /// its own (keys last this session only).
     pub fn start() -> Self {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        Self::start_keyed(t ^ (std::process::id() as u64).rotate_left(32))
+    }
+
+    /// Like [`start`](Self::start), with device keys made from `salt`: the same salt gives the
+    /// same key for a device in every session.
+    pub fn start_keyed(salt: u64) -> Self {
         // Bounded: a UI that stops polling loses events instead of growing without limit.
         let (tx, rx) = mpsc::sync_channel(2048);
         let stop = Arc::new(AtomicBool::new(false));
@@ -39,7 +52,7 @@ impl Scanner {
                         .enable_all()
                         .build();
                     let res = match rt {
-                        Ok(rt) => rt.block_on(native::run(tx, s)),
+                        Ok(rt) => rt.block_on(native::run(tx, s, salt)),
                         Err(e) => Err(e.to_string()),
                     };
                     if let Err(e) = res {
@@ -87,6 +100,16 @@ fn status(state: &str, message: &str) -> PluginEvent {
     )
 }
 
+/// A device's lasting key: FNV-1a over the salt and the platform's id (MAC address or OS UUID).
+/// One-way: the key does not give the address back without the salt.
+pub fn key(salt: u64, platform_id: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in salt.to_le_bytes().iter().chain(platform_id.as_bytes()) {
+        h = (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    format!("{h:016x}")
+}
+
 /// The `remote_id` event for Remote ID service data (the bytes after the UUID), if it is one.
 pub fn remote_id(label: &str, service_data: &[u8], rssi: Option<i16>) -> Option<PluginEvent> {
     let msgs = sdr_remoteid::from_ble_service_data(service_data)?;
@@ -112,6 +135,7 @@ mod native {
     pub async fn run(
         tx: mpsc::SyncSender<PluginEvent>,
         stop: Arc<AtomicBool>,
+        salt: u64,
     ) -> Result<(), String> {
         let e = |e: btleplug::Error| e.to_string();
         let manager = Manager::new().await.map_err(e)?;
@@ -144,10 +168,10 @@ mod native {
                 CentralEvent::DeviceDiscovered(id) | CentralEvent::DeviceUpdated(id) => (id, None),
                 _ => continue,
             };
-            // The label replaces the platform's id (a MAC address on Linux and Windows).
-            let label = labels
-                .label(format!("{id:?}").as_bytes())
-                .replace("device", "BT");
+            // The label and key replace the platform's id (a MAC address on Linux and Windows).
+            let platform_id = format!("{id:?}");
+            let label = labels.label(platform_id.as_bytes()).replace("device", "BT");
+            let key = super::key(salt, &platform_id);
             let props = match adapter.peripheral(&id).await {
                 Ok(p) => p.properties().await.ok().flatten(),
                 Err(_) => None,
@@ -173,12 +197,29 @@ mod native {
                     .keys()
                     .next()
                     .map(|c| format!("company 0x{c:04X}"));
+                let name = p.local_name.clone().or(p.advertisement_name.clone());
+                let advert = super::classify::Advert {
+                    name: name.clone(),
+                    services: p.services.iter().filter_map(|u| u.to_ble_u16()).collect(),
+                    service_data: p.service_data.iter().filter_map(|(u, d)| Some((u.to_ble_u16()?, d.clone()))).collect(),
+                    manufacturer: p.manufacturer_data.clone(),
+                };
+                let c = super::classify::classify(&advert);
                 let _ = tx.try_send(event(
                     "ble_device",
                     json!({
                         "protocol": "BLE",
                         "id": label,
-                        "name": p.local_name.or(p.advertisement_name),
+                        "key": key,
+                        "name": name,
+                        // Random (rotating or private) address; unknown where the OS hides it (macOS).
+                        "random_address": p.address_type.map(|t| t == btleplug::api::AddressType::Random),
+                        "kind": c.kind,
+                        "confidence": c.confidence,
+                        "why": c.why,
+                        "maker": c.maker,
+                        "tracker": c.tracker,
+                        "separated": c.separated,
                         "rssi_dbm": rssi,
                         "tx_power_dbm": p.tx_power_level,
                         "services": services,

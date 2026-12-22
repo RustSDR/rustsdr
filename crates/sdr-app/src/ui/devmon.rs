@@ -175,10 +175,10 @@ impl App {
                         continue;
                     }
                     let Some(dbm) = p["rssi_dbm"].as_f64() else { continue };
-                    let what = match p["name"].as_str() {
-                        Some(n) => format!("{kind} · {n}"),
-                        None => kind.to_string(),
-                    };
+                    // The scanner's own classification: type and maker, and a finder tag that says it is away from its owner.
+                    let class = [p["kind"].as_str().filter(|k| *k != "Unknown"), p["maker"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+                    let away = if p["separated"] == true { " · away from its owner" } else { "" };
+                    let what = [Some(kind), (!class.is_empty()).then_some(class.as_str()), p["name"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" · ") + away;
                     if let Some(rise) = w.add(id, what.clone(), *t, dbm as f32) {
                         alerts.push((format!("A Bluetooth device ({what}, {id})"), rise));
                     }
