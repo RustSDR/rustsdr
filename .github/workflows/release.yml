@@ -1,8 +1,11 @@
-# Builds every platform on a v* tag and publishes them as a GitHub release (run by hand: build only).
+# Builds every platform on a v* tag and publishes them as a GitHub release. Run by hand or nightly
+# it only builds: the packages are the run's artifacts.
 name: Release
 on:
   push:
     tags: ["v*"]
+  schedule:
+    - cron: "0 3 * * *"
   workflow_dispatch:
 
 permissions:

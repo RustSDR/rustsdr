@@ -33,6 +33,9 @@ Every feature is described in the **[guide](docs/guide.md)**.
   `sudo install -m 0644 scripts/pi/99-rustsdr.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger`.
   The DVB kernel driver must not hold an RTL-SDR (`rmmod dvb_usb_rtl28xxu` or blacklist it).
 - **Raspberry Pi:** see [docs/raspberry-pi.md](docs/raspberry-pi.md).
+- **Docker** (the `rustsdr` command line and web receiver): `docker build -t rustsdr .`, then
+  `docker run --rm --device /dev/bus/usb -p 8073:8073 rustsdr serve --device rtlsdr --listen 0.0.0.0:8073`
+  and open the link it prints. Without `--device` and arguments it runs the demo radio.
 
 On the first start the app shows a short notice: receiving some signals may be forbidden or need a licence where you
 are.
