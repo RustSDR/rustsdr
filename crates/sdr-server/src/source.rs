@@ -282,12 +282,18 @@ pub fn run_engine(mut engine: Engine, commands: &mpsc::Receiver<Command>, second
     Ok(())
 }
 
-pub fn listen(src: &SourceArgs, radio: &RadioArgs, interop: &InteropArgs, out: Option<PathBuf>, seconds: Option<f64>, output: Option<String>, stop: &AtomicBool) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+pub fn listen(src: &SourceArgs, radio: &RadioArgs, interop: &InteropArgs, out: Option<PathBuf>, seconds: Option<f64>, output: Option<String>, scan: &[f64], stop: &AtomicBool) -> Result<(), String> {
     let mut session = Session::new(registry(FileDevices::default()));
     let seen = open(&mut session, src, Some(radio))?;
     let mut engine = Engine::from_session(session);
     let (tx, rx) = mpsc::channel();
+    let retune = tx.clone();
     let rigctl = interop.start_rigctl(&seen, tx)?;
+    // --scan: the shared scanner, fed the squelch; the level counts 0.3 s after a retune.
+    let list: Vec<(f64, bool)> = scan.iter().map(|&hz| (hz, false)).collect();
+    let mut scanner = sdr_session::scan::Scanner::new(0.6, 3.0);
+    let (began, mut tuned_at, mut open_now) = (Instant::now(), 0.0, false);
     let rate = sdr_ch_radio::AUDIO_RATE as u32;
     // The sound card stream must stay alive on this thread.
     let mut _sound = None;
@@ -324,6 +330,21 @@ pub fn listen(src: &SourceArgs, radio: &RadioArgs, interop: &InteropArgs, out: O
                 f(&mut data);
             }
             println!("{}", serde_json::json!({ "kind": p.kind, "t": crate::radar::now_unix(), "data": data }));
+        }
+        if !list.is_empty()
+            && let Event::Plugin(p) = e
+            && p.kind == "level"
+        {
+            let now = began.elapsed().as_secs_f64();
+            let open = p.payload["open"].as_bool() == Some(true);
+            if now - tuned_at > 0.3 && open != open_now {
+                open_now = open;
+                scanner.heard(now, open);
+            }
+            if let Some((_, hz)) = scanner.tick(now, &list) {
+                (tuned_at, open_now) = (now, false);
+                _ = retune.send(Command::SetFrequency { hz: hz - offset });
+            }
         }
         match e {
             Event::FrequencyChanged { hz } => center = *hz,
@@ -441,10 +462,39 @@ mod tests {
         let dir = std::env::temp_dir().join("rustsdr_cli_test.wav");
         let src = SourceArgs { device: "demo".into(), freq: None, rate: None, gain: None, sets: vec![] };
         let radio = RadioArgs { mode: Mode::Wfm, bandwidth: None, offset: Some(200e3), squelch: None, volume: 1.0, decode: vec![] };
-        listen(&src, &radio, &InteropArgs::default(), Some(dir.clone()), Some(1.0), None, &AtomicBool::new(false)).unwrap();
+        listen(&src, &radio, &InteropArgs::default(), Some(dir.clone()), Some(1.0), None, &[], &AtomicBool::new(false)).unwrap();
         let r = hound::WavReader::open(&dir).unwrap();
         // ~48k expected; start-up latency eats some of the real-time second (more on a slow CI machine).
         assert!(r.duration() > 20_000, "{} samples", r.duration());
+    }
+
+    /// `listen --scan` with the squelch shut: it hops between the listed frequencies (rigctl's `f`
+    /// shows where it is).
+    #[test]
+    fn scan_hops_while_squelched() {
+        use std::io::{BufRead, BufReader};
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let interop = InteropArgs { rigctl: Some(port), udp: None };
+        let wav = std::env::temp_dir().join("rustsdr_scan_test.wav");
+        let listener = std::thread::spawn(move || {
+            let src = SourceArgs { device: "demo".into(), freq: None, rate: None, gain: None, sets: vec![] };
+            let radio = RadioArgs { mode: Mode::Nfm, bandwidth: None, offset: Some(200e3), squelch: Some(0.0), volume: 1.0, decode: vec![] };
+            listen(&src, &radio, &interop, Some(wav), Some(4.0), None, &[100.0e6, 100.5e6], &AtomicBool::new(false))
+        });
+        let stream = (0..50).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            std::net::TcpStream::connect(("127.0.0.1", port)).ok()
+        }).expect("rigctl did not start");
+        let mut out = stream.try_clone().unwrap();
+        let mut lines = BufReader::new(stream).lines();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..25 {
+            out.write_all(b"f\n").unwrap();
+            seen.insert(lines.next().unwrap().unwrap());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(seen.contains("100000000") && seen.contains("100500000"), "{seen:?}");
+        listener.join().unwrap().unwrap();
     }
 
     /// `listen --rigctl --udp` on the demo: a TCP client tunes it, and audio arrives over UDP.
@@ -459,7 +509,7 @@ mod tests {
         let listener = std::thread::spawn(move || {
             let src = SourceArgs { device: "demo".into(), freq: None, rate: None, gain: None, sets: vec![] };
             let radio = RadioArgs { mode: Mode::Wfm, bandwidth: None, offset: Some(200e3), squelch: None, volume: 1.0, decode: vec![] };
-            listen(&src, &radio, &interop, Some(wav), Some(3.0), None, &AtomicBool::new(false))
+            listen(&src, &radio, &interop, Some(wav), Some(3.0), None, &[], &AtomicBool::new(false))
         });
         let mut buf = [0u8; 2048];
         assert!(udp.recv(&mut buf).unwrap() > 0, "no UDP audio");

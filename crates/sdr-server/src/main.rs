@@ -50,6 +50,10 @@ enum Cmd {
         /// Sound output name (see `rustsdr devices`); default: system default.
         #[arg(long)]
         output: Option<String>,
+        /// Scan these frequencies (comma-separated, e.g. 446.00625M,446.01875M) with --squelch:
+        /// it stays on one while the squelch is open and 3 s after, and moves on when it is quiet.
+        #[arg(long, value_delimiter = ',', value_parser = source::parse_hz, requires = "squelch")]
+        scan: Vec<f64>,
     },
     /// Record raw IQ samples to a file (.cu8, .cs8, .cs16, .cf32 or .wav).
     ///
@@ -166,7 +170,7 @@ async fn main() {
     });
     let result = match cli.cmd {
         Cmd::Devices => source::list_devices(),
-        Cmd::Listen { source, radio, interop, out, seconds, output } => tokio::task::spawn_blocking(move || source::listen(&source, &radio, &interop, out, seconds, output, &stop)).await.expect("listen task"),
+        Cmd::Listen { source, radio, interop, out, seconds, output, scan } => tokio::task::spawn_blocking(move || source::listen(&source, &radio, &interop, out, seconds, output, &scan, &stop)).await.expect("listen task"),
         Cmd::Record { source, coherent, out, seconds } => tokio::task::spawn_blocking(move || match coherent.coherent {
             Some(_) => radar::open(&source, &coherent).and_then(|mut dev| radar::record(&mut dev, &out, seconds, &stop)),
             None => source::record(&source, &out, seconds, &stop),

@@ -493,6 +493,7 @@ rustsdr devices                               # SDRs and sound outputs
 rustsdr listen -d rtlsdr -f 100.8M -m wfm     # play a station (Ctrl-C to stop)
 rustsdr listen -d msi2500 -f 98.3M --out fm.wav --seconds 30
 rustsdr listen -d hackrf -f 145.5M -m nfm --squelch -60 --gain 40 --set amp=true
+rustsdr listen -d rtlsdr -f 446M -m nfm --squelch -60 --scan 446.00625M,446.01875M,446.03125M   # stop where the squelch opens
 rustsdr record -d rtlsdr -f 433.92M -r 2.048M --seconds 10 --out keyfob.cu8
 rustsdr listen -d "keyfob.cu8?rate=2048000&freq=433920000" -m am
 rustsdr power -d rtlsdr -f 88M:108M -b 256 -t 1 --format csv -o fm.csv   # sweep a range (rtl_power-style CSV)
