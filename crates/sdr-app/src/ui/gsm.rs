@@ -109,7 +109,7 @@ impl App {
                     ("Network", "MCC-MNC (country and operator)"),
                     ("BSIC", "Base station identity code: NCC (network colour) / BCC (base colour)"),
                     ("Band", "GSM band of the carrier"),
-                    ("Last", "Time since the last System Information block"),
+                    ("Last", "Date and time of the last System Information block"),
                 ] {
                     ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
                 }

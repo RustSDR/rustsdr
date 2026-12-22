@@ -18,12 +18,11 @@ pub(crate) fn unix_now() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
-/// When something was heard, as the local clock time ("14:03:27"; with the weekday once it is
-/// over 12 hours old). `now` and `t` are the app's clock (`App::now`).
+/// When something was heard, as local date and time ("2026-03-14 14:03:27"). `now` and `t` are
+/// the app's clock (`App::now`).
 pub(crate) fn clock(now: f64, t: f64) -> String {
     let age = (now - t).max(0.0);
-    let at = crate::platform::local(unix_now() - age);
-    at.format(if age > 12.0 * 3600.0 { "%a %H:%M:%S" } else { "%H:%M:%S" }).to_string()
+    crate::platform::local(unix_now() - age).format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 pub(crate) struct DecoderDef {
@@ -2624,7 +2623,7 @@ impl App {
                         ("ID", "The device's own code; it changes on some sensors when the battery is replaced"),
                         ("Readings", "The last values it sent"),
                         ("Heard", "How many times"),
-                        ("Last", "Time since the last transmission"),
+                        ("Last", "Date and time of the last transmission"),
                     ] {
                         ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
                     }

@@ -56,7 +56,7 @@ impl App {
                     ("Handsets", "Handsets in a call right now (idle handsets do not transmit)"),
                     ("Encryption", "Whether a call was seen switching encryption on. Calls already running when listening began show as unknown"),
                     ("Signal", "Burst power in dB below full scale (not calibrated)"),
-                    ("Last", "Time since it was last reported"),
+                    ("Last", "Date and time it was last reported"),
                 ] {
                     ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
                 }
