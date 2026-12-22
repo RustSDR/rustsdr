@@ -10,6 +10,7 @@
 //!   frame}` for bursts no decoder accepted; `frame` ([`fsk::Frame`]) for FSK bursts with a bit
 //!   clock. FSK bursts without a bit clock and irregular OOK bursts are noise and dropped.
 
+pub mod blinds;
 pub mod decoders;
 pub mod frontend;
 pub mod fsk;

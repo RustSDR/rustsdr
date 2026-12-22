@@ -8,8 +8,8 @@
 //! shortcut: families whose encoding, field layout or check is not stated in the protocol facts
 //! are listed for identification only, not decoded: HomeEasy EU, Eurodomest, Blyss, Conrad RSL,
 //! TRC02, Home Confort, FA500, Powerfix, Koppla, Maclean, Aster, Europe, Unitec, Halemeier,
-//! R546, EMW100, Velleman, Novatys, Steffen, Livolo, RTS,
-//! Brel, Bofu, HRC, Koch, Kingpin, Forest, DIYA, Gaposa, Warema, Oregon v1/OWL, Alecto
+//! R546, EMW100, Velleman, Novatys, Steffen, Livolo,
+//! Brel, HRC, Koch, Kingpin, Forest, DIYA, Gaposa, Warema, Oregon v1/OWL, Alecto
 //! V1/V2/V4/V5/1300, LaCrosse V2/V3/V4b, UPM, Mebus, the older Auriol models, Eurochron, the TFA
 //! models not in [`weather`], FineOffset WH3/WH5029, Acurite, InoValley, Marimex, Krippl, Tunex,
 //! Biowin, Biltema, WT0122, Firstline, RFTech, BL999, SL109, FT004, F007, RFXmeter, Revolt, Beurer,
@@ -163,7 +163,6 @@ pub static PROTOCOLS: &[Proto] = &[
     p("novatys", &[(138, 138)], None, Any, None),
     p("steffen", &[(52, 52)], None, Pwm(400, 930), None),
     p("livolo", &[(23, 48)], None, Pwm(100, 300), None),
-    p("rts", &[(76, 112), (290, 290), (511, 511)], None, Any, None),
     p(
         "brel_motor",
         &[(82, 82)],
@@ -171,7 +170,6 @@ pub static PROTOCOLS: &[Proto] = &[
         Pwm(300, 600),
         None,
     ),
-    p("bofu_motor", &[(82, 86)], None, Any, None),
     p("hrc_motor", &[(98, 100)], None, Pwm(300, 600), None),
     p("koch", &[(113, 117)], None, Pwm(300, 780), None),
     p("kingpin", &[(114, 114)], None, Pwm(390, 780), None),
@@ -263,7 +261,7 @@ fn enabled(x: &Proto, disabled: &[String]) -> bool {
 
 /// These protocols, the weather sensors, then the tyre sensors.
 fn all() -> impl Iterator<Item = &'static Proto> {
-    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS)
+    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS)
 }
 
 /// Every protocol name `protocols_disabled` can hold, in routing order.
