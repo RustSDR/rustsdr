@@ -462,9 +462,9 @@ mod tests {
         let dir = std::env::temp_dir().join("rustsdr_cli_test.wav");
         let src = SourceArgs { device: "demo".into(), freq: None, rate: None, gain: None, sets: vec![] };
         let radio = RadioArgs { mode: Mode::Wfm, bandwidth: None, offset: Some(200e3), squelch: None, volume: 1.0, decode: vec![] };
-        listen(&src, &radio, &InteropArgs::default(), Some(dir.clone()), Some(1.0), None, &[], &AtomicBool::new(false)).unwrap();
+        listen(&src, &radio, &InteropArgs::default(), Some(dir.clone()), Some(3.0), None, &[], &AtomicBool::new(false)).unwrap();
         let r = hound::WavReader::open(&dir).unwrap();
-        // ~48k expected; start-up latency eats some of the real-time second (more on a slow CI machine).
+        // ~144k expected; start-up latency eats some of the real-time seconds (much more on a slow CI machine).
         assert!(r.duration() > 20_000, "{} samples", r.duration());
     }
 
@@ -476,10 +476,13 @@ mod tests {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let interop = InteropArgs { rigctl: Some(port), udp: None };
         let wav = std::env::temp_dir().join("rustsdr_scan_test.wav");
+        // Runs until the test has seen both frequencies (a slow machine takes a while to start).
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
         let listener = std::thread::spawn(move || {
             let src = SourceArgs { device: "demo".into(), freq: None, rate: None, gain: None, sets: vec![] };
             let radio = RadioArgs { mode: Mode::Nfm, bandwidth: None, offset: Some(200e3), squelch: Some(0.0), volume: 1.0, decode: vec![] };
-            listen(&src, &radio, &interop, Some(wav), Some(4.0), None, &[100.0e6, 100.5e6], &AtomicBool::new(false))
+            listen(&src, &radio, &interop, Some(wav), Some(60.0), None, &[100.0e6, 100.5e6], &stop2)
         });
         let stream = (0..50).find_map(|_| {
             std::thread::sleep(Duration::from_millis(50));
@@ -488,11 +491,13 @@ mod tests {
         let mut out = stream.try_clone().unwrap();
         let mut lines = BufReader::new(stream).lines();
         let mut seen = std::collections::BTreeSet::new();
-        for _ in 0..25 {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !(seen.contains("100000000") && seen.contains("100500000")) && Instant::now() < until {
             out.write_all(b"f\n").unwrap();
-            seen.insert(lines.next().unwrap().unwrap());
+            seen.insert(lines.next().expect("rigctl closed").unwrap());
             std::thread::sleep(Duration::from_millis(100));
         }
+        stop.store(true, Ordering::Relaxed);
         assert!(seen.contains("100000000") && seen.contains("100500000"), "{seen:?}");
         listener.join().unwrap().unwrap();
     }

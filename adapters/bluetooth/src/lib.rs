@@ -66,10 +66,10 @@ impl Scanner {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = tx.try_send(status(
+        let _ = (salt, tx.try_send(status(
             "error",
             "Bluetooth scanning is not available in the browser",
-        ));
+        )));
         Self { rx, stop }
     }
 

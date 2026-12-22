@@ -347,6 +347,7 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nmea: crate::ui::nmea::NmeaOut,
     /// Why the last decode could not be written to the daily log.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) decode_log_error: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mcp: Option<crate::ui::assistants::McpServer>,
@@ -539,6 +540,7 @@ impl App {
             js8: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             nmea: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             decode_log_error: None,
             #[cfg(not(target_arch = "wasm32"))]
             mcp: None,

@@ -166,12 +166,18 @@ fn add_source_page_and_cancel() {
 }
 
 /// Steps frames until `cond` holds (the engine answers on its own thread), up to 5 s.
+/// How many times longer to wait on CI: its two-core runners run the demo engine (a debug build)
+/// next to other tests and can fall far behind.
+fn patience() -> u32 {
+    if std::env::var_os("CI").is_some() { 3 } else { 1 }
+}
+
 fn wait_until(
     h: &mut Harness<'static, App>,
     cond: impl Fn(&Harness<'static, App>) -> bool,
 ) -> bool {
     // 15 s: under a parallel `cargo test` the demo engine shares the CPU with heavy DSP tests.
-    for _ in 0..750 {
+    for _ in 0..750 * patience() {
         h.step();
         if cond(h) {
             return true;
@@ -1089,7 +1095,7 @@ fn drone_links_and_fpv_scan_on_the_demo() {
     h.get_by_label("🔍  Scan FPV channels").click();
     // The card can scroll out of view while the list grows; keep bringing it back.
     // Up to 2 min: under a parallel run the sweep is slow; it always finds R1 once done.
-    let done = (0..240).any(|_| {
+    let done = (0..240 * patience()).any(|_| {
         if let Some(n) = h.query_all_by_label_contains("FPV channels").next().or_else(|| h.query_all_by_label_contains("FPV scan").next()) {
             n.scroll_to_me();
         }
@@ -1526,7 +1532,7 @@ fn reopening_a_source_stops_its_receivers() {
         let ids = |s: &Value| s["channels"].as_array().unwrap().iter().map(|c| c["channel"].as_u64().unwrap()).collect::<Vec<_>>();
         call("start_decoder", json!({ "decoder": "js8", "band": 0 }));
         let mut before = Value::Null;
-        for _ in 0..50 {
+        for _ in 0..50 * patience() {
             before = call("get_status", json!({}));
             if before["decoders_running"].as_array().is_some_and(|d| !d.is_empty()) {
                 break;
@@ -1595,9 +1601,15 @@ fn digital_directory_on_the_demo() {
     // The repeater's group call comes every 30 s.
     let heard = (0..8).any(|_| wait_until(&mut h, |h| h.query_by_label("TG 238").is_some()));
     assert!(heard, "no call to TG 238");
-    h.get_by_label("TG 238").click();
-    // Under load the name field can take a few frames to open.
-    assert!(wait_until(&mut h, |h| h.query_by_label("Save").is_some()), "no name field");
+    // New calls push the rows down, so a click can miss the row it found: click until the name field opens.
+    let opened = (0..10).any(|_| {
+        if let Some(n) = h.query_by_label("TG 238") {
+            n.click();
+        }
+        run_for(&mut h, 300);
+        h.query_by_label("Save").is_some()
+    });
+    assert!(opened, "no name field");
     // The name field has focus already.
     h.event(eframe::egui::Event::Text("Denmark".into()));
     h.step();

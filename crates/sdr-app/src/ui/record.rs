@@ -73,7 +73,8 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    /// (sound, I/Q): which recording is running.
+    /// (sound, I/Q): which recording is running (for rigctl, which the browser has not).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn kinds(&self) -> (bool, bool) {
         let kind = self.now.as_ref().map(|r| r.kind);
         (kind == Some(Kind::Sound), kind == Some(Kind::Iq))
