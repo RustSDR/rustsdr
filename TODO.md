@@ -195,7 +195,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 ## 8. Quality
 
 - [ ] An overnight soak test: memory and CPU over a long Monitor and decoder run.
-- [ ] An accessibility pass: AccessKit labels on the custom widgets (spectrum, rings, waterfall strip); screen-reader use.
+- [ ] Accessibility: try the app with a screen reader (VoiceOver, NVDA); the custom views are labelled.
 - [ ] Golden IQ files in `testdata/` for every decoder (none yet), e.g. ADS-B frames, AIS messages, an RDS PS name.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 

@@ -414,6 +414,8 @@ impl App {
             Rect::from_min_max(spec.min, wf.max),
             Sense::click_and_drag(),
         );
+        let centre = self.rig.center_hz;
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, format!("Spectrum and waterfall around {}", crate::app::fmt_hz(centre))));
         // Right-click: a marker there, or remove the one under the pointer.
         if resp.secondary_clicked()
             && let Some(p) = resp.interact_pointer_pos()

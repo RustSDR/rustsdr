@@ -3046,3 +3046,17 @@ fn flowgraph_runs_the_nfm_example_on_the_demo() {
     h.get_by_label("⏹ Stop").click();
     assert!(wait_until(&mut h, |h| h.state().decoder_running().is_none()), "the flowgraph did not stop");
 }
+
+/// A screen reader finds the custom-drawn views by name: the spectrum and waterfall, and the
+/// signal meter.
+#[test]
+fn custom_views_are_named_for_screen_readers() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Spectrum and waterfall around").is_some()), "spectrum not named");
+    let meter = |h: &Harness<'static, App>| {
+        use egui_kittest::kittest::NodeT;
+        h.query_all_by_label_contains("Signal").any(|n| n.accesskit_node().role() == eframe::egui::accesskit::Role::Meter && n.accesskit_node().numeric_value().is_some())
+    };
+    assert!(wait_until(&mut h, meter), "signal meter not named");
+}

@@ -1758,6 +1758,11 @@ impl App {
         } else {
             format!("Signal {level:.0} dBFS · squelched")
         };
+        resp.widget_info(|| {
+            let mut i = egui::WidgetInfo::labeled(egui::Role::Meter, true, &status);
+            i.value = Some(level as f64);
+            i
+        });
         p.text(
             egui::pos2(rect.left(), rect.bottom()),
             egui::Align2::LEFT_BOTTOM,
