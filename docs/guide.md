@@ -83,7 +83,7 @@ RustSDR an LNB or converter shifts the signal by that much, so you tune and read
 (`converter_hz=-125e6` for a 125 MHz shortwave up-converter). A satellite LNB needs 13–18 V from
 a separate bias-T injector; the radio's own bias tee (about 4.5 V on an RTL-SDR) is too weak for it.
 
-Each radio knows where it can tune (📡 Radio › Tunes; an RTL-SDR 24–1766 MHz, or 0.5–28.8 MHz in
+Each radio knows where it can tune (📡 Radio › Tunes; an RTL-SDR 26.3–1766 MHz, or 0.5–28.8 MHz in
 direct sampling; a converter shifts the range with it). A frequency outside it is refused with a
 message saying the range, and the radio is not retuned, so a mistyped frequency cannot stop the stream.
 

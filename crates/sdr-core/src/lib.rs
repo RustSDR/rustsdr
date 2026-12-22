@@ -101,7 +101,7 @@ pub fn format_hz(hz: f64) -> String {
     format!("{} {unit}", s.trim_end_matches('0').trim_end_matches('.'))
 }
 
-/// "24–1766 MHz", "0.5–28.8 and 24–1766 MHz".
+/// "26.3–1766 MHz", "0.5–28.8 and 26.3–1766 MHz".
 pub fn describe_ranges(ranges: &[(f64, f64)]) -> String {
     let mhz = |hz: f64| format!("{}", (hz / 1e3).round() / 1e3);
     let parts: Vec<String> = ranges.iter().map(|&(lo, hi)| format!("{}–{}", mhz(lo), mhz(hi))).collect();

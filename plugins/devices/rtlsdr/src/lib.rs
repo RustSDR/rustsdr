@@ -107,19 +107,21 @@ impl Default for Settings {
 }
 
 /// Where the stick can tune, Hz: 0.5–28.8 MHz in direct sampling, else the tuner's range as this
-/// driver accepts it (an R82xx locks 24–1766 MHz; RTL-SDR Blog V4 sticks convert HF up from 0.5
-/// MHz). `tuner` as in [`Settings::tuner`]; empty when the tuner is unknown.
+/// driver accepts it (an R82xx LO locks 27.66–1770 MHz, so with the smallest IF, 1.45 MHz, it
+/// reaches 26.3–1766 MHz at every sample rate; RTL-SDR Blog V4 sticks convert HF up from 0.5 MHz;
+/// an FC2580 receives 146–308 and 438–924 MHz: on a real stick nothing came in at 100 MHz, at
+/// 392 MHz or at 1090 MHz). `tuner` as in [`Settings::tuner`]; empty when the tuner is unknown.
 pub fn frequency_ranges(tuner: &str, blog: bool, direct_sampling: u8) -> Vec<(f64, f64)> {
     if direct_sampling != 0 {
         return vec![(0.5e6, 28.8e6)];
     }
     match tuner {
         "R820T" | "R828D" if blog => vec![(0.5e6, 1766e6)],
-        "R820T" | "R828D" => vec![(24e6, 1766e6)],
+        "R820T" | "R828D" => vec![(26.3e6, 1766e6)],
         "E4000" => vec![(50e6, 2200e6)],
         "Fc0012" => vec![(13.5e6, 948.6e6)],
         "Fc0013" => vec![(13.4e6, 1897e6)],
-        "Fc2580" => vec![(1e6, 1850e6)],
+        "Fc2580" => vec![(146e6, 308e6), (438e6, 924e6)],
         _ => Vec::new(),
     }
 }

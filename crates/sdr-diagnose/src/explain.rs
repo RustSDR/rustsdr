@@ -78,7 +78,7 @@ pub fn explain(raw: &str) -> (&'static str, &'static str) {
     } else if has(&["frequency", "out of range", "cannot tune"]) {
         (
             "This radio cannot tune there",
-            "Pick a frequency inside the radio's range: RTL-SDR about 24 MHz – 1.7 GHz (lower with direct sampling), Mini SDR 0.15 – 30, 64 – 960 and 1450 – 1680 MHz, HackRF 1 MHz – 6 GHz.",
+            "Pick a frequency inside the radio's range: RTL-SDR about 26 MHz – 1.7 GHz (lower with direct sampling; a stick with an FC2580 tuner 146–308 and 438–924 MHz), Mini SDR 0.15 – 30, 64 – 960 and 1450 – 1680 MHz, HackRF 1 MHz – 6 GHz.",
         )
     } else if has(&["sample rate", "samplerate"]) {
         (

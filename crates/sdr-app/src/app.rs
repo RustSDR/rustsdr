@@ -3792,7 +3792,7 @@ fn driver_icon(driver: &str) -> &'static str {
 
 fn driver_blurb(driver: &str) -> &'static str {
     match driver {
-        "rtlsdr" => "Receives 24 MHz – 1.7 GHz (shortwave with direct sampling)",
+        "rtlsdr" => "Receives 26 MHz – 1.7 GHz (shortwave with direct sampling)",
         "hackrf" => "Receives 1 MHz – 6 GHz",
         "msi2500" => "Receives about 0.15 – 30 MHz, 64 – 960 MHz and 1.45 – 1.68 GHz",
         "node" => "A radio on a Raspberry Pi or another computer running rustsdr-node",

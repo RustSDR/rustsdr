@@ -758,7 +758,7 @@ impl App {
                 ui.label("Receivers");
                 ui.add(egui::TextEdit::singleline(&mut r.ids).desired_width(120.0));
                 ui.label("Transmitter");
-                ui.add(egui::DragValue::new(&mut r.mhz).range(24.0..=1766.0).speed(0.1).fixed_decimals(3).suffix(" MHz"));
+                ui.add(egui::DragValue::new(&mut r.mhz).range(26.3..=1766.0).speed(0.1).fixed_decimals(3).suffix(" MHz"));
                 if ui.add_enabled(!running && !searching, egui::Button::new("▶  Start with two receivers")).clicked() {
                     let (ids, noise) = sdr_dev_coherent::Config::parse_ids(&r.ids);
                     r.freq = r.mhz * 1e6;
