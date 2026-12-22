@@ -99,7 +99,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ## 3. App
 
 - [ ] Sweep and Monitor overviews: "Hide as known", pinning, and filters (min dB, continuous/bursty, only new).
-- [ ] Signal level meter and fox hunt: a large meter with peak hold and an audio tone whose pitch follows the level, for finding a transmitter with a directional antenna; a bug-detector mode that steps through a list of bands (GSM, LTE, ISM, 2.4 GHz) and beeps above a per-band level.
 - [ ] Where-heard map: the station's position (GPS or typed) stored with each decoded fixed station (cells, repeaters, beacons, weather sensors, meters) and drawn as strongest-heard points; never phones, trackers or anything that follows a person.
 - [ ] TEMPEST "Try them all": run the test on each suggested frequency in turn; needs a queue in the emissions test runner that waits for each retune to settle.
 - [ ] Trunk following runs only for the front radio tab.

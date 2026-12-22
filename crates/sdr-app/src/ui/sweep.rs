@@ -698,7 +698,7 @@ impl App {
     }
 
     /// A short tone (hot/cold for Tune radio, and the band monitor's alert); nothing without sound output.
-    fn sweep_beep(&mut self, pitch: f32, secs: f32) {
+    pub(crate) fn sweep_beep(&mut self, pitch: f32, secs: f32) {
         if !self.audio_enabled {
             return;
         }

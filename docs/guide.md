@@ -113,6 +113,13 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   pass of a satellite above a chosen elevation. The tuning is put back afterwards; a job never
   interrupts a decoder you started. Jobs survive deleting other jobs and switching tabs, and a daily
   job fires once per local day, also across daylight-saving changes.
+- **📊 Level meter:** the selected receiver's level, large, with the highest level held (*Reset
+  peak*) and an optional tone whose pitch rises with the level, for finding a transmitter with a
+  directional antenna (a fox hunt). Its *Bug detector* steps the radio through the bands hidden
+  transmitters use (433 and 868 MHz ISM, the LTE 800, GSM 900 and GSM 1800 uplinks, 2.4 GHz; bands
+  the radio does not reach are skipped), shows each band's strongest signal above the noise now and
+  in the last round, and beeps when one is above that band's level. Receivers hear other
+  frequencies while it steps; the tuning comes back on *Stop*.
 - **📐 Antenna:** cut lengths, choke and a drawing for a dipole, ground plane, V-dipole or J-pole
   from a frequency range.
 - **🔑 Decryption keys:** wM-Bus and Z-Wave devices you own can be decrypted with a key you enter

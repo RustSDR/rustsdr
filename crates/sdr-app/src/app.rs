@@ -368,6 +368,7 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) radar: crate::ui::radar::Radar,
     pub(crate) antenna: crate::ui::antenna::Antenna,
+    pub(crate) fox: crate::ui::fox::Fox,
     pub(crate) schedule: crate::ui::schedule::Schedule,
     pub(crate) flow: crate::ui::flow::FlowView,
     #[cfg(not(target_arch = "wasm32"))]
@@ -568,6 +569,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             radar: Default::default(),
             antenna: Default::default(),
+            fox: Default::default(),
             flow: Default::default(),
             schedule: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1184,6 +1186,7 @@ impl App {
                 self.rig.rate = sample_rate;
                 self.calibrate_feed(center_hz, sample_rate, &db);
                 self.sweep_feed(center_hz, sample_rate, &db);
+                self.fox_feed(center_hz, sample_rate, &db);
                 #[cfg(not(target_arch = "wasm32"))]
                 self.emissions_feed(center_hz, sample_rate, &db);
                 if self.rig.paused {
@@ -3791,6 +3794,7 @@ impl eframe::App for App {
         }
         self.decoded_window(&ctx);
         self.antenna_frame(&ctx);
+        self.fox_frame(&ctx);
         self.schedule_frame(&ctx);
         self.flow_frame(&ctx);
         self.decoder_page_window(&ctx);

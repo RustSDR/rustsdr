@@ -19,6 +19,7 @@ pub mod dvbt;
 pub mod dvscan;
 pub mod errors;
 pub mod flow;
+pub mod fox;
 pub mod fpv;
 pub mod freq;
 pub mod gsm;
