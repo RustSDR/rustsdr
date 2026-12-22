@@ -49,6 +49,7 @@ Every decoder's list shows when each message came, as your local clock time. "Sa
 - [433 / 868 MHz devices](ism.md): weather stations, remotes, doorbells and other gadgets.
 - [Z-Wave smart home](zwave.md): Z-Wave switches, sensors and locks.
 - [Utility meters (Wireless M-Bus)](wmbus.md): water, heat, gas and electricity meters.
+- [868 MHz home automation](homeauto.md): MAX! and Homematic thermostats, KNX RF switches and sensors, PCA 301 energy plugs.
 - [Zigbee](zigbee.md): Zigbee lights and sensors on 2.4 GHz.
 - [Bluetooth LE adverts](ble_adv.md): phones, watches, trackers and beacons announcing themselves.
 - [LoRa · Meshtastic · MeshCore](lora.md): off-grid text messages and positions, and LoRa APRS.

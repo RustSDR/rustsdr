@@ -108,6 +108,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 400_000.0,
     },
     DecoderDef {
+        id: "homeauto",
+        title: "868 MHz home automation (MAX!, Homematic, KNX-RF, PCA 301)",
+        what: "Heating and home-automation radios on 868 MHz: eQ-3 MAX! radiator and wall thermostats, window contacts and buttons (set and measured temperature, valve opening, mode, window open, battery), Homematic (BidCoS) devices (message type, switch and dimmer levels, temperature and humidity, valve opening, power meters), KNX RF group telegrams (group address and its value: switch, percent or temperature) on 868.3 MHz, and ELV PCA 301 energy plugs (power, energy, on or off) on 868.95 MHz. Device addresses are never shown: each device gets a number that lasts only this session. Homematic IP is encrypted and not shown.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 200_000.0,
+    },
+    DecoderDef {
         id: "dect",
         title: "DECT cordless phones (base stations)",
         what: "Cordless-phone base stations nearby (DECT, 1880–1900 MHz): whether each supports GAP and what else it announces, which carriers and time slots are busy, how many handsets are in a call, signal level and whether a call switched encryption on. Metadata only: never voice, numbers or handset identities, and nothing is decrypted. Base IDs are codes that change every session. Needs a HackRF: the RTL-SDR's tuner does not reach 1.88 GHz.",
@@ -563,7 +570,7 @@ pub(crate) type Raw = VecDeque<(f64, Value)>;
 
 /// Decoders whose weak bursts or wide spread signals must not sit on a zero-IF radio's centre spike.
 fn beside_spike(id: &str, preset: &str) -> bool {
-    matches!(id, "ism" | "zwave" | "wmbus" | "ble_adv" | "remote_id" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "gnss") || (id == "dect" && preset != "band")
+    matches!(id, "ism" | "zwave" | "wmbus" | "ble_adv" | "remote_id" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "gnss") || (id == "dect" && preset != "band")
 }
 
 /// The lowest sample rate that fits a channel `bw` wide beside the centre spike, inside the band edge.
@@ -1594,7 +1601,7 @@ impl App {
                 );
                 st.log.push_front((now, line, p));
             }
-            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" => {
+            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" => {
                 // Frames that failed their check name nothing reliably.
                 if p["crc_ok"] == false {
                     return;
@@ -1780,7 +1787,7 @@ impl App {
             }
             if on {
                 let mut n = match d.id {
-                    "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "ant" | "badger_orion" => format!("{} devices heard", self.rig.dec.devices.values().filter(|x| x.kind == d.id).count()),
+                    "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "ant" | "badger_orion" | "homeauto" => format!("{} devices heard", self.rig.dec.devices.values().filter(|x| x.kind == d.id).count()),
                     "nrf24" => {
                         let devs: Vec<&Device> = self.rig.dec.devices.values().filter(|x| x.kind == "nrf24").collect();
                         let busy: std::collections::BTreeSet<u64> = devs.iter().filter_map(|x| x.last["channel"].as_u64()).collect();
@@ -2597,7 +2604,7 @@ impl App {
                         });
                 }
             }
-            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" => {
+            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" => {
                 if !st.devices.values().any(|d| d.kind == id) {
                     let hint = match id {
                         "zwave" => "Listening… Z-Wave devices send when used or when they report (sensors every few minutes; switch a light to test).",
@@ -2605,6 +2612,7 @@ impl App {
                         "ble_adv" | "zigbee" | "ant" => "Listening… needs a radio running at 4 MS/s or more on 2.4 GHz (HackRF).",
                         "nrf24" => "Listening… nRF24 links send when used or when a sensor reports. Try the other channels and rates in the card; each device found shows its channel.",
                         "badger_orion" => "Listening… a meter is on this channel for 150 s at a time, then hops to another.",
+                        "homeauto" => "Listening… thermostats report every few minutes; turn a radiator knob or open a window to test. PCA 301 plugs are on 868.95 MHz.",
                         _ => "Listening… devices appear when they transmit (most sensors every 30–60 s; press a remote to test).",
                     };
                     ui.label(RichText::new(hint).color(theme::TEXT_DIM));
@@ -3439,6 +3447,9 @@ mod tests {
             ("badger_orion", "904.56 MHz · lowest channel"),
             ("badger_orion", "914.56 MHz · middle channel"),
             ("badger_orion", "924.56 MHz · highest channel"),
+            // The demo radio has no 868 MHz home-automation devices.
+            ("homeauto", "868.30 MHz · MAX!, Homematic, KNX-RF"),
+            ("homeauto", "868.95 MHz · ELV PCA 301"),
         ];
         let signals = sdr_dev_demo::signals();
         let missing: Vec<String> = super::DECODERS

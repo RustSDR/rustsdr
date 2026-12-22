@@ -159,6 +159,21 @@
   ]
  },
  {
+  "decoder": "homeauto",
+  "bands": [
+   {
+    "label": "868.30 MHz · MAX!, Homematic, KNX-RF",
+    "hz": 868300000,
+    "about": "eQ-3 MAX! and Homematic thermostats, contacts and switches, and KNX RF"
+   },
+   {
+    "label": "868.95 MHz · ELV PCA 301",
+    "hz": 868950000,
+    "about": "ELV PCA 301 energy-measuring plugs"
+   }
+  ]
+ },
+ {
   "decoder": "ble_adv",
   "bands": [
    {

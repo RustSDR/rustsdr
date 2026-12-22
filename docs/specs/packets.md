@@ -84,6 +84,13 @@ One 2-FSK receiver per data rate: mix to the carrier, low-pass (cutoff deviation
 - GFSK 1 Mbit/s, ±160 kHz; ANT+ on 2457 MHz. Preamble 0xAA or 0x55, then 17 bytes MSB first: network key (LE; 0xC5A6 = ANT+), device number (LE), device type (bit 7 pairing), transmission type, length, 8-byte data page, CRC-16 (0x1021 from 0xFFFF; 0 over all 17 bytes).
 - Pages read: heart rate (120: byte 6 beat count, byte 7 heart rate), speed and cadence (121: cadence time, cadence revolutions, speed time, speed revolutions, 16-bit LE each), cadence (122) and speed (123) (bytes 4–5 event time in 1/1024 s, 6–7 revolutions), temperature (25, page 1: bytes 6–7 signed 0.01 °C), power (11, page 0x10: byte 3 cadence, bytes 6–7 power in W). Rates come from two messages of one device. Other devices: type, page and the page in hex, except pages carrying a serial number (81, and heart-rate page 2).
 
+### 868 MHz home automation (`homeauto.rs`)
+- Sources: the FHEM, culfw, Homegear, PCA 301 sketch and thelsing/knx rows in `KNOWLEDGE.md` § Provenance (facts only).
+- MAX! and Homematic BidCoS: CC1101 2-FSK 10 kbit/s, ±19 kHz on 868.3 MHz; sync C626C626 (MAX!) or E9CAE9CA (BidCoS); PN9 whitening over length, data and CRC; CRC-16 0x8005 from FFFF over length and data. MAX!: length, counter, flags, type, source (3), destination (3), group, payload. BidCoS: length, counter, flags, type, source (3), destination (3), payload, scrambled: d1 = ¬e1 ⊕ 0x89, di = (e(i−1) + 0xDC) ⊕ ei, last = e(last) ⊕ d2.
+- KNX RF 1.1: the wM-Bus S1 radio and format A blocks; first block C 0x44, Esc 0xFF (the `wmbus` channel skips these frames). Group values read by size: 6-bit value, 1 byte (percent), 2 bytes (KNX float).
+- ELV PCA 301: 2-FSK 6.631 kbit/s, ±45 kHz on 868.95 MHz; sync 2DD4; 10 bytes and CRC-16 0x8005 from 0, MSB first.
+- Addresses become "device #N"; KNX group addresses are shown. Homematic IP is not recognised.
+
 ### IEEE 802.15.4 2.4 GHz / Zigbee
 - 250 kbit/s, 4 bits per symbol (low nibble of each byte first), 32 chips per symbol, 2 Mchip/s O-QPSK: even chips on I, odd chips on Q delayed by one chip, half-sine pulses sin(πt/2Tc) over 2Tc. Channel k (11–26) at 2405 + 5(k − 11) MHz.
 - Symbol 0 chips c0…c31 = 11011001110000110101001000101110; symbols 1–7 rotate it right by 4k chips; 8–15 are 0–7 with odd-indexed chips inverted.

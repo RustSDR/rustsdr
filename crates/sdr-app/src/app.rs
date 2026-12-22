@@ -1287,6 +1287,7 @@ impl App {
                         | "nrf24"
                         | "ant"
                         | "badger_orion"
+                        | "homeauto"
                         | "dect_base"
                         | "dect_occupancy"
                         | "dab_ensemble"

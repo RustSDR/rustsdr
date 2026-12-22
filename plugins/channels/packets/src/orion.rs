@@ -10,7 +10,7 @@
 //!
 //! shortcut: the deviation is not known; the receiver assumes ±100 kHz. Check with a recording.
 
-use crate::phy::{Fsk, Grab};
+use crate::phy::{Fsk, Grab, pn9};
 use crate::{bytes_msb, crc_failed, no_settings};
 use sdr_core::{Complex32, PluginEvent, Result};
 use sdr_dsp::crc::crc16;
@@ -23,11 +23,8 @@ const DEV: f64 = 100e3;
 const SYNC: u64 = 0xEC62_EC62;
 const PROTOCOL: &str = "badger_orion_endpoint";
 
-/// The IBM (PN9) whitening sequence over the 23 bytes.
-const PN9: [u8; 23] = [
-    0xFF, 0xE1, 0x1D, 0x9A, 0xED, 0x85, 0x33, 0x24, 0xEA, 0x7A, 0xD2, 0x39, 0x70, 0x97, 0x57, 0x0A,
-    0x54, 0x7D, 0x2D, 0xD8, 0x6D, 0x0D, 0xBA,
-];
+/// Bytes after the sync.
+const LEN: usize = 23;
 
 pub struct Rx {
     fsk: Fsk,
@@ -48,7 +45,7 @@ impl RxChannel for Rx {
         let mut frames = Vec::new();
         let grab = &mut self.grab;
         self.fsk.process(iq, |b| {
-            frames.extend(grab.push(b, |_| 8 * PN9.len()));
+            frames.extend(grab.push(b, |_| 8 * LEN));
             grab.busy()
         });
         for f in frames {
@@ -71,8 +68,8 @@ impl RxChannel for Rx {
 
 /// The 23 whitened bytes after the sync.
 pub fn decode(frame: &[u8]) -> Value {
-    let b: Vec<u8> = frame.iter().zip(PN9).map(|(x, k)| x ^ k).collect();
-    if b.len() != PN9.len() || crc16(&b, 0x8005, 0xFFFF) != 0 {
+    let b: Vec<u8> = frame.iter().zip(pn9(LEN)).map(|(x, k)| x ^ k).collect();
+    if b.len() != LEN || crc16(&b, 0x8005, 0xFFFF) != 0 {
         return crc_failed(PROTOCOL);
     }
     let le = |r: &[u8]| r.iter().rev().fold(0u32, |a, &x| a << 8 | x as u32);

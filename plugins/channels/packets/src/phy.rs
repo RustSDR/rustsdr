@@ -126,6 +126,21 @@ pub fn word(s: &[bool]) -> u64 {
     s.iter().fold(0, |a, &b| (a << 1) | b as u64)
 }
 
+/// The CC1101 (IBM) PN9 whitening sequence, x^9 + x^5 + 1 from all ones: `n` bytes, each XORed
+/// onto one byte sent MSB first.
+pub fn pn9(n: usize) -> Vec<u8> {
+    let mut k = 0x1FFu16;
+    (0..n)
+        .map(|_| {
+            let b = k as u8;
+            for _ in 0..8 {
+                k = k >> 1 | ((k ^ k >> 5) & 1) << 8;
+            }
+            b
+        })
+        .collect()
+}
+
 /// Manchester pairs to bits: `(true, false)` › 1, `(false, true)` › 0; `None` at the first violation.
 pub fn manchester(chips: &[bool]) -> Option<Vec<bool>> {
     chips

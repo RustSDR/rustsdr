@@ -32,7 +32,7 @@ use serde_json::{Map, Value, json};
 
 pub const MIN_RATE: f64 = 400e3;
 const TC_CHIP_RATE: f64 = 100e3;
-const S_CHIP_RATE: f64 = 32.768e3;
+pub(crate) const S_CHIP_RATE: f64 = 32.768e3;
 const DEV: f64 = 50e3;
 const R_CHIP_RATE: f64 = 4.8e3;
 const R_DEV: f64 = 6e3;
@@ -49,7 +49,7 @@ const TC_SYNC: u64 = 0x5555_543D;
 const C_FORMAT_A: u64 = 0x54CD;
 const C_FORMAT_B: u64 = 0x543D;
 /// Last 32 chips of the S header: preamble 01… then 000111011010010110.
-const S_SYNC: u64 = 0b01010101010101_000111011010010110;
+pub(crate) const S_SYNC: u64 = 0b01010101010101_000111011010010110;
 
 /// 3-out-of-6 code of each nibble (EN 13757-4 T mode).
 const THREE_OF_SIX: [u8; 16] = [
@@ -88,7 +88,7 @@ fn len_a(l: usize) -> Option<usize> {
 }
 
 /// Strips and checks the block CRCs of a format A frame; `None` if any fails.
-fn blocks_a(b: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn blocks_a(b: &[u8]) -> Option<Vec<u8>> {
     fn take(blk: &[u8]) -> Option<&[u8]> {
         let (d, c) = blk.split_at(blk.len() - 2);
         (crc16(d) == u16::from_be_bytes([c[0], c[1]])).then_some(d)
@@ -145,7 +145,7 @@ fn s_convention(s: &[bool]) -> Option<bool> {
         .find(|&inv| s_bits(&s[..192], inv).is_some_and(|b| blocks_a(&bytes_msb(&b)).is_some()))
 }
 
-fn need_s(s: &[bool]) -> usize {
+pub(crate) fn need_s(s: &[bool]) -> usize {
     if s.len() < 192 {
         return 192;
     }
@@ -230,14 +230,14 @@ impl RxChannel for Rx {
         let (fsk, grab) = &mut self.s;
         fsk.process(iq, |c| {
             if let Some(f) = grab.push(c, need_s) {
-                events.push(frame_s(&f, "S1", keys));
+                events.extend(frame_s(&f, "S1", keys));
             }
             grab.busy()
         });
         let (fsk, grab) = &mut self.r;
         fsk.process(iq, |c| {
             if let Some(f) = grab.push(c, need_s) {
-                events.push(frame_s(&f, "R2", keys));
+                events.extend(frame_s(&f, "R2", keys));
             }
             grab.busy()
         });
@@ -347,13 +347,27 @@ fn frame_tc(s: &[bool], keys: &Keys) -> Value {
     )
 }
 
-fn frame_s(s: &[bool], mode: &str, keys: &Keys) -> Value {
-    s_convention(s)
-        .and_then(|inv| blocks_a(&bytes_msb(&s_bits(s, inv)?)))
-        .map_or_else(
-            || crc_failed(&format!("wM-Bus {mode}")),
-            |d| with_frame(decode(&d, mode, keys), &d),
-        )
+/// S/R frame bytes as on air (block CRCs still in), in the Manchester convention whose first
+/// block passes its CRC.
+pub(crate) fn s_raw(s: &[bool]) -> Option<Vec<u8>> {
+    s_convention(s).and_then(|inv| Some(bytes_msb(&s_bits(s, inv)?)))
+}
+
+/// KNX RF 1.1 shares the S1 radio and block layout; its C field 0x44 and Esc 0xFF (no
+/// manufacturer code ends in 0xFF) mark it. The `homeauto` channel decodes it.
+pub(crate) fn is_knx(raw: &[u8]) -> bool {
+    raw.len() > 2 && raw[1] == 0x44 && raw[2] == 0xFF
+}
+
+fn frame_s(s: &[bool], mode: &str, keys: &Keys) -> Option<Value> {
+    let raw = s_raw(s);
+    if raw.as_deref().is_some_and(is_knx) {
+        return None;
+    }
+    Some(raw.and_then(|r| blocks_a(&r)).map_or_else(
+        || crc_failed(&format!("wM-Bus {mode}")),
+        |d| with_frame(decode(&d, mode, keys), &d),
+    ))
 }
 
 fn frame_f(s: &[bool], keys: &Keys) -> Value {

@@ -7,6 +7,8 @@
 //! - `nrf24`: nRF24L01+ (Enhanced) ShockBurst links at 250 kbit/s, 1 or 2 Mbit/s; MySensors values.
 //! - `ant`: ANT / ANT+ sports sensors (1 Mbit/s GFSK, 2457 MHz).
 //! - `badger_orion`: Badger Meter ORION Endpoint GIF2020 water meters (902–928 MHz, 200 kbit/s FSK).
+//! - `homeauto`: 868 MHz home automation: eQ-3 MAX!, Homematic BidCoS and KNX RF on 868.3 MHz, ELV
+//!   PCA 301 energy plugs on 868.95 MHz.
 //! - `remote_id`: drone Remote ID (ASTM F3411) in BLE adverts; the `ble_adv` receiver reporting
 //!   only `remote_id` events (`ble_adv` sends them too, next to its own).
 //!
@@ -19,8 +21,8 @@
 //! "s2_auth": …, "s2_access": …}}}`. The settings read back say only which keys are set.
 //! Bluetooth sensors likewise take a key per device address (see `ble`).
 //!
-//! Privacy: Bluetooth device addresses and 802.15.4 extended (64-bit) addresses are never put in
-//! an event. They become "device #N", numbered in order of first appearance per channel, so a
+//! Privacy: Bluetooth device addresses, 802.15.4 extended (64-bit) addresses and the 868 MHz
+//! home-automation addresses are never put in an event. They become "device #N", numbered in order of first appearance per channel, so a
 //! device can be told apart within one session but not recognised in the next.
 
 pub mod ble;
@@ -29,6 +31,7 @@ pub mod ble_sensors;
 mod ble_sensors_b;
 mod ble_sensors_c;
 mod ble_sensors_d;
+pub mod homeauto;
 pub mod nrf24;
 pub mod orion;
 pub mod phy;
@@ -52,6 +55,7 @@ pub fn register(reg: &mut Registry) {
         Proto::Nrf24,
         Proto::Ant,
         Proto::Orion,
+        Proto::HomeAuto,
     ] {
         reg.add_rx_channel(Plugin(p));
     }
@@ -67,6 +71,7 @@ enum Proto {
     Nrf24,
     Ant,
     Orion,
+    HomeAuto,
 }
 
 struct Plugin(Proto);
@@ -106,6 +111,11 @@ impl RxChannelPlugin for Plugin {
                 "Badger ORION Endpoint water meters (904–925 MHz, 200 kbit/s)",
                 orion::MIN_RATE,
             ),
+            Proto::HomeAuto => (
+                "homeauto",
+                "868 MHz home automation (MAX!, Homematic, KNX-RF, PCA 301)",
+                homeauto::MIN_RATE,
+            ),
         };
         ChannelDescriptor {
             id,
@@ -143,6 +153,7 @@ impl RxChannelPlugin for Plugin {
             Proto::Nrf24 => Box::new(nrf24::Rx::with_settings(rate, &settings)?),
             Proto::Ant => Box::new(ant::Rx::new(rate)),
             Proto::Orion => Box::new(orion::Rx::new(rate)),
+            Proto::HomeAuto => Box::new(homeauto::Rx::new(rate)),
         })
     }
 }
@@ -200,7 +211,7 @@ mod tests {
     fn conformance() {
         let mut reg = Registry::default();
         register(&mut reg);
-        assert_eq!(reg.rx_channels().len(), 8);
+        assert_eq!(reg.rx_channels().len(), 9);
         for p in reg.rx_channels() {
             sdr_plugin_api::test_rx_channel(p.as_ref());
         }

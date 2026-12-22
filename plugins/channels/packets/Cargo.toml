@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-packets"
-description = "Smart-home and metering packet decoders: Z-Wave (R1/R2/R3), Wireless M-Bus (T1/C1/S1), Bluetooth LE advertising and IEEE 802.15.4 / Zigbee (2.4 GHz O-QPSK), Badger ORION Endpoint GIF2020 water meters."
+description = "Smart-home and metering packet decoders: Z-Wave (R1/R2/R3), Wireless M-Bus (T1/C1/S1), Bluetooth LE advertising and IEEE 802.15.4 / Zigbee (2.4 GHz O-QPSK), Badger ORION Endpoint GIF2020 water meters, 868 MHz home automation (eQ-3 MAX!, Homematic BidCoS, KNX RF, ELV PCA 301)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
