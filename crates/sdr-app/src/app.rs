@@ -3080,7 +3080,7 @@ impl App {
                     egui::Color32::TRANSPARENT
                 };
                 let p = ui.painter_at(rect);
-                p.rect_filled(rect, 6.0, fill);
+                p.rect_filled(rect, 0.0, fill);
                 let col = if on || resp.hovered() { theme::TEXT } else { theme::TEXT_DIM };
                 p.text(rect.center_top() + Vec2::new(0.0, 6.0), egui::Align2::CENTER_TOP, icon, egui::FontId::proportional(16.0), col);
                 p.text(rect.center_bottom() - Vec2::new(0.0, 5.0), egui::Align2::CENTER_BOTTOM, name, egui::FontId::proportional(11.5), col);
