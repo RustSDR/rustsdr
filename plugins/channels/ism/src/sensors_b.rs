@@ -1,23 +1,25 @@
 //! More BBQ / meat, pool, soil, tank and fridge sensors, mostly rare or US models: Acurite 00986
 //! fridge/freezer and 01185M grill thermometers, Apollo Ultrasonic Smart oil tank monitor, Arexx
 //! Multilogger (IP-HA90, IP-TH78EXT, TSN-70E), EN2058 four-probe and Esun EN2053 two-probe BBQ
-//! thermometers, Gasmate BA1008, Hanwell ML/RL4000 Radiologger (raw counts), Maverick ET-73,
+//! thermometers, Firstline FWS802 pool thermometer, Gasmate BA1008, Hanwell ML/RL4000 Radiologger (raw counts), Maverick ET-73,
 //! ET-732/733, XR-30 and XR-50, Opus / Imagintronix XT300 soil sensor, Oria WA150KM, RF-T0912 grill
 //! thermometer, Rosstech DCU-706 (Sundance / Jacuzzi spa), Sensible Living Mini-Plant, Springfield
 //! PreciseTemp soil sensor, ThermoPro TP211B and TP28b, TS-FT002 tank level meter and the WT0122 /
-//! WT0124 pool thermometer.
+//! WT0124 pool thermometer, Apollo Ultrasonic Standard / Tekelek TEK377 and Kingspan / Watchman
+//! Plus oil tank monitors, and the Typhur Sync Gold meat probe (80 kbit/s FSK: the front end's
+//! FSK path resolves chips down to 6 µs, so it needs a sample rate of about 1 MS/s or more).
 //!
 //! Each decoder slices the burst its own way and checks the frame's CRC, sum, xor or parity before
 //! it accepts. The Maverick ET-73, ET-732/733 and XR-30 frames carry no check: they need identical
-//! repeats in one burst.
+//! repeats in one burst. The Apollo Standard, Watchman Plus and Firstline frames carry no check
+//! either and may come only once: they pass strict gates (fixed bits, timing windows, exact
+//! lengths, plausible ranges) and carry `unchecked: true`.
 //!
-//! shortcut: left identify-only or not added: the Apollo Ultrasonic Standard / Tekelek TEK377
-//! monitor (no check and one frame per hour), Kingspan / Watchman Plus (no check, pulse timing
-//! unconfirmed), Firstline FWS802 (layout is a guess with no check) and the Typhur Sync Gold probe
-//! (80 kbit/s, faster than this channel's pulse resolution). The ET-732/733 and XR-30 decode only
-//! when the repeats arrive in one burst; add a cross-burst repeat check if captures show otherwise.
+//! shortcut: the ET-732/733 and XR-30 decode only when the repeats arrive in one burst; the
+//! Watchman Plus pulse timing and the Firstline layout are unconfirmed. Revisit all of them with
+//! captures.
 
-use crate::decoders::{Decoded, Proto, Timing::*, bytes, crc8, p};
+use crate::decoders::{Decoded, Proto, Timing::*, bytes, crc8, p, word};
 use crate::weather::{
     ANY, Row, bcd, lfsr16, mc_zerobit, nibble_sum, nrz, out, ppm, pwm, r1, repeated, sum, take,
 };
@@ -75,6 +77,20 @@ pub static PROTOCOLS: &[Proto] = &[
         None,
         Pwm(1000, 2000),
         Some(hanwell_ml4000),
+    ),
+    p(
+        "typhur_sync_gold",
+        ANY,
+        None,
+        Any,
+        Some(|p| typhur_sync_gold(&nrz(p, 12.5))),
+    ),
+    p(
+        "apollo_standard",
+        ANY,
+        None,
+        Any,
+        Some(|p| apollo_standard(&nrz(p, 500.0))),
     ),
     // OOK.
     p(
@@ -176,6 +192,8 @@ pub static PROTOCOLS: &[Proto] = &[
         Any,
         Some(|p| sensible_living(&pcm(p, 1000, 5000))),
     ),
+    p("watchman_plus", ANY, None, Any, Some(watchman_plus)),
+    p("firstline", ANY, None, Ppm(2115, 3750), Some(firstline)),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -257,6 +275,21 @@ fn crc8le(data: &[u8], poly: u8) -> u8 {
         c ^= b;
         for _ in 0..8 {
             c = if c & 1 != 0 { c >> 1 ^ poly } else { c >> 1 };
+        }
+        c
+    })
+}
+
+/// CRC-16, MSB first.
+fn crc16(data: &[u8], poly: u16, init: u16) -> u16 {
+    data.iter().fold(init, |mut c, &b| {
+        c ^= (b as u16) << 8;
+        for _ in 0..8 {
+            c = if c & 0x8000 != 0 {
+                c << 1 ^ poly
+            } else {
+                c << 1
+            };
         }
         c
     })
@@ -554,6 +587,77 @@ fn hanwell_ml4000(p: &[u32]) -> Option<Decoded> {
                         json!((b[2] as u16) << 4 | (b[3] & 0xF) as u16),
                     ),
             )
+        })
+}
+
+/// Typhur Sync Gold meat probe (Dual / Quad, 13 µs bits): after AA 5754, `id 24 | ? | status (bit 3 =
+/// in the base) | ? | T1–T5 16 LE (0.01 °C) | ambient 16 LE (0.1 °C) | battery 16 LE (10 mV) |
+/// counter 16 | CRC-16` (poly 0x8005, init 0, of bytes 0–21, high byte first).
+fn typhur_sync_gold(rows: &[Row]) -> Option<Decoded> {
+    frames(rows, &[0xAA, 0x57, 0x54], 24, 24)
+        .into_iter()
+        .find_map(|b| {
+            if crc16(&b[..22], 0x8005, 0) != u16::from_be_bytes([b[22], b[23]]) || b[..3] == [0; 3]
+            {
+                return None;
+            }
+            let le = |k: usize| u16::from_le_bytes([b[k], b[k + 1]]) as f64;
+            let d = (0..5).fold(Decoded::new("typhur_sync_gold", hex(&b[..3])), |d, k| {
+                d.value(&format!("probe_{}_c", k + 1), json!(le(6 + 2 * k) / 100.0))
+            });
+            Some(
+                d.value("ambient_c", r1(le(16) / 10.0))
+                    .value("battery_v", json!(le(18) / 100.0))
+                    .value("in_base", json!(b[4] & 8 != 0)),
+            )
+        })
+}
+
+/// Apollo Ultrasonic Standard, Tekelek TEK377E (433 MHz FSK) and Beckett Rocket TEK377A (915 MHz
+/// OOK) oil tank monitors, 500 µs bits: after `…5555 5D` or `…5555 62` (the last two line bits are
+/// the first Manchester pair), 32 Manchester bits (01 = 1, up to 8 zero bits more) `id 16 | flags
+/// | D7–D0`; flags 0x01 binding (then the last byte is a countdown), 0x02 D8, 0x08 leak / theft
+/// alarm, 0x84 always 0. D = distance to the oil surface in cm, at most 305. No check.
+fn apollo_standard(rows: &[Row]) -> Option<Decoded> {
+    rows.iter()
+        .flat_map(|r| {
+            hits(r, &[0x55, 0x5D], 16)
+                .chain(hits(r, &[0x55, 0x62], 16))
+                .map(move |at| (r, at - 2))
+        })
+        .find_map(|(r, at)| {
+            // A clipped Smart frame holds this sync too.
+            if at >= 24
+                && hits(&r[at - 24..at], &[0x55, 0x55, 0x58], 24)
+                    .next()
+                    .is_some()
+            {
+                return None;
+            }
+            let n = (0..41)
+                .take_while(|&j| mc(r, at + 2 * j, 1, 1).is_some())
+                .count();
+            let bits = mc(r, at, n, 1)?;
+            let b = take(&bits, 0, 5);
+            if !(32..=40).contains(&n)
+                || b[4] & 0xFE != 0
+                || b[2] & 0x84 != 0
+                || r.len() < at + 2 * n + 2
+            {
+                return None;
+            }
+            let mut d = Decoded::new("apollo_standard", hex(&b[..2]))
+                .value("alarm", json!(b[2] & 8 != 0))
+                .value("unchecked", json!(true));
+            let dist = ((b[2] & 2) as u16) << 7 | b[3] as u16;
+            if b[2] & 1 != 0 {
+                d = d.cmd("binding").value("binding_countdown", json!(b[3]));
+            } else if dist > 305 {
+                return None;
+            } else if dist != 0 {
+                d = d.value("distance_cm", json!(dist));
+            }
+            Some(d)
         })
 }
 
@@ -936,6 +1040,84 @@ fn sensible_living(rows: &[Row]) -> Option<Decoded> {
                     ),
             )
         })
+}
+
+/// Kingspan / Watchman Plus (Niveau) oil tank monitor, older probe type: OOK, ~800 µs chips, a bit
+/// lasts 4 chips (~3.3 ms, 1) or 5 chips (~4.1 ms, 0); 64 bits `1 × 12, 0 | id 8, 10 | id 8, 10 |
+/// id 8, 10 | level 4 (LSB first; 10 = full) | ? 3 | battery low | 10 | ? 11`. Serial = the 24 id
+/// bits reversed as 8 octal digits. No check: the four `10` markers, the level and exact length.
+fn watchman_plus(p: &[u32]) -> Option<Decoded> {
+    // Bits by their period (mark + gap); the last mark's gap is the closing gap.
+    let mut rows = vec![Row::new()];
+    for c in p.chunks(2) {
+        let t = c[0] + c.get(1).copied().unwrap_or(0);
+        match t {
+            2970..=3630 => rows.last_mut().unwrap().push(true),
+            3700..=4520 => rows.last_mut().unwrap().push(false),
+            _ => rows.push(Row::new()),
+        }
+    }
+    rows.iter()
+        .filter(|r| r.len() == 63 || r.len() == 64)
+        .find_map(|r| {
+            let f = |at: usize, n: usize| word(&r[at..at + n]) as u32;
+            if f(0, 13) != 0x1FFE || [21, 31, 41, 51].iter().any(|&at| f(at, 2) != 0b10) {
+                return None;
+            }
+            let level = (0..4).fold(0, |a, k| a | (r[43 + k] as u32) << k);
+            if level > 10 {
+                return None;
+            }
+            let id = (f(13, 8) << 16 | f(23, 8) << 8 | f(33, 8)).reverse_bits() >> 8;
+            let serial: String = (0..8)
+                .rev()
+                .map(|n| char::from(b'0' + (id >> (3 * n) & 7) as u8))
+                .collect();
+            Some(
+                Decoded::new("watchman_plus", serial)
+                    .value(
+                        "level",
+                        json!(if level == 10 {
+                            "F".to_string()
+                        } else {
+                            level.to_string()
+                        }),
+                    )
+                    .value("battery_low", json!(r[50]))
+                    .value("unchecked", json!(true)),
+            )
+        })
+}
+
+/// Firstline FWS802 pool thermometer: PPM, marks under 540 µs, gap 1830–2400 µs = 0, 3420–4080 µs
+/// = 1; 32 bits sent at least twice; temperature in bits 0–11 (bit 11 = minus, tenths), id = bits
+/// 2–13, bit 15 = battery low. The layout is unconfirmed and has no check: two identical rows and
+/// −40…60 °C.
+fn firstline(p: &[u32]) -> Option<Decoded> {
+    let mut rows = vec![Row::new()];
+    for c in p.chunks(2) {
+        match (c[0], c.get(1).copied().unwrap_or(0)) {
+            (..540, 1830..=2400) => rows.last_mut().unwrap().push(false),
+            (..540, 3420..=4080) => rows.last_mut().unwrap().push(true),
+            _ => rows.push(Row::new()),
+        }
+    }
+    let ok: Vec<&Row> = rows.iter().filter(|r| r.len() == 32).collect();
+    let s = word(twice(&ok, 2)?) as u32;
+    let t = (s & 0x7FF) as f64 / 10.0 * if s & 0x800 != 0 { -1.0 } else { 1.0 };
+    if !(-40.0..=60.0).contains(&t) {
+        return None;
+    }
+    Some(
+        out(
+            "firstline",
+            format!("{:03X}", s >> 2 & 0xFFF),
+            Some(t),
+            None,
+            Some(s & 0x8000 != 0),
+        )
+        .value("unchecked", json!(true)),
+    )
 }
 
 #[cfg(test)]
@@ -1585,5 +1767,155 @@ mod tests {
         let mut bad = b;
         bad[8] ^= 1;
         not(&burst(&bad), "sensible_living");
+    }
+
+    fn typhur_frame(b: &mut Vec<u8>) {
+        let crc = crc16(b, 0x8005, 0);
+        b.extend(crc.to_be_bytes());
+    }
+
+    #[test]
+    fn typhur_sync_gold_frame() {
+        // Built from the layout: probes 65.5 … 69.5 °C, ambient 105.0 °C, 3.8 V, in the base.
+        let mut b = vec![0xA1, 0xB2, 0xC3, 0, 0x08, 0];
+        for t in [6550u16, 6650, 6750, 6850, 6950, 1050, 380, 1] {
+            b.extend(t.to_le_bytes());
+        }
+        typhur_frame(&mut b);
+        let burst = fsk("aaaaaaaaaaaaaaaa5754", &b, 13);
+        let d = got(&burst, "typhur_sync_gold");
+        assert_eq!(
+            (
+                d.id.as_str(),
+                val(&d, "probe_1_c"),
+                val(&d, "probe_5_c"),
+                val(&d, "ambient_c")
+            ),
+            ("A1B2C3", json!(65.5), json!(69.5), json!(105.0))
+        );
+        assert_eq!(
+            (val(&d, "battery_v"), val(&d, "in_base")),
+            (json!(3.8), json!(true))
+        );
+        // Through the RF front end at 2.4 MS/s: 13 µs FSK chips survive.
+        let rate = 2_400_000.0;
+        let iq =
+            crate::frontend::tests::render(std::slice::from_ref(&burst), rate, true, 0.0, 0.01);
+        let mut fe = crate::frontend::FrontEnd::new(rate, 25, 10_000);
+        let mut out = Vec::new();
+        fe.process(&iq, &mut out);
+        assert!(
+            out.iter()
+                .any(|x| x.fsk && dec(&x.pulses).is_some_and(|d| d.protocol == "typhur_sync_gold")),
+            "{out:?}"
+        );
+        b[10] ^= 1;
+        not(&fsk("aaaaaaaaaaaaaaaa5754", &b, 13), "typhur_sync_gold");
+    }
+
+    #[test]
+    fn apollo_standard_examples() {
+        let ex = |s: &str| {
+            let l: Row = s
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| c == '1')
+                .collect();
+            pulses(&l, 500)
+        };
+        let a = "010101 01010101 01010111 01101001 10011010 10101001 10100101 10011010 01101010 10011001 10011010 0000";
+        let d = got(&ex(a), "apollo_standard");
+        assert_eq!(
+            (
+                d.id.as_str(),
+                val(&d, "distance_cm"),
+                val(&d, "alarm"),
+                val(&d, "unchecked")
+            ),
+            ("9413", json!(84), json!(true), json!(true))
+        );
+        let d = got(
+            &ex(
+                "010101 01010101 01011000 10011010 01010110 01101010 10101010 10100101 01101010 10100110 10101001 1111",
+            ),
+            "apollo_standard",
+        );
+        assert_eq!((d.id.as_str(), val(&d, "distance_cm")), ("4E80", json!(33)));
+        // A broken Manchester pair inside the frame.
+        not(
+            &ex(&a.replacen("10100101", "10100001", 1)),
+            "apollo_standard",
+        );
+    }
+
+    /// A Watchman Plus frame for the printed serial: bit 1 = 4 chips, 0 = 5 chips (800 µs).
+    fn watchman_train(serial: &str, level: u32, marker: [bool; 2]) -> Vec<u32> {
+        let id = (u32::from_str_radix(serial, 8).unwrap() << 8).reverse_bits();
+        let mut r: Row = [true; 12].into_iter().chain([false]).collect();
+        for k in 0..3 {
+            r.extend(crate::decoders::synth::bits_of(
+                (id >> (16 - 8 * k)) as u64 & 0xFF,
+                8,
+            ));
+            r.extend(if k == 2 { marker } else { [true, false] });
+        }
+        r.extend((0..4).map(|k| level >> k & 1 == 1));
+        r.extend([false, false, false, true, true, false]);
+        r.extend([false; 11]);
+        let mut p: Vec<u32> = r
+            .iter()
+            .flat_map(|&x| if x { [2500, 800] } else { [3300, 800] })
+            .collect();
+        *p.last_mut().unwrap() = 10_000;
+        p
+    }
+
+    #[test]
+    fn watchman_plus_frame() {
+        let d = got(
+            &watchman_train("05073745", 7, [true, false]),
+            "watchman_plus",
+        );
+        assert_eq!(
+            (
+                d.id.as_str(),
+                val(&d, "level"),
+                val(&d, "battery_low"),
+                val(&d, "unchecked")
+            ),
+            ("05073745", json!("7"), json!(true), json!(true))
+        );
+        let d = got(
+            &watchman_train("00735316", 10, [true, false]),
+            "watchman_plus",
+        );
+        assert_eq!((d.id.as_str(), val(&d, "level")), ("00735316", json!("F")));
+        not(
+            &watchman_train("05073745", 7, [true, true]),
+            "watchman_plus",
+        );
+        not(
+            &watchman_train("05073745", 12, [true, false]),
+            "watchman_plus",
+        );
+    }
+
+    #[test]
+    fn firstline_rows() {
+        // Synthetic stream 0x00000801: id 0x200, −0.1 °C.
+        let train =
+            |s: u32, n: usize| ppm_train(&vec![bits(&s.to_be_bytes()); n], 400, 2100, 3750, 8000);
+        let d = got(&train(0x0000_0801, 2), "firstline");
+        assert_eq!(
+            (
+                d.id.as_str(),
+                val(&d, "temperature_c"),
+                val(&d, "battery_low"),
+                val(&d, "unchecked")
+            ),
+            ("200", json!(-0.1), json!(false), json!(true))
+        );
+        not(&train(0x0000_0801, 1), "firstline");
+        not(&train(0x0000_07FF, 2), "firstline");
     }
 }
