@@ -207,7 +207,6 @@ Receive-only; test only on equipment you own. This is not legal advice.
 ### Work done more often than needed (from the CPU audit), worst first
 
 Signal path, per sample or block:
-- [ ] GNSS tracking: an f64 `sin_cos` per sample per satellite (up to 14 × 4 MS/s); use a rotating phasor and step the chip index once per period (`gnss/src/track.rs`).
 - [ ] GNSS acquisition: 21 Doppler bins × 10 periods of FFT pairs every 10 ms; cache `conj(FFT(code))` per PRN, shift bins for Doppler instead of re-mixing, and slow the sweep once satellites are tracked (`gnss/src/acquire.rs`).
 - [ ] Channels at the same offset each mix and decimate the full-rate block (radio + decoder + analyser on one VFO): mix once per offset and decimate once per (offset, factor) in `Session::pump`.
 

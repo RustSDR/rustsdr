@@ -4,7 +4,7 @@
 //! offset from the 1602 MHz centre and syncs to the 10 ms meander symbols instead of 20 ms bits.
 
 use crate::code::{Code, Sys};
-use num_complex::Complex32;
+use num_complex::{Complex32, Complex64};
 
 const L1_HZ: f64 = 1_575_420_000.0;
 
@@ -127,7 +127,9 @@ impl Channel {
     /// Replica chip value (`±1`, with BOC subcarrier) at a code phase offset in chips.
     fn replica(&self, offset: f64) -> f32 {
         let phase = self.code_phase + offset;
-        let idx = (phase.floor() as isize).rem_euclid(self.code.len() as isize) as usize;
+        // `code_phase` is within one code length and the offset within a chip: one wrap at most.
+        let (f, n) = (phase.floor(), self.code.len() as f64);
+        let idx = (if f < 0.0 { f + n } else if f >= n { f - n } else { f }) as usize;
         let chip = self.code.chips[idx];
         if self.code.boc {
             let sub = if (phase * 2.0).floor() as i64 & 1 == 0 { 1.0 } else { -1.0 };
@@ -142,23 +144,33 @@ impl Channel {
         self.code.chip_rate * (1.0 + self.doppler / self.rf_hz) + self.dll_bias
     }
 
+    /// The carrier wipe-off phasor e^(−i·phase) and its turn per sample, then the carrier and code
+    /// steps per sample: fixed until the loops update at the end of a period.
+    fn ncos(&self) -> (Complex64, Complex64, f64, f64) {
+        let step = std::f64::consts::TAU * (self.if_hz + self.doppler) / self.fs;
+        (Complex64::from_polar(1.0, -self.carr_phase), Complex64::from_polar(1.0, -step), step, self.code_rate() / self.fs)
+    }
+
     /// Feeds one block of IQ; returns a completed [`Epoch`] for each code period that finished.
     pub fn process(&mut self, iq: &[Complex32]) -> Vec<Epoch> {
         let mut out = Vec::new();
         let len = self.code.len() as f64;
+        // A turning phasor (re-anchored to the exact phase each period) instead of a sine per sample.
+        let (mut carr, mut turn, mut carr_step, mut code_step) = self.ncos();
         for &x in iq {
             // Carrier wipe-off.
-            let (s, c) = (-self.carr_phase).sin_cos();
-            let wiped = x * Complex32::new(c as f32, s as f32);
+            let wiped = x * Complex32::new(carr.re as f32, carr.im as f32);
             let (e, p, l) = (self.replica(-0.5), self.replica(0.0), self.replica(0.5));
             self.acc[0] += wiped * e;
             self.acc[1] += wiped * p;
             self.acc[2] += wiped * l;
-            self.carr_phase += std::f64::consts::TAU * (self.if_hz + self.doppler) / self.fs;
-            self.code_phase += self.code_rate() / self.fs;
+            carr *= turn;
+            self.carr_phase += carr_step;
+            self.code_phase += code_step;
             if self.code_phase >= len {
                 self.code_phase -= len;
                 out.push(self.close_period());
+                (carr, turn, carr_step, code_step) = self.ncos();
             }
         }
         out
