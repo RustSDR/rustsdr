@@ -347,7 +347,7 @@ mod tests {
         let p = &out.events[0].payload;
         assert_eq!(out.events[0].kind, "js8");
         assert_eq!((p["from"].as_str(), p["to"].as_str(), p["cmd"].as_str(), p["text"].as_str()), (Some("K1ABC"), Some("W9XYZ"), Some("MSG"), Some("HELLO THERE")));
-        assert_eq!(p["submode"], "Turbo");
+        assert_eq!(p["submode"], "JS8 40");
         assert!((p["freq_hz"].as_f64().unwrap() - 1_500.0).abs() < 2.0, "{p}");
         assert!(p["dt"].as_f64().unwrap().abs() < 0.05, "{p}");
         // Filed with the first frame's period; the record keeps the last one's too.

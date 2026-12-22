@@ -88,7 +88,7 @@ impl Submode {
         match self {
             Submode::Normal => "Normal",
             Submode::Fast => "Fast",
-            Submode::Turbo => "Turbo",
+            Submode::Turbo => "JS8 40",
             Submode::Slow => "Slow",
         }
     }
