@@ -26,6 +26,8 @@ pub mod gsm;
 pub mod licences;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod network;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod nmea;
 pub mod nodes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod radioid;

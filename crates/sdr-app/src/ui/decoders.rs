@@ -943,6 +943,10 @@ impl App {
         if kind == "js8" {
             self.js8_heard(&p);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if kind == "ais" {
+            self.forward_ais(&p);
+        }
         let now = self.now;
         let st = &mut self.rig.dec;
         match kind {
@@ -1724,6 +1728,11 @@ impl App {
         }
         if d.id == "ism" {
             self.presence_card(ui);
+            ui.add_space(6.0);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if d.id == "ais" {
+            self.nmea_card(ui);
             ui.add_space(6.0);
         }
         if pressed {

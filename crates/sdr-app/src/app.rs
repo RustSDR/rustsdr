@@ -345,6 +345,8 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) js8: crate::ui::js8inbox::Js8Inbox,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) nmea: crate::ui::nmea::NmeaOut,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mcp: Option<crate::ui::assistants::McpServer>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) radar: crate::ui::radar::Radar,
@@ -530,6 +532,8 @@ impl App {
             tx: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             js8: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            nmea: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             mcp: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -3340,6 +3344,9 @@ pub(crate) struct Prefs {
     pub(crate) tx: crate::ui::transmit::TxPrefs,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mcp: crate::ui::assistants::McpPrefs,
+    /// AIS forwarding to a chart plotter.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) nmea: crate::ui::nmea::NmeaPrefs,
     /// The Monitor's overnight watch list.
     pub(crate) watch: crate::ui::watch::WatchPrefs,
 }
