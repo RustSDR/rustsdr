@@ -49,15 +49,17 @@ pub fn analyse(pulses_us: &[u32]) -> Option<Frame> {
     }
     let pre_len = if pre_len >= 12 { pre_len } else { 0 };
     let body = &line[if pre_len > 0 { pre_start + pre_len } else { 0 }..];
-    // Manchester: line bits pair up as 10 / 01 throughout, at one of the two phases.
+    // Manchester: line bits pair up as 10 / 01 throughout, at one of the two phases. The data is
+    // the longest stretch between violations (a short preamble may end in a sync violation).
     let manchester_bits = [0, 1].into_iter().find_map(|phase| {
         let pairs: Vec<&[bool; 2]> = body.get(phase..)?.as_chunks::<2>().0.iter().collect();
         let ok = pairs.iter().filter(|p| p[0] != p[1]).count();
         (pairs.len() >= 16 && ok * 100 >= pairs.len() * 95).then(|| {
             pairs
+                .split(|p| p[0] == p[1])
+                .max_by_key(|s| s.len())
+                .unwrap_or_default()
                 .iter()
-                .skip_while(|p| p[0] == p[1])
-                .take_while(|p| p[0] != p[1])
                 .map(|p| p[0])
                 .collect::<Vec<bool>>()
         })
@@ -181,6 +183,22 @@ mod tests {
         let f = analyse(&pulses(&line, 1e6 / 76_800.0)).unwrap();
         assert!(f.manchester, "{f:?}");
         assert!((f.bitrate as i32 - 38_400).abs() < 600, "{f:?}");
+    }
+
+    #[test]
+    fn manchester_after_a_short_preamble_and_sync_violation() {
+        // A room thermostat on 868.4 MHz: 4 preamble bits, a violation, the data, another violation.
+        let data = bits_of(&[0x4F, 0xA4, 0xA6, 0x0A, 0x5C, 0x40, 0x39]);
+        let mut line = Vec::new();
+        for _ in 0..3 {
+            line.extend([true, false].repeat(4));
+            line.extend([true, true]);
+            line.extend(data.iter().flat_map(|&b| [b, !b]));
+            line.extend([false, false]);
+        }
+        let f = analyse(&pulses(&line, 1e6 / 9_600.0)).unwrap();
+        assert!(f.manchester && (f.bitrate as i32 - 4_800).abs() < 100, "{f:?}");
+        assert_eq!(f.hex, "4FA4A60A5C4039");
     }
 
     #[test]

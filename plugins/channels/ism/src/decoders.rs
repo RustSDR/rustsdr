@@ -129,6 +129,7 @@ pub static PROTOCOLS: &[Proto] = &[
         Pwm(400, 800),
         Some(rolling_code),
     ),
+    p("wavin_ahc8000", &[(180, 640)], None, Any, Some(wavin_ahc8000)),
     p("tr009", &[(32, 32)], None, Pwm(300, 870), Some(tr009)),
     p("arc", &[(50, 50)], None, Pwm(350, 1050), Some(arc)),
     p("pt2262", &[(50, 50)], None, Pwm(350, 1050), Some(pt2262)),
@@ -736,6 +737,24 @@ fn rolling_code(p: &[u32]) -> Option<Decoded> {
     )
 }
 
+/// Wavin AHC 8000 wireless room thermostat (868.45 MHz FSK, ±20 kHz; from captures of one): 9.6 kchip/s
+/// Manchester, 3–4 copies of [4 preamble bits, a high sync violation, 66 data bits, a low violation],
+/// sent when its setting is changed. The data differs in every transmission, even for the same
+/// setting (rolling or encrypted), so only the transmission is reported. Two equal copies make a decode.
+fn wavin_ahc8000(p: &[u32]) -> Option<Decoded> {
+    let l = tpms::line(p, 1e6 / 9_600.0, false)?;
+    let found = (0..2).any(|phase| {
+        let pairs = l[phase..].as_chunks::<2>().0;
+        let copies: Vec<&[[bool; 2]]> = pairs
+            .windows(68)
+            .filter(|w| w[0] == [true, true] && w[67] == [false, false] && w[1..67].iter().all(|c| c[0] != c[1]))
+            .map(|w| &w[1..67])
+            .collect();
+        copies.len() >= 2 && copies.iter().all(|c| c == &copies[0])
+    });
+    found.then(|| Decoded::new("wavin_ahc8000", "-".into()).cmd("setting changed"))
+}
+
 /// Pulse trains (µs: mark, gap, mark, …) of the devices above, for tests and the demo radio.
 pub mod synth {
     use super::*;
@@ -849,6 +868,35 @@ pub mod synth {
         p
     }
 
+    /// A Wavin AHC 8000 transmission: per copy [preamble, sync violation, its 66 data bits,
+    /// violation] at 9.6 kchip/s.
+    pub fn wavin_frame(copies: &[u128]) -> Vec<u32> {
+        let mut line = Vec::new();
+        for &data in copies {
+            line.extend([true, false].repeat(4));
+            line.extend([true, true]);
+            line.extend((0..66).rev().flat_map(|i| [data >> i & 1 == 1, data >> i & 1 == 0]));
+            line.extend([false, false]);
+        }
+        let mut p: Vec<u32> = Vec::new();
+        let mut level = true;
+        let mut run = 0;
+        for b in line {
+            if b != level {
+                p.push(run);
+                (level, run) = (b, 0);
+            }
+            run += 104;
+        }
+        p.push(run);
+        if level {
+            p.push(7000);
+        } else {
+            *p.last_mut().unwrap() = 7000;
+        }
+        p
+    }
+
     pub fn rolling_frame(hop: u32, serial: u32, button: u8, battery_low: bool) -> Vec<u32> {
         let t = 400;
         let mut p = Vec::new();
@@ -912,6 +960,18 @@ pub mod tests {
         let mut burst = Vec::new();
         (0..12).for_each(|_| burst.extend(th36(0xE7AF3AE31)));
         assert!(route(&burst, &[], &Default::default()).is_none());
+    }
+
+    #[test]
+    fn wavin_thermostat_transmission() {
+        let data = 0x1_53E9_2982_9710_0E51u128;
+        let d = dec(&wavin_frame(&[data; 4]));
+        assert_eq!((d.protocol, d.cmd.as_deref()), ("wavin_ahc8000", Some("setting changed")));
+        assert_eq!(dec(&wavin_frame(&[data; 2])).protocol, "wavin_ahc8000");
+        // Copies that differ, or a single copy, are not enough.
+        for p in [wavin_frame(&[data, data ^ 1 << 9]), wavin_frame(&[data, data, data ^ 1 << 9])] {
+            assert!(route(&p, &[], &Default::default()).is_none_or(|d| d.protocol != "wavin_ahc8000"));
+        }
     }
 
     #[test]

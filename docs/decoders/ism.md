@@ -12,6 +12,7 @@ The 433 MHz and 868 MHz bands are open to "short-range devices": cheap transmitt
 - **433.30, 433.42 and 434.42 MHz:** other parts of the 433 MHz band, used by some gate, garage and alarm remotes and by motorised blinds.
 - **868.30 MHz:** newer sensors, alarms and smart-home devices.
 - **868.42 MHz:** Z-Wave, shown here as FSK frames (the Z-Wave decoder shows more). Tick **Hide Z-Wave** to leave them out.
+- **868.45 MHz:** Wavin AHC 8000 wireless room thermostats. Each shows up as *setting changed* when its dial is turned (it sends three packets then). What it sends is different every time, even for the same setting, so the temperature and setting cannot be read.
 - **915 and 315 MHz:** for devices from outside Europe.
 
 Sensors send every 30–60 seconds; remotes only when someone presses a button.
