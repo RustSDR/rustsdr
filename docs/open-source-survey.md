@@ -28,41 +28,41 @@ here has been ported yet.
 
 **Fixes to decoders RustSDR has** (each would make a real signal decode, not only the synthetic one):
 
-| Decoder | First thing to do | Source |
-|---|---|---|
-| wxsat | Meteor-M N2-3/N2-4 send NRZ-M (differential) OQPSK; the receiver has no differential decoding, so it most likely never locks on a real pass. Add it and the 80k mode | meteor_decode (MIT), SatDump (GPL-3.0) |
-| drm | Replace the stand-in tables with the real ES 201 980 tables, coding and interleaving; test on Dream's on-air recordings | SDRangel `modemdrm` (GPL-3.0-or-later) |
-| tetra | Real physical-layer and coding tables in place of the placeholders | osmo-tetra (AGPL-3.0) |
-| digital | Run every protocol on real IQ files; BER and RSSI per call, missing CSBK names | dsd-neo recordings (GPL-3.0+), MMDVMHost or-later files |
-| ft8 / wspr / js8 | Run the published real WAVs; stronger FT8 decoding (OSD, a-priori) | ft8_lib (MIT), WSJT-X samples, mfsk-core (GPL-3.0) |
-| aprs | Several slicers in parallel and bit-flip retry; 9600 baud and FX.25 | Dire Wolf (GPL-2.0-or-later) |
-| ism | 868 MHz FSK weather sensors, then the common 433 MHz weather stations, each checked on rtl_433_tests (local only) | rtl_433 (GPL-2.0-or-later) |
-| rds | AF list, PTYN, EON, RT+, long PS, full character table, test vectors | redsea (MIT) |
-| pager | FLEX from the newer multimon-ng demodulator; real P2000 and POCSAG recordings | multimon-ng (GPL-3.0+) |
-| adsb | First real test on `modes1.bin`; Comm-B EHS registers (mandatory in Europe), surface positions | antirez dump1090 (BSD-3), xng (MIT/Apache-2.0), pyModeS (GPL-3.0) |
-| ais | Several sampling phases / MLSE; more message types | AIS-catcher (GPL-3.0), xng |
-| dvbt | Check on real captures; DVB-T2 (Denmark's only terrestrial TV) | SDRangel `modemdvb` (GPL-3.0) |
-| gnss | First real recording; Galileo OSNMA; SBAS/EGNOS | PocketSDR (BSD-2), galileo-osnma (Apache-2.0) |
+| Decoder | First thing to do | Source | Status |
+|---|---|---|---|
+| wxsat | Meteor-M N2-3/N2-4 send NRZ-M (differential) OQPSK; the receiver has no differential decoding, so it most likely never locks on a real pass. Add it and the 80k mode | meteor_decode (MIT), SatDump (GPL-3.0) | Done: NRZ-M differential decoding; Meteor-M N2-3/N2-4 LRPT decodes |
+| drm | Replace the stand-in tables with the real ES 201 980 tables, coding and interleaving; test on Dream's on-air recordings | SDRangel `modemdrm` (GPL-3.0-or-later) | Done: real ES 201 980 tables, coding and interleaving |
+| tetra | Real physical-layer and coding tables in place of the placeholders | osmo-tetra (AGPL-3.0) | Done: real burst layouts, coding and cell messages |
+| digital | Run every protocol on real IQ files; BER and RSSI per call, missing CSBK names | dsd-neo recordings (GPL-3.0+), MMDVMHost or-later files | Partly: bit error rate per call and more CSBKs; real IQ per protocol open |
+| ft8 / wspr / js8 | Run the published real WAVs; stronger FT8 decoding (OSD, a-priori) | ft8_lib (MIT), WSJT-X samples, mfsk-core (GPL-3.0) | Partly: FT8 golden test on real WAVs; OSD and a-priori open |
+| aprs | Several slicers in parallel and bit-flip retry; 9600 baud and FX.25 | Dire Wolf (GPL-2.0-or-later) | Open |
+| ism | 868 MHz FSK weather sensors, then the common 433 MHz weather stations, each checked on rtl_433_tests (local only) | rtl_433 (GPL-2.0-or-later) | Done: 868 MHz and common 433 MHz weather sensors |
+| rds | AF list, PTYN, EON, RT+, long PS, full character table, test vectors | redsea (MIT) | Done: AF, PTYN, EON, RT+, long PS, character table, checked on redsea vectors |
+| pager | FLEX from the newer multimon-ng demodulator; real P2000 and POCSAG recordings | multimon-ng (GPL-3.0+) | Done: FLEX at 1600/3200/6400 bit/s |
+| adsb | First real test on `modes1.bin`; Comm-B EHS registers (mandatory in Europe), surface positions | antirez dump1090 (BSD-3), xng (MIT/Apache-2.0), pyModeS (GPL-3.0) | Done: golden test on modes1; Comm-B registers |
+| ais | Several sampling phases / MLSE; more message types | AIS-catcher (GPL-3.0), xng | Partly: all 27 message types; several sampling phases / MLSE open |
+| dvbt | Check on real captures; DVB-T2 (Denmark's only terrestrial TV) | SDRangel `modemdvb` (GPL-3.0) | Open |
+| gnss | First real recording; Galileo OSNMA; SBAS/EGNOS | PocketSDR (BSD-2), galileo-osnma (Apache-2.0) | Open |
 
 **Missing decoders, most worth adding** (by value for a listener in Denmark, then effort):
 
-| Signal | Effort | Receiver | Source |
-|---|---|---|---|
-| DVB-T2 | L | HackRF | SDRangel (GPL-3.0) |
-| LoRa APRS (433.775 MHz) | S | RTL-SDR | existing LoRa + APRS decoders |
-| LTE cell info (PCI, MIB; SIB1 with a HackRF) | M | RTL-SDR / HackRF | srsRAN 4G, LTE-Cell-Scanner (AGPL-3.0) |
-| PSK31/63 and the fldigi modes (Olivia, MFSK, Thor, Hell, …) | M | RTL-SDR + HF | fldigi (GPL-3.0), sdroxide (GPL-3.0) |
-| HFDL | M | HF | dumphfdl (GPL-3.0), xng |
-| Cubesat telemetry (AX.25 9k6, GMSK/BPSK) | M | RTL-SDR | gr-satellites (GPL-3.0), satnogs-decoders (AGPL-3.0) |
-| COSPAS-SARSAT 406 MHz beacons | S | RTL-SDR | dec406 (MIT) |
-| Inmarsat aero | M | RTL-SDR + L-band | JAERO (MIT), xng |
-| DAB data services (SPI/EPG, Journaline, TII) | M | RTL-SDR | SDRangel (GPL-3.0) |
-| MDC1200 / FleetSync, then MPT1327 | S–M | RTL-SDR | SDRTrunk (GPL-3.0) |
-| DVB-S/S2 DATV on QO-100 | L | LNB + RTL-SDR | SDRangel, leandvb (GPL-3.0) |
-| VOR/ILS | M | RTL-SDR | SDRangel (GPL-3.0) |
-| More WSJT modes (FST4W, Q65, MSK144, JT65/JT9) | M | RTL-SDR + HF | WSJT-X / mfsk-core (GPL-3.0) |
-| Wi-Fi beacons from IQ | M | HackRF | FutureSDR (Apache-2.0) |
-| BLE sensor adverts (BTHome, Xiaomi, Govee) | S | existing BLE | BTHome (MIT) |
+| Signal | Effort | Receiver | Source | Status |
+|---|---|---|---|---|
+| DVB-T2 | L | HackRF | SDRangel (GPL-3.0) | Open |
+| LoRa APRS (433.775 MHz) | S | RTL-SDR | existing LoRa + APRS decoders | Done |
+| LTE cell info (PCI, MIB; SIB1 with a HackRF) | M | RTL-SDR / HackRF | srsRAN 4G, LTE-Cell-Scanner (AGPL-3.0) | Partly: PCI; MIB open |
+| PSK31/63 and the fldigi modes (Olivia, MFSK, Thor, Hell, …) | M | RTL-SDR + HF | fldigi (GPL-3.0), sdroxide (GPL-3.0) | Partly: PSK31/63/125; other fldigi modes open |
+| HFDL | M | HF | dumphfdl (GPL-3.0), xng | Done |
+| Cubesat telemetry (AX.25 9k6, GMSK/BPSK) | M | RTL-SDR | gr-satellites (GPL-3.0), satnogs-decoders (AGPL-3.0) | Done (BPSK and per-satellite values open) |
+| COSPAS-SARSAT 406 MHz beacons | S | RTL-SDR | dec406 (MIT) | Done (first generation) |
+| Inmarsat aero | M | RTL-SDR + L-band | JAERO (MIT), xng | Done |
+| DAB data services (SPI/EPG, Journaline, TII) | M | RTL-SDR | SDRangel (GPL-3.0) | Partly: SPI/EPG and TII; Journaline open |
+| MDC1200 / FleetSync, then MPT1327 | S–M | RTL-SDR | SDRTrunk (GPL-3.0) | Done |
+| DVB-S/S2 DATV on QO-100 | L | LNB + RTL-SDR | SDRangel, leandvb (GPL-3.0) | Open |
+| VOR/ILS | M | RTL-SDR | SDRangel (GPL-3.0) | Done |
+| More WSJT modes (FST4W, Q65, MSK144, JT65/JT9) | M | RTL-SDR + HF | WSJT-X / mfsk-core (GPL-3.0) | Open |
+| Wi-Fi beacons from IQ | M | HackRF | FutureSDR (Apache-2.0) | Open |
+| BLE sensor adverts (BTHome, Xiaomi, Govee) | S | existing BLE | BTHome (MIT) | Open |
 
 The full tables follow, group by group. After them, every open TODO.md item is mapped to the project or document that answers it (or marked as plain engineering, hardware or excluded), and every source KNOWLEDGE.md names is re-checked for code that may now be ported. Last, a GitHub search per decoder lists every repository found, with a verdict for each. Projects that were read are logged in
 [KNOWLEDGE.md § Provenance](../KNOWLEDGE.md#provenance).
@@ -999,7 +999,7 @@ Our decoder: The decoder covers the Mode I OFDM frame, the FIC (FIG 0/0, 0/1, 0/
 | dablin (Opendigitalradio) | GPL-3.0-or-later (header) | YES | C++ | active | ETI/EDI input, DL Plus, slideshow | — | Low priority: ETI input |
 | eti-stuff (JvanKatwijk) | GPL-2.0-or-later (header) | YES | C++ | active | IQ to ETI | — | Test aid: make ETI from a capture and compare our FIC and sub-channels with dablin's output |
 | AbracaDABra (KejPi) | MIT (gh) for the app; its demodulator `dabsdr` is a **binary-only library** (`lib/` holds only .dylib/.so files and headers) | App YES, demodulator NO | C++ | active | SPI/EPG browser, RadioDNS, TII map, DL Plus, announcements, reconfiguration | — | The MIT app-layer code for SPI/EPG and DL Plus may be read and ported. The demodulator is not available as source |
-| DAB-Radio (williamyang98) | MIT (gh) | YES | C++ | slow | A complete MIT OFDM receiver plus MOT. Its `docs/` folder has the ETSI EN 301 234 (MOT) and TS 101 499 (SlideShow) PDFs that our spec could not fetch | Release raw files are pre-demodulated bits, not IQ | Read the two PDFs to resolve the [unverified] MOT fields |
+| DAB-Radio (williamyang98) | MIT (gh) | YES | C++ | slow | A complete MIT OFDM receiver plus MOT. Its `docs/` folder has the ETSI EN 301 234 (MOT) and TS 101 499 (SlideShow) PDFs that our spec could not fetch | The `raw-iq-data` release has real baseband IQ (Sydney 9A/9B/9C, UK, Heisensoppings 11D; 84–256 MB zips) besides pre-demodulated bit files; no separate licence on the files (local tests only) | Read the two PDFs to resolve the [unverified] MOT fields |
 | fmlist_scan (hayguen) | GPL-3.0 (gh) | YES | Shell / C | active | Headless FM and DAB band logging with TII and RDS (uses the AbracaDABra library) | — | An idea for the scan view only |
 
 Verdict: **unverified on air**. First, decode one real Band III capture (a 2.048 MS/s rtl_sdr recording, in welle.io raw format). Then port TII and three-symbol detection from SDRangel `modemdab`, and DL Plus, packet mode and SPI from `modemdr`.
@@ -2100,7 +2100,7 @@ without the link owner's key, TETRA/DMR crypto), and rolling-code fields (RF_Ros
 
 ## GitHub search: every project found per decoder
 
-For each decoder, Google was searched with `site:github.com` and the decoder's names (plus "decoder", "rtl-sdr", "sdr" and "rust"), and `gh search repos` caught what the web index missed. Every repository found was checked: license (with the file headers where GitHub could not tell), language, activity, what it has that RustSDR lacks, and its test recordings. Projects already covered above say "in survey". The web-search quota ran out before the APRS searches and two signal-identification searches; those rows come from `gh search` and the other searches only.
+For each decoder, Google was searched with `site:github.com` and the decoder's names (plus "decoder", "rtl-sdr", "sdr" and "rust"), and `gh search repos` caught what the web index missed. Every repository found was checked: license (with the file headers where GitHub could not tell), language, activity, what it has that RustSDR lacks, and its test recordings. Projects already covered above say "in survey". The web-search quota ran out before the APRS searches and two signal-identification searches; they were run later and their finds are added below.
 
 ### GitHub search: aviation, marine, sondes, SARSAT, CW, RTTY
 
@@ -2604,9 +2604,7 @@ Where the SPDX id was GPL-2.0, NOASSERTION or empty, the root file list was read
 one source header. "Maintained": active = pushed within about a year, slow = 1 to 3 years, stale = older.
 Repos already assessed in the decoder sections above get "in survey" unless something new turned up.
 
-**Limit hit:** the session's shared web-search budget ran out after the lora queries. The aprs section had **no web
-searches**; its rows are the survey's projects plus APRS/packet repos that turned up in the other searches, each checked
-by name with `gh api`. Re-run the aprs queries when the budget refills.
+**Limit hit:** the web-search budget ran out after the lora queries; the aprs queries were run later (see § aprs).
 
 Two large GPL-3.0 multi-mode receivers turned up in several searches and touch most decoders here:
 - **CasualArclamp/DecLAB** (Rust, GPL-3.0, active): crates `declab-ism` (rtl_433 device ports **in Rust**, a flex
@@ -2821,8 +2819,8 @@ Also seen: Meshtastic_SDR (GitLab, not GitHub), rxx_lora and LoRAttack (repos no
 ---
 
 #### aprs
-Queries: **none run** (web-search budget used up). Rows: survey projects plus repos that came up in other searches,
-checked by name.
+Queries: `APRS AX.25 decoder sdr`, `aprs afsk 1200 demodulator rtl-sdr rust`, `aprs packet decoder python sdr` (run
+once the search budget refilled), plus the survey projects and repos that came up in other searches.
 
 | Repo | Licence (how checked) | OK | Lang | Stars | Maintained | Decodes / has that we lack | Test data | Verdict |
 |---|---|---|---|---|---|---|---|---|
@@ -2831,6 +2829,12 @@ checked by name.
 | EliasOenal/multimon-ng, thombles/ax25-rs, sdroxide, aprs-rs, aprs-deviceid | in survey | – | – | – | active | – | – | in survey |
 | adswill/OnAir-SDR (core/src/packet) | GPL-3.0-or-later (SPDX + file headers) | yes | C++ | 1500 | active | packet_demod: 1200 AFSK and a **G3RUH 9600 direct FSK slicer**, extra narrow discriminator per framing, AFC; packet_fec: **FX.25 and IL2P** on the same demodulator (FX.25 layout checked against Dire Wolf, IL2P against the v0.6 draft); aprs_telemetry, packet_beacons, afsk_advice | C++ tests | **Port** (GPL-3.0-or-later, so no Dire Wolf licence question): packet_fec (FX.25 + IL2P) and the 9600 slicer. M |
 | lora-aprs/APRS-Decoder-Lib, sh123/esp32_loraprs | see lora | – | – | – | – | – | – | see lora |
+| handiko/gr-APRS | GPL-3.0 (API) | yes | Python | 41 | active | GNU Radio APRS receiver | **`WAV/aprs.wav` (19 MB) and `WAV/aprs_random.wav` (10 MB), real APRS audio** | Golden test for the APRS decoder |
+| chrissnell/graywolf | GPL-2.0 (API; LICENSE file only, no "or later" and no file headers) | no | Go + Rust | 246 | active | A Rust port of Dire Wolf's AFSK demodulator, multi-slicer, FX.25 and IL2P | `fx25/tests.rs` | Licence unclear: read Dire Wolf (GPL-2.0-or-later) itself instead |
+| MattCheramie/GopherTrunk | Apache-2.0 (API) | yes | Go | 189 | active | AX.25 frame parser and APRS info-field decoder | – | nothing new |
+| cceremuga/ionosphere | MIT (API) | yes | Go | 58 | stale | rtl_fm + multimon-ng pipeline, APRS-IS upload | – | nothing new |
+| mobilinkd/afsk-demodulator | MIT (API) | yes | Jupyter | 31 | stale | A correlator AFSK 1200 demodulator explained step by step | – | Reference for a second slicer |
+| dl1ksv/gr-ax25, tkuester/gr-bruninga, ast/afsk, nsnw/aprspy, rossengeorgiev/aprs-python, csete/qtmm | GPL-3.0; none; MIT; MIT; GPL-2.0; GPL-2.0 (archived) | – | – | – | – | AX.25/APRS parsers and AFSK demodulators | – | nothing new |
 
 ---
 
@@ -2862,7 +2866,7 @@ bkerler/OregonDecoder's real Oregon v1/v2 WAVs (local test only).
 ### GitHub sweep, group 4: ft8, wspr, js8, sstv, wxsat, atv, dvbt, dab, drm, gnss, rds, analysis
 
 How this was done:
-- **Searches:** `site:github.com` web searches, standard mode, about 58 queries in all. The shared session search budget ran out during the analysis queries. Two planned analysis queries (URH, cyclostationary) were not run; URH was assessed from the API instead.
+- **Searches:** `site:github.com` web searches, standard mode, about 58 queries in all. The shared session search budget ran out during the analysis queries. The two analysis queries left over (URH, cyclostationary) were run later: jopohl/urh (GPL-3.0) is now archived, and the cyclostationary tools found (krono-i2/gr-CycloDSP with no licence, MATLAB and notebook repos) add nothing beyond the textbook FAM and SSCA estimators.
 - **Facts:** every repo was checked with `gh api repos/<o>/<r>`.
   - "API" means the SPDX id came from the API.
   - "LIC", "README" or "hdr" means the LICENSE file, the README or a source header was read. This was done for every GPL-2.0, NOASSERTION or empty result where it mattered.

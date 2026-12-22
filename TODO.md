@@ -69,7 +69,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ## 2. Decoders
 
 - [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first: every decoder still unchecked on a real recording gets one from the survey's list.
-- [ ] Bring the survey up to date: mark the rows of § What to do first that are done (LoRa APRS, PSK31, HFDL, cubesats, COSPAS-SARSAT, ADS-B Comm-B, AIS types, FLEX, ISM weather sensors, RDS); note that DAB-Radio has real raw IQ recordings; redo the web searches that failed for APRS and Identify/analysis.
 - [ ] Missing decoders from the survey: LTE MIB (the cell search already gives the PCI), COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings), RDS TMC traffic messages (redsea; the location tables are third-party data, download only).
 - [ ] RDS: check the Nigeria country entry against the standard's table (it was written from memory).
 - [ ] Decoder start: BLE, Zigbee, DECT and GNSS can land on the radio's centre spike when it retunes; a high sample rate left by an earlier decoder (20 MS/s after ATV) still works but costs CPU, so restore a lower one.
