@@ -6,9 +6,9 @@
 //! checksum tests, so the first accepted decode wins.
 //!
 //! shortcut: families whose encoding, field layout or check is not stated in the protocol facts
-//! are listed for identification only, not decoded: HomeEasy EU, Eurodomest, Blyss, Conrad RSL, X10,
+//! are listed for identification only, not decoded: HomeEasy EU, Eurodomest, Blyss, Conrad RSL,
 //! TRC02, Home Confort, FA500, Powerfix, Koppla, Maclean, Aster, Europe, Unitec, Halemeier,
-//! LightwaveRF, R546, EMW100, SilverCrest, Velleman, Novatys, Steffen, Ningbo, Livolo, Funkbus, RTS,
+//! R546, EMW100, Velleman, Novatys, Steffen, Livolo, RTS,
 //! Brel, Bofu, HRC, Koch, Kingpin, Forest, DIYA, Gaposa, Warema, Oregon v1/OWL, Alecto
 //! V1/V2/V4/V5/1300, LaCrosse V2/V3/V4b, UPM, Mebus, the older Auriol models, Eurochron, the TFA
 //! models not in [`weather`], FineOffset WH2/WH3/WH5029, Acurite, InoValley, Marimex, Krippl, Tunex,
@@ -43,7 +43,7 @@ impl Decoded {
         self.channel = Some(c.to_string());
         self
     }
-    fn cmd(mut self, c: impl ToString) -> Self {
+    pub(crate) fn cmd(mut self, c: impl ToString) -> Self {
         self.cmd = Some(c.to_string());
         self
     }
@@ -141,7 +141,6 @@ pub static PROTOCOLS: &[Proto] = &[
     p("eurodomest", &[(50, 50)], None, Any, None),
     p("blyss", &[(106, 106)], None, Any, None),
     p("conrad_rsl", &[(66, 68)], None, Any, None),
-    p("x10", &[(66, 69), (84, 86)], None, Any, None),
     p("trc02", &[(138, 168), (180, 186)], None, Any, None),
     p("home_confort", &[(100, 100)], None, Any, None),
     p(
@@ -158,16 +157,12 @@ pub static PROTOCOLS: &[Proto] = &[
     p("europe", &[(52, 52)], None, Pwm(450, 840), None),
     p("unitec", &[(50, 50)], None, Pwm(345, 615), None),
     p("halemeier", &[(50, 50)], None, Pwm(345, 615), None),
-    p("lightwave", &[(144, 144)], None, Any, None),
     p("r546", &[(84, 84)], None, Any, None),
     p("emw100", &[(104, 106)], None, Pwm(330, 660), None),
-    p("silvercrest", &[(62, 66)], None, Any, None),
     p("velleman", &[(66, 66)], None, Pwm(450, 720), None),
     p("novatys", &[(138, 138)], None, Any, None),
     p("steffen", &[(52, 52)], None, Pwm(400, 930), None),
-    p("ningbo", &[(132, 132)], Some((1980, 3630)), Any, None),
     p("livolo", &[(23, 48)], None, Pwm(100, 300), None),
-    p("funkbus", &[(65, 80)], None, Any, None),
     p("rts", &[(76, 112), (290, 290), (511, 511)], None, Any, None),
     p(
         "brel_motor",
@@ -269,7 +264,7 @@ fn enabled(x: &Proto, disabled: &[String]) -> bool {
 
 /// These protocols, the weather sensors, then the tyre sensors.
 fn all() -> impl Iterator<Item = &'static Proto> {
-    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS)
+    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS)
 }
 
 /// Every protocol name `protocols_disabled` can hold, in routing order.
