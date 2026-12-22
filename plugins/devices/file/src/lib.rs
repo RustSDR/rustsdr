@@ -80,11 +80,12 @@ impl DevicePlugin for FileDevices {
             let fmt = param("fmt").or_else(|| lower.rsplit('.').next().map(str::to_string)).unwrap_or_default();
             let fmt = match fmt.as_str() {
                 // u8, s8 and s16le are welle.io's names for its raw files.
-                "cu8" | "u8" => RawFmt::Cu8,
-                "cs8" | "s8" => RawFmt::Cs8,
-                "cs16" | "s16le" => RawFmt::Cs16,
+                // URH counts the bits of a whole sample: complex16u/s are 8-bit I and Q, complex32s 16-bit.
+                "cu8" | "u8" | "uc8" | "complex16u" => RawFmt::Cu8,
+                "cs8" | "s8" | "sc8" | "c8" | "complex16s" => RawFmt::Cs8,
+                "cs16" | "s16le" | "sc16" | "c16" | "complex32s" => RawFmt::Cs16,
                 // gqrx writes complex float32 with a .raw extension.
-                "cf32" | "fc32" | "raw" => RawFmt::Cf32,
+                "cf32" | "fc32" | "raw" | "cfile" | "complex" => RawFmt::Cf32,
                 other => return Err(Error::Device(format!("{name}: unknown IQ format '{other}', add ?fmt=cu8|cs8|cs16|cf32"))),
             };
             let rate = rate_param.ok_or_else(|| Error::Device(format!("{name}: sample rate unknown, add ?rate=<Hz>")))?;
@@ -277,6 +278,16 @@ mod tests {
         let mut buf = [Complex32::default(); 2];
         d.read(&mut buf).unwrap();
         assert_eq!(buf[0], Complex32::new(0.5, -0.5));
+    }
+
+    #[test]
+    fn urh_names_count_bits_per_sample() {
+        // URH's complex16s is 8-bit signed I and Q (HackRF's cs8), not 16-bit.
+        let dev = FileDevices::default();
+        dev.add_bytes("b.complex16s", vec![64, 0xC0]);
+        let mut buf = [Complex32::default(); 1];
+        open(&dev, "b.complex16s?rate=1000").unwrap().read(&mut buf).unwrap();
+        assert!((buf[0].re - 0.5).abs() < 0.01 && (buf[0].im + 0.5).abs() < 0.01, "{:?}", buf[0]);
     }
 
     #[test]

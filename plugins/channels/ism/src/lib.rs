@@ -245,7 +245,8 @@ mod tests {
         out.events
     }
 
-    /// A raw IQ capture in URH's formats: `.complex` (f32 pairs), `.complex16s` (i16 pairs).
+    /// A raw IQ capture in URH's formats: `.complex` (f32 pairs), `.complex16s` (i8 pairs),
+    /// `.complex16u` (u8 pairs), `.complex32s` (i16 pairs).
     /// `RUSTSDR_ISM_IQ=path RUSTSDR_ISM_RATE=1000000 cargo test -p sdr-ch-ism real_ism_recording
     /// -- --ignored --nocapture`; `RUSTSDR_ISM_EXPECT=text`: some event must contain that text
     /// (testdata/golden.sh).
@@ -256,6 +257,10 @@ mod tests {
         let rate: f64 = std::env::var("RUSTSDR_ISM_RATE").map_or(1e6, |v| v.parse().unwrap());
         let raw = std::fs::read(&path).unwrap();
         let mut iq: Vec<Complex32> = if path.ends_with(".complex16s") {
+            raw.as_chunks::<2>().0.iter().map(|c| Complex32::new(c[0] as i8 as f32, c[1] as i8 as f32) / 128.0).collect()
+        } else if path.ends_with(".complex16u") {
+            raw.as_chunks::<2>().0.iter().map(|c| Complex32::new(c[0] as f32 - 127.5, c[1] as f32 - 127.5) / 128.0).collect()
+        } else if path.ends_with(".complex32s") {
             raw.as_chunks::<4>().0.iter().map(|c| Complex32::new(i16::from_le_bytes([c[0], c[1]]) as f32, i16::from_le_bytes([c[2], c[3]]) as f32) / 32768.0).collect()
         } else {
             raw.as_chunks::<8>().0.iter().map(|c| Complex32::new(f32::from_le_bytes([c[0], c[1], c[2], c[3]]), f32::from_le_bytes([c[4], c[5], c[6], c[7]]))).collect()
