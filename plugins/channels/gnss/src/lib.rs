@@ -43,6 +43,9 @@ const GAMMA_TH: f32 = 2.5;
 /// Minimum C/N0 (dB-Hz) to promote an acquisition to tracking (spec §11).
 const CN0_ACQ: f32 = 35.0;
 const MAX_TRACKED: usize = 14;
+/// Satellites enough for a fix; with these tracked, acquisition searches one window in `ACQ_SLOW`.
+const FIX_SATS: usize = 4;
+const ACQ_SLOW: u64 = 10;
 
 /// `id` is the PRN, or the FDMA channel k for GLONASS (all its satellites share one code). `e1` is
 /// the downloaded Galileo E1-B table (PRN 1 first); without it Galileo gets the stand-in codes.
@@ -112,6 +115,8 @@ pub struct Gnss {
     scan_ix: usize,
     acq_buf: Vec<Complex32>,
     acq_n: usize,
+    /// Acquisition windows filled so far.
+    windows: u64,
     sats: Vec<Sat>,
     samples: u64,
     emit_every: u64,
@@ -137,6 +142,7 @@ impl Gnss {
             scan_ix: 0,
             acq_buf: Vec::new(),
             acq_n: (fs * 0.010).round() as usize, // ten GPS code periods, two Galileo ones
+            windows: 0,
             sats: Vec::new(),
             samples: 0,
             emit_every: fs as u64, // ~1 s
@@ -438,7 +444,11 @@ impl RxChannel for Gnss {
         self.track(iq);
         self.acq_buf.extend_from_slice(iq);
         while self.acq_buf.len() >= self.acq_n {
-            self.try_acquire();
+            // With a fix's worth tracked, look for more every 100 ms instead of every 10 ms.
+            if self.sats.len() < FIX_SATS || self.windows.is_multiple_of(ACQ_SLOW) {
+                self.try_acquire();
+            }
+            self.windows += 1;
             self.acq_buf.clear();
         }
         self.samples += iq.len() as u64;

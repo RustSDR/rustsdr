@@ -204,11 +204,6 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Stale `shortcut:` comments in `crates/sdr-remoteid/src/lib.rs` (app code and NAN service name are confirmed now).
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Work done more often than needed (from the CPU audit), worst first
-
-Signal path, per sample or block:
-- [ ] GNSS acquisition still runs every 10 ms once satellites are tracked; slow the sweep then (`gnss`).
-
 ### Debt: `shortcut:` comments (168 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 26, many `[U]` vendor layouts to check against real captures.
