@@ -30,6 +30,7 @@ use std::f64::consts::TAU;
 
 /// Numerically controlled oscillator used to shift a signal by `-freq` (mix it down to DC).
 /// A unit phasor is rotated by one step per sample and renormalised once per block.
+#[derive(Clone)]
 pub struct Nco {
     phasor: Complex64,
     step: Complex64,
@@ -165,6 +166,7 @@ impl Fir {
 
 /// Integer-factor FIR decimator with a low-pass at the output Nyquist.
 // shortcut: integer factors only; add a polyphase rational resampler in phase 1.
+#[derive(Clone)]
 pub struct Decimator {
     taps: Vec<f32>,
     history: Vec<Complex32>,

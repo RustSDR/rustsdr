@@ -353,3 +353,24 @@ fn out_of_range_frequency_is_refused_with_the_range() {
     assert!(ev.contains(&Event::FrequencyChanged { hz: 7.1e6 }), "{ev:?}");
     assert!(ev.iter().any(|e| matches!(e, Event::DeviceCaps { frequency_ranges, .. } if frequency_ranges == &vec![(0.0, 1641e6)])), "{ev:?}");
 }
+
+/// Two channels on one offset and rate get exactly what one alone would, and the second carries on
+/// unbroken when the first is removed (they share the mixing and decimation).
+#[test]
+fn channels_on_one_offset_share_their_input_seamlessly() {
+    let stereo = json!({ "stereo": true });
+    let (mut two, mut one) = (session(), session());
+    for _ in 0..2 {
+        two.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ - 3_000.0, settings: stereo.clone() });
+    }
+    one.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ - 3_000.0, settings: stereo });
+    let samples = |a: Vec<sdr_session::ChannelAudio>| a.into_iter().map(|a| a.samples).collect::<Vec<_>>();
+    for _ in 0..3 {
+        let (both, alone) = (samples(two.pump(20_000)), samples(one.pump(20_000)));
+        assert_eq!(both, [alone[0].clone(), alone[0].clone()]);
+    }
+    two.handle(Command::RemoveChannel { id: 1 });
+    for _ in 0..3 {
+        assert_eq!(samples(two.pump(20_000)), samples(one.pump(20_000)));
+    }
+}

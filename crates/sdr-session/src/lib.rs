@@ -241,12 +241,22 @@ impl Session {
         }
 
         let (mut audio, mut crashed) = (Vec::new(), Vec::new());
-        for slot in &mut self.channels {
-            slot.scratch.clear();
-            slot.scratch.extend_from_slice(block);
-            slot.nco.mix(&mut slot.scratch);
-            slot.narrow.clear();
-            slot.decim.process(&slot.scratch, &mut slot.narrow);
+        for i in 0..self.channels.len() {
+            let (done, rest) = self.channels.split_at_mut(i);
+            let slot = &mut rest[0];
+            // Channels at one offset and rate (radio, decoder and analyser on one VFO) share the
+            // mixing and decimation; each keeps the shared state, so closing the first is seamless.
+            if let Some(lead) = done.iter().find(|s| s.offset_hz == slot.offset_hz && s.decim.factor() == slot.decim.factor()) {
+                slot.narrow.clone_from(&lead.narrow);
+                slot.nco.clone_from(&lead.nco);
+                slot.decim.clone_from(&lead.decim);
+            } else {
+                slot.scratch.clear();
+                slot.scratch.extend_from_slice(block);
+                slot.nco.mix(&mut slot.scratch);
+                slot.narrow.clear();
+                slot.decim.process(&slot.scratch, &mut slot.narrow);
+            }
 
             let mut out = ChannelOutput::default();
             // A bug in one decoder removes that channel, not the whole DSP thread.

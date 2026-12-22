@@ -208,7 +208,6 @@ Receive-only; test only on equipment you own. This is not legal advice.
 
 Signal path, per sample or block:
 - [ ] GNSS acquisition still runs every 10 ms once satellites are tracked; slow the sweep then (`gnss`).
-- [ ] Channels at the same offset each mix and decimate the full-rate block (radio + decoder + analyser on one VFO): mix once per offset and decimate once per (offset, factor) in `Session::pump`.
 
 ### Debt: `shortcut:` comments (168 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
