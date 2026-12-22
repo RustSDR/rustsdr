@@ -3074,8 +3074,11 @@ fn running_decoders_pin_and_unpin() {
     run_for(&mut h, 200);
     h.get_by_label("Start JS8 chat").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Unpin the running decoders").is_some()), "no pin button");
+    save(&mut h, "running_pinned");
     h.get_by_label("Unpin the running decoders").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Pin the running decoders").is_some()), "did not unpin");
+    run_for(&mut h, 300);
+    save(&mut h, "running_unpinned");
     // Unpinned, it sits at the top of the list, which was scrolled down to reach Start.
     for _ in 0..3 {
         h.get_by_label("Pin the running decoders").scroll_to_me();

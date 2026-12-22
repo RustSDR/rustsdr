@@ -363,7 +363,13 @@ impl App {
                 } else {
                     ("Pin the running decoders", "Scrolls with the list. Click to keep it at the top.")
                 };
-                let b = ui.add(egui::Button::selectable(pinned, "📌").frame_when_inactive(false)).on_hover_text(tip);
+                let b = ui.add(egui::Button::selectable(pinned, RichText::new("📌").color(egui::Color32::TRANSPARENT)).frame_when_inactive(false)).on_hover_text(tip);
+                // The glyph leans; pinned stands it upright (pushed in), turned about the button's centre.
+                let col = if pinned { ui.visuals().selection.stroke.color } else { ui.visuals().text_color() };
+                let galley = ui.painter().layout_no_wrap("📌".into(), egui::TextStyle::Button.resolve(ui.style()), col);
+                let angle = if pinned { -std::f32::consts::FRAC_PI_4 } else { 0.0 };
+                let pos = b.rect.center() - egui::emath::Rot2::from_angle(angle) * (galley.size() / 2.0);
+                ui.painter().add(egui::epaint::TextShape::new(pos, galley, col).with_angle(angle));
                 if theme::named(b, name).clicked() {
                     self.running_unpinned = pinned;
                 }
