@@ -300,6 +300,8 @@ pub struct App {
     pub(crate) show_settings: bool,
     /// What is typed in the Decode tab's search field.
     pub(crate) decoder_search: String,
+    /// The running decoders stay above the Decode list (pinned) or scroll with it.
+    pub(crate) running_unpinned: bool,
     /// The decoder whose page is open as a tab (its catalogue key).
     pub(crate) dec_page: Option<&'static str>,
     pub(crate) windows: std::collections::HashMap<&'static str, crate::ui::winctl::WinState>,
@@ -494,6 +496,7 @@ impl App {
             show_pi_log: false,
             show_settings: false,
             decoder_search: String::new(),
+            running_unpinned: false,
             dec_page: None,
             windows: Default::default(),
             tabs: Default::default(),
@@ -3547,7 +3550,9 @@ impl eframe::App for App {
                     if self.side_tab == crate::ui::settings::SideTab::Decode && self.selected_channel().is_some() {
                         theme::search_field(ui, &mut self.decoder_search, "Search decoders: a name, band or MHz", "Search decoders");
                         ui.add_space(4.0);
-                        self.decode_running(ui);
+                        if !self.running_unpinned {
+                            self.decode_running(ui);
+                        }
                     }
                     egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
                 });

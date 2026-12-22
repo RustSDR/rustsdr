@@ -3060,3 +3060,27 @@ fn custom_views_are_named_for_screen_readers() {
     };
     assert!(wait_until(&mut h, meter), "signal meter not named");
 }
+
+/// The running decoder's card can be unpinned to scroll with the Decode list, and pinned again.
+#[test]
+fn running_decoders_pin_and_unpin() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()));
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start JS8 chat").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start JS8 chat").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Unpin the running decoders").is_some()), "no pin button");
+    h.get_by_label("Unpin the running decoders").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Pin the running decoders").is_some()), "did not unpin");
+    // Unpinned, it sits at the top of the list, which was scrolled down to reach Start.
+    for _ in 0..3 {
+        h.get_by_label("Pin the running decoders").scroll_to_me();
+        run_for(&mut h, 500);
+    }
+    h.get_by_label("Pin the running decoders").click();
+    run_for(&mut h, 300);
+    assert!(wait_until(&mut h, |h| h.query_by_label("Unpin the running decoders").is_some()), "did not pin again");
+}

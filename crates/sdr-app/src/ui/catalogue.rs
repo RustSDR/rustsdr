@@ -346,14 +346,29 @@ impl App {
         self.tabs.active = Some(PAGE);
     }
 
-    /// The running decoders, drawn above the scroll area so they stay in view.
+    /// The running decoders: pinned above the scroll area so they stay in view, or unpinned at the
+    /// top of the list so a tall card can scroll.
     pub(crate) fn decode_running(&mut self, ui: &mut egui::Ui) {
         let page = self.dec_page.filter(|_| self.tabs.active == Some(PAGE));
         let running: Vec<Card> = Card::all().into_iter().filter(|&c| self.card_on(c)).collect();
         if running.is_empty() {
             return;
         }
-        theme::section(ui, "Running");
+        ui.horizontal(|ui| {
+            theme::section(ui, "Running");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let pinned = !self.running_unpinned;
+                let (name, tip) = if pinned {
+                    ("Unpin the running decoders", "Pinned: stays at the top while the list scrolls. Click to let it scroll with the list.")
+                } else {
+                    ("Pin the running decoders", "Scrolls with the list. Click to keep it at the top.")
+                };
+                let b = ui.add(egui::Button::selectable(pinned, "📌").frame_when_inactive(false)).on_hover_text(tip);
+                if theme::named(b, name).clicked() {
+                    self.running_unpinned = pinned;
+                }
+            });
+        });
         for c in running {
             if page == Some(c.key()) {
                 ui.label(RichText::new(format!("{}: open in the tab", c.title())).color(theme::GOOD));
@@ -375,6 +390,9 @@ impl App {
         let (lo, hi) = (self.rig.center_hz - self.rig.rate / 2.0, self.rig.center_hz + self.rig.rate / 2.0);
         let here = |c: &Card| self.rig.rate > 0.0 && c.freqs().iter().any(|f| (lo..=hi).contains(f));
         let (suggested, rest): (Vec<Card>, Vec<Card>) = rest.into_iter().partition(here);
+        if self.running_unpinned {
+            self.decode_running(ui);
+        }
         if !suggested.is_empty() {
             theme::section(ui, "Suggested for this frequency");
             for c in suggested {
