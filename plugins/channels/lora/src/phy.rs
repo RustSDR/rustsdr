@@ -50,6 +50,30 @@ enum State {
     },
 }
 
+/// A sync search under way, kept while samples come in: the next window to look at, the preamble
+/// windows so far and how many weak windows in a row.
+#[derive(Default)]
+struct SyncScan {
+    g0: u64,
+    next: u64,
+    pre: Vec<(u64, f64, [Complex32; 3])>,
+    weak: u32,
+}
+
+/// What a packet's explicit header said, kept while the rest of the packet comes in.
+struct Header {
+    start: u64,
+    nibs: Vec<u8>,
+    len: usize,
+    cr: usize,
+    has_crc: bool,
+    blocks: usize,
+    n_sym: usize,
+    /// Signal and noise power summed over the header's symbols.
+    sig: f64,
+    noise: f64,
+}
+
 pub struct Receiver {
     sf: usize,
     n: usize,
@@ -76,6 +100,8 @@ pub struct Receiver {
     pub other_sync: u64,
     /// Search resumes no earlier than here (past a preamble already turned down).
     skip: u64,
+    scan: SyncScan,
+    header: Option<Header>,
 }
 
 /// Low data rate optimisation is mandatory when a symbol lasts longer than 16 ms.
@@ -109,6 +135,8 @@ impl Receiver {
             bad_headers: 0,
             other_sync: 0,
             skip: 0,
+            scan: SyncScan::default(),
+            header: None,
         }
     }
 
@@ -261,19 +289,24 @@ impl Receiver {
                 if start + 8 * n + TAPS as u64 > self.end() {
                     return false;
                 }
-                match self.packet(start, frac, cfo) {
-                    None => {
+                // The header once; then wait for the rest of the packet.
+                if self.header.as_ref().is_none_or(|h| h.start != start) {
+                    self.header = self.read_header(start, frac, cfo);
+                    if self.header.is_none() {
                         self.bad_headers += 1;
                         self.state = State::Search { pos: start };
-                    }
-                    Some(None) => return false,
-                    Some(Some((frame, n_sym))) => {
-                        frames.push(frame);
-                        self.state = State::Search {
-                            pos: start + n_sym as u64 * n,
-                        };
+                        return true;
                     }
                 }
+                let h = self.header.as_ref().expect("read above");
+                let Some((frame, n_sym)) = self.packet(frac, cfo, h) else {
+                    return false;
+                };
+                self.header = None;
+                frames.push(frame);
+                self.state = State::Search {
+                    pos: start + n_sym as u64 * n,
+                };
                 true
             }
         }
@@ -284,13 +317,18 @@ impl Receiver {
     #[allow(clippy::type_complexity)]
     fn sync(&mut self, g0: u64) -> Option<Option<(u64, f64, f64)>> {
         let (n, nf) = (self.n as u64, self.n as f64);
-        // Preamble windows: (index, fractional bin, spectrum at bins -1, 0, 1).
-        let mut pre = Vec::new();
+        // Preamble windows: (index, fractional bin, spectrum at bins -1, 0, 1); carried over from
+        // the last call while it waited for samples.
+        let mut scan = std::mem::take(&mut self.scan);
+        if scan.g0 != g0 {
+            scan = SyncScan { g0, ..SyncScan::default() };
+        }
         let mut found = None;
-        let mut weak = 0;
-        for k in 0..MAX_SYNC_WINDOWS {
+        for k in scan.next..MAX_SYNC_WINDOWS {
             let w = g0 + k * n;
             if w + n > self.end() {
+                scan.next = k;
+                self.scan = scan;
                 return None;
             }
             let su = self.spectrum(w, 0.0, 0.0, false);
@@ -301,17 +339,17 @@ impl Receiver {
                 found = Some((k, self.signed(kd) as f64 + self.frac(&sd, kd)));
                 break;
             }
-            weak = if strong(pu, tu, self.n, 4.0) || strong(pd, td, self.n, 4.0) {
+            scan.weak = if strong(pu, tu, self.n, 4.0) || strong(pd, td, self.n, 4.0) {
                 0
             } else {
-                weak + 1
+                scan.weak + 1
             };
-            if weak >= 3 {
+            if scan.weak >= 3 {
                 return Some(None);
             }
             let ks = self.signed(ku);
             if ks.abs() <= 1 {
-                pre.push((
+                scan.pre.push((
                     k,
                     ks as f64 + self.frac(&su, ku),
                     [su[self.n - 1], su[0], su[1]],
@@ -321,6 +359,7 @@ impl Receiver {
         let Some((kw, b)) = found else {
             return Some(None);
         };
+        let mut pre = scan.pre;
         // Keep windows clear of the sync word (the grid may be up to half a symbol off).
         pre.retain(|p| p.0 + 4 <= kw);
         if pre.len() < 2 {
@@ -361,27 +400,29 @@ impl Receiver {
         Some(Some((x.floor() as u64, x - x.floor(), f)))
     }
 
-    /// Demodulates the header, then (once all symbols are buffered) the payload.
-    /// None: bad header; Some(None): need more samples; Some(Some((frame, symbols))).
-    fn packet(&self, start: u64, frac: f64, cfo: f64) -> Option<Option<(Frame, usize)>> {
-        let (n, sf, nu) = (self.n as u64, self.sf, self.n);
-        let mut sig = 0.0f64;
-        let mut noise = 0.0f64;
+    /// Symbol `i` of the packet whose header starts at `start + frac`: (bin, signal power, noise power).
+    fn symbol(&self, start: u64, frac: f64, cfo: f64, i: usize) -> (usize, f64, f64) {
+        let (n, nu) = (self.n as i64, self.n);
         // A fast transmitter clock (positive offset) brings each symbol that share of a symbol early.
-        let drift = -cfo * self.clock;
-        let mut demod = |i: usize| {
-            let at = frac + drift * i as f64;
-            let whole = at.floor();
-            let s = self.spectrum((start as i64 + i as i64 * n as i64 + whole as i64) as u64, at - whole, cfo, false);
-            let (k, p, tot) = peak(&s);
-            let nb = (tot - p) / (nu - 1) as f32;
-            sig += (p - nb) as f64;
-            noise += (nb * nu as f32) as f64;
-            k
-        };
-        let reduced = |b: usize| gray(((b + 1) % nu) >> 2) as u16;
-        let normal = |b: usize| gray((b + nu - 1) % nu) as u16;
-        let hdr: Vec<u16> = (0..8).map(|i| reduced(demod(i))).collect();
+        let at = frac - cfo * self.clock * i as f64;
+        let whole = at.floor();
+        let s = self.spectrum((start as i64 + i as i64 * n + whole as i64) as u64, at - whole, cfo, false);
+        let (k, p, tot) = peak(&s);
+        let nb = (tot - p) / (nu - 1) as f32;
+        (k, (p - nb) as f64, (nb * nu as f32) as f64)
+    }
+
+    /// Demodulates and checks the explicit header; None: bad header.
+    fn read_header(&self, start: u64, frac: f64, cfo: f64) -> Option<Header> {
+        let (sf, nu) = (self.sf, self.n);
+        let (mut sig, mut noise) = (0.0, 0.0);
+        let hdr: Vec<u16> = (0..8)
+            .map(|i| {
+                let (k, s, z) = self.symbol(start, frac, cfo, i);
+                (sig, noise) = (sig + s, noise + z);
+                reduced(k, nu)
+            })
+            .collect();
         let nibs: Vec<u8> = deinterleave(&hdr, sf - 2)
             .into_iter()
             .map(|c| hamming_decode(c, 4))
@@ -399,15 +440,25 @@ impl Receiver {
         let total = 2 * (len + 2 * has_crc as usize);
         let blocks = total.saturating_sub(sf - 7).div_ceil(sf_app);
         let n_sym = 8 + blocks * (4 + cr);
+        Some(Header { start, nibs, len, cr, has_crc, blocks, n_sym, sig, noise })
+    }
+
+    /// The payload after header `h`, once all its symbols are buffered (None: need more samples).
+    fn packet(&self, frac: f64, cfo: f64, h: &Header) -> Option<(Frame, usize)> {
+        let (n, nu, start, cr, len, n_sym) = (self.n as u64, self.n, h.start, h.cr, h.len, h.n_sym);
+        let drift = -cfo * self.clock;
         if start + n_sym as u64 * n + TAPS as u64 + (drift.abs() * n_sym as f64).ceil() as u64 > self.end() {
-            return Some(None);
+            return None;
         }
-        let mut nibbles = nibs[5..].to_vec();
-        for blk in 0..blocks {
+        let sf_app = if self.ldro { self.sf - 2 } else { self.sf };
+        let (mut sig, mut noise) = (h.sig, h.noise);
+        let mut nibbles = h.nibs[5..].to_vec();
+        for blk in 0..h.blocks {
             let syms: Vec<u16> = (0..4 + cr)
                 .map(|i| {
-                    let b = demod(8 + blk * (4 + cr) + i);
-                    if self.ldro { reduced(b) } else { normal(b) }
+                    let (b, s, z) = self.symbol(start, frac, cfo, 8 + blk * (4 + cr) + i);
+                    (sig, noise) = (sig + s, noise + z);
+                    if self.ldro { reduced(b, nu) } else { gray((b + nu - 1) % nu) as u16 }
                 })
                 .collect();
             nibbles.extend(
@@ -425,13 +476,14 @@ impl Receiver {
             .zip(whitening())
             .map(|(a, w)| a ^ w)
             .collect();
-        let crc_ok = has_crc
+        let crc_ok = h
+            .has_crc
             .then(|| u16::from_le_bytes([bytes[len], bytes[len + 1]]) == payload_crc(&payload));
         let i0 = (start - self.base) as usize;
         let span = &self.buf[i0..i0 + n_sym * nu];
         let power = span.iter().map(|c| c.norm_sqr() as f64).sum::<f64>() / span.len() as f64;
         let db = |x: f64| (10.0 * x.max(1e-20).log10()) as f32;
-        Some(Some((
+        Some((
             Frame {
                 payload,
                 cr: cr as u8,
@@ -441,8 +493,13 @@ impl Receiver {
                 cfo_bins: cfo,
             },
             n_sym,
-        )))
+        ))
     }
+}
+
+/// A reduced-rate symbol (header, or payload with low data rate optimisation) from its bin.
+fn reduced(b: usize, nu: usize) -> u16 {
+    gray(((b + 1) % nu) >> 2) as u16
 }
 
 /// (bin, power, total power) of the strongest bin.
