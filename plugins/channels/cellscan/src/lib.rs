@@ -130,6 +130,8 @@ impl Front {
 struct GsmState {
     rx: gsm::GsmRx,
     stats: Stats,
+    /// FCCH bursts seen (the stats keep only the last 400, so their length stops counting).
+    bursts: usize,
     power: (f64, usize),
     sch: Option<gsm::Sch>,
     si: Option<gsm::SysInfo>,
@@ -144,6 +146,8 @@ struct LteState {
     coarse: Stats,
     exact: Stats,
     pci: Option<u16>,
+    /// Searches that found this PCI (the stats keep only the last 400).
+    found: usize,
 }
 
 enum Tech {
@@ -205,7 +209,8 @@ impl RxChannel for Channel {
                     match f {
                         gsm::Found::Fcch(f) => {
                             g.stats.push(f.offset_hz);
-                            if g.stats.len().is_multiple_of(GSM_REPORT)
+                            g.bursts += 1;
+                            if g.bursts.is_multiple_of(GSM_REPORT)
                                 && let Some((mut cell, cal)) = report("gsm", &g.stats, 300.0, freq, db(g.power.0 / g.power.1.max(1) as f64))
                             {
                                 g.power = (0.0, 0);
@@ -250,12 +255,13 @@ impl RxChannel for Channel {
                     }
                     if let Some(f) = l.rx.search(&l.buf) {
                         if l.pci != Some(f.pci) {
-                            (l.pci, l.coarse, l.exact) = (Some(f.pci), Stats::default(), Stats::default());
+                            (l.pci, l.coarse, l.exact, l.found) = (Some(f.pci), Stats::default(), Stats::default(), 0);
                         }
+                        l.found += 1;
                         l.coarse.push(f.coarse_hz);
                         l.exact.push(f.exact_hz);
                         let power = db(l.buf.iter().map(|s| s.norm_sqr() as f64).sum::<f64>() / l.buf.len() as f64);
-                        if l.exact.len().is_multiple_of(LTE_REPORT)
+                        if l.found.is_multiple_of(LTE_REPORT)
                             && let Some((mut cell, cal)) = report("lte", &Stats(lte::resolve(&l.coarse.0, &l.exact.0)), 50.0, freq, power)
                         {
                             cell["pci"] = f.pci.into();
