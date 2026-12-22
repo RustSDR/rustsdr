@@ -1018,7 +1018,7 @@ Our decoder: Sync, mode detection (A–D), equaliser, QAM demapping and Viterbi 
 Verdict: **gaps (cannot decode real air)**. Port the ES 201 980 cell maps, MLC, interleaver and SDC/FAC layouts from SDRangel `modemdrm`. Then make every Dream SourceForge recording decode as a regression test.
 
 ### rds — FM RDS
-Our decoder: `crates/sdr-dsp/src/rds.rs` decodes PI, PTY (RDS and RBDS tables), TP/TA, PS (0A/0B), AF (methods A and B), ECC country (1A), RadioText (2A/2B) with RadioText+, CT (4A), PTYN (10A), EON (14) and long PS (15A), with the full G0 character table (ported from redsea). It corrects bursts of up to 2 bits. Tests use synthetic groups and redsea's hex vectors. A live FM test exists, but no recording is stored, and TODO lists "an RDS PS name" golden IQ as missing.
+Our decoder: `crates/sdr-dsp/src/rds.rs` decodes PI, PTY (RDS and RBDS tables), TP/TA, PS (0A/0B), AF (methods A and B), ECC country (1A), RadioText (2A/2B) with RadioText+, CT (4A), PTYN (10A), EON (14) and long PS (15A), with the full G0 character table (ported from redsea). It corrects bursts of up to 2 bits; a corrected block is used only once it repeats, and a group whose B block needed correction counts only for its PI (a weak real station showed these corrections to be wrong now and then). Tests use synthetic groups and redsea's hex vectors. A live FM test exists, and `real_rds_recording` runs the FM receiver on a local recording (none stored).
 
 | Project | License (how verified) | AGPL-OK | Lang | Maintained | Has that we lack | Recordings / test vectors | Action |
 |---|---|---|---|---|---|---|---|

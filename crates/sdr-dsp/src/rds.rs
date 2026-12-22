@@ -402,6 +402,10 @@ pub struct RdsDecoder {
     rt_plus_item: Option<(bool, bool)>,
     /// The PI of the last group, so a station is only taken once two groups in a row agree.
     last_pi: Option<u16>,
+    /// Which blocks of the current group needed error correction.
+    fixed: [bool; 4],
+    /// The C and D blocks last seen after each B block: a corrected block counts once it repeats.
+    seen: BTreeMap<u16, [Option<u16>; 2]>,
 }
 
 impl RdsDecoder {
@@ -451,6 +455,7 @@ impl RdsDecoder {
                     self.left = 26;
                     self.next = (kind + 1) % 4;
                     self.group = [None; 4];
+                    self.fixed = [false; 4];
                     self.store(kind, (self.reg >> 10) as u16, s == OFFSETS[4]);
                 }
             }
@@ -470,17 +475,18 @@ impl RdsDecoder {
         let found = candidates
             .iter()
             .find(|&&o| s == OFFSETS[o])
-            .map(|&o| (self.reg >> 10, o == 4))
+            .map(|&o| (self.reg >> 10, o == 4, false))
             .or_else(|| {
                 candidates.iter().find_map(|&o| {
                     let e = self.fixes[(s ^ OFFSETS[o]) as usize];
-                    (e != 0).then_some(((self.reg ^ e) >> 10, o == 4))
+                    (e != 0).then_some(((self.reg ^ e) >> 10, o == 4, true))
                 })
             });
         match found {
-            Some((data, cp)) => {
+            Some((data, cp, fixed)) => {
                 self.bad = self.bad.saturating_sub(1);
                 self.store(kind, data as u16, cp);
+                self.fixed[kind] = fixed;
             }
             None => {
                 self.bad += 2;
@@ -512,7 +518,8 @@ impl RdsDecoder {
     }
 
     fn decode_group(&mut self) {
-        let [a, b, c, d] = self.group;
+        let [a, b, mut c, mut d] = self.group;
+        let fixed = std::mem::take(&mut self.fixed);
         let ch = &mut self.changed;
         let st = &mut self.state;
         // Noise passes the block check now and then: a group counts only when its PI is the one the
@@ -529,6 +536,18 @@ impl RdsDecoder {
             Self::set(&mut st.pi, Some(pi), ch);
         }
         let Some(b) = b else { return };
+        // A correction of a noisy block is wrong now and then: a corrected B block may name the
+        // wrong group or segment, and a corrected C or D block is only taken when it repeats.
+        if fixed[1] {
+            return;
+        }
+        let before = self.seen.insert(b, [c, d]).unwrap_or_default();
+        if fixed[2] && before[0] != c {
+            c = None;
+        }
+        if fixed[3] && before[1] != d {
+            d = None;
+        }
         let (gtype, version_b) = (b >> 12, b >> 11 & 1 == 1);
         Self::set(&mut st.tp, b >> 10 & 1 == 1, ch);
         Self::set(&mut st.pty, (b >> 5 & 31) as u8, ch);
@@ -980,6 +999,25 @@ pub(crate) mod tests {
     /// Groups from redsea's `test/components-hex.cc` (real stations), checked against the values
     /// redsea's JSON gives for them.
     #[rustfmt::skip]
+    #[test]
+    fn a_corrected_block_counts_once_it_repeats() {
+        let mut dec = RdsDecoder::new();
+        dec.last_pi = Some(0x9201);
+        let mut group = |d: u16, fixed: [bool; 4]| {
+            dec.group = [Some(0x9201), Some(0x0548), Some(0), Some(d)];
+            dec.fixed = fixed;
+            dec.decode_group();
+            dec.state.ps()[..2].to_string()
+        };
+        assert_eq!(group(u16::from_be_bytes(*b"DR"), [false; 4]), "DR");
+        // A wrong correction of the D block, then of the B block: neither changes the name.
+        assert_eq!(group(u16::from_be_bytes(*b"-Y"), [false, false, false, true]), "DR");
+        assert_eq!(group(u16::from_be_bytes(*b"XX"), [false, true, false, false]), "DR");
+        // The same corrected D block twice in a row is taken.
+        assert_eq!(group(u16::from_be_bytes(*b"P2"), [false, false, false, true]), "DR");
+        assert_eq!(group(u16::from_be_bytes(*b"P2"), [false, false, false, true]), "P2");
+    }
+
     #[test]
     fn noise_names_no_station() {
         // Minutes of random bits: blocks pass the check by chance, but no two groups agree on a PI.

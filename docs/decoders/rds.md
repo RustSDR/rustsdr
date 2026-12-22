@@ -44,6 +44,7 @@ There is no FM station scan yet. Listing every FM station with its RDS name is p
 - Tune to the centre of the station. Being 50 kHz off can stop RDS while the sound is still fine.
 - RDS needs a stronger signal than the sound. Distant stations may play without RDS.
 - Wait a few seconds: the name builds up in parts, and radio text can take longer.
+- On a weak station RustSDR shows less rather than show it wrong: a part received with bit errors is only used once it comes in the same way again, so the name, text and frequency list fill in more slowly.
 - Lower the gain if many stations show up in the wrong places: the dongle is overloaded.
 - Some small stations do not send RDS at all.
 
