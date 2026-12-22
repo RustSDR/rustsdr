@@ -296,8 +296,8 @@ mod tests {
             (alecto_frame(0x42, 215, 61), "alecto_v3", "42"),
             (conrad_frame(0x0033, 281), "conrad_pool", "0033"),
             (
-                rolling_frame(0x1234_5678, 0x0F0_0BA5, 4, false),
-                "rolling_code",
+                keeloq_frame(&hcs300_bits(0x1234_5678, 0x0F0_0BA5, 4, false, false)),
+                "keeloq",
                 "0F00BA5",
             ),
             (dooya_frame(0x0102_0304, 7, 0x11), "dooya_v4", "01020304"),

@@ -386,8 +386,9 @@ in the comparison tables. Every feature RustSDR still lacks is in TODO.md, tagge
 - The inventory has about 90 OOK families on 315/433/868 MHz (about 60 with timing detail, 30 named only),
   6 868 MHz groups and 7 2.4 GHz groups.
 - Decoded (13): ARC/Kaku tri-state, PT2262, EV1527, HT6P20, NewKaku/AC, the Bosch-type remote, Kambrook, TR009,
-  Dooya v4, Alecto V3/XT200/Fine Offset (CRC-8 0x31), the Conrad 9771 pool thermometer, and rolling-code remotes
-  as ID only (serial, button, battery; the hop stays opaque), and the Wavin AHC 8000 room thermostat as a transmission only
+  Dooya v4, Alecto V3/XT200/Fine Offset (CRC-8 0x31), the Conrad 9771 pool thermometer, and KeeLoq remotes
+  as ID only (HCS200/300/301 66-bit and HCS361/362 67-bit with its 2-bit CRC: serial, button, battery, repeat; the
+  hopping code is neither shown nor kept), and the Wavin AHC 8000 room thermostat as a transmission only
   (868.45 MHz, 9.6 kchip/s Manchester, 66-bit frame repeated, different every time). Plus about 30 tyre-sensor (TPMS) families on
   315/433 MHz, FSK or OOK, with IDs as a keyed hash.
 - Weather sensors decoded (19, `weather.rs`, ported from rtl_433): on 868 MHz FSK LaCrosse IT+ (TX29/TX35),

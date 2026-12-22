@@ -13,7 +13,7 @@
 //! V1/V2/V4/V5/1300, LaCrosse V2/V3/V4b, UPM, Mebus, the older Auriol models, Eurochron, the TFA
 //! models not in [`weather`], FineOffset WH2/WH3/WH5029, Acurite, InoValley, Marimex, Krippl, Tunex,
 //! Biowin, Biltema, WT0122, Firstline, RFTech, BL999, SL109, FT004, F007, RFXmeter, Revolt, Beurer,
-//! X2D, the 67-bit rolling-code variant, and smoke/doorbell/PIR models with no stated frame. Add
+//! X2D, and smoke/doorbell/PIR models with no stated frame. Add
 //! each when its frame is known (ideally from a capture). Weather sensors are in [`weather`].
 
 use crate::{tpms, weather};
@@ -123,11 +123,11 @@ pub static PROTOCOLS: &[Proto] = &[
         Some(alecto_v3),
     ),
     p(
-        "rolling_code",
+        "keeloq",
         &[(140, 200)],
         None,
         Pwm(400, 800),
-        Some(rolling_code),
+        Some(keeloq),
     ),
     p("wavin_ahc8000", &[(180, 640)], None, Any, Some(wavin_ahc8000)),
     p("tr009", &[(32, 32)], None, Pwm(300, 870), Some(tr009)),
@@ -695,10 +695,12 @@ fn dooya_v4(p: &[u32]) -> Option<Decoded> {
     })
 }
 
-/// Rolling-code remotes and alarm sensors (ID only): preamble of equal pulses, a long header gap,
-/// then 66 PWM bits of period 3T (T mark = 1, 2T mark = 0), LSB first: hop 32 b (encrypted, kept
-/// opaque), serial 28 b (the ID), button 4 b, battery-low 1 b, last bit 1 b.
-fn rolling_code(p: &[u32]) -> Option<Decoded> {
+/// KeeLoq code-hopping remotes (Microchip HCS encoders; gates, garages, alarms, car keys): PWM at
+/// T = 150–1000 µs (1 = T mark + 2T gap, 0 = 2T mark + T gap), a preamble of T/T pairs, a 10 T header
+/// gap, then the bits LSB first: 32-bit hopping code, 28-bit serial, buttons S3 S0 S1 S2, battery low,
+/// then either the repeat flag (HCS200/300/301, 66 bits) or a 2-bit CRC (HCS361/362, 67 bits). Only the
+/// fixed part is shown: the hopping code is encrypted and stays unread and unstored.
+fn keeloq(p: &[u32]) -> Option<Decoded> {
     let t = median(p[..16].to_vec());
     if !(150..=1000).contains(&t) {
         return None;
@@ -708,33 +710,52 @@ fn rolling_code(p: &[u32]) -> Option<Decoded> {
     if h < 15 || p[..h].iter().any(|&x| x.abs_diff(t) * 2 > t) || p.len() < h + 1 + 132 {
         return None;
     }
-    let data = &p[h + 1..h + 1 + 132];
+    let data = &p[h + 1..];
     // Within ±40 % of n·T.
     let near = |x: u32, n: u32| x.abs_diff(n * t) * 5 <= 2 * n * t;
-    let mut v: u128 = 0;
-    for (k, (m, g)) in pairs(data).enumerate() {
+    let mut bits = Vec::new();
+    for (k, (m, g)) in pairs(data).take(67).enumerate() {
         let one = if near(m, 1) {
             true
         } else if near(m, 2) {
             false
         } else {
-            return None;
+            break;
         };
+        // The last bit's gap is the pause before the next frame.
         if k < 65 && !near(g, if one { 2 } else { 1 }) {
             return None;
         }
-        v |= (one as u128) << k;
+        bits.push(one);
     }
-    let hop = (v & 0xFFFF_FFFF) as u32;
-    let serial = ((v >> 32) & 0x0FFF_FFFF) as u32;
-    let button = ((v >> 60) & 0xF) as u8;
-    let battery_low = (v >> 64) & 1 == 1;
-    Some(
-        Decoded::new("rolling_code", format!("{serial:07X}"))
-            .channel(button)
-            .value("battery_low", json!(battery_low))
-            .value("hop", json!(format!("{hop:08X}"))),
-    )
+    let v = bits.iter().take(64).enumerate().fold(0u64, |v, (k, &b)| v | (b as u64) << k);
+    let model = match bits.len() {
+        67 if hcs_crc(&bits[..65]) == [bits[65], bits[66]] => "HCS361/362",
+        66 | 67 => "HCS200/300/301",
+        _ => return None,
+    };
+    let serial = (v >> 32) & 0x0FFF_FFFF;
+    // Bits 60–63 are S3, S0, S1, S2: as the button number S3 S2 S1 S0.
+    let (s3, s0, s1, s2) = (v >> 60 & 1, v >> 61 & 1, v >> 62 & 1, v >> 63 & 1);
+    let button = s3 << 3 | s2 << 2 | s1 << 1 | s0;
+    let mut d = Decoded::new("keeloq", format!("{serial:07X}"))
+        .channel(button)
+        .value("model", json!(model))
+        .value("battery_low", json!(bits[64]));
+    if model == "HCS200/300/301" {
+        d = d.value("repeat", json!(bits[65]));
+    }
+    // All four buttons at once puts the remote in learn mode.
+    Some(if button == 0xF { d.cmd("learn") } else { d })
+}
+
+/// The HCS361/362 2-bit CRC over the first 65 bits, as [CRC0, CRC1].
+fn hcs_crc(bits: &[bool]) -> [bool; 2] {
+    let (mut c0, mut c1) = (false, false);
+    for &d in bits {
+        (c0, c1) = (c0 ^ d ^ c1, c0 ^ d);
+    }
+    [c0, c1]
 }
 
 /// Wavin AHC 8000 wireless room thermostat (868.45 MHz FSK, ±20 kHz; from captures of one): 9.6 kchip/s
@@ -897,27 +918,25 @@ pub mod synth {
         p
     }
 
-    pub fn rolling_frame(hop: u32, serial: u32, button: u8, battery_low: bool) -> Vec<u32> {
+    /// A KeeLoq frame: `bits` (LSB first) after the preamble and header, T = 400 µs.
+    pub fn keeloq_frame(bits: &[bool]) -> Vec<u32> {
         let t = 400;
         let mut p = Vec::new();
         for _ in 0..11 {
             p.extend([t, t]);
         }
         p.extend([t, 10 * t]);
-        let v: u128 = hop as u128
-            | (serial as u128) << 32
-            | (button as u128) << 60
-            | (battery_low as u128) << 64
-            | 1 << 65;
-        for k in 0..66 {
-            p.extend(if (v >> k) & 1 == 1 {
-                [t, 2 * t]
-            } else {
-                [2 * t, t]
-            });
+        for &b in bits {
+            p.extend(if b { [t, 2 * t] } else { [2 * t, t] });
         }
         *p.last_mut().unwrap() = 39 * t;
         p
+    }
+
+    /// The 66 bits of an HCS200/300/301 frame.
+    pub fn hcs300_bits(hop: u32, serial: u32, buttons: u8, battery_low: bool, repeat: bool) -> Vec<bool> {
+        let v: u128 = hop as u128 | (serial as u128) << 32 | (buttons as u128) << 60 | (battery_low as u128) << 64 | (repeat as u128) << 65;
+        (0..66).map(|k| v >> k & 1 == 1).collect()
     }
 }
 
@@ -1125,16 +1144,24 @@ pub mod tests {
     }
 
     #[test]
-    fn rolling_code_id_only() {
-        let d = dec(&rolling_frame(0xCAFE_F00D, 0x0AB_CDEF, 0x2, true));
-        assert_eq!(
-            (d.protocol, d.id.as_str(), d.channel.as_deref()),
-            ("rolling_code", "0ABCDEF", Some("2"))
-        );
-        assert_eq!(
-            (d.values["battery_low"].as_bool(), d.values["hop"].as_str()),
-            (Some(true), Some("CAFEF00D"))
-        );
+    fn keeloq_fixed_part_only() {
+        // Bits 60–63 = S3 S0 S1 S2: 0b0010 is S0, button 1.
+        let d = dec(&keeloq_frame(&hcs300_bits(0xCAFE_F00D, 0x0AB_CDEF, 0b0010, true, false)));
+        assert_eq!((d.protocol, d.id.as_str(), d.channel.as_deref(), d.cmd.as_deref()), ("keeloq", "0ABCDEF", Some("1"), None));
+        assert_eq!((d.values["model"].as_str(), d.values["battery_low"].as_bool(), d.values["repeat"].as_bool()), (Some("HCS200/300/301"), Some(true), Some(false)));
+        assert!(!d.values.values().any(|v| v.as_str().is_some_and(|s| s.contains("CAFEF00D"))), "the hopping code is never shown");
+        // S3 alone is button 8; all four is learn mode.
+        assert_eq!(dec(&keeloq_frame(&hcs300_bits(1, 2, 0b0001, false, true))).channel.as_deref(), Some("8"));
+        assert_eq!(dec(&keeloq_frame(&hcs300_bits(1, 2, 0b1111, false, false))).cmd.as_deref(), Some("learn"));
+        // HCS361: 65 bits + CRC0, CRC1; a wrong CRC falls back to the 66-bit reading of its first bits.
+        let mut b = hcs300_bits(0x1234_5678, 0x765_4321, 0b0100, false, false)[..65].to_vec();
+        b.extend(hcs_crc(&b));
+        let d = dec(&keeloq_frame(&b));
+        assert_eq!((d.id.as_str(), d.channel.as_deref(), d.values["model"].as_str()), ("7654321", Some("2"), Some("HCS361/362")));
+        assert!(d.values.get("repeat").is_none());
+        let n = b.len();
+        b[n - 1] = !b[n - 1];
+        assert_eq!(dec(&keeloq_frame(&b)).values["model"].as_str(), Some("HCS200/300/301"));
     }
 
     #[test]
