@@ -353,6 +353,8 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) js8: crate::ui::js8inbox::Js8Inbox,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) js8api: Option<crate::ui::js8call::Api>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nmea: crate::ui::nmea::NmeaOut,
     /// Why the last decode could not be written to the daily log.
     #[cfg(not(target_arch = "wasm32"))]
@@ -548,6 +550,8 @@ impl App {
             tx: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             js8: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            js8api: None,
             #[cfg(not(target_arch = "wasm32"))]
             nmea: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1221,6 +1225,7 @@ impl App {
                 if matches!(
                     p.kind.as_str(),
                     "js8"
+                        | "js8_status"
                         | "ism"
                         | "ism_raw"
                         | "aprs"
@@ -3396,6 +3401,9 @@ pub(crate) struct Prefs {
     /// AIS forwarding to a chart plotter.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nmea: crate::ui::nmea::NmeaPrefs,
+    /// JS8Call's filters and API.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) js8: crate::ui::js8call::Js8Prefs,
     /// The Monitor's overnight watch list.
     pub(crate) watch: crate::ui::watch::WatchPrefs,
     /// The Monitor's band, range and signals that count, as last used.
@@ -3561,6 +3569,8 @@ impl eframe::App for App {
         self.poll_rigctl();
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_mcp();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_js8_api();
         #[cfg(not(target_arch = "wasm32"))]
         self.drones_poll();
         self.handle_files(&ctx);

@@ -1,7 +1,9 @@
 //! JS8 receiver channel. USB-demodulates its slice (tone offsets 0 … 3.2 kHz above the channel
 //! centre), resamples to 12 kHz, cuts the audio into UTC-aligned periods of the chosen submode and
 //! decodes each period when it ends. Emits one `js8` event per message:
-//! `{text, from, to, cmd, num, grid, snr, freq_hz, dt, submode, utc, last, record}` (see [`event`]).
+//! `{text, from, to, cmd, num, grid, snr, freq_hz, dt, submode, utc, last, record}` (see [`event`]),
+//! and a `js8_status` event `{receiving: [{from, to, freq_hz}]}` whenever the set of directed
+//! messages still arriving changes.
 
 use js8::decode::{Options, RATE};
 use js8::{Decoded, Kind, Message, Reassembler, Submode};
@@ -83,6 +85,8 @@ pub struct Js8 {
     /// Frames decoded in the last two minutes (period UTC, frame): the header frame of a message
     /// that completes later is looked up here.
     recent: Vec<(f64, Decoded)>,
+    /// Directed messages still arriving, as last reported.
+    receiving: Vec<(String, String, f64)>,
     #[cfg(not(target_arch = "wasm32"))]
     done: (std::sync::mpsc::Sender<Batch>, std::sync::mpsc::Receiver<Batch>),
     /// Periods waiting for this channel's decoder thread: one thread, so they decode in order
@@ -103,6 +107,7 @@ impl Js8 {
         Ok(Self {
             reasm: Reassembler::new(settings.submode),
             recent: Vec::new(),
+            receiving: Vec::new(),
             settings,
             input_rate,
             clock,
@@ -174,6 +179,12 @@ impl Js8 {
             for m in self.reasm.push(&d.frame, d.freq_hz, utc) {
                 out.events.push(event(&m, self.header(&m).or(Some(&d)), utc));
             }
+        }
+        let receiving = self.reasm.receiving();
+        if receiving != self.receiving {
+            let list: Vec<Value> = receiving.iter().map(|(from, to, f)| serde_json::json!({ "from": from, "to": to, "freq_hz": f })).collect();
+            out.events.push(PluginEvent { source: 0, kind: "js8_status".into(), payload: serde_json::json!({ "receiving": list }) });
+            self.receiving = receiving;
         }
     }
 
@@ -337,15 +348,20 @@ mod tests {
             ch.process(block, &mut out);
         }
         for _ in 0..600 {
-            if !out.events.is_empty() {
+            if out.events.iter().any(|e| e.kind == "js8") {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
             ch.process(&[], &mut out);
         }
-        assert_eq!(out.events.len(), 1, "{:?}", out.events);
-        let p = &out.events[0].payload;
-        assert_eq!(out.events[0].kind, "js8");
+        // While the second frame was due the message was being received; then it was not.
+        let status: Vec<&Value> = out.events.iter().filter(|e| e.kind == "js8_status").map(|e| &e.payload["receiving"]).collect();
+        assert_eq!(status.len(), 2, "{:?}", out.events);
+        assert_eq!((status[0][0]["from"].as_str(), status[0][0]["to"].as_str()), (Some("K1ABC"), Some("W9XYZ")));
+        assert_eq!(status[1].as_array().map(Vec::len), Some(0));
+        let js8: Vec<_> = out.events.iter().filter(|e| e.kind == "js8").collect();
+        assert_eq!(js8.len(), 1, "{:?}", out.events);
+        let p = &js8[0].payload;
         assert_eq!((p["from"].as_str(), p["to"].as_str(), p["cmd"].as_str(), p["text"].as_str()), (Some("K1ABC"), Some("W9XYZ"), Some("MSG"), Some("HELLO THERE")));
         assert_eq!(p["submode"], "JS8 40");
         assert!((p["freq_hz"].as_f64().unwrap() - 1_500.0).abs() < 2.0, "{p}");

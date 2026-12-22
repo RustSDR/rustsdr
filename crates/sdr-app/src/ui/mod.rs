@@ -55,6 +55,8 @@ pub mod sigid;
 pub mod gnss;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod js8inbox;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod js8call;
 pub mod pattern;
 pub mod sonde;
 pub mod tetra;

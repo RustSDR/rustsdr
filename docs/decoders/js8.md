@@ -28,6 +28,16 @@ Expect a few stations at a time, not the dozens you see on FT8.
 
 At the end of each 15-second period, every message decoded in that period appears in the list: time, signal-to-noise ratio, audio offset, sender, recipient and text. Grid squares (rough locations) are shown when a station sends one. Licensed amateurs who have set up transmitting (Settings › Transmit) get a compose box above the list; click a station to reply to it. A message goes out only when you click **Send** or one of the ready-made message buttons; pressing Enter does not send. Without CAT control (VOX), you first tick *My rig's dial is on …* once per session, and again when the dial changes. AI assistants (MCP) can only put a message in the box; you still click Send.
 
+As in JS8Call, the audio offset cannot go below 500 Hz, and transmitting waits while a directed message to you is still arriving. Under the inbox, **Undirected text only near …** hides text not addressed to anyone unless it is within ±10 Hz of your offset, and the **Decode** range drops everything outside the audio offsets you set (0–3200 Hz, the whole passband, by default).
+
+## JS8Call API
+
+Programs written for JS8Call can read what RustSDR hears: turn on Settings › Network › *Serve the JS8Call API on port 2242* (off by default). It speaks JS8Call's API, one JSON object `{"type", "value", "params"}` per line, over TCP on 127.0.0.1:2242 and by UDP to 127.0.0.1:2242, this computer only.
+
+- Sent on its own: `RX.ACTIVITY`, `RX.DIRECTED`, `RX.SPOT`, `STATION.CALLSIGN`, `RIG.FREQ`, and `PING` every 15 s.
+- Answered (with the request's `_ID`): `STATION.GET_CALLSIGN`, `STATION.GET_GRID`, `RIG.GET_FREQ`, `RX.GET_TEXT`, `RX.GET_CALL_ACTIVITY`, `RX.GET_BAND_ACTIVITY`, `MODE.GET_SPEED`.
+- `TX.SEND_MESSAGE` only puts the text in the transmit box, when transmitting is set up; nothing goes out until you click Send. Other requests (setting the frequency, grid, speed or station info, inbox commands) are ignored.
+
 ## Inbox
 
 With your callsign set (Settings › Transmit), the **📥 Inbox** above the list collects what is meant for you:

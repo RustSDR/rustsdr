@@ -49,6 +49,7 @@ impl App {
 
     /// Starts or stops the servers to match the preferences. Errors are shown and the switch turned off.
     pub(crate) fn apply_network(&mut self) {
+        self.apply_js8_api();
         let want = self.prefs.net.clone();
         match (&self.rigctl, want.rigctl) {
             (None, true) => {
@@ -207,6 +208,15 @@ impl App {
                     .small()
                     .color(theme::GOOD),
             );
+        }
+
+        theme::section(ui, "JS8Call API");
+        changed |= ui
+            .checkbox(&mut self.prefs.js8.api, format!("Serve the JS8Call API on port {}", super::js8call::PORT))
+            .on_hover_text("For programs written for JS8Call: JSON messages over TCP on 127.0.0.1:2242 and by UDP to 127.0.0.1:2242, this computer only. They get what the JS8 decoder hears (RX.ACTIVITY, RX.DIRECTED, RX.SPOT) and can ask for your callsign, grid, frequency, band and call activity. A TX.SEND_MESSAGE only puts the text in the transmit box: nothing goes out until you press Send.")
+            .changed();
+        if self.js8api.is_some() {
+            ui.label(RichText::new(format!("Listening on 127.0.0.1:{} (this computer only)", super::js8call::PORT)).small().color(theme::GOOD));
         }
 
         theme::section(ui, "Share this radio (rtl_tcp)");

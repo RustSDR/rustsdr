@@ -17,6 +17,8 @@ pub(crate) struct Js8Inbox {
     loaded: bool,
     /// Tests: where to keep the inbox instead of the user's storage.
     file: Option<(Store, String)>,
+    /// Who the directed messages still arriving are for (the decoder's `js8_status`).
+    pub(crate) receiving: Vec<String>,
 }
 
 /// `HH:MM:SS` of a UTC time in seconds.

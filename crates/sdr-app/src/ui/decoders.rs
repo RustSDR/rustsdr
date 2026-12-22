@@ -931,6 +931,8 @@ impl App {
         st.vfo = None;
         st.unmuted = false;
         st.extra_pending = 0;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.js8.receiving.clear();
         for id in st.channel.take().into_iter().chain(std::mem::take(&mut st.extra)) {
             self.rig.engine.send(Command::RemoveChannel { id });
         }
@@ -978,6 +980,16 @@ impl App {
             self.keys_heard(kind, &p);
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if kind == "js8_status" {
+            self.js8.receiving = p["receiving"].as_array().into_iter().flatten().filter_map(|r| r["to"].as_str().map(str::to_string)).collect();
+            return;
+        }
+        // Outside the decode band limit: dropped.
+        #[cfg(not(target_arch = "wasm32"))]
+        if kind == "js8" && !self.js8_filter(&p) {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if kind == "js8" {
             self.js8_heard(&p);
         }
@@ -987,6 +999,10 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.log_decoded(kind, &p);
+        #[cfg(not(target_arch = "wasm32"))]
+        if kind == "js8" && !crate::ui::js8call::rx_shown(&p, self.prefs.js8.rx_filter, self.prefs.tx.offset_hz) {
+            return;
+        }
         let now = self.now;
         let st = &mut self.rig.dec;
         match kind {
@@ -2141,6 +2157,8 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if id == "js8" {
             self.js8_inbox_ui(ui);
+            self.js8_filters_ui(ui);
+            ui.separator();
         }
         let now = self.now;
         let ago = |t: f64| clock(now, t);

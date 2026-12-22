@@ -1077,6 +1077,18 @@ impl Reassembler {
         out
     }
 
+    /// Directed messages still arriving (header heard, last frame not yet): (from, to, audio
+    /// offset). JS8Call holds its own transmission while one of these is for its station.
+    pub fn receiving(&self) -> Vec<(String, String, f64)> {
+        self.buffers
+            .iter()
+            .filter_map(|b| {
+                let m = b.cmd.as_ref()?;
+                Some((m.from.clone().unwrap_or_default(), m.to.clone().unwrap_or_default(), b.freq_hz))
+            })
+            .collect()
+    }
+
     /// Closes buffers that have been quiet for 60 s as if their last frame had arrived.
     pub fn expire(&mut self, now_s: f64) -> Vec<Message> {
         let (old, keep) = std::mem::take(&mut self.buffers)
@@ -1315,16 +1327,14 @@ mod tests {
             }
             out
         };
-        let out = feed(
-            &build_frames(
-                "W9XYZ MSG HELLO THERE",
-                "K1ABC",
-                "FN42",
-                None,
-                Submode::Turbo,
-            ),
-            Submode::Turbo,
-        );
+        let frames = build_frames("W9XYZ MSG HELLO THERE", "K1ABC", "FN42", None, Submode::Turbo);
+        // Between the header frame and the last one the message counts as being received.
+        let mut r = Reassembler::new(Submode::Turbo);
+        assert!(r.push(&frames[0], 1500.0, 0.0).is_empty());
+        assert_eq!(r.receiving(), [("K1ABC".to_string(), "W9XYZ".to_string(), 1500.0)]);
+        assert_eq!(r.push(&frames[1], 1501.0, 6.0).len(), 1);
+        assert!(r.receiving().is_empty());
+        let out = feed(&frames, Submode::Turbo);
         assert_eq!(out.len(), 1);
         let m = &out[0];
         assert_eq!(

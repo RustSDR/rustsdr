@@ -3,6 +3,7 @@
 //! Every send goes through `sdr_rig::transmit::run`, which refuses anything `sdr_core::tx::check`
 //! does not allow; this file only greys out what would be refused.
 
+use super::js8call::MIN_TX_OFFSET_HZ;
 use super::settings::SettingsTab;
 use super::theme;
 use crate::app::{App, fmt_hz};
@@ -146,6 +147,15 @@ impl App {
         let band = transmit::check(&self.operator(), dial, self.prefs.tx.offset_hz, mode.bandwidth())?;
         if self.prefs.tx.vox && self.tx.vox_dial != Some(dial) {
             return Err(format!("with VOX, tick that your rig's dial is on {}", fmt_hz(dial)));
+        }
+        // JS8Call's own holds.
+        if let Mode::Js8(_) = mode {
+            if self.prefs.tx.offset_hz < MIN_TX_OFFSET_HZ {
+                return Err(format!("JS8 does not transmit below {MIN_TX_OFFSET_HZ:.0} Hz audio offset"));
+            }
+            if self.js8_receiving_for_me() {
+                return Err("a message to you is still arriving".into());
+            }
         }
         Ok(band)
     }
@@ -305,8 +315,10 @@ impl App {
                     self.tx.vox_dial = on.then_some(dial);
                 }
             }
-            ui.add(egui::DragValue::new(&mut self.prefs.tx.offset_hz).range(200.0..=2800.0).speed(10.0).prefix("audio ").suffix(" Hz"))
-                .on_hover_text("Where in the passband your signal goes. Pick a quiet spot in the waterfall.");
+            // JS8Call never transmits below 500 Hz.
+            let lowest = if let Mode::Js8(_) = mode { MIN_TX_OFFSET_HZ } else { 200.0 };
+            ui.add(egui::DragValue::new(&mut self.prefs.tx.offset_hz).range(lowest..=2800.0).speed(10.0).prefix("audio ").suffix(" Hz"))
+                .on_hover_text(format!("Where in the passband your signal goes. Pick a quiet spot in the waterfall. Not below {lowest:.0} Hz{}.", if lowest > 200.0 { ", as in JS8Call" } else { "" }));
             if let Mode::Js8(_) = mode {
                 egui::ComboBox::from_id_salt("js8speed")
                     .selected_text(self.prefs.tx.js8_speed.name())
