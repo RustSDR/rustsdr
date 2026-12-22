@@ -22,8 +22,11 @@ pub struct RemoteArgs {
 
 #[derive(clap::Subcommand)]
 enum Action {
-    /// Show what the receiver is doing.
-    State,
+    /// Show what the receiver is doing (`--json`: the raw state).
+    State {
+        #[arg(long)]
+        json: bool,
+    },
     /// Tune the channel to a frequency (the receiver follows if it is out of view).
     Tune { #[arg(value_parser = parse_hz)] freq: f64 },
     /// Move the receiver's centre frequency.
@@ -44,6 +47,32 @@ enum Action {
     Send { json: String },
 }
 
+/// The state in a few lines: the radio, then one line per channel.
+fn summary(s: &Value) -> String {
+    let hz = |v: &Value| v.as_f64().map_or("?".into(), sdr_core::format_hz);
+    let radio = s["device"]["label"].as_str().unwrap_or("no radio");
+    let mut out = format!(
+        "{radio}: {}, {}/s, {}{}",
+        hz(&s["frequency_hz"]),
+        hz(&s["sample_rate"]).replace("Hz", "S"),
+        if s["running"] == true { "running" } else { "stopped" },
+        if s["read_only"] == true { " (read-only)" } else { "" },
+    );
+    for c in s["channels"].as_array().into_iter().flatten() {
+        let set = &c["settings"];
+        let squelch = set["squelch_db"].as_f64().map_or("off".into(), |d| format!("{d:.0} dBFS"));
+        out += &format!(
+            "\nchannel {}: {} {} {} wide, volume {:.1}, squelch {squelch}",
+            c["id"],
+            hz(&c["frequency_hz"]),
+            set["mode"].as_str().unwrap_or("?"),
+            hz(&set["bandwidth_hz"]),
+            set["volume"].as_f64().unwrap_or(0.0),
+        );
+    }
+    out
+}
+
 pub fn run(a: RemoteArgs) -> Result<(), String> {
     let state = || -> Result<Value, String> { serde_json::from_str(&request(&a, "GET", "/api/state", "")?).map_err(|e| e.to_string()) };
     let channel_settings = || -> Result<(f64, Value), String> {
@@ -60,8 +89,9 @@ pub fn run(a: RemoteArgs) -> Result<(), String> {
         Ok(json!({ "SetChannelSettings": { "id": a.channel, "settings": settings } }))
     };
     let cmd = match &a.action {
-        Action::State => {
-            println!("{}", serde_json::to_string_pretty(&state()?).unwrap());
+        Action::State { json } => {
+            let s = state()?;
+            println!("{}", if *json { serde_json::to_string_pretty(&s).unwrap() } else { summary(&s) });
             return Ok(());
         }
         Action::Tune { freq } => {
@@ -119,4 +149,22 @@ fn request(a: &RemoteArgs, method: &str, path: &str, body: &str) -> Result<Strin
         return Err(format!("server said {status}: {}", body.trim()));
     }
     Ok(body.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_summary() {
+        let s = json!({
+            "device": { "driver": "demo", "id": "", "label": "Demo radio" },
+            "frequency_hz": 100e6, "sample_rate": 2.048e6, "running": true, "read_only": false,
+            "channels": [{ "id": 1, "frequency_hz": 100.1e6, "settings": { "mode": "Wfm", "bandwidth_hz": 200e3, "volume": 1.0, "squelch_db": null } }],
+        });
+        assert_eq!(
+            summary(&s),
+            "Demo radio: 100 MHz, 2.048 MS/s, running\nchannel 1: 100.1 MHz Wfm 200 kHz wide, volume 1.0, squelch off"
+        );
+    }
 }
