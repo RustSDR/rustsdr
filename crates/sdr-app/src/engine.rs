@@ -349,12 +349,26 @@ impl Loans {
                 }
             }
             c if self.lent() => {
-                // Only the latest tuning counts (a rigctl client during an overnight sweep).
-                // shortcut: a partial SetDeviceSettings replaces an earlier one with other keys; merge them if a sender ever sends partial settings while lent.
-                if matches!(c, Command::SetFrequency { .. } | Command::SetSampleRate { .. } | Command::SetDeviceSettings(_)) {
-                    let kind = std::mem::discriminant(&c);
-                    self.queued.retain(|q| std::mem::discriminant(q) != kind);
-                }
+                // Only the latest tuning counts (a rigctl client during an overnight sweep); device
+                // settings merge key by key, the newest value winning.
+                let c = match c {
+                    Command::SetDeviceSettings(serde_json::Value::Object(mut new)) => {
+                        if let Some(i) = self.queued.iter().position(|q| matches!(q, Command::SetDeviceSettings(_)))
+                            && let Command::SetDeviceSettings(serde_json::Value::Object(mut old)) = self.queued.remove(i)
+                        {
+                            old.append(&mut new);
+                            new = old;
+                        }
+                        Command::SetDeviceSettings(serde_json::Value::Object(new))
+                    }
+                    c => {
+                        if matches!(c, Command::SetFrequency { .. } | Command::SetSampleRate { .. }) {
+                            let kind = std::mem::discriminant(&c);
+                            self.queued.retain(|q| std::mem::discriminant(q) != kind);
+                        }
+                        c
+                    }
+                };
                 self.queued.push(c);
             }
             c => engine.handle(c),
@@ -517,6 +531,15 @@ mod tests {
         l.cmd(&mut e, Command::SetRunning(true));
         l.cmd(&mut e, Command::SetFrequency { hz: 99e6 });
         assert_eq!(l.queued, [Command::SetRunning(true), Command::SetFrequency { hz: 99e6 }]);
+    }
+
+    #[test]
+    fn device_settings_sent_while_lent_merge() {
+        let (mut l, mut e) = (Loans::new(), engine());
+        let _dev = borrow(&mut l, &mut e).try_recv().unwrap();
+        l.cmd(&mut e, Command::SetDeviceSettings(serde_json::json!({ "gain_db": 20, "ppm": 3 })));
+        l.cmd(&mut e, Command::SetDeviceSettings(serde_json::json!({ "gain_db": 30, "bias_tee": true })));
+        assert_eq!(l.queued, [Command::SetDeviceSettings(serde_json::json!({ "gain_db": 30, "ppm": 3, "bias_tee": true }))]);
     }
 
     #[test]

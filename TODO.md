@@ -103,7 +103,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] TEMPEST "Try them all": run the test on each suggested frequency in turn; needs a queue in the emissions test runner that waits for each retune to settle.
 - [ ] Monitor Rings: "rising" per channel (today only channels in the live watch can rise; logged signals never do).
 - [ ] 📶 Monitor settings are not saved between runs: band, range and "Signals that count" start from the default (the overnight watch list is saved).
-- [ ] Only the newest SetDeviceSettings is kept while the radio is lent: a partial one drops an earlier one with other keys (`shortcut:` in engine.rs).
 - [ ] Trunk following runs only for the front radio tab.
 - [ ] Conversation hunter: one radio sweeps a wide span and logs bursts above the noise floor; a second radio (or a receiver on the same one) jumps to each active frequency and stays while the squelch is open. Constant carriers ignored. Activity list, lockouts.
 - [ ] Activity monitor: "busier than usual" trends, the week grid, 1 s rows on disk (planned: 1 s 7 days, 1 min 90 days, 1 h for ever); a gap before a transmission ends; a busiest list; webhook and desktop notifications; short IQ/audio snippets of new activity with click-to-listen; a zoomable 1 s timeline; Parquet export; a second radio sweeping while the first listens.
@@ -189,10 +188,10 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL and aero so far. Wire up the openly licensed recordings listed in testdata/README.md (STD-C, VDL2, DSC, SARSAT, ISM, APT, DAB); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (165 in code)
+### Debt: `shortcut:` comments (164 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 25, many `[U]` vendor layouts to check against real captures.
-- [ ] `crates/sdr-app` (UI): 23.
+- [ ] `crates/sdr-app` (UI): 22.
 - [ ] `plugins/channels/tetra`: 6 (ETSI clauses still to confirm).
 - [ ] `crates/sdr-session`: 10.
 - [ ] `plugins/channels/gnss`: 6.
