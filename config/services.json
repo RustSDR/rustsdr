@@ -863,7 +863,7 @@
   "width_hz": [1000.0, 500000.0],
   "modulation": "2FSK",
   "listen": {"mode": "Am", "bandwidth_hz": 240000.0},
-  "decode": [{"id": "ism"}]
+  "decode": [{"id": "ism"}, {"id": "badger_orion", "mode": "Nfm", "bandwidth_hz": 400000.0}]
  },
  {
   "id": "wireless_audio_863",

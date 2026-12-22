@@ -10,8 +10,9 @@
 //! words. Encrypted frames (Elster class 0x56, Gridstream CI 0x52) show the addresses and
 //! `encrypted` only.
 //!
-//! shortcut: the ORION Endpoint GIF2020 (5 µs a bit) is too fast for the front end; IDM and NetIDM
-//! frames cannot be told apart, so both show the IDM fields; Arad digests with bit errors are
+//! shortcut: the ORION Endpoint GIF2020 (5 µs a bit) is too fast for the front end (the packet
+//! channel `badger_orion` reads it); IDM and NetIDM frames cannot be told apart, so both show the
+//! IDM fields; Arad digests with bit errors are
 //! rejected, not repaired; Elster neighbour tables and hour counters, the Gridstream WAN fields and
 //! the IDM interval lists are left out. Silver Spring mesh frames are not decoded (their scrambler
 //! seed would have to be searched).

@@ -139,6 +139,26 @@
   ]
  },
  {
+  "decoder": "badger_orion",
+  "bands": [
+   {
+    "label": "904.56 MHz · lowest channel",
+    "hz": 904560000,
+    "about": "First of the 50 hopping channels, 400 kHz apart"
+   },
+   {
+    "label": "914.56 MHz · middle channel",
+    "hz": 914560000,
+    "about": "Channel 26 of 50"
+   },
+   {
+    "label": "924.56 MHz · highest channel",
+    "hz": 924560000,
+    "about": "Last of the 50 hopping channels"
+   }
+  ]
+ },
+ {
   "decoder": "ble_adv",
   "bands": [
    {

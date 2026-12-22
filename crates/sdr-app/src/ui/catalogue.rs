@@ -166,7 +166,7 @@ impl Card {
             "aprs" | "ft8" | "wspr" | "js8" | "rtty" | "psk" | "cw" | "sstv" => "Amateur radio",
             "digital" | "tetra" | "dect" => "Digital voice",
             "dab" | "dvbt" | "drm" | "atv" => "Broadcast and TV",
-            "ism" | "zwave" | "wmbus" | "zigbee" | "ble_adv" | "nrf24" | "ant" | "lora" => "Smart home, meters and mesh radio",
+            "ism" | "zwave" | "wmbus" | "zigbee" | "ble_adv" | "nrf24" | "ant" | "badger_orion" | "lora" => "Smart home, meters and mesh radio",
             "wxsat" | "cubesat" | "sonde" | "gnss" => "Weather and satellites",
             "pager" | "tones" => "Pagers and tones",
             "remote_id" => "Drones",

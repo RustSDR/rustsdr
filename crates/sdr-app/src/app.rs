@@ -1277,6 +1277,7 @@ impl App {
                         | "zigbee"
                         | "nrf24"
                         | "ant"
+                        | "badger_orion"
                         | "dect_base"
                         | "dect_occupancy"
                         | "dab_ensemble"

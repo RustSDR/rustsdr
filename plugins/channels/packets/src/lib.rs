@@ -6,6 +6,7 @@
 //! - `zigbee`: IEEE 802.15.4 2.4 GHz O-QPSK with Zigbee NWK/APS headers.
 //! - `nrf24`: nRF24L01+ (Enhanced) ShockBurst links at 250 kbit/s, 1 or 2 Mbit/s; MySensors values.
 //! - `ant`: ANT / ANT+ sports sensors (1 Mbit/s GFSK, 2457 MHz).
+//! - `badger_orion`: Badger Meter ORION Endpoint GIF2020 water meters (902–928 MHz, 200 kbit/s FSK).
 //! - `remote_id`: drone Remote ID (ASTM F3411) in BLE adverts; the `ble_adv` receiver reporting
 //!   only `remote_id` events (`ble_adv` sends them too, next to its own).
 //!
@@ -29,6 +30,7 @@ mod ble_sensors_b;
 mod ble_sensors_c;
 mod ble_sensors_d;
 pub mod nrf24;
+pub mod orion;
 pub mod phy;
 pub mod wmbus;
 pub mod zigbee;
@@ -49,6 +51,7 @@ pub fn register(reg: &mut Registry) {
         Proto::RemoteId,
         Proto::Nrf24,
         Proto::Ant,
+        Proto::Orion,
     ] {
         reg.add_rx_channel(Plugin(p));
     }
@@ -63,6 +66,7 @@ enum Proto {
     RemoteId,
     Nrf24,
     Ant,
+    Orion,
 }
 
 struct Plugin(Proto);
@@ -97,6 +101,11 @@ impl RxChannelPlugin for Plugin {
             ),
             Proto::Nrf24 => ("nrf24", "nRF24L01+ links (2.4 GHz)", nrf24::MIN_RATE),
             Proto::Ant => ("ant", "ANT / ANT+ sports sensors (2457 MHz)", ant::MIN_RATE),
+            Proto::Orion => (
+                "badger_orion",
+                "Badger ORION Endpoint water meters (904–925 MHz, 200 kbit/s)",
+                orion::MIN_RATE,
+            ),
         };
         ChannelDescriptor {
             id,
@@ -133,6 +142,7 @@ impl RxChannelPlugin for Plugin {
             Proto::RemoteId => Box::new(ble::Rx::remote_id(rate)),
             Proto::Nrf24 => Box::new(nrf24::Rx::with_settings(rate, &settings)?),
             Proto::Ant => Box::new(ant::Rx::new(rate)),
+            Proto::Orion => Box::new(orion::Rx::new(rate)),
         })
     }
 }
@@ -190,7 +200,7 @@ mod tests {
     fn conformance() {
         let mut reg = Registry::default();
         register(&mut reg);
-        assert_eq!(reg.rx_channels().len(), 7);
+        assert_eq!(reg.rx_channels().len(), 8);
         for p in reg.rx_channels() {
             sdr_plugin_api::test_rx_channel(p.as_ref());
         }
