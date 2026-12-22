@@ -799,13 +799,17 @@ impl App {
             return;
         }
         let off = hz - self.rig.center_hz;
-        if off.abs() < self.rig.rate / 2.0 {
+        let hardware = self.rig.device.as_ref().is_some_and(|d| d.driver != "file");
+        // Out of view or in its outer tenth: bring it to the middle (a step inside the view stays put).
+        let recentre = (off - self.rig.view.center).abs() > 0.4 * self.rig.view.span;
+        // So near the span's edge that the view cannot put it in the middle: on hardware, move the radio.
+        let at_edge = off.abs() > 7.0 / 16.0 * self.rig.rate;
+        if off.abs() < self.rig.rate / 2.0 && !(hardware && recentre && at_edge) {
             self.set_offset(id, off);
-            // Out of view or in its outer tenth: bring it to the middle (a step inside the view stays put).
-            if (off - self.rig.view.center).abs() > 0.4 * self.rig.view.span {
+            if recentre {
                 self.centre_view_on(off);
             }
-        } else if self.rig.device.as_ref().is_some_and(|d| d.driver != "file") {
+        } else if hardware {
             // Hardware: move the whole receiver and put the VFO in the middle.
             self.rig.engine.send(Command::SetFrequency { hz });
             self.set_offset(id, 0.0);
