@@ -382,7 +382,7 @@ impl App {
                         ("Flight", "Callsign, or the ICAO address when the plane has not sent one. 📍 = position known"),
                         ("Altitude", "Barometric altitude in feet"),
                         ("Speed", "Ground speed in knots"),
-                        ("Seen", "Seconds since the last message from this plane"),
+                        ("Seen", "When the last message from this plane came (local time)"),
                         ("", ""),
                     ] {
                         ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
@@ -417,7 +417,7 @@ impl App {
                         }
                         ui.label(p.a.altitude_ft.map(|a| format!("{a} ft")).unwrap_or("—".into()));
                         ui.label(p.a.speed_kt.map(|s| format!("{s:.0} kt")).unwrap_or("—".into()));
-                        ui.label(RichText::new(format!("{:.0} s", now - p.seen)).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(crate::ui::decoders::clock(now, p.seen)).color(theme::TEXT_DIM));
                         ui.horizontal(|ui| {
                             let following = map.follow.as_deref() == Some(p.a.icao.as_str());
                             let r = ui

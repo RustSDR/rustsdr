@@ -346,6 +346,8 @@ pub struct App {
     pub(crate) js8: crate::ui::js8inbox::Js8Inbox,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nmea: crate::ui::nmea::NmeaOut,
+    /// Why the last decode could not be written to the daily log.
+    pub(crate) decode_log_error: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mcp: Option<crate::ui::assistants::McpServer>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -537,6 +539,7 @@ impl App {
             js8: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             nmea: Default::default(),
+            decode_log_error: None,
             #[cfg(not(target_arch = "wasm32"))]
             mcp: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -3360,6 +3363,8 @@ pub(crate) struct Prefs {
     pub(crate) monitor: Option<crate::ui::sweep::Monitor>,
     /// ISM protocols switched off (names from `sdr_ch_ism::decoders::names`).
     pub(crate) ism_off: Vec<String>,
+    /// Every decoded message goes to a daily JSONL file (`ui::decode_log`).
+    pub(crate) decode_log: bool,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

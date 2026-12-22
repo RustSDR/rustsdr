@@ -48,10 +48,7 @@ impl App {
 
     fn tetra_rows(&mut self, ui: &mut egui::Ui, goto: &mut Option<(f64, f64)>) {
         let now = self.now;
-        let ago = |t: f64| {
-            let s = (now - t).max(0.0);
-            if s < 60.0 { format!("{s:.0} s") } else { format!("{:.0} min", s / 60.0) }
-        };
+        let ago = |t: f64| crate::ui::decoders::clock(now, t);
         if ui.small_button("📶  Watch the TETRA uplink…").on_hover_text("Opens the Band monitor on the TETRA uplink, where handsets and vehicle radios send: each channel's strength, and an alert when one gets closer (signal strength only)").clicked() {
             // A watch running on another band would go on measuring with the new band's channels.
             self.stop_monitors();

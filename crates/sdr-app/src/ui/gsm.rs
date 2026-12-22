@@ -93,7 +93,7 @@ impl App {
 
     pub(crate) fn gsm_body(&mut self, ui: &mut egui::Ui) {
         let now = self.now;
-        let ago = |t: f64| format!("{:.0} s ago", (now - t).max(0.0));
+        let ago = |t: f64| crate::ui::decoders::clock(now, t);
         let g = &mut self.rig.dec.gsm;
         if g.cells.is_empty() {
             ui.label(RichText::new("Listening… a GSM cell broadcasts its System Information continuously, so a locked cell appears within a few seconds once you are tuned to a strong 200 kHz beacon carrier. Only the public network and cell identity is decoded — never calls, messages or any subscriber identity. The demo radio has a cell on 947.0 MHz.").color(theme::TEXT_DIM));

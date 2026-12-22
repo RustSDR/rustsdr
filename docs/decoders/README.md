@@ -2,6 +2,8 @@
 
 Background pages for every decoder and signal tool in RustSDR: what the signal is, where and when to hear it in Denmark and the rest of Europe, what you need, what RustSDR shows, what to check when nothing decodes, and legal and privacy notes. Each file is named after the decoder's id; the decoder's page in the app (click its name in the Decode tab) shows this text.
 
+Every decoder's list shows when each message came, as your local clock time. "Save every decode to a daily log file" on any decoder's card writes each decoded message as one JSON line (`{"time", "kind", "data"}`) to `Recordings/Decoded/<decoder>-<date>.jsonl`, one file per decoder and day; the switch is the same for all of them. Drones have their own log switch, which hides operator IDs and rounds positions (see [Remote ID](remote_id.md)).
+
 ## Aviation
 
 - [Aircraft map (ADS-B)](adsb.md): airliners' positions, height and speed on 1090 MHz.

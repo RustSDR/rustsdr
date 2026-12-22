@@ -46,7 +46,7 @@ impl App {
 
     fn sonde_rows(&mut self, ui: &mut egui::Ui, goto: &mut Option<(f64, f64)>) {
         let now = self.now;
-        let ago = |t: f64| format!("{:.0} s ago", (now - t).max(0.0));
+        let ago = |t: f64| crate::ui::decoders::clock(now, t);
         if self.rig.dec.sonde.heard.is_empty() {
             ui.label(RichText::new("Listening… a radiosonde sends one frame a second, so it shows up within a few seconds once you are tuned to it. Balloons are usually launched around 00:00 and 12:00 UTC; the demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.").color(theme::TEXT_DIM));
             return;

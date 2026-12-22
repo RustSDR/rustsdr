@@ -38,7 +38,7 @@ fn slot_map(busy: &Value) -> String {
 impl App {
     pub(crate) fn dect_body(&mut self, ui: &mut egui::Ui) {
         let now = self.now;
-        let ago = |t: f64| format!("{:.0} s", (now - t).max(0.0));
+        let ago = |t: f64| crate::ui::decoders::clock(now, t);
         let d = &self.rig.dec.dect;
         ui.label(RichText::new(PRIVACY).small().color(theme::TEXT_DIM));
         if d.bases.is_empty() {

@@ -478,7 +478,7 @@ impl App {
                         ("Speed", "Ground speed"),
                         ("Heading", "Direction of travel, clockwise from north"),
                         ("Distance", "From your location (Settings › Location)"),
-                        ("Seen", "Time since the last message"),
+                        ("Seen", "When the last message came (local time)"),
                         ("Heard by", "SDR (HackRF on 2.4 GHz), this computer's Bluetooth, or a Wi-Fi dongle"),
                     ] {
                         ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
@@ -497,7 +497,7 @@ impl App {
                             ui.label(fmt(dist, " km", 2));
                             super::decoders::map_button(ui, x.pos(), goto);
                         });
-                        ui.label(RichText::new(format!("{:.0} s", (now - x.seen).max(0.0))).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(crate::ui::decoders::clock(now, x.seen)).color(theme::TEXT_DIM));
                         ui.label(x.sources.iter().cloned().collect::<Vec<_>>().join(", "));
                         ui.end_row();
                     }
@@ -514,7 +514,7 @@ impl App {
                 egui::CollapsingHeader::new(format!("{title} ({})", map.len())).id_salt(title).show(ui, |ui| {
                     ui.label(RichText::new(what).small().color(theme::TEXT_DIM));
                     for (id, (p, t)) in map.iter().rev() {
-                        ui.label(format!("{id:<10} {}  ·  {:.0} s ago", summary(p), (now - t).max(0.0)));
+                        ui.label(format!("{id:<10} {}  ·  {}", summary(p), crate::ui::decoders::clock(now, *t)));
                     }
                 });
             }

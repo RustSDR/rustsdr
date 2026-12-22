@@ -18,6 +18,14 @@ pub(crate) fn unix_now() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
+/// When something was heard, as the local clock time ("14:03:27"; with the weekday once it is
+/// over 12 hours old). `now` and `t` are the app's clock (`App::now`).
+pub(crate) fn clock(now: f64, t: f64) -> String {
+    let age = (now - t).max(0.0);
+    let at = crate::platform::local(unix_now() - age);
+    at.format(if age > 12.0 * 3600.0 { "%a %H:%M:%S" } else { "%H:%M:%S" }).to_string()
+}
+
 pub(crate) struct DecoderDef {
     /// Channel plugin id, also the event kind it sends.
     pub id: &'static str,
@@ -951,6 +959,8 @@ impl App {
         if kind == "ais" {
             self.forward_ais(&p);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.log_decoded(kind, &p);
         let now = self.now;
         let st = &mut self.rig.dec;
         match kind {
@@ -1742,6 +1752,8 @@ impl App {
             self.nmea_card(ui);
             ui.add_space(6.0);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.decode_log_card(ui);
         if pressed {
             if on {
                 self.stop_decoder();
@@ -2100,14 +2112,7 @@ impl App {
             self.js8_inbox_ui(ui);
         }
         let now = self.now;
-        let ago = |t: f64| {
-            let s = (now - t).max(0.0);
-            if s < 60.0 {
-                format!("{s:.0} s")
-            } else {
-                format!("{:.0} min", s / 60.0)
-            }
-        };
+        let ago = |t: f64| clock(now, t);
         let ai_cfg = self.ai_ready().then(|| self.ai_config());
         let no_mesh_keys = self.mesh_keys("meshtastic").is_empty() && self.mesh_keys("meshcore").is_empty();
         let (home, dial) = (

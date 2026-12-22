@@ -53,10 +53,7 @@ fn priority_color(n: u64) -> Option<Color32> {
 impl App {
     pub(crate) fn stdc_body(&mut self, ui: &mut egui::Ui) {
         let now = self.now;
-        let ago = |t: f64| {
-            let s = (now - t).max(0.0);
-            if s < 60.0 { format!("{s:.0} s") } else { format!("{:.0} min", s / 60.0) }
-        };
+        let ago = |t: f64| crate::ui::decoders::clock(now, t);
 
         // Lock + C/N0 indicator.
         let st = &self.rig.dec.stdc.status;
