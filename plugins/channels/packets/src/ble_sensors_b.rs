@@ -1,6 +1,6 @@
 //! More sensor models in Bluetooth LE adverts: Govee thermometers, BBQ probes and air monitors,
-//! Inkbird thermometers and iBBQ probes, SwitchBot meters and switches, and the plaintext header
-//! of Victron Energy's encrypted instant readout.
+//! Inkbird thermometers and iBBQ probes, SwitchBot meters and switches, and Victron Energy's
+//! encrypted instant readout (the header only, or the readings with the key the owner entered).
 //!
 //! Indexes in the comments count the manufacturer data from its first byte, the company id
 //! included (`M[0..2]`), because several makers put readings where the company id belongs.
@@ -359,8 +359,9 @@ fn switchbot(a: &Adv) -> Option<(&'static str, Values)> {
 
 // --- Victron Energy instant readout (manufacturer 0x02E1) ---
 
-/// Always AES-CTR encrypted with a per-device key; only the plaintext header is shown: M[2] =
-/// 0x10, product id M[4..6] (LE), record type M[6]. The counter and key byte that follow are not.
+/// Always AES-CTR encrypted with a per-device key. Plaintext header: M[2] = 0x10, product id
+/// M[4..6] (LE), record type M[6], nonce M[7..9] (LE), the key's first byte M[9]; the record
+/// follows. Without the owner's key (or with another one) only the header is shown.
 fn victron(a: &Adv) -> Option<(&'static str, Values)> {
     let m = mfg(a).filter(|m| m.len() >= 20 && m[..3] == [0xE1, 0x02, 0x10])?;
     let model = match m[6] {
@@ -375,8 +376,181 @@ fn victron(a: &Adv) -> Option<(&'static str, Values)> {
     let mut v = Values::new();
     put(&mut v, "product_id", format!("{:04X}", le16(&m, 4)));
     put(&mut v, "record_type", m[6]);
-    put(&mut v, "encrypted", true);
+    match a.key.filter(|(_, k)| k[0] == m[9]) {
+        Some((_, k)) => victron_record(&mut v, m[6], &victron_ctr(&k, [m[7], m[8]], &m[10..])),
+        None => put(&mut v, "encrypted", true),
+    }
     Some((model, v))
+}
+
+/// AES-128-CTR whose counter block is the 2-byte nonce followed by zeros, counting up as one
+/// little-endian 128-bit number.
+fn victron_ctr(k: &[u8; 16], nonce: [u8; 2], data: &[u8]) -> Vec<u8> {
+    let n = u16::from_le_bytes(nonce) as u128;
+    data.chunks(16)
+        .zip(0u128..)
+        .flat_map(|(blk, i)| {
+            let ks = crate::zwave_sec::ecb(k, (n + i).to_le_bytes());
+            blk.iter().zip(ks).map(|(a, b)| a ^ b).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Victron's device state numbers (VE.Direct protocol, "State of operation").
+fn victron_state(s: u64) -> Value {
+    match s {
+        0 => "off".into(),
+        1 => "low power".into(),
+        2 => "fault".into(),
+        3 => "bulk".into(),
+        4 => "absorption".into(),
+        5 => "float".into(),
+        6 => "storage".into(),
+        7 => "equalize".into(),
+        9 => "inverting".into(),
+        11 => "power supply".into(),
+        245 => "starting up".into(),
+        246 => "repeated absorption".into(),
+        247 => "recondition".into(),
+        248 => "battery safe".into(),
+        249 => "active".into(),
+        252 => "external control".into(),
+        _ => s.into(),
+    }
+}
+
+/// Decrypted records, laid out as in Victron's "Extra manufacturer data" document: little-endian
+/// bit fields from bit 0 of the decrypted bytes (the document's bit 32), each with a "not
+/// available" value (all ones, or the largest positive for signed fields) that is left out.
+/// A field past the end of the record is left out too: records may grow.
+fn victron_record(v: &mut Values, ty: u8, p: &[u8]) {
+    let raw = |at: usize, n: usize| -> Option<u64> {
+        (at + n <= 8 * p.len()).then(|| {
+            (at..at + n).fold(0, |a, b| a | ((p[b / 8] >> (b % 8) & 1) as u64) << (b - at))
+        })
+    };
+    // (bit, width, signed, scale, key); NA = all ones (unsigned) or the largest positive (signed).
+    let f = |v: &mut Values, at: usize, n: usize, signed: bool, scale: f64, k: &str| {
+        let Some(r) = raw(at, n) else { return };
+        let na = if signed {
+            (1 << (n - 1)) - 1
+        } else {
+            (1 << n) - 1
+        };
+        if r == na {
+            return;
+        }
+        let x = if signed && r >> (n - 1) == 1 {
+            r as i64 - (1 << n)
+        } else {
+            r as i64
+        };
+        put(v, k, ((x as f64 * scale) * 1000.0).round() / 1000.0);
+    };
+    match ty {
+        0x01 => {
+            f(v, 16, 16, true, 0.01, "battery_voltage_v");
+            f(v, 32, 16, true, 0.1, "battery_current_a");
+            f(v, 48, 16, false, 0.01, "yield_today_kwh");
+            f(v, 64, 16, false, 1.0, "pv_power_w");
+            f(v, 80, 9, false, 0.1, "load_current_a");
+        }
+        0x02 => {
+            f(v, 0, 16, false, 1.0, "time_to_go_min");
+            f(v, 16, 16, true, 0.01, "battery_voltage_v");
+            // Aux input 0: starter voltage, 1: midpoint voltage, 2: temperature (0.01 K), 3: none.
+            match raw(64, 2) {
+                Some(0) => f(v, 48, 16, true, 0.01, "starter_voltage_v"),
+                Some(1) => f(v, 48, 16, false, 0.01, "midpoint_voltage_v"),
+                Some(2) => {
+                    if let Some(t) = raw(48, 16).filter(|&t| t != 0xFFFF) {
+                        put(v, "temperature_c", ((t as f64 - 27315.0).round()) / 100.0);
+                    }
+                }
+                _ => {}
+            }
+            // The 22-bit current's NA value is all ones.
+            if raw(66, 22).is_some_and(|r| r != 0x3F_FFFF) {
+                f(v, 66, 22, true, 0.001, "battery_current_a");
+            }
+            f(v, 88, 20, false, -0.1, "consumed_ah");
+            f(v, 108, 10, false, 0.1, "battery_pct");
+        }
+        0x04 => {
+            f(v, 16, 16, false, 0.01, "input_voltage_v");
+            f(v, 32, 16, true, 0.01, "output_voltage_v");
+        }
+        0x08 => {
+            for (n, at) in [16, 40, 64].into_iter().enumerate() {
+                let sfx = if n == 0 {
+                    String::new()
+                } else {
+                    format!("_{}", n + 1)
+                };
+                f(v, at, 13, false, 0.01, &format!("battery_voltage_v{sfx}"));
+                f(
+                    v,
+                    at + 13,
+                    11,
+                    false,
+                    0.1,
+                    &format!("battery_current_a{sfx}"),
+                );
+            }
+            if let Some(t) = raw(88, 7).filter(|&t| t != 0x7F) {
+                put(v, "temperature_c", t as i64 - 40);
+            }
+            f(v, 95, 9, false, 0.1, "ac_current_a");
+        }
+        // The document numbers this record from bit 8, not 32: state is the first decrypted byte.
+        0x09 => {
+            f(v, 56, 16, true, 0.01, "input_voltage_v");
+            f(v, 72, 16, false, 0.01, "output_voltage_v");
+        }
+        // Orion XS: the layout Victron posted on its community forum.
+        0x0F => {
+            f(v, 16, 16, true, 0.01, "output_voltage_v");
+            f(v, 32, 16, true, 0.1, "output_current_a");
+            f(v, 48, 16, false, 0.01, "input_voltage_v");
+            f(v, 64, 16, false, 0.1, "input_current_a");
+        }
+        _ => return,
+    }
+    // Device state and error code: 8 bits each, first (the battery monitor has neither); the
+    // Battery Protect has its output state between them.
+    if ty != 0x02 {
+        let (err_at, out) = if ty == 0x09 {
+            (16, raw(8, 8))
+        } else {
+            (8, None)
+        };
+        if let Some(s) = raw(0, 8).filter(|&s| s != 0xFF) {
+            put(v, "state", victron_state(s));
+        }
+        if let Some(o) = out.filter(|&o| o != 0xFF) {
+            put(v, "output_on", o == 1);
+        }
+        if let Some(e) = raw(err_at, 8).filter(|&e| e != 0xFF) {
+            put(v, "error_code", e);
+        }
+    }
+    let alarm = match ty {
+        0x02 => Some(32),
+        0x09 => Some(24),
+        _ => None,
+    };
+    if let Some(r) = alarm.and_then(|at| raw(at, 16)) {
+        put(v, "alarm_reason", r);
+    }
+    let off = match ty {
+        0x04 => Some(48),
+        0x09 => Some(88),
+        0x0F => Some(80),
+        _ => None,
+    };
+    if let Some(r) = off.and_then(|at| raw(at, 32)) {
+        put(v, "off_reason", r);
+    }
 }
 
 #[cfg(test)]
@@ -749,6 +923,81 @@ mod tests {
         // Too short, or not the instant-readout prefix.
         assert!(dec("", "e1021000b0a309a82cdaf581a663", "").is_none());
         assert!(dec("", "e1021100b0a309ffffda0000000000000000050a0008000000", "").is_none());
+    }
+
+    /// Victron advert (after the company id) decoded with `key`.
+    fn victron_keyed(adv: &str, key: &str) -> (&'static str, Value) {
+        let m = bytes(adv);
+        let k = Some(([0; 6], bytes(key).try_into().unwrap()));
+        let r = crate::ble_sensors::decode_keyed(&[], Some((0x02E1, &m[..])), None, k).unwrap();
+        (r.0, Value::Object(r.1))
+    }
+
+    /// Adverts and keys from public integration tests of the instant readout; the values are
+    /// those tests' expectations, field layouts from Victron's document.
+    #[test]
+    fn victron_with_key() {
+        let shunt = "100289a302b040af925d09a4d89aa0128bdef48c6298a9";
+        let key = "aff4d0995b7d1e176c0c33ecb9e70dcd";
+        let r = victron_keyed(shunt, key);
+        let want = json!({"product_id": "A389", "record_type": 2, "battery_voltage_v": 12.53,
+            "alarm_reason": 0, "battery_current_a": 0.0, "consumed_ah": -50.0, "battery_pct": 50.0});
+        assert_eq!(r, ("victron_battery_monitor", want));
+        let r = victron_keyed(
+            "100242a0016207adceb37b605d7e0ee21b24df5c",
+            "adeccb947395801a4dd45a2eaa44bf17",
+        );
+        let want = json!({"product_id": "A042", "record_type": 1, "state": "absorption",
+            "error_code": 0, "battery_voltage_v": 13.88, "battery_current_a": 1.4,
+            "yield_today_kwh": 0.03, "pv_power_w": 19.0, "load_current_a": 0.0});
+        assert_eq!(r, ("victron_solar_charger", want));
+        let r = victron_keyed(
+            "100030a308f926c1b5170a0d2280335bf12d5ed083",
+            "c129cf8f75c3fe5a1655b481e205fb7d",
+        );
+        let want = json!({"product_id": "A330", "record_type": 8, "state": "storage",
+            "error_code": 0, "battery_voltage_v": 13.49, "battery_current_a": 0.4,
+            "temperature_c": 21});
+        assert_eq!(r, ("victron_ac_charger", want));
+        let r = victron_keyed(
+            "1000c0a304121d64ca8d442b90bbdf6a8cba",
+            "64ba49f1a8562e45197a8e1fe50d7658",
+        );
+        let want = json!({"product_id": "A3C0", "record_type": 4, "state": "off",
+            "error_code": 0, "input_voltage_v": 13.15, "off_reason": 0x80});
+        assert_eq!(r, ("victron_dc_dc_converter", want));
+        let r = victron_keyed(
+            "1080b0a3093523fadedea38b1af8bcbde91ca8b6dbb60e",
+            "fac570d66380b797a5b7543758be00e4",
+        );
+        let want = json!({"product_id": "A3B0", "record_type": 9, "state": "active",
+            "output_on": true, "error_code": 0, "alarm_reason": 0, "input_voltage_v": 13.07,
+            "output_voltage_v": 13.07, "off_reason": 0});
+        assert_eq!(r, ("victron_battery_protect", want));
+        // A key whose first byte differs from the advert's: header only. A wrong key with the
+        // right first byte cannot be told apart (CTR has no tag); its values are noise.
+        let enc = json!({"product_id": "A389", "record_type": 2, "encrypted": true});
+        let r = victron_keyed(shunt, "fff4d0995b7d1e176c0c33ecb9e70dcd");
+        assert_eq!(r, ("victron_battery_monitor", enc));
+    }
+
+    /// Orion XS has no published advert: one built with a made-up key, 13.62 V / 8.1 A out,
+    /// 12.95 V in (its current not available), bulk, off reason 1.
+    #[test]
+    fn victron_orion_xs_round_trip() {
+        let key = [0x5Au8; 16];
+        let mut rec = vec![
+            3, 0, 0x52, 0x05, 0x51, 0x00, 0x0F, 0x05, 0xFF, 0xFF, 1, 0, 0, 0, 0xFF, 0xFF,
+        ];
+        rec = super::victron_ctr(&key, [0x34, 0x12], &rec);
+        let mut adv = vec![0x10, 0x00, 0xF0, 0xA3, 0x0F, 0x34, 0x12, 0x5A];
+        adv.extend(rec);
+        let hex: String = adv.iter().map(|x| format!("{x:02x}")).collect();
+        let r = victron_keyed(&hex, "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a");
+        let want = json!({"product_id": "A3F0", "record_type": 15, "state": "bulk",
+            "error_code": 0, "output_voltage_v": 13.62, "output_current_a": 8.1,
+            "input_voltage_v": 12.95, "off_reason": 1});
+        assert_eq!(r, ("victron_orion_xs", want));
     }
 
     #[test]

@@ -4,12 +4,21 @@
 //! works on whichever advertising channel it is placed.
 //!
 //! Device addresses are never reported: each becomes "device #N" (see [`crate::Labels`]).
+//!
+//! Sensors whose adverts are encrypted are decrypted only with a key the owner entered for that
+//! device: settings `{"keys": {"AA:BB:CC:DD:EE:FF": "<32 hex digits>"}}`, the address as the
+//! device's own app writes it. The address is matched here, before it becomes a label; the
+//! settings read back say only how many keys are set.
 
 use crate::phy::{Fsk, Grab};
-use crate::{Labels, bytes_lsb, no_settings};
-use sdr_core::{Complex32, PluginEvent, Result};
+use crate::{Labels, bytes_lsb};
+use sdr_core::{Complex32, Error, PluginEvent, Result};
 use sdr_plugin_api::{ChannelOutput, RxChannel};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+
+/// The owner's sensor keys by device address (MSB first, as written).
+pub type Keys = HashMap<[u8; 6], [u8; 16]>;
 
 pub const MIN_RATE: f64 = 4e6;
 pub const ACCESS_ADDRESS: u32 = 0x8E89_BED6;
@@ -96,6 +105,7 @@ pub struct Rx {
     labels: Labels,
     /// Only `remote_id` events (the Drones card), no `ble_adv`.
     remote_id_only: bool,
+    keys: Keys,
 }
 
 impl Rx {
@@ -106,6 +116,7 @@ impl Rx {
             grab: Grab::new(sync, 32),
             labels: Labels::default(),
             remote_id_only: false,
+            keys: Keys::new(),
         }
     }
 
@@ -129,7 +140,12 @@ impl RxChannel for Rx {
         for f in frames {
             let Some(c) = channel(&f) else { continue };
             let d: Vec<bool> = f.iter().zip(whitening(c)).map(|(b, w)| b ^ w).collect();
-            let payload = decode(&bytes_lsb(&d[..d.len() - 24]), c, &mut self.labels);
+            let payload = decode(
+                &bytes_lsb(&d[..d.len() - 24]),
+                c,
+                &mut self.labels,
+                &self.keys,
+            );
             if let Some(mut r) = payload.get("remote_id").cloned() {
                 r["source"] = json!("SDR");
                 r["transport"] = json!("Bluetooth LE");
@@ -151,12 +167,49 @@ impl RxChannel for Rx {
     }
 
     fn settings(&self) -> Value {
-        no_settings()
+        if self.keys.is_empty() {
+            json!({})
+        } else {
+            json!({ "keys_set": self.keys.len() })
+        }
     }
 
+    /// `{"keys": {...}}` replaces every key; settings without "keys" leave them as they are.
     fn set_settings(&mut self, v: Value) -> Result<()> {
-        crate::check_settings(&v)
+        crate::check_settings(&v)?;
+        let Some(keys) = v.get("keys") else {
+            return Ok(());
+        };
+        let bad = |m: &str| Error::InvalidArgument(m.into());
+        let obj = keys
+            .as_object()
+            .ok_or_else(|| bad("\"keys\" must map device addresses to 32 hex digits"))?;
+        let mut new = Keys::new();
+        for (addr, k) in obj {
+            if k.is_null() || k == "" {
+                continue;
+            }
+            // Neither the address nor the key is echoed in an error.
+            let mac = mac(addr).ok_or_else(|| bad("a device address is 12 hex digits"))?;
+            let key = k
+                .as_str()
+                .and_then(crate::wmbus::parse_key)
+                .ok_or_else(|| bad("a Bluetooth sensor key must be 32 hex digits"))?;
+            new.insert(mac, key);
+        }
+        self.keys = new;
+        Ok(())
     }
+}
+
+/// "a4:c1:38-56 53 84" → the 6 address bytes, MSB first.
+fn mac(s: &str) -> Option<[u8; 6]> {
+    let d: Vec<u8> = s
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, ':' | '-'))
+        .map(|c| c.to_digit(16).map(|v| v as u8))
+        .collect::<Option<_>>()?;
+    (d.len() == 12).then(|| std::array::from_fn(|i| d[2 * i] << 4 | d[2 * i + 1]))
 }
 
 /// A few company identifiers from the Bluetooth SIG assigned numbers.
@@ -198,8 +251,9 @@ const PDU_TYPES: [&str; 8] = [
     "ADV_EXT_IND",
 ];
 
-/// Decodes an advertising PDU (header + payload) heard on `channel`.
-pub fn decode(pdu: &[u8], channel: u8, labels: &mut Labels) -> Value {
+/// Decodes an advertising PDU (header + payload) heard on `channel`; a sensor whose address has
+/// a key in `keys` is decrypted with it.
+pub fn decode(pdu: &[u8], channel: u8, labels: &mut Labels, keys: &Keys) -> Value {
     let ty = (pdu[0] & 0x0F) as usize;
     let random = pdu[0] & 0x40 != 0;
     let body = &pdu[2..];
@@ -210,9 +264,13 @@ pub fn decode(pdu: &[u8], channel: u8, labels: &mut Labels) -> Value {
         3 | 5 => Some(6),
         _ => None,
     };
-    let id = adv_at
-        .and_then(|a| body.get(a..a + 6))
-        .map_or_else(String::new, |a| labels.label(a));
+    let adv = adv_at.and_then(|a| body.get(a..a + 6));
+    let id = adv.map_or_else(String::new, |a| labels.label(a));
+    // Sent LSB first; keys are by the address as written. Used for the nonce only, never output.
+    let key = adv.and_then(|a| {
+        let m: [u8; 6] = std::array::from_fn(|i| a[5 - i]);
+        keys.get(&m).map(|k| (m, *k))
+    });
     let mut p = json!({
         "protocol": "BLE",
         "crc_ok": true,
@@ -276,7 +334,9 @@ pub fn decode(pdu: &[u8], channel: u8, labels: &mut Labels) -> Value {
             }
             ad = &rest[len..];
         }
-        if let Some((model, values)) = crate::ble_sensors::decode(&sd, mfg, local.as_deref()) {
+        if let Some((model, values)) =
+            crate::ble_sensors::decode_keyed(&sd, mfg, local.as_deref(), key)
+        {
             summary.push(model.into());
             p["model"] = json!(model);
             p["values"] = Value::Object(values);
@@ -367,7 +427,7 @@ mod tests {
         ];
         let addr = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
         let mut l = Labels::default();
-        let p = decode(&adv(0, addr, true, &ad), 38, &mut l);
+        let p = decode(&adv(0, addr, true, &ad), 38, &mut l, &Keys::new());
         assert_eq!(p["summary"], "ADV_IND · \"Tag1\" · Apple · Battery");
         assert_eq!(
             (p["id"].as_str(), p["address"].as_str()),
@@ -394,10 +454,56 @@ mod tests {
             &adv(0, [1, 2, 3, 4, 5, 6], false, &ad),
             37,
             &mut Labels::default(),
+            &Keys::new(),
         );
         assert_eq!(p["model"], "bthome");
         assert_eq!(p["values"]["temperature_c"], 17.94);
         assert_eq!(p["summary"], "ADV_IND · bthome · UUID 0xFCD2");
+    }
+
+    /// The bthome.io encrypted example: decrypted only for the address the key was entered for,
+    /// and neither the address nor the key is in the event or the settings read back.
+    #[test]
+    fn sensor_key_by_address() {
+        let ad = [
+            18, 0x16, 0xD2, 0xFC, 0x41, 0xE4, 0x45, 0xF3, 0xC9, 0x96, 0x2B, 0x33, 0x22, 0x11, 0x00,
+            0x6C, 0x7C, 0x45, 0x19,
+        ];
+        let mut rx = Rx::new(4e6);
+        let key = "231D39C1D7CC1AB1AEE224CD096DB932";
+        rx.set_settings(json!({ "keys": { "54:48:e6:8f:80:a5": key } }))
+            .unwrap();
+        assert_eq!(rx.settings(), json!({ "keys_set": 1 }));
+        let air = [0xA5, 0x80, 0x8F, 0xE6, 0x48, 0x54];
+        let p = decode(&adv(0, air, false, &ad), 37, &mut rx.labels, &rx.keys);
+        assert_eq!(
+            p["values"],
+            json!({"temperature_c": 25.06, "humidity": 50.55})
+        );
+        let text = p.to_string().to_lowercase();
+        assert!(!text.contains("a5") && !text.contains("231d"), "{text}");
+        let p = decode(
+            &adv(0, [1, 2, 3, 4, 5, 6], false, &ad),
+            37,
+            &mut rx.labels,
+            &rx.keys,
+        );
+        assert_eq!(p["values"], json!({"encrypted": true}));
+        // Bad entries are refused without echoing them; settings without "keys" keep the keys.
+        for bad in [
+            json!({ "AB:CD": key }),
+            json!({ "54:48:E6:8F:80:A5": "secret12" }),
+        ] {
+            let e = rx
+                .set_settings(json!({ "keys": bad }))
+                .unwrap_err()
+                .to_string();
+            assert!(!e.contains("AB:CD") && !e.contains("secret12"), "{e}");
+        }
+        rx.set_settings(json!({ "preset": "x" })).unwrap();
+        assert_eq!(rx.keys.len(), 1);
+        rx.set_settings(json!({ "keys": {} })).unwrap();
+        assert_eq!(rx.settings(), json!({}));
     }
 
     /// One advert on each channel, GFSK with noise and up to ±60 kHz offset.

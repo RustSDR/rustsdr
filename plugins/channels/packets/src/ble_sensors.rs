@@ -3,7 +3,8 @@
 //! for reflashed Telink thermometers, b-parasite and the pink MiFlora.
 //!
 //! Several formats carry the sender's MAC inside the payload; it is skipped, never reported.
-//! Encrypted payloads report the model and `"encrypted": true` only.
+//! Encrypted payloads report the model and `"encrypted": true` only, unless the owner entered the
+//! device's key: then MiBeacon v4/v5 and BTHome v2 (AES-CCM) and Victron (AES-CTR) are decrypted.
 //!
 //! Adding a model: write one `fn(&Adv) -> Option<(&'static str, Values)>` and list it in
 //! [`DECODERS`]; the first one that returns `Some` wins.
@@ -19,6 +20,8 @@ pub struct Adv<'a> {
     /// Manufacturer data (AD type 0xFF): company id and the bytes after it.
     pub mfg: Option<(u16, &'a [u8])>,
     pub name: Option<&'a str>,
+    /// The key the owner entered for this sender: (its address as written, MSB first; the key).
+    pub key: Option<([u8; 6], [u8; 16])>,
 }
 
 impl Adv<'_> {
@@ -48,10 +51,21 @@ pub fn decode(
     manufacturer: Option<(u16, &[u8])>,
     name: Option<&str>,
 ) -> Option<(&'static str, Values)> {
+    decode_keyed(service_data, manufacturer, name, None)
+}
+
+/// [`decode`] with the key the owner entered for this sender, if any.
+pub fn decode_keyed(
+    service_data: &[(u16, &[u8])],
+    manufacturer: Option<(u16, &[u8])>,
+    name: Option<&str>,
+    key: Option<([u8; 6], [u8; 16])>,
+) -> Option<(&'static str, Values)> {
     let a = Adv {
         service: service_data,
         mfg: manufacturer,
         name,
+        key,
     };
     DECODERS
         .iter()
@@ -334,9 +348,21 @@ fn bthome_v2(a: &Adv) -> Option<(&'static str, Values)> {
     }
     let model = bthome_model(a);
     if info & 1 != 0 {
-        return Some((model, encrypted()));
+        return Some((
+            model,
+            bthome_open(a, s).map_or_else(encrypted, |p| bthome_objects(&p)),
+        ));
     }
     Some((model, bthome_objects(&s[1..])))
+}
+
+/// BTHome v2 encrypted (bthome.io/encryption): info byte, ciphertext, counter (4, LE), MIC (4).
+/// AES-CCM, nonce = MAC (as written) + UUID FCD2 (LE) + info byte + counter, no AAD.
+fn bthome_open(a: &Adv, s: &[u8]) -> Option<Vec<u8>> {
+    let (mac, key) = a.key?;
+    let n = s.len().checked_sub(8).filter(|&n| n > 1)?;
+    let nonce = [&mac[..], &[0xD2, 0xFC, s[0]], &s[n..n + 4]].concat();
+    crate::zwave_sec::ccm_open(&key, &nonce, &[], &s[1..n], &s[n + 4..])
 }
 
 /// BTHome v1: UUID 0x181C plain, 0x181E encrypted. Each object: header (bits 5–7 format: 0
@@ -389,9 +415,19 @@ fn mibeacon(a: &Adv) -> Option<(&'static str, Values)> {
     let product = u16le(s, 2)?;
     let known = mibeacon_model(product);
     let model = known.unwrap_or("xiaomi_mibeacon");
+    // Where the objects start: after [MAC] and [capability; bit 5: two I/O capability bytes].
+    let mac = 5 + if fc & 0x10 != 0 { 6 } else { 0 };
+    let at = if fc & 0x20 == 0 {
+        Some(mac)
+    } else {
+        s.get(mac)
+            .map(|c| mac + 1 + if c & 0x20 != 0 { 2 } else { 0 })
+    };
     if fc & 0x08 != 0 {
-        return Some((model, encrypted()));
+        let p = at.and_then(|i| mibeacon_open(a, s, fc, i));
+        return Some((model, p.map_or_else(encrypted, |p| mibeacon_objects(&p))));
     }
+    let i = at?;
     let mut m = Values::new();
     if product == 0x03DD {
         // The night light sends an object frame only when it sees motion.
@@ -400,13 +436,32 @@ fn mibeacon(a: &Adv) -> Option<(&'static str, Values)> {
         }
         return Some((model, m));
     }
-    let mut i = 5 + if fc & 0x10 != 0 { 6 } else { 0 };
-    if fc & 0x20 != 0 {
-        // Capability bit 5: two I/O capability bytes follow.
-        i += 1 + if s.get(i)? & 0x20 != 0 { 2 } else { 0 };
+    if fc & 0x40 != 0 {
+        m = mibeacon_objects(&s[i.min(s.len())..]);
     }
-    while fc & 0x40 != 0
-        && let (Some(id), Some(&n)) = (u16le(s, i), s.get(i + 2))
+    (known.is_some() || !m.is_empty()).then_some((model, m))
+}
+
+/// MiBeacon v4/v5 encrypted objects (frame version, bits 12–15, at least 4): after the plain
+/// header come the ciphertext, a 3-byte extended counter and a 4-byte tag. AES-CCM, nonce = MAC
+/// (air order, LSB first) + product id + frame counter + extended counter, AAD = 0x11.
+fn mibeacon_open(a: &Adv, s: &[u8], fc: u16, at: usize) -> Option<Vec<u8>> {
+    let (mac, key) = a.key?;
+    let n = s
+        .len()
+        .checked_sub(7)
+        .filter(|&n| fc >> 12 >= 4 && fc & 0x40 != 0 && n > at)?;
+    let mut nonce: Vec<u8> = mac.iter().rev().copied().collect();
+    nonce.extend(&s[2..5]);
+    nonce.extend(&s[n..n + 3]);
+    crate::zwave_sec::ccm_open(&key, &nonce, &[0x11], &s[at..n], &s[n + 3..])
+}
+
+/// MiBeacon objects: id (LE), size, value.
+fn mibeacon_objects(s: &[u8]) -> Values {
+    let mut m = Values::new();
+    let mut i = 0;
+    while let (Some(id), Some(&n)) = (u16le(s, i), s.get(i + 2))
         && let Some(v) = s.get(i + 3..i + 3 + n as usize)
     {
         let tenths = |k| i16le(v, k).map(|x| x as f64 / 10.0);
@@ -430,7 +485,7 @@ fn mibeacon(a: &Adv) -> Option<(&'static str, Values)> {
         }
         i += 3 + n as usize;
     }
-    (known.is_some() || !m.is_empty()).then_some((model, m))
+    m
 }
 
 // --- Qingping (UUID 0xFDCD) ---
@@ -680,7 +735,10 @@ mod tests {
         // 0x66 frequency 50.00 Hz, 0x67 progress 42 %, 0x62 speed -1.5 m/s (sint32, 1e-6).
         let (m, v) = run(0xFCD2, "", "40668813672a62a01ce9ff");
         assert_eq!(m, "bthome");
-        assert_eq!(v, json!({"frequency_hz": 50.0, "progress_pct": 42, "speed_m_s": -1.5}));
+        assert_eq!(
+            v,
+            json!({"frequency_hz": 50.0, "progress_pct": 42, "speed_m_s": -1.5})
+        );
     }
 
     #[test]
@@ -948,5 +1006,87 @@ mod tests {
         assert!(none(0xFD50, "010203"));
         assert!(none(0xFDCD, "0807ffeeddccbbaa"));
         assert!(decode(&[], Some((0x0BA9, &[1, 2, 3][..])), None).is_none());
+    }
+
+    /// Decodes service data with the owner's key for the sender `mac` (as written).
+    fn keyed(uuid: u16, svc: &str, mac: &str, key: &str) -> (&'static str, Value) {
+        let k = Some((
+            bytes(mac).try_into().unwrap(),
+            bytes(key).try_into().unwrap(),
+        ));
+        let r = decode_keyed(&[(uuid, &bytes(svc)[..])], None, None, k).unwrap();
+        (r.0, Value::Object(r.1))
+    }
+
+    /// Flips one bit of the last byte (the tag's).
+    fn tamper(h: &str) -> String {
+        let mut b = bytes(h);
+        *b.last_mut().unwrap() ^= 1;
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// The worked example on bthome.io/encryption: 25.06 °C, 50.55 %.
+    #[test]
+    fn bthome_v2_encrypted_with_key() {
+        let (svc, mac) = ("41e445f3c9962b332211006c7c4519", "5448E68F80A5");
+        let key = "231d39c1d7cc1ab1aee224cd096db932";
+        let (m, v) = keyed(0xFCD2, svc, mac, key);
+        assert_eq!(
+            (m, v),
+            ("bthome", json!({"temperature_c": 25.06, "humidity": 50.55}))
+        );
+        let enc = ("bthome", json!({"encrypted": true}));
+        assert_eq!(
+            keyed(0xFCD2, svc, mac, "231d39c1d7cc1ab1aee224cd096db933"),
+            enc
+        );
+        assert_eq!(keyed(0xFCD2, &tamper(svc), mac, key), enc);
+        // Another sender's address gives another nonce.
+        assert_eq!(keyed(0xFCD2, svc, "5448E68F80A6", key), enc);
+        assert_eq!(keyed(0xFCD2, "41e445f3", mac, key), enc);
+    }
+
+    /// MiBeacon v5 adverts from public integration tests: LYWSD03MMC humidity 46.7 %, CGDK2 22.6 °C.
+    #[test]
+    fn mibeacon_encrypted_with_key() {
+        let lywsd = "58585b0550f4830238c1a495ef58763c26000097e2abb5";
+        let key = "e9ea895fac7cca6d30532432a516f3a8";
+        let (m, v) = keyed(0xFE95, lywsd, "A4C1380283F4", key);
+        assert_eq!((m, v), ("xiaomi_lywsd03mmc", json!({"humidity": 46.7})));
+        let cgdk2 = "58586f0607892012342d585f176dd54f0200002fa453fa";
+        let (_, v) = keyed(
+            0xFE95,
+            cgdk2,
+            "582D34122089",
+            "a3bfe9853dd85a620debe3620caaa351",
+        );
+        assert_eq!(v, json!({"temperature_c": 22.6}));
+        let enc = ("xiaomi_lywsd03mmc", json!({"encrypted": true}));
+        assert_eq!(
+            keyed(
+                0xFE95,
+                lywsd,
+                "A4C1380283F4",
+                "814aac74c4f17b6c1581e1ab87816b99"
+            ),
+            enc
+        );
+        assert_eq!(keyed(0xFE95, &tamper(lywsd), "A4C1380283F4", key), enc);
+        assert_eq!(keyed(0xFE95, &lywsd[..30], "A4C1380283F4", key), enc);
+    }
+
+    #[test]
+    fn ccm_matches_sp800_38c_example_1() {
+        // SP 800-38C Appendix C.1: 7-byte nonce, 4-byte tag, 8 bytes of AAD.
+        let b = |h: &str| bytes(h);
+        let key: [u8; 16] = b("404142434445464748494a4b4c4d4e4f").try_into().unwrap();
+        let pt = crate::zwave_sec::ccm_open(
+            &key,
+            &b("10111213141516"),
+            &b("0001020304050607"),
+            &b("7162015b"),
+            &b("4dac255d"),
+        );
+        assert_eq!(pt, Some(b("20212223")));
     }
 }

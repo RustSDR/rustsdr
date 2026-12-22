@@ -23,7 +23,7 @@ Devices send on all three in turn, so any one channel is enough. Wherever there 
 
 ## What you will see in RustSDR
 
-Each device appears in the device table as "device #N", with its name if it sends one, the maker from the company code, the services it lists, and what kind of advert it is. iBeacons are recognised. Packets whose checksum fails are listed without content. Drone Remote ID messages found in adverts are reported as well, as the Remote ID decoder does.
+Each device appears in the device table as "device #N", with its name if it sends one, the maker from the company code, the services it lists, and what kind of advert it is. iBeacons are recognised. Packets whose checksum fails are listed without content. Sensors that encrypt their adverts (Xiaomi MiBeacon v4/v5, BTHome and Shelly BLU in encrypted mode, Victron Instant Readout) show only their model and "encrypted" until you enter your own device's key under Decryption keys, Bluetooth sensors; then their readings are shown, such as temperature, humidity, or a Victron charger's or battery monitor's voltages and currents. Drone Remote ID messages found in adverts are reported as well, as the Remote ID decoder does.
 
 ## Scan
 

@@ -839,7 +839,7 @@ impl App {
             o.extend(extra.clone());
         }
         // The meter and network keys the owner entered (Decryption keys tab).
-        let settings = if matches!(id, "wmbus" | "zwave") {
+        let settings = if matches!(id, "wmbus" | "zwave" | "ble_adv") {
             let mut s = settings;
             s["keys"] = self.key_settings(id);
             s

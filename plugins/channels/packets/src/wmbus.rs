@@ -314,7 +314,7 @@ fn mask(k: &[u8; 16]) -> String {
 }
 
 /// 32 hex digits; spaces, ':' and '-' are ignored, anything else is refused.
-fn parse_key(s: &str) -> Option<[u8; 16]> {
+pub(crate) fn parse_key(s: &str) -> Option<[u8; 16]> {
     let d: Vec<u8> = s
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, ':' | '-'))

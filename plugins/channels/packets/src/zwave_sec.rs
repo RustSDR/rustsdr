@@ -49,37 +49,33 @@ pub fn cmac(key: &Block, m: &[u8]) -> Block {
     x
 }
 
-/// AES-CCM decryption with a 13-byte nonce (L = 2) and an 8-byte tag; `None` if the tag is wrong.
-pub fn ccm_open(
-    key: &Block,
-    nonce: &[u8; 13],
-    aad: &[u8],
-    ct: &[u8],
-    tag: &[u8],
-) -> Option<Vec<u8>> {
-    let ctr = |i: u16| {
+/// AES-CCM decryption (SP 800-38C) with a 7–13-byte nonce (L = 15 − nonce length) and a tag of
+/// 4–16 bytes (its length is the tag's); `None` if the tag is wrong. Z-Wave S2 uses 13 and 8.
+pub fn ccm_open(key: &Block, nonce: &[u8], aad: &[u8], ct: &[u8], tag: &[u8]) -> Option<Vec<u8>> {
+    let l = 15 - nonce.len();
+    // CTR blocks A_i and the first CBC-MAC block B0: flags, nonce, then i or the length in L bytes.
+    let block = |flags: u8, v: usize| {
         let mut a = [0u8; 16];
-        a[0] = 0x01;
-        a[1..14].copy_from_slice(nonce);
-        a[14..].copy_from_slice(&i.to_be_bytes());
-        ecb(key, a)
+        a[0] = flags;
+        a[1..1 + nonce.len()].copy_from_slice(nonce);
+        a[16 - l..].copy_from_slice(&(v as u128).to_be_bytes()[16 - l..]);
+        a
     };
+    let ctr = |i: usize| ecb(key, block(l as u8 - 1, i));
     let pt: Vec<u8> = ct
         .chunks(16)
         .enumerate()
         .flat_map(|(i, c)| {
             c.iter()
-                .zip(ctr(i as u16 + 1))
+                .zip(ctr(i + 1))
                 .map(|(a, b)| a ^ b)
                 .collect::<Vec<_>>()
         })
         .collect();
     // CBC-MAC over B0, the length-prefixed AAD and the plaintext, each zero-padded to blocks.
-    let mut b0 = [0u8; 16];
-    b0[0] = if aad.is_empty() { 0 } else { 0x40 } | (((8 - 2) / 2) << 3) | 0x01;
-    b0[1..14].copy_from_slice(nonce);
-    b0[14..].copy_from_slice(&(ct.len() as u16).to_be_bytes());
-    let mut x = ecb(key, b0);
+    let flags =
+        if aad.is_empty() { 0 } else { 0x40 } | (((tag.len() as u8 - 2) / 2) << 3) | (l as u8 - 1);
+    let mut x = ecb(key, block(flags, ct.len()));
     let mut a = (aad.len() as u16).to_be_bytes().to_vec();
     a.extend(aad);
     for part in [if aad.is_empty() { &[][..] } else { &a[..] }, &pt[..]] {
@@ -88,7 +84,7 @@ pub fn ccm_open(
         }
     }
     let t = xor(x, &ctr(0));
-    (t[..8] == *tag).then_some(pt)
+    (t[..tag.len()] == *tag).then_some(pt)
 }
 
 /// S0 keys: authentication Ka and encryption Ke from the network key.

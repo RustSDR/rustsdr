@@ -14,6 +14,7 @@
 //! Z-Wave frames are decrypted only with network keys the user enters for their own network,
 //! passed as the channel's settings: `{"keys": {"<HomeID hex>": {"s0": "<32 hex>", "s2_unauth": …,
 //! "s2_auth": …, "s2_access": …}}}`. The settings read back say only which keys are set.
+//! Bluetooth sensors likewise take a key per device address (see `ble`).
 //!
 //! Privacy: Bluetooth device addresses and 802.15.4 extended (64-bit) addresses are never put in
 //! an event. They become "device #N", numbered in order of first appearance per channel, so a
@@ -104,7 +105,12 @@ impl RxChannelPlugin for Plugin {
                 rx.set_settings(settings)?;
                 Box::new(rx)
             }
-            Proto::Ble => Box::new(ble::Rx::new(rate)),
+            Proto::Ble => {
+                // The owner's sensor keys (see `ble`).
+                let mut rx = ble::Rx::new(rate);
+                rx.set_settings(settings)?;
+                Box::new(rx)
+            }
             Proto::Zigbee => Box::new(zigbee::Rx::new(rate)),
             Proto::RemoteId => Box::new(ble::Rx::remote_id(rate)),
         })

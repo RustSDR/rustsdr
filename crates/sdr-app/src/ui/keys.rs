@@ -1,6 +1,6 @@
 //! Decryption keys: every encrypted device heard, in one place, with the key its owner entered.
 //! Keys live in the secrets file (0600, never exported or sent to another computer) as
-//! "wmbus:<MAN> <ID>" and "zwave:<HOME ID>:<class>".
+//! "wmbus:<MAN> <ID>", "zwave:<HOME ID>:<class>" and "ble_adv:<device address>".
 
 use super::theme;
 use crate::app::App;
@@ -31,6 +31,13 @@ fn secret(kind: &str, id: &str, slot: &str) -> String {
 pub(crate) fn clean(s: &str) -> Option<String> {
     let h: String = s.chars().filter(|c| !matches!(c, ' ' | ':' | '-')).collect();
     (h.len() == 32 && h.chars().all(|c| c.is_ascii_hexdigit())).then(|| h.to_ascii_uppercase())
+}
+
+/// A Bluetooth device address as typed (any of ':', '-' or spaces between bytes) → "AA:BB:CC:DD:EE:FF".
+pub(crate) fn clean_mac(s: &str) -> Option<String> {
+    let h: String = s.chars().filter(|c| !matches!(c, ' ' | ':' | '-')).collect();
+    (h.len() == 12 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| (0..6).map(|i| h[2 * i..2 * i + 2].to_ascii_uppercase()).collect::<Vec<_>>().join(":"))
 }
 
 /// A mesh channel key as typed → base64, as the decoders take it. Hex (16 or 32 bytes, spaces,
@@ -207,13 +214,64 @@ impl App {
         changed
     }
 
-    /// Hand the saved keys to the running wM-Bus and Z-Wave decoders (every source); a running
+    /// Bluetooth sensors (Xiaomi MiBeacon, BTHome, Victron): a key per device address. The address
+    /// is shown only here, where the owner typed it; the decoder never reports addresses.
+    fn ble_keys_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        theme::section(ui, "Bluetooth sensors (Xiaomi, BTHome, Victron)");
+        ui.label(RichText::new("Encrypted Xiaomi MiBeacon, BTHome (Shelly BLU) and Victron Instant Readout adverts are read with the key of your own device. The Bluetooth decoder never shows addresses, so type the device's address as its app shows it.").small().color(theme::TEXT_DIM));
+        egui::CollapsingHeader::new("Where to find the key").id_salt("ble-keys-help").show(ui, |ui| {
+            for line in [
+                "Xiaomi: the 32-digit bind key of a MiBeacon v4/v5 sensor (LYWSD03MMC and others), from your Xiaomi account's device list.",
+                "BTHome and Shelly BLU: the encryption key set in the device's app when encryption was turned on.",
+                "Victron: in VictronConnect, the device's Product info page, Instant readout via Bluetooth, Show encryption data.",
+            ] {
+                ui.label(RichText::new(format!("•  {line}")).small());
+            }
+        });
+        let mut changed = false;
+        let saved: Vec<String> = self.ai_keys.keys().filter_map(|n| n.strip_prefix("ble_adv:").map(str::to_string)).collect();
+        for addr in saved {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&addr).monospace().strong());
+                ui.label(RichText::new("•••• saved").color(theme::GOOD));
+                if theme::named(ui.button("🗑").on_hover_text("Forget this sensor key"), &format!("Forget Bluetooth key {addr}")).clicked() {
+                    self.ai_keys.remove(&format!("ble_adv:{addr}"));
+                    changed = true;
+                }
+            });
+        }
+        let t = &mut self.keys.typing;
+        let addr = clean_mac(t.entry("ble:addr".into()).or_default());
+        let key = clean(t.entry("ble:key".into()).or_default());
+        ui.horizontal(|ui| {
+            theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("ble:addr").unwrap()).hint_text("device address").desired_width(140.0)), "Bluetooth sensor address");
+            theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("ble:key").unwrap()).password(true).hint_text("key, 32 hex digits").desired_width(240.0)), "Bluetooth sensor key");
+            if theme::named(ui.add_enabled(addr.is_some() && key.is_some(), egui::Button::new("Save")), "Save Bluetooth sensor key").clicked()
+                && let (Some(a), Some(k)) = (&addr, &key)
+            {
+                self.ai_keys.insert(format!("ble_adv:{a}"), k.clone());
+                t.remove("ble:addr");
+                t.remove("ble:key");
+                changed = true;
+            }
+            // After a save both fields are gone.
+            let typed = |k: &str| t.get(k).is_some_and(|s| !s.is_empty());
+            if typed("ble:addr") && addr.is_none() {
+                ui.label(RichText::new("an address is 12 hex digits").small().color(theme::WARN));
+            } else if typed("ble:key") && key.is_none() {
+                ui.label(RichText::new("needs 32 hex digits (16 bytes)").small().color(theme::WARN));
+            }
+        });
+        changed
+    }
+
+    /// Hand the saved keys to the running wM-Bus, Z-Wave and Bluetooth decoders (every source); a running
     /// LoRa decoder restarts with the new mesh keys.
     fn send_keys(&mut self) {
         if self.rig.dec.running == Some("lora") {
             self.start_decoder("lora");
         }
-        let keys = [("wmbus", self.key_settings("wmbus")), ("zwave", self.key_settings("zwave"))];
+        let keys = [("wmbus", self.key_settings("wmbus")), ("zwave", self.key_settings("zwave")), ("ble_adv", self.key_settings("ble_adv"))];
         for rig in std::iter::once(&mut self.rig).chain(self.rigs.iter_mut().flatten()) {
             let Some((_, k)) = keys.iter().find(|(kind, _)| rig.dec.running == Some(*kind)) else { continue };
             for id in rig.dec.channel.into_iter().chain(rig.dec.extra.iter().copied()) {
@@ -246,7 +304,7 @@ impl App {
                 .color(theme::TEXT_DIM),
         );
         ui.add_space(6.0);
-        if self.mesh_keys_ui(ui) {
+        if self.mesh_keys_ui(ui) | self.ble_keys_ui(ui) {
             if self.save_secrets().is_err() {
                 self.toast("Could not save the key file", true);
             }
@@ -355,6 +413,13 @@ mod tests {
         assert_eq!(super::clean("00112233 44556677:8899aabb-ccddeeff").as_deref(), Some("00112233445566778899AABBCCDDEEFF"));
         assert_eq!(super::clean("0011"), None);
         assert_eq!(super::clean("zz112233445566778899aabbccddeeff"), None);
+    }
+
+    #[test]
+    fn addresses_are_12_hex_digits() {
+        assert_eq!(super::clean_mac("a4:c1:38-02 83f4").as_deref(), Some("A4:C1:38:02:83:F4"));
+        assert_eq!(super::clean_mac("a4:c1:38:02:83"), None);
+        assert_eq!(super::clean_mac("g4:c1:38:02:83:f4"), None);
     }
 
     #[test]
