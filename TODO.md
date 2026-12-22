@@ -201,10 +201,9 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] A test with a real panicking plugin.
 - [ ] `ui_render` `stopping_a_tool_gives_the_radio_back` failed once on a busy machine: flaky under load.
 - [ ] Shared code: still per plugin are RS(63,35), RS(44,16) and CRC-12 (DMR), the TETRA K=5 Viterbi, the DAB/DRM/DVB-T Viterbis, and the wM-Bus and TPMS CRC-16s; sdr-remoteid has its own `round_1km`.
-- [ ] Stale `shortcut:` comments in `crates/sdr-remoteid/src/lib.rs` (app code and NAN service name are confirmed now).
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (168 in code)
+### Debt: `shortcut:` comments (166 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 26, many `[U]` vendor layouts to check against real captures.
 - [ ] `crates/sdr-app` (UI): 23.
@@ -212,7 +211,7 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `crates/sdr-session`: 10.
 - [ ] `plugins/channels/gnss`: 6.
 - [ ] `plugins/channels/sonde` 4, `drm` 4, `ism` 7, `acars` 6.
-- [ ] `crates/sdr-server` 5, `crates/sdr-dsp` 3, `crates/js8` 4, `crates/sdr-remoteid` 3, other crates 8.
+- [ ] `crates/sdr-server` 5, `crates/sdr-dsp` 3, `crates/js8` 4, `crates/sdr-remoteid` 1, other crates 8.
 - [ ] `plugins/channels/packets` 5, `dvbt` 3, `atv` 4, `cellscan` 3, `dab` 6, other channel plugins 14.
 - [ ] Device plugins 9 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`); adapters 9 (`rig` 3, `licences` 2, …).
 

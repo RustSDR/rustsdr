@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 /// Bluetooth SIG 16-bit UUID "ASTM Remote ID" (Assigned Numbers, SDO UUIDs), carried in a
 /// Service Data AD structure (type 0x16).
 pub const BLE_UUID: u16 = 0xFFFA;
-/// shortcut: unverified identifier — the application code after the UUID, from general knowledge of F3411; check against the standard text when available.
+/// The application code after the UUID (Open Drone ID draft specification).
 pub const APP_CODE: u8 = 0x0D;
 /// IEEE CID FA-0B-BC (registered to CEN): the vendor-specific element of Remote ID Wi-Fi beacons.
 pub const WIFI_OUI: [u8; 3] = [0xFA, 0x0B, 0xBC];
@@ -20,7 +20,7 @@ pub const WIFI_OUI: [u8; 3] = [0xFA, 0x0B, 0xBC];
 pub const WIFI_OUI_TYPE: u8 = 0x0D;
 /// Wi-Fi Aware (NAN) service ID: the first 6 bytes of SHA-256 of the service name
 /// "org.opendroneid.remoteid".
-/// shortcut: unverified identifier — service name from general knowledge of F3411, not from the standard text.
+/// Name and hash as in the Open Drone ID draft specification.
 pub const NAN_SERVICE_ID: [u8; 6] = [0x88, 0x69, 0x19, 0x9D, 0x92, 0x09];
 
 pub const MESSAGE_LEN: usize = 25;
