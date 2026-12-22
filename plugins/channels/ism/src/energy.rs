@@ -2,7 +2,8 @@
 //! RT-110, Velleman NETBESEM4, LaCrosse RS3620), CurrentCost TX / EnviR, Efergy e2 classic and
 //! Efergy IR optical, ELV EM 1000, emonTx, ESIC EMT7110, Norgo NGE101, OWL CM160 and CM180, Revolt
 //! NC-5462 and ZX-7717, Clipsal CMR113 Cent-a-meter, Eco-Eye SmartPV, EcoDHOME Smart Socket / MCEE
-//! Solar transmitter, GEO minim+, Marlec Solar iBoost+ and RFXMeter / RFXPower.
+//! Solar transmitter, GEO minim+, Marlec Solar iBoost+, RFXMeter / RFXPower, ELV ESA 1000/2000 and
+//! Gira EHZ.
 //!
 //! Each decoder slices the burst its own way, finds its sync and checks the frame's CRC, sum or
 //! parity before it accepts; ELV EM 1000 also needs two equal copies and the Clipsal its two
@@ -11,8 +12,8 @@
 //!
 //! shortcut: pulse-counting sensors (Efergy IR, Norgo, RFXMeter, ELV EM 1000) show raw counts or
 //! the time between pulses, as the meter's impulses per kWh are not known here. The OWL CM180i
-//! (frame check not known), ELV ESA 1000/2000 and Gira (scrambled payload) and IKEA Sparsnäs (needs
-//! the sender ID from the battery sticker) are not decoded.
+//! (frame check not known) and IKEA Sparsnäs (needs the sender ID from the battery sticker) are
+//! not decoded.
 
 use crate::decoders::{Decoded, Proto, Timing::*, p};
 use crate::weather::{ANY, Row, after, dmc, mc_zerobit, nibble_sum, nrz, ppm, pwm, r1, sum, take};
@@ -115,6 +116,20 @@ pub static PROTOCOLS: &[Proto] = &[
         None,
         Any,
         Some(|p| marlec(&nrz(p, 20.0))),
+    ),
+    p(
+        "elv_esa",
+        ANY,
+        None,
+        Any,
+        Some(|p| esa(&mc_zerobit(p, 260, 3000), false)),
+    ),
+    p(
+        "gira_ehz",
+        ANY,
+        None,
+        Any,
+        Some(|p| esa(&mc_zerobit(p, 260, 3000), true)),
     ),
     p(
         "rfxmeter",
@@ -725,6 +740,49 @@ fn revolt_zx7717(rows: &[Row]) -> Option<Decoded> {
         })
 }
 
+/// ELV ESA 1000/2000 and Gira EHZ, 868 MHz OOK Manchester 260 µs: 160 or 176 bits, the first 16
+/// skipped. Whitened with a chain that is the same for every device: byte i XOR (0x89, then the
+/// previous sent byte + 0x24), the last data byte XOR 0xFF. Check: the final 16 bits minus the
+/// sum of the sent data bytes is F00F (ESA) or EE11 (Gira). ESA: sequence, id 16, type, total
+/// impulses 32 (bytes 5–8), impulses per kWh (bytes 14–15, XOR byte 1). Gira: sequence, id 16,
+/// status 16, power W (6–7), total impulses 24 (8–10), impulses per kWh (16, 17 XOR byte 1).
+fn esa(rows: &[Row], gira: bool) -> Option<Decoded> {
+    rows.iter()
+        .filter(|r| matches!(r.len(), 160 | 176))
+        .find_map(|r| {
+            let mut b = take(r, 16, r.len() / 8 - 2);
+            let n = b.len() - 2;
+            let sent: u16 = b[..n].iter().map(|&x| x as u16).sum();
+            let mut salt = 0x89u8;
+            for x in &mut b[..n - 1] {
+                (*x, salt) = (*x ^ salt, x.wrapping_add(0x24));
+            }
+            b[n - 1] ^= 0xFF;
+            let check = u16::from_be_bytes([b[n], b[n + 1]]).wrapping_sub(sent);
+            let be = |i: usize, k: usize| b[i..i + k].iter().fold(0u32, |a, &x| a << 8 | x as u32);
+            let (proto, total, per_kwh) = match (check, gira) {
+                (0xF00F, false) => ("elv_esa", be(5, 4), be(14, 2) ^ b[1] as u32),
+                (0xEE11, true) if n >= 18 => (
+                    "gira_ehz",
+                    be(8, 3),
+                    (b[16] as u32) << 8 | (b[17] ^ b[1]) as u32,
+                ),
+                _ => return None,
+            };
+            let d = Decoded::new(proto, format!("{:04X}", be(1, 2)));
+            let d = if per_kwh > 0 {
+                d.value("energy_kwh", r3(total as f64 / per_kwh as f64))
+            } else {
+                d
+            };
+            Some(if gira {
+                d.value("power_w", json!(be(6, 2)))
+            } else {
+                d.value("impulses", json!(total))
+            })
+        })
+}
+
 /// Clipsal CMR113 Cent-a-meter, 433.92 MHz OOK: every mark and gap is a bit (≈480 µs = 1,
 /// ≈976 µs = 0), 350–450 of them starting B0 00 00. Then 00 repeats the last bit and 011 toggles
 /// it: an 83-bit message sent twice (2 bits apart), both copies equal. Three currents, 10 bits LSB
@@ -1304,5 +1362,67 @@ mod tests {
         );
         b[3] ^= 1;
         assert!(rfxmeter(&ppm(&train(&b), 500, 1500)).is_none());
+    }
+
+    /// An ESA / Gira frame as sent: two skipped bytes, the data whitened, the check word.
+    fn esa_row(data: &[u8], magic: u16) -> Row {
+        let mut sent = Vec::new();
+        let mut salt = 0x89u8;
+        for &x in &data[..data.len() - 1] {
+            sent.push(x ^ salt);
+            salt = sent.last().unwrap().wrapping_add(0x24);
+        }
+        sent.push(data[data.len() - 1] ^ 0xFF);
+        let sum: u16 = sent.iter().map(|&x| x as u16).sum();
+        sent.extend(sum.wrapping_add(magic).to_be_bytes());
+        bits(&[&[0x55, 0x55][..], &sent].concat())
+    }
+
+    /// Manchester (1 = high then low), 260 µs half bits, from the first rising edge (a leading 0
+    /// is the slicer's implied 0).
+    fn mc_train(r: &[bool]) -> Vec<u32> {
+        let levels: Vec<bool> = r
+            .iter()
+            .flat_map(|&x| [x, !x])
+            .skip_while(|&l| !l)
+            .collect();
+        let mut p: Vec<u32> = levels
+            .chunk_by(|a, b| a == b)
+            .map(|c| c.len() as u32 * 260)
+            .collect();
+        if p.len() % 2 == 1 {
+            p.push(0);
+        }
+        *p.last_mut().unwrap() = 10_000;
+        p
+    }
+
+    #[test]
+    fn esa_and_gira_frames() {
+        // ESA: id 1234, 50 000 impulses total, 10 000 impulses per kWh.
+        let mut e = [
+            0x05, 0x12, 0x34, 0x01, 0, 0, 0, 0xC3, 0x50, 0, 0x10, 0, 0, 0, 0x27, 0x10,
+        ];
+        e[15] ^= e[1];
+        let d = route(&mc_train(&esa_row(&e, 0xF00F))).unwrap();
+        assert_eq!((d.protocol, d.id.as_str()), ("elv_esa", "1234"));
+        assert_eq!(
+            values(&d, &["energy_kwh", "impulses"]),
+            [json!(5.0), json!(50000)]
+        );
+        assert!(esa(&[esa_row(&e, 0xF00E)], false).is_none());
+        // Gira: id ABCD, 1500 W, 2000 impulses total, 1000 per kWh.
+        let mut g = [
+            0x01, 0xAB, 0xCD, 0xCC, 0x1E, 0x04, 0x05, 0xDC, 0, 0x07, 0xD0, 0, 1, 0, 0, 0, 0x03,
+            0xE8,
+        ];
+        g[17] ^= g[1];
+        let d = route(&mc_train(&esa_row(&g, 0xEE11))).unwrap();
+        assert_eq!((d.protocol, d.id.as_str()), ("gira_ehz", "ABCD"));
+        assert_eq!(
+            values(&d, &["power_w", "energy_kwh"]),
+            [json!(1500), json!(2.0)]
+        );
+        assert!(esa(&[esa_row(&g, 0xF00F)], true).is_none());
     }
 }
