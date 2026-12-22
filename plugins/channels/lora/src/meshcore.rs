@@ -73,7 +73,7 @@ pub fn mac(key: &[u8; 16], data: &[u8]) -> [u8; 2] {
 /// Decodes a received packet into the `mesh` event payload. None if it is not a valid MeshCore packet.
 /// Group text is decrypted only with `keys` the user entered; public keys become per-session node
 /// labels and positions are rounded to about 1 km.
-pub fn decode(pkt: &[u8], keys: &[Key], labels: &mut Labels) -> Option<Value> {
+pub fn decode(pkt: &[u8], keys: &[Key], labels: &mut Labels, repeaters: &mut Labels) -> Option<Value> {
     let (&h, mut rest) = pkt.split_first()?;
     let (route, ptype, version) = (h & 3, (h >> 2) & 0xF, h >> 6);
     if version != 0 {
@@ -174,7 +174,8 @@ pub fn decode(pkt: &[u8], keys: &[Key], labels: &mut Labels) -> Option<Value> {
         t => TYPES[t as usize],
     };
     // Each hop is a prefix of a repeater's public key, stable for the session: label it, never show it.
-    let hop = |h: &[u8]| format!("Repeater #{}", labels.number(h));
+    // Repeaters count on their own, so the first repeater heard is #1 whatever nodes came before.
+    let hop = |h: &[u8]| format!("Repeater #{}", repeaters.number(h));
     m.insert("path".into(), json!(path.chunks(hsize).map(hop).collect::<Vec<_>>()));
     m.insert("kind".into(), json!(kind));
     Some(Value::Object(m))
@@ -236,25 +237,25 @@ mod tests {
 
     #[test]
     fn parses_advert() {
-        let v = decode(&advert("Hilltop rpt", 51.5072, -0.1276), &[], &mut Labels::default()).unwrap();
+        let v = decode(&advert("Hilltop rpt", 51.5072, -0.1276), &[], &mut Labels::default(), &mut Labels::default()).unwrap();
         assert_eq!(v["kind"], "advert");
         assert_eq!(v["name"], "Hilltop rpt");
         assert_eq!(v["node_type"], "chat");
         assert_eq!(v["route"], "flood");
-        assert_eq!(v["path"], json!(["Repeater #2"]));
+        assert_eq!(v["path"], json!(["Repeater #1"]));
         assert_eq!((v["from"].as_str(), v.get("pubkey")), (Some("Node #1"), None));
         assert_eq!((v["lat"].as_f64(), v["lon"].as_f64()), (Some(51.51), Some(-0.13)));
         // The same hop keeps its label within the session.
-        let labels = &mut Labels::default();
-        decode(&advert("a", 0.0, 0.0), &[], labels).unwrap();
-        assert_eq!(decode(&advert("a", 0.0, 0.0), &[], labels).unwrap()["path"], json!(["Repeater #2"]));
+        let (labels, hops) = (&mut Labels::default(), &mut Labels::default());
+        decode(&advert("a", 0.0, 0.0), &[], labels, hops).unwrap();
+        assert_eq!(decode(&advert("a", 0.0, 0.0), &[], labels, hops).unwrap()["path"], json!(["Repeater #1"]));
     }
 
     #[test]
     fn decrypts_public_group_text() {
         assert_eq!(public()[0].key, PUBLIC_KEY);
         let labels = &mut Labels::default();
-        let v = decode(&group_text("alice: hello from the hill"), &public(), labels).unwrap();
+        let v = decode(&group_text("alice: hello from the hill"), &public(), labels, &mut Labels::default()).unwrap();
         assert_eq!(v["kind"], "text");
         assert_eq!(v["from"], "alice");
         assert_eq!(v["text"], "hello from the hill");
@@ -262,8 +263,8 @@ mod tests {
         // A corrupted MAC is not trusted.
         let mut bad = group_text("alice: hi");
         bad[3] ^= 1;
-        assert_eq!(decode(&bad, &public(), labels).unwrap()["kind"], "encrypted");
+        assert_eq!(decode(&bad, &public(), labels, &mut Labels::default()).unwrap()["kind"], "encrypted");
         // No key typed in: the public channel stays encrypted.
-        assert_eq!(decode(&group_text("alice: hi"), &[], labels).unwrap()["kind"], "encrypted");
+        assert_eq!(decode(&group_text("alice: hi"), &[], labels, &mut Labels::default()).unwrap()["kind"], "encrypted");
     }
 }

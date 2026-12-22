@@ -136,6 +136,8 @@ pub struct Lora {
     meshcore_keys: Vec<meshcore::Key>,
     /// Node ids are shown as "Node #N", never raw.
     labels: Labels,
+    /// MeshCore repeaters on a packet's path are shown as "Repeater #N", numbered on their own.
+    hops: Labels,
     /// Packets that failed their CRC, and the counts last reported in a `lora_heard` event.
     damaged: u64,
     reported: [u64; 4],
@@ -174,6 +176,7 @@ impl Lora {
             keys,
             meshcore_keys,
             labels: Labels::default(),
+            hops: Labels::default(),
             damaged: 0,
             reported: [0; 4],
         })
@@ -204,7 +207,7 @@ impl Lora {
         }
         let mesh = match s.sync_word {
             SYNC_MESHTASTIC => meshtastic::decode(&f.payload, &self.keys, &mut self.labels),
-            SYNC_MESHCORE => meshcore::decode(&f.payload, &self.meshcore_keys, &mut self.labels),
+            SYNC_MESHCORE => meshcore::decode(&f.payload, &self.meshcore_keys, &mut self.labels, &mut self.hops),
             _ => None,
         };
         if let Some(mut m) = mesh {
