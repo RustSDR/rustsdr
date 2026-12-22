@@ -251,6 +251,30 @@ fn ofdm_with_offset_and_noise() {
     assert!((d.freq_hz - foff).abs() < 2.0, "offset {} Hz, want {foff}", d.freq_hz);
 }
 
+/// A strong steady tone beside the signal (an AM carrier) correlates at every guard lag; it is
+/// notched out, so the mode, the timing and the frequency still come out right.
+#[test]
+fn ofdm_with_strong_tone() {
+    let streams = vec![demo_super_frame()];
+    let clean = synth(Mode::B, &demo_station(), &streams, 5);
+    let rms = (clean.iter().map(|c| c.norm_sqr()).sum::<f32>() / clean.len() as f32).sqrt();
+    let mut rng = Rng(0x5EED);
+    let tone = 1234.5;
+    let iq: Vec<Complex32> = clean
+        .iter()
+        .enumerate()
+        .map(|(n, &s)| {
+            // A tone 26 dB above the DRM signal, and noise 20 dB below it.
+            let t = Complex32::from_polar(20.0 * rms, (std::f64::consts::TAU * tone * n as f64 / modes::RATE) as f32);
+            s + t + Complex32::new(rng.next_f(), rng.next_f()) * (0.35 * rms)
+        })
+        .collect();
+    let (d, got) = run(&iq, 2048);
+    assert_eq!(d.mode(), Some(Mode::B), "mode B detected");
+    let dec = got.expect("recovered beside a strong tone");
+    assert_eq!(dec.frames[0][0], streams[0]);
+}
+
 /// xHE-AAC is detected from the SDC and reported, not decoded as noise.
 #[test]
 fn xhe_aac_detected_not_decoded() {

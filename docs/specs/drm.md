@@ -26,10 +26,10 @@
 ## Implementation status
 - **Implemented in:** `plugins/channels/drm` (`modes.rs`, `ofdm.rs`, `fec.rs`, `frame.rs`, `lib.rs`); AAC/HE-AAC through `adapters/aac` (faad2). Input from 12 kHz up to 2.4 MS/s, resampled to 12 kHz.
 - **Shared code:** the SDC CRC-16 is `crates/sdr-dsp/src/crc.rs`. The rate-1/6 Viterbi stays DRM's own in `fec.rs`; the K = 7 r = 1/2 decoder in `crates/sdr-dsp/src/viterbi.rs` is not used.
-- **Done:** modes A–D with the exact Tu/Tg/Ns of Table 2.1 (§2) and every spectrum occupancy 0–5; the ES 201 980 cell tables (frequency, time and gain references, FAC cell positions, SDC and MSC cells, MSC capacity Tables 41–45); guard-correlation timing, mode detection and fractional frequency offset, integer offset from the frequency references, frame start from the time references (§2.4); timing and frequency tracking; channel estimate from the gain references (§3.2); the standard 4/16/64-QAM mapping (§3.3); multilevel coding with iterated decoding, Tables 13/14 puncturing, bit interleaving, 400 ms and 2 s cell interleaving, energy dispersal (§4); FAC with CRC-8, SDC entities 0, 1, 9 and 12 with CRC-16, equal and unequal MSC protection (§5); AAC super frame (frame borders, CRC bytes, higher-protected part) → faad2 in DRM mode, text message bytes stripped (§6.1); xHE-AAC detected and shown as "xHE-AAC (not decoded)"; MER/SNR and lock states in `drm_status` (§7).
+- **Done:** modes A–D with the exact Tu/Tg/Ns of Table 2.1 (§2) and every spectrum occupancy 0–5; the ES 201 980 cell tables (frequency, time and gain references, FAC cell positions, SDC and MSC cells, MSC capacity Tables 41–45); strong steady tones notched before the guard correlation; guard-correlation timing, mode detection and fractional frequency offset, integer offset from the frequency references, frame start from the time references (§2.4); timing and frequency tracking; channel estimate from the gain references (§3.2); the standard 4/16/64-QAM mapping (§3.3); multilevel coding with iterated decoding, Tables 13/14 puncturing, bit interleaving, 400 ms and 2 s cell interleaving, energy dispersal (§4); FAC with CRC-8, SDC entities 0, 1, 9 and 12 with CRC-16, equal and unequal MSC protection (§5); AAC super frame (frame borders, CRC bytes, higher-protected part) → faad2 in DRM mode, text message bytes stripped (§6.1); xHE-AAC detected and shown as "xHE-AAC (not decoded)"; MER/SNR and lock states in `drm_status` (§7).
 - **Ported code:** the cell tables and coding layouts follow SDRangel `modemdrm` (GPL-3.0-or-later, see THIRD_PARTY.md); the synthetic transmitter uses the same tables, so the round-trip tests check the real layout.
 - **Not implemented:** hierarchical 64-QAM (MSC modes 1 and 2), AFS, CA, reconfiguration, xHE-AAC decoding, CELP/HVXC, text message display, Journaline, mode E.
-- **Tests:** `tests.rs`: `fac_crc8_round_trip`, `sdc_crc16_round_trip`, `super_frame_round_trip`, `viterbi_decodes_punctured_blocks`, `fac_fills_its_cells`, `grid_matches_capacity_tables`, `mlc_round_trip`, `interleaver_is_a_permutation`, `ofdm_sync_mode_b`, `ofdm_all_modes`, `ofdm_with_offset_and_noise`, `xhe_aac_detected_not_decoded`, `plugin_decodes_resampled`, `conformance`; `real_drm_recording` (ignored) runs a recording from `RUSTSDR_DRM_FILE`.
+- **Tests:** `tests.rs`: `fac_crc8_round_trip`, `sdc_crc16_round_trip`, `super_frame_round_trip`, `viterbi_decodes_punctured_blocks`, `fac_fills_its_cells`, `grid_matches_capacity_tables`, `mlc_round_trip`, `interleaver_is_a_permutation`, `ofdm_sync_mode_b`, `ofdm_all_modes`, `ofdm_with_offset_and_noise`, `ofdm_with_strong_tone`, `xhe_aac_detected_not_decoded`, `plugin_decodes_resampled`, `conformance`; `real_drm_recording` (ignored) runs a recording from `RUSTSDR_DRM_FILE`.
 - **Shared code:** the SDC CRC-16 is `crates/sdr-dsp/src/crc.rs`. The rate-1/6 Viterbi stays DRM's own in `fec.rs`; the K = 7 r = 1/2 decoder in `crates/sdr-dsp/src/viterbi.rs` is not used.
 - **`shortcut:` limits in the code:**
   - `lib.rs`: xHE-AAC/USAC not decoded (faad2 has no USAC); CELP/HVXC not implemented.
@@ -104,6 +104,9 @@ are not transmitted. Number of active carriers K ≈ Kmax−Kmin (minus unused).
    (window length Ts). The peak position gives the FFT window start; |r| gives a metric, arg(r)
    gives a fractional-carrier frequency estimate (Δf = −arg(r)/(2π·Tu)). This also identifies the
    robustness mode: try all four (Tu,Tg) hypotheses, the correct one gives a stable periodic peak.
+   A steady tone (an AM carrier, a spur) correlates at every lag and hides that peak, so the
+   receiver first finds tones in an averaged power spectrum (a bin 15 dB above the median on both
+   sides of it) and removes each with a one-pole complex notch filter.
 2. **Coarse frequency** from the guard-correlation phase (±½ carrier spacing) and from locating the
    known frequency-pilot carriers in the FFT (their indices are mode/SO-dependent; large captures
    are shifted until pilots land on expected bins).
@@ -293,7 +296,7 @@ the FLAC first). Results:
 | Recording | Mode, SO, MSC | Station | FAC / SDC / MSC frames | AAC frames |
 |---|---|---|---|---|
 | RTL_ModeB_10kHz (40.8 s) | B, 3, 64-QAM | RTL DRM | 100 / 33 / 92 | 920 |
-| Deutschlandradio_ModeA_10kHz (36.6 s) | A, 2, 64-QAM UEP | DeutschlandRadio | 90 / 30 / 86 | 849 |
+| Deutschlandradio_ModeA_10kHz (36.6 s) | A, 2, 64-QAM UEP | DeutschlandRadio | 90 / 30 / 86 | 855 |
 | DW_ModeB_10kHz (44.1 s) | B, 3, 64-QAM UEP | DW DRM | 108 / 36 / 101 | 1010 |
 | VoiceOfRussia_ModeB_10kHz (62.2 s) | B, 3, 64-QAM | Voice of Russia | 153 / 51 / 146 | 1460 |
 | BouquetFlevoNL_ModeB_10kHz_14kbps (39.5 s) | B, 3, 16-QAM, 400 ms | Bouquet Flevo NL | 97 / 32 / 96 | 960 |
@@ -306,13 +309,15 @@ the FLAC first). Results:
 | R_Nigeria_Mode_C_10kHz_flipped_spectrum (64 s), IF −8650 | C, 3, 16-QAM | Voice Of Nigeria | 155 / 46 / 142 | 702 |
 | DreamWebcamApp_ModeA_10kHz (54 s) | A, 3, 64-QAM UEP | Dream WebCam App (data only) | 133 / 44 / 128 | — |
 | vtc_mot (127 s) | A, 3, 16-QAM | VTC Sea Trial (data only) | 309 / 103 / 295 | — |
-| BBCWS648 (60 s) | none found | — | 0 / 0 / 0 | 0 |
-| Dream_crash (747 s) | none found | — | 1 / 0 / 0 | 0 |
+| BBCWS648 (60 s) | no DRM in it | — | 0 / 0 / 0 | 0 |
+| Dream_crash (747 s) | no DRM in it | — | 0 / 0 / 0 | 0 |
 
-The stand-in tables decoded none of these (a few FAC false positives, no SDC). BBCWS648 is medium
-wave with a strong AM carrier at the centre and a DRM signal only about 5 dB above the noise.
-Dream_crash is a 5 kHz signal with a strong tone beside it; the mode detection picks a different
-mode on each part of it, as a steady tone correlates at every lag. No mode D recording was tried.
+The receiver now notches strong steady tones before the guard correlation, so a carrier no longer
+correlates at every lag (before, any mode scored 0.9 on these two and the pick changed from part to
+part). With the carriers notched, neither recording shows a guard-correlation peak in any mode, and
+the spectrograms show why: BBCWS648 is an AM speech broadcast (mirrored sidebands round a carrier at
+the centre), Dream_crash an AM music signal whose carrier sits at the top of a 5 kHz passband. No
+DRM signal was found in either. No mode D recording was tried.
 
 ## 9. Open questions / flagged uncertain or optional
 1. **xHE-AAC decoder** (hardest): faad2 does not cover USAC. Need to pick/port a USAC-capable

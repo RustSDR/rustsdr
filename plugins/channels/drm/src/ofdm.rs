@@ -1,9 +1,10 @@
 //! DRM OFDM modulator and receiver at the 12 kHz baseband (ETSI ES 201 980 §7, §8). The modulator
 //! builds whole transmission super frames (3 × 400 ms) for every robustness mode with the real cell
-//! tables and coding. The receiver finds the mode and symbol timing by guard correlation, the
-//! fractional frequency offset from its phase, the integer carrier offset from the frequency
-//! reference cells and the frame start from the time reference cells; it estimates the channel
-//! from the gain references and decodes FAC → SDC → MSC (cell deinterleaving, multilevel Viterbi).
+//! tables and coding. The receiver notches strong steady tones, then finds the mode and symbol
+//! timing by guard correlation, the fractional frequency offset from its phase, the integer carrier
+//! offset from the frequency reference cells and the frame start from the time reference cells; it
+//! estimates the channel from the gain references and decodes FAC → SDC → MSC (cell
+//! deinterleaving, multilevel Viterbi).
 //!
 //! The coding layouts (FAC/SDC rates and interleavers, the MSC protection profiles of Tables 30–32,
 //! the UEP split and the cell deinterleaver) are ported from SDRangel `modemdrm/drmfac.cpp`,
@@ -292,9 +293,117 @@ enum Sync {
     Locked,
 }
 
+/// Finds strong steady tones (an AM carrier, a spur) in an averaged power spectrum and notches them
+/// out of the input: a tone correlates at every guard lag, which hides the mode, timing and offset.
+struct Tones {
+    fft: Arc<dyn Fft<f32>>,
+    win: Vec<f32>,
+    blk: Vec<Complex32>,
+    psd: Vec<f32>,
+    blocks: u32,
+    held: Vec<Complex32>,
+    /// One-pole complex notches: e^{jω} of the tone, the previous input and output.
+    notches: Vec<(Complex32, Complex32, Complex32)>,
+}
+
+const TONE_FFT: usize = 512;
+/// Blocks averaged before the first estimate, and between re-estimates.
+const TONE_BLOCKS: u32 = 4;
+/// A tone stands this far (15 dB) above the spectrum on both sides of it.
+const TONE_RATIO: f32 = 31.6;
+const MAX_TONES: usize = 4;
+/// Notch pole radius: about 75 Hz wide at 12 kHz, so a slightly misplaced tone is still removed.
+const NOTCH_R: f32 = 0.98;
+
+impl Default for Tones {
+    fn default() -> Self {
+        let win = (0..TONE_FFT).map(|i| (0.5 - 0.5 * (TAU * i as f64 / TONE_FFT as f64).cos()) as f32).collect();
+        Self {
+            fft: FftPlanner::new().plan_fft_forward(TONE_FFT),
+            win,
+            blk: Vec::with_capacity(TONE_FFT),
+            psd: vec![0.0; TONE_FFT],
+            blocks: 0,
+            held: Vec::new(),
+            notches: Vec::new(),
+        }
+    }
+}
+
+impl Tones {
+    fn ready(&self) -> bool {
+        self.blocks >= TONE_BLOCKS
+    }
+
+    /// Notches `x` into `out`. The samples before the first estimate are held, then notched too.
+    fn push(&mut self, x: Complex32, out: &mut Vec<Complex32>) {
+        self.blk.push(x);
+        if self.blk.len() == TONE_FFT {
+            self.analyse();
+        }
+        self.held.push(x);
+        if self.ready() {
+            for x in std::mem::take(&mut self.held) {
+                let y = self.notches.iter_mut().fold(x, |x, (w, x1, y1)| {
+                    // H(z) = (1 − w·z⁻¹) / (1 − r·w·z⁻¹): a zero on the tone, unity gain away from it.
+                    let y = x - *w * *x1 + NOTCH_R * *w * *y1;
+                    (*x1, *y1) = (x, y);
+                    y
+                });
+                out.push(y);
+            }
+        }
+    }
+
+    fn analyse(&mut self) {
+        let mut s: Vec<Complex32> = self.blk.drain(..).zip(&self.win).map(|(x, &w)| x * w).collect();
+        self.fft.process(&mut s);
+        // A plain mean over the first blocks, then an exponential average.
+        let a = if self.ready() { 0.1 } else { 1.0 / (self.blocks + 1) as f32 };
+        for (p, x) in self.psd.iter_mut().zip(&s) {
+            *p += a * (x.norm_sqr() - *p);
+        }
+        self.blocks += 1;
+        if !self.blocks.is_multiple_of(TONE_BLOCKS) {
+            return;
+        }
+        let n = TONE_FFT as isize;
+        let p = |i: isize| self.psd[i.rem_euclid(n) as usize];
+        // Median of bins 3..=12 away on one side (past the Hann main lobe).
+        let side = |i: isize, dir: isize| {
+            let mut v: Vec<f32> = (3..=12).map(|d| p(i + dir * d)).collect();
+            v.sort_by(f32::total_cmp);
+            v[v.len() / 2]
+        };
+        let mut found: Vec<(f32, f32)> = (0..n)
+            .filter(|&i| p(i) > p(i - 1) && p(i) >= p(i + 1) && p(i) > TONE_RATIO * side(i, -1).max(side(i, 1)))
+            .map(|i| {
+                // Parabolic interpolation of the log spectrum for the fractional bin.
+                let (l, c, r) = (p(i - 1).max(1e-30).ln(), p(i).ln(), p(i + 1).max(1e-30).ln());
+                let den = l - 2.0 * c + r;
+                let d = if den < 0.0 { 0.5 * (l - r) / den } else { 0.0 };
+                (p(i), i as f32 + d)
+            })
+            .collect();
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        found.truncate(MAX_TONES);
+        let old = std::mem::take(&mut self.notches);
+        self.notches = found
+            .iter()
+            .enumerate()
+            .map(|(k, &(_, b))| {
+                let w = Complex32::from_polar(1.0, (TAU * b as f64 / TONE_FFT as f64) as f32);
+                // Keep the filter state when the tone set is unchanged, so a re-estimate does not click.
+                old.get(k).map_or((w, Complex32::default(), Complex32::default()), |&(_, x1, y1)| (w, x1, y1))
+            })
+            .collect();
+    }
+}
+
 /// DRM receiver fed 12 kHz complex baseband.
 pub struct Demod {
     mode: Option<Mode>,
+    tones: Tones,
     fft: Option<Arc<dyn Fft<f32>>>,
     buf: Vec<Complex32>,
     nco_hz: f64,
@@ -325,6 +434,7 @@ impl Default for Demod {
     fn default() -> Self {
         Self {
             mode: None,
+            tones: Tones::default(),
             fft: None,
             buf: Vec::new(),
             nco_hz: 0.0,
@@ -363,7 +473,11 @@ impl Demod {
 
     pub fn push(&mut self, iq: &[Complex32]) {
         let step = TAU * self.nco_hz / RATE;
+        let mut notched = Vec::with_capacity(iq.len());
         for &x in iq {
+            self.tones.push(x, &mut notched);
+        }
+        for x in notched {
             self.buf.push(x * Complex32::from_polar(1.0, -self.nco_ph as f32));
             self.nco_ph = (self.nco_ph + step) % TAU;
         }
@@ -725,7 +839,8 @@ impl Demod {
     }
 
     fn lose(&mut self) {
-        *self = Demod { stats: self.stats, ..Demod::default() };
+        let old = std::mem::take(self);
+        *self = Demod { stats: old.stats, tones: old.tones, ..Demod::default() };
     }
 }
 
