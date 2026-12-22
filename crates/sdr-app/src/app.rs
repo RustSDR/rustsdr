@@ -1454,7 +1454,7 @@ impl App {
         if let Some(off) = self
             .selected_channel()
             .map(|c| c.offset_hz)
-            .filter(|_| left || right)
+            .filter(|_| (left || right) && !crate::ui::freq::digit_selected(ctx))
         {
             let f = self.rig.center_hz + off;
             let snapped = (f / self.rig.step_hz).round() * self.rig.step_hz;

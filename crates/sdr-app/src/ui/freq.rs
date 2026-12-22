@@ -1,6 +1,6 @@
 //! Large frequency readout. Every digit is a control: scroll over it to step it, or click it and
-//! type: a digit key sets it, ⬆/⬇ step it up or down, Enter moves to the next digit right,
-//! Backspace left, Esc ends.
+//! type: a digit key sets it, ⬆/⬇ step it up or down, ⬅/➡ or Enter/Backspace move to the next
+//! digit right or left, Esc ends. A pasted frequency without a unit asks for one.
 //! Leading zeros are dimmed. Typing a number (anywhere, when no other
 //! field has focus), Enter/F2, or clicking "Hz" opens an entry box: "433.92", "7074k", "1.09G".
 
@@ -9,26 +9,30 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Rect, Sense, Strok
 
 const DIGITS: usize = 10; // up to 9.999.999.999 Hz
 
+/// A typed or pasted frequency: the number, and its unit's multiplier when it has one (Hz, k, M, G).
+/// One "," or "." is the decimal point; several group thousands ("0.434.550.340").
+fn split_freq(s: &str) -> Option<(f64, Option<f64>)> {
+    let t = s.trim().replace([' ', '_', '\u{a0}'], "");
+    let t = if t.matches(['.', ',']).count() > 1 { t.replace(['.', ','], "") } else { t.replace(',', ".") };
+    let hz = t.to_ascii_lowercase().ends_with("hz");
+    let t = if hz { &t[..t.len() - 2] } else { &t[..] };
+    let (num, mult) = match t.chars().last()? {
+        'k' | 'K' => (&t[..t.len() - 1], Some(1e3)),
+        'm' | 'M' => (&t[..t.len() - 1], Some(1e6)),
+        'g' | 'G' => (&t[..t.len() - 1], Some(1e9)),
+        _ => (t, hz.then_some(1.0)),
+    };
+    let v: f64 = num.parse().ok().filter(|v: &f64| v.is_finite() && *v >= 0.0)?;
+    Some((v, mult))
+}
+
 /// Parses typed frequencies. Units k/M/G (Hz optional); a bare number below 10 000 means MHz.
 pub fn parse_freq(s: &str) -> Option<f64> {
-    let t = s.trim().replace([' ', '_'], "").replace(',', ".");
-    let t = t.trim_end_matches(['H', 'h', 'z', 'Z']);
-    let (num, mult) = match t.chars().last()? {
-        'k' | 'K' => (&t[..t.len() - 1], 1e3),
-        'm' | 'M' => (&t[..t.len() - 1], 1e6),
-        'g' | 'G' => (&t[..t.len() - 1], 1e9),
-        _ => (t, 0.0),
-    };
-    let v: f64 = num
-        .parse()
-        .ok()
-        .filter(|v: &f64| v.is_finite() && *v >= 0.0)?;
-    Some(if mult > 0.0 {
-        v * mult
-    } else if v < 10_000.0 {
-        v * 1e6
-    } else {
-        v
+    let (v, mult) = split_freq(s)?;
+    Some(match mult {
+        Some(m) => v * m,
+        None if v < 10_000.0 => v * 1e6,
+        None => v,
     })
 }
 
@@ -39,6 +43,36 @@ pub fn frequency_display(ui: &mut egui::Ui, hz: f64, color: Color32, enabled: bo
     let sep_w = digit_w * 0.45;
     let height = 40.0;
     let width = DIGITS as f32 * digit_w + 3.0 * sep_w;
+
+    // Pasted: with a unit it tunes at once, without one it asks which.
+    let paste_id = egui::Id::unique("freq_paste");
+    if enabled && ui.memory(|m| m.focused().is_none()) {
+        let pasted = ui.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None }));
+        match pasted.as_deref().and_then(split_freq) {
+            Some((v, Some(m))) => return Some((v * m).clamp(0.0, 9_999_999_999.0)),
+            Some((v, None)) => {
+                ui.data_mut(|d| d.insert_temp(paste_id, (v, pasted.unwrap_or_default().trim().to_string())));
+            }
+            None => {}
+        }
+    }
+    if let Some((v, shown)) = ui.data(|d| d.get_temp::<(f64, String)>(paste_id)) {
+        let mut pick = None;
+        ui.allocate_ui(Vec2::new(width, height), |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.label(format!("{shown} in"));
+                for (name, m) in [("Hz", 1.0), ("kHz", 1e3), ("MHz", 1e6), ("GHz", 1e9)] {
+                    if ui.button(name).clicked() {
+                        pick = Some(m);
+                    }
+                }
+            })
+        });
+        if pick.is_some() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.data_mut(|d| d.remove::<(f64, String)>(paste_id));
+        }
+        return pick.map(|m| (v * m).clamp(0.0, 9_999_999_999.0));
+    }
 
     // Typed entry.
     let entry_id = egui::Id::unique("freq_entry");
@@ -124,7 +158,7 @@ pub fn frequency_display(ui: &mut egui::Ui, hz: f64, color: Color32, enabled: bo
     if let Some(i) = sel
         && ui.memory(|m| m.focused().is_none())
     {
-        let (typed, enter, back, esc, up, down) = ui.input(|inp| {
+        let (typed, enter, back, esc, up, down, left, right) = ui.input(|inp| {
             let typed = inp.events.iter().find_map(|e| match e {
                 egui::Event::Text(t) => t.chars().find(char::is_ascii_digit),
                 _ => None,
@@ -136,6 +170,8 @@ pub fn frequency_display(ui: &mut egui::Ui, hz: f64, color: Color32, enabled: bo
                 inp.key_pressed(egui::Key::Escape),
                 inp.key_pressed(egui::Key::ArrowUp),
                 inp.key_pressed(egui::Key::ArrowDown),
+                inp.key_pressed(egui::Key::ArrowLeft),
+                inp.key_pressed(egui::Key::ArrowRight),
             )
         });
         if up || down {
@@ -150,9 +186,9 @@ pub fn frequency_display(ui: &mut egui::Ui, hz: f64, color: Color32, enabled: bo
         }
         sel = if esc {
             None
-        } else if enter {
+        } else if enter || right {
             Some((i + 1).min(DIGITS - 1))
-        } else if back {
+        } else if back || left {
             Some(i.saturating_sub(1))
         } else {
             sel
@@ -177,7 +213,7 @@ pub fn frequency_display(ui: &mut egui::Ui, hz: f64, color: Color32, enabled: bo
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("Frequency digit, {}", crate::app::fmt_hz(step))));
         let resp = if enabled {
             resp.on_hover_text(format!(
-                "Scroll here to change the frequency by {}. Click to type this digit or step it with ⬆/⬇: Enter moves to the next one, Esc stops.",
+                "Scroll here to change the frequency by {}. Click to type this digit or step it with ⬆/⬇: ⬅/➡ move to the next one, Esc stops. Paste a frequency to tune there.",
                 crate::app::fmt_hz(step)
             ))
         } else {
@@ -282,5 +318,11 @@ mod tests {
         assert_eq!(parse_freq("145500000"), Some(145_500_000.0));
         assert_eq!(parse_freq("100,8 MHz"), Some(100_800_000.0));
         assert_eq!(parse_freq("abc"), None);
+        assert_eq!(parse_freq("434.550.340 Hz"), Some(434_550_340.0));
+        assert_eq!(parse_freq("7074 kHz"), Some(7_074_000.0));
+        // Pasted without a unit: the user is asked which.
+        assert_eq!(super::split_freq("434,6375"), Some((434.6375, None)));
+        assert_eq!(super::split_freq("0.434.550.340"), Some((434_550_340.0, None)));
+        assert_eq!(super::split_freq("145500 Hz"), Some((145_500.0, Some(1.0))));
     }
 }
