@@ -1,0 +1,11 @@
+[package]
+name = "ax25"
+description = "AX.25 2.2 packet radio: addresses, frames, HDLC framing, the connected-mode data link state machine and KISS framing. No I/O; written from the public TAPR AX.25 2.2 and KISS specifications."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-dsp.workspace = true

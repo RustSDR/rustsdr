@@ -7,20 +7,17 @@ use num_complex::Complex32;
 use sdr_core::{Error, PluginEvent, Result};
 use sdr_dsp::Decimator;
 use sdr_dsp::audio::FmDiscriminator;
-use sdr_dsp::packet::{HdlcDeframer, Nrzi, ToneDiscriminator, ZeroCrossingClock};
+/// The audio-domain AFSK demodulator and HDLC deframer, shared with the cubesat receiver and the
+/// packet station; usable on its own for sound-card input.
+pub use sdr_dsp::packet::AfskDemod as Afsk;
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::f32::consts::TAU;
 
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(AprsPlugin);
 }
-
-const BAUD: f64 = 1200.0;
-const MARK: f64 = 1200.0;
-const SPACE: f64 = 2200.0;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -112,39 +109,6 @@ impl RxChannelPlugin for AprsPlugin {
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
         let s: Settings = serde_json::from_value(settings).unwrap_or_default();
         Ok(Box::new(Aprs::new(s, input_rate)))
-    }
-}
-
-/// Audio-domain AFSK demodulator and HDLC deframer; usable on its own for sound-card input.
-pub struct Afsk {
-    tones: ToneDiscriminator,
-    clock: ZeroCrossingClock,
-    nrzi: Nrzi,
-    hdlc: HdlcDeframer,
-    soft: Vec<f32>,
-    symbols: Vec<f32>,
-}
-
-impl Afsk {
-    pub fn new(audio_rate: f64) -> Self {
-        Self {
-            tones: ToneDiscriminator::new(audio_rate, MARK, SPACE, BAUD),
-            clock: ZeroCrossingClock::new(audio_rate, BAUD),
-            nrzi: Nrzi::default(),
-            hdlc: HdlcDeframer::default(),
-            soft: Vec::new(),
-            symbols: Vec::new(),
-        }
-    }
-
-    /// Feeds audio; returns every frame whose CRC checks (without the CRC bytes).
-    pub fn process(&mut self, audio: &[f32]) -> Vec<Vec<u8>> {
-        self.soft.clear();
-        self.tones.process(audio, &mut self.soft);
-        self.symbols.clear();
-        self.clock.process(&self.soft, &mut self.symbols);
-        let (nrzi, hdlc) = (&mut self.nrzi, &mut self.hdlc);
-        self.symbols.iter().filter_map(|&d| hdlc.push(nrzi.decode(d > 0.0))).collect()
     }
 }
 
@@ -595,42 +559,12 @@ pub mod synth {
 
     /// Frame → HDLC bits: 30 flags, the bit-stuffed frame LSB first, 4 flags.
     pub fn hdlc_bits(f: &[u8]) -> Vec<bool> {
-        let mut bits = Vec::new();
-        let flag = |bits: &mut Vec<bool>| (0..8).for_each(|i| bits.push((0x7Eu8 >> i) & 1 == 1));
-        (0..30).for_each(|_| flag(&mut bits));
-        let mut ones = 0;
-        for &b in f {
-            for i in 0..8 {
-                let bit = (b >> i) & 1 == 1;
-                bits.push(bit);
-                ones = if bit { ones + 1 } else { 0 };
-                if ones == 5 {
-                    bits.push(false);
-                    ones = 0;
-                }
-            }
-        }
-        (0..4).for_each(|_| flag(&mut bits));
-        bits
+        sdr_dsp::packet::hdlc_bits(&[f], 30, 4)
     }
 
     /// Frame → HDLC bits (stuffed, with flags) → NRZI tones → AFSK audio (amplitude 0.5).
     pub fn afsk_audio(f: &[u8], rate: f32) -> Vec<f32> {
-        let bits = hdlc_bits(f);
-        let (mut tone, mut ph, mut t) = (true, 0f32, 0f32);
-        let mut out = Vec::new();
-        for bit in bits {
-            if !bit {
-                tone = !tone;
-            }
-            t += rate / BAUD as f32;
-            while t >= 1.0 {
-                t -= 1.0;
-                ph += TAU * if tone { MARK } else { SPACE } as f32 / rate;
-                out.push(ph.sin() * 0.5);
-            }
-        }
-        out
+        sdr_dsp::packet::afsk_modulate(&hdlc_bits(f), rate as f64).iter().map(|x| x * 0.5).collect()
     }
 }
 
@@ -662,7 +596,7 @@ mod tests {
             .chain(audio.iter().copied())
             .chain(std::iter::repeat_n(0.0, 4000))
             .map(|a| {
-                ph += TAU * 3_000.0 * a * 2.0 / rate;
+                ph += std::f32::consts::TAU * 3_000.0 * a * 2.0 / rate;
                 x ^= x << 13;
                 x ^= x >> 17;
                 x ^= x << 5;

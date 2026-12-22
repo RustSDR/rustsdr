@@ -1,6 +1,7 @@
-//! Packet-radio receive pieces: AFSK tone discriminator, zero-crossing clock recovery, NRZI and the
-//! HDLC deframer with its CRC-16/X.25 check. The APRS decoder and the flowgraph share them.
-//! Written from the public Bell 202 and AX.25 2.2 specifications.
+//! Packet-radio modem pieces: AFSK tone discriminator, zero-crossing clock recovery with a data
+//! carrier detect, NRZI and the HDLC deframer with its CRC-16/X.25 check, the Bell 202 AFSK 1200
+//! demodulator and modulator. The APRS decoder, the cubesat receiver, the flowgraph and the packet
+//! station share them. Written from the public Bell 202 and AX.25 2.2 specifications.
 
 use num_complex::Complex32;
 use std::collections::VecDeque;
@@ -47,6 +48,10 @@ pub struct ZeroCrossingClock {
     step: f32,
     last: f32,
     gain: f32,
+    /// Running mean of how far from mid-bit (0..0.5) sign changes fall: small while locked to data.
+    jitter: f32,
+    /// Symbols since the last sign change.
+    quiet: u32,
 }
 
 impl ZeroCrossingClock {
@@ -56,21 +61,31 @@ impl ZeroCrossingClock {
 
     /// `gain`: how far each sign change pulls the sample point (0.25 by default; less is steadier in noise).
     pub fn with_gain(rate: f64, baud: f64, gain: f32) -> Self {
-        Self { phase: 0.0, step: (baud / rate) as f32, last: 0.0, gain }
+        Self { phase: 0.0, step: (baud / rate) as f32, last: 0.0, gain, jitter: 0.25, quiet: u32::MAX }
     }
 
     pub fn process(&mut self, x: &[f32], out: &mut Vec<f32>) {
         for &d in x {
             if (d > 0.0) != (self.last > 0.0) {
+                self.jitter += ((self.phase - 0.5).abs() - self.jitter) / 16.0;
+                self.quiet = 0;
                 self.phase += (0.5 - self.phase) * self.gain;
             }
             self.last = d;
             self.phase += self.step;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
+                self.quiet = self.quiet.saturating_add(1);
                 out.push(d);
             }
         }
+    }
+
+    /// Data carrier detect: sign changes keep falling on bit boundaries (noise puts them anywhere,
+    /// a mean of 0.25 from mid-bit) and come at least every 16 symbols (HDLC never sends more than
+    /// six without one).
+    pub fn locked(&self) -> bool {
+        self.jitter < 0.13 && self.quiet < 16
     }
 }
 
@@ -85,6 +100,12 @@ impl Nrzi {
         let bit = level == self.last;
         self.last = level;
         bit
+    }
+
+    /// The other way: a 1 keeps the level, a 0 changes it.
+    pub fn encode(&mut self, bit: bool) -> bool {
+        self.last ^= !bit;
+        self.last
     }
 }
 
@@ -123,7 +144,8 @@ impl HdlcDeframer {
             6 => {
                 // Flag 01111110: `push_bit` already took its 0 and six 1s as 7 bits of a new byte.
                 let mut out = None;
-                if self.in_frame && self.nbits == 7 && self.frame.len() >= 18 {
+                // The shortest AX.25 frame: two addresses, control, FCS.
+                if self.in_frame && self.nbits == 7 && self.frame.len() >= 17 {
                     let f = std::mem::take(&mut self.frame);
                     if crc_ok(&f) {
                         out = Some(f[..f.len() - 2].to_vec());
@@ -151,6 +173,7 @@ impl HdlcDeframer {
         if self.nbits == 8 {
             self.frame.push(self.byte);
             self.nbits = 0;
+            // An AX.25 frame: 8 digipeaters, 256 bytes of info, headers.
             if self.frame.len() > 400 {
                 self.in_frame = false;
             }
@@ -161,6 +184,97 @@ impl HdlcDeframer {
 fn crc_ok(f: &[u8]) -> bool {
     let n = f.len();
     n >= 3 && crc16_x25(&f[..n - 2]) == u16::from_le_bytes([f[n - 2], f[n - 1]])
+}
+
+/// HDLC transmit side: `pre` flags, each frame (with its FCS) bit-stuffed LSB first with one flag
+/// between frames, then `post` flags. Bits as sent, before NRZI.
+pub fn hdlc_bits(frames: &[&[u8]], pre: usize, post: usize) -> Vec<bool> {
+    let flag = |bits: &mut Vec<bool>| (0..8).for_each(|i| bits.push((0x7Eu8 >> i) & 1 == 1));
+    let mut bits = Vec::new();
+    (0..pre.max(1)).for_each(|_| flag(&mut bits));
+    for (n, f) in frames.iter().enumerate() {
+        if n > 0 {
+            flag(&mut bits);
+        }
+        let mut ones = 0;
+        for &b in *f {
+            for i in 0..8 {
+                let bit = (b >> i) & 1 == 1;
+                bits.push(bit);
+                ones = if bit { ones + 1 } else { 0 };
+                if ones == 5 {
+                    bits.push(false);
+                    ones = 0;
+                }
+            }
+        }
+    }
+    (0..post.max(1)).for_each(|_| flag(&mut bits));
+    bits
+}
+
+/// `frame` with its CRC-16/X.25 FCS appended (low byte first), as [`hdlc_bits`] takes it.
+pub fn with_fcs(frame: &[u8]) -> Vec<u8> {
+    let mut f = frame.to_vec();
+    f.extend(crc16_x25(frame).to_le_bytes());
+    f
+}
+
+/// Bell 202 AFSK 1200 baud: mark 1200 Hz, space 2200 Hz.
+pub const AFSK_BAUD: f64 = 1200.0;
+pub const AFSK_MARK: f64 = 1200.0;
+pub const AFSK_SPACE: f64 = 2200.0;
+
+/// HDLC bits → NRZI → phase-continuous Bell 202 audio at `rate`, peak 1, starting on mark.
+pub fn afsk_modulate(bits: &[bool], rate: f64) -> Vec<f32> {
+    let (mut nrzi, mut out, mut phase, mut t) = (Nrzi { last: true }, Vec::new(), 0f64, 0f64);
+    for &bit in bits {
+        let step = std::f64::consts::TAU * if nrzi.encode(bit) { AFSK_MARK } else { AFSK_SPACE } / rate;
+        t += rate / AFSK_BAUD;
+        while (out.len() as f64) < t {
+            phase = (phase + step) % std::f64::consts::TAU;
+            out.push(phase.sin() as f32);
+        }
+    }
+    out
+}
+
+/// Bell 202 AFSK 1200 demodulator and HDLC deframer for audio (FM-demodulated or a sound card).
+pub struct AfskDemod {
+    tones: ToneDiscriminator,
+    clock: ZeroCrossingClock,
+    nrzi: Nrzi,
+    hdlc: HdlcDeframer,
+    soft: Vec<f32>,
+    symbols: Vec<f32>,
+}
+
+impl AfskDemod {
+    pub fn new(audio_rate: f64) -> Self {
+        Self {
+            tones: ToneDiscriminator::new(audio_rate, AFSK_MARK, AFSK_SPACE, AFSK_BAUD),
+            clock: ZeroCrossingClock::new(audio_rate, AFSK_BAUD),
+            nrzi: Nrzi::default(),
+            hdlc: HdlcDeframer::default(),
+            soft: Vec::new(),
+            symbols: Vec::new(),
+        }
+    }
+
+    /// Feeds audio; returns every frame whose CRC checks (without the CRC bytes).
+    pub fn process(&mut self, audio: &[f32]) -> Vec<Vec<u8>> {
+        self.soft.clear();
+        self.tones.process(audio, &mut self.soft);
+        self.symbols.clear();
+        self.clock.process(&self.soft, &mut self.symbols);
+        let (nrzi, hdlc) = (&mut self.nrzi, &mut self.hdlc);
+        self.symbols.iter().filter_map(|&d| hdlc.push(nrzi.decode(d > 0.0))).collect()
+    }
+
+    /// Data carrier detect: someone is sending packet on the channel now.
+    pub fn dcd(&self) -> bool {
+        self.clock.locked()
+    }
 }
 
 #[cfg(test)]
@@ -212,5 +326,61 @@ mod tests {
         assert!((out.len() as i32 - 1200).abs() <= 1, "{}", out.len());
         let ones = out.iter().filter(|&&v| v > 0.0).count();
         assert!((ones as i32 - 400).abs() <= 2, "{ones}");
+    }
+
+    fn noise(n: usize, amp: f32, seed: &mut u32) -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                *seed ^= *seed << 13;
+                *seed ^= *seed >> 17;
+                *seed ^= *seed << 5;
+                (*seed as f32 / u32::MAX as f32 - 0.5) * 2.0 * amp
+            })
+            .collect()
+    }
+
+    /// Two frames in one burst survive the modulator, noise and the demodulator; a damaged one does not.
+    #[test]
+    fn afsk_round_trip_in_noise() {
+        let a: Vec<u8> = (0..40u8).map(|i| i.wrapping_mul(29) ^ 0xA5).collect();
+        let b = b"OZ1ABC hello, packet radio".to_vec();
+        for rate in [48_000.0, 44_100.0, 22_050.0] {
+            let mut audio = afsk_modulate(&hdlc_bits(&[&with_fcs(&a), &with_fcs(&b)], 20, 2), rate);
+            let mut seed = 7;
+            let n = noise(audio.len(), 0.4, &mut seed);
+            for (x, n) in audio.iter_mut().zip(n) {
+                *x = *x * 0.5 + n;
+            }
+            let mut d = AfskDemod::new(rate);
+            let got: Vec<_> = audio.chunks(1000).flat_map(|c| d.process(c)).collect();
+            assert_eq!(got, vec![a.clone(), b.clone()], "{rate}");
+        }
+        let mut bad = with_fcs(&a);
+        bad[3] ^= 1;
+        assert!(AfskDemod::new(48_000.0).process(&afsk_modulate(&hdlc_bits(&[&bad], 20, 2), 48_000.0)).is_empty());
+    }
+
+    /// DCD is on during a packet and off in silence and in plain noise.
+    #[test]
+    fn dcd_follows_the_carrier() {
+        let rate = 48_000.0;
+        let mut d = AfskDemod::new(rate);
+        d.process(&vec![0.0; 4800]);
+        assert!(!d.dcd(), "silence");
+        let mut seed = 3;
+        for _ in 0..20 {
+            d.process(&noise(4800, 0.5, &mut seed));
+            assert!(!d.dcd(), "noise");
+        }
+        let audio = afsk_modulate(&hdlc_bits(&[&with_fcs(&[0x55; 60])], 40, 2), rate);
+        // Locked within the first 100 ms of flags, and for the rest of the packet.
+        d.process(&audio[..4800]);
+        let chunks: Vec<bool> = audio[4800..].chunks(480).map(|c| {
+            d.process(c);
+            d.dcd()
+        }).collect();
+        assert!(chunks.iter().all(|&on| on), "{chunks:?}");
+        d.process(&vec![0.0; 4800]);
+        assert!(!d.dcd(), "after the packet");
     }
 }
