@@ -2528,6 +2528,7 @@ fn scan_a_channel_list_on_the_demo() {
     run_for(&mut h, 300);
     h.get_by_label_contains("📡  Scan these").click();
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("Scanning ").is_some()), "the scan did not start");
+    assert!(h.query_all_by_label("on each").next().is_some() && h.query_all_by_label("stay after").next().is_some(), "no timing sliders");
     // Bursts every 12-14 s, 4 s long; one pass over 16 channels takes about 10 s.
     let stopped = (0..120).any(|_| {
         run_for(&mut h, 500);

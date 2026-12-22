@@ -124,6 +124,12 @@ impl App {
             ui.add(egui::Slider::new(&mut sc.above_db, 3.0..=30.0).text("stop above noise").suffix(" dB").fixed_decimals(0))
                 .on_hover_text("How far above this receiver's noise floor a signal must be to stop the scan. Lower: stops on weaker signals (and on more noise). Higher: only strong ones.");
         });
+        ui.horizontal(|ui| {
+            ui.add(egui::Slider::new(&mut sc.scanner.dwell_s, 0.3..=5.0).text("on each").suffix(" s").fixed_decimals(1))
+                .on_hover_text("How long it listens on a quiet channel before moving on. Longer catches signals that come and go.");
+            ui.add(egui::Slider::new(&mut sc.scanner.hang_s, 0.0..=30.0).text("stay after").suffix(" s").fixed_decimals(0))
+                .on_hover_text("How long it stays after a signal ends, to hear the reply.");
+        });
         let locked = sc.list.iter().filter(|e| e.2).count();
         if locked > 0 {
             ui.label(RichText::new(format!("{locked} locked out")).small().color(theme::TEXT_DIM));

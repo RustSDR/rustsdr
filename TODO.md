@@ -116,7 +116,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Map and space (SDRangel): rotator control (GS-232/SPID/rotctld), star tracker, sky map, radio astronomy and noise figure, SID chart, aircraft/airport databases, weather and OpenSky, ACARS merged into the aircraft list, 3D globe, heat maps, imagery. Map overlays: repeaters, EiBi, other web SDRs (OpenWebRX+).
 - [ ] DX cluster spots on the spectrum; offset and SNR tooltips; a dropped-frame indicator (gqrx, SDR++).
 - [ ] Skimmers (CW, RTTY); chat and callsign lookup; PSKReporter/WSPRnet upload (OpenWebRX+).
-- [ ] Scanner: level, linger time and interval for range scans (SDR++); a multi-frequency scan list in the CLI (rtl_fm style).
+- [ ] Scanner: a multi-frequency scan list in the CLI (rtl_fm style).
 - [ ] Transcription: CUDA/Vulkan builds of Whisper.
 - [ ] UX leftovers: a master volume and mute per radio tab (volume and mute act on the selected receiver today); dim out-of-range presets; queue a preset when no VFO exists; keep VFO labels inside the view; document double-click and axis drag in Help; drawn icons instead of emoji; "Channels" → "Presets" naming, also in the CLI; CLI help text; the same meter scale and units on desktop and web; file/audio clock-drift correction.
 - [ ] Antenna tab ideas: Yagi, discone, QFH, a dish calculator (SDRangel), SWR/bandwidth estimate.
