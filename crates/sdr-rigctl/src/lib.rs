@@ -40,6 +40,7 @@ pub struct Rig {
     /// Volume to restore on unmute.
     muted: BTreeMap<u32, f64>,
     recording: bool,
+    iq_recording: bool,
     lnb_lo: f64,
 }
 
@@ -53,9 +54,15 @@ impl Rig {
         self.selected = id;
     }
 
-    /// True between `AOS`/`U RECORD 1` and `LOS`/`U RECORD 0`. The frontend decides what to record.
-    pub fn recording(&self) -> bool {
-        self.recording
+    /// What the clients ask for, as gqrx reads them: a sound recording between `AOS`/`U RECORD 1`
+    /// and `LOS`/`U RECORD 0`, an I/Q recording between `U IQRECORD 1` and `U IQRECORD 0`.
+    pub fn recording(&self) -> (bool, bool) {
+        (self.recording, self.iq_recording)
+    }
+
+    /// The recordings actually running, so `u RECORD` and `u IQRECORD` answer the truth.
+    pub fn set_recording(&mut self, sound: bool, iq: bool) {
+        (self.recording, self.iq_recording) = (sound, iq);
     }
 
     /// Feed every session event here so replies reflect the current state.
@@ -250,7 +257,8 @@ impl Rig {
                         .is_some_and(|id| self.muted.contains_key(&id)) as u8
                 ),
                 "RECORD" => format!("{}\n", self.recording as u8),
-                "IQRECORD" | "RDS" => "0\n".into(),
+                "IQRECORD" => format!("{}\n", self.iq_recording as u8),
+                "RDS" => "0\n".into(),
                 _ => FAIL.into(),
             },
             ("U" | "\\set_func", Some(name)) => match (name, flag(1)) {
@@ -266,7 +274,11 @@ impl Rig {
                     self.recording = on;
                     OK.into()
                 }
-                // shortcut: no I/Q recorder or RDS behind rigctl yet; add when the GUI recorder lands.
+                ("IQRECORD", Some(on)) => {
+                    self.iq_recording = on;
+                    OK.into()
+                }
+                // shortcut: no RDS behind rigctl yet (`U RDS`, `p RDS_*`); wire it to the RDS decoder when wanted.
                 _ => FAIL.into(),
             },
             ("p", Some("RDS_PI")) => "0000\n".into(),
@@ -501,8 +513,13 @@ mod tests {
             vec![Command::SetRunning(true)]
         );
         assert_eq!(r.execute("AOS").text, OK);
-        assert!(r.recording());
+        assert_eq!(r.recording(), (true, false));
         assert_eq!(r.execute("u RECORD").text, "1\n");
+        assert_eq!(r.execute("U IQRECORD 1").text, OK);
+        assert_eq!((r.recording(), r.execute("u IQRECORD").text.as_str()), ((true, true), "1\n"));
+        r.execute("LOS");
+        r.set_recording(false, false);
+        assert_eq!(r.execute("u IQRECORD").text, "0\n");
         assert!(r.execute("q").close);
         assert_eq!(r.execute("s").text, "0\nVFOA\n");
         assert!(r.execute("\\dump_state").text.starts_with("0\n2\n"));

@@ -72,6 +72,14 @@ pub(crate) struct Recorder {
     pub(crate) dir: Option<PathBuf>,
 }
 
+impl Recorder {
+    /// (sound, I/Q): which recording is running.
+    pub(crate) fn kinds(&self) -> (bool, bool) {
+        let kind = self.now.as_ref().map(|r| r.kind);
+        (kind == Some(Kind::Sound), kind == Some(Kind::Iq))
+    }
+}
+
 /// Writes `samples` (already ±1) as 16-bit; false (and a reason in `halted`) when it must stop.
 fn write(w: &mut Wav, samples: impl ExactSizeIterator<Item = f32>, bytes: &AtomicU64, halted: &Mutex<Option<String>>) -> bool {
     let n = samples.len();

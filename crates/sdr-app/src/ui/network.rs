@@ -2,6 +2,7 @@
 //! Hamlib clients, loggers) and UDP audio (decoders such as multimon-ng, fldigi, WSJT-X helpers).
 //! Desktop only. Both follow the radio tab in front.
 
+use super::record::Kind;
 use super::theme;
 use crate::app::App;
 use eframe::egui::{self, RichText};
@@ -40,6 +41,12 @@ pub(crate) struct Rigctl {
 /// One UDP target for the whole app; every tab's sound sink sends through it.
 pub(crate) static UDP: Mutex<Option<sdr_audio::UdpAudio>> = Mutex::new(None);
 impl App {
+    /// Tests: serve rigctl on this port (as the Settings switch does).
+    pub fn serve_rigctl(&mut self, port: u16) {
+        (self.prefs.net.rigctl, self.prefs.net.rigctl_port) = (true, port);
+        self.apply_network();
+    }
+
     /// Starts or stops the servers to match the preferences. Errors are shown and the switch turned off.
     pub(crate) fn apply_network(&mut self) {
         let want = self.prefs.net.clone();
@@ -103,6 +110,8 @@ impl App {
             rig.update(&Event::FrequencyChanged { hz: s.center_hz });
             rig.update(&Event::SampleRateChanged { hz: s.rate });
             rig.update(&Event::Running(s.running));
+            let (sound, iq) = s.rec.kinds();
+            rig.set_recording(sound, iq);
             for c in &s.channels {
                 rig.update(&Event::ChannelAdded {
                     id: c.id,
@@ -116,8 +125,26 @@ impl App {
         }
         r.rig.lock().unwrap().select(self.rig.selected);
         let cmds: Vec<Command> = r.commands.try_iter().collect();
+        let asked = r.rig.lock().unwrap().recording();
         for c in cmds {
             self.rig.engine.send(c);
+        }
+        // The rig's flags mirror the recorder each frame, so a difference is a client's request
+        // (gpredict's AOS/LOS, gqrx's RECORD and IQRECORD); one recording runs at a time, I/Q first.
+        let have = self.rig.rec.kinds();
+        if asked != have {
+            let want = if asked.1 { Some(Kind::Iq) } else if asked.0 { Some(Kind::Sound) } else { None };
+            let running = if have.1 { Some(Kind::Iq) } else if have.0 { Some(Kind::Sound) } else { None };
+            if want != running {
+                self.stop_recording(None);
+                if let Some(k) = want {
+                    self.start_recording(k);
+                }
+            }
+        }
+        let (sound, iq) = self.rig.rec.kinds();
+        if let Some(r) = &self.rigctl {
+            r.rig.lock().unwrap().set_recording(sound, iq);
         }
     }
 
@@ -137,7 +164,7 @@ impl App {
         ui.horizontal(|ui| {
             changed |= ui
                 .checkbox(&mut self.prefs.net.rigctl, "Allow remote control on port")
-                .on_hover_text("Runs a gqrx-compatible rigctl server so programs such as gpredict can read and set the frequency and mode of the tab in front. Only programs on this computer can connect.")
+                .on_hover_text("Runs a gqrx-compatible rigctl server so programs such as gpredict can read and set the frequency and mode of the tab in front, and start or stop a recording as in gqrx (AOS/LOS and RECORD for sound, IQRECORD for the raw radio). Only programs on this computer can connect.")
                 .changed();
             ui.add_enabled(
                 !self.prefs.net.rigctl,

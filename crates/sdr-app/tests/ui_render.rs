@@ -3084,3 +3084,35 @@ fn running_decoders_pin_and_unpin() {
     run_for(&mut h, 300);
     assert!(wait_until(&mut h, |h| h.query_by_label("Unpin the running decoders").is_some()), "did not pin again");
 }
+
+/// rigctl clients start and stop the recorder as in gqrx: gpredict's AOS/LOS a sound recording,
+/// `U IQRECORD` the raw radio; `u RECORD` answers whether one runs.
+#[test]
+fn rigctl_starts_and_stops_recordings() {
+    use std::io::{BufRead, Write};
+    let dir = std::env::temp_dir().join(format!("rustsdr-rec-rigctl-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    let mut h = harness(Some("demo"));
+    h.state_mut().set_recordings_dir(dir.clone());
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    h.state_mut().serve_rigctl(port);
+    run_for(&mut h, 100);
+    let tcp = std::net::TcpStream::connect(("127.0.0.1", port)).expect("rigctl listening");
+    let mut lines = std::io::BufReader::new(tcp.try_clone().unwrap()).lines();
+    let mut ask = |cmd: &str| -> String {
+        (&tcp).write_all(format!("{cmd}\n").as_bytes()).unwrap();
+        lines.next().unwrap().unwrap()
+    };
+    for (on, off, query, kind) in [("AOS", "LOS", "u RECORD", "rustsdr_sound_"), ("U IQRECORD 1", "U IQRECORD 0", "u IQRECORD", "sps.wav")] {
+        assert_eq!(ask(on), "RPRT 0");
+        run_for(&mut h, 300);
+        assert_eq!(ask(query), "1", "{on}: no recording");
+        run_for(&mut h, 1000);
+        assert_eq!(ask(off), "RPRT 0");
+        run_for(&mut h, 300);
+        assert_eq!(ask(query), "0", "{off}: still recording");
+        let n = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().to_string_lossy().contains(kind)).count();
+        assert_eq!(n, 1, "{kind}");
+    }
+    _ = std::fs::remove_dir_all(&dir);
+}
