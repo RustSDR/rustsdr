@@ -67,8 +67,9 @@ pub struct Lrpt {
     misses: u32,
     rs: Rs,
     pn: Vec<u8>,
-    last_counter: Option<u32>,
-    partial: Option<Vec<u8>>,
+    /// Per virtual channel (VCID): the last frame counter and the source packet being built.
+    last_counter: [Option<u32>; 64],
+    partial: [Option<Vec<u8>>; 64],
     jpeg: jpeg::Decoder,
     channels: Vec<(u16, Channel)>,
     pub stats: Stats,
@@ -95,8 +96,8 @@ impl Lrpt {
             misses: 0,
             rs: Rs::default(),
             pn: fec::pn_sequence(FRAME_BYTES),
-            last_counter: None,
-            partial: None,
+            last_counter: [None; 64],
+            partial: std::array::from_fn(|_| None),
             jpeg: jpeg::Decoder::default(),
             channels: Vec::new(),
             stats: Stats::default(),
@@ -213,7 +214,7 @@ impl Lrpt {
         self.map = None;
         self.stats.locked = false;
         self.bits.clear();
-        self.partial = None;
+        self.partial.iter_mut().for_each(|p| *p = None);
     }
 
     fn frames(&mut self, rows: &mut Vec<Row>) {
@@ -279,19 +280,20 @@ impl Lrpt {
         self.stats.scid = Some((f[0] << 2) | (f[1] >> 6));
         self.stats.vcid = Some(vcid);
         let counter = u32::from_be_bytes([0, f[2], f[3], f[4]]);
-        if self.last_counter.map(|c| (c + 1) & 0xFF_FFFF) != Some(counter) {
-            self.partial = None;
+        let v = vcid as usize;
+        if self.last_counter[v].map(|c| (c + 1) & 0xFF_FFFF) != Some(counter) {
+            self.partial[v] = None;
         }
-        self.last_counter = Some(counter);
+        self.last_counter[v] = Some(counter);
         let fhp = (((f[8] & 7) as usize) << 8) | f[9] as usize;
         let zone = &f[ZONE];
-        match self.partial.as_mut() {
+        match self.partial[v].as_mut() {
             Some(p) => p.extend_from_slice(zone),
-            None if fhp < zone.len() => self.partial = Some(zone[fhp..].to_vec()),
+            None if fhp < zone.len() => self.partial[v] = Some(zone[fhp..].to_vec()),
             None => return,
         }
         // Complete source packets: 6-byte primary header, length field = data bytes - 1.
-        while let Some(p) = self.partial.as_mut() {
+        while let Some(p) = self.partial[v].as_mut() {
             if p.len() < 6 {
                 break;
             }
@@ -585,6 +587,16 @@ mod tests {
             1,
             "only the packet starting in the second frame"
         );
+    }
+
+    #[test]
+    fn other_virtual_channels_keep_their_own_counter() {
+        let f = frames(&[1000, 300]);
+        // A frame of VCID 6 with its own counter, between the two frames of VCID 5.
+        let mut other = f[1].clone();
+        other[1] = 6;
+        other[2..5].copy_from_slice(&[0, 0, 42]);
+        assert_eq!(packets(&[&f[0], &other, &f[1]]), 2 + 1, "both VCID 5 packets and VCID 6's own");
     }
 
     #[test]

@@ -79,7 +79,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] DRM: xHE-AAC/USAC services are detected, not played. libxaac (Apache-2.0) decodes USAC; it needs the SDC type 9 configuration turned into an AudioSpecificConfig and the xHE-AAC super frame parsed (ES 201 980 §5.3.2). The FM Gold recording in docs/specs/drm.md §8 can test it.
 - [ ] DRM: a strong steady tone in the band (an AM carrier beside the signal) spoils the mode detection, since it correlates at every lag; notch tones before the guard correlation. Dream's BBCWS648 and Dream_crash recordings (docs/specs/drm.md §8) show it.
 - [ ] DAB slideshow in its own packet-mode sub-channel; future trigger times.
-- [ ] LRPT uses one VCDU counter for all virtual channels.
 - [ ] LRPT loses frames to carrier/timing slips while the loops settle: 11 of the 20 frames in a 2.4 s Meteor-M N2-4 cut (a narrower timing loop got all 20 there but broke the short synthetic tests). The 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording.
 - [ ] MeshCore hop labels share their numbering with node labels.
 - [ ] Protocol catalogue: KNX-RF/EnOcean, Sigfox, NRF24, DECT NR+, Matter-over-Thread presence, a Wi-Fi beacon list from the SDR (only if worth it); Z-Wave Long Range (headers), wM-Bus N mode (169 MHz); BLE 2M/coded PHY, Zigbee 868/915 BPSK (SDRangel), a Zigbee network map; LTE MIB/SIB and an LTE band scan; GNSS BeiDou B1I.
