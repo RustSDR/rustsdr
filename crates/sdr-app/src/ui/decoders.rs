@@ -889,10 +889,10 @@ impl App {
         } else {
             settings
         };
-        // Bluetooth sensors get a stable salted ID while devices go to Home Assistant (ui::mqtt).
+        // Bluetooth, ANT, nRF24 and 868 MHz home automation devices get a stable salted ID while devices go to Home Assistant (ui::mqtt).
         #[cfg(not(target_arch = "wasm32"))]
         let settings = match self.mqtt_ble_salt() {
-            Some(salt) if id == "ble_adv" => {
+            Some(salt) if matches!(id, "ble_adv" | "ant" | "nrf24" | "homeauto") => {
                 let mut s = settings;
                 s["stable_salt"] = json!(salt);
                 s

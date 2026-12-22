@@ -109,6 +109,8 @@ pub struct Rx {
     /// The install's salt for [`stable_id`] (setting `stable_salt`, given only while the app sends
     /// devices to Home Assistant).
     stable: Option<[u8; 16]>,
+    /// The loudest 64-sample block's power since the current frame began.
+    peak: f32,
 }
 
 impl Rx {
@@ -121,6 +123,7 @@ impl Rx {
             remote_id_only: false,
             keys: Keys::new(),
             stable: None,
+            peak: 0.0,
         }
     }
 
@@ -136,19 +139,31 @@ impl Rx {
 impl RxChannel for Rx {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
         let mut frames = Vec::new();
-        let grab = &mut self.grab;
-        self.fsk.process(iq, |b| {
-            frames.extend(grab.push(b, need));
-            grab.busy()
-        });
-        for f in frames {
+        // An advert lasts at least 80 µs, several blocks of 64 samples at 4 MS/s: the loudest
+        // block while the frame came in is its level.
+        for c in iq.chunks(64) {
+            let p = c.iter().map(|z| z.norm_sqr()).sum::<f32>() / c.len() as f32;
+            self.peak = if self.grab.busy() {
+                self.peak.max(p)
+            } else {
+                p
+            };
+            let (grab, peak) = (&mut self.grab, self.peak);
+            self.fsk.process(c, |b| {
+                frames.extend(grab.push(b, need).map(|f| (f, peak)));
+                grab.busy()
+            });
+        }
+        for (f, peak) in frames {
             let Some(c) = channel(&f) else { continue };
             let d: Vec<bool> = f.iter().zip(whitening(c)).map(|(b, w)| b ^ w).collect();
             let pdu = bytes_lsb(&d[..d.len() - 24]);
             let mut payload = decode(&pdu, c, &mut self.labels, &self.keys);
-            // Sensors with readings only: a stable ID for Home Assistant, never the address.
+            payload["rssi_db"] = json!((100.0 * (peak.max(1e-12) as f64).log10()).round() / 10.0);
+            // Adverts that name a model, a local name or a known vendor: a stable ID for Home
+            // Assistant, never the address.
             if let (Some(k), Some(a)) = (&self.stable, adv_addr(&pdu))
-                && payload["values"].as_object().is_some_and(|v| !v.is_empty())
+                && named(&payload)
             {
                 payload["stable_id"] = json!(stable_id(k, a));
             }
@@ -223,9 +238,19 @@ fn mac(s: &str) -> Option<[u8; 6]> {
     (d.len() == 12).then(|| std::array::from_fn(|i| d[2 * i] << 4 | d[2 * i + 1]))
 }
 
+/// The advert names what sent it: a sensor model, a local name or a vendor from the table.
+fn named(p: &Value) -> bool {
+    [&p["model"], &p["name"], &p["company"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .any(|s| !s.is_empty() && !s.starts_with("company 0x"))
+}
+
 /// 32 hex digits → 16 bytes.
-fn salt(s: &str) -> Option<[u8; 16]> {
-    let b: Option<Vec<u8>> = (0..16).map(|i| u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+pub(crate) fn salt(s: &str) -> Option<[u8; 16]> {
+    let b: Option<Vec<u8>> = (0..16)
+        .map(|i| u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok())
+        .collect();
     b.filter(|_| s.len() == 32)?.try_into().ok()
 }
 
@@ -239,9 +264,9 @@ fn adv_addr(pdu: &[u8]) -> Option<&[u8]> {
     pdu.get(2 + at..2 + at + 6)
 }
 
-/// A sensor's address → 16 hex digits that stay the same for this install and cannot be turned
+/// An advertiser's address → 16 hex digits that stay the same for this install and cannot be turned
 /// back into the address without the salt: AES-128 under the salt, as a keyed hash.
-fn stable_id(salt: &[u8; 16], addr: &[u8]) -> String {
+pub(crate) fn stable_id(salt: &[u8; 16], addr: &[u8]) -> String {
     let mut block = [0; 16];
     block[..addr.len()].copy_from_slice(addr);
     crate::hex(&crate::zwave_sec::ecb(salt, block)[..8]).to_lowercase()
@@ -554,28 +579,62 @@ mod tests {
             let mut rx = Rx::new(4e6);
             rx.set_settings(settings).unwrap();
             let mut out = ChannelOutput::default();
-            rx.process(&crate::phy::synth::noisy(&iq(&bits, 4e6, 0.0), 2000, 0.1, 3), &mut out);
+            rx.process(
+                &crate::phy::synth::noisy(&iq(&bits, 4e6, 0.0), 2000, 0.1, 3),
+                &mut out,
+            );
             out.events[0].payload["stable_id"].clone()
         };
         let a = run(json!({ "stable_salt": "00112233445566778899aabbccddeeff" }));
         let id = a.as_str().unwrap();
         assert_eq!(id.len(), 16);
         assert!(!id.contains("010203") && !id.contains("060504"));
-        assert_eq!(run(json!({ "stable_salt": "00112233445566778899AABBCCDDEEFF" })), a);
-        assert_ne!(run(json!({ "stable_salt": "ffeeddccbbaa99887766554433221100" })), a);
+        assert_eq!(
+            run(json!({ "stable_salt": "00112233445566778899AABBCCDDEEFF" })),
+            a
+        );
+        assert_ne!(
+            run(json!({ "stable_salt": "ffeeddccbbaa99887766554433221100" })),
+            a
+        );
         assert!(run(json!({})).is_null());
         assert!(run(json!({ "stable_salt": "0011" })).is_null());
-        // An advert without readings gets none.
-        let plain = bits_of_plain();
+        // An advert that names nothing gets none.
+        let plain = synth::bits(
+            &adv(2, [1, 2, 3, 4, 5, 6], false, &[3, 0xFF, 0x34, 0x12]),
+            38,
+        );
         let mut rx = Rx::new(4e6);
-        rx.set_settings(json!({ "stable_salt": "00112233445566778899aabbccddeeff" })).unwrap();
+        rx.set_settings(json!({ "stable_salt": "00112233445566778899aabbccddeeff" }))
+            .unwrap();
         let mut out = ChannelOutput::default();
-        rx.process(&crate::phy::synth::noisy(&iq(&plain, 4e6, 0.0), 2000, 0.1, 4), &mut out);
+        rx.process(
+            &crate::phy::synth::noisy(&iq(&plain, 4e6, 0.0), 2000, 0.1, 4),
+            &mut out,
+        );
         assert!(out.events[0].payload.get("stable_id").is_none());
+        // A local name is enough (a phone, tag or watch without readings); every advert has its level.
+        let mut out = ChannelOutput::default();
+        rx.process(
+            &crate::phy::synth::noisy(&iq(&bits_of_plain(), 4e6, 0.0), 2000, 0.1, 5),
+            &mut out,
+        );
+        let p = &out.events[0].payload;
+        assert_eq!(p["stable_id"].as_str().map(str::len), Some(16));
+        let rssi = p["rssi_db"].as_f64().unwrap();
+        assert!((-8.0..2.0).contains(&rssi), "{rssi}");
     }
 
     fn bits_of_plain() -> Vec<bool> {
-        bits(&adv(2, [1, 2, 3, 4, 5, 6], false, &[8, 0x09, b'S', b'e', b'n', b's', b'o', b'r', b'7']), 38)
+        bits(
+            &adv(
+                2,
+                [1, 2, 3, 4, 5, 6],
+                false,
+                &[8, 0x09, b'S', b'e', b'n', b's', b'o', b'r', b'7'],
+            ),
+            38,
+        )
     }
 
     /// One advert on each channel, GFSK with noise and up to ±60 kHz offset.

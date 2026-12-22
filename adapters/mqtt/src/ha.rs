@@ -1,11 +1,12 @@
 //! Home Assistant MQTT discovery for decoded devices: which devices may be sent, their topics,
-//! the retained discovery configs (sensors, binary sensors, device triggers), the value table,
-//! the discovery window, allow and deny lists, re-linking after a battery change, and "Forget".
+//! the retained discovery configs (sensors, binary sensors, device triggers, device trackers for
+//! aircraft and drones), the value table, the discovery window, allow and deny lists, re-linking
+//! after a battery change, and "Forget".
 //! Pure: no network and no clock (the caller passes `now` in seconds).
 //!
 //! Topics: readings as JSON on `<prefix>/<protocol>/<channel>/<id>`, button presses as plain text
-//! on `…/action`, the station's `online`/`offline` (MQTT last will) on `<prefix>/status`, configs on
-//! `homeassistant/<component>/<unique_id>/config`.
+//! on `…/action`, a tracker's position as JSON on `…/attributes`, the station's `online`/`offline`
+//! (MQTT last will) on `<prefix>/status`, configs on `homeassistant/<component>/<unique_id>/config`.
 
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +38,8 @@ pub struct Device {
     pub values: Map<String, Value>,
     /// A remote's, doorbell's or button's command.
     pub cmd: Option<String>,
+    /// An aircraft's or drone's position and facts: a `device_tracker` on Home Assistant's map.
+    pub position: Option<Map<String, Value>>,
 }
 
 /// Lower-case `a-z0-9`, everything else one `_`; "0" when nothing is left.
@@ -53,63 +56,72 @@ pub fn slug(s: &str) -> String {
     if out.is_empty() { "0".into() } else { out.into() }
 }
 
-/// Words in a model or protocol name that mean the device goes with a person: trackers, phones,
-/// wearables, body scales, toothbrushes, a car's tyres, beacons.
-const PERSONAL_WORDS: [&str; 21] = [
-    "tracker", "tag", "gtag", "airpods", "watch", "ticwatch", "band", "polar", "h10", "scale", "skale", "toothbrush",
-    "tpms", "xoss", "nyon", "ibeacon", "teltonika", "fmt100", "phone", "drone", "remote_id",
-];
-/// Readings about a body.
-const PERSONAL_KEYS: [&str; 6] = ["heart", "weight", "impedance", "steps", "bmi", "body"];
-
-fn personal(name: &str) -> bool {
-    let s = slug(name);
-    s.split('_').any(|w| PERSONAL_WORDS.contains(&w)) || s.contains("remote_id")
-}
-
 /// The device an event describes, or `None` when it must not be sent: a failed check, a kind
-/// other than the five device decoders, anything that goes with a person, encrypted readings, a
-/// Bluetooth advert without a sensor model and readings (or without the stable hash
-/// `stable_id`), and events with neither readings nor a command.
+/// that is not a device decoder, encrypted readings, an event whose decoder gives only a session
+/// label (Bluetooth, ANT, nRF24, 868 MHz home automation) without the stable hash `stable_id`, a Bluetooth advert that
+/// names nothing (no model, local name or known vendor), and events with neither readings nor a
+/// command. Bluetooth adverts also carry their level (`rssi_db`), so a tag or phone shows presence.
 pub fn device(kind: &str, p: &Value, stable_id: Option<&str>) -> Option<Device> {
     if p["crc_ok"] == false {
         return None;
     }
     let protocol = p["protocol"].as_str()?;
-    let model = p["model"].as_str().unwrap_or(protocol);
-    if personal(protocol) || personal(model) {
-        return None;
-    }
+    let model = if kind == "ble_adv" {
+        [&p["model"], &p["name"], &p["company"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .find(|s| !s.is_empty() && !s.starts_with("company 0x"))?
+    } else {
+        p["model"].as_str().unwrap_or(protocol)
+    };
     let mut values = match kind {
         "wmbus" => meter_values(p),
-        "ism" | "zwave" | "zigbee" | "ble_adv" => p["values"].as_object().cloned().unwrap_or_default(),
+        "ism" | "zwave" | "zigbee" | "ble_adv" | "ant" | "nrf24" => p["values"].as_object().cloned().unwrap_or_default(),
+        // The ORION and home automation decoders put their readings at the top level.
+        "badger_orion" => top_level(p, &["volume_gal", "day_start_gal", "leak"]),
+        "homeauto" => top_level(p, &HOMEAUTO_KEYS),
         _ => return None,
     };
     if values.get("encrypted") == Some(&Value::Bool(true)) || p["encrypted"] == true && p["decrypted"] != true {
         return None;
     }
-    values.retain(|_, v| v.is_number() || v.is_boolean() || v.as_str().is_some_and(|s| !s.is_empty()));
-    if values.keys().any(|k| PERSONAL_KEYS.contains(&k.split('_').next().unwrap_or(""))) {
-        return None;
+    if kind == "ble_adv" {
+        for k in ["rssi_db", "tx_power_dbm"] {
+            if p[k].is_number() {
+                values.insert(k.into(), p[k].clone());
+            }
+        }
     }
-    let cmd = p["cmd"].as_str().filter(|c| !c.is_empty()).map(str::to_string);
+    values.retain(|_, v| v.is_number() || v.is_boolean() || v.as_str().is_some_and(|s| !s.is_empty()));
+    // A Homematic button press is a command, as a 433 MHz remote's.
+    let cmd = match p["button"].as_u64() {
+        Some(n) if kind == "homeauto" => Some(format!("button {n}{}", if p["long_press"] == true { " long" } else { "" })),
+        _ => p["cmd"].as_str().filter(|c| !c.is_empty()).map(str::to_string),
+    };
     if values.is_empty() && cmd.is_none() {
         return None;
     }
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
-    let (id, channel, name) = if kind == "ble_adv" {
-        // The advert's own "id" is a per-session label; only the salted hash is stable.
+    // Only 433/868 MHz devices have a channel switch (others' "channel" is a radio channel); a
+    // MySensors node's child sensors, a Homematic actor's channels and a KNX device's group
+    // addresses are told apart the same way.
+    let ch = match kind {
+        "ism" => p["channel"].clone(),
+        "nrf24" => p["sensor"].clone(),
+        "homeauto" if !p["group"].is_null() => p["group"].clone(),
+        "homeauto" => p["channel"].clone(),
+        _ => Value::Null,
+    };
+    let channel = if ch.is_null() { "0".to_string() } else { slug(&text(&ch)) };
+    let (id, name) = if matches!(kind, "ble_adv" | "ant" | "nrf24" | "homeauto") {
+        // The event's own "id" is a per-session label; only the salted hash is stable.
         let id = stable_id.filter(|s| !s.is_empty())?.to_string();
         let name = format!("{model} {}", id.chars().take(4).collect::<String>());
-        (id, "0".to_string(), name)
+        (id, name)
     } else {
-        let id = text(&p["id"]);
-        // Only 433/868 MHz devices have a channel switch; others' "channel" is a radio channel.
-        let ch = p["channel"].clone();
-        let channel = if kind == "ism" && !ch.is_null() { slug(&text(&ch)) } else { "0".into() };
-        let name = if channel == "0" { format!("{model} {id}") } else { format!("{model} {id} ch {}", text(&ch)) };
-        (id, channel, name)
+        (text(&p["id"]), format!("{model} {}", text(&p["id"])))
     };
+    let name = if channel == "0" { name } else { format!("{name} ch {}", text(&ch)) };
     Some(Device {
         key: format!("{}/{channel}/{}", slug(protocol), slug(&id)),
         name,
@@ -117,6 +129,71 @@ pub fn device(kind: &str, p: &Value, stable_id: Option<&str>) -> Option<Device> 
         model: model.to_string(),
         values,
         cmd,
+        position: None,
+    })
+}
+
+/// Readings of MAX!, Homematic, KNX RF and PCA 301 devices (`value`: a KNX group's).
+const HOMEAUTO_KEYS: [&str; 15] = [
+    "battery_low", "window_open", "setpoint_c", "mode", "temperature_c", "on", "valve_pct", "level_pct", "humidity_pct",
+    "energy_wh", "energy_kwh", "power_w", "current_ma", "voltage_v", "value",
+];
+
+/// The named fields that are present, as readings.
+fn top_level(p: &Value, keys: &[&str]) -> Map<String, Value> {
+    keys.iter().filter(|k| !p[**k].is_null()).map(|k| (k.to_string(), p[*k].clone())).collect()
+}
+
+/// Drops the empty fields of a tracker's attributes.
+fn attrs(v: Value) -> Map<String, Value> {
+    let mut m = v.as_object().cloned().unwrap_or_default();
+    m.retain(|_, v| !v.is_null());
+    m
+}
+
+/// An aircraft (the ADS-B decoder's `Aircraft` as JSON) as a map tracker, keyed by its ICAO
+/// address (public by design); `None` without a position or for a TIS-B track ("~" address,
+/// not the aircraft's own). Altitude in ft, speed in kt, heading in degrees.
+pub fn aircraft(a: &Value) -> Option<Device> {
+    let icao = a["icao"].as_str().filter(|s| !s.is_empty() && !s.starts_with('~'))?;
+    let (lat, lon) = (a["lat"].as_f64()?, a["lon"].as_f64()?);
+    let values = attrs(json!({ "altitude_ft": a["altitude_ft"], "speed_kt": a["speed_kt"] }));
+    let heading = if a["track_deg"].is_null() { &a["heading_deg"] } else { &a["track_deg"] };
+    let squawk = a["squawk"].as_u64().map(|s| format!("{s:04}"));
+    let position = attrs(json!({ "latitude": lat, "longitude": lon, "altitude": a["altitude_ft"], "speed": a["speed_kt"],
+        "heading": heading, "callsign": a["callsign"], "squawk": squawk, "icao": icao }));
+    Some(Device {
+        key: format!("adsb/0/{}", slug(icao)),
+        name: format!("Aircraft {}", icao.to_uppercase()),
+        manufacturer: "ADS-B".into(),
+        model: "Aircraft".into(),
+        values,
+        cmd: None,
+        position: Some(position),
+    })
+}
+
+/// A drone (its fields in the drone list, from Remote ID) as a map tracker, keyed by its UAS ID
+/// (a serial number or registration, broadcast for exactly this); `None` before its Basic ID or a
+/// position. The operator's position goes along only when the drone sent one (the caller rounds it).
+pub fn drone(f: &Value) -> Option<Device> {
+    let id = f["id"].as_str().filter(|s| !s.is_empty())?;
+    let (lat, lon) = (f["lat"].as_f64()?, f["lon"].as_f64()?);
+    if lat == 0.0 && lon == 0.0 {
+        return None;
+    }
+    let alt = if f["alt_geo_m"].is_null() { &f["alt_baro_m"] } else { &f["alt_geo_m"] };
+    let values = attrs(json!({ "altitude_m": alt, "height_m": f["height_m"], "speed_m_s": f["speed_mps"] }));
+    let position = attrs(json!({ "latitude": lat, "longitude": lon, "altitude": alt, "speed": f["speed_mps"], "heading": f["track_deg"],
+        "id": id, "ua_type": f["ua_type"], "operator_latitude": f["operator_lat"], "operator_longitude": f["operator_lon"] }));
+    Some(Device {
+        key: format!("remote_id/0/{}", slug(id)),
+        name: format!("Drone {id}"),
+        manufacturer: "Remote ID".into(),
+        model: f["ua_type"].as_str().unwrap_or("Drone").into(),
+        values,
+        cmd: None,
+        position: Some(position),
     })
 }
 
@@ -158,7 +235,7 @@ fn meter_values(p: &Value) -> Map<String, Value> {
 
 /// Unit suffixes of value keys (the convention the app's value words use) → Home Assistant unit and
 /// device class. Longer suffixes come before the shorter ones they end in.
-const UNITS: [(&str, &str, &str); 39] = [
+const UNITS: [(&str, &str, &str); 47] = [
     ("_ug_m3", "µg/m³", ""),
     ("_m3_h", "m³/h", "volume_flow_rate"),
     ("_mm_h", "mm/h", "precipitation_intensity"),
@@ -172,6 +249,8 @@ const UNITS: [(&str, &str, &str); 39] = [
     ("_bar", "bar", "pressure"),
     ("_kwh", "kWh", "energy"),
     ("_va", "VA", "apparent_power"),
+    ("_ma", "mA", "current"),
+    ("_wh", "Wh", "energy"),
     ("_mv", "mV", "voltage"),
     ("_kw", "kW", "power"),
     ("_w", "W", "power"),
@@ -189,6 +268,7 @@ const UNITS: [(&str, &str, &str); 39] = [
     ("_g", "g", ""),
     ("_ml", "mL", "volume_storage"),
     ("_l", "L", "volume_storage"),
+    ("_gal", "gal", "water"),
     ("_m3", "m³", "volume"),
     ("_min", "min", "duration"),
     ("_s", "s", "duration"),
@@ -196,6 +276,11 @@ const UNITS: [(&str, &str, &str); 39] = [
     ("_km", "km", "distance"),
     ("_cm", "cm", "distance"),
     ("_mm", "mm", "distance"),
+    ("_m", "m", "distance"),
+    ("_ft", "ft", "distance"),
+    ("_kt", "kn", "speed"),
+    ("_bpm", "bpm", ""),
+    ("_rpm", "rpm", ""),
     ("_deg", "°", ""),
     ("_ohm", "Ω", ""),
 ];
@@ -224,6 +309,7 @@ pub fn ha_class(key: &str) -> (Option<&'static str>, Option<&'static str>, &'sta
         ("water_m3", "water"),
         ("water_l", "water"),
         ("speed_m_s", "speed"),
+        ("rssi_db", "signal_strength"),
     ];
     if let Some((_, c)) = by_name.iter().find(|(k, _)| key == *k || matches!(*k, "humidity" | "moisture") && key.starts_with(k)) {
         class = Some(c);
@@ -241,7 +327,7 @@ fn binary_class(key: &str) -> Option<&'static str> {
         "garage_door_open" => "garage_door",
         "motion" | "moving" => "motion",
         "occupied" | "present" => "occupancy",
-        "wet" => "moisture",
+        "wet" | "leak" => "moisture",
         "smoke" => "smoke",
         "tamper" => "tamper",
         "vibration" => "vibration",
@@ -392,7 +478,12 @@ impl Bridge {
     /// A decoded event: its discovery configs (once per connection, for devices that are allowed or
     /// heard in the discovery window), then its readings and command. Nothing for anything else.
     pub fn on_event(&mut self, kind: &str, p: &Value, stable_id: Option<&str>, now: f64) -> Vec<Msg> {
-        let Some(d) = device(kind, p, stable_id) else { return Vec::new() };
+        device(kind, p, stable_id).map_or_else(Vec::new, |d| self.send(d, now))
+    }
+
+    /// A device (from [`device`], [`aircraft`] or [`drone`]) through the same allow, deny and
+    /// discovery-window rules: its configs once per connection, then its readings and command.
+    pub fn send(&mut self, d: Device, now: f64) -> Vec<Msg> {
         let key = self.links.get(&d.key).cloned().unwrap_or_else(|| d.key.clone());
         if self.denied.contains(&key) {
             return Vec::new();
@@ -468,6 +559,17 @@ impl Bridge {
             });
             configs.push((format!("homeassistant/device_automation/{uid}_{}/config", slug(cmd)), c));
         }
+        if d.position.is_some() {
+            let c = json!({
+                "name": "Position",
+                "unique_id": format!("{uid}_position"),
+                "json_attributes_topic": format!("{base}/attributes"),
+                "source_type": "gps",
+                "availability_topic": self.status_topic(),
+                "device": block,
+            });
+            configs.push((format!("homeassistant/device_tracker/{uid}_position/config"), c));
+        }
         let mut out = Vec::new();
         let topics = self.devices.entry(key).or_default();
         for (topic, c) in configs {
@@ -481,6 +583,9 @@ impl Bridge {
         }
         if let Some(cmd) = d.cmd {
             out.push(Msg { topic: format!("{base}/action"), payload: cmd, retain: false });
+        }
+        if let Some(pos) = d.position {
+            out.push(Msg { topic: format!("{base}/attributes"), payload: Value::Object(pos).to_string(), retain: false });
         }
         out
     }
@@ -517,6 +622,10 @@ impl Bridge {
     /// Sent devices a held one may continue: same protocol and channel, silent for a while
     /// (a battery change gives many sensors a new ID).
     pub fn relink_candidates(&self, held: &str, now: f64) -> Vec<String> {
+        // Aircraft and drones keep their ID for life.
+        if held.starts_with("adsb/") || held.starts_with("remote_id/") {
+            return Vec::new();
+        }
         let group = |k: &str| k.rsplit_once('/').map(|(g, _)| g.to_string());
         let Some(g) = group(held) else { return Vec::new() };
         self.devices
@@ -615,7 +724,7 @@ mod tests {
         assert_eq!(c["device"]["name"], "bthome 3fa2");
         let all: String = m.iter().map(|m| m.payload.clone()).collect();
         assert!(!all.contains("device #") && !all.contains("random"));
-        // An advert without a sensor model, and an encrypted one, are never sent.
+        // An advert that names nothing, and an encrypted one, are never sent.
         let plain = json!({ "protocol": "BLE", "id": "device #4", "summary": "ADV_IND · Apple" });
         assert!(b.on_event("ble_adv", &plain, Some("aa"), 2.0).is_empty());
         let enc = json!({ "protocol": "BLE", "model": "bthome", "values": { "encrypted": true } });
@@ -636,22 +745,130 @@ mod tests {
     }
 
     #[test]
-    fn people_are_never_sent() {
+    fn personal_devices_are_sent() {
         let mut b = bridge();
         b.open_window(0.0);
-        for (kind, p) in [
-            ("ble_adv", json!({ "protocol": "BLE", "model": "itag_tracker", "values": { "battery_pct": 80 } })),
-            ("ble_adv", json!({ "protocol": "BLE", "model": "polar_h10", "values": { "heart_rate_bpm": 72 } })),
-            ("ble_adv", json!({ "protocol": "BLE", "model": "xiaomi_scale", "values": { "weight_kg": 70.1 } })),
-            ("ble_adv", json!({ "protocol": "BLE", "model": "bthome", "values": { "weight_kg": 70.1 } })),
-            ("ism", json!({ "protocol": "tpms_toyota", "id": "1A2B3C", "values": { "pressure_kpa": 230 } })),
-            ("remote_id", json!({ "protocol": "Remote ID", "id": "X", "values": { "altitude_m": 50 } })),
-            ("adsb", json!({ "protocol": "ADS-B", "id": "4CA123", "values": { "altitude_ft": 3000 } })),
-            ("ism", json!({ "protocol": "Nexus-TH", "id": "1", "crc_ok": false, "values": { "temperature_c": 3 } })),
+        for (kind, p, key, value) in [
+            ("ble_adv", json!({ "protocol": "BLE", "model": "itag_tracker", "values": { "tracker": true, "battery_pct": 80 } }), "ble/0/cafe", "battery_pct"),
+            ("ble_adv", json!({ "protocol": "BLE", "model": "polar_h10", "values": { "heart_rate_bpm": 72 } }), "ble/0/cafe", "heart_rate_bpm"),
+            ("ble_adv", json!({ "protocol": "BLE", "model": "xiaomi_scale", "values": { "weight_kg": 70.1, "impedance_ohm": 480 } }), "ble/0/cafe", "weight_kg"),
+            ("ism", json!({ "protocol": "tpms_toyota", "id": "1A2B3C", "values": { "pressure_kpa": 230 } }), "tpms_toyota/0/1a2b3c", "pressure_kpa"),
         ] {
-            assert!(b.on_event(kind, &p, Some("cafe"), 1.0).is_empty(), "{p}");
+            let m = b.on_event(kind, &p, Some("cafe"), 1.0);
+            let state = m.last().unwrap_or_else(|| panic!("{p} not sent"));
+            assert_eq!(state.topic, format!("rustsdr/{key}"));
+            assert!(serde_json::from_str::<Value>(&state.payload).unwrap()[value].is_number(), "{p}");
+            b.forget(key);
         }
-        assert!(b.held.is_empty() && b.devices.is_empty());
+        let hr = config(&b.on_event("ble_adv", &json!({ "protocol": "BLE", "model": "polar_h10", "values": { "heart_rate_bpm": 72 } }), Some("cafe"), 2.0),
+            "homeassistant/sensor/rustsdr_ble_0_cafe_heart_rate_bpm/config");
+        assert_eq!((hr["name"].as_str(), hr["unit_of_measurement"].as_str()), (Some("Heart rate"), Some("bpm")));
+        // A failed check and readings nobody has the key for are still refused.
+        for p in [
+            json!({ "protocol": "Nexus-TH", "id": "1", "crc_ok": false, "values": { "temperature_c": 3 } }),
+            json!({ "protocol": "Nexus-TH", "id": "2", "encrypted": true, "values": { "temperature_c": 3 } }),
+        ] {
+            assert!(b.on_event("ism", &p, None, 3.0).is_empty(), "{p}");
+        }
+        let enc = json!({ "protocol": "BLE", "model": "bthome", "rssi_db": -60.0, "values": { "encrypted": true } });
+        assert!(b.on_event("ble_adv", &enc, Some("bb"), 3.0).is_empty());
+    }
+
+    /// A phone, tag or watch without readings shows presence by its level, named by what the advert names.
+    #[test]
+    fn ble_presence() {
+        let mut b = bridge();
+        b.open_window(0.0);
+        let phone = json!({ "protocol": "BLE", "id": "device #2", "company": "Apple", "rssi_db": -71.5, "tx_power_dbm": 12 });
+        let m = b.on_event("ble_adv", &phone, Some("0badf00d11223344"), 1.0);
+        let c = config(&m, "homeassistant/sensor/rustsdr_ble_0_0badf00d11223344_rssi_db/config");
+        assert_eq!((c["device_class"].as_str(), c["unit_of_measurement"].as_str()), (Some("signal_strength"), Some("dB")));
+        assert_eq!(c["device"]["name"], "Apple 0bad");
+        assert_eq!(serde_json::from_str::<Value>(&m.last().unwrap().payload).unwrap(), json!({ "rssi_db": -71.5, "tx_power_dbm": 12 }));
+        // An unknown vendor, or no stable hash, names nothing to send.
+        let unknown = json!({ "protocol": "BLE", "company": "company 0x1234", "rssi_db": -60.0 });
+        assert!(b.on_event("ble_adv", &unknown, Some("aa"), 2.0).is_empty());
+        assert!(b.on_event("ble_adv", &phone, None, 2.0).is_empty());
+        let named = json!({ "protocol": "BLE", "name": "Band 7", "rssi_db": -60.0 });
+        assert_eq!(device("ble_adv", &named, Some("aa")).unwrap().name, "Band 7 aa");
+    }
+
+    /// ANT+ and MySensors go by the stable hash; ORION meters by their serial, readings at the top level.
+    #[test]
+    fn more_kinds() {
+        let ant = json!({ "protocol": "ANT+", "id": "device #1", "model": "heart rate monitor", "values": { "heart_rate_bpm": 64.0 } });
+        let d = device("ant", &ant, Some("1234abcd")).unwrap();
+        assert_eq!((d.key.as_str(), d.name.as_str()), ("ant/0/1234abcd", "heart rate monitor 1234"));
+        assert!(device("ant", &ant, None).is_none());
+        let mys = json!({ "protocol": "MySensors", "id": "device #3", "node": 5, "sensor": 1, "values": { "temperature_c": 19.5 } });
+        let d = device("nrf24", &mys, Some("feedbeef")).unwrap();
+        assert_eq!((d.key.as_str(), d.name.as_str()), ("mysensors/1/feedbeef", "MySensors feed ch 1"));
+        // A keyboard's frames carry no readings.
+        assert!(device("nrf24", &json!({ "protocol": "Logitech", "kind": "keyboard", "id": "device #1" }), Some("aa")).is_none());
+        let orion = json!({ "protocol": "badger_orion_endpoint", "id": "75123456", "crc_ok": true, "model": "Classic (CE)",
+                            "volume_gal": 123450, "leak": false, "summary": "Water meter" });
+        let d = device("badger_orion", &orion, None).unwrap();
+        assert_eq!(d.key, "badger_orion_endpoint/0/75123456");
+        assert_eq!(Value::Object(d.values), json!({ "volume_gal": 123450, "leak": false }));
+        assert_eq!(ha_class("volume_gal"), (Some("gal"), Some("water"), "total_increasing"));
+        assert_eq!(binary_class("leak"), Some("moisture"));
+        // MAX!, Homematic, KNX RF: by the stable hash; a button press is a trigger, a KNX group a channel.
+        let max = json!({ "protocol": "MAX!", "id": "device #1", "to": "everyone", "crc_ok": true, "message": "radiator thermostat",
+                          "mode": "auto", "valve_pct": 35, "setpoint_c": 21.5, "temperature_c": 20.3, "battery_low": true, "summary": "x" });
+        let d = device("homeauto", &max, Some("0a0b0c0d")).unwrap();
+        assert_eq!(d.key, "max/0/0a0b0c0d");
+        assert_eq!(Value::Object(d.values), json!({ "mode": "auto", "valve_pct": 35, "setpoint_c": 21.5, "temperature_c": 20.3, "battery_low": true }));
+        assert!(device("homeauto", &max, None).is_none());
+        let button = json!({ "protocol": "Homematic", "id": "device #2", "crc_ok": true, "button": 3, "long_press": true, "battery_low": false });
+        assert_eq!(device("homeauto", &button, Some("aa")).unwrap().cmd.as_deref(), Some("button 3 long"));
+        let knx = json!({ "protocol": "KNX-RF", "id": "device #4", "crc_ok": true, "group": "1/2/3", "value": 21.5 });
+        assert_eq!(device("homeauto", &knx, Some("bb")).unwrap().key, "knx_rf/1_2_3/bb");
+        assert_eq!(ha_class("current_ma"), (Some("mA"), Some("current"), "measurement"));
+        assert_eq!(ha_class("energy_wh"), (Some("Wh"), Some("energy"), "total_increasing"));
+        // Remote ID comes from the drone list (see `drone`), not from single messages.
+        assert!(device("remote_id", &json!({ "protocol": "Remote ID", "id": "X", "values": { "altitude_m": 50 } }), Some("aa")).is_none());
+    }
+
+    #[test]
+    fn aircraft_tracker() {
+        let a = json!({ "icao": "4ca123", "callsign": "EIN12A", "altitude_ft": 3000, "lat": 53.42, "lon": -6.27, "speed_kt": 180.0,
+                        "track_deg": 280.0, "squawk": 1200, "on_ground": false });
+        let mut b = bridge();
+        b.open_window(0.0);
+        let m = b.send(aircraft(&a).unwrap(), 1.0);
+        let t = config(&m, "homeassistant/device_tracker/rustsdr_adsb_0_4ca123_position/config");
+        assert_eq!((t["source_type"].as_str(), t["json_attributes_topic"].as_str()), (Some("gps"), Some("rustsdr/adsb/0/4ca123/attributes")));
+        assert_eq!((t["unique_id"].as_str(), t["device"]["name"].as_str()), (Some("rustsdr_adsb_0_4ca123_position"), Some("Aircraft 4CA123")));
+        let alt = config(&m, "homeassistant/sensor/rustsdr_adsb_0_4ca123_altitude_ft/config");
+        assert_eq!(alt["unit_of_measurement"], "ft");
+        assert_eq!(config(&m, "homeassistant/sensor/rustsdr_adsb_0_4ca123_speed_kt/config")["unit_of_measurement"], "kn");
+        let attrs = m.iter().find(|m| m.topic == "rustsdr/adsb/0/4ca123/attributes").unwrap();
+        assert!(!attrs.retain);
+        assert_eq!(serde_json::from_str::<Value>(&attrs.payload).unwrap(), json!({ "latitude": 53.42, "longitude": -6.27, "altitude": 3000,
+            "speed": 180.0, "heading": 280.0, "callsign": "EIN12A", "squawk": "1200", "icao": "4ca123" }));
+        // Same allow/deny rules: denied, nothing goes out; no position or a TIS-B track, no tracker.
+        _ = b.deny("adsb/0/4ca123");
+        assert!(b.send(aircraft(&a).unwrap(), 2.0).is_empty());
+        assert!(aircraft(&json!({ "icao": "4ca124", "altitude_ft": 3000 })).is_none());
+        assert!(aircraft(&json!({ "icao": "~4ca125", "lat": 1.0, "lon": 1.0 })).is_none());
+        assert!(b.relink_candidates("adsb/0/4ca126", 1e6).is_empty());
+    }
+
+    #[test]
+    fn drone_tracker() {
+        let f = json!({ "id": "1596F0000DEMO", "ua_type": "helicopter or multirotor", "lat": 55.68, "lon": 12.57, "alt_geo_m": 80.0,
+                        "speed_mps": 4.5, "track_deg": 90.0, "source": "SDR", "device": "device #1" });
+        let d = drone(&f).unwrap();
+        assert_eq!((d.key.as_str(), d.name.as_str()), ("remote_id/0/1596f0000demo", "Drone 1596F0000DEMO"));
+        assert_eq!(Value::Object(d.values.clone()), json!({ "altitude_m": 80.0, "speed_m_s": 4.5 }));
+        let pos = d.position.unwrap();
+        assert!(!pos.contains_key("operator_latitude") && !pos.contains_key("device"));
+        let mut with_op = f.clone();
+        (with_op["operator_lat"], with_op["operator_lon"]) = (json!(55.67), json!(12.56));
+        assert_eq!(drone(&with_op).unwrap().position.unwrap()["operator_latitude"], 55.67);
+        // Before its Basic ID, or without a position, a drone is not a tracker.
+        assert!(drone(&json!({ "lat": 55.68, "lon": 12.57 })).is_none());
+        assert!(drone(&json!({ "id": "X", "lat": 0.0, "lon": 0.0 })).is_none());
     }
 
     #[test]

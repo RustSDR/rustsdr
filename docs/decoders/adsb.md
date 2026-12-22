@@ -41,7 +41,7 @@ No scan is needed: ADS-B uses a single frequency.
 
 ## Legal and privacy
 
-ADS-B is broadcast openly for safety, and flight positions are published by many websites. Receiving it is generally allowed in Denmark and the rest of the EU. Some owners ask for their aircraft not to be shown publicly; respect that if you share data. The presence counter only keeps counts: aircraft addresses are hashed in memory with a salt that changes every day. This is not legal advice.
+ADS-B is broadcast openly for safety, and flight positions are published by many websites. Receiving it is generally allowed in Denmark and the rest of the EU. Some owners ask for their aircraft not to be shown publicly; respect that if you share data. The presence counter only keeps counts: aircraft addresses are hashed in memory with a salt that changes every day. Settings › Network › *Also send aircraft and drones* (off by default) puts each aircraft heard in the last minute on Home Assistant's map over MQTT, by its ICAO address. This is not legal advice.
 
 ## Links
 

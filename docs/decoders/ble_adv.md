@@ -39,7 +39,7 @@ There is no scan for BLE yet. Cycling through channels 37–39 is planned, but o
 
 ## Legal and privacy
 
-Receiving Bluetooth adverts is generally allowed in Denmark and the rest of the EU, but they come from people's personal devices. RustSDR never shows Bluetooth addresses. Each device gets a number ("device #N") made from a keyed hash kept only in memory. The number lasts for this session only, so a device cannot be recognised the next time. Do not use adverts to follow people. This is not legal advice.
+Receiving Bluetooth adverts is generally allowed in Denmark and the rest of the EU, but they come from people's personal devices. RustSDR never shows Bluetooth addresses. Each device gets a number ("device #N") made from a keyed hash kept only in memory. The number lasts for this session only, so a device cannot be recognised the next time. While you send devices to Home Assistant (Settings › Network), adverts that name a sensor model, a local name or a known vendor also carry a salted hash that stays the same on this computer, and every advert carries its signal level, so tags, phones and watches show up in your Home Assistant by presence. Phones change their address every few minutes, so each change is a new device there. Do not use adverts to follow people. This is not legal advice.
 
 ## Links
 

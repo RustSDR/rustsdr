@@ -151,9 +151,17 @@ impl RxChannelPlugin for Plugin {
             Proto::Zigbee => Box::new(zigbee::Rx::new(rate)),
             Proto::RemoteId => Box::new(ble::Rx::remote_id(rate)),
             Proto::Nrf24 => Box::new(nrf24::Rx::with_settings(rate, &settings)?),
-            Proto::Ant => Box::new(ant::Rx::new(rate)),
+            Proto::Ant => {
+                let mut rx = ant::Rx::new(rate);
+                rx.set_settings(settings)?;
+                Box::new(rx)
+            }
             Proto::Orion => Box::new(orion::Rx::new(rate)),
-            Proto::HomeAuto => Box::new(homeauto::Rx::new(rate)),
+            Proto::HomeAuto => {
+                let mut rx = homeauto::Rx::new(rate);
+                rx.set_settings(settings)?;
+                Box::new(rx)
+            }
         })
     }
 }

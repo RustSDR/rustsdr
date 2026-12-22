@@ -49,6 +49,8 @@ pub struct Rx {
     knx: (Fsk, Grab),
     pca: (Fsk, Grab),
     labels: Labels,
+    /// The install's salt for a stable device ID (setting `stable_salt`, as the Bluetooth decoder).
+    stable: Option<[u8; 16]>,
 }
 
 impl Rx {
@@ -68,6 +70,7 @@ impl Rx {
                 Grab::new(PCA_SYNC, 24),
             ),
             labels: Labels::default(),
+            stable: None,
         }
     }
 }
@@ -105,22 +108,39 @@ impl RxChannel for Rx {
             g.busy()
         });
         let l = &mut self.labels;
-        let mut ev: Vec<Value> = max
+        // Each event with the bytes its "id" label was made from (for the stable ID).
+        let src = |tag: u8, a: Option<&[u8]>| a.map(|a| [&[tag], a].concat());
+        let mut ev: Vec<(Value, Option<Vec<u8>>)> = max
             .iter()
-            .map(|f| cc_frame(f).map_or_else(|| crc_failed("MAX!"), |b| max_decode(&b, l)))
+            .map(|f| match cc_frame(f) {
+                Some(b) => (max_decode(&b, l), src(1, b.get(4..7))),
+                None => (crc_failed("MAX!"), None),
+            })
             .collect();
-        ev.extend(hm.iter().map(|f| {
-            cc_frame(f).map_or_else(
-                || crc_failed("Homematic"),
-                |b| bidcos_decode(&descramble(&b), l),
-            )
+        ev.extend(hm.iter().map(|f| match cc_frame(f) {
+            Some(b) => {
+                let d = descramble(&b);
+                (bidcos_decode(&d, l), src(2, d.get(4..7)))
+            }
+            None => (crc_failed("Homematic"), None),
         }));
         ev.extend(knx.iter().filter_map(|f| knx_frame(f, l)));
-        ev.extend(pca.iter().map(|f| pca_decode(&bytes_msb(f), l)));
-        out.events.extend(ev.into_iter().map(|payload| PluginEvent {
-            source: 0,
-            kind: "homeauto".into(),
-            payload,
+        ev.extend(pca.iter().map(|f| {
+            let b = bytes_msb(f);
+            (pca_decode(&b, l), src(4, b.get(2..5)))
+        }));
+        out.events.extend(ev.into_iter().map(|(mut payload, a)| {
+            // A stable ID for Home Assistant, never the address.
+            if let (Some(k), Some(a)) = (&self.stable, a)
+                && payload["crc_ok"] == true
+            {
+                payload["stable_id"] = json!(crate::ble::stable_id(k, &a));
+            }
+            PluginEvent {
+                source: 0,
+                kind: "homeauto".into(),
+                payload,
+            }
         }));
     }
 
@@ -128,8 +148,13 @@ impl RxChannel for Rx {
         crate::no_settings()
     }
 
+    /// `"stable_salt": "<32 hex digits>"` turns the stable ID on, anything else there off.
     fn set_settings(&mut self, v: Value) -> Result<()> {
-        crate::check_settings(&v)
+        crate::check_settings(&v)?;
+        if let Some(s) = v.get("stable_salt") {
+            self.stable = s.as_str().and_then(crate::ble::salt);
+        }
+        Ok(())
     }
 }
 
@@ -386,11 +411,17 @@ pub fn bidcos_decode(b: &[u8], l: &mut Labels) -> Value {
 }
 
 /// KNX RF frames from the S1 receiver; `None` for wM-Bus frames (the `wmbus` channel's).
-fn knx_frame(s: &[bool], l: &mut Labels) -> Option<Value> {
+/// The event and the bytes of its sender's label (serial number and source address).
+fn knx_frame(s: &[bool], l: &mut Labels) -> Option<(Value, Option<Vec<u8>>)> {
     // The receiver only takes frames whose first block passed, so its fields can be trusted.
     let raw = wmbus::s_raw(s)?;
-    wmbus::is_knx(&raw)
-        .then(|| wmbus::blocks_a(&raw).map_or_else(|| crc_failed("KNX-RF"), |d| knx_decode(&d, l)))
+    wmbus::is_knx(&raw).then(|| match wmbus::blocks_a(&raw) {
+        Some(d) => {
+            let src = (d.len() >= 13).then(|| [&[3], &d[4..10], &d[11..13]].concat());
+            (knx_decode(&d, l), src)
+        }
+        None => (crc_failed("KNX-RF"), None),
+    })
 }
 
 /// KNX RF 1.1 data without the block CRCs: L, C, Esc, RF-Info, SN/DoA (6), KNX-Ctrl, source (2),
@@ -584,6 +615,34 @@ mod tests {
     const MAX_STATE: [u8; 17] = [
         16, 0x42, 0x04, 0x60, 0x0A, 0xBC, 0xDE, 0, 0, 0, 0, 0x80, 35, 43, 0, 203, 0,
     ];
+
+    /// With the install's salt every good frame carries a stable hash of its sender, never the address.
+    #[test]
+    fn stable_id_with_salt() {
+        let freq = fsk(
+            &syms(8, MAX_SYNC, 32, &cc(&MAX_STATE)),
+            CC_BAUD,
+            MIN_RATE,
+            CC_DEV,
+            None,
+        );
+        let x = noisy(&iq(&freq, MIN_RATE, 8e3), 4000, 0.2, 9);
+        let id = |settings: Value| {
+            let mut rx = Rx::new(MIN_RATE);
+            rx.set_settings(settings).unwrap();
+            let mut out = ChannelOutput::default();
+            rx.process(&x, &mut out);
+            out.events[0].payload["stable_id"].clone()
+        };
+        let a = id(json!({ "stable_salt": "00112233445566778899aabbccddeeff" }));
+        assert_eq!(a.as_str().map(str::len), Some(16));
+        assert!(!a.to_string().contains("0abcde"));
+        assert_ne!(
+            id(json!({ "stable_salt": "ffeeddccbbaa99887766554433221100" })),
+            a
+        );
+        assert!(id(json!({})).is_null());
+    }
 
     #[test]
     fn max_thermostat_through_the_receiver() {

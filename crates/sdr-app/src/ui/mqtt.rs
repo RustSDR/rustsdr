@@ -1,6 +1,7 @@
 //! Home Assistant over MQTT (Settings › Network): decoded devices become Home Assistant devices.
 //! Off by default; nothing connects until "Send detected devices" is ticked. What may be sent and
-//! how lives in `sdr_mqtt::ha`; this file is the switch, the device list and the hook on events.
+//! how lives in `sdr_mqtt::ha`; this file is the switch, the device list, the hook on events and
+//! the feed of aircraft and drones.
 
 use super::theme;
 use crate::app::App;
@@ -8,7 +9,7 @@ use eframe::egui::{self, RichText};
 use sdr_core::Event;
 use sdr_mqtt::ha::Bridge;
 
-/// Where the broker password and the salt for Bluetooth sensor IDs are kept (the secrets file).
+/// Where the broker password and the salt for Bluetooth, ANT, nRF24 and home automation device IDs are kept (the secrets file).
 const PASSWORD: &str = "mqtt:password";
 const SALT: &str = "mqtt:salt";
 
@@ -23,11 +24,13 @@ pub(crate) struct MqttPrefs {
     pub raw: bool,
     /// … and the bursts of decoded devices too.
     pub raw_all: bool,
+    /// Also aircraft (ADS-B) and drones (Remote ID), as trackers on Home Assistant's map.
+    pub aircraft: bool,
 }
 
 impl Default for MqttPrefs {
     fn default() -> Self {
-        Self { on: false, broker: "homeassistant.local".into(), user: String::new(), ha: Bridge::default(), raw: false, raw_all: false }
+        Self { on: false, broker: "homeassistant.local".into(), user: String::new(), ha: Bridge::default(), raw: false, raw_all: false, aircraft: false }
     }
 }
 
@@ -36,6 +39,21 @@ pub(crate) struct Mqtt {
     link: Option<sdr_mqtt::Link>,
     /// Connects seen so far; a new one means configs go out again.
     connects: u32,
+    /// App time aircraft and drones were last sent.
+    tracked_at: f64,
+}
+
+impl Mqtt {
+    /// The link, once a (re)connect since the last call has made every config go out again.
+    fn link(&mut self, ha: &mut Bridge) -> Option<&sdr_mqtt::Link> {
+        let link = self.link.as_ref()?;
+        let connects = link.state().connects;
+        if connects != self.connects {
+            self.connects = connects;
+            ha.reconnected();
+        }
+        Some(link)
+    }
 }
 
 /// `n` random bytes as hex.
@@ -89,13 +107,13 @@ impl App {
         )
     }
 
-    /// The salt for the Bluetooth decoder's stable sensor IDs, while devices are sent.
+    /// The salt for the Bluetooth, ANT, nRF24 and home automation decoders' stable device IDs, while devices are sent.
     pub(crate) fn mqtt_ble_salt(&self) -> Option<String> {
         self.prefs.mqtt.on.then(|| self.ai_keys.get(SALT).cloned()).flatten()
     }
 
-    /// Every event passes here first: a Bluetooth advert's stable ID is taken out (it is for Home
-    /// Assistant only: not shown, logged or handed on), and device readings are sent when on.
+    /// Every event passes here first: a device's stable ID is taken out (it is for Home Assistant
+    /// only: not shown, logged or handed on), and device readings are sent when on.
     pub(crate) fn mqtt_event(&mut self, mut ev: Event) -> Event {
         let Event::Plugin(p) = &mut ev else { return ev };
         let stable = p.payload.as_object_mut().and_then(|o| o.remove("stable_id"));
@@ -107,22 +125,39 @@ impl App {
         {
             link.send(vec![m]);
         }
-        if !matches!(p.kind.as_str(), "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee") {
+        // Remote ID is not here: one message per advert, so drones go from the drone list (`mqtt_poll`).
+        if !matches!(p.kind.as_str(), "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "ant" | "nrf24" | "badger_orion" | "homeauto") {
             return ev;
         }
         let ha = &mut self.prefs.mqtt.ha;
-        let connects = link.state().connects;
-        if connects != self.mqtt.connects {
-            self.mqtt.connects = connects;
-            ha.reconnected();
+        if let Some(link) = self.mqtt.link(ha) {
+            link.send(ha.on_event(&p.kind, &p.payload, stable.as_ref().and_then(|s| s.as_str()), self.now));
         }
-        link.send(ha.on_event(&p.kind, &p.payload, stable.as_ref().and_then(|s| s.as_str()), self.now));
         ev
+    }
+
+    /// Every 10 s, when aircraft are sent too: each aircraft and drone heard in the last minute.
+    pub(crate) fn mqtt_poll(&mut self) {
+        let now = self.now;
+        if !self.prefs.mqtt.aircraft || self.mqtt.link.is_none() || now - self.mqtt.tracked_at < 10.0 {
+            return;
+        }
+        self.mqtt.tracked_at = now;
+        let mut devices: Vec<_> = self.rig.aircraft.values().filter(|p| now - p.seen < 60.0)
+            .filter_map(|p| sdr_mqtt::ha::aircraft(&serde_json::to_value(&p.a).ok()?))
+            .collect();
+        // The operator's position as the app shows it: rounded unless "Show operator positions" is on.
+        let exact = self.drones.show_operator;
+        devices.extend(self.drones.list.values().filter(|d| now - d.seen < 60.0).filter_map(|d| sdr_mqtt::ha::drone(&d.json(exact))));
+        let ha = &mut self.prefs.mqtt.ha;
+        if let Some(link) = self.mqtt.link(ha) {
+            link.send(devices.into_iter().flat_map(|d| ha.send(d, now)).collect());
+        }
     }
 
     pub(crate) fn mqtt_settings(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Home Assistant (MQTT)");
-        ui.label("Sends the devices the decoders read (433/868 MHz sensors, meters you hold the key for, Bluetooth sensors) to an MQTT broker, where Home Assistant finds them by itself. Trackers, phones, wearables, drones, aircraft and the presence counter are never sent.");
+        ui.label("Sends the devices the decoders read to an MQTT broker, where Home Assistant finds them by itself: 433/868 MHz sensors and tyre sensors, meters you hold the key for, Bluetooth devices (sensors, scales, heart-rate straps, and tags, trackers, phones and watches by their signal level), ANT+ sports sensors, MySensors nodes, MAX!, Homematic, KNX RF and PCA 301 devices; aircraft and drones if you tick them below. Phones change their Bluetooth address every few minutes, so each one turns up as a new device: deny or forget those. The presence counter is not sent.");
         let on = self.mqtt.link.is_some();
         let mut changed = false;
         egui::Grid::new("mqtt").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
@@ -158,7 +193,7 @@ impl App {
         });
         if ui
             .checkbox(&mut self.prefs.mqtt.on, "Send detected devices")
-            .on_hover_text("Connects to the broker and sends decoded devices. For the first 30 minutes new devices are announced to Home Assistant; after that only those already sent or allowed below. Bluetooth sensors need the Bluetooth decoder started after this is ticked.")
+            .on_hover_text("Connects to the broker and sends decoded devices. For the first 30 minutes new devices are announced to Home Assistant; after that only those already sent or allowed below. Bluetooth, ANT, nRF24 and 868 MHz home automation devices need their decoder started after this is ticked.")
             .changed()
         {
             changed = true;
@@ -169,6 +204,8 @@ impl App {
                 }
             }
         }
+        ui.checkbox(&mut self.prefs.mqtt.aircraft, "Also send aircraft and drones")
+            .on_hover_text("Every 10 s, each aircraft (ADS-B decoder) and drone (Remote ID) heard in the last minute goes to Home Assistant as a tracker on its map, with altitude and speed sensors, by its ICAO address or UAS ID (both broadcast so anyone can tell who it is). A drone operator's position goes along when the drone sends one, rounded to about 1 km unless Show operator positions is on. Off by default: a busy sky is hundreds of devices, and in a discovery window every one of them is announced.");
         ui.horizontal(|ui| {
             let p = &mut self.prefs.mqtt;
             ui.checkbox(&mut p.raw, "Also send raw 433/868 MHz signals")

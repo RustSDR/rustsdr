@@ -32,6 +32,8 @@ pub struct Rx {
     labels: Labels,
     /// The last (event time, revolutions) per device, type and kind, for speeds and cadences.
     last: HashMap<(u16, u8, u8), (u16, u16)>,
+    /// The install's salt for a stable device ID (setting `stable_salt`, as the Bluetooth decoder).
+    stable: Option<[u8; 16]>,
 }
 
 impl Rx {
@@ -41,6 +43,7 @@ impl Rx {
             hunt: Hunt::new(8, 0, 8 * LEN),
             labels: Labels::default(),
             last: HashMap::new(),
+            stable: None,
         }
     }
 }
@@ -56,7 +59,13 @@ impl RxChannel for Rx {
             })
         });
         for f in frames {
-            let payload = decode(&f, &mut self.labels, &mut self.last);
+            let mut payload = decode(&f, &mut self.labels, &mut self.last);
+            // Devices with readings: a stable ID for Home Assistant, never the device number.
+            if let Some(k) = &self.stable
+                && payload["values"].as_object().is_some_and(|v| !v.is_empty())
+            {
+                payload["stable_id"] = json!(crate::ble::stable_id(k, &[f[2], f[3], f[4] & 0x7F]));
+            }
             out.events.push(PluginEvent {
                 source: 0,
                 kind: "ant".into(),
@@ -69,8 +78,13 @@ impl RxChannel for Rx {
         no_settings()
     }
 
+    /// `"stable_salt": "<32 hex digits>"` turns the stable ID on, anything else there off.
     fn set_settings(&mut self, v: Value) -> Result<()> {
-        crate::check_settings(&v)
+        crate::check_settings(&v)?;
+        if let Some(s) = v.get("stable_salt") {
+            self.stable = s.as_str().and_then(crate::ble::salt);
+        }
+        Ok(())
     }
 }
 
@@ -152,6 +166,7 @@ pub fn decode(
         "protocol": protocol,
         "id": labels.label(&[f[2], f[3], ty]),
         "crc_ok": true,
+        "model": what,
         "device_type": ty,
         "transmission_type": tt,
         "page": page,
@@ -230,12 +245,39 @@ mod tests {
                 (Some("ANT+"), Some("device #1"))
             );
             assert_eq!(p["values"]["heart_rate_bpm"], 72.0);
+            assert_eq!(p["model"], "heart rate monitor");
             assert_eq!(p["summary"], "heart rate monitor · page 4");
             assert!(
                 !p.to_string().contains("1234") && !p.to_string().contains("4660"),
                 "{p}"
             );
         }
+    }
+
+    /// With the install's salt a device with readings carries a stable hash, never its number.
+    #[test]
+    fn stable_id_with_salt() {
+        let x = crate::phy::synth::noisy(
+            &crate::phy::synth::iq(&freq(&bits(&heart_rate(0x1234, 17, 72)), 4e6), 4e6, 0.0),
+            2000,
+            0.2,
+            1,
+        );
+        let id = |settings: Value| {
+            let mut rx = Rx::new(4e6);
+            rx.set_settings(settings).unwrap();
+            let mut out = ChannelOutput::default();
+            rx.process(&x, &mut out);
+            out.events[0].payload["stable_id"].clone()
+        };
+        let a = id(json!({ "stable_salt": "00112233445566778899aabbccddeeff" }));
+        assert_eq!(a.as_str().map(str::len), Some(16));
+        assert!(!a.to_string().contains("1234"));
+        assert_ne!(
+            id(json!({ "stable_salt": "ffeeddccbbaa99887766554433221100" })),
+            a
+        );
+        assert!(id(json!({})).is_null());
     }
 
     #[test]

@@ -3599,6 +3599,8 @@ impl eframe::App for App {
         self.poll_js8_api();
         #[cfg(not(target_arch = "wasm32"))]
         self.drones_poll();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.mqtt_poll();
         self.handle_files(&ctx);
         self.menu_shortcuts(&ctx);
         self.keyboard(&ctx);

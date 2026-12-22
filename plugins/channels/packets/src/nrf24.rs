@@ -114,6 +114,8 @@ pub struct Rx {
     /// as an 8-bit check passes by chance in one burst of noise in 256.
     crc8_seen: HashSet<u64>,
     key: std::collections::hash_map::RandomState,
+    /// The install's salt for a stable device ID (setting `stable_salt`, as the Bluetooth decoder).
+    stable: Option<[u8; 16]>,
 }
 
 impl Rx {
@@ -141,6 +143,7 @@ impl Rx {
             labels: Labels::default(),
             crc8_seen: HashSet::new(),
             key: Default::default(),
+            stable: v["stable_salt"].as_str().and_then(crate::ble::salt),
         })
     }
 }
@@ -164,7 +167,13 @@ impl RxChannel for Rx {
                     continue;
                 }
             }
-            let payload = decode(&f, self.rate_name, &mut self.labels);
+            let mut payload = decode(&f, self.rate_name, &mut self.labels);
+            // MySensors readings: a stable ID for Home Assistant, never the address.
+            if let Some(k) = &self.stable
+                && payload["values"].as_object().is_some_and(|v| !v.is_empty())
+            {
+                payload["stable_id"] = json!(crate::ble::stable_id(k, &f.address));
+            }
             out.events.push(PluginEvent {
                 source: 0,
                 kind: "nrf24".into(),
@@ -191,6 +200,9 @@ impl RxChannel for Rx {
             ));
         }
         self.fixed = fixed as usize;
+        if let Some(s) = v.get("stable_salt") {
+            self.stable = s.as_str().and_then(crate::ble::salt);
+        }
         Ok(())
     }
 }
@@ -500,6 +512,35 @@ mod tests {
         let ev = run("1M", 0, 4e6, &[&one, &one], 0.0, 9);
         assert_eq!(ev.len(), 1, "{ev:?}");
         assert_eq!(ev[0]["crc_bits"], 8);
+    }
+
+    /// With the install's salt MySensors readings carry a stable hash of the address; nothing else does.
+    #[test]
+    fn stable_id_with_salt() {
+        let rate = 4e6;
+        let air = |payload: &[u8], seed| {
+            let b = bits(&[1, 2, 3, 4, 5], Some((0, false)), payload, true);
+            crate::phy::synth::noisy(
+                &crate::phy::synth::iq(&freq(&b, "1M", rate), rate, 0.0),
+                4000,
+                0.2,
+                seed,
+            )
+        };
+        let mut rx = Rx::with_settings(
+            rate,
+            &json!({ "preset": "1M", "stable_salt": "00112233445566778899aabbccddeeff" }),
+        )
+        .unwrap();
+        let mut out = ChannelOutput::default();
+        rx.process(&air(&mysensors_float(5, 1, 0, 21.5), 1), &mut out);
+        rx.process(&air(&[0x11, 0x22, 0x33], 2), &mut out);
+        assert_eq!(out.events.len(), 2, "{:?}", out.events);
+        assert_eq!(
+            out.events[0].payload["stable_id"].as_str().map(str::len),
+            Some(16)
+        );
+        assert!(out.events[1].payload.get("stable_id").is_none());
     }
 
     #[test]
