@@ -27,6 +27,9 @@ jobs:
       # The app's UI tests drive the demo radio in real time: on a 3–4 core runner, all at once they
       # starve each other's engines and time out. Two at a time keeps each one real-time.
       - run: cargo test -p sdr-app -- --test-threads=2
+      # The CAT client against Hamlib's own rigctld and its dummy rig.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get install -y libhamlib-utils && cargo test -p sdr-rig -- --ignored real_rigctld
 
   wasm:
     runs-on: ubuntu-latest

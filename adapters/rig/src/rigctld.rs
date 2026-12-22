@@ -273,4 +273,37 @@ mod tests {
         assert!(res.is_err());
         assert_eq!(st.lock().unwrap().ptt_log, [true, false]);
     }
+
+    /// Against Hamlib's own `rigctld` with its dummy rig (`-m 1`); CI installs Hamlib and runs it
+    /// with `--ignored`.
+    #[test]
+    #[ignore = "needs Hamlib's rigctld on the PATH"]
+    fn real_rigctld_dummy_rig() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut d = std::process::Command::new("rigctld")
+            .args(["-m", "1", "-T", "127.0.0.1", "-t", &port.to_string()])
+            .spawn()
+            .expect("rigctld on the PATH");
+        let addr = format!("127.0.0.1:{port}");
+        let r = (0..50).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            Rigctld::connect(&addr).ok()
+        });
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut r = r.expect("rigctld listening");
+            r.set_frequency(7_078_000.0).unwrap();
+            assert_eq!(r.frequency().unwrap(), 7_078_000.0);
+            let set = r.set_data_mode().unwrap();
+            assert_eq!(r.mode().unwrap(), set);
+            {
+                let _k = r.key().unwrap();
+            }
+            assert!(!r.ptt().unwrap(), "PTT released when the guard drops");
+        }));
+        let _ = d.kill();
+        let _ = d.wait();
+        if let Err(p) = res {
+            std::panic::resume_unwind(p);
+        }
+    }
 }

@@ -197,7 +197,6 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] An overnight soak test: memory and CPU over a long Monitor and decoder run.
 - [ ] An accessibility pass: AccessKit labels on the custom widgets (spectrum, rings, waterfall strip); screen-reader use.
 - [ ] Golden IQ files in `testdata/` for every decoder (none yet), e.g. ADS-B frames, AIS messages, an RDS PS name.
-- [ ] CAT test against `rigctld -m 1` (the Hamlib dummy rig) in CI.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
 ### Debt: `shortcut:` comments (166 in code)
