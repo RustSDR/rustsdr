@@ -186,7 +186,6 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Linux packages: AppImage or .deb with the udev rule; Snap/Flatpak.
 - [ ] Prebuilt packages and nightly builds; a Pi package for the desktop app; a Docker image.
 - [ ] CHANGELOG.md.
-- [ ] CONTRIBUTING.md: code from AGPL-compatible projects only, each copied part listed in THIRD_PARTY.md (rules there); specs (`docs/specs/TEMPLATE.md`) where no public one exists.
 - [ ] Dependency majors to upgrade later: see `cargo outdated`.
 - [ ] Ports: Android (SDR++, SDRangel), BSD (SDR++).
 
