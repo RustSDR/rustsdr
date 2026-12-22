@@ -1,11 +1,14 @@
 //! JS8 receiver channel. USB-demodulates its slice (tone offsets 0 … 3.2 kHz above the channel
-//! centre), resamples to 12 kHz, cuts the audio into UTC-aligned periods of the chosen submode and
-//! decodes each period when it ends. Emits one `js8` event per message:
+//! centre), resamples to 12 kHz, cuts the audio into UTC-aligned periods and decodes each period
+//! when it ends: of the chosen submode, or of all four at once (`multi`, each on its own period
+//! grid). Emits one `js8` event per message:
 //! `{text, from, to, cmd, num, grid, snr, freq_hz, dt, submode, utc, last, record}` (see [`event`]),
-//! and a `js8_status` event `{receiving: [{from, to, freq_hz}]}` whenever the set of directed
-//! messages still arriving changes.
+//! a `js8_status` event `{receiving: [{from, to, freq_hz}]}` whenever the set of directed
+//! messages still arriving changes, and a `js8_clock` event `{offset_s, drift_s, n}` after each
+//! decoded period that had signals (spec 5.6: the clock offset in use and the mean DT that says
+//! how far the clock is off).
 
-use js8::decode::{Options, RATE};
+use js8::decode::{Memory, Options, RATE};
 use js8::{Decoded, Kind, Message, Reassembler, Submode};
 pub use js8;
 use sdr_core::{Complex32, Error, PluginEvent, Result};
@@ -14,6 +17,7 @@ use sdr_dsp::{Resampler, bandpass_taps};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::VecDeque;
 
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(Js8Plugin);
@@ -23,16 +27,28 @@ pub fn register(reg: &mut Registry) {
 const AUDIO_TOP_HZ: f64 = 3_200.0;
 /// The local clock may disagree with the sample count by this much (s) before we re-anchor.
 const MAX_DRIFT_S: f64 = 2.0;
+/// The clock drift is the mean DT of this many recent decodes (spec 5.6).
+const DRIFT_DECODES: usize = 60;
+/// Automatic correction moves the clock only once the drift is at least this (s).
+const AUTO_STEP_S: f64 = 0.05;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub submode: Submode,
+    /// Decode all four submodes at once ("multi-decoder"), not only `submode`.
+    pub multi: bool,
+    /// Added to the computer's clock (s): a manual time-drift correction.
+    pub clock_offset_s: f64,
+    /// Keep correcting the clock from decoded signals (spec 5.6).
+    pub auto_clock: bool,
+    /// Desktop: save every decoded period's audio as a 12 kHz WAV file in this folder.
+    pub wav_dir: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { submode: Submode::Normal }
+        Self { submode: Submode::Normal, multi: false, clock_offset_s: 0.0, auto_clock: false, wav_dir: None }
     }
 }
 
@@ -62,10 +78,77 @@ fn parse(v: Value) -> Result<Settings> {
     if v.is_null() { Ok(Settings::default()) } else { serde_json::from_value(v).map_err(|e| Error::InvalidArgument(e.to_string())) }
 }
 
-type Batch = (f64, Vec<Decoded>);
-/// A period to decode: its start (UTC), its audio, the submode and the decoder options.
+/// A decoded period: its start (UTC), submode, frames and the clock offset it was cut with.
+type Batch = (f64, Submode, Vec<Decoded>, f64);
+/// A period to decode: its start (UTC), its audio, the submode, the decoder options, where to
+/// save it as WAV and the clock offset.
+type Period = (f64, Vec<f32>, Submode, Options, Option<String>, f64);
+
+/// Decodes one period with the soft-combining memory of its submode; saves it first if asked.
+fn decode_period(memories: &mut [Memory; 4], (utc, audio, mode, opts, wav, offset): Period) -> Batch {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(dir) = wav {
+        // A failed save only loses that recording; decoding goes on.
+        _ = save_wav(std::path::Path::new(&dir), utc, mode, &audio);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = wav;
+    let k = Submode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
+    (utc, mode, js8::decode::decode_with(&audio, mode, &opts, &mut memories[k]), offset)
+}
+
+/// Writes `audio` (12 kHz) as a 16-bit mono WAV named after its submode and UTC start.
 #[cfg(not(target_arch = "wasm32"))]
-type Period = (f64, Vec<f32>, Submode, Options);
+pub fn save_wav(dir: &std::path::Path, utc: f64, mode: Submode, audio: &[f32]) -> std::io::Result<std::path::PathBuf> {
+    let peak = audio.iter().fold(1e-9f32, |a, s| a.max(s.abs()));
+    let data: Vec<u8> = audio.iter().flat_map(|s| ((s / peak * 30_000.0) as i16).to_le_bytes()).collect();
+    let mut wav = Vec::with_capacity(44 + data.len());
+    let rate = RATE as u32;
+    for part in [
+        &b"RIFF"[..], &(36 + data.len() as u32).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes(),
+        &rate.to_le_bytes(), &(2 * rate).to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &(data.len() as u32).to_le_bytes(),
+    ] {
+        wav.extend_from_slice(part);
+    }
+    wav.extend(data);
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("js8-{}-{}.wav", mode.name().replace(' ', ""), utc_stamp(utc)));
+    std::fs::write(&path, wav)?;
+    Ok(path)
+}
+
+/// `YYYYMMDD-HHMMSS` of a UTC time (days to civil date: the proleptic Gregorian calendar).
+pub fn utc_stamp(utc: f64) -> String {
+    let secs = utc.floor() as i64;
+    let (days, sod) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + (m <= 2) as i64;
+    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", sod / 3600, sod / 60 % 60, sod % 60)
+}
+
+/// One submode's period grid: the period being filled, its samples and how many are real, the
+/// clock offset when it began, and the reassembler of its frames.
+struct Lane {
+    mode: Submode,
+    period: Option<i64>,
+    buf: Vec<f32>,
+    real: usize,
+    offset: f64,
+    reasm: Reassembler,
+}
+
+impl Lane {
+    fn new(mode: Submode) -> Self {
+        Self { mode, period: None, buf: Vec::new(), real: 0, offset: 0.0, reasm: Reassembler::new(mode) }
+    }
+}
 
 pub struct Js8 {
     settings: Settings,
@@ -77,16 +160,15 @@ pub struct Js8 {
     audio: Vec<f32>,
     /// UTC of audio sample 0 since the last (re)anchor, and samples since then.
     anchor: Option<(f64, u64)>,
-    /// Period index (UTC seconds / period) being filled, its samples, and how many are real.
-    period: Option<i64>,
-    buf: Vec<f32>,
-    real: usize,
-    reasm: Reassembler,
+    lanes: Vec<Lane>,
     /// Frames decoded in the last two minutes (period UTC, frame): the header frame of a message
     /// that completes later is looked up here.
     recent: Vec<(f64, Decoded)>,
     /// Directed messages still arriving, as last reported.
     receiving: Vec<(String, String, f64)>,
+    /// The clock offset in use (s), and the clock error each recent decode showed (DT − offset).
+    offset_s: f64,
+    drift: VecDeque<f64>,
     #[cfg(not(target_arch = "wasm32"))]
     done: (std::sync::mpsc::Sender<Batch>, std::sync::mpsc::Receiver<Batch>),
     /// Periods waiting for this channel's decoder thread: one thread, so they decode in order
@@ -95,6 +177,8 @@ pub struct Js8 {
     work: Option<std::sync::mpsc::Sender<Period>>,
     #[cfg(target_arch = "wasm32")]
     done: Vec<Batch>,
+    #[cfg(target_arch = "wasm32")]
+    memories: [Memory; 4],
 }
 
 impl Js8 {
@@ -105,9 +189,11 @@ impl Js8 {
         }
         let taps = ((input_rate / 50.0) as usize) | 1;
         Ok(Self {
-            reasm: Reassembler::new(settings.submode),
+            lanes: lanes(&settings),
             recent: Vec::new(),
             receiving: Vec::new(),
+            offset_s: settings.clock_offset_s,
+            drift: VecDeque::new(),
             settings,
             input_rate,
             clock,
@@ -116,27 +202,28 @@ impl Js8 {
             iq: Vec::new(),
             audio: Vec::new(),
             anchor: None,
-            period: None,
-            buf: Vec::new(),
-            real: 0,
             #[cfg(not(target_arch = "wasm32"))]
             done: std::sync::mpsc::channel(),
             #[cfg(not(target_arch = "wasm32"))]
             work: None,
             #[cfg(target_arch = "wasm32")]
             done: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            memories: Default::default(),
         })
     }
 
-    /// A period has ended: decode it if it holds at least one whole transmission.
-    fn dispatch(&mut self, period: i64) {
-        let mode = self.settings.submode;
-        if self.real < 79 * mode.nsps() {
+    /// A lane's period has ended: decode it if it holds at least one whole transmission.
+    fn dispatch(&mut self, lane: usize, period: i64) {
+        let l = &mut self.lanes[lane];
+        let mode = l.mode;
+        if l.real < 79 * mode.nsps() {
             return;
         }
         let utc = period as f64 * mode.period_s() as f64;
-        let audio = std::mem::take(&mut self.buf);
+        let audio = std::mem::take(&mut l.buf);
         let opts = Options { min_hz: 100.0, max_hz: AUDIO_TOP_HZ - mode.bandwidth() };
+        let job = (utc, audio, mode, opts, self.settings.wav_dir.clone(), l.offset);
         #[cfg(not(target_arch = "wasm32"))]
         {
             // A period takes up to a few hundred ms to decode: keep it off the DSP thread. The
@@ -145,19 +232,20 @@ impl Js8 {
             let work = self.work.get_or_insert_with(|| {
                 let (tx, rx) = std::sync::mpsc::channel::<Period>();
                 std::thread::spawn(move || {
-                    for (utc, audio, mode, opts) in rx {
-                        if done.send((utc, js8::decode(&audio, mode, &opts))).is_err() {
+                    let mut memories: [Memory; 4] = Default::default();
+                    for job in rx {
+                        if done.send(decode_period(&mut memories, job)).is_err() {
                             break;
                         }
                     }
                 });
                 tx
             });
-            _ = work.send((utc, audio, mode, opts));
+            _ = work.send(job);
         }
         // shortcut: no threads in the browser, so decode inline; move to a web worker if it stutters.
         #[cfg(target_arch = "wasm32")]
-        self.done.push((utc, js8::decode(&audio, mode, &opts)));
+        self.done.push(decode_period(&mut self.memories, job));
     }
 
     fn take_done(&mut self) -> Vec<Batch> {
@@ -167,32 +255,68 @@ impl Js8 {
         std::mem::take(&mut self.done)
     }
 
-    fn emit(&mut self, (utc, mut decoded): Batch, out: &mut ChannelOutput) {
+    fn emit(&mut self, (utc, mode, mut decoded, offset): Batch, out: &mut ChannelOutput) {
         decoded.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
         self.recent.retain(|(t, _)| utc - t < 120.0);
+        let Some(k) = self.lanes.iter().position(|l| l.mode == mode) else { return };
         // Stale half-received messages: closed now, without a frame of their own.
-        for m in self.reasm.expire(utc) {
-            out.events.push(event(&m, self.header(&m), utc));
+        for m in self.lanes[k].reasm.expire(utc) {
+            out.events.push(event(&m, self.header(&m, mode), utc));
         }
-        for d in decoded {
+        for d in &decoded {
             self.recent.push((utc, d.clone()));
-            for m in self.reasm.push(&d.frame, d.freq_hz, utc) {
-                out.events.push(event(&m, self.header(&m).or(Some(&d)), utc));
+            for m in self.lanes[k].reasm.push(&d.frame, d.freq_hz, utc) {
+                out.events.push(event(&m, self.header(&m, mode).or(Some(d)), utc));
             }
         }
-        let receiving = self.reasm.receiving();
+        let receiving: Vec<_> = self.lanes.iter().flat_map(|l| l.reasm.receiving()).collect();
         if receiving != self.receiving {
             let list: Vec<Value> = receiving.iter().map(|(from, to, f)| serde_json::json!({ "from": from, "to": to, "freq_hz": f })).collect();
             out.events.push(PluginEvent { source: 0, kind: "js8_status".into(), payload: serde_json::json!({ "receiving": list }) });
             self.receiving = receiving;
         }
+        if !decoded.is_empty() {
+            self.clock_drift(&decoded, offset, out);
+        }
+    }
+
+    /// Spec 5.6: each decode's DT (with the `offset` its period was cut with) says how far the
+    /// clock is off; keep the mean, and with `auto_clock` move the clock by it.
+    fn clock_drift(&mut self, decoded: &[Decoded], offset: f64, out: &mut ChannelOutput) {
+        for d in decoded {
+            self.drift.push_back(d.dt_s - offset);
+            if self.drift.len() > DRIFT_DECODES {
+                self.drift.pop_front();
+            }
+        }
+        let error = self.drift.iter().sum::<f64>() / self.drift.len() as f64;
+        if self.settings.auto_clock && (error + self.offset_s).abs() >= AUTO_STEP_S {
+            self.shift_clock(-error);
+        }
+        out.events.push(PluginEvent {
+            source: 0,
+            kind: "js8_clock".into(),
+            payload: serde_json::json!({ "offset_s": self.offset_s, "drift_s": error + self.offset_s, "n": self.drift.len() }),
+        });
+    }
+
+    /// Uses `offset` (s) from now on: the audio keeps its place, its UTC labels move.
+    fn shift_clock(&mut self, offset: f64) {
+        if let Some(a) = &mut self.anchor {
+            a.0 += offset - self.offset_s;
+        }
+        self.offset_s = offset;
     }
 
     /// The directed (header) frame of a message (`js8-messaging.md` 1.3 gap 1).
-    fn header(&self, m: &Message) -> Option<&Decoded> {
+    fn header(&self, m: &Message, mode: Submode) -> Option<&Decoded> {
         let h = m.head?;
-        self.recent.iter().find(|(t, d)| *t == h.at_s && d.freq_hz == h.freq_hz).map(|(_, d)| d)
+        self.recent.iter().find(|(t, d)| *t == h.at_s && d.freq_hz == h.freq_hz && d.submode == mode).map(|(_, d)| d)
     }
+}
+
+fn lanes(s: &Settings) -> Vec<Lane> {
+    if s.multi { Submode::ALL.into_iter().map(Lane::new).collect() } else { vec![Lane::new(s.submode)] }
 }
 
 /// The `js8` event payload for a message. `d` is its directed (header) frame, `end_utc` the period
@@ -245,31 +369,38 @@ impl RxChannel for Js8 {
         self.resampler.process(&re, &mut self.audio);
 
         // Timekeeping by sample count, anchored to the clock; re-anchor after a gap or a stall.
-        let start = (self.clock)() - iq.len() as f64 / self.input_rate;
+        let start = (self.clock)() + self.offset_s - iq.len() as f64 / self.input_rate;
         let (t0, n) = *self.anchor.get_or_insert((start, 0));
         if (t0 + n as f64 / RATE - start).abs() > MAX_DRIFT_S {
             self.anchor = Some((start, 0));
-            self.period = None;
+            self.lanes.iter_mut().for_each(|l| l.period = None);
         }
-        let period_s = self.settings.submode.period_s() as f64;
         let audio = std::mem::take(&mut self.audio);
-        for s in &audio {
-            let (t0, n) = self.anchor.as_mut().expect("anchored above");
-            let t = *t0 + *n as f64 / RATE;
-            *n += 1;
-            let k = (t / period_s).floor() as i64;
-            if self.period != Some(k) {
-                if let Some(prev) = self.period {
-                    self.dispatch(prev);
+        let (t0, n0) = self.anchor.expect("anchored above");
+        for k in 0..self.lanes.len() {
+            let period_s = self.lanes[k].mode.period_s() as f64;
+            for (i, s) in audio.iter().enumerate() {
+                let t = t0 + (n0 + i as u64) as f64 / RATE;
+                let p = (t / period_s).floor() as i64;
+                if self.lanes[k].period != Some(p) {
+                    if let Some(prev) = self.lanes[k].period {
+                        self.dispatch(k, prev);
+                    }
+                    let l = &mut self.lanes[k];
+                    l.period = Some(p);
+                    l.offset = self.offset_s;
+                    // Joining mid-period: what we missed counts as silence.
+                    l.buf.clear();
+                    l.buf.resize(((t - p as f64 * period_s) * RATE).round() as usize, 0.0);
+                    l.real = 0;
                 }
-                self.period = Some(k);
-                // Joining mid-period: what we missed counts as silence.
-                self.buf.clear();
-                self.buf.resize(((t - k as f64 * period_s) * RATE).round() as usize, 0.0);
-                self.real = 0;
+                let l = &mut self.lanes[k];
+                l.buf.push(*s);
+                l.real += 1;
             }
-            self.buf.push(*s);
-            self.real += 1;
+        }
+        if let Some(a) = &mut self.anchor {
+            a.1 += audio.len() as u64;
         }
         self.audio = audio;
     }
@@ -280,9 +411,11 @@ impl RxChannel for Js8 {
 
     fn set_settings(&mut self, v: Value) -> Result<()> {
         let new = parse(v)?;
-        if new.submode != self.settings.submode {
-            self.reasm = Reassembler::new(new.submode);
-            self.period = None;
+        if (new.submode, new.multi) != (self.settings.submode, self.settings.multi) {
+            self.lanes = lanes(&new);
+        }
+        if new.clock_offset_s != self.settings.clock_offset_s {
+            self.shift_clock(new.clock_offset_s);
         }
         self.settings = new;
         Ok(())
@@ -301,25 +434,27 @@ mod tests {
         sdr_plugin_api::test_rx_channel(&Js8Plugin);
     }
 
-    /// Complex baseband of `frames` sent in consecutive periods at `f0` Hz above the centre,
-    /// from `t_start` (UTC s) for `secs` seconds, with a little noise.
-    fn iq(frames: &[js8::Frame], mode: Submode, f0: f64, rate: f64, t_start: f64, secs: f64) -> Vec<Complex32> {
-        let period = mode.period_s() as f64;
-        let first = (t_start / period).ceil() * period;
-        let ns = mode.nsps() as f64 * rate / RATE;
+    /// Complex baseband of signals `(frames, submode, f0)`, each frame in its own period at `f0` Hz
+    /// above the centre, from `t_start` (UTC s) for `secs` seconds, with a little noise.
+    fn iq(signals: &[(&[js8::Frame], Submode, f64)], rate: f64, t_start: f64, secs: f64) -> Vec<Complex32> {
         let mut x = 0x2545_f491u32;
-        let mut phase = 0.0;
+        let mut phase = vec![0.0; signals.len()];
         (0..(secs * rate) as usize)
             .map(|i| {
                 let t = t_start + i as f64 / rate;
-                let k = ((t - first) / period).floor();
-                let into = t - first - k * period - mode.start_s();
-                let sym = (into * rate / ns).floor();
                 let mut c = Complex32::default();
-                if k >= 0.0 && (k as usize) < frames.len() && (0.0..79.0).contains(&sym) {
-                    let tone = frames[k as usize].tones(mode)[sym as usize];
-                    phase = (phase + TAU * (f0 + tone as f64 * mode.baud()) / rate) % TAU;
-                    c = Complex32::from_polar(0.05, phase as f32);
+                for (j, (frames, mode, f0)) in signals.iter().enumerate() {
+                    let period = mode.period_s() as f64;
+                    let first = (t_start / period).ceil() * period;
+                    let ns = mode.nsps() as f64 * rate / RATE;
+                    let k = ((t - first) / period).floor();
+                    let into = t - first - k * period - mode.start_s();
+                    let sym = (into * rate / ns).floor();
+                    if k >= 0.0 && (k as usize) < frames.len() && (0.0..79.0).contains(&sym) {
+                        let tone = frames[k as usize].tones(*mode)[sym as usize];
+                        phase[j] = (phase[j] + TAU * (f0 + tone as f64 * mode.baud()) / rate) % TAU;
+                        c += Complex32::from_polar(0.05, phase[j] as f32);
+                    }
                 }
                 x ^= x << 13;
                 x ^= x >> 17;
@@ -330,6 +465,42 @@ mod tests {
             .collect()
     }
 
+    /// Runs `input` through a channel whose clock follows the samples from `t_start`, then waits
+    /// for the decoder thread. Returns the events.
+    /// With `live` (6 s periods), each period's decodes are waited for before more audio comes, as on air.
+    fn run_with(settings: Settings, input: &[Complex32], rate: f64, t_start: f64, want: usize, live: bool) -> Vec<PluginEvent> {
+        let now = Arc::new(AtomicU64::new(t_start.to_bits()));
+        let clock_now = now.clone();
+        let mut ch = Js8::new(settings, rate, Box::new(move || f64::from_bits(clock_now.load(Ordering::Relaxed)))).unwrap();
+        let mut out = ChannelOutput::default();
+        let heard = |out: &ChannelOutput| out.events.iter().filter(|e| e.kind == "js8").count();
+        let wait = |ch: &mut Js8, out: &mut ChannelOutput, n: usize| {
+            for _ in 0..600 {
+                if heard(out) >= n {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                ch.process(&[], out);
+            }
+        };
+        for (i, block) in input.chunks(4_800).enumerate() {
+            let t = t_start + ((i * 4_800 + block.len()) as f64 / rate);
+            now.store(t.to_bits(), Ordering::Relaxed);
+            ch.process(block, &mut out);
+            // A second into each 6 s period the one before has been handed to the decoder.
+            if live && t - t_start > 6.5 && (t - 1.0).rem_euclid(6.0) < block.len() as f64 / rate {
+                let n = heard(&out) + 1;
+                wait(&mut ch, &mut out, n);
+            }
+        }
+        wait(&mut ch, &mut out, want);
+        out.events
+    }
+
+    fn run(settings: Settings, input: &[Complex32], rate: f64, t_start: f64, want: usize) -> Vec<PluginEvent> {
+        run_with(settings, input, rate, t_start, want, false)
+    }
+
     #[test]
     fn decodes_a_two_frame_message_from_iq() {
         let mode = Submode::Turbo;
@@ -338,22 +509,9 @@ mod tests {
         assert_eq!(frames.len(), 2);
         // Join 2.5 s into a period, so the first (partial) one is skipped and the next two hold the frames.
         let t_start = 1_700_000_100.0 - 2.5;
-        let input = iq(&frames, mode, 1_500.0, rate, t_start, 2.5 + 2.0 * 6.0 + 0.5);
-        let now = Arc::new(AtomicU64::new(t_start.to_bits()));
-        let clock_now = now.clone();
-        let mut ch = Js8::new(Settings { submode: mode }, rate, Box::new(move || f64::from_bits(clock_now.load(Ordering::Relaxed)))).unwrap();
-        let mut out = ChannelOutput::default();
-        for (i, block) in input.chunks(4_800).enumerate() {
-            now.store((t_start + ((i * 4_800 + block.len()) as f64 / rate)).to_bits(), Ordering::Relaxed);
-            ch.process(block, &mut out);
-        }
-        for _ in 0..600 {
-            if out.events.iter().any(|e| e.kind == "js8") {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            ch.process(&[], &mut out);
-        }
+        let input = iq(&[(&frames, mode, 1_500.0)], rate, t_start, 2.5 + 2.0 * 6.0 + 0.5);
+        let events = run(Settings { submode: mode, ..Default::default() }, &input, rate, t_start, 1);
+        let out = ChannelOutput { events, ..Default::default() };
         // While the second frame was due the message was being received; then it was not.
         let status: Vec<&Value> = out.events.iter().filter(|e| e.kind == "js8_status").map(|e| &e.payload["receiving"]).collect();
         assert_eq!(status.len(), 2, "{:?}", out.events);
@@ -370,5 +528,65 @@ mod tests {
         assert_eq!(p["utc"].as_f64(), Some(1_700_000_100.0));
         assert_eq!(p["record"]["end_utc"].as_f64(), Some(1_700_000_106.0));
         assert_eq!((p["record"]["cmd"].as_str(), p["record"]["text"].as_str(), p["last"].as_bool()), (Some(" MSG"), Some("HELLO THERE"), Some(true)));
+    }
+
+    #[test]
+    fn multi_decodes_two_speeds_at_once() {
+        let rate = 16_000.0;
+        let fast = js8::build_frames("W9XYZ SNR?", "K1ABC", "FN42", None, Submode::Fast);
+        let turbo = js8::build_frames("K1ABC SNR?", "W9XYZ", "EM12", None, Submode::Turbo);
+        // A minute boundary starts a period of every speed.
+        let t_start = 1_700_000_040.0 - 0.5;
+        let input = iq(&[(&fast, Submode::Fast, 1_000.0), (&turbo, Submode::Turbo, 2_000.0)], rate, t_start, 11.0);
+        let got = |events: &[PluginEvent]| -> Vec<(String, String)> {
+            events.iter().filter(|e| e.kind == "js8").map(|e| (e.payload["from"].as_str().unwrap_or("").into(), e.payload["submode"].as_str().unwrap_or("").into())).collect()
+        };
+        let both = run(Settings { multi: true, ..Default::default() }, &input, rate, t_start, 2);
+        let mut heard = got(&both);
+        heard.sort();
+        assert_eq!(heard, [("K1ABC".into(), "Fast".into()), ("W9XYZ".into(), "JS8 40".into())], "{both:?}");
+        // The clock is checked against every decode.
+        let clock = both.iter().rfind(|e| e.kind == "js8_clock").expect("a js8_clock event");
+        assert_eq!(clock.payload["n"].as_u64(), Some(2));
+        assert!(clock.payload["drift_s"].as_f64().unwrap().abs() < 0.05, "{}", clock.payload);
+        // One speed only: the other is not decoded.
+        let one = run(Settings { submode: Submode::Fast, ..Default::default() }, &input, rate, t_start, 1);
+        assert_eq!(got(&one), [("K1ABC".into(), "Fast".into())]);
+    }
+
+    #[test]
+    fn a_clock_that_is_off_is_measured_and_corrected() {
+        let rate = 16_000.0;
+        let mode = Submode::Turbo;
+        let frames = js8::build_frames("W9XYZ SNR?", "K1ABC", "FN42", None, mode);
+        let many: Vec<js8::Frame> = std::iter::repeat_n(frames[0].clone(), 4).collect();
+        let t_start = 1_700_000_040.0 - 0.5;
+        let input = iq(&[(&many, mode, 1_500.0)], rate, t_start, 25.0);
+        // Our clock runs 0.4 s ahead: the signals look late.
+        let ahead = t_start + 0.4;
+        let measure = run(Settings { submode: mode, ..Default::default() }, &input, rate, ahead, 4);
+        let last = |ev: &[PluginEvent]| ev.iter().rfind(|e| e.kind == "js8_clock").map(|e| e.payload.clone()).expect("js8_clock");
+        assert!((last(&measure)["drift_s"].as_f64().unwrap() - 0.4).abs() < 0.05, "{}", last(&measure));
+        // A manual offset of -0.4 s puts it right.
+        let fixed = run(Settings { submode: mode, clock_offset_s: -0.4, ..Default::default() }, &input, rate, ahead, 4);
+        assert!(last(&fixed)["drift_s"].as_f64().unwrap().abs() < 0.05, "{}", last(&fixed));
+        // Automatic: after the first decode the offset follows.
+        let auto = run_with(Settings { submode: mode, auto_clock: true, ..Default::default() }, &input, rate, ahead, 4, true);
+        assert!((last(&auto)["offset_s"].as_f64().unwrap() + 0.4).abs() < 0.05, "{}", last(&auto));
+        let dts: Vec<f64> = auto.iter().filter(|e| e.kind == "js8").filter_map(|e| e.payload["dt"].as_f64()).collect();
+        assert!(dts.len() >= 3 && dts.last().unwrap().abs() < 0.05, "{dts:?}");
+    }
+
+    #[test]
+    fn saves_periods_as_wav() {
+        let dir = std::env::temp_dir().join(format!("rustsdr-js8-wav-{}", std::process::id()));
+        let path = save_wav(&dir, 1_700_000_040.0, Submode::Turbo, &[0.0, 0.5, -1.0]).unwrap();
+        assert_eq!(path.file_name().unwrap(), "js8-JS840-20231114-221400.wav");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!((&bytes[..4], &bytes[8..12], bytes.len()), (&b"RIFF"[..], &b"WAVE"[..], 44 + 6));
+        assert_eq!(i16::from_le_bytes([bytes[48], bytes[49]]), -30_000);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(utc_stamp(0.0), "19700101-000000");
+        assert_eq!(utc_stamp(951_825_600.0), "20000229-120000");
     }
 }

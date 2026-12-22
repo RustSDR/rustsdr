@@ -1,9 +1,11 @@
 //! Receive side (spec section 5): finds and decodes JS8 signals in one period of 12 kHz audio.
 //!
 //! Coarse search on a spectrogram with the three Costas blocks, then per candidate: a narrow
-//! complex baseband, fine time/frequency on the Costas symbols, 8-bin symbol spectra → LLRs,
-//! LDPC belief propagation (4 LLR variants), CRC-12. Decoded signals are subtracted and the
-//! search repeated (up to 3 passes) so weaker signals underneath show up.
+//! complex baseband, fine time/frequency on the Costas symbols, 8-bin symbol spectra → LLRs
+//! (coherent, Rician and the reference's two), LDPC belief propagation then ordered-statistics
+//! decoding, CRC-12; a drifting signal is tried again with the drift taken out, and signals that
+//! did not decode are remembered for soft combining with a repeat ([`Memory`]). Decoded signals
+//! are subtracted and the search repeated (up to 3 passes) so weaker signals underneath show up.
 
 use crate::ldpc;
 use crate::modem::{Frame, Submode, crc12};
@@ -89,6 +91,12 @@ impl Params {
     }
 }
 
+const ALL_BLOCKS: [usize; 3] = [0, 1, 2];
+
+/// A signal that did not decode: how many Costas symbols were right, and its LLRs (when worth
+/// remembering for soft combining).
+type Failed = Option<Box<(usize, [f32; 174])>>;
+
 struct Candidate {
     f1: f64,
     /// Start of symbol 0, in samples from the window start.
@@ -110,9 +118,34 @@ struct Decoder<'a> {
     twiddle: Vec<Vec<Complex32>>,
 }
 
+/// What a decoder keeps from one period to the next of the same submode: the bit likelihoods of
+/// signals it saw but could not decode, so a repeat of the same frame is decoded from both copies
+/// together (soft combining).
+#[derive(Clone, Debug, Default)]
+pub struct Memory {
+    /// (tone-0 frequency Hz, LLRs, periods since).
+    failed: Vec<(f64, [f32; 174], u32)>,
+}
+
+/// Failed signals older than this many periods are forgotten.
+const MEMORY_PERIODS: u32 = 8;
+/// At most this many failed signals are kept.
+const MEMORY_SIZE: usize = 60;
+/// A failed signal is kept only with at least this many of the 21 Costas symbols right.
+const MEMORY_SYNC: usize = 9;
+/// OSD runs only on signals with at least this many Costas symbols right…
+const OSD_SYNC: usize = 8;
+/// …and its codeword is accepted only with at most this many hard errors.
+const OSD_MAX_ERRORS: usize = 36;
+
 /// Decodes every JS8 frame of submode `mode` in `audio`: 12 kHz samples starting at a period
 /// boundary (missing samples count as silence). The scale of the samples does not matter.
 pub fn decode(audio: &[f32], mode: Submode, opts: &Options) -> Vec<Decoded> {
+    decode_with(audio, mode, opts, &mut Memory::default())
+}
+
+/// As [`decode`], with `memory` carried over from the previous period of this submode.
+pub fn decode_with(audio: &[f32], mode: Submode, opts: &Options, memory: &mut Memory) -> Vec<Decoded> {
     let p = Params::new(mode);
     let mut dd = vec![0f32; p.nmax];
     let n = audio.len().min(p.nmax);
@@ -132,14 +165,22 @@ pub fn decode(audio: &[f32], mode: Submode, opts: &Options) -> Vec<Decoded> {
         twiddle,
     };
     let mut found: Vec<Decoded> = Vec::new();
+    let mut failed: Vec<(f64, [f32; 174], usize)> = Vec::new();
     for pass in 0..3 {
         let cands = dec.candidates(&dd);
         let spectrum = dec.spectrum(&dd);
         let mut fresh: Vec<Found> = Vec::new();
         let mut improved = false;
         for c in cands {
-            let Some(f) = dec.decode_one(&spectrum, &c) else {
-                continue;
+            let near = |f: f64| (f - c.f1).abs() <= mode.rx_threshold();
+            let prior: Vec<[f32; 174]> = memory.failed.iter().filter(|m| near(m.0)).map(|m| m.1).collect();
+            let f = match dec.decode_one(&spectrum, &c, &prior) {
+                Ok(f) => f,
+                Err(Some(b)) if pass == 0 => {
+                    failed.push((c.f1, b.1, b.0));
+                    continue;
+                }
+                Err(_) => continue,
             };
             match found.iter_mut().find(|d| d.frame == f.d.frame) {
                 Some(old) if f.d.snr_db > old.snr_db => {
@@ -163,6 +204,15 @@ pub fn decode(audio: &[f32], mode: Submode, opts: &Options) -> Vec<Decoded> {
             dec.subtract(&mut dd, f);
         }
     }
+    // Remember what failed here (not what was decoded, nor its side lobes) for the next period.
+    let near_decode = |f: f64| found.iter().any(|d| (d.freq_hz - f).abs() <= mode.rx_threshold());
+    memory.failed.retain(|m| !near_decode(m.0));
+    memory.failed.iter_mut().for_each(|m| m.2 += 1);
+    memory.failed.retain(|m| m.2 < MEMORY_PERIODS);
+    failed.retain(|f| !near_decode(f.0));
+    failed.sort_by_key(|f| std::cmp::Reverse(f.2));
+    let old = std::mem::take(&mut memory.failed);
+    memory.failed = failed.into_iter().map(|(f, llr, _)| (f, llr, 0)).chain(old).take(MEMORY_SIZE).collect();
     found
 }
 
@@ -319,11 +369,11 @@ impl Decoder<'_> {
         acc
     }
 
-    /// Costas sync power with symbol 0 at `i0`.
-    fn sync_power(&self, cd: &[Complex32], i0: isize, shift: Option<&[Complex32]>) -> f32 {
+    /// Costas sync power with symbol 0 at `i0`, over the Costas blocks in `blocks`.
+    fn sync_power(&self, cd: &[Complex32], i0: isize, shift: Option<&[Complex32]>, blocks: &[usize]) -> f32 {
         let nds = self.p.nds as isize;
         let mut total = 0.0;
-        for (p, block) in self.mode.costas().iter().enumerate() {
+        for (p, block) in self.mode.costas().iter().enumerate().filter(|(p, _)| blocks.contains(p)) {
             for (n, tone) in block.iter().enumerate() {
                 total += self
                     .tone_corr(cd, i0 + (36 * p + n) as isize * nds, *tone as usize, shift)
@@ -336,43 +386,72 @@ impl Decoder<'_> {
     fn best_time(&self, cd: &[Complex32], around: isize, reach: isize) -> isize {
         (around - reach..=around + reach)
             .max_by(|a, b| {
-                self.sync_power(cd, *a, None)
-                    .total_cmp(&self.sync_power(cd, *b, None))
+                self.sync_power(cd, *a, None, &ALL_BLOCKS)
+                    .total_cmp(&self.sync_power(cd, *b, None, &ALL_BLOCKS))
             })
             .unwrap()
     }
 
-    fn decode_one(&mut self, spectrum: &[Complex32], c: &Candidate) -> Option<Found> {
+    /// The best frequency offset (Hz, within ±`span`, 21 steps) for the Costas `blocks`.
+    fn best_shift(&self, cd: &[Complex32], i0: isize, span: f64, blocks: &[usize]) -> f64 {
+        let (nds, fs2) = (self.p.nds, self.p.fs2());
+        let (mut best_d, mut best_p) = (0.0, f32::MIN);
+        for k in -10..=10 {
+            let d = span * k as f64 / 10.0;
+            let shift: Vec<Complex32> = (0..nds).map(|t| cis(-TAU * d * t as f64 / fs2)).collect();
+            let pw = self.sync_power(cd, i0, Some(&shift), blocks);
+            if pw > best_p {
+                (best_d, best_p) = (d, pw);
+            }
+        }
+        best_d
+    }
+
+    /// Per-candidate decode (spec 5.3). `prior`: LLRs of undecoded signals near this frequency in
+    /// earlier periods, for soft combining. On failure, the LLRs worth remembering (and how many
+    /// Costas symbols were right), if any.
+    fn decode_one(&mut self, spectrum: &[Complex32], c: &Candidate, prior: &[[f32; 174]]) -> Result<Found, Failed> {
         let (nds, fs2) = (self.p.nds, self.p.fs2());
         let mut cd = self.baseband(spectrum, c.f1);
         // Fine time, then fine frequency (±half a coarse bin, at least ±2.5 Hz), then time again.
         let coarse = (c.s0 as f64 / self.p.ndown as f64).round() as isize;
         let mut i0 = self.best_time(&cd, coarse, nds as isize / 2);
-        let span = (self.mode.baud() / 4.0).max(2.5);
-        let (mut best_d, mut best_p) = (0.0, f32::MIN);
-        for k in -5..=5 {
-            let d = span * k as f64 / 5.0;
-            let shift: Vec<Complex32> = (0..nds).map(|t| cis(-TAU * d * t as f64 / fs2)).collect();
-            let pw = self.sync_power(&cd, i0, Some(&shift));
-            if pw > best_p {
-                (best_d, best_p) = (d, pw);
-            }
-        }
+        let best_d = self.best_shift(&cd, i0, (self.mode.baud() / 4.0).max(2.5), &ALL_BLOCKS);
         for (t, v) in cd.iter_mut().enumerate() {
             *v *= cis(-TAU * best_d * t as f64 / fs2);
         }
         let f1 = c.f1 + best_d;
         i0 = self.best_time(&cd, i0, 3);
+        let first = self.try_decode(&cd, i0, f1, prior);
+        if first.is_ok() {
+            return first;
+        }
+        // Frequency tracker: a signal that drifts shows up at different offsets in the first and
+        // last Costas blocks; take the drift out as a linear chirp and try again.
+        let reach = self.mode.baud();
+        let (da, dc) = (self.best_shift(&cd, i0, reach, &[0]), self.best_shift(&cd, i0, reach, &[2]));
+        if (dc - da).abs() < reach / 5.0 {
+            return first;
+        }
+        let rate = (dc - da) / (72.0 / self.mode.baud()); // Hz per second
+        let mid = i0 as f64 / fs2 + 39.5 / self.mode.baud();
+        for (t, v) in cd.iter_mut().enumerate() {
+            let x = t as f64 / fs2 - mid;
+            *v *= cis(-PI * rate * x * x);
+        }
+        let i0 = self.best_time(&cd, i0, 3);
+        self.try_decode(&cd, i0, f1, prior).or(first)
+    }
 
-        // Symbol spectra: power in each of the 8 tones, for all 79 symbols.
-        let s2: Vec<[f32; 8]> = (0..79)
-            .map(|k| {
-                std::array::from_fn(|tone| {
-                    self.tone_corr(&cd, i0 + (k * nds) as isize, tone, None)
-                        .norm_sqr()
-                })
-            })
+    /// Symbol spectra, bit likelihoods, LDPC (BP, then OSD) and CRC on the baseband `cd` with
+    /// symbol 0 at `i0`.
+    fn try_decode(&self, cd: &[Complex32], i0: isize, f1: f64, prior: &[[f32; 174]]) -> Result<Found, Failed> {
+        let nds = self.p.nds;
+        // Complex correlation with each of the 8 tones, for all 79 symbols.
+        let mut corr: Vec<[Complex32; 8]> = (0..79)
+            .map(|k| std::array::from_fn(|tone| self.tone_corr(cd, i0 + (k * nds) as isize, tone, None)))
             .collect();
+        let s2: Vec<[f32; 8]> = corr.iter().map(|c| c.map(|v| v.norm_sqr())).collect();
         let costas = self.mode.costas();
         let argmax = |ps: &[f32; 8]| (0..8).max_by(|a, b| ps[*a].total_cmp(&ps[*b])).unwrap();
         let hard_sync = (0..3)
@@ -380,14 +459,15 @@ impl Decoder<'_> {
             .filter(|(p, n)| argmax(&s2[36 * p + n]) == costas[*p][*n] as usize)
             .count();
         if hard_sync < 7 {
-            return None;
+            return Err(None);
         }
 
         // Bit metrics (positive = 1): A on magnitudes, B on log magnitudes.
         const MASKS: [u8; 3] = [4, 2, 1];
+        let data = || (7..36).chain(43..72).enumerate();
         let mut llr_a = [0f32; 174];
         let mut llr_b = [0f32; 174];
-        for (j, k) in (7..36).chain(43..72).enumerate() {
+        for (j, k) in data() {
             let mag: [f32; 8] = std::array::from_fn(|t| s2[k][t].sqrt());
             for (b, m) in MASKS.iter().enumerate() {
                 let max_where = |one: bool, f: &dyn Fn(f32) -> f32| {
@@ -415,9 +495,20 @@ impl Decoder<'_> {
                 l.iter_mut().for_each(|x| *x *= 2.83 / sd);
             }
         }
+        // Bit LLRs from per-tone log-likelihoods.
+        let bits = |lt: &[f64; 8], out: &mut [f32], j: usize| {
+            for (b, m) in MASKS.iter().enumerate() {
+                let lse = |one: bool| {
+                    let v = (0..8u8).filter(|t| (t & m != 0) == one).map(|t| lt[t as usize]);
+                    let mx = v.clone().fold(f64::MIN, f64::max);
+                    mx + v.map(|x| (x - mx).exp()).sum::<f64>().ln()
+                };
+                out[3 * j + b] = (lse(true) - lse(false)).clamp(-25.0, 25.0) as f32;
+            }
+        };
 
-        // Version C (ours, tried first): log-likelihoods of a Rician tone in Gaussian noise, with
-        // the noise and signal power per bin estimated from the frame itself.
+        // Version C (ours): log-likelihoods of a Rician tone in Gaussian noise, with the noise
+        // and signal power per bin estimated from the frame itself.
         let n0 = s2
             .iter()
             .map(|ps| (ps.iter().sum::<f32>() - ps.iter().fold(0f32, |a, b| a.max(*b))) / 7.0)
@@ -430,69 +521,124 @@ impl Decoder<'_> {
             / 79.0;
         let sig = (smax - n0).max(0.1 * n0);
         let mut llr_c = [0f32; 174];
-        for (j, k) in (7..36).chain(43..72).enumerate() {
-            let lt: [f64; 8] = std::array::from_fn(|t| {
-                ln_i0(2.0 * (sig * s2[k][t] as f64).sqrt() / n0.max(1e-30))
-            });
-            for (b, m) in MASKS.iter().enumerate() {
-                let lse = |one: bool| {
-                    let v: Vec<f64> = (0..8u8)
-                        .filter(|t| (t & m != 0) == one)
-                        .map(|t| lt[t as usize])
-                        .collect();
-                    let mx = v.iter().cloned().fold(f64::MIN, f64::max);
-                    mx + v.iter().map(|x| (x - mx).exp()).sum::<f64>().ln()
-                };
-                llr_c[3 * j + b] = (lse(true) - lse(false)).clamp(-25.0, 25.0) as f32;
-            }
+        for (j, k) in data() {
+            let lt: [f64; 8] = std::array::from_fn(|t| ln_i0(2.0 * (sig * s2[k][t] as f64).sqrt() / n0.max(1e-30)));
+            bits(&lt, &mut llr_c, j);
         }
 
-        for pass in 0..=4 {
-            let mut llr = match pass {
-                0 => llr_c,
-                2 => llr_b,
-                _ => llr_a,
-            };
-            match pass {
-                3 => llr[..24].fill(0.0),
-                4 => llr[..48].fill(0.0),
+        // Version D (ours, coherent): JS8 is phase-continuous with tone spacing = baud, so every
+        // symbol starts at the same carrier phase, turned only by the residual frequency (a turn
+        // `w` per symbol). A timing error of τ samples turns tone t by 2πtτ/nds. Both are found
+        // on the 21 Costas symbols and taken out.
+        let known = |k: usize| (k % 36 < 7 || k >= 72).then(|| costas[k / 36][k % 36] as usize);
+        let costas_at: Vec<(usize, usize)> = (0..79).filter_map(|k| known(k).map(|t| (k, t))).collect();
+        let (mut tau, mut turn, mut best) = (0.0, Complex32::new(1.0, 0.0), f32::MIN);
+        for x in -10..=10 {
+            let tau_x = x as f64 / 10.0;
+            let rot: Vec<Complex32> = costas_at.iter().map(|(k, t)| corr[*k][*t] * cis(TAU * *t as f64 * tau_x / nds as f64)).collect();
+            for y in -40..=40 {
+                let w = y as f64 / 40.0;
+                let v = rot.iter().zip(&costas_at).map(|(c, (k, _))| c * cis(-w * *k as f64)).sum::<Complex32>().norm_sqr();
+                if v > best {
+                    (tau, turn, best) = (tau_x, cis(w), v);
+                }
+            }
+        }
+        for c in corr.iter_mut() {
+            for (t, v) in c.iter_mut().enumerate() {
+                *v *= cis(TAU * t as f64 * tau / nds as f64);
+            }
+        }
+        // The carrier (amplitude and phase) at each symbol: half from its neighbours' known or
+        // strongest tones (follows fading and slow drift), half from all Costas symbols, each
+        // turned back to it.
+        const WINDOW: usize = 8;
+        let decided: Vec<Complex32> =
+            (0..79).map(|k| corr[k][known(k).unwrap_or_else(|| argmax(&s2[k]))]).collect();
+        let mut llr_d = [0f32; 174];
+        for (j, k) in data() {
+            let (lo, hi) = (k.saturating_sub(WINDOW), (k + WINDOW).min(78));
+            let local = (lo..=hi)
+                .filter(|i| *i != k)
+                .map(|i| decided[i] * turn.powi(k as i32 - i as i32))
+                .sum::<Complex32>()
+                / (hi - lo) as f32;
+            let global = costas_at.iter().map(|(i, t)| corr[*i][*t] * turn.powi(k as i32 - *i as i32)).sum::<Complex32>() / 21.0;
+            let a = (local + global) * 0.5;
+            let lt: [f64; 8] = std::array::from_fn(|t| 2.0 * (corr[k][t] * a.conj()).re as f64 / n0.max(1e-30));
+            bits(&lt, &mut llr_d, j);
+        }
+
+        let mut tries: Vec<[f32; 174]> = vec![llr_d, llr_c];
+        // Soft combining: the same frame heard before adds its likelihoods.
+        let combined: Vec<[f32; 174]> = prior.iter().map(|p| std::array::from_fn(|i| (llr_d[i] + p[i]).clamp(-25.0, 25.0))).collect();
+        tries.extend(&combined);
+        let n = tries.len();
+        tries.extend([llr_b, llr_a, llr_a, llr_a]);
+        for (pass, mut llr) in tries.into_iter().enumerate() {
+            // The reference's erasure passes: the first 24 / 48 parity LLRs set to 0.
+            let erased = pass.checked_sub(n + 2);
+            match erased {
+                Some(0) => llr[..24].fill(0.0),
+                Some(1) => llr[..48].fill(0.0),
                 _ => {}
             }
             let Some((cw, nh)) = ldpc::decode(&llr, 30) else {
                 continue;
             };
-            if nh >= 60 || (pass > 2 && nh > 39) || (pass == 4 && nh > 30) {
+            if nh >= 60 || (erased.is_some() && nh > 39) || (erased == Some(1) && nh > 30) {
                 continue;
             }
-            let msg = &cw[87..];
-            let crc = msg[75..].iter().fold(0u16, |a, b| a * 2 + *b as u16);
-            if crc12(&msg[..75]) != crc {
-                continue;
+            if let Some(f) = self.accept(&cw, nh, &s2, f1, i0) {
+                return Ok(f);
             }
-            let i3 = msg[72] * 4 + msg[73] * 2 + msg[74];
-            let frame = Frame::from_payload_bits(&msg[..72], i3);
-            let tones = frame.tones(self.mode);
-            // SNR: tone power above the mean of the other 7 bins, scaled from one bin (= baud) to 2500 Hz.
-            let (mut sig, mut noise) = (0f64, 0f64);
-            for (k, t) in tones.iter().enumerate() {
-                let ps = &s2[k];
-                sig += ps[*t as usize] as f64;
-                noise += (ps.iter().sum::<f32>() - ps[*t as usize]) as f64 / 7.0;
-            }
-            let ratio = ((sig - noise) / noise.max(1e-30)).max(1e-6) * self.mode.baud() / 2500.0;
-            let snr_db = (10.0 * ratio.log10()).round().max(-60.0) as i32;
-            let s0 = i0 * self.p.ndown as isize;
-            let d = Decoded {
-                frame,
-                freq_hz: f1,
-                dt_s: s0 as f64 / RATE - self.mode.start_s(),
-                snr_db,
-                quality: 1.0 - nh as f32 / 60.0,
-                submode: self.mode,
-            };
-            return Some(Found { d, tones, s0 });
         }
-        None
+        // Ordered-statistics decoding, only for signals that are clearly there.
+        if hard_sync >= OSD_SYNC {
+            for llr in [&llr_d, &llr_c].into_iter().chain(&combined) {
+                let (cw, nh) = ldpc::osd(llr, 16);
+                if nh <= OSD_MAX_ERRORS
+                    && let Some(f) = self.accept(&cw, nh, &s2, f1, i0)
+                {
+                    return Ok(f);
+                }
+            }
+        }
+        Err((hard_sync >= MEMORY_SYNC).then(|| Box::new((hard_sync, llr_d))))
+    }
+
+    /// A codeword with a good CRC (and not all zeros) as a decoded frame, with its SNR.
+    fn accept(&self, cw: &[u8; 174], nh: usize, s2: &[[f32; 8]], f1: f64, i0: isize) -> Option<Found> {
+        let msg = &cw[87..];
+        if msg.iter().all(|b| *b == 0) {
+            return None;
+        }
+        let crc = msg[75..].iter().fold(0u16, |a, b| a * 2 + *b as u16);
+        if crc12(&msg[..75]) != crc {
+            return None;
+        }
+        let i3 = msg[72] * 4 + msg[73] * 2 + msg[74];
+        let frame = Frame::from_payload_bits(&msg[..72], i3);
+        let tones = frame.tones(self.mode);
+        // SNR: tone power above the mean of the other 7 bins, scaled from one bin (= baud) to 2500 Hz.
+        let (mut sig, mut noise) = (0f64, 0f64);
+        for (k, t) in tones.iter().enumerate() {
+            let ps = &s2[k];
+            sig += ps[*t as usize] as f64;
+            noise += (ps.iter().sum::<f32>() - ps[*t as usize]) as f64 / 7.0;
+        }
+        let ratio = ((sig - noise) / noise.max(1e-30)).max(1e-6) * self.mode.baud() / 2500.0;
+        let snr_db = (10.0 * ratio.log10()).round().max(-60.0) as i32;
+        let s0 = i0 * self.p.ndown as isize;
+        let d = Decoded {
+            frame,
+            freq_hz: f1,
+            dt_s: s0 as f64 / RATE - self.mode.start_s(),
+            snr_db,
+            quality: 1.0 - nh as f32 / 60.0,
+            submode: self.mode,
+        };
+        Some(Found { d, tones, s0 })
     }
 
     /// Removes a decoded signal from `dd` (spec 5.5): its complex amplitude is tracked by
@@ -697,7 +843,7 @@ pub(crate) mod tests {
         let cands = dec.candidates(&win);
         let found = cands
             .iter()
-            .find_map(|c| dec.decode_one(&spectrum, c))
+            .find_map(|c| dec.decode_one(&spectrum, c, &[]).ok())
             .unwrap();
         assert!((found.d.freq_hz - 1003.3).abs() < 0.5, "{:?}", found.d);
         dec.subtract(&mut win, &found);
@@ -710,6 +856,51 @@ pub(crate) mod tests {
         for mode in [Submode::Normal, Submode::Turbo] {
             assert!(decode(&window(mode, -10.0, 99), mode, &Options::default()).is_empty());
         }
+        // Nor with OSD and soft combining over many periods.
+        let mut memory = Memory::default();
+        for seed in 0..12 {
+            assert!(decode_with(&window(Submode::Turbo, -10.0, 500 + seed), Submode::Turbo, &Options::default(), &mut memory).is_empty());
+        }
+    }
+
+    #[test]
+    fn follows_a_drifting_signal() {
+        // 10 Hz of drift over the 12.6 s of a Normal frame (1.6 tone spacings).
+        let mode = Submode::Normal;
+        let f = frame("W9XYZ SNR?", mode);
+        let mut win = window(mode, -12.0, 21);
+        let tones = f.tones(mode);
+        let (nsps, start) = (mode.nsps(), (mode.start_s() * RATE) as usize);
+        let mut phase = 0f64;
+        for i in 0..79 * nsps {
+            let t = i as f64 / RATE;
+            let f0 = 1500.0 - 5.0 + 10.0 * t / (79.0 * nsps as f64 / RATE);
+            phase += TAU * (f0 + tones[i / nsps] as f64 * mode.baud()) / RATE;
+            win[start + i] += phase.sin() as f32;
+        }
+        let out = decode(&win, mode, &Options { min_hz: 1000.0, max_hz: 2000.0 });
+        assert!(out.iter().any(|d| d.frame == f && (d.freq_hz - 1500.0).abs() < 3.0), "{out:?}");
+    }
+
+    #[test]
+    fn soft_combining_decodes_a_repeat_neither_copy_decodes_alone() {
+        let mode = Submode::Normal;
+        let f = frame("CQ CQ CQ FN42", mode);
+        let opts = Options { min_hz: 1000.0, max_hz: 2000.0 };
+        let copy = |seed| {
+            let mut win = window(mode, -22.5, seed);
+            add_signal(&mut win, &f, mode, 1500.0, 0.2, 1.0);
+            win
+        };
+        // Copies too weak to decode on their own (found by trying seeds).
+        let seeds: Vec<u64> = (300..400).filter(|s| decode(&copy(*s), mode, &opts).is_empty()).take(6).collect();
+        let mut combined = 0;
+        for pair in seeds.chunks(2) {
+            let mut memory = Memory::default();
+            assert!(decode_with(&copy(pair[0]), mode, &opts, &mut memory).is_empty());
+            combined += decode_with(&copy(pair[1]), mode, &opts, &mut memory).iter().filter(|d| d.frame == f).count();
+        }
+        assert!(combined >= 1, "{seeds:?}");
     }
 
     /// Decode rate vs SNR (run with `cargo test --release -p js8 sensitivity -- --ignored --nocapture`).
