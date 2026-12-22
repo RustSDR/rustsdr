@@ -1463,8 +1463,10 @@ impl App {
                 // Directed messages as JS8Call shows them (`W9XYZ: K1ABC MSG HELLO ♢`), free text as sent.
                 let text = serde_json::from_value::<sdr_ch_js8::js8::directed::Record>(p["record"].clone())
                     .map_or_else(|_| p["text"].as_str().unwrap_or("").to_string(), |r| r.display());
+                // DT: the time offset in seconds, as JS8Call shows it.
+                let dt = p["dt"].as_f64().map_or("    ".into(), |d| format!("{d:>4.1}"));
                 let line = format!(
-                    "{:>+5.0} dB  {:>5.0} Hz  {}",
+                    "{:>+5.0} dB  {dt}  {:>5.0} Hz  {}",
                     p["snr"].as_f64().unwrap_or(0.0),
                     p["freq_hz"].as_f64().unwrap_or(0.0),
                     // The font has no ♢ (end of transmission).
@@ -2627,7 +2629,7 @@ impl App {
             _ => {
                 if st.log.is_empty() {
                     let hint = if id == "js8" {
-                        "Listening… JS8 decodes at the end of each 15 s period. Most activity is in the evening on 40 m."
+                        "Listening… JS8 decodes at the end of each 15 s period. Most activity is in the evening on 40 m. Columns: signal-to-noise, time offset (DT), audio frequency, message."
                     } else if id == "ft8" {
                         "Listening… decodes appear at the end of each period. Columns: signal-to-noise, time offset, audio frequency, message."
                     } else if id == "ais" {

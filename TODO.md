@@ -152,7 +152,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 - [ ] Check against real JS8Call: WAV round trip both ways, also at low SNR with added noise (spec open question 2).
 - [ ] MULTI decode (all speeds at once); Ultra mode ("JS8 60"); OSD decoding and the 3.x/4.x decoder gains (coherent likelihood, SIC, soft combining, frequency tracker).
-- [ ] Clock-drift tools; DT in the list; no transmit below 500 Hz offset or while a directed message is being received; a ±10 Hz RX-offset filter for undirected text; a decode band-limit filter.
+- [ ] Clock-drift tools; no transmit below 500 Hz offset or while a directed message is being received; a ±10 Hz RX-offset filter for undirected text; a decode band-limit filter.
 - [ ] Composer: typeahead, saved messages and macro variables, repeating heartbeat and CQ, Tune carrier, composer pills, a reply button with three targets, `HW CPY?`, word suggestion, configurable end-of-transmission and missing-frame markers.
 - [ ] Call activity table (grid, distance, azimuth, icons, heard graph, context menu) and a per-band activity DB; offset markers on the waterfall, QSY to centre; a UTC clock; a JS8 signal meter and attenuation fader; save RX periods as WAV; RX callsign blocklist.
 - [ ] Groups (joining) and settable INFO/STATUS/CQ/HB/reply texts; allow/block lists; @ALLCALL opt-out; HB ACK rate limit and blacklist, intelligent HB ACK, HB paused in a QSO.
