@@ -180,6 +180,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] TEMPEST: a keyboard-emanation demo (~10–18 MHz, normalise, peak-detect, template-match, per arXiv 2509.00043) for a lab exercise on your own keyboard.
 - [ ] TEMPEST guardrails: a notice that it is for your own equipment and defensive testing; no stored captures of others; never aimed at a named person's device.
 - [ ] Protocol identifier: a fixed-code/rolling-code flag (two presses compared), RSSI-trigger capture on the ISM bands, feed it into the activity classifier.
+- [ ] Identify (never decode) unencrypted counter-based car-alarm remotes (433 MHz OOK PWM, 1 = 3/4 mark, 0 = 1/4 mark of a 4-chip bit, about 41 bits, no preamble): name the burst only, never show or keep its random part or counters; needs one real capture for timings and bit order first.
 
 ## 7. Release and repository
 
