@@ -71,7 +71,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first: every decoder still unchecked on a real recording gets one from the survey's list.
 - [ ] Missing decoders from the survey: LTE MIB (the cell search already gives the PCI), COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings), RDS TMC traffic messages (redsea; the location tables are third-party data, download only).
 - [ ] RDS: check the Nigeria country entry against the standard's table (it was written from memory).
-- [ ] YSF data and GPS frames.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
 - [ ] DRM: xHE-AAC/USAC services are detected, not played. libxaac (Apache-2.0) decodes USAC; it needs the SDC type 9 configuration turned into an AudioSpecificConfig and the xHE-AAC super frame parsed (ES 201 980 §5.3.2). The FM Gold recording in docs/specs/drm.md §8 can test it.
 - [ ] DAB slideshow in its own packet-mode sub-channel; future trigger times.
@@ -80,7 +79,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Radiosondes: RS92 position (GPS pseudorange solver); radiosonde charts (SDRangel).
 - [ ] QPSK31/63 and PSKR (fldigi), FreeDV (SDRangel), UAT (SDRangel, OpenWebRX+), HFDL on several frequencies at once (dumphfdl), aviation SELCAL, Angel61 voice, end-of-train, GSC paging (SDRangel), radio clocks DCF77/MSF/TDF/WWVB (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
 - [ ] Cubesats: telemetry values per satellite (SatNOGS Kaitai layouts, downloaded on request only); BPSK, AO-40 FEC, CCSDS and the other gr-satellites families; AX100 Reed-Solomon mode, AX100 with the convolutional code, GOMspace U482C (4800 Bd AFSK); Doppler from the satellite tracker inside the decoder.
-- [ ] APRS 9600 baud (the cubesat decoder's G3RUH receiver) in the APRS decoder (SDRangel); APRS weather and telemetry as values (SDRangel); optional APRS-IS upload as an iGate, off by default.
+- [ ] APRS 9600 baud (the cubesat decoder's G3RUH receiver) in the APRS decoder (SDRangel); telemetry scaling on LoRa APRS too; optional APRS-IS upload as an iGate, off by default.
 - [ ] Constellations for M17 and the other digital decoders (SDR++); Meteor LRPT soft-symbol output (SDR++).
 - [ ] NOAA HRPT (SDR++); GOES HRIT and MetOp AHRPT; LRPT/APT map overlay (SDRangel); DJI DroneID (opt-in, SDRangel); DVB-S/S2 (DATV), DVB-S2X and HbbTV (SDRangel); SECAM in the ATV encoder.
 - [ ] STD-C area positions on the map (lat/lon packing unverified).
@@ -146,7 +145,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 - [ ] Check against real JS8Call: WAV round trip both ways, also at low SNR with added noise (spec open question 2).
 - [ ] MULTI decode (all speeds at once); Ultra mode ("JS8 60"); OSD decoding and the 3.x/4.x decoder gains (coherent likelihood, SIC, soft combining, frequency tracker).
-- [ ] Clock-drift tools; no transmit below 500 Hz offset or while a directed message is being received; a ±10 Hz RX-offset filter for undirected text; a decode band-limit filter.
+- [ ] Clock-drift tools.
 - [ ] Composer: typeahead, saved messages and macro variables, repeating heartbeat and CQ, Tune carrier, composer pills, a reply button with three targets, `HW CPY?`, word suggestion, configurable end-of-transmission and missing-frame markers.
 - [ ] Call activity table (grid, distance, azimuth, icons, heard graph, context menu) and a per-band activity DB; offset markers on the waterfall, QSY to centre; a UTC clock; a JS8 signal meter and attenuation fader; save RX periods as WAV; RX callsign blocklist.
 - [ ] Groups (joining) and settable INFO/STATUS/CQ/HB/reply texts; allow/block lists; @ALLCALL opt-out; HB ACK rate limit and blacklist, intelligent HB ACK, HB paused in a QSO.
@@ -154,7 +153,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] PTT by DTR/RTS or a command, a PTT test; CAT serial parameters; split (Rig / Fake It); TCI, DX Lab Commander and Ham Radio Deluxe back ends; QSY; 60 m and 160 m; sound card as receive input and a separate notification sound card; multiple instances and configurations; custom frequency descriptions; band hopping.
 - [ ] ADIF log with DXCC (cty.dat) and Log QSO; notifications and sounds; an idle watchdog; APRS-IS/JS8NET; WSJT-X UDP output; N1MM/N3FJP log broadcast; open the log folder from the menu.
 - [ ] PSKReporter.
-- [ ] API: JSON over TCP and UDP on port 2242 (JS8Call's API.md v3.x message types).
+- [ ] API on port 2242: the `*.SET_*`, `STATION.GET_INFO/STATUS`, `RX.GET_SELECTED_CALL`, `TX.GET_TEXT/SET_TEXT` and `INBOX.*` messages (the receive events and getters are done).
 - [ ] JS8 60 (needs a spec pass).
 
 ## 6. Security research (own equipment only)
@@ -181,16 +180,16 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (165 in code)
+### Debt: `shortcut:` comments (163 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
-- [ ] `plugins/channels/dmr` (digital voice and trunking): 25, many `[U]` vendor layouts to check against real captures.
+- [ ] `plugins/channels/dmr` (digital voice and trunking): 24, many `[U]` vendor layouts to check against real captures.
 - [ ] `crates/sdr-app` (UI): 23.
 - [ ] `plugins/channels/tetra`: 6 (ETSI clauses still to confirm).
 - [ ] `crates/sdr-session`: 10.
 - [ ] `plugins/channels/gnss`: 6.
-- [ ] `plugins/channels/sonde` 4, `drm` 4, `ism` 7, `acars` 6.
-- [ ] `crates/sdr-server` 5, `crates/sdr-dsp` 3, `crates/js8` 4, `crates/sdr-remoteid` 1, other crates 8.
-- [ ] `plugins/channels/packets` 5, `dvbt` 3, `atv` 4, `cellscan` 3, `dab` 6, other channel plugins 14.
+- [ ] `plugins/channels/sonde` 4, `drm` 4, `ism` 7, `acars` 5.
+- [ ] `crates/sdr-server` 5, `crates/sdr-dsp` 3, `crates/js8` 4, `crates/sdr-remoteid` 1, other crates 7.
+- [ ] `plugins/channels/packets` 5, `dvbt` 3, `atv` 4, `cellscan` 3, `dab` 6, other channel plugins 15.
 - [ ] Device plugins 9 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`); adapters 9 (`rig` 3, `licences` 2, …).
 
 The ones users will notice most:
