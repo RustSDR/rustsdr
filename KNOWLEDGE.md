@@ -277,7 +277,7 @@ TODO.md; finished task lists are in git history.
   with a retention limit, serials are shown and operator IDs hashed in logs. Classifier labels are hints with a
   confidence, never verdicts. MAC addresses are never shown or stored raw. Detection is not mitigation.
 - Transcription is local only (whisper.cpp through `whisper-rs`, MIT); no cloud option (decided).
-- MQTT is left out (not wanted). EEPROM serial writing is not needed: identical dongles are told apart by USB port.
+- MQTT only as an opt-in Home Assistant bridge for decoded devices, never people (TODO § App). EEPROM serial writing is not needed: identical dongles are told apart by USB port.
 
 **Why this and not that**
 - RTL-SDR: the tuner init has no public datasheet, so it needed the two-person spec; getting it wrong means poor
