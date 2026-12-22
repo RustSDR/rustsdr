@@ -18,7 +18,10 @@ The most common sonde in Europe is the Vaisala RS41. It sends GFSK at 4800 bit/s
 | **Meisei iMS-100 / RS-11G** | Japan | Position, height, speed, temperature, humidity (RS-11G also climb) |
 | **Meteolabor SRS-C50** | Switzerland | Position, height, temperature, humidity |
 | **Meteo-Radiy MRZ-N1** | Russia and Belarus; can drift over the Baltic | Position, height, speed, climb, satellites, temperature, humidity |
+| **Horus Binary v1 / v2** | Amateur high-altitude balloons, usually near 434 MHz (Project Horus and others) | Payload ID (or its callsign), position, height, speed, satellites, temperature, battery |
 | **Vaisala RS92** | Now rare | Serial and frame number only, **no position**: the RS92 sends raw satellite measurements, not a position, and not the satellites' orbits that working one out needs |
+
+Horus balloons are amateur payloads, not weather sondes: 4FSK at 100 baud, one packet every few seconds, received here straight from the radio (tune the channel to the signal; no USB audio needed). They send a payload ID number; the *Horus callsigns* button downloads Project Horus's list of IDs and callsigns once, on request, and the list then shows next to the ID. Horus Binary v3 and the custom fields of v2 are not decoded yet.
 
 The DFM model (DFM-09 or DFM-17) is a guess from what the sonde sends; it shows as plain "DFM" when unsure. The iMet sends no serial number, so RustSDR makes one the way SondeHub does (from its switch-on time and frequency), so the two match. A Meisei or an MRZ-N1 sends its serial in pieces, so it appears after a few seconds (up to 16 s for the MRZ-N1). The Meisei, SRS-C50 and MRZ-N1 decoders have not yet been checked on a real recording.
 

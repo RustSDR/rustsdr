@@ -8,6 +8,8 @@ Tone signalling is a way to send digits over a voice radio channel, and RustSDR 
 
 **Selective calling (selcall)** sends a short sequence of single tones, usually five, one after another. Each radio listens for its own code and only opens its speaker when it hears it. Fire brigades, taxi fleets, companies and groups of walkie-talkie users have used it to call one radio or a group without everyone hearing everything. Several tone sets exist, with slightly different tones and timing: CCIR, ZVEI, EEA, EIA and variants.
 
+**Two-tone sequential paging** wakes fire and EMS pagers, mostly in North America: one steady tone (A, about 1 s), then a second (B, about 3 s). Each pager listens for its own pair. Motorola Quick Call II and Plectron are the common tone sets.
+
 **MDC1200** (Motorola) and **FleetSync** (Kenwood) are short data bursts, a fast warble of two tones (1200 and 1800 Hz) at the start or end of a call. They send the ID of the radio that is talking, and also emergency alarms, status numbers, call alerts and radio checks. Dispatchers use them to see who is calling.
 
 ## Where and when to hear it
@@ -30,6 +32,8 @@ You will also find tones on business radio channels and amateur repeaters. MDC12
 DTMF key strings appear once the keys stop for a second, for example `*123#`. Selective calls appear with the tone standard it found (CCIR, ZVEI1/2/3, EEA, EIA and others) and the code, usually five digits. Each line also shows how far from the channel centre the signal was.
 
 MDC1200 lines show the unit ID (four hex digits) and what the burst means: PTT ID at the start or end of a call, emergency, status with its number, call alert with the calling unit, radio check. Unknown bursts show their op and argument bytes. FleetSync lines show the version (I or II), the sender and receiver as fleet-unit (for example `107-1772`, "All" for everyone), and the type: ANI (the talking radio's ID, at key-up and key-down), status with its number, message or acknowledgement. Bursts are checked before they are shown. FleetSync at 2400 baud and FleetSync text messages are not decoded.
+
+Two-tone pages show both tones with what they match, for example `A 1063.2 Hz (group 3, tone 9), B 1153.4 Hz (group 6, tone 1)`, and the pager code when both tones fit a table: the three-character Motorola Quick Call II code (from its general encoding plan) or the two Plectron tone codes. A tone must last at least 0.35 s (A) and 0.2 s (B), with at most 0.25 s between them; a single long tone (a Quick Call II group call) is not shown.
 
 ## Scan
 

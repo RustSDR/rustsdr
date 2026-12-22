@@ -187,7 +187,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "sonde",
         title: "Radiosondes (weather balloons)",
-        what: "Weather balloons (radiosondes) overhead report their position, altitude and temperature by radio twice a day from most airports. Decodes the Vaisala RS41 (serial, GPS position and height, climb rate, battery and temperature), Graw DFM, Meteomodem M10/M20, InterMet iMet, Meisei iMS-100/RS-11G, Meteolabor SRS-C50 and Meteo-Radiy MRZ-N1 (type, serial, position, height, speed and weather readings), and the Vaisala RS92 (serial only: it sends no position). Balloons in range (often hundreds of km at altitude) appear on the map. The demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.",
+        what: "Weather balloons (radiosondes) overhead report their position, altitude and temperature by radio twice a day from most airports. Decodes the Vaisala RS41 (serial, GPS position and height, climb rate, battery and temperature), Graw DFM, Meteomodem M10/M20, InterMet iMet, Meisei iMS-100/RS-11G, Meteolabor SRS-C50 and Meteo-Radiy MRZ-N1 (type, serial, position, height, speed and weather readings), the Vaisala RS92 (serial only: it sends no position), and the Horus Binary v1/v2 telemetry of amateur high-altitude balloons (near 434 MHz). Balloons in range (often hundreds of km at altitude) appear on the map. The demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.",
         mode: Mode::Nfm,
         bandwidth_hz: 20_000.0,
     },
@@ -257,7 +257,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "tones",
         title: "DTMF & selective call",
-        what: "Tone signalling on FM channels: DTMF key strings (repeater and link control, phone patches), 5-tone selective calls (CCIR, ZVEI, EEA, EIA, found automatically) that groups, fire brigades and taxi fleets use to call one radio, and the short data bursts (MDC1200, FleetSync) that name the radio at the start or end of a call, with emergency and status.",
+        what: "Tone signalling on FM channels: DTMF key strings (repeater and link control, phone patches), 5-tone selective calls (CCIR, ZVEI, EEA, EIA, found automatically) that groups, fire brigades and taxi fleets use to call one radio, the short data bursts (MDC1200, FleetSync) that name the radio at the start or end of a call, with emergency and status, and two-tone fire and EMS pages (Motorola Quick Call II, Plectron) with their pager codes.",
         mode: Mode::Nfm,
         bandwidth_hz: 12_500.0,
     },
@@ -1511,6 +1511,10 @@ impl App {
                     p["standard"].as_str().unwrap_or(""),
                     p["code"].as_str().unwrap_or("")
                 );
+                st.log.push_front((now, line, p));
+            }
+            "twotone" => {
+                let line = format!("Two-tone  {}", p["text"].as_str().unwrap_or(""));
                 st.log.push_front((now, line, p));
             }
             "mdc1200" => {

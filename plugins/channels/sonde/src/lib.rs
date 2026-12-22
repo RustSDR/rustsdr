@@ -2,7 +2,7 @@
 //! DFM-06/09/17 ([`dfm`]), Meteomodem M10/M20 ([`m10`]), Vaisala RS92 ([`rs92`], serial and frame
 //! only: it sends raw GPS, no position), InterMet iMet-4 ([`imet4`]) and iMet-54 ([`imet54`]),
 //! Meisei iMS-100 and RS-11G ([`meisei`]), Meteolabor SRS-C50 ([`c50`]) and Meteo-Radiy MRZ-N1
-//! ([`mrz`]).
+//! ([`mrz`]), and the Horus Binary v1/v2 telemetry of amateur balloons ([`horus`]).
 //! One shared front end (mix, decimate, a narrow and a wide channel filter, FM discriminator) feeds
 //! every type's demodulator at once, so whichever sonde is on the tuned frequency decodes. The other
 //! types follow docs/specs/sonde.md, with the DFM, M10 and M20 measurements ported from zilog80's
@@ -38,6 +38,7 @@ use std::collections::HashMap;
 
 pub mod c50;
 pub mod dfm;
+pub mod horus;
 pub mod imet4;
 pub mod imet54;
 pub mod m10;
@@ -109,9 +110,10 @@ fn crc16_init(init: u16, data: &[u8]) -> u16 {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Telemetry {
     /// "RS41", "RS92", "DFM-06", "DFM-09", "DFM-17", "DFM", "PS-15", "M10", "M20", "iMet-4", "iMet-54",
-    /// "iMS-100", "RS-11G", "SRS-C50", "MRZ-N1".
+    /// "iMS-100", "RS-11G", "SRS-C50", "MRZ-N1", "Horus v1", "Horus v2".
     pub model: String,
-    /// The serial printed on the sonde, e.g. "P2740387" (RS41), "621347" (DFM), "903-2-12034" (M10).
+    /// The serial printed on the sonde, e.g. "P2740387" (RS41), "621347" (DFM), "903-2-12034" (M10);
+    /// the payload ID number for Horus.
     pub serial: String,
     pub frame: u32,
     pub battery_v: Option<f64>,
@@ -430,6 +432,7 @@ struct Sonde {
     meisei: meisei::Meisei,
     mrz: mrz::Mrz,
     c50: c50::C50,
+    horus: horus::Horus,
     iq: Vec<Complex32>,
     dec_out: Vec<Complex32>,
     wide_out: Vec<Complex32>,
@@ -473,6 +476,7 @@ impl Sonde {
             meisei: meisei::Meisei::new(rate),
             mrz: mrz::Mrz::new(rate),
             c50: c50::C50::new(rate),
+            horus: horus::Horus::new(rate),
             iq: Vec::new(),
             dec_out: Vec::new(),
             wide_out: Vec::new(),
@@ -531,6 +535,7 @@ impl Sonde {
             out.extend(self.demod(d, w, r));
         }
         (self.disc, self.disc_w, self.raw) = (disc, disc_w, raw);
+        out.extend(self.horus.process(&self.dec_out));
         // The spec's plausibility rule is for the other types; the RS41 stays as it was (CRC-gated).
         out.iter_mut().filter(|t| t.model != "RS41").for_each(sane);
         out

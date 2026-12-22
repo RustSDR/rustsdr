@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-tones"
-description = "DTMF and sequential-tone selective call (CCIR, ZVEI, EEA, EIA) decoder channel over NFM."
+description = "DTMF, sequential-tone selective call (CCIR, ZVEI, EEA, EIA), MDC1200/FleetSync and two-tone sequential paging (Quick Call II, Plectron) decoder channel over NFM."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

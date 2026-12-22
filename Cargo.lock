@@ -5483,6 +5483,7 @@ dependencies = [
  "sdr-core",
  "sdr-dsp",
  "sdr-plugin-api",
+ "sdr-vocoder",
  "serde",
  "serde_json",
  "sha2 0.11.3",

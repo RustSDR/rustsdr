@@ -1,13 +1,30 @@
 //! The radiosonde card's decoded view: the weather balloons heard with their telemetry, and a
 //! panel for the selected one. Each balloon's position is also drawn on the map (`ui::aircraft`),
 //! the same way ADS-B aircraft and AIS ships are. A sonde's position is public telemetry (it is a
-//! balloon), so it is shown in full.
+//! balloon), so it is shown in full. Horus balloons send a payload ID number; the list of their
+//! callsigns (Project Horus's `payload_id_list.txt`) is downloaded only when the user asks.
 
 use super::theme;
 use crate::app::App;
+use crate::platform::{Download, Got, Store};
 use eframe::egui::{self, RichText};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+const HORUS_IDS_URL: &str = "https://raw.githubusercontent.com/projecthorus/horusdemodlib/master/payload_id_list.txt";
+const HORUS_IDS_FILE: &str = "horus_payload_ids.txt";
+
+/// Payload ID to callsign from the list's "id, callsign" lines ('#' starts a comment).
+pub(crate) fn horus_ids(text: &str) -> HashMap<u32, String> {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| {
+            let (id, call) = l.split_once(',')?;
+            let call = call.trim();
+            (!call.is_empty()).then_some((id.trim().parse().ok()?, call.to_string()))
+        })
+        .collect()
+}
 
 #[derive(Default)]
 pub(crate) struct Sonde {
@@ -16,6 +33,10 @@ pub(crate) struct Sonde {
     pub(crate) heard: BTreeMap<String, (f64, Value)>,
     /// The balloon whose telemetry panel is open.
     pub(crate) selected: Option<String>,
+    /// Horus payload callsigns by ID, once downloaded (or read from the earlier download).
+    horus_names: Option<HashMap<u32, String>>,
+    horus_read: bool,
+    horus_dl: Option<Download>,
 }
 
 impl Sonde {
@@ -58,6 +79,9 @@ impl App {
         {
             self.show_map();
         }
+        if self.rig.dec.sonde.heard.keys().any(|k| k.starts_with("Horus")) {
+            self.horus_names(ui);
+        }
         let s = &mut self.rig.dec.sonde;
         // Most recently heard first.
         let mut rows: Vec<(&String, &(f64, Value))> = s.heard.iter().collect();
@@ -77,7 +101,15 @@ impl App {
             for (serial, (t, p)) in &rows {
                 theme::copy_json(ui, p);
                 let sel = s.selected.as_deref() == Some(serial.as_str());
-                if ui.selectable_label(sel, RichText::new(*serial).monospace()).clicked() {
+                let call = p["model"].as_str().is_some_and(|m| m.starts_with("Horus"))
+                    .then(|| p["serial"].as_str()?.parse::<u32>().ok())
+                    .flatten()
+                    .and_then(|id| s.horus_names.as_ref()?.get(&id));
+                let text = match call {
+                    Some(c) => format!("{serial} ({c})"),
+                    None => (*serial).clone(),
+                };
+                if ui.selectable_label(sel, RichText::new(text).monospace()).clicked() {
                     s.selected = Some((*serial).clone());
                 }
                 ui.label(p["alt_m"].as_f64().map_or("–".into(), |a| format!("{a:.0} m")));
@@ -119,5 +151,62 @@ impl App {
             });
             ui.label(RichText::new("RS41: humidity and (where fitted) pressure are approximate, since the full factory calibration for those sensors is not public. iMet sondes send calibrated values. DFM (temperature, battery), M10 and M20 (temperature, humidity, M20 pressure where fitted) use the sensors' published curves. An RS92 sends no position (only raw GPS data without the satellite orbits).").small().color(theme::TEXT_DIM));
         }
+    }
+
+    /// The Horus callsign list: read the earlier download, or offer to download it.
+    fn horus_names(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.rig.dec.sonde;
+        // Tests (no audio) never read or write the user's files.
+        if !s.horus_read && self.audio_enabled {
+            s.horus_read = true;
+            s.horus_names = Store::user().read(HORUS_IDS_FILE).map(|t| horus_ids(&t)).filter(|m| !m.is_empty());
+        }
+        let mut problem = None;
+        if let Some(d) = &s.horus_dl {
+            match d.check() {
+                Got::Done(Ok(bytes)) => {
+                    s.horus_dl = None;
+                    let text = String::from_utf8_lossy(&bytes);
+                    let names = horus_ids(&text);
+                    if names.is_empty() {
+                        problem = Some("The Horus payload list could not be read.".to_string());
+                    } else {
+                        problem = Store::user().write(HORUS_IDS_FILE, &text, false).err();
+                        s.horus_names = Some(names);
+                    }
+                }
+                Got::Done(Err(e)) => {
+                    s.horus_dl = None;
+                    problem = Some(format!("Could not download the Horus payload list ({e})."));
+                }
+                Got::Gone => s.horus_dl = None,
+                Got::Waiting => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Downloading the Horus payload list…").small().color(theme::TEXT_DIM));
+                    });
+                }
+            }
+        } else if s.horus_names.is_none()
+            && ui
+                .button("Horus callsigns")
+                .on_hover_text("Download Project Horus's list of balloon payload IDs and callsigns (a few kB from GitHub, once; kept in the settings folder). Without it a Horus balloon shows its ID number.")
+                .clicked()
+        {
+            s.horus_dl = Some(crate::platform::download(&self.ctx, HORUS_IDS_URL));
+        }
+        if let Some(e) = problem {
+            self.toast(e, true);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn horus_id_list() {
+        let m = super::horus_ids("# ID, callsign\n0, 4FSKTEST\n1,HORUS \nx, nope\n2,\n");
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[&1], "HORUS");
     }
 }

@@ -1,13 +1,16 @@
 //! Tone signalling on NFM channels: DTMF key strings, sequential-tone selective calls
 //! (CCIR, ZVEI1/2/3, PZVEI, DZVEI, EEA, EIA) and the 1200 baud FFSK ID bursts of MDC1200 and
-//! FleetSync. FM → 8 kHz audio → Goertzel detectors and the FFSK demodulator in sdr_dsp.
+//! FleetSync, and two-tone sequential paging ([`twotone`]: Motorola Quick Call II, Plectron).
+//! FM → 8 kHz audio → Goertzel detectors and the FFSK demodulator in sdr_dsp.
 //! Emits `dtmf` {digits, freq_hz} once the keys stop for a second, `selcall`
 //! {standard, code, freq_hz} per call, and `mdc1200` / `fleetsync` per burst (see
-//! [`mdc1200::payload`], [`fleetsync::payload`]); `freq_hz` is the carrier offset from the
+//! [`mdc1200::payload`], [`fleetsync::payload`]), `twotone` per page ([`twotone::payload`]);
+//! `freq_hz` is the carrier offset from the
 //! channel centre.
 
 pub mod fleetsync;
 pub mod mdc1200;
+pub mod twotone;
 
 use num_complex::Complex32;
 use sdr_core::{Error, PluginEvent, Result};
@@ -37,11 +40,13 @@ pub struct Settings {
     pub selcall: String,
     /// MDC1200 and FleetSync bursts.
     pub ffsk: bool,
+    /// Two-tone sequential pages.
+    pub twotone: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { dtmf: true, selcall: "auto".into(), ffsk: true }
+        Self { dtmf: true, selcall: "auto".into(), ffsk: true, twotone: true }
     }
 }
 
@@ -86,6 +91,8 @@ impl RxChannelPlugin for TonesPlugin {
             bits: Vec::new(),
             mdc: Default::default(),
             fleetsync: Default::default(),
+            twotone: twotone::TwoTone::new(RATE),
+            tone_dc: Vec::new(),
         }))
     }
 }
@@ -111,6 +118,8 @@ struct Tones {
     bits: Vec<f32>,
     mdc: mdc1200::Mdc1200,
     fleetsync: fleetsync::FleetSync,
+    twotone: twotone::TwoTone,
+    tone_dc: Vec<f32>,
 }
 
 fn mean_hz(v: &mut Vec<f32>) -> f32 {
@@ -165,6 +174,19 @@ impl RxChannel for Tones {
             }
             mdc.into_iter().for_each(|p| event("mdc1200", p));
             fs.into_iter().for_each(|p| event("fleetsync", p));
+        }
+        if self.settings.twotone {
+            let mut pages = Vec::new();
+            self.twotone.process(&self.audio, &mut pages);
+            for mut p in pages {
+                p["freq_hz"] = json!(mean_hz(&mut self.tone_dc));
+                event("twotone", p);
+            }
+            if self.twotone.busy() {
+                self.tone_dc.push(self.dc);
+            } else {
+                self.tone_dc.clear();
+            }
         }
     }
 
@@ -310,6 +332,20 @@ mod tests {
             println!("{name}: {ev:?}");
             assert_eq!(ev.len(), want, "{name}");
         }
+    }
+
+    #[test]
+    fn two_tone_page_over_fm() {
+        let rate = 48_000.0;
+        let tone = |f: f64, secs: f64| (0..(secs * rate) as usize).map(move |i| (0.6 * (std::f64::consts::TAU * f * i as f64 / rate).sin()) as f32);
+        let audio: Vec<f32> = tone(1063.2, 1.0).chain(tone(1153.4, 3.0)).collect();
+        let iq = modulate(&audio, 400.0, 0.2);
+        let ev = decode(&iq, Value::Null);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0].0, "twotone");
+        assert_eq!(ev[0].1["text"], "A 1063.2 Hz (group 3, tone 9), B 1153.4 Hz (group 6, tone 1)", "{ev:?}");
+        assert!((ev[0].1["freq_hz"].as_f64().unwrap() - 400.0).abs() < 100.0, "{ev:?}");
+        assert!(decode(&iq, json!({ "twotone": false })).is_empty());
     }
 
     #[test]

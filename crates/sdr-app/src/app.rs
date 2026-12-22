@@ -1241,6 +1241,7 @@ impl App {
                         | "selcall"
                         | "mdc1200"
                         | "fleetsync"
+                        | "twotone"
                         | "digital"
                         | "acars"
                         | "hfdl"
