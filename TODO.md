@@ -73,7 +73,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Missing decoders from the survey: LTE MIB (the cell search already gives the PCI), COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings), RDS TMC traffic messages (redsea; the location tables are third-party data, download only).
 - [ ] RDS: check the Nigeria country entry against the standard's table (it was written from memory).
 - [ ] DMR text: reuse the DVB-T ISO 8859 character tables.
-- [ ] Decoder start: BLE, Zigbee, DECT and GNSS can land on the radio's centre spike when it retunes; a high sample rate left by an earlier decoder (20 MS/s after ATV) still works but costs CPU, so restore a lower one; `min_rate` builds a plugin registry on every Start.
+- [ ] Decoder start: BLE, Zigbee, DECT and GNSS can land on the radio's centre spike when it retunes; a high sample rate left by an earlier decoder (20 MS/s after ATV) still works but costs CPU, so restore a lower one.
 - [ ] YSF data and GPS frames.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
 - [ ] DRM: xHE-AAC/USAC services are detected, not played. libxaac (Apache-2.0) decodes USAC; it needs the SDC type 9 configuration turned into an AudioSpecificConfig and the xHE-AAC super frame parsed (ES 201 980 §5.3.2). The FM Gold recording in docs/specs/drm.md §8 can test it.

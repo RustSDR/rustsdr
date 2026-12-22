@@ -50,12 +50,20 @@ pub fn registry(files: FileDevices) -> Registry {
     reg
 }
 
+/// Each built-in channel plugin's id and lowest IQ rate, read from one registry built once.
+fn channel_rates() -> &'static std::collections::HashMap<&'static str, f64> {
+    static RATES: std::sync::OnceLock<std::collections::HashMap<&'static str, f64>> = std::sync::OnceLock::new();
+    RATES.get_or_init(|| {
+        registry(Default::default()).rx_channels().iter().map(|p| (p.descriptor().id, p.descriptor().min_sample_rate)).collect()
+    })
+}
+
 /// Whether a channel plugin with this id is built in.
 pub fn has_channel(id: &str) -> bool {
-    registry(Default::default()).rx_channel(id).is_some()
+    channel_rates().contains_key(id)
 }
 
 /// The lowest IQ rate a channel plugin accepts (0 if there is none with this id).
 pub fn min_rate(id: &str) -> f64 {
-    registry(Default::default()).rx_channel(id).map_or(0.0, |p| p.descriptor().min_sample_rate)
+    channel_rates().get(id).copied().unwrap_or(0.0)
 }
