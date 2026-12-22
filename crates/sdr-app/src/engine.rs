@@ -599,4 +599,65 @@ mod tests {
         let mut e = Engine::new(Registry::default());
         assert_eq!(job(&mut l, &mut e, 1).try_recv(), Ok(true));
     }
+
+    /// A decoder that panics on its first block.
+    struct Panics;
+    impl sdr_plugin_api::RxChannel for Panics {
+        fn process(&mut self, _: &[sdr_core::Complex32], _: &mut sdr_plugin_api::ChannelOutput) {
+            panic!("decoder bug");
+        }
+        fn settings(&self) -> serde_json::Value {
+            serde_json::Value::Null
+        }
+        fn set_settings(&mut self, _: serde_json::Value) -> sdr_core::Result<()> {
+            Ok(())
+        }
+    }
+    struct PanicsPlugin;
+    impl sdr_plugin_api::RxChannelPlugin for PanicsPlugin {
+        fn descriptor(&self) -> sdr_plugin_api::ChannelDescriptor {
+            sdr_plugin_api::ChannelDescriptor { id: "panics", name: "Panics", min_sample_rate: 50_000.0 }
+        }
+        fn create(&self, _: serde_json::Value, _: f64) -> sdr_core::Result<Box<dyn sdr_plugin_api::RxChannel>> {
+            Ok(Box::new(Panics))
+        }
+    }
+    /// A radio job that panics on its first poll.
+    struct PanicJob;
+    impl RadioJob for PanicJob {
+        fn poll(&mut self, _: &mut dyn sdr_core::Device, _: usize) -> bool {
+            panic!("sweep bug");
+        }
+    }
+
+    /// Polls the engine thread until an event matches (5 s at most).
+    fn wait_for(h: &mut EngineHandle, want: impl Fn(&Event) -> bool) -> bool {
+        for _ in 0..500 {
+            if h.poll(0.0).iter().any(&want) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// On the real DSP thread: a panicking decoder is removed and a panicking radio job dropped,
+    /// each with a message, and the radio goes on working.
+    #[test]
+    fn a_panicking_decoder_or_job_leaves_the_radio_working() {
+        let mut reg = Registry::default();
+        sdr_dev_demo::register(&mut reg);
+        reg.add_rx_channel(PanicsPlugin);
+        let mut h = EngineHandle::new(reg, || {});
+        let d = sdr_dev_demo::info();
+        h.send(Command::OpenDevice { driver: d.driver, id: d.id });
+        h.send(Command::SetRunning(true));
+        h.send(Command::AddChannel { plugin: "panics".into(), offset_hz: 0.0, settings: serde_json::Value::Null });
+        assert!(wait_for(&mut h, |e| matches!(e, Event::Error(m) if m.contains("decoder bug"))), "no decoder error");
+        assert!(wait_for(&mut h, |e| matches!(e, Event::Spectrum { .. })), "the radio stopped with the decoder");
+        h.run_job(Box::new(PanicJob));
+        assert!(wait_for(&mut h, |e| matches!(e, Event::Error(m) if m.contains("sweep bug"))), "no job error");
+        h.send(Command::SetFrequency { hz: 101e6 });
+        assert!(wait_for(&mut h, |e| *e == Event::FrequencyChanged { hz: 101e6 }), "the radio did not come back");
+    }
 }
