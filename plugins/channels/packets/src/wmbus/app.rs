@@ -671,7 +671,7 @@ fn rank(r: &Value) -> u8 {
 }
 
 /// Up to 4 current records (storage 0, tariff 0, subunit 0, instantaneous), or due-date ones.
-fn headline(recs: &[Value]) -> Vec<String> {
+pub(super) fn headline(recs: &[Value]) -> Vec<String> {
     let current = |r: &&Value, st: u64| {
         r["storage"] == st
             && r["tariff"] == 0

@@ -2,7 +2,13 @@
 //! - T1 and C1 share 868.95 MHz, 100 kchip/s 2-FSK and the sync chips `…0101 0000111101`
 //!   (0x543D). C1 follows them with 0x54CD (frame format A) or 0x543D (format B), then NRZ bytes;
 //!   T1 goes straight on in 3-out-of-6 code.
-//! - S1 is 32.768 kchip/s Manchester on 868.3 MHz after the sync chips 000111011010010110.
+//! - S1 is 32.768 kchip/s Manchester on 868.3 MHz after the sync chips 000111011010010110; R2
+//!   is the same at 4.8 kchip/s on 868.33 MHz (and its 60 kHz channels).
+//! - F2 is 2.4 kchip/s NRZ on 433.82 MHz: preamble 01…, F6, then 8D (frame format A) or 72 (B).
+//! - Itron / Sappel RADIAN walk-by meters share the F2 radio: after 4 low and 32 high chips, UART
+//!   bytes (start bit, 8 bits LSB first, 2 stop bits): length, control, receiver and sender
+//!   addresses (5 bytes each, in one variant each after a 00), a body holding a wired M-Bus
+//!   telegram (68 L L 68 C A CI … sum 16), and a CRC-16/KERMIT over the rest, low byte first.
 //!
 //! Data link layer: L, C, M (manufacturer), A (ID, version, device type), CI, with a CRC-16 per
 //! block. Above it (`app`): extended link layer, authentication layer, transport layer, records,
@@ -28,6 +34,16 @@ pub const MIN_RATE: f64 = 400e3;
 const TC_CHIP_RATE: f64 = 100e3;
 const S_CHIP_RATE: f64 = 32.768e3;
 const DEV: f64 = 50e3;
+const R_CHIP_RATE: f64 = 4.8e3;
+const R_DEV: f64 = 6e3;
+const F_CHIP_RATE: f64 = 2.4e3;
+const F_DEV: f64 = 5.5e3;
+/// Last 24 chips of the F header: preamble 01… then F6.
+const F_SYNC: u64 = 0x55_55F6;
+const F_FORMAT_A: u64 = 0x8D;
+const F_FORMAT_B: u64 = 0x72;
+/// RADIAN: 4 low chips, then 32 high ones before the first start bit.
+const RADIAN_SYNC: u64 = 0x0_FFFF_FFFF;
 /// Last 32 chips of the T/C header: preamble 01… then 0000111101.
 const TC_SYNC: u64 = 0x5555_543D;
 const C_FORMAT_A: u64 = 0x54CD;
@@ -138,9 +154,43 @@ fn need_s(s: &[bool]) -> usize {
         .map_or(0, |n| 16 * n)
 }
 
+/// F: symbols needed after the sync (0 = not a frame), as for C1 but with one format byte.
+fn need_f(s: &[bool]) -> usize {
+    if s.len() < 16 {
+        return 16;
+    }
+    let l = word(&s[8..16]) as usize;
+    match word(&s[..8]) {
+        F_FORMAT_A => len_a(l).map_or(0, |n| 8 + 8 * n),
+        F_FORMAT_B if l >= 12 => 8 + 8 * (l + 1),
+        _ => 0,
+    }
+}
+
+/// One UART 8N2 byte from 11 symbols: start 0, 8 data bits LSB first, two stop 1s.
+fn uart(c: &[bool]) -> Option<u8> {
+    (!c[0] && c[9] && c[10]).then(|| (1..9).rev().fold(0, |a, i| a << 1 | c[i] as u8))
+}
+
+/// RADIAN: idle 1s, then `length` UART bytes.
+fn need_radian(s: &[bool]) -> usize {
+    match s.iter().position(|&b| !b) {
+        None if s.len() < 64 => s.len() + 1,
+        None => 0,
+        Some(k) if s.len() < k + 11 => k + 11,
+        Some(k) => match uart(&s[k..k + 11]) {
+            Some(l) if l >= 6 => k + 11 * l as usize,
+            _ => 0,
+        },
+    }
+}
+
 pub struct Rx {
     tc: (Fsk, Grab),
     s: (Fsk, Grab),
+    r: (Fsk, Grab),
+    /// F2 and RADIAN.
+    f: (Fsk, Grab, Grab),
     keys: Keys,
 }
 
@@ -152,6 +202,15 @@ impl Rx {
                 Grab::new(TC_SYNC, 32),
             ),
             s: (Fsk::new(rate, 0.0, S_CHIP_RATE, DEV), Grab::new(S_SYNC, 32)),
+            r: (
+                Fsk::new(rate, 0.0, R_CHIP_RATE, R_DEV),
+                Grab::new(S_SYNC, 32),
+            ),
+            f: (
+                Fsk::new(rate, 0.0, F_CHIP_RATE, F_DEV),
+                Grab::new(F_SYNC, 24),
+                Grab::new(RADIAN_SYNC, 36),
+            ),
             keys: Keys::new(),
         }
     }
@@ -171,9 +230,26 @@ impl RxChannel for Rx {
         let (fsk, grab) = &mut self.s;
         fsk.process(iq, |c| {
             if let Some(f) = grab.push(c, need_s) {
-                events.push(frame_s(&f, keys));
+                events.push(frame_s(&f, "S1", keys));
             }
             grab.busy()
+        });
+        let (fsk, grab) = &mut self.r;
+        fsk.process(iq, |c| {
+            if let Some(f) = grab.push(c, need_s) {
+                events.push(frame_s(&f, "R2", keys));
+            }
+            grab.busy()
+        });
+        let (fsk, fg, rg) = &mut self.f;
+        fsk.process(iq, |c| {
+            if let Some(f) = fg.push(c, need_f) {
+                events.push(frame_f(&f, keys));
+            }
+            if let Some(f) = rg.push(c, need_radian) {
+                events.push(radian(&f));
+            }
+            fg.busy() || rg.busy()
         });
         out.events
             .extend(events.into_iter().map(|payload| PluginEvent {
@@ -265,13 +341,103 @@ fn frame_tc(s: &[bool], keys: &Keys) -> Value {
         C_FORMAT_B => ("C1", blocks_b(&bytes_msb(&s[16..]))),
         _ => ("T1", decode_3of6(s).and_then(|b| blocks_a(&b))),
     };
-    data.map_or_else(|| crc_failed(&format!("wM-Bus {mode}")), |d| with_frame(decode(&d, mode, keys), &d))
+    data.map_or_else(
+        || crc_failed(&format!("wM-Bus {mode}")),
+        |d| with_frame(decode(&d, mode, keys), &d),
+    )
 }
 
-fn frame_s(s: &[bool], keys: &Keys) -> Value {
+fn frame_s(s: &[bool], mode: &str, keys: &Keys) -> Value {
     s_convention(s)
         .and_then(|inv| blocks_a(&bytes_msb(&s_bits(s, inv)?)))
-        .map_or_else(|| crc_failed("wM-Bus S1"), |d| with_frame(decode(&d, "S1", keys), &d))
+        .map_or_else(
+            || crc_failed(&format!("wM-Bus {mode}")),
+            |d| with_frame(decode(&d, mode, keys), &d),
+        )
+}
+
+fn frame_f(s: &[bool], keys: &Keys) -> Value {
+    let b = bytes_msb(&s[8..]);
+    let data = if word(&s[..8]) == F_FORMAT_A {
+        blocks_a(&b)
+    } else {
+        blocks_b(&b)
+    };
+    data.map_or_else(
+        || crc_failed("wM-Bus F2"),
+        |d| with_frame(decode(&d, "F2", keys), &d),
+    )
+}
+
+/// A RADIAN frame: addresses, control, and the records of the wired M-Bus telegram in its body
+/// (CI 0x72, 0x7A or 0x78; with an encryption mode set in its configuration word, `encrypted` only).
+fn radian(s: &[bool]) -> Value {
+    let k = s.iter().position(|&b| !b).unwrap_or(0);
+    let b: Vec<u8> = s[k..].as_chunks::<11>().0.iter().map_while(|c| uart(c)).collect();
+    let n = b.len();
+    if n < 14
+        || n != b[0] as usize
+        || sdr_dsp::crc::crc16_lsb(&b[..n - 2], 0x8408, 0)
+            != u16::from_le_bytes([b[n - 2], b[n - 1]])
+    {
+        return crc_failed("RADIAN");
+    }
+    let (a, sp, body) = if n >= 18 && b[2] == 0 && b[8] == 0 && b[14] == 0 {
+        (3, 1, 15)
+    } else {
+        (2, 0, 12)
+    };
+    let body = &b[body.min(n - 2)..n - 2];
+    // The wired telegram: C, A, CI and its data, found by its length, sum and stop byte.
+    let wired = (0..body.len()).find_map(|i| {
+        let l = *body.get(i + 1)? as usize;
+        let t = body.get(i + 4..i + 4 + l)?;
+        let ok = body[i] == 0x68
+            && body[i + 2] == l as u8
+            && body[i + 3] == 0x68
+            && body.get(i + 4 + l..i + 6 + l)
+                == Some(&[t.iter().fold(0u8, |x, &y| x.wrapping_add(y)), 0x16][..]);
+        (ok && l >= 3).then_some(t)
+    });
+    let control = match b[1] {
+        0x06 => "ack",
+        0x10 => "request",
+        0x11 => "response",
+        _ => "other",
+    };
+    let mut summary = vec![format!("RADIAN {control}")];
+    let mut ev = json!({
+        "protocol": "RADIAN",
+        "crc_ok": true,
+        "id": crate::hex(&b[a + 5 + sp..a + 10 + sp]),
+        "receiver": crate::hex(&b[a..a + 5]),
+        "control": b[1],
+        "body": crate::hex(body),
+        "frame_hex": crate::hex(&b),
+    });
+    if let Some(t) = wired {
+        // Header after CI, and where its configuration word sits.
+        let hdr = match t[2] {
+            0x72 => Some((12, Some(13))),
+            0x7A => Some((4, Some(5))),
+            0x78 => Some((0, None)),
+            _ => None,
+        };
+        let mode = hdr
+            .and_then(|(_, cw)| t.get(cw? + 1))
+            .map_or(0, |&x| x & 0x1F);
+        ev["ci"] = json!(t[2]);
+        if mode != 0 {
+            ev["encrypted"] = json!(true);
+            summary.push(format!("encrypted (mode {mode})"));
+        } else if let Some(d) = hdr.and_then(|(h, _)| t.get(3 + h..)) {
+            let recs = records::walk(d).records;
+            summary.extend(app::headline(&recs));
+            ev["records"] = json!(recs);
+        }
+    }
+    ev["summary"] = json!(summary.join(" · "));
+    ev
 }
 
 /// Adds the frame as received (still encrypted if it was), for the bit view.
@@ -400,6 +566,34 @@ pub mod synth {
             .collect()
     }
 
+    /// F2 chips: preamble, F6, 8D (A) or 72 (B), NRZ bytes.
+    pub fn f_chips(d: &[u8], format_b_: bool) -> Vec<bool> {
+        let (second, body) = if format_b_ {
+            (F_FORMAT_B, format_b(d))
+        } else {
+            (F_FORMAT_A, format_a(d))
+        };
+        preamble(16)
+            .chain(bits_of(0xF6, 8))
+            .chain(bits_of(second, 8))
+            .chain(body.into_iter().flat_map(|b| bits_of(b as u64, 8)))
+            .chain(preamble(2))
+            .collect()
+    }
+
+    /// RADIAN chips: preamble, 4 low and 32 high chips, `frame` (length byte to CRC) in UART 8N2.
+    pub fn radian_chips(frame: &[u8]) -> Vec<bool> {
+        preamble(20)
+            .chain(bits_of(RADIAN_SYNC, 36))
+            .chain(frame.iter().flat_map(|&b| {
+                std::iter::once(false)
+                    .chain((0..8).map(move |i| b >> i & 1 == 1))
+                    .chain([true, true])
+            }))
+            .chain([true; 8])
+            .collect()
+    }
+
     /// Frequency track (Hz) of T1/C1 (100 kchip/s) or S1 (32.768 kchip/s) chips at `rate`.
     pub fn freq(chips: &[bool], s_mode: bool, rate: f64) -> Vec<f32> {
         phy::fsk(
@@ -490,7 +684,10 @@ mod tests {
         assert_eq!(p["decrypted"], true);
         assert_eq!(p["records"].as_array().map(Vec::len), Some(4));
         // Both forms are kept: the plaintext as "data", the bytes as heard as "encrypted_data".
-        let (data, enc) = (p["data"].as_str().unwrap_or(""), p["encrypted_data"].as_str().unwrap_or(""));
+        let (data, enc) = (
+            p["data"].as_str().unwrap_or(""),
+            p["encrypted_data"].as_str().unwrap_or(""),
+        );
         assert!(!enc.is_empty() && data != enc, "{data} / {enc}");
         let p = decode(
             &d5,
@@ -592,6 +789,104 @@ mod tests {
             );
             assert_eq!(ok[0]["records"].as_array().map(Vec::len), Some(4));
         }
+    }
+
+    /// R2 (S framing at 4.8 kchip/s), F2 in both frame formats, and a RADIAN frame wrapping a
+    /// wired M-Bus telegram, through the receiver with noise and offset.
+    #[test]
+    fn round_trip_r2_f2_radian() {
+        use crate::phy::synth::fsk;
+        let rate = 409.6e3;
+        let d = frame("ELS", 87654321, 0x33, 0x03, 0, &RECORDS);
+        let mut wired = vec![
+            0x08, 0x05, 0x72, 0x78, 0x56, 0x34, 0x12, 0x93, 0x15, 0x01, 0x07, 0x2A, 0x00, 0x00,
+            0x00,
+        ];
+        wired.extend(RECORDS);
+        let mut body = vec![
+            0x01,
+            0x02,
+            0x03,
+            0x04,
+            0x68,
+            wired.len() as u8,
+            wired.len() as u8,
+            0x68,
+        ];
+        body.extend(&wired);
+        body.push(wired.iter().fold(0u8, |a, &x| a.wrapping_add(x)));
+        body.push(0x16);
+        let mut rad = vec![0, 0x11, 1, 2, 3, 4, 5, 0x10, 0x20, 0x30, 0x40, 0x50];
+        rad.extend(&body);
+        rad[0] = (rad.len() + 2) as u8;
+        rad.extend(sdr_dsp::crc::crc16_lsb(&rad, 0x8408, 0).to_le_bytes());
+        let cases = [
+            (
+                fsk(&s_chips(&d, false), R_CHIP_RATE, rate, R_DEV, None),
+                "wM-Bus R2",
+                3e3,
+            ),
+            (
+                fsk(&f_chips(&d, false), F_CHIP_RATE, rate, F_DEV, None),
+                "wM-Bus F2",
+                -2e3,
+            ),
+            (
+                fsk(&f_chips(&d, true), F_CHIP_RATE, rate, F_DEV, None)
+                    .iter()
+                    .map(|f| -f)
+                    .collect(),
+                "wM-Bus F2",
+                1e3,
+            ),
+            (
+                fsk(&radian_chips(&rad), F_CHIP_RATE, rate, F_DEV, None),
+                "RADIAN",
+                2e3,
+            ),
+        ];
+        for (k, (track, proto, off)) in cases.into_iter().enumerate() {
+            let mut x = noisy(&iq(&track, rate, off), 4000, 0.3, k as u32 + 7);
+            let mut ch = Rx::new(rate);
+            let mut out = ChannelOutput::default();
+            for c in x.chunks_mut(3000) {
+                ch.process(c, &mut out);
+            }
+            let ok: Vec<&Value> = out
+                .events
+                .iter()
+                .map(|e| &e.payload)
+                .filter(|p| p["crc_ok"] == true)
+                .collect();
+            assert_eq!(ok.len(), 1, "case {k}: {:?}", out.events);
+            assert_eq!(ok[0]["protocol"].as_str(), Some(proto), "case {k}");
+            assert_eq!(
+                ok[0]["records"].as_array().map(Vec::len),
+                Some(4),
+                "case {k}"
+            );
+            if proto == "RADIAN" {
+                assert_eq!(
+                    (ok[0]["id"].as_str(), ok[0]["receiver"].as_str()),
+                    (Some("1020304050"), Some("0102030405"))
+                );
+                assert!(
+                    ok[0]["summary"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Volume 123.456 m³"),
+                    "{}",
+                    ok[0]["summary"]
+                );
+            } else {
+                assert_eq!(ok[0]["id"].as_str(), Some("ELS 87654321"), "case {k}");
+            }
+        }
+        // A flipped bit fails the RADIAN CRC.
+        let mut bad = rad.clone();
+        bad[20] ^= 4;
+        let s: Vec<bool> = radian_chips(&bad)[40 + 36..].to_vec();
+        assert_eq!(radian(&s[..need_radian(&s)])["crc_ok"], false);
     }
 
     /// Keys: strict hex, never echoed, masked in settings(), kept when given back masked.

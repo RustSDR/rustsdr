@@ -1,6 +1,7 @@
 //! Packet decoders for smart-home radios and utility meters, one channel plugin each:
 //! - `zwave`: Z-Wave (ITU-T G.9959) R1 9.6 kbit/s Manchester, R2 40 kbit/s NRZ, R3 100 kbit/s GFSK.
-//! - `wmbus`: Wireless M-Bus (EN 13757-4 / OMS) modes T1, C1 (frame formats A and B) and S1.
+//! - `wmbus`: Wireless M-Bus (EN 13757-4 / OMS) modes T1, C1 and F2 (frame formats A and B), S1
+//!   and R2, and RADIAN walk-by meters.
 //! - `ble_adv`: Bluetooth LE advertising (1 Mbit/s GFSK, channels 37/38/39).
 //! - `zigbee`: IEEE 802.15.4 2.4 GHz O-QPSK with Zigbee NWK/APS headers.
 //! - `remote_id`: drone Remote ID (ASTM F3411) in BLE adverts; the `ble_adv` receiver reporting
@@ -67,7 +68,7 @@ impl RxChannelPlugin for Plugin {
             ),
             Proto::WMBus => (
                 "wmbus",
-                "Wireless M-Bus meters (T1/C1 868.95 MHz, S1 868.3 MHz)",
+                "Wireless M-Bus meters (T1/C1 868.95 MHz, S1/R2 868.3 MHz, F2 and RADIAN 433.82 MHz)",
                 wmbus::MIN_RATE,
             ),
             Proto::Ble => (
