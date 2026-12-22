@@ -461,4 +461,26 @@ mod tests {
             assert!(lines.iter().any(|l| l.contains(&want)), "no event with {want}");
         }
     }
+
+    /// An off-air VDL2 capture: `RUSTSDR_VDL2_WAV=path cargo test -p sdr-ch-acars real_vdl2_recording
+    /// -- --ignored --nocapture` (16-bit stereo IQ WAV centred on the channel).
+    /// `RUSTSDR_VDL2_EXPECT=a|b`: some ACARS event must contain each text (testdata/golden.sh).
+    #[test]
+    #[ignore]
+    fn real_vdl2_recording() {
+        let wav = std::fs::read(std::env::var("RUSTSDR_VDL2_WAV").expect("set RUSTSDR_VDL2_WAV")).unwrap();
+        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
+        let data = &wav[wav.windows(4).position(|w| w == b"data").unwrap() + 8..];
+        let iq: Vec<Complex32> = data.as_chunks::<4>().0.iter().map(|c| Complex32::new(i16::from_le_bytes([c[0], c[1]]) as f32, i16::from_le_bytes([c[2], c[3]]) as f32) / 32768.0).collect();
+        let lines: Vec<String> = decode(&iq, "vdl2", rate).iter().map(|p| p.to_string()).collect();
+        for l in &lines {
+            println!("{l}");
+        }
+        assert!(!lines.is_empty());
+        if let Ok(want) = std::env::var("RUSTSDR_VDL2_EXPECT") {
+            for w in want.split('|') {
+                assert!(lines.iter().any(|l| l.contains(w)), "no event with {w}");
+            }
+        }
+    }
 }

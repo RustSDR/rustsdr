@@ -389,6 +389,7 @@ mod tests {
     /// (channel centre minus the recording's centre, default 0) and decimated to about 48 kS/s.
     /// Silence is added around it, as some recordings hold a single burst. SarsatSDR's samples are
     /// centred on 406.050 MHz: the band's 406.031 MHz is a shift of -19000.
+    /// `RUSTSDR_SARSAT_EXPECT=text`: some message line must contain that text (testdata/golden.sh).
     #[test]
     #[ignore]
     fn real_recording() {
@@ -420,21 +421,30 @@ mod tests {
             dec.process(c, &mut out);
             got.extend(ch.process(&out));
         }
-        for b in &got {
-            println!(
-                "{} {} MID {} {} self-test {} BCH-2 {:?} {:?} {:?}",
-                b.message_hex,
-                b.hex_id,
-                b.country,
-                b.protocol,
-                b.self_test,
-                b.bch2_ok,
-                b.lat,
-                b.lon
-            );
+        let lines: Vec<String> = got
+            .iter()
+            .map(|b| {
+                format!(
+                    "{} {} MID {} {} self-test {} BCH-2 {:?} {:?} {:?}",
+                    b.message_hex,
+                    b.hex_id,
+                    b.country,
+                    b.protocol,
+                    b.self_test,
+                    b.bch2_ok,
+                    b.lat,
+                    b.lon
+                )
+            })
+            .collect();
+        for l in &lines {
+            println!("{l}");
         }
         println!("{} messages", got.len());
         assert!(!got.is_empty());
+        if let Ok(want) = std::env::var("RUSTSDR_SARSAT_EXPECT") {
+            assert!(lines.iter().any(|l| l.contains(&want)), "no message with {want}");
+        }
     }
 
     #[test]

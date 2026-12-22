@@ -50,6 +50,24 @@ done
 xng=https://raw.githubusercontent.com/airframesio/xng/5cb6b17d417480f6e5eae3ff52e8771c6859632d
 wav "$xng/crates/xng-mode-hfdl/tests/data/hfdl_21931khz_8s.i16" hfdl/hfdl_21931khz.wav 24000 2
 wav "$xng/crates/xng-mode-aero/tests/data/600bps_offair_12s.i16" aero/aero_600.wav 48000 1
+# STD-C: a sigidwiki TDM/EGC slice (CC BY-SA), IQ at 24 kHz. VDL2: a sigidwiki slice (CC BY-SA), IQ
+# at 50 kHz. COSPAS-SARSAT: a first-generation EPIRB burst (sigidwiki), IQ at 37.5 kHz.
+wav "$xng/crates/xng-mode-stdc/tests/data/stdc_egc_14s.i16" stdc/stdc_egc.wav 24000 2
+wav "$xng/crates/xng-mode-vdl2/tests/data/vdl2_offair_6s.i16" vdl2/vdl2_offair.wav 50000 2
+wav "$xng/bench/data/sarsat_37500.cs16" sarsat/epirb.wav 37500 2
+
+# ISM: jopohl/urh test captures (GPL-3.0), raw IQ taken at 1 MS/s.
+urh=https://raw.githubusercontent.com/jopohl/urh/1403d92987cc3d01d41aff64250955ce455dabd2/tests/data
+get "$urh/steckdose_anlernen.complex" ism/steckdose_anlernen.complex
+get "$urh/ook_overshoot.complex16s" ism/ook_overshoot.complex16s
+
+# NOAA APT: martinber/noaa-apt (GPL-3.0), a pass as FM-demodulated audio at 11025 Hz.
+get https://raw.githubusercontent.com/martinber/noaa-apt/48a9eb8321f722634aafd1f9dcf4d80e9bfe274d/test/test_11025hz.wav apt/test_11025hz.wav
+
+# APRS: handiko/gr-APRS (GPL-3.0), FM-demodulated audio at 24 kHz.
+aprs=https://raw.githubusercontent.com/handiko/gr-APRS/9516e9724a8a5d813b31b7a2364e3057ae68ff8f/WAV
+get "$aprs/aprs.wav" aprs/aprs.wav
+get "$aprs/aprs_random.wav" aprs/aprs_random.wav
 
 cd ..
 RUSTSDR_MODES1_BIN="$here/adsb/modes1.bin" cargo test --release -q -p sdr-ch-adsb real_modes1_recording -- --ignored
@@ -60,3 +78,15 @@ done
 # dumphfdl reads the same squitter: ground station 4, frame 2397, system table 52.
 RUSTSDR_HFDL_WAV="$here/hfdl/hfdl_21931khz.wav" RUSTSDR_HFDL_EXPECT='"frame_index":2397,"freq_hz"' cargo test --release -q -p sdr-ch-acars real_hfdl_recording -- --ignored
 RUSTSDR_AERO_WAV="$here/aero/aero_600.wav" RUSTSDR_AERO_EXPECT=B-16333 cargo test --release -q -p sdr-ch-acars real_aero_recording -- --ignored
+# xng reads the same frame number from this window (bulletin board, frame 5987).
+RUSTSDR_STDC_WAV="$here/stdc/stdc_egc.wav" RUSTSDR_STDC_FRAME=5987 cargo test --release -q -p sdr-ch-stdc real_stdc_recording -- --ignored
+# xng reads these two of HB-IJW's three messages (A9 ATIS, _d); B9 is a known gap (README.md).
+RUSTSDR_VDL2_WAV="$here/vdl2/vdl2_offair.wav" RUSTSDR_VDL2_EXPECT='EHAM ARR ATIS C|"msg_no":"S13A","reg":"HB-IJW"' cargo test --release -q -p sdr-ch-acars real_vdl2_recording -- --ignored
+# xng reads the same message, hex ID and country.
+RUSTSDR_SARSAT_WAV="$here/sarsat/epirb.wav" RUSTSDR_SARSAT_EXPECT='A00B0CB61FC0FF02A3C6779F3C0010 4016196C3F81FE0 MID 512 national location PLB' cargo test --release -q -p sdr-ch-sarsat real_recording -- --ignored
+# URH demodulates the same 408 bits after the preamble.
+RUSTSDR_ISM_IQ="$here/ism/steckdose_anlernen.complex" RUSTSDR_ISM_EXPECT='"hex":"69F669F74985B5EBB618A11365EB4CE4C29D0FF47385D275B436D51B45671A8AFCD32064D1124F764FB8ACA3F770BCF4BB5B5A"' cargo test --release -q -p sdr-ch-ism real_ism_recording -- --ignored
+RUSTSDR_ISM_IQ="$here/ism/ook_overshoot.complex16s" RUSTSDR_ISM_EXPECT='"id":"01FF1FF10100","protocol":"pt2262"' cargo test --release -q -p sdr-ch-ism real_ism_recording -- --ignored
+RUSTSDR_APT_WAV="$here/apt/test_11025hz.wav" RUSTSDR_APT_MIN=1504 cargo test --release -q -p sdr-ch-wxsat real_apt_recording -- --ignored
+RUSTSDR_APRS_WAV="$here/aprs/aprs.wav" RUSTSDR_APRS_MIN=82 cargo test --release -q -p sdr-ch-aprs real_aprs_recording -- --ignored
+RUSTSDR_APRS_WAV="$here/aprs/aprs_random.wav" RUSTSDR_APRS_MIN=69 cargo test --release -q -p sdr-ch-aprs real_aprs_recording -- --ignored

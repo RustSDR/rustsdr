@@ -24,7 +24,7 @@ const HEADER_BITS: usize = 25;
 const H: [&str; 5] = ["00000000111111111111", "00111111000011111111", "11000111001100001111", "11011011010100110011", "01101001111001010101"];
 
 /// The bit scrambler: 15-stage PN generator X^15 + X + 1, seeded 1101 0010 1011 001 (stage 1 first).
-// shortcut: tap placement read from the Annex figure (feedback from stages 14 and 15); not yet confirmed on a live recording.
+// Feedback from stages 1 and 15, as an off-air recording's headers confirm (testdata/golden.sh).
 pub struct Scrambler(u16);
 
 impl Default for Scrambler {
@@ -36,7 +36,7 @@ impl Default for Scrambler {
 
 impl Scrambler {
     pub fn next_bit(&mut self) -> u8 {
-        let fb = ((self.0 >> 13) ^ (self.0 >> 14)) & 1;
+        let fb = (self.0 ^ (self.0 >> 14)) & 1;
         self.0 = ((self.0 << 1) | fb) & 0x7FFF;
         fb as u8
     }
@@ -264,10 +264,11 @@ impl Avlc {
 /// Scrambled burst bits after the unique word, for the bit stream of HDLC frames.
 fn burst_bits(stream: &[u8]) -> Vec<u8> {
     let tl = stream.len();
-    let data: Vec<u8> = stream.chunks(8).map(|c| c.iter().enumerate().fold(0, |o, (i, &b)| o | (b << (7 - i)))).collect();
+    // Octets go on air least significant bit first.
+    let data: Vec<u8> = stream.chunks(8).map(|c| c.iter().enumerate().fold(0, |o, (i, &b)| o | (b << i))).collect();
     let mut bits = header(tl);
     for o in interleave(&data) {
-        bits.extend((0..8).rev().map(|i| (o >> i) & 1));
+        bits.extend((0..8).map(|i| (o >> i) & 1));
     }
     let mut s = Scrambler::default();
     bits.iter_mut().for_each(|b| *b ^= s.next_bit());
@@ -406,8 +407,9 @@ impl Receiver {
                 let a = d.arg();
                 let step = ((a / FRAC_PI_4).round() as i32).rem_euclid(8) as usize;
                 b.rot += 0.05 * ((a - step as f32 * FRAC_PI_4 + PI).rem_euclid(2.0 * PI) - PI);
-                // The carrier went away (or the sync was false): give up on this burst.
-                b.weak = if self.x[b.t - self.base].norm_sqr() < 0.02 * b.power { b.weak + 1 } else { 0 };
+                // The carrier went away (or the sync was false): give up on this burst. Real bursts
+                // can dip 20 dB for a few symbols after a ramp-up spike, so only a deeper loss counts.
+                b.weak = if self.x[b.t - self.base].norm_sqr() < 0.002 * b.power { b.weak + 1 } else { 0 };
                 if b.weak > 10 {
                     self.pos = b.t;
                     self.burst = None;
@@ -432,9 +434,9 @@ impl Receiver {
                     }
                 }
                 if let Some(need) = b.need.filter(|&n| b.bits.len() >= n) {
-                    let air: Vec<u8> = b.bits[HEADER_BITS..need].chunks(8).map(|c| c.iter().fold(0, |o, &bit| (o << 1) | bit)).collect();
+                    let air: Vec<u8> = b.bits[HEADER_BITS..need].chunks(8).map(|c| c.iter().rev().fold(0, |o, &bit| (o << 1) | bit)).collect();
                     if let Some(data) = deinterleave(&air, b.tl.div_ceil(8)) {
-                        let stream: Vec<u8> = data.iter().flat_map(|&o| (0..8).rev().map(move |i| (o >> i) & 1)).take(b.tl).collect();
+                        let stream: Vec<u8> = data.iter().flat_map(|&o| (0..8).map(move |i| (o >> i) & 1)).take(b.tl).collect();
                         let frames = deframe(&stream);
                         if !frames.is_empty() {
                             out.push(((b.rot as f64 * SYMBOL_RATE / std::f64::consts::TAU) as f32, frames));

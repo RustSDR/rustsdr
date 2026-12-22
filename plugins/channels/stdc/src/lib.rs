@@ -740,4 +740,39 @@ mod tests {
             .collect();
         assert!(bad.is_empty(), "no message from starts {bad:?} (eighteenths of the frame)");
     }
+
+    /// An off-air TDM capture, 16-bit stereo IQ WAV centred on the carrier:
+    /// `RUSTSDR_STDC_WAV=path RUSTSDR_STDC_FRAME=5987 cargo test -p sdr-ch-stdc real_stdc_recording
+    /// -- --ignored --nocapture` (testdata/golden.sh): a frame with that number must be read.
+    #[test]
+    #[ignore]
+    fn real_stdc_recording() {
+        let wav = std::fs::read(std::env::var("RUSTSDR_STDC_WAV").expect("RUSTSDR_STDC_WAV")).unwrap();
+        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
+        let data = &wav[wav.windows(4).position(|w| w == b"data").unwrap() + 8..];
+        let iq: Vec<Complex32> = data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| Complex32::new(i16::from_le_bytes([c[0], c[1]]) as f32, i16::from_le_bytes([c[2], c[3]]) as f32) / 32768.0)
+            .collect();
+        let mut ch = Stdc::new(rate);
+        let mut out = ChannelOutput::default();
+        let mut fnos = Vec::new();
+        for c in iq.chunks(4096) {
+            let n = ch.frames;
+            ch.process(c, &mut out);
+            if ch.frames > n {
+                fnos.push(ch.fno);
+            }
+        }
+        for e in &out.events {
+            println!("{}", e.payload);
+        }
+        println!("frame numbers {fnos:?}");
+        assert!(!fnos.is_empty(), "no frame");
+        if let Ok(want) = std::env::var("RUSTSDR_STDC_FRAME") {
+            assert!(fnos.contains(&want.parse().unwrap()), "no frame {want}: {fnos:?}");
+        }
+    }
 }

@@ -245,6 +245,37 @@ mod tests {
         out.events
     }
 
+    /// A raw IQ capture in URH's formats: `.complex` (f32 pairs), `.complex16s` (i16 pairs).
+    /// `RUSTSDR_ISM_IQ=path RUSTSDR_ISM_RATE=1000000 cargo test -p sdr-ch-ism real_ism_recording
+    /// -- --ignored --nocapture`; `RUSTSDR_ISM_EXPECT=text`: some event must contain that text
+    /// (testdata/golden.sh).
+    #[test]
+    #[ignore]
+    fn real_ism_recording() {
+        let path = std::env::var("RUSTSDR_ISM_IQ").expect("RUSTSDR_ISM_IQ");
+        let rate: f64 = std::env::var("RUSTSDR_ISM_RATE").map_or(1e6, |v| v.parse().unwrap());
+        let raw = std::fs::read(&path).unwrap();
+        let mut iq: Vec<Complex32> = if path.ends_with(".complex16s") {
+            raw.as_chunks::<4>().0.iter().map(|c| Complex32::new(i16::from_le_bytes([c[0], c[1]]) as f32, i16::from_le_bytes([c[2], c[3]]) as f32) / 32768.0).collect()
+        } else {
+            raw.as_chunks::<8>().0.iter().map(|c| Complex32::new(f32::from_le_bytes([c[0], c[1], c[2], c[3]]), f32::from_le_bytes([c[4], c[5], c[6], c[7]]))).collect()
+        };
+        iq.extend(vec![Complex32::default(); rate as usize]);
+        let mut ch = IsmPlugin.create(Value::Null, rate).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(8192) {
+            ch.process(c, &mut out);
+        }
+        let lines: Vec<String> = out.events.iter().map(|e| format!("{} {}", e.kind, e.payload)).collect();
+        for l in &lines {
+            println!("{l}");
+        }
+        assert!(!lines.is_empty());
+        if let Ok(want) = std::env::var("RUSTSDR_ISM_EXPECT") {
+            assert!(lines.iter().any(|l| l.contains(&want)), "no event with {want}");
+        }
+    }
+
     fn devices(ev: &[PluginEvent]) -> Vec<Device> {
         ev.iter()
             .filter(|e| e.kind == "ism")

@@ -552,4 +552,27 @@ mod tests {
     fn conformance() {
         sdr_plugin_api::test_rx_channel(&AprsPlugin);
     }
+
+    /// A recording of the FM-demodulated audio, 16-bit mono WAV:
+    /// `RUSTSDR_APRS_WAV=path cargo test -p sdr-ch-aprs real_aprs_recording -- --ignored --nocapture`;
+    /// `RUSTSDR_APRS_MIN=n`: at least n frames whose CRC checks (testdata/golden.sh).
+    #[test]
+    #[ignore]
+    fn real_aprs_recording() {
+        let wav = std::fs::read(std::env::var("RUSTSDR_APRS_WAV").expect("RUSTSDR_APRS_WAV")).unwrap();
+        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
+        let data = &wav[wav.windows(4).position(|w| w == b"data").unwrap() + 8..];
+        let audio: Vec<f32> = data.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b) as f32 / 32768.0).collect();
+        let mut afsk = Afsk::new(rate);
+        let frames: Vec<Vec<u8>> = audio.chunks(4096).flat_map(|c| afsk.process(c)).collect();
+        for f in &frames {
+            match parse_frame(f) {
+                Some(p) => println!("{}>{}: {}", p.from, p.to, p.info),
+                None => println!("unparsed {f:02X?}"),
+            }
+        }
+        println!("{} frames", frames.len());
+        let min = std::env::var("RUSTSDR_APRS_MIN").map_or(1, |v| v.parse().unwrap());
+        assert!(frames.len() >= min, "{} frames, want {min}", frames.len());
+    }
 }

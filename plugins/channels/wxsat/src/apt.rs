@@ -235,4 +235,35 @@ pub mod tests {
         assert_eq!(sync_b().iter().filter(|&&b| b).count(), 21);
         assert_eq!(line_words(&[0; 909], &[0; 909]).len(), LINE);
     }
+
+    /// An FM-demodulated APT pass (16-bit mono WAV, as noaa-apt takes it), FM-modulated again to
+    /// feed the decoder; the levels come from the sync words, so the deviation used is free.
+    /// `RUSTSDR_APT_WAV=path cargo test -p sdr-ch-wxsat real_apt_recording -- --ignored --nocapture`;
+    /// `RUSTSDR_APT_MIN=n`: at least n locked lines (testdata/golden.sh).
+    #[test]
+    #[ignore]
+    fn real_apt_recording() {
+        let wav = std::fs::read(std::env::var("RUSTSDR_APT_WAV").expect("RUSTSDR_APT_WAV")).unwrap();
+        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
+        let data = &wav[wav.windows(4).position(|w| w == b"data").unwrap() + 8..];
+        let mut ph = 0f32;
+        let iq: Vec<Complex32> = data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| {
+                ph = (ph + i16::from_le_bytes(b) as f32 / 32768.0) % TAU;
+                Complex32::from_polar(1.0, ph)
+            })
+            .collect();
+        let mut apt = Apt::new(rate);
+        let mut lines = Vec::new();
+        for c in iq.chunks(8192) {
+            apt.process(c, &mut lines);
+        }
+        let locked = lines.iter().filter(|l| l.locked).count();
+        println!("{locked} of {} lines locked, {:.0} s of audio, SNR {:.1} dB", lines.len(), iq.len() as f64 / rate, apt.snr_db);
+        let min = std::env::var("RUSTSDR_APT_MIN").map_or(1, |v| v.parse().unwrap());
+        assert!(locked >= min, "{locked} locked lines, want {min}");
+    }
 }

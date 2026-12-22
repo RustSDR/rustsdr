@@ -3,7 +3,7 @@
 `testdata/golden.sh` downloads real recordings that other open-source projects publish under an
 open licence, at a pinned commit, and runs our decoders on them. Each test checks what the decoder
 must still find, so a change that decodes less fails. The recordings stay in this folder and are
-never committed (`.gitignore`); the first run downloads about 27 MB.
+never committed (`.gitignore`); the first run downloads about 80 MB.
 
 | Decoder | Recording | Source and licence | Check |
 |---|---|---|---|
@@ -12,19 +12,34 @@ never committed (`.gitignore`); the first run downloads about 27 MB.
 | HFDL | `hfdl/hfdl_21931khz.wav`, 8 s of IQ at 24 kHz | airframesio/xng `crates/xng-mode-hfdl/tests/data/` (Apache-2.0), cut from a sigidwiki recording (CC BY-SA) | the squitter dumphfdl reads: ground station 4, frame 2397 |
 | Inmarsat aero | `aero/aero_600.wav`, 12 s of 600 bit/s P-channel audio | airframesio/xng `crates/xng-mode-aero/tests/data/`, from JAERO's sample (MIT) | the ACARS message from B-16333 |
 | Cubesats | `cubesat/*.wav`, nine FM-demodulated satellite passes (AX.25 AFSK, G3RUH 4800/9600, AX100) | daniestevez/satellite-recordings (Unlicense) | at least the frames each gave when added (1 to 8 per file) |
+| STD-C | `stdc/stdc_egc.wav`, 14 s of TDM IQ at 24 kHz | airframesio/xng `crates/xng-mode-stdc/tests/data/`, cut from a sigidwiki recording (CC BY-SA) | the frame xng reads: frame number 5987 (the window holds no EGC message) |
+| VDL2 | `vdl2/vdl2_offair.wav`, 6 s of IQ at 50 kHz | airframesio/xng `crates/xng-mode-vdl2/tests/data/`, cut from a sigidwiki recording (CC BY-SA) | two of the three HB-IJW messages xng reads: the A9 EHAM ATIS and the _d (LX072K) |
+| COSPAS-SARSAT | `sarsat/epirb.wav`, one first-generation EPIRB burst, IQ at 37.5 kHz | airframesio/xng `bench/data/` (Apache-2.0), from sigidwiki | the message xng reads: `A00B0CB61FC0FF02A3C6779F3C0010`, hex ID `4016196C3F81FE0`, country 512, national location PLB |
+| ISM | `ism/steckdose_anlernen.complex` (FSK) and `ism/ook_overshoot.complex16s` (OOK), raw IQ read as 1 MS/s | jopohl/urh `tests/data/` (GPL-3.0) | the 408 FSK bits after the preamble that URH demodulates; PT2262 code `01FF1FF10100` (no published reference) |
+| NOAA APT | `apt/test_11025hz.wav`, an 822 s pass as FM-demodulated audio | martinber/noaa-apt `test/` (GPL-3.0) | at least 1504 of 1626 lines locked (when added; no published reference) |
+| APRS | `aprs/aprs.wav` and `aprs/aprs_random.wav`, FM-demodulated audio at 24 kHz | handiko/gr-APRS `WAV/` (GPL-3.0) | at least 82 and 69 frames whose CRC checks (when added; no published count) |
 
 Openly licensed recordings for more decoders, still to wire up:
 
 | Decoder | Recording | Source and licence |
 |---|---|---|
 | Cubesats, packet | about 90 more satellite WAVs | daniestevez/satellite-recordings (Unlicense) |
-| Inmarsat aero C-band bursts, STD-C, VDL2 | `1200bps_burst*.i16`, `stdc_egc_14s.i16`, `vdl2_offair_6s.i16` | airframesio/xng `crates/xng-mode-*/tests/data/` (JAERO MIT; sigidwiki CC BY-SA) |
+| Inmarsat aero C-band bursts | `1200bps_burst*.i16` | airframesio/xng `crates/xng-mode-aero/tests/data/` (JAERO MIT) |
 | DSC | VHF calls as WAV | airframesio/xng `crates/xng-mode-dsc/tests/testdata/vhf/` (Apache-2.0) |
-| COSPAS-SARSAT | `sarsat_37500.cs16`, second-generation `sgb_*.cs8` | airframesio/xng `bench/data/` (Apache-2.0) |
-| ISM (OOK/FSK) | `*.complex` captures | jopohl/urh `tests/data/` (GPL-3.0) |
-| NOAA APT | `test_11025hz.wav` (18 MB) | martinber/noaa-apt `test/` (GPL-3.0) |
+| COSPAS-SARSAT, second generation | `sgb/sgb_*.cs8` | airframesio/xng `bench/data/` (Apache-2.0), from dec406 (MIT) |
+| ISM (OOK/FSK) | more URH captures | jopohl/urh `tests/data/` (GPL-3.0) |
 | GPS L1 | none open yet: PySDR's recording is non-commercial (CC BY-NC-SA) | — |
 | DAB | `andimik_hardbits_*.bin`, raw baseband zips (large) | williamyang98/DAB-Radio release `raw-iq-data` (MIT repository) |
+
+Known gaps on wired recordings:
+
+- VDL2: xng also reads HB-IJW's B9, and dumpvdl2 reads B9 and an AVLC RR frame. The window's
+  other bursts start with a power spike and then a dip to the noise floor over the unique word,
+  and our sync finds none of them.
+- COSPAS-SARSAT: our decoder reads first-generation beacons only, so xng's two second-generation
+  bursts (`sgb_*.cs8`, with dec406's published messages) give nothing yet.
+- ISM: URH reads 18 FSK messages in `two_participants.complex16s`; our front end finds no burst in
+  it (read as 1 MS/s).
 
 No openly licensed AIS or RDS recording was found; radiolab81/AIS_Decoder's recordings have no
 licence and PySDR's are non-commercial, so those stay local-only tests.
