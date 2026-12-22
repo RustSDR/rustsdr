@@ -26,6 +26,7 @@ pub mod weather;
 pub mod weather_a;
 pub mod weather_b;
 pub mod weather_c;
+pub mod weather_d;
 pub mod weather_fsk;
 
 use frontend::{Burst, FrontEnd};

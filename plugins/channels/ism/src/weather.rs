@@ -508,14 +508,14 @@ fn oregon(rows: &[Row]) -> Option<Decoded> {
 }
 
 /// Nibbles reversed (LSB first on air).
-fn reflect_nibbles(b: &mut [u8]) {
+pub(crate) fn reflect_nibbles(b: &mut [u8]) {
     for x in b {
         *x = (x.reverse_bits() >> 4) | (x.reverse_bits() << 4);
     }
 }
 
 /// Sum of the nibbles before `idx` equals the byte at nibble `idx` (its nibbles swapped).
-fn os_checksum(m: &[u8], idx: usize) -> bool {
+pub(crate) fn os_checksum(m: &[u8], idx: usize) -> bool {
     let mut s: u32 = (0..idx - 1).step_by(2).map(|i| (m[i >> 1] >> 4) as u32 + (m[i >> 1] & 0xF) as u32).sum();
     let chk = if idx & 1 == 1 {
         s += (m[idx >> 1] >> 4) as u32;

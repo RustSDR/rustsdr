@@ -144,7 +144,7 @@ pub static PROTOCOLS: &[Proto] = &[
     ),
 ];
 
-fn inv(rows: Vec<Row>) -> Vec<Row> {
+pub(crate) fn inv(rows: Vec<Row>) -> Vec<Row> {
     rows.into_iter()
         .map(|r| r.into_iter().map(|x| !x).collect())
         .collect()
@@ -155,7 +155,7 @@ fn f_to_c(f: f64) -> f64 {
 }
 
 /// CRC-4, MSB first, over whole bytes.
-fn crc4(data: &[u8], poly: u8, init: u8) -> u8 {
+pub(crate) fn crc4(data: &[u8], poly: u8, init: u8) -> u8 {
     let mut r = init << 4;
     for &x in data {
         r ^= x;
@@ -180,7 +180,7 @@ fn ones(r: &[bool], n: usize) -> bool {
     r.len() >= n && r[..n].iter().all(|&x| x)
 }
 
-fn clock(y: i32, mo: i32, d: i32, h: i32, mi: i32, s: i32) -> serde_json::Value {
+pub(crate) fn clock(y: i32, mo: i32, d: i32, h: i32, mi: i32, s: i32) -> serde_json::Value {
     json!(format!(
         "{:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}",
         2000 + y

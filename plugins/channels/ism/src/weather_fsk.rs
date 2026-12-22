@@ -202,7 +202,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02X}")).collect()
 }
 
-fn crc16(data: &[u8], poly: u16, init: u16) -> u16 {
+pub(crate) fn crc16(data: &[u8], poly: u16, init: u16) -> u16 {
     data.iter().fold(init, |mut c, &b| {
         c ^= (b as u16) << 8;
         for _ in 0..8 {
