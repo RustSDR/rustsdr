@@ -21,6 +21,7 @@ pub mod meters;
 pub mod remotes;
 pub mod remotes_b;
 pub mod sensors;
+pub mod sensors_b;
 pub mod tpms;
 pub mod weather;
 pub mod weather_a;
