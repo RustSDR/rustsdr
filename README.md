@@ -20,7 +20,7 @@ Chrome or Edge.
 | **Experiment** | 🔀 Flowgraph: wire filters, demodulators, bit and packet blocks and probes on a canvas, GNU Radio style, and run the graph on a receiver |
 | **Identify** | The Identify tab: measure a signal and match it against the Signal Identification Wiki database, and the AI when nothing matches · official licence registers · harmonics and spurs grouped under their source |
 | **Space** | 🌍 Satellite passes, Doppler tracking, alarms · weather pictures · space weather |
-| **Anywhere** | `rustsdr serve`: a web receiver for other devices · `rustsdr-node`: radios on a Raspberry Pi · a command line for scripts · AI assistants through MCP |
+| **Anywhere** | `rustsdr serve`: a web receiver for other devices · `rustsdr-node`: radios on a Raspberry Pi · a command line for scripts · AI assistants through MCP · decoded sensors in Home Assistant over MQTT |
 
 Every feature is described in the **[guide](docs/guide.md)**.
 

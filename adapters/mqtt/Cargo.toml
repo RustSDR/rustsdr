@@ -1,0 +1,14 @@
+[package]
+name = "sdr-mqtt"
+description = "Decoded devices to Home Assistant over MQTT: discovery configs, readings and device triggers (opt-in)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# MQTT client (Apache-2.0); plain TCP, no TLS.
+rumqttc = { version = "0.25", default-features = false }

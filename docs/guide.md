@@ -124,6 +124,19 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   inside the bands your licence allows (`config/transmit-bands.json`, built in). A message goes out
   only when you click *Send*; Enter does not send. With VOX you first tick, once per session, that
   your rig's dial is on the frequency shown. See [TRANSMISSION.md](TRANSMISSION.md).
+- **Home Assistant (MQTT):** Settings › Network › *Send detected devices* (off by default) sends
+  the sensors, meters and remotes the decoders read to your MQTT broker; Home Assistant finds them by
+  itself (MQTT discovery), remotes and buttons as device triggers. New devices are announced only
+  for 30 minutes after switching on or after *Announce new devices*; later ones wait in the list for
+  *Allow*, *Deny* or, after a battery change, *Same as* the old one. *Forget* removes a device from
+  Home Assistant. Bluetooth sensors go by a salted hash, never their address, and need the Bluetooth
+  decoder started after sending is on. Trackers, phones, wearables, tyre sensors, drones, aircraft
+  and the presence counter are never sent. The password is kept with the other secrets.
+  *Also send raw 433/868 MHz signals* (off by default) publishes OOK bursts no decoder recognised
+  (optionally all) to `<prefix>/rf/raw` in Home Assistant's `radio_frequency` form: `timings` in
+  signed µs (gaps negative), `frequency`, `modulation: "OOK"`. Home Assistant's own radio_frequency
+  receivers come from ESPHome or Broadlink adapters, so this topic is for automations or a future
+  MQTT receiver; RustSDR does not pose as an ESPHome device.
 - **Stations:** the list of stations a decoder heard belongs to that decoder: starting another clears
   it, and it keeps the 2000 heard most recently.
 - **When something breaks:** a decoder that crashes is removed with an error, and the radio carries

@@ -232,7 +232,7 @@ impl App {
                     (
                         SettingsTab::Network,
                         "🌐  Network",
-                        "Remote control by other programs (rigctl) and audio over UDP",
+                        "Remote control by other programs (rigctl), audio over UDP, and Home Assistant over MQTT",
                     ),
                     #[cfg(not(target_arch = "wasm32"))]
                     (

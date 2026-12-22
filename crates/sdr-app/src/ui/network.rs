@@ -1,5 +1,6 @@
 //! Remote control and audio for other programs: a gqrx-compatible rigctl server (gpredict,
-//! Hamlib clients, loggers) and UDP audio (decoders such as multimon-ng, fldigi, WSJT-X helpers).
+//! Hamlib clients, loggers) and UDP audio (decoders such as multimon-ng, fldigi, WSJT-X helpers);
+//! Home Assistant over MQTT has its section here too (`ui::mqtt`).
 //! Desktop only. Both follow the radio tab in front.
 
 use super::record::Kind;
@@ -224,5 +225,6 @@ impl App {
         if changed {
             self.apply_network();
         }
+        self.mqtt_settings(ui);
     }
 }

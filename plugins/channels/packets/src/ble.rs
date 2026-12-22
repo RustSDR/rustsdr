@@ -106,6 +106,9 @@ pub struct Rx {
     /// Only `remote_id` events (the Drones card), no `ble_adv`.
     remote_id_only: bool,
     keys: Keys,
+    /// The install's salt for [`stable_id`] (setting `stable_salt`, given only while the app sends
+    /// devices to Home Assistant).
+    stable: Option<[u8; 16]>,
 }
 
 impl Rx {
@@ -117,6 +120,7 @@ impl Rx {
             labels: Labels::default(),
             remote_id_only: false,
             keys: Keys::new(),
+            stable: None,
         }
     }
 
@@ -140,12 +144,14 @@ impl RxChannel for Rx {
         for f in frames {
             let Some(c) = channel(&f) else { continue };
             let d: Vec<bool> = f.iter().zip(whitening(c)).map(|(b, w)| b ^ w).collect();
-            let payload = decode(
-                &bytes_lsb(&d[..d.len() - 24]),
-                c,
-                &mut self.labels,
-                &self.keys,
-            );
+            let pdu = bytes_lsb(&d[..d.len() - 24]);
+            let mut payload = decode(&pdu, c, &mut self.labels, &self.keys);
+            // Sensors with readings only: a stable ID for Home Assistant, never the address.
+            if let (Some(k), Some(a)) = (&self.stable, adv_addr(&pdu))
+                && payload["values"].as_object().is_some_and(|v| !v.is_empty())
+            {
+                payload["stable_id"] = json!(stable_id(k, a));
+            }
             if let Some(mut r) = payload.get("remote_id").cloned() {
                 r["source"] = json!("SDR");
                 r["transport"] = json!("Bluetooth LE");
@@ -175,8 +181,13 @@ impl RxChannel for Rx {
     }
 
     /// `{"keys": {...}}` replaces every key; settings without "keys" leave them as they are.
+    /// `"stable_salt": "<32 hex digits>"` turns on [`stable_id`] (anything else there turns it
+    /// off); settings without it leave it as it is.
     fn set_settings(&mut self, v: Value) -> Result<()> {
         crate::check_settings(&v)?;
+        if let Some(s) = v.get("stable_salt") {
+            self.stable = s.as_str().and_then(salt);
+        }
         let Some(keys) = v.get("keys") else {
             return Ok(());
         };
@@ -210,6 +221,30 @@ fn mac(s: &str) -> Option<[u8; 6]> {
         .map(|c| c.to_digit(16).map(|v| v as u8))
         .collect::<Option<_>>()?;
     (d.len() == 12).then(|| std::array::from_fn(|i| d[2 * i] << 4 | d[2 * i + 1]))
+}
+
+/// 32 hex digits → 16 bytes.
+fn salt(s: &str) -> Option<[u8; 16]> {
+    let b: Option<Vec<u8>> = (0..16).map(|i| u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+    b.filter(|_| s.len() == 32)?.try_into().ok()
+}
+
+/// The advertiser's address in a PDU (header first), for the PDU types that carry one first or second.
+fn adv_addr(pdu: &[u8]) -> Option<&[u8]> {
+    let at = match pdu.first()? & 0x0F {
+        0..=2 | 4 | 6 => 0,
+        3 | 5 => 6,
+        _ => return None,
+    };
+    pdu.get(2 + at..2 + at + 6)
+}
+
+/// A sensor's address → 16 hex digits that stay the same for this install and cannot be turned
+/// back into the address without the salt: AES-128 under the salt, as a keyed hash.
+fn stable_id(salt: &[u8; 16], addr: &[u8]) -> String {
+    let mut block = [0; 16];
+    block[..addr.len()].copy_from_slice(addr);
+    crate::hex(&crate::zwave_sec::ecb(salt, block)[..8]).to_lowercase()
 }
 
 /// A few company identifiers from the Bluetooth SIG assigned numbers.
@@ -504,6 +539,43 @@ mod tests {
         assert_eq!(rx.keys.len(), 1);
         rx.set_settings(json!({ "keys": {} })).unwrap();
         assert_eq!(rx.settings(), json!({}));
+    }
+
+    /// With the install's salt, a sensor advert carries a stable hash of its address: the same for
+    /// every receiver with that salt, another under another salt, never the address itself.
+    #[test]
+    fn stable_sensor_id() {
+        let ad = [
+            2, 0x01, 0x06, 12, 0x16, 0xD2, 0xFC, 0x40, 0x01, 0x4A, 0x02, 0x02, 0x07, 0x03, 0xB8,
+            0x17,
+        ];
+        let bits = bits(&adv(0, [1, 2, 3, 4, 5, 6], false, &ad), 37);
+        let run = |settings: Value| {
+            let mut rx = Rx::new(4e6);
+            rx.set_settings(settings).unwrap();
+            let mut out = ChannelOutput::default();
+            rx.process(&crate::phy::synth::noisy(&iq(&bits, 4e6, 0.0), 2000, 0.1, 3), &mut out);
+            out.events[0].payload["stable_id"].clone()
+        };
+        let a = run(json!({ "stable_salt": "00112233445566778899aabbccddeeff" }));
+        let id = a.as_str().unwrap();
+        assert_eq!(id.len(), 16);
+        assert!(!id.contains("010203") && !id.contains("060504"));
+        assert_eq!(run(json!({ "stable_salt": "00112233445566778899AABBCCDDEEFF" })), a);
+        assert_ne!(run(json!({ "stable_salt": "ffeeddccbbaa99887766554433221100" })), a);
+        assert!(run(json!({})).is_null());
+        assert!(run(json!({ "stable_salt": "0011" })).is_null());
+        // An advert without readings gets none.
+        let plain = bits_of_plain();
+        let mut rx = Rx::new(4e6);
+        rx.set_settings(json!({ "stable_salt": "00112233445566778899aabbccddeeff" })).unwrap();
+        let mut out = ChannelOutput::default();
+        rx.process(&crate::phy::synth::noisy(&iq(&plain, 4e6, 0.0), 2000, 0.1, 4), &mut out);
+        assert!(out.events[0].payload.get("stable_id").is_none());
+    }
+
+    fn bits_of_plain() -> Vec<bool> {
+        bits(&adv(2, [1, 2, 3, 4, 5, 6], false, &[8, 0x09, b'S', b'e', b'n', b's', b'o', b'r', b'7']), 38)
     }
 
     /// One advert on each channel, GFSK with noise and up to ±60 kHz offset.

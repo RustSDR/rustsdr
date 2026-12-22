@@ -356,6 +356,8 @@ pub struct App {
     pub(crate) js8api: Option<crate::ui::js8call::Api>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nmea: crate::ui::nmea::NmeaOut,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) mqtt: crate::ui::mqtt::Mqtt,
     /// Why the last decode could not be written to the daily log.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) decode_log_error: Option<String>,
@@ -555,6 +557,8 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             nmea: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            mqtt: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             decode_log_error: None,
             #[cfg(not(target_arch = "wasm32"))]
             mcp: None,
@@ -580,6 +584,8 @@ impl App {
         app.apply_network();
         #[cfg(not(target_arch = "wasm32"))]
         app.apply_mcp();
+        #[cfg(not(target_arch = "wasm32"))]
+        app.apply_mqtt();
         if let Some(path) = opts.open {
             if path == "demo" {
                 app.open_demo();
@@ -929,6 +935,8 @@ impl App {
     }
 
     fn apply(&mut self, ev: Event) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let ev = self.mqtt_event(ev);
         #[cfg(not(target_arch = "wasm32"))]
         let ev = self.name_call(ev);
         #[cfg(not(target_arch = "wasm32"))]
@@ -3411,6 +3419,9 @@ pub(crate) struct Prefs {
     /// AIS forwarding to a chart plotter.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nmea: crate::ui::nmea::NmeaPrefs,
+    /// Decoded devices to Home Assistant over MQTT.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) mqtt: crate::ui::mqtt::MqttPrefs,
     /// JS8Call's filters and API.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) js8: crate::ui::js8call::Js8Prefs,

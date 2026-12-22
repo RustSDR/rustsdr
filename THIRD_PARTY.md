@@ -10,6 +10,7 @@ manuals, other projects' code) are logged in [KNOWLEDGE.md § Provenance](KNOWLE
 
 | Software or data | Version | License | Where in this repo | What it is used for | Changes |
 |---|---|---|---|---|---|
+| [rumqttc](https://github.com/bytebeamio/rumqtt), © Bytebeam and the rumqtt contributors (Cargo dependency, not in the repository) | 0.25 | Apache-2.0 | `adapters/mqtt` (`Cargo.toml`) | MQTT client for sending decoded devices to Home Assistant | None; used without TLS |
 | [FAAD2](https://github.com/knik0/faad2), © M. Bakker, Nero AG and contributors | 2.11.4 | GPL-2.0-or-later | `adapters/aac/faad2/` (license in `COPYING`) | AAC / HE-AAC audio for DAB+ and DRM | None; built with `cc`, with `DRM_SUPPORT` defined |
 | [JS8Call](https://github.com/js8call/js8call), © Jordan Sherer (KN4CRD) and contributors | a7ff1be0b389 | GPL-3.0 | `crates/js8/data/jsc.txt`, `crates/js8/data/ldpc_gen.txt`, `crates/js8/data/ldpc_check.txt` | JS8 text-compression dictionary and LDPC tables (protocol data) | Converted to plain text |
 | FT4/FT8 protocol files (`generator.dat`, `parity.dat`), Joe Taylor (K1JT), Steve Franke (K9AN), Bill Somerville (G4WJS) | the paper's reference archive `ft4_ft8_protocols.tgz` | Public domain (paper § 9) | `crates/ft8/data/generator.txt`, `crates/ft8/data/parity.txt` | FT8 LDPC(174,91) code | Converted to plain text |

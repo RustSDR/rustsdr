@@ -33,6 +33,8 @@ pub mod licences;
 pub mod network;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod nmea;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mqtt;
 pub mod nodes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod radioid;

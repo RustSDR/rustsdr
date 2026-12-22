@@ -882,6 +882,16 @@ impl App {
         } else {
             settings
         };
+        // Bluetooth sensors get a stable salted ID while devices go to Home Assistant (ui::mqtt).
+        #[cfg(not(target_arch = "wasm32"))]
+        let settings = match self.mqtt_ble_salt() {
+            Some(salt) if id == "ble_adv" => {
+                let mut s = settings;
+                s["stable_salt"] = json!(salt);
+                s
+            }
+            _ => settings,
+        };
         // The Galileo E1-B codes the user downloaded (GPS card), for L1.
         #[cfg(not(target_arch = "wasm32"))]
         let settings = match crate::app::config_dir().and_then(|d| sdr_galileo::load(&d)) {
@@ -1008,7 +1018,7 @@ impl App {
     }
 
     /// Where the running decoder listens, Hz.
-    fn decoder_dial(&self) -> Option<f64> {
+    pub(crate) fn decoder_dial(&self) -> Option<f64> {
         self.rig.dec.vfo.and_then(|v| self.rig.channels.iter().find(|c| c.id == v)).map(|c| self.rig.center_hz + c.offset_hz)
     }
 

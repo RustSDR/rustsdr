@@ -1,0 +1,253 @@
+//! Home Assistant over MQTT (Settings › Network): decoded devices become Home Assistant devices.
+//! Off by default; nothing connects until "Send detected devices" is ticked. What may be sent and
+//! how lives in `sdr_mqtt::ha`; this file is the switch, the device list and the hook on events.
+
+use super::theme;
+use crate::app::App;
+use eframe::egui::{self, RichText};
+use sdr_core::Event;
+use sdr_mqtt::ha::Bridge;
+
+/// Where the broker password and the salt for Bluetooth sensor IDs are kept (the secrets file).
+const PASSWORD: &str = "mqtt:password";
+const SALT: &str = "mqtt:salt";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct MqttPrefs {
+    pub on: bool,
+    pub broker: String,
+    pub user: String,
+    pub ha: Bridge,
+    /// Also send 433/868 MHz OOK bursts no decoder recognised as raw timings (`<prefix>/rf/raw`).
+    pub raw: bool,
+    /// … and the bursts of decoded devices too.
+    pub raw_all: bool,
+}
+
+impl Default for MqttPrefs {
+    fn default() -> Self {
+        Self { on: false, broker: "homeassistant.local".into(), user: String::new(), ha: Bridge::default(), raw: false, raw_all: false }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Mqtt {
+    link: Option<sdr_mqtt::Link>,
+    /// Connects seen so far; a new one means configs go out again.
+    connects: u32,
+}
+
+/// `n` random bytes as hex.
+fn random_hex(n: usize) -> Result<String, String> {
+    let mut b = vec![0u8; n];
+    getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+impl App {
+    /// Connects or disconnects to match the switch. Errors are shown and the switch turned off.
+    pub(crate) fn apply_mqtt(&mut self) {
+        if !self.prefs.mqtt.on {
+            self.mqtt.link = None;
+            return;
+        }
+        if self.mqtt.link.is_some() {
+            return;
+        }
+        match self.start_mqtt() {
+            Ok(link) => {
+                self.mqtt.link = Some(link);
+                self.mqtt.connects = 0;
+                self.prefs.mqtt.ha.reconnected();
+            }
+            Err(e) => {
+                self.prefs.mqtt.on = false;
+                self.error(format!("Home Assistant (MQTT): {e}"));
+            }
+        }
+    }
+
+    fn start_mqtt(&mut self) -> Result<sdr_mqtt::Link, String> {
+        if self.prefs.mqtt.ha.station.is_empty() {
+            self.prefs.mqtt.ha.station = format!("rustsdr_{}", random_hex(4)?);
+        }
+        if !self.ai_keys.contains_key(SALT) {
+            self.ai_keys.insert(SALT.into(), random_hex(16)?);
+            self.save_secrets().map_err(|e| format!("cannot save the salt: {e}"))?;
+        }
+        let p = &self.prefs.mqtt;
+        let ctx = self.ctx.clone();
+        sdr_mqtt::Link::start(
+            &p.broker,
+            p.user.trim(),
+            self.ai_keys.get(PASSWORD).map_or("", String::as_str),
+            &p.ha.station.replace('_', "-"),
+            &p.ha.status_topic(),
+            p.ha.birth(),
+            move || ctx.request_repaint(),
+        )
+    }
+
+    /// The salt for the Bluetooth decoder's stable sensor IDs, while devices are sent.
+    pub(crate) fn mqtt_ble_salt(&self) -> Option<String> {
+        self.prefs.mqtt.on.then(|| self.ai_keys.get(SALT).cloned()).flatten()
+    }
+
+    /// Every event passes here first: a Bluetooth advert's stable ID is taken out (it is for Home
+    /// Assistant only: not shown, logged or handed on), and device readings are sent when on.
+    pub(crate) fn mqtt_event(&mut self, mut ev: Event) -> Event {
+        let Event::Plugin(p) = &mut ev else { return ev };
+        let stable = p.payload.as_object_mut().and_then(|o| o.remove("stable_id"));
+        let Some(link) = &self.mqtt.link else { return ev };
+        let pr = &self.prefs.mqtt;
+        if pr.raw && (p.kind == "ism_raw" || pr.raw_all && p.kind == "ism")
+            && let Some(dial) = self.decoder_dial()
+            && let Some(m) = sdr_mqtt::ha::raw_signal(&pr.ha.prefix, &p.payload, dial + p.payload["freq_hz"].as_f64().unwrap_or(0.0))
+        {
+            link.send(vec![m]);
+        }
+        if !matches!(p.kind.as_str(), "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee") {
+            return ev;
+        }
+        let ha = &mut self.prefs.mqtt.ha;
+        let connects = link.state().connects;
+        if connects != self.mqtt.connects {
+            self.mqtt.connects = connects;
+            ha.reconnected();
+        }
+        link.send(ha.on_event(&p.kind, &p.payload, stable.as_ref().and_then(|s| s.as_str()), self.now));
+        ev
+    }
+
+    pub(crate) fn mqtt_settings(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Home Assistant (MQTT)");
+        ui.label("Sends the devices the decoders read (433/868 MHz sensors, meters you hold the key for, Bluetooth sensors) to an MQTT broker, where Home Assistant finds them by itself. Trackers, phones, wearables, drones, aircraft and the presence counter are never sent.");
+        let on = self.mqtt.link.is_some();
+        let mut changed = false;
+        egui::Grid::new("mqtt").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            let p = &mut self.prefs.mqtt;
+            ui.label("Broker");
+            ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.broker).hint_text("homeassistant.local:1883").desired_width(220.0))
+                .on_hover_text("The MQTT broker's address, with :port if not 1883 (Home Assistant's Mosquitto add-on listens on homeassistant.local:1883). Plain MQTT, no TLS: use it on your home network.")
+                .on_disabled_hover_text("Turn sending off to change the connection");
+            ui.end_row();
+            ui.label("User");
+            ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.user).desired_width(220.0)).on_disabled_hover_text("Turn sending off to change the connection");
+            ui.end_row();
+            ui.label("Password");
+            let mut pass = self.ai_keys.get(PASSWORD).cloned().unwrap_or_default();
+            if ui
+                .add_enabled(!on, egui::TextEdit::singleline(&mut pass).password(true).desired_width(220.0))
+                .on_hover_text("Kept with the other secrets on this computer")
+                .on_disabled_hover_text("Turn sending off to change the connection")
+                .changed()
+            {
+                self.ai_keys.insert(PASSWORD.into(), pass);
+                if self.save_secrets().is_err() {
+                    self.error("Could not save the MQTT password");
+                }
+            }
+            ui.end_row();
+            let p = &mut self.prefs.mqtt;
+            ui.label("Topic prefix");
+            ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.ha.prefix).hint_text("rustsdr").desired_width(220.0))
+                .on_hover_text("Readings go to <prefix>/<protocol>/<channel>/<id> as JSON")
+                .on_disabled_hover_text("Turn sending off to change the connection");
+            ui.end_row();
+        });
+        if ui
+            .checkbox(&mut self.prefs.mqtt.on, "Send detected devices")
+            .on_hover_text("Connects to the broker and sends decoded devices. For the first 30 minutes new devices are announced to Home Assistant; after that only those already sent or allowed below. Bluetooth sensors need the Bluetooth decoder started after this is ticked.")
+            .changed()
+        {
+            changed = true;
+            if self.prefs.mqtt.on {
+                self.prefs.mqtt.ha.open_window(self.now);
+                if self.prefs.mqtt.ha.prefix.trim().is_empty() {
+                    self.prefs.mqtt.ha.prefix = "rustsdr".into();
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            let p = &mut self.prefs.mqtt;
+            ui.checkbox(&mut p.raw, "Also send raw 433/868 MHz signals")
+                .on_hover_text("OOK bursts no decoder recognised go to <prefix>/rf/raw as Home Assistant radio_frequency timings (signed µs, gaps negative), with frequency and level. Home Assistant's own radio_frequency receivers come from ESPHome or Broadlink adapters; this topic is for your automations or a future MQTT receiver.");
+            ui.add_enabled(p.raw, egui::Checkbox::new(&mut p.raw_all, "decoded ones too"))
+                .on_hover_text("Also the bursts of devices a decoder read");
+        });
+        if changed {
+            self.apply_mqtt();
+        }
+        let Some(link) = &self.mqtt.link else { return };
+        let s = link.state();
+        let (text, colour) = match (s.connected, s.error) {
+            (true, _) => (format!("Connected to {}", self.prefs.mqtt.broker), theme::GOOD),
+            (false, Some(e)) => (format!("Not connected: {e} (retrying)"), theme::WARN),
+            (false, None) => ("Connecting…".into(), theme::TEXT_DIM),
+        };
+        ui.label(RichText::new(text).small().color(colour));
+        let now = self.now;
+        let ha = &mut self.prefs.mqtt.ha;
+        ui.horizontal(|ui| {
+            let left = ha.window_left(now);
+            if left > 0.0 {
+                ui.label(RichText::new(format!("New devices are announced for {:.0} more min", (left / 60.0).ceil())).small());
+            } else {
+                ui.label(RichText::new("New devices are held below until you allow them").small().color(theme::TEXT_DIM));
+            }
+            if ui.small_button("Announce new devices for 30 min").on_hover_text("Every device heard in the next 30 minutes is sent to Home Assistant (a neighbour's too: deny those below)").clicked() {
+                ha.open_window(now);
+            }
+        });
+        let mut out = Vec::new();
+        if !ha.devices.is_empty() {
+            ui.label(RichText::new("Sent").strong());
+            for key in ha.devices.keys().cloned().collect::<Vec<_>>() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&key).monospace().small());
+                    if ui.small_button("Forget").on_hover_text("Remove it from Home Assistant; it comes back if heard in a discovery window").clicked() {
+                        out.extend(ha.forget(&key));
+                    }
+                    if ui.small_button("Deny").on_hover_text("Remove it from Home Assistant and never send it again").clicked() {
+                        out.extend(ha.deny(&key));
+                    }
+                });
+            }
+        }
+        if !ha.held.is_empty() {
+            ui.label(RichText::new("Heard, not sent").strong());
+            let mut held: Vec<(String, String, f64)> = ha.held.iter().map(|(k, (d, t))| (k.clone(), d.name.clone(), *t)).collect();
+            held.sort_by(|a, b| b.2.total_cmp(&a.2));
+            for (key, name, _) in held.into_iter().take(50) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&name).small()).on_hover_text(&key);
+                    if ui.small_button("Allow").on_hover_text("Send it to Home Assistant from its next reading").clicked() {
+                        ha.allow(&key);
+                    }
+                    if ui.small_button("Deny").on_hover_text("Never send it").clicked() {
+                        out.extend(ha.deny(&key));
+                    }
+                    for old in ha.relink_candidates(&key, now) {
+                        if ui.small_button(format!("Same as {old}")).on_hover_text("A new ID after a battery change: keep sending it as the device it replaces, with the same entities in Home Assistant").clicked() {
+                            ha.relink(&key, &old);
+                        }
+                    }
+                });
+            }
+        }
+        if !ha.denied.is_empty() {
+            ui.collapsing(format!("Denied ({})", ha.denied.len()), |ui| {
+                for key in ha.denied.clone() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&key).monospace().small());
+                        if ui.small_button("Allow").clicked() {
+                            ha.allow(&key);
+                        }
+                    });
+                }
+            });
+        }
+        link.send(out);
+    }
+}

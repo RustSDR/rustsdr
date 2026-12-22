@@ -133,7 +133,7 @@ impl RxChannelPlugin for Plugin {
                 Box::new(rx)
             }
             Proto::Ble => {
-                // The owner's sensor keys (see `ble`).
+                // The owner's sensor keys and, while devices go to Home Assistant, the install's salt (see `ble`).
                 let mut rx = ble::Rx::new(rate);
                 rx.set_settings(settings)?;
                 Box::new(rx)

@@ -123,6 +123,7 @@ sdr-rig = { path = "../../adapters/rig" }
 sdr-mcp = { path = "../sdr-mcp" }
 sdr-bluetooth = { path = "../../adapters/bluetooth" }
 sdr-wifi = { path = "../../adapters/wifi" }
+sdr-mqtt = { path = "../../adapters/mqtt" }
 sdr-radar = { path = "../sdr-radar" }
 sdr-dev-coherent = { path = "../../plugins/devices/coherent" }
 
