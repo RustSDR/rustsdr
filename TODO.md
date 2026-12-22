@@ -200,7 +200,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] CAT test against `rigctld -m 1` (the Hamlib dummy rig) in CI.
 - [ ] A test with a real panicking plugin.
 - [ ] `ui_render` `stopping_a_tool_gives_the_radio_back` failed once on a busy machine: flaky under load.
-- [ ] Shared code: still per plugin are RS(63,35), RS(44,16) and CRC-12 (DMR), the TETRA K=5 Viterbi and the DAB/DRM/DVB-T Viterbis (sdr-remoteid's `round_1km` rounds to a true 1 km grid, unlike the plugin API's 0.01°, so it stays).
+- [ ] Shared code: still per plugin are RS(63,35), RS(44,16) and CRC-12 (DMR) (sdr-remoteid's `round_1km` rounds to a true 1 km grid, unlike the plugin API's 0.01°, so it stays).
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
 ### Debt: `shortcut:` comments (166 in code)

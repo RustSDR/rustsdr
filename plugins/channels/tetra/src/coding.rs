@@ -78,38 +78,20 @@ pub fn depuncture(type3: &[f32], type2_len: usize) -> Vec<f32> {
 /// Soft-decision Viterbi decode of the rate-1/4 mother code (soft values, positive = 1, 0.0 erasures)
 /// to `type2_len` bits. The 4 tail bits end the encoder in state 0, where the trace-back starts.
 pub fn viterbi(soft: &[f32], type2_len: usize) -> Vec<bool> {
-    const STATES: usize = 16;
-    let mut metric = [f32::NEG_INFINITY; STATES];
-    metric[0] = 0.0;
-    let mut back = vec![[0u8; STATES]; type2_len];
-    for (t, chunk) in soft.as_chunks::<4>().0.iter().take(type2_len).enumerate() {
-        let mut next = [f32::NEG_INFINITY; STATES];
-        let mut nb = [0u8; STATES];
-        for (s, &m) in metric.iter().enumerate() {
-            if m == f32::NEG_INFINITY {
-                continue;
-            }
-            for bit in 0..2 {
-                let reg = (((s << 1) | bit) & 0x1F) as u8;
-                let ns = reg as usize & (STATES - 1);
-                let bm: f32 =
-                    GENERATORS.iter().zip(chunk).map(|(&g, &c)| if parity(reg & g) { c } else { -c }).sum();
-                if m + bm > next[ns] {
-                    next[ns] = m + bm;
-                    nb[ns] = s as u8;
-                }
-            }
-        }
-        metric = next;
-        back[t] = nb;
+    let mut t = sdr_dsp::viterbi::Trellis::newest_low(5, |s, x| {
+        let reg = (s << 1 | x) as u8 & 0x1F;
+        GENERATORS.iter().enumerate().fold(0, |w, (k, &g)| w | (parity(reg & g) as u8) << k)
+    });
+    t.start_at(0);
+    let mut bm = [0f32; 16];
+    for chunk in soft.as_chunks::<4>().0.iter().take(type2_len) {
+        // Positive soft values mean 1 here; the trellis takes positive as 0.
+        sdr_dsp::viterbi::Trellis::branch_metrics(&chunk.map(|c| -c), &mut bm);
+        t.step(&bm);
     }
-    let mut state = 0usize;
-    let mut bits = vec![false; type2_len];
-    for t in (0..type2_len).rev() {
-        bits[t] = state & 1 == 1;
-        state = back[t][state] as usize;
-    }
-    bits
+    let mut bits = Vec::new();
+    t.traceback(0, 0, &mut bits);
+    bits.into_iter().map(|b| b == 1).collect()
 }
 
 /// Block interleaving (§8.2.4.1): type-3 bit i (1-based) goes to position 1 + (a·i mod K).

@@ -218,53 +218,19 @@ impl Protection {
 /// Soft-decision Viterbi decoder for the mother code (positive soft value = bit 0). Starts and ends
 /// in the zero state; returns the information bits (tail removed).
 pub fn viterbi(soft: &[f32]) -> Vec<u8> {
-    let steps = soft.len() / 4;
-    // Expected outputs (as ±1) for each (state, input).
-    let mut exp = [[[0f32; 4]; 2]; 64];
-    for (st, e) in exp.iter_mut().enumerate() {
-        for b in 0..2u8 {
-            let reg = (b << 6) | st as u8;
-            for (k, &p) in POLYS.iter().enumerate() {
-                e[b as usize][k] = 1.0 - 2.0 * parity(reg & p) as f32;
-            }
-        }
+    let mut t = sdr_dsp::viterbi::Trellis::new(7, |st, b| {
+        let reg = (b << 6 | st) as u8;
+        POLYS.iter().enumerate().fold(0, |w, (k, &p)| w | parity(reg & p) << k)
+    });
+    t.start_at(0);
+    let mut bm = [0f32; 16];
+    for s in soft.as_chunks::<4>().0 {
+        sdr_dsp::viterbi::Trellis::branch_metrics(s, &mut bm);
+        t.step(&bm);
     }
-    let mut metric = [f32::NEG_INFINITY; 64];
-    metric[0] = 0.0;
-    let mut decisions = vec![0u64; steps];
-    for (t, d) in decisions.iter_mut().enumerate() {
-        let s = &soft[4 * t..4 * t + 4];
-        let mut next = [f32::NEG_INFINITY; 64];
-        for ns in 0..64usize {
-            // ns = (b << 5) | (st >> 1): the predecessors differ in their lowest bit.
-            let b = ns >> 5;
-            let (p0, p1) = ((ns << 1) & 63, ((ns << 1) & 63) | 1);
-            let bm = |st: usize| {
-                let e = &exp[st][b];
-                metric[st] + e[0] * s[0] + e[1] * s[1] + e[2] * s[2] + e[3] * s[3]
-            };
-            let (m0, m1) = (bm(p0), bm(p1));
-            if m1 > m0 {
-                next[ns] = m1;
-                *d |= 1 << ns;
-            } else {
-                next[ns] = m0;
-            }
-        }
-        // Keep the metrics small.
-        let top = next.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        for (m, n) in metric.iter_mut().zip(next) {
-            *m = n - top;
-        }
-    }
-    let mut st = 0usize;
-    let mut bits = vec![0u8; steps];
-    for t in (0..steps).rev() {
-        bits[t] = (st >> 5) as u8;
-        let low = (decisions[t] >> st) & 1;
-        st = ((st << 1) & 63) | low as usize;
-    }
-    bits.truncate(steps.saturating_sub(6));
+    let mut bits = Vec::new();
+    t.traceback(0, 0, &mut bits);
+    bits.truncate(bits.len().saturating_sub(6));
     bits
 }
 

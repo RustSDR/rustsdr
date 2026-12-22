@@ -81,32 +81,20 @@ pub fn conv_encode(u: &[u8]) -> Vec<u8> {
 
 /// Soft-decision Viterbi for [`conv_encode`], ending in state 0 (tail bits). `soft` > 0 means 0.
 pub fn viterbi(soft: &[f32]) -> Vec<u8> {
-    let n = soft.len() / 2;
-    let mut metric = [f32::NEG_INFINITY; 16];
-    metric[0] = 0.0;
-    let mut from = vec![[0u8; 16]; n];
-    for k in 0..n {
-        let (a, b) = (soft[2 * k], soft[2 * k + 1]);
-        let mut next = [f32::NEG_INFINITY; 16];
-        for s in 0..16u8 {
-            for bit in 0..2u8 {
-                let c0 = bit ^ (s >> 2 & 1) ^ (s >> 3 & 1);
-                let c1 = bit ^ (s & 1) ^ (s >> 2 & 1) ^ (s >> 3 & 1);
-                let m = metric[s as usize] + if c0 == 0 { a } else { -a } + if c1 == 0 { b } else { -b };
-                let ns = ((s << 1 | bit) & 0xF) as usize;
-                if m > next[ns] {
-                    next[ns] = m;
-                    from[k][ns] = s;
-                }
-            }
-        }
-        metric = next;
+    let mut t = sdr_dsp::viterbi::Trellis::newest_low(5, |s, bit| {
+        let (s, bit) = (s as u8, bit as u8);
+        let c0 = bit ^ (s >> 2 & 1) ^ (s >> 3 & 1);
+        let c1 = bit ^ (s & 1) ^ (s >> 2 & 1) ^ (s >> 3 & 1);
+        c0 | c1 << 1
+    });
+    t.start_at(0);
+    let mut bm = [0f32; 4];
+    for pair in soft.as_chunks::<2>().0 {
+        sdr_dsp::viterbi::Trellis::branch_metrics(pair, &mut bm);
+        t.step(&bm);
     }
-    let (mut s, mut out) = (0u8, vec![0; n]);
-    for k in (0..n).rev() {
-        out[k] = s & 1;
-        s = from[k][s as usize];
-    }
+    let mut out = Vec::new();
+    t.traceback(0, 0, &mut out);
     out
 }
 

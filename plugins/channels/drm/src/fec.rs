@@ -247,45 +247,22 @@ pub fn viterbi(soft: &[f32], p: &Punct) -> Option<Vec<u8>> {
     if masks.iter().map(|m| m.count_ones() as usize).sum::<usize>() != soft.len() {
         return None;
     }
-    let words: Vec<u8> = (0..128).map(|i| out_word(i >> 1, i & 1)).collect();
-    let mut metric = [f32::NEG_INFINITY; 64];
-    metric[0] = 0.0;
-    let mut dec = vec![0u64; steps];
+    let mut t = sdr_dsp::viterbi::Trellis::new(7, out_word);
+    t.start_at(0);
     let mut it = soft.iter();
     let mut bm = [0f32; 64];
-    for (step, &m) in masks.iter().enumerate() {
+    for &m in &masks {
         let mut r = [0f32; 6];
         for (b, v) in r.iter_mut().enumerate() {
             if m >> b & 1 == 1 {
                 *v = *it.next()?;
             }
         }
-        for (w, o) in bm.iter_mut().enumerate() {
-            *o = (0..6).map(|b| if w >> b & 1 == 0 { r[b] } else { -r[b] }).sum();
-        }
-        let mut next = [f32::NEG_INFINITY; 64];
-        let mut d = 0u64;
-        for (ns, nm) in next.iter_mut().enumerate() {
-            let x = ns >> 5;
-            let s0 = (ns & 31) << 1;
-            let m0 = metric[s0] + bm[words[2 * s0 + x] as usize];
-            let m1 = metric[s0 | 1] + bm[words[2 * (s0 | 1) + x] as usize];
-            if m1 > m0 {
-                *nm = m1;
-                d |= 1 << ns;
-            } else {
-                *nm = m0;
-            }
-        }
-        dec[step] = d;
-        metric = next;
+        sdr_dsp::viterbi::Trellis::branch_metrics(&r, &mut bm);
+        t.step(&bm);
     }
-    let mut bits = vec![0u8; steps];
-    let mut st = 0usize;
-    for step in (0..steps).rev() {
-        bits[step] = (st >> 5) as u8;
-        st = ((st & 31) << 1) | (dec[step] >> st & 1) as usize;
-    }
+    let mut bits = Vec::new();
+    t.traceback(0, 0, &mut bits);
     bits.truncate(p.info_len());
     Some(bits)
 }

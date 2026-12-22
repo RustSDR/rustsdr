@@ -151,11 +151,7 @@ impl ConvEncoder {
 pub struct Viterbi {
     rate: CodeRate,
     phase: usize,
-    /// Path metrics per state.
-    pm: [f32; 64],
-    decisions: Vec<u64>,
-    /// Branch output index (X << 1 | Y) per (next state, predecessor low bit).
-    out_idx: [[u8; 2]; 64],
+    trellis: sdr_dsp::viterbi::Trellis,
     /// The X soft value while waiting for its Y.
     pending: Option<f32>,
 }
@@ -165,14 +161,12 @@ const CHUNK: usize = 256;
 
 impl Viterbi {
     pub fn new(rate: CodeRate) -> Self {
-        let out_idx = std::array::from_fn(|ns| {
-            std::array::from_fn(|x| {
-                let s = ((ns << 1) & 63) | x;
-                let (a, b) = outputs(((ns >> 5) << 6 | s) as u8);
-                a << 1 | b
-            })
+        // Code word bit 0 is X (G1), bit 1 is Y (G2).
+        let trellis = sdr_dsp::viterbi::Trellis::new(7, |s, x| {
+            let (a, b) = outputs((x << 6 | s) as u8);
+            a | b << 1
         });
-        Self { rate, phase: 0, pm: [0.0; 64], decisions: Vec::new(), out_idx, pending: None }
+        Self { rate, phase: 0, trellis, pending: None }
     }
 
     /// Restart the puncturing pattern (start of an OFDM symbol); path metrics are kept.
@@ -186,7 +180,7 @@ impl Viterbi {
         for &v in soft {
             let pat = self.rate.pattern();
             let (kx, ky) = pat[self.phase];
-            let pair = match (kx, ky, self.pending) {
+            let (sx, sy) = match (kx, ky, self.pending) {
                 (true, true, None) => {
                     self.pending = Some(v);
                     continue;
@@ -198,48 +192,13 @@ impl Viterbi {
             };
             self.pending = None;
             self.phase = (self.phase + 1) % pat.len();
-            self.step(pair);
-            if self.decisions.len() >= TRACEBACK + CHUNK {
-                self.traceback(CHUNK, out);
+            self.trellis.step(&[sx + sy, -sx + sy, sx - sy, -sx - sy]);
+            if self.trellis.pending() >= TRACEBACK + CHUNK {
+                // The oldest CHUNK decided bits, traced back from the best state.
+                let best = self.trellis.best();
+                self.trellis.traceback(best, TRACEBACK, out);
             }
         }
-    }
-
-    fn step(&mut self, (sx, sy): (f32, f32)) {
-        // Metric of each output pair: + for agreeing with the soft value (positive means 0).
-        let bm = [sx + sy, sx - sy, -sx + sy, -sx - sy];
-        let mut next = [0f32; 64];
-        let mut dec = 0u64;
-        for ns in 0..64 {
-            let s0 = (ns << 1) & 63;
-            let m0 = self.pm[s0] + bm[self.out_idx[ns][0] as usize];
-            let m1 = self.pm[s0 | 1] + bm[self.out_idx[ns][1] as usize];
-            if m1 > m0 {
-                next[ns] = m1;
-                dec |= 1 << ns;
-            } else {
-                next[ns] = m0;
-            }
-        }
-        // Keep metrics bounded.
-        let top = next.iter().copied().fold(f32::MIN, f32::max);
-        next.iter_mut().for_each(|m| *m -= top);
-        self.pm = next;
-        self.decisions.push(dec);
-    }
-
-    /// Outputs the oldest `n` decided bits.
-    fn traceback(&mut self, n: usize, out: &mut Vec<u8>) {
-        let mut s = (0..64).max_by(|&a, &b| self.pm[a].total_cmp(&self.pm[b])).unwrap_or(0);
-        let len = self.decisions.len();
-        let mut bits = vec![0u8; len];
-        for t in (0..len).rev() {
-            bits[t] = (s >> 5) as u8;
-            let x = (self.decisions[t] >> s & 1) as usize;
-            s = ((s << 1) & 63) | x;
-        }
-        out.extend_from_slice(&bits[..n]);
-        self.decisions.drain(..n);
     }
 }
 
