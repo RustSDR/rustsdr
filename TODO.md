@@ -212,7 +212,6 @@ Signal path, per sample or block:
 - [ ] Channels at the same offset each mix and decimate the full-rate block (radio + decoder + analyser on one VFO): mix once per offset and decimate once per (offset, factor) in `Session::pump`.
 - [ ] LoRa: the header is demodulated again on every 10 ms call until the payload is in, and sync rescans windows it already did; keep both in the packet state (`lora/src/phy.rs`).
 - [ ] Resampler: a table interpolation per tap per output; precompute a polyphase bank (`sdr-dsp/src/resample.rs`).
-- [ ] `Fir` multiplies by complex taps that are real (low-pass, centred band-pass); keep real taps as `Decimator` does.
 
 ### Debt: `shortcut:` comments (168 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:

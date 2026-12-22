@@ -225,16 +225,19 @@ mod tests {
         let mut r = rng(9);
         let mut u = move || r() as f32 / u32::MAX as f32 - 0.5;
         let x: Vec<Complex32> = (0..20_000).map(|_| Complex32::new(u(), u())).collect();
-        let taps: Vec<Complex32> = crate::lowpass_taps(301, 0.05).into_iter().map(|t| Complex32::new(t, 0.0)).collect();
-        let mut want = x.clone();
-        Fir::new(taps.clone()).process(&mut want);
-        let mut f = FftFilter::new(&taps);
-        let mut got = Vec::new();
-        for c in x.chunks(777) {
-            f.process(c, &mut got);
+        // Real taps (the direct filter's real path) and one-sided complex ones.
+        let real: Vec<Complex32> = crate::lowpass_taps(301, 0.05).into_iter().map(|t| Complex32::new(t, 0.0)).collect();
+        for taps in [real, crate::bandpass_taps(241, 0.0, 0.1)] {
+            let mut want = x.clone();
+            Fir::new(taps.clone()).process(&mut want);
+            let mut f = FftFilter::new(&taps);
+            let mut got = Vec::new();
+            for c in x.chunks(777) {
+                f.process(c, &mut got);
+            }
+            assert!(got.len() > 19_000, "{}", got.len());
+            let err = got.iter().zip(&want).map(|(a, b)| (a - b).norm()).fold(0.0, f32::max);
+            assert!(err < 1e-4, "{err}");
         }
-        assert!(got.len() > 19_000, "{}", got.len());
-        let err = got.iter().zip(&want).map(|(a, b)| (a - b).norm()).fold(0.0, f32::max);
-        assert!(err < 1e-4, "{err}");
     }
 }

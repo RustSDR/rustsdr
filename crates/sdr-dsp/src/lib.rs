@@ -128,12 +128,15 @@ pub fn bandpass_taps(num_taps: usize, low: f64, high: f64) -> Vec<Complex32> {
 /// Complex-tap FIR filter (complex taps allow one-sided passbands for SSB).
 pub struct Fir {
     taps: Vec<Complex32>,
+    /// The taps when all are real (low-pass, centred band-pass): half the multiplications.
+    real: Option<Vec<f32>>,
     history: Vec<Complex32>,
 }
 
 impl Fir {
     pub fn new(taps: Vec<Complex32>) -> Self {
-        Self { history: vec![Complex32::default(); taps.len() - 1], taps }
+        let real = taps.iter().all(|t| t.im == 0.0).then(|| taps.iter().map(|t| t.re).collect());
+        Self { history: vec![Complex32::default(); taps.len() - 1], taps, real }
     }
 
     /// Low-pass with real taps.
@@ -150,7 +153,11 @@ impl Fir {
         let n = self.taps.len();
         self.history.extend_from_slice(buf);
         for (i, out) in buf.iter_mut().enumerate() {
-            *out = self.history[i..i + n].iter().zip(self.taps.iter().rev()).map(|(s, t)| s * t).sum();
+            let x = &self.history[i..i + n];
+            *out = match &self.real {
+                Some(real) => x.iter().zip(real.iter().rev()).map(|(s, t)| s * t).sum(),
+                None => x.iter().zip(self.taps.iter().rev()).map(|(s, t)| s * t).sum(),
+            };
         }
         self.history.drain(..self.history.len() - (n - 1));
     }
