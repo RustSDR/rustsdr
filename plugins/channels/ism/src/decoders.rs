@@ -184,7 +184,6 @@ pub static PROTOCOLS: &[Proto] = &[
     ),
     p("warema", &[(48, 50)], None, Pwm(420, 840), None),
     p("liwin", &[(272, 272)], None, Any, None),
-    p("alecto_v1", &[(74, 74)], None, Ppm(1000, 2000), None),
     p(
         "alecto_v5",
         &[(126, 130), (142, 144)],
@@ -194,8 +193,6 @@ pub static PROTOCOLS: &[Proto] = &[
     ),
     p("alecto_1300", &[(132, 132)], None, Ppm(1050, 2010), None),
     p("alecto_v2", &[(284, 286)], None, Any, None),
-    p("globaltronics", &[(74, 78)], None, Any, None),
-    p("lacrosse_v2", &[(102, 102)], None, Any, None),
     p(
         "lacrosse_v3",
         &[
@@ -211,12 +208,10 @@ pub static PROTOCOLS: &[Proto] = &[
         Any,
         None,
     ),
-    p("lacrosse_v4b", &[(82, 82), (88, 90)], None, Any, None),
     p("upm_esic", &[(46, 58)], None, Any, None),
     p("mebus", &[(58, 58)], None, Any, None),
     p("auriol", &[(66, 66)], None, Any, None),
     p("auriol_v3", &[(82, 82)], None, Any, None),
-    p("eurochron", &[(148, 150)], None, Any, None),
     p("tfa", &[(136, 136)], None, Any, None),
     p(
         "wh3",
@@ -225,11 +220,7 @@ pub static PROTOCOLS: &[Proto] = &[
         Any,
         None,
     ),
-    p("wh5029", &[(192, 192)], None, Any, None),
-    p("acurite", &[(176, 292)], None, Any, None),
     p("acurite_v2", &[(122, 124)], None, Any, None),
-    p("acurite_v3", &[(82, 82)], None, Any, None),
-    p("acurite_899", &[(272, 272)], None, Any, None),
     p("inovalley", &[(86, 86)], None, Any, None),
     p("marimex", &[(76, 76)], None, Any, None),
     p("krippl", &[(90, 90)], None, Pwm(300, 600), None),
@@ -238,11 +229,7 @@ pub static PROTOCOLS: &[Proto] = &[
     p("biltema", &[(44, 44)], None, Ppm(630, 2100), None),
     p("wt0122", &[(98, 100)], None, Any, None),
     p("firstline", &[(50, 50)], None, Ppm(2115, 3750), None),
-    p("rftech", &[(50, 50)], None, Ppm(1980, 3990), None),
     p("bl999", &[(74, 74)], None, Any, None),
-    p("sl109", &[(78, 78)], None, Any, None),
-    p("ft004", &[(92, 94)], None, Any, None),
-    p("f007", &[(98, 98), (280, 321)], None, Pwm(300, 600), None),
     p("rfxmeter", &[(98, 100)], None, Any, None),
     p("revolt", &[(210, 210)], None, Any, None),
     p("beurer", &[(168, 178)], None, Pwm(500, 840), None),
@@ -261,7 +248,7 @@ fn enabled(x: &Proto, disabled: &[String]) -> bool {
 
 /// These protocols, the weather sensors, then the tyre sensors.
 fn all() -> impl Iterator<Item = &'static Proto> {
-    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS)
+    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS).chain(crate::weather_b::PROTOCOLS)
 }
 
 /// Every protocol name `protocols_disabled` can hold, in routing order.

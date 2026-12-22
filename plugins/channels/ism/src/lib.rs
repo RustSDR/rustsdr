@@ -19,6 +19,7 @@ pub mod remotes;
 pub mod tpms;
 pub mod weather;
 pub mod weather_a;
+pub mod weather_b;
 pub mod weather_fsk;
 
 use frontend::{Burst, FrontEnd};
