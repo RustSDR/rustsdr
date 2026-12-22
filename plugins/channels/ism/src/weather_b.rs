@@ -445,8 +445,11 @@ fn acurite_txr(p: &[u32], rain: bool) -> Option<Decoded> {
             0x25..=0x27 => 10,
             _ => return None,
         };
+        if n < len {
+            return None;
+        }
         let par = b[2..len - 1].iter().fold(0, |a, x| a ^ x).count_ones() % 2;
-        if n < len || sum(&b[..len - 1]) != b[len - 1] || (ty != 0x20 && par != 0) {
+        if sum(&b[..len - 1]) != b[len - 1] || (ty != 0x20 && par != 0) {
             return None;
         }
         acurite_msg(&b, ty)

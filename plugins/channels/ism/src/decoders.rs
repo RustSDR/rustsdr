@@ -135,6 +135,7 @@ pub static PROTOCOLS: &[Proto] = &[
     p("pt2262", &[(50, 50)], None, Pwm(350, 1050), Some(pt2262)),
     p("ev1527", &[(50, 50)], None, Pwm(350, 1050), Some(ev1527)),
     p("ht6p20", &[(58, 58)], None, Any, Some(ht6p20)),
+    p("novy_hood", &[(26, 26), (38, 38)], None, Any, Some(crate::gates::novy)),
     p("bosch", &[(38, 38)], None, Any, Some(bosch)),
     // Identify only (see the shortcut note at the top).
     p("homeeasy_eu", &[(116, 116), (130, 130)], None, Any, None),
@@ -243,7 +244,7 @@ fn enabled(x: &Proto, disabled: &[String]) -> bool {
 
 /// These protocols, the weather sensors, then the tyre sensors.
 fn all() -> impl Iterator<Item = &'static Proto> {
-    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS).chain(crate::weather_b::PROTOCOLS).chain(crate::heating::PROTOCOLS).chain(crate::energy::PROTOCOLS).chain(crate::weather_c::PROTOCOLS).chain(crate::sensors::PROTOCOLS).chain(crate::meters::PROTOCOLS).chain(crate::remotes_b::PROTOCOLS).chain(crate::weather_d::PROTOCOLS).chain(crate::sensors_b::PROTOCOLS).chain(crate::carkeys::PROTOCOLS)
+    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS).chain(crate::weather_b::PROTOCOLS).chain(crate::heating::PROTOCOLS).chain(crate::energy::PROTOCOLS).chain(crate::weather_c::PROTOCOLS).chain(crate::sensors::PROTOCOLS).chain(crate::meters::PROTOCOLS).chain(crate::remotes_b::PROTOCOLS).chain(crate::weather_d::PROTOCOLS).chain(crate::sensors_b::PROTOCOLS).chain(crate::carkeys::PROTOCOLS).chain(crate::gates::PROTOCOLS)
 }
 
 /// Every protocol name `protocols_disabled` can hold, in routing order.

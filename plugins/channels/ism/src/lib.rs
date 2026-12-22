@@ -17,6 +17,7 @@ pub mod decoders;
 pub mod energy;
 pub mod frontend;
 pub mod fsk;
+pub mod gates;
 pub mod heating;
 pub mod meters;
 pub mod remotes;

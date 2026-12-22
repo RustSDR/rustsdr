@@ -37,6 +37,10 @@ RustSDR reads the full readings of the most common European weather sensors: tem
 
 Each frame must pass its checksum, or come several times the same, before it is shown. Many sensors pick a new ID when their batteries are changed; the ID tells your sensors apart, nothing more.
 
+## Gates, garages, doorbells and pagers
+
+RustSDR also reads many gate and garage remotes (CAME, Nice, FAAC, Hörmann, Marantec, Chamberlain, Linear, Kinggates and more), Magellan alarm sensors, restaurant pagers (restaurant and pager number), Novy cooker hoods, Harbor Breeze fans, Pilota Casa sockets, Honeywell string lights and the Wendox W6726 thermometer. Fixed-code remotes show their code; rolling-code remotes show only their fixed serial number and the button, never the changing part. Nice FLOR-S, Hörmann BiSecur, StarLine and Security+ 2.0 are encrypted and shown by name only.
+
 ## Tyre sensors (TPMS)
 
 Every car sold in the EU since 2014 has a pressure sensor in each tyre valve, sending pressure, temperature and a few status bits on 433.92 MHz (315 MHz in the US) about once a minute while the car moves. RustSDR decodes about 30 kinds (VDO/Continental as used by Citroën, Peugeot, Hyundai, Renault, Ford and Mazda; Toyota, Kia, BMW, Porsche, Schrader, and several aftermarket kits) and shows each as "Tyre sensor · 230 kPa · 21 °C". A sensor's ID never changes and could be used to follow a car, so RustSDR never shows, logs or stores it: you see only a short code made from it with a random key that is new each time the receiver starts. The four wheels of one car can be told apart during a session, but the codes mean nothing in the next one, and no pulse pattern is kept for these transmissions.

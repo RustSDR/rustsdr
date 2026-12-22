@@ -15,7 +15,7 @@ use serde_json::json;
 pub static PROTOCOLS: &[Proto] = &[
     p(
         "rts",
-        &[(60, 140), (290, 290), (511, 511)],
+        &[(60, 200), (290, 290), (511, 511)],
         None,
         Any,
         Some(rts),
@@ -57,7 +57,8 @@ fn bytes_from(l: &[bool], at: usize) -> Vec<u8> {
 /// Somfy RTS, 433.42 MHz: 604 µs half-bits; hardware sync (4 T mark, 4 T gap, repeated), a
 /// software sync mark of ≈ 8 T and a T gap, then 56 Manchester bits (gap→mark = 1). Each byte is
 /// XORed with the byte sent before it. Plain bytes: key, command (high nibble) and check (low),
-/// rolling counter 2, address 3 (little endian). The nibbles of all 7 XOR to 0.
+/// rolling counter 2, address 3 (little endian). The nibbles of all 7 XOR to 0. Somfy Telis remotes
+/// send this frame; Keytis remotes add 24 bits after it, which are not read.
 fn rts(p: &[u32]) -> Option<Decoded> {
     const CMD: [&str; 11] = [
         "0",
@@ -422,6 +423,35 @@ mod tests {
         let mut p = pulses(&l, 604);
         *p.last_mut().unwrap() = END;
         p
+    }
+
+    /// `rts_frame` with more bytes after the 7 (Somfy Keytis sends 10).
+    fn rts_frame_ext(b: [u8; 7], more: &[u8]) -> Vec<u32> {
+        let mut x = b;
+        x[1] &= 0xF0;
+        let c = x.iter().fold(0, |a, &v| a ^ v);
+        x[1] |= (c >> 4) ^ (c & 0xF);
+        for k in 1..7 {
+            x[k] ^= x[k - 1];
+        }
+        let mut l = [true, true, true, true, false, false, false, false].repeat(7);
+        l.extend([true; 8]);
+        l.push(false);
+        for v in bits(&[&x[..], more].concat()) {
+            l.extend([!v, v]);
+        }
+        l.push(false);
+        let mut p = pulses(&l, 604);
+        *p.last_mut().unwrap() = END;
+        p
+    }
+
+    #[test]
+    fn keytis_80_bit_frames_read_as_rts() {
+        // Somfy Keytis sends 24 more bits after the 56-bit RTS frame (> 140 pulses); the RTS part decodes.
+        let p = rts_frame_ext([0xA7, 0x40, 0x00, 0x2A, 0x2A, 0x60, 0x1A], &[0x5A, 0xC3, 0x0F]);
+        assert!(p.len() > 140);
+        assert_eq!(fields(&dec(&p).unwrap()), ("rts", "1A602A", None, Some("DOWN")));
     }
 
     #[test]
