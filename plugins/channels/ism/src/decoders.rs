@@ -11,7 +11,7 @@
 //! R546, EMW100, Velleman, Novatys, Steffen, Livolo, RTS,
 //! Brel, Bofu, HRC, Koch, Kingpin, Forest, DIYA, Gaposa, Warema, Oregon v1/OWL, Alecto
 //! V1/V2/V4/V5/1300, LaCrosse V2/V3/V4b, UPM, Mebus, the older Auriol models, Eurochron, the TFA
-//! models not in [`weather`], FineOffset WH2/WH3/WH5029, Acurite, InoValley, Marimex, Krippl, Tunex,
+//! models not in [`weather`], FineOffset WH3/WH5029, Acurite, InoValley, Marimex, Krippl, Tunex,
 //! Biowin, Biltema, WT0122, Firstline, RFTech, BL999, SL109, FT004, F007, RFXmeter, Revolt, Beurer,
 //! X2D, and smoke/doorbell/PIR models with no stated frame. Add
 //! each when its frame is known (ideally from a capture). Weather sensors are in [`weather`].
@@ -220,7 +220,6 @@ pub static PROTOCOLS: &[Proto] = &[
     p("auriol_v3", &[(82, 82)], None, Any, None),
     p("eurochron", &[(148, 150)], None, Any, None),
     p("tfa", &[(136, 136)], None, Any, None),
-    p("fineoffset", &[(100, 100), (112, 112)], None, Any, None),
     p(
         "wh3",
         &[(108, 108), (112, 112), (118, 118)],
@@ -264,7 +263,7 @@ fn enabled(x: &Proto, disabled: &[String]) -> bool {
 
 /// These protocols, the weather sensors, then the tyre sensors.
 fn all() -> impl Iterator<Item = &'static Proto> {
-    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS)
+    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS)
 }
 
 /// Every protocol name `protocols_disabled` can hold, in routing order.
@@ -643,7 +642,8 @@ fn conrad_pool(p: &[u32]) -> Option<Decoded> {
 fn alecto_v3(p: &[u32]) -> Option<Decoded> {
     let marks: Vec<u32> = p.iter().step_by(2).copied().collect();
     let (lo, hi) = (*marks.iter().min()?, *marks.iter().max()?);
-    if hi < lo * 3 / 2 || hi > 3000 {
+    // 47 bits (7-bit preamble) is a Fine Offset WH5, whose temperature is offset, not signed: see `weather_a`.
+    if hi < lo * 3 / 2 || hi > 3000 || marks.len() == 47 {
         return None;
     }
     let thr = (lo + hi) / 2;

@@ -25,7 +25,7 @@
 use crate::decoders::{Decoded, Proto, Timing::*, crc8, p};
 use serde_json::{Value, json};
 
-type Row = Vec<bool>;
+pub(crate) type Row = Vec<bool>;
 
 /// Accepts any burst long enough to hold a frame; the decoders do the rest.
 pub(crate) const ANY: &[(usize, usize)] = &[(20, 1024)];
@@ -59,12 +59,12 @@ pub static PROTOCOLS: &[Proto] = &[
 // Slicers: pulse train (µs: mark, gap, …, closing gap) → rows of bits
 
 /// FSK NRZ at about `t` µs a bit, in both polarities (which tone is the mark is not known).
-fn nrz(p: &[u32], t: f64) -> Vec<Row> {
+pub(crate) fn nrz(p: &[u32], t: f64) -> Vec<Row> {
     [false, true].into_iter().filter_map(|inv| crate::tpms::line(p, t, inv)).collect()
 }
 
 /// OOK PPM: a gap near `short` is 0, near `long` is 1; any other gap ends the row.
-fn ppm(p: &[u32], short: u32, long: u32) -> Vec<Row> {
+pub(crate) fn ppm(p: &[u32], short: u32, long: u32) -> Vec<Row> {
     let mid = (short + long) / 2;
     let mut rows = vec![Row::new()];
     for &g in p.iter().skip(1).step_by(2) {
@@ -80,7 +80,7 @@ fn ppm(p: &[u32], short: u32, long: u32) -> Vec<Row> {
 
 /// OOK PWM: a mark near `short` is 1, near `long` is 0; a mark near `sync`, any other mark or a
 /// gap over `gap_limit` ends the row.
-fn pwm(p: &[u32], short: u32, long: u32, sync: u32, gap_limit: u32) -> Vec<Row> {
+pub(crate) fn pwm(p: &[u32], short: u32, long: u32, sync: u32, gap_limit: u32) -> Vec<Row> {
     let mid = (short + long) / 2;
     let mut rows = vec![Row::new()];
     for &[m, g] in p.as_chunks::<2>().0 {
@@ -101,7 +101,7 @@ fn pwm(p: &[u32], short: u32, long: u32, sync: u32, gap_limit: u32) -> Vec<Row> 
 
 /// OOK Manchester with an implied leading 0 (rtl_433's zero-bit slicer): an edge more than 1.5
 /// half-bits after the last data edge is data, falling = 1, rising = 0; a gap over `reset` ends the row.
-fn mc_zerobit(p: &[u32], short: u32, reset: u32) -> Vec<Row> {
+pub(crate) fn mc_zerobit(p: &[u32], short: u32, reset: u32) -> Vec<Row> {
     let (lim, mut rows, mut row, mut since) = (short * 3 / 2, Vec::new(), vec![false], 0);
     for c in p.as_chunks::<2>().0 {
         if c[0] + since > lim {
@@ -154,24 +154,24 @@ fn dmc(p: &[u32], short: u32, long: u32, tol: u32, reset: u32) -> Vec<Row> {
 // Bit helpers (rtl_433's bitbuffer and bit_util)
 
 /// `n` bytes from bit `at`, MSB first; bits past the row's end read as 0.
-fn take(row: &[bool], at: usize, n: usize) -> Vec<u8> {
+pub(crate) fn take(row: &[bool], at: usize, n: usize) -> Vec<u8> {
     (0..n)
         .map(|k| (0..8).fold(0u8, |a, i| a << 1 | row.get(at + 8 * k + i).copied().unwrap_or(false) as u8))
         .collect()
 }
 
 /// The bit position just after the first match of the first `bits` bits of `pat`.
-fn after(row: &[bool], pat: &[u8], bits: usize) -> Option<usize> {
+pub(crate) fn after(row: &[bool], pat: &[u8], bits: usize) -> Option<usize> {
     let want: Row = (0..bits).map(|i| pat[i / 8] >> (7 - i % 8) & 1 == 1).collect();
     row.windows(bits).position(|w| w == want.as_slice()).map(|i| i + bits)
 }
 
 /// The first row of at least `min_bits` bits that occurs at least `n` times.
-fn repeated(rows: &[Row], n: usize, min_bits: usize) -> Option<&Row> {
+pub(crate) fn repeated(rows: &[Row], n: usize, min_bits: usize) -> Option<&Row> {
     rows.iter().find(|r| r.len() >= min_bits && rows.iter().filter(|x| x == r).count() >= n)
 }
 
-fn crc8i(data: &[u8], poly: u8, init: u8) -> u8 {
+pub(crate) fn crc8i(data: &[u8], poly: u8, init: u8) -> u8 {
     let mut b = data.to_vec();
     if let Some(x) = b.first_mut() {
         *x ^= init;
@@ -179,11 +179,11 @@ fn crc8i(data: &[u8], poly: u8, init: u8) -> u8 {
     crc8(&b, poly)
 }
 
-fn sum(data: &[u8]) -> u8 {
+pub(crate) fn sum(data: &[u8]) -> u8 {
     data.iter().fold(0u8, |a, &x| a.wrapping_add(x))
 }
 
-fn nibble_sum(data: &[u8]) -> u32 {
+pub(crate) fn nibble_sum(data: &[u8]) -> u32 {
     data.iter().map(|&x| (x >> 4) as u32 + (x & 0xF) as u32).sum()
 }
 
@@ -202,7 +202,7 @@ fn lfsr16(data: &[u8], gen_: u16, mut key: u16) -> u16 {
 }
 
 /// rtl_433's `lfsr_digest8_reflect`: bytes last to first, bits LSB first, key shifts left.
-fn lfsr8_reflect(data: &[u8], gen_: u8, mut key: u8) -> u8 {
+pub(crate) fn lfsr8_reflect(data: &[u8], gen_: u8, mut key: u8) -> u8 {
     let mut s = 0;
     for &d in data.iter().rev() {
         for i in 0..8 {
@@ -215,17 +215,17 @@ fn lfsr8_reflect(data: &[u8], gen_: u8, mut key: u8) -> u8 {
     s
 }
 
-fn bcd(b: u8) -> i32 {
+pub(crate) fn bcd(b: u8) -> i32 {
     (b >> 4) as i32 * 10 + (b & 0xF) as i32
 }
 
 /// Tenths, rounded as shown.
-fn r1(x: f64) -> Value {
+pub(crate) fn r1(x: f64) -> Value {
     json!((x * 10.0).round() / 10.0)
 }
 
 /// A decode with the readings every weather sensor has.
-fn out(proto: &'static str, id: String, temp: Option<f64>, hum: Option<i32>, battery_low: Option<bool>) -> Decoded {
+pub(crate) fn out(proto: &'static str, id: String, temp: Option<f64>, hum: Option<i32>, battery_low: Option<bool>) -> Decoded {
     let mut d = Decoded::new(proto, id);
     if let Some(t) = temp {
         d = d.value("temperature_c", r1(t));
@@ -239,7 +239,7 @@ fn out(proto: &'static str, id: String, temp: Option<f64>, hum: Option<i32>, bat
     d
 }
 
-fn wind(d: Decoded, avg: Option<f64>, max: Option<f64>, dir: Option<f64>) -> Decoded {
+pub(crate) fn wind(d: Decoded, avg: Option<f64>, max: Option<f64>, dir: Option<f64>) -> Decoded {
     let mut d = d;
     for (k, v) in [("wind_avg_m_s", avg), ("wind_max_m_s", max), ("wind_dir_deg", dir)] {
         if let Some(v) = v {
@@ -753,7 +753,7 @@ fn rows36(rows: &[Row], n: usize, max_bits: usize) -> Option<Vec<u8>> {
     Some(take(r, 0, 5))
 }
 
-fn temp12(b: &[u8]) -> f64 {
+pub(crate) fn temp12(b: &[u8]) -> f64 {
     (((b[1] as i16) << 12 | (b[2] as i16) << 4) >> 4) as f64 / 10.0
 }
 

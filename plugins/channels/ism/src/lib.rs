@@ -16,6 +16,7 @@ pub mod fsk;
 pub mod remotes;
 pub mod tpms;
 pub mod weather;
+pub mod weather_a;
 
 use frontend::{Burst, FrontEnd};
 use sdr_core::{Complex32, Error, PluginEvent, Result};
