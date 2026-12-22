@@ -584,6 +584,10 @@ fn fineoffset_wh1050(p: &[u32]) -> Option<Decoded> {
 }
 
 fn wh1050_msg(b: &[u8], fsk: bool) -> Option<Decoded> {
+    // A WH55 leak sensor's frame (family 0x55, same length and CRC) whose ID byte is no humidity.
+    if fsk && b[0] == 0x55 && b[3] > 100 {
+        return None;
+    }
     let id = format!("{:02X}", b[0] << 4 | b[1] >> 4);
     let low = b[1] & 4 != 0;
     match b[0] >> 4 {

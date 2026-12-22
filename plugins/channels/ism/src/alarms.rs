@@ -1044,6 +1044,12 @@ mod tests {
         let mut bad = b;
         bad[10] ^= 0x10;
         assert!(fineoffset_wh55(&fsk(&bad, 60)).is_none());
+        // An ID byte above 100 cannot be the weather station's humidity: the leak sensor wins.
+        let mut f = vec![0x55, 0x30, 0xCF, 0xC5, 0x04, 0x02, 0x89, 0xBE];
+        f.push(crc8(&f, 0x31));
+        let b = [&hexb("aa aa aa 2d d4")[..], &f, &hexb("a4 20 10")].concat();
+        let d = dec(&fsk(&b, 60)).unwrap();
+        assert_eq!((d.protocol, d.id.as_str()), ("fineoffset_wh55", "0CFC5"));
     }
 
     #[test]
