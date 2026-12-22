@@ -183,7 +183,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 
 - [ ] macOS signing and notarisation (builds ship unsigned; right-click › Open).
 - [ ] Windows code signing (SmartScreen warning); Windows packaging not yet verified.
-- [ ] Linux packages: AppImage or .deb with the udev rule; Snap/Flatpak.
+- [ ] Linux packages beyond the .deb: Snap/Flatpak.
 - [ ] Dependency majors to upgrade later: see `cargo outdated`.
 - [ ] Ports: Android (SDR++, SDRangel), BSD (SDR++).
 

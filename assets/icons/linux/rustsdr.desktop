@@ -2,7 +2,7 @@
 Type=Application
 Name=RustSDR
 Comment=Receive-only software-defined radio
-Exec=sdr-app
+Exec=rustsdr-gui
 Icon=rustsdr
 Terminal=false
 Categories=HamRadio;AudioVideo;Science;

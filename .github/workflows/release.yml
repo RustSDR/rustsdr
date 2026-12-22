@@ -97,10 +97,16 @@ jobs:
           Run rustsdr-node as a service (e.g. on a Raspberry Pi): ./install.sh from this folder.
           EOF
           tar czf "$d.tar.gz" "$d"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+      - run: cargo deb -p sdr-app --no-build --output "RustSDR-${{ github.ref_name }}-linux-${{ matrix.arch }}.deb"
       - uses: actions/upload-artifact@v4
         with:
           name: RustSDR-linux-${{ matrix.arch }}
-          path: RustSDR-*.tar.gz
+          path: |
+            RustSDR-*.tar.gz
+            RustSDR-*.deb
 
   web:
     uses: ./.github/workflows/pages.yml
@@ -126,5 +132,5 @@ jobs:
 
             - **macOS** (`aarch64` = Apple silicon, `x86_64` = Intel): unzip, then run `xattr -dr com.apple.quarantine` on the unzipped folder, or open RustSDR.app once and click **Open Anyway** in System Settings > Privacy & Security.
             - **Windows**: unzip and start RustSDR.exe; at the SmartScreen warning click **More info**, then **Run anyway**. USB radios need the WinUSB driver, installed once with [Zadig](https://zadig.akeo.ie).
-            - **Linux** (`x86_64`, `aarch64` for a Raspberry Pi 4/5 with a 64-bit OS): `tar xzf` and run `./rustsdr-gui`; README-linux.txt has the udev rule and the node service.
+            - **Linux** (`x86_64`, `aarch64` for a Raspberry Pi 4/5 with a 64-bit OS): `sudo apt install ./RustSDR-*-linux-<arch>.deb` (app in the menu, udev rule included; replug the radio), or `tar xzf` and run `./rustsdr-gui`; README-linux.txt has the udev rule and the node service.
             - **Browser**: https://rustsdr.github.io/rustsdr/ (USB radios need Chrome or Edge, for WebUSB).

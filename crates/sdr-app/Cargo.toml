@@ -7,6 +7,32 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 
+# The Linux .deb (`cargo deb -p sdr-app --no-build` after building sdr-app, sdr-server and sdr-node).
+[package.metadata.deb]
+name = "rustsdr"
+maintainer = "RustSDR"
+copyright = "RustSDR contributors"
+license-file = ["../../LICENSE", "0"]
+extended-description = "Receive-only software-defined radio: the desktop app (rustsdr-gui), the rustsdr command line and web receiver, and rustsdr-node."
+section = "hamradio"
+depends = "$auto"
+assets = [
+    ["target/release/sdr-app", "usr/bin/rustsdr-gui", "755"],
+    ["target/release/rustsdr", "usr/bin/", "755"],
+    ["target/release/rustsdr-node", "usr/bin/", "755"],
+    ["../../assets/icons/linux/rustsdr.desktop", "usr/share/applications/", "644"],
+    ["../../assets/icons/linux/hicolor/16x16/apps/rustsdr.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
+    ["../../assets/icons/linux/hicolor/24x24/apps/rustsdr.png", "usr/share/icons/hicolor/24x24/apps/", "644"],
+    ["../../assets/icons/linux/hicolor/32x32/apps/rustsdr.png", "usr/share/icons/hicolor/32x32/apps/", "644"],
+    ["../../assets/icons/linux/hicolor/48x48/apps/rustsdr.png", "usr/share/icons/hicolor/48x48/apps/", "644"],
+    ["../../assets/icons/linux/hicolor/64x64/apps/rustsdr.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
+    ["../../assets/icons/linux/hicolor/128x128/apps/rustsdr.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+    ["../../assets/icons/linux/hicolor/256x256/apps/rustsdr.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["../../assets/icons/linux/hicolor/512x512/apps/rustsdr.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+    ["../../assets/icons/linux/hicolor/scalable/apps/rustsdr.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../scripts/pi/99-rustsdr.rules", "lib/udev/rules.d/", "644"],
+]
+
 [dependencies]
 sdr-remoteid = { path = "../sdr-remoteid" }
 sdr-core.workspace = true
