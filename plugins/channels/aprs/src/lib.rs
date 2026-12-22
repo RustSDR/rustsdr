@@ -1,7 +1,7 @@
 //! APRS decoder: FM → AFSK 1200 baud (Bell 202: mark 1200 Hz = 1, space 2200 Hz = 0) → NRZI →
 //! HDLC (flags, bit stuffing, CRC-16/X.25) → AX.25 UI frame → APRS packet.
-//! Written from the public Bell 202, AX.25 2.2 and APRS 1.0.1 specifications.
-//! Emits `aprs` events: [`Packet`].
+//! Written from the public Bell 202, AX.25 2.2 and APRS 1.0.1 specifications and the APRS 1.2
+//! addenda (weather, telemetry). Emits `aprs` events: [`Packet`].
 
 use num_complex::Complex32;
 use sdr_core::{Error, PluginEvent, Result};
@@ -11,6 +11,7 @@ use sdr_dsp::packet::{HdlcDeframer, Nrzi, ToneDiscriminator, ZeroCrossingClock};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::f32::consts::TAU;
 
 pub fn register(reg: &mut Registry) {
@@ -53,6 +54,48 @@ pub struct Packet {
     pub status: Option<String>,
     /// What kind of packet: position, mic-e, message, status, object, weather, telemetry, other.
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<Weather>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<Telemetry>,
+}
+
+/// A weather report (APRS 1.0.1 ch. 12), converted to metric; fields the station left out are `None`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Weather {
+    pub wind_dir_deg: Option<f64>,
+    /// Sustained (1 minute) wind speed.
+    pub wind_ms: Option<f64>,
+    /// Peak gust in the last 5 minutes.
+    pub gust_ms: Option<f64>,
+    pub temp_c: Option<f64>,
+    pub rain_1h_mm: Option<f64>,
+    pub rain_24h_mm: Option<f64>,
+    pub rain_midnight_mm: Option<f64>,
+    pub humidity_pct: Option<f64>,
+    pub pressure_hpa: Option<f64>,
+    pub luminosity_wm2: Option<f64>,
+    /// Snowfall in the last 24 hours.
+    pub snow_24h_cm: Option<f64>,
+}
+
+/// A telemetry report (APRS 1.0.1 ch. 13): `T#seq,a1,…,a5,bbbbbbbb`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Telemetry {
+    pub seq: String,
+    /// The analog channels, scaled with the station's EQNS when heard (the raw values otherwise).
+    pub analog: Vec<Option<f64>>,
+    /// The digital bits as sent, "01101001".
+    pub digital: String,
+    /// From the station's PARM and UNIT messages when heard: 5 analog then 8 digital channels.
+    pub names: Vec<String>,
+    pub units: Vec<String>,
+    /// Names of the digital channels that are on (bit equal to its BITS sense).
+    pub on: Vec<String>,
+    /// Project title from BITS.
+    pub title: String,
 }
 
 struct AprsPlugin;
@@ -207,8 +250,17 @@ fn parse_info(p: &mut Packet, info: &[u8], dest: &str) {
             p.kind = "object".into();
             p.comment = format!("{}: {}", body[..9].trim(), p.comment);
         }
-        b'_' => p.kind = "weather".into(),
-        b'T' => p.kind = "telemetry".into(),
+        b'_' => {
+            // MMDDHHMM time stamp, then the fields.
+            let mut w = Weather::default();
+            p.comment = weather_fields(&mut w, body.get(8..).unwrap_or("")).trim().to_string();
+            p.weather = Some(w);
+            p.kind = "weather".into();
+        }
+        b'T' => {
+            p.kind = "telemetry".into();
+            p.telemetry = telemetry(p, body);
+        }
         _ => {}
     }
 }
@@ -228,6 +280,17 @@ fn position(p: &mut Packet, s: &str) {
             p.symbol = Some((b[0] as char, b[9] as char));
             p.comment = s.get(13..).unwrap_or("").trim().to_string();
             p.kind = "position".into();
+            if b[9] == b'_' {
+                // [U] The spec puts the wind in the course/speed bytes but gives no unit; read as knots.
+                let mut w = Weather::default();
+                if (b'!'..=b'z').contains(&b[10]) {
+                    w.wind_dir_deg = Some((b[10] - 33) as f64 * 4.0);
+                    w.wind_ms = Some((1.08f64.powi(b[11] as i32 - 33) - 1.0) * 0.514_444);
+                }
+                p.comment = weather_fields(&mut w, s.get(13..).unwrap_or("")).trim().to_string();
+                p.weather = Some(w);
+                p.kind = "weather".into();
+            }
         }
         return;
     }
@@ -242,6 +305,145 @@ fn position(p: &mut Packet, s: &str) {
         p.symbol = Some((b[8] as char, b[18] as char));
         p.comment = s.get(19..).unwrap_or("").trim().to_string();
         p.kind = "position".into();
+        // Weather station symbol: wind "DDD/SSS" (degrees / mph), then the weather fields.
+        if b[18] == b'_' {
+            let mut rest = s.get(19..).unwrap_or("");
+            let mut w = Weather::default();
+            if let Some((d, sp)) = rest.get(..7).and_then(|x| x.split_once('/')) {
+                w.wind_dir_deg = d.parse().ok();
+                w.wind_ms = sp.parse::<f64>().ok().map(|v| v * MPH);
+                rest = &rest[7..];
+            }
+            p.comment = weather_fields(&mut w, rest).trim().to_string();
+            p.weather = Some(w);
+            p.kind = "weather".into();
+        }
+    }
+}
+
+const MPH: f64 = 0.447_04;
+/// Millimetres in a hundredth of an inch.
+const IN100: f64 = 0.254;
+
+/// Reads weather fields ("c220s004g005t077r000p000P000h50b09900…") from the start of `s` into `w`,
+/// converting to metric; returns the rest (the comment). Dots or spaces stand for no value.
+fn weather_fields<'a>(w: &mut Weather, mut s: &'a str) -> &'a str {
+    let mut prev = ' ';
+    while let Some(c) = s.chars().next() {
+        let n = match c {
+            'h' => 2,
+            'b' => 5,
+            'c' | 's' | 'g' | 't' | 'r' | 'p' | 'P' | 'L' | 'l' | '#' => 3,
+            _ => break,
+        };
+        let Some(f) = s.get(1..1 + n).filter(|f| f.bytes().all(|b| b.is_ascii_digit() || b" -.".contains(&b))) else {
+            break;
+        };
+        let v = f.parse::<f64>().ok();
+        match c {
+            'c' => w.wind_dir_deg = v,
+            // `s` right after `c` is the wind speed (positionless report); elsewhere it is snow.
+            's' if prev == 'c' => w.wind_ms = v.map(|x| x * MPH),
+            's' => w.snow_24h_cm = v.map(|x| x * 2.54),
+            'g' => w.gust_ms = v.map(|x| x * MPH),
+            't' => w.temp_c = v.map(|f| (f - 32.0) * 5.0 / 9.0),
+            'r' => w.rain_1h_mm = v.map(|x| x * IN100),
+            'p' => w.rain_24h_mm = v.map(|x| x * IN100),
+            'P' => w.rain_midnight_mm = v.map(|x| x * IN100),
+            'h' => w.humidity_pct = v.map(|x| if x == 0.0 { 100.0 } else { x }),
+            'b' => w.pressure_hpa = v.map(|x| x / 10.0),
+            'L' => w.luminosity_wm2 = v,
+            'l' => w.luminosity_wm2 = v.map(|x| x + 1000.0),
+            _ => {} // '#': raw rain counter
+        }
+        prev = c;
+        s = &s[1 + n..];
+    }
+    s
+}
+
+/// `#005,199,000,255,073,123,01101001comment` (or `#MIC…`); APRS 1.2 allows decimals and fewer channels.
+fn telemetry(p: &mut Packet, body: &str) -> Option<Telemetry> {
+    let s = body.strip_prefix('#')?;
+    let (seq, rest) = match s.strip_prefix("MIC") {
+        Some(r) => ("MIC", r.strip_prefix(',').unwrap_or(r)),
+        None => s.split_once(',')?,
+    };
+    let mut t = Telemetry {
+        seq: seq.to_string(),
+        ..Default::default()
+    };
+    let mut parts = rest.splitn(6, ',');
+    for _ in 0..5 {
+        let Some(a) = parts.next() else { break };
+        t.analog.push(a.trim().parse().ok());
+    }
+    if let Some(d) = parts.next() {
+        let n = d.bytes().take(8).take_while(|b| matches!(b, b'0' | b'1')).count();
+        t.digital = d[..n].to_string();
+        p.comment = d[n..].trim().to_string();
+    }
+    Some(t)
+}
+
+/// Telemetry definitions per station, from the PARM / UNIT / EQNS / BITS messages it addresses to
+/// itself (APRS 1.0.1 ch. 13), applied to its later `T#` reports.
+#[derive(Default)]
+pub struct TelemetryBook(HashMap<String, TelemetryDefs>);
+
+#[derive(Default)]
+struct TelemetryDefs {
+    names: Vec<String>,
+    units: Vec<String>,
+    /// a, b, c per analog channel: value = a·x² + b·x + c.
+    eqns: Vec<[f64; 3]>,
+    bits: String,
+    title: String,
+}
+
+impl TelemetryBook {
+    /// Learns from a definition message, and names and scales a telemetry report.
+    pub fn apply(&mut self, p: &mut Packet) {
+        if let Some(m) = &p.message
+            && let Some((what, list)) = m.text.split_once('.')
+            && matches!(what, "PARM" | "UNIT" | "EQNS" | "BITS")
+        {
+            // shortcut: forgets all stations past 2000; keep the most recent instead if that bites.
+            if self.0.len() > 2000 {
+                self.0.clear();
+            }
+            let d = self.0.entry(m.to.clone()).or_default();
+            let items = || list.split(',').map(|x| x.trim().to_string());
+            match what {
+                "PARM" => d.names = items().collect(),
+                "UNIT" => d.units = items().collect(),
+                "EQNS" => {
+                    let v: Vec<f64> = items().map(|x| x.parse().unwrap_or(0.0)).collect();
+                    d.eqns = v.as_chunks::<3>().0.to_vec();
+                }
+                _ => {
+                    let (bits, title) = list.split_once(',').unwrap_or((list, ""));
+                    (d.bits, d.title) = (bits.to_string(), title.trim().to_string());
+                }
+            }
+        }
+        if let Some(t) = &mut p.telemetry
+            && let Some(d) = self.0.get(&p.from)
+        {
+            for (x, e) in t.analog.iter_mut().zip(&d.eqns) {
+                *x = x.map(|x| e[0] * x * x + e[1] * x + e[2]);
+            }
+            t.names.clone_from(&d.names);
+            t.units.clone_from(&d.units);
+            t.title.clone_from(&d.title);
+            t.on = t
+                .digital
+                .bytes()
+                .enumerate()
+                .filter(|&(i, b)| b == d.bits.as_bytes().get(i).copied().unwrap_or(b'1'))
+                .filter_map(|(i, _)| d.names.get(5 + i).filter(|n| !n.is_empty()).cloned())
+                .collect();
+        }
     }
 }
 
@@ -309,6 +511,7 @@ struct Aprs {
     dec: Decimator,
     fm: FmDiscriminator,
     afsk: Afsk,
+    telemetry: TelemetryBook,
     iq: Vec<Complex32>,
     audio: Vec<f32>,
 }
@@ -323,6 +526,7 @@ impl Aprs {
             dec: Decimator::new(factor),
             fm: FmDiscriminator::new(rate, 3_000.0),
             afsk: Afsk::new(rate),
+            telemetry: TelemetryBook::default(),
             iq: Vec::new(),
             audio: Vec::new(),
         }
@@ -336,7 +540,8 @@ impl RxChannel for Aprs {
         self.audio.clear();
         self.fm.process(&self.iq, &mut self.audio);
         for f in self.afsk.process(&self.audio) {
-            if let Some(p) = parse_frame(&f) {
+            if let Some(mut p) = parse_frame(&f) {
+                self.telemetry.apply(&mut p);
                 out.events.push(PluginEvent {
                     source: 0,
                     kind: "aprs".into(),
@@ -546,6 +751,94 @@ mod tests {
         assert!(p.position.is_some());
         assert!(parse_tnc2(b"no header").is_none());
         assert!(parse_tnc2(b">APRS:!x").is_none());
+    }
+
+    fn info(info: &str) -> Packet {
+        let f = frame("N0QBF-11", "APRS", &[], info);
+        parse_frame(&f[..f.len() - 2]).unwrap()
+    }
+
+    #[test]
+    fn weather_reports_in_metric() {
+        let close = |a: Option<f64>, b: f64| assert!(a.is_some_and(|a| (a - b).abs() < 0.01), "{a:?} != {b}");
+        // APRS 1.0.1 ch. 12 examples: positionless, and with a position (wind as DDD/SSS).
+        for (i, text) in [
+            "_10090556c220s004g005t077r000p000P000h50b09900wRSW",
+            "!4903.50N/07201.75W_220/004g005t077r000p000P000h50b09900wRSW",
+            "@092345z4903.50N/07201.75W_220/004g005t077r000p000P000h50b09900wRSW",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let p = info(text);
+            assert_eq!(p.kind, "weather", "{text}");
+            assert_eq!(p.comment, "wRSW");
+            assert_eq!(p.position.is_some(), i > 0);
+            let w = p.weather.unwrap();
+            close(w.wind_dir_deg, 220.0);
+            close(w.wind_ms, 1.788);
+            close(w.gust_ms, 2.235);
+            close(w.temp_c, 25.0);
+            close(w.rain_1h_mm, 0.0);
+            close(w.humidity_pct, 50.0);
+            close(w.pressure_hpa, 990.0);
+            assert_eq!((w.luminosity_wm2, w.snow_24h_cm), (None, None));
+        }
+        // Below zero, missing wind, rain, luminosity over 1000 and snow; "h00" is 100 %.
+        let w = info("!4903.50N/07201.75W_.../...g...t-07r010p100P050h00b10132l045s012 hi").weather.unwrap();
+        assert_eq!((w.wind_dir_deg, w.wind_ms, w.gust_ms), (None, None, None));
+        close(w.temp_c, -21.67);
+        close(w.rain_1h_mm, 2.54);
+        close(w.rain_24h_mm, 25.4);
+        close(w.rain_midnight_mm, 12.7);
+        close(w.humidity_pct, 100.0);
+        close(w.pressure_hpa, 1013.2);
+        close(w.luminosity_wm2, 1045.0);
+        close(w.snow_24h_cm, 30.48);
+        // Compressed, ch. 9 example with the weather symbol: wind in the course/speed bytes.
+        let p = info("=/5L!!<*e7_7P[g005t077");
+        assert_eq!(p.kind, "weather");
+        let w = p.weather.unwrap();
+        close(w.wind_dir_deg, 88.0);
+        close(w.temp_c, 25.0);
+        // An ordinary position is not weather.
+        assert!(info("!4903.50N/07201.75W>220/004").weather.is_none());
+    }
+
+    #[test]
+    fn telemetry_named_and_scaled_per_station() {
+        // APRS 1.0.1 ch. 13 examples.
+        let mut book = TelemetryBook::default();
+        let mut t = info("T#005,199,000,255,073,123,01101001");
+        assert_eq!(t.kind, "telemetry");
+        let raw = t.telemetry.clone().unwrap();
+        assert_eq!(raw.seq, "005");
+        assert_eq!(raw.analog, [199.0, 0.0, 255.0, 73.0, 123.0].map(Some));
+        assert_eq!(raw.digital, "01101001");
+        for m in [
+            ":N0QBF-11 :PARM.Battery,Btemp,ATemp,Pres,Alt,Camra,Chut,Sun,10m,ATV",
+            ":N0QBF-11 :UNIT.v/100,deg.F,deg.F,Mbar,Kft,Click,OPEN,on,on,hi",
+            ":N0QBF-11 :EQNS.0,5.2,0,0,.53,-32,3,4.39,49,-32,3,18,1,2,3",
+            ":N0QBF-11 :BITS.10110000,N0QBF's Big Balloon",
+        ] {
+            book.apply(&mut info(m));
+        }
+        book.apply(&mut t);
+        let t = t.telemetry.unwrap();
+        let want = [1034.8, -32.0, 196_243.45, -170_291.0, 15378.0];
+        for (a, b) in t.analog.iter().zip(want) {
+            assert!((a.unwrap() - b).abs() < 1e-6, "{:?}", t.analog);
+        }
+        assert_eq!(t.names[0], "Battery");
+        assert_eq!(t.units[1], "deg.F");
+        assert_eq!(t.title, "N0QBF's Big Balloon");
+        assert_eq!(t.on, ["Sun"]);
+        // Another station's report is left raw; APRS 1.2 decimals and fewer channels.
+        let mut o = Packet { from: "OZ1ABC".into(), ..info("T#MIC199.5,7") };
+        book.apply(&mut o);
+        let o = o.telemetry.unwrap();
+        assert_eq!((o.seq.as_str(), o.analog.as_slice(), o.digital.as_str()), ("MIC", &[Some(199.5), Some(7.0)][..], ""));
+        assert!(o.names.is_empty());
     }
 
     #[test]

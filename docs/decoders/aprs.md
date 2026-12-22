@@ -23,7 +23,7 @@ Activity is usually higher near cities and along main roads, and wherever a digi
 
 ## What you will see in RustSDR
 
-Each packet appears in the list with the sender's call sign and what it carried: a position, a weather report or a message. The card counts the stations heard. Stations that send a position appear on the map (*Show on the map*).
+Each packet appears in the list with the sender's call sign and what it carried: a position, a weather report or a message. Weather reports show as values in metric units (temperature, humidity, pressure, wind, rain), and telemetry with the names, units and scaling the station sends for it. The card counts the stations heard. Stations that send a position appear on the map (*Show on the map*).
 
 ## Scan
 

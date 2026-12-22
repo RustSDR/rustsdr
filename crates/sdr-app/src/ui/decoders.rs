@@ -1554,6 +1554,7 @@ impl App {
             }
             "aprs" => {
                 let from = p["from"].as_str().unwrap_or("?").to_string();
+                let values = aprs_values(&p);
                 let text = match (p["message"].is_object(), p["status"].as_str()) {
                     (true, _) => format!(
                         "> {}: {}",
@@ -1561,6 +1562,9 @@ impl App {
                         p["message"]["text"].as_str().unwrap_or("")
                     ),
                     (_, Some(s)) => s.to_string(),
+                    _ if !values.is_empty() => {
+                        [values.as_str(), p["comment"].as_str().unwrap_or("")].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ")
+                    }
                     _ => p["comment"]
                         .as_str()
                         .filter(|c| !c.is_empty())
@@ -2914,6 +2918,52 @@ fn readings(p: &Value) -> String {
     parts.join(" · ")
 }
 
+/// An APRS weather report ("25.0 °C · 50 % · 990.0 hPa · wind 220° 1.8 m/s") or telemetry report
+/// ("#005: Battery 1034.8 v/100 · … · on: Sun") in words; empty for other packets.
+fn aprs_values(p: &Value) -> String {
+    let mut parts = Vec::new();
+    let w = &p["weather"];
+    let f = |k: &str| w[k].as_f64();
+    if let Some(t) = f("temp_c") {
+        parts.push(format!("{t:.1} °C"));
+    }
+    if let Some(h) = f("humidity_pct") {
+        parts.push(format!("{h:.0} %"));
+    }
+    if let Some(b) = f("pressure_hpa") {
+        parts.push(format!("{b:.1} hPa"));
+    }
+    match (f("wind_dir_deg"), f("wind_ms")) {
+        (Some(d), Some(s)) => parts.push(format!("wind {d:.0}° {s:.1} m/s")),
+        (None, Some(s)) => parts.push(format!("wind {s:.1} m/s")),
+        _ => {}
+    }
+    for (k, fmt) in [("gust_ms", "gust {} m/s"), ("rain_1h_mm", "rain {} mm/h"), ("rain_24h_mm", "{} mm in 24 h"), ("rain_midnight_mm", "{} mm since midnight"), ("snow_24h_cm", "snow {} cm"), ("luminosity_wm2", "{} W/m²")] {
+        if let Some(v) = f(k) {
+            parts.push(fmt.replace("{}", &format!("{v:.1}")));
+        }
+    }
+    let t = &p["telemetry"];
+    if t.is_object() {
+        let num = |v: f64| format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').to_string();
+        for (i, a) in t["analog"].as_array().into_iter().flatten().enumerate() {
+            if let Some(a) = a.as_f64() {
+                let s = format!("{} {} {}", t["names"][i].as_str().unwrap_or(""), num(a), t["units"][i].as_str().unwrap_or(""));
+                parts.push(s.trim().to_string());
+            }
+        }
+        let on: Vec<&str> = t["on"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        match t["digital"].as_str() {
+            _ if !on.is_empty() => parts.push(format!("on: {}", on.join(", "))),
+            Some(d) if !d.is_empty() => parts.push(format!("bits {d}")),
+            _ => {}
+        }
+        let title = t["title"].as_str().filter(|s| !s.is_empty()).map(|s| format!("{s} ")).unwrap_or_default();
+        return format!("{title}#{}: {}", t["seq"].as_str().unwrap_or(""), parts.join(" · "));
+    }
+    parts.join(" · ")
+}
+
 /// A `video` event's picture (gray8 or rgb8, base64) as an image.
 fn video_image(p: &Value) -> Option<egui::ColorImage> {
     let (w, h) = (
@@ -3082,6 +3132,17 @@ mod tests {
         }
         assert!(super::rate_beside_spike(2e6) > 4e6 && super::rate_beside_spike(2e6) <= 8e6);
         assert!(super::beside_spike("dect", "3") && !super::beside_spike("dect", "band") && super::beside_spike("gnss", ""));
+    }
+
+    #[test]
+    fn aprs_weather_and_telemetry_in_words() {
+        let w = serde_json::json!({ "weather": { "temp_c": 25.0, "humidity_pct": 50.0, "pressure_hpa": 990.0, "wind_dir_deg": 220.0, "wind_ms": 1.788, "gust_ms": 2.235, "rain_1h_mm": 0.0 } });
+        assert_eq!(super::aprs_values(&w), "25.0 °C · 50 % · 990.0 hPa · wind 220° 1.8 m/s · gust 2.2 m/s · rain 0.0 mm/h");
+        let t = serde_json::json!({ "telemetry": { "seq": "005", "analog": [1034.8, -32.0, null], "digital": "01101001", "names": ["Battery", "Btemp"], "units": ["v/100", "deg.F"], "on": ["Sun"], "title": "Balloon" } });
+        assert_eq!(super::aprs_values(&t), "Balloon #005: Battery 1034.8 v/100 · Btemp -32 deg.F · on: Sun");
+        let raw = serde_json::json!({ "telemetry": { "seq": "7", "analog": [199.0], "digital": "01101001" } });
+        assert_eq!(super::aprs_values(&raw), "#7: 199 · bits 01101001");
+        assert_eq!(super::aprs_values(&serde_json::json!({ "comment": "hi" })), "");
     }
 
     /// Channels and decoders take their facts from the service catalogue: every built-in channel is
