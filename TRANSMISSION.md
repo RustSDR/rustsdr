@@ -88,6 +88,41 @@ cellular base station outside licence-exempt rules. A licence to experiment does
   gate above.
 - **Not relevant:** openwifi is an FPGA access point, not something RustSDR would run.
 
+## Transmit features in other tools (research list for later)
+
+What the receive tools studied for RustSDR can also send, sorted by whether RustSDR could ever offer it under the gate
+above. Nothing here is built. Sources: URH (GPL-3.0: generator, simulator, fuzzer, send), the PortaPack Mayhem
+firmware for the HackRF (GPL-3.0: 37 transmit apps), GNU Radio and SDRangel (table above), 433/868 MHz
+home-automation gateway firmware (sending to sockets, switches and blinds), and a write-up on cloning counter-based
+car-alarm remotes. inspectrum, SigDigger, the nRF24/BLE sniffer and the Bluetooth decoder libraries transmit nothing.
+
+**Could be built later, under the gate (licensed amateur bands, or licence-free SRD with your own equipment):**
+- **Test signals:** a signal generator (carrier, tones, sweeps, noise) and URH-style frame generation (build a frame
+  from a protocol model, then ASK/FSK/GFSK/PSK modulation with its parameters), into a dummy load or a cable first.
+- **Amateur modes:** voice from the microphone or sound files (AM, NFM, WFM, SSB), a CW/Morse beacon, RTTY, SSTV,
+  APRS/AFSK packet, ATV, spectrum painting (an image on the waterfall), POCSAG/FLEX on amateur paging networks; these
+  modulators already exist in reverse as RustSDR's decoders.
+- **Your own licensed radio system only:** MDC1200, two-tone paging, P25.
+- **Your own 433/868 MHz devices, within SRD power and duty-cycle limits:** fixed-code commands to your own sockets,
+  doorbells and switches (an OOK editor, a list of fixed-code encoders such as PT2262/EV1527/Intertechno, and playback
+  of your own fixed-code captures, including Flipper .sub files); a new virtual remote paired to your own Somfy RTS
+  blind, with its own address and counter (pairing a new remote, never copying an existing one); text chat between
+  two of your own radios.
+- **Your own 2.4 GHz devices:** an ANT+ sensor simulator to test your own watch or bike computer; a BLE beacon of your
+  own; a laser-tag kit's nickname broadcast.
+- **URH's simulator and fuzzer, against your own device only, in a cable or shielded box:** answer a device's frames
+  by a state machine, or vary fields to test how it copes.
+
+**Never, even later (the receive-only prohibitions stay):**
+- **Jamming and flooding:** jammers and frequency-hopping jammers; BLE advertisement spam, Wi-Fi beacon spam (fake
+  SSIDs) and shop-alarm spam.
+- **Rolling codes and keys:** KeeLoq, Security+ and car key-fob transmit, OOK code brute force, replaying a captured
+  rolling or counter code (including the counter-based car-alarm remotes), and any cloning of someone else's remote.
+- **Other people's devices and public infrastructure:** shopping-cart wheel locks, restaurant coaster pagers,
+  jukeboxes, public-lighting and siren control (LCR, BHT/Xylos), other people's Bluetooth toys, TPMS spoofing.
+- **Safety, navigation and alert signals:** ADS-B, VOR, 406 MHz EPIRB/PLB, EAS/SAME weather alerts, GNSS simulation
+  over the air (GNSS IQ files for testing the receiver offline stay fine).
+
 ## Legitimate alternatives that need no transmitter
 - **Loopback/offline testing:** feed synthesised IQ into the receive path (the demo device and the
   file source already do this) to exercise decoders without any RF.
