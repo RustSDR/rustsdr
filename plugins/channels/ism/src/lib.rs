@@ -13,6 +13,7 @@
 pub mod alarms;
 pub mod blinds;
 pub mod decoders;
+pub mod energy;
 pub mod frontend;
 pub mod fsk;
 pub mod heating;

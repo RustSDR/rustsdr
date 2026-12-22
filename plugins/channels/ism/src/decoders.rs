@@ -12,7 +12,7 @@
 //! Brel, HRC, Koch, Kingpin, Forest, DIYA, Gaposa, Warema, Oregon v1/OWL, Alecto
 //! V1/V2/V4/V5/1300, LaCrosse V2/V3/V4b, UPM, Mebus, the older Auriol models, Eurochron, the TFA
 //! models not in [`weather`], FineOffset WH3/WH5029, Acurite, InoValley, Marimex, Krippl, Tunex,
-//! Biowin, Biltema, WT0122, Firstline, RFTech, BL999, SL109, FT004, F007, RFXmeter, Revolt, Beurer,
+//! Biowin, Biltema, WT0122, Firstline, RFTech, BL999, SL109, FT004, F007, Beurer,
 //! X2D, and smoke/doorbell/PIR models with no stated frame. Add
 //! each when its frame is known (ideally from a capture). Weather sensors are in [`weather`].
 
@@ -230,8 +230,6 @@ pub static PROTOCOLS: &[Proto] = &[
     p("wt0122", &[(98, 100)], None, Any, None),
     p("firstline", &[(50, 50)], None, Ppm(2115, 3750), None),
     p("bl999", &[(74, 74)], None, Any, None),
-    p("rfxmeter", &[(98, 100)], None, Any, None),
-    p("revolt", &[(210, 210)], None, Any, None),
     p("beurer", &[(168, 178)], None, Pwm(500, 840), None),
 ];
 
@@ -248,7 +246,7 @@ fn enabled(x: &Proto, disabled: &[String]) -> bool {
 
 /// These protocols, the weather sensors, then the tyre sensors.
 fn all() -> impl Iterator<Item = &'static Proto> {
-    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS).chain(crate::weather_b::PROTOCOLS).chain(crate::heating::PROTOCOLS)
+    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS).chain(crate::weather_b::PROTOCOLS).chain(crate::heating::PROTOCOLS).chain(crate::energy::PROTOCOLS)
 }
 
 /// Every protocol name `protocols_disabled` can hold, in routing order.
