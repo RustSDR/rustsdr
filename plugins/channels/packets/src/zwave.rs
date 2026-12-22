@@ -15,6 +15,8 @@ use sdr_plugin_api::{ChannelOutput, RxChannel};
 use serde_json::{Value, json};
 
 pub const MIN_RATE: f64 = 400e3;
+/// Carrier error a cheap stick brings: about 40 ppm at 868 MHz.
+const CRYSTAL_HZ: f64 = 35e3;
 /// R1's carrier offset above the R2 / channel centre.
 pub const R1_OFFSET: f64 = 20e3;
 const SOF: u64 = 0xF0;
@@ -96,7 +98,9 @@ impl Rx {
             } else {
                 Grab::new(sync_bits(), 32)
             };
-            (r, Fsk::new(rate, off, r.symbol_rate(), r.dev()), grab)
+            // The filter takes the deviation as its width: room for a stick 40 ppm off (35 kHz at
+            // 868 MHz) too; the slicer follows the shifted levels.
+            (r, Fsk::new(rate, off, r.symbol_rate(), r.dev() + CRYSTAL_HZ), grab)
         };
         Self {
             rx: [mk(Rate::R1), mk(Rate::R2), mk(Rate::R3)],
@@ -450,6 +454,26 @@ mod tests {
             p["summary"],
             "multicast › nodes 1, 3, 7, 8 · Basic Set · off"
         );
+    }
+
+    /// A stick without a TCXO, 40 ppm off at 868 MHz: every rate still decodes 35 kHz off either way
+    /// (a real one decoded 1 of 11 R1 frames before its ppm was corrected, 98 of 105 after).
+    #[test]
+    fn a_stick_40_ppm_off() {
+        let rate = 409.6e3;
+        for r in [Rate::R1, Rate::R2, Rate::R3] {
+            for off in [-35e3, 35e3] {
+                let f = singlecast(0x0123_4567, 3, 1, 7, &[0x20, 0x01, 0x63], r);
+                let mut x = noisy(&iq(&freq(&f, r, rate), rate, off), 3000, 0.35, 9);
+                let mut ch = Rx::new(rate);
+                let mut out = ChannelOutput::default();
+                for c in x.chunks_mut(2500) {
+                    ch.process(c, &mut out);
+                }
+                let ok = out.events.iter().filter(|e| e.payload["crc_ok"] == true).count();
+                assert_eq!(ok, 1, "{r:?} {off}: {:?}", out.events);
+            }
+        }
     }
 
     /// All three rates through one channel, with noise and a carrier offset; R1 above R2 as on air.
