@@ -137,7 +137,7 @@ impl RxChannel for Rx {
             let payload = if fcs(&f[..n - 2]) == u16::from_le_bytes([f[n - 2], f[n - 1]]) {
                 match decode_with(&f[..n - 2], &mut self.labels, &mut self.thread) {
                     Some(mut p) => {
-                        p["frame_hex"] = crate::hex(&f[..n - 2]).into(); // as received, for the bit view
+                        p["frame_hex"] = crate::hex(&masked(&f[..n - 2])).into(); // for the bit view
                         p
                     }
                     None => continue, // acknowledgements and frames without a source address
@@ -196,6 +196,18 @@ pub struct Mhr<'a> {
 
 /// `None` for frame types 4–7 (multipurpose, fragment, extended: other layouts), reserved
 /// address modes or version 3, and frames cut short.
+/// The frame with its 64-bit (extended) addresses zeroed: they are MACs, never shown.
+fn masked(b: &[u8]) -> Vec<u8> {
+    let mut out = b.to_vec();
+    if let Some(h) = mhr(b) {
+        for a in [h.dst, h.src].into_iter().filter(|a| a.len() == 8) {
+            let at = a.as_ptr() as usize - b.as_ptr() as usize;
+            out[at..at + 8].fill(0);
+        }
+    }
+    out
+}
+
 pub fn mhr(b: &[u8]) -> Option<Mhr<'_>> {
     let fc = u16le(b, 0)?;
     let (ftype, version, comp) = (fc & 7, (fc >> 12) & 3, fc & 0x40 != 0);
@@ -691,4 +703,15 @@ mod tests {
             assert_eq!(out.events[0].payload["encrypted"], true);
         }
     }
+    #[test]
+    fn bit_view_hides_extended_addresses() {
+        // Data frame, 2006 version, dst short 0xFFFF, src extended, PAN compressed.
+        let mut f = vec![0x41, 0xC8, 0x07, 0x34, 0x12, 0xFF, 0xFF];
+        f.extend([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+        f.extend([0xAB, 0xCD]);
+        let m = masked(&f);
+        assert_eq!(&m[7..15], &[0; 8]);
+        assert_eq!((&m[..7], &m[15..]), (&f[..7], &f[15..]));
+    }
+
 }
