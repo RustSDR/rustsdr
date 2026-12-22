@@ -177,6 +177,12 @@ const BTHOME: &[(u8, &str, usize, bool, f64)] = &[
     (0x5F, "precipitation_mm", 2, false, 10.0),
     (0x60, "channel", 1, false, 1.0),
     (0x61, "rotational_speed_rpm", 2, false, 1.0),
+    (0x62, "speed_m_s", 4, true, 1_000_000.0),
+    (0x63, "acceleration_m_s2", 4, true, 1_000_000.0),
+    (0x64, "light_level", 1, false, 1.0),
+    (0x65, "settings_revision", 1, false, 1.0),
+    (0x66, "frequency_hz", 2, false, 100.0),
+    (0x67, "progress_pct", 1, false, 1.0),
     (0xF0, "device_type_id", 2, false, 1.0),
 ];
 
@@ -662,6 +668,14 @@ mod tests {
             (m, v),
             ("xiaomi_lywsd03mmc_pvvx", json!({"encrypted": true}))
         );
+    }
+
+    #[test]
+    fn bthome_v2_newest_objects() {
+        // 0x66 frequency 50.00 Hz, 0x67 progress 42 %, 0x62 speed -1.5 m/s (sint32, 1e-6).
+        let (m, v) = run(0xFCD2, "", "40668813672a62a01ce9ff");
+        assert_eq!(m, "bthome");
+        assert_eq!(v, json!({"frequency_hz": 50.0, "progress_pct": 42, "speed_m_s": -1.5}));
     }
 
     #[test]
