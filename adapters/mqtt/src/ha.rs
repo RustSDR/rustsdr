@@ -235,8 +235,11 @@ fn meter_values(p: &Value) -> Map<String, Value> {
 
 /// Unit suffixes of value keys (the convention the app's value words use) → Home Assistant unit and
 /// device class. Longer suffixes come before the shorter ones they end in.
-const UNITS: [(&str, &str, &str); 47] = [
+const UNITS: [(&str, &str, &str); 50] = [
     ("_ug_m3", "µg/m³", ""),
+    ("_bq_m3", "Bq/m³", ""),
+    ("_usv_h", "µSv/h", ""),
+    ("_msv", "mSv", ""),
     ("_m3_h", "m³/h", "volume_flow_rate"),
     ("_mm_h", "mm/h", "precipitation_intensity"),
     ("_us_cm", "µS/cm", "conductivity"),
@@ -697,6 +700,9 @@ mod tests {
         assert_eq!(ha_class("battery_pct"), (Some("%"), Some("battery"), "measurement"));
         assert_eq!(ha_class("power_w"), (Some("W"), Some("power"), "measurement"));
         assert_eq!(ha_class("energy_kwh"), (Some("kWh"), Some("energy"), "total_increasing"));
+        // Radon and dose rate must not fall to the shorter m³ and hour suffixes.
+        assert_eq!(ha_class("radon_bq_m3"), (Some("Bq/m³"), None, "measurement"));
+        assert_eq!(ha_class("dose_rate_usv_h"), (Some("µSv/h"), None, "measurement"));
         assert_eq!(ha_class("rain_mm"), (Some("mm"), Some("precipitation"), "total_increasing"));
         assert_eq!(ha_class("rain_mm_h"), (Some("mm/h"), Some("precipitation_intensity"), "measurement"));
         assert_eq!(ha_class("wind_avg_m_s"), (Some("m/s"), Some("wind_speed"), "measurement"));

@@ -31,6 +31,8 @@ pub mod ble_sensors;
 mod ble_sensors_b;
 mod ble_sensors_c;
 mod ble_sensors_d;
+mod ble_sensors_mi;
+mod ble_sensors_sb;
 pub mod homeauto;
 pub mod nrf24;
 pub mod orion;

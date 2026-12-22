@@ -1,6 +1,9 @@
 //! Sensor readings carried in Bluetooth LE adverts: the open BTHome format (v1 and v2), Xiaomi
-//! MiBeacon objects (plaintext only), Qingping records, the ATC1441 / PVVX custom firmware layouts
-//! for reflashed Telink thermometers, b-parasite and the pink MiFlora.
+//! MiBeacon frames (objects in `ble_sensors_mi`), Qingping records, the ATC1441 / PVVX custom
+//! firmware layouts for reflashed Telink thermometers, b-parasite and the pink MiFlora.
+//!
+//! The Qingping product ids and records follow qingping-ble (github.com/Bluetooth-Devices/
+//! qingping-ble), MIT, © the qingping-ble authors; see THIRD_PARTY.md.
 //!
 //! Several formats carry the sender's MAC inside the payload; it is skipped, never reported.
 //! Encrypted payloads report the model and `"encrypted": true` only, unless the owner entered the
@@ -393,27 +396,13 @@ fn bthome_v1(a: &Adv) -> Option<(&'static str, Values)> {
 
 // --- Xiaomi MiBeacon (UUID 0xFE95) ---
 
-fn mibeacon_model(product: u16) -> Option<&'static str> {
-    Some(match product {
-        0x0098 | 0x03BC => "xiaomi_miflora_hhccjcy01",
-        0x015D => "xiaomi_ropot_hhccpot002",
-        0x01AA => "xiaomi_lywsdcgq",
-        0x02DF => "xiaomi_jqjcy01ym",
-        0x03DD => "xiaomi_mue4094rt",
-        0x045B => "xiaomi_lywsd02",
-        0x055B => "xiaomi_lywsd03mmc",
-        0x0B48 => "qingping_cgg1",
-        _ => return None,
-    })
-}
-
 /// Frame control (LE): bit 3 encrypted, 4 MAC present, 5 capability byte present, 6 object
 /// present. Then product id, frame counter, [MAC reversed], [capability], objects (id LE, size, value).
 fn mibeacon(a: &Adv) -> Option<(&'static str, Values)> {
     let s = a.svc(0xFE95)?;
     let fc = u16le(s, 0)?;
     let product = u16le(s, 2)?;
-    let known = mibeacon_model(product);
+    let known = crate::ble_sensors_mi::model(product);
     let model = known.unwrap_or("xiaomi_mibeacon");
     // Where the objects start: after [MAC] and [capability; bit 5: two I/O capability bytes].
     let mac = 5 + if fc & 0x10 != 0 { 6 } else { 0 };
@@ -425,19 +414,15 @@ fn mibeacon(a: &Adv) -> Option<(&'static str, Values)> {
     };
     if fc & 0x08 != 0 {
         let p = at.and_then(|i| mibeacon_open(a, s, fc, i));
-        return Some((model, p.map_or_else(encrypted, |p| mibeacon_objects(&p))));
+        return Some((
+            model,
+            p.map_or_else(encrypted, |p| crate::ble_sensors_mi::objects(product, &p)),
+        ));
     }
     let i = at?;
     let mut m = Values::new();
-    if product == 0x03DD {
-        // The night light sends an object frame only when it sees motion.
-        if fc & 0x40 != 0 {
-            put(&mut m, "motion", true);
-        }
-        return Some((model, m));
-    }
     if fc & 0x40 != 0 {
-        m = mibeacon_objects(&s[i.min(s.len())..]);
+        m = crate::ble_sensors_mi::objects(product, &s[i.min(s.len())..]);
     }
     (known.is_some() || !m.is_empty()).then_some((model, m))
 }
@@ -457,55 +442,31 @@ fn mibeacon_open(a: &Adv, s: &[u8], fc: u16, at: usize) -> Option<Vec<u8>> {
     crate::zwave_sec::ccm_open(&key, &nonce, &[0x11], &s[at..n], &s[n + 3..])
 }
 
-/// MiBeacon objects: id (LE), size, value.
-fn mibeacon_objects(s: &[u8]) -> Values {
-    let mut m = Values::new();
-    let mut i = 0;
-    while let (Some(id), Some(&n)) = (u16le(s, i), s.get(i + 2))
-        && let Some(v) = s.get(i + 3..i + 3 + n as usize)
-    {
-        let tenths = |k| i16le(v, k).map(|x| x as f64 / 10.0);
-        match (id, n) {
-            (0x1004, 2) => put(&mut m, "temperature_c", tenths(0)),
-            (0x1006, 2) => put(&mut m, "humidity", u16le(v, 0).map(|x| x as f64 / 10.0)),
-            (0x100D, 4) => {
-                put(&mut m, "temperature_c", tenths(0));
-                put(&mut m, "humidity", u16le(v, 2).map(|x| x as f64 / 10.0));
-            }
-            (0x100A, 1) => put(&mut m, "battery_pct", v[0]),
-            (0x1007, 3) => put(&mut m, "illuminance_lux", uint(v)),
-            (0x1008, 1) => put(&mut m, "moisture_pct", v[0]),
-            (0x1009, 2) => put(&mut m, "conductivity_us_cm", u16le(v, 0)),
-            (0x1010, 2) => put(
-                &mut m,
-                "formaldehyde_mg_m3",
-                u16le(v, 0).map(|x| x as f64 / 100.0),
-            ),
-            _ => {}
-        }
-        i += 3 + n as usize;
-    }
-    m
-}
-
 // --- Qingping (UUID 0xFDCD) ---
 
+/// Product ids and records as qingping-ble (MIT) reads them.
 fn qingping_model(product: u8) -> &'static str {
     match product {
         0x04 => "qingping_cgh1",
-        0x07 | 0x16 => "qingping_cgg1",
+        0x01 | 0x07 | 0x16 => "qingping_cgg1",
         0x09 => "qingping_cgp1w",
-        0x0C | 0x1E => "qingping_cgd1",
+        0x0C => "qingping_cgd1",
         0x0E | 0x24 => "qingping_cgdn1",
+        0x0F => "qingping_cgm1",
         0x10 => "qingping_cgdk2",
         0x12 => "qingping_cgpr1",
-        0x18 => "qingping_cgp23w",
-        0x5D => "qingping_cgp22c",
+        0x15 => "qingping_cgf1w",
+        0x18 | 0x26 => "qingping_cgp23w",
+        0x1E => "qingping_cgc1",
+        0x33 | 0x5D => "qingping_cgp22c",
+        0x4F => "qingping_cgg3",
+        0x52 | 0x62 => "qingping_cgr1pc",
         _ => "qingping",
     }
 }
 
-/// Flags, product id, MAC reversed (skipped), then records: type, size, value.
+/// Flags (bit 6: event frame), product id, MAC reversed (skipped), then records: type, size,
+/// value. Door state 0 open, 1 closed, 2 left open. Battery 0xFF means mains powered.
 fn qingping(a: &Adv) -> Option<(&'static str, Values)> {
     let s = a.svc(0xFDCD)?;
     let product = *s.get(1)?;
@@ -525,13 +486,22 @@ fn qingping(a: &Adv) -> Option<(&'static str, Values)> {
                 );
                 put(&mut m, "humidity", tenths(2));
             }
-            (0x02, 1) => put(&mut m, "battery_pct", v[0] & 0x7F),
-            (0x04, 1) => put(&mut m, "open", v[0] == 0),
+            (0x02, 1) => put(&mut m, "battery_pct", if v[0] == 0xFF { 100 } else { v[0] }),
+            (0x04, 1) => {
+                put(&mut m, "open", v[0] != 1);
+                put(&mut m, "left_open", v[0] == 2);
+            }
             (0x07, 2) => put(&mut m, "pressure_hpa", tenths(0)),
             (0x08, 4) => {
                 put(&mut m, "motion", v[0] != 0);
-                put(&mut m, "illuminance_lux", uint(&v[1..]));
+                // In an event frame the last three bytes are not the light level.
+                if s[0] & 0x40 == 0 {
+                    put(&mut m, "illuminance_lux", uint(&v[1..]));
+                }
             }
+            (0x11, 1) => put(&mut m, "light", v[0] != 0),
+            (0x15, 2) => put(&mut m, "voc_index", u16le(v, 0)),
+            (0x19, 1) => put(&mut m, "noise_db", v[0]),
             (0x09, 4) => put(&mut m, "illuminance_lux", uint(v)),
             (0x12, 4) => {
                 put(&mut m, "pm2_5_ug_m3", u16le(v, 0));
@@ -939,6 +909,17 @@ mod tests {
             v,
             json!({"temperature_c": 29.0, "humidity": 33.2, "pm2_5_ug_m3": 113, "pm10_ug_m3": 114, "co2_ppm": 1005})
         );
+        // qingping-ble's test adverts: CGR1PC noise, VOC and light; CGPR1 event and light.
+        let (m, v) = run(0xFDCD, "", "0852a44085342d580104fe003f020201ff190137");
+        let want = json!({"temperature_c": 25.4, "humidity": 57.5, "battery_pct": 100, "noise_db": 55});
+        assert_eq!((m, v), ("qingping_cgr1pc", want));
+        let (_, v) = run(0xFDCD, "", "0852a44085342d5815029e00090481020000");
+        assert_eq!(v, json!({"voc_index": 158, "illuminance_lux": 641}));
+        let (_, v) = run(0xFDCD, "", "4812005e60342d5808040127140f0163");
+        assert_eq!(v, json!({"motion": true}));
+        let (m, v) = run(0xFDCD, "", "0812cdd560342d58110101");
+        assert_eq!((m, v), ("qingping_cgpr1", json!({"light": true})));
+        assert!(none(0xFDCD, "0812cdd560342d58"));
         let (m, v) = run(0xFDCD, "", "0804ffeeddccbbaa0201600f012b0f0100");
         assert_eq!((m, &v["open"]), ("qingping_cgh1", &json!(true)));
         let (_, v) = run(0xFDCD, "", "0804751060342d580201600f01420f0101");

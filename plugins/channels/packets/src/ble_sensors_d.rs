@@ -1,11 +1,16 @@
 //! Scales, health wearables, energy meters and other gadgets in Bluetooth LE adverts: Oral-B
 //! toothbrushes, Mi Band, Xiaomi scales, Polar H10, XOSS X2, Skale, TPMS caps, BM2/BM6 battery
 //! monitors, EcoFlow power stations, the iNode energy meter, the Oras shower meter and faucet,
-//! NodOn NIU, Schneider Odace, UNI-T UT363, BeeWi door sensor, SmartDry and Tilt.
+//! NodOn NIU, Schneider Odace, UNI-T UT363, BeeWi door sensor, SmartDry, Tilt, RAPT Pill, eufy
+//! scales and the Fjäråskupan cooker hood.
 //!
 //! Indexes in the comments count the manufacturer data from its first byte, the company id
 //! included (`M[0..2]`). Health readings are shown as the reading only; MACs, serials, switch
 //! ids and user/profile numbers inside payloads are never reported.
+//!
+//! Parts are ported from MIT-licensed libraries, © their authors, see THIRD_PARTY.md: oralb-ble
+//! and tilt-ble (github.com/Bluetooth-Devices), eufylife-ble-client (bdr99), fjaraskupan
+//! (elupus) and rapt-ble (sairon).
 
 use crate::ble_sensors::{Adv, Values};
 use serde_json::Value;
@@ -17,9 +22,12 @@ type Decoder = fn(&Adv) -> Option<(&'static str, Values)>;
 /// last, each with range checks.
 pub(crate) const DECODERS_D: &[Decoder] = &[
     tilt,
+    rapt,
     bm2,
     bm6,
     oralb,
+    eufy_scale,
+    fjaraskupan,
     mi_band,
     polar_h10,
     odace,
@@ -81,7 +89,9 @@ fn one(k: &str, v: impl Into<Value>) -> Values {
 // --- iBeacon-shaped ---
 
 /// Tilt hydrometer: iBeacon UUID A495BBx0-C5B1-4B44-B512-1370F02D74DE, x = colour. Major M[20]
-/// is the temperature in °F, minor M[22] the specific gravity ×1000, M[24] the tx power.
+/// is the temperature in °F, minor M[22] the specific gravity ×1000, M[24] the tx power. The
+/// Tilt Pro sends ten times the resolution (°F ×10, gravity ×10000); as tilt-ble does, a
+/// minor of 5000 or more marks it.
 fn tilt(a: &Adv) -> Option<(&'static str, Values)> {
     let m = mfg_is(a, 25, &[0x4C, 0x00, 0x02, 0x15, 0xA4, 0x95, 0xBB])?;
     const TAIL: [u8; 12] = [
@@ -96,15 +106,34 @@ fn tilt(a: &Adv) -> Option<(&'static str, Values)> {
     let colour = (m[7] & 0x0F == 0)
         .then(|| COLOURS.get(((m[7] >> 4) as usize).checked_sub(1)?))
         .flatten()?;
+    let pro = be(&m, 22) as i16 >= 5000;
+    let (ts, gs) = if pro { (10.0, 10000.0) } else { (1.0, 1000.0) };
     let mut v = Values::new();
     put(&mut v, "color", *colour);
-    let f = be(&m, 20) as i16 as f64;
+    let f = be(&m, 20) as i16 as f64 / ts;
     put(&mut v, "temperature_c", r((f - 32.0) * 5.0 / 9.0, 2));
-    put(&mut v, "gravity", be(&m, 22) as f64 / 1000.0);
+    put(&mut v, "gravity", be(&m, 22) as f64 / gs);
     if m[24] & 0x80 != 0 {
         put(&mut v, "tx_power_dbm", m[24] as i8);
     }
-    Some(("tilt_hydrometer", v))
+    Some((if pro { "tilt_pro_hydrometer" } else { "tilt_hydrometer" }, v))
+}
+
+/// RAPT Pill hydrometer (as rapt-ble, MIT, reads it): manufacturer data "RAPT", 25 bytes, M[4]
+/// version. Version 1 carries the Pill's MAC in M[5..11] (skipped); version 2 a gravity
+/// velocity (points per day, f32 BE at M[7], valid when M[6] is set). Then temperature M[11]
+/// (BE, K ×128), gravity M[13] (f32 BE, ×1000), battery M[23] (BE /256).
+fn rapt(a: &Adv) -> Option<(&'static str, Values)> {
+    let m = mfg_is(a, 25, b"RAPT").filter(|m| matches!(m[4], 1 | 2))?;
+    let f32be = |i: usize| f32::from_be_bytes([m[i], m[i + 1], m[i + 2], m[i + 3]]) as f64;
+    let mut v = Values::new();
+    put(&mut v, "temperature_c", r(be(&m, 11) as f64 / 128.0 - 273.15, 2));
+    put(&mut v, "gravity", r(f32be(13) / 1000.0, 4));
+    put(&mut v, "battery_pct", (be(&m, 23) as i16 as f64 / 256.0).round());
+    if m[4] == 2 && m[6] != 0 {
+        put(&mut v, "gravity_velocity", f32be(7));
+    }
+    Some(("rapt_pill", v))
 }
 
 /// BM2 car battery monitor: iBeacon UUID 655F83CA-AE16-A10A-702E-31F30D58DD82, battery M[24].
@@ -129,25 +158,58 @@ fn bm6(a: &Adv) -> Option<(&'static str, Values)> {
 
 // --- Health and personal care ---
 
-/// Oral-B toothbrush, company 0x00DC, 11+ bytes: state M[5], pressure M[6], brushing time
-/// M[7] min + M[8] s, mode M[9], sector M[10].
+/// Oral-B toothbrush (ported from oralb-ble, MIT), company 0x00DC, 11 or 13 bytes: model M[3],
+/// state M[5], pressure and button flags M[6], brushing time M[7] min + M[8] s, mode M[9]
+/// (iO and Smart Series number them differently), sector M[10]; the long form adds the sector
+/// timer M[11] and the number of sectors M[12].
 fn oralb(a: &Adv) -> Option<(&'static str, Values)> {
-    let m = mfg(a).filter(|m| m.len() >= 11 && m[..2] == [0xDC, 0x00])?;
+    let m = mfg(a).filter(|m| matches!(m.len(), 11 | 13) && m[..2] == [0xDC, 0x00])?;
+    let model = match m[3] {
+        0..=2 => "oralb_triumph_d36",
+        32..=34 => "oralb_genius_d701",
+        39..=41 => "oralb_smart_d700",
+        48..=50 | 54 => "oralb_io_series",
+        52 => "oralb_io_series_4",
+        53 => "oralb_io_series_5",
+        64..=70 => "oralb_smart_d21",
+        80..=87 => "oralb_pro_d601",
+        112..=114 | 117..=119 => "oralb_genius_x_d706",
+        _ => "oralb_toothbrush",
+    };
+    let io = model.starts_with("oralb_io");
     let mut v = Values::new();
     let state = match m[5] {
-        0x01 => Some("initialising"),
-        0x02 => Some("idle"),
-        0x03 => Some("running"),
-        0x04 => Some("charging"),
-        0x73 => Some("sleeping"),
-        _ => None,
+        1 => "initialising",
+        2 => "idle",
+        3 => "running",
+        4 => "charging",
+        5 => "setup",
+        6 => "flight menu",
+        8 => "selection menu",
+        9 => "off",
+        10 => "post brushing statistics",
+        113 => "final test",
+        114 => "pcb test",
+        115 => "sleeping",
+        116 => "transport",
+        _ => "unknown",
     };
-    if let Some(s) = state {
-        put(&mut v, "state", s);
-    }
-    put(&mut v, "pressure", m[6]);
+    put(&mut v, "state", state);
+    put(&mut v, "brushing", m[5] == 3);
+    // Pressure byte: bit 3 power button, bit 2 button, bit 7 high pressure.
+    let p = m[6];
+    let pressure = if p & 8 != 0 {
+        "power button pressed"
+    } else if p & 4 != 0 {
+        "button pressed"
+    } else if p & 0x80 != 0 {
+        "high"
+    } else {
+        "normal"
+    };
+    put(&mut v, "pressure", pressure);
     put(&mut v, "duration_s", m[7] as u32 * 60 + m[8] as u32);
-    const MODES: [&str; 8] = [
+    const SMART: [&str; 8] = [
         "off",
         "daily clean",
         "sensitive",
@@ -157,13 +219,99 @@ fn oralb(a: &Adv) -> Option<(&'static str, Values)> {
         "tongue cleaning",
         "turbo",
     ];
-    if let Some(mode) = MODES.get(m[9] as usize) {
+    const IO: [&str; 12] = [
+        "daily clean",
+        "sensitive",
+        "gum care",
+        "whiten",
+        "intense",
+        "super sensitive",
+        "tongue cleaning",
+        "",
+        "settings",
+        "off",
+        "",
+        "smart adapt",
+    ];
+    let modes: &[&str] = if io { &IO } else { &SMART };
+    if let Some(mode) = modes.get(m[9] as usize).filter(|x| !x.is_empty()) {
         put(&mut v, "mode", *mode);
     }
-    if (1..=8).contains(&m[10]) {
-        put(&mut v, "sector", m[10]);
+    // Sector 7 means the last one, i.e. the number of sectors (4 if not sent).
+    let sector = match (m[10] & 7, m.get(12).map_or(0, |n| n & 7)) {
+        (7, 0) => 4,
+        (7, n) => n,
+        (q, _) => q,
+    };
+    if m[5] == 3 && sector != 0 {
+        put(&mut v, "sector", sector);
     }
-    Some(("oralb_toothbrush", v))
+    if m.len() == 13 {
+        put(&mut v, "sector_timer_s", m[11]);
+        put(&mut v, "sectors", m[12]);
+    }
+    Some((model, v))
+}
+
+/// eufy smart scales by name (ported from eufylife-ble-client, MIT); `d` is the manufacturer
+/// data after the company id. T9130/T9150: weight d[12..14] (LE /100), d[10] 1 measuring, 5
+/// final. T9146/T9147: 11-byte frame at d[4] (CF, XOR check last), weight at +3, +9 = 0 final,
+/// 2 over the limit. T9148/T9149: frame at d[6] (CF), weight at +3, heart rate at +1 when +2
+/// bits 6–7 are set, +9 = 0 final.
+fn eufy_scale(a: &Adv) -> Option<(&'static str, Values)> {
+    let (_, d) = a.mfg?;
+    let model = a.name?.strip_prefix("eufy T91")?;
+    let mut v = Values::new();
+    let weight = match model {
+        "30" | "50" if d.len() >= 18 && matches!(d[10], 1 | 5) => {
+            put(&mut v, "stabilized", d[10] == 5);
+            le(d, 12)
+        }
+        "46" | "47" if d.len() == 18 && d[4] == 0xCF => {
+            let f = &d[4..15];
+            if f[..10].iter().fold(0, |x, b| x ^ b) != f[10] {
+                return None;
+            }
+            put(&mut v, "stabilized", f[9] == 0);
+            put(&mut v, "overload", f[9] == 2);
+            le(f, 3)
+        }
+        "48" | "49" if d.len() == 19 && d[6] == 0xCF => {
+            let f = &d[6..];
+            put(&mut v, "stabilized", f[9] == 0);
+            if f[2] >> 6 == 3 && f[1] != 0 {
+                put(&mut v, "heart_rate_bpm", f[1]);
+            }
+            le(f, 3)
+        }
+        _ => return None,
+    };
+    put(&mut v, "weight_kg", weight as f64 / 100.0);
+    Some(("eufy_scale", v))
+}
+
+/// Fjäråskupan cooker hood (as fjaraskupan, MIT, reads it): manufacturer data "HOODFJAR" then
+/// fan speed M[8], after-cooking fan speed M[9], M[10] bits light / after-cooking / periodic
+/// venting, M[11] bits grease filter full / carbon filter full / carbon filter fitted, dim level
+/// M[13] (0–100), periodic venting minutes M[14].
+fn fjaraskupan(a: &Adv) -> Option<(&'static str, Values)> {
+    let m = mfg(a).filter(|m| m.len() >= 15 && m.starts_with(b"HOODFJAR"))?;
+    let mut v = Values::new();
+    put(&mut v, "fan_speed", m[8]);
+    put(&mut v, "after_cooking_fan_speed", m[9]);
+    put(&mut v, "light", m[10] & 1 != 0);
+    put(&mut v, "after_cooking", m[10] & 2 != 0);
+    put(&mut v, "periodic_venting", m[10] & 4 != 0);
+    put(&mut v, "grease_filter_full", m[11] & 1 != 0);
+    put(&mut v, "carbon_filter_full", m[11] & 2 != 0);
+    put(&mut v, "carbon_filter", m[11] & 4 != 0);
+    if m[13] <= 100 {
+        put(&mut v, "dim_pct", m[13]);
+    }
+    if m[14] < 60 {
+        put(&mut v, "periodic_venting_min", m[14]);
+    }
+    Some(("fjaraskupan_hood", v))
 }
 
 /// Xiaomi Mi Band / Amazfit, company 0x0157, 26 bytes (the wearer's MAC sits at M[20..26] and is
@@ -457,12 +605,21 @@ mod tests {
     #[test]
     fn oralb() {
         let r = ok("Oral-B", "dc0004710502360000000f0004", &[]);
-        let want = json!({"state": "idle", "mode": "off", "pressure": 54, "duration_s": 0});
-        assert_eq!(r, ("oralb_toothbrush", want));
+        let want = json!({"state": "idle", "brushing": false, "mode": "off",
+            "pressure": "button pressed", "duration_s": 0, "sector_timer_s": 0, "sectors": 4});
+        assert_eq!(r, ("oralb_genius_x_d706", want));
         let r = ok("Oral-B", "dc000471050332010301030a04", &[]);
-        let want = json!({"state": "running", "mode": "daily clean", "sector": 3,
-            "pressure": 50, "duration_s": 63});
-        assert_eq!(r, ("oralb_toothbrush", want));
+        let want = json!({"state": "running", "brushing": true, "mode": "daily clean",
+            "sector": 3, "pressure": "normal", "duration_s": 63, "sector_timer_s": 10, "sectors": 4});
+        assert_eq!(r, ("oralb_genius_x_d706", want));
+        // oralb-ble's test adverts: Triumph D36 running in sector 1, iO Series idle.
+        let r = ok("", "dc000201080300000001010004", &[]);
+        assert_eq!((r.0, &r.1["sector"], &r.1["mode"]), ("oralb_triumph_d36", &json!(1), &json!("daily clean")));
+        let r = ok("", "dc0006326b0272000001010004", &[]);
+        let want = json!({"state": "idle", "brushing": false, "mode": "sensitive",
+            "pressure": "normal", "duration_s": 0, "sector_timer_s": 0, "sectors": 4});
+        assert_eq!(r, ("oralb_io_series", want));
+        assert!(dec("", "dc000632", &[]).is_none());
     }
 
     #[test]
@@ -491,6 +648,26 @@ mod tests {
         let r = ok("", "", &[(0x181B, "0322e607020e10293af7019a38")]);
         let want = json!({"weighing_mode": "person", "weight_lb": 144.9});
         assert_eq!(r, ("xiaomi_body_scale", want));
+    }
+
+    #[test]
+    fn eufy_and_fjaraskupan() {
+        // eufylife-ble-client has no advert tests; these follow its layouts.
+        let r = ok("eufy T9148", "ffff000000000000cf48c05a1c0000000000ffffff", &[]);
+        let want = json!({"stabilized": true, "heart_rate_bpm": 72, "weight_kg": 72.58});
+        assert_eq!(r, ("eufy_scale", want));
+        // T9146 with a bad XOR check.
+        assert!(dec("eufy T9146", "ffff00000000cf00005a1c0000000000ff000000", &[]).is_none());
+        let r = ok("eufy T9146", "ffff00000000cf00005a1c000000000089000000", &[]);
+        let want = json!({"stabilized": true, "overload": false, "weight_kg": 72.58});
+        assert_eq!(r, ("eufy_scale", want));
+        // fjaraskupan's test advert.
+        let r = ok("", "484f4f44464a415201020707003004", &[]);
+        let want = json!({"fan_speed": 1, "after_cooking_fan_speed": 2, "light": true,
+            "after_cooking": true, "periodic_venting": true, "grease_filter_full": true,
+            "carbon_filter_full": true, "carbon_filter": true, "dim_pct": 48,
+            "periodic_venting_min": 4});
+        assert_eq!(r, ("fjaraskupan_hood", want));
     }
 
     #[test]
@@ -681,6 +858,23 @@ mod tests {
         let want = json!({"color": "red", "temperature_c": 20.0, "gravity": 1.016,
             "tx_power_dbm": -59});
         assert_eq!(r, ("tilt_hydrometer", want));
+        // tilt-ble's Tilt Pro advert: 52.6 °F, gravity 1.0501.
+        let r = ok("", "4c000215a495bb30c5b14b44b5121370f02d74de020e2905c5", &[]);
+        let want = json!({"color": "black", "temperature_c": 11.44, "gravity": 1.0501,
+            "tx_power_dbm": -59});
+        assert_eq!(r, ("tilt_pro_hydrometer", want));
+    }
+
+    #[test]
+    fn rapt() {
+        // rapt-ble's test adverts, v1 (MAC skipped) and v2.
+        let r = ok("", "524150540178e36d3cb994948b447cb9f63445026226772aac", &[]);
+        let want = json!({"temperature_c": 23.94, "gravity": 1.0109, "battery_pct": 43.0});
+        assert_eq!(r, ("rapt_pill", want));
+        let r = ok("", "52415054020001c16d2614926b447f52c931c9022d29973f46", &[]);
+        assert_eq!((&r.1["temperature_c"], &r.1["gravity"], &r.1["battery_pct"]), (&json!(19.69), &json!(1.0213), &json!(63.0)));
+        assert!((r.1["gravity_velocity"].as_f64().unwrap() + 14.8218).abs() < 1e-3);
+        assert!(dec("", "5241505464506c6c4731", &[]).is_none());
     }
 
     #[test]

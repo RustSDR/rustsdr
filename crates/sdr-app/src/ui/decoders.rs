@@ -3035,8 +3035,8 @@ fn readings(p: &Value) -> String {
 
 /// One decoded value in words: a true flag by its name, a number with the unit its key ends in.
 fn value_words(key: &str, x: &Value) -> Option<String> {
-    const UNITS: [(&str, &str); 36] = [
-        ("_ug_m3", "µg/m³"), ("_m_s2", "m/s²"), ("_ms2", "m/s²"), ("_m_s", "m/s"), ("_mm_h", "mm/h"), ("_kpa", "kPa"),
+    const UNITS: [(&str, &str); 39] = [
+        ("_ug_m3", "µg/m³"), ("_bq_m3", "Bq/m³"), ("_usv_h", "µSv/h"), ("_msv", "mSv"), ("_m_s2", "m/s²"), ("_ms2", "m/s²"), ("_m_s", "m/s"), ("_mm_h", "mm/h"), ("_kpa", "kPa"),
         ("_hpa", "hPa"), ("_psi", "PSI"), ("_bar", "bar"), ("_kwh", "kWh"), ("_va", "VA"), ("_mv", "mV"), ("_w", "W"),
         ("_v", "V"), ("_a", "A"), ("_c", "°C"), ("_f", "°F"), ("_pct", "%"), ("_ppm", "ppm"), ("_lux", "lux"),
         ("_dbm", "dBm"), ("_db", "dB"), ("_hz", "Hz"), ("_bpm", "bpm"), ("_kg", "kg"), ("_g", "g"), ("_l", "L"),

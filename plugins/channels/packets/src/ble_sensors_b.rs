@@ -1,10 +1,13 @@
 //! More sensor models in Bluetooth LE adverts: Govee thermometers, BBQ probes and air monitors,
-//! Inkbird thermometers and iBBQ probes, SwitchBot meters and switches, and Victron Energy's
+//! Inkbird thermometers and iBBQ probes, SwitchBot (in `ble_sensors_sb`), and Victron Energy's
 //! encrypted instant readout (the header only, or the readings with the key the owner entered).
 //!
 //! Indexes in the comments count the manufacturer data from its first byte, the company id
 //! included (`M[0..2]`), because several makers put readings where the company id belongs.
 //! MACs carried in payloads are skipped, never reported.
+//!
+//! The Govee layouts are ported from govee-ble (Apache-2.0) and the Inkbird ones from
+//! inkbird-ble (MIT), both github.com/Bluetooth-Devices, © their authors; see THIRD_PARTY.md.
 
 use crate::ble_sensors::{Adv, Values};
 use serde_json::Value;
@@ -14,16 +17,12 @@ type Decoder = fn(&Adv) -> Option<(&'static str, Values)>;
 /// Tried after the list in `ble_sensors`; the first `Some` wins.
 pub(crate) const DECODERS_B: &[Decoder] = &[
     govee_h5055,
-    govee_h5075,
-    govee_h5074,
-    govee_h5179_old,
-    govee_h510x,
-    govee_h5106,
-    govee_h5140,
-    inkbird_ibs_p02b,
+    govee,
+    inkbird_18,
+    inkbird_iam_t2,
     inkbird_ibs_th,
     inkbird_ibbq,
-    switchbot,
+    crate::ble_sensors_sb::switchbot,
     victron,
 ];
 
@@ -31,9 +30,6 @@ pub(crate) const DECODERS_B: &[Decoder] = &[
 fn mfg(a: &Adv) -> Option<Vec<u8>> {
     let (cid, d) = a.mfg?;
     Some([&cid.to_le_bytes()[..], d].concat())
-}
-fn svc<'a>(a: &Adv<'a>, uuid: u16) -> Option<&'a [u8]> {
-    a.service.iter().find(|s| s.0 == uuid).map(|s| s.1)
 }
 fn named(a: &Adv, prefix: &str) -> bool {
     a.name.is_some_and(|n| n.starts_with(prefix))
@@ -90,114 +86,257 @@ fn govee_h5055(a: &Adv) -> Option<(&'static str, Values)> {
     Some(("govee_h5055", v))
 }
 
-/// H5072 / H5075: company 0xEC88, packed temperature/humidity M[3..6] (BE), battery M[6].
-fn govee_h5075(a: &Adv) -> Option<(&'static str, Values)> {
-    let model = if named(a, "GVH5072") {
-        "govee_h5072"
-    } else if named(a, "GVH5075") {
-        "govee_h5075"
-    } else {
-        return None;
-    };
-    let m = mfg(a).filter(|m| m.len() >= 8 && m[..2] == [0x88, 0xEC])?;
-    let mut v = Values::new();
-    govee_th(&mut v, be(&m[3..6]), 1 << 23, 1, true);
-    put(&mut v, "battery_pct", m[6]);
-    Some((model, v))
+/// Probe n's alarm keys: alarm_c, alarm_c_2, … (and low_alarm_c, …).
+fn alarm(low: bool, n: usize) -> String {
+    let k = if low { "low_alarm_c" } else { "alarm_c" };
+    if n == 1 { k.into() } else { format!("{k}_{n}") }
 }
 
-/// Temperature (s16 LE /100) and humidity (u16 LE /100) at M[i], battery at M[i + 4].
-fn govee_le(m: &[u8], i: usize) -> Values {
+/// Probe temperature and alarm (BE, /100); negative = unplugged or unset, not reported.
+fn govee_probe(v: &mut Values, d: &[u8], i: usize, n: usize, low_at: Option<usize>) {
+    let at = |j: usize| i16::from_be_bytes([d[j], d[j + 1]]);
+    if at(i) >= 0 {
+        put(v, &probe(n), at(i) as f64 / 100.0);
+    }
+    if at(i + 2) >= 0 {
+        put(v, &alarm(false, n), at(i + 2) as f64 / 100.0);
+    }
+    if let Some(j) = low_at.filter(|&j| at(j) >= 0) {
+        put(v, &alarm(true, n), at(j) as f64 / 100.0);
+    }
+}
+
+/// Packed temperature/humidity (3 bytes BE) and battery (bit 7 = sensor error), as the H5072,
+/// H5075 and H510x send it; readings outside -40..100 °C or flagged are left out.
+fn govee_packed(v: &mut Values, d: &[u8], suffix: &str, hum: bool) {
+    let mut t = Values::new();
+    govee_th(&mut t, be(&d[..3]), 1 << 23, 1, true);
+    let c = t["temperature_c"].as_f64().unwrap_or(0.0);
+    if d[3] & 0x80 == 0 && (-40.0..=100.0).contains(&c) {
+        put(v, &format!("temperature_c{suffix}"), c);
+        if hum {
+            put(v, &format!("humidity{suffix}"), t["humidity"].clone());
+        }
+    }
+    put(v, &format!("battery_pct{suffix}"), d[3] & 0x7F);
+}
+
+/// s16 LE temperature /100, u16 LE humidity /100, battery.
+fn govee_le(d: &[u8]) -> Values {
     let mut v = Values::new();
-    put(&mut v, "temperature_c", le16(m, i) as i16 as f64 / 100.0);
-    put(&mut v, "humidity", le16(m, i + 2) as f64 / 100.0);
-    put(&mut v, "battery_pct", m[i + 4]);
+    put(&mut v, "temperature_c", le16(d, 0) as i16 as f64 / 100.0);
+    put(&mut v, "humidity", le16(d, 2) as f64 / 100.0);
+    put(&mut v, "battery_pct", d[4]);
     v
 }
 
-/// H5074: company 0xEC88, readings from M[3].
-fn govee_h5074(a: &Adv) -> Option<(&'static str, Values)> {
-    if !named(a, "Govee_H5074") {
-        return None;
+/// Govee thermometers, hygrometers, air monitors and meat probes, told apart by the length of
+/// the manufacturer data (after the company id), the company id and the name, in the order
+/// govee-ble tries them. The H512x security sensors scramble their data and are not read.
+fn govee(a: &Adv) -> Option<(&'static str, Values)> {
+    let (cid, mut d) = a.mfg.filter(|m| m.0 != 0x004C)?;
+    // An iBeacon ("INTELLI_ROCKS") appended to the data is cut off.
+    if d.len() > 25 && d.windows(13).any(|w| w == b"INTELLI_ROCKS") {
+        d = &d[..d.len() - 25];
     }
-    let m = mfg(a).filter(|m| m.len() >= 9 && m[..2] == [0x88, 0xEC])?;
-    Some(("govee_h5074", govee_le(&m, 3)))
-}
-
-/// H5179 with the older firmware: 11 bytes starting 01 88 EC, readings from M[6].
-fn govee_h5179_old(a: &Adv) -> Option<(&'static str, Values)> {
-    if !named(a, "Govee_H5179") {
-        return None;
-    }
-    let m = mfg(a).filter(|m| m.len() == 11 && m[..3] == [0x01, 0x88, 0xEC])?;
-    Some(("govee_h5179", govee_le(&m, 6)))
-}
-
-/// H5100 family and the newer H5179 firmware: company 0x0001, packed value M[4..7], battery M[7].
-/// The H5108 is a thermometer only.
-fn govee_h510x(a: &Adv) -> Option<(&'static str, Values)> {
-    const NAMES: &[(&str, &str)] = &[
-        ("GVH5100", "govee_h5100"),
-        ("GVH5101", "govee_h5101"),
-        ("GVH5102", "govee_h5102"),
-        ("GVH5104", "govee_h5104"),
-        ("GVH5105", "govee_h5105"),
-        ("GVH5174", "govee_h5174"),
-        ("GVH5177", "govee_h5177"),
-        ("GV5108", "govee_h5108"),
-        ("GV5179", "govee_h5179"),
-    ];
-    let &(_, model) = NAMES.iter().find(|(p, _)| named(a, p))?;
-    let m = mfg(a).filter(|m| m.len() >= 8 && m[..2] == [0x01, 0x00])?;
+    let name = a.name.unwrap_or("");
+    let has = |s: &str| name.contains(s);
     let mut v = Values::new();
-    govee_th(&mut v, be(&m[4..7]), 1 << 23, 1, model != "govee_h5108");
-    put(&mut v, "battery_pct", m[7]);
+    let model = match d.len() {
+        6 if (d.starts_with(&[0xEC, 0, 1, 1]) || d.starts_with(&[0xEC, 0, 2, 1]))
+            && (has("H5127") || [0x8803, 0x8843].contains(&cid)) =>
+        {
+            put(&mut v, "present", d[4] == 1);
+            put(&mut v, "motion", d[5] == 0x11);
+            "govee_h5127"
+        }
+        6 if has("H5072") || has("H5075") || has("H5129") || cid == 0xEC88 => {
+            govee_packed(&mut v, &d[1..5], "", true);
+            match () {
+                _ if has("H5072") => "govee_h5072",
+                _ if has("H5075") => "govee_h5075",
+                _ if has("H5129") => "govee_h5129",
+                _ => "govee_h5072_h5075",
+            }
+        }
+        8 if has("GV5112") || has("H5112") => {
+            let suffix = match d[7] {
+                65 => "",
+                130 => "_2",
+                _ => return None,
+            };
+            govee_packed(&mut v, &d[2..6], suffix, suffix.is_empty());
+            if suffix == "_2" {
+                v.remove("battery_pct_2");
+                put(&mut v, "battery_pct", d[5] & 0x7F);
+            }
+            "govee_h5112"
+        }
+        8 if has("5140") => {
+            (cid == 0x0001 && d.starts_with(&[1, 1])).then_some(())?;
+            govee_th(&mut v, be(&d[2..5]), 1 << 23, 1, true);
+            put(&mut v, "co2_ppm", be(&d[5..7]));
+            "govee_h5140"
+        }
+        6 | 8 => {
+            const NAMES: &[(&str, &str)] = &[
+                ("H5108", "govee_h5108"),
+                ("H5100", "govee_h5100"),
+                ("H5101", "govee_h5101"),
+                ("H5102", "govee_h5102"),
+                ("H5103", "govee_h5103"),
+                ("H5104", "govee_h5104"),
+                ("H5105", "govee_h5105"),
+                ("H5174", "govee_h5174"),
+                ("H5177", "govee_h5177"),
+                ("H5110", "govee_h5110"),
+                ("GV5179", "govee_h5179"),
+                ("GV5108", "govee_h5108"),
+            ];
+            let named = NAMES.iter().find(|(p, _)| has(p)).map(|n| n.1);
+            let model = match named {
+                Some(m) if cid == 0x0001 => m,
+                None if cid == 0x0001 && d.len() == 8 => "govee_h5108",
+                _ if d.len() == 6 && has("H5106") && cid == 0x0001 => {
+                    let pm = govee_th(&mut v, be(&d[2..6]), 1 << 31, 1000, true);
+                    put(&mut v, "pm2_5_ug_m3", pm);
+                    return Some(("govee_h5106", v));
+                }
+                _ => return None,
+            };
+            // The H5108 is a thermometer only.
+            govee_packed(&mut v, &d[2..6], "", model != "govee_h5108");
+            model
+        }
+        7 if has("H5074") || cid == 0xEC88 => {
+            v = govee_le(&d[1..6]);
+            "govee_h5074"
+        }
+        9 if cid == 0xEC88 || has("H5051") || has("H5052") || has("H5071") => {
+            v = govee_le(&d[1..6]);
+            match () {
+                _ if has("H5071") => "govee_h5071",
+                _ if has("H5052") => "govee_h5052",
+                _ => "govee_h5051",
+            }
+        }
+        9 if has("H5178") || has("B5178") || cid == 0x0001 => {
+            let suffix = match d[2] {
+                0 => "",
+                1 => "_2",
+                _ => return None,
+            };
+            govee_packed(&mut v, &d[3..7], suffix, true);
+            "govee_h5178"
+        }
+        9 if has("H5179") || cid == 0x8801 => {
+            v = govee_le(&d[4..9]);
+            "govee_h5179"
+        }
+        14 if has("H5181") || [63585, 14474, 59970, 43682, 53579].contains(&cid) => {
+            govee_probe(&mut v, d, 8, 1, None);
+            "govee_h5181"
+        }
+        14 if has("H5183") || [26589, 57391, 63391].contains(&cid) => {
+            govee_probe(&mut v, d, 8, 1, None);
+            "govee_h5183"
+        }
+        17 if has("H5182") || cid == 10032 => {
+            govee_probe(&mut v, d, 8, 1, None);
+            govee_probe(&mut v, d, 13, 2, None);
+            "govee_h5182"
+        }
+        17 if has("H5184") || cid == 6966 => {
+            let n = match d[6] {
+                1 | 65 | 129 | 193 => 1,
+                2 | 66 | 130 | 194 => 3,
+                _ => return None,
+            };
+            govee_probe(&mut v, d, 8, n, None);
+            govee_probe(&mut v, d, 13, n + 1, None);
+            "govee_h5184"
+        }
+        20 if has("H5185") || [18994, 818, 19506].contains(&cid) => {
+            govee_probe(&mut v, d, 8, 1, None);
+            govee_probe(&mut v, d, 14, 2, None);
+            "govee_h5185"
+        }
+        20 if has("H5191") || cid == 44131 => {
+            govee_probe(&mut v, d, 8, 1, None);
+            put(&mut v, "ambient_c", i16::from_be_bytes([d[14], d[15]]) as f64 / 100.0);
+            "govee_h5191"
+        }
+        20 if has("H5198") || cid == 12322 => {
+            let n = match d[6] {
+                1 | 65 | 129 | 193 => 1,
+                2 | 66 | 130 | 194 => 3,
+                _ => return None,
+            };
+            govee_probe(&mut v, d, 8, n, Some(12));
+            govee_probe(&mut v, d, 14, n + 1, Some(18));
+            "govee_h5198"
+        }
+        _ => return None,
+    };
     Some((model, v))
-}
-
-/// H5106 air monitor: M[4..8] (BE) = temp × 10^7 + humidity × 10^4 + PM2.5 (µg/m³).
-fn govee_h5106(a: &Adv) -> Option<(&'static str, Values)> {
-    if !named(a, "GVH5106") {
-        return None;
-    }
-    let m = mfg(a).filter(|m| m.len() >= 8 && m[..2] == [0x01, 0x00])?;
-    let mut v = Values::new();
-    let pm = govee_th(&mut v, be(&m[4..8]), 1 << 31, 1000, true);
-    put(&mut v, "pm2_5_ug_m3", pm);
-    Some(("govee_h5106", v))
-}
-
-/// H5140 CO2 monitor: M[0..4] = 01 00 01 01, packed value M[4..7], CO2 ppm M[7..9] (BE).
-fn govee_h5140(a: &Adv) -> Option<(&'static str, Values)> {
-    if !a.name.is_some_and(|n| n.contains("GV5140")) {
-        return None;
-    }
-    let m = mfg(a).filter(|m| m.len() >= 10 && m[..4] == [0x01, 0x00, 0x01, 0x01])?;
-    let mut v = Values::new();
-    govee_th(&mut v, be(&m[4..7]), 1 << 23, 1, true);
-    put(&mut v, "co2_ppm", be(&m[7..9]));
-    Some(("govee_h5140", v))
 }
 
 // --- Inkbird (no company id: the data starts at M[0]) ---
 
-/// IBS-P02B pool thermometer, 18 bytes: MAC M[0..6] (skipped), temperature M[6..8] (LE /10),
-/// battery M[10], M[11] bit 0 display unit (1 = °F), M[13] bit 4 battery low.
-fn inkbird_ibs_p02b(a: &Adv) -> Option<(&'static str, Values)> {
-    if !named(a, "IBS-P02B") {
+/// The 18-byte models (IBS-P02B pool thermometer, ITH-11-B, ITH-13-B, ITH-21-B, and unnamed
+/// ones with company 0x2449 and three zero bytes at the end): temperature M[6..8] (LE /10),
+/// humidity M[8..10] (/10, 0 = none), battery M[10]. The P02B adds M[11] bit 0 display unit
+/// (1 = °F) and M[13] bit 4 battery low.
+fn inkbird_18(a: &Adv) -> Option<(&'static str, Values)> {
+    const NAMES: &[(&str, &str)] = &[
+        ("ibs-p02b", "inkbird_ibs_p02b"),
+        ("ith-11-b", "inkbird_ith_11_b"),
+        ("ith-13-b", "inkbird_ith_13_b"),
+        ("ith-21-b", "inkbird_ith_21_b"),
+    ];
+    let name = a.name.unwrap_or("").to_ascii_lowercase();
+    let m = mfg(a).filter(|m| m.len() == 18)?;
+    let model = match NAMES.iter().find(|n| n.0 == name) {
+        Some(n) => n.1,
+        None if m[..2] == [0x49, 0x24] && m[15..] == [0, 0, 0] => "inkbird",
+        None => return None,
+    };
+    let h = le16(&m, 8) as f64 / 10.0;
+    if h > 100.0 || m[10] > 100 && model != "inkbird_ibs_p02b" {
         return None;
     }
-    let m = mfg(a).filter(|m| m.len() == 18)?;
     let mut v = Values::new();
     put(&mut v, "temperature_c", le16(&m, 6) as i16 as f64 / 10.0);
-    put(&mut v, "battery_pct", m[10] as i8);
-    put(&mut v, "battery_low", m[13] & 0x10 != 0);
-    put(
-        &mut v,
-        "display_unit",
-        if m[11] & 1 != 0 { "F" } else { "C" },
-    );
-    Some(("inkbird_ibs_p02b", v))
+    if h != 0.0 {
+        put(&mut v, "humidity", h);
+    }
+    if model == "inkbird_ibs_p02b" {
+        put(&mut v, "battery_pct", m[10] as i8);
+        put(&mut v, "battery_low", m[13] & 0x10 != 0);
+        put(&mut v, "display_unit", if m[11] & 1 != 0 { "F" } else { "C" });
+    } else {
+        put(&mut v, "battery_pct", m[10]);
+    }
+    Some((model, v))
+}
+
+/// IAM-T2 air monitor, company 0x3254, 17 bytes starting 54 32 00 62 (its MAC, skipped): status
+/// M[9] (bit 1 = °F), temperature M[10..12] (s16 BE /10), humidity M[12..14] (BE /10), CO2
+/// M[14..16] (BE ppm). The battery byte's meaning is not known, so it is not shown.
+fn inkbird_iam_t2(a: &Adv) -> Option<(&'static str, Values)> {
+    let m = mfg(a).filter(|m| m.len() == 17 && m[..4] == [0x54, 0x32, 0x00, 0x62])?;
+    let raw = i16::from_be_bytes([m[10], m[11]]) as f64 / 10.0;
+    let t = if m[9] & 2 != 0 { (raw - 32.0) * 5.0 / 9.0 } else { raw };
+    let h = be(&m[12..14]) as f64 / 10.0;
+    let co2 = be(&m[14..16]);
+    if h > 100.0 || t.abs() > 200.0 || co2 > 40000 {
+        return None;
+    }
+    let mut v = Values::new();
+    put(&mut v, "temperature_c", (t * 100.0).round() / 100.0);
+    put(&mut v, "humidity", h);
+    put(&mut v, "co2_ppm", co2);
+    Some(("inkbird_iam_t2", v))
 }
 
 /// IBS-TH1 / TH2 / P01B / ITH-12S (names "sps", "tps"), 9 bytes: temperature M[0..2] (s16 LE
@@ -224,8 +363,8 @@ fn inkbird_ibs_th(a: &Adv) -> Option<(&'static str, Values)> {
     Some(("inkbird_ibs_th", v))
 }
 
-/// iBBQ probes (IBT-2X, IBT-4X, IBT-6XS, Tenergy Solis-6): 00 00 00 00 (01 00 00 00 on some
-/// IBT-2X), MAC M[4..10] (skipped), then 2/4/6 probes (LE /10 °C, high byte ff = unplugged).
+/// iBBQ probes (iBBQ-1, IBT-2X, IBT-4X, IBT-6XS, Tenergy Solis-6): 00 00 00 00 (01 00 00 00 on
+/// some IBT-2X), MAC M[4..10] (skipped), then 1/2/4/6 probes (LE /10 °C, high byte ff = unplugged).
 /// The device name gates it: the advert's own address is not passed in to check against M[4..10].
 fn inkbird_ibbq(a: &Adv) -> Option<(&'static str, Values)> {
     if !named(a, "iBBQ") && !named(a, "xBBQ") {
@@ -233,6 +372,7 @@ fn inkbird_ibbq(a: &Adv) -> Option<(&'static str, Values)> {
     }
     let m = mfg(a)?;
     let model = match (m.len(), m.get(..4)?) {
+        (12, [0, 0, 0, 0]) => "inkbird_ibbq_1",
         (14, [0 | 1, 0, 0, 0]) => "inkbird_ibt_2x",
         (18, [0, 0, 0, 0]) => "inkbird_ibt_4x",
         (22, [0, 0, 0, 0]) => "inkbird_ibt_6xs",
@@ -243,116 +383,6 @@ fn inkbird_ibbq(a: &Adv) -> Option<(&'static str, Values)> {
         if m[i + 1] != 0xFF {
             put(&mut v, &probe(k + 1), le16(&m, i) as i16 as f64 / 10.0);
         }
-    }
-    Some((model, v))
-}
-
-// --- SwitchBot (service data 0xFD3D / 0x0D00, manufacturer 0x0969) ---
-
-/// Meter temperature: low nibble of `dec` tenths, `int` bits 0–6 whole degrees, bit 7 set = above 0.
-fn sb_temp(v: &mut Values, dec: u8, int: u8, hum: u8) {
-    let t = ((int & 0x7F) as u32 * 10 + (dec & 0x0F) as u32) as f64 / 10.0;
-    put(v, "temperature_c", if int & 0x80 != 0 { t } else { -t });
-    put(v, "humidity", hum & 0x7F);
-}
-
-/// S[0] is the device type, S[2] bits 0–6 the battery. Newer models put readings in the
-/// manufacturer data after the MAC (`d` = M[2..]; d[0..6] MAC, skipped).
-fn switchbot(a: &Adv) -> Option<(&'static str, Values)> {
-    let s = svc(a, 0xFD3D).or_else(|| svc(a, 0x0D00)).unwrap_or(&[]);
-    let d = a.mfg.filter(|m| m.0 == 0x0969).map_or(&[][..], |m| m.1);
-    let mut v = Values::new();
-    let meter_mfg = |v: &mut Values| {
-        sb_temp(v, d[8], d[9], d[10]);
-        if d.len() == 16 {
-            put(v, "co2_ppm", be(&d[13..15]));
-        }
-    };
-    let model = match (s.first(), s.len()) {
-        (Some(&t @ (0x54 | 0x69)), 6) => {
-            sb_temp(&mut v, s[3], s[4], s[5]);
-            if t == 0x54 {
-                "switchbot_meter"
-            } else {
-                "switchbot_meter_plus"
-            }
-        }
-        (Some(0x77), 3) => {
-            if d.len() == 12 {
-                meter_mfg(&mut v);
-            }
-            "switchbot_outdoor_meter"
-        }
-        (Some(&t @ (0x34 | 0x35)), 3) if d.len() >= 13 => {
-            meter_mfg(&mut v);
-            if t == 0x35 {
-                "switchbot_meter_pro_co2"
-            } else {
-                "switchbot_meter_pro"
-            }
-        }
-        (Some(0x64), 9) => {
-            if s[3] & 0x04 != 0 {
-                put(&mut v, "open_timeout", true);
-            }
-            put(&mut v, "open", s[3] & 0x06 != 0);
-            put(&mut v, "motion", s[1] & 0x40 != 0);
-            put(&mut v, "light", s[3] & 1 != 0);
-            "switchbot_contact"
-        }
-        (Some(0x73), 6) => {
-            put(&mut v, "motion", s[1] & 0x40 != 0);
-            put(&mut v, "light", s[5] & 0x02 != 0);
-            put(&mut v, "led", s[5] & 0x20 != 0);
-            let range = ["long", "middle", "short", "long"][(s[5] >> 2 & 3) as usize];
-            put(&mut v, "sensing_distance", range);
-            "switchbot_motion"
-        }
-        (Some(&t @ 0x63), 5 | 6) | (Some(&t @ 0x7B), 6) => {
-            put(&mut v, "moving", s[3] & 0x80 != 0);
-            put(&mut v, "position_pct", s[3] & 0x7F);
-            put(&mut v, "calibrated", s[1] & 0x40 != 0);
-            put(&mut v, "light_level", s[4] >> 4);
-            if t == 0x63 {
-                "switchbot_curtain"
-            } else {
-                "switchbot_curtain3"
-            }
-        }
-        (Some(0x78), 3) if d.len() >= 10 => {
-            // Tilt: 0 = horizontal (fully open), ±100 = closed up or down.
-            let tilt = ((d[8] & 0x7F) as i32 - 50) * 2;
-            put(&mut v, "open_pct", 100 - tilt.abs());
-            if tilt != 0 {
-                put(&mut v, "direction", if tilt > 0 { "up" } else { "down" });
-            }
-            put(&mut v, "moving", d[8] & 0x80 != 0);
-            put(&mut v, "calibrated", d[7] & 1 != 0);
-            put(&mut v, "light_level", d[7] >> 4);
-            "switchbot_blind_tilt"
-        }
-        (Some(0x48), 3..) => {
-            put(
-                &mut v,
-                "mode",
-                if s[1] & 0x80 != 0 { "switch" } else { "press" },
-            );
-            put(&mut v, "on", s[1] & 0x40 == 0);
-            "switchbot_bot"
-        }
-        // No service data in this advert: the name and the manufacturer data length.
-        (None, _) if named(a, "WoIOSensorTH") && d.len() == 12 => {
-            meter_mfg(&mut v);
-            "switchbot_outdoor_meter"
-        }
-        (None, _) if named(a, "WoSensorTH") && d.len() == 11 => {
-            meter_mfg(&mut v);
-            "switchbot_meter"
-        }
-        _ => return None,
-    };
-    if s.len() >= 3 {
-        put(&mut v, "battery_pct", s[2] & 0x7F);
     }
     Some((model, v))
 }
@@ -698,6 +728,67 @@ mod tests {
         assert!(dec("GVH5106_1234", "020001010deeaa6f", "").is_none());
     }
 
+    /// Adverts from govee-ble's tests (company id first, little-endian).
+    #[test]
+    fn govee_library_vectors() {
+        let intelli = "4c000215494e54454c4c495f524f434b535f48575075f2ff0c";
+        let cases = [
+            ("", "88ec00ba0af90f63020101".to_string(), "govee_h5051",
+                json!({"temperature_c": 27.46, "humidity": 40.89, "battery_pct": 99})),
+            ("GVH5075_2762", format!("88ec000341c26400{intelli}"), "govee_h5075",
+                json!({"temperature_c": 21.3, "humidity": 44.2, "battery_pct": 100})),
+            ("Govee_ABCD", "88ec00034db26400".to_string(), "govee_h5072_h5075",
+                json!({"temperature_c": 21.6, "humidity": 49.8, "battery_pct": 100})),
+            ("GVH5103_5A4E", format!("0100010103513e64{intelli}"), "govee_h5103",
+                json!({"temperature_c": 21.7, "humidity": 40.6, "battery_pct": 100})),
+            ("GVH5110_2EC8", "01000101038efe64".to_string(), "govee_h5110",
+                json!({"temperature_c": 23.3, "humidity": 21.4, "battery_pct": 100})),
+            ("GVH51275E3F", "0388ec0001010111".to_string(), "govee_h5127", json!({"present": true, "motion": true})),
+            ("B51782BC8", "0100010101002af7640003".to_string(), "govee_h5178",
+                json!({"temperature_c_2": 1.0, "humidity_2": 99.9, "battery_pct_2": 100})),
+            ("Govee_H5179_3CD5", "0188ec0001010a0aa40664".to_string(), "govee_h5179",
+                json!({"temperature_c": 25.7, "humidity": 17.0, "battery_pct": 100})),
+            ("GV5112AC3D", "01000101033d70640041".to_string(), "govee_h5112",
+                json!({"temperature_c": 21.2, "humidity": 33.6, "battery_pct": 100})),
+            ("GVH5181_2EC8", format!("8a38d801000101e4018608981d100000{intelli}"), "govee_h5181",
+                json!({"temperature_c": 22.0, "alarm_c": 74.4})),
+            ("", format!("30276301000101e40101ffff120301ffff0000{intelli}"), "govee_h5182",
+                json!({"alarm_c": 46.11, "alarm_c_2": 0.0})),
+            ("GVH5183_2EC8", format!("ddb7ef01000101e401800834ffff0000{intelli}"), "govee_h5183",
+                json!({"temperature_c": 21.0})),
+            ("GVH5184_XXXX", "361b2001000101e402860bb8ffff860b54ffff".to_string(), "govee_h5184",
+                json!({"temperature_c_3": 30.0, "temperature_c_4": 29.0})),
+            ("GVH5185_2EC8", format!("324a8701000101e4c1660834ffffffff0834ffffffff{intelli}"), "govee_h5185",
+                json!({"temperature_c": 21.0, "temperature_c_2": 21.0})),
+            ("GVH5191_AC3D", "63ac83010001014c5d040fa01324ffff0af0ffffffff".to_string(), "govee_h5191",
+                json!({"temperature_c": 40.0, "alarm_c": 49.0, "ambient_c": 28.0})),
+            ("", "22306c01000101a4c20f0e10ffffffff08fcffffffff".to_string(), "govee_h5198",
+                json!({"temperature_c_3": 36.0, "temperature_c_4": 23.0})),
+        ];
+        for (name, mfg, model, want) in cases {
+            assert_eq!(ok(name, &mfg, ""), (model, want), "{name} {mfg}");
+        }
+        // Unknown probe numbers.
+        assert!(dec("GV5112AC3D", "01000101034928640099", "").is_none());
+        assert!(dec("", "22306c01000101a3d40f0bb8ffffffff0960ffffffff", "").is_none());
+    }
+
+    /// Adverts from inkbird-ble's tests.
+    #[test]
+    fn inkbird_ith_and_iam_t2() {
+        let r = ok("ITH-21-B", "492407110098d80013026401900400000000", "");
+        let want = json!({"temperature_c": 21.6, "humidity": 53.1, "battery_pct": 100});
+        assert_eq!(r, ("inkbird_ith_21_b", want));
+        let r = ok("ITH-11-B", "49240812005efeff48036400640800000000", "");
+        assert_eq!((r.0, &r.1["temperature_c"], &r.1["humidity"]), ("inkbird_ith_11_b", &json!(-0.2), &json!(84.0)));
+        // Humidity out of range: a corrupt advert.
+        assert!(dec("ITH-11-B", "49240812005e0000ffff6400640800000000", "").is_none());
+        let r = ok("Ink@IAM-T2", "5432006200a13e29bed4011a0227026791", "");
+        let want = json!({"temperature_c": 28.2, "humidity": 55.1, "co2_ppm": 615});
+        assert_eq!(r, ("inkbird_iam_t2", want));
+        assert!(dec("", "5432006300a13e29bed4011a0227026791", "").is_none());
+    }
+
     #[test]
     fn govee_h5140() {
         let r = ok("GV5140_1234", "0100010103fcbf044c00", "");
@@ -835,7 +926,7 @@ mod tests {
             (
                 "switchbot_blind_tilt",
                 json!({"open_pct": 30, "direction": "up", "moving": false, "calibrated": true,
-                    "light_level": 2, "battery_pct": 60})
+                    "light_level": 1, "battery_pct": 60})
             )
         );
         let (_, v) = ok("WoBlindTilt", "6909aabbccddeeffd5256414", "780048");
@@ -866,13 +957,13 @@ mod tests {
             r,
             (
                 "switchbot_contact",
-                json!({"open": false, "motion": true, "light": true, "battery_pct": 92})
+                json!({"open": false, "motion": true, "light": true, "button_count": 0, "battery_pct": 92})
             )
         );
         let (_, v) = ok("", "", "6480d7020000000000");
         assert_eq!(
             v,
-            json!({"open": true, "motion": false, "light": false, "battery_pct": 87})
+            json!({"open": true, "motion": false, "light": false, "button_count": 0, "battery_pct": 87})
         );
         assert!(dec("", "", "64c05c0100000000").is_none());
     }
