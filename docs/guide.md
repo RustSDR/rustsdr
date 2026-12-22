@@ -207,7 +207,11 @@ on Stop the radio comes back tuned to the band's centre. The tab shows a bar per
 chart, a frequency × time strip, the overnight watch and a signal log (the newest 5000): *By frequency*
 (one row per channel: times heard, airtime, strongest, last heard, with harmonics and spurs folded under
 their source), *Newest first*, or *Rings* (a dot per channel, nearer the centre when stronger, pulsing when
-6 dB stronger within a minute). It alerts
+6 dB stronger within a minute). Filters above the log: *Strongest at least*, *Continuous only* or
+*Bursty only* (continuous: on air at least half the time between first and last heard, over 10 s or
+more), *Only new* (first heard after you tick it), and signals you hid as known (right-click a row,
+*Hide as known*) shown again or forgotten. *Pin to the top* (right-click) keeps a channel first and
+shown whatever the filters. It alerts
 when a signal gets 10 dB stronger within 60 s ("getting closer"). Presets include the TETRA uplink
 (380–385 MHz: swept on an RTL-SDR, live on a Mini SDR at 8 MS/s), PMR446, marine, airband and every
 amateur band. Opening the tab starts nothing; starting one monitor stops the others; a running
@@ -236,7 +240,10 @@ neighbours within 200 kHz fold into one row and the ten oddest rows show. Harmon
 radio's own spurs (a crystal comb, a spur in every tuning step) fold under the signal they come from and do
 not count as look closer. *Rings* shows each signal as a dot, the stronger the nearer the centre, around the
 dial by frequency; click one to tune there. "Appeared during the sweep" needs two passes without it, then two
-with it.
+with it. The report has the same filters as the band monitor's log: strongest at least (dB above the noise),
+continuous only (seen in at least 80 % of its band's passes) or bursty only, only new (appeared during the
+sweep, or new since normal when comparing), and *Hide as known*; 📌 pins a signal above the groups. Known and
+pinned signals are shared with the band monitor and kept in the settings.
 
 ### Drone links (receive only)
 

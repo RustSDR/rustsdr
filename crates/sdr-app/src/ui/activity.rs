@@ -7,6 +7,7 @@ use super::decoders::unix_now;
 use super::theme;
 use crate::app::App;
 use crate::engine::RadioJob;
+use crate::ui::filters::{log_continuous, near, toggle as toggle_pin};
 use crate::ui::watch::{Heat, Ranges, Sweep, measure_sweep};
 use crate::ui::spectrum::Waterfall;
 use super::rings::{Dot, DotState, rings};
@@ -88,11 +89,9 @@ pub(crate) struct Activity {
     sort: u8,
     rings: bool,
     open: BTreeSet<i64>,
-    /// Filters on the log by channel: strongest at least this many dB, only channels first heard
-    /// after this time, and whether channels hidden as known show anyway.
-    min_db: Option<f32>,
-    new_since: Option<f64>,
-    show_known: bool,
+    /// Filters on the log by channel (strongest at least, continuous or bursty, only channels
+    /// first heard after a time, known ones shown anyway).
+    filters: crate::ui::filters::Filters,
     /// The log by channel and how the channels relate, when that was worked out and from what
     /// (twice a second at most, and only when the log, the live signals or the tuning changed).
     fold: Option<(f64, Vec<Heard>, Related)>,
@@ -608,17 +607,21 @@ impl App {
         }
         let kids = |p: usize| -> Vec<usize> { kids_of.get(&p).cloned().unwrap_or_default() };
         let related = |k: usize| rel[k].map_or(String::new(), |(p, r)| r.text(|i| ch[i].hz, p));
-        // Parents that pass the filters; a known channel is one within half a channel of a hidden frequency.
+        // Parents that pass the filters, pinned ones always and first; a known or pinned channel is
+        // one within half a channel of that frequency.
         let half = if mon.ch_hz > 0.0 { mon.ch_hz } else { 12.5e3 } / 2.0;
-        let known = &self.prefs.known_signals;
-        let shown = |h: &Heard| a.min_db.is_none_or(|m| h.peak_db >= m) && a.new_since.is_none_or(|t| h.first_s >= t) && (a.show_known || !known.iter().any(|k| (k - h.hz).abs() <= half));
+        let (known, pins) = (&self.prefs.known_signals, &self.prefs.pinned_signals);
+        let pinned = |h: &Heard| near(pins, h.hz, half);
+        let f = &a.filters;
+        let shown = |h: &Heard| pinned(h) || f.pass(h.peak_db, log_continuous(h.airtime, h.first_s, h.last_s), f.new_since.is_none_or(|t| h.first_s >= t), near(known, h.hz, half));
         let mut parents: Vec<usize> = (0..ch.len()).filter(|&i| rel[i].is_none_or(|r| r.0 == i) && shown(&ch[i])).collect();
         match a.sort {
             1 => parents.sort_by(|&x, &y| ch[y].peak_db.total_cmp(&ch[x].peak_db)),
             2 => parents.sort_by(|&x, &y| ch[y].last_s.total_cmp(&ch[x].last_s)),
             _ => parents.sort_by(|&x, &y| ch[y].times.cmp(&ch[x].times)),
         }
-        let (mut tune, mut watch, mut toggle, mut hide) = (None, None, None, None);
+        parents.sort_by_key(|&i| !pinned(&ch[i]));
+        let (mut tune, mut watch, mut toggle, mut hide, mut pin) = (None, None, None, None, None);
         if a.rings {
             // The log keeps absolute levels: its weakest signal was about 10 dB (the detection threshold) above the noise.
             // shortcut: one noise floor for the whole log, so a band with a sloping floor misplaces dots; keep per-signal floors if that matters.
@@ -655,7 +658,8 @@ impl App {
                 for &(i, child) in &rows[range] {
                     let h = &ch[i];
                     let last = if h.now { "now".to_string() } else { clock(h.last_s) };
-                    let mut text = format!("{:11.6} MHz  {:4}×  {:7.1} s  {:6.1} dB  {last:>8}", h.hz / 1e6, h.times, h.airtime, h.peak_db);
+                    let mark = if !child && pinned(h) { "📌" } else { "  " };
+                    let mut text = format!("{mark}{:11.6} MHz  {:4}×  {:7.1} s  {:6.1} dB  {last:>8}", h.hz / 1e6, h.times, h.airtime, h.peak_db);
                     if let Some(x) = &h.hint {
                         text = format!("{text}  {x}");
                     }
@@ -674,6 +678,9 @@ impl App {
                             }
                             if ui.button("Hide as known").on_hover_text("A signal you know (a local repeater, your own router): leave it out of this list and the rings from now on").clicked() {
                                 hide = Some(h.hz);
+                            }
+                            if ui.button(if pinned(h) { "📌  Unpin" } else { "📌  Pin to the top" }).on_hover_text("A pinned signal always shows, first, whatever the filters").clicked() {
+                                pin = Some(h.hz);
                             }
                         });
                         let k = if child { Vec::new() } else { kids(i) };
@@ -698,33 +705,31 @@ impl App {
             self.prefs.known_signals.push(hz);
             self.save_prefs();
         }
+        if let Some(hz) = pin {
+            toggle_pin(&mut self.prefs.pinned_signals, hz, half);
+            self.save_prefs();
+        }
         self.log_click(tune, watch);
     }
 
-    /// Strength, new-only and known filters over the log by channel.
+    /// Strength, continuous/bursty, new-only and known filters over the log by channel.
     fn log_filters(&mut self, ui: &mut egui::Ui, now: f64) {
-        let known = self.prefs.known_signals.len();
-        let a = &mut self.rig.activity;
-        let mut forget = false;
-        ui.horizontal_wrapped(|ui| {
-            let mut on = a.min_db.is_some();
-            if ui.checkbox(&mut on, "Strongest at least").on_hover_text("Leave out channels whose strongest signal stayed below this level").changed() {
-                a.min_db = on.then_some(-60.0);
-            }
-            if let Some(db) = &mut a.min_db {
-                ui.add(egui::DragValue::new(db).range(-150.0..=20.0).speed(0.5).suffix(" dB"));
-            }
-            let mut new = a.new_since.is_some();
-            if ui.checkbox(&mut new, "Only new").on_hover_text("Only channels first heard after you tick this: what appears from now on").changed() {
-                a.new_since = new.then_some(now);
-            }
-            if known > 0 {
-                ui.checkbox(&mut a.show_known, format!("Show {known} known")).on_hover_text("Channels you hid as known (right-click a row)");
-                forget = ui.small_button("Forget known").on_hover_text("Show every channel you hid as known again").clicked();
-            }
-        });
+        let (known, pinned) = (self.prefs.known_signals.len(), self.prefs.pinned_signals.len());
+        let (forget, unpin) = self.rig.activity.filters.bar(
+            ui,
+            now,
+            (known, pinned),
+            -60.0,
+            "Leave out channels whose strongest signal stayed below this level",
+            "Only channels first heard after you tick this: what appears from now on",
+        );
         if forget {
             self.prefs.known_signals.clear();
+        }
+        if unpin {
+            self.prefs.pinned_signals.clear();
+        }
+        if forget || unpin {
             self.save_prefs();
         }
     }

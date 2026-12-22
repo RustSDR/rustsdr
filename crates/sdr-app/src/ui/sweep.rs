@@ -17,6 +17,7 @@ use sdr_core::{Command, Device};
 use sdr_catalog::{Band, SignalKind};
 use sdr_session::activity::noise_floor;
 use sdr_session::classify;
+use super::filters::{near, sweep_continuous, toggle as toggle_pin};
 use super::rings::{Dot, DotState, rings};
 use sdr_session::relate::{Related, relate, summary};
 use sdr_session::roomsweep::{BANDS, BandUpdate, Baseline, Change, Found, TRACKERS, Verdict, ble_kind};
@@ -29,6 +30,8 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use crate::engine::RadioJob;
 use crate::platform::Store;
 
+/// A known or pinned signal in the room report: one within this many Hz (the report's resolution).
+const KNOWN_HZ: f64 = 100e3;
 /// Passes over every band: about 5 minutes on a Mini SDR or RTL-SDR at 2 MS/s.
 const PASSES: u32 = 20;
 /// New look-closer signals looked at (a short snippet each) per band and pass.
@@ -191,6 +194,8 @@ pub(crate) struct RoomSweep {
     ai: BTreeMap<String, super::analysis::Ai>,
     /// The report as rings instead of a list.
     rings: bool,
+    /// Filters on the report (strongest at least, continuous or bursty, only new, known ones shown anyway).
+    filters: super::filters::Filters,
     /// The inner tab shown: 0 Room, 1 Places, 2 Band monitor, 3 This computer.
     page: usize,
     /// How each found signal relates to another (`sdr_session::relate`), worked out as the sweep reports.
@@ -1288,9 +1293,28 @@ impl App {
             ui.selectable_value(&mut self.rig.sweep.rings, false, "List");
             ui.selectable_value(&mut self.rig.sweep.rings, true, "Rings").on_hover_text("Each signal as a dot: the stronger, the nearer the centre; its angle is its frequency");
         });
+        let (known_n, pinned_n) = (self.prefs.known_signals.len(), self.prefs.pinned_signals.len());
+        let (forget, unpin) = self.rig.sweep.filters.bar(
+            ui,
+            unix_now(),
+            (known_n, pinned_n),
+            10.0,
+            "Leave out signals less than this many dB above the noise",
+            "Only signals that appeared during the sweep, or, when comparing, those new since the place's normal",
+        );
+        if forget {
+            self.prefs.known_signals.clear();
+        }
+        if unpin {
+            self.prefs.pinned_signals.clear();
+        }
         let s = &self.rig.sweep;
         let mut find = None;
         let mut close: Option<String> = None;
+        let (mut pin, mut hide) = (None, None);
+        let (known, pins) = (&self.prefs.known_signals, &self.prefs.pinned_signals);
+        // The report's resolution: a known or pinned signal is one within 100 kHz.
+        let pinned = |i: usize| near(pins, s.found.signals[i].center_hz(), KNOWN_HZ);
         // A row; `kids` ("1 harmonic") ends it with a toggle that shows its related signals. Returns whether they show.
         let mut row = |ui: &mut egui::Ui, i: usize, text: String, kids: String| {
             let x = &s.found.signals[i];
@@ -1300,6 +1324,12 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("🎯  Tune radio").on_hover_text("Stop the sweep, tune the radio there and show a strength meter (a hot/cold beep if you tick it)").clicked() {
                     find = Some(x.center_hz());
+                }
+                if ui.small_button(if pinned(i) { "📌  Unpin" } else { "📌" }).on_hover_text("Pin it to the top of the report: a pinned signal always shows, whatever the filters").clicked() {
+                    pin = Some(x.center_hz());
+                }
+                if ui.small_button("Hide as known").on_hover_text("A signal you know (your own router, a local repeater): leave it out of the report from now on").clicked() {
+                    hide = Some(x.center_hz());
                 }
                 if let Some(cfg) = &ai_cfg
                     && !matches!(s.ai.get(&key), Some(Ai::Running(_) | Ai::Done(Ok(_))))
@@ -1415,8 +1445,15 @@ impl App {
                 ui.label(RichText::new("Add an AI key in ☰ › Settings › AI analysis to ask the AI about each signal.").small().color(theme::TEXT_DIM));
             }
         }
+        // Filters: pinned signals always show (and first in the list).
+        let f = &s.filters;
+        let new = |i: usize| if s.compare.is_some() { changes.iter().any(|c| matches!(c, Change::New(k) if *k == i)) } else { names[i].reasons.iter().any(|r| r == "appeared during the sweep") };
+        let shown = |i: usize| {
+            let x = &s.found.signals[i];
+            pinned(i) || f.pass(x.above_db, sweep_continuous(x.passes, s.found.passes[x.band]), new(i), near(known, x.center_hz(), KNOWN_HZ))
+        };
         // Parents: signals not related to another (a spur comb's strongest is its own parent).
-        let parents: Vec<usize> = (0..sigs.len()).filter(|&i| rel[i].is_none_or(|r| r.0 == i)).collect();
+        let parents: Vec<usize> = (0..sigs.len()).filter(|&i| rel[i].is_none_or(|r| r.0 == i) && shown(i)).collect();
         if s.rings {
             // Rising: stronger than this place's normal.
             let rising: Vec<usize> = changes.iter().filter_map(|c| if let Change::Stronger(i, _) = c { Some(*i) } else { None }).collect();
@@ -1438,12 +1475,17 @@ impl App {
             // Groups by service (else band): those with signals to look closer at first, open; normal ones folded.
             let mut groups: Vec<(&str, Vec<usize>, usize)> = Vec::new();
             for (i, r) in rel.iter().enumerate() {
+                let parent = r.is_none_or(|r| r.0 == i);
+                // Filtered out, or pinned (shown above the groups).
+                if parent && (!shown(i) || pinned(i)) {
+                    continue;
+                }
                 let g = group(i);
                 let at = groups.iter().position(|x| x.0 == g).unwrap_or_else(|| {
                     groups.push((g, Vec::new(), 0));
                     groups.len() - 1
                 });
-                if r.is_none_or(|r| r.0 == i) { groups[at].1.push(i) } else { groups[at].2 += 1 }
+                if parent { groups[at].1.push(i) } else { groups[at].2 += 1 }
             }
             groups.retain(|g| !g.1.is_empty());
             let oddest = |g: &[usize]| g.iter().map(|&i| flag(i)).max().unwrap_or(0);
@@ -1459,6 +1501,13 @@ impl App {
                     });
                 }
             };
+            let pinned_rows: Vec<usize> = parents.iter().copied().filter(|&i| pinned(i)).collect();
+            if !pinned_rows.is_empty() {
+                ui.label(RichText::new("📌 Pinned").strong());
+                for i in pinned_rows {
+                    one(ui, i);
+                }
+            }
             for (name, mut members, extra) in groups {
                 let flagged = members.iter().filter(|&&i| flag(i) > 0).count();
                 let mut head = format!("{name} · {} signal{}", members.len(), if members.len() == 1 { "" } else { "s" });
@@ -1576,6 +1625,15 @@ impl App {
         }
         if let Some(key) = close {
             self.rig.sweep.ai.remove(&key);
+        }
+        if let Some(hz) = hide {
+            self.prefs.known_signals.push(hz);
+        }
+        if let Some(hz) = pin {
+            toggle_pin(&mut self.prefs.pinned_signals, hz, KNOWN_HZ);
+        }
+        if forget || unpin || hide.is_some() || pin.is_some() {
+            self.save_prefs();
         }
         if let (Some((key, m, hz)), Some(cfg)) = (ask, ai_cfg) {
             let (tx, rx) = std::sync::mpsc::channel();

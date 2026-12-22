@@ -3457,6 +3457,8 @@ pub(crate) struct Prefs {
     pub(crate) decode_log: bool,
     /// Frequencies hidden as known in the Monitor's log (a local repeater, your own router), Hz.
     pub(crate) known_signals: Vec<f64>,
+    /// Frequencies pinned to the top of the Survey's overviews (the room report and the Monitor's log), Hz.
+    pub(crate) pinned_signals: Vec<f64>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

@@ -18,6 +18,7 @@ pub mod drones;
 pub mod dvbt;
 pub mod dvscan;
 pub mod errors;
+pub mod filters;
 pub mod flow;
 pub mod fox;
 pub mod fpv;
