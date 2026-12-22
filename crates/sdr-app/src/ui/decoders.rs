@@ -735,6 +735,16 @@ impl App {
                 self.rig.dec.raised_from = None;
             }
         }
+        // ADS-B: an RTL-SDR tuner's own AGC buries the short replies (an R820T on air: none of 74
+        // messages); start at the top gain, as dump1090 does, and let the slow gain control step down.
+        if id == "adsb"
+            && self.rig.device.as_ref().is_some_and(|d| d.driver == "rtlsdr")
+            && self.rig.dev_settings["gain_db"].is_null()
+            && let Some(top) = self.rig.dev_settings["gains_db"].as_array().and_then(|g| g.iter().filter_map(|v| v.as_f64()).reduce(f64::max))
+        {
+            self.rig.dev_settings["gain_db"] = top.into();
+            self.rig.engine.send(Command::SetDeviceSettings(json!({ "gain_db": top })));
+        }
         // DVB-T tunes the radio itself onto the channel (the plugin needs the whole band centred).
         let dvbt = (id == "dvbt").then(|| {
             let hz = self.rig.dec.dvbt.tune.take().unwrap_or(hz);

@@ -225,6 +225,16 @@ pub fn open(session: &mut Session, src: &SourceArgs, radio: Option<&RadioArgs>) 
     if let Some(s) = merged_settings(&current, src)? {
         session.handle(Command::SetDeviceSettings(s));
     }
+    // ADS-B: a tuner's own AGC buries the short replies; without --gain, the top gain as dump1090 uses.
+    if src.gain.is_none()
+        && radio.is_some_and(|r| r.decode.iter().any(|d| d == "adsb"))
+        && current.get("gain_db").is_some_and(Value::is_null)
+        && let Some(top) = current["gains_db"].as_array().and_then(|g| g.iter().filter_map(Value::as_f64).reduce(f64::max))
+    {
+        let mut s = current.clone();
+        s["gain_db"] = top.into();
+        session.handle(Command::SetDeviceSettings(s));
+    }
     if let Some(r) = radio {
         let settings = RadioSettings { mode: r.mode, bandwidth_hz: r.bandwidth.unwrap_or(r.mode.default_bandwidth()), volume: r.volume, squelch_db: r.squelch, ..Default::default() };
         session.handle(Command::AddChannel { plugin: "radio".into(), offset_hz: r.offset.unwrap_or(0.0), settings: serde_json::to_value(settings).expect("radio settings") });
