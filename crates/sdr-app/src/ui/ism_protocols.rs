@@ -10,9 +10,11 @@ use serde_json::json;
 impl App {
     pub(crate) fn ism_protocols_card(&mut self, ui: &mut egui::Ui) {
         let names: Vec<&str> = sdr_ch_ism::decoders::names().collect();
+        let before = self.prefs.ism_off.clone();
+        let n_off = names.iter().filter(|n| before.iter().any(|o| o == *n)).count();
+        ui.checkbox(&mut self.prefs.ism_hide_zwave, "Hide Z-Wave")
+            .on_hover_text("Leave out the bursts that look like Z-Wave (9.6, 40 or 100 kbit/s on its channels). The Z-Wave decoder reads them.");
         let off = &mut self.prefs.ism_off;
-        let before = off.clone();
-        let n_off = names.iter().filter(|n| off.iter().any(|o| o == *n)).count();
         egui::CollapsingHeader::new(format!("Protocols ({} of {} on)", names.len() - n_off, names.len()))
             .id_salt("ism-protocols")
             .show(ui, |ui| {

@@ -3410,6 +3410,8 @@ pub(crate) struct Prefs {
     pub(crate) monitor: Option<crate::ui::sweep::Monitor>,
     /// ISM protocols switched off (names from `sdr_ch_ism::decoders::names`).
     pub(crate) ism_off: Vec<String>,
+    /// The 433/868 MHz decoder leaves out the bursts that look like Z-Wave (its own decoder reads them).
+    pub(crate) ism_hide_zwave: bool,
     /// Every decoded message goes to a daily JSONL file (`ui::decode_log`).
     pub(crate) decode_log: bool,
     /// Frequencies hidden as known in the Monitor's log (a local repeater, your own router), Hz.

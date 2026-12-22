@@ -982,6 +982,11 @@ impl App {
         }
     }
 
+    /// Where the running decoder listens, Hz.
+    fn decoder_dial(&self) -> Option<f64> {
+        self.rig.dec.vfo.and_then(|v| self.rig.channels.iter().find(|c| c.id == v)).map(|c| self.rig.center_hz + c.offset_hz)
+    }
+
     pub(crate) fn on_decoded(&mut self, kind: &str, p: Value) {
         if kind == "digital" {
             self.scan_heard(&p);
@@ -1011,6 +1016,9 @@ impl App {
         self.log_decoded(kind, &p);
         #[cfg(not(target_arch = "wasm32"))]
         if kind == "js8" && !crate::ui::js8call::rx_shown(&p, self.prefs.js8.rx_filter, self.prefs.tx.offset_hz) {
+            return;
+        }
+        if kind == "ism_raw" && self.prefs.ism_hide_zwave && likely(&p["frame"], self.decoder_dial().map(|d| d + p["freq_hz"].as_f64().unwrap_or(0.0))).is_some_and(|l| l.1 == "zwave") {
             return;
         }
         let now = self.now;
@@ -2174,14 +2182,7 @@ impl App {
         let ago = |t: f64| clock(now, t);
         let ai_cfg = self.ai_ready().then(|| self.ai_config());
         let no_mesh_keys = self.mesh_keys("meshtastic").is_empty() && self.mesh_keys("meshcore").is_empty();
-        let (home, dial) = (
-            self.prefs.location,
-            self.rig
-                .dec
-                .vfo
-                .and_then(|v| self.rig.channels.iter().find(|c| c.id == v))
-                .map(|c| self.rig.center_hz + c.offset_hz),
-        );
+        let (home, dial) = (self.prefs.location, self.decoder_dial());
         let st = &mut self.rig.dec;
         ui.horizontal(|ui| {
             if let Some(vfo) = st
