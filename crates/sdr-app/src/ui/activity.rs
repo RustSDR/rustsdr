@@ -75,6 +75,8 @@ pub(crate) struct Activity {
     pub(crate) active: Vec<Signal>,
     /// Ended signals, oldest first.
     pub(crate) log: Vec<Signal>,
+    /// The Monitor range the log belongs to, Hz: a new range starts it again.
+    pub(crate) log_range: Option<(f64, f64)>,
     strip: Waterfall,
     /// Tune here once the radio is back.
     tune: Option<f64>,
@@ -487,6 +489,12 @@ impl App {
         self.watch_body(ui, from, to);
         ui.separator();
         let a = &mut self.rig.activity;
+        let range = Some((self.rig.sweep.mon.lo, self.rig.sweep.mon.hi));
+        if a.log_range.is_some_and(|r| Some(r) != range) {
+            a.log.clear();
+            a.fold = None;
+        }
+        a.log_range = range;
         ui.horizontal(|ui| {
             ui.selectable_value(&mut a.rings, false, "Log");
             ui.selectable_value(&mut a.rings, true, "Rings").on_hover_text("Each channel as a dot: the stronger, the nearer the centre; its angle is its frequency");
