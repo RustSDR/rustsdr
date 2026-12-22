@@ -11,9 +11,9 @@
 //! bits. Values: `power_w`, `energy_kwh`, `current_a`, `voltage_v`, `battery_low`, a few more.
 //!
 //! shortcut: pulse-counting sensors (Efergy IR, Norgo, RFXMeter, ELV EM 1000) show raw counts or
-//! the time between pulses, as the meter's impulses per kWh are not known here. The OWL CM180i
-//! (frame check not known) and IKEA Sparsnäs (needs the sender ID from the battery sticker) are
-//! not decoded.
+//! the time between pulses, as the meter's impulses per kWh are not known here. IKEA Sparsnäs
+//! (needs the sender ID from the battery sticker) is not decoded; the OWL CM180i is in
+//! [`crate::devices_e`].
 
 use crate::decoders::{Decoded, Proto, Timing::*, p};
 use crate::weather::{ANY, Row, after, dmc, mc_zerobit, nibble_sum, nrz, ppm, pwm, r1, sum, take};

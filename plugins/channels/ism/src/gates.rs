@@ -77,14 +77,14 @@ pub static PROTOCOLS: &[Proto] = &[
 // ---------------------------------------------------------------------------------------------
 // Pulse helpers. A pattern is (first, second, tolerance of first, tolerance of second) in µs.
 
-type Pat = (u32, u32, u32, u32);
+pub(crate) type Pat = (u32, u32, u32, u32);
 
-fn near(d: u32, x: u32, tol: u32) -> bool {
+pub(crate) fn near(d: u32, x: u32, tol: u32) -> bool {
     d.abs_diff(x) < tol
 }
 
 /// (short, long) = 0, (long, short) = 1.
-const fn sl(s: u32, l: u32, ts: u32, tl: u32) -> [Pat; 2] {
+pub(crate) const fn sl(s: u32, l: u32, ts: u32, tl: u32) -> [Pat; 2] {
     [(s, l, ts, tl), (l, s, tl, ts)]
 }
 
@@ -112,7 +112,7 @@ fn val(s: &[usize]) -> u64 {
     s.iter().fold(0, |v, &b| v << 1 | b as u64)
 }
 
-fn bits(q: &[u32], n: usize, pats: &[Pat], open: bool) -> Option<u64> {
+pub(crate) fn bits(q: &[u32], n: usize, pats: &[Pat], open: bool) -> Option<u64> {
     syms(q, n, pats, open).map(|s| val(&s))
 }
 

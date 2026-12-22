@@ -244,7 +244,7 @@ fn enabled(x: &Proto, disabled: &[String]) -> bool {
 
 /// These protocols, the weather sensors, then the tyre sensors.
 fn all() -> impl Iterator<Item = &'static Proto> {
-    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS).chain(crate::weather_b::PROTOCOLS).chain(crate::heating::PROTOCOLS).chain(crate::energy::PROTOCOLS).chain(crate::weather_c::PROTOCOLS).chain(crate::sensors::PROTOCOLS).chain(crate::meters::PROTOCOLS).chain(crate::remotes_b::PROTOCOLS).chain(crate::weather_d::PROTOCOLS).chain(crate::sensors_b::PROTOCOLS).chain(crate::carkeys::PROTOCOLS).chain(crate::gates::PROTOCOLS)
+    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS).chain(crate::weather_b::PROTOCOLS).chain(crate::heating::PROTOCOLS).chain(crate::energy::PROTOCOLS).chain(crate::weather_c::PROTOCOLS).chain(crate::sensors::PROTOCOLS).chain(crate::meters::PROTOCOLS).chain(crate::remotes_b::PROTOCOLS).chain(crate::weather_d::PROTOCOLS).chain(crate::sensors_b::PROTOCOLS).chain(crate::carkeys::PROTOCOLS).chain(crate::gates::PROTOCOLS).chain(crate::devices_e::PROTOCOLS)
 }
 
 /// Every protocol name `protocols_disabled` can hold, in routing order.
