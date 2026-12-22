@@ -902,13 +902,13 @@
  },
  {
   "id": "homeauto_868",
-  "name": "868 MHz home automation (MAX!, Homematic, KNX-RF, PCA 301)",
+  "name": "868 MHz home automation (MAX!, Homematic, KNX-RF, PCA 301, tado°)",
   "group": "Short-range devices",
-  "about": "eQ-3 MAX!, Homematic and KNX RF on 868.3 MHz; ELV PCA 301 energy plugs on 868.95 MHz.",
+  "about": "eQ-3 MAX!, Homematic and KNX RF on 868.3 MHz; tado° V3+ on 868.32 MHz (50 kBaud GFSK); ELV PCA 301 energy plugs on 868.95 MHz.",
   "ranges_hz": [[868200000, 868400000], [868900000, 869000000]],
   "width_hz": [20000.0, 200000.0],
   "modulation": "2FSK",
-  "symbol_rate": [10000, 32768, 6631],
+  "symbol_rate": [10000, 32768, 6631, 49988],
   "listen": {"mode": "Nfm", "bandwidth_hz": 200000.0},
   "decode": [{"id": "homeauto"}]
  },

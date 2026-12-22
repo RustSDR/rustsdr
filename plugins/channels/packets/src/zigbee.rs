@@ -6,10 +6,16 @@
 //! the receiver matches 31 of each symbol's 32 frequency chips (the first depends on the symbol
 //! before). Preamble 8 × symbol 0, SFD 0xA7, PHR (frame length), PSDU; low nibble first.
 //!
+//! MAC frames of every version are read (802.15.4-2015 frame version 2 too: PAN ID rules, header
+//! and payload IEs, the auxiliary security header). Data frames are Zigbee (NWK header) or
+//! 6LoWPAN (Thread); MAC-secured Thread frames are opened with the network key the user entered
+//! (settings `{"keys": {"thread": "<32 hex digits>"}}`, see `thread`).
+//!
 //! Extended (64-bit) addresses are never reported: each becomes "device #N".
 
 use crate::phy::Fsk;
-use crate::{Labels, crc_failed, hex, no_settings};
+use crate::thread::{self, Thread};
+use crate::{Labels, crc_failed, hex};
 use sdr_core::{Complex32, PluginEvent, Result};
 use sdr_plugin_api::{ChannelOutput, RxChannel};
 use serde_json::{Value, json};
@@ -61,6 +67,7 @@ pub struct Rx {
     nchips: u32,
     syms: Vec<u8>,
     labels: Labels,
+    thread: Thread,
 }
 
 impl Rx {
@@ -75,6 +82,7 @@ impl Rx {
             nchips: 0,
             syms: Vec::new(),
             labels: Labels::default(),
+            thread: Thread::default(),
         }
     }
 
@@ -127,7 +135,7 @@ impl RxChannel for Rx {
             let Some(f) = self.push(c) else { continue };
             let n = f.len();
             let payload = if fcs(&f[..n - 2]) == u16::from_le_bytes([f[n - 2], f[n - 1]]) {
-                match decode(&f[..n - 2], &mut self.labels) {
+                match decode_with(&f[..n - 2], &mut self.labels, &mut self.thread) {
                     Some(mut p) => {
                         p["frame_hex"] = crate::hex(&f[..n - 2]).into(); // as received, for the bit view
                         p
@@ -145,12 +153,23 @@ impl RxChannel for Rx {
         }
     }
 
+    /// Says only whether a Thread network key is set, never the key.
     fn settings(&self) -> Value {
-        no_settings()
+        if self.thread.has_key() { json!({ "keys_set": 1 }) } else { json!({}) }
     }
 
+    /// `{"keys": {"thread": "<32 hex digits>"}}` sets the Thread network key, `{"keys": {}}`
+    /// clears it; settings without "keys" leave it as it is.
     fn set_settings(&mut self, v: Value) -> Result<()> {
-        crate::check_settings(&v)
+        crate::check_settings(&v)?;
+        if let Some(k) = v.get("keys") {
+            let hex = k.get("thread").and_then(Value::as_str);
+            self.thread.set_key(hex);
+            if hex.is_some() && !self.thread.has_key() {
+                return Err(sdr_core::Error::InvalidArgument("the Thread network key must be 32 hex digits".into()));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -158,13 +177,105 @@ fn u16le(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]))
 }
 
-/// A 2- or 8-byte address, the latter replaced by its label.
-fn addr(b: &[u8], at: usize, mode: u16, labels: &mut Labels) -> Option<(String, usize)> {
-    match mode {
-        2 => Some((format!("0x{:04X}", u16le(b, at)?), 2)),
-        3 => Some((labels.label(b.get(at..at + 8)?), 8)),
-        _ => Some((String::new(), 0)),
+/// The MAC header of an MPDU (IEEE 802.15.4-2015 § 7.2.2; PAN IDs by table 7-2 for frame version
+/// 2). Addresses as sent (LSB first); `at`: where the auxiliary security header, the header IEs or
+/// the payload start.
+pub struct Mhr<'a> {
+    pub ftype: u16,
+    pub secured: bool,
+    /// Header IEs follow (frame version 2 only).
+    pub ie: bool,
+    pub version: u16,
+    pub seq: Option<u8>,
+    /// The source PAN, or the destination's when the source's is left out.
+    pub pan: Option<u16>,
+    pub dst: &'a [u8],
+    pub src: &'a [u8],
+    pub at: usize,
+}
+
+/// `None` for frame types 4–7 (multipurpose, fragment, extended: other layouts), reserved
+/// address modes or version 3, and frames cut short.
+pub fn mhr(b: &[u8]) -> Option<Mhr<'_>> {
+    let fc = u16le(b, 0)?;
+    let (ftype, version, comp) = (fc & 7, (fc >> 12) & 3, fc & 0x40 != 0);
+    let (dm, sm) = ((fc >> 10) & 3, (fc >> 14) & 3);
+    if ftype > 3 || dm == 1 || sm == 1 || version == 3 {
+        return None;
     }
+    let mut at = 2;
+    let seq = if version == 2 && fc & 0x100 != 0 {
+        None
+    } else {
+        at = 3;
+        Some(*b.get(2)?)
+    };
+    let (dpan, span) = if version < 2 {
+        (dm != 0, sm != 0 && !comp)
+    } else {
+        match (dm, sm) {
+            (0, 0) => (comp, false),
+            (0, _) => (false, !comp),
+            (_, 0) => (!comp, false),
+            (3, 3) => (!comp, false),
+            _ => (true, !comp),
+        }
+    };
+    let size = |m: u16| if m == 3 { 8 } else { m as usize };
+    let dst_pan = if dpan { Some(u16le(b, at)?) } else { None };
+    at += 2 * dpan as usize;
+    let dst = b.get(at..at + size(dm))?;
+    at += dst.len();
+    let src_pan = if span { Some(u16le(b, at)?) } else { None };
+    at += 2 * span as usize;
+    let src = b.get(at..at + size(sm))?;
+    at += src.len();
+    Some(Mhr { ftype, secured: fc & 8 != 0, ie: version == 2 && fc & 0x200 != 0, version, seq, pan: src_pan.or(dst_pan), dst, src, at })
+}
+
+/// The auxiliary security header.
+pub struct Aux {
+    pub level: u8,
+    pub key_mode: u8,
+    pub counter: Option<u32>,
+    pub key_index: Option<u8>,
+    pub len: usize,
+}
+
+pub fn aux(b: &[u8]) -> Option<Aux> {
+    let sc = *b.first()?;
+    let key_mode = (sc >> 3) & 3;
+    // Bit 5: frame counter suppressed (2015).
+    let counter = if sc & 0x20 == 0 { Some(u32::from_le_bytes(b.get(1..5)?.try_into().ok()?)) } else { None };
+    let len = 1 + 4 * counter.is_some() as usize + [0, 1, 5, 9][key_mode as usize];
+    let key_index = (key_mode != 0).then(|| b.get(len - 1).copied()).flatten();
+    (b.len() >= len).then_some(Aux { level: sc & 7, key_mode, counter, key_index, len })
+}
+
+/// Skips header IEs from `at` (to `end` at most); also says whether payload IEs follow (HT1).
+fn header_ies(b: &[u8], mut at: usize, end: usize) -> (usize, bool) {
+    while at + 2 <= end {
+        let d = u16le(b, at).unwrap_or(0);
+        at += 2 + (d & 0x7F) as usize;
+        match (d >> 7) & 0xFF {
+            0x7E => return (at, true),
+            0x7F => return (at, false),
+            _ => {}
+        }
+    }
+    (at.min(end), false)
+}
+
+/// Where the payload proper starts after payload IEs (up to and including a termination IE).
+fn payload_ies(b: &[u8]) -> usize {
+    let mut at = 0;
+    while let Some(d) = u16le(b, at) {
+        at += 2 + (d & 0x7FF) as usize;
+        if (d >> 11) & 15 == 15 {
+            break;
+        }
+    }
+    at.min(b.len())
 }
 
 fn cluster(c: u16) -> String {
@@ -184,60 +295,93 @@ fn cluster(c: u16) -> String {
     }
 }
 
-/// Decodes an MPDU without its FCS. `None` for frames that name no sender (acknowledgements,
-/// beacon requests), which add nothing to a device list.
+/// A short address as hex, an extended one as its label.
+fn addr_name(a: &[u8], labels: &mut Labels) -> String {
+    match a.len() {
+        2 => format!("0x{:04X}", u16le(a, 0).unwrap_or(0)),
+        8 => labels.label(a),
+        _ => String::new(),
+    }
+}
+
+/// Decodes an MPDU without its FCS, without a Thread key. `None` for frames that name no sender
+/// (acknowledgements, beacon requests), which add nothing to a device list.
 pub fn decode(b: &[u8], labels: &mut Labels) -> Option<Value> {
-    let fc = u16le(b, 0)?;
-    let ftype = fc & 7;
-    let secured = fc & 0x08 != 0;
-    let pan_compressed = fc & 0x40 != 0;
-    let (dm, sm) = ((fc >> 10) & 3, (fc >> 14) & 3);
-    let mut at = 3;
-    // shortcut: 2006/2003 addressing only; frame version 2 (802.15.4-2015) PAN ID rules and header IEs are not read.
-    let dst_pan = if dm != 0 {
-        at += 2;
-        u16le(b, at - 2)
-    } else {
-        None
-    };
-    let (dst, n) = addr(b, at, dm, labels)?;
-    at += n;
-    let src_pan = if sm != 0 && !pan_compressed {
-        at += 2;
-        u16le(b, at - 2)
-    } else {
-        dst_pan
-    };
-    let (src, n) = addr(b, at, sm, labels)?;
-    at += n;
-    if src.is_empty() || ftype == 2 {
+    decode_with(b, labels, &mut Thread::default())
+}
+
+/// [`decode`], opening MAC-secured (Thread) frames with `th`'s network key.
+pub fn decode_with(b: &[u8], labels: &mut Labels, th: &mut Thread) -> Option<Value> {
+    let h = mhr(b)?;
+    if h.src.is_empty() || h.ftype == 2 {
         return None;
     }
-    let pan = src_pan.map_or_else(|| "?".into(), |p| format!("{p:04X}"));
-    let kind = ["beacon", "data", "ack", "command"]
-        .get(ftype as usize)
-        .copied()
-        .unwrap_or("other");
+    let (dst, src) = (addr_name(h.dst, labels), addr_name(h.src, labels));
+    let pan = h.pan.map_or_else(|| "?".into(), |p| format!("{p:04X}"));
+    let kind = ["beacon", "data", "ack", "command"][h.ftype as usize];
     let mut p = json!({
         "protocol": "802.15.4",
         "crc_ok": true,
         "frame": kind,
-        "seq": b[2],
         "pan": pan,
         "src": src,
         "dst": dst,
-        "encrypted": secured,
+        "encrypted": h.secured,
         "id": format!("PAN {pan} · {src}"),
     });
-    let mut summary = vec![if dst.is_empty() {
-        kind.to_string()
+    if let Some(s) = h.seq {
+        p["seq"] = json!(s);
+    }
+    let mut summary = vec![if dst.is_empty() { kind.to_string() } else { format!("{kind} › {dst}") }];
+    let mut at = h.at;
+    let sec = if h.secured {
+        let a = aux(b.get(at..)?)?;
+        at += a.len;
+        Some(a)
     } else {
-        format!("{kind} › {dst}")
-    }];
-    let payload = b.get(at..).unwrap_or(&[]);
-    if secured {
-        summary.push("encrypted".into());
-    } else if ftype == 3 {
+        None
+    };
+    let end = b.len().checked_sub(sec.as_ref().map_or(0, |a| thread::mic_len(a.level)))?;
+    let mut pies = false;
+    if h.ie {
+        (at, pies) = header_ies(b, at, end);
+    }
+    let mut payload = b.get(at..end)?.to_vec();
+    if let Some(a) = &sec {
+        p["security_level"] = json!(a.level);
+        if let Some(i) = a.key_index {
+            p["key_index"] = json!(i);
+        }
+        // Thread names its MAC keys by index (key id mode 1); Zigbee does not secure the MAC.
+        if a.key_mode == 1 {
+            p["protocol"] = json!("Thread");
+        }
+        // Before 2015 a command's identifier stays in the clear.
+        let open = if h.ftype == 3 && h.version < 2 && at < end { 1 } else { 0 };
+        let ext = th.ext_of(h.src);
+        let opened = match (ext, a.counter, a.key_mode) {
+            (Some(e), Some(c), 1) => th.open_mac(&b[..at + open], &b[at + open..], &e, c, a.level, a.key_index.unwrap_or(0)),
+            _ => None,
+        };
+        let Some(pt) = opened else {
+            summary.push(match (th.has_key() && a.key_mode == 1, ext) {
+                (false, _) => "encrypted".into(),
+                (true, None) => "encrypted (sender's long address not heard yet)".to_string(),
+                (true, Some(_)) => {
+                    p["key_error"] = json!("the network key does not fit");
+                    "encrypted (key does not fit)".into()
+                }
+            });
+            p["summary"] = json!(summary.join(" · "));
+            return Some(p);
+        };
+        p["decrypted"] = json!(true);
+        payload = [&b[at..at + open], &pt[..]].concat();
+    }
+    if pies {
+        payload.drain(..payload_ies(&payload));
+    }
+    if h.ftype == 3 {
         let cmd = match payload.first() {
             Some(1) => "association request",
             Some(2) => "association response",
@@ -246,11 +390,26 @@ pub fn decode(b: &[u8], labels: &mut Labels) -> Option<Value> {
             _ => "other command",
         };
         summary.push(cmd.into());
-    } else if ftype == 1 {
-        summary.extend(nwk(payload, &mut p, labels));
+    } else if h.ftype == 1 {
+        let zigbee = !h.secured && is_nwk(&payload);
+        let dispatch = matches!(payload.first(), Some(0x41 | 0x50 | 0x60..=0xC7 | 0xE0..=0xE7));
+        if !zigbee && dispatch {
+            summary.extend(thread::lowpan(&payload, h.src, h.dst, th, &mut p));
+            if p["protocol"] == "802.15.4" {
+                let thread = matches!(p["service"].as_str(), Some("MLE" | "CoAP"));
+                p["protocol"] = json!(if thread { "Thread" } else { "6LoWPAN" });
+            }
+        } else {
+            summary.extend(nwk(&payload, &mut p, labels));
+        }
     }
     p["summary"] = json!(summary.join(" · "));
     Some(p)
+}
+
+/// A Zigbee NWK frame control: data or command frame, protocol version 1 or 2.
+fn is_nwk(b: &[u8]) -> bool {
+    u16le(b, 0).is_some_and(|fc| (1..=2).contains(&((fc >> 2) & 0x0F)) && fc & 3 <= 1 && b.len() >= 8)
 }
 
 /// Zigbee NWK header and, when not secured, the APS header. Returns summary parts.
@@ -419,6 +578,97 @@ mod tests {
         );
         // An acknowledgement has no sender.
         assert!(decode(&[0x02, 0x00, 0x05], &mut l).is_none());
+    }
+
+    fn hx(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// IEEE 802.15.4-2006 Annex C.2.3 (as in OpenThread's `test_aes.cpp`, © The OpenThread
+    /// Authors, BSD-3-Clause): a MAC command frame, ENC-MIC-64, command identifier in the clear.
+    #[test]
+    fn ieee_ccm_star_vector() {
+        let f = hx("2BDC842143020000000048DEACFFFF010000000048DEAC060500000001");
+        let h = mhr(&f).unwrap();
+        let a = aux(&f[h.at..]).unwrap();
+        assert_eq!((h.at, a.level, a.key_mode, a.counter, a.len), (23, 6, 0, Some(5), 5));
+        let ext = [0xAC, 0xDE, 0x48, 0, 0, 0, 0, 1];
+        let n = thread::nonce(&ext, 5, 6);
+        let key: [u8; 16] = std::array::from_fn(|i| 0xC0 + i as u8);
+        let sealed = thread::ccm_seal(&key, &n, &f, &[0xCE], 8);
+        assert_eq!(sealed, hx("D84FDE529061F9C6F1"));
+        assert_eq!(crate::zwave_sec::ccm_open(&key, &n, &f, &sealed[..1], &sealed[1..]), Some(vec![0xCE]));
+    }
+
+    /// A Thread data frame (2006 layout, key id mode 1) from an extended source to broadcast,
+    /// carrying CoAP to the management port, sealed with the MAC key of key sequence 0.
+    fn thread_frame(src_short: bool) -> Vec<u8> {
+        let fc: u16 = 0x0001 | 0x0008 | 0x0040 | 2 << 10 | 1 << 12 | if src_short { 2 } else { 3 } << 14;
+        let mut b = fc.to_le_bytes().to_vec();
+        b.extend([0x42, 0xCE, 0xFA, 0xFF, 0xFF]);
+        if src_short {
+            b.extend([0x00, 0x04]);
+        } else {
+            b.extend([0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
+        }
+        b.extend([0x0D, 0x2A, 0, 0, 0, 0x01]);
+        let mut pt = vec![0x7E, 0x33, 0xF4, 0x16, 0x33, 0xF0, 0xBF];
+        pt.extend([0x52, 0x02, 0x00, 0x01, 0xAA, 0xBB, 0xB1, b'a', 0x02, b'a', b's', 0xFF, 1]);
+        let (_, mac) = thread::keys_for(&std::array::from_fn(|i| (i as u8) * 0x11), 0);
+        let n = thread::nonce(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88], 42, 5);
+        let sealed = thread::ccm_seal(&mac, &n, &b, &pt, 4);
+        b.extend(sealed);
+        b
+    }
+
+    #[test]
+    fn thread_frames_with_and_without_the_key() {
+        let mut l = Labels::default();
+        let mut th = Thread::default();
+        let f = thread_frame(false);
+        let p = decode_with(&f, &mut l, &mut th).unwrap();
+        assert_eq!((p["protocol"].as_str(), p["key_index"].as_u64()), (Some("Thread"), Some(1)));
+        assert_eq!(p["summary"], "data › 0xFFFF · encrypted");
+        assert_eq!(p["id"], "PAN FACE · device #1");
+        th.set_key(Some("00112233445566778899aabbccddeeff"));
+        let p = decode_with(&f, &mut l, &mut th).unwrap();
+        assert_eq!(p["summary"], "data › 0xFFFF · CoAP POST a/as");
+        assert_eq!((p["decrypted"].as_bool(), p["uri"].as_str()), (Some(true), Some("a/as")));
+        // The extended address never appears in the event.
+        assert!(!p.to_string().contains("8877") && !p.to_string().contains("1122334455"));
+        // A bit flipped in the MIC; another key; a short sender never heard in MLE.
+        let mut bad = f.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        let p = decode_with(&bad, &mut l, &mut th).unwrap();
+        assert_eq!(p["summary"], "data › 0xFFFF · encrypted (key does not fit)");
+        let p = decode_with(&thread_frame(true), &mut l, &mut th).unwrap();
+        assert_eq!(p["summary"], "data › 0xFFFF · encrypted (sender's long address not heard yet)");
+        th.set_key(Some("ffeeddccbbaa99887766554433221100"));
+        assert_eq!(decode_with(&f, &mut l, &mut th).unwrap()["key_error"], "the network key does not fit");
+    }
+
+    /// Frame version 2: no sequence number, no PAN IDs (both extended, compressed), a header IE
+    /// and the HT2 termination, then an unsecured MLE Discovery Request.
+    #[test]
+    fn frame_version_2_with_header_ies() {
+        let fc: u16 = 0x0001 | 0x0040 | 0x0100 | 0x0200 | 3 << 10 | 2 << 12 | 3 << 14;
+        let mut b = fc.to_le_bytes().to_vec();
+        b.extend([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+        b.extend([0x04, 0x0D, 0x10, 0x00, 0x35, 0x0C, 0x80, 0x3F]);
+        b.extend([0x7F, 0x3B, 0x01, 0xF0, 0x4D, 0x4C, 0x4D, 0x4C, 0x00, 0x00, 0xFF, 16]);
+        let h = mhr(&b).unwrap();
+        assert_eq!((h.seq, h.pan, h.at, h.version), (None, None, 18, 2));
+        let p = decode(&b, &mut Labels::default()).unwrap();
+        assert_eq!(p["summary"], "data › device #1 · MLE Discovery Request");
+        assert_eq!((p["protocol"].as_str(), p["pan"].as_str()), (Some("Thread"), Some("?")));
+        // Version 2 PAN rules: short destination, extended source, not compressed: both PAN IDs.
+        let fc: u16 = 0x0001 | 2 << 10 | 2 << 12 | 3 << 14;
+        let mut b = fc.to_le_bytes().to_vec();
+        b.extend([7, 0x34, 0x12, 0xFF, 0xFF, 0x78, 0x56, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(mhr(&b).unwrap().pan, Some(0x5678));
+        // Multipurpose frames and reserved modes have other layouts; a cut frame is refused.
+        assert!(mhr(&[0x25, 0xD7, 0xCD, 0xAB]).is_none());
+        assert!(mhr(&b[..10]).is_none());
     }
 
     #[test]

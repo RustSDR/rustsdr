@@ -5453,6 +5453,7 @@ dependencies = [
  "sdr-plugin-api",
  "sdr-remoteid",
  "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-packets"
-description = "Smart-home and metering packet decoders: Z-Wave (R1/R2/R3), Wireless M-Bus (T1/C1/S1), Bluetooth LE advertising and IEEE 802.15.4 / Zigbee (2.4 GHz O-QPSK), Badger ORION Endpoint GIF2020 water meters, 868 MHz home automation (eQ-3 MAX!, Homematic BidCoS, KNX RF, ELV PCA 301)."
+description = "Smart-home and metering packet decoders: Z-Wave (R1/R2/R3), Wireless M-Bus (T1/C1/S1), Bluetooth LE advertising and IEEE 802.15.4 / Zigbee / Thread (2.4 GHz O-QPSK), Badger ORION Endpoint GIF2020 water meters, 868 MHz home automation (eQ-3 MAX!, Homematic BidCoS, KNX RF, ELV PCA 301, tado° V3+)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 aes = "0.9"
+sha2 = "0.11"
 sdr-core.workspace = true
 sdr-dsp.workspace = true
 sdr-plugin-api.workspace = true

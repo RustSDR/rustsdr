@@ -25,6 +25,17 @@ A network stays on one channel. Devices send when used and report every so often
 
 Each frame shows the network (PAN ID), the short addresses of sender and receiver, and the frame type (beacon, data, acknowledgement, command). When the network layer is not encrypted, the cluster is shown too, for example on/off, level or temperature. Encrypted frames are marked as encrypted. Frames whose checksum fails are listed without content.
 
+## Thread
+
+Thread is the other IEEE 802.15.4 network in homes: Matter-over-Thread lights, plugs and sensors, Apple, Google and Amazon hubs as border routers, tado° X, Nanoleaf, Eve and others. It shares Zigbee's radio and channels, and this decoder shows both.
+
+- **Without a key:** each Thread frame shows "Thread", the network (PAN ID), the key index, the frame type and the sender: a short address, or "device #N" for a long one. Everything else is encrypted.
+- **With your network key:** enter the Thread network key of your own network under **Decryption keys › Thread network** (32 hex digits, or the whole active dataset in hex). An OpenThread border router, such as Home Assistant's OpenThread Border Router add-on, prints it with `ot-ctl networkkey`. RustSDR then shows what the frames carry: MLE messages (advertisements, parent and child requests, how many routers there are and which is the leader) and the network's own management messages (CoAP, by their path such as `a/as`), plus the UDP ports of everything else.
+- **Matter stays encrypted.** Matter messages (UDP port 5540) are encrypted again with keys made between each controller and device, not with the network key. RustSDR shows them as "Matter, encrypted session" and does not try further.
+- **What it cannot open:** networks whose key you do not have. Apple, Google and Amazon border routers do not show the key; tado° X keeps it inside its Bridge X.
+
+Long addresses and the IPv6 addresses made from them are never shown. The key is kept in the secrets file and used only for the decoding.
+
 ## Scan
 
 There is no scan for Zigbee yet. Stepping through channels 11–26 is planned. For now, try the listed channels one by one.
@@ -39,11 +50,13 @@ There is no scan for Zigbee yet. Stepping through channels 11–26 is planned. F
 
 ## Legal and privacy
 
-Receiving 2.4 GHz is generally allowed in Denmark and the rest of the EU. What smart homes report is private. RustSDR never decrypts Zigbee traffic, and never shows the long (64-bit) device addresses: they become "device #N", numbered for this session only. This is not legal advice.
+Receiving 2.4 GHz is generally allowed in Denmark and the rest of the EU. What smart homes report is private. RustSDR never decrypts Zigbee traffic, decrypts Thread only with the network key of your own network, and never shows the long (64-bit) device addresses: they become "device #N", numbered for this session only. This is not legal advice.
 
 ## Links
 
 - [Connectivity Standards Alliance: Zigbee](https://csa-iot.org/all-solutions/zigbee/)
 - [Wikipedia: IEEE 802.15.4](https://en.wikipedia.org/wiki/IEEE_802.15.4)
 - [Wikipedia: Zigbee](https://en.wikipedia.org/wiki/Zigbee)
+- [Thread Group: what Thread is](https://www.threadgroup.org/What-is-Thread)
+- [OpenThread](https://openthread.io/)
 - [Signal Identification Wiki: Zigbee](https://www.sigidwiki.com/wiki/Zigbee)

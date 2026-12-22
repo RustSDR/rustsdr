@@ -82,7 +82,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "zigbee",
         title: "Zigbee (IEEE 802.15.4)",
-        what: "Zigbee lights, switches and sensors: network (PAN), short addresses and, when not encrypted, the cluster (on/off, level, temperature…). Most traffic is encrypted and shown as such. Needs a HackRF (2.4 GHz, 4 MS/s). Long (64-bit) addresses are never shown.",
+        what: "Zigbee lights, switches and sensors: network (PAN), short addresses and, when not encrypted, the cluster (on/off, level, temperature…). Thread devices (Matter over Thread, tado° X and others) too: with your Thread network key (Decryption keys) their MLE and network management messages are read; Matter itself stays encrypted. Most traffic is encrypted and shown as such. Needs a HackRF (2.4 GHz, 4 MS/s). Long (64-bit) addresses are never shown.",
         mode: Mode::Nfm,
         bandwidth_hz: 2_000_000.0,
     },
@@ -109,8 +109,8 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     },
     DecoderDef {
         id: "homeauto",
-        title: "868 MHz home automation (MAX!, Homematic, KNX-RF, PCA 301)",
-        what: "Heating and home-automation radios on 868 MHz: eQ-3 MAX! radiator and wall thermostats, window contacts and buttons (set and measured temperature, valve opening, mode, window open, battery), Homematic (BidCoS) devices (message type, switch and dimmer levels, temperature and humidity, valve opening, power meters), KNX RF group telegrams (group address and its value: switch, percent or temperature) on 868.3 MHz, and ELV PCA 301 energy plugs (power, energy, on or off) on 868.95 MHz. Device addresses are never shown: each device gets a number that lasts only this session. Homematic IP is encrypted and not shown.",
+        title: "868 MHz home automation (MAX!, Homematic, KNX-RF, PCA 301, tado°)",
+        what: "Heating and home-automation radios on 868 MHz: eQ-3 MAX! radiator and wall thermostats, window contacts and buttons (set and measured temperature, valve opening, mode, window open, battery), Homematic (BidCoS) devices (message type, switch and dimmer levels, temperature and humidity, valve opening, power meters), KNX RF group telegrams (group address and its value: switch, percent or temperature) on 868.3 MHz, ELV PCA 301 energy plugs (power, energy, on or off) on 868.95 MHz, and tado° V3+ thermostats and bridges on 868.32 MHz (who talks to whom and how often; tado encrypts the readings). Device addresses are never shown: each device gets a number that lasts only this session. Homematic IP is encrypted and not shown.",
         mode: Mode::Nfm,
         bandwidth_hz: 200_000.0,
     },
@@ -867,7 +867,7 @@ impl App {
             o.extend(extra.clone());
         }
         // The meter and network keys the owner entered (Decryption keys tab).
-        let settings = if matches!(id, "wmbus" | "zwave" | "ble_adv") {
+        let settings = if matches!(id, "wmbus" | "zwave" | "ble_adv" | "zigbee") {
             let mut s = settings;
             s["keys"] = self.key_settings(id);
             s
@@ -2612,7 +2612,7 @@ impl App {
                         "ble_adv" | "zigbee" | "ant" => "Listening… needs a radio running at 4 MS/s or more on 2.4 GHz (HackRF).",
                         "nrf24" => "Listening… nRF24 links send when used or when a sensor reports. Try the other channels and rates in the card; each device found shows its channel.",
                         "badger_orion" => "Listening… a meter is on this channel for 150 s at a time, then hops to another.",
-                        "homeauto" => "Listening… thermostats report every few minutes; turn a radiator knob or open a window to test. PCA 301 plugs are on 868.95 MHz.",
+                        "homeauto" => "Listening… thermostats report every few minutes; turn a radiator knob or open a window to test. PCA 301 plugs are on 868.95 MHz, tado° on 868.32 MHz.",
                         _ => "Listening… devices appear when they transmit (most sensors every 30–60 s; press a remote to test).",
                     };
                     ui.label(RichText::new(hint).color(theme::TEXT_DIM));
@@ -3450,6 +3450,7 @@ mod tests {
             // The demo radio has no 868 MHz home-automation devices.
             ("homeauto", "868.30 MHz · MAX!, Homematic, KNX-RF"),
             ("homeauto", "868.95 MHz · ELV PCA 301"),
+            ("homeauto", "868.32 MHz · tado° V3+"),
         ];
         let signals = sdr_dev_demo::signals();
         let missing: Vec<String> = super::DECODERS

@@ -1,6 +1,7 @@
 //! Decryption keys: every encrypted device heard, in one place, with the key its owner entered.
 //! Keys live in the secrets file (0600, never exported or sent to another computer) as
-//! "wmbus:<MAN> <ID>", "zwave:<HOME ID>:<class>" and "ble_adv:<device address>".
+//! "wmbus:<MAN> <ID>", "zwave:<HOME ID>:<class>", "ble_adv:<device address>" and
+//! "zigbee:thread" (the Thread network key).
 
 use super::theme;
 use crate::app::App;
@@ -38,6 +39,26 @@ pub(crate) fn clean_mac(s: &str) -> Option<String> {
     let h: String = s.chars().filter(|c| !matches!(c, ' ' | ':' | '-')).collect();
     (h.len() == 12 && h.chars().all(|c| c.is_ascii_hexdigit()))
         .then(|| (0..6).map(|i| h[2 * i..2 * i + 2].to_ascii_uppercase()).collect::<Vec<_>>().join(":"))
+}
+
+/// A Thread network key as typed: 32 hex digits, or an active operational dataset in hex
+/// (`ot-ctl dataset active -x`), whose network key TLV (type 5, 16 bytes) is taken.
+pub(crate) fn thread_key(s: &str) -> Option<String> {
+    clean(s).or_else(|| {
+        let h: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        if !h.len().is_multiple_of(2) || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let b: Vec<u8> = (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0)).collect();
+        let mut at = 0;
+        while let (Some(&t), Some(&l)) = (b.get(at), b.get(at + 1)) {
+            if t == 5 && l == 16 {
+                return b.get(at + 2..at + 18).map(|k| k.iter().map(|x| format!("{x:02X}")).collect());
+            }
+            at += 2 + l as usize;
+        }
+        None
+    })
 }
 
 /// A mesh channel key as typed → base64, as the decoders take it. Hex (16 or 32 bytes, spaces,
@@ -265,13 +286,62 @@ impl App {
         changed
     }
 
-    /// Hand the saved keys to the running wM-Bus, Z-Wave and Bluetooth decoders (every source); a running
+    /// Thread: one network key for the 802.15.4 decoder. It opens the MAC layer and MLE; Matter's
+    /// own session keys are not the network key, so Matter stays encrypted.
+    fn thread_key_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        theme::section(ui, "Thread network");
+        ui.label(RichText::new("Thread devices (Matter over Thread, tado° X, Nanoleaf, Eve and others) encrypt every frame with the network key of their Thread network. With the key of your own network, the Zigbee / IEEE 802.15.4 decoder shows what the frames carry: MLE (who is router or leader) and network management messages. Matter messages have keys of their own and stay encrypted.").small().color(theme::TEXT_DIM));
+        egui::CollapsingHeader::new("Where to find the key").id_salt("thread-key-help").show(ui, |ui| {
+            for line in [
+                "OpenThread border router (Home Assistant's OpenThread Border Router add-on, a Raspberry Pi with a Thread radio): ot-ctl networkkey prints the 32-digit key.",
+                "Or paste the whole active dataset in hex (ot-ctl dataset active -x, or the dataset your border router exports): RustSDR takes the network key from it.",
+                "Apple, Google and Amazon border routers do not show the key. tado° X keeps it inside its Bridge X, so tado° X frames stay encrypted.",
+            ] {
+                ui.label(RichText::new(format!("•  {line}")).small());
+            }
+        });
+        let mut changed = false;
+        if self.ai_keys.contains_key("zigbee:thread") {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Network key").strong());
+                ui.label(RichText::new("•••• saved").color(theme::GOOD));
+                if theme::named(ui.button("🗑").on_hover_text("Forget the Thread network key"), "Forget Thread network key").clicked() {
+                    self.ai_keys.remove("zigbee:thread");
+                    changed = true;
+                }
+            });
+            return changed;
+        }
+        let t = &mut self.keys.typing;
+        let key = thread_key(t.entry("thread:key".into()).or_default());
+        ui.horizontal(|ui| {
+            theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("thread:key").unwrap()).password(true).hint_text("network key, 32 hex digits, or dataset hex").desired_width(320.0)), "Thread network key");
+            if theme::named(ui.add_enabled(key.is_some(), egui::Button::new("Save")), "Save Thread network key").clicked()
+                && let Some(k) = &key
+            {
+                self.ai_keys.insert("zigbee:thread".into(), k.clone());
+                t.remove("thread:key");
+                changed = true;
+            }
+            if t.get("thread:key").is_some_and(|s| !s.is_empty()) && key.is_none() {
+                ui.label(RichText::new("needs 32 hex digits, or a dataset with a network key").small().color(theme::WARN));
+            }
+        });
+        changed
+    }
+
+    /// Hand the saved keys to the running wM-Bus, Z-Wave, Bluetooth and 802.15.4 decoders (every source); a running
     /// LoRa decoder restarts with the new mesh keys.
     fn send_keys(&mut self) {
         if self.rig.dec.running == Some("lora") {
             self.start_decoder("lora");
         }
-        let keys = [("wmbus", self.key_settings("wmbus")), ("zwave", self.key_settings("zwave")), ("ble_adv", self.key_settings("ble_adv"))];
+        let keys = [
+            ("wmbus", self.key_settings("wmbus")),
+            ("zwave", self.key_settings("zwave")),
+            ("ble_adv", self.key_settings("ble_adv")),
+            ("zigbee", self.key_settings("zigbee")),
+        ];
         for rig in std::iter::once(&mut self.rig).chain(self.rigs.iter_mut().flatten()) {
             let Some((_, k)) = keys.iter().find(|(kind, _)| rig.dec.running == Some(*kind)) else { continue };
             for id in rig.dec.channel.into_iter().chain(rig.dec.extra.iter().copied()) {
@@ -284,7 +354,16 @@ impl App {
         let mut open = self.keys.show;
         if open {
             self.managed_window(ctx, "keys", "🔑  Decryption keys", &mut open, [620.0, 460.0], |app, ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| app.keys_body(ui));
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    app.keys_body(ui);
+                    // Last, below the devices heard, so their rows keep their place.
+                    if app.thread_key_ui(ui) {
+                        if app.save_secrets().is_err() {
+                            app.toast("Could not save the key file", true);
+                        }
+                        app.send_keys();
+                    }
+                });
             });
         }
         self.keys.show = open;
@@ -420,6 +499,17 @@ mod tests {
         assert_eq!(super::clean_mac("a4:c1:38-02 83f4").as_deref(), Some("A4:C1:38:02:83:F4"));
         assert_eq!(super::clean_mac("a4:c1:38:02:83"), None);
         assert_eq!(super::clean_mac("g4:c1:38:02:83:f4"), None);
+    }
+
+    #[test]
+    fn thread_key_from_hex_or_dataset() {
+        assert_eq!(super::thread_key("00112233445566778899aabbccddeeff").as_deref(), Some("00112233445566778899AABBCCDDEEFF"));
+        // An active dataset: channel (0), PAN ID (1), network key (5), network name (3).
+        let ds = "000300000f0102face0510ffeeddccbbaa998877665544332211000304616263";
+        assert_eq!(super::thread_key(ds).as_deref(), Some("FFEEDDCCBBAA99887766554433221100"));
+        assert_eq!(super::thread_key("000300000f0102face"), None);
+        assert_eq!(super::thread_key("0510ffee"), None);
+        assert_eq!(super::thread_key("not hex"), None);
     }
 
     #[test]

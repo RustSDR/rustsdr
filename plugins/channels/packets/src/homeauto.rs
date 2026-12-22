@@ -11,12 +11,25 @@
 //! - ELV PCA 301 energy plugs (868.95 MHz): 2-FSK at 6.631 kbit/s, ±45 kHz, preamble AA…, sync
 //!   2DD4, 10 bytes (channel, command, address (3), state, 4 data bytes) and a CRC-16 (0x8005,
 //!   init 0, MSB first). Command 4 carries power (0.1 W) and energy (0.01 kWh).
+//! - tado° V3+ (868.32 MHz, channel 26 of 200 kHz channels from 863.125 MHz): CC1101-style
+//!   2-GFSK at 49.99 kBaud, ±25.4 kHz, preamble 4 × AA, sync D391 D391, no whitening; length
+//!   byte, MAC frame, CRC-16 (0x8005, init FFFF, MSB first) over length and frame. The MAC frame
+//!   has an IEEE 802.15.4-2015 frame control (version 2) with tado's own layouts: CSL wake-up
+//!   trains (multipurpose frames counting a rendezvous time down to 0 in 320 µs units), data
+//!   frames (destination and source extended addresses, the last 3 source bytes and everything
+//!   after them encrypted: AES-CCM* with a 4-byte MIC), broadcasts and enhanced acknowledgements
+//!   (CSL IE with phase and period, software CRC-16/KERMIT). The key is tado's own: everything
+//!   tado sends stays "encrypted"; frames, device numbers and counts are shown.
 //!
 //! Facts from the FHEM modules 10_MAX.pm, 14_CUL_MAX.pm, 10_CUL_HM.pm, HMConfig.pm and
 //! 36_PCA301.pm, culfw's CC1101 settings, Homegear's CC1101 settings and the thelsing/knx RF data
-//! link layer; written anew, no code copied.
+//! link layer; tado° from the freedo project's protocol notes and CC1101 register set
+//! (Apache-2.0), checked against a recording of a real V3+ system (every frame's CRC passed);
+//! written anew, no code copied.
 //!
-//! Privacy: device addresses and serial numbers become "device #N" (see [`crate::Labels`]). KNX
+//! Privacy: device addresses and serial numbers become "device #N" (see [`crate::Labels`]); a
+//! tado° device is numbered by the first two bytes of its address, the part its wake-up calls
+//! carry. KNX
 //! group addresses name a function (a light, a room), not a device, and are shown.
 //!
 //! shortcut: Homematic IP (AES-encrypted) is not recognised, its frame layout is not published;
@@ -43,11 +56,20 @@ const PCA_DEV: f64 = 45e3;
 /// Last preamble byte and the sync.
 const PCA_SYNC: u64 = 0xAA_2DD4;
 const PCA_LEN: usize = 12;
+const TADO_BAUD: f64 = 49_988.0;
+const TADO_DEV: f64 = 25_390.0;
+const TADO_SYNC: u64 = 0xD391_D391;
+/// Filter room beyond the deviation: wider than the others' crystal margin, as a narrower filter
+/// lost long frames in a recording of a real system.
+const TADO_MARGIN: f64 = 25e3;
+/// The longest frame tado's firmware sends.
+const TADO_MAX: usize = 140;
 
 pub struct Rx {
     cc: (Fsk, Grab, Grab),
     knx: (Fsk, Grab),
     pca: (Fsk, Grab),
+    tado: (Fsk, Grab),
     labels: Labels,
     /// The install's salt for a stable device ID (setting `stable_salt`, as the Bluetooth decoder).
     stable: Option<[u8; 16]>,
@@ -69,6 +91,10 @@ impl Rx {
                 Fsk::new(rate, 0.0, PCA_BAUD, PCA_DEV + CRYSTAL_HZ),
                 Grab::new(PCA_SYNC, 24),
             ),
+            tado: (
+                Fsk::new(rate, 0.0, TADO_BAUD, TADO_DEV + TADO_MARGIN),
+                Grab::new(TADO_SYNC, 32),
+            ),
             labels: Labels::default(),
             stable: None,
         }
@@ -88,9 +114,18 @@ fn need_cc(s: &[bool]) -> usize {
     }
 }
 
+/// tado° frames: the length byte (not whitened) says how many bytes follow before the CRC.
+fn need_tado(s: &[bool]) -> usize {
+    if s.len() < 8 {
+        return 8;
+    }
+    let len = word(&s[..8]) as usize;
+    if (5..=TADO_MAX).contains(&len) { 8 * (len + 3) } else { 0 }
+}
+
 impl RxChannel for Rx {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
-        let (mut max, mut hm, mut knx, mut pca) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut max, mut hm, mut knx, mut pca, mut tado) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (fsk, mg, bg) = &mut self.cc;
         fsk.process(iq, |s| {
             max.extend(mg.push(s, need_cc));
@@ -105,6 +140,11 @@ impl RxChannel for Rx {
         let (fsk, g) = &mut self.pca;
         fsk.process(iq, |s| {
             pca.extend(g.push(s, |_| 8 * PCA_LEN));
+            g.busy()
+        });
+        let (fsk, g) = &mut self.tado;
+        fsk.process(iq, |s| {
+            tado.extend(g.push(s, need_tado));
             g.busy()
         });
         let l = &mut self.labels;
@@ -128,6 +168,12 @@ impl RxChannel for Rx {
         ev.extend(pca.iter().map(|f| {
             let b = bytes_msb(f);
             (pca_decode(&b, l), src(4, b.get(2..5)))
+        }));
+        // tado° readings are encrypted with tado's key: nothing for Home Assistant, no stable ID.
+        ev.extend(tado.iter().filter_map(|f| {
+            let b = bytes_msb(f);
+            let e = if crc16(&b, 0x8005, 0xFFFF) == 0 { tado_decode(&b[1..b.len() - 2], l)? } else { crc_failed("tado°") };
+            Some((e, None))
         }));
         out.events.extend(ev.into_iter().map(|(mut payload, a)| {
             // A stable ID for Home Assistant, never the address.
@@ -538,6 +584,71 @@ pub fn pca_decode(b: &[u8], l: &mut Labels) -> Value {
     e
 }
 
+/// A tado° MAC frame (without length byte and CRC). `None` for a wake-up call before the last
+/// of its train (a train is up to 254 frames, one every 4 ms; its last one stands for it).
+pub fn tado_decode(b: &[u8], l: &mut Labels) -> Option<Value> {
+    // A device's number comes from the first two bytes of its address (as sent).
+    let mut dev = |a: Option<&[u8]>| match a {
+        Some([0xFF, 0xFF]) => "everyone".to_string(),
+        Some(a) => l.label(&[&[5], a].concat()),
+        None => "?".into(),
+    };
+    let mut e = json!({ "protocol": "tado°", "crc_ok": true });
+    let fc = u16::from_le_bytes([*b.first()?, *b.get(1)?]);
+    let (kind, summary) = match (b[0], fc) {
+        // Multipurpose frame (short frame control): seq, PAN, destination (2), Rendezvous Time IE, termination IE.
+        (0x25, _) if b.len() >= 12 => {
+            let rt = u16::from_le_bytes([b[8], b[9]]);
+            if rt != 0 {
+                return None;
+            }
+            let to = dev(b.get(4..6));
+            e["id"] = json!(to.clone());
+            ("wake-up call", format!("wake-up call › {to}"))
+        }
+        // Data (0xEC69, 0xEC79 with frame pending): seq, destination (8), source (8, last 3 encrypted).
+        (_, 0xEC69 | 0xEC79) if b.len() >= 20 => {
+            let (to, from) = (dev(b.get(3..5)), dev(b.get(11..13)));
+            e["id"] = json!(from);
+            e["to"] = json!(to.clone());
+            e["encrypted"] = json!(true);
+            e["bytes"] = json!(b.len() - 16);
+            ("data", format!("data › {to} · encrypted · {} bytes", b.len() - 16))
+        }
+        // Broadcast (0xE849, 0xE859): seq, FFFF, source (8), security, then encrypted.
+        (_, 0xE849 | 0xE859) if b.len() >= 14 => {
+            e["id"] = json!(dev(b.get(5..7)));
+            e["to"] = json!("everyone");
+            e["encrypted"] = json!(true);
+            ("broadcast", "broadcast · encrypted".to_string())
+        }
+        // Enhanced acknowledgement: seq, destination, source, CSL IE (phase, period), termination, FCS.
+        (_, 0xEE42) if b.len() >= 29 => {
+            if crate::zigbee::fcs(&b[..27]) != u16::from_le_bytes([b[27], b[28]]) {
+                return Some(crc_failed("tado°"));
+            }
+            let (to, from) = (dev(b.get(3..5)), dev(b.get(11..13)));
+            let period = u16::from_le_bytes([b[23], b[24]]) as f64 * 320e-6;
+            e["id"] = json!(from);
+            e["to"] = json!(to.clone());
+            e["listen_period_s"] = json!(period);
+            ("acknowledgement", format!("acknowledgement › {to} · listens every {period:.2} s"))
+        }
+        // Others (beacons, beacon requests) by the standard header.
+        _ => {
+            let h = crate::zigbee::mhr(b)?;
+            e["id"] = json!(dev(h.src.get(..2)));
+            let kind = ["beacon", "data", "acknowledgement", "command"][h.ftype as usize];
+            e["encrypted"] = json!(h.secured);
+            (kind, if h.secured { format!("{kind} · encrypted") } else { kind.to_string() })
+        }
+    };
+    e["message"] = json!(kind);
+    e["seq"] = json!(b.get(if b[0] == 0x25 { 1 } else { 2 }));
+    e["summary"] = json!(summary);
+    Some(e)
+}
+
 /// Transmitter side, for tests and the demo radio.
 pub mod synth {
     use super::*;
@@ -570,6 +681,14 @@ pub mod synth {
             .chain(body.iter().flat_map(|&x| bits_of(x as u64, 8)))
             .chain(bits_of(0xAA, 8))
             .collect()
+    }
+
+    /// tado° frame after the sync: length byte, `d`, CRC-16 (0x8005, init FFFF, MSB first).
+    pub fn tado(d: &[u8]) -> Vec<u8> {
+        let mut b = vec![d.len() as u8];
+        b.extend(d);
+        b.extend(crc16(&b, 0x8005, 0xFFFF).to_be_bytes());
+        b
     }
 
     /// PCA 301 frame on air: `d` (10 bytes) and its CRC.
@@ -861,5 +980,118 @@ mod tests {
             (ask["message"].as_str(), ask.get("power_w")),
             (Some("reading request"), None)
         );
+    }
+
+    /// tado° frames with made-up addresses: a wake-up call, an encrypted data frame, an
+    /// enhanced acknowledgement.
+    const TADO_DST: [u8; 8] = [0x21, 0x43, 0x65, 0x87, 0x07, 0xC5, 0x1B, 0x00];
+    const TADO_SRC: [u8; 8] = [0x10, 0x32, 0x54, 0x76, 0x07, 0xC5, 0x1B, 0x00];
+
+    fn tado_wake(rt: u16) -> Vec<u8> {
+        let mut b = vec![0x25, 0x17, 0xCD, 0xAB, 0x21, 0x43, 0x82, 0x0E];
+        b.extend(rt.to_le_bytes());
+        b.extend([0x80, 0x3F]);
+        b
+    }
+
+    fn tado_data() -> Vec<u8> {
+        let mut b = vec![0x69, 0xEC, 0x18];
+        b.extend(TADO_DST);
+        b.extend(&TADO_SRC[..5]);
+        b.extend((0..40u8).map(|i| i.wrapping_mul(37) ^ 0x5A));
+        b
+    }
+
+    fn tado_ack() -> Vec<u8> {
+        let mut b = vec![0x42, 0xEE, 0x18];
+        b.extend(TADO_SRC);
+        b.extend(TADO_DST);
+        b.extend([0x04, 0x0D, 0x9F, 0xA4, 0x35, 0x0C, 0x80, 0x3F]);
+        b.extend(crate::zigbee::fcs(&b).to_le_bytes());
+        b
+    }
+
+    fn tado_run(frames: &[Vec<u8>]) -> Vec<Value> {
+        let syms: Vec<bool> = frames.iter().flat_map(|f| {
+            let mut s = syms(4, TADO_SYNC, 32, &tado(f));
+            s.extend(std::iter::repeat_n(false, 200));
+            s
+        }).collect();
+        run(fsk(&syms, TADO_BAUD, MIN_RATE, TADO_DEV, Some(0.5)))
+    }
+
+    #[test]
+    fn tado_frames_through_the_receiver() {
+        let ev = tado_run(&[tado_wake(24), tado_wake(12), tado_wake(0), tado_data(), tado_ack()]);
+        let s: Vec<&str> = ev.iter().filter_map(|e| e["summary"].as_str()).collect();
+        assert_eq!(
+            s,
+            [
+                "wake-up call › device #1",
+                "data › device #1 · encrypted · 40 bytes",
+                "acknowledgement › device #2 · listens every 1.00 s"
+            ]
+        );
+        assert_eq!((ev[1]["id"].as_str(), ev[2]["id"].as_str()), (Some("device #2"), Some("device #1")));
+        assert!(ev.iter().all(|e| e["protocol"] == "tado°" && e["crc_ok"] == true));
+        // No address bytes in any event.
+        assert!(!ev.iter().any(|e| e.to_string().contains("4321") || e.to_string().contains("3210")));
+    }
+
+    #[test]
+    fn tado_bad_checks() {
+        let mut on_air = tado(&tado_data());
+        on_air[9] ^= 0x10;
+        let ev = run(fsk(&syms(4, TADO_SYNC, 32, &on_air), TADO_BAUD, MIN_RATE, TADO_DEV, Some(0.5)));
+        assert_eq!(ev, vec![crc_failed("tado°")]);
+        // A good radio CRC but a wrong MAC FCS in an acknowledgement.
+        let mut ack = tado_ack();
+        ack[20] ^= 1;
+        assert_eq!(tado_decode(&ack, &mut Labels::default()), Some(crc_failed("tado°")));
+        // Too short to be anything.
+        assert_eq!(tado_decode(&[0x69], &mut Labels::default()), None);
+    }
+
+    /// A recording of a real tado° V3+ system, 16-bit stereo I/Q WAV:
+    /// `RUSTSDR_TADO_WAV=path RUSTSDR_TADO_SHIFT=<Hz from the recording's centre to the tado signal>
+    /// cargo test --release -p sdr-ch-packets real_tado_recording -- --ignored --nocapture`.
+    /// Without a shift, the centre is read from a RustSDR file name (`…_<Hz>Hz_<rate>sps.wav`) and
+    /// the shift is to 868.3237 MHz.
+    #[test]
+    #[ignore]
+    fn real_tado_recording() {
+        let Ok(path) = std::env::var("RUSTSDR_TADO_WAV") else { return };
+        let raw = std::fs::read(&path).expect("recording");
+        let data = raw.windows(4).position(|w| w == b"data").expect("data chunk") + 8;
+        let num = |tag: &str| -> Option<f64> {
+            let name = std::path::Path::new(&path).file_name()?.to_str()?;
+            name.split('_').find_map(|p| p.strip_suffix(tag)?.parse().ok())
+        };
+        let rate = num("sps.wav").unwrap_or(2.048e6);
+        let shift = std::env::var("RUSTSDR_TADO_SHIFT").ok().and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| 868.3237e6 - num("Hz").expect("centre in the file name"));
+        let mut iq: Vec<Complex32> = raw[data..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| Complex32::new(i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0, i16::from_le_bytes([c[2], c[3]]) as f32 / 32768.0))
+            .collect();
+        sdr_dsp::Nco::new(shift, rate).mix(&mut iq);
+        let factor = ((rate / MIN_RATE).floor() as usize).max(1);
+        let mut dec = sdr_dsp::Decimator::new(factor);
+        let mut rx = Rx::new(rate / factor as f64);
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(65_536) {
+            let mut d = Vec::new();
+            dec.process(c, &mut d);
+            rx.process(&d, &mut out);
+        }
+        let ev: Vec<&Value> = out.events.iter().map(|e| &e.payload).filter(|p| p["protocol"] == "tado°").collect();
+        let ok = ev.iter().filter(|p| p["crc_ok"] == true).count();
+        for p in &ev {
+            println!("{}", p["summary"]);
+        }
+        println!("{ok} of {} tado° frames passed their check", ev.len());
+        assert!(ok > 0 && ok * 10 >= ev.len() * 9);
     }
 }

@@ -3,12 +3,13 @@
 //! - `wmbus`: Wireless M-Bus (EN 13757-4 / OMS) modes T1, C1 and F2 (frame formats A and B), S1
 //!   and R2, and RADIAN walk-by meters.
 //! - `ble_adv`: Bluetooth LE advertising (1 Mbit/s GFSK, channels 37/38/39).
-//! - `zigbee`: IEEE 802.15.4 2.4 GHz O-QPSK with Zigbee NWK/APS headers.
+//! - `zigbee`: IEEE 802.15.4 2.4 GHz O-QPSK with Zigbee NWK/APS headers and Thread (6LoWPAN, MLE,
+//!   CoAP), decrypted with the user's Thread network key.
 //! - `nrf24`: nRF24L01+ (Enhanced) ShockBurst links at 250 kbit/s, 1 or 2 Mbit/s; MySensors values.
 //! - `ant`: ANT / ANT+ sports sensors (1 Mbit/s GFSK, 2457 MHz).
 //! - `badger_orion`: Badger Meter ORION Endpoint GIF2020 water meters (902–928 MHz, 200 kbit/s FSK).
 //! - `homeauto`: 868 MHz home automation: eQ-3 MAX!, Homematic BidCoS and KNX RF on 868.3 MHz, ELV
-//!   PCA 301 energy plugs on 868.95 MHz.
+//!   PCA 301 energy plugs on 868.95 MHz, tado° V3+ (encrypted) on 868.32 MHz.
 //! - `remote_id`: drone Remote ID (ASTM F3411) in BLE adverts; the `ble_adv` receiver reporting
 //!   only `remote_id` events (`ble_adv` sends them too, next to its own).
 //!
@@ -19,7 +20,8 @@
 //! Z-Wave frames are decrypted only with network keys the user enters for their own network,
 //! passed as the channel's settings: `{"keys": {"<HomeID hex>": {"s0": "<32 hex>", "s2_unauth": …,
 //! "s2_auth": …, "s2_access": …}}}`. The settings read back say only which keys are set.
-//! Bluetooth sensors likewise take a key per device address (see `ble`).
+//! Bluetooth sensors likewise take a key per device address (see `ble`), and the 802.15.4
+//! receiver one Thread network key (see `thread`).
 //!
 //! Privacy: Bluetooth device addresses, 802.15.4 extended (64-bit) addresses and the 868 MHz
 //! home-automation addresses are never put in an event. They become "device #N", numbered in order of first appearance per channel, so a
@@ -38,6 +40,7 @@ pub mod nrf24;
 pub mod orion;
 pub mod phy;
 pub mod wmbus;
+pub mod thread;
 pub mod zigbee;
 pub mod zwave;
 pub mod zwave_cc;
@@ -115,7 +118,7 @@ impl RxChannelPlugin for Plugin {
             ),
             Proto::HomeAuto => (
                 "homeauto",
-                "868 MHz home automation (MAX!, Homematic, KNX-RF, PCA 301)",
+                "868 MHz home automation (MAX!, Homematic, KNX-RF, PCA 301, tado°)",
                 homeauto::MIN_RATE,
             ),
         };
@@ -150,7 +153,12 @@ impl RxChannelPlugin for Plugin {
                 rx.set_settings(settings)?;
                 Box::new(rx)
             }
-            Proto::Zigbee => Box::new(zigbee::Rx::new(rate)),
+            Proto::Zigbee => {
+                // The owner's Thread network key (see `thread`).
+                let mut rx = zigbee::Rx::new(rate);
+                rx.set_settings(settings)?;
+                Box::new(rx)
+            }
             Proto::RemoteId => Box::new(ble::Rx::remote_id(rate)),
             Proto::Nrf24 => Box::new(nrf24::Rx::with_settings(rate, &settings)?),
             Proto::Ant => {
