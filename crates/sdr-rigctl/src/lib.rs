@@ -42,6 +42,8 @@ pub struct Rig {
     recording: bool,
     iq_recording: bool,
     lnb_lo: f64,
+    /// The latest RDS of each radio channel (WFM channels decode it all the time).
+    rds: BTreeMap<u32, Value>,
 }
 
 impl Rig {
@@ -68,7 +70,10 @@ impl Rig {
     /// Feed every session event here so replies reflect the current state.
     pub fn update(&mut self, e: &Event) {
         match e {
-            Event::FrequencyChanged { hz } => self.center = *hz,
+            Event::FrequencyChanged { hz } => {
+                self.center = *hz;
+                self.rds.clear(); // another station
+            }
             Event::SampleRateChanged { hz } => self.rate = *hz,
             Event::Running(on) => self.running = *on,
             Event::DeviceCaps { settings, .. } => self.device_settings = settings.clone(),
@@ -79,6 +84,7 @@ impl Rig {
                 settings,
             } if plugin == "radio" => _ = self.channels.insert(*id, (*offset_hz, settings.clone())),
             Event::ChannelOffset { id, offset_hz } => {
+                self.rds.remove(id);
                 _ = self.channels.get_mut(id).map(|c| c.0 = *offset_hz)
             }
             Event::ChannelSettings { id, settings } => {
@@ -87,6 +93,7 @@ impl Rig {
             Event::ChannelRemoved { id } => {
                 self.channels.remove(id);
                 self.level_db.remove(id);
+                self.rds.remove(id);
             }
             Event::DeviceClosed => {
                 *self = Self {
@@ -95,6 +102,7 @@ impl Rig {
                     ..Self::default()
                 }
             }
+            Event::Plugin(p) if p.kind == "rds" => _ = self.rds.insert(p.source, p.payload.clone()),
             Event::Plugin(p) if p.kind == "level" => {
                 _ = p.payload["db"]
                     .as_f64()
@@ -258,7 +266,7 @@ impl Rig {
                 ),
                 "RECORD" => format!("{}\n", self.recording as u8),
                 "IQRECORD" => format!("{}\n", self.iq_recording as u8),
-                "RDS" => "0\n".into(),
+                "RDS" => format!("{}\n", self.settings().is_some_and(|s| s["mode"] == "Wfm") as u8),
                 _ => FAIL.into(),
             },
             ("U" | "\\set_func", Some(name)) => match (name, flag(1)) {
@@ -278,11 +286,19 @@ impl Rig {
                     self.iq_recording = on;
                     OK.into()
                 }
-                // shortcut: no RDS behind rigctl yet (`U RDS`, `p RDS_*`); wire it to the RDS decoder when wanted.
+                // RDS runs whenever the channel is WFM: switching it on there is a no-op, elsewhere it cannot.
+                ("RDS", Some(on)) if !on || self.settings().is_some_and(|s| s["mode"] == "Wfm") => OK.into(),
                 _ => FAIL.into(),
             },
-            ("p", Some("RDS_PI")) => "0000\n".into(),
-            ("p", Some("RDS_PS_NAME" | "RDS_RADIOTEXT")) => "\n".into(),
+            ("p", Some(name @ ("RDS_PI" | "RDS_PS_NAME" | "RDS_RADIOTEXT"))) => {
+                let rds = self.channel().and_then(|id| self.rds.get(&id));
+                let field = |k: &str| rds.and_then(|r| r[k].as_str()).unwrap_or("");
+                match name {
+                    "RDS_PI" => format!("{}\n", Some(field("pi")).filter(|p| !p.is_empty()).unwrap_or("0000")),
+                    "RDS_PS_NAME" => format!("{}\n", field("ps")),
+                    _ => format!("{}\n", field("rt")),
+                }
+            }
             ("AOS", _) => {
                 self.recording = true;
                 OK.into()
@@ -440,6 +456,22 @@ mod tests {
         });
         r.update(&Event::ChannelAdded { id: 3, plugin: "radio".into(), offset_hz: 200e3, settings: json!({"mode": "Wfm", "bandwidth_hz": 200000.0, "volume": 1.0, "squelch_db": null}) });
         r
+    }
+
+    #[test]
+    fn rds_from_the_radio_channel() {
+        let mut r = rig();
+        let ask = |r: &mut Rig, l: &str| r.execute(l).text;
+        assert_eq!(ask(&mut r, "u RDS"), "1\n");
+        assert_eq!(ask(&mut r, "U RDS 1"), "RPRT 0\n");
+        assert_eq!(ask(&mut r, "p RDS_PI"), "0000\n");
+        let rds = sdr_core::PluginEvent { source: 3, kind: "rds".into(), payload: json!({"pi": "D3A2", "ps": "P3", "rt": "Morgenradio"}) };
+        r.update(&Event::Plugin(rds));
+        assert_eq!(ask(&mut r, "p RDS_PI"), "D3A2\n");
+        assert_eq!(ask(&mut r, "p RDS_PS_NAME"), "P3\n");
+        assert_eq!(ask(&mut r, "p RDS_RADIOTEXT"), "Morgenradio\n");
+        r.update(&Event::FrequencyChanged { hz: 99e6 });
+        assert_eq!(ask(&mut r, "p RDS_PS_NAME"), "\n");
     }
 
     #[test]
