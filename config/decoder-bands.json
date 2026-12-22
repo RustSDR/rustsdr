@@ -209,6 +209,51 @@
   ]
  },
  {
+  "decoder": "nrf24",
+  "bands": [
+   {
+    "label": "Channel 76 · 2476 MHz · 250 kbit/s",
+    "hz": 2476000000,
+    "about": "MySensors' default channel and rate; 2 MS/s is enough (an RTL-SDR behind a downconverter)",
+    "preset": "250k",
+    "bandwidth_hz": 1000000
+   },
+   {
+    "label": "Channel 76 · 2476 MHz · 1 Mbit/s",
+    "hz": 2476000000,
+    "about": "The default channel and rate of the RF24 Arduino library; needs 4 MS/s",
+    "preset": "1M",
+    "sample_rate_hz": 4000000
+   },
+   {
+    "label": "Channel 76 · 2476 MHz · 2 Mbit/s",
+    "hz": 2476000000,
+    "about": "The fastest rate; needs 8 MS/s (HackRF)",
+    "preset": "2M",
+    "bandwidth_hz": 2500000,
+    "sample_rate_hz": 8000000
+   },
+   {
+    "label": "Channel 2 · 2402 MHz · 2 Mbit/s",
+    "hz": 2402000000,
+    "about": "The chip's power-on default; needs 8 MS/s (HackRF)",
+    "preset": "2M",
+    "bandwidth_hz": 2500000,
+    "sample_rate_hz": 8000000
+   }
+  ]
+ },
+ {
+  "decoder": "ant",
+  "bands": [
+   {
+    "label": "ANT+ · 2457 MHz",
+    "hz": 2457000000,
+    "about": "The channel every ANT+ sensor uses"
+   }
+  ]
+ },
+ {
   "decoder": "dect",
   "bands": [
    {

@@ -406,7 +406,9 @@ in the comparison tables. Every feature RustSDR still lacks is in TODO.md, tagge
   Eurochron, other TFA models, FineOffset WH2/WH5/WH3/WH5029, Acurite, InoValley, Marimex, Krippl, Tunex,
   Biowin, Biltema, WT0122, Firstline, RFTech, BL999, SL109, FT004, F007, RFXmeter, Revolt and the Beurer scale.
 - 2.4 GHz: BLE adverts are decoded from a HackRF at 4 MS/s, with addresses as device numbers; BLE sensors only
-  have their service UUIDs named. Z-Wave, wM-Bus and Zigbee are separate decoders in `packets`.
+  have their service UUIDs named. Z-Wave, wM-Bus and Zigbee are separate decoders in `packets`. So are nRF24
+  (`nrf24`: addresses as device numbers, payloads as lengths, MySensors values, keyboards and mice by kind only,
+  CRC-8 frames counted from an address's second sighting) and ANT+ (`ant`: device numbers as device numbers).
 - Bands and modulation: 433 MHz devices are OOK (PWM, PPM, Manchester, tri-state); 868 MHz devices are usually
   FSK; RTS uses 433.42 MHz. Any rate ≥ 250 kS/s gives ≤ 4 µs resolution (30 µs is enough for every family). One
   RTL-SDR at 2.4 MS/s covers all of 433.05–434.79 MHz, so RTS and 433.92 together; a 20 MS/s HackRF cannot span

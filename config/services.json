@@ -950,6 +950,31 @@
   "decode": [{"id": "zigbee"}]
  },
  {
+  "id": "nrf24",
+  "name": "nRF24L01+ links",
+  "group": "2.4 GHz",
+  "about": "Enhanced ShockBurst GFSK at 250 kbit/s, 1 or 2 Mbit/s on 126 channels 1 MHz apart (2400–2525 MHz): MySensors, DIY sensor nodes, wireless keyboards and mice.",
+  "ranges_hz": [[2400000000, 2525000000]],
+  "raster_hz": 1000000.0,
+  "width_hz": [500000.0, 2500000.0],
+  "modulation": "GFSK",
+  "symbol_rate": [250000, 1000000, 2000000],
+  "listen": {"mode": "Nfm", "bandwidth_hz": 2000000.0},
+  "decode": [{"id": "nrf24"}]
+ },
+ {
+  "id": "ant",
+  "name": "ANT / ANT+",
+  "group": "2.4 GHz",
+  "about": "1 Mbit/s GFSK (±160 kHz) bursts a few times a second; ANT+ sports and fitness sensors on 2457 MHz.",
+  "ranges_hz": [[2456500000, 2457500000]],
+  "width_hz": [700000.0, 1200000.0],
+  "modulation": "GFSK",
+  "symbol_rate": [1000000],
+  "listen": {"mode": "Nfm", "bandwidth_hz": 1000000.0},
+  "decode": [{"id": "ant"}]
+ },
+ {
   "id": "wifi",
   "name": "Wi-Fi",
   "group": "2.4 GHz",

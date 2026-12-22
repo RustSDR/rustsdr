@@ -4,6 +4,8 @@
 //!   and R2, and RADIAN walk-by meters.
 //! - `ble_adv`: Bluetooth LE advertising (1 Mbit/s GFSK, channels 37/38/39).
 //! - `zigbee`: IEEE 802.15.4 2.4 GHz O-QPSK with Zigbee NWK/APS headers.
+//! - `nrf24`: nRF24L01+ (Enhanced) ShockBurst links at 250 kbit/s, 1 or 2 Mbit/s; MySensors values.
+//! - `ant`: ANT / ANT+ sports sensors (1 Mbit/s GFSK, 2457 MHz).
 //! - `remote_id`: drone Remote ID (ASTM F3411) in BLE adverts; the `ble_adv` receiver reporting
 //!   only `remote_id` events (`ble_adv` sends them too, next to its own).
 //!
@@ -21,10 +23,12 @@
 //! device can be told apart within one session but not recognised in the next.
 
 pub mod ble;
+pub mod ant;
 pub mod ble_sensors;
 mod ble_sensors_b;
 mod ble_sensors_c;
 mod ble_sensors_d;
+pub mod nrf24;
 pub mod phy;
 pub mod wmbus;
 pub mod zigbee;
@@ -43,6 +47,8 @@ pub fn register(reg: &mut Registry) {
         Proto::Ble,
         Proto::Zigbee,
         Proto::RemoteId,
+        Proto::Nrf24,
+        Proto::Ant,
     ] {
         reg.add_rx_channel(Plugin(p));
     }
@@ -55,6 +61,8 @@ enum Proto {
     Ble,
     Zigbee,
     RemoteId,
+    Nrf24,
+    Ant,
 }
 
 struct Plugin(Proto);
@@ -87,11 +95,21 @@ impl RxChannelPlugin for Plugin {
                 "Drone Remote ID over Bluetooth LE (2402/2426/2480 MHz)",
                 ble::MIN_RATE,
             ),
+            Proto::Nrf24 => ("nrf24", "nRF24L01+ links (2.4 GHz)", nrf24::MIN_RATE),
+            Proto::Ant => ("ant", "ANT / ANT+ sports sensors (2457 MHz)", ant::MIN_RATE),
         };
         ChannelDescriptor {
             id,
             name,
             min_sample_rate,
+        }
+    }
+
+    fn max_sample_rate(&self) -> Option<f64> {
+        match self.0 {
+            Proto::Nrf24 => Some(nrf24::MAX_RATE),
+            Proto::Ant => Some(ant::MAX_RATE),
+            _ => None,
         }
     }
 
@@ -113,12 +131,15 @@ impl RxChannelPlugin for Plugin {
             }
             Proto::Zigbee => Box::new(zigbee::Rx::new(rate)),
             Proto::RemoteId => Box::new(ble::Rx::remote_id(rate)),
+            Proto::Nrf24 => Box::new(nrf24::Rx::with_settings(rate, &settings)?),
+            Proto::Ant => Box::new(ant::Rx::new(rate)),
         })
     }
 }
 
 /// No settings: every rate and mode of a protocol runs at once. The app's `{preset}` is ignored.
-/// Z-Wave alone also takes the user's network keys (`zwave_sec::Security::set`).
+/// Z-Wave alone also takes the user's network keys (`zwave_sec::Security::set`); nRF24 takes its
+/// rate as `preset` and the ShockBurst payload length.
 fn check_settings(v: &Value) -> Result<()> {
     if v.is_null() || v.is_object() {
         Ok(())
@@ -169,7 +190,7 @@ mod tests {
     fn conformance() {
         let mut reg = Registry::default();
         register(&mut reg);
-        assert_eq!(reg.rx_channels().len(), 5);
+        assert_eq!(reg.rx_channels().len(), 7);
         for p in reg.rx_channels() {
             sdr_plugin_api::test_rx_channel(p.as_ref());
         }

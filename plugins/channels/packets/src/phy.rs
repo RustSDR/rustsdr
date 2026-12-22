@@ -53,6 +53,69 @@ impl Grab {
     }
 }
 
+/// Hunts frames that have no sync word known in advance (nRF24, ANT): every point after `run`
+/// alternating symbols (an 0xAA / 0x55 preamble) heard above the noise floor is a candidate start,
+/// `lead` symbols of that run belonging to the frame already. Once `max` symbols follow a candidate,
+/// `take` gets them and returns the frame's length, or `None` when no frame starts there.
+pub struct Hunt {
+    run: usize,
+    lead: usize,
+    max: usize,
+    bits: Vec<bool>,
+    starts: std::collections::VecDeque<usize>,
+    alt: usize,
+    /// Noise floor of the signal power, and the last block's power.
+    floor: f32,
+    prev: f32,
+}
+
+impl Hunt {
+    pub fn new(run: usize, lead: usize, max: usize) -> Self {
+        Self { run, lead, max, bits: Vec::new(), starts: Default::default(), alt: 0, floor: 0.0, prev: 0.0 }
+    }
+
+    /// Demodulates `iq` with `fsk` and passes each candidate to `take`.
+    pub fn process(&mut self, fsk: &mut Fsk, iq: &[Complex32], mut take: impl FnMut(&[bool]) -> Option<usize>) {
+        // Blocks of 64 samples: a burst is "loud" 6 dB over the floor, which follows the quiet
+        // quickly and a lasting signal only slowly. In noise alone a preamble turns up every
+        // few hundred symbols; outside bursts they are not even tried.
+        for c in iq.chunks(64) {
+            let p = c.iter().map(|z| z.norm_sqr()).sum::<f32>() / c.len() as f32;
+            if self.floor == 0.0 {
+                self.floor = p;
+            }
+            let loud = p.max(self.prev) > 4.0 * self.floor;
+            self.floor += (p - self.floor) * if p < self.floor { 0.05 } else { 0.0005 };
+            self.prev = p;
+            // The slicer threshold stays put while a candidate is open: payloads are not whitened.
+            fsk.process(c, |s| self.push(s, loud, &mut take));
+        }
+    }
+
+    fn push(&mut self, s: bool, loud: bool, take: &mut impl FnMut(&[bool]) -> Option<usize>) -> bool {
+        self.alt = if self.bits.last() == Some(&!s) { self.alt + 1 } else { 1 };
+        self.bits.push(s);
+        if loud && self.alt >= self.run {
+            self.starts.push_back(self.bits.len() - self.lead);
+        }
+        while let Some(&st) = self.starts.front()
+            && self.bits.len() >= st + self.max
+        {
+            self.starts.pop_front();
+            if let Some(n) = take(&self.bits[st..st + self.max]) {
+                self.starts.retain(|&o| o >= st + n);
+            }
+        }
+        // Keep what pending candidates still need.
+        let cut = self.starts.front().copied().unwrap_or(self.bits.len()).min(self.bits.len() - 1);
+        if cut > 4096 {
+            self.bits.drain(..cut);
+            self.starts.iter_mut().for_each(|o| *o -= cut);
+        }
+        !self.starts.is_empty()
+    }
+}
+
 /// `value`'s low `len` bits, first transmitted = most significant.
 pub fn bits_of(value: u64, len: u32) -> impl Iterator<Item = bool> {
     (0..len).rev().map(move |i| (value >> i) & 1 == 1)

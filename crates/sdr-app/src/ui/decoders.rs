@@ -87,6 +87,20 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 2_000_000.0,
     },
     DecoderDef {
+        id: "nrf24",
+        title: "nRF24 links (2.4 GHz)",
+        what: "Hobby radio links built on the nRF24L01+ chip: MySensors home sensors (decoded to their readings), DIY sensor nodes and wireless keyboards and mice. Lists which channels are busy. Addresses are never shown: each device gets a number that lasts only this session. Other payloads are shown by length only, and keyboards and mice by kind only. Needs a HackRF (8 MS/s for 2 Mbit/s), or an RTL-SDR behind a 2.4 GHz downconverter for 250 kbit/s.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 2_000_000.0,
+    },
+    DecoderDef {
+        id: "ant",
+        title: "ANT+ sports sensors",
+        what: "Heart-rate straps, bike speed, cadence and power sensors and temperature sensors on ANT+ (2457 MHz): heart rate, cadence, wheel speed, power and temperature. Device numbers are never shown: each sensor gets a number that lasts only this session. Needs a HackRF (2.4 GHz, 4 MS/s).",
+        mode: Mode::Nfm,
+        bandwidth_hz: 1_000_000.0,
+    },
+    DecoderDef {
         id: "dect",
         title: "DECT cordless phones (base stations)",
         what: "Cordless-phone base stations nearby (DECT, 1880–1900 MHz): whether each supports GAP and what else it announces, which carriers and time slots are busy, how many handsets are in a call, signal level and whether a call switched encryption on. Metadata only: never voice, numbers or handset identities, and nothing is decrypted. Base IDs are codes that change every session. Needs a HackRF: the RTL-SDR's tuner does not reach 1.88 GHz.",
@@ -542,7 +556,7 @@ pub(crate) type Raw = VecDeque<(f64, Value)>;
 
 /// Decoders whose weak bursts or wide spread signals must not sit on a zero-IF radio's centre spike.
 fn beside_spike(id: &str, preset: &str) -> bool {
-    matches!(id, "ism" | "zwave" | "wmbus" | "ble_adv" | "remote_id" | "zigbee" | "gnss") || (id == "dect" && preset != "band")
+    matches!(id, "ism" | "zwave" | "wmbus" | "ble_adv" | "remote_id" | "zigbee" | "nrf24" | "ant" | "gnss") || (id == "dect" && preset != "band")
 }
 
 /// The lowest sample rate that fits a channel `bw` wide beside the centre spike, inside the band edge.
@@ -854,6 +868,10 @@ impl App {
             let mut s = settings;
             s["protocols_disabled"] = json!(self.prefs.ism_off);
             s
+        } else if id == "nrf24" {
+            let mut s = settings;
+            s["shockburst_len"] = json!(self.prefs.nrf24_shockburst_len);
+            s
         } else {
             settings
         };
@@ -987,7 +1005,13 @@ impl App {
         self.rig.dec.vfo.and_then(|v| self.rig.channels.iter().find(|c| c.id == v)).map(|c| self.rig.center_hz + c.offset_hz)
     }
 
-    pub(crate) fn on_decoded(&mut self, kind: &str, p: Value) {
+    pub(crate) fn on_decoded(&mut self, kind: &str, mut p: Value) {
+        // nRF24 channel k is 2400 + k MHz; the plugin does not know where it is tuned.
+        if kind == "nrf24"
+            && let Some(dial) = self.decoder_dial()
+        {
+            p["channel"] = json!(((dial - 2400e6) / 1e6).round().max(0.0) as u64);
+        }
         if kind == "digital" {
             self.scan_heard(&p);
         }
@@ -1549,7 +1573,7 @@ impl App {
                 );
                 st.log.push_front((now, line, p));
             }
-            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" => {
+            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" => {
                 // Frames that failed their check name nothing reliably.
                 if p["crc_ok"] == false {
                     return;
@@ -1725,6 +1749,9 @@ impl App {
                     self.start_decoder(d.id);
                 }
             }
+            if d.id == "nrf24" {
+                self.shockburst_control(ui);
+            }
             if d.id == "digital" {
                 self.speech_controls(ui);
                 self.directory_controls(ui);
@@ -1732,7 +1759,13 @@ impl App {
             }
             if on {
                 let mut n = match d.id {
-                    "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" => format!("{} devices heard", self.rig.dec.devices.values().filter(|x| x.kind == d.id).count()),
+                    "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "ant" => format!("{} devices heard", self.rig.dec.devices.values().filter(|x| x.kind == d.id).count()),
+                    "nrf24" => {
+                        let devs: Vec<&Device> = self.rig.dec.devices.values().filter(|x| x.kind == "nrf24").collect();
+                        let busy: std::collections::BTreeSet<u64> = devs.iter().filter_map(|x| x.last["channel"].as_u64()).collect();
+                        let busy: Vec<String> = busy.iter().map(u64::to_string).collect();
+                        format!("{} devices heard · busy channels: {}", devs.len(), if busy.is_empty() { "none yet".into() } else { busy.join(", ") })
+                    }
                     "aprs" => format!("{} stations heard", self.rig.dec.stations.len()),
                     "remote_id" => format!("{} drones heard", self.drones.list.len()),
                     "dect" => format!("{} base stations heard", self.rig.dec.dect.bases.len()),
@@ -1840,6 +1873,22 @@ impl App {
             let settings = self.speech_settings();
             self.rig.engine.send(Command::SetChannelSettings { id, settings });
         }
+    }
+
+    /// The nRF24 card: the payload length of old ShockBurst links (no length in the frame).
+    fn shockburst_control(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Old ShockBurst payload").small());
+            let r = ui
+                .add(egui::DragValue::new(&mut self.prefs.nrf24_shockburst_len).range(0..=32).suffix(" bytes"))
+                .on_hover_text("Older links send no length: set the payload length their firmware uses. 0 = only Enhanced ShockBurst, which sends its length.");
+            if r.changed()
+                && let Some(id) = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("nrf24"))
+            {
+                let settings = json!({ "shockburst_len": self.prefs.nrf24_shockburst_len });
+                self.rig.engine.send(Command::SetChannelSettings { id, settings });
+            }
+        });
     }
 
     /// Digital voice: speech on/off and which DMR time slot to hear.
@@ -2527,12 +2576,13 @@ impl App {
                         });
                 }
             }
-            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" => {
+            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" => {
                 if !st.devices.values().any(|d| d.kind == id) {
                     let hint = match id {
                         "zwave" => "Listening… Z-Wave devices send when used or when they report (sensors every few minutes; switch a light to test).",
                         "wmbus" => "Listening… meters send every 10 s to 15 min.",
-                        "ble_adv" | "zigbee" => "Listening… needs a radio running at 4 MS/s or more on 2.4 GHz (HackRF).",
+                        "ble_adv" | "zigbee" | "ant" => "Listening… needs a radio running at 4 MS/s or more on 2.4 GHz (HackRF).",
+                        "nrf24" => "Listening… nRF24 links send when used or when a sensor reports. Try the other channels and rates in the card; each device found shows its channel.",
                         _ => "Listening… devices appear when they transmit (most sensors every 30–60 s; press a remote to test).",
                     };
                     ui.label(RichText::new(hint).color(theme::TEXT_DIM));

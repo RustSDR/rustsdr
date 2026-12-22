@@ -1243,6 +1243,10 @@ fn everywhere_kinds_decode() {
     assert_eq!(z["id"], "PAN 1A62 · 0x0001", "{z}");
     let b = first(sdr_ch_packets::register, "ble_adv", Value::Null, 4e6, &tuned(2426e6, 4e6, 0.0, 0.1), "ble_adv");
     assert_eq!(b["channel"], 38, "{b}");
+    let n = first(sdr_ch_packets::register, "nrf24", serde_json::json!({ "preset": "250k" }), 4e6, &tuned(2476e6, 4e6, 1.0, 1.0), "nrf24");
+    assert_eq!((n["protocol"].as_str(), n["values"]["temperature_c"].as_f64()), (Some("MySensors"), Some(21.5)), "{n}");
+    let a = first(sdr_ch_packets::register, "ant", Value::Null, 4e6, &tuned(2457e6, 4e6, 0.0, 0.5), "ant");
+    assert_eq!((a["protocol"].as_str(), a["values"]["heart_rate_bpm"].as_f64()), (Some("ANT+"), Some(72.0)), "{a}");
     let m = first(sdr_ch_packets::register, "wmbus", Value::Null, 409.6e3, &tuned(868.3e6, 409.6e3, 9.8, 0.5), "wmbus");
     assert_eq!((m["protocol"].as_str(), m["id"].as_str()), (Some("wM-Bus S1"), Some("DEM 16180339")), "{m}");
     let mc = first(sdr_ch_lora::register, "lora", serde_json::json!({ "preset": "MeshCore EU/UK Narrow" }), 1e6, &tuned(869.618e6, 1e6, 7.9, 1.4), "mesh");

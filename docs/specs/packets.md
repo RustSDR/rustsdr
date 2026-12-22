@@ -1,4 +1,4 @@
-# Spec: smart-home and metering packets (Z-Wave, Wireless M-Bus, Bluetooth LE advertising, IEEE 802.15.4 / Zigbee)
+# Spec: smart-home and metering packets (Z-Wave, Wireless M-Bus, Bluetooth LE advertising, IEEE 802.15.4 / Zigbee, nRF24, ANT+)
 
 - **Spec author:** a spec author, from public specifications only (no implementation of any of these protocols was read). These are open standards, so the same agent also implemented them (`plugins/channels/packets`).
 - **Sources:** (rows in `KNOWLEDGE.md` § Provenance)
@@ -11,10 +11,10 @@
 - **Checks** come from the CRC catalogue check values of the named algorithms ("123456789") and from round trips through our own transmitters.
 
 ## Implementation status
-- **Implemented in:** `plugins/channels/packets/src/` (`phy.rs` common receiver, `zwave.rs`, `wmbus.rs`, `ble.rs`, `zigbee.rs`); the layers above the link layer are in `wmbus/` (`app.rs`, `records.rs`, `crypto.rs`, spec `wmbus-application.md`) and `zwave_cc.rs`, `zwave_sec.rs` (spec `zwave-commands.md`). Per-session "device #N" numbering is the shared `Labels` in `crates/sdr-plugin-api/src/lib.rs`. CRC-16 for Z-Wave R3 and the 802.15.4 FCS comes from `crates/sdr-dsp/src/crc.rs` (`crc16`, `crc16_lsb`); the wM-Bus CRC (0x3D65, inverted) is still its own function in `wmbus.rs`.
+- **Implemented in:** `plugins/channels/packets/src/` (`phy.rs` common receiver, `zwave.rs`, `wmbus.rs`, `ble.rs`, `zigbee.rs`, `nrf24.rs`, `ant.rs`); the layers above the link layer are in `wmbus/` (`app.rs`, `records.rs`, `crypto.rs`, spec `wmbus-application.md`) and `zwave_cc.rs`, `zwave_sec.rs` (spec `zwave-commands.md`). Per-session "device #N" numbering is the shared `Labels` in `crates/sdr-plugin-api/src/lib.rs`. CRC-16 for Z-Wave R3 and the 802.15.4 FCS comes from `crates/sdr-dsp/src/crc.rs` (`crc16`, `crc16_lsb`); the wM-Bus CRC (0x3D65, inverted) is still its own function in `wmbus.rs`.
 - **Done:** every section below: common receiver, Z-Wave R1/R2/R3 with multicast mask and the observed routing header, wM-Bus T1/C1 (formats A and B)/S1, BLE advertising on 37/38/39, 802.15.4 O-QPSK with MAC, Zigbee NWK and unsecured APS headers.
 - **Partial:** Z-Wave R3 routed frames (header type 8) are not unpacked. Zigbee reads 2003/2006 addressing only.
-- **Not implemented:** Zigbee 868 MHz BPSK, Z-Wave Long Range, BLE 2 Mbit/s and coded PHYs, extended advertising on secondary channels, 802.15.4 frame version 2 header IEs.
+- **Not implemented:** an nRF24 channel scan that steps the radio (channels where frames were heard are listed instead); MiLight, Living Colors, Ansluta (other radios); Zigbee 868 MHz BPSK, Z-Wave Long Range, BLE 2 Mbit/s and coded PHYs, extended advertising on secondary channels, 802.15.4 frame version 2 header IEs.
 - **Tests:** `check_values` (CRC check values) in `zwave.rs`, `wmbus.rs`, `ble.rs`; `round_trip_all_rates`, `recorded_r1_frame_round_trip`, `routed_frames_from_a_recording`, `multicast_mask` (`zwave.rs`); `round_trip_all_modes`, `records_and_header` (`wmbus.rs`); `round_trip_each_channel`, `decodes_ad_structures_without_addresses` (`ble.rs`); `chip_table`, `decodes_mac_nwk_aps`, `round_trip_with_noise_and_offset` (`zigbee.rs`); `fsk_round_trip`, `grab_finds_inverted_sync` (`phy.rs`); `conformance`, `labels_number_devices_without_keeping_addresses` (`lib.rs`); `check_values` in `crates/sdr-dsp/src/crc.rs`; demo radio `smart_home_packets` (`plugins/devices/demo/src/tests.rs`).
 - **Deviations from this spec:** wM-Bus and Z-Wave are no longer only "shown as encrypted": they decrypt with a key the user entered per device (per meter, or per Z-Wave HomeID); everything else stays opaque. The common receiver does not freeze the slicer threshold during an 802.15.4 frame.
 - **`shortcut:` limits in the code:**
@@ -73,6 +73,16 @@ One 2-FSK receiver per data rate: mix to the carrier, low-pass (cutoff deviation
 - The receiver does not need to know the channel: the three seeds give three lengths; the frame ends at the first whose CRC passes.
 - Header byte 0: bits 3–0 PDU type (ADV_IND, ADV_DIRECT_IND, ADV_NONCONN_IND, SCAN_REQ, SCAN_RSP, CONNECT_IND, ADV_SCAN_IND, ADV_EXT_IND), bit 6 TxAdd (random address), bit 7 RxAdd; byte 1 length. Payload: AdvA (6) + AD structures (length, type, data): 0x01 flags, 0x02/0x03 16-bit UUIDs, 0x06/0x07 128-bit UUIDs, 0x08/0x09 name, 0x0A TX power, 0x16 service data, 0xFF manufacturer data (company id, little endian). Apple data starting 02 15 = iBeacon.
 - Project privacy rule: addresses are replaced by "device #N", numbered per channel in order of first appearance, from a keyed hash kept in memory only.
+
+### nRF24L01+ (Enhanced) ShockBurst
+- GFSK, 250 kbit/s (±160 kHz), 1 Mbit/s (±160 kHz) or 2 Mbit/s (±320 kHz); channel k at 2400 + k MHz (0–125). Everything MSB first.
+- Preamble 0xAA or 0x55: its last bit differs from the address's first, so nine alternating bits end on the address's first bit. Address 3–5 bytes; packet control field (Enhanced ShockBurst only): 6-bit payload length (0–32), 2-bit PID, no-ack flag; payload; CRC-16 (0x1021 from 0xFFFF) or CRC-8 (0x07 from 0xFF) over address, control field and payload, bit-aligned.
+- No sync word is known, so `phy::Hunt` tries every point after a preamble heard 6 dB over the noise floor; widths 5, 4, 3 and CRC-16 before CRC-8, the first whose CRC passes. ShockBurst (no control field) only with the payload length the user sets. A CRC-8 frame counts from its address's second sighting.
+- MySensors (protocol 2): last, sender, destination, version (bits 1–0) | signed | length << 3, command (bits 2–0) | echo flags | payload type << 5, value type, sensor, value (types: string, byte, int16, uint16, int32, uint32, custom, float32 + precision byte; little endian). Logitech Unifying: 5, 10 or 22 bytes summing to 0, frame type in byte 1 (0xC2 mouse, 0xC1/0xD3 keystrokes, 0x40/0x4F keep-alive). Microsoft mouse: 19 bytes, 08 90, XOR of all bytes 0xFF.
+
+### ANT / ANT+
+- GFSK 1 Mbit/s, ±160 kHz; ANT+ on 2457 MHz. Preamble 0xAA or 0x55, then 17 bytes MSB first: network key (LE; 0xC5A6 = ANT+), device number (LE), device type (bit 7 pairing), transmission type, length, 8-byte data page, CRC-16 (0x1021 from 0xFFFF; 0 over all 17 bytes).
+- Pages read: heart rate (120: byte 6 beat count, byte 7 heart rate), speed and cadence (121: cadence time, cadence revolutions, speed time, speed revolutions, 16-bit LE each), cadence (122) and speed (123) (bytes 4–5 event time in 1/1024 s, 6–7 revolutions), temperature (25, page 1: bytes 6–7 signed 0.01 °C), power (11, page 0x10: byte 3 cadence, bytes 6–7 power in W). Rates come from two messages of one device. Other devices: type, page and the page in hex, except pages carrying a serial number (81, and heart-rate page 2).
 
 ### IEEE 802.15.4 2.4 GHz / Zigbee
 - 250 kbit/s, 4 bits per symbol (low nibble of each byte first), 32 chips per symbol, 2 Mchip/s O-QPSK: even chips on I, odd chips on Q delayed by one chip, half-sine pulses sin(πt/2Tc) over 2Tc. Channel k (11–26) at 2405 + 5(k − 11) MHz.

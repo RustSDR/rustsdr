@@ -1,7 +1,7 @@
 //! A signal for every band of every decoder card: the scene transmitters again on the other
 //! channels the cards offer (moved copies, built only once inside the span like the rest), and the
 //! kinds the scenes lack: AM amateur TV on 70 cm, BLE on channels 38/39, Zigbee, FT4, MF DSC, DWD
-//! RTTY, a wM-Bus S1 meter, MeshCore, FM SSTV (with tone calls on 145.500 MHz) and GLONASS.
+//! RTTY, a wM-Bus S1 meter, nRF24 links, an ANT+ heart-rate strap, MeshCore, FM SSTV (with tone calls on 145.500 MHz) and GLONASS.
 
 use super::*;
 
@@ -82,7 +82,30 @@ pub fn extra() -> Vec<Emitter> {
         iss_sstv(),
     ];
     v.extend([2405e6, 2425e6, 2450e6, 2475e6, 2480e6].map(zigbee));
+    v.extend([nrf24_links(), ant_heart_rate()]);
     v
+}
+
+/// nRF24 on channel 76 (2476 MHz), every 4 s between the Zigbee frames on 2475 MHz: a MySensors
+/// node reporting 21.5 °C at 250 kbit/s, then an RF24-library link sending 12 bytes at 1 Mbit/s.
+fn nrf24_links() -> Emitter {
+    use sdr_ch_packets::nrf24::synth::{bits, freq, mysensors_float};
+    emitter(2476e6, 0.8e6, 0.1, || {
+        let rate = 4e6;
+        let node = bits(&[0xA8, 0xA8, 0xE1, 0xFC, 0x05], Some((1, false)), &mysensors_float(5, 1, 0, 21.5), true);
+        let link = bits(&[0xE7, 0xE7, 0xE7, 0xE7, 0xE7], Some((2, false)), b"RustSDR demo", true);
+        (4.0, vec![(1.25, Track::fm(rate, freq(&node, "250k", rate))), (3.25, Track::fm(rate, freq(&link, "1M", rate)))])
+    })
+}
+
+/// An ANT+ heart-rate strap on 2457 MHz, four messages a second, 72–75 bpm.
+fn ant_heart_rate() -> Emitter {
+    use sdr_ch_packets::ant::synth::{bits, freq, heart_rate};
+    emitter(2457e6, 0.6e6, 0.1, || {
+        let rate = 4e6;
+        let bursts = (0..8u8).map(|k| (0.05 + k as f64 * 0.25, Track::fm(rate, freq(&bits(&heart_rate(0x2B5D, k, 72 + k / 2)), rate)))).collect();
+        (2.0, bursts)
+    })
 }
 
 /// Amateur TV on 70 cm (434.25 MHz): the test card in AM with negative modulation (sync tips at
