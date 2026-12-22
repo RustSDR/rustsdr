@@ -142,7 +142,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Web receiver: an aircraft map on the web page (needs a tile source the operator chooses).
 - [ ] Move the tools that borrow the radio from a thread (DAB scan, DVB-T scan, band scan, DV scan, MCP jobs) to `RadioJob`s, as the FPV scan is, so they run in the browser too; `spawn_worker`, `Loan` and the thread borrower then go.
 - [ ] Browser build: DSP in a Web Worker (it runs on the UI thread today); AI analysis via fetch().
-- [ ] MCP: trunk following; drone/radar/DF need hardware. The recording size check fails only after the job has started.
+- [ ] MCP: trunk following; drone/radar/DF need hardware.
 - [ ] Network inputs: SpyServer, rsp_tcp, KiwiSDR and SDR++ Server clients, only with a public protocol description; raw IQ over TCP/UDP; sound card as IQ input; SigMF file input and a local loopback input/output (SDRangel); a UDP transport for nodes.
 - [ ] IQ out (SDRangel, SDR++): IQ over UDP, a per-channel IQ sink with SigMF, a remote sink with FEC, per-channel rtl_tcp or WebSocket IQ.
 - [ ] Input corrections (SDR++, gqrx, SDRangel): invert IQ, user decimation, IQ/DC correction and balance toggles, fractional PPM on every radio, offset tuning, baseband filter bandwidth, antenna choice, SDRplay IF mode and notch, Airspy HF+ AGC/attenuation/HF LNA, BladeRF bias tee.

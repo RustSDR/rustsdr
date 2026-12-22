@@ -103,7 +103,8 @@ impl Jobs {
                 busy.0
             ));
         }
-        let (kind, work) = work(tool, a)?;
+        let rate = host.live().lock().unwrap().rate;
+        let (kind, work) = work(tool, a, rate)?;
         let (mut dev, give_back) = host.lend_device()?;
         let mut map = self.map.lock().unwrap();
         let id = map.keys().last().map_or(1, |k| k + 1);
@@ -161,7 +162,8 @@ fn prune(map: &mut BTreeMap<u32, Job>) {
 }
 
 /// Validates a start_* call and returns what its thread does.
-fn work(tool: &str, a: &Value) -> Result<(&'static str, Work), String> {
+/// `rate`: the session's sample rate, to refuse a recording that is too big before the radio is lent.
+fn work(tool: &str, a: &Value, rate: f64) -> Result<(&'static str, Work), String> {
     let range = || -> Result<(f64, f64), String> {
         let (f, t) = (
             a.get("from_hz").and_then(Value::as_f64),
@@ -177,9 +179,10 @@ fn work(tool: &str, a: &Value) -> Result<(&'static str, Work), String> {
         "start_recording" => {
             let seconds = num(a, "seconds", 10.0).clamp(0.1, 3600.0);
             let fmt = a["format"].as_str().unwrap_or("cu8").to_ascii_lowercase();
-            if IqFormat::parse(&fmt).is_none() {
+            let Some(iq) = IqFormat::parse(&fmt) else {
                 return Err("format must be cu8, cs8, cs16 or cf32".into());
-            }
+            };
+            size_ok(seconds, rate, iq, &fmt)?;
             // A bare file name only: assistants must not write anywhere else.
             let name = a["name"].as_str().unwrap_or("");
             if name.contains(['/', '\\'])
@@ -268,6 +271,17 @@ fn work(tool: &str, a: &Value) -> Result<(&'static str, Work), String> {
     })
 }
 
+fn size_ok(seconds: f64, rate: f64, iq: IqFormat, fmt: &str) -> Result<(), String> {
+    let size = seconds * rate * iq.bytes_per_sample() as f64;
+    if size > RECORDING_MAX_BYTES {
+        return Err(format!(
+            "{seconds} s at {rate} S/s in {fmt} would be {:.1} GB; the limit is 4 GiB: record fewer seconds, at a lower sample rate or as cu8",
+            size / 1e9
+        ));
+    }
+    Ok(())
+}
+
 fn record(
     dev: &mut dyn Device,
     dir: &std::path::Path,
@@ -279,13 +293,8 @@ fn record(
 ) -> Result<Value, String> {
     let (rate, freq) = (dev.sample_rate(), dev.frequency());
     let iq = IqFormat::parse(fmt).ok_or("format must be cu8, cs8, cs16 or cf32")?;
-    let size = seconds * rate * iq.bytes_per_sample() as f64;
-    if size > RECORDING_MAX_BYTES {
-        return Err(format!(
-            "{seconds} s at {rate} S/s in {fmt} would be {:.1} GB; the limit is 4 GiB: record fewer seconds, at a lower sample rate or as cu8",
-            size / 1e9
-        ));
-    }
+    // Checked again here: the radio's own rate is the one that counts.
+    size_ok(seconds, rate, iq, fmt)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let stem = if name.is_empty() {
         format!("rustsdr-{:.0}Hz-{:.0}", freq, unix_now())
@@ -495,6 +504,10 @@ mod tests {
         let e = record(&mut dev, &dir, 3600.0, "cf32", "big", &stop, &progress).unwrap_err();
         assert!(e.contains("4 GiB"), "{e}");
         assert!(!dir.join("big.cf32").exists());
+        // Refused before the radio is lent, from the session's rate.
+        let a = json!({ "seconds": 3600, "format": "cf32" });
+        assert!(work("start_recording", &a, 2_048_000.0).err().unwrap().contains("4 GiB"));
+        assert!(work("start_recording", &a, 0.0).is_ok(), "rate unknown: left to the radio's own");
         let v = record(&mut dev, &dir, 0.01, "cu8", "take", &stop, &progress).unwrap();
         assert_eq!(std::fs::metadata(dir.join("take.cu8")).unwrap().len(), 2 * 20_480, "{v}");
         let e = record(&mut dev, &dir, 0.01, "cu8", "take", &stop, &progress).unwrap_err();
