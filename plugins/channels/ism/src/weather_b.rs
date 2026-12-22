@@ -106,6 +106,14 @@ pub static PROTOCOLS: &[Proto] = &[
         Pwm(488, 976),
         Some(|p| wh5029(&inv(pwm(p, 488, 976, 0, 2000)))),
     ),
+    // Before RF-tech: the same 24-bit PPM shape, but it needs nine rows and a plausible reading.
+    p(
+        "generic_temperature",
+        ANY,
+        None,
+        Ppm(2000, 4000),
+        Some(|p| crate::weather_d::generic_temperature(&ppm(p, 2000, 4000))),
+    ),
     p(
         "rftech",
         ANY,

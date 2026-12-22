@@ -631,7 +631,8 @@ fn alecto_v3(p: &[u32]) -> Option<Decoded> {
     let bits: Vec<bool> = marks[marks.len() - 40..].iter().map(|&m| m > thr).collect();
     [false, true].iter().find_map(|&inv| {
         let b = bytes(&bits.iter().map(|&x| x ^ inv).collect::<Vec<_>>());
-        if crc8(&b[..4], 0x31) != b[4] || b[..4].iter().all(|&x| x == 0) {
+        // Type 3 with humidity FF is the WG-PB12V1 probe (`weather_d`).
+        if crc8(&b[..4], 0x31) != b[4] || b[..4].iter().all(|&x| x == 0) || (b[0] >> 4 == 3 && b[3] == 0xFF) {
             return None;
         }
         let id = (b[0] & 0x0F) << 4 | b[1] >> 4;

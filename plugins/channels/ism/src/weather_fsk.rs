@@ -971,14 +971,17 @@ fn lacrosse_tx34(rows: &[Row]) -> Option<Decoded> {
 /// LaCrosse View LTV-R1 / LTV-R3 / TFA 30.3802.02 rain and LTV-W1/W2 wind (104 µs bits): after
 /// D2AA 2DD4, `ID24 F8` then rain `HH ^AA LL` in 0.25 mm and a CRC-8 (0x31) over 8 bytes (R1), two
 /// rain counters and a CRC over 11 (R3), or `AAAAAA` + 12-bit wind (0.1 km/h) + `AAA` + CRC (W1).
+/// The whitened middle rain byte (AA at zero) never has a low nibble of 0 or 1; in the LTV-TH3,
+/// WR1 and Breeze Pro frames of the same shape that nibble tops a humidity or direction, so it is.
 fn lacrosse_view(rows: &[Row]) -> Option<Decoded> {
     frames(rows, &[0xD2, 0xAA, 0x2D, 0xD4], 32, 11).find_map(|b| {
         let crc11 = crc8(&b[..11], 0x31) == 0;
+        let whitened = |x: u8| x & 0xF > 1;
         let model = if crc11 && b[4..7] == [0xAA; 3] && b[8] & 0xF == 0xA && b[9] == 0xAA {
             "W1"
-        } else if crc11 && b[10] != 0 {
+        } else if crc11 && b[10] != 0 && whitened(b[5]) && whitened(b[8]) {
             "R3"
-        } else if crc8(&b[..8], 0x31) == 0 && b[10] == 0 {
+        } else if crc8(&b[..8], 0x31) == 0 && b[10] == 0 && whitened(b[5]) {
             "R1"
         } else {
             return None;

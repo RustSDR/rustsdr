@@ -83,13 +83,7 @@ pub static PROTOCOLS: &[Proto] = &[
         Pwm(250, 500),
         Some(|p| geevon(&inv(pwm(p, 250, 500, 750, 625)), true)),
     ),
-    p(
-        "generic_temperature",
-        ANY,
-        None,
-        Ppm(2000, 4000),
-        Some(|p| generic_temperature(&ppm(p, 2000, 4000))),
-    ),
+    // `generic_temperature` routes from `weather_b`, ahead of RF-tech.
     // 23 rows of 24 bits: longer than `ANY` allows.
     p(
         "hyundai_ws",
@@ -502,7 +496,7 @@ fn geevon(rows: &[Row], tx19: bool) -> Option<Decoded> {
 /// Generic thermometer: PPM 2000 / 4000 µs, ten 24-bit rows `II BBTTTTTT TTTTTTTT` (ID, two
 /// unknown bits, temperature 14 b of which the top 12 are used, signed, 0.1 °C). No check: nine
 /// 24-bit rows, five identical, not all 0 or all 1, a plausible temperature.
-fn generic_temperature(rows: &[Row]) -> Option<Decoded> {
+pub(crate) fn generic_temperature(rows: &[Row]) -> Option<Decoded> {
     if rows.iter().filter(|r| r.len() == 24).count() < 9 {
         return None;
     }
@@ -1324,15 +1318,15 @@ mod tests {
 
     #[test]
     fn generic_temperature_frame() {
-        // Built from the layout: id 0x77, 19.9 °C (199 << 2 in the 14-bit field). Frames whose
-        // last nibble is 0–9 also fit `rftech`, which routes first.
-        let v = 199u16 << 2;
+        // Built from the layout: id 0x77, 19.6 °C (196 << 2 in the 14-bit field). The frame also
+        // fits `rftech`; this decoder routes ahead of it.
+        let v = 196u16 << 2;
         let r = bits(&[0x77, (v >> 8) as u8 & 0x3F, v as u8]);
         let p = ppm_train(&vec![r.clone(); 10], 500, 2000, 4000, 9000);
         let d = dec(&p).unwrap();
         assert_eq!(
             (d.protocol, d.id.as_str(), val(&d, "temperature_c")),
-            ("generic_temperature", "77", json!(19.9))
+            ("generic_temperature", "77", json!(19.6))
         );
         assert!(generic_temperature(&vec![r; 4]).is_none());
     }
@@ -1537,10 +1531,10 @@ mod tests {
         // The documented reading: raw 0x25D = 605 → 20.5 °C; id 0x0B.
         let mut b = vec![0xFF, 0x32, 0x5D, 0x0B, 0xFF];
         b.push(crc8(&b[1..5], 0x31));
-        let d = wg_pb12v1(&[bits(&b)]).unwrap();
+        let d = dec(&pwm_train(&[bits(&b)], 564, 1476, 2040, &[], 3000)).unwrap();
         assert_eq!(
-            (d.id.as_str(), val(&d, "temperature_c")),
-            ("0B", json!(20.5))
+            (d.protocol, d.id.as_str(), val(&d, "temperature_c")),
+            ("wg_pb12v1", "0B", json!(20.5))
         );
         b[5] ^= 1;
         assert!(wg_pb12v1(&[bits(&b)]).is_none());
@@ -1638,6 +1632,11 @@ mod tests {
             (val(&d, "temperature_c"), val(&d, "humidity")),
             (json!(21.5), json!(48))
         );
+        // TH3 (CRC init 0) with a zero trailer: the shape of a `lacrosse_view` R1 frame.
+        let mut t3 = b[..7].to_vec();
+        t3.push(crc8(&t3, 0x31));
+        let p = fsk(&[0xAA, 0xD2, 0xAA, 0x2D, 0xD4], &t3, &[0; 4], 104.0);
+        assert_eq!(dec(&p).unwrap().protocol, "lacrosse_th");
         b[7] ^= 1;
         assert!(
             lacrosse_th(&nrz(
@@ -1651,10 +1650,12 @@ mod tests {
     #[test]
     fn lacrosse_wr1_and_breezepro_frames() {
         // Built from the layouts. WR1: id 0x0A0B0C, 12.6 km/h from 270°. Breeze Pro: 18.4 °C,
-        // 62 %, 7.2 km/h from 45°. Both have the shape of `lacrosse_view` R3 frames, which route first.
+        // 62 %, 7.2 km/h from 45°. Both have the shape of `lacrosse_view` R3 frames (which route
+        // first) but not its whitened rain byte.
         let mut b = vec![0x0A, 0x0B, 0x0C, 0x02, 0x07, 0xE1, 0x0E, 0x00, 0x00, 0x00];
         b.push(crc8(&b, 0x31));
         let p = fsk(&[0xAA, 0xD2, 0xAA, 0x2D, 0xD4], &b, &[], 104.0);
+        assert_eq!(dec(&p).unwrap().protocol, "lacrosse_wr1");
         let d = lacrosse_wr1(&nrz(&p, 104.0), false).unwrap();
         assert_eq!(
             (
@@ -1689,6 +1690,7 @@ mod tests {
             &[0xD2, 0xD2, 0xD2, 0x00, 0xD2, 0xD2],
             107.0,
         );
+        assert_eq!(dec(&p).unwrap().protocol, "lacrosse_breezepro");
         let d = lacrosse_wr1(&nrz(&p, 107.0), true).unwrap();
         assert_eq!(
             (d.protocol, val(&d, "temperature_c"), val(&d, "humidity")),
