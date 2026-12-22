@@ -47,26 +47,60 @@ pub fn latest() -> Result<String, String> {
 /// Downloads release `tag` into `<config>/sigid/`, replacing what is there only once all of it
 /// arrived. `progress(bytes)` counts compressed bytes (about [`APPROX_BYTES`] in all). Blocking:
 /// run it on its own thread. `cancel` returning true stops it and keeps the old database.
-/// Returns the number of signals.
+/// A download that stops partway (cancelled, or the network went) resumes where it stopped next
+/// time, if the server sends ranges; else it starts over. Returns the number of signals.
 pub fn download(
+    config: &Path,
+    tag: &str,
+    progress: impl FnMut(u64),
+    cancel: impl Fn() -> bool,
+) -> Result<usize, String> {
+    let url = format!("https://codeload.github.com/{REPO}/tar.gz/refs/tags/{tag}");
+    download_from(&url, config, tag, progress, cancel)
+}
+
+fn download_from(
+    url: &str,
     config: &Path,
     tag: &str,
     mut progress: impl FnMut(u64),
     cancel: impl Fn() -> bool,
 ) -> Result<usize, String> {
-    let url = format!("https://codeload.github.com/{REPO}/tar.gz/refs/tags/{tag}");
-    let resp = client()?
-        .get(url)
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("signal database: {e}"))?;
-    let reader = Counted {
-        inner: resp,
-        done: 0,
-        progress: &mut progress,
-        cancel: &cancel,
-    };
-    install(reader, config, tag).map_err(|e| if cancel() { "cancelled".into() } else { e })
+    let part = config.join(format!("sigid-{tag}.tar.gz.part"));
+    let io = |e: std::io::Error| format!("{}: {e}", part.display());
+    std::fs::create_dir_all(config).map_err(io)?;
+    let have = std::fs::metadata(&part).map_or(0, |m| m.len());
+    let mut req = client()?.get(url);
+    if have > 0 {
+        req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
+    }
+    let resp = req.send().map_err(|e| format!("signal database: {e}"))?;
+    // 416: the part already holds the whole archive.
+    let whole = resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0;
+    if !whole {
+        let resp = resp.error_for_status().map_err(|e| format!("signal database: {e}"))?;
+        let resumed = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(resumed)
+            .truncate(!resumed)
+            .open(&part)
+            .map_err(io)?;
+        let mut reader = Counted {
+            inner: resp,
+            done: if resumed { have } else { 0 },
+            progress: &mut progress,
+            cancel: &cancel,
+        };
+        std::io::copy(&mut reader, &mut file)
+            .map_err(|e| if cancel() { "cancelled".into() } else { format!("signal database: {e}") })?;
+    }
+    let archive = std::fs::File::open(&part).map_err(io)?;
+    let r = install(std::io::BufReader::new(archive), config, tag);
+    // Installed, or not an archive at all: either way the next try starts afresh.
+    _ = std::fs::remove_file(&part);
+    r
 }
 
 /// Counts bytes read and stops with an error once `cancel` says so.
@@ -263,6 +297,56 @@ mod tests {
         // A broken download keeps the old database.
         assert!(install(&b"not gzip"[..], &cfg, "v3").is_err());
         assert_eq!(crate::installed(&cfg).as_deref(), Some("v2"));
+        std::fs::remove_dir_all(&cfg).unwrap();
+    }
+
+    /// The first answer breaks off halfway; the next request asks for the rest with a Range
+    /// header and gets it as 206, and the joined archive installs.
+    #[test]
+    fn a_broken_download_resumes() {
+        use std::io::{BufRead, BufReader, Write};
+        let cfg = temp("resume");
+        let body = archive("Resumed");
+        let half = body.len() / 2;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/db.tar.gz", server.local_addr().unwrap());
+        let body2 = body.clone();
+        let t = std::thread::spawn(move || {
+            let mut ranges = Vec::new();
+            for (k, conn) in server.incoming().take(2).enumerate() {
+                let mut conn = conn.unwrap();
+                let mut range = None;
+                for line in BufReader::new(conn.try_clone().unwrap()).lines() {
+                    let line = line.unwrap();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        range = r.trim_end_matches('-').parse::<usize>().ok();
+                    }
+                }
+                ranges.push(range);
+                if k == 0 {
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body2.len());
+                    conn.write_all(head.as_bytes()).unwrap();
+                    conn.write_all(&body2[..half]).unwrap();
+                } else {
+                    let from = range.unwrap_or(0);
+                    let head = format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body2.len() - from);
+                    conn.write_all(head.as_bytes()).unwrap();
+                    conn.write_all(&body2[from..]).unwrap();
+                }
+            }
+            ranges
+        });
+        assert!(download_from(&url, &cfg, "v9", |_| {}, || false).is_err(), "the cut-off download fails");
+        assert_eq!(std::fs::metadata(cfg.join("sigid-v9.tar.gz.part")).unwrap().len(), half as u64);
+        let mut last = 0;
+        assert_eq!(download_from(&url, &cfg, "v9", |n| last = n, || false), Ok(2));
+        assert_eq!(t.join().unwrap(), [None, Some(half)]);
+        assert_eq!(last, body.len() as u64, "progress counts the part already there");
+        assert_eq!(crate::installed(&cfg).as_deref(), Some("v9"));
+        assert!(!cfg.join("sigid-v9.tar.gz.part").exists());
         std::fs::remove_dir_all(&cfg).unwrap();
     }
 
