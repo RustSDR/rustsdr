@@ -2818,18 +2818,20 @@ fn disclaimer_asked_once() {
 fn stopping_a_tool_gives_the_radio_back() {
     let mut h = harness(Some("demo"));
     let (before, at) = (h.state().receiver_mode_and_width().unwrap(), h.state().centre_and_offset());
+    // Waits on each change, not a fixed time: under load the engine applies them late.
     h.state_mut().run_decoder(Some("gnss"));
-    run_for(&mut h, 300);
-    assert_eq!(h.state().receiver_mode_and_width().unwrap(), ("Nfm".to_string(), 2e6));
-    assert_ne!(h.state().centre_and_offset(), at);
+    let gnss = |h: &Harness<'static, App>| h.state().receiver_mode_and_width() == Some(("Nfm".to_string(), 2e6)) && h.state().centre_and_offset() != at;
+    assert!(wait_until(&mut h, gnss), "{:?} {:?}", h.state().receiver_mode_and_width(), h.state().centre_and_offset());
+    let by_gnss = h.state().radio_in_use();
     // Switching tools keeps the first "before", not the one GNSS left.
     h.state_mut().run_decoder(Some("aprs"));
-    run_for(&mut h, 300);
+    assert!(wait_until(&mut h, |h| { let u = h.state().radio_in_use(); !u.is_empty() && u != by_gnss }), "{:?}", h.state().radio_in_use());
     h.state_mut().run_decoder(None);
-    run_for(&mut h, 500);
-    assert_eq!(h.state().receiver_mode_and_width().unwrap(), before);
-    let now = h.state().centre_and_offset();
-    assert!((now.0 - at.0).abs() < 1.0 && (now.1 - at.1).abs() < 1.0, "{now:?} vs {at:?}");
+    let back = |h: &Harness<'static, App>| {
+        let now = h.state().centre_and_offset();
+        h.state().receiver_mode_and_width() == Some(before.clone()) && (now.0 - at.0).abs() < 1.0 && (now.1 - at.1).abs() < 1.0
+    };
+    assert!(wait_until(&mut h, back), "{:?} {:?} vs {before:?} {at:?}", h.state().receiver_mode_and_width(), h.state().centre_and_offset());
 }
 
 /// One thing uses the radio at a time: starting aircraft (ADS-B) stops GPS, and the status bar

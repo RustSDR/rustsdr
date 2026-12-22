@@ -199,7 +199,6 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden IQ files in `testdata/` for every decoder (none yet), e.g. ADS-B frames, AIS messages, an RDS PS name.
 - [ ] CAT test against `rigctld -m 1` (the Hamlib dummy rig) in CI.
 - [ ] A test with a real panicking plugin.
-- [ ] `ui_render` `stopping_a_tool_gives_the_radio_back` failed once on a busy machine: flaky under load.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
 ### Debt: `shortcut:` comments (166 in code)
