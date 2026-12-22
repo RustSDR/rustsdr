@@ -224,6 +224,7 @@ pub fn decode(pdu: &[u8], channel: u8, labels: &mut Labels) -> Value {
     let mut summary = vec![name.to_string()];
     if matches!(ty, 0 | 2 | 4 | 6) {
         let mut services = Vec::new();
+        let (mut sd, mut mfg, mut local) = (Vec::new(), None, None);
         let mut ad = body.get(6..).unwrap_or(&[]);
         while let [len, rest @ ..] = ad {
             let len = *len as usize;
@@ -249,6 +250,7 @@ pub fn decode(pdu: &[u8], channel: u8, labels: &mut Labels) -> Value {
                     let n = String::from_utf8_lossy(data).to_string();
                     summary.push(format!("\"{n}\""));
                     p["name"] = json!(n);
+                    local = Some(n);
                 }
                 0x0A if !data.is_empty() => p["tx_power_dbm"] = json!(data[0] as i8),
                 0x16 if data.len() >= 2 => {
@@ -258,10 +260,13 @@ pub fn decode(pdu: &[u8], channel: u8, labels: &mut Labels) -> Value {
                     {
                         p["remote_id"] = sdr_remoteid::to_json(&m);
                     }
+                    sd.push((uuid, &data[2..]));
                     services.push(service(uuid))
                 }
                 0xFF if data.len() >= 2 => {
-                    let c = company(u16::from_le_bytes([data[0], data[1]]));
+                    let cid = u16::from_le_bytes([data[0], data[1]]);
+                    mfg = Some((cid, &data[2..]));
+                    let c = company(cid);
                     // Apple's iBeacon layout: type 0x02, length 0x15.
                     let beacon = data.len() >= 4 && data[..4] == [0x4C, 0x00, 0x02, 0x15];
                     summary.push(if beacon { "iBeacon".into() } else { c.clone() });
@@ -270,6 +275,11 @@ pub fn decode(pdu: &[u8], channel: u8, labels: &mut Labels) -> Value {
                 _ => {}
             }
             ad = &rest[len..];
+        }
+        if let Some((model, values)) = crate::ble_sensors::decode(&sd, mfg, local.as_deref()) {
+            summary.push(model.into());
+            p["model"] = json!(model);
+            p["values"] = Value::Object(values);
         }
         summary.extend(services.iter().cloned());
         p["services"] = json!(services);
@@ -371,6 +381,23 @@ mod tests {
                     && !text.contains("665544")
             );
         }
+    }
+
+    #[test]
+    fn sensor_values() {
+        // BTHome v2 service data: battery 74 %, 17.94 °C, 60.72 %.
+        let ad = [
+            2, 0x01, 0x06, 12, 0x16, 0xD2, 0xFC, 0x40, 0x01, 0x4A, 0x02, 0x02, 0x07, 0x03, 0xB8,
+            0x17,
+        ];
+        let p = decode(
+            &adv(0, [1, 2, 3, 4, 5, 6], false, &ad),
+            37,
+            &mut Labels::default(),
+        );
+        assert_eq!(p["model"], "bthome");
+        assert_eq!(p["values"]["temperature_c"], 17.94);
+        assert_eq!(p["summary"], "ADV_IND · bthome · UUID 0xFCD2");
     }
 
     /// One advert on each channel, GFSK with noise and up to ±60 kHz offset.

@@ -19,6 +19,7 @@
 //! device can be told apart within one session but not recognised in the next.
 
 pub mod ble;
+pub mod ble_sensors;
 pub mod phy;
 pub mod wmbus;
 pub mod zigbee;
