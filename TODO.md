@@ -139,6 +139,13 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] .grc import: YAML reader, id mapping table, parameter expression evaluator, placeholder report.
 - [ ] Files and time window: SigMF reader; "Run on marked signal" over IQ marked in the waterfall.
 - [ ] Long tail: FFT channel filter and polyphase channelizer, impairment blocks, drift and power inspectors, generic OFDM, wavelets, socket/ZeroMQ outputs, a per-instance sample-rate hook in `sdr-plugin-api`; blocks with two inputs (the engine lines up their lengths).
+- [ ] GNU Radio parity, engine: stream tags and message ports (a burst's start, a sync match or a PDU travels with the samples); variables with live controls (slider, choice, entry) that retune blocks while the graph runs; hierarchical blocks (a sub-graph saved as one block).
+- [ ] GNU Radio parity, filters: a filter designer (windowed FIR and equiripple, with the taps and the response shown); band-pass, high-pass and band-reject; frequency-translating FIR; IIR and single-pole IIR; interpolating FIR.
+- [ ] GNU Radio parity, analog and digital: PLL carrier tracking, CTCSS squelch, feed-forward AGC; generic constellation decoder (BPSK to 8PSK and 16QAM, soft bits); GMSK/MSK and CPM demodulators; PFB clock sync; header/payload demux; repack bits, chunks to symbols, symbol map.
+- [ ] GNU Radio parity, stream tools: add, multiply, conjugate, delay, skip head, head, keep 1 in N, interleave and deinterleave, selector and valve, threshold and peak detector, sample-and-hold, integrate, complex to magnitude² / argument, float to complex, FFT and Goertzel blocks.
+- [ ] GNU Radio parity, sources and sinks: a signal and a noise source to try a graph without a radio (they feed the graph, nothing is transmitted); file source and file sink (raw and WAV) inside a graph; a null sink; a time probe with a trigger (level, edge, tag) and several traces; a number probe.
+- [ ] GNU Radio parity, LDPC and polar decoders, and a generic Viterbi/BCJR trellis decoder with a user-given trellis.
+- [ ] A script block: a small user-written function on samples or bits (GNU Radio's embedded Python block), sandboxed, also in the browser.
 - [ ] ⏸ Transmit blocks (modulators, encoders, radio sinks), only once transmit is opened, behind `sdr_core::tx::check`.
 
 ## 4. Devices and remote
