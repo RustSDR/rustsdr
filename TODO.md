@@ -20,15 +20,13 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ### Untested on real hardware
 - [ ] RTL-SDR bias tee switched off at open and on close.
 - [ ] RTL-SDR `direct_sampling` 0 refused when the tuner is unknown.
-- [ ] RTL-SDR crystal spur no longer taken for a stuck stick.
-- [ ] A sweep past 1766 MHz keeps the part of the band the RTL-SDR reaches.
 - [ ] Z-Wave's second channel follows the receiver.
 - [ ] Spur-comb and tuning-step rules in `crates/sdr-session/src/relate.rs`: tuned on one real RTL-SDR sweep only.
 - [ ] The Mini SDR drops off USB behind hubs: seen once, 6.6 s into an 8 MS/s FM capture behind two hubs (request failed with 0xe00002d8; a monitor's USB audio on the same hub dropped too; back only after a replug). Does the hub reset under load? Try a powered hub.
 - [ ] Unexplained pairs in a room sweep, 2.16 MHz apart: 41.906/44.066 MHz and 51.569/53.725 MHz.
-- [ ] RTL-SDR spec open questions on the dongle: PLL lock, LO below 27.66 MHz, register 0x05 bit 7.
+- [ ] RTL-SDR spec open questions on the dongle: PLL lock, register 0x05 bit 7.
 - [ ] RTL-SDR Blog V4.
-- [ ] TETRA nearby on a real radio; the 📶 Monitor on the TETRA uplink (swept on an RTL-SDR, live on a Mini SDR); TETRA decode on air (RTL-SDR enough, or a HackRF for wider captures?).
+- [ ] The 📶 Monitor on the TETRA uplink (swept on an RTL-SDR, live on a Mini SDR). An RTL-SDR reads a real cell's system information (country, network, location area, carrier).
 - [ ] One-radio echo test on a strong FM station; passive radar with GSM on a real mast.
 - [ ] Room sweep + Save/Compare with a 433 MHz remote; typed digits and the mode menu.
 - [ ] TEMPEST: Sweep › This computer on real hardware.
@@ -42,12 +40,15 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] P25 Phase 2 on a real system; NXDN control channel on a real site.
 - [ ] A trunked DMR/P25/NXDN system: call following and LRRP; Cap+/Con+/XPT and LRRP token layouts are `shortcut: [U]`.
 - [ ] Real off-air digital voice: DMR, dPMR, NXDN, P25, YSF, D-Star and M17.
-- [ ] DAB slideshow and programme guide (SPI/EPG) on a real station (MOT field layouts are [unverified]); first real DAB and DVB-T decode (Band III / UHF antenna).
+- [ ] DAB programme guide (SPI/EPG) on a real station (ensemble, DAB+ audio, text and slideshow decode on air); the DVB-T programme list on a real DVB-T multiplex (Denmark sends only DVB-T2, which the finder recognises).
+- [ ] DVB-T finder on a weak multiplex (about 0 dB SNR): the mode flips between 8k, 16k and 32k from pass to pass, and twice it called a DVB-T2 multiplex DVB-T (8k, 1/16). Report only what most passes agree on.
+- [ ] ACARS, VDL2 and AIS on air: the test antenna heard no bursts at 131–162 MHz (2 minutes at 136.975 MHz).
+- [ ] FC2580 sticks have no gain control and clip 2–6 % of samples near strong stations; try the RTL2832's own IF AGC.
+- [ ] ISM: a 433 MHz burst decoded as `alecto_v3` with 0.0 °C and 0 % (pulses 400 µs, gaps 2000/4000 µs, sync 7850 µs): probably another sensor.
 - [ ] STD-C: one real capture end to end.
 - [ ] TPMS on a real car: FSK polarity per radio, the Kia check, SMD3MA4/NIS315G3 pressure scale, 315 MHz tuning.
 - [ ] GNSS (GPS, Galileo, GLONASS) with an active L-band antenna; DRM on an HF path.
 - [ ] GPS, Galileo, GLONASS: confirm the navigation-message decoders on a real capture (first fix, week, time); for Galileo, after *Download the Galileo codes* in the GPS tab.
-- [ ] ADS-B with a 1090 MHz antenna.
 - [ ] Remote ID with a real drone or a test app; the Wi-Fi beacon vendor type 0x0D needs F3411 or a real capture.
 - [ ] The two unknown FSK groups at 868 MHz (~79 and ~50 kbit/s): a ~60 s IQ recording at 868.3 MHz.
 - [ ] VOR reads 21–23° low on the martinber recordings (their audio chain or ours?); ILS has not been tried on air.
@@ -56,7 +57,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] PSK31/63/125 on a real HF signal (the test samples look synthetic).
 - [ ] MPT1327 on a real site: auto mode can take other FFSK for MPT1327, and trunk following can tune to an analog voice channel.
 - [ ] Cubesats: 2 of the 11 satellite recordings do not decode.
-- [ ] Burst decoders (ISM, Z-Wave, wM-Bus, BLE, LoRa, DECT) with a slow hardware AGC: do bursts get lost?
+- [ ] Burst decoders (BLE, LoRa, DECT) with a slow hardware AGC: do bursts get lost? (ADS-B lost all of them on an R820T's own AGC and now starts at the top gain; ISM, Z-Wave and wM-Bus decode on it.)
 - [ ] The mesh frequencies in Decryption keys › How to add a key (Meshtastic 869.525/433.875/906.875 MHz, MeshCore 869.618/910.525 MHz) on a real mesh.
 
 ### Needs hardware we don't have
