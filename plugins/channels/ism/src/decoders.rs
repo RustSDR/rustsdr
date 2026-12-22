@@ -229,7 +229,7 @@ pub static PROTOCOLS: &[Proto] = &[
     p("wt0122", &[(98, 100)], None, Any, None),
     p("firstline", &[(50, 50)], None, Ppm(2115, 3750), None),
     p("bl999", &[(74, 74)], None, Any, None),
-    p("beurer", &[(168, 178)], None, Pwm(500, 840), None),
+    p("beurer", &[(168, 178)], None, Pwm(500, 840), Some(beurer)),
 ];
 
 fn gated(x: &Proto, p: &[u32]) -> bool {
@@ -735,6 +735,24 @@ fn hcs_crc(bits: &[bool]) -> [bool; 2] {
     [c0, c1]
 }
 
+/// Beurer BG64 / BF100 body scale (433 MHz OOK PWM: a mark under ~690 µs is 0, 690–990 µs is 1):
+/// 80 bits `00 00 Ax WW WW II II x6 00 ..`, weight in 0.1 kg, impedance in ohms, and the nibbles of
+/// bytes 2–6 summing to 6 (mod 16). The scale sends no ID of its own.
+fn beurer(p: &[u32]) -> Option<Decoded> {
+    weather::pwm(p, 500, 840, 0, 1500).into_iter().find_map(|r| {
+        let r: Vec<bool> = r.iter().map(|b| !b).collect();
+        (0..=r.len().checked_sub(80)?).find_map(|at| {
+            let b = weather::take(&r, at, 10);
+            let ok = b[0] == 0 && b[1] == 0 && b[2] & 0xF0 == 0xA0 && b[8] == 0 && b[7] & 0xF == 6;
+            (ok && weather::nibble_sum(&b[2..7]) & 0xF == 6).then(|| {
+                Decoded::new("beurer", "-".into())
+                    .value("weight_kg", json!(((b[3] as u32) << 8 | b[4] as u32) as f64 / 10.0))
+                    .value("impedance_ohm", json!((b[5] as u32) << 8 | b[6] as u32))
+            })
+        })
+    })
+}
+
 /// Wavin AHC 8000 wireless room thermostat (868.45 MHz FSK, ±20 kHz; from captures of one): 9.6 kchip/s
 /// Manchester, 3–4 copies of [4 preamble bits, a high sync violation, 66 data bits, a low violation],
 /// sent when its setting is changed. The data differs in every transmission, even for the same
@@ -956,6 +974,27 @@ pub mod tests {
         let mut burst = Vec::new();
         (0..12).for_each(|_| burst.extend(th36(0xE7AF3AE31)));
         assert!(route(&burst, &[], &Default::default()).is_none());
+    }
+
+    #[test]
+    fn beurer_scale_weight_and_impedance() {
+        // Four long preamble marks, then 80 bits: 1 = 840 µs mark, 0 = 500 µs mark, 600 µs gaps.
+        let train = |b: &[u8]| {
+            let mut p = vec![1500, 600, 1500, 600, 1500, 600, 1500, 600];
+            for i in 0..80 {
+                p.extend([if b[i / 8] >> (7 - i % 8) & 1 == 1 { 840 } else { 500 }, 600]);
+            }
+            p
+        };
+        let good = [0x00, 0x00, 0xA0, 0x01, 0x12, 0x21, 0x32, 0x06, 0x00, 0x00];
+        let d = dec(&train(&good));
+        assert_eq!((d.protocol, d.id.as_str()), ("beurer", "-"));
+        assert_eq!((d.values["weight_kg"].clone(), d.values["impedance_ohm"].clone()), (json!(27.4), json!(8498)));
+        let mut bad = good;
+        bad[6] ^= 0x01;
+        let mut q = train(&bad);
+        *q.last_mut().unwrap() = END;
+        assert!(beurer(&q).is_none());
     }
 
     #[test]
