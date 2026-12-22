@@ -89,7 +89,7 @@ impl BulkIn {
                 let c = self.ep.next_complete().await;
                 if let Err(e) = c.status {
                     if !link.is_closed() {
-                        link.fail(format!("the device was disconnected or stalled: {e}"));
+                        link.fail(format!("the radio was unplugged or stopped responding: plug it in again and press Start ({e})"));
                         link.close();
                     }
                     return;

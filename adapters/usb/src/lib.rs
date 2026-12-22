@@ -141,11 +141,11 @@ mod native {
                 // A lone failed transfer (macOS "not responding", a stall after a busy moment) is
                 // usually transient: clear the endpoint and go on. Unplugged, or 3 in a row: give up.
                 if matches!(e, nusb::transfer::TransferError::Disconnected) || self.errors >= 3 {
-                    return Err(format!("the device was disconnected or stalled: {e}"));
+                    return Err(format!("the radio was unplugged or stopped responding: plug it in again and press Start ({e})"));
                 }
                 self.errors += 1;
                 if let Err(h) = self.ep.clear_halt().wait() {
-                    return Err(format!("the device was disconnected or stalled: {e} (then {h})"));
+                    return Err(format!("the radio was unplugged or stopped responding: plug it in again and press Start ({e}, then {h})"));
                 }
                 return self.next_chunk();
             }
