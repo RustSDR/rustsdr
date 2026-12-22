@@ -1471,8 +1471,9 @@ impl App {
                 st.log.push_front((now, line, p));
             }
             "digital" => {
-                // Positions (GPS LC, LRRP, NMEA) on the map, by radio ID; kept for this session only.
-                if let (Some(la), Some(lo), Some(src)) = (p["gps"]["lat"].as_f64(), p["gps"]["lon"].as_f64(), p["src"].as_u64()) {
+                // Positions (GPS LC, LRRP, NMEA, YSF and D-Star GPS) on the map, by radio ID or callsign; kept for this session only.
+                let src = p["src_call"].as_str().map(str::to_string).or_else(|| p["src"].as_u64().map(|s| s.to_string()));
+                if let (Some(la), Some(lo), Some(src)) = (p["gps"]["lat"].as_f64(), p["gps"]["lon"].as_f64(), src) {
                     let proto = p["protocol"].as_str().unwrap_or("");
                     let s = st.stations.entry(format!("radio {proto} {src}")).or_insert_with(|| Station::new(format!("{proto} {src}"), "radio", now));
                     (s.lat, s.lon, s.seen) = (Some(la), Some(lo), now);

@@ -3,11 +3,18 @@
 //! code, 20 × 5 interleave) and the payload of data channel (DCH) and voice blocks. Header and
 //! terminator carry the callsigns in two DCHs (CSD1: destination and source, CSD2: downlink and
 //! uplink); in V/D mode 2 frames 0–3 of each rolling cycle carry one callsign each (late entry).
-// shortcut: the DT (data) frames of V/D mode and the Data FR payload are not decoded, so no GPS or
-// text yet; add them once their content format is known from a capture or a public description.
+//! The data (DT) part: V/D mode 1 frames 3.., V/D mode 2 frames 6–7 and Data FR frames 1.. are
+//! gathered over a cycle; a sentence ends in 0x03 and an 8-bit sum. A GPS sentence (0x22 0x62
+//! short, 0x47 0x64 long, from octet 1) holds the radio type at octet 4 and the position from
+//! octet 5 as APRS Mic-E (APRS 1.0.1 ch. 10): six latitude digits whose high nibble 5 flags North,
+//! +100° and West, then the longitude degree, minute and hundredth bytes. Frame numbers, the
+//! sentence frame and GPS layout follow YSFGateway `GPS.cpp` (YSFClients, GPL-2.0-or-later,
+//! © Jonathan Naylor G4KLX), ported.
+// [U] Octets 0 and 3 and what follows the position in the GPS sentence; where Data FR puts its DT
+// (taken here as both DCHs of frames 1 and up); text is any DT that is all printable ASCII.
 
 use crate::fec::*;
-use crate::{Digital, Found, Front, HANG, Jobs, Levels, Voice, air, dibits_of, secs};
+use crate::{Digital, Found, Front, Gps, HANG, Jobs, Levels, Voice, air, dibits_of, secs};
 
 pub const SYNC: u64 = 0xD4_71C9_634D;
 pub const FRAME_SYMS: i64 = 480;
@@ -238,10 +245,71 @@ fn callsign(b: &[u8]) -> String {
         .to_string()
 }
 
+/// The DT sentence: up to the 0x03 end marker whose following octet is the sum of all before it.
+fn sentence(dt: &[u8]) -> Option<&[u8]> {
+    let end = (1..dt.len().saturating_sub(1)).rev().find(|&i| {
+        dt[i] == 0x03 && dt[i + 1] == dt[..=i].iter().fold(0u8, |a, &b| a.wrapping_add(b))
+    })?;
+    Some(&dt[..=end])
+}
+
+/// The position in a GPS sentence (Mic-E digits and longitude bytes, see the module doc).
+fn gps(b: &[u8]) -> Option<Gps> {
+    if b.len() < 14 || !matches!(b[1..3], [0x22, 0x62] | [0x47, 0x64]) {
+        return None;
+    }
+    let flag = |i: usize| match b[i] & 0xF0 {
+        0x50 => Some(true),
+        0x30 => Some(false),
+        _ => None,
+    };
+    // Some firmware sends 10 in the last digit.
+    let digit =
+        |i: usize| (b[i] & 0x0F <= if i == 10 { 10 } else { 9 }).then_some((b[i] & 0x0F) as f64);
+    let dd = |i: usize| Some(digit(i)? * 10.0 + digit(i + 1)?);
+    let (north, offset, west) = (flag(8)?, flag(9)?, flag(10)?);
+    flag(5)?;
+    flag(6)?;
+    flag(7)?;
+    let (lat_deg, lat_min) = (dd(5)?, dd(7)?);
+    if lat_deg > 89.0 || lat_min > 59.0 {
+        return None;
+    }
+    let lat = lat_deg + (lat_min + dd(9)? / 100.0) / 60.0;
+    let deg = match (offset, b[11]) {
+        (true, 0x76..=0x7F) => b[11] - 0x76,
+        (true, 0x6C..=0x75) => 100 + b[11] - 0x6C,
+        (true, 0x26..=0x6B) => 110 + b[11] - 0x26,
+        (false, 0x26..=0x7F) => 10 + b[11] - 0x26,
+        _ => return None,
+    } as f64;
+    let min = match b[12] {
+        0x58..=0x61 => b[12] - 0x58,
+        0x26..=0x57 => 10 + b[12] - 0x26,
+        _ => return None,
+    } as f64;
+    let hun = b[13]
+        .checked_sub(0x1C)
+        .filter(|&h| b[13] <= 0x7F && h < 100)? as f64;
+    let lon = deg + (min + hun / 100.0) / 60.0;
+    Some(Gps {
+        lat: if north { lat } else { -lat },
+        lon: if west { -lon } else { lon },
+    })
+}
+
+/// DT that is all printable ASCII (space or NUL padding at the end), as text.
+fn text(dt: &[u8]) -> Option<String> {
+    let t = std::str::from_utf8(dt).ok()?.trim_end_matches([' ', '\0']);
+    (t.len() >= 2 && t.bytes().all(|b| b.is_ascii_graphic() || b == b' ')).then(|| t.to_string())
+}
+
 struct Call {
     fich: Fich,
     /// Destination, source, downlink, uplink.
     calls: [String; 4],
+    gps: Option<Gps>,
+    text: Option<String>,
     start: i64,
     last: i64,
 }
@@ -252,6 +320,8 @@ pub struct Ysf {
     call: Option<Call>,
     /// Callsigns from V/D mode 2 frames heard before the call could start.
     late: [Option<String>; 4],
+    /// DT octets of the cycle so far.
+    dt: Vec<u8>,
     pub voice: Vec<Voice>,
 }
 
@@ -297,6 +367,8 @@ impl Ysf {
                 info.push("via internet".into());
             }
             d.info = Some(info.join(" · "));
+            d.gps = c.gps.clone();
+            d.text = c.text.clone();
             d.duration_s = Some(secs(c.last - c.start) + 0.1);
         }
         d
@@ -324,6 +396,8 @@ impl Ysf {
         self.call = Some(Call {
             fich,
             calls,
+            gps: None,
+            text: None,
             start: s,
             last: s,
         });
@@ -381,7 +455,48 @@ impl Ysf {
                 self.late[fich.fn_ as usize] = Some(callsign(&c));
                 self.late_entry(s, fich, out);
             }
+            (CC, VD1) if fich.fn_ >= 3 => {
+                self.data(fich, (fich.fn_ as usize - 3) * 20, dch_decode(&d1), out)
+            }
+            (CC, VD2) if fich.fn_ >= 6 => {
+                self.data(fich, (fich.fn_ as usize - 6) * 10, dch_decode(&d1), out)
+            }
+            (CC, DFR) if fich.fn_ >= 1 => {
+                let both = dch_decode(&d1)
+                    .zip(dch_decode(&d2))
+                    .map(|(a, b)| [a, b].concat());
+                self.data(fich, (fich.fn_ as usize - 1) * 40, both, out);
+            }
             _ => {}
+        }
+    }
+
+    /// Puts one frame's DT octets at `at`; at the cycle's last frame reads a GPS position or text.
+    fn data(&mut self, fich: Fich, at: usize, dt: Option<Vec<u8>>, out: &mut Vec<Digital>) {
+        let Some(dt) = dt else {
+            self.dt.clear();
+            return;
+        };
+        if at > self.dt.len() {
+            return; // a frame was missed
+        }
+        self.dt.truncate(at);
+        self.dt.extend(dt);
+        if fich.fn_ != fich.ft {
+            return;
+        }
+        let dt = std::mem::take(&mut self.dt);
+        let Some(c) = &mut self.call else { return };
+        let mut changed = false;
+        if let Some(g) = sentence(&dt).and_then(gps) {
+            changed = c.gps.as_ref() != Some(&g);
+            c.gps = Some(g);
+        } else if let Some(t) = text(&dt) {
+            changed = c.text.as_ref() != Some(&t);
+            c.text = Some(t);
+        }
+        if changed {
+            out.push(self.ev("voice"));
         }
     }
 
@@ -432,6 +547,34 @@ mod tests {
         let d = dch_encode(b"OZ9TST    ");
         assert_eq!(d.len(), 100);
         assert_eq!(dch_decode(&d).as_deref(), Some(&b"OZ9TST    "[..]));
+    }
+
+    #[test]
+    fn gps_sentence_round_trip() {
+        for (lat, lon) in [
+            (55.6761, 12.5683),
+            (-33.8651, -151.2093),
+            (0.5, 5.25),
+            (40.0, 105.5),
+        ] {
+            let dt = crate::synth::ysf_gps(lat, lon);
+            let g = sentence(&dt).and_then(gps).unwrap();
+            assert!(
+                (g.lat - lat).abs() < 2e-4 && (g.lon - lon).abs() < 2e-4,
+                "{g:?} for {lat} {lon}"
+            );
+        }
+        // A wrong sum, or no GPS header: no position.
+        let mut dt = crate::synth::ysf_gps(55.0, 12.0);
+        let n = dt.iter().rposition(|&b| b == 0x03).unwrap();
+        dt[n + 1] ^= 1;
+        assert!(sentence(&dt).is_none());
+        let mut dt = crate::synth::ysf_gps(55.0, 12.0);
+        dt[1] = 0x23;
+        assert!(sentence(&dt).and_then(gps).is_none());
+        assert_eq!(text(b"Hello YSF\0\0   ").as_deref(), Some("Hello YSF"));
+        assert!(text(&crate::synth::ysf_gps(55.0, 12.0)).is_none());
+        assert!(text(b"          ").is_none());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! test signal (1.8 s of speech-like sound, looped); M17's is Codec 2 3200 (its sung test signal).
 
 use crate::fec::*;
-pub use crate::ysf::{VD1, VD2, VFR};
+pub use crate::ysf::{DFR, VD1, VD2, VFR};
 use crate::{dibits_of, dmr, dpmr, dstar, m17, nxdn, p25, p25p2, symbol, ysf};
 
 /// ±3 deviation (Hz) of each protocol.
@@ -784,10 +784,35 @@ pub struct YsfCall {
     pub dst: String,
     pub down: String,
     pub up: String,
-    /// [`VD1`], [`VD2`] or [`VFR`] (voice full rate, IMBE).
+    /// [`VD1`], [`VD2`], [`VFR`] (voice full rate, IMBE) or [`DFR`] (data full rate, no voice).
     pub mode: u8,
     /// Communication frames (100 ms each).
     pub frames: usize,
+    /// DT octets sent in every cycle (V/D mode 2: up to 20), e.g. [`ysf_gps`].
+    pub dt: Vec<u8>,
+}
+
+/// A short GPS DT sentence for (lat, lon) as Yaesu radios send it (see `ysf.rs`); octets 0 and 3
+/// are unknown and sent as 0, the radio type is 0x30.
+pub fn ysf_gps(lat: f64, lon: f64) -> Vec<u8> {
+    let hund = |v: f64| (v.abs() * 6000.0).round() as u32;
+    let (la, lo) = (hund(lat), hund(lon));
+    let (ld, lm, lh) = (lo / 6000, lo / 100 % 60, (lo % 100) as u8);
+    let digits = format!("{:02}{:02}{:02}", la / 6000, la / 100 % 60, la % 100);
+    let flags = [false, false, false, lat >= 0.0, !(10..100).contains(&ld), lon < 0.0];
+    let mut b = vec![0, 0x22, 0x62, 0, 0x30];
+    b.extend(digits.bytes().zip(flags).map(|(d, f)| d + if f { 0x20 } else { 0 }));
+    b.push(match ld {
+        0..=9 => ld + 118,
+        10..=99 => ld + 28,
+        100..=109 => ld + 8,
+        _ => ld - 72,
+    } as u8);
+    b.push((if lm < 10 { lm + 88 } else { lm + 28 }) as u8);
+    b.push(lh + 28);
+    b.push(0x03);
+    b.push(b.iter().fold(0u8, |a, &x| a.wrapping_add(x)));
+    b
 }
 
 /// Header, communication frames rolling through the callsigns, terminator. Dibits.
@@ -825,7 +850,27 @@ pub fn ysf_voice(c: &YsfCall, seed: u32) -> Vec<u8> {
         )
     };
     let mut d = edge(ysf::HC);
-    let units: Vec<Vec<u8>> = if c.mode == ysf::VD2 {
+    // DT units of `n` octets, padded with spaces.
+    let dt = |n: usize| -> Vec<Vec<u8>> {
+        c.dt.chunks(n).map(|u| {
+            let mut u = u.to_vec();
+            u.resize(n, b' ');
+            u
+        }).collect()
+    };
+    if c.mode == DFR {
+        let mut units = vec![[csd1.clone(), csd2.clone()].concat()];
+        units.extend(dt(40));
+        let ft = units.len() as u8 - 1;
+        for k in 0..c.frames {
+            let fn_ = (k % units.len()) as u8;
+            let u = &units[fn_ as usize];
+            d.extend(ysf::frame(&fich(ysf::CC, fn_, ft), &ysf::dch_encode(&u[..20]), &ysf::dch_encode(&u[20..]), &[]));
+        }
+        d.extend(edge(ysf::TC));
+        return d;
+    }
+    let mut units: Vec<Vec<u8>> = if c.mode == ysf::VD2 {
         let blank = pad("");
         [
             &csd1[..10],
@@ -843,6 +888,9 @@ pub fn ysf_voice(c: &YsfCall, seed: u32) -> Vec<u8> {
     } else {
         vec![csd1.clone(), csd2.clone(), vec![b' '; 20]]
     };
+    if c.mode != VFR {
+        units.extend(dt(units[0].len()));
+    }
     let ft = units.len() as u8 - 1;
     for k in 0..c.frames {
         let fn_ = (k % units.len()) as u8;

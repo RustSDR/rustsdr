@@ -906,7 +906,7 @@ fn p25_conventional() -> Emitter {
     })
 }
 
-/// A System Fusion repeater on 439.350 MHz: OZ9TST calls ALL every 20 s.
+/// A System Fusion repeater on 439.350 MHz: OZ9TST calls ALL every 20 s, sending its GPS position.
 fn ysf_repeater() -> Emitter {
     use sdr_ch_dmr::synth::*;
     emitter(439.35e6, 6e3, 0.08, || {
@@ -918,6 +918,7 @@ fn ysf_repeater() -> Emitter {
             up: "OZ0RPT".into(),
             mode: VD2,
             frames: 25,
+            dt: ysf_gps(55.705, 12.55),
         };
         every(20.0, 1.0, 20.0, |_| {
             Track::fm(rate, fsk4(&ysf_voice(&call, 12), 4800.0, DEV_YSF, rate))

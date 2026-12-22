@@ -736,6 +736,7 @@ fn ysf_call(mode: u8) -> YsfCall {
         up: "OZ0RPT".into(),
         mode,
         frames: 12,
+        dt: Vec::new(),
     }
 }
 
@@ -782,6 +783,28 @@ fn ysf_calls_and_late_entry() {
     );
     let st = only(&ev, "YSF");
     assert_eq!(st[0].src_call.as_deref(), Some("OZ9TST"), "{ev:?}");
+}
+
+#[test]
+fn ysf_gps_and_text_in_the_data_part() {
+    let gps = ysf_gps(55.6761, 12.5683);
+    for (mode, dt, frames) in [(ysf::VD2, gps.clone(), 16), (ysf::VD1, gps.clone(), 12), (DFR, gps, 4), (DFR, b"Hej fra OZ9TST".to_vec(), 4)] {
+        let c = YsfCall { dt: dt.clone(), frames, ..ysf_call(mode) };
+        let ev = decode(&modulate(&ysf_voice(&c, 3), 4800.0, DEV_YSF, 200.0, 0.2, false), Value::Null);
+        let st = only(&ev, "YSF");
+        assert_eq!(st[0].src_call.as_deref(), Some("OZ9TST"), "{ev:?}");
+        let end = kinds(&ev, "voice_end");
+        assert_eq!(end.len(), 1, "mode {mode}: {ev:?}");
+        if dt[0] == 0 {
+            let g = end[0].gps.clone().unwrap_or_else(|| panic!("mode {mode}: {ev:?}"));
+            assert!((g.lat - 55.6761).abs() < 2e-4 && (g.lon - 12.5683).abs() < 2e-4, "{g:?}");
+            assert!(end[0].text.is_none());
+        } else {
+            assert_eq!(end[0].text.as_deref(), Some("Hej fra OZ9TST"), "{ev:?}");
+        }
+        // Reported once, in a `voice` event, not every cycle.
+        assert_eq!(kinds(&ev, "voice").len(), 1, "mode {mode}: {ev:?}");
+    }
 }
 
 #[test]
