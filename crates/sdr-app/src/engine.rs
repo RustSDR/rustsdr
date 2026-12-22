@@ -7,15 +7,19 @@ use sdr_core::{Command, Event};
 use sdr_plugin_api::Registry;
 use sdr_session::{AudioSink, Engine};
 
+/// The tab's master volume (f32 bits), 0 when muted; it scales only what goes to the speakers.
+type Master = std::sync::Arc<std::sync::atomic::AtomicU32>;
+
 /// Sound-card sink (interleaved stereo): a full ring means we are ahead of the sound card, so the
 /// excess is dropped, whole frames only.
-fn ring_sink(mut p: Producer<f32>) -> AudioSink {
+fn ring_sink(mut p: Producer<f32>, master: Master) -> AudioSink {
     Box::new(move |mix| {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(udp) = crate::ui::network::UDP.lock().unwrap().as_mut() {
             udp.send_stereo(mix);
         }
-        mix.iter().take(p.slots() & !1).for_each(|&s| _ = p.push(s))
+        let g = f32::from_bits(master.load(std::sync::atomic::Ordering::Relaxed));
+        mix.iter().take(p.slots() & !1).for_each(|&s| _ = p.push(s * g))
     })
 }
 
@@ -48,12 +52,13 @@ pub struct EngineHandle {
     engine: Engine,
     #[cfg(target_arch = "wasm32")]
     loans: Loans,
+    master: Master,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 enum Msg {
     Cmd(Command),
-    Audio(Producer<f32>),
+    Audio(Producer<f32>, Master),
     Tap(u32, Option<sdr_session::ChannelTap>),
     Lend(std::sync::mpsc::Sender<Box<dyn sdr_core::Device>>),
     Job(Box<dyn RadioJob>),
@@ -84,7 +89,7 @@ impl EngineHandle {
                     loop {
                         match cmd_rx.try_recv() {
                             Ok(Msg::Cmd(c)) => loans.cmd(&mut engine, c),
-                            Ok(Msg::Audio(p)) => engine.set_audio(ring_sink(p)),
+                            Ok(Msg::Audio(p, m)) => engine.set_audio(ring_sink(p, m)),
                             Ok(Msg::Tap(id, tap)) => engine.set_channel_tap(id, tap),
                             Ok(Msg::History(h)) => engine.session_mut().set_history(h),
                             Ok(Msg::IqTap(t)) => engine.session_mut().set_iq_tap(t),
@@ -120,7 +125,7 @@ impl EngineHandle {
                 }
             })
             .expect("spawn dsp thread");
-        Self { tx, rx, waiting }
+        Self { tx, rx, waiting, master: Master::new(1f32.to_bits().into()) }
     }
 
     pub fn send(&mut self, cmd: Command) {
@@ -128,7 +133,7 @@ impl EngineHandle {
     }
 
     pub fn set_audio(&mut self, p: Producer<f32>) {
-        _ = self.tx.send(Msg::Audio(p));
+        _ = self.tx.send(Msg::Audio(p, self.master.clone()));
     }
 
     /// Also sends channel `id`'s own audio to `tap` (speech-to-text); `None` removes it.
@@ -404,7 +409,7 @@ impl Loans {
 #[cfg(target_arch = "wasm32")]
 impl EngineHandle {
     pub fn new(registry: Registry, _repaint: impl Fn() + Send + 'static) -> Self {
-        Self { engine: Engine::new(registry), loans: Loans::new() }
+        Self { engine: Engine::new(registry), loans: Loans::new(), master: Master::new(1f32.to_bits().into()) }
     }
 
     pub fn send(&mut self, cmd: Command) {
@@ -417,7 +422,7 @@ impl EngineHandle {
     }
 
     pub fn set_audio(&mut self, p: Producer<f32>) {
-        self.engine.set_audio(ring_sink(p));
+        self.engine.set_audio(ring_sink(p, self.master.clone()));
     }
 
     pub fn set_history(&mut self, h: Option<std::sync::Arc<std::sync::Mutex<sdr_session::history::IqHistory>>>) {
@@ -438,6 +443,13 @@ impl EngineHandle {
         let mut events = self.engine.step(dt);
         events.extend(crashed);
         events
+    }
+}
+
+impl EngineHandle {
+    /// Scales everything this tab plays (0 mutes it); receivers keep their own volumes.
+    pub fn set_master(&self, gain: f32) {
+        self.master.store(gain.to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
 }
 

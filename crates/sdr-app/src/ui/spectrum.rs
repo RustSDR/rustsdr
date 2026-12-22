@@ -397,10 +397,11 @@ impl App {
                 fmt_hz(self.rig.center_hz + c.offset_hz)
             );
             let galley = painter.layout_no_wrap(tag, FontId::proportional(11.5), Color32::WHITE);
-            let tag_rect = Rect::from_min_size(
-                Pos2::new(x_of(c.offset_hz) + 4.0, spec.top() + 2.0),
-                galley.size() + Vec2::new(10.0, 4.0),
-            );
+            // Right of the receiver's line, or left of it near the right edge; always inside the view.
+            let size = galley.size() + Vec2::new(10.0, 4.0);
+            let x = x_of(c.offset_hz);
+            let left = if x + 4.0 + size.x > spec.right() { x - 4.0 - size.x } else { x + 4.0 };
+            let tag_rect = Rect::from_min_size(Pos2::new(left.clamp(spec.left(), (spec.right() - size.x).max(spec.left())), spec.top() + 2.0), size);
             painter.rect_filled(
                 tag_rect,
                 0.0,

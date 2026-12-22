@@ -151,6 +151,11 @@ pub(crate) struct Rig {
     pub(crate) aircraft: std::collections::BTreeMap<String, crate::ui::aircraft::Plane>,
     /// JS8 / ISM / APRS / LoRa decoder running next to a VFO, and what it heard.
     pub(crate) dec: crate::ui::decoders::DecoderState,
+    /// Everything this tab plays, all receivers together, and whether it is muted.
+    pub(crate) master: (f32, bool),
+    /// The radio is lent to an rtl_tcp server for other programs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) share: Option<crate::ui::share::Share>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) stt: crate::ui::transcribe::RigStt,
     pub(crate) activity: crate::ui::activity::Activity,
@@ -230,6 +235,9 @@ impl Rig {
             adsb_messages: 0,
             aircraft: Default::default(),
             dec: Default::default(),
+            master: (1.0, false),
+            #[cfg(not(target_arch = "wasm32"))]
+            share: None,
             #[cfg(not(target_arch = "wasm32"))]
             stt: Default::default(),
             activity: Default::default(),
@@ -409,6 +417,8 @@ pub(crate) fn mode_info(m: Mode) -> (&'static str, &'static str, &'static [f64],
     }
 }
 
+/// How far a weak signal's edge keeps from a zero-IF radio's centre spike and from the band edge.
+pub(crate) const SPIKE_CLEAR_HZ: f64 = 150e3;
 const VIEW_WIDTH_TIP: &str = "Sample rate: how much spectrum you see at once. Wider shows more signals but costs more CPU and USB bandwidth; lower it if the audio stutters.";
 /// The next automatic gain from the radio's gain steps, the current gain `g`, a ceiling, the
 /// converter's peak and clipped share, and the seconds since the gain last changed; `None`: stay.
@@ -815,20 +825,23 @@ impl App {
         }
     }
 
-    /// Like [`tune_to`](Self::tune_to), but keeps the receiver at least 150 kHz from the radio's
-    /// centre: a zero-IF radio (Mini SDR, HackRF) has a DC spike there that hides weak device
-    /// bursts. When it has to retune, the receiver goes a quarter of the span beside the centre and
+    /// Like [`tune_to`](Self::tune_to), but keeps the channel (`bw` wide) at least 150 kHz from the
+    /// radio's centre and band edge: a zero-IF radio (Mini SDR, HackRF) has a DC spike there that
+    /// hides weak device bursts. A radio too slow for that tunes the channel centred. When it has to retune, the receiver goes a quarter of the span beside the centre and
     /// the view zooms to (at most) half the span around it, so the receiver stays in the middle.
-    pub(crate) fn tune_beside_centre(&mut self, hz: f64) {
-        const CLEAR: f64 = 150e3;
+    pub(crate) fn tune_beside_centre(&mut self, hz: f64, bw: f64) {
         let Some(id) = self.rig.selected else { return };
         let off = hz - self.rig.center_hz;
-        let half = self.rig.rate / 2.0;
-        if self.rig.device.as_ref().is_none_or(|d| d.driver == "file") || (off.abs() >= CLEAR && off.abs() + CLEAR <= half) {
+        let (half, edge) = (self.rig.rate / 2.0, SPIKE_CLEAR_HZ + bw / 2.0);
+        if self.rig.device.as_ref().is_none_or(|d| d.driver == "file") || (off.abs() >= edge && off.abs() + edge <= half) {
             self.tune_to(hz);
             return self.centre_view_on(off);
         }
-        let side = (self.rig.rate / 4.0).max(CLEAR);
+        let side = (self.rig.rate / 4.0).max(edge);
+        // Too slow a radio for the channel beside the spike: centred is better than cut at the edge.
+        if side + bw / 2.0 > half {
+            return self.tune_to(hz);
+        }
         if !self.reachable(hz - side) {
             return;
         }
@@ -1827,6 +1840,17 @@ impl App {
             }
         }
 
+        theme::section_help(ui, "All receivers", "Volume and mute for everything this radio tab plays, all its receivers together. Each receiver keeps its own volume below and in the Receivers tab.");
+        ui.horizontal(|ui| {
+            let (mut v, mut muted) = self.rig.master;
+            let label = format!("{:.0} %", v * 100.0);
+            let moved = ui.add_enabled(!muted, egui::Slider::new(&mut v, 0.0..=2.0).show_value(false).text(label)).on_hover_text("Master volume of this radio tab").changed();
+            if moved || ui.checkbox(&mut muted, "Mute all").on_hover_text("Silence this radio tab; the receivers keep their own settings").changed() {
+                self.rig.master = (v, muted);
+                self.rig.engine.set_master(if muted { 0.0 } else { v });
+            }
+        });
+
         theme::section_help(
             ui,
             "Mode",
@@ -2201,25 +2225,29 @@ impl App {
                     ui.label(RichText::new("No channel matches. Type a frequency in the display at the top to tune anywhere.").color(theme::TEXT_FAINT));
                 }
                 let row_h = 40.0;
+                let ranges = &app.rig.frequency_ranges;
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, hits.len(), |ui, range| {
                     for preset in &hits[range] {
                         let (label, ..) = mode_info(preset.mode);
+                        // Out of this radio's range: dimmed (picking it says why).
+                        let far = !ranges.is_empty() && !ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&preset.hz));
+                        let dim = |c: Color32| if far { c.gamma_multiply(0.4) } else { c };
                         let resp = ui
                             .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
                                 ui.set_min_size(Vec2::new(ui.available_width(), row_h - 4.0));
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
-                                        ui.label(RichText::new(&preset.name).strong().color(theme::TEXT));
+                                        ui.label(RichText::new(&preset.name).strong().color(dim(theme::TEXT)));
                                         let note = if preset.note.is_empty() { preset.group.to_string() } else { format!("{} · {}", preset.group, preset.note) };
-                                        ui.label(RichText::new(note).small().color(theme::TEXT_DIM));
+                                        ui.label(RichText::new(note).small().color(dim(theme::TEXT_DIM)));
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(RichText::new(label).small().strong().color(theme::ACCENT));
+                                        ui.label(RichText::new(label).small().strong().color(dim(theme::ACCENT)));
                                         let f = match preset.range {
                                             Some((to, step)) => format!("{} – {} / {}", fmt_hz(preset.hz), fmt_hz(to), fmt_hz(step)),
                                             None => fmt_hz(preset.hz),
                                         };
-                                        ui.label(RichText::new(f).monospace().color(theme::TEXT));
+                                        ui.label(RichText::new(f).monospace().color(dim(theme::TEXT)));
                                     });
                                 });
                             })
@@ -2235,7 +2263,8 @@ impl App {
                                 delete = Some((*preset).clone());
                             }
                         });
-                        if resp.on_hover_text("Tune the selected receiver here, with the right mode and filter width. Right-click to edit or delete.").clicked() {
+                        let tip = if far { "This radio does not receive this frequency. Right-click to edit or delete." } else { "Tune the selected receiver here, with the right mode and filter width. Right-click to edit or delete." };
+                        if resp.on_hover_text(tip).clicked() {
                             pick = Some((*preset).clone());
                         }
                     }
@@ -2426,6 +2455,7 @@ impl App {
                     for r in self.rig.sample_rates.clone() {
                         if ui.selectable_label((r - self.rig.rate).abs() < 1.0, crate::ui::nodes::rate_label(&self.rig, r)).clicked() {
                             self.rig.engine.send(Command::SetSampleRate { hz: r });
+                            self.rig.dec.raised_from = None; // the user's choice stays
                         }
                     }
                 }).response.on_hover_text(VIEW_WIDTH_TIP).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "View width (sample rate)"));
@@ -2566,6 +2596,10 @@ impl App {
                     .small()
                     .color(theme::TEXT_FAINT),
             );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.rig.device.as_ref().is_some_and(|d| d.driver != "file") {
+            self.share_row(ui);
         }
         if changed {
             self.rig.dev_settings = s.clone();
@@ -3225,6 +3259,9 @@ impl App {
                     ("⬆ / ⬇  or  + / −", "Zoom in / out"),
                     ("Scroll on the spectrum", "Zoom around the mouse"),
                     ("Space + drag  or  right-drag", "Pan the view"),
+                    ("Double-click the spectrum", "Zoom out to the whole view"),
+                    ("Drag the frequency ruler up / down", "Share the space between spectrum and waterfall"),
+                    ("Space + drag on the ruler", "Tune the selected receiver along it"),
                     (crate::ui::mark::MARK_KEY, "Box a signal in the waterfall (last minute kept): look it up or open it as a recording"),
                     ("Scroll on a digit", "Change that digit of the frequency"),
                     ("Click the signal meter", "Set the squelch level"),
@@ -3367,6 +3404,8 @@ pub(crate) struct Prefs {
     pub(crate) ism_off: Vec<String>,
     /// Every decoded message goes to a daily JSONL file (`ui::decode_log`).
     pub(crate) decode_log: bool,
+    /// Frequencies hidden as known in the Monitor's log (a local repeater, your own router), Hz.
+    pub(crate) known_signals: Vec<f64>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

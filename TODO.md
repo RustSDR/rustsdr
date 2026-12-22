@@ -71,11 +71,9 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first: every decoder still unchecked on a real recording gets one from the survey's list.
 - [ ] Missing decoders from the survey: LTE MIB (the cell search already gives the PCI), COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings), RDS TMC traffic messages (redsea; the location tables are third-party data, download only).
 - [ ] RDS: check the Nigeria country entry against the standard's table (it was written from memory).
-- [ ] Decoder start: BLE, Zigbee, DECT and GNSS can land on the radio's centre spike when it retunes; a high sample rate left by an earlier decoder (20 MS/s after ATV) still works but costs CPU, so restore a lower one.
 - [ ] YSF data and GPS frames.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
 - [ ] DRM: xHE-AAC/USAC services are detected, not played. libxaac (Apache-2.0) decodes USAC; it needs the SDC type 9 configuration turned into an AudioSpecificConfig and the xHE-AAC super frame parsed (ES 201 980 §5.3.2). The FM Gold recording in docs/specs/drm.md §8 can test it.
-- [ ] DRM: a strong steady tone in the band (an AM carrier beside the signal) spoils the mode detection, since it correlates at every lag; notch tones before the guard correlation. Dream's BBCWS648 and Dream_crash recordings (docs/specs/drm.md §8) show it.
 - [ ] DAB slideshow in its own packet-mode sub-channel; future trigger times.
 - [ ] LRPT loses frames to carrier/timing slips while the loops settle: 11 of the 20 frames in a 2.4 s Meteor-M N2-4 cut (a narrower timing loop got all 20 there but broke the short synthetic tests). The 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording.
 - [ ] Protocol catalogue: KNX-RF/EnOcean, Sigfox, NRF24, DECT NR+, Matter-over-Thread presence, a Wi-Fi beacon list from the SDR (only if worth it); Z-Wave Long Range (headers), wM-Bus N mode (169 MHz); BLE 2M/coded PHY, Zigbee 868/915 BPSK (SDRangel), a Zigbee network map; LTE MIB/SIB and an LTE band scan; GNSS BeiDou B1I.
@@ -100,7 +98,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 - [ ] Sweep and Monitor overviews: "Hide as known", pinning, and filters (min dB, continuous/bursty, only new).
 - [ ] TEMPEST "Try them all": run the test on each suggested frequency in turn; needs a queue in the emissions test runner that waits for each retune to settle.
-- [ ] Monitor Rings: "rising" per channel (today only channels in the live watch can rise; logged signals never do).
 - [ ] Trunk following runs only for the front radio tab.
 - [ ] Conversation hunter: one radio sweeps a wide span and logs bursts above the noise floor; a second radio (or a receiver on the same one) jumps to each active frequency and stays while the squelch is open. Constant carriers ignored. Activity list, lockouts.
 - [ ] Activity monitor: "busier than usual" trends, the week grid, 1 s rows on disk (planned: 1 s 7 days, 1 min 90 days, 1 h for ever); a gap before a transmission ends; a busiest list; webhook and desktop notifications; short IQ/audio snippets of new activity with click-to-listen; a zoomable 1 s timeline; Parquet export; a second radio sweeping while the first listens.
@@ -116,7 +113,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] DX cluster spots on the spectrum; offset and SNR tooltips; a dropped-frame indicator (gqrx, SDR++).
 - [ ] Skimmers (CW, RTTY); chat and callsign lookup; PSKReporter/WSPRnet upload (OpenWebRX+).
 - [ ] Transcription: CUDA/Vulkan builds of Whisper.
-- [ ] UX leftovers: a master volume and mute per radio tab (volume and mute act on the selected receiver today); dim out-of-range presets; queue a preset when no VFO exists; keep VFO labels inside the view; document double-click and axis drag in Help; drawn icons instead of emoji; "Channels" → "Presets" naming, also in the CLI; CLI help text; the same meter scale and units on desktop and web; file/audio clock-drift correction.
+- [ ] UX leftovers: queue a preset when no VFO exists; drawn icons instead of emoji; "Channels" → "Presets" naming, also in the CLI; CLI help text; the same meter scale and units on desktop and web; file/audio clock-drift correction.
 - [ ] Antenna tab ideas: Yagi, discone, QFH, a dish calculator (SDRangel), SWR/bandwidth estimate.
 - [ ] Digital FPV from a ground station (RTP video and MAVLink), only if wanted.
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
@@ -131,7 +128,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 ## 4. Devices and remote
 
-- [ ] An rtl_tcp "Share this radio" button in the app (today: `rustsdr rtl-tcp` or `rustsdr-node --rtl-tcp`).
 - [ ] Remote listening: HTTPS and Opus audio; UDP audio in stereo and audio over TCP (SDR++, gqrx); one output device per VFO (SDR++).
 - [ ] Web receiver: an aircraft map on the web page (needs a tile source the operator chooses).
 - [ ] Move the tools that borrow the radio from a thread (DAB scan, DVB-T scan, band scan, DV scan, MCP jobs) to `RadioJob`s, as the FPV scan is, so they run in the browser too; `spawn_worker`, `Loan` and the thread borrower then go.
@@ -141,7 +137,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] IQ out (SDRangel, SDR++): IQ over UDP, a per-channel IQ sink with SigMF, a remote sink with FEC, per-channel rtl_tcp or WebSocket IQ.
 - [ ] Input corrections (SDR++, gqrx, SDRangel): invert IQ, user decimation, IQ/DC correction and balance toggles, fractional PPM on every radio, offset tuning, baseband filter bandwidth, antenna choice, SDRplay IF mode and notch, Airspy HF+ AGC/attenuation/HF LNA, BladeRF bias tee.
 - [ ] Native Airspy, Airspy HF+, SDRplay v3, Pluto, Lime and BladeRF drivers (today through SoapySDR). Not supported at all: FUNcube Pro/Pro+, Perseus, RFspace/NetSDR, Hermes Lite 2/HPSDR/Red Pitaya, Fobos, RFNM, Harogic, Aaronia Spectran, HydraSDR, DragonLabs, SDDC/RX888, KC SDR, XTRX, FreeSRP, UmTRX.
-- [ ] rigctl `RDS` and `p RDS_*` read the RDS decoder (gqrx); an allowlist if the server ever serves other hosts; a rigctl client that follows the rig's dial as its panadapter (SDR++).
+- [ ] rigctl: an allowlist if the server ever serves other hosts; a rigctl client that follows the rig's dial as its panadapter (SDR++).
 - [ ] A REST API (SDRangel-style) with SwaggerUI docs, a reverse API and a scripting API; a WebSocket spectrum server; MCP tools that manage configurations.
 - [ ] Pi node: setup file on the boot partition, logs in RAM, watchdog, A/B updates; a WebSocket transport for nodes; several listeners per radio; the Pi's own Bluetooth in the presence counter.
 - [ ] Transmit on the HackRF, research only (TRANSMISSION.md; every path needs the transmit rules in KNOWLEDGE.md: explicit enable, per-segment power limit, SRD duty-cycle limit, timeout, ON AIR state): modulators (AM, NFM, WFM, SSB, file and test source first; SDRangel's long list after), PTT interlock, other TX outputs (SDRangel), JS8 and ATV transmit, transmitting as your own devices (never rolling-code replay).
@@ -182,7 +178,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 
 - [ ] An overnight soak test: memory and CPU over a long Monitor and decoder run.
 - [ ] Accessibility: try the app with a screen reader (VoiceOver, NVDA); the custom views are labelled.
-- [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL and aero so far. Wire up the openly licensed recordings listed in testdata/README.md (STD-C, VDL2, DSC, SARSAT, ISM, APT, DAB); no open AIS or RDS recording found yet.
+- [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
 ### Debt: `shortcut:` comments (165 in code)

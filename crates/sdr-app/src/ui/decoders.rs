@@ -540,6 +540,16 @@ pub(crate) type Log = VecDeque<(f64, String, Value)>;
 /// Undecoded transmissions: (app time, event).
 pub(crate) type Raw = VecDeque<(f64, Value)>;
 
+/// Decoders whose weak bursts or wide spread signals must not sit on a zero-IF radio's centre spike.
+fn beside_spike(id: &str, preset: &str) -> bool {
+    matches!(id, "ism" | "zwave" | "wmbus" | "ble_adv" | "remote_id" | "zigbee" | "gnss") || (id == "dect" && preset != "band")
+}
+
+/// The lowest sample rate that fits a channel `bw` wide beside the centre spike, inside the band edge.
+fn rate_beside_spike(bw: f64) -> f64 {
+    2.0 * (bw + crate::app::SPIKE_CLEAR_HZ)
+}
+
 /// What a tab's decoder is doing and what it heard.
 #[derive(Default)]
 pub(crate) struct DecoderState {
@@ -555,6 +565,8 @@ pub(crate) struct DecoderState {
     /// The user unmuted the receiver while the decoder runs: hear it anyway, until the decoder stops.
     pub unmuted: bool,
     pub band: BTreeMap<&'static str, usize>,
+    /// The sample rate before a decoder raised it, to go back to when a later one needs less.
+    pub raised_from: Option<f64>,
     /// (app time, text) lines: JS8 messages, APRS packets.
     pub log: VecDeque<(f64, String, Value)>,
     pub devices: BTreeMap<String, Device>,
@@ -671,6 +683,9 @@ impl App {
         let hz = at.unwrap_or(hz);
         // The band's sample rate, never below what the plugin accepts.
         let need = band.sample_rate_hz.unwrap_or(0.0).max(crate::plugins::min_rate(id));
+        // Room for the whole channel on one side of the centre spike, if the radio has such a rate.
+        let beside = beside_spike(id, preset).then(|| rate_beside_spike(band.bandwidth_hz.unwrap_or(d.bandwidth_hz)));
+        let need = need.max(beside.filter(|r| self.rig.steady_rates().iter().any(|s| s >= r)).unwrap_or(0.0));
         // Both Z-Wave channels at once need a fast radio; say so before changing anything.
         if id == "zwave" && preset == "all" && self.rig.rate < need && !self.rig.sample_rates.iter().any(|r| *r >= need) {
             self.error(format!("{label} needs a radio that runs at {:.1} MS/s or more (a HackRF does); pick a single channel instead.", need / 1e6));
@@ -698,16 +713,27 @@ impl App {
         // without losses first), else its fastest lossless one (video and the whole DECT band ask
         // for 20 MS/s and take what the radio gives).
         let steady = self.rig.steady_rates();
-        let at_least = |rates: &[f64]| rates.iter().copied().filter(|r| *r >= need * 0.999).reduce(f64::min);
+        let at_least = |rates: &[f64], min: f64| rates.iter().copied().filter(|r| *r >= min * 0.999).reduce(f64::min);
         if !rtl_gnss
             && self.rig.rate < need * 0.999
-            && let Some(r) = at_least(&steady)
-                .or_else(|| at_least(&self.rig.sample_rates))
+            && let Some(r) = at_least(&steady, need)
+                .or_else(|| at_least(&self.rig.sample_rates, need))
                 .or_else(|| steady.iter().copied().reduce(f64::max))
                 .filter(|r| *r > self.rig.rate)
         {
+            self.rig.dec.raised_from.get_or_insert(self.rig.rate);
             self.rig.engine.send(Command::SetSampleRate { hz: r });
             self.rig.rate = r;
+        } else if !rtl_gnss
+            && let Some(was) = self.rig.dec.raised_from
+            && let Some(r) = at_least(&steady, need.max(was)).filter(|r| *r < self.rig.rate * 0.999)
+        {
+            // An earlier decoder raised the rate (20 MS/s after ATV): back down to what this one needs.
+            self.rig.engine.send(Command::SetSampleRate { hz: r });
+            self.rig.rate = r;
+            if r <= was * 1.001 {
+                self.rig.dec.raised_from = None;
+            }
         }
         // DVB-T tunes the radio itself onto the channel (the plugin needs the whole band centred).
         let dvbt = (id == "dvbt").then(|| {
@@ -758,9 +784,9 @@ impl App {
                 self.set_offset(v, -zwave_split(hz));
             }
             self.rig.view.center = 0.0;
-        } else if matches!(id, "ism" | "zwave" | "wmbus") {
+        } else if beside_spike(id, preset) {
             // Weak bursts must stay off a zero-IF radio's centre spike (code: needs the radio's rate).
-            self.tune_beside_centre(hz);
+            self.tune_beside_centre(hz, band.bandwidth_hz.unwrap_or(d.bandwidth_hz));
         } else if dvbt.is_none() {
             self.tune_to(hz);
         }
@@ -3020,9 +3046,6 @@ pub(crate) fn decoder_receiver(old: &sdr_ch_radio::Settings) -> sdr_ch_radio::Se
 
 #[cfg(test)]
 mod tests {
-    /// Channels and decoders take their facts from the service catalogue: every built-in channel is
-    /// heard the way a service at its frequency says (its listen mode, with that width or one within
-    /// its occupied range), and every decoder card is backed by a service.
     #[test]
     fn undecoded_frames_name_z_wave_and_export_as_markdown() {
         let frame = |rate: f64, manchester: bool| serde_json::json!({ "bitrate": rate, "manchester": manchester, "sync": "5555", "hex": "F0A1B2C3" });
@@ -3048,6 +3071,22 @@ mod tests {
         assert_eq!(md.matches("```json").count(), 2);
     }
 
+    #[test]
+    fn wide_channels_fit_beside_the_centre_spike() {
+        // BLE (2 MHz) does not fit beside the spike at 4 MS/s, so the radio goes to 8 MS/s where a HackRF can.
+        let clear = crate::app::SPIKE_CLEAR_HZ;
+        for bw in [2e6, 1.728e6, 200e3] {
+            let rate = super::rate_beside_spike(bw);
+            let (side, half) = ((rate / 4.0).max(clear + bw / 2.0), rate / 2.0);
+            assert!(side - bw / 2.0 >= clear && side + bw / 2.0 <= half, "{bw}");
+        }
+        assert!(super::rate_beside_spike(2e6) > 4e6 && super::rate_beside_spike(2e6) <= 8e6);
+        assert!(super::beside_spike("dect", "3") && !super::beside_spike("dect", "band") && super::beside_spike("gnss", ""));
+    }
+
+    /// Channels and decoders take their facts from the service catalogue: every built-in channel is
+    /// heard the way a service at its frequency says (its listen mode, with that width or one within
+    /// its occupied range), and every decoder card is backed by a service.
     #[test]
     fn channels_and_decoders_agree_with_the_services() {
         let all = sdr_catalog::services();

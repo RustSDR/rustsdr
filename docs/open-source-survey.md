@@ -106,8 +106,8 @@ ground traffic), TC 28/29/31, Gillham altitude, and an SBS/Beast output port.
 ### acars — ACARS & VDL2
 Our decoder: ACARS (AM MSK 2400 bit/s, ARINC 618 blocks, multi-block join) and VDL2 (D8PSK, header FEC, RS, AVLC).
 Only ACARS carried over AVLC is shown; XID and X.25/ATN frames are skipped. One channel per instance. Two parts are
-unconfirmed on air, by the code's own `shortcut:` notes: the VDL2 scrambler tap placement and the ACARS CRC bit
-order/initial value. Positions are not taken from the message text.
+unconfirmed on air, by the code's own `shortcut:` notes: the VDL2 scrambler tap placement (since settled on a real
+recording) and the ACARS CRC bit order/initial value. Positions are not taken from the message text.
 
 | Project | License (how verified) | AGPL-OK | Lang | Maintained | Has that we lack | Recordings / test vectors | Action |
 |---|---|---|---|---|---|---|---|
@@ -1351,7 +1351,7 @@ Kinds:
 | acars/lib.rs:128 XID/ATN skipped | research | dumpvdl2 `xid.c`, `x25.c` (survey) | GPL-3.0 | yes | Already mapped | xng `vdl2_opflasher_105k.cs16` (no licence) |
 | acars/lib.rs:130 ACARS inside AVLC | engineering | dumpvdl2 `acars.c` | GPL-3.0 | yes | — | same |
 | acars/message.rs:63 CRC bit order and init | research | xng `xng-mode-acars` CRC; libacars. Not acarsdec (LGPL-2.0-only) | Apache-2.0/MIT; MIT | yes | Bit order and init value | xng `acars_100k.cs16` (no licence, local) |
-| acars/vdl2.rs:27 scrambler taps | research | dumpvdl2 `decode.c` (descrambler); xng `xng-mode-vdl2` | GPL-3.0; Apache/MIT | yes | Taps and seed | xng VDL2 recording |
+| acars/vdl2.rs scrambler taps (settled: X^15+X+1, checked on xng's off-air VDL2 recording) | research | dumpvdl2 `decode.c` (descrambler); xng `xng-mode-vdl2` | GPL-3.0; Apache/MIT | yes | Taps and seed | xng VDL2 recording |
 | acars/vdl2.rs:332 differential detection, no Gardner | engineering | dumpvdl2 `demod.c` | GPL-3.0 | yes | Carrier PLL and timing loop | same |
 | packets/wmbus/app.rs:342 0x8F receiver address | research | wmbusmeters `src/wmbus.cc` (ELL parsing); OMS Specification Vol. 2 (free from OMS-Group) | GPL-3.0-or-later (header read) | yes | The 0x8F layout | wmbusmeters `simulations/` telegrams (GPL-3.0) |
 | packets/wmbus/app.rs:368 PayloadCRC when ENC=0 | research | same | same | yes | Whether the CRC is there | same |

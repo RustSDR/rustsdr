@@ -503,7 +503,7 @@ rustsdr activity -d rtlsdr -f 446.0M:446.2M --rollup 1m --format csv -o pmr.csv 
 rustsdr activity -d hackrf -r 20M --band 2.4G   # drone links: adds a hint per signal (FHSS, LoRa, OFDM, analog FPV, Wi-Fi), receive only
 rustsdr test -d rtlsdr -r 2.4M --seconds 30   # measured vs nominal sample rate (ppm), short reads
 rustsdr survey 438M 439M -d rtlsdr --passes 5   # digital-voice carriers: MHz, protocol, colour code/NAC/RAN, level, seen
-rustsdr rtl-tcp -d rtlsdr --listen 0.0.0.0:1234   # share the radio with SDR++, gqrx, SDR#… (only this machine may switch the bias tee)
+rustsdr rtl-tcp -d rtlsdr --listen 0.0.0.0:1234   # share the radio with SDR++, gqrx, SDR#… (only this machine may switch the bias tee; in the app: Radio tab › 📡 Share this radio)
 rustsdr calibrate -d rtlsdr --band EGSM --gsmtap [::1]:4729   # clock error from GSM masts; GSMTAP to an IPv4 or IPv6 address
 rustsdr transmit --rig 127.0.0.1:4532 --mode js8 --dial 7.078M --message "HB" --call OZ1ABC --licence amateur --dry-run   # writes transmit.wav
 ```

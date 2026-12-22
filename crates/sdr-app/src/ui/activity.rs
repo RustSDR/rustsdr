@@ -86,6 +86,11 @@ pub(crate) struct Activity {
     sort: u8,
     rings: bool,
     open: BTreeSet<i64>,
+    /// Filters on the log by channel: strongest at least this many dB, only channels first heard
+    /// after this time, and whether channels hidden as known show anyway.
+    min_db: Option<f32>,
+    new_since: Option<f64>,
+    show_known: bool,
     /// The log by channel and how the channels relate, when that was worked out and from what
     /// (twice a second at most, and only when the log, the live signals or the tuning changed).
     fold: Option<(f64, Vec<Heard>, Related)>,
@@ -102,20 +107,26 @@ struct Heard {
     times: u32,
     airtime: f64,
     peak_db: f32,
+    /// When the channel was first heard.
+    first_s: f64,
     /// The latest signal's strength and end, whether one is going on, and its label.
     last_db: f32,
     last_s: f64,
     now: bool,
     hint: Option<String>,
+    /// The latest signal is 6 dB or more stronger than the weakest one in the minute before it.
+    rising: bool,
 }
 
 /// The log (and the signals going on, `true`) by channel: `step` Hz wide from `origin`.
 fn by_channel<'a>(sigs: impl Iterator<Item = (&'a Signal, bool)>, origin: f64, step: f64) -> Vec<Heard> {
     let mut m: BTreeMap<i64, Heard> = BTreeMap::new();
+    let mut levels: BTreeMap<i64, Vec<(f64, f32)>> = BTreeMap::new();
     for (s, now) in sigs {
         let key = ((s.center_hz() - origin) / step).floor() as i64;
-        let h = m.entry(key).or_insert(Heard { key, hz: 0.0, lo: 0.0, hi: 0.0, times: 0, airtime: 0.0, peak_db: f32::MIN, last_db: 0.0, last_s: f64::MIN, now: false, hint: None });
-        (h.times, h.airtime, h.now) = (h.times + 1, h.airtime + s.duration_s(), h.now || now);
+        levels.entry(key).or_default().push((s.last_s, s.peak_db));
+        let h = m.entry(key).or_insert(Heard { key, hz: 0.0, lo: 0.0, hi: 0.0, times: 0, airtime: 0.0, peak_db: f32::MIN, first_s: f64::MAX, last_db: 0.0, last_s: f64::MIN, now: false, hint: None, rising: false });
+        (h.times, h.airtime, h.now, h.first_s) = (h.times + 1, h.airtime + s.duration_s(), h.now || now, h.first_s.min(s.start_s));
         if s.peak_db > h.peak_db {
             (h.peak_db, h.hz, h.lo, h.hi) = (s.peak_db, s.center_hz(), s.lo_hz, s.hi_hz);
         }
@@ -123,6 +134,10 @@ fn by_channel<'a>(sigs: impl Iterator<Item = (&'a Signal, bool)>, origin: f64, s
             (h.last_s, h.last_db) = (s.last_s, s.peak_db);
             h.hint = s.hint.as_ref().map(|x| x.text()).or(h.hint.take());
         }
+    }
+    for h in m.values_mut() {
+        let before = levels[&h.key].iter().filter(|(t, _)| *t < h.last_s && h.last_s - t <= 60.0).map(|l| l.1).reduce(f32::min);
+        h.rising = before.is_some_and(|l| h.last_db - l >= 6.0);
     }
     m.into_values().collect()
 }
@@ -553,6 +568,7 @@ impl App {
     /// channel they come from. Folded every frame: the log holds at most `LOG_MAX` signals.
     fn log_by_channel(&mut self, ui: &mut egui::Ui) {
         let now = unix_now();
+        self.log_filters(ui, now);
         let a = &self.rig.activity;
         // Live signals change in place, so any of them means fold again; else the log's length and newest end say it all.
         let from: FoldFrom = (a.log.len(), a.log.last().map_or(0, |s| s.last_s.to_bits()), a.active.len(), self.rig.center_hz.to_bits(), self.rig.sweep.mon.ch_hz.to_bits());
@@ -581,13 +597,17 @@ impl App {
         }
         let kids = |p: usize| -> Vec<usize> { kids_of.get(&p).cloned().unwrap_or_default() };
         let related = |k: usize| rel[k].map_or(String::new(), |(p, r)| r.text(|i| ch[i].hz, p));
-        let mut parents: Vec<usize> = (0..ch.len()).filter(|&i| rel[i].is_none_or(|r| r.0 == i)).collect();
+        // Parents that pass the filters; a known channel is one within half a channel of a hidden frequency.
+        let half = if mon.ch_hz > 0.0 { mon.ch_hz } else { 12.5e3 } / 2.0;
+        let known = &self.prefs.known_signals;
+        let shown = |h: &Heard| a.min_db.is_none_or(|m| h.peak_db >= m) && a.new_since.is_none_or(|t| h.first_s >= t) && (a.show_known || !known.iter().any(|k| (k - h.hz).abs() <= half));
+        let mut parents: Vec<usize> = (0..ch.len()).filter(|&i| rel[i].is_none_or(|r| r.0 == i) && shown(&ch[i])).collect();
         match a.sort {
             1 => parents.sort_by(|&x, &y| ch[y].peak_db.total_cmp(&ch[x].peak_db)),
             2 => parents.sort_by(|&x, &y| ch[y].last_s.total_cmp(&ch[x].last_s)),
             _ => parents.sort_by(|&x, &y| ch[y].times.cmp(&ch[x].times)),
         }
-        let (mut tune, mut watch, mut toggle) = (None, None, None);
+        let (mut tune, mut watch, mut toggle, mut hide) = (None, None, None, None);
         if a.rings {
             // The log keeps absolute levels: its weakest signal was about 10 dB (the detection threshold) above the noise.
             // shortcut: one noise floor for the whole log, so a band with a sloping floor misplaces dots; keep per-signal floors if that matters.
@@ -596,8 +616,9 @@ impl App {
                 .iter()
                 .map(|&i| {
                     let h = &ch[i];
-                    // Watching: the channel's level now and its trend; else the latest strength in the log.
-                    let (above_db, rising) = self.monitor_channel(h.key).unwrap_or((h.last_db - floor, false));
+                    // Watching: the channel's level now and its trend; else the latest strength in the log,
+                    // rising while that stronger signal is under a minute old.
+                    let (above_db, rising) = self.monitor_channel(h.key).unwrap_or((h.last_db - floor, h.rising && now - h.last_s <= 60.0));
                     let state = if rising { DotState::Flagged } else if h.now { DotState::Normal } else { DotState::Unknown };
                     let k = summary(&kids(i).iter().filter_map(|&c| rel[c].map(|r| r.1)).collect::<Vec<_>>());
                     let label = format!("{:.4} MHz · {above_db:.0} dB above the noise · heard {}×{}{}", h.hz / 1e6, h.times, h.hint.as_ref().map_or(String::new(), |x| format!(" · {x}")), if k.is_empty() { k } else { format!(" · {k}") });
@@ -640,6 +661,9 @@ impl App {
                             if ui.button("👁  Watch this signal").clicked() {
                                 watch = Some((h.lo, h.hi));
                             }
+                            if ui.button("Hide as known").on_hover_text("A signal you know (a local repeater, your own router): leave it out of this list and the rings from now on").clicked() {
+                                hide = Some(h.hz);
+                            }
                         });
                         let k = if child { Vec::new() } else { kids(i) };
                         if !k.is_empty() {
@@ -659,7 +683,39 @@ impl App {
                 open.insert(k);
             }
         }
+        if let Some(hz) = hide {
+            self.prefs.known_signals.push(hz);
+            self.save_prefs();
+        }
         self.log_click(tune, watch);
+    }
+
+    /// Strength, new-only and known filters over the log by channel.
+    fn log_filters(&mut self, ui: &mut egui::Ui, now: f64) {
+        let known = self.prefs.known_signals.len();
+        let a = &mut self.rig.activity;
+        let mut forget = false;
+        ui.horizontal_wrapped(|ui| {
+            let mut on = a.min_db.is_some();
+            if ui.checkbox(&mut on, "Strongest at least").on_hover_text("Leave out channels whose strongest signal stayed below this level").changed() {
+                a.min_db = on.then_some(-60.0);
+            }
+            if let Some(db) = &mut a.min_db {
+                ui.add(egui::DragValue::new(db).range(-150.0..=20.0).speed(0.5).suffix(" dB"));
+            }
+            let mut new = a.new_since.is_some();
+            if ui.checkbox(&mut new, "Only new").on_hover_text("Only channels first heard after you tick this: what appears from now on").changed() {
+                a.new_since = new.then_some(now);
+            }
+            if known > 0 {
+                ui.checkbox(&mut a.show_known, format!("Show {known} known")).on_hover_text("Channels you hid as known (right-click a row)");
+                forget = ui.small_button("Forget known").on_hover_text("Show every channel you hid as known again").clicked();
+            }
+        });
+        if forget {
+            self.prefs.known_signals.clear();
+            self.save_prefs();
+        }
     }
 
     /// Drone-links switch, band presets, the radio's reach and the receive-only note. Drone links
@@ -703,5 +759,21 @@ impl App {
                 ui.colored_label(theme::WARN, w);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_logged_channel_rises_when_its_latest_signal_is_stronger() {
+        let sig = |hz: f64, db: f32, t: f64| Signal { lo_hz: hz - 5e3, hi_hz: hz + 5e3, peak_db: db, start_s: t - 1.0, last_s: t, hint: None };
+        // 433.92 MHz: 10 dB stronger 30 s later; 868.3 MHz: 10 dB stronger but 2 min later; 446 MHz: weaker.
+        let log = [sig(433.92e6, 20.0, 100.0), sig(433.92e6, 30.0, 130.0), sig(868.3e6, 20.0, 100.0), sig(868.3e6, 30.0, 220.0), sig(446e6, 30.0, 100.0), sig(446e6, 20.0, 130.0)];
+        let ch = by_channel(log.iter().map(|s| (s, false)), -6.25e3, 12.5e3);
+        let rising: Vec<bool> = ch.iter().map(|h| h.rising).collect();
+        assert_eq!(rising, [true, false, false]); // sorted by channel: 433.92, 446, 868.3 MHz
+        assert_eq!(ch[0].first_s, 99.0);
     }
 }

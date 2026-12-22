@@ -3156,3 +3156,36 @@ fn ism_protocols_can_be_switched_off() {
     let one_off = format!("Protocols ({} of {n} on)", n - 1);
     assert!(wait_until(&mut h, |h| h.query_by_label_contains(&one_off).is_some()), "not counted out");
 }
+
+/// Share this radio: an rtl_tcp client on the network gets the demo radio's samples, and after
+/// Stop sharing the radio comes back to the window.
+#[test]
+fn sharing_the_radio_over_rtl_tcp() {
+    use egui_kittest::kittest::Queryable;
+    use sdr_plugin_api::DevicePlugin;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📡 Radio").is_some()), "demo did not open");
+    h.get_by_label("📡 Radio").click();
+    run_for(&mut h, 100);
+    assert!(h.query_by_label("📡  Share this radio").is_some(), "no share button");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    h.state_mut().share_radio(port);
+    let info = sdr_core::DeviceInfo { driver: "rtltcp".into(), id: format!("rtltcp://127.0.0.1:{port}"), label: String::new() };
+    let mut dev = (0..100)
+        .find_map(|_| {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            sdr_dev_rtltcp::RtlTcpPlugin.open(&info).ok()
+        })
+        .expect("connect to the shared radio");
+    let mut buf = vec![sdr_core::Complex32::default(); 50_000];
+    dev.read(&mut buf).unwrap();
+    let power = buf.iter().map(|s| s.norm_sqr()).sum::<f32>() / buf.len() as f32;
+    assert!(power > 1e-4, "silent stream: {power}");
+    drop(dev);
+    run_for(&mut h, 100);
+    h.get_by_label("Stop sharing").click();
+    let before = h.state().shown_spectrum().to_vec();
+    assert!(wait_until(&mut h, |h| h.state().shown_spectrum() != before.as_slice()), "the radio did not come back");
+    assert!(h.query_by_label("📡  Share this radio").is_some());
+}
