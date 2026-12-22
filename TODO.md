@@ -10,13 +10,13 @@ Done so far: the receiver, the decoders, sweeps and the Monitor, MCP, the web re
 
 ### Hardware tests (`#[ignore]`)
 Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --nocapture`.
-- [ ] RTL-SDR: `sdr-dev-rtlsdr` `live_dongle_streams_without_drops`; `sdr-app --test end_to_end` `live_rtlsdr_receives_fm_broadcast` (FM antenna; `RUSTSDR_DRIVER=msi2500` or `hackrf` for another radio); `sdr-app --test ui_render` `live_rtlsdr`, `live_diagnose`.
 - [ ] Mini SDR (MSi2500): `sdr-dev-msi2500` `live_dongle_streams`.
 - [ ] RTL-SDR and Mini SDR together: `sdr-app --test end_to_end` `live_two_devices_at_once`.
 - [ ] Any SoapySDR radio (libSoapySDR and its module installed): `sdr-dev-soapy` `live_radio_streams`.
 - [ ] A packets recording: `PACKETS_CU8=<file> cargo test -p sdr-ch-packets -- --ignored recording`.
-- [ ] No radio, but network or a key: `sdr-ai` `live_claude` (`ANTHROPIC_API_KEY`), licences `download_finland`, RadioID `real_download_and_update`, SigID `downloads_latest`, STT model download and `tiny_model_transcribes_speech`, space weather `live_feeds`, macOS Wi-Fi `real_scan`.
-- [ ] Slow or timing only (no radio): FT8/JS8 `sensitivity`, demo `js8_frames`/`ft8_cqs`/`ft4_on_20m`/`glonass_satellites`/`realtime_at_2048k`, `realtime_budget_at_2_4_msps`, WFM `realtime_wfm_stereo_rds_at_2_4_msps`, ATV `bench_realtime`; screenshots in `ui_render` (`RUSTSDR_SHOTS=<dir>`).
+- [ ] No radio, but a key: `sdr-ai` `live_claude` (`ANTHROPIC_API_KEY`).
+- [ ] RDS on air: record a station off-centre and run `sdr-ch-radio` `real_rds_recording` (`RUSTSDR_RDS_CU8`, `RUSTSDR_RDS_OFFSET`, `RUSTSDR_RDS_PS`); then rigctl `p RDS_PS_NAME` with `rustsdr listen --rigctl`. The test RTL-SDR heard no FM stations, only its own 14.4 MHz harmonics.
+- [ ] Screenshots in `ui_render` (`RUSTSDR_SHOTS=<dir>`), looked at by eye.
 
 ### Untested on real hardware
 - [ ] RTL-SDR bias tee switched off at open and on close.
