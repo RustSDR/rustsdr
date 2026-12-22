@@ -449,12 +449,15 @@ impl App {
             sdr_catalog::set_user_folder(dir);
         }
         let files = FileDevices::default();
-        let rig = Rig::new(&files, &cc.egui_ctx);
+        let mut rig = Rig::new(&files, &cc.egui_ctx);
         let (prefs, prefs_error) = if opts.audio {
             Prefs::load()
         } else {
             (Prefs::default(), None)
         };
+        if let Some(m) = &prefs.monitor {
+            rig.sweep.mon = m.clone();
+        }
         let mut app = Self {
             audio_enabled: opts.audio,
             // Not in tests (no sound): they never touch the real settings folder.
@@ -2930,7 +2933,11 @@ impl App {
     }
 
     pub(crate) fn add_rig(&mut self) {
-        self.rigs.push(Some(Rig::new(&self.files, &self.ctx)));
+        let mut rig = Rig::new(&self.files, &self.ctx);
+        if let Some(m) = &self.prefs.monitor {
+            rig.sweep.mon = m.clone();
+        }
+        self.rigs.push(Some(rig));
         self.switch_to(self.rigs.len() - 1);
         self.side_tab = crate::ui::settings::SideTab::Sources;
         self.side_hidden = false;
@@ -3349,6 +3356,8 @@ pub(crate) struct Prefs {
     pub(crate) nmea: crate::ui::nmea::NmeaPrefs,
     /// The Monitor's overnight watch list.
     pub(crate) watch: crate::ui::watch::WatchPrefs,
+    /// The Monitor's band, range and signals that count, as last used.
+    pub(crate) monitor: Option<crate::ui::sweep::Monitor>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -3464,6 +3473,7 @@ impl App {
             return;
         }
         self.prefs.audio_output = self.audio_output.clone();
+        self.prefs.monitor = Some(self.rig.sweep.mon.clone());
         self.prefs.remember(&self.rig);
         for rig in self.rigs.iter().flatten() {
             self.prefs.remember(rig);
@@ -3771,6 +3781,17 @@ fn trash(ui: &mut egui::Ui) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_monitor_settings_survive_a_restart() {
+        let mut p = Prefs::default();
+        let m = crate::ui::sweep::Monitor { band: None, lo: 446e6, hi: 446.2e6, ch_hz: 12.5e3, kind: "Any signal".into() };
+        p.monitor = Some(m.clone());
+        let back: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.monitor, Some(m));
+        // Settings files from before have no monitor: the default band is used.
+        assert_eq!(serde_json::from_str::<Prefs>("{}").unwrap().monitor, None);
+    }
     #[test]
     fn automatic_gain_backs_off_when_clipping_and_creeps_up_with_room() {
         let gains: Vec<f64> = vec![0.0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9, 25.4, 28.0, 29.7, 32.8, 33.8, 36.4, 37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5, 48.0, 49.6];

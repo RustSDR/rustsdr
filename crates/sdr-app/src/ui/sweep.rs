@@ -38,7 +38,7 @@ const SNIPPETS: usize = 8;
 /// channel width, and the kind of signal that counts (by name, from `signal-kinds`). The presets
 /// and kinds are JSON (`config/monitor-bands.json`, `config/signal-kinds.json`, plus your own files
 /// of the same names in the settings folder), read through `sdr_catalog`.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Monitor {
     pub band: Option<String>,
     pub lo: f64,
