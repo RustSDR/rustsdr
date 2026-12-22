@@ -2941,11 +2941,40 @@ fn readings(p: &Value) -> String {
     if v["battery_low"].as_bool() == Some(true) {
         parts.push("battery low".into());
     }
+    // Every other value in words, its unit from the key's suffix ("heart_rate_bpm": 72 → "heart rate 72 bpm").
+    const SHOWN: [&str; 8] = ["pressure_kpa", "pressure_psi_smd3ma4", "pressure_psi_nis315g3", "temperature_c", "humidity", "wind_avg_m_s", "rain_mm", "battery_low"];
+    for (k, x) in v.as_object().into_iter().flatten().filter(|(k, _)| !SHOWN.contains(&k.as_str())) {
+        parts.extend(value_words(k, x));
+    }
     // Z-Wave, meters, Bluetooth, Zigbee: the decoder's own one-line summary.
     if let Some(s) = p["summary"].as_str() {
         parts.push(s.to_string());
     }
     parts.join(" · ")
+}
+
+/// One decoded value in words: a true flag by its name, a number with the unit its key ends in.
+fn value_words(key: &str, x: &Value) -> Option<String> {
+    const UNITS: [(&str, &str); 36] = [
+        ("_ug_m3", "µg/m³"), ("_m_s2", "m/s²"), ("_ms2", "m/s²"), ("_m_s", "m/s"), ("_mm_h", "mm/h"), ("_kpa", "kPa"),
+        ("_hpa", "hPa"), ("_psi", "PSI"), ("_bar", "bar"), ("_kwh", "kWh"), ("_va", "VA"), ("_mv", "mV"), ("_w", "W"),
+        ("_v", "V"), ("_a", "A"), ("_c", "°C"), ("_f", "°F"), ("_pct", "%"), ("_ppm", "ppm"), ("_lux", "lux"),
+        ("_dbm", "dBm"), ("_db", "dB"), ("_hz", "Hz"), ("_bpm", "bpm"), ("_kg", "kg"), ("_g", "g"), ("_l", "L"),
+        ("_s", "s"), ("_min", "min"), ("_km", "km"), ("_cm", "cm"), ("_mm", "mm"), ("_deg", "°"), ("_ohm", "Ω"),
+        ("_m3", "m³"), ("_h", "h"),
+    ];
+    let (name, unit) = UNITS.iter().find_map(|(s, u)| key.strip_suffix(s).map(|n| (n, *u))).unwrap_or((key, ""));
+    let name = name.replace('_', " ");
+    let unit = if unit.is_empty() || unit == "%" || unit.starts_with('°') { unit.to_string() } else { format!(" {unit}") };
+    match x {
+        Value::Bool(true) => Some(name),
+        Value::Number(n) => {
+            let t = format!("{:.2}", n.as_f64()?);
+            Some(format!("{name} {}{unit}", t.trim_end_matches('0').trim_end_matches('.')))
+        }
+        Value::String(t) if !t.is_empty() => Some(format!("{name} {t}")),
+        _ => None,
+    }
 }
 
 /// An APRS weather report ("25.0 °C · 50 % · 990.0 hPa · wind 220° 1.8 m/s") or telemetry report
@@ -3162,6 +3191,16 @@ mod tests {
         }
         assert!(super::rate_beside_spike(2e6) > 4e6 && super::rate_beside_spike(2e6) <= 8e6);
         assert!(super::beside_spike("dect", "3") && !super::beside_spike("dect", "band") && super::beside_spike("gnss", ""));
+    }
+
+    #[test]
+    fn every_value_in_words() {
+        let p = serde_json::json!({ "values": { "heart_rate_bpm": 72, "weight_kg": 71.35, "temperature_c": 21.0, "open": true, "moving": false, "mode": "eco", "co2_ppm": 640, "battery_pct": 80 } });
+        let r = super::readings(&p);
+        for part in ["21.0 °C", "heart rate 72 bpm", "weight 71.35 kg", "open", "mode eco", "co2 640 ppm", "battery 80%"] {
+            assert!(r.contains(part), "{part} in {r}");
+        }
+        assert!(!r.contains("moving") && !r.contains("temperature"), "{r}");
     }
 
     #[test]
