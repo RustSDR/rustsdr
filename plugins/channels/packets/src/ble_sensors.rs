@@ -56,6 +56,7 @@ pub fn decode(
     DECODERS
         .iter()
         .chain(crate::ble_sensors_b::DECODERS_B)
+        .chain(crate::ble_sensors_c::DECODERS_C)
         .find_map(|d| d(&a))
 }
 
