@@ -207,7 +207,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 ### Work done more often than needed (from the CPU audit), worst first
 
 Signal path, per sample or block:
-- [ ] GNSS acquisition: 21 Doppler bins × 10 periods of FFT pairs every 10 ms; cache `conj(FFT(code))` per PRN, shift bins for Doppler instead of re-mixing, and slow the sweep once satellites are tracked (`gnss/src/acquire.rs`).
+- [ ] GNSS acquisition still runs every 10 ms once satellites are tracked; slow the sweep then (`gnss`).
 - [ ] Channels at the same offset each mix and decimate the full-rate block (radio + decoder + analyser on one VFO): mix once per offset and decimate once per (offset, factor) in `Session::pump`.
 
 ### Debt: `shortcut:` comments (168 in code)

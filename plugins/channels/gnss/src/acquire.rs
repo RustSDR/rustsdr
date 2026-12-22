@@ -44,17 +44,39 @@ pub fn acquire(iq: &[Complex32], fs: f64, code: &Code, doppler_hz: f64, bin_hz: 
 
     let bins = (2.0 * doppler_hz / bin_hz).round() as i32 + 1;
     let blocks = &iq[..(iq.len() / n).min(10) * n];
-    let mut best: Option<(i32, Acquisition)> = None;
-    let mut best_power = 0.0f32;
-    for b in 0..bins {
+    // Mixing down by a whole number of FFT bins (fs / n) is a circular shift of the spectrum, so each
+    // block is transformed once per remainder (two for half-bin steps), not once per Doppler bin.
+    // Bins are taken grouped by remainder, so one set of block spectra is held at a time.
+    let df = fs / n as f64;
+    let split = |b: i32| {
         let fd = -doppler_hz + b as f64 * bin_hz;
+        let m = (fd / df).floor();
+        (fd, m as i64, fd - m * df)
+    };
+    let mut order: Vec<i32> = (0..bins).collect();
+    order.sort_by(|a, b| split(*a).2.total_cmp(&split(*b).2));
+    // Per bin: (Doppler, peak index, peak, second peak, mean power).
+    type Bin = (f64, usize, f32, f32, f32);
+    let mut found: Vec<Option<Bin>> = vec![None; bins as usize];
+    let mut spectra: Option<(f64, Vec<Vec<Complex32>>)> = None;
+    let mut x = vec![Complex32::default(); n];
+    for b in order {
+        let (fd, m, r) = split(b);
+        if spectra.as_ref().is_none_or(|s| (s.0 - r).abs() > 1e-6) {
+            let all = blocks
+                .chunks_exact(n)
+                .map(|block| {
+                    let mut x: Vec<Complex32> = mix(block, r, fs).collect();
+                    fwd.process(&mut x);
+                    x
+                })
+                .collect();
+            spectra = Some((r, all));
+        }
         let mut p = vec![0.0f32; n];
-        for block in blocks.chunks_exact(n) {
-            // Mix to baseband with the carrier replica, then FFT.
-            let mut x: Vec<Complex32> = mix(block, fd, fs).collect();
-            fwd.process(&mut x);
-            for (xi, ci) in x.iter_mut().zip(&code_f) {
-                *xi *= *ci;
+        for spectrum in &spectra.as_ref().expect("made above").1 {
+            for (k, (xi, ci)) in x.iter_mut().zip(&code_f).enumerate() {
+                *xi = spectrum[(k as i64 + m).rem_euclid(n as i64) as usize] * ci;
             }
             inv.process(&mut x);
             for (pi, xi) in p.iter_mut().zip(&x) {
@@ -62,13 +84,19 @@ pub fn acquire(iq: &[Complex32], fs: f64, code: &Code, doppler_hz: f64, bin_hz: 
             }
         }
         let (peak_idx, peak) = p.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        let (second, mean) = second_peak(&p, peak_idx, n);
+        found[b as usize] = Some((fd, peak_idx, peak, second, mean));
+    }
+    // The strongest bin, the first of equals as the bins go up.
+    let mut best: Option<(i32, Acquisition)> = None;
+    let mut best_power = 0.0f32;
+    for (b, &(fd, peak_idx, peak, second, mean)) in found.iter().enumerate().filter_map(|(b, f)| Some((b, f.as_ref()?))) {
         if peak > best_power {
             best_power = peak;
-            let (second, mean) = second_peak(&p, peak_idx, n);
             let noise = mean.max(1e-20);
             let cn0 = 10.0 * ((peak / noise - 1.0).max(1e-6) / code.period_s() as f32).log10();
             let a = Acquisition { code_phase: peak_idx as f64, doppler: fd, metric: peak / second.max(1e-20), cn0 };
-            best = Some((b, a));
+            best = Some((b as i32, a));
         }
     }
     let (b, mut a) = best?;
@@ -142,12 +170,15 @@ mod tests {
         let true_doppler = 1500.0;
         // Ten code periods of a clean, offset, Doppler-shifted signal with light noise.
         let iq = synth::signal(&code, fs, 10, true_phase, true_doppler, 1.0, &[], 0.1, 1);
-        let a = acquire(&iq, fs, &code, 5000.0, 500.0).expect("a peak");
-        assert!(a.metric > 2.5, "metric {}", a.metric);
-        let phase_err = (a.code_phase - true_phase as f64).abs();
-        assert!(phase_err < 2.0 || phase_err > code.replica(fs).len() as f64 - 2.0, "phase {} vs {true_phase}", a.code_phase);
-        assert!((a.doppler - true_doppler).abs() <= 500.0, "doppler {}", a.doppler);
-        assert!(a.cn0 > 35.0, "cn0 {}", a.cn0);
+        // Half-bin steps (two spectrum sets) and 333 Hz steps (many: each its own mixing).
+        for step in [500.0, 333.0] {
+            let a = acquire(&iq, fs, &code, 5000.0, step).expect("a peak");
+            assert!(a.metric > 2.5, "metric {}", a.metric);
+            let phase_err = (a.code_phase - true_phase as f64).abs();
+            assert!(phase_err < 2.0 || phase_err > code.replica(fs).len() as f64 - 2.0, "phase {} vs {true_phase}", a.code_phase);
+            assert!((a.doppler - true_doppler).abs() <= step, "doppler {} with {step} Hz bins", a.doppler);
+            assert!(a.cn0 > 35.0, "cn0 {}", a.cn0);
+        }
     }
 
     #[test]
