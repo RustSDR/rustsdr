@@ -400,6 +400,8 @@ pub struct RdsDecoder {
     rt_plus_group: Option<u16>,
     /// RadioText+ item toggle and item-running bits.
     rt_plus_item: Option<(bool, bool)>,
+    /// The PI of the last group, so a station is only taken once two groups in a row agree.
+    last_pi: Option<u16>,
 }
 
 impl RdsDecoder {
@@ -513,7 +515,17 @@ impl RdsDecoder {
         let [a, b, c, d] = self.group;
         let ch = &mut self.changed;
         let st = &mut self.state;
-        if let Some(pi) = a.or(c.filter(|_| self.c_prime)) {
+        // Noise passes the block check now and then: a group counts only when its PI is the one the
+        // group before it carried (or, without a PI block, once a station is known).
+        let pi = a.or(c.filter(|_| self.c_prime));
+        let confirmed = match pi {
+            Some(pi) => self.last_pi.replace(pi) == Some(pi),
+            None => st.pi.is_some(),
+        };
+        if !confirmed {
+            return;
+        }
+        if let Some(pi) = pi {
             Self::set(&mut st.pi, Some(pi), ch);
         }
         let Some(b) = b else { return };
@@ -968,10 +980,29 @@ pub(crate) mod tests {
     /// Groups from redsea's `test/components-hex.cc` (real stations), checked against the values
     /// redsea's JSON gives for them.
     #[rustfmt::skip]
+    #[test]
+    fn noise_names_no_station() {
+        // Minutes of random bits: blocks pass the check by chance, but no two groups agree on a PI.
+        let mut dec = RdsDecoder::new();
+        let mut x = 0x1234_5678u32;
+        for _ in 0..1187 * 600 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            dec.push_bit(x & 1 == 1);
+        }
+        assert_eq!(dec.state.pi, None);
+        assert!(!dec.take_changed());
+    }
+
     mod redsea {
         use super::super::*;
 
+        /// The vectors are slices of a running station: the group before the first carried its PI.
         fn feed(dec: &mut RdsDecoder, groups: &[u64]) {
+            if let Some(&g) = groups.first() {
+                dec.last_pi.get_or_insert((g >> 48) as u16);
+            }
             for &g in groups {
                 dec.group = [3, 2, 1, 0].map(|k| Some((g >> (16 * k)) as u16));
                 dec.c_prime = false;

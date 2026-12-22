@@ -952,6 +952,37 @@ mod tests {
         move |t| iq[((t * RATE).round() as usize).min(iq.len() - 1)]
     }
 
+    /// A real FM station: `RUSTSDR_RDS_CU8=<file.cu8>` recorded at 1.024 MS/s with the station
+    /// `RUSTSDR_RDS_OFFSET` Hz from the centre (a real station: the RTL-SDR's own 14.4 MHz harmonics,
+    /// such as 100.8 MHz, look like strong unmodulated carriers); `RUSTSDR_RDS_PS`, if set, is its programme service name.
+    #[test]
+    #[ignore]
+    fn real_rds_recording() {
+        let path = std::env::var("RUSTSDR_RDS_CU8").expect("RUSTSDR_RDS_CU8");
+        let off: f64 = std::env::var("RUSTSDR_RDS_OFFSET").map_or(0.0, |v| v.parse().unwrap());
+        let raw = std::fs::read(path).unwrap();
+        let fs = 1_024_000.0;
+        let mut iq = sdr_dsp::Nco::new(off, fs);
+        let mut x: Vec<Complex32> = raw.chunks(2).map(|c| Complex32::new(c[0] as f32 - 127.5, c[1] as f32 - 127.5) / 128.0).collect();
+        iq.mix(&mut x);
+        let mut narrow = Vec::new();
+        sdr_dsp::Decimator::new(4).process(&x, &mut narrow);
+        let mut ch = RadioPlugin.create(serde_json::json!({ "mode": "Wfm", "bandwidth_hz": 200_000.0 }), fs / 4.0).unwrap();
+        let mut events = Vec::new();
+        for c in narrow.chunks(4096) {
+            let mut out = ChannelOutput::default();
+            ch.process(c, &mut out);
+            events.extend(out.events.into_iter().filter(|e| e.kind == "rds"));
+        }
+        let last = events.last().map(|e| e.payload.clone()).unwrap_or_default();
+        eprintln!("{} RDS updates; last {last}", events.len());
+        let ps = last["ps"].as_str().unwrap_or("").trim().to_string();
+        match std::env::var("RUSTSDR_RDS_PS") {
+            Ok(want) => assert_eq!(ps, want.trim()),
+            Err(_) => assert!(!ps.is_empty(), "no programme service name"),
+        }
+    }
+
     #[test]
     fn wfm_decodes_stereo_and_rds() {
         let (l, r, events) = run_with(
