@@ -10,6 +10,9 @@ pub struct Resampler {
     pos: f64,
     half: usize,
     table: Vec<f32>,
+    /// Polyphase bank: the 2·half taps for each fraction p / TABLE_RES, p = 0..=TABLE_RES. An output
+    /// between two phases blends theirs, which is the table interpolation done per tap.
+    bank: Vec<f32>,
     history: Vec<f32>,
 }
 
@@ -28,7 +31,13 @@ impl Resampler {
                 (sinc * blackman) as f32
             })
             .collect();
-        Self { step, pos: half as f64, half, table, history: vec![0.0; half] }
+        let mut r = Self { step, pos: half as f64, half, table, bank: Vec::new(), history: vec![0.0; half] };
+        let h = half as isize;
+        r.bank = (0..=TABLE_RES)
+            .flat_map(|p| ((1 - h)..=h).map(move |j| (p, j)))
+            .map(|(p, j)| r.kernel(j as f64 - p as f64 / TABLE_RES as f64))
+            .collect();
+        r
     }
 
     fn kernel(&self, x: f64) -> f32 {
@@ -44,15 +53,14 @@ impl Resampler {
     /// Appends resampled output to `out`.
     pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
         self.history.extend_from_slice(input);
-        let half = self.half as isize;
+        let taps = 2 * self.half;
         while self.pos as usize + self.half < self.history.len() {
-            let center = self.pos.floor() as isize;
-            let frac = self.pos - center as f64;
-            let mut acc = 0.0;
-            for j in (1 - half)..=half {
-                acc += self.history[(center + j) as usize] * self.kernel(j as f64 - frac);
-            }
-            out.push(acc);
+            let center = self.pos.floor() as usize;
+            let t = (self.pos - center as f64) * TABLE_RES as f64;
+            let (p, f) = (t as usize, (t - t.floor()) as f32);
+            let x = &self.history[center + 1 - self.half..][..taps];
+            let dot = |p: usize| x.iter().zip(&self.bank[p * taps..][..taps]).map(|(a, b)| a * b).sum::<f32>();
+            out.push(if f == 0.0 { dot(p) } else { dot(p) * (1.0 - f) + dot(p + 1) * f });
             self.pos += self.step;
         }
         // Keep `half` samples before the next position for the left side of the kernel.
@@ -86,6 +94,25 @@ mod tests {
             // Compare against an ideal 1 kHz sine at the output rate, skipping the filter delay.
             let rms_out = rms(&out[1000..]);
             assert!((rms_out - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.02, "{inr}->{outr}: rms {rms_out}");
+        }
+    }
+
+    /// The bank gives what the kernel gives evaluated tap by tap.
+    #[test]
+    fn polyphase_bank_matches_the_kernel() {
+        let input: Vec<f32> = (0..5000).map(|i| ((i * 7919 % 1000) as f32 / 500.0) - 1.0).collect();
+        let mut r = Resampler::new(44_100.0, 48_000.0);
+        let mut out = Vec::new();
+        r.process(&input, &mut out);
+        let r = Resampler::new(44_100.0, 48_000.0);
+        let mut padded = vec![0.0; r.half];
+        padded.extend_from_slice(&input);
+        let half = r.half as isize;
+        for (k, &got) in out.iter().enumerate() {
+            let pos = r.half as f64 + k as f64 * r.step;
+            let (center, frac) = (pos.floor() as isize, pos.fract());
+            let want: f32 = ((1 - half)..=half).map(|j| padded[(center + j) as usize] * r.kernel(j as f64 - frac)).sum();
+            assert!((got - want).abs() < 1e-4, "{k}: {got} vs {want}");
         }
     }
 
