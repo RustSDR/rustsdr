@@ -185,7 +185,6 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Windows code signing (SmartScreen warning); Windows packaging not yet verified.
 - [ ] Linux packages: AppImage or .deb with the udev rule; Snap/Flatpak.
 - [ ] Prebuilt packages and nightly builds; a Pi package for the desktop app; a Docker image.
-- [ ] CHANGELOG.md.
 - [ ] Dependency majors to upgrade later: see `cargo outdated`.
 - [ ] Ports: Android (SDR++, SDRangel), BSD (SDR++).
 
