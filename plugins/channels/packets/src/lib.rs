@@ -20,6 +20,7 @@
 
 pub mod ble;
 pub mod ble_sensors;
+mod ble_sensors_b;
 pub mod phy;
 pub mod wmbus;
 pub mod zigbee;

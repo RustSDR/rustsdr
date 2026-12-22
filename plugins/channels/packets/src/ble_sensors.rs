@@ -53,7 +53,10 @@ pub fn decode(
         mfg: manufacturer,
         name,
     };
-    DECODERS.iter().find_map(|d| d(&a))
+    DECODERS
+        .iter()
+        .chain(crate::ble_sensors_b::DECODERS_B)
+        .find_map(|d| d(&a))
 }
 
 fn u16le(s: &[u8], i: usize) -> Option<u16> {
