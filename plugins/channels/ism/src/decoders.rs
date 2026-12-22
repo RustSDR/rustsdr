@@ -243,7 +243,7 @@ fn enabled(x: &Proto, disabled: &[String]) -> bool {
 
 /// These protocols, the weather sensors, then the tyre sensors.
 fn all() -> impl Iterator<Item = &'static Proto> {
-    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS).chain(crate::weather_b::PROTOCOLS).chain(crate::heating::PROTOCOLS).chain(crate::energy::PROTOCOLS).chain(crate::weather_c::PROTOCOLS).chain(crate::sensors::PROTOCOLS).chain(crate::meters::PROTOCOLS).chain(crate::remotes_b::PROTOCOLS).chain(crate::weather_d::PROTOCOLS).chain(crate::sensors_b::PROTOCOLS)
+    PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS).chain(crate::remotes::PROTOCOLS).chain(crate::weather_a::PROTOCOLS).chain(crate::weather_fsk::PROTOCOLS).chain(crate::blinds::PROTOCOLS).chain(crate::alarms::PROTOCOLS).chain(crate::weather_b::PROTOCOLS).chain(crate::heating::PROTOCOLS).chain(crate::energy::PROTOCOLS).chain(crate::weather_c::PROTOCOLS).chain(crate::sensors::PROTOCOLS).chain(crate::meters::PROTOCOLS).chain(crate::remotes_b::PROTOCOLS).chain(crate::weather_d::PROTOCOLS).chain(crate::sensors_b::PROTOCOLS).chain(crate::carkeys::PROTOCOLS)
 }
 
 /// Every protocol name `protocols_disabled` can hold, in routing order.
@@ -704,12 +704,17 @@ fn keeloq(p: &[u32]) -> Option<Decoded> {
         }
         bits.push(one);
     }
-    let v = bits.iter().take(64).enumerate().fold(0u64, |v, (k, &b)| v | (b as u64) << k);
     let model = match bits.len() {
         67 if hcs_crc(&bits[..65]) == [bits[65], bits[66]] => "HCS361/362",
         66 | 67 => "HCS200/300/301",
         _ => return None,
     };
+    Some(keeloq_fixed(&bits, model))
+}
+
+/// The fixed part of a KeeLoq frame (`bits` LSB first, at least 66, checked by the caller).
+pub(crate) fn keeloq_fixed(bits: &[bool], model: &'static str) -> Decoded {
+    let v = bits.iter().take(64).enumerate().fold(0u64, |v, (k, &b)| v | (b as u64) << k);
     let serial = (v >> 32) & 0x0FFF_FFFF;
     // Bits 60–63 are S3, S0, S1, S2: as the button number S3 S2 S1 S0.
     let (s3, s0, s1, s2) = (v >> 60 & 1, v >> 61 & 1, v >> 62 & 1, v >> 63 & 1);
@@ -722,11 +727,11 @@ fn keeloq(p: &[u32]) -> Option<Decoded> {
         d = d.value("repeat", json!(bits[65]));
     }
     // All four buttons at once puts the remote in learn mode.
-    Some(if button == 0xF { d.cmd("learn") } else { d })
+    if button == 0xF { d.cmd("learn") } else { d }
 }
 
 /// The HCS361/362 2-bit CRC over the first 65 bits, as [CRC0, CRC1].
-fn hcs_crc(bits: &[bool]) -> [bool; 2] {
+pub(crate) fn hcs_crc(bits: &[bool]) -> [bool; 2] {
     let (mut c0, mut c1) = (false, false);
     for &d in bits {
         (c0, c1) = (c0 ^ d ^ c1, c0 ^ d);

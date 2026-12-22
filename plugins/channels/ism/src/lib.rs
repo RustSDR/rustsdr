@@ -4,7 +4,7 @@
 //! protocol decoders ([`decoders`]) → repeat suppression → events:
 //! - `ism`: `{protocol, id, channel, cmd, values: {temperature_c, humidity, battery_low, …},
 //!   rssi_db, repeats, freq_hz}`. Tyre sensors ([`tpms`], protocol `tpms_…`, values
-//!   `{pressure_kpa, temperature_c, …}`) carry a per-receiver keyed hash as `id` and no `pulses_us`. Repeats of the same decode within 500 ms are folded into one event,
+//!   `{pressure_kpa, temperature_c, …}`) carry a per-receiver keyed hash as `id` and no `pulses_us`; car keys ([`carkeys`], `keeloq`) carry no `pulses_us` either. Repeats of the same decode within 500 ms are folded into one event,
 //!   sent once the repeats stop. `freq_hz` is the carrier offset from the channel centre.
 //! - `ism_raw` (if `raw_events`): `{pulses_us, guess: [{protocol, score}], rssi_db, freq_hz, fsk,
 //!   frame}` for bursts no decoder accepted; `frame` ([`fsk::Frame`]) for FSK bursts with a bit
@@ -12,6 +12,7 @@
 
 pub mod alarms;
 pub mod blinds;
+pub mod carkeys;
 pub mod decoders;
 pub mod energy;
 pub mod frontend;
@@ -184,8 +185,8 @@ impl Ism {
             rssi_db: b.rssi_db,
             repeats: 1,
             freq_hz: b.freq_hz,
-            // A tyre sensor's ID can be rebuilt from its pulses.
-            pulses_us: if d.protocol.starts_with("tpms_") { Vec::new() } else { b.pulses.iter().take(2000).copied().collect() },
+            // A tyre sensor's ID can be rebuilt from its pulses, a car key's rolling code read from them.
+            pulses_us: if d.protocol.starts_with("tpms_") || carkeys::rolling(d.protocol) { Vec::new() } else { b.pulses.iter().take(2000).copied().collect() },
             fsk: b.fsk,
         };
         self.pending.push(Pending {
