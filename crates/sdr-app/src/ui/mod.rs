@@ -22,6 +22,7 @@ pub mod flow;
 pub mod fpv;
 pub mod freq;
 pub mod gsm;
+pub mod ism_protocols;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod licences;
 #[cfg(not(target_arch = "wasm32"))]

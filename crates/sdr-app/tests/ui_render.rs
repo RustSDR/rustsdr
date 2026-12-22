@@ -3116,3 +3116,26 @@ fn rigctl_starts_and_stops_recordings() {
     }
     _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The 433/868 card lists the ISM protocols; one switched off is counted out.
+#[test]
+fn ism_protocols_can_be_switched_off() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 5200.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start 433 / 868 MHz devices").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start 433 / 868 MHz devices").click();
+    let n = sdr_ch_ism::decoders::names().count();
+    let all_on = format!("Protocols ({n} of {n} on)");
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains(&all_on).is_some()), "no protocol list");
+    h.get_by_label_contains(&all_on).click();
+    run_for(&mut h, 300);
+    h.get_by_label("newkaku").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("newkaku").click();
+    let one_off = format!("Protocols ({} of {n} on)", n - 1);
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains(&one_off).is_some()), "not counted out");
+}

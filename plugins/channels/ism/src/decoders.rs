@@ -271,6 +271,11 @@ fn all() -> impl Iterator<Item = &'static Proto> {
     PROTOCOLS.iter().chain(weather::PROTOCOLS).chain(tpms::PROTOCOLS)
 }
 
+/// Every protocol name `protocols_disabled` can hold, in routing order.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    all().map(|x| x.name)
+}
+
 /// Pulse-count gate → sync hint → decoders in priority order; the first accepted decode wins.
 /// `key` hashes tyre-sensor IDs (see [`tpms`]): use one per receiver.
 pub fn route(p: &[u32], disabled: &[String], key: &tpms::Key) -> Option<Decoded> {

@@ -806,6 +806,10 @@ impl App {
             s["meshcore_keys"] = json!(self.mesh_keys("meshcore"));
             s["rf_hz"] = json!(hz);
             s
+        } else if id == "ism" {
+            let mut s = settings;
+            s["protocols_disabled"] = json!(self.prefs.ism_off);
+            s
         } else {
             settings
         };
@@ -1729,6 +1733,7 @@ impl App {
             ui.add_space(6.0);
         }
         if d.id == "ism" {
+            self.ism_protocols_card(ui);
             self.presence_card(ui);
             ui.add_space(6.0);
         }

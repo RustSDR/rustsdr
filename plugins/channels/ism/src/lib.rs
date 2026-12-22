@@ -211,9 +211,14 @@ impl RxChannel for Ism {
         serde_json::to_value(&self.settings).unwrap()
     }
 
+    /// Keys left out keep their value, so the app can send only `protocols_disabled`.
     fn set_settings(&mut self, v: Value) -> Result<()> {
+        let mut all = self.settings();
+        if let (Some(o), Value::Object(new)) = (all.as_object_mut(), v) {
+            o.extend(new);
+        }
         let s: Settings =
-            serde_json::from_value(v).map_err(|e| Error::InvalidArgument(e.to_string()))?;
+            serde_json::from_value(all).map_err(|e| Error::InvalidArgument(e.to_string()))?;
         if (s.min_pulse_us, s.max_gap_us) != (self.settings.min_pulse_us, self.settings.max_gap_us)
         {
             self.fe = FrontEnd::new(self.rate, s.min_pulse_us, s.max_gap_us);
@@ -537,5 +542,14 @@ mod tests {
     #[test]
     fn conformance() {
         sdr_plugin_api::test_rx_channel(&IsmPlugin);
+    }
+
+    #[test]
+    fn switching_protocols_off_keeps_the_other_settings() {
+        let mut ch = IsmPlugin.create(serde_json::json!({ "min_pulse_us": 40 }), 1e6).unwrap();
+        ch.set_settings(serde_json::json!({ "protocols_disabled": ["newkaku"] })).unwrap();
+        let s = ch.settings();
+        assert_eq!((s["min_pulse_us"].as_u64(), &s["protocols_disabled"]), (Some(40), &serde_json::json!(["newkaku"])));
+        assert!(decoders::names().any(|n| n == "newkaku") && decoders::names().count() > 50);
     }
 }

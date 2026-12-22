@@ -3358,6 +3358,8 @@ pub(crate) struct Prefs {
     pub(crate) watch: crate::ui::watch::WatchPrefs,
     /// The Monitor's band, range and signals that count, as last used.
     pub(crate) monitor: Option<crate::ui::sweep::Monitor>,
+    /// ISM protocols switched off (names from `sdr_ch_ism::decoders::names`).
+    pub(crate) ism_off: Vec<String>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
