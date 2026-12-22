@@ -19,6 +19,7 @@ pub mod selcall;
 pub mod spectrum;
 pub mod stereo;
 pub mod sync;
+pub mod text;
 pub mod tone;
 pub mod viterbi;
 

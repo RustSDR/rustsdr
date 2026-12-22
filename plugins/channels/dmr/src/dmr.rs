@@ -203,8 +203,11 @@ pub fn text_of(dd: u8, b: &[u8]) -> Option<String> {
     };
     let s = match dd {
         2 => b.iter().map(|&c| (c & 0x7F) as char).collect(),
-        // shortcut: every ISO-8859 part is read as Latin-1; map parts 2..16 if needed.
-        3..=0x11 => b.iter().map(|&c| c as char).collect(),
+        // ISO 8859 parts 1–11, then 13–16 (there is no part 12); part 16 is read as Latin-1.
+        3..=0x11 => {
+            let part = if dd <= 0x0D { dd - 2 } else { dd - 1 } as usize;
+            b.iter().filter_map(|&c| sdr_dsp::text::iso8859(part, c)).collect()
+        }
         0x12 => String::from_utf8_lossy(b).into_owned(),
         0x13 if b.starts_with(&[0xFF, 0xFE]) => utf16(false),
         0x13 | 0x14 => utf16(true),
@@ -1408,5 +1411,9 @@ mod tests {
         assert_eq!(text_of(0x14, &[0, b'H', 0, b'i', 0, 0]).unwrap(), "Hi");
         assert_eq!(text_of(0x15, &[b'H', 0, 0xE6, 0]).unwrap(), "Hæ");
         assert_eq!(text_of(3, b"K\xF8b\0").unwrap(), "Køb");
+        // ISO 8859-2 (DD 4), -5 (DD 7, Cyrillic) and -15 (DD 0x10, after the missing part 12).
+        assert_eq!(text_of(4, b"\xA3\xF3d\xBC").unwrap(), "Łódź");
+        assert_eq!(text_of(7, b"\xBC\xD8\xE0").unwrap(), "Мир");
+        assert_eq!(text_of(0x10, b"5\xA4").unwrap(), "5€");
     }
 }

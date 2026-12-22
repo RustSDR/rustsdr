@@ -72,7 +72,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Bring the survey up to date: mark the rows of § What to do first that are done (LoRa APRS, PSK31, HFDL, cubesats, COSPAS-SARSAT, ADS-B Comm-B, AIS types, FLEX, ISM weather sensors, RDS); note that DAB-Radio has real raw IQ recordings; redo the web searches that failed for APRS and Identify/analysis.
 - [ ] Missing decoders from the survey: LTE MIB (the cell search already gives the PCI), COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings), RDS TMC traffic messages (redsea; the location tables are third-party data, download only).
 - [ ] RDS: check the Nigeria country entry against the standard's table (it was written from memory).
-- [ ] DMR text: reuse the DVB-T ISO 8859 character tables.
 - [ ] Decoder start: BLE, Zigbee, DECT and GNSS can land on the radio's centre spike when it retunes; a high sample rate left by an earlier decoder (20 MS/s after ATV) still works but costs CPU, so restore a lower one.
 - [ ] YSF data and GPS frames.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
@@ -191,9 +190,9 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL and aero so far. Wire up the openly licensed recordings listed in testdata/README.md (STD-C, VDL2, DSC, SARSAT, ISM, APT, DAB); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (166 in code)
+### Debt: `shortcut:` comments (165 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
-- [ ] `plugins/channels/dmr` (digital voice and trunking): 26, many `[U]` vendor layouts to check against real captures.
+- [ ] `plugins/channels/dmr` (digital voice and trunking): 25, many `[U]` vendor layouts to check against real captures.
 - [ ] `crates/sdr-app` (UI): 23.
 - [ ] `plugins/channels/tetra`: 6 (ETSI clauses still to confirm).
 - [ ] `crates/sdr-session`: 10.
