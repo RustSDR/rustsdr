@@ -186,10 +186,10 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL and aero so far. Wire up the openly licensed recordings listed in testdata/README.md (STD-C, VDL2, DSC, SARSAT, ISM, APT, DAB); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (164 in code)
+### Debt: `shortcut:` comments (165 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 25, many `[U]` vendor layouts to check against real captures.
-- [ ] `crates/sdr-app` (UI): 22.
+- [ ] `crates/sdr-app` (UI): 23.
 - [ ] `plugins/channels/tetra`: 6 (ETSI clauses still to confirm).
 - [ ] `crates/sdr-session`: 10.
 - [ ] `plugins/channels/gnss`: 6.
