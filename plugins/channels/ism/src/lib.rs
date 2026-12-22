@@ -18,6 +18,7 @@ pub mod frontend;
 pub mod fsk;
 pub mod heating;
 pub mod remotes;
+pub mod sensors;
 pub mod tpms;
 pub mod weather;
 pub mod weather_a;
