@@ -19,6 +19,7 @@ pub mod fsk;
 pub mod heating;
 pub mod meters;
 pub mod remotes;
+pub mod remotes_b;
 pub mod sensors;
 pub mod tpms;
 pub mod weather;

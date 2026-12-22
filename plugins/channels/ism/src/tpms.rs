@@ -56,6 +56,7 @@ pub static PROTOCOLS: &[Proto] = &[
     p("tpms_tyreguard400", MID, None, Any, Some(tyreguard400)),
     p("tpms_smartire", MID, None, Any, Some(smartire)),
     p("tpms_sefis_m3", MC, None, Pwm(52, 104), Some(sefis_m3)),
+    p("tpms_schrader_motorcycle", MID, None, Any, Some(schrader_motorcycle)),
     // XOR / sum.
     p("tpms_citroen", MC, None, Pwm(52, 104), Some(citroen)),
     p("tpms_renault_0435r", MC, None, Pwm(52, 104), Some(renault_0435r)),
@@ -71,6 +72,7 @@ pub static PROTOCOLS: &[Proto] = &[
     p("tpms_schrader_mrxbc5a4", SHORT, None, Any, Some(schrader_mrxbc5a4)),
     p("tpms_gear_hive", MID, None, Any, Some(gear_hive)),
     p("tpms_jansite_ty588", MC, None, Pwm(51, 102), Some(jansite_ty588)),
+    p("tpms_jansite_ty468", MID, None, Pwm(50, 100), Some(jansite_ty468)),
     // Identify only.
     p("tpms_jansite", MC, None, Pwm(52, 104), None),
     p("tpms_imars", MID, None, Pwm(50, 100), None),
@@ -658,6 +660,36 @@ fn jansite_ty588(p: &[u32]) -> Option<Decoded> {
     Some(tpms("tpms_jansite_ty588", String::new(), Some(kpa), Some(t)))
 }
 
+/// Schrader motorcycle sensors (RDC3, BMW bikes): OOK zero-bit Manchester, T 122 µs, `0` and twelve
+/// 1s, then 6 fixed bits, ID 24, pressure 10 × 0.5 kPa, temperature − 50, CRC-8(0x07, 0xE0) residual 0.
+fn schrader_motorcycle(p: &[u32]) -> Option<Decoded> {
+    let f = zb(p, 122.0)?;
+    let at = f.windows(13).position(|w| w == bits_of(0x0FFF, 13))? + 13;
+    let b = bytes(f.get(at..at + 56)?);
+    if crc8(&b, 0x07, 0xE0) != 0 || b[..6] == [0; 6] {
+        return None;
+    }
+    let sensor = ((b[0] as u32 & 3) << 22) | ((b[1] as u32) << 14) | ((b[2] as u32) << 6) | (b[3] >> 2) as u32;
+    let kpa = (((b[3] as u16 & 3) << 8) | b[4] as u16) as f64 * 0.5;
+    Some(tpms("tpms_schrader_motorcycle", sensor.to_string(), Some(kpa), Some(b[5] as f64 - 50.0)))
+}
+
+/// Jansite TY-468-EU2 / KKMOON: OOK, T 50 µs, MC-A after 0xAAAAAAAA, 8 bytes: b7 = b0, equal low
+/// nibbles in b0/b1, b3 + b4 a per-unit constant (0xFB or 0x64, each with its own temperature and
+/// pressure offsets). No stable ID: `id` stays empty.
+fn jansite_ty468(p: &[u32]) -> Option<Decoded> {
+    let fr = frames(p, 50.0, false, &bits_of(0xAAAA_AAAA, 32), 0, Code::A);
+    let offsets = |b: &[u8]| match b[3].wrapping_add(b[4]) {
+        0xFB => Some((224.0, 273.0)),
+        0x64 => Some((153.0, 201.0)),
+        _ => None,
+    };
+    let b = first(fr, 0..64, |b| b[7] == b[0] && b[0] & 15 == b[1] & 15 && offsets(b).is_some())?;
+    let (t0, p0) = offsets(&b)?;
+    let t = t0 - b[2].wrapping_add(b[5]) as f64;
+    Some(tpms("tpms_jansite_ty468", String::new(), Some((p0 - b[5].wrapping_add(b[6]) as f64) * 2.5), Some(t)))
+}
+
 /// Line bits and pulse trains of TPMS frames, for tests and the demo radio.
 pub mod synth {
     use super::*;
@@ -922,6 +954,30 @@ mod tests {
         assert_eq!(st["battery_mv"].as_i64(), Some(2480));
         let e = dec(30); // EezTire
         assert_eq!(e["fast_leak"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn motorcycle_and_ty468() {
+        let key = Key::new();
+        let n = |x: u64, k: usize| bits_of(x, k);
+        // Schrader motorcycle: the reference row fd420b3ddc5352.
+        let moto = v("tpms_schrader_motorcycle", 122, vec![], &[n(0x0FFF, 13), bits(&hex("fd420b3ddc5352"))].concat(), Code::A, "5276367", Some(238.0), Some(33.0));
+        // TY468, unit 0xFB: 20 °C, 230 kPa.
+        let ty = v("tpms_jansite_ty468", 50, n(0xAAAA_AAAA, 32), &bits(&hex("471768807b645147")), Code::A, "", Some(230.0), Some(20.0));
+        for x in [moto, ty] {
+            let d = route(&pulses(&x.line, x.t), &[], &key).unwrap_or_else(|| panic!("{}: no decode", x.proto));
+            assert_eq!(d.protocol, x.proto, "{:?}", d.values);
+            assert_eq!(d.id, if x.id.is_empty() { String::new() } else { hashed(&key, x.proto, x.id) });
+            let near = |k: &str, want: Option<f64>| want.is_none_or(|w| (d.values[k].as_f64().unwrap() - w).abs() < 0.06);
+            assert!(near("pressure_kpa", x.kpa) && near("temperature_c", x.temp), "{}: {:?}", x.proto, d.values);
+            // A flipped data bit in the middle is rejected.
+            let k = x.start + 2 * (x.cells / 2);
+            let mut flip = x.line.clone();
+            flip[k] = !flip[k];
+            flip[k + 1] = !flip[k + 1];
+            let got = route(&pulses(&flip, x.t), &[], &key);
+            assert!(got.as_ref().is_none_or(|d| d.protocol != x.proto), "{} flipped: {got:?}", x.proto);
+        }
     }
 
     #[test]
