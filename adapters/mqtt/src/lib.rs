@@ -1,22 +1,22 @@
 //! Decoded devices to Home Assistant over MQTT. [`ha`] decides what is sent and how (pure, tested
 //! without a broker); [`Link`] is the connection: one background thread that keeps it up, sends
 //! [`ha::Bridge::birth`] on every connect, and leaves `offline` as the last will.
-//! Plain TCP: the broker is expected on the home network.
+//! Plain TCP, or TLS ([`Conn::tls`]) with the system's root certificates or the broker's own CA.
 
 pub mod ha;
 
 use ha::Msg;
-use rumqttc::{Client, Event, LastWill, MqttOptions, Outgoing, Packet, QoS};
+use rumqttc::{Client, Event, LastWill, MqttOptions, Outgoing, Packet, QoS, TlsConfiguration, Transport};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// "host" or "host:port" (1883 when left out); "[::1]:1883" for IPv6.
-pub fn broker_addr(s: &str) -> Result<(String, u16), String> {
+/// "host" or "host:port" (`default_port` when left out: 1883, or 8883 for TLS); "[::1]:1883" for IPv6.
+pub fn broker_addr(s: &str, default_port: u16) -> Result<(String, u16), String> {
     let s = s.trim();
     let (host, port) = match s.rsplit_once(':') {
         Some((h, p)) if !h.contains(':') || h.ends_with(']') => (h, p.parse().map_err(|_| format!("{s}: the port must be a number"))?),
-        _ => (s, 1883),
+        _ => (s, default_port),
     };
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if host.is_empty() {
@@ -34,6 +34,26 @@ pub struct State {
     pub connects: u32,
 }
 
+/// Where and how to connect.
+#[derive(Default)]
+pub struct Conn<'a> {
+    pub broker: &'a str,
+    pub user: &'a str,
+    pub password: &'a str,
+    /// TLS: `Some(None)` checks the broker against the system's root certificates, `Some(Some(pem))`
+    /// against this CA (a self-signed broker's).
+    pub tls: Option<Option<Vec<u8>>>,
+}
+
+/// The TLS transport; the system's certificate store may fail to load (rumqttc would panic).
+fn tls(ca: Option<Vec<u8>>) -> Result<Transport, String> {
+    let config = match ca {
+        Some(ca) => TlsConfiguration::Simple { ca, alpn: None, client_auth: None },
+        None => std::panic::catch_unwind(TlsConfiguration::default).map_err(|_| "the system's root certificates could not be read: choose the broker's CA file".to_string())?,
+    };
+    Ok(Transport::tls_with_config(config))
+}
+
 pub struct Link {
     client: Client,
     status_topic: String,
@@ -45,19 +65,20 @@ impl Link {
     /// Connects in the background and keeps reconnecting until dropped. `changed` runs when the
     /// state changes (to repaint the app).
     pub fn start(
-        broker: &str,
-        user: &str,
-        password: &str,
+        conn: Conn,
         client_id: &str,
         status_topic: &str,
         birth: Vec<Msg>,
         changed: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
-        let (host, port) = broker_addr(broker)?;
+        let (host, port) = broker_addr(conn.broker, if conn.tls.is_some() { 8883 } else { 1883 })?;
         let mut o = MqttOptions::new(client_id, host, port);
         o.set_keep_alive(Duration::from_secs(30));
-        if !user.is_empty() {
-            o.set_credentials(user, password);
+        if !conn.user.is_empty() {
+            o.set_credentials(conn.user, conn.password);
+        }
+        if let Some(ca) = conn.tls {
+            o.set_transport(tls(ca)?);
         }
         o.set_last_will(LastWill::new(status_topic, "offline", QoS::AtLeastOnce, true));
         let (client, mut conn) = Client::new(o, 512);
@@ -132,23 +153,28 @@ mod tests {
 
     #[test]
     fn broker_addresses() {
-        assert_eq!(broker_addr("homeassistant.local"), Ok(("homeassistant.local".into(), 1883)));
-        assert_eq!(broker_addr(" 192.168.1.5:1884 "), Ok(("192.168.1.5".into(), 1884)));
-        assert_eq!(broker_addr("[::1]:1883"), Ok(("::1".into(), 1883)));
-        assert!(broker_addr("host:port").is_err());
-        assert!(broker_addr("").is_err());
+        assert_eq!(broker_addr("homeassistant.local", 1883), Ok(("homeassistant.local".into(), 1883)));
+        assert_eq!(broker_addr("homeassistant.local", 8883), Ok(("homeassistant.local".into(), 8883)));
+        assert_eq!(broker_addr(" 192.168.1.5:1884 ", 8883), Ok(("192.168.1.5".into(), 1884)));
+        assert_eq!(broker_addr("[::1]:1883", 1883), Ok(("::1".into(), 1883)));
+        assert!(broker_addr("host:port", 1883).is_err());
+        assert!(broker_addr("", 1883).is_err());
     }
 
     /// Nothing listens on the port: the link reports the error and stops when dropped.
     #[test]
     fn no_broker() {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let link = Link::start(&format!("127.0.0.1:{port}"), "", "", "rustsdr-test", "t/status", Vec::new(), || {}).unwrap();
-        let t = std::time::Instant::now();
-        while link.state().error.is_none() && t.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(20));
+        let broker = format!("127.0.0.1:{port}");
+        // Plain, and TLS with a CA file that is not a certificate: both report an error, neither panics.
+        for tls in [None, Some(Some(b"not a certificate".to_vec()))] {
+            let link = Link::start(Conn { broker: &broker, tls, ..Default::default() }, "rustsdr-test", "t/status", Vec::new(), || {}).unwrap();
+            let t = std::time::Instant::now();
+            while link.state().error.is_none() && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let s = link.state();
+            assert!(!s.connected && s.error.is_some() && s.connects == 0, "{s:?}");
         }
-        let s = link.state();
-        assert!(!s.connected && s.error.is_some() && s.connects == 0, "{s:?}");
     }
 }

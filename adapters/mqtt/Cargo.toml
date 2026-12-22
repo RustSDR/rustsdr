@@ -10,5 +10,5 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-# MQTT client (Apache-2.0); plain TCP, no TLS.
-rumqttc = { version = "0.25", default-features = false }
+# MQTT client (Apache-2.0); TLS through rustls (the same aws-lc-rs provider the app's HTTPS uses).
+rumqttc = { version = "0.25", default-features = false, features = ["use-rustls"] }

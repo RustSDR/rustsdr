@@ -260,7 +260,7 @@ fn mac(s: &str) -> Option<[u8; 6]> {
 }
 
 /// The advert names what sent it: a sensor model, a local name or a vendor from the table.
-fn named(p: &Value) -> bool {
+pub fn named(p: &Value) -> bool {
     [&p["model"], &p["name"], &p["company"]]
         .into_iter()
         .filter_map(Value::as_str)
@@ -268,7 +268,7 @@ fn named(p: &Value) -> bool {
 }
 
 /// 32 hex digits → 16 bytes.
-pub(crate) fn salt(s: &str) -> Option<[u8; 16]> {
+pub fn salt(s: &str) -> Option<[u8; 16]> {
     let b: Option<Vec<u8>> = (0..16)
         .map(|i| u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok())
         .collect();
@@ -286,11 +286,15 @@ fn adv_addr(pdu: &[u8]) -> Option<&[u8]> {
 }
 
 /// An advertiser's address → 16 hex digits that stay the same for this install and cannot be turned
-/// back into the address without the salt: AES-128 under the salt, as a keyed hash.
-pub(crate) fn stable_id(salt: &[u8; 16], addr: &[u8]) -> String {
+/// back into the address without the salt: AES-128 under the salt, as a keyed hash (CBC-MAC, so
+/// a 6-byte address is one block and a longer id, such as the OS's device UUID, is chained).
+pub fn stable_id(salt: &[u8; 16], addr: &[u8]) -> String {
     let mut block = [0; 16];
-    block[..addr.len()].copy_from_slice(addr);
-    crate::hex(&crate::zwave_sec::ecb(salt, block)[..8]).to_lowercase()
+    for chunk in addr.chunks(16) {
+        block.iter_mut().zip(chunk).for_each(|(b, x)| *b ^= x);
+        block = crate::zwave_sec::ecb(salt, block);
+    }
+    crate::hex(&block[..8]).to_lowercase()
 }
 
 /// A few company identifiers from the Bluetooth SIG assigned numbers.
@@ -660,6 +664,20 @@ mod tests {
         assert_eq!(rx.keys.len(), 1);
         rx.set_settings(json!({ "keys": {} })).unwrap();
         assert_eq!(rx.settings(), json!({}));
+    }
+
+    /// An OS device UUID (longer than a block) is chained: every byte counts, and an address keeps its one-block ID.
+    #[test]
+    fn stable_id_of_long_ids() {
+        let k = [7u8; 16];
+        let uuid = b"6F1D2C3A-0B4E-4F5A-9C8D-7E6F5A4B3C2D";
+        let a = stable_id(&k, uuid);
+        assert_eq!((a.len(), a.clone()), (16, stable_id(&k, uuid)));
+        assert_ne!(a, stable_id(&k, &uuid[..35]));
+        assert_ne!(a, stable_id(&k, b"6F1D2C3A-0B4E-4F5A-9C8D-7E6F5A4B3C2E"));
+        let mut block = [0u8; 16];
+        block[..6].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        assert_eq!(stable_id(&k, &[1, 2, 3, 4, 5, 6]), crate::hex(&crate::zwave_sec::ecb(&k, block)[..8]).to_lowercase());
     }
 
     /// With the install's salt, a sensor advert carries a stable hash of its address: the same for

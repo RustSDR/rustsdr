@@ -273,7 +273,13 @@ impl App {
                     self.drones_event(&ev.payload);
                     self.mcp_event(&sdr_core::Event::Plugin(ev));
                 }
-                "ble_device" => _ = d.ble.insert(id(), (ev.payload, now)),
+                "ble_device" => {
+                    let id = id();
+                    // To Home Assistant when on; the stable ID is taken out here.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let sdr_core::Event::Plugin(ev) = self.mqtt_event(sdr_core::Event::Plugin(ev)) else { continue };
+                    self.drones.ble.insert(id, (ev.payload, now));
+                }
                 "wifi_hint" => _ = d.hints.insert(id(), (ev.payload, now)),
                 "wifi_fpv" => _ = d.fpv.insert(id(), (ev.payload, now)),
                 "wifi_channels" => (d.channels, d.channels_at) = (ev.payload, now),
@@ -341,6 +347,7 @@ impl App {
     fn sensor_controls(&mut self, ui: &mut egui::Ui) {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let salt = self.mqtt_ble_salt();
             let d = &mut self.drones;
             let mut on = d.bt.is_some();
             if ui
@@ -348,7 +355,7 @@ impl App {
                 .on_hover_text("Listen for Remote ID with the computer's own Bluetooth (or a USB dongle): no SDR needed. Range is a few hundred metres. Device addresses are never shown: each gets a number for this session.")
                 .changed()
             {
-                d.bt = on.then(sdr_bluetooth::Scanner::start);
+                d.bt = on.then(|| sdr_bluetooth::Scanner::start(salt.as_deref()));
                 d.bt_status = if on { "Starting…".into() } else { String::new() };
             }
         }

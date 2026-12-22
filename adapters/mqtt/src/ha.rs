@@ -61,13 +61,15 @@ pub fn slug(s: &str) -> String {
 /// label (Bluetooth, ANT, nRF24, 868 MHz home automation) without the stable hash `stable_id`, a Bluetooth advert that
 /// names nothing (no model, local name or known vendor), and events with neither readings nor a
 /// command. Bluetooth adverts also carry their level (`rssi_db`), so a tag or phone shows presence.
+/// `ble_device` is the same advert heard by the computer's own Bluetooth adapter.
 pub fn device(kind: &str, p: &Value, stable_id: Option<&str>) -> Option<Device> {
     if p["crc_ok"] == false {
         return None;
     }
     let protocol = p["protocol"].as_str()?;
-    let model = if kind == "ble_adv" {
-        [&p["model"], &p["name"], &p["company"]]
+    let ble = matches!(kind, "ble_adv" | "ble_device");
+    let model = if ble {
+        [&p["model"], &p["name"], &p["company"], &p["maker"]]
             .into_iter()
             .filter_map(Value::as_str)
             .find(|s| !s.is_empty() && !s.starts_with("company 0x"))?
@@ -76,7 +78,7 @@ pub fn device(kind: &str, p: &Value, stable_id: Option<&str>) -> Option<Device> 
     };
     let mut values = match kind {
         "wmbus" => meter_values(p),
-        "ism" | "zwave" | "zigbee" | "ble_adv" | "ant" | "nrf24" => p["values"].as_object().cloned().unwrap_or_default(),
+        "ism" | "zwave" | "zigbee" | "ble_adv" | "ble_device" | "ant" | "nrf24" => p["values"].as_object().cloned().unwrap_or_default(),
         // The ORION and home automation decoders put their readings at the top level.
         "badger_orion" => top_level(p, &["volume_gal", "day_start_gal", "leak"]),
         "homeauto" => top_level(p, &HOMEAUTO_KEYS),
@@ -85,10 +87,11 @@ pub fn device(kind: &str, p: &Value, stable_id: Option<&str>) -> Option<Device> 
     if values.get("encrypted") == Some(&Value::Bool(true)) || p["encrypted"] == true && p["decrypted"] != true {
         return None;
     }
-    if kind == "ble_adv" {
-        for k in ["rssi_db", "tx_power_dbm"] {
-            if p[k].is_number() {
-                values.insert(k.into(), p[k].clone());
+    if ble {
+        // The computer's adapter names its level `rssi_dbm`.
+        for (k, v) in [("rssi_db", &p["rssi_db"]), ("rssi_db", &p["rssi_dbm"]), ("tx_power_dbm", &p["tx_power_dbm"])] {
+            if v.is_number() {
+                values.insert(k.into(), v.clone());
             }
         }
     }
@@ -113,7 +116,7 @@ pub fn device(kind: &str, p: &Value, stable_id: Option<&str>) -> Option<Device> 
         _ => Value::Null,
     };
     let channel = if ch.is_null() { "0".to_string() } else { slug(&text(&ch)) };
-    let (id, name) = if matches!(kind, "ble_adv" | "ant" | "nrf24" | "homeauto") {
+    let (id, name) = if ble || matches!(kind, "ant" | "nrf24" | "homeauto") {
         // The event's own "id" is a per-session label; only the salted hash is stable.
         let id = stable_id.filter(|s| !s.is_empty())?.to_string();
         let name = format!("{model} {}", id.chars().take(4).collect::<String>());
@@ -366,6 +369,23 @@ fn entity_name(key: &str) -> String {
     s
 }
 
+/// Text readings whose decoder can give only these values, by protocol (as in the device key) and
+/// reading: Home Assistant `enum` sensors that list their options. Other text stays plain text.
+const OPTIONS: &[(&str, &str, &[&str])] = &[
+    ("max", "mode", &["auto", "manual", "temporary", "boost"]),
+    ("vaillant_vrt340f", "mode", &["off", "2-point", "analogue"]),
+    ("danfoss_cfr", "mode", &["day", "timer", "night"]),
+    ("watts_vision", "mode", &["comfort", "off", "anti-freeze", "eco", "boost", "auto", "manual"]),
+    ("watts_wfht_lcd", "mode", &["heat", "cool"]),
+    ("deltadore_x3d", "window", &["open", "closed"]),
+];
+
+/// The options of a text reading of the device `key`, when they are known.
+fn options(key: &str, reading: &str) -> Option<&'static [&'static str]> {
+    let protocol = key.split('/').next()?;
+    OPTIONS.iter().find(|o| o.0 == protocol && o.1 == reading).map(|o| o.2)
+}
+
 /// Mark/gap pulse lengths (µs, mark first, the last entry the closing gap) → Home Assistant's
 /// `radio_frequency` timings: the same lengths, gaps negative (Flipper `.sub` RAW convention).
 pub fn signed_timings(pulses_us: &[u32]) -> Vec<i64> {
@@ -546,8 +566,15 @@ impl Bridge {
                     c["state_class"] = json!(state);
                     "sensor"
                 }
-                // Text readings (a mode, a button event): no unit and no state class.
-                _ => "sensor",
+                // Text readings (a mode, a button event): no unit and no state class; an `enum`
+                // when the decoder's values are known.
+                _ => {
+                    if let Some(o) = options(&d.key, k) {
+                        c["device_class"] = json!("enum");
+                        c["options"] = json!(o);
+                    }
+                    "sensor"
+                }
             };
             configs.push((format!("homeassistant/{component}/{uid}_{}/config", slug(k)), c));
         }
@@ -800,6 +827,36 @@ mod tests {
     }
 
     /// ANT+ and MySensors go by the stable hash; ORION meters by their serial, readings at the top level.
+    /// A text reading whose values the decoder lists is an `enum` sensor; other text stays plain.
+    #[test]
+    fn enum_text_readings() {
+        let mut b = bridge();
+        b.open_window(0.0);
+        let max = json!({ "protocol": "MAX!", "id": "device #1", "crc_ok": true, "mode": "boost", "temperature_c": 20.3 });
+        let m = b.on_event("homeauto", &max, Some("0a0b0c0d"), 1.0);
+        let c = config(&m, "homeassistant/sensor/rustsdr_max_0_0a0b0c0d_mode/config");
+        assert_eq!(c["device_class"], "enum");
+        assert_eq!(c["options"], json!(["auto", "manual", "temporary", "boost"]));
+        let other = json!({ "protocol": "KNX-RF", "id": "device #4", "crc_ok": true, "group": "1/2/3", "value": "on" });
+        let m = b.on_event("homeauto", &other, Some("bb"), 1.0);
+        let c = config(&m, "homeassistant/sensor/rustsdr_knx_rf_1_2_3_bb_value/config");
+        assert!(c.get("device_class").is_none() && c.get("options").is_none(), "{c}");
+    }
+
+    /// The computer's own Bluetooth adapter: the same device rules, its level under `rssi_db`.
+    #[test]
+    fn computer_bluetooth() {
+        let p = json!({ "protocol": "BLE", "id": "BT #3", "name": null, "maker": "Xiaomi", "company": "company 0x038F",
+                        "model": "LYWSD03MMC", "values": { "temperature_c": 21.5 }, "rssi_dbm": -64 });
+        let d = device("ble_device", &p, Some("00112233aabbccdd")).unwrap();
+        assert_eq!((d.key.as_str(), d.name.as_str()), ("ble/0/00112233aabbccdd", "LYWSD03MMC 0011"));
+        assert_eq!(Value::Object(d.values), json!({ "temperature_c": 21.5, "rssi_db": -64 }));
+        assert!(device("ble_device", &p, None).is_none());
+        let tag = json!({ "protocol": "BLE", "maker": "Tile", "company": "company 0x00C7", "rssi_dbm": -80 });
+        assert_eq!(device("ble_device", &tag, Some("ff")).unwrap().name, "Tile ff");
+        assert!(device("ble_device", &json!({ "protocol": "BLE", "company": "company 0x1234", "rssi_dbm": -80 }), Some("ff")).is_none());
+    }
+
     #[test]
     fn more_kinds() {
         let ant = json!({ "protocol": "ANT+", "id": "device #1", "model": "heart rate monitor", "values": { "heart_rate_bpm": 64.0 } });

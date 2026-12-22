@@ -5,7 +5,9 @@
 //! - `ble_device`: a device list entry (name, services, maker, Apple advert type, signal strength,
 //!   and [`classify`]'s type, confidence and finder-tag verdict), with `key`: a salted hash of the
 //!   address that stays the same across sessions for the same salt, so a device can be recognised
-//!   without its address being kept;
+//!   without its address being kept; sensor readings (`model`, `values`) when the advert carries a
+//!   known format (the SDR decoder's `ble_sensors`); and, only when the app sends devices to Home
+//!   Assistant, `stable_id`: the same AES keyed hash under the install's salt as the SDR decoder's;
 //! - `bluetooth_status`: `{state: "scanning" | "error", message}`.
 //!
 //! Device addresses are never sent: each becomes "BT #N", numbered per session (see
@@ -29,15 +31,16 @@ pub struct Scanner {
 
 impl Scanner {
     /// Starts scanning on the first Bluetooth adapter, on a thread of its own, with a key salt of
-    /// its own (keys last this session only).
-    pub fn start() -> Self {
+    /// its own (keys last this session only). `stable_salt` (32 hex digits, the Home Assistant
+    /// bridge's) adds `stable_id` to the adverts that name what sent them.
+    pub fn start(stable_salt: Option<&str>) -> Self {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-        Self::start_keyed(t ^ (std::process::id() as u64).rotate_left(32))
+        Self::start_keyed(t ^ (std::process::id() as u64).rotate_left(32), stable_salt.and_then(sdr_ch_packets::ble::salt))
     }
 
     /// Like [`start`](Self::start), with device keys made from `salt`: the same salt gives the
     /// same key for a device in every session.
-    pub fn start_keyed(salt: u64) -> Self {
+    pub fn start_keyed(salt: u64, stable: Option<[u8; 16]>) -> Self {
         // Bounded: a UI that stops polling loses events instead of growing without limit.
         let (tx, rx) = mpsc::sync_channel(2048);
         let stop = Arc::new(AtomicBool::new(false));
@@ -52,7 +55,7 @@ impl Scanner {
                         .enable_all()
                         .build();
                     let res = match rt {
-                        Ok(rt) => rt.block_on(native::run(tx, s, salt)),
+                        Ok(rt) => rt.block_on(native::run(tx, s, salt, stable)),
                         Err(e) => Err(e.to_string()),
                     };
                     if let Err(e) = res {
@@ -66,7 +69,7 @@ impl Scanner {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = (salt, tx.try_send(status(
+        let _ = (salt, stable, tx.try_send(status(
             "error",
             "Bluetooth scanning is not available in the browser",
         )));
@@ -123,6 +126,20 @@ pub fn remote_id(label: &str, service_data: &[u8], rssi: Option<i16>) -> Option<
     Some(event("remote_id", p))
 }
 
+/// Adds an advert's sensor readings (`model`, `values`), and with the install's salt `stable_id`
+/// for adverts that name what sent them (a model, a local name or a known maker).
+pub fn sensor(p: &mut Value, service_data: &[(u16, &[u8])], manufacturer: &[(u16, &[u8])], stable: Option<([u8; 16], &str)>) {
+    if let Some((model, values)) = sdr_ch_packets::ble_sensors::decode_keyed(service_data, manufacturer, p["name"].as_str(), None) {
+        p["model"] = json!(model);
+        p["values"] = Value::Object(values);
+    }
+    if let Some((salt, id)) = stable
+        && (sdr_ch_packets::ble::named(p) || p["maker"].is_string())
+    {
+        p["stable_id"] = json!(sdr_ch_packets::ble::stable_id(&salt, id.as_bytes()));
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::*;
@@ -136,6 +153,7 @@ mod native {
         tx: mpsc::SyncSender<PluginEvent>,
         stop: Arc<AtomicBool>,
         salt: u64,
+        stable: Option<[u8; 16]>,
     ) -> Result<(), String> {
         let e = |e: btleplug::Error| e.to_string();
         let manager = Manager::new().await.map_err(e)?;
@@ -205,9 +223,7 @@ mod native {
                     manufacturer: p.manufacturer_data.clone(),
                 };
                 let c = super::classify::classify(&advert);
-                let _ = tx.try_send(event(
-                    "ble_device",
-                    json!({
+                let mut payload = json!({
                         "protocol": "BLE",
                         "id": label,
                         "key": key,
@@ -227,8 +243,11 @@ mod native {
                         // Apple's advert type (0x12 = Find My, e.g. an AirTag away from its owner): a kind, not an identity.
                         "apple_type": p.manufacturer_data.get(&0x004C).and_then(|d| d.first()),
                         "remote_id": p.service_data.contains_key(&rid),
-                    }),
-                ));
+                });
+                let sd: Vec<(u16, &[u8])> = advert.service_data.iter().map(|(u, d)| (*u, d.as_slice())).collect();
+                let mfg: Vec<(u16, &[u8])> = advert.manufacturer.iter().map(|(c, d)| (*c, d.as_slice())).collect();
+                sensor(&mut payload, &sd, &mfg, stable.map(|k| (k, platform_id.as_str())));
+                let _ = tx.try_send(event("ble_device", payload));
             }
         }
         let _ = adapter.stop_scan().await;
@@ -240,6 +259,22 @@ mod native {
 mod tests {
     use super::*;
     use sdr_remoteid::{Message, ble_ad, encode};
+
+    /// A BTHome v2 temperature advert gets its readings; the stable ID only with the salt and a name.
+    #[test]
+    fn sensor_readings_and_stable_id() {
+        let sd = [(0xFCD2u16, &[0x40u8, 0x02, 0xCA, 0x09][..])];
+        let mut p = json!({ "name": null, "maker": null });
+        sensor(&mut p, &sd, &[], Some(([1; 16], "PeripheralId(1)")));
+        assert!(p["model"].is_string() && p["values"]["temperature_c"].as_f64().is_some(), "{p}");
+        assert_eq!(p["stable_id"].as_str().map(str::len), Some(16));
+        let mut p = json!({ "name": null, "maker": null });
+        sensor(&mut p, &[], &[], Some(([1; 16], "PeripheralId(1)")));
+        assert!(p.get("stable_id").is_none() && p.get("values").is_none());
+        let mut p = json!({ "name": "Kitchen", "maker": null });
+        sensor(&mut p, &sd, &[], None);
+        assert!(p.get("stable_id").is_none());
+    }
 
     #[test]
     fn service_data_becomes_remote_id() {

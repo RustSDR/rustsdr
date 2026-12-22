@@ -243,7 +243,7 @@ impl App {
         }
         // Bluetooth needs the scanner (not in tests, which have no Bluetooth).
         if s.mon_source == Source::Bluetooth && self.audio_enabled && self.drones.bt.is_none() {
-            self.drones.bt = Some(sdr_bluetooth::Scanner::start());
+            self.drones.bt = Some(sdr_bluetooth::Scanner::start(self.mqtt_ble_salt().as_deref()));
         }
     }
 

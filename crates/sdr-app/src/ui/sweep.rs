@@ -508,7 +508,7 @@ impl App {
         // Off in tests: no Bluetooth permission prompt there.
         #[cfg(not(target_arch = "wasm32"))]
         if !self.rig.sweep.no_bluetooth && self.audio_enabled && self.drones.bt.is_none() {
-            self.drones.bt = Some(sdr_bluetooth::Scanner::start());
+            self.drones.bt = Some(sdr_bluetooth::Scanner::start(self.mqtt_ble_salt().as_deref()));
         }
         let s = &mut self.rig.sweep;
         (s.run, s.error, s.found, s.progress) = (Some((stop, rx)), None, Found::default(), 0.0);

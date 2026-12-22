@@ -129,7 +129,7 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   discovery), remotes and buttons as device triggers. That includes 433/868 MHz sensors and tyre
   sensors, meters you hold the key for, ORION water meters, MAX!, Homematic, KNX RF and PCA 301
   devices (Homematic buttons as device triggers), ANT+ sports sensors, MySensors nodes and
-  Bluetooth devices: sensors, scales and heart-rate straps with their readings (body readings too),
+  Bluetooth devices, heard by the SDR or by this computer's own Bluetooth: sensors, scales and heart-rate straps with their readings (body readings too),
   and tags, trackers, phones and watches with their signal level (`rssi_db`), so Home Assistant sees
   when they are near. Phones change their Bluetooth address every few minutes, so each change turns
   up as a new device; RustSDR does not try to follow them, and they go unavailable after an hour:
@@ -142,8 +142,12 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   switching on or after *Announce new devices*; later ones wait in the list for *Allow*, *Deny* or,
   after a battery change, *Same as* the old one. *Forget* removes a device from Home Assistant.
   Bluetooth, ANT, nRF24 and home automation devices go by a salted hash, never their address, and
-  need their decoder started after sending is on. The presence counter is not sent. The password is
-  kept with the other secrets.
+  need their decoder (or this computer's Bluetooth) started after sending is on. The presence
+  counter is not sent. The password is kept with the other secrets. Text readings whose values the
+  decoder lists (a thermostat's mode, a window open or closed) are `enum` sensors with their
+  options; other text stays plain text. *Use TLS* encrypts the connection (port 8883 unless you
+  give one) and checks the broker against the system's certificates, or against the CA file you
+  give for a self-signed broker.
   *Also send raw 433/868 MHz signals* (off by default) publishes OOK bursts no decoder recognised
   (optionally all) to `<prefix>/rf/raw` in Home Assistant's `radio_frequency` form: `timings` in
   signed µs (gaps negative), `frequency`, `modulation: "OOK"`. Home Assistant's own radio_frequency

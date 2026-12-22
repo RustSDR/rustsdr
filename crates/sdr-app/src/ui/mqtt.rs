@@ -19,6 +19,10 @@ pub(crate) struct MqttPrefs {
     pub on: bool,
     pub broker: String,
     pub user: String,
+    /// Connect over TLS (port 8883 unless the broker says otherwise).
+    pub tls: bool,
+    /// The broker's CA certificate (PEM) for TLS; empty: the system's root certificates.
+    pub ca_file: String,
     pub ha: Bridge,
     /// Also send 433/868 MHz OOK bursts no decoder recognised as raw timings (`<prefix>/rf/raw`).
     pub raw: bool,
@@ -30,7 +34,7 @@ pub(crate) struct MqttPrefs {
 
 impl Default for MqttPrefs {
     fn default() -> Self {
-        Self { on: false, broker: "homeassistant.local".into(), user: String::new(), ha: Bridge::default(), raw: false, raw_all: false, aircraft: false }
+        Self { on: false, broker: "homeassistant.local".into(), user: String::new(), tls: false, ca_file: String::new(), ha: Bridge::default(), raw: false, raw_all: false, aircraft: false }
     }
 }
 
@@ -96,10 +100,16 @@ impl App {
         }
         let p = &self.prefs.mqtt;
         let ctx = self.ctx.clone();
+        let ca = p.ca_file.trim();
+        let ca = if ca.is_empty() { None } else { Some(std::fs::read(ca).map_err(|e| format!("cannot read the CA file {ca}: {e}"))?) };
+        let conn = sdr_mqtt::Conn {
+            broker: &p.broker,
+            user: p.user.trim(),
+            password: self.ai_keys.get(PASSWORD).map_or("", String::as_str),
+            tls: p.tls.then_some(ca),
+        };
         sdr_mqtt::Link::start(
-            &p.broker,
-            p.user.trim(),
-            self.ai_keys.get(PASSWORD).map_or("", String::as_str),
+            conn,
             &p.ha.station.replace('_', "-"),
             &p.ha.status_topic(),
             p.ha.birth(),
@@ -126,7 +136,7 @@ impl App {
             link.send(vec![m]);
         }
         // Remote ID is not here: one message per advert, so drones go from the drone list (`mqtt_poll`).
-        if !matches!(p.kind.as_str(), "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "ant" | "nrf24" | "badger_orion" | "homeauto") {
+        if !matches!(p.kind.as_str(), "ism" | "zwave" | "wmbus" | "ble_adv" | "ble_device" | "zigbee" | "ant" | "nrf24" | "badger_orion" | "homeauto") {
             return ev;
         }
         let ha = &mut self.prefs.mqtt.ha;
@@ -157,16 +167,28 @@ impl App {
 
     pub(crate) fn mqtt_settings(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Home Assistant (MQTT)");
-        ui.label("Sends the devices the decoders read to an MQTT broker, where Home Assistant finds them by itself: 433/868 MHz sensors and tyre sensors, meters you hold the key for, Bluetooth devices (sensors, scales, heart-rate straps, and tags, trackers, phones and watches by their signal level), ANT+ sports sensors, MySensors nodes, MAX!, Homematic, KNX RF and PCA 301 devices; aircraft and drones if you tick them below. Phones change their Bluetooth address every few minutes, so each one turns up as a new device: deny or forget those. The presence counter is not sent.");
+        ui.label("Sends the devices the decoders read to an MQTT broker, where Home Assistant finds them by itself: 433/868 MHz sensors and tyre sensors, meters you hold the key for, Bluetooth devices from the SDR or this computer's own Bluetooth (sensors, scales, heart-rate straps, and tags, trackers, phones and watches by their signal level), ANT+ sports sensors, MySensors nodes, MAX!, Homematic, KNX RF and PCA 301 devices; aircraft and drones if you tick them below. Phones change their Bluetooth address every few minutes, so each one turns up as a new device: deny or forget those. The presence counter is not sent.");
         let on = self.mqtt.link.is_some();
         let mut changed = false;
         egui::Grid::new("mqtt").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             let p = &mut self.prefs.mqtt;
             ui.label("Broker");
             ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.broker).hint_text("homeassistant.local:1883").desired_width(220.0))
-                .on_hover_text("The MQTT broker's address, with :port if not 1883 (Home Assistant's Mosquitto add-on listens on homeassistant.local:1883). Plain MQTT, no TLS: use it on your home network.")
+                .on_hover_text("The MQTT broker's address, with :port if not 1883 (8883 with TLS). Home Assistant's Mosquitto add-on listens on homeassistant.local:1883, and on 8883 once you give it a certificate.")
                 .on_disabled_hover_text("Turn sending off to change the connection");
             ui.end_row();
+            ui.label("");
+            ui.add_enabled(!on, egui::Checkbox::new(&mut p.tls, "Use TLS"))
+                .on_hover_text("Encrypt the connection and check the broker's certificate, for a broker outside your home network or a network you do not trust")
+                .on_disabled_hover_text("Turn sending off to change the connection");
+            ui.end_row();
+            if p.tls {
+                ui.label("CA file");
+                ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.ca_file).hint_text("empty: the system's certificates").desired_width(220.0))
+                    .on_hover_text("Path to the broker's CA certificate (PEM), for a broker with a self-signed certificate. Leave empty for a certificate from a public authority.")
+                    .on_disabled_hover_text("Turn sending off to change the connection");
+                ui.end_row();
+            }
             ui.label("User");
             ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.user).desired_width(220.0)).on_disabled_hover_text("Turn sending off to change the connection");
             ui.end_row();
@@ -193,7 +215,7 @@ impl App {
         });
         if ui
             .checkbox(&mut self.prefs.mqtt.on, "Send detected devices")
-            .on_hover_text("Connects to the broker and sends decoded devices. For the first 30 minutes new devices are announced to Home Assistant; after that only those already sent or allowed below. Bluetooth, ANT, nRF24 and 868 MHz home automation devices need their decoder started after this is ticked.")
+            .on_hover_text("Connects to the broker and sends decoded devices. For the first 30 minutes new devices are announced to Home Assistant; after that only those already sent or allowed below. Bluetooth, ANT, nRF24 and 868 MHz home automation devices need their decoder (or this computer's Bluetooth) started after this is ticked.")
             .changed()
         {
             changed = true;
