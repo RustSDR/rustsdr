@@ -33,7 +33,7 @@ pub(crate) struct RadioId {
     /// Last-Modified per list (`None` = not downloaded).
     dates: Vec<Option<String>>,
     dl: Option<Download>,
-    repeaters: Vec<Repeater>,
+    pub(crate) repeaters: Vec<Repeater>,
     countries: Vec<String>,
     loading: Option<JoinHandle<Vec<Repeater>>>,
     pub(crate) show: bool,

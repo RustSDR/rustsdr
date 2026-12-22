@@ -364,7 +364,9 @@ impl App {
         self.rig.waterfall.paint(&painter, wf, Rect::from_min_max(Pos2::new(u0, 0.0), Pos2::new(u1, 1.0)));
 
         #[cfg(not(target_arch = "wasm32"))]
-        self.repeater_markers(&painter, wf, &x_of);
+        if !self.prefs.hide_repeaters {
+            self.repeater_markers(&painter, wf, &x_of);
+        }
 
         // VFO passbands.
         let band = |mode: Mode, off: f64, bw: f64| match mode {
@@ -677,6 +679,13 @@ impl App {
     /// Peak hold, averaging and the marker list, for the strip under the waterfall.
     pub(crate) fn trace_controls(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.prefs.peak_hold, "Peak hold").on_hover_text("A second, orange line keeps the highest level each frequency has reached, so a short burst (a remote control, a data packet) stays visible after it is gone. Starts again when you retune.");
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.radioid.repeaters.is_empty() {
+            let mut show = !self.prefs.hide_repeaters;
+            if ui.checkbox(&mut show, "Repeater names").on_hover_text("The callsigns of the repeaters in view, in yellow over the waterfall").changed() {
+                self.prefs.hide_repeaters = !show;
+            }
+        }
         if self.prefs.peak_hold && ui.small_button("Clear peaks").on_hover_text("Start the peak line again from now").clicked() {
             self.rig.traces.peak.clear();
         }

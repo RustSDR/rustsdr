@@ -3362,6 +3362,8 @@ pub(crate) struct Prefs {
     /// Spectrum: keep each frequency's highest level (a second line), and average this many
     /// frames into the main line (0 or 1 = off).
     pub(crate) peak_hold: bool,
+    /// Spectrum: leave out the repeater callsigns over the waterfall.
+    pub(crate) hide_repeaters: bool,
     pub(crate) averaging: u8,
     /// Clicking the spectrum recentres the view on the new frequency.
     pub(crate) click_centres: bool,
