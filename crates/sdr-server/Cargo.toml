@@ -72,6 +72,7 @@ sdr-dev-node = { path = "../../plugins/devices/node" }
 sdr-rigctl = { path = "../sdr-rigctl" }
 sdr-audio = { path = "../../adapters/audio" }
 sdr-rig = { path = "../../adapters/rig" }
+sdr-packet = { path = "../../adapters/packet" }
 sdr-licences = { path = "../../adapters/licences" }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }

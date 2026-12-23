@@ -60,6 +60,8 @@ pub struct Status {
     pub waiting: usize,
     pub sessions: Vec<SessionInfo>,
     pub monitor: Vec<String>,
+    /// Lines ever added to the monitor: the last `monitor_total - seen` lines are new.
+    pub monitor_total: u64,
     pub log: Vec<TxRecord>,
     pub locked_out: bool,
     /// Seconds keyed in the duty-cycle window.
@@ -255,9 +257,6 @@ fn run(
             let secs = b.audio.len() as f64 / RATE;
             let halt = || stop.load(Ordering::Relaxed) || drop_all.load(Ordering::Relaxed);
             let result = k.key(&b.audio, RATE, now, |audio, abort| play(&mut sink, audio, &|| abort.load(Ordering::Relaxed) || halt()));
-            if let Err(e) = &result {
-                why_not = Some(e.clone());
-            }
             eprintln!(
                 "packet TX {:.4} MHz {secs:.1} s {} bytes to {}: {}",
                 dial_hz / 1e6,
@@ -285,6 +284,7 @@ fn run(
                 waiting: station.waiting(),
                 sessions: station.sessions(now),
                 monitor: station.monitor.iter().cloned().collect(),
+                monitor_total: station.monitor_total,
                 log: log.clone(),
                 locked_out: keyer.as_ref().is_ok_and(Keyer::locked_out),
                 keyed_s: keyer.as_mut().map_or(0.0, |k| k.keyed_s(now)),

@@ -16,6 +16,8 @@ use std::time::Duration;
 pub const WIDTH_HZ: f64 = 12_500.0;
 /// FM packet is a 10 m and up mode; below that the band plans have no room for a 12.5 kHz channel.
 const LOWEST_HZ: f64 = 28e6;
+/// The APRS channels (Europe, North America): never for a BBS or other connected packet.
+const APRS_HZ: [f64; 2] = [144.800e6, 144.390e6];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limits {
@@ -60,6 +62,9 @@ impl Keyer {
         }
         if self.dial_hz < LOWEST_HZ {
             return Err("1200 baud FM packet is for 10 m and up".into());
+        }
+        if APRS_HZ.iter().any(|f| (self.dial_hz - f).abs() < WIDTH_HZ) {
+            return Err("that is the APRS channel; pick a packet channel from your band plan".into());
         }
         transmit::check_rf(&self.op, self.dial_hz, WIDTH_HZ, &[Licence::Amateur])
     }
@@ -151,7 +156,7 @@ mod tests {
         let no_licence = Operator { amateur: false, ..op() };
         assert!(Keyer::new(no_licence, Link::Vox, 433.5e6, l.clone()).err().unwrap().contains("licence"));
         // Outside the bands, over the edge, HF, and air band.
-        for f in [146.0e6, 145.995e6, 7.05e6, 121.5e6] {
+        for f in [146.0e6, 145.995e6, 7.05e6, 121.5e6, 144.8e6, 144.39e6] {
             assert!(Keyer::new(op(), Link::Vox, f, l.clone()).is_err(), "{f}");
         }
     }

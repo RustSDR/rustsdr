@@ -124,6 +124,8 @@ pub struct Station {
     rng: u32,
     /// Recent frames heard and sent, one line each.
     pub monitor: VecDeque<String>,
+    /// Lines ever added to the monitor (to tell which are new).
+    pub monitor_total: u64,
     /// Audio rate of the bursts.
     pub tx_rate: f64,
 }
@@ -155,6 +157,7 @@ impl Station {
             next_slot: 0.0,
             rng: 0x2545_F491,
             monitor: VecDeque::new(),
+            monitor_total: 0,
             tx_rate,
         })
     }
@@ -203,6 +206,7 @@ impl Station {
             self.monitor.pop_front();
         }
         self.monitor.push_back(line);
+        self.monitor_total += 1;
     }
 
     /// Received audio (mono) at `rate`.

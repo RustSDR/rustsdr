@@ -7,6 +7,7 @@ mod bits;
 mod calibrate;
 mod licences;
 mod mcp;
+mod packet_bbs;
 mod radioid;
 mod remote;
 mod rtltcp;
@@ -139,6 +140,13 @@ enum Cmd {
     /// Example: rustsdr transmit --rig 127.0.0.1:4532 --audio-out "USB Audio CODEC" --mode js8 --dial 7.078M --offset 1500 --message "@ALLCALL CQ CQ CQ JO65" --call OZ1ABC --licence amateur
     /// Add --dry-run to write transmit.wav instead of keying the rig.
     Transmit(transmit::TransmitArgs),
+    /// A radio BBS: packet callers connect over the air (AX.25, 1200 baud) and are bridged to a
+    /// telnet BBS such as OxideBBS; a KISS TNC on 127.0.0.1:8001. Transmits only through your own
+    /// rig, only with --arm.
+    ///
+    /// Example: rustsdr packet-bbs --bbs 127.0.0.1:2323 --call OZ1ABC-1 --licence amateur --dial 144.6625M --rig rigctld://127.0.0.1:4532 --audio-in "USB Audio CODEC" --audio-out "USB Audio CODEC" --arm
+    /// Add --dry-run to write packet-bbs.wav instead of keying the rig.
+    PacketBbs(packet_bbs::PacketBbsArgs),
     /// Who holds a licence for a frequency (open government registers), or download one.
     ///
     /// Example: rustsdr licences download ca   (then: rustsdr licences 156.8M --near 44.65,-63.57)
@@ -202,6 +210,7 @@ async fn main() {
         Cmd::Test(args) => tokio::task::spawn_blocking(move || power::test(&args, &stop)).await.expect("test task"),
         Cmd::Calibrate(args) => tokio::task::spawn_blocking(move || calibrate::run(&args, &stop)).await.expect("calibrate task"),
         Cmd::Transmit(args) => tokio::task::spawn_blocking(move || transmit::run(&args, &stop)).await.expect("transmit task"),
+        Cmd::PacketBbs(args) => tokio::task::spawn_blocking(move || packet_bbs::run(&args, &stop)).await.expect("packet-bbs task"),
         Cmd::Licences(args) => tokio::task::spawn_blocking(move || licences::run(&args, &stop)).await.expect("licences task"),
         Cmd::Mcp(args) => tokio::task::spawn_blocking(move || mcp::run(args, &stop)).await.expect("mcp task"),
         Cmd::Radioid(args) => tokio::task::spawn_blocking(move || radioid::run(&args)).await.expect("radioid task"),
