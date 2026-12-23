@@ -140,8 +140,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 ## 4. Devices and remote
 
-- [ ] Remote listening: HTTPS and Opus audio; UDP audio in stereo and audio over TCP (SDR++, gqrx); one output device per VFO (SDR++).
-- [ ] Web receiver: an aircraft map on the web page (needs a tile source the operator chooses).
+- [ ] Remote listening: Opus audio (browsers would decode it with WebCodecs, which needs HTTPS: `--tls`). Pure-Rust Opus encoders exist (rusty-opus, opus-pure, opus-rs: BSD-3-Clause; oxideav-opus: MIT) but are new single-maintainer crates; pick one only after a review of its code. UDP audio in stereo and audio over TCP (SDR++, gqrx); one output device per VFO (SDR++).
 - [ ] Move the tools that borrow the radio from a thread (DAB scan, DVB-T scan, band scan, DV scan, MCP jobs) to `RadioJob`s, as the FPV scan is, so they run in the browser too; `spawn_worker`, `Loan` and the thread borrower then go.
 - [ ] Browser build: DSP in a Web Worker (it runs on the UI thread today); AI analysis via fetch().
 - [ ] MCP: trunk following; drone/radar/DF need hardware.
@@ -150,7 +149,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Input corrections (SDR++, gqrx, SDRangel): sample-rate correction for the fractional PPM (only the tuning is corrected), offset tuning, baseband filter bandwidth, antenna choice, SDRplay IF mode and notch, Airspy HF+ AGC/attenuation/HF LNA, BladeRF bias tee.
 - [ ] Native Airspy, Airspy HF+, SDRplay v3, Pluto, Lime and BladeRF drivers (today through SoapySDR). Not supported at all: FUNcube Pro/Pro+, Perseus, RFspace/NetSDR, Hermes Lite 2/HPSDR/Red Pitaya, Fobos, RFNM, Harogic, Aaronia Spectran, HydraSDR, DragonLabs, SDDC/RX888, KC SDR, XTRX, FreeSRP, UmTRX.
 - [ ] rigctl: an allowlist if the server ever serves other hosts; a rigctl client that follows the rig's dial as its panadapter (SDR++).
-- [ ] A REST API (SDRangel-style) with SwaggerUI docs, a reverse API and a scripting API; a WebSocket spectrum server; MCP tools that manage configurations.
+- [ ] A reverse API and a scripting API (SDRangel). The REST API is documented at `/api/docs` as a plain page, not SwaggerUI, so the server loads nothing from elsewhere.
 - [ ] Pi node: setup file on the boot partition, logs in RAM, watchdog, A/B updates; a WebSocket transport for nodes; several listeners per radio; the Pi's own Bluetooth in the presence counter.
 - [ ] Transmit on the HackRF, research only (TRANSMISSION.md; every path needs the transmit rules in KNOWLEDGE.md: explicit enable, per-segment power limit, SRD duty-cycle limit, timeout, ON AIR state): modulators (AM, NFM, WFM, SSB, file and test source first; SDRangel's long list after), PTT interlock, other TX outputs (SDRangel), JS8 and ATV transmit, transmitting as your own devices (never rolling-code replay).
 
@@ -191,7 +190,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (165 in code)
+### Debt: `shortcut:` comments (164 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 24, many `[U]` vendor layouts to check against real captures.
 - [ ] `crates/sdr-app` (UI): 24.
@@ -199,13 +198,12 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `crates/sdr-session`: 10.
 - [ ] `plugins/channels/gnss`: 6.
 - [ ] `plugins/channels/sonde` 4, `drm` 4, `ism` 7, `acars` 5.
-- [ ] `crates/sdr-server` 5, `crates/sdr-dsp` 3, `crates/js8` 4, `crates/sdr-remoteid` 1, other crates 7.
+- [ ] `crates/sdr-server` 4, `crates/sdr-dsp` 3, `crates/js8` 4, `crates/sdr-remoteid` 1, other crates 7.
 - [ ] `plugins/channels/packets` 5, `dvbt` 3, `atv` 4, `cellscan` 3, `dab` 6, other channel plugins 15.
 - [ ] Device plugins 10 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`, `rawiq`); adapters 9 (`rig` 3, `licences` 2, …).
 
 The ones users will notice most:
 - [ ] Marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`); a thread on the desktop, and the Web Worker (§ 4) in the browser.
-- [ ] `rustsdr remote` speaks http:// only (`sdr-server/src/remote.rs`).
 - [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread (`sdr-app/src/engine.rs`).
 
 ## 9. Open questions

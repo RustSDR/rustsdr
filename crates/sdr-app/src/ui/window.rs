@@ -361,40 +361,68 @@ impl App {
     }
 
     fn configurations(&mut self, ui: &mut egui::Ui) {
-        let store = Store::user().sub("configurations");
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.win.config_name).hint_text("Name").desired_width(180.0));
-            let name = config_file(&self.win.config_name);
-            if ui.add_enabled(name.is_some(), egui::Button::new("Save")).on_hover_text("Keep every setting as it is now under this name (replaces one with the same name)").on_disabled_hover_text("Type a name first").clicked()
-                && let Some(name) = name
-            {
-                self.save_prefs();
-                let json = serde_json::to_string_pretty(&self.prefs).unwrap_or_default();
-                match store.write(&name, &json, false) {
-                    Ok(()) => self.toast(format!("Saved the configuration {}", self.win.config_name.trim()), false),
+            let ok = config_file(&self.win.config_name).is_some();
+            if ui.add_enabled(ok, egui::Button::new("Save")).on_hover_text("Keep every setting as it is now under this name (replaces one with the same name)").on_disabled_hover_text("Type a name first").clicked() {
+                let name = self.win.config_name.trim().to_string();
+                match self.configuration("save", &name, false) {
+                    Ok(_) => self.toast(format!("Saved the configuration {name}"), false),
                     Err(e) => self.error(e),
                 }
             }
         });
-        for file in store.list() {
-            let Some(name) = file.strip_suffix(".json") else { continue };
+        for name in self.configuration_names() {
             ui.horizontal(|ui| {
-                ui.label(name);
+                ui.label(&name);
                 if ui.small_button("Load").on_hover_text("Use these settings now").clicked() {
-                    match store.read(&file).map(|t| serde_json::from_str::<Prefs>(&t)) {
-                        Some(Ok(p)) => {
-                            self.replace_prefs(p);
-                            self.toast(format!("Loaded the configuration {name}"), false);
-                        }
-                        Some(Err(e)) => self.error(format!("The configuration {name} could not be read: {e}")),
-                        None => self.error(format!("The configuration {name} is gone")),
+                    match self.configuration("load", &name, false) {
+                        Ok(_) => self.toast(format!("Loaded the configuration {name}"), false),
+                        Err(e) => self.error(e),
                     }
                 }
                 if ui.small_button("Delete").on_hover_text("Forget this configuration").clicked() {
-                    store.remove(&file);
+                    _ = self.configuration("delete", &name, false);
                 }
             });
         }
+    }
+
+    fn configuration_names(&self) -> Vec<String> {
+        Store::user().sub("configurations").list().iter().filter_map(|f| f.strip_suffix(".json").map(str::to_string)).collect()
+    }
+
+    /// Named configurations, for the list above and for assistants: `list`, or `save`, `load` or
+    /// `delete` the one called `name`. With `keep_assistants` a load leaves the assistant settings
+    /// as they are, so an assistant cannot widen its own access by loading one.
+    pub(crate) fn configuration(&mut self, action: &str, name: &str, keep_assistants: bool) -> Result<serde_json::Value, String> {
+        let store = Store::user().sub("configurations");
+        if action != "list" {
+            let file = config_file(name).ok_or("A configuration name is letters, digits, spaces, - and _ (at most 60)")?;
+            let name = name.trim();
+            match action {
+                "save" => {
+                    self.save_prefs();
+                    store.write(&file, &serde_json::to_string_pretty(&self.prefs).unwrap_or_default(), false)?;
+                }
+                "load" => {
+                    let text = store.read(&file).ok_or_else(|| format!("There is no configuration {name}"))?;
+                    #[allow(unused_mut)]
+                    let mut p: Prefs = serde_json::from_str(&text).map_err(|e| format!("The configuration {name} could not be read: {e}"))?;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if keep_assistants {
+                        p.mcp = self.prefs.mcp.clone();
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = keep_assistants;
+                    self.replace_prefs(p);
+                }
+                "delete" if store.read(&file).is_some() => store.remove(&file),
+                "delete" => return Err(format!("There is no configuration {name}")),
+                _ => return Err(format!("unknown action {action}")),
+            }
+        }
+        Ok(serde_json::json!({ "configurations": self.configuration_names() }))
     }
 
     fn release_check(&mut self, ui: &mut egui::Ui) {

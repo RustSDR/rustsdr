@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 const PAGE: &str = include_str!("../web/index.html");
+const OPENAPI: &str = include_str!("../web/openapi.json");
+const API_PAGE: &str = include_str!("../web/api.html");
 /// Spectrum frames sent to browsers: at most this many bins (max-pooled) and frames per second.
 const NET_BINS: usize = 1024;
 const NET_FPS: f64 = 15.0;
@@ -50,6 +52,25 @@ pub struct WebArgs {
     /// Let browsers that may tune replace that list (PUT /channels).
     #[arg(long, requires = "presets", alias = "edit-channels")]
     pub edit_presets: bool,
+    /// Serve HTTPS with a self-signed certificate, made on the first start and kept in the settings folder.
+    #[arg(long)]
+    pub tls: bool,
+    /// Serve HTTPS with your own certificate instead (PEM, the chain from your certificate up).
+    #[arg(long, value_name = "FILE", requires = "tls_key")]
+    pub tls_cert: Option<std::path::PathBuf>,
+    /// The private key (PEM) for --tls-cert.
+    #[arg(long, value_name = "FILE", requires = "tls_cert")]
+    pub tls_key: Option<std::path::PathBuf>,
+    /// Map tiles for the aircraft map, as https://tiles.example/{z}/{x}/{y}.png. Every listener's
+    /// browser fetches them from there. None by default: the map is a plain grid.
+    #[arg(long, value_name = "URL", value_parser = tile_url)]
+    pub map_tiles: Option<String>,
+}
+
+/// A slippy-map tile URL template: http(s), with {z}, {x} and {y}, and nothing that could break out of a URL.
+fn tile_url(s: &str) -> Result<String, String> {
+    let ok = (s.starts_with("https://") || s.starts_with("http://")) && ["{z}", "{x}", "{y}"].iter().all(|p| s.contains(p)) && !s.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '\\'));
+    if ok { Ok(s.to_string()) } else { Err("give a URL such as https://tiles.example/{z}/{x}/{y}.png".into()) }
 }
 
 /// What a newly connected browser needs to draw the current state.
@@ -105,6 +126,7 @@ struct App {
     read_only: bool,
     channels: Option<Arc<std::path::Path>>,
     edit_channels: bool,
+    map_tiles: Option<Arc<str>>,
 }
 
 pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args: WebArgs, stop: Arc<AtomicBool>) -> Result<(), String> {
@@ -113,6 +135,16 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
         Some(t) => Some(t),
         None if !args.listen.ip().is_loopback() => Some(random_token()?),
         None => None,
+    };
+    // Before the radio starts: a bad certificate stops here.
+    let tls = match (&args.tls_cert, &args.tls_key) {
+        (Some(cert), Some(key)) => Some((crate::tls::server_config(cert, key)?, cert.clone())),
+        _ if args.tls => {
+            let dir = sdr_mcp::net::config_dir().ok_or("no settings folder for the certificate: give --tls-cert and --tls-key")?.join("tls");
+            let (cert, key) = crate::tls::self_signed(&dir)?;
+            Some((crate::tls::server_config(&cert, &key)?, cert))
+        }
+        _ => None,
     };
     let mut session = Session::new(source::registry(FileDevices::default()));
     // Off-centre by default so the station is clear of the receiver's DC spike.
@@ -135,32 +167,47 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
     engine.set_audio(interop.with_udp(Box::new(|_| {}))?);
     spawn_engine(engine, cmd_rx, out.clone(), snapshot.clone(), rig, stop.clone());
 
-    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets };
-    let router = Router::new()
+    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets, map_tiles: args.map_tiles.map(Into::into) };
+    let listener = tokio::net::TcpListener::bind(args.listen).await.map_err(|e| format!("cannot listen on {}: {e}", args.listen))?;
+    let host = if args.listen.ip().is_unspecified() { "<this-machine>".to_string() } else { args.listen.ip().to_string() };
+    let query = token.as_ref().map(|t| format!("/?token={t}")).unwrap_or_default();
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    eprintln!("RustSDR web receiver on {scheme}://{host}:{}{query}", args.listen.port());
+    eprintln!("API: {scheme}://{host}:{}/api/docs{}", args.listen.port(), query.trim_start_matches('/'));
+    if token.is_some() {
+        eprintln!("Share that link only with people you trust: it grants listening{}.", if args.read_only { "" } else { " and tuning" });
+    }
+    if let Some((_, cert)) = &tls {
+        eprintln!("Certificate: {}. Browsers warn about a self-signed one once; `rustsdr remote --cert` with that file trusts exactly it.", cert.display());
+    } else if token.is_some() {
+        eprintln!("Plain HTTP is unencrypted. Add --tls for HTTPS, or use a VPN such as Tailscale/WireGuard.");
+    }
+    let stopped = async move {
+        while !stop.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let served = match tls {
+        Some((config, _)) => axum::serve(crate::tls::TlsListener::new(listener, config).map_err(|e| e.to_string())?, router(app)).with_graceful_shutdown(stopped).await,
+        None => axum::serve(listener, router(app)).with_graceful_shutdown(stopped).await,
+    };
+    served.map_err(|e| e.to_string())?;
+    drop(rigctl);
+    Ok(())
+}
+
+/// Every route; /api/openapi.json documents them.
+fn router(app: App) -> Router {
+    Router::new()
         .route("/", get(page))
         .route("/ws", get(ws))
         .route("/api/state", get(state))
         .route("/api/command", post(command))
+        .route("/api/spectrum", get(spectrum_ws))
+        .route("/api/openapi.json", get(openapi))
+        .route("/api/docs", get(api_page))
         .route("/channels", get(get_channels).put(put_channels))
-        .with_state(app);
-    let listener = tokio::net::TcpListener::bind(args.listen).await.map_err(|e| format!("cannot listen on {}: {e}", args.listen))?;
-    let host = if args.listen.ip().is_unspecified() { "<this-machine>".to_string() } else { args.listen.ip().to_string() };
-    let query = token.as_ref().map(|t| format!("/?token={t}")).unwrap_or_default();
-    eprintln!("RustSDR web receiver on http://{host}:{}{query}", args.listen.port());
-    if token.is_some() {
-        eprintln!("Share that link only with people you trust: it grants listening{}.", if args.read_only { "" } else { " and tuning" });
-        eprintln!("Plain HTTP is unencrypted. Over the internet, put it behind HTTPS (e.g. a Caddy reverse proxy) or a VPN such as Tailscale/WireGuard.");
-    }
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            while !stop.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    drop(rigctl);
-    Ok(())
+        .with_state(app)
 }
 
 fn random_token() -> Result<String, String> {
@@ -387,6 +434,40 @@ async fn page(State(app): State<App>, Query(q): Query<HashMap<String, String>>, 
     Html(PAGE).into_response()
 }
 
+async fn openapi(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &q, &headers) {
+        return denied();
+    }
+    ([(header::CONTENT_TYPE, "application/json")], OPENAPI).into_response()
+}
+
+async fn api_page(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &q, &headers) {
+        return denied();
+    }
+    Html(API_PAGE).into_response()
+}
+
+/// Spectrum frames only, for programs that draw or log the band.
+async fn spectrum_ws(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    if !authorized(&app, &q, &headers) {
+        return denied();
+    }
+    upgrade.on_upgrade(move |mut socket| async move {
+        let mut rx = app.out.subscribe();
+        loop {
+            tokio::select! {
+                msg = rx.recv() => match msg {
+                    Ok(Message::Binary(b)) if b.first() == Some(&1) => if socket.send(Message::Binary(b)).await.is_err() { return },
+                    Err(broadcast::error::RecvError::Closed) => return,
+                    _ => {}
+                },
+                incoming = socket.recv() => if !matches!(incoming, Some(Ok(_))) { return },
+            }
+        }
+    })
+}
+
 async fn state(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
     if !authorized(&app, &q, &headers) {
         return denied();
@@ -477,7 +558,7 @@ async fn ws(State(app): State<App>, Query(q): Query<HashMap<String, String>>, he
 
 async fn client(app: App, mut socket: WebSocket) {
     let mut rx = app.out.subscribe();
-    let hello = json!({ "Hello": { "read_only": app.read_only } }).to_string();
+    let hello = json!({ "Hello": { "read_only": app.read_only, "map_tiles": app.map_tiles.as_deref() } }).to_string();
     let replay = app.snapshot.lock().unwrap().replay();
     if socket.send(Message::Text(hello.into())).await.is_err() {
         return;
@@ -521,7 +602,7 @@ mod tests {
 
     fn app(token: Option<&str>, read_only: bool) -> App {
         let (tx, _rx) = mpsc::channel();
-        App { commands: Arc::new(Mutex::new(tx)), out: broadcast::channel(4).0, snapshot: Default::default(), token: token.map(Into::into), read_only, channels: None, edit_channels: false }
+        App { commands: Arc::new(Mutex::new(tx)), out: broadcast::channel(4).0, snapshot: Default::default(), token: token.map(Into::into), read_only, channels: None, edit_channels: false, map_tiles: None }
     }
 
     async fn body(r: Response) -> (StatusCode, String) {
@@ -625,6 +706,107 @@ mod tests {
         assert!(allowed(&a, &Command::SetDeviceSettings(json!({"bias_tee": true}))).is_err());
         assert!(allowed(&a, &Command::SetDeviceSettings(json!({"gain_db": 30}))).is_ok());
         assert!(allowed(&app(None, true), &Command::SetFrequency { hz: 1e8 }).is_err());
+    }
+
+    #[test]
+    fn map_tiles_must_be_a_tile_url() {
+        assert!(tile_url("https://tiles.example/{z}/{x}/{y}.png").is_ok());
+        for bad in ["tiles.example/{z}/{x}/{y}.png", "https://tiles.example/{z}/{x}.png", "javascript:{z}{x}{y}", "https://t.example/{z}/{x}/{y}\"onerror=x", "https://t.example/{z}/{x}/{y} .png"] {
+            assert!(tile_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    async fn call(a: &App, method: &str, uri: &str, auth: Option<&str>, text: &str) -> (StatusCode, String) {
+        use tower::ServiceExt;
+        let mut req = axum::http::Request::builder().method(method).uri(uri);
+        if let Some(t) = auth {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        body(router(a.clone()).oneshot(req.body(axum::body::Body::from(text.to_string())).unwrap()).await.unwrap()).await
+    }
+
+    #[tokio::test]
+    async fn api_routes_answer_and_refuse_without_the_token() {
+        let t = "secret-token-123";
+        let a = app(Some(t), false);
+        let (status, text) = call(&a, "GET", "/api/state", Some(t), "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["read_only"], false);
+        assert_eq!(call(&a, "POST", "/api/command", Some(t), r#"{"SetFrequency":{"hz":1e8}}"#).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(call(&a, "POST", "/api/command", Some(t), "tune please").await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&a, "POST", "/api/command", Some(t), r#"{"OpenDevice":{"driver":"file","id":"/etc/passwd"}}"#).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&app(Some(t), true), "POST", "/api/command", Some(t), r#"{"SetFrequency":{"hz":1e8}}"#).await.0, StatusCode::FORBIDDEN);
+        // Every documented route exists, and every one refuses a wrong token.
+        let (status, doc) = call(&a, "GET", "/api/openapi.json?token=secret-token-123", None, "").await;
+        assert_eq!(status, StatusCode::OK);
+        let doc: Value = serde_json::from_str(&doc).unwrap();
+        assert_eq!(call(&a, "GET", "/api/docs", Some(t), "").await.0, StatusCode::OK);
+        for (path, ops) in doc["paths"].as_object().unwrap() {
+            for method in ops.as_object().unwrap().keys() {
+                let m = method.to_uppercase();
+                let (status, _) = call(&a, &m, path, Some(t), "").await;
+                assert!(![StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED, StatusCode::UNAUTHORIZED].contains(&status), "{m} {path}: {status}");
+                if !path.ends_with("ws") && path != "/api/spectrum" {
+                    assert_eq!(call(&a, &m, path, Some("wrong-token-1234"), "").await.0, StatusCode::UNAUTHORIZED, "{m} {path}");
+                    assert_eq!(call(&a, &m, path, None, "").await.0, StatusCode::UNAUTHORIZED, "{m} {path}");
+                }
+            }
+        }
+    }
+
+    /// A real server on a free local port: plain, or HTTPS with `tls`.
+    async fn start(a: App, tls: Option<Arc<rustls::ServerConfig>>) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        match tls {
+            Some(c) => _ = tokio::spawn(async move { axum::serve(crate::tls::TlsListener::new(listener, c).unwrap(), router(a)).await }),
+            None => _ = tokio::spawn(async move { axum::serve(listener, router(a)).await }),
+        }
+        addr
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn spectrum_websocket_needs_the_token() {
+        let addr = start(app(Some("secret-token-123"), false), None).await;
+        let upgrade = |token: &'static str| {
+            tokio::task::spawn_blocking(move || {
+                use std::io::{Read, Write};
+                let mut s = std::net::TcpStream::connect(addr).unwrap();
+                write!(s, "GET /api/spectrum{token} HTTP/1.1\r\nHost: {addr}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+                let mut head = [0u8; 12];
+                s.read_exact(&mut head).unwrap();
+                String::from_utf8_lossy(&head).into_owned()
+            })
+        };
+        assert_eq!(upgrade("").await.unwrap(), "HTTP/1.1 401");
+        assert_eq!(upgrade("?token=secret-token-123").await.unwrap(), "HTTP/1.1 101");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn https_handshake_with_a_self_signed_certificate() {
+        let dir = std::env::temp_dir().join(format!("rustsdr-tls-test-{}", std::process::id()));
+        let (cert, key) = crate::tls::self_signed(&dir.join("a")).unwrap();
+        let first = std::fs::read(&cert).unwrap();
+        assert_eq!(crate::tls::self_signed(&dir.join("a")).unwrap().0, cert);
+        assert_eq!(std::fs::read(&cert).unwrap(), first, "kept, not made again");
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&key).unwrap().permissions()) & 0o777, 0o600);
+        let (other, _) = crate::tls::self_signed(&dir.join("b")).unwrap();
+        assert!(crate::tls::server_config(&dir.join("missing.pem"), &key).is_err());
+
+        let addr = start(app(Some("secret-token-123"), false), Some(crate::tls::server_config(&cert, &key).unwrap())).await;
+        let url = format!("https://{addr}");
+        let get = move |pin: std::path::PathBuf, token: Option<&'static str>, url: String| tokio::task::spawn_blocking(move || crate::remote::request(&url, Some(&pin), token, "GET", "/api/state", ""));
+        let state = get(cert.clone(), Some("secret-token-123"), url.clone()).await.unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&state).unwrap()["read_only"], false);
+        let refused = get(cert.clone(), None, url.clone()).await.unwrap().unwrap_err();
+        assert!(refused.contains("401"), "{refused}");
+        let wrong = get(other, Some("secret-token-123"), url.clone()).await.unwrap().unwrap_err();
+        assert!(wrong.contains("not the one given"), "{wrong}");
+        // Not a certificate from a known authority, and not pinned: refused too.
+        let unknown = tokio::task::spawn_blocking(move || crate::remote::request(&url, None, Some("secret-token-123"), "GET", "/api/state", "")).await.unwrap().unwrap_err();
+        assert!(!unknown.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

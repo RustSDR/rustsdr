@@ -1,4 +1,4 @@
-//! `rustsdr remote`: control a running `rustsdr serve` over its HTTP API.
+//! `rustsdr remote`: control a running `rustsdr serve` over its HTTP or HTTPS API.
 
 use crate::source::{parse_hz, parse_mode};
 use serde_json::{Value, json};
@@ -8,9 +8,13 @@ use std::time::Duration;
 
 #[derive(clap::Args)]
 pub struct RemoteArgs {
-    /// Server address as printed by `rustsdr serve`.
+    /// Server address as printed by `rustsdr serve` (http:// or https://).
     #[arg(long, default_value = "http://127.0.0.1:8073")]
     server: String,
+    /// For https://: trust exactly this certificate (PEM), such as the self-signed one
+    /// `rustsdr serve --tls` printed. Without it the system's certificate authorities are used.
+    #[arg(long, value_name = "FILE")]
+    cert: Option<std::path::PathBuf>,
     /// The password token `rustsdr serve` printed (or set RUSTSDR_TOKEN).
     #[arg(long, env = "RUSTSDR_TOKEN")]
     token: Option<String>,
@@ -76,7 +80,7 @@ fn summary(s: &Value) -> String {
 }
 
 pub fn run(a: RemoteArgs) -> Result<(), String> {
-    let state = || -> Result<Value, String> { serde_json::from_str(&request(&a, "GET", "/api/state", "")?).map_err(|e| e.to_string()) };
+    let state = || -> Result<Value, String> { serde_json::from_str(&request(&a.server, a.cert.as_deref(), a.token.as_deref(), "GET", "/api/state", "")?).map_err(|e| e.to_string()) };
     let channel_settings = || -> Result<(f64, Value), String> {
         let s = state()?;
         let ch = s["channels"].as_array().and_then(|c| c.iter().find(|c| c["id"] == a.channel)).ok_or(format!("no channel {}", a.channel))?;
@@ -130,27 +134,53 @@ pub fn run(a: RemoteArgs) -> Result<(), String> {
         Action::Stop => json!({ "SetRunning": false }),
         Action::Send { json } => serde_json::from_str(json).map_err(|e| format!("not JSON: {e}"))?,
     };
-    request(&a, "POST", "/api/command", &cmd.to_string())?;
+    request(&a.server, a.cert.as_deref(), a.token.as_deref(), "POST", "/api/command", &cmd.to_string())?;
     Ok(())
 }
 
-/// Minimal HTTP/1.1 client: the server speaks plain HTTP (put HTTPS in front with a proxy).
-// shortcut: http:// only; use an SSH tunnel or VPN to reach an HTTPS-proxied server, or add a TLS client.
-fn request(a: &RemoteArgs, method: &str, path: &str, body: &str) -> Result<String, String> {
-    let rest = a.server.strip_prefix("http://").ok_or("only http:// servers are supported (tunnel HTTPS through SSH or a VPN)")?;
+/// Minimal HTTP/1.1 client, over TLS for https:// servers.
+pub(crate) fn request(server: &str, cert: Option<&std::path::Path>, token: Option<&str>, method: &str, path: &str, body: &str) -> Result<String, String> {
+    let (https, rest) = match (server.strip_prefix("https://"), server.strip_prefix("http://")) {
+        (Some(r), _) => (true, r),
+        (_, Some(r)) => (false, r),
+        _ => return Err("the server address starts with http:// or https://".into()),
+    };
     let host = rest.trim_end_matches('/');
-    let mut s = TcpStream::connect(host).map_err(|e| format!("cannot reach {}: {e}", a.server))?;
-    s.set_read_timeout(Some(Duration::from_secs(5))).ok();
-    let auth = a.token.as_ref().map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
-    write!(s, "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).map_err(|e| e.to_string())?;
-    let mut resp = String::new();
-    s.read_to_string(&mut resp).map_err(|e| e.to_string())?;
+    let tcp = TcpStream::connect(host).map_err(|e| format!("cannot reach {server}: {e}"))?;
+    tcp.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+    let req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let resp = if https {
+        // The name without the port (and without the brackets of an IPv6 address).
+        let name = match host.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or(v6),
+            None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+        };
+        let name = rustls::pki_types::ServerName::try_from(name.to_string()).map_err(|e| format!("{host}: {e}"))?;
+        let conn = rustls::ClientConnection::new(crate::tls::client_config(cert)?, name).map_err(|e| e.to_string())?;
+        exchange(&mut rustls::StreamOwned::new(conn, tcp), &req)?
+    } else {
+        exchange(&mut { tcp }, &req)?
+    };
     let (head, body) = resp.split_once("\r\n\r\n").unwrap_or((&resp, ""));
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     if !(200..300).contains(&status) {
         return Err(format!("server said {status}: {}", body.trim()));
     }
     Ok(body.to_string())
+}
+
+/// Sends one request and reads the whole answer (the server closes the connection after it).
+fn exchange(s: &mut (impl Read + Write), req: &str) -> Result<String, String> {
+    s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut resp = Vec::new();
+    match s.read_to_end(&mut resp) {
+        Ok(_) => {}
+        // A TLS server that closes without saying goodbye still sent a whole answer.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !resp.is_empty() => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    Ok(String::from_utf8_lossy(&resp).into_owned())
 }
 
 #[cfg(test)]

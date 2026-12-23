@@ -112,7 +112,7 @@ Settings › Window has a light and a night (red) theme next to the dark one, a 
 screen, the receiver colours, the mouse wheel tuning instead of zooming, and every key (gqrx's by
 default: F11 full screen, F type a frequency, Z zero offset, R record, Delete clear the waterfall, A/N/W/S
 and Shift+S/Shift+C for the modes; click one to change it). Named configurations keep all settings
-under a name to switch between set-ups. Panel sizes are kept, and the side panel's tabs can be dragged
+under a name to switch between set-ups (assistants can list, save, load and delete them too). Panel sizes are kept, and the side panel's tabs can be dragged
 into another order. *Check for a newer version* asks GitHub once, on the click.
 
 ### Calibration in the app
@@ -734,7 +734,7 @@ rustsdr serve -d rtlsdr -f 100M --listen 0.0.0.0:8073 # other machines: prints a
 The browser page shows the spectrum and waterfall; click a signal to tune it, pick a mode or a
 known channel, and press Listen to hear it live. It also has several receivers (each with its own
 sound and mute), step and filter width, gain and sample rate, decoded Morse, an aircraft list,
-the app's error explanations, and a phone layout. Volume, step and brightness are kept in the
+the app's error explanations, an aircraft map, and a phone layout. Volume, step and brightness are kept in the
 browser. Everyone connected shares the same radio. `--read-only` lets people listen without
 tuning. Remote users can tune and change gain, but cannot open devices or files or switch
 antenna power. Without a token the server lets in only pages from this machine (a loopback `Host`
@@ -755,11 +755,44 @@ rustsdr remote --server http://host:8073 mode nfm
 rustsdr remote --server http://host:8073 state
 ```
 
-**Over the internet:** the server speaks plain HTTP. Either reach it over a VPN (Tailscale,
-WireGuard) or put it behind an HTTPS reverse proxy, for example with Caddy:
-`caddy reverse-proxy --from sdr.example.com --to 127.0.0.1:8073`. Then keep
-`rustsdr serve` on 127.0.0.1 and set `--token` anyway, because the token is what keeps
-strangers out.
+**HTTPS:** `--tls` serves HTTPS with a self-signed certificate made on the first start and kept
+in the settings folder (`tls/cert.pem` and `tls/key.pem`, the key readable by you alone).
+Browsers warn about it once. `--tls-cert FILE --tls-key FILE` uses your own certificate instead
+(PEM). `rustsdr remote` speaks https:// too; `--cert FILE` makes it trust exactly that
+certificate, such as the self-signed one, and without it the system's certificate authorities
+decide:
+
+```sh
+rustsdr serve -d rtlsdr --listen 0.0.0.0:8073 --tls
+rustsdr remote --server https://host:8073 --cert cert.pem state
+```
+
+Over the internet, set `--token` anyway (it is made for you when listening beyond this machine),
+because the token is what keeps strangers out. A VPN (Tailscale, WireGuard) or an HTTPS reverse
+proxy such as Caddy (`caddy reverse-proxy --from sdr.example.com --to 127.0.0.1:8073`) work too.
+
+**Aircraft map:** ✈ Aircraft under *Radio and display* tunes to 1090 MHz and lists the planes, with
+a map of those that sent a position. The map is a plain latitude/longitude grid unless you give
+map tiles with `--map-tiles https://tiles.example/{z}/{x}/{y}.png`; then every listener's browser
+loads the tiles from that server, so pick one whose terms allow it. There is no tile source by
+default.
+
+**API:** the web page, `rustsdr remote` and your own scripts use the same HTTP and WebSocket API.
+The server describes it in OpenAPI 3 at `/api/openapi.json` and as a page at `/api/docs`
+(both need the token, like everything else):
+
+| Route | What it does |
+|---|---|
+| `GET /api/state` | Radio, centre frequency, sample rate, running, device settings and every receiver |
+| `POST /api/command` | One command as JSON, such as `{"SetFrequency":{"hz":101.2e6}}` or `{"SetChannelSettings":{"id":1,"settings":{…}}}`; 204 when accepted, 403 when not allowed remotely |
+| `GET /channels`, `PUT /channels` | The preset list (see above) |
+| `GET /api/spectrum` | WebSocket of spectrum frames only, at most 15 a second: `[1][centre f64][rate f64][bins u8…]`, little-endian, a bin of b being b / 255 × 160 − 160 dBFS |
+| `GET /ws` | WebSocket with everything the page gets (events as JSON, spectrum and audio frames) and commands back |
+
+Send the token as `Authorization: Bearer <token>` or `?token=<token>`. Without a token on the
+server, only this machine gets in. The commands allowed remotely are those of the page: tune,
+sample rate, start and stop, receivers and their settings, FFT size, and gain; a `--read-only`
+server refuses every change, and antenna power, devices and files stay with the operator.
 
 ## Radios on Raspberry Pis (`rustsdr-node`)
 

@@ -48,6 +48,8 @@
   aside { width: 320px; overflow: auto; background: var(--panel); border-left: 1px solid var(--border); padding: 10px 12px; display: none; }
   aside.show { display: block; }
   aside h3 { margin: 0 0 6px; font-size: 11px; letter-spacing: .5px; color: var(--dim); }
+  #map { position: static; cursor: default; display: block; width: 100%; height: 240px; margin-bottom: 8px; background: var(--bg); border: 1px solid var(--border); }
+  #mapNote { color: var(--faint); font-size: 11px; margin: -6px 0 8px; }
   #morse { font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; margin-bottom: 14px; }
   table { border-collapse: collapse; width: 100%; font-size: 12px; }
   td, th { text-align: left; padding: 2px 4px; border-bottom: 1px solid var(--border); }
@@ -124,7 +126,7 @@
   </div>
   <aside id="side">
     <div id="morseBox"><h3>DECODED MORSE</h3><div id="morse"></div></div>
-    <div id="planes"><h3>AIRCRAFT <button class="small tune-only" id="adsbStop">Stop</button></h3><table><thead><tr><th>Flight</th><th>Alt ft</th><th>kt</th><th>Position</th><th>Seen</th></tr></thead><tbody id="planeRows"></tbody></table></div>
+    <div id="planes"><h3>AIRCRAFT <button class="small tune-only" id="adsbStop">Stop</button></h3><canvas id="map" role="img" aria-label="Map of the aircraft with a position"></canvas><div id="mapNote"></div><table><thead><tr><th>Flight</th><th>Alt ft</th><th>kt</th><th>Position</th><th>Seen</th></tr></thead><tbody id="planeRows"></tbody></table></div>
   </aside>
 </main>
 <footer>
@@ -139,7 +141,7 @@ const MODES = [["Wfm","WFM",200e3,100e3],["Nfm","NFM",12.5e3,12.5e3],["Am","AM",
 const STEPS = [0, 10, 100, 1e3, 5e3, 6.25e3, 8.33e3, 9e3, 10e3, 12.5e3, 25e3, 100e3];
 const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.search).get("token");
-const st = { center: 0, rate: 0, running: false, vfos: {}, sel: null, readOnly: false, spectrum: null, level: -120, caps: null, adsb: null, planes: {}, morse: "" };
+const st = { center: 0, rate: 0, running: false, vfos: {}, sel: null, readOnly: false, spectrum: null, level: -120, caps: null, adsb: null, planes: {}, morse: "", tiles: null };
 Object.defineProperty(st, "channel", { get: () => st.vfos[st.sel] || null });
 let ws, audio = null, gain = null;
 // This browser's own settings: volume, step, brightness and muted receivers.
@@ -168,7 +170,7 @@ function onEvent(e) {
   const [kind, v] = Object.entries(e)[0];
   const vfo = v && st.vfos[v.id];
   switch (kind) {
-    case "Hello": st.readOnly = v.read_only; document.body.classList.toggle("ro", v.read_only); break;
+    case "Hello": st.readOnly = v.read_only; st.tiles = v.map_tiles || null; document.body.classList.toggle("ro", v.read_only); break;
     case "DeviceOpened": $("device").textContent = v.label; break;
     case "DeviceCaps": st.caps = v; renderSettings(); break;
     case "SampleRateChanged": st.rate = v.hz; renderSettings(); break;
@@ -415,7 +417,49 @@ function renderSide() {
   $("planes").style.display = st.adsb != null ? "block" : "none";
   $("side").classList.toggle("show", !!st.morse || st.adsb != null);
   const rows = Object.values(st.planes).sort((a, b) => (a.callsign || a.icao).localeCompare(b.callsign || b.icao));
+  drawMap(rows);
   $("planeRows").innerHTML = rows.map(a => `<tr><td>${esc(a.callsign || a.icao)}</td><td>${a.altitude_ft ?? ""}</td><td>${a.speed_kt != null ? Math.round(a.speed_kt) : ""}</td><td>${a.lat != null ? `${a.lat.toFixed(3)}, ${a.lon.toFixed(3)}` : ""}</td><td>${Math.round((Date.now() - a.at) / 1000)} s</td></tr>`).join("");
+}
+
+// The aircraft on a Web Mercator map, zoomed to fit; on the operator's tiles (--map-tiles) or a plain grid.
+let tileCache = {};
+function drawMap(rows) {
+  if (Object.keys(tileCache).length > 400) tileCache = {};
+  const c = $("map"), g = c.getContext("2d"), w = c.width = c.clientWidth, h = c.height = c.clientHeight;
+  const pts = rows.filter(a => a.lat != null && a.lon != null);
+  g.fillStyle = "#0b0e13"; g.fillRect(0, 0, w, h);
+  $("mapNote").textContent = st.tiles ? "Map tiles: " + new URL(st.tiles.replace(/[{}]/g, "")).host : "";
+  g.fillStyle = "#9aa6b5"; g.font = "11px system-ui, sans-serif"; g.textAlign = "center";
+  if (!pts.length) { g.fillText("No positions yet", w / 2, h / 2); return; }
+  const px = (lat, lon, z) => { const n = 256 * 2 ** z, s = Math.sin(lat * Math.PI / 180); return [(lon + 180) / 360 * n, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n]; };
+  const lats = pts.map(a => a.lat), lons = pts.map(a => a.lon);
+  const [lat0, lat1, lon0, lon1] = [Math.min(...lats), Math.max(...lats), Math.min(...lons), Math.max(...lons)];
+  let z = 12;
+  while (z > 2) { const [x0, y0] = px(lat1, lon0, z), [x1, y1] = px(lat0, lon1, z); if (x1 - x0 < w - 120 && y1 - y0 < h - 50) break; z--; }
+  const [cx, cy] = px((lat0 + lat1) / 2, (lon0 + lon1) / 2, z), ox = cx - w / 2, oy = cy - h / 2;
+  if (st.tiles) {
+    const n = 2 ** z;
+    for (let ty = Math.floor(oy / 256); ty <= Math.floor((oy + h) / 256); ty++) for (let tx = Math.floor(ox / 256); tx <= Math.floor((ox + w) / 256); tx++) {
+      if (ty < 0 || ty >= n) continue;
+      const src = st.tiles.replace("{z}", z).replace("{x}", ((tx % n) + n) % n).replace("{y}", ty);
+      let img = tileCache[src];
+      if (!img) { img = tileCache[src] = new Image(); img.onload = () => renderSide(); img.src = src; }
+      if (img.complete && img.naturalWidth) g.drawImage(img, tx * 256 - ox, ty * 256 - oy);
+    }
+  } else {
+    // A grid of latitude and longitude lines, labelled in degrees.
+    const step = niceStep(Math.max(lon1 - lon0, lat1 - lat0, 0.05) / 3);
+    g.strokeStyle = "#2a3340"; g.textAlign = "left";
+    for (let lon = Math.floor((lon0 - 5 * step) / step) * step; lon <= lon1 + 5 * step; lon += step) { const x = px(0, lon, z)[0] - ox; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); g.fillText(lon.toFixed(2) + "°", x + 3, h - 4); }
+    for (let lat = Math.floor((lat0 - 5 * step) / step) * step; lat <= lat1 + 5 * step; lat += step) { const y = px(lat, 0, z)[1] - oy; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); g.fillText(lat.toFixed(2) + "°", 3, y - 3); }
+  }
+  g.textAlign = "left";
+  for (const a of pts) {
+    const [x, y] = px(a.lat, a.lon, z), sx = x - ox, sy = y - oy, t = (a.track_deg ?? a.heading_deg ?? 0) * Math.PI / 180;
+    g.save(); g.translate(sx, sy); g.rotate(t); g.fillStyle = "#ffc43d"; g.strokeStyle = "#0b0e13";
+    g.beginPath(); g.moveTo(0, -7); g.lineTo(5, 6); g.lineTo(0, 3); g.lineTo(-5, 6); g.closePath(); g.fill(); g.stroke(); g.restore();
+    g.fillStyle = "#e6ebf2"; g.strokeStyle = "#0b0e13"; g.lineWidth = 3; g.strokeText(a.callsign || a.icao, sx + 8, sy + 4); g.fillText(a.callsign || a.icao, sx + 8, sy + 4); g.lineWidth = 1;
+  }
 }
 
 function setPaused(on) {

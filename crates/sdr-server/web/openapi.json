@@ -1,0 +1,146 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "RustSDR web receiver API",
+    "version": "1",
+    "description": "The HTTP and WebSocket API of `rustsdr serve`: the same one the web page and `rustsdr remote` use. With a token, send it as `Authorization: Bearer <token>` or as `?token=<token>`. Without a token the server only lets in requests from this machine (a loopback Host and Origin). Remote users may tune and listen; opening devices or files and switching antenna power stay with the operator, and a `--read-only` server refuses every change.",
+    "license": { "name": "AGPL-3.0-only", "url": "https://www.gnu.org/licenses/agpl-3.0.html" }
+  },
+  "security": [{ "bearer": [] }, { "query": [] }],
+  "paths": {
+    "/": {
+      "get": {
+        "summary": "The web receiver page",
+        "responses": { "200": { "description": "HTML page", "content": { "text/html": {} } }, "401": { "$ref": "#/components/responses/Denied" } }
+      }
+    },
+    "/api/state": {
+      "get": {
+        "summary": "What the receiver is doing",
+        "responses": {
+          "200": { "description": "The current state", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/State" } } } },
+          "401": { "$ref": "#/components/responses/Denied" }
+        }
+      }
+    },
+    "/api/command": {
+      "post": {
+        "summary": "Send one command to the receiver",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Command" } } } },
+        "responses": {
+          "204": { "description": "Accepted; the result shows up in /api/state and as events on /ws" },
+          "400": { "description": "Not a command", "content": { "text/plain": {} } },
+          "401": { "$ref": "#/components/responses/Denied" },
+          "403": { "description": "Not allowed remotely, a listen-only server, or too many receivers", "content": { "text/plain": {} } }
+        }
+      }
+    },
+    "/channels": {
+      "get": {
+        "summary": "Presets for the picker: the built-in ones and the operator's --presets list",
+        "responses": {
+          "200": {
+            "description": "The presets",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "channels": { "type": "array", "items": { "$ref": "#/components/schemas/Preset" } }, "editable": { "type": "boolean" } } } } }
+          },
+          "401": { "$ref": "#/components/responses/Denied" }
+        }
+      },
+      "put": {
+        "summary": "Replace the operator's preset list (only with --presets FILE --edit-presets)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/components/schemas/Preset" } } } } },
+        "responses": {
+          "204": { "description": "Saved" },
+          "400": { "description": "Not a valid list", "content": { "text/plain": {} } },
+          "401": { "$ref": "#/components/responses/Denied" },
+          "403": { "description": "Preset editing is off", "content": { "text/plain": {} } }
+        }
+      }
+    },
+    "/ws": {
+      "get": {
+        "summary": "WebSocket: everything the web page gets, and commands back",
+        "description": "Text messages from the server are JSON events: first `{\"Hello\":{\"read_only\":bool,\"map_tiles\":string|null}}`, then the events that rebuild the current state (`DeviceOpened`, `SampleRateChanged`, `FrequencyChanged`, `Running`, `ChannelAdded`…), then every new event, `{\"Explain\":{raw,title,fix}}` for errors and `{\"Error\":text}` when a command is refused. Binary messages are spectrum frames (first byte 1, see /api/spectrum) and audio frames: `[4][receiver id u32][predictor i16][step index u8][IMA ADPCM codes, low nibble first]`, 50 ms of mono audio at 48 kHz each, all little-endian. Text messages to the server are commands, as for /api/command.",
+        "responses": { "101": { "description": "Switching to WebSocket" }, "401": { "$ref": "#/components/responses/Denied" } }
+      }
+    },
+    "/api/spectrum": {
+      "get": {
+        "summary": "WebSocket: spectrum frames only",
+        "description": "Binary messages, at most 15 a second: `[1][centre Hz f64][sample rate f64][bins u8…]`, little-endian, at most 1024 bins (max-pooled) from the lowest frequency up; a bin of b is b / 255 × 160 − 160 dBFS. Nothing is read from the client.",
+        "responses": { "101": { "description": "Switching to WebSocket" }, "401": { "$ref": "#/components/responses/Denied" } }
+      }
+    },
+    "/api/openapi.json": {
+      "get": { "summary": "This document", "responses": { "200": { "description": "OpenAPI 3", "content": { "application/json": {} } }, "401": { "$ref": "#/components/responses/Denied" } } }
+    },
+    "/api/docs": {
+      "get": { "summary": "This document as a page", "responses": { "200": { "description": "HTML page", "content": { "text/html": {} } }, "401": { "$ref": "#/components/responses/Denied" } } }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": { "type": "http", "scheme": "bearer", "description": "The token `rustsdr serve` printed (--token or RUSTSDR_TOKEN)" },
+      "query": { "type": "apiKey", "in": "query", "name": "token" }
+    },
+    "responses": {
+      "Denied": { "description": "Missing or wrong token, or (without a token) a request from another machine or website", "content": { "text/plain": {} } }
+    },
+    "schemas": {
+      "State": {
+        "type": "object",
+        "properties": {
+          "device": { "type": "object", "nullable": true, "properties": { "driver": { "type": "string" }, "id": { "type": "string" }, "label": { "type": "string" } } },
+          "frequency_hz": { "type": "number", "description": "Centre frequency" },
+          "sample_rate": { "type": "number" },
+          "running": { "type": "boolean" },
+          "read_only": { "type": "boolean" },
+          "device_settings": { "type": "object", "nullable": true, "description": "The radio's own settings, such as gain_db (null = automatic) and bias_tee" },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "integer" },
+                "offset_hz": { "type": "number", "description": "From the centre frequency" },
+                "frequency_hz": { "type": "number" },
+                "settings": { "type": "object", "description": "Receivers: mode (Wfm, Nfm, Am, Dsb, Usb, Lsb, Cw), bandwidth_hz, volume (0–2), squelch_db (null = off) and more" }
+              }
+            }
+          }
+        }
+      },
+      "Command": {
+        "description": "One of the commands remote users may send.",
+        "oneOf": [
+          { "type": "object", "required": ["SetFrequency"], "properties": { "SetFrequency": { "type": "object", "required": ["hz"], "properties": { "hz": { "type": "number" } } } } },
+          { "type": "object", "required": ["SetSampleRate"], "properties": { "SetSampleRate": { "type": "object", "required": ["hz"], "properties": { "hz": { "type": "number" } } } } },
+          { "type": "object", "required": ["SetRunning"], "properties": { "SetRunning": { "type": "boolean" } } },
+          { "type": "object", "required": ["AddChannel"], "description": "At most 8 channels. plugin: radio, adsb, …; settings null for the defaults.", "properties": { "AddChannel": { "type": "object", "required": ["plugin", "offset_hz", "settings"], "properties": { "plugin": { "type": "string" }, "offset_hz": { "type": "number" }, "settings": {} } } } },
+          { "type": "object", "required": ["RemoveChannel"], "properties": { "RemoveChannel": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } } },
+          { "type": "object", "required": ["SetChannelOffset"], "properties": { "SetChannelOffset": { "type": "object", "required": ["id", "offset_hz"], "properties": { "id": { "type": "integer" }, "offset_hz": { "type": "number" } } } } },
+          { "type": "object", "required": ["SetChannelSettings"], "description": "The whole settings object, as /api/state shows it, with the fields to change replaced.", "properties": { "SetChannelSettings": { "type": "object", "required": ["id", "settings"], "properties": { "id": { "type": "integer" }, "settings": { "type": "object" } } } } },
+          { "type": "object", "required": ["SetFftSize"], "properties": { "SetFftSize": { "type": "integer", "minimum": 256, "maximum": 16384 } } },
+          { "type": "object", "required": ["SetDeviceSettings"], "description": "The whole device_settings object; bias_tee must stay as it is.", "properties": { "SetDeviceSettings": { "type": "object" } } }
+        ]
+      },
+      "Preset": {
+        "type": "object",
+        "required": ["group", "name", "mhz"],
+        "properties": {
+          "group": { "type": "string", "maxLength": 200 },
+          "name": { "type": "string", "maxLength": 200 },
+          "mhz": { "type": "number" },
+          "to_mhz": { "type": "number", "description": "End of a range" },
+          "step_khz": { "type": "number" },
+          "mode": { "type": "string", "description": "WFM, NFM, AM, DSB, USB, LSB or CW" },
+          "bandwidth_hz": { "type": "number" },
+          "squelch_db": { "type": "number" },
+          "decoder": { "type": "string" },
+          "hide": { "type": "boolean" },
+          "note": { "type": "string", "maxLength": 200 }
+        }
+      }
+    }
+  }
+}

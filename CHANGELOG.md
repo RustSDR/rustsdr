@@ -40,6 +40,9 @@ What changed for users, newest first. The git history has the detail.
 - HackRF firmware sweeps; RTL-SDR sticks with E4000 and FC0012 tuners.
 - Sound cards that cannot run at the stream's rate play resampled.
 - Screen readers find the spectrum and the signal meter by name.
+- Web receiver: HTTPS (`--tls`, or your own certificate), an aircraft map, a documented API
+  (`/api/docs`) and a spectrum-only WebSocket; `rustsdr remote` speaks https://.
+- Assistants can list, save, load and delete named configurations.
 
 ### Speed
 - Much less work per sample in the resampler, filters, GNSS, DAB, DVB-T, TETRA, LoRa, the digital

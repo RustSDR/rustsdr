@@ -44,7 +44,7 @@ pub trait Host: Send + Sync + 'static {
     fn lend_device(&self) -> Result<(Box<dyn Device>, GiveBack), String>;
     /// Decoders that can be started: `[{id, title, what?, bands?: [{index, label, hz}]}]`.
     fn decoders(&self) -> Value;
-    /// Optional parts this host offers: "tabs", "transcript", "transmit".
+    /// Optional parts this host offers: "tabs", "transcript", "transmit", "configurations".
     fn features(&self) -> &'static [&'static str] {
         &[]
     }
@@ -77,6 +77,11 @@ pub trait Host: Send + Sync + 'static {
     }
     fn set_transcribing(&self, _channel: u32, _on: bool) -> Result<(), String> {
         Err("transcription is only in the desktop app".into())
+    }
+    /// Named configurations (every app setting under a name): `list`, or `save`, `load` or
+    /// `delete` the one called `name`; answers `{configurations: [names]}`.
+    fn configurations(&self, _action: &str, _name: &str) -> Result<Value, String> {
+        Err("named configurations are kept by the desktop app".into())
     }
     /// Sends a JS8/FT8/FT4 message. Hosts refuse unless the user allowed assistants to transmit,
     /// and every send goes through `sdr_core::tx::check`.

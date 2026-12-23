@@ -33,6 +33,11 @@ const fn t(
     }
 }
 
+const CONFIG: (&str, &str, &str) = (
+    "name",
+    "string",
+    "Configuration name: letters, digits, spaces, - and _",
+);
 const CHANNEL: (&str, &str, &str) = (
     "channel",
     "integer",
@@ -459,6 +464,42 @@ const TOOLS: &[Tool] = &[
                 ("to", "string", "JS8: callsign to address"),
             ],
             &["mode", "message"],
+        )
+    },
+    Tool {
+        needs: Some("configurations"),
+        ..t(
+            "list_configurations",
+            "List the named configurations: every app setting (radios, tools, network, look) kept under a name, such as Portable or Home.",
+            &[],
+            &[],
+        )
+    },
+    Tool {
+        needs: Some("configurations"),
+        ..t(
+            "save_configuration",
+            "Keep every app setting as it is now under a name; replaces a configuration with the same name.",
+            &[CONFIG],
+            &["name"],
+        )
+    },
+    Tool {
+        needs: Some("configurations"),
+        ..t(
+            "load_configuration",
+            "Use a named configuration's settings now; the radio reopens with them. The assistant settings stay as they are.",
+            &[CONFIG],
+            &["name"],
+        )
+    },
+    Tool {
+        needs: Some("configurations"),
+        ..t(
+            "delete_configuration",
+            "Forget a named configuration.",
+            &[CONFIG],
+            &["name"],
         )
     },
     Tool {
@@ -1378,6 +1419,13 @@ pub(crate) fn call(
             Ok(json!({ "channel": id, "transcribing": a["on"] }))
         })(),
         "transmit" => h.transmit(a),
+        "list_configurations" => h.configurations("list", ""),
+        "save_configuration" | "load_configuration" | "delete_configuration" => {
+            match a.get("name").and_then(Value::as_str) {
+                Some(n) => h.configurations(name.trim_end_matches("_configuration"), n),
+                None => Err("name is required".into()),
+            }
+        }
         "list_tabs" => h.tabs(),
         "switch_tab" => (|| {
             h.switch_tab(
@@ -1450,6 +1498,7 @@ mod tests {
     struct Fake {
         live: Arc<Mutex<Live>>,
         sent: Mutex<Vec<Command>>,
+        configs: Mutex<Vec<(String, String)>>,
     }
 
     impl Host for Fake {
@@ -1466,6 +1515,26 @@ mod tests {
         fn decoders(&self) -> Value {
             json!([])
         }
+        fn features(&self) -> &'static [&'static str] {
+            &["configurations"]
+        }
+        fn configurations(&self, action: &str, name: &str) -> Result<Value, String> {
+            self.configs.lock().unwrap().push((action.into(), name.into()));
+            Ok(json!({ "configurations": [] }))
+        }
+    }
+
+    #[test]
+    fn configuration_tools_pass_on_the_action_and_name() {
+        let fake = Arc::new(Fake::default());
+        let (h, jobs): (Arc<dyn Host>, Jobs) = (fake.clone(), Jobs::default());
+        let home = json!({ "name": "Home" });
+        for (tool, args) in [("list_configurations", json!({})), ("save_configuration", home.clone()), ("load_configuration", home.clone()), ("delete_configuration", home)] {
+            call(&h, &jobs, tool, &args).unwrap().unwrap();
+        }
+        assert!(call(&h, &jobs, "load_configuration", &json!({})).unwrap().is_err());
+        let got: Vec<_> = fake.configs.lock().unwrap().iter().map(|(a, n)| format!("{a} {n}")).collect();
+        assert_eq!(got, ["list ", "save Home", "load Home", "delete Home"]);
     }
 
     #[test]
@@ -1490,12 +1559,12 @@ mod tests {
 
     #[test]
     fn tool_table_is_consistent() {
-        let all = list(&["tabs", "transcript", "transmit"]);
+        let all = list(&["tabs", "transcript", "transmit", "configurations"]);
         assert_eq!(all.len(), TOOLS.len());
         assert!(
             list(&[])
                 .iter()
-                .all(|t| t["name"] != "transmit" && t["name"] != "list_tabs")
+                .all(|t| t["name"] != "transmit" && t["name"] != "list_tabs" && t["name"] != "load_configuration")
         );
         for t in TOOLS {
             for r in t.required {

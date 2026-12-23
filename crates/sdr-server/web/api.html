@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustSDR web receiver API</title>
+<style>
+  body { margin: 0 auto; max-width: 900px; padding: 16px; background: #0b0e13; color: #e6ebf2; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  a { color: #5aa9ff; }
+  h2 { margin-top: 28px; font: 600 15px ui-monospace, "SF Mono", Menlo, monospace; }
+  .m { display: inline-block; min-width: 4ch; margin-right: 8px; padding: 0 6px; background: #1a2029; border: 1px solid #2a3340; }
+  p, li { color: #9aa6b5; }
+  pre { overflow-x: auto; padding: 8px; background: #12161d; border: 1px solid #2a3340; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1 id="title">RustSDR web receiver API</h1>
+<p id="intro"></p>
+<p>The machine-readable document: <a id="json" href="openapi.json">openapi.json</a> (OpenAPI 3).</p>
+<div id="paths"></div>
+<h2>Schemas</h2>
+<pre id="schemas"></pre>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const token = new URLSearchParams(location.search).get("token");
+const url = new URL("openapi.json", location.href);
+if (token) url.searchParams.set("token", token);
+$("json").href = url;
+fetch(url).then(r => r.json()).then(doc => {
+  $("title").textContent = doc.info.title;
+  $("intro").textContent = doc.info.description;
+  let html = "";
+  for (const [path, ops] of Object.entries(doc.paths)) {
+    for (const [method, op] of Object.entries(ops)) {
+      html += `<h2><span class="m">${esc(method.toUpperCase())}</span>${esc(path)}</h2><p>${esc(op.summary)}${op.description ? `</p><p>${esc(op.description)}` : ""}</p>`;
+      if (op.requestBody) html += `<p>Body: ${esc(Object.keys(op.requestBody.content).join(", "))}, ${esc(JSON.stringify(Object.values(op.requestBody.content)[0].schema))}</p>`;
+      html += "<ul>" + Object.entries(op.responses).map(([code, r]) => `<li>${esc(code)}: ${esc(r.description || r.$ref.split("/").pop() + ": " + doc.components.responses[r.$ref.split("/").pop()].description)}</li>`).join("") + "</ul>";
+    }
+  }
+  $("paths").innerHTML = html;
+  $("schemas").textContent = JSON.stringify(doc.components.schemas, null, 2);
+}).catch(e => $("intro").textContent = "Could not load openapi.json: " + e);
+</script>
+</body>
+</html>

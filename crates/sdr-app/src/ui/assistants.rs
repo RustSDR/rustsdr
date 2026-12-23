@@ -97,7 +97,7 @@ impl Host for AppHost {
     }
 
     fn features(&self) -> &'static [&'static str] {
-        &["tabs", "transcript", "transmit"]
+        &["tabs", "transcript", "transmit", "configurations"]
     }
 
     fn open_device(&self, driver: &str, id: &str) -> Result<(), String> {
@@ -162,6 +162,11 @@ impl Host for AppHost {
             app.switch_to(index);
             Ok(())
         })?
+    }
+
+    fn configurations(&self, action: &str, name: &str) -> Result<Value, String> {
+        let (action, name) = (action.to_string(), name.to_string());
+        self.on_ui(move |app| app.configuration(&action, &name, true))?
     }
 
     fn transcript(&self, since: f64) -> Result<Value, String> {

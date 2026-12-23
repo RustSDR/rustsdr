@@ -91,6 +91,8 @@ until it ends. The job list keeps the last 50 finished jobs.
 | `set_transcription` | `channel`, `on` | App only. |
 | `transmit` | `mode` (js8/ft8/ft4), `message`, `to` | App only, and only when allowed (see Security). Stages the message; the user clicks Send. |
 | `list_tabs` / `switch_tab` | `tab` | App only. |
+| `list_configurations` | | App only: the named configurations (Settings › Window). |
+| `save_configuration` / `load_configuration` / `delete_configuration` | `name` | App only. Save keeps every setting as it is now; load reopens the radio with the saved settings but leaves the Assistants settings as they are. |
 
 ## Capability checklist (app function → MCP)
 
@@ -121,6 +123,7 @@ One line per app function and how an assistant reaches it. Kept in step as featu
 | Speech-to-text | `set_transcription`, `get_transcript` *(the app's own endpoint only)* |
 | Transmit (JS8/FT8/FT4), when allowed: stages the message, the user clicks Send | `transmit` *(the app's own endpoint only)* |
 | Switch the front source tab | `list_tabs`, `switch_tab` *(the app's own endpoint only)* |
+| Named configurations (Settings › Window) | `list_configurations`, `save_configuration`, `load_configuration`, `delete_configuration` *(the app's own endpoint only)* |
 
 **App / CLI only — no MCP tool (by design or still open):**
 - Visual views: map, ADS-B PFD/ND, passive-radar delay-Doppler, GNSS sky plot, DRM constellation, waterfall display options — these are the GUI.

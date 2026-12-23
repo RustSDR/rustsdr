@@ -14,6 +14,7 @@ mod rtltcp;
 mod sigid;
 mod source;
 mod survey;
+mod tls;
 mod transmit;
 mod web;
 
