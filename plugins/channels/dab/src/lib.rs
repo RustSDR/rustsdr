@@ -60,6 +60,9 @@ const MAX_FIFO_S: f64 = 1.0;
 pub struct Settings {
     /// Service to play; `None` = the first audio service of the ensemble.
     pub sid: Option<u32>,
+    /// Show the probes inside the decoder (see `sdr_plugin_api::Probe`); off costs nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub probes: bool,
 }
 
 struct DabPlugin;
@@ -216,6 +219,8 @@ struct Dab {
     /// The ensemble time (FIG 0/10) when it last changed, and our time then.
     clock: Option<(i64, f64)>,
     error: Option<String>,
+    /// The DQPSK symbols (one carrier in 8) before deinterleaving.
+    symbols: sdr_plugin_api::Probe,
 }
 
 impl Dab {
@@ -255,6 +260,7 @@ impl Dab {
             sent_epg: Value::Null,
             clock: None,
             error: None,
+            symbols: sdr_plugin_api::Probe::new("symbols", "constellation", (ofdm::K / 8 * (ofdm::SYMBOLS - 1)) as f64 * ofdm::RATE / ofdm::T_F as f64, 1.0),
         }
     }
 
@@ -659,7 +665,13 @@ impl RxChannel for Dab {
             }
             None => self.native.extend_from_slice(iq),
         }
+        self.symbols.on = self.s.probes;
+        self.demod.symbols = self.s.probes.then(|| self.demod.symbols.take().unwrap_or_default());
         self.demod.push(&self.native, &mut self.frames);
+        if let Some(sym) = &mut self.demod.symbols {
+            self.symbols.iq(sym, out);
+            sym.clear();
+        }
         for f in std::mem::take(&mut self.frames) {
             self.tii.push(&f.null);
             self.fic(&f.fic);
@@ -696,13 +708,21 @@ impl RxChannel for Dab {
         serde_json::to_value(&self.s).unwrap_or_default()
     }
 
-    fn set_settings(&mut self, settings: Value) -> Result<()> {
+    fn set_settings(&mut self, mut settings: Value) -> Result<()> {
+        if let Some(on) = sdr_plugin_api::probes_only(&settings) {
+            self.s.probes = on;
+            return Ok(());
+        }
+        sdr_plugin_api::keep_probes(&mut settings, self.s.probes);
         let s: Settings =
             serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))?;
-        if s != self.s {
+        // Only the probes changed: the sound plays on.
+        if s != self.s && s.sid != self.s.sid {
             self.s = s;
             self.player = None;
             self.select();
+        } else {
+            self.s = s;
         }
         Ok(())
     }

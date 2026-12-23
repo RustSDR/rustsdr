@@ -54,6 +54,9 @@ pub struct Settings {
     pub service: Option<u16>,
     /// File to write the selected service to (native builds only); `None` = not recording.
     pub record: Option<String>,
+    /// Show the probes inside the decoder (see `sdr_plugin_api::Probe`); off costs nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub probes: bool,
 }
 
 impl Settings {
@@ -164,6 +167,8 @@ struct Channel {
     since_status: usize,
     since_good: usize,
     error: Option<String>,
+    /// The equalised data cells (one in 8), before the demapper.
+    cells: sdr_plugin_api::Probe,
 }
 
 impl Channel {
@@ -188,6 +193,7 @@ impl Channel {
             since_status: 0,
             since_good: 0,
             error: None,
+            cells: sdr_plugin_api::Probe::new("cells", "constellation", fw / 8.0, 1.0),
             s: Settings::default(),
         };
         c.apply(s);
@@ -197,6 +203,10 @@ impl Channel {
     /// Takes new settings: a new service or file starts (or stops) a recording.
     fn apply(&mut self, s: Settings) {
         let rec_changed = s.record != self.s.record || s.service != self.s.service;
+        self.cells.on = s.probes;
+        if let Some(rx) = &mut self.rx {
+            rx.cells = s.probes.then(Vec::new);
+        }
         self.s = s;
         if !rec_changed {
             return;
@@ -264,6 +274,10 @@ impl RxChannel for Channel {
         if let Some(mut rx) = self.rx.take() {
             let mut pkts = Vec::new();
             rx.push(&self.x, &mut |p, ok| pkts.push((*p, ok)));
+            if let Some(cells) = &mut rx.cells {
+                self.cells.iq(cells, out);
+                cells.clear();
+            }
             self.rx = Some(rx);
             self.since_status += self.x.len();
             self.since_good += self.x.len();
@@ -306,6 +320,7 @@ impl RxChannel for Channel {
         out.events.push(event("dvbt_channel", f.event(self.s.freq_hz)));
         if self.full {
             if let Some(mut rx) = rx::Rx::new(&f, self.fw).map(Box::new) {
+                rx.cells = self.s.probes.then(Vec::new);
                 let block = std::mem::take(&mut self.block);
                 let mut pkts = Vec::new();
                 rx.push(&block, &mut |p, _| pkts.push(*p));
@@ -322,7 +337,12 @@ impl RxChannel for Channel {
         serde_json::to_value(&self.s).unwrap_or_default()
     }
 
-    fn set_settings(&mut self, settings: Value) -> Result<()> {
+    fn set_settings(&mut self, mut settings: Value) -> Result<()> {
+        if let Some(on) = sdr_plugin_api::probes_only(&settings) {
+            self.apply(Settings { probes: on, ..self.s.clone() });
+            return Ok(());
+        }
+        sdr_plugin_api::keep_probes(&mut settings, self.s.probes);
         let s: Settings = serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))?;
         self.apply(s);
         Ok(())

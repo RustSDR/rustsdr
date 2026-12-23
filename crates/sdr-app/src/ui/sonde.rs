@@ -625,8 +625,8 @@ mod tests {
      2.800000000000e+00 0.000000000000e+00-9.313225746155e-09 8.250000000000e+02
      9.999000000000e+08
 ";
-        let glonass = "R05 2026 12 22 02 15 00 1.0e-05 0.0e+00 1.8e+05\n".to_string() + &"     1.0e+00 1.0e+00 1.0e+00 1.0e+00\n".repeat(4);
-        let file = head.clone() + &glonass + gps;
+        let glonass = "R05 2026 12 22 02 15 00 1.0e-05 0.0e+00 1.8e+05\n".to_string() + "     1.0e+00 1.0e+00 1.0e+00 1.0e+00\n".repeat(4).as_str();
+        let file = head.clone() + glonass.as_str() + gps;
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(file.as_bytes()).unwrap();
         let text = super::unpack_rinex(&gz.finish().unwrap()).unwrap();

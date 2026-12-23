@@ -45,7 +45,7 @@ fn decode(iq: &[Complex32], settings: Value) -> Vec<Digital> {
     for c in iq.chunks(4096) {
         ch.process(c, &mut out);
     }
-    assert!(out.events.iter().all(|e| matches!(e.kind.as_str(), "digital" | "digital_symbols")));
+    assert!(out.events.iter().all(|e| matches!(e.kind.as_str(), "digital" | "digital_symbols" | "decoder_probe")));
     out.events
         .iter()
         .filter(|e| e.kind == "digital")
@@ -1724,4 +1724,27 @@ fn real_mpt1327_recordings() {
         assert!(!ev.is_empty(), "{stem}");
         assert_eq!(ev.iter().find(|e| e.kind == "site").and_then(|e| e.system.as_deref()), system, "{stem}");
     }
+}
+
+/// The eye probe: the four FSK levels at 10 samples a symbol while it is on, nothing while off;
+/// the call decodes either way.
+#[test]
+fn eye_probe_only_when_on() {
+    use serde_json::json;
+    let iq = modulate(&dmr_transmission(), 4800.0, DEV_DMR, 400.0, 0.25, false);
+    check_dmr(&decode(&iq, json!({ "probes": true })));
+    let mut ch = DigitalPlugin.create(json!({ "probes": true }), RATE).unwrap();
+    let mut out = ChannelOutput::default();
+    for c in iq.chunks(4096) {
+        ch.process(c, &mut out);
+    }
+    let eyes: Vec<&Value> = out.events.iter().filter(|e| e.kind == "decoder_probe").map(|e| &e.payload).collect();
+    assert!(eyes.len() > 10 && eyes.iter().all(|p| p["probe"] == "eye" && p["sps"] == 10.0), "{}", eyes.len());
+    // Other settings keep the probes; off again: no more probes.
+    ch.set_settings(json!({ "voice": false, "slot": 2 })).unwrap();
+    assert_eq!(ch.settings()["probes"], true);
+    ch.set_settings(json!({ "probes": false })).unwrap();
+    let mut out = ChannelOutput::default();
+    ch.process(&iq[..48_000], &mut out);
+    assert!(out.events.iter().all(|e| e.kind != "decoder_probe"));
 }

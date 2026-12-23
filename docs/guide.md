@@ -394,20 +394,30 @@ Build your own receiver from blocks, the way GNU Radio does, and run it on a rec
   M-level CPFSK, polyphase clock sync, a constellation decoder (BPSK, QPSK, 8PSK, 16QAM, hard and
   soft bits), repack bits, symbol maps, a header/payload splitter, a baud estimator and x², x⁴, x⁸,
   and SigDigger's inspectors: the cyclostationary product (its spectrum shows lines at the symbol
-  rate), the drift inspector (the carrier's offset over time) and the power inspector (dBFS over time).
+  rate), the drift inspector (the carrier's offset over time) and the power inspector (dBFS over time),
+  a CMA equaliser and a symbol recorder (records symbols, shows them as a raster and saves them as text).
+  For wide inputs: a frequency-translating FFT filter and a polyphase channelizer (N channels at once).
+  A coherent CPM demodulator (a trellis, better than the discriminator in noise) and a header/payload
+  demux on samples, steered by stream tags.
 - **Decoders as blocks:** the Decoders group lists every decoder; one is a block that takes IQ, so
   a filter, AGC or shift can go in front of it and one receiver can feed several. What it decodes
   shows in its usual view (the APRS list, the ships, the pagers …), its sound comes out of its
   output. Give it at least the rate it needs (Receiver IQ's rate). The group also has the protocol
   halves of the simple decoders: APRS and AIS from frames, POCSAG from bits, RTTY from levels,
-  ADS-B from magnitude, NOAA APT from the envelope and ISM devices from on/off levels.
-- **Open as flowgraph:** the 🔀 Open as flowgraph button on the APRS, ISM, pager, RTTY, AIS and
-  weather-satellite cards (and Examples ⏷ › Decoders as flowgraphs, also with NFM, AM, SSB and
+  ADS-B from magnitude, NOAA APT from the envelope, ISM devices from on/off levels and MDC1200,
+  FleetSync and end-of-train bursts from FFSK soft bits.
+- **Open as flowgraph:** the 🔀 Open as flowgraph button on the APRS, ISM, pager, RTTY, AIS,
+  DTMF & selective call (FFSK) and weather-satellite cards (and Examples ⏷ › Decoders as flowgraphs, also with NFM, AM, SSB and
   ADS-B) shows the decoder's signal processing as blocks, ending in its protocol block. It decodes
   what the decoder decodes; probes show each step. The ISM graph has a slider for the pulse level.
 - **FEC on your own code:** a trellis decoder (Viterbi, or BCJR with soft bits out) on a trellis
   you type in (next state and output per state and input), an LDPC decoder on your parity checks,
   and the 5G polar decoder.
+- **Script blocks:** Script (samples) and Script (bits) run a small function you write in
+  [Rhai](https://rhai.rs) on each run's input: `x` is the samples (or bits), `rate` their rate,
+  `state` a map kept between runs, and the last value is the output (`x.map(|v| v * v)`). Scripts
+  cannot reach files or the network; a run that takes longer than its time limit or builds
+  something too large is stopped, and the block says why in Text out. They run in the browser too.
 - **File sinks and the time probe:** File sink writes complex or real samples to a raw or WAV file
   (desktop only). The time probe shows up to 4 traces held still by a trigger: a level crossed
   rising or falling, or a stream tag.
@@ -437,7 +447,16 @@ Build your own receiver from blocks, the way GNU Radio does, and run it on a rec
   lines appear on the right.
 - **▶ Run on marked signal:** mark a signal in the waterfall (Option or Alt + drag, with Settings ›
   Keep the last minute of radio on) and pick *Run the flowgraph*: the graph runs over the marked
-  IQ, centred on the box, as fast as it goes. After a change, *Run on marked signal* runs it again.
+  IQ, centred on the box, as fast as it goes, without holding up the app (on its own thread, or in
+  the browser's radio worker). After a change, *Run on marked signal* runs it again.
+- **Inspect in flowgraph:** in Identify, after a signal is measured, 🔀 Inspect in flowgraph opens a
+  graph that takes it apart step by step: PSK (AGC, RRC, symbol sync, CMA equaliser, Costas,
+  constellation), FSK or on/off (demodulator, clock, slicer), each ending in a symbol recorder,
+  and runs it on the captured signal.
+- **Probes inside decoders:** the 🔬 Probes inside box on the DMR and digital voice, AIS, DVB-T and
+  DAB cards shows what the decoder sees: the eye of DMR's four levels and of AIS, the constellation
+  of DVB-T's cells and of DAB's symbols before deinterleaving, drawn as the flowgraph's probes. Off,
+  they cost nothing.
 - **Receive-only:** there are no blocks that transmit.
 
 The same graph runs without the app: add a `flow` channel with the graph as its settings over REST

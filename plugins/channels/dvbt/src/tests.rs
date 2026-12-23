@@ -183,3 +183,22 @@ fn records_the_selected_service() {
     // (The SDT still names both services; the PAT, which players follow, lists one.)
     assert_eq!(d.services.values().filter(|s| s.pmt_pid != 0).map(|s| s.id).collect::<Vec<_>>(), [0x0102]);
 }
+
+/// The constellation probe: the equalised 16-QAM cells while it is on (four levels on each
+/// axis), nothing while it is off.
+#[test]
+fn cell_probe_shows_the_constellation_only_when_on() {
+    let p = Params { mode: Mode::K2, guard: Guard(2), constellation: Constellation::Qam16, rate: CodeRate::R12, cell_id: None };
+    let iq = channel(&transmit(p, 0.45), 1_000.0, 25.0, ELEM, 8);
+    let probes = |ev: Vec<(String, Value)>| ev.into_iter().filter(|e| e.0 == "decoder_probe").map(|e| e.1).collect::<Vec<_>>();
+    assert!(probes(run(json!({ "freq_hz": 474e6 }), ELEM, &iq)).is_empty());
+    let on = probes(run(json!({ "freq_hz": 474e6, "probes": true }), ELEM, &iq));
+    let last = on.last().expect("a constellation");
+    assert_eq!((last["block"].as_str(), last["probe"].as_str()), (Some("cells"), Some("constellation")));
+    let pts: Vec<(f64, f64)> = last["points"].as_array().unwrap().iter().map(|p| (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).collect();
+    assert_eq!(pts.len(), 512);
+    // Each axis has four levels: the points sit near ±1 and ±3 (whose mean size is 2).
+    let scale = 2.0 * pts.len() as f64 / pts.iter().map(|p| p.0.abs()).sum::<f64>();
+    let near = pts.iter().filter(|p| [-3.0, -1.0, 1.0, 3.0].iter().any(|l| (p.0 * scale - l).abs() < 0.5)).count();
+    assert!(near > 480, "{near} of 512 near a level");
+}

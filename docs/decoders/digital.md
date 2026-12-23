@@ -33,6 +33,10 @@ Each call shows the system (with its colour code, channel code, RAN or NAC), the
 
 While frames decode, a symbol diagram above the list shows the level of each symbol after a sync, as SDR++ shows for M17: four thin bands at the lines mean a clean signal; smeared or drifting bands mean noise, mistuning or too much or too little deviation.
 
+Tick **🔬 Probes inside** on the card to see the eye of the demodulated signal: the four FSK
+levels of DMR and the other 4FSK modes (4FSK has no IQ constellation).
+
+
 ## P25 Phase 2
 
 Newer P25 systems put two calls on one channel (Phase 2, two time slots), much like DMR. RustSDR decodes the Phase 2 voice channels: who is talking on each slot, the talkgroup, and the speech, with the same slot choice as DMR. Phase 2 speech is scrambled with the system's identity (WACN, system and NAC). RustSDR learns these from the P25 control channel, so the easiest way to hear Phase 2 is to start on the control channel and turn on **Follow trunked calls**: Phase 2 calls are then followed to the right channel and slot. A Phase 2 channel tuned by hand only plays once its system identity has been heard on it. Encrypted Phase 2 calls are marked with their algorithm and key number and stay silent. Phase 2 control channels and the 4-slot and H-D8PSK channel types are shown but not followed. Synthetic tests only so far: untested on a real Phase 2 system.

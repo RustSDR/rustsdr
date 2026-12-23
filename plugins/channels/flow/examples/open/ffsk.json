@@ -1,0 +1,21 @@
+{
+  "blocks": [
+    {"id": "iq", "kind": "iq_in", "params": {"rate_hz": 24000}, "pos": [10, 20]},
+    {"id": "fm", "kind": "fm_demod", "params": {"deviation_hz": 5000}, "pos": [165, 20]},
+    {"id": "audio", "kind": "resample", "params": {"rate_hz": 8000}, "pos": [320, 20]},
+    {"id": "tones", "kind": "afsk_demod", "params": {"mark_hz": 1200, "space_hz": 1800, "baud": 1200}, "pos": [10, 100]},
+    {"id": "clock", "kind": "clock_recovery", "params": {"baud": 1200}, "pos": [165, 100]},
+    {"id": "ffsk", "kind": "ffsk_bits", "params": {}, "pos": [320, 100]},
+    {"id": "eye", "kind": "eye", "params": {"baud": 1200}, "pos": [10, 180]},
+    {"id": "levels", "kind": "histogram", "params": {}, "pos": [165, 180]}
+  ],
+  "edges": [
+    ["iq", 0, "fm", 0],
+    ["fm", 0, "audio", 0],
+    ["audio", 0, "tones", 0],
+    ["tones", 0, "clock", 0],
+    ["clock", 0, "ffsk", 0],
+    ["tones", 0, "eye", 0],
+    ["clock", 0, "levels", 0]
+  ]
+}

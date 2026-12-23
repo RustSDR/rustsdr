@@ -18,12 +18,16 @@ sdr-ch-fsk = { path = "../fsk" }
 sdr-ch-adsb = { path = "../adsb" }
 sdr-ch-ism = { path = "../ism" }
 sdr-ch-wxsat = { path = "../wxsat" }
+sdr-ch-tones = { path = "../tones" }
 sdr-dev-file = { path = "../../devices/file" }
 num-complex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustfft = "6"
 hound = "3"
+# The script block: sandboxed (no file or network access; no modules), limits per call, builds for wasm32.
+rhai = { version = "1.27", default-features = false, features = ["std", "sync", "no_module", "no_custom_syntax"] }
+web-time = "1"
 
 [dev-dependencies]
 sdr-ch-radio = { path = "../radio" }

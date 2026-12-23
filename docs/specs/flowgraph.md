@@ -12,8 +12,10 @@ receiver's IQ. Receive-only.
   FEC blocks), `crates/sdr-dsp/src/{design,constellation,baud}.rs` (filter design,
   constellations, symbol rate estimators), `plugins/channels/flow/src/digital.rs` (their blocks),
   `plugins/channels/flow/src/{decoders,codes,sinks}.rs` (decoder blocks, trellis/LDPC/polar
-  decoders, file sinks and the time probe), `plugins/channels/flow/examples/open/` (the decoders
-  opened as flowgraphs),
+  decoders, file sinks and the time probe), `plugins/channels/flow/src/{script,equaliser,channelize,cpm}.rs`
+  (script blocks, CMA equaliser, symbol recorder and the inspector graphs, channel filters, the
+  coherent CPM demodulator), `crates/sdr-plugin-api/src/probe.rs` (probes inside decoders),
+  `plugins/channels/flow/examples/open/` (the decoders opened as flowgraphs),
   `plugins/devices/file` (the reader behind File source), `crates/sdr-app/src/ui/flow.rs`
   (the tab).
 - **Done:** build steps 1, 2, 3, 5 and 6 below, with the Scope, Spectrum, Constellation, Eye,
@@ -22,7 +24,11 @@ receiver's IQ. Receive-only.
   designer and the SigDigger estimators (part of step 4) under "GNU Radio parity: analog, digital
   and the filter designer"; stream tags, variables with live controls and sub-graphs (the GNU Radio
   engine parity); every decoder as a block, "Open as flowgraph" for the simple decoders, file sinks,
-  the time probe, and the trellis (Viterbi, BCJR), LDPC and polar decoders.
+  the time probe, and the trellis (Viterbi, BCJR), LDPC and polar decoders; "Run on marked signal"
+  off the UI thread; probes inside DMR, AIS, DVB-T and DAB; FFSK opened as a flowgraph; "Inspect in
+  flowgraph" with the CMA equaliser and symbol recorder; script blocks; the coherent CPM
+  demodulator, the tag-steered header/payload demux, the FFT channel filter and the polyphase
+  channelizer.
 - **Tests:** `sdr-ch-flow` `conformance`, `runs_in_topological_order`, `rejects_bad_graphs`,
   `two_block_chain`, `afsk1200_example_decodes_the_aprs_test_frame`, `nfm_example_plays_audio`,
   `settings_round_trip_and_live_parameters`, `qpsk_example_locks_on_a_synthetic_signal`,
@@ -45,7 +51,12 @@ receiver's IQ. Receive-only.
   `protocol_blocks_decode_their_input`, `file_sinks_write_raw_and_wav`,
   `time_probe_triggers_on_level_edge_and_tag`, `trellis_decoders_on_the_7_5_code`,
   `ldpc_corrects_a_wrong_bit`, `polar_decodes_the_pbch_code`,
-  `expr::tests::arithmetic_and_variables`; `sdr-dsp`
+  `expr::tests::arithmetic_and_variables`, `opened_ffsk_decodes_as_the_decoder`,
+  `script::tests` (also an endless loop, a large allocation and the sandbox), `equaliser::tests`,
+  `channelize::tests`, `cpm::tests`, `header_payload_demux_on_tagged_samples`; `sdr-plugin-api`
+  `probe::tests`; `eye_probe_only_when_on` (AIS, DMR), `cell_probe_shows_the_constellation_only_when_on`
+  (DVB-T), `symbol_probe_shows_dqpsk_only_when_on` (DAB); `sdr-app` `wire::tests` (the marked run's
+  messages); `sdr-dsp`
   `design::tests`, `constellation::tests`, `baud::tests`,
   `sync::tests::pfb_clock_sync_finds_the_symbol_centres`,
   `filter::tests::feed_forward_agc_never_overshoots`, `crc::tests`, `packet::tests`, `sync::tests`,
@@ -288,8 +299,8 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
   (±1, ±3 …); a Binary slicer makes GMSK bits.
 - **Polyphase clock sync** (after harris and Rice): the RRC matched filter split into sub-filters
   at fractions of a sample, and its derivative alike; the error Re(y*·dy) steers to the peak.
-- **Header/payload demux** works on frames (after Access code), not on samples: without stream tags
-  a header cannot switch the demodulator.
+- **Header/payload demux** works on frames (after Access code); **Header/payload demux (tags)**
+  works on samples, steered by stream tags (see "Inspect, scripts and channels" below).
 - **Baud estimator:** FAC averages the FFT autocorrelation over windows, takes out the frequency
   offset's turn per lag and finds its first zero by interpolation; nonlinear finds the strongest
   line of |x[n] − x[n−1]|² averaged over windows (the lowest of equal harmonics, for square
@@ -375,6 +386,44 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
   weak wrong bit; the PBCH code (K 56, E 864) decodes through noise of σ ≈ 0.75 and noise alone
   passes no CRC.
 
+## Inspect, scripts and channels
+
+| Group | Block | What it does |
+|---|---|---|
+| Sync | CMA equaliser | Godard's constant-modulus algorithm (p = 2): y = wᴴx once per 1 or 2 samples a symbol, w += μ·x·e* with e = y(R² − \|y\|²). Blind, so it works before the carrier is locked; a Costas loop follows. Taps that blow up start again from a centre spike. |
+| Probes | Symbol recorder | Records N symbols (bytes), sends the latest 1024 as a raster while it records and all of them as text (one hex digit each) once full; the tab saves them. |
+| Math, Bits | Script (samples), Script (bits) | A Rhai function on each run's input (`x`, `rate`, `state`); the last value is the output. |
+| Filters | Frequency-translating FFT filter | Shift, overlap-save low-pass (`FftFilter`), keep 1 in N. |
+| Filters | Polyphase channelizer | N outputs at rate/N, channel k centred on k·rate/N (the upper half negative): branch p sums h[rN + p]·x[n − rN − p], one inverse FFT over the branches. The prototype is a Blackman low-pass to the channel edge, K taps a branch. Its output count follows its parameter (as the time probe's inputs do). |
+| Demod | CPM demod, coherent (trellis) | Viterbi on the CPM trellis: for h = k/p the phase takes 2p values (multiples of π/p); a state is that phase and the last L − 1 symbols; each branch is the waveform of its symbol from there (rectangular, raised-cosine or Gaussian pulse over L symbols), and its metric the correlation with the input. Each survivor tracks the carrier's phase (a tenth of its branch's error per symbol). Needs a whole number of samples a symbol and the symbol clock lined up (an offset parameter); out comes one level per symbol, traceback symbols late. At most 8192 branches. |
+| FEC | Header/payload demux (tags) | A trigger tag starts a header of fixed length on output 1; the payload follows on output 2, its length from a length tag (on the trigger or in the header) times the scale, else a fixed length, cut short by an end tag (0: up to the end tag). The trigger tag goes on the header's first sample, `packet_len` on the payload's. |
+
+- **Inspect in flowgraph** (Identify): `inspector(measurements)` builds the graph from what was
+  measured: PSK when there is a PSK order (shift by the carrier offset, complex AGC, RRC, symbol
+  sync, CMA, Costas, constellation decoder, repack to symbols; constellation and spectrum probes),
+  2-FSK when there is a shift (shift to the middle of the two tones, FM, one-symbol average, clock,
+  slicer; eye and histogram), else on/off (magnitude, average, DC block, clock, slicer; scope and
+  histogram), each ending in a symbol recorder; the rate is 16 times the baud or twice the width.
+  The tab runs it at once on the captured IQ.
+- **Script blocks** use Rhai, picked because it is MIT/Apache-2.0, pure Rust, builds for wasm32 and
+  has no file or network access of its own; modules (`import`) and `eval` are off and `print` goes
+  nowhere. Limits per call: a time limit (a parameter, 50 ms by default, checked every 1024
+  operations), arrays of 1 M elements, strings of 1 M characters, maps of 16 k entries, 256
+  variables, 64 functions and 32 call levels. A failed call says why once in Text out, and the block
+  passes nothing until the graph is rebuilt. What a call declares is dropped after it; `state`
+  stays. Rhai's string type adds `+` impls on `String`, so in crates that link it `s + &t` must be
+  written `s + t.as_str()`.
+- **Probes inside decoders** (`sdr_plugin_api::Probe`): a decoder keeps a probe, off until its
+  settings say `probes` (or a `{"probes": …}` update, which leaves the other settings alone), and
+  builds the probe's input only while it is on. It sends `decoder_probe` events shaped like
+  `flow_probe`, which the decoder card draws with the flowgraph's probe painter: DMR and the other
+  4FSK modes the eye of the filtered discriminator (4FSK has no IQ constellation), AIS the eye of
+  each channel's discriminator, DVB-T the equalised data cells (one in 8) before the demapper, DAB
+  the DQPSK symbols (one carrier in 8) before deinterleaving.
+- **Run on marked signal** goes through `EngineHandle::run_flow` as `mix` does: a thread on the
+  desktop, a `Flow` message to the radio worker in the browser (the IQ lifted into a block); the
+  result keeps each probe's last view and the latest 500 other events.
+
 ## Receive-only
 
 - The palette has no modulators and no radio sinks; the engine has no transmit path.
@@ -412,7 +461,7 @@ Each step is usable on its own.
 4. **SigDigger estimators and inspectors:** FAC and nonlinear baud estimators, the x²/x⁴/x⁸
    blocks, the cyclostationary block, and all of them in the analyser so Identify says "QPSK at
    2400 Bd" (done); "Inspect in flowgraph" opens PSK/FSK/ASK inspector graphs pre-filled, with a CMA equaliser
-   (sigutils) and a symbol recorder.
+   and a symbol recorder (done).
 5. **Bits and FEC blocks** (done): access-code correlator, descrambler (G3RUH and LFSR), pack/unpack,
    differential decoding, Viterbi, Reed-Solomon, CRC-16/32, IL2P, burst clock recovery (Wpcr) and
    "Burst to PDU": enough to build a packet decoder for an unknown telemetry signal.
@@ -420,8 +469,8 @@ Each step is usable on its own.
    parameters and a report of what was skipped (placeholders block Run). Done.
 7. **Files and time window:** a SigMF reader in `plugins/devices/file` (done: File source); "Run on marked signal" over
    IQ marked in the waterfall, as fast as possible (done: the box mixed to 0 Hz at up to 2.5 MS/s
-   and run through `Flow` on the UI thread).
-8. **Long tail, in value order:** frequency-translating FFT filter and polyphase channelizer,
+   and run through `Flow` on its own thread, or in the browser's radio worker, as `engine::mix` runs).
+8. **Long tail, in value order:** frequency-translating FFT filter and polyphase channelizer (done),
    channel-impairment blocks for testing decoders, drift and power inspectors (done), generic OFDM,
    wavelets, socket/ZeroMQ outputs (desktop only), and a per-instance sample-rate hook in
    `sdr-plugin-api`.

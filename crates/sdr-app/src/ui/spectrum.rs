@@ -752,11 +752,11 @@ impl App {
                 label += &format!("\n{}{} from the receiver", if d < 0.0 { "-" } else { "+" }, fmt_hz(d.abs()));
             }
             for l in self.band_plan_lines(self.rig.center_hz + off) {
-                label = label + "\n" + &l;
+                label = label + "\n" + l.as_str();
             }
             #[cfg(not(target_arch = "wasm32"))]
             for l in self.dx_lines(self.rig.center_hz + off, (self.rig.view.span / full.width() as f64 * 4.0).max(500.0)) {
-                label = label + "\n" + &l;
+                label = label + "\n" + l.as_str();
             }
             // Who is licensed here, within a few pixels (at least half a 12.5 kHz channel).
             #[cfg(not(target_arch = "wasm32"))]
@@ -764,7 +764,7 @@ impl App {
                 self.rig.center_hz + off,
                 (self.rig.view.span / full.width() as f64 * 3.0).max(6_250.0),
             ) {
-                label = label + "\n" + &l;
+                label = label + "\n" + l.as_str();
             }
             let galley = painter.layout_no_wrap(label, FontId::monospace(12.0), *theme::TEXT);
             let left = pos.x + 12.0 + galley.size().x > full.right();

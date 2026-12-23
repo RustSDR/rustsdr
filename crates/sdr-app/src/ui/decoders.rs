@@ -691,10 +691,16 @@ fn rate_beside_spike(bw: f64) -> f64 {
     2.0 * (bw + crate::app::SPIKE_CLEAR_HZ)
 }
 
+/// Decoders with probes inside (`sdr_plugin_api::Probe`).
+const PROBED: [&str; 4] = ["digital", "ais", "dvbt", "dab"];
+
 /// What a tab's decoder is doing and what it heard.
 #[derive(Default)]
 pub(crate) struct DecoderState {
     pub running: Option<&'static str>,
+    /// The probes inside the decoder are open, and their latest views by name.
+    pub probes: bool,
+    pub inside: BTreeMap<String, Value>,
     /// Channel of the decoder plugin, once added.
     pub channel: Option<u32>,
     /// More channels of the same decoder (Z-Wave on every European channel at once), and how
@@ -1212,6 +1218,10 @@ impl App {
         let mine = st.running == Some(plugin);
         if mine && st.channel.is_none() {
             st.channel = Some(id);
+            st.inside.clear();
+            if st.probes && PROBED.contains(&plugin) {
+                self.rig.engine.send(Command::SetChannelSettings { id, settings: json!({ "probes": true }) });
+            }
         } else if mine && st.extra_pending > 0 {
             st.extra_pending -= 1;
             st.extra.push(id);
@@ -2149,6 +2159,9 @@ impl App {
                 self.flow.load(g);
                 self.go_to("flow");
             }
+            if PROBED.contains(&d.id) {
+                self.probes_inside(ui, d.id, on);
+            }
             if d.id == "nrf24" {
                 self.shockburst_control(ui);
             }
@@ -2345,6 +2358,31 @@ impl App {
         if let Some(id) = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("digital")) {
             let settings = self.speech_settings();
             self.rig.engine.send(Command::SetChannelSettings { id, settings });
+        }
+    }
+
+    /// The probes inside a decoder (DVB-T's and DAB's constellations, the eyes of AIS and DMR),
+    /// drawn as the Flowgraph tab draws its probes. Off, the decoder skips them.
+    fn probes_inside(&mut self, ui: &mut egui::Ui, id: &'static str, on: bool) {
+        let mut open = self.rig.dec.probes;
+        let hint = "See inside the decoder: the constellation of DVB-T's cells and DAB's symbols, the eye of AIS and of DMR's four levels, as flowgraph probes show them";
+        if ui.checkbox(&mut open, "🔬 Probes inside").on_hover_text(hint).changed() {
+            self.rig.dec.probes = open;
+            self.rig.dec.inside.clear();
+            if let Some(ch) = self.rig.dec.channel.filter(|_| on) {
+                self.rig.engine.send(Command::SetChannelSettings { id: ch, settings: json!({ "probes": open }) });
+            }
+        }
+        if !open || !on || self.rig.dec.running != Some(id) {
+            return;
+        }
+        if self.rig.dec.inside.is_empty() {
+            ui.label(RichText::new("Waiting for a signal…").small().color(theme::TEXT_DIM));
+        }
+        for (name, v) in &self.rig.dec.inside {
+            ui.label(RichText::new(name).small().color(theme::TEXT_DIM));
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(220.0), 120.0), egui::Sense::hover());
+            super::flow::draw_probe(&ui.painter_at(rect), rect, Some(v));
         }
     }
 

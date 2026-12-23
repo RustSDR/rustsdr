@@ -19,16 +19,21 @@
 
 mod blocks;
 mod bursts;
+mod channelize;
 mod codes;
+mod cpm;
 mod decoders;
 mod digital;
+mod equaliser;
 mod expr;
 mod fec;
 mod grc;
+mod script;
 mod sinks;
 mod stream;
 
 pub use blocks::{AUDIO_RATE, GROUPS, KINDS, Kind, Param, kind_of};
+pub use equaliser::inspector;
 pub use expr::eval;
 pub use grc::import_grc;
 
@@ -119,6 +124,7 @@ pub fn ports(b: &BlockSpec) -> (Vec<PortType>, Vec<PortType>) {
         "pad_in" => (vec![], vec![pad(b)]),
         "pad_out" => (vec![pad(b)], vec![]),
         "time_probe" => (vec![PortType::Real; sinks::traces(b)], vec![]),
+        "channelizer" => (vec![PortType::Complex], vec![PortType::Complex; channelize::channels(b)]),
         "hier" => {
             let g = b.inner().unwrap_or_default();
             let of = |k: &str| g.blocks.iter().filter(|x| x.kind == k).map(pad).collect();
@@ -290,6 +296,7 @@ pub fn decoder_graphs() -> Vec<(&'static str, &'static str, Graph)> {
         ("radio", "SSB (USB) receiver", include_str!("../examples/open/usb.json")),
         ("pager", "POCSAG 1200", include_str!("../examples/open/pocsag.json")),
         ("rtty", "RTTY 45.45 Bd, 170 Hz", include_str!("../examples/open/rtty.json")),
+        ("tones", "FFSK 1200 (MDC1200, FleetSync)", include_str!("../examples/open/ffsk.json")),
         ("ais", "AIS channel A", include_str!("../examples/open/ais.json")),
         ("adsb", "ADS-B", include_str!("../examples/open/adsb.json")),
         ("wxsat", "NOAA APT", include_str!("../examples/open/apt.json")),

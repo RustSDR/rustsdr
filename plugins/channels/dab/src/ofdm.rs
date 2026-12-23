@@ -124,6 +124,9 @@ pub struct Demod {
     misses: u32,
     pub locked: bool,
     scratch: Vec<Complex32>,
+    /// The DQPSK symbols of one carrier in 8, as demodulated (before deinterleaving and
+    /// Viterbi), kept for a probe while it is open.
+    pub symbols: Option<Vec<Complex32>>,
 }
 
 /// FFT windows start this many samples into the guard interval before the useful part, so the
@@ -145,6 +148,7 @@ impl Default for Demod {
             misses: 0,
             locked: false,
             scratch: vec![Complex32::default(); T_U],
+            symbols: None,
         }
     }
 }
@@ -336,6 +340,9 @@ impl Demod {
                 let c = d(b);
                 bits[start + n] = c.re * scale;
                 bits[start + n + K] = c.im * scale;
+            }
+            if let Some(s) = &mut self.symbols {
+                s.extend(self.bins.iter().step_by(8).map(|&b| d(b) * scale));
             }
             std::mem::swap(&mut prev, &mut y);
         }

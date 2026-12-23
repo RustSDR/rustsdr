@@ -30,6 +30,10 @@ TV channels in Europe are numbered:
 
 After a scan, a list of channels found, each with its frequency, power and settings (DVB-T or DVB-T2, carriers, guard interval, modulation, code rate, cell ID, signal quality). Click one to tune there. With a HackRF on a DVB-T multiplex, you also see the programme list and a record button. Programme names with accented letters (æ, ø, å and others) come out right in every character set DVB-T uses for Latin, Cyrillic, Greek, Arabic, Hebrew and Thai names; the Chinese and Korean sets are not read yet.
 
+With a wideband radio, tick **🔬 Probes inside** on the card to see the constellation of the
+equalised cells (QPSK, 16-QAM or 64-QAM) as the receiver demaps them.
+
+
 ## Scan
 
 **Available now:** *Scan channels* sweeps VHF 5–12 and UHF 21–48, then looks closely at every channel that looks like a multiplex. The radio is busy for 10–60 seconds while it scans.

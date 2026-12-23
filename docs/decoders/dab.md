@@ -28,6 +28,10 @@ Under **Ensemble data** you see more of what the ensemble sends:
 - **Data.** The data services a station has, such as the slideshow or the programme guide.
 - **Service following.** Where the same stations are on other ensembles or on FM, with their frequencies.
 
+Tick **🔬 Probes inside** on the card to see the DQPSK symbols before deinterleaving: four tight
+dots on the diagonals mean a clean signal.
+
+
 ## Scan
 
 **Available now:** *Scan ensembles* sweeps the Band III blocks 5A–13F and lists every DAB ensemble it hears, with its stations and signal quality. The radio is busy for 20–90 seconds while it scans. It needs a radio (or the demo radio), not a recording, and is not in the browser build.

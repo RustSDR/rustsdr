@@ -48,6 +48,10 @@ SELCAL calls appear as `SELCAL    JM-AS`: both pairs must last 0.6-1.4 s, use va
 
 Two-tone pages show both tones with what they match, for example `A 1063.2 Hz (group 3, tone 9), B 1153.4 Hz (group 6, tone 1)`, and the pager code when both tones fit a table: the three-character Motorola Quick Call II code (from its general encoding plan) or the two Plectron tone codes. A tone must last at least 0.35 s (A) and 0.2 s (B), with at most 0.25 s between them; a single long tone (a Quick Call II group call) is not shown.
 
+🔀 Open as flowgraph on the card shows the FFSK part (MDC1200, FleetSync, end-of-train) as blocks:
+FM, the tone discriminator, the clock and the FFSK block, with an eye probe.
+
+
 ## Scan
 
 There is no scan for tone signalling. The 📶 Band monitor can show which channels on a band are in use; start the decoder on one of them.

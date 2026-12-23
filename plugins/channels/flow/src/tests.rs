@@ -311,7 +311,7 @@ fn demod_and_filter_blocks_run_in_a_graph() {
 }
 
 /// QPSK at `baud` shaped like Meteor LRPT (RRC, roll-off 0.6), two bits a symbol.
-fn sdr_ch_wxsat_like_qpsk(bits: &[bool], rate: f64, baud: f64) -> Vec<Complex32> {
+pub(crate) fn sdr_ch_wxsat_like_qpsk(bits: &[bool], rate: f64, baud: f64) -> Vec<Complex32> {
     let sps = (rate / baud) as usize;
     let mut x: Vec<Complex32> = bits
         .chunks(2)
@@ -325,12 +325,12 @@ fn sdr_ch_wxsat_like_qpsk(bits: &[bool], rate: f64, baud: f64) -> Vec<Complex32>
     x
 }
 
-fn spec(kind: &str, params: Value) -> BlockSpec {
+pub(crate) fn spec(kind: &str, params: Value) -> BlockSpec {
     BlockSpec { id: "b".into(), kind: kind.into(), params: serde_json::from_value(params).unwrap(), pos: [0.0; 2] }
 }
 
 /// One block of `kind` at `rate`, run on `ins` (one buffer per input) in turn; its outputs per run.
-fn runs(kind: &str, params: Value, rate: f64, ins: &[&[Buf]]) -> Vec<Vec<Buf>> {
+pub(crate) fn runs(kind: &str, params: Value, rate: f64, ins: &[&[Buf]]) -> Vec<Vec<Buf>> {
     let (mut b, _) = blocks::make(&spec(kind, params), rate).unwrap();
     ins.iter()
         .map(|ins| {
@@ -342,20 +342,20 @@ fn runs(kind: &str, params: Value, rate: f64, ins: &[&[Buf]]) -> Vec<Vec<Buf>> {
 }
 
 /// One run of one block; its first output.
-fn one(kind: &str, params: Value, rate: f64, ins: &[Buf]) -> Buf {
+pub(crate) fn one(kind: &str, params: Value, rate: f64, ins: &[Buf]) -> Buf {
     runs(kind, params, rate, &[ins]).remove(0).remove(0)
 }
 
-fn bits(b: &[u8]) -> Buf {
+pub(crate) fn bits(b: &[u8]) -> Buf {
     Buf { b: b.to_vec(), ..Buf::default() }
 }
-fn real(r: &[f32]) -> Buf {
+pub(crate) fn real(r: &[f32]) -> Buf {
     Buf { r: r.to_vec(), ..Buf::default() }
 }
-fn cplx(c: &[Complex32]) -> Buf {
+pub(crate) fn cplx(c: &[Complex32]) -> Buf {
     Buf { c: c.to_vec(), ..Buf::default() }
 }
-fn frames(p: &[&[u8]]) -> Buf {
+pub(crate) fn frames(p: &[&[u8]]) -> Buf {
     Buf { p: p.iter().map(|f| f.to_vec()).collect(), ..Buf::default() }
 }
 fn to_bits(bytes: &[u8]) -> Vec<u8> {
@@ -743,6 +743,33 @@ fn header_payload_demux_splits_frames() {
     let o = runs("header_payload", p, 1.0, &[&[frames(&[&[0xAA, 3, 1, 2, 3, 0xCC, 0xFF], &[0xAA, 9, 1, 2]])]]).remove(0);
     assert_eq!(o[0].p, [vec![0xAA, 3]]);
     assert_eq!(o[1].p, [vec![1, 2, 3, 0xCC]]);
+}
+
+/// Header/payload demux on samples: a trigger tag starts the header, a length tag (times the
+/// scale) or the fixed length sizes the payload, an end tag cuts it; untagged samples go nowhere.
+#[test]
+fn header_payload_demux_on_tagged_samples() {
+    let x: Vec<Complex32> = (0..40).map(|i| Complex32::new(i as f32, 0.0)).collect();
+    let tagged = |tags: Vec<Tag>| Buf { c: x.clone(), tags, ..Buf::default() };
+    let re = |b: &Buf| b.c.iter().map(|s| s.re as u32).collect::<Vec<_>>();
+    let p = json!({ "header": 3, "scale": 2, "payload": 4 });
+    // A length of 2 (×2) on the second header sample, then the fixed length; the second header
+    // straddles two runs.
+    let tags = vec![Tag::new(5, "burst", json!(-40.0)), Tag::new(6, "length", json!(2)), Tag::new(37, "burst", json!(-41.0))];
+    let o = runs("header_payload_tags", p.clone(), 1e3, &[&[tagged(tags)], &[tagged(vec![])]]);
+    assert_eq!(re(&o[0][0]), [5, 6, 7, 37, 38, 39]);
+    assert_eq!(re(&o[0][1]), [8, 9, 10, 11]);
+    assert_eq!((o[0][0].tags[0].at, o[0][0].tags[1].at), (0, 3));
+    assert_eq!(o[0][1].tags, [Tag::new(0, "packet_len", json!(4))]);
+    assert_eq!((re(&o[1][0]), re(&o[1][1])), (vec![], vec![0, 1, 2, 3]));
+    assert_eq!(o[1][1].tags, [Tag::new(0, "packet_len", json!(4))]);
+    // Payload 0 runs to the end tag.
+    let tags = vec![Tag::new(2, "burst", json!(0)), Tag::new(9, "burst_end", json!(0))];
+    let o = runs("header_payload_tags", json!({ "header": 2 }), 1e3, &[&[tagged(tags)]]).remove(0);
+    assert_eq!((re(&o[0]), re(&o[1])), (vec![2, 3], vec![4, 5, 6, 7, 8]));
+    // Bad input: no trigger, or only other tags, gives nothing.
+    let o = runs("header_payload_tags", p, 1e3, &[&[tagged(vec![Tag::new(3, "length", json!(5)), Tag::new(4, "sync", json!(0))])]]).remove(0);
+    assert!(o[0].c.is_empty() && o[1].c.is_empty());
 }
 
 /// The filter designer meets its spec and runs it; it reports the taps and the response once.

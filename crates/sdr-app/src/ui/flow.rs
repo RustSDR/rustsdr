@@ -29,6 +29,8 @@ pub(crate) struct FlowView {
     report: Vec<String>,
     /// IQ marked in the waterfall to run the graph on: its rate, samples and a description.
     pub(crate) marked: Option<(f64, Vec<sdr_core::Complex32>, String)>,
+    /// The run over the marked IQ, off the UI thread, while it goes.
+    marked_run: Option<std::sync::mpsc::Receiver<crate::engine::FlowRun>>,
 }
 
 const BOX: Vec2 = vec2(130.0, 44.0);
@@ -125,6 +127,7 @@ impl FlowView {
 
 impl App {
     pub(crate) fn flow_frame(&mut self, ctx: &egui::Context) {
+        self.flow_marked_done();
         if self.running_flow() && self.flow.sent.as_ref() != Some(&self.flow.graph) && sdr_ch_flow::check(&self.flow.graph).is_ok() {
             // Live: parameters change in place, new wiring rebuilds the graph in the plugin.
             if let Some(id) = self.rig.dec.channel {
@@ -172,36 +175,66 @@ impl App {
         self.flow.texts.clear();
     }
 
-    /// Runs the graph once over the marked IQ, as fast as it goes; probes and text show as from a
-    /// receiver (the probes' last view of it).
-    // shortcut: runs on the UI thread (a long mark through a heavy graph can take seconds); move to a thread if it stutters.
+    /// Runs the graph once over the marked IQ, as fast as it goes, off the UI thread (a long mark
+    /// through a heavy graph takes seconds); probes and text show as from a receiver (the probes'
+    /// last view of it) once it is done.
     pub(crate) fn flow_run_marked(&mut self) {
-        let Some((rate, iq, what)) = self.flow.marked.take() else { return };
-        // Decoder blocks run here too, not only in the radio's thread or worker.
-        sdr_ch_flow::register(&mut Default::default(), crate::plugins::decoders);
-        let mut f = match sdr_ch_flow::Flow::new(self.flow.graph.clone(), rate) {
-            Ok(f) if !self.flow.graph.blocks.is_empty() => f,
-            Ok(_) => {
-                self.flow.marked = Some((rate, iq, what));
-                return self.toast("Add blocks to the graph first (or pick an example), then run it on the marked signal", true);
-            }
-            Err(e) => {
-                self.flow.marked = Some((rate, iq, what));
-                return self.error(format!("The flowgraph cannot run: {e}"));
-            }
-        };
-        self.flow.probes.clear();
-        self.flow.texts.clear();
-        let mut out = sdr_plugin_api::ChannelOutput::default();
-        for chunk in iq.chunks(8192) {
-            f.process(chunk, &mut out);
-            out.audio.clear();
-            for e in out.events.drain(..) {
-                self.flow.on_event(&e.kind, e.payload);
-            }
+        let Some((rate, iq, _)) = &self.flow.marked else { return };
+        if self.flow.graph.blocks.is_empty() {
+            return self.toast("Add blocks to the graph first (or pick an example), then run it on the marked signal", true);
         }
-        self.toast(format!("Ran the graph on the marked {what}"), false);
-        self.flow.marked = Some((rate, iq, what));
+        if let Err(e) = sdr_ch_flow::check(&self.flow.graph) {
+            return self.error(format!("The flowgraph cannot run: {e}"));
+        }
+        let (rate, iq) = (*rate, iq.clone());
+        self.flow.marked_run = Some(self.rig.engine.run_flow(&self.ctx, self.flow.graph.clone(), iq, rate));
+    }
+
+    /// Identify's "Inspect in flowgraph": a graph that takes the measured signal apart (PSK, FSK or
+    /// on/off, as measured), run at once on the measured IQ when there is some.
+    pub(crate) fn flow_inspect(&mut self) {
+        let Some(a) = &self.analysis else { return };
+        let Some(m) = &a.measurements else { return };
+        let (name, g) = sdr_ch_flow::inspector(m);
+        let what = format!("signal at {} ({name})", crate::app::fmt_hz(a.freq_hz));
+        let iq = a.iq.as_ref().and_then(|(rate, b64)| {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+            let f = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            Some((*rate, bytes.as_chunks::<8>().0.iter().map(|c| sdr_core::Complex32::new(f(&c[..4]), f(&c[4..]))).collect::<Vec<_>>()))
+        });
+        self.flow.load(g);
+        self.flow.open = true;
+        self.go_to("flow");
+        if let Some((rate, iq)) = iq {
+            self.flow.marked = Some((rate, iq, what));
+            self.flow_run_marked();
+        } else {
+            self.toast(format!("Inspector for the {what}: run it on the receiver"), false);
+        }
+    }
+
+    /// Each frame: the marked run's probes and text, once it is done.
+    fn flow_marked_done(&mut self) {
+        let Some(rx) = &self.flow.marked_run else { return };
+        let run = match rx.try_recv() {
+            Ok(run) => run,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the radio worker went away".into()),
+        };
+        self.flow.marked_run = None;
+        match run {
+            Ok(events) => {
+                self.flow.probes.clear();
+                self.flow.texts.clear();
+                for (kind, p) in events {
+                    self.flow.on_event(&kind, p);
+                }
+                let what = self.flow.marked.as_ref().map(|m| m.2.clone()).unwrap_or_default();
+                self.toast(format!("Ran the graph on the marked {what}"), false);
+            }
+            Err(e) => self.error(format!("The flowgraph cannot run: {e}")),
+        }
     }
 
     fn flow_body(&mut self, ui: &mut egui::Ui) {
@@ -268,7 +301,10 @@ impl App {
             }
             if let Some((_, _, what)) = &self.flow.marked {
                 let hint = format!("Run this graph again on the marked {what}, as fast as it goes (mark another with {} in the waterfall)", super::mark::MARK_KEY);
-                if ui.add_enabled(check.is_ok() && !self.running_flow(), egui::Button::new("▶ Run on marked signal")).on_hover_text(hint).clicked() {
+                if self.flow.marked_run.is_some() {
+                    ui.spinner();
+                    ui.label(RichText::new("Running on the marked signal…").color(theme::TEXT_DIM));
+                } else if ui.add_enabled(check.is_ok() && !self.running_flow(), egui::Button::new("▶ Run on marked signal")).on_hover_text(hint).clicked() {
                     self.flow_run_marked();
                 }
             }
@@ -413,6 +449,7 @@ impl App {
     }
 
     fn flow_params(&mut self, ui: &mut egui::Ui) {
+        let mut save = None;
         egui::ScrollArea::vertical().id_salt("flow_params").show(ui, |ui| {
             let f = &mut self.flow;
             let sel = f.selected.clone().and_then(|id| f.graph.blocks.iter().position(|b| b.id == id));
@@ -430,7 +467,8 @@ impl App {
                             ui.label(p.label);
                             if p.text.is_some() {
                                 let mut t = b.text(p.key);
-                                if ui.text_edit_singleline(&mut t).changed() {
+                                let edit = if p.key == "code" { egui::TextEdit::multiline(&mut t).code_editor().desired_rows(6).desired_width(170.0) } else { egui::TextEdit::singleline(&mut t) };
+                                if ui.add(edit).changed() {
                                     b.params.insert(p.key.into(), t.into());
                                 }
                             } else if p.choices.is_empty() {
@@ -489,6 +527,16 @@ impl App {
                             }
                         }
                     }
+                    if b.kind == "symbol_recorder" {
+                        let p = f.probes.get(&b.id);
+                        let (count, length) = p.map_or((0, 0), |v| (v["count"].as_u64().unwrap_or(0), v["length"].as_u64().unwrap_or(0)));
+                        ui.label(RichText::new(format!("{count} of {length} symbols recorded")).small().color(theme::TEXT_DIM));
+                        if let Some(text) = p.and_then(|v| v["text"].as_str())
+                            && ui.button("💾 Save symbols…").on_hover_text("The recorded symbols as text, one hex digit each").clicked()
+                        {
+                            save = Some(text.to_string());
+                        }
+                    }
                     ui.add_space(6.0);
                     let id = b.id.clone();
                     if ui.button("🗑 Delete block").on_hover_text("Also the Delete key").clicked() {
@@ -520,6 +568,9 @@ impl App {
                 }
             }
         });
+        if let Some(text) = save {
+            self.save_as("symbols.txt", text.as_bytes());
+        }
     }
 }
 
@@ -630,7 +681,7 @@ fn flow_variables(ui: &mut egui::Ui, f: &mut FlowView) {
 /// A probe's last update drawn into `r`: scope and spectrum as lines, constellation as dots, eye
 /// as two-symbol traces on top of each other, histogram as bars, bit raster as rows of lit cells,
 /// number as text, time probe as coloured traces with the trigger dashed.
-fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
+pub(crate) fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
     p.rect_filled(r, 2.0, theme::BG);
     let Some(v) = v else {
         p.text(r.center(), egui::Align2::CENTER_CENTER, "no data yet", egui::FontId::proportional(10.0), *theme::TEXT_FAINT);
@@ -666,14 +717,16 @@ fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
                 p.rect_filled(Rect::from_min_max(pos2(x, r.bottom() - r.height() * v / top), pos2(x + w, r.bottom())), 0.0, theme::GOOD);
             }
         }
-        Some("bit_raster") => {
+        Some("bit_raster" | "symbols") => {
+            // Bits, or symbols shaded by their value.
             let width = v["width"].as_u64().unwrap_or(64).max(1) as usize;
             let rows = nums.len().div_ceil(width).max(1);
             let cell = vec2(r.width() / width as f32, r.height() / rows as f32);
+            let top = nums.iter().fold(1.0f32, |m, &b| m.max(b));
             for (i, &b) in nums.iter().enumerate() {
                 if b > 0.0 {
                     let at = r.min + vec2(cell.x * (i % width) as f32, cell.y * (i / width) as f32);
-                    p.rect_filled(Rect::from_min_size(at, cell), 0.0, theme::GOOD);
+                    p.rect_filled(Rect::from_min_size(at, cell), 0.0, theme::GOOD.gamma_multiply(b / top));
                 }
             }
         }

@@ -23,7 +23,7 @@ pub(crate) enum Ai {
 }
 
 pub(crate) struct AnalysisView {
-    freq_hz: f64,
+    pub(crate) freq_hz: f64,
     pub(crate) vfo: u32,
     channel: Option<u32>,
     pub(crate) measurements: Option<Value>,
@@ -491,6 +491,7 @@ impl App {
         let mut classify = false;
         let mut set_auto = None;
         let mut lookup = None;
+        let mut inspect = false;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -714,6 +715,9 @@ impl App {
                     {
                         set_auto = Some(auto_now);
                     }
+                    if a.measurements.is_some() && ui.button("🔀  Inspect in flowgraph").on_hover_text("Open a graph that takes this signal apart step by step (PSK: AGC, symbol sync, CMA equaliser, Costas; FSK or on/off: demodulator and clock), ending in a symbol recorder, and run it on this capture").clicked() {
+                        inspect = true;
+                    }
                 });
             });
         let vfo = a.vfo;
@@ -731,6 +735,9 @@ impl App {
         }
         if again {
             self.start_analysis();
+        }
+        if inspect {
+            self.flow_inspect();
         }
         #[cfg(not(target_arch = "wasm32"))]
         if classify {

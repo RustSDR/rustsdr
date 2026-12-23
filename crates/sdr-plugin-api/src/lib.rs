@@ -1,6 +1,9 @@
 //! Plugin contract. Plugins are registered statically (`pub fn register(&mut Registry)`)
 //! so the same build works on native and wasm, where `dlopen` does not exist.
 
+mod probe;
+pub use probe::{Probe, keep_probes, probes_only};
+
 use sdr_core::{Complex32, Device, DeviceInfo, PluginEvent, Result};
 use serde_json::Value;
 use std::collections::HashMap;

@@ -92,6 +92,9 @@ pub struct Settings {
     pub color_code: Option<u8>,
     /// P25 Phase 2 scrambling seed (WACN ‖ SYSID ‖ NAC), from the grant that tuned this receiver.
     pub p25_seed: Option<u64>,
+    /// Show the probes inside the decoder (see `sdr_plugin_api::Probe`); off costs nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub probes: bool,
 }
 
 /// A directory entry the decoder acts on. [`rank`] works on any [`Digital`], so trunking
@@ -153,6 +156,7 @@ impl Default for Settings {
             rules: Vec::new(),
             color_code: None,
             p25_seed: None,
+            probes: false,
         }
     }
 }
@@ -936,6 +940,8 @@ struct DigitalChannel {
     samples: u64,
     heard_at: Option<u64>,
     scope_at: u64,
+    /// The eye of the filtered discriminator: the four FSK levels (4FSK has no IQ constellation).
+    eye: sdr_plugin_api::Probe,
 }
 
 impl DigitalChannel {
@@ -963,6 +969,7 @@ impl DigitalChannel {
             samples: 0,
             heard_at: None,
             scope_at: 0,
+            eye: sdr_plugin_api::Probe::new("eye", "eye", RATE, RATE / 4_800.0),
         }
     }
 }
@@ -977,6 +984,8 @@ impl RxChannel for DigitalChannel {
         self.demod.clear();
         self.resampler.process(&self.audio, &mut self.demod);
         let sign = if self.settings.invert { -1.0 } else { 1.0 };
+        self.eye.on = self.settings.probes;
+        self.eye.real(&self.demod, out);
         for &x in &self.demod {
             self.rx.push(sign * x, &mut self.events);
         }
@@ -1061,7 +1070,12 @@ impl RxChannel for DigitalChannel {
         serde_json::to_value(&self.settings).unwrap_or_default()
     }
 
-    fn set_settings(&mut self, settings: Value) -> Result<()> {
+    fn set_settings(&mut self, mut settings: Value) -> Result<()> {
+        if let Some(on) = sdr_plugin_api::probes_only(&settings) {
+            self.settings.probes = on;
+            return Ok(());
+        }
+        sdr_plugin_api::keep_probes(&mut settings, self.settings.probes);
         let s: Settings =
             serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))?;
         if s.protocol != self.settings.protocol {

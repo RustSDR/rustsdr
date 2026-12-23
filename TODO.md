@@ -119,13 +119,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - Not planned: URH's generator, fuzzer, simulator and send, and signal editing meant for transmitting (receive-only).
 
 ### Flowgraph (design and order in docs/specs/flowgraph.md)
-- [ ] SigDigger: "Inspect in flowgraph" with CMA equaliser and symbol recorder (the estimators, the cyclostationary block and the drift and power inspectors are done, and Identify uses them).
-- [ ] Run on marked signal: move the run off the UI thread (a long mark through a heavy graph takes seconds).
-- [ ] Long tail: FFT channel filter and polyphase channelizer, impairment blocks, generic OFDM, wavelets, socket/ZeroMQ outputs, a per-instance sample-rate hook in `sdr-plugin-api`.
-- [ ] GNU Radio parity, digital remainder: a coherent CPM demodulator (trellis; the CPM demod block is a discriminator); Header/payload demux on samples, steered by stream tags (it splits frames now).
-- [ ] A script block: a small user-written function on samples or bits (GNU Radio's embedded Python block), sandboxed, also in the browser.
-- [ ] "Open as flowgraph" for FFSK (the others are done); the opened graphs tested on golden recordings, not only on synthetic signals.
-- [ ] Probe points inside the large decoders (the constellation inside DMR and DVB-T, the eye inside AIS, DAB symbols before deinterleaving), shown like flowgraph probes.
+- [ ] Long tail: impairment blocks, generic OFDM, wavelets, socket/ZeroMQ outputs, a per-instance sample-rate hook in `sdr-plugin-api`.
+- [ ] The opened graphs ("Open as flowgraph") tested on golden recordings, not only on synthetic signals.
 - [ ] ⏸ Transmit blocks (modulators, encoders, radio sinks), only once transmit is opened, behind `sdr_core::tx::check`.
 
 ## 4. Devices and remote

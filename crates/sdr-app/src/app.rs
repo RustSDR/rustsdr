@@ -1380,6 +1380,12 @@ impl App {
             }
             Event::Plugin(p) if p.kind == "aircraft" => self.on_aircraft(&p.payload),
             Event::Plugin(p) if p.kind.starts_with("flow_") => self.flow.on_event(&p.kind, p.payload),
+            Event::Plugin(p) if p.kind == "decoder_probe" => {
+                if self.rig.dec.channel == Some(p.source) && self.rig.dec.probes {
+                    let name = p.payload["block"].as_str().unwrap_or_default().to_string();
+                    self.rig.dec.inside.insert(name, p.payload);
+                }
+            }
             Event::Plugin(p) if p.kind == "analysis" => self.on_analysis(p.source, p.payload),
             Event::Plugin(p) if p.kind == "analysis_iq" => self.on_analysis_iq(p.source, p.payload),
             Event::Plugin(p) if p.kind == "analysis_timeout" => self.on_analysis_timeout(p.source),
@@ -1886,7 +1892,7 @@ impl App {
             // Who is licensed on the selected receiver's channel (half its filter either side, at least 6.25 kHz).
             #[cfg(not(target_arch = "wasm32"))]
             let tip = match self.selected_channel().map(|c| c.settings.bandwidth_hz).filter(|_| freq_resp.response.hovered()) {
-                Some(bw) => self.licence_lines(hz, (bw / 2.0).max(6_250.0)).into_iter().fold(tip, |t, l| t + "\n" + &l),
+                Some(bw) => self.licence_lines(hz, (bw / 2.0).max(6_250.0)).into_iter().fold(tip, |t, l| t + "\n" + l.as_str()),
                 None => tip,
             };
             freq_resp.response.on_hover_text(tip);

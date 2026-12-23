@@ -4,7 +4,7 @@
 //! radio jobs every 5 ms.
 
 use super::wire::{self, Chan, FromWorker, IqTo, Sub, ToWorker, Wire};
-use super::{JobSpec, Loans, Master, Mixed, Spec};
+use super::{FlowRun, JobSpec, Loans, Master, Mixed, Spec};
 use crate::ui::watch::Ranges;
 use sdr_audio::Producer;
 use sdr_core::{Complex32, DeviceInfo, Event};
@@ -93,6 +93,7 @@ struct Page {
     history: Option<Arc<Mutex<sdr_session::history::IqHistory>>>,
     jobs: HashMap<u64, Job>,
     mixes: HashMap<u64, Sender<Mixed>>,
+    flows: HashMap<u64, Sender<FlowRun>>,
     usb: Option<UsbDone>,
 }
 
@@ -147,6 +148,11 @@ impl Page {
                     _ = tx.send(Mixed { iq: complex(&iq), rate, meas });
                 }
             }
+            FromWorker::Flowed { id, run } => {
+                if let Some(tx) = self.flows.remove(&id) {
+                    _ = tx.send(run);
+                }
+            }
         }
     }
 
@@ -157,6 +163,7 @@ impl Page {
             (job.to)(Err(format!("The radio worker stopped: {why}")));
         }
         self.mixes.clear();
+        self.flows.clear();
         if let Some(done) = self.usb.take() {
             done(Err(format!("The radio worker stopped: {why}")));
         }
@@ -230,6 +237,13 @@ impl Remote {
         let id = self.id();
         self.page.borrow_mut().mixes.insert(id, tx);
         self.post(vec![ToWorker::Mix { id, iq: interleaved(&iq), off_hz, rate, bw }]);
+    }
+
+    /// Runs a flowgraph over marked IQ in the worker; the result comes on `tx`.
+    pub(super) fn run_flow(&mut self, graph: sdr_ch_flow::Graph, iq: Vec<Complex32>, rate: f64, tx: Sender<FlowRun>) {
+        let id = self.id();
+        self.page.borrow_mut().flows.insert(id, tx);
+        self.post(vec![ToWorker::Flow { id, graph, iq: interleaved(&iq), rate }]);
     }
 
     /// Opens a USB radio the page was granted in the worker (from the chooser's task); `done` gets
@@ -520,6 +534,10 @@ impl Worker {
             ToWorker::Mix { id, iq, off_hz, rate, bw } => {
                 let m = super::mix(complex(&iq), off_hz, rate, bw);
                 out.lock().unwrap().push(FromWorker::Mixed { id, iq: interleaved(&m.iq), rate: m.rate, meas: m.meas });
+            }
+            ToWorker::Flow { id, graph, iq, rate } => {
+                let run = super::run_flow(graph, &complex(&iq), rate);
+                out.lock().unwrap().push(FromWorker::Flowed { id, run });
             }
         }
     }

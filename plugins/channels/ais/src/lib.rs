@@ -41,6 +41,9 @@ pub enum Channels {
 #[serde(default)]
 pub struct Settings {
     pub channels: Channels,
+    /// Show the probes inside the decoder (see `sdr_plugin_api::Probe`); off costs nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub probes: bool,
 }
 
 /// One decoded AIS message. Unavailable values are `None` (serialised as null).
@@ -229,6 +232,8 @@ struct Demod {
     iq: Vec<Complex32>,
     dec_out: Vec<Complex32>,
     disc: Vec<f32>,
+    /// The eye of the discriminator's output, after the DC block.
+    eye: sdr_plugin_api::Probe,
 }
 
 impl Demod {
@@ -254,6 +259,7 @@ impl Demod {
             iq: Vec::new(),
             dec_out: Vec::new(),
             disc: Vec::new(),
+            eye: sdr_plugin_api::Probe::new(if name == 'A' { "eye A" } else { "eye B" }, "eye", rate, rate / BAUD),
         }
     }
 
@@ -743,7 +749,10 @@ impl RxChannel for Ais {
             if !on {
                 continue;
             }
-            for f in rx.process(iq) {
+            let frames = rx.process(iq);
+            rx.eye.on = self.settings.probes;
+            rx.eye.real(&rx.disc, out);
+            for f in frames {
                 let bits = frame_bits(&f);
                 let mut m = decode(&bits);
                 m.channel = rx.name.to_string();
@@ -764,7 +773,12 @@ impl RxChannel for Ais {
         serde_json::to_value(&self.settings).unwrap_or_default()
     }
 
-    fn set_settings(&mut self, settings: Value) -> Result<()> {
+    fn set_settings(&mut self, mut settings: Value) -> Result<()> {
+        if let Some(on) = sdr_plugin_api::probes_only(&settings) {
+            self.settings.probes = on;
+            return Ok(());
+        }
+        sdr_plugin_api::keep_probes(&mut settings, self.settings.probes);
         self.settings =
             serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))?;
         Ok(())
@@ -1258,5 +1272,30 @@ mod tests {
     #[test]
     fn conformance() {
         sdr_plugin_api::test_rx_channel(&AisPlugin);
+    }
+
+    /// The eye probe: the discriminator's ±1 levels at 5 samples a bit while it is on (channel A
+    /// only, as asked), nothing while off; the message decodes either way.
+    #[test]
+    fn eye_probe_only_when_on() {
+        let rate = 96_000.0;
+        let mut iq = vec![Complex32::default(); 2_000];
+        iq.extend(synth::gmsk(&synth::on_air_levels(&synth::position(219_000_123, -55.7, 12.5, 12.3, 234.5, 233)), rate, -25_000.0));
+        iq.extend(vec![Complex32::default(); 20_000]);
+        let run = |s: Value| {
+            let mut ch = AisPlugin.create(s, rate).unwrap();
+            let mut out = ChannelOutput::default();
+            for c in iq.chunks(4096) {
+                ch.process(c, &mut out);
+            }
+            out.events
+        };
+        let off = run(Value::Null);
+        assert!(off.iter().all(|e| e.kind == "ais") && off.len() == 1);
+        let on = run(serde_json::json!({ "channels": "A", "probes": true }));
+        assert_eq!(on.iter().filter(|e| e.kind == "ais").count(), 1);
+        let eyes: Vec<&Value> = on.iter().filter(|e| e.kind == "decoder_probe").map(|e| &e.payload).collect();
+        assert!(!eyes.is_empty() && eyes.iter().all(|p| p["block"] == "eye A" && p["probe"] == "eye"));
+        assert!((eyes[0]["sps"].as_f64().unwrap() - 5.0).abs() < 1e-9);
     }
 }

@@ -60,7 +60,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Made {
             };
             (Box::new(probe), rate)
         }
-        other => return Err(format!("{}: unknown block kind \"{other}\"", spec.id)),
+        _ => return crate::script::make(spec, rate),
     };
     Ok(b)
 }

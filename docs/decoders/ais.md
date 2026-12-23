@@ -24,6 +24,10 @@ Each ship is listed by name and MMSI, with its speed, course, navigation status,
 
 **Send to a chart plotter** (in the card) sends every decoded message as NMEA 0183 `!AIVDM` sentences over UDP, so the ships appear in OpenCPN or another plotter. In OpenCPN add a network connection: UDP, port 10110 (the default target is 127.0.0.1:10110, this computer).
 
+Tick **🔬 Probes inside** on the AIS card to see the eye of each channel's FM discriminator:
+two clean levels mean a good signal.
+
+
 ## Scan
 
 No scan is needed: both AIS channels are received together.

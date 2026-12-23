@@ -27,6 +27,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Made {
             let baud = spec.num("baud").clamp(1.0, rate / 2.0);
             (Box::new(Rtty { rx: sdr_ch_fsk::rtty::RttyLevels::new(rate, baud, spec.choice("polarity") == 1), baud }), rate)
         }
+        "ffsk_bits" => (Box::new(Ffsk(Default::default())), rate),
         "adsb_magnitude" => {
             if rate < 2e6 * 0.999 {
                 return Err(format!("{id}: ADS-B needs at least 2 MS/s; this input runs at {:.0} S/s", rate));
@@ -174,5 +175,12 @@ struct Ism(Box<sdr_ch_ism::OokLevels>);
 impl Block for Ism {
     fn work(&mut self, _: &[Complex32], ins: &[&Buf], _: &mut [Buf], out: &mut ChannelOutput) {
         self.0.process(&ins[0].r, out);
+    }
+}
+
+struct Ffsk(sdr_ch_tones::FfskBits);
+impl Block for Ffsk {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], _: &mut [Buf], out: &mut ChannelOutput) {
+        out.events.extend(self.0.push(&ins[0].r).into_iter().map(|(kind, p)| event(kind, p)));
     }
 }

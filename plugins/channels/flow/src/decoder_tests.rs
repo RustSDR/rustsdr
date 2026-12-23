@@ -17,6 +17,7 @@ fn init() {
         sdr_ch_adsb::register(&mut r);
         sdr_ch_ism::register(&mut r);
         sdr_ch_wxsat::register(&mut r);
+        sdr_ch_tones::register(&mut r);
         r
     });
 }
@@ -217,6 +218,29 @@ fn opened_rtty_decodes_as_the_decoder() {
     assert!(ours.contains("THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG"), "{ours:?}");
 }
 
+/// MDC1200, FleetSync and end-of-train bursts as FFSK audio at 48 kHz (peak 0.7 of the deviation).
+fn ffsk_audio() -> Vec<f32> {
+    use sdr_ch_tones::{eot, fleetsync, mdc1200};
+    let mut bits = mdc1200::burst(&[(0x35, 0x89, 0x5678), (0x83, 0x0D, 0x1234)]);
+    bits.extend(vec![true; 240]);
+    bits.extend(fleetsync::burst(&[0xFE80_0830_5305_9B6C]));
+    bits.extend(eot::burst(&eot::packet(1234, 90, false, true)));
+    sdr_dsp::ffsk::modulate(bits, 48_000.0)
+}
+
+#[test]
+fn opened_ffsk_decodes_as_the_decoder() {
+    let rate = 48_000.0;
+    let freq: Vec<f32> = ffsk_audio().iter().map(|a| 0.7 * 5_000.0 * a + 300.0).collect();
+    let iq = fm(&freq, rate, 4_800, 0.1);
+    let keys = ["unit", "from", "meaning", "ptt", "pressure_psi"];
+    let kinds = |out: &ChannelOutput| out.events.iter().filter(|e| e.kind != "flow_probe").map(|e| (e.kind.clone(), keys.iter().map(|k| e.payload[*k].clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+    let plain = run_decoder("tones", json!({ "dtmf": false, "selcall": "off", "twotone": false, "selcal_aero": false }), rate, &iq);
+    let want = kinds(&plain);
+    assert_eq!(want.iter().map(|k| k.0.as_str()).collect::<Vec<_>>(), ["mdc1200", "fleetsync", "eot"], "{want:?}");
+    assert_eq!(kinds(&run_graph(opened("FFSK"), rate, &iq)), want);
+}
+
 #[test]
 fn opened_ais_decodes_as_the_decoder() {
     use sdr_ch_ais::synth::{gmsk, on_air_levels, position};
@@ -301,6 +325,16 @@ fn protocol_blocks_decode_their_input() {
     let inverted: Vec<f32> = levels.iter().map(|l| -l).collect();
     let out = one("rtty_levels", json!({ "baud": 100, "polarity": "inverted" }), 800.0, Buf { r: inverted, ..Default::default() });
     assert_eq!(payloads(&out, "rtty")[0]["text"], "RY");
+
+    // FFSK: soft bits straight from the bursts; a run of random bits gives nothing.
+    let (mut audio, mut soft) = (Vec::new(), Vec::new());
+    sdr_dsp::Resampler::new(48_000.0, 8_000.0).process(&ffsk_audio(), &mut audio);
+    sdr_dsp::ffsk::FfskDemod::new(8_000.0).process(&audio, &mut soft);
+    let out = one("ffsk_bits", json!({}), 1200.0, Buf { r: soft, ..Default::default() });
+    assert_eq!(out.events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["mdc1200", "fleetsync", "eot"]);
+    let mut r = rnd(11);
+    let noise: Vec<f32> = (0..4_000).map(|_| r() - 0.5).collect();
+    assert!(one("ffsk_bits", json!({}), 1200.0, Buf { r: noise, ..Default::default() }).events.is_empty());
 
     // ISM: the same frames as levels, at 250 kS/s.
     let lv: Vec<f32> = ook(250_000.0).iter().map(|z| if z.norm() > 0.25 { 1.0 } else { 0.0 }).collect();
@@ -398,7 +432,7 @@ fn time_probe_triggers_on_level_edge_and_tag() {
 fn opened_graphs_check_and_name_real_decoders() {
     init();
     let graphs = decoder_graphs();
-    assert_eq!(graphs.len(), 10);
+    assert_eq!(graphs.len(), 11);
     for (id, name, g) in graphs {
         check(&g).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(DECODERS.get().unwrap().rx_channel(id).is_some(), "{name}: {id}");

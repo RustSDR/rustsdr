@@ -114,6 +114,37 @@ pub(crate) fn mix(mut iq: Vec<sdr_core::Complex32>, off_hz: f64, rate: f64, bw: 
     Mixed { iq: narrow, rate: nrate, meas }
 }
 
+/// What a graph run over marked IQ gave: each probe's last view and the latest other events
+/// (kind, payload), or why the graph cannot run.
+pub(crate) type FlowRun = Result<Vec<(String, serde_json::Value)>, String>;
+
+/// Other events a marked run keeps (the Flowgraph tab lists 500 Text out lines).
+const FLOW_EVENTS: usize = 500;
+
+/// Runs `graph` once over `iq` (at `rate`), as fast as it goes.
+pub(crate) fn run_flow(graph: sdr_ch_flow::Graph, iq: &[sdr_core::Complex32], rate: f64) -> FlowRun {
+    // Decoder blocks run here too, not only in the radio's thread or worker.
+    sdr_ch_flow::register(&mut Default::default(), crate::plugins::decoders);
+    let mut f = sdr_ch_flow::Flow::new(graph, rate)?;
+    let (mut probes, mut rest) = (std::collections::BTreeMap::new(), std::collections::VecDeque::new());
+    let mut out = sdr_plugin_api::ChannelOutput::default();
+    for chunk in iq.chunks(8192) {
+        f.process(chunk, &mut out);
+        out.audio.clear();
+        for e in out.events.drain(..) {
+            if e.kind == "flow_probe" {
+                probes.insert(e.payload["block"].as_str().unwrap_or_default().to_string(), e.payload);
+            } else {
+                rest.push_back((e.kind, e.payload));
+                if rest.len() > FLOW_EVENTS {
+                    rest.pop_front();
+                }
+            }
+        }
+    }
+    Ok(probes.into_values().map(|p| ("flow_probe".to_string(), p)).chain(rest).collect())
+}
+
 /// Sends a tool's message as the worker does and checks the page reads back the same.
 #[cfg(test)]
 pub(crate) fn assert_crosses<M: serde::Serialize + serde::de::DeserializeOwned>(m: &M) {
@@ -156,6 +187,30 @@ impl EngineHandle {
             let ctx = ctx.clone();
             std::thread::spawn(move || {
                 _ = tx.send(mix(iq, off_hz, rate, bw));
+                ctx.request_repaint();
+            });
+        }
+        rx
+    }
+}
+
+impl EngineHandle {
+    /// [`run_flow`] off the UI thread, as [`EngineHandle::mix`] runs.
+    pub(crate) fn run_flow(&mut self, ctx: &eframe::egui::Context, graph: sdr_ch_flow::Graph, iq: Vec<sdr_core::Complex32>, rate: f64) -> std::sync::mpsc::Receiver<FlowRun> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        #[cfg(target_arch = "wasm32")]
+        match &mut self.web {
+            Web::Worker(r) => r.run_flow(graph, iq, rate, tx),
+            Web::Inline(..) => {
+                _ = tx.send(run_flow(graph, &iq, rate));
+                ctx.request_repaint();
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                _ = tx.send(run_flow(graph, &iq, rate));
                 ctx.request_repaint();
             });
         }

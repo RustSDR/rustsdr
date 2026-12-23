@@ -106,15 +106,36 @@ impl RxChannelPlugin for TonesPlugin {
             call_dc: Vec::new(),
             ffsk: FfskDemod::new(RATE),
             bits: Vec::new(),
-            mdc: Default::default(),
-            fleetsync: Default::default(),
-            eot: Default::default(),
+            ffsk_bits: Default::default(),
             twotone: twotone::TwoTone::new(RATE),
             tone_dc: Vec::new(),
             selcal: selcal::Selcal::new(RATE),
             selcal_dc: Vec::new(),
             am_dc: 0.0,
         }))
+    }
+}
+
+/// The FFSK protocol half: soft bits at 1200 baud (> 0 is a one, as [`FfskDemod`] gives them) to
+/// MDC1200, FleetSync and end-of-train bursts, each as (event kind, payload). The decoder runs on
+/// it, and so does the flowgraph's FFSK block.
+#[derive(Default)]
+pub struct FfskBits {
+    mdc: mdc1200::Mdc1200,
+    fleetsync: fleetsync::FleetSync,
+    eot: eot::Eot,
+}
+
+impl FfskBits {
+    pub fn push(&mut self, soft: &[f32]) -> Vec<(&'static str, Value)> {
+        let (mut mdc, mut fs, mut eot) = (Vec::new(), Vec::new(), Vec::new());
+        for &b in soft {
+            self.mdc.push(b, &mut mdc);
+            self.fleetsync.push(b, &mut fs);
+            self.eot.push(b, &mut eot);
+        }
+        let tag = |kind: &'static str| move |p| (kind, p);
+        mdc.into_iter().map(tag("mdc1200")).chain(fs.into_iter().map(tag("fleetsync"))).chain(eot.into_iter().map(tag("eot"))).collect()
     }
 }
 
@@ -137,9 +158,7 @@ struct Tones {
     call_dc: Vec<f32>,
     ffsk: FfskDemod,
     bits: Vec<f32>,
-    mdc: mdc1200::Mdc1200,
-    fleetsync: fleetsync::FleetSync,
-    eot: eot::Eot,
+    ffsk_bits: FfskBits,
     twotone: twotone::TwoTone,
     tone_dc: Vec<f32>,
     selcal: selcal::Selcal,
@@ -204,15 +223,9 @@ impl RxChannel for Tones {
         if self.settings.ffsk {
             self.bits.clear();
             self.ffsk.process(&self.audio, &mut self.bits);
-            let (mut mdc, mut fs, mut eot) = (Vec::new(), Vec::new(), Vec::new());
-            for &b in &self.bits {
-                self.mdc.push(b, &mut mdc);
-                self.fleetsync.push(b, &mut fs);
-                self.eot.push(b, &mut eot);
+            for (kind, p) in self.ffsk_bits.push(&self.bits) {
+                event(kind, p);
             }
-            mdc.into_iter().for_each(|p| event("mdc1200", p));
-            fs.into_iter().for_each(|p| event("fleetsync", p));
-            eot.into_iter().for_each(|p| event("eot", p));
         }
         if self.settings.twotone {
             let mut pages = Vec::new();

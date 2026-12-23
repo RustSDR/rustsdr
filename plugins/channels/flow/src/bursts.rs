@@ -19,6 +19,18 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
             (Box::new(BurstToPdu { start: spec.text("start"), end: spec.text("end"), max, order: spec.choice("order"), cur: None }), rate)
         }
         "wpcr" => (Box::new(Wpcr { rate, max: (spec.num("max") as usize).clamp(16, 1 << 22), buf: None }), rate),
+        "header_payload_tags" => {
+            let d = TagDemux {
+                trigger: spec.text("trigger"),
+                length_key: spec.text("length_key"),
+                end: spec.text("end"),
+                header: (spec.num("header") as usize).min(1 << 20),
+                payload: (spec.num("payload") as usize).min(1 << 24),
+                scale: spec.num("scale").max(0.0),
+                state: Part::Idle,
+            };
+            (Box::new(d), rate)
+        }
         "il2p" => (Box::new(Il2p::default()), rate),
         _ => return crate::decoders::make(spec, rate),
     };
@@ -73,6 +85,84 @@ impl Block for BurstToPdu {
 
     fn passes_tags(&self) -> bool {
         false
+    }
+}
+
+/// Where the tag-steered demux is: waiting for a trigger, in a header (items left, the payload's
+/// length once a length tag gave it) or in a payload (items left).
+enum Part {
+    Idle,
+    Header(usize, Option<usize>),
+    /// Items left, and the `packet_len` tag its first item still needs.
+    Payload(usize, Option<serde_json::Value>),
+}
+
+/// Header/payload demux on samples: a trigger tag starts a header of fixed length on the first
+/// output; the payload follows on the second, as long as a length tag (on the trigger or inside
+/// the header) times the scale says, else the fixed length, cut short by an end tag; 0 runs to
+/// the end tag. The trigger tag marks the header's first item, `packet_len` the payload's.
+struct TagDemux {
+    trigger: String,
+    length_key: String,
+    end: String,
+    header: usize,
+    payload: usize,
+    scale: f64,
+    state: Part,
+}
+impl Block for TagDemux {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        let x = ins[0];
+        for (i, &s) in x.c.iter().enumerate() {
+            if x.tags_at(i).any(|t| t.key == self.end) && matches!(self.state, Part::Payload(..)) {
+                self.state = Part::Idle;
+            }
+            if let Some(t) = x.tags_at(i).find(|t| t.key == self.trigger) {
+                outs[0].tags.push(Tag { at: outs[0].c.len(), ..t.clone() });
+                self.state = Part::Header(self.header, None);
+            }
+            let length = x.tags_at(i).find(|t| t.key == self.length_key).and_then(|t| t.value.as_f64()).map(|n| (n * self.scale).round().max(0.0) as usize);
+            if let (Part::Header(_, len), Some(n)) = (&mut self.state, length) {
+                *len = Some(n);
+            }
+            if let Part::Header(0, len) = self.state {
+                self.state = self.start_payload(len);
+            }
+            match &mut self.state {
+                Part::Idle => {}
+                Part::Header(left, _) => {
+                    outs[0].c.push(s);
+                    *left -= 1;
+                }
+                Part::Payload(left, tag) => {
+                    if let Some(v) = tag.take() {
+                        outs[1].tags.push(Tag::new(outs[1].c.len(), "packet_len", v));
+                    }
+                    outs[1].c.push(s);
+                    *left -= 1;
+                }
+            }
+            match self.state {
+                Part::Header(0, len) => self.state = self.start_payload(len),
+                Part::Payload(0, _) => self.state = Part::Idle,
+                _ => {}
+            }
+        }
+    }
+
+    fn passes_tags(&self) -> bool {
+        false
+    }
+}
+
+impl TagDemux {
+    fn start_payload(&self, len: Option<usize>) -> Part {
+        match len.unwrap_or(self.payload) {
+            // Up to the end tag.
+            0 if len.is_none() => Part::Payload(usize::MAX, Some(json!(null))),
+            0 => Part::Idle,
+            n => Part::Payload(n, Some(json!(n))),
+        }
     }
 }
 

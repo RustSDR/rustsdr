@@ -36,6 +36,8 @@ pub enum ToWorker {
     Usb { vid: u16, pid: u16, serial: Option<String> },
     /// Mix a marked box down to its signal (`super::mix`), IQ as interleaved I, Q.
     Mix { id: u64, iq: Vec<f32>, off_hz: f64, rate: f64, bw: f64 },
+    /// Run a flowgraph over marked IQ (`super::run_flow`), IQ as interleaved I, Q.
+    Flow { id: u64, graph: sdr_ch_flow::Graph, iq: Vec<f32>, rate: f64 },
 }
 
 /// What the page can subscribe to; the data comes back as [`FromWorker`] messages.
@@ -88,6 +90,8 @@ pub enum FromWorker {
     Usb(Result<DeviceInfo, String>),
     /// A mixed box: its narrow IQ (interleaved I, Q), rate and measurement.
     Mixed { id: u64, iq: Vec<f32>, rate: f64, meas: Value },
+    /// A flowgraph's run over marked IQ: its events, or why it cannot run.
+    Flowed { id: u64, run: super::FlowRun },
 }
 
 /// A batch of messages as it crosses `postMessage`.
@@ -113,7 +117,7 @@ impl Bulk for ToWorker {
         match self {
             ToWorker::Play { samples, .. } => vec![Slot::F32(samples)],
             ToWorker::File { bytes, .. } => vec![Slot::U8(bytes)],
-            ToWorker::Mix { iq, .. } => vec![Slot::F32(iq)],
+            ToWorker::Mix { iq, .. } | ToWorker::Flow { iq, .. } => vec![Slot::F32(iq)],
             _ => Vec::new(),
         }
     }
@@ -131,7 +135,7 @@ impl Bulk for FromWorker {
                 .collect(),
             FromWorker::Speakers(s) | FromWorker::Recorder(s) | FromWorker::Iq { iq: s, .. } | FromWorker::Mixed { iq: s, .. } => vec![Slot::F32(s)],
             FromWorker::Channels(chs) => chs.iter_mut().map(|c| Slot::F32(&mut c.samples)).collect(),
-            FromWorker::Job { .. } | FromWorker::Usb(_) => Vec::new(),
+            FromWorker::Job { .. } | FromWorker::Usb(_) | FromWorker::Flowed { .. } => Vec::new(),
         }
     }
 }
@@ -205,6 +209,7 @@ mod tests {
             ToWorker::Usb { vid: 0x0bda, pid: 0x2838, serial: Some("00000001".into()) },
             ToWorker::Usb { vid: 0x1d50, pid: 0x6089, serial: None },
             ToWorker::Mix { id: 4, iq: vec![0.5, -0.5, 0.25, 0.0], off_hz: 25e3, rate: 2.4e6, bw: 12.5e3 },
+            ToWorker::Flow { id: 5, graph: sdr_ch_flow::examples().remove(0).1, iq: vec![1.0, 0.0], rate: 48e3 },
         ];
         let scans = [ScanSpec::Dab, ScanSpec::Dvbt, ScanSpec::Cells(3.84e6), ScanSpec::Fpv, ScanSpec::Survey(446e6, 446.2e6), ScanSpec::Band("pager".into(), vec![json!({ "preset": "pocsag" })]), ScanSpec::Fm];
         // The LoRa (a LoRaWAN channel's null preset too), Bluetooth, Zigbee and HF band-hopping scans.
@@ -219,7 +224,8 @@ mod tests {
         let scans = scans.into_iter().chain(more);
         to.extend(scans.into_iter().enumerate().map(|(i, s)| ToWorker::Job(10 + i as u64, JobSpec::Scan(s))));
         let w = encode(to.clone());
-        assert_eq!(w.blocks, vec![[0.5f32, -0.5, 0.25, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()], "the box's IQ is a block");
+        let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        assert_eq!(w.blocks, vec![bytes(&[0.5, -0.5, 0.25, 0.0]), bytes(&[1.0, 0.0])], "the boxes' IQ are blocks");
         assert_eq!(decode::<ToWorker>(w), Ok(to));
 
         let info = DeviceInfo { driver: "rtlsdr".into(), id: "00000001".into(), label: "RTL-SDR".into() };
@@ -228,6 +234,8 @@ mod tests {
             FromWorker::Usb(Ok(info)),
             FromWorker::Usb(Err("no radio".into())),
             FromWorker::Mixed { id: 4, iq: vec![1.0, 2.0], rate: 48e3, meas: json!({ "snr_db": 20.0 }) },
+            FromWorker::Flowed { id: 5, run: Ok(vec![("flow_probe".into(), json!({ "block": "scope1" }))]) },
+            FromWorker::Flowed { id: 6, run: Err("an input is not connected".into()) },
         ];
         let w = encode(from.clone());
         assert_eq!(w.blocks.len(), 1, "the mixed IQ is a block");

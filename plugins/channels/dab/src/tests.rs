@@ -193,3 +193,21 @@ fn real_capture() {
     }
     assert!(last(&out, "dab_ensemble").is_some(), "no ensemble");
 }
+
+/// The symbol probe: the DQPSK symbols at the four diagonals while it is on, nothing while off;
+/// turning it on keeps the sound playing.
+#[test]
+fn symbol_probe_shows_dqpsk_only_when_on() {
+    let iq = channel(&signal(1), 300.0, 0.05, ofdm::RATE);
+    let probes = |out: &ChannelOutput| out.events.iter().filter(|e| e.kind == "decoder_probe").count();
+    assert_eq!(probes(&run(Value::Null, &iq, ofdm::RATE)), 0);
+    let out = run(json!({ "probes": true }), &iq, ofdm::RATE);
+    let p = last(&out, "decoder_probe").expect("symbols");
+    assert_eq!((p["block"].as_str(), p["probe"].as_str()), (Some("symbols"), Some("constellation")));
+    let pts = p["points"].as_array().unwrap();
+    let diagonal = pts.iter().filter(|z| (z[0].as_f64().unwrap().abs() - z[1].as_f64().unwrap().abs()).abs() < 0.5).count();
+    assert!(diagonal * 10 > pts.len() * 9, "{diagonal} of {} on a diagonal", pts.len());
+    let mut ch = DabPlugin.create(Value::Null, ofdm::RATE).unwrap();
+    assert!(ch.set_settings(json!({ "probes": true })).is_ok());
+    assert_eq!(ch.settings()["probes"], true);
+}

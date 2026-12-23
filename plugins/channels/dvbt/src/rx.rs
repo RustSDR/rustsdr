@@ -69,6 +69,8 @@ pub struct Rx {
     since_sync: usize,
     disp: Dispersal,
     pub stats: Stats,
+    /// The equalised data cells (one in 8), kept for a probe while it is open.
+    pub cells: Option<Vec<Complex32>>,
     /// A symbol's samples, then its spectrum; its carriers in order (kept between symbols).
     y: Vec<Complex32>,
     yk: Vec<Complex32>,
@@ -129,6 +131,7 @@ impl Rx {
             stats: Stats::default(),
             y: Vec::with_capacity(nu),
             yk: Vec::with_capacity(mode.kmax() + 1),
+            cells: None,
         })
     }
 
@@ -225,6 +228,11 @@ impl Rx {
             let p = h.norm_sqr();
             let z = if p > 0.0 { yk[k as usize] / h } else { Complex32::default() };
             self.cst.demap(z, p, &mut soft);
+            if let Some(c) = &mut self.cells
+                && j % 8 == 0
+            {
+                c.push(z);
+            }
             if j % 8 == 0 && p > 0.0 {
                 // Up to 6 bits a cell (64-QAM).
                 let mut bits = [0u8; 8];
