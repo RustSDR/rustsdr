@@ -308,6 +308,14 @@ impl App {
         }
     }
 
+    /// The satellite picked in the Map: its name, azimuth and elevation from your location now.
+    pub(crate) fn sat_look_now(&self) -> Option<(String, f64, f64)> {
+        let sat = self.space.sat.as_ref()?;
+        let look = sat.look(self.observer()?, unix_now())?;
+        let name = self.space.entry().map_or_else(|| sat.name.clone(), |e| e.name.clone());
+        Some((name, look.azimuth, look.elevation))
+    }
+
     pub(crate) fn sat_overlay(&self) -> Option<SatOverlay> {
         let sat = self.space.sat.as_ref()?;
         let pos = sat.position(unix_now())?;

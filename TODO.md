@@ -110,11 +110,10 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Spectrum (SDR++, gqrx, SDRangel): band-plan overlay (SDR++ has 22 regional plans), saved channels drawn with tags and colours, THD, SINAD, SFDR and mask-test measurements, 3D spectrogram, the spectrum line saved as an image.
 - [ ] Receiver (SDR++): automatic retuning to an RDS alternative frequency when the signal fades (clicking one works).
 - [ ] Window (SDR++, SDRangel): tiled workspaces (needs a docking layout).
-- [ ] Map and space (SDRangel): rotator control (GS-232/SPID/rotctld), star tracker, sky map, radio astronomy and noise figure, SID chart, aircraft/airport databases, weather and OpenSky, ACARS merged into the aircraft list, 3D globe, heat maps, imagery. Map overlays: repeaters, EiBi, other web SDRs (OpenWebRX+).
+- [ ] Map and space (SDRangel): radio astronomy and noise figure, aircraft/airport databases (downloaded on request), weather and OpenSky. Map overlays: repeaters, EiBi, other web SDRs (OpenWebRX+). Not planned: the 3D globe and imagery. Rotators on a local serial port go through rotctld (no serial-port code).
 - [ ] Skimmers (CW, RTTY); chat and callsign lookup; PSKReporter/WSPRnet upload (OpenWebRX+).
 - [ ] Transcription: CUDA/Vulkan builds of Whisper.
 - [ ] UX leftovers: drawn icons instead of emoji; file/audio clock-drift correction.
-- [ ] Antenna tab ideas: Yagi, discone, QFH, a dish calculator (SDRangel), SWR/bandwidth estimate.
 - [ ] Digital FPV from a ground station (RTP video and MAVLink), only if wanted.
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
 

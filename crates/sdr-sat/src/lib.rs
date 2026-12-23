@@ -11,6 +11,7 @@ const C_KM_S: f64 = 299_792.458;
 const OMEGA_E: f64 = 7.292_115_9e-5;
 
 pub mod catalogue;
+pub mod sky;
 
 pub const ISS_ID: u64 = 25544;
 

@@ -5,6 +5,7 @@ pub mod assistants;
 pub mod aircraft;
 pub mod analysis;
 pub mod antenna;
+pub mod antenna_calc;
 pub mod location;
 pub mod keys;
 pub mod calibrate;
@@ -55,6 +56,8 @@ pub mod rings;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scan;
 pub mod settings;
+pub mod sid;
+pub mod sky;
 pub mod catalogue;
 pub mod cells;
 pub mod mark;

@@ -15,6 +15,69 @@ pub(crate) struct Plane {
     pub trail: Vec<(f64, f64)>,
 }
 
+/// Where aircraft positions were received from: reports per cell of `HEAT_CELL` degrees.
+#[derive(Default)]
+pub(crate) struct Heat {
+    cells: std::collections::HashMap<(i32, i32), u32>,
+    max: u32,
+}
+
+const HEAT_CELL: f64 = 0.05;
+
+impl Heat {
+    pub(crate) fn add(&mut self, lat: f64, lon: f64) {
+        let n = self.cells.entry(((lat / HEAT_CELL).floor() as i32, (lon / HEAT_CELL).floor() as i32)).or_default();
+        *n += 1;
+        self.max = self.max.max(*n);
+    }
+
+    /// Each cell's south-west and north-east corners and its weight, 0..1 on a log scale.
+    pub(crate) fn cells(&self) -> impl Iterator<Item = ((f64, f64), (f64, f64), f32)> + '_ {
+        let top = (1.0 + self.max as f32).ln();
+        self.cells.iter().map(move |(&(a, b), &n)| {
+            let sw = (a as f64 * HEAT_CELL, b as f64 * HEAT_CELL);
+            (sw, (sw.0 + HEAT_CELL, sw.1 + HEAT_CELL), (1.0 + n as f32).ln() / top)
+        })
+    }
+}
+
+/// An aircraft heard only on ACARS/VDL2/HFDL (no ADS-B match): its name, when last heard (app
+/// time), how many messages and the latest few.
+#[derive(Debug, PartialEq)]
+pub(crate) struct AcarsOnly {
+    pub name: String,
+    pub seen: f64,
+    pub count: usize,
+    pub latest: Vec<String>,
+}
+
+/// ACARS messages in `logs` (newest first) from aircraft not in `planes` (ICAO address,
+/// callsign), grouped by registration, else flight, else address.
+// shortcut: a flight number given in IATA form (KL1234) does not match the ADS-B callsign
+// (KLM1234); the same aircraft then shows twice. Match through an airline table if that bothers.
+pub(crate) fn acars_only<'a>(logs: impl Iterator<Item = &'a (f64, String, serde_json::Value)>, planes: &[(&str, Option<&str>)]) -> Vec<AcarsOnly> {
+    let mut out: Vec<(String, AcarsOnly)> = Vec::new();
+    for (t, line, p) in logs.filter(|(_, _, p)| p["label"].is_string()) {
+        let s = |k: &str| p[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+        let (icao, flight, reg) = (s("icao"), s("flight"), s("reg"));
+        let known = planes.iter().any(|(i, c)| icao.is_some_and(|x| x.eq_ignore_ascii_case(i)) || flight.is_some_and(|f| c.is_some_and(|c| c.trim() == f)));
+        let Some(key) = reg.or(flight).or(icao).filter(|_| !known) else { continue };
+        match out.iter_mut().find(|(k, _)| k == key) {
+            Some((_, a)) => {
+                a.count += 1;
+                if a.latest.len() < 3 {
+                    a.latest.push(line.clone());
+                }
+            }
+            None => {
+                let name = [flight, reg].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                out.push((key.to_string(), AcarsOnly { name: if name.is_empty() { key.to_string() } else { name }, seen: *t, count: 1, latest: vec![line.clone()] }));
+            }
+        }
+    }
+    out.into_iter().map(|(_, a)| a).collect()
+}
+
 pub(crate) struct MapView {
     tiles: HttpTiles,
     memory: MapMemory,
@@ -29,6 +92,8 @@ pub(crate) struct MapView {
     homed: bool,
     /// The aircraft picked in the list or on the map (ICAO): its details show under the list.
     selected: Option<String>,
+    /// Shade where aircraft positions came from.
+    heat: bool,
 }
 
 impl MapView {
@@ -52,6 +117,7 @@ impl MapView {
             homed: false,
             selected: None,
             follow: None,
+            heat: false,
         }
     }
 }
@@ -137,6 +203,7 @@ impl App {
             && p.trail.last() != Some(&(lat, lon))
         {
             p.trail.push((lat, lon));
+            self.heat.add(lat, lon);
             if p.trail.len() > 200 {
                 p.trail.remove(0);
             }
@@ -296,6 +363,9 @@ impl App {
         let mut open_instr: Option<String> = None;
         let (stats_msgs, planes) = (self.rig.adsb_messages, &self.rig.aircraft);
         let mut sorted: Vec<&Plane> = planes.values().filter(|_| !sat).collect();
+        let known: Vec<(&str, Option<&str>)> = sorted.iter().map(|p| (p.a.icao.as_str(), p.a.callsign.as_deref())).collect();
+        let acars = if sat { Vec::new() } else { acars_only(self.rig.dec.log.iter().chain(self.rigs.iter().flatten().flat_map(|r| r.dec.log.iter())), &known) };
+        let heat = &self.heat;
         sorted.sort_by(|a, b| {
             b.a.lat
                 .is_some()
@@ -386,7 +456,11 @@ impl App {
                         }
                     }
                 }
-                if planes.is_empty() {
+                if !heat.cells.is_empty() {
+                    ui.checkbox(&mut map.heat, format!("Coverage heat map ({} km cells)", (HEAT_CELL * 111.0).round()))
+                        .on_hover_text("Shades where aircraft positions were received from this session: blue for a few, red for many. Shows how far your antenna hears in each direction.");
+                }
+                if planes.is_empty() && acars.is_empty() {
                     if stations.is_empty() && drones.drones.is_empty() {
                         ui.label(RichText::new("Nothing on the map yet. Aircraft, APRS stations, ships, weather balloons and drones are listed here as they are heard: start their decoder in the Decode tab.").color(theme::TEXT_DIM));
                     }
@@ -452,6 +526,15 @@ impl App {
                                 open_instr = Some(p.a.icao.clone());
                             }
                         });
+                        ui.end_row();
+                    }
+                    for a in &acars {
+                        ui.label("");
+                        ui.label(&a.name).on_hover_text(format!("Heard on ACARS only (no ADS-B from it), {} messages:\n{}", a.count, a.latest.join("\n")));
+                        ui.label("—");
+                        ui.label("—");
+                        ui.label(RichText::new(crate::ui::decoders::clock(now, a.seen)).color(theme::TEXT_DIM));
+                        ui.label(RichText::new("ACARS only").small().color(theme::TEXT_DIM));
                         ui.end_row();
                     }
                 });
@@ -624,6 +707,14 @@ impl App {
                                 egui::FontId::proportional(12.0),
                                 Color32::BLACK,
                             );
+                        }
+                        if map.heat {
+                            for (sw, ne, w) in heat.cells() {
+                                let r = egui::Rect::from_two_pos(pt(sw.0, sw.1), pt(ne.0, ne.1));
+                                if painter.clip_rect().intersects(r) {
+                                    painter.rect_filled(r, 0.0, theme::colormap(0.35 + 0.65 * w).gamma_multiply(0.5));
+                                }
+                            }
                         }
                         for (la, lo, name, col) in &stations {
                             let c = pt(*la, *lo);
@@ -933,4 +1024,43 @@ fn instruments_body(ui: &mut egui::Ui, a: &Aircraft, traffic: &[(f64, f64, bool)
         });
     });
     back
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn heat_map_cells_and_weights() {
+        let mut h = Heat::default();
+        h.add(55.01, 12.01);
+        h.add(55.02, 12.02);
+        h.add(56.0, 13.0);
+        let mut cells: Vec<_> = h.cells().collect();
+        cells.sort_by(|a, b| a.0.0.total_cmp(&b.0.0));
+        assert_eq!(cells.len(), 2);
+        assert!((cells[0].0.0 - 55.0).abs() < 1e-9 && (cells[0].1.0 - 55.05).abs() < 1e-9);
+        assert_eq!(cells[0].2, 1.0);
+        assert!((cells[1].2 - 2f32.ln() / 3f32.ln()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn acars_only_aircraft_are_listed_once() {
+        let msg = |t: f64, icao: &str, flight: &str, reg: &str| (t, format!("{flight} {reg}"), json!({"label": "H1", "icao": icao, "flight": flight, "reg": reg}));
+        let logs = [
+            msg(3.0, "", "SK123", "SE-ROA"),
+            msg(2.0, "", "SK123", "SE-ROA"),
+            msg(1.5, "4ACA01", "", ""),
+            // Matches the ADS-B aircraft by address and by callsign: not listed.
+            msg(1.0, "45AC12", "XX1", ""),
+            msg(0.5, "", "DLH4AB", ""),
+            (0.4, "not ACARS".into(), json!({"text": "x"})),
+        ];
+        let planes = [("45ac12", None), ("400000", Some("DLH4AB  "))];
+        let got = acars_only(logs.iter(), &planes);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!((got[0].name.as_str(), got[0].seen, got[0].count), ("SK123 · SE-ROA", 3.0, 2));
+        assert_eq!((got[1].name.as_str(), got[1].count), ("4ACA01", 1));
+    }
 }

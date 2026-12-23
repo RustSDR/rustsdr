@@ -189,7 +189,18 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   in the last round, and beeps when one is above that band's level. Receivers hear other
   frequencies while it steps; the tuning comes back on *Stop*.
 - **📐 Antenna:** cut lengths, choke and a drawing for a dipole, ground plane, V-dipole or J-pole
-  from a frequency range.
+  from a frequency range, with an SWR and bandwidth estimate on the chosen coax. *More antennas*
+  gives a Yagi (3–6 elements), a discone, a QFH for 137 MHz satellites and a dish (gain, beam width,
+  focus), all from textbook formulas.
+- **🔭 Sky:** a sky map from your location and the time: the Sun, the Moon, bright stars, strong radio
+  sources (Cassiopeia A, Cygnus A, the Crab…) and the satellite picked in the Map. Click one to make
+  it the target. *Control a rotator* (off by default, desktop) turns an antenna rotator through
+  Hamlib's rotctld, or a Yaesu GS-232 or SPID Rot2Prog controller on a serial-to-network bridge, at
+  the address you type: *Go to target*, *Track the target*, a typed azimuth and elevation, and
+  *Stop*. A controller on a USB serial port is reached through rotctld.
+- **📈 SID chart:** logs the selected receiver's level once a minute over the day, with daylight at
+  your location shaded and yesterday behind it, to catch the sudden jumps a solar flare gives on a
+  VLF transmitter (GQD, DHO38, NAA…). Saves as CSV.
 - **🔧 Workbench:** for 433/868 MHz transmissions no decoder reads (*Open in the workbench* on a
   *Not decoded yet* group, or a Flipper Zero `.sub` RAW file or URH bit export opened in the tab).
   The demodulation (NRZ, PWM or PPM, bit length, pause between messages) is found from the newest
@@ -621,7 +632,10 @@ age. Selecting an aircraft (on the list) opens a cockpit-style instrument view: 
 dial gauges for altitude, ground speed, track and vertical rate, and a small ND showing its track
 vector and the nearby traffic. ADS-B carries no attitude, so there is no artificial horizon.
 Positions come from an even/odd pair of position messages; the receiver's own location is not used
-as a first reference. The demo radio has aircraft overhead.
+as a first reference. The demo radio has aircraft overhead. Aircraft heard only on ACARS, VDL2 or
+HFDL (no ADS-B from them) are listed under the others as *ACARS only*; hovering shows their latest
+messages. *Coverage heat map* shades where positions came from this session, which shows how far
+your antenna hears in each direction.
 
 ### Drones (Remote ID)
 

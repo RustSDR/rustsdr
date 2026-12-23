@@ -53,6 +53,8 @@ pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
     ("packet_bbs", "📟 Packet BBS", "Packet BBS: packet radio callers reach a telnet BBS through your own rig; a KISS TNC"),
     ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more"),
+    ("sky", "🔭 Sky", "Sky map, star tracker and antenna rotator: the Sun, Moon, stars, radio sources and satellites from your location"),
+    ("sid", "📈 SID chart", "SID chart: a VLF transmitter's level over the day, to see solar flares"),
     ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves"),
     ("flow", "🔀 Flowgraph", "Flowgraph: wire DSP blocks on a canvas and run them on a receiver"),
     ("workbench", "🔧 Workbench", "Signal workbench: line up undecoded 433/868 MHz messages, decode their bits, name fields, find the checksum; look at IQ recordings"),
@@ -202,6 +204,8 @@ impl App {
             "settings" => self.show_settings = true,
             "antenna" => self.antenna.open = true,
             "fox" => self.fox.open = true,
+            "sky" => self.sky.open = true,
+            "sid" => self.sid.open = true,
             "schedule" => self.schedule.open = true,
             "flow" => self.flow.open = true,
             "workbench" => self.workbench.open = true,

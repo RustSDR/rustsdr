@@ -2863,6 +2863,37 @@ fn antenna_build_spec() {
     run_for(&mut h, 200);
     save(&mut h, "antenna_jpole");
     assert!(h.query_by_label("📋  Copy build spec").is_some());
+    assert!(h.query_all_by_label_contains("SWR 2 or less from").next().is_some(), "no SWR estimate");
+    h.get_by_label("QFH").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("QFH").click_accesskit();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Large loop").is_some()), "no QFH");
+    h.get_by_label("Yagi").click_accesskit();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Director 1").is_some()), "no Yagi");
+    save(&mut h, "antenna_yagi");
+}
+
+/// The Sky tab: a typed location gives the sky map and the Sun's direction; the rotator is off
+/// until switched on. The SID chart opens empty.
+#[test]
+fn sky_map_and_sid_chart() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 1100.0));
+    open_tool(&mut h, "🔭 Sky");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Sky location").is_some()), "no location field");
+    h.get_by_label("Sky location").click();
+    run_for(&mut h, 5);
+    h.get_by_label("Sky location").type_text("55.676, 12.568");
+    run_for(&mut h, 5);
+    h.get_by_label("Set location").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Control a rotator").is_some()), "no sky after the location");
+    assert!(h.query_by_label("Rotator address").is_none(), "rotator settings shown while off");
+    h.get_by_label("Control a rotator").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Rotator address").is_some()), "rotator not switched on");
+    save(&mut h, "sky");
+    open_tool(&mut h, "📈 SID chart");
+    assert!(wait_until(&mut h, |h| h.query_by_label("0 minutes logged").is_some()), "no SID chart");
+    save(&mut h, "sid");
 }
 
 /// Schedule: a job whose window is open starts its decoder on the demo radio; when it ends the

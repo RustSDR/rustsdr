@@ -14,6 +14,7 @@
 //! length factor 1/√(1 + X'/X'ext) with X'ext = ω µ0/(2π) ln(λ/d). That is tiny for copper and
 //! aluminium and a few tenths of a percent for magnetic iron and nickel; insulation matters more.
 
+use super::antenna_calc::{dipole_za, swr_at, swr_halfwidth};
 use super::theme;
 use crate::app::App;
 use eframe::egui::{self, Color32, RichText, Stroke, pos2, vec2};
@@ -150,11 +151,13 @@ pub(crate) struct Antenna {
     pub(crate) material: usize,
     /// Insulated (PVC-jacketed) wire.
     pub(crate) insulated: bool,
+    /// Yagi, discone, QFH and dish.
+    pub(crate) more: super::antenna_calc::More,
 }
 
 impl Default for Antenna {
     fn default() -> Self {
-        Self { open: false, lo_mhz: 144.0, hi_mhz: 146.0, dia_mm: 2.0, kind: Kind::Dipole, coax: 1, former_mm: 40.0, material: 0, insulated: false }
+        Self { open: false, lo_mhz: 144.0, hi_mhz: 146.0, dia_mm: 2.0, kind: Kind::Dipole, coax: 1, former_mm: 40.0, material: 0, insulated: false, more: Default::default() }
     }
 }
 
@@ -183,6 +186,10 @@ pub(crate) struct Design {
     pub loss_ohm: f64,
     pub efficiency: f64,
     pub impedance: &'static str,
+    /// SWR on the chosen coax at the low end, the centre and the high end of the range, and the
+    /// range (MHz) where it stays at or below 2, if anywhere.
+    pub swr: [f64; 3],
+    pub swr2: Option<(f64, f64)>,
     pub choke: Choke,
 }
 
@@ -251,6 +258,15 @@ impl Antenna {
         } else {
             (0.0, 0.0, 0.0)
         };
+        // Feed resistance and the reactance slope (a monopole has half a dipole's).
+        let (r_feed, za) = match self.kind {
+            Kind::Dipole => (73.0, dipole_za(2.0 * element, dia)),
+            Kind::GroundPlane => (50.0, dipole_za(2.0 * element, dia) / 2.0),
+            Kind::VDipole | Kind::JPole => (50.0, dipole_za(2.0 * element, dia)),
+        };
+        let z0 = COAX[self.coax].3;
+        let swr = [lo, centre_mhz, hi].map(|f| swr_at(r_feed, za, z0, f, centre_mhz));
+        let swr2 = swr_halfwidth(r_feed, za, z0, 2.0).map(|h| (centre_mhz * (1.0 - h), centre_mhz * (1.0 + h)));
         let od = COAX[self.coax].1;
         let l_uh = CHOKE_OHMS / (2.0 * std::f64::consts::PI * lo); // X = 2πfL, f in MHz → µH
         let turns = coil_turns(l_uh, self.former_mm, od);
@@ -277,6 +293,8 @@ impl Antenna {
             loss_ohm,
             efficiency: rr / (rr + loss_ohm),
             impedance,
+            swr,
+            swr2,
             choke: Choke { l_uh, turns, coil_coax, sleeve: lambda / 4.0, advice },
         }
     }
@@ -287,7 +305,7 @@ impl Antenna {
         let (coax, od, vf, z) = COAX[self.coax];
         let cm = |m: f64| format!("{:.1} cm", m * 100.0);
         let mut s = format!(
-            "# {} for {:.3}–{:.3} MHz\n\n{}\n\n## Calculation\n- Centre frequency {:.3} MHz, wavelength λ = {:.3} m\n- Element thickness {:.1} mm: λ/d = {:.0}, thickness factor K = {:.4}\n- {}: length factor {:.4}{}; conductor loss {:.2} Ω, {:.1} % radiated ({:.2} dB)\n- Range is {:.1} % of the centre{}\n- Feed impedance {}\n\n## Cut list\n",
+            "# {} for {:.3}–{:.3} MHz\n\n{}\n\n## Calculation\n- Centre frequency {:.3} MHz, wavelength λ = {:.3} m\n- Element thickness {:.1} mm: λ/d = {:.0}, thickness factor K = {:.4}\n- {}: length factor {:.4}{}; conductor loss {:.2} Ω, {:.1} % radiated ({:.2} dB)\n- Range is {:.1} % of the centre{}\n- Feed impedance {}\n- {}\n\n## Cut list\n",
             self.kind.name(), self.lo_mhz.min(self.hi_mhz), self.lo_mhz.max(self.hi_mhz), self.kind.about(), d.centre_mhz, d.lambda,
             self.dia_mm, d.lambda * 1000.0 / self.dia_mm, d.k,
             MATERIALS[self.material].0, d.material_factor,
@@ -296,6 +314,7 @@ impl Antenna {
             d.span * 100.0,
             if d.span > 0.2 { ": the ends will be weaker; a discone covers wide ranges better" } else { "" },
             d.impedance,
+            swr_text(&d, COAX[self.coax].0),
         );
         let g = self.kind.guide();
         let fits = fit(self.kind, d.centre_mhz).unwrap_or_else(|e| e);
@@ -322,6 +341,15 @@ impl Antenna {
         );
         s
     }
+}
+
+/// The SWR estimate in words.
+fn swr_text(d: &Design, coax: &str) -> String {
+    let band = match d.swr2 {
+        Some((a, b)) => format!("SWR 2 or less from {a:.2} to {b:.2} MHz"),
+        None => "SWR stays above 2 even at resonance".into(),
+    };
+    format!("SWR on {coax}: {:.2} at the low end, {:.2} at the centre, {:.2} at the high end; {band} (estimate from the element's thickness)", d.swr[0], d.swr[1], d.swr[2])
 }
 
 /// Draws the antenna with its dimensions.
@@ -515,6 +543,7 @@ impl App {
                     row("Radials", format!("4 × {:.1} cm at 45°", d.radial * 100.0));
                 }
                 row("Feed impedance", d.impedance.to_string());
+                row("SWR and bandwidth", swr_text(&d, COAX[a.coax].0));
                 row("Choke", d.choke.advice.to_string());
                 row("Coil choke", format!("{} turns on a {:.0} mm pipe · {:.2} µH · {:.2} m of coax", d.choke.turns, a.former_mm, d.choke.l_uh, d.choke.coil_coax));
                 row("Sleeve choke", format!("{:.1} cm (≈ {:.1} cm over a PVC jacket)", d.choke.sleeve * 100.0, d.choke.sleeve * 95.0));
@@ -536,6 +565,10 @@ impl App {
             ui.collapsing("Build spec", |ui| {
                 ui.add(egui::Label::new(RichText::new(spec).monospace().size(12.0)).wrap());
             });
+            ui.add_space(8.0);
+            let a = &mut self.antenna;
+            let lo = a.lo_mhz.min(a.hi_mhz).max(0.1);
+            super::antenna_calc::more_ui(ui, &mut a.more, lo, d.centre_mhz, a.dia_mm, 2.0 * d.element);
         });
     }
 }

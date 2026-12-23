@@ -1,6 +1,6 @@
 [package]
 name = "sdr-rig"
-description = "Transmitting through a transceiver: a Hamlib rigctld client (frequency, mode, PTT) or VOX, and UTC-slotted JS8/FT8/FT4 transmissions. Desktop only."
+description = "Transmitting through a transceiver: a Hamlib rigctld client (frequency, mode, PTT) or VOX, and UTC-slotted JS8/FT8/FT4 transmissions; antenna rotator control (rotctld, GS-232, SPID). Desktop only."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -407,6 +407,10 @@ pub struct App {
     pub(crate) packet: crate::ui::packet_bbs::Packet,
     pub(crate) antenna: crate::ui::antenna::Antenna,
     pub(crate) fox: crate::ui::fox::Fox,
+    pub(crate) sky: crate::ui::sky::Sky,
+    pub(crate) sid: crate::ui::sid::Sid,
+    /// Where aircraft positions came from this session, for the Map's coverage heat map.
+    pub(crate) heat: crate::ui::aircraft::Heat,
     pub(crate) schedule: crate::ui::schedule::Schedule,
     pub(crate) flow: crate::ui::flow::FlowView,
     pub(crate) workbench: crate::ui::workbench::Workbench,
@@ -620,6 +624,9 @@ impl App {
             packet: Default::default(),
             antenna: Default::default(),
             fox: Default::default(),
+            sky: Default::default(),
+            sid: Default::default(),
+            heat: Default::default(),
             flow: Default::default(),
             workbench: Default::default(),
             schedule: Default::default(),
@@ -3771,6 +3778,8 @@ pub(crate) struct Prefs {
     pub(crate) ai: sdr_ai::Config,
     /// Where the user is (lat, lon), for satellite passes and Doppler.
     pub(crate) location: Option<(f64, f64)>,
+    /// Antenna rotator: off until switched on in the Sky tab.
+    pub(crate) rotator: crate::ui::sky::RotatorPrefs,
     /// Satellites (NORAD numbers) with a pass alarm.
     pub(crate) sat_alarms: Vec<u64>,
     /// Background decoding jobs.
@@ -4212,6 +4221,8 @@ impl eframe::App for App {
         self.decoded_window(&ctx);
         self.antenna_frame(&ctx);
         self.fox_frame(&ctx);
+        self.sky_frame(&ctx);
+        self.sid_frame(&ctx);
         self.schedule_frame(&ctx);
         self.flow_frame(&ctx);
         self.workbench_frame(&ctx);
