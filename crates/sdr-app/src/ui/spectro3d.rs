@@ -120,7 +120,7 @@ impl App {
         let (c, rate) = s.at;
         ui.label(
             RichText::new(format!(
-                "Frequency across, time going back, level up: {} rows, newest at the front. Drag to turn and tilt it, scroll to zoom where the pointer is, double-click to reset. Rows come at the waterfall's pace (Settings › Display › Waterfall).",
+                "Frequency across, time going back, level up: {} rows, newest at the front. Drag to turn and tilt it, hold Space and drag to move it, scroll to zoom where the pointer is, double-click to reset. Rows come at the waterfall's pace (Settings › Display › Waterfall).",
                 s.rows.len()
             ))
             .small()
@@ -131,8 +131,18 @@ impl App {
         }
         let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let d = resp.drag_delta();
-        s.yaw += d.x * 0.01;
-        s.pitch = (s.pitch + d.y * 0.01).clamp(0.05, 1.5);
+        // Space + drag moves the view, as it pans the spectrum; the release is then not a tap.
+        let space = ui.input(|i| i.key_down(egui::Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
+        if space {
+            ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+        }
+        if space && resp.dragged() {
+            s.pan += d;
+            self.rig.space_panned = true;
+        } else {
+            s.yaw += d.x * 0.01;
+            s.pitch = (s.pitch + d.y * 0.01).clamp(0.05, 1.5);
+        }
         let area = resp.rect.shrink(20.0);
         if let Some(at) = resp.hover_pos() {
             // Wheel or pinch; the point under the pointer stays put.
