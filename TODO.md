@@ -98,7 +98,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 ## 3. App
 
-- [ ] Where-heard map: the station's position (GPS or typed) stored with each decoded fixed station (cells, repeaters, beacons, weather sensors, meters) and drawn as strongest-heard points; never phones, trackers or anything that follows a person.
 - [ ] TEMPEST "Try them all": run the test on each suggested frequency in turn; needs a queue in the emissions test runner that waits for each retune to settle.
 - [ ] Trunk following runs only for the front radio tab.
 - [ ] Conversation hunter: one radio sweeps a wide span and logs bursts above the noise floor; a second radio (or a receiver on the same one) jumps to each active frequency and stays while the squelch is open. Constant carriers ignored. Activity list, lockouts.

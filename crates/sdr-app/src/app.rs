@@ -3459,6 +3459,10 @@ pub(crate) struct Prefs {
     pub(crate) known_signals: Vec<f64>,
     /// Frequencies pinned to the top of the Survey's overviews (the room report and the Monitor's log), Hz.
     pub(crate) pinned_signals: Vec<f64>,
+    /// Fixed stations and where this station heard them strongest (`ui::heard`).
+    pub(crate) where_heard: std::collections::BTreeMap<String, crate::ui::heard::Heard>,
+    /// The Map leaves the where-heard points out.
+    pub(crate) hide_heard: bool,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

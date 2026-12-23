@@ -25,6 +25,11 @@ The rail on the left has the six areas:
 - **🔬 Identify**: what a signal is (measure it, likely matches, ask the AI) and the signal database.
 - **🛡 Survey**: what is around you (🔎 Room, 📌 Places, 📶 Band monitor, 💻 This computer).
 - **🗺 Map**: where things are (aircraft, ships, stations, balloons, drones, your GPS fix) and the satellites.
+  *Where heard* adds, for each decoded fixed station (GSM and TETRA cells, repeaters the digital-voice
+  survey heard in two passes or more, VOR beacons, weather sensors, meters), the place you heard it
+  strongest: your GNSS fix, else the location set on the Map, with the level. Only those kinds are kept,
+  never phones, trackers, tyre sensors, remotes or anything that moves with a person; up to 500, in
+  the settings; *Clear* forgets them.
 - **Tools**: passive radar, transcripts, the antenna calculator, the schedule, the flowgraph and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail. Drag the rail's right edge to make it wider.
 
 Clicking Listen or Decode again hides the side panel. Views open as tabs above the main area, under a strip

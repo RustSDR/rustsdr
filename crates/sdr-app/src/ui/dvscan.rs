@@ -169,7 +169,12 @@ impl App {
                 let st = &mut self.rig.dec.dvscan;
                 match msg {
                     survey::Msg::Note(n) => st.note = n,
-                    survey::Msg::Table(t) => st.found = t,
+                    survey::Msg::Table(t) => {
+                        st.found = t;
+                        let found = std::mem::take(&mut self.rig.dec.dvscan.found);
+                        self.heard_survey(&found);
+                        self.rig.dec.dvscan.found = found;
+                    }
                     survey::Msg::Done(dev, err) => {
                         st.survey = None;
                         st.note = err.unwrap_or_else(|| {

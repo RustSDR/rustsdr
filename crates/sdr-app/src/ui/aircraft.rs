@@ -267,7 +267,12 @@ impl App {
                 };
                 Some((s.lat?, s.lon?, s.call.clone(), col))
             })
+            .chain(self.prefs.where_heard.values().filter(|_| !sat && !self.prefs.hide_heard).map(|h| {
+                (h.lat, h.lon, format!("{} · heard strongest here, {:.0} dB", h.name, h.db), Color32::from_rgb(0, 170, 170))
+            }))
             .collect();
+        let heard_n = self.prefs.where_heard.len();
+        let mut clear_heard = false;
         let mut space_action = None;
         let tuned_hz = self
             .selected_channel()
@@ -351,6 +356,15 @@ impl App {
                 if sat {
                     space_action = crate::ui::space::space_panel(&self.space, self.prefs.location, ui, tuned_hz, &self.prefs.sat_alarms);
                     return;
+                }
+                if heard_n > 0 {
+                    ui.horizontal(|ui| {
+                        let mut show = !self.prefs.hide_heard;
+                        ui.checkbox(&mut show, format!("Where heard ({heard_n})"))
+                            .on_hover_text("Fixed stations (mobile and TETRA cells, repeaters, VOR beacons, weather sensors, meters) at the place you heard each strongest: your GNSS fix, else your location. Turquoise on the map.");
+                        self.prefs.hide_heard = !show;
+                        clear_heard = ui.small_button("Clear").on_hover_text("Forget where every fixed station was heard").clicked();
+                    });
                 }
                 if !stations.is_empty() {
                     theme::section(ui, "Stations, mesh nodes and ships");
@@ -710,6 +724,9 @@ impl App {
                     },
                 );
             });
+        if clear_heard {
+            self.prefs.where_heard.clear();
+        }
         if let Some((la, lo)) = new_loc {
             self.prefs.location = Some((la, lo));
             self.space.computed = 0.0;

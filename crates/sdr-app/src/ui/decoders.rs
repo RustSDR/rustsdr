@@ -1052,6 +1052,7 @@ impl App {
         if matches!(kind, "wmbus" | "zwave") {
             self.keys_heard(kind, &p);
         }
+        self.heard_event(kind, &p);
         #[cfg(not(target_arch = "wasm32"))]
         if kind == "js8_status" {
             self.js8.receiving = p["receiving"].as_array().into_iter().flatten().filter_map(|r| r["to"].as_str().map(str::to_string)).collect();

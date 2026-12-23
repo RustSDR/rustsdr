@@ -20,6 +20,7 @@ pub mod dvscan;
 pub mod errors;
 pub mod filters;
 pub mod flow;
+pub mod heard;
 pub mod fox;
 pub mod fpv;
 pub mod freq;
