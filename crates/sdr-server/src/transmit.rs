@@ -12,7 +12,7 @@ pub struct TransmitArgs {
     /// js8, ft8 or ft4.
     #[arg(long)]
     pub mode: String,
-    /// JS8 speed: normal, fast, turbo or slow.
+    /// JS8 speed: normal, fast, JS8 40, slow or JS8 60.
     #[arg(long, default_value = "normal")]
     pub speed: String,
     /// The text. JS8: anything ("@ALLCALL CQ CQ CQ JO65", "HB", "K1ABC HELLO"); FT8/FT4: a standard
@@ -60,7 +60,7 @@ pub struct TransmitArgs {
 
 pub fn mode(mode: &str, speed: &str) -> Result<Mode, String> {
     Ok(match mode.to_ascii_lowercase().as_str() {
-        "js8" => Mode::Js8(js8::Submode::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(speed)).ok_or(format!("unknown JS8 speed {speed}; use normal, fast, turbo or slow"))?),
+        "js8" => Mode::Js8(js8::Submode::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(speed)).ok_or(format!("unknown JS8 speed {speed}; use {}", js8::Submode::ALL.map(|s| s.name()).join(", ")))?),
         "ft8" => Mode::Ft(ft8::Mode::Ft8),
         "ft4" => Mode::Ft(ft8::Mode::Ft4),
         _ => return Err(format!("unknown mode {mode}; use js8, ft8 or ft4")),
