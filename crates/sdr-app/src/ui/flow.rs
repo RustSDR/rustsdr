@@ -1,13 +1,14 @@
 //! The Flowgraph tab: build a GNU Radio-style graph of DSP blocks on a canvas and run it on the
 //! selected receiver, where it counts as that receiver's decoder (the `flow` channel plugin).
-//! Probes draw inside their own boxes; Text out lines list on the right.
+//! Probes draw inside their own boxes; Text out lines list on the right, with the variables'
+//! live controls and the report of a GNU Radio (.grc) import.
 
 use super::theme;
 use crate::app::App;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
-use sdr_ch_flow::{BlockSpec, GROUPS, Graph, KINDS, Kind, PortType, kind_of};
+use sdr_ch_flow::{BlockSpec, Control, GROUPS, Graph, KINDS, Kind, PortType, Variable, kind_of, ports};
 use sdr_core::Command;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Default)]
@@ -24,6 +25,8 @@ pub(crate) struct FlowView {
     /// Latest `flow_probe` payload per probe block, and Text out lines (newest first).
     probes: BTreeMap<String, Value>,
     texts: VecDeque<String>,
+    /// What a .grc import left out or changed.
+    report: Vec<String>,
 }
 
 const BOX: Vec2 = vec2(130.0, 44.0);
@@ -55,6 +58,15 @@ fn port_pos(r: Rect, i: usize, n: usize, output: bool) -> Pos2 {
     pos2(if output { r.right() } else { r.left() }, y)
 }
 
+/// A variable's value as the text field shows it.
+fn value_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        v => v.to_string(),
+    }
+}
+
 fn wire(p: &egui::Painter, a: Pos2, b: Pos2, color: Color32) {
     let dx = ((b.x - a.x).abs() / 2.0).max(30.0);
     let pts = [a, a + vec2(dx, 0.0), b - vec2(dx, 0.0), b];
@@ -77,14 +89,19 @@ impl FlowView {
         self.selected = None;
         self.pan = Vec2::ZERO;
         self.probes.clear();
+        self.report.clear();
     }
 
-    /// A new block of `kind` below the others, with the kind's name and a number as its id.
-    fn add(&mut self, kind: &Kind) {
-        let id = (1..).map(|n| format!("{}{n}", kind.id)).find(|id| !self.graph.blocks.iter().any(|b| &b.id == id)).unwrap_or_default();
+    /// A new block of `kind` below the others, with `base` and a number as its id.
+    fn add_block(&mut self, base: &str, kind: &str, params: BTreeMap<String, Value>) {
+        let id = (1..).map(|n| format!("{base}{n}")).find(|id| !self.graph.blocks.iter().any(|b| &b.id == id)).unwrap_or_default();
         let y = self.graph.blocks.iter().map(|b| b.pos[1]).fold(-60.0, f32::max) + 70.0;
-        self.graph.blocks.push(BlockSpec { id: id.clone(), kind: kind.id.into(), pos: [20.0, y.max(20.0)], ..Default::default() });
+        self.graph.blocks.push(BlockSpec { id: id.clone(), kind: kind.into(), params, pos: [20.0, y.max(20.0)] });
         self.selected = Some(id);
+    }
+
+    fn add(&mut self, kind: &Kind) {
+        self.add_block(kind.id, kind.id, BTreeMap::new());
     }
 
     fn delete(&mut self, id: &str) {
@@ -165,6 +182,15 @@ impl App {
                     Err(e) => app.error(format!("{name} is not a flowgraph: {e}")),
                 });
             }
+            if ui.button("📂 Import .grc…").on_hover_text("Open a GNU Radio Companion flowgraph; a block with no match here becomes a placeholder").clicked() {
+                self.choose_file("GNU Radio flowgraph", &["grc"], |app, name, bytes| match sdr_ch_flow::import_grc(&String::from_utf8_lossy(&bytes)) {
+                    Ok((g, report)) => {
+                        app.flow.load(g);
+                        app.flow.report = report;
+                    }
+                    Err(e) => app.error(format!("{name}: {e}")),
+                });
+            }
             if ui.button("💾 Save…").on_hover_text("Save this flowgraph as JSON").clicked() {
                 let bytes = serde_json::to_vec_pretty(&self.flow.graph).unwrap_or_default();
                 self.save_as("flowgraph.json", &bytes);
@@ -209,6 +235,19 @@ impl App {
                         self.flow.add(k);
                     }
                 }
+                if *group == "Sub-graph" {
+                    let help = "Add a saved flowgraph as one block: its pads become the ports, its variables the parameters";
+                    if ui.add_sized([140.0, 20.0], egui::Button::new("📂 Graph as block…")).on_hover_text(help).clicked() {
+                        self.choose_file("Flowgraph", &["json"], |app, name, bytes| match serde_json::from_slice::<Graph>(&bytes) {
+                            Ok(g) => {
+                                let base: String = name.trim_end_matches(".json").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                                let params = [("graph".to_string(), serde_json::to_value(&g).unwrap_or_default())].into();
+                                app.flow.add_block(if base.is_empty() { "sub" } else { &base }, "hier", params);
+                            }
+                            Err(e) => app.error(format!("{name} is not a flowgraph: {e}")),
+                        });
+                    }
+                }
                 ui.add_space(4.0);
             }
         });
@@ -229,15 +268,16 @@ impl App {
         // Edges under the blocks.
         for (from, op, to, ip) in &f.graph.edges {
             let (Some(a), Some(b)) = (f.graph.blocks.iter().find(|b| &b.id == from), f.graph.blocks.iter().find(|b| &b.id == to)) else { continue };
-            let (Some(ka), Some(kb)) = (kind_of(&a.kind), kind_of(&b.kind)) else { continue };
-            let color = ka.outputs.get(*op).map_or(*theme::BAD, |t| port_color(*t));
-            wire(&painter, port_pos(block_rect(a, origin), *op, ka.outputs.len(), true), port_pos(block_rect(b, origin), *ip, kb.inputs.len(), false), color);
+            let (outs, ins) = (ports(a).1, ports(b).0);
+            let color = outs.get(*op).map_or(*theme::BAD, |t| port_color(*t));
+            wire(&painter, port_pos(block_rect(a, origin), *op, outs.len(), true), port_pos(block_rect(b, origin), *ip, ins.len(), false), color);
         }
         let mut connect: Option<(String, usize, String, usize)> = None;
         let mut disconnect = None;
         for i in 0..f.graph.blocks.len() {
             let b = &f.graph.blocks[i];
             let Some(k) = kind_of(&b.kind) else { continue };
+            let (inputs, outputs) = ports(b);
             let r = block_rect(b, origin);
             let resp = ui.interact(r, egui::Id::unique(("flow_block", &b.id)), Sense::click_and_drag());
             let selected = f.selected.as_deref() == Some(b.id.as_str());
@@ -249,16 +289,16 @@ impl App {
                 let plot = Rect::from_min_max(r.left_top() + vec2(8.0, 38.0), r.right_bottom() - vec2(8.0, 6.0));
                 draw_probe(&painter, plot, f.probes.get(&b.id));
             }
-            for (j, t) in k.inputs.iter().enumerate() {
-                let p = port_pos(r, j, k.inputs.len(), false);
+            for (j, t) in inputs.iter().enumerate() {
+                let p = port_pos(r, j, inputs.len(), false);
                 painter.circle_filled(p, 5.0, port_color(*t));
                 let pr = ui.interact(Rect::from_center_size(p, Vec2::splat(14.0)), egui::Id::unique(("flow_in", &b.id, j)), Sense::click());
                 if pr.on_hover_text(format!("{} input; click to disconnect", t.name())).clicked() {
                     disconnect = Some((b.id.clone(), j));
                 }
             }
-            for (j, t) in k.outputs.iter().enumerate() {
-                let p = port_pos(r, j, k.outputs.len(), true);
+            for (j, t) in outputs.iter().enumerate() {
+                let p = port_pos(r, j, outputs.len(), true);
                 painter.circle_filled(p, 5.0, port_color(*t));
                 let pr = ui.interact(Rect::from_center_size(p, Vec2::splat(14.0)), egui::Id::unique(("flow_out", &b.id, j)), Sense::drag());
                 if pr.drag_started() {
@@ -273,9 +313,8 @@ impl App {
                 {
                     // The input dot under the pointer, if any.
                     connect = f.graph.blocks.iter().find_map(|d| {
-                        let kd = kind_of(&d.kind)?;
-                        let rd = block_rect(d, origin);
-                        (0..kd.inputs.len()).find(|&q| port_pos(rd, q, kd.inputs.len(), false).distance(at) < 10.0).map(|q| (from.clone(), op, d.id.clone(), q))
+                        let (n, rd) = (ports(d).0.len(), block_rect(d, origin));
+                        (0..n).find(|&q| port_pos(rd, q, n, false).distance(at) < 10.0).map(|q| (from.clone(), op, d.id.clone(), q))
                     });
                 }
             }
@@ -313,12 +352,13 @@ impl App {
             let sel = f.selected.clone().and_then(|id| f.graph.blocks.iter().position(|b| b.id == id));
             match sel {
                 Some(i) => {
-                    let b = &mut f.graph.blocks[i];
+                    let (b, vars) = (&mut f.graph.blocks[i], &f.graph.variables);
                     let Some(k) = kind_of(&b.kind) else { return };
                     theme::section(ui, k.name);
                     ui.label(RichText::new(k.help).small().color(theme::TEXT_DIM));
-                    let ports = |ts: &[PortType]| ts.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ");
-                    ui.label(RichText::new(format!("In: {}  ·  Out: {}", ports(k.inputs), ports(k.outputs))).small().color(theme::TEXT_FAINT));
+                    let names = |ts: Vec<PortType>| ts.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ");
+                    let (ins, outs) = ports(b);
+                    ui.label(RichText::new(format!("In: {}  ·  Out: {}", names(ins), names(outs))).small().color(theme::TEXT_FAINT));
                     egui::Grid::new("flow_param_grid").num_columns(2).show(ui, |ui| {
                         for p in k.params {
                             ui.label(p.label);
@@ -328,21 +368,49 @@ impl App {
                                     b.params.insert(p.key.into(), t.into());
                                 }
                             } else if p.choices.is_empty() {
-                                let mut v = b.num(p.key);
-                                let speed = ((p.range.1 - p.range.0) / 2000.0).max(0.01);
-                                if ui.add(egui::DragValue::new(&mut v).range(p.range.0..=p.range.1).speed(speed)).changed() {
-                                    b.params.insert(p.key.into(), v.into());
-                                }
-                            } else {
-                                let mut c = b.choice(p.key);
-                                egui::ComboBox::from_id_salt(("flow_choice", p.key)).selected_text(p.choices[c]).show_ui(ui, |ui| {
-                                    for (n, name) in p.choices.iter().enumerate() {
-                                        ui.selectable_value(&mut c, n, *name);
+                                ui.horizontal(|ui| {
+                                    let expr = matches!(b.params.get(p.key), Some(Value::String(_)));
+                                    if expr {
+                                        let mut t = b.text(p.key);
+                                        if ui.add(egui::TextEdit::singleline(&mut t).desired_width(110.0)).on_hover_text("Arithmetic on the variables, such as rate / 4").changed() {
+                                            b.params.insert(p.key.into(), t.into());
+                                        }
+                                    } else {
+                                        let mut v = b.num(p.key);
+                                        let speed = ((p.range.1 - p.range.0) / 2000.0).max(0.01);
+                                        if ui.add(egui::DragValue::new(&mut v).range(p.range.0..=p.range.1).speed(speed)).changed() {
+                                            b.params.insert(p.key.into(), v.into());
+                                        }
+                                    }
+                                    let (label, hint) = if expr { ("123", "Back to a number") } else { ("x=", "Use an expression of the variables") };
+                                    if ui.small_button(label).on_hover_text(hint).clicked() {
+                                        let v = if expr { json!(p.default) } else { json!(b.num(p.key).to_string()) };
+                                        b.params.insert(p.key.into(), v);
                                     }
                                 });
-                                if c != b.choice(p.key) {
-                                    b.params.insert(p.key.into(), p.choices[c].into());
+                            } else {
+                                // A choice, or a variable that holds one.
+                                let cur = b.params.get(p.key).and_then(Value::as_str).map_or_else(|| p.choices[b.choice(p.key)].to_string(), str::to_string);
+                                let mut pick = None;
+                                egui::ComboBox::from_id_salt(("flow_choice", p.key)).selected_text(&cur).show_ui(ui, |ui| {
+                                    for name in p.choices.iter().map(|c| c.to_string()).chain(vars.iter().map(|v| v.name.clone())) {
+                                        if ui.selectable_label(cur == name, &name).clicked() {
+                                            pick = Some(name);
+                                        }
+                                    }
+                                });
+                                if let Some(name) = pick {
+                                    b.params.insert(p.key.into(), name.into());
                                 }
+                            }
+                            ui.end_row();
+                        }
+                        // A sub-graph's variables are its parameters.
+                        for v in b.inner().map(|g| g.variables).unwrap_or_default() {
+                            ui.label(&v.name);
+                            let mut t = value_text(b.params.get(&v.name).unwrap_or(&v.value));
+                            if ui.text_edit_singleline(&mut t).on_hover_text("A number, or arithmetic on this graph's variables").changed() {
+                                b.params.insert(v.name.clone(), t.into());
                             }
                             ui.end_row();
                         }
@@ -364,6 +432,16 @@ impl App {
                 None => {
                     theme::section(ui, "Block");
                     ui.label(RichText::new("Click a block to see and change its parameters. While the graph runs they change live.").small().color(theme::TEXT_DIM));
+                }
+            }
+            flow_variables(ui, f);
+            if !f.report.is_empty() {
+                theme::section(ui, "GNU Radio import");
+                for r in &f.report {
+                    ui.add(egui::Label::new(RichText::new(r).small().color(theme::WARN)).wrap());
+                }
+                if ui.small_button("Clear").clicked() {
+                    f.report.clear();
                 }
             }
             if !f.texts.is_empty() || f.graph.blocks.iter().any(|b| b.kind == "text_out") {
@@ -411,6 +489,75 @@ fn draw_filter(ui: &mut egui::Ui, v: &Value) {
     for (i, t) in taps.iter().enumerate() {
         let x = r.left() + step * (i as f32 + 0.5);
         p.vline(x, r.center().y..=r.center().y - r.height() / 2.0 * t / peak, Stroke::new(1.0, theme::GOOD));
+    }
+}
+
+/// The graph's variables with their live controls (slider, choice or entry): a change retunes the
+/// blocks that use them while the graph runs.
+fn flow_variables(ui: &mut egui::Ui, f: &mut FlowView) {
+    theme::section(ui, "Variables");
+    let mut remove = None;
+    for (i, v) in f.graph.variables.iter_mut().enumerate() {
+        ui.push_id(("flow_var", i), |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut v.name).desired_width(70.0)).on_hover_text("The name parameters use");
+                match v.control {
+                    Control::Slider => {
+                        let mut x = v.value.as_f64().unwrap_or(v.min);
+                        if ui.add(egui::Slider::new(&mut x, v.min..=v.max.max(v.min))).changed() {
+                            v.value = json!(x);
+                        }
+                    }
+                    Control::Choice => {
+                        egui::ComboBox::from_id_salt("choice").selected_text(value_text(&v.value)).show_ui(ui, |ui| {
+                            for c in v.choices.iter().filter(|c| !value_text(c).is_empty()) {
+                                if ui.selectable_label(*c == v.value, value_text(c)).clicked() {
+                                    v.value = c.clone();
+                                }
+                            }
+                        });
+                    }
+                    Control::Entry => {
+                        let mut t = value_text(&v.value);
+                        if ui.add(egui::TextEdit::singleline(&mut t).desired_width(90.0)).on_hover_text("A number, text, or arithmetic on other variables").changed() {
+                            v.value = t.into();
+                        }
+                    }
+                }
+                if ui.small_button("🗑").on_hover_text("Remove this variable").clicked() {
+                    remove = Some(i);
+                }
+            });
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("control").width(70.0).selected_text(format!("{:?}", v.control)).show_ui(ui, |ui| {
+                    for c in [Control::Entry, Control::Slider, Control::Choice] {
+                        ui.selectable_value(&mut v.control, c, format!("{c:?}"));
+                    }
+                });
+                match v.control {
+                    Control::Slider => {
+                        ui.label("from");
+                        ui.add(egui::DragValue::new(&mut v.min).speed(1.0));
+                        ui.label("to");
+                        ui.add(egui::DragValue::new(&mut v.max).speed(1.0));
+                    }
+                    Control::Choice => {
+                        let mut t = v.choices.iter().map(value_text).collect::<Vec<_>>().join(",");
+                        if ui.add(egui::TextEdit::singleline(&mut t).desired_width(120.0)).on_hover_text("The options, commas between them").changed() {
+                            v.choices = t.split(',').map(|c| c.trim().parse::<f64>().map_or_else(|_| json!(c.trim()), |x| json!(x))).collect();
+                        }
+                    }
+                    Control::Entry => {}
+                }
+            });
+        });
+    }
+    if let Some(i) = remove {
+        f.graph.variables.remove(i);
+    }
+    if ui.button("➕ Variable").on_hover_text("A value that parameters can use; set a parameter to x= and type its name").clicked() {
+        let name = (1..).map(|n| format!("var{n}")).find(|n| !f.graph.variables.iter().any(|v| &v.name == n)).unwrap_or_default();
+        f.graph.variables.push(Variable { name, value: json!(0.0), max: 1.0, ..Default::default() });
     }
 }
 

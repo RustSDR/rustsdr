@@ -326,7 +326,16 @@ Build your own receiver from blocks, the way GNU Radio does, and run it on a rec
 - **Wiring:** drag from an output dot to an input dot. Dots are coloured by what flows: complex IQ,
   real samples, bits, or frames; only the same kind connects. Click an input dot to disconnect it.
   Drag a block to move it; Delete or 🗑 removes the selected one.
-- **Parameters:** click a block to change its parameters on the right.
+- **Parameters:** click a block to change its parameters on the right. **x=** turns a number into
+  an expression of the graph's variables (such as `rate / 4`).
+- **Variables:** ➕ Variable on the right adds one, with a slider, a choice or an entry; moving it
+  while the graph runs retunes the blocks that use it.
+- **Sub-graphs:** put Pad in and Pad out blocks in a graph and save it; 📂 Graph as block… adds it
+  to another graph as one block, its variables as its parameters.
+- **Bursts and tags:** Squelch marks where a burst starts and ends; Wpcr finds the bit rate of each
+  burst by itself, Burst to PDU cuts it into a frame, and IL2P reads IL2P packet radio.
+- **📂 Import .grc…** opens a GNU Radio Companion flowgraph. Blocks with no match here become
+  placeholders, listed on the right; the graph runs once they are replaced or deleted.
 - **Examples ⏷:** an NFM receiver that plays its audio, AFSK1200 packet radio that lists AX.25
   and APRS frames as text, and "QPSK by hand", which demodulates an unknown QPSK signal step by step
   (AGC, FLL, RRC, symbol sync, Costas) into a constellation, a histogram and a bit raster: set the

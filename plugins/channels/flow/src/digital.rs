@@ -93,7 +93,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Made {
             (Box::new(Baud(BaudEstimator::new(m, size, rate))), rate / size as f64)
         }
         "power" => (Box::new(Power(2 << spec.choice("power"))), rate),
-        other => return Err(format!("{}: unknown block kind \"{other}\"", spec.id)),
+        _ => return crate::bursts::make(spec, rate),
     };
     Ok(b)
 }

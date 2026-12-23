@@ -13,11 +13,12 @@ receiver's IQ. Receive-only.
   constellations, symbol rate estimators), `plugins/channels/flow/src/digital.rs` (their blocks),
   `plugins/devices/file` (the reader behind File source), `crates/sdr-app/src/ui/flow.rs`
   (the tab).
-- **Done:** build steps 1, 2 and 3 below, with the Scope, Spectrum, Constellation, Eye, Histogram,
-  Bit raster and Number probes; most of step 5 and the SigMF part of step 7; the GNU Radio filters,
-  stream tools and sources listed under "GNU Radio parity" below; the analog and digital blocks,
-  the filter designer and the SigDigger estimators (part of step 4) under "GNU Radio parity:
-  analog, digital and the filter designer".
+- **Done:** build steps 1, 2, 3, 5 and 6 below, with the Scope, Spectrum, Constellation, Eye,
+  Histogram, Bit raster and Number probes; the SigMF part of step 7; the GNU Radio filters, stream
+  tools and sources listed under "GNU Radio parity" below; the analog and digital blocks, the filter
+  designer and the SigDigger estimators (part of step 4) under "GNU Radio parity: analog, digital
+  and the filter designer"; stream tags, variables with live controls and sub-graphs (the GNU Radio
+  engine parity).
 - **Tests:** `sdr-ch-flow` `conformance`, `runs_in_topological_order`, `rejects_bad_graphs`,
   `two_block_chain`, `afsk1200_example_decodes_the_aprs_test_frame`, `nfm_example_plays_audio`,
   `settings_round_trip_and_live_parameters`, `qpsk_example_locks_on_a_synthetic_signal`,
@@ -27,7 +28,12 @@ receiver's IQ. Receive-only.
   `two_inputs_and_the_number_probe`, `pll_locks_on_an_offset_carrier`,
   `ctcss_squelch_opens_on_its_tone`, `constellation_decoder_round_trip`,
   `cpm_demod_gmsk_and_four_level`, `header_payload_demux_splits_frames`,
-  `filter_designer_meets_the_spec`, `baud_estimator_and_x4`, `new_blocks_rates`; `sdr-dsp`
+  `filter_designer_meets_the_spec`, `baud_estimator_and_x4`, `new_blocks_rates`, `old_saved_graph_loads_unchanged`,
+  `tags_travel_with_the_samples`, `variables_retune_only_the_blocks_that_use_them`,
+  `sub_graph_runs_like_its_blocks_inline`, `burst_to_pdu_cuts_tagged_bursts`,
+  `wpcr_recovers_the_bits_of_a_burst`, `il2p_decodes_a_frame_with_errors`,
+  `grc_import_maps_blocks_and_reports_the_rest`, `yaml_reader_reads_grc_shapes`,
+  `expr::tests::arithmetic_and_variables`; `sdr-dsp`
   `design::tests`, `constellation::tests`, `baud::tests`,
   `sync::tests::pfb_clock_sync_finds_the_symbol_centres`,
   `filter::tests::feed_forward_agc_never_overshoots`, `crc::tests`, `packet::tests`, `sync::tests`,
@@ -36,9 +42,14 @@ receiver's IQ. Receive-only.
 - **Deviations:** the Number probe of the first version became an Eye probe; a Number probe came
   back later. The engine does not line up inputs: a block with two inputs keeps what one input has
   ahead until the other catches up, and the build refuses two inputs at different rates. One Audio
-  out per graph. No Null sink: an output may stay unconnected.
+  out per graph. No Null sink: an output may stay unconnected. Message ports are not a port type of
+  their own: a packets port carries PDUs, and the tags on a frame are its metadata. Tags move
+  through a block in proportion to its output (filter delay is not counted). A .grc placeholder
+  has no ports, so its connections are left out (the report says so). IL2P's CRC trailer is not
+  read.
 - **`shortcut:` limits in the code:** every flowgraph gets IQ at up to 2.5 MS/s (`max_sample_rate`),
-  whatever rate its Receiver IQ asks for.
+  whatever rate its Receiver IQ asks for. The YAML reader knows what .grc files use: no anchors,
+  tags or quoted text over several lines.
 
 ## Choice: our own small engine, not the rustradio crate
 
@@ -68,13 +79,16 @@ rustradio's MIT code is a good source to port blocks from where RustSDR has none
 ## Graph (the settings JSON)
 
 ```json
-{ "blocks": [{ "id": "lp", "kind": "low_pass", "params": { "cutoff_hz": 5000 }, "pos": [190, 40] }],
-  "edges": [["iq", 0, "lp", 0]] }
+{ "blocks": [{ "id": "lp", "kind": "low_pass", "params": { "cutoff_hz": "cut * 2" }, "pos": [190, 40] }],
+  "edges": [["iq", 0, "lp", 0]],
+  "variables": [{ "name": "cut", "value": 2500, "control": "slider", "min": 500, "max": 5000 }] }
 ```
 
 - A block has a unique `id`, a `kind`, `params` (numbers, or a choice's name) and a canvas `pos`.
   An unset parameter takes the kind's default.
 - An edge is (from block, output port, to block, input port).
+- `variables` is left out when there are none, so a graph saved before variables existed loads and
+  saves back byte for byte.
 
 ## Engine
 
@@ -89,7 +103,30 @@ rustradio's MIT code is a good source to port blocks from where RustSDR has none
 - **Feedback** (clock recovery, AGC, Costas, FLL) lives inside a block, as in GNU Radio.
 - **Changes:** with the same blocks and wiring only blocks whose parameters changed are rebuilt (the
   others keep their state); if that changes a rate, or the wiring changed, the whole graph is rebuilt.
-- **No stream tags** in this version.
+- **Stream tags:** each port's buffer carries tags (`at`, `key`, `value`), `at` being the item
+  (sample, bit or frame) in this run. After a block runs, the engine copies its first input's tags
+  onto its outputs at the same place in proportion (halfway in, halfway out), as GNU Radio does; an
+  output with nothing this time keeps them (at most 256) for its next item; tags on samples do not
+  go onto frames. Blocks that read tags and make their own (Burst to PDU, Wpcr, IL2P) opt out. A
+  packets port is the message port: each frame is a PDU and the tags at its index its metadata,
+  which Text out shows after the frame.
+- **Tag makers:** Squelch tags `burst` (its level in dB) where it opens and `burst_end` where it
+  closes; Access code's second output passes the bits with a `sync` tag (bits wrong) on the first
+  bit after each match; Wpcr tags each burst's first bit with `burst` (its baud) and `length`; IL2P
+  tags each frame with `corrected` (bytes Reed-Solomon fixed). An end tag marks the first item
+  after a burst.
+- **Variables:** a variable has a name, a value (a number, text, or an expression of other
+  variables) and a control: a slider (min, max), a choice (its options) or an entry. A number
+  parameter given as text is an expression (plain arithmetic as in Python: `+ - * / // % **`,
+  brackets, `pi`); a choice parameter given a variable's name takes its value. Before a graph is
+  built it is `resolve`d: variables worked out and put into the parameters. Changing a variable
+  rebuilds only the blocks whose worked-out parameters changed, so the rest keep their state.
+- **Sub-graphs:** a block of kind `hier` holds a whole graph in its `graph` parameter. Its `pad_in`
+  and `pad_out` blocks (with a port type, in the order of the list) are its ports and its variables
+  are its parameters: the block's other parameters set them, as expressions of the outer graph's
+  variables. `resolve` puts the sub-graph's blocks in place of the block, named `block/inner`, and
+  wires them through the pads, so the engine never sees one. Sub-graphs may nest 8 deep. A graph
+  with pads cannot run on its own.
 
 ## Special blocks
 
@@ -147,12 +184,42 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
 | Bits | Access code (hex or bit string, up to N bits wrong, then a frame of N bytes), Descrambler (self-synchronising, any mask; G3RUH by default), Differential decode, Pack bits, Unpack bits | — |
 | FEC | Viterbi (K = 7, rate 1/2, soft bits, any taps; CCSDS by default), Reed-Solomon (GF(256) 0x11D, roots from α^0, up to 255 bytes, drops what it cannot correct), CRC check (CRC-16 X.25, CCITT-FALSE and XMODEM, CRC-32 and CRC-32/MPEG-2; keeps frames that match, without the CRC) | `viterbi::Viterbi`, `rs::rs_decode`, `crc::{crc16, crc16_lsb, crc32, crc32_lsb}` |
 
-- Without stream tags, Access code turns a match straight into a frame of fixed length; Burst to
-  PDU, Wpcr and IL2P wait for tags.
+- Access code turns a match straight into a frame of fixed length on its first output; its second
+  output carries the bits with a `sync` tag, for Burst to PDU.
 - Each block has a unit test with known output: the access code with one bit wrong found and with
   two not, the G3RUH impulse response (bits 0, 12 and 17), Viterbi through 12 flipped coded bits,
   Reed-Solomon with 8 bad bytes of 16 parity and failing at 9, each CRC on the catalogue check
   value of "123456789".
+
+## Burst blocks (with tags)
+
+| Group | Block | What it does |
+|---|---|---|
+| Bits | Burst to PDU | The items from a start tag (`burst` by default) to an end tag (`burst_end`, not included), or a `length` tag's count at the start, or Length, become one frame; bits may be packed MSB or LSB first. The start tag goes with the frame. |
+| Bits | Wpcr | Whole-packet clock recovery on each tagged burst of real samples: slice at the middle of the two levels, take the symbol rate from the lowest strong peak in the spectrum of the transitions (harmonics lie above it) and the clock phase from that bin, keep one slice per symbol. For on-off and FSK bursts whose rate is not known. Its output rate is the input's (nominal). |
+| FEC | IL2P | Sync word 0xF15E48 (one bit wrong, either polarity), the 13-byte header with 2 RS parity, then payload blocks (247 or, with max FEC, 239 bytes, 2 to 8 or 16 parity, larger blocks first), each RS-corrected and descrambled (x^9 + x^4 + 1 from 0x1F0); header type 1 becomes AX.25 addresses, control and PID, type 0 carries the AX.25 frame. Out as AX.25 frames for Text out. |
+
+- Squelch ➡ Complex to real (magnitude) ➡ Wpcr ➡ Burst to PDU (pack MSB first) ➡ Text out (hex)
+  reads an on-off burst at an unknown rate.
+- Tests: Burst to PDU over two runs with end and length tags; Wpcr on a noisy burst at 9.7 samples a
+  bit gives back all 80 bits and the baud within 1.5 %; IL2P with byte errors in header and payload,
+  normal and max FEC, both polarities, and a header with too many errors giving nothing.
+
+## .grc import (step 6)
+
+- `import_grc` reads a GNU Radio Companion file (the YAML of GNU Radio 3.8 and later) with a small
+  YAML reader: block maps and lists, flow lists and maps, quoted and plain scalars, block text.
+- `variable`, `variable_qtgui_entry` and `parameter` become entry variables, `variable_qtgui_range`
+  a slider (start, stop), `variable_qtgui_chooser` a choice (its options).
+- A table maps GNU Radio ids (or id and type, as `analog_agc_xx:complex`) to our kinds with their
+  parameters: a number (with a scale, as `tau` to µs), a choice by value, text, or a fixed value.
+  Number parameters stay expressions of the variables, so a slider in the .grc stays live here; a
+  plain number stays a number; one that is not plain arithmetic (`firdes.low_pass(…)`) is left at
+  its default and reported. Throttle and copy are wired through, null sinks dropped, `bypassed`
+  blocks wired through, `disabled` ones left out and reported.
+- A block with no match becomes a placeholder holding its GNU Radio id; its connections are left
+  out; the report lists it and the graph cannot run until it is replaced or deleted.
+- The tab has 📂 Import .grc…; the report shows on the right. Tested with a hand-written .grc.
 
 ## GNU Radio parity: filters, stream tools, sources
 
@@ -239,6 +306,12 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
 - Drag a block to move it; drag from an output dot to an input dot to connect (a new edge replaces
   the old one into that input); click an input dot to disconnect; Delete or 🗑 removes a block.
 - Probes draw inside their own box.
+- Right panel: the selected block's parameters (a number parameter's x= turns it into an
+  expression of the variables; a choice may name a variable), the Variables with their live
+  controls (➕ Variable; name, control, slider ends or options), the .grc import report and the
+  Text out lines.
+- The Sub-graph group has Pad in, Pad out and 📂 Graph as block…, which adds a saved graph as one
+  block; its variables show as the block's parameters.
 - Examples ⏷ (NFM receiver to audio; AFSK1200 packet to text; QPSK by hand), Open and Save (JSON),
   New.
 - ▶ Run on receiver attaches the graph to the selected receiver; dragging the receiver retunes it.
@@ -258,11 +331,11 @@ Each step is usable on its own.
    says "QPSK at 2400 Bd";
    "Inspect in flowgraph" opens PSK/FSK/ASK inspector graphs pre-filled, with a CMA equaliser
    (sigutils) and a symbol recorder.
-5. **Bits and FEC blocks** (done but IL2P, Wpcr and Burst to PDU): access-code correlator, descrambler (G3RUH and LFSR), pack/unpack,
+5. **Bits and FEC blocks** (done): access-code correlator, descrambler (G3RUH and LFSR), pack/unpack,
    differential decoding, Viterbi, Reed-Solomon, CRC-16/32, IL2P, burst clock recovery (Wpcr) and
    "Burst to PDU": enough to build a packet decoder for an unknown telemetry signal.
 6. **.grc import:** a YAML reader, a GNU Radio id mapping table, an expression evaluator for
-   parameters and a report of what was skipped (placeholders block Run).
+   parameters and a report of what was skipped (placeholders block Run). Done.
 7. **Files and time window:** a SigMF reader in `plugins/devices/file` (done: File source); "Run on marked signal" over
    IQ marked in the waterfall, as fast as possible.
 8. **Long tail, in value order:** frequency-translating FFT filter and polyphase channelizer,

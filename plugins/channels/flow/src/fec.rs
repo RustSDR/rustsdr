@@ -2,7 +2,7 @@
 //! Viterbi, Reed-Solomon and the CRC check. The codes are the shared ones in `sdr-dsp`.
 
 use crate::blocks::Block;
-use crate::{BlockSpec, Buf};
+use crate::{BlockSpec, Buf, Tag};
 use num_complex::Complex32;
 use sdr_dsp::crc::{crc16, crc16_lsb, crc32, crc32_lsb};
 use sdr_dsp::rs::rs_decode;
@@ -20,7 +20,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
         "access_code" => {
             let code = parse_code(&spec.text("code")).ok_or_else(|| format!("{}: the code is hex (0x1ACFFC1D) or bits (0110…), at most 64 bits", spec.id))?;
             let len = (n("length") as usize).clamp(1, 65_536) * 8;
-            (Box::new(AccessCode { code, errors: n("errors") as usize, len, reg: VecDeque::new(), frame: None }), rate)
+            (Box::new(AccessCode { code, errors: n("errors") as usize, len, reg: VecDeque::new(), frame: None, sync: None }), rate)
         }
         "descrambler" => (Box::new(Descrambler { mask: n("mask") as u64, reg: 0 }), rate),
         "diff_decode" => (Box::new(DiffDecode(0)), rate),
@@ -45,21 +45,29 @@ fn parse_code(s: &str) -> Option<Vec<u8>> {
 }
 
 /// Bits (one per byte) to bytes, MSB or LSB first; a short tail is padded with zeros.
-fn pack(bits: &[u8], lsb: bool) -> Vec<u8> {
+pub(crate) fn pack(bits: &[u8], lsb: bool) -> Vec<u8> {
     bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |a, (i, &b)| a | (b & 1) << if lsb { i } else { 7 - i })).collect()
 }
 
 /// Looks for `code` in the last bits; on a match with at most `errors` wrong, collects `len` bits.
+/// Its second output passes the bits on with a "sync" tag after each match.
 struct AccessCode {
     code: Vec<u8>,
     errors: usize,
     len: usize,
     reg: VecDeque<u8>,
     frame: Option<Vec<u8>>,
+    /// A match on the last bit of a run: tagged on the next run's first bit.
+    sync: Option<Tag>,
 }
 impl Block for AccessCode {
     fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
-        for &b in &ins[0].b {
+        let bits = &ins[0].b;
+        outs[1].b.extend_from_slice(bits);
+        if !bits.is_empty() {
+            outs[1].tags.extend(self.sync.take());
+        }
+        for (i, &b) in bits.iter().enumerate() {
             if let Some(f) = &mut self.frame {
                 f.push(b & 1);
                 if f.len() == self.len {
@@ -73,8 +81,15 @@ impl Block for AccessCode {
             if self.reg.len() > self.code.len() {
                 self.reg.pop_front();
             }
-            if self.reg.len() == self.code.len() && self.reg.iter().zip(&self.code).filter(|(a, b)| a != b).count() <= self.errors {
+            let wrong = self.reg.iter().zip(&self.code).filter(|(a, b)| a != b).count();
+            if self.reg.len() == self.code.len() && wrong <= self.errors {
                 self.frame = Some(Vec::with_capacity(self.len));
+                let tag = Tag::new(i + 1, "sync", wrong.into());
+                if i + 1 < bits.len() {
+                    outs[1].tags.push(tag);
+                } else {
+                    self.sync = Some(Tag { at: 0, ..tag });
+                }
             }
         }
     }

@@ -181,7 +181,7 @@ fn rng(seed: u32) -> impl FnMut() -> u32 {
 /// Outputs of block `id` from running `g` over `iq` in chunks, with the channel output.
 fn run_and_tap(g: Graph, rate: f64, iq: &[Complex32], id: &str) -> (Vec<Complex32>, Vec<u8>, ChannelOutput) {
     let mut f = Flow::new(g, rate).unwrap();
-    let k = f.order.iter().position(|&i| f.graph.blocks[i].id == id).unwrap();
+    let k = f.order.iter().position(|&i| f.flat.blocks[i].id == id).unwrap();
     let (mut c, mut b, mut out) = (Vec::new(), Vec::new(), ChannelOutput::default());
     for chunk in iq.chunks(4096) {
         f.process(chunk, &mut out);
@@ -631,7 +631,7 @@ fn chunked(kind: &str, params: Value, rate: f64, x: Buf, chunk: usize) -> (Vec<B
         fn part<T: Clone>(v: &[T], at: usize, chunk: usize) -> Vec<T> {
             v.get(at..(at + chunk).min(v.len())).map(<[T]>::to_vec).unwrap_or_default()
         }
-        let i = Buf { c: part(&x.c, at, chunk), r: part(&x.r, at, chunk), b: part(&x.b, at, chunk), p: Vec::new() };
+        let i = Buf { c: part(&x.c, at, chunk), r: part(&x.r, at, chunk), b: part(&x.b, at, chunk), ..Buf::default() };
         let mut outs: Vec<Buf> = (0..ports).map(|_| Buf::default()).collect();
         b.work(&[], &[&i], &mut outs, &mut out);
         for (a, o) in all.iter_mut().zip(outs) {
@@ -792,4 +792,440 @@ fn new_blocks_rates() {
     assert_eq!(rate("repack", json!({ "k": 1, "l": 2 })), 24_000.0);
     assert_eq!(rate("constellation_decoder", json!({ "type": "8psk" })), 144_000.0);
     assert_eq!(rate("baud_estimator", json!({ "size": 4096 })), 48_000.0 / 4096.0);
+}
+
+/// A graph saved before tags, variables and sub-graphs (Access code then had one output) loads,
+/// runs, and saves back byte for byte.
+#[test]
+fn old_saved_graph_loads_unchanged() {
+    const OLD: &str = r#"{
+  "blocks": [
+    {
+      "id": "iq",
+      "kind": "iq_in",
+      "params": {
+        "rate_hz": 48000
+      },
+      "pos": [
+        10.0,
+        20.0
+      ]
+    },
+    {
+      "id": "fsk",
+      "kind": "fsk_demod",
+      "params": {
+        "baud": 1200,
+        "deviation_hz": 600
+      },
+      "pos": [
+        160.0,
+        20.0
+      ]
+    },
+    {
+      "id": "ac",
+      "kind": "access_code",
+      "params": {
+        "code": "0x1ACFFC1D",
+        "errors": 1,
+        "length": 4
+      },
+      "pos": [
+        310.0,
+        20.0
+      ]
+    },
+    {
+      "id": "text",
+      "kind": "text_out",
+      "params": {
+        "format": "hex"
+      },
+      "pos": [
+        460.0,
+        20.0
+      ]
+    }
+  ],
+  "edges": [
+    [
+      "iq",
+      0,
+      "fsk",
+      0
+    ],
+    [
+      "fsk",
+      0,
+      "ac",
+      0
+    ],
+    [
+      "ac",
+      0,
+      "text",
+      0
+    ]
+  ]
+}"#;
+    let g: Graph = serde_json::from_str(OLD).unwrap();
+    assert_eq!(serde_json::to_string_pretty(&g).unwrap(), OLD);
+    let mut ch = FlowPlugin.create(serde_json::from_str(OLD).unwrap(), 48_000.0).unwrap();
+    ch.process(&[Complex32::new(0.5, 0.1); 4096], &mut ChannelOutput::default());
+    assert_eq!(serde_json::to_string_pretty(&ch.settings()).unwrap(), OLD);
+}
+
+fn tagged(mut buf: Buf, tags: &[(usize, &str, Value)]) -> Buf {
+    buf.tags = tags.iter().map(|(at, k, v)| Tag::new(*at, k, v.clone())).collect();
+    buf
+}
+
+/// Tags move to the same place in proportion, wait on an output that has nothing, and do not
+/// go from samples onto frames. The squelch tags a burst's start and end, and the tags reach
+/// a block after it; Access code tags the bit after its match.
+#[test]
+fn tags_travel_with_the_samples() {
+    use PortType::{Packets, Real};
+    let src = tagged(real(&[0.0; 400]), &[(100, "burst", json!(1)), (399, "end", json!(2))]);
+    let (mut outs, mut carry) = (vec![real(&[0.0; 100]), Buf::default()], vec![Vec::new(), Vec::new()]);
+    pass_tags(&src, false, &[Real, Packets], &mut outs, &mut carry);
+    assert_eq!(outs[0].tags.iter().map(|t| t.at).collect::<Vec<_>>(), vec![25, 99]);
+    assert!(outs[1].tags.is_empty() && carry[1].is_empty());
+    let mut empty = vec![Buf::default()];
+    pass_tags(&src, false, &[Real], &mut empty, &mut carry[..1]);
+    assert_eq!(carry[0].len(), 2);
+    let mut next = vec![real(&[0.0; 10])];
+    pass_tags(&Buf::default(), false, &[Real], &mut next, &mut carry[..1]);
+    assert_eq!(next[0].tags.iter().map(|t| (t.at, t.key.as_str())).collect::<Vec<_>>(), vec![(0, "burst"), (0, "end")]);
+
+    let g = graph(json!({
+        "blocks": [{ "id": "iq", "kind": "iq_in" }, { "id": "sq", "kind": "squelch", "params": { "threshold_db": -30 } },
+                   { "id": "dec", "kind": "keep_1_in_n", "params": { "n": 4 } }, { "id": "mag", "kind": "complex_to" }],
+        "edges": [["iq", 0, "sq", 0], ["sq", 0, "dec", 0], ["dec", 0, "mag", 0]]
+    }));
+    let mut f = Flow::new(g, 48_000.0).unwrap();
+    let mag = f.order.iter().position(|&i| f.flat.blocks[i].id == "mag").unwrap();
+    let mut keys = Vec::new();
+    for level in [0.0, 1.0, 1.0, 0.0] {
+        f.process(&[Complex32::new(level, 0.0); 4096], &mut ChannelOutput::default());
+        keys.push(f.nodes[mag].outs[0].tags.iter().map(|t| (t.at, t.key.clone())).collect::<Vec<_>>());
+    }
+    assert_eq!(keys, vec![vec![], vec![(0, "burst".into())], vec![], vec![(0, "burst_end".into())]]);
+
+    let mut b = vec![1, 1];
+    b.extend(to_bits(&[0x1A, 0xCF, 0xFC, 0x1D]));
+    b.extend([0, 1, 1]);
+    let outs = runs("access_code", json!({ "length": 1 }), 1.0, &[&[bits(&b)]]).remove(0);
+    assert_eq!(outs[1].b, b);
+    assert_eq!(outs[1].tags, vec![Tag::new(34, "sync", json!(0))]);
+}
+
+/// Variables feed parameter expressions and choices; changing one rebuilds only the blocks that
+/// use it, so Head keeps its count; an unknown name is an error.
+#[test]
+fn variables_retune_only_the_blocks_that_use_them() {
+    let mut g = graph(json!({
+        "variables": [{ "name": "off", "value": 1000, "control": "slider", "min": -5000, "max": 5000 },
+                      { "name": "n", "value": "off * 0 + 3000" },
+                      { "name": "kind", "value": "qpsk", "control": "choice", "choices": ["bpsk", "qpsk"] }],
+        "blocks": [{ "id": "iq", "kind": "iq_in" }, { "id": "head", "kind": "head", "params": { "samples": "n" } },
+                   { "id": "sh", "kind": "shift", "params": { "freq_hz": "off / 2" } },
+                   { "id": "costas", "kind": "costas", "params": { "order": "kind" } }],
+        "edges": [["iq", 0, "head", 0], ["head", 0, "sh", 0], ["sh", 0, "costas", 0]]
+    }));
+    let v = serde_json::to_value(&g).unwrap();
+    assert_eq!(serde_json::from_value::<Graph>(v).unwrap(), g);
+    let mut f = Flow::new(g.clone(), 48_000.0).unwrap();
+    assert_eq!(f.flat.blocks[2].params["freq_hz"], json!(500.0));
+    assert_eq!(f.flat.blocks[3].params["order"], json!("qpsk"));
+    let head = f.order.iter().position(|&i| f.flat.blocks[i].id == "head").unwrap();
+    let mut total = 0;
+    for step in 0..3 {
+        if step == 1 {
+            g.variables[0].value = json!(2000);
+            f.update(g.clone()).unwrap();
+            assert_eq!(f.flat.blocks[2].params["freq_hz"], json!(1000.0));
+        }
+        f.process(&[Complex32::new(1.0, 0.0); 2000], &mut ChannelOutput::default());
+        total += f.nodes[head].outs[0].c.len();
+    }
+    assert_eq!(total, 3000, "Head was rebuilt");
+    g.blocks[2].params.insert("freq_hz".into(), json!("offset * 2"));
+    assert!(Flow::new(g, 48_000.0).err().unwrap().contains("offset"));
+}
+
+/// A graph with pads used as one block runs exactly like its blocks put in by hand; the block's
+/// parameters set the sub-graph's variables; pads alone cannot run.
+#[test]
+fn sub_graph_runs_like_its_blocks_inline() {
+    let inner = json!({
+        "variables": [{ "name": "cut", "value": 2000 }],
+        "blocks": [{ "id": "in", "kind": "pad_in" }, { "id": "lp", "kind": "low_pass", "params": { "cutoff_hz": "cut" } },
+                   { "id": "out", "kind": "pad_out" }],
+        "edges": [["in", 0, "lp", 0], ["lp", 0, "out", 0]]
+    });
+    assert!(check(&graph(inner.clone())).unwrap_err().contains("pads"));
+    let hier = graph(json!({
+        "variables": [{ "name": "c2", "value": 3000 }],
+        "blocks": [{ "id": "iq", "kind": "iq_in" }, { "id": "h", "kind": "hier", "params": { "graph": inner, "cut": "c2" } },
+                   { "id": "mag", "kind": "complex_to" }],
+        "edges": [["iq", 0, "h", 0], ["h", 0, "mag", 0]]
+    }));
+    assert_eq!(ports(&hier.blocks[1]), (vec![PortType::Complex], vec![PortType::Complex]));
+    let plain = graph(json!({
+        "blocks": [{ "id": "iq", "kind": "iq_in" }, { "id": "lp", "kind": "low_pass", "params": { "cutoff_hz": 3000 } },
+                   { "id": "mag", "kind": "complex_to" }],
+        "edges": [["iq", 0, "lp", 0], ["lp", 0, "mag", 0]]
+    }));
+    let mut r = rng(7);
+    let iq: Vec<Complex32> = (0..10_000).map(|_| Complex32::new(r() as f32 / u32::MAX as f32 - 0.5, r() as f32 / u32::MAX as f32 - 0.5)).collect();
+    let tap = |g: Graph| {
+        let mut f = Flow::new(g, 48_000.0).unwrap();
+        let k = f.order.iter().position(|&i| f.flat.blocks[i].id == "mag").unwrap();
+        let mut out = Vec::new();
+        for c in iq.chunks(4096) {
+            f.process(c, &mut ChannelOutput::default());
+            out.extend_from_slice(&f.nodes[k].outs[0].r);
+        }
+        (out, f.rates())
+    };
+    let ((a, rates), (b, _)) = (tap(hier), tap(plain));
+    assert_eq!(a, b);
+    assert!(rates.contains_key("h/lp"));
+}
+
+/// Burst to PDU: from a start tag to an end tag (not included), or a "length" tag's count, over
+/// two runs; the start tag goes with the frame; bits may be packed.
+#[test]
+fn burst_to_pdu_cuts_tagged_bursts() {
+    let items: Vec<u8> = (0..20).collect();
+    let first = tagged(bits(&items[..8]), &[(2, "burst", json!("a"))]);
+    let second = tagged(bits(&items[8..]), &[(2, "burst_end", json!(0)), (4, "burst", json!("b")), (4, "length", json!(3))]);
+    let out = runs("burst_to_pdu", json!({}), 1.0, &[&[first], &[second]]);
+    assert!(out[0][0].p.is_empty());
+    assert_eq!(out[1][0].p, vec![(2..10).collect::<Vec<u8>>(), vec![12, 13, 14]]);
+    assert_eq!(out[1][0].tags, vec![Tag::new(0, "burst", json!("a")), Tag::new(1, "burst", json!("b"))]);
+    let b = tagged(bits(&to_bits(&[0xA5, 0x3C])), &[(0, "sync", json!(0))]);
+    assert_eq!(one("burst_to_pdu", json!({ "start": "sync", "length": 16, "order": "msb first" }), 1.0, &[b]).p, vec![vec![0xA5, 0x3C]]);
+    // No start tag: nothing.
+    assert!(one("burst_to_pdu", json!({}), 1.0, &[bits(&items)]).p.is_empty());
+}
+
+/// Wpcr gives back the bits of an on-off burst at 9.7 samples a bit, with its baud.
+#[test]
+fn wpcr_recovers_the_bits_of_a_burst() {
+    let mut r = rng(3);
+    let mut sent: Vec<u8> = [1, 0].repeat(8);
+    sent.extend((0..64).map(|_| (r() & 1) as u8));
+    let sps = 9.7;
+    let n = (sent.len() as f64 * sps) as usize;
+    let a: Vec<f32> = (0..n).map(|i| sent[(i as f64 / sps) as usize] as f32 + (r() as f32 / u32::MAX as f32 - 0.5) * 0.3).collect();
+    let rate = 9_700.0;
+    let first = tagged(real(&a), &[(0, "burst", json!(-10))]);
+    let second = tagged(real(&[0.0; 10]), &[(0, "burst_end", json!(-40))]);
+    let out = runs("wpcr", json!({}), rate, &[&[first], &[second]]);
+    assert!(out[0][0].b.is_empty());
+    assert_eq!(out[1][0].b, sent);
+    let baud = out[1][0].tags[0].value.as_f64().unwrap();
+    assert!((baud - 1000.0).abs() < 15.0, "{baud}");
+    assert_eq!(out[1][0].tags[1], Tag::new(0, "length", json!(sent.len())));
+    // Too short or flat: nothing.
+    assert_eq!(crate::bursts::wpcr(&[1.0; 50]), None);
+}
+
+/// IL2P's scrambler as the transmitter runs it: the inverse of `descramble`.
+fn il2p_scramble(d: &[u8]) -> Vec<u8> {
+    let mut s: u32 = 0x1F0;
+    d.iter()
+        .map(|&byte| {
+            (0..8).rev().fold(0u8, |o, k| {
+                let i = (byte >> k & 1) as u32 ^ (s & 1);
+                s = ((s >> 1) | (i << 8)) ^ (i << 3);
+                o << 1 | i as u8
+            })
+        })
+        .collect()
+}
+
+/// An IL2P type 1 UI frame OZ1ABC-9 > APRS as transmitted bytes: preamble, sync, header, payload.
+fn il2p_packet(info: &[u8], max_fec: bool) -> Vec<u8> {
+    use crate::bursts::blocks;
+    use sdr_dsp::rs::rs_parity;
+    let mut h = [0u8; 13];
+    for (i, c) in "APRS  OZ1ABC".bytes().enumerate() {
+        h[i] = c - 0x20;
+    }
+    h[12] = 9;
+    let mut set = |bit: u8, lsb: usize, width: usize, v: usize| (0..width).filter(|k| v >> k & 1 == 1).for_each(|k| h[lsb - k] |= 1 << bit);
+    set(6, 0, 1, 1); // UI
+    set(6, 4, 4, 0xF); // no layer 3
+    set(7, 0, 1, max_fec as usize);
+    set(7, 1, 1, 1); // header type 1
+    set(7, 11, 10, info.len());
+    let mut out = vec![0x55, 0x55, 0xF1, 0x5E, 0x48];
+    let sh = il2p_scramble(&h);
+    out.extend(&sh);
+    out.extend(rs_parity(&sh, 2));
+    let mut at = 0;
+    for (data, parity) in blocks(info.len(), max_fec) {
+        let s = il2p_scramble(&info[at..at + data]);
+        out.extend(&s);
+        out.extend(rs_parity(&s, parity));
+        at += data;
+    }
+    out
+}
+
+/// IL2P: a frame with byte errors in header and payload, in either polarity, comes out as the
+/// AX.25 frame; too many header errors give nothing.
+#[test]
+fn il2p_decodes_a_frame_with_errors() {
+    assert_eq!(crate::bursts::descramble(&il2p_scramble(b"descrambled")), b"descrambled");
+    let info: Vec<u8> = format!("!5540.12N/01234.56E>{}", "x".repeat(280)).into_bytes();
+    for (max_fec, invert) in [(false, false), (true, true)] {
+        let mut p = il2p_packet(&info, max_fec);
+        p[6] ^= 0xFF; // a header byte
+        p[30] ^= 0x81; // payload bytes
+        p[200] ^= 0x10;
+        let mut b = to_bits(&p);
+        if invert {
+            b.iter_mut().for_each(|x| *x ^= 1);
+        }
+        let out = runs("il2p", json!({}), 1.0, &[&[bits(&b[..500])], &[bits(&b[500..])]]);
+        let frames: Vec<_> = out.iter().flat_map(|o| o[0].p.clone()).collect();
+        assert_eq!(frames.len(), 1, "max_fec {max_fec}");
+        let pkt = sdr_ch_aprs::parse_frame(&frames[0]).unwrap();
+        assert_eq!((pkt.from.as_str(), pkt.to.as_str(), pkt.info.as_bytes()), ("OZ1ABC-9", "APRS", &info[..]));
+        assert_eq!(out[1][0].tags[0].key, "corrected");
+    }
+    let mut p = il2p_packet(b"hi", false);
+    p[6] ^= 0xFF;
+    p[8] ^= 0xFF;
+    assert!(one("il2p", json!({}), 1.0, &[bits(&to_bits(&p))]).p.is_empty());
+}
+
+const GRC: &str = r#"
+options:
+  parameters:
+    id: test_rx
+    title: A test
+  states:
+    coordinate: [8, 8]
+    state: enabled
+
+blocks:
+- name: samp_rate
+  id: variable
+  parameters:
+    comment: ''
+    value: '48000'
+  states:
+    coordinate: [200, 12]
+    state: enabled
+- name: cutoff
+  id: variable_qtgui_range
+  parameters:
+    start: '1000'
+    stop: '10000'
+    step: '100'
+    value: samp_rate / 8
+  states: {coordinate: [300, 12], state: enabled}
+- name: mode
+  id: variable_qtgui_chooser
+  parameters:
+    num_opts: '0'
+    options: '[2, 4]'
+    value: '4'
+  states: {}
+- name: src
+  id: osmosdr_source
+  parameters:
+    sample_rate: samp_rate * 2
+  states:
+    coordinate: [10, 100]
+    state: enabled
+- name: thr
+  id: blocks_throttle2
+  parameters: {type: complex, samples_per_second: samp_rate}
+  states: {state: enabled}
+- name: lpf
+  id: low_pass_filter
+  parameters:
+    cutoff_freq: cutoff
+    decim: '2'
+    width: '1000'
+    win: window.WIN_HAMMING
+  states: {state: enabled}
+- name: costas
+  id: digital_costas_loop_cc
+  parameters: {order: '4', w: '0.05'}
+  states: {state: enabled}
+- name: mag
+  id: blocks_complex_to_mag
+  parameters: {}
+  states: {state: enabled}
+- name: py
+  id: epy_block
+  parameters:
+    _source_code: |-
+      import numpy as np
+      class blk:
+          pass
+  states: {state: enabled}
+- name: old
+  id: qtgui_number_sink
+  parameters: {}
+  states: {state: disabled}
+- name: scope
+  id: qtgui_time_sink_x
+  parameters: {type: float}
+  states: {state: enabled}
+connections:
+- [src, '0', thr, '0']
+- [thr, '0', lpf, '0']
+- [lpf, '0', costas, '0']
+- [costas, '0', mag, '0']
+- [mag, '0', scope, '0']
+- [mag, '0', py, '0']
+- [mag, '0', old, '0']
+
+metadata:
+  file_format: 1
+"#;
+
+/// A hand-written .grc: variables with their controls, blocks mapped with live expressions, the
+/// throttle wired through, a placeholder and a disabled block reported; it runs once the
+/// placeholder is gone. Text that is not a .grc is refused.
+#[test]
+fn grc_import_maps_blocks_and_reports_the_rest() {
+    let (mut g, report) = import_grc(GRC).unwrap();
+    let kinds: Vec<(&str, &str)> = g.blocks.iter().map(|b| (b.id.as_str(), b.kind.as_str())).collect();
+    assert_eq!(kinds, [("src", "iq_in"), ("lpf", "xlating_fir"), ("costas", "costas"), ("mag", "complex_to"), ("py", "placeholder"), ("scope", "scope")]);
+    assert_eq!(g.blocks[0].params["rate_hz"], json!("samp_rate * 2"));
+    assert_eq!(g.blocks[0].pos, [10.0, 100.0]);
+    assert_eq!(g.blocks[1].params["cutoff_hz"], json!("cutoff"));
+    assert_eq!(g.blocks[1].params["factor"], json!(2.0));
+    assert_eq!(g.blocks[2].params["order"], json!("qpsk"));
+    assert_eq!(g.blocks[3].params["part"], json!("magnitude"));
+    let e = |a: &str, b: &str| (a.to_string(), 0, b.to_string(), 0);
+    assert_eq!(g.edges, vec![e("lpf", "costas"), e("costas", "mag"), e("mag", "scope"), e("src", "lpf")]);
+    let cut = &g.variables[1];
+    assert_eq!((cut.control, cut.min, cut.max, &cut.value), (Control::Slider, 1000.0, 10_000.0, &json!("samp_rate / 8")));
+    assert_eq!((g.variables[2].control, &g.variables[2].choices), (Control::Choice, &vec![json!(2.0), json!(4.0)]));
+    assert_eq!(report.len(), 2, "{report:?}");
+    assert!(report.iter().any(|r| r.contains("epy_block")) && report.iter().any(|r| r.contains("disabled")));
+    assert!(check(&g).unwrap_err().contains("epy_block"));
+    g.blocks.retain(|b| b.kind != "placeholder");
+    let f = Flow::new(g, 192_000.0).unwrap();
+    assert_eq!(f.flat.blocks[1].params["cutoff_hz"], json!(6000.0));
+    assert_eq!(f.rates()["src"], 96_000.0);
+    assert!(import_grc("hello: world").unwrap_err().contains("not a GNU Radio"));
+    assert!(import_grc("blocks:\n  - a\n - b").is_err());
+}
+
+#[test]
+fn yaml_reader_reads_grc_shapes() {
+    let v = crate::grc::yaml("a:\n  b: 'it''s'\n  c: [1, 'x, y', {}]\nlist:\n- k: 1\n  m: \"q\\n\"\n- plain # note\ntext: |\n  one\n    two\n").unwrap();
+    assert_eq!(v, json!({ "a": { "b": "it's", "c": [1.0, "x, y", {}] }, "list": [{ "k": 1.0, "m": "q\n" }, "plain"], "text": "one\n  two" }));
 }

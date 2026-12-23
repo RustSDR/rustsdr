@@ -7,23 +7,32 @@
 //!   blocks run once per IQ block in a fixed (topological) order. Loops that need feedback (clock
 //!   recovery, AGC, Costas, FLL) live inside a block.
 //! - Changing only parameters rebuilds just the changed blocks; changing the wiring rebuilds all.
+//! - Stream tags (a burst's start, a sync match) travel with the samples; a packets port is a
+//!   message port whose frames are PDUs, with their tags as metadata.
+//! - Variables (with a slider, choice or entry) feed parameter expressions; a graph with pads can
+//!   be used inside another as one block (a sub-graph). Both are expanded before the graph is built.
 //!
 //! Emits `flow_text` `{block, text}` from Text out and `flow_probe` `{block, probe, rate, sps,
 //! points}` from the probes (at most 15 a second, at most 1024 points each).
 
 mod blocks;
+mod bursts;
 mod digital;
+mod expr;
 mod fec;
+mod grc;
 mod stream;
 
 pub use blocks::{AUDIO_RATE, GROUPS, KINDS, Kind, Param, kind_of};
+pub use expr::eval;
+pub use grc::import_grc;
 
 use blocks::Block;
 use num_complex::Complex32;
 use sdr_core::{Error, Result};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub fn register(reg: &mut Registry) {
@@ -39,6 +48,9 @@ pub enum PortType {
 }
 
 impl PortType {
+    /// In the order of a pad's "type" choice.
+    pub const ALL: [PortType; 4] = [PortType::Complex, PortType::Real, PortType::Bytes, PortType::Packets];
+
     pub fn name(self) -> &'static str {
         match self {
             PortType::Complex => "complex",
@@ -85,6 +97,26 @@ impl BlockSpec {
         let name = self.params.get(key).and_then(Value::as_str);
         name.and_then(|n| p.choices.iter().position(|c| *c == n)).unwrap_or(p.default as usize)
     }
+
+    /// A sub-graph block's graph.
+    pub fn inner(&self) -> Option<Graph> {
+        serde_json::from_value(self.params.get("graph")?.clone()).ok()
+    }
+}
+
+/// A block's input and output port types: its kind's, or what a pad or a sub-graph was set to.
+pub fn ports(b: &BlockSpec) -> (Vec<PortType>, Vec<PortType>) {
+    let pad = |b: &BlockSpec| PortType::ALL[b.choice("type")];
+    match b.kind.as_str() {
+        "pad_in" => (vec![], vec![pad(b)]),
+        "pad_out" => (vec![pad(b)], vec![]),
+        "hier" => {
+            let g = b.inner().unwrap_or_default();
+            let of = |k: &str| g.blocks.iter().filter(|x| x.kind == k).map(pad).collect();
+            (of("pad_in"), of("pad_out"))
+        }
+        _ => kind_of(&b.kind).map(|k| (k.inputs.to_vec(), k.outputs.to_vec())).unwrap_or_default(),
+    }
 }
 
 /// An edge: (from block, output port, to block, input port).
@@ -95,6 +127,135 @@ pub type Edge = (String, usize, String, usize);
 pub struct Graph {
     pub blocks: Vec<BlockSpec>,
     pub edges: Vec<Edge>,
+    /// Left out of the JSON when empty, so graphs saved before variables existed stay the same.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<Variable>,
+}
+
+/// A named value that parameters use in expressions (`cutoff`, `samp_rate / 4`); its control
+/// changes it while the graph runs, and only the blocks that use it are rebuilt.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Variable {
+    pub name: String,
+    /// A number, an expression of other variables, or text (a choice's name).
+    pub value: Value,
+    pub control: Control,
+    /// The slider's ends.
+    pub min: f64,
+    pub max: f64,
+    /// The choice's options.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Value>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Control {
+    #[default]
+    Entry,
+    Slider,
+    Choice,
+}
+
+/// The values of `g`'s variables, `over` replacing those it names: expressions are worked out,
+/// and what is not a number stays text.
+pub fn variables(g: &Graph, over: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    let raw: Vec<(&str, &Value)> = g.variables.iter().map(|v| (v.name.as_str(), over.get(&v.name).unwrap_or(&v.value))).collect();
+    let mut nums: BTreeMap<String, f64> = BTreeMap::new();
+    // Each pass works out the variables whose own variables are known by then.
+    for _ in 0..raw.len() {
+        for (name, v) in &raw {
+            if nums.contains_key(*name) {
+                continue;
+            }
+            let n = match v {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => eval(s, &|k| nums.get(k).copied()).ok(),
+                _ => None,
+            };
+            if let Some(n) = n {
+                nums.insert(name.to_string(), n);
+            }
+        }
+    }
+    raw.iter().map(|(name, v)| (name.to_string(), nums.get(*name).map_or_else(|| (*v).clone(), |&n| json!(n)))).collect()
+}
+
+/// A text value read as a number expression, else as a variable's value, else kept as it is.
+fn value_of(v: &Value, vars: &BTreeMap<String, Value>) -> Value {
+    let Value::String(s) = v else { return v.clone() };
+    eval(s, &|n| vars.get(n).and_then(Value::as_f64)).map_or_else(|_| vars.get(s).cloned().unwrap_or_else(|| v.clone()), |x| json!(x))
+}
+
+/// Puts variables into `b`'s parameters: a number parameter given as text is an expression; a
+/// choice given as a variable's name takes that variable's value.
+fn substitute(b: &mut BlockSpec, vars: &BTreeMap<String, Value>) -> std::result::Result<(), String> {
+    let Some(k) = kind_of(&b.kind) else { return Ok(()) };
+    for p in k.params.iter().filter(|p| p.text.is_none()) {
+        let Some(Value::String(s)) = b.params.get(p.key) else { continue };
+        let v = if p.choices.is_empty() {
+            json!(eval(s, &|n| vars.get(n).and_then(Value::as_f64)).map_err(|e| format!("{}: {}: {e}", b.id, p.label))?)
+        } else if let Some(v) = vars.get(s) {
+            v.clone()
+        } else {
+            continue;
+        };
+        b.params.insert(p.key.into(), v);
+    }
+    Ok(())
+}
+
+/// The graph as the engine runs it: variables put into the parameters and each sub-graph block
+/// replaced by its blocks, named "block/inner", wired through its pads.
+pub fn resolve(g: &Graph) -> std::result::Result<Graph, String> {
+    flatten(g, &BTreeMap::new(), "", 0)
+}
+
+fn flatten(g: &Graph, over: &BTreeMap<String, Value>, prefix: &str, depth: usize) -> std::result::Result<Graph, String> {
+    if depth > 8 {
+        return Err("sub-graphs nest more than 8 deep".into());
+    }
+    let vars = variables(g, over);
+    let mut flat = Graph::default();
+    // Where an edge out of a sub-graph's output starts, and where one into its input ends.
+    let mut from: BTreeMap<(&str, usize), (String, usize)> = BTreeMap::new();
+    let mut into: BTreeMap<(&str, usize), Vec<(String, usize)>> = BTreeMap::new();
+    for b in &g.blocks {
+        if b.kind != "hier" {
+            let mut b = b.clone();
+            b.id = format!("{prefix}{}", b.id);
+            substitute(&mut b, &vars)?;
+            flat.blocks.push(b);
+            continue;
+        }
+        let inner = b.inner().ok_or_else(|| format!("{}: its sub-graph cannot be read", b.id))?;
+        // The block's parameters set the sub-graph's variables.
+        let over = b.params.iter().filter(|(k, _)| *k != "graph").map(|(k, v)| (k.clone(), value_of(v, &vars))).collect();
+        let sub = flatten(&inner, &over, &format!("{prefix}{}/", b.id), depth + 1)?;
+        let pads = |kind: &str| sub.blocks.iter().filter(|x| x.kind == kind).map(|x| x.id.clone()).collect::<Vec<_>>();
+        let (pin, pout) = (pads("pad_in"), pads("pad_out"));
+        for (i, pad) in pin.iter().enumerate() {
+            into.insert((&b.id, i), sub.edges.iter().filter(|e| &e.0 == pad).map(|e| (e.2.clone(), e.3)).collect());
+        }
+        for (j, pad) in pout.iter().enumerate() {
+            if let Some(e) = sub.edges.iter().find(|e| &e.2 == pad) {
+                from.insert((&b.id, j), (e.0.clone(), e.1));
+            }
+        }
+        let is_pad = |id: &String| pin.contains(id) || pout.contains(id);
+        flat.edges.extend(sub.edges.iter().filter(|e| !is_pad(&e.0) && !is_pad(&e.2)).cloned());
+        flat.blocks.extend(sub.blocks.iter().filter(|x| !is_pad(&x.id)).cloned());
+    }
+    let hier = |id: &str| g.blocks.iter().any(|x| x.id == id && x.kind == "hier");
+    for (a, ap, b, bp) in &g.edges {
+        let src = if hier(a) { from.get(&(a.as_str(), *ap)).cloned() } else { Some((format!("{prefix}{a}"), *ap)) };
+        let dst = if hier(b) { into.get(&(b.as_str(), *bp)).cloned().unwrap_or_default() } else { vec![(format!("{prefix}{b}"), *bp)] };
+        if let Some((a, ap)) = src {
+            flat.edges.extend(dst.into_iter().map(|(b, bp)| (a.clone(), ap, b, bp)));
+        }
+    }
+    Ok(flat)
 }
 
 /// The built-in example graphs: (menu name, graph).
@@ -109,13 +270,29 @@ pub fn examples() -> Vec<(&'static str, Graph)> {
     .collect()
 }
 
-/// One port's samples. Only the field of the port's type is used; the rest stay empty.
+/// A stream tag: `key` = `value` on item `at` of this run's buffer (a sample, a bit or a frame).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tag {
+    pub at: usize,
+    pub key: String,
+    pub value: Value,
+}
+
+impl Tag {
+    pub fn new(at: usize, key: &str, value: Value) -> Self {
+        Self { at, key: key.into(), value }
+    }
+}
+
+/// One port's samples and their tags. Only the field of the port's type is used; the rest stay
+/// empty. On a packets port each frame is a PDU and the tags at its index are its metadata.
 #[derive(Default)]
 pub struct Buf {
     pub c: Vec<Complex32>,
     pub r: Vec<f32>,
     pub b: Vec<u8>,
     pub p: Vec<Vec<u8>>,
+    pub tags: Vec<Tag>,
 }
 
 impl Buf {
@@ -124,6 +301,43 @@ impl Buf {
         self.r.clear();
         self.b.clear();
         self.p.clear();
+        self.tags.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.c.len() + self.r.len() + self.b.len() + self.p.len()
+    }
+
+    /// The tags on item `i`.
+    pub fn tags_at(&self, i: usize) -> impl Iterator<Item = &Tag> {
+        self.tags.iter().filter(move |t| t.at == i)
+    }
+}
+
+/// Tags an output keeps for its next item at most (an output that stays empty, as after Head).
+const MAX_CARRY: usize = 256;
+
+/// Copies the tags of a block's first input onto its outputs at the same place in proportion (a
+/// tag halfway through the input lands halfway through the output), as GNU Radio does; filter
+/// delay is not counted. An output with nothing this time keeps them for its next item. Tags on
+/// samples do not go onto frames.
+fn pass_tags(src: &Buf, packets_in: bool, types: &[PortType], outs: &mut [Buf], carry: &mut [Vec<Tag>]) {
+    let n_in = src.len().max(1);
+    for ((out, t), carry) in outs.iter_mut().zip(types).zip(carry) {
+        if *t == PortType::Packets && !packets_in {
+            continue;
+        }
+        let n = out.len();
+        let moved = src.tags.iter().map(|g| Tag { at: g.at * n / n_in, ..g.clone() });
+        if n == 0 {
+            carry.extend(moved);
+            let extra = carry.len().saturating_sub(MAX_CARRY);
+            carry.drain(..extra);
+        } else if !src.tags.is_empty() || !carry.is_empty() {
+            out.tags.append(carry);
+            out.tags.extend(moved);
+            out.tags.sort_by_key(|g| g.at);
+        }
     }
 }
 
@@ -132,15 +346,21 @@ struct Node {
     /// (node index, output port) feeding each input; always an earlier node.
     inputs: Vec<(usize, usize)>,
     outs: Vec<Buf>,
+    outputs: &'static [PortType],
+    packets_in: bool,
+    /// Tags waiting for an output's next item.
+    carry: Vec<Vec<Tag>>,
     in_rate: f64,
     out_rate: f64,
 }
 
 /// A checked graph, ready to run.
 pub struct Flow {
+    /// The graph as given (the settings), and as run (`resolve`d).
     graph: Graph,
+    flat: Graph,
     input_rate: f64,
-    /// Nodes in run order, and the index into `graph.blocks` of each.
+    /// Nodes in run order, and the index into `flat.blocks` of each.
     nodes: Vec<Node>,
     order: Vec<usize>,
 }
@@ -148,14 +368,24 @@ pub struct Flow {
 /// Run order (indexes into `Graph::blocks`) and, per block, the (block, output port) feeding each input.
 pub type Plan = (Vec<usize>, Vec<Vec<(usize, usize)>>);
 
-/// Checks a graph: known kinds, unique ids, matching port types, every input wired exactly once,
-/// at most one Audio out, no loops.
+/// Checks a graph: its variables and sub-graphs, known kinds, unique ids, matching port types,
+/// every input wired exactly once, at most one Audio out, no loops. The plan is of the
+/// `resolve`d graph.
 pub fn check(g: &Graph) -> std::result::Result<Plan, String> {
+    plan(&resolve(g)?)
+}
+
+fn plan(g: &Graph) -> std::result::Result<Plan, String> {
     let index = |id: &str| g.blocks.iter().position(|b| b.id == id);
     let mut kinds = Vec::new();
     for (i, b) in g.blocks.iter().enumerate() {
         if index(&b.id) != Some(i) {
             return Err(format!("two blocks are called \"{}\"", b.id));
+        }
+        match b.kind.as_str() {
+            "pad_in" | "pad_out" => return Err(format!("{}: pads are the ports of a graph used as a block in another", b.id)),
+            "placeholder" => return Err(format!("{}: stands in for GNU Radio's {}; replace or delete it", b.id, b.text("grc_id"))),
+            _ => {}
         }
         kinds.push(kind_of(&b.kind).ok_or_else(|| format!("{}: unknown block kind \"{}\"", b.id, b.kind))?);
     }
@@ -201,11 +431,12 @@ pub fn check(g: &Graph) -> std::result::Result<Plan, String> {
 
 impl Flow {
     pub fn new(graph: Graph, input_rate: f64) -> std::result::Result<Self, String> {
-        let (order, inputs) = check(&graph)?;
-        let pos: Vec<usize> = (0..graph.blocks.len()).map(|i| order.iter().position(|&o| o == i).unwrap_or(0)).collect();
+        let flat = resolve(&graph)?;
+        let (order, inputs) = plan(&flat)?;
+        let pos: Vec<usize> = (0..flat.blocks.len()).map(|i| order.iter().position(|&o| o == i).unwrap_or(0)).collect();
         let mut nodes: Vec<Node> = Vec::new();
         for &i in &order {
-            let spec = &graph.blocks[i];
+            let spec = &flat.blocks[i];
             let ins: Vec<(usize, usize)> = inputs[i].iter().map(|&(f, p)| (pos[f], p)).collect();
             // Sources read the channel's IQ; the others the rate of what feeds them.
             let in_rate = ins.first().map_or(input_rate, |&(n, _)| nodes[n].out_rate);
@@ -214,15 +445,17 @@ impl Flow {
                 return Err(format!("{}: its inputs run at different rates", spec.id));
             }
             let (block, out_rate) = blocks::make(spec, in_rate)?;
-            let outs = kind_of(&spec.kind).map_or(0, |k| k.outputs.len());
-            nodes.push(Node { block, inputs: ins, outs: (0..outs).map(|_| Buf::default()).collect(), in_rate, out_rate });
+            let outputs = kind_of(&spec.kind).map_or(&[][..], |k| k.outputs);
+            let packets_in = ins.first().is_some_and(|&(n, p)| nodes[n].outputs.get(p) == Some(&PortType::Packets));
+            let (outs, carry) = (0..outputs.len()).map(|_| Default::default()).unzip();
+            nodes.push(Node { block, inputs: ins, outs, outputs, packets_in, carry, in_rate, out_rate });
         }
-        Ok(Self { graph, input_rate, nodes, order })
+        Ok(Self { graph, flat, input_rate, nodes, order })
     }
 
-    /// The rate of each block's output, by block id (for the parameter panel).
+    /// The rate of each block's output, by block id ("sub-graph/block" inside a sub-graph).
     pub fn rates(&self) -> BTreeMap<String, f64> {
-        self.order.iter().zip(&self.nodes).map(|(&i, n)| (self.graph.blocks[i].id.clone(), n.out_rate)).collect()
+        self.order.iter().zip(&self.nodes).map(|(&i, n)| (self.flat.blocks[i].id.clone(), n.out_rate)).collect()
     }
 
     pub fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
@@ -232,20 +465,27 @@ impl Flow {
             let ins: Vec<&Buf> = node.inputs.iter().map(|&(n, p)| &done[n].outs[p]).collect();
             node.outs.iter_mut().for_each(Buf::clear);
             node.block.work(iq, &ins, &mut node.outs, out);
+            if node.block.passes_tags()
+                && let Some(src) = ins.first()
+            {
+                pass_tags(src, node.packets_in, node.outputs, &mut node.outs, &mut node.carry);
+            }
         }
     }
 
-    /// Takes a new graph. With the same blocks and wiring only blocks whose parameters changed are
-    /// rebuilt (the rest keep their state); if that changes a rate, or the wiring changed, all are.
+    /// Takes a new graph. With the same blocks and wiring only blocks whose parameters changed
+    /// (also through a variable) are rebuilt and the rest keep their state; if that changes a
+    /// rate, or the wiring changed, all are.
     pub fn update(&mut self, graph: Graph) -> std::result::Result<(), String> {
-        let same = graph.edges == self.graph.edges
-            && graph.blocks.len() == self.graph.blocks.len()
-            && graph.blocks.iter().zip(&self.graph.blocks).all(|(a, b)| a.id == b.id && a.kind == b.kind);
+        let flat = resolve(&graph)?;
+        let same = flat.edges == self.flat.edges
+            && flat.blocks.len() == self.flat.blocks.len()
+            && flat.blocks.iter().zip(&self.flat.blocks).all(|(a, b)| a.id == b.id && a.kind == b.kind);
         if same {
-            let changed = self.order.iter().enumerate().filter(|&(_, &i)| graph.blocks[i].params != self.graph.blocks[i].params);
+            let changed = self.order.iter().enumerate().filter(|&(_, &i)| flat.blocks[i].params != self.flat.blocks[i].params);
             let fresh = changed
                 .map(|(n, &i)| {
-                    let (block, rate) = blocks::make(&graph.blocks[i], self.nodes[n].in_rate)?;
+                    let (block, rate) = blocks::make(&flat.blocks[i], self.nodes[n].in_rate)?;
                     Ok((rate == self.nodes[n].out_rate).then_some((n, block)))
                 })
                 .collect::<std::result::Result<Vec<_>, String>>()?;
@@ -253,7 +493,7 @@ impl Flow {
                 for (n, block) in fresh {
                     self.nodes[n].block = block;
                 }
-                self.graph = graph;
+                (self.graph, self.flat) = (graph, flat);
                 return Ok(());
             }
         }

@@ -1,6 +1,6 @@
 //! The block palette: what each kind is (ports, parameters) and its thin wrapper over `sdr-dsp`.
 
-use crate::{BlockSpec, Buf, PortType};
+use crate::{BlockSpec, Buf, PortType, Tag};
 use num_complex::Complex32;
 use sdr_core::PluginEvent;
 use sdr_dsp::audio::{Agc, CarrierAgc, DcBlock, Deemphasis, FmDiscriminator};
@@ -68,7 +68,7 @@ const fn kind(
 }
 
 /// Palette groups in display order.
-pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Sync", "Inspect", "Math", "Stream", "Bits", "FEC", "Output", "Probes"];
+pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Sync", "Inspect", "Math", "Stream", "Bits", "FEC", "Output", "Probes", "Sub-graph"];
 
 /// Constellation sizes of Costas and PSK slicer, in the order of their choices.
 const ORDERS: [u32; 3] = [2, 4, 8];
@@ -105,7 +105,7 @@ pub const KINDS: &[Kind] = &[
     kind("pll", "PLL carrier tracking", "Demod", "Locks to a carrier and turns it to 0 Hz; the second output is the carrier's frequency (Hz).", &[Complex], &[Complex, Real], &[num("loop_hz", "Loop bandwidth (Hz)", 50.0, 0.1, 10_000.0), num("max_hz", "Largest offset (Hz)", 1_000.0, 1.0, 1_250_000.0)]),
     kind("ff_agc", "Feed-forward AGC", "Demod", "Scales each sample by the reference over the largest magnitude in the next N: no overshoot at a sudden jump; N − 1 samples late.", &[Complex], &[Complex], &[num("samples", "N", 100.0, 1.0, 100_000.0), num("reference", "Reference", 1.0, 0.01, 10.0)]),
     kind("cpm_demod", "CPM demod (GMSK, MSK)", "Demod", "Continuous-phase FSK (GMSK and MSK are index 0.5, 2 levels): discriminator, one-symbol average and Gardner timing; one value per symbol, the levels at ±1, ±3 ….", &[Complex], &[Real], &[num("baud", "Baud", 9_600.0, 1.0, 1_000_000.0), num("index", "Modulation index", 0.5, 0.01, 4.0), pick("levels", "Levels", &["2", "4", "8"]), num("loop_bw", "Loop bandwidth", 0.01, 0.0005, 0.2)]),
-    kind("squelch", "Squelch", "Demod", "Passes the signal while its power is above the threshold, silence otherwise.", &[Complex], &[Complex], &[num("threshold_db", "Threshold (dBFS)", -60.0, -140.0, 0.0)]),
+    kind("squelch", "Squelch", "Demod", "Passes the signal while its power is above the threshold, silence otherwise. Tags \"burst\" where it opens and \"burst_end\" where it closes.", &[Complex], &[Complex], &[num("threshold_db", "Threshold (dBFS)", -60.0, -140.0, 0.0)]),
     kind("ctcss_squelch", "CTCSS squelch", "Demod", "Passes audio while its sub-audible tone is there (0 Hz: any of the 50 standard tones), silence otherwise. Opens within about half a second.", &[Real], &[Real], &[num("tone_hz", "Tone (Hz)", 0.0, 0.0, 260.0)]),
     kind("afsk_demod", "AFSK tones", "Demod", "Mark minus space tone strength over one bit (> 0 is mark).", &[Real], &[Real], &[num("mark_hz", "Mark (Hz)", 1_200.0, 10.0, 20_000.0), num("space_hz", "Space (Hz)", 2_200.0, 10.0, 20_000.0), num("baud", "Baud", 1_200.0, 1.0, 100_000.0)]),
     kind("fll", "FLL band-edge", "Sync", "Pulls a PSK signal's centre to 0 Hz before the matched filter; put a complex AGC before it.", &[Complex], &[Complex], &[num("baud", "Baud", 2_400.0, 1.0, 1_000_000.0), num("rolloff", "Roll-off", 0.35, 0.05, 1.0), num("taps", "Taps", 45.0, 5.0, 511.0), num("loop_bw", "Loop bandwidth", 0.004, 0.0001, 0.1)]),
@@ -144,7 +144,7 @@ pub const KINDS: &[Kind] = &[
     kind("chunks_to_symbols", "Chunks to symbols", "Bits", "Each value to the complex point at that place in the table: a reference constellation to compare with, or symbols to feed a test. Nothing is transmitted.", &[Bytes], &[Complex], &[text("table", "Table", "-1, 1")]),
     kind("nrzi", "NRZI decode", "Bits", "No change = 1, a change = 0.", &[Bytes], &[Bytes], &[]),
     kind("hdlc", "HDLC deframe", "Bits", "Flags, bit unstuffing and the CRC-16 check; frames out.", &[Bytes], &[Packets], &[]),
-    kind("access_code", "Access code", "Bits", "Finds a sync word in the bits (up to N wrong) and gives the bytes after it as a frame. The code is hex (0x1ACFFC1D) or bits (0110…).", &[Bytes], &[Packets], &[text("code", "Code", "0x1ACFFC1D"), num("errors", "Bits wrong", 0.0, 0.0, 16.0), num("length", "Frame bytes", 64.0, 1.0, 65_536.0)]),
+    kind("access_code", "Access code", "Bits", "Finds a sync word in the bits (up to N wrong) and gives the bytes after it as a frame. The code is hex (0x1ACFFC1D) or bits (0110…). The second output is the bits, with a \"sync\" tag (bits wrong) on the first bit after each match.", &[Bytes], &[Packets, Bytes], &[text("code", "Code", "0x1ACFFC1D"), num("errors", "Bits wrong", 0.0, 0.0, 16.0), num("length", "Frame bytes", 64.0, 1.0, 65_536.0)]),
     kind("descrambler", "Descrambler", "Bits", "Self-synchronising descrambler: each bit xor the earlier bits whose places are set in the mask (G3RUH x^17 + x^12 + 1 is 135168).", &[Bytes], &[Bytes], &[num("mask", "Mask", 135_168.0, 1.0, 9.007_199_254_740_991e15)]),
     kind("diff_decode", "Differential decode", "Bits", "A change = 1, no change = 0.", &[Bytes], &[Bytes], &[]),
     kind("pack", "Pack bits", "Bits", "Bits into bytes, N bytes a frame.", &[Bytes], &[Packets], &[num("length", "Frame bytes", 1.0, 1.0, 65_536.0), pick("order", "Bit order", &["msb first", "lsb first"])]),
@@ -153,6 +153,9 @@ pub const KINDS: &[Kind] = &[
     kind("reed_solomon", "Reed-Solomon", "FEC", "Corrects each frame (a codeword of up to 255 bytes, parity last; GF(256) 0x11D, roots from α^0) and drops it when it cannot.", &[Packets], &[Packets], &[num("parity", "Parity bytes", 16.0, 2.0, 64.0)]),
     kind("crc", "CRC check", "FEC", "Keeps frames whose last bytes are their CRC, without it; drops the rest.", &[Packets], &[Packets], &[pick("type", "CRC", &["crc16-x25", "crc16-ccitt", "crc16-xmodem", "crc32", "crc32-mpeg2"])]),
     kind("header_payload", "Header/payload demux", "FEC", "Splits each frame into a header and a payload whose length is a field of the header (big-endian, at byte at, width bytes) times scale plus extra (a CRC, say); frames too short are dropped.", &[Packets], &[Packets, Packets], &[num("header", "Header bytes", 4.0, 0.0, 65_536.0), num("at", "Length at byte", 0.0, 0.0, 65_535.0), num("width", "Length bytes", 1.0, 1.0, 4.0), num("scale", "Scale", 1.0, 0.0, 65_536.0), num("extra", "Plus", 0.0, -65_536.0, 65_536.0)]),
+    kind("burst_to_pdu", "Burst to PDU", "Bits", "The items from a start tag to an end tag (not included), or to a \"length\" tag's count, or Length, become one frame; the start tag goes with it. Bits may be packed into bytes.", &[Bytes], &[Packets], &[text("start", "Start tag", "burst"), text("end", "End tag", "burst_end"), num("length", "Length", 4_096.0, 1.0, 65_536.0), pick("order", "Bits", &["as they are", "msb first", "lsb first"])]),
+    kind("wpcr", "Wpcr", "Bits", "Whole-packet clock recovery: each tagged burst (\"burst\" to \"burst_end\") is sliced at the middle of its two levels and its symbol rate read from the spectrum of its transitions; bits out, tagged with the burst's baud and length.", &[Real], &[Bytes], &[num("max", "Longest burst (samples)", 65_536.0, 16.0, 4_194_304.0)]),
+    kind("il2p", "IL2P", "FEC", "IL2P packets (sync word 0xF15E48, either polarity): header and payload Reed-Solomon corrected and descrambled, then given out as AX.25 frames for Text out.", &[Bytes], &[Packets], &[]),
     kind("audio_out", "Audio out", "Output", "Plays the signal (one per graph).", &[Real], &[], &[num("volume", "Volume", 1.0, 0.0, 4.0)]),
     kind("text_out", "Text out", "Output", "Lists each frame: AX.25 as text, hex or plain text.", &[Packets], &[], &[pick("format", "Format", &["ax25", "hex", "text"])]),
     kind("scope", "Scope", "Probes", "The signal against time.", &[Real], &[], &[]),
@@ -162,6 +165,10 @@ pub const KINDS: &[Kind] = &[
     kind("histogram", "Histogram", "Probes", "How often each value occurs: two peaks for clean binary symbols.", &[Real], &[], &[]),
     kind("bit_raster", "Bit raster", "Probes", "Bits as a picture, a set number per row: repeating frames show as stripes.", &[Bytes], &[], &[num("width", "Bits per row", 64.0, 8.0, 512.0)]),
     kind("number", "Number", "Probes", "The mean of the latest samples as a number.", &[Real], &[], &[]),
+    kind("pad_in", "Pad in", "Sub-graph", "An input of this graph when it is used as a block in another (in the order of the list).", &[], &[], &[pick("type", "Type", &["complex", "real", "bytes", "packets"])]),
+    kind("pad_out", "Pad out", "Sub-graph", "An output of this graph when it is used as a block in another.", &[], &[], &[pick("type", "Type", &["complex", "real", "bytes", "packets"])]),
+    kind("hier", "Sub-graph", "", "A saved graph used as one block: its pads are the ports, its variables the parameters.", &[], &[], &[]),
+    kind("placeholder", "GNU Radio block", "", "Stands in for a GNU Radio block that has no match here; the graph cannot run until it is replaced or deleted.", &[], &[], &[text("grc_id", "GNU Radio id", "")]),
 ];
 
 pub fn kind_of(id: &str) -> Option<&'static Kind> {
@@ -171,6 +178,12 @@ pub fn kind_of(id: &str) -> Option<&'static Kind> {
 /// A running block. `iq` is the channel input (only "Receiver IQ" reads it); sinks write to `out`.
 pub trait Block: Send {
     fn work(&mut self, iq: &[Complex32], ins: &[&Buf], outs: &mut [Buf], out: &mut ChannelOutput);
+
+    /// Whether the engine copies the first input's tags onto the outputs; blocks that read tags
+    /// and make their own say no.
+    fn passes_tags(&self) -> bool {
+        true
+    }
 }
 
 /// Builds a block for input rate `rate`; returns it with its output rate.
@@ -454,7 +467,12 @@ impl Block for Squelch {
         }
         let db = 10.0 * (x.iter().map(|s| s.norm_sqr()).sum::<f32>() / x.len() as f32).max(1e-20).log10();
         // 2 dB hysteresis so it does not chatter at the threshold.
+        let was = self.open;
         self.open = db >= self.threshold - if self.open { 2.0 } else { 0.0 };
+        if self.open != was {
+            let key = if self.open { "burst" } else { "burst_end" };
+            outs[0].tags.push(Tag::new(0, key, json!((db * 10.0).round() / 10.0)));
+        }
         if self.open {
             outs[0].c.extend_from_slice(x);
         } else {
@@ -556,7 +574,7 @@ struct TextOut {
 }
 impl Block for TextOut {
     fn work(&mut self, _: &[Complex32], ins: &[&Buf], _: &mut [Buf], out: &mut ChannelOutput) {
-        for f in &ins[0].p {
+        for (i, f) in ins[0].p.iter().enumerate() {
             let hex = || f.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
             let text = match self.format {
                 0 => sdr_ch_aprs::parse_frame(f).map_or_else(hex, |p| {
@@ -566,6 +584,9 @@ impl Block for TextOut {
                 1 => hex(),
                 _ => String::from_utf8_lossy(f).into_owned(),
             };
+            // The PDU's metadata after it.
+            let meta: Vec<String> = ins[0].tags_at(i).map(|t| format!("{}={}", t.key, t.value)).collect();
+            let text = if meta.is_empty() { text } else { format!("{text} [{}]", meta.join(", ")) };
             out.events.push(PluginEvent { source: 0, kind: "flow_text".into(), payload: json!({ "block": self.id, "text": text }) });
         }
     }
