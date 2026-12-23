@@ -1,0 +1,570 @@
+// Ported from TempestSDR (GPL-3.0), © Martin Marinov: the screen method, written anew.
+//! Emanation lab for your own equipment (receive only): what your own screen and keyboard give off.
+//!
+//! [`Screen`] rebuilds a picture from the radiated pixel stream of your own monitor, as TempestSDR
+//! does (Martin Marinov, github.com/martinmarinov/TempestSDR, GPL-3.0; its method is ported here,
+//! written anew): take the magnitude of the IQ near a harmonic of the pixel clock, find the exact
+//! frame period by autocorrelation around the period of the resolution and refresh you picked,
+//! fold the samples into rows and columns, average a few frames, and rotate the picture so the
+//! blanking interval sits at the edges.
+//!
+//! [`Keys`] and [`Templates`] are the keyboard lab exercise of "Keystroke Detection by Exploiting
+//! Unintended RF Emission from Repaired USB Keyboards" (arXiv 2509.00043, CC BY 4.0): find a
+//! burst, normalise it to its 99th percentile and clip, zero what is below half scale, pick the
+//! peaks at least 2/3 of a USB bit apart, turn them into an edge series of bit slots, and match it
+//! against templates by counting edges in common. Here the templates are bursts the user recorded
+//! in the same session by pressing keys when asked, never a bundled or reference set.
+
+use num_complex::Complex32;
+
+/// A display mode's total line length and line count (blanking included) and its refresh rate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timing {
+    pub htotal: usize,
+    pub vtotal: usize,
+    pub refresh_hz: f64,
+}
+
+impl Timing {
+    pub fn pixel_hz(&self) -> f64 {
+        self.htotal as f64 * self.vtotal as f64 * self.refresh_hz
+    }
+}
+
+/// Common display modes (VESA DMT and CEA-861 timings): name, total pixels per line, total lines,
+/// pixel clock in MHz. Pick your own monitor's mode; other refresh rates change the clock.
+pub const MODES: [(&str, usize, usize, f64); 13] = [
+    ("640 × 480", 800, 525, 25.175),
+    ("800 × 600", 1056, 628, 40.0),
+    ("1024 × 768", 1344, 806, 65.0),
+    ("1280 × 720", 1650, 750, 74.25),
+    ("1280 × 1024", 1688, 1066, 108.0),
+    ("1366 × 768", 1792, 798, 85.5),
+    ("1440 × 900", 1904, 934, 106.5),
+    ("1600 × 900", 1800, 1000, 108.0),
+    ("1680 × 1050", 2240, 1089, 146.25),
+    ("1920 × 1080", 2200, 1125, 148.5),
+    ("1920 × 1200", 2080, 1235, 154.0),
+    ("2560 × 1440", 2720, 1481, 241.5),
+    ("3840 × 2160", 4400, 2250, 594.0),
+];
+
+/// The demo radio's test screen: 80 × 48 visible in 100 × 60 totals at 50 Hz (a 300 kHz pixel
+/// clock, so its 1000th harmonic is on 300 MHz).
+pub const DEMO_SCREEN: Timing = Timing { htotal: 100, vtotal: 60, refresh_hz: 50.0 };
+pub const DEMO_ACTIVE: (usize, usize) = (80, 48);
+
+/// `n` harmonics of the pixel clock the radio reaches (`ranges` empty: all), from about `n / 2`
+/// below `near_hz` upwards.
+pub fn harmonics(pixel_hz: f64, near_hz: f64, ranges: &[(f64, f64)], n: usize) -> Vec<f64> {
+    if pixel_hz <= 0.0 {
+        return Vec::new();
+    }
+    let first = ((near_hz / pixel_hz).round() as usize).saturating_sub(n / 2).max(1);
+    (first..first + 20_000)
+        .map(|k| k as f64 * pixel_hz)
+        .filter(|hz| ranges.is_empty() || ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(hz)))
+        .take(n)
+        .collect()
+}
+
+/// A test picture (0 black … 1 white), `w` × `h`: a border, a diagonal and a filled block.
+pub fn test_picture(w: usize, h: usize) -> Vec<f32> {
+    let mut p = vec![0.0; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let border = x < 2 || y < 2 || x >= w - 2 || y >= h - 2;
+            let diagonal = (x * h).abs_diff(y * w) < w.max(h) * 2;
+            let block = (w / 8..w * 3 / 8).contains(&x) && (h / 2..h * 7 / 8).contains(&y);
+            p[y * w + x] = if border || diagonal || block { 1.0 } else { 0.0 };
+        }
+    }
+    p
+}
+
+/// One frame of a monitor's radiated amplitude, `per_pixel` samples per pixel: the picture in
+/// the top-left `active` corner, blanking elsewhere, on a carrier that never quite goes off.
+pub fn screen_frame(t: &Timing, active: (usize, usize), picture: &[f32], per_pixel: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(t.htotal * t.vtotal * per_pixel);
+    for y in 0..t.vtotal {
+        for x in 0..t.htotal {
+            let v = if x < active.0 && y < active.1 { picture[y * active.0 + x] } else { 0.0 };
+            out.extend(std::iter::repeat_n(0.2 + v, per_pixel));
+        }
+    }
+    out
+}
+
+/// The envelope is averaged down to about this rate to search for the frame period.
+const SEARCH_RATE: f64 = 2e6;
+/// How far from the picked refresh rate the frame period is searched (±).
+const SEARCH_TOL: f64 = 0.005;
+/// Frames averaged into one picture.
+const FRAMES: usize = 16;
+/// Correlation at the frame period above which a repeating picture counts as found.
+const FOUND: f32 = 0.3;
+/// Widest picture made, columns.
+const MAX_W: usize = 1024;
+
+/// Width, height and 8-bit grey pixels, top row first.
+pub type Picture = (usize, usize, Vec<u8>);
+
+/// Rebuilds the picture of the monitor whose pixel-clock harmonic is in the IQ.
+pub struct Screen {
+    rate: f64,
+    timing: Timing,
+    /// Averaging factor and the averaged envelope collected for the frame-period search.
+    dec: usize,
+    search: Vec<f32>,
+    part: (f32, usize),
+    /// Frame period in samples, once found, and the correlation there.
+    frame: Option<f64>,
+    lock: f32,
+    w: usize,
+    acc: Vec<f32>,
+    cnt: Vec<f32>,
+    /// Position in the frame (samples) and frames folded since the last picture.
+    t: f64,
+    folded: usize,
+    picture: Option<Picture>,
+    pictures: u64,
+}
+
+impl Screen {
+    pub fn new(timing: Timing, rate: f64) -> Self {
+        let dec = ((rate / SEARCH_RATE).round() as usize).max(1);
+        Self { rate, timing, dec, search: Vec::new(), part: (0.0, 0), frame: None, lock: 0.0, w: 0, acc: Vec::new(), cnt: Vec::new(), t: 0.0, folded: 0, picture: None, pictures: 0 }
+    }
+
+    pub fn timing(&self) -> Timing {
+        self.timing
+    }
+
+    /// The refresh rate measured from the frame period, once searched.
+    pub fn refresh_hz(&self) -> Option<f64> {
+        self.frame.map(|f| self.rate / f)
+    }
+
+    /// How alike one frame is to the next, 0 … 1 (noise: about 0).
+    pub fn lock(&self) -> f32 {
+        self.lock
+    }
+
+    /// A repeating picture was found.
+    pub fn found(&self) -> bool {
+        self.frame.is_some() && self.lock >= FOUND
+    }
+
+    /// The newest picture (width, height, 8-bit grey, top row first) and how many were made.
+    pub fn picture(&self) -> Option<(&Picture, u64)> {
+        self.picture.as_ref().map(|p| (p, self.pictures))
+    }
+
+    pub fn feed(&mut self, iq: &[Complex32]) {
+        match self.frame {
+            None => self.collect(iq),
+            Some(f) => self.fold(iq, f),
+        }
+    }
+
+    fn collect(&mut self, iq: &[Complex32]) {
+        let nominal = self.rate / self.timing.refresh_hz / self.dec as f64;
+        let need = (nominal * (1.0 + SEARCH_TOL) * 2.2) as usize;
+        for z in iq {
+            self.part.0 += z.norm();
+            self.part.1 += 1;
+            if self.part.1 == self.dec {
+                self.search.push(self.part.0 / self.dec as f32);
+                self.part = (0.0, 0);
+            }
+        }
+        if self.search.len() < need.max(16) {
+            return;
+        }
+        let (lag, lock) = frame_lag(&self.search, nominal * (1.0 - SEARCH_TOL), nominal * (1.0 + SEARCH_TOL));
+        let f = lag * self.dec as f64;
+        self.lock = lock;
+        self.frame = Some(f);
+        self.search = Vec::new();
+        let line = f / self.timing.vtotal as f64;
+        self.w = self.timing.htotal.min(line as usize).clamp(1, MAX_W);
+        let n = self.w * self.timing.vtotal;
+        (self.acc, self.cnt) = (vec![0.0; n], vec![0.0; n]);
+    }
+
+    fn fold(&mut self, iq: &[Complex32], frame: f64) {
+        let (h, w) = (self.timing.vtotal, self.w);
+        let line = frame / h as f64;
+        for z in iq {
+            let row = ((self.t / line) as usize).min(h - 1);
+            let col = (((self.t - row as f64 * line) / line * w as f64) as usize).min(w - 1);
+            self.acc[row * w + col] += z.norm();
+            self.cnt[row * w + col] += 1.0;
+            self.t += 1.0;
+            if self.t >= frame {
+                self.t -= frame;
+                self.folded += 1;
+                if self.folded == FRAMES {
+                    self.finish();
+                }
+            }
+        }
+    }
+
+    /// Turns the folded frames into a picture and starts folding the next ones.
+    fn finish(&mut self) {
+        let (h, w) = (self.timing.vtotal, self.w);
+        let mut img: Vec<f32> = self.acc.iter().zip(&self.cnt).map(|(a, c)| if *c > 0.0 { a / c } else { 0.0 }).collect();
+        let col = blank_start(&(0..w).map(|x| (0..h).map(|y| img[y * w + x]).sum::<f32>()).collect::<Vec<_>>());
+        let row = blank_start(&(0..h).map(|y| img[y * w..(y + 1) * w].iter().sum::<f32>()).collect::<Vec<_>>());
+        // One rotation of the whole raster: the scan runs on from the end of one line into the next.
+        img.rotate_left(row * w + col);
+        let mut sorted = img.clone();
+        sorted.sort_by(f32::total_cmp);
+        let (lo, hi) = (sorted[sorted.len() / 50], sorted[sorted.len() * 49 / 50]);
+        let span = (hi - lo).max(1e-12);
+        let grey = img.iter().map(|v| ((v - lo) / span * 255.0).clamp(0.0, 255.0) as u8).collect();
+        self.picture = Some((w, h, grey));
+        self.pictures += 1;
+        self.folded = 0;
+        self.acc.iter_mut().chain(self.cnt.iter_mut()).for_each(|v| *v = 0.0);
+    }
+}
+
+/// The lag between `lo` and `hi` (samples) at which `x` is most like itself, with sub-sample
+/// precision, and the correlation there (0 … 1).
+fn frame_lag(x: &[f32], lo: f64, hi: f64) -> (f64, f32) {
+    let mean = x.iter().sum::<f32>() / x.len() as f32;
+    let x: Vec<f32> = x.iter().map(|v| v - mean).collect();
+    let (lo, hi) = (lo.floor().max(1.0) as usize, (hi.ceil() as usize).min(x.len() / 2));
+    let m = x.len() - hi - 1;
+    let corr = |lag: usize| {
+        let (mut xy, mut xx, mut yy) = (0f64, 0f64, 0f64);
+        for i in 0..m {
+            let (a, b) = (x[i] as f64, x[i + lag] as f64);
+            xy += a * b;
+            xx += a * a;
+            yy += b * b;
+        }
+        (xy / (xx * yy).sqrt().max(1e-30)) as f32
+    };
+    let c: Vec<f32> = (lo..=hi + 1).map(|l| if l >= 1 { corr(l) } else { 0.0 }).collect();
+    let best = (1..c.len() - 1).max_by(|&a, &b| c[a].total_cmp(&c[b])).unwrap_or(0);
+    // Parabola through the peak and its neighbours.
+    let (a, b, d) = (c[best.saturating_sub(1)], c[best], c[(best + 1).min(c.len() - 1)]);
+    let den = a - 2.0 * b + d;
+    let frac = if den < 0.0 { (0.5 * (a - d) / den).clamp(-0.5, 0.5) } else { 0.0 };
+    ((lo + best) as f64 + frac as f64, b.max(0.0))
+}
+
+/// Where the picture starts: the first index after the quietest stretch (the blanking), which is
+/// well below the typical row or column.
+fn blank_start(sums: &[f32]) -> usize {
+    let n = sums.len();
+    let mut sorted = sums.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let (min, median) = (sorted[0], sorted[n / 2]);
+    let quiet = min + 0.25 * (median - min);
+    let mut i = (0..n).min_by(|&a, &b| sums[a].total_cmp(&sums[b])).unwrap_or(0);
+    for _ in 0..n {
+        if sums[i] > quiet {
+            return i;
+        }
+        i = (i + 1) % n;
+    }
+    0
+}
+
+/// USB full speed: 12 Mbit/s, the bit slots of an edge series.
+const USB_BIT_HZ: f64 = 12e6;
+/// A burst: a 1 µs block this many times above the noise floor.
+const TRIGGER: f32 = 3.0;
+/// Captured per burst (a USB frame takes about 80 µs), and dead time after one.
+const WINDOW_S: f64 = 120e-6;
+const HOLDOFF_S: f64 = 5e-3;
+/// Edge slots kept per burst.
+const SLOTS: usize = 128;
+
+/// Finds keyboard bursts and turns each into an edge series.
+pub struct Keys {
+    bit: f64,
+    block: usize,
+    window: usize,
+    holdoff: usize,
+    floor: Option<f32>,
+    cur: Vec<f32>,
+    prev: Vec<f32>,
+    capture: Option<Vec<f32>>,
+    wait: usize,
+}
+
+impl Keys {
+    pub fn new(rate: f64) -> Self {
+        let block = ((rate * 1e-6) as usize).max(4);
+        Self {
+            bit: (rate / USB_BIT_HZ).max(1.0),
+            block,
+            window: (rate * WINDOW_S) as usize,
+            holdoff: (rate * HOLDOFF_S) as usize,
+            floor: None,
+            cur: Vec::with_capacity(block),
+            prev: Vec::new(),
+            capture: None,
+            wait: 0,
+        }
+    }
+
+    /// The edge series of every burst that ended in this block of IQ.
+    pub fn feed(&mut self, iq: &[Complex32]) -> Vec<Vec<bool>> {
+        let mut out = Vec::new();
+        for z in iq {
+            if self.wait > 0 {
+                self.wait -= 1;
+                continue;
+            }
+            let e = z.norm();
+            if let Some(c) = &mut self.capture {
+                c.push(e);
+                if c.len() >= self.window {
+                    out.push(edges(c, self.bit));
+                    (self.capture, self.wait) = (None, self.holdoff);
+                    self.cur.clear();
+                }
+                continue;
+            }
+            self.cur.push(e);
+            if self.cur.len() < self.block {
+                continue;
+            }
+            let m = self.cur.iter().sum::<f32>() / self.block as f32;
+            let floor = *self.floor.get_or_insert(m);
+            if m > TRIGGER * floor {
+                let mut c = std::mem::take(&mut self.prev);
+                c.append(&mut self.cur);
+                self.capture = Some(c);
+            } else {
+                self.floor = Some(floor + 0.01 * (m - floor));
+                self.prev = std::mem::replace(&mut self.cur, Vec::with_capacity(self.block));
+            }
+        }
+        out
+    }
+}
+
+/// A burst's edge series: normalised to its 99th percentile and clipped, zero below half
+/// scale, peaks at least 2/3 of a bit apart, one slot per bit from the first peak.
+pub fn edges(env: &[f32], bit: f64) -> Vec<bool> {
+    let mut sorted = env.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let Some(&top) = sorted.get(sorted.len() * 99 / 100) else { return Vec::new() };
+    if top <= 0.0 {
+        return Vec::new();
+    }
+    let x: Vec<f32> = env.iter().map(|v| (v / top).min(1.0)).map(|v| if v < 0.5 { 0.0 } else { v }).collect();
+    let sep = ((bit * 2.0 / 3.0).round() as usize).max(1);
+    let mut peaks: Vec<usize> = Vec::new();
+    for i in 0..x.len() {
+        let left = if i > 0 { x[i - 1] } else { 0.0 };
+        let right = x.get(i + 1).copied().unwrap_or(0.0);
+        if x[i] == 0.0 || x[i] < left || x[i] <= right {
+            continue;
+        }
+        match peaks.last_mut() {
+            Some(p) if i - *p < sep => {
+                if x[i] > x[*p] {
+                    *p = i;
+                }
+            }
+            _ => peaks.push(i),
+        }
+    }
+    let mut series = vec![false; SLOTS];
+    if let Some(&p0) = peaks.first() {
+        for p in peaks {
+            if let Some(s) = series.get_mut(((p - p0) as f64 / bit).round() as usize) {
+                *s = true;
+            }
+        }
+    }
+    series
+}
+
+/// Share of edges two series have in common (an edge one slot off still counts), best over a
+/// shift of up to two slots: 0 … 1.
+pub fn likeness(a: &[bool], b: &[bool]) -> f32 {
+    let count = |s: &[bool]| s.iter().filter(|&&v| v).count();
+    let most = count(a).max(count(b));
+    if most == 0 {
+        return 0.0;
+    }
+    let at = |s: &[bool], i: isize| i >= 0 && s.get(i as usize).copied().unwrap_or(false);
+    (-2isize..=2)
+        .map(|shift| {
+            let hits = (0..a.len() as isize).filter(|&i| a[i as usize] && (-1..=1).any(|d| at(b, i + shift + d))).count();
+            hits as f32 / most as f32
+        })
+        .fold(0.0, f32::max)
+}
+
+/// A match must share this much with its template, and beat the next key by this margin.
+const MATCH: f32 = 0.75;
+const MARGIN: f32 = 0.05;
+
+/// The keys the user recorded in this session, each with the bursts heard while it was pressed.
+/// Kept in memory only.
+#[derive(Default)]
+pub struct Templates {
+    keys: Vec<(String, Vec<Vec<bool>>)>,
+}
+
+impl Templates {
+    pub fn add(&mut self, key: &str, series: Vec<bool>) {
+        if series.iter().any(|&v| v) {
+            match self.keys.iter_mut().find(|k| k.0 == key) {
+                Some(k) => k.1.push(series),
+                None => self.keys.push((key.to_string(), vec![series])),
+            }
+        }
+    }
+
+    /// Recorded bursts of `key`.
+    pub fn count(&self, key: &str) -> usize {
+        self.keys.iter().find(|k| k.0 == key).map_or(0, |k| k.1.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// The key whose template the series is most like, and how alike, if it clearly matches.
+    pub fn best(&self, series: &[bool]) -> Option<(&str, f32)> {
+        let mut scores: Vec<(&str, f32)> = self.keys.iter().map(|(k, ex)| (k.as_str(), likeness(template(ex), series))).collect();
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let next = scores.get(1).map_or(0.0, |s| s.1);
+        scores.first().copied().filter(|b| b.1 >= MATCH && b.1 >= next + MARGIN)
+    }
+}
+
+/// The recorded burst most like the others (the medoid), so one bad press does not spoil it.
+fn template(ex: &[Vec<bool>]) -> &[bool] {
+    let score = |a: &Vec<bool>| ex.iter().map(|b| likeness(a, b)).sum::<f32>();
+    ex.iter().max_by(|a, b| score(a).total_cmp(&score(b))).map_or(&[], |v| v.as_slice())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Seeded noise, about `amp` per component.
+    fn noise(n: usize, amp: f32, seed: u32) -> Vec<Complex32> {
+        let mut x = seed.max(1);
+        let mut r = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x as f32 / u32::MAX as f32 - 0.5) * 2.0 * amp
+        };
+        (0..n).map(|_| Complex32::new(r(), r())).collect()
+    }
+
+    /// Amplitude `a` on a carrier `off` Hz from the centre, plus noise.
+    fn on_air(a: &[f32], off: f64, rate: f64, amp: f32, seed: u32) -> Vec<Complex32> {
+        let n = noise(a.len(), amp, seed);
+        a.iter().zip(n).enumerate().map(|(i, (&v, z))| Complex32::from_polar(v, (std::f64::consts::TAU * off * i as f64 / rate) as f32) + z).collect()
+    }
+
+    #[test]
+    fn a_synthetic_screen_is_recovered_and_noise_shows_none() {
+        let t = Timing { htotal: 80, vtotal: 50, refresh_hz: 50.0 };
+        let active = (64, 40);
+        let pic = test_picture(active.0, active.1);
+        // 5 samples per pixel at 1 MS/s, but the monitor really runs 0.2 % slow.
+        let frame = screen_frame(&t, active, &pic, 5);
+        let true_rate = 1e6 * 0.998;
+        let n = (1e6 * 0.8) as usize;
+        let env: Vec<f32> = (0..n).map(|i| frame[((i as f64 / 1e6 * true_rate) as usize) % frame.len()]).collect();
+        let iq = on_air(&env, 120e3, 1e6, 0.1, 7);
+        let mut s = Screen::new(t, 1e6);
+        for b in iq.chunks(8192) {
+            s.feed(b);
+        }
+        assert!(s.found(), "lock {}", s.lock());
+        let hz = s.refresh_hz().unwrap();
+        assert!((hz - 50.0 * 0.998).abs() < 0.01, "{hz}");
+        let ((w, h, grey), _) = s.picture().expect("a picture");
+        assert_eq!((*w, *h), (80, 50));
+        // The visible part lines up with the picture sent, top-left.
+        let (mut xy, mut xx, mut yy, mut mx, mut my) = (0f64, 0f64, 0f64, 0f64, 0f64);
+        let k = (active.0 * active.1) as f64;
+        for y in 0..active.1 {
+            for x in 0..active.0 {
+                (mx, my) = (mx + pic[y * active.0 + x] as f64 / k, my + grey[y * w + x] as f64 / k);
+            }
+        }
+        for y in 0..active.1 {
+            for x in 0..active.0 {
+                let (a, b) = (pic[y * active.0 + x] as f64 - mx, grey[y * w + x] as f64 - my);
+                (xy, xx, yy) = (xy + a * b, xx + a * a, yy + b * b);
+            }
+        }
+        let r = xy / (xx * yy).sqrt();
+        assert!(r > 0.9, "picture correlation {r}");
+
+        let mut quiet = Screen::new(t, 1e6);
+        quiet.feed(&noise(n, 0.1, 3));
+        assert!(!quiet.found(), "noise lock {}", quiet.lock());
+    }
+
+    #[test]
+    fn harmonics_stay_in_the_radios_range() {
+        let px = DEMO_SCREEN.pixel_hz();
+        assert_eq!(px, 300e3);
+        assert_eq!(harmonics(148.5e6, 0.0, &[(24e6, 500e6)], 5), [148.5e6, 297e6, 445.5e6]);
+        assert_eq!(harmonics(148.5e6, 450e6, &[], 2), [297e6, 445.5e6]);
+        assert!(harmonics(px, 300e6, &[], 8).contains(&300e6));
+    }
+
+    /// A key's burst: its own edge pattern, `per_bit` samples per bit, starting `at` samples in.
+    fn key_burst(key: u32, per_bit: usize, at: usize, out: &mut [f32]) {
+        let mut x = key * 2_654_435_761 + 1;
+        for slot in 0..400 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            if slot == 0 || x % 5 < 2 {
+                out[at + slot * per_bit] = 1.0;
+            }
+        }
+    }
+
+    #[test]
+    fn a_recorded_key_is_matched_and_noise_finds_nothing() {
+        let rate = 24e6;
+        let gap = (rate * 6e-3) as usize;
+        // Three presses of each of three keys, then one more of key 1.
+        let presses = [0, 0, 0, 1, 1, 1, 2, 2, 2, 1];
+        let mut env = vec![0.0f32; gap * (presses.len() + 1)];
+        for (i, &k) in presses.iter().enumerate() {
+            key_burst(k, 2, gap * (i + 1) + i % 3, &mut env);
+        }
+        let iq = on_air(&env, 1e6, rate, 0.05, 11);
+        let mut keys = Keys::new(rate);
+        let bursts: Vec<Vec<bool>> = iq.chunks(65_536).flat_map(|b| keys.feed(b)).collect();
+        assert_eq!(bursts.len(), presses.len());
+        let mut t = Templates::default();
+        for (s, &k) in bursts.iter().zip(&presses).take(9) {
+            t.add(["A", "S", "D"][k as usize], s.clone());
+        }
+        assert_eq!(t.count("S"), 3);
+        let (key, score) = t.best(&bursts[9]).expect("a match");
+        assert_eq!(key, "S", "{score}");
+
+        let mut quiet = Keys::new(rate);
+        assert!(noise(gap * 4, 0.05, 5).chunks(65_536).all(|b| quiet.feed(b).is_empty()));
+        // A burst nobody recorded matches no key.
+        let mut other = vec![0.0f32; 3000];
+        key_burst(9, 2, 100, &mut other);
+        assert!(t.best(&edges(&other, 2.0)).is_none());
+        assert!(Templates::default().best(&bursts[9]).is_none(), "no templates: no match");
+    }
+}

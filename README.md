@@ -16,7 +16,7 @@ Chrome or Edge.
 |---|---|
 | **Listen** | WFM with stereo and RDS, NFM, AM, SSB, CW · several receivers per radio · recording · speech-to-text transcripts |
 | **Decode** | Digital voice (DMR, P25, NXDN, D-Star, YSF, M17) with trunk following · aircraft (ADS-B, ACARS, VDL2, HFDL, Inmarsat aero) · VOR and ILS navaids · ships (AIS) · pagers · APRS · DAB+ and DRM radio · weather satellites · radiosondes · 406 MHz distress beacons · GPS/Galileo position · TETRA · DECT · GSM cell info · Inmarsat-C · LoRa/Meshtastic and LoRa APRS · ISM sensors · JS8, FT8 and WSPR |
-| **Watch** | 🛡 Survey › 📶 Band monitor: live or swept bands, signal log, rings view, overnight watch · 🔎 Room: find unknown transmitters in a room, compare with a saved normal, what your computer gives off · drone links and Remote ID |
+| **Watch** | 🛡 Survey › 📶 Band monitor: live or swept bands, signal log, rings view, overnight watch · 🔎 Room: find unknown transmitters in a room, compare with a saved normal, what your computer gives off (load test waterfall, screen and keyboard labs on your own equipment) · drone links and Remote ID |
 | **Experiment** | 🔀 Flowgraph: wire filters, demodulators, bit and packet blocks and probes on a canvas, GNU Radio style, and run the graph on a receiver |
 | **Identify** | The Identify tab: measure a signal and match it against the Signal Identification Wiki database, and the AI when nothing matches · official licence registers · harmonics and spurs grouped under their source |
 | **Space** | 🌍 Satellite passes, Doppler tracking, alarms · weather pictures · space weather |

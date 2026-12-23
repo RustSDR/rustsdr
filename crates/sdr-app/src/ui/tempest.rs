@@ -1,0 +1,316 @@
+//! Survey › This computer › Screen and Keyboard: lab exercises on your own monitor and keyboard,
+//! receive only. The screen lab rebuilds the picture from your own monitor's pixel-clock harmonic
+//! (TempestSDR's method, see `sdr_dsp::tempest`); the keyboard lab detects keyboard bursts and
+//! matches them against templates you record in this session by pressing keys when asked.
+//!
+//! Both run on the radio's raw IQ through an IQ tap of this window, so they cannot be started from
+//! the assistant endpoint (MCP) or the REST API, and they are not decoders. Nothing is saved:
+//! pictures and templates live in memory and are gone when the tab or the app closes.
+
+use super::theme;
+use crate::app::{App, fmt_hz};
+use eframe::egui::{self, RichText};
+use sdr_dsp::tempest::{DEMO_SCREEN, Keys, MODES, Screen, Templates, Timing, harmonics};
+use std::sync::{Arc, Mutex};
+
+const SCREEN_TAP: &str = "tempest-screen";
+const KEYS_TAP: &str = "tempest-keys";
+/// Bursts recorded per key.
+const PER_KEY: usize = 5;
+/// Bursts kept waiting for the window (when the page is not shown).
+const MAX_WAITING: usize = 100;
+
+/// The radio's view a lab runs on, and the lab's state for it (rebuilt at a retune).
+type Shared<T> = Arc<Mutex<Option<((f64, f64), T)>>>;
+
+#[derive(Default)]
+struct Heard {
+    keys: Option<Keys>,
+    new: Vec<Vec<bool>>,
+}
+
+pub(crate) struct Lab {
+    timing: Timing,
+    screen: Option<Shared<Screen>>,
+    tex: Option<(egui::TextureHandle, u64)>,
+    keys: Option<Shared<Heard>>,
+    /// Templates of this session only: never saved.
+    templates: Templates,
+    learn: String,
+    /// Recording: which of `learn`'s keys is asked for, and whether it was just pressed.
+    recording: Option<(usize, bool)>,
+    heard: String,
+    bursts: usize,
+    unmatched: usize,
+}
+
+impl Default for Lab {
+    fn default() -> Self {
+        let (_, h, v, mhz) = MODES[9];
+        Self {
+            timing: Timing { htotal: h, vtotal: v, refresh_hz: mhz * 1e6 / (h * v) as f64 },
+            screen: None,
+            tex: None,
+            keys: None,
+            templates: Templates::default(),
+            learn: "asdf".into(),
+            recording: None,
+            heard: String::new(),
+            bursts: 0,
+            unmatched: 0,
+        }
+    }
+}
+
+impl Lab {
+    pub(crate) fn screen_on(&self) -> bool {
+        self.screen.is_some()
+    }
+
+    pub(crate) fn keys_on(&self) -> bool {
+        self.keys.is_some()
+    }
+}
+
+/// An IQ tap that keeps `T` (made by `new` for each view of the radio) fed.
+fn tap<T: Send + 'static>(shared: &Shared<T>, new: impl Fn(f64) -> T + Send + 'static, feed: impl Fn(&mut T, &[sdr_core::Complex32]) + Send + 'static) -> sdr_session::IqTap {
+    let shared = shared.clone();
+    Box::new(move |center, rate, iq| {
+        let mut g = shared.lock().unwrap();
+        if g.as_ref().is_none_or(|(at, _)| *at != (center, rate)) {
+            *g = Some(((center, rate), new(rate)));
+        }
+        if let Some((_, t)) = g.as_mut() {
+            feed(t, iq);
+        }
+    })
+}
+
+impl App {
+    /// Stops both labs (the Survey tab closed).
+    pub(crate) fn tempest_stop(&mut self) {
+        self.screen_stop();
+        self.keys_stop();
+    }
+
+    fn screen_start(&mut self) {
+        let shared: Shared<Screen> = Default::default();
+        let timing = self.rig.emissions.lab.timing;
+        self.rig.engine.set_iq_tap(SCREEN_TAP, Some(tap(&shared, move |rate| Screen::new(timing, rate), |s, iq| s.feed(iq))));
+        let lab = &mut self.rig.emissions.lab;
+        (lab.screen, lab.tex) = (Some(shared), None);
+    }
+
+    fn screen_stop(&mut self) {
+        if self.rig.emissions.lab.screen.take().is_some() {
+            self.rig.engine.set_iq_tap(SCREEN_TAP, None);
+        }
+        self.rig.emissions.lab.tex = None;
+    }
+
+    fn keys_start(&mut self) {
+        let shared: Shared<Heard> = Default::default();
+        self.rig.engine.set_iq_tap(
+            KEYS_TAP,
+            Some(tap(&shared, |rate| Heard { keys: Some(Keys::new(rate)), new: Vec::new() }, |h, iq| {
+                if let Some(k) = &mut h.keys {
+                    h.new.extend(k.feed(iq));
+                }
+                let over = h.new.len().saturating_sub(MAX_WAITING);
+                h.new.drain(..over);
+            })),
+        );
+        self.rig.emissions.lab.keys = Some(shared);
+    }
+
+    fn keys_stop(&mut self) {
+        if self.rig.emissions.lab.keys.take().is_some() {
+            self.rig.engine.set_iq_tap(KEYS_TAP, None);
+        }
+        self.rig.emissions.lab.recording = None;
+    }
+
+    /// Survey › This computer › Screen.
+    pub(crate) fn screen_lab(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Rebuilds the picture of your own monitor from what it radiates, as TempestSDR does: pick your monitor's mode and refresh rate, tune to a harmonic of its pixel clock with the antenna near the monitor or its cable, and press Start. RustSDR finds the exact frame rate and averages 16 frames into a grey picture. Use a wide radio (a HackRF at 10–20 MS/s): the picture is only as sharp as the sample rate.").small().color(theme::TEXT_DIM));
+        let demo = self.rig.device.as_ref().is_some_and(|d| d.driver == "demo");
+        let running = self.rig.emissions.lab.screen.is_some();
+        let before = self.rig.emissions.lab.timing;
+        let t = &mut self.rig.emissions.lab.timing;
+        let mut demo_tune = false;
+        ui.horizontal(|ui| {
+            ui.label("Your monitor's mode");
+            egui::ComboBox::from_id_salt("tempest_mode").selected_text(format!("{} × {} total", t.htotal, t.vtotal)).height(500.0).show_ui(ui, |ui| {
+                if demo && ui.selectable_label(*t == DEMO_SCREEN, "The demo radio's test screen (300 MHz)").clicked() {
+                    (*t, demo_tune) = (DEMO_SCREEN, true);
+                }
+                for (name, h, v, mhz) in MODES {
+                    if ui.selectable_label(t.htotal == h && t.vtotal == v, format!("{name} at 60 Hz")).clicked() {
+                        *t = Timing { htotal: h, vtotal: v, refresh_hz: mhz * 1e6 / (h * v) as f64 };
+                    }
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label("Pixels per line, blanking included");
+            ui.add(egui::DragValue::new(&mut t.htotal).range(16..=8000));
+            ui.label("lines");
+            ui.add(egui::DragValue::new(&mut t.vtotal).range(16..=5000));
+            ui.label("refresh");
+            ui.add(egui::DragValue::new(&mut t.refresh_hz).range(20.0..=360.0).speed(0.01).max_decimals(3).suffix(" Hz"));
+        });
+        let t = *t;
+        if running && t != before {
+            self.screen_start();
+        }
+        if demo_tune {
+            self.tune_centred(300e6);
+        }
+        let px = t.pixel_hz();
+        let list = harmonics(px, self.rig.center_hz, &self.rig.frequency_ranges, 8);
+        let mut tune = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Pixel clock {}; harmonics near here this radio reaches:", fmt_hz(px)));
+            for hz in list {
+                if ui.small_button(fmt_hz(hz)).on_hover_text("Tune here").clicked() {
+                    tune = Some(hz);
+                }
+            }
+        });
+        if let Some(hz) = tune {
+            self.tune_centred(hz);
+        }
+        let rate = self.rig.rate;
+        if rate > 0.0 {
+            let line = rate / (t.refresh_hz * t.vtotal as f64);
+            ui.label(RichText::new(format!("At {} a line is {line:.0} samples, so the picture is about {} columns wide.", fmt_hz(rate), (line as usize).min(t.htotal))).small().color(theme::TEXT_DIM));
+        }
+        ui.horizontal(|ui| {
+            if !running {
+                if ui.add_enabled(rate > 0.0, egui::Button::new("▶  Start")).on_disabled_hover_text("Open a radio first").clicked() {
+                    self.screen_start();
+                }
+                return;
+            }
+            if ui.button("■  Stop the picture").clicked() {
+                self.screen_stop();
+            }
+            if ui.button("Search again").on_hover_text("Finds the frame rate again and starts a new picture").clicked() {
+                self.screen_start();
+            }
+        });
+        let Some(shared) = self.rig.emissions.lab.screen.clone() else { return };
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        let g = shared.lock().unwrap();
+        let Some((_, s)) = g.as_ref() else {
+            ui.label("Waiting for the radio…");
+            return;
+        };
+        let (status, colour) = match s.refresh_hz() {
+            None => ("Searching for the frame rate…".to_string(), theme::TEXT),
+            Some(hz) if s.found() => (format!("Found: frames repeat at {hz:.3} Hz (alike {:.2})", s.lock()), theme::GOOD),
+            Some(_) => (format!("No repeating picture here (alike {:.2}). Try another harmonic, a closer antenna, or check the mode and refresh rate.", s.lock()), theme::WARN),
+        };
+        ui.label(RichText::new(status).color(colour));
+        let lab = &mut self.rig.emissions.lab;
+        if let Some(((w, h, grey), n)) = s.picture()
+            && lab.tex.as_ref().is_none_or(|t| t.1 != n)
+        {
+            let img = egui::ColorImage::from_gray([*w, *h], grey);
+            lab.tex = Some((ui.ctx().load_texture("tempest-screen", img, egui::TextureOptions::LINEAR), n));
+        }
+        drop(g);
+        if let Some((tex, n)) = &lab.tex {
+            ui.label(RichText::new(format!("Picture {n}: 16 frames averaged, the blanking moved to the edges. Shown only here; not saved.")).small().color(theme::TEXT_DIM));
+            let w = ui.available_width().min(900.0);
+            ui.image((tex.id(), egui::vec2(w, w * t.vtotal as f32 / t.htotal as f32)));
+        }
+    }
+
+    /// Survey › This computer › Keyboard.
+    pub(crate) fn keys_lab(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("A lab exercise on your own keyboard (after arXiv 2509.00043): a USB keyboard's 12 Mbit/s frames radiate between about 10 and 18 MHz. Tune there with the antenna near your keyboard's cable (a radio that reaches HF, as wide a view as it has), press Listen, then record templates: press each key when asked. Afterwards every burst heard is normalised, its peaks are found and its edge pattern is matched against your templates. Templates live in memory for this session only and are never saved; nothing else is matched.").small().color(theme::TEXT_DIM));
+        let rate = self.rig.rate;
+        ui.horizontal(|ui| {
+            if self.rig.emissions.lab.keys.is_none() {
+                if ui.add_enabled(rate > 0.0, egui::Button::new("▶  Listen")).on_disabled_hover_text("Open a radio first").clicked() {
+                    self.keys_start();
+                }
+            } else if ui.button("■  Stop listening").clicked() {
+                self.keys_stop();
+            }
+            if rate > 0.0 {
+                ui.label(RichText::new(format!("One USB bit is {:.1} samples at {}", rate / 12e6, fmt_hz(rate))).small().color(theme::TEXT_DIM));
+            }
+        });
+        let Some(shared) = self.rig.emissions.lab.keys.clone() else { return };
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        let new = shared.lock().unwrap().as_mut().map(|(_, h)| std::mem::take(&mut h.new)).unwrap_or_default();
+        let lab = &mut self.rig.emissions.lab;
+        lab.bursts += new.len();
+        let learn: Vec<char> = lab.learn.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+        if let Some((i, armed)) = &mut lab.recording {
+            let c = learn[*i];
+            // Only the burst that follows a press of the asked key counts (not its release).
+            let key = egui::Key::from_name(&c.to_ascii_uppercase().to_string());
+            if ui.input(|inp| inp.events.iter().any(|e| matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if Some(*k) == key))) {
+                *armed = true;
+            }
+            for b in new {
+                if std::mem::take(armed) {
+                    lab.templates.add(&c.to_string(), b);
+                }
+            }
+            let n = lab.templates.count(&c.to_string());
+            if n >= PER_KEY {
+                *i += 1;
+            }
+            let i = *i;
+            if i >= learn.len() {
+                lab.recording = None;
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Press  {}  now", learn[i].to_ascii_uppercase())).size(22.0).strong().color(*theme::WARN));
+                    ui.label(format!("{} of {PER_KEY} recorded · bursts heard so far {}", lab.templates.count(&learn[i].to_string()), lab.bursts));
+                    if ui.button("Stop recording").clicked() {
+                        lab.recording = None;
+                    }
+                });
+            }
+            return;
+        }
+        for b in new {
+            match lab.templates.best(&b) {
+                Some((k, _)) => lab.heard.push_str(k),
+                None => lab.unmatched += 1,
+            }
+        }
+        if lab.heard.len() > 80 {
+            lab.heard.drain(..lab.heard.len() - 80);
+        }
+        ui.horizontal(|ui| {
+            ui.label("Keys to learn");
+            ui.add(egui::TextEdit::singleline(&mut lab.learn).desired_width(120.0));
+            if ui.add_enabled(!learn.is_empty(), egui::Button::new("Record templates")).on_hover_text(format!("Asks for each key in turn; press it {PER_KEY} times. Only keys you record here can be matched.")).clicked() {
+                ui.memory_mut(|m| m.stop_text_input());
+                lab.recording = Some((0, false));
+            }
+            if !lab.templates.is_empty() && ui.button("Forget templates").clicked() {
+                (lab.templates, lab.heard, lab.unmatched) = (Templates::default(), String::new(), 0);
+            }
+        });
+        ui.label(format!("Bursts heard: {}", lab.bursts));
+        if lab.templates.is_empty() {
+            ui.label(RichText::new("No templates yet: record some to match against.").small().color(theme::TEXT_DIM));
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Matched:");
+            ui.label(RichText::new(if lab.heard.is_empty() { "nothing yet" } else { lab.heard.as_str() }).monospace().strong());
+            ui.label(RichText::new(format!("· {} burst(s) matched no template", lab.unmatched)).small().color(theme::TEXT_DIM));
+            if ui.small_button("Clear").clicked() {
+                (lab.heard, lab.unmatched) = (String::new(), 0);
+            }
+        });
+    }
+}

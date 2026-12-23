@@ -24,6 +24,7 @@ pub mod selcall;
 pub mod spectrum;
 pub mod stereo;
 pub mod sync;
+pub mod tempest;
 pub mod text;
 pub mod tone;
 pub mod turbo;

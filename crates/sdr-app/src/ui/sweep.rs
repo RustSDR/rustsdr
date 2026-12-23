@@ -911,6 +911,8 @@ impl App {
         if !self.rig.sweep.open {
             self.stop_room_sweep();
             self.rig.sweep.find = None;
+            #[cfg(not(target_arch = "wasm32"))]
+            self.tempest_stop();
             return;
         }
         let mut open = true;

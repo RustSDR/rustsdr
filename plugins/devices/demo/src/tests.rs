@@ -1417,3 +1417,24 @@ fn glonass_satellites() {
     let g = of_kind(&ev, "gnss").pop().cloned().unwrap_or_default();
     assert_eq!(g["clock"]["n_tracked"], 3, "{g}");
 }
+
+#[test]
+fn the_test_screen_is_rebuilt_on_300_mhz() {
+    use sdr_dsp::tempest::{DEMO_SCREEN, Screen};
+    let rate = 2_048_000.0;
+    let mut s = Screen::new(DEMO_SCREEN, rate);
+    for c in tuned(300.2e6, rate, 0.0, 0.6).chunks(20_000) {
+        s.feed(c);
+    }
+    assert!(s.found(), "lock {}", s.lock());
+    assert!((s.refresh_hz().unwrap() - 50.0).abs() < 0.01);
+    let ((w, h, grey), _) = s.picture().expect("a picture");
+    assert_eq!((*w, *h), (100, 60));
+    // The top border row is white, a blanking row is dark.
+    let row = |y: usize| grey[y * w..y * w + 80].iter().map(|&v| v as f32).sum::<f32>() / 80.0;
+    assert!(row(0) > 150.0 && row(55) < 60.0, "{} {}", row(0), row(55));
+    // Elsewhere on the dial nothing repeats.
+    let mut quiet = Screen::new(DEMO_SCREEN, rate);
+    quiet.feed(&tuned(310e6, rate, 0.0, 0.1));
+    assert!(!quiet.found(), "lock {}", quiet.lock());
+}

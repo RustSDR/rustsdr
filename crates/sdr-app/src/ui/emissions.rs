@@ -1,8 +1,10 @@
 //! "What does my computer give off?": a receive-only look at your own equipment's unintended
-//! emissions. RustSDR switches a load on and off in a fixed rhythm (busy CPU cores, or a
-//! high-contrast stripe pattern over the whole window) and compares each spectrum bin's level in
-//! the on and off halves; bins that rise with the load are emissions from this computer or its
-//! screen. Nothing is recorded or reconstructed, and it only ever stimulates this computer.
+//! emissions. RustSDR switches a load on and off in a fixed rhythm (busy CPU cores, a
+//! high-contrast stripe pattern over the whole window, or asking you to type) and compares each
+//! spectrum bin's level in the on and off halves; bins that rise with the load are emissions from
+//! this computer, its screen or its keyboard. A sweep over a span shows every step's levels per
+//! half as one wide waterfall with those bins highlighted. Nothing is saved, and it only ever
+//! stimulates this computer. The screen and keyboard labs are in [`super::tempest`].
 
 use super::theme;
 use crate::app::{App, fmt_hz};
@@ -24,6 +26,8 @@ const MIN_T: f32 = 5.0;
 pub(crate) enum Load {
     Cpu,
     Screen,
+    /// You type while the load is on (the app cannot press keys itself).
+    Keys,
 }
 
 /// Per-bin sums of level and level² for one half (on or off).
@@ -90,12 +94,87 @@ pub(crate) fn compare(on: &Acc, off: &Acc, start_hz: f64, bin_hz: f64) -> Vec<Fo
     out
 }
 
+/// Columns per step of the waterfall.
+const COLS: usize = 256;
+
+/// One step of the waterfall: the middle 80 % of the view (the edges roll off), its level per
+/// half of the test (`HALVES` rows, empty when that half was not reached) and the columns that
+/// followed the load.
+#[derive(Clone, Debug)]
+pub(crate) struct Strip {
+    pub(crate) lo_hz: f64,
+    pub(crate) hi_hz: f64,
+    pub(crate) rows: Vec<Vec<f32>>,
+    pub(crate) hit: Vec<bool>,
+}
+
+/// The strip of a finished test: the strongest bin of each column, per half.
+pub(crate) fn strip(halves: &[Acc], found: &[Found], center: f64, rate: f64) -> Strip {
+    let (lo_hz, hi_hz) = (center - 0.4 * rate, center + 0.4 * rate);
+    let col_hz = (hi_hz - lo_hz) / COLS as f64;
+    let rows = halves
+        .iter()
+        .map(|a| {
+            let bins = a.sum.len();
+            if a.n == 0 || bins == 0 {
+                return Vec::new();
+            }
+            let bin_hz = rate / bins as f64;
+            let at = |hz: f64| (((hz - (center - rate / 2.0)) / bin_hz) as usize).min(bins - 1);
+            (0..COLS)
+                .map(|c| {
+                    let (b0, b1) = (at(lo_hz + c as f64 * col_hz), at(lo_hz + (c + 1) as f64 * col_hz));
+                    (b0..=b1.max(b0)).map(|b| (a.sum[b] / a.n as f64) as f32).fold(f32::MIN, f32::max)
+                })
+                .collect()
+        })
+        .collect();
+    let hit = (0..COLS)
+        .map(|c| {
+            let (a, b) = (lo_hz + c as f64 * col_hz, lo_hz + (c + 1) as f64 * col_hz);
+            found.iter().any(|f| f.hz - f.width_hz / 2.0 < b && f.hz + f.width_hz / 2.0 > a)
+        })
+        .collect();
+    Strip { lo_hz, hi_hz, rows, hit }
+}
+
+/// The waterfall of all strips side by side, frequency order, `HALVES` rows of `COLS` per strip:
+/// grey levels, highlighted columns orange. `None` when there is nothing to draw.
+pub(crate) fn waterfall(strips: &[Strip]) -> Option<Vec<Color32>> {
+    let all = || strips.iter().flat_map(|s| s.rows.iter().flatten().copied());
+    let mut v: Vec<f32> = all().collect();
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(f32::total_cmp);
+    let (lo, hi) = (v[v.len() / 20], v[v.len() - 1]);
+    let mut img = vec![Color32::BLACK; COLS * strips.len() * HALVES];
+    for (k, s) in strips.iter().enumerate() {
+        for (y, row) in s.rows.iter().enumerate().take(HALVES) {
+            for (c, &db) in row.iter().enumerate() {
+                let g = ((db - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0);
+                let g8 = (40.0 + 215.0 * g) as u8;
+                img[y * COLS * strips.len() + k * COLS + c] = if s.hit[c] { Color32::from_rgb(g8, (g8 as f32 * 0.55) as u8, 0) } else { Color32::from_gray((215.0 * g) as u8) };
+            }
+        }
+    }
+    Some(img)
+}
+
 #[derive(Default)]
 pub(crate) struct Emissions {
     run: Option<Run>,
     pub(crate) found: Option<Vec<Found>>,
     pub(crate) note: String,
     queue: Option<Queue>,
+    /// The waterfall: one strip per test of the last single test or sweep, and its picture.
+    pub(crate) strips: Vec<Strip>,
+    wf: Option<egui::TextureHandle>,
+    /// The span to sweep, MHz.
+    span: (f64, f64),
+    /// Load test, screen or keyboard.
+    page: usize,
+    pub(crate) lab: super::tempest::Lab,
 }
 
 /// Seconds the radio's tuning must stay the same after a retune before a queued test starts.
@@ -131,6 +210,19 @@ impl Settle {
     }
 }
 
+/// Most steps a span sweep may take (about two hours).
+const MAX_STEPS: usize = 200;
+
+/// Centres (Hz) that cover a span (MHz) in steps of 80 % of the view.
+pub(crate) fn span_steps(span: (f64, f64), rate: f64) -> Vec<f64> {
+    let (lo, hi) = (span.0.min(span.1) * 1e6, span.0.max(span.1) * 1e6);
+    if rate <= 0.0 || hi <= lo {
+        return Vec::new();
+    }
+    let n = ((hi - lo) / (0.8 * rate)).ceil() as usize;
+    (0..n.min(MAX_STEPS + 1)).map(|k| lo + (k as f64 + 0.5) * 0.8 * rate).collect()
+}
+
 /// The suggested frequencies (Hz) the radio can reach, each once, in the list's order.
 pub(crate) fn try_list(clocks: &[sdr_catalog::Clock], ranges: &[(f64, f64)]) -> Vec<f64> {
     let mut out: Vec<f64> = Vec::new();
@@ -149,17 +241,20 @@ struct Run {
     at: (f64, f64),
     on: Acc,
     off: Acc,
+    /// Each half's levels, for the waterfall.
+    halves: Vec<Acc>,
     /// While true, the CPU threads spin.
     busy: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
 }
 
 impl Run {
-    /// Which half `now` is in (`None` while settling after a switch or when done).
-    fn half(&self, now: f64) -> Option<bool> {
+    /// Which half `now` is in, load on in the even ones (`None` while settling after a switch or
+    /// when done).
+    fn half(&self, now: f64) -> Option<usize> {
         let t = now - self.started;
         let k = (t / HALF_S) as usize;
-        (k < HALVES && t - k as f64 * HALF_S >= SETTLE_S).then_some(k.is_multiple_of(2))
+        (k < HALVES && t - k as f64 * HALF_S >= SETTLE_S).then_some(k)
     }
 }
 
@@ -186,7 +281,7 @@ impl App {
         }
         let at = (self.rig.center_hz, self.rig.rate);
         let e = &mut self.rig.emissions;
-        (e.run, e.found, e.note) = (Some(Run { load, started: self.now, at, on: Acc::default(), off: Acc::default(), busy, quit }), None, String::new());
+        (e.run, e.found, e.note) = (Some(Run { load, started: self.now, at, on: Acc::default(), off: Acc::default(), halves: vec![Acc::default(); HALVES], busy, quit }), None, String::new());
     }
 
     fn stop_emissions(&mut self, note: &str) {
@@ -198,8 +293,13 @@ impl App {
         if let Some(r) = self.rig.emissions.run.take() {
             r.quit.store(true, Ordering::Relaxed);
             let bin = r.at.1 / r.on.sum.len().max(1) as f64;
-            self.rig.emissions.found = Some(compare(&r.on, &r.off, r.at.0 - r.at.1 / 2.0, bin));
-            self.rig.emissions.note = note.into();
+            let found = compare(&r.on, &r.off, r.at.0 - r.at.1 / 2.0, bin);
+            let e = &mut self.rig.emissions;
+            e.strips.push(strip(&r.halves, &found, r.at.0, r.at.1));
+            e.strips.sort_by(|a, b| a.lo_hz.total_cmp(&b.lo_hz));
+            e.wf = None;
+            e.found = Some(found);
+            e.note = note.into();
         }
     }
 
@@ -218,10 +318,9 @@ impl App {
         if (center, rate) != r.at {
             return self.stop_emissions("Stopped early: the radio was retuned.");
         }
-        match r.half(now) {
-            Some(true) => r.on.add(db),
-            Some(false) => r.off.add(db),
-            None => {}
+        if let Some(k) = r.half(now) {
+            if k.is_multiple_of(2) { &mut r.on } else { &mut r.off }.add(db);
+            r.halves[k].add(db);
         }
     }
 
@@ -269,6 +368,14 @@ impl App {
                 p.galley(r.min + egui::vec2(16.0, 10.0), g, *theme::WARN);
             });
         }
+        if r.load == Load::Keys {
+            let text = if on { "Keyboard test: type anything now · Esc stops" } else { "Keyboard test: stop typing" };
+            egui::Area::new(egui::Id::unique("emission-keys")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 60.0)).interactable(false).show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).fill(Color32::from_black_alpha(230)).show(ui, |ui| {
+                    ui.label(RichText::new(text).size(22.0).color(if on { theme::WARN } else { theme::TEXT }));
+                });
+            });
+        }
         ctx.request_repaint();
     }
 
@@ -280,24 +387,47 @@ impl App {
     /// "Try them all": its buttons, progress and results. True while it waits for a retune (the
     /// single tests wait; a queued test shows its own progress and Stop below).
     fn emissions_queue_ui(&mut self, ui: &mut egui::Ui, clocks: &[sdr_catalog::Clock]) -> bool {
-        let list = try_list(clocks, &self.rig.frequency_ranges);
+        let mut list = try_list(clocks, &self.rig.frequency_ranges);
         let busy = self.rig.emissions.run.is_some();
-        let mut start = None;
+        let (mut start, mut sweep) = (None, None);
+        let loads = |ui: &mut egui::Ui, can: bool, what: &str, start: &mut Option<Load>| {
+            let sweep = if what.contains("span") { " sweep" } else { "" };
+            for (load, name) in [(Load::Cpu, "🖥  Processor"), (Load::Screen, "🔲  Screen"), (Load::Keys, "⌨  Keyboard")] {
+                if ui.add_enabled(can, egui::Button::new(format!("{name}{sweep}"))).on_hover_text(format!("Tunes to {what} in turn, waits for the radio to settle there, and runs this test on it (about 35 s each)")).clicked() {
+                    *start = Some(load);
+                }
+            }
+        };
         if self.rig.emissions.queue.as_ref().is_none_or(|q| q.left.is_empty() && q.settling.is_none() && q.testing.is_none()) {
+            let rate = self.rig.rate;
             ui.horizontal(|ui| {
                 ui.label(format!("Try them all ({} this radio reaches):", list.len()));
-                let can = !busy && !list.is_empty() && self.rig.rate > 0.0;
-                if ui.add_enabled(can, egui::Button::new("🖥  Processor")).on_hover_text("Tunes to each suggested frequency in turn, waits for the radio to settle there, and runs the processor test on it (about 35 s each)").clicked() {
-                    start = Some(Load::Cpu);
-                }
-                if ui.add_enabled(can, egui::Button::new("🔲  Screen")).on_hover_text("Tunes to each suggested frequency in turn, waits for the radio to settle there, and runs the screen test on it (about 35 s each)").clicked() {
-                    start = Some(Load::Screen);
-                }
+                loads(ui, !busy && !list.is_empty() && rate > 0.0, "each suggested frequency", &mut start);
             });
+            if self.rig.emissions.span == (0.0, 0.0) {
+                self.rig.emissions.span = ((self.rig.center_hz - rate / 2.0) / 1e6, (self.rig.center_hz + rate / 2.0) / 1e6);
+            }
+            let steps = span_steps(self.rig.emissions.span, rate);
+            ui.horizontal(|ui| {
+                let span = &mut self.rig.emissions.span;
+                ui.label("Sweep from");
+                ui.add(egui::DragValue::new(&mut span.0).range(0.0..=6000.0).speed(0.1).suffix(" MHz"));
+                ui.label("to");
+                ui.add(egui::DragValue::new(&mut span.1).range(0.0..=6000.0).speed(0.1).suffix(" MHz"));
+                ui.label(RichText::new(format!("{} step(s), about {} min:", steps.len(), (steps.len() * 35).div_ceil(60))).small().color(theme::TEXT_DIM))
+                    .on_hover_text("Each step is 80 % of the radio's view: a wide radio (a HackRF at 20 MS/s) sweeps a span in far fewer steps");
+                loads(ui, !busy && !steps.is_empty() && steps.len() <= MAX_STEPS, "each step of the span", &mut sweep);
+            });
+            if let Some(load) = sweep {
+                start = Some(load);
+                list = steps;
+            }
         }
         if let Some(load) = start {
-            self.rig.emissions.found = None;
-            self.rig.emissions.queue = Some(Queue { load, total: list.len(), left: list.into(), settling: None, testing: None, results: Vec::new() });
+            let e = &mut self.rig.emissions;
+            (e.found, e.wf) = (None, None);
+            e.strips.clear();
+            e.queue = Some(Queue { load, total: list.len(), left: list.into(), settling: None, testing: None, results: Vec::new() });
             return true;
         }
         let Some(q) = &self.rig.emissions.queue else { return false };
@@ -347,11 +477,70 @@ impl App {
         running && !stop && self.rig.emissions.run.is_none()
     }
 
-    /// The Survey tab's section on this computer's own emissions.
+    /// The Survey tab's page on this computer's own emissions: the load test, the screen lab and
+    /// the keyboard lab, each under the same notice.
     pub(crate) fn emissions_section(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "This computer");
-        ui.label(RichText::new("Finds what this computer or its screen gives off: RustSDR switches a load on and off every 2 seconds for half a minute and lists the frequencies that rise and fall with it. Receive only, your own equipment only; nothing is recorded or reconstructed. Keep the antenna near the computer and the radio on one band meanwhile.").small().color(theme::TEXT_DIM));
-        ui.label(RichText::new("⚠ For your own equipment and defensive testing only. Never aim it at another person's computer, screen or keyboard; no captures of anyone else's emissions are stored.").small().color(*theme::WARN));
+        ui.horizontal(|ui| {
+            let busy = [self.emissions_running(), self.rig.emissions.lab.screen_on(), self.rig.emissions.lab.keys_on()];
+            for (k, name) in ["Load test", "Screen", "Keyboard"].into_iter().enumerate() {
+                let text = if busy[k] { format!("{name} ♦") } else { name.to_string() };
+                ui.selectable_value(&mut self.rig.emissions.page, k, text);
+            }
+        });
+        notice(ui);
+        match self.rig.emissions.page {
+            1 => self.screen_lab(ui),
+            2 => self.keys_lab(ui),
+            _ => {
+                self.load_test_page(ui);
+                self.waterfall_ui(ui);
+            }
+        }
+    }
+
+    /// The test results of every step side by side: levels per half (load on in the rows marked
+    /// on the left), bins that followed the load in orange. Click to tune there.
+    fn waterfall_ui(&mut self, ui: &mut egui::Ui) {
+        let e = &mut self.rig.emissions;
+        if e.strips.is_empty() {
+            return;
+        }
+        if e.wf.is_none() {
+            e.wf = waterfall(&e.strips).map(|px| ui.ctx().load_texture("tempest-waterfall", egui::ColorImage::new([COLS * e.strips.len(), HALVES], px), egui::TextureOptions::NEAREST));
+        }
+        let Some(tex) = &e.wf else { return };
+        ui.add_space(6.0);
+        let (lo, hi) = (e.strips[0].lo_hz, e.strips[e.strips.len() - 1].hi_hz);
+        ui.label(RichText::new(format!("Waterfall, {} to {}: one row per 2 s half, load on in the rows marked orange on the left; orange columns rose with the load", fmt_hz(lo), fmt_hz(hi))).small().color(theme::TEXT_DIM));
+        let w = ui.available_width().max(200.0);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 8.0 * HALVES as f32), egui::Sense::click());
+        let mark = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 6.0, rect.bottom()));
+        let pic = egui::Rect::from_min_max(egui::pos2(mark.right() + 2.0, rect.top()), rect.max);
+        let p = ui.painter();
+        for k in 0..HALVES {
+            let r = egui::Rect::from_min_size(egui::pos2(mark.left(), mark.top() + 8.0 * k as f32), egui::vec2(6.0, 8.0));
+            p.rect_filled(r.shrink(0.5), 0.0, if k.is_multiple_of(2) { *theme::WARN } else { Color32::from_gray(50) });
+        }
+        p.image(tex.id(), pic, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+        // Strips are equal width; within one, frequency is linear.
+        let hz_at = |x: f32| {
+            let f = ((x - pic.left()) / pic.width()).clamp(0.0, 0.9999) * e.strips.len() as f32;
+            let s = &e.strips[f as usize];
+            s.lo_hz + (f.fract() as f64) * (s.hi_hz - s.lo_hz)
+        };
+        if let Some(pos) = resp.hover_pos().filter(|p| pic.contains(*p)) {
+            let hz = hz_at(pos.x);
+            resp.clone().on_hover_text(format!("{} · click to tune here", fmt_hz(hz)));
+            if resp.clicked() {
+                self.tune_centred(hz);
+            }
+        }
+    }
+
+    /// The load test: switch a load on and off and list what followed it.
+    fn load_test_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Finds what this computer, its screen or its keyboard gives off: RustSDR switches a load on and off every 2 seconds for half a minute (or asks you to type) and lists the frequencies that rise and fall with it. Keep the antenna near the computer and the radio on one band meanwhile; a sweep steps across a wider span and shows it all as one waterfall.").small().color(theme::TEXT_DIM));
         // Where this computer's clocks are likely to show (config/tempest.json and your own tempest.json).
         static CLOCKS: std::sync::OnceLock<Vec<sdr_catalog::Clock>> = std::sync::OnceLock::new();
         let clocks = CLOCKS.get_or_init(|| sdr_catalog::load_once("tempest"));
@@ -390,14 +579,22 @@ impl App {
             return;
         }
         let can = self.rig.rate > 0.0;
+        let mut start = None;
         ui.horizontal(|ui| {
             if ui.add_enabled(can, egui::Button::new("🖥  Test the processor")).on_hover_text("Runs half the processor cores flat out for 2 s, idle for 2 s, eight times. Power regulators and clocks change what they radiate with the load.").clicked() {
-                self.start_emissions(Load::Cpu);
+                start = Some(Load::Cpu);
             }
             if ui.add_enabled(can, egui::Button::new("🔲  Test the screen")).on_hover_text("Covers this window with fine black-and-white stripes for 2 s, then shows it normally for 2 s, eight times. A screen and its cable radiate harmonics of the pixel clock that change with what is shown.").clicked() {
-                self.start_emissions(Load::Screen);
+                start = Some(Load::Screen);
+            }
+            if ui.add_enabled(can, egui::Button::new("⌨  Test the keyboard")).on_hover_text("Asks you to type for 2 s, then to stop for 2 s, eight times. A keyboard and its cable radiate while keys are pressed.").clicked() {
+                start = Some(Load::Keys);
             }
         });
+        if let Some(load) = start {
+            (self.rig.emissions.strips, self.rig.emissions.wf) = (Vec::new(), None);
+            self.start_emissions(load);
+        }
         let Some(found) = self.rig.emissions.found.clone() else { return };
         if !self.rig.emissions.note.is_empty() {
             ui.label(RichText::new(&self.rig.emissions.note).small().color(theme::WARN));
@@ -418,6 +615,11 @@ impl App {
     }
 }
 
+/// The notice every page of this computer's emissions shows.
+pub(crate) fn notice(ui: &mut egui::Ui) {
+    ui.label(RichText::new("⚠ For your own equipment and defensive testing only. Never aim it at another person's computer, screen or keyboard; no captures of anyone else's emissions are stored. Receive only; nothing here is saved.").small().color(*theme::WARN));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,6 +637,52 @@ mod tests {
         assert!(!s.feed((100e6, 2e6), 0.1 + RETUNE_S - 0.01, 100e6));
         assert!(s.feed((100e6, 2e6), 0.1 + RETUNE_S, 100e6), "settled");
         assert!(!s.feed((100.5e6, 2e6), 2.0, 100e6), "moved again: wait again");
+    }
+
+    #[test]
+    fn the_waterfall_highlights_what_followed_the_load_and_nothing_in_noise() {
+        let mut x = 3u32;
+        let mut noise = move || {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            (x >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let (center, rate) = (100e6, 2e6);
+        let run = |rise: f32, noise: &mut dyn FnMut() -> f32| {
+            let (mut on, mut off, mut halves) = (Acc::default(), Acc::default(), vec![Acc::default(); HALVES]);
+            for (k, h) in halves.iter_mut().enumerate() {
+                for _ in 0..5 {
+                    let mut a: Vec<f32> = (0..1024).map(|_| -100.0 + noise()).collect();
+                    if k % 2 == 0 {
+                        a[600] += rise;
+                    }
+                    h.add(&a);
+                    if k % 2 == 0 { &mut on } else { &mut off }.add(&a);
+                }
+            }
+            let found = compare(&on, &off, center - rate / 2.0, rate / 1024.0);
+            strip(&halves, &found, center, rate)
+        };
+        let s = run(10.0, &mut noise);
+        // Bin 600 is at 100.171875 MHz: column 155 of the middle 80 % (99.2 to 100.8 MHz).
+        let hits: Vec<usize> = (0..COLS).filter(|&c| s.hit[c]).collect();
+        assert_eq!(hits, [155], "{hits:?}");
+        assert!(s.rows[0][155] > s.rows[1][155] + 8.0);
+        let img = waterfall(std::slice::from_ref(&s)).unwrap();
+        assert_eq!(img.len(), COLS * HALVES);
+        let px = img[155];
+        assert!(px.r() > px.g() && px.b() == 0, "{px:?}");
+        assert!(img[10].r() == img[10].b(), "grey elsewhere");
+        assert!(run(0.0, &mut noise).hit.iter().all(|&h| !h), "noise: nothing highlighted");
+        assert!(waterfall(&[]).is_none());
+    }
+
+    #[test]
+    fn a_span_is_covered_in_steps_of_the_view() {
+        let steps = span_steps((120.0, 100.0), 2e6);
+        assert_eq!(steps.len(), 13);
+        assert_eq!(steps[0], 100.8e6);
+        assert!(steps[12] + 0.8e6 >= 120e6);
+        assert!(span_steps((100.0, 100.0), 2e6).is_empty() && span_steps((100.0, 120.0), 0.0).is_empty());
     }
 
     #[test]

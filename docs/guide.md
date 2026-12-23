@@ -525,8 +525,19 @@ and lists what to look at; *Save as normal* / *Compare with normal* keep a place
 with suggested frequencies to tune to first (pixel clocks of common screens, USB 2.0, Gigabit Ethernet, PCIe,
 crystals, DDR4; config/tempest.json). It is for your own equipment and defensive testing only, and says
 so on the page: never aim it at another person's devices; no captures of anyone else's emissions are kept. *Try them all* tunes to each suggested frequency the radio reaches in
-turn, waits for the radio to settle there, runs the processor or screen test on it and lists what each
-one found.
+turn, waits for the radio to settle there, runs the processor, screen or keyboard test on it and lists what each
+one found; *Sweep from … to …* does the same in steps across a span (80 % of the view each, so a HackRF at
+20 MS/s covers a wide span quickly). The keyboard test asks you to type and to stop in turn. Every test and
+sweep draws a wide waterfall, one row per 2 s half and the steps side by side, with the bins that followed
+the load in orange; click it to tune there. Two lab pages sit beside the load test, under the same notice:
+*Screen* rebuilds the picture of your own monitor from a harmonic of its pixel clock (TempestSDR's method):
+pick your monitor's mode and refresh rate, tune to one of the harmonics it lists, and it finds the exact frame
+rate and shows a grey picture averaged over 16 frames; a wide radio such as a HackRF gives a sharper picture.
+The demo radio has a test screen on 300 MHz. *Keyboard* is the lab exercise of arXiv 2509.00043 on your own
+keyboard: tune between about 10 and 18 MHz, record templates by pressing each key when asked, and every
+keyboard burst heard afterwards is normalised, its peaks found and its edge pattern matched against those
+templates. Templates and pictures stay in memory for the session and are never saved, nothing is matched
+against anything you did not record, and none of it can be started from the assistant endpoint or the REST API.
 The report groups signals by service (else band), the ones to look closer at first and open; within a group,
 neighbours within 200 kHz fold into one row and the ten oddest rows show. Harmonics, mixing products and the
 radio's own spurs (a crystal comb, a spur in every tuning step) fold under the signal they come from and do

@@ -37,7 +37,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] The 📶 Monitor on the TETRA uplink (swept on an RTL-SDR, live on a Mini SDR). An RTL-SDR reads a real cell's system information (country, network, location area, carrier).
 - [ ] One-radio echo test on a strong FM station; passive radar with GSM on a real mast.
 - [ ] Room sweep + Save/Compare with a 433 MHz remote; typed digits and the mode menu.
-- [ ] TEMPEST: Sweep › This computer on real hardware.
+- [ ] TEMPEST: Sweep › This computer on real hardware: the load test and its span sweep, the screen lab on a real monitor with a HackRF, the keyboard lab on a real USB keyboard.
 - [ ] AI with a real key: "✨ Ask the AI to decode this" on a 433 MHz row, a sweep row and the whole sweep.
 - [ ] Browser build with WebUSB in Chrome on real radios; the web receiver on a real phone.
 - [ ] SoapySDR bridge on a real radio.
@@ -155,9 +155,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ## 6. Security research (own equipment only)
 
 Receive-only; test only on equipment you own. This is not legal advice.
-- [ ] TEMPEST: a wide-span waterfall that highlights emissions correlated with your own screen, keyboard or CPU activity.
-- [ ] TEMPEST: screen-emanation view (TempestSDR-style: find your own monitor's pixel-clock harmonic, show the recovered frame); HackRF for the bandwidth.
-- [ ] TEMPEST: a keyboard-emanation demo (~10–18 MHz, normalise, peak-detect, template-match, per arXiv 2509.00043) for a lab exercise on your own keyboard.
 - [ ] Identify (never decode) unencrypted counter-based car-alarm remotes (433 MHz OOK PWM, 1 = 3/4 mark, 0 = 1/4 mark of a 4-chip bit, about 41 bits, no preamble): name the burst only, never show or keep its random part or counters; needs one real capture for timings and bit order first.
 
 ## 7. Release and repository

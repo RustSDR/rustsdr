@@ -2978,6 +2978,47 @@ fn own_emissions_screen_test() {
     h.get_by_label("■  Stop the test").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Stopped early.").is_some()), "Stop did not end it");
     assert!(h.query_by_label_contains("followed the load").is_some(), "no result");
+    assert!(h.query_by_label_contains("Waterfall, ").is_some(), "no waterfall");
+}
+
+/// This computer › Screen and Keyboard: both show the notice; the demo's test screen is found on
+/// 300 MHz; the keyboard lab asks for each key while recording templates.
+#[test]
+fn own_emissions_screen_and_keyboard_labs() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🛡 Survey").is_some()), "no Survey in the rail");
+    h.get_by_label("🛡 Survey").click();
+    run_for(&mut h, 300);
+    h.get_by_label("💻 This computer").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Screen").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label_contains("defensive testing only").is_some(), "no notice on Screen");
+    h.get_by(|n| n.value().is_some_and(|v| v == "2200 × 1125 total")).click();
+    run_for(&mut h, 200);
+    h.get_by_label("The demo radio's test screen (300 MHz)").click();
+    assert!(
+        wait_until(&mut h, |h| { let (c, o) = h.state().centre_and_offset(); (c + o - 300e6).abs() < 1.0 }),
+        "did not tune to the test screen"
+    );
+    run_for(&mut h, 300);
+    h.get_by_label("▶  Start").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Found: frames repeat at 50.0").is_some()), "the test screen was not found");
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("16 frames averaged").is_some()), "no picture");
+    save(&mut h, "emissions_screen_lab");
+    h.get_by_label("■  Stop the picture").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Keyboard").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label_contains("defensive testing only").is_some(), "no notice on Keyboard");
+    h.get_by_label("▶  Listen").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Record templates").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Press  A  now").is_some()), "no prompt");
+    h.get_by_label("Stop recording").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("No templates yet").is_some()), "templates out of nowhere");
+    h.get_by_label("■  Stop listening").click();
 }
 
 /// This computer › Try them all: it retunes to the first suggested frequency the demo reaches,

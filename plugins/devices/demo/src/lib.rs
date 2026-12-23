@@ -2,6 +2,7 @@
 //! from 100 kHz to 6 GHz and generates a noise floor plus whatever signals of [`scenes`] fall
 //! inside the current span: FM broadcast, airband, marine (with DSC on channel 70), PMR446 (with DTMF and selective calls), Morse, RTTY, NAVTEX, JS8, APRS, pagers,
 //! a DMR repeater, dPMR446, ISM devices, Z-Wave and wM-Bus meters (868 MHz), ADS-B, ACARS and VDL2, AIS, Meshtastic, NOAA APT, an amateur-TV test card at 1255 MHz, drone links (analog FPV video on 5658 MHz, an OFDM block on 5.8 GHz, an FHSS control link near 2.44 GHz, a LoRa control link on 867.5 MHz), DVB-T and DVB-T2 multiplexes on UHF channels 30 and 38, SSTV on 14.230 MHz,
+//! a test screen's pixel-clock harmonic on 300 MHz (for Survey › This computer › Screen),
 //! trunked radio (a DMR Tier III site with an LRRP position report, a Capacity Plus site and a P25 site near 438.65, 455.02 and 851.1 MHz),
 //! a weather-fax chart on 7.880 MHz, a DAB ensemble on block 5A (174.928 MHz), a drone sending Remote ID on 2.402 GHz, two DECT bases on 1888.704 / 1890.432 MHz and an
 //! unknown FSK burst for the analyser. Every band of every decoder card has a signal of its kind

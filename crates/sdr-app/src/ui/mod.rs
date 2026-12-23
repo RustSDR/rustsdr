@@ -67,6 +67,8 @@ pub mod record;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod emissions;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod tempest;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sigid;
 pub mod gnss;
 #[cfg(not(target_arch = "wasm32"))]

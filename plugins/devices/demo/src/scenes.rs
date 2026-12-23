@@ -2246,7 +2246,7 @@ pub struct IqEmitter {
 }
 
 pub fn iq_all() -> Vec<IqEmitter> {
-    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31()]
+    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), test_screen()]
 }
 
 /// A DRM (Digital Radio Mondiale) HF broadcast on 3965 kHz (a real DRM30 frequency), robustness
@@ -2284,6 +2284,24 @@ fn drm_station() -> IqEmitter {
             let stream = sdr_ch_drm::frame::super_frame(&aus);
             let iq = sdr_ch_drm::synth(sdr_ch_drm::modes::Mode::B, &station, &[stream], 10);
             (sdr_ch_drm::modes::RATE, iq)
+        },
+        built: None,
+        phase: 0,
+    }
+}
+
+/// A test screen for Survey › This computer › Screen: the radiated pixel stream of an 80 × 48
+/// picture in 100 × 60 totals at 50 Hz (a 300 kHz pixel clock), heard on its 1000th harmonic at
+/// 300 MHz. Five frames loop.
+fn test_screen() -> IqEmitter {
+    IqEmitter {
+        hz: 300e6,
+        half_bw: 300e3,
+        level: 0.03,
+        build: || {
+            use sdr_dsp::tempest::{DEMO_ACTIVE, DEMO_SCREEN, screen_frame, test_picture};
+            let frame = screen_frame(&DEMO_SCREEN, DEMO_ACTIVE, &test_picture(DEMO_ACTIVE.0, DEMO_ACTIVE.1), 2);
+            (DEMO_SCREEN.pixel_hz() * 2.0, frame.repeat(5).into_iter().map(|a| Complex32::new(a, 0.0)).collect())
         },
         built: None,
         phase: 0,
