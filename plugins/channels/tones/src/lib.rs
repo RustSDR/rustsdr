@@ -1,7 +1,8 @@
 //! Tone signalling on NFM channels: DTMF key strings, sequential-tone selective calls
 //! (CCIR, ZVEI1/2/3, PZVEI, DZVEI, EEA, EIA) and the 1200 baud FFSK ID bursts of MDC1200 and
 //! FleetSync, two-tone sequential paging ([`twotone`]: Motorola Quick Call II, Plectron) and
-//! aviation SELCAL ([`selcal`], `selcall` events with standard "SELCAL").
+//! aviation SELCAL ([`selcal`], `selcall` events with standard "SELCAL") and the end-of-train
+//! telemetry of freight trains ([`eot`], `eot` events).
 //! FM (or AM, or USB for SELCAL on HF: setting `demod`) → 8 kHz audio → Goertzel detectors and the
 //! FFSK demodulator in sdr_dsp.
 //! Emits `dtmf` {digits, freq_hz} once the keys stop for a second, `selcall`
@@ -10,6 +11,7 @@
 //! `freq_hz` is the carrier offset from the
 //! channel centre.
 
+pub mod eot;
 pub mod fleetsync;
 pub mod mdc1200;
 pub mod selcal;
@@ -41,7 +43,7 @@ pub struct Settings {
     pub dtmf: bool,
     /// "auto", "off" or a standard: CCIR, ZVEI1, ZVEI2, ZVEI3, PZVEI, DZVEI, EEA, EIA.
     pub selcall: String,
-    /// MDC1200 and FleetSync bursts.
+    /// MDC1200, FleetSync and end-of-train bursts.
     pub ffsk: bool,
     /// Two-tone sequential pages.
     pub twotone: bool,
@@ -106,6 +108,7 @@ impl RxChannelPlugin for TonesPlugin {
             bits: Vec::new(),
             mdc: Default::default(),
             fleetsync: Default::default(),
+            eot: Default::default(),
             twotone: twotone::TwoTone::new(RATE),
             tone_dc: Vec::new(),
             selcal: selcal::Selcal::new(RATE),
@@ -136,6 +139,7 @@ struct Tones {
     bits: Vec<f32>,
     mdc: mdc1200::Mdc1200,
     fleetsync: fleetsync::FleetSync,
+    eot: eot::Eot,
     twotone: twotone::TwoTone,
     tone_dc: Vec<f32>,
     selcal: selcal::Selcal,
@@ -200,13 +204,15 @@ impl RxChannel for Tones {
         if self.settings.ffsk {
             self.bits.clear();
             self.ffsk.process(&self.audio, &mut self.bits);
-            let (mut mdc, mut fs) = (Vec::new(), Vec::new());
+            let (mut mdc, mut fs, mut eot) = (Vec::new(), Vec::new(), Vec::new());
             for &b in &self.bits {
                 self.mdc.push(b, &mut mdc);
                 self.fleetsync.push(b, &mut fs);
+                self.eot.push(b, &mut eot);
             }
             mdc.into_iter().for_each(|p| event("mdc1200", p));
             fs.into_iter().for_each(|p| event("fleetsync", p));
+            eot.into_iter().for_each(|p| event("eot", p));
         }
         if self.settings.twotone {
             let mut pages = Vec::new();
@@ -351,16 +357,18 @@ mod tests {
     }
 
     #[test]
-    fn mdc1200_and_fleetsync_over_fm() {
+    fn mdc1200_fleetsync_and_eot_over_fm() {
         // A call alert (two blocks) then a key-up ANI, with noise and a carrier offset.
         let mut audio = ffsk(mdc1200::burst(&[(0x35, 0x89, 0x5678), (0x83, 0x0D, 0x1234)]));
         audio.extend(vec![0.0; 4_800]);
         audio.extend(ffsk(fleetsync::burst(&[0xFE80_0830_5305_9B6C])));
+        audio.extend(ffsk(eot::burst(&eot::packet(1234, 90, false, true))));
         let ev = decode(&modulate(&audio, 500.0, 0.3), Value::Null);
         let kinds: Vec<&str> = ev.iter().map(|e| e.0.as_str()).collect();
-        assert_eq!(kinds, ["mdc1200", "fleetsync"], "{ev:?}");
+        assert_eq!(kinds, ["mdc1200", "fleetsync", "eot"], "{ev:?}");
         assert_eq!((ev[0].1["unit"].as_str(), ev[0].1["from"].as_str(), ev[0].1["meaning"].as_str()), (Some("5678"), Some("1234"), Some("Call alert")));
         assert_eq!((ev[1].1["from"].as_str(), ev[1].1["ptt"].as_str()), (Some("107-1772"), Some("start")));
+        assert_eq!((ev[2].1["unit"].as_u64(), ev[2].1["pressure_psi"].as_u64()), (Some(1234), Some(90)));
         assert!(decode(&modulate(&audio, 500.0, 0.3), json!({ "ffsk": false })).is_empty());
     }
 

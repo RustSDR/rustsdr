@@ -6,6 +6,7 @@
 
 pub mod modes;
 pub mod synth;
+pub mod uat;
 
 use modes::{Info, crc_remainder, field, len_for_df};
 use sdr_core::{Complex32, Error, PluginEvent, Result};
@@ -16,6 +17,7 @@ use std::collections::HashMap;
 
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(AdsbPlugin);
+    reg.add_rx_channel(uat::UatPlugin);
 }
 
 /// Mode S downlink frequency.

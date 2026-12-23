@@ -1,7 +1,7 @@
 //! Pager decoder: FM → 2-FSK (±4.5 kHz, high frequency = 0) → POCSAG at 512, 1200 and 2400 baud,
 //! all three decoded in parallel, either polarity. Written from ITU-R M.584 and public descriptions.
-//! Also FLEX at 1600/2, 3200/2, 3200/4 and 6400/4 (see [`flex`]). Emits one `pager` event per
-//! message: [`Page`].
+//! Also FLEX at 1600/2, 3200/2, 3200/4 and 6400/4 (see [`flex`]) and GSC at 600 baud (see
+//! [`gsc`]). Emits one `pager` event per message: [`Page`].
 
 use num_complex::Complex32;
 use sdr_core::{Error, PluginEvent, Result};
@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 use std::sync::OnceLock;
 
 pub mod flex;
+pub mod gsc;
 
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(PagerPlugin);
@@ -30,7 +31,7 @@ const NUMERIC: &[u8; 16] = b"0123456789*U -)(";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// 512, 1200 or 2400; `None` decodes all three.
+    /// 512, 1200 or 2400 (POCSAG), 600 (GSC), or a FLEX speed; `None` decodes them all.
     pub baud: Option<u32>,
     /// `None` tries both polarities.
     pub inverted: Option<bool>,
@@ -360,6 +361,7 @@ struct Pager {
     fm: FmDiscriminator,
     rx: Vec<Pocsag>,
     flex: flex::Flex,
+    gsc: (Slicer, gsc::Gsc),
     iq: Vec<Complex32>,
     audio: Vec<f32>,
 }
@@ -375,6 +377,7 @@ impl Pager {
             fm: FmDiscriminator::new(rate, DEVIATION),
             rx: BAUDS.iter().map(|&b| Pocsag::new(rate, b)).collect(),
             flex: flex::Flex::new(rate),
+            gsc: (Slicer::new(rate, gsc::BAUD), gsc::Gsc::default()),
             iq: Vec::new(),
             audio: Vec::new(),
         }
@@ -440,6 +443,19 @@ impl Pager {
                     phase: String::new(),
                 };
                 emit(out, &page);
+            }
+        }
+        if s.baud.is_none_or(|b| b == gsc::BAUD) {
+            let (slicer, rx) = &mut self.gsc;
+            for &a in &self.audio {
+                // GSC sends a one on the higher frequency; its preamble tells the polarity.
+                let Some(level) = slicer.push(a) else { continue };
+                for mut page in rx.push(level > 0.0) {
+                    if page.kind != "tone" || s.show_tone_only {
+                        page.freq_hz = slicer.dc * DEVIATION as f32;
+                        emit(out, &page);
+                    }
+                }
             }
         }
         if s.baud.is_none_or(|b| flex::BPS.contains(&b)) {
@@ -785,6 +801,16 @@ mod tests {
         }
         println!("{} pages", out.events.len());
         assert!(!out.events.is_empty());
+    }
+
+    #[test]
+    fn gsc_over_the_air() {
+        let bits = gsc::synth::page(3_333_335, Some((false, "CALL 555-1234")));
+        let p = decode(&modulate(&bits, 600.0, false, 900.0, 0.3), serde_json::json!({"baud": 600}));
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert_eq!((p[0].protocol.as_str(), p[0].address, p[0].text.as_str()), ("GSC", 3_333_335, "CALL 555-1234"));
+        // Other speeds leave it alone.
+        assert!(decode(&modulate(&bits, 600.0, false, 0.0, 0.0), serde_json::json!({"baud": 1200})).is_empty());
     }
 
     #[test]

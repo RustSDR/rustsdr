@@ -5407,6 +5407,7 @@ name = "sdr-ch-adsb"
 version = "0.1.0"
 dependencies = [
  "sdr-core",
+ "sdr-dsp",
  "sdr-plugin-api",
  "serde",
  "serde_json",

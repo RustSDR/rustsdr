@@ -294,11 +294,13 @@ pub fn all() -> Vec<Emitter> {
         funcube(),
         pager(),
         tone_calls(),
+        end_of_train(),
         dmr_repeater(),
         dpmr446(),
         navtex(),
         dsc_calls(),
         rtty(),
+        rtty_contest(),
         psk(14.071e6, 31.25, "CQ CQ de OZ1RST OZ1RST pse k\n"),
         psk(14.0716e6, 62.5, "OZ7PSK de DL2ABC: tnx for the QSO, 73\n"),
         time_signal(),
@@ -336,8 +338,10 @@ pub fn all() -> Vec<Emitter> {
     v.push(room_bug(284.7e6, 0.005));
     v.push(tetra_handset());
     v.extend(aircraft());
+    v.extend(uat_aircraft());
     v.extend(datalink());
-    v.extend([hfdl(8.977e6), hfdl(11.184e6)]);
+    // Reykjavik (3) on 8977 and 11184 kHz, Shannon (7) on 8942 kHz: two in one 8 MHz capture.
+    v.extend([hfdl(8.977e6, 3, 1.0), hfdl(11.184e6, 3, 1.0), hfdl(8.942e6, 7, 2.5)]);
     v.extend(pictures());
     v
 }
@@ -502,6 +506,11 @@ fn hf(v: &mut Vec<Emitter>) {
     }));
     v.push(emitter(7.0255e6, 100.0, 0.015, || {
         looped(morse("TEST DL5ABC DL5ABC TEST", 26.0))
+    }));
+    // A third CW station for the skimmer.
+    v.push(emitter(7.0215e6, 100.0, 0.02, || {
+        let t = morse("CQ CQ DE SM5AAA SM5AAA K", 24.0);
+        (t.duration() + 2.0, vec![(0.0, t)])
     }));
     // JS8 (USB, UTC-aligned 15 s periods) on 40 and 20 m. (audio Hz, call, grid, text): each
     // frame goes out in its own period, both stations at once.
@@ -1007,8 +1016,8 @@ fn m17_station() -> Emitter {
     })
 }
 
-/// POCSAG 1200 on 439.9875 MHz (DAPNET): an alpha page and a numeric page every 10 s, and every
-/// third burst a FLEX 1600/2 frame instead.
+/// POCSAG 1200 on 439.9875 MHz (DAPNET): an alpha page and a numeric page every 10 s; the third
+/// burst is a FLEX 1600/2 frame instead and the fourth a GSC 600 batch.
 fn pager() -> Emitter {
     use sdr_ch_pager::synth::{flex_frame, flex_preamble, message, transmission};
     emitter(439.9875e6, 6e3, 0.08, || {
@@ -1039,7 +1048,14 @@ fn pager() -> Emitter {
                 (4_711, message(4_711, 0, "112", true)),
             ],
         ];
-        every(30.0, 4.0, 10.0, |k| {
+        every(40.0, 4.0, 10.0, |k| {
+            if k == 3 {
+                let bits = sdr_ch_pager::gsc::synth::transmission(
+                    &[(1_234_565, Some((false, "RUSTSDR DEMO: GSC PAGING"))), (1_234_669, None)],
+                    false,
+                );
+                return Track::fm(rate, nrz(&bits, 600.0, rate, 4_500.0));
+            }
             if k == 2 {
                 let pages = [
                     (
@@ -1086,6 +1102,20 @@ fn tone_calls() -> Emitter {
                 (10.5, call("CCIR", "90210")),
             ],
         )
+    })
+}
+
+/// An end-of-train device on 457.9375 MHz reporting every 6 s: brake pressure falling as the
+/// train brakes, then standing.
+fn end_of_train() -> Emitter {
+    use sdr_ch_tones::eot;
+    emitter(457.9375e6, 6e3, 0.08, || {
+        let rate = 16_000.0;
+        let burst = |psi, motion| {
+            let bits = eot::burst(&eot::packet(41_273, psi, motion, true));
+            Track::fm(rate, sdr_dsp::ffsk::modulate(bits, rate).iter().map(|a| 3e3 * a).collect())
+        };
+        (24.0, vec![(1.0, burst(90, true)), (7.0, burst(78, true)), (13.0, burst(64, false)), (19.0, burst(64, false))])
     })
 }
 
@@ -1148,6 +1178,15 @@ fn rtty() -> Emitter {
             ),
         );
         (t.duration() + 4.0, vec![(0.0, t)])
+    })
+}
+
+/// A second RTTY station on 20 m, 3.5 kHz above the 14.080 MHz dial, for the skimmer.
+fn rtty_contest() -> Emitter {
+    emitter(14.0835e6, 200.0, 0.01, || {
+        let rate = 1_000.0;
+        let t = Track::fm(rate, sdr_ch_fsk::synth::rtty("RYRYRY CQ TEST DE W1AW W1AW TEST\n", 45.45, 170.0, false, rate));
+        (t.duration() + 3.0, vec![(0.0, t)])
     })
 }
 
@@ -2022,6 +2061,32 @@ fn aircraft() -> Vec<Emitter> {
         .collect()
 }
 
+/// Two light aircraft on UAT (978 MHz, the US general-aviation link): a long frame with
+/// position, velocity and callsign every second, flying a 120 s loop.
+fn uat_aircraft() -> Vec<Emitter> {
+    use sdr_ch_adsb::uat;
+    const LOOP_S: f64 = 120.0;
+    [(0xA1_B2C3u32, "N978RS", 55.70, 12.45, 4_500, 110.0, 45.0), (0xA4_D5E6, "N42UAT", 55.55, 12.70, 2_500, 90.0, 300.0)]
+        .into_iter()
+        .enumerate()
+        .map(|(p, (icao, call, lat, lon, alt, kn, trk))| {
+            emitter(978e6, 0.7e6, 0.2, move || {
+                let rate = 4.0 * uat::BIT_RATE;
+                let (n, e) = ((kn * f64::to_radians(trk).cos()).round() as i32, (kn * f64::to_radians(trk).sin()).round() as i32);
+                let mut bursts = Vec::new();
+                let mut t = 0.3 + p as f64 * 0.47;
+                while t < LOOP_S {
+                    let (la, lo) = travel(lat, lon, trk, kn * 0.5144 * t);
+                    let frame = uat::encode(&uat::synth::airborne(icao, call, la, lo, alt, n, e));
+                    bursts.push((t, Track::fm(rate, uat::synth::frequency(&frame, rate))));
+                    t += 1.0;
+                }
+                (LOOP_S, bursts)
+            })
+        })
+        .collect()
+}
+
 /// The same flights on the data links: ACARS on 131.725 MHz (AM) and VDL2 on 136.975 MHz, every
 /// 20 s. (registration, ACARS flight id with the IATA airline code) per entry of `PLANES`.
 fn datalink() -> Vec<Emitter> {
@@ -2075,16 +2140,17 @@ fn datalink() -> Vec<Emitter> {
     vec![acars, vdl2]
 }
 
-/// HFDL on the USB dial `hz` (the bursts sit 1440 Hz above it): ground station 3's squitter
-/// every 32 s and one aircraft's performance report and ACARS message.
-fn hfdl(hz: f64) -> Emitter {
+/// HFDL on the USB dial `hz` (the bursts sit 1440 Hz above it): ground station `gs`'s squitter
+/// every 32 s, `at` s into the period, and one aircraft's performance report and ACARS message
+/// 4 s later.
+fn hfdl(hz: f64, gs: u8, at: f64) -> Emitter {
     use sdr_ch_acars::synth::{self as dl, Message, hfdl_pdu as pdu};
-    emitter(hz + 1_440.0, 1.2e3, 0.03, || {
+    emitter(hz + 1_440.0, 1.2e3, 0.03, move || {
         let rate = 12_000.0;
         let track = |iq: Vec<Complex32>| Track { rate, freq: iq_to_freq(&iq, rate), amp: vec![1.0; iq.len()] };
         let m = Message::downlink("EI-RSD", "FR42KD", "H1", "D07A", "POS N53200W015100 FL360");
-        let mpdu = pdu::downlink(3, 0x21, &[pdu::performance("RYR42KD", 53.33, -15.17), pdu::acars(&dl::encode(&m))]);
-        (32.0, vec![(1.0, track(dl::hfdl_burst(&pdu::squitter(3, 1, 52), 300, rate))), (5.0, track(dl::hfdl_burst(&mpdu, 1200, rate)))])
+        let mpdu = pdu::downlink(gs, 0x21, &[pdu::performance("RYR42KD", 53.33, -15.17), pdu::acars(&dl::encode(&m))]);
+        (32.0, vec![(at, track(dl::hfdl_burst(&pdu::squitter(gs, 1, 52), 300, rate))), (at + 4.0, track(dl::hfdl_burst(&mpdu, 1200, rate)))])
     })
 }
 

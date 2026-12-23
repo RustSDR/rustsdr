@@ -80,7 +80,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Cell scan follow-ups: the scan for LTE cells too weak for a MIB; LTE SIB1 and the NR MIB checked on a real cell (so far only on generated signals); SIB1 split over several turbo code blocks (TBS above 6120 bits) is not read.
 - [ ] Radiosondes: radiosonde charts (SDRangel). RS92 positions use the almanac only; RINEX broadcast ephemerides would make them metres instead of km.
 - [ ] Check QPSK31/63, aviation SELCAL and the radio clocks (DCF77, MSF, TDF, WWVB) on real recordings.
-- [ ] PSKR (fldigi), FreeDV (SDRangel), UAT (SDRangel, OpenWebRX+), HFDL on several frequencies at once (dumphfdl), Angel61 voice, end-of-train, GSC paging (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
+- [ ] PSKR (fldigi), FreeDV (SDRangel), UAT uplink (FIS-B weather), Angel61 voice, Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
 - [ ] Cubesats: the other gr-satellites families (USP, Mobitex, SMOG-P, GEOSCAN, AO-40 short frames, BPSK at 400 Bd, FSK at 1250/2500/19200 Bd); Doppler from the satellite tracker inside the decoder; BY70-1's BPSK 9600 recording (`by701.wav`) finds its CCSDS sync but has about 12 % symbol errors after our BPSK demodulator, too many for Reed-Solomon.
 - [ ] APRS: telemetry scaling on LoRa APRS too; optional APRS-IS upload as an iGate, off by default.
 - [ ] Constellations for M17 and the other digital decoders (SDR++); Meteor LRPT soft-symbol output (SDR++).
@@ -106,7 +106,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Receiver (SDR++): automatic retuning to an RDS alternative frequency when the signal fades (clicking one works).
 - [ ] Window (SDR++, SDRangel): tiled workspaces (needs a docking layout).
 - [ ] Map and space (SDRangel): radio astronomy and noise figure, aircraft/airport databases (downloaded on request), weather and OpenSky. Map overlays: repeaters, EiBi, other web SDRs (OpenWebRX+). Not planned: the 3D globe and imagery. Rotators on a local serial port go through rotctld (no serial-port code).
-- [ ] Skimmers (CW, RTTY); chat and callsign lookup (OpenWebRX+).
+- [ ] Chat and callsign lookup (OpenWebRX+).
 - [ ] Transcription: CUDA/Vulkan builds of Whisper.
 - [ ] UX leftovers: drawn icons instead of emoji.
 - [ ] Digital FPV from a ground station (RTP video and MAVLink), only if wanted.

@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-adsb"
-description = "ADS-B / Mode S decoder channel (1090 MHz): aircraft identity, position, altitude, speed."
+description = "ADS-B / Mode S decoder channel (1090 MHz) and the UAT downlink (978 MHz): aircraft identity, position, altitude, speed."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 sdr-core.workspace = true
+sdr-dsp.workspace = true
 sdr-plugin-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true

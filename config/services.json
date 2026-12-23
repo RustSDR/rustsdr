@@ -643,7 +643,7 @@
   "symbol_rate": [45.45],
   "fsk_levels_hz": [-85, 85],
   "listen": {"mode": "Usb", "bandwidth_hz": 3200.0},
-  "decode": [{"id": "rtty"}]
+  "decode": [{"id": "rtty"}, {"id": "skimmer", "mode": "Usb", "bandwidth_hz": 20000.0}]
  },
  {
   "id": "rtty_dwd",
@@ -1153,6 +1153,41 @@
   "sweep": {"role": "suspect", "note": "DECT: a cordless phone, baby monitor or room listener"}
  },
  {
+  "id": "cw_ham",
+  "name": "Morse (amateur CW segments)",
+  "group": "Amateur",
+  "about": "The CW ends of the amateur HF bands: many on/off keyed carriers side by side, a few hundred hertz apart.",
+  "ranges_hz": [[3500000, 3570000], [7000000, 7040000], [10100000, 10130000], [14000000, 14070000], [18068000, 18095000], [21000000, 21070000], [28000000, 28070000]],
+  "width_hz": [50.0, 500.0],
+  "modulation": "CW",
+  "listen": {"mode": "Cw", "bandwidth_hz": 500.0},
+  "decode": [{"id": "skimmer", "mode": "Usb", "bandwidth_hz": 40000.0}]
+ },
+ {
+  "id": "uat",
+  "name": "UAT aircraft (978 MHz, USA)",
+  "group": "Aviation",
+  "about": "Small aircraft in the USA: 1.04 Mbit/s CPFSK position reports (ADS-B on UAT), plus TIS-B and ADS-R relayed by the ground.",
+  "ranges_hz": [[977000000, 979000000]],
+  "width_hz": [600000.0, 1300000.0],
+  "modulation": "CPFSK",
+  "symbol_rate": [1041667],
+  "listen": {"mode": "Nfm", "bandwidth_hz": 1300000.0},
+  "decode": [{"id": "uat"}]
+ },
+ {
+  "id": "eot",
+  "name": "End-of-train devices",
+  "group": "Land mobile",
+  "about": "The box on the last wagon of a freight train: 1200 baud FFSK bursts with brake pressure, motion and the marker light.",
+  "ranges_hz": [[450256250, 450268750], [457931250, 457943750], [477693750, 477706250]],
+  "width_hz": [6000.0, 12500.0],
+  "modulation": "FFSK",
+  "symbol_rate": [1200],
+  "listen": {"mode": "Nfm", "bandwidth_hz": 12500.0},
+  "decode": [{"id": "tones"}]
+ },
+ {
   "id": "psk",
   "name": "PSK31 / PSK63 / PSK125",
   "group": "Amateur",
@@ -1169,7 +1204,7 @@
   "name": "HFDL (aircraft data on shortwave)",
   "group": "Aviation",
   "about": "1800 symbols/s PSK in 3 kHz channels, from a handful of ground stations and the aircraft that answer them.",
-  "ranges_hz": [[8975000, 8980000], [10080000, 10084000], [11182000, 11187000], [11382000, 11387000], [13274000, 13279000], [17917000, 17922000]],
+  "ranges_hz": [[8820000, 8980000], [10080000, 10084000], [11182000, 11187000], [11382000, 11387000], [13274000, 13279000], [17917000, 17922000]],
   "width_hz": [2000.0, 3000.0],
   "modulation": "PSK",
   "symbol_rate": [1800],

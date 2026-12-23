@@ -148,7 +148,7 @@ impl Framer {
     }
 }
 
-struct Rtty {
+pub(crate) struct Rtty {
     settings: Settings,
     front: Front,
     tuner: Tuner,
@@ -160,7 +160,7 @@ struct Rtty {
 }
 
 impl Rtty {
-    fn new(settings: Settings, input_rate: f64) -> Self {
+    pub(crate) fn new(settings: Settings, input_rate: f64) -> Self {
         let front = Front::new(input_rate, 8_000.0);
         let rate = front.rate;
         let shifts = settings.shift.map_or(SHIFTS.to_vec(), |s| vec![s]);

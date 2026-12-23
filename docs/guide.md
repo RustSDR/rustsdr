@@ -660,6 +660,15 @@ HFDL (no ADS-B from them) are listed under the others as *ACARS only*; hovering 
 messages. *Coverage heat map* shades where positions came from this session, which shows how far
 your antenna hears in each direction.
 
+In the USA small aircraft use UAT on 978 MHz instead: Decode › *UAT aircraft (978 MHz, USA)* puts
+them on the same map and list, together with the traffic ground stations relay (TIS-B, ADS-R).
+
+### Skimmer (CW and RTTY)
+
+Decode › *Skimmer* decodes every Morse or RTTY station in a band segment at once and lists each
+callsign with its frequency, like a Reverse Beacon Network skimmer. The CW and RTTY presets pick
+the mode and a channel wide enough for the whole segment.
+
 ### Drones (Remote ID)
 
 Decode › *Drones (Remote ID)* lists drones that broadcast Remote ID (ASTM F3411 / EN 4709-002):

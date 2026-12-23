@@ -9,7 +9,9 @@
 //! also emits an `aircraft` event (the ADS-B tracker's shape) so the plane shows on the map.
 //! The `hfdl` channel (mode "hfdl") decodes HF Data Link on the dial frequency (USB): ACARS
 //! messages as `acars` events with `source` "hfdl", the rest as `hfdl` events {type, gs_id,
-//! text, icao?, flight?, lat?, lon?}.
+//! text, icao?, flight?, lat?, lon?}. Setting `channels_hz` (dial offsets from the channel centre)
+//! decodes several HFDL frequencies of one wide capture at once, as dumphfdl does; each event then
+//! carries the `channel_hz` it came from.
 // shortcut: other position formats in message text (they differ per label and airline) are not read; add parsers for common position-report labels when the map wants them.
 
 pub mod aero;
@@ -41,18 +43,31 @@ const PARTIAL_S: f64 = 60.0;
 pub struct Settings {
     /// "acars", "vdl2", "aero600" or "aero1200".
     pub mode: String,
+    /// HFDL: the dial frequencies to decode, as offsets (Hz) from the channel centre; empty for
+    /// the centre alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub channels_hz: Vec<f64>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { mode: "acars".into() }
+        Self { mode: "acars".into(), channels_hz: Vec::new() }
     }
+}
+
+/// One HFDL frequency of the capture: mixed to 0 Hz, then the burst receiver and PDU parser.
+struct HfdlChan {
+    offset: f64,
+    nco: sdr_dsp::Nco,
+    buf: Vec<Complex32>,
+    rx: hfdl::Receiver,
+    parser: hfdl_pdu::Parser,
 }
 
 enum Rx {
     Acars(msk::Receiver),
     Vdl2(vdl2::Receiver),
-    Hfdl(Box<(hfdl::Receiver, hfdl_pdu::Parser)>),
+    Hfdl(Vec<HfdlChan>),
     Aero(Box<aero::Receiver>),
 }
 
@@ -60,7 +75,13 @@ fn receiver(s: &Settings, rate: f64) -> Result<Rx> {
     match s.mode.as_str() {
         "acars" => Ok(Rx::Acars(msk::Receiver::new(rate))),
         "vdl2" => Ok(Rx::Vdl2(vdl2::Receiver::new(rate))),
-        "hfdl" => Ok(Rx::Hfdl(Box::new((hfdl::Receiver::new(rate), hfdl_pdu::Parser::default())))),
+        "hfdl" => {
+            if s.channels_hz.iter().any(|f| f.abs() > rate / 2.0) {
+                return Err(Error::InvalidArgument(format!("an HFDL channel is outside the {:.0} kHz capture", rate / 1e3)));
+            }
+            let offsets = if s.channels_hz.is_empty() { vec![0.0] } else { s.channels_hz.clone() };
+            Ok(Rx::Hfdl(offsets.into_iter().map(|offset| HfdlChan { offset, nco: sdr_dsp::Nco::new(offset, rate), buf: Vec::new(), rx: hfdl::Receiver::new(rate), parser: hfdl_pdu::Parser::default() }).collect()))
+        }
         "aero600" => Ok(Rx::Aero(Box::new(aero::Receiver::new(rate, 600.0)))),
         "aero1200" => Ok(Rx::Aero(Box::new(aero::Receiver::new(rate, 1200.0)))),
         m => Err(Error::InvalidArgument(format!("unknown mode {m}: acars, vdl2, hfdl, aero600 or aero1200"))),
@@ -88,8 +109,9 @@ impl RxChannelPlugin for HfdlPlugin {
         ChannelDescriptor { id: "hfdl", name: "HFDL", min_sample_rate: 12_000.0 }
     }
 
-    fn create(&self, _settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
-        Channel::boxed(Settings { mode: "hfdl".into() }, input_rate)
+    fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
+        let s: Settings = serde_json::from_value(settings).unwrap_or_default();
+        Channel::boxed(Settings { mode: "hfdl".into(), channels_hz: s.channels_hz }, input_rate)
     }
 }
 
@@ -156,22 +178,33 @@ impl RxChannel for Channel {
         match &mut self.rx {
             Rx::Acars(rx) => rx.process(iq, &mut self.blocks),
             Rx::Vdl2(rx) => rx.process(iq, &mut self.bursts),
-            Rx::Hfdl(h) => {
-                let (rx, parser) = &mut **h;
+            Rx::Hfdl(chans) => {
+                let many = !self.settings.channels_hz.is_empty();
                 let mut outs = Vec::new();
-                for b in rx.process(iq) {
-                    outs.extend(parser.parse(&b.payload, b.bps, self.secs).into_iter().map(|o| (b.freq_hz, o)));
+                for c in chans.iter_mut() {
+                    c.buf.clear();
+                    c.buf.extend_from_slice(iq);
+                    c.nco.mix(&mut c.buf);
+                    for b in c.rx.process(&c.buf) {
+                        outs.extend(c.parser.parse(&b.payload, b.bps, self.secs).into_iter().map(|o| (b.freq_hz, c.offset, o)));
+                    }
                 }
-                for (freq, o) in outs {
+                for (freq, channel, o) in outs {
+                    let tag = |mut p: Value| {
+                        if many {
+                            p["channel_hz"] = channel.into();
+                        }
+                        p
+                    };
                     match o {
                         hfdl_pdu::Out::Event(mut p) => {
                             p["freq_hz"] = freq.into();
-                            out.events.push(PluginEvent { source: 0, kind: "hfdl".into(), payload: p });
+                            out.events.push(PluginEvent { source: 0, kind: "hfdl".into(), payload: tag(p) });
                         }
                         // The LPDU check already vouches for the block; its BCS is checked too.
                         hfdl_pdu::Out::Acars(block, link) => {
                             if let Some((m, ok)) = message::decode(&block) {
-                                self.emit(m, ok, "hfdl", freq, link, out);
+                                self.emit(m, ok, "hfdl", freq, tag(link), out);
                             }
                         }
                     }
@@ -226,7 +259,7 @@ impl RxChannel for Channel {
 
     fn set_settings(&mut self, settings: Value) -> Result<()> {
         let s: Settings = serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))?;
-        if s.mode != self.settings.mode {
+        if s.mode != self.settings.mode || s.channels_hz != self.settings.channels_hz {
             self.rx = receiver(&s, self.rate)?;
         }
         self.settings = s;
@@ -434,6 +467,36 @@ mod tests {
             }
             assert!((ev[0].1["freq_hz"].as_f64().unwrap() - offset).abs() < 3.0, "{s:?}: {}", ev[0].1);
         }
+    }
+
+    /// Three ground stations 25 kHz apart in one 96 kHz capture decode at once, each tagged with
+    /// its frequency; a channel outside the capture is refused.
+    #[test]
+    fn hfdl_several_frequencies_at_once() {
+        use hfdl_pdu::build;
+        let rate = 96_000.0;
+        let s = &hfdl::SETTINGS[0];
+        let offsets = [-25_000.0, 0.0, 25_000.0];
+        let mut iq = vec![Complex32::default(); (4.0 * rate) as usize];
+        for (k, &f) in offsets.iter().enumerate() {
+            let mut b = hfdl_iq(&build::squitter(k as u8 + 1, 7, 52), s, rate, 0.0, 0.0);
+            sdr_dsp::Nco::new(-f, rate).mix(&mut b);
+            for (i, x) in b.into_iter().enumerate() {
+                iq[i + k * 5_000] += x;
+            }
+        }
+        let mut g = noise(77);
+        iq.iter_mut().for_each(|x| *x += Complex32::new(g() * 0.5, g() * 0.5));
+        let mut ch = HfdlPlugin.create(json!({ "channels_hz": offsets }), rate).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(4096) {
+            ch.process(c, &mut out);
+        }
+        let mut got: Vec<(u64, f64)> = out.events.iter().filter(|e| e.kind == "hfdl").map(|e| (e.payload["gs_id"].as_u64().unwrap(), e.payload["channel_hz"].as_f64().unwrap())).collect();
+        got.sort_by_key(|g| g.0);
+        assert_eq!(got, vec![(1, -25_000.0), (2, 0.0), (3, 25_000.0)]);
+        assert_eq!(ch.settings()["channels_hz"], json!(offsets));
+        assert!(HfdlPlugin.create(json!({ "channels_hz": [60_000.0] }), rate).is_err());
     }
 
     /// An off-air capture: `RUSTSDR_HFDL_WAV=path cargo test -p sdr-ch-acars real_hfdl_recording

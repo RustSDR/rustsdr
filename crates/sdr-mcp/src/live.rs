@@ -20,6 +20,7 @@ const NOT_LOGGED: &[&str] = &[
     "wxsat_status",
     "drm_status",
     "adsb",
+    "uat_status",
     "analysis",
     "gsm_block",
     "mpx",

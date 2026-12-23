@@ -5,6 +5,8 @@
 //! - `navtex` {station, type, type_name, number, text, complete}: 100 Bd, 170 Hz.
 //! - `dsc` {format, category, from_mmsi, to, nature, lat, lon, text, ecc_ok}: VHF channel 70
 //!   (FM, 1200 Bd, 1300/2100 Hz) or MF/HF (100 Bd, 170 Hz).
+//! - `skimmer` {mode, freq_hz, call, ...}: every CW or RTTY signal in the channel at once (see
+//!   [`skimmer`]).
 //!
 //! The shortwave modes demodulate SSB themselves from the channel's IQ and look for the tone pair
 //! anywhere within ±3 kHz, so both a USB dial frequency (tones at 1–2.5 kHz) and tuning onto the
@@ -14,6 +16,7 @@ pub mod code;
 pub mod dsc;
 pub mod navtex;
 pub mod rtty;
+pub mod skimmer;
 pub mod synth;
 
 use num_complex::{Complex32, Complex64};
@@ -26,6 +29,7 @@ pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(rtty::RttyPlugin);
     reg.add_rx_channel(navtex::NavtexPlugin);
     reg.add_rx_channel(dsc::DscPlugin);
+    reg.add_rx_channel(skimmer::SkimmerPlugin);
 }
 
 /// Decimates the channel IQ by an integer factor to about `target` S/s.

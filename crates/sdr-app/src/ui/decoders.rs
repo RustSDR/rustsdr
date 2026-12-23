@@ -163,6 +163,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 3_200.0,
     },
     DecoderDef {
+        id: "skimmer",
+        title: "Skimmer (every CW or RTTY station at once)",
+        what: "Lists who is on the air across a whole band segment: every Morse (CW) or RTTY signal in the channel is decoded at once, and each station's callsign appears with its frequency and speed as soon as it sends it after DE or twice. Like the skimmers behind the Reverse Beacon Network, but on your own receiver. Pick CW or RTTY with the preset. Needs shortwave reception (an RTL-SDR in direct-sampling mode or with an upconverter) and an HF antenna.",
+        mode: Mode::Usb,
+        bandwidth_hz: 40_000.0,
+    },
+    DecoderDef {
         id: "timesig",
         title: "Time signals (DCF77, MSF, TDF, WWVB)",
         what: "The longwave stations that set radio-controlled clocks: DCF77 (Germany, 77.5 kHz), MSF (UK, 60 kHz), TDF (France, 162 kHz) and WWVB (USA, 60 kHz). Each minute shows the date, time and time zone the station sends, and notes such as a coming change to summer time. The station is found from the signal by itself. Tune exactly to the carrier. Needs longwave reception: an RTL-SDR in direct-sampling mode or with an upconverter, and a long wire or a loop; best at night.",
@@ -247,6 +254,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 3_200.0,
     },
     DecoderDef {
+        id: "uat",
+        title: "UAT aircraft (978 MHz, USA)",
+        what: "Light aircraft in the USA below 18,000 ft send their position on 978 MHz (UAT) instead of, or as well as, 1090 MHz, and ground stations relay the traffic around them (TIS-B, ADS-R). They appear on the map and in the aircraft list with callsign, altitude, speed and track, next to the 1090 MHz ones. Needs at least 2 MS/s; an antenna made for 1090 MHz works. There is no UAT in Europe. Weather from the ground stations (FIS-B) is not decoded.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 1_300_000.0,
+    },
+    DecoderDef {
         id: "navtex",
         title: "NAVTEX (ship warnings)",
         what: "Navigational and weather warnings that coast stations broadcast to ships as text, listed by station and type (navigational warning, weather, search and rescue…). Each station sends in fixed time slots every 4 hours. Needs reception below 30 MHz (direct sampling or an upconverter) and a long-wire antenna; at night 0.518 MHz carries hundreds of kilometres.",
@@ -277,14 +291,14 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "pager",
         title: "Pagers (POCSAG / FLEX)",
-        what: "Pager messages: numeric pages, text pages and tone alerts. POCSAG at 512, 1200 and 2400 baud and FLEX at 1600, 3200 and 6400 bit/s, all found automatically. Pagers still carry fire-brigade alerts, hospital calls and the radio amateur DAPNET network. Each message shows the pager address (capcode). FLEX decoding is new and not yet checked against a real network.",
+        what: "Pager messages: numeric pages, text pages and tone alerts. POCSAG at 512, 1200 and 2400 baud, FLEX at 1600, 3200 and 6400 bit/s and the older GSC (Golay) pagers at 600 baud, all found automatically. Pagers still carry fire-brigade alerts, hospital calls and the radio amateur DAPNET network. Each message shows the pager address (capcode). FLEX decoding is new and not yet checked against a real network.",
         mode: Mode::Nfm,
         bandwidth_hz: 12_500.0,
     },
     DecoderDef {
         id: "tones",
         title: "DTMF & selective call",
-        what: "Tone signalling on FM channels: DTMF key strings (repeater and link control, phone patches), 5-tone selective calls (CCIR, ZVEI, EEA, EIA, found automatically) that groups, fire brigades and taxi fleets use to call one radio, the short data bursts (MDC1200, FleetSync) that name the radio at the start or end of a call, with emergency and status, two-tone fire and EMS pages (Motorola Quick Call II, Plectron) with their pager codes, and SELCAL calls to aircraft on HF (USB).",
+        what: "Tone signalling on FM channels: DTMF key strings (repeater and link control, phone patches), 5-tone selective calls (CCIR, ZVEI, EEA, EIA, found automatically) that groups, fire brigades and taxi fleets use to call one radio, the short data bursts (MDC1200, FleetSync) that name the radio at the start or end of a call, with emergency and status, two-tone fire and EMS pages (Motorola Quick Call II, Plectron) with their pager codes, and SELCAL calls to aircraft on HF (USB), and the end-of-train boxes of North American, Indian and Australian freight trains (brake pressure, motion, marker light).",
         mode: Mode::Nfm,
         bandwidth_hz: 12_500.0,
     },
@@ -1204,6 +1218,14 @@ impl App {
         if kind == "digital" {
             self.scan_heard(&p);
         }
+        // HFDL on several frequencies at once: which one, in kHz.
+        if let (Some(ch), Some(dial)) = (p["channel_hz"].as_f64(), self.decoder_dial()) {
+            p["khz"] = json!(((dial + ch) / 1e3).round());
+        }
+        // A skimmer spot's frequency to 0.1 kHz.
+        if let (Some(f), Some(dial), "skimmer") = (p["freq_hz"].as_f64(), self.decoder_dial(), kind) {
+            p["khz"] = json!(((dial + f) / 100.0).round() / 10.0);
+        }
         if matches!(kind, "wmbus" | "zwave") {
             self.keys_heard(kind, &p);
         }
@@ -1581,10 +1603,15 @@ impl App {
                 st.log.push_front((now, line, p));
             }
             "pager" => {
+                // A GSC address is seven digits, leading zeros included.
+                let address = match (p["protocol"].as_str(), p["address"].as_u64().unwrap_or(0)) {
+                    (Some("GSC"), a) => format!("{a:07}"),
+                    (_, a) => a.to_string(),
+                };
                 let line = format!(
                     "{:<6} {:>8}  {:<7}  {}",
                     p["protocol"].as_str().unwrap_or(""),
-                    p["address"].as_u64().unwrap_or(0),
+                    address,
                     p["kind"].as_str().unwrap_or(""),
                     p["text"]
                         .as_str()
@@ -1613,8 +1640,9 @@ impl App {
             }
             "acars" => {
                 let line = format!(
-                    "{:<5} {:<8} {:<7} {:<2} {}{}",
+                    "{:<5} {}{:<8} {:<7} {:<2} {}{}",
                     p["source"].as_str().unwrap_or("").to_uppercase(),
+                    p["khz"].as_f64().map_or(String::new(), |k| format!("{k:.0} kHz  ")),
                     p["reg"].as_str().unwrap_or(""),
                     p["flight"].as_str().unwrap_or(""),
                     p["label"].as_str().unwrap_or(""),
@@ -1649,7 +1677,18 @@ impl App {
                     let id = g["gs_id"].as_u64().unwrap_or(0);
                     put(format!("hfdl gs {id}"), format!("HFDL ground station {id}"), g["lat"].as_f64(), g["lon"].as_f64(), "");
                 }
-                let line = format!("HFDL  GS {gs:<3} {}", text);
+                let khz = p["khz"].as_f64().map_or(String::new(), |k| format!("{k:.0} kHz  "));
+                let line = format!("HFDL  {khz}GS {gs:<3} {}", text);
+                st.log.push_front((now, line, p));
+            }
+            "uat" => {
+                let line = format!(
+                    "{:<5} {:<7} {:<8} {}",
+                    p["source"].as_str().unwrap_or("UAT"),
+                    p["icao"].as_str().unwrap_or(""),
+                    p["callsign"].as_str().unwrap_or(""),
+                    p["altitude_ft"].as_i64().map_or(String::new(), |a| format!("{a} ft"))
+                );
                 st.log.push_front((now, line, p));
             }
             "rtty" => {
@@ -1794,6 +1833,29 @@ impl App {
                 if p["ptt"].is_string() {
                     line += &format!(" ({})", s("ptt"));
                 }
+                st.log.push_front((now, line, p));
+            }
+            "skimmer" => {
+                let speed = p["wpm"].as_f64().map_or_else(|| format!("{} Bd", p["baud"].as_f64().unwrap_or(0.0)), |w| format!("{w} wpm"));
+                let line = format!(
+                    "{:<4} {:>9}  {:<10} {:<8} {}",
+                    p["mode"].as_str().unwrap_or(""),
+                    p["khz"].as_f64().map_or_else(|| format!("{:+.0} Hz", p["freq_hz"].as_f64().unwrap_or(0.0)), |k| format!("{k:.1} kHz")),
+                    p["call"].as_str().unwrap_or(""),
+                    speed,
+                    p["text"].as_str().unwrap_or("")
+                );
+                st.log.push_front((now, line, p));
+            }
+            "eot" => {
+                let line = format!(
+                    "EOT unit {}  {} psi  {}  marker light {}  battery {}",
+                    p["unit"].as_u64().unwrap_or(0),
+                    p["pressure_psi"].as_u64().unwrap_or(0),
+                    if p["motion"] == true { "moving" } else { "standing" },
+                    if p["marker_light"] == true { "on" } else { "off" },
+                    p["battery"].as_str().unwrap_or("")
+                );
                 st.log.push_front((now, line, p));
             }
             "digital" => {
@@ -2556,7 +2618,7 @@ impl App {
             {
                 (self.show_aircraft, self.map_sats) = (true, true);
             }
-            if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc" | "sarsat" | "iridium" | "hfdl")
+            if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc" | "sarsat" | "iridium" | "hfdl" | "uat")
                 && ui
                     .button("Show on the map")
                     .on_hover_text("Open the map with every station that sent its position")
@@ -3058,6 +3120,8 @@ impl App {
                         "Listening… airliners send messages every few minutes, more around airports; an aero satellite channel sends every few seconds. Columns: system, registration, flight, label (message type), text."
                     } else if id == "hfdl" {
                         "Listening… each ground station sends a squitter every 32 s on its frequencies in use; aircraft answer in short bursts. Try 8977, 11184 or 13276 kHz in the evening. Columns: system, registration, flight, label, text; or the ground station and what happened."
+                    } else if id == "uat" {
+                        "Listening… aircraft send about once a second. Each one is listed here when first heard; all of them are on the map and in the aircraft list. Columns: system (UAT, or TIS-B and ADS-R for relayed traffic), address, callsign, altitude."
                     } else if id == "timesig" {
                         "Listening… a time appears once a whole minute has been heard, so allow up to two minutes. The waterfall should show one steady carrier on the centre line."
                     } else if id == "tones" {
@@ -3755,6 +3819,8 @@ mod tests {
             ("homeauto", "868.30 MHz · MAX!, Homematic, KNX-RF"),
             ("homeauto", "868.95 MHz · ELV PCA 301"),
             ("homeauto", "868.32 MHz · tado° V3+"),
+            // The demo's end-of-train device is on 457.9375 MHz.
+            ("tones", "End-of-train (New Zealand) · 450.2625 MHz"),
         ];
         let signals = sdr_dev_demo::signals();
         let missing: Vec<String> = super::DECODERS

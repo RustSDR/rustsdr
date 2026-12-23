@@ -39,6 +39,7 @@ const GROUPS: &[&str] = &[
 const DOCS: &[(&str, &str)] = &[
     ("acars", include_str!("../../../../docs/decoders/acars.md")),
     ("hfdl", include_str!("../../../../docs/decoders/hfdl.md")),
+    ("uat", include_str!("../../../../docs/decoders/uat.md")),
     ("activity", include_str!("../../../../docs/decoders/activity.md")),
     ("adsb", include_str!("../../../../docs/decoders/adsb.md")),
     ("ais", include_str!("../../../../docs/decoders/ais.md")),
@@ -69,6 +70,7 @@ const DOCS: &[(&str, &str)] = &[
     ("remote_id", include_str!("../../../../docs/decoders/remote_id.md")),
     ("psk", include_str!("../../../../docs/decoders/psk.md")),
     ("rtty", include_str!("../../../../docs/decoders/rtty.md")),
+    ("skimmer", include_str!("../../../../docs/decoders/skimmer.md")),
     ("sonde", include_str!("../../../../docs/decoders/sonde.md")),
     ("sarsat", include_str!("../../../../docs/decoders/sarsat.md")),
     ("iridium", include_str!("../../../../docs/decoders/iridium.md")),
@@ -165,9 +167,9 @@ impl Card {
 
     pub(crate) fn group(self) -> &'static str {
         match self.key() {
-            "adsb" | "acars" | "hfdl" | "vor" => "Aviation",
+            "adsb" | "uat" | "acars" | "hfdl" | "vor" => "Aviation",
             "ais" | "navtex" | "dsc" | "stdc" | "sarsat" => "Marine",
-            "aprs" | "ft8" | "wspr" | "js8" | "rtty" | "psk" | "cw" | "sstv" => "Amateur radio",
+            "aprs" | "ft8" | "wspr" | "js8" | "rtty" | "psk" | "skimmer" | "cw" | "sstv" => "Amateur radio",
             "digital" | "tetra" | "dect" => "Digital voice",
             "dab" | "dvbt" | "drm" | "atv" | "timesig" => "Broadcast and TV",
             "ism" | "zwave" | "wmbus" | "zigbee" | "ble_adv" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "lora" => "Smart home, meters and mesh radio",

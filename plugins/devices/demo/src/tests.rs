@@ -178,6 +178,32 @@ fn pager_pages() {
         "{ev:?}"
     );
     assert!(p.iter().any(|p| p["text"] == "5551234"), "{ev:?}");
+    // The fourth is GSC: a data page and a tone-only page in one batch.
+    let settings = serde_json::json!({"show_tone_only": true});
+    let ev = decode(sdr_ch_pager::register, "pager", settings, rate, &tuned(439.9875e6, rate, 33.0, 6.0));
+    let p = of_kind(&ev, "pager");
+    assert!(p.iter().any(|p| p["protocol"] == "GSC" && p["address"] == 1_234_565 && p["text"] == "RUSTSDR DEMO: GSC PAGING"), "{ev:?}");
+    assert!(p.iter().any(|p| p["protocol"] == "GSC" && p["address"] == 1_234_669 && p["kind"] == "tone"), "{ev:?}");
+}
+
+#[test]
+fn end_of_train() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_tones::register, "tones", Value::Null, rate, &tuned(457.9375e6, rate, 0.0, 2.0));
+    let p = of_kind(&ev, "eot");
+    assert!(p.iter().any(|p| p["unit"] == 41_273 && p["pressure_psi"] == 90 && p["motion"] == true), "{ev:?}");
+}
+
+#[test]
+fn skimmers() {
+    let rate = 250e3;
+    let calls = |ev: &[Value]| of_kind(ev, "skimmer").iter().map(|p| p["call"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+    let ev = decode(sdr_ch_fsk::register, "skimmer", Value::Null, rate, &tuned(7.02e6, rate, 0.0, 16.0));
+    let got = calls(&ev);
+    assert!(["OZ1RST", "DL5ABC", "SM5AAA"].iter().all(|c| got.iter().any(|g| g == c)), "{got:?}");
+    let ev = decode(sdr_ch_fsk::register, "skimmer", serde_json::json!({"mode": "rtty"}), rate, &tuned(14.085e6, rate, 0.0, 14.0));
+    let got = calls(&ev);
+    assert!(["OZ1RST", "W1AW"].iter().all(|c| got.iter().any(|g| g == c)), "{got:?}");
 }
 
 #[test]
@@ -369,6 +395,18 @@ fn hfdl_on_8977_khz() {
     assert_eq!(kinds, ["squitter", "performance"], "{ev:?}");
     let acars = of_kind(&ev, "acars");
     assert_eq!((acars[0]["source"].as_str(), acars[0]["flight"].as_str()), (Some("hfdl"), Some("FR42KD")), "{ev:?}");
+}
+
+/// The HFDL card's "all at once" band: one capture at 8901 kHz decodes Reykjavik on 8977 and
+/// Shannon on 8942 kHz together.
+#[test]
+fn hfdl_8_mhz_band_at_once() {
+    let rate = 250e3;
+    let settings = serde_json::json!({ "channels_hz": [41_000.0, 76_000.0, -76_000.0] });
+    let ev = decode(sdr_ch_acars::register, "hfdl", settings, rate, &tuned(8.901e6, rate, 0.0, 12.0));
+    let mut heard: Vec<_> = of_kind(&ev, "hfdl").iter().filter(|p| p["type"] == "squitter").map(|p| (p["gs_id"].as_u64().unwrap(), p["channel_hz"].as_f64().unwrap())).collect();
+    heard.sort_by_key(|h| h.0);
+    assert_eq!(heard, [(3, 76_000.0), (7, 41_000.0)], "{ev:?}");
 }
 
 /// The NAVTEX and DSC cards' presets: 518 kHz tuned USB 1.7 kHz below, and VHF channel 70.
@@ -653,6 +691,17 @@ fn adsb_aircraft() {
     for icao in ["47A1B2", "3C6589", "4CA7B5"] {
         assert!(a.iter().any(|a| a["icao"] == icao), "{icao}");
     }
+}
+
+#[test]
+fn uat_aircraft() {
+    let rate = 2.4e6;
+    let ev = decode(sdr_ch_adsb::register, "uat", Value::Null, rate, &tuned(978e6, rate, 0.0, 2.5));
+    let a = of_kind(&ev, "aircraft");
+    let n = a.iter().rev().find(|a| a["icao"] == "A1B2C3").expect("N978RS");
+    assert_eq!(n["callsign"], "N978RS", "{n}");
+    assert!((n["lat"].as_f64().unwrap() - 55.70).abs() < 0.05 && n["altitude_ft"] == 4_500, "{n}");
+    assert!(a.iter().any(|a| a["icao"] == "A4D5E6"));
 }
 
 #[test]

@@ -1,0 +1,30 @@
+# UAT aircraft (978 MHz)
+
+In the USA many small aircraft send their position on 978 MHz instead of 1090 MHz. RustSDR decodes it and puts these aircraft on the same map as the 1090 MHz ones.
+
+## What it is
+
+UAT (Universal Access Transceiver) is the second ADS-B link of the USA, for aircraft that stay below 18,000 ft. Once a second an aircraft sends a short burst at about 1 Mbit/s with its address, position, altitude and velocity, and now and then its callsign or squawk, emergency state and the autopilot settings. Each burst carries error correction (Reed-Solomon), so a few damaged bytes are repaired. Ground stations also relay the traffic the aircraft cannot hear itself: *TIS-B* (from radar) and *ADS-R* (from the 1090 MHz link).
+
+## Where and when to hear it
+
+Only in the USA: there is no UAT in Europe. Light aircraft near airports, flight schools and helicopters send it all day; relayed traffic comes from the ground stations wherever there is coverage.
+
+## What you need
+
+- **An RTL-SDR or a HackRF** at 2 MS/s or more.
+- **An antenna for 978–1090 MHz.** A 1090 MHz ADS-B antenna works almost as well on 978 MHz. Height and a free view of the sky matter more than anything else.
+
+## What you will see in RustSDR
+
+The page lists each aircraft when it is first heard: UAT (or TIS-B and ADS-R for relayed traffic), its address, callsign and altitude. Every aircraft goes on the 🗺 Map with the 1090 MHz traffic, with callsign, altitude, speed, track, climb rate, squawk and any emergency. An aircraft heard on both links is one entry. A relayed aircraft without an ICAO address has a `~` before its number. The demo radio has two aircraft on 978 MHz.
+
+Not decoded: the weather and flight information the ground stations send (FIS-B).
+
+## Nothing decodes?
+
+- Check that the radio runs at 2 MS/s or more.
+- Try more gain: UAT aircraft are small and often far away.
+- Outside the USA there is nothing to hear.
+
+The decoder is ported from FlightAware's dump978 (BSD-2-Clause).

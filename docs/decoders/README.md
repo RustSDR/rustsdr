@@ -8,7 +8,8 @@ Every decoder's list shows when each message came, as your local clock time. "Sa
 
 - [Aircraft map (ADS-B)](adsb.md): airliners' positions, height and speed on 1090 MHz.
 - [ACARS & VDL2](acars.md): text messages between airliners and their airlines, also by Inmarsat satellite.
-- [HFDL](hfdl.md): aircraft messages and positions on shortwave.
+- [UAT aircraft (978 MHz)](uat.md): small aircraft in the USA on their own ADS-B link, on the same map.
+- [HFDL](hfdl.md): aircraft messages and positions on shortwave, one frequency or a whole band at once.
 - [VOR & ILS](vor.md): the radial you are on from a VOR beacon, and how far off an ILS approach course you are, with the station's Morse ident.
 
 ## Marine
@@ -27,6 +28,7 @@ Every decoder's list shows when each message came, as your local clock time. "Sa
 - [JS8 chat](js8.md): keyboard chat on shortwave.
 - [RTTY](rtty.md): radioteletype from amateurs and the German weather service.
 - [PSK31](psk.md): keyboard chat between radio amateurs, every signal in the passband at once.
+- [Skimmer](skimmer.md): every CW or RTTY station in a band segment at once, by callsign and frequency.
 - [Morse code (CW)](cw.md): Morse to text.
 - [Pictures (SSTV, weather fax)](sstv.md): slow-scan TV and radiofax.
 
@@ -66,8 +68,8 @@ Every decoder's list shows when each message came, as your local clock time. "Sa
 
 ## Pagers and tones
 
-- [Pagers (POCSAG / FLEX)](pager.md): pager messages.
-- [DTMF & selective call](tones.md): tone signalling on FM channels.
+- [Pagers (POCSAG / FLEX)](pager.md): pager messages, also GSC (Golay) at 600 baud.
+- [DTMF & selective call](tones.md): tone signalling on FM channels, also end-of-train telemetry from freight trains.
 
 ## Drones
 

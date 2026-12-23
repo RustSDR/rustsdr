@@ -14,6 +14,8 @@ Tone signalling is a way to send digits over a voice radio channel, and RustSDR 
 
 **MDC1200** (Motorola) and **FleetSync** (Kenwood) are short data bursts, a fast warble of two tones (1200 and 1800 Hz) at the start or end of a call. They send the ID of the radio that is talking, and also emergency alarms, status numbers, call alerts and radio checks. Dispatchers use them to see who is calling.
 
+**End-of-train (EOT)** devices hang on the last wagon of freight trains in North America, India, Australia and New Zealand, where there is no guard's van. From time to time, and when something changes, the box sends the locomotive the brake-pipe pressure at the rear, whether the rear is moving, and the state of its marker light and battery, in the same kind of 1200 baud burst.
+
 ## Where and when to hear it
 
 Tone signalling appears on many FM channels:
@@ -22,6 +24,8 @@ Tone signalling appears on many FM channels:
 - **2 m, 145.500 MHz:** the amateur FM calling channel. DTMF is common on repeater inputs and outputs nearby.
 
 - **Aviation HF, 8.891, 5.598 and 13.306 MHz (USB):** Shanwick and Gander calling airliners over the North Atlantic with SELCAL. These presets tune USB and tell the decoder to listen to USB audio.
+
+- **End-of-train, 457.9375 MHz** (North America and India), **450.2625 MHz** (New Zealand) and **477.7 MHz** (Australia): near a freight line you hear a burst each time a train passes, and now and then from trains standing nearby.
 
 You will also find tones on business radio channels and amateur repeaters. MDC1200 and FleetSync are used on business, security, transport and public-safety FM channels (VHF 136–174 MHz and UHF 400–470 MHz). Activity depends a lot on where you are and the time of day.
 
@@ -37,6 +41,8 @@ You will also find tones on business radio channels and amateur repeaters. MDC12
 DTMF key strings appear once the keys stop for a second, for example `*123#`. Selective calls appear with the tone standard it found (CCIR, ZVEI1/2/3, EEA, EIA and others) and the code, usually five digits. Each line also shows how far from the channel centre the signal was.
 
 MDC1200 lines show the unit ID (four hex digits) and what the burst means: PTT ID at the start or end of a call, emergency, status with its number, call alert with the calling unit, radio check. Unknown bursts show their op and argument bytes. FleetSync lines show the version (I or II), the sender and receiver as fleet-unit (for example `107-1772`, "All" for everyone), and the type: ANI (the talking radio's ID, at key-up and key-down), status with its number, message or acknowledgement. Bursts are checked before they are shown. FleetSync at 2400 baud and FleetSync text messages are not decoded.
+
+End-of-train lines show the unit number of the box, the brake pressure in psi, whether the rear of the train is moving, the marker light and the battery. Bursts that fail their check are not shown. The decoder is ported from SDRangel's; it has not been checked on a real recording yet.
 
 SELCAL calls appear as `SELCAL    JM-AS`: both pairs must last 0.6-1.4 s, use valid letters and no letter twice, and follow each other within 0.5 s.
 
@@ -68,3 +74,5 @@ Tone codes on amateur and PMR446 channels are open. Codes on business, taxi or e
 - [Signal Identification Wiki: ZVEI Selcall](https://www.sigidwiki.com/wiki/ZVEI_Selcall)
 - [Signal Identification Wiki: MDC-1200](https://www.sigidwiki.com/wiki/MDC-1200)
 - [Signal Identification Wiki: FleetSync](https://www.sigidwiki.com/wiki/FleetSync)
+- [Wikipedia: End-of-train device](https://en.wikipedia.org/wiki/End-of-train_device)
+- [SDRangel End-of-Train demodulator](https://github.com/f4exb/sdrangel/tree/master/plugins/channelrx/demodendoftrain): the decoder RustSDR's is ported from.

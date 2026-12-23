@@ -582,6 +582,49 @@
   ]
  },
  {
+  "decoder": "skimmer",
+  "bands": [
+   {
+    "label": "CW · 40 m, 7.000–7.040 MHz",
+    "hz": 7020000,
+    "about": "The CW end of 40 m: every Morse station at once, evenings across Europe",
+    "mode": "Usb",
+    "bandwidth_hz": 40000,
+    "sample_rate_hz": 48000
+   },
+   {
+    "label": "CW · 20 m, 14.000–14.060 MHz",
+    "hz": 14030000,
+    "about": "The CW end of 20 m, daytime worldwide; packed in contests",
+    "mode": "Usb",
+    "bandwidth_hz": 60000,
+    "sample_rate_hz": 96000
+   },
+   {
+    "label": "RTTY · 20 m, 14.075–14.095 MHz",
+    "hz": 14085000,
+    "about": "Every RTTY station on 20 m at once; busy in contests at weekends",
+    "mode": "Usb",
+    "bandwidth_hz": 20000,
+    "sample_rate_hz": 48000,
+    "settings": {
+     "mode": "rtty"
+    }
+   },
+   {
+    "label": "RTTY · 40 m, 7.030–7.050 MHz",
+    "hz": 7040000,
+    "about": "Every RTTY station on 40 m at once, evenings",
+    "mode": "Usb",
+    "bandwidth_hz": 20000,
+    "sample_rate_hz": 48000,
+    "settings": {
+     "mode": "rtty"
+    }
+   }
+  ]
+ },
+ {
   "decoder": "psk",
   "bands": [
    {
@@ -1041,6 +1084,41 @@
     "label": "HFDL · 17919 kHz",
     "hz": 17919000,
     "about": "North America and the Pacific; daytime, high sun"
+   },
+   {
+    "label": "HFDL · 8 MHz band, all at once",
+    "hz": 8901000,
+    "about": "Every HFDL frequency from 8825 to 8977 kHz together, Shannon (8942) and Reykjavik (8977) among them; needs 192 kS/s",
+    "bandwidth_hz": 160000,
+    "sample_rate_hz": 192000,
+    "settings": {
+     "channels_hz": [
+      -76000,
+      -67000,
+      -58000,
+      -16000,
+      -15000,
+      -7000,
+      11000,
+      26000,
+      35000,
+      38000,
+      41000,
+      47000,
+      56000,
+      76000
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "decoder": "uat",
+  "bands": [
+   {
+    "label": "UAT · 978 MHz",
+    "hz": 978000000,
+    "about": "USA only: light aircraft below 18,000 ft, and the traffic ground stations relay"
    }
   ]
  },
@@ -1140,6 +1218,21 @@
     "settings": {
      "demod": "usb"
     }
+   },
+   {
+    "label": "End-of-train (North America, India) · 457.9375 MHz",
+    "hz": 457937500,
+    "about": "Freight trains: the box on the last wagon reports brake pressure, motion and its marker light"
+   },
+   {
+    "label": "End-of-train (New Zealand) · 450.2625 MHz",
+    "hz": 450262500,
+    "about": "Freight trains: brake pressure, motion and the marker light from the last wagon"
+   },
+   {
+    "label": "End-of-train (Australia) · 477.7 MHz",
+    "hz": 477700000,
+    "about": "Freight trains: brake pressure, motion and the marker light from the last wagon"
    }
   ]
  },

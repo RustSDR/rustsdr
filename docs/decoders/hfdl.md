@@ -1,6 +1,6 @@
 # HFDL (aircraft messages on shortwave)
 
-HFDL (HF Data Link) carries ACARS messages and position reports between airliners and a handful of ground stations on shortwave. RustSDR decodes one HFDL frequency at a time.
+HFDL (HF Data Link) carries ACARS messages and position reports between airliners and a handful of ground stations on shortwave. RustSDR decodes one HFDL frequency, or every HFDL frequency of a band at once.
 
 ## What it is
 
@@ -25,9 +25,9 @@ Lower frequencies work at night, higher ones in daytime, like the shortwave broa
 
 Each line is either an ACARS message (marked HFDL, with registration, flight, label and text, and the aircraft's ICAO address once it has logged on) or what the link itself did: a ground station's squitter with its frequencies in use, an aircraft logging on or off, or its performance or frequency report with flight and position. Aircraft that report a position and ground stations appear on the map. Ground stations are shown by their ID number; their positions and frequencies in kHz appear once the station has sent its system table on this frequency (until then frequencies are shown as their number in the station's list, like *#2*). The filter box shows only messages for one registration, flight or address. If ADS-B runs in another tab, the aircraft list on the map shows the latest messages for each plane.
 
-## Scan
+## Several frequencies at once
 
-Only one frequency is decoded at a time. Watching several HFDL frequencies at once is not done yet.
+The band *HFDL · 8 MHz band, all at once* listens to all fourteen HFDL frequencies from 8825 to 8977 kHz together, as dumphfdl does: the radio takes in 192 kHz around 8901 kHz and each frequency gets its own decoder. Every line then starts with the frequency it came from. Your own file of decoder bands can add other sets: a band's `channels_hz` lists the dial frequencies as offsets in Hz from the band's frequency. The radio must run at a sample rate wide enough to hold them all.
 
 ## Nothing decodes?
 
