@@ -53,6 +53,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
     ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more"),
     ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves"),
     ("flow", "🔀 Flowgraph", "Flowgraph: wire DSP blocks on a canvas and run them on a receiver"),
+    ("workbench", "🔧 Workbench", "Signal workbench: line up undecoded 433/868 MHz messages, decode their bits, name fields, find the checksum"),
     ("keys", "🔑 Keys", "Decryption keys for your own meters and devices"),
 ];
 
@@ -201,6 +202,7 @@ impl App {
             "fox" => self.fox.open = true,
             "schedule" => self.schedule.open = true,
             "flow" => self.flow.open = true,
+            "workbench" => self.workbench.open = true,
             "sweep" => self.open_sweep(),
             // On the measurement when there is one, else (desktop) the database.
             #[cfg(not(target_arch = "wasm32"))]

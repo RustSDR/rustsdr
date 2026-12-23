@@ -374,6 +374,7 @@ pub struct App {
     pub(crate) fox: crate::ui::fox::Fox,
     pub(crate) schedule: crate::ui::schedule::Schedule,
     pub(crate) flow: crate::ui::flow::FlowView,
+    pub(crate) workbench: crate::ui::workbench::Workbench,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sigid: crate::ui::sigid::SigId,
         pub(crate) space_weather: crate::ui::spaceweather::SpaceWeather,
@@ -574,6 +575,7 @@ impl App {
             antenna: Default::default(),
             fox: Default::default(),
             flow: Default::default(),
+            workbench: Default::default(),
             schedule: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             sigid: Default::default(),
@@ -1444,8 +1446,49 @@ impl App {
         });
     }
 
+    /// A recording's position: a slider, jumps, and its SigMF annotations to jump to.
+    fn playback_section(&mut self, ui: &mut egui::Ui, len: f64) {
+        theme::section_help(ui, "Playback", "Where in the recording it is playing. At the end it starts again from the beginning.");
+        let clock = |t: f64| format!("{}:{:04.1}", (t / 60.0) as u64, t % 60.0);
+        let mut pos = self.rig.dev_settings["position_s"].as_f64().unwrap_or(0.0);
+        let mut seek = None;
+        ui.spacing_mut().slider_width = ui.available_width() - 90.0;
+        if ui.add(egui::Slider::new(&mut pos, 0.0..=len.max(0.001)).custom_formatter(|v, _| clock(v))).on_hover_text(format!("Length {}", clock(len))).changed() {
+            seek = Some(pos);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Start").clicked() {
+                seek = Some(0.0);
+            }
+            for d in [-10.0, -1.0, 1.0, 10.0] {
+                if ui.button(format!("{d:+} s")).clicked() {
+                    seek = Some((pos + d).clamp(0.0, len));
+                }
+            }
+            ui.label(RichText::new(format!("of {}", clock(len))).color(theme::TEXT_DIM));
+        });
+        let notes = self.rig.dev_settings["annotations"].as_array().cloned().unwrap_or_default();
+        if !notes.is_empty() {
+            theme::section_help(ui, "Annotations", "Marked stretches of the recording, from its SigMF metadata. Click one to play from there.");
+            for a in notes.iter().take(200) {
+                let t = a["start_s"].as_f64().unwrap_or(0.0);
+                let band = match (a["lo_hz"].as_f64(), a["hi_hz"].as_f64()) {
+                    (Some(lo), Some(hi)) => format!(" · {:.4}–{:.4} MHz", lo / 1e6, hi / 1e6),
+                    _ => String::new(),
+                };
+                if ui.selectable_label(false, format!("{}  {}{band}", clock(t), a["label"].as_str().filter(|l| !l.is_empty()).unwrap_or("(no label)"))).clicked() {
+                    seek = Some(t);
+                }
+            }
+        }
+        if let Some(t) = seek {
+            self.rig.dev_settings["position_s"] = t.into();
+            self.rig.engine.send(Command::SetDeviceSettings(serde_json::json!({ "seek_s": t })));
+        }
+    }
+
     pub(crate) fn pick_file(&mut self, ctx: &egui::Context) {
-        let filters = ["wav", "cu8", "cs8", "cs16", "cf32", "fc32", "raw"];
+        let filters = ["wav", "sigmf-meta", "sigmf-data", "cu8", "cs8", "cs16", "cs32", "cf32", "fc32", "cf64", "raw", "ru8", "ri8", "ri16", "rf32", "f32"];
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = ctx;
@@ -1881,7 +1924,9 @@ impl App {
             }
             SideTab::Radio => {
                 self.source_picker(ui);
-                if !self.rig.sample_rates.is_empty() || self.rig.dev_settings.is_object() {
+                if let Some(len) = self.rig.dev_settings["length_s"].as_f64() {
+                    self.playback_section(ui, len);
+                } else if !self.rig.sample_rates.is_empty() || self.rig.dev_settings.is_object() {
                     self.receiver_section(ui);
                 } else {
                     ui.label(RichText::new("A recording has no radio settings: its frequency and sample rate were fixed when it was made.").color(theme::TEXT_DIM));
@@ -3474,6 +3519,8 @@ pub(crate) struct Prefs {
     pub(crate) ism_force: String,
     /// ISM bursts weaker than this (dBFS) are ignored.
     pub(crate) ism_min_rssi_db: Option<f32>,
+    /// Workbench: demodulation, decoding chain, sync and fields per group of undecoded bursts.
+    pub(crate) workbench: std::collections::BTreeMap<String, crate::ui::workbench::Setup>,
     /// Payload length of old ShockBurst links for the nRF24 decoder; 0 = Enhanced ShockBurst only.
     pub(crate) nrf24_shockburst_len: u8,
     /// Every decoded message goes to a daily JSONL file (`ui::decode_log`).
@@ -3826,6 +3873,7 @@ impl eframe::App for App {
         self.fox_frame(&ctx);
         self.schedule_frame(&ctx);
         self.flow_frame(&ctx);
+        self.workbench_frame(&ctx);
         self.decoder_page_window(&ctx);
         self.directory_window(&ctx);
         self.drones_window(&ctx);

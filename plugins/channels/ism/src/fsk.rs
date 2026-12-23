@@ -87,7 +87,7 @@ pub fn analyse(pulses_us: &[u32]) -> Option<Frame> {
 }
 
 /// The bit period (µs) that makes the run lengths closest to whole bit counts, if one fits.
-fn bit_unit(runs: &[u32]) -> Option<f64> {
+pub(crate) fn bit_unit(runs: &[u32]) -> Option<f64> {
     let mut sorted: Vec<u32> = runs.to_vec();
     sorted.sort_unstable();
     let short = sorted[sorted.len() / 10].max(1) as f64;

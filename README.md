@@ -85,7 +85,7 @@ The code follows clean architecture: dependencies point inward, from the app to 
 | `sdr-sat` | Satellites from TLEs: SGP4 position/track, look angles, pass prediction, Doppler, footprint (no I/O) |
 | `sdr-catalog` | Presets as JSON: the built-in `config/*.json` documents merged with the user's own files by key |
 | `sdr-rigctl` | gqrx-compatible rigctl server (lines over 1 KiB and HTTP requests are dropped) |
-| `plugins/devices/file` | IQ file playback: WAV, raw cu8/cs8/cs16/cf32; reads SDR++/gqrx file names |
+| `plugins/devices/file` | IQ file playback: WAV, SigMF, raw cu8/cs8/cs16/cs32/cf32/cf64 and real-only samples; seek; reads SDR++/gqrx file names |
 | `plugins/devices/demo` | Demo radio: tunes 100 kHz–6 GHz and generates FM, airband, Morse, RTTY, PSK31/63, NAVTEX, DSC, JS8, FT8, WSPR, APRS, cubesat packets (145.900 and 436.500 MHz), pagers (POCSAG/FLEX), DTMF/selcall, DMR, dPMR, P25, trunked DMR/Capacity Plus/P25 sites, YSF, D-Star, M17, ISM, ADS-B, ACARS/VDL2, HFDL (8977 and 11184 kHz), AIS, LoRa, APT, amateur-TV (1255 MHz test card), drone links (FPV video on 5658 MHz, OFDM on 5.8 GHz, FHSS at 2.44 GHz, LoRa control at 867.5 MHz), SSTV, weather fax, a DAB ensemble (block 5A), a DRM shortwave station (3965 kHz), an Inmarsat STD-C EGC broadcast (1537.70 MHz), an Inmarsat aero P-channel (1545.035 MHz), radiosondes, a 406 MHz distress beacon, a VOR beacon and an ILS localizer, a TETRA cell, DECT bases, GNSS satellites and a GSM cell in real time |
 | `plugins/channels/radio` | WFM (stereo, RDS, 67/92 kHz SCA subcarrier with MPX view), NFM, AM, DSB, USB, LSB, CW demodulator |
 | `plugins/channels/fsk` | RTTY (auto baud/shift/polarity), NAVTEX (SITOR-B FEC), DSC (VHF channel 70 and MF/HF) |

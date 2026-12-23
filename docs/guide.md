@@ -128,6 +128,17 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   frequencies while it steps; the tuning comes back on *Stop*.
 - **📐 Antenna:** cut lengths, choke and a drawing for a dipole, ground plane, V-dipole or J-pole
   from a frequency range.
+- **🔧 Workbench:** for 433/868 MHz transmissions no decoder reads (*Open in the workbench* on a
+  *Not decoded yet* group, or a Flipper Zero `.sub` RAW file or URH bit export opened in the tab).
+  The demodulation (NRZ, PWM or PPM, bit length, pause between messages) is found from the newest
+  burst and can be changed. Build a decoding chain (NRZ-I, Manchester I/II, differential Manchester,
+  invert, LSB first, bit repetition, cut before or after a pattern, substitution of chip groups,
+  CC1101 PN9 or your own LFSR whitening after the sync). The messages are lined up on their sync
+  word as bits, hex or ASCII, with the bits that change between them in yellow. *Find fields* marks
+  preamble, sync, length, address, counter, checksum and data; each field shows as hex, decimal, BCD
+  or text. The checksum finder tries common CRC-8/16/32, sums and XOR, then every CRC-8/16
+  polynomial. Settings, chain and fields are kept per group. Pulse files are only read for
+  decoding; nothing is made to send.
 - **🔑 Decryption keys:** wM-Bus and Z-Wave devices you own can be decrypted with a key you enter
   per device. LoRa Meshtastic/MeshCore channels decrypt only with keys you add to the decoder's
   settings (`meshtastic_keys`, `meshcore_keys`); there are no built-in keys. Mesh nodes show as
@@ -554,6 +565,7 @@ rustsdr test -d rtlsdr -r 2.4M --seconds 30   # measured vs nominal sample rate 
 rustsdr survey 438M 439M -d rtlsdr --passes 5   # digital-voice carriers: MHz, protocol, colour code/NAC/RAN, level, seen
 rustsdr rtl-tcp -d rtlsdr --listen 0.0.0.0:1234   # share the radio with SDR++, gqrx, SDR#… (only this machine may switch the bias tee; in the app: Radio tab › 📡 Share this radio)
 rustsdr calibrate -d rtlsdr --band EGSM --gsmtap [::1]:4729   # clock error from GSM masts; GSMTAP to an IPv4 or IPv6 address
+rustsdr bits keyfob.cu8 --rate 2.048M --chain man1   # each burst's messages as bits and hex (also .sub and URH files)
 rustsdr transmit --rig 127.0.0.1:4532 --mode js8 --dial 7.078M --message "HB" --call OZ1ABC --licence amateur --dry-run   # writes transmit.wav
 ```
 
@@ -571,7 +583,17 @@ or an IQ file. Any device setting can be given with `--set key=value` (for examp
 
 Open a recording in the app at start with `cargo run --release -p sdr-app -- path/to/iq.wav`, or drop
 an IQ file on the browser page. Raw IQ files need their rate (and optionally frequency) after the path:
-`capture.cu8?rate=2048000&freq=100e6`.
+`capture.cu8?rate=2048000&freq=100e6`. Formats: WAV, SigMF (open the `.sigmf-meta` or `.sigmf-data`;
+rate, frequency and data type come from the metadata, little-endian only), raw `cu8`, `cs8`, `cs16`,
+`cs32`, `cf32`, `cf64`, and real-only `ru8`, `ri8`, `ri16`, `rf32` (`fmt=` names the format when the
+extension does not). While a recording plays, the Radio tab has a position slider, jumps of 1 and
+10 s, and the SigMF annotations to jump to.
+
+`rustsdr bits` runs the 433/868 MHz front end over a recording (or reads a Flipper Zero `.sub` RAW
+file or a URH bit export) and prints every message as bits and hex. The settings are found per
+burst; `--coding nrz|pwm|ppm`, `--symbol-us`, `--split-us` and `--pause-us` set them, and
+`--chain` applies decoding steps (`man1`, `man2`, `nrzi`, `diffman`, `invert`, `lsb`, `repeat:3`,
+`before:0x2DD4`, `after:<bits>`, `sub:1000=0/1110=1`, `pn9:0xD391`, `lfsr:<len>:<taps>:<seed>`).
 
 ## Listening from anywhere (`rustsdr serve`)
 

@@ -5721,6 +5721,7 @@ dependencies = [
  "hound",
  "sdr-core",
  "sdr-plugin-api",
+ "serde_json",
 ]
 
 [[package]]

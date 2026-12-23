@@ -11,6 +11,7 @@
 //!   clock. FSK bursts without a bit clock and irregular OOK bursts are noise and dropped.
 
 pub mod alarms;
+pub mod bench;
 pub mod blinds;
 pub mod carkeys;
 pub mod decoders;

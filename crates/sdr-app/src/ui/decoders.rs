@@ -2577,6 +2577,7 @@ impl App {
         let mut picked: Option<Value> = None;
         // From the "Not decoded yet" list: a decoder to start, or a Markdown overview to save.
         let (mut start, mut export): (Option<&'static str>, Option<String>) = (None, None);
+        let mut bench: Option<String> = None;
         let mut open_keys = false;
         let pickable = matches!(id, "js8" | "ft8") && !cfg!(target_arch = "wasm32");
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match id {
@@ -2745,6 +2746,9 @@ impl App {
                                     start = Some(decoder);
                                 }
                             }
+                            if ui.button("🔧  Open in the workbench").on_hover_text("Line up this group's messages, decode their bits step by step, name the fields and find the checksum").clicked() {
+                                bench = Some(d.clone());
+                            }
                             super::pattern::detail(ui, &mut st.patterns, d, r, *n, dial, ai_cfg.clone());
                         }
                     }
@@ -2911,6 +2915,9 @@ impl App {
         }
         if let Some(id) = start {
             self.start_decoder(id);
+        }
+        if let Some(g) = bench {
+            self.open_workbench(g);
         }
         if open_keys {
             self.keys.show = true;
@@ -3256,7 +3263,7 @@ fn raw_markdown(raw: &Raw, dial: Option<f64>, now: f64) -> String {
 
 /// One line describing an undecoded 433/868 MHz burst, the same for repeats of one kind of device;
 /// what it probably is when its rate, coding and frequency say so. `dial`: the receiver, Hz.
-fn raw_kind(r: &Value, dial: Option<f64>) -> String {
+pub(crate) fn raw_kind(r: &Value, dial: Option<f64>) -> String {
     let f = &r["frame"];
     if let Some(rate) = f["bitrate"].as_f64() {
         let bytes = f["hex"].as_str().map_or(0, |h| h.len() / 2);

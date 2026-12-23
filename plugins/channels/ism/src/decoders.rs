@@ -294,6 +294,14 @@ pub fn route_frames(p: &[u32], disabled: &[String], key: &tpms::Key) -> Vec<Deco
     best
 }
 
+/// Every device in a burst: the whole burst first, else its parts between pauses.
+pub fn decode_all(p: &[u32], disabled: &[String], key: &tpms::Key) -> Vec<Decoded> {
+    match route(p, disabled, key) {
+        Some(d) => vec![d],
+        None => route_frames(p, disabled, key),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Guess {
     pub protocol: String,

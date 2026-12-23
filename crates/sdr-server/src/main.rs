@@ -3,6 +3,7 @@
 mod power;
 mod radar;
 mod activity;
+mod bits;
 mod calibrate;
 mod licences;
 mod mcp;
@@ -155,6 +156,11 @@ enum Cmd {
     ///
     /// Example: rustsdr sigid download   then   rustsdr sigid 4625k --bandwidth 3k   or   rustsdr sigid --search buzzer
     Sigid(sigid::SigidArgs),
+    /// Demodulate a recording, a Flipper Zero .sub RAW file or a URH bit export with the 433/868 MHz
+    /// front end and print each message's bits and hex (settings found per burst unless given).
+    ///
+    /// Example: rustsdr bits capture.cu8 --rate 1M --chain man1   or   rustsdr bits remote.sub --coding pwm
+    Bits(bits::BitsArgs),
     /// Report on connected USB radios RustSDR cannot use yet, as Markdown to send to the developers
     /// (or to an AI assistant) so a driver can be written. Close other programs using the radio first.
     ///
@@ -200,6 +206,7 @@ async fn main() {
         Cmd::Mcp(args) => tokio::task::spawn_blocking(move || mcp::run(args, &stop)).await.expect("mcp task"),
         Cmd::Radioid(args) => tokio::task::spawn_blocking(move || radioid::run(&args)).await.expect("radioid task"),
         Cmd::Sigid(args) => tokio::task::spawn_blocking(move || sigid::run(&args, &stop)).await.expect("sigid task"),
+        Cmd::Bits(args) => tokio::task::spawn_blocking(move || bits::run(&args, &stop)).await.expect("bits task"),
         Cmd::Diagnose { all, out } => {
             let report = tokio::task::spawn_blocking(move || sdr_diagnose::report(all)).await.expect("diagnose task");
             match out {

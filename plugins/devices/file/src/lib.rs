@@ -1,8 +1,12 @@
 //! IQ file playback. Loops at end of file. Pacing to real time is the frontend's job.
 //!
 //! Device id: a path or an in-memory name (browser uploads), optionally followed by
-//! `?rate=2048000&freq=100000000&fmt=cu8`. Missing values are taken from the WAV header or from
-//! the file name: `..._100000000Hz_...` (SDR++) or `gqrx_<date>_<time>_<freq>_<rate>_fc.raw` (gqrx).
+//! `?rate=2048000&freq=100000000&fmt=cu8`. Missing values are taken from the WAV header, the
+//! SigMF metadata (`.sigmf-meta` next to its `.sigmf-data`), or from the file name:
+//! `..._100000000Hz_...` (SDR++) or `gqrx_<date>_<time>_<freq>_<rate>_fc.raw` (gqrx).
+//!
+//! Settings: `{position_s, length_s, annotations: [{start_s, length_s, label, lo_hz, hi_hz}]}`;
+//! `{"seek_s": t}` jumps to `t` seconds.
 
 use sdr_core::{Complex32, Device, DeviceInfo, Error, Result};
 use sdr_plugin_api::{DevicePlugin, Registry};
@@ -69,6 +73,27 @@ impl DevicePlugin for FileDevices {
         let rate_param = param("rate").and_then(|v| v.parse().ok()).or(name_rate);
         let lower = name.to_lowercase();
 
+        // SigMF: the metadata names the format, rate and frequency; the samples are in .sigmf-data.
+        if let Some(base) = lower.strip_suffix(".sigmf-meta").or(lower.strip_suffix(".sigmf-data")).map(|_| &name[..name.len() - ".sigmf-meta".len()]) {
+            let read = |path: String| -> Result<Vec<u8>> {
+                match self.memory.lock().unwrap().get(&path) {
+                    Some(b) => Ok(b.to_vec()),
+                    None => std::fs::read(&path).map_err(|e| Error::Device(format!("{path}: {e}"))),
+                }
+            };
+            let meta = sigmf_meta(&read(format!("{base}.sigmf-meta"))?).map_err(|e| Error::Device(format!("{base}.sigmf-meta: {e}")))?;
+            let data_name = format!("{base}.sigmf-data");
+            let mem = self.memory.lock().unwrap().get(&data_name).cloned();
+            let src: Box<dyn Source> = match mem {
+                Some(b) => Box::new(Cursor::new(Bytes(b))),
+                None => Box::new(BufReader::new(std::fs::File::open(&data_name).map_err(|e| Error::Device(format!("{data_name}: {e}")))?)),
+            };
+            let rate = rate_param.or(meta.rate).ok_or_else(|| Error::Device(format!("{name}: sample rate unknown, add ?rate=<Hz>")))?;
+            let freq = param("freq").and_then(|v| v.parse().ok()).or(meta.freq).unwrap_or(0.0);
+            let info = DeviceInfo { driver: "file".into(), id: info.id.clone(), label: data_name.rsplit(['/', '\\']).next().unwrap_or(name).to_string() };
+            return FileDevice::open(info, rate, freq, Reader::raw(src, meta.fmt)?, meta.annotations);
+        }
+
         let (reader, rate) = if lower.ends_with(".wav") {
             let wav = hound::WavReader::new(src).map_err(|e| Error::Device(format!("{name}: {e}")))?;
             let spec = wav.spec();
@@ -86,14 +111,56 @@ impl DevicePlugin for FileDevices {
                 "cs16" | "s16le" | "sc16" | "c16" | "complex32s" => RawFmt::Cs16,
                 // gqrx writes complex float32 with a .raw extension.
                 "cf32" | "fc32" | "raw" | "cfile" | "complex" => RawFmt::Cf32,
-                other => return Err(Error::Device(format!("{name}: unknown IQ format '{other}', add ?fmt=cu8|cs8|cs16|cf32"))),
+                other => RawFmt::sigmf(other).ok_or_else(|| Error::Device(format!("{name}: unknown IQ format '{other}', add ?fmt=cu8|cs8|cs16|cs32|cf32|cf64 (or real-only ru8|ri8|ri16|rf32)")))?,
             };
             let rate = rate_param.ok_or_else(|| Error::Device(format!("{name}: sample rate unknown, add ?rate=<Hz>")))?;
-            (Reader::Raw(src, fmt, Vec::new()), rate)
+            (Reader::raw(src, fmt)?, rate)
         };
         let info = DeviceInfo { driver: "file".into(), id: info.id.clone(), label: name.rsplit(['/', '\\']).next().unwrap_or(name).to_string() };
-        Ok(Box::new(FileDevice { info, rate, freq, reader }))
+        FileDevice::open(info, rate, freq, reader, Vec::new())
     }
+}
+
+/// What a `.sigmf-meta` file says.
+struct Meta {
+    fmt: RawFmt,
+    rate: Option<f64>,
+    freq: Option<f64>,
+    annotations: Vec<Annotation>,
+}
+
+/// A SigMF annotation: a stretch of the recording (samples) and the band it covers.
+#[derive(Clone, Debug, PartialEq)]
+struct Annotation {
+    start: u64,
+    count: u64,
+    label: String,
+    lo_hz: Option<f64>,
+    hi_hz: Option<f64>,
+}
+
+fn sigmf_meta(bytes: &[u8]) -> std::result::Result<Meta, String> {
+    let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let g = &v["global"];
+    let dt = g["core:datatype"].as_str().ok_or("no core:datatype")?;
+    let fmt = RawFmt::sigmf(dt).ok_or_else(|| format!("data type '{dt}' is not supported (little-endian ci8/ci16/ci32/cu8/cf32/cf64 and real ri8/ri16/ru8/rf32 are)"))?;
+    if g["core:num_channels"].as_u64().is_some_and(|n| n > 1) {
+        return Err("only one channel per file is supported".into());
+    }
+    let annotations = v["annotations"].as_array().map_or_else(Vec::new, |a| {
+        a.iter()
+            .filter_map(|x| {
+                Some(Annotation {
+                    start: x["core:sample_start"].as_u64()?,
+                    count: x["core:sample_count"].as_u64().unwrap_or(0),
+                    label: x["core:label"].as_str().or(x["core:comment"].as_str()).unwrap_or("").to_string(),
+                    lo_hz: x["core:freq_lower_edge"].as_f64(),
+                    hi_hz: x["core:freq_upper_edge"].as_f64(),
+                })
+            })
+            .collect()
+    });
+    Ok(Meta { fmt, rate: g["core:sample_rate"].as_f64(), freq: v["captures"][0]["core:frequency"].as_f64(), annotations })
 }
 
 /// (center frequency, sample rate) from SDR++ or gqrx recording names.
@@ -107,20 +174,46 @@ fn from_file_name(path: &str) -> (Option<f64>, Option<f64>) {
     (freq, None)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum RawFmt {
     Cu8,
     Cs8,
     Cs16,
+    Cs32,
     Cf32,
+    Cf64,
+    /// Real samples only (Q = 0).
+    Ru8,
+    Rs8,
+    Rs16,
+    Rf32,
 }
 
 impl RawFmt {
+    /// SigMF data type names (little-endian), also accepted as `fmt=` and file extensions.
+    fn sigmf(name: &str) -> Option<Self> {
+        Some(match name.strip_suffix("_le").unwrap_or(name) {
+            "cu8" => RawFmt::Cu8,
+            "ci8" => RawFmt::Cs8,
+            "ci16" => RawFmt::Cs16,
+            "ci32" | "cs32" | "sc32" => RawFmt::Cs32,
+            "cf32" => RawFmt::Cf32,
+            "cf64" | "fc64" => RawFmt::Cf64,
+            "ru8" => RawFmt::Ru8,
+            "ri8" => RawFmt::Rs8,
+            "ri16" => RawFmt::Rs16,
+            "rf32" | "f32" => RawFmt::Rf32,
+            _ => return None,
+        })
+    }
+
     fn bytes_per_sample(self) -> usize {
         match self {
-            RawFmt::Cu8 | RawFmt::Cs8 => 2,
-            RawFmt::Cs16 => 4,
-            RawFmt::Cf32 => 8,
+            RawFmt::Ru8 | RawFmt::Rs8 => 1,
+            RawFmt::Cu8 | RawFmt::Cs8 | RawFmt::Rs16 => 2,
+            RawFmt::Cs16 | RawFmt::Rf32 => 4,
+            RawFmt::Cs32 | RawFmt::Cf32 => 8,
+            RawFmt::Cf64 => 16,
         }
     }
 
@@ -132,10 +225,22 @@ impl RawFmt {
                 let v = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as f32 / 32768.0;
                 Complex32::new(v(0), v(2))
             }
+            RawFmt::Cs32 => {
+                let v = |i: usize| i32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as f32 / 2_147_483_648.0;
+                Complex32::new(v(0), v(4))
+            }
             RawFmt::Cf32 => {
                 let v = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
                 Complex32::new(v(0), v(4))
             }
+            RawFmt::Cf64 => {
+                let v = |i: usize| f64::from_le_bytes(b[i..i + 8].try_into().unwrap()) as f32;
+                Complex32::new(v(0), v(8))
+            }
+            RawFmt::Ru8 => Complex32::new((b[0] as f32 - 127.5) / 128.0, 0.0),
+            RawFmt::Rs8 => Complex32::new(b[0] as i8 as f32 / 128.0, 0.0),
+            RawFmt::Rs16 => Complex32::new(i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0, 0.0),
+            RawFmt::Rf32 => Complex32::new(f32::from_le_bytes([b[0], b[1], b[2], b[3]]), 0.0),
         }
     }
 }
@@ -146,6 +251,31 @@ enum Reader {
 }
 
 impl Reader {
+    fn raw(src: Box<dyn Source>, fmt: RawFmt) -> Result<Self> {
+        Ok(Reader::Raw(src, fmt, Vec::new()))
+    }
+
+    /// Samples in the file.
+    fn len(&mut self) -> Result<u64> {
+        match self {
+            Reader::Wav(w) => Ok(w.duration() as u64),
+            Reader::Raw(r, fmt, _) => {
+                let n = r.seek(SeekFrom::End(0)).map_err(|e| Error::Device(e.to_string()))?;
+                r.seek(SeekFrom::Start(0)).map_err(|e| Error::Device(e.to_string()))?;
+                Ok(n / fmt.bytes_per_sample() as u64)
+            }
+        }
+    }
+
+    /// Goes to sample `n`.
+    fn seek(&mut self, n: u64) -> Result<()> {
+        match self {
+            Reader::Wav(w) => w.seek(n.min(u32::MAX as u64) as u32),
+            Reader::Raw(r, fmt, _) => r.seek(SeekFrom::Start(n * fmt.bytes_per_sample() as u64)).map(drop),
+        }
+        .map_err(|e| Error::Device(e.to_string()))
+    }
+
     /// Reads up to `buf.len()` samples without looping; 0 means end of file.
     fn read_once(&mut self, buf: &mut [Complex32]) -> Result<usize> {
         let err = |e: &dyn std::fmt::Display| Error::Device(e.to_string());
@@ -191,13 +321,6 @@ impl Reader {
         }
     }
 
-    fn rewind(&mut self) -> Result<()> {
-        match self {
-            Reader::Wav(w) => w.seek(0),
-            Reader::Raw(r, ..) => r.seek(SeekFrom::Start(0)).map(drop),
-        }
-        .map_err(|e| Error::Device(e.to_string()))
-    }
 }
 
 struct FileDevice {
@@ -205,6 +328,17 @@ struct FileDevice {
     rate: f64,
     freq: f64,
     reader: Reader,
+    /// Samples in the file, and the next one to play.
+    len: u64,
+    pos: u64,
+    annotations: Vec<Annotation>,
+}
+
+impl FileDevice {
+    fn open(info: DeviceInfo, rate: f64, freq: f64, mut reader: Reader, annotations: Vec<Annotation>) -> Result<Box<dyn Device>> {
+        let len = reader.len()?;
+        Ok(Box::new(FileDevice { info, rate, freq, reader, len, pos: 0, annotations }))
+    }
 }
 
 impl Device for FileDevice {
@@ -231,14 +365,34 @@ impl Device for FileDevice {
     }
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
         let mut n = self.reader.read_once(buf)?;
+        self.pos += n as u64;
         if n < buf.len() {
-            self.reader.rewind()?;
-            n += self.reader.read_once(&mut buf[n..])?;
+            self.reader.seek(0)?;
+            let k = self.reader.read_once(&mut buf[n..])?;
+            (n, self.pos) = (n + k, k as u64);
             if n == 0 {
                 return Err(Error::Device(format!("{}: file has no samples", self.info.label)));
             }
         }
         Ok(n)
+    }
+    fn settings(&self) -> serde_json::Value {
+        let s = |n: u64| n as f64 / self.rate;
+        let notes: Vec<serde_json::Value> = self
+            .annotations
+            .iter()
+            .map(|a| serde_json::json!({ "start_s": s(a.start), "length_s": s(a.count), "label": a.label, "lo_hz": a.lo_hz, "hi_hz": a.hi_hz }))
+            .collect();
+        serde_json::json!({ "position_s": s(self.pos), "length_s": s(self.len), "annotations": notes })
+    }
+    fn set_settings(&mut self, v: serde_json::Value) -> Result<()> {
+        // Other keys (a radio's gain or correction) mean nothing to a recording.
+        if let Some(t) = v["seek_s"].as_f64() {
+            let n = ((t.max(0.0) * self.rate) as u64).min(self.len.saturating_sub(1));
+            self.reader.seek(n)?;
+            self.pos = n;
+        }
+        Ok(())
     }
 }
 
@@ -299,5 +453,55 @@ mod tests {
         let mut d = open(&dev, "x.cu8?rate=1000").unwrap();
         assert!(d.read(&mut [Complex32::default(); 4]).is_err(), "empty file");
         assert!(open(&dev, "/does/not/exist.cu8?rate=1").is_err());
+    }
+
+    #[test]
+    fn sigmf_pair_with_annotations() {
+        let dev = FileDevices::default();
+        let meta = r#"{"global": {"core:datatype": "ci16_le", "core:sample_rate": 4, "core:version": "1.0.0"},
+            "captures": [{"core:sample_start": 0, "core:frequency": 433920000}],
+            "annotations": [{"core:sample_start": 2, "core:sample_count": 2, "core:label": "remote", "core:freq_lower_edge": 433.9e6, "core:freq_upper_edge": 433.94e6}]}"#;
+        dev.add_bytes("cap.sigmf-meta", meta.as_bytes().to_vec());
+        let samples: Vec<u8> = [16384i16, 0, 0, -16384, 1, 1, 2, 2].iter().flat_map(|v| v.to_le_bytes()).collect();
+        dev.add_bytes("cap.sigmf-data", samples);
+        let mut d = open(&dev, "cap.sigmf-meta").unwrap();
+        assert_eq!((d.sample_rate(), d.frequency()), (4.0, 433_920_000.0));
+        let mut buf = [Complex32::default(); 1];
+        d.read(&mut buf).unwrap();
+        assert_eq!(buf[0], Complex32::new(0.5, 0.0));
+        let s = d.settings();
+        assert_eq!((s["position_s"].as_f64(), s["length_s"].as_f64()), (Some(0.25), Some(1.0)));
+        assert_eq!(s["annotations"][0]["label"], "remote");
+        assert_eq!(s["annotations"][0]["start_s"], 0.5);
+        // Seeking: to sample 1, and ignoring a radio's settings.
+        d.set_settings(serde_json::json!({ "seek_s": 0.25, "gain_db": 20 })).unwrap();
+        d.read(&mut buf).unwrap();
+        assert_eq!(buf[0], Complex32::new(0.0, -0.5));
+        assert!(sigmf_meta(br#"{"global": {"core:datatype": "ci16_be"}}"#).is_err());
+        assert!(sigmf_meta(b"not json").is_err());
+        dev.add_bytes("lone.sigmf-meta", meta.as_bytes().to_vec());
+        assert!(open(&dev, "lone.sigmf-meta").is_err(), "no data file");
+    }
+
+    #[test]
+    fn wide_and_real_formats() {
+        let dev = FileDevices::default();
+        dev.add_bytes("a.cs32", [1i32 << 30, -(1 << 30)].iter().flat_map(|v| v.to_le_bytes()).collect());
+        dev.add_bytes("a.cf64", [0.25f64, -0.75].iter().flat_map(|v| v.to_le_bytes()).collect());
+        dev.add_bytes("a.ri16", [16384i16, -16384].iter().flat_map(|v| v.to_le_bytes()).collect());
+        dev.add_bytes("a.f32", 0.125f32.to_le_bytes().to_vec());
+        dev.add_bytes("a.bin", vec![0, 255]);
+        let first = |id: &str| {
+            let mut buf = [Complex32::default(); 1];
+            open(&dev, id).unwrap().read(&mut buf).unwrap();
+            buf[0]
+        };
+        assert_eq!(first("a.cs32?rate=1"), Complex32::new(0.5, -0.5));
+        assert_eq!(first("a.cf64?rate=1"), Complex32::new(0.25, -0.75));
+        assert_eq!(first("a.ri16?rate=1"), Complex32::new(0.5, 0.0));
+        assert_eq!(first("a.f32?rate=1"), Complex32::new(0.125, 0.0));
+        assert!((first("a.bin?rate=1&fmt=ru8").re + 0.996).abs() < 0.01);
+        assert!(open(&dev, "a.bin?rate=1").is_err(), "unknown format");
+        assert_eq!(open(&dev, "a.ri16?rate=2").unwrap().settings()["length_s"], 1.0);
     }
 }

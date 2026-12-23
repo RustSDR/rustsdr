@@ -228,6 +228,11 @@ impl Session {
         if *seen as f64 >= dev.sample_rate() / 2.0 {
             self.events.push(Event::InputLevel { peak_dbfs: 20.0 * peak.max(1e-6).log10(), clipped: *clipped as f32 / *seen as f32 });
             self.input = (0, 0, 0.0);
+            // A recording reports where it is playing: send that along for the position slider.
+            let settings = dev.settings();
+            if settings.get("position_s").is_some() {
+                self.events.push(Event::DeviceCaps { sample_rates: dev.sample_rates(), settings, frequency_ranges: dev.frequency_ranges() });
+            }
         }
         if let Some(h) = &self.history {
             h.lock().unwrap().push(dev.frequency(), dev.sample_rate(), block);

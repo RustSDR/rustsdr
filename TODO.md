@@ -120,19 +120,11 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
 
 ### Signal workbench (what URH, inspectrum and SigDigger have; receive side only)
-- [ ] Burst table for unknown 433/868 MHz transmissions: every message of a group as bits, hex or ASCII, lined up on the preamble or sync, with the bits that change between messages highlighted (what changes is the counter, the reading or the button).
-- [ ] Decoding chain the user builds per group: NRZ-I, Manchester I/II, differential Manchester, invert, LSB first, bit repetition, cut before or after a pattern, substitution (PWM chip groups to bits), data whitening (CC1101 PN9 or a custom LFSR, after the sync).
-- [ ] Fields: mark preamble, sync, length, address, sequence number and checksum by hand or found automatically; show each field as decimal, hex, BCD or text; keep the labels per device group.
-- [ ] Checksum finder: try a group's frames against the common CRC-8/16/32, sum and XOR checks, then search polynomial, init and final XOR for an unknown CRC-8/16.
-- [ ] Demodulation settings per burst, found automatically and editable: ASK/FSK/PSK, samples per symbol, slicing level, noise level, tolerance, 2 or 4 levels per symbol, the pause that splits messages.
 - [ ] Recording viewer: open a recording of any size (memory-mapped), its whole spectrogram with zoom and pan, FFT size and colour range, a time scale, and SigMF annotations drawn on it.
 - [ ] In the viewer, a channel dragged over a signal gives its amplitude, frequency, phase and I/Q traces and a slicer; cursors spanning N symbols give the period and symbol rate and copy the symbol values.
 - [ ] Export from the viewer: the selected time span as raw IQ, the filtered channel, or the demodulated trace.
-- [ ] More file types: SigMF (rate, frequency, data type and annotations from the .sigmf-meta), cs32, cf64, and real-only f32/s16/s8/u8.
-- [ ] File playback with a position slider and jumps, not only looping.
+- [ ] Workbench demodulation on the IQ itself: PSK, the slicing and noise levels, 4 levels per symbol (the workbench now works on the 433/868 MHz front end's pulse trains: NRZ/PWM/PPM, bit length, tolerance, pause).
 - [ ] Capture on a level trigger: record a time window of one channel each time a burst starts, for the viewer and the burst table.
-- [ ] Pulse files from a Flipper Zero (.sub RAW) and bit exports from URH as input to the 433/868 MHz decoders and the identify tool (decoding only; no export for replay).
-- [ ] CLI: demodulate a file with given settings and print the bits or hex per message.
 - Not planned: URH's generator, fuzzer, simulator and send, and signal editing meant for transmitting (receive-only).
 
 ### Flowgraph (design and order in docs/specs/flowgraph.md)

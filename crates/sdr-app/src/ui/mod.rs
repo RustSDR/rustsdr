@@ -86,3 +86,4 @@ pub mod transmit;
 pub mod watch;
 pub mod trunk;
 pub mod winctl;
+pub mod workbench;
