@@ -250,7 +250,7 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
 | Filters | Filter designer (low-, high-, band-pass, band-reject; equiripple, Kaiser, Hamming, Hann, Blackman) | `design::{design, measure, response_db}`, `Fir`, `FftFilter` |
 | Demod | PLL carrier tracking (signal at 0 Hz, and the carrier's frequency), Feed-forward AGC, CPM demod (GMSK, MSK, M-level CPFSK), CTCSS squelch | `audio::{CarrierPll, FmDiscriminator, DcBlock, Boxcar}`, `filter::FeedForwardAgc`, `sync::SymbolSync`, `tone::CtcssDetector` |
 | Sync | Polyphase clock sync | `sync::PfbClockSync` |
-| Inspect | Baud estimator (FAC, nonlinear), x² x⁴ x⁸ | `baud::BaudEstimator` |
+| Inspect | Baud estimator (FAC, nonlinear), x² x⁴ x⁸, Cyclostationary, Drift inspector, Power inspector | `baud::BaudEstimator`, `cyclo::{power_line, strongest}` |
 | Bits | Constellation decoder (BPSK, QPSK, 8PSK, 16QAM; hard and soft bits), Repack bits, Symbol map, Chunks to symbols | `constellation::Constellation` |
 | FEC | Header/payload demux | — |
 
@@ -281,6 +281,12 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
   offset's turn per lag and finds its first zero by interpolation; nonlinear finds the strongest
   line of |x[n] − x[n−1]|² averaged over windows (the lowest of equal harmonics, for square
   pulses). One estimate per N samples, 0 when there is none. **x², x⁴, x⁸** keep the magnitude.
+- **Cyclostationary** gives x[n]·x*[n − lag]; its spectrum has lines at the cycle frequencies (the
+  symbol rate and its multiples), which a carrier offset does not move. **Drift inspector**: once per
+  N samples the line of x, x², x⁴ or x⁸ (averaged over about 8 sub-windows, 12 dB above the bins 4
+  to 32 away on its higher side) over the power, 0 Hz when there is none. **Power inspector**: the
+  mean power in dBFS once per N samples. The analyser uses the same lines (`sdr_dsp::cyclo`) for
+  Identify's PSK order, carrier offset and cycle frequency.
 - Tests, each with a measured result: the PLL on a carrier 300 Hz off reads 300 ± 0.5 Hz and
   leaves the carrier within 0.25 rad; QPSK at Es/N0 10 dB and 16QAM at 16 dB give the textbook
   symbol error rates within 15 and 10 %; the equiripple low-pass (0.1/0.15, 0.5 dB, 60 dB) meets
@@ -326,10 +332,9 @@ Each step is usable on its own.
    demodulator of `packets` into `sdr-dsp`; add Costas, Symbol sync and FLL band-edge (from GNU
    Radio), complex AGC, IQ balance, Hilbert and FFT filter (from rustradio), and the Histogram and
    Bit-raster probes. With these a user can demodulate an unknown PSK or FSK signal by hand. Done.
-4. **SigDigger estimators and inspectors:** FAC and nonlinear baud estimators and the x²/x⁴/x⁸
-   blocks (done); the cyclostationary spectrum source, and all of them in the analyser so Identify
-   says "QPSK at 2400 Bd";
-   "Inspect in flowgraph" opens PSK/FSK/ASK inspector graphs pre-filled, with a CMA equaliser
+4. **SigDigger estimators and inspectors:** FAC and nonlinear baud estimators, the x²/x⁴/x⁸
+   blocks, the cyclostationary block, and all of them in the analyser so Identify says "QPSK at
+   2400 Bd" (done); "Inspect in flowgraph" opens PSK/FSK/ASK inspector graphs pre-filled, with a CMA equaliser
    (sigutils) and a symbol recorder.
 5. **Bits and FEC blocks** (done): access-code correlator, descrambler (G3RUH and LFSR), pack/unpack,
    differential decoding, Viterbi, Reed-Solomon, CRC-16/32, IL2P, burst clock recovery (Wpcr) and
@@ -337,9 +342,10 @@ Each step is usable on its own.
 6. **.grc import:** a YAML reader, a GNU Radio id mapping table, an expression evaluator for
    parameters and a report of what was skipped (placeholders block Run). Done.
 7. **Files and time window:** a SigMF reader in `plugins/devices/file` (done: File source); "Run on marked signal" over
-   IQ marked in the waterfall, as fast as possible.
+   IQ marked in the waterfall, as fast as possible (done: the box mixed to 0 Hz at up to 2.5 MS/s
+   and run through `Flow` on the UI thread).
 8. **Long tail, in value order:** frequency-translating FFT filter and polyphase channelizer,
-   channel-impairment blocks for testing decoders, drift and power inspectors, generic OFDM,
+   channel-impairment blocks for testing decoders, drift and power inspectors (done), generic OFDM,
    wavelets, socket/ZeroMQ outputs (desktop only), and a per-instance sample-rate hook in
    `sdr-plugin-api`.
 9. **Later, only when transmit is opened (TRANSMISSION.md):** modulators, encoders and radio sinks,

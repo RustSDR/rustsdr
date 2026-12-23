@@ -27,6 +27,15 @@ const TRACE_H: f32 = 56.0;
 /// (first sample, samples per column, columns, FFT size) a spectrogram is for.
 type ViewKey = (u64, u64, usize, usize);
 
+/// How the symbols between the cursors become bits.
+#[derive(Clone, Copy, PartialEq)]
+enum SymbolsAs {
+    /// The sliced trace's value, in this many levels.
+    Levels(usize),
+    /// The channel's phase, M-PSK.
+    Psk(usize),
+}
+
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Drag {
     #[default]
@@ -76,11 +85,15 @@ pub(crate) struct IqView {
     /// Seconds from the start of the file.
     cursors: Option<(f64, f64)>,
     symbols: usize,
+    symbols_as: SymbolsAs,
     pub(crate) armed: Option<Arc<Mutex<Armed>>>,
     trig_db: f32,
     pre_ms: f64,
     post_ms: f64,
-    captures: Vec<Capture>,
+    /// Each capture with what the 433/868 MHz identifier made of it (ISM bands only).
+    captures: Vec<(Capture, String)>,
+    /// The last ISM capture's pulses, to compare the next press with (in memory only, never shown).
+    last_press: Option<Vec<u32>>,
     error: String,
 }
 
@@ -104,11 +117,13 @@ impl Default for IqView {
             level: None,
             cursors: None,
             symbols: 8,
+            symbols_as: SymbolsAs::Levels(2),
             armed: None,
             trig_db: -40.0,
             pre_ms: 2.0,
             post_ms: 50.0,
             captures: Vec::new(),
+            last_press: None,
             error: String::new(),
         }
     }
@@ -120,6 +135,8 @@ enum Act {
     Browse,
     Export(u8),
     ToBench,
+    /// Demodulated bits and the symbol period (µs).
+    SymbolsToBench(Vec<bool>, u32),
     Arm,
     Disarm,
     OpenCapture(usize),
@@ -230,6 +247,10 @@ impl App {
                 Ok(_) => {}
                 Err(e) => self.toast(e, true),
             },
+            Act::SymbolsToBench(bits, us) => {
+                let p = sdr_ch_ism::bench::import::nrz_pulses(&bits, us);
+                self.workbench_pulses("symbols between the cursors".into(), vec![p], vec![bits]);
+            }
             Act::Arm => {
                 let Some(ch) = self.selected_channel().map(|c| Channel { offset_hz: c.offset_hz, bandwidth_hz: c.settings.bandwidth_hz }) else {
                     return self.toast("Choose a receiver first: the trigger watches its channel", true);
@@ -252,7 +273,7 @@ impl App {
             }
             Act::OpenCapture(i) => {
                 let iq = &mut self.workbench.iq;
-                let Some(c) = iq.captures.get(i) else { return };
+                let Some((c, _)) = iq.captures.get(i) else { return };
                 let name = format!("capture_{}_{:.0}Hz.wav", i + 1, c.freq);
                 let bytes = view::wav(2, c.rate, view::interleave(&c.iq));
                 for n in iq.mem.names() {
@@ -262,7 +283,7 @@ impl App {
                 self.iq_open(&name);
             }
             Act::CaptureToBench(i) => {
-                let Some(c) = self.workbench.iq.captures.get(i) else { return };
+                let Some((c, _)) = self.workbench.iq.captures.get(i) else { return };
                 let p = to_pulses(&c.iq, c.rate, Trace::Amplitude, None);
                 self.iq_to_bench(format!("capture {}", i + 1), p);
             }
@@ -527,6 +548,7 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
     });
 
     // Cursors.
+    let mut symbols = None;
     theme::section_help(ui, "Cursors", "Drag over a whole number of symbols with \"set cursors\" and say how many: the period and symbol rate follow, and the trace's value in the middle of each symbol can be copied.");
     ui.horizontal_wrapped(|ui| {
         ui.label("Symbols between the cursors");
@@ -534,22 +556,65 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
         match iq.cursors.and_then(|(a, b)| view::symbol_rate(a, b, iq.symbols).map(|r| (a, b, r))) {
             Some((a, b, (period, baud))) => {
                 ui.label(RichText::new(format!("period {:.3} µs, {:.2} symbols/s", period * 1e6, baud)).strong());
-                let t0 = tr.key.0 as f64 / rate;
-                let values = view::symbol_values(&tr.v[si], tr.rate, a - t0, b - t0, iq.symbols);
-                if ui.button("Copy values").on_hover_text(format!("The {} trace in the middle of each symbol", iq.slice_on.name())).clicked() {
-                    ui.ctx().copy_text(values.iter().map(|v| format!("{v:.5}")).collect::<Vec<_>>().join(" "));
-                }
-                if ui.button("Copy bits").on_hover_text("Each symbol sliced: 1 above the level").clicked() {
-                    ui.ctx().copy_text(values.iter().map(|&v| if v > level { '1' } else { '0' }).collect());
-                }
                 if ui.button("Clear").clicked() {
                     iq.cursors = None;
                 }
+                symbols = Some((a, b, period));
             }
             None => _ = ui.label(RichText::new("no cursors set").color(theme::TEXT_DIM)),
         }
     });
+    if let Some((a, b, period)) = symbols {
+        demodulate(ui, &mut iq.symbols_as, iq.slice_on, iq.symbols, tr, rate, (a, b, period), level, acts);
+    }
     export(ui, iq, acts);
+}
+
+/// The symbols between the cursors: the trace sliced in 2 or 4 levels, or the channel's phase as
+/// M-PSK; their levels, slicing levels and noise, and their bits.
+#[allow(clippy::too_many_arguments)]
+fn demodulate(ui: &mut egui::Ui, how: &mut SymbolsAs, slice_on: Trace, n: usize, tr: &Traces, rate: f64, (a, b, period): (f64, f64, f64), level: f32, acts: &mut Vec<Act>) {
+    let si = Trace::ALL.iter().position(|&t| t == slice_on).unwrap_or(0);
+    let t0 = tr.key.0 as f64 / rate;
+    let (a, b) = (a - t0, b - t0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Symbols as");
+        for (v, name, tip) in [
+            (SymbolsAs::Levels(2), "2 levels", "The sliced trace above or below the slicing level: 1 bit a symbol"),
+            (SymbolsAs::Levels(4), "4 levels", "The sliced trace in four levels (4-FSK on the frequency trace, 4-ASK on the amplitude): 2 bits a symbol, the lowest level 00"),
+            (SymbolsAs::Psk(2), "BPSK", "The channel's phase in 2 steps; the carrier's turn and phase are taken out first"),
+            (SymbolsAs::Psk(4), "QPSK", "The channel's phase in 4 steps: 2 bits a symbol, 0° is 00"),
+            (SymbolsAs::Psk(8), "8PSK", "The channel's phase in 8 steps: 3 bits a symbol, 0° is 000"),
+        ] {
+            ui.radio_value(how, v, name).on_hover_text(tip);
+        }
+    });
+    let (sy, unit) = match *how {
+        SymbolsAs::Levels(k) => {
+            let values = view::symbol_values(&tr.v[si], tr.rate, a, b, n);
+            (view::levels(&values, k, Some(level)), "")
+        }
+        SymbolsAs::Psk(m) => {
+            let ch: Vec<Complex32> = tr.v[3].iter().zip(&tr.v[4]).map(|(&i, &q)| Complex32::new(i, q)).collect();
+            (view::psk(&ch, tr.rate, a, b, n, m), "°")
+        }
+    };
+    let list = |v: &[f32]| v.iter().map(|x| format!("{x:.4}{unit}")).collect::<Vec<_>>().join(", ");
+    let spacing = sy.levels.windows(2).map(|w| w[1] - w[0]).fold(f32::MAX, f32::min);
+    let share = if spacing > 0.0 && spacing < f32::MAX { format!(" ({:.0} % of the level spacing)", sy.noise / spacing * 100.0) } else { String::new() };
+    ui.label(RichText::new(format!("Levels {} · slicing at {} · noise {:.4}{unit}{share}", list(&sy.levels), list(&sy.slicing), sy.noise)).monospace().small())
+        .on_hover_text("Where the symbols sit, where they are cut, and how far (RMS) they stray from their level: noise above about a quarter of the spacing means bit errors");
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Copy values").on_hover_text("Each symbol's value: the trace in its middle, or its phase for PSK").clicked() {
+            ui.ctx().copy_text(sy.values.iter().map(|v| format!("{v:.5}")).collect::<Vec<_>>().join(" "));
+        }
+        if ui.button("Copy bits").on_hover_text("Each symbol's level as bits, highest first").clicked() {
+            ui.ctx().copy_text(sy.bits.iter().map(|&b| if b { '1' } else { '0' }).collect());
+        }
+        if ui.button("Bits to the burst table").on_hover_text("These bits as one message on the Bursts page, to line up, decode step by step and search for a checksum").clicked() && !sy.bits.is_empty() {
+            acts.push(Act::SymbolsToBench(sy.bits.clone(), (period * 1e6).round().max(1.0) as u32));
+        }
+    });
 }
 
 fn export(ui: &mut egui::Ui, iq: &IqView, acts: &mut Vec<Act>) {
@@ -599,13 +664,35 @@ fn strip(ui: &mut egui::Ui, name: &str, n: usize, series: &[(&dyn Fn(usize) -> f
     p.text(rect.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(11.0), *theme::TEXT_DIM);
 }
 
+/// On the 315, 433 and 868 MHz ISM bands: what the 433/868 MHz identifier makes of a capture (a
+/// protocol's name only), and against the capture before whether the code is fixed or rolling.
+fn ism_label(c: &Capture, last: &mut Option<Vec<u32>>) -> String {
+    let ism = [(313e6, 316e6), (433.05e6, 434.79e6), (863e6, 870e6)].iter().any(|&(lo, hi)| (lo..=hi).contains(&c.freq));
+    if !ism {
+        return String::new();
+    }
+    let p = to_pulses(&c.iq, c.rate, Trace::Amplitude, None);
+    let o = sdr_ch_ism::bench::import::decode(&p, &sdr_ch_ism::tpms::Key::new());
+    let name = match (o.decoded.first(), o.guess.first()) {
+        (Some(d), _) => d.protocol.to_string(),
+        (None, Some(g)) if g.score >= 50 => format!("close to {}", g.protocol),
+        _ => "no known pattern".into(),
+    };
+    let kind = last.as_deref().map_or(String::new(), |prev| format!(" · against the capture before: {}", sdr_ch_ism::bench::code_kind(prev, &p).text()));
+    *last = Some(p);
+    format!("{name}{kind}")
+}
+
 /// The level trigger: arm it on the selected receiver's channel; its captures open in the viewer
 /// or go to the burst table.
 fn trigger(ui: &mut egui::Ui, iq: &mut IqView, acts: &mut Vec<Act>) {
-    theme::section_help(ui, "Capture on a level trigger", "Watches the selected receiver's channel on the running radio and keeps a time window of it each time its level rises above the trigger level: a little before, the rest after. The last 50 are kept here, to open in the viewer or send to the burst table.");
+    theme::section_help(ui, "Capture on a level trigger", "Watches the selected receiver's channel on the running radio and keeps a time window of it each time its level rises above the trigger level: a little before, the rest after. The last 50 are kept here, to open in the viewer or send to the burst table. On the 315, 433 and 868 MHz ISM bands each one also says what the 433/868 MHz identifier makes of it and, pressing a remote's button twice, whether its code is fixed or rolling (the bits are never shown).");
     let now = iq.armed.as_ref().map(|a| {
         let mut a = a.lock().unwrap();
-        iq.captures.append(&mut a.captures);
+        for c in a.captures.drain(..) {
+            let what = ism_label(&c, &mut iq.last_press);
+            iq.captures.push((c, what));
+        }
         a.trigger.now_db()
     });
     let over = iq.captures.len().saturating_sub(MAX_CAPTURES);
@@ -631,9 +718,12 @@ fn trigger(ui: &mut egui::Ui, iq: &mut IqView, acts: &mut Vec<Act>) {
             ui.label(RichText::new(format!("armed, level now {db:.1} dBFS")).color(if db >= iq.trig_db { theme::GOOD } else { theme::TEXT_DIM }));
         }
     });
-    for (i, c) in iq.captures.iter().enumerate().rev() {
-        ui.horizontal(|ui| {
+    for (i, (c, what)) in iq.captures.iter().enumerate().rev() {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{}. at {:.3} s, {}, peak {:.1} dBFS, {:.1} ms", i + 1, c.at_s, fmt_hz(c.freq), c.peak_db, c.iq.len() as f64 / c.rate * 1e3)).monospace());
+            if !what.is_empty() {
+                ui.label(RichText::new(what).small().color(theme::TEXT_DIM)).on_hover_text("What the 433/868 MHz identifier makes of it, by name only; pressing a remote's button twice tells a fixed code from a rolling one. The bits are never shown or kept.");
+            }
             if ui.small_button("Open").clicked() {
                 acts.push(Act::OpenCapture(i));
             }

@@ -273,9 +273,83 @@ pub enum View {
     Ascii,
 }
 
+/// What two presses of one button say about a remote's code. Only the kind: the bits themselves
+/// are neither returned nor kept (rolling and hopping codes are never shown, stored or replayed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeKind {
+    /// The same bits both times.
+    Fixed,
+    /// The same length, many bits different: the code changes each press.
+    Rolling,
+    /// Different lengths, or a few bits apart (another button, a counter, a reading).
+    Unknown,
+}
+
+impl CodeKind {
+    pub fn text(self) -> &'static str {
+        match self {
+            CodeKind::Fixed => "fixed code: both presses send the same bits",
+            CodeKind::Rolling => "rolling code: the bits change with each press",
+            CodeKind::Unknown => "code kind unknown: the presses differ in length or in a few bits",
+        }
+    }
+}
+
+/// Compares two presses (pulse trains, µs) demodulated with the settings found from the first:
+/// each one's longest message, lined up within 2 bits. At most 2 % of the bits different is a
+/// fixed code; 15 % or more at one length (a hopping code changes about half of its bits), a
+/// rolling code.
+pub fn code_kind(a: &[u32], b: &[u32]) -> CodeKind {
+    let d = Demod::auto(a);
+    let longest = |p: &[u32]| d.demodulate(p).into_iter().map(|m| m.bits).max_by_key(Vec::len).unwrap_or_default();
+    let (x, y) = (longest(a), longest(b));
+    if x.len() < 8 || x.len().abs_diff(y.len()) > 2 {
+        return CodeKind::Unknown;
+    }
+    let differ = (-2i32..=2)
+        .filter_map(|s| {
+            let (x, y) = if s >= 0 { (&x[s as usize..], &y[..]) } else { (&x[..], &y[(-s) as usize..]) };
+            let n = x.len().min(y.len());
+            (n >= 8).then(|| x.iter().zip(y).filter(|(p, q)| p != q).count() as f64 / n as f64)
+        })
+        .fold(1.0, f64::min);
+    match differ {
+        d if d <= 0.02 => CodeKind::Fixed,
+        d if d >= 0.15 && x.len() == y.len() => CodeKind::Rolling,
+        _ => CodeKind::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two presses of a PWM remote: the same 24 bits is fixed; a 66-bit frame whose first 32 bits
+    /// change (as a hopping code does) is rolling; one bit changed (a button) or another length is
+    /// unknown; noise-like trains are unknown.
+    #[test]
+    fn fixed_or_rolling_from_two_presses() {
+        let pwm = |bits: &[bool]| -> Vec<u32> { bits.iter().flat_map(|&b| if b { [350, 1050] } else { [1050, 350] }).chain([10_000]).collect() };
+        let mut r = 0x1234_5678u32;
+        let mut rnd = move || {
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            r & 1 == 1
+        };
+        let code: Vec<bool> = (0..24).map(|_| rnd()).collect();
+        assert_eq!(code_kind(&pwm(&code), &pwm(&code)), CodeKind::Fixed);
+        let mut other = code.clone();
+        other[20] = !other[20];
+        assert_eq!(code_kind(&pwm(&code), &pwm(&other)), CodeKind::Unknown);
+        let fixed: Vec<bool> = (0..34).map(|_| rnd()).collect();
+        let press = |rnd: &mut dyn FnMut() -> bool| -> Vec<bool> { (0..32).map(|_| rnd()).chain(fixed.iter().copied()).collect() };
+        let (p1, p2) = (press(&mut rnd), press(&mut rnd));
+        assert_eq!(code_kind(&pwm(&p1), &pwm(&p2)), CodeKind::Rolling);
+        assert_eq!(code_kind(&pwm(&code), &pwm(&p1)), CodeKind::Unknown, "other lengths");
+        let noise: Vec<u32> = (0..40).map(|i| 100 + (i * 7919 % 2000) as u32).chain([10_000]).collect();
+        assert_eq!(code_kind(&noise, &noise[..10]), CodeKind::Unknown);
+    }
 
     /// Line bits → pulses at `us` per bit, with a closing gap.
     pub(crate) fn nrz(bits: &[bool], us: u32, close: u32) -> Vec<u32> {

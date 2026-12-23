@@ -27,6 +27,8 @@ pub(crate) struct FlowView {
     texts: VecDeque<String>,
     /// What a .grc import left out or changed.
     report: Vec<String>,
+    /// IQ marked in the waterfall to run the graph on: its rate, samples and a description.
+    pub(crate) marked: Option<(f64, Vec<sdr_core::Complex32>, String)>,
 }
 
 const BOX: Vec2 = vec2(130.0, 44.0);
@@ -161,6 +163,36 @@ impl App {
         self.flow.texts.clear();
     }
 
+    /// Runs the graph once over the marked IQ, as fast as it goes; probes and text show as from a
+    /// receiver (the probes' last view of it).
+    // shortcut: runs on the UI thread (a long mark through a heavy graph can take seconds); move to a thread if it stutters.
+    pub(crate) fn flow_run_marked(&mut self) {
+        let Some((rate, iq, what)) = self.flow.marked.take() else { return };
+        let mut f = match sdr_ch_flow::Flow::new(self.flow.graph.clone(), rate) {
+            Ok(f) if !self.flow.graph.blocks.is_empty() => f,
+            Ok(_) => {
+                self.flow.marked = Some((rate, iq, what));
+                return self.toast("Add blocks to the graph first (or pick an example), then run it on the marked signal", true);
+            }
+            Err(e) => {
+                self.flow.marked = Some((rate, iq, what));
+                return self.error(format!("The flowgraph cannot run: {e}"));
+            }
+        };
+        self.flow.probes.clear();
+        self.flow.texts.clear();
+        let mut out = sdr_plugin_api::ChannelOutput::default();
+        for chunk in iq.chunks(8192) {
+            f.process(chunk, &mut out);
+            out.audio.clear();
+            for e in out.events.drain(..) {
+                self.flow.on_event(&e.kind, e.payload);
+            }
+        }
+        self.toast(format!("Ran the graph on the marked {what}"), false);
+        self.flow.marked = Some((rate, iq, what));
+    }
+
     fn flow_body(&mut self, ui: &mut egui::Ui) {
         let check = sdr_ch_flow::check(&self.flow.graph);
         ui.horizontal(|ui| {
@@ -214,6 +246,12 @@ impl App {
                     _ => ("Add blocks from the left; drag from an output dot to an input dot to connect, drag the background to pan", theme::TEXT_DIM),
                 };
                 ui.label(RichText::new(text).color(color));
+            }
+            if let Some((_, _, what)) = &self.flow.marked {
+                let hint = format!("Run this graph again on the marked {what}, as fast as it goes (mark another with {} in the waterfall)", super::mark::MARK_KEY);
+                if ui.add_enabled(check.is_ok() && !self.running_flow(), egui::Button::new("▶ Run on marked signal")).on_hover_text(hint).clicked() {
+                    self.flow_run_marked();
+                }
             }
         });
         ui.add_space(4.0);

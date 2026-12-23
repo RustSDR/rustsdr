@@ -1,6 +1,7 @@
 //! GNU Radio's analog and digital blocks (PLL, CTCSS squelch, feed-forward AGC, constellation
 //! decoder, CPM demod, polyphase clock sync, header/payload demux, repack bits, symbol maps), the
-//! filter designer and SigDigger's estimators (symbol rate, x², x⁴, x⁸). Each wraps `sdr-dsp`.
+//! filter designer and SigDigger's estimators and inspectors (symbol rate, x², x⁴, x⁸, the
+//! cyclostationary product, carrier drift and power). Each wraps `sdr-dsp`.
 
 use crate::blocks::Block;
 use crate::{BlockSpec, Buf};
@@ -93,6 +94,12 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Made {
             (Box::new(Baud(BaudEstimator::new(m, size, rate))), rate / size as f64)
         }
         "power" => (Box::new(Power(2 << spec.choice("power"))), rate),
+        "cyclo" => (Box::new(Cyclo { lag: (n("lag") as usize).clamp(1, 64), past: Vec::new() }), rate),
+        "drift" | "power_meter" => {
+            let size = (n("size") as usize).clamp(16, 1 << 20);
+            let power = if spec.kind == "drift" { Some(1 << spec.choice("power")) } else { None };
+            (Box::new(Window { size, power, rate, buf: Vec::with_capacity(size) }), rate / size as f64)
+        }
         _ => return crate::bursts::make(spec, rate),
     };
     Ok(b)
@@ -300,5 +307,48 @@ impl Block for Power {
     fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
         let n = self.0;
         outs[0].c.extend(ins[0].c.iter().map(|s| Complex32::from_polar(s.norm(), s.arg() * n as f32)));
+    }
+}
+
+/// x[n] · x*[n − lag]; the last `lag` samples carry over to the next block.
+struct Cyclo {
+    lag: usize,
+    past: Vec<Complex32>,
+}
+impl Block for Cyclo {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        let x = &ins[0].c;
+        if self.past.len() < self.lag {
+            self.past.resize(self.lag, Complex32::default());
+        }
+        let at = |i: usize| if i < self.lag { self.past[i] } else { x[i - self.lag] };
+        outs[0].c.extend(x.iter().enumerate().map(|(i, s)| s * at(i).conj()));
+        let all: Vec<Complex32> = self.past.iter().chain(x).copied().collect();
+        self.past = all[all.len() - self.lag..].to_vec();
+    }
+}
+
+/// One value per `size` samples: the carrier offset from the line of x to the `power` (Hz, 0 when
+/// none), or without a power the mean power (dBFS).
+struct Window {
+    size: usize,
+    power: Option<u32>,
+    rate: f64,
+    buf: Vec<Complex32>,
+}
+impl Block for Window {
+    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
+        for &s in &ins[0].c {
+            self.buf.push(s);
+            if self.buf.len() < self.size {
+                continue;
+            }
+            let v = match self.power {
+                Some(n) => sdr_dsp::cyclo::power_line(&self.buf, n, self.rate).map_or(0.0, |l| l.hz / n as f64) as f32,
+                None => 10.0 * (self.buf.iter().map(|z| z.norm_sqr()).sum::<f32>() / self.size as f32).max(1e-20).log10(),
+            };
+            outs[0].r.push(v);
+            self.buf.clear();
+        }
     }
 }

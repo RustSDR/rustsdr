@@ -593,6 +593,13 @@ impl App {
                         if let Some(v) = num("symbol_rate_baud") {
                             row("Symbol rate", "How many symbols (on/off pulses or tone changes) the signal sends per second.", format!("{v:.0} baud"));
                         }
+                        if let Some(v) = num("psk_order") {
+                            let off = num("carrier_offset_hz").map_or(String::new(), |o| format!(", carrier {o:+.0} Hz off"));
+                            row("PSK", "Phases of a phase-shift keyed signal: the lowest of x², x⁴ and x⁸ whose spectrum shows a carrier line (BPSK, QPSK, 8PSK). That line also gives the carrier's offset.", format!("{v:.0} phases{off}"));
+                        }
+                        if let Some(v) = num("cycle_hz") {
+                            row("Cycle frequency", "The strongest line of the cyclostationary spectrum (x times x one sample earlier, conjugated): a digital signal's symbol rate, wherever its carrier is.", format!("{v:.0} Hz"));
+                        }
                         if let Some(v) = num("fsk_shift_hz") {
                             row("FSK shift", "Distance between the tones of a frequency-shift keyed signal.", fmt_hz(v));
                         }

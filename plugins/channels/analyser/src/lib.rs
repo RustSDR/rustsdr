@@ -1,12 +1,14 @@
 //! Signal analyser channel. Captures `capture_ms` of the signal around its offset, then emits one
 //! "analysis" event with [`Measurements`]: spectrum shape, occupied bandwidth, on/off pulse timing
-//! (OOK/ASK), FSK tone levels, symbol-rate estimate and a local modulation guess. The numbers are
-//! what an AI provider sees; no audio or raw IQ ever leaves the app.
+//! (OOK/ASK), FSK tone levels, symbol-rate estimate, the PSK order from the x², x⁴ and x⁸ spectra,
+//! the cyclostationary spectrum's cycle frequency and a local modulation guess ("QPSK at 2400 Bd").
+//! The numbers are what an AI provider sees; no audio or raw IQ ever leaves the app.
 
 use num_complex::Complex32;
 use rustfft::FftPlanner;
 use sdr_core::{PluginEvent, Result};
 use sdr_dsp::Decimator;
+use sdr_dsp::baud::{BaudEstimator, BaudMethod};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -90,7 +92,16 @@ pub struct Measurements {
     pub symbol_rate_baud: Option<f64>,
     /// Lags (ms) at which the signal repeats itself, strongest first: frame periods.
     pub acf_ms: Vec<f64>,
-    /// What the analyser itself thinks, e.g. "OOK", "2-FSK", "AM", "FM", "unmodulated carrier".
+    /// PSK order (2, 4 or 8): the lowest of x², x⁴, x⁸ with a spectral line, when x has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psk_order: Option<u32>,
+    /// The carrier offset that line gives (Hz from the VFO).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carrier_offset_hz: Option<f64>,
+    /// The strongest cycle frequency of the cyclostationary spectrum (Hz): a digital signal's symbol rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle_hz: Option<f64>,
+    /// What the analyser itself thinks, e.g. "OOK", "2-FSK", "QPSK at 2400 Bd", "AM", "unmodulated carrier".
     pub local_guess: String,
     /// The start of the on/off train (µs, mark then gap), so bits can be read from it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -505,6 +516,19 @@ pub fn measure(iq: &[Complex32], rate: f64, bandwidth_hz: f64) -> Measurements {
         .iter()
         .map(|p| (p.0 * 100.0).round() / 100.0)
         .collect();
+    if m.snr_db >= 6.0 {
+        use sdr_dsp::cyclo;
+        m.cycle_hz = cyclo::cycle_frequency(iq, rate).map(f64::round);
+        if let Some((order, offset)) = cyclo::psk_order(iq, rate) {
+            (m.psk_order, m.carrier_offset_hz) = (Some(order), Some(offset.round()));
+            // Pulse and tone timing mean nothing here: the baud estimator's line, else the cycle frequency.
+            let size = (iq.len() / 4).clamp(1024, 65_536);
+            let mut est = BaudEstimator::new(BaudMethod::Nonlinear, 1 << (usize::BITS - 1 - size.leading_zeros()), rate);
+            let mut baud = None;
+            est.push(iq, |b| baud = b.or(baud));
+            m.symbol_rate_baud = baud.or(m.cycle_hz).map(f64::round);
+        }
+    }
     m.local_guess = guess(&m);
     m
 }
@@ -516,6 +540,15 @@ fn guess(m: &Measurements) -> String {
     let pulsed = m.duty_cycle < 0.85 && m.mark_us.len() + m.gap_us.len() >= 2 && m.bursts >= 4;
     if m.fsk_shift_hz.is_some() && m.envelope_depth < 0.3 {
         return format!("{}-FSK", m.freq_levels_hz.len().max(2));
+    }
+    // Before the pulse checks: a BPSK envelope dips at each phase change, but OOK has a carrier line, so no order.
+    if let Some(order) = m.psk_order {
+        let name = match order {
+            2 => "BPSK",
+            4 => "QPSK",
+            _ => "8PSK",
+        };
+        return m.symbol_rate_baud.map_or(name.into(), |b| format!("{name} at {b:.0} Bd"));
     }
     if pulsed && m.mark_us.len() >= 2 {
         return "OOK (pulse-width coded)".into();
@@ -849,10 +882,41 @@ mod tests {
         assert!((baud - 4800.0).abs() < 500.0, "baud {baud}");
     }
 
+    /// Random M-PSK, RRC-shaped (roll-off 0.35) at 10 samples a symbol, 400 Hz off, with noise.
+    fn mpsk(m: u32, n: usize) -> Vec<Complex32> {
+        let mut x = 99u32;
+        let mut syms: Vec<Complex32> = (0..n)
+            .flat_map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let s = Complex32::from_polar(10.0, TAU * ((x >> 16) % m) as f32 / m as f32);
+                std::iter::once(s).chain(std::iter::repeat_n(Complex32::default(), 9))
+            })
+            .collect();
+        sdr_dsp::Fir::new(sdr_dsp::rrc_taps(10.0, 0.35, 6.0).into_iter().map(|t| Complex32::new(t, 0.0)).collect()).process(&mut syms);
+        let nz = noise(syms.len(), 0.05);
+        syms.iter().zip(nz).enumerate().map(|(i, (s, n))| s * Complex32::from_polar(1.0, TAU * 400.0 / 48_000.0 * i as f32) + n).collect()
+    }
+
+    /// Identify says "QPSK at 4800 Bd": the order from x⁴, the rate from the baud estimator, the
+    /// cycle frequency at the symbol rate and the carrier 400 Hz off.
+    #[test]
+    fn psk_order_and_baud() {
+        for (m, name) in [(2, "BPSK"), (4, "QPSK"), (8, "8PSK")] {
+            let r = measure(&mpsk(m, 8_000), 48_000.0, 20_000.0);
+            assert_eq!(r.psk_order, Some(m), "{r:?}");
+            let baud = r.symbol_rate_baud.unwrap();
+            assert!((baud / 4800.0 - 1.0).abs() < 0.01, "{name}: {baud} Bd");
+            assert!(r.local_guess.starts_with(&format!("{name} at 4")), "{}", r.local_guess);
+            assert!((r.cycle_hz.unwrap() / 4800.0 - 1.0).abs() < 0.01, "{r:?}");
+            assert!((r.carrier_offset_hz.unwrap() - 400.0).abs() < 20.0, "{r:?}");
+        }
+    }
+
     #[test]
     fn noise_is_noise() {
         let m = measure(&noise(100_000, 1.0), 100_000.0, 50_000.0);
         assert!(m.local_guess.contains("noise"), "{}", m.local_guess);
+        assert_eq!((m.psk_order, m.cycle_hz), (None, None));
     }
 
     #[test]

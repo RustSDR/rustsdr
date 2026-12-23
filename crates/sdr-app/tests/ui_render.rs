@@ -2866,6 +2866,7 @@ fn own_emissions_screen_test() {
     assert!(h.query_by_label("🔎  Sweep this room").is_some() && h.query_by_label("🔲  Test the screen").is_none(), "not on the Room page");
     h.get_by_label("💻 This computer").click();
     run_for(&mut h, 200);
+    assert!(h.query_by_label_contains("defensive testing only").is_some(), "no own-equipment notice");
     h.get_by(|n| n.value().is_some_and(|v| v == "Tune the radio to…")).click();
     run_for(&mut h, 200);
     h.get_by_label_contains("241.5 MHz · Screen 2560").click();
@@ -3331,6 +3332,28 @@ fn flowgraph_runs_the_nfm_example_on_the_demo() {
     save(&mut h, "flowgraph_nfm");
     h.get_by_label("⏹ Stop").click();
     assert!(wait_until(&mut h, |h| h.state().decoder_running().is_none()), "the flowgraph did not stop");
+}
+
+/// A box marked in the waterfall runs through the Flowgraph tab's graph as fast as it goes, and
+/// can run again from the tab.
+#[test]
+fn flowgraph_runs_on_a_marked_signal() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    h.state_mut().set_keep_last_minute(true);
+    open_tool(&mut h, "🔀 Flowgraph");
+    h.get_by_label("Examples ⏷").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("NFM receiver to audio").is_some()), "no NFM example");
+    h.get_by_label("NFM receiver to audio").click();
+    run_for(&mut h, 1500);
+    h.state_mut().mark((0.0, 0.1), (150e3, 250e3), egui::pos2(600.0, 500.0));
+    run_for(&mut h, 100);
+    h.get_by_label("🔀  Run the flowgraph").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Ran the graph on the marked").is_some()), "the graph did not run on the box");
+    assert!(h.state().decoder_running().is_none(), "it ran on a receiver instead");
+    h.get_by_label("▶ Run on marked signal").click();
+    run_for(&mut h, 200);
+    save(&mut h, "flowgraph_marked");
 }
 
 /// A screen reader finds the custom-drawn views by name: the spectrum and waterfall, and the

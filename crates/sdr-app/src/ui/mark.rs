@@ -124,6 +124,9 @@ impl App {
                     if ui.button("📼  Open as recording").on_hover_text("Open what you marked in a new tab as a recording that repeats, with a receiver on it, to listen or start any decoder").clicked() {
                         act = Some(2);
                     }
+                    if ui.button("🔀  Run the flowgraph").on_hover_text("Run the Flowgraph tab's graph on what you marked, as fast as it goes, centred on the box; its probes and text show in the tab, and it can run again after a change").clicked() {
+                        act = Some(3);
+                    }
                     if ui.button("✖").on_hover_text("Close (Esc)").clicked() {
                         act = Some(0);
                     }
@@ -136,6 +139,7 @@ impl App {
         match act {
             Some(1) => self.mark_analyse(),
             Some(2) => self.mark_open(),
+            Some(3) => self.mark_flow(),
             Some(_) => self.rig.mark.marked = None,
             None => {}
         }
@@ -166,6 +170,23 @@ impl App {
         let bytes: Vec<u8> = narrow.iter().flat_map(|z| [z.re.to_le_bytes(), z.im.to_le_bytes()]).flatten().collect();
         let iq = (nrate, base64::engine::general_purpose::STANDARD.encode(bytes));
         self.show_measured(centre, meas, Some(iq));
+    }
+
+    /// Keeps the box for the Flowgraph tab, centred on it at the rate a receiver would give the
+    /// graph (at most 2.5 MS/s), and runs the graph on it.
+    fn mark_flow(&mut self) {
+        let Some(m) = self.rig.mark.marked.take() else { return };
+        let (centre, rate, width) = (m.centre(), m.slice.rate, m.width());
+        let factor = (rate / 2.5e6).ceil().max(1.0) as usize;
+        let mut iq = m.slice.iq;
+        sdr_dsp::Nco::new(centre - m.slice.centre_hz, rate).mix(&mut iq);
+        let mut narrow = Vec::with_capacity(iq.len() / factor + 1);
+        sdr_dsp::Decimator::new(factor).process(&iq, &mut narrow);
+        let what = format!("{} · {} wide · {:.1} s", fmt_hz(centre), sdr_core::format_hz(width), iq.len() as f64 / rate);
+        self.flow.marked = Some((rate / factor as f64, narrow, what));
+        self.flow.open = true;
+        self.go_to("flow");
+        self.flow_run_marked();
     }
 
     /// Opens the box in a new tab as a repeating recording (the whole band, so any decoder can

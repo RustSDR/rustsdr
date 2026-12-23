@@ -8,7 +8,11 @@ Many signals look alike in a waterfall: a short burst could be a car key, a sens
 
 - **Signal-to-noise ratio:** how far the signal stands above the noise.
 - **Bandwidth:** the range that holds most of its power.
-- **Symbol rate:** how many pulses or tone changes per second.
+- **Symbol rate:** how many pulses or tone changes per second; for PSK, from the baud estimator.
+- **PSK order and carrier offset:** the lowest of x², x⁴ and x⁸ whose spectrum has a line gives
+  BPSK, QPSK or 8PSK, so the first guess reads like "QPSK at 2400 Bd".
+- **Cycle frequency:** the strongest line of the cyclostationary spectrum, a digital signal's
+  symbol rate wherever its carrier sits.
 - **FSK shift:** the distance between tones, for two-tone signals.
 - **Duty cycle:** how much of the time it is transmitting.
 - **Pulse and gap lengths:** the most common ones, for on-off signals.

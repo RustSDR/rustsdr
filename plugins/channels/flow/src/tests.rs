@@ -783,6 +783,36 @@ fn baud_estimator_and_x4() {
     assert_eq!(peak, 2000, "peak at {peak} Hz");
 }
 
+/// SigDigger's inspectors on RRC QPSK at 4800 Bd, 500 Hz off: the cyclostationary product's
+/// strongest line (past 0 Hz) is at 4800 Hz, the x⁴ drift inspector reads 500 Hz, the power
+/// inspector the signal's power; on noise the drift inspector reads 0 (no line).
+#[test]
+fn cyclo_drift_and_power_inspectors() {
+    let rate = 48_000.0;
+    let mut r = rng(12);
+    let bits: Vec<bool> = (0..40_000).map(|_| r() & 1 == 1).collect();
+    let x: Vec<Complex32> = sdr_ch_wxsat_like_qpsk(&bits, rate, 4_800.0).iter().enumerate().map(|(i, s)| s * Complex32::from_polar(1.0, TAU * 500.0 * i as f32 / rate as f32)).collect();
+    let (o, _) = chunked("cyclo", json!({ "lag": 1 }), rate, cplx(&x), 4096);
+    assert_eq!(o[0].c.len(), x.len());
+    let p = sdr_dsp::cyclo::averaged(o[0].c.iter().copied(), 4096);
+    let line = sdr_dsp::cyclo::strongest(&p, rate, 4).unwrap();
+    assert!((line.hz.abs() / 4800.0 - 1.0).abs() < 0.01, "cycle line at {} Hz", line.hz);
+
+    let (o, _) = chunked("drift", json!({ "power": "x⁴", "size": 65536 }), rate, cplx(&x[..131_072]), 4096);
+    assert_eq!(o[0].r.len(), 2);
+    assert!(o[0].r.iter().all(|f| (f - 500.0).abs() < 5.0), "{:?}", o[0].r);
+
+    let power = 10.0 * (x.iter().map(|z| z.norm_sqr()).sum::<f32>() / x.len() as f32).log10();
+    let (o, _) = chunked("power_meter", json!({ "size": 48000 }), rate, cplx(&x), 4096);
+    assert!(o[0].r.len() == x.len() / 48_000 && o[0].r.iter().all(|d| (d - power).abs() < 0.5), "{:?} vs {power}", o[0].r);
+
+    let mut n = rng(5);
+    let mut g = move || (n() as f32 + 1.0) / (u32::MAX as f32 + 2.0);
+    let noise: Vec<Complex32> = (0..65_536).map(|_| Complex32::from_polar((-2.0 * g().ln()).sqrt(), TAU * g())).collect();
+    let (o, _) = chunked("drift", json!({ "power": "x⁴", "size": 65536 }), rate, cplx(&noise), 4096);
+    assert_eq!(o[0].r, [0.0]);
+}
+
 /// The rest build at their rates: PLL and AGC keep it, polyphase sync gives the baud, repack k/l.
 #[test]
 fn new_blocks_rates() {
@@ -792,6 +822,9 @@ fn new_blocks_rates() {
     assert_eq!(rate("repack", json!({ "k": 1, "l": 2 })), 24_000.0);
     assert_eq!(rate("constellation_decoder", json!({ "type": "8psk" })), 144_000.0);
     assert_eq!(rate("baud_estimator", json!({ "size": 4096 })), 48_000.0 / 4096.0);
+    assert_eq!(rate("drift", json!({ "size": 4800 })), 10.0);
+    assert_eq!(rate("power_meter", json!({ "size": 480 })), 100.0);
+    assert_eq!(rate("cyclo", json!({})), 48_000.0);
 }
 
 /// A graph saved before tags, variables and sub-graphs (Access code then had one output) loads,

@@ -206,6 +206,82 @@ pub fn symbol_values(v: &[f32], rate: f64, a: f64, b: f64, n: usize) -> Vec<f32>
     (0..n).map(|k| from + (k as f64 + 0.5) * period).filter(|&t| t >= 0.0).filter_map(|t| v.get((t * rate) as usize).copied()).collect()
 }
 
+/// Symbols demodulated from the span between the cursors.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Symbols {
+    /// Each symbol's value: the trace's, or its phase in degrees (0–360) for PSK.
+    pub values: Vec<f32>,
+    /// The levels the symbols sit at, lowest first.
+    pub levels: Vec<f32>,
+    /// The slicing levels between them.
+    pub slicing: Vec<f32>,
+    /// RMS distance of the values from their levels.
+    pub noise: f32,
+    /// log2(levels) bits a symbol, highest first: the level's number (the lowest, or 0°, is all zeros).
+    pub bits: Vec<bool>,
+}
+
+impl Symbols {
+    /// Bits for `idx` (the level of each symbol) out of `n` levels.
+    fn with_bits(mut self, idx: &[usize], n: usize) -> Self {
+        let per = n.max(2).trailing_zeros();
+        self.bits = idx.iter().flat_map(|&i| (0..per).rev().map(move |b| i >> b & 1 == 1)).collect();
+        self
+    }
+}
+
+/// `values` (one per symbol, from [`symbol_values`]) as `n` levels (2 or 4): the levels by
+/// k-means from the quantiles, sliced halfway between them, or at `level` for 2 levels when given.
+pub fn levels(values: &[f32], n: usize, level: Option<f32>) -> Symbols {
+    let n = n.clamp(2, 8);
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    if sorted.is_empty() {
+        return Symbols::default();
+    }
+    let mut c: Vec<f32> = (0..n).map(|k| sorted[(2 * k + 1) * sorted.len() / (2 * n)]).collect();
+    for _ in 0..20 {
+        let mut sum = vec![(0.0f64, 0usize); n];
+        for &v in values {
+            let k = (0..n).min_by(|&a, &b| (v - c[a]).abs().total_cmp(&(v - c[b]).abs())).unwrap_or(0);
+            sum[k] = (sum[k].0 + v as f64, sum[k].1 + 1);
+        }
+        c.iter_mut().zip(&sum).filter(|(_, s)| s.1 > 0).for_each(|(c, s)| *c = (s.0 / s.1 as f64) as f32);
+        c.sort_by(f32::total_cmp);
+    }
+    let slicing: Vec<f32> = match level {
+        Some(l) if n == 2 => vec![l],
+        _ => c.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect(),
+    };
+    let idx: Vec<usize> = values.iter().map(|&v| slicing.iter().filter(|&&s| v > s).count()).collect();
+    let noise = (idx.iter().zip(values).map(|(&i, &v)| (v - c[i]).powi(2)).sum::<f32>() / values.len() as f32).sqrt();
+    Symbols { values: values.to_vec(), levels: c, slicing, noise, bits: Vec::new() }.with_bits(&idx, n)
+}
+
+/// M-PSK (`m` = 2, 4 or 8) of the channel `ch` (`rate`, its first sample at 0 s): the sample in
+/// the middle of each of the `n` symbols between `a` and `b` seconds, with the carrier's turn per
+/// symbol (from x^m, symbol to symbol) and its constant phase (from the mean of x^m) taken out, so
+/// the symbols sit at k × 360/m degrees.
+// shortcut: the turn per symbol is found within ±180/m degrees only (a channel centred on the signal); add a coarse x^m spectral line first for signals further off.
+pub fn psk(ch: &[Complex32], rate: f64, a: f64, b: f64, n: usize, m: usize) -> Symbols {
+    let m = m.clamp(2, 8);
+    let Some((period, _)) = symbol_rate(a, b, n) else { return Symbols::default() };
+    let from = a.min(b);
+    let s: Vec<Complex32> = (0..n).map(|k| from + (k as f64 + 0.5) * period).filter(|&t| t >= 0.0).filter_map(|t| ch.get((t * rate) as usize).copied()).collect();
+    let pow = |z: Complex32| z.powu(m as u32);
+    let turn = s.windows(2).map(|w| pow(w[1]) * pow(w[0]).conj()).sum::<Complex32>().arg() / m as f32;
+    let s: Vec<Complex32> = s.iter().enumerate().map(|(k, z)| z * Complex32::from_polar(1.0, -turn * k as f32)).collect();
+    let phase0 = s.iter().map(|&z| pow(z)).sum::<Complex32>().arg() / m as f32;
+    let step = 360.0 / m as f32;
+    let values: Vec<f32> = s.iter().map(|z| (z.arg() - phase0).to_degrees().rem_euclid(360.0)).collect();
+    let idx: Vec<usize> = values.iter().map(|&v| (v / step).round() as usize % m).collect();
+    let err = |v: f32, i: usize| (v - i as f32 * step + 180.0).rem_euclid(360.0) - 180.0;
+    let noise = (idx.iter().zip(&values).map(|(&i, &v)| err(v, i).powi(2)).sum::<f32>() / values.len().max(1) as f32).sqrt();
+    let levels = (0..m).map(|k| k as f32 * step).collect();
+    let slicing = (0..m).map(|k| (k as f32 + 0.5) * step).collect();
+    Symbols { values, levels, slicing, noise, bits: Vec::new() }.with_bits(&idx, m)
+}
+
 /// A channel window taken by the [`Trigger`].
 #[derive(Clone, Debug)]
 pub struct Capture {
@@ -430,6 +506,49 @@ mod tests {
         assert!(p[5] >= 10_000);
         assert!(pulses_us(&[false; 10], 1e3, 10_000).is_empty());
         assert_eq!(pulses_us(&[true, true, false], 1e3, 10_000), vec![2000, 10_000]);
+    }
+
+    /// 4-level FSK on the frequency trace: the levels at ±1, ±3 kHz, the slicing between them, the
+    /// noise small, and the symbols' bits back; noise alone has a noise as big as its level spacing.
+    #[test]
+    fn four_levels_per_symbol() {
+        let syms: Vec<usize> = (0..200).map(|k| (k * 7 + k / 3) % 4).collect();
+        let values: Vec<f32> = syms.iter().enumerate().map(|(k, &s)| -3000.0 + 2000.0 * s as f32 + ((k * 37 % 11) as f32 - 5.0) * 40.0).collect();
+        let s = levels(&values, 4, None);
+        assert!(s.levels.iter().zip([-3000.0, -1000.0, 1000.0, 3000.0]).all(|(a, b)| (a - b).abs() < 50.0), "{:?}", s.levels);
+        assert!(s.slicing.iter().zip([-2000.0, 0.0, 2000.0]).all(|(a, b)| (a - b).abs() < 50.0), "{:?}", s.slicing);
+        assert!(s.noise < 200.0, "{}", s.noise);
+        let want: Vec<bool> = syms.iter().flat_map(|&i| [i & 2 != 0, i & 1 != 0]).collect();
+        assert_eq!(s.bits, want);
+        // Two levels at a given slicing level.
+        assert_eq!(levels(&[0.1, 0.9, 0.2, 0.8], 2, Some(0.5)).bits, [false, true, false, true]);
+        assert_eq!(levels(&[], 4, None), Symbols::default());
+        // Uniform noise: the levels are no better than the spread.
+        let flat: Vec<f32> = (0..400).map(|k| (k * 7919 % 400) as f32).collect();
+        let n = levels(&flat, 4, None);
+        assert!(n.noise > 0.2 * (n.levels[1] - n.levels[0]), "{n:?}");
+    }
+
+    /// QPSK and 8PSK at 10 samples a symbol, a little off-centre with any phase: the symbols come
+    /// back (up to the phase ambiguity: every symbol turned by the same step), with a small noise.
+    #[test]
+    fn psk_symbols_and_noise() {
+        let rate = 48_000.0;
+        for m in [2usize, 4, 8] {
+            let syms: Vec<usize> = (0..300).map(|k| (k * 5 + k * k / 7) % m).collect();
+            let ch: Vec<Complex32> = (0..3000).map(|i| Complex32::from_polar(1.0, (TAU * syms[i / 10] as f64 / m as f64) as f32 + 0.7 + 0.0004 * i as f32)).collect();
+            let s = psk(&ch, rate, 0.0, 3000.0 / rate, 300, m);
+            assert_eq!(s.values.len(), 300);
+            assert!(s.noise < 2.0, "{m}-PSK noise {}°", s.noise);
+            let got: Vec<usize> = s.bits.chunks(m.trailing_zeros() as usize).map(|c| c.iter().fold(0, |a, &b| a * 2 + b as usize)).collect();
+            let shift = (got[0] + m - syms[0]) % m;
+            assert!(got.iter().zip(&syms).all(|(g, w)| *g == (w + shift) % m), "{m}-PSK symbols differ");
+            assert_eq!(s.levels.len(), m);
+        }
+        // Noise: the phase error is about as wide as a step.
+        let mut x = 1u32;
+        let noise: Vec<Complex32> = (0..3000).map(|_| { x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); Complex32::from_polar(1.0, x as f32 / u32::MAX as f32 * std::f32::consts::TAU) }).collect();
+        assert!(psk(&noise, rate, 0.0, 3000.0 / rate, 300, 4).noise > 15.0);
     }
 
     #[test]

@@ -113,13 +113,12 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
 
 ### Signal workbench (what URH, inspectrum and SigDigger have; receive side only)
-- [ ] Workbench demodulation on the IQ itself: PSK, the slicing and noise levels, 4 levels per symbol (the workbench now works on the 433/868 MHz front end's pulse trains: NRZ/PWM/PPM, bit length, tolerance, pause).
 - Not planned: URH's generator, fuzzer, simulator and send, and signal editing meant for transmitting (receive-only).
 
 ### Flowgraph (design and order in docs/specs/flowgraph.md)
-- [ ] SigDigger estimators and inspectors: the cyclostationary spectrum; the baud estimators and x²/x⁴/x⁸ spectra (flowgraph blocks now) in the analyser too, so Identify says "QPSK at 2400 Bd"; "Inspect in flowgraph" with CMA equaliser and symbol recorder.
-- [ ] Files and time window: "Run on marked signal" over IQ marked in the waterfall.
-- [ ] Long tail: FFT channel filter and polyphase channelizer, impairment blocks, drift and power inspectors, generic OFDM, wavelets, socket/ZeroMQ outputs, a per-instance sample-rate hook in `sdr-plugin-api`.
+- [ ] SigDigger: "Inspect in flowgraph" with CMA equaliser and symbol recorder (the estimators, the cyclostationary block and the drift and power inspectors are done, and Identify uses them).
+- [ ] Run on marked signal: move the run off the UI thread (a long mark through a heavy graph takes seconds).
+- [ ] Long tail: FFT channel filter and polyphase channelizer, impairment blocks, generic OFDM, wavelets, socket/ZeroMQ outputs, a per-instance sample-rate hook in `sdr-plugin-api`.
 - [ ] GNU Radio parity, digital remainder: a coherent CPM demodulator (trellis; the CPM demod block is a discriminator); Header/payload demux on samples, steered by stream tags (it splits frames now).
 - [ ] GNU Radio parity, sinks: a file sink (raw and WAV) inside a graph; a time probe with a trigger (level, edge, tag) and several traces.
 - [ ] GNU Radio parity, LDPC and polar decoders, and a generic Viterbi/BCJR trellis decoder with a user-given trellis.
@@ -159,8 +158,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] TEMPEST: a wide-span waterfall that highlights emissions correlated with your own screen, keyboard or CPU activity.
 - [ ] TEMPEST: screen-emanation view (TempestSDR-style: find your own monitor's pixel-clock harmonic, show the recovered frame); HackRF for the bandwidth.
 - [ ] TEMPEST: a keyboard-emanation demo (~10–18 MHz, normalise, peak-detect, template-match, per arXiv 2509.00043) for a lab exercise on your own keyboard.
-- [ ] TEMPEST guardrails: a notice that it is for your own equipment and defensive testing; no stored captures of others; never aimed at a named person's device.
-- [ ] Protocol identifier: a fixed-code/rolling-code flag (two presses compared), RSSI-trigger capture on the ISM bands, feed it into the activity classifier.
+- [ ] Protocol identifier: label ISM signals in the Activity monitor too (its classifier knows drone links only; the level-trigger captures and the Bursts page say fixed or rolling code now).
 - [ ] Identify (never decode) unencrypted counter-based car-alarm remotes (433 MHz OOK PWM, 1 = 3/4 mark, 0 = 1/4 mark of a 4-chip bit, about 41 bits, no preamble): name the burst only, never show or keep its random part or counters; needs one real capture for timings and bit order first.
 
 ## 7. Release and repository

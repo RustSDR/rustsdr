@@ -5,6 +5,7 @@ pub mod audio;
 pub mod baud;
 pub mod constellation;
 pub mod crc;
+pub mod cyclo;
 pub mod cw;
 pub mod design;
 pub mod dtmf;

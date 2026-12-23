@@ -218,10 +218,17 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   (WAV, SigMF or raw; read in pieces, never whole) as a spectrogram you zoom and pan, with FFT size,
   colour range, a time scale and the SigMF annotations. Drag a channel over a signal for its
   amplitude, frequency, phase and I/Q traces and a slicer whose pulses go to the burst table; drag
-  cursors over N symbols for the period and symbol rate and copy the symbol values or bits. The
+  cursors over N symbols for the period and symbol rate. The symbols between the cursors demodulate
+  from the IQ itself: the sliced trace in 2 or 4 levels (4-FSK on the frequency trace, 4-ASK on the
+  amplitude), or the channel's phase as BPSK, QPSK or 8PSK with the carrier's drift and phase taken
+  out; it shows where the levels sit, where they are cut and how much noise there is, and the bits
+  copy or go to the burst table. The
   span between the cursors (or on screen) exports as raw IQ, the filtered channel or a trace. *Capture
   on a level trigger* keeps a window of the selected receiver's channel each time a burst starts,
-  to open in the viewer or send to the burst table.
+  to open in the viewer or send to the burst table. On the 315, 433 and 868 MHz ISM bands each
+  capture says what the 433/868 MHz identifier makes of it (a name only); press a remote's button
+  twice and it says whether the code is fixed or rolling, as the Bursts page does for the last two
+  bursts of a group. The bits of a rolling code are never shown or kept.
 - **🔑 Decryption keys:** wM-Bus and Z-Wave devices you own can be decrypted with a key you enter
   per device. In a decoder's device list, every encrypted row has a **Key** button: it opens a key
   field under the row (a meter's key, a Z-Wave or Thread network key, a Bluetooth sensor's bindkey,
@@ -338,7 +345,9 @@ Build your own receiver from blocks, the way GNU Radio does, and run it on a rec
   Audio out, Text out; and the Scope, Spectrum, Constellation, Eye, Histogram, Bit raster and Number
   probes. Also a PLL, CTCSS squelch, a feed-forward AGC, a CPM demodulator for GMSK, MSK and
   M-level CPFSK, polyphase clock sync, a constellation decoder (BPSK, QPSK, 8PSK, 16QAM, hard and
-  soft bits), repack bits, symbol maps, a header/payload splitter, a baud estimator and x², x⁴, x⁸.
+  soft bits), repack bits, symbol maps, a header/payload splitter, a baud estimator and x², x⁴, x⁸,
+  and SigDigger's inspectors: the cyclostationary product (its spectrum shows lines at the symbol
+  rate), the drift inspector (the carrier's offset over time) and the power inspector (dBFS over time).
 - **Filter designer:** give the type, edges, transition width, ripple and attenuation; it designs
   a windowed (Kaiser, Hamming, Hann, Blackman) or equiripple filter with the fewest taps that meet
   them, and shows the taps and the response under its parameters while the graph runs.
@@ -363,6 +372,9 @@ Build your own receiver from blocks, the way GNU Radio does, and run it on a rec
   decoder on that radio stops, the receiver's own sound is muted, and dragging the receiver retunes
   the graph. While it runs, changes take effect at once. Probes draw inside their boxes, Text out
   lines appear on the right.
+- **▶ Run on marked signal:** mark a signal in the waterfall (Option or Alt + drag, with Settings ›
+  Keep the last minute of radio on) and pick *Run the flowgraph*: the graph runs over the marked
+  IQ, centred on the box, as fast as it goes. After a change, *Run on marked signal* runs it again.
 - **Receive-only:** there are no blocks that transmit.
 
 The same graph runs without the app: add a `flow` channel with the graph as its settings over REST
@@ -433,7 +445,8 @@ computer; a job keeps running whichever page is shown, and its page is marked �
 and lists what to look at; *Save as normal* / *Compare with normal* keep a place's normal RF picture;
 *Tune radio* tunes to one signal and shows its strength (with an optional hot/cold beep); *This computer* lists what your own computer gives off,
 with suggested frequencies to tune to first (pixel clocks of common screens, USB 2.0, Gigabit Ethernet, PCIe,
-crystals, DDR4; config/tempest.json).
+crystals, DDR4; config/tempest.json). It is for your own equipment and defensive testing only, and says
+so on the page: never aim it at another person's devices; no captures of anyone else's emissions are kept.
 The report groups signals by service (else band), the ones to look closer at first and open; within a group,
 neighbours within 200 kHz fold into one row and the ten oddest rows show. Harmonics, mixing products and the
 radio's own spurs (a crystal comb, a spur in every tuning step) fold under the signal they come from and do

@@ -263,6 +263,9 @@ fn group_body(ui: &mut egui::Ui, wb: &mut Workbench, setup: &mut Setup, pulses: 
         }
         ui.label(RichText::new(format!("{} messages{}{}", msgs.len(), if skip > 0 { format!(" (the newest {MAX_ROWS})") } else { String::new() }, if errors > 0 { format!(" · {errors} runs off the bit grid") } else { String::new() })).small().color(theme::TEXT_DIM));
     });
+    if let [.., a, b] = pulses {
+        ui.label(RichText::new(format!("The last two bursts: {}", bench::code_kind(a, b).text()))).on_hover_text("Press the remote's button twice: the same bits mean a fixed code, many changed bits a rolling one");
+    }
     let table = Table::new(msgs, sync.as_deref());
     burst_table(ui, &table, &setup.fields, wb.view);
 

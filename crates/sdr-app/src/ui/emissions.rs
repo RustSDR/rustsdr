@@ -205,6 +205,7 @@ impl App {
     pub(crate) fn emissions_section(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "This computer");
         ui.label(RichText::new("Finds what this computer or its screen gives off: RustSDR switches a load on and off every 2 seconds for half a minute and lists the frequencies that rise and fall with it. Receive only, your own equipment only; nothing is recorded or reconstructed. Keep the antenna near the computer and the radio on one band meanwhile.").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("⚠ For your own equipment and defensive testing only. Never aim it at another person's computer, screen or keyboard; no captures of anyone else's emissions are stored.").small().color(*theme::WARN));
         // Where this computer's clocks are likely to show (config/tempest.json and your own tempest.json).
         static CLOCKS: std::sync::OnceLock<Vec<sdr_catalog::Clock>> = std::sync::OnceLock::new();
         let clocks = CLOCKS.get_or_init(|| sdr_catalog::load_once("tempest"));
