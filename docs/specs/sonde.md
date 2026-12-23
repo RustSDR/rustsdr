@@ -28,7 +28,8 @@ unsigned 24-bit, "f32" = IEEE-754 single.
   number from the CRC-checked config block; §5 iMet-4 packets, CRC, derived ID, PTU; §6 iMet-54 with its
   humidity correction; `docs/decoders/sonde.md` and the channel name (§8).
 - **Partial:** §1.6 / §2.4 / §3.2 optional PTU and battery for DFM, M10 and M20 are not decoded (left `None`).
-- **Not implemented:** §4 RS92 position and PTU (by design, Open question 4); §4.4 RS92 Reed-Solomon (the shared
+- **RS92 position** (Open question 4): `gps.rs` solves the raw pseudoranges with a SEM almanac the user downloads.
+- **Not implemented:** §4 RS92 PTU; §4.4 RS92 Reed-Solomon (the shared
   `sdr_dsp::rs` uses the same field and roots but is not wired in); §8 ageing of per-sonde state after ~60 s.
 - **Tests:** `dfm.rs`: `worked_example_frame`, `worked_example_event`, `hamming_corrects_one_drops_two`,
   `counter_jump_drops_the_second`; `m10.rs`: `checksum_check_values`, `m10_worked_example`, `m20_worked_example`,

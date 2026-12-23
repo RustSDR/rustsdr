@@ -172,7 +172,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "cubesat",
         title: "Amateur satellites (cubesat telemetry)",
-        what: "Telemetry packets from small amateur and university satellites (cubesats) as they pass overhead, about 10 minutes at a time: AX.25 at 1200 baud (AFSK) and 4800/9600 baud (G3RUH FSK), and GOMspace AX100 frames. Each frame shows the callsigns and its bytes as hex and text; type the satellite's name to label what you receive. Tune the satellite's downlink yourself; the decoder does not follow the Doppler shift (up to ±10 kHz on 70 cm) by itself, so turn on Track Doppler for the satellite in the Map's Satellites view. Telemetry values per satellite are not decoded.",
+        what: "Telemetry packets from small amateur and university satellites (cubesats) as they pass overhead, about 10 minutes at a time: AX.25 at 1200 baud (AFSK) and 4800/9600 baud (G3RUH FSK), GOMspace AX100 and U482C frames, CCSDS frames, and BPSK at 1200–9600 baud with AX.25, CCSDS or FUNcube's AO-40 FEC. Each frame shows the callsigns and its bytes as hex and text; type the satellite's name to label what you receive. Tune the satellite's downlink yourself; the decoder does not follow the Doppler shift (up to ±10 kHz on 70 cm) by itself, so turn on Track Doppler for the satellite in the Map's Satellites view. Telemetry values per satellite are not decoded.",
         mode: Mode::Nfm,
         bandwidth_hz: 25_000.0,
     },
@@ -200,7 +200,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "sonde",
         title: "Radiosondes (weather balloons)",
-        what: "Weather balloons (radiosondes) overhead report their position, altitude and temperature by radio twice a day from most airports. Decodes the Vaisala RS41 (serial, GPS position and height, climb rate, battery and temperature), Graw DFM, Meteomodem M10/M20, InterMet iMet, Meisei iMS-100/RS-11G, Meteolabor SRS-C50 and Meteo-Radiy MRZ-N1 (type, serial, position, height, speed and weather readings), the Vaisala RS92 (serial only: it sends no position), and the Horus Binary v1/v2/v3 telemetry of amateur high-altitude balloons (near 434 MHz). Balloons in range (often hundreds of km at altitude) appear on the map. The demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.",
+        what: "Weather balloons (radiosondes) overhead report their position, altitude and temperature by radio twice a day from most airports. Decodes the Vaisala RS41 (serial, GPS position and height, climb rate, battery and temperature), Graw DFM, Meteomodem M10/M20, InterMet iMet, Meisei iMS-100/RS-11G, Meteolabor SRS-C50 and Meteo-Radiy MRZ-N1 (type, serial, position, height, speed and weather readings), the Vaisala RS92 (serial, and its position once you download the GPS almanac), and the Horus Binary v1/v2/v3 telemetry of amateur high-altitude balloons (near 434 MHz). Balloons in range (often hundreds of km at altitude) appear on the map. The demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.",
         mode: Mode::Nfm,
         bandwidth_hz: 20_000.0,
     },
@@ -934,6 +934,16 @@ impl App {
             }
             None => settings,
         };
+        // The GPS almanac the user downloaded, for RS92 positions (never read in tests).
+        let almanac = (id == "sonde" && self.audio_enabled).then(|| crate::platform::Store::user().read(crate::ui::sonde::GPS_ALMANAC_FILE));
+        let settings = match almanac.flatten() {
+            Some(sem) => {
+                let mut s = settings;
+                s["gps_almanac"] = json!(sem);
+                s
+            }
+            _ => settings,
+        };
         // The Galileo E1-B codes the user downloaded (GPS card), for L1.
         #[cfg(not(target_arch = "wasm32"))]
         let settings = match crate::app::config_dir().and_then(|d| sdr_galileo::load(&d)) {
@@ -1244,7 +1254,14 @@ impl App {
                 }
             }
             "stdc" => {
-                // EGC broadcasts and the receiver status; positions are list-only (not mapped).
+                // EGC broadcasts and the receiver status; a circle or rectangle area goes on the map
+                // at its centre or south-west corner (an area, never a vessel).
+                if let (Some(la), Some(lo), Some(area)) = (p["area"]["lat"].as_f64(), p["area"]["lon"].as_f64(), super::stdc::area_text(&p)) {
+                    let name = format!("{} {}", p["service"].as_str().unwrap_or("EGC"), p["message_id"]);
+                    let s = st.stations.entry(format!("stdc {name}")).or_insert_with(|| Station::new(name, "stdc", now));
+                    (s.lat, s.lon, s.seen, s.comment) = (Some(la), Some(lo), now, area);
+                    s.count += 1;
+                }
                 st.stdc.on_event(p, now);
                 return;
             }

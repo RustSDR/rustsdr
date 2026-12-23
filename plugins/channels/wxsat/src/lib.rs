@@ -494,7 +494,8 @@ mod tests {
     /// A real pass: RTL-SDR cu8 I/Q, e.g. the 2.4 s Meteor-M N2-4 cut in RodeanAzari's
     /// ccsds-meteor-lrpt-receiver (`data/samples`, MIT; 1.024 MS/s, signal 150 kHz above centre):
     /// `RUSTSDR_LRPT_IQ=path cargo test -p sdr-ch-wxsat real_lrpt_recording -- --ignored --nocapture`,
-    /// with `RUSTSDR_LRPT_RATE` and `RUSTSDR_LRPT_OFFSET_HZ` for other recordings.
+    /// with `RUSTSDR_LRPT_RATE` and `RUSTSDR_LRPT_OFFSET_HZ` for other recordings;
+    /// `RUSTSDR_LRPT_MIN=n` asks for at least n good frames (testdata/golden.sh).
     #[test]
     #[ignore]
     fn real_lrpt_recording() {
@@ -527,7 +528,8 @@ mod tests {
             .unwrap();
         let rows = out.events.iter().filter(|e| e.kind == "wxsat_line").count();
         println!("{} image rows, {}", rows, status.payload);
-        assert!(status.payload["frames_ok"].as_u64().unwrap() > 0);
+        let min = env("RUSTSDR_LRPT_MIN", 1.0) as u64;
+        assert!(status.payload["frames_ok"].as_u64().unwrap() >= min);
     }
 
     #[test]

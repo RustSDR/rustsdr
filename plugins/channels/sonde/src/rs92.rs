@@ -1,11 +1,13 @@
 //! Vaisala RS92-SGP, from docs/specs/sonde.md §4: GFSK at 4800 chips/s, Manchester (0 -> 10,
 //! 1 -> 01), bytes async 8N1 LSB first, a 240-byte frame a second with header 2A×5 10 and CRC-16
-//! blocks. **No position**: the RS92 sends raw GPS pseudoranges but no ephemeris or almanac, and a
-//! fix needs the satellites' orbits; zilog80's rs92mod.c (rs1729/RS) reads them from an almanac or
-//! RINEX file the user downloads. RustSDR bundles no such data, so the event carries the serial and
-//! frame number only. PTU needs the 512-byte calibration and is not decoded either.
+//! blocks. The RS92 sends raw GPS pseudoranges, not a position: with a GPS almanac the user
+//! downloaded (never bundled) [`crate::gps`] solves them to a fix; without one the event carries
+//! the serial and frame number only. The GPS block layout (PRN packing, the PRN 32 quirk, chip and
+//! Doppler scales) is ported from xng's `rs92/mod.rs` (MIT OR Apache-2.0, see THIRD_PARTY.md).
+//! PTU needs the 512-byte calibration and is not decoded.
 
 use super::{Slicer, Telemetry, crc16, le, sync};
+use crate::gps::{self, Measurement, NavData};
 
 pub const CHIP_RATE: f64 = 4800.0;
 pub const FRAME_LEN: usize = 240;
@@ -25,8 +27,14 @@ const fn byte_chips(b: u8) -> u64 {
 /// Sync: the chips of `2A 2A 10` (header bytes 03-05).
 const SYNC: u64 = byte_chips(0x2A) << 40 | byte_chips(0x2A) << 20 | byte_chips(0x10);
 
-/// The configuration block, CRC-checked, to serial and frame number.
-pub fn decode(f: &[u8]) -> Option<Telemetry> {
+/// Metres per pseudorange count: c / 1.023 Mchip/s / 1024.
+const CHIP_M: f64 = 299_792.458 / 1023.0 / 1024.0;
+/// Doppler counts per code count: L1 / chip rate / 4.
+const DOPPLER_STEPS: f64 = 1575.42 / 1.023 / 4.0;
+
+/// The configuration block, CRC-checked, to serial and frame number; with an almanac and the GPS
+/// time now (s since the GPS epoch, to a few days), the GPS block (CRC-checked too) to a position.
+pub fn decode(f: &[u8], nav: Option<(&NavData, f64)>) -> Option<Telemetry> {
     if f.get(6..8)? != [0x65, 0x10] || crc16(f.get(0x08..0x28)?) as u64 != le(f, 0x28, 2)? {
         return None;
     }
@@ -34,12 +42,76 @@ pub fn decode(f: &[u8]) -> Option<Telemetry> {
     if !serial.iter().all(|c| (0x20..=0x7E).contains(c)) {
         return None;
     }
-    Some(Telemetry {
+    let mut t = Telemetry {
         model: "RS92".into(),
         serial: String::from_utf8_lossy(serial).trim().to_string(),
         frame: le(f, 0x08, 2)? as u32,
         ..Default::default()
-    })
+    };
+    let gps = f.get(0x46..0xC4).filter(|g| g[..2] == [0x67, 0x3D] && crc16(&g[2..124]) as u64 == le(g, 124, 2).unwrap_or(0));
+    if let (Some((nav, now)), Some(g)) = (nav, gps)
+        && let Some((tow_ms, meas)) = gps_raw(&g[2..124])
+        && let tow = tow_ms as f64 / 1000.0
+        && let Some(fix) = gps::solve(nav, ((now - tow) / gps::WEEK).round() * gps::WEEK + tow, &meas)
+    {
+        (t.lat, t.lon, t.alt_m, t.sats) = (Some(fix.lat), Some(fix.lon), Some(fix.alt), Some(fix.sats as u8));
+        if let Some([e, n, u]) = fix.enu_vel {
+            (t.speed_ms, t.climb_ms) = (Some(e.hypot(n)), Some(u));
+        }
+    }
+    Some(t)
+}
+
+/// The GPS block's data (122 bytes from 0x48): time of week (ms) and the locked satellites'
+/// pseudoranges and range rates.
+pub fn gps_raw(g: &[u8]) -> Option<(u32, Vec<Measurement>)> {
+    let g = g.get(..122)?;
+    let tow_ms = le(g, 0, 4)? as u32;
+    let words: Vec<u16> = (0..4).map(|k| u16::from_le_bytes([g[6 + 2 * k], g[7 + 2 * k]])).collect();
+    let status = &g[0x0E..0x1A];
+    let locked = |i: usize| status[i] & 0x0F == 0x0F;
+    // Five bits per PRN; PRN 32 is sent as 0 with its sixth bit in the next field's lowest bit
+    // (the word's top bit for the third), so the PRN after a 32 in the same word is ambiguous by
+    // its lowest bit.
+    let mut prn: [u8; 12] = std::array::from_fn(|i| ((words[i / 3] >> (5 * (i % 3))) & 0x1F) as u8);
+    let mut ambiguous = [false; 12];
+    for i in 0..12 {
+        if prn[i] != 0 || status[i] & 0x0F == 0 {
+            continue;
+        }
+        let sixth = if i % 3 == 2 { words[i / 3] >> 15 & 1 == 1 } else { prn[i + 1] & 1 == 1 };
+        if sixth {
+            prn[i] = 32;
+            if i % 3 != 2 {
+                ambiguous[i + 1] = true;
+            }
+        }
+    }
+    let mut meas = Vec::new();
+    for i in (0..12).filter(|&i| prn[i] != 0 && locked(i)) {
+        let d = &g[0x1A + 8 * i..0x1A + 8 * i + 8];
+        let chips = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+        if chips == 0x7FFF_FFFF || chips == 0x5555_5555 || (0x1000_0000..0xF000_0000).contains(&chips) {
+            continue;
+        }
+        let delta = u32::from_le_bytes([d[4], d[5], d[6], 0]);
+        // Signed 24-bit count; 0x555555 means no Doppler.
+        let rate = (delta != 0x55_5555).then(|| -(((delta << 8) as i32 >> 8) as f64) * CHIP_M / DOPPLER_STEPS);
+        let range = -(chips as i32 as f64) * CHIP_M;
+        let p = prn[i];
+        let taken = |q: u8| (0..12).any(|j| j != i && prn[j] == q && locked(j));
+        let p = match ambiguous[i] {
+            false => p,
+            // Keep the reading no other satellite already has; drop it when both are free.
+            true => match (taken(p), taken(p ^ 1)) {
+                (true, false) if p ^ 1 != 0 => p ^ 1,
+                (false, true) => p,
+                _ => continue,
+            },
+        };
+        meas.push(Measurement { prn: p, range, rate });
+    }
+    Some((tow_ms, meas))
 }
 
 /// One RS92 receiver.
@@ -48,11 +120,13 @@ pub struct Rs92 {
     window: u64,
     /// When armed: (inverted, soft chips after header byte 05).
     chips: Option<(bool, Vec<f32>)>,
+    /// The GPS almanac the user downloaded, for positions.
+    pub nav: Option<NavData>,
 }
 
 impl Rs92 {
     pub fn new(rate: f64) -> Self {
-        Self { slicer: Slicer::new(CHIP_RATE, rate), window: 0, chips: None }
+        Self { slicer: Slicer::new(CHIP_RATE, rate), window: 0, chips: None, nav: None }
     }
 
     /// Feeds one discriminator sample.
@@ -68,7 +142,9 @@ impl Rs92 {
             let mut f = vec![0x2A, 0x2A, 0x2A, 0x2A, 0x2A, 0x10];
             // Bit = 1 when the second chip is the higher; the 8 data bits sit after the start bit.
             f.extend(chips.chunks(20).map(|b| (0..8).fold(0u8, |a, k| a | ((b[2 * k + 3] > b[2 * k + 2]) as u8) << k)));
-            return decode(&f);
+            // GPS time: Unix time from 1980-01-06 plus the 18 leap seconds since.
+            let now = crate::imet4::system_clock() - 315_964_800.0 + 18.0;
+            return decode(&f, self.nav.as_ref().map(|n| (n, now)));
         }
         if let Some(inv) = sync(self.window, SYNC, 60, 2) {
             self.chips = Some((inv, Vec::with_capacity(20 * FRAME_LEN)));
@@ -140,14 +216,14 @@ mod tests {
         spec.resize(0xD0, 0);
         spec.extend(hex("39 E1"));
         assert_eq!(f[..0xD2], spec[..]);
-        let t = decode(&f).unwrap();
+        let t = decode(&f, None).unwrap();
         assert_eq!((t.model.as_str(), t.serial.as_str(), t.frame), ("RS92", "M3524981", 1234));
-        assert_eq!((t.lat, t.alt_m), (None, None), "the RS92 sends no position");
+        assert_eq!((t.lat, t.alt_m), (None, None), "no almanac, no position");
         // Frequency: 400 000 + 10 × 530 kHz.
         assert_eq!(400_000 + 10 * le(&f, 0x1A, 2).unwrap(), 405_300);
         let mut bad = f;
         bad[0x0D] ^= 1;
-        assert!(decode(&bad).is_none(), "CRC gates the block");
+        assert!(decode(&bad, None).is_none(), "CRC gates the block");
     }
 
     #[test]
@@ -160,5 +236,71 @@ mod tests {
             let rs92: Vec<_> = got.iter().map(|t| (t.model.as_str(), t.serial.as_str(), t.frame)).collect();
             assert_eq!(rs92, [("RS92", "M3524981", 1234), ("RS92", "M3524981", 1235)], "rate {rate}: {got:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod position {
+    use super::*;
+
+    /// The worked example in rs1729/RS `rs92/rs92.txt` (serial K4953934, GPS time Saturday
+    /// 12:12:51), as xng's test uses it. The almanac (USCG SEM, week 843 mod 1024, the ten
+    /// satellites the frame uses) is about two weeks newer than the frame, so the fix is good to
+    /// a few km. Only GPS week 840 (mod 1024) fits all ten satellites, and it puts the sonde 26 km
+    /// up north of Essen, where the German weather service launched RS92s.
+    pub(super) const FRAME: &str = "2a2a2a2a2a106510e81820204b34393533393334006100083d3d07b342bb3e9809d3bc3f754c963bebfb690cca2b0fd9670f00670f8c0f11a458111e8810da410d30430ddc84673db01c852167ab07298b3cb05a536e0fffcf4faf7f4f3fff8fcfffffffff7fe5918aef20e8110175879900d0e0e900061f8c048aa393009edea1fe2557dc0019549f04b5160d00ae998b00e12a4200370b8608cacc1900b3e08905bd60040126da9303e1d4b4006d04a00573469700d6a98b00699f120195828f046ed7680503030000000000000000b27dff0202000200f0be2a40a7cd69b9ed0668ec12182e8560ea6dd0733612a1";
+
+    fn nav() -> NavData {
+        NavData::from_sem(include_str!("../testdata/sem_week0843_rs92.txt")).unwrap()
+    }
+
+    /// GPS time a day after the frame (week 840 mod 1024), as a receiver's clock would give it.
+    const NOW: f64 = 840.0 * 604_800.0 + 562_371.0 + 86_400.0;
+
+    #[test]
+    fn real_frame_position() {
+        let f: Vec<u8> = (0..FRAME.len()).step_by(2).map(|i| u8::from_str_radix(&FRAME[i..i + 2], 16).unwrap()).collect();
+        let (_, meas) = gps_raw(&f[0x48..]).unwrap();
+        assert_eq!(meas.len(), 11);
+        let t = decode(&f, Some((&nav(), NOW))).unwrap();
+        assert_eq!((t.serial.as_str(), t.sats), ("K4953934", Some(10)), "PRN 10 has no almanac");
+        let (lat, lon, alt) = (t.lat.unwrap(), t.lon.unwrap(), t.alt_m.unwrap());
+        assert!((lat - 51.63).abs() < 0.1 && (lon - 7.10).abs() < 0.1 && (alt - 26_000.0).abs() < 4_000.0, "{lat} {lon} {alt}");
+        assert!(t.speed_ms.unwrap() < 60.0, "{t:?}");
+        // A broken GPS block: the serial still, no position.
+        let mut bad = f.clone();
+        bad[0x60] ^= 1;
+        let t = decode(&bad, Some((&nav(), NOW))).unwrap();
+        assert_eq!((t.serial.as_str(), t.lat), ("K4953934", None));
+        // A clock a week off: the satellites are elsewhere, and the four-satellite fit that is
+        // left is underground: no position.
+        let t = decode(&f, Some((&nav(), NOW + 604_800.0))).unwrap();
+        assert_eq!((t.serial.as_str(), t.lat), ("K4953934", None));
+    }
+
+    #[test]
+    fn almanac_setting() {
+        use sdr_plugin_api::RxChannelPlugin;
+        let sem = include_str!("../testdata/sem_week0843_rs92.txt");
+        let ok = serde_json::json!({ "freq_hz": 403e6, "gps_almanac": sem });
+        assert!(crate::SondePlugin.create(ok, 48_000.0).is_ok());
+        let bad = serde_json::json!({ "gps_almanac": "<html>not found</html>" });
+        assert!(crate::SondePlugin.create(bad, 48_000.0).is_err());
+    }
+
+    #[test]
+    fn negative_doppler_is_signed_24_bit() {
+        let mut g = vec![0u8; 122];
+        g[0x0E] = 0x0F; // slot 0 locked
+        g[6] = 5; // PRN 5
+        g[0x1A..0x1E].copy_from_slice(&(-1000i32 as u32).to_le_bytes());
+        g[0x1E..0x21].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
+        let (_, m) = gps_raw(&g).unwrap();
+        assert_eq!(m[0].prn, 5);
+        assert!((m[0].range - 1000.0 * CHIP_M).abs() < 1e-9);
+        let rate = m[0].rate.unwrap();
+        assert!(rate > 0.0 && rate < 1.0, "{rate}");
+        g[0x1E..0x21].copy_from_slice(&[0x55; 3]);
+        assert_eq!(gps_raw(&g).unwrap().1[0].rate, None, "no Doppler");
     }
 }

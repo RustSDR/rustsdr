@@ -19,7 +19,7 @@ The most common sonde in Europe is the Vaisala RS41. It sends GFSK at 4800 bit/s
 | **Meteolabor SRS-C50** | Switzerland | Position, height, temperature, humidity |
 | **Meteo-Radiy MRZ-N1** | Russia and Belarus; can drift over the Baltic | Position, height, speed, climb, satellites, temperature, humidity |
 | **Horus Binary v1 / v2 / v3** | Amateur high-altitude balloons, usually near 434 MHz (Project Horus and others) | Payload ID (or its callsign; v3 sends its callsign), position, height, speed, satellites, temperature, battery, and the payload's own values |
-| **Vaisala RS92** | Now rare | Serial and frame number only, **no position**: the RS92 sends raw satellite measurements, not a position, and not the satellites' orbits that working one out needs |
+| **Vaisala RS92** | Now rare | Serial and frame number; the position, height, speed and climb once you download the GPS almanac (a button appears when an RS92 is heard). The RS92 sends raw satellite measurements, not a position, and the almanac gives the satellites' orbits to work one out, good to a few km for a couple of weeks |
 
 Horus balloons are amateur payloads, not weather sondes: 4FSK at 100 baud, one packet every few seconds, received here straight from the radio (tune the channel to the signal; no USB audio needed). They send a payload ID number; the *Horus callsigns* button downloads Project Horus's list of IDs and callsigns once, on request, and the list then shows next to the ID. Horus Binary v3 sends its callsign and named values itself, and they show under *Payload's own values*. For v2, the *Horus custom fields* button downloads Project Horus's list of what each balloon's nine custom bytes mean, once and on request. Without the list they show as hex.
 
@@ -50,7 +50,7 @@ There is no scan for radiosondes. Pick a frequency from the list, or look in the
 ## Nothing decodes?
 
 - Check the time. Most sondes are in the air only for about two hours after each launch.
-- Check the type on SondeHub. An RS92 shows its serial but never a position. Other types (Lockheed Martin LMS6, Meteo-Radiy MRZ-H1, Meteosis, Changfeng, …) are not decoded.
+- Check the type on SondeHub. An RS92 shows a position only after you download the GPS almanac, and only from a fresh one (a few weeks at most). Other types (Lockheed Martin LMS6, Meteo-Radiy MRZ-H1, Meteosis, Changfeng, …) are not decoded.
 - Tune to within about 3 kHz of the sonde's frequency, and correct the clock error first (📡 Radio › *Calibrate…*). RustSDR repairs up to 12 wrong bytes in each half of an RS41 frame and follows a small frequency offset from frame to frame, but the first frame needs the receiver close.
 - Move the antenna outdoors or higher. A sonde low on the horizon or close to landing is much weaker.
 - Lower the gain if strong signals nearby overload the dongle.

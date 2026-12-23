@@ -262,7 +262,7 @@ and say what extra observation would settle it. Pick suggested_decoder from the 
 wfm, am, usb, lsb and cw are audio demodulators; raw is IQ; none if nothing fits. The rest are \
 RustSDR's own decoders, started on this signal's frequency: adsb (aircraft 1090 MHz), ism (433/868 MHz \
 sensors and remotes), zwave, wmbus (utility meters), ble_adv (Bluetooth LE), remote_id (drones), zigbee, \
-dect, aprs, ft8 (FT8/FT4), wspr, js8, rtty, psk (PSK31/63/125, QPSK31/63), timesig (DCF77/MSF/TDF/WWVB time signals), wxsat (NOAA APT, Meteor LRPT), cubesat (amateur satellite packets: AX.25 1200/9600, AX100), sstv, atv (analog TV, FPV \
+dect, aprs, ft8 (FT8/FT4), wspr, js8, rtty, psk (PSK31/63/125, QPSK31/63), timesig (DCF77/MSF/TDF/WWVB time signals), wxsat (NOAA APT, Meteor LRPT), cubesat (amateur satellite packets: AX.25 1200/9600, AX100, U482C, CCSDS, BPSK, AO-40 FEC), sstv, atv (analog TV, FPV \
 video), ais (ships), sonde (radiosondes: RS41, DFM, M10/M20, iMet, RS92, Meisei, SRS-C50, MRZ-N1), tetra, stdc (Inmarsat-C), \
 acars, hfdl (aircraft messages and positions on shortwave), navtex, dsc, pager (POCSAG/FLEX), tones (CTCSS/DCS/DTMF/selcall/aviation SELCAL), digital (DMR, D-STAR, YSF, \
 P25, NXDN, dPMR, M17, MPT 1327 control channels), lora (LoRa, Meshtastic, MeshCore), cellscan (GSM clock calibration), gsm, dvbt, \

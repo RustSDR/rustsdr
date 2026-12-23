@@ -24,9 +24,11 @@ pub struct Egc {
     pub message_id: u16,
     /// NAVAREA / METAREA number (1–21) when the service carries one, else null.
     pub navarea: Option<u8>,
-    /// Raw address bytes (hex). The geographic area; lat/lon packing is NOT decoded (spec §5.2,
-    /// Open Question 3) — listed, never plotted, until verified against a real broadcast.
+    /// Raw address bytes (hex).
     pub address_hex: String,
+    /// The circle or rectangle a SafetyNET area broadcast is addressed to (spec §5.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<Area>,
     /// IA5 (7-bit) broadcast text, or a hex dump when the payload is marked/looks binary.
     pub text: String,
     /// True when the text was presented as a hex dump (binary payload).
@@ -35,6 +37,43 @@ pub struct Egc {
     /// multiframe packet that timed out, spec §4.1.3), so the text is only the part received.
     #[serde(default)]
     pub truncated: bool,
+}
+
+/// The geographic area of a circular or rectangular SafetyNET broadcast: an area, never a vessel.
+/// Layout from spec §5.2 (the reference decoder's, after the C2 byte at A[0]).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Area {
+    /// Centre (circle) or south-west corner (rectangle), whole degrees, south and west negative.
+    pub lat: f64,
+    pub lon: f64,
+    /// Circle radius, nautical miles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_nm: Option<u16>,
+    /// Rectangle extent north and east. The reference reads nautical miles, the SafetyNET manual
+    /// degrees; which one is not checked on air yet, so it is shown as a number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<[u8; 2]>,
+}
+
+/// The area of a circle (0x14, 0x24, 0x44) or rectangle (0x04, 0x34) service; `None` for others
+/// and for impossible positions.
+fn area(code: u8, address: &[u8]) -> Option<Area> {
+    let circle = matches!(code, 0x14 | 0x24 | 0x44);
+    if !circle && !matches!(code, 0x04 | 0x34) {
+        return None;
+    }
+    let &[_, a, b, c, d, ..] = address else { return None };
+    let lat = (a & 0x7F) as f64 * if a & 0x80 != 0 { -1.0 } else { 1.0 };
+    let lon = b as f64 * if c & 0x80 != 0 { -1.0 } else { 1.0 };
+    if lat.abs() > 90.0 || lon.abs() > 180.0 {
+        return None;
+    }
+    Some(Area {
+        lat,
+        lon,
+        radius_nm: circle.then_some(((c & 0x7F) as u16) << 8 | d as u16),
+        extent: (!circle).then_some([c & 0x7F, d]),
+    })
 }
 
 /// Service code → (name, address byte count, UI category). Spec §5.1.
@@ -162,6 +201,7 @@ pub fn build(first: &Header, text_bytes: &[u8]) -> Egc {
         message_id: first.message_id,
         navarea: navarea(first.service_code, &first.address),
         address_hex: first.address.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" "),
+        area: area(first.service_code, &first.address),
         text,
         binary,
         truncated: false,
@@ -210,6 +250,27 @@ mod tests {
         assert_eq!(egc.priority, "Distress");
         assert_eq!(egc.priority_num, 3);
         assert_eq!(egc.category, "sar");
+        assert_eq!(egc.area, Some(Area { lat: 0.0, lon: 0.0, radius_nm: None, extent: Some([0, 0]) }));
+    }
+
+    #[test]
+    fn area_addresses() {
+        let egc = |code, addr: &[u8]| {
+            let h = parse_header(&synth::egc_packet(0xB1, code, 1, false, 1, 1, addr, b"X", true)).unwrap();
+            build(&h, &h.text_bytes)
+        };
+        // The manual's circle 56N 034W, 35 nm: west flag on the radius byte.
+        let c = egc(0x24, &[0x24, 56, 34, 0x80, 35, 0, 0]).area.unwrap();
+        assert_eq!((c.lat, c.lon, c.radius_nm, c.extent), (56.0, -34.0, Some(35), None));
+        // Rectangle with its SW corner 60N 010W and extent 30 × 25; south and east.
+        let r = egc(0x04, &[0x04, 60, 10, 0x80 | 30, 25, 0, 0]).area.unwrap();
+        assert_eq!((r.lat, r.lon, r.extent), (60.0, -10.0, Some([30, 25])));
+        let r = egc(0x34, &[0x34, 0x80 | 33, 151, 2, 3, 0, 0]).area.unwrap();
+        assert_eq!((r.lat, r.lon), (-33.0, 151.0));
+        // Not an area service, or a position off the globe.
+        assert_eq!(egc(0x31, &[0, 1, 0, 0]).area, None);
+        assert_eq!(egc(0x24, &[0x24, 95, 10, 0, 5, 0, 0]).area, None);
+        assert_eq!(egc(0x24, &[0x24, 10, 200, 0, 5, 0, 0]).area, None);
     }
 
     #[test]

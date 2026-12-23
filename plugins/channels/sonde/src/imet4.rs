@@ -26,7 +26,7 @@ fn packet_len(id: u8, n: Option<u8>) -> Option<usize> {
 }
 
 /// UTC now, seconds since the Unix epoch (the iMet ID needs today's date).
-fn system_clock() -> f64 {
+pub(crate) fn system_clock() -> f64 {
     #[cfg(target_arch = "wasm32")]
     return js_sys::Date::now() / 1000.0;
     #[cfg(not(target_arch = "wasm32"))]

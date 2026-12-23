@@ -38,6 +38,7 @@ use std::collections::HashMap;
 
 pub mod c50;
 pub mod dfm;
+pub mod gps;
 pub mod horus;
 pub mod imet4;
 pub mod imet54;
@@ -720,16 +721,22 @@ impl RxChannel for Sonde {
     }
 
     fn set_settings(&mut self, settings: Value) -> Result<()> {
-        // Only the tuned frequency (the iMet-4 ID needs it); reject anything else so mistakes are
-        // visible.
+        // The tuned frequency (the iMet-4 ID needs it) and the GPS almanac (RS92 positions); reject
+        // anything else so mistakes are visible.
         match settings {
             Value::Null => Ok(()),
             Value::Object(m) if m.is_empty() => Ok(()),
-            Value::Object(m) if m.len() == 1 && m.get("freq_hz").is_some_and(Value::is_number) => {
-                self.imet4.freq_hz = m["freq_hz"].as_f64();
+            Value::Object(m) if m.keys().all(|k| k == "freq_hz" || k == "gps_almanac") => {
+                if let Some(f) = m.get("freq_hz") {
+                    self.imet4.freq_hz = Some(f.as_f64().ok_or_else(|| Error::InvalidArgument("freq_hz is a number".into()))?);
+                }
+                if let Some(a) = m.get("gps_almanac") {
+                    let nav = a.as_str().and_then(gps::NavData::from_sem);
+                    self.rs92.nav = Some(nav.ok_or_else(|| Error::InvalidArgument("gps_almanac is not a SEM almanac".into()))?);
+                }
                 Ok(())
             }
-            _ => Err(Error::InvalidArgument("sonde takes only {\"freq_hz\": number}".into())),
+            _ => Err(Error::InvalidArgument("sonde takes only {\"freq_hz\": number, \"gps_almanac\": SEM text}".into())),
         }
     }
 }

@@ -38,8 +38,9 @@
   §6 lock state + C/N0/BER estimate, §8 message list (Distress/Urgency pinned) and lock indicator.
 - **Partial:** §2 the matched filter is a plain lowpass FIR, not RRC; no CMA equalizer. §4 descriptors 0x7D
   (only its frame number is read), 0x81 and 0xAB are walked, not surfaced as context.
-- **Not implemented:** §2 item 7 soft symbols (the Viterbi gets hard bits as ±1); §5.2 rectangle/circle
-  decode; §8 map; a real capture in `testdata/` (§9).
+- **Done:** §5.2 rectangle/circle decode (`egc.rs` `area`, test `area_addresses`) and their point on the §8 map.
+- **Not implemented:** §2 item 7 soft symbols (the Viterbi gets hard bits as ±1); a real capture in
+  `testdata/` (§9).
 - **Tests:** `frame.rs`: `frame_pipeline_round_trips`, `descramble_is_self_inverse_and_deterministic`,
   `unique_word_is_doubled_bits_and_not_periodic`, `viterbi_corrects_a_bit_error`, `walk_applies_length_rules`;
   `lib.rs`: `multiframe_spec_vectors`, `multiframe_negative_cases`, `multiframe_times_out`,
@@ -597,8 +598,9 @@ STD-C is a **weak, narrowband** signal. There is no C/N0 field on air; derive it
 2. **C/N0 + lock indicator:** searching / carrier-lock / frame-sync state, live C/N0 (dBHz) and BER, UW Hamming
    distance, frames/min.
 3. **Map:** NAVAREA / area positions for SafetyNET area broadcasts (circular → centre+radius, rectangular →
-   box, NAVAREA → region highlight). Plotted **only** once lat/lon packing is verified (§5.2); until then the
-   map shows the NAVAREA region, not a point. No individual-vessel markers ever.
+   box, NAVAREA → region highlight). Done: circles and rectangles go on the map as one point (centre or SW
+   corner) with the radius or the bare extent numbers in its label; the packing is still unverified on air
+   (§5.2). No individual-vessel markers ever.
 
 ---
 

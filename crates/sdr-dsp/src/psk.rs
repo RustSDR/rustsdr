@@ -1,7 +1,8 @@
-//! QPSK / OQPSK demodulator: root-raised-cosine matched filter, AGC, Gardner timing recovery
-//! with cubic interpolation, and a decision-directed Costas loop. Output is a soft-bit stream
-//! interleaved I, Q, I, Q … (for OQPSK each Q is taken half a symbol after its I). Used by the
-//! Meteor LRPT decoder and the flowgraph's PSK demod block.
+//! QPSK / OQPSK / BPSK demodulator: root-raised-cosine matched filter, AGC, Gardner timing
+//! recovery with cubic interpolation, and a decision-directed Costas loop. Output is a soft-bit
+//! stream interleaved I, Q, I, Q … (for OQPSK each Q is taken half a symbol after its I; for BPSK
+//! the pair is the symbol, the data in I). Used by the Meteor LRPT decoder, the cubesat BPSK
+//! receivers and the flowgraph's PSK demod block.
 
 use crate::{Fir, rrc_taps};
 use num_complex::Complex32;
@@ -18,6 +19,7 @@ pub fn loop_gains(bn: f32) -> (f32, f32) {
 
 pub struct Psk {
     oqpsk: bool,
+    bpsk: bool,
     sps: f32,
     fir: Fir,
     buf: Vec<Complex32>,
@@ -39,14 +41,25 @@ pub struct Psk {
 
 impl Psk {
     pub fn new(sample_rate: f64, symbol_rate: f64, oqpsk: bool) -> Self {
-        let sps = (sample_rate / symbol_rate) as f32;
         // Meteor LRPT pulse shaping: RRC, roll-off 0.6.
-        let taps = rrc_taps(sps, 0.6, 5.0)
+        Self::with_rolloff(sample_rate, symbol_rate, oqpsk, 0.6)
+    }
+
+    /// BPSK with an RRC roll-off of 0.35. The frequency pulls in from up to about a fifth of the
+    /// symbol rate. Each symbol is pushed as (I, Q).
+    pub fn bpsk(sample_rate: f64, symbol_rate: f64) -> Self {
+        Self { bpsk: true, ..Self::with_rolloff(sample_rate, symbol_rate, false, 0.35) }
+    }
+
+    fn with_rolloff(sample_rate: f64, symbol_rate: f64, oqpsk: bool, rolloff: f32) -> Self {
+        let sps = (sample_rate / symbol_rate) as f32;
+        let taps = rrc_taps(sps, rolloff, 5.0)
             .into_iter()
             .map(|t| Complex32::new(t, 0.0))
             .collect();
         Self {
             oqpsk,
+            bpsk: false,
             sps,
             fir: Fir::new(taps),
             buf: Vec::new(),
@@ -64,6 +77,11 @@ impl Psk {
             spread: 1.0,
             prev4: Complex32::default(),
         }
+    }
+
+    /// Noise bandwidths (per symbol) of the timing and carrier loops; 0.01 and 0.02 at the start.
+    pub fn set_loop_bandwidths(&mut self, timing: f32, carrier: f32) {
+        self.gains = (loop_gains(timing), loop_gains(carrier));
     }
 
     /// Estimated symbol SNR in dB from the spread of |I|, |Q| around their mean.
@@ -107,8 +125,10 @@ impl Psk {
                     ((self.prev_on - y) * self.mid.conj()).re
                 };
                 let e = e.clamp(-1.0, 1.0);
-                self.period_adj =
-                    (self.period_adj + tki * e * self.sps).clamp(-0.02 * self.sps, 0.02 * self.sps);
+                // A cubesat's symbol clock is good to well under 0.5 %; a tighter bound keeps
+                // the integrator from wandering far in the noise between BPSK bursts.
+                let lim = if self.bpsk { 0.005 } else { 0.02 } * self.sps;
+                self.period_adj = (self.period_adj + tki * e * self.sps).clamp(-lim, lim);
                 self.t += half + tkp * e * self.sps;
 
                 let (si, sq) = if self.oqpsk {
@@ -116,14 +136,26 @@ impl Psk {
                 } else {
                     (y.re, y.im)
                 };
-                let ec = (si.signum() * sq - sq.signum() * si).clamp(-1.0, 1.0);
-                // Frequency-locked aid: the 4th power strips QPSK data; its rotation per symbol
-                // is 4× the residual frequency (pulls in up to ±symbol_rate/8).
-                let z4 = Complex32::new(si, sq).powi(4);
-                let fe = (z4 * self.prev4.conj()).arg() * 0.25;
-                self.prev4 = z4;
-                self.freq = (self.freq + cki * ec + 0.002 * fe).clamp(-0.7, 0.7);
-                self.phase += ckp * ec;
+                if self.bpsk {
+                    let ec = (si.signum() * sq).clamp(-1.0, 1.0);
+                    // Frequency aid from the 2nd power (data stripped), ten times faster than
+                    // QPSK's for short preambles at low baud rates. It cannot tell f from
+                    // f ± symbol_rate/2, so the loop stays within ±1.4 rad per symbol.
+                    let z2 = Complex32::new(si, sq).powi(2);
+                    let fe = (z2 * self.prev4.conj()).arg() * 0.5;
+                    self.prev4 = z2;
+                    self.freq = (self.freq + cki * ec + 0.02 * fe).clamp(-1.4, 1.4);
+                    self.phase += ckp * ec;
+                } else {
+                    let ec = (si.signum() * sq - sq.signum() * si).clamp(-1.0, 1.0);
+                    // Frequency-locked aid: the 4th power strips QPSK data; its rotation per symbol
+                    // is 4× the residual frequency (pulls in up to ±symbol_rate/8).
+                    let z4 = Complex32::new(si, sq).powi(4);
+                    let fe = (z4 * self.prev4.conj()).arg() * 0.25;
+                    self.prev4 = z4;
+                    self.freq = (self.freq + cki * ec + 0.002 * fe).clamp(-0.7, 0.7);
+                    self.phase += ckp * ec;
+                }
 
                 let a = (si.abs() + sq.abs()) * 0.5;
                 self.level += (a - self.level) * 0.01;

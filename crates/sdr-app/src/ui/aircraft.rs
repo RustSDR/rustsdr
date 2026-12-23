@@ -330,6 +330,7 @@ impl App {
                     "hfdl" => Color32::from_rgb(90, 210, 230),
                     "iridium" => Color32::from_rgb(230, 230, 230),
                     "iridium_beam" => Color32::from_rgb(160, 160, 175),
+                    "stdc" => Color32::from_rgb(240, 110, 170),
                     _ => Color32::from_rgb(230, 80, 80),
                 };
                 Some((s.lat?, s.lon?, s.call.clone(), col))

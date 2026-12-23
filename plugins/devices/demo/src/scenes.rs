@@ -290,6 +290,7 @@ pub fn all() -> Vec<Emitter> {
         aprs(),
         cubesat_2m(),
         cubesat_70cm(),
+        funcube(),
         pager(),
         tone_calls(),
         dmr_repeater(),
@@ -665,14 +666,32 @@ fn cubesat_2m() -> Emitter {
     })
 }
 
-/// A cubesat on 436.500 MHz: AX.25 at 9600 Bd G3RUH, then a GOMspace AX100 frame, every 15 s.
+/// A cubesat on 436.500 MHz: AX.25 at 9600 Bd G3RUH, then a GOMspace AX100 frame, then a
+/// "CCSDS Concatenated" frame at 9600 Bd BPSK, every 30 s.
 fn cubesat_70cm() -> Emitter {
-    use sdr_ch_cubesat::synth::{ax100, g3ruh};
+    use sdr_ch_cubesat::synth::{ax100, bpsk_ccsds, g3ruh};
     emitter(436.5e6, 10e3, 0.05, || {
         let rate = 96_000.0;
         let fm = |x: Vec<f32>| Track::fm(rate, x.into_iter().map(|v| v * 3_000.0).collect());
         let tlm = sdr_ch_aprs::synth::frame("RS1SAT", "TLM", &[], "RustSDR demo cubesat telemetry");
-        (30.0, vec![(1.0, fm(g3ruh(&tlm, 9600.0, rate))), (16.0, fm(ax100(b"\x01\x02CSP demo payload", 9600.0, rate)))])
+        let mut ccsds = b"RustSDR demo CCSDS frame ".repeat(5);
+        ccsds.truncate(114);
+        let bpsk = Track::am(rate, bpsk_ccsds(&ccsds, 9600.0, rate).iter().map(|c| c.re).collect());
+        (30.0, vec![(1.0, fm(g3ruh(&tlm, 9600.0, rate))), (16.0, fm(ax100(b"\x01\x02CSP demo payload", 9600.0, rate))), (24.0, bpsk)])
+    })
+}
+
+/// A FUNcube-style beacon on 145.935 MHz: one AO-40 FEC block at 1200 Bd differential BPSK
+/// (about 4.3 s) every 20 s, clear of the 145.900 MHz beacon's bursts.
+fn funcube() -> Emitter {
+    emitter(145.935e6, 1.5e3, 0.05, || {
+        let rate = 48_000.0;
+        let mut data = [0u8; 256];
+        for (d, b) in data.iter_mut().zip(b"RustSDR demo FUNcube-style telemetry block".iter().cycle()) {
+            *d = *b;
+        }
+        let bpsk = sdr_ch_cubesat::synth::dbpsk_ao40(&data, rate);
+        (20.0, vec![(8.0, Track::am(rate, bpsk.iter().map(|c| c.re).collect()))])
     })
 }
 

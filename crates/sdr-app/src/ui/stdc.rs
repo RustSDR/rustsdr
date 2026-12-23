@@ -2,9 +2,9 @@
 //! list) and a C/N0 + lock indicator. EGC broadcasts are maritime-safety and commercial group
 //! messages addressed to areas and groups, never to one vessel — only broadcast content is shown.
 //!
-//! Positions are list-only: the SafetyNET lat/lon packing is not yet verified against a real
-//! broadcast (spec §5.2, Open Question 3), so areas are listed by NAVAREA number and raw address
-//! bytes and never plotted on the map.
+//! Areas are listed by NAVAREA number, or for circle and rectangle broadcasts by position, which
+//! also goes on the map. The rectangle extent's unit is not checked on air yet (spec §5.2), so it
+//! is shown as a bare number.
 
 use super::theme;
 use crate::app::App;
@@ -123,9 +123,10 @@ impl App {
                     clicked = Some(i);
                 }
                 ui.label(ty);
-                ui.label(match p["navarea"].as_u64() {
-                    Some(n) => RichText::new(format!("NAVAREA {n}")).monospace(),
-                    None => RichText::new(p["address_hex"].as_str().unwrap_or("–")).monospace().color(theme::TEXT_DIM),
+                ui.label(match (p["navarea"].as_u64(), area_text(p)) {
+                    (Some(n), _) => RichText::new(format!("NAVAREA {n}")).monospace(),
+                    (None, Some(a)) => RichText::new(a).monospace(),
+                    (None, None) => RichText::new(p["address_hex"].as_str().unwrap_or("–")).monospace().color(theme::TEXT_DIM),
                 });
                 ui.label(RichText::new(p["les"].as_str().unwrap_or("NCS")).color(theme::TEXT_DIM));
                 let text = p["text"].as_str().unwrap_or("");
@@ -152,6 +153,7 @@ impl App {
                     ("Priority", p["priority"].as_str().unwrap_or("").to_string()),
                     ("Message id", p["message_id"].as_u64().map_or("–".into(), |n| n.to_string())),
                     ("Address", p["address_hex"].as_str().unwrap_or("–").to_string()),
+                    ("Area", area_text(p).unwrap_or_else(|| "–".into())),
                 ] {
                     ui.label(RichText::new(k).color(theme::TEXT_DIM));
                     ui.label(RichText::new(v).monospace());
@@ -164,5 +166,30 @@ impl App {
                 ui.label(RichText::new("Binary payload shown as hex.").small().color(theme::TEXT_DIM));
             }
         }
+    }
+}
+/// A circle or rectangle area as text: "56N 34W, 35 nm" or "60N 10W, 30 × 25 north × east".
+pub(crate) fn area_text(p: &Value) -> Option<String> {
+    let a = &p["area"];
+    let (la, lo) = (a["lat"].as_f64()?, a["lon"].as_f64()?);
+    let at = format!("{:.0}{} {:.0}{}", la.abs(), if la < 0.0 { 'S' } else { 'N' }, lo.abs(), if lo < 0.0 { 'W' } else { 'E' });
+    Some(match (a["radius_nm"].as_u64(), a["extent"][0].as_u64(), a["extent"][1].as_u64()) {
+        (Some(r), _, _) => format!("{at}, {r} nm"),
+        // The unit (degrees or nautical miles) is not checked on air yet.
+        (None, Some(n), Some(e)) => format!("{at}, {n} × {e} north × east"),
+        _ => at,
+    })
+}
+
+
+#[cfg(test)]
+mod area_tests {
+    #[test]
+    fn area_text() {
+        let p = serde_json::json!({ "area": { "lat": 56.0, "lon": -34.0, "radius_nm": 35 } });
+        assert_eq!(super::area_text(&p).as_deref(), Some("56N 34W, 35 nm"));
+        let p = serde_json::json!({ "area": { "lat": -33.0, "lon": 151.0, "extent": [2, 3] } });
+        assert_eq!(super::area_text(&p).as_deref(), Some("33S 151E, 2 × 3 north × east"));
+        assert_eq!(super::area_text(&serde_json::json!({ "navarea": 1 })), None);
     }
 }

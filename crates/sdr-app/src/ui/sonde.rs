@@ -3,7 +3,8 @@
 //! the same way ADS-B aircraft and AIS ships are. A sonde's position is public telemetry (it is a
 //! balloon), so it is shown in full. Horus v1/v2 balloons send a payload ID number; the list of
 //! their callsigns (Project Horus's `payload_id_list.txt`) and the list of what each payload's nine
-//! v2 custom bytes mean (`custom_field_list.json`) are downloaded only when the user asks.
+//! v2 custom bytes mean (`custom_field_list.json`) are downloaded only when the user asks, and so
+//! is the GPS almanac an RS92's raw GPS needs for a position.
 
 use super::theme;
 use crate::app::App;
@@ -18,6 +19,7 @@ const HORUS_FIELDS_URL: &str = "https://raw.githubusercontent.com/projecthorus/h
 const HORUS_FIELDS_FILE: &str = "horus_custom_fields.json";
 /// The layout a payload without its own entry uses (horusdemodlib's default, RS41ng's fields).
 const HORUS_FIELDS_DEFAULT: &str = "4FSKTEST-V2";
+pub(crate) const GPS_ALMANAC_FILE: &str = "gps_almanac.sem";
 
 /// One payload's v2 custom bytes: a little-endian struct format ("<hhBHxx") and a (name,
 /// conversion) per value in it.
@@ -216,6 +218,8 @@ pub(crate) struct Sonde {
     horus_names: List<HashMap<u32, String>>,
     /// Horus v2 custom-field layouts by payload callsign, the same way.
     horus_fields: List<HashMap<String, CustomFields>>,
+    /// The GPS almanac (SEM text) for RS92 positions, the same way.
+    gps_almanac: List<String>,
 }
 
 impl Sonde {
@@ -260,6 +264,9 @@ impl App {
         }
         if self.rig.dec.sonde.heard.keys().any(|k| k.starts_with("Horus v1") || k.starts_with("Horus v2")) {
             self.horus_lists(ui);
+        }
+        if self.rig.dec.sonde.heard.keys().any(|k| k.starts_with("RS92")) {
+            self.gps_almanac(ui);
         }
         let s = &mut self.rig.dec.sonde;
         // Most recently heard first.
@@ -376,6 +383,34 @@ impl App {
             }
         });
         for e in problems {
+            self.toast(e, true);
+        }
+    }
+}
+
+impl App {
+    /// The RS92 sends raw GPS, not a position: offer the almanac, and hand a fresh download to the
+    /// running decoder.
+    fn gps_almanac(&mut self, ui: &mut egui::Ui) {
+        let kind = ListKind {
+            file: GPS_ALMANAC_FILE,
+            url: sdr_ch_sonde::gps::SEM_URL,
+            parse: |t| sdr_ch_sonde::gps::NavData::from_sem(t).map(|_| t.to_string()),
+            what: "the GPS almanac",
+            button: "GPS almanac for RS92 positions",
+            tip: "An RS92 sends raw GPS measurements, not a position. Download the US Coast Guard's GPS almanac (a few kB, kept in the settings folder) to work out where it is; good to a few km for a couple of weeks.",
+        };
+        let s = &mut self.rig.dec.sonde;
+        let downloading = s.gps_almanac.dl.is_some();
+        let problem = list_ui(ui, &self.ctx, self.audio_enabled, &mut s.gps_almanac, &kind);
+        if downloading
+            && s.gps_almanac.dl.is_none()
+            && let Some(sem) = s.gps_almanac.got.clone()
+            && let Some(id) = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("sonde"))
+        {
+            self.rig.engine.send(sdr_core::Command::SetChannelSettings { id, settings: serde_json::json!({ "gps_almanac": sem }) });
+        }
+        if let Some(e) = problem {
             self.toast(e, true);
         }
     }

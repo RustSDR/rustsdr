@@ -35,7 +35,7 @@ Each broadcast is a row with the time, the type and priority, the area, the ocea
 
 Every packet's check value is tested, and a packet that fails is dropped. A long broadcast split over two or more frames is joined back into one message. If a part is missed (for example a frame lost to noise), the row shows what arrived and is marked **(incomplete)**.
 
-Areas are listed by NAVAREA number or as raw address bytes. They are not drawn on the map, because the coordinate format has not yet been checked against a real broadcast.
+Areas are listed by NAVAREA number. A warning or rescue message sent to a circle or a rectangle shows its centre or south-west corner in whole degrees, with the circle's radius in nautical miles, and appears on the Map at that point. The rectangle's size is shown as two bare numbers (north and east), because whether they are degrees or nautical miles has not yet been checked against a real broadcast.
 
 The frame marker, error-correction code and descrambler now follow the published details, but the decoder has only been tested on synthetic signals and the demo radio (1537.70 MHz). It has not yet decoded a real satellite capture from start to end.
 

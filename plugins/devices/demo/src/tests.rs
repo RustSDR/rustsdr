@@ -136,9 +136,13 @@ fn cubesat_passes() {
     let rate = 250e3;
     let ev = decode(sdr_ch_cubesat::register, "cubesat", Value::Null, rate, &tuned(145.9e6, rate, 0.0, 4.0));
     assert!(of_kind(&ev, "cubesat").iter().any(|p| p["from"] == "RS0SAT" && p["mode"] == "AFSK 1200"), "{ev:?}");
-    let ev = decode(sdr_ch_cubesat::register, "cubesat", Value::Null, rate, &tuned(436.5e6, rate, 0.0, 18.0));
+    let ev = decode(sdr_ch_cubesat::register, "cubesat", Value::Null, rate, &tuned(436.5e6, rate, 0.0, 26.0));
     let modes: Vec<_> = of_kind(&ev, "cubesat").iter().map(|p| p["mode"].clone()).collect();
     assert!(modes.contains(&"G3RUH 9600".into()) && modes.contains(&"AX100 9600".into()), "{ev:?}");
+    assert!(modes.contains(&"BPSK 9600 CCSDS".into()), "{ev:?}");
+    let ev = decode(sdr_ch_cubesat::register, "cubesat", Value::Null, rate, &tuned(145.935e6, rate, 0.0, 14.0));
+    let p = of_kind(&ev, "cubesat");
+    assert!(p.iter().any(|p| p["mode"] == "BPSK 1200 AO-40" && p["text"].as_str().unwrap().starts_with("RustSDR demo FUNcube")), "{ev:?}");
 }
 
 #[test]

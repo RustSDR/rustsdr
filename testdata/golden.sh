@@ -40,8 +40,10 @@ if [ ! -s ft8/.done ]; then
 fi
 
 # Cubesats: daniestevez/satellite-recordings (Unlicense), FM-demodulated WAVs; name and frames found.
-sats="swiatowid-ax25:2 us01:1 koyo:3 quetzal1:1 facsat_1:8 suomi_100:2 ty_4:3 innosat_2:7 luojia-1:8"
-for s in $sats; do
+# U482C (gomx_1, au03), AX100 Reed-Solomon mode (ca03_9k6, tw_1c), CCSDS Reed-Solomon (astrocast_9k6);
+# ao73 is FUNcube-1's differential BPSK with AO-40 FEC in SSB audio, its carrier near 1100 Hz.
+sats="swiatowid-ax25:2 us01:1 koyo:3 quetzal1:1 facsat_1:8 suomi_100:2 ty_4:3 innosat_2:7 luojia-1:8 gomx_1:1 au03:1 ca03_9k6:9 tw_1c:3 astrocast_9k6:3"
+for s in $sats ao73; do
     get "https://raw.githubusercontent.com/daniestevez/satellite-recordings/952ddfe53f62a150c53559249c83370630254cab/${s%:*}.wav" "cubesat/${s%:*}.wav"
 done
 
@@ -64,6 +66,9 @@ get "$urh/ook_overshoot.complex16s" ism/ook_overshoot.complex16s
 # NOAA APT: martinber/noaa-apt (GPL-3.0), a pass as FM-demodulated audio at 11025 Hz.
 get https://raw.githubusercontent.com/martinber/noaa-apt/48a9eb8321f722634aafd1f9dcf4d80e9bfe274d/test/test_11025hz.wav apt/test_11025hz.wav
 
+# Meteor-M N2-4 LRPT: RodeanAzari/ccsds-meteor-lrpt-receiver (MIT), 2.4 s of RTL-SDR cu8 IQ at 1.024 MS/s.
+get https://raw.githubusercontent.com/RodeanAzari/ccsds-meteor-lrpt-receiver/7893738/data/samples/2026-11-21T195100Z_meteor-m2-4_2.4s.cu8 lrpt/meteor-m2-4.cu8
+
 # APRS: handiko/gr-APRS (GPL-3.0), FM-demodulated audio at 24 kHz.
 aprs=https://raw.githubusercontent.com/handiko/gr-APRS/9516e9724a8a5d813b31b7a2364e3057ae68ff8f/WAV
 get "$aprs/aprs.wav" aprs/aprs.wav
@@ -75,6 +80,9 @@ FT8_WAV_DIR="$here/ft8" cargo test --release -q -p ft8 wav -- --ignored
 for s in $sats; do
     RUSTSDR_CUBESAT_WAV="$here/cubesat/${s%:*}.wav" RUSTSDR_CUBESAT_MIN="${s#*:}" cargo test --release -q -p sdr-ch-cubesat real_recording -- --ignored
 done
+RUSTSDR_CUBESAT_WAV="$here/cubesat/ao73.wav" RUSTSDR_CUBESAT_BPSK=1200:1100 cargo test --release -q -p sdr-ch-cubesat real_recording -- --ignored
+# SatDump decodes 20 frames in this cut.
+RUSTSDR_LRPT_IQ="$here/lrpt/meteor-m2-4.cu8" RUSTSDR_LRPT_MIN=17 cargo test --release -q -p sdr-ch-wxsat real_lrpt_recording -- --ignored
 # dumphfdl reads the same squitter: ground station 4, frame 2397, system table 52.
 RUSTSDR_HFDL_WAV="$here/hfdl/hfdl_21931khz.wav" RUSTSDR_HFDL_EXPECT='"frame_index":2397,"freq_hz"' cargo test --release -q -p sdr-ch-acars real_hfdl_recording -- --ignored
 RUSTSDR_AERO_WAV="$here/aero/aero_600.wav" RUSTSDR_AERO_EXPECT=B-16333 cargo test --release -q -p sdr-ch-acars real_aero_recording -- --ignored

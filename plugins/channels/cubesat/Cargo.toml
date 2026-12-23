@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-cubesat"
-description = "Amateur satellite packet telemetry: AX.25 at 1200 Bd AFSK and 4800/9600 Bd G3RUH FSK, GOMspace AX100 frames."
+description = "Amateur satellite packet telemetry: AX.25 (AFSK, G3RUH FSK, BPSK), GOMspace AX100 and U482C, CCSDS Reed-Solomon and concatenated frames, AO-40 FEC."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

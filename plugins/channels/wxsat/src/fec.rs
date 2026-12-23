@@ -24,24 +24,34 @@ pub fn conv_encode(bits: &[u8], state: &mut u8, out: &mut Vec<u8>) {
     }
 }
 
-/// Encoded ASM bits 6..32 (the first six depend on the previous frame), as ±1 for correlation.
-/// `diff`: the data is NRZ-M coded before the convolutional code (Meteor-M N2-3, N2-4); the
-/// unknown starting level only flips the sign, which the mapping search covers.
-pub fn asm_template(diff: bool) -> Vec<f32> {
+/// The encoder's input bits for the ASM: NRZ-M coded when `diff`, from line level 0.
+pub fn asm_input(diff: bool) -> Vec<u8> {
     let mut level = 0;
-    let bits: Vec<u8> = (0..32)
+    (0..32)
         .map(|i| {
             let b = ((ASM >> (31 - i)) & 1) as u8;
             level ^= b;
             if diff { level } else { b }
         })
-        .collect();
+        .collect()
+}
+
+/// Encoded ASM bits 6..32 (the first six depend on the previous frame), as ±1 for correlation.
+/// `diff`: the data is NRZ-M coded before the convolutional code (Meteor-M N2-3, N2-4); the
+/// unknown starting level only flips the sign, which the mapping search covers.
+pub fn asm_template(diff: bool) -> Vec<f32> {
     let mut enc = Vec::new();
-    conv_encode(&bits, &mut 0, &mut enc);
+    conv_encode(&asm_input(diff), &mut 0, &mut enc);
     enc[12..]
         .iter()
         .map(|&b| if b == 1 { 1.0 } else { -1.0 })
         .collect()
+}
+
+/// A block Viterbi decoder for the bits after an ASM: the coder's state is its last six bits.
+pub fn viterbi_after_asm(diff: bool) -> sdr_dsp::viterbi::Viterbi {
+    let state = asm_input(diff)[26..].iter().fold(0usize, |s, &b| (s << 1) | b as usize);
+    sdr_dsp::viterbi::Viterbi::starting_at(G1, G2, state)
 }
 
 /// Streaming soft-decision Viterbi decoder (the shared one with CCSDS taps). Soft inputs:

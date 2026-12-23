@@ -1,14 +1,15 @@
 //! Meteor-M LRPT: QPSK/OQPSK soft symbols → (80k mode: marker sync and deinterleave) →
 //! encoded-ASM acquisition (resolves the 8 phase / mirror ambiguities, for OQPSK the I/Q pairing,
-//! and whether the data is NRZ-M coded) → Viterbi → (NRZ-M decode) → ASM frame sync →
-//! derandomise → RS(255,223) ×4 interleave → VCDU → M_PDU → CCSDS source packets →
+//! and whether the data is NRZ-M coded) → per frame: the encoded ASM again near where it should
+//! be, under every mapping (carrier and timing slips) → block Viterbi from the ASM's coder state
+//! → (NRZ-M decode) → derandomise → RS(255,223) ×4 interleave → VCDU → M_PDU → CCSDS source packets →
 //! MSU-MR image segments (APID 64–69) → 8-row strips 1568 px wide.
 //!
 //! The 80k deinterleaver is ported from meteor_decode `deinterleave/deinterleave.c` (MIT,
 //! © dbdexter-dev).
 
 use sdr_dsp::psk::Psk;
-use crate::fec::{self, ASM, Rs, Viterbi};
+use crate::fec::{self, Rs};
 use crate::jpeg;
 use num_complex::Complex32;
 use sdr_dsp::Decimator;
@@ -18,6 +19,15 @@ const CADU_BITS: usize = 8192;
 const FRAME_BYTES: usize = 1020;
 /// Soft bits per CADU (rate 1/2).
 const CADU_SOFT: usize = 2 * CADU_BITS;
+/// Encoded-ASM template length in soft bits (ASM bits 6..32).
+const TEMPLATE: usize = 52;
+/// How far (soft bits) each frame's marker is looked for around where it should be: a timing
+/// slip of a few symbols moves it.
+const SLACK: usize = 8;
+/// Bits decoded into the next marker, so a frame's last bits are settled.
+const MARGIN: usize = 48;
+/// Soft bits one frame's decode needs from its marker's template position.
+const FRAME_SOFT: usize = TEMPLATE + 2 * (FRAME_BYTES * 8 + MARGIN);
 /// VCDU data zone after the 6-byte VCDU header, 2-byte insert zone and 2-byte M_PDU header,
 /// up to the 128 RS check bytes.
 const ZONE: std::ops::Range<usize> = 10..FRAME_BYTES - 128;
@@ -60,10 +70,9 @@ pub struct Lrpt {
     map: Option<u8>,
     /// The acquired marker was the NRZ-M one: decode NRZ-M after the Viterbi decoder.
     diff: bool,
-    level: u8,
+    /// While locked: where in `soft` the next frame's marker template should start.
+    next: usize,
     deint: Option<Box<Deint>>,
-    vit: Viterbi,
-    bits: Vec<u8>,
     misses: u32,
     rs: Rs,
     pn: Vec<u8>,
@@ -89,10 +98,8 @@ impl Lrpt {
             templates: [fec::asm_template(false), fec::asm_template(true)],
             map: None,
             diff: false,
-            level: 0,
+            next: 0,
             deint: interleaved.then(|| Box::new(Deint::new())),
-            vit: Viterbi::default(),
-            bits: Vec::new(),
             misses: 0,
             rs: Rs::default(),
             pn: fec::pn_sequence(FRAME_BYTES),
@@ -125,22 +132,10 @@ impl Lrpt {
                         break;
                     }
                 }
-                Some(m) => {
-                    let n = self.soft.len() / 2 * 2;
-                    for p in self.soft[..n].as_chunks::<2>().0 {
-                        let (a, b) = mapped(m, p[0], p[1]);
-                        self.vit.push(a, b);
+                Some(_) => {
+                    if !self.frame(rows) {
+                        break;
                     }
-                    self.soft.drain(..n);
-                    let new = self.bits.len();
-                    self.vit.take(&mut self.bits);
-                    if self.diff {
-                        for b in &mut self.bits[new..] {
-                            (*b, self.level) = (*b ^ self.level, *b);
-                        }
-                    }
-                    self.frames(rows);
-                    break;
                 }
             }
         }
@@ -169,15 +164,16 @@ impl Lrpt {
         let again = self.correlate(p + CADU_SOFT, diff);
         // NRZ-M: each frame's marker may come out inverted (the line level before it differs).
         if c > 0.7 && again.0 > 0.7 && (again.1 == m || diff && again.1 == m ^ 6) {
-            // Start decoding at the ASM's first coded symbol when it is in the buffer.
-            let start = if p >= 12 { p - 12 } else { p };
+            let start = p.saturating_sub(SLACK);
             self.soft.drain(..start);
+            self.next = p - start;
             self.map = Some(m);
             self.diff = diff;
-            self.vit = Viterbi::default();
-            self.bits.clear();
             self.misses = 0;
             self.stats.locked = true;
+            // Locked: a narrower timing loop slips less (a real N2-4 cut, tuned ±2 kHz off: 17–18
+            // of its 20 frames, 12–17 with the acquisition bandwidth; 11 before frames re-synced).
+            self.psk.set_loop_bandwidths(0.003, 0.02);
         } else {
             self.soft.drain(..CADU_SOFT);
         }
@@ -211,50 +207,79 @@ impl Lrpt {
     }
 
     fn unlock(&mut self) {
+        self.psk.set_loop_bandwidths(0.01, 0.02);
         self.map = None;
         self.stats.locked = false;
-        self.bits.clear();
         self.partial.iter_mut().for_each(|p| *p = None);
     }
 
-    fn frames(&mut self, rows: &mut Vec<Row>) {
-        while self.bits.len() >= CADU_BITS + 32 {
-            let limit = self.bits.len() - CADU_BITS;
-            let mut w = 0u32;
-            let mut found = None;
-            for p in 0..limit + 32 {
-                w = (w << 1) | self.bits[p] as u32;
-                if p >= 31 && (w ^ ASM).count_ones() <= 3 {
-                    found = Some(p - 31);
-                    break;
-                }
-            }
-            let Some(p) = found.filter(|&p| p + CADU_BITS <= self.bits.len()) else {
-                self.bits.drain(..limit);
-                self.misses += 1;
-                if self.misses > 2 {
-                    self.unlock();
-                }
-                return;
-            };
-            self.misses = 0;
-            let mut frame: Vec<u8> = self.bits[p + 32..p + CADU_BITS]
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|b| b.iter().fold(0u8, |a, &x| (a << 1) | x))
-                .collect();
-            self.bits.drain(..p + CADU_BITS);
-            for (f, r) in frame.iter_mut().zip(&self.pn) {
-                *f ^= r;
-            }
-            if self.correct(&mut frame) {
-                self.stats.frames_ok += 1;
-                self.vcdu(&frame, rows);
-            } else {
-                self.stats.frames_bad += 1;
+    /// While locked: finds this frame's marker near where it should be, under every mapping
+    /// (a carrier slip changes the mapping, a timing slip moves the marker), and decodes the
+    /// frame from the marker's known coder state. Returns false when it needs more input.
+    fn frame(&mut self, rows: &mut Vec<Row>) -> bool {
+        if self.soft.len() < self.next + SLACK + FRAME_SOFT {
+            return false;
+        }
+        let step = if self.oqpsk { 1 } else { 2 };
+        let lo = self.next.saturating_sub(SLACK);
+        let mut best = (f32::MIN, self.next, self.map.unwrap_or(0));
+        for p in (lo..=self.next + SLACK).filter(|p| (p + self.next).is_multiple_of(step)) {
+            let (c, m) = self.correlate(p, self.diff);
+            if c > best.0 {
+                best = (c, p, m);
             }
         }
+        let (c, p, m) = best;
+        // No marker, no frame: silence decodes to the randomiser's sequence, which happens to
+        // pass Reed-Solomon.
+        if c < 0.5 {
+            self.misses += 1;
+            if self.misses > 2 {
+                self.unlock();
+            } else {
+                self.soft.drain(..self.next + CADU_SOFT - SLACK);
+                self.next = SLACK;
+            }
+            return true;
+        }
+        self.misses = 0;
+        self.map = Some(m);
+        let mut vit = fec::viterbi_after_asm(self.diff);
+        let soft = &self.soft[p + TEMPLATE..p + FRAME_SOFT];
+        for x in soft.as_chunks::<2>().0 {
+            let (a, b) = mapped(m, x[0], x[1]);
+            vit.push(a, b);
+        }
+        let metric = vit.metric();
+        let end = (0..64).max_by(|&a, &b| metric[a].total_cmp(&metric[b])).unwrap_or(0);
+        let mut bits = Vec::new();
+        vit.traceback(end, MARGIN, &mut bits);
+        if self.diff {
+            let mut level = fec::asm_input(true)[31];
+            for b in &mut bits {
+                (*b, level) = (*b ^ level, *b);
+            }
+        }
+        let mut frame: Vec<u8> = bits
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| b.iter().fold(0u8, |a, &x| (a << 1) | x))
+            .collect();
+        let next = p + CADU_SOFT;
+        let drop = next - SLACK;
+        self.soft.drain(..drop);
+        self.next = next - drop;
+        for (f, r) in frame.iter_mut().zip(&self.pn) {
+            *f ^= r;
+        }
+        if self.correct(&mut frame) {
+            self.stats.frames_ok += 1;
+            self.vcdu(&frame, rows);
+        } else {
+            self.stats.frames_bad += 1;
+        }
+        true
     }
 
     /// RS-decodes the four interleaved codewords in place.
@@ -574,6 +599,47 @@ mod tests {
             rows.iter()
                 .all(|r| r.apid == 64 && r.pixels[100].abs_diff(100 + r.line as u8) < 8)
         );
+    }
+
+    /// A 90° carrier slip in the third frame and a two-symbol timing slip in the fifth cost only
+    /// the frames they hit: the next marker is looked for under every mapping, near where it
+    /// should be. Without the marker the stream is lost.
+    #[test]
+    fn carrier_and_timing_slips_cost_one_frame_each() {
+        let stream = crate::tests::image_packets(2, |x, y| (x + y) as u8);
+        let bits = crate::tests::nrzm(&crate::tests::cadu_bits(&stream, 1, 2));
+        let mut coded = Vec::new();
+        fec::conv_encode(&bits, &mut 0, &mut coded);
+        let mut soft: Vec<f32> = coded.iter().map(|&c| if c == 1 { 0.8 } else { -0.8 }).collect();
+        for p in soft[2 * CADU_SOFT + 5000..].as_chunks_mut::<2>().0 {
+            *p = [-p[1], p[0]];
+        }
+        soft.drain(4 * CADU_SOFT + 3000..4 * CADU_SOFT + 3004);
+        soft.extend(vec![0.0; 3 * CADU_SOFT]);
+        let run = |soft: &[f32]| {
+            let mut l = Lrpt::new(250_000.0, 72_000.0, false, false);
+            let mut rows = Vec::new();
+            for c in soft.chunks(20_000) {
+                l.soft.extend_from_slice(c);
+                l.process(&[], &mut rows);
+            }
+            l.stats.frames_ok as usize
+        };
+        let clean: Vec<f32> = coded.iter().map(|&c| if c == 1 { 0.8 } else { -0.8 }).chain(vec![0.0; 3 * CADU_SOFT]).collect();
+        let total = run(&clean);
+        assert!(total >= 6, "{total}");
+        assert_eq!(run(&soft), total - 2, "of {total}");
+        // The markers gone: nothing.
+        let mut x = 9u32;
+        for (i, v) in soft.iter_mut().enumerate() {
+            if i % CADU_SOFT < 200 {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                *v = if x & 1 == 1 { 0.8 } else { -0.8 };
+            }
+        }
+        assert_eq!(run(&soft), 0);
     }
 
     #[test]

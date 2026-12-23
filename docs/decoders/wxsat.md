@@ -10,7 +10,7 @@ For decades the American **NOAA** satellites sent analog APT pictures on 137 MHz
 
 ## Where and when to hear it
 
-- **Meteor-M LRPT, 137.100 or 137.900 MHz:** the operator sometimes changes which satellite uses which frequency, so try both. RustSDR has buttons for Meteor-M N2-3 and N2-4, and one for the 80k mode that some passes use. N2-3 and N2-4 code their data differentially; RustSDR finds out by itself whether a signal is coded that way, so older recordings still decode.
+- **Meteor-M LRPT, 137.100 or 137.900 MHz:** the operator sometimes changes which satellite uses which frequency, so try both. RustSDR has buttons for Meteor-M N2-3 and N2-4, and one for the 80k mode that some passes use. N2-3 and N2-4 code their data differentially; RustSDR finds out by itself whether a signal is coded that way, so older recordings still decode. Once locked, every frame's sync marker is looked for again, so a slip of the carrier or the symbol clock costs one frame instead of several.
 
 Each satellite passes over Denmark a few times a day, at roughly the same local times each day. A good pass lasts about 10–15 minutes from horizon to horizon. Passes high in the sky give the best pictures. A pass predictor website or app tells you when and how high.
 

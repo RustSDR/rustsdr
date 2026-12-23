@@ -46,7 +46,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] ACARS, VDL2 and AIS on air: the test antenna heard no bursts at 131–162 MHz (2 minutes at 136.975 MHz).
 - [ ] FC2580 sticks have no gain control and clip 2–6 % of samples near strong stations; try the RTL2832's own IF AGC.
 - [ ] ISM: a 433 MHz burst decoded as `alecto_v3` with 0.0 °C and 0 % (pulses 400 µs, gaps 2000/4000 µs, sync 7850 µs): probably another sensor.
-- [ ] STD-C: one real capture end to end.
+- [ ] STD-C: one real capture end to end, ideally with a circle or rectangle area broadcast (the area packing and the rectangle extent unit are unverified).
 - [ ] TPMS on a real car: FSK polarity per radio, the Kia check, SMD3MA4/NIS315G3 pressure scale, 315 MHz tuning.
 - [ ] GNSS (GPS, Galileo, GLONASS) with an active L-band antenna; DRM on an HF path.
 - [ ] GPS, Galileo, GLONASS: confirm the navigation-message decoders on a real capture (first fix, week, time); for Galileo, after *Download the Galileo codes* in the GPS tab.
@@ -74,21 +74,20 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
 - [ ] DRM: xHE-AAC/USAC services are detected, not played. libxaac (Apache-2.0) decodes USAC; it needs the SDC type 9 configuration turned into an AudioSpecificConfig and the xHE-AAC super frame parsed (ES 201 980 §5.3.2). The FM Gold recording in docs/specs/drm.md §8 can test it.
 - [ ] DAB slideshow in its own packet-mode sub-channel; future trigger times.
-- [ ] LRPT loses frames to carrier/timing slips while the loops settle: 11 of the 20 frames in a 2.4 s Meteor-M N2-4 cut (a narrower timing loop got all 20 there but broke the short synthetic tests). The 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording.
+- [ ] LRPT: 17–18 of the 20 frames in the 2.4 s Meteor-M N2-4 cut (SatDump: 20); the 2–3 lost have a clean marker but fail Reed-Solomon. The 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording.
 - [ ] Protocol catalogue: EnOcean, Sigfox, DECT NR+, a Wi-Fi beacon list from the SDR (only if worth it); Z-Wave Long Range (headers), wM-Bus N mode (169 MHz); BLE 2M/coded PHY, Zigbee 868/915 BPSK (SDRangel), a Zigbee network map; LTE SIB1 (MCC/MNC, TAC, cell ID: PCFICH, PDCCH with the SI-RNTI, PDSCH turbo decoding, ASN.1 UPER of SystemInformationBlockType1, after the MIB in `plugins/channels/cellscan/src/lte.rs`); GNSS BeiDou B1I.
 - [ ] IEEE 802.15.4g SUN-FSK receiver (Wi-SUN smart meters and street lights, 863–870 MHz; 2-FSK at 50/100/150 kbit/s, preamble 0x55…, SFD 0x904E or 0x7A0E, 16-bit PHR with FCS-type and whitening bits, PN9 whitening, CRC-16 or CRC-32) feeding the `zigbee` MAC/6LoWPAN decoder. Not built: tado° V3+, the reason it was planned, turned out to use a CC1101-style PHY (see `homeauto`). Needs a recording of a Wi-SUN network to check against.
 - [ ] tado° V3+ with the owner's network key: check the decryption and the record tags on a recording whose key is known, and put 6LoWPAN fragments (large messages) together.
 - [ ] tado° V3+ at a large frequency error: the receiver takes about ±25 kHz around the dial; a reading of the burst's offset (as the unknown-FSK identifier does) and retuning would take any RTL-SDR.
 - [ ] 868 MHz home automation, still missing: Homematic IP frame type (no published sync word, whitening or header layout); Lutron Clear Connect type A at 433.6 MHz (public notes give 62.5 kbaud, 8N1 bytes, sync FF FA DE and a CRC-16 with polynomial 0xCA0F, but no licensed or documented field offsets, CRC start value and coverage, deviation or example frames); WeatherFlow Tempest sensor-to-hub link (only the channel plan 902–912 MHz is public: modulation, data rate, sync, framing and check are unknown); real recordings for MAX!, Homematic, KNX RF and PCA 301.
 - [ ] Cell scan follow-ups: 5G NR PBCH/MIB (DMRS, polar decoding, TS 38.212 §7.1); UMTS and NR as live channels like `cellscan_lte` (today only the one-look band scan); the scan for LTE cells too weak for a MIB.
-- [ ] Radiosondes: RS92 position (GPS pseudorange solver); radiosonde charts (SDRangel).
+- [ ] Radiosondes: radiosonde charts (SDRangel). RS92 positions use the almanac only; RINEX broadcast ephemerides would make them metres instead of km.
 - [ ] Check QPSK31/63, aviation SELCAL and the radio clocks (DCF77, MSF, TDF, WWVB) on real recordings.
 - [ ] PSKR (fldigi), FreeDV (SDRangel), UAT (SDRangel, OpenWebRX+), HFDL on several frequencies at once (dumphfdl), Angel61 voice, end-of-train, GSC paging (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
-- [ ] Cubesats: telemetry values per satellite (SatNOGS Kaitai layouts, downloaded on request only); BPSK, AO-40 FEC, CCSDS and the other gr-satellites families; AX100 Reed-Solomon mode, AX100 with the convolutional code, GOMspace U482C (4800 Bd AFSK); Doppler from the satellite tracker inside the decoder.
+- [ ] Cubesats: telemetry values per satellite (SatNOGS Kaitai layouts, downloaded on request only); the other gr-satellites families (USP, Mobitex, SMOG-P, GEOSCAN, AO-40 short frames, BPSK at 400 Bd, FSK at 1250/2500/19200 Bd); Doppler from the satellite tracker inside the decoder; BY70-1's BPSK 9600 recording (`by701.wav`) finds its CCSDS sync but has about 12 % symbol errors after our BPSK demodulator, too many for Reed-Solomon.
 - [ ] APRS: telemetry scaling on LoRa APRS too; optional APRS-IS upload as an iGate, off by default.
 - [ ] Constellations for M17 and the other digital decoders (SDR++); Meteor LRPT soft-symbol output (SDR++).
 - [ ] NOAA HRPT (SDR++); GOES HRIT and MetOp AHRPT; LRPT/APT map overlay (SDRangel); DJI DroneID (opt-in, SDRangel); DVB-S/S2 (DATV), DVB-S2X and HbbTV (SDRangel); SECAM in the ATV encoder.
-- [ ] STD-C area positions on the map (lat/lon packing unverified).
 - [ ] ISM: field decoding for the identify-only families (needs captures; list in KNOWLEDGE.md § ISM devices); X2D and other 868 MHz devices; CC2500 links.
 - [ ] ISM not decoded or identified yet (no frame facts): DPM, Legrand CAD, Arlec RC10, Brel light switch, Mertik fireplace, Falmec hoods, BFT gate; blinds Faher DC305/DC307, Abalon BE301, Lanboo, Yooda.
 - [ ] ISM sensors (no frame facts): Alecto V4, the older Auriol models (Auriol V3 Z32171A, Auriol Z31743), Tellstick T/H, Nodo slave sensors.
