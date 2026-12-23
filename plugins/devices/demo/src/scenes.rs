@@ -369,13 +369,13 @@ fn fm_band(v: &mut Vec<Emitter>) {
             ))
         }));
     }
-    v.push(emitter(100.2e6, 100e3, 0.3, || {
+    v.push(emitter(100.2e6, 100e3, 0.12, || {
         looped(Track::fm(
             MPX_RATE,
             stereo_mpx().into_iter().map(|a| a * 75e3).collect(),
         ))
     }));
-    v.push(emitter(99.85e6, 6e3, 0.15, || {
+    v.push(emitter(99.85e6, 6e3, 0.08, || {
         let rate = 16_000.0;
         looped(Track::fm(
             rate,
@@ -390,7 +390,7 @@ fn fm_band(v: &mut Vec<Emitter>) {
                 .collect(),
         ))
     }));
-    v.push(emitter(99.65e6, 5e3, 0.25, || {
+    v.push(emitter(99.65e6, 5e3, 0.1, || {
         let rate = 16_000.0;
         looped(Track::am(
             rate,
@@ -2322,7 +2322,10 @@ fn drm_station() -> IqEmitter {
             };
             let aus: Vec<Vec<u8>> = (0..5).map(|k| vec![0x21, k, 0xAB, 0xCD, 0xEF, 0x10, 0x20]).collect();
             let stream = sdr_ch_drm::frame::super_frame(&aus);
-            let iq = sdr_ch_drm::synth(sdr_ch_drm::modes::Mode::B, &station, &[stream], 10);
+            let mut iq = sdr_ch_drm::synth(sdr_ch_drm::modes::Mode::B, &station, &[stream], 10);
+            // The OFDM synthesis is not unit power; scale it so `level` is its RMS, like the others.
+            let rms = (iq.iter().map(|z| z.norm_sqr()).sum::<f32>() / iq.len() as f32).sqrt();
+            iq.iter_mut().for_each(|z| *z /= rms);
             (sdr_ch_drm::modes::RATE, iq)
         },
         built: None,

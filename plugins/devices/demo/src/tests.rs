@@ -1455,3 +1455,17 @@ fn the_test_screen_is_rebuilt_on_300_mhz() {
     quiet.feed(&tuned(310e6, rate, 0.0, 0.1));
     assert!(!quiet.found(), "lock {}", quiet.lock());
 }
+
+/// Tuned to any of its signals the demo radio stays below full scale, so the Radio tab's
+/// "radio overloaded" warning never shows on the demo.
+#[test]
+fn never_overloaded() {
+    let mut centres: Vec<f64> = signals().iter().map(|s| s.0).filter(|hz| (100e3..=6e9).contains(hz)).collect();
+    centres.push(START_HZ);
+    centres.sort_by(f64::total_cmp);
+    centres.dedup();
+    for hz in centres {
+        let peak = tuned(hz, 2.048e6, 0.0, 1.0).iter().map(|z| z.re.abs().max(z.im.abs())).fold(0.0f32, f32::max);
+        assert!(20.0 * peak.log10() < -1.0, "{:.4} MHz peaks at {:.1} dBFS", hz / 1e6, 20.0 * peak.log10());
+    }
+}
