@@ -132,23 +132,25 @@ fn item_dir(dir: &std::path::Path, (lo, hi): (f64, f64)) -> std::path::PathBuf {
 }
 
 /// Moves the 1-minute rows of the older CSV day files (`watch-day<N>.csv`) into each item's
-/// folder, then deletes the files. Rows of items no longer watched go with them.
+/// folder, then renames each file to `.csv.done` (kept, not migrated again). Unreadable files are left alone.
 fn migrate_csv(dir: &std::path::Path, items: &[WatchItem]) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if !(name.starts_with("watch-day") && name.ends_with(".csv")) {
             continue;
         }
+        let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
         let mut rows: HashMap<(u64, u64), Vec<Rollup>> = HashMap::new();
-        for (item, _, r) in std::fs::read_to_string(e.path()).unwrap_or_default().lines().filter_map(Rollup::parse_csv).filter(|l| l.1 == 60.0) {
+        for (item, _, r) in text.lines().filter_map(Rollup::parse_csv).filter(|l| l.1 == 60.0) {
             if let Some(i) = items.iter().find(|i| i.name == item) {
                 let (lo, hi) = range(i);
                 rows.entry((lo.to_bits(), hi.to_bits())).or_default().push(r);
             }
         }
         let moved = rows.into_iter().all(|((lo, hi), v)| disk::append(&item_dir(dir, (f64::from_bits(lo), f64::from_bits(hi))), 1, &v).is_ok());
+        // Kept, renamed, never deleted: rows of items no longer watched stay readable.
         if moved {
-            let _ = std::fs::remove_file(e.path());
+            let _ = std::fs::rename(e.path(), e.path().with_extension("csv.done"));
         }
     }
 }
@@ -499,6 +501,7 @@ mod tests {
         let items = [WatchItem { name: "PMR 1".into(), from_hz: 446.00625e6, to_hz: 446.00625e6, alert: true }];
         migrate_csv(&dir, &items);
         assert!(!dir.join("watch-day19675.csv").exists());
+        assert!(dir.join("watch-day19675.csv.done").exists(), "the old file is kept");
         let rows = disk::load(&item_dir(&dir, (446.00625e6, 446.00625e6)));
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].0, rows[0].1.busy, rows[0].1.peak_db), (1, 3, -41.5));
