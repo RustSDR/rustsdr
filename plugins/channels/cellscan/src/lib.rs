@@ -1,16 +1,20 @@
-//! Cell scanner: GSM and LTE base stations as a frequency reference. Base stations hold their
-//! carrier to 0.05 ppm, so the offset at which the receiver sees one is the receiver's own clock
-//! error. Two channels: `cellscan` (GSM, one 200 kHz carrier) and `cellscan_lte` (LTE, the centre
-//! 1.08 MHz).
+//! Cell scanner: GSM, LTE, UMTS and 5G NR base stations as a frequency reference and a list of
+//! cells. Base stations hold their carrier to 0.05 ppm, so the offset at which the receiver sees
+//! one is the receiver's own clock error. Two channels: `cellscan` (GSM, one 200 kHz carrier) and
+//! `cellscan_lte` (LTE, the centre 1.08 MHz); [`detect`] looks once at a capture for a band scan
+//! (LTE, UMTS or NR).
 //!
 //! Scope, deliberately narrow: only broadcast cell information and the carrier offset. On GSM it
 //! reads timeslot 0 of the beacon carrier in frames 0–5 of the 51-multiframe (FCCH, SCH, BCCH
-//! System Information 3/4); on LTE only PSS/SSS. It never demodulates CCCH/paging, dedicated or
-//! traffic channels, voice or anything encrypted, and never outputs subscriber identities.
+//! System Information 3/4); on LTE PSS/SSS, the reference signals and the PBCH (MIB); on UMTS the
+//! synchronisation channels and the CPICH; on NR the PSS/SSS of the SS/PBCH block. It never
+//! demodulates control, paging, dedicated or traffic channels, voice or anything encrypted, and
+//! never outputs subscriber identities.
 //!
 //! Events: `cell` (one per cell, refreshed: tech, arfcn/freq_hz, power_db, offset_hz, ppm, and
-//! bsic/mcc/mnc/lac/cid or pci), `calibration` {ppm, stddev, samples, min, max} and, on GSM,
-//! `gsm_block` (each decoded BCCH block, hex) for GSMTAP export by the host.
+//! bsic/mcc/mnc/lac/cid or pci with earfcn/band/rsrp_db and the MIB fields), `calibration` {ppm,
+//! stddev, samples, min, max} and, on GSM, `gsm_block` (each decoded BCCH block, hex) for GSMTAP
+//! export by the host.
 //!
 //! `ppm` is offset / carrier: positive when cells appear above their nominal frequency, i.e. the
 //! receiver's clock runs slow; the correction to apply to the receiver is its negative.
@@ -18,7 +22,9 @@
 pub mod calibrate;
 pub mod gsm;
 pub mod lte;
+pub mod nr;
 pub mod synth;
+pub mod umts;
 
 use num_complex::Complex32;
 use sdr_core::{Error, PluginEvent, Result};
@@ -79,6 +85,58 @@ fn report(tech: &str, stats: &Stats, tol: f64, freq_hz: f64, power_db: f64) -> O
     let cell = json!({"tech": tech, "freq_hz": freq_hz, "power_db": power_db, "offset_hz": mean, "ppm": ppm(mean)});
     let cal = json!({"tech": tech, "ppm": ppm(mean), "stddev": ppm(sd), "min": ppm(min), "max": ppm(max), "offset_hz": mean, "samples": n});
     Some((cell, cal))
+}
+
+/// EARFCN, band, RSRP and the MIB fields of an LTE `cell`.
+fn lte_fields(cell: &mut Value, freq_hz: f64, mib: Option<&lte::Mib>, rsrp_db: Option<f64>) {
+    let earfcn = lte::hz_earfcn(freq_hz);
+    cell["earfcn"] = json!(earfcn);
+    cell["band"] = json!(earfcn.and_then(lte::earfcn_hz).map(|e| e.0));
+    cell["rsrp_db"] = json!(rsrp_db.map(|r| (r * 10.0).round() / 10.0));
+    if let Some(m) = mib {
+        cell["n_rb"] = m.n_rb.into();
+        cell["bandwidth_mhz"] = json!([1.4, 3.0, 5.0, 10.0, 15.0, 20.0][[6, 15, 25, 50, 75, 100].iter().position(|&n| n == m.n_rb).unwrap_or(0)]);
+        cell["ports"] = m.ports.into();
+        cell["sfn"] = m.sfn.into();
+        cell["phich"] = format!("{}, Ng {}", if m.phich_extended { "extended" } else { "normal" }, ["1/6", "1/2", "1", "2"][[1, 3, 6, 12].iter().position(|&n| n == m.phich_ng_sixths).unwrap_or(0)]).into();
+    }
+}
+
+/// One look at a capture `iq` at `rate`, tuned to the carrier (LTE, UMTS) or SSB reference
+/// frequency (NR) `freq_hz`: the `cell` found, if any. `tech`: "lte", "umts", "nr15" or "nr30"
+/// (NR by SSB subcarrier spacing). Needs about 25 ms of samples (NR, UMTS) or 12 ms (LTE).
+pub fn detect(tech: &str, iq: &[Complex32], rate: f64, freq_hz: f64) -> Option<Value> {
+    let at = |out: f64, need: usize| -> Option<Vec<Complex32>> {
+        let mut x = Vec::new();
+        Front::new(rate, out, None).process(iq, &mut x);
+        // The resampler's first samples are its start-up.
+        (x.len() >= need + 64).then(|| x.split_off(64))
+    };
+    let ppm = |hz: f64| (freq_hz > 0.0).then(|| hz / freq_hz * 1e6);
+    match tech {
+        "lte" => {
+            let x = at(lte::RATE, lte::BLOCK)?;
+            let f = lte::LteRx::default().search(&x[..lte::BLOCK])?;
+            let mut cell = json!({"tech": "lte", "freq_hz": freq_hz, "pci": f.pci, "offset_hz": f.coarse_hz, "ppm": ppm(f.coarse_hz)});
+            lte_fields(&mut cell, freq_hz, f.pbch.and_then(|p| p.mib).as_ref(), f.pbch.map(|p| p.rsrp_db));
+            Some(cell)
+        }
+        "umts" => {
+            let x = at(umts::RATE, umts::BLOCK)?;
+            let f = umts::UmtsRx::default().search(&x[..umts::BLOCK])?;
+            let uarfcn = umts::hz_uarfcn(freq_hz);
+            let r = |v: f64| (v * 10.0).round() / 10.0;
+            Some(json!({"tech": "umts", "freq_hz": freq_hz, "psc": f.psc, "offset_hz": f.offset_hz, "ppm": ppm(f.offset_hz), "uarfcn": uarfcn, "band": uarfcn.and_then(umts::uarfcn_hz).map(|u| u.0), "rscp_db": r(f.rscp_db), "ec_no_db": r(f.ec_no_db)}))
+        }
+        "nr15" | "nr30" => {
+            let scs = if tech == "nr30" { 30e3 } else { 15e3 };
+            let rx = nr::NrRx::new(scs);
+            let x = at(nr::rate(scs), rx.block())?;
+            let f = rx.search(&x[..rx.block()])?;
+            Some(json!({"tech": "nr", "freq_hz": freq_hz, "pci": f.pci, "offset_hz": f.offset_hz, "ppm": ppm(f.offset_hz), "scs_khz": scs / 1e3, "ss_rsrp_db": (f.ss_rsrp_db * 10.0).round() / 10.0}))
+        }
+        _ => None,
+    }
 }
 
 fn event(kind: &str, payload: Value) -> PluginEvent {
@@ -148,6 +206,8 @@ struct LteState {
     pci: Option<u16>,
     /// Searches that found this PCI (the stats keep only the last 400).
     found: usize,
+    mib: Option<lte::Mib>,
+    rsrp_db: Option<f64>,
 }
 
 enum Tech {
@@ -255,7 +315,11 @@ impl RxChannel for Channel {
                     }
                     if let Some(f) = l.rx.search(&l.buf) {
                         if l.pci != Some(f.pci) {
-                            (l.pci, l.coarse, l.exact, l.found) = (Some(f.pci), Stats::default(), Stats::default(), 0);
+                            (l.pci, l.coarse, l.exact, l.found, l.mib) = (Some(f.pci), Stats::default(), Stats::default(), 0, None);
+                        }
+                        if let Some(p) = f.pbch {
+                            l.rsrp_db = Some(p.rsrp_db);
+                            l.mib = p.mib.or(l.mib);
                         }
                         l.found += 1;
                         l.coarse.push(f.coarse_hz);
@@ -265,6 +329,7 @@ impl RxChannel for Channel {
                             && let Some((mut cell, cal)) = report("lte", &Stats(lte::resolve(&l.coarse.0, &l.exact.0)), 50.0, freq, power)
                         {
                             cell["pci"] = f.pci.into();
+                            lte_fields(&mut cell, freq, l.mib.as_ref(), l.rsrp_db);
                             out.events.push(event("cell", cell));
                             out.events.push(event("calibration", cal));
                         }
@@ -338,7 +403,30 @@ mod tests {
             let got = cell["offset_hz"].as_f64().unwrap();
             assert!((got - off).abs() < 30.0, "PCI {pci}: {got} Hz, want {off}");
             assert!((cell["ppm"].as_f64().unwrap() - off / freq * 1e6).abs() < 0.02);
+            assert_eq!((cell["earfcn"].as_u64(), cell["band"].as_str()), (Some(1575), Some("B3")));
+            assert_eq!((cell["n_rb"].as_u64(), cell["bandwidth_mhz"].as_f64(), cell["ports"].as_u64()), (Some(50), Some(10.0), Some(1)), "{cell}");
+            assert!(cell["rsrp_db"].is_f64());
         }
+    }
+
+    #[test]
+    fn one_look_finds_lte_umts_and_nr() {
+        let mib = lte::Mib { n_rb: 25, phich_extended: false, phich_ng_sixths: 6, sfn: 0, ports: 2 };
+        let lte_iq = synth::lte_cell(77, &mib, 500, 3, 4_000.0, 10.0, 1);
+        let cell = detect("lte", &lte_iq, lte::RATE, 806e6).expect("LTE cell");
+        assert_eq!((cell["pci"].as_u64(), cell["earfcn"].as_u64(), cell["n_rb"].as_u64(), cell["ports"].as_u64()), (Some(77), Some(6300), Some(25), Some(2)), "{cell}");
+        let cell = detect("umts", &synth::umts(200, 3, -5_000.0, 0.0, 2), umts::RATE, 2140e6).expect("UMTS cell");
+        assert_eq!((cell["psc"].as_u64(), cell["uarfcn"].as_u64(), cell["band"].as_str()), (Some(200), Some(10700), Some("B1")), "{cell}");
+        let cell = detect("nr30", &synth::nr(333, 30e3, 2, 9_000.0, 0.0, 3), nr::rate(30e3), nr::gscn_hz(7846)).expect("NR cell");
+        assert_eq!(cell["pci"].as_u64(), Some(333), "{cell}");
+        // Noise, too short a capture, an unknown technology: nothing.
+        let mut rng = synth::Rng::new(4);
+        let noise: Vec<Complex32> = (0..120_000).map(|_| rng.gauss(1.0)).collect();
+        for tech in ["lte", "umts", "nr15"] {
+            assert_eq!(detect(tech, &noise, umts::RATE, 1e9), None, "{tech}");
+        }
+        assert_eq!(detect("lte", &lte_iq[..1000], lte::RATE, 806e6), None);
+        assert_eq!(detect("tetra", &lte_iq, lte::RATE, 806e6), None);
     }
 
     #[test]

@@ -30,6 +30,14 @@ A table of cells with their channel, the offset at which they are heard, the err
 
 **Available now:** `rustsdr calibrate` on the command line scans a whole band (E-GSM by default; also GSM900, GSM850, DCS and PCS), measures the strongest carriers and recommends a correction. In the app, you pick one channel on the card.
 
+**4G, 3G and 5G cells:** *Scan cells* on the GSM cell info page sweeps the common European bands (LTE B1, B3, B7, B8, B20, B28; UMTS B1, B8; 5G n1, n3, n7, n8, n20, n28, n78) and lists every cell it can synchronise to:
+
+- **LTE:** the cell number (PCI), the reference signal level (RSRP) and, from the Master Information Block, the bandwidth, the number of transmit antennas and the frame number.
+- **UMTS:** the primary scrambling code, the pilot level (RSCP) and its share of the channel (Ec/No).
+- **5G NR:** the cell number (PCI) and the sync block level (SS-RSRP).
+
+Levels are relative to the radio's full scale, not calibrated dBm. The scan takes several minutes and needs 1.92 MS/s or more; UMTS and 5G n78 want 3.84 MS/s. An RTL-SDR reaches the 800 and 900 MHz bands only.
+
 ## Nothing decodes?
 
 - Pick a channel with a strong, always-on 200 kHz carrier. Many channels are empty or used by 4G/5G.

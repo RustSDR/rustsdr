@@ -48,6 +48,7 @@ pub mod rings;
 pub mod scan;
 pub mod settings;
 pub mod catalogue;
+pub mod cells;
 pub mod mark;
 pub mod record;
 #[cfg(not(target_arch = "wasm32"))]

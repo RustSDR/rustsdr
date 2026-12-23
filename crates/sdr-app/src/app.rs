@@ -3046,6 +3046,7 @@ impl App {
             self.sweep_poll();
             self.dvbt_poll();
             self.dab_poll();
+            self.cells_poll();
             self.fpv_poll();
             self.dvscan_poll();
             self.in_background = false;
@@ -3769,6 +3770,7 @@ impl eframe::App for App {
         self.mark_sync();
         self.dvbt_poll();
         self.dab_poll();
+        self.cells_poll();
         self.fpv_poll();
         self.dvscan_poll();
         self.chanscan_poll();

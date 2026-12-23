@@ -69,19 +69,19 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ## 2. Decoders
 
 - [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first: every decoder still unchecked on a real recording gets one from the survey's list.
-- [ ] Missing decoders from the survey: LTE MIB (the cell search already gives the PCI), COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings), RDS TMC traffic messages (redsea; the location tables are third-party data, download only).
+- [ ] Missing decoders from the survey: COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings), RDS TMC traffic messages (redsea; the location tables are third-party data, download only).
 - [ ] RDS: check the Nigeria country entry against the standard's table (it was written from memory).
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
 - [ ] DRM: xHE-AAC/USAC services are detected, not played. libxaac (Apache-2.0) decodes USAC; it needs the SDC type 9 configuration turned into an AudioSpecificConfig and the xHE-AAC super frame parsed (ES 201 980 §5.3.2). The FM Gold recording in docs/specs/drm.md §8 can test it.
 - [ ] DAB slideshow in its own packet-mode sub-channel; future trigger times.
 - [ ] LRPT loses frames to carrier/timing slips while the loops settle: 11 of the 20 frames in a 2.4 s Meteor-M N2-4 cut (a narrower timing loop got all 20 there but broke the short synthetic tests). The 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording.
-- [ ] Protocol catalogue: EnOcean, Sigfox, DECT NR+, a Wi-Fi beacon list from the SDR (only if worth it); Z-Wave Long Range (headers), wM-Bus N mode (169 MHz); BLE 2M/coded PHY, Zigbee 868/915 BPSK (SDRangel), a Zigbee network map; LTE MIB/SIB and an LTE band scan; GNSS BeiDou B1I.
+- [ ] Protocol catalogue: EnOcean, Sigfox, DECT NR+, a Wi-Fi beacon list from the SDR (only if worth it); Z-Wave Long Range (headers), wM-Bus N mode (169 MHz); BLE 2M/coded PHY, Zigbee 868/915 BPSK (SDRangel), a Zigbee network map; LTE SIB1 (MCC/MNC, TAC, cell ID: PCFICH, PDCCH with the SI-RNTI, PDSCH turbo decoding, ASN.1 UPER of SystemInformationBlockType1, after the MIB in `plugins/channels/cellscan/src/lte.rs`); GNSS BeiDou B1I.
 - [ ] IEEE 802.15.4g SUN-FSK receiver (Wi-SUN smart meters and street lights, 863–870 MHz; 2-FSK at 50/100/150 kbit/s, preamble 0x55…, SFD 0x904E or 0x7A0E, 16-bit PHR with FCS-type and whitening bits, PN9 whitening, CRC-16 or CRC-32) feeding the `zigbee` MAC/6LoWPAN decoder. Not built: tado° V3+, the reason it was planned, turned out to use a CC1101-style PHY (see `homeauto`). Needs a recording of a Wi-SUN network to check against.
 - [ ] tado° V3+ at a large frequency error: the receiver takes about ±25 kHz around the dial; a reading of the burst's offset (as the unknown-FSK identifier does) and retuning would take any RTL-SDR.
 - [ ] 868 MHz home automation, still missing: Homematic IP frame type (no published sync word, whitening or header layout); Lutron Clear Connect type A at 433.6 MHz (public notes give 62.5 kbaud, 8N1 bytes, sync FF FA DE and a CRC-16 with polynomial 0xCA0F, but no licensed or documented field offsets, CRC start value and coverage, deviation or example frames); WeatherFlow Tempest sensor-to-hub link (only the channel plan 902–912 MHz is public: modulation, data rate, sync, framing and check are unknown); real recordings for MAX!, Homematic, KNX RF and PCA 301.
 - [ ] Horus Binary v3 in the sonde decoder: same unique word, Golay coding and scrambler as v1/v2 (`plugins/channels/sonde/src/horus.rs`), variable length with the interleaver step the next prime above bits/1.62, payload in ASN.1 unaligned PER per horusdemodlib `horusbinaryv3/HorusBinaryV3.asn1`; also the v2 custom fields (`custom_field_list.json`, third-party data, download only).
 - [ ] Iridium Ring Alert bursts (1626 MHz): satellite ID, beam and the beam's position on the map; works on an RTL-SDR with an L-band antenna.
-- [ ] Cell scans beyond GSM and LTE: UMTS (primary/secondary sync, CPICH scrambling code per UARFCN) and 5G NR (SSB PSS/SSS on the GSCN raster, giving the PCI), in the cell scan.
+- [ ] Cell scan follow-ups: 5G NR PBCH/MIB (DMRS, polar decoding, TS 38.212 §7.1); UMTS and NR as live channels like `cellscan_lte` (today only the one-look band scan); the scan for LTE cells too weak for a MIB.
 - [ ] Radiosondes: RS92 position (GPS pseudorange solver); radiosonde charts (SDRangel).
 - [ ] QPSK31/63 and PSKR (fldigi), FreeDV (SDRangel), UAT (SDRangel, OpenWebRX+), HFDL on several frequencies at once (dumphfdl), aviation SELCAL, Angel61 voice, end-of-train, GSC paging (SDRangel), radio clocks DCF77/MSF/TDF/WWVB (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
 - [ ] Cubesats: telemetry values per satellite (SatNOGS Kaitai layouts, downloaded on request only); BPSK, AO-40 FEC, CCSDS and the other gr-satellites families; AX100 Reed-Solomon mode, AX100 with the convolutional code, GOMspace U482C (4800 Bd AFSK); Doppler from the satellite tracker inside the decoder.
@@ -215,10 +215,10 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (163 in code)
+### Debt: `shortcut:` comments (164 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 24, many `[U]` vendor layouts to check against real captures.
-- [ ] `crates/sdr-app` (UI): 23.
+- [ ] `crates/sdr-app` (UI): 24.
 - [ ] `plugins/channels/tetra`: 6 (ETSI clauses still to confirm).
 - [ ] `crates/sdr-session`: 10.
 - [ ] `plugins/channels/gnss`: 6.

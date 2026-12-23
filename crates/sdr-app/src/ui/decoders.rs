@@ -291,7 +291,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "gsm",
         title: "GSM cell info",
-        what: "Decodes a GSM mobile mast's public broadcast (System Information) and shows the network and cell it identifies: ARFCN, BSIC, MCC/MNC, area (LAC), cell id, access parameters and the neighbour-cell list. Receive-only and broadcast-only — never calls, messages, voice or any subscriber identity. Decoded frames export to a Wireshark .pcap (GSMTAP) or stream live to 127.0.0.1:4729. Pick a strong, always-on 200 kHz carrier; the demo radio has a cell on 947.0 MHz.",
+        what: "Decodes a GSM mobile mast's public broadcast (System Information) and shows the network and cell it identifies: ARFCN, BSIC, MCC/MNC, area (LAC), cell id, access parameters and the neighbour-cell list. Receive-only and broadcast-only — never calls, messages, voice or any subscriber identity. Decoded frames export to a Wireshark .pcap (GSMTAP) or stream live to 127.0.0.1:4729. Pick a strong, always-on 200 kHz carrier; the demo radio has a cell on 947.0 MHz. Scan cells on the same page lists the LTE, UMTS and 5G cells around you with their cell numbers and levels.",
         mode: Mode::Nfm,
         bandwidth_hz: 200_000.0,
     },
@@ -654,6 +654,8 @@ pub(crate) struct DecoderState {
     pub dect: super::dect::Dect,
     pub sonde: super::sonde::Sonde,
     pub gsm: super::gsm::Gsm,
+    /// LTE, UMTS and 5G cells found by the band scan on the GSM card.
+    pub cells: super::cells::Cells,
     pub gnss: super::gnss::Gnss,
     pub tetra: super::tetra::Tetra,
     pub stdc: super::stdc::Stdc,
@@ -1848,6 +1850,13 @@ impl App {
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 self.dab_card(ui, hw);
+            });
+            ui.add_space(6.0);
+        }
+        if d.id == "gsm" {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.cells_card(ui, hw);
             });
             ui.add_space(6.0);
         }

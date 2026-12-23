@@ -33,6 +33,7 @@ impl App {
             let d = &self.rig.dec;
             for (key, name, on) in [
                 ("dab", "DAB scan", d.dab_scan.scan_stop().is_some()),
+                ("gsm", "Cell scan", d.cells.scan_stop().is_some()),
                 ("dvbt", "DVB-T scan", d.dvbt.scan_stop().is_some()),
                 ("atv", "FPV scan", d.fpv.scan_stop().is_some()),
                 ("digital", "Digital voice survey", d.dvscan.survey_stop().is_some()),
@@ -76,7 +77,7 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let d = &self.rig.dec;
-                    let scans = [("dab", d.dab_scan.scan_stop()), ("dvbt", d.dvbt.scan_stop()), ("atv", d.fpv.scan_stop()), ("digital", d.dvscan.survey_stop())];
+                    let scans = [("dab", d.dab_scan.scan_stop()), ("gsm", d.cells.scan_stop()), ("dvbt", d.dvbt.scan_stop()), ("atv", d.fpv.scan_stop()), ("digital", d.dvscan.survey_stop())];
                     for (_, stop) in scans.into_iter().filter(|(k, _)| *k == key) {
                         stop.inspect(|s| s.store(true, Relaxed));
                     }

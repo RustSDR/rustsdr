@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-cellscan"
-description = "Cell scanner channel: GSM FCCH/SCH/BCCH and LTE PSS/SSS broadcast info, used as a clock reference to calibrate the receiver's ppm."
+description = "Cell scanner: GSM FCCH/SCH/BCCH, LTE PSS/SSS/MIB, UMTS sync/CPICH and 5G NR SSB broadcast info, used as a clock reference and a list of cells."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
