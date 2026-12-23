@@ -5,6 +5,9 @@
 //! - S1 is 32.768 kchip/s Manchester on 868.3 MHz after the sync chips 000111011010010110; R2
 //!   is the same at 4.8 kchip/s on 868.33 MHz (and its 60 kHz channels).
 //! - F2 is 2.4 kchip/s NRZ on 433.82 MHz: preamble 01…, F6, then 8D (frame format A) or 72 (B).
+//! - N (169.40–169.47 MHz, 12.5 kHz channels) has F2's header and framing as GFSK at 4.8 kbit/s
+//!   (channels a, b, e, f), heard as "N", or at 2.4 kbit/s (channels c, d), which F2's receiver
+//!   takes and reports as F2. The 19.2 kbit/s 4-GFSK channel g is not decoded.
 //! - Itron / Sappel RADIAN walk-by meters share the F2 radio: after 4 low and 32 high chips, UART
 //!   bytes (start bit, 8 bits LSB first, 2 stop bits): length, control, receiver and sender
 //!   addresses (5 bytes each, in one variant each after a 00), a body holding a wired M-Bus
@@ -188,7 +191,8 @@ fn need_radian(s: &[bool]) -> usize {
 pub struct Rx {
     tc: (Fsk, Grab),
     s: (Fsk, Grab),
-    r: (Fsk, Grab),
+    /// R2 and N at 4.8 kbit/s.
+    r: (Fsk, Grab, Grab),
     /// F2 and RADIAN.
     f: (Fsk, Grab, Grab),
     keys: Keys,
@@ -205,6 +209,7 @@ impl Rx {
             r: (
                 Fsk::new(rate, 0.0, R_CHIP_RATE, R_DEV),
                 Grab::new(S_SYNC, 32),
+                Grab::new(F_SYNC, 24),
             ),
             f: (
                 Fsk::new(rate, 0.0, F_CHIP_RATE, F_DEV),
@@ -234,17 +239,20 @@ impl RxChannel for Rx {
             }
             grab.busy()
         });
-        let (fsk, grab) = &mut self.r;
+        let (fsk, grab, ng) = &mut self.r;
         fsk.process(iq, |c| {
             if let Some(f) = grab.push(c, need_s) {
                 events.extend(frame_s(&f, "R2", keys));
             }
-            grab.busy()
+            if let Some(f) = ng.push(c, need_f) {
+                events.push(frame_f(&f, "N", keys));
+            }
+            grab.busy() || ng.busy()
         });
         let (fsk, fg, rg) = &mut self.f;
         fsk.process(iq, |c| {
             if let Some(f) = fg.push(c, need_f) {
-                events.push(frame_f(&f, keys));
+                events.push(frame_f(&f, "F2", keys));
             }
             if let Some(f) = rg.push(c, need_radian) {
                 events.push(radian(&f));
@@ -370,7 +378,7 @@ fn frame_s(s: &[bool], mode: &str, keys: &Keys) -> Option<Value> {
     ))
 }
 
-fn frame_f(s: &[bool], keys: &Keys) -> Value {
+fn frame_f(s: &[bool], mode: &str, keys: &Keys) -> Value {
     let b = bytes_msb(&s[8..]);
     let data = if word(&s[..8]) == F_FORMAT_A {
         blocks_a(&b)
@@ -378,8 +386,8 @@ fn frame_f(s: &[bool], keys: &Keys) -> Value {
         blocks_b(&b)
     };
     data.map_or_else(
-        || crc_failed("wM-Bus F2"),
-        |d| with_frame(decode(&d, "F2", keys), &d),
+        || crc_failed(&format!("wM-Bus {mode}")),
+        |d| with_frame(decode(&d, mode, keys), &d),
     )
 }
 
@@ -805,7 +813,7 @@ mod tests {
         }
     }
 
-    /// R2 (S framing at 4.8 kchip/s), F2 in both frame formats, and a RADIAN frame wrapping a
+    /// R2 (S framing at 4.8 kchip/s), F2 in both frame formats, N at 4.8 kbit/s, and a RADIAN frame wrapping a
     /// wired M-Bus telegram, through the receiver with noise and offset.
     #[test]
     fn round_trip_r2_f2_radian() {
@@ -858,6 +866,12 @@ mod tests {
                 "RADIAN",
                 2e3,
             ),
+            // N at 4.8 kbit/s: GFSK, ±2.4 kHz.
+            (
+                fsk(&f_chips(&d, true), R_CHIP_RATE, rate, 2.4e3, Some(0.5)),
+                "wM-Bus N",
+                1.5e3,
+            ),
         ];
         for (k, (track, proto, off)) in cases.into_iter().enumerate() {
             let mut x = noisy(&iq(&track, rate, off), 4000, 0.3, k as u32 + 7);
@@ -896,6 +910,13 @@ mod tests {
                 assert_eq!(ok[0]["id"].as_str(), Some("ELS 87654321"), "case {k}");
             }
         }
+        // A flipped bit in an N frame fails its block CRC.
+        let mut c = f_chips(&d, false);
+        c[60] ^= true;
+        let mut ch = Rx::new(rate);
+        let mut out = ChannelOutput::default();
+        ch.process(&iq(&fsk(&c, R_CHIP_RATE, rate, 2.4e3, Some(0.5)), rate, 0.0), &mut out);
+        assert_eq!(out.events.iter().map(|e| (e.payload["protocol"].as_str(), e.payload["crc_ok"].as_bool())).collect::<Vec<_>>(), [(Some("wM-Bus N"), Some(false))]);
         // A flipped bit fails the RADIAN CRC.
         let mut bad = rad.clone();
         bad[20] ^= 4;

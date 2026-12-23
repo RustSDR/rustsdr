@@ -711,6 +711,19 @@ fn smart_home_packets() {
             && p["summary"] == "Heat meter · decrypted · Energy 4.567 MWh · Volume 1234.56 m³ · Flow temperature 55.3 °C · Return temperature 31.2 °C"),
         "{ev:?}"
     );
+    // The gas meter in mode N on 169.40625 MHz.
+    let ev = decode(sdr_ch_packets::register, "wmbus", Value::Null, rate, &tuned(169.40625e6, rate, 0.0, 6.0));
+    assert!(of_kind(&ev, "wmbus").iter().any(|p| p["protocol"] == "wM-Bus N" && p["id"] == "DEM 16180339" && p["summary"] == "Gas meter · Volume 1234.567 m³"), "{ev:?}");
+}
+
+/// The Wi-SUN meter on 866.3 MHz: its PAN advertisement and an encrypted data frame.
+#[test]
+fn wisun_meter() {
+    let rate = 819.2e3;
+    let ev = decode(sdr_ch_packets::register, "wisun", Value::Null, rate, &tuned(866.3e6, rate, 0.0, 9.0));
+    let w = of_kind(&ev, "wisun");
+    assert!(w.iter().any(|p| p["summary"] == "PAN advertisement" && p["id"] == "PAN 5A17 · device #1"), "{ev:?}");
+    assert!(w.iter().any(|p| p["summary"] == "data › device #2 · encrypted" && p["rate"] == "100 kbit/s"), "{ev:?}");
 }
 
 /// The presence counter sees the four 433.92 MHz devices once each: two sensors, two remotes.

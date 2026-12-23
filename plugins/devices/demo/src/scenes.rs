@@ -6,7 +6,8 @@ use sdr_ch_ais::synth as ais;
 use sdr_ch_ism::decoders::synth as ism;
 use sdr_ch_lora::meshtastic::synth as mesh;
 use sdr_ch_lora::phy::synth::Tx;
-use sdr_ch_packets::{wmbus, zwave};
+use sdr_ch_packets::phy::synth as phy;
+use sdr_ch_packets::{wisun, wmbus, zwave};
 use sdr_core::Complex32;
 use std::f64::consts::{PI, TAU};
 
@@ -1463,8 +1464,9 @@ fn ism_devices(v: &mut Vec<Emitter>) {
 
 /// A Z-Wave network on 868.40 MHz (a switch and its energy meter reporting at 40 kbit/s, a sensor's
 /// temperature, and its battery report at 9.6 kbit/s on 868.42 MHz, an S0-secured lock command), a newer node at 100 kbit/s on 869.85 MHz, and two meters on
-/// 868.95 MHz (a water meter in T1, an encrypted heat meter in C1), every 10 / 12 s.
-fn smart_home() -> [Emitter; 3] {
+/// 868.95 MHz (a water meter in T1, an encrypted heat meter in C1), every 10 / 12 s; a gas meter
+/// in wM-Bus mode N on 169.40625 MHz and a Wi-SUN meter on 866.3 MHz.
+fn smart_home() -> [Emitter; 5] {
     let rate = 400e3;
     [
         emitter(868.4e6, 60e3, 0.1, move || {
@@ -1509,6 +1511,21 @@ fn smart_home() -> [Emitter; 3] {
             let heat = wmbus::synth::frame_mode5("DEM", 27_182_818, 0x12, 0x04, b"RustSDR demo key", &heat_records);
             let track = |c: &[bool]| Track::fm(rate, wmbus::synth::freq(c, false, rate));
             (12.0, vec![(3.0, track(&wmbus::synth::t_chips(&water))), (8.0, track(&wmbus::synth::c_chips(&heat, false)))])
+        }),
+        emitter(169.40625e6, 10e3, 0.1, move || {
+            // A gas meter in mode N (channel a, 4.8 kbit/s GFSK): volume 1234.567 m³.
+            let gas = wmbus::synth::frame("DEM", 16_180_339, 0x30, 0x03, 0, &[0x0C, 0x13, 0x67, 0x45, 0x23, 0x01]);
+            let f = phy::fsk(&wmbus::synth::f_chips(&gas, false), 4.8e3, rate, 2.4e3, Some(0.5));
+            (15.0, vec![(4.0, Track::fm(rate, f))])
+        }),
+        emitter(866.3e6, 150e3, 0.1, || {
+            // A Wi-SUN meter's PAN advertisement and an encrypted data frame to its parent, at 100 kbit/s.
+            let rate = 600e3;
+            let (meter, parent) = ([0x02, 0x1A, 0x4E, 0xFF, 0xFE, 0x10, 0x20, 0x30], [0x02, 0x1A, 0x4E, 0xFF, 0xFE, 0x40, 0x50, 0x60]);
+            let pa = wisun::synth::wisun(0, 0x5A17, meter, None, false, &[]);
+            let data = wisun::synth::wisun(4, 0x5A17, meter, Some(parent), true, &[0xC3; 40]);
+            let track = |m: &[u8]| Track::fm(rate, phy::fsk(&wisun::synth::ppdu(m, false, false, true), 100e3, rate, 25e3, Some(1.0)));
+            (12.0, vec![(2.0, track(&pa)), (7.0, track(&data))])
         }),
     ]
 }

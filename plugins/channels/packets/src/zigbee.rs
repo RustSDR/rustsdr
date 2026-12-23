@@ -197,7 +197,7 @@ pub struct Mhr<'a> {
 /// `None` for frame types 4–7 (multipurpose, fragment, extended: other layouts), reserved
 /// address modes or version 3, and frames cut short.
 /// The frame with its 64-bit (extended) addresses zeroed: they are MACs, never shown.
-fn masked(b: &[u8]) -> Vec<u8> {
+pub(crate) fn masked(b: &[u8]) -> Vec<u8> {
     let mut out = b.to_vec();
     if let Some(h) = mhr(b) {
         for a in [h.dst, h.src].into_iter().filter(|a| a.len() == 8) {

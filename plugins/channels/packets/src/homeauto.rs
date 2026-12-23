@@ -24,7 +24,9 @@
 //!   "encrypted" and frames, device numbers and counts are shown. Decrypted data frames carry
 //!   6LoWPAN, UDP and CoAP with tag-length-value records, of which the temperatures, set point,
 //!   humidity, heat demand, battery voltage and open window are read; URIs (they hold the home
-//!   and serial numbers) are not.
+//!   and serial numbers) are not. Each burst's carrier offset is read from its preamble before
+//!   it reaches the tado° receiver, which is retuned to it ([`Retune`]): a radio whose crystal
+//!   is up to about ±100 kHz off at 868 MHz still hears it, and events say the offset.
 //!
 //! Facts from the FHEM modules 10_MAX.pm, 14_CUL_MAX.pm, 10_CUL_HM.pm, HMConfig.pm and
 //! 36_PCA301.pm, culfw's CC1101 settings, Homegear's CC1101 settings and the thelsing/knx RF data
@@ -74,7 +76,7 @@ pub struct Rx {
     cc: (Fsk, Grab, Grab),
     knx: (Fsk, Grab),
     pca: (Fsk, Grab),
-    tado: (Fsk, Grab),
+    tado: (Fsk, Grab, Retune),
     labels: Labels,
     /// The install's salt for a stable device ID (setting `stable_salt`, as the Bluetooth decoder).
     stable: Option<[u8; 16]>,
@@ -104,11 +106,111 @@ impl Rx {
             tado: (
                 Fsk::new(rate, 0.0, TADO_BAUD, TADO_DEV + TADO_MARGIN),
                 Grab::new(TADO_SYNC, 32),
+                Retune::new(rate),
             ),
             labels: Labels::default(),
             stable: None,
             tado_keys: TadoKeys::new(),
         }
+    }
+}
+
+/// Reads each burst's carrier offset ahead of a receiver and mixes the burst to the centre
+/// before the receiver gets it. Samples wait `DELAY` in a queue; a burst's start (power 6 dB
+/// over the average) opens a reading of its mean frequency over `MEASURE` samples (the
+/// preamble: as many high as low symbols), arg Σ z·z*₋₁, and from just before the start the
+/// queue's samples are mixed by that offset. Not while the receiver is inside a frame.
+pub struct Retune {
+    rate: f64,
+    queue: std::collections::VecDeque<Complex32>,
+    /// Index of the next sample to leave the queue, and of the next to enter it.
+    out_at: u64,
+    in_at: u64,
+    prev: Complex32,
+    fast: f32,
+    slow: f32,
+    armed: bool,
+    /// The burst being read: its start, Σ z·z*₋₁ and samples so far.
+    reading: Option<(u64, Complex32, usize)>,
+    /// Retunes waiting for the queue: (from sample, offset in Hz).
+    plan: std::collections::VecDeque<(u64, f64)>,
+    off: f64,
+    nco: sdr_dsp::Nco,
+}
+
+impl Retune {
+    const DELAY: usize = 1024;
+    const MEASURE: usize = 160;
+    /// The most the offset is trusted to be: past it, the burst is not tado° or is another channel's.
+    const MAX_HZ: f64 = 150e3;
+
+    pub fn new(rate: f64) -> Self {
+        Self {
+            rate,
+            queue: Default::default(),
+            out_at: 0,
+            in_at: 0,
+            prev: Complex32::default(),
+            fast: 0.0,
+            slow: 0.0,
+            armed: true,
+            reading: None,
+            plan: Default::default(),
+            off: 0.0,
+            nco: sdr_dsp::Nco::new(0.0, rate),
+        }
+    }
+
+    pub fn push(&mut self, iq: &[Complex32]) {
+        for &z in iq {
+            let p = z.norm_sqr();
+            self.fast += (p - self.fast) * 0.05;
+            self.slow += (p - self.slow) * 0.002;
+            if self.armed && self.fast > 4.0 * self.slow && self.reading.is_none() {
+                self.reading = Some((self.in_at, Complex32::default(), 0));
+                self.armed = false;
+            } else if self.fast < 2.0 * self.slow {
+                self.armed = true;
+            }
+            if let Some((t0, acc, n)) = &mut self.reading {
+                *acc += z * self.prev.conj();
+                *n += 1;
+                if *n == Self::MEASURE {
+                    let f = acc.arg() as f64 * self.rate / std::f64::consts::TAU;
+                    if f.abs() <= Self::MAX_HZ {
+                        self.plan.push_back((t0.saturating_sub(32), f));
+                    }
+                    self.reading = None;
+                }
+            }
+            self.prev = z;
+            self.queue.push_back(z);
+            self.in_at += 1;
+        }
+    }
+
+    /// The next run of samples past the delay, mixed by the offset (Hz) it comes with; at a
+    /// planned retune a new run starts, unless the receiver is `busy` in a frame.
+    pub fn next(&mut self, busy: bool) -> Option<(f64, Vec<Complex32>)> {
+        let ready = self.queue.len().saturating_sub(Self::DELAY);
+        if ready == 0 {
+            return None;
+        }
+        while let Some(&(at, f)) = self.plan.front()
+            && at <= self.out_at
+        {
+            self.plan.pop_front();
+            if !busy {
+                self.off = f;
+                self.nco.set_freq(f, self.rate);
+            }
+        }
+        let until = self.plan.front().map_or(u64::MAX, |p| p.0);
+        let n = ready.min((until - self.out_at) as usize);
+        let mut run: Vec<Complex32> = self.queue.drain(..n).collect();
+        self.nco.mix(&mut run);
+        self.out_at += n as u64;
+        Some((self.off, run))
     }
 }
 
@@ -153,11 +255,14 @@ impl RxChannel for Rx {
             pca.extend(g.push(s, |_| 8 * PCA_LEN));
             g.busy()
         });
-        let (fsk, g) = &mut self.tado;
-        fsk.process(iq, |s| {
-            tado.extend(g.push(s, need_tado));
-            g.busy()
-        });
+        let (fsk, g, rt) = &mut self.tado;
+        rt.push(iq);
+        while let Some((off, run)) = rt.next(g.busy()) {
+            fsk.process(&run, |s| {
+                tado.extend(g.push(s, need_tado).map(|f| (f, off)));
+                g.busy()
+            });
+        }
         let l = &mut self.labels;
         // Each event with the bytes its "id" label was made from (for the stable ID).
         let src = |tag: u8, a: Option<&[u8]>| a.map(|a| [&[tag], a].concat());
@@ -181,12 +286,16 @@ impl RxChannel for Rx {
             (pca_decode(&b, l), src(4, b.get(2..5)))
         }));
         let (k, keys) = (self.stable.as_ref(), &self.tado_keys);
-        ev.extend(tado.iter().filter_map(|f| {
+        ev.extend(tado.iter().filter_map(|(f, off)| {
             let b = bytes_msb(f);
             if crc16(&b, 0x8005, 0xFFFF) != 0 {
                 return Some((crc_failed("tado°"), None));
             }
-            tado_decode(&b[1..b.len() - 2], l, k, keys)
+            let mut d = tado_decode(&b[1..b.len() - 2], l, k, keys)?;
+            if d.0["crc_ok"] == true {
+                d.0["offset_khz"] = json!((off / 100.0).round() / 10.0);
+            }
+            Some(d)
         }));
         out.events.extend(ev.into_iter().map(|(mut payload, a)| {
             // A stable ID for Home Assistant, never the address.
@@ -1140,6 +1249,35 @@ mod tests {
         assert!(ev.iter().all(|e| e["protocol"] == "tado°" && e["crc_ok"] == true));
         // No address bytes in any event.
         assert!(!ev.iter().any(|e| e.to_string().contains("4321") || e.to_string().contains("3210")));
+    }
+
+    /// Bursts 90 kHz above and 70 kHz below the dial (an RTL-SDR's crystal far off) decode
+    /// after the retune, with their offsets; the retune does not let a bad CRC through.
+    #[test]
+    fn tado_far_off_frequency() {
+        let rate = MIN_RATE;
+        let burst = |f: &[u8], off| {
+            let s = syms(4, TADO_SYNC, 32, &tado(f));
+            noisy(&iq(&fsk(&s, TADO_BAUD, rate, TADO_DEV, Some(0.5)), rate, off), 3000, 0.2, 4)
+        };
+        let mut bad = tado(&tado_data());
+        bad[9] ^= 0x10;
+        let bad = noisy(&iq(&fsk(&syms(4, TADO_SYNC, 32, &bad), TADO_BAUD, rate, TADO_DEV, Some(0.5)), rate, 90e3), 3000, 0.2, 5);
+        let x = [burst(&tado_data(), 90e3), burst(&tado_ack(), -70e3), bad, vec![Complex32::default(); 2000]].concat();
+        let mut rx = Rx::new(rate);
+        let mut out = ChannelOutput::default();
+        for c in x.chunks(5000) {
+            rx.process(c, &mut out);
+        }
+        let ev: Vec<&Value> = out.events.iter().map(|e| &e.payload).collect();
+        assert_eq!(ev.len(), 3, "{ev:?}");
+        assert_eq!(ev[0]["summary"], "data › device #1 · encrypted · 40 bytes");
+        assert_eq!(ev[1]["summary"], "acknowledgement › device #2 · listens every 1.00 s");
+        assert_eq!(*ev[2], crc_failed("tado°"));
+        for (e, want) in ev[..2].iter().zip([90.0, -70.0]) {
+            let got = e["offset_khz"].as_f64().unwrap();
+            assert!((got - want).abs() < 3.0, "{got} {want}");
+        }
     }
 
     #[test]

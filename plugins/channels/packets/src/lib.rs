@@ -1,6 +1,6 @@
 //! Packet decoders for smart-home radios and utility meters, one channel plugin each:
 //! - `zwave`: Z-Wave (ITU-T G.9959) R1 9.6 kbit/s Manchester, R2 40 kbit/s NRZ, R3 100 kbit/s GFSK.
-//! - `wmbus`: Wireless M-Bus (EN 13757-4 / OMS) modes T1, C1 and F2 (frame formats A and B), S1
+//! - `wmbus`: Wireless M-Bus (EN 13757-4 / OMS) modes T1, C1, F2 and N (frame formats A and B), S1
 //!   and R2, and RADIAN walk-by meters.
 //! - `ble_adv`: Bluetooth LE advertising (1 Mbit/s GFSK, channels 37/38/39).
 //! - `zigbee`: IEEE 802.15.4 2.4 GHz O-QPSK with Zigbee NWK/APS headers and Thread (6LoWPAN, MLE,
@@ -10,6 +10,8 @@
 //! - `badger_orion`: Badger Meter ORION Endpoint GIF2020 water meters (902–928 MHz, 200 kbit/s FSK).
 //! - `homeauto`: 868 MHz home automation: eQ-3 MAX!, Homematic BidCoS and KNX RF on 868.3 MHz, ELV
 //!   PCA 301 energy plugs on 868.95 MHz, tado° V3+ on 868.32 MHz (readings with the owner's network key).
+//! - `wisun`: IEEE 802.15.4g SUN-FSK (Wi-SUN smart meters and street lights, 863–870 MHz, 50/100/150
+//!   kbit/s) into the 802.15.4 MAC decoder of `zigbee`.
 //! - `remote_id`: drone Remote ID (ASTM F3411) in BLE adverts; the `ble_adv` receiver reporting
 //!   only `remote_id` events (`ble_adv` sends them too, next to its own).
 //!
@@ -42,6 +44,7 @@ pub mod orion;
 pub mod phy;
 pub mod wmbus;
 pub mod thread;
+pub mod wisun;
 pub mod zigbee;
 pub mod zwave;
 pub mod zwave_cc;
@@ -62,6 +65,7 @@ pub fn register(reg: &mut Registry) {
         Proto::Ant,
         Proto::Orion,
         Proto::HomeAuto,
+        Proto::WiSun,
     ] {
         reg.add_rx_channel(Plugin(p));
     }
@@ -78,6 +82,7 @@ enum Proto {
     Ant,
     Orion,
     HomeAuto,
+    WiSun,
 }
 
 struct Plugin(Proto);
@@ -92,7 +97,7 @@ impl RxChannelPlugin for Plugin {
             ),
             Proto::WMBus => (
                 "wmbus",
-                "Wireless M-Bus meters (T1/C1 868.95 MHz, S1/R2 868.3 MHz, F2 and RADIAN 433.82 MHz)",
+                "Wireless M-Bus meters (T1/C1 868.95 MHz, S1/R2 868.3 MHz, F2 and RADIAN 433.82 MHz, N 169.4 MHz)",
                 wmbus::MIN_RATE,
             ),
             Proto::Ble => (
@@ -121,6 +126,11 @@ impl RxChannelPlugin for Plugin {
                 "homeauto",
                 "868 MHz home automation (MAX!, Homematic, KNX-RF, PCA 301, tado°)",
                 homeauto::MIN_RATE,
+            ),
+            Proto::WiSun => (
+                "wisun",
+                "Wi-SUN / IEEE 802.15.4g SUN-FSK (863–870 MHz)",
+                wisun::MIN_RATE,
             ),
         };
         ChannelDescriptor {
@@ -173,6 +183,7 @@ impl RxChannelPlugin for Plugin {
                 rx.set_settings(settings)?;
                 Box::new(rx)
             }
+            Proto::WiSun => Box::new(wisun::Rx::new(rate)),
         })
     }
 }
@@ -230,7 +241,7 @@ mod tests {
     fn conformance() {
         let mut reg = Registry::default();
         register(&mut reg);
-        assert_eq!(reg.rx_channels().len(), 9);
+        assert_eq!(reg.rx_channels().len(), 10);
         for p in reg.rx_channels() {
             sdr_plugin_api::test_rx_channel(p.as_ref());
         }

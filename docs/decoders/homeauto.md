@@ -16,7 +16,7 @@ One decoder listens for five systems at once:
 
 - **868.30 MHz:** MAX!, Homematic and KNX RF.
 - **868.95 MHz:** PCA 301 plugs.
-- **868.32 MHz:** tado° V3+. tado calls this channel 26; other homes may use a neighbouring 200 kHz channel. If the bursts on the waterfall sit beside the dial, click them: the receiver takes about ±25 kHz around it. "Resume all rooms" or turning a thermostat in the tado app makes every device talk.
+- **868.32 MHz:** tado° V3+. tado calls this channel 26; other homes may use a neighbouring 200 kHz channel. The decoder reads each burst's frequency and retunes to it, so a radio whose frequency is up to about 100 kHz off still hears it; each row says the offset it measured. "Resume all rooms" or turning a thermostat in the tado app makes every device talk.
 
 Thermostats report every few minutes and when someone turns the knob. Window contacts send when the window opens or closes. PCA 301 plugs send when their base station asks for a reading.
 

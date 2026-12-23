@@ -14,7 +14,7 @@
 - **Implemented in:** `plugins/channels/packets/src/` (`phy.rs` common receiver, `zwave.rs`, `wmbus.rs`, `ble.rs`, `zigbee.rs`, `nrf24.rs`, `ant.rs`); the layers above the link layer are in `wmbus/` (`app.rs`, `records.rs`, `crypto.rs`, spec `wmbus-application.md`) and `zwave_cc.rs`, `zwave_sec.rs` (spec `zwave-commands.md`). Per-session "device #N" numbering is the shared `Labels` in `crates/sdr-plugin-api/src/lib.rs`. CRC-16 for Z-Wave R3 and the 802.15.4 FCS comes from `crates/sdr-dsp/src/crc.rs` (`crc16`, `crc16_lsb`); the wM-Bus CRC (0x3D65, inverted) is still its own function in `wmbus.rs`.
 - **Done:** every section below: common receiver, Z-Wave R1/R2/R3 with multicast mask and the observed routing header, wM-Bus T1/C1 (formats A and B)/S1, BLE advertising on 37/38/39, 802.15.4 O-QPSK with MAC, Zigbee NWK and unsecured APS headers.
 - **Partial:** Z-Wave R3 routed frames (header type 8) are not unpacked. Zigbee reads 2003/2006 addressing only.
-- **Not implemented:** an nRF24 channel scan that steps the radio (channels where frames were heard are listed instead); MiLight, Living Colors, Ansluta (other radios); Zigbee 868 MHz BPSK, Z-Wave Long Range, BLE 2 Mbit/s and coded PHYs, extended advertising on secondary channels, 802.15.4 frame version 2 header IEs.
+- **Not implemented:** an nRF24 channel scan that steps the radio (channels where frames were heard are listed instead); MiLight, Living Colors, Ansluta (other radios); Zigbee 868 MHz BPSK, Z-Wave Long Range, BLE 2 Mbit/s and coded PHYs, extended advertising on secondary channels; SUN-FSK FEC and mode switch frames, wM-Bus N channel g.
 - **Tests:** `check_values` (CRC check values) in `zwave.rs`, `wmbus.rs`, `ble.rs`; `round_trip_all_rates`, `recorded_r1_frame_round_trip`, `routed_frames_from_a_recording`, `multicast_mask` (`zwave.rs`); `round_trip_all_modes`, `records_and_header` (`wmbus.rs`); `round_trip_each_channel`, `decodes_ad_structures_without_addresses` (`ble.rs`); `chip_table`, `decodes_mac_nwk_aps`, `round_trip_with_noise_and_offset` (`zigbee.rs`); `fsk_round_trip`, `grab_finds_inverted_sync` (`phy.rs`); `conformance`, `labels_number_devices_without_keeping_addresses` (`lib.rs`); `check_values` in `crates/sdr-dsp/src/crc.rs`; demo radio `smart_home_packets` (`plugins/devices/demo/src/tests.rs`).
 - **Deviations from this spec:** wM-Bus and Z-Wave are no longer only "shown as encrypted": they decrypt with a key the user entered per device (per meter, or per Z-Wave HomeID); everything else stays opaque. The common receiver does not freeze the slicer threshold during an 802.15.4 frame.
 - **`shortcut:` limits in the code:**
@@ -55,8 +55,11 @@ One 2-FSK receiver per data rate: mix to the carrier, low-pass (cutoff deviation
 | T1 | 868.95 MHz | 100 kchip/s | 3-out-of-6 | ±50 kHz |
 | C1 | 868.95 MHz | 100 kchip/s | NRZ | ±45 kHz |
 | S1 | 868.30 MHz | 32.768 kchip/s | Manchester | ±50 kHz |
+| N (a, b, e, f) | 169.40625–169.46875 MHz, 12.5 kHz channels | 4.8 kbit/s GFSK | NRZ | ±2.4 kHz |
+| N (c, d) | 169.43125, 169.44375 MHz | 2.4 kbit/s GFSK | NRZ | ±2.4 kHz |
 
 - T and C header: preamble (01)×n then 0000111101; the last 16 chips form 0x543D. C follows with 0x54CD (frame format A) or 0x543D (format B). T data are 3-out-of-6 code words (high nibble first): 0→010110, 1→001101, 2→001110, 3→001011, 4→011100, 5→011001, 6→011010, 7→010011, 8→101100, 9→100101, A→100110, B→100011, C→110100, D→110001, E→110010, F→101001.
+- N header and framing are F2's: preamble (01)×n, F6, then 8D (frame format A) or 72 (format B). The 2.4 kbit/s channels are read by the F2 receiver and reported as F2. Channel g (19.2 kbit/s 4-GFSK) is not decoded.
 - S header: preamble (01)×n then 000111011010010110, then Manchester data. The Manchester convention is not assumed: the receiver uses the one under which the first block's CRC passes.
 - Frame format A: block 1 = L, C, M (2, little endian), A (ID 4 bytes BCD little endian, version, device type) + CRC; then blocks of 16 bytes + CRC, the last shorter. L counts the bytes after L without CRCs. Format B: L counts the CRCs too; one CRC ends block 2 (frame ≤ 128 bytes from L), a longer frame has block 3 with its own CRC.
 - CRC: x^16+x^13+x^12+x^11+x^10+x^8+x^6+x^5+x^2+1 (0x3D65), initial 0, result inverted, sent high byte first.
@@ -101,8 +104,15 @@ One 2-FSK receiver per data rate: mix to the carrier, low-pass (cutoff deviation
 - APS data frame (unsecured only): control (bits 1–0 type, 3–2 delivery mode, bit 5 security), destination endpoint (or group address when delivery = 3), cluster, profile, source endpoint, counter.
 - Extended addresses become "device #N" like Bluetooth addresses; short addresses are shown.
 
+### IEEE 802.15.4g SUN-FSK / Wi-SUN (`wisun.rs`)
+- 2-FSK at 50, 100 and 150 kbit/s (modulation index 0.5 or 1), 863–870 MHz. Preamble octets 01010101, SFD 0x904E (phySunFskSfd 0) or 0x7A0E (1), sent MSB first; the coded SFDs 0x6F4E and 0x632D (FEC) are not taken.
+- PHR, 16 bits in the order sent: mode switch, 2 reserved, FCS type (1: 2-byte CRC-16, 0: 4-byte CRC-32), data whitening, 11-bit frame length (PSDU including the FCS, at most 2047). Mode switch PHRs are not taken.
+- PSDU bytes LSB first; whitening XORs PN9 (x^9 + x^5 + 1 from all ones, the CC1101 sequence) onto the PSDU only. FCS: the 802.15.4 CRC-16 above, or the IEEE 802.3 CRC-32; low byte first.
+- The MPDU goes to the 802.15.4 MAC decoder. Wi-SUN FAN frames carry header IE 0x2A whose sub-ID 1 (UTT-IE) holds the frame type in its low 4 bits: 0 PAN advertisement, 1 PAN advertisement solicit, 2 PAN configuration, 3 PAN configuration solicit, 4 data, 5 acknowledgement, 6 EAPOL. Wi-SUN group keys come from the network's own key exchange; nothing is decrypted.
+
 ## Test vectors
 - CRC check values for "123456789": Z-Wave R3 CRC-16 (initial 0x1D0F) 0xE5CC; wM-Bus CRC 0xC2B7; BLE CRC-24 0xC25A56 (reflected form); 802.15.4 FCS 0x2189. All four are asserted in tests: `check_values` in `zwave.rs`, `wmbus.rs`, `ble.rs`, and `chip_table` in `zigbee.rs` (which also checks the three chip rows below); 0x2189 (KERMIT) also by `check_values` in `crates/sdr-dsp/src/crc.rs`. The BLE whitening outputs are asserted in `ble.rs` `check_values`.
+- IEEE 802.3 CRC-32 of "123456789": 0xCBF43926 (`check_values` in `wisun.rs`, with the PN9 start FF E1).
 - 802.15.4 chips: symbol 1 = 11101101100111000011010100100010, symbol 8 = 10001100100101100000011101111011, symbol 15 = 11001001011000000111011110111000.
 - BLE whitening, channel 37, first 7 outputs worked by hand from the register description: 1 0 1 1 0 0 0.
 - Z-Wave R1 frame from the recording: C4 2E E6 CA 01 81 04 0D 18 03 10 22 99 = home C42EE6CA, node 1, routed singlecast to node 24 via repeater 34 (checksum 0x99 verified).

@@ -114,6 +114,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 200_000.0,
     },
     DecoderDef {
+        id: "wisun",
+        title: "Wi-SUN smart meters and street lights (868 MHz)",
+        what: "Smart electricity meters, street lights and other utility devices on a Wi-SUN network (IEEE 802.15.4g, 863–870 MHz, 50 to 150 kbit/s): network (PAN), frame type (PAN advertisement, data, key exchange) and who talks to whom. Wi-SUN encrypts its data with keys only the network has, so payloads are shown as encrypted. Long (64-bit) addresses are never shown: each device gets a number that lasts only this session. Needs a radio at 0.6 MS/s or more.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 300_000.0,
+    },
+    DecoderDef {
         id: "dect",
         title: "DECT cordless phones (base stations)",
         what: "Cordless-phone base stations nearby (DECT, 1880–1900 MHz): whether each supports GAP and what else it announces, which carriers and time slots are busy, how many handsets are in a call, signal level and whether a call switched encryption on. Metadata only: never voice, numbers or handset identities, and nothing is decrypted. Base IDs are codes that change every session. Needs a HackRF: the RTL-SDR's tuner does not reach 1.88 GHz.",
@@ -586,7 +593,7 @@ pub(crate) type Raw = VecDeque<(f64, Value)>;
 
 /// Decoders whose weak bursts or wide spread signals must not sit on a zero-IF radio's centre spike.
 fn beside_spike(id: &str, preset: &str) -> bool {
-    matches!(id, "ism" | "zwave" | "wmbus" | "ble_adv" | "remote_id" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "gnss") || (id == "dect" && preset != "band")
+    matches!(id, "ism" | "zwave" | "wmbus" | "ble_adv" | "remote_id" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "gnss") || (id == "dect" && preset != "band")
 }
 
 /// The lowest sample rate that fits a channel `bw` wide beside the centre spike, inside the band edge.
@@ -1685,7 +1692,7 @@ impl App {
                 );
                 st.log.push_front((now, line, p));
             }
-            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" => {
+            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" => {
                 // Frames that failed their check name nothing reliably.
                 if p["crc_ok"] == false {
                     return;
@@ -1875,7 +1882,7 @@ impl App {
             }
             if on {
                 let mut n = match d.id {
-                    "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "ant" | "badger_orion" | "homeauto" => format!("{} devices heard", self.rig.dec.devices.values().filter(|x| x.kind == d.id).count()),
+                    "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "ant" | "badger_orion" | "homeauto" | "wisun" => format!("{} devices heard", self.rig.dec.devices.values().filter(|x| x.kind == d.id).count()),
                     "nrf24" => {
                         let devs: Vec<&Device> = self.rig.dec.devices.values().filter(|x| x.kind == "nrf24").collect();
                         let busy: std::collections::BTreeSet<u64> = devs.iter().filter_map(|x| x.last["channel"].as_u64()).collect();
@@ -2704,11 +2711,12 @@ impl App {
                         });
                 }
             }
-            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" => {
+            "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" => {
                 if !st.devices.values().any(|d| d.kind == id) {
                     let hint = match id {
                         "zwave" => "Listening… Z-Wave devices send when used or when they report (sensors every few minutes; switch a light to test).",
                         "wmbus" => "Listening… meters send every 10 s to 15 min.",
+                        "wisun" => "Listening… a Wi-SUN network hops over many channels, so one channel hears each device now and then.",
                         "ble_adv" | "zigbee" | "ant" => "Listening… needs a radio running at 4 MS/s or more on 2.4 GHz (HackRF).",
                         "nrf24" => "Listening… nRF24 links send when used or when a sensor reports. Try the other channels and rates in the card; each device found shows its channel.",
                         "badger_orion" => "Listening… a meter is on this channel for 150 s at a time, then hops to another.",
@@ -3291,7 +3299,7 @@ fn base64(s: &str) -> Option<Vec<u8>> {
 /// decoder that reads it. Z-Wave (ITU-T G.9959): R1 9.6 kbit/s Manchester (19.2 kchip/s when read
 /// as NRZ), R2 40 kbit/s, R3 100 kbit/s; Wireless M-Bus (EN 13757-4): S mode 16.4 kbit/s
 /// Manchester at 868.3 MHz, T/C mode 100 kchip/s at 868.95 MHz; the 868 MHz home automation
-/// radios (tado°, MAX!, Homematic, PCA 301) by rate, channel and sync word.
+/// radios (tado°, MAX!, Homematic, PCA 301) and Wi-SUN (802.15.4g SFD) by rate, channel and sync word.
 fn likely(f: &Value, hz: Option<f64>) -> Option<(&'static str, &'static str)> {
     let (rate, hz) = (f["bitrate"].as_f64()?, hz?);
     let manchester = f["manchester"].as_bool() == Some(true);
@@ -3315,6 +3323,8 @@ fn likely(f: &Value, hz: Option<f64>) -> Option<(&'static str, &'static str)> {
         Some(("eQ-3 MAX! or Homematic (868 MHz home automation)", "homeauto"))
     } else if near(&[868.95]) && at(6.631e3) {
         Some(("ELV PCA 301 (868 MHz home automation)", "homeauto"))
+    } else if (863e6..870e6).contains(&hz) && (at(50e3) || at(100e3) || at(150e3)) && matches!(sync, "904E" | "7A0E") {
+        Some(("Wi-SUN / IEEE 802.15.4g (a smart meter or street light)", "wisun"))
     } else {
         None
     }
@@ -3399,6 +3409,8 @@ mod tests {
         let synced = |rate: f64, sync: &str| serde_json::json!({ "bitrate": rate, "manchester": false, "sync": sync });
         assert_eq!(super::likely(&synced(50e3, "A723"), Some(868.32e6)).unwrap().1, "homeauto");
         assert_eq!(super::likely(&synced(10e3, "E9CA"), Some(868.3e6)).unwrap().1, "homeauto");
+        assert_eq!(super::likely(&synced(100e3, "904E"), Some(866.3e6)).unwrap().1, "wisun");
+        assert!(super::likely(&synced(100e3, "904E"), Some(433.92e6)).is_none());
         assert!(super::likely(&synced(50e3, "1234"), Some(868.32e6)).is_none());
         // Wrong rate, wrong place, or no frequency: no guess.
         assert!(super::likely(&frame(126.9e3, false), eu).is_none());

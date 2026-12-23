@@ -135,6 +135,21 @@
     "label": "868.30 MHz · mode S1",
     "hz": 868300000,
     "about": "Meters in the older S1 mode"
+   },
+   {
+    "label": "169.40625 MHz · mode N, channel a",
+    "hz": 169406250,
+    "about": "Gas and water meters in mode N, 4.8 kbit/s; the other N channels are 169.41875, 169.43125, 169.44375, 169.45625 and 169.46875 MHz"
+   }
+  ]
+ },
+ {
+  "decoder": "wisun",
+  "bands": [
+   {
+    "label": "866.30 MHz · Wi-SUN",
+    "hz": 866300000,
+    "about": "A Wi-SUN network hops over 863–870 MHz; every channel hears each device now and then"
    }
   ]
  },

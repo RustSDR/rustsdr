@@ -885,7 +885,7 @@
   "ranges_hz": [[868200000, 868400000], [868900000, 869000000], [169400000, 169475000]],
   "width_hz": [30000.0, 250000.0],
   "modulation": "2FSK",
-  "symbol_rate": [32768, 100000, 4800],
+  "symbol_rate": [32768, 100000, 4800, 2400],
   "listen": {"mode": "Nfm", "bandwidth_hz": 200000.0},
   "decode": [{"id": "wmbus"}]
  },
@@ -912,6 +912,18 @@
   "symbol_rate": [10000, 32768, 6631, 49988],
   "listen": {"mode": "Nfm", "bandwidth_hz": 200000.0},
   "decode": [{"id": "homeauto"}]
+ },
+ {
+  "id": "wisun",
+  "name": "Wi-SUN smart meters and street lights",
+  "group": "Short-range devices",
+  "about": "IEEE 802.15.4g SUN-FSK at 50, 100 or 150 kbit/s, hopping over 100 or 200 kHz channels in 863–870 MHz.",
+  "ranges_hz": [[863000000, 870000000]],
+  "width_hz": [100000.0, 300000.0],
+  "modulation": "2FSK",
+  "symbol_rate": [50000, 100000, 150000],
+  "listen": {"mode": "Nfm", "bandwidth_hz": 300000.0},
+  "decode": [{"id": "wisun"}]
  },
  {
   "id": "lora",

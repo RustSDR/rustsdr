@@ -1402,6 +1402,7 @@ impl App {
                         | "ant"
                         | "badger_orion"
                         | "homeauto"
+                        | "wisun"
                         | "dect_base"
                         | "dect_occupancy"
                         | "dab_ensemble"

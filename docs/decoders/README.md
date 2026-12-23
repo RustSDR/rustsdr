@@ -52,6 +52,7 @@ Every decoder's list shows when each message came, as your local clock time. "Sa
 - [Utility meters (Wireless M-Bus)](wmbus.md): water, heat, gas and electricity meters.
 - [868 MHz home automation](homeauto.md): MAX! and Homematic thermostats, KNX RF switches and sensors, PCA 301 energy plugs.
 - [Zigbee](zigbee.md): Zigbee lights and sensors on 2.4 GHz.
+- [Wi-SUN](wisun.md): smart electricity meters and street lights on 868 MHz.
 - [Bluetooth LE adverts](ble_adv.md): phones, watches, trackers and beacons announcing themselves.
 - [LoRa · Meshtastic · MeshCore](lora.md): off-grid text messages and positions, and LoRa APRS.
 

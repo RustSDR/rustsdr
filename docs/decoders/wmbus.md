@@ -10,6 +10,7 @@ Wireless M-Bus is a European standard (EN 13757-4) for meters that send readings
 
 - **868.95 MHz, modes T1 and C1:** most meters that send on their own.
 - **868.30 MHz, mode S1:** meters in the older S mode.
+- **169.4 MHz, mode N:** gas and water meters in Italy, France and elsewhere, on 12.5 kHz channels: 169.40625, 169.41875, 169.45625 and 169.46875 MHz at 4.8 kbit/s (shown as "N"), and 169.43125 and 169.44375 MHz at 2.4 kbit/s (shown as "F2", the same radio). Tune to the channel itself. The fast 4-level channel on 169.4375 MHz is not decoded.
 
 Radio-read water and heat meters are common in Denmark, so in many streets you will hear some. Meters in basements and in the walls of apartment blocks can be weak.
 
