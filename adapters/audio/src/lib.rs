@@ -1,8 +1,9 @@
-//! Audio output. The stream lives on the thread that created it (cpal streams are not `Send` on
-//! every platform); the returned `Producer` can be moved to the DSP thread.
+//! Audio output, and capture from a sound input (a transceiver's audio for the packet station).
+//! The stream lives on the thread that created it (cpal streams are not `Send` on every platform);
+//! the returned `Producer` / `Consumer` can be moved to the DSP thread.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-pub use rtrb::Producer;
+pub use rtrb::{Consumer, Producer};
 
 pub struct AudioOut {
     _stream: cpal::Stream,
@@ -106,6 +107,51 @@ pub fn start(rate: u32, buffer_s: f32, output: Option<&str>) -> Result<(AudioOut
         .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     Ok((AudioOut { _stream: stream }, producer))
+}
+
+pub struct AudioIn {
+    _stream: cpal::Stream,
+}
+
+/// Names of the sound inputs, the system default first.
+pub fn inputs() -> Vec<String> {
+    let host = cpal::default_host();
+    let default = host.default_input_device().map(|d| d.to_string());
+    let mut names: Vec<String> = host.input_devices().map(|it| it.map(|d| d.to_string()).collect()).unwrap_or_default();
+    names.sort_by_key(|n| Some(n) != default.as_ref());
+    names.dedup();
+    names
+}
+
+/// Opens a sound input (`None` = system default) at its own rate; returns the mono samples (the
+/// first channel) through a ring holding about 2 s, and that rate. When the reader falls behind,
+/// new samples are dropped.
+pub fn capture(input: Option<&str>) -> Result<(AudioIn, Consumer<f32>, f64), String> {
+    let host = cpal::default_host();
+    let device = match input {
+        Some(name) => host.input_devices().map_err(|e| e.to_string())?.find(|d| d.to_string() == name).ok_or(format!("sound input \"{name}\" not found"))?,
+        None => host.default_input_device().ok_or("no sound input device")?,
+    };
+    let config = device.default_input_config().map_err(|e| e.to_string())?;
+    if config.sample_format() != cpal::SampleFormat::F32 {
+        return Err("sound input does not give float samples".into());
+    }
+    let (channels, rate) = (config.channels().max(1) as usize, config.sample_rate());
+    let (mut producer, consumer) = rtrb::RingBuffer::new(2 * rate as usize);
+    let stream = device
+        .build_input_stream(
+            config.into(),
+            move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                for frame in data.chunks(channels) {
+                    let _ = producer.push(frame[0]);
+                }
+            },
+            |e| eprintln!("audio input: {e}"),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok((AudioIn { _stream: stream }, consumer, rate as f64))
 }
 
 /// gqrx-compatible UDP audio: signed 16-bit little-endian mono, at whatever rate the samples are

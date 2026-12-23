@@ -97,6 +97,14 @@ impl Rigctld {
         }
     }
 
+    /// FM for packet: the rig's FM data mode (Hamlib `PKTFM`) if it has one, else plain FM.
+    pub fn set_fm_data_mode(&mut self) -> Result<&'static str, String> {
+        match self.cmd("M PKTFM 0") {
+            Ok(_) => Ok("PKTFM"),
+            Err(_) => self.cmd("M FM 0").map(|_| "FM"),
+        }
+    }
+
     pub fn ptt(&mut self) -> Result<bool, String> {
         Ok(self.get("t", "PTT")? != "0")
     }

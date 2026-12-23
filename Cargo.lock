@@ -5902,6 +5902,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-packet"
+version = "0.1.0"
+dependencies = [
+ "ax25",
+ "hound",
+ "sdr-audio",
+ "sdr-dsp",
+ "sdr-rig",
+]
+
+[[package]]
 name = "sdr-plugin-api"
 version = "0.1.0"
 dependencies = [

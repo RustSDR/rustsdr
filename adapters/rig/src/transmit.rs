@@ -13,7 +13,7 @@ pub const RATE: f64 = 48_000.0;
 /// Set up this long before a slot starts; later than that waits for the next slot.
 const LEAD_S: f64 = 0.3;
 /// The watchdog releases PTT this long after the audio should have ended.
-const GRACE_S: f64 = 2.0;
+pub(crate) const GRACE_S: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -124,7 +124,7 @@ impl Job {
     }
 }
 
-fn callsign(op: &Operator) -> Result<String, String> {
+pub(crate) fn callsign(op: &Operator) -> Result<String, String> {
     let call = op.call.trim().to_uppercase();
     let ok = (3..=11).contains(&call.len())
         && call.chars().all(|c| c.is_ascii_alphanumeric() || c == '/')
@@ -141,10 +141,15 @@ pub fn authorize(job: &Job, op: &Operator) -> Result<String, String> {
 
 /// [`authorize`] before the audio is built (for greying out buttons).
 pub fn check(op: &Operator, dial_hz: f64, audio_hz: f64, bandwidth_hz: f64) -> Result<String, String> {
-    callsign(op)?;
     let licences: &[Licence] = if op.amateur { &[Licence::None, Licence::Amateur] } else { &[Licence::None] };
+    check_rf(op, dial_hz + audio_hz, 2.0 * bandwidth_hz, licences)
+}
+
+/// Callsign set and the whole signal, `width_hz` centred on `hz`, inside a band one of `licences` allows.
+pub fn check_rf(op: &Operator, hz: f64, width_hz: f64, licences: &[Licence]) -> Result<String, String> {
+    callsign(op)?;
     // shortcut: IARU Region 1 segments only; take the user's region/segment list once Settings has one.
-    tx::check(dial_hz + audio_hz, 2.0 * bandwidth_hz, licences, &tx::europe()).map(|s| s.name.clone())
+    tx::check(hz, width_hz, licences, &tx::europe()).map(|s| s.name.clone())
 }
 
 /// UTC now, seconds since 1970.
@@ -185,7 +190,7 @@ pub enum Status {
 }
 
 /// Releases PTT and sets `stop` if not disarmed (dropped) within `limit`, from its own connection.
-fn watchdog(limit: Duration, link: &Link, stop: Arc<AtomicBool>) -> mpsc::Sender<()> {
+pub(crate) fn watchdog(limit: Duration, link: &Link, stop: Arc<AtomicBool>) -> mpsc::Sender<()> {
     let (arm, rx) = mpsc::channel::<()>();
     let addr = match link {
         Link::Cat(a) => Some(a.clone()),

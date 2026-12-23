@@ -1,0 +1,15 @@
+[package]
+name = "sdr-packet"
+description = "Packet radio station: AX.25 over AFSK 1200 through the operator's own transceiver, a KISS TNC on TCP and a gateway that bridges callers to a telnet BBS. Desktop only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ax25 = { path = "../../crates/ax25" }
+sdr-dsp.workspace = true
+sdr-rig = { path = "../rig" }
+sdr-audio = { path = "../audio" }
+hound = "3.5.1"
