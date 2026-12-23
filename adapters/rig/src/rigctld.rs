@@ -129,6 +129,69 @@ impl Rigctld {
     }
 }
 
+/// Follows a rig's dial (SDR++'s rigctl client): a thread asks rigctld for the frequency every
+/// `every` and keeps the latest, so a receiver can sit on the rig's dial as its panadapter. Read
+/// only: it never sets anything on the rig. Stops when dropped.
+pub struct Follow {
+    state: std::sync::Arc<std::sync::Mutex<Followed>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Default)]
+struct Followed {
+    /// A dial not yet taken by [`Follow::changed`].
+    new: Option<f64>,
+    error: Option<String>,
+}
+
+impl Follow {
+    pub fn start(addr: &str, every: Duration) -> Self {
+        use std::sync::atomic::Ordering;
+        let (state, stop) = (std::sync::Arc::new(std::sync::Mutex::new(Followed::default())), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let (st, halt) = (state.clone(), stop.clone());
+        let mut rig = Rigctld { addr: addr.trim().to_string(), conn: None };
+        std::thread::spawn(move || {
+            let mut last = None;
+            while !halt.load(Ordering::Relaxed) {
+                let r = rig.frequency();
+                let mut s = st.lock().unwrap();
+                match r {
+                    Ok(hz) => {
+                        if last != Some(hz) {
+                            (last, s.new) = (Some(hz), Some(hz));
+                        }
+                        s.error = None;
+                    }
+                    Err(e) => {
+                        // Reconnect next time (rigctld restarted, rig switched off and on).
+                        rig.conn = None;
+                        s.error = Some(e);
+                    }
+                }
+                drop(s);
+                std::thread::sleep(every);
+            }
+        });
+        Self { state, stop }
+    }
+
+    /// The rig's dial, Hz, when it moved since the last call (the first reading counts as a move).
+    pub fn changed(&self) -> Option<f64> {
+        self.state.lock().unwrap().new.take()
+    }
+
+    /// Why the last reading failed, while it keeps failing.
+    pub fn error(&self) -> Option<String> {
+        self.state.lock().unwrap().error.clone()
+    }
+}
+
+impl Drop for Follow {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 enum Fail {
     Io(String),
     Rig(String),
@@ -280,6 +343,34 @@ mod tests {
         })();
         assert!(res.is_err());
         assert_eq!(st.lock().unwrap().ptt_log, [true, false]);
+    }
+
+    /// Polls until `f` gives something or a second passes.
+    fn wait<T>(f: impl Fn() -> Option<T>) -> Option<T> {
+        (0..100).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            f()
+        })
+    }
+
+    #[test]
+    fn follows_the_dial_and_reports_a_lost_rig() {
+        let (addr, st) = fake::spawn();
+        st.lock().unwrap().freq = 7_074_000;
+        let f = Follow::start(&addr, Duration::from_millis(5));
+        assert_eq!(wait(|| f.changed()), Some(7_074_000.0));
+        // An unchanged dial is not reported again; a turned one is.
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(f.changed(), None);
+        st.lock().unwrap().freq = 14_074_000;
+        assert_eq!(wait(|| f.changed()), Some(14_074_000.0));
+        // Following never sets anything on the rig.
+        assert_eq!(st.lock().unwrap().freq, 14_074_000);
+        assert!(f.error().is_none());
+        drop(f);
+        let gone = Follow::start("127.0.0.1:1", Duration::from_millis(5));
+        assert!(wait(|| gone.error()).is_some_and(|e| e.contains("127.0.0.1:1")));
+        assert_eq!(gone.changed(), None);
     }
 
     /// Against Hamlib's own `rigctld` with its dummy rig (`-m 1`); CI installs Hamlib and runs it

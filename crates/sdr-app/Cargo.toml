@@ -44,6 +44,8 @@ sdr-dev-file = { path = "../../plugins/devices/file" }
 sdr-dev-demo = { path = "../../plugins/devices/demo" }
 sdr-dev-rtlsdr = { path = "../../plugins/devices/rtlsdr" }
 sdr-dev-hackrf = { path = "../../plugins/devices/hackrf" }
+sdr-dev-airspy = { path = "../../plugins/devices/airspy" }
+sdr-dev-airspyhf = { path = "../../plugins/devices/airspyhf" }
 sdr-dev-msi2500 = { path = "../../plugins/devices/msi2500" }
 sdr-dev-soapy = { path = "../../plugins/devices/soapy" }
 sdr-dev-rtltcp = { path = "../../plugins/devices/rtltcp" }

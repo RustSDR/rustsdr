@@ -1671,10 +1671,10 @@ Licences that block reuse: none of the sources below is GPL-2.0-only. The SpySer
 | Input: baseband filter bandwidth | engineering | SoapySDR `setBandwidth` already reachable | — | n/a | — |
 | Input: antenna choice | engineering | SoapySDR `listAntennas` | — | n/a | — |
 | Input: SDRplay IF mode and notch | research | pothosware/SoapySDRPlay3 settings keys (SDRplay API itself closed) | MIT | yes | Setting names via Soapy |
-| Input: Airspy HF+ AGC/attenuation/HF LNA | research | airspy/airspyhf `libairspyhf/src/airspyhf.c` | BSD-3 | yes | `set_hf_agc`, `set_hf_att`, `set_hf_lna` vendor requests |
+| Input: Airspy HF+ AGC/attenuation/HF LNA | done | airspy/airspyhf `libairspyhf/src/airspyhf.c` | BSD-3 | yes | `set_hf_agc`, `set_hf_att`, `set_hf_lna` vendor requests |
 | Input: BladeRF bias tee | research | Nuand/bladeRF `host/libraries/libbladeRF/` | LGPL-2.1 (COPYING) | yes | `bladerf_set_bias_tee` |
-| Native Airspy driver | research | airspy/airspyone_host `libairspy/src/airspy.c`, `iqconverter_*.c` | BSD-3 (file header; repo API shows none) | yes | Vendor requests, packed 12-bit unpack, real→IQ converter |
-| Native Airspy HF+ driver | research | airspy/airspyhf `libairspyhf/src/` | BSD-3 | yes | Vendor requests, IQ correction, calibration |
+| Native Airspy driver | done | airspy/airspyone_host `libairspy/src/airspy.c` | BSD-3 (file header; repo API shows none); `iqconverter_*.c` is Airspy-only, not usable | yes | Vendor requests, packed 12-bit unpack; our own real→IQ converter |
+| Native Airspy HF+ driver | done | airspy/airspyhf `libairspyhf/src/` | BSD-3 | yes | Vendor requests, calibration (IQ balancer not ported) |
 | Native SDRplay v3 driver | excluded (closed API, no public USB protocol) | keep SoapySDR | proprietary | no | — |
 | Native Pluto driver | research | analogdevicesinc/libiio (`iiod-client.c`, IIOD protocol doc); fpagliughi/rust-industrial-io | LGPL-2.1; MIT | yes | IIOD text/binary protocol over USB/IP |
 | Native Lime driver | research | myriadrf/LimeSuiteNG | Apache-2.0 | yes | LMS7002M register init, stream packet format |

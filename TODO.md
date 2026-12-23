@@ -17,6 +17,8 @@ What blocks the rest:
 ### Hardware tests (`#[ignore]`)
 Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --nocapture`.
 - [ ] Mini SDR (MSi2500): `sdr-dev-msi2500` `live_dongle_streams`.
+- [ ] Airspy R2 or Mini: `sdr-dev-airspy` `live_airspy_streams` (packed 12-bit samples, the real-to-IQ conversion, the spectrum the right way round).
+- [ ] Airspy HF+ (Dual port or Discovery): `sdr-dev-airspyhf` `live_airspyhf_streams` (the fine shift puts a known station on its frequency).
 - [ ] RTL-SDR and Mini SDR together: `sdr-app --test end_to_end` `live_two_devices_at_once`.
 - [ ] Any SoapySDR radio (libSoapySDR and its module installed): `sdr-dev-soapy` `live_radio_streams`.
 - [ ] A packets recording: `PACKETS_CU8=<file> cargo test -p sdr-ch-packets -- --ignored recording`.
@@ -39,6 +41,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] AI with a real key: "✨ Ask the AI to decode this" on a 433 MHz row, a sweep row and the whole sweep.
 - [ ] Browser build with WebUSB in Chrome on real radios; the web receiver on a real phone.
 - [ ] SoapySDR bridge on a real radio.
+- [ ] Airspy and Airspy HF+ over WebUSB in Chrome; the Airspy gain steps in dB; the HF+ calibration from flash and its AGC.
+- [ ] Follow the rig's dial with a real rig through rigctld.
 - [ ] Packet BBS on air: a real rig (rigctld and VOX), a real OxideBBS, and callers using another TNC (a hardware TNC or other KISS software) at 1200 baud.
 - [ ] A hardware smoke test per release, per OS and in Chrome: HackRF and RTL-SDR play FM broadcast; the waterfall keeps up at 20 MS/s (HackRF) and 2.4 MS/s on the web.
 
@@ -132,9 +136,9 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] MCP: trunk following; drone/radar/DF need hardware.
 - [ ] Network inputs: a SpyServer client (no public protocol description found: only its author's header without a licence, copied into other clients); the SDR++ Server's own source settings (its UI draw lists) and zstd-compressed samples; a KiwiSDR password and its frequency offset; KiwiSDR in the browser over its WebSocket; a UDP transport for nodes; raw IQ streams and the sound card as IQ in the browser.
 - [ ] IQ out (SDRangel, SDR++): a remote sink with FEC, WebSocket IQ; IQ over UDP in the browser; recording a receiver while its IQ goes out (one IQ tap per receiver today).
-- [ ] Input corrections (SDR++, gqrx, SDRangel): baseband filter on the MSi2500 and SoapySDR radios, antenna choice, SDRplay IF mode and notch (also rsp_tcp's antenna, notch and LNA state), Airspy HF+ AGC/attenuation/HF LNA, BladeRF bias tee.
-- [ ] Native Airspy, Airspy HF+, SDRplay v3, Pluto, Lime and BladeRF drivers (today through SoapySDR). Not supported at all: FUNcube Pro/Pro+, Perseus, RFspace/NetSDR, Hermes Lite 2/HPSDR/Red Pitaya, Fobos, RFNM, Harogic, Aaronia Spectran, HydraSDR, DragonLabs, SDDC/RX888, KC SDR, XTRX, FreeSRP, UmTRX.
-- [ ] rigctl: an allowlist if the server ever serves other hosts; a rigctl client that follows the rig's dial as its panadapter (SDR++).
+- [ ] Input corrections (SDR++, gqrx, SDRangel): baseband filter on the MSi2500 and SoapySDR radios, antenna choice, SDRplay IF mode and notch (also rsp_tcp's antenna, notch and LNA state), Airspy HF+ AGC threshold, BladeRF bias tee.
+- [ ] Native Pluto, Lime and BladeRF drivers (today through SoapySDR). Pluto: libiio's USB backend (LGPL-2.1-or-later) speaks the iiod text protocol over bulk pipes of the interface named "IIO", so a pure-Rust driver is possible; sdr-usb needs interface-recipient requests, bulk OUT and a claim of that interface first. LimeSDR Mini: LimeSuite (Apache-2.0) has the facts, but the LMS7002M bring-up (CGEN and SX PLLs with VCO search, gains, filters and their calibration) plus the FT601 stream setup is thousands of lines to port. bladeRF: libbladeRF's files say LGPL-2.1-or-later, but four (`board/board.c`, `bladerf1/flash.c`, both `compatibility.c`) have no header and fall under COPYING's plain "LGPLv2.1": treat those as LGPL-2.1-only and do not copy from them (the FX3 firmware and FPGA are MIT); the host must load the FPGA image (a download from Nuand) unless it autoloads from flash, then the bladeRF 2.0's NIOS RFIC commands do the tuning. SDRplay v3 stays out: it needs SDRplay's closed API library. Not supported at all: FUNcube Pro/Pro+, Perseus, RFspace/NetSDR, Hermes Lite 2/HPSDR/Red Pitaya, Fobos, RFNM, Harogic, Aaronia Spectran, HydraSDR, DragonLabs, SDDC/RX888, KC SDR, XTRX, FreeSRP, UmTRX.
+- [ ] rigctl: an allowlist if the server ever serves other hosts.
 - [ ] A reverse API and a scripting API (SDRangel). The REST API is documented at `/api/docs` as a plain page, not SwaggerUI, so the server loads nothing from elsewhere.
 - [ ] Pi node: setup file on the boot partition, logs in RAM, watchdog, A/B updates; a WebSocket transport for nodes; several listeners per radio; the Pi's own Bluetooth in the presence counter.
 - [ ] Transmit on the HackRF, research only (TRANSMISSION.md; every path needs the transmit rules in KNOWLEDGE.md: explicit enable, per-segment power limit, SRD duty-cycle limit, timeout, ON AIR state): modulators (AM, NFM, WFM, SSB, file and test source first; SDRangel's long list after), PTT interlock, other TX outputs (SDRangel), JS8 and ATV transmit, transmitting as your own devices (never rolling-code replay).

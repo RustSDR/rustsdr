@@ -1,8 +1,8 @@
 # RustSDR
 
 A software-defined radio (SDR) app written in Rust: listen, look at the spectrum, and decode what is on air.
-It runs on macOS, Windows, Linux and in the browser, with RTL-SDR, HackRF and Mini SDR (MSi2500) radios, and
-more radios through SoapySDR. It is open source (AGPL-3.0) and receive-only, apart from JS8/FT8 and an armed
+It runs on macOS, Windows, Linux and in the browser, with RTL-SDR, HackRF, Airspy (R2, Mini, HF+) and Mini SDR (MSi2500) radios,
+and more radios through SoapySDR. It is open source (AGPL-3.0) and receive-only, apart from JS8/FT8 and an armed
 packet BBS gateway through your own licensed transceiver.
 
 **[▶ Try it in your browser](https://rustsdr.github.io/rustsdr/)** · **[Download](https://github.com/RustSDR/rustsdr/releases)** · **[Guide](docs/guide.md)** · [Open work](TODO.md) · [Design notes](KNOWLEDGE.md)
@@ -123,6 +123,7 @@ RustSDR stands on the shoulders of these projects. Their feature sets, manuals a
 | [WSJT-X](https://wsjt.sourceforge.io/) / FT8 | Joe Taylor (K1JT), Steve Franke (K9AN) and the WSJT team | GPL-3.0 | JS8 is derived from FT8; the published FT8 protocol papers and the WSPR protocol description are a reference |
 | [rtl-sdr / librtlsdr](https://github.com/osmocom/rtl-sdr) | Steve Markgraf, osmocom and contributors | GPL-2.0-or-later | Hardware behaviour, documented as a clean-room spec (docs/specs/); the E4000 and FC0012 tuner drivers are ported from it |
 | [HackRF / libhackrf](https://github.com/greatscottgadgets/hackrf) | Michael Ossmann, Great Scott Gadgets and contributors | libhackrf: BSD-3-Clause (tools: GPL-2.0) | USB protocol reference for the HackRF driver |
+| [libairspy](https://github.com/airspy/airspyone_host) and [libairspyhf](https://github.com/airspy/airspyhf) | Youssef Touil, Benjamin Vernoux, Ian Gilmour, Michael Ossmann, Jared Boone | BSD-3-Clause (libairspy's IQ converter: Airspy-only licence, not used) | USB protocol of the Airspy and Airspy HF+ drivers |
 
 [docs/open-source-survey.md](docs/open-source-survey.md) compares every RustSDR decoder with the open-source decoders for the same signals and lists what to port next.
 
@@ -132,7 +133,7 @@ All names are trademarks of their respective owners. RustSDR is not affiliated w
 - **RustSDR's license:** RustSDR is free software under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`, see [LICENSE](LICENSE)). It is compatible with the GPL-3.0 projects above (GPLv3 section 13 allows combining GPLv3 and AGPLv3 work), with GPL-2.0-or-later code such as librtlsdr (via "or later"), and with BSD/MIT/Apache code.
 - **Network use:** if you run a modified RustSDR as a service others use over a network (for example `rustsdr serve`), the AGPL requires you to offer those users the corresponding source code. The web receiver links to the source for this reason; point that link at your modified version.
 - **Code from other projects:** code under a license compatible with AGPL-3.0-only (GPL-3.0, GPL-2.0-or-later, LGPL, MPL-2.0, Apache-2.0, MIT, BSD, …) may be read and reused. Everything copied, ported or translated into this repository is listed in [THIRD_PARTY.md](THIRD_PARTY.md) with its license, and keeps its copyright notice. GPL-2.0-only and unlicensed code are not used, and designs are never taken from patents. Every external source is logged in [KNOWLEDGE.md § Provenance](KNOWLEDGE.md#provenance). Much of RustSDR was written clean-room from specs in plain language (`docs/specs/`); those specs stay.
-- **BSD-3-Clause:** if any libhackrf code or text is ever reused, its BSD-3-Clause copyright notice is kept alongside it, as that license requires.
+- **BSD-3-Clause:** the HackRF and Airspy drivers keep libhackrf's, libairspy's and libairspyhf's BSD-3-Clause copyright notices in their source, as that license requires.
 - **Dependencies:** CI runs `cargo deny check licenses` ([deny.toml](deny.toml)) and fails if a dependency's license is not compatible with AGPL-3.0. Hamlib (LGPL) is used over the network via `rigctld`.
 - **Included third-party code and data:** FAAD2 (GPL-2.0-or-later), the JS8Call tables (GPL-3.0) and a few test vectors; see [THIRD_PARTY.md](THIRD_PARTY.md).
 - **Galileo spreading codes:** the Galileo E1-B codes are © European Union and published in the Galileo OS SIS ICD under terms that allow using and copying them but not passing that right on. They are therefore not part of RustSDR; the app downloads the ICD from the European GNSS Service Centre only when you ask, and that copy stays under the ICD's terms.

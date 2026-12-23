@@ -66,6 +66,8 @@ sdr-mcp = { path = "../sdr-mcp" }
 sdr-radioid = { path = "../../adapters/radioid" }
 sdr-sigid = { path = "../../adapters/sigid" }
 sdr-dev-hackrf = { path = "../../plugins/devices/hackrf" }
+sdr-dev-airspy = { path = "../../plugins/devices/airspy" }
+sdr-dev-airspyhf = { path = "../../plugins/devices/airspyhf" }
 sdr-dev-msi2500 = { path = "../../plugins/devices/msi2500" }
 sdr-dev-soapy = { path = "../../plugins/devices/soapy" }
 sdr-dev-rtltcp = { path = "../../plugins/devices/rtltcp" }

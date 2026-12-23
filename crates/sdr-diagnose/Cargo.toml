@@ -12,4 +12,6 @@ nusb = "0.2"
 sdr-usb = { path = "../../adapters/usb" }
 sdr-dev-rtlsdr = { path = "../../plugins/devices/rtlsdr" }
 sdr-dev-hackrf = { path = "../../plugins/devices/hackrf" }
+sdr-dev-airspy = { path = "../../plugins/devices/airspy" }
+sdr-dev-airspyhf = { path = "../../plugins/devices/airspyhf" }
 sdr-dev-msi2500 = { path = "../../plugins/devices/msi2500" }

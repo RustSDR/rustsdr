@@ -5321,6 +5321,8 @@ dependencies = [
  "sdr-ch-wspr",
  "sdr-ch-wxsat",
  "sdr-core",
+ "sdr-dev-airspy",
+ "sdr-dev-airspyhf",
  "sdr-dev-coherent",
  "sdr-dev-demo",
  "sdr-dev-file",
@@ -5870,6 +5872,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-dev-airspy"
+version = "0.1.0"
+dependencies = [
+ "nusb",
+ "pollster 0.4.0",
+ "sdr-core",
+ "sdr-plugin-api",
+ "sdr-usb",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sdr-dev-airspyhf"
+version = "0.1.0"
+dependencies = [
+ "nusb",
+ "pollster 0.4.0",
+ "sdr-core",
+ "sdr-plugin-api",
+ "sdr-usb",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sdr-dev-coherent"
 version = "0.1.0"
 dependencies = [
@@ -6036,6 +6064,8 @@ name = "sdr-diagnose"
 version = "0.1.0"
 dependencies = [
  "nusb",
+ "sdr-dev-airspy",
+ "sdr-dev-airspyhf",
  "sdr-dev-hackrf",
  "sdr-dev-msi2500",
  "sdr-dev-rtlsdr",
@@ -6117,6 +6147,8 @@ dependencies = [
  "sdr-ch-pager",
  "sdr-ch-tones",
  "sdr-core",
+ "sdr-dev-airspy",
+ "sdr-dev-airspyhf",
  "sdr-dev-demo",
  "sdr-dev-hackrf",
  "sdr-dev-msi2500",
@@ -6257,6 +6289,8 @@ dependencies = [
  "sdr-ch-wspr",
  "sdr-ch-wxsat",
  "sdr-core",
+ "sdr-dev-airspy",
+ "sdr-dev-airspyhf",
  "sdr-dev-coherent",
  "sdr-dev-demo",
  "sdr-dev-file",

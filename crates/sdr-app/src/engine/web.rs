@@ -512,8 +512,7 @@ impl Worker {
             }
             ToWorker::Usb { vid, pid, serial } => wasm_bindgen_futures::spawn_local(async move {
                 let r = match sdr_usb::granted(vid, pid, serial.as_deref()).await {
-                    Ok(d) if sdr_dev_hackrf::IDS.contains(&(vid, pid)) => sdr_dev_hackrf::connect(d).await,
-                    Ok(d) => sdr_dev_rtlsdr::connect(d).await,
+                    Ok(d) => crate::engine::connect_usb(d).await,
                     Err(e) => Err(e),
                 };
                 out.lock().unwrap().push(FromWorker::Usb(r));

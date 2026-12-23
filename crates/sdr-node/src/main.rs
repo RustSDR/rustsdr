@@ -97,6 +97,8 @@ fn registry(demo: bool) -> Registry {
     let mut r = Registry::default();
     sdr_dev_rtlsdr::register(&mut r);
     sdr_dev_hackrf::register(&mut r);
+    sdr_dev_airspy::register(&mut r);
+    sdr_dev_airspyhf::register(&mut r);
     sdr_dev_msi2500::register(&mut r);
     if demo {
         sdr_dev_demo::register(&mut r);

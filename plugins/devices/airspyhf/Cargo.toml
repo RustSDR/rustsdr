@@ -1,0 +1,21 @@
+[package]
+name = "sdr-dev-airspyhf"
+description = "Airspy HF+ (Dual port, Discovery) driver. USB protocol from libairspyhf (BSD-3-Clause)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-plugin-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sdr-usb = { path = "../../../adapters/usb" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+nusb = "0.2"
+
+[dev-dependencies]
+pollster = "0.4"

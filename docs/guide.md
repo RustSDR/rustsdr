@@ -51,13 +51,23 @@ used.
 
 ### Radios
 
-Supported hardware: RTL-SDR (RTL2832U + R820T/R828D, or FC2580 / FC0013 / E4000 / FC0012 on older DVB-T sticks; E4000 and FC0012 are untested on hardware), HackRF One, and MSi2500 "mini SDR"
-dongles (MSI.SDR / SDRplay RSP1 clones). Several can run at once: each gets its own tab.
+Supported hardware: RTL-SDR (RTL2832U + R820T/R828D, or FC2580 / FC0013 / E4000 / FC0012 on older DVB-T sticks; E4000 and FC0012 are untested on hardware), HackRF One, Airspy R2 and Mini,
+Airspy HF+ (Dual port and Discovery), and MSi2500 "mini SDR" dongles (MSI.SDR / SDRplay RSP1 clones). Several can run at
+once: each gets its own tab.
 
-Other radios (Airspy, SDRplay RSP1A/RSP2/RSPdx, PlutoSDR, LimeSDR, …) work through [SoapySDR](https://github.com/pothosware/SoapySDR)
-when it and the module for the radio are installed (`brew install soapysdr soapyairspy`, or `apt install libsoapysdr0.8
-soapysdr0.8-module-airspy`). RustSDR loads libSoapySDR when it starts and lists each radio it finds; without it, nothing changes.
-Gain is the radio's overall gain (or its AGC); RTL-SDR and HackRF keep their native drivers.
+The Airspy R2 and Mini offer the rates their firmware lists (10 and 2.5 MS/s, or 6 and 3 MS/s on a Mini). *Gain* steps
+through libairspy's 22 linearity steps (LNA, mixer and IF together; the numbers are steps, not measured dB); with no
+number the tuner's own LNA and mixer AGC run. *Bias tee* puts 4.5 V on the antenna. On the desktop the samples come
+packed (12 bits), a quarter less USB traffic. The Airspy HF+ tunes 9 kHz–31 MHz and 60–260 MHz; *Gain* is its
+attenuator as a negative gain (0 to −48 dB), with no number its own AGC; *Preamp: HF LNA* switches the shortwave
+preamp. It reads its calibration from its flash as libairspyhf does; *IQ balance* in Corrections removes the mirror
+image at the zero-IF rates.
+
+Other radios (SDRplay RSP1A/RSP2/RSPdx, PlutoSDR, LimeSDR, bladeRF, …) work through [SoapySDR](https://github.com/pothosware/SoapySDR)
+when it and the module for the radio are installed (`brew install soapysdr soapyplutosdr`, or `apt install libsoapysdr0.8
+soapysdr0.8-module-plutosdr`). RustSDR loads libSoapySDR when it starts and lists each radio it finds; without it, nothing changes.
+Gain is the radio's overall gain (or its AGC); RTL-SDR, HackRF and Airspy keep their native drivers (with SoapyAirspy
+installed an Airspy is listed twice: pick the native one).
 
 Raw IQ from another program works as a radio too (desktop; start page › *Or a raw IQ stream*, or
 `--device` on the command line). Type where it comes from; nothing connects or listens until you do:
@@ -274,6 +284,9 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   inside the bands your licence allows (`config/transmit-bands.json`, built in). A message goes out
   only when you click *Send*; Enter does not send. With VOX you first tick, once per session, that
   your rig's dial is on the frequency shown. See [TRANSMISSION.md](TRANSMISSION.md).
+- **Panadapter for your rig:** Settings › Transmit › Radio control › *Follow the rig's dial*
+  (desktop) reads the rig's frequency from rigctld four times a second; whenever the dial moves,
+  the radio tunes there with the selected receiver in the middle. It only reads the rig.
 - **Spot reporting (PSK Reporter, WSPRnet):** Settings › Network › *Report what you hear* (off
   by default, desktop) uploads the stations your FT8, FT4 and JS8 decoders hear to PSK Reporter
   (one UDP report every five minutes, each callsign once an hour) and your WSPR decodes to
@@ -843,7 +856,7 @@ the hops (its firmware sweep) and tags each block with its frequency, so no hop 
 this needs `--bins` of 8187 or fewer. The band monitor and the room sweep use it too. Other radios
 are retuned hop by hop.
 
-`--device` takes `rtlsdr`, `hackrf`, `msi2500` (or `driver:ID` from `rustsdr devices`), `demo`,
+`--device` takes `rtlsdr`, `hackrf`, `airspy`, `airspyhf`, `msi2500` (or `driver:ID` from `rustsdr devices`), `demo`,
 or an IQ file. Any device setting can be given with `--set key=value` (for example `ppm=3`,
 `bias_tee=true`, `direct_sampling=2`).
 
@@ -972,7 +985,7 @@ prepare a message in the Transmit box, within the bands your licence allows; it 
 ## The browser build and WebUSB
 
 Radios in the browser (WebUSB): *Connect a USB radio…* in the source menu (or on the start page) opens the browser's
-device chooser for RTL-SDR sticks and HackRFs; the same driver code as the desktop app then runs over WebUSB. Chrome or
+device chooser for RTL-SDR sticks, HackRFs and Airspys (R2, Mini, HF+); the same driver code as the desktop app then runs over WebUSB. Chrome or
 Edge only (others say "Your browser has no WebUSB"), and the page must be served over https or from `localhost`
 (`trunk serve` is). On Linux the user needs access to the device (a udev rule, as for the desktop app) and the DVB
 kernel driver must not hold an RTL-SDR (`rmmod dvb_usb_rtl28xxu` or blacklist it); on Windows the radio needs the WinUSB

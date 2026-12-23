@@ -76,18 +76,19 @@ impl<C> Link<C> {
         .await
     }
 
-    /// Appends received bytes, dropping the oldest beyond the cap (whole I/Q pairs).
+    /// Appends received bytes, dropping the oldest beyond the cap in whole 4-byte units (an I/Q pair
+    /// of 16-bit samples, two of 8-bit ones), so the samples after a drop stay aligned.
     pub fn push(&self, data: &[u8]) {
         let mut s = self.state();
         s.bytes.extend(data);
-        let over = s.bytes.len().saturating_sub(s.cap).next_multiple_of(2).min(s.bytes.len());
+        let over = s.bytes.len().saturating_sub(s.cap).next_multiple_of(4).min(s.bytes.len());
         s.bytes.drain(..over);
     }
 
-    /// Moves up to `max` bytes (whole I/Q pairs) into `out`, replacing what it held.
+    /// Moves up to `max` bytes (whole 4-byte units) into `out`, replacing what it held.
     pub fn take(&self, max: usize, out: &mut Vec<u8>) {
         let mut s = self.state();
-        let n = s.bytes.len().min(max) & !1;
+        let n = s.bytes.len().min(max) & !3;
         out.clear();
         out.extend(s.bytes.drain(..n));
     }
@@ -127,14 +128,18 @@ mod tests {
     }
 
     #[test]
-    fn bytes_capped_oldest_first_in_whole_pairs() {
-        let l: Link<()> = Link::new(4);
-        l.push(&[1, 2, 3, 4, 5, 6]);
+    fn bytes_capped_oldest_first_in_whole_units() {
+        let l: Link<()> = Link::new(8);
+        l.push(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         let mut out = Vec::new();
-        l.take(3, &mut out);
-        assert_eq!(out, [3, 4]);
+        l.take(7, &mut out);
+        assert_eq!(out, [5, 6, 7, 8]);
+        // Half a unit waits for the rest.
         l.take(100, &mut out);
-        assert_eq!(out, [5, 6]);
+        assert!(out.is_empty());
+        l.push(&[11, 12]);
+        l.take(100, &mut out);
+        assert_eq!(out, [9, 10, 11, 12]);
         l.take(100, &mut out);
         assert!(out.is_empty());
     }

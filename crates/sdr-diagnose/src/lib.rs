@@ -9,8 +9,6 @@ pub use explain::explain;
 /// The names are hints: several products share IDs.
 #[cfg(not(target_arch = "wasm32"))]
 const KNOWN: &[(u16, Option<u16>, &str)] = &[
-    (0x1d50, Some(0x60a1), "Airspy R2 / Airspy Mini"),
-    (0x03eb, Some(0x800c), "Airspy HF+ family"),
     (0x1d50, Some(0x6066), "Nuand bladeRF (old ID)"),
     (0x2cf0, None, "Nuand bladeRF"),
     (0x2500, None, "Ettus Research USRP (B200/B210 family)"),
@@ -62,9 +60,11 @@ pub fn report(all: bool) -> String {
     use nusb::MaybeFuture;
     use std::fmt::Write;
 
-    let drivers: [(&str, &[(u16, u16)]); 3] = [
+    let drivers: [(&str, &[(u16, u16)]); 5] = [
         ("rtlsdr", sdr_dev_rtlsdr::IDS),
         ("hackrf", sdr_dev_hackrf::IDS),
+        ("airspy", sdr_dev_airspy::IDS),
+        ("airspyhf", sdr_dev_airspyhf::IDS),
         ("msi2500", sdr_dev_msi2500::IDS),
     ];
     let driver = |v, p| drivers.iter().find(|d| d.1.contains(&(v, p))).map(|d| d.0);
@@ -215,10 +215,12 @@ mod tests {
     #[test]
     fn known_ids() {
         assert_eq!(
-            super::known(0x1d50, 0x60a1),
-            Some("Airspy R2 / Airspy Mini")
+            super::known(0x0456, 0xb673),
+            Some("Analog Devices ADALM-PLUTO")
         );
         assert!(super::known(0x2cf0, 0x5250).is_some());
+        // Airspys have drivers now.
+        assert_eq!(super::known(0x1d50, 0x60a1), None);
         assert_eq!(super::known(0x1d50, 0x604b), None);
     }
 }

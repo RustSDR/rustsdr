@@ -1569,7 +1569,7 @@ impl App {
                 *usb.lock().unwrap() = Some(r);
                 ctx.request_repaint();
             };
-            let ids: Vec<(u16, u16)> = sdr_dev_rtlsdr::IDS.iter().chain(sdr_dev_hackrf::IDS).copied().collect();
+            let ids: Vec<(u16, u16)> = [sdr_dev_rtlsdr::IDS, sdr_dev_hackrf::IDS, sdr_dev_airspy::IDS, sdr_dev_airspyhf::IDS].concat();
             let d = match sdr_usb::request(&ids).await {
                 Ok(Some(d)) => d,
                 Ok(None) => return,
@@ -1577,8 +1577,7 @@ impl App {
             };
             let r = match worker {
                 Some(open) => return open(&d, Box::new(done)),
-                None if sdr_dev_hackrf::IDS.contains(&(d.vendor_id(), d.product_id())) => sdr_dev_hackrf::connect(d).await,
-                None => sdr_dev_rtlsdr::connect(d).await,
+                None => crate::engine::connect_usb(d).await,
             };
             done(r);
         });
@@ -2910,6 +2909,15 @@ impl App {
                 }
                 ui.end_row();
             }
+            if let Some(mut on) = s["lna"].as_bool() {
+                let tip = "The preamp in front of the shortwave input. Helps weak signals on a quiet antenna; turn it off if strong stations overload the radio.";
+                ui.label("Preamp").on_hover_text(tip);
+                if ui.checkbox(&mut on, "HF LNA").on_hover_text(tip).changed() {
+                    s["lna"] = on.into();
+                    changed = true;
+                }
+                ui.end_row();
+            }
             if let Some(mut ppm) = s["ppm"].as_i64() {
                 let tip = "Crystal error in parts per million. If stations sit slightly off their known frequency, adjust until they line up. Drag sideways or click to type; most dongles need -5 to +5 ppm, cheap ones up to about 50.";
                 ui.label("Correction").on_hover_text(tip);
@@ -4149,6 +4157,8 @@ impl eframe::App for App {
         self.poll_background(dt);
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_rigctl();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_rig_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_mcp();
         #[cfg(not(target_arch = "wasm32"))]

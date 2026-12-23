@@ -10,6 +10,21 @@ mod wire;
 #[cfg(target_arch = "wasm32")]
 pub use web::run_worker;
 
+/// Browser: opens a WebUSB radio with the driver its USB id belongs to.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn connect_usb(d: sdr_usb::UsbDevice) -> Result<sdr_core::DeviceInfo, String> {
+    let id = (d.vendor_id(), d.product_id());
+    if sdr_dev_hackrf::IDS.contains(&id) {
+        sdr_dev_hackrf::connect(d).await
+    } else if sdr_dev_airspy::IDS.contains(&id) {
+        sdr_dev_airspy::connect(d).await
+    } else if sdr_dev_airspyhf::IDS.contains(&id) {
+        sdr_dev_airspyhf::connect(d).await
+    } else {
+        sdr_dev_rtlsdr::connect(d).await
+    }
+}
+
 use sdr_audio::Producer;
 use sdr_core::{Command, Event};
 #[cfg(any(not(target_arch = "wasm32"), test))]

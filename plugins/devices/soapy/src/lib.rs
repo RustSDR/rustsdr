@@ -1,4 +1,4 @@
-//! SoapySDR bridge: radios without a native driver here (Airspy, SDRplay, PlutoSDR, LimeSDR, …)
+//! SoapySDR bridge: radios without a native driver here (SDRplay, PlutoSDR, LimeSDR, bladeRF, …)
 //! through the SoapySDR modules the user has installed. libSoapySDR is loaded at run time, so the
 //! app builds and runs without it; then this plugin simply lists nothing.
 //! Written from SoapySDR's public C API headers (Device.h, Types.h, Errors.h, Version.h; Boost licence).

@@ -9,6 +9,8 @@ pub fn registry(files: FileDevices) -> Registry {
     sdr_dev_demo::register(&mut reg);
     sdr_dev_rtlsdr::register(&mut reg);
     sdr_dev_hackrf::register(&mut reg);
+    sdr_dev_airspy::register(&mut reg);
+    sdr_dev_airspyhf::register(&mut reg);
     sdr_dev_msi2500::register(&mut reg);
     sdr_dev_soapy::register(&mut reg);
     sdr_dev_rtltcp::register(&mut reg);

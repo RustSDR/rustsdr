@@ -68,6 +68,8 @@ pub(crate) struct Tx {
     testing: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// VOX (no CAT to set the rig): the dial the user confirmed their rig is on, this session.
     vox_dial: Option<f64>,
+    /// Reading the rig's dial through rigctld so the radio follows it, this session.
+    follow: Option<sdr_rig::rigctld::Follow>,
 }
 
 type Shared = Arc<Mutex<(Option<Status>, Option<Result<String, String>>)>>;
@@ -560,6 +562,20 @@ impl App {
         ui.separator();
     }
 
+    /// While "Follow the rig's dial" is on: the radio goes where the rig is tuned and the selected
+    /// receiver to the middle (SDR++'s rigctl client as a panadapter).
+    pub(crate) fn follow_rig_poll(&mut self) {
+        let Some(hz) = self.tx.follow.as_ref().and_then(|f| f.changed()) else { return };
+        if self.rig.device.as_ref().is_none_or(|d| d.driver == "file") || !self.reachable(hz) {
+            return;
+        }
+        self.rig.engine.send(sdr_core::Command::SetFrequency { hz });
+        if let Some(id) = self.rig.selected {
+            self.set_offset(id, 0.0);
+        }
+        self.rig.view.center = 0.0;
+    }
+
     pub(crate) fn transmit_settings(&mut self, ui: &mut egui::Ui) {
         let p = &mut self.prefs.tx;
         theme::section(ui, "Your station");
@@ -629,6 +645,17 @@ impl App {
             Some(Err(e)) if !p.vox => ui.label(RichText::new(e).small().color(theme::BAD)),
             _ => ui.label(RichText::new("Start rigctld first, e.g.  rigctld -m <model> -r /dev/ttyUSB0  (rigctl -l lists the model numbers).").small().color(theme::TEXT_DIM)),
         };
+        let mut follow = self.tx.follow.is_some();
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            let tip = "Panadapter: whenever the rig's dial moves, this radio tunes there too, with the selected receiver in the middle. Only reads the rig.";
+            if ui.add_enabled(!p.vox, egui::Checkbox::new(&mut follow, "Follow the rig's dial")).on_hover_text(tip).changed() {
+                self.tx.follow = follow.then(|| sdr_rig::rigctld::Follow::start(&p.rigctld, std::time::Duration::from_millis(250)));
+            }
+            if let Some(e) = self.tx.follow.as_ref().and_then(|f| f.error()) {
+                ui.label(RichText::new(e).small().color(theme::BAD));
+            }
+        });
         ui.radio_value(&mut p.vox, true, "VOX / no CAT")
             .on_hover_text(
                 "The rig transmits when it hears audio; you set its dial and USB/DATA mode by hand",
