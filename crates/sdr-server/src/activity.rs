@@ -63,6 +63,7 @@ pub struct ActivityArgs {
     /// Stop after this long, e.g. 90s, 5m, 2h, 1d. Default: until Ctrl-C.
     #[arg(long, short, value_parser = parse_duration)]
     pub elapsed: Option<f64>,
+    /// How each signal is written: text lines, CSV or JSON lines.
     #[arg(long, value_enum, default_value = "text")]
     pub format: Format,
     /// Instead of signals, write the whole range's activity per period: 1s, 1m or 1h (busy %,

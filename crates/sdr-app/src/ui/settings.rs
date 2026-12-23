@@ -82,7 +82,7 @@ impl App {
             if ui
                 .add_enabled(
                     has,
-                    egui::Button::new("📻  Channels…")
+                    egui::Button::new("📻  Presets…")
                         .shortcut_text("C")
                         .min_size(Vec2::new(250.0, 0.0)),
                 )

@@ -53,6 +53,7 @@ pub struct TransmitArgs {
     /// Write the audio to `--out` instead of transmitting (checks still apply).
     #[arg(long)]
     pub dry_run: bool,
+    /// The WAV file `--dry-run` writes.
     #[arg(long, default_value = "transmit.wav")]
     pub out: PathBuf,
 }

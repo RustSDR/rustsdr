@@ -22,7 +22,7 @@ pub(crate) struct Heard {
     pub lon: f64,
     /// The strongest level, dB (as the decoder or receiver measures it).
     pub db: f32,
-    /// Unix time it was last heard.
+    /// Unix time it was heard that strong (not every hearing: the settings would be rewritten all the time).
     pub unix: f64,
 }
 
@@ -69,8 +69,8 @@ pub(crate) fn fixed_station(kind: &str, p: &Value) -> Option<(String, String)> {
 
 /// Notes `db` heard at `pos`: kept when it is the station's strongest. The oldest goes past `MAX`.
 pub(crate) fn note(list: &mut BTreeMap<String, Heard>, key: String, name: String, pos: (f64, f64), db: f32, unix: f64) {
-    match list.get_mut(&key) {
-        Some(h) if db <= h.db => h.unix = unix,
+    match list.get(&key) {
+        Some(h) if db <= h.db => {}
         _ => {
             list.insert(key, Heard { name, lat: pos.0, lon: pos.1, db, unix });
             if list.len() > MAX
@@ -100,6 +100,7 @@ impl App {
     }
 
     /// Repeaters from the digital-voice survey: carriers heard in two passes or more.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn heard_survey(&mut self, found: &[sdr_session::survey::Found]) {
         let Some(pos) = self.station_position() else { return };
         let now = super::decoders::unix_now();
@@ -142,7 +143,7 @@ mod tests {
         note(&mut l, "k".into(), "A".into(), (55.1, 12.1), -40.0, 2.0);
         note(&mut l, "k".into(), "A".into(), (55.2, 12.2), -70.0, 3.0);
         let h = &l["k"];
-        assert_eq!((h.lat, h.lon, h.db, h.unix), (55.1, 12.1, -40.0, 3.0));
+        assert_eq!((h.lat, h.lon, h.db, h.unix), (55.1, 12.1, -40.0, 2.0));
         for i in 0..MAX + 5 {
             note(&mut l, format!("n{i}"), "B".into(), (0.0, 0.0), -50.0, 10.0 + i as f64);
         }

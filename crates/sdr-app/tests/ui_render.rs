@@ -187,6 +187,27 @@ fn wait_until(
     false
 }
 
+/// A preset picked with no receiver adds one and is applied to it once it appears.
+#[test]
+fn preset_without_receiver_is_queued() {
+    let mut h = harness(Some("demo"));
+    let dial = |h: &Harness<'static, App>| {
+        let (c, o) = h.state().centre_and_offset();
+        c + o
+    };
+    assert!(wait_until(&mut h, |h| !dial(h).is_nan()), "demo did not open");
+    h.state_mut().remove_receivers();
+    assert!(wait_until(&mut h, |h| dial(h).is_nan()), "the receiver was not removed");
+    assert!(h.state_mut().pick_preset("PMR ch 8"));
+    assert!(
+        wait_until(&mut h, |h| (dial(h) - 446_093_750.0).abs() < 1.0
+            && h.state().receiver_mode_and_width().is_some_and(|m| m.0 == "Nfm")),
+        "the queued preset was not applied: {} Hz, {:?}",
+        dial(&h),
+        h.state().receiver_mode_and_width()
+    );
+}
+
 /// Regression: the VFO card's click area used to cover its ✖ button.
 #[test]
 fn vfo_can_be_removed() {
@@ -253,9 +274,9 @@ fn render_welcome_and_channels() {
     save(&mut h, "welcome");
     h.get_by_label("Try the demo").click();
     assert!(wait_until(&mut h, |h| h
-        .query_by_label("📻  Channels")
+        .query_by_label("📻  Presets")
         .is_some()));
-    h.get_by_label("📻  Channels").click();
+    h.get_by_label("📻  Presets").click();
     run_for(&mut h, 200);
     h.event(Event::Text("marine".into()));
     run_for(&mut h, 300);
@@ -387,9 +408,9 @@ fn channels_open_as_a_tab() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
     assert!(wait_until(&mut h, |h| h
-        .query_by_label("📻  Channels")
+        .query_by_label("📻  Presets")
         .is_some()));
-    h.get_by_label("📻  Channels").click();
+    h.get_by_label("📻  Presets").click();
     run_for(&mut h, 300);
     let search = |h: &Harness<'static, App>| {
         h.query_by_role(egui::accesskit::Role::TextInput)
@@ -401,12 +422,12 @@ fn channels_open_as_a_tab() {
     h.get_by_label("📻  Spectrum").click();
     run_for(&mut h, 300);
     assert!(search(&h).is_none(), "the tab still draws behind the spectrum");
-    h.get_by_label("Channels").click();
+    h.get_by_label("Presets").click();
     run_for(&mut h, 300);
     assert!(search(&h).is_some(), "the Channels tab did not come back");
     h.get_by_label("Close tab").click();
     run_for(&mut h, 300);
-    assert!(h.query_by_label("Channels").is_none(), "✖ did not close the tab");
+    assert!(h.query_by_label("Presets").is_none(), "✖ did not close the tab");
 }
 
 /// "What is this signal?" measures the selected VFO and shows the result (no AI key in tests).
@@ -1770,13 +1791,13 @@ fn save_receiver_as_channel() {
     use egui_kittest::kittest::{NodeT, Queryable};
     let mut h = harness(Some("demo"));
     assert!(wait_until(&mut h, |h| h
-        .query_by_label("📻  Channels")
+        .query_by_label("📻  Presets")
         .is_some()));
-    h.get_by_label("📻  Channels").click();
+    h.get_by_label("📻  Presets").click();
     assert!(wait_until(&mut h, |h| h
-        .query_by_label("⭐  Save as channel")
+        .query_by_label("⭐  Save as preset")
         .is_some_and(|b| !b.accesskit_node().is_disabled())));
-    h.get_by_label("⭐  Save as channel").click();
+    h.get_by_label("⭐  Save as preset").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("💾  Save").is_some()));
     // The form comes first: its name field holds the receiver's frequency and mode.
     let name = h.get_all_by_role(Role::TextInput).next().unwrap().value().unwrap();
@@ -2534,8 +2555,8 @@ fn spectrum_peak_hold_averaging_and_markers() {
 fn scan_a_channel_list_on_the_demo() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("📻  Channels").is_some()), "demo did not open");
-    h.get_by_label("📻  Channels").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("📻  Presets").is_some()), "demo did not open");
+    h.get_by_label("📻  Presets").click();
     run_for(&mut h, 300);
     h.get_by_label("PMR446").click();
     run_for(&mut h, 300);

@@ -21,7 +21,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Parser)]
-#[command(name = "rustsdr", version, about = "RustSDR from the command line: list devices, listen, record IQ, serve a web receiver, control it remotely.")]
+#[command(
+    name = "rustsdr",
+    version,
+    about = "RustSDR from the command line: list devices, listen, record IQ, serve a web receiver, control it remotely.",
+    after_help = "Examples:\n  rustsdr devices                              radios and sound outputs\n  rustsdr listen -d rtlsdr -f 100.8M -m wfm    play a station\n  rustsdr serve -d rtlsdr -f 100M              web receiver on http://127.0.0.1:8073\n  rustsdr record -d rtlsdr -f 433.92M --seconds 10 --out keyfob.cu8\n\nFrequencies take k, M or G (100.8M); `rustsdr <command> --help` shows each command's options.\nThe demo radio needs no hardware: -d demo."
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -65,8 +70,10 @@ enum Cmd {
         source: source::SourceArgs,
         #[command(flatten)]
         coherent: radar::CoherentArgs,
+        /// The IQ file to write; its extension sets the format.
         #[arg(long)]
         out: PathBuf,
+        /// How long to record.
         #[arg(long, default_value_t = 10.0)]
         seconds: f64,
     },
@@ -78,6 +85,8 @@ enum Cmd {
     ///
     /// Local only by default. To listen from elsewhere, bind to all interfaces
     /// (--listen 0.0.0.0:8073); a password token is then required and printed at start.
+    ///
+    /// Example: rustsdr serve --device rtlsdr --freq 100M --presets my.jsonl
     Serve {
         #[command(flatten)]
         source: source::SourceArgs,
@@ -99,6 +108,8 @@ enum Cmd {
         listen: std::net::SocketAddr,
     },
     /// Control a running `rustsdr serve` (tune, change mode, gain, …).
+    ///
+    /// Example: rustsdr remote --server http://host:8073 tune 101.2M
     Remote(remote::RemoteArgs),
     /// Sweep a frequency range and log its power spectrum (text, rtl_power CSV or a matrix file).
     ///

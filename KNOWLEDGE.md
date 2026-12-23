@@ -270,6 +270,9 @@ TODO.md; finished task lists are in git history.
   with a USB AMBE-3000 dongle; a software vocoder was built instead (see `docs/specs/ambe.md` §14 for the
   licence notes). M17 uses Codec 2.
 - Personal data (operator positions, meter readings, device addresses) is hidden, rounded or hashed by default.
+- Where heard (Map) keeps this station's position only with fixed stations (cells, survey repeaters, VOR beacons,
+  weather sensors, meters), chosen by a list of kinds in `ui::heard`; phones, trackers, tyre sensors, remotes and
+  Bluetooth never get a position, so nothing that moves with a person is mapped.
 - Presence counter: IDs are hashed with a salt that changes at UTC midnight, kept only in memory and reported as
   counts per minute and hour. No raw IDs or hashes are stored, exported or sent; no following of single devices.
 - Drones (Round 7): receive only, no jamming, spoofing, injection or take-over. Operator and pilot positions are

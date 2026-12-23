@@ -139,8 +139,9 @@ impl App {
     pub(crate) fn fox_feed(&mut self, center: f64, rate: f64, db: &[f32]) {
         let Some(h) = &mut self.fox.hunt else { return };
         let (band, hz) = h.steps[h.at];
-        // Spectra from before the retune, or while the radio settles, do not count.
-        if (center - hz).abs() > 1.0 || self.now - h.since < SETTLE_S || db.is_empty() {
+        // Spectra from before the retune, or while the radio settles, do not count (the radio may
+        // land a little off the asked centre; steps are 80 % of the rate apart).
+        if (center - hz).abs() > 0.25 * rate || self.now - h.since < SETTLE_S || db.is_empty() {
             return;
         }
         let (_, lo, hi) = BANDS[band];

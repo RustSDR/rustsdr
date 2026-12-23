@@ -11,6 +11,7 @@ pub struct RemoteArgs {
     /// Server address as printed by `rustsdr serve`.
     #[arg(long, default_value = "http://127.0.0.1:8073")]
     server: String,
+    /// The password token `rustsdr serve` printed (or set RUSTSDR_TOKEN).
     #[arg(long, env = "RUSTSDR_TOKEN")]
     token: Option<String>,
     /// Channel to act on (see `state`).
@@ -24,6 +25,7 @@ pub struct RemoteArgs {
 enum Action {
     /// Show what the receiver is doing (`--json`: the raw state).
     State {
+        /// Print the raw state as JSON.
         #[arg(long)]
         json: bool,
     },

@@ -44,12 +44,12 @@ pub struct WebArgs {
     /// Listeners may only listen: no tuning or settings changes.
     #[arg(long)]
     pub read_only: bool,
-    /// Channel list (JSON Lines, like the app's channels folder) shown to browsers with the built-in channels.
-    #[arg(long, value_name = "FILE")]
-    pub channels: Option<std::path::PathBuf>,
+    /// Your own presets (JSON Lines, as the app's preset lists) shown to browsers with the built-in ones.
+    #[arg(long, value_name = "FILE", alias = "channels")]
+    pub presets: Option<std::path::PathBuf>,
     /// Let browsers that may tune replace that list (PUT /channels).
-    #[arg(long, requires = "channels")]
-    pub edit_channels: bool,
+    #[arg(long, requires = "presets", alias = "edit-channels")]
+    pub edit_presets: bool,
 }
 
 /// What a newly connected browser needs to draw the current state.
@@ -135,7 +135,7 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
     engine.set_audio(interop.with_udp(Box::new(|_| {}))?);
     spawn_engine(engine, cmd_rx, out.clone(), snapshot.clone(), rig, stop.clone());
 
-    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.channels.map(Into::into), edit_channels: args.edit_channels };
+    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets };
     let router = Router::new()
         .route("/", get(page))
         .route("/ws", get(ws))
@@ -416,7 +416,7 @@ async fn command(State(app): State<App>, Query(q): Query<HashMap<String, String>
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// Built-in channels plus the operator's `--channels` list, for the browser's channel picker.
+/// Built-in presets plus the operator's `--presets` list, for the browser's preset picker.
 async fn get_channels(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
     if !authorized(&app, &q, &headers) {
         return denied();
@@ -426,13 +426,13 @@ async fn get_channels(State(app): State<App>, Query(q): Query<HashMap<String, St
     axum::Json(json!({ "channels": list, "editable": app.edit_channels && !app.read_only })).into_response()
 }
 
-/// Replaces the `--channels` list with a JSON array of channel entries (only with `--edit-channels`).
+/// Replaces the `--presets` list with a JSON array of preset entries (only with `--edit-presets`).
 async fn put_channels(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap, body: String) -> Response {
     if !authorized(&app, &q, &headers) {
         return denied();
     }
     let Some(path) = app.channels.clone().filter(|_| app.edit_channels && !app.read_only) else {
-        return (StatusCode::FORBIDDEN, "channel editing is off (the operator starts `rustsdr serve` with --channels FILE --edit-channels)").into_response();
+        return (StatusCode::FORBIDDEN, "preset editing is off (the operator starts `rustsdr serve` with --presets FILE --edit-presets)").into_response();
     };
     let text = match channel_list(&body) {
         Ok(t) => t,
@@ -548,7 +548,7 @@ mod tests {
 
         let new = r#"[{"group":"Mine","name":"Tower","mhz":118.105,"mode":"AM"}]"#.to_string();
         let put = |a: &App, b: &str| put_channels(State(a.clone()), Query(q.clone()), h.clone(), b.to_string());
-        assert_eq!(put(&a, &new).await.status(), StatusCode::FORBIDDEN, "needs --edit-channels");
+        assert_eq!(put(&a, &new).await.status(), StatusCode::FORBIDDEN, "needs --edit-presets");
         a.edit_channels = true;
         a.read_only = true;
         assert_eq!(put(&a, &new).await.status(), StatusCode::FORBIDDEN, "listen-only servers stay read-only");

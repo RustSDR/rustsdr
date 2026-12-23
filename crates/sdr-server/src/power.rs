@@ -73,6 +73,7 @@ pub struct PowerArgs {
     /// One sweep, then exit (the default).
     #[arg(long, short = '1', conflicts_with_all = ["cont", "elapsed"])]
     pub single: bool,
+    /// Text, rtl_power-style CSV, or a matrix file (.bin and .met) for plotting.
     #[arg(long, value_enum, default_value = "text")]
     pub format: Format,
     /// Output file (matrix: base name for .bin and .met). Default: stdout.

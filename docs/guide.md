@@ -92,11 +92,12 @@ Each radio knows where it can tune (📡 Radio › Tunes; an RTL-SDR 26.3–1766
 direct sampling; a converter shifts the range with it). A frequency outside it is refused with a
 message saying the range, and the radio is not retuned, so a mistyped frequency cannot stop the stream.
 
-### Channel lists
+### Presets
 
-📻 Channels lists the built-in channels and yours. **⭐ Save as channel** stores the selected
+📻 Presets lists the built-in channels and yours. **⭐ Save as preset** stores the selected
 receiver (frequency, mode, filter, squelch and its running decoder); right-click a channel to
-edit or delete it. **Import** adds a `.jsonl` list, **Export** saves the channels shown. Your lists
+edit or delete it. A preset picked while there is no receiver adds one and is applied to it.
+**Import** adds a `.jsonl` list, **Export** saves the channels shown. Your lists
 are `<config>/channels/*.jsonl` (in the browser build: its local storage), one JSON object per line:
 
 ```jsonl
@@ -589,8 +590,9 @@ antenna power. Without a token the server lets in only pages from this machine (
 and `Origin`), so another website cannot reach it through your browser. At most 8 receivers can be
 open at once.
 
-`--channels my.jsonl` adds your own channel list (the format below) to the picker, served at
-`GET /channels`; `--edit-channels` also lets users who may tune replace it with `PUT /channels`
+The browser's signal meter has the desktop app's scale, −120 to 0 dBFS, with the same colours.
+`--presets my.jsonl` (formerly `--channels`, still accepted) adds your own presets (the format below) to the picker, served at
+`GET /channels`; `--edit-presets` also lets users who may tune replace it with `PUT /channels`
 (a JSON array of channels, checked before it is saved).
 
 Control a running server from a script or another computer:

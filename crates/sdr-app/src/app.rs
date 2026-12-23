@@ -147,6 +147,8 @@ pub(crate) struct Rig {
     /// The last device this tab tried to open, for Retry.
     pub(crate) last_open: Option<(String, String)>,
     pub(crate) adsb_pending: bool,
+    /// A preset picked while there was no receiver: applied when the one added for it appears.
+    pub(crate) preset_pending: Option<sdr_ch_radio::presets::Preset>,
     pub(crate) adsb_messages: u64,
     pub(crate) aircraft: std::collections::BTreeMap<String, crate::ui::aircraft::Plane>,
     /// JS8 / ISM / APRS / LoRa decoder running next to a VFO, and what it heard.
@@ -232,6 +234,7 @@ impl Rig {
             adsb: None,
             last_open: None,
             adsb_pending: false,
+            preset_pending: None,
             adsb_messages: 0,
             aircraft: Default::default(),
             dec: Default::default(),
@@ -710,6 +713,25 @@ impl App {
         self.radio_users().into_iter().map(|u| u.1).collect()
     }
 
+    /// Removes every receiver (for UI tests).
+    #[doc(hidden)]
+    pub fn remove_receivers(&mut self) {
+        for id in self.rig.channels.iter().map(|c| c.id).collect::<Vec<_>>() {
+            self.rig.engine.send(Command::RemoveChannel { id });
+        }
+    }
+
+    /// Picks the preset `name` as the Presets tab does (for UI tests); false when there is none.
+    #[doc(hidden)]
+    pub fn pick_preset(&mut self, name: &str) -> bool {
+        if self.channels.all.is_empty() {
+            self.reload_channels();
+        }
+        let Some(p) = self.channels.all.iter().find(|p| p.name == name).cloned() else { return false };
+        self.apply_preset(&p);
+        true
+    }
+
     #[doc(hidden)]
     pub fn centre_and_offset(&self) -> (f64, f64) {
         (self.rig.center_hz, self.selected_channel().map_or(f64::NAN, |c| c.offset_hz))
@@ -1136,6 +1158,9 @@ impl App {
                         sent_offsets: Vec::new(),
                     });
                     self.rig.selected = Some(id);
+                    if let Some(p) = self.rig.preset_pending.take() {
+                        self.apply_preset(&p);
+                    }
                 }
             }
             Event::ChannelOffset { id, offset_hz } => {
@@ -1696,7 +1721,7 @@ impl App {
                 .on_hover_text(format!("{desc}.\nClick to pick another mode."));
             }
 
-            if ui.button(RichText::new("📻  Channels").size(13.5)).on_hover_text("Pick a known channel from a searchable list: airband, marine, PMR446, TETRA, amateur… The selected receiver tunes there with the right mode and filter. (C)").clicked() {
+            if ui.button(RichText::new("📻  Presets").size(13.5)).on_hover_text("Pick a preset from a searchable list of known channels: airband, marine, PMR446, TETRA, amateur… The selected receiver tunes there with the right mode and filter. (C)").clicked() {
                 self.channels.open = !self.channels.open;
                 self.channels.focus = true;
             }
@@ -2198,10 +2223,10 @@ impl App {
         let mut open = true;
         let (mut pick, mut edit, mut delete): (Option<sdr_ch_radio::presets::Preset>, _, _) =
             (None, None, None);
-        self.managed_window(ctx, "channels", "Channels", &mut open, [460.0, 560.0], |app, ui| {
+        self.managed_window(ctx, "channels", "Presets", &mut open, [460.0, 560.0], |app, ui| {
                 app.channel_editor(ui);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(app.rig.selected.is_some(), egui::Button::new("⭐  Save as channel").small()).on_hover_text("Save the selected receiver (frequency, mode, filter, squelch and decoder) to your channel list").clicked() {
+                    if ui.add_enabled(app.rig.selected.is_some(), egui::Button::new("⭐  Save as preset").small()).on_hover_text("Save the selected receiver (frequency, mode, filter, squelch and decoder) to your presets").clicked() {
                         app.draft_from_receiver();
                     }
                     app.channel_files(ui);
@@ -2321,11 +2346,9 @@ impl App {
             return;
         }
         if self.rig.selected.is_none() {
+            // Applied when the receiver appears (`Event::ChannelAdded`).
+            self.rig.preset_pending = Some(preset.clone());
             self.add_vfo(0.0);
-            self.toast(
-                "Added a receiver; pick the channel again once it appears",
-                false,
-            );
             return;
         }
         if let Some(c) = self.selected_channel() {

@@ -101,7 +101,7 @@
   <div id="status"><span id="dot"></span><span id="statusText">Connecting</span></div>
 </header>
 <div class="bar2 foldable">
-  <input id="chan" list="chanList" placeholder="Channel: name or MHz…" aria-label="Channel" title="Pick a known channel: the receiver tunes there with the right mode and filter" size="26">
+  <input id="chan" list="chanList" placeholder="Preset: name or MHz…" aria-label="Preset" title="Pick a preset: the receiver tunes there with the right mode and filter" size="26">
   <datalist id="chanList"></datalist>
   <label class="tune-only" title="How far scrolling, the arrow keys and clicks step">Step <select id="step"></select></label>
   <label class="tune-only" title="Filter width of this receiver">Filter <input type="number" id="bw" min="0.05" max="1000" step="0.1"> kHz</label>
@@ -349,12 +349,13 @@ function setLevel(db, open) {
   st.level = db;
   // Noise floor: follows drops at once, creeps up slowly (so speech does not raise it).
   st.floor = st.floor == null || db < st.floor ? db : st.floor + 0.02;
-  $("level").style.width = Math.max(0, Math.min(100, (db + 100) * 1.25)) + "%";
-  $("level").style.background = open === false ? "var(--faint)" : db > -40 ? "var(--warn)" : "var(--good)";
+  $("level").style.width = dbToPct(db) + "%";
+  // As the desktop meter: amber and red only near full scale, where the radio starts to distort.
+  $("level").style.background = open === false ? "var(--faint)" : db > -3 ? "var(--bad)" : db > -10 ? "var(--warn)" : "var(--good)";
   $("levelText").textContent = `Signal ${db.toFixed(0)} dBFS${open === false ? " · squelched" : ""}`;
 }
-// Squelch: the meter spans -100…-20 dBFS.
-const dbToPct = db => Math.max(0, Math.min(100, (db + 100) * 1.25));
+// The meter spans -120…0 dBFS, the same scale as the desktop app's.
+const dbToPct = db => Math.max(0, Math.min(100, (db + 120) / 1.2));
 const setSquelch = db => setSettings({ squelch_db: db });
 function renderSquelch() {
   const sq = st.channel && st.channel.settings.squelch_db;
@@ -363,7 +364,7 @@ function renderSquelch() {
   $("sqBtn").textContent = sq == null ? "Squelch off" : `Squelch ${sq.toFixed(0)} dB`;
   $("sqBtn").className = "sqbtn" + (sq == null ? "" : " on");
 }
-$("levelBar").onclick = e => { const r = e.currentTarget.getBoundingClientRect(); setSquelch((e.clientX - r.left) / r.width * 80 - 100); };
+$("levelBar").onclick = e => { const r = e.currentTarget.getBoundingClientRect(); setSquelch((e.clientX - r.left) / r.width * 120 - 120); };
 $("sqBtn").onclick = () => setSquelch(st.channel && st.channel.settings.squelch_db != null ? null : Math.round((st.floor ?? st.level) + 6));
 
 // ---------- radio and display settings ----------

@@ -114,7 +114,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] DX cluster spots on the spectrum; offset and SNR tooltips; a dropped-frame indicator (gqrx, SDR++).
 - [ ] Skimmers (CW, RTTY); chat and callsign lookup; PSKReporter/WSPRnet upload (OpenWebRX+).
 - [ ] Transcription: CUDA/Vulkan builds of Whisper.
-- [ ] UX leftovers: queue a preset when no VFO exists; drawn icons instead of emoji; "Channels" → "Presets" naming, also in the CLI; CLI help text; the same meter scale and units on desktop and web; file/audio clock-drift correction.
+- [ ] UX leftovers: drawn icons instead of emoji; file/audio clock-drift correction.
 - [ ] Antenna tab ideas: Yagi, discone, QFH, a dish calculator (SDRangel), SWR/bandwidth estimate.
 - [ ] Digital FPV from a ground station (RTP video and MAVLink), only if wanted.
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
