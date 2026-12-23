@@ -122,18 +122,70 @@ impl App {
         use chrono::Datelike;
         match j.when {
             When::Daily { start, end } => daily_window(start, end, now).map(|w| ((w.0, w.1), w.2.num_days_from_ce() as i64)),
-            When::Passes { norad, min_el } => {
-                let loc = self.prefs.location?;
-                let obs = sdr_sat::Geo { lat: loc.0, lon: loc.1, alt_km: 0.0 };
-                self.space.refresh_catalogue(now);
-                let sc = &mut self.schedule;
-                if sc.passes.get(&norad).is_none_or(|p| now - p.1 > 600.0) {
-                    let sat = self.space.cat.iter().find(|e| e.norad == norad).and_then(|e| crate::ui::space::load_orbit(e, &self.space.store()));
-                    let list = sat.map(|s| s.passes(obs, now - 3600.0, 24.0).iter().map(|p| (p.rise, p.set, p.max_elevation)).collect()).unwrap_or_default();
-                    sc.passes.insert(norad, (list, now));
+            When::Passes { norad, min_el } => self.pass_windows(norad, now)?.iter().find(|p| p.2 >= min_el && p.0 <= now && now < p.1).map(|p| ((p.0, p.1), p.0 as i64)),
+        }
+    }
+
+    /// The passes of satellite `norad` from an hour ago to a day ahead (worked out again every 10
+    /// min); none without its orbit, `None` without your location.
+    fn pass_windows(&mut self, norad: u64, now: f64) -> Option<&[PassWindow]> {
+        let loc = self.prefs.location?;
+        let obs = sdr_sat::Geo { lat: loc.0, lon: loc.1, alt_km: 0.0 };
+        self.space.refresh_catalogue(now);
+        let sc = &mut self.schedule;
+        if sc.passes.get(&norad).is_none_or(|p| now - p.1 > 600.0) {
+            let sat = self.space.cat.iter().find(|e| e.norad == norad).and_then(|e| crate::ui::space::load_orbit(e, &self.space.store()));
+            let list = sat.map(|s| s.passes(obs, now - 3600.0, 24.0).iter().map(|p| (p.rise, p.set, p.max_elevation)).collect()).unwrap_or_default();
+            sc.passes.insert(norad, (list, now));
+        }
+        Some(&sc.passes[&norad].0)
+    }
+
+    /// The weather-satellite card: the next passes of the APT and LRPT satellites, and a switch that
+    /// decodes every pass by itself (Schedule jobs: the decoder starts as the satellite rises and
+    /// stops after it sets, and the tuning is put back).
+    pub(crate) fn wx_passes_card(&mut self, ui: &mut egui::Ui) {
+        let dim = |t: &str| RichText::new(t).small().color(theme::TEXT_DIM);
+        let now = crate::ui::space::unix_now();
+        self.space.refresh_catalogue(now);
+        let sats = wx_sats(&self.space.cat);
+        ui.label(RichText::new("Next passes").strong());
+        for (norad, name, _) in &sats {
+            let line = match self.pass_windows(*norad, now) {
+                None => break,
+                Some(p) => {
+                    let next: Vec<String> = p.iter().filter(|p| p.1 > now && p.2 >= WX_MIN_EL).take(3).map(|p| format!("{} up to {:.0}°", crate::platform::local(p.0).format("%a %H:%M"), p.2)).collect();
+                    if next.is_empty() { format!("{name}: none above {WX_MIN_EL:.0}° within a day, or its orbit is not downloaded yet (Map, satellite view)") } else { format!("{name}: {}", next.join(" · ")) }
                 }
-                sc.passes[&norad].0.iter().find(|p| p.2 >= min_el && p.0 <= now && now < p.1).map(|p| ((p.0, p.1), p.0 as i64))
+            };
+            ui.label(RichText::new(line).monospace());
+        }
+        if self.prefs.location.is_none() {
+            ui.label(dim("Set your location on the map to see when they pass."));
+        }
+        let ours = |j: &Job, n: u64| j.decoder == "wxsat" && matches!(j.when, When::Passes { norad, .. } if norad == n);
+        let mut auto = !sats.is_empty() && sats.iter().all(|s| self.prefs.schedule.iter().any(|j| j.on && ours(j, s.0)));
+        if ui.checkbox(&mut auto, "Decode every pass by itself").on_hover_text(format!("Starts this decoder as a satellite above rises (passes reaching {WX_MIN_EL:.0}° or higher) and stops it after it sets. The jobs are in the Schedule.")).changed() {
+            if auto {
+                for &(n, _, band) in &sats {
+                    match self.prefs.schedule.iter_mut().find(|j| ours(j, n)) {
+                        Some(j) => j.on = true,
+                        None => self.prefs.schedule.push(Job { decoder: "wxsat".into(), band, when: When::Passes { norad: n, min_el: WX_MIN_EL }, on: true }),
+                    }
+                }
+            } else {
+                for i in (0..self.prefs.schedule.len()).rev() {
+                    if sats.iter().any(|s| ours(&self.prefs.schedule[i], s.0)) {
+                        let gone = self.prefs.schedule.remove(i);
+                        self.schedule_removed(i, &gone);
+                    }
+                }
             }
+            self.schedule.done.clear();
+            self.save_prefs();
+        }
+        if auto {
+            ui.label(dim("On: the Schedule starts the decoder at each pass and stops it after, while the radio runs and you are not decoding something else."));
         }
     }
 
@@ -330,6 +382,16 @@ impl App {
     }
 }
 
+/// Passes this high (°) are decoded by themselves: lower ones give little picture.
+const WX_MIN_EL: f64 = 20.0;
+
+/// The weather-satellite card's satellites: each one in the satellite list whose name starts an APT
+/// or LRPT band of the card (NORAD number, name, band index).
+fn wx_sats(cat: &[sdr_sat::catalogue::Entry]) -> Vec<(u64, String, usize)> {
+    let Some(d) = def("wxsat") else { return Vec::new() };
+    cat.iter().filter_map(|e| Some((e.norad, e.name.clone(), d.bands().iter().position(|b| matches!(b.3, "apt" | "lrpt") && b.0.starts_with(&e.name))?))).collect()
+}
+
 /// "21:42" in local time.
 fn clock(t: f64) -> String {
     crate::platform::local(t).format("%H:%M").to_string()
@@ -391,6 +453,15 @@ mod tests {
         };
         let w = daily_window_in(90, 120, utc(3, 29, 1, 40), day(3, 29), troll).expect("two-hour gap");
         assert_eq!(w, (utc(3, 29, 1, 30), utc(3, 29, 2, 0), day(3, 29)));
+    }
+
+    /// Meteor-M N2-3 and N2-4 decode on their LRPT bands; MetOp (AHRPT, a dish) and the ISS do not.
+    #[test]
+    fn weather_satellites_find_their_bands() {
+        let (cat, _) = sdr_sat::catalogue::catalogue(None);
+        let sats: Vec<(u64, usize)> = wx_sats(&cat).into_iter().map(|s| (s.0, s.2)).collect();
+        assert_eq!(sats, [(57166, 0), (59051, 1)]);
+        assert!(wx_sats(&cat[..1]).is_empty());
     }
 
     #[test]

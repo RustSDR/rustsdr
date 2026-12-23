@@ -25,6 +25,8 @@ pub enum Label {
     Ofdm,
     AnalogFpv,
     Wifi,
+    /// A 433/868 MHz device the ISM identifier named (`Hint::name`).
+    Ism,
     Unknown,
 }
 
@@ -36,6 +38,7 @@ impl Label {
             Label::Ofdm => "OFDM video/data link (DJI/Wi-Fi-like)",
             Label::AnalogFpv => "analog FPV video",
             Label::Wifi => "Wi-Fi",
+            Label::Ism => "433/868 MHz device",
             Label::Unknown => "unknown",
         }
     }
@@ -48,6 +51,9 @@ pub struct Hint {
     pub confidence: f32,
     /// Burst timing from a dwell on the signal (dwell mode), if one was made.
     pub dwell: Option<Dwell>,
+    /// [`Label::Ism`]: the protocol's name (never its codes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl Hint {
@@ -58,6 +64,7 @@ impl Hint {
         });
         match self.label {
             Label::Unknown => format!("unknown{rates}"),
+            Label::Ism => format!("{} ({}) · {:.0} %", self.name.as_deref().unwrap_or("?"), Label::Ism.text(), self.confidence * 100.0),
             l => format!("{} · {:.0} %{rates}", l.text(), self.confidence * 100.0),
         }
     }
@@ -534,6 +541,7 @@ pub fn classify(f: &Features, width_hz: f64, neighbours: usize) -> Hint {
         label,
         confidence: confidence.clamp(0.0, 0.95),
         dwell: None,
+        name: None,
     };
     if let Some((_, _, peak)) = f.chirp {
         return hint(Label::Lora, 0.6 + peak / 400.0);
@@ -936,11 +944,11 @@ mod tests {
         assert!((235.0..=260.0).contains(&d.hops_per_s), "{d:?}");
         assert_eq!(d.channels, 4);
         // An unknown narrow signal that hops becomes an FHSS hint; a steady LoRa rate firms up LoRa.
-        let h = refine(Hint { label: Label::Unknown, confidence: 0.0, dwell: None }, d.clone());
+        let h = refine(Hint { label: Label::Unknown, confidence: 0.0, dwell: None, name: None }, d.clone());
         assert_eq!(h.label, Label::Fhss);
         assert!(h.text().contains("250 packets/s"), "{}", h.text());
         let lora = Dwell { packets_per_s: 50.0, hops_per_s: 0.0, channels: 1 };
-        assert!(refine(Hint { label: Label::Lora, confidence: 0.7, dwell: None }, lora).confidence > 0.75);
+        assert!(refine(Hint { label: Label::Lora, confidence: 0.7, dwell: None, name: None }, lora).confidence > 0.75);
     }
 
     #[test]

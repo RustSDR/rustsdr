@@ -341,7 +341,7 @@ pub fn identify(p: &[u32]) -> Vec<Guess> {
             } else {
                 return None;
             };
-            let sync = if x.sync.is_some_and(|(lo, hi)| (lo..=hi).contains(&p[0])) {
+            let sync = if x.sync.is_some_and(|(lo, hi)| p.first().is_some_and(|f| (lo..=hi).contains(f))) {
                 20
             } else {
                 0
@@ -1231,5 +1231,7 @@ pub mod tests {
         assert!(g.iter().any(|x| x.protocol == "gaposa"), "{g:?}");
         let g = identify(&pwm(&bits_of(0x5_5555_5555_5555, 52), 330, 660, END));
         assert_eq!(g[0].protocol, "emw100", "{g:?}");
+        // No pulses (a silent capture): no guess, no panic.
+        assert!(identify(&[]).iter().all(|g| g.score <= 40));
     }
 }

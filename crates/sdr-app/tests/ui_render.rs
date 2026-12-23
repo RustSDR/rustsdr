@@ -979,6 +979,79 @@ fn pager_band_scan_on_the_demo() {
     save(&mut h, "pager_band_scan");
 }
 
+/// Starts the band scan of a decoder's page on the demo and waits for a row with `row` in it.
+fn band_scan_finds(title: &str, row: &str) -> Harness<'static, App> {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    open_page(&mut h, title);
+    h.get_by_label("🔍  Scan bands").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("🔍  Scan bands").click();
+    let found = (0..6).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains(row).next().is_some()));
+    assert!(found, "{title}: no {row} row");
+    h
+}
+
+/// The LoRa card's scan on the demo: the Meshtastic band, first of its sub-bands, has traffic.
+#[test]
+fn lora_band_scan_on_the_demo() {
+    let mut h = band_scan_finds("LoRa · Meshtastic · MeshCore", "869.525 MHz · LongFast · ");
+    save(&mut h, "lora_band_scan");
+}
+
+/// Bluetooth LE at 4 MS/s on the demo: all three advertising channels have adverts; Zigbee's scan
+/// hears channel 11, the first of the sixteen.
+#[test]
+fn ble_and_zigbee_scans_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = band_scan_finds("Bluetooth LE adverts", "Channel 37 · 2402 MHz · ");
+    let done = (0..6).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Scan done").is_some()));
+    assert!(done, "the Bluetooth scan did not finish");
+    for row in ["Channel 37 · 2402 MHz · ", "Channel 38 · 2426 MHz · ", "Channel 39 · 2480 MHz · "] {
+        assert!(h.query_all_by_label_contains(row).next().is_some(), "no {row}");
+    }
+    save(&mut h, "ble_band_scan");
+    drop(h);
+    let mut h = band_scan_finds("Zigbee (IEEE 802.15.4)", "Channel 11 · 2405 MHz · ");
+    h.get_by_label("■  Stop scan").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Scan done").is_some()), "Stop did not end the scan");
+}
+
+/// HF band hopping on the demo: RTTY hops round its dials, the first (14.080 MHz) has a station,
+/// and it goes on until stopped.
+#[test]
+fn hf_band_hopping_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = band_scan_finds("RTTY (radioteletype)", "14.080 MHz · ");
+    assert!(h.query_by_label_contains("until you stop it").is_some(), "no hopping note");
+    save(&mut h, "rtty_band_hopping");
+    h.get_by_label("■  Stop scan").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Scan done").is_some()), "Stop did not end the hopping");
+}
+
+/// The weather-satellite card lists next passes (after a location) and its switch puts every
+/// Meteor pass in the Schedule, and takes it out again.
+#[test]
+fn weather_satellite_passes_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    open_page(&mut h, "Weather satellite pictures");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Next passes").is_some()), "no passes card");
+    h.get_by_label("Decode every pass by itself").scroll_to_me();
+    run_for(&mut h, 100);
+    h.get_by_label("Decode every pass by itself").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("the Schedule starts the decoder").is_some()), "the switch did not turn on");
+    save(&mut h, "wx_passes");
+    h.get_by_label("Decode every pass by itself").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("the Schedule starts the decoder").is_none()), "the switch did not turn off");
+}
+
 /// The Monitor on a range wider than the radio sees (96–104 MHz on the demo's 4 MS/s) sweeps it: it
 /// borrows the radio, lists the always-on FM stations, fills the overnight watch and the channel
 /// bars, and gives the radio back on Stop. Then a narrow range (99–101 MHz) is watched live, with

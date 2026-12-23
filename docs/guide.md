@@ -222,7 +222,10 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   spreadsheet does not run it. Cleaning up old transcripts only deletes day folders that hold a
   `transcript.jsonl`.
 - **🕑 Schedule:** run a decoder on one of its bands every day between two times, or during every
-  pass of a satellite above a chosen elevation. The tuning is put back afterwards; a job never
+  pass of a satellite above a chosen elevation. The *Weather satellite pictures* card lists the next
+  passes of the Meteor-M satellites (with your location set and their orbits downloaded) and its
+  *Decode every pass by itself* switch adds a job per satellite: the LRPT decoder starts as one rises
+  20° or higher and stops after it sets. The tuning is put back afterwards; a job never
   interrupts a decoder you started. Jobs survive deleting other jobs and switching tabs, and a daily
   job fires once per local day, also across daylight-saving changes.
 - **📊 Level meter:** the selected receiver's level, large, with the highest level held (*Reset
@@ -470,6 +473,9 @@ noise) and a few seconds after, then the sweep goes on. Signals already on air w
 any that hold the squelch open for 30 s, are constant carriers and ignored. Its list shows each
 frequency it jumped to, how often and how long it listened; *Lock out* skips one (kept for later runs
 in `hunter-lockouts.json` in the settings folder), *Skip* sweeps on.
+New signals on the 315, 433 and 868 MHz bands of a swept band get a label from the 433/868 MHz
+identifier (a 0.25 s capture of each, three a sweep): the protocol's name, such as `newkaku`, or
+"close to" one; never its codes. Signals it does not know are left to the drone-links classifier.
 *IQ snippets of new signals* keeps 100 ms of IQ from each new signal (the newest 10, in memory), each
 played as sound (AM or FM, as that band is listened to), saved as a sound WAV or saved as an IQ WAV.
 Clicking a signal in the log or the timeline tunes the selected receiver there with the band's mode
@@ -482,11 +488,18 @@ writer for Rust is the large Apache Arrow crate.
 Every scan that borrows the radio runs on one engine: it sweeps each band, picks the channels
 worth a look, listens on each and lists what it found as it goes, then gives the radio back where
 it was. The FM station list (📻 Listen in broadcast FM, *Scan FM band*) sweeps 87.5–108 MHz and
-lists each station with its RDS name and stereo. The pager, ACARS & VDL2, 433/868 MHz, Z-Wave and
-Wireless M-Bus cards have *Scan bands*: they listen on every band of the card (bands close together
-at once, such as the three European ACARS channels or the VDL2 channels) and list the bands where
-something was decoded; click one to start the decoder there. The DAB, DVB-T, cell and FPV scans and
-the digital-voice survey run on the same engine.
+lists each station with its RDS name and stereo. The pager, ACARS & VDL2, 433/868 MHz, Z-Wave,
+Wireless M-Bus, LoRa, Bluetooth LE and Zigbee cards have *Scan bands*: they listen on every band of
+the card (bands close together at once, such as the three European ACARS channels or the VDL2
+channels) and list the bands where something was decoded; click one to start the decoder there.
+The LoRa scan also counts the eight LoRaWAN channels of EU868 (867.1–868.5 MHz, SF7; counted only,
+click one to tune there), and the Zigbee scan visits all sixteen channels, 11 to 26. Bluetooth and
+Zigbee need 4 MS/s (a HackRF). On the FT8, WSPR, JS8, RTTY, SSTV, NAVTEX and DSC cards the scan
+hops: it goes round the card's dial frequencies, a dwell on each (32 s for FT8 and JS8, 4 minutes for
+a whole WSPR slot, 2 minutes for an SSTV picture), until you stop it, and the list keeps each band's
+latest round. It only changes the dial; nothing is sent. A band the radio cannot tune to is skipped.
+The DAB, DVB-T, cell and FPV scans and the digital-voice survey run on the same engine, in the
+browser too.
 
 ### Overnight watch
 

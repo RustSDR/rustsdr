@@ -99,7 +99,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] ISM 868 MHz: the X2D family (Tybox, Calybox, Deltia, TYXIA, X2D alarm/motion/smoke/shutter; identified only: its known layout is a guess with no check, needs a capture), Atlantic/Focus MD-210R (no frame facts), Smanos, Woonveilig, Egardia (no frame facts), WS3900 (no frame facts); heating thermostats (British Gas RC Plus, Drayton Digistat +2RF, Worcester Bosch DT10RF, Hager, Smartwares SH5-TDR-A; no frame facts).
 - [ ] ISM 2.4 GHz: MiLight/LimitlessLED (PL1167 radio), Philips Living Colors gen 1 and Ikea Ansluta (CC2500): not nRF24 framing, so the `nrf24` decoder does not hear them; each needs its own sync word and checked frame facts. An nRF24 channel scan that steps the radio over 2400–2525 MHz (the card lists the channels where frames were heard).
 - [ ] ISM tools: a regression corpus of real captures (needs captures).
-- [ ] Shared Scan engine for the rest: LoRa sub-bands and EU868 channels; BLE 37–39 and Zigbee 11–26 (HackRF); HF band hopping for FT8/WSPR/JS8/RTTY/SSTV/NAVTEX/DSC; weather satellites: "next passes" and automatic start.
 
 ## 3. App
 
@@ -159,7 +158,6 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] TEMPEST: a wide-span waterfall that highlights emissions correlated with your own screen, keyboard or CPU activity.
 - [ ] TEMPEST: screen-emanation view (TempestSDR-style: find your own monitor's pixel-clock harmonic, show the recovered frame); HackRF for the bandwidth.
 - [ ] TEMPEST: a keyboard-emanation demo (~10–18 MHz, normalise, peak-detect, template-match, per arXiv 2509.00043) for a lab exercise on your own keyboard.
-- [ ] Protocol identifier: label ISM signals in the Activity monitor too (its classifier knows drone links only; the level-trigger captures and the Bursts page say fixed or rolling code now).
 - [ ] Identify (never decode) unencrypted counter-based car-alarm remotes (433 MHz OOK PWM, 1 = 3/4 mark, 0 = 1/4 mark of a 4-chip bit, about 41 bits, no preamble): name the burst only, never show or keep its random part or counters; needs one real capture for timings and bit order first.
 
 ## 7. Release and repository

@@ -139,10 +139,13 @@ pub(crate) struct Tap {
     pub tag: Value,
 }
 
+/// Makes something of a decoder's events, or nothing.
+type Summary = Arc<dyn Fn(&[PluginEvent]) -> Option<Value> + Send + Sync>;
+
 /// A detector that runs channel plugin `plugin` on every tap of a channel at once, and lists each tap
 /// whose events `summary` makes something of (tagged with the tap's `tag` fields and `freq_hz`).
 /// `taps` gives a channel's taps.
-pub(crate) fn decode(plugin: &'static str, taps: impl Fn(&Channel) -> Vec<Tap> + Send + 'static, summary: fn(&[PluginEvent]) -> Option<Value>) -> Detect {
+pub(crate) fn decode(plugin: &'static str, taps: impl Fn(&Channel) -> Vec<Tap> + Send + 'static, summary: impl Fn(&[PluginEvent]) -> Option<Value> + Send + Sync + 'static) -> Detect {
     struct Run {
         hz: f64,
         tag: Value,
@@ -155,7 +158,7 @@ pub(crate) fn decode(plugin: &'static str, taps: impl Fn(&Channel) -> Vec<Tap> +
     }
     struct Decode {
         runs: Vec<Run>,
-        summary: fn(&[PluginEvent]) -> Option<Value>,
+        summary: Summary,
         /// One second of the radio's rate, fed as silence at the end so decoders flush what they hold.
         rate: f64,
     }
@@ -198,6 +201,7 @@ pub(crate) fn decode(plugin: &'static str, taps: impl Fn(&Channel) -> Vec<Tap> +
         }
     }
     let reg = crate::plugins::registry(Default::default());
+    let summary: Summary = Arc::new(summary);
     Box::new(move |rate, ch| {
         let runs = reg
             .rx_channel(plugin)
@@ -218,7 +222,7 @@ pub(crate) fn decode(plugin: &'static str, taps: impl Fn(&Channel) -> Vec<Tap> +
                     .collect()
             })
             .unwrap_or_default();
-        Box::new(Decode { runs, summary, rate })
+        Box::new(Decode { runs, summary: summary.clone(), rate })
     })
 }
 
@@ -275,7 +279,7 @@ impl crate::engine::Spec for ScanSpec {
         Msg::Done(Some(why))
     }
     fn job(self, ctx: egui::Context, stop: Arc<AtomicBool>) -> (Receiver<Msg>, Box<dyn RadioJob>) {
-        let mut scan = Scan { plan: self.plan(), seg: 0, sweeper: None, todo: None, listen: None, heard: false };
+        let mut scan = Scan { plan: self.plan(), seg: 0, sweeper: None, todo: None, listen: None, heard: false, failed: None };
         crate::engine::tool(ctx, |e| Msg::Done(Some(e)), move |dev, budget, send| match scan.poll(dev, budget, &stop, send) {
             Ok(false) => None,
             Ok(true) => Some(Msg::Done(None)),
@@ -292,36 +296,35 @@ impl App {
     }
 }
 
-/// A decoder card's band scan: every band of the card, listening on the bands close together at
-/// once; `settings` are each band's plugin settings, by band index. An unknown card scans nothing.
+/// A decoder card's band scan: every band of the card (and [`extra_bands`]), listening on the bands
+/// close together at once; `settings` are each band's plugin settings, by band index. The HF
+/// decoders' scans go round again until stopped (band hopping: only the dial changes). An unknown
+/// card scans nothing.
 fn band_plan(id: &str, settings: &[Value]) -> Plan {
     let Some(&(id, dwell)) = BAND_SCANS.iter().find(|s| s.0 == id) else { return Plan::new(Vec::new(), Gate::Every, 0.0, whole(|_, _, _| None)) };
-    let mut segments = Vec::new();
+    // The card's receiver width: a 2 MHz Bluetooth or Zigbee channel is listened to on the centre.
+    let width = super::decoders::def(id).map_or(0.0, |d| d.bandwidth_hz).max(50e3);
+    let (mut segments, mut groups) = (Vec::new(), Vec::new());
     for g in band_groups(id) {
         let (lo, hi) = g.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.1.hz), a.1.max(b.1.hz)));
         let label = g.iter().map(|b| b.1.label.as_str()).collect::<Vec<_>>().join(", ");
-        segments.push(Segment::new("", vec![Channel { label, fc: (lo + hi) / 2.0, bw: hi - lo + 50e3 }]));
+        segments.push(Segment::new("", vec![Channel { label, fc: (lo + hi) / 2.0, bw: hi - lo + width }]));
+        let bands: Vec<(usize, String, f64, Value)> = g.into_iter().map(|(i, b)| (i, b.label.clone(), b.hz, settings.get(i).cloned().unwrap_or_else(|| json!({})))).collect();
+        groups.push(((lo + hi) / 2.0, bands));
     }
-    let groups: Vec<Vec<(usize, String, f64, Value)>> = band_groups(id)
-        .into_iter()
-        .map(|g| g.into_iter().map(|(i, b)| (i, b.label.clone(), b.hz, settings.get(i).cloned().unwrap_or_else(|| json!({})))).collect())
-        .collect();
+    // A group's channel is centred on it.
     let taps = move |ch: &Channel| {
         groups
             .iter()
-            .find(|g| g.iter().any(|b| (b.2 - ch.fc).abs() < ch.bw / 2.0))
-            .map(|g| g.iter().map(|(i, label, hz, s)| Tap { hz: *hz, settings: s.clone(), tag: json!({ "band": i, "label": label }) }).collect())
+            .find(|g| g.0 == ch.fc)
+            .map(|g| g.1.iter().map(|(i, label, hz, s)| Tap { hz: *hz, settings: s.clone(), tag: json!({ "band": i, "label": label }) }).collect())
             .unwrap_or_default()
     };
-    let summary: fn(&[PluginEvent]) -> Option<Value> = match id {
-        "pager" => |e| summary(e, "pager"),
-        "acars" => |e| summary(e, "acars"),
-        "ism" => |e| summary(e, "ism"),
-        "zwave" => |e| summary(e, "zwave"),
-        _ => |e| summary(e, "wmbus"),
-    };
-    let mut plan = Plan::new(segments, Gate::Every, dwell, decode(id, taps, summary));
+    // Each decoder's events are of its own kind; SSTV's are pictures.
+    let kind = if id == "sstv" { "picture" } else { id };
+    let mut plan = Plan::new(segments, Gate::Every, dwell, decode(id, taps, move |e| summary(e, kind)));
     plan.beside = true;
+    plan.repeat = HOPPING.contains(&id);
     plan
 }
 
@@ -408,6 +411,8 @@ struct Scan {
     listen: Option<Listen>,
     /// This pass read something (a repeating scan stops if a whole pass could not).
     heard: bool,
+    /// Why a channel could not be tuned: the scan's error if nothing at all was read.
+    failed: Option<sdr_core::Error>,
 }
 
 impl Scan {
@@ -420,10 +425,15 @@ impl Scan {
             }
             if let Some(l) = &mut self.listen {
                 if let Some(c) = &mut l.tune {
-                    if c.poll(dev, budget)?.is_none() {
-                        return Ok(false);
+                    match c.poll(dev, budget) {
+                        Ok(None) => return Ok(false),
+                        Ok(Some(_)) => l.tune = None,
+                        // A radio that cannot tune there skips the channel, as a sweep skips a band.
+                        Err(e) => {
+                            (self.listen, self.failed) = (None, Some(e));
+                            continue;
+                        }
                     }
-                    l.tune = None;
                 }
                 // Short reads: the demo radio repeats its shortest schedules once per read at most.
                 const CHUNK: usize = 16_384;
@@ -481,7 +491,10 @@ impl Scan {
                     self.seg = 0;
                     continue;
                 }
-                return Ok(true);
+                return match self.failed.take() {
+                    Some(e) if !self.heard => Err(e),
+                    _ => Ok(true),
+                };
             };
             if matches!(self.plan.gate, Gate::Every) {
                 self.todo = Some(seg.channels.iter().map(|c| (c.clone(), f64::NEG_INFINITY)).collect());
@@ -546,8 +559,48 @@ impl BandScan {
 }
 
 /// Decoders whose card has a band scan, and how long it listens on each band (s): long enough for
-/// the usual repeat interval of what is sent there.
-pub(crate) const BAND_SCANS: [(&str, f64); 5] = [("pager", 12.0), ("acars", 21.0), ("ism", 20.0), ("zwave", 11.0), ("wmbus", 13.0)];
+/// the usual repeat interval of what is sent there (whole FT8 and JS8 periods, a whole WSPR slot,
+/// a whole SSTV picture).
+pub(crate) const BAND_SCANS: [(&str, f64); 15] = [
+    ("pager", 12.0),
+    ("acars", 21.0),
+    ("ism", 20.0),
+    ("zwave", 11.0),
+    ("wmbus", 13.0),
+    ("lora", 30.0),
+    ("ble_adv", 3.0),
+    ("zigbee", 8.0),
+    ("ft8", 32.0),
+    ("wspr", 242.0),
+    ("js8", 32.0),
+    ("rtty", 30.0),
+    ("sstv", 120.0),
+    ("navtex", 60.0),
+    ("dsc", 60.0),
+];
+
+/// Band scans that hop round their bands until stopped, listing the latest round.
+const HOPPING: [&str; 7] = ["ft8", "wspr", "js8", "rtty", "sstv", "navtex", "dsc"];
+
+/// Channels a card's band scan visits besides the card's bands: LoRaWAN's eight EU868 channels
+/// (SF7, the public sync word; only counted) and the Zigbee channels the card leaves out.
+fn extra_bands(id: &str) -> &'static [sdr_catalog::DecoderBand] {
+    static EXTRA: std::sync::OnceLock<[Vec<sdr_catalog::DecoderBand>; 2]> = std::sync::OnceLock::new();
+    let [lora, zigbee] = EXTRA.get_or_init(|| {
+        let band = |label: String, hz: f64, settings: Option<Value>| sdr_catalog::DecoderBand { label, hz, about: String::new(), preset: String::new(), mode: None, bandwidth_hz: None, sample_rate_hz: None, settings };
+        let lorawan = json!({ "preset": null, "sf": 7, "bw_hz": 125e3, "sync_word": 0x34 });
+        let card: Vec<f64> = super::decoders::def("zigbee").map(|d| d.bands().iter().map(|b| b.1).collect()).unwrap_or_default();
+        [
+            (0..8).map(|k| 867.1e6 + k as f64 * 200e3).map(|hz| band(format!("LoRaWAN EU868 · {:.1} MHz", hz / 1e6), hz, Some(lorawan.clone()))).collect(),
+            (11..=26).map(|c| (c, 2405e6 + (c - 11) as f64 * 5e6)).filter(|(_, hz)| !card.contains(hz)).map(|(c, hz)| band(format!("Channel {c} · {:.0} MHz", hz / 1e6), hz, None)).collect(),
+        ]
+    });
+    match id {
+        "lora" => lora,
+        "zigbee" => zigbee,
+        _ => &[],
+    }
+}
 
 /// The FM broadcast raster, 87.5–108 MHz every 100 kHz.
 fn fm_plan() -> Vec<Segment> {
@@ -555,9 +608,10 @@ fn fm_plan() -> Vec<Segment> {
     vec![Segment::new("Sweeping 87.5–108 MHz…", channels)]
 }
 
-/// Count of a decoder's own events, and up to three of the names they give (protocol, model, …).
+/// Count of a decoder's own events, and up to three of the names they give (protocol, model, …). A
+/// finished picture is not counted again.
 fn summary(events: &[PluginEvent], kind: &str) -> Option<Value> {
-    let own: Vec<&PluginEvent> = events.iter().filter(|e| e.kind == kind).collect();
+    let own: Vec<&PluginEvent> = events.iter().filter(|e| e.kind == kind && e.payload["status"] != "done").collect();
     if own.is_empty() {
         return None;
     }
@@ -597,13 +651,12 @@ fn fm_line(p: &Value) -> String {
     parts.join(" · ")
 }
 
-/// Bands of a card grouped for listening at once: same preset, within 400 kHz of the group's first.
-/// Bands needing their own fast rate ("all channels") are left out.
+/// Bands of a card (then its [`extra_bands`], numbered on) grouped for listening at once: same
+/// preset, within 400 kHz of the group's first. Bands needing their own fast rate ("all channels")
+/// are left out.
 fn band_groups(id: &str) -> Vec<Vec<(usize, &'static sdr_catalog::DecoderBand)>> {
-    let Some(d) = super::decoders::def(id) else { return Vec::new() };
     let mut groups: Vec<Vec<(usize, &'static sdr_catalog::DecoderBand)>> = Vec::new();
-    for i in 0..d.bands().len() {
-        let b = d.band(i);
+    for (i, b) in scan_bands(id).into_iter().enumerate() {
         if b.preset == "all" {
             continue;
         }
@@ -613,6 +666,12 @@ fn band_groups(id: &str) -> Vec<Vec<(usize, &'static sdr_catalog::DecoderBand)>>
         }
     }
     groups
+}
+
+/// A card's bands, then its [`extra_bands`].
+fn scan_bands(id: &str) -> Vec<&'static sdr_catalog::DecoderBand> {
+    let Some(d) = super::decoders::def(id) else { return Vec::new() };
+    (0..d.bands().len()).map(|i| d.band(i)).chain(extra_bands(id)).collect()
 }
 
 impl App {
@@ -640,9 +699,10 @@ impl App {
 
     /// A decoder card's band scan: every band of the card, listening on the bands close together at once.
     fn band_scan(&mut self, id: &'static str) {
-        let settings = super::decoders::def(id).map(|d| (0..d.bands().len()).map(|i| self.scan_settings(id, d.band(i))).collect()).unwrap_or_default();
-        // Room for a group of channels beside the centre spike.
-        self.scan_rate(1e6);
+        let settings = scan_bands(id).into_iter().map(|b| self.scan_settings(id, b)).collect();
+        // Room for a group of channels beside the centre spike, and the decoder's own rate
+        // (Bluetooth and Zigbee: 4 MS/s, a HackRF).
+        self.scan_rate(crate::plugins::min_rate(id).max(1e6));
         self.run_scan(id, ScanSpec::Band(id.into(), settings));
     }
 
@@ -678,7 +738,11 @@ impl App {
             for msg in msgs {
                 match msg {
                     Msg::Note(n) => st.note = n,
-                    Msg::Found(p) => st.found.push(p),
+                    // A hopping scan's band again: its latest round replaces the one before.
+                    Msg::Found(p) => match st.found.iter_mut().find(|f| f["label"].is_string() && f["label"] == p["label"]) {
+                        Some(f) => *f = p,
+                        None => st.found.push(p),
+                    },
                     Msg::Done(err) => {
                         st.run = None;
                         let n = st.found.len();
@@ -728,11 +792,27 @@ impl App {
     pub(crate) fn band_scan_card(&mut self, ui: &mut egui::Ui, id: &'static str, hw: bool) {
         let dwell = BAND_SCANS.iter().find(|s| s.0 == id).map_or(0.0, |s| s.1);
         ui.label(RichText::new("Band scan").strong());
-        ui.add(egui::Label::new(RichText::new(format!("Listens {dwell:.0} s on each band of the list above (bands close together at once) and lists those where something was decoded. The radio is busy until it is done.")).small().color(theme::TEXT_DIM)).wrap());
+        let more = match id {
+            "lora" => " and the eight LoRaWAN channels of EU868 (only counted)",
+            "zigbee" => " and every other Zigbee channel, 11 to 26",
+            _ => "",
+        };
+        let note = if HOPPING.contains(&id) {
+            format!("Hops round the bands of the list above, {dwell:.0} s on each, until you stop it, and lists what was decoded on each band in the latest round. Only the dial changes: nothing is sent. The radio is busy meanwhile.")
+        } else {
+            format!("Listens {dwell:.0} s on each band of the list above{more} (bands close together at once) and lists those where something was decoded. The radio is busy until it is done.")
+        };
+        ui.add(egui::Label::new(RichText::new(note).small().color(theme::TEXT_DIM)).wrap());
         if let Some(i) = self.scan_rows(ui, id, hw, "🔍  Scan bands", "Visit every band of this decoder and count what is heard there", band_line) {
-            let band = self.rig.dec.scans[id].found[i]["band"].as_u64().unwrap_or(0) as usize;
-            self.rig.dec.band.insert(id, band);
-            self.start_decoder(id);
+            let found = &self.rig.dec.scans[id].found[i];
+            let (band, hz) = (found["band"].as_u64().unwrap_or(0) as usize, found["freq_hz"].as_f64().unwrap_or(0.0));
+            if band < super::decoders::def(id).map_or(0, |d| d.bands().len()) {
+                self.rig.dec.band.insert(id, band);
+                self.start_decoder(id);
+            } else {
+                // A channel the card does not list: tuned there.
+                self.tune_to(hz);
+            }
         }
     }
 
@@ -767,6 +847,78 @@ mod tests {
         assert!(ScanSpec::Band("pager".into(), Vec::new()).plan().beside);
         crate::engine::assert_crosses(&Msg::Found(json!({ "freq_hz": 466.075e6, "power_db": -40.0 })));
         crate::engine::assert_crosses(&Msg::Done(None));
+    }
+
+    /// LoRa adds EU868's LoRaWAN channels, Zigbee visits all sixteen channels, Bluetooth its three
+    /// advertising channels at the decoders' 4 MS/s; the HF decoders hop round their dials until stopped.
+    #[test]
+    fn lora_ble_zigbee_and_hf_scans_plan_their_channels() {
+        let plan = |id: &str| ScanSpec::Band(id.into(), Vec::new()).plan();
+        let card = |id: &str| super::super::decoders::def(id).unwrap().bands().len();
+        let lorawan: Vec<Vec<usize>> = band_groups("lora").iter().filter(|g| g[0].0 >= card("lora")).map(|g| g.iter().map(|b| b.0 - card("lora")).collect()).collect();
+        assert_eq!(lorawan, [vec![0, 1, 2], vec![3, 4, 5], vec![6, 7]], "400 kHz to a group");
+        assert_eq!(extra_bands("lora")[5].label, "LoRaWAN EU868 · 868.1 MHz");
+        assert_eq!(extra_bands("lora")[0].settings.as_ref().unwrap()["sync_word"], 0x34);
+        let mut zigbee: Vec<f64> = band_groups("zigbee").iter().flatten().map(|b| b.1.hz).collect();
+        zigbee.sort_by(f64::total_cmp);
+        assert_eq!(zigbee, (11..=26).map(|c| 2405e6 + (c - 11) as f64 * 5e6).collect::<Vec<_>>());
+        let (z, ble) = (plan("zigbee"), plan("ble_adv"));
+        assert_eq!((z.segments.len(), ble.segments.len()), (16, 3));
+        // 2 MHz wide: no room beside the centre at 4 MS/s.
+        assert!(z.segments.iter().chain(&ble.segments).all(|s| s.channels[0].bw >= 2e6));
+        assert_eq!((crate::plugins::min_rate("zigbee"), crate::plugins::min_rate("ble_adv")), (4e6, 4e6));
+        for id in HOPPING {
+            let p = plan(id);
+            assert!(p.repeat && p.segments.len() == band_groups(id).len() && p.segments.len() > 1 && p.dwell_s >= 30.0, "{id}");
+        }
+        assert!(!z.repeat && !plan("lora").repeat && !plan("pager").repeat);
+        assert!(extra_bands("pager").is_empty());
+    }
+
+    /// Answers at 50 MHz and fails to tune anywhere else; reads silence.
+    struct Low(sdr_core::DeviceInfo, f64);
+    impl Device for Low {
+        fn info(&self) -> &sdr_core::DeviceInfo {
+            &self.0
+        }
+        fn sample_rate(&self) -> f64 {
+            100e3
+        }
+        fn set_sample_rate(&mut self, _: f64) -> sdr_core::Result<()> {
+            Ok(())
+        }
+        fn frequency(&self) -> f64 {
+            self.1
+        }
+        fn set_frequency(&mut self, hz: f64) -> sdr_core::Result<()> {
+            self.1 = hz;
+            if hz < 100e6 { Ok(()) } else { Err(sdr_core::Error::Device("out of range".into())) }
+        }
+        fn read(&mut self, buf: &mut [Complex32]) -> sdr_core::Result<usize> {
+            buf.fill(Complex32::default());
+            Ok(buf.len())
+        }
+    }
+
+    /// A channel the radio cannot tune to is skipped; a scan that could tune nowhere fails.
+    #[test]
+    fn a_channel_out_of_reach_is_skipped() {
+        let run = |mhz: &[f64]| {
+            let channels = mhz.iter().map(|m| Channel { label: format!("{m}"), fc: m * 1e6, bw: 10e3 }).collect();
+            let plan = Plan::new(vec![Segment::new("", channels)], Gate::Every, 0.01, whole(|_, _, ch| Some(json!({ "label": ch.label }))));
+            let mut scan = Scan { plan, seg: 0, sweeper: None, todo: None, listen: None, heard: false, failed: None };
+            let mut dev = Low(sdr_core::DeviceInfo { driver: String::new(), id: String::new(), label: String::new() }, 0.0);
+            let found = std::cell::RefCell::new(Vec::new());
+            let send = |m: Msg| {
+                if let Msg::Found(v) = m {
+                    found.borrow_mut().push(v["label"].as_str().unwrap_or("").to_string());
+                }
+            };
+            let done = (0..100).find_map(|_| scan.poll(&mut dev, 10_000, &AtomicBool::new(false), &send).map(|d| d.then_some(())).transpose());
+            (done.map(|d| d.is_ok()), found.into_inner())
+        };
+        assert_eq!(run(&[50.0, 500.0, 60.0]), (Some(true), vec!["50".to_string(), "60".to_string()]));
+        assert_eq!(run(&[500.0]), (Some(false), Vec::<String>::new()), "nothing reachable: an error");
     }
 
     fn row(start_hz: f64, step_hz: f64, values: Vec<f32>) -> Row {

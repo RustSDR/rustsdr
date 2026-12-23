@@ -664,20 +664,39 @@ fn strip(ui: &mut egui::Ui, name: &str, n: usize, series: &[(&dyn Fn(usize) -> f
     p.text(rect.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(11.0), *theme::TEXT_DIM);
 }
 
+/// The 315, 433 and 868 MHz ISM bands.
+pub(crate) fn in_ism_band(hz: f64) -> bool {
+    [(313e6, 316e6), (433.05e6, 434.79e6), (863e6, 870e6)].iter().any(|&(lo, hi)| (lo..=hi).contains(&hz))
+}
+
+/// What the 433/868 MHz identifier makes of a burst's pulses: a protocol's name only (decoded, or
+/// "close to" one), and how sure it is (0..1).
+fn ism_name(p: &[u32]) -> Option<(String, f32)> {
+    let o = sdr_ch_ism::bench::import::decode(p, &sdr_ch_ism::tpms::Key::new());
+    match (o.decoded.first(), o.guess.first()) {
+        (Some(d), _) => Some((d.protocol.to_string(), 0.9)),
+        (None, Some(g)) if g.score >= 50 => Some((format!("close to {}", g.protocol), g.score as f32 / 125.0)),
+        _ => None,
+    }
+}
+
+/// [`ism_name`] of the bursts in `iq` (at `rate`, centred on them). A capture may start inside a
+/// frame, so each burst after a long gap is tried on its own too.
+pub(crate) fn ism_name_iq(iq: &[Complex32], rate: f64) -> Option<(String, f32)> {
+    let p = to_pulses(iq, rate, Trace::Amplitude, None);
+    let bursts = p.split_inclusive(|&us| us >= sdr_ch_ism::bench::import::MAX_GAP_US).skip(1).filter(|b| b.len() > 8);
+    // A decode (0.9) beats a guess.
+    std::iter::once(&p[..]).chain(bursts).filter_map(ism_name).max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 /// On the 315, 433 and 868 MHz ISM bands: what the 433/868 MHz identifier makes of a capture (a
 /// protocol's name only), and against the capture before whether the code is fixed or rolling.
 fn ism_label(c: &Capture, last: &mut Option<Vec<u32>>) -> String {
-    let ism = [(313e6, 316e6), (433.05e6, 434.79e6), (863e6, 870e6)].iter().any(|&(lo, hi)| (lo..=hi).contains(&c.freq));
-    if !ism {
+    if !in_ism_band(c.freq) {
         return String::new();
     }
     let p = to_pulses(&c.iq, c.rate, Trace::Amplitude, None);
-    let o = sdr_ch_ism::bench::import::decode(&p, &sdr_ch_ism::tpms::Key::new());
-    let name = match (o.decoded.first(), o.guess.first()) {
-        (Some(d), _) => d.protocol.to_string(),
-        (None, Some(g)) if g.score >= 50 => format!("close to {}", g.protocol),
-        _ => "no known pattern".into(),
-    };
+    let name = ism_name(&p).map_or("no known pattern".into(), |n| n.0);
     let kind = last.as_deref().map_or(String::new(), |prev| format!(" · against the capture before: {}", sdr_ch_ism::bench::code_kind(prev, &p).text()));
     *last = Some(p);
     format!("{name}{kind}")

@@ -2247,6 +2247,13 @@ impl App {
             });
             ui.add_space(6.0);
         }
+        if d.id == "wxsat" {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.wx_passes_card(ui);
+            });
+            ui.add_space(6.0);
+        }
         if super::scan::BAND_SCANS.iter().any(|s| s.0 == d.id) {
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());

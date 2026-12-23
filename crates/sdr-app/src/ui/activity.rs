@@ -333,6 +333,7 @@ impl Run {
         let floors = sdr_session::activity::floors(&rows);
         run.ended.extend(run.tracker.update_floored(&rows, &floors, t));
         run.sweeps.push(measure_sweep(&rows, &floors, t, heat, watch));
+        label_ism(dev, run.tracker.active_mut(), t);
         if links {
             // A browser radio may have no samples waiting for a snippet: that signal stays
             // unlabelled. A radio that is really gone fails the next sweep.
@@ -358,6 +359,25 @@ impl Run {
         run.last = rows.iter().flat_map(|r| r.values.iter().copied()).collect();
         run.sweep_s = run.last_at.elapsed().as_secs_f32();
         run.last_at = Instant::now();
+    }
+}
+
+/// Names each new signal on the 315/433/868 MHz bands from a 0.25 s capture at its centre (a whole repeat of a remote's frame), when the
+/// 433/868 MHz identifier knows its pulses (a protocol's name only, never its code). Three a sweep
+/// at most; the rest stay for the drone-links classifier.
+fn label_ism(dev: &mut dyn Device, signals: &mut [Signal], t: f64) {
+    let rate = dev.sample_rate();
+    let new = signals.iter_mut().filter(|s| s.start_s == t && s.hint.is_none() && crate::ui::iqview::in_ism_band(s.center_hz()));
+    for s in new.take(3) {
+        // A browser radio may have no samples waiting: that signal stays unlabelled.
+        let Ok(iq) = capture(dev, s.center_hz(), ((rate * 0.25) as usize).clamp(1 << 14, 1 << 20)) else { continue };
+        // Down to 250 kS/s or so: pulses of a few hundred µs, without the rest of the span's noise.
+        let factor = ((rate / 250e3) as usize).max(1);
+        let mut narrow = Vec::with_capacity(iq.len() / factor + 1);
+        sdr_dsp::Decimator::new(factor).process(&iq, &mut narrow);
+        if let Some((name, confidence)) = crate::ui::iqview::ism_name_iq(&narrow, rate / factor as f64) {
+            s.hint = Some(sdr_session::classify::Hint { label: sdr_session::classify::Label::Ism, confidence, dwell: None, name: Some(name) });
+        }
     }
 }
 
@@ -1226,10 +1246,63 @@ mod tests {
         assert_eq!(ch[0].first_s, 99.0);
     }
 
+    /// Sends a 433.92 MHz remote's frames (on-off keyed, at 1 MS/s) on every read, or silence.
+    struct Remote(sdr_core::DeviceInfo, Vec<sdr_core::Complex32>, usize);
+    impl Device for Remote {
+        fn info(&self) -> &sdr_core::DeviceInfo {
+            &self.0
+        }
+        fn sample_rate(&self) -> f64 {
+            1e6
+        }
+        fn set_sample_rate(&mut self, _: f64) -> sdr_core::Result<()> {
+            Ok(())
+        }
+        fn frequency(&self) -> f64 {
+            433.92e6
+        }
+        fn set_frequency(&mut self, _: f64) -> sdr_core::Result<()> {
+            Ok(())
+        }
+        fn read(&mut self, buf: &mut [sdr_core::Complex32]) -> sdr_core::Result<usize> {
+            for b in buf.iter_mut() {
+                *b = self.1.get(self.2 % self.1.len().max(1)).copied().unwrap_or_default();
+                self.2 += 1;
+            }
+            Ok(buf.len())
+        }
+    }
+
+    /// A new signal on 433.92 MHz is named by the ISM identifier (the protocol only); one off the ISM
+    /// bands, an old one, or silence stays unlabelled.
+    #[test]
+    fn ism_signals_get_the_protocol_name() {
+        use sdr_ch_ism::decoders::synth::newkaku_frame;
+        // Four frames, each mark and space 1 µs per sample at 1 MS/s, then a 10 ms pause.
+        let mut iq = Vec::new();
+        for _ in 0..4 {
+            for (k, us) in newkaku_frame(0x12_3456, false, true, 5, None, 275).into_iter().enumerate() {
+                iq.extend(std::iter::repeat_n(sdr_core::Complex32::new(if k % 2 == 0 { 0.8 } else { 0.0 }, 0.0), us as usize));
+            }
+            iq.extend(std::iter::repeat_n(sdr_core::Complex32::default(), 10_000));
+        }
+        let info = sdr_core::DeviceInfo { driver: String::new(), id: String::new(), label: String::new() };
+        let sig = |hz: f64, start_s: f64| Signal { lo_hz: hz - 10e3, hi_hz: hz + 10e3, peak_db: -30.0, start_s, last_s: 5.0, hint: None };
+        let mut signals = [sig(433.92e6, 5.0), sig(446e6, 5.0), sig(433.92e6, 4.0)];
+        label_ism(&mut Remote(info.clone(), iq, 0), &mut signals, 5.0);
+        let h = signals[0].hint.as_ref().expect("named");
+        assert_eq!(h.label, sdr_session::classify::Label::Ism);
+        assert!(h.text().starts_with("newkaku (433/868 MHz device)"), "{}", h.text());
+        assert!(signals[1].hint.is_none() && signals[2].hint.is_none(), "off the ISM bands, or not new");
+        let mut quiet = [sig(433.92e6, 5.0)];
+        label_ism(&mut Remote(info, Vec::new(), 0), &mut quiet, 5.0);
+        assert!(quiet[0].hint.is_none(), "silence has no name");
+    }
+
     /// The monitor's updates reach the page from the browser's radio worker whole.
     #[test]
     fn a_monitor_update_crosses_from_the_worker() {
-        let hint = sdr_session::classify::Hint { label: sdr_session::classify::Label::Lora, confidence: 0.8, dwell: Some(sdr_session::classify::Dwell { packets_per_s: 50.0, hops_per_s: 0.0, channels: 1 }) };
+        let hint = sdr_session::classify::Hint { label: sdr_session::classify::Label::Lora, confidence: 0.8, dwell: Some(sdr_session::classify::Dwell { packets_per_s: 50.0, hops_per_s: 0.0, channels: 1 }), name: None };
         let signal = Signal { lo_hz: 868.1e6, hi_hz: 868.3e6, peak_db: -42.5, start_s: 10.0, last_s: 11.0, hint: Some(hint) };
         let rows = [sdr_session::sweep::Row { start_hz: 868e6, step_hz: 1e3, values: vec![-90.0, -40.0], samples: 1, started: std::time::SystemTime::now(), ended: std::time::SystemTime::now() }];
         let watch = Ranges::default();

@@ -192,7 +192,7 @@ mod tests {
         let s = Signal { lo_hz: 433.91e6, hi_hz: 433.93e6, peak_db: -23.44, start_s: 1_709_210_096.0, last_s: 1_709_210_101.25, hint: None };
         assert_eq!(line(&s, Format::Csv, false), "2024-02-29 12:34:56,433.920000,20.0,-23.4,5.2");
         assert_eq!(line(&s, Format::Text, false), "2024-02-29 12:34:56 UTC   433.920000 MHz     20.0 kHz   -23.4 dB      5.2 s");
-        let s = Signal { hint: Some(sdr_session::classify::Hint { label: sdr_session::classify::Label::Lora, confidence: 0.8, dwell: None }), ..s };
+        let s = Signal { hint: Some(sdr_session::classify::Hint { label: sdr_session::classify::Label::Lora, confidence: 0.8, dwell: None, name: None }), ..s };
         assert_eq!(line(&s, Format::Csv, true), "2024-02-29 12:34:56,433.920000,20.0,-23.4,5.2,LoRa control link (ELRS/Crossfire-like) · 80 %");
     }
 

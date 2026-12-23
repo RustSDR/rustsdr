@@ -207,6 +207,16 @@ mod tests {
             ToWorker::Mix { id: 4, iq: vec![0.5, -0.5, 0.25, 0.0], off_hz: 25e3, rate: 2.4e6, bw: 12.5e3 },
         ];
         let scans = [ScanSpec::Dab, ScanSpec::Dvbt, ScanSpec::Cells(3.84e6), ScanSpec::Fpv, ScanSpec::Survey(446e6, 446.2e6), ScanSpec::Band("pager".into(), vec![json!({ "preset": "pocsag" })]), ScanSpec::Fm];
+        // The LoRa (a LoRaWAN channel's null preset too), Bluetooth, Zigbee and HF band-hopping scans.
+        let more = [
+            ScanSpec::Band("lora".into(), vec![json!({ "preset": "LongFast" }), json!({ "preset": null, "sf": 7, "bw_hz": 125e3, "sync_word": 0x34 })]),
+            ScanSpec::Band("ble_adv".into(), vec![json!({}); 3]),
+            ScanSpec::Band("zigbee".into(), vec![json!({}); 16]),
+            ScanSpec::Band("ft8".into(), vec![json!({ "preset": "FT8" }), json!({ "preset": "FT4" })]),
+            ScanSpec::Band("wspr".into(), vec![json!({})]),
+            ScanSpec::Band("dsc".into(), vec![json!({ "preset": "VHF" }), json!({ "preset": "MF/HF" })]),
+        ];
+        let scans = scans.into_iter().chain(more);
         to.extend(scans.into_iter().enumerate().map(|(i, s)| ToWorker::Job(10 + i as u64, JobSpec::Scan(s))));
         let w = encode(to.clone());
         assert_eq!(w.blocks, vec![[0.5f32, -0.5, 0.25, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()], "the box's IQ is a block");
