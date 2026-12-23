@@ -430,6 +430,8 @@ pub struct App {
     pub(crate) fox: crate::ui::fox::Fox,
     pub(crate) sky: crate::ui::sky::Sky,
     pub(crate) sid: crate::ui::sid::Sid,
+    pub(crate) spectro3d: crate::ui::spectro3d::Spectro3d,
+    pub(crate) mapdata: crate::ui::mapdata::MapData,
     /// Where aircraft positions came from this session, for the Map's coverage heat map.
     pub(crate) heat: crate::ui::aircraft::Heat,
     pub(crate) schedule: crate::ui::schedule::Schedule,
@@ -653,6 +655,8 @@ impl App {
             fox: Default::default(),
             sky: Default::default(),
             sid: Default::default(),
+            spectro3d: Default::default(),
+            mapdata: Default::default(),
             heat: Default::default(),
             flow: Default::default(),
             workbench: Default::default(),
@@ -1331,6 +1335,7 @@ impl App {
                 if let Some(row) = rig.wf_rows.feed(&db, sp.wf_mode, self.now, sp.wf_row_s as f64) {
                     rig.waterfall.push_row(row, rig.db_range, side);
                     rig.waterfall.stamp(center_hz, sample_rate);
+                    self.spectro3d.feed((center_hz, sample_rate), row);
                 }
                 if sp.style == crate::ui::spectrum_opts::TraceStyle::Histogram {
                     let range = rig.plot_range.unwrap_or(rig.db_range);
@@ -4371,6 +4376,7 @@ impl eframe::App for App {
         self.fox_frame(&ctx);
         self.sky_frame(&ctx);
         self.sid_frame(&ctx);
+        self.spectro3d_frame(&ctx);
         self.schedule_frame(&ctx);
         self.flow_frame(&ctx);
         self.workbench_frame(&ctx);

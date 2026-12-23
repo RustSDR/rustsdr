@@ -21,6 +21,10 @@ pub(crate) fn kind_colour(kind: &str) -> Color32 {
         "amateur" => Color32::from_rgb(90, 190, 110),
         "broadcast" => Color32::from_rgb(90, 150, 240),
         "aviation" => Color32::from_rgb(240, 160, 60),
+        "marine" => Color32::from_rgb(60, 200, 200),
+        "military" => Color32::from_rgb(220, 80, 80),
+        "satellite" => Color32::from_rgb(170, 110, 230),
+        "mobile" => Color32::from_rgb(230, 120, 190),
         _ => Color32::from_rgb(170, 170, 170),
     }
 }
@@ -105,6 +109,9 @@ mod tests {
         for b in plans().iter().flat_map(|p| &p.bands) {
             seen.insert((b.kind.clone(), kind_colour(&b.kind).to_array()));
         }
-        assert_eq!(seen.len(), 3, "{seen:?}");
+        let kinds: std::collections::HashSet<_> = seen.iter().map(|s| &s.0).collect();
+        let colours: std::collections::HashSet<_> = seen.iter().map(|s| s.1).collect();
+        assert_eq!((seen.len(), colours.len()), (kinds.len(), kinds.len()), "{seen:?}");
+        assert!(kinds.len() >= 8, "{kinds:?}");
     }
 }

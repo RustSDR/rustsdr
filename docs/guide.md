@@ -30,10 +30,11 @@ The rail on the left has the six areas:
   strongest: your GNSS fix, else the location set on the Map, with the level. Only those kinds are kept,
   never phones, trackers, tyre sensors, remotes or anything that moves with a person; up to 500, in
   the settings; *Clear* forgets them.
-- **Tools**: passive radar, transcripts, the antenna calculator, the schedule, the flowgraph and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail. Drag the rail's right edge to make it wider.
+- **Tools**: passive radar, transcripts, the 3D spectrogram, the antenna calculator, the schedule, the flowgraph and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail. Drag the rail's right edge to make it wider.
 
 Clicking Listen or Decode again hides the side panel. Views open as tabs above the main area, under a strip
-of the spectrum (drag its lower edge to resize it); ⬈ *Pop out* puts one in its own window. Calibrating the radio (FM stations, a known signal,
+of the spectrum (drag its lower edge to resize it); ⬈ *Pop out* puts one in its own window, and
+*Side by side…* tiles a second open view to the right of the one in front (*One view* undoes it). Calibrating the radio (FM stations, a known signal,
 a phone mast or GPS) is under 📡 Radio › *Calibrate…*.
 
 ### First start
@@ -106,11 +107,13 @@ filled, or a histogram of where it has been lately; min hold and how fast peaks 
 dBFS, dBm or dBV (with a calibration offset) on a dB or linear scale; the line's own level range
 (or scroll over the level labels); grid brightness, peak labels, receiver-band measurements
 (channel power, SNR, 99 % bandwidth, adjacent channels) and a status line with the RBW; stored
-traces and CSV export. *Distortion* shows the strongest tone's THD (its 2nd to 5th harmonics,
+traces, and the line saved as CSV or as a PNG picture of the part in view. *Distortion* shows the strongest tone's THD (its 2nd to 5th harmonics,
 when they are in view), SINAD and SFDR. *Mask test* makes a limit line from the line as it is now plus a
 margin and checks every frame against it: the status line says pass or how far it is over, and how many
-frames failed. *Band plan* draws a region's bands along the bottom of the spectrum (IARU Region 1, 2 or 3:
-amateur bands in green, broadcast in blue, aviation in orange; `config/band-plans.json`, and your own
+frames failed. *Band plan* draws a region's or country's bands along the bottom of the spectrum (IARU Region
+1, 2 or 3, Denmark, and the 22 country, worldwide and QO-100 plans from SDR++ such as Germany, the UK and the
+US: amateur bands in green, broadcast in blue, aviation in orange, marine in teal, military in red,
+satellite in purple, mobile in pink, the rest grey; `config/band-plans.json`, and your own
 `band-plans.json` in the settings folder adds or replaces plans); pointing at one names it. *Saved channels*
 draws your own presets at their frequencies, with their tags in their colours. For the waterfall: colour maps, hide it or put it on top, UTC times down
 its side, one row per frame or the highest/average over a time step, clearing and saving it as a
@@ -235,6 +238,8 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   the radio does not reach are skipped), shows each band's strongest signal above the noise now and
   in the last round, and beeps when one is above that band's level. Receivers hear other
   frequencies while it steps; the tuning comes back on *Stop*.
+- **🗻 3D spectrogram:** the last 64 waterfall rows as a surface, frequency across, time going back and
+  level up, in the waterfall's colours; drag to turn and tilt it. Rows come at the waterfall's pace.
 - **📐 Antenna:** cut lengths, choke and a drawing for a dipole, ground plane, V-dipole or J-pole
   from a frequency range, with an SWR and bandwidth estimate on the chosen coax. *More antennas*
   gives a Yagi (3–6 elements), a discone, a QFH for 137 MHz satellites and a dish (gain, beam width,
@@ -782,6 +787,18 @@ as a first reference. The demo radio has aircraft overhead. Aircraft heard only 
 HFDL (no ADS-B from them) are listed under the others as *ACARS only*; hovering shows their latest
 messages. *Coverage heat map* shades where positions came from this session, which shows how far
 your antenna hears in each direction.
+
+*Map layers* in the Map's list are fetched only when you ask, never shipped with the app: *Download
+airports* (OurAirports' `airports.csv`, public domain; large airports always, medium and small ones as
+you zoom in) and *Download aircraft types* (the OpenSky Network aircraft database: registration, type
+and operator next to each aircraft you receive; crowdsourced with no licence stated, so OpenSky's terms
+of use apply; the owner column is never read). On the desktop both are kept in the settings folder under
+`mapdata/`. *Weather (METAR)* shows the airport weather reports in view from the aviationweather.gov
+Data API (public domain), every 10 minutes, coloured by flight category; pointing at one shows the
+report. *OpenSky aircraft* (off by default) adds the aircraft the OpenSky Network sees in view, once a
+minute, in blue, as a second source next to your own ADS-B (anonymous use allows 400 requests a day).
+In the browser these work only where the site allows it (airports and aircraft types do; METAR and
+OpenSky do not).
 
 In the USA small aircraft use UAT on 978 MHz instead: Decode › *UAT aircraft (978 MHz, USA)* puts
 them on the same map and list, together with the traffic ground stations relay (TIS-B, ADS-R).

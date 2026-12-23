@@ -106,9 +106,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Activity monitor: Parquet export (the only Rust writer is the large Apache Arrow `parquet` crate).
 - [ ] Passive radar: GMSK demod-and-remodulate for a cleaner GSM reference with two receivers.
 - [ ] Space weather: no MUF/E-skip (no documented SWPC JSON feed).
-- [ ] Spectrum (SDR++, gqrx, SDRangel): band plans for single countries (SDR++ has 22; the three IARU regions are built in), 3D spectrogram, the spectrum line saved as an image.
-- [ ] Window (SDR++, SDRangel): tiled workspaces (needs a docking layout).
-- [ ] Map and space (SDRangel): radio astronomy and noise figure, aircraft/airport databases (downloaded on request), weather and OpenSky. Map overlays: repeaters, EiBi, other web SDRs (OpenWebRX+). Not planned: the 3D globe and imagery. Rotators on a local serial port go through rotctld (no serial-port code).
+- [ ] Window (SDR++, SDRangel): more than two views tiled, and dragging tabs into a layout (two views side by side are done; egui_dock 0.23, MIT, supports egui 0.38).
+- [ ] Map and space (SDRangel): radio astronomy and noise figure; a weather radar overlay (METARs are done). Map overlays: repeaters (RadioID's repeater list and the Signal ID wiki carry no positions, so they need another source), EiBi, other web SDRs (OpenWebRX+). Not planned: the 3D globe and imagery. Rotators on a local serial port go through rotctld (no serial-port code).
 - [ ] Chat and callsign lookup (OpenWebRX+).
 - [ ] Transcription: CUDA/Vulkan builds of Whisper.
 - [ ] UX leftovers: drawn icons instead of emoji.

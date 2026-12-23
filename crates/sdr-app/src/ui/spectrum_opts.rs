@@ -371,6 +371,32 @@ pub(crate) fn spectrum_csv(centre_hz: f64, rate: f64, db: &[f32], offset: f32, u
     out
 }
 
+/// The spectrum line as an RGBA picture `w`×`h`: dark background, a grid line every 10 dB of
+/// `range` and every tenth of the width, the line in green (each column spans the levels it covers).
+pub(crate) fn spectrum_rgba(db: &[f32], (lo, hi): (f32, f32), w: usize, h: usize) -> Vec<u8> {
+    let mut px = vec![[16u8, 18, 24, 255]; w * h];
+    let y_of = |v: f32| ((1.0 - ((v - lo) / (hi - lo).max(1e-3)).clamp(0.0, 1.0)) * (h - 1) as f32).round() as usize;
+    let mut g = (lo / 10.0).ceil() * 10.0;
+    while g <= hi {
+        px[y_of(g) * w..][..w].fill([50, 56, 68, 255]);
+        g += 10.0;
+    }
+    for x in (0..w).step_by(w.div_ceil(10).max(1)) {
+        (0..h).for_each(|y| px[y * w + x] = [50, 56, 68, 255]);
+    }
+    let n = db.len();
+    let mut prev = None;
+    for x in (0..w).filter(|_| n > 0) {
+        // Max-pool the bins under this column so narrow peaks stay.
+        let a = (x * n / w).min(n - 1);
+        let y = y_of(db[a..((x + 1) * n / w).clamp(a + 1, n)].iter().copied().fold(f32::MIN, f32::max));
+        let p = prev.unwrap_or(y);
+        (y.min(p)..=y.max(p)).for_each(|r| px[r * w + x] = [90, 220, 120, 255]);
+        prev = Some(y);
+    }
+    px.concat()
+}
+
 const WINDOWS: [(FftWindow, &str); 6] = [
     (FftWindow::BlackmanHarris, "Blackman-Harris"),
     (FftWindow::Hann, "Hann"),
@@ -491,7 +517,7 @@ impl App {
                     }
                 })
                 .response
-                .on_hover_text("Draws the bands of a region along the bottom of the spectrum: amateur (green), broadcast (blue) and aviation (orange). Add your own plan as band-plans.json in the settings folder.")
+                .on_hover_text("Draws the bands of a region or country along the bottom of the spectrum: amateur (green), broadcast (blue), aviation (orange), marine (teal), military (red), satellite (purple), mobile (pink) and other (grey). The country plans come from SDR++. Add your own plan as band-plans.json in the settings folder.")
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Band plan"));
             ui.end_row();
         });
@@ -531,6 +557,9 @@ impl App {
                 let s = self.prefs.spec;
                 let csv = spectrum_csv(self.rig.center_hz, self.rig.rate, self.rig.traces.shown(&self.rig.spectrum, self.prefs.averaging), s.unit.offset(s.cal_db), s.unit);
                 self.save_as("rustsdr-spectrum.csv", csv.as_bytes());
+            }
+            if ui.button("Save as image…").on_hover_text("The line as a PNG picture, 1600 × 500, over its level range, with a grid line every 10 dB and every tenth of the width").clicked() && !self.rig.spectrum.is_empty() {
+                self.save_spectrum_png();
             }
         });
 
@@ -587,6 +616,22 @@ impl App {
         });
         if self.prefs.spec.fft != before {
             self.rig.engine.send(Command::SetSpectrumOptions(self.prefs.spec.fft));
+        }
+    }
+
+    fn save_spectrum_png(&mut self) {
+        let (vc, vs, rate) = (self.rig.view.center, self.rig.view.span, self.rig.rate);
+        let db = self.rig.traces.shown(&self.rig.spectrum, self.prefs.averaging);
+        let n = db.len() as f64;
+        // Only the part in view, like the waterfall picture.
+        let a = (((vc - vs / 2.0) / rate + 0.5) * n).clamp(0.0, n) as usize;
+        let b = (((vc + vs / 2.0) / rate + 0.5) * n).clamp(0.0, n) as usize;
+        let (w, h) = (1600, 500);
+        let rgba = spectrum_rgba(&db[a..b.max(a)], self.rig.plot_range.unwrap_or(self.rig.db_range), w, h);
+        let mut png = Vec::new();
+        match image::ImageEncoder::write_image(image::codecs::png::PngEncoder::new(&mut png), &rgba, w as u32, h as u32, image::ExtendedColorType::Rgba8) {
+            Ok(()) => _ = self.save_as(&format!("rustsdr-spectrum-{:.3}MHz.png", (self.rig.center_hz + vc) / 1e6), &png),
+            Err(e) => self.error(e.to_string()),
         }
     }
 
@@ -723,6 +768,24 @@ mod tests {
         assert_eq!(r.feed(&[2.0, 2.0], RowMode::Max, 1.0, 1.0), Some(&[3.0, 4.0][..]));
         assert_eq!(r.feed(&[1.0, 4.0], RowMode::Avg, 2.0, 1.0), None);
         assert_eq!(r.feed(&[3.0, 2.0], RowMode::Avg, 3.0, 1.0), Some(&[2.0, 3.0][..]));
+    }
+
+    #[test]
+    fn spectrum_picture_draws_the_line_and_grid() {
+        let (w, h) = (20, 11);
+        let px = |p: &[u8], x: usize, y: usize| [p[(y * w + x) * 4], p[(y * w + x) * 4 + 1], p[(y * w + x) * 4 + 2]];
+        // -100 dB everywhere but a -50 dB peak in bin 30 of 40: column 15, top row.
+        let mut db = vec![-100.0f32; 40];
+        db[30] = -50.0;
+        let p = spectrum_rgba(&db, (-100.0, -50.0), w, h);
+        assert_eq!(p.len(), w * h * 4);
+        let green = [90, 220, 120];
+        assert_eq!(px(&p, 3, 10), green, "the floor sits on the bottom row");
+        assert_eq!(px(&p, 15, 0), green, "the narrow peak survives pooling");
+        assert_eq!(px(&p, 3, 4), [50, 56, 68], "-70 dB grid line");
+        assert_eq!(px(&p, 3, 5), [16, 18, 24]);
+        // Nothing to draw: the grid only, no panic.
+        assert!(!spectrum_rgba(&[], (-100.0, -50.0), w, h).chunks(4).any(|c| c[..3] == green));
     }
 
     #[test]

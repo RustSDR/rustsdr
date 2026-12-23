@@ -1,0 +1,445 @@
+//! Map layers fetched only when the user asks, never bundled:
+//! - airports: OurAirports `airports.csv` (public domain);
+//! - aircraft registrations and types: the OpenSky Network aircraft database
+//!   (`aircraftDatabase.csv`, crowdsourced, no licence stated; OpenSky's terms of use apply);
+//! - weather: METARs from the aviationweather.gov Data API (US government, public domain);
+//! - OpenSky Network state vectors as a second aircraft source, off by default (anonymous use:
+//!   400 requests a day, so one a minute while on).
+//!
+//! The two databases are kept in `<config>/mapdata/` on the desktop; in the browser they last the
+//! session. Everything read is untrusted: bad rows are skipped and fields are capped. The
+//! aircraft database's owner column is never read (owners are often private people).
+
+use super::theme;
+use crate::platform::{Download, Got, download};
+use eframe::egui::{self, Color32, RichText};
+use std::collections::HashMap;
+
+pub(crate) const AIRPORTS_URL: &str = "https://davidmegginson.github.io/ourairports-data/airports.csv";
+pub(crate) const AIRCRAFT_URL: &str = "https://s3.opensky-network.org/data-samples/metadata/aircraftDatabase.csv";
+/// Longest text kept from any field.
+const FIELD_MAX: usize = 60;
+/// A download larger than this is refused (the aircraft database is about 95 MB).
+const FILE_MAX: usize = 300 << 20;
+/// Seconds between refreshes while a live layer is on.
+const METAR_EVERY_S: f64 = 600.0;
+const OPENSKY_EVERY_S: f64 = 60.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Airport {
+    pub ident: String,
+    pub name: String,
+    /// 3 large, 2 medium, 1 small airport (heliports, seaplane bases and closed ones are left out).
+    pub size: u8,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Metar {
+    pub id: String,
+    pub lat: f64,
+    pub lon: f64,
+    /// VFR, MVFR, IFR or LIFR (may be empty).
+    pub category: String,
+    pub raw: String,
+}
+
+/// An aircraft reported by OpenSky.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Traffic {
+    /// Lower-case hex, as OpenSky sends it.
+    pub icao: String,
+    pub callsign: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub altitude_ft: Option<f64>,
+    pub track_deg: f64,
+}
+
+fn cap(s: &str) -> String {
+    s.trim().chars().take(FIELD_MAX).collect()
+}
+
+/// The fields of one CSV line: commas split, double quotes group, `""` is a quote.
+fn csv_fields(line: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+    let mut chars = line.trim_end_matches('\r').chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(std::mem::take(&mut cur)),
+            c => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// Lines of a CSV with a header, as (column index by name, rows).
+fn csv_rows(text: &str) -> (HashMap<String, usize>, impl Iterator<Item = Vec<String>> + '_) {
+    let mut lines = text.lines();
+    let head = lines.next().map(csv_fields).unwrap_or_default();
+    (head.into_iter().enumerate().map(|(i, h)| (h, i)).collect(), lines.map(csv_fields))
+}
+
+/// Airports from OurAirports' `airports.csv`; large, medium and small airports with a position.
+pub(crate) fn parse_airports(text: &str) -> Vec<Airport> {
+    let (col, rows) = csv_rows(text);
+    let (Some(&id), Some(&kind), Some(&name), Some(&la), Some(&lo)) = (col.get("ident"), col.get("type"), col.get("name"), col.get("latitude_deg"), col.get("longitude_deg")) else {
+        return Vec::new();
+    };
+    rows.filter_map(|r| {
+        let size = match r.get(kind)?.as_str() {
+            "large_airport" => 3,
+            "medium_airport" => 2,
+            "small_airport" => 1,
+            _ => return None,
+        };
+        let (lat, lon) = (r.get(la)?.parse::<f64>().ok()?, r.get(lo)?.parse::<f64>().ok()?);
+        let (ident, name) = (cap(r.get(id)?), cap(r.get(name)?));
+        ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some(Airport { ident, name, size, lat, lon })
+    })
+    .collect()
+}
+
+/// ICAO address (lower-case hex) → "registration · type code · maker model · operator", from the
+/// OpenSky aircraft database. Rows without an address or anything to say are skipped.
+pub(crate) fn parse_aircraft_db(text: &str) -> HashMap<String, String> {
+    let (col, rows) = csv_rows(text);
+    let Some(&icao) = col.get("icao24") else { return HashMap::new() };
+    let fields: Vec<Option<usize>> = ["registration", "typecode", "manufacturername", "model", "operator"].iter().map(|k| col.get(*k).copied()).collect();
+    rows.filter_map(|r| {
+        let key = r.get(icao)?.trim().to_ascii_lowercase();
+        (key.len() == 6 && key.chars().all(|c| c.is_ascii_hexdigit())).then_some(())?;
+        let get = |i: Option<usize>| i.and_then(|i| r.get(i)).map(|s| cap(s)).unwrap_or_default();
+        let maker_model = [get(fields[2]), get(fields[3])].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        let parts: Vec<String> = [get(fields[0]), get(fields[1]), maker_model, get(fields[4])].into_iter().filter(|s| !s.is_empty()).collect();
+        (!parts.is_empty()).then(|| (key, parts.join(" · ")))
+    })
+    .collect()
+}
+
+/// METARs from the aviationweather.gov Data API (`/api/data/metar?bbox=…&format=json`).
+pub(crate) fn parse_metars(json: &str) -> Vec<Metar> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let s = |m: &serde_json::Value, k: &str| m[k].as_str().map(cap).unwrap_or_default();
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let (lat, lon) = (m["lat"].as_f64()?, m["lon"].as_f64()?);
+            let id = Some(s(m, "icaoId")).filter(|i| !i.is_empty())?;
+            // The raw report is longer than other fields; keep it whole up to a sane length.
+            let raw = m["rawOb"].as_str().unwrap_or("").chars().take(300).collect();
+            Some(Metar { id, lat, lon, category: s(m, "fltCat"), raw })
+        })
+        .collect()
+}
+
+/// Aircraft with a position from OpenSky's `/api/states/all` answer.
+pub(crate) fn parse_opensky(json: &str) -> Vec<Traffic> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v["states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let icao = s[0].as_str().map(cap).filter(|i| i.len() == 6)?;
+            Some(Traffic {
+                icao,
+                callsign: s[1].as_str().map(cap).unwrap_or_default(),
+                lon: s[5].as_f64()?,
+                lat: s[6].as_f64()?,
+                altitude_ft: s[7].as_f64().map(|m| m / 0.3048),
+                track_deg: s[10].as_f64().unwrap_or(0.0),
+            })
+        })
+        .collect()
+}
+
+/// The colour of a METAR's flight category (the usual aviation colours).
+pub(crate) fn category_colour(cat: &str) -> Color32 {
+    match cat {
+        "VFR" => Color32::from_rgb(40, 180, 70),
+        "MVFR" => Color32::from_rgb(50, 110, 240),
+        "IFR" => Color32::from_rgb(220, 50, 50),
+        "LIFR" => Color32::from_rgb(200, 60, 200),
+        _ => Color32::from_gray(140),
+    }
+}
+
+/// What a download is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    Airports,
+    Aircraft,
+    Metars,
+    OpenSky,
+}
+
+/// The airports and aircraft database read from disk.
+#[cfg(not(target_arch = "wasm32"))]
+type Kept = (Vec<Airport>, HashMap<String, String>);
+
+/// The layers, what is on, and downloads under way.
+#[derive(Default)]
+pub(crate) struct MapData {
+    pub(crate) airports: Vec<Airport>,
+    pub(crate) aircraft: HashMap<String, String>,
+    pub(crate) metars: Vec<Metar>,
+    pub(crate) traffic: Vec<Traffic>,
+    pub(crate) show_airports: bool,
+    pub(crate) show_metars: bool,
+    /// OpenSky as a second aircraft source; off until the user switches it on.
+    pub(crate) opensky: bool,
+    /// The map's view as (south, west, north, east), set each frame the map draws.
+    pub(crate) bounds: Option<(f64, f64, f64, f64)>,
+    /// The kept databases, read and parsed off the UI thread (desktop).
+    #[cfg(not(target_arch = "wasm32"))]
+    loaded: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    kept: Option<std::sync::mpsc::Receiver<Kept>>,
+    jobs: Vec<(Job, Download)>,
+    /// App time of the last METAR and OpenSky request.
+    metar_at: f64,
+    opensky_at: f64,
+    pub(crate) status: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn kept(name: &str) -> Option<std::path::PathBuf> {
+    crate::app::config_dir().map(|d| d.join("mapdata").join(name))
+}
+
+impl MapData {
+    /// Reads the databases kept from an earlier download (desktop), once, on a thread: the
+    /// aircraft database takes a second or two to parse.
+    fn load(&mut self, _ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !std::mem::replace(&mut self.loaded, true) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = _ctx.clone();
+                std::thread::spawn(move || {
+                    let read = |n: &str| kept(n).and_then(|p| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+                    let airports = read("airports.csv").map(|t| parse_airports(&t)).unwrap_or_default();
+                    let aircraft = read("aircraftDatabase.csv").map(|t| parse_aircraft_db(&t)).unwrap_or_default();
+                    _ = tx.send((airports, aircraft));
+                    ctx.request_repaint();
+                });
+                self.kept = Some(rx);
+            }
+            if let Some(Ok((airports, aircraft))) = self.kept.as_ref().map(|r| r.try_recv()) {
+                self.kept = None;
+                // A download that finished first wins.
+                if self.airports.is_empty() {
+                    self.show_airports = !airports.is_empty();
+                    self.airports = airports;
+                }
+                if self.aircraft.is_empty() {
+                    self.aircraft = aircraft;
+                }
+            }
+        }
+    }
+
+    fn busy(&self, job: Job) -> bool {
+        self.jobs.iter().any(|j| j.0 == job)
+    }
+
+    fn start(&mut self, ctx: &egui::Context, job: Job, url: &str) {
+        if !self.busy(job) {
+            self.jobs.push((job, download(ctx, url)));
+        }
+    }
+
+    /// Each frame the map is open: loads kept files, takes finished downloads in, and refreshes
+    /// the live layers when they are due. `now` is app time (s).
+    pub(crate) fn frame(&mut self, ctx: &egui::Context, now: f64) {
+        self.load(ctx);
+        let bbox = self.bounds;
+        if let Some((s, w, n, e)) = bbox {
+            if self.show_metars && now - self.metar_at > METAR_EVERY_S {
+                self.metar_at = now;
+                self.start(ctx, Job::Metars, &format!("https://aviationweather.gov/api/data/metar?bbox={s:.2},{w:.2},{n:.2},{e:.2}&format=json"));
+            }
+            if self.opensky && now - self.opensky_at > OPENSKY_EVERY_S {
+                self.opensky_at = now;
+                self.start(ctx, Job::OpenSky, &format!("https://opensky-network.org/api/states/all?lamin={s:.2}&lomin={w:.2}&lamax={n:.2}&lomax={e:.2}"));
+            }
+        }
+        if !self.opensky {
+            self.traffic.clear();
+        }
+        let mut i = 0;
+        while i < self.jobs.len() {
+            let got = match self.jobs[i].1.check() {
+                Got::Waiting => {
+                    i += 1;
+                    continue;
+                }
+                Got::Done(r) => r,
+                Got::Gone => Err("the download stopped".into()),
+            };
+            let job = self.jobs.remove(i).0;
+            match got.and_then(|b| if b.len() > FILE_MAX { Err("the file is too large".into()) } else { Ok(b) }) {
+                Ok(bytes) => self.take(job, &bytes),
+                Err(e) => self.status = Some(format!("Download failed: {e}")),
+            }
+        }
+    }
+
+    // shortcut: a fresh download is parsed on the UI thread (a second or two for the aircraft
+    // database, once, after the user asked for it); move it to a thread if that hitch matters.
+    fn take(&mut self, job: Job, bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes);
+        #[cfg(not(target_arch = "wasm32"))]
+        let keep = |name: &str| {
+            if let Some(p) = kept(name) {
+                _ = p.parent().map(std::fs::create_dir_all);
+                _ = std::fs::write(p, bytes);
+            }
+        };
+        match job {
+            Job::Airports => {
+                self.airports = parse_airports(&text);
+                self.show_airports = true;
+                self.status = Some(format!("{} airports", self.airports.len()));
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.airports.is_empty() {
+                    keep("airports.csv");
+                }
+            }
+            Job::Aircraft => {
+                self.aircraft = parse_aircraft_db(&text);
+                self.status = Some(format!("{} aircraft registrations", self.aircraft.len()));
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.aircraft.is_empty() {
+                    keep("aircraftDatabase.csv");
+                }
+            }
+            Job::Metars => self.metars = parse_metars(&text),
+            Job::OpenSky if self.opensky => self.traffic = parse_opensky(&text),
+            Job::OpenSky => {}
+        }
+    }
+
+    /// What the aircraft database says about an ICAO address.
+    pub(crate) fn aircraft(&self, icao: &str) -> Option<&str> {
+        self.aircraft.get(&icao.to_ascii_lowercase()).map(String::as_str)
+    }
+
+    /// The layer switches and downloads, for the Map's side panel.
+    pub(crate) fn panel(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
+        theme::section(ui, "Map layers");
+        ui.horizontal_wrapped(|ui| {
+            if self.airports.is_empty() {
+                let r = ui.add_enabled(!self.busy(Job::Airports), egui::Button::new("Download airports"));
+                if r.on_hover_text("OurAirports' airports.csv (about 13 MB, public domain), from davidmegginson.github.io").clicked() {
+                    self.start(&ctx, Job::Airports, AIRPORTS_URL);
+                }
+            } else {
+                ui.checkbox(&mut self.show_airports, format!("Airports ({})", self.airports.len())).on_hover_text("Data: OurAirports (public domain). Small airports show when zoomed in.");
+            }
+            if self.aircraft.is_empty() {
+                let r = ui.add_enabled(!self.busy(Job::Aircraft), egui::Button::new("Download aircraft types"));
+                if r.on_hover_text("The OpenSky Network aircraft database (about 95 MB): registration, type and operator for each ICAO address, shown with the aircraft you receive. Crowdsourced, no licence stated; OpenSky's terms of use apply.").clicked() {
+                    self.start(&ctx, Job::Aircraft, AIRCRAFT_URL);
+                }
+            } else {
+                ui.label(dim(&format!("Aircraft types: {} (OpenSky Network)", self.aircraft.len())));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.show_metars, "Weather (METAR)")
+                .on_hover_text("Airport weather reports in view from aviationweather.gov, refreshed every 10 minutes: green VFR, blue marginal, red IFR, magenta low IFR. Point at a dot for the report.");
+            ui.checkbox(&mut self.opensky, "OpenSky aircraft")
+                .on_hover_text("Aircraft in view from the OpenSky Network, once a minute (anonymous use allows 400 requests a day), drawn blue. A second source next to your own ADS-B; off by default.");
+        });
+        if self.jobs.iter().any(|j| matches!(j.0, Job::Airports | Job::Aircraft)) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(dim("Downloading…"));
+            });
+        }
+        if let Some(s) = &self.status {
+            ui.label(dim(s));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn airports_keep_airfields_with_a_position() {
+        let csv = "\"id\",\"ident\",\"type\",\"name\",\"latitude_deg\",\"longitude_deg\",\"elevation_ft\"\n\
+            2,\"EKCH\",\"large_airport\",\"Copenhagen Kastrup Airport\",55.617900,12.656000,17\n\
+            3,\"DK-0001\",\"heliport\",\"Some Heliport\",55.1,12.1,0\n\
+            4,\"EKRK\",\"medium_airport\",\"Roskilde \"\"Tune\"\", Airport\",55.585602,12.131400,146\n\
+            5,\"XX\",\"small_airport\",\"Nowhere\",not-a-number,12.0,0\n\
+            6,\"YY\",\"small_airport\",\"Off the globe\",95.0,12.0,0\n";
+        let a = parse_airports(csv);
+        assert_eq!(a.len(), 2, "{a:?}");
+        assert_eq!((a[0].ident.as_str(), a[0].size, a[0].lat), ("EKCH", 3, 55.6179));
+        assert_eq!(a[1].name, "Roskilde \"Tune\", Airport");
+        assert!(parse_airports("ident,name\nEKCH,x\n").is_empty(), "no position columns");
+        assert!(parse_airports("").is_empty());
+    }
+
+    #[test]
+    fn aircraft_database_by_icao_address_without_owners() {
+        let csv = "\"icao24\",\"registration\",\"manufacturericao\",\"manufacturername\",\"model\",\"typecode\",\"operator\",\"owner\"\n\
+            \"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\"\n\
+            \"4CA87C\",\"EI-DCL\",\"BOEING\",\"Boeing\",\"737-8AS\",\"B738\",\"Ryanair\",\"A Person\"\n\
+            \"zzzzzz\",\"X-ABC\",\"\",\"\",\"\",\"\",\"\",\"\"\n\
+            \"45ac2d\",\"\",\"\",\"\",\"\",\"\",\"\",\"Private Owner\"\n";
+        let db = parse_aircraft_db(csv);
+        assert_eq!(db.len(), 1, "{db:?}");
+        assert_eq!(db["4ca87c"], "EI-DCL · B738 · Boeing 737-8AS · Ryanair");
+        assert!(!db.values().any(|v| v.contains("Person") || v.contains("Owner")));
+        let m = MapData { aircraft: db, ..Default::default() };
+        assert_eq!(m.aircraft("4CA87C").map(|s| &s[..6]), Some("EI-DCL"));
+        assert!(parse_aircraft_db("registration\nX\n").is_empty());
+    }
+
+    #[test]
+    fn metars_from_the_data_api() {
+        let json = r#"[{"icaoId":"EKCH","lat":55.618,"lon":12.656,"fltCat":"LIFR","rawOb":"METAR EKCH 230820Z 19008KT 4000 BR BKN004 05/05 Q1015"},
+            {"icaoId":"","lat":1.0,"lon":2.0},{"icaoId":"EKRK","lat":"x","lon":12.1}]"#;
+        let m = parse_metars(json);
+        assert_eq!(m.len(), 1);
+        assert_eq!((m[0].id.as_str(), m[0].category.as_str()), ("EKCH", "LIFR"));
+        assert!(m[0].raw.starts_with("METAR EKCH"));
+        assert_eq!(category_colour("LIFR"), Color32::from_rgb(200, 60, 200));
+        assert!(parse_metars("<html>busy</html>").is_empty());
+    }
+
+    #[test]
+    fn opensky_state_vectors() {
+        let json = r#"{"time":1798015832,"states":[
+            ["4aca93","NSZ3512 ","Sweden",1798015832,1798015832,11.4227,55.148,6248.4,false,201.78,238.66,8.45,null,6179.82,"3520",false,0],
+            ["471d62","WZZ1QS  ","Hungary",null,1798015832,null,null,8450.58,false,220.45,146.9,6.5,null,8397.24,"1000",false,0],
+            ["bad",null]]}"#;
+        let t = parse_opensky(json);
+        assert_eq!(t.len(), 1);
+        assert_eq!((t[0].icao.as_str(), t[0].callsign.as_str(), t[0].lat, t[0].lon), ("4aca93", "NSZ3512", 55.148, 11.4227));
+        assert!((t[0].altitude_ft.unwrap() - 20500.0).abs() < 1.0);
+        assert!(parse_opensky(r#"{"time":1,"states":null}"#).is_empty());
+        assert!(parse_opensky("").is_empty());
+    }
+
+    #[test]
+    fn csv_quotes_and_commas() {
+        assert_eq!(csv_fields(r#"a,"b,c","d""e",,"#), ["a", "b,c", "d\"e", "", ""]);
+        assert_eq!(csv_fields("x\r"), ["x"]);
+    }
+}

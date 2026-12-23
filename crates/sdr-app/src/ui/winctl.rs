@@ -23,6 +23,8 @@ pub(crate) struct Tabs {
     pub(crate) rect: Option<Rect>,
     /// ✖ was clicked on this tab: its view closes on its next draw.
     pub(crate) close: Option<&'static str>,
+    /// A second view tiled to the right of the active one.
+    pub(crate) beside: Option<&'static str>,
 }
 
 impl Tabs {
@@ -39,6 +41,27 @@ impl Tabs {
         if self.active.is_some_and(|k| !self.list.iter().any(|t| t.0 == k)) {
             self.active = None;
         }
+        if self.beside.is_some_and(|k| !self.list.iter().any(|t| t.0 == k)) {
+            self.beside = None;
+        }
+    }
+
+    /// Where view `key` draws in `rect`: all of it when it is the only view in front, the left or
+    /// right half when two are tiled, nowhere when it is behind.
+    pub(crate) fn place(&self, key: &str, rect: Rect) -> Option<Rect> {
+        let active = self.active?;
+        let beside = self.beside.filter(|b| *b != active);
+        let gap = 6.0;
+        let (left, right) = (
+            Rect::from_min_max(rect.min, egui::pos2(rect.center().x - gap / 2.0, rect.max.y)),
+            Rect::from_min_max(egui::pos2(rect.center().x + gap / 2.0, rect.min.y), rect.max),
+        );
+        match (key == active, beside) {
+            (true, None) => Some(rect),
+            (true, Some(_)) => Some(left),
+            (false, Some(b)) if b == key => Some(right),
+            _ => None,
+        }
     }
 }
 
@@ -54,6 +77,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
     ("packet_bbs", "📟 Packet BBS", "Packet BBS: packet radio callers reach a telnet BBS through your own rig; a KISS TNC"),
     ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more"),
     ("sky", "🔭 Sky", "Sky map, star tracker and antenna rotator: the Sun, Moon, stars, radio sources and satellites from your location"),
+    ("spectro3d", "🗻 3D spectrogram", "3D spectrogram: the waterfall as a surface, frequency across, time going back and level up; drag to turn it"),
     ("sid", "📈 SID chart", "SID chart: a VLF transmitter's level over the day, to see solar flares"),
     ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves"),
     ("flow", "🔀 Flowgraph", "Flowgraph: wire DSP blocks on a canvas and run them on a receiver"),
@@ -116,7 +140,7 @@ impl App {
             if *open {
                 self.tabs.seen.push((key, title.to_string()));
             }
-            if let Some(rect) = self.tabs.rect.filter(|_| *open && self.tabs.active == Some(key)) {
+            if let Some(rect) = self.tabs.rect.filter(|_| *open).and_then(|r| self.tabs.place(key, r)) {
                 // Drawn after the central panel, on its layer, into the space it left for the tab.
                 let mut ui = egui::Ui::new(
                     ctx.clone(),
@@ -172,20 +196,44 @@ impl App {
                 }
                 ui.add_space(6.0);
             }
-            if let Some(key) = self.tabs.active
-                && !ui.ctx().embed_viewports()
-            {
+            if let Some(key) = self.tabs.active {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("⬈  Pop out")
-                        .on_hover_text("Open this view in its own window: move it to another screen, minimize or maximize it")
-                        .clicked()
+                    if !ui.ctx().embed_viewports()
+                        && ui
+                            .small_button("⬈  Pop out")
+                            .on_hover_text("Open this view in its own window: move it to another screen, minimize or maximize it")
+                            .clicked()
                     {
                         self.windows.entry(key).or_default().popped = true;
                     }
+                    self.tile_menu(ui, key);
                 });
             }
         });
+    }
+
+    /// "Side by side": another open view tiled to the right of `front`, or back to one view.
+    fn tile_menu(&mut self, ui: &mut egui::Ui, front: &'static str) {
+        let others: Vec<(&'static str, String)> = self.tabs.list.iter().filter(|t| t.0 != front).cloned().collect();
+        let beside = self.tabs.beside.filter(|b| *b != front);
+        if beside.is_some() {
+            if ui.small_button("One view").on_hover_text("Show only the view in front again").clicked() {
+                self.tabs.beside = None;
+            }
+        } else if !others.is_empty() {
+            egui::ComboBox::from_id_salt("tile-beside")
+                .selected_text("Side by side…")
+                .show_ui(ui, |ui| {
+                    for (key, title) in others {
+                        if ui.selectable_label(false, title).clicked() {
+                            self.tabs.beside = Some(key);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Tile another open view to the right of this one")
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Side by side"));
+        }
     }
 
     /// Shows a view: brings its tab forward, or opens it (its tab appears when it next draws).
@@ -206,6 +254,7 @@ impl App {
             "fox" => self.fox.open = true,
             "sky" => self.sky.open = true,
             "sid" => self.sid.open = true,
+            "spectro3d" => self.spectro3d.open = true,
             "schedule" => self.schedule.open = true,
             "flow" => self.flow.open = true,
             "workbench" => self.workbench.open = true,
@@ -223,5 +272,31 @@ impl App {
             "keys" => self.keys.show = true,
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiled_views_share_the_tab_area() {
+        let r = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(206.0, 100.0));
+        let mut t = Tabs::default();
+        assert_eq!(t.place("sid", r), None, "the spectrum is in front");
+        t.active = Some("sid");
+        assert_eq!(t.place("sid", r), Some(r));
+        assert_eq!(t.place("sky", r), None);
+        t.beside = Some("sky");
+        assert_eq!(t.place("sid", r).map(|r| (r.min.x, r.max.x)), Some((0.0, 100.0)));
+        assert_eq!(t.place("sky", r).map(|r| (r.min.x, r.max.x)), Some((106.0, 206.0)));
+        assert_eq!(t.place("map", r), None);
+        // The tiled view brought to the front is shown alone.
+        t.active = Some("sky");
+        assert_eq!(t.place("sky", r), Some(r));
+        // A closed view leaves the tiling.
+        t.seen = vec![("sid", "SID".into())];
+        t.end_frame();
+        assert_eq!((t.active, t.beside), (None, None));
     }
 }

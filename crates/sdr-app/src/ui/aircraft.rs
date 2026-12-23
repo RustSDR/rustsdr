@@ -78,6 +78,52 @@ pub(crate) fn acars_only<'a>(logs: impl Iterator<Item = &'a (f64, String, serde_
     out.into_iter().map(|(_, a)| a).collect()
 }
 
+/// The downloaded layers on the map: airports (grey squares), METARs (dots in their flight
+/// category's colour, the report under the pointer) and OpenSky aircraft (blue) that are not
+/// already heard here (`local`: their ICAO addresses, lower case).
+fn paint_layers(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, md: &crate::ui::mapdata::MapData, zoom: f64, hover: Option<egui::Pos2>, local: &[String]) {
+    let Some((s, w, n, e)) = md.bounds else { return };
+    // shortcut: a view across the date line (west > east) shows no layers; split the box if that matters.
+    let inside = |la: f64, lo: f64| (s..=n).contains(&la) && (w..=e).contains(&lo);
+    let font = egui::FontId::proportional(10.5);
+    if md.show_airports {
+        // Large airports always, medium from zoom 7, small from zoom 10.
+        let min = if zoom >= 10.0 { 1 } else if zoom >= 7.0 { 2 } else { 3 };
+        for a in md.airports.iter().filter(|a| a.size >= min && inside(a.lat, a.lon)).take(3000) {
+            let p = pt(a.lat, a.lon);
+            painter.rect_filled(egui::Rect::from_center_size(p, Vec2::splat(2.0 + 2.0 * a.size as f32)), 1.0, Color32::from_gray(70));
+            if zoom >= 8.0 {
+                painter.text(p + Vec2::new(6.0, 0.0), egui::Align2::LEFT_CENTER, &a.ident, font.clone(), Color32::from_gray(50));
+            }
+        }
+    }
+    if md.show_metars {
+        let mut near: Option<(&crate::ui::mapdata::Metar, f32)> = None;
+        for m in md.metars.iter().filter(|m| inside(m.lat, m.lon)) {
+            let p = pt(m.lat, m.lon);
+            painter.circle(p, 6.0, crate::ui::mapdata::category_colour(&m.category), Stroke::new(1.0, Color32::BLACK));
+            let d = hover.map_or(f32::MAX, |h| h.distance(p));
+            if d < 10.0 && near.is_none_or(|n| d < n.1) {
+                near = Some((m, d));
+            }
+        }
+        if let (Some((m, _)), Some(h)) = (near, hover) {
+            let g = painter.layout(m.raw.clone(), font.clone(), Color32::BLACK, 320.0);
+            let at = h + Vec2::new(12.0, 8.0);
+            painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(3.0), 2.0, Color32::from_white_alpha(230));
+            painter.galley(at, g, Color32::BLACK);
+        }
+    }
+    for t in md.traffic.iter().filter(|t| inside(t.lat, t.lon) && !local.contains(&t.icao)) {
+        let p = pt(t.lat, t.lon);
+        let (sn, cs) = (t.track_deg.to_radians() as f32).sin_cos();
+        let shape = [Vec2::new(0.0, -8.0), Vec2::new(5.0, 6.0), Vec2::new(-5.0, 6.0)].map(|v| egui::pos2(p.x + v.x * cs - v.y * sn, p.y + v.x * sn + v.y * cs)).to_vec();
+        painter.add(egui::Shape::convex_polygon(shape, Color32::from_rgb(70, 140, 255), Stroke::new(1.0, Color32::BLACK)));
+        let label = format!("{}{}", t.callsign, t.altitude_ft.map(|a| format!(" {a:.0} ft")).unwrap_or_default());
+        painter.text(p + Vec2::new(8.0, 0.0), egui::Align2::LEFT_CENTER, label, font.clone(), Color32::from_rgb(20, 50, 120));
+    }
+}
+
 pub(crate) struct MapView {
     tiles: HttpTiles,
     memory: MapMemory,
@@ -315,6 +361,9 @@ impl App {
             self.rig.dec.refresh_wx(ui.ctx());
         }
         let overlay = if sat { self.sat_overlay() } else { None };
+        if !sat {
+            self.mapdata.frame(ui.ctx(), self.now);
+        }
         // APRS stations (red), mesh nodes (green), ships (blue), WSPR beacons (amber), Iridium satellites
         // (white) and their spot beams (grey) with a position.
         let stations: Vec<(f64, f64, String, Color32)> = self
@@ -357,6 +406,7 @@ impl App {
         // The weather picture, laid along the selected satellite's track.
         let wx = sat.then(|| self.rig.dec.wx_scan().zip(self.space.sat.as_ref())).flatten();
         let wx_tex = &self.rig.dec.wx_tex;
+        let md = &mut self.mapdata;
         let map = if sat { self.sat_map.as_mut() } else { self.map.as_mut() };
         let Some(map) = map else { return };
         // Open on your location; the first aircraft or drone heard moves it there once.
@@ -440,6 +490,7 @@ impl App {
                     space_action = crate::ui::space::space_panel(&self.space, self.prefs.location, ui, tuned_hz, &self.prefs.sat_alarms);
                     return;
                 }
+                md.panel(ui);
                 if heard_n > 0 {
                     ui.horizontal(|ui| {
                         let mut show = !self.prefs.hide_heard;
@@ -555,6 +606,9 @@ impl App {
                     let a = &p.a;
                     theme::section(ui, &format!("✈  {}", a.callsign.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| a.icao.clone())));
                     let mut rows: Vec<(&str, String)> = vec![("ICAO address", a.icao.clone())];
+                    if let Some(t) = md.aircraft(&a.icao) {
+                        rows.push(("Aircraft", t.to_string()));
+                    }
                     if let Some(sq) = a.squawk {
                         let why = match sq {
                             7500 => " · hijack",
@@ -676,6 +730,12 @@ impl App {
                         });
                         let painter = ui.painter();
                         let pt = |la: f64, lo: f64| projector.project(lat_lon(la, lo)).to_pos2();
+                        if !sat {
+                            let (nw, se) = (at(resp.rect.left_top()), at(resp.rect.right_bottom()));
+                            md.bounds = Some((se.0, nw.1, nw.0, se.1));
+                            let local: Vec<String> = located.iter().map(|p| p.a.icao.to_ascii_lowercase()).collect();
+                            paint_layers(painter, &pt, md, _mem.zoom(), resp.hover_pos(), &local);
+                        }
                         // Lines that cross the date line are split so they do not streak across the map.
                         #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
                         let polyline = |pts: &[(f64, f64)], stroke: Stroke| {

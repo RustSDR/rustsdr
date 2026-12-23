@@ -514,21 +514,29 @@ mod tests {
     }
 
     #[test]
-    fn band_plans_cover_the_three_regions() {
+    fn band_plans_cover_the_regions_and_countries() {
         let (plans, e) = load::<BandPlan>(&Builtin, None, "band-plans");
         assert!(e.is_none());
         let names: Vec<&str> = plans.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["IARU Region 1", "IARU Region 2", "IARU Region 3"]);
+        assert_eq!(names[..3], ["IARU Region 1", "IARU Region 2", "IARU Region 3"]);
+        for country in ["Denmark", "Germany", "United Kingdom", "United States", "France", "Australia"] {
+            assert!(names.contains(&country), "{country}");
+        }
+        let kinds = ["amateur", "broadcast", "aviation", "marine", "military", "satellite", "mobile", "other"];
         for p in &plans {
-            assert!(p.bands.iter().all(|b| b.lo_hz < b.hi_hz && ["amateur", "broadcast", "aviation"].contains(&b.kind.as_str())), "{}", p.name);
+            assert!(!p.bands.is_empty() && !p.about.is_empty(), "{}", p.name);
+            assert!(p.bands.iter().all(|b| !b.name.is_empty() && b.lo_hz < b.hi_hz && kinds.contains(&b.kind.as_str())), "{}", p.name);
             assert!(p.bands.windows(2).all(|w| w[0].lo_hz <= w[1].lo_hz), "{}: sorted", p.name);
         }
         // 40 m differs by region; 20 m and the airband do not.
         let at = |p: &BandPlan, hz: f64| p.bands_in(hz, hz + 1.0).map(|b| b.name.clone()).collect::<Vec<_>>();
         assert_eq!(at(&plans[0], 7.25e6), ["SW broadcast"]);
         assert_eq!(at(&plans[1], 7.25e6), ["40 m", "SW broadcast"]);
-        assert!(plans.iter().all(|p| at(p, 14.2e6) == ["20 m"] && at(p, 121.5e6) == ["Airband"]));
+        assert!(plans[..3].iter().all(|p| at(p, 14.2e6) == ["20 m"] && at(p, 121.5e6) == ["Airband"]));
         assert!(at(&plans[0], 1.0).is_empty());
+        let dk = plans.iter().find(|p| p.name == "Denmark").unwrap();
+        assert_eq!(at(dk, 98e6), ["FM broadcast"]);
+        assert_eq!(at(dk, 70.2e6), ["4 m"]);
     }
 
     /// The services are the one source of facts: well formed, and every other list agrees with them.

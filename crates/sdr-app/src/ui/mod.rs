@@ -7,6 +7,7 @@ pub mod analysis;
 pub mod antenna;
 pub mod antenna_calc;
 pub mod location;
+pub mod mapdata;
 pub mod keys;
 pub mod calibrate;
 pub mod channel_lists;
@@ -91,6 +92,7 @@ pub mod spaceweather;
 pub mod overlays;
 pub mod spectrum;
 pub mod spectrum_opts;
+pub mod spectro3d;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod spots;
 pub mod sweep;

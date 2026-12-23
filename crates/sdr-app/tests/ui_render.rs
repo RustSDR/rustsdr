@@ -3760,3 +3760,45 @@ fn theme_and_scale() {
     assert_eq!(h.state().theme_in_use().0, "Night (red)");
     save(&mut h, "theme_night");
 }
+
+/// The 3D spectrogram fills with waterfall rows from the demo radio; tiled beside the SID chart
+/// both views show, and "One view" goes back to one.
+#[test]
+fn spectrogram_3d_and_side_by_side() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness(Some("demo"));
+    open_tool(&mut h, "📈 SID chart");
+    open_tool(&mut h, "🗻 3D spectrogram");
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains("rows, newest at the front").any(|n| !n.accesskit_node().label().unwrap_or_default().contains(": 0 rows"))),
+        "no rows in the 3D spectrogram"
+    );
+    save(&mut h, "spectro3d");
+    assert!(h.query_by_label("0 minutes logged").is_none(), "the SID chart shows behind the 3D view");
+    let combo = |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Side by side");
+    h.get_by(combo).click();
+    run_for(&mut h, 200);
+    // The menu's entry, after the tab of the same name.
+    h.query_all_by_label("📈  SID chart").last().expect("no SID chart in the menu").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("0 minutes logged").is_some()), "the SID chart is not tiled beside");
+    assert!(h.query_all_by_label_contains("rows, newest at the front").next().is_some(), "the 3D view left when tiling");
+    save(&mut h, "side_by_side");
+    assert!(wait_until(&mut h, |h| h.query_by_label("One view").is_some()), "no way back to one view");
+    h.get_by_label("One view").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("0 minutes logged").is_none()), "still tiled");
+}
+
+/// The Map offers its downloaded layers; nothing is fetched until asked and OpenSky starts off.
+#[test]
+fn map_layers_are_offered_not_fetched() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🗺 Map").is_some()), "no Map in the rail");
+    h.get_by_label("🗺 Map").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("OpenSky aircraft").is_some()), "no map layers");
+    for l in ["OpenSky aircraft", "Weather (METAR)"] {
+        assert_eq!(h.get_by_label(l).accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "{l} is on");
+    }
+    assert!(h.query_by_label("Downloading…").is_none(), "a download started by itself");
+    save(&mut h, "map_layers");
+}
