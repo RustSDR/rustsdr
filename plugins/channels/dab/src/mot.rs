@@ -1,7 +1,7 @@
 //! MOT slideshow (EN 300 401 §5.3.3 data groups; EN 301 234 MOT; TS 101 499 SlideShow): MSC data
 //! groups from X-PAD → segments per transport id → header + body → a JPEG or PNG slide with its
 //! name. Header mode for the slideshow (each picture is one header and one body); scrambled bodies
-//! and trigger times in the future are not handled (a slide shows as soon as it is complete).
+//! are not handled. A slide whose TriggerTime is in the future waits for it ([`Mot::due`]).
 //! See docs/specs/dab.md "MOT slideshow".
 //!
 //! [`Directory`] is MOT directory mode (EN 301 234 §7.2), as SPI uses it: a directory (data group
@@ -26,7 +26,12 @@ pub struct Slide {
     pub name: String,
     pub mime: &'static str,
     pub data: Vec<u8>,
+    /// TriggerTime, UTC seconds; `None` = show at once.
+    pub trigger: Option<i64>,
 }
+
+/// Slides kept waiting for their TriggerTime (the newest).
+const HELD: usize = 4;
 
 #[derive(Default)]
 struct Segs {
@@ -60,6 +65,7 @@ struct Obj {
 pub struct Mot {
     objs: VecDeque<Obj>,
     done: VecDeque<u16>,
+    held: Vec<Slide>,
 }
 
 /// What a MOT header says about its body.
@@ -167,7 +173,23 @@ impl Mot {
         }
         let mime = mime(header.as_ref().map(|h| h.content), &body);
         self.forget(tid);
-        Some(Slide { name: header.map(|h| h.name).unwrap_or_default(), mime: mime?, data: body })
+        // TriggerTime (EN 301 234): validity flag, then the SPI time layout; flag 0 means now.
+        let trigger = header.as_ref().and_then(|h| h.params.get(&0x05)).filter(|t| t.first().is_some_and(|b| b & 0x80 != 0));
+        let trigger = trigger.and_then(|t| crate::spi::time(t));
+        Some(Slide { name: header.map(|h| h.name).unwrap_or_default(), mime: mime?, data: body, trigger })
+    }
+
+    /// The slides to show at `now` (UTC seconds; `None` when the ensemble sends no time): those of
+    /// `new` whose TriggerTime is not in the future, and held ones whose time has come. The rest wait.
+    pub fn due(&mut self, new: Vec<Slide>, now: Option<i64>) -> Vec<Slide> {
+        self.held.extend(new);
+        let (due, wait): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.held).into_iter().partition(|s| s.trigger.zip(now).is_none_or(|(t, n)| t <= n));
+        self.held = wait;
+        if self.held.len() > HELD {
+            self.held.drain(..self.held.len() - HELD);
+        }
+        due
     }
 
     fn forget(&mut self, tid: u16) {
@@ -444,5 +466,50 @@ mod tests {
         bad[1][10] ^= 1;
         let mut m = Mot::default();
         assert!(bad.iter().all(|x| m.group(x).is_none()), "a bad CRC is dropped");
+    }
+
+    /// A slide in its own packet-mode sub-channel: MOT data groups split into packets, the packets'
+    /// CRC checked, the groups joined again and the picture put together; a packet with a bad CRC
+    /// loses its data group.
+    #[test]
+    fn slideshow_in_packet_mode() {
+        let pic: Vec<u8> = [&[0xFF, 0xD8][..], &[5u8; 400]].concat();
+        let mut cont = 0;
+        let stream: Vec<u8> = groups(3, "news.jpg", false, &pic, 120)
+            .iter()
+            .flat_map(|g| crate::msc::packets(0x2A, g, 48, &mut cont))
+            .collect();
+        let (mut p, mut m) = (crate::msc::Packets::new(0x2A), Mot::default());
+        let slides: Vec<Slide> = stream.chunks(96).flat_map(|lf| p.frame(lf)).filter_map(|g| m.group(&g)).collect();
+        assert_eq!(slides.len(), 1);
+        assert_eq!((slides[0].name.as_str(), slides[0].data.len(), slides[0].trigger), ("news.jpg", 402, None));
+        let mut bad = stream.clone();
+        bad[stream.len() - 30] ^= 0x10; // inside the last packet
+        let (mut p, mut m) = (crate::msc::Packets::new(0x2A), Mot::default());
+        assert!(bad.chunks(96).flat_map(|lf| p.frame(lf)).all(|g| m.group(&g).is_none()));
+    }
+
+    /// A TriggerTime in the future holds the slide until the ensemble time reaches it.
+    #[test]
+    fn trigger_time_holds_a_slide() {
+        let at = 1_677_328_200; // 12:30 UTC, MJD 60000
+        let mut g = groups(4, "later.png", true, &[0x89, b'P', b'N', b'G', 1, 2], 64);
+        // TriggerTime is the header's last parameter: validity 1, MJD, UTC flag 0, hours, minutes.
+        let v = 1u32 << 31 | 60_000 << 14 | 12 << 6 | 30;
+        let n = g[0].len();
+        g[0][n - 6..n - 2].copy_from_slice(&v.to_be_bytes());
+        let c = crate::fec::crc16(&g[0][..n - 2]);
+        g[0][n - 2..].copy_from_slice(&c.to_be_bytes());
+        let mut m = Mot::default();
+        let new: Vec<Slide> = g.iter().filter_map(|x| m.group(x)).collect();
+        assert_eq!(new[0].trigger, Some(at));
+        assert!(m.due(new, Some(at - 60)).is_empty(), "held before its time");
+        assert!(m.due(vec![], Some(at - 1)).is_empty());
+        assert_eq!(m.due(vec![], Some(at)).len(), 1, "shown at its time");
+        assert!(m.due(vec![], Some(at + 60)).is_empty(), "and only once");
+        // Without an ensemble time a slide shows at once.
+        let mut m = Mot::default();
+        let new: Vec<Slide> = g.iter().filter_map(|x| m.group(x)).collect();
+        assert_eq!(m.due(new, None).len(), 1);
     }
 }

@@ -30,7 +30,7 @@ Lower frequencies (49 m) work best in the evening and at night. Higher ones (19 
 
 The Decoded tab shows a status line. While searching it says "Searching for a DRM signal…". Once locked it shows the robustness mode, the bandwidth in kHz, the SNR and the MER (both in dB). Below that come the station label, its country and language, and the list of services with their codec. Click a service to play it; otherwise the first audio service plays. A live constellation shows the received data points: tight dots mean a clean signal.
 
-RustSDR plays AAC and HE-AAC audio. **xHE-AAC is not decoded yet:** such a service is listed and marked "xHE-AAC (not decoded)", and it stays silent. The old CELP and HVXC speech codecs are not supported either. DRM+ (the VHF version, 100 kHz wide) is not supported.
+RustSDR plays AAC, HE-AAC and xHE-AAC audio (xHE-AAC through the libxaac decoder). It has played an xHE-AAC recording of FM Gold from start to end. The old CELP and HVXC speech codecs are not supported either. DRM+ (the VHF version, 100 kHz wide) is not supported.
 
 The decoder has been tested on recordings of real broadcasts in modes A, B and C: it shows the station and plays the audio. A station that uses hierarchical modulation is not decoded; this is rare.
 
@@ -43,7 +43,7 @@ There is no DRM scan. Pick one of the example frequencies, or tune to a frequenc
 - Check the schedule. Most DRM broadcasts to Europe last only an hour or two, at fixed times.
 - On an RTL-SDR, turn on direct sampling (or set the upconverter offset).
 - Look at the waterfall: a DRM signal is a flat, even block about 10 kHz wide. Put the receiver in its middle.
-- If it locks but there is no sound, look at the service list: an xHE-AAC service is shown but not played.
+- If it locks but there is no sound, look at the service list: a data service, or a CELP/HVXC one, is shown but not played.
 - If the SNR stays below about 15 dB, improve the antenna or move it away from household noise.
 - Lower the gain if strong broadcast stations overload the radio.
 - Correct the frequency error (ppm) if the lock comes and goes.

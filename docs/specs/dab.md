@@ -24,12 +24,12 @@
 ## Implementation status
 - **Implemented in:** `plugins/channels/dab` (`ofdm.rs`, `fec.rs`, `fic.rs`, `msc.rs`, `mp2.rs`, `dabplus.rs`, `pad.rs`, `mot.rs`, `tables.rs`, `synth.rs`, `lib.rs`); HE-AAC through `adapters/aac` (vendored faad2 2.11.4, built by `build.rs`; no C build on wasm32). Input from 2.048 MS/s up to 3.2 MS/s, resampled to 2.048 MS/s.
 - **Shared code:** RS(120,110) uses the one Reed-Solomon GF(2^8) coder in `crates/sdr-dsp/src/rs.rs` (also DVB-T RS(204,188)); the FIB/PAD/AU/MOT CRC-16 is `crates/sdr-dsp/src/crc.rs`. The rate-1/4 Viterbi and the Fire code stay DAB's own in `fec.rs`; the K = 7 r = 1/2 decoder in `crates/sdr-dsp/src/viterbi.rs` is not used.
-- **Done:** transmission frame, PRS, frequency and time interleaving, energy dispersal, convolutional code with EEP and UEP, FIC (FIG 0/0, 0/1, 0/2, 0/3, 0/6, 0/8, 0/10, 0/13, 0/18, 0/19, 0/21, 0/24, 1/0, 1/1), TII (main and sub ID with relative level, `tii.rs`), packet mode (`msc.rs`), MOT directory mode (`mot.rs`), SPI programme information for now/next (`spi.rs`), DL Plus tags (`pad.rs`), MPEG Layer II, DAB+ super frames and AUs to faad2, PAD with dynamic label, and the MOT slideshow in X-PAD (header mode).
-- **Not implemented:** packet-mode FEC, the slideshow in its own packet-mode sub-channel, SPI service information (names, logos), compressed MOT directories and bodies, TriggerTime scheduling.
-- **Tests:** `tests.rs`: `mp2_service_through_noise_and_frequency_offset`, `dab_plus_service_at_another_sample_rate` (both also check a `dab_slide`), `conformance`; unit tests `fec::prbs_starts_as_in_table_12`, `fec::crc_and_firecode`, `fec::every_uep_profile_fills_its_sub_channel`, `fec::eep_profiles_fill_their_sub_channels`, `fec::viterbi_round_trip_with_noise_and_puncturing`, `fec::rs_corrects_five_bytes`, `ofdm::interleaver_matches_table_25`, `fic::figs_round_trip`, `fic::data_service_and_service_following_figs`, `fic::character_sets`, `tii::finds_two_transmitters_through_the_demodulator`, `tii::nothing_in_noise`, `tii::patterns_match_table_26`, `msc::packets_join_into_data_groups`, `mot::directory_mode`, `spi::programme_information_now_next`, `pad::dl_plus_tags`; the two service tests also check a `dab_epg` from the synthetic SPI service, `mp2::layer_ii_round_trip_of_a_tone`, `dabplus::super_frame_round_trip_with_byte_errors`, `pad::short_xpad_with_continuation`, `mot::spec_example_bytes`, `mot::segments_reassemble_in_any_order`; `adapters/aac`: `asc_layouts`, `faad_accepts_every_dab_plus_configuration`.
-- **Deviations from this spec:** MOT bodies are kept up to 256 kB, not 50 kB; a slide is shown as soon as it is complete, whatever its TriggerTime; a slide whose content type is not 2/1 or 2/3 is still shown when its bytes start with a JPEG or PNG signature (see "MOT slideshow", step 5).
+- **Done:** transmission frame, PRS, frequency and time interleaving, energy dispersal, convolutional code with EEP and UEP, FIC (FIG 0/0, 0/1, 0/2, 0/3, 0/6, 0/8, 0/10, 0/13, 0/18, 0/19, 0/21, 0/24, 1/0, 1/1), TII (main and sub ID with relative level, `tii.rs`), packet mode (`msc.rs`), MOT directory mode (`mot.rs`), SPI programme information for now/next (`spi.rs`), DL Plus tags (`pad.rs`), MPEG Layer II, DAB+ super frames and AUs to faad2, PAD with dynamic label, and the MOT slideshow (header mode) in X-PAD or in the playing service's own packet-mode sub-channel (FIG 0/13 user application 2), held until its TriggerTime by the ensemble time (FIG 0/10).
+- **Not implemented:** packet-mode FEC, a slideshow carried by another service than the playing one, SPI service information (names, logos), compressed MOT directories and bodies, MOT header updates (content type 5).
+- **Tests:** `tests.rs`: `mp2_service_through_noise_and_frequency_offset`, `dab_plus_service_at_another_sample_rate` (both also check a `dab_slide`), `conformance`; unit tests `fec::prbs_starts_as_in_table_12`, `fec::crc_and_firecode`, `fec::every_uep_profile_fills_its_sub_channel`, `fec::eep_profiles_fill_their_sub_channels`, `fec::viterbi_round_trip_with_noise_and_puncturing`, `fec::rs_corrects_five_bytes`, `ofdm::interleaver_matches_table_25`, `fic::figs_round_trip`, `fic::data_service_and_service_following_figs`, `fic::character_sets`, `tii::finds_two_transmitters_through_the_demodulator`, `tii::nothing_in_noise`, `tii::patterns_match_table_26`, `msc::packets_join_into_data_groups`, `mot::directory_mode`, `spi::programme_information_now_next`, `pad::dl_plus_tags`; the two service tests also check a `dab_epg` from the synthetic SPI service, `mp2::layer_ii_round_trip_of_a_tone`, `dabplus::super_frame_round_trip_with_byte_errors`, `pad::short_xpad_with_continuation`, `mot::spec_example_bytes`, `mot::segments_reassemble_in_any_order`, `mot::slideshow_in_packet_mode`, `mot::trigger_time_holds_a_slide`; `adapters/aac`: `asc_layouts`, `faad_accepts_every_dab_plus_configuration`.
+- **Deviations from this spec:** MOT bodies are kept up to 256 kB, not 50 kB; at most 4 slides wait for their TriggerTime (the oldest is dropped); a slide whose content type is not 2/1 or 2/3 is still shown when its bytes start with a JPEG or PNG signature (see "MOT slideshow", step 5).
 - **`shortcut:` limits in the code:**
-  - `lib.rs`: packet-mode data for SPI only, and no reconfiguration handling beyond re-reading FIG 0/1.
+  - `lib.rs`: packet-mode data for SPI and the playing service's slideshow only, and no reconfiguration handling beyond re-reading FIG 0/1.
   - `mp2.rs`: the encoder's analysis matrix is recomputed per call (only the test modulator uses it).
 
 ## Behaviour
@@ -379,8 +379,9 @@ seconds (6), milliseconds (10) (6 bytes). **Validity flag 0 means "now"**; the s
 - Show a slide when header and body are complete and TriggerTime is absent, "now" (validity flag 0) or not in
   the future; a future TriggerTime holds the slide until that UTC time (needs FIG 0/10 time; without it, show at
   once). A newer slide replaces the shown one. Display the ContentName as caption/file name.
-  The implementation does not read TriggerTime: a slide is emitted as soon as header and body are
-  complete. Repeats of a finished Transport Id are not shown again (the last 16 are remembered); up to 4
+  The implementation holds a slide whose TriggerTime is in the future (`Mot::due`); the ensemble time
+  counts on from the last change of FIG 0/10, so a station sending whole minutes is followed to the
+  second. Repeats of a finished Transport Id are not shown again (the last 16 are remembered); up to 4
   objects are collected at once.
 - The implementation also accepts a body whose content type is not 2/1 or 2/3 when its bytes start
   with a JPEG (FF D8) or PNG signature. The plugin sends the bytes in the `dab_slide` event; the app decodes them.
@@ -426,7 +427,9 @@ header [unverified]; the CRC values were computed with the CRC of `fec::crc16`.
   Still open: `mot.rs` follows these layouts, but its tests only check them against this spec's own
   worked example, not against EN 301 234 or TS 101 499.
 - Whether TS 101 499 V3.x defines special ContentName values or a "delete/clear" behaviour.
-- MOT over packet mode (slideshow in its own sub-channel) is not covered: packet mode is not decoded.
+- MOT over packet mode (slideshow in its own sub-channel): the same data groups as in X-PAD, joined
+  from packets (`msc::Packets`); found through FIG 0/13 (user application 2) on a packet component of
+  the playing service.
 - Compressed bodies (CompressionType parameter, gzip per [756] table 18) are not expected for slideshow; ignore.
 - FIG 0/13 is not decoded yet, so the AppTy pair is assumed to be 12/13. Still open: `pad.rs` routes
   AppTy 1, 12 and 13 to MOT unconditionally.

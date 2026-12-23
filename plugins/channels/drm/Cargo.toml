@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-drm"
-description = "Digital Radio Mondiale (DRM30) HF/MW broadcast receiver channel: robustness modes A–D OFDM sync and demodulation, pilot channel estimation, QAM demap, convolutional/Viterbi decoding, FAC/SDC/MSC parse to service streams, audio super frame to AAC/HE-AAC (faad2); xHE-AAC detected but not decoded."
+description = "Digital Radio Mondiale (DRM30) HF/MW broadcast receiver channel: robustness modes A–D OFDM sync and demodulation, pilot channel estimation, QAM demap, convolutional/Viterbi decoding, FAC/SDC/MSC parse to service streams, audio super frame to AAC/HE-AAC (faad2) and xHE-AAC (libxaac)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

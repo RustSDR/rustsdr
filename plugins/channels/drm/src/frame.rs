@@ -47,6 +47,8 @@ pub struct Service {
     pub text: bool,
     /// MSC stream carrying the service.
     pub stream: u8,
+    /// xHE-AAC: the UsacConfig() bytes SDC type 9 carries (empty for AAC).
+    pub usac_config: Vec<u8>,
 }
 
 /// The MSC multiplex (SDC type 0): protection levels of parts A and B, and per stream the part A
@@ -173,7 +175,7 @@ impl Fac {
 // ---------- SDC (§6.4) ----------
 
 /// Audio parameters of one service (SDC type 9).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Audio {
     pub stream: u8,
     /// 0 AAC, 3 xHE-AAC (1, 2 CELP/HVXC).
@@ -183,6 +185,8 @@ pub struct Audio {
     pub mode: u8,
     pub rate: u8,
     pub text: bool,
+    /// The codec-specific configuration after the fixed fields (xHE-AAC: UsacConfig()).
+    pub config: Vec<u8>,
 }
 
 impl Audio {
@@ -193,6 +197,7 @@ impl Audio {
         s.stereo = self.mode != 0;
         s.ps = self.mode == 1;
         s.text = self.text;
+        s.usac_config = if self.coding == 3 { self.config.clone() } else { Vec::new() };
         s.codec = match self.coding {
             0 if s.sbr => Codec::HeAac,
             0 => Codec::Aac,
@@ -278,7 +283,9 @@ impl Sdc {
                 let mode = r.get(2)? as u8;
                 let rate = r.get(3)? as u8;
                 let text = r.get(1)? != 0;
-                self.audio[short] = Some(Audio { stream, coding, sbr, mode, rate, text });
+                r.get(1 + 5 + 1)?; // enhancement flag, coder field, rfa
+                let config = (2..len).map(|_| r.get(8).map(|b| b as u8)).collect::<Option<_>>()?;
+                self.audio[short] = Some(Audio { stream, coding, sbr, mode, rate, text, config });
             }
             12 if len == 5 => {
                 r.get(4)?;
@@ -306,8 +313,9 @@ impl Sdc {
                 ps: false,
                 text: false,
                 stream: short as u8,
+                usac_config: Vec::new(),
             };
-            if let Some(a) = self.audio[short] {
+            if let Some(a) = &self.audio[short] {
                 a.apply(&mut s);
             }
             services.push(s);
@@ -355,6 +363,7 @@ pub fn sdc_bits(st: &Station, data_bytes: usize, info_bits: usize) -> Vec<u8> {
         w.put([8_000, 12_000, 16_000, 24_000].iter().position(|&r| r == core).unwrap_or(1) as u64, 3);
         w.put(s.text as u64, 1);
         w.put(0, 1 + 5 + 1); // enhancement, coder field, rfa
+        w.bytes(&s.usac_config);
         entity(9, w);
     }
     let mut w = BitWriter::default();
@@ -448,4 +457,202 @@ pub fn super_frame_aus(data: &[u8], frames: usize, part_a: usize) -> Option<Vec<
         out.push(au);
     }
     Some(out)
+}
+
+// ---------- xHE-AAC (§5.3.1, §5.3.2) ----------
+
+/// Copies an escapedValue(a, b, c) from `r` to `w` bit for bit; returns its value.
+fn copy_escaped(r: &mut BitReader, w: &mut BitWriter, a: usize, b: usize, c: usize) -> Option<u64> {
+    let mut copy = |n: usize| r.get(n).inspect(|&v| w.put(v, n));
+    let mut v = copy(a)?;
+    if v == (1 << a) - 1 {
+        let add = copy(b)?;
+        v += add;
+        if add == (1 << b) - 1 {
+            v += copy(c)?;
+        }
+    }
+    Some(v)
+}
+
+/// The AudioSpecificConfig (object type 42, USAC) for an xHE-AAC service: its SDC type 9 sampling
+/// rate and audio mode, and the xHEAACStaticConfig() (§5.3.2 Tables 4–8C) rewritten as the
+/// UsacConfig() of ISO/IEC 23003-3, which the DRM form shortens: coreSbrFrameLengthIndex less one in
+/// 2 bits, one SCE or CPE by the audio mode without tw_mdct, MPS212 with bsTempShapeConfig as one bit
+/// and no bsDecorrConfig. `None` if the static config is cut short or the mode is not mono or stereo.
+// shortcut: the loudness extension (UsacConfigExtensionDrm) is dropped; carry it over as a
+// loudnessInfoSet() if loudness normalisation is ever wanted.
+pub fn xhe_asc(rate: u32, stereo: bool, static_config: &[u8]) -> Option<Vec<u8>> {
+    let bits = crate::fec::unpack(static_config);
+    let mut r = BitReader::new(&bits);
+    let mut w = BitWriter::default();
+    // usacSamplingFrequencyIndex (ISO/IEC 23003-3 table of rates; escape 0x1f for another rate).
+    const USAC_RATES: [u32; 28] = [
+        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000, 7_350, 0, 0, 57_600, 51_200,
+        40_000, 38_400, 34_150, 28_800, 25_600, 20_000, 19_200, 17_075, 14_400, 12_800, 9_600,
+    ];
+    w.put(31, 5);
+    w.put(42 - 32, 6); // audioObjectType 42 (USAC), escaped
+    match USAC_RATES[..13].iter().position(|&x| x == rate) {
+        Some(i) => w.put(i as u64, 4),
+        None => {
+            w.put(15, 4);
+            w.put(rate as u64, 24);
+        }
+    }
+    let channels = if stereo { 2 } else { 1 };
+    w.put(channels, 4);
+    // UsacConfig()
+    match USAC_RATES.iter().position(|&x| x == rate) {
+        Some(i) => w.put(i as u64, 5),
+        None => {
+            w.put(31, 5);
+            w.put(rate as u64, 24);
+        }
+    }
+    let core_sbr = r.get(2)? + 1;
+    w.put(core_sbr, 3);
+    w.put(channels, 5);
+    let sbr = core_sbr >= 2;
+    // xHEAACDecoderConfig() → UsacDecoderConfig(): the audio element, then the extension elements.
+    let mut body = BitWriter::default();
+    body.put(stereo as u64, 2); // ID_USAC_SCE 0 or ID_USAC_CPE 1
+    body.put(0, 1); // tw_mdct
+    body.put(r.get(1)?, 1); // noiseFilling
+    if sbr {
+        // SbrConfig(): harmonicSBR, bs_interTes, bs_pvc, start and stop frequency, the two extra flags.
+        let head = r.get(13)?;
+        body.put(head, 13);
+        if head & 2 != 0 {
+            body.put(r.get(5)?, 5);
+        }
+        if head & 1 != 0 {
+            body.put(r.get(6)?, 6);
+        }
+    }
+    if stereo && sbr {
+        let stereo_config = r.get(2)?;
+        body.put(stereo_config, 2);
+        if stereo_config > 0 {
+            body.put(r.get(6)?, 6); // bsFreqRes, bsFixedGainDMX
+            body.put(if r.get(1)? == 1 { 3 } else { 0 }, 2); // bsTempShapeConfig
+            body.put(0, 2); // bsDecorrConfig
+            body.put(r.get(2)?, 2); // bsHighRateMode, bsPhaseCoding
+            let phase = r.get(1)?;
+            body.put(phase, 1);
+            if phase == 1 {
+                body.put(r.get(5)?, 5);
+            }
+            if stereo_config > 1 {
+                body.put(r.get(6)?, 6); // bsResidualBands, bsPseudoLr
+            }
+        }
+    }
+    let mut ext = BitWriter::default();
+    let n_ext = copy_escaped(&mut r, &mut BitWriter::default(), 2, 4, 8).filter(|&n| n < 15)?;
+    for _ in 0..n_ext {
+        ext.put(3, 2); // ID_USAC_EXT
+        let kind = copy_escaped(&mut r, &mut ext, 4, 8, 16)?;
+        let len = copy_escaped(&mut r, &mut ext, 4, 8, 16)?;
+        if r.get(1).inspect(|&v| ext.put(v, 1))? == 1 {
+            copy_escaped(&mut r, &mut ext, 8, 16, 0)?;
+        }
+        ext.put(r.get(1)?, 1); // usacExtElementPayloadFrag
+        // ID_EXT_ELE_FILL and ID_EXT_ELE_AUDIOPREROLL have no config bytes.
+        if kind != 0 && kind != 3 {
+            for _ in 0..len {
+                ext.put(r.get(8)?, 8);
+            }
+        }
+    }
+    w.put(n_ext, 4); // numElements - 1, as escapedValue(4, 8, 16) below 15
+    let mut bits = w.into_bits();
+    bits.extend(body.into_bits());
+    bits.extend(ext.into_bits());
+    bits.push(0); // usacConfigExtensionPresent
+    Some(crate::fec::pack(&bits))
+}
+
+/// The largest xHE-AAC audio frame kept (§5.3.1.3: 6 144 bits per channel, two channels, CRC).
+const XHE_MAX_FRAME: usize = 2 * 768 + 2;
+
+/// xHE-AAC audio super frames (§5.3.1.1–5.3.1.3) → audio frames. Frames run on from one super frame
+/// into the next, so the unfinished one is kept between calls. Ported from SDRangel
+/// `modemdrm/drmaudioframing.cpp` `XHEAACSuperframeParser` (GPL-3.0-or-later), © Jon Beniston, M7RCE.
+#[derive(Default)]
+pub struct XheFramer {
+    pending: Vec<u8>,
+    started: bool,
+}
+
+impl XheFramer {
+    /// One audio super frame; the USAC access units of the audio frames it finishes, `None` for one
+    /// whose CRC fails. `None` for a super frame whose header or directory is bad (the frame in
+    /// progress is dropped).
+    pub fn push(&mut self, sf: &[u8]) -> Option<Vec<Option<Vec<u8>>>> {
+        let out = self.parse(sf);
+        if out.is_none() {
+            *self = Self::default();
+        }
+        out
+    }
+
+    fn parse(&mut self, sf: &[u8]) -> Option<Vec<Option<Vec<u8>>>> {
+        let (&h, &crc) = (sf.first()?, sf.get(1)?);
+        if crc8(&crate::fec::unpack(&[h])) != crc {
+            return None;
+        }
+        let count = (h >> 4) as usize;
+        let dir = sf.len().checked_sub(2 * count).filter(|&d| d >= 2)?;
+        let payload = &sf[2..dir];
+        let mut out = Vec::new();
+        let (mut cursor, mut normal) = (0, false);
+        // The directory lists the borders last first.
+        for d in sf[dir..].as_chunks::<2>().0.iter().rev() {
+            let d = u16::from_be_bytes(*d);
+            if (d & 15) as usize != count {
+                return None;
+            }
+            let border = (d >> 4) as usize;
+            if border >= 0xFFE {
+                // A frame that began in the last 1 or 2 bytes of the previous super frame.
+                if normal {
+                    return None;
+                }
+                if !self.started {
+                    continue;
+                }
+                let keep = if border == 0xFFF { 1 } else { 2 };
+                let next = self.pending.split_off(self.pending.len().checked_sub(keep)?);
+                out.push(self.finish());
+                self.pending = next;
+                continue;
+            }
+            if border >= payload.len() || (normal && border <= cursor) {
+                return None;
+            }
+            if self.started {
+                self.pending.extend_from_slice(&payload[cursor..border]);
+                out.push(self.finish());
+            }
+            self.started = true;
+            (cursor, normal) = (border, true);
+        }
+        if self.started {
+            self.pending.extend_from_slice(&payload[cursor..]);
+            if self.pending.len() > XHE_MAX_FRAME + 2 {
+                return None;
+            }
+        }
+        Some(out)
+    }
+
+    /// The finished frame's access unit if its CRC-16 holds.
+    fn finish(&mut self) -> Option<Vec<u8>> {
+        let mut f = std::mem::take(&mut self.pending);
+        let n = f.len().checked_sub(2).filter(|&n| n <= XHE_MAX_FRAME)?;
+        let crc = u16::from_be_bytes([f[n], f[n + 1]]);
+        f.truncate(n);
+        (crc16(&crate::fec::unpack(&f)) == crc).then_some(f)
+    }
 }

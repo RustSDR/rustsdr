@@ -105,7 +105,7 @@ opt-level = 3
 [profile.dev.package.sdr-ch-drm]
 opt-level = 3
 
-# faad2 (C, built by cc) decodes DAB+ audio live.
+# faad2 and libxaac (C, built by cc) decode DAB+ and DRM audio live.
 [profile.dev.package.sdr-aac]
 opt-level = 3
 

@@ -19,7 +19,7 @@ Denmark has national DAB+ ensembles that cover most of the country. RustSDR's de
 
 ## What you will see in RustSDR
 
-Once RustSDR locks onto an ensemble, it shows the ensemble name and its station list, with each station's name, type (DAB or DAB+) and bit rate. Pick a station to play it in stereo. The "now playing" text the station sends appears under it. When the station marks the artist and title in that text (DL Plus), they show in bold. If the ensemble has a programme guide (SPI), the programme on now and the next one show with their times in UTC. You also see the pictures many stations send with the sound (album art, logos, news), with the picture's name. The status line shows signal quality and how much of the station list has been received.
+Once RustSDR locks onto an ensemble, it shows the ensemble name and its station list, with each station's name, type (DAB or DAB+) and bit rate. Pick a station to play it in stereo. The "now playing" text the station sends appears under it. When the station marks the artist and title in that text (DL Plus), they show in bold. If the ensemble has a programme guide (SPI), the programme on now and the next one show with their times in UTC. You also see the pictures many stations send with the sound (album art, logos, news), with the picture's name. The pictures come with the sound or in a data channel of their own; a picture timed for later shows at that time, by the ensemble's clock. The status line shows signal quality and how much of the station list has been received.
 
 Under **Ensemble data** you see more of what the ensemble sends:
 

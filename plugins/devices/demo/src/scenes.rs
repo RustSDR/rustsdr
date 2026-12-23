@@ -2156,6 +2156,7 @@ fn drm_station() -> IqEmitter {
                     ps: false,
                     text: false,
                     stream: 0,
+                    usac_config: Vec::new(),
                 }],
                 ..Default::default()
             };

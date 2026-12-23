@@ -543,8 +543,8 @@ bitmap-0 format and is round-trip-verified, not yet checked off-air.
 Decode › *DRM (Digital Radio Mondiale, shortwave)* plays DRM30
 digital shortwave/medium-wave broadcasts (robustness modes A–D). It shows the station label, country
 and service list, a live QAM constellation with MER/SNR, and the detected mode. AAC and HE-AAC audio
-decode through the vendored faad2 (as DAB+ does); xHE-AAC/USAC services are detected and shown as
-"not decoded" (faad2 has no USAC). Because DRM is below 30 MHz, a plain RTL-SDR needs its
+decode through the vendored faad2 (as DAB+ does), xHE-AAC (USAC) through the vendored libxaac;
+the browser build has no DRM sound. Because DRM is below 30 MHz, a plain RTL-SDR needs its
 direct-sampling mode (Settings › Device) or an upconverter — the Blog V4 has one built in. The demo
 radio has a station on 3965 kHz. The cell tables and coding follow ETSI ES 201 980 (ported from
 SDRangel's `modemdrm`), and it decodes on-air recordings in modes A, B and C. Hierarchical 64-QAM is

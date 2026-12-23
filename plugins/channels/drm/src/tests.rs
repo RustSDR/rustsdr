@@ -33,6 +33,7 @@ fn demo_station() -> Station {
             ps: false,
             text: false,
             stream: 0,
+            usac_config: Vec::new(),
         }],
         ..Default::default()
     }
@@ -275,15 +276,73 @@ fn ofdm_with_strong_tone() {
     assert_eq!(dec.frames[0][0], streams[0]);
 }
 
-/// xHE-AAC is detected from the SDC and reported, not decoded as noise.
+/// SDC type 9 of FM Gold (an xHE-AAC station in Dream's recordings): 32 kHz stereo with text and
+/// the xHEAACStaticConfig `E3 2E EB 05 20 00` (4:1 SBR, a CPE with MPS212 stereo, a fill element),
+/// and the AudioSpecificConfig it becomes.
 #[test]
-fn xhe_aac_detected_not_decoded() {
-    let mut station = demo_station();
-    station.services[0].codec = Codec::XHeAac;
-    station.services[0].sbr = false;
+fn xhe_aac_config_from_sdc() {
+    let data = [0x10, 0x90, 0xD5, 0x80, 0xE3, 0x2E, 0xEB, 0x05, 0x20, 0x00];
+    let mut bits = vec![0u8; 4];
+    bits.extend(fec::unpack(&data));
+    let crc = fec::crc16(&[vec![0; 4], bits.clone()].concat());
+    bits.extend((0..16).rev().map(|i| ((crc >> i) & 1) as u8));
     let mut sdc = Sdc::default();
-    assert!(sdc.merge(&frame::sdc_bits(&station, 76, 700), 76));
-    assert_eq!(sdc.station(&[None; 4], 1).services[0].codec, Codec::XHeAac);
+    assert!(sdc.merge(&bits, data.len()));
+    let s = &sdc.station(&[None; 4], 1).services[0];
+    assert_eq!((s.codec, s.dac_rate, s.stereo, s.text), (Codec::XHeAac, 32_000, true, true));
+    assert_eq!(s.usac_config, [0xE3, 0x2E, 0xEB, 0x05, 0x20, 0x00]);
+    // AOT 42, 32 kHz, 2 channels; UsacConfig: index 5, coreSbrFrameLengthIndex 4, CPE (tw_mdct 0,
+    // noise filling, the SbrConfig as sent, stereoConfigIndex 1, MPS212 with bsTempShapeConfig 3 and
+    // bsDecorrConfig 0), the fill element, no config extension.
+    let asc = frame::xhe_asc(s.dac_rate, s.stereo, &s.usac_config).expect("an AudioSpecificConfig");
+    assert_eq!(asc, [0xF9, 0x4A, 0x45, 0x82, 0x15, 0x19, 0x77, 0x58, 0x31, 0x60, 0x00]);
+    assert_eq!(frame::xhe_asc(s.dac_rate, s.stereo, &s.usac_config[..2]), None, "cut short");
+    // A rate outside the 4-bit table is sent in full: 9.6 kHz mono, no SBR, no extension elements.
+    let asc = frame::xhe_asc(9_600, false, &[0x00]).unwrap();
+    assert_eq!(asc, [0xF9, 0x5E, 0x00, 0x4B, 0x00, 0x3B, 0x21, 0x00, 0x00]);
+}
+
+fn xhe_frame(au: &[u8]) -> Vec<u8> {
+    [au, &fec::crc16(&fec::unpack(au)).to_be_bytes()].concat()
+}
+
+/// An xHE-AAC super frame: header (border count, reservoir level 3, CRC-8), payload, directory.
+fn xhe_super_frame(payload: &[u8], borders: &[u16]) -> Vec<u8> {
+    let b = borders.len() as u8;
+    let mut v = vec![b << 4 | 3];
+    v.push(fec::crc8(&fec::unpack(&v)));
+    v.extend_from_slice(payload);
+    for &x in borders.iter().rev() {
+        v.extend((x << 4 | b as u16).to_be_bytes());
+    }
+    v
+}
+
+/// Audio frames across super frames, one whose border comes a super frame late (0xFFF), a cold
+/// start, a bad frame CRC and a bad header CRC.
+#[test]
+fn xhe_super_frames_split_into_audio_frames() {
+    let (a, b, c) = (xhe_frame(b"first"), xhe_frame(b"second"), xhe_frame(b"third"));
+    let sf = [
+        xhe_super_frame(&[&a[..], &b[..4]].concat(), &[0, a.len() as u16]),
+        // b ends and c starts on the last byte, whose border only the next super frame carries.
+        xhe_super_frame(&[&b[4..], &c[..1]].concat(), &[]),
+        xhe_super_frame(&c[1..], &[0xFFF]),
+        xhe_super_frame(&a, &[0]),
+    ];
+    let mut f = frame::XheFramer::default();
+    let got: Vec<Option<Vec<u8>>> = sf.iter().flat_map(|s| f.push(s).expect("valid")).collect();
+    assert_eq!(got, [Some(b"first".to_vec()), Some(b"second".to_vec()), Some(b"third".to_vec())]);
+    // Tuning in at the second super frame: b and c have no start, a does.
+    let mut f = frame::XheFramer::default();
+    assert!(sf[1..].iter().all(|s| f.push(s).expect("valid").is_empty()));
+    // A damaged frame is reported as lost; a damaged header drops the super frame.
+    let mut bad = sf[0].clone();
+    bad[4] ^= 1;
+    let mut f = frame::XheFramer::default();
+    assert_eq!(f.push(&bad), Some(vec![None]));
+    bad[0] ^= 0x10;
+    assert_eq!(f.push(&bad), None);
 }
 
 /// The whole plugin, fed IQ at a non-12 kHz rate (as the host hands it): it resamples, decodes and
@@ -319,15 +378,12 @@ fn conformance() {
     sdr_plugin_api::test_rx_channel(&DrmPlugin);
 }
 
-/// A real recording: Dream's on-air samples (SourceForge project "drm", `samples/DRM sample
-/// recordings`) are 48 kHz real audio-IF FLAC with the DRM signal centred on 12 kHz; convert to WAV
-/// first (`ffmpeg -i x.flac x.wav`). A 2-channel 16-bit WAV is taken as I/Q.
-/// `RUSTSDR_DRM_FILE=x.wav [RUSTSDR_DRM_IF=12000] cargo test --release -p sdr-ch-drm real_drm_recording -- --ignored --nocapture`.
-/// `RUSTSDR_DRM_IF` is the signal's centre in Hz; a negative value reads a flipped spectrum.
-#[test]
-#[ignore]
-fn real_drm_recording() {
-    let wav = std::fs::read(std::env::var("RUSTSDR_DRM_FILE").expect("RUSTSDR_DRM_FILE")).unwrap();
+/// Runs a recording through the receiver and prints what it found; returns the receiver and the
+/// audio's RMS. A 2-channel 16-bit WAV is taken as I/Q, a 1-channel one as real audio IF.
+/// `RUSTSDR_DRM_IF` is the signal's centre in Hz (default 12000); a negative value reads a flipped
+/// spectrum.
+fn run_recording(path: &str) -> (Drm, f64) {
+    let wav = std::fs::read(path).unwrap();
     let if_hz: f64 = std::env::var("RUSTSDR_DRM_IF").ok().and_then(|v| v.parse().ok()).unwrap_or(12_000.0);
     let channels = u16::from_le_bytes([wav[22], wav[23]]) as usize;
     let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
@@ -352,7 +408,7 @@ fn real_drm_recording() {
     }
     let s = ch.demod.stats;
     println!(
-        "{:.1} s: mode {:?}, FAC {} blocks, SDC {} blocks, MSC {} multiplex frames, {} AAC frames decoded; offset {:.1} Hz, SNR {:.1} dB, MER {:.1} dB",
+        "{:.1} s: mode {:?}, FAC {} blocks, SDC {} blocks, MSC {} multiplex frames, {} audio frames decoded; offset {:.1} Hz, SNR {:.1} dB, MER {:.1} dB",
         iq.len() as f64 / rate,
         ch.demod.mode(),
         s.fac,
@@ -367,6 +423,31 @@ fn real_drm_recording() {
     if let (Some(f), Some(st)) = (ch.demod.fac, &ch.station) {
         println!("FAC: SO {} MSC mode {} SDC mode {} short interleaving {}; multiplex {:?}", f.so, f.msc_mode, f.sdc_mode, f.short_interleave, st.mux);
     }
-    println!("audio: {} {:?}, RMS {:.3}, peak {:.3}", ch.audio_desc, ch.error, (sum / count.max(1) as f64).sqrt(), peak);
-    assert!(s.fac > 0, "no FAC decoded");
+    let rms = (sum / count.max(1) as f64).sqrt();
+    println!("audio: {} {:?}, RMS {rms:.3}, peak {peak:.3}", ch.audio_desc, ch.error);
+    (ch, rms)
+}
+
+/// A real recording: Dream's on-air samples (SourceForge project "drm", `samples/DRM sample
+/// recordings`) are 48 kHz real audio-IF FLAC with the DRM signal centred on 12 kHz; convert to WAV
+/// first (`ffmpeg -i x.flac x.wav`).
+/// `RUSTSDR_DRM_FILE=x.wav [RUSTSDR_DRM_IF=12000] cargo test --release -p sdr-ch-drm real_drm_recording -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_drm_recording() {
+    let (ch, _) = run_recording(&std::env::var("RUSTSDR_DRM_FILE").expect("RUSTSDR_DRM_FILE"));
+    assert!(ch.demod.stats.fac > 0, "no FAC decoded");
+}
+
+/// The xHE-AAC recording of Dream's samples, `FMGold_xHE_ModeB_9khz` (as WAV), plays through libxaac:
+/// `RUSTSDR_DRM_XHE_FILE=FMGold_xHE_ModeB_9khz.wav cargo test --release -p sdr-ch-drm real_xhe_aac_recording -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_xhe_aac_recording() {
+    let (ch, rms) = run_recording(&std::env::var("RUSTSDR_DRM_XHE_FILE").expect("RUSTSDR_DRM_XHE_FILE"));
+    let st = ch.station.as_ref().expect("station");
+    assert_eq!((st.label.as_str(), st.services[0].codec), ("FM Gold", Codec::XHeAac));
+    assert!(ch.aus > 400, "only {} xHE-AAC frames decoded", ch.aus);
+    assert!(rms > 0.01, "silent");
+    assert_eq!(ch.error, None);
 }

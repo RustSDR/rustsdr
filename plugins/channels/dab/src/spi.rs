@@ -141,7 +141,7 @@ fn bearer_sid(id: &[u8]) -> Option<u32> {
 }
 
 /// A time point (§5.4.5.2): MJD, flags, hours and minutes, seconds in the long form. UTC seconds.
-fn time(t: &[u8]) -> Option<i64> {
+pub(crate) fn time(t: &[u8]) -> Option<i64> {
     let v = u32::from_be_bytes(t.get(..4)?.try_into().ok()?);
     let mjd = ((v >> 14) & 0x1_FFFF) as i64;
     let (h, m) = (((v >> 6) & 31) as i64, (v & 63) as i64);

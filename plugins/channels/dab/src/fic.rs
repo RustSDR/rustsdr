@@ -70,7 +70,8 @@ pub fn announcement_names(flags: u16) -> Vec<&'static str> {
         .collect()
 }
 
-/// User application type of SPI (TS 101 756 table 16).
+/// User application types of the slideshow and SPI (TS 101 756 table 16).
+pub const UA_SLIDESHOW: u16 = 2;
 pub const UA_SPI: u16 = 7;
 
 /// A short name for a user application type (TS 101 756 table 16).
@@ -484,10 +485,11 @@ impl Ensemble {
         }
     }
 
-    /// The packet component carrying user application `ua` for any service: (SId, component).
-    pub fn find_app(&self, ua: u16) -> Option<(u32, PacketComponent)> {
+    /// The packet component carrying user application `ua` for service `sid` (any service if
+    /// `None`): (SId, component).
+    pub fn find_app(&self, ua: u16, want: Option<u32>) -> Option<(u32, PacketComponent)> {
         self.apps.iter().find_map(|(&(sid, scids), apps)| {
-            if !apps.contains(&ua) {
+            if !apps.contains(&ua) || want.is_some_and(|w| w != sid) {
                 return None;
             }
             let scid = match self.globals.get(&(sid, scids)) {
@@ -748,8 +750,10 @@ mod tests {
         for f in [&figs[..], &figs2[..], &figs3[..]] {
             assert!(e.fib(&build::fib(f)));
         }
-        let (sid, pc) = e.find_app(UA_SPI).expect("SPI component");
+        let (sid, pc) = e.find_app(UA_SPI, None).expect("SPI component");
         assert_eq!((sid, pc.subch, pc.address, pc.data_groups), (0xD301, 9, 0x101, true));
+        assert_eq!(e.find_app(UA_SPI, Some(0xD301)).map(|a| a.1), Some(pc), "by its service");
+        assert_eq!(e.find_app(UA_SPI, Some(0xD201)), None, "not another service's");
         assert_eq!(e.time, Some(1_677_328_440));
         assert_eq!(e.announce_support[&0xD201], (0x12, vec![3]));
         assert_eq!(announcement_names(0x12), ["Road traffic", "News"]);

@@ -16,7 +16,11 @@
   - Wikipedia "Digital Radio Mondiale" — cross-check of the robustness-mode and spectrum-occupancy
     tables and the codec history (xHE-AAC replacing CELP/HVXC). Background only.
   - faad2 2.11.4 public API (`neaacdec.h`) — how DRM AAC audio units are handed to a decoder
-    (already in the tree for DAB+, see `docs/specs/dab.md`). No xHE-AAC-specific source read.
+    (already in the tree for DAB+, see `docs/specs/dab.md`).
+  - xHE-AAC: ETSI ES 201 980 V4.3.1 §5.3.1 (audio super frame, audio frame, transport
+    with delayed frame borders) and §5.3.2 (xHEAACStaticConfig, Tables 4–8C); the UsacConfig()
+    syntax as libxaac (Apache-2.0, vendored in `adapters/aac/libxaac`) parses it
+    (`ixheaacd_init_config.c`); the super frame parser follows SDRangel `drmaudioframing.cpp`.
 - **Front end:** DRM30 is below 30 MHz (LF/MW/HF). An RTL-SDR reaches it only through the
   **direct-sampling** setting (Q-branch, or the Blog V4's built-in upconverter) or an external
   upconverter — the same path added for the HF digimodes. See `docs/specs/rtlsdr.md` §direct
@@ -24,15 +28,16 @@
   here** (noted where parameters differ). Receiver works on a 12 kHz (or 48 kHz → ÷4) IQ baseband.
 
 ## Implementation status
-- **Implemented in:** `plugins/channels/drm` (`modes.rs`, `ofdm.rs`, `fec.rs`, `frame.rs`, `lib.rs`); AAC/HE-AAC through `adapters/aac` (faad2). Input from 12 kHz up to 2.4 MS/s, resampled to 12 kHz.
+- **Implemented in:** `plugins/channels/drm` (`modes.rs`, `ofdm.rs`, `fec.rs`, `frame.rs`, `lib.rs`); AAC/HE-AAC through `adapters/aac` (faad2), xHE-AAC through `adapters/aac` (libxaac). Input from 12 kHz up to 2.4 MS/s, resampled to 12 kHz.
 - **Shared code:** the SDC CRC-16 is `crates/sdr-dsp/src/crc.rs`. The rate-1/6 Viterbi stays DRM's own in `fec.rs`; the K = 7 r = 1/2 decoder in `crates/sdr-dsp/src/viterbi.rs` is not used.
-- **Done:** modes A–D with the exact Tu/Tg/Ns of Table 2.1 (§2) and every spectrum occupancy 0–5; the ES 201 980 cell tables (frequency, time and gain references, FAC cell positions, SDC and MSC cells, MSC capacity Tables 41–45); strong steady tones notched before the guard correlation; guard-correlation timing, mode detection and fractional frequency offset, integer offset from the frequency references, frame start from the time references (§2.4); timing and frequency tracking; channel estimate from the gain references (§3.2); the standard 4/16/64-QAM mapping (§3.3); multilevel coding with iterated decoding, Tables 13/14 puncturing, bit interleaving, 400 ms and 2 s cell interleaving, energy dispersal (§4); FAC with CRC-8, SDC entities 0, 1, 9 and 12 with CRC-16, equal and unequal MSC protection (§5); AAC super frame (frame borders, CRC bytes, higher-protected part) → faad2 in DRM mode, text message bytes stripped (§6.1); xHE-AAC detected and shown as "xHE-AAC (not decoded)"; MER/SNR and lock states in `drm_status` (§7).
+- **Done:** modes A–D with the exact Tu/Tg/Ns of Table 2.1 (§2) and every spectrum occupancy 0–5; the ES 201 980 cell tables (frequency, time and gain references, FAC cell positions, SDC and MSC cells, MSC capacity Tables 41–45); strong steady tones notched before the guard correlation; guard-correlation timing, mode detection and fractional frequency offset, integer offset from the frequency references, frame start from the time references (§2.4); timing and frequency tracking; channel estimate from the gain references (§3.2); the standard 4/16/64-QAM mapping (§3.3); multilevel coding with iterated decoding, Tables 13/14 puncturing, bit interleaving, 400 ms and 2 s cell interleaving, energy dispersal (§4); FAC with CRC-8, SDC entities 0, 1, 9 and 12 with CRC-16, equal and unequal MSC protection (§5); AAC super frame (frame borders, CRC bytes, higher-protected part) → faad2 in DRM mode, text message bytes stripped (§6.1); xHE-AAC: the SDC static config rewritten as an AudioSpecificConfig with a UsacConfig (`frame::xhe_asc`), the super frame split into audio frames with their CRC-16, borders running on into the next super frame and delayed borders 0xFFE/0xFFF (`frame::XheFramer`), libxaac decoding (§6.1, §6.2); MER/SNR and lock states in `drm_status` (§7).
 - **Ported code:** the cell tables and coding layouts follow SDRangel `modemdrm` (GPL-3.0-or-later, see THIRD_PARTY.md); the synthetic transmitter uses the same tables, so the round-trip tests check the real layout.
-- **Not implemented:** hierarchical 64-QAM (MSC modes 1 and 2), AFS, CA, reconfiguration, xHE-AAC decoding, CELP/HVXC, text message display, Journaline, mode E.
-- **Tests:** `tests.rs`: `fac_crc8_round_trip`, `sdc_crc16_round_trip`, `super_frame_round_trip`, `viterbi_decodes_punctured_blocks`, `fac_fills_its_cells`, `grid_matches_capacity_tables`, `mlc_round_trip`, `interleaver_is_a_permutation`, `ofdm_sync_mode_b`, `ofdm_all_modes`, `ofdm_with_offset_and_noise`, `ofdm_with_strong_tone`, `xhe_aac_detected_not_decoded`, `plugin_decodes_resampled`, `conformance`; `real_drm_recording` (ignored) runs a recording from `RUSTSDR_DRM_FILE`.
+- **Not implemented:** hierarchical 64-QAM (MSC modes 1 and 2), AFS, CA, reconfiguration, xHE-AAC loudness metadata, CELP/HVXC, text message display, Journaline, mode E.
+- **Tests:** `tests.rs`: `fac_crc8_round_trip`, `sdc_crc16_round_trip`, `super_frame_round_trip`, `viterbi_decodes_punctured_blocks`, `fac_fills_its_cells`, `grid_matches_capacity_tables`, `mlc_round_trip`, `interleaver_is_a_permutation`, `ofdm_sync_mode_b`, `ofdm_all_modes`, `ofdm_with_offset_and_noise`, `ofdm_with_strong_tone`, `xhe_aac_config_from_sdc`, `xhe_super_frames_split_into_audio_frames`, `plugin_decodes_resampled`, `conformance`; `real_drm_recording` (ignored) runs a recording from `RUSTSDR_DRM_FILE`, `real_xhe_aac_recording` (ignored) the FM Gold recording of §8 from `RUSTSDR_DRM_XHE_FILE`; `adapters/aac`: `libxaac_accepts_a_drm_configuration`.
 - **Shared code:** the SDC CRC-16 is `crates/sdr-dsp/src/crc.rs`. The rate-1/6 Viterbi stays DRM's own in `fec.rs`; the K = 7 r = 1/2 decoder in `crates/sdr-dsp/src/viterbi.rs` is not used.
 - **`shortcut:` limits in the code:**
-  - `lib.rs`: xHE-AAC/USAC not decoded (faad2 has no USAC); CELP/HVXC not implemented.
+  - `lib.rs`: CELP/HVXC not implemented.
+  - `frame.rs`: the xHE-AAC loudness extension (UsacConfigExtensionDrm) is dropped from the AudioSpecificConfig.
   - `ofdm.rs`: the channel estimate interpolates linearly in time, then in frequency (no 2-D Wiener filter); hierarchical 64-QAM not decoded.
 
 ---
@@ -302,7 +307,7 @@ the FLAC first). Results:
 | BouquetFlevoNL_ModeB_10kHz_14kbps (39.5 s) | B, 3, 16-QAM, 400 ms | Bouquet Flevo NL | 97 / 32 / 96 | 960 |
 | RNWB_ModeC_10kHz (57.2 s) | C, 3, 16-QAM | RNWB | 141 / 47 / 134 | 670 |
 | ProjectQoSAM_ModeC_10kHz (54.3 s) | C, 3, 16-QAM | Project QoSAM | 134 / 44 / 128 | 640 |
-| FMGold_xHE_ModeB_9khz (64.7 s) | A, 2, 16-QAM | FM Gold (xHE-AAC) | 152 / 51 / 143 | not decoded |
+| FMGold_xHE_ModeB_9khz (64.7 s) | A, 2, 16-QAM | FM Gold (xHE-AAC 32 kHz stereo, 4:1 SBR, MPS212) | 152 / 51 / 143 | 446 xHE-AAC frames (libxaac) |
 | RTLwithSlideshow_ModeB_10kHz (170 s) | B, 3, 64-QAM UEP | RTL DRM + RTL Data | 423 / 140 / 419 | 2697 |
 | DWwithJournaline_ModeB_10kHz (114 s) | B, 3, 64-QAM UEP | DW DRM | 283 / 94 / 278 | 2730 |
 | cvc_bws (434 s) | A, 3 | CVC + DRM Service B | 1062 / 331 / 1038 | 2759 (weak, MER 9 dB) |
@@ -323,9 +328,9 @@ DRM signal was found in either. No mode D recording was tried.
 1. **xHE-AAC decoder** (hardest): faad2 does not cover USAC. Need to pick/port a USAC-capable
    software decoder and wire the DRM audio-super-frame header + SDC type-9 config to it. Error
    concealment paths (FD/TCX vs ACELP) add work. **Highest risk.**
-   Still open: xHE-AAC services are detected from SDC type 9 and shown as "xHE-AAC (not
-   decoded)" (`xhe_aac_detected_not_decoded`, `shortcut:` in `lib.rs`); no USAC decoder is wired in.
-   libxaac (Apache-2.0, C, like faad2) is a candidate.
+   **Resolved:** libxaac (Apache-2.0, C, built like faad2) decodes xHE-AAC; the SDC static config
+   becomes an AudioSpecificConfig and the super frame is parsed per §5.3.1. FM Gold plays from
+   start to end (`real_xhe_aac_recording`). Lost frames are silence, not libxaac's concealment.
 2. **Exact pilot lattices and QAM/puncturing tables** (ES 201 980 §7.5/§7.6/§8.4): transcribed as
    described here but the full per-mode numeric tables must be copied from the standard before
    implementation; this spec gives structure, not every table cell.

@@ -5,8 +5,9 @@
 //! Pipeline: IQ (resampled to 12 kHz) → [`ofdm::Demod`] (guard-correlation sync, reference-cell
 //! frequency and frame sync, pilot channel estimation, multilevel Viterbi decoding) → FAC (channel
 //! params) → SDC (station, labels, audio config) → MSC (service streams) → AAC audio super frame →
-//! AAC/HE-AAC via faad2's DRM mode (`sdr-aac`) → 48 kHz audio. **xHE-AAC/USAC** services are
-//! detected from the SDC and shown as "xHE-AAC (not decoded)".
+//! AAC/HE-AAC via faad2's DRM mode (`sdr-aac`) → 48 kHz audio. **xHE-AAC/USAC**: the SDC's static
+//! configuration becomes an AudioSpecificConfig ([`frame::xhe_asc`]), the xHE-AAC super frames are
+//! split into audio frames ([`frame::XheFramer`]) and libxaac (`sdr-aac`) decodes them.
 //!
 //! HF reception needs the RTL-SDR `direct_sampling` setting (or an upconverter); see the Decode card.
 //!
@@ -15,8 +16,7 @@
 //! - `drm_status` {fac_lock, sdc_lock, audio_lock, mode, so_khz, snr_db, mer_db, freq_offset_hz,
 //!   audio, constellation, error} ~2×/s.
 //!
-//! shortcut: xHE-AAC/USAC decode not implemented — faad2 covers AAC/HE-AAC only; needs a USAC
-//! decoder. Legacy CELP/HVXC speech codecs are not implemented (off-air; spec §9.5).
+//! Legacy CELP/HVXC speech codecs are not implemented (off-air; spec §9.5).
 
 pub mod fec;
 pub mod frame;
@@ -149,6 +149,9 @@ struct Drm {
     station: Option<Station>,
     /// DRM AAC decoder and its (core rate, SBR, stereo, PS).
     aac: Option<(AacConfig, Box<dyn sdr_aac::AacDecoder>)>,
+    /// xHE-AAC decoder and its AudioSpecificConfig, and the audio frames in progress.
+    xhe: Option<(Vec<u8>, Box<dyn sdr_aac::AacDecoder>)>,
+    xhe_frames: frame::XheFramer,
     /// Access units faad2 decoded.
     aus: u32,
     audio: AudioOut,
@@ -175,6 +178,8 @@ impl Drm {
             demod: ofdm::Demod::default(),
             station: None,
             aac: None,
+            xhe: None,
+            xhe_frames: frame::XheFramer::default(),
             aus: 0,
             audio: AudioOut { buffering: true, ..Default::default() },
             audio_desc: String::new(),
@@ -208,9 +213,8 @@ impl Drm {
             for frame in &dec.frames {
                 match svc.codec {
                     _ if !svc.audio => self.audio_desc = "data service (not played)".into(),
-                    // shortcut: xHE-AAC/USAC decode not implemented, needs a USAC decoder (faad2 is
-                    // AAC/HE-AAC only). The stream is detected and shown, never emitted as noise.
-                    Codec::XHeAac | Codec::Other => {
+                    Codec::XHeAac => self.decode_xhe(svc, &frame[i]),
+                    Codec::Other => {
                         self.audio_desc = format!("{} (not decoded)", svc.codec.label());
                         self.aac = None;
                     }
@@ -261,6 +265,56 @@ impl Drm {
                     self.aus += 1;
                 }
                 _ => self.audio.silence(au_s),
+            }
+        }
+    }
+
+    /// Plays one 400 ms xHE-AAC super frame: the audio frames it finishes go to libxaac.
+    fn decode_xhe(&mut self, svc: &frame::Service, stream: &[u8]) {
+        self.audio_desc = format!("xHE-AAC {} {} kHz", if svc.stereo { "stereo" } else { "mono" }, svc.dac_rate / 1000);
+        let Some(asc) = frame::xhe_asc(svc.dac_rate, svc.stereo, &svc.usac_config) else {
+            self.error = Some("xHE-AAC configuration not understood".into());
+            return;
+        };
+        if self.xhe.as_ref().is_none_or(|x| x.0 != asc) {
+            self.xhe_frames = frame::XheFramer::default();
+            match sdr_aac::open_usac(&asc) {
+                Ok(d) => {
+                    self.xhe = Some((asc, d));
+                    self.error = None;
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    self.xhe = None;
+                    return;
+                }
+            }
+        }
+        let audio = if svc.text { &stream[..stream.len().saturating_sub(4)] } else { stream };
+        let Some(frames) = self.xhe_frames.push(audio) else {
+            self.audio.silence(0.4);
+            return;
+        };
+        let frame_s = 0.4 / frames.len().max(1) as f64;
+        for au in frames {
+            let Some((_, dec)) = self.xhe.as_mut() else { return };
+            match au.map(|au| dec.decode(&au)) {
+                Some(Ok(pcm)) => {
+                    let (rate, ch) = (pcm.rate, pcm.channels as usize);
+                    let samples = pcm.samples.to_vec();
+                    if !samples.is_empty() {
+                        self.audio.push(&samples, rate, ch);
+                        self.audio_lock = true;
+                        self.aus += 1;
+                    }
+                }
+                Some(Err(e)) => {
+                    // libxaac is not usable after a fatal error: open it afresh next time.
+                    self.error = Some(e);
+                    self.xhe = None;
+                    self.audio.silence(frame_s);
+                }
+                None => self.audio.silence(frame_s),
             }
         }
     }
@@ -361,6 +415,7 @@ impl RxChannel for Drm {
         if s != self.s {
             self.s = s;
             self.aac = None;
+            self.xhe = None;
             self.audio.fifo.clear();
             self.audio.buffering = true;
         }

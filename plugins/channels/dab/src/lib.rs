@@ -18,9 +18,10 @@
 //!   playing") with its DL Plus tags (type 4 artist, 1 title, …).
 //! - `dab_epg` {sid, now, next}: the playing service's programme now and next ({name, description,
 //!   start, duration}, UTC seconds) from the ensemble's SPI service ([`spi`]), by the ensemble time.
-//! - `dab_slide` {sid, name, mime, data_b64}: a slideshow picture (JPEG or PNG) from MOT ([`mot`]).
+//! - `dab_slide` {sid, name, mime, data_b64}: a slideshow picture (JPEG or PNG) from MOT ([`mot`]),
+//!   from X-PAD or the service's own packet-mode sub-channel, at its TriggerTime by the ensemble time.
 //! - `dab_status` {sync, snr_db, fic_ok_ratio, freq_offset_hz, playing, audio, superframe_sync, error} 2×/s.
-// shortcut: packet-mode data is read for SPI only (no slideshow in its own sub-channel), and no
+// shortcut: packet-mode data is read for SPI and the playing service's slideshow only, and no
 // reconfiguration handling beyond re-reading FIG 0/1.
 
 pub mod dabplus;
@@ -100,6 +101,8 @@ struct Player {
     codec: Codec,
     pad: pad::Pad,
     mot: mot::Mot,
+    /// The service's slideshow in its own packet-mode sub-channel (FIG 0/13 user application 2).
+    slides: Option<(fic::PacketComponent, msc::Decoder, msc::Packets)>,
     audio: String,
 }
 
@@ -210,6 +213,8 @@ struct Dab {
     sent_ens: Value,
     spi: Option<Spi>,
     sent_epg: Value,
+    /// The ensemble time (FIG 0/10) when it last changed, and our time then.
+    clock: Option<(i64, f64)>,
     error: Option<String>,
 }
 
@@ -248,6 +253,7 @@ impl Dab {
             sent_ens: Value::Null,
             spi: None,
             sent_epg: Value::Null,
+            clock: None,
             error: None,
         }
     }
@@ -318,13 +324,39 @@ impl Dab {
             codec,
             pad: pad::Pad::default(),
             mot: mot::Mot::default(),
+            slides: None,
             audio,
         });
     }
 
+    /// Starts reading the playing service's slideshow sub-channel once FIG 0/3, 0/13 (and 0/8) name it.
+    fn select_slides(&mut self) {
+        let Some(p) = &mut self.player else { return };
+        let Some((_, pc)) = self.ens.find_app(fic::UA_SLIDESHOW, Some(p.sid)) else { return };
+        if !pc.data_groups || p.slides.as_ref().is_some_and(|s| s.0 == pc) {
+            return;
+        }
+        let Some(msc) = self.ens.subchannels.get(&pc.subch).and_then(|s| msc::Decoder::new(*s)) else {
+            return;
+        };
+        p.slides = Some((pc, msc, msc::Packets::new(pc.address)));
+    }
+
+    /// UTC seconds by the ensemble's time, counted on from its last change.
+    fn now(&self) -> Option<i64> {
+        self.ens.time?;
+        self.clock.map(|(t, at)| t + (self.t - at) as i64)
+    }
+
     /// One CIF of the MSC through the playing service.
     fn cif(&mut self, soft: &[f32], out: &mut ChannelOutput) {
+        let now = self.now();
         let Some(p) = &mut self.player else { return };
+        if let Some((_, m, packets)) = &mut p.slides
+            && let Some(lf) = m.cif(soft)
+        {
+            p.pad.mot_groups.extend(packets.frame(&lf));
+        }
         let Some(lf) = p.msc.cif(soft) else { return };
         let mut dls = Vec::new();
         match &mut p.codec {
@@ -415,11 +447,11 @@ impl Dab {
                 }
             }
         }
-        let slides: Vec<mot::Slide> = std::mem::take(&mut p.pad.mot_groups)
+        let new: Vec<mot::Slide> = std::mem::take(&mut p.pad.mot_groups)
             .iter()
             .filter_map(|g| p.mot.group(g))
             .collect();
-        for s in slides {
+        for s in p.mot.due(new, now) {
             use base64::Engine;
             out.events.push(PluginEvent {
                 source: 0,
@@ -449,7 +481,7 @@ impl Dab {
 
     /// Starts reading the ensemble's SPI service once FIG 0/3, 0/13 (and 0/8) name it.
     fn select_spi(&mut self) {
-        let Some((_, pc)) = self.ens.find_app(fic::UA_SPI) else { return };
+        let Some((_, pc)) = self.ens.find_app(fic::UA_SPI, None) else { return };
         if self.spi.as_ref().is_some_and(|s| s.pc == pc) || !pc.data_groups {
             return;
         }
@@ -631,7 +663,11 @@ impl RxChannel for Dab {
         for f in std::mem::take(&mut self.frames) {
             self.tii.push(&f.null);
             self.fic(&f.fic);
+            if self.ens.time.is_some_and(|t| self.clock.is_none_or(|c| c.0 != t)) {
+                self.clock = self.ens.time.map(|t| (t, self.t));
+            }
             self.select();
+            self.select_slides();
             self.select_spi();
             for cif in f.msc.as_chunks::<{ ofdm::CIF_BITS }>().0 {
                 self.cif(cif, out);
@@ -644,6 +680,7 @@ impl RxChannel for Dab {
             self.ens = fic::Ensemble::default();
             self.tii = tii::Tii::default();
             self.spi = None;
+            self.clock = None;
             self.sent_ens = Value::Null;
         }
         self.events(out);
