@@ -326,9 +326,7 @@ impl App {
                 let (from, to) = (st.from_mhz * 1e6, st.to_mhz * 1e6);
                 st.found.clear();
                 st.note = "Sweeping…".into();
-                let (run, job) = scan::start(self.ctx.clone(), survey_plan(from.min(to), from.max(to)));
-                st.survey = Some(run);
-                self.rig.engine.run_job(job);
+                self.rig.dec.dvscan.survey = Some(self.start_scan(scan::ScanSpec::Survey(from.min(to), from.max(to))));
             }
             ui.label(
                 RichText::new(&self.rig.dec.dvscan.note)
@@ -391,7 +389,7 @@ impl App {
 
 /// The survey on the shared scan engine: sweeps the band again and again, listens to each narrow
 /// carrier for a moment (beside the centre spike) and names its protocol with `sdr_ch_dmr::identify`.
-fn survey_plan(from: f64, to: f64) -> scan::Plan {
+pub(super) fn survey_plan(from: f64, to: f64) -> scan::Plan {
     use sdr_session::survey;
     let gate = scan::Gate::Signals(Box::new(|rows, _| {
         survey::carriers(rows).into_iter().map(|(hz, peak)| (scan::Channel { label: format!("{:.5} MHz", hz / 1e6), fc: hz, bw: 12.5e3 }, peak as f64)).collect()

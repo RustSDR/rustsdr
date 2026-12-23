@@ -5,9 +5,10 @@
 //! decoder-specific `Look` listen for a while. The radio's frequency is restored and it is handed
 //! back.
 //!
-//! A scan supplies a [`Plan`]; this module runs it as a job the engine steps with the radio (on the
-//! desktop's radio thread, or each frame in the browser) and reports each find over a channel as it
-//! comes, so every scan behaves the same (one copy of the gates and the retune/settle timing).
+//! A scan is named by a [`ScanSpec`], which builds its [`Plan`]; this module runs the plan as a job
+//! the engine steps with the radio (on the desktop's radio thread, or in the browser's radio worker)
+//! and reports each find over a channel as it comes, so every scan behaves the same (one copy of
+//! the gates and the retune/settle timing).
 
 use super::theme;
 use crate::app::App;
@@ -222,6 +223,7 @@ pub(crate) fn decode(plugin: &'static str, taps: impl Fn(&Channel) -> Vec<Tap> +
 }
 
 /// Messages a scan sends its tab.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) enum Msg {
     Note(String),
     Found(Value),
@@ -234,17 +236,109 @@ pub(crate) struct Run {
     pub rx: Receiver<Msg>,
 }
 
-/// A scan and the job that runs it (give it to the engine).
-pub(crate) fn start(ctx: egui::Context, plan: Plan) -> (Run, Box<dyn RadioJob>) {
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = stop.clone();
-    let mut scan = Scan { plan, seg: 0, sweeper: None, todo: None, listen: None, heard: false };
-    let (rx, job) = crate::engine::tool(ctx, |e| Msg::Done(Some(e)), move |dev, budget, send| match scan.poll(dev, budget, &flag, send) {
-        Ok(false) => None,
-        Ok(true) => Some(Msg::Done(None)),
-        Err(e) => Some(Msg::Done(Some(e.to_string()))),
-    });
-    (Run { stop, rx }, job)
+/// Every scan on this engine, by what it needs from the tab: data, so the browser's radio worker
+/// can build the same plan.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum ScanSpec {
+    Dab,
+    Dvbt,
+    /// At the radio's rate (S/s).
+    Cells(f64),
+    Fpv,
+    /// The digital voice survey from, to (Hz).
+    Survey(f64, f64),
+    /// A decoder card's band scan, with each band's plugin settings (by band index).
+    Band(String, Vec<Value>),
+    Fm,
+}
+
+impl ScanSpec {
+    fn plan(self) -> Plan {
+        match self {
+            ScanSpec::Dab => super::dab::scan_plan(),
+            ScanSpec::Dvbt => super::dvbt::scan_plan(),
+            ScanSpec::Cells(rate) => super::cells::scan_plan(rate),
+            ScanSpec::Fpv => super::fpv::fpv_plan(),
+            ScanSpec::Survey(from, to) => super::dvscan::survey_plan(from, to),
+            ScanSpec::Band(id, settings) => band_plan(&id, &settings),
+            ScanSpec::Fm => fm_scan_plan(),
+        }
+    }
+}
+
+impl crate::engine::Spec for ScanSpec {
+    type Msg = Msg;
+    fn wire(self) -> crate::engine::JobSpec {
+        crate::engine::JobSpec::Scan(self)
+    }
+    fn failed(why: String) -> Msg {
+        Msg::Done(Some(why))
+    }
+    fn job(self, ctx: egui::Context, stop: Arc<AtomicBool>) -> (Receiver<Msg>, Box<dyn RadioJob>) {
+        let mut scan = Scan { plan: self.plan(), seg: 0, sweeper: None, todo: None, listen: None, heard: false };
+        crate::engine::tool(ctx, |e| Msg::Done(Some(e)), move |dev, budget, send| match scan.poll(dev, budget, &stop, send) {
+            Ok(false) => None,
+            Ok(true) => Some(Msg::Done(None)),
+            Err(e) => Some(Msg::Done(Some(e.to_string()))),
+        })
+    }
+}
+
+impl App {
+    /// Starts a scan on the radio; set its flag to stop it.
+    pub(crate) fn start_scan(&mut self, spec: ScanSpec) -> Run {
+        let (stop, rx) = self.rig.engine.start(&self.ctx, spec);
+        Run { stop, rx }
+    }
+}
+
+/// A decoder card's band scan: every band of the card, listening on the bands close together at
+/// once; `settings` are each band's plugin settings, by band index. An unknown card scans nothing.
+fn band_plan(id: &str, settings: &[Value]) -> Plan {
+    let Some(&(id, dwell)) = BAND_SCANS.iter().find(|s| s.0 == id) else { return Plan::new(Vec::new(), Gate::Every, 0.0, whole(|_, _, _| None)) };
+    let mut segments = Vec::new();
+    for g in band_groups(id) {
+        let (lo, hi) = g.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.1.hz), a.1.max(b.1.hz)));
+        let label = g.iter().map(|b| b.1.label.as_str()).collect::<Vec<_>>().join(", ");
+        segments.push(Segment::new("", vec![Channel { label, fc: (lo + hi) / 2.0, bw: hi - lo + 50e3 }]));
+    }
+    let groups: Vec<Vec<(usize, String, f64, Value)>> = band_groups(id)
+        .into_iter()
+        .map(|g| g.into_iter().map(|(i, b)| (i, b.label.clone(), b.hz, settings.get(i).cloned().unwrap_or_else(|| json!({})))).collect())
+        .collect();
+    let taps = move |ch: &Channel| {
+        groups
+            .iter()
+            .find(|g| g.iter().any(|b| (b.2 - ch.fc).abs() < ch.bw / 2.0))
+            .map(|g| g.iter().map(|(i, label, hz, s)| Tap { hz: *hz, settings: s.clone(), tag: json!({ "band": i, "label": label }) }).collect())
+            .unwrap_or_default()
+    };
+    let summary: fn(&[PluginEvent]) -> Option<Value> = match id {
+        "pager" => |e| summary(e, "pager"),
+        "acars" => |e| summary(e, "acars"),
+        "ism" => |e| summary(e, "ism"),
+        "zwave" => |e| summary(e, "zwave"),
+        _ => |e| summary(e, "wmbus"),
+    };
+    let mut plan = Plan::new(segments, Gate::Every, dwell, decode(id, taps, summary));
+    plan.beside = true;
+    plan
+}
+
+/// The FM station list: sweeps 87.5–108 MHz, then listens 2 s on each station for its RDS name and
+/// stereo pilot.
+fn fm_scan_plan() -> Plan {
+    let taps = |ch: &Channel| vec![Tap { hz: ch.fc, settings: json!({ "mode": "Wfm", "bandwidth_hz": 200e3 }), tag: json!({}) }];
+    let station: fn(&[PluginEvent]) -> Option<Value> = |events| {
+        let rds = events.iter().rev().find(|e| e.kind == "rds").map(|e| &e.payload);
+        let stereo = events.iter().any(|e| e.kind == "level" && e.payload["stereo"] == true);
+        let mut v = json!({ "ps": rds.and_then(|r| r["ps"].as_str()), "pi": rds.and_then(|r| r["pi"].as_str()), "stereo": stereo });
+        crate::ui::sound::rds_drawable(&mut v);
+        Some(v)
+    };
+    let mut plan = Plan::new(fm_plan(), Gate::Carrier(10.0), 2.0, decode("radio", taps, station));
+    plan.beside = true;
+    plan
 }
 
 /// The levels (dB) of the sweep bins within 45 % of `bw` around `fc`.
@@ -535,48 +629,21 @@ impl App {
         }
     }
 
-    fn run_scan(&mut self, key: &'static str, plan: Plan) {
+    fn run_scan(&mut self, key: &'static str, spec: ScanSpec) {
         self.claim_radio(key);
-        let (run, job) = start(self.ctx.clone(), plan);
+        let run = self.start_scan(spec);
         let st = self.rig.dec.scans.entry(key).or_default();
         st.found.clear();
         st.note = "Starting…".into();
         st.run = Some(run);
-        self.rig.engine.run_job(job);
     }
 
     /// A decoder card's band scan: every band of the card, listening on the bands close together at once.
     fn band_scan(&mut self, id: &'static str) {
-        let dwell = BAND_SCANS.iter().find(|s| s.0 == id).map_or(10.0, |s| s.1);
-        let mut segments = Vec::new();
-        for g in band_groups(id) {
-            let (lo, hi) = g.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.1.hz), a.1.max(b.1.hz)));
-            let label = g.iter().map(|b| b.1.label.as_str()).collect::<Vec<_>>().join(", ");
-            segments.push(Segment::new("", vec![Channel { label, fc: (lo + hi) / 2.0, bw: hi - lo + 50e3 }]));
-        }
-        let groups: Vec<Vec<(usize, String, f64, Value)>> = band_groups(id)
-            .into_iter()
-            .map(|g| g.into_iter().map(|(i, b)| (i, b.label.clone(), b.hz, self.scan_settings(id, b))).collect())
-            .collect();
-        let taps = move |ch: &Channel| {
-            groups
-                .iter()
-                .find(|g| g.iter().any(|b| (b.2 - ch.fc).abs() < ch.bw / 2.0))
-                .map(|g| g.iter().map(|(i, label, hz, s)| Tap { hz: *hz, settings: s.clone(), tag: json!({ "band": i, "label": label }) }).collect())
-                .unwrap_or_default()
-        };
-        let summary: fn(&[PluginEvent]) -> Option<Value> = match id {
-            "pager" => |e| summary(e, "pager"),
-            "acars" => |e| summary(e, "acars"),
-            "ism" => |e| summary(e, "ism"),
-            "zwave" => |e| summary(e, "zwave"),
-            _ => |e| summary(e, "wmbus"),
-        };
-        let mut plan = Plan::new(segments, Gate::Every, dwell, decode(id, taps, summary));
-        plan.beside = true;
+        let settings = super::decoders::def(id).map(|d| (0..d.bands().len()).map(|i| self.scan_settings(id, d.band(i))).collect()).unwrap_or_default();
         // Room for a group of channels beside the centre spike.
         self.scan_rate(1e6);
-        self.run_scan(id, plan);
+        self.run_scan(id, ScanSpec::Band(id.into(), settings));
     }
 
     /// The plugin settings for a band, as the decoder gets them when started there.
@@ -597,21 +664,10 @@ impl App {
         s
     }
 
-    /// Lists the FM broadcast stations: sweeps 87.5–108 MHz, then listens 2 s on each station for its
-    /// RDS name and stereo pilot.
+    /// Lists the FM broadcast stations ([`fm_scan_plan`]).
     fn fm_scan(&mut self) {
-        let taps = |ch: &Channel| vec![Tap { hz: ch.fc, settings: json!({ "mode": "Wfm", "bandwidth_hz": 200e3 }), tag: json!({}) }];
-        let station: fn(&[PluginEvent]) -> Option<Value> = |events| {
-            let rds = events.iter().rev().find(|e| e.kind == "rds").map(|e| &e.payload);
-            let stereo = events.iter().any(|e| e.kind == "level" && e.payload["stereo"] == true);
-            let mut v = json!({ "ps": rds.and_then(|r| r["ps"].as_str()), "pi": rds.and_then(|r| r["pi"].as_str()), "stereo": stereo });
-            crate::ui::sound::rds_drawable(&mut v);
-            Some(v)
-        };
-        let mut plan = Plan::new(fm_plan(), Gate::Carrier(10.0), 2.0, decode("radio", taps, station));
-        plan.beside = true;
         self.scan_rate(1e6);
-        self.run_scan("fm", plan);
+        self.run_scan("fm", ScanSpec::Fm);
     }
 
     /// Every frame (and for tabs in the background): band scan progress and finds.
@@ -695,6 +751,23 @@ impl App {
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    /// Every scan's spec builds its plan (in the worker too), and its finds cross whole.
+    #[test]
+    fn every_scan_spec_builds_its_plan() {
+        let segments = |s: ScanSpec| s.plan().segments.len();
+        assert_eq!(segments(ScanSpec::Dvbt), 2);
+        assert_eq!(segments(ScanSpec::Fm), 1);
+        assert_eq!(segments(ScanSpec::Survey(446e6, 446.2e6)), 1);
+        assert!(segments(ScanSpec::Cells(3.84e6)) > segments(ScanSpec::Cells(2.4e6)), "n78 needs 3.84 MS/s");
+        assert_eq!(segments(ScanSpec::Fpv), sdr_session::fpv::RANGES.len());
+        assert_eq!(segments(ScanSpec::Dab), 1);
+        assert_eq!(segments(ScanSpec::Band("pager".into(), Vec::new())), band_groups("pager").len());
+        assert_eq!(segments(ScanSpec::Band("nope".into(), Vec::new())), 0, "an unknown card scans nothing");
+        assert!(ScanSpec::Band("pager".into(), Vec::new()).plan().beside);
+        crate::engine::assert_crosses(&Msg::Found(json!({ "freq_hz": 466.075e6, "power_db": -40.0 })));
+        crate::engine::assert_crosses(&Msg::Done(None));
+    }
 
     fn row(start_hz: f64, step_hz: f64, values: Vec<f32>) -> Row {
         Row { start_hz, step_hz, values, samples: 1, started: SystemTime::now(), ended: SystemTime::now() }

@@ -5,7 +5,7 @@ use crate::classify::Hint;
 use crate::sweep::Row;
 
 /// A signal seen in one or more sweeps.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Signal {
     /// Lowest and highest frequency covered (bin edges), Hz.
     pub lo_hz: f64,

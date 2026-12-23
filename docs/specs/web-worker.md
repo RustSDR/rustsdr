@@ -1,12 +1,12 @@
 # Design: DSP in a Web Worker (browser build)
 
 ## Status
-Steps 1 to 3 are built, behind `?worker` in the page's address; without it the browser still steps the
-engine in the page's frame loop. `EngineHandle` (`crates/sdr-app/src/engine.rs`) picks one at start;
-the page side and the worker loop are in `engine/web.rs`, the messages in `engine/wire.rs`, and the
-worker binary is `src/bin/sdr-worker.rs` (Trunk: `data-type="worker" data-loader-shim` in `index.html`).
-Steps 4 and 5 are not built: in the worker, a radio job is dropped with a message, and *Connect a USB
-radio…* says to open the page without `?worker`.
+Built, and the default: the browser runs the engine in a worker unless the page is opened with
+`?noworker` (or the worker does not start), when it steps the engine in the page's frame loop as
+before. `EngineHandle` (`crates/sdr-app/src/engine.rs`) picks one at start; the page side and the
+worker loop are in `engine/web.rs`, the messages in `engine/wire.rs`, and the worker binary is
+`src/bin/sdr-worker.rs` (Trunk: `data-type="worker" data-loader-shim` in `index.html`, a classic
+worker that loads the module with `importScripts`).
 
 ## Why
 In the browser the session, the decoders and every radio job run on the UI thread, between frames.
@@ -37,7 +37,10 @@ The worker posts at most one batch per 5 ms step.
 | `Speakers`: the page has a sound output | `Iq { to, hz, rate, iq }` for an IQ tap, a channel's IQ, or the history |
 | `Sub(kind, on)`: IQ tap by name, channel IQ, recorder, per-receiver recorder, history | `Recorder(mix)`, `Channels(...)` |
 | `Play { samples, end }`, `PlayStop`: the page pulls the player ahead and sends its sound | |
-| `File { name, bytes }`, `FileGone`: files the user opened, sent before a device list or open | |
+| `File { name, bytes }`, `FileGone`: files the user opened, sent before a device list or open | `Job { id, msgs, done }`: a tool's messages, JSON |
+| `Job(id, JobSpec)`, `StopJob(id)`, `Live(id, ranges)`: radio jobs | `Usb(Result<DeviceInfo, String>)`: the USB radio is listed, or why not |
+| `Usb { vid, pid, serial }`: open the radio the page was granted | `Mixed { id, iq, rate, meas }`: a marked box, mixed down and measured |
+| `Mix { id, iq, off_hz, rate, bw }`: mix a marked box | |
 
 Sound goes worker, page, the `cpal` ring: `cpal`'s WebAudio output lives on the page, so a
 `MessagePort` straight to an `AudioWorklet` would mean replacing it; the page's `onmessage` runs
@@ -50,24 +53,35 @@ unread batches; after that it drops spectra (counted in the status bar), as the 
   subscription whose samples come back as messages; the page side calls the same closure on arrival.
   About 30 call sites use them. The page keeps each closure and calls it as its data arrives; the
   call sites did not change. `set_tap` (channel audio) is desktop-only and has no message.
-- `run_job` takes a `Box<dyn RadioJob>`. Every job is now a `RadioJob` (no tool borrows the radio from
-  a thread any more), so each tool needs a serialisable `JobSpec` and serialisable messages; the job
-  itself is built inside the worker from the spec. Detector closures (the band scan's `Detect`) become
-  a named detector in the spec.
-- WebUSB: `requestDevice` needs a user gesture on the page, so the page keeps the chooser; the worker
-  then opens the same radio with `navigator.usb.getDevices()` (WebUSB is exposed to dedicated workers
-  in Chromium; to be checked on each supported browser before relying on it).
+- Done (step 4): every tool that borrows the radio has a `Spec` (`engine.rs`): data the worker builds
+  the same job from, and the tool's message type, which derives serde. `EngineHandle::start(spec)`
+  returns the tab's stop flag and receiver either way; the desktop builds the job on the spot as
+  before. `JobSpec` lists them: the room sweep, the monitor (with its watch list, which the page
+  keeps up to date with `Live`), the FM calibration and the shared scan engine's `ScanSpec` (DAB,
+  DVB-T, cells, FPV, the digital voice survey, the decoders' band scans with each band's settings,
+  the FM station list); each scan module has a plan function the spec calls, so the detector
+  closures are built inside the worker. The page sends `StopJob` when a tab sets its stop flag.
+  A message the page cannot read stops its job and tells the tab. The assistants' jobs and rtl_tcp
+  sharing are desktop only, so they keep handing the engine a `RadioJob`.
+- Done (step 5): WebUSB. `requestDevice` needs a user gesture on the page, so the page keeps the
+  chooser; the worker then finds the same radio with `navigator.usb.getDevices()`
+  (`sdr_usb::granted`, by vendor, product and serial number) and starts its driver there.
+- Marking: the mix and measurement of a marked box (`engine::mix`) run on a thread on the desktop and
+  in the worker in the browser (the box's IQ goes there as a block).
 
 ## Order of work
 1. Done: worker binary and message loop for `Command`, `Event` and spectra, behind `?worker`; the
    inline engine stays the default.
 2. Done: audio, through the page to the `cpal` ring (see Messages).
 3. Done: subscriptions for IQ taps, recorders, player, history; files the user opened.
-4. `JobSpec` for the radio jobs.
-5. WebUSB in the worker; then the worker becomes the default and the inline engine goes.
+4. Done: `JobSpec` for the radio jobs.
+5. Done: WebUSB in the worker; the worker is the default. The inline engine stays behind `?noworker`
+   for browsers that cannot run the worker.
 
 ## Open questions
 - How much a step costs to copy across: events are small, but a wide spectrum every 20 ms and raw IQ
   taps are not; measure before choosing JSON, `postcard` or raw buffers per message.
 - Whether Firefox and Safari, which have no WebUSB, still gain enough (demo radio, files) to keep the
   worker on there.
+- A marked box is mixed on the worker's thread, so the radio pauses for up to ~0.3 s for the longest
+  box; a second worker for such one-off work would avoid it.

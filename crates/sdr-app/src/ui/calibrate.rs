@@ -57,7 +57,8 @@ struct Auto {
     done: f32,
 }
 
-enum AutoMsg {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) enum AutoMsg {
     Done(f32),
     /// (median ppm, its uncertainty, stations) or why not.
     Result(Result<(f64, f64, usize), String>),
@@ -222,6 +223,23 @@ fn fm_job(stop: std::sync::Arc<std::sync::atomic::AtomicBool>, ctx: egui::Contex
     })
 }
 
+/// The automatic measurement on FM stations, as the engine (or the browser's radio worker) builds it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FmSpec;
+
+impl crate::engine::Spec for FmSpec {
+    type Msg = AutoMsg;
+    fn wire(self) -> crate::engine::JobSpec {
+        crate::engine::JobSpec::Calibrate(self)
+    }
+    fn failed(why: String) -> AutoMsg {
+        AutoMsg::Result(Err(why))
+    }
+    fn job(self, ctx: egui::Context, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> (std::sync::mpsc::Receiver<AutoMsg>, Box<dyn crate::engine::RadioJob>) {
+        fm_job(stop, ctx)
+    }
+}
+
 /// The median, or None for an empty list.
 fn median(v: &mut [f64]) -> Option<f64> {
     v.sort_by(f64::total_cmp);
@@ -302,9 +320,7 @@ impl App {
     /// Measure against every FM station, stepping across 88–108 MHz on the borrowed radio.
     fn start_auto(&mut self) {
         self.claim_radio("calibrate");
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (rx, job) = fm_job(stop.clone(), self.ctx.clone());
-        self.rig.engine.run_job(job);
+        let (stop, rx) = self.rig.engine.start(&self.ctx, FmSpec);
         self.rig.calibrate.result = None;
         self.rig.calibrate.job = Some(Auto { stop, rx, done: 0.0 });
     }
@@ -575,6 +591,14 @@ impl Calibrate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The automatic measurement's messages reach the page from the browser's radio worker whole.
+    #[test]
+    fn calibration_messages_cross_from_the_worker() {
+        crate::engine::assert_crosses(&AutoMsg::Done(0.25));
+        crate::engine::assert_crosses(&AutoMsg::Result(Ok((1.5, 0.25, 7))));
+        crate::engine::assert_crosses(&AutoMsg::Result(Err("Stopped.".into())));
+    }
 
     #[test]
     fn centroid_finds_a_carrier_between_bins() {

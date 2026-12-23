@@ -3,7 +3,9 @@
 //! IQ, file bytes) is lifted out of the JSON into its own block, which the browser transfers
 //! without copying. The head keeps an empty array in its place, and decoding puts it back.
 
-use sdr_core::{Command, Event};
+use super::JobSpec;
+use sdr_core::{Command, DeviceInfo, Event};
+use serde_json::Value;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Page to worker.
@@ -24,6 +26,16 @@ pub enum ToWorker {
     /// A file the user opened, so the worker can play it as a radio.
     File { name: String, bytes: Vec<u8> },
     FileGone(String),
+    /// Start a tool on the radio; its messages come back as [`FromWorker::Job`] with this id.
+    Job(u64, JobSpec),
+    /// Stop that tool.
+    StopJob(u64),
+    /// The tool's live list (the watch ranges) changed.
+    Live(u64, Vec<(f64, f64)>),
+    /// Open the USB radio the page was granted (the page keeps the chooser, which needs a click).
+    Usb { vid: u16, pid: u16, serial: Option<String> },
+    /// Mix a marked box down to its signal (`super::mix`), IQ as interleaved I, Q.
+    Mix { id: u64, iq: Vec<f32>, off_hz: f64, rate: f64, bw: f64 },
 }
 
 /// What the page can subscribe to; the data comes back as [`FromWorker`] messages.
@@ -69,6 +81,13 @@ pub enum FromWorker {
     Iq { to: IqTo, hz: f64, rate: f64, iq: Vec<f32> },
     Recorder(Vec<f32>),
     Channels(Vec<Chan>),
+    /// A tool's messages (each its tab's own message type, as JSON); `done` once the job is gone.
+    // shortcut: JSON, so a monitor's IQ snippets (up to 256 k samples each) cross as text; lift them into blocks if that shows.
+    Job { id: u64, msgs: Vec<Value>, done: bool },
+    /// The USB radio is open and listed, or why not.
+    Usb(Result<DeviceInfo, String>),
+    /// A mixed box: its narrow IQ (interleaved I, Q), rate and measurement.
+    Mixed { id: u64, iq: Vec<f32>, rate: f64, meas: Value },
 }
 
 /// A batch of messages as it crosses `postMessage`.
@@ -94,6 +113,7 @@ impl Bulk for ToWorker {
         match self {
             ToWorker::Play { samples, .. } => vec![Slot::F32(samples)],
             ToWorker::File { bytes, .. } => vec![Slot::U8(bytes)],
+            ToWorker::Mix { iq, .. } => vec![Slot::F32(iq)],
             _ => Vec::new(),
         }
     }
@@ -109,8 +129,9 @@ impl Bulk for FromWorker {
                     _ => None,
                 })
                 .collect(),
-            FromWorker::Speakers(s) | FromWorker::Recorder(s) | FromWorker::Iq { iq: s, .. } => vec![Slot::F32(s)],
+            FromWorker::Speakers(s) | FromWorker::Recorder(s) | FromWorker::Iq { iq: s, .. } | FromWorker::Mixed { iq: s, .. } => vec![Slot::F32(s)],
             FromWorker::Channels(chs) => chs.iter_mut().map(|c| Slot::F32(&mut c.samples)).collect(),
+            FromWorker::Job { .. } | FromWorker::Usb(_) => Vec::new(),
         }
     }
 }
@@ -147,6 +168,7 @@ pub fn decode<T: Bulk>(w: Wire) -> Result<Vec<T>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn samples_travel_as_blocks_and_come_back() {
@@ -165,6 +187,50 @@ mod tests {
 
         let to = vec![ToWorker::Cmd(Command::SetRunning(true)), ToWorker::File { name: "a.wav".into(), bytes: vec![1, 2, 3] }, ToWorker::Sub(Sub::Iq("udp".into()), true)];
         assert_eq!(decode::<ToWorker>(encode(to.clone())), Ok(to));
+    }
+
+    #[test]
+    fn radio_jobs_usb_and_marked_boxes_cross() {
+        use crate::ui::scan::ScanSpec;
+        let monitor: crate::ui::activity::MonitorSpec = serde_json::from_value(serde_json::json!({
+            "range": [118e6, 137e6], "links": true, "dwell_s": 0.2, "snip": false, "heat": [[118e6, 119e6]], "watch": [[118e6, 137e6]]
+        }))
+        .unwrap();
+        let mut to = vec![
+            ToWorker::Job(1, JobSpec::Sweep(crate::ui::sweep::SweepSpec)),
+            ToWorker::Job(2, JobSpec::Monitor(monitor)),
+            ToWorker::Job(3, JobSpec::Calibrate(crate::ui::calibrate::FmSpec)),
+            ToWorker::StopJob(2),
+            ToWorker::Live(2, vec![(118e6, 120e6)]),
+            ToWorker::Usb { vid: 0x0bda, pid: 0x2838, serial: Some("00000001".into()) },
+            ToWorker::Usb { vid: 0x1d50, pid: 0x6089, serial: None },
+            ToWorker::Mix { id: 4, iq: vec![0.5, -0.5, 0.25, 0.0], off_hz: 25e3, rate: 2.4e6, bw: 12.5e3 },
+        ];
+        let scans = [ScanSpec::Dab, ScanSpec::Dvbt, ScanSpec::Cells(3.84e6), ScanSpec::Fpv, ScanSpec::Survey(446e6, 446.2e6), ScanSpec::Band("pager".into(), vec![json!({ "preset": "pocsag" })]), ScanSpec::Fm];
+        to.extend(scans.into_iter().enumerate().map(|(i, s)| ToWorker::Job(10 + i as u64, JobSpec::Scan(s))));
+        let w = encode(to.clone());
+        assert_eq!(w.blocks, vec![[0.5f32, -0.5, 0.25, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()], "the box's IQ is a block");
+        assert_eq!(decode::<ToWorker>(w), Ok(to));
+
+        let info = DeviceInfo { driver: "rtlsdr".into(), id: "00000001".into(), label: "RTL-SDR".into() };
+        let from = vec![
+            FromWorker::Job { id: 1, msgs: vec![json!({ "Done": null }), json!({ "Note": "Sweeping…" })], done: true },
+            FromWorker::Usb(Ok(info)),
+            FromWorker::Usb(Err("no radio".into())),
+            FromWorker::Mixed { id: 4, iq: vec![1.0, 2.0], rate: 48e3, meas: json!({ "snr_db": 20.0 }) },
+        ];
+        let w = encode(from.clone());
+        assert_eq!(w.blocks.len(), 1, "the mixed IQ is a block");
+        assert_eq!(decode::<FromWorker>(w), Ok(from));
+    }
+
+    #[test]
+    fn a_monitor_spec_carries_its_watch_list() {
+        let m: crate::ui::activity::MonitorSpec = serde_json::from_value(json!({ "range": [1e6, 2e6], "links": false, "dwell_s": 0.1, "snip": true, "heat": [], "watch": [[1.1e6, 1.2e6]] })).unwrap();
+        let live = crate::engine::Spec::live(&m).unwrap();
+        assert_eq!(*live.lock().unwrap(), vec![(1.1e6, 1.2e6)]);
+        assert_eq!(serde_json::to_value(&m).unwrap()["watch"], json!([[1.1e6, 1.2e6]]));
+        assert!(serde_json::from_value::<crate::ui::activity::MonitorSpec>(json!({ "range": [1e6, 2e6] })).is_err(), "a spec missing its fields");
     }
 
     #[test]

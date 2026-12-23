@@ -128,7 +128,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ## 4. Devices and remote
 
 - [ ] Remote listening: Opus audio (browsers would decode it with WebCodecs, which needs HTTPS: `--tls`). Pure-Rust Opus encoders exist (rusty-opus, opus-pure, opus-rs: BSD-3-Clause; oxideav-opus: MIT) but are new single-maintainer crates; pick one only after a review of its code. UDP audio in stereo and audio over TCP (SDR++, gqrx); one output device per VFO (SDR++).
-- [ ] Browser build: the radio worker (`?worker`, design in `docs/specs/web-worker.md`) still lacks the radio jobs (a `JobSpec` per tool) and WebUSB radios; then it becomes the default. AI analysis via fetch().
+- [ ] Browser build: AI analysis via fetch().
 - [ ] MCP: trunk following; drone/radar/DF need hardware.
 - [ ] Network inputs: a SpyServer client (no public protocol description found: only its author's header without a licence, copied into other clients); the SDR++ Server's own source settings (its UI draw lists) and zstd-compressed samples; a KiwiSDR password and its frequency offset; KiwiSDR in the browser over its WebSocket; a UDP transport for nodes; raw IQ streams and the sound card as IQ in the browser.
 - [ ] IQ out (SDRangel, SDR++): a remote sink with FEC, WebSocket IQ; IQ over UDP in the browser; recording a receiver while its IQ goes out (one IQ tap per receiver today).
@@ -173,10 +173,10 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (164 in code)
+### Debt: `shortcut:` comments (161 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 24, many `[U]` vendor layouts to check against real captures.
-- [ ] `crates/sdr-app` (UI): 24.
+- [ ] `crates/sdr-app` (UI): 21.
 - [ ] `plugins/channels/tetra`: 6 (ETSI clauses still to confirm).
 - [ ] `crates/sdr-session`: 10.
 - [ ] `plugins/channels/gnss`: 6.
@@ -184,10 +184,6 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `crates/sdr-server` 4, `crates/sdr-dsp` 3, `crates/js8` 4, `crates/sdr-remoteid` 1, other crates 7.
 - [ ] `plugins/channels/packets` 5, `dvbt` 3, `atv` 4, `cellscan` 3, `dab` 6, other channel plugins 15.
 - [ ] Device plugins 10 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`, `rawiq`); adapters 9 (`rig` 3, `licences` 1, …).
-
-The ones users will notice most:
-- [ ] Marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`); a thread on the desktop, and the Web Worker (§ 4) in the browser.
-- [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread unless opened with `?worker` (`sdr-app/src/engine.rs`).
 
 ## 9. Open questions
 

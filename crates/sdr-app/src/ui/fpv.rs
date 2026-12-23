@@ -134,9 +134,7 @@ impl App {
                     let st = &mut self.rig.dec.fpv;
                     st.found.clear();
                     st.note = "Sweeping…".into();
-                    let (run, job) = scan::start(self.ctx.clone(), fpv_plan());
-                    st.scan = Some(run);
-                    self.rig.engine.run_job(job);
+                    self.rig.dec.fpv.scan = Some(self.start_scan(scan::ScanSpec::Fpv));
                 }
                 ui.label(RichText::new(&self.rig.dec.fpv.note).small().color(theme::TEXT_DIM));
             });
@@ -204,7 +202,7 @@ impl App {
 
 /// The FPV scan on the shared engine: sweep each range, look at each signal a megahertz or more
 /// wide near a channel for one snippet, and name it analog or digital.
-fn fpv_plan() -> scan::Plan {
+pub(super) fn fpv_plan() -> scan::Plan {
     use sdr_session::fpv;
     let segments = fpv::RANGES.iter().map(|&(from, to)| scan::Segment::span(format!("Sweeping {:.2}–{:.2} GHz…", from / 1e9, to / 1e9), from, to)).collect();
     let gate = scan::Gate::Signals(Box::new(|rows, _| {

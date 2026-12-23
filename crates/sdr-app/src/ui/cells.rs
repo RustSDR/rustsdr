@@ -124,30 +124,11 @@ impl App {
         if rate != self.rig.rate {
             self.rig.engine.send(sdr_core::Command::SetSampleRate { hz: rate });
         }
-        let detect = scan::whole(|iq, rate, ch| {
-            let tech = match ch.label.split(' ').next()? {
-                "LTE" => "lte",
-                "UMTS" => "umts",
-                _ if ch.bw > 5e6 => "nr30",
-                _ => "nr15",
-            };
-            let mut cell = sdr_ch_cellscan::detect(tech, iq, rate, ch.fc)?;
-            // shortcut: an LTE hit counts only with a CRC-checked MIB, which also proves this raster point is the carrier centre (a PSS can correlate a few points off); weak cells without a MIB are dropped, list them by PSS/SSS alone if that matters.
-            if tech == "lte" && cell["n_rb"].is_null() {
-                return None;
-            }
-            if tech.starts_with("nr") {
-                cell["band"] = ch.label.split(' ').nth(1).into();
-            }
-            Some(cell)
-        });
-        // 25 ms of NR or UMTS, 35 ms for an LTE SIB1.
-        let (run, job) = scan::start(self.ctx.clone(), scan::Plan::new(plan(rate), scan::Gate::FlatTop, 0.035, detect));
+        let run = self.start_scan(scan::ScanSpec::Cells(rate));
         let st = &mut self.rig.dec.cells;
         st.found.clear();
         st.note = "Sweeping…".into();
         st.scan = Some(run);
-        self.rig.engine.run_job(job);
     }
 
     fn cells_stop_scan(&mut self) {
@@ -162,6 +143,30 @@ impl Cells {
     pub(super) fn scan_stop(&self) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
         self.scan.as_ref().map(|r| &r.stop)
     }
+}
+
+/// The cell scan on the shared engine at the radio's `rate`: each flat-topped carrier of the plan
+/// listened to for its cell.
+pub(super) fn scan_plan(rate: f64) -> scan::Plan {
+    let detect = scan::whole(|iq, rate, ch| {
+        let tech = match ch.label.split(' ').next()? {
+            "LTE" => "lte",
+            "UMTS" => "umts",
+            _ if ch.bw > 5e6 => "nr30",
+            _ => "nr15",
+        };
+        let mut cell = sdr_ch_cellscan::detect(tech, iq, rate, ch.fc)?;
+        // shortcut: an LTE hit counts only with a CRC-checked MIB, which also proves this raster point is the carrier centre (a PSS can correlate a few points off); weak cells without a MIB are dropped, list them by PSS/SSS alone if that matters.
+        if tech == "lte" && cell["n_rb"].is_null() {
+            return None;
+        }
+        if tech.starts_with("nr") {
+            cell["band"] = ch.label.split(' ').nth(1).into();
+        }
+        Some(cell)
+    });
+    // 25 ms of NR or UMTS, 35 ms for an LTE SIB1.
+    scan::Plan::new(plan(rate), scan::Gate::FlatTop, 0.035, detect)
 }
 
 #[cfg(test)]

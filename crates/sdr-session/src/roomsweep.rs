@@ -64,7 +64,7 @@ fn suspect() -> &'static [Span] {
 }
 
 /// A signal seen in one or more passes of a sweep.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Seen {
     pub lo_hz: f64,
     pub hi_hz: f64,
@@ -91,7 +91,7 @@ impl Seen {
 }
 
 /// One band's part of a [`Found`] after a sweep of it: its signals, passes and the bins it swept.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BandUpdate {
     band: usize,
     signals: Vec<Seen>,

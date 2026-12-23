@@ -972,8 +972,9 @@ lists, DSD+ files, satellites.json) open a file you pick. Left out there: Sweep 
 watching, your own band list, and licence and signal-database names for what a sweep found. Identify's signal database, Radar and Transcript
 are desktop only.
 
-The radio in a background worker: open the page with `?worker` (for example `http://localhost:8080/?worker`) and the
-demo radio or a file you opened runs in a Web Worker, so the page only draws the screen and a slow frame no longer
-makes the sound drop. Spectrum, waterfall, receivers and decoders, sound, ⏺ Record and the last minute for marking a
-signal work there. Not yet: WebUSB radios and the tools that take the radio over (sweeps, scans, monitors, calibration);
-they say so and need the page without `?worker`.
+The radio runs in a background worker (a Web Worker), so the page only draws the screen and a slow frame no longer
+makes the sound drop. Everything runs there: the demo radio, files you opened and USB radios (you pick the radio on
+the page, the worker opens it), receivers and decoders, sound, ⏺ Record, the last minute for marking a signal, and the
+tools that take the radio over (sweeps, scans, monitors, calibration). Measuring a marked box is mixed there too, so
+the page does not freeze. A browser that cannot run the worker falls back to the page; to force that, open the page
+with `?noworker` (for example `http://localhost:8080/?noworker`).

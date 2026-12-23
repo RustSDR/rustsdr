@@ -1548,23 +1548,29 @@ impl App {
         }
     }
 
-    /// Browser: the WebUSB chooser for the radios with a driver, then the driver's start-up over WebUSB.
+    /// Browser: the WebUSB chooser for the radios with a driver (on the page: it needs the click),
+    /// then the driver's start-up over WebUSB, in the radio worker if the engine runs in one.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn connect_usb(&mut self, ctx: &egui::Context) {
-        if self.rig.engine.in_worker() {
-            return self.toast("USB radios do not run in the radio worker yet: open the page without ?worker to use one.", true);
-        }
         let (usb, ctx) = (self.usb.clone(), ctx.clone());
+        let worker = self.rig.engine.usb_opener();
         wasm_bindgen_futures::spawn_local(async move {
-            let ids: Vec<(u16, u16)> = sdr_dev_rtlsdr::IDS.iter().chain(sdr_dev_hackrf::IDS).copied().collect();
-            let r = match sdr_usb::request(&ids).await {
-                Ok(None) => return,
-                Ok(Some(d)) if sdr_dev_hackrf::IDS.contains(&(d.vendor_id(), d.product_id())) => sdr_dev_hackrf::connect(d).await,
-                Ok(Some(d)) => sdr_dev_rtlsdr::connect(d).await,
-                Err(e) => Err(e),
+            let done = move |r| {
+                *usb.lock().unwrap() = Some(r);
+                ctx.request_repaint();
             };
-            *usb.lock().unwrap() = Some(r);
-            ctx.request_repaint();
+            let ids: Vec<(u16, u16)> = sdr_dev_rtlsdr::IDS.iter().chain(sdr_dev_hackrf::IDS).copied().collect();
+            let d = match sdr_usb::request(&ids).await {
+                Ok(Some(d)) => d,
+                Ok(None) => return,
+                Err(e) => return done(Err(e)),
+            };
+            let r = match worker {
+                Some(open) => return open(&d, Box::new(done)),
+                None if sdr_dev_hackrf::IDS.contains(&(d.vendor_id(), d.product_id())) => sdr_dev_hackrf::connect(d).await,
+                None => sdr_dev_rtlsdr::connect(d).await,
+            };
+            done(r);
         });
     }
 

@@ -1,7 +1,6 @@
 //! Drives the session in real time and mixes channel audio into the output ring.
-//! Native: runs on its own thread. Web: in a Web Worker when the page is opened with `?worker`,
-//! else stepped from the UI frame loop.
-// shortcut: the worker has no radio jobs and no WebUSB radios yet, so the frame loop stays the default (docs/specs/web-worker.md).
+//! Native: runs on its own thread. Web: in a Web Worker, or stepped from the UI frame loop when
+//! the page is opened with `?noworker` (or no worker starts).
 
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -40,6 +39,114 @@ pub(crate) use sdr_session::RadioJob;
 /// Each engine step lets a job read this much signal: a radio whose reads wait blocks that long
 /// at most, and the demo radio (which never waits) gives no more than this per step.
 const JOB_STEP_S: f64 = 0.1;
+
+/// Every tool a tab starts on the radio, as data, so the browser's radio worker can build its job
+/// too (docs/specs/web-worker.md). The desktop builds the job on the spot.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // only the worker builds from the wire
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum JobSpec {
+    Sweep(crate::ui::sweep::SweepSpec),
+    Monitor(crate::ui::activity::MonitorSpec),
+    Calibrate(crate::ui::calibrate::FmSpec),
+    Scan(crate::ui::scan::ScanSpec),
+}
+
+/// A tool that borrows the radio, described by data; [`EngineHandle::start`] runs it.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // the desktop only calls `job`
+pub(crate) trait Spec: Sized {
+    /// What the job tells its tab.
+    type Msg: serde::Serialize + serde::de::DeserializeOwned + Send + 'static;
+    fn wire(self) -> JobSpec;
+    /// The message a tab gets when its job cannot go on.
+    fn failed(why: String) -> Self::Msg;
+    /// The job, which ends once `stop` is set.
+    fn job(self, ctx: eframe::egui::Context, stop: Arc<AtomicBool>) -> (std::sync::mpsc::Receiver<Self::Msg>, Box<dyn RadioJob>);
+    /// A list the job reads as it runs, which the page keeps up to date in the worker.
+    fn live(&self) -> Option<crate::ui::watch::Ranges> {
+        None
+    }
+}
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+/// Serde for a list shared with a running job: its contents now, and a new list when read back.
+pub(crate) mod shared {
+    use crate::ui::watch::Ranges;
+    pub(crate) fn serialize<S: serde::Serializer>(r: &Ranges, s: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&*r.lock().unwrap(), s)
+    }
+    pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Ranges, D::Error> {
+        <Vec<(f64, f64)> as serde::Deserialize>::deserialize(d).map(|v| Ranges::new(v.into()))
+    }
+}
+
+/// A marked box mixed down to its signal: the narrow IQ, its rate and the analyser's measurement.
+pub(crate) struct Mixed {
+    pub iq: Vec<sdr_core::Complex32>,
+    pub rate: f64,
+    pub meas: serde_json::Value,
+}
+
+/// Mixes the signal `off_hz` from the centre of `iq` (at `rate`) down and measures it, `bw` wide.
+pub(crate) fn mix(mut iq: Vec<sdr_core::Complex32>, off_hz: f64, rate: f64, bw: f64) -> Mixed {
+    let factor = ((rate / (2.5 * bw.max(1_000.0))).floor() as usize).max(1);
+    sdr_dsp::Nco::new(off_hz, rate).mix(&mut iq);
+    let mut narrow = Vec::with_capacity(iq.len() / factor + 1);
+    sdr_dsp::Decimator::new(factor).process(&iq, &mut narrow);
+    let nrate = rate / factor as f64;
+    let meas = serde_json::to_value(sdr_ch_analyser::measure(&narrow, nrate, bw.max(5_000.0))).unwrap_or_default();
+    Mixed { iq: narrow, rate: nrate, meas }
+}
+
+/// Sends a tool's message as the worker does and checks the page reads back the same.
+#[cfg(test)]
+pub(crate) fn assert_crosses<M: serde::Serialize + serde::de::DeserializeOwned>(m: &M) {
+    let sent = serde_json::to_value(m).unwrap();
+    let w = wire::encode(vec![wire::FromWorker::Job { id: 1, msgs: vec![sent.clone()], done: true }]);
+    let Ok(Some(wire::FromWorker::Job { mut msgs, .. })) = wire::decode::<wire::FromWorker>(w).map(|mut v| v.pop()) else { panic!("no job message") };
+    let back: M = serde_json::from_value(msgs.remove(0)).unwrap();
+    assert_eq!(serde_json::to_value(&back).unwrap(), sent);
+}
+
+impl EngineHandle {
+    /// Starts a tool on the radio: here (the desktop's DSP thread, or the page's frame loop with
+    /// `?noworker`), or in the browser's radio worker. Set the flag to stop it; its messages come
+    /// on the receiver, the last one when it ends.
+    pub(crate) fn start<S: Spec>(&mut self, ctx: &eframe::egui::Context, spec: S) -> (Arc<AtomicBool>, std::sync::mpsc::Receiver<S::Msg>) {
+        let stop = Arc::new(AtomicBool::new(false));
+        #[cfg(target_arch = "wasm32")]
+        if let Web::Worker(r) = &mut self.web {
+            return (stop.clone(), r.start(spec, stop));
+        }
+        let (rx, job) = spec.job(ctx.clone(), stop.clone());
+        self.run_job(job);
+        (stop, rx)
+    }
+
+    /// [`mix`] off the UI thread: on its own thread on the desktop, in the radio worker in the
+    /// browser (with `?noworker`, on the page). `ctx` is woken when it is done.
+    pub(crate) fn mix(&mut self, ctx: &eframe::egui::Context, iq: Vec<sdr_core::Complex32>, off_hz: f64, rate: f64, bw: f64) -> std::sync::mpsc::Receiver<Mixed> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        #[cfg(target_arch = "wasm32")]
+        match &mut self.web {
+            Web::Worker(r) => r.mix(iq, off_hz, rate, bw, tx),
+            Web::Inline(..) => {
+                _ = tx.send(mix(iq, off_hz, rate, bw));
+                ctx.request_repaint();
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                _ = tx.send(mix(iq, off_hz, rate, bw));
+                ctx.request_repaint();
+            });
+        }
+        rx
+    }
+}
 
 /// What the UI holds: same API on native (thread) and web (inline).
 pub struct EngineHandle {
@@ -393,7 +500,7 @@ impl Loans {
 
 #[cfg(target_arch = "wasm32")]
 impl EngineHandle {
-    /// In a worker when the page asks for it and one starts; else in the frame loop.
+    /// In a worker unless the page asks for none or one does not start; else in the frame loop.
     pub fn new_web(files: sdr_dev_file::FileDevices, repaint: impl Fn() + Send + 'static) -> Self {
         let web = match web::wanted().then(|| web::Remote::new(files.clone(), repaint)) {
             Some(Ok(r)) => Web::Worker(r),
@@ -407,9 +514,13 @@ impl EngineHandle {
         Self { web, master: Master::new(1f32.to_bits().into()) }
     }
 
-    /// Whether the engine runs in a Web Worker (no radio jobs or WebUSB radios there yet).
-    pub fn in_worker(&self) -> bool {
-        matches!(self.web, Web::Worker(_))
+    /// With the engine in a worker: opens a USB radio the page was granted there (from the
+    /// chooser's task, so it is not tied to the handle).
+    pub(crate) fn usb_opener(&self) -> Option<impl FnOnce(&sdr_usb::UsbDevice, web::UsbDone) + 'static> {
+        match &self.web {
+            Web::Worker(r) => Some(r.usb_opener()),
+            Web::Inline(..) => None,
+        }
     }
 
     pub fn send(&mut self, cmd: Command) {
@@ -425,14 +536,10 @@ impl EngineHandle {
     }
 
     /// Lends the radio to `job` (after the job before it, if one has it) and steps it each frame.
-    pub(crate) fn run_job(&mut self, job: Box<dyn RadioJob>) {
-        match &mut self.web {
-            Web::Inline(e, l) => l.lend(e, job),
-            // shortcut: jobs need a serialisable plan to run in the worker (spec step 4); dropped, the tab hears it stopped.
-            Web::Worker(r) => {
-                drop(job);
-                r.note("Tools that take the radio over (scans, sweeps, monitors) do not run in the radio worker yet: open the page without ?worker for them.");
-            }
+    /// A worker builds its own jobs from a [`Spec`] ([`EngineHandle::start`]).
+    fn run_job(&mut self, job: Box<dyn RadioJob>) {
+        if let Web::Inline(e, l) = &mut self.web {
+            l.lend(e, job);
         }
     }
 

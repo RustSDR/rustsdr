@@ -133,7 +133,8 @@ const LIMITS: [&str; 5] = [
     "Names come from the frequency and the shape of a signal: a hint, not proof.",
 ];
 
-enum Msg {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) enum Msg {
     /// What the sweep found so far, the step it is on, and how far it is (0..1).
     /// What one band's sweep changed (the job keeps the whole result).
     Found(Box<BandUpdate>, String, f32),
@@ -459,6 +460,24 @@ impl Drop for Job {
     }
 }
 
+/// The room sweep, as the engine (or the browser's radio worker) builds it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SweepSpec;
+
+impl crate::engine::Spec for SweepSpec {
+    type Msg = Msg;
+    fn wire(self) -> crate::engine::JobSpec {
+        crate::engine::JobSpec::Sweep(self)
+    }
+    fn failed(why: String) -> Msg {
+        Msg::Done(Some(why))
+    }
+    fn job(self, ctx: egui::Context, stop: Arc<AtomicBool>) -> (Receiver<Msg>, Box<dyn RadioJob>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (rx, Box::new(Job::new(stop, tx, ctx)))
+    }
+}
+
 impl App {
     /// Points the places folder somewhere else (for UI tests, so they never write the user's files).
     #[doc(hidden)]
@@ -510,9 +529,7 @@ impl App {
         }
         self.claim_radio("sweep");
         self.stop_monitors();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.rig.engine.run_job(Box::new(Job::new(stop.clone(), tx, self.ctx.clone())));
+        let (stop, rx) = self.rig.engine.start(&self.ctx, SweepSpec);
         // Off in tests: no Bluetooth permission prompt there.
         #[cfg(not(target_arch = "wasm32"))]
         if !self.rig.sweep.no_bluetooth && self.audio_enabled && self.drones.bt.is_none() {
@@ -1692,6 +1709,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{level, occupied_hz, Monitor, MonitorCatalogue, HEARD_DB};
+
+    /// The room sweep's band updates reach the page from the browser's radio worker whole.
+    #[test]
+    fn a_room_sweep_update_crosses_from_the_worker() {
+        let now = std::time::SystemTime::now();
+        let rows = [sdr_session::sweep::Row { start_hz: 433.8e6, step_hz: 10e3, values: (0..40).map(|i| if i == 12 { -30.0 } else { -90.0 }).collect(), samples: 1, started: now, ended: now }];
+        let mut found = sdr_session::roomsweep::Found::default();
+        found.add(0, &rows);
+        let update = found.update(0, &rows);
+        crate::engine::assert_crosses(&super::Msg::Found(Box::new(update), "Pass 1 of 20".into(), 0.1));
+        crate::engine::assert_crosses(&super::Msg::Skipped("Band: out of range".into()));
+    }
 
     #[test]
     fn default_is_the_european_tetra_uplink() {

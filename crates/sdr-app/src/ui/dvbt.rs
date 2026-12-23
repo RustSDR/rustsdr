@@ -251,30 +251,12 @@ impl App {
 
     fn dvbt_scan(&mut self) {
         self.claim_radio("dvbt");
-        // VHF band III (channels 5–12) and UHF 21–48, each swept as its own segment so a radio that
-        // cannot reach VHF skips just that band.
-        let band = |first: u32, last: u32, note: &str| {
-            let channels: Vec<scan::Channel> = (first..=last)
-                .filter_map(|ch| ofdm::channel_hz(ch).map(|(fc, bw)| scan::Channel { label: format!("channel {ch}"), fc, bw }))
-                .collect();
-            scan::Segment::new(note, channels)
-        };
-        let plan = vec![band(5, 12, "Sweeping channels 5–12…"), band(21, 48, "Sweeping channels 21–48…")];
-        let detect = scan::whole(|iq, rate, ch| {
-            let f = sdr_ch_dvbt::find(iq, rate, ch.bw);
-            let mut e = f.event(ch.fc);
-            if f.kind == sdr_ch_dvbt::finder::Kind::None {
-                e["kind"] = "none".into();
-            }
-            Some(e) // list every flat channel, even an empty one
-        });
         self.dvbt_rate();
-        let (run, job) = scan::start(self.ctx.clone(), scan::Plan::new(plan, scan::Gate::FlatTop, sdr_ch_dvbt::BLOCK_S + 0.02, detect));
+        let run = self.start_scan(scan::ScanSpec::Dvbt);
         let st = &mut self.rig.dec.dvbt;
         st.found.clear();
         st.note = "Sweeping…".into();
         st.scan = Some(run);
-        self.rig.engine.run_job(job);
     }
 
     fn dvbt_stop_scan(&mut self) {
@@ -289,4 +271,25 @@ impl Dvbt {
     pub(super) fn scan_stop(&self) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
         self.scan.as_ref().map(|r| &r.stop)
     }
+}
+
+/// The DVB-T scan on the shared engine: VHF band III (channels 5–12) and UHF 21–48, each swept as
+/// its own segment so a radio that cannot reach VHF skips just that band.
+pub(super) fn scan_plan() -> scan::Plan {
+    let band = |first: u32, last: u32, note: &str| {
+        let channels: Vec<scan::Channel> = (first..=last)
+            .filter_map(|ch| ofdm::channel_hz(ch).map(|(fc, bw)| scan::Channel { label: format!("channel {ch}"), fc, bw }))
+            .collect();
+        scan::Segment::new(note, channels)
+    };
+    let plan = vec![band(5, 12, "Sweeping channels 5–12…"), band(21, 48, "Sweeping channels 21–48…")];
+    let detect = scan::whole(|iq, rate, ch| {
+        let f = sdr_ch_dvbt::find(iq, rate, ch.bw);
+        let mut e = f.event(ch.fc);
+        if f.kind == sdr_ch_dvbt::finder::Kind::None {
+            e["kind"] = "none".into();
+        }
+        Some(e) // list every flat channel, even an empty one
+    });
+    scan::Plan::new(plan, scan::Gate::FlatTop, sdr_ch_dvbt::BLOCK_S + 0.02, detect)
 }

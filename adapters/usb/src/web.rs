@@ -31,6 +31,26 @@ pub async fn request(ids: &[(u16, u16)]) -> Result<Option<UsbDevice>, String> {
     }
 }
 
+/// A device the page was granted, found again in a dedicated worker (where WebUSB has no chooser):
+/// one with these ids and serial number, one not yet open first (the driver knows an open one).
+pub async fn granted(vid: u16, pid: u16, serial: Option<&str>) -> Result<UsbDevice, String> {
+    let scope: web_sys::WorkerGlobalScope = web_sys::js_sys::global().dyn_into().map_err(|_| "not in a worker")?;
+    let usb = scope.navigator().usb();
+    if usb.is_undefined() {
+        return Err("This browser has no WebUSB in workers: open the page with ?noworker to use a USB radio".into());
+    }
+    let list = JsFuture::from(usb.get_devices()).await.map_err(|e| format!("WebUSB: {}", js_message(&e)))?;
+    let mut same: Vec<UsbDevice> = web_sys::js_sys::Array::from(&list)
+        .iter()
+        .map(|d| d.unchecked_into::<UsbDevice>())
+        .filter(|d| d.vendor_id() == vid && d.product_id() == pid && d.serial_number().filter(|s| !s.is_empty()).as_deref() == serial)
+        .collect();
+    same.sort_by_key(UsbDevice::opened);
+    same.into_iter()
+        .next()
+        .ok_or_else(|| "The radio worker cannot see the USB radio you picked: unplug it, plug it in again and connect it once more".into())
+}
+
 fn js_name(e: &web_sys::wasm_bindgen::JsValue) -> String {
     e.dyn_ref::<web_sys::js_sys::Error>().and_then(|e| e.name().as_string()).unwrap_or_default()
 }

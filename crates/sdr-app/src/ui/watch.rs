@@ -102,6 +102,7 @@ impl Heat {
 }
 
 /// One sweep's measurements, made on the sweep thread.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Sweep {
     t: f64,
     heat: Vec<Measured>,

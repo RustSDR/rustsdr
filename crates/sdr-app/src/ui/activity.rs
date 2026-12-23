@@ -39,7 +39,8 @@ fn log_ended(log: &mut Vec<Signal>, ended: impl IntoIterator<Item = Signal>) {
     log.drain(..log.len().saturating_sub(LOG_MAX));
 }
 
-enum Msg {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) enum Msg {
     /// Since the last update: signals that ended, those going on, and each bin's highest level.
     Update {
         ended: Vec<Signal>,
@@ -85,6 +86,7 @@ fn new_hunter() -> Hunter {
 }
 
 /// A short IQ recording taken at a new signal's centre, at the radio's rate.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snippet {
     t: f64,
     hz: f64,
@@ -388,6 +390,44 @@ impl Drop for Job {
     }
 }
 
+/// The monitor's sweep, as the engine (or the browser's radio worker) builds it: the range, the
+/// drone-links mode and its dwell, IQ snippets, the heatmap's columns and the watch list.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct MonitorSpec {
+    range: (f64, f64),
+    links: bool,
+    dwell_s: f64,
+    snip: bool,
+    heat: Vec<(f64, f64)>,
+    #[serde(with = "crate::engine::shared")]
+    watch: Ranges,
+}
+
+impl PartialEq for MonitorSpec {
+    fn eq(&self, o: &Self) -> bool {
+        let list = |r: &Ranges| r.lock().unwrap().clone();
+        (self.range, self.links, self.dwell_s, self.snip, &self.heat) == (o.range, o.links, o.dwell_s, o.snip, &o.heat) && list(&self.watch) == list(&o.watch)
+    }
+}
+
+impl crate::engine::Spec for MonitorSpec {
+    type Msg = Msg;
+    fn wire(self) -> crate::engine::JobSpec {
+        crate::engine::JobSpec::Monitor(self)
+    }
+    fn failed(why: String) -> Msg {
+        Msg::Done(Some(why))
+    }
+    fn job(self, ctx: egui::Context, stop: Arc<AtomicBool>) -> (Receiver<Msg>, Box<dyn RadioJob>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = self;
+        (rx, Box::new(Job { range: s.range, links: s.links, dwell_s: s.dwell_s, snip: s.snip, heat: s.heat, watch: s.watch, stop, tx, ctx, run: None, done: false }))
+    }
+    fn live(&self) -> Option<Ranges> {
+        Some(self.watch.clone())
+    }
+}
+
 /// "12:34:56" UTC.
 fn clock(t: f64) -> String {
     let s = t as i64;
@@ -490,10 +530,8 @@ impl App {
         let heat = a.heat.cols().to_vec();
         self.watch_sync();
         let watch = self.watch.ranges.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let job = Job { range: (from, to), links: links.0, dwell_s: links.1, snip: links.2, heat, watch, stop: stop.clone(), tx, ctx: self.ctx.clone(), run: None, done: false };
-        self.rig.engine.run_job(Box::new(job));
+        let spec = MonitorSpec { range: (from, to), links: links.0, dwell_s: links.1, snip: links.2, heat, watch };
+        let (stop, rx) = self.rig.engine.start(&self.ctx, spec);
         let a = &mut self.rig.activity;
         (a.run, a.error, a.active) = (Some((stop, rx)), None, Vec::new());
         a.strip.clear();
@@ -1186,5 +1224,20 @@ mod tests {
         let rising: Vec<bool> = ch.iter().map(|h| h.rising).collect();
         assert_eq!(rising, [true, false, false]); // sorted by channel: 433.92, 446, 868.3 MHz
         assert_eq!(ch[0].first_s, 99.0);
+    }
+
+    /// The monitor's updates reach the page from the browser's radio worker whole.
+    #[test]
+    fn a_monitor_update_crosses_from_the_worker() {
+        let hint = sdr_session::classify::Hint { label: sdr_session::classify::Label::Lora, confidence: 0.8, dwell: Some(sdr_session::classify::Dwell { packets_per_s: 50.0, hops_per_s: 0.0, channels: 1 }) };
+        let signal = Signal { lo_hz: 868.1e6, hi_hz: 868.3e6, peak_db: -42.5, start_s: 10.0, last_s: 11.0, hint: Some(hint) };
+        let rows = [sdr_session::sweep::Row { start_hz: 868e6, step_hz: 1e3, values: vec![-90.0, -40.0], samples: 1, started: std::time::SystemTime::now(), ended: std::time::SystemTime::now() }];
+        let watch = Ranges::default();
+        watch.lock().unwrap().push((868e6, 868.002e6));
+        let sweep = measure_sweep(&rows, &[-90.0], 11.0, &[(868e6, 868.002e6)], &watch);
+        let snippet = Snippet { t: 11.0, hz: 868.2e6, rate: 2.4e6, iq: vec![sdr_core::Complex32::new(0.5, -0.25)] };
+        let m = Msg::Update { ended: vec![signal.clone()], active: vec![signal], levels: vec![-90.0, -40.0], sweeps: vec![sweep], live: Vec::new(), sweep_s: 0.5, snippets: vec![snippet] };
+        crate::engine::assert_crosses(&m);
+        crate::engine::assert_crosses(&Msg::Done(Some("No radio is open.".into())));
     }
 }

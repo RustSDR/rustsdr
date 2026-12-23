@@ -18,7 +18,7 @@ use rustfft::FftPlanner;
 use sdr_core::{Complex32, Device, Result};
 use std::f64::consts::{PI, TAU};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Label {
     Fhss,
     Lora,
@@ -42,7 +42,7 @@ impl Label {
 }
 
 /// A label and how sure the classifier is, 0..1.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Hint {
     pub label: Label,
     pub confidence: f32,
@@ -64,7 +64,7 @@ impl Hint {
 }
 
 /// What a dwell of 100–500 ms on one signal shows (bursts inside the radio's span around it).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Dwell {
     /// Bursts per second.
     pub packets_per_s: f64,

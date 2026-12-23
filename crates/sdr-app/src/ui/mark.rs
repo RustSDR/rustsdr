@@ -25,6 +25,8 @@ pub(crate) struct RigMark {
     /// The receiver to put on a recording opened from a box, once its sample rate is known.
     pub(crate) first_vfo: Option<(f64, RadioSettings)>,
     marked: Option<Marked>,
+    /// A box being mixed down off the UI thread, and the result to come.
+    mixing: Option<(Marked, std::sync::mpsc::Receiver<crate::engine::Mixed>)>,
     /// Whether the engine is filling `history` (off unless Settings or the one-radio radar ask).
     kept: bool,
 }
@@ -32,7 +34,7 @@ pub(crate) struct RigMark {
 impl RigMark {
     pub(crate) fn new(_engine: &mut EngineHandle) -> Self {
         let history = Arc::new(Mutex::new(IqHistory::new(KEEP_S, KEEP_BYTES)));
-        Self { history, first_vfo: None, marked: None, kept: false }
+        Self { history, first_vfo: None, marked: None, mixing: None, kept: false }
     }
 }
 
@@ -45,6 +47,7 @@ impl App {
     /// Each frame: keep the last minute of radio only while Settings asks for it or the one-radio
     /// radar reads it. Off by default: it packs every block of samples on the radio's thread.
     pub(crate) fn mark_sync(&mut self) {
+        self.mark_measured();
         #[cfg(not(target_arch = "wasm32"))]
         let radar = self.radar.uses_history;
         #[cfg(target_arch = "wasm32")]
@@ -145,20 +148,30 @@ impl App {
         }
     }
 
-    /// Measures the box (like the analyser channel does live) and shows it in What is this signal?.
-    // shortcut: mixes and filters on the UI thread (up to ~0.3 s for the longest box); move to a thread if it stutters.
+    /// Measures the box (like the analyser channel does live) off the UI thread (up to ~0.3 s for
+    /// the longest box); [`App::mark_measured`] shows it in What is this signal?.
     fn mark_analyse(&mut self) {
-        let Some(m) = self.rig.mark.marked.take() else { return };
-        let (centre, bw, rate) = (m.centre(), m.width(), m.slice.rate);
-        let factor = ((rate / (2.5 * bw.max(1_000.0))).floor() as usize).max(1);
-        let mut iq = m.slice.iq;
-        sdr_dsp::Nco::new(centre - m.slice.centre_hz, rate).mix(&mut iq);
-        let mut narrow = Vec::with_capacity(iq.len() / factor + 1);
-        sdr_dsp::Decimator::new(factor).process(&iq, &mut narrow);
-        let nrate = rate / factor as f64;
-        let meas = serde_json::to_value(sdr_ch_analyser::measure(&narrow, nrate, bw.max(5_000.0))).unwrap_or_default();
+        let Some(mut m) = self.rig.mark.marked.take() else { return };
+        let iq = std::mem::take(&mut m.slice.iq);
+        let rx = self.rig.engine.mix(&self.ctx, iq, m.centre() - m.slice.centre_hz, m.slice.rate, m.width());
+        self.rig.mark.mixing = Some((m, rx));
+    }
+
+    /// Each frame: a mixed box goes to What is this signal?.
+    fn mark_measured(&mut self) {
+        let Some((m, rx)) = &self.rig.mark.mixing else { return };
+        let crate::engine::Mixed { iq: narrow, rate: nrate, meas } = match rx.try_recv() {
+            Ok(mixed) => mixed,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.rig.mark.mixing = None; // the radio worker went away
+                return;
+            }
+        };
+        let (centre, bw, rate, at) = (m.centre(), m.width(), m.slice.rate, m.slice.centre_hz);
+        self.rig.mark.mixing = None;
         // The receiver follows, so what is saved or heard next is this signal.
-        if m.slice.centre_hz == self.rig.center_hz
+        if at == self.rig.center_hz
             && let Some(c) = self.selected_channel()
         {
             let (id, mut s) = (c.id, c.settings.clone());
