@@ -122,11 +122,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
 
 ### Signal workbench (what URH, inspectrum and SigDigger have; receive side only)
-- [ ] Recording viewer: open a recording of any size (memory-mapped), its whole spectrogram with zoom and pan, FFT size and colour range, a time scale, and SigMF annotations drawn on it.
-- [ ] In the viewer, a channel dragged over a signal gives its amplitude, frequency, phase and I/Q traces and a slicer; cursors spanning N symbols give the period and symbol rate and copy the symbol values.
-- [ ] Export from the viewer: the selected time span as raw IQ, the filtered channel, or the demodulated trace.
 - [ ] Workbench demodulation on the IQ itself: PSK, the slicing and noise levels, 4 levels per symbol (the workbench now works on the 433/868 MHz front end's pulse trains: NRZ/PWM/PPM, bit length, tolerance, pause).
-- [ ] Capture on a level trigger: record a time window of one channel each time a burst starts, for the viewer and the burst table.
 - Not planned: URH's generator, fuzzer, simulator and send, and signal editing meant for transmitting (receive-only).
 
 ### Flowgraph (design and order in docs/specs/flowgraph.md)

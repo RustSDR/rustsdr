@@ -1,6 +1,6 @@
 [package]
 name = "sdr-dev-file"
-description = "IQ file playback device: WAV (SDR++/SDRangel style), SigMF, and raw cu8/cs8/cs16/cs32/cf32/cf64 or real-only samples (rtl_sdr, hackrf_transfer, gqrx)."
+description = "IQ file playback device: WAV (SDR++/SDRangel style), SigMF, and raw cu8/cs8/cs16/cs32/cf32/cf64 or real-only samples (rtl_sdr, hackrf_transfer, gqrx); the recording viewer's logic."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,5 +10,6 @@ license.workspace = true
 [dependencies]
 sdr-core.workspace = true
 sdr-plugin-api.workspace = true
+sdr-dsp.workspace = true
 hound = "3"
 serde_json.workspace = true

@@ -73,6 +73,11 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
+    /// An IQ recording is running (it and the workbench's level trigger both read the raw radio).
+    pub(crate) fn recording_iq(&self) -> bool {
+        self.now.as_ref().is_some_and(|r| r.kind == Kind::Iq)
+    }
+
     /// (sound, I/Q): which recording is running (for rigctl, which the browser has not).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn kinds(&self) -> (bool, bool) {
@@ -140,6 +145,10 @@ impl App {
         let writer = Arc::new(Mutex::new(Some(w)));
         let (bytes, halted) = (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(None)));
         let (wr, b, h) = (writer.clone(), bytes.clone(), halted.clone());
+        // The raw radio has one tap: an IQ recording takes it from the workbench's level trigger.
+        if kind == Kind::Iq {
+            self.workbench.iq.armed = None;
+        }
         match kind {
             Kind::Iq => self.rig.engine.set_iq_tap(Some(Box::new(move |f, r, block: &[Complex32]| {
                 let mut g = wr.lock().unwrap();

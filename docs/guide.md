@@ -138,7 +138,14 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   preamble, sync, length, address, counter, checksum and data; each field shows as hex, decimal, BCD
   or text. The checksum finder tries common CRC-8/16/32, sums and XOR, then every CRC-8/16
   polynomial. Settings, chain and fields are kept per group. Pulse files are only read for
-  decoding; nothing is made to send.
+  decoding; nothing is made to send. Its *Recording viewer* page opens an IQ recording of any size
+  (WAV, SigMF or raw; read in pieces, never whole) as a spectrogram you zoom and pan, with FFT size,
+  colour range, a time scale and the SigMF annotations. Drag a channel over a signal for its
+  amplitude, frequency, phase and I/Q traces and a slicer whose pulses go to the burst table; drag
+  cursors over N symbols for the period and symbol rate and copy the symbol values or bits. The
+  span between the cursors (or on screen) exports as raw IQ, the filtered channel or a trace. *Capture
+  on a level trigger* keeps a window of the selected receiver's channel each time a burst starts,
+  to open in the viewer or send to the burst table.
 - **🔑 Decryption keys:** wM-Bus and Z-Wave devices you own can be decrypted with a key you enter
   per device. In a decoder's device list, every encrypted row has a **Key** button: it opens a key
   field under the row (a meter's key, a Z-Wave or Thread network key, a Bluetooth sensor's bindkey,

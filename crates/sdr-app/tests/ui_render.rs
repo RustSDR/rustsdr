@@ -3220,3 +3220,42 @@ fn sharing_the_radio_over_rtl_tcp() {
     assert!(wait_until(&mut h, |h| h.state().shown_spectrum() != before.as_slice()), "the radio did not come back");
     assert!(h.query_by_label("📡  Share this radio").is_some());
 }
+
+/// Workbench, Recording viewer: a small temp SigMF recording opens with its annotation; clicking
+/// the annotation zooms to it and makes its band the channel, whose traces show; the sliced
+/// pulses go to the burst table.
+#[test]
+fn recording_viewer_opens_a_temp_recording() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("rustsdr-iqview-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (rate, n) = (1e6, 100_000usize);
+    // On-off keyed tone at +100 kHz: 500 µs symbols from 20 ms.
+    let bits = [true, false, true, true, false, true, false, false, true, true, true, false];
+    let iq: Vec<f32> = (0..n)
+        .flat_map(|k| {
+            let on = k >= 20_000 && bits.get((k - 20_000) / 500).copied().unwrap_or(false);
+            let ph = std::f64::consts::TAU * 100e3 * k as f64 / rate;
+            if on { [0.5 * ph.cos() as f32, 0.5 * ph.sin() as f32] } else { [0.0, 0.0] }
+        })
+        .collect();
+    std::fs::write(dir.join("ook.sigmf-data"), iq.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+    let meta = serde_json::json!({
+        "global": { "core:datatype": "cf32_le", "core:sample_rate": rate, "core:version": "1.0.0" },
+        "captures": [{ "core:sample_start": 0, "core:frequency": 433.92e6 }],
+        "annotations": [{ "core:sample_start": 15_000, "core:sample_count": 15_000, "core:label": "Test burst", "core:freq_lower_edge": 433.99e6, "core:freq_upper_edge": 434.05e6 }]
+    });
+    std::fs::write(dir.join("ook.sigmf-meta"), meta.to_string()).unwrap();
+    let mut h = harness(None);
+    h.state_mut().open_in_workbench(dir.join("ook.sigmf-meta").to_str().unwrap());
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("(100000 samples)").is_some()), "the recording did not open");
+    h.get_by_label("Test burst").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("traces at").is_some()), "no channel traces after clicking the annotation");
+    assert!(h.query_by_label_contains("Channel at 434.0200").is_some(), "the annotation's band is not the channel");
+    save(&mut h, "recording_viewer");
+    h.get_by_label("To the burst table").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("To the burst table").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("WHAT THE 433/868 MHZ DECODERS READ").is_some()), "the slicer's pulses did not reach the burst table");
+    _ = std::fs::remove_dir_all(&dir);
+}

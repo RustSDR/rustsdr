@@ -2,7 +2,8 @@
 //! file from a Flipper Zero (.sub RAW) or URH (bit export). Each group's messages are lined up in
 //! a table on their sync word with the changing bits marked; the user sets the demodulation and
 //! builds a decoding chain, marks fields and finds the checksum. What is set is kept per group.
-//! Receive only: nothing here makes a signal to send. The logic is in `sdr_ch_ism::bench`.
+//! The Recording page (`iqview`) looks at IQ recordings. Receive only: nothing here makes a
+//! signal to send. The logic is in `sdr_ch_ism::bench`.
 
 use super::theme;
 use crate::app::App;
@@ -27,9 +28,19 @@ pub(crate) struct Setup {
     pub fields: Vec<Field>,
 }
 
+/// The tab's pages.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum Page {
+    #[default]
+    Bursts,
+    Recording,
+}
+
 #[derive(Default)]
 pub(crate) struct Workbench {
     pub(crate) open: bool,
+    pub(crate) page: Page,
+    pub(crate) iq: super::iqview::IqView,
     /// The group shown: a "Not decoded yet" line of the 433/868 MHz decoder, or [`FILE`].
     pub(crate) group: Option<String>,
     /// A loaded file: its name, pulse trains (Flipper) or bit messages (URH), and what the decoders read.
@@ -62,6 +73,7 @@ impl App {
 
     /// Opens the tab on a group of undecoded bursts.
     pub(crate) fn open_workbench(&mut self, group: String) {
+        self.workbench.page = Page::Bursts;
         self.workbench.group = Some(group);
         self.workbench.found.clear();
         self.workbench.open = true;
@@ -71,39 +83,53 @@ impl App {
     fn workbench_load(&mut self, name: String, bytes: Vec<u8>) {
         let text = String::from_utf8_lossy(&bytes);
         let lower = name.to_lowercase();
-        let wb = &mut self.workbench;
-        let bit_us = if wb.bit_us == 0 { 100 } else { wb.bit_us };
+        let bit_us = if self.workbench.bit_us == 0 { 100 } else { self.workbench.bit_us };
         let r = if lower.ends_with(".sub") {
             bench::import::flipper_sub(&text).map(|(_, p)| (p, Vec::new()))
         } else {
             bench::import::urh_bits(&text).map(|b| (b.iter().map(|m| bench::import::nrz_pulses(m, bit_us)).collect(), b))
         };
         match r {
-            Ok((pulses, bits)) => {
-                let key = sdr_ch_ism::tpms::Key::new();
-                let decoded = pulses
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        let o = bench::import::decode(p, &key);
-                        let what = if o.decoded.is_empty() {
-                            let close = o.guess.first().filter(|g| g.score >= 50).map_or(String::new(), |g| format!(", closest {} ({} %)", g.protocol, g.score));
-                            format!("not decoded{close}")
-                        } else {
-                            o.decoded.iter().map(|d| format!("{} {} {}", d.protocol, d.id, serde_json::Value::Object(d.values.clone()))).collect::<Vec<_>>().join(" · ")
-                        };
-                        format!("{}. {} pulses: {what}", i + 1, p.len())
-                    })
-                    .collect();
-                wb.file = Some(Loaded { name, pulses, bits, decoded });
-                wb.group = Some(FILE.into());
-                wb.found.clear();
-            }
+            Ok((pulses, bits)) => self.workbench_pulses(name, pulses, bits),
             Err(e) => self.toast(format!("{name}: {e}"), true),
         }
     }
 
+    /// Shows pulse trains (or URH bit messages with their pulses) as the file group of the Bursts
+    /// page, with what the 433/868 MHz decoders read in them.
+    pub(crate) fn workbench_pulses(&mut self, name: String, pulses: Vec<Vec<u32>>, bits: Vec<Vec<bool>>) {
+        let wb = &mut self.workbench;
+        let key = sdr_ch_ism::tpms::Key::new();
+        let decoded = pulses
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let o = bench::import::decode(p, &key);
+                let what = if o.decoded.is_empty() {
+                    let close = o.guess.first().filter(|g| g.score >= 50).map_or(String::new(), |g| format!(", closest {} ({} %)", g.protocol, g.score));
+                    format!("not decoded{close}")
+                } else {
+                    o.decoded.iter().map(|d| format!("{} {} {}", d.protocol, d.id, serde_json::Value::Object(d.values.clone()))).collect::<Vec<_>>().join(" · ")
+                };
+                format!("{}. {} pulses: {what}", i + 1, p.len())
+            })
+            .collect();
+        wb.file = Some(Loaded { name, pulses, bits, decoded });
+        wb.group = Some(FILE.into());
+        wb.found.clear();
+        wb.page = Page::Bursts;
+    }
+
     fn workbench_body(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let page = &mut self.workbench.page;
+            ui.selectable_value(page, Page::Bursts, "Bursts").on_hover_text("433/868 MHz messages no decoder reads, lined up bit by bit");
+            ui.selectable_value(page, Page::Recording, "Recording viewer").on_hover_text("An IQ recording's spectrogram, a channel's traces, a slicer, symbol cursors, exports and a level trigger");
+        });
+        if self.workbench.page == Page::Recording {
+            egui::ScrollArea::vertical().id_salt("wb_iq").auto_shrink([false, false]).show(ui, |ui| self.iqview_body(ui));
+            return;
+        }
         let dial = self.decoder_dial();
         // (group, pulse trains oldest first)
         let mut groups: Vec<(String, Vec<Vec<u32>>)> = Vec::new();

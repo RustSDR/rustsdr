@@ -5730,6 +5730,7 @@ version = "0.1.0"
 dependencies = [
  "hound",
  "sdr-core",
+ "sdr-dsp",
  "sdr-plugin-api",
  "serde_json",
 ]

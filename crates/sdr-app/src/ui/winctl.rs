@@ -55,7 +55,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
     ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more"),
     ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves"),
     ("flow", "🔀 Flowgraph", "Flowgraph: wire DSP blocks on a canvas and run them on a receiver"),
-    ("workbench", "🔧 Workbench", "Signal workbench: line up undecoded 433/868 MHz messages, decode their bits, name fields, find the checksum"),
+    ("workbench", "🔧 Workbench", "Signal workbench: line up undecoded 433/868 MHz messages, decode their bits, name fields, find the checksum; look at IQ recordings"),
     ("keys", "🔑 Keys", "Decryption keys for your own meters and devices"),
 ];
 

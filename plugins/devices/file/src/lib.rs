@@ -7,12 +7,17 @@
 //!
 //! Settings: `{position_s, length_s, annotations: [{start_s, length_s, label, lo_hz, hi_hz}]}`;
 //! `{"seek_s": t}` jumps to `t` seconds.
+//!
+//! The recording viewer opens the same ids as a [`Recording`] (read anywhere, never looping);
+//! its logic is in [`view`].
 
 use sdr_core::{Complex32, Device, DeviceInfo, Error, Result};
 use sdr_plugin_api::{DevicePlugin, Registry};
 use std::collections::HashMap;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
+
+pub mod view;
 
 trait Source: Read + Seek + Send {}
 impl<T: Read + Seek + Send> Source for T {}
@@ -61,6 +66,23 @@ impl DevicePlugin for FileDevices {
     }
 
     fn open(&self, info: &DeviceInfo) -> Result<Box<dyn Device>> {
+        let (info, rate, freq, reader, annotations) = self.parts(&info.id)?;
+        FileDevice::open(info, rate, freq, reader, annotations)
+    }
+}
+
+impl FileDevices {
+    /// Opens a recording for the viewer (same ids as the device): read at any position in chunks,
+    /// never the whole file at once and never looping.
+    pub fn recording(&self, id: &str) -> Result<Recording> {
+        let (info, rate, freq, mut reader, annotations) = self.parts(id)?;
+        let len = reader.len()?;
+        Ok(Recording { name: info.label, rate, freq, len, annotations, reader })
+    }
+
+    /// What a device id opens: its info, sample rate, frequency, reader and SigMF annotations.
+    fn parts(&self, id: &str) -> Result<(DeviceInfo, f64, f64, Reader, Vec<Annotation>)> {
+        let info = DeviceInfo { driver: "file".into(), id: id.into(), label: String::new() };
         let (name, query) = info.id.split_once('?').unwrap_or((&info.id, ""));
         let param = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')).map(str::to_string);
         let mem = self.memory.lock().unwrap().get(name).cloned();
@@ -91,7 +113,7 @@ impl DevicePlugin for FileDevices {
             let rate = rate_param.or(meta.rate).ok_or_else(|| Error::Device(format!("{name}: sample rate unknown, add ?rate=<Hz>")))?;
             let freq = param("freq").and_then(|v| v.parse().ok()).or(meta.freq).unwrap_or(0.0);
             let info = DeviceInfo { driver: "file".into(), id: info.id.clone(), label: data_name.rsplit(['/', '\\']).next().unwrap_or(name).to_string() };
-            return FileDevice::open(info, rate, freq, Reader::raw(src, meta.fmt)?, meta.annotations);
+            return Ok((info, rate, freq, Reader::raw(src, meta.fmt)?, meta.annotations));
         }
 
         let (reader, rate) = if lower.ends_with(".wav") {
@@ -117,7 +139,37 @@ impl DevicePlugin for FileDevices {
             (Reader::raw(src, fmt)?, rate)
         };
         let info = DeviceInfo { driver: "file".into(), id: info.id.clone(), label: name.rsplit(['/', '\\']).next().unwrap_or(name).to_string() };
-        FileDevice::open(info, rate, freq, reader, Vec::new())
+        Ok((info, rate, freq, reader, Vec::new()))
+    }
+}
+
+/// A recording opened for the viewer: [`FileDevices::recording`].
+pub struct Recording {
+    /// The file name, without its folder.
+    pub name: String,
+    pub rate: f64,
+    pub freq: f64,
+    /// Samples in the file.
+    pub len: u64,
+    pub annotations: Vec<Annotation>,
+    reader: Reader,
+}
+
+impl Recording {
+    /// Reads up to `buf.len()` samples from sample `start`; fewer at the end of the file.
+    pub fn read_at(&mut self, start: u64, buf: &mut [Complex32]) -> Result<usize> {
+        if start >= self.len {
+            return Ok(0);
+        }
+        self.reader.seek(start)?;
+        let mut n = 0;
+        while n < buf.len() {
+            match self.reader.read_once(&mut buf[n..])? {
+                0 => break,
+                k => n += k,
+            }
+        }
+        Ok(n)
     }
 }
 
@@ -129,14 +181,14 @@ struct Meta {
     annotations: Vec<Annotation>,
 }
 
-/// A SigMF annotation: a stretch of the recording (samples) and the band it covers.
+/// A SigMF annotation: a stretch of the recording (samples) and the band it covers (absolute Hz).
 #[derive(Clone, Debug, PartialEq)]
-struct Annotation {
-    start: u64,
-    count: u64,
-    label: String,
-    lo_hz: Option<f64>,
-    hi_hz: Option<f64>,
+pub struct Annotation {
+    pub start: u64,
+    pub count: u64,
+    pub label: String,
+    pub lo_hz: Option<f64>,
+    pub hi_hz: Option<f64>,
 }
 
 fn sigmf_meta(bytes: &[u8]) -> std::result::Result<Meta, String> {
