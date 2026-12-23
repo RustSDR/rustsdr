@@ -278,7 +278,14 @@ impl App {
                     if ui.button("Stop the station").on_hover_text("Stop listening; releases PTT and ends every session").clicked() {
                         self.packet_stop();
                     }
-                    if ui.add(egui::Button::new(RichText::new("■  Stop").strong().color(Color32::WHITE)).fill(theme::BAD)).on_hover_text("Release PTT now, end every session and disarm; keep listening").clicked() {
+                    // Only something to stop while armed, on air or with callers connected.
+                    let live = status.as_ref().is_some_and(|s| s.armed || s.keyed || !s.sessions.is_empty());
+                    if ui
+                        .add_enabled(live, egui::Button::new(RichText::new("■  Stop transmitting").strong().color(Color32::WHITE)).fill(theme::BAD))
+                        .on_hover_text("Release PTT now, end every session and disarm; keep listening")
+                        .on_disabled_hover_text("Nothing to stop: the station is not armed, not on air and has no callers. It is only listening; Stop the station ends that.")
+                        .clicked()
+                    {
                         self.packet_halt();
                     }
                 } else if ui.button("▶  Start the station").on_hover_text("Listen on the packet channel (and serve KISS). Answering callers needs the arm switch too.").clicked()
