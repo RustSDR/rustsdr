@@ -40,6 +40,10 @@ pub(crate) fn band_of(dial: f64) -> u64 {
     (dial / 1e3).round() as u64
 }
 
+/// Stations kept per band (the file is kept across restarts): past it the one heard longest ago
+/// goes, and with it its links in the heard graph.
+const MAX_CALLS: usize = 2000;
+
 /// A CQ shows its icon this long (s), as in JS8Call.
 const CQ_ICON_S: f64 = 300.0;
 
@@ -79,6 +83,14 @@ pub(crate) fn note_heard(act: &mut Activity, dial: f64, p: &Value, me: &str) {
         let calls = p["text"].as_str().unwrap_or("").split_whitespace().filter(|w| w.len() >= 3 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '/'));
         for c in calls.filter(|c| *c != from) {
             link(from, c);
+        }
+    }
+    while band.len() > MAX_CALLS {
+        let Some(old) = band.iter().min_by(|a, b| a.1.utc.total_cmp(&b.1.utc)).map(|e| e.0.clone()) else { break };
+        band.remove(&old);
+        for h in band.values_mut() {
+            h.hearing.remove(&old);
+            h.heard_by.remove(&old);
         }
     }
 }
@@ -471,6 +483,18 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn call_activity_keeps_the_latest_stations_per_band() {
+        let mut act = super::Activity::new();
+        for i in 0..super::MAX_CALLS + 5 {
+            super::note_heard(&mut act, 7_078_000.0, &serde_json::json!({ "from": format!("K{i}AB"), "to": "K0AB", "utc": 100.0 + i as f64 }), "");
+        }
+        let band = &act[&7078];
+        assert_eq!(band.len(), super::MAX_CALLS);
+        assert!(!band.contains_key("K0AB") && band.contains_key(&format!("K{}AB", super::MAX_CALLS + 4)));
+        assert!(band.values().all(|h| !h.hearing.contains("K0AB") && !h.heard_by.contains("K1AB")), "links to dropped stations");
+    }
+
     use super::*;
 
     #[test]

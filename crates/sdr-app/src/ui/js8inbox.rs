@@ -1,6 +1,6 @@
 //! JS8 inbox under the JS8 compose box (`docs/specs/js8-messaging.md` section 7): messages for the
 //! user's callsign, relays to and past it, stored messages, and the exact reply JS8Call would send.
-// shortcut: automatic replies would be unattended operation; left out on purpose. A reply goes out only when the user clicks Send.
+// No automatic replies: that would be unattended operation. A reply goes out only when the user clicks Send.
 
 use super::settings::SettingsTab;
 use super::theme;

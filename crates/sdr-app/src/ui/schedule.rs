@@ -60,8 +60,8 @@ pub(crate) fn daily_window(start: u16, end: u16, now: f64) -> Option<(f64, f64, 
 }
 
 /// `daily_window` with the time zone as `resolve` (local time to Unix s). The window opens once per
-/// local date: at the first moment of an hour that repeats (autumn), or an hour after a start that
-/// does not exist (spring), and lasts `end - start` minutes.
+/// local date: at the first moment of an hour that repeats (autumn), or as long after a start that
+/// does not exist as the clocks jumped (spring), and lasts `end - start` minutes.
 fn daily_window_in(
     start: u16,
     end: u16,
@@ -74,8 +74,9 @@ fn daily_window_in(
     // Today's or yesterday's window (one that runs past midnight).
     [today, today.pred_opt()?].into_iter().find_map(|d| {
         let open = d.and_time(at);
-        // shortcut: assumes DST gaps of at most an hour, true for every zone that has them today.
-        let t = resolve(open).earliest().or_else(|| resolve(open + chrono::Duration::hours(1)).earliest())? as f64;
+        // In a gap: the start at yesterday's offset, which lands as far past the gap's end as the
+        // start lay past its beginning, whatever the gap's length.
+        let t = resolve(open).earliest().or_else(|| Some(resolve(open - chrono::Duration::days(1)).earliest()? + 86_400))? as f64;
         (t <= now && now < t + len).then_some((t, t + len, d))
     })
 }
@@ -378,6 +379,18 @@ mod tests {
         // Spring: 02:15 does not exist, so the window opens an hour later, 03:15 local (01:15 UTC).
         let w = daily_window_in(135, 165, utc(3, 29, 1, 30), day(3, 29), cet).expect("spring");
         assert_eq!(w, (utc(3, 29, 1, 15), utc(3, 29, 1, 45), day(3, 29)));
+        // A two-hour jump (UTC+0 to UTC+2, 01:00–03:00 skipped): 01:30 opens at 03:30 local (01:30 UTC).
+        let troll = |n: chrono::NaiveDateTime| {
+            use chrono::{LocalResult, Timelike};
+            let t = n.and_utc().timestamp();
+            match (n.date() == day(3, 29), n.hour()) {
+                (true, 1 | 2) => LocalResult::None,
+                (true, h) if h >= 3 => LocalResult::Single(t - 7200),
+                _ => LocalResult::Single(t),
+            }
+        };
+        let w = daily_window_in(90, 120, utc(3, 29, 1, 40), day(3, 29), troll).expect("two-hour gap");
+        assert_eq!(w, (utc(3, 29, 1, 30), utc(3, 29, 2, 0), day(3, 29)));
     }
 
     #[test]

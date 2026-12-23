@@ -68,6 +68,7 @@ cargo install --path crates/sdr-server             # the `rustsdr` command line
 (cd crates/sdr-app && trunk serve --release)       # browser build (cargo install trunk)
 cargo test --workspace
 cargo test --release -p sdr-app -- --ignored --nocapture   # real-time budget check
+RUSTSDR_SOAK_MINUTES=480 cargo test --release -p sdr-app --test soak -- --ignored --nocapture   # overnight soak: memory and CPU per minute to a CSV
 scripts/macos-app.sh                               # macOS app bundle in target/release/RustSDR.app
 ```
 

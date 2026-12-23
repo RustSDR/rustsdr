@@ -26,6 +26,8 @@ pub struct Grant {
     pub freq_hz: Option<f64>,
     pub encrypted: bool,
     pub emergency: bool,
+    /// P25 Phase 2: the traffic channel's scrambling seed, for the receiver that follows it.
+    pub p25_seed: Option<u64>,
 }
 
 impl Grant {
@@ -42,6 +44,7 @@ impl Grant {
             freq_hz: p["freq_hz"].as_f64(),
             encrypted: p["encrypted"] == true,
             emergency: p["emergency"] == true,
+            p25_seed: p["p25_seed"].as_u64(),
         })
     }
 
@@ -317,10 +320,13 @@ impl Follower {
 
     fn tune(&mut self, now: f64, g: Grant, hz: f64, prio: u8, a: &mut Vec<Action>) {
         let v = self.view;
-        let settings = json!({
+        let mut settings = json!({
             "protocol": g.protocol.to_lowercase(),
             "slot": g.slot.unwrap_or(0),
         });
+        if let Some(seed) = g.p25_seed {
+            settings["p25_seed"] = seed.into();
+        }
         let offset = hz - v.center_hz;
         if offset.abs() < v.rate / 2.0 - 12.5e3 {
             a.push(if self.voice_open {
@@ -579,6 +585,31 @@ mod tests {
         );
         assert!(matches!(f.tick(12.4)[..], [Action::Move { .. }]));
         assert_eq!(f.call.as_ref().map(|c| c.0.dst), Some(10));
+    }
+
+    #[test]
+    fn a_queued_p25_grant_keeps_its_scrambling_seed() {
+        let mut f = follower();
+        f.on_event(0.0, false, &grant(9, 5, 2, Some(438.6625e6)));
+        f.on_event(
+            0.1,
+            true,
+            &json!({ "kind": "voice_start", "slot": 2, "dst": 9 }),
+        );
+        let mut g = grant(10, 6, 1, Some(438.675e6));
+        (g["protocol"], g["p25_seed"]) = ("P25".into(), 0xBEE_003A_1293u64.into());
+        assert!(f.on_event(0.2, false, &g).is_empty(), "queued behind the call");
+        f.on_event(
+            0.3,
+            false,
+            &json!({ "kind": "release", "channel": 5, "slot": 2 }),
+        );
+        let a = f.tick(2.5);
+        let [Action::Move { settings, .. }] = &a[..] else {
+            panic!("{a:?}")
+        };
+        assert_eq!(settings["p25_seed"], 0xBEE_003A_1293u64);
+        assert_eq!(settings["protocol"], "p25");
     }
 
     #[test]

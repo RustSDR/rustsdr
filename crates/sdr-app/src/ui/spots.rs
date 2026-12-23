@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const PSK_ADDR: &str = "report.pskreporter.info:4739";
 const WSPRNET_URL: &str = "http://wsprnet.org/post/";
-/// PSK Reporter asks for one datagram per five minutes at most, and each callsign once an hour.
+/// PSK Reporter asks for one datagram per five minutes at most (sooner when one is full), and each
+/// callsign once an hour.
 const SEND_EVERY_S: f64 = 300.0;
 const SAME_CALL_S: f64 = 3600.0;
 /// Room left in a datagram for spots (well under a typical 1500-byte MTU).
@@ -139,6 +140,20 @@ pub(crate) fn wspr_form(rcall: &str, rgrid: &str, dial_hz: f64, p: &Value) -> Op
     Some(fields.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect::<Vec<_>>().join("&"))
 }
 
+/// `spots` in order, as many to a datagram as `fits` allows (at least one each).
+fn batches(mut spots: Vec<Spot>, fits: impl Fn(&[Spot]) -> bool) -> Vec<Vec<Spot>> {
+    let mut out = Vec::new();
+    while !spots.is_empty() {
+        let mut n = spots.len();
+        while n > 1 && !fits(&spots[..n]) {
+            n -= 1;
+        }
+        let rest = spots.split_off(n);
+        out.push(std::mem::replace(&mut spots, rest));
+    }
+    out
+}
+
 /// A PSK Reporter spot from an `ft8` or `js8` event heard with the dial at `dial_hz`.
 pub(crate) fn psk_spot(kind: &str, dial_hz: f64, p: &Value) -> Option<Spot> {
     let (call, snr, time, mode) = match kind {
@@ -229,24 +244,22 @@ impl App {
             if with {
                 st.templates_at = now;
             }
-            let mut spots = std::mem::take(&mut st.queue);
-            // shortcut: spots past one datagram's room wait for the next send; fine at a few dozen calls an hour.
-            let mut n = spots.len();
-            while n > 1 && datagram(0, 0, 0, (&me.0, &me.1, &software), &spots[..n], with).len() > MAX_DATAGRAM {
-                n -= 1;
+            // Every full datagram goes now too, so a busy band never leaves a backlog.
+            let me = (me.0.as_str(), me.1.as_str(), software.as_str());
+            let mut grams = Vec::new();
+            for spots in batches(std::mem::take(&mut st.queue), |s| datagram(0, 0, 0, me, s, with).len() <= MAX_DATAGRAM) {
+                grams.push(datagram(now as u32, st.seq, st.id, me, &spots, with));
+                st.seq += spots.len() as u32;
+                st.datagrams += 1;
+                st.psk_sent += spots.len() as u32;
             }
-            st.queue = spots.split_off(n);
-            let bytes = datagram(now as u32, st.seq, st.id, (&me.0, &me.1, &software), &spots, with);
-            st.seq += spots.len() as u32;
-            st.datagrams += 1;
-            st.psk_sent += spots.len() as u32;
             if st.socket.is_none() {
                 // One socket for the session: PSK Reporter wants the same source port every time.
                 st.socket = UdpSocket::bind("0.0.0.0:0").ok().map(Arc::new);
             }
             if let Some(sock) = st.socket.clone() {
                 // The name lookup may block: off the UI thread.
-                std::thread::spawn(move || _ = sock.send_to(&bytes, PSK_ADDR));
+                std::thread::spawn(move || grams.iter().for_each(|b| _ = sock.send_to(b, PSK_ADDR)));
             }
         }
         if !st.forms.is_empty() && !st.posting.swap(true, Ordering::AcqRel) {
@@ -336,6 +349,16 @@ mod tests {
         let at = d.windows(2).rposition(|w| w == [0x99, 0x93]).unwrap();
         assert_eq!(u16::from_be_bytes([d[at + 2], d[at + 3]]), 4 + 28);
         assert_eq!(&d[at + 4..at + 4 + rec.len()], &rec[..]);
+    }
+
+    #[test]
+    fn a_full_datagram_does_not_hold_back_the_rest() {
+        let me = ("OZ1ABC", "JO65", "RustSDR");
+        let spots: Vec<Spot> = (0..100).map(|i| Spot { call: format!("DL{i}ABC"), grid: "JO62".into(), hz: 14_075_000, snr: -10, mode: "FT8".into(), time: 1 }).collect();
+        let b = batches(spots.clone(), |s| datagram(0, 0, 0, me, s, true).len() <= MAX_DATAGRAM);
+        assert!(b.len() > 1);
+        assert!(b.iter().all(|s| datagram(0, 0, 0, me, s, true).len() <= MAX_DATAGRAM));
+        assert_eq!(b.concat(), spots, "every spot, in order");
     }
 
     #[test]

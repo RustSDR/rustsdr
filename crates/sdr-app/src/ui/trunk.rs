@@ -43,17 +43,7 @@ impl App {
         f.set_view(view);
         let from_voice = f.is_voice(source, control);
         // Wall-clock time: the follower's timeouts are real, and the frame clock runs on its own in tests.
-        let mut a = f.on_event(unix_now(), from_voice, p);
-        // A P25 Phase 2 grant carries the traffic channel's scrambling seed for the receiver it tunes.
-        // shortcut: a grant queued and tuned later (from `tick`) goes without; the receiver keeps an
-        // earlier seed or learns it on the traffic channel (MAC 0x7B).
-        if !p["p25_seed"].is_null() {
-            for x in &mut a {
-                if let Action::Open { settings, .. } | Action::Move { settings, .. } = x {
-                    settings["p25_seed"] = p["p25_seed"].clone();
-                }
-            }
-        }
+        let a = f.on_event(unix_now(), from_voice, p);
         self.trunk_do(a);
     }
 

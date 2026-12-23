@@ -234,12 +234,12 @@ pub fn busier(h: &History, t_s: f64) -> Option<(f32, f32)> {
 }
 
 /// Mean busy share per weekday (Monday first) and hour of the day, from the 1 h rollups, in a
-/// time zone `tz_s` seconds east of UTC. `None` where nothing was kept.
-// shortcut: one offset for every week kept, so across a daylight-saving change hours shift by one; pass the offset per rollup if that matters.
-pub fn week_grid(h: &History, tz_s: f64) -> [[Option<f32>; 24]; 7] {
+/// time zone `tz_s(t)` seconds east of UTC at Unix time `t` (so daylight saving moves with each
+/// rollup). `None` where nothing was kept.
+pub fn week_grid(h: &History, tz_s: impl Fn(f64) -> f64) -> [[Option<f32>; 24]; 7] {
     let mut sum = [[(0.0f32, 0u32); 24]; 7];
     for r in &h.levels[2] {
-        let t = r.start_s + tz_s;
+        let t = r.start_s + tz_s(r.start_s);
         // 1970-01-01 was a Thursday.
         let day = ((t / 86_400.0).floor() as i64 + 3).rem_euclid(7) as usize;
         let hour = ((t / HOUR).floor() as i64).rem_euclid(24) as usize;
@@ -440,10 +440,22 @@ mod tests {
         let mon23 = 4.0 * 86_400.0 + 23.0 * HOUR;
         hour(&mut h, mon23, 0.5);
         hour(&mut h, mon23 + WEEK, 0.3);
-        let utc = week_grid(&h, 0.0);
+        let utc = week_grid(&h, |_| 0.0);
         assert!((utc[0][23].unwrap() - 0.4).abs() < 1e-6);
         assert_eq!(utc.iter().flatten().filter(|c| c.is_some()).count(), 1);
-        assert!(week_grid(&h, 2.0 * HOUR)[1][1].is_some());
+        assert!(week_grid(&h, |_| 2.0 * HOUR)[1][1].is_some());
+    }
+
+    #[test]
+    fn week_grid_follows_daylight_saving_per_rollup() {
+        // 01:00 local both weeks: UTC+2 the first (summer), UTC+1 the next (winter).
+        let mut h = History::default();
+        let mon23 = 4.0 * 86_400.0 + 23.0 * HOUR;
+        hour(&mut h, mon23, 0.5);
+        hour(&mut h, mon23 + WEEK + HOUR, 0.3);
+        let g = week_grid(&h, |t| if t < mon23 + 86_400.0 { 2.0 * HOUR } else { HOUR });
+        assert!((g[1][1].unwrap() - 0.4).abs() < 1e-6);
+        assert_eq!(g.iter().flatten().filter(|c| c.is_some()).count(), 1);
     }
 
     #[test]

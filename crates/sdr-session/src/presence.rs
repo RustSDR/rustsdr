@@ -76,6 +76,9 @@ pub struct Counts {
 /// Finished minutes kept for the history.
 pub const HISTORY_MINUTES: usize = 60;
 
+/// Devices kept per window (about 2 MB); past it, further new devices that window are not counted.
+const MAX_DEVICES: usize = 100_000;
+
 /// Truncated salted hash of one device. Private: no API hands one out.
 type Tag = [u8; 16];
 
@@ -89,7 +92,6 @@ pub struct Presence {
     this_minute: HashMap<Tag, Kind>,
     this_hour: HashMap<Tag, Kind>,
     /// Devices heard today before this hour.
-    // shortcut: the sets are unbounded within their window; cap them if a node ever hears >100k devices a day.
     earlier_today: HashSet<Tag>,
     /// Distinct devices per kind in each finished minute of the last hour, oldest first.
     history: VecDeque<PerKind>,
@@ -125,6 +127,9 @@ impl Presence {
             .finalize()[..16]
             .try_into()
             .unwrap();
+        if self.this_hour.len() >= MAX_DEVICES && !self.this_hour.contains_key(&tag) {
+            return;
+        }
         self.this_minute.insert(tag, k);
         self.this_hour.insert(tag, k);
     }
@@ -191,8 +196,9 @@ impl Presence {
         self.this_minute = HashMap::new();
         if now / 3600 != self.hour {
             self.hour = now / 3600;
+            let room = MAX_DEVICES.saturating_sub(self.earlier_today.len());
             self.earlier_today
-                .extend(std::mem::take(&mut self.this_hour).into_keys());
+                .extend(std::mem::take(&mut self.this_hour).into_keys().take(room));
         }
         if now / 86_400 != self.day {
             self.day = now / 86_400;
@@ -209,9 +215,8 @@ fn device(kind: &str, p: &Value) -> Option<(Kind, String, String)> {
             let proto = p["protocol"].as_str()?;
             let id = p["id"].as_str().filter(|s| !s.is_empty())?;
             let v = &p["values"];
-            // shortcut: the ISM decoder has no tyre-sensor family yet, so TPMS is told by the protocol
-            // name or a tyre-pressure reading; switch to its category field once a TPMS decoder lands.
-            let k = if proto.contains("tpms") || v.get("pressure_kpa").is_some() {
+            // Tyre sensors are the ISM decoder's `tpms_…` protocols.
+            let k = if proto.starts_with("tpms_") {
                 Kind::Tpms
             } else if v.get("temperature_c").is_some() || v.get("humidity").is_some() {
                 Kind::Weather
@@ -348,6 +353,20 @@ mod tests {
         // Same ID from two protocols is two devices.
         p.observe(t, "ism", &ism("newkaku", "A5C3E", json!({})));
         assert_eq!(p.counts(t).hour[Kind::OtherIsm as usize], 3);
+        // A weather station that reports air pressure is not a tyre.
+        p.observe(t, "ism", &ism("baro_x", "77", json!({ "pressure_kpa": 101.3, "temperature_c": 4.0 })));
+        assert_eq!(p.counts(t).hour[Kind::Weather as usize], 3);
+    }
+
+    #[test]
+    fn a_crowd_is_capped_per_window() {
+        let (mut p, _) = counter();
+        for i in 0..MAX_DEVICES + 10 {
+            p.observe(T0 + 10, "ais", &json!({ "mmsi": 200_000_000 + i }));
+        }
+        assert_eq!(p.this_hour.len(), MAX_DEVICES);
+        p.observe(T0 + 3601, "ais", &json!({ "mmsi": 1 }));
+        assert_eq!(p.earlier_today.len(), MAX_DEVICES);
     }
 
     #[test]

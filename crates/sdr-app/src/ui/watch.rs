@@ -294,7 +294,6 @@ impl App {
                 ui.checkbox(&mut self.watch.week, "Week grid").on_hover_text("Each item's busy % by weekday and hour (local time), from the hours kept");
             });
             let now = super::decoders::unix_now();
-            let tz = crate::platform::local(now).offset().local_minus_utc() as f64;
             let period = self.watch.period;
             let mut remove = None;
             let mut rename = None;
@@ -322,7 +321,7 @@ impl App {
                 });
                 trend(ui, q, PERIODS[period].0);
                 if self.watch.week {
-                    week(ui, h.map(|h| week_grid(h, tz)));
+                    week(ui, h.map(|h| week_grid(h, |t| crate::platform::local(t).offset().local_minus_utc() as f64)));
                 }
             }
             if let Some((old, new)) = rename
