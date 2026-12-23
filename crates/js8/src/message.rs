@@ -814,6 +814,42 @@ fn parse_directed(line: &str, my_call: &str) -> Option<Directed> {
     })
 }
 
+/// A part of a typed line the composer shows as a pill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pill {
+    /// The station it is for.
+    Call,
+    /// A group (`@NAME`, `@ALLCALL`).
+    Group,
+    /// A relay path (`RELAY>FINAL`, `R1>R2>FINAL`).
+    Relay,
+    /// A directed command (`SNR?`, `MSG`, `ACK`…), with its number.
+    Command,
+}
+
+/// The pills of a typed line: the addressee and the command at its start, as byte ranges, when
+/// the line would go out as a directed message (spec 3.7 step 4). Empty for anything else.
+pub fn pills(text: &str, my_call: &str) -> Vec<(std::ops::Range<usize>, Pill)> {
+    if !text.is_ascii() {
+        return Vec::new();
+    }
+    let lead = text.len() - text.trim_start().len();
+    let line = text[lead..].to_uppercase();
+    let Some(d) = parse_directed(&line, &my_call.trim().to_uppercase()) else { return Vec::new() };
+    let to = lead..lead + d.to.len();
+    if d.code == 5 {
+        let path = line.find(' ').unwrap_or(line.len());
+        return vec![(lead..lead + path, Pill::Relay)];
+    }
+    let mut out = vec![(to.clone(), if d.to.starts_with('@') { Pill::Group } else { Pill::Call })];
+    let from = to.end + line[d.to.len()..].starts_with(' ') as usize;
+    // Directed free text (a space as the command) has nothing to show.
+    if d.code != 31 && from < lead + d.used {
+        out.push((from..lead + d.used, Pill::Command));
+    }
+    out
+}
+
 /// One data frame's payload from the start of `text`, and how many characters it holds.
 fn data_frame(text: &str, mode: Submode) -> (Vec<u8>, usize) {
     let fill = |mut bits: Vec<u8>, codes: &mut dyn Iterator<Item = (Vec<u8>, usize)>| {
@@ -1284,6 +1320,18 @@ mod tests {
                 .collect();
             assert_eq!(shown, *display, "{call} {text:?}");
         }
+    }
+
+    #[test]
+    fn pills_mark_the_addressee_and_command() {
+        assert_eq!(pills("W9XYZ SNR?", "K1ABC"), [(0..5, Pill::Call), (6..10, Pill::Command)]);
+        assert_eq!(pills(" w9xyz snr -07 hi", "K1ABC"), [(1..6, Pill::Call), (7..14, Pill::Command)]);
+        assert_eq!(pills("@ARES MSG HELLO", "K1ABC"), [(0..5, Pill::Group), (6..9, Pill::Command)]);
+        assert_eq!(pills("W9XYZ>K2DEF HI THERE", "K1ABC"), [(0..11, Pill::Relay)]);
+        assert_eq!(pills("W9XYZ HELLO", "K1ABC"), [(0..5, Pill::Call)]);
+        assert!(pills("HELLO WORLD", "K1ABC").is_empty());
+        assert!(pills("K1ABC SNR?", "K1ABC").is_empty());
+        assert!(pills("W9XYZ SNR? ♢", "K1ABC").is_empty());
     }
 
     #[test]

@@ -722,7 +722,7 @@ Our decoder: `crates/wspr` decodes Type 1 messages. It uses a sync search over t
 Verdict: **unverified on air.** First run the WSJT-X WSPR sample. Then port Type 2/3 hashing and add FST4W (same slot structure).
 
 ### js8 — JS8
-Our decoder: `crates/js8` handles all four submodes (Normal, Fast, Turbo, Slow). Each needs its own channel, because there is no MULTI decode. It uses LDPC BP with four LLR variants and three subtraction passes, and has full directed messaging, inbox and JSC. Per KNOWLEDGE.md it was tested only on black-box vectors from the reference, never on WAV or on-air audio. TODO already lists MULTI, OSD, SIC and JS8 60.
+Our decoder: `crates/js8` handles all five submodes (Normal, Fast, Turbo, Slow, Ultra/JS8 60), one at a time or all at once (MULTI). It uses LDPC BP with four LLR variants and three subtraction passes, and has full directed messaging, inbox and JSC. Per KNOWLEDGE.md it was tested only on black-box vectors from the reference, never on WAV or on-air audio. TODO already lists MULTI, OSD, SIC and JS8 60.
 
 | Project | License (how verified) | AGPL-OK | Lang | Maintained | Has that we lack | Recordings / test vectors | Action |
 |---|---|---|---|---|---|---|---|

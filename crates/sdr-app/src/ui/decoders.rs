@@ -1178,6 +1178,16 @@ impl App {
         }
     }
 
+    /// The missing-frame mark at every offset whose free text stopped without its last frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn js8_missing_frames(&mut self, p: Option<&Value>) {
+        let now = unix_now();
+        for o in crate::ui::js8tools::missing_frames(&mut self.js8.open_text, p, now) {
+            let line = js8_line(&o.p, &self.prefs.js8.mfi);
+            self.rig.dec.log.push_front((self.now, line, json!({ "freq_hz": o.p["freq_hz"], "submode": o.p["submode"], "snr": o.p["snr"], "utc": o.p["utc"], "text": self.prefs.js8.mfi })));
+        }
+    }
+
     /// Where the running decoder listens, Hz.
     pub(crate) fn decoder_dial(&self) -> Option<f64> {
         self.rig.dec.vfo.and_then(|v| self.rig.channels.iter().find(|c| c.id == v)).map(|c| self.rig.center_hz + c.offset_hz)
@@ -1208,6 +1218,11 @@ impl App {
             self.js8.clock = p;
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if kind == "js8_level" {
+            self.js8.level = p;
+            return;
+        }
         // Outside the decode band limit: dropped.
         #[cfg(not(target_arch = "wasm32"))]
         if kind == "js8" && !self.js8_filter(&p) {
@@ -1226,6 +1241,10 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if kind == "js8" && !crate::ui::js8call::rx_shown(&p, self.prefs.js8.rx_filter, self.prefs.tx.offset_hz) {
             return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if kind == "js8" {
+            self.js8_missing_frames(Some(&p));
         }
         if kind == "ism_raw"
             && let Some((_, by)) = likely(&p["frame"], self.decoder_dial().map(|d| d + p["freq_hz"].as_f64().unwrap_or(0.0)))
@@ -1811,16 +1830,12 @@ impl App {
                 // Directed messages as JS8Call shows them (`W9XYZ: K1ABC MSG HELLO ♢`), free text as sent.
                 let text = serde_json::from_value::<sdr_ch_js8::js8::directed::Record>(p["record"].clone())
                     .map_or_else(|_| p["text"].as_str().unwrap_or("").to_string(), |r| r.display());
-                // DT: the time offset in seconds, as JS8Call shows it.
-                let dt = p["dt"].as_f64().map_or("    ".into(), |d| format!("{d:>4.1}"));
-                let line = format!(
-                    "{:>+5.0} dB  {dt}  {:>5.0} Hz  {}",
-                    p["snr"].as_f64().unwrap_or(0.0),
-                    p["freq_hz"].as_f64().unwrap_or(0.0),
-                    // The font has no ♢ (end of transmission).
-                    text.replace(sdr_ch_js8::js8::message::EOT, "♦")
-                );
-                st.log.push_front((now, line, p));
+                #[cfg(not(target_arch = "wasm32"))]
+                let eot = self.prefs.js8.eot.as_str();
+                // The font has no ♢ (end of transmission).
+                #[cfg(target_arch = "wasm32")]
+                let eot = "♦";
+                st.log.push_front((now, js8_line(&p, &text.replace(sdr_ch_js8::js8::message::EOT, eot)), p));
             }
             "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" => {
                 // Frames that failed their check name nothing reliably.
@@ -3503,6 +3518,12 @@ pub(crate) fn decoder_receiver(old: &sdr_ch_radio::Settings) -> sdr_ch_radio::Se
         cw_pitch_hz: old.cw_pitch_hz,
         ..Default::default()
     }
+}
+
+/// One line of the JS8 list: SNR, DT (the time offset in seconds, as JS8Call shows it), offset, text.
+fn js8_line(p: &Value, text: &str) -> String {
+    let dt = p["dt"].as_f64().map_or("    ".into(), |d| format!("{d:>4.1}"));
+    format!("{:>+5.0} dB  {dt}  {:>5.0} Hz  {text}", p["snr"].as_f64().unwrap_or(0.0), p["freq_hz"].as_f64().unwrap_or(0.0))
 }
 
 #[cfg(test)]

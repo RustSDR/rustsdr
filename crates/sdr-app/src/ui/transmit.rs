@@ -448,6 +448,30 @@ impl App {
                 }
             }
         });
+        // JS8: the addressee, relay path and command as pills, as JS8Call shows them.
+        let pills = matches!(mode, Mode::Js8(_)) && self.prefs.js8.pills;
+        let my_call = self.prefs.tx.call.clone();
+        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+            let text = buf.as_str();
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let plain = egui::TextFormat::simple(font.clone(), ui.visuals().text_color());
+            let mut job = egui::text::LayoutJob::default();
+            let mut at = 0;
+            for (r, kind) in if pills { js8::message::pills(text, &my_call) } else { Vec::new() } {
+                let bg = match kind {
+                    js8::message::Pill::Call => *theme::ACCENT,
+                    js8::message::Pill::Group => *theme::GOOD,
+                    js8::message::Pill::Relay => *theme::WARN,
+                    js8::message::Pill::Command => *theme::TEXT_DIM,
+                };
+                job.append(&text[at..r.start], 0.0, plain.clone());
+                job.append(&text[r.clone()], 0.0, egui::TextFormat { background: bg.gamma_multiply(0.45), ..plain.clone() });
+                at = r.end;
+            }
+            job.append(&text[at..], 0.0, plain);
+            job.wrap.max_width = wrap;
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
         ui.horizontal(|ui| {
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.tx.text)
@@ -456,6 +480,7 @@ impl App {
                     } else {
                         "free text, e.g. a standard message with your callsign"
                     })
+                    .layouter(&mut layouter)
                     .desired_width(380.0),
             );
             // Enter never transmits (only a click on Send does): the box keeps the focus.
@@ -494,6 +519,21 @@ impl App {
             self.tx.text = t;
         }
         if let Mode::Js8(_) = mode {
+            // Word suggestion: dictionary words go out as one code word each; others in pieces.
+            let (odd, last) = word_hints(&self.tx.text);
+            ui.horizontal_wrapped(|ui| {
+                if !odd.is_empty() {
+                    ui.label(RichText::new(format!("Not in the dictionary (sent in pieces, longer): {}", odd.join(" "))).small().color(theme::TEXT_DIM));
+                }
+                for w in js8::complete(&last, 5) {
+                    if ui.small_button(w).on_hover_text("Complete the word").clicked() {
+                        let keep = self.tx.text.len() - last.len();
+                        self.tx.text.truncate(keep);
+                        self.tx.text.push_str(w);
+                        self.tx.text.push(' ');
+                    }
+                }
+            });
             let bad = sdr_ch_js8::js8::message::unsendable(&self.tx.text);
             if !bad.is_empty() {
                 let list: String = bad.iter().map(|c| format!("“{c}” ")).collect();
@@ -614,5 +654,28 @@ impl App {
         ui.label(RichText::new("Packet callers reach a telnet BBS through your rig (the Packet BBS tab under Tools). It transmits by itself only while this is ticked: off by default and again at every start.").small().color(theme::TEXT_DIM));
         self.packet_arm_switch(ui);
         self.js8_station_settings(ui);
+    }
+}
+
+/// The words of a typed JS8 line that are not in the JSC dictionary, and the word being typed
+/// (upper case; empty when the line ends in a space or the word has other than letters).
+fn word_hints(text: &str) -> (Vec<String>, String) {
+    let up = text.to_uppercase();
+    let letters = |w: &str| w.len() > 1 && w.chars().all(|c| c.is_ascii_alphabetic());
+    let last = up.rsplit(' ').next().filter(|w| letters(w)).unwrap_or("").to_string();
+    // The word being typed is not judged until it is finished.
+    let done = &up[..up.len() - last.len()];
+    let odd = done.split_whitespace().filter(|w| letters(w) && !js8::is_word(w)).map(str::to_string).collect();
+    (odd, last)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn word_hints_flag_odd_words_and_the_word_being_typed() {
+        let (odd, last) = super::word_hints("w9xyz hello qzxv hel");
+        assert_eq!((odd, last.as_str()), (vec!["QZXV".to_string()], "HEL"));
+        assert_eq!(super::word_hints("HELLO ").1, "");
+        assert_eq!(super::word_hints("SNR?").1, "");
     }
 }

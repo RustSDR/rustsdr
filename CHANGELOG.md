@@ -27,6 +27,10 @@ What changed for users, newest first. The git history has the detail.
 - JS8 decodes all four speeds at once and reaches about 1.5 dB deeper; it measures and corrects
   clock drift, keeps a call activity table, logs QSOs to ADIF, and talks to WSJT-X and N1MM
   listeners; the JS8Call API answers the station, selection, text and inbox requests too.
+- JS8 decodes JS8 60 too, shows messages before the period ends, and reaches 0.5 to 1.5 dB deeper
+  again; the call activity has JS8Call's icons, who-hears-whom and is kept across restarts; QSY to
+  centre, an input meter, a TX attenuation fader, pills and word completion in the transmit box,
+  and the missing-frame mark.
 
 ### App
 - A left rail with the six areas (Listen, Decode, Identify, Survey, Map, Tools); resizable rail

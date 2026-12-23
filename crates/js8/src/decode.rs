@@ -71,6 +71,7 @@ impl Params {
             Submode::Fast => (144, 20, 100, 8.0),
             Submode::Turbo => (172, 12, 120, 12.0),
             Submode::Slow => (32, 32, 94, 2.0),
+            Submode::Ultra => (250, 12, 125, 20.0),
         };
         Self {
             nsps,
@@ -230,14 +231,9 @@ impl Decoder<'_> {
         let (nsps, nstep) = (self.p.nsps, self.p.nstep);
         let nfft1 = 2 * nsps;
         let nhsym = self.p.nmax / nstep - 3;
-        let n = nfft1 as f64;
-        let win: Vec<f32> = (0..nfft1)
-            .map(|i| {
-                let x = TAU * i as f64 / n;
-                (0.363_581_9 - 0.489_177_5 * x.cos() + 0.136_599_5 * (2.0 * x).cos()
-                    - 0.010_641_1 * (3.0 * x).cos()) as f32
-            })
-            .collect();
+        // One symbol long and rectangular (the matched filter of a tone), centred in the 2-symbol
+        // frame; a little better than the reference's 2-symbol Nuttall window at low SNR.
+        let win: Vec<f32> = (0..nfft1).map(|i| (nsps / 2..nsps * 3 / 2).contains(&i) as u8 as f32).collect();
         let fft = self.fft(nfft1, false);
         let mut buf = vec![Complex32::default(); nfft1];
         let s: Vec<Vec<f32>> = (0..nhsym)
@@ -265,17 +261,23 @@ impl Decoder<'_> {
             for j in jc - self.p.jz..=jc + self.p.jz {
                 let (mut t, mut t0) = ([0f32; 3], [0f32; 3]);
                 for p in 0..3 {
+                    // Only whole blocks count: a ratio over a block's last symbol or two is mostly
+                    // noise, and at the window edges (long lag ranges of Fast and Turbo) it outscores real signals.
+                    let m0 = j + 144 * p as isize;
+                    if m0 < 0 || m0 + 24 >= nhsym as isize {
+                        continue;
+                    }
                     for (n, tone) in costas[p].iter().enumerate() {
-                        let m = j + 4 * n as isize + 144 * p as isize;
-                        if m < 0 || m >= nhsym as isize {
-                            continue;
-                        }
+                        let m = m0 + 4 * n as isize;
                         let row = &s[m as usize];
                         t[p] += row[i + 2 * *tone as usize];
                         t0[p] += (0..7).map(|f| row[i + 2 * f]).sum::<f32>();
                     }
                 }
                 let metric = |b: &[usize]| {
+                    if b.iter().any(|p| t0[*p] == 0.0) {
+                        return 0.0;
+                    }
                     let (st, st0) = (
                         b.iter().map(|p| t[*p]).sum::<f32>(),
                         b.iter().map(|p| t0[*p]).sum::<f32>(),
@@ -569,7 +571,54 @@ impl Decoder<'_> {
             bits(&lt, &mut llr_d, j);
         }
 
-        let mut tries: Vec<[f32; 174]> = vec![llr_d, llr_c];
+        // Version E (ours, coherent over the whole frame): one carrier phasor `g` turning by `w`
+        // per symbol, fitted to every symbol with each tone weighted by how likely it is: first
+        // by the Rician (phase-blind) likelihoods, then by the coherent ones (expectation-
+        // maximisation). Best on a steady signal, where it gains about a dB over the others.
+        let posterior_mix = |k: usize, lt: &[f64; 8]| -> Complex32 {
+            if let Some(t) = known(k) {
+                return corr[k][t];
+            }
+            let mx = lt.iter().copied().fold(f64::MIN, f64::max);
+            let p: [f64; 8] = std::array::from_fn(|t| (lt[t] - mx).exp());
+            let sum: f64 = p.iter().sum();
+            (0..8).map(|t| corr[k][t] * (p[t] / sum) as f32).sum()
+        };
+        let coherent = |k: usize, a: Complex32| -> [f64; 8] {
+            std::array::from_fn(|t| 2.0 * (corr[k][t] * a.conj()).re as f64 / n0.max(1e-30))
+        };
+        // The turn `w` (rad per symbol, `around ± steps·step`) that lines the symbols `d` up best, and their sum.
+        let fit = |d: &[Complex32], around: f64, step: f64, steps: i32| {
+            (-steps..=steps)
+                .map(|y| {
+                    let w = around + y as f64 * step;
+                    let (turn, mut at, mut sum) = (cis(-w), Complex32::new(1.0, 0.0), Complex32::default());
+                    for v in d {
+                        sum += v * at;
+                        at *= turn;
+                    }
+                    (w, sum)
+                })
+                .max_by(|a, b| a.1.norm_sqr().total_cmp(&b.1.norm_sqr()))
+                .unwrap()
+        };
+        let rician = |k: usize| -> [f64; 8] {
+            std::array::from_fn(|t| ln_i0(2.0 * (sig * s2[k][t] as f64).sqrt() / n0.max(1e-30)))
+        };
+        let d: Vec<Complex32> = (0..79).map(|k| posterior_mix(k, &rician(k))).collect();
+        let (mut w, mut g) = fit(&d, 0.0, 1.0 / 400.0, 200);
+        g /= 79.0;
+        for _ in 0..3 {
+            let d: Vec<Complex32> = (0..79).map(|k| posterior_mix(k, &coherent(k, g * cis(w * k as f64)))).collect();
+            let (w2, sum) = fit(&d, w, 1.0 / 1600.0, 8);
+            (w, g) = (w2, sum / 79.0);
+        }
+        let mut llr_e = [0f32; 174];
+        for (j, k) in data() {
+            bits(&coherent(k, g * cis(w * k as f64)), &mut llr_e, j);
+        }
+
+        let mut tries: Vec<[f32; 174]> = vec![llr_e, llr_d, llr_c];
         // Soft combining: the same frame heard before adds its likelihoods.
         let combined: Vec<[f32; 174]> = prior.iter().map(|p| std::array::from_fn(|i| (llr_d[i] + p[i]).clamp(-25.0, 25.0))).collect();
         tries.extend(&combined);
@@ -595,7 +644,7 @@ impl Decoder<'_> {
         }
         // Ordered-statistics decoding, only for signals that are clearly there.
         if hard_sync >= OSD_SYNC {
-            for llr in [&llr_d, &llr_c].into_iter().chain(&combined) {
+            for llr in [&llr_e, &llr_d, &llr_c].into_iter().chain(&combined) {
                 let (cw, nh) = ldpc::osd(llr, 16);
                 if nh <= OSD_MAX_ERRORS
                     && let Some(f) = self.accept(&cw, nh, &s2, f1, i0)
@@ -754,12 +803,13 @@ pub(crate) mod tests {
             min_hz: 500.0,
             max_hz: 2500.0,
         };
-        // Below about -20 (Normal), -17.5 (Fast), -14.5 (Turbo), -22.5 (Slow) dB decodes start failing.
+        // Below about -20.5 (Normal), -18.5 (Fast), -15 (Turbo), -23 (Slow) dB decodes start failing.
         for (k, (mode, snr)) in [
             (Submode::Normal, -18),
             (Submode::Fast, -10),
             (Submode::Turbo, -10),
             (Submode::Slow, -18),
+            (Submode::Ultra, -8),
         ]
         .into_iter()
         .enumerate()
@@ -903,6 +953,29 @@ pub(crate) mod tests {
         assert!(combined >= 1, "{seeds:?}");
     }
 
+    /// How many of 10 signals at `snr` (as in [`sensitivity`]) decode.
+    fn decoded_of_10(mode: Submode, snr: f64) -> usize {
+        let opts = Options { min_hz: 500.0, max_hz: 2500.0 };
+        let f = frame("W9XYZ SNR?", mode);
+        (0..10)
+            .filter(|s| {
+                let mut win = window(mode, snr, 1000 + *s as u64);
+                add_signal(&mut win, &f, mode, 1000.0 + 17.3 * *s as f64, 0.1 * (*s % 7) as f64 - 0.3, 1.0);
+                decode(&win, mode, &opts).iter().any(|d| d.frame == f)
+            })
+            .count()
+    }
+
+    #[test]
+    fn weak_signals_near_the_threshold() {
+        // Turbo and Fast search far in time; partial Costas blocks at the window edges used to
+        // outscored real signals (Turbo found 1 of these 10, now 7; Fast 3, now 5).
+        assert!(decoded_of_10(Submode::Turbo, -16.0) >= 6);
+        assert!(decoded_of_10(Submode::Fast, -19.0) >= 5);
+        // The whole-frame coherent likelihoods (Normal found 1 of these 10, now 3).
+        assert!(decoded_of_10(Submode::Normal, -22.0) >= 3);
+    }
+
     /// Decode rate vs SNR (run with `cargo test --release -p js8 sensitivity -- --ignored --nocapture`).
     #[test]
     #[ignore]
@@ -914,7 +987,7 @@ pub(crate) mod tests {
         for mode in Submode::ALL {
             let f = frame("W9XYZ SNR?", mode);
             let mut line = format!("{:7}", mode.name());
-            for snr in (-26..=-14).step_by(2) {
+            for snr in -26..=-14 {
                 let trials = 20;
                 let ok = (0..trials)
                     .filter(|s| {

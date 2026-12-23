@@ -14,5 +14,6 @@ pub mod message;
 pub mod modem;
 
 pub use decode::{Decoded, decode};
+pub use jsc::{complete, is_word};
 pub use message::{Kind, Message, Reassembler, build_frames, unpack};
 pub use modem::{Frame, Submode};

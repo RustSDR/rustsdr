@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The four JS8 speeds in use (Ultra is disabled in JS8Call itself).
+/// The JS8 speeds. Ultra ("JS8 60") is experimental in JS8Call 2.6 and later.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Submode {
     #[default]
@@ -10,6 +10,7 @@ pub enum Submode {
     Fast,
     Turbo,
     Slow,
+    Ultra,
 }
 
 const ORIGINAL: [[u8; 7]; 3] = [
@@ -24,11 +25,12 @@ const MODIFIED: [[u8; 7]; 3] = [
 ];
 
 impl Submode {
-    pub const ALL: [Submode; 4] = [
+    pub const ALL: [Submode; 5] = [
         Submode::Normal,
         Submode::Fast,
         Submode::Turbo,
         Submode::Slow,
+        Submode::Ultra,
     ];
 
     /// Samples per symbol at 12 kHz.
@@ -38,6 +40,7 @@ impl Submode {
             Submode::Fast => 1200,
             Submode::Turbo => 600,
             Submode::Slow => 3840,
+            Submode::Ultra => 384,
         }
     }
     /// Transmit period (s), aligned to UTC.
@@ -47,6 +50,7 @@ impl Submode {
             Submode::Fast => 10,
             Submode::Turbo => 6,
             Submode::Slow => 30,
+            Submode::Ultra => 4,
         }
     }
     /// Delay from the period start to the first symbol (s).
@@ -54,7 +58,7 @@ impl Submode {
         match self {
             Submode::Normal | Submode::Slow => 0.5,
             Submode::Fast => 0.2,
-            Submode::Turbo => 0.1,
+            Submode::Turbo | Submode::Ultra => 0.1,
         }
     }
     /// Symbol rate = tone spacing (Hz).
@@ -82,6 +86,7 @@ impl Submode {
             Submode::Normal | Submode::Slow => 10.0,
             Submode::Fast => 16.0,
             Submode::Turbo => 32.0,
+            Submode::Ultra => 50.0,
         }
     }
     pub fn name(self) -> &'static str {
@@ -90,6 +95,7 @@ impl Submode {
             Submode::Fast => "Fast",
             Submode::Turbo => "JS8 40",
             Submode::Slow => "Slow",
+            Submode::Ultra => "JS8 60",
         }
     }
 }

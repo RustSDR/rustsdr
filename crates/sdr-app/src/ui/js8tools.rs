@@ -1,33 +1,55 @@
 //! JS8Call's tools around the decoder: the channel's speeds, clock correction and WAV saving, a
-//! UTC clock, the call activity table (per band, with distance and bearing), the station
-//! settings that change what JS8Call would answer, and the RX callsign block list. Desktop only.
+//! UTC clock, the input meter and transmit attenuation, QSY to the centre offset, the call
+//! activity table (per band, with icons, distance, bearing and who hears whom, kept across
+//! restarts), the station settings that change what JS8Call would answer, and the RX callsign
+//! block list. Desktop only.
 
+use super::js8call::MIN_TX_OFFSET_HZ;
 use super::theme;
 use crate::app::{App, fmt_hz};
 use eframe::egui::{self, RichText};
 use sdr_ch_js8::js8::directed::{Context, listed};
 use sdr_core::Command;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// One station in the call activity table.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// One station in the call activity table, and where it sits in the heard graph.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct Heard {
     pub snr: i32,
     /// UTC of the last decode (s).
     pub utc: f64,
     pub offset_hz: f64,
     pub grid: String,
+    /// Decodes from it; 0 for a station only named by others (in the heard graph, not the table).
     pub count: u32,
+    /// UTC of its last CQ, and of its last message to you (it hears you).
+    pub cq_utc: f64,
+    pub ack_utc: f64,
+    /// The heard graph: whom it sent to or said it hears, and who sent to it.
+    pub hearing: BTreeSet<String>,
+    pub heard_by: BTreeSet<String>,
 }
 
-/// Call activity per band (dial frequency rounded to the kHz), kept for the session.
+/// Call activity per band (dial frequency rounded to the kHz), kept across restarts.
 pub(crate) type Activity = BTreeMap<u64, BTreeMap<String, Heard>>;
 
-/// Files a `js8` event's sender in the band's call activity.
-pub(crate) fn note_heard(act: &mut Activity, dial: f64, p: &Value) {
+/// The band key of a dial frequency.
+pub(crate) fn band_of(dial: f64) -> u64 {
+    (dial / 1e3).round() as u64
+}
+
+/// A CQ shows its icon this long (s), as in JS8Call.
+const CQ_ICON_S: f64 = 300.0;
+
+/// Files a `js8` event's sender in the band's call activity, and the heard graph as JS8Call keeps
+/// it: you hear the sender; the sender hears whom it sends to (groups aside) and the callsigns
+/// of its HEARING reply.
+pub(crate) fn note_heard(act: &mut Activity, dial: f64, p: &Value, me: &str) {
     let Some(from) = p["from"].as_str().map(|c| c.trim_matches(['<', '>'])).filter(|c| !c.is_empty() && !c.contains('.')) else { return };
-    let h = act.entry((dial / 1e3).round() as u64).or_default().entry(from.to_string()).or_default();
+    let band = act.entry(band_of(dial)).or_default();
+    let h = band.entry(from.to_string()).or_default();
     h.snr = p["snr"].as_i64().unwrap_or(h.snr as i64) as i32;
     h.utc = p["utc"].as_f64().unwrap_or(h.utc);
     h.offset_hz = p["freq_hz"].as_f64().unwrap_or(h.offset_hz);
@@ -35,6 +57,89 @@ pub(crate) fn note_heard(act: &mut Activity, dial: f64, p: &Value) {
         h.grid = g.to_uppercase();
     }
     h.count += 1;
+    let (cmd, to) = (p["cmd"].as_str().unwrap_or(""), p["to"].as_str().unwrap_or("").trim());
+    let me = me.trim().to_uppercase();
+    if cmd.starts_with("CQ") {
+        h.cq_utc = h.utc;
+    }
+    if !me.is_empty() && sdr_ch_js8::js8::directed::is_to_me(to, &me) {
+        h.ack_utc = h.utc;
+    }
+    let mut link = |a: &str, b: &str| {
+        band.entry(a.to_string()).or_default().hearing.insert(b.to_string());
+        band.entry(b.to_string()).or_default().heard_by.insert(a.to_string());
+    };
+    if !me.is_empty() && me != from {
+        link(&me, from);
+    }
+    if !to.is_empty() && !to.starts_with('@') && to != from {
+        link(from, to);
+    }
+    if cmd == "HEARING" {
+        let calls = p["text"].as_str().unwrap_or("").split_whitespace().filter(|w| w.len() >= 3 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '/'));
+        for c in calls.filter(|c| *c != from) {
+            link(from, c);
+        }
+    }
+}
+
+/// Free text still arriving at an offset: its last frame's `js8` event, and that frame's period.
+#[derive(Clone, Debug)]
+pub(crate) struct OpenText {
+    pub p: Value,
+    pub period_s: f64,
+}
+
+/// JS8Call's missing-frame mark. A free-text frame without LAST (`p`) opens or continues the line
+/// at its offset, one with LAST closes it. Returns the lines whose next frame has not come within
+/// one and a half periods of the end of the last one (`now`, UTC s); they are closed.
+pub(crate) fn missing_frames(open: &mut Vec<OpenText>, p: Option<&Value>, now: f64) -> Vec<OpenText> {
+    if let Some(p) = p {
+        let mode = sdr_ch_js8::js8::Submode::ALL.into_iter().find(|m| p["submode"].as_str() == Some(m.name()));
+        if let (Some(mode), Some(f)) = (mode, p["freq_hz"].as_f64()) {
+            open.retain(|o| !(o.p["submode"] == p["submode"] && (o.p["freq_hz"].as_f64().unwrap_or(0.0) - f).abs() <= mode.rx_threshold()));
+            if p["last"] == false {
+                open.push(OpenText { p: p.clone(), period_s: mode.period_s() as f64 });
+            }
+        }
+    }
+    let late = |o: &OpenText| now >= o.p["utc"].as_f64().unwrap_or(0.0) + 2.5 * o.period_s;
+    let gone = open.iter().filter(|o| late(o)).cloned().collect();
+    open.retain(|o| !late(o));
+    gone
+}
+
+/// A station's icon in the call activity table and what it means (JS8Call's, in its order):
+/// blocked, a message waiting for you, it hears you, it called CQ in the last 5 minutes.
+pub(crate) fn icon(h: &Heard, blocked: bool, unread: bool, now: f64) -> Option<(&'static str, &'static str)> {
+    if blocked {
+        Some(("x", "Blocked: its messages are hidden"))
+    } else if unread {
+        Some(("⚑", "A message from it is waiting in your inbox"))
+    } else if h.ack_utc > 0.0 {
+        Some(("★", "It hears you: it sent you a message"))
+    } else if h.cq_utc > 0.0 && now - h.cq_utc < CQ_ICON_S {
+        Some(("☎", "Calling CQ"))
+    } else {
+        None
+    }
+}
+
+/// QSY (JS8Call's "QSY to centre"): the dial moves by `offset − centre`, so the signal at `offset`
+/// sits at `centre` in the passband. The band's call activity moves with it. The new dial.
+pub(crate) fn qsy(act: &mut Activity, dial: f64, offset: f64, centre: f64) -> f64 {
+    let delta = offset - centre;
+    let new = dial + delta;
+    if let Some(mut calls) = act.remove(&band_of(dial)) {
+        for h in calls.values_mut().filter(|h| h.count > 0) {
+            h.offset_hz -= delta;
+        }
+        let to = act.entry(band_of(new)).or_default();
+        for (c, h) in calls {
+            to.insert(c, h);
+        }
+    }
+    new
 }
 
 /// Distance (km) and initial bearing (degrees from north) from locator `a` to locator `b`.
@@ -124,7 +229,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} UTC", utc_clock(now))).monospace().strong()).on_hover_text("JS8 periods start on the UTC clock: your computer's clock must be right to within a second or so.");
             let j = &mut self.prefs.js8;
-            ui.checkbox(&mut j.multi, "All speeds").on_hover_text("Decode Normal, Fast, JS8 40 and Slow at once, each in its own periods (JS8Call's multi-decoder). Off: only the speed picked for transmitting.");
+            ui.checkbox(&mut j.multi, "All speeds").on_hover_text("Decode Normal, Fast, JS8 40, Slow and JS8 60 at once, each in its own periods (JS8Call's multi-decoder). Off: only the speed picked for transmitting.");
             ui.checkbox(&mut j.save_wav, "Save periods as WAV").on_hover_text("Each decoded period's audio as a 12 kHz WAV file in Recordings/JS8.");
         });
         ui.horizontal(|ui| {
@@ -146,6 +251,36 @@ impl App {
             ui.add(egui::DragValue::new(&mut j.clock_offset_s).range(-5.0..=5.0).speed(0.01).fixed_decimals(2).prefix("offset ").suffix(" s"))
                 .on_hover_text("Added to your computer's clock for decoding. Positive if your clock is slow.");
             ui.checkbox(&mut j.auto_clock, "Automatic").on_hover_text("Keep correcting the decoder's clock from what it decodes (JS8Call's automatic time drift).");
+        });
+        ui.horizontal(|ui| {
+            // JS8Call's input meter: dB over one 16-bit step (1.0 = full scale).
+            let db = self.js8.level["db"].as_f64().unwrap_or(0.0).clamp(0.0, 100.0);
+            ui.label("Input");
+            ui.add(egui::ProgressBar::new((db / 100.0) as f32).desired_width(120.0).text(format!("{db:.0} dB")))
+                .on_hover_text(format!(
+                    "Level of the audio the JS8 decoder gets, as JS8Call's meter shows it (peak {:.0} dB). Straight from the radio the level does not change decoding: it shows that audio comes in.",
+                    self.js8.level["peak_db"].as_f64().unwrap_or(0.0)
+                ));
+            let tx = &mut self.prefs.tx;
+            let mut att = -20.0 * tx.level.max(0.01).log10();
+            if ui.add(egui::Slider::new(&mut att, 0.0..=40.0).step_by(0.5).suffix(" dB").text("TX attenuation")).on_hover_text("How far below full scale the transmit audio goes to the rig (JS8Call's attenuation fader). The same setting as the level in Settings › Transmit.").changed() {
+                tx.level = 10f32.powf(-att / 20.0);
+            }
+        });
+        ui.horizontal(|ui| {
+            let dial = self.decoder_dial().filter(|_| self.rig.dec.running == Some("js8"));
+            let (offset, centre) = (self.prefs.tx.offset_hz, self.prefs.js8.centre_hz);
+            ui.add(egui::DragValue::new(&mut self.prefs.js8.centre_hz).range(MIN_TX_OFFSET_HZ..=2_500.0).speed(10.0).prefix("centre ").suffix(" Hz"))
+                .on_hover_text("The audio offset QSY moves your signal to: the middle of your rig's passband or narrow filter.");
+            let enabled = dial.is_some() && (offset - centre).abs() >= 1.0;
+            if ui.add_enabled(enabled, egui::Button::new("QSY to centre")).on_hover_text(format!("Move the dial by {:+.0} Hz so your offset ({offset:.0} Hz) sits at the centre. Only the receiver moves; the rig follows when you send.", offset - centre)).clicked()
+                && let Some(dial) = dial
+            {
+                let new = qsy(&mut self.js8.activity, dial, offset, centre);
+                self.prefs.tx.offset_hz = centre;
+                self.js8_tune(new);
+                self.js8_save_activity();
+            }
         });
         if self.prefs.js8.auto_clock
             && let Some(o) = self.js8.clock["offset_s"].as_f64()
@@ -172,9 +307,14 @@ impl App {
             painter.vline(x0, wf.y_range(), egui::Stroke::new(1.0, theme::ACCENT));
             painter.text(egui::pos2(x0 + 2.0, wf.top() + 2.0), egui::Align2::LEFT_TOP, "TX", egui::FontId::proportional(10.5), *theme::ACCENT);
         }
+        // The centre QSY moves your offset to.
+        let c = at(self.prefs.js8.centre_hz);
+        if (wf.left()..=wf.right()).contains(&c) {
+            painter.vline(c, wf.y_range(), egui::Stroke::new(1.0, theme::TEXT_DIM.gamma_multiply(0.6)));
+        }
         let now = super::decoders::unix_now();
-        let Some(heard) = self.js8.activity.get(&((dial / 1e3).round() as u64)) else { return };
-        for (i, (call, h)) in heard.iter().filter(|(_, h)| now - h.utc < 900.0).enumerate() {
+        let Some(heard) = self.js8.activity.get(&band_of(dial)) else { return };
+        for (i, (call, h)) in heard.iter().filter(|(_, h)| h.count > 0 && now - h.utc < 900.0).enumerate() {
             let x = at(h.offset_hz);
             if (wf.left()..=wf.right()).contains(&x) {
                 let y = wf.top() + 16.0 + (i % 3) as f32 * 13.0;
@@ -186,13 +326,15 @@ impl App {
     /// The call activity table of the band the receiver is on.
     pub(crate) fn js8_activity_ui(&mut self, ui: &mut egui::Ui) {
         let dial = self.decoder_dial().unwrap_or(0.0);
-        let band = (dial / 1e3).round() as u64;
+        let band = band_of(dial);
         let mine = self.prefs.tx.grid.trim().to_uppercase();
         let now = super::decoders::unix_now();
-        let mut rows: Vec<(String, Heard)> = self.js8.activity.get(&band).map(|m| m.iter().map(|(c, h)| (c.clone(), h.clone())).collect()).unwrap_or_default();
+        self.js8_load();
+        let mut rows: Vec<(String, Heard)> = self.js8.activity.get(&band).map(|m| m.iter().filter(|(_, h)| h.count > 0).map(|(c, h)| (c.clone(), h.clone())).collect()).unwrap_or_default();
         rows.sort_by(|a, b| b.1.utc.total_cmp(&a.1.utc));
-        let others = self.js8.activity.iter().filter(|(b, m)| **b != band && !m.is_empty()).count();
-        let title = format!("Call activity ({}){}", rows.len(), if others > 0 { format!(" · {others} other bands this session") } else { String::new() });
+        let others = self.js8.activity.iter().filter(|(b, m)| **b != band && m.values().any(|h| h.count > 0)).count();
+        let title = format!("Call activity ({}){}", rows.len(), if others > 0 { format!(" · {others} other bands") } else { String::new() });
+        let unread: BTreeSet<String> = self.js8.inbox.entries.iter().filter(|e| !e.read).map(|e| e.from.clone()).collect();
         let mut pick: Option<(String, i32, f64)> = None;
         let mut block: Option<String> = None;
         egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt("js8_activity").show(ui, |ui| {
@@ -201,14 +343,20 @@ impl App {
                 return;
             }
             egui::ScrollArea::vertical().id_salt("js8_activity_list").max_height(220.0).show(ui, |ui| {
-                egui::Grid::new("js8_activity_grid").striped(true).num_columns(7).show(ui, |ui| {
-                    for h in ["Callsign", "SNR", "Offset", "Heard", "Grid", "km", "Bearing"] {
+                egui::Grid::new("js8_activity_grid").striped(true).num_columns(8).show(ui, |ui| {
+                    for h in ["", "Callsign", "SNR", "Offset", "Heard", "Grid", "km", "Bearing"] {
                         ui.label(RichText::new(h).small().strong());
                     }
                     ui.end_row();
                     for (call, h) in &rows {
+                        let blocked = listed(&self.prefs.js8.rx_block, call);
+                        match icon(h, blocked, unread.contains(call), now) {
+                            Some((i, tip)) => ui.label(RichText::new(i).color(if blocked { *theme::BAD } else { *theme::ACCENT })).on_hover_text(tip),
+                            None => ui.label(""),
+                        };
                         let r = ui.add(egui::Label::new(RichText::new(call).monospace()).sense(egui::Sense::click()));
-                        let r = r.on_hover_text(format!("Heard {}× · click to reply · right-click for more", h.count));
+                        let list = |s: &BTreeSet<String>| if s.is_empty() { "nobody heard yet".to_string() } else { s.iter().cloned().collect::<Vec<_>>().join(", ") };
+                        let r = r.on_hover_text(format!("Heard {}× · click to reply · right-click for more\nHearing: {}\nHeard by: {}", h.count, list(&h.hearing), list(&h.heard_by)));
                         if r.clicked() {
                             pick = Some((call.clone(), h.snr, h.utc));
                         }
@@ -291,6 +439,14 @@ impl App {
             ui.end_row();
         });
         ui.horizontal(|ui| {
+            ui.label("End of transmission");
+            ui.add(egui::TextEdit::singleline(&mut self.prefs.js8.eot).desired_width(40.0)).on_hover_text("Shown after the last frame of a message (JS8Call's end-of-transmission mark).");
+            ui.label("Missing frame");
+            ui.add(egui::TextEdit::singleline(&mut self.prefs.js8.mfi).desired_width(40.0)).on_hover_text("Shown at a station's offset when the next frame of its text has not come for one and a half periods.");
+            ui.checkbox(&mut self.prefs.js8.pills, "Pills").on_hover_text("Show the station, group, relay path and command you type in the transmit box as coloured pills.");
+        });
+        let st = &mut self.prefs.js8.station;
+        ui.horizontal(|ui| {
             ui.checkbox(&mut st.avoid_allcall, "Ignore @ALLCALL").on_hover_text("Messages to @ALLCALL are not answered (CQs and heartbeats still count).");
             ui.checkbox(&mut st.relay, "Relay and store messages").on_hover_text("Forward relays (>) and hold MSG TO: messages for others.");
         });
@@ -320,10 +476,10 @@ mod tests {
     #[test]
     fn activity_distance_and_lists() {
         let mut act = Activity::new();
-        note_heard(&mut act, 7_078_000.0, &json!({ "from": "W9XYZ", "snr": -12, "utc": 100.0, "freq_hz": 1210.0, "grid": "fn42" }));
-        note_heard(&mut act, 7_078_000.0, &json!({ "from": "W9XYZ", "snr": -8, "utc": 115.0, "freq_hz": 1212.0, "grid": null }));
-        note_heard(&mut act, 14_078_000.0, &json!({ "from": "<....>" }));
-        note_heard(&mut act, 14_078_000.0, &json!({ "to": "K1ABC" }));
+        note_heard(&mut act, 7_078_000.0, &json!({ "from": "W9XYZ", "snr": -12, "utc": 100.0, "freq_hz": 1210.0, "grid": "fn42" }), "");
+        note_heard(&mut act, 7_078_000.0, &json!({ "from": "W9XYZ", "snr": -8, "utc": 115.0, "freq_hz": 1212.0, "grid": null }), "");
+        note_heard(&mut act, 14_078_000.0, &json!({ "from": "<....>" }), "");
+        note_heard(&mut act, 14_078_000.0, &json!({ "to": "K1ABC" }), "");
         let h = &act[&7_078][&"W9XYZ".to_string()];
         assert_eq!((h.snr, h.utc, h.offset_hz, h.grid.as_str(), h.count), (-8, 115.0, 1212.0, "FN42", 2));
         assert!(!act.contains_key(&14_078) || act[&14_078].is_empty());
@@ -333,5 +489,57 @@ mod tests {
         assert!(distance_bearing("", "FN42").is_none() && distance_bearing("JO65", "ZZ99").is_none());
         assert_eq!(utc_clock(1_700_000_040.0), "22:14:00");
         assert_eq!(parse_list(" k1abc, W9XYZ/P;;@ares "), ["K1ABC", "W9XYZ/P", "@ARES"]);
+    }
+
+    #[test]
+    fn heard_graph_icons_and_qsy() {
+        let mut act = Activity::new();
+        let dial = 7_078_000.0;
+        note_heard(&mut act, dial, &json!({ "from": "W9XYZ", "to": "@ALLCALL", "cmd": "CQ CQ CQ", "utc": 1000.0, "freq_hz": 1210.0 }), "K1ABC");
+        note_heard(&mut act, dial, &json!({ "from": "K2DEF", "to": "K1ABC", "cmd": "SNR?", "utc": 1015.0, "freq_hz": 1700.0 }), "K1ABC");
+        note_heard(&mut act, dial, &json!({ "from": "W9XYZ", "to": "N0CALL", "cmd": "HEARING", "text": "K2DEF VE3ABC HELLO", "utc": 1030.0, "freq_hz": 1210.0 }), "K1ABC");
+        let band = &act[&band_of(dial)];
+        let set = |v: &[&str]| v.iter().map(|c| c.to_string()).collect::<BTreeSet<_>>();
+        assert_eq!(band["K1ABC"].hearing, set(&["K2DEF", "W9XYZ"]));
+        assert_eq!(band["W9XYZ"].hearing, set(&["K2DEF", "N0CALL", "VE3ABC"]));
+        assert_eq!(band["W9XYZ"].heard_by, set(&["K1ABC"]));
+        assert_eq!(band["K2DEF"].heard_by, set(&["K1ABC", "W9XYZ"]));
+        // Only stations decoded count as heard.
+        assert_eq!((band["W9XYZ"].count, band["VE3ABC"].count), (2, 0));
+        // Icons: CQ for 5 minutes; a message to you means it hears you; blocked and unread first.
+        let (w, k) = (&band["W9XYZ"], &band["K2DEF"]);
+        assert_eq!(icon(w, false, false, 1100.0).map(|i| i.0), Some("☎"));
+        assert_eq!(icon(w, false, false, 1400.0), None);
+        assert_eq!(icon(k, false, false, 9999.0).map(|i| i.0), Some("★"));
+        assert_eq!(icon(k, false, true, 0.0).map(|i| i.0), Some("⚑"));
+        assert_eq!(icon(k, true, true, 0.0).map(|i| i.0), Some("x"));
+        // QSY 290 Hz down to centre W9XYZ at 1500 Hz: the dial goes up, the offsets down.
+        let new = qsy(&mut act, dial, 1790.0, 1500.0);
+        assert_eq!(new, 7_078_290.0);
+        let band = &act[&band_of(new)];
+        assert_eq!((band["W9XYZ"].offset_hz, band["K2DEF"].offset_hz), (920.0, 1410.0));
+        // Kept as JSON across restarts.
+        let back: Activity = serde_json::from_str(&serde_json::to_string(&act).unwrap()).unwrap();
+        assert_eq!(back, act);
+    }
+
+    #[test]
+    fn missing_frame_mark_after_a_period_and_a_half() {
+        let mut open = Vec::new();
+        let frame = |utc: f64, f: f64, last: bool| json!({ "submode": "Normal", "freq_hz": f, "utc": utc, "last": last, "text": "HELLO" });
+        assert!(missing_frames(&mut open, Some(&frame(0.0, 1500.0, false)), 15.0).is_empty());
+        // The next frame came (5 Hz off is the same station): the line goes on.
+        assert!(missing_frames(&mut open, Some(&frame(15.0, 1505.0, false)), 30.0).is_empty());
+        assert!(missing_frames(&mut open, None, 15.0 + 2.5 * 15.0 - 0.1).is_empty());
+        let gone = missing_frames(&mut open, None, 15.0 + 2.5 * 15.0);
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].p["freq_hz"], 1505.0);
+        assert!(open.is_empty());
+        // A last frame closes the line: no mark.
+        missing_frames(&mut open, Some(&frame(0.0, 900.0, false)), 15.0);
+        missing_frames(&mut open, Some(&frame(15.0, 900.0, true)), 30.0);
+        assert!(missing_frames(&mut open, None, 1e6).is_empty());
+        // Unknown speed or no offset: ignored.
+        assert!(missing_frames(&mut open, Some(&json!({ "submode": "?", "freq_hz": 1.0, "last": false })), 0.0).is_empty() && open.is_empty());
     }
 }

@@ -21,13 +21,20 @@ pub(crate) struct Js8Inbox {
     pub(crate) receiving: Vec<String>,
     /// The decoder's last `js8_clock` event.
     pub(crate) clock: Value,
-    /// Who was heard, per band, this session.
+    /// Who was heard, per band (kept with the inbox).
     pub(crate) activity: super::js8tools::Activity,
+    /// The decoder's last `js8_level` event (input meter).
+    pub(crate) level: Value,
+    /// Free text still arriving, for the missing-frame mark.
+    pub(crate) open_text: Vec<super::js8tools::OpenText>,
     /// When the user last typed in the transmit box (UTC s).
     pub(crate) last_typed: f64,
     /// Callsign lists being edited in Settings, as typed.
     pub(crate) list_edits: std::collections::BTreeMap<&'static str, String>,
 }
+
+/// Where the call activity is kept, next to the inbox.
+const ACTIVITY_FILE: &str = "js8_activity.json";
 
 /// `HH:MM:SS` of a UTC time in seconds.
 fn hms(utc: f64) -> String {
@@ -61,6 +68,10 @@ impl App {
             return;
         }
         let Some((store, name)) = self.js8_inbox_file() else { return };
+        // Call activity: a damaged file only loses the history, so it is not kept aside.
+        if let Some(act) = store.read(ACTIVITY_FILE).and_then(|a| serde_json::from_str(&a).ok()) {
+            self.js8.activity = act;
+        }
         let Some(saved) = store.read(&name) else { return };
         match serde_json::from_str(&saved) {
             Ok(inbox) => self.js8.inbox = inbox,
@@ -85,14 +96,24 @@ impl App {
         }
     }
 
+    /// The call activity of every band, next to the inbox.
+    pub(crate) fn js8_save_activity(&mut self) {
+        let Some((store, _)) = self.js8_inbox_file() else { return };
+        let json = serde_json::to_string(&self.js8.activity).unwrap_or_default();
+        if let Err(e) = store.write(ACTIVITY_FILE, &json, false) {
+            self.error(format!("Could not save the JS8 call activity: {e}"));
+        }
+    }
+
     /// A `js8` event: files it for the user's callsign.
     pub(crate) fn js8_heard(&mut self, p: &Value) {
         let shown = serde_json::from_value::<Record>(p["record"].clone()).map_or_else(|_| p["text"].as_str().unwrap_or("").to_string(), |r| r.display());
         self.js8_log_heard(p, &shown);
         let dial = self.tx_target("js8").map_or(0.0, |(d, _)| d);
-        super::js8tools::note_heard(&mut self.js8.activity, dial, p);
-        let Ok(rec) = serde_json::from_value::<Record>(p["record"].clone()) else { return };
         self.js8_load();
+        super::js8tools::note_heard(&mut self.js8.activity, dial, p, &self.prefs.tx.call);
+        self.js8_save_activity();
+        let Ok(rec) = serde_json::from_value::<Record>(p["record"].clone()) else { return };
         let (call, grid) = (self.prefs.tx.call.clone(), self.prefs.tx.grid.clone());
         let ctx = self.js8_context();
         let before = self.js8.inbox.entries.iter().filter(|e| !e.read).count();
@@ -206,7 +227,7 @@ impl App {
                         theme::section_help(ui, "What JS8Call would answer", "With its default settings JS8Call answers these by itself (after you confirm). RustSDR never does: copy the text, or click Send.");
                     }
                     for (i, p) in ib.previews.iter().enumerate().take(20) {
-                        ui.label(RichText::new(format!("{}  {}", hms(p.utc), p.request.replace(sdr_ch_js8::js8::message::EOT, "♦"))).monospace().small().color(theme::TEXT_DIM));
+                        ui.label(RichText::new(format!("{}  {}", hms(p.utc), p.request.replace(sdr_ch_js8::js8::message::EOT, &self.prefs.js8.eot))).monospace().small().color(theme::TEXT_DIM));
                         let (label, text) = match &p.outcome {
                             Outcome::Reply(t) => ("Would reply", t),
                             Outcome::Forward(t) => ("Would forward", t),

@@ -46,6 +46,13 @@ pub(crate) struct Js8Prefs {
     pub rx_block: Vec<String>,
     /// Saved messages for the composer (macros expanded when used).
     pub saved: Vec<String>,
+    /// The audio offset "QSY to centre" moves the signal to (Hz).
+    pub centre_hz: f64,
+    /// Shown after a message's last frame, and where a station's next frame did not come.
+    pub eot: String,
+    pub mfi: String,
+    /// The transmit box shows the addressee and command as pills.
+    pub pills: bool,
 }
 
 impl Default for Js8Prefs {
@@ -62,6 +69,11 @@ impl Default for Js8Prefs {
             save_wav: false,
             rx_block: Vec::new(),
             saved: Vec::new(),
+            centre_hz: 1_500.0,
+            // JS8Call's ♢ is not in the app's font.
+            eot: "♦".into(),
+            mfi: "……".into(),
+            pills: true,
         }
     }
 }
@@ -121,6 +133,7 @@ fn speed(s: js8::Submode) -> u8 {
         js8::Submode::Fast => 1,
         js8::Submode::Turbo => 2,
         js8::Submode::Slow => 4,
+        js8::Submode::Ultra => 8,
     }
 }
 
@@ -665,13 +678,14 @@ mod tests {
             (r#"{"type":"STATION.SET_INFO","value":"40M DIPOLE","params":{}}"#, Action::Info("40M DIPOLE".into())),
             (r#"{"type":"STATION.SET_STATUS","value":"QRV","params":{}}"#, Action::Status("QRV".into())),
             (r#"{"type":"MODE.SET_SPEED","value":"","params":{"SPEED":2}}"#, Action::Speed(js8::Submode::Turbo)),
+            (r#"{"type":"MODE.SET_SPEED","value":"","params":{"SPEED":8}}"#, Action::Speed(js8::Submode::Ultra)),
             (r#"{"type":"RIG.SET_FREQ","value":"","params":{"DIAL":14078000,"OFFSET":1200}}"#, Action::Freq { dial: Some(14_078_000.0), offset: Some(1200.0) }),
             (r#"{"type":"TX.SET_TEXT","value":"DL2XYZ HW CPY?","params":{}}"#, Action::Text("DL2XYZ HW CPY?".into())),
         ] {
             assert_eq!(ask(&mut api, &inbox, req).into_iter().map(|a| a.0).collect::<Vec<_>>(), [want], "{req}");
         }
         // A speed JS8Call does not have is ignored.
-        assert!(ask(&mut api, &inbox, r#"{"type":"MODE.SET_SPEED","value":"","params":{"SPEED":8}}"#).is_empty());
+        assert!(ask(&mut api, &inbox, r#"{"type":"MODE.SET_SPEED","value":"","params":{"SPEED":3}}"#).is_empty());
         // The inbox: a message held for DL2XYZ, stored by a program and answered with its ID.
         let got = ask(&mut api, &inbox, r#"{"type":"INBOX.STORE_MESSAGE","value":"","params":{"CALLSIGN":"DL2XYZ","TEXT":"SEE YOU","_ID":9}}"#);
         let [(Action::Store { call, text }, ticket)] = &got[..] else { panic!("{got:?}") };

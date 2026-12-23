@@ -1358,6 +1358,7 @@ impl App {
                     "js8"
                         | "js8_status"
                         | "js8_clock"
+                        | "js8_level"
                         | "ism"
                         | "ism_raw"
                         | "aprs"
@@ -4047,6 +4048,10 @@ impl eframe::App for App {
         self.poll_mcp();
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_js8_api();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.rig.dec.running == Some("js8") {
+            self.js8_missing_frames(None);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.drones_poll();
         #[cfg(not(target_arch = "wasm32"))]

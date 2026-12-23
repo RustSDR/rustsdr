@@ -37,6 +37,20 @@ fn dict() -> &'static Dict {
     })
 }
 
+/// Whether `word` (upper case) is one dictionary entry, so it goes out as a single code word.
+pub fn is_word(word: &str) -> bool {
+    dict().index.contains_key(word)
+}
+
+/// Up to `n` dictionary words that start with `prefix` (upper case) and are longer, most common
+/// first (the dictionary is in rough frequency order after its single characters).
+pub fn complete(prefix: &str, n: usize) -> Vec<&'static str> {
+    if prefix.is_empty() {
+        return Vec::new();
+    }
+    dict().words.iter().filter(|w| w.len() > prefix.len() && w.starts_with(prefix)).take(n).map(String::as_str).collect()
+}
+
 /// `\xHH` escapes are Latin-1 bytes.
 fn unescape(line: &str) -> String {
     let mut out = String::new();
@@ -186,6 +200,15 @@ mod tests {
         for c in ['å', '€', '😀', 'ß'] {
             assert!(!sendable(c), "{c}");
         }
+    }
+
+    #[test]
+    fn dictionary_words_and_completions() {
+        assert!(is_word("HELLO") && !is_word("HELLOZQX") && !is_word("hello"));
+        let c = complete("HEL", 3);
+        assert_eq!(c.len(), 3);
+        assert!(c.iter().all(|w| w.starts_with("HEL") && w.len() > 3), "{c:?}");
+        assert!(complete("", 3).is_empty() && complete("QZXQZXQZX", 3).is_empty());
     }
 
     #[test]
