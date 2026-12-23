@@ -55,6 +55,7 @@ pub mod radio_use;
 pub mod rings;
 pub mod scan;
 pub mod settings;
+pub mod satnogs;
 pub mod sid;
 pub mod sky;
 pub mod catalogue;

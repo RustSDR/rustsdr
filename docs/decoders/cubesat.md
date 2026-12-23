@@ -38,7 +38,7 @@ One entry per packet, newest first: the satellite name you typed, the format (fo
 
 Type the satellite's name in the **Satellite** field before a pass: it is put on every packet received after that.
 
-Telemetry values (volts, degrees) are not decoded: each satellite has its own layout. The SatNOGS project describes many of them; reading those layouts would need a download on request and is not done yet.
+Telemetry values (volts, degrees): each satellite has its own layout, and the SatNOGS project describes many of them. Type the layout's name in **Telemetry layout** (empty uses the satellite name, e.g. `bugsat1`) and click **Download**: RustSDR fetches it from the SatNOGS decoders list once, keeps it, and shows the values under every packet received after that. Nothing is downloaded until you click.
 
 ## Scan
 

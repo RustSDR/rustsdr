@@ -81,7 +81,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Radiosondes: radiosonde charts (SDRangel). RS92 positions use the almanac only; RINEX broadcast ephemerides would make them metres instead of km.
 - [ ] Check QPSK31/63, aviation SELCAL and the radio clocks (DCF77, MSF, TDF, WWVB) on real recordings.
 - [ ] PSKR (fldigi), FreeDV (SDRangel), UAT (SDRangel, OpenWebRX+), HFDL on several frequencies at once (dumphfdl), Angel61 voice, end-of-train, GSC paging (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
-- [ ] Cubesats: telemetry values per satellite (SatNOGS Kaitai layouts, downloaded on request only); the other gr-satellites families (USP, Mobitex, SMOG-P, GEOSCAN, AO-40 short frames, BPSK at 400 Bd, FSK at 1250/2500/19200 Bd); Doppler from the satellite tracker inside the decoder; BY70-1's BPSK 9600 recording (`by701.wav`) finds its CCSDS sync but has about 12 % symbol errors after our BPSK demodulator, too many for Reed-Solomon.
+- [ ] Cubesats: the other gr-satellites families (USP, Mobitex, SMOG-P, GEOSCAN, AO-40 short frames, BPSK at 400 Bd, FSK at 1250/2500/19200 Bd); Doppler from the satellite tracker inside the decoder; BY70-1's BPSK 9600 recording (`by701.wav`) finds its CCSDS sync but has about 12 % symbol errors after our BPSK demodulator, too many for Reed-Solomon.
 - [ ] APRS: telemetry scaling on LoRa APRS too; optional APRS-IS upload as an iGate, off by default.
 - [ ] Constellations for M17 and the other digital decoders (SDR++); Meteor LRPT soft-symbol output (SDR++).
 - [ ] DJI DroneID (opt-in, SDRangel); DVB-S/S2 (DATV), DVB-S2X and HbbTV (SDRangel); SECAM in the ATV encoder.

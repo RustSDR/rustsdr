@@ -10,13 +10,15 @@
 //!
 //! The framings follow gr-satellites (GPL-3.0-or-later, © Daniel Estevez); each module names the
 //! files it is ported from. Doppler is not followed: the user (or a satellite tracker) keeps the
-//! satellite tuned. Emits `cubesat` events `{ mode, from, to, path, len, hex, text }`: the calls
-//! from the AX.25 header (empty for the other framings), then the payload as hex and as text
-//! (printable ASCII, `.` otherwise).
+//! satellite tuned. Emits `cubesat` events `{ mode, from, to, path, len, hex, text, frame }`: the
+//! calls from the AX.25 header (empty for the other framings), then the payload as hex and as text
+//! (printable ASCII, `.` otherwise), and for AX.25 the whole frame as hex. `kaitai` decodes
+//! telemetry values from a SatNOGS layout the user downloaded.
 
 pub mod ao40;
 pub mod ax100;
 pub mod ccsds;
+pub mod kaitai;
 
 use num_complex::Complex32;
 use sdr_core::{PluginEvent, Result};
@@ -313,15 +315,21 @@ pub fn describe(mode: &str, f: &[u8]) -> Value {
             }
         }
     }
-    json!({
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    let mut v = json!({
         "mode": mode,
         "from": from,
         "to": to,
         "path": path,
         "len": body.len(),
-        "hex": body.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "),
+        "hex": hex(body),
         "text": body.iter().map(|&b| if (0x20..0x7F).contains(&b) { b as char } else { '.' }).collect::<String>(),
-    })
+    });
+    // The whole AX.25 frame too: telemetry layouts (`kaitai`) start at its header.
+    if body.len() != f.len() {
+        v["frame"] = hex(f).into();
+    }
+    v
 }
 
 struct Cubesat {

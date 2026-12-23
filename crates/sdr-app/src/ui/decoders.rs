@@ -179,7 +179,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "cubesat",
         title: "Amateur satellites (cubesat telemetry)",
-        what: "Telemetry packets from small amateur and university satellites (cubesats) as they pass overhead, about 10 minutes at a time: AX.25 at 1200 baud (AFSK) and 4800/9600 baud (G3RUH FSK), GOMspace AX100 and U482C frames, CCSDS frames, and BPSK at 1200–9600 baud with AX.25, CCSDS or FUNcube's AO-40 FEC. Each frame shows the callsigns and its bytes as hex and text; type the satellite's name to label what you receive. Tune the satellite's downlink yourself; the decoder does not follow the Doppler shift (up to ±10 kHz on 70 cm) by itself, so turn on Track Doppler for the satellite in the Map's Satellites view. Telemetry values per satellite are not decoded.",
+        what: "Telemetry packets from small amateur and university satellites (cubesats) as they pass overhead, about 10 minutes at a time: AX.25 at 1200 baud (AFSK) and 4800/9600 baud (G3RUH FSK), GOMspace AX100 and U482C frames, CCSDS frames, and BPSK at 1200–9600 baud with AX.25, CCSDS or FUNcube's AO-40 FEC. Each frame shows the callsigns and its bytes as hex and text; type the satellite's name to label what you receive. Tune the satellite's downlink yourself; the decoder does not follow the Doppler shift (up to ±10 kHz on 70 cm) by itself, so turn on Track Doppler for the satellite in the Map's Satellites view. Telemetry values are shown once you download the satellite's layout from the SatNOGS decoders list.",
         mode: Mode::Nfm,
         bandwidth_hz: 25_000.0,
     },
@@ -719,6 +719,8 @@ pub(crate) struct DecoderState {
     pub filter: String,
     /// Cubesat: the satellite name the user typed, put on each frame received.
     pub sat: String,
+    /// Cubesat: the SatNOGS telemetry layout for the frames' values.
+    pub satnogs: super::satnogs::Satnogs,
     /// RTTY text so far, and what the decoder found (speed, shift).
     pub text: String,
     pub status: String,
@@ -1575,8 +1577,9 @@ impl App {
             "cubesat" => {
                 let mut p = p;
                 p["satellite"] = st.sat.trim().into();
+                let values = st.satnogs.decode(&st.sat, &mut p);
                 let calls = if p["from"] == "" { String::new() } else { format!("{}>{} ", p["from"].as_str().unwrap_or(""), p["to"].as_str().unwrap_or("")) };
-                let line = format!(
+                let mut line = format!(
                     "{:<12} {:<10} {calls}{} bytes  {}\n{}",
                     p["satellite"].as_str().unwrap_or(""),
                     p["mode"].as_str().unwrap_or(""),
@@ -1584,6 +1587,9 @@ impl App {
                     p["text"].as_str().unwrap_or(""),
                     p["hex"].as_str().unwrap_or("")
                 );
+                if let Some(v) = values {
+                    line += &format!("\n{v}");
+                }
                 st.log.push_front((now, line, p));
             }
             "acars" => {
@@ -3086,6 +3092,7 @@ impl App {
                         ui.add(egui::TextEdit::singleline(&mut st.sat).hint_text("name, e.g. Suomi 100").desired_width(220.0))
                             .on_hover_text("Put this name on the frames received from now on");
                     });
+                    st.satnogs.ui(ui, &st.sat);
                 }
                 let f = st.filter.trim().to_uppercase();
                 for (t, line, raw) in st.log.iter().filter(|(_, _, p)| !matches!(id, "acars" | "hfdl") || f.is_empty() || ["reg", "flight", "icao"].iter().any(|k| p[k].as_str().is_some_and(|v| v.to_uppercase().contains(&f)))) {
