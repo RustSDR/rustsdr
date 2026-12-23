@@ -204,6 +204,7 @@ mod tests {
             ToWorker::Job(1, JobSpec::Sweep(crate::ui::sweep::SweepSpec)),
             ToWorker::Job(2, JobSpec::Monitor(monitor)),
             ToWorker::Job(3, JobSpec::Calibrate(crate::ui::calibrate::FmSpec)),
+            ToWorker::Job(6, JobSpec::Vna(crate::ui::vna_radio::ScalarSpec { span: sdr_vna::Span { start_hz: 13_900_000, stop_hz: 14_500_000, points: 201 } })),
             ToWorker::StopJob(2),
             ToWorker::Live(2, vec![(118e6, 120e6)]),
             ToWorker::Usb { vid: 0x0bda, pid: 0x2838, serial: Some("00000001".into()) },

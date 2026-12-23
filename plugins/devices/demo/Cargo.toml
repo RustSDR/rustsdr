@@ -48,6 +48,8 @@ sdr-ch-dvbt = { path = "../../channels/dvbt" }
 sdr-ch-datv = { path = "../../channels/datv" }
 sdr-ch-cellscan = { path = "../../channels/cellscan" }
 sdr-ch-gsm = { path = "../../channels/gsm" }
+sdr-vna = { path = "../../../adapters/vna" }
+rustfft = "6"
 
 [dev-dependencies]
 sdr-session = { path = "../../../crates/sdr-session" }

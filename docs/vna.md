@@ -1,7 +1,8 @@
-# 📉 Antenna analyser (NanoVNA)
+# 📉 Antenna analyser
 
 Tools › **📉 Antenna analyser** measures an antenna, a cable or a filter with a NanoVNA: a small vector network
-analyser on USB. It shows the SWR, the return loss, the impedance (R and X), a Smith chart and the cable in time
+analyser on USB. Without a NanoVNA, *Use the radio* makes your own SDR the analyser, with a noise source and a
+bridge ([below](#use-the-radio-noise-source-and-bridge)). It shows the SWR, the return loss, the impedance (R and X), a Smith chart and the cable in time
 domain, with markers, a kept reference trace and Touchstone and CSV files. It opens as a tab under the spectrum strip,
 like the other tools. The 📐 Antenna calculator's *Measure it with an analyser* opens it on the range you designed for.
 
@@ -62,3 +63,71 @@ of points) and used whenever you sweep that span again. It corrects S11 only.
 
 `cargo test --release -p sdr-vna -- --ignored --nocapture live_nanovna` with a NanoVNA plugged in: it finds the port,
 connects and sweeps 1–30 MHz in 251 points with S21.
+
+## Use the radio (noise source and bridge)
+
+No NanoVNA? Pick *Use the radio (noise source and bridge)* at the top of the tab. The open radio (an RTL-SDR, the
+Mini SDR, any radio RustSDR opens) listens to a wideband noise source reflected by the antenna. **RustSDR does not
+transmit for this**: the noise source is a separate part that you switch on and off yourself.
+
+### Parts
+
+- **A wideband noise source**: the common 1 MHz–3.5 GHz noise generator board (USB-powered or 12 V).
+- **A return-loss bridge or a directional coupler** for the band: the common 1–1000 MHz (or 0.1–3000 MHz) RF bridge
+  boards have IN, DUT and REF ports.
+- **An attenuator** of 10–20 dB between the bridge's REF port and the radio, so the noise does not overload it.
+- **SMA cables** (short ones, and adapters to your antenna's connector).
+- **Open, short and load standards**: an SMA short and a 50 Ω SMA load (the "OSL" calibration kit sold for the
+  NanoVNA works); the open is the port with nothing on it.
+
+### Wiring
+
+Noise source → bridge **IN**; the antenna (or a standard) on the bridge's **DUT** port; the bridge's **REF** port
+→ attenuator → the radio. The tab draws it.
+
+### Calibration and sweeping
+
+The calibration is made here, for each span and each radio, and kept in the settings folder (the browser's
+storage on the web):
+
+1. Put nothing (the OPEN) or the SHORT on the DUT port and click *Measure OPEN or SHORT*: everything comes back.
+2. Put the 50 Ω LOAD on it and click *Measure LOAD (50 Ω)*: what the bridge leaks by itself (its directivity).
+3. Optionally switch the noise source off and click *Measure with the noise source off*: the radio's own noise,
+   which is then taken off every reading (in linear power).
+
+The tab shows the **margin**: how far the LOAD reads below the OPEN. That is the deepest return loss the setup can
+tell apart; below 10 dB it cannot tell a 2:1 SWR from a match, so the sweep is refused until it is calibrated
+again (is the noise source on, is the radio on the REF port, is the load really 50 Ω?). A reading is never shown
+below the LOAD's floor.
+
+Then put the antenna on the DUT port and click *Sweep once* (or *Sweep continuously*). The radio is borrowed for the
+sweep, like a band scan: it steps across the span in steps it can tune, averages the power spectrum of many FFT
+frames at each step (Welch), leaves out the outer quarter of each step where the radio's filter rolls off, and joins
+the steps. A span the radio cannot tune is refused with what it can.
+
+**Keep the gain fixed**: set a fixed gain in the Radio settings (auto gain off) and keep it the same for the
+calibration and the sweeps. The tab warns when the radio's gain follows the signal, and when the gain differs from
+the one the calibration was made at; a standard measured at another gain starts the calibration over.
+
+### What it shows
+
+The size of the reflection, |Γ|, and from it the SWR, the return loss, the lowest SWR, the 2:1 and 1.5:1 bandwidth,
+markers, the reference trace, and Touchstone (`.s1p` with the phase written as 0, said in the file's header) and CSV
+files. One radio measures power only, not the phase, so R and X, the Smith chart and the cable (TDR) are greyed out,
+and the resonance is given as where the SWR is lowest.
+
+### With two coherent receivers (vector, desktop)
+
+*Two coherent receivers (vector)* adds the phase: the bridge's forward port (or a second coupler's incident port) on
+the first receiver, its reflected port on the second, both on one clock. At each step the cross-spectrum of the two
+over the first's power spectrum, per FFT bin, gives the bridge's raw reflection; a short, open and load calibration
+made here (the same as for the NanoVNA) turns it into Γ, so the impedance, the Smith chart and the cable (TDR) work
+too. The receivers' phase is set at each step by their own noise source, so this needs a KrakenSDR (type `kraken`);
+two plain clock-shared RTL-SDRs lose the phase between them at every retune. Use a fixed gain.
+
+### Demo
+
+On the demo radio the tab offers a **noise bridge scene**: the demo radio as if on a bridge's REF port, with the
+noise source on (or off) and the demo analyser's dipole for 20 m on 10 m of coax, an open, a short or a 50 Ω load on
+the bridge. Calibrate with the open and the load, put the dipole on and sweep: the lowest SWR lands at its resonance
+near 14.2 MHz.

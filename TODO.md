@@ -27,6 +27,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Screenshots in `ui_render` (`RUSTSDR_SHOTS=<dir>`), looked at by eye.
 
 ### Untested on real hardware
+- [ ] 📉 Antenna analyser › Use the radio with a real noise source and return-loss bridge, on an RTL-SDR and the Mini SDR: the OPEN-to-LOAD margin, whether the trimmed step edges (25 %) clear the tuner's filter, an antenna's SWR against a NanoVNA's; the vector mode on a KrakenSDR.
 - [ ] RTL-SDR bias tee switched off at open and on close.
 - [ ] RTL-SDR `direct_sampling` 0 refused when the tuner is unknown.
 - [ ] Z-Wave's second channel follows the receiver.

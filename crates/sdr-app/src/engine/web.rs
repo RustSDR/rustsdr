@@ -524,6 +524,7 @@ impl Worker {
                 JobSpec::Monitor(s) => self.launch(id, s),
                 JobSpec::Calibrate(s) => self.launch(id, s),
                 JobSpec::Scan(s) => self.launch(id, s),
+                JobSpec::Vna(s) => self.launch(id, s),
             },
             ToWorker::StopJob(id) => self.jobs.iter().filter(|j| j.id == id).for_each(|j| j.stop.store(true, Ordering::Relaxed)),
             ToWorker::Live(id, now) => {

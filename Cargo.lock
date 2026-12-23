@@ -6038,6 +6038,7 @@ dependencies = [
  "sdr-core",
  "sdr-dev-rtlsdr",
  "sdr-plugin-api",
+ "sdr-vna",
  "serde",
  "serde_json",
 ]
@@ -6048,6 +6049,7 @@ version = "0.1.0"
 dependencies = [
  "ft8",
  "js8",
+ "rustfft",
  "sdr-ch-acars",
  "sdr-ch-adsb",
  "sdr-ch-ais",
@@ -6088,6 +6090,7 @@ dependencies = [
  "sdr-plugin-api",
  "sdr-remoteid",
  "sdr-session",
+ "sdr-vna",
  "serde_json",
  "wspr",
 ]

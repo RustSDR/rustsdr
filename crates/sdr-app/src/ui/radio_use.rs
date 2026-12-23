@@ -54,6 +54,7 @@ impl App {
             ("chanscan", "Channel scan", self.channels.scan.is_some()),
             ("calibrate", "Calibration", self.rig.calibrate.measuring()),
             ("sat", "Satellite Doppler follow", self.space.follow.is_some()),
+            ("vna", "Antenna analyser", self.vna.radio_busy()),
         ] {
             if on {
                 u.push((key, name.into()));
@@ -70,6 +71,7 @@ impl App {
             "chanscan" => self.channels.scan = None,
             "calibrate" => self.rig.calibrate.cancel(),
             "sat" => self.space.follow = None,
+            "vna" => self.vna.stop_radio(),
             #[cfg(not(target_arch = "wasm32"))]
             "radar" => self.radar_stop(),
             _ => {

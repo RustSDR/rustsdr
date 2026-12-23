@@ -64,6 +64,7 @@ pub(crate) enum JobSpec {
     Monitor(crate::ui::activity::MonitorSpec),
     Calibrate(crate::ui::calibrate::FmSpec),
     Scan(crate::ui::scan::ScanSpec),
+    Vna(crate::ui::vna_radio::ScalarSpec),
 }
 
 /// A tool that borrows the radio, described by data; [`EngineHandle::start`] runs it.

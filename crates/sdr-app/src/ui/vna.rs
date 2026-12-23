@@ -1,18 +1,20 @@
 //! 📉 Antenna analyser (Tools): sweeps an antenna with a NanoVNA (USB serial on the desktop,
-//! WebSerial in the browser) or the demo analyser, and shows SWR, return loss, R and X, a Smith
+//! WebSerial in the browser) or the demo analyser, or with the open radio and a noise source and
+//! bridge (scalar), or two coherent receivers on a bridge (vector, desktop; see `vna_radio`), and
+//! shows SWR, return loss, R and X, a Smith
 //! chart and the cable in time domain, with markers, a kept reference trace, the analyser's own
 //! calibration or one made here (short, open, load per span), and Touchstone and CSV files.
 //! The analyser sends a weak test signal, so it sweeps only on a click; a continuous sweep ends
 //! when the tab closes. Nothing here is offered to MCP or the API.
 
-use super::theme;
+use super::{theme, vna_radio};
 use crate::app::App;
 use crate::platform::Store;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use sdr_vna::sim::{Load, Sim};
-use sdr_vna::{C64, Device, Link, Point, Reply, Span, rf};
+use sdr_vna::{C64, Device, Link, Point, Reply, Span, radio, rf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Chart {
@@ -24,11 +26,61 @@ enum Chart {
 }
 
 const STANDARDS: [&str; 3] = ["Short", "Open", "Load"];
+/// The scalar standards: (button, hover text).
+const SCALAR_STANDARDS: [(&str, &str); 3] = [
+    ("Measure OPEN or SHORT", "Nothing (or a short) on the bridge's port: everything comes back"),
+    ("Measure LOAD (50 Ω)", "A 50 Ω load on the bridge's port: what the bridge leaks by itself, the deepest it can see"),
+    ("Measure with the noise source off", "Optional: the radio's own noise, taken off every reading"),
+];
+
+/// What measures: a NanoVNA, the open radio with a noise source and bridge, or two coherent receivers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+enum Source {
+    Nano,
+    Radio,
+    Pair,
+}
+
+/// What sweeps on its own thread or task: a NanoVNA, or two coherent receivers on a bridge.
+trait Analyser {
+    fn sweep(&mut self, span: Span, s21: bool) -> bool;
+    fn poll(&mut self) -> Option<Reply>;
+    fn busy(&self) -> bool;
+}
+
+impl Analyser for Link {
+    fn sweep(&mut self, span: Span, s21: bool) -> bool {
+        Link::sweep(self, span, s21)
+    }
+    fn poll(&mut self) -> Option<Reply> {
+        Link::poll(self)
+    }
+    fn busy(&self) -> bool {
+        Link::busy(self)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Analyser for vna_radio::Pair {
+    fn sweep(&mut self, span: Span, _s21: bool) -> bool {
+        vna_radio::Pair::sweep(self, span)
+    }
+    fn poll(&mut self) -> Option<Reply> {
+        vna_radio::Pair::poll(self)
+    }
+    fn busy(&self) -> bool {
+        vna_radio::Pair::busy(self)
+    }
+}
+
+type RadioJob = (Arc<AtomicBool>, std::sync::mpsc::Receiver<Result<vna_radio::Swept, String>>);
 const MARKER_COLOURS: [Color32; 3] = [Color32::from_rgb(240, 200, 60), Color32::from_rgb(90, 200, 240), Color32::from_rgb(230, 120, 220)];
 
 pub(crate) struct Vna {
     pub(crate) open: bool,
-    link: Option<Link>,
+    source: Source,
+    link: Option<Box<dyn Analyser>>,
     /// The connected analyser, or why not.
     about: Option<Result<String, String>>,
     /// The demo's switch: what is on its port.
@@ -62,6 +114,22 @@ pub(crate) struct Vna {
     measuring: Option<usize>,
     /// Calibrations and the reference trace (None in tests: kept in memory only).
     store: Option<Store>,
+    /// The open radio ("driver:id"; None without one or for a recording), and whether its gain
+    /// follows the signal; the frame keeps both up to date.
+    pub(crate) radio: Option<String>,
+    pub(crate) radio_auto: bool,
+    /// A scalar sweep for the frame to start on the radio, and the one running.
+    pub(crate) ask_radio: Option<Span>,
+    pub(crate) job: Option<RadioJob>,
+    /// The last scalar sweep on `span`: power per point, and the radio's gain then.
+    power: Vec<f64>,
+    gain: String,
+    /// The scalar calibration for the open radio and the span.
+    scal: Option<radio::ScalarCal>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pair_ids: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    pair_gain: f32,
 }
 
 impl Vna {
@@ -70,6 +138,7 @@ impl Vna {
         let reference = store.as_ref().and_then(|s| s.read("reference.json")).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         Self {
             open: false,
+            source: Source::Nano,
             link: None,
             about: None,
             demo: None,
@@ -96,6 +165,17 @@ impl Vna {
             draft_span: None,
             measuring: None,
             store,
+            radio: None,
+            radio_auto: false,
+            ask_radio: None,
+            job: None,
+            power: Vec::new(),
+            gain: String::new(),
+            scal: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pair_ids: "kraken".into(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pair_gain: 20.0,
         }
     }
 
@@ -106,25 +186,98 @@ impl Vna {
 
     fn sweep(&mut self) {
         let span = self.wanted();
+        if self.source == Source::Radio {
+            // The frame borrows the radio for it.
+            if !self.radio_busy() {
+                (self.ask_radio, self.asked) = (Some(span), Some(span));
+            }
+            return;
+        }
         if let Some(l) = &mut self.link
-            && l.sweep(span, self.s21)
+            && l.sweep(span, self.s21 && self.source == Source::Nano)
         {
             self.asked = Some(span);
         }
     }
 
+    /// A scalar sweep is asked for or running on the radio.
+    pub(crate) fn radio_busy(&self) -> bool {
+        self.job.is_some() || self.ask_radio.is_some()
+    }
+
+    /// Ends a scalar sweep and a continuous run (another tool took the radio, or the tab closed).
+    pub(crate) fn stop_radio(&mut self) {
+        if let Some((stop, _)) = self.job.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        (self.ask_radio, self.continuous, self.measuring) = (None, false, None);
+    }
+
     fn disconnect(&mut self) {
+        self.stop_radio();
         (self.link, self.about, self.demo, self.continuous, self.measuring) = (None, None, None, false, None);
+    }
+
+    fn set_source(&mut self, s: Source) {
+        self.disconnect();
+        (self.source, self.span, self.error) = (s, None, None);
+        (self.raw, self.power) = (Vec::new(), Vec::new());
+        (self.cal, self.draft, self.draft_span) = (None, [None, None, None], None);
+        // Two receivers read the bridge's raw ratio: only the calibration made here makes it a reflection.
+        self.app_cal = s == Source::Pair;
     }
 
     fn connect(&mut self, ctx: &egui::Context, device: impl std::future::Future<Output = Result<Device, String>> + sdr_vna::MaybeSend + 'static) {
         let ctx = ctx.clone();
-        self.link = Some(Link::open(device, move || ctx.request_repaint()));
+        self.link = Some(Box::new(Link::open(device, move || ctx.request_repaint())));
         (self.about, self.error) = (None, None);
+    }
+
+    /// The scalar calibration file for a radio and a span.
+    fn scal_name(radio: &str, s: &Span) -> String {
+        format!("scalar-{}-{}-{}-{}.json", radio.replace(|c: char| !c.is_ascii_alphanumeric(), "_"), s.start_hz, s.stop_hz, s.points)
+    }
+
+    /// Makes `scal` the open radio's calibration for `span`: the kept one, or a new empty one.
+    fn scal_for(&mut self, span: Span) {
+        let radio = self.radio.clone().unwrap_or_default();
+        if self.scal.as_ref().is_some_and(|c| c.fits(&span, &radio)) {
+            return;
+        }
+        let kept = self.store.as_ref().and_then(|s| s.read(&Self::scal_name(&radio, &span))).and_then(|t| serde_json::from_str::<radio::ScalarCal>(&t).ok());
+        self.scal = Some(kept.filter(|c| c.fits(&span, &radio)).unwrap_or_else(|| radio::ScalarCal::new(span, &radio, "")));
+    }
+
+    /// A scalar standard was swept (0 OPEN or SHORT, 1 LOAD, 2 noise source off): keep it.
+    fn scalar_measured(&mut self, k: usize, span: Span, s: vna_radio::Swept) {
+        self.scal_for(span);
+        let Some(c) = &mut self.scal else { return };
+        if c.gain != s.gain {
+            // Measured at another gain, the standards kept so far no longer fit.
+            (c.full, c.load, c.off, c.gain) = (None, None, None, s.gain);
+        }
+        *[&mut c.full, &mut c.load, &mut c.off][k.min(2)] = Some(s.power);
+        if let Some(st) = &self.store
+            && let Err(e) = serde_json::to_string(&*c).map_err(|e| e.to_string()).and_then(|t| st.write(&Self::scal_name(&c.radio, &span), &t, false))
+        {
+            self.error = Some(e);
+        }
+    }
+
+    /// The last scalar sweep through its span's calibration, or why it cannot be shown.
+    fn scalar(&self) -> Result<Vec<Point>, String> {
+        let Some(span) = self.span.filter(|_| !self.power.is_empty()) else { return Ok(Vec::new()) };
+        match &self.scal {
+            Some(c) if c.fits(&span, self.radio.as_deref().unwrap_or_default()) => c.gamma(&self.power).map(|m| radio::points(&span, &m)),
+            _ => Err("Not calibrated for this span yet: measure the OPEN (or the SHORT) first.".into()),
+        }
     }
 
     /// The last sweep, corrected by the calibration made here when it is on and fits.
     fn shown(&self) -> Vec<Point> {
+        if self.source == Source::Radio {
+            return self.scalar().unwrap_or_default();
+        }
         match (&self.cal, self.span) {
             (Some(c), Some(s)) if self.app_cal && c.fits(&s) => {
                 self.raw.iter().enumerate().map(|(i, p)| Point { s11: c.correct(i, p.s11), ..*p }).collect()
@@ -137,8 +290,33 @@ impl Vna {
         format!("cal-{}-{}-{}.json", s.start_hz, s.stop_hz, s.points)
     }
 
+    /// The short/open/load calibration's file: a NanoVNA's and a receiver pair's never mix.
+    fn cal_file(&self, s: &Span) -> String {
+        let n = Self::cal_name(s);
+        if self.source == Source::Pair { format!("pair-{n}") } else { n }
+    }
+
     fn poll(&mut self) {
-        while let Some(r) = self.link.as_mut().and_then(Link::poll) {
+        if let Some(r) = self.job.as_ref().and_then(|j| j.1.try_recv().ok()) {
+            self.job = None;
+            match r {
+                Err(e) => (self.error, self.continuous, self.measuring) = (Some(e), false, None),
+                Ok(s) => {
+                    self.error = None;
+                    let span = self.asked.unwrap_or_else(|| self.wanted());
+                    self.scal_for(span);
+                    if let Some(k) = self.measuring.take() {
+                        self.scalar_measured(k, span, s);
+                    } else {
+                        (self.span, self.power, self.gain) = (Some(span), s.power, s.gain);
+                        if self.continuous {
+                            self.sweep();
+                        }
+                    }
+                }
+            }
+        }
+        while let Some(r) = self.link.as_mut().and_then(|l| l.poll()) {
             match r {
                 Reply::Ready(about) => self.about = Some(Ok(about)),
                 Reply::Failed(e) => {
@@ -152,7 +330,7 @@ impl Vna {
                     self.error = None;
                     let span = self.asked.unwrap_or_else(|| self.wanted());
                     if self.span != Some(span) && !self.cal.as_ref().is_some_and(|c| c.fits(&span)) {
-                        self.cal = self.store.as_ref().and_then(|s| s.read(&Self::cal_name(&span))).and_then(|t| serde_json::from_str(&t).ok());
+                        self.cal = self.store.as_ref().and_then(|s| s.read(&self.cal_file(&span))).and_then(|t| serde_json::from_str(&t).ok());
                     }
                     (self.span, self.raw) = (Some(span), p);
                     if let Some(k) = self.measuring.take() {
@@ -174,7 +352,7 @@ impl Vna {
         if let [Some(s), Some(o), Some(l)] = &self.draft {
             let cal = rf::Sol { span, short: s.clone(), open: o.clone(), load: l.clone() };
             if let Some(st) = &self.store
-                && let Err(e) = serde_json::to_string(&cal).map_err(|e| e.to_string()).and_then(|t| st.write(&Self::cal_name(&span), &t, false))
+                && let Err(e) = serde_json::to_string(&cal).map_err(|e| e.to_string()).and_then(|t| st.write(&self.cal_file(&span), &t, false))
             {
                 self.error = Some(e);
             }
@@ -267,10 +445,21 @@ impl App {
             return;
         }
         self.vna.poll();
+        self.vna.radio = super::calibrate::dongle_key(self);
+        self.vna.radio_auto = self.rig.auto_gain || vna_radio::gain_is_auto(&self.rig.dev_settings);
         let mut open = true;
         self.managed_window(ctx, "vna", "📉  Antenna analyser", &mut open, [960.0, 860.0], |app, ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| app.vna_body(ui));
         });
+        if let Some(span) = self.vna.ask_radio.take() {
+            if self.vna.radio.is_some() {
+                self.claim_radio("vna");
+                self.vna.job = Some(self.rig.engine.start(&self.ctx, vna_radio::ScalarSpec { span }));
+            } else {
+                let v = &mut self.vna;
+                (v.error, v.continuous, v.measuring) = (Some("Open a radio first (an RTL-SDR or the Mini SDR): a recording cannot be swept.".into()), false, None);
+            }
+        }
         if !open {
             // Closing the tab ends a continuous sweep and lets go of the analyser.
             self.vna.open = false;
@@ -284,8 +473,79 @@ impl App {
         let plan = self.band_plan().or(super::overlays::plans().first());
         let v = &mut self.vna;
         theme::section(ui, "Analyser");
-        ui.label(dim("A NanoVNA (NanoVNA-H, -H4 or NanoVNA-X) on USB measures what an antenna reflects at each frequency. Connect the antenna's cable to port 1 (CH0)."));
+        ui.horizontal_wrapped(|ui| {
+            let mut s = v.source;
+            ui.radio_value(&mut s, Source::Nano, "NanoVNA");
+            ui.radio_value(&mut s, Source::Radio, "Use the radio (noise source and bridge)");
+            #[cfg(not(target_arch = "wasm32"))]
+            ui.radio_value(&mut s, Source::Pair, "Two coherent receivers (vector)");
+            if s != v.source {
+                v.set_source(s);
+            }
+        });
+        match v.source {
+            Source::Nano => ui.label(dim("A NanoVNA (NanoVNA-H, -H4 or NanoVNA-X) on USB measures what an antenna reflects at each frequency. Connect the antenna's cable to port 1 (CH0).")),
+            Source::Radio => ui.label(dim("No analyser needed: a wideband noise source (the common 1 MHz–3.5 GHz board) feeds a return-loss bridge, the antenna goes on the bridge's DUT port and the bridge's reflected port into this radio, through an attenuator. RustSDR does not transmit: the noise source is a separate part you switch on. This measures the size of the reflection (SWR, return loss), not its phase. Parts: docs/vna.md.")),
+            Source::Pair => ui.label(dim("Two receivers on one clock: the bridge's forward port (or a second coupler's incident port) on the first, its reflected port on the second. With the phase between them this gives the impedance, the Smith chart and the cable (TDR) too. The phase is set at each step by the receivers' own noise source, so this needs a KrakenSDR (type kraken); two plain clock-shared RTL-SDRs lose it at every retune.")),
+        };
+        if v.source != Source::Nano {
+            vna_radio::wiring(ui, v.source == Source::Pair);
+        }
+        if v.source == Source::Radio {
+            match &v.radio {
+                Some(r) => ui.label(RichText::new(format!("✔ Sweeps with the open radio ({r})")).color(theme::GOOD)),
+                None => ui.label(RichText::new("Open a radio first (an RTL-SDR or the Mini SDR): a recording cannot be swept.").color(theme::BAD)),
+            };
+            if v.radio_auto {
+                ui.label(RichText::new("⚠ The radio's gain follows the signal: set a fixed gain in the Radio settings (and auto gain off), the same for the calibration and the sweeps.").small().color(theme::WARN));
+            }
+            if v.radio.as_deref().is_some_and(|r| r.starts_with("demo:")) {
+                let s = &mut self.rig.dev_settings;
+                let now = s["noise_bridge"].as_str().map(String::from);
+                let mut changed = false;
+                ui.horizontal_wrapped(|ui| {
+                    let mut on = now.is_some();
+                    if ui.checkbox(&mut on, "Noise bridge scene").on_hover_text("The demo radio as if on a bridge's reflected port, a noise source feeding the bridge").changed() {
+                        s["noise_bridge"] = if on { "dipole".into() } else { serde_json::Value::Null };
+                        changed = true;
+                    }
+                    if now.is_some() {
+                        ui.label("On the bridge's port:");
+                        for (key, load) in sdr_dev_demo::bridge::LOADS {
+                            if ui.selectable_label(now.as_deref() == Some(key), load.name()).clicked() {
+                                (s["noise_bridge"], changed) = (key.into(), true);
+                            }
+                        }
+                        let mut src = s["noise_source"].as_bool().unwrap_or(true);
+                        if ui.checkbox(&mut src, "Noise source on").changed() {
+                            (s["noise_source"], changed) = (src.into(), true);
+                        }
+                    }
+                });
+                if changed {
+                    self.rig.engine.send(sdr_core::Command::SetDeviceSettings(self.rig.dev_settings.clone()));
+                }
+            }
+        }
         match (&v.link, &v.about) {
+            (None, _) if v.source == Source::Radio => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            (None, about) if v.source == Source::Pair => {
+                if let Some(Err(e)) = about {
+                    ui.label(RichText::new(e).color(theme::BAD));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Receivers");
+                    ui.add(egui::TextEdit::singleline(&mut v.pair_ids).desired_width(120.0)).on_hover_text("kraken (a KrakenSDR), or the radios' numbers from Sources, comma-separated: the forward port's first");
+                    ui.label("Gain");
+                    ui.add(egui::DragValue::new(&mut v.pair_gain).range(0.0..=49.6).speed(0.5).suffix(" dB")).on_hover_text("Fixed, the same for the calibration and the sweeps");
+                    if ui.button("🔌  Open the receivers").clicked() {
+                        let ctx = ctx.clone();
+                        v.link = Some(Box::new(vna_radio::Pair::open(&v.pair_ids, v.pair_gain, move || ctx.request_repaint())));
+                        (v.about, v.error) = (None, None);
+                    }
+                });
+            }
             (None, about) => {
                 if let Some(Err(e)) = about {
                     ui.label(RichText::new(e).color(theme::BAD));
@@ -364,37 +624,88 @@ impl App {
             })
             .response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Amateur band"));
+            let top = if v.source == Source::Nano { 2700.0 } else { 6000.0 };
             ui.label("From");
-            ui.add(egui::DragValue::new(&mut v.start_mhz).range(0.05..=2700.0).speed(0.01).suffix(" MHz").max_decimals(4));
+            ui.add(egui::DragValue::new(&mut v.start_mhz).range(0.05..=top).speed(0.01).suffix(" MHz").max_decimals(4));
             ui.label("to");
-            ui.add(egui::DragValue::new(&mut v.stop_mhz).range(0.05..=2700.0).speed(0.01).suffix(" MHz").max_decimals(4));
+            ui.add(egui::DragValue::new(&mut v.stop_mhz).range(0.05..=top).speed(0.01).suffix(" MHz").max_decimals(4));
             ui.label("Points");
             ui.add(egui::DragValue::new(&mut v.points).range(11..=1001)).on_hover_text("More than 101 points are measured as several sweeps of up to 101 and joined");
-            ui.checkbox(&mut v.s21, "S21 too").on_hover_text("Also measure what comes out at port 2 (CH1), for filters and cables between the two ports");
+            if v.source == Source::Nano {
+                ui.checkbox(&mut v.s21, "S21 too").on_hover_text("Also measure what comes out at port 2 (CH1), for filters and cables between the two ports");
+            }
         });
-        let ready = matches!(v.about, Some(Ok(_))) && v.link.as_ref().is_some_and(|l| !l.busy());
+        let scalar = v.source == Source::Radio;
+        let (connected, ready, busy) = if scalar {
+            (v.radio.is_some(), v.radio.is_some() && !v.radio_busy(), v.radio_busy())
+        } else {
+            let up = matches!(v.about, Some(Ok(_)));
+            let busy = v.link.as_ref().is_some_and(|l| l.busy()) && v.about.is_some();
+            (up, up && !busy, busy)
+        };
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(ready && !v.continuous, egui::Button::new("▶  Sweep once")).clicked() {
                 v.sweep();
             }
-            if ui.add_enabled(matches!(v.about, Some(Ok(_))), egui::Checkbox::new(&mut v.continuous, "Sweep continuously")).changed() && v.continuous && ready {
+            if ui.add_enabled(connected, egui::Checkbox::new(&mut v.continuous, "Sweep continuously")).changed() && v.continuous && ready {
                 v.sweep();
             }
-            if v.link.as_ref().is_some_and(Link::busy) && v.about.is_some() {
+            if busy {
                 ui.spinner();
             }
         });
-        ui.label(RichText::new("⚠ The analyser sends a weak test signal into the antenna (a few µW): it sweeps only when you click, and a continuous sweep stops when this tab closes.").small().color(theme::WARN));
+        if v.source == Source::Nano {
+            ui.label(RichText::new("⚠ The analyser sends a weak test signal into the antenna (a few µW): it sweeps only when you click, and a continuous sweep stops when this tab closes.").small().color(theme::WARN));
+        } else {
+            ui.label(dim("RustSDR only listens here: the noise source is a separate part that you switch on and off. A continuous sweep stops when this tab closes."));
+        }
         if let Some(e) = &v.error {
             ui.label(RichText::new(e).color(theme::BAD));
         }
 
-        theme::section_help(ui, "Calibration", "The analyser's own calibration is used by default (calibrate it on its screen for the band you measure). For a calibration at the end of your cable, measure a short, an open and a 50 Ω load here, one after the other, on the span above: it is kept for that span.");
-        ui.horizontal_wrapped(|ui| {
-            ui.radio_value(&mut v.app_cal, false, "The analyser's own");
-            ui.radio_value(&mut v.app_cal, true, "Made here (short, open, load)");
-        });
-        if v.app_cal {
+        if scalar {
+            theme::section_help(ui, "Calibration", "Made here for each span and each radio, and kept: put an OPEN (nothing) or a SHORT on the bridge's port where the antenna goes and measure it, then a 50 Ω LOAD. Optionally switch the noise source off and measure the radio's own noise, which is then taken off every reading. Keep the radio's gain the same for the calibration and the sweeps.");
+            let span = v.wanted();
+            v.scal_for(span);
+            let c = v.scal.clone();
+            ui.horizontal_wrapped(|ui| {
+                for (k, (label, tip)) in SCALAR_STANDARDS.into_iter().enumerate() {
+                    let done = c.as_ref().is_some_and(|c| [c.full.is_some(), c.load.is_some(), c.off.is_some()][k]);
+                    if ui.add_enabled(ready && !v.continuous, egui::Button::new(format!("{}{label}", if done { "✔ " } else { "" }))).on_hover_text(tip).clicked() {
+                        v.measuring = Some(k);
+                        v.sweep();
+                    }
+                }
+            });
+            match c.as_ref().and_then(radio::ScalarCal::margin_db) {
+                Some(m) => {
+                    let col = if m < radio::MIN_MARGIN_DB { theme::BAD } else if m < 20.0 { theme::WARN } else { theme::GOOD };
+                    let best = rf::swr(C64::new(10f64.powf(-m / 20.0), 0.0));
+                    ui.label(RichText::new(format!("Margin: the LOAD reads {m:.1} dB below the OPEN, so return losses up to about {m:.0} dB (SWR down to {best:.2}) can be told apart on this span.")).color(col));
+                }
+                None => {
+                    ui.label(dim("Not calibrated for this span yet: measure the OPEN (or SHORT) and the LOAD."));
+                }
+            }
+            if c.as_ref().is_some_and(|c| c.off.is_some()) {
+                ui.label(dim("The radio's own noise (noise source off) is taken off every reading."));
+            }
+            if let Some(w) = c.as_ref().filter(|c| c.full.is_some() && !v.power.is_empty() && v.span == Some(span)).and_then(|c| radio::gain_changed(&c.gain, &v.gain)) {
+                ui.label(RichText::new(format!("⚠ {w}")).color(theme::WARN));
+            }
+            if let Err(e) = v.scalar() {
+                ui.label(RichText::new(e).color(theme::BAD));
+            }
+        } else {
+            theme::section_help(ui, "Calibration", if v.source == Source::Nano { "The analyser's own calibration is used by default (calibrate it on its screen for the band you measure). For a calibration at the end of your cable, measure a short, an open and a 50 Ω load here, one after the other, on the span above: it is kept for that span." } else { "Two receivers read the bridge's raw ratio: measure a short, an open and a 50 Ω load on the bridge's port, one after the other, on the span above. The calibration is kept for that span." });
+        }
+        if v.source == Source::Nano {
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut v.app_cal, false, "The analyser's own");
+                ui.radio_value(&mut v.app_cal, true, "Made here (short, open, load)");
+            });
+        }
+        if v.app_cal && !scalar {
             let span = v.wanted();
             let fits = v.cal.as_ref().is_some_and(|c| c.fits(&span));
             ui.horizontal_wrapped(|ui| {
@@ -410,14 +721,18 @@ impl App {
             ui.label(dim(&if fits {
                 format!("Calibrated for this span ({} to {}, {} points).", mhz(span.start_hz as f64), mhz(span.stop_hz as f64), span.points)
             } else {
-                "Not calibrated for this span yet: measure the three standards. Until then the analyser's own calibration is used.".into()
+                format!("Not calibrated for this span yet: measure the three standards. Until then {} is shown.", if v.source == Source::Nano { "the analyser's own calibration" } else { "the bridge's raw ratio" })
             }));
         }
 
         let shown = v.shown();
         if shown.is_empty() {
             ui.add_space(8.0);
-            ui.label(dim("Connect the analyser (or the demo), pick a band and click Sweep once."));
+            ui.label(dim(match v.source {
+                Source::Nano => "Connect the analyser (or the demo), pick a band and click Sweep once.",
+                Source::Radio => "Calibrate, then put the antenna on the bridge and click Sweep once.",
+                Source::Pair => "Open the receivers, calibrate, then put the antenna on the bridge and click Sweep once.",
+            }));
             return;
         }
         theme::section(ui, "Result");
@@ -426,7 +741,11 @@ impl App {
         if let Some(b) = best {
             summary.push(format!("Lowest SWR {:.2} at {}", rf::swr(b.s11), mhz(b.hz)));
         }
-        if let Some(r) = rf::resonance(&shown) {
+        if scalar {
+            if let Some(b) = best {
+                summary.push(format!("resonance about {} (the lowest SWR: no reactance without phase)", mhz(b.hz)));
+            }
+        } else if let Some(r) = rf::resonance(&shown) {
             summary.push(format!("resonance (X = 0) at {}", mhz(r)));
         }
         for lim in [2.0, 1.5] {
@@ -437,10 +756,17 @@ impl App {
         }
         ui.label(summary.join(" · "));
         ui.horizontal_wrapped(|ui| {
+            if scalar && !matches!(v.chart, Chart::Swr | Chart::ReturnLoss) {
+                v.chart = Chart::Swr;
+            }
             for (c, name) in [(Chart::Swr, "SWR"), (Chart::ReturnLoss, "Return loss"), (Chart::Impedance, "R and X"), (Chart::Smith, "Smith"), (Chart::Tdr, "Cable (TDR)")] {
-                ui.selectable_value(&mut v.chart, c, name);
+                let phase = !matches!(c, Chart::Swr | Chart::ReturnLoss);
+                ui.add_enabled_ui(!(scalar && phase), |ui| ui.selectable_value(&mut v.chart, c, name));
             }
         });
+        if scalar {
+            ui.label(dim("R and X, the Smith chart and the cable (TDR) need the phase, which one radio cannot measure: a NanoVNA or two coherent receivers do."));
+        }
         let (cur, refc) = (*theme::ACCENT, Color32::from_gray(140));
         let x = (shown[0].hz / 1e6, shown[shown.len() - 1].hz / 1e6);
         let xf = |m: f64| format!("{m:.3}");
@@ -545,9 +871,15 @@ impl App {
                 ui.label(mhz(p.hz));
                 ui.label(format!("{:.2}", rf::swr(g)));
                 ui.label(format!("{:.1} dB", rf::return_loss_db(g)));
-                ui.label(format!("{:.3} at {:.1}°", g.norm(), g.arg().to_degrees()));
-                ui.label(format!("{:.1} {} j{:.1} Ω", z.re, if z.im < 0.0 { "−" } else { "+" }, z.im.abs()));
-                ui.label(format!("{}, Q {:.1}", if lc >= 0.0 { si(lc, "H") } else { si(-lc, "F") }, rf::q(z)));
+                if scalar {
+                    ui.label(format!("{:.3} (no phase)", g.norm()));
+                    ui.label("–");
+                    ui.label("–");
+                } else {
+                    ui.label(format!("{:.3} at {:.1}°", g.norm(), g.arg().to_degrees()));
+                    ui.label(format!("{:.1} {} j{:.1} Ω", z.re, if z.im < 0.0 { "−" } else { "+" }, z.im.abs()));
+                    ui.label(format!("{}, Q {:.1}", if lc >= 0.0 { si(lc, "H") } else { si(-lc, "F") }, rf::q(z)));
+                }
                 ui.label(format!("{:.2} dB", rf::cable_loss_db(g)));
                 ui.end_row();
             }
@@ -573,13 +905,13 @@ impl App {
         let mut save: Option<(String, String)> = None;
         ui.horizontal_wrapped(|ui| {
             if ui.button("💾  Touchstone .s1p").clicked() {
-                save = Some((format!("{name}.s1p"), rf::touchstone(&shown, false)));
+                save = Some((format!("{name}.s1p"), if scalar { radio::touchstone(&shown) } else { rf::touchstone(&shown, false) }));
             }
             if two && ui.button("💾  Touchstone .s2p").clicked() {
                 save = Some((format!("{name}.s2p"), rf::touchstone(&shown, true)));
             }
             if ui.button("💾  CSV").clicked() {
-                save = Some((format!("{name}.csv"), rf::csv(&shown)));
+                save = Some((format!("{name}.csv"), if scalar { radio::csv(&shown) } else { rf::csv(&shown) }));
             }
         });
         if let Some((n, text)) = save {
@@ -616,6 +948,40 @@ mod tests {
         let read = |s: &Span| w.store.as_ref().unwrap().read(&Vna::cal_name(s)).and_then(|t| serde_json::from_str::<rf::Sol>(&t).ok());
         assert!(read(&span).is_some_and(|c| c.fits(&span)));
         assert!(read(&Span { points: 5, ..span }).is_none());
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scalar_calibration_is_kept_per_radio_and_span() {
+        let dir = std::env::temp_dir().join(format!("rustsdr-vna-scalar-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        let store = || Some(Store::at(dir.clone()).sub("vna"));
+        let mut v = Vna::new(false);
+        (v.store, v.radio) = (store(), Some("rtlsdr:00000001".into()));
+        v.set_source(Source::Radio);
+        let span = Span { start_hz: 14_000_000, stop_hz: 14_350_000, points: 3 };
+        let swept = |p: f64, gain: &str| vna_radio::Swept { power: vec![p; 3], gain: gain.into() };
+        (v.span, v.power, v.gain) = (Some(span), vec![1000.0 / 9.0; 3], "gain_db=30".into());
+        assert!(v.scalar().unwrap_err().contains("Not calibrated"));
+        v.scalar_measured(0, span, swept(1000.0, "gain_db=30"));
+        assert!(v.scalar().unwrap_err().contains("LOAD"), "no result from the OPEN alone");
+        v.scalar_measured(1, span, swept(0.1, "gain_db=30"));
+        // A ninth of the OPEN's power: |Γ| = 1/3, a 100 Ω load, SWR 2.
+        assert!((rf::swr(v.shown()[1].s11) - 2.0).abs() < 1e-6);
+        assert!(dir.join("vna").join(Vna::scal_name("rtlsdr:00000001", &span)).exists(), "kept in the settings folder");
+        // A new tab finds it for this radio and span, not for another radio or span.
+        let mut w = Vna::new(false);
+        (w.store, w.radio) = (store(), Some("rtlsdr:00000001".into()));
+        w.scal_for(span);
+        assert!(w.scal.as_ref().is_some_and(|c| c.full.is_some() && c.load.is_some() && c.gain == "gain_db=30"));
+        w.scal_for(Span { points: 5, ..span });
+        assert!(w.scal.as_ref().is_some_and(|c| c.full.is_none()));
+        w.radio = Some("msi2500:0".into());
+        w.scal_for(span);
+        assert!(w.scal.as_ref().is_some_and(|c| c.full.is_none()));
+        // A standard measured at another gain starts the calibration over.
+        v.scalar_measured(2, span, swept(1.0, "gain_db=40"));
+        assert!(v.scal.as_ref().is_some_and(|c| c.full.is_none() && c.off.is_some() && c.gain == "gain_db=40"));
         _ = std::fs::remove_dir_all(&dir);
     }
 }

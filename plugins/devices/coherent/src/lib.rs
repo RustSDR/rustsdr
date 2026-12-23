@@ -14,6 +14,7 @@
 
 pub mod align;
 pub mod synth;
+pub mod transfer;
 
 pub use align::{Estimate, Stability, estimate, estimate_each, stability};
 use sdr_core::{Complex32, Device, DeviceInfo, Error, MultiDevice, Result};

@@ -249,7 +249,10 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   gives a Yagi (3–6 elements), a discone, a QFH for 137 MHz satellites and a dish (gain, beam width,
   focus), all from textbook formulas. *Measure it with an analyser* opens the Antenna analyser on that range.
 - **📉 Antenna analyser:** sweeps an antenna or cable with a NanoVNA (NanoVNA-H, -H4 or NanoVNA-X on USB; WebSerial
-  in Chrome or Edge) or the demo analyser: SWR, return loss, R and X, a Smith chart, the cable length and faults in
+  in Chrome or Edge) or the demo analyser, or with no analyser at all: *Use the radio* sweeps your own SDR on a
+  return-loss bridge fed by a noise source (SWR and return loss, calibrated with an open or short and a 50 Ω load;
+  the demo radio has a noise bridge scene), and two coherent receivers on the bridge add the phase. It shows
+  SWR, return loss, R and X, a Smith chart, the cable length and faults in
   time domain, markers with the impedance and the series L or C, the resonance and the 2:1 and 1.5:1 bandwidth, a
   kept reference trace, the analyser's own calibration or a short/open/load calibration made here and kept per span,
   and Touchstone and CSV files. The analyser sends a weak test signal into the antenna, so it sweeps only when you
@@ -1064,7 +1067,7 @@ driver (install it with Zadig). The build sets `--cfg=web_sys_unstable_apis` for
 `RUSTFLAGS` environment variable replaces it, so add the flag there if you set one.
 
 Sweep (Room, Places and Band monitor), Monitor, Satellites (with pass alarms as messages in the page), Schedule,
-Space weather, Decryption keys, the Antenna analyser (a NanoVNA over WebSerial), the FPV, DAB, DVB-T and cell scans, the band scans and FM station list, the digital-voice survey, calibration on FM stations, ⏺ Record and marking a signal in the waterfall work in the browser as on the desktop,
+Space weather, Decryption keys, the Antenna analyser (a NanoVNA over WebSerial, or the radio with a noise source and bridge), the FPV, DAB, DVB-T and cell scans, the band scans and FM station list, the digital-voice survey, calibration on FM stations, ⏺ Record and marking a signal in the waterfall work in the browser as on the desktop,
 on the demo radio or a WebUSB radio. A recording is kept in memory (up to 500 MB) and downloaded when it stops.
 Settings, channel lists, keys, places, your satellites.json, orbit data and the JS8 inbox are kept in the browser's
 storage for the site (a few MB in all); saved reports, exports and pictures arrive as downloads, and imports (channel

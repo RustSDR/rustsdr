@@ -17,6 +17,7 @@
 // © 2019, 2020 Rune B. Broberg, © 2020, 2021 NanoVNA-Saver Authors: the USB ids, skipping the echo, the
 // scan-mask and sweep/data paths.
 
+pub mod radio;
 pub mod rf;
 pub mod sim;
 #[cfg(not(target_arch = "wasm32"))]

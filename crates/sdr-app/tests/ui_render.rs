@@ -3256,6 +3256,36 @@ fn antenna_analyser_on_the_demo() {
     assert!(h.query_by_label("Sweep continuously").is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::False)), "continuous sweep still on");
 }
 
+/// The Antenna analyser with the radio itself: the demo radio's noise bridge scene, a scalar
+/// calibration (OPEN, LOAD) and a sweep of the demo dipole, whose lowest SWR lands at its 14.2 MHz
+/// resonance; the charts that need phase are greyed out.
+#[test]
+fn antenna_analyser_with_the_radio_on_the_demo() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    open_tool(&mut h, "📉 Antenna analyser");
+    h.get_by_label("Use the radio (noise source and bridge)").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Noise bridge scene").is_some()), "no noise bridge scene on the demo radio");
+    h.get_by_label("Noise bridge scene").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("50 Ω load").is_some()), "no loads for the bridge");
+    for (load, button) in [("Open", "Measure OPEN or SHORT"), ("50 Ω load", "Measure LOAD (50 Ω)")] {
+        h.get_by_label(load).click();
+        run_for(&mut h, 200);
+        h.get_by_label(button).click();
+        assert!(wait_until(&mut h, |h| h.query_by_label(&format!("✔ {button}")).is_some()), "{button} did not finish");
+    }
+    assert!(h.query_all_by_label_contains("Margin: the LOAD reads").next().is_some(), "no margin shown");
+    h.get_by_label("Dipole for 20 m on 10 m of coax").click();
+    run_for(&mut h, 200);
+    h.get_by_label("▶  Sweep once").click();
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Lowest SWR").next().is_some()), "no scalar result");
+    let summary = h.query_all_by_label_contains("Lowest SWR").next().and_then(|n| n.accesskit_node().label().or_else(|| n.accesskit_node().value())).unwrap_or_default();
+    let at: f64 = summary.split(" at ").nth(1).and_then(|t| t.split(" MHz").next()).and_then(|m| m.parse().ok()).unwrap_or(0.0);
+    assert!((at - 14.2).abs() < 0.05, "lowest SWR at {at} MHz, not near the dipole's 14.2 MHz: {summary}");
+    assert!(h.query_all_by_label_contains("need the phase").next().is_some(), "the phase charts are not explained");
+    save(&mut h, "vna_radio");
+}
+
 /// The Sky tab: a typed location gives the sky map and the Sun's direction; the rotator is off
 /// until switched on. The SID chart opens empty.
 #[test]

@@ -13,6 +13,7 @@
 //! cheap. Time is UTC (JS8 periods line up with real clocks); reads are paced by the frontend,
 //! as for recordings, and the clock re-anchors after a pause like a real radio dropping samples.
 
+pub mod bridge;
 pub mod scenes;
 
 use scenes::{Emitter, IqEmitter, Track};
@@ -73,6 +74,8 @@ pub struct DemoDevice {
     iq: Vec<IqEmitter>,
     rng: u64,
     lut: Vec<Complex32>,
+    /// The noise bridge scene, in place of every signal while it is on.
+    bridge: Option<bridge::Bridge>,
 }
 
 impl DemoDevice {
@@ -117,6 +120,7 @@ impl DemoDevice {
                     Complex32::from_polar(1.0, (std::f64::consts::TAU * k as f64 / n as f64) as f32)
                 })
                 .collect(),
+            bridge: None,
         }
     }
 
@@ -178,7 +182,8 @@ impl Device for DemoDevice {
         Ok(())
     }
     fn settings(&self) -> serde_json::Value {
-        serde_json::json!({ "ppm": self.ppm })
+        let b = self.bridge.as_ref();
+        serde_json::json!({ "ppm": self.ppm, "noise_bridge": b.map(|b| b.name()), "noise_source": b.is_none_or(|b| b.source) })
     }
     fn set_settings(&mut self, v: serde_json::Value) -> Result<()> {
         match v["ppm"].as_i64() {
@@ -186,11 +191,30 @@ impl Device for DemoDevice {
             Some(_) => return Err(Error::InvalidArgument("ppm must be within ±1000".into())),
             None => {}
         }
+        match v.get("noise_bridge") {
+            Some(serde_json::Value::Null) => self.bridge = None,
+            Some(n) => {
+                let Some(&(_, load)) = bridge::LOADS.iter().find(|l| Some(l.0) == n.as_str()) else {
+                    return Err(Error::InvalidArgument(format!("noise_bridge is one of dipole, open, short, load or null, not {n}")));
+                };
+                self.bridge.get_or_insert_with(|| bridge::Bridge::new(load)).load = load;
+            }
+            None => {}
+        }
+        if let (Some(b), Some(on)) = (self.bridge.as_mut(), v["noise_source"].as_bool()) {
+            b.source = on;
+        }
         Ok(())
     }
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
         self.follow_clock(false);
         self.noise(buf);
+        if let Some(b) = &mut self.bridge {
+            // The radio is on the bridge's reflected port: no antenna, no signals.
+            b.add(buf, self.freq, self.rate);
+            self.secs += buf.len() as f64 / self.rate;
+            return Ok(buf.len());
+        }
         // A correction of p ppm on a perfect crystal tunes the LO p ppm low.
         let lo_hz = self.freq * (1.0 - self.ppm as f64 / 1e6);
         let (lo, hi) = (lo_hz - self.rate / 2.0, lo_hz + self.rate / 2.0);
