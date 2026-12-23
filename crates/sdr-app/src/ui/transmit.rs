@@ -570,5 +570,9 @@ impl App {
         ui.add(egui::Slider::new(&mut p.level, 0.01..=1.0).text("level"))
             .on_hover_text("Audio level sent to the rig");
         ui.label(RichText::new("Start low. Raise the level until the rig gives the power you want with the ALC meter showing little or nothing: overdriving makes the signal splatter over other stations.").small().color(theme::WARN));
+
+        theme::section(ui, "Packet BBS gateway");
+        ui.label(RichText::new("Packet callers reach a telnet BBS through your rig (the Packet BBS tab under Tools). It transmits by itself only while this is ticked: off by default and again at every start.").small().color(theme::TEXT_DIM));
+        self.packet_arm_switch(ui);
     }
 }

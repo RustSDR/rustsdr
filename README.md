@@ -2,8 +2,8 @@
 
 A software-defined radio (SDR) app written in Rust: listen, look at the spectrum, and decode what is on air.
 It runs on macOS, Windows, Linux and in the browser, with RTL-SDR, HackRF and Mini SDR (MSi2500) radios, and
-more radios through SoapySDR. It is open source (AGPL-3.0) and receive-only, apart from JS8/FT8 through your own
-licensed transceiver.
+more radios through SoapySDR. It is open source (AGPL-3.0) and receive-only, apart from JS8/FT8 and an armed
+packet BBS gateway through your own licensed transceiver.
 
 **[▶ Try it in your browser](https://rustsdr.github.io/rustsdr/)** · **[Download](https://github.com/RustSDR/rustsdr/releases)** · **[Guide](docs/guide.md)** · [Open work](TODO.md) · [Design notes](KNOWLEDGE.md)
 
@@ -93,7 +93,9 @@ The code follows clean architecture: dependencies point inward, from the app to 
 | `plugins/channels/cubesat` | Amateur satellite packets: AX.25 at 1200 Bd AFSK and 4800/9600 Bd G3RUH, GOMspace AX100 frames |
 | `plugins/channels/flow` | Flowgraph: a graph of DSP blocks, kept as the channel's settings, run on a receiver's IQ |
 | `adapters/audio` | Sound output (cpal; WebAudio in the browser) |
-| `adapters/rig` | Transceiver link for JS8/FT8 transmit: rigctld or VOX, through the transmit lock |
+| `adapters/rig` | Transceiver link for JS8/FT8 and packet transmit: rigctld or VOX, through the transmit lock, with the packet keying limits |
+| `crates/ax25` | AX.25 2.2: frames, the connected-mode link (timers, retries, window), KISS framing (no I/O) |
+| `adapters/packet` | Packet station: the radio BBS gateway to a telnet BBS, a KISS TNC on TCP, sound-card receive (native only) |
 | `adapters/radioid` | RadioID.net amateur lists: download on request (conditional GET), ID index, repeaters (native only) |
 | `adapters/galileo` | Galileo E1-B spreading codes: taken on request from the EU's Galileo interface document, never shipped (native only) |
 | `sdr-app` | egui desktop + browser UI: spectrum, waterfall, channels |

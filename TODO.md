@@ -33,6 +33,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] AI with a real key: "✨ Ask the AI to decode this" on a 433 MHz row, a sweep row and the whole sweep.
 - [ ] Browser build with WebUSB in Chrome on real radios; the web receiver on a real phone.
 - [ ] SoapySDR bridge on a real radio.
+- [ ] Packet BBS on air: a real rig (rigctld and VOX), a real OxideBBS, and callers using another TNC (a hardware TNC or other KISS software) at 1200 baud.
 - [ ] A hardware smoke test per release, per OS and in Chrome: HackRF and RTL-SDR play FM broadcast; the waterfall keeps up at 20 MS/s (HackRF) and 2.4 MS/s on the web.
 
 ### Decoders on air
@@ -98,6 +99,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 ## 3. App
 
+- [ ] Packet BBS leftovers: G3RUH 9600 baud transmit and receive in the station (the cubesat receiver has the demodulator), AX.25 modulo 128 (SABME, XID), digipeating, and UI beacons with the station ID.
 - [ ] TEMPEST "Try them all": run the test on each suggested frequency in turn; needs a queue in the emissions test runner that waits for each retune to settle.
 - [ ] Trunk following runs only for the front radio tab.
 - [ ] Conversation hunter: one radio sweeps a wide span and logs bursts above the noise floor; a second radio (or a receiver on the same one) jumps to each active frequency and stays while the squelch is open. Constant carriers ignored. Activity list, lockouts.

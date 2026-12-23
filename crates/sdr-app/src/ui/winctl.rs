@@ -50,6 +50,8 @@ pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
     ("transcript", "💬 Transcript", "Transcript: speech from the receivers as text"),
     ("fox", "📊 Level meter", "Level meter and fox hunt: a large meter with peak hold and a tone, and a bug detector that steps through the GSM, LTE, ISM and 2.4 GHz bands"),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("packet_bbs", "📟 Packet BBS", "Packet BBS: packet radio callers reach a telnet BBS through your own rig; a KISS TNC"),
     ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more"),
     ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves"),
     ("flow", "🔀 Flowgraph", "Flowgraph: wire DSP blocks on a canvas and run them on a receiver"),
@@ -212,6 +214,8 @@ impl App {
             "radar" => self.radar.open = true,
             #[cfg(not(target_arch = "wasm32"))]
             "transcript" => self.transcripts.show = true,
+            #[cfg(not(target_arch = "wasm32"))]
+            "packet_bbs" => self.packet.open = true,
             "keys" => self.keys.show = true,
             _ => {}
         }

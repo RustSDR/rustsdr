@@ -370,6 +370,8 @@ pub struct App {
     pub(crate) mcp: Option<crate::ui::assistants::McpServer>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) radar: crate::ui::radar::Radar,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) packet: crate::ui::packet_bbs::Packet,
     pub(crate) antenna: crate::ui::antenna::Antenna,
     pub(crate) fox: crate::ui::fox::Fox,
     pub(crate) schedule: crate::ui::schedule::Schedule,
@@ -572,6 +574,8 @@ impl App {
             mcp: None,
             #[cfg(not(target_arch = "wasm32"))]
             radar: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            packet: Default::default(),
             antenna: Default::default(),
             fox: Default::default(),
             flow: Default::default(),
@@ -3502,6 +3506,9 @@ pub(crate) struct Prefs {
     /// Decoded devices to Home Assistant over MQTT.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mqtt: crate::ui::mqtt::MqttPrefs,
+    /// The Packet BBS gateway (its arm switch is not saved).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) packet: crate::ui::packet_bbs::PacketPrefs,
     /// JS8Call's filters and API.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) js8: crate::ui::js8call::Js8Prefs,
@@ -3700,6 +3707,8 @@ impl eframe::App for App {
 
         #[cfg(not(target_arch = "wasm32"))]
         self.tx_bar(ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.packet_bar(ui);
         if !self.errors.is_empty() {
             egui::Panel::top("errors")
                 .frame(
@@ -3853,6 +3862,8 @@ impl eframe::App for App {
         self.sweep_frame(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.radar_frame(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.packet_frame(&ctx);
         self.mark_sync();
         self.dvbt_poll();
         self.dab_poll();

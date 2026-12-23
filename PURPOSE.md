@@ -15,11 +15,14 @@ and a bench instrument for software-defined radio — nothing more.
 - Teaching, experimenting, and building intuition for digital signal processing.
 
 **Receive first.** RustSDR is built to listen and to measure. It does not jam, spoof,
-inject, or impersonate transmitters. The one exception is sending JS8 and FT8/FT4 text
-through a licensed operator's own transceiver:
+inject, or impersonate transmitters. The exceptions are sending JS8 and FT8/FT4 text, and
+the armed packet BBS gateway, through a licensed operator's own transceiver:
 
-- only when the user clicks Send (Enter does not send; an assistant can only stage the
-  message, and only if the user allowed it);
+- JS8 and FT8/FT4 only when the user clicks Send (Enter does not send; an assistant can only
+  stage the message, and only if the user allowed it);
+- the packet BBS gateway answers callers only while the user has armed it (off at every
+  start), never on the APRS channel, at most 10 s per keying and within a duty-cycle cap,
+  under the operator's own callsign;
 - only inside the built-in band plan for the user's licence, with the whole signal checked;
 - with VOX, only after the user ticks, once per session, that the rig's dial is on the
   frequency shown.

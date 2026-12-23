@@ -185,6 +185,42 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   it. Switching source removes the old source's receivers and decoders. An RTL-SDR's bias tee is
   switched off when it opens and when it closes.
 
+### 📟 Packet BBS (a radio BBS gateway)
+
+Tools › 📟 Packet BBS lets packet radio stations call a BBS over the air: they connect (AX.25,
+1200 baud AFSK on FM) to your callsign-SSID, and RustSDR opens a telnet connection for each caller
+to a BBS on your computer or network. Other packet programs can use RustSDR as a KISS TNC on
+127.0.0.1:8001. It transmits only through your own rig, and only while you have armed it.
+
+1. **The BBS.** Any telnet BBS works; [OxideBBS](https://github.com/sphildreth/oxidebbs) is a Rust
+   one. Set it up with `oxidebbs-server setup`, keep `[telnet] enabled = true` and
+   `bind = "127.0.0.1:2323"` in its config, start it with `oxidebbs-server serve`, and check it with
+   `telnet localhost 2323`. Radio is slow: when a caller is asked for a terminal, the C64 / 40-column
+   or a plain profile keeps screens short. RustSDR's *Plain text* setting (on by default) also strips
+   ANSI colours and turns CP437 box drawing into ASCII.
+2. **The rig.** Settings › Transmit: your callsign, *Radio amateur* licence, and the rig: Hamlib
+   `rigctld` (RustSDR sets the dial and FM and keys PTT) or VOX (you set the dial and FM yourself and
+   tick that it is on the frequency). Wire the rig's data port to a sound card; set the audio level
+   low and raise it until the deviation is right (about 3 kHz).
+3. **The channel.** Pick a packet channel from your national band plan's packet segment. 144.800 MHz
+   (and 144.390 in North America) is APRS: never use it for the BBS, and RustSDR refuses it. The whole
+   12.5 kHz channel must lie in an amateur band your licence allows.
+4. **Receive** from an SDR receiver in NFM on that channel (select it before starting) or from the
+   rig's sound card.
+5. **Start the station**, then tick *Radio BBS gateway: answer callers automatically*. A bar across
+   the top shows that it is armed (red while transmitting); its **Stop** releases PTT at once and
+   ends every session. The arm switch is never saved.
+
+Callers get a line with your station's callsign first, then the BBS. A caller's CR becomes the
+telnet line end and the BBS's lines end in CR on the air; telnet options are refused. When the BBS
+closes, the caller is disconnected, and the other way round; a session with no traffic for the idle
+timeout (10 min) ends. At most 2 callers at once by default; an allow list and a deny list take
+callsigns without SSID. The transmitter is never keyed longer than 10 s at a time nor more than 50 %
+of any 10 minutes (adjustable), never while another station is sending, and is locked out after
+3 failed rig operations in a row. Every transmission is listed with time, frequency, length and
+destination. *Dry run* writes the audio to `packet-bbs-dry-run.wav` in the settings folder instead
+of keying. See [TRANSMISSION.md](../TRANSMISSION.md).
+
 ### 🔀 Flowgraph
 
 Build your own receiver from blocks, the way GNU Radio does, and run it on a receiver (🔀 Flowgraph in the rail).
@@ -567,6 +603,7 @@ rustsdr rtl-tcp -d rtlsdr --listen 0.0.0.0:1234   # share the radio with SDR++, 
 rustsdr calibrate -d rtlsdr --band EGSM --gsmtap [::1]:4729   # clock error from GSM masts; GSMTAP to an IPv4 or IPv6 address
 rustsdr bits keyfob.cu8 --rate 2.048M --chain man1   # each burst's messages as bits and hex (also .sub and URH files)
 rustsdr transmit --rig 127.0.0.1:4532 --mode js8 --dial 7.078M --message "HB" --call OZ1ABC --licence amateur --dry-run   # writes transmit.wav
+rustsdr packet-bbs --bbs 127.0.0.1:2323 --call OZ1ABC-1 --licence amateur --dial 144.6625M --rig rigctld://127.0.0.1:4532 --input soundcard --arm   # radio BBS gateway (--dry-run writes packet-bbs.wav; --input sdr -d rtlsdr receives with an SDR)
 ```
 
 `power` hops across ranges wider than the sample rate and averages each hop (`--time` seconds or

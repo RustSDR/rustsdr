@@ -38,6 +38,8 @@ pub mod network;
 pub mod nmea;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mqtt;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod packet_bbs;
 pub mod nodes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod radioid;

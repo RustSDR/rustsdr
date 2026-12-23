@@ -1,9 +1,9 @@
-# Transmission — one small path built, the rest ideas only
+# Transmission — two small paths built, the rest ideas only
 
-**RustSDR is receive-first.** One transmit path exists: JS8 and FT8/FT4 text through a licensed
-operator's own transceiver. Everything else in this file stays research only (RPiTX, HackRF transmit
-and the rest), and none of it will be built without an explicit, separate decision
-to change that stance. See [PURPOSE.md](PURPOSE.md): the project exists to learn about radio by
+**RustSDR is receive-first.** Two transmit paths exist, both through a licensed operator's own
+transceiver: JS8 and FT8/FT4 text, and the armed packet BBS gateway. Everything else in this file
+stays research only (RPiTX, HackRF transmit and the rest), and none of it will be built without an
+explicit, separate decision to change that stance. See [PURPOSE.md](PURPOSE.md): the project exists to learn about radio by
 *listening*. Transmitting is legally restricted almost everywhere, needs a licence for most bands,
 and can interfere with safety services.
 
@@ -25,6 +25,30 @@ and can interfere with safety services.
 - **PTT watchdog:** releases PTT 2 s after the audio should have ended.
 - **Command line:** `rustsdr transmit` sends one message you typed through the same checks;
   `--dry-run` writes `transmit.wav` instead of keying anything.
+
+## What is built (packet BBS gateway)
+- **What it does:** packet radio callers connect over the air (AX.25, 1200 baud AFSK on FM) to the
+  operator's callsign-SSID and are bridged to a telnet BBS (OxideBBS or any other); other packet
+  software can use RustSDR as a KISS TNC on 127.0.0.1:8001. Receive comes from an SDR receiver in
+  NFM or the rig's sound card. The only transmitter is the operator's own rig (rigctld CAT + PTT, or
+  VOX by sound card): no SDR transmits.
+- **Armed only:** the gateway answers callers (and KISS frames go out) only while *Radio BBS
+  gateway: answer callers automatically* is ticked (Packet BBS tab or Settings › Transmit). It is
+  never saved: off at every start. Unarmed, the station listens and sends nothing, not even a
+  "busy" reply. The command line needs `--arm`.
+- **Same checks as JS8/FT8, stricter:** callsign and amateur licence; the whole 12.5 kHz FM channel
+  inside an amateur band (10 m and up); the APRS channels 144.800 and 144.390 MHz are refused.
+  KISS frames go out only with the operator's own callsign as sender.
+- **Hard limits:** at most 10 s per keying; a duty-cycle cap (50 % of every 10 minutes by default);
+  transmit locked out after 3 failed PTT/CAT operations in a row until the station is restarted.
+- **Channel access:** never keys while another station is sending (data carrier detect), then
+  p-persistence and slot time with the KISS defaults (TXDELAY 500 ms, p = 63, slot 100 ms).
+- **Stop:** the red bar shown while armed has a Stop that releases PTT at once, ends every session
+  and disarms. The PTT watchdog releases PTT 2 s after a burst should have ended.
+- **Logged:** every transmission (UTC time, frequency, length, bytes, destination callsigns) is in
+  the tab's log and printed on the console.
+- **Dry run:** writes the outgoing audio to a WAV file instead of keying; every check still applies
+  (`rustsdr packet-bbs --dry-run`, or the tab's *Dry run*).
 
 ## Why it is off by default
 - **Legal:** transmitting without a licence on most frequencies is illegal; even licensed operators

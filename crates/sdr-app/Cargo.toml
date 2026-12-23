@@ -123,6 +123,7 @@ sdr-licences = { path = "../../adapters/licences" }
 # RDS-TMC location tables come as zips (the same crate the licence registers use).
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 sdr-rig = { path = "../../adapters/rig" }
+sdr-packet = { path = "../../adapters/packet" }
 sdr-mcp = { path = "../sdr-mcp" }
 sdr-bluetooth = { path = "../../adapters/bluetooth" }
 sdr-wifi = { path = "../../adapters/wifi" }
