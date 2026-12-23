@@ -3434,6 +3434,8 @@ pub(crate) struct Prefs {
     pub(crate) ism_off: Vec<String>,
     /// The 433/868 MHz decoder leaves out the bursts that look like Z-Wave (its own decoder reads them).
     pub(crate) ism_hide_zwave: bool,
+    /// … and the bursts that look like the 868 MHz home automation radios (tado°, MAX!, Homematic, PCA 301).
+    pub(crate) ism_hide_homeauto: bool,
     /// Payload length of old ShockBurst links for the nRF24 decoder; 0 = Enhanced ShockBurst only.
     pub(crate) nrf24_shockburst_len: u8,
     /// Every decoded message goes to a daily JSONL file (`ui::decode_log`).

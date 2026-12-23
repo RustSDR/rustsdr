@@ -14,6 +14,8 @@ impl App {
         let n_off = names.iter().filter(|n| before.iter().any(|o| o == *n)).count();
         ui.checkbox(&mut self.prefs.ism_hide_zwave, "Hide Z-Wave")
             .on_hover_text("Leave out the bursts that look like Z-Wave (9.6, 40 or 100 kbit/s on its channels). The Z-Wave decoder reads them.");
+        ui.checkbox(&mut self.prefs.ism_hide_homeauto, "Hide 868 MHz home automation")
+            .on_hover_text("Leave out the bursts that look like tado°, eQ-3 MAX!, Homematic or ELV PCA 301. The 868 MHz home automation decoder reads them.");
         let off = &mut self.prefs.ism_off;
         egui::CollapsingHeader::new(format!("Protocols ({} of {} on)", names.len() - n_off, names.len()))
             .id_salt("ism-protocols")

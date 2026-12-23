@@ -1065,7 +1065,10 @@ impl App {
         if kind == "js8" && !crate::ui::js8call::rx_shown(&p, self.prefs.js8.rx_filter, self.prefs.tx.offset_hz) {
             return;
         }
-        if kind == "ism_raw" && self.prefs.ism_hide_zwave && likely(&p["frame"], self.decoder_dial().map(|d| d + p["freq_hz"].as_f64().unwrap_or(0.0))).is_some_and(|l| l.1 == "zwave") {
+        if kind == "ism_raw"
+            && let Some((_, by)) = likely(&p["frame"], self.decoder_dial().map(|d| d + p["freq_hz"].as_f64().unwrap_or(0.0)))
+            && (by == "zwave" && self.prefs.ism_hide_zwave || by == "homeauto" && self.prefs.ism_hide_homeauto)
+        {
             return;
         }
         let now = self.now;
@@ -3144,10 +3147,12 @@ fn base64(s: &str) -> Option<Vec<u8>> {
 /// What an undecoded FSK frame probably is, from its bit rate, coding and carrier (Hz), and the
 /// decoder that reads it. Z-Wave (ITU-T G.9959): R1 9.6 kbit/s Manchester (19.2 kchip/s when read
 /// as NRZ), R2 40 kbit/s, R3 100 kbit/s; Wireless M-Bus (EN 13757-4): S mode 16.4 kbit/s
-/// Manchester at 868.3 MHz, T/C mode 100 kchip/s at 868.95 MHz.
+/// Manchester at 868.3 MHz, T/C mode 100 kchip/s at 868.95 MHz; the 868 MHz home automation
+/// radios (tado°, MAX!, Homematic, PCA 301) by rate, channel and sync word.
 fn likely(f: &Value, hz: Option<f64>) -> Option<(&'static str, &'static str)> {
     let (rate, hz) = (f["bitrate"].as_f64()?, hz?);
     let manchester = f["manchester"].as_bool() == Some(true);
+    let sync = f["sync"].as_str().unwrap_or("");
     let near = |mhz: &[f64]| mhz.iter().any(|m| (hz - m * 1e6).abs() < 150e3);
     let at = |r: f64| (rate / r - 1.0).abs() < 0.06;
     const ZWAVE: [f64; 6] = [868.40, 868.42, 869.85, 908.40, 908.42, 916.00];
@@ -3161,6 +3166,12 @@ fn likely(f: &Value, hz: Option<f64>) -> Option<(&'static str, &'static str)> {
         Some(("Z-Wave R2 (40 kbit/s)", "zwave"))
     } else if near(&ZWAVE) && at(100e3) && !manchester {
         Some(("Z-Wave R3 (100 kbit/s)", "zwave"))
+    } else if near(&[868.30, 868.32]) && at(50e3) && matches!(sync, "D391" | "A723" | "A722") {
+        Some(("tado° (868 MHz home automation)", "homeauto"))
+    } else if near(&[868.30]) && at(10e3) && matches!(sync, "C626" | "E9CA") {
+        Some(("eQ-3 MAX! or Homematic (868 MHz home automation)", "homeauto"))
+    } else if near(&[868.95]) && at(6.631e3) {
+        Some(("ELV PCA 301 (868 MHz home automation)", "homeauto"))
     } else {
         None
     }
@@ -3242,6 +3253,10 @@ mod tests {
         assert_eq!(super::likely(&frame(19.1e3, false), eu).unwrap().0, "Z-Wave R1 (9.6 kbit/s)");
         assert_eq!(super::likely(&frame(40e3, false), Some(908.42e6)).unwrap().0, "Z-Wave R2 (40 kbit/s)");
         assert_eq!(super::likely(&frame(100e3, false), Some(868.95e6)).unwrap().1, "wmbus");
+        let synced = |rate: f64, sync: &str| serde_json::json!({ "bitrate": rate, "manchester": false, "sync": sync });
+        assert_eq!(super::likely(&synced(50e3, "A723"), Some(868.32e6)).unwrap().1, "homeauto");
+        assert_eq!(super::likely(&synced(10e3, "E9CA"), Some(868.3e6)).unwrap().1, "homeauto");
+        assert!(super::likely(&synced(50e3, "1234"), Some(868.32e6)).is_none());
         // Wrong rate, wrong place, or no frequency: no guess.
         assert!(super::likely(&frame(126.9e3, false), eu).is_none());
         assert!(super::likely(&frame(9.6e3, true), Some(433.92e6)).is_none());
