@@ -10,7 +10,7 @@ One decoder listens for five systems at once:
 - **Homematic (BidCoS)**: the classic Homematic system. RustSDR shows the kind of message (status, button, weather, valve, power meter…) and the plain values in it: switch and dimmer levels, temperature and humidity, valve opening, power and energy. The bytes are scrambled by a fixed, published rule, not by a key. Messages signed with AES are shown as signing messages; their content is not checked.
 - **KNX RF**: the radio version of the KNX building bus. A group telegram switches or reports one function (a light, a blind, a room temperature) by its group address, such as 1/2/3. RustSDR shows the group address and the value. The telegram does not say what kind of value it is, so RustSDR reads it by size: one bit as on or off, one byte as a percentage, two bytes as a number such as a temperature.
 - **ELV PCA 301**: energy-measuring plugs. They report power in watts, total energy in kWh and whether they are on.
-- **tado° V3+**: smart radiator thermostats, wall thermostats and the Internet Bridge. tado encrypts every reading with its own key, which only the bridge and tado's cloud know, so RustSDR shows the traffic, not the temperatures: wake-up calls (the bridge wakes a sleeping thermostat with a train of short frames once a second), encrypted data frames and their size, broadcasts, and acknowledgements (which also say that a device listens once a second). Each device gets a number. The radio is a 50 kBaud GFSK signal on 868.32 MHz carrying IEEE 802.15.4-style frames; it was checked against a recording of a real V3+ system, in which every frame but one passed its check.
+- **tado° V3+**: smart radiator thermostats, wall thermostats and the Internet Bridge. tado encrypts every reading with the network key of each home's system, which the bridge and tado's cloud keep and do not show, so without it RustSDR shows the traffic, not the temperatures: wake-up calls (the bridge wakes a sleeping thermostat with a train of short frames once a second), encrypted data frames and their size, broadcasts, and acknowledgements (which also say that a device listens once a second). Each device gets a number. The radio is a 50 kBaud GFSK signal on 868.32 MHz carrying IEEE 802.15.4-style frames; it was checked against a recording of a real V3+ system, in which every frame but one passed its check.
 
 ## Where and when to hear it
 
@@ -36,10 +36,14 @@ Each device appears in the device table as "device #N" with its system and its l
 - Correct the frequency error (ppm); these devices use narrow channels.
 - Lower the gain if a strong device nearby overloads the radio.
 
+## Your own tado° network key
+
+If you have your own system's 16-byte network key, click **Key** on any tado° row and enter it. It opens every device of that system: data frames then show the measured and room temperature, the set point, humidity, heat demand (percent), battery voltage and an open window, and broadcasts show as decrypted. A key that does not open the frames of the device it was entered on shows "wrong key"; frames of a neighbour's system just stay encrypted. The key is kept by the device's stable ID, never by its address, and listed under Decryption keys. RustSDR does not find or recover the key; frame addresses, serial numbers and the home number in the messages are not shown. A large message split over several frames is not put together.
+
 ## Not decoded
 
 - **Homematic IP** encrypts its messages and its frame layout is not published, so it is not shown.
-- **tado° readings** (temperatures, valve positions, schedules) are encrypted with tado's key and are not shown. tado° X uses Thread on 2.4 GHz instead: see the Zigbee decoder.
+- **tado° readings** without your system's network key, and schedules and settings with it. tado° X uses Thread on 2.4 GHz instead: see the Zigbee decoder.
 
 ## Legal and privacy
 

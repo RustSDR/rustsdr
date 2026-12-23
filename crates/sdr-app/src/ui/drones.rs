@@ -276,8 +276,10 @@ impl App {
                 "ble_device" => {
                     let id = id();
                     // To Home Assistant when on; the stable ID is taken out here.
+                    let mut ev = ev;
+                    let _stable = ev.payload.as_object_mut().and_then(|o| o.remove("stable_id"));
                     #[cfg(not(target_arch = "wasm32"))]
-                    let sdr_core::Event::Plugin(ev) = self.mqtt_event(sdr_core::Event::Plugin(ev)) else { continue };
+                    let sdr_core::Event::Plugin(ev) = self.mqtt_event(sdr_core::Event::Plugin(ev), _stable.as_ref().and_then(|s| s.as_str())) else { continue };
                     self.drones.ble.insert(id, (ev.payload, now));
                 }
                 "wifi_hint" => _ = d.hints.insert(id(), (ev.payload, now)),

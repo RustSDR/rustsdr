@@ -1205,6 +1205,16 @@ fn zwave_and_meters_on_the_demo() {
             assert!(temp, "the temperature report was not decoded");
         }
     }
+    // The encrypted heat meter's row has a Key button that opens a key field under it; the plain
+    // water meter's row has none.
+    let key_button = |h: &Harness<'static, App>, id: &str| h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Key for ") && l.contains(id))).count();
+    let keyed = (0..3).any(|_| wait_until(&mut h, |h| key_button(h, "27182818") == 1));
+    assert!(keyed, "no Key button on the encrypted meter's row");
+    assert_eq!(key_button(&h, "31415926"), 0, "a Key button on a plain meter's row");
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Key for ") && l.contains("27182818"))).next().unwrap().click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("The meter's AES key comes from").is_some()), "the row's key editor did not open");
+    assert!(h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Key wM-Bus") && l.ends_with("DEM 27182818 AES-128 key"))).count() == 1, "no key field under the row");
+    save(&mut h, "meter_row_key");
     // A decoded meter opens into its frame's bits and bytes.
     h.query_all_by_label_contains("⏵ ").next().expect("no row to open").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("The frame's bits (after sync), 64 per row").is_some()), "the meter row did not open");

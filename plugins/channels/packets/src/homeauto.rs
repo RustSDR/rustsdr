@@ -18,8 +18,13 @@
 //!   trains (multipurpose frames counting a rendezvous time down to 0 in 320 µs units), data
 //!   frames (destination and source extended addresses, the last 3 source bytes and everything
 //!   after them encrypted: AES-CCM* with a 4-byte MIC), broadcasts and enhanced acknowledgements
-//!   (CSL IE with phase and period, software CRC-16/KERMIT). The key is tado's own: everything
-//!   tado sends stays "encrypted"; frames, device numbers and counts are shown.
+//!   (CSL IE with phase and period, software CRC-16/KERMIT). Data and broadcast frames are opened
+//!   only with the system's network key the owner entered (settings `{"keys": {"sid:<stable id
+//!   of one of its devices>": "<32 hex digits>"}}`, see [`tado_open`]); without it they stay
+//!   "encrypted" and frames, device numbers and counts are shown. Decrypted data frames carry
+//!   6LoWPAN, UDP and CoAP with tag-length-value records, of which the temperatures, set point,
+//!   humidity, heat demand, battery voltage and open window are read; URIs (they hold the home
+//!   and serial numbers) are not.
 //!
 //! Facts from the FHEM modules 10_MAX.pm, 14_CUL_MAX.pm, 10_CUL_HM.pm, HMConfig.pm and
 //! 36_PCA301.pm, culfw's CC1101 settings, Homegear's CC1101 settings and the thelsing/knx RF data
@@ -73,7 +78,12 @@ pub struct Rx {
     labels: Labels,
     /// The install's salt for a stable device ID (setting `stable_salt`, as the Bluetooth decoder).
     stable: Option<[u8; 16]>,
+    /// tado° network keys the owner entered, each with the stable ID of the device it was entered on.
+    tado_keys: TadoKeys,
 }
+
+/// (stable ID, network key) pairs.
+pub type TadoKeys = Vec<(String, [u8; 16])>;
 
 impl Rx {
     pub fn new(rate: f64) -> Self {
@@ -97,6 +107,7 @@ impl Rx {
             ),
             labels: Labels::default(),
             stable: None,
+            tado_keys: TadoKeys::new(),
         }
     }
 }
@@ -169,11 +180,13 @@ impl RxChannel for Rx {
             let b = bytes_msb(f);
             (pca_decode(&b, l), src(4, b.get(2..5)))
         }));
-        // tado° readings are encrypted with tado's key: nothing for Home Assistant, no stable ID.
+        let (k, keys) = (self.stable.as_ref(), &self.tado_keys);
         ev.extend(tado.iter().filter_map(|f| {
             let b = bytes_msb(f);
-            let e = if crc16(&b, 0x8005, 0xFFFF) == 0 { tado_decode(&b[1..b.len() - 2], l)? } else { crc_failed("tado°") };
-            Some((e, None))
+            if crc16(&b, 0x8005, 0xFFFF) != 0 {
+                return Some((crc_failed("tado°"), None));
+            }
+            tado_decode(&b[1..b.len() - 2], l, k, keys)
         }));
         out.events.extend(ev.into_iter().map(|(mut payload, a)| {
             // A stable ID for Home Assistant, never the address.
@@ -191,14 +204,19 @@ impl RxChannel for Rx {
     }
 
     fn settings(&self) -> Value {
-        crate::no_settings()
+        if self.tado_keys.is_empty() { crate::no_settings() } else { json!({ "keys_set": self.tado_keys.len() }) }
     }
 
     /// `"stable_salt": "<32 hex digits>"` turns the stable ID on, anything else there off.
+    /// `{"keys": {"sid:<16 hex digits>": "<32 hex digits>"}}` replaces the tado° network keys;
+    /// settings without "keys" leave them as they are.
     fn set_settings(&mut self, v: Value) -> Result<()> {
         crate::check_settings(&v)?;
         if let Some(s) = v.get("stable_salt") {
             self.stable = s.as_str().and_then(crate::ble::salt);
+        }
+        if let Some(keys) = v.get("keys") {
+            self.tado_keys = crate::ble::sid_keys(keys)?;
         }
         Ok(())
     }
@@ -584,15 +602,32 @@ pub fn pca_decode(b: &[u8], l: &mut Labels) -> Value {
     e
 }
 
-/// A tado° MAC frame (without length byte and CRC). `None` for a wake-up call before the last
-/// of its train (a train is up to 254 frames, one every 4 ms; its last one stands for it).
-pub fn tado_decode(b: &[u8], l: &mut Labels) -> Option<Value> {
+/// A tado° MAC frame (without length byte and CRC), and the bytes its "id" label was made from
+/// (for the stable ID). `None` for a wake-up call before the last of its train (a train is up to
+/// 254 frames, one every 4 ms; its last one stands for it). `salt` and `keys` open data and
+/// broadcast frames (see [`tado_open`]).
+pub fn tado_decode(b: &[u8], l: &mut Labels, salt: Option<&[u8; 16]>, keys: &TadoKeys) -> Option<(Value, Option<Vec<u8>>)> {
     // A device's number comes from the first two bytes of its address (as sent).
+    let ab = |a: Option<&[u8]>| a.filter(|a| **a != [0xFF, 0xFF]).map(|a| [&[5], a].concat());
     let mut dev = |a: Option<&[u8]>| match a {
         Some([0xFF, 0xFF]) => "everyone".to_string(),
         Some(a) => l.label(&[&[5], a].concat()),
         None => "?".into(),
     };
+    // The owner's key is the system's: any of them may open a frame; one entered on either end
+    // that fails says the key does not fit.
+    let open = |e: &mut Value, ends: [Option<&[u8]>; 2]| {
+        let pt = tado_open(b, keys);
+        if pt.is_none() && ends.iter().flatten().any(|a| salt.is_some_and(|k| keys.iter().any(|(s, _)| *s == crate::ble::stable_id(k, &[&[5], *a].concat())))) {
+            e["key_error"] = json!("the network key does not fit");
+        }
+        if pt.is_some() {
+            e["encrypted"] = json!(false);
+            e["decrypted"] = json!(true);
+        }
+        pt
+    };
+    let idb;
     let mut e = json!({ "protocol": "tado°", "crc_ok": true });
     let fc = u16::from_le_bytes([*b.first()?, *b.get(1)?]);
     let (kind, summary) = match (b[0], fc) {
@@ -603,31 +638,39 @@ pub fn tado_decode(b: &[u8], l: &mut Labels) -> Option<Value> {
                 return None;
             }
             let to = dev(b.get(4..6));
+            idb = ab(b.get(4..6));
             e["id"] = json!(to.clone());
             ("wake-up call", format!("wake-up call › {to}"))
         }
         // Data (0xEC69, 0xEC79 with frame pending): seq, destination (8), source (8, last 3 encrypted).
         (_, 0xEC69 | 0xEC79) if b.len() >= 20 => {
             let (to, from) = (dev(b.get(3..5)), dev(b.get(11..13)));
+            idb = ab(b.get(11..13));
             e["id"] = json!(from);
             e["to"] = json!(to.clone());
             e["encrypted"] = json!(true);
             e["bytes"] = json!(b.len() - 16);
-            ("data", format!("data › {to} · encrypted · {} bytes", b.len() - 16))
+            match open(&mut e, [b.get(11..13), b.get(3..5)]) {
+                Some(pt) => ("data", format!("data › {to} · {}", tado_app(b, &pt, &mut e))),
+                None => ("data", format!("data › {to} · encrypted · {} bytes", b.len() - 16)),
+            }
         }
         // Broadcast (0xE849, 0xE859): seq, FFFF, source (8), security, then encrypted.
         (_, 0xE849 | 0xE859) if b.len() >= 14 => {
             e["id"] = json!(dev(b.get(5..7)));
+            idb = ab(b.get(5..7));
             e["to"] = json!("everyone");
             e["encrypted"] = json!(true);
-            ("broadcast", "broadcast · encrypted".to_string())
+            let s = if open(&mut e, [b.get(5..7), None]).is_some() { "decrypted" } else { "encrypted" };
+            ("broadcast", format!("broadcast · {s}"))
         }
         // Enhanced acknowledgement: seq, destination, source, CSL IE (phase, period), termination, FCS.
         (_, 0xEE42) if b.len() >= 29 => {
             if crate::zigbee::fcs(&b[..27]) != u16::from_le_bytes([b[27], b[28]]) {
-                return Some(crc_failed("tado°"));
+                return Some((crc_failed("tado°"), None));
             }
             let (to, from) = (dev(b.get(3..5)), dev(b.get(11..13)));
+            idb = ab(b.get(11..13));
             let period = u16::from_le_bytes([b[23], b[24]]) as f64 * 320e-6;
             e["id"] = json!(from);
             e["to"] = json!(to.clone());
@@ -638,6 +681,7 @@ pub fn tado_decode(b: &[u8], l: &mut Labels) -> Option<Value> {
         _ => {
             let h = crate::zigbee::mhr(b)?;
             e["id"] = json!(dev(h.src.get(..2)));
+            idb = ab(h.src.get(..2));
             let kind = ["beacon", "data", "acknowledgement", "command"][h.ftype as usize];
             e["encrypted"] = json!(h.secured);
             (kind, if h.secured { format!("{kind} · encrypted") } else { kind.to_string() })
@@ -646,7 +690,67 @@ pub fn tado_decode(b: &[u8], l: &mut Labels) -> Option<Value> {
     e["message"] = json!(kind);
     e["seq"] = json!(b.get(if b[0] == 0x25 { 1 } else { 2 }));
     e["summary"] = json!(summary);
-    Some(e)
+    Some((e, idb))
+}
+
+/// A tado° data or broadcast frame opened with one of the owner's network keys: AES-CCM* with the
+/// first 13 frame bytes as nonce, the first 16 as authenticated data, a 4-byte MIC at the end,
+/// and a CRC-16/KERMIT (the 802.15.4 FCS) over the header and plaintext as the plaintext's last 2
+/// bytes. The plaintext without that FCS, or `None` if no key opens it.
+pub fn tado_open(b: &[u8], keys: &TadoKeys) -> Option<Vec<u8>> {
+    let n = b.len();
+    if n < 16 + 2 + 4 {
+        return None;
+    }
+    keys.iter().find_map(|(_, k)| {
+        let pt = crate::zwave_sec::ccm_open(k, &b[..13], &b[..16], &b[16..n - 4], &b[n - 4..])?;
+        let (body, fcs) = pt.split_at(pt.len() - 2);
+        (crate::zigbee::fcs(&[&b[..16], body].concat()) == u16::from_le_bytes([fcs[0], fcs[1]])).then(|| body.to_vec())
+    })
+}
+
+/// A decrypted data frame's plaintext (`b`: the frame): the last 3 source address bytes, a type
+/// byte, a 4-byte counter, then 6LoWPAN (IPHC, compressed UDP) and CoAP whose payload is a list of
+/// (tag (2), length (1), value) records, big-endian. Adds the readings to `e["values"]` and returns
+/// the summary. Fragments (a large message in several frames) are not put together.
+fn tado_app(b: &[u8], pt: &[u8], e: &mut Value) -> String {
+    if matches!(pt.get(8), Some(0xC0..=0xE7)) {
+        return "decrypted · 6LoWPAN fragment".into();
+    }
+    let (Some(src), Some(dst)) = (b.get(11..16).zip(pt.get(..3)).map(|(a, z)| [a, z].concat()), b.get(3..11)) else {
+        return "decrypted".into();
+    };
+    let Some(ip) = crate::thread::iphc(pt, 8, &src, dst).filter(|ip| ip.ports.is_some()) else {
+        return "decrypted · 6LoWPAN".into();
+    };
+    // The URI names the home and the device's serial number: only the method is kept.
+    let mut scratch = json!({});
+    let (_, payload) = crate::thread::coap(&pt[ip.at..], &mut scratch);
+    let method = scratch["coap"].as_str().unwrap_or("CoAP").to_string();
+    let mut v = serde_json::Map::new();
+    let mut at = 0;
+    while let (Some(t), Some(&len)) = (payload.get(at..at + 2), payload.get(at + 2)) {
+        let Some(x) = payload.get(at + 3..at + 3 + len as usize) else { break };
+        at += 3 + len as usize;
+        let uint = x.iter().fold(0u64, |a, &c| a << 8 | c as u64);
+        let centi = |v: u64| json!((v as u16 as i16) as f64 / 100.0);
+        let (k, val) = match (t, x.len()) {
+            ([0x01, 0x2D], 2) => ("temperature_c", centi(uint)),
+            ([0x40, 0x60], 2) => ("room_temperature_c", centi(uint)),
+            ([0x62, 0x80], 2) => ("set_point_c", centi(uint)),
+            ([0x01, 0x35], 1..=2) => ("humidity", json!(uint as f64 / 10.0)),
+            ([0x40, 0xA0], 1) => ("heat_demand_pct", json!(uint)),
+            ([0x01, 0x62], 2) => ("battery_mv", json!(uint)),
+            ([0x62, 0xE0], 1) => ("window_open", json!(uint == 1)),
+            _ => continue,
+        };
+        v.insert(k.into(), val);
+    }
+    if !v.is_empty() {
+        e["values"] = Value::Object(v);
+    }
+    e["coap"] = json!(method);
+    format!("decrypted · CoAP {method}")
 }
 
 /// Transmitter side, for tests and the demo radio.
@@ -1047,9 +1151,83 @@ mod tests {
         // A good radio CRC but a wrong MAC FCS in an acknowledgement.
         let mut ack = tado_ack();
         ack[20] ^= 1;
-        assert_eq!(tado_decode(&ack, &mut Labels::default()), Some(crc_failed("tado°")));
+        assert_eq!(tado_decode(&ack, &mut Labels::default(), None, &vec![]), Some((crc_failed("tado°"), None)));
         // Too short to be anything.
-        assert_eq!(tado_decode(&[0x69], &mut Labels::default()), None);
+        assert_eq!(tado_decode(&[0x69], &mut Labels::default(), None, &vec![]), None);
+    }
+
+    const SALT: [u8; 16] = [7; 16];
+    const KEY: [u8; 16] = *b"made-up tado key";
+
+    /// A data frame from TADO_SRC sealed under `key`: the last 3 source bytes, type, counter,
+    /// IPHC (link-local from the MAC addresses), compressed UDP, a CoAP PUT whose URI holds a
+    /// serial number, and records: temperature, set point, heat demand, battery and a serial.
+    fn tado_sealed(key: &[u8; 16]) -> Vec<u8> {
+        let mut h = vec![0x69, 0xEC, 0x19];
+        h.extend(TADO_DST);
+        h.extend(&TADO_SRC[..5]);
+        let mut pt = TADO_SRC[5..].to_vec();
+        pt.extend([0x04, 9, 0, 0, 0, 0x7F, 0x33, 0xF7, 0xBB, 0x50, 0x03, 0x12, 0x34, 0xBC]);
+        pt.extend(b"VA1234567890");
+        pt.push(0xFF);
+        pt.extend([0x01, 0x2D, 2, 0x08, 0x66, 0x62, 0x80, 2, 0x07, 0xD0, 0x40, 0xA0, 1, 42, 0x01, 0x62, 2, 0x09, 0xC4]);
+        pt.extend([0x02, 0x60, 3, b'V', b'A', b'9']);
+        pt.extend(crate::zigbee::fcs(&[&h[..], &pt].concat()).to_le_bytes());
+        let ct = crate::thread::ccm_seal(key, &h[..13], &h[..16], &pt, 4);
+        [h, ct].concat()
+    }
+
+    fn src_sid() -> String {
+        crate::ble::stable_id(&SALT, &[5, TADO_SRC[0], TADO_SRC[1]])
+    }
+
+    /// A key entered on the sender's row (by its stable ID) opens its frames; the readings are
+    /// read, the URI and other records (serial numbers) are not shown.
+    #[test]
+    fn tado_decrypts_with_the_key_entered_on_its_row() {
+        let keys = vec![(src_sid(), KEY)];
+        let (e, idb) = tado_decode(&tado_sealed(&KEY), &mut Labels::default(), Some(&SALT), &keys).unwrap();
+        assert_eq!(e["values"], json!({"temperature_c": 21.5, "set_point_c": 20.0, "heat_demand_pct": 42, "battery_mv": 2500}));
+        assert_eq!((&e["decrypted"], &e["encrypted"], &e["summary"]), (&json!(true), &json!(false), &json!("data › device #1 · decrypted · CoAP PUT")));
+        // The row's stable ID is the one the key was entered for.
+        assert_eq!(crate::ble::stable_id(&SALT, &idb.unwrap()), src_sid());
+        let text = e.to_string();
+        assert!(!text.contains("VA") && !text.contains("3210") && !text.contains("2143"), "{text}");
+        // A frame changed after sealing does not open.
+        let mut bad = tado_sealed(&KEY);
+        bad[20] ^= 1;
+        assert!(tado_open(&bad, &keys).is_none());
+    }
+
+    #[test]
+    fn tado_wrong_key_and_neighbours() {
+        let frame = tado_sealed(&KEY);
+        let wrong = *b"not the tado key";
+        // A wrong key on the sender's row: it does not fit.
+        let (e, _) = tado_decode(&frame, &mut Labels::default(), Some(&SALT), &vec![(src_sid(), wrong)]).unwrap();
+        assert_eq!((&e["key_error"], &e["encrypted"], e.get("values")), (&json!("the network key does not fit"), &json!(true), None));
+        // A key entered for another system: a neighbour's frames just stay encrypted.
+        let (e, _) = tado_decode(&frame, &mut Labels::default(), Some(&SALT), &vec![("0011223344556677".into(), wrong)]).unwrap();
+        assert!(e.get("key_error").is_none() && e["encrypted"] == true);
+        // The system's key entered on another of its devices opens this one too.
+        let (e, _) = tado_decode(&frame, &mut Labels::default(), Some(&SALT), &vec![("0011223344556677".into(), KEY)]).unwrap();
+        assert_eq!(e["decrypted"], true);
+    }
+
+    /// Keys come by stable ID; the settings read back and errors never hold the ID or the key.
+    #[test]
+    fn tado_keys_by_stable_id_in_settings() {
+        let mut rx = Rx::new(MIN_RATE);
+        let key = "6D6164652D7570207461646F206B6579";
+        rx.set_settings(json!({ "stable_salt": "07070707070707070707070707070707", "keys": { format!("sid:{}", src_sid()): key } })).unwrap();
+        assert_eq!(rx.settings(), json!({ "keys_set": 1 }));
+        assert_eq!(rx.tado_keys, vec![(src_sid(), KEY)]);
+        for bad in [json!({ "AA:BB:CC:DD:EE:FF": key }), json!({ format!("sid:{}", src_sid()): "secret12" })] {
+            let e = rx.set_settings(json!({ "keys": bad })).unwrap_err().to_string();
+            assert!(!e.contains("AA:BB") && !e.contains("secret12") && !e.contains(&src_sid()), "{e}");
+        }
+        rx.set_settings(json!({ "keys": {} })).unwrap();
+        assert_eq!(rx.settings(), json!({}));
     }
 
     /// A recording of a real tado° V3+ system, 16-bit stereo I/Q WAV:

@@ -109,7 +109,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "homeauto",
         title: "868 MHz home automation (MAX!, Homematic, KNX-RF, PCA 301, tado°)",
-        what: "Heating and home-automation radios on 868 MHz: eQ-3 MAX! radiator and wall thermostats, window contacts and buttons (set and measured temperature, valve opening, mode, window open, battery), Homematic (BidCoS) devices (message type, switch and dimmer levels, temperature and humidity, valve opening, power meters), KNX RF group telegrams (group address and its value: switch, percent or temperature) on 868.3 MHz, ELV PCA 301 energy plugs (power, energy, on or off) on 868.95 MHz, and tado° V3+ thermostats and bridges on 868.32 MHz (who talks to whom and how often; tado encrypts the readings). Device addresses are never shown: each device gets a number that lasts only this session. Homematic IP is encrypted and not shown.",
+        what: "Heating and home-automation radios on 868 MHz: eQ-3 MAX! radiator and wall thermostats, window contacts and buttons (set and measured temperature, valve opening, mode, window open, battery), Homematic (BidCoS) devices (message type, switch and dimmer levels, temperature and humidity, valve opening, power meters), KNX RF group telegrams (group address and its value: switch, percent or temperature) on 868.3 MHz, ELV PCA 301 energy plugs (power, energy, on or off) on 868.95 MHz, and tado° V3+ thermostats and bridges on 868.32 MHz (who talks to whom and how often; the readings are encrypted and open with your own system's network key, Key on a tado° row). Device addresses are never shown: each device gets a number that lasts only this session. Homematic IP is encrypted and not shown.",
         mode: Mode::Nfm,
         bandwidth_hz: 200_000.0,
     },
@@ -459,6 +459,9 @@ pub(crate) struct Device {
     pub last: Value,
     pub count: u32,
     pub seen: f64,
+    /// The decoder's stable ID of the device (a keyed hash of its address), kept from its events
+    /// for a key entered on the row; never shown.
+    pub sid: Option<String>,
 }
 
 /// A row's position: its own fields, or (APRS, mesh) where its sender's station was last heard.
@@ -881,7 +884,7 @@ impl App {
             o.extend(extra.clone());
         }
         // The meter and network keys the owner entered (Decryption keys tab).
-        let settings = if matches!(id, "wmbus" | "zwave" | "ble_adv" | "zigbee") {
+        let settings = if matches!(id, "wmbus" | "zwave" | "ble_adv" | "zigbee" | "homeauto") {
             let mut s = settings;
             s["keys"] = self.key_settings(id);
             s
@@ -905,15 +908,24 @@ impl App {
         } else {
             settings
         };
-        // Bluetooth, ANT, nRF24 and 868 MHz home automation devices get a stable salted ID while devices go to Home Assistant (ui::mqtt).
-        #[cfg(not(target_arch = "wasm32"))]
-        let settings = match self.mqtt_ble_salt() {
-            Some(salt) if matches!(id, "ble_adv" | "ant" | "nrf24" | "homeauto") => {
+        // Bluetooth and 868 MHz home automation devices always get a stable salted ID (a key
+        // entered on their row goes by it); ANT and nRF24 devices while devices go to Home Assistant (ui::mqtt).
+        let salt = if matches!(id, "ble_adv" | "homeauto") {
+            self.install_salt().map_err(|e| self.error(e)).ok()
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            let s = self.mqtt_ble_salt().filter(|_| matches!(id, "ant" | "nrf24"));
+            #[cfg(target_arch = "wasm32")]
+            let s = None;
+            s
+        };
+        let settings = match salt {
+            Some(salt) => {
                 let mut s = settings;
                 s["stable_salt"] = json!(salt);
                 s
             }
-            _ => settings,
+            None => settings,
         };
         // The Galileo E1-B codes the user downloaded (GPS card), for L1.
         #[cfg(not(target_arch = "wasm32"))]
@@ -1045,7 +1057,8 @@ impl App {
         self.rig.dec.vfo.and_then(|v| self.rig.channels.iter().find(|c| c.id == v)).map(|c| self.rig.center_hz + c.offset_hz)
     }
 
-    pub(crate) fn on_decoded(&mut self, kind: &str, mut p: Value) {
+    /// A decoded event; `sid` is the device's stable ID the decoder sent with it (taken out of `p`).
+    pub(crate) fn on_decoded(&mut self, kind: &str, mut p: Value, sid: Option<String>) {
         // nRF24 channel k is 2400 + k MHz; the plugin does not know where it is tuned.
         if kind == "nrf24"
             && let Some(dial) = self.decoder_dial()
@@ -1670,7 +1683,11 @@ impl App {
                     last: Value::Null,
                     count: 0,
                     seen: now,
+                    sid: None,
                 });
+                if sid.is_some() {
+                    d.sid = sid;
+                }
                 d.count += 1;
                 d.seen = now;
                 d.last = p;
@@ -2593,6 +2610,7 @@ impl App {
         let (mut start, mut export): (Option<&'static str>, Option<String>) = (None, None);
         let mut bench: Option<String> = None;
         let mut open_keys = false;
+        let mut key_change = None;
         let pickable = matches!(id, "js8" | "ft8") && !cfg!(target_arch = "wasm32");
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match id {
             "wspr" => {
@@ -2690,6 +2708,8 @@ impl App {
                     let mut devs: Vec<&Device> = st.devices.values().filter(|d| d.kind == id).collect();
                     devs.sort_by(|a, b| b.seen.total_cmp(&a.seen));
                     let h = ui.spacing().interact_size.y;
+                    let keys = &mut self.keys;
+                    let saved = &self.ai_keys;
                     for d in devs {
                         if theme::off_screen(ui, h) {
                             ui.end_row();
@@ -2710,10 +2730,40 @@ impl App {
                         }
                         let tyre = d.protocol.starts_with("tpms_") && !d.id.is_empty();
                         ui.label(RichText::new(if tyre { format!("#{}", d.id) } else { d.id.clone() }).monospace());
-                        ui.label(readings(&d.last)).on_hover_ui(|ui| _ = ui.label(serde_json::to_string_pretty(&d.last).unwrap_or_default()));
+                        // Encrypted, or keyed already: a Key button opens the key editor under the row.
+                        let row = format!("{} {}", d.protocol, d.id);
+                        let rk = super::keys::row_key(&d.kind, &d.protocol, &d.last, d.sid.as_deref());
+                        let has_key = rk.as_ref().is_ok_and(|k| k.slots.iter().any(|(n, _)| saved.contains_key(n)));
+                        ui.horizontal(|ui| {
+                            if super::keys::row_encrypted(&d.last) || has_key {
+                                let open = keys.row.as_deref() == Some(row.as_str());
+                                let r = ui.selectable_label(open, "Key").on_hover_text("Enter the key for this device, or see the one saved");
+                                if theme::named(r, &format!("Key for {row}")).clicked() {
+                                    keys.row = (!open).then(|| row.clone());
+                                }
+                                if has_key {
+                                    let status = if d.last["decrypted"] == true {
+                                        "Key saved · decrypted"
+                                    } else if d.last.get("key_error").is_some() {
+                                        "Key saved · wrong key"
+                                    } else {
+                                        "Key saved"
+                                    };
+                                    ui.label(RichText::new(status).small().color(if status.ends_with("wrong key") { theme::WARN } else { theme::GOOD }));
+                                }
+                            }
+                            ui.label(readings(&d.last)).on_hover_ui(|ui| _ = ui.label(serde_json::to_string_pretty(&d.last).unwrap_or_default()));
+                        });
                         ui.label(d.count.to_string());
                         ui.label(RichText::new(ago(d.seen)).color(theme::TEXT_DIM));
                         ui.end_row();
+                        if keys.row.as_deref() == Some(row.as_str()) {
+                            for _ in 0..3 {
+                                ui.label("");
+                            }
+                            ui.vertical(|ui| key_change = key_change.take().or(super::keys::row_key_ui(ui, keys, saved, &rk, &row)));
+                            ui.end_row();
+                        }
                     }
                 });
                 if let Some(d) = st.devices.values().filter(|d| d.kind == id).find(|d| st.patterns.selected.as_deref() == Some(format!("dev {} {}", d.protocol, d.id).as_str())) {
@@ -2935,6 +2985,9 @@ impl App {
         }
         if open_keys {
             self.keys.show = true;
+        }
+        if let Some((name, key)) = key_change {
+            self.set_key(name, key);
         }
         if let Some(md) = export {
             match crate::platform::save_file("undecoded-signals.md", md.as_bytes()) {

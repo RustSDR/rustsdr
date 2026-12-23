@@ -1,7 +1,10 @@
 //! Decryption keys: every encrypted device heard, in one place, with the key its owner entered.
 //! Keys live in the secrets file (0600, never exported or sent to another computer) as
 //! "wmbus:<MAN> <ID>", "zwave:<HOME ID>:<class>", "ble_adv:<device address>" and
-//! "zigbee:thread" (the Thread network key).
+//! "zigbee:thread" (the Thread network key). A key entered on a device row of a decoder that
+//! never shows addresses (Bluetooth, tado°) is kept by the row's stable ID instead:
+//! "ble_adv:sid:<stable ID>", "homeauto:sid:<stable ID>". The stable ID is a keyed hash of the
+//! address under the install's salt ("mqtt:salt"), made by the decoder; the app never sees the address.
 
 use super::theme;
 use crate::app::App;
@@ -9,6 +12,104 @@ use eframe::egui::{self, RichText};
 use sdr_core::Command;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+
+/// The install's salt for stable device IDs (Home Assistant and keys entered on device rows).
+pub(crate) const SALT: &str = "mqtt:salt";
+
+/// `n` random bytes as hex.
+pub(crate) fn random_hex(n: usize) -> Result<String, String> {
+    let mut b = vec![0u8; n];
+    getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// What a device row's key editor stores: (secret name, label) per key field, whether the field
+/// takes a Thread dataset too, and one line on what the key opens and where to find it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct RowKey {
+    pub slots: Vec<(String, &'static str)>,
+    pub thread: bool,
+    pub help: &'static str,
+}
+
+/// The latest event of a row says it is encrypted, or what a key did to it.
+pub(crate) fn row_encrypted(last: &Value) -> bool {
+    last["encrypted"] == true || last["values"]["encrypted"] == true || last["decrypted"] == true || last.get("key_error").is_some()
+}
+
+/// A device row's key: where it is kept, or why none can be entered. Network-wide keys (Z-Wave,
+/// Thread) go where the Decryption keys tab keeps them; Bluetooth and tado° keys by the row's
+/// stable ID `sid` (a tado° key is the system's: entered on one device it opens all of them).
+pub(crate) fn row_key(kind: &str, protocol: &str, last: &Value, sid: Option<&str>) -> Result<RowKey, &'static str> {
+    let one = |name: String, label, help| Ok(RowKey { slots: vec![(name, label)], thread: false, help });
+    let no_sid = "This device has no stable ID yet: wait for its next transmission.";
+    match (kind, protocol) {
+        ("wmbus", _) => match last["id"].as_str() {
+            Some(id) => one(format!("wmbus:{id}"), "AES-128 key", "Opens this meter's readings. The meter's AES key comes from your water, heat or electricity supplier on request."),
+            None => Err("This meter sent no ID."),
+        },
+        ("zwave", _) => match last["home_id"].as_str() {
+            Some(home) => Ok(RowKey {
+                slots: slots("zwave").iter().map(|(slot, label)| (secret("zwave", home, slot), *label)).collect(),
+                thread: false,
+                help: "Opens every secured device of this Z-Wave network. The S0 and S2 network keys come from your own controller (Z-Wave JS, Home Assistant and most others can export them).",
+            }),
+            None => Err("This frame names no Z-Wave network."),
+        },
+        ("ble_adv", _) => match sid {
+            Some(sid) => one(format!("ble_adv:sid:{sid}"), "AES-128 key", "Opens this sensor's readings. Xiaomi: the bindkey from your Xiaomi account; BTHome and Shelly BLU: the key set in its app; Victron: VictronConnect, Product info, Instant readout, Show encryption data."),
+            None => Err(no_sid),
+        },
+        ("zigbee", "Thread") => Ok(RowKey {
+            slots: vec![("zigbee:thread".into(), "Network key")],
+            thread: true,
+            help: "Opens every Thread device of your network (MLE and network management; Matter keeps keys of its own). The network key comes from your border router's dataset: ot-ctl networkkey, or the active dataset in hex.",
+        }),
+        ("zigbee", _) => Err("Zigbee network-layer decryption is not available yet; only Thread frames open with a key."),
+        ("homeauto", "tado°") => match sid {
+            Some(sid) => one(format!("homeauto:sid:{sid}"), "Network key", "Opens every device of this tado° system (temperatures, set point, heat demand, battery). It is your system's own 16-byte network key; the bridge and tado's cloud keep it and do not show it."),
+            None => Err(no_sid),
+        },
+        _ => Err("Decryption is not available for this kind of device."),
+    }
+}
+
+/// The inline editor under a device row: one field per key, Save and Remove, and the help line.
+/// Returns a change to make: (secret name, new key or `None` to remove).
+pub(crate) fn row_key_ui(ui: &mut egui::Ui, keys: &mut Keys, saved: &BTreeMap<String, String>, rk: &Result<RowKey, &'static str>, row: &str) -> Option<(String, Option<String>)> {
+    let rk = match rk {
+        Ok(rk) => rk,
+        Err(why) => {
+            ui.label(RichText::new(*why).small().color(theme::TEXT_DIM));
+            return None;
+        }
+    };
+    let mut change = None;
+    for (name, label) in &rk.slots {
+        ui.horizontal(|ui| {
+            ui.label(*label);
+            if saved.contains_key(name) {
+                ui.label(RichText::new("•••• Key saved").color(theme::GOOD));
+                if theme::named(ui.button("Remove"), &format!("Remove key {row} {label}")).clicked() {
+                    change = Some((name.clone(), None));
+                }
+                return;
+            }
+            let text = keys.typing.entry(name.clone()).or_default();
+            let hint = if rk.thread { "32 hex digits, or dataset hex" } else { "32 hex digits" };
+            theme::named(ui.add(egui::TextEdit::singleline(text).password(true).hint_text(hint).desired_width(240.0)), &format!("Key {row} {label}"));
+            let ok = if rk.thread { thread_key(text) } else { clean(text) };
+            if theme::named(ui.add_enabled(ok.is_some(), egui::Button::new("Save")), &format!("Save key {row} {label}")).clicked() {
+                change = Some((name.clone(), ok));
+                keys.typing.remove(name);
+            } else if !text.is_empty() && ok.is_none() {
+                ui.label(RichText::new("needs 32 hex digits (16 bytes)").small().color(theme::WARN));
+            }
+        });
+    }
+    ui.label(RichText::new(rk.help).small().color(theme::TEXT_DIM));
+    change
+}
 
 /// The key fields each kind of device has: (setting name, label).
 fn slots(kind: &str) -> &'static [(&'static str, &'static str)] {
@@ -91,9 +192,62 @@ pub(crate) struct Keys {
     heard: BTreeMap<(String, String), Heard>,
     /// What is typed into each key field (secret name → text) until it is saved.
     typing: BTreeMap<String, String>,
+    /// The device row whose key editor is open in a decoder's device list ("<protocol> <id>").
+    pub row: Option<String>,
 }
 
 impl App {
+    /// The install's salt, made the first time it is needed.
+    pub(crate) fn install_salt(&mut self) -> Result<String, String> {
+        if let Some(s) = self.ai_keys.get(SALT) {
+            return Ok(s.clone());
+        }
+        let s = random_hex(16)?;
+        self.ai_keys.insert(SALT.into(), s.clone());
+        self.save_secrets().map_err(|e| format!("cannot save the salt: {e}"))?;
+        Ok(s)
+    }
+
+    /// Saves (`Some`) or forgets (`None`) a key and hands the keys to the running decoders.
+    pub(crate) fn set_key(&mut self, name: String, key: Option<String>) {
+        match key {
+            Some(k) => _ = self.ai_keys.insert(name, k),
+            None => _ = self.ai_keys.remove(&name),
+        }
+        if self.save_secrets().is_err() {
+            self.toast("Could not save the key file", true);
+        }
+        self.send_keys();
+    }
+
+    /// Keys entered on device rows by stable ID (Bluetooth, tado°): the protocol, the row it is
+    /// for now ("device #N", if heard this session) and the ID's first 8 digits; never an address.
+    fn row_keys_ui(&mut self, ui: &mut egui::Ui) {
+        let names: Vec<String> = self.ai_keys.keys().filter(|n| n.contains(":sid:")).cloned().collect();
+        if names.is_empty() {
+            return;
+        }
+        theme::section(ui, "Keys entered on device rows");
+        for name in names {
+            let Some((kind, sid)) = name.split_once(":sid:") else { continue };
+            let what = if kind == "ble_adv" { "Bluetooth" } else { "tado°" };
+            let row = self.rig.dec.devices.values().find(|d| d.kind == kind && d.sid.as_deref() == Some(sid));
+            let at = row.map_or("not heard this session".into(), |d| format!("{} {}", d.protocol, d.id));
+            let short = &sid[..sid.len().min(8)];
+            let mut forget = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{what} · {at}")).strong());
+                ui.label(RichText::new(format!("id {short}…")).monospace().color(theme::TEXT_DIM))
+                    .on_hover_text("A hash of the device's address under this install's own salt: it names the device here without its address.");
+                ui.label(RichText::new("•••• saved").color(theme::GOOD));
+                forget = theme::named(ui.button("🗑").on_hover_text("Forget this key"), &format!("Forget key {what} {short}")).clicked();
+            });
+            if forget {
+                self.set_key(name, None);
+            }
+        }
+    }
+
     /// A meter or Z-Wave event: list the device if it is encrypted.
     pub(crate) fn keys_heard(&mut self, kind: &str, p: &Value) {
         let decrypted = p["decrypted"] == true;
@@ -250,7 +404,7 @@ impl App {
             }
         });
         let mut changed = false;
-        let saved: Vec<String> = self.ai_keys.keys().filter_map(|n| n.strip_prefix("ble_adv:").map(str::to_string)).collect();
+        let saved: Vec<String> = self.ai_keys.keys().filter_map(|n| n.strip_prefix("ble_adv:").filter(|a| !a.starts_with("sid:")).map(str::to_string)).collect();
         for addr in saved {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&addr).monospace().strong());
@@ -330,8 +484,8 @@ impl App {
         changed
     }
 
-    /// Hand the saved keys to the running wM-Bus, Z-Wave, Bluetooth and 802.15.4 decoders (every source); a running
-    /// LoRa decoder restarts with the new mesh keys.
+    /// Hand the saved keys to the running wM-Bus, Z-Wave, Bluetooth, 802.15.4 and 868 MHz home
+    /// automation decoders (every source); a running LoRa decoder restarts with the new mesh keys.
     fn send_keys(&mut self) {
         if self.rig.dec.running == Some("lora") {
             self.start_decoder("lora");
@@ -341,6 +495,7 @@ impl App {
             ("zwave", self.key_settings("zwave")),
             ("ble_adv", self.key_settings("ble_adv")),
             ("zigbee", self.key_settings("zigbee")),
+            ("homeauto", self.key_settings("homeauto")),
         ];
         for rig in std::iter::once(&mut self.rig).chain(self.rigs.iter_mut().flatten()) {
             let Some((_, k)) = keys.iter().find(|(kind, _)| rig.dec.running == Some(*kind)) else { continue };
@@ -389,6 +544,7 @@ impl App {
             }
             self.send_keys();
         }
+        self.row_keys_ui(ui);
         // Heard this session, plus devices with a saved key that have not been heard yet.
         let mut rows: Vec<(String, String)> = self.keys.heard.keys().cloned().collect();
         for name in self.ai_keys.keys() {
@@ -487,6 +643,31 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    /// A row's key goes where its decoder looks for it: Bluetooth and tado° by the row's stable
+    /// ID, network keys where the Decryption keys tab keeps them; plain rows have no Key button.
+    #[test]
+    fn row_keys_by_stable_id_or_network() {
+        use super::{row_encrypted, row_key};
+        use serde_json::json;
+        let names = |kind: &str, proto: &str, last: serde_json::Value, sid: Option<&str>| {
+            row_key(kind, proto, &last, sid).map(|k| k.slots.into_iter().map(|s| s.0).collect::<Vec<_>>())
+        };
+        let enc = json!({ "values": { "encrypted": true } });
+        assert_eq!(names("ble_adv", "BLE", enc.clone(), Some("0123456789abcdef")), Ok(vec!["ble_adv:sid:0123456789abcdef".into()]));
+        assert!(names("ble_adv", "BLE", enc.clone(), None).is_err());
+        assert_eq!(names("homeauto", "tado°", json!({ "encrypted": true }), Some("00aa")), Ok(vec!["homeauto:sid:00aa".into()]));
+        assert!(names("homeauto", "MAX!", json!({}), Some("00aa")).is_err());
+        assert_eq!(names("zigbee", "Thread", json!({ "encrypted": true }), None), Ok(vec!["zigbee:thread".into()]));
+        assert!(row_key("zigbee", "Thread", &json!({}), None).unwrap().thread);
+        assert!(names("zigbee", "Zigbee", json!({ "encrypted": true }), None).is_err());
+        assert_eq!(names("zwave", "Z-Wave", json!({ "home_id": "C0FFEE01" }), None).unwrap()[0], "zwave:C0FFEE01:s0");
+        assert_eq!(names("wmbus", "wM-Bus", json!({ "id": "DEM 27182818" }), None), Ok(vec!["wmbus:DEM 27182818".into()]));
+        // The key the Decryption keys tab hands to the decoder: the stable ID as the setting's name.
+        assert_eq!(super::secret("ble_adv", "sid:0123", "").strip_prefix("ble_adv:"), Some("sid:0123"));
+        assert!(row_encrypted(&enc) && row_encrypted(&json!({ "encrypted": true })) && row_encrypted(&json!({ "key_error": "x" })));
+        assert!(!row_encrypted(&json!({ "values": { "temperature_c": 20.0 } })) && !row_encrypted(&json!({ "encrypted": false })));
+    }
+
     #[test]
     fn keys_are_32_hex_digits() {
         assert_eq!(super::clean("00112233 44556677:8899aabb-ccddeeff").as_deref(), Some("00112233445566778899AABBCCDDEEFF"));

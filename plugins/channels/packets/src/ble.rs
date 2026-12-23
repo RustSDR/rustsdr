@@ -7,8 +7,10 @@
 //!
 //! Sensors whose adverts are encrypted are decrypted only with a key the owner entered for that
 //! device: settings `{"keys": {"AA:BB:CC:DD:EE:FF": "<32 hex digits>"}}`, the address as the
-//! device's own app writes it. The address is matched here, before it becomes a label; the
-//! settings read back say only how many keys are set.
+//! device's own app writes it, or `{"keys": {"sid:<stable ID>": …}}` with the [`stable_id`] the
+//! app got for the device's row (needs `stable_salt`). The address is matched here, before it
+//! becomes a label; the settings read back say only how many keys are set. With a key, an
+//! advert that stays encrypted says `"key_error"`, one that opened `"decrypted": true`.
 
 use crate::phy::{Fsk, Grab};
 use crate::{Labels, bytes_lsb};
@@ -106,8 +108,9 @@ pub struct Rx {
     /// Only `remote_id` events (the Drones card), no `ble_adv`.
     remote_id_only: bool,
     keys: Keys,
-    /// The install's salt for [`stable_id`] (setting `stable_salt`, given only while the app sends
-    /// devices to Home Assistant).
+    /// Keys by the [`stable_id`] of the device they were entered for.
+    sid_keys: HashMap<String, [u8; 16]>,
+    /// The install's salt for [`stable_id`] (setting `stable_salt`).
     stable: Option<[u8; 16]>,
     /// The loudest 64-sample block's power since the current frame began.
     peak: f32,
@@ -142,6 +145,7 @@ impl Rx {
             labels: Labels::default(),
             remote_id_only: false,
             keys: Keys::new(),
+            sid_keys: HashMap::new(),
             stable: None,
             peak: 0.0,
             scan: ScanCache::default(),
@@ -179,7 +183,19 @@ impl RxChannel for Rx {
             let Some(c) = channel(&f) else { continue };
             let d: Vec<bool> = f.iter().zip(whitening(c)).map(|(b, w)| b ^ w).collect();
             let pdu = bytes_lsb(&d[..d.len() - 24]);
-            let mut payload = decode_with(&pdu, c, &mut self.labels, &self.keys, &mut self.scan);
+            // A key entered on the device's row: by its stable ID, matched to the address here only.
+            let one: Keys;
+            let keys = match (self.stable.as_ref(), adv_addr(&pdu)) {
+                (Some(k), Some(a)) if !self.sid_keys.is_empty() => match self.sid_keys.get(&stable_id(k, a)) {
+                    Some(key) => {
+                        one = Keys::from([(std::array::from_fn(|i| a[5 - i]), *key)]);
+                        &one
+                    }
+                    None => &self.keys,
+                },
+                _ => &self.keys,
+            };
+            let mut payload = decode_with(&pdu, c, &mut self.labels, keys, &mut self.scan);
             payload["rssi_db"] = json!((100.0 * (peak.max(1e-12) as f64).log10()).round() / 10.0);
             // Adverts that name a model, a local name or a known vendor: a stable ID for Home
             // Assistant, never the address.
@@ -209,10 +225,9 @@ impl RxChannel for Rx {
     }
 
     fn settings(&self) -> Value {
-        if self.keys.is_empty() {
-            json!({})
-        } else {
-            json!({ "keys_set": self.keys.len() })
+        match self.keys.len() + self.sid_keys.len() {
+            0 => json!({}),
+            n => json!({ "keys_set": n }),
         }
     }
 
@@ -231,8 +246,10 @@ impl RxChannel for Rx {
         let obj = keys
             .as_object()
             .ok_or_else(|| bad("\"keys\" must map device addresses to 32 hex digits"))?;
+        let (by_sid, by_addr): (serde_json::Map<_, _>, serde_json::Map<_, _>) = obj.clone().into_iter().partition(|(n, _)| n.starts_with("sid:"));
+        let sid_keys = sid_keys(&Value::Object(by_sid))?.into_iter().collect();
         let mut new = Keys::new();
-        for (addr, k) in obj {
+        for (addr, k) in &by_addr {
             if k.is_null() || k == "" {
                 continue;
             }
@@ -245,8 +262,29 @@ impl RxChannel for Rx {
             new.insert(mac, key);
         }
         self.keys = new;
+        self.sid_keys = sid_keys;
         Ok(())
     }
+}
+
+/// `{"sid:<16 hex digits>": "<32 hex digits>"}` → (stable ID, key) pairs. Empty keys are skipped;
+/// an error never echoes the ID or the key.
+pub(crate) fn sid_keys(keys: &Value) -> Result<Vec<(String, [u8; 16])>> {
+    let bad = |m: &str| Error::InvalidArgument(m.into());
+    let sid = |n: &str| {
+        let s = n.strip_prefix("sid:")?.to_ascii_lowercase();
+        (s.len() == 16 && s.chars().all(|c| c.is_ascii_hexdigit())).then_some(s)
+    };
+    keys.as_object()
+        .ok_or_else(|| bad("\"keys\" must map device IDs to 32 hex digits"))?
+        .iter()
+        .filter(|(_, k)| !k.is_null() && *k != "")
+        .map(|(n, k)| {
+            let id = sid(n).ok_or_else(|| bad("a device ID is \"sid:\" and 16 hex digits"))?;
+            let key = k.as_str().and_then(crate::wmbus::parse_key).ok_or_else(|| bad("a key must be 32 hex digits"))?;
+            Ok((id, key))
+        })
+        .collect()
 }
 
 /// "a4:c1:38-56 53 84" → the 6 address bytes, MSB first.
@@ -456,6 +494,14 @@ pub fn decode_with(
         if let Some((model, values)) =
             crate::ble_sensors::decode_keyed(&sd, &mfg, local.as_deref(), key)
         {
+            // With a key: did it open the advert?
+            if key.is_some() {
+                if values.contains_key("encrypted") {
+                    p["key_error"] = json!("the key does not fit");
+                } else if crate::ble_sensors::decode_keyed(&sd, &mfg, local.as_deref(), None).is_some_and(|(_, v)| v.contains_key("encrypted")) {
+                    p["decrypted"] = json!(true);
+                }
+            }
             summary.push(model.into());
             p["model"] = json!(model);
             p["values"] = Value::Object(values);
@@ -678,6 +724,39 @@ mod tests {
         let mut block = [0u8; 16];
         block[..6].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
         assert_eq!(stable_id(&k, &[1, 2, 3, 4, 5, 6]), crate::hex(&crate::zwave_sec::ecb(&k, block)[..8]).to_lowercase());
+    }
+
+    /// A key entered on a row, by the row's stable ID: decrypts that device only and says so; a
+    /// wrong one says it does not fit. No address, ID or key in the event or the settings.
+    #[test]
+    fn sensor_key_by_stable_id() {
+        let ad = [
+            18, 0x16, 0xD2, 0xFC, 0x41, 0xE4, 0x45, 0xF3, 0xC9, 0x96, 0x2B, 0x33, 0x22, 0x11, 0x00,
+            0x6C, 0x7C, 0x45, 0x19,
+        ];
+        let air = [0xA5, 0x80, 0x8F, 0xE6, 0x48, 0x54];
+        let salt = "00112233445566778899aabbccddeeff";
+        let sid = stable_id(&super::salt(salt).unwrap(), &air);
+        let run = |key: &str, addr: [u8; 6]| {
+            let mut rx = Rx::new(4e6);
+            rx.set_settings(json!({ "stable_salt": salt, "keys": { format!("sid:{}", sid.to_uppercase()): key } })).unwrap();
+            assert_eq!(rx.settings(), json!({ "keys_set": 1 }));
+            let mut out = ChannelOutput::default();
+            rx.process(&crate::phy::synth::noisy(&iq(&bits(&adv(0, addr, false, &ad), 37), 4e6, 0.0), 2000, 0.1, 3), &mut out);
+            out.events[0].payload.clone()
+        };
+        let p = run("231D39C1D7CC1AB1AEE224CD096DB932", air);
+        assert_eq!((&p["values"], &p["decrypted"], &p["stable_id"]), (&json!({"temperature_c": 25.06, "humidity": 50.55}), &json!(true), &json!(sid)));
+        let text = p.to_string().to_lowercase();
+        assert!(!text.contains("a5808f") && !text.contains("231d"), "{text}");
+        let p = run("00000000000000000000000000000000", air);
+        assert_eq!((&p["values"], &p["key_error"]), (&json!({"encrypted": true}), &json!("the key does not fit")));
+        // Another device with the same advert: no key, no status.
+        let p = run("231D39C1D7CC1AB1AEE224CD096DB932", [1, 2, 3, 4, 5, 6]);
+        assert!(p.get("key_error").is_none() && p.get("decrypted").is_none() && p["values"]["encrypted"] == true);
+        // A bad ID is refused without echoing it.
+        let e = Rx::new(4e6).set_settings(json!({ "keys": { "sid:0123": "231D39C1D7CC1AB1AEE224CD096DB932" } })).unwrap_err().to_string();
+        assert!(!e.contains("0123") && !e.contains("231D"), "{e}");
     }
 
     /// With the install's salt, a sensor advert carries a stable hash of its address: the same for

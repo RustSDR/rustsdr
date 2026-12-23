@@ -140,7 +140,12 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   polynomial. Settings, chain and fields are kept per group. Pulse files are only read for
   decoding; nothing is made to send.
 - **🔑 Decryption keys:** wM-Bus and Z-Wave devices you own can be decrypted with a key you enter
-  per device. LoRa Meshtastic/MeshCore channels decrypt only with keys you add to the decoder's
+  per device. In a decoder's device list, every encrypted row has a **Key** button: it opens a key
+  field under the row (a meter's key, a Z-Wave or Thread network key, a Bluetooth sensor's bindkey,
+  a tado° system's network key), says where to find that key, and once saved shows *Key saved* and
+  whether it decrypted or is the wrong key. Rows show "device #N", not addresses, so a Bluetooth or
+  tado° key is kept by the device's stable ID (a hash of its address under this install's own salt)
+  and listed under Decryption keys by protocol, "device #N" and the ID's first digits. LoRa Meshtastic/MeshCore channels decrypt only with keys you add to the decoder's
   settings (`meshtastic_keys`, `meshcore_keys`); there are no built-in keys. Mesh nodes show as
   *Node #N* (MeshCore path hops as *Repeater #N*), positions are rounded to about 1 km, and mesh
   frames carry no raw payload hex. The keys list keeps the 2000 devices heard most recently.

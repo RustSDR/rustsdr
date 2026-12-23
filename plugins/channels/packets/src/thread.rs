@@ -305,7 +305,7 @@ pub fn lowpan(b: &[u8], mac_src: &[u8], mac_dst: &[u8], th: &mut Thread, p: &mut
                 out.push(mle(data, &ip, mac_src, th, p));
             } else if dp == TMF_PORT || sp == TMF_PORT {
                 p["service"] = json!("CoAP");
-                out.push(coap(data, p));
+                out.push(coap(data, p).0);
             } else if dp == MATTER_PORT || sp == MATTER_PORT {
                 p["service"] = json!("Matter");
                 out.push("Matter, encrypted session".into());
@@ -433,14 +433,16 @@ fn source_tlv(tlvs: &[u8]) -> Option<u16> {
     None
 }
 
-/// A CoAP message (RFC 7252): method or response code and the URI path.
-fn coap(d: &[u8], p: &mut Value) -> String {
-    let (Some(&h), Some(&code)) = (d.first(), d.get(1)) else { return "CoAP".into() };
+/// A CoAP message (RFC 7252): method or response code and the URI path, and the payload.
+pub(crate) fn coap<'a>(d: &'a [u8], p: &mut Value) -> (String, &'a [u8]) {
+    let (Some(&h), Some(&code)) = (d.first(), d.get(1)) else { return ("CoAP".into(), &[]) };
     let mut at = 4 + (h & 15) as usize;
     let mut num = 0u32;
     let mut path = Vec::new();
+    let mut payload: &[u8] = &[];
     while let Some(&o) = d.get(at) {
         if o == 0xFF {
+            payload = &d[at + 1..];
             break;
         }
         at += 1;
@@ -472,7 +474,7 @@ fn coap(d: &[u8], p: &mut Value) -> String {
     if !uri.is_empty() {
         p["uri"] = json!(uri);
     }
-    format!("CoAP {method} {uri}").trim_end().to_string()
+    (format!("CoAP {method} {uri}").trim_end().to_string(), payload)
 }
 
 /// AES-CCM sealing, for tests: ciphertext, then an `m`-byte tag.

@@ -9,7 +9,7 @@
 //! - `ant`: ANT / ANT+ sports sensors (1 Mbit/s GFSK, 2457 MHz).
 //! - `badger_orion`: Badger Meter ORION Endpoint GIF2020 water meters (902–928 MHz, 200 kbit/s FSK).
 //! - `homeauto`: 868 MHz home automation: eQ-3 MAX!, Homematic BidCoS and KNX RF on 868.3 MHz, ELV
-//!   PCA 301 energy plugs on 868.95 MHz, tado° V3+ (encrypted) on 868.32 MHz.
+//!   PCA 301 energy plugs on 868.95 MHz, tado° V3+ on 868.32 MHz (readings with the owner's network key).
 //! - `remote_id`: drone Remote ID (ASTM F3411) in BLE adverts; the `ble_adv` receiver reporting
 //!   only `remote_id` events (`ble_adv` sends them too, next to its own).
 //!
@@ -20,8 +20,9 @@
 //! Z-Wave frames are decrypted only with network keys the user enters for their own network,
 //! passed as the channel's settings: `{"keys": {"<HomeID hex>": {"s0": "<32 hex>", "s2_unauth": …,
 //! "s2_auth": …, "s2_access": …}}}`. The settings read back say only which keys are set.
-//! Bluetooth sensors likewise take a key per device address (see `ble`), and the 802.15.4
-//! receiver one Thread network key (see `thread`).
+//! Bluetooth sensors likewise take a key per device address or stable ID (see `ble`), the
+//! 802.15.4 receiver one Thread network key (see `thread`), and tado° its system's network key by
+//! stable ID (see `homeauto`).
 //!
 //! Privacy: Bluetooth device addresses, 802.15.4 extended (64-bit) addresses and the 868 MHz
 //! home-automation addresses are never put in an event. They become "device #N", numbered in order of first appearance per channel, so a

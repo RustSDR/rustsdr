@@ -971,9 +971,15 @@ impl App {
         }
     }
 
-    fn apply(&mut self, ev: Event) {
+    fn apply(&mut self, mut ev: Event) {
+        // A device's stable ID is taken out first: it is for Home Assistant and the device row's
+        // key only, never shown, logged or handed on.
+        let stable = match &mut ev {
+            Event::Plugin(p) => p.payload.as_object_mut().and_then(|o| o.remove("stable_id")).and_then(|s| s.as_str().map(str::to_string)),
+            _ => None,
+        };
         #[cfg(not(target_arch = "wasm32"))]
-        let ev = self.mqtt_event(ev);
+        let ev = self.mqtt_event(ev, stable.as_deref());
         #[cfg(not(target_arch = "wasm32"))]
         let ev = self.name_call(ev);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1346,7 +1352,7 @@ impl App {
                         | "tetra_lip"
                 ) =>
             {
-                self.on_decoded(&p.kind, p.payload)
+                self.on_decoded(&p.kind, p.payload, stable)
             }
             Event::Plugin(p) if p.kind == "remote_id" => self.drones_event(&p.payload),
             Event::Plugin(p) if p.kind == "adsb" => {

@@ -23,7 +23,7 @@ Z-Wave is common in smart homes, and you may hear your own and your neighbours' 
 
 ## What you will see in RustSDR
 
-Each network (home ID) and node appears in the device table with the frame type (singlecast, multicast, acknowledgement, routed), the route through repeaters, and the command when it can be read: switch on or off, dim level, battery level, sensor and meter reports. Commands protected by Security S0 or S2 are shown as encrypted. Frames whose check fails are listed without content.
+Each network (home ID) and node appears in the device table with the frame type (singlecast, multicast, acknowledgement, routed), the route through repeaters, and the command when it can be read: switch on or off, dim level, battery level, sensor and meter reports. Commands protected by Security S0 or S2 are shown as encrypted; with your own network's keys (click **Key** on the row, or Decryption keys) they are read too. Frames whose check fails are listed without content.
 
 ## Scan
 
@@ -39,7 +39,7 @@ There is no scan for Z-Wave yet. Hopping between the 868 MHz sub-bands is planne
 
 ## Legal and privacy
 
-Receiving the 868 MHz band is generally allowed in Denmark and the rest of the EU. What other people's homes report (doors opening, people moving, locks) is private. Do not share or use it. RustSDR never decrypts secured commands; it only shows that they are encrypted. This is not legal advice.
+Receiving the 868 MHz band is generally allowed in Denmark and the rest of the EU. What other people's homes report (doors opening, people moving, locks) is private. Do not share or use it. RustSDR decrypts secured commands only with keys you enter for your own network; others it only shows as encrypted. This is not legal advice.
 
 ## Links
 

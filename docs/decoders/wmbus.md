@@ -20,7 +20,7 @@ Radio-read water and heat meters are common in Denmark, so in many streets you w
 
 ## What you will see in RustSDR
 
-Each meter appears in the device table with its maker (a three-letter code), meter number, type (water, heat, gas, electricity, heat cost allocator…) and how often it was heard. When a meter does not encrypt, its readings are shown: volume, energy, power, flow and temperatures. Encrypted meters are only listed, with no readings.
+Each meter appears in the device table with its maker (a three-letter code), meter number, type (water, heat, gas, electricity, heat cost allocator…) and how often it was heard. When a meter does not encrypt, its readings are shown: volume, energy, power, flow and temperatures. Encrypted meters are only listed, with no readings, until you enter your own meter's key: click **Key** on its row, or use Decryption keys.
 
 ## Scan
 
@@ -37,7 +37,7 @@ There is no scan for meters yet. Hopping between the 868 MHz sub-bands is planne
 
 ## Legal and privacy
 
-Receiving the 868 MHz band is generally allowed in Denmark and the rest of the EU. Meter readings say a lot about a household, such as when people are home. Your own meter is yours to look at; other people's readings are not yours to share or use. RustSDR never decrypts encrypted meters. This is not legal advice.
+Receiving the 868 MHz band is generally allowed in Denmark and the rest of the EU. Meter readings say a lot about a household, such as when people are home. Your own meter is yours to look at; other people's readings are not yours to share or use. RustSDR decrypts a meter only with the key you enter for it. This is not legal advice.
 
 ## Links
 

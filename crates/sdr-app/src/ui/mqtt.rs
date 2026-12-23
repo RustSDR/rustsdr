@@ -8,10 +8,10 @@ use crate::app::App;
 use eframe::egui::{self, RichText};
 use sdr_core::Event;
 use sdr_mqtt::ha::Bridge;
+use super::keys::{SALT, random_hex};
 
-/// Where the broker password and the salt for Bluetooth, ANT, nRF24 and home automation device IDs are kept (the secrets file).
+/// Where the broker password is kept (the secrets file).
 const PASSWORD: &str = "mqtt:password";
-const SALT: &str = "mqtt:salt";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -60,13 +60,6 @@ impl Mqtt {
     }
 }
 
-/// `n` random bytes as hex.
-fn random_hex(n: usize) -> Result<String, String> {
-    let mut b = vec![0u8; n];
-    getrandom::fill(&mut b).map_err(|e| e.to_string())?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
-}
-
 impl App {
     /// Connects or disconnects to match the switch. Errors are shown and the switch turned off.
     pub(crate) fn apply_mqtt(&mut self) {
@@ -94,10 +87,7 @@ impl App {
         if self.prefs.mqtt.ha.station.is_empty() {
             self.prefs.mqtt.ha.station = format!("rustsdr_{}", random_hex(4)?);
         }
-        if !self.ai_keys.contains_key(SALT) {
-            self.ai_keys.insert(SALT.into(), random_hex(16)?);
-            self.save_secrets().map_err(|e| format!("cannot save the salt: {e}"))?;
-        }
+        self.install_salt()?;
         let p = &self.prefs.mqtt;
         let ctx = self.ctx.clone();
         let ca = p.ca_file.trim();
@@ -122,11 +112,10 @@ impl App {
         self.prefs.mqtt.on.then(|| self.ai_keys.get(SALT).cloned()).flatten()
     }
 
-    /// Every event passes here first: a device's stable ID is taken out (it is for Home Assistant
-    /// only: not shown, logged or handed on), and device readings are sent when on.
-    pub(crate) fn mqtt_event(&mut self, mut ev: Event) -> Event {
-        let Event::Plugin(p) = &mut ev else { return ev };
-        let stable = p.payload.as_object_mut().and_then(|o| o.remove("stable_id"));
+    /// Every event passes here first, its stable ID already taken out (`App::apply`): device
+    /// readings are sent when on.
+    pub(crate) fn mqtt_event(&mut self, ev: Event, stable: Option<&str>) -> Event {
+        let Event::Plugin(p) = &ev else { return ev };
         let Some(link) = &self.mqtt.link else { return ev };
         let pr = &self.prefs.mqtt;
         if pr.raw && (p.kind == "ism_raw" || pr.raw_all && p.kind == "ism")
@@ -141,7 +130,7 @@ impl App {
         }
         let ha = &mut self.prefs.mqtt.ha;
         if let Some(link) = self.mqtt.link(ha) {
-            link.send(ha.on_event(&p.kind, &p.payload, stable.as_ref().and_then(|s| s.as_str()), self.now));
+            link.send(ha.on_event(&p.kind, &p.payload, stable, self.now));
         }
         ev
     }
