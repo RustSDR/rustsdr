@@ -31,7 +31,7 @@ Settings on the card: the sound carrier (off, 5.5, 6.0 or 6.5 MHz; it needs a sa
 
 ## Scan
 
-**Available now:** *Scan FPV channels* on this card sweeps the 5.8 GHz bands R, A, B, E, F and L and the 1.2/1.3 GHz channels once, and marks each busy channel as analog or digital. Click a channel to watch it. 5.8 GHz needs a HackRF.
+**Available now:** *Scan FPV channels* on this card sweeps the 5.8 GHz bands R, A, B, E, F and L and the 1.2/1.3 GHz channels once, and marks each busy channel as analog or digital. It listens to each step for one video field (20 ms), so an analog channel is recognised whatever part of the picture is on air. Click a channel to watch it. 5.8 GHz needs a HackRF.
 
 ## Nothing decodes?
 

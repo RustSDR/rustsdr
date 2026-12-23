@@ -1150,15 +1150,18 @@ fn dwell_times_the_demo_control_links() {
     }
 }
 
-/// The FPV band scan finds the demo's analog video on Raceband 1 and the OFDM block on F4.
+/// The FPV band scan finds the demo's analog video on Raceband 1, with its full swing whatever part
+/// of the picture the sweep passes it in, and the OFDM block on F4.
 #[test]
 fn fpv_scan_finds_the_demo_carriers() {
-    let mut d = DemoDevice::at(0.0);
-    d.set_sample_rate(2.4e6).unwrap();
-    let found = sdr_session::fpv::scan(&mut d, &std::sync::atomic::AtomicBool::new(false), |_| {}).unwrap();
-    let on = |name: &str| found.iter().find(|f| f.channel.split('/').any(|c| c == name)).map(|f| f.kind);
-    assert_eq!(on("R1"), Some("analog"), "{found:#?}");
-    assert_eq!(on("F4"), Some("digital"), "{found:#?}");
+    for start in [0.0, 2.22, 3.7, 5.18] {
+        let mut d = DemoDevice::at(start);
+        d.set_sample_rate(2.4e6).unwrap();
+        let found = sdr_session::fpv::scan(&mut d, &std::sync::atomic::AtomicBool::new(false), |_| {}).unwrap();
+        let on = |name: &str| found.iter().find(|f| f.channel.split('/').any(|c| c == name));
+        assert!(on("R1").is_some_and(|f| f.kind == "analog" && f.width_hz > 3e6), "{start}: {found:#?}");
+        assert_eq!(on("F4").map(|f| f.kind), Some("digital"), "{start}: {found:#?}");
+    }
 }
 
 /// The survey of 438–439 MHz while the demo DMR repeater talks: one carrier, named DMR colour

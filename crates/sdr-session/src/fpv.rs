@@ -143,7 +143,9 @@ impl Scan {
             let Some(&(from, to)) = RANGES.get(self.range) else { break };
             note(format!("Sweeping {:.2}–{:.2} GHz…", from / 1e9, to / 1e9));
             let mut cfg = SweepConfig::new(from, to, 512);
-            cfg.integration = Integration::Spectra(16);
+            // A video field (20 ms) per hop: a few milliseconds can catch an even stretch of
+            // picture, where FM video is far narrower than its full swing and is not recognised.
+            cfg.integration = Integration::Seconds(0.02);
             self.sweeper = Some(Sweeper::new(cfg, rate)?);
         }
         let mut found = std::mem::take(&mut self.found);

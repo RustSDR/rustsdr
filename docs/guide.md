@@ -376,7 +376,8 @@ their source), *Newest first*, or *Rings* (a dot per channel, nearer the centre 
 *Bursty only* (continuous: on air at least half the time between first and last heard, over 10 s or
 more), *Only new* (first heard after you tick it), and signals you hid as known (right-click a row,
 *Hide as known*) shown again or forgotten. *Pin to the top* (right-click) keeps a channel first and
-shown whatever the filters. It alerts
+shown whatever the filters. A signal's width is worked out again every 3 s from what was heard of
+it, so one smeared sweep no longer keeps it wide, and a station first heard in pieces becomes one row. It alerts
 when a signal gets 10 dB stronger within 60 s ("getting closer"). Presets include the TETRA uplink
 (380–385 MHz: swept on an RTL-SDR, live on a Mini SDR at 8 MS/s), PMR446, marine, airband and every
 amateur band. Opening the tab starts nothing; starting one monitor stops the others; a running

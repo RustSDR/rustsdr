@@ -90,16 +90,46 @@ pub struct Tracker {
     /// One noise floor per sweep (see [`detect_with`]); the drone-links mode sets it.
     pub sweep_floor: bool,
     active: Vec<Signal>,
+    /// Beside each of `active`: what was detected of it since its extent was last redrawn.
+    recent: Vec<Recent>,
+}
+
+/// A signal's detections since `since`, (lo Hz, hi Hz, peak dB) each: those that joined it, and
+/// those that spanned its centre and another's.
+struct Recent {
+    since: f64,
+    joined: Vec<(f64, f64, f32)>,
+    bridged: Vec<(f64, f64, f32)>,
+}
+
+impl Recent {
+    /// The connected stretch of `dets` with the strongest bin, if there are any.
+    fn strongest_piece(mut dets: Vec<(f64, f64, f32)>) -> Option<(f64, f64)> {
+        dets.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut pieces: Vec<(f64, f64, f32)> = Vec::new();
+        for (lo, hi, db) in dets {
+            match pieces.last_mut() {
+                Some(p) if lo <= p.1 => (p.1, p.2) = (p.1.max(hi), p.2.max(db)),
+                _ => pieces.push((lo, hi, db)),
+            }
+        }
+        pieces.into_iter().max_by(|a, b| a.2.total_cmp(&b.2)).map(|p| (p.0, p.1))
+    }
 }
 
 impl Tracker {
     pub fn new(threshold_db: f32, gap_s: f64) -> Self {
-        Self { threshold_db, gap_s, sweep_floor: false, active: Vec::new() }
+        Self { threshold_db, gap_s, sweep_floor: false, active: Vec::new(), recent: Vec::new() }
     }
 
     /// Feeds one sweep taken at `t_s`; returns the signals that ended. A detection joins the
     /// overlapping signal with the nearest centre and widens it; one that spans the centres of two
     /// or more (a moment where neighbours' skirts touch) refreshes them without merging them.
+    /// Every `gap_s` a signal's extent is redrawn as the union of what joined it since, keeping
+    /// only the connected stretch with the strongest bin: a wandering FM station keeps its full
+    /// width and steady centre, and a one-off wide detection (or two signals it took in) lets go.
+    /// A signal spanned together with others more often than it was seen on its own was a piece of
+    /// one wider signal (an FM station first seen as fragments): it takes in the others it covers.
     pub fn update(&mut self, rows: &[Row], t_s: f64) -> Vec<Signal> {
         self.update_floored(rows, &floors(rows), t_s)
     }
@@ -109,25 +139,59 @@ impl Tracker {
         for d in detect_floored(rows, floors, self.threshold_db, t_s, self.sweep_floor) {
             let spans = |s: &Signal| (d.lo_hz..=d.hi_hz).contains(&s.center_hz());
             if self.active.iter().filter(|s| spans(s)).count() >= 2 {
-                for s in self.active.iter_mut().filter(|s| spans(s)) {
+                for (s, r) in self.active.iter_mut().zip(&mut self.recent).filter(|(s, _)| spans(s)) {
                     s.last_s = t_s;
+                    r.bridged.push((d.lo_hz, d.hi_hz, d.peak_db));
                 }
                 continue;
             }
-            let near = |s: &&mut Signal| (s.center_hz() - d.center_hz()).abs();
-            match self.active.iter_mut().filter(|s| d.lo_hz < s.hi_hz && d.hi_hz > s.lo_hz).min_by(|a, b| near(a).total_cmp(&near(b))) {
-                Some(s) => {
+            let near = |(s, _): &(&mut Signal, &mut Recent)| (s.center_hz() - d.center_hz()).abs();
+            match self.active.iter_mut().zip(&mut self.recent).filter(|(s, _)| d.lo_hz < s.hi_hz && d.hi_hz > s.lo_hz).min_by(|a, b| near(a).total_cmp(&near(b))) {
+                Some((s, r)) => {
+                    r.joined.push((d.lo_hz, d.hi_hz, d.peak_db));
                     s.lo_hz = s.lo_hz.min(d.lo_hz);
                     s.hi_hz = s.hi_hz.max(d.hi_hz);
                     s.peak_db = s.peak_db.max(d.peak_db);
                     s.last_s = t_s;
                 }
-                None => self.active.push(d),
+                None => {
+                    self.recent.push(Recent { since: t_s, joined: Vec::new(), bridged: Vec::new() });
+                    self.active.push(d);
+                }
             }
         }
-        let (ended, active) = std::mem::take(&mut self.active).into_iter().partition(|s| t_s - s.last_s > self.gap_s);
-        self.active = active;
-        ended
+        let mut whole = Vec::new();
+        for (k, (s, r)) in self.active.iter_mut().zip(&mut self.recent).enumerate() {
+            if t_s - r.since < self.gap_s {
+                continue;
+            }
+            let (joined, bridged) = (std::mem::take(&mut r.joined), std::mem::take(&mut r.bridged));
+            let part = bridged.len() > joined.len();
+            if let Some((lo, hi)) = Recent::strongest_piece(if part { [joined, bridged].concat() } else { joined }) {
+                (s.lo_hz, s.hi_hz, r.since) = (lo, hi, t_s);
+                if part {
+                    whole.push(k);
+                }
+            }
+        }
+        let mut gone = vec![false; self.active.len()];
+        for k in whole {
+            if gone[k] {
+                continue;
+            }
+            let span = self.active[k].lo_hz..=self.active[k].hi_hz;
+            let inside: Vec<usize> = (0..self.active.len()).filter(|&j| j != k && !gone[j] && span.contains(&self.active[j].center_hz())).collect();
+            for j in inside {
+                gone[j] = true;
+                let s = self.active[j].clone();
+                let w = &mut self.active[k];
+                (w.start_s, w.last_s, w.peak_db) = (w.start_s.min(s.start_s), w.last_s.max(s.last_s), w.peak_db.max(s.peak_db));
+            }
+        }
+        let gap = self.gap_s;
+        let (ended, active): (Vec<_>, Vec<_>) = std::mem::take(&mut self.active).into_iter().zip(std::mem::take(&mut self.recent)).zip(gone).filter(|(_, g)| !g).map(|(x, _)| x).partition(|(s, _)| t_s - s.last_s > gap);
+        (self.active, self.recent) = active.into_iter().unzip();
+        ended.into_iter().map(|(s, _)| s).collect()
     }
 
     /// Signals going on now, oldest first.
@@ -142,6 +206,7 @@ impl Tracker {
 
     /// Ends every signal (monitoring stopped).
     pub fn finish(&mut self) -> Vec<Signal> {
+        self.recent.clear();
         std::mem::take(&mut self.active)
     }
 }
@@ -273,6 +338,47 @@ mod tests {
         got.sort_by(|a, b| a.lo_hz.total_cmp(&b.lo_hz));
         assert_eq!(got.len(), 2, "{got:?}");
         assert_eq!((got[0].center_hz(), got[1].center_hz()), (100e6 + 24.5 * STEP, 100e6 + 40.5 * STEP));
+    }
+
+    #[test]
+    fn a_one_off_wide_detection_narrows_again() {
+        let mut seed = 9;
+        let mut tr = Tracker::new(10.0, 3.0);
+        for t in 0..10 {
+            // First one smeared sweep across both, then a weak carrier and a strong one inside it.
+            let on: &[_] = if t == 0 { &[(20, 40, -50.0)] } else { &[(22, 3, -70.0), (40, 10, -50.0)] };
+            tr.update(&sweep(on, &mut seed), t as f64);
+        }
+        let got: Vec<_> = tr.finish().iter().map(|s| (s.center_hz(), s.width_hz(), s.start_s)).collect();
+        assert_eq!(got, [(100e6 + 44.5 * STEP, 10.0 * STEP, 0.0), (100e6 + 23.0 * STEP, 3.0 * STEP, 4.0)]);
+    }
+
+    #[test]
+    fn a_wandering_signal_keeps_its_full_width_and_centre() {
+        let mut seed = 11;
+        let mut tr = Tracker::new(10.0, 3.0);
+        for t in 0..13 {
+            // Each sweep sees one side of it: bins 30–41, then 38–49.
+            tr.update(&sweep(&[(if t % 2 == 0 { 30 } else { 38 }, 12, -50.0)], &mut seed), t as f64);
+            if t > 0 {
+                let s = tr.active();
+                assert_eq!(s.len(), 1, "{s:?}");
+                assert_eq!((s[0].center_hz(), s[0].width_hz()), (100e6 + 39.5 * STEP, 20.0 * STEP), "at {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_signal_first_seen_in_pieces_becomes_one() {
+        let mut seed = 13;
+        let mut tr = Tracker::new(10.0, 3.0);
+        for t in 0..8 {
+            // First an FM station's skirt and middle as three pieces, then the whole of it.
+            let on: &[_] = if t == 0 { &[(30, 4, -60.0), (36, 4, -50.0), (42, 4, -60.0)] } else { &[(30, 16, -50.0)] };
+            tr.update(&sweep(on, &mut seed), t as f64);
+        }
+        let got: Vec<_> = tr.finish().iter().map(|s| (s.center_hz(), s.width_hz(), s.start_s)).collect();
+        assert_eq!(got, [(100e6 + 37.5 * STEP, 16.0 * STEP, 0.0)]);
     }
 
     #[test]

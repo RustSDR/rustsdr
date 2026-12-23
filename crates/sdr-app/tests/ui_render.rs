@@ -945,7 +945,7 @@ fn dab_scan_on_the_demo() {
 #[test]
 fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
     use egui_kittest::kittest::Queryable;
-    let mut h = harness(Some("demo"));
+    let mut h = harness_sized(Some("demo"), (1440.0, 3000.0));
     assert!(
         wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
         "demo did not open"
@@ -1015,10 +1015,17 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
         wait_until(&mut h, |h| h.query_by_label_contains("Watching: 99.000–101.000 MHz").is_some()),
         "not watching live"
     );
-    assert!(
-        wait_until(&mut h, |h| h.query_all_by_label_contains(" 100.2").count() > 0),
-        "the live log did not list the station at 100.2 MHz"
-    );
+    // The station goes on all the time, so it is heard once: the rows heard most often (short
+    // fragments of its sidebands) come first, and the window is tall enough to show them all.
+    let station = |h: &Harness<'static, App>| {
+        h.query_all_by(|n| {
+            let mhz = n.label().and_then(|l| l.split_whitespace().next().and_then(|f| f.parse::<f64>().ok()));
+            mhz.is_some_and(|f| (f - 100.2).abs() < 0.0125)
+        })
+        .count()
+            > 0
+    };
+    assert!(wait_until(&mut h, station), "the live log did not list the station at 100.2 MHz");
     // By frequency (the default): one row per channel; then the same channels as rings.
     assert!(h.query_by_label_contains("channel(s) (+").is_some(), "no log by frequency");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
@@ -1658,13 +1665,21 @@ fn digital_directory_on_the_demo() {
     // The repeater's group call comes every 30 s.
     let heard = (0..8).any(|_| wait_until(&mut h, |h| h.query_by_label("TG 238").is_some()));
     assert!(heard, "no call to TG 238");
-    // New calls push the rows down, so a click can miss the row it found: click until the name field opens.
+    // New calls push the rows down, so a click can land on the caller's ID in another row: click
+    // until the talkgroup's own name field opens, closing any other one (Escape).
     let opened = (0..10).any(|_| {
         if let Some(n) = h.query_by_label("TG 238") {
             n.click();
         }
         run_for(&mut h, 300);
-        h.query_by_label("Save").is_some()
+        if h.query_by_label_contains("talkgroup 238").is_some() {
+            return true;
+        }
+        if h.query_by_label("Save").is_some() {
+            h.key_press(egui::Key::Escape);
+            run_for(&mut h, 100);
+        }
+        false
     });
     assert!(opened, "no name field");
     // The name field has focus already.
