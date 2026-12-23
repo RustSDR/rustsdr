@@ -94,8 +94,7 @@ impl Engine {
     }
 
     /// Processes `elapsed_s` worth of samples and returns the events produced.
-    // shortcut: paced by wall clock, so file playback and the sound card can drift; the ring drops or
-    // pads the difference. Pace by ring fill level if audible glitches show up.
+    // Paced by the wall clock; the sound output (`sdr_audio`) takes up the drift against the sound card.
     pub fn step(&mut self, elapsed_s: f64) -> Vec<Event> {
         if let (true, Some(rate)) = (self.session.is_running(), self.session.sample_rate()) {
             let block = (rate / 100.0).max(1.0) as usize;

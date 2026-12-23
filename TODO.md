@@ -109,7 +109,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Map and space (SDRangel): radio astronomy and noise figure, aircraft/airport databases (downloaded on request), weather and OpenSky. Map overlays: repeaters, EiBi, other web SDRs (OpenWebRX+). Not planned: the 3D globe and imagery. Rotators on a local serial port go through rotctld (no serial-port code).
 - [ ] Skimmers (CW, RTTY); chat and callsign lookup; PSKReporter/WSPRnet upload (OpenWebRX+).
 - [ ] Transcription: CUDA/Vulkan builds of Whisper.
-- [ ] UX leftovers: drawn icons instead of emoji; file/audio clock-drift correction.
+- [ ] UX leftovers: drawn icons instead of emoji.
 - [ ] Digital FPV from a ground station (RTP video and MAVLink), only if wanted.
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
 
@@ -133,7 +133,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ## 4. Devices and remote
 
 - [ ] Remote listening: Opus audio (browsers would decode it with WebCodecs, which needs HTTPS: `--tls`). Pure-Rust Opus encoders exist (rusty-opus, opus-pure, opus-rs: BSD-3-Clause; oxideav-opus: MIT) but are new single-maintainer crates; pick one only after a review of its code. UDP audio in stereo and audio over TCP (SDR++, gqrx); one output device per VFO (SDR++).
-- [ ] Browser build: DSP in a Web Worker (it runs on the UI thread today; design in `docs/specs/web-worker.md`); AI analysis via fetch().
+- [ ] Browser build: the radio worker (`?worker`, design in `docs/specs/web-worker.md`) still lacks the radio jobs (a `JobSpec` per tool) and WebUSB radios; then it becomes the default. AI analysis via fetch().
 - [ ] MCP: trunk following; drone/radar/DF need hardware.
 - [ ] Network inputs: SpyServer, rsp_tcp, KiwiSDR and SDR++ Server clients, only with a public protocol description; SigMF file input and a local loopback input/output (SDRangel); a UDP transport for nodes; raw IQ streams and the sound card as IQ in the browser.
 - [ ] IQ out (SDRangel, SDR++): a remote sink with FEC, per-channel rtl_tcp or WebSocket IQ; IQ over UDP and the per-receiver SigMF recording in the browser.
@@ -195,7 +195,7 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 
 The ones users will notice most:
 - [ ] Marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`); a thread on the desktop, and the Web Worker (§ 4) in the browser.
-- [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread (`sdr-app/src/engine.rs`).
+- [ ] The browser build runs DSP and FT8/JS8/WSPR decoding on the UI thread unless opened with `?worker` (`sdr-app/src/engine.rs`).
 
 ## 9. Open questions
 

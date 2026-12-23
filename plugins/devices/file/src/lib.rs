@@ -39,6 +39,11 @@ impl FileDevices {
         self.memory.lock().unwrap().keys().cloned().collect()
     }
 
+    /// Every in-memory file with its bytes (the browser copies them to its radio worker).
+    pub fn files(&self) -> Vec<(String, Arc<Vec<u8>>)> {
+        self.memory.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
     /// Forgets an in-memory file; its bytes are freed once no open device still plays them.
     pub fn remove(&self, name: &str) {
         self.memory.lock().unwrap().remove(name);

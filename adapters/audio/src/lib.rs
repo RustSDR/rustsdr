@@ -64,6 +64,27 @@ impl Rate {
     }
 }
 
+/// Clock-drift correction: the radio (or a file paced by the computer's clock) and the sound card
+/// never run at exactly the same rate, so the ring slowly fills up (and drops) or runs dry (and
+/// clicks). This nudges the resampler's ratio, at most 0.5% (under a tenth of a semitone), to hold
+/// the ring near [`Drift::TARGET_S`].
+struct Drift {
+    /// The ring's fill level, smoothed over about 2 s, seconds.
+    fill_s: f64,
+}
+
+impl Drift {
+    const TARGET_S: f64 = 0.05;
+    const MAX: f64 = 0.005;
+    const SMOOTH_S: f64 = 2.0;
+
+    /// The factor for the resampler's step after `dt_s` of output, with `fill_s` in the ring.
+    fn factor(&mut self, fill_s: f64, dt_s: f64) -> f64 {
+        self.fill_s += (fill_s - self.fill_s) * (dt_s / Self::SMOOTH_S).min(1.0);
+        1.0 + ((self.fill_s - Self::TARGET_S) / Self::TARGET_S * Self::MAX).clamp(-Self::MAX, Self::MAX)
+    }
+}
+
 /// Opens an output device (`None` = system default) at `rate` Hz. The producer takes interleaved
 /// stereo (L,R); a mono device gets their average, extra channels get silence. The ring holds
 /// `buffer_s` seconds; when it runs dry the output is silent. A sound card that cannot run at
@@ -83,11 +104,15 @@ pub fn start(rate: u32, buffer_s: f32, output: Option<&str>) -> Result<(AudioOut
         .ok_or("audio output does not take float samples")?;
     let channels = config.channels() as usize;
     let mut resample = Rate::new(rate, config.sample_rate());
+    let (step, out_rate) = (resample.step, config.sample_rate() as f64);
+    let mut drift = Drift { fill_s: Drift::TARGET_S };
     let (producer, mut consumer) = rtrb::RingBuffer::new(2 * (rate as f32 * buffer_s) as usize);
     let stream = device
         .build_output_stream(
             config.into(),
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                let fill_s = consumer.slots() as f64 / 2.0 / rate as f64;
+                resample.step = step * drift.factor(fill_s, data.len() as f64 / channels.max(1) as f64 / out_rate);
                 for frame in data.chunks_mut(channels) {
                     // Pop whole frames only, so the sides never swap.
                     let (l, r) = resample.next(|| if consumer.slots() >= 2 { (consumer.pop().unwrap_or(0.0), consumer.pop().unwrap_or(0.0)) } else { (0.0, 0.0) });
@@ -224,6 +249,23 @@ mod tests {
         let mut r = super::Rate::new(48_000, 48_000);
         let same: Vec<(f32, f32)> = (0..5).map(|_| r.next(|| { n += 1.0; (n, -n) })).collect();
         assert_eq!(same, [(1.0, -1.0), (2.0, -2.0), (3.0, -3.0), (4.0, -4.0), (5.0, -5.0)]);
+    }
+
+    #[test]
+    fn drift_correction_holds_the_ring_near_its_target() {
+        use super::Drift;
+        assert_eq!(Drift { fill_s: Drift::TARGET_S }.factor(Drift::TARGET_S, 0.01), 1.0);
+        assert_eq!(Drift { fill_s: 1.0 }.factor(1.0, 0.01), 1.0 + Drift::MAX, "never more than 0.5%");
+        // A radio 0.2% fast or slow against the sound card would fill or empty the 0.5 s ring within
+        // minutes; corrected, it settles near the target (10 minutes of 10 ms sound-card callbacks).
+        for speed in [1.002, 0.998] {
+            let (mut d, mut fill, dt) = (Drift { fill_s: 0.0 }, 0.0, 0.01);
+            for _ in 0..60_000 {
+                let f = d.factor(fill, dt);
+                fill = (fill + dt * speed - dt * f).clamp(0.0, 0.5);
+            }
+            assert!((fill - Drift::TARGET_S).abs() < 0.03, "{speed}: {fill}");
+        }
     }
 
     #[test]

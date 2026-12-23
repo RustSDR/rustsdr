@@ -1,9 +1,19 @@
 //! Drives the session in real time and mixes channel audio into the output ring.
-//! Native: runs on its own thread. Web: stepped from the UI frame loop.
-// shortcut: web runs DSP on the UI thread; move it to a Web Worker when WebUSB rates need it (docs/specs/web-worker.md).
+//! Native: runs on its own thread. Web: in a Web Worker when the page is opened with `?worker`,
+//! else stepped from the UI frame loop.
+// shortcut: the worker has no radio jobs and no WebUSB radios yet, so the frame loop stays the default (docs/specs/web-worker.md).
+
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(any(target_arch = "wasm32", test))]
+mod wire;
+
+#[cfg(target_arch = "wasm32")]
+pub use web::run_worker;
 
 use sdr_audio::Producer;
 use sdr_core::{Command, Event};
+#[cfg(any(not(target_arch = "wasm32"), test))]
 use sdr_plugin_api::Registry;
 use sdr_session::{AudioSink, Engine};
 
@@ -45,10 +55,15 @@ pub struct EngineHandle {
     #[cfg(not(target_arch = "wasm32"))]
     dropped: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(target_arch = "wasm32")]
-    engine: Engine,
-    #[cfg(target_arch = "wasm32")]
-    loans: Loans,
+    web: Web,
     master: Master,
+}
+
+/// Where the browser runs the engine.
+#[cfg(target_arch = "wasm32")]
+enum Web {
+    Inline(Box<Engine>, Loans),
+    Worker(web::Remote),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -378,58 +393,117 @@ impl Loans {
 
 #[cfg(target_arch = "wasm32")]
 impl EngineHandle {
-    pub fn new(registry: Registry, _repaint: impl Fn() + Send + 'static) -> Self {
-        Self { engine: Engine::new(registry), loans: Loans::new(), master: Master::new(1f32.to_bits().into()) }
+    /// In a worker when the page asks for it and one starts; else in the frame loop.
+    pub fn new_web(files: sdr_dev_file::FileDevices, repaint: impl Fn() + Send + 'static) -> Self {
+        let web = match web::wanted().then(|| web::Remote::new(files.clone(), repaint)) {
+            Some(Ok(r)) => Web::Worker(r),
+            failed => {
+                if let Some(Err(e)) = failed {
+                    web_sys::console::warn_1(&format!("no radio worker, the radio runs on the page: {e}").into());
+                }
+                Web::Inline(Box::new(Engine::new(crate::plugins::registry(files))), Loans::new())
+            }
+        };
+        Self { web, master: Master::new(1f32.to_bits().into()) }
+    }
+
+    /// Whether the engine runs in a Web Worker (no radio jobs or WebUSB radios there yet).
+    pub fn in_worker(&self) -> bool {
+        matches!(self.web, Web::Worker(_))
     }
 
     pub fn send(&mut self, cmd: Command) {
-        self.loans.cmd(&mut self.engine, cmd);
+        match &mut self.web {
+            Web::Inline(e, l) => l.cmd(e, cmd),
+            Web::Worker(r) => {
+                if matches!(cmd, Command::ListDevices | Command::OpenDevice { .. }) {
+                    r.sync_files();
+                }
+                r.post(vec![wire::ToWorker::Cmd(cmd)]);
+            }
+        }
     }
 
     /// Lends the radio to `job` (after the job before it, if one has it) and steps it each frame.
     pub(crate) fn run_job(&mut self, job: Box<dyn RadioJob>) {
-        self.loans.lend(&mut self.engine, job);
+        match &mut self.web {
+            Web::Inline(e, l) => l.lend(e, job),
+            // shortcut: jobs need a serialisable plan to run in the worker (spec step 4); dropped, the tab hears it stopped.
+            Web::Worker(r) => {
+                drop(job);
+                r.note("Tools that take the radio over (scans, sweeps, monitors) do not run in the radio worker yet: open the page without ?worker for them.");
+            }
+        }
     }
 
     pub fn set_audio(&mut self, p: Producer<f32>) {
-        self.engine.set_audio(ring_sink(p, self.master.clone()));
+        match &mut self.web {
+            Web::Inline(e, _) => e.set_audio(ring_sink(p, self.master.clone())),
+            Web::Worker(r) => r.set_speakers(p),
+        }
     }
 
     pub fn set_history(&mut self, h: Option<std::sync::Arc<std::sync::Mutex<sdr_session::history::IqHistory>>>) {
-        self.engine.session_mut().set_history(h);
+        match &mut self.web {
+            Web::Inline(e, _) => e.session_mut().set_history(h),
+            Web::Worker(r) => r.set_history(h),
+        }
     }
 
     pub fn set_iq_tap(&mut self, name: &'static str, tap: Option<sdr_session::IqTap>) {
-        self.engine.session_mut().set_iq_tap(name, tap);
+        match &mut self.web {
+            Web::Inline(e, _) => e.session_mut().set_iq_tap(name, tap),
+            Web::Worker(r) => r.set_iq_tap(name, tap),
+        }
     }
 
     pub fn set_channel_iq_tap(&mut self, id: u32, tap: Option<sdr_session::IqTap>) {
-        _ = self.engine.session_mut().set_channel_iq_tap(id, tap);
+        match &mut self.web {
+            Web::Inline(e, _) => _ = e.session_mut().set_channel_iq_tap(id, tap),
+            Web::Worker(r) => r.set_channel_iq_tap(id, tap),
+        }
     }
 
     pub fn set_recorder(&mut self, rec: Option<sdr_session::AudioSink>) {
-        self.engine.set_recorder(rec);
+        match &mut self.web {
+            Web::Inline(e, _) => e.set_recorder(rec),
+            Web::Worker(r) => r.set_recorder(rec),
+        }
     }
 
     pub fn set_channels_recorder(&mut self, rec: Option<sdr_session::ChannelsSink>) {
-        self.engine.set_channels_recorder(rec);
+        match &mut self.web {
+            Web::Inline(e, _) => e.set_channels_recorder(rec),
+            Web::Worker(r) => r.set_channels_recorder(rec),
+        }
     }
 
     pub fn set_player(&mut self, src: Option<sdr_session::AudioSource>) {
-        self.engine.set_player(src);
+        match &mut self.web {
+            Web::Inline(e, _) => e.set_player(src),
+            Web::Worker(r) => r.set_player(src),
+        }
     }
 
     pub fn poll(&mut self, dt: f64) -> Vec<Event> {
-        self.loans.poll(&mut self.engine);
-        let crashed = self.loans.step_job();
-        let mut events = self.engine.step(dt);
-        events.extend(crashed);
-        events
+        match &mut self.web {
+            Web::Inline(e, l) => {
+                l.poll(e);
+                let crashed = l.step_job();
+                let mut events = e.step(dt);
+                events.extend(crashed);
+                events
+            }
+            Web::Worker(r) => r.poll(dt),
+        }
     }
 
-    /// The browser steps the engine in the frame, so nothing queues and nothing is dropped.
+    /// Spectra left out because the screen fell behind (only a worker runs ahead of the frames).
     pub fn dropped_spectra(&self) -> usize {
-        0
+        match &self.web {
+            Web::Inline(..) => 0,
+            Web::Worker(r) => r.dropped_spectra(),
+        }
     }
 }
 
@@ -437,6 +511,10 @@ impl EngineHandle {
     /// Scales everything this tab plays (0 mutes it); receivers keep their own volumes.
     pub fn set_master(&self, gain: f32) {
         self.master.store(gain.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        #[cfg(target_arch = "wasm32")]
+        if let Web::Worker(r) = &self.web {
+            r.post(vec![wire::ToWorker::Master(gain)]);
+        }
     }
 }
 

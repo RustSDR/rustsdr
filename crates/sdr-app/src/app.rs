@@ -201,9 +201,11 @@ impl Rig {
 
     fn new(files: &FileDevices, ctx: &egui::Context) -> Self {
         let ctx = ctx.clone();
-        let mut engine = EngineHandle::new(crate::plugins::registry(files.clone()), move || {
-            ctx.request_repaint()
-        });
+        let repaint = move || ctx.request_repaint();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut engine = EngineHandle::new(crate::plugins::registry(files.clone()), repaint);
+        #[cfg(target_arch = "wasm32")]
+        let mut engine = EngineHandle::new_web(files.clone(), repaint);
         let fft_size = 4096;
         engine.send(Command::SetFftSize(fft_size));
         engine.send(Command::ListDevices);
@@ -1513,6 +1515,9 @@ impl App {
     /// Browser: the WebUSB chooser for the radios with a driver, then the driver's start-up over WebUSB.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn connect_usb(&mut self, ctx: &egui::Context) {
+        if self.rig.engine.in_worker() {
+            return self.toast("USB radios do not run in the radio worker yet: open the page without ?worker to use one.", true);
+        }
         let (usb, ctx) = (self.usb.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let ids: Vec<(u16, u16)> = sdr_dev_rtlsdr::IDS.iter().chain(sdr_dev_hackrf::IDS).copied().collect();

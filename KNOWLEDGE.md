@@ -241,7 +241,7 @@ TODO.md; finished task lists are in git history.
   checks it, and a dependency-direction check fails the build if an inner layer depends on an outer one.
 - Threading: native has one DSP thread per device, a UI thread and an audio callback, linked by lock-free SPSC
   rings (`rtrb`). The web plan is DSP in a Web Worker with transferable `postMessage` (no SharedArrayBuffer or
-  COOP/COEP); today DSP still runs on the UI thread.
+  COOP/COEP); with `?worker` it does (demo radio and files), else DSP still runs on the UI thread.
 - One decoder runs at a time per radio tab: starting one stops the others.
 - Channel settings are optional in saved JSON (`#[serde(default)]`), so defaults keep the old behaviour. AM-sync
   and raw IQ are settings, not new modes. Audio is interleaved stereo; the web stream stays mono.

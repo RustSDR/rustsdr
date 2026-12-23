@@ -100,7 +100,10 @@ tone from the sound, an audio high-pass, an AM boxcar filter, binaural sound and
 OIRT stereo and blending to mono for weak WFM stations, clickable RDS alternative frequencies,
 receive profiles (settings saved under a name), and *Show the sound*: the audio's spectrum,
 waterfall and scope with its level, strongest tone and SINAD. Each receiver can be switched off in
-the Receivers tab. Settings › Tuning › *No limits* lets any frequency through to the radio.
+the Receivers tab. Settings › Tuning › *No limits* lets any frequency through to the radio. The sound
+output follows the radio's (or a recording's) clock: it speeds up or slows down by at most 0.5% to
+keep about 50 ms of sound queued, so the sound card's own clock no longer causes a click or a gap every
+few minutes.
 
 Pointing at the spectrum shows the frequency, the level, how far it is above the noise (SNR) and how
 far from the selected receiver. *N dropped frames* in the status bar means the screen fell behind the
@@ -888,3 +891,9 @@ storage for the site (a few MB in all); saved reports, exports and pictures arri
 lists, DSD+ files, satellites.json) open a file you pick. Left out there: Sweep › This computer, Bluetooth and Wi-Fi
 watching, your own band list, and licence and signal-database names for what a sweep found. Identify's signal database, Radar and Transcript
 are desktop only.
+
+The radio in a background worker: open the page with `?worker` (for example `http://localhost:8080/?worker`) and the
+demo radio or a file you opened runs in a Web Worker, so the page only draws the screen and a slow frame no longer
+makes the sound drop. Spectrum, waterfall, receivers and decoders, sound, ⏺ Record and the last minute for marking a
+signal work there. Not yet: WebUSB radios and the tools that take the radio over (sweeps, scans, monitors, calibration);
+they say so and need the page without `?worker`.

@@ -4,7 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RustSDR</title>
-  <link data-trunk rel="rust" data-wasm-opt="z">
+  <link data-trunk rel="rust" data-bin="sdr-app" data-wasm-opt="z">
+  <!-- The radio worker, used when the page is opened with ?worker (docs/specs/web-worker.md). -->
+  <link data-trunk rel="rust" data-bin="sdr-worker" data-type="worker" data-loader-shim data-wasm-opt="z">
   <link data-trunk rel="icon" href="../../assets/icons/web/favicon.ico">
   <link data-trunk rel="icon" href="../../assets/icons/web/favicon.svg" type="image/svg+xml">
   <link data-trunk rel="copy-file" href="../../assets/icons/web/apple-touch-icon.png">
