@@ -307,7 +307,7 @@ fn diff_strip(ui: &mut egui::Ui, base: &Baseline, found: &Found) {
         let label_w = 150.0;
         let strip = egui::Rect::from_min_max(rect.min + Vec2::new(label_w, 2.0), rect.max - Vec2::new(0.0, 2.0));
         let p = ui.painter();
-        p.text(rect.left_center(), egui::Align2::LEFT_CENTER, name.split(':').next().unwrap_or(name), font.clone(), theme::TEXT_DIM);
+        p.text(rect.left_center(), egui::Align2::LEFT_CENTER, name.split(':').next().unwrap_or(name), font.clone(), *theme::TEXT_DIM);
         p.rect_filled(strip, 0.0, egui::Color32::BLACK);
         let x = |hz: f64| strip.left() + ((hz - lo) / (hi - lo)) as f32 * strip.width();
         for &&(start, d) in &row {
@@ -1149,7 +1149,7 @@ impl App {
         let y = |db: f32| plot.bottom() - (db / 50.0).clamp(0.0, 1.0) * plot.height();
         let font = egui::FontId::proportional(10.0);
         for db in [0.0, 25.0, 50.0] {
-            p.text(egui::pos2(plot.left() - 4.0, y(db)), egui::Align2::RIGHT_CENTER, format!("{db:.0} dB"), font.clone(), theme::TEXT_DIM);
+            p.text(egui::pos2(plot.left() - 4.0, y(db)), egui::Align2::RIGHT_CENTER, format!("{db:.0} dB"), font.clone(), *theme::TEXT_DIM);
         }
         // Parts of the band the radio does not cover now (a sweep covers it all).
         let (a, b) = if w.swept { (lo, hi) } else { (lo.max(center - rate / 2.0), hi.min(center + rate / 2.0)) };
@@ -1157,7 +1157,7 @@ impl App {
             if to > from {
                 let r = egui::Rect::from_x_y_ranges(plot.left() + ((from - lo) / (hi - lo)) as f32 * plot.width()..=plot.left() + ((to - lo) / (hi - lo)) as f32 * plot.width(), plot.y_range());
                 p.rect_filled(r, 0.0, theme::PANEL);
-                p.text(r.center(), egui::Align2::CENTER_CENTER, "not covered", font.clone(), theme::TEXT_FAINT);
+                p.text(r.center(), egui::Align2::CENTER_CENTER, "not covered", font.clone(), *theme::TEXT_FAINT);
             }
         }
         for (&c, ch) in &w.channels {
@@ -1180,7 +1180,7 @@ impl App {
             let f = k * tick;
             let fx = plot.left() + ((f * 1e6 - lo) / (hi - lo)) as f32 * plot.width();
             p.line_segment([egui::pos2(fx, plot.bottom()), egui::pos2(fx, plot.bottom() + 3.0)], egui::Stroke::new(1.0, theme::TEXT_DIM));
-            p.text(egui::pos2(fx, plot.bottom() + 4.0), egui::Align2::CENTER_TOP, format!("{f:.decimals$} MHz"), font.clone(), theme::TEXT_DIM);
+            p.text(egui::pos2(fx, plot.bottom() + 4.0), egui::Align2::CENTER_TOP, format!("{f:.decimals$} MHz"), font.clone(), *theme::TEXT_DIM);
             k += 1.0;
         }
         if let Some(pos) = resp.hover_pos().filter(|q| plot.contains(*q)) {
@@ -1242,8 +1242,8 @@ impl App {
             });
             p.add(egui::Shape::line(line.collect(), egui::Stroke::new(1.5, theme::ACCENT)));
             let font = egui::FontId::proportional(10.0);
-            p.text(rect.left_top() + Vec2::new(3.0, 2.0), egui::Align2::LEFT_TOP, format!("{:.0} dB", lo + span), font.clone(), theme::TEXT_DIM);
-            p.text(rect.left_bottom() + Vec2::new(3.0, -2.0), egui::Align2::LEFT_BOTTOM, format!("{lo:.0} dB · last 2 minutes"), font, theme::TEXT_DIM);
+            p.text(rect.left_top() + Vec2::new(3.0, 2.0), egui::Align2::LEFT_TOP, format!("{:.0} dB", lo + span), font.clone(), *theme::TEXT_DIM);
+            p.text(rect.left_bottom() + Vec2::new(3.0, -2.0), egui::Align2::LEFT_BOTTOM, format!("{lo:.0} dB · last 2 minutes"), font, *theme::TEXT_DIM);
         }
     }
 

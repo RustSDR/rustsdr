@@ -227,5 +227,6 @@ impl App {
             self.apply_network();
         }
         self.mqtt_settings(ui);
+        self.dx_settings(ui);
     }
 }

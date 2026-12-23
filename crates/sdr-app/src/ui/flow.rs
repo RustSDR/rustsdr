@@ -32,9 +32,9 @@ const TEXT_MAX: usize = 500;
 
 fn port_color(t: PortType) -> Color32 {
     match t {
-        PortType::Complex => theme::ACCENT,
-        PortType::Real => theme::GOOD,
-        PortType::Bytes => theme::WARN,
+        PortType::Complex => *theme::ACCENT,
+        PortType::Real => *theme::GOOD,
+        PortType::Bytes => *theme::WARN,
         PortType::Packets => Color32::from_rgb(190, 140, 255),
     }
 }
@@ -230,7 +230,7 @@ impl App {
         for (from, op, to, ip) in &f.graph.edges {
             let (Some(a), Some(b)) = (f.graph.blocks.iter().find(|b| &b.id == from), f.graph.blocks.iter().find(|b| &b.id == to)) else { continue };
             let (Some(ka), Some(kb)) = (kind_of(&a.kind), kind_of(&b.kind)) else { continue };
-            let color = ka.outputs.get(*op).map_or(theme::BAD, |t| port_color(*t));
+            let color = ka.outputs.get(*op).map_or(*theme::BAD, |t| port_color(*t));
             wire(&painter, port_pos(block_rect(a, origin), *op, ka.outputs.len(), true), port_pos(block_rect(b, origin), *ip, kb.inputs.len(), false), color);
         }
         let mut connect: Option<(String, usize, String, usize)> = None;
@@ -243,8 +243,8 @@ impl App {
             let selected = f.selected.as_deref() == Some(b.id.as_str());
             painter.rect_filled(r, 5.0, if selected { theme::HOVER } else { theme::RAISED });
             painter.rect_stroke(r, 5.0, Stroke::new(1.0, if selected { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Inside);
-            painter.text(r.left_top() + vec2(8.0, 5.0), egui::Align2::LEFT_TOP, k.name, egui::FontId::proportional(13.0), theme::TEXT);
-            painter.text(r.left_top() + vec2(8.0, 22.0), egui::Align2::LEFT_TOP, &b.id, egui::FontId::proportional(11.0), theme::TEXT_FAINT);
+            painter.text(r.left_top() + vec2(8.0, 5.0), egui::Align2::LEFT_TOP, k.name, egui::FontId::proportional(13.0), *theme::TEXT);
+            painter.text(r.left_top() + vec2(8.0, 22.0), egui::Align2::LEFT_TOP, &b.id, egui::FontId::proportional(11.0), *theme::TEXT_FAINT);
             if is_probe(k) {
                 let plot = Rect::from_min_max(r.left_top() + vec2(8.0, 38.0), r.right_bottom() - vec2(8.0, 6.0));
                 draw_probe(&painter, plot, f.probes.get(&b.id));
@@ -303,7 +303,7 @@ impl App {
             f.delete(&id);
         }
         if f.graph.blocks.is_empty() {
-            painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Pick a block on the left, or load one of the Examples", egui::FontId::proportional(14.0), theme::TEXT_DIM);
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Pick a block on the left, or load one of the Examples", egui::FontId::proportional(14.0), *theme::TEXT_DIM);
         }
     }
 
@@ -377,7 +377,7 @@ impl App {
 fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
     p.rect_filled(r, 2.0, theme::BG);
     let Some(v) = v else {
-        p.text(r.center(), egui::Align2::CENTER_CENTER, "no data yet", egui::FontId::proportional(10.0), theme::TEXT_FAINT);
+        p.text(r.center(), egui::Align2::CENTER_CENTER, "no data yet", egui::FontId::proportional(10.0), *theme::TEXT_FAINT);
         return;
     };
     let pts = v["points"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -423,7 +423,7 @@ fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
         }
         Some("number") => {
             let text = nums.first().map_or_else(String::new, |v| format!("{v}"));
-            p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::monospace(22.0), theme::GOOD);
+            p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::monospace(22.0), *theme::GOOD);
         }
         Some("eye") => {
             let sps = v["sps"].as_f64().unwrap_or(1.0).max(1.0);

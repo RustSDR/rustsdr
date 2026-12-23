@@ -245,7 +245,7 @@ impl App {
         let mut stop = false;
         egui::Panel::top("packet_armed")
             .exact_size(34.0)
-            .frame(egui::Frame::new().fill(if s.keyed { theme::BAD } else { Color32::from_rgb(120, 80, 20) }).inner_margin(egui::Margin::symmetric(12, 0)))
+            .frame(egui::Frame::new().fill(if s.keyed { *theme::BAD } else { Color32::from_rgb(120, 80, 20) }).inner_margin(egui::Margin::symmetric(12, 0)))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new(text).strong().color(Color32::WHITE));
@@ -419,10 +419,10 @@ impl App {
 
 fn packet_status(ui: &mut egui::Ui, s: &sdr_packet::Status, dial_hz: f64) {
     ui.horizontal_wrapped(|ui| {
-        let lamp = |ui: &mut egui::Ui, on: bool, text: &str, colour: Color32| ui.label(RichText::new(text).strong().color(if on { colour } else { theme::TEXT_DIM }));
-        lamp(ui, s.keyed, "ON AIR", theme::BAD);
-        lamp(ui, s.armed, "ARMED", theme::WARN);
-        lamp(ui, s.dcd, "Channel busy", theme::GOOD).on_hover_text("Carrier detect: someone sends packet now; RustSDR waits");
+        let lamp = |ui: &mut egui::Ui, on: bool, text: &str, colour: Color32| ui.label(RichText::new(text).strong().color(if on { colour } else { *theme::TEXT_DIM }));
+        lamp(ui, s.keyed, "ON AIR", *theme::BAD);
+        lamp(ui, s.armed, "ARMED", *theme::WARN);
+        lamp(ui, s.dcd, "Channel busy", *theme::GOOD).on_hover_text("Carrier detect: someone sends packet now; RustSDR waits");
         ui.label(format!("{} · {} waiting · keyed {:.0} s of the last 10 min", fmt_hz(dial_hz), s.waiting, s.keyed_s));
         if s.input_rate > 0.0 {
             ui.label(RichText::new(format!("audio in {:.0} Hz", s.input_rate)).small().color(theme::TEXT_DIM));

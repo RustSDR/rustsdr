@@ -2850,7 +2850,7 @@ impl App {
                         let n = |k: &str| p[k].as_u64();
                         // Locked-out calls stay listed (to unlock them), greyed.
                         let locked = super::talkgroups::locked(dir, p);
-                        ui.visuals_mut().override_text_color = locked.then_some(theme::TEXT_FAINT);
+                        ui.visuals_mut().override_text_color = locked.then_some(*theme::TEXT_FAINT);
                         ui.label(RichText::new(ago(*t)).small().color(theme::TEXT_DIM));
                         let code = n("color_code").map(|c| format!(" · CC {c}")).or(n("ran").map(|r| format!(" · RAN {r}"))).or(n("nac").map(|c| format!(" · NAC {c:03X}")));
                         ui.label(format!("{}{}", p["protocol"].as_str().unwrap_or("?"), code.unwrap_or_default()));

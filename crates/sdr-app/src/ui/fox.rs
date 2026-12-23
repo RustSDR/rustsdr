@@ -190,7 +190,7 @@ impl App {
                     p.line_segment([egui::pos2(x(peak), bar.top()), egui::pos2(x(peak), bar.bottom())], Stroke::new(3.0, theme::ACCENT));
                 }
                 for db in (LO_DB as i32..=HI_DB as i32).step_by(20) {
-                    p.text(egui::pos2(x(db as f32), bar.bottom() + 2.0), egui::Align2::CENTER_TOP, db.to_string(), egui::FontId::proportional(10.0), theme::TEXT_FAINT);
+                    p.text(egui::pos2(x(db as f32), bar.bottom() + 2.0), egui::Align2::CENTER_TOP, db.to_string(), egui::FontId::proportional(10.0), *theme::TEXT_FAINT);
                 }
                 let peak = self.fox.peak.map_or(String::new(), |p| format!("   peak {p:.0}"));
                 let text = format!("{level:.0} dBFS{peak}");

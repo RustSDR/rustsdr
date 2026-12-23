@@ -145,15 +145,15 @@ fn kind_name(what: &str, id: &str) -> &'static str {
 fn colour(what: &str, id: &str) -> egui::Color32 {
     let p = theme::VFO_COLORS;
     match kind_name(what, id) {
-        "Tracker" => theme::BAD,
-        "Drone" => theme::WARN,
+        "Tracker" => *theme::BAD,
+        "Drone" => *theme::WARN,
         "Apple" => p[4],
         "Unnamed, close by" => p[5],
         "Wi-Fi 2.4 GHz" => p[0],
         "Wi-Fi 5 GHz" => p[2],
         "Wi-Fi 6 GHz" => p[3],
         "Wi-Fi" => p[0],
-        _ => theme::TEXT_DIM,
+        _ => *theme::TEXT_DIM,
     }
 }
 

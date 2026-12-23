@@ -48,6 +48,9 @@ pub struct EngineHandle {
     /// spectra instead of queueing megabytes of them.
     #[cfg(not(target_arch = "wasm32"))]
     waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Spectra dropped that way, for the status bar.
+    #[cfg(not(target_arch = "wasm32"))]
+    dropped: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(target_arch = "wasm32")]
     engine: Engine,
     #[cfg(target_arch = "wasm32")]
@@ -82,6 +85,8 @@ impl EngineHandle {
         let (ev_tx, rx) = std::sync::mpsc::channel();
         let waiting = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let queued = waiting.clone();
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let lost = dropped.clone();
         std::thread::Builder::new()
             .name("dsp".into())
             .spawn(move || {
@@ -119,7 +124,9 @@ impl EngineHandle {
                     last = now;
                     // A second of batches unread: the newest spectrum is all the screen needs then.
                     if queued.load(std::sync::atomic::Ordering::Relaxed) > MAX_WAITING {
+                        let n = events.len();
                         events.retain(|e| !matches!(e, Event::Spectrum { .. }));
+                        lost.fetch_add(n - events.len(), std::sync::atomic::Ordering::Relaxed);
                     }
                     if !events.is_empty() {
                         if ev_tx.send(events).is_err() {
@@ -132,7 +139,12 @@ impl EngineHandle {
                 }
             })
             .expect("spawn dsp thread");
-        Self { tx, rx, waiting, master: Master::new(1f32.to_bits().into()) }
+        Self { tx, rx, waiting, dropped, master: Master::new(1f32.to_bits().into()) }
+    }
+
+    /// How many spectra the engine has left out because the screen fell behind.
+    pub fn dropped_spectra(&self) -> usize {
+        self.dropped.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn send(&mut self, cmd: Command) {
@@ -477,6 +489,11 @@ impl EngineHandle {
         let mut events = self.engine.step(dt);
         events.extend(crashed);
         events
+    }
+
+    /// The browser steps the engine in the frame, so nothing queues and nothing is dropped.
+    pub fn dropped_spectra(&self) -> usize {
+        0
     }
 }
 

@@ -50,17 +50,17 @@ pub(crate) fn guide(ui: &mut egui::Ui, edge_kmh: Option<f64>) {
     p.line_segment([station, station - vec2(0.0, 50.0)], Stroke::new(3.0, theme::TEXT));
     p.line_segment([station - vec2(14.0, 0.0), station - vec2(0.0, 50.0)], Stroke::new(2.0, theme::TEXT));
     p.line_segment([station + vec2(14.0, 0.0), station - vec2(0.0, 50.0)], Stroke::new(2.0, theme::TEXT));
-    label(&p, station + vec2(0.0, 18.0), Align2::CENTER_CENTER, "FM / GSM station", theme::TEXT);
+    label(&p, station + vec2(0.0, 18.0), Align2::CENTER_CENTER, "FM / GSM station", *theme::TEXT);
     p.circle_filled(you, 9.0, theme::ACCENT);
-    label(&p, you + vec2(0.0, 22.0), Align2::CENTER_CENTER, "you (your radio)", theme::ACCENT);
-    p.text(thing, Align2::CENTER_CENTER, "✈", FontId::proportional(26.0), theme::WARN);
-    label(&p, thing + vec2(0.0, -24.0), Align2::CENTER_CENTER, "something moving", theme::WARN);
+    label(&p, you + vec2(0.0, 22.0), Align2::CENTER_CENTER, "you (your radio)", *theme::ACCENT);
+    p.text(thing, Align2::CENTER_CENTER, "✈", FontId::proportional(26.0), *theme::WARN);
+    label(&p, thing + vec2(0.0, -24.0), Align2::CENTER_CENTER, "something moving", *theme::WARN);
     // Direct signal, and the echo path.
     p.line_segment([station - vec2(0.0, 25.0), you], Stroke::new(4.0, theme::TEXT_FAINT));
-    label(&p, pos2(r.center().x, you.y - 22.0), Align2::CENTER_CENTER, "the station itself: very strong, removed", theme::TEXT_FAINT);
+    label(&p, pos2(r.center().x, you.y - 22.0), Align2::CENTER_CENTER, "the station itself: very strong, removed", *theme::TEXT_FAINT);
     dashed(&p, station - vec2(0.0, 50.0), thing, Stroke::new(2.0, theme::WARN));
     dashed(&p, thing, you, Stroke::new(2.0, theme::GOOD));
-    label(&p, (thing + (you - thing) * 0.5) + vec2(16.0, -6.0), Align2::LEFT_CENTER, "faint echo", theme::GOOD);
+    label(&p, (thing + (you - thing) * 0.5) + vec2(16.0, -6.0), Align2::LEFT_CENTER, "faint echo", *theme::GOOD);
     text(
         ui,
         "Your radio hears the station directly and, about a million times weaker, its signal bouncing off things around you. The radar removes the direct signal and everything that stands still. What is left are echoes of things that move: when the path station ➡ thing ➡ you gets shorter, the echo's pitch rises a little (the Doppler effect, like a passing siren), and when it gets longer, it falls.",
@@ -82,11 +82,11 @@ pub(crate) fn guide(ui: &mut egui::Ui, edge_kmh: Option<f64>) {
     let mid = plot.center().x;
     let x_at = |f: f32| mid + f * plot.width() / 2.0;
     p.line_segment([pos2(mid, plot.top()), pos2(mid, plot.bottom())], Stroke::new(1.5, theme::TEXT_FAINT));
-    label(&p, pos2(mid, r.top() + 12.0), Align2::CENTER_CENTER, "standing still (removed)", theme::TEXT_DIM);
-    label(&p, pos2(plot.left(), r.top() + 12.0), Align2::LEFT_CENTER, "⬅ moving away", theme::TEXT_DIM);
-    label(&p, pos2(plot.right(), r.top() + 12.0), Align2::RIGHT_CENTER, "coming closer ➡", theme::TEXT_DIM);
-    label(&p, pos2(r.left() + 6.0, plot.top() + 8.0), Align2::LEFT_CENTER, "now", theme::TEXT_DIM);
-    label(&p, pos2(r.left() + 6.0, plot.bottom() - 8.0), Align2::LEFT_CENTER, "earlier", theme::TEXT_DIM);
+    label(&p, pos2(mid, r.top() + 12.0), Align2::CENTER_CENTER, "standing still (removed)", *theme::TEXT_DIM);
+    label(&p, pos2(plot.left(), r.top() + 12.0), Align2::LEFT_CENTER, "⬅ moving away", *theme::TEXT_DIM);
+    label(&p, pos2(plot.right(), r.top() + 12.0), Align2::RIGHT_CENTER, "coming closer ➡", *theme::TEXT_DIM);
+    label(&p, pos2(r.left() + 6.0, plot.top() + 8.0), Align2::LEFT_CENTER, "now", *theme::TEXT_DIM);
+    label(&p, pos2(r.left() + 6.0, plot.bottom() - 8.0), Align2::LEFT_CENTER, "earlier", *theme::TEXT_DIM);
     // A mover: a plane that comes closer, passes, and flies away (a slanting, curving trace).
     let trace: Vec<Pos2> = (0..=40)
         .map(|i| {
@@ -95,16 +95,16 @@ pub(crate) fn guide(ui: &mut egui::Ui, edge_kmh: Option<f64>) {
         })
         .collect();
     p.add(egui::Shape::line(trace.clone(), Stroke::new(3.0, Color32::from_rgb(255, 200, 80))));
-    label(&p, trace[8] + vec2(10.0, 0.0), Align2::LEFT_CENTER, "a mover: a slanting trace", theme::WARN);
+    label(&p, trace[8] + vec2(10.0, 0.0), Align2::LEFT_CENTER, "a mover: a slanting trace", *theme::WARN);
     // A steady line and a mirror pair.
     p.line_segment([pos2(x_at(0.78), plot.top()), pos2(x_at(0.78), plot.bottom())], Stroke::new(2.0, theme::BAD));
-    label(&p, pos2(x_at(0.78) - 6.0, plot.bottom() - 14.0), Align2::RIGHT_CENTER, "steady line", theme::BAD);
+    label(&p, pos2(x_at(0.78) - 6.0, plot.bottom() - 14.0), Align2::RIGHT_CENTER, "steady line", *theme::BAD);
     for f in [-0.38f32, 0.38] {
         dashed(&p, pos2(x_at(f), plot.top()), pos2(x_at(f), plot.bottom()), Stroke::new(2.0, Color32::from_rgb(200, 120, 255)));
     }
     label(&p, pos2(x_at(-0.38) + 6.0, plot.top() + 40.0), Align2::LEFT_CENTER, "mirror pair", Color32::from_rgb(200, 120, 255));
     let edge = edge_kmh.map_or("the edge speed".to_string(), |k| format!("{k:.0} km/h"));
-    label(&p, pos2(plot.right(), plot.bottom() + 14.0), Align2::RIGHT_CENTER, &format!("edge: {edge}"), theme::TEXT_DIM);
+    label(&p, pos2(plot.right(), plot.bottom() + 14.0), Align2::RIGHT_CENTER, &format!("edge: {edge}"), *theme::TEXT_DIM);
     text(
         ui,
         "Across: speed. The middle is standing still; right of it things come closer, left of it they move away, and the further from the middle, the faster. Downwards: time, newest at the top. Background speckle is noise.",
@@ -115,11 +115,11 @@ pub(crate) fn guide(ui: &mut egui::Ui, edge_kmh: Option<f64>) {
             ui.add(egui::Label::new(RichText::new(means).color(theme::TEXT_DIM)).wrap());
             ui.end_row();
         };
-        row(ui, theme::WARN, "Slanting trace", "Something moving: its speed changes as it goes (a plane coming closer slides towards the middle as it passes, then continues on the left). These are listed as movers.");
-        row(ui, theme::BAD, "Straight line", "The same speed for many seconds: interference, a spur in the radio or the station's own pattern. Left out.");
+        row(ui, *theme::WARN, "Slanting trace", "Something moving: its speed changes as it goes (a plane coming closer slides towards the middle as it passes, then continues on the left). These are listed as movers.");
+        row(ui, *theme::BAD, "Straight line", "The same speed for many seconds: interference, a spur in the radio or the station's own pattern. Left out.");
         row(ui, Color32::from_rgb(200, 120, 255), "Mirror pair", "The same speed both closer and away: the radio's own mirror image, from its I and Q paths being slightly unequal. RustSDR evens them out first, so this mostly disappears; a pair that stays at one speed is left out as a steady line.");
-        row(ui, theme::TEXT_DIM, "Lone dots", "Noise. Something only counts as a mover when it is seen in three pictures out of about four.");
-        row(ui, theme::TEXT_DIM, "At the edges", "The end of the speed range, where the filter folds signals in. Left out.");
+        row(ui, *theme::TEXT_DIM, "Lone dots", "Noise. Something only counts as a mover when it is seen in three pictures out of about four.");
+        row(ui, *theme::TEXT_DIM, "At the edges", "The end of the speed range, where the filter folds signals in. Left out.");
     });
     ui.add_space(8.0);
 

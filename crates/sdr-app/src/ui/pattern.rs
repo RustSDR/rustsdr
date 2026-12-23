@@ -20,7 +20,7 @@ pub(crate) struct Patterns {
     pub(crate) pasted: Option<String>,
 }
 
-const MARK: Color32 = theme::ACCENT;
+const MARK: theme::Colour = theme::ACCENT;
 const GAP: Color32 = Color32::from_rgb(240, 170, 80);
 
 /// Lengths that are within 30 % of each other, as (median µs, count), most common first.
@@ -126,7 +126,7 @@ fn histogram(ui: &mut egui::Ui, p: &[u64]) {
     let bw = (rect.width() - 8.0) / bins as f32;
     for b in 0..bins {
         let x0 = rect.left() + 4.0 + b as f32 * bw;
-        for (n, up, col) in [(m[b], true, MARK), (g[b], false, GAP)] {
+        for (n, up, col) in [(m[b], true, *MARK), (g[b], false, GAP)] {
             if n > 0 {
                 let len = 4.0 + (n as f32 / top).sqrt() * (rect.height() / 2.0 - 16.0);
                 let (y0, y1) = if up { (mid - len, mid) } else { (mid, mid + len) };
@@ -136,9 +136,9 @@ fn histogram(ui: &mut egui::Ui, p: &[u64]) {
     }
     pt.line_segment([egui::pos2(rect.left(), mid), egui::pos2(rect.right(), mid)], Stroke::new(1.0, theme::TEXT_DIM.linear_multiply(0.5)));
     for (us, label) in [(100.0, "100 µs"), (1000.0, "1 ms"), (10_000.0, "10 ms")] {
-        pt.text(egui::pos2(x(us), rect.bottom() - 2.0), egui::Align2::CENTER_BOTTOM, label, egui::FontId::proportional(9.0), theme::TEXT_DIM);
+        pt.text(egui::pos2(x(us), rect.bottom() - 2.0), egui::Align2::CENTER_BOTTOM, label, egui::FontId::proportional(9.0), *theme::TEXT_DIM);
     }
-    pt.text(rect.left_top() + Vec2::new(6.0, 3.0), egui::Align2::LEFT_TOP, "marks (on)", egui::FontId::proportional(10.0), MARK);
+    pt.text(rect.left_top() + Vec2::new(6.0, 3.0), egui::Align2::LEFT_TOP, "marks (on)", egui::FontId::proportional(10.0), *MARK);
     pt.text(rect.left_bottom() + Vec2::new(6.0, -3.0), egui::Align2::LEFT_BOTTOM, "gaps (off)", egui::FontId::proportional(10.0), GAP);
 }
 
@@ -151,7 +151,7 @@ fn bits(ui: &mut egui::Ui, hex: &str) {
     let pt = ui.painter_at(rect);
     for (i, &b) in bits.iter().enumerate() {
         let r = egui::Rect::from_min_size(rect.min + Vec2::new((i % 64) as f32 * cell, (i / 64) as f32 * cell), Vec2::splat(cell - 1.0));
-        pt.rect_filled(r, 1.0, if b { MARK } else { theme::RAISED });
+        pt.rect_filled(r, 1.0, if b { *MARK } else { *theme::RAISED });
     }
 }
 

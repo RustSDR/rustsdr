@@ -3387,3 +3387,32 @@ fn recording_viewer_opens_a_temp_recording() {
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("WHAT THE 433/868 MHZ DECODERS READ").is_some()), "the slicer's pulses did not reach the burst table");
     _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Settings › Window: the light and night themes and a bigger scale take effect at once.
+#[test]
+fn theme_and_scale() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label_contains("Settings…").click();
+    run_for(&mut h, 200);
+    h.get_by_label("🎨  Window").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Light").click();
+    run_for(&mut h, 300);
+    let (name, panel) = h.state().theme_in_use();
+    assert_eq!(name, "Light");
+    assert_eq!(h.ctx.global_style().visuals.panel_fill, panel, "the widgets follow the theme");
+    save(&mut h, "theme_light");
+    h.state_mut().set_ui_scale(1.5);
+    run_for(&mut h, 300);
+    assert_eq!(h.ctx.zoom_factor(), 1.5);
+    save(&mut h, "theme_light_scaled");
+    h.state_mut().set_ui_scale(1.0);
+    run_for(&mut h, 300);
+    h.get_by_label("Night (red)").click();
+    run_for(&mut h, 300);
+    assert_eq!(h.state().theme_in_use().0, "Night (red)");
+    save(&mut h, "theme_night");
+}

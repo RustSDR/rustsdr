@@ -250,7 +250,7 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(if keyed {
-                        theme::BAD
+                        *theme::BAD
                     } else {
                         Color32::from_rgb(150, 50, 50)
                     })

@@ -253,6 +253,41 @@ impl Traces {
     }
 }
 
+/// Labels (x, Hz, text) along a line at `top`, in up to three rows so they do not overlap; labels on
+/// the same frequency are one "+n" label, and those with no room left are a short tick.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn freq_tags(painter: &egui::Painter, top: f32, mut here: Vec<(f32, u64, &str)>, col: Color32) {
+    here.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(b.2)));
+    const ROWS: usize = 3;
+    let font = FontId::proportional(10.5);
+    let row_h = 13.0;
+    let mut row_end = [f32::NEG_INFINITY; ROWS];
+    let mut k = 0;
+    while k < here.len() {
+        let (x, hz, call) = here[k];
+        let same = here[k..].iter().take_while(|h| h.1 == hz).count();
+        k += same;
+        let text = if same > 1 { format!("{call} +{}", same - 1) } else { call.to_string() };
+        let g = painter.layout_no_wrap(text, font.clone(), col);
+        let Some(row) = row_end.iter().position(|&end| x + 3.0 > end + 4.0) else {
+            painter.vline(x, top..=top + 6.0, Stroke::new(1.0, col.gamma_multiply(0.6)));
+            continue;
+        };
+        let at = Pos2::new(x + 3.0, top + 1.0 + row as f32 * row_h);
+        row_end[row] = at.x + g.size().x;
+        painter.vline(x, top..=at.y + row_h - 2.0, Stroke::new(1.0, col));
+        painter.rect_filled(Rect::from_min_size(at, g.size()).expand(1.0), 2.0, theme::BG.gamma_multiply(0.8));
+        painter.galley(at, g, col);
+    }
+}
+
+/// The noise floor of a spectrum: its median level, which most bins sit near.
+pub(crate) fn noise_floor(db: &[f32]) -> Option<f32> {
+    let mut v = db.to_vec();
+    let m = v.len() / 2;
+    (!v.is_empty()).then(|| *v.select_nth_unstable_by(m, f32::total_cmp).1)
+}
+
 /// Most markers at once.
 const MAX_MARKERS: usize = 8;
 /// Width of the level labels at the spectrum's right edge and of the time labels at the
@@ -318,7 +353,7 @@ impl App {
                     "Press ▶ Start (Space) to receive"
                 },
                 FontId::proportional(18.0),
-                theme::TEXT_DIM,
+                *theme::TEXT_DIM,
             );
             ui.allocate_rect(full, Sense::hover());
             return;
@@ -331,7 +366,8 @@ impl App {
         let y_of = |db: f32| spec.bottom() - y_frac(db, (lo, hi), sp.linear) * spec.height();
         // Levels are dBFS inside; shown in the chosen unit.
         let (unit, off_db) = (sp.unit, sp.unit.offset(sp.cal_db));
-        let grid = |g: f32| Color32::from_gray((g * sp.grid).min(255.0) as u8);
+        // Lines a little towards the text colour, so they show in every theme.
+        let grid = |g: f32| theme::BG.lerp_to_gamma(*theme::TEXT, (g * sp.grid / 255.0).min(1.0));
         let band = |mode: Mode, off: f64, bw: f64| match mode {
             Mode::Usb => (off, off + bw),
             Mode::Lsb => (off - bw, off),
@@ -346,12 +382,12 @@ impl App {
                 Align2::LEFT_TOP,
                 "⏸  PAUSED  ·  press P to resume",
                 FontId::proportional(13.0),
-                theme::WARN,
+                *theme::WARN,
             );
         }
         let label = |y: f32, text: String| {
             painter.hline(spec.x_range(), y, Stroke::new(0.5, grid(32.0)));
-            painter.text(Pos2::new(spec.right() - 4.0, y - 1.0), Align2::RIGHT_BOTTOM, text, FontId::proportional(10.0), theme::TEXT_FAINT);
+            painter.text(Pos2::new(spec.right() - 4.0, y - 1.0), Align2::RIGHT_BOTTOM, text, FontId::proportional(10.0), *theme::TEXT_FAINT);
         };
         if sp.linear {
             // Even steps of power, labelled as power (or voltage).
@@ -389,7 +425,7 @@ impl App {
                     Align2::CENTER_CENTER,
                     tick_label(f, step),
                     FontId::proportional(11.0),
-                    theme::TEXT_DIM,
+                    *theme::TEXT_DIM,
                 );
             }
             f += step;
@@ -399,7 +435,7 @@ impl App {
             Align2::LEFT_CENTER,
             "MHz",
             FontId::proportional(10.0),
-            theme::TEXT_FAINT,
+            *theme::TEXT_FAINT,
         );
 
         // Spectrum trace: max over the bins under each pixel column, with a gradient fill. With
@@ -460,7 +496,7 @@ impl App {
                 let off_hz = (k as f64 / n as f64 - 0.5) * rate;
                 let p = Pos2::new(x_of(off_hz), y_of(shown[k]));
                 painter.circle_filled(p, 2.5, theme::WARN);
-                painter.text(p - Vec2::new(0.0, 4.0), Align2::CENTER_BOTTOM, format!("{:.4}", (self.rig.center_hz + off_hz) / 1e6), FontId::proportional(10.0), theme::TEXT);
+                painter.text(p - Vec2::new(0.0, 4.0), Align2::CENTER_BOTTOM, format!("{:.4}", (self.rig.center_hz + off_hz) / 1e6), FontId::proportional(10.0), *theme::TEXT);
             }
         }
         for (i, &f) in self.rig.markers.iter().enumerate() {
@@ -483,10 +519,10 @@ impl App {
                     if let Some((t, ..)) = self.rig.waterfall.row_at((y - wf.top()) / wf.height() / zoom) {
                         let s = (now - t.elapsed().as_secs_f64()) as i64;
                         let text = format!("{:02}:{:02}:{:02}", s / 3600 % 24, s / 60 % 60, s % 60);
-                        let g = painter.layout_no_wrap(text, FontId::monospace(10.0), theme::TEXT_DIM);
+                        let g = painter.layout_no_wrap(text, FontId::monospace(10.0), *theme::TEXT_DIM);
                         let r = Rect::from_min_size(Pos2::new(wf.left() + 2.0, y - g.size().y / 2.0), g.size()).expand(1.0);
-                        painter.rect_filled(r, 0.0, Color32::from_black_alpha(160));
-                        painter.galley(r.min + Vec2::splat(1.0), g, theme::TEXT_DIM);
+                        painter.rect_filled(r, 0.0, theme::SHADE);
+                        painter.galley(r.min + Vec2::splat(1.0), g, *theme::TEXT_DIM);
                     }
                     y += 60.0;
                 }
@@ -522,11 +558,11 @@ impl App {
         }
         let mut y = spec.bottom() - 4.0;
         for line in status.into_iter().rev() {
-            let g = painter.layout_no_wrap(line, FontId::monospace(11.0), theme::TEXT);
+            let g = painter.layout_no_wrap(line, FontId::monospace(11.0), *theme::TEXT);
             let r = Rect::from_min_size(Pos2::new(spec.left() + 6.0, y - g.size().y), g.size()).expand(2.0);
-            painter.rect_filled(r, 0.0, Color32::from_black_alpha(170));
+            painter.rect_filled(r, 0.0, theme::SHADE);
             y = r.top() - 2.0;
-            painter.galley(r.min + Vec2::splat(2.0), g, theme::TEXT);
+            painter.galley(r.min + Vec2::splat(2.0), g, *theme::TEXT);
         }
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -535,6 +571,8 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.js8_markers(&painter, wf, &x_of);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.dx_markers(&painter, spec, &x_of);
 
         // VFO passbands.
         for c in &self.rig.channels {
@@ -673,11 +711,22 @@ impl App {
             painter.vline(
                 pos.x,
                 spec.y_range(),
-                Stroke::new(0.5, Color32::from_white_alpha(70)),
+                Stroke::new(0.5, theme::TEXT.gamma_multiply(0.3)),
             );
             let db = self.rig.spectrum[bin_of(off)] + off_db;
-            #[allow(unused_mut)]
             let mut label = format!("{}  ·  {db:.0} {}", fmt_hz(self.rig.center_hz + off), unit.label());
+            // How far above the noise, and how far from the selected receiver.
+            if let Some(floor) = noise_floor(&self.rig.spectrum) {
+                label += &format!("  ·  SNR {:.0} dB", self.rig.spectrum[bin_of(off)] - floor);
+            }
+            if let Some(c) = self.selected_channel() {
+                let d = off - c.offset_hz;
+                label += &format!("\n{}{} from the receiver", if d < 0.0 { "-" } else { "+" }, fmt_hz(d.abs()));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            for l in self.dx_lines(self.rig.center_hz + off, (self.rig.view.span / full.width() as f64 * 4.0).max(500.0)) {
+                label = label + "\n" + &l;
+            }
             // Who is licensed here, within a few pixels (at least half a 12.5 kHz channel).
             #[cfg(not(target_arch = "wasm32"))]
             for l in self.licence_lines(
@@ -686,7 +735,7 @@ impl App {
             ) {
                 label = label + "\n" + &l;
             }
-            let galley = painter.layout_no_wrap(label, FontId::monospace(12.0), theme::TEXT);
+            let galley = painter.layout_no_wrap(label, FontId::monospace(12.0), *theme::TEXT);
             let left = pos.x + 12.0 + galley.size().x > full.right();
             let at = Pos2::new(
                 if left {
@@ -702,25 +751,41 @@ impl App {
                     galley.size() + Vec2::new(10.0, 6.0),
                 ),
                 0.0,
-                Color32::from_black_alpha(200),
+                theme::SHADE,
             );
-            painter.galley(at, galley, theme::TEXT);
+            painter.galley(at, galley, *theme::TEXT);
 
             // Scroll to zoom around the pointer: frequency; over the level labels, the level
             // axis (the line then keeps its own range); over the time labels, the waterfall's time.
+            // Settings › Window can make the wheel tune by the step instead (Cmd/Ctrl + wheel zooms).
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
+            let on_levels = spec.contains(pos) && pos.x > spec.right() - SCALE_W;
+            let on_times = wf.contains(pos) && pos.x < wf.left() + SCALE_W;
+            let frac = ((pos.x - full.left()) / full.width() - 0.5) as f64;
+            if self.prefs.window.scroll_tunes && !on_levels && !on_times {
+                let z = ui.input(|i| i.zoom_delta());
+                if z != 1.0 {
+                    self.zoom(1.0 / z as f64, Some((off, frac)));
+                }
+                // A wheel notch is about 50 points; a trackpad adds up small moves.
+                let id = egui::Id::unique("scroll-tune");
+                let acc = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0) + scroll;
+                let notches = (acc / 40.0).trunc();
+                ui.ctx().data_mut(|d| d.insert_temp(id, acc - notches * 40.0));
+                if notches != 0.0 {
+                    self.tune_steps(notches as f64);
+                }
+            } else if scroll != 0.0 {
                 let f = (-scroll * 0.004).exp();
-                if spec.contains(pos) && pos.x > spec.right() - SCALE_W {
+                if on_levels {
                     let d = lo + (hi - lo) * (spec.bottom() - pos.y) / spec.height();
                     let (nlo, nhi) = (d + (lo - d) * f, d + (hi - d) * f);
                     if nhi - nlo >= 5.0 && nhi - nlo <= 250.0 {
                         self.rig.plot_range = Some((nlo, nhi));
                     }
-                } else if wf.contains(pos) && pos.x < wf.left() + SCALE_W {
+                } else if on_times {
                     self.rig.wf_zoom = (self.rig.wf_zoom / f).clamp(1.0, 8.0);
                 } else {
-                    let frac = ((pos.x - full.left()) / full.width() - 0.5) as f64;
                     self.zoom(f as f64, Some((off, frac)));
                 }
             }
@@ -902,6 +967,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noise_floor_ignores_the_signals() {
+        let mut db = vec![-100.0; 100];
+        db[10..20].fill(-40.0);
+        assert_eq!(noise_floor(&db), Some(-100.0));
+        assert_eq!(noise_floor(&[]), None);
+    }
 
     #[test]
     fn waterfall_history_stays_newest_first_when_the_ring_wraps() {

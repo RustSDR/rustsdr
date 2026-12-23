@@ -323,7 +323,7 @@ fn signals_csv<'a>(signals: impl Iterator<Item = &'a sdr_session::activity::Sign
 }
 
 fn busy_colour(share: f32) -> Color32 {
-    theme::RAISED.lerp_to_gamma(theme::WARN, share.clamp(0.0, 1.0))
+    theme::RAISED.lerp_to_gamma(*theme::WARN, share.clamp(0.0, 1.0))
 }
 
 /// Busy % bars, one per period, newest right.
@@ -378,8 +378,8 @@ fn heatmap(ui: &mut egui::Ui, heat: &mut Heat, period: usize) {
     let lo = heat.cols.first().map_or(0.0, |c| c.0);
     let hi = heat.cols.last().map_or(0.0, |c| c.1);
     let font = egui::FontId::proportional(10.0);
-    p.text(rect.left_top() + Vec2::new(3.0, 2.0), egui::Align2::LEFT_TOP, format!("{:.3} MHz", hi / 1e6), font.clone(), theme::TEXT_DIM);
-    p.text(rect.left_bottom() + Vec2::new(3.0, -2.0), egui::Align2::LEFT_BOTTOM, format!("{:.3} MHz", lo / 1e6), font, theme::TEXT_DIM);
+    p.text(rect.left_top() + Vec2::new(3.0, 2.0), egui::Align2::LEFT_TOP, format!("{:.3} MHz", hi / 1e6), font.clone(), *theme::TEXT_DIM);
+    p.text(rect.left_bottom() + Vec2::new(3.0, -2.0), egui::Align2::LEFT_BOTTOM, format!("{:.3} MHz", lo / 1e6), font, *theme::TEXT_DIM);
 }
 
 #[cfg(test)]

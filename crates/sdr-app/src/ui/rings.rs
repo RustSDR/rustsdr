@@ -40,24 +40,24 @@ pub(crate) fn rings(ui: &mut egui::Ui, dots: &[Dot], lo_hz: f64, hi_hz: f64, log
         let radius = (1.0 - db / 60.0) * r;
         p.circle_stroke(c, radius, faint);
         let text = if db == 45.0 { "45+ dB".into() } else { format!("{db:.0} dB") };
-        p.text(c + Vec2::new(3.0, 1.0 - radius), egui::Align2::LEFT_TOP, text, font.clone(), theme::TEXT_FAINT);
+        p.text(c + Vec2::new(3.0, 1.0 - radius), egui::Align2::LEFT_TOP, text, font.clone(), *theme::TEXT_FAINT);
     }
     for k in 0..6 {
         let f = k as f32 / 6.0;
         let hz = if log_scale { lo_hz * (hi_hz / lo_hz).powf(f as f64) } else { lo_hz + f as f64 * (hi_hz - lo_hz) };
         p.line_segment([at(f, 0.2 * r), at(f, r + 4.0)], faint);
         let decimals = if hi_hz - lo_hz < 10e6 { 2 } else { 0 };
-        p.text(at(f, r + 14.0), egui::Align2::CENTER_CENTER, format!("{:.decimals$} MHz", hz / 1e6), font.clone(), theme::TEXT_DIM);
+        p.text(at(f, r + 14.0), egui::Align2::CENTER_CENTER, format!("{:.decimals$} MHz", hz / 1e6), font.clone(), *theme::TEXT_DIM);
     }
     let t = ui.input(|i| i.time) as f32;
     let mut clicked = None;
     for (i, d) in dots.iter().enumerate() {
         let pos: Pos2 = at(frac(d.hz), (1.0 - (d.above_db / 60.0).clamp(0.0, 1.0)) * r);
         let col: Color32 = match d.state {
-            DotState::Normal => theme::GOOD,
-            DotState::Unknown => theme::TEXT_DIM,
-            DotState::Flagged if d.above_db >= 30.0 => theme::BAD,
-            DotState::Flagged => theme::WARN,
+            DotState::Normal => *theme::GOOD,
+            DotState::Unknown => *theme::TEXT_DIM,
+            DotState::Flagged if d.above_db >= 30.0 => *theme::BAD,
+            DotState::Flagged => *theme::WARN,
         };
         let size = if d.rising { 5.0 + 2.0 * (t * 6.0).sin() } else { 5.0 };
         // One clickable widget per dot: hover text, and a click a screen reader (or a test) can make.
@@ -119,7 +119,7 @@ pub(crate) fn dbm_radar(ui: &mut egui::Ui, blips: &[Blip]) {
     p.line_segment([c - Vec2::Y * r, c + Vec2::Y * r], faint);
     for dbm in [-40.0, -60.0, -80.0, -100.0] {
         p.circle_stroke(c, radius(dbm), faint);
-        p.text(c + Vec2::new(3.0, -radius(dbm)), egui::Align2::LEFT_BOTTOM, format!("{dbm:.0} dBm"), font.clone(), theme::TEXT_FAINT);
+        p.text(c + Vec2::new(3.0, -radius(dbm)), egui::Align2::LEFT_BOTTOM, format!("{dbm:.0} dBm"), font.clone(), *theme::TEXT_FAINT);
     }
     let t = ui.input(|i| i.time) as f32;
     // The strongest few get a name beside their dot; the rest on hover.
@@ -142,7 +142,7 @@ pub(crate) fn dbm_radar(ui: &mut egui::Ui, blips: &[Blip]) {
         p.circle_filled(pos, size, col);
         if named.contains(&i) || hit.hovered() {
             let arrow = if b.rising && !gone { " ⬆" } else { "" };
-            p.text(pos + Vec2::new(7.0, 0.0), egui::Align2::LEFT_CENTER, format!("{} · {:.0} dBm{arrow}", b.id, b.dbm), font.clone(), if gone { theme::TEXT_FAINT } else { theme::TEXT });
+            p.text(pos + Vec2::new(7.0, 0.0), egui::Align2::LEFT_CENTER, format!("{} · {:.0} dBm{arrow}", b.id, b.dbm), font.clone(), if gone { *theme::TEXT_FAINT } else { *theme::TEXT });
         }
         hit.on_hover_text(format!("{}\n{:.0} dBm{}", b.label, b.dbm, if gone { format!(", last heard {:.0} s ago", b.quiet_s) } else { String::new() }));
     }

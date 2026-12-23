@@ -79,7 +79,7 @@ impl App {
                 .with_min_inner_size([480.0, 320.0]);
             ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(key), builder, |ui, _| {
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(10))
+                    .frame(egui::Frame::new().fill(*theme::PANEL).inner_margin(10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.with_layout(

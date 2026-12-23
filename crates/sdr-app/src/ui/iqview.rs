@@ -419,7 +419,7 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
         };
         let r = egui::Rect::from_min_max(pos2(x_of(a.start as f64), top), pos2(x_of((a.start + a.count) as f64).max(x_of(a.start as f64) + 2.0), bottom));
         painter.rect_stroke(r, 0.0, Stroke::new(1.0, theme::WARN), egui::StrokeKind::Inside);
-        painter.text(r.left_top() + vec2(2.0, 1.0), egui::Align2::LEFT_TOP, &a.label, font.clone(), theme::WARN);
+        painter.text(r.left_top() + vec2(2.0, 1.0), egui::Align2::LEFT_TOP, &a.label, font.clone(), *theme::WARN);
     }
     if let Some(c) = iq.channel {
         let r = egui::Rect::from_x_y_ranges(rect.x_range(), y_of(c.offset_hz + c.bandwidth_hz / 2.0)..=y_of(c.offset_hz - c.bandwidth_hz / 2.0));
@@ -433,8 +433,8 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
             painter.vline(x, rect.y_range(), Stroke::new(if strong { 1.5 } else { 0.5 }, theme::GOOD.gamma_multiply(if strong { 1.0 } else { 0.6 })));
         }
     }
-    painter.text(rect.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, fmt_hz(rec.freq + rate / 2.0), font.clone(), theme::TEXT);
-    painter.text(rect.left_bottom() + vec2(4.0, -2.0), egui::Align2::LEFT_BOTTOM, fmt_hz(rec.freq - rate / 2.0), font.clone(), theme::TEXT);
+    painter.text(rect.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, fmt_hz(rec.freq + rate / 2.0), font.clone(), *theme::TEXT);
+    painter.text(rect.left_bottom() + vec2(4.0, -2.0), egui::Align2::LEFT_BOTTOM, fmt_hz(rec.freq - rate / 2.0), font.clone(), *theme::TEXT);
 
     // Time scale.
     let (scale, _) = ui.allocate_exact_size(vec2(width, 16.0), egui::Sense::hover());
@@ -445,7 +445,7 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
     while t <= t1 {
         let x = x_of(t * rate);
         ui.painter().vline(x, scale.top()..=scale.top() + 4.0, Stroke::new(1.0, theme::TEXT_DIM));
-        ui.painter().text(pos2(x, scale.top() + 4.0), egui::Align2::CENTER_TOP, format!("{t:.decimals$} s"), font.clone(), theme::TEXT_DIM);
+        ui.painter().text(pos2(x, scale.top() + 4.0), egui::Align2::CENTER_TOP, format!("{t:.decimals$} s"), font.clone(), *theme::TEXT_DIM);
         t += step;
     }
 
@@ -504,7 +504,7 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
     let iq_range = (tr.range[3].0.min(tr.range[4].0), tr.range[3].1.max(tr.range[4].1));
     strip(ui, "I and Q", n, &[(&i, colour(3)), (&q, colour(4))], iq_range, per, at(&[3, 4]));
     let sliced = |k: usize| if tr.v[si][k] > level { 1.0 } else { 0.0 };
-    strip(ui, "Sliced", n, &[(&sliced, theme::GOOD)], (0.0, 1.0), per, None);
+    strip(ui, "Sliced", n, &[(&sliced, *theme::GOOD)], (0.0, 1.0), per, None);
     ui.horizontal_wrapped(|ui| {
         ui.label("Slice the");
         egui::ComboBox::from_id_salt("iq_slice").selected_text(iq.slice_on.name()).show_ui(ui, |ui| {
@@ -596,7 +596,7 @@ fn strip(ui: &mut egui::Ui, name: &str, n: usize, series: &[(&dyn Fn(usize) -> f
     if let Some(l) = level {
         p.hline(rect.x_range(), y(l), Stroke::new(1.0, theme::WARN.gamma_multiply(0.7)));
     }
-    p.text(rect.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(11.0), theme::TEXT_DIM);
+    p.text(rect.left_top() + vec2(4.0, 2.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(11.0), *theme::TEXT_DIM);
 }
 
 /// The level trigger: arm it on the selected receiver's channel; its captures open in the viewer

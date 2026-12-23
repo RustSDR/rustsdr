@@ -173,6 +173,10 @@ impl Recorder {
         let kind = self.now.as_ref().map(|r| r.kind);
         (kind == Some(Kind::Sound), kind == Some(Kind::Iq))
     }
+
+    pub(crate) fn is_recording(&self) -> bool {
+        self.now.is_some()
+    }
 }
 
 /// Whether `skip` leaves this block of sound out.

@@ -326,7 +326,7 @@ fn burst_table(ui: &mut egui::Ui, t: &Table, fields: &[Field], view: View) {
             for (i, ch) in text.chars().enumerate() {
                 let cols = i * per..(i + 1) * per;
                 let changed = cols.clone().any(|c| t.changes.get(c).copied().unwrap_or(false));
-                let color = if changed { theme::WARN } else if t.sync_col.is_some_and(|s| cols.start >= s && cols.start < t.data_col) { theme::ACCENT } else { theme::TEXT };
+                let color = if changed { *theme::WARN } else if t.sync_col.is_some_and(|s| cols.start >= s && cols.start < t.data_col) { *theme::ACCENT } else { *theme::TEXT };
                 let background = tint(cols.start).unwrap_or(Color32::TRANSPARENT);
                 job.append(&ch.to_string(), 0.0, egui::TextFormat { font_id: font.clone(), color, background, ..Default::default() });
             }

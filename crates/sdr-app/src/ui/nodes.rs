@@ -184,9 +184,9 @@ pub(crate) fn health(rig: &Rig) -> Option<(Color32, String)> {
         tip += ". The power supply dipped since the Pi started.";
     }
     Some(match h.warning() {
-        None => (theme::GOOD, tip),
-        Some(w) if !h.connected => (theme::BAD, w),
-        Some(w) => (theme::WARN, format!("{w}\n{tip}")),
+        None => (*theme::GOOD, tip),
+        Some(w) if !h.connected => (*theme::BAD, w),
+        Some(w) => (*theme::WARN, format!("{w}\n{tip}")),
     })
 }
 

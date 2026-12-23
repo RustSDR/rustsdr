@@ -845,8 +845,8 @@ fn instruments_body(ui: &mut egui::Ui, a: &Aircraft, traffic: &[(f64, f64, bool)
             p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(2.0, col));
         }
         let f = FontId::proportional(10.0);
-        p.text(r.right_top() + Vec2::new(-4.0, 4.0), Align2::RIGHT_TOP, top, f.clone(), theme::TEXT_FAINT);
-        p.text(r.right_bottom() + Vec2::new(-4.0, -4.0), Align2::RIGHT_BOTTOM, bottom, f, theme::TEXT_FAINT);
+        p.text(r.right_top() + Vec2::new(-4.0, 4.0), Align2::RIGHT_TOP, top, f.clone(), *theme::TEXT_FAINT);
+        p.text(r.right_bottom() + Vec2::new(-4.0, -4.0), Align2::RIGHT_BOTTOM, bottom, f, *theme::TEXT_FAINT);
     };
     let or_dash = |v: Option<String>, unit: &str| v.unwrap_or_else(|| format!("— {unit}"));
 
@@ -854,11 +854,11 @@ fn instruments_body(ui: &mut egui::Ui, a: &Aircraft, traffic: &[(f64, f64, bool)
         ui.spacing_mut().item_spacing.x = 14.0;
         let alt = a.altitude_ft;
         column(ui, 90.0, "Altitude", "Barometric altitude", or_dash(alt.map(|v| format!("{v} ft")), "ft"), &|p, r| {
-            tape(p, r, alt.map(|v| v as f32 / 45_000.0), theme::ACCENT, "45 000", "0", false)
+            tape(p, r, alt.map(|v| v as f32 / 45_000.0), *theme::ACCENT, "45 000", "0", false)
         });
         let spd = a.speed_kt;
         column(ui, 90.0, "Ground speed", "Speed over the ground", or_dash(spd.map(|v| format!("{v:.0} kt")), "kt"), &|p, r| {
-            tape(p, r, spd.map(|v| v as f32 / 600.0), theme::GOOD, "600", "0", false)
+            tape(p, r, spd.map(|v| v as f32 / 600.0), *theme::GOOD, "600", "0", false)
         });
         let trk = a.track_deg;
         column(ui, H, "Track", "Direction of travel over the ground", or_dash(trk.map(|v| format!("{v:.0}°")), "°"), &|p, r| {
@@ -872,7 +872,7 @@ fn instruments_body(ui: &mut egui::Ui, a: &Aircraft, traffic: &[(f64, f64, bool)
             }
             for (deg, lbl) in [(0.0, "N"), (90.0, "E"), (180.0, "S"), (270.0, "W")] {
                 let a = (deg as f32 - 90.0).to_radians();
-                p.text(c + Vec2::new(a.cos(), a.sin()) * (rad - 15.0), Align2::CENTER_CENTER, lbl, FontId::proportional(11.0), theme::TEXT_DIM);
+                p.text(c + Vec2::new(a.cos(), a.sin()) * (rad - 15.0), Align2::CENTER_CENTER, lbl, FontId::proportional(11.0), *theme::TEXT_DIM);
             }
             if let Some(t) = trk {
                 let ang = (t as f32 - 90.0).to_radians();
@@ -887,7 +887,7 @@ fn instruments_body(ui: &mut egui::Ui, a: &Aircraft, traffic: &[(f64, f64, bool)
         });
         let vr = a.vrate_fpm;
         column(ui, 90.0, "Climb", "Vertical rate: above the middle line climbing, below it descending", or_dash(vr.map(|v| format!("{v:+} ft/min")), "ft/min"), &|p, r| {
-            tape(p, r, vr.map(|v| 0.5 + (v as f32 / 12_000.0).clamp(-0.5, 0.5)), theme::ACCENT, "+6000", "−6000", true)
+            tape(p, r, vr.map(|v| 0.5 + (v as f32 / 12_000.0).clamp(-0.5, 0.5)), *theme::ACCENT, "+6000", "−6000", true)
         });
         let lat_lon_now = a.lat.zip(a.lon);
         column(ui, H, "Around it (80 NM)", "Plan view: this aircraft in the middle, north up, other aircraft as dots; the line is one minute ahead", match lat_lon_now {
@@ -900,10 +900,10 @@ fn instruments_body(ui: &mut egui::Ui, a: &Aircraft, traffic: &[(f64, f64, bool)
             for ring in [range_nm / 2.0, range_nm] {
                 p.circle_stroke(c, ring * scale, Stroke::new(1.0, theme::BORDER));
             }
-            p.text(c - Vec2::new(0.0, range_nm / 2.0 * scale), Align2::CENTER_BOTTOM, "40", FontId::proportional(9.0), theme::TEXT_FAINT);
-            p.text(r.center_top() + Vec2::new(0.0, 3.0), Align2::CENTER_TOP, "N", FontId::proportional(10.0), theme::TEXT_DIM);
+            p.text(c - Vec2::new(0.0, range_nm / 2.0 * scale), Align2::CENTER_BOTTOM, "40", FontId::proportional(9.0), *theme::TEXT_FAINT);
+            p.text(r.center_top() + Vec2::new(0.0, 3.0), Align2::CENTER_TOP, "N", FontId::proportional(10.0), *theme::TEXT_DIM);
             let Some((lat, lon)) = lat_lon_now else {
-                p.text(c, Align2::CENTER_CENTER, "No position yet", FontId::proportional(12.0), theme::TEXT_DIM);
+                p.text(c, Align2::CENTER_CENTER, "No position yet", FontId::proportional(12.0), *theme::TEXT_DIM);
                 return;
             };
             let coslat = lat.to_radians().cos() as f32;

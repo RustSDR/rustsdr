@@ -212,6 +212,18 @@ impl Store {
         }
     }
 
+    /// Deletes `name` (nothing happens when it is not there).
+    pub(crate) fn remove(&self, name: &str) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(s) = web::local() {
+            _ = s.remove_item(&format!("{}{name}", self.root));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(p) = self.path(name) {
+            _ = std::fs::remove_file(p);
+        }
+    }
+
     /// The names of its files (not those in subfolders), sorted.
     pub(crate) fn list(&self) -> Vec<String> {
         #[cfg(target_arch = "wasm32")]

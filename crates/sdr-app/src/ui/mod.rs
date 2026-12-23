@@ -15,6 +15,8 @@ pub mod decoders;
 pub mod dect;
 pub mod diagnose;
 pub mod drones;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod dxcluster;
 pub mod dvbt;
 pub mod dvscan;
 pub mod errors;
@@ -94,4 +96,5 @@ pub mod transmit;
 pub mod watch;
 pub mod trunk;
 pub mod winctl;
+pub mod window;
 pub mod workbench;

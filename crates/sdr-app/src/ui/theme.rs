@@ -2,19 +2,110 @@
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
 
-pub const BG: Color32 = Color32::from_rgb(11, 14, 19);
-pub const PANEL: Color32 = Color32::from_rgb(19, 24, 32);
-pub const RAISED: Color32 = Color32::from_rgb(28, 35, 47);
-pub const HOVER: Color32 = Color32::from_rgb(38, 47, 62);
-pub const BORDER: Color32 = Color32::from_rgb(44, 54, 70);
-pub const TEXT: Color32 = Color32::from_rgb(222, 229, 238);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(138, 150, 168);
+/// A colour of the current theme: `theme::TEXT` and the rest read the palette of the theme that is
+/// on (`set_theme`), so every view follows a theme switch. Use it where a `Color32` goes (`*TEXT`
+/// or `.into()` where a plain `Color32` is wanted).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Colour(usize);
+
+impl std::ops::Deref for Colour {
+    type Target = Color32;
+    fn deref(&self) -> &Color32 {
+        &PALETTES[THEME.with(std::cell::Cell::get) as usize][self.0]
+    }
+}
+
+impl From<Colour> for Color32 {
+    fn from(c: Colour) -> Self {
+        *c
+    }
+}
+
+pub const BG: Colour = Colour(0);
+pub const PANEL: Colour = Colour(1);
+pub const RAISED: Colour = Colour(2);
+pub const HOVER: Colour = Colour(3);
+pub const BORDER: Colour = Colour(4);
+pub const TEXT: Colour = Colour(5);
+pub const TEXT_DIM: Colour = Colour(6);
 /// Faint text still meets ~4.5:1 contrast on BG.
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(110, 124, 144);
-pub const ACCENT: Color32 = Color32::from_rgb(64, 186, 255);
-pub const GOOD: Color32 = Color32::from_rgb(52, 199, 120);
-pub const WARN: Color32 = Color32::from_rgb(255, 196, 61);
-pub const BAD: Color32 = Color32::from_rgb(255, 92, 92);
+pub const TEXT_FAINT: Colour = Colour(7);
+pub const ACCENT: Colour = Colour(8);
+pub const GOOD: Colour = Colour(9);
+pub const WARN: Colour = Colour(10);
+pub const BAD: Colour = Colour(11);
+/// Text fields and other sunken areas.
+pub const FIELD: Colour = Colour(12);
+/// Behind the error banners.
+pub const ERROR_BG: Colour = Colour(13);
+/// Behind text drawn over the spectrum (the cursor readout).
+pub const SHADE: Colour = Colour(14);
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+/// One row per [`Theme`], in the order of the colour constants above.
+const PALETTES: [[Color32; 15]; 3] = [
+    // Dark.
+    [
+        rgb(11, 14, 19), rgb(19, 24, 32), rgb(28, 35, 47), rgb(38, 47, 62), rgb(44, 54, 70),
+        rgb(222, 229, 238), rgb(138, 150, 168), rgb(110, 124, 144),
+        rgb(64, 186, 255), rgb(52, 199, 120), rgb(255, 196, 61), rgb(255, 92, 92),
+        rgb(7, 9, 13), rgb(58, 24, 28), Color32::from_black_alpha(200),
+    ],
+    // Light.
+    [
+        rgb(246, 247, 249), rgb(233, 236, 240), rgb(255, 255, 255), rgb(219, 225, 233), rgb(192, 200, 212),
+        rgb(22, 27, 34), rgb(74, 84, 99), rgb(96, 106, 121),
+        rgb(0, 104, 180), rgb(18, 128, 66), rgb(160, 100, 0), rgb(198, 36, 36),
+        rgb(255, 255, 255), rgb(252, 224, 224), Color32::from_rgba_premultiplied(235, 235, 235, 235),
+    ],
+    // Night: dim reds only, so the eyes stay used to the dark.
+    [
+        rgb(8, 0, 0), rgb(16, 2, 2), rgb(26, 4, 4), rgb(40, 8, 8), rgb(62, 12, 12),
+        rgb(255, 120, 100), rgb(236, 84, 72), rgb(215, 70, 60),
+        rgb(255, 64, 44), rgb(220, 140, 60), rgb(255, 172, 64), rgb(255, 40, 40),
+        rgb(4, 0, 0), rgb(60, 6, 6), Color32::from_black_alpha(210),
+    ],
+];
+
+/// The look of the whole app (Settings › Window).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    Night,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::Night];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Theme::Dark => "Dark",
+            Theme::Light => "Light",
+            Theme::Night => "Night (red)",
+        }
+    }
+}
+
+thread_local! {
+    // Per thread: tests draw in parallel threads, each with its own theme; the app draws on one.
+    static THEME: std::cell::Cell<Theme> = const { std::cell::Cell::new(Theme::Dark) };
+    static VFO: std::cell::Cell<[Color32; 6]> = const { std::cell::Cell::new(VFO_COLORS) };
+}
+
+/// Switches the theme and restyles every widget.
+pub fn set_theme(ctx: &egui::Context, t: Theme) {
+    THEME.with(|c| c.set(t));
+    apply(ctx);
+}
+
+pub fn current_theme() -> Theme {
+    THEME.with(std::cell::Cell::get)
+}
 
 /// One colour per VFO, cycled.
 /// The first is the accent blue: red is kept for Stop and errors.
@@ -27,22 +118,33 @@ pub const VFO_COLORS: [Color32; 6] = [
     Color32::from_rgb(255, 130, 200),
 ];
 
+/// The colour of receiver `i` (cycled): [`VFO_COLORS`] unless the user changed them.
+pub fn vfo_color(i: usize) -> Color32 {
+    VFO.with(|v| v.get()[i % VFO_COLORS.len()])
+}
+
+pub fn set_vfo_colors(c: [Color32; 6]) {
+    VFO.with(|v| v.set(c));
+}
+
 pub fn apply(ctx: &egui::Context) {
     // Square corners everywhere (house style).
     let r = CornerRadius::ZERO;
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = PANEL;
-    v.window_fill = PANEL;
-    v.extreme_bg_color = Color32::from_rgb(7, 9, 13);
-    v.faint_bg_color = RAISED;
-    v.override_text_color = Some(TEXT);
+    let mut v = if current_theme() == Theme::Light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    v.panel_fill = *PANEL;
+    v.window_fill = *PANEL;
+    v.extreme_bg_color = *FIELD;
+    v.faint_bg_color = *RAISED;
+    v.override_text_color = Some(*TEXT);
     v.window_stroke = Stroke::new(1.0, BORDER);
     v.window_corner_radius = CornerRadius::ZERO;
     v.menu_corner_radius = CornerRadius::ZERO;
     v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.5 };
     v.selection.bg_fill = ACCENT.linear_multiply(0.45);
     v.selection.stroke = Stroke::new(1.0, ACCENT);
-    v.hyperlink_color = ACCENT;
+    v.hyperlink_color = *ACCENT;
+    v.warn_fg_color = *WARN;
+    v.error_fg_color = *BAD;
     for (w, fill) in [
         (&mut v.widgets.noninteractive, PANEL),
         (&mut v.widgets.inactive, RAISED),
@@ -50,15 +152,19 @@ pub fn apply(ctx: &egui::Context) {
         (&mut v.widgets.active, HOVER),
         (&mut v.widgets.open, HOVER),
     ] {
-        w.bg_fill = fill;
-        w.weak_bg_fill = fill;
+        w.bg_fill = *fill;
+        w.weak_bg_fill = *fill;
         w.corner_radius = r;
+        w.fg_stroke.color = *TEXT;
     }
+    v.widgets.noninteractive.fg_stroke.color = *TEXT_DIM;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT.linear_multiply(0.6));
     v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    ctx.set_visuals(v);
+    // Both slots: egui picks one by the system's dark/light setting.
+    ctx.set_visuals_of(egui::Theme::Dark, v.clone());
+    ctx.set_visuals_of(egui::Theme::Light, v);
 
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 7.0);
@@ -172,7 +278,7 @@ pub fn copy_json_with(ui: &mut egui::Ui, v: impl FnOnce() -> serde_json::Value) 
 /// A rounded card frame.
 pub fn card() -> egui::Frame {
     egui::Frame::new()
-        .fill(RAISED)
+        .fill(*RAISED)
         .inner_margin(12)
         .stroke(Stroke::new(1.0, BORDER))
 }

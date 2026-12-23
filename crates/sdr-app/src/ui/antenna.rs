@@ -336,7 +336,7 @@ fn drawing(ui: &mut egui::Ui, a: &Antenna, d: &Design) {
     let font = egui::FontId::proportional(13.0);
     let cm = |m: f64| format!("{:.1} cm", m * 100.0);
     let label = |at: egui::Pos2, t: String| {
-        p.text(at, egui::Align2::CENTER_CENTER, t, font.clone(), theme::TEXT);
+        p.text(at, egui::Align2::CENTER_CENTER, t, font.clone(), *theme::TEXT);
     };
     let feed = match a.kind {
         Kind::GroundPlane => pos2(r.center().x, r.top() + 150.0),
@@ -383,11 +383,11 @@ fn drawing(ui: &mut egui::Ui, a: &Antenna, d: &Design) {
             p.line_segment([pos2(lx, base), pos2(sx, base)], wire);
             p.line_segment([pos2(lx, feed.y), pos2(sx, feed.y)], Stroke::new(1.5, theme::WARN));
             p.line_segment([pos2(lx - 22.0, base - 180.0), pos2(lx - 22.0, base - 60.0)], dim);
-            p.text(pos2(lx - 30.0, base - 120.0), egui::Align2::RIGHT_CENTER, format!("radiator {}", cm(2.0 * d.element)), font.clone(), theme::TEXT);
-            p.text(pos2(lx - 30.0, base - 30.0), egui::Align2::RIGHT_CENTER, format!("long element {}", cm(3.0 * d.element)), font.clone(), theme::TEXT);
+            p.text(pos2(lx - 30.0, base - 120.0), egui::Align2::RIGHT_CENTER, format!("radiator {}", cm(2.0 * d.element)), font.clone(), *theme::TEXT);
+            p.text(pos2(lx - 30.0, base - 30.0), egui::Align2::RIGHT_CENTER, format!("long element {}", cm(3.0 * d.element)), font.clone(), *theme::TEXT);
             p.line_segment([pos2(sx + 22.0, base - 60.0), pos2(sx + 22.0, base)], dim);
-            p.text(pos2(sx + 30.0, base - 40.0), egui::Align2::LEFT_CENTER, format!("stub {}, {} apart", cm(d.stub), cm(d.gap)), font.clone(), theme::TEXT);
-            p.text(pos2(sx + 30.0, base - 20.0), egui::Align2::LEFT_CENTER, format!("feed {} above the short", cm(d.tap)), egui::FontId::proportional(11.0), theme::TEXT_DIM);
+            p.text(pos2(sx + 30.0, base - 40.0), egui::Align2::LEFT_CENTER, format!("stub {}, {} apart", cm(d.stub), cm(d.gap)), font.clone(), *theme::TEXT);
+            p.text(pos2(sx + 30.0, base - 20.0), egui::Align2::LEFT_CENTER, format!("feed {} above the short", cm(d.tap)), egui::FontId::proportional(11.0), *theme::TEXT_DIM);
         }
     }
     // Feed: coax down to the choke.
@@ -401,11 +401,11 @@ fn drawing(ui: &mut egui::Ui, a: &Antenna, d: &Design) {
     let chk = egui::Rect::from_center_size(choke_top + vec2(0.0, 18.0), vec2(34.0, 36.0));
     p.rect_stroke(chk, 4.0, Stroke::new(2.0, theme::WARN), egui::StrokeKind::Middle);
     let what = if d.centre_mhz >= 300.0 { "sleeve".to_string() } else if d.centre_mhz >= 30.0 { "ferrite beads".to_string() } else { format!("{} turns", d.choke.turns) };
-    p.text(chk.right_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, format!("choke: {what}"), font.clone(), theme::WARN);
+    p.text(chk.right_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, format!("choke: {what}"), font.clone(), *theme::WARN);
     if a.kind != Kind::JPole {
-        p.text(feed + vec2(-10.0, -6.0), egui::Align2::RIGHT_BOTTOM, "feedpoint", egui::FontId::proportional(11.0), theme::TEXT_DIM);
+        p.text(feed + vec2(-10.0, -6.0), egui::Align2::RIGHT_BOTTOM, "feedpoint", egui::FontId::proportional(11.0), *theme::TEXT_DIM);
     }
-    p.text(pos2(feed.x - 10.0, r.bottom() - 8.0), egui::Align2::RIGHT_BOTTOM, format!("{} to the radio", COAX[a.coax].0), egui::FontId::proportional(11.0), theme::TEXT_DIM);
+    p.text(pos2(feed.x - 10.0, r.bottom() - 8.0), egui::Align2::RIGHT_BOTTOM, format!("{} to the radio", COAX[a.coax].0), egui::FontId::proportional(11.0), *theme::TEXT_DIM);
 }
 
 impl App {

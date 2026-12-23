@@ -187,10 +187,10 @@ impl App {
                     p.vline(x + 0.5, rect.y_range(), egui::Stroke::new(1.0, Color32::WHITE));
                     x += 2.0;
                 }
-                let g = p.layout_no_wrap("Screen test: stripes on for 2 s, off for 2 s · Esc stops".into(), egui::FontId::proportional(22.0), theme::WARN);
+                let g = p.layout_no_wrap("Screen test: stripes on for 2 s, off for 2 s · Esc stops".into(), egui::FontId::proportional(22.0), *theme::WARN);
                 let r = egui::Rect::from_center_size(rect.center(), g.size() + egui::vec2(32.0, 20.0));
                 p.rect_filled(r, 6.0, Color32::from_black_alpha(230));
-                p.galley(r.min + egui::vec2(16.0, 10.0), g, theme::WARN);
+                p.galley(r.min + egui::vec2(16.0, 10.0), g, *theme::WARN);
             });
         }
         ctx.request_repaint();

@@ -318,28 +318,7 @@ impl App {
                 here.push((x, r.freq_hz.round() as u64, &r.callsign));
             }
         }
-        here.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(b.2)));
-        const ROWS: usize = 3;
-        let font = egui::FontId::proportional(10.5);
-        let row_h = 13.0;
-        let mut row_end = [f32::NEG_INFINITY; ROWS];
-        let mut k = 0;
-        while k < here.len() {
-            let (x, hz, call) = here[k];
-            let same = here[k..].iter().take_while(|h| h.1 == hz).count();
-            k += same;
-            let text = if same > 1 { format!("{call} +{}", same - 1) } else { call.to_string() };
-            let g = painter.layout_no_wrap(text, font.clone(), theme::WARN);
-            let Some(row) = row_end.iter().position(|&end| x + 3.0 > end + 4.0) else {
-                painter.vline(x, wf.top()..=wf.top() + 6.0, egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.6)));
-                continue;
-            };
-            let at = egui::Pos2::new(x + 3.0, wf.top() + 1.0 + row as f32 * row_h);
-            row_end[row] = at.x + g.size().x;
-            painter.vline(x, wf.top()..=at.y + row_h - 2.0, egui::Stroke::new(1.0, theme::WARN));
-            painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(1.0), 2.0, theme::BG.gamma_multiply(0.8));
-            painter.galley(at, g, theme::WARN);
-        }
+        super::spectrum::freq_tags(painter, wf.top(), here, *theme::WARN);
     }
 }
 

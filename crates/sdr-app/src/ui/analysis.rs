@@ -663,7 +663,7 @@ impl App {
                         egui::Align2::RIGHT_TOP,
                         format!("±{}", fmt_hz(num("spectrum_span_hz").unwrap_or(0.0) / 2.0)),
                         egui::FontId::proportional(10.0),
-                        theme::TEXT_DIM,
+                        *theme::TEXT_DIM,
                     );
                 }
 

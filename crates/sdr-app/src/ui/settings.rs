@@ -10,6 +10,7 @@ pub(crate) enum SettingsTab {
     #[default]
     Tuning,
     Display,
+    Window,
     Sound,
     Ai,
     #[cfg(not(target_arch = "wasm32"))]
@@ -219,6 +220,11 @@ impl App {
                         "Spectrum resolution, zoom and waterfall brightness",
                     ),
                     (
+                        SettingsTab::Window,
+                        "🎨  Window",
+                        "Theme, size of everything, receiver colours, keys, named configurations and the layout",
+                    ),
+                    (
                         SettingsTab::Sound,
                         "🎧  Sound",
                         "Which speakers or headphones play the sound",
@@ -291,6 +297,7 @@ impl App {
                 match self.settings_tab {
                     SettingsTab::Tuning => self.tuning_settings(ui),
                     SettingsTab::Display => self.display_settings(ui),
+                    SettingsTab::Window => self.window_settings(ui),
                     SettingsTab::Sound => self.sound_settings(ui),
                     SettingsTab::Ai => self.ai_settings(ui),
                     #[cfg(not(target_arch = "wasm32"))]

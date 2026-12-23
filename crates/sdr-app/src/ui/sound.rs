@@ -476,7 +476,7 @@ pub(crate) fn mpx_view(ui: &mut egui::Ui, h: &Heard) {
             egui::Align2::LEFT_TOP,
             txt,
             egui::FontId::proportional(9.0),
-            theme::TEXT_FAINT,
+            *theme::TEXT_FAINT,
         );
     }
     let pts: Vec<egui::Pos2> = db
@@ -501,7 +501,7 @@ pub(crate) fn mpx_view(ui: &mut egui::Ui, h: &Heard) {
         egui::Align2::CENTER_BOTTOM,
         format!("{:.0} kHz", mark / 1000.0),
         egui::FontId::proportional(10.0),
-        theme::WARN,
+        *theme::WARN,
     );
     resp.on_hover_text(
         "The FM multiplex baseband in kHz: 19 pilot, 38 stereo, 57 RDS, 67/92 SCA. The yellow line is the subcarrier being demodulated.",

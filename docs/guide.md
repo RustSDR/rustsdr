@@ -102,6 +102,19 @@ receive profiles (settings saved under a name), and *Show the sound*: the audio'
 waterfall and scope with its level, strongest tone and SINAD. Each receiver can be switched off in
 the Receivers tab. Settings › Tuning › *No limits* lets any frequency through to the radio.
 
+Pointing at the spectrum shows the frequency, the level, how far it is above the noise (SNR) and how
+far from the selected receiver. *N dropped frames* in the status bar means the screen fell behind the
+radio and some waterfall lines are missing. On the desktop, Settings › Network › *DX cluster* connects
+to a telnet DX cluster you type in (host:port and your callsign; none is built in) and draws its spots
+in view along the top of the spectrum.
+
+Settings › Window has a light and a night (red) theme next to the dark one, a scale for everything on
+screen, the receiver colours, the mouse wheel tuning instead of zooming, and every key (gqrx's by
+default: F11 full screen, F type a frequency, Z zero offset, R record, Delete clear the waterfall, A/N/W/S
+and Shift+S/Shift+C for the modes; click one to change it). Named configurations keep all settings
+under a name to switch between set-ups. Panel sizes are kept, and the side panel's tabs can be dragged
+into another order. *Check for a newer version* asks GitHub once, on the click.
+
 ### Calibration in the app
 
 📡 Radio → Correction → *Calibrate…* measures the clock error against a

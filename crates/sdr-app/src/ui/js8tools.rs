@@ -170,7 +170,7 @@ impl App {
             let r = egui::Rect::from_x_y_ranges(x0..=x1.max(x0 + 1.0), wf.y_range());
             painter.rect_filled(r, 0.0, theme::ACCENT.gamma_multiply(0.12));
             painter.vline(x0, wf.y_range(), egui::Stroke::new(1.0, theme::ACCENT));
-            painter.text(egui::pos2(x0 + 2.0, wf.top() + 2.0), egui::Align2::LEFT_TOP, "TX", egui::FontId::proportional(10.5), theme::ACCENT);
+            painter.text(egui::pos2(x0 + 2.0, wf.top() + 2.0), egui::Align2::LEFT_TOP, "TX", egui::FontId::proportional(10.5), *theme::ACCENT);
         }
         let now = super::decoders::unix_now();
         let Some(heard) = self.js8.activity.get(&((dial / 1e3).round() as u64)) else { return };
@@ -178,7 +178,7 @@ impl App {
             let x = at(h.offset_hz);
             if (wf.left()..=wf.right()).contains(&x) {
                 let y = wf.top() + 16.0 + (i % 3) as f32 * 13.0;
-                painter.text(egui::pos2(x + 2.0, y), egui::Align2::LEFT_TOP, call, egui::FontId::proportional(10.5), theme::GOOD);
+                painter.text(egui::pos2(x + 2.0, y), egui::Align2::LEFT_TOP, call, egui::FontId::proportional(10.5), *theme::GOOD);
             }
         }
     }

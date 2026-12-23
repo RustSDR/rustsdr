@@ -141,6 +141,9 @@ pub(crate) struct Rig {
     pub(crate) memories: Vec<((f64, f64), Vec<f32>)>,
     /// Spectrum and waterfall frozen (sound keeps playing).
     pub(crate) paused: bool,
+    /// Frames the screen missed: (the engine's count of dropped spectra seen so far, all
+    /// dropped frames, when the last was dropped).
+    pub(crate) frames_lost: (usize, usize, f64),
     pub(crate) waterfall: crate::ui::spectrum::Waterfall,
     pub(crate) view: View,
     pub(crate) drag: Drag,
@@ -237,6 +240,7 @@ impl Rig {
             phosphor: Default::default(),
             memories: Vec::new(),
             paused: false,
+            frames_lost: (0, 0, 0.0),
             waterfall: Default::default(),
             view: View {
                 center: 0.0,
@@ -291,6 +295,7 @@ pub struct App {
     pub(crate) audio_output: Option<String>,
     /// Remembered between runs; see [`Prefs`].
     pub(crate) prefs: Prefs,
+    pub(crate) win: crate::ui::window::WindowState,
     pub(crate) confirm_reset: bool,
     /// What was last written to disk, to save only on change.
     saved_prefs: String,
@@ -388,6 +393,9 @@ pub struct App {
     pub(crate) nmea: crate::ui::nmea::NmeaOut,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mqtt: crate::ui::mqtt::Mqtt,
+    /// The DX cluster connection and its spots, while connected.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) dx: Option<crate::ui::dxcluster::DxCluster>,
     /// Why the last decode could not be written to the daily log.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) decode_log_error: Option<String>,
@@ -517,6 +525,7 @@ impl App {
             disclaimer: config_dir().filter(|_| opts.audio).and_then(|d| crate::ui::disclaimer::pending(d.join("disclaimer.log"))),
             audio_output: prefs.audio_output.clone(),
             prefs,
+            win: Default::default(),
             confirm_reset: false,
             saved_prefs: String::new(),
             errors: Vec::new(),
@@ -600,6 +609,8 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             mqtt: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            dx: None,
+            #[cfg(not(target_arch = "wasm32"))]
             decode_log_error: None,
             #[cfg(not(target_arch = "wasm32"))]
             mcp: None,
@@ -625,6 +636,7 @@ impl App {
             app.error(e);
         }
         app.init_nodes();
+        app.apply_window();
         #[cfg(not(target_arch = "wasm32"))]
         app.apply_network();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1605,43 +1617,20 @@ impl App {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        // A focused widget (text field, slider, button) owns the keys.
-        if ctx.egui_wants_keyboard_input() || ctx.memory(|m| m.focused().is_some()) {
+        // A focused widget (text field, slider, button) owns the keys, and so does Settings › Window
+        // while it waits for a new key.
+        if ctx.egui_wants_keyboard_input() || ctx.memory(|m| m.focused().is_some()) || self.win.capture.is_some() {
             return;
         }
-        let (space, left, right, up, down, help, mute, esc, chans, pause) = ctx.input(|i| {
-            use egui::Key;
-            (
-                // Space+drag pans the view, so a tap acts on release (when no pan happened).
-                i.key_released(Key::Space),
-                i.key_pressed(Key::ArrowLeft),
-                i.key_pressed(Key::ArrowRight),
-                i.key_pressed(Key::ArrowUp)
-                    || i.key_pressed(Key::Plus)
-                    || i.key_pressed(Key::Equals),
-                i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::Minus),
-                i.key_pressed(Key::Questionmark) || i.key_pressed(Key::F1),
-                i.key_pressed(Key::M),
-                i.key_pressed(Key::Escape),
-                i.key_pressed(Key::C),
-                i.key_pressed(Key::P),
-            )
-        });
+        let key = |a| self.key_hit(ctx, a);
+        let (space, left, right, up, down, help, mute, esc, chans, pause) =
+            (key("run"), key("tune_down"), key("tune_up"), key("zoom_in"), key("zoom_out"), key("help"), key("mute"), key("close"), key("channels"), key("pause"));
+        self.window_keys(ctx);
         if self.rig.device.is_some() && space && !std::mem::take(&mut self.rig.space_panned) {
             self.set_running(!self.rig.running);
         }
-        if let Some(off) = self
-            .selected_channel()
-            .map(|c| c.offset_hz)
-            .filter(|_| (left || right) && !crate::ui::freq::digit_selected(ctx))
-        {
-            let f = self.rig.center_hz + off;
-            let snapped = (f / self.rig.step_hz).round() * self.rig.step_hz;
-            self.tune_to(if right {
-                snapped + self.rig.step_hz
-            } else {
-                snapped - self.rig.step_hz
-            });
+        if (left || right) && !crate::ui::freq::digit_selected(ctx) {
+            self.tune_steps(if right { 1.0 } else { -1.0 });
         }
         if (up || down) && !crate::ui::freq::digit_selected(ctx) {
             self.zoom(if up { 0.5 } else { 2.0 }, None);
@@ -1664,6 +1653,14 @@ impl App {
         }
         if pause && self.rig.device.is_some() {
             self.rig.paused = !self.rig.paused;
+        }
+    }
+
+    /// Moves the selected receiver `n` tuning steps from the nearest step.
+    pub(crate) fn tune_steps(&mut self, n: f64) {
+        if let Some(off) = self.selected_channel().map(|c| c.offset_hz) {
+            let snapped = ((self.rig.center_hz + off) / self.rig.step_hz).round() * self.rig.step_hz;
+            self.tune_to(snapped + n * self.rig.step_hz);
         }
     }
 
@@ -1816,7 +1813,7 @@ impl App {
                 return;
             }
             // Frequency of the VFO you are listening to.
-            let (hz, color) = self.selected_channel().map(|c| (self.rig.center_hz + c.offset_hz, theme::TEXT)).unwrap_or((self.rig.center_hz, theme::TEXT_DIM));
+            let (hz, color) = self.selected_channel().map(|c| (self.rig.center_hz + c.offset_hz, *theme::TEXT)).unwrap_or((self.rig.center_hz, *theme::TEXT_DIM));
             let freq_resp = ui.scope(|ui| frequency_display(ui, hz, color, self.rig.selected.is_some()));
             if let Some(new) = freq_resp.inner {
                 self.tune_to(new);
@@ -1980,7 +1977,7 @@ impl App {
             egui::Align2::LEFT_BOTTOM,
             status,
             egui::FontId::proportional(11.0),
-            theme::TEXT_DIM,
+            *theme::TEXT_DIM,
         );
         if let Some(pos) = resp
             .interact_pointer_pos()
@@ -2049,12 +2046,12 @@ impl App {
                 let btn = egui::Button::new(RichText::new(label).strong().color(if selected {
                     Color32::WHITE
                 } else {
-                    theme::TEXT
+                    *theme::TEXT
                 }))
                 .fill(if selected {
                     color.linear_multiply(0.55)
                 } else {
-                    theme::RAISED
+                    *theme::RAISED
                 })
                 .min_size(Vec2::new(56.0, 30.0));
                 let tip = format!("{desc}.\nSwitches the selected receiver to {label} and picks a typical filter width and tuning step for it.");
@@ -2322,7 +2319,7 @@ impl App {
         for c in &self.rig.channels {
             let sel = self.rig.selected == Some(c.id);
             let frame = egui::Frame::new()
-                .fill(if sel { theme::HOVER } else { theme::RAISED })
+                .fill(if sel { *theme::HOVER } else { *theme::RAISED })
                 .inner_margin(egui::Margin::symmetric(8, 6))
                 .stroke(if sel {
                     Stroke::new(1.0, c.color)
@@ -2546,17 +2543,17 @@ impl App {
                                 ui.set_min_size(Vec2::new(ui.available_width(), row_h - 4.0));
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
-                                        ui.label(RichText::new(&preset.name).strong().color(dim(theme::TEXT)));
+                                        ui.label(RichText::new(&preset.name).strong().color(dim(*theme::TEXT)));
                                         let note = if preset.note.is_empty() { preset.group.to_string() } else { format!("{} · {}", preset.group, preset.note) };
-                                        ui.label(RichText::new(note).small().color(dim(theme::TEXT_DIM)));
+                                        ui.label(RichText::new(note).small().color(dim(*theme::TEXT_DIM)));
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(RichText::new(label).small().strong().color(dim(theme::ACCENT)));
+                                        ui.label(RichText::new(label).small().strong().color(dim(*theme::ACCENT)));
                                         let f = match preset.range {
                                             Some((to, step)) => format!("{} – {} / {}", fmt_hz(preset.hz), fmt_hz(to), fmt_hz(step)),
                                             None => fmt_hz(preset.hz),
                                         };
-                                        ui.label(RichText::new(f).monospace().color(dim(theme::TEXT)));
+                                        ui.label(RichText::new(f).monospace().color(dim(*theme::TEXT)));
                                     });
                                 });
                             })
@@ -2669,7 +2666,7 @@ impl App {
                         if self.decoder_tab == Some(c.id) {
                             c.color
                         } else {
-                            theme::TEXT_DIM
+                            *theme::TEXT_DIM
                         },
                     );
                 if ui
@@ -2970,6 +2967,11 @@ impl App {
                     );
                     ui.label(RichText::new(txt).size(11.5).color(theme::TEXT_DIM)).on_hover_text("Centre: the frequency the hardware is tuned to (middle of the band).\nMS/s: sample rate, which sets the view width.\nPer bin: the finest detail the spectrum shows (Settings › Display › Resolution).\nZoom: how far in you are; double-click the spectrum to zoom out fully.");
                 }
+                let (_, lost, at) = self.rig.frames_lost;
+                if lost > 0 && self.now - at < 10.0 {
+                    ui.label(RichText::new(format!("{lost} dropped frames")).size(11.5).color(theme::WARN)).on_hover_text("The screen fell behind the radio (a busy computer, or the window was hidden), so some spectrum lines are missing from the waterfall. On the desktop the sound is not affected. A lower resolution (Settings › Display) or fewer open tools help. This goes away 10 s after the last one.");
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                }
                 if self.rig.device.is_some() && self.rig.rate > 0.0 {
                     self.record_button(ui);
                 }
@@ -3007,7 +3009,7 @@ impl App {
                 let font = egui::FontId::proportional(11.5);
                 for (key, what, tip) in hints {
                     // Roughly how wide this hint is; drop the rest when it would not fit.
-                    let w = ui.fonts_mut(|f| f.layout_no_wrap(format!(" {key}  {what}"), font.clone(), theme::TEXT).size().x) + 22.0;
+                    let w = ui.fonts_mut(|f| f.layout_no_wrap(format!(" {key}  {what}"), font.clone(), *theme::TEXT).size().x) + 22.0;
                     if w > ui.available_width() {
                         break;
                     }
@@ -3478,22 +3480,38 @@ impl App {
         ];
         let gap = 4.0;
         let w = ((ui.available_width() - gap * 3.0) / 4.0).max(40.0);
+        let order = self.prefs.window.side_order(tabs.len());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for (tab, icon, name, full, tip) in tabs {
+            for &i in &order {
+                let (tab, icon, name, full, tip) = tabs[i];
                 let on = self.side_tab == tab;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), egui::Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), egui::Sense::click_and_drag());
+                // Drag a tab onto another to swap them (Settings › Window resets the order).
+                if resp.drag_started() {
+                    egui::DragAndDrop::set_payload(ui.ctx(), i);
+                }
+                if let Some(from) = resp.dnd_release_payload::<usize>() {
+                    let mut o = order.clone();
+                    if let (Some(a), Some(b)) = (o.iter().position(|&x| x == *from), o.iter().position(|&x| x == i)) {
+                        o.swap(a, b);
+                    }
+                    self.prefs.window.side_order = o;
+                }
+                if resp.dnd_hover_payload::<usize>().is_some() {
+                    ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+                }
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, full));
                 let fill = if on {
                     ui.visuals().selection.bg_fill
                 } else if resp.hovered() {
-                    theme::HOVER
+                    *theme::HOVER
                 } else {
                     egui::Color32::TRANSPARENT
                 };
                 let p = ui.painter_at(rect);
                 p.rect_filled(rect, 0.0, fill);
-                let col = if on || resp.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+                let col = if on || resp.hovered() { *theme::TEXT } else { *theme::TEXT_DIM };
                 p.text(rect.center_top() + Vec2::new(0.0, 6.0), egui::Align2::CENTER_TOP, icon, egui::FontId::proportional(16.0), col);
                 p.text(rect.center_bottom() - Vec2::new(0.0, 5.0), egui::Align2::CENTER_BOTTOM, name, egui::FontId::proportional(11.5), col);
                 if resp.on_hover_text(tip).clicked() {
@@ -3552,7 +3570,7 @@ impl App {
                 let color = theme::VFO_COLORS[i % theme::VFO_COLORS.len()];
                 let sel = i == self.active;
                 let frame = egui::Frame::new()
-                    .fill(if sel { theme::HOVER } else { theme::RAISED })
+                    .fill(if sel { *theme::HOVER } else { *theme::RAISED })
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .stroke(if sel { Stroke::new(1.0, color) } else { Stroke::NONE });
                 // Sense on the scope (registered before its contents) so the 🗑 button inside stays clickable.
@@ -3577,7 +3595,7 @@ impl App {
                                         ui.painter().circle_filled(dot.center(), 4.0, col);
                                         resp.on_hover_text(tip);
                                     }
-                                    ui.label(RichText::new(if playing { "🔊" } else { "🔇" }).color(if playing { color } else { theme::TEXT_DIM }));
+                                    ui.label(RichText::new(if playing { "🔊" } else { "🔇" }).color(if playing { color } else { *theme::TEXT_DIM }));
                                     ui.add(egui::Label::new(RichText::new(rig.title()).color(if sel { theme::TEXT } else { theme::TEXT_DIM })).truncate());
                                 });
                             });
@@ -3609,7 +3627,7 @@ impl App {
     fn help_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_help;
         egui::Window::new("How RustSDR works").open(&mut open).collapsible(false).resizable(false).default_width(540.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-            ui.label(RichText::new("Settings are saved automatically; change or reset them under ☰ › Settings.").color(theme::TEXT_DIM));
+            ui.label(RichText::new("Settings are saved automatically; change or reset them under ☰ › Settings. Every key below can be changed in Settings › Window.").color(theme::TEXT_DIM));
             ui.separator();
             ui.label(RichText::new("The screen").strong());
             ui.label("The top half is the spectrum: signal strength (up) across frequency (left to right). The bottom half is the waterfall: the same picture scrolling down over time, so you can spot signals that come and go.");
@@ -3665,7 +3683,7 @@ impl App {
             .show(ctx, |ui| {
                 for t in &self.toasts {
                     egui::Frame::new()
-                        .fill(theme::RAISED)
+                        .fill(*theme::RAISED)
                         .stroke(Stroke::new(
                             1.0,
                             if t.error { theme::BAD } else { theme::BORDER },
@@ -3779,6 +3797,9 @@ pub(crate) struct Prefs {
     /// Decoded devices to Home Assistant over MQTT.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mqtt: crate::ui::mqtt::MqttPrefs,
+    /// The DX cluster's address and the callsign to log in with.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) dx: crate::ui::dxcluster::DxPrefs,
     /// The Packet BBS gateway (its arm switch is not saved).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) packet: crate::ui::packet_bbs::PacketPrefs,
@@ -3822,6 +3843,8 @@ pub(crate) struct Prefs {
     pub(crate) no_limits: bool,
     /// Receive profiles: named receiver settings (mode, filter, noise tools…) to apply in one go.
     pub(crate) profiles: std::collections::BTreeMap<String, RadioSettings>,
+    /// Theme, scale, keys and layout (Settings › Window).
+    pub(crate) window: crate::ui::window::WindowPrefs,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -3885,8 +3908,16 @@ impl App {
     fn reset_settings(&mut self) {
         // The directory is the user's own data, not a setting.
         let talkgroups = std::mem::take(&mut self.prefs.talkgroups);
-        self.prefs = Prefs { talkgroups, ..Default::default() };
-        self.set_audio_output(None);
+        self.replace_prefs(Prefs { talkgroups, ..Default::default() });
+        self.toast("Settings reset to defaults", false);
+    }
+
+    /// Uses `p` as every setting from now on (a reset, or a named configuration) and reopens the
+    /// current source with it.
+    pub(crate) fn replace_prefs(&mut self, p: Prefs) {
+        self.prefs = p;
+        self.set_audio_output(self.prefs.audio_output.clone());
+        self.apply_window();
         #[cfg(not(target_arch = "wasm32"))]
         self.apply_network();
         self.rig.fft_size = 4096;
@@ -3900,7 +3931,6 @@ impl App {
             self.open_device(&d.driver, d.id);
         }
         self.saved_prefs.clear();
-        self.toast("Settings reset to defaults", false);
     }
 
     fn reset_dialog(&mut self, ctx: &egui::Context) {
@@ -3939,6 +3969,8 @@ impl App {
             return;
         }
         self.prefs.audio_output = self.audio_output.clone();
+        // Cmd/Ctrl with + and − change the scale too.
+        self.prefs.window.scale = self.ctx.zoom_factor();
         self.prefs.monitor = Some(self.rig.sweep.mon.clone());
         self.prefs.remember(&self.rig);
         for rig in self.rigs.iter().flatten() {
@@ -3970,6 +4002,14 @@ impl eframe::App for App {
         for ev in self.rig.engine.poll(dt) {
             self.apply(ev);
         }
+        // Spectra the engine left out while the screen was behind, and frames that came late.
+        let (seen, n, at) = &mut self.rig.frames_lost;
+        let dropped = self.rig.engine.dropped_spectra();
+        let late = usize::from(self.rig.running && dt > 0.25);
+        if dropped > *seen || late > 0 {
+            (*n, *at) = (*n + dropped.saturating_sub(*seen) + late, now);
+            *seen = dropped;
+        }
         self.trunk_tick();
         for e in sdr_catalog::take_errors() {
             self.error(e);
@@ -3985,6 +4025,8 @@ impl eframe::App for App {
         self.drones_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.mqtt_poll();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.dx_poll();
         self.handle_files(&ctx);
         self.menu_shortcuts(&ctx);
         self.keyboard(&ctx);
@@ -3997,7 +4039,7 @@ impl eframe::App for App {
             egui::Panel::top("errors")
                 .frame(
                     egui::Frame::new()
-                        .fill(egui::Color32::from_rgb(58, 24, 28))
+                        .fill(*theme::ERROR_BG)
                         .stroke(egui::Stroke::new(1.0, theme::BAD))
                         .inner_margin(egui::Margin::symmetric(12, 4)),
                 )
@@ -4007,7 +4049,7 @@ impl eframe::App for App {
             .exact_size(58.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::PANEL)
+                    .fill(*theme::PANEL)
                     .inner_margin(egui::Margin::symmetric(10, 0)),
             )
             .show(ui, |ui| self.top_bar(ui));
@@ -4015,24 +4057,25 @@ impl eframe::App for App {
             .exact_size(28.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BG)
+                    .fill(*theme::BG)
                     .inner_margin(egui::Margin::symmetric(12, 0)),
             )
             .show(ui, |ui| self.status_bar(ui));
         if self.rigs.len() > 1 || self.rig.device.is_some() {
-            egui::Panel::left("rail")
-                .default_size(132.0)
+            let r = egui::Panel::left("rail")
+                .default_size(self.prefs.window.panel("rail", 132.0))
                 .size_range(120.0..=260.0)
                 .resizable(true)
-                .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(8, 0)))
+                .frame(egui::Frame::new().fill(*theme::BG).inner_margin(egui::Margin::symmetric(8, 0)))
                 .show(ui, |ui| self.rail(ui));
+            self.keep_panel("rail", r.response.rect.width());
         }
         if (self.rigs.len() > 1 || self.rig.device.is_some()) && !self.side_hidden {
-            egui::Panel::left("side")
-                .default_size(300.0)
+            let r = egui::Panel::left("side")
+                .default_size(self.prefs.window.panel("side", 300.0))
                 .min_size(250.0)
                 .resizable(true)
-                .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(14))
+                .frame(egui::Frame::new().fill(*theme::PANEL).inner_margin(14))
                 .show(ui, |ui| {
                     self.radio_tabs(ui);
                     // The decoder search stays at the top while the catalogue scrolls.
@@ -4045,6 +4088,7 @@ impl eframe::App for App {
                     }
                     egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
                 });
+            self.keep_panel("side", r.response.rect.width());
         }
         if self.rig.device.is_some()
             && self.show_decoder
@@ -4054,19 +4098,20 @@ impl eframe::App for App {
                 .iter()
                 .any(|c| c.settings.mode == Mode::Cw)
         {
-            egui::Panel::bottom("decoder")
-                .default_size(170.0)
+            let r = egui::Panel::bottom("decoder")
+                .default_size(self.prefs.window.panel("decoder", 170.0))
                 .min_size(90.0)
                 .resizable(true)
                 .frame(
                     egui::Frame::new()
-                        .fill(theme::PANEL)
+                        .fill(*theme::PANEL)
                         .inner_margin(egui::Margin::symmetric(12, 8)),
                 )
                 .show(ui, |ui| self.decoder_panel(ui));
+            self.keep_panel("decoder", r.response.rect.height());
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BG))
+            .frame(egui::Frame::new().fill(*theme::BG))
             .show(ui, |ui| {
                 self.tabs.rect = None;
                 if self.rig.device.is_some() || !self.tabs.list.is_empty() {
@@ -4108,7 +4153,7 @@ impl eframe::App for App {
                         // A spectrum + waterfall strip stays above every tab; drag its lower edge to resize it.
                         let id = egui::Id::unique("strip-height");
                         let max = (full.height() - 120.0).max(60.0);
-                        let saved = ui.ctx().data_mut(|d| d.get_persisted::<f32>(id));
+                        let saved = ui.ctx().data_mut(|d| d.get_persisted::<f32>(id)).or(self.prefs.window.panels.get("strip").copied());
                         let h = saved.unwrap_or((full.height() * 0.25).clamp(90.0, 200.0)).clamp(60.0, max);
                         let strip = egui::Rect::from_min_size(full.min, Vec2::new(full.width(), h));
                         ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| self.spectrum_view(ui));
@@ -4117,6 +4162,7 @@ impl eframe::App for App {
                         if r.dragged() {
                             let nh = (h + r.drag_delta().y).clamp(60.0, max);
                             ui.ctx().data_mut(|d| d.insert_persisted(id, nh));
+                            self.keep_panel("strip", nh);
                         }
                         if r.hovered() || r.dragged() {
                             ui.painter().hline(grip.x_range(), grip.center().y, egui::Stroke::new(2.0, theme::ACCENT));

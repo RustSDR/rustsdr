@@ -195,7 +195,7 @@ fn sat_table(ui: &mut egui::Ui, svs: &[Value]) {
             let a = (ang as f32 - 90.0).to_radians();
             let end = c + Vec2::new(a.cos(), a.sin()) * r;
             p.line_segment([c, end], grid);
-            p.text(c + Vec2::new(a.cos(), a.sin()) * (r + 8.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), theme::TEXT_DIM);
+            p.text(c + Vec2::new(a.cos(), a.sin()) * (r + 8.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), *theme::TEXT_DIM);
         }
         let mut plotted = 0;
         for sv in svs {
@@ -211,11 +211,11 @@ fn sat_table(ui: &mut egui::Ui, svs: &[Value]) {
             let col = sys_color(sv["sys"].as_str().unwrap_or(""));
             p.circle_filled(pos, 5.0, col);
             let label = sv_tag(sv);
-            p.text(pos + Vec2::new(0.0, -9.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(9.0), theme::TEXT);
+            p.text(pos + Vec2::new(0.0, -9.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(9.0), *theme::TEXT);
             plotted += 1;
         }
         if plotted == 0 {
-            p.text(c, egui::Align2::CENTER_CENTER, "no fix yet", egui::FontId::proportional(11.0), theme::TEXT_DIM);
+            p.text(c, egui::Align2::CENTER_CENTER, "no fix yet", egui::FontId::proportional(11.0), *theme::TEXT_DIM);
         }
     }
 

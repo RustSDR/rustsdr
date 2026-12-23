@@ -251,7 +251,7 @@ pub fn frequency_display(ui: &mut egui::Ui, hz: f64, color: Color32, enabled: bo
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let col = if i < first_significant {
-            theme::TEXT_FAINT
+            *theme::TEXT_FAINT
         } else {
             color
         };

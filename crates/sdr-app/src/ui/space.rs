@@ -437,11 +437,11 @@ fn path(sat: &Satellite, obs: Geo, p: &Pass) -> String {
 /// How easy a pass is to hear, by its highest point: good (30° up or more), fair (10°), low.
 fn quality(max_el: f64) -> (&'static str, egui::Color32) {
     if max_el >= 30.0 {
-        ("good", theme::GOOD)
+        ("good", *theme::GOOD)
     } else if max_el >= 10.0 {
-        ("fair", theme::TEXT)
+        ("fair", *theme::TEXT)
     } else {
-        ("low", theme::TEXT_DIM)
+        ("low", *theme::TEXT_DIM)
     }
 }
 
@@ -649,7 +649,7 @@ fn draw_sky_track(ui: &mut egui::Ui, sat: &Satellite, obs: Geo, pass: &Pass) {
         Pos2::new(c.x + (rad * a.sin()) as f32, c.y - (rad * a.cos()) as f32)
     };
     for (az, lbl) in [(0.0, "N"), (90.0, "E"), (180.0, "S"), (270.0, "W")] {
-        painter.text(sky(az, -6.0), Align2::CENTER_CENTER, lbl, FontId::proportional(11.0), theme::TEXT_DIM);
+        painter.text(sky(az, -6.0), Align2::CENTER_CENTER, lbl, FontId::proportional(11.0), *theme::TEXT_DIM);
     }
     let n = 60;
     let pts: Vec<Pos2> = (0..=n)
@@ -661,7 +661,7 @@ fn draw_sky_track(ui: &mut egui::Ui, sat: &Satellite, obs: Geo, pass: &Pass) {
         .collect();
     painter.add(egui::Shape::line(pts.clone(), Stroke::new(2.0, theme::ACCENT)));
     let down = Color32::from_rgb(230, 80, 80);
-    for (p, t, col) in [(pts.first(), pass.rise, theme::GOOD), (pts.last(), pass.set, down)] {
+    for (p, t, col) in [(pts.first(), pass.rise, *theme::GOOD), (pts.last(), pass.set, down)] {
         if let Some(p) = p {
             painter.circle_filled(*p, 4.0, col);
             // Put the time on the side of the dot away from the centre, so it stays off the arc.
@@ -672,7 +672,7 @@ fn draw_sky_track(ui: &mut egui::Ui, sat: &Satellite, obs: Geo, pass: &Pass) {
     if let Some(l) = pass_look(sat, obs, pass.peak) {
         let top = sky(l.azimuth, l.elevation);
         painter.circle_stroke(top, 3.0, Stroke::new(1.0, theme::TEXT));
-        painter.text(top + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, format!("{:.0}°", l.elevation), FontId::proportional(11.0), theme::TEXT);
+        painter.text(top + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, format!("{:.0}°", l.elevation), FontId::proportional(11.0), *theme::TEXT);
     }
 }
 
