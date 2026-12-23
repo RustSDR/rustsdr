@@ -143,9 +143,9 @@ fn cubesat_passes() {
     let ev = decode(sdr_ch_cubesat::register, "cubesat", Value::Null, rate, &tuned(145.935e6, rate, 0.0, 14.0));
     let p = of_kind(&ev, "cubesat");
     assert!(p.iter().any(|p| p["mode"] == "BPSK 1200 AO-40" && p["text"].as_str().unwrap().starts_with("RustSDR demo FUNcube")), "{ev:?}");
-    let ev = decode(sdr_ch_cubesat::register, "cubesat", Value::Null, rate, &tuned(437.15e6, rate, 0.0, 21.0));
+    let ev = decode(sdr_ch_cubesat::register, "cubesat", Value::Null, rate, &tuned(437.15e6, rate, 0.0, 28.0));
     let modes: Vec<_> = of_kind(&ev, "cubesat").iter().map(|p| p["mode"].clone()).collect();
-    for m in ["USP 9600 AX.25", "GEOSCAN 9600", "Mobitex 4800", "AO-40 2500"] {
+    for m in ["USP 9600 AX.25", "GEOSCAN 9600", "Mobitex 4800", "AO-40 2500", "SMOG signalling 1250", "BEESAT-1 4800", "AO-40 12500"] {
         assert!(modes.contains(&m.into()), "{m}: {modes:?}");
     }
 }
@@ -482,6 +482,7 @@ fn psk_band() {
     assert!(line("BPSK31").contains("CQ CQ de OZ1RST OZ1RST pse k"), "{ev:?}");
     assert!(line("BPSK63").contains("OZ7PSK de DL2ABC: tnx for the QSO, 73"), "{ev:?}");
     assert!(line("QPSK31").contains("QPSK31 test de OZ9QPK OZ9QPK k"), "{ev:?}");
+    assert!(line("PSK125R").contains("PSKR test de OZ2PSR OZ2PSR k"), "{ev:?}");
 }
 
 #[test]
@@ -709,6 +710,9 @@ fn uat_aircraft() {
     assert!(a.iter().any(|a| a["icao"] == "A4D5E6"));
     let fisb: Vec<_> = ev.iter().filter(|e| e["kind"] == "fisb").collect();
     assert!(fisb.iter().any(|e| e["p"]["type"] == "METAR" && e["p"]["location"] == "EKRS"), "{fisb:?}");
+    let gfx: Vec<_> = ev.iter().filter(|e| e["kind"] == "fisb_graphic").collect();
+    assert_eq!(gfx.iter().filter(|e| e["p"]["nexrad"]["bins"].as_array().is_some_and(|b| b.len() == 128)).count(), 6, "{gfx:?}");
+    assert!(gfx.iter().any(|e| e["p"]["shape"]["number"] == 4321 && e["p"]["shape"]["shape"] == "polygon"), "{gfx:?}");
 }
 
 #[test]
@@ -722,7 +726,7 @@ fn ism_devices() {
         &tuned(433.92e6, rate, 0.0, 8.0),
     );
     let d = of_kind(&ev, "ism");
-    for proto in ["alecto_v3", "newkaku"] {
+    for proto in ["alecto_v3", "newkaku", "car_alarm_remote"] {
         assert!(d.iter().any(|d| d["protocol"] == proto), "{proto}: {ev:?}");
     }
     let ev = decode(
@@ -782,7 +786,7 @@ fn wisun_meter() {
     assert!(w.iter().any(|p| p["summary"] == "data › device #2 · encrypted" && p["rate"] == "100 kbit/s"), "{ev:?}");
 }
 
-/// The presence counter sees the four 433.92 MHz devices once each: two sensors, two remotes.
+/// The presence counter sees the five 433.92 MHz devices once each: two sensors, three remotes.
 #[test]
 fn presence_counts_ism_devices() {
     use sdr_session::presence::{Kind, Presence};
@@ -801,7 +805,7 @@ fn presence_counts_ism_devices() {
     }
     let c = p.counts(10);
     assert_eq!(c.hour[Kind::Weather as usize], 2, "{ev:?}");
-    assert_eq!(c.hour[Kind::OtherIsm as usize], 2, "{ev:?}");
+    assert_eq!(c.hour[Kind::OtherIsm as usize], 3, "{ev:?}");
     assert_eq!(c.hour[Kind::Tpms as usize], 0);
 }
 

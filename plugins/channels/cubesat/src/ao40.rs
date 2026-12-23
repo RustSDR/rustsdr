@@ -5,6 +5,9 @@
 //! randomiser and Reed-Solomon (160,128) codewords in the conventional basis.
 //! - long frames: 65 sync bits, 80 × 65 symbols, two interleaved codewords, 256 data bytes;
 //! - short frames (SMOG-P, ATL-1): 52 sync bits, 51 × 52 symbols, one codeword, 128 data bytes.
+//!
+//! [`Uncoded`]: AO-40's uncoded frames, after gr-satellites `ao40_uncoded_deframer.py`: the sync
+//! word 0x3915ED30 (up to 3 wrong bits), 512 data bytes and a CRC-16/CCITT-FALSE, big-endian.
 
 use sdr_ch_wxsat::fec::{Rs, pn_sequence};
 
@@ -154,9 +157,56 @@ pub fn encode(data: &[u8; 256]) -> Vec<u8> {
     encode_with(&LONG, data)
 }
 
+const UNCODED_SYNC: u32 = 0x3915_ED30;
+const UNCODED_LEN: usize = 512;
+
+/// AO-40 uncoded frames in hard bits: the 512 data bytes of each frame whose CRC holds.
+pub struct Uncoded(crate::SyncFrames);
+
+impl Default for Uncoded {
+    fn default() -> Self {
+        Self(crate::SyncFrames::with(UNCODED_SYNC as u64, 32, 3))
+    }
+}
+
+impl Uncoded {
+    pub fn push(&mut self, bit: bool) -> Option<Vec<u8>> {
+        self.0.push(bit, |b| {
+            if b.len() < UNCODED_LEN + 2 {
+                return crate::Step::More;
+            }
+            let ok = crate::crc16_msb(&b[..UNCODED_LEN], 0x1021, 0xFFFF) == u16::from_be_bytes([b[UNCODED_LEN], b[UNCODED_LEN + 1]]);
+            crate::Step::Stop(ok.then(|| b[..UNCODED_LEN].to_vec()))
+        })
+    }
+}
+
+/// Transmitter side: sync word, 512 data bytes and their CRC, as bytes.
+pub fn encode_uncoded(data: &[u8; 512]) -> Vec<u8> {
+    let mut out = UNCODED_SYNC.to_be_bytes().to_vec();
+    out.extend(data);
+    out.extend(crate::crc16_msb(data, 0x1021, 0xFFFF).to_be_bytes());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uncoded_frame_either_polarity_and_a_bad_crc() {
+        let data: [u8; 512] = std::array::from_fn(|i| (i * 17 + 3) as u8);
+        let tx = encode_uncoded(&data);
+        let run = |inv: bool, flip: usize| {
+            let mut rx = Uncoded::default();
+            let line = [0x55u8; 8].iter().chain(&tx).chain(&[0x55; 8]).flat_map(|&b| crate::bits(b));
+            // Bit 64 + 2 is in the sync word, 64 + 32 + 100 in the data.
+            line.enumerate().filter_map(|(i, b)| rx.push(b ^ inv ^ (i == 66 || i == flip))).collect::<Vec<_>>()
+        };
+        assert_eq!(run(false, 0), vec![data.to_vec()]);
+        assert_eq!(run(true, 0), vec![data.to_vec()]);
+        assert!(run(false, 64 + 32 + 100).is_empty());
+    }
 
     /// gr-satellites' `qa_ao40_fec_deframer`: soft symbols of an AO-73 (FUNcube-1) packet and the
     /// frame it must give.

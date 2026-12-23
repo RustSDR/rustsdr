@@ -2381,6 +2381,32 @@ fn radar_finds_a_gsm_mast() {
     }
 }
 
+/// The demo FIS-B station's rain shower and TFR reach the Map, with a checkbox to hide them.
+#[test]
+fn uat_fisb_radar_and_tfr_on_the_map() {
+    use egui_kittest::kittest::Queryable;
+    const CARD: &str = "Start UAT aircraft (978 MHz, USA)";
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    let started = (0..3).any(|_| {
+        h.get_by_label(CARD).scroll_to_me();
+        run_for(&mut h, 200);
+        if let Some(b) = h.query_by_label(CARD) {
+            b.click();
+        }
+        wait_until(&mut h, |h| h.query_by_label("Stop UAT aircraft (978 MHz, USA)").is_some())
+    });
+    assert!(started, "UAT did not start");
+    h.get_by_label("🗺 Map").click();
+    let shown = (0..4).any(|_| wait_until(&mut h, |h| h.query_by_label("FIS-B weather radar and airspace").is_some()));
+    assert!(shown, "no FIS-B graphics on the map");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "uat_fisb");
+    }
+}
+
 /// A decoded row with a position has "View on map", which opens the Map tab there.
 #[test]
 fn view_on_map_from_a_decoder_row() {
@@ -3449,6 +3475,8 @@ fn every_decoder_decodes_on_the_demo_radio() {
     let only = std::env::var("RUSTSDR_DECODERS").ok();
     let mut ids: Vec<&str> = App::decoder_ids();
     ids.push("adsb");
+    // DJI DroneID needs 15.36 MS/s; the demo radio stops at 4.
+    ids.retain(|id| *id != "droneid");
     ids.retain(|id| only.as_deref().is_none_or(|o| o.split(',').any(|x| x == *id)));
     let secs = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     let status = |k: &str| k.ends_with("_status") || matches!(k, "lora_heard" | "ism_raw" | "level" | "rds" | "mpx");

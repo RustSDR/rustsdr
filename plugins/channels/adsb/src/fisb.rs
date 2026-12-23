@@ -3,12 +3,16 @@
 //! type 0 frames are FIS-B APDUs: a product ID, a time and the product's data. The text products
 //! are read: product 413 (METAR, TAF, PIREP, winds aloft and other reports in the 6-bit DLAC
 //! alphabet) and the NOTAM, TFR and airspace products 8 and 11–13 when they carry a DLAC text
-//! record. Graphics (NEXRAD, TFR shapes) are counted, not drawn.
+//! record. A graphic record (record format 8: a TFR or airspace polygon, circle or point) becomes
+//! a `shape`, and the regional and CONUS NEXRAD products 63 and 64 become `nexrad` blocks of
+//! 32 × 4 radar bins. Products split over several uplinks (segmented) are only marked
+//! `segmented`, not read.
 //!
 //! Ported from dump978 by Oliver Jowett (`uat_decode.c`, GPL-2.0-or-later, © 2015 Oliver Jowett:
 //! the uplink header, info frames, APDU header and its four time formats, the DLAC alphabet and
-//! the product names) and Stratux (`uatparse/uatparse.go`, BSD-3-Clause, © 2015-2016 Christopher
-//! Young: the text record layout of products 8 and 11–13); see THIRD_PARTY.md.
+//! the product names) and Stratux (`uatparse/uatparse.go`, `uatparse/nexrad.go`, BSD-3-Clause,
+//! © 2015-2016 Christopher Young: the text and graphic overlay records of products 8 and 11–13,
+//! the NEXRAD block grid and run-length bins); see THIRD_PARTY.md.
 
 use serde_json::{Value, json};
 
@@ -67,7 +71,12 @@ pub fn product_name(id: u32) -> &'static str {
     }
 }
 
-/// The APDU header: product ID, time as text, segmented flag, and the payload.
+/// `n` bits of `d` from bit `at`, most significant first.
+fn bits(d: &[u8], at: usize, n: usize) -> Option<u32> {
+    (at..at + n).try_fold(0u32, |a, i| Some(a << 1 | (d.get(i / 8)? >> (7 - i % 8) & 1) as u32))
+}
+
+/// The APDU header: product ID, time as text, whether the product is segmented, and the payload.
 fn apdu(d: &[u8]) -> Option<(u32, String, bool, &[u8])> {
     if d.len() < 4 {
         return None;
@@ -95,6 +104,16 @@ fn reports(text: &str) -> Vec<Value> {
         .collect()
 }
 
+/// What products 8 and 11–13 are.
+fn twgo_type(product: u32) -> &'static str {
+    match product {
+        8 => "NOTAM",
+        11 => "AIRMET",
+        12 => "SIGMET",
+        _ => "SUA",
+    }
+}
+
 /// A NOTAM/TFR/airspace text record (record format 2, one record): location, report number and
 /// year, active or cancelled, and the text.
 fn text_record(product: u32, d: &[u8]) -> Option<Value> {
@@ -104,12 +123,7 @@ fn text_record(product: u32, d: &[u8]) -> Option<Value> {
     let len = u16::from_be_bytes([d[6], d[7]]) as usize;
     let text = dlac(d.get(11..11 + len.checked_sub(5)?)?);
     Some(json!({
-        "type": match product {
-            8 => "NOTAM",
-            11 => "AIRMET",
-            12 => "SIGMET",
-            _ => "SUA",
-        },
+        "type": twgo_type(product),
         "location": dlac(&d[2..5]).trim_matches(['\x03', ' ']),
         "number": (d[8] as u32) << 6 | (d[9] >> 2) as u32,
         "year": (d[9] & 3) << 5 | d[10] >> 3,
@@ -118,17 +132,164 @@ fn text_record(product: u32, d: &[u8]) -> Option<Value> {
     }))
 }
 
-/// One corrected 432-byte uplink: the ground station, and per FIS-B frame its product and any text.
+/// Raw longitude and latitude in units of 360° / 2^`n` as (lat, lon) in degrees, ±180/±90.
+fn geo(lon: u32, lat: u32, n: u32) -> [f64; 2] {
+    let unit = 360.0 / (1u32 << n) as f64;
+    let (lat, lon) = (lat as f64 * unit, lon as f64 * unit);
+    let r = |v: f64| (v * 1e5).round() / 1e5;
+    [r(if lat > 90.0 { lat - 180.0 } else { lat }), r(if lon > 180.0 { lon - 360.0 } else { lon })]
+}
+
+/// A start or end time of a graphic record in date-time format `f` (1 month, day, hour, minute;
+/// 2 day, hour, minute; 3 hour, minute; 0 none). Each takes four bytes whatever its format.
+fn record_time(d: &[u8], f: u8) -> Option<Option<String>> {
+    d.get(3)?;
+    Some(match f {
+        1 => Some(format!("{}/{} {:02}:{:02}", d[0], d[1], d[2], d[3])),
+        2 => Some(format!("{} {:02}:{:02}", d[0], d[1], d[2])),
+        3 => Some(format!("{:02}:{:02}", d[0], d[1])),
+        _ => None,
+    })
+}
+
+/// The graphic overlay record (record format 8, one record) of products 8 and 11–13: its report
+/// number and year, label, valid times and shape. Geometry 3 is a polygon (MSL) and 9 a point
+/// (AGL), each vertex 6 bytes (19-bit longitude and latitude, altitude in 100 ft); 7 (MSL) and
+/// 8 (AGL) a circle, 14 bytes (18-bit bottom and top centres, bottom in 5 ft and top in 500 ft
+/// steps, east-west and north-south radius in 0.2 NM). Other geometries, more than one record and
+/// records with the parameter flag set are not read.
+fn shape(product: u32, d: &[u8]) -> Option<Value> {
+    if d.get(1)? >> 4 != 1 {
+        return None;
+    }
+    let r = d.get(6..)?;
+    let mut s = json!({
+        "type": twgo_type(product),
+        "number": bits(r, 10, 14)?,
+        "year": r.get(3)? >> 1,
+    });
+    let mut i = 5;
+    if r.get(4)? & 1 == 1 {
+        s["label"] = dlac(r.get(5..14)?).trim_matches(['\x03', ' ']).into();
+        i += 9;
+    } else {
+        i += 2;
+    }
+    let (qual, param) = (r.get(i)? & 0x40 != 0, r.get(i)? & 0x20 != 0);
+    if param {
+        return None;
+    }
+    i += 2 + if qual { 3 } else { 0 };
+    let (opts, dtf, geom) = (r.get(i)? >> 6, r.get(i)? >> 4 & 3, r.get(i)? & 0x0F);
+    let n = (r.get(i + 1)? & 0x3F) as usize + 1;
+    i += 2;
+    for (bit, key) in [(1, "start"), (2, "end")] {
+        if opts & bit != 0 {
+            if let Some(t) = record_time(r.get(i..)?, dtf)? {
+                s[key] = t.into();
+            }
+            i += 4;
+        }
+    }
+    match geom {
+        3 | 9 => {
+            let pts = (0..if geom == 3 { n } else { 1 })
+                .map(|k| {
+                    let at = (i + 6 * k) * 8;
+                    Some(geo(bits(r, at, 19)?, bits(r, at + 19, 19)?, 19))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            s["shape"] = if geom == 3 { "polygon" } else { "point" }.into();
+            s["alt_ft"] = (bits(r, i * 8 + 38, 10)? * 100).into();
+            s["points"] = json!(pts);
+        }
+        7 | 8 => {
+            r.get(i + 13)?;
+            let at = i * 8;
+            s["shape"] = "circle".into();
+            s["points"] = json!([geo(bits(r, at, 18)?, bits(r, at + 18, 18)?, 18)]);
+            s["alt_ft"] = json!([bits(r, at + 72, 7)? * 5, bits(r, at + 79, 7)? * 500]);
+            // shortcut: an ellipse drawn as a circle of its larger radius; draw both radii if
+            // real circles turn out to differ.
+            let radius = bits(r, at + 86, 9)?.max(bits(r, at + 95, 9)?);
+            s["radius_nm"] = (radius as f64 * 0.2).into();
+        }
+        _ => return None,
+    }
+    s["agl"] = matches!(geom, 8 | 9).into();
+    Some(s)
+}
+
+/// One NEXRAD block (products 63 and 64): its north-west corner and size in degrees and 128 bins
+/// (32 across, 4 rows from the north) of level 0–7, from run-length bytes (count − 1 in the top
+/// five bits, level in the bottom three). Blocks of "no echo" bitmaps (element 0) give None.
+fn nexrad(d: &[u8]) -> Option<Value> {
+    if d.len() < 4 || d[0] & 0x80 == 0 {
+        return None;
+    }
+    let mut bins = Vec::with_capacity(128);
+    for &b in &d[3..] {
+        bins.extend(std::iter::repeat_n(b & 7, (b >> 3) as usize + 1));
+        if bins.len() >= 128 {
+            break;
+        }
+    }
+    if bins.len() != 128 {
+        return None;
+    }
+    let mut block = ((d[0] & 0x0F) as u32) << 16 | (d[1] as u32) << 8 | d[2] as u32;
+    let scale = [1.0, 5.0, 9.0, 1.0][(d[0] >> 4 & 3) as usize];
+    // Above 60° (block 405000 on) the blocks are twice as wide (Stratux `block_location`).
+    let wide = block >= 405_000;
+    if wide {
+        block &= !1;
+    }
+    let (h, w) = (4.0 / 60.0, if wide { 96.0 } else { 48.0 } / 60.0);
+    let lat = h * (block / 450) as f64;
+    let lon = (block % 450) as f64 * 48.0 / 60.0;
+    let r = |v: f64| (v * 1e5).round() / 1e5;
+    Some(json!({
+        "block": block,
+        "lat_n": r(if d[0] & 0x40 != 0 { -lat } else { lat + h }),
+        "lon_w": r(if lon > 180.0 { lon - 360.0 } else { lon }),
+        "height": r(h * scale),
+        "width": r(w * scale),
+        "bins": bins,
+    }))
+}
+
+/// Fills frame `fr` from the payload of product `product`'s whole APDU.
+fn product(fr: &mut Value, product: u32, payload: &[u8]) {
+    match product {
+        413 => fr["reports"] = reports(&dlac(payload)).into(),
+        8 | 11..=13 if payload.first().is_some_and(|b| b >> 4 == 8) => {
+            if let Some(s) = shape(product, payload) {
+                fr["shapes"] = json!([s]);
+            }
+        }
+        8 | 11..=13 => {
+            if let Some(r) = text_record(product, payload) {
+                fr["reports"] = json!([r]);
+            }
+        }
+        63 | 64 => {
+            if let Some(n) = nexrad(payload) {
+                fr["nexrad"] = n;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One corrected 432-byte uplink: the ground station, and per FIS-B frame its product and any
+/// text, shape or radar block.
 pub fn decode(f: &[u8]) -> Option<Value> {
     if f.len() < 8 + APP_DATA {
         return None;
     }
     let raw_lat = (f[0] as u32) << 15 | (f[1] as u32) << 7 | (f[2] >> 1) as u32;
     let raw_lon = ((f[2] & 1) as u32) << 23 | (f[3] as u32) << 15 | (f[4] as u32) << 7 | (f[5] >> 1) as u32;
-    let lat = raw_lat as f64 * 360.0 / 16_777_216.0;
-    let lon = raw_lon as f64 * 360.0 / 16_777_216.0;
-    let lat = if lat > 90.0 { lat - 180.0 } else { lat };
-    let lon = if lon > 180.0 { lon - 360.0 } else { lon };
+    let [lat, lon] = geo(raw_lon, raw_lat, 24);
     let mut frames = Vec::new();
     if f[6] & 0x20 != 0 {
         let mut d = &f[8..8 + APP_DATA];
@@ -139,19 +300,15 @@ pub fn decode(f: &[u8]) -> Option<Value> {
             }
             let body = &d[2..2 + len];
             d = &d[2 + len..];
-            let Some((product, time, segmented, payload)) = apdu(body).filter(|_| kind == 0) else {
+            let Some((id, time, segmented, payload)) = apdu(body).filter(|_| kind == 0) else {
                 frames.push(json!({ "type": kind }));
                 continue;
             };
-            let mut fr = json!({ "type": 0, "product_id": product, "product": product_name(product), "time": time });
+            let mut fr = json!({ "type": 0, "product_id": id, "product": product_name(id), "time": time });
             if segmented {
                 fr["segmented"] = true.into();
-            } else if product == 413 {
-                fr["reports"] = reports(&dlac(payload)).into();
-            } else if matches!(product, 8 | 11 | 12 | 13)
-                && let Some(r) = text_record(product, payload)
-            {
-                fr["reports"] = json!([r]);
+            } else {
+                product(&mut fr, id, payload);
             }
             frames.push(fr);
         }
@@ -167,7 +324,7 @@ pub fn decode(f: &[u8]) -> Option<Value> {
     }))
 }
 
-/// Transmitter side, for tests and the demo radio: DLAC text, and an uplink with one text frame.
+/// Transmitter side, for tests and the demo radio: DLAC text, APDUs and uplinks.
 pub mod synth {
     use super::*;
 
@@ -183,9 +340,26 @@ pub mod synth {
             .collect()
     }
 
-    /// A 432-byte uplink from a station at `lat`/`lon` with one product-413 frame of `reports`
-    /// (each "TYPE LOC TIME text"), time `hh:mm`.
-    pub fn uplink(lat: f64, lon: f64, reports: &[&str], hh: u8, mm: u8) -> Vec<u8> {
+    /// Writes `v`'s low `n` bits into `d` from bit `at`, most significant first.
+    fn put(d: &mut [u8], at: usize, n: usize, v: u32) {
+        for i in 0..n {
+            let (byte, bit) = ((at + i) / 8, 7 - (at + i) % 8);
+            d[byte] = d[byte] & !(1 << bit) | ((v >> (n - 1 - i) & 1) as u8) << bit;
+        }
+    }
+
+    /// An APDU of `product` at `hh:mm` with `payload`.
+    pub fn apdu(product: u32, hh: u8, mm: u8, payload: &[u8]) -> Vec<u8> {
+        let mut a = vec![0u8; 4];
+        put(&mut a, 3, 11, product);
+        put(&mut a, 17, 5, hh as u32);
+        put(&mut a, 22, 6, mm as u32);
+        a.extend(payload);
+        a
+    }
+
+    /// A 432-byte uplink from a station at `lat`/`lon` carrying `apdus` as FIS-B frames.
+    pub fn uplink_with(lat: f64, lon: f64, apdus: &[Vec<u8>]) -> Vec<u8> {
         let mut f = vec![0u8; 8 + APP_DATA];
         let rl = (lat.rem_euclid(180.0) * 16_777_216.0 / 360.0).round() as u32;
         let rn = (lon.rem_euclid(360.0) * 16_777_216.0 / 360.0).round() as u32;
@@ -197,15 +371,61 @@ pub mod synth {
         f[5] = (rn << 1) as u8 | 1;
         f[6] = 0x80 | 0x20 | 7;
         f[7] = 0x30;
-        let text: String = reports.iter().map(|r| format!("{r}\x1E")).collect();
-        let payload = dlac_encode(&text);
-        let mut apdu = vec![(413u32 >> 6) as u8, ((413u32 & 0x3F) << 2) as u8, hh << 2 | mm >> 4, (mm & 0x0F) << 4];
-        apdu.extend(payload);
-        let len = apdu.len();
-        f[8] = (len >> 1) as u8;
-        f[9] = ((len & 1) << 7) as u8;
-        f[10..10 + len].copy_from_slice(&apdu);
+        let mut at = 8;
+        for a in apdus {
+            let len = a.len();
+            f[at] = (len >> 1) as u8;
+            f[at + 1] = ((len & 1) << 7) as u8;
+            f[at + 2..at + 2 + len].copy_from_slice(a);
+            at += 2 + len;
+        }
         f
+    }
+
+    /// A 432-byte uplink from a station at `lat`/`lon` with one product-413 frame of `reports`
+    /// (each "TYPE LOC TIME text"), time `hh:mm`.
+    pub fn uplink(lat: f64, lon: f64, reports: &[&str], hh: u8, mm: u8) -> Vec<u8> {
+        let text: String = reports.iter().map(|r| format!("{r}\x1E")).collect();
+        uplink_with(lat, lon, &[apdu(413, hh, mm, &dlac_encode(&text))])
+    }
+
+    /// The payload of a regional NEXRAD block (product 63) holding the point `lat`/`lon` (north,
+    /// below 60°), its 128 bins `levels` (0–7) run-length coded.
+    pub fn nexrad(lat: f64, lon: f64, levels: &[u8; 128]) -> Vec<u8> {
+        let block = (lat * 15.0) as u32 * 450 + (lon.rem_euclid(360.0) / 0.8) as u32;
+        let mut d = vec![0x80 | (block >> 16) as u8, (block >> 8) as u8, block as u8];
+        for run in levels.chunk_by(|a, b| a == b) {
+            for part in run.chunks(32) {
+                d.push(((part.len() - 1) << 3) as u8 | part[0] & 7);
+            }
+        }
+        d
+    }
+
+    /// The payload of a product-8 graphic record: TFR `number` as a polygon of `points` (lat,
+    /// lon) up to `alt_ft` MSL, valid from `start` to `end` (hour, minute).
+    pub fn tfr(number: u32, points: &[(f64, f64)], alt_ft: u32, start: (u8, u8), end: (u8, u8)) -> Vec<u8> {
+        let mut r = vec![0u8; 11];
+        put(&mut r, 10, 14, number);
+        r[3] = 26 << 1;
+        // Numeric label 0, element and object bytes 0; start and end as hh:mm (four bytes each),
+        // an MSL polygon.
+        r[9] = 3 << 6 | 3 << 4 | 3;
+        r[10] = (points.len() - 1) as u8;
+        r.extend([start.0, start.1, 0, 0, end.0, end.1, 0, 0]);
+        for &(lat, lon) in points {
+            let mut v = [0u8; 6];
+            let raw = |x: f64, m: f64| (x.rem_euclid(m) * 524_288.0 / 360.0).round() as u32;
+            put(&mut v, 0, 19, raw(lon, 360.0));
+            put(&mut v, 19, 19, raw(lat, 180.0));
+            put(&mut v, 38, 10, alt_ft / 100);
+            r.extend(v);
+        }
+        let len = r.len() as u32;
+        put(&mut r, 0, 10, len);
+        let mut d = vec![0x80, 0x10, 0, 0, 0, 0];
+        d.extend(r);
+        d
     }
 }
 
@@ -236,8 +456,11 @@ mod tests {
         let n = &fr[2]["reports"][0];
         assert_eq!((n["type"].as_str(), n["number"].as_u64(), n["year"].as_u64(), n["active"].as_bool()), (Some("SUA"), Some(9294), Some(15), Some(true)));
         assert!(n["text"].as_str().unwrap().starts_with("SUA 241445 3556903|24878|P|R|3202 LOW|1501241445|1501250130|"), "{n}");
-        // TFR shapes (record format 8) have no text.
+        // NOTAM graphics (record format 8) have no text: here an airport's point, the right place.
         assert!(fr[0]["reports"].is_null());
+        let g = &fr[0]["shapes"][0];
+        assert_eq!((g["label"].as_str(), g["number"].as_u64(), g["shape"].as_str(), g["agl"].as_bool()), (Some("KSCK"), Some(12045), Some("point"), Some(true)), "{g}");
+        assert_eq!((&g["points"], g["start"].as_str(), g["end"].as_str()), (&json!([[37.89391, -121.23756]]), Some("1/23 16:18"), Some("1/24 23:59")));
     }
 
     #[test]
@@ -254,5 +477,77 @@ mod tests {
         let mut bad = u.clone();
         bad[8] = 0xFF;
         assert_eq!(decode(&bad).unwrap()["frames"], json!([]));
+    }
+
+    #[test]
+    fn segmented_products_are_only_marked() {
+        let p = synth::tfr(77, &[(38.0, -77.0), (38.2, -77.0), (38.2, -76.8)], 18_000, (12, 0), (18, 30));
+        let mut a = synth::apdu(8, 12, 0, &p);
+        a[1] |= 0x02;
+        let v = decode(&synth::uplink_with(38.9, -77.0, &[a])).unwrap();
+        let f = &v["frames"][0];
+        assert!(f["segmented"] == true && f["shapes"].is_null() && f["reports"].is_null(), "{f}");
+    }
+
+    #[test]
+    fn tfr_shape_round_trip_and_a_cut_record() {
+        let pts = [(38.85, -77.04), (38.95, -77.04), (38.95, -76.9), (38.85, -76.9)];
+        let p = synth::tfr(4321, &pts, 18_000, (14, 5), (20, 0));
+        let u = synth::uplink_with(38.9, -77.0, &[synth::apdu(8, 14, 5, &p)]);
+        let v = decode(&u).unwrap();
+        let s = &v["frames"][0]["shapes"][0];
+        assert_eq!((s["type"].as_str(), s["number"].as_u64(), s["shape"].as_str(), s["alt_ft"].as_u64(), s["agl"].as_bool()), (Some("NOTAM"), Some(4321), Some("polygon"), Some(18_000), Some(false)), "{s}");
+        assert_eq!((s["start"].as_str(), s["end"].as_str()), (Some("14:05"), Some("20:00")));
+        for (got, want) in s["points"].as_array().unwrap().iter().zip(pts) {
+            assert!((got[0].as_f64().unwrap() - want.0).abs() < 1e-3 && (got[1].as_f64().unwrap() - want.1).abs() < 1e-3, "{got}");
+        }
+        // The record cut short, an unknown geometry, the parameter flag or two records: no shape.
+        assert!(shape(8, &p[..p.len() - 3]).is_none());
+        let with = |at: usize, f: &dyn Fn(u8) -> u8| {
+            let mut q = p.clone();
+            q[at] = f(q[at]);
+            shape(8, &q)
+        };
+        assert!(with(6 + 9, &|b| b & 0xF0 | 15).is_none());
+        assert!(with(6 + 7, &|b| b | 0x20).is_none());
+        assert!(with(1, &|_| 0x20).is_none());
+        // A circle (geometry 8, AGL): bottom centre, bottom in 5 ft and top in 500 ft steps, the
+        // larger radius.
+        let mut c = p[..6 + 11].to_vec();
+        c[6 + 9] = 8;
+        let mut v = [0u8; 14];
+        let raw = |x: f64, m: f64| (x.rem_euclid(m) * 262_144.0 / 360.0).round() as u32;
+        for (at, n, x) in [(0, 18, raw(-77.0, 360.0)), (18, 18, raw(38.9, 180.0)), (72, 7, 40), (79, 7, 36), (86, 9, 15), (95, 9, 25)] {
+            for k in 0..n {
+                v[(at + k) / 8] |= ((x >> (n - 1 - k) & 1) as u8) << (7 - (at + k) % 8);
+            }
+        }
+        c.extend(v);
+        let s = shape(8, &c).unwrap();
+        assert_eq!((s["shape"].as_str(), &s["alt_ft"], s["radius_nm"].as_f64(), s["agl"].as_bool()), (Some("circle"), &json!([200, 18_000]), Some(5.0), Some(true)), "{s}");
+        assert!((s["points"][0][0].as_f64().unwrap() - 38.9).abs() < 2e-3 && (s["points"][0][1].as_f64().unwrap() + 77.0).abs() < 2e-3, "{s}");
+    }
+
+    #[test]
+    fn nexrad_round_trip_and_bad_blocks() {
+        let mut lv = [0u8; 128];
+        lv[40..60].fill(3);
+        lv[70] = 7;
+        let p = synth::nexrad(55.62, 12.65, &lv);
+        let u = synth::uplink_with(55.62, 12.65, &[synth::apdu(63, 18, 50, &p)]);
+        let n = decode(&u).unwrap()["frames"][0]["nexrad"].clone();
+        assert_eq!(n["bins"], json!(lv.to_vec()));
+        let (la, lo, h, w) = (n["lat_n"].as_f64().unwrap(), n["lon_w"].as_f64().unwrap(), n["height"].as_f64().unwrap(), n["width"].as_f64().unwrap());
+        assert!(la - h <= 55.62 && 55.62 <= la && lo <= 12.65 && 12.65 <= lo + w, "{n}");
+        assert!((h - 4.0 / 60.0).abs() < 1e-4 && (w - 0.8).abs() < 1e-4);
+        // Too few bins, or too many, and the empty-block bitmap: no block.
+        assert!(nexrad(&p[..p.len() - 1]).is_none());
+        assert!(nexrad(&[p.as_slice(), &[0xF8]].concat()).is_some(), "bytes past 128 bins are ignored");
+        assert!(nexrad(&[p[0], p[1], p[2], 0xFF]).is_none());
+        assert!(nexrad(&[p[0] & 0x7F, p[1], p[2], 0x00]).is_none());
+        // The real sample's regional NEXRAD frames are all empty-block bitmaps (no rain).
+        let v = decode(&hex(include_str!("../testdata/uplink_nexrad.txt").trim())).unwrap();
+        let fr = v["frames"].as_array().unwrap();
+        assert!(fr.len() > 10 && fr.iter().all(|f| f["product_id"] == 63 && f["nexrad"].is_null()));
     }
 }

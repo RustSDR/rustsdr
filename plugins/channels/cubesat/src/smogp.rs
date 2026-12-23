@@ -4,6 +4,10 @@
 //! then an RA codeword of 16-bit words (sent little-endian, each byte MSB first) at rate 1/2,
 //! min-sum decoded in 40 passes. SMOG-1 adds a CRC-16/ARC at the end, MRC-100 a CRC-16/CCITT-FALSE
 //! in bytes 1–2; SMOG-P has no check, so its frame must re-encode to the received bits.
+//!
+//! [`Signalling`]: SMOG-P's uncoded signalling frames, after gr-satellites
+//! `smogp_signalling_deframer.py`: a 64-bit sync word (up to 8 wrong bits) and 64 bytes, with no
+//! check of their own.
 
 use crate::{Step, SyncFrames, crc16_lsb, crc16_msb};
 
@@ -291,6 +295,29 @@ pub fn encode(variant: Variant, data: &[u8]) -> Vec<u8> {
     sync.chain(Ra::new(words.len()).encode(&words).iter().flat_map(|w| w.to_le_bytes())).collect()
 }
 
+const SIGNALLING_SYNC: u64 = 0x2DD4_97FD_D37B_0F1F;
+const SIGNALLING_LEN: usize = 64;
+
+/// SMOG-P signalling frames in hard bits.
+pub struct Signalling(SyncFrames);
+
+impl Default for Signalling {
+    fn default() -> Self {
+        Self(SyncFrames::with(SIGNALLING_SYNC, 64, 8))
+    }
+}
+
+impl Signalling {
+    pub fn push(&mut self, bit: bool) -> Option<Vec<u8>> {
+        self.0.push(bit, |b| if b.len() == SIGNALLING_LEN { Step::Stop(Some(b.to_vec())) } else { Step::More })
+    }
+}
+
+/// Transmitter side: sync word and the 64 bytes.
+pub fn encode_signalling(data: &[u8; 64]) -> Vec<u8> {
+    SIGNALLING_SYNC.to_be_bytes().iter().chain(data).copied().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +373,19 @@ mod tests {
                 .collect();
             assert!(run(Variant::SmogP, &tx, |_| false).is_empty());
         }
+    }
+
+    #[test]
+    fn signalling_frame_with_errors_and_a_broken_sync() {
+        let data: [u8; 64] = std::array::from_fn(|i| (i * 9 + 1) as u8);
+        let tx = encode_signalling(&data);
+        let mut rx = Signalling::default();
+        let line: Vec<bool> = [0x55u8; 8].iter().chain(&tx).chain(&[0x55; 8]).flat_map(|&b| bits(b)).collect();
+        // 8 wrong bits in the sync word, inverted: still found.
+        let got: Vec<_> = line.iter().enumerate().filter_map(|(i, &b)| rx.push(!b ^ ((64..128).contains(&i) && i % 8 == 0))).collect();
+        assert_eq!(got, vec![data.to_vec()]);
+        // 9 wrong: not.
+        let mut rx = Signalling::default();
+        assert!(line.iter().enumerate().all(|(i, &b)| rx.push(b ^ ((64..128).contains(&i) && i % 8 == 0 || i == 65)).is_none()));
     }
 }

@@ -1,7 +1,7 @@
-//! PSK31, PSK63 and PSK125 (BPSK with varicode) and QPSK31 and QPSK63, receive only. Every PSK
-//! signal within ±3 kHz of the channel is decoded at once, each on its own line: emits `psk` {ch,
-//! freq_hz, mode ("BPSK31", "QPSK63", ...), text, quality} with each new piece of text of channel
-//! `ch`.
+//! PSK31 to PSK500 (BPSK with varicode), QPSK31 and QPSK63, and the robust PSK125R, PSK250R and
+//! PSK500R, receive only. Every PSK signal within ±3 kHz of the channel is decoded at once, each on
+//! its own line: emits `psk` {ch, freq_hz, mode ("BPSK31", "QPSK63", "PSK125R", ...), text,
+//! quality} with each new piece of text of channel `ch`.
 //!
 //! Finding the carriers: squaring BPSK removes the ±1 modulation, so the spectrum of x² has a line
 //! at twice each carrier. Per carrier, one demodulator for each speed runs. A phase reversal makes
@@ -16,9 +16,18 @@
 //! 270 degrees, which BPSK never sends; both send the same reversals before the text and the same
 //! steady carrier after it, so the carrier is found the same way.
 //!
+//! PSKR is BPSK at 125, 250 or 500 Bd whose bits went through a rate 1/2, K=7 convolutional code
+//! and a 2x2xN convolutional interleaver, with MFSK varicode for the text. Its BPSK demodulator
+//! also feeds a PSKR decoder, which tries both ways of pairing the symbols. Plain BPSK text and
+//! PSKR differ in how well the code fits: PSKR fits one pairing far better than the other, while
+//! plain text fits neither better (idle reversals and steady carrier fit both, so only text tells).
+//!
 //! The varicode table is ported from fldigi `src/psk/pskvaricode.cxx` (GPL-3.0-or-later,
 //! © Dave Freese W1HKJ); the AFC step, the "00" character split, the QPSK code polynomials and the
 //! mapping of code bits to phase steps follow fldigi `src/psk/psk.cxx` and `src/filters/viterbi.cxx`.
+//! PSKR follows fldigi `psk.cxx` (`rx_pskr`, `tx_bit`, the PSKR mode table and preamble),
+//! `src/mfsk/interleave.cxx` and `src/mfsk/mfskvaricode.cxx` (its decode table, ASCII part), all
+//! GPL-3.0-or-later, © Dave Freese W1HKJ and the fldigi authors.
 
 use num_complex::{Complex32, Complex64};
 use sdr_core::{PluginEvent, Result};
@@ -28,13 +37,20 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
-pub const BAUDS: [f64; 3] = [31.25, 62.5, 125.0];
+pub const BAUDS: [f64; 5] = [31.25, 62.5, 125.0, 250.0, 500.0];
 /// The speeds (indices into [`BAUDS`]) also sent as QPSK.
 const QPSK_BAUDS: usize = 2;
+/// The first speed (index into [`BAUDS`]) also sent as PSKR: 125 Bd and up.
+const PSKR_FROM: usize = 2;
 /// QPSK convolutional code: constraint length 5, the two generator polynomials (fldigi).
 const POLY: [u32; 2] = [0x17, 0x19];
+/// PSKR convolutional code: constraint length 7 (fldigi `PSKR_POLY1`, `PSKR_POLY2`).
+const PSKR_POLY: [u32; 2] = [0x6d, 0x4f];
 /// Bits the Viterbi decoder waits before it decides one (about six constraint lengths).
 const DELAY: u32 = 32;
+const PSKR_DELAY: u32 = 45;
+/// The PSKR pairing must fit the code this much better than the other one (share of symbols).
+const PSKR_FIT: f64 = 0.15;
 /// A symbol sum's share of each neighbour: a one-symbol sum over raised-cosine steps that last a
 /// whole symbol gets (1/4 - 1/2π) of each neighbour against (1/2 + 1/π) of its own.
 const ISI: f64 = 0.111;
@@ -71,6 +87,31 @@ const VARICODE: [u16; 128] = [
     0b11011111, 0b1011101, 0b111010101, 0b1010110111, 0b110111011, 0b1010110101, 0b1011010111, 0b1110110101,
 ];
 
+/// MFSK (IZ8BLY) varicode, ASCII 0–127, each code with its two closing zeros (fldigi
+/// `mfskvaricode.cxx` `varidecode`).
+#[rustfmt::skip]
+const MFSK_VARICODE: [u16; 128] = [
+    0x75C, 0x760, 0x768, 0x76C, 0x770, 0x774, 0x778, 0x77C, 0x0A8, 0x780, 0x7A0, 0x7A8, 0x7AC, 0x0AC, 0x7B0, 0x7B4,
+    0x7B8, 0x7BC, 0x7C0, 0x7D0, 0x7D4, 0x7D8, 0x7DC, 0x7E0, 0x7E8, 0x7EC, 0x7F0, 0x7F4, 0x7F8, 0x7FC, 0x800, 0xA00,
+    0x004, 0x1C0, 0x1FC, 0x2D8, 0x2A8, 0x2A0, 0x200, 0x1BC, 0x1F4, 0x1F0, 0x2B4, 0x1E0, 0x0A0, 0x1D8, 0x1D4, 0x1E8,
+    0x0E0, 0x0F0, 0x140, 0x154, 0x174, 0x160, 0x16C, 0x1A0, 0x180, 0x1AC, 0x1EC, 0x1F8, 0x2C0, 0x1DC, 0x2BC, 0x1D0,
+    0x280, 0x0BC, 0x100, 0x0D4, 0x0DC, 0x0B8, 0x0F8, 0x150, 0x158, 0x0C0, 0x1B4, 0x17C, 0x0F4, 0x0E8, 0x0FC, 0x0D0,
+    0x0EC, 0x1B0, 0x0D8, 0x0B4, 0x0B0, 0x15C, 0x1A8, 0x168, 0x170, 0x178, 0x1B8, 0x2E8, 0x2D0, 0x2EC, 0x2D4, 0x2B0,
+    0x2AC, 0x014, 0x060, 0x038, 0x034, 0x008, 0x050, 0x058, 0x030, 0x018, 0x080, 0x070, 0x02C, 0x040, 0x01C, 0x010,
+    0x054, 0x078, 0x020, 0x028, 0x00C, 0x03C, 0x06C, 0x068, 0x074, 0x05C, 0x07C, 0x2DC, 0x2B8, 0x2E0, 0x2F0, 0xA80,
+];
+
+/// A printable character (or a line break) from a varicode table, or None.
+fn printable(table: &[u16; 128], code: u32) -> Option<char> {
+    let c = table.iter().position(|&v| v as u32 == code)?;
+    (c == 10 || (32..127).contains(&c)).then_some(c as u8 as char)
+}
+
+/// The PSKR interleaver depth (pairs): 2x2x40 at 125 Bd, doubling with the speed (fldigi).
+fn pskr_depth(baud: f64) -> usize {
+    (baud / 125.0 * 40.0).round() as usize
+}
+
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(PskPlugin);
 }
@@ -91,54 +132,169 @@ impl RxChannelPlugin for PskPlugin {
     }
 }
 
-/// Viterbi decoder for the QPSK code: 16 states, survivor paths as bit histories.
+/// Viterbi decoder for a rate 1/2 code: survivor paths as bit histories.
 struct Viterbi {
-    metric: [f64; 16],
-    paths: [u64; 16],
+    polys: [u32; 2],
+    delay: u32,
+    metric: Vec<f64>,
+    paths: Vec<u64>,
     /// Whether each symbol was clean, delayed with the bits.
     clean: u64,
     n: u32,
+    /// How much the best path gained on the last symbol.
+    gain: f64,
 }
 
-/// The two code bits (as the phase step number 0..3) for the last five input bits, newest lowest.
+/// The two code bits (bit 0 from the first polynomial) for the last input bits, newest lowest.
+fn conv(polys: [u32; 2], reg: u32) -> usize {
+    ((polys[0] & reg).count_ones() & 1 | ((polys[1] & reg).count_ones() & 1) << 1) as usize
+}
+
+/// The QPSK code bits as the phase step number 0..3.
 fn code(reg: u32) -> usize {
-    ((POLY[0] & reg).count_ones() & 1 | ((POLY[1] & reg).count_ones() & 1) << 1) as usize
+    conv(POLY, reg)
 }
 
 impl Viterbi {
-    fn new() -> Self {
+    /// Constraint length `k`.
+    fn new(k: u32, polys: [u32; 2], delay: u32) -> Self {
+        let states = 1 << (k - 1);
         Self {
-            metric: [0.0; 16],
-            paths: [0; 16],
+            polys,
+            delay,
+            metric: vec![0.0; states],
+            paths: vec![0; states],
             clean: 0,
             n: 0,
+            gain: 0.0,
         }
     }
 
-    /// One symbol's metric per step number; the bit decided [`DELAY`] bits ago and whether its
+    /// One symbol's metric per code output; the bit decided `delay` bits ago and whether its
     /// symbol was clean.
     fn push(&mut self, m: [f64; 4], clean: bool) -> Option<(bool, bool)> {
-        let (mut metric, mut paths) = ([f64::NEG_INFINITY; 16], [0u64; 16]);
-        for s in 0..16u32 {
+        let states = self.metric.len();
+        let (mut metric, mut paths) = (vec![f64::NEG_INFINITY; states], vec![0u64; states]);
+        for s in 0..states as u32 {
             for b in 0..2 {
                 let reg = s << 1 | b;
-                let v = self.metric[s as usize] + m[code(reg)];
-                let next = (reg & 15) as usize;
+                let v = self.metric[s as usize] + m[conv(self.polys, reg)];
+                let next = reg as usize & (states - 1);
                 if v > metric[next] {
                     metric[next] = v;
                     paths[next] = self.paths[s as usize] << 1 | b as u64;
                 }
             }
         }
-        let best = (0..16)
+        let best = (0..states)
             .max_by(|&a, &b| metric[a].total_cmp(&metric[b]))
             .unwrap_or(0);
         let top = metric[best];
-        self.metric = metric.map(|v| v - top);
+        self.gain = top;
+        metric.iter_mut().for_each(|v| *v -= top);
+        self.metric = metric;
+        let d = self.delay;
+        let bit = paths[best] >> d & 1 == 1;
         self.paths = paths;
         self.clean = self.clean << 1 | clean as u64;
         self.n += 1;
-        (self.n > DELAY).then(|| (paths[best] >> DELAY & 1 == 1, self.clean >> DELAY & 1 == 1))
+        (self.n > d).then(|| (bit, self.clean >> d & 1 == 1))
+    }
+}
+
+/// One way of pairing PSKR symbols into code bit pairs: its deinterleaver, decoder and text.
+struct Pairing {
+    /// The second symbol of each pair, delayed by the interleaver depth (fldigi `INTERLEAVE_REV`;
+    /// starts as erasures).
+    late: VecDeque<f64>,
+    vit: Viterbi,
+    /// How well the code fits: the best path's gain per symbol pair over the most it could gain.
+    fit: f64,
+    sr: u32,
+    clean: bool,
+    text: String,
+}
+
+/// The PSKR decoder fed by a BPSK demodulator (fldigi `rx_pskr`): both pairings run, and the one
+/// the code fits better is read.
+struct Pskr {
+    pairs: [Pairing; 2],
+    prev: f64,
+    /// Which pairing the next symbol closes, and how many clean symbols came in a row.
+    odd: bool,
+    run: usize,
+    depth: usize,
+    /// The pairing read: the last one the code fitted clearly better.
+    pick: usize,
+}
+
+impl Pskr {
+    fn new(depth: usize) -> Self {
+        let p = || Pairing {
+            late: VecDeque::from(vec![0.0; depth]),
+            vit: Viterbi::new(7, PSKR_POLY, PSKR_DELAY),
+            // As if idle: neither pairing is preferred before the text tells them apart.
+            fit: 1.0,
+            sr: 1,
+            clean: false,
+            text: String::new(),
+        };
+        Self {
+            pairs: [p(), p()],
+            prev: 0.0,
+            odd: false,
+            run: 0,
+            depth,
+            pick: 0,
+        }
+    }
+
+    /// One soft symbol (positive: no reversal, a 1).
+    fn push(&mut self, s: f64, clean: bool) {
+        self.run = if clean { self.run + 1 } else { 0 };
+        // Both symbols of a pair, the one the interleaver held back, and enough before them for
+        // the decoder to leave the junk it read while the interleaver filled, must be clean.
+        let clean = self.run > 2 * (self.depth + 32);
+        let p = &mut self.pairs[self.odd as usize];
+        self.odd = !self.odd;
+        p.late.push_back(s);
+        let (a, b) = (self.prev, p.late.pop_front().unwrap_or(0.0));
+        self.prev = s;
+        let m = [-a - b, a - b, b - a, a + b];
+        let Some((bit, clean)) = p.vit.push(m, clean) else {
+            return;
+        };
+        // Only once the interleaver holds signal: what it started with fits neither pairing.
+        let most = a.abs() + b.abs();
+        if most > 1e-9 && self.run > 2 * self.depth {
+            p.fit += (p.vit.gain / most - p.fit) * 0.05;
+        }
+        if let Some(i) = self.locked() {
+            self.pick = i;
+        }
+        let i = !self.odd as usize;
+        // A pairing the code fits clearly worse than the other reads junk.
+        let worse = self.pairs[i].fit < self.pairs[1 - i].fit - PSKR_FIT;
+        let p = &mut self.pairs[i];
+        // MFSK varicode: a character ends at "00", and the 1 after it starts the next.
+        p.clean &= clean && !worse;
+        p.sr = (p.sr << 1 | bit as u32) & 0xffff;
+        if p.sr & 7 == 1 {
+            if p.clean
+                && let Some(c) = printable(&MFSK_VARICODE, p.sr >> 1)
+            {
+                p.text.push(c);
+            }
+            // The next character starts clean only if its first 1 is.
+            p.sr = 1;
+            p.clean = clean;
+        }
+    }
+
+    /// The pairing the code fits clearly better than the other, if one does.
+    fn locked(&self) -> Option<usize> {
+        let [a, b] = [self.pairs[0].fit, self.pairs[1].fit];
+        ((a - b).abs() > PSKR_FIT).then_some((b > a) as usize)
     }
 }
 
@@ -147,6 +303,8 @@ struct Demod {
     baud: f64,
     /// QPSK: the Viterbi decoder; None for BPSK.
     vit: Option<Viterbi>,
+    /// BPSK at 125 Bd and up: the PSKR decoder reading the same symbols.
+    pskr: Option<Pskr>,
     /// Share of recent phase steps near 90 or 270 degrees.
     quad: f32,
     /// QPSK: the last two symbol sums, for the neighbour correction.
@@ -175,6 +333,7 @@ struct Demod {
     clean: bool,
     sr: u32,
     text: String,
+    peak: f64,
 }
 
 impl Demod {
@@ -182,7 +341,8 @@ impl Demod {
         let len = (rate / baud).round() as usize;
         Self {
             baud,
-            vit: qpsk.then(Viterbi::new),
+            vit: qpsk.then(|| Viterbi::new(5, POLY, DELAY)),
+            pskr: (!qpsk && baud >= BAUDS[PSKR_FROM]).then(|| Pskr::new(pskr_depth(baud))),
             quad: 0.0,
             pend: [Complex64::default(); 2],
             rate,
@@ -202,6 +362,7 @@ impl Demod {
             clean: false,
             sr: 0,
             text: String::new(),
+            peak: 0.0,
         }
     }
 
@@ -218,8 +379,12 @@ impl Demod {
         self.mean += (e - self.mean) * a;
         self.clk = (self.clk + self.baud / self.rate) % 1.0;
         // The envelope peaks where the window holds one whole symbol: take the symbol there.
-        let peak = -self.env.arg() / TAU;
-        let d = (self.clk - peak).rem_euclid(1.0);
+        // Without dips (a long run of 1s, as PSKR's flush sends) its line fades and its phase
+        // wanders: keep the last timing then.
+        if self.env.norm() > 0.02 * self.mean {
+            self.peak = -self.env.arg() / TAU;
+        }
+        let d = (self.clk - self.peak).rem_euclid(1.0);
         if d < self.last {
             if self.vit.is_some() {
                 // Each sum holds a ninth of either neighbour (the pulse spans two symbols), which
@@ -256,7 +421,12 @@ impl Demod {
             self.freq = f.clamp(self.centre - self.baud / 8.0, self.centre + self.baud / 8.0);
         }
         match &mut self.vit {
-            None => self.bit(d.re > 0.0, clean),
+            None => {
+                self.bit(d.re > 0.0, clean);
+                if let Some(p) = &mut self.pskr {
+                    p.push(d.re / amp, clean);
+                }
+            }
             // Step number k turns the phase by 180 - 90 k degrees (fldigi's mapping).
             Some(v) => {
                 let s = d / amp;
@@ -273,13 +443,12 @@ impl Demod {
         self.sr = (self.sr << 1 | b as u32) & 0xffff;
         if self.sr & 3 == 0 {
             let code = self.sr >> 2;
+            // Printable text and line breaks; other control characters are dropped.
             if code != 0
                 && self.clean
-                && let Some(c) = VARICODE.iter().position(|&v| v as u32 == code)
-                // Printable text and line breaks; other control characters are dropped.
-                && (c == 10 || (32..127).contains(&c))
+                && let Some(c) = printable(&VARICODE, code)
             {
-                self.text.push(c as u8 as char);
+                self.text.push(c);
             }
             self.sr = 0;
             self.clean = true;
@@ -296,19 +465,23 @@ impl Demod {
 struct Chan {
     id: u32,
     demods: Vec<Demod>,
-    /// Index into [`BAUDS`] of the speed in use, and whether it is QPSK (None: not known yet).
+    /// Index into [`BAUDS`] of the speed in use, whether it is QPSK and whether it is PSKR (None:
+    /// not known yet).
     active: Option<usize>,
     qpsk: Option<bool>,
-    /// The envelope of the fastest speed's filter, which passes every speed, has a line at the
+    pskr: Option<bool>,
+    /// The envelope of a fast filter, which passes the slower speeds too, has a line at the
     /// symbol rate in use (where its dips repeat) and none at the others: per speed, its phase
-    /// step, phase and averaged line, and the mean envelope.
+    /// step, phase and averaged line, and the mean envelope. Speeds up to 125 Bd use the 125 Bd
+    /// filter, which lets less noise through than the 500 Bd one.
     step: Vec<f64>,
     phase: Vec<f64>,
     lines: Vec<Complex64>,
-    mean: f64,
-    /// Seconds processed and since the last good signal.
+    means: Vec<f64>,
+    /// Seconds processed, since the last good signal, and since the speed in use last changed.
     age: f64,
     quiet: f64,
+    stable: f64,
 }
 
 impl Chan {
@@ -320,9 +493,17 @@ impl Chan {
         let a = 1.0 / (2.0 * rate);
         for &s in x {
             self.demods.iter_mut().for_each(|d| d.push(s));
-            let e = self.demods[BAUDS.len() - 1].sum.norm_sqr();
-            self.mean += (e - self.mean) * a;
-            for ((l, p), st) in self.lines.iter_mut().zip(&mut self.phase).zip(&self.step) {
+            let env = [PSKR_FROM, BAUDS.len() - 1].map(|i| self.demods[i].sum.norm_sqr());
+            for (i, (((l, p), st), m)) in self
+                .lines
+                .iter_mut()
+                .zip(&mut self.phase)
+                .zip(&self.step)
+                .zip(&mut self.means)
+                .enumerate()
+            {
+                let e = env[(i > PSKR_FROM) as usize];
+                *m += (e - *m) * a;
                 *l += (e * Complex64::cis(-*p) - *l) * a;
                 *p = (*p + st) % TAU;
             }
@@ -330,15 +511,35 @@ impl Chan {
         let dt = x.len() as f64 / rate;
         self.age += dt;
         self.quiet += dt;
+        self.stable += dt;
+        let was = self.active;
         if self.demods.iter().any(Demod::good) {
             self.quiet = 0.0;
         }
         // The slower speeds settle in about a second; before that the faster ones look good too.
-        let dips = |i: usize| self.lines[i].norm() / self.mean.max(1e-30);
+        let dips = |i: usize| self.lines[i].norm() / self.means[i].max(1e-30);
         let good = |i: usize| {
             self.demods[i].good() || (i < QPSK_BAUDS && self.demods[BAUDS.len() + i].good())
         };
-        if self.age > 1.5
+        // PSKR's preamble repeats every four symbols, which looks like a slower speed's dips: a
+        // speed whose PSKR decoder fits one pairing clearly better is the one in use.
+        // The best fit wins, and a PSKR speed in use stays while it reads well.
+        let spread = |i: usize| {
+            let d = &self.demods[i];
+            let p = d
+                .pskr
+                .as_ref()
+                .filter(|p| d.good() && p.locked().is_some())?;
+            Some((p.pairs[0].fit - p.pairs[1].fit).abs())
+        };
+        let pskr = (PSKR_FROM..BAUDS.len())
+            .filter_map(|i| Some((i, spread(i)?)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let held = self.pskr == Some(true) && self.active.is_some_and(|a| self.demods[a].good());
+        if held {
+        } else if let Some((i, _)) = pskr.filter(|_| self.pskr != Some(false)) {
+            self.active = Some(i);
+        } else if self.age > 1.5
             && let Some(i) = (0..BAUDS.len())
                 .filter(|&i| good(i) && dips(i) > DIPS)
                 .max_by(|&a, &b| dips(a).total_cmp(&dips(b)))
@@ -364,17 +565,73 @@ impl Chan {
                 self.demods[BAUDS.len() + a].text.clear();
             }
         }
+        if self.active != was {
+            self.stable = 0.0;
+        }
+        // At 125 Bd and up: PSKR once the code fits one pairing clearly better than the other,
+        // plain BPSK once its text has gone on a while with neither pairing fitting better.
+        if let Some(a) = self
+            .active
+            .filter(|&a| a >= PSKR_FROM && self.pskr.is_none())
+        {
+            let d = &self.demods[a];
+            if let Some(p) = &d.pskr {
+                if p.locked().is_some() {
+                    self.pskr = Some(true);
+                } else if d.text.len() >= 40 && p.pairs.iter().all(|p| p.fit < 1.0 - PSKR_FIT) {
+                    self.pskr = Some(false);
+                }
+            }
+        }
     }
 
     /// New text of the speed in use, as an event.
     fn take(&mut self) -> Option<Value> {
         // The others keep their recent text, in case they turn out to be the speed in use.
-        for d in &mut self.demods {
-            if d.text.len() > 300 {
-                d.text.drain(..d.text.len() - 300);
+        let trim = |t: &mut String| {
+            if t.len() > 300 {
+                t.drain(..t.len() - 300);
             }
+        };
+        for d in &mut self.demods {
+            trim(&mut d.text);
+            d.pskr
+                .iter_mut()
+                .flat_map(|p| &mut p.pairs)
+                .for_each(|p| trim(&mut p.text));
+        }
+        // A PSKR preamble first looks like a slower speed, and its sidebands like other
+        // carriers: show a speed only once it has held a second.
+        if self.stable < 1.0 {
+            return None;
         }
         let a = self.active?;
+        if a >= PSKR_FROM {
+            let r = self.pskr?;
+            let d = &mut self.demods[a];
+            let p = d.pskr.as_mut()?;
+            // Read the pairing that fits; the other one and the plain BPSK text are garbage.
+            let mut text = String::new();
+            for (i, pair) in p.pairs.iter_mut().enumerate() {
+                let t = std::mem::take(&mut pair.text);
+                if r && p.pick == i {
+                    text = t;
+                }
+            }
+            let plain = std::mem::take(&mut d.text);
+            if !r {
+                text = plain;
+            }
+            return (!text.is_empty()).then(|| {
+                json!({
+                    "ch": self.id,
+                    "freq_hz": (d.freq * 10.0).round() / 10.0,
+                    "mode": if r { format!("PSK{}R", d.baud.round()) } else { format!("BPSK{}", d.baud.round()) },
+                    "text": text,
+                    "quality": (d.q.clamp(0.0, 1.0) * 100.0).round(),
+                })
+            });
+        }
         // The other modulation at this speed reads the same signal as garbage.
         let (a, other) = match (a < QPSK_BAUDS, self.qpsk) {
             (true, Some(true)) => (BAUDS.len() + a, Some(a)),
@@ -466,12 +723,21 @@ impl Psk {
         };
         let (fl, fl_plain) = (floor(s, 2.0 * RANGE), floor(plain, RANGE));
         let w = (16.0 / hz).ceil() as isize;
-        let has_power = |i: isize| {
-            let c = (i - n / 2) / 2 + n / 2;
+        let power = |c: isize| {
             (c - w..=c + w)
                 .map(|k| plain[k.clamp(0, n - 1) as usize])
                 .sum::<f32>()
                 > 6.0 * fl_plain * (2 * w + 1) as f32
+        };
+        // PSKR's preamble has no power at its carrier, only an eighth of its symbol rate either
+        // side.
+        let has_power = |i: isize| {
+            let c = (i - n / 2) / 2 + n / 2;
+            power(c)
+                || BAUDS[PSKR_FROM..].iter().any(|b| {
+                    let o = (b / 8.0 / hz).round() as isize;
+                    power(c - o) && power(c + o)
+                })
         };
         let (lo, hi) = (bin(-2.0 * RANGE), bin(2.0 * RANGE));
         let mut peaks: Vec<(f32, f64, bool)> = (lo..hi)
@@ -531,9 +797,15 @@ impl RxChannel for Psk {
             for (f, power) in found {
                 // Strongest first: a weaker line half a symbol rate away from a stronger one is
                 // its sideband (x² has lines at the carrier ± the symbol rate).
+                // PSKR's preamble repeats every four symbols, which adds lines at multiples of an
+                // eighth of its symbol rate.
                 let near = |g: f64| {
                     let d = (g - f).abs();
-                    d < 30.0 || BAUDS.iter().any(|b| (d - b / 2.0).abs() < 3.0)
+                    d < 30.0
+                        || BAUDS.iter().any(|b| (d - b / 2.0).abs() < 3.0)
+                        || BAUDS[PSKR_FROM..].iter().any(|b| {
+                            (1..=4).any(|k| (d - k as f64 * b / 8.0).abs() < (b / 32.0).max(3.0))
+                        })
                 };
                 if seen.iter().any(|&g| near(g)) {
                     continue;
@@ -573,12 +845,14 @@ impl RxChannel for Psk {
                         .collect(),
                     active: None,
                     qpsk: None,
+                    pskr: None,
                     step: BAUDS.iter().map(|b| TAU * b / self.rate).collect(),
                     phase: vec![0.0; BAUDS.len()],
                     lines: vec![Complex64::default(); BAUDS.len()],
-                    mean: 0.0,
+                    means: vec![0.0; BAUDS.len()],
                     age: 0.0,
                     quiet: 0.0,
+                    stable: 0.0,
                 };
                 self.next_id += 1;
                 let (a, b) = self.hist.as_slices();
@@ -625,8 +899,37 @@ impl RxChannel for Psk {
 
 /// Test signals: varicode bits and the BPSK amplitude or QPSK baseband a PSK31 transmitter sends.
 pub mod synth {
-    use super::{VARICODE, code};
+    use super::{MFSK_VARICODE, PSKR_POLY, VARICODE, code, conv, pskr_depth};
     use num_complex::Complex32;
+    use std::collections::VecDeque;
+
+    /// The symbols a PSKR transmitter sends (true: no reversal), as fldigi's: preamble of 1010...
+    /// through the coder, a NUL, the text in MFSK varicode, then 11... to flush it. Each bit gives
+    /// two code bits; the first is held back by the interleaver depth.
+    pub fn pskr_bits(text: &str, baud: f64) -> Vec<bool> {
+        let n = (baud.round() as usize).next_power_of_two() / 2;
+        let mut data: Vec<bool> = (0..n).flat_map(|_| [true, false]).collect();
+        for c in std::iter::once(0).chain(text.bytes().filter(u8::is_ascii)) {
+            let v = MFSK_VARICODE[c as usize];
+            data.extend((0..16 - v.leading_zeros()).rev().map(|i| v >> i & 1 == 1));
+        }
+        data.extend(vec![true; 2 * n]);
+        let mut late = VecDeque::from(vec![false; pskr_depth(baud)]);
+        let mut reg = 0u32;
+        let mut out = Vec::new();
+        for b in data {
+            reg = reg << 1 | b as u32;
+            let o = conv(PSKR_POLY, reg & 0x7f);
+            late.push_back(o & 1 == 1);
+            out.extend([late.pop_front().unwrap_or(false), o & 2 == 2]);
+        }
+        out
+    }
+
+    /// PSKR's real baseband amplitude at `rate`.
+    pub fn pskr(text: &str, baud: f64, rate: f64) -> Vec<f32> {
+        shape(&pskr_bits(text, baud), baud, rate)
+    }
 
     /// About a second of reversals (the idle a transmitter starts with), the text, then steady
     /// carrier for as long.
@@ -674,7 +977,11 @@ pub mod synth {
 
     /// The real baseband amplitude (±1, cosine-shaped through each reversal) at `rate`.
     pub fn bpsk(text: &str, baud: f64, rate: f64) -> Vec<f32> {
-        let bits = bits(text, baud);
+        shape(&bits(text, baud), baud, rate)
+    }
+
+    /// Symbols as a real baseband amplitude: a 0 is a cosine-shaped reversal.
+    fn shape(bits: &[bool], baud: f64, rate: f64) -> Vec<f32> {
         let len = rate / baud;
         let mut sign = 1.0f32;
         (0..(bits.len() as f64 * len) as usize)
@@ -786,6 +1093,8 @@ mod tests {
             (31.25, 1_234.5, 0.6),
             (62.5, 803.2, 0.6),
             (125.0, -1_500.7, 0.6),
+            (250.0, 1_901.3, 0.6),
+            (500.0, -654.3, 0.6),
             (31.25, 2_345.6, 8.0),
         ] {
             let l = lines(&decode(&[(f, baud, TEXT)], noise, 48_000.0, 0.7));
@@ -848,10 +1157,87 @@ mod tests {
         );
     }
 
+    fn pskr_track(baud: f64, rate: f64, text: &str) -> Vec<Complex32> {
+        synth::pskr(text, baud, rate)
+            .into_iter()
+            .map(|a| Complex32::new(a, 0.0))
+            .collect()
+    }
+
+    #[test]
+    fn decodes_pskr_at_each_speed() {
+        let rate = 48_000.0;
+        for (baud, f) in [(125.0, 1_234.5), (250.0, -803.2), (500.0, 1_500.7)] {
+            let l = lines(&decode_iq(
+                &[(f, pskr_track(baud, rate, TEXT))],
+                0.6,
+                rate,
+                0.7,
+            ));
+            assert_eq!(l.len(), 1, "{baud}: {l:?}");
+            assert_eq!(l[0].0, format!("PSK{baud}R"), "{l:?}");
+            assert_eq!(l[0].2, TEXT, "{baud}: {l:?}");
+            assert!((l[0].1 - f).abs() < 2.0, "{baud}: {}", l[0].1);
+        }
+    }
+
+    #[test]
+    fn pskr_beside_plain_bpsk_at_the_same_speed() {
+        // PSK125 and PSK125R side by side: each read in its own mode.
+        let rate = 48_000.0;
+        let plain: Vec<Complex32> = synth::bpsk(TEXT, 125.0, rate)
+            .into_iter()
+            .map(|a| Complex32::new(a, 0.0))
+            .collect();
+        let tracks = [(700.0, pskr_track(125.0, rate, TEXT)), (1_800.0, plain)];
+        let mut l = lines(&decode_iq(&tracks, 0.6, rate, 0.7));
+        l.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let got: Vec<(&str, &str)> = l.iter().map(|l| (l.0.as_str(), l.2.as_str())).collect();
+        assert_eq!(got, [("PSK125R", TEXT), ("BPSK125", TEXT)], "{l:?}");
+    }
+
+    #[test]
+    fn pskr_corrects_a_burst_of_wrong_symbols() {
+        // 8 symbols in a row read backwards: the interleaver splits them into two runs of 4 bits,
+        // far apart, and the code mends each.
+        let bits = synth::pskr_bits(TEXT, 125.0);
+        let mut p = Pskr::new(pskr_depth(125.0));
+        let mut sent = bits.clone();
+        let start = 256 + 300;
+        sent[start..start + 8].iter_mut().for_each(|b| *b = !*b);
+        for b in sent.iter().chain(&vec![true; 200]) {
+            p.push(if *b { 1.0 } else { -1.0 }, true);
+        }
+        assert_eq!(p.pairs[p.pick].text, TEXT, "{:?}", p.pairs[1 - p.pick].text);
+        // Without the code's help (the same burst on plain BPSK text) letters are lost; and a
+        // stream that is not PSKR fits neither pairing.
+        let mut q = Pskr::new(pskr_depth(125.0));
+        for b in synth::bits(TEXT, 125.0).iter().chain(&vec![true; 200]) {
+            q.push(if *b { 1.0 } else { -1.0 }, true);
+        }
+        assert!(
+            q.locked().is_none(),
+            "{} {}",
+            q.pairs[0].fit,
+            q.pairs[1].fit
+        );
+        assert!(q.pairs.iter().all(|p| p.text != TEXT));
+    }
+
+    #[test]
+    fn mfsk_varicode_codes_end_in_00_only() {
+        for v in MFSK_VARICODE {
+            let bits = 16 - v.leading_zeros();
+            assert!(v >> (bits - 1) == 1 && v & 3 == 0, "{v:b}");
+            // No "001" inside, so a character ends exactly where the next one's 1 follows "00".
+            assert!((0..bits - 2).all(|i| v >> i & 7 != 1), "{v:b}");
+        }
+    }
+
     #[test]
     fn viterbi_round_trip() {
         let bits: Vec<bool> = (0..200u32).map(|i| (i * 7 + i / 3) % 5 < 2).collect();
-        let (mut reg, mut v, mut got) = (0u32, Viterbi::new(), Vec::new());
+        let (mut reg, mut v, mut got) = (0u32, Viterbi::new(5, POLY, DELAY), Vec::new());
         for (i, &b) in bits.iter().chain(&[false; 40]).enumerate() {
             reg = (reg << 1 | b as u32) & 31;
             let mut m = [0.0; 4];

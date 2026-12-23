@@ -5779,6 +5779,7 @@ name = "sdr-ch-packets"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "rustfft",
  "sdr-core",
  "sdr-dsp",
  "sdr-plugin-api",

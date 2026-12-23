@@ -548,6 +548,21 @@ mod tests {
         assert_ne!(ids[0], ids[1]);
     }
 
+    /// A counter-based car-alarm remote through RF: one event naming it, nothing from its bits.
+    #[test]
+    fn car_alarm_remote_named_only() {
+        let frame = counter_alarm(&bits_of(0x12_3456_789A, 41), 400);
+        let ev = run(&[frame.clone(), frame.clone(), frame], 1_000_000.0, false, Value::Null);
+        let d = devices(&ev);
+        assert_eq!(d.len(), 1, "{ev:?}");
+        assert_eq!((d[0].protocol.as_str(), d[0].id.as_str(), d[0].repeats), ("car_alarm_remote", "-", 3));
+        assert!(ev.iter().all(|e| e.kind == "ism"), "{ev:?}");
+        let p = &ev[0].payload;
+        let keys: Vec<&str> = p.as_object().unwrap().keys().map(String::as_str).collect();
+        assert!(!keys.contains(&"pulses_us") && p["values"].as_object().is_none_or(|v| v.is_empty()), "{p}");
+        assert!(p["channel"].is_null() && p["cmd"].is_null(), "{p}");
+    }
+
     /// NRZ bits (MSB first) as a pulse train at `us` per bit: runs of equal bits, first a mark.
     fn nrz_pulses(hex: &str, us: f64) -> Vec<u32> {
         let bits: Vec<bool> = hex.chars().flat_map(|c| { let v = c.to_digit(16).unwrap(); (0..4).rev().map(move |i| v >> i & 1 == 1) }).collect();

@@ -995,6 +995,17 @@
   "decode": [{"id": "ble_adv"}, {"id": "remote_id"}]
  },
  {
+  "id": "dji_droneid",
+  "name": "DJI DroneID",
+  "group": "2.4 GHz",
+  "about": "DJI's own drone broadcast: 9 MHz OFDM bursts (600 QPSK carriers, 15 kHz apart) a few times a second on the drone's 2.4 or 5.8 GHz channel.",
+  "ranges_hz": [[2400000000, 2483500000], [5725000000, 5850000000]],
+  "width_hz": [8500000.0, 10000000.0],
+  "modulation": "OFDM",
+  "listen": {"mode": "Nfm", "bandwidth_hz": 10000000.0},
+  "decode": [{"id": "droneid"}]
+ },
+ {
   "id": "zigbee",
   "name": "Zigbee (IEEE 802.15.4)",
   "group": "2.4 GHz",

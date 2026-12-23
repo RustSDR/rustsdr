@@ -434,6 +434,8 @@ pub struct App {
     pub(crate) mapdata: crate::ui::mapdata::MapData,
     /// Where aircraft positions came from this session, for the Map's coverage heat map.
     pub(crate) heat: crate::ui::aircraft::Heat,
+    /// FIS-B weather radar blocks and airspace shapes, for the Map.
+    pub(crate) fisb_map: crate::ui::aircraft::FisbMap,
     pub(crate) schedule: crate::ui::schedule::Schedule,
     pub(crate) flow: crate::ui::flow::FlowView,
     pub(crate) workbench: crate::ui::workbench::Workbench,
@@ -658,6 +660,7 @@ impl App {
             spectro3d: Default::default(),
             mapdata: Default::default(),
             heat: Default::default(),
+            fisb_map: Default::default(),
             flow: Default::default(),
             workbench: Default::default(),
             schedule: Default::default(),
@@ -1384,6 +1387,7 @@ impl App {
                 }
             }
             Event::Plugin(p) if p.kind == "aircraft" => self.on_aircraft(&p.payload),
+            Event::Plugin(p) if p.kind == "fisb_graphic" => self.fisb_map.add(&p.payload, self.now),
             Event::Plugin(p) if p.kind.starts_with("flow_") => self.flow.on_event(&p.kind, p.payload),
             Event::Plugin(p) if p.kind == "decoder_probe" => {
                 if self.rig.dec.channel == Some(p.source) && self.rig.dec.probes {
@@ -3990,6 +3994,8 @@ pub(crate) struct Prefs {
     pub(crate) rec: crate::ui::record::RecPrefs,
     /// Tune past the radio's stated range ("no limits").
     pub(crate) no_limits: bool,
+    /// DJI DroneID may run (off unless the user switches it on: it reveals where pilots stand).
+    pub(crate) droneid: bool,
     /// Receive profiles: named receiver settings (mode, filter, noise tools…) to apply in one go.
     pub(crate) profiles: std::collections::BTreeMap<String, RadioSettings>,
     /// Theme, scale, keys and layout (Settings › Window).

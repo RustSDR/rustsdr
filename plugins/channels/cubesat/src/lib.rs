@@ -1,15 +1,16 @@
 //! Amateur satellite (cubesat) packet telemetry, receive only. Two front ends side by side on the
 //! same IQ:
 //! - FM → audio: AX.25 at 1200 Bd AFSK (Bell 202, on the APRS demodulator); FSK at 1200, 1250,
-//!   2400, 2500, 4800, 9600 and (from 96 kS/s in) 19200 Bd (the shared `sdr_dsp::packet::G3ruhDemod`)
+//!   2400, 2500, 4800, 5000, 9600, 12500 and (from 96 kS/s in) 19200 Bd (the shared `sdr_dsp::packet::G3ruhDemod`)
 //!   carrying AX.25 with the G3RUH scrambler, the GOMspace AX100 framings (`ax100`), "CCSDS
 //!   Reed-Solomon" and "CCSDS Concatenated" (`ccsds`), USP (`usp`), GEOSCAN (`geoscan`), Mobitex
-//!   (`mobitex`), and at 1250 and 2500 Bd SMOG-P's AO-40 FEC frames (`ao40`, long and short) and RA
-//!   frames (`smogp`); GOMspace U482C at 4800 Bd AFSK (2400/4800 Hz tones);
+//!   (`mobitex`, with the BEESAT-1 and BEESAT-9 variants), and at 1250, 2500, 5000 and 12500 Bd
+//!   SMOG-P's AO-40 FEC frames (`ao40`, long and short), RA frames and signalling frames
+//!   (`smogp`); GOMspace U482C at 4800 Bd AFSK (2400/4800 Hz tones);
 //! - BPSK at 1200, 2400, 4800 and 9600 Bd (the shared `sdr_dsp::psk::Psk` in BPSK mode): AX.25 with
 //!   or without the G3RUH scrambler, "CCSDS Concatenated", and at 1200 Bd differential BPSK with
 //!   AO-40 FEC (`ao40`, FUNcube); and 400 Bd Manchester-coded differential BPSK with AO-40 FEC
-//!   (AO-40, the QO-100 beacon).
+//!   or AO-40's uncoded frames (AO-40, the QO-100 beacon).
 //!
 //! The framings follow gr-satellites (GPL-3.0-or-later, © Daniel Estevez); each module names the
 //! files it is ported from. With a satellite's TLE and the observer in the settings the channel
@@ -153,7 +154,7 @@ pub fn conv_encode(bits: &[u8], g: [u8; 2], inv: [bool; 2]) -> Vec<u8> {
 }
 
 /// FSK baud rates on the narrow (48–96 kS/s) FM path; 19200 Bd gets its own wider path.
-const FSK_BAUDS: [f64; 6] = [9600.0, 4800.0, 2400.0, 2500.0, 1200.0, 1250.0];
+const FSK_BAUDS: [f64; 8] = [9600.0, 4800.0, 2400.0, 2500.0, 1200.0, 1250.0, 5000.0, 12500.0];
 
 /// The audio-domain receivers; usable on their own for FM-demodulated recordings.
 pub struct Audio {
@@ -181,10 +182,13 @@ impl Audio {
     }
 }
 
-/// SMOG-P's framings, at 1250 and 2500 Bd only (the RA decoder is costly on a false sync).
+/// SMOG-P's baud rates: its framings run there only (the RA decoder is costly on a false sync).
+const SMOG_BAUDS: [f64; 4] = [1250.0, 2500.0, 5000.0, 12500.0];
+
 struct Smog {
     ao40: [ao40::Ao40; 2],
     ra: [smogp::RaFrames; 3],
+    signalling: smogp::Signalling,
 }
 
 /// FSK: the shared G3RUH demodulator, and the other framings on the same line bits.
@@ -214,11 +218,12 @@ impl Fsk {
             usp: usp::Usp::default(),
             geoscan: geoscan::Geoscan::default(),
             mobitex: mobitex::Mobitex::default(),
-            smog: (baud == 1250.0 || baud == 2500.0).then(|| {
+            smog: SMOG_BAUDS.contains(&baud).then(|| {
                 use smogp::{RaFrames, Variant};
                 Box::new(Smog {
                     ao40: [ao40::Ao40::new(&ao40::LONG), ao40::Ao40::new(&ao40::SHORT)],
                     ra: [Variant::SmogP, Variant::Smog1, Variant::Mrc100].map(RaFrames::new),
+                    signalling: smogp::Signalling::default(),
                 })
             }),
             soft: Vec::new(),
@@ -245,14 +250,17 @@ impl Fsk {
             if let Some(p) = self.geoscan.push(bit) {
                 out.push((format!("GEOSCAN {b}"), p));
             }
-            if let Some(p) = self.mobitex.push(bit) {
-                out.push((format!("Mobitex {b}"), p));
+            if let Some((name, p)) = self.mobitex.push(bit) {
+                out.push((format!("{name} {b}"), p));
             }
             if let Some(s) = &mut self.smog {
                 for r in &mut s.ra {
                     if let Some(p) = r.push(bit) {
                         out.push((format!("SMOG RA {b}"), p));
                     }
+                }
+                if let Some(p) = s.signalling.push(bit) {
+                    out.push((format!("SMOG signalling {b}"), p));
                 }
             }
         }
@@ -381,6 +389,7 @@ struct Manchester400 {
     k: usize,
     prev: [Complex32; 2],
     ao40: [ao40::Ao40; 2],
+    uncoded: [ao40::Uncoded; 2],
     soft: [Vec<f32>; 2],
 }
 
@@ -396,6 +405,7 @@ impl Manchester400 {
             k: 0,
             prev: [Complex32::default(); 2],
             ao40: Default::default(),
+            uncoded: Default::default(),
             soft: Default::default(),
         }
     }
@@ -415,8 +425,9 @@ impl Manchester400 {
             self.last = c;
             self.k += 1;
         }
-        for (rx, soft) in self.ao40.iter_mut().zip(&self.soft) {
+        for ((rx, un), soft) in self.ao40.iter_mut().zip(&mut self.uncoded).zip(&self.soft) {
             out.extend(rx.process(soft).into_iter().map(|p| ("BPSK 400 AO-40".into(), p)));
+            out.extend(soft.iter().filter_map(|&x| un.push(x > 0.0)).map(|p| ("BPSK 400 AO-40 uncoded".into(), p)));
         }
     }
 }
@@ -664,9 +675,18 @@ pub mod synth {
 
     /// One AO-40 FEC block (256 data bytes) as 400 Bd Manchester-coded differential BPSK.
     pub fn dbpsk400_ao40(data: &[u8; 256], rate: f64) -> Vec<Complex32> {
+        dbpsk400(ao40::encode(data), rate)
+    }
+
+    /// One AO-40 uncoded frame (512 data bytes) as 400 Bd Manchester-coded differential BPSK.
+    pub fn dbpsk400_uncoded(data: &[u8; 512], rate: f64) -> Vec<Complex32> {
+        dbpsk400(ao40::encode_uncoded(data).iter().flat_map(|&b| bits(b)).map(u8::from).collect(), rate)
+    }
+
+    fn dbpsk400(syms: Vec<u8>, rate: f64) -> Vec<Complex32> {
         let mut level = 1.0;
         let chips: Vec<f32> = std::iter::repeat_n(1u8, 100)
-            .chain(ao40::encode(data))
+            .chain(syms)
             .chain(std::iter::repeat_n(1, 50))
             .flat_map(|b| {
                 if b == 0 {
@@ -867,6 +887,37 @@ mod tests {
         let ev = off_air(&synth::fsk_bytes(&ra, 1250.0, 48_000.0), 2_500.0, -200.0, 48_000.0);
         assert_eq!(ev.len(), 1, "{ev:?}");
         assert_eq!(ev[0]["mode"], "SMOG RA 1250");
+        assert_eq!(hex(&ev[0]), data);
+    }
+
+    /// SMOG-P's faster speeds, its signalling frames, and the BEESAT-1 Mobitex variant.
+    #[test]
+    fn smogp_at_5000_and_12500_signalling_and_beesat1() {
+        let data: Vec<u8> = (0..128).map(|i| (i * 5) as u8).collect();
+        for baud in [5000.0, 12500.0] {
+            let ev = off_air(&synth::ao40_short(&data, baud, 48_000.0), 4_000.0, 300.0, 48_000.0);
+            assert_eq!(ev.len(), 1, "{baud}: {ev:?}");
+            assert_eq!(ev[0]["mode"], format!("AO-40 {baud}"));
+            assert_eq!(hex(&ev[0]), data);
+        }
+        let sig: [u8; 64] = std::array::from_fn(|i| (i * 3 + 1) as u8);
+        let ev = off_air(&synth::fsk_bytes(&smogp::encode_signalling(&sig), 1250.0, 48_000.0), 2_500.0, 100.0, 48_000.0);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0]["mode"], "SMOG signalling 1250");
+        assert_eq!(hex(&ev[0]), sig);
+        let tx = mobitex::encode_with(0x0EF0, None, b"BEESAT-1 telemetry");
+        let ev = off_air(&synth::fsk_bytes(&tx, 4800.0, 48_000.0), 2_000.0, 300.0, 48_000.0);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!((ev[0]["mode"].as_str(), ev[0]["from"].as_str()), (Some("BEESAT-1 4800"), Some("")));
+        assert!(ev[0]["text"].as_str().unwrap().contains("BEESAT-1 telemetry"), "{}", ev[0]);
+    }
+
+    #[test]
+    fn manchester_dbpsk_400_uncoded() {
+        let data: [u8; 512] = std::array::from_fn(|i| b"AO-40 uncoded "[i % 14]);
+        let ev = run(&synth::dbpsk400_uncoded(&data, 48_000.0), 60.0, 0.2, 48_000.0);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0]["mode"], "BPSK 400 AO-40 uncoded");
         assert_eq!(hex(&ev[0]), data);
     }
 

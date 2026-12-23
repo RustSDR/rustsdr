@@ -13,5 +13,6 @@ sha2 = "0.11"
 sdr-core.workspace = true
 sdr-dsp.workspace = true
 sdr-plugin-api.workspace = true
+rustfft = "6"
 serde_json.workspace = true
 sdr-remoteid = { path = "../../../crates/sdr-remoteid" }

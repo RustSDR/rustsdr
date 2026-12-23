@@ -57,15 +57,22 @@ impl Drone {
     /// Every field, for "Copy JSON": the operator position rounded unless exact ones are shown.
     pub fn json(&self, exact: bool) -> Value {
         let mut f = self.f.clone();
-        if let Some((la, lo)) = self.operator(exact) {
-            f.insert("operator_lat".into(), la.into());
-            f.insert("operator_lon".into(), lo.into());
+        for k in ["operator", "home"] {
+            if let Some((la, lo)) = self.point(k, exact) {
+                f.insert(format!("{k}_lat"), la.into());
+                f.insert(format!("{k}_lon"), lo.into());
+            }
         }
         Value::Object(f)
     }
 
     pub fn operator(&self, exact: bool) -> Option<(f64, f64)> {
-        let (la, lo) = (self.num("operator_lat")?, self.num("operator_lon")?);
+        self.point("operator", exact)
+    }
+
+    /// `operator` or `home` (a DJI drone's take-off point, where its pilot usually stands).
+    fn point(&self, k: &str, exact: bool) -> Option<(f64, f64)> {
+        let (la, lo) = (self.num(&format!("{k}_lat"))?, self.num(&format!("{k}_lon"))?);
         Some(if exact { (la, lo) } else { round_1km(la, lo) })
     }
 }
@@ -163,16 +170,14 @@ impl Drones {
         new
     }
 
-    /// The log line: operator ID hashed with this session's key, operator position rounded.
+    /// The log line: operator ID hashed with this session's key, operator and take-off positions rounded.
     fn log_line(&self, p: &Value) -> Value {
         let mut l = p.clone();
         if let Some(id) = p["operator_id"].as_str() {
             l["operator_id"] = json!(format!("hash {:016x}", self.salt.hash_one(id)));
         }
-        if let (Some(la), Some(lo)) = (p["operator_lat"].as_f64(), p["operator_lon"].as_f64()) {
-            let (la, lo) = round_1km(la, lo);
-            (l["operator_lat"], l["operator_lon"]) = (json!(la), json!(lo));
-        }
+        // Operator and take-off point rounded.
+        sdr_remoteid::coarse_operator(&mut l);
         l["time_unix"] = json!(unix_now() as u64);
         l
     }
@@ -422,7 +427,7 @@ impl App {
 
     pub(crate) fn drones_window(&mut self, ctx: &egui::Context) {
         // While the SDR receiver runs, its "decoded" window shows the same list.
-        if !self.drones.show || (self.rig.dec.running == Some("remote_id") && self.rig.dec.show) {
+        if !self.drones.show || (matches!(self.rig.dec.running, Some("remote_id" | "droneid")) && self.rig.dec.show) {
             return;
         }
         let mut open = true;
@@ -603,6 +608,9 @@ fn details(x: &Drone, exact: bool) -> String {
         };
         l.push(format!("Operator: {la:.4}, {lo:.4}{how}"));
     }
+    if let Some((la, lo)) = x.point("home", exact) {
+        l.push(format!("Take-off point: {la:.4}, {lo:.4}{}", if exact { "" } else { " (rounded)" }));
+    }
     l.join("\n")
 }
 
@@ -691,6 +699,10 @@ mod tests {
                 && (la, lo) != (55.6789, 12.5432)
         );
         assert_eq!(x.operator(true), Some((55.6789, 12.5432)));
+        // A DJI take-off point is rounded like the operator.
+        d.observe(&json!({ "source": "SDR", "device": "DJI device #1", "id": "DJI device #1", "home_lat": 55.6789, "home_lon": 12.5432 }), 5.0);
+        let h = d.list["id DJI device #1"].json(false);
+        assert!(h["home_lat"] != 55.6789 && (h["home_lat"].as_f64().unwrap() - 55.6789).abs() < 0.01);
         let line = d.log_line(
             &json!({ "operator_id": "OP-9", "operator_lat": 55.6789, "operator_lon": 12.5432 }),
         );

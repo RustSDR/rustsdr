@@ -17,9 +17,9 @@ Only in the USA: there is no UAT in Europe. Light aircraft near airports, flight
 
 ## What you will see in RustSDR
 
-The page lists each aircraft when it is first heard: UAT (or TIS-B and ADS-R for relayed traffic), its address, callsign and altitude. Every aircraft goes on the 🗺 Map with the 1090 MHz traffic, with callsign, altitude, speed, track, climb rate, squawk and any emergency. An aircraft heard on both links is one entry. A relayed aircraft without an ICAO address has a `~` before its number. The demo radio has two aircraft and a FIS-B ground station on 978 MHz.
+The page lists each aircraft when it is first heard: UAT (or TIS-B and ADS-R for relayed traffic), its address, callsign and altitude. Every aircraft goes on the 🗺 Map with the 1090 MHz traffic, with callsign, altitude, speed, track, climb rate, squawk and any emergency. An aircraft heard on both links is one entry. A relayed aircraft without an ICAO address has a `~` before its number. The demo radio has two aircraft and a FIS-B ground station on 978 MHz, with a rain shower and a TFR south of Copenhagen.
 
-The ground stations also send weather and flight information (FIS-B) about once a second. Its text reports are listed on the page as `FIS-B` lines, each once per ten minutes: weather reports (METAR), forecasts (TAF), winds aloft, pilot reports, NOTAMs and temporary flight restrictions, and the status of special-use airspace. Weather radar pictures and the shapes of restricted areas are not drawn. FIS-B is for information only, never for navigation.
+The ground stations also send weather and flight information (FIS-B) about once a second. Its text reports are listed on the page as `FIS-B` lines, each once per ten minutes: weather reports (METAR), forecasts (TAF), winds aloft, pilot reports, NOTAMs and temporary flight restrictions, and the status of special-use airspace. Long NOTAMs that come split over several uplinks are not read yet. The weather radar (NEXRAD: rain from light green to magenta) and the outlines of temporary flight restrictions (TFRs) and other airspace are drawn on the 🗺 Map; a checkbox there turns them off. A radar block or shape not sent again for 25 minutes goes away. FIS-B is for information only, never for navigation.
 
 ## Nothing decodes?
 
@@ -27,4 +27,4 @@ The ground stations also send weather and flight information (FIS-B) about once 
 - Try more gain: UAT aircraft are small and often far away.
 - Outside the USA there is nothing to hear.
 
-The decoder is ported from FlightAware's dump978 (BSD-2-Clause); the FIS-B text from Oliver Jowett's original dump978 (GPL-2.0-or-later) and Stratux (BSD-3-Clause).
+The decoder is ported from FlightAware's dump978 (BSD-2-Clause); the FIS-B text from Oliver Jowett's original dump978 (GPL-2.0-or-later) and Stratux (BSD-3-Clause); the radar blocks and the airspace shapes from Stratux.

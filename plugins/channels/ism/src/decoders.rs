@@ -805,6 +805,14 @@ pub mod synth {
             .collect()
     }
 
+    /// A counter-based car-alarm remote: bits as (3T, T) / (T, 3T) at `t` µs a chip, no preamble or
+    /// sync, then a 30T pause.
+    pub fn counter_alarm(bits: &[bool], t: u32) -> Vec<u32> {
+        let mut p: Vec<u32> = bits.iter().flat_map(|&b| if b { [3 * t, t] } else { [t, 3 * t] }).collect();
+        *p.last_mut().unwrap() = 30 * t;
+        p
+    }
+
     pub fn bits_of(v: u64, n: usize) -> Vec<bool> {
         (0..n).rev().map(|i| (v >> i) & 1 == 1).collect()
     }

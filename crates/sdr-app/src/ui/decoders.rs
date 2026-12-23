@@ -79,6 +79,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 2_000_000.0,
     },
     DecoderDef {
+        id: "droneid",
+        title: "DJI DroneID (opt-in)",
+        what: "DJI drones (Mini 2, Air 2 and others of that generation) send their position, height, take-off point, model and where the pilot's phone is, a few times a second in a burst of their own. Off by default: switch it on in Settings › Tuning first. Serial numbers are never shown: each drone gets a number for this session. Needs a HackRF at 15.36 MS/s. Newer DJI drones encrypt it. Receive only.",
+        mode: Mode::Nfm,
+        bandwidth_hz: 10_000_000.0,
+    },
+    DecoderDef {
         id: "zigbee",
         title: "Zigbee (IEEE 802.15.4)",
         what: "Zigbee lights, switches and sensors: network (PAN), short addresses and, when not encrypted, the cluster (on/off, level, temperature…). Thread devices (Matter over Thread, tado° X and others) too: with your Thread network key (Decryption keys) their MLE and network management messages are read; Matter itself stays encrypted. Most traffic is encrypted and shown as such. Needs a HackRF (2.4 GHz, 4 MS/s). Long (64-bit) addresses are never shown.",
@@ -158,7 +165,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "psk",
         title: "PSK31 (keyboard chat)",
-        what: "Radio amateurs typing to each other live, letter by letter, in narrow signals about 60 Hz wide. Every PSK31, PSK63 and PSK125 signal in the passband (and QPSK31/63, with error correction) is decoded at once, each on its own line with its audio frequency, so you see the whole band segment like a PSK reporter. Needs shortwave reception (an RTL-SDR in direct-sampling mode or with an upconverter) and an HF antenna.",
+        what: "Radio amateurs typing to each other live, letter by letter, in narrow signals about 60 Hz wide. Every PSK31 to PSK500 signal in the passband (and QPSK31/63 and the robust PSK125R/250R/500R, with error correction) is decoded at once, each on its own line with its audio frequency, so you see the whole band segment like a PSK reporter. Needs shortwave reception (an RTL-SDR in direct-sampling mode or with an upconverter) and an HF antenna.",
         mode: Mode::Usb,
         bandwidth_hz: 3_200.0,
     },
@@ -256,7 +263,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "uat",
         title: "UAT aircraft (978 MHz, USA)",
-        what: "Light aircraft in the USA below 18,000 ft send their position on 978 MHz (UAT) instead of, or as well as, 1090 MHz, and ground stations relay the traffic around them (TIS-B, ADS-R). They appear on the map and in the aircraft list with callsign, altitude, speed and track, next to the 1090 MHz ones. Needs at least 2 MS/s; an antenna made for 1090 MHz works. There is no UAT in Europe. The ground stations' text weather and flight information (FIS-B: METAR, TAF, winds aloft, NOTAMs, airspace status) is listed too; weather radar pictures are not drawn.",
+        what: "Light aircraft in the USA below 18,000 ft send their position on 978 MHz (UAT) instead of, or as well as, 1090 MHz, and ground stations relay the traffic around them (TIS-B, ADS-R). They appear on the map and in the aircraft list with callsign, altitude, speed and track, next to the 1090 MHz ones. Needs at least 2 MS/s; an antenna made for 1090 MHz works. There is no UAT in Europe. The ground stations' text weather and flight information (FIS-B: METAR, TAF, winds aloft, NOTAMs, airspace status) is listed too, and its weather radar (NEXRAD) and the outlines of temporary flight restrictions and other airspace are drawn on the map.",
         mode: Mode::Nfm,
         bandwidth_hz: 1_300_000.0,
     },
@@ -1068,6 +1075,11 @@ impl App {
         } else if id == "nrf24" {
             let mut s = settings;
             s["shockburst_len"] = json!(self.prefs.nrf24_shockburst_len);
+            s
+        } else if id == "droneid" {
+            // The plugin stays silent without this (Settings › Tuning).
+            let mut s = settings;
+            s["opt_in"] = json!(self.prefs.droneid);
             s
         } else {
             settings
@@ -2180,7 +2192,7 @@ impl App {
                         format!("{} devices heard · busy channels: {}", devs.len(), if busy.is_empty() { "none yet".into() } else { busy.join(", ") })
                     }
                     "aprs" => format!("{} stations heard", self.rig.dec.stations.len()),
-                    "remote_id" => format!("{} drones heard", self.drones.list.len()),
+                    "remote_id" | "droneid" => format!("{} drones heard", self.drones.list.len()),
                     "dect" => format!("{} base stations heard", self.rig.dec.dect.bases.len()),
                     "gnss" => format!(
                         "{} satellites",
@@ -2700,7 +2712,7 @@ impl App {
     }
 
     fn decoded_body(&mut self, ui: &mut egui::Ui, id: &str) {
-        if id == "remote_id" {
+        if id == "remote_id" || id == "droneid" {
             self.drones_body(ui);
             return;
         }
@@ -3309,7 +3321,7 @@ impl App {
                     } else if id == "hfdl" {
                         "Listening… each ground station sends a squitter every 32 s on its frequencies in use; aircraft answer in short bursts. Try 8977, 11184 or 13276 kHz in the evening. Columns: system, registration, flight, label, text; or the ground station and what happened."
                     } else if id == "uat" {
-                        "Listening… aircraft send about once a second. Each one is listed here when first heard; all of them are on the map and in the aircraft list. Columns: system (UAT, or TIS-B and ADS-R for relayed traffic), address, callsign, altitude. Ground stations' text reports show as FIS-B lines: kind, place, time, text."
+                        "Listening… aircraft send about once a second. Each one is listed here when first heard; all of them are on the map and in the aircraft list. Columns: system (UAT, or TIS-B and ADS-R for relayed traffic), address, callsign, altitude. Ground stations' text reports show as FIS-B lines: kind, place, time, text; their weather radar and airspace shapes go on the map."
                     } else if id == "timesig" {
                         "Listening… a time appears once a whole minute has been heard, so allow up to two minutes. The waterfall should show one steady carrier on the centre line."
                     } else if id == "tones" {
@@ -4022,6 +4034,8 @@ mod tests {
             .iter()
             .flat_map(|d| d.bands().iter().map(move |b| (d.id, b.0, b.1)))
             .filter(|(id, label, _)| !NONE.contains(&(*id, *label)))
+            // DJI DroneID needs 15.36 MS/s; the demo radio stops at 4.
+            .filter(|(id, _, _)| *id != "droneid")
             .filter(|(_, _, hz)| !signals.iter().any(|(s, half)| (s - hz).abs() <= 0.8e6 + half))
             .map(|(id, label, _)| format!("{id}: {label}"))
             .collect();

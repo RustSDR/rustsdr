@@ -234,6 +234,83 @@
   ]
  },
  {
+  "decoder": "droneid",
+  "bands": [
+   {
+    "label": "2414.5 MHz",
+    "hz": 2414500000,
+    "about": "The first channel most DJI drones try",
+    "sample_rate_hz": 15360000
+   },
+   {
+    "label": "2429.5 MHz",
+    "hz": 2429500000,
+    "about": "DroneID channel",
+    "sample_rate_hz": 15360000
+   },
+   {
+    "label": "2444.5 MHz",
+    "hz": 2444500000,
+    "about": "DroneID channel",
+    "sample_rate_hz": 15360000
+   },
+   {
+    "label": "2459.5 MHz",
+    "hz": 2459500000,
+    "about": "DroneID channel",
+    "sample_rate_hz": 15360000
+   },
+   {
+    "label": "2474.5 MHz",
+    "hz": 2474500000,
+    "about": "DroneID channel",
+    "sample_rate_hz": 15360000
+   },
+   {
+    "label": "5741.5 MHz",
+    "hz": 5741500000,
+    "about": "5.8 GHz, where many DJI drones fly in towns",
+    "sample_rate_hz": 15360000
+   },
+   {
+    "label": "5756.5 MHz",
+    "hz": 5756500000,
+    "about": "DroneID channel",
+    "sample_rate_hz": 15360000
+   },
+   {
+    "label": "5771.5 MHz",
+    "hz": 5771500000,
+    "about": "DroneID channel",
+    "sample_rate_hz": 15360000
+   },
+   {
+    "label": "5786.5 MHz",
+    "hz": 5786500000,
+    "about": "DroneID channel",
+    "sample_rate_hz": 15360000
+   },
+   {
+    "label": "5801.5 MHz",
+    "hz": 5801500000,
+    "about": "DroneID channel",
+    "sample_rate_hz": 15360000
+   },
+   {
+    "label": "5816.5 MHz",
+    "hz": 5816500000,
+    "about": "DroneID channel",
+    "sample_rate_hz": 15360000
+   },
+   {
+    "label": "5831.5 MHz",
+    "hz": 5831500000,
+    "about": "DroneID channel",
+    "sample_rate_hz": 15360000
+   }
+  ]
+ },
+ {
   "decoder": "zigbee",
   "bands": [
    {

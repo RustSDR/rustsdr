@@ -68,6 +68,7 @@ const DOCS: &[(&str, &str)] = &[
     ("pager", include_str!("../../../../docs/decoders/pager.md")),
     ("radar", include_str!("../../../../docs/decoders/radar.md")),
     ("remote_id", include_str!("../../../../docs/decoders/remote_id.md")),
+    ("droneid", include_str!("../../../../docs/decoders/remote_id.md")),
     ("psk", include_str!("../../../../docs/decoders/psk.md")),
     ("rtty", include_str!("../../../../docs/decoders/rtty.md")),
     ("skimmer", include_str!("../../../../docs/decoders/skimmer.md")),
@@ -175,7 +176,7 @@ impl Card {
             "ism" | "zwave" | "wmbus" | "zigbee" | "ble_adv" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "lora" => "Smart home, meters and mesh radio",
             "wxsat" | "cubesat" | "sonde" | "gnss" | "iridium" => "Weather and satellites",
             "pager" | "tones" => "Pagers and tones",
-            "remote_id" => "Drones",
+            "remote_id" | "droneid" => "Drones",
             "cellscan" | "gsm" => "Mobile networks",
             _ => "Tools",
         }
@@ -238,6 +239,7 @@ impl App {
             Card::Adsb => (!self.hw()).then_some("Needs a radio (RTL-SDR or HackRF), not a recording"),
             Card::What => self.selected_channel().is_none().then_some("Add a receiver and put it on a signal first"),
             Card::Activity => (!self.hw()).then_some("Needs a radio (or the demo), not a recording"),
+            Card::Dec(d) if d.id == "droneid" && !self.prefs.droneid && !on => Some("Off by default: switch DJI DroneID on in Settings › Tuning first."),
             Card::Dec(_) => (!self.hw() && !on).then_some("Needs a radio (RTL-SDR, HackRF…) or the demo radio: a recording cannot be retuned to this frequency."),
             _ => None,
         }

@@ -4,7 +4,9 @@
 //! `aircraft` events as the 1090 MHz decoder, a `uat` event when an aircraft is first heard or
 //! changes callsign, and `uat_status` {messages, aircraft, uplinks}. Ground uplinks (sync word
 //! inverted, six interleaved Reed-Solomon (92,72) blocks) are corrected and their FIS-B text
-//! products (`fisb`) emitted as `fisb` events, each text once per ten minutes.
+//! products (`fisb`) emitted as `fisb` events, each text once per ten minutes, and their graphics
+//! as `fisb_graphic` events {product_id, product, time, station, and `nexrad` (a radar block) or
+//! `shape` (a TFR or airspace outline)}, each once per ten minutes unless it changes.
 //!
 //! Ported from FlightAware dump978 (BSD-2-Clause, © 2015 Oliver Jowett, © 2019 FlightAware LLC;
 //! see THIRD_PARTY.md): the sync search over both sample phases and the choice between two start
@@ -236,7 +238,7 @@ pub struct Uat {
     tracks: HashMap<u32, Track>,
     good: u32,
     uplinks: u32,
-    /// FIS-B texts already emitted, with when.
+    /// FIS-B texts and graphics already emitted, with when.
     fisb_seen: HashMap<String, f64>,
 }
 
@@ -314,24 +316,27 @@ impl Uat {
         }
     }
 
-    /// One `fisb` event per text report not heard in the last ten minutes: the product, its time,
-    /// the report's fields and the ground station's position.
+    /// One `fisb` event per text report and one `fisb_graphic` per radar block or shape not
+    /// heard in the last ten minutes: the product, its time, the report's fields or the graphic,
+    /// and the ground station's position.
     fn fisb(&mut self, uplink: &[u8], out: &mut ChannelOutput) {
         let Some(v) = crate::fisb::decode(uplink) else { return };
         let now = self.now_s;
         self.fisb_seen.retain(|_, t| now - *t < FISB_REPEAT_S);
         for f in v["frames"].as_array().into_iter().flatten() {
-            for r in f["reports"].as_array().into_iter().flatten() {
-                let key = format!("{}{}{}", f["product_id"], r["location"], r["text"]);
+            let texts = f["reports"].as_array().into_iter().flatten().map(|r| ("fisb", r.clone()));
+            let shapes = f["shapes"].as_array().into_iter().flatten().map(|s| ("fisb_graphic", json!({ "shape": s })));
+            let radar = f.get("nexrad").map(|n| ("fisb_graphic", json!({ "nexrad": n })));
+            for (kind, mut p) in texts.chain(shapes).chain(radar) {
+                let key = format!("{}{}", f["product_id"], p);
                 if self.fisb_seen.insert(key, now).is_some() {
                     continue;
                 }
-                let mut p = r.clone();
                 p["product_id"] = f["product_id"].clone();
                 p["product"] = f["product"].clone();
                 p["time"] = f["time"].clone();
                 p["station"] = json!({ "lat": v["lat"], "lon": v["lon"] });
-                out.events.push(PluginEvent { source: 0, kind: "fisb".into(), payload: p });
+                out.events.push(PluginEvent { source: 0, kind: kind.into(), payload: p });
             }
         }
     }

@@ -304,6 +304,7 @@ pub fn all() -> Vec<Emitter> {
         rtty_contest(),
         psk(14.071e6, 31.25, "CQ CQ de OZ1RST OZ1RST pse k\n"),
         psk(14.0716e6, 62.5, "OZ7PSK de DL2ABC: tnx for the QSO, 73\n"),
+        pskr(),
         time_signal(),
         selcal_call(),
         p25_conventional(),
@@ -693,9 +694,10 @@ fn cubesat_70cm() -> Emitter {
 }
 
 /// More cubesat framings on 437.150 MHz, every 40 s: USP and GEOSCAN at 9600 Bd, Mobitex at
-/// 4800 Bd and a SMOG-P AO-40 short frame at 2500 Bd, all FSK.
+/// 4800 Bd, a SMOG-P AO-40 short frame at 2500 Bd, a SMOG-P signalling frame at 1250 Bd, a
+/// BEESAT-1 style Mobitex frame at 4800 Bd and a SMOG-P AO-40 short frame at 12500 Bd, all FSK.
 fn cubesat_437() -> Emitter {
-    use sdr_ch_cubesat::{geoscan, mobitex, synth};
+    use sdr_ch_cubesat::{geoscan, mobitex, smogp, synth};
     emitter(437.15e6, 10e3, 0.05, || {
         let rate = 96_000.0;
         let fm = |x: Vec<f32>, dev: f32| Track::fm(rate, x.into_iter().map(|v| v * dev).collect());
@@ -711,6 +713,9 @@ fn cubesat_437() -> Emitter {
                 (6.0, fm(synth::fsk_bytes(&geoscan::frame(&[0x47; 64]), 9600.0, rate), 3_000.0)),
                 (10.0, fm(synth::fsk_bytes(&mobitex::encode(b"RS4MBX", b"RustSDR demo Mobitex block"), 4800.0, rate), 2_000.0)),
                 (16.0, fm(synth::ao40_short(&smog, 2500.0, rate), 2_000.0)),
+                (21.0, fm(synth::fsk_bytes(&smogp::encode_signalling(&[0x5A; 64]), 1250.0, rate), 2_000.0)),
+                (23.0, fm(synth::fsk_bytes(&mobitex::encode_with(0x0EF0, None, b"RustSDR demo BEESAT-1 block"), 4800.0, rate), 2_000.0)),
+                (26.0, fm(synth::ao40_short(&smog, 12500.0, rate), 4_000.0)),
             ],
         )
     })
@@ -1224,6 +1229,15 @@ fn psk(hz: f64, baud: f64, text: &'static str) -> Emitter {
     })
 }
 
+/// PSK125R (robust PSK, as PSKmail uses) on 20 m, 0.5 kHz above the 14.070 MHz dial (USB).
+fn pskr() -> Emitter {
+    emitter(14.0705e6, 250.0, 0.01, || {
+        let rate = 2_000.0;
+        let t = Track::am(rate, sdr_ch_psk::synth::pskr("PSKR test de OZ2PSR OZ2PSR k\n", 125.0, rate));
+        (t.duration() + 3.0, vec![(0.0, t)])
+    })
+}
+
 /// Shanwick calling an aircraft by SELCAL on 8.891 MHz (USB): code JM-AS every 20 s. Each tone
 /// pair as one carrier halfway between the tones, its amplitude beating at their difference.
 fn selcal_call() -> Emitter {
@@ -1490,7 +1504,7 @@ fn pulses(frames: &[Vec<u32>], fsk: bool) -> Track {
 }
 
 /// 433.92 / 868.3 MHz devices: a weather sensor, a pool thermometer, a remote switch, a doorbell,
-/// a blind motor (FSK) and a passing car's tyre sensor (FSK, first at 19 s), each sending its frame
+/// a car-alarm remote, a blind motor (FSK) and a passing car's tyre sensor (FSK, first at 19 s), each sending its frame
 /// three times.
 fn ism_devices(v: &mut Vec<Emitter>) {
     // (Hz, period s, first burst s, FSK?, frame)
@@ -1507,6 +1521,10 @@ fn ism_devices(v: &mut Vec<Emitter>) {
         }),
         (433.94e6, 25.0, 17.0, false, || {
             ism::chip(&ism::bits_of(0xA5C3E7, 24), 320)
+        }),
+        // A counter-based car-alarm remote: named only.
+        (433.90e6, 30.0, 4.0, false, || {
+            ism::counter_alarm(&ism::bits_of(0x12_3456_789A, 41), 400)
         }),
         (868.3e6, 15.0, 5.0, true, || {
             ism::dooya_frame(0xA1B2_C3D4, 1, 2)
@@ -2113,14 +2131,30 @@ fn uat_aircraft() -> Vec<Emitter> {
         .collect()
 }
 
-/// A FIS-B ground station on 978 MHz: one uplink with made-up weather reports every 2 s.
+/// A FIS-B ground station on 978 MHz every 2 s: one uplink with made-up weather reports, and one
+/// with a rain shower (six regional NEXRAD blocks) and a TFR polygon south of Copenhagen.
 fn fisb_station() -> Emitter {
     use sdr_ch_adsb::{fisb, uat};
     emitter(978e6, 0.7e6, 0.2, || {
         let rate = 4.0 * uat::BIT_RATE;
         let reports = ["METAR EKRS 121850Z 24012KT 9999 FEW030 08/03 Q1012", "TAF EKRS 121700Z 1218/1318 24012KT 9999 SCT030"];
-        let up = uat::encode_uplink(&fisb::synth::uplink(55.62, 12.65, &reports, 18, 50));
-        (2.0, vec![(0.8, Track::fm(rate, uat::synth::frequency(&up, rate)))])
+        let text = uat::encode_uplink(&fisb::synth::uplink(55.62, 12.65, &reports, 18, 50));
+        // A blob of rain 96 × 8 bins across 3 × 2 blocks, strongest in the middle.
+        let mut apdus: Vec<Vec<u8>> = (0..6)
+            .map(|b| {
+                let (bx, by) = (b % 3, b / 3);
+                let levels: [u8; 128] = std::array::from_fn(|i| {
+                    let (x, y) = ((bx * 32 + i % 32) as f64 - 48.0, (by * 4 + i / 32) as f64 - 4.0);
+                    (6.5 - (x * x / 4.0 + y * y * 16.0).sqrt() / 2.0).clamp(0.0, 7.0) as u8
+                });
+                let (lat, lon) = (55.25 - by as f64 * 4.0 / 60.0, 11.3 + bx as f64 * 0.8);
+                fisb::synth::apdu(63, 18, 50, &fisb::synth::nexrad(lat, lon, &levels))
+            })
+            .collect();
+        let tfr = [(55.55, 12.55), (55.62, 12.55), (55.62, 12.70), (55.55, 12.70)];
+        apdus.push(fisb::synth::apdu(8, 18, 0, &fisb::synth::tfr(4321, &tfr, 3_000, (18, 0), (22, 0))));
+        let gfx = uat::encode_uplink(&fisb::synth::uplink_with(55.62, 12.65, &apdus));
+        (2.0, vec![(0.8, Track::fm(rate, uat::synth::frequency(&text, rate))), (1.6, Track::fm(rate, uat::synth::frequency(&gfx, rate)))])
     })
 }
 

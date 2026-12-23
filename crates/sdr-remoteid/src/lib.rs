@@ -7,6 +7,8 @@
 //! in the low nibble) and 24 bytes of content, all little-endian. A Message Pack carries up to
 //! nine of them.
 
+pub mod dji;
+
 use serde_json::{Map, Value, json};
 
 /// Bluetooth SIG 16-bit UUID "ASTM Remote ID" (Assigned Numbers, SDO UUIDs), carried in a
@@ -466,12 +468,16 @@ pub fn round_1km(lat: f64, lon: f64) -> (f64, f64) {
     (la, (lon * km_lon).round() / km_lon)
 }
 
-/// Rounds the operator's position in a `remote_id` payload to about 1 km and drops its height:
-/// what leaves the app (assistants, command-line output) unless the user asked for exact positions.
+/// Rounds the operator's position (and a DJI take-off point) in a `remote_id` payload to about
+/// 1 km and drops the operator's height: what leaves the app (assistants, command-line output)
+/// unless the user asked for exact positions.
 pub fn coarse_operator(p: &mut Value) {
-    if let (Some(la), Some(lo)) = (p["operator_lat"].as_f64(), p["operator_lon"].as_f64()) {
-        let (la, lo) = round_1km(la, lo);
-        (p["operator_lat"], p["operator_lon"]) = (json!(la), json!(lo));
+    for k in ["operator", "home"] {
+        let (a, b) = (format!("{k}_lat"), format!("{k}_lon"));
+        if let (Some(la), Some(lo)) = (p[&a].as_f64(), p[&b].as_f64()) {
+            let (la, lo) = round_1km(la, lo);
+            (p[&a], p[&b]) = (json!(la), json!(lo));
+        }
     }
     if let Some(m) = p.as_object_mut() {
         m.remove("operator_alt_m");
@@ -610,8 +616,9 @@ mod tests {
 
     #[test]
     fn operator_position_leaves_rounded() {
-        let mut p = json!({ "lat": 55.70123, "operator_lat": 55.6789, "operator_lon": 12.5432, "operator_alt_m": 12.0 });
+        let mut p = json!({ "lat": 55.70123, "operator_lat": 55.6789, "operator_lon": 12.5432, "operator_alt_m": 12.0, "home_lat": 55.6789, "home_lon": 12.5432 });
         coarse_operator(&mut p);
+        assert_eq!((&p["home_lat"], &p["home_lon"]), (&p["operator_lat"], &p["operator_lon"]));
         let (la, lo) = (p["operator_lat"].as_f64().unwrap(), p["operator_lon"].as_f64().unwrap());
         assert!((la - 55.6789).abs() < 0.0046 && (lo - 12.5432).abs() < 0.0081, "within ~0.5 km");
         assert!(la != 55.6789 && lo != 12.5432 && p["operator_alt_m"].is_null());

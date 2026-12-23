@@ -14,6 +14,7 @@
 //!   kbit/s) into the 802.15.4 MAC decoder of `zigbee`.
 //! - `remote_id`: drone Remote ID (ASTM F3411) in BLE adverts; the `ble_adv` receiver reporting
 //!   only `remote_id` events (`ble_adv` sends them too, next to its own).
+//! - `droneid`: DJI DroneID bursts (OFDM, 15.36 MS/s) as `remote_id` events; opt-in.
 //!
 //! Each sends events of its own kind with at least `{protocol, id, crc_ok, summary}`; frames whose
 //! check fails are reported with `crc_ok: false` and no decoded content. Written from the public
@@ -31,6 +32,7 @@
 //! device can be told apart within one session but not recognised in the next.
 
 pub mod ble;
+pub mod droneid;
 pub mod ant;
 pub mod ble_sensors;
 mod ble_sensors_b;
@@ -61,6 +63,7 @@ pub fn register(reg: &mut Registry) {
         Proto::Ble,
         Proto::Zigbee,
         Proto::RemoteId,
+        Proto::DroneId,
         Proto::Nrf24,
         Proto::Ant,
         Proto::Orion,
@@ -78,6 +81,7 @@ enum Proto {
     Ble,
     Zigbee,
     RemoteId,
+    DroneId,
     Nrf24,
     Ant,
     Orion,
@@ -114,6 +118,11 @@ impl RxChannelPlugin for Plugin {
                 "remote_id",
                 "Drone Remote ID over Bluetooth LE (2402/2426/2480 MHz)",
                 ble::MIN_RATE,
+            ),
+            Proto::DroneId => (
+                "droneid",
+                "DJI DroneID, opt-in (2.4 / 5.8 GHz, 15.36 MS/s)",
+                droneid::RATE,
             ),
             Proto::Nrf24 => ("nrf24", "nRF24L01+ links (2.4 GHz)", nrf24::MIN_RATE),
             Proto::Ant => ("ant", "ANT / ANT+ sports sensors (2457 MHz)", ant::MIN_RATE),
@@ -171,6 +180,8 @@ impl RxChannelPlugin for Plugin {
                 Box::new(rx)
             }
             Proto::RemoteId => Box::new(ble::Rx::remote_id(rate)),
+            // Does nothing without `{"opt_in": true}` (see `droneid`).
+            Proto::DroneId => Box::new(droneid::Rx::new(rate, &settings)),
             Proto::Nrf24 => Box::new(nrf24::Rx::with_settings(rate, &settings)?),
             Proto::Ant => {
                 let mut rx = ant::Rx::new(rate);
@@ -241,7 +252,7 @@ mod tests {
     fn conformance() {
         let mut reg = Registry::default();
         register(&mut reg);
-        assert_eq!(reg.rx_channels().len(), 10);
+        assert_eq!(reg.rx_channels().len(), 11);
         for p in reg.rx_channels() {
             sdr_plugin_api::test_rx_channel(p.as_ref());
         }

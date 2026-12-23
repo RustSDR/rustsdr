@@ -15,12 +15,12 @@ RustSDR decodes the most common packet formats:
 - **GOMspace U482C at 4800 baud AFSK** (GOMX-1, AU02, AU03 and others): tones of 2400 and 4800 Hz on FM, the ASM + Golay framing with its own sync word.
 - **CCSDS frames** at 4800 or 9600 baud FSK or BPSK: a sync word, scrambling, Reed-Solomon (in either of its two byte forms, up to five codewords interleaved), and for "concatenated" frames a convolutional code in any of its four conventions, with or without differential coding. The frame sizes are the ones satellites use (114, 128, 223, 892 and 1115 bytes).
 - **BPSK at 1200, 2400, 4800 and 9600 baud.** AX.25 with or without the G3RUH scrambler, CCSDS concatenated frames, and at 1200 baud FUNcube's differential BPSK with **AO-40 FEC** (a spread-out sync vector, interleaving, a convolutional code and two Reed-Solomon codewords for 256 bytes of telemetry).
-- **FSK at 1200, 1250, 2400, 2500, 4800, 9600 and 19200 baud.** 19200 baud needs the radio at 96 kS/s or more.
+- **FSK at 1200, 1250, 2400, 2500, 4800, 5000, 9600, 12500 and 19200 baud.** 19200 baud needs the radio at 96 kS/s or more.
 - **USP** (the SPUTNIX satellites, 1200 to 19200 baud FSK): a long sync word, a code for the frame length, a convolutional code and Reed-Solomon around an AX.25 frame.
 - **GEOSCAN** (Geoscan-Edelveis and the Geoscan satellites, 9600 baud FSK): fixed-length frames with whitening and a CRC.
-- **Mobitex and Mobitex-NX** (BEESAT, TechnoSat and other TU Berlin satellites, 4800 and 9600 baud FSK): a header with the callsign, then blocks of 18 bytes, each with its own small error-correcting code and CRC. A frame is shown when at least one block checks; the last bytes mark the blocks that failed.
-- **SMOG-P, SMOG-1, ATL-1 and MRC-100** (1250 and 2500 baud FSK): AO-40 FEC frames, long (256 bytes) and short (128 bytes), and repeat-accumulate (RA) coded frames.
-- **BPSK at 400 baud with Manchester coding and AO-40 FEC**: the old AO-40 beacon and today's QO-100 beacon (on 10 GHz, through an LNB and in SSB).
+- **Mobitex and Mobitex-NX** (BEESAT, TechnoSat and other TU Berlin satellites, 4800 and 9600 baud FSK): a header with the callsign, then blocks of 18 bytes, each with its own small error-correcting code and CRC. A frame is shown when at least one block checks; the last bytes mark the blocks that failed. BEESAT-1 sends no callsign (shown as `BEESAT-1`, and only when its first block checks); BEESAT-9 always sends 32 blocks, which RustSDR knows from its callsign DP0BEM even when the block count in the header is damaged.
+- **SMOG-P, SMOG-1, ATL-1 and MRC-100** (1250, 2500, 5000 and 12500 baud FSK): AO-40 FEC frames, long (256 bytes) and short (128 bytes), repeat-accumulate (RA) coded frames, and SMOG-P's signalling frames (64 bytes with no check of their own, so a few wrong bytes are possible).
+- **BPSK at 400 baud with Manchester coding and AO-40 FEC**: the old AO-40 beacon and today's QO-100 beacon (on 10 GHz, through an LNB and in SSB). AO-40's uncoded frames (512 bytes and a CRC) on the same signal are decoded too, for old recordings.
 
 ## Where and when to hear it
 
@@ -45,7 +45,7 @@ Use one, not both. An outside tracker such as Gpredict can steer the frequency t
 
 ## What you will see in RustSDR
 
-One entry per packet, newest first: the satellite name you typed, the format (for example `G3RUH 9600`, `AX100 RS 4800`, `U482C 4800`, `CCSDS 9600`, `USP 9600 AX.25`, `Mobitex 4800`, `SMOG RA 1250` or `BPSK 1200 AO-40`), the sender and destination callsigns for AX.25 (the callsign for Mobitex), the number of bytes, the bytes as text (dots for bytes that are not letters) and as hex. Hover an entry for all its fields; the copy button copies them as JSON.
+One entry per packet, newest first: the satellite name you typed, the format (for example `G3RUH 9600`, `AX100 RS 4800`, `U482C 4800`, `CCSDS 9600`, `USP 9600 AX.25`, `Mobitex 4800`, `BEESAT-1 4800`, `SMOG RA 1250`, `SMOG signalling 1250`, `BPSK 1200 AO-40` or `BPSK 400 AO-40 uncoded`), the sender and destination callsigns for AX.25 (the callsign for Mobitex), the number of bytes, the bytes as text (dots for bytes that are not letters) and as hex. Hover an entry for all its fields; the copy button copies them as JSON.
 
 Type the satellite's name in the **Satellite** field before a pass: it is put on every packet received after that.
 

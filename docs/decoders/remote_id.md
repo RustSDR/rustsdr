@@ -25,6 +25,10 @@ RustSDR can listen in three ways, alone or together:
 
 Each drone appears in a list with its serial number, type, height, speed, heading and distance from you, and its track is drawn on the map. The Wi-Fi sensor adds hints such as known drone makers, drone network names, Wi-Fi FPV video links and channel use. The demo radio has a drone flying a circle over Copenhagen.
 
+## DJI DroneID (opt-in)
+
+DJI drones of the OcuSync 2 generation (Mini 2, Air 2, Air 2S, Mavic 3 and others) also send DroneID, DJI's own broadcast, a few times a second: position, height, take-off point, model and where the pilot's phone is. It is a 9 MHz wide burst on one of the drone's channels around 2.4 or 5.8 GHz, so it needs a HackRF at 15.36 MS/s; the demo radio is too narrow for it. The decoder is off by default: switch on *Allow the DJI DroneID decoder* in Settings › Tuning, then start the *DJI DroneID (opt-in)* card and pick a channel (2414.5 MHz is a good first try). Drones appear in the same list and map as Remote ID. The serial number is never shown: each drone gets a number for this session. The pilot's phone and the take-off point are rounded to about 1 km unless you switch on *Show operator positions*. Older drones (Mavic Pro, Mavic 2) send a shorter burst this decoder does not read, and newer ones encrypt DroneID.
+
 ## Scan
 
 There is no Remote ID scan; channel 37 or the computer's Bluetooth is enough. To see other drone radio links (control and video), use the 📶 Band monitor's *Drone links* mode or the analog TV card's FPV scan.
@@ -46,3 +50,4 @@ Remote ID is meant to be received by the public, and receiving it is allowed. Ru
 - [EU Regulation 2019/945](https://eur-lex.europa.eu/eli/reg_del/2019/945/oj): drone classes and their Remote ID requirement.
 - [EASA: drones](https://www.easa.europa.eu/en/domains/drones-air-mobility): EU drone rules explained.
 - [Wikipedia: Remote ID](https://en.wikipedia.org/wiki/Remote_ID)
+- [Drone Security and the Mysterious Case of DJI's DroneID](https://www.ndss-symposium.org/wp-content/uploads/2023/02/ndss2023_f217_paper.pdf): how DroneID was taken apart (NDSS 2023).

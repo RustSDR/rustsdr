@@ -6,12 +6,21 @@
 //! codewords and a CRC-16/X.25 over 18 data bytes. Out comes the TUBiX20 "master frame" that
 //! gr-satellites gives: control, callsign, its CRC, the 18-byte blocks, then 0xAA, a 32-bit mask
 //! of the blocks whose CRC failed (little-endian) and 0xBB.
+//!
+//! Two satellite variants (gr-satellites `mobitex_to_datablocks.py`), both on the NX sync word:
+//! BEESAT-1 sends no callsign and its CRC (a 3-byte header; its master frame is the control bytes,
+//! the blocks and the appendix), and BEESAT-9 (callsign DP0BEM) always sends 32 blocks, whatever
+//! its control bytes say.
 
 use crate::{Step, SyncFrames, crc16_msb};
 use sdr_dsp::packet::crc16_x25;
 
 const SYNCS: [u64; 2] = [0x5765, 0x0EF0];
+const NX: u16 = 0x0EF0;
 const HEADER: usize = 11;
+/// BEESAT-1's header: the control bytes and their check bits only.
+const HEADER_B1: usize = 3;
+const BEESAT9: &[u8; 6] = b"DP0BEM";
 const BLOCK: usize = 30;
 /// Wrong callsign and CRC bits corrected (gr-satellites' default without a known callsign).
 const CALL_FLIPS: usize = 2;
@@ -92,20 +101,29 @@ fn blocks(h: &[u8]) -> usize {
     (c0 & 0x1F) as usize + 1
 }
 
-fn frame(b: &[u8]) -> Option<Vec<u8>> {
-    let call = fix_call(&b[3..HEADER])?;
+/// The number of blocks of a frame with a callsign: 32 for BEESAT-9 (its callsign within two
+/// wrong bits), otherwise from the control bytes.
+fn blocks_called(h: &[u8]) -> usize {
+    let d: u32 = h[3..9].iter().zip(BEESAT9).map(|(a, b)| (a ^ b).count_ones()).sum();
+    if d <= 2 { 32 } else { blocks(h) }
+}
+
+/// The master frame of a frame with a header of `header` bytes (11 with a callsign, 3 without).
+fn frame(b: &[u8], header: usize) -> Option<Vec<u8>> {
     let c0 = fec_decode((b[0] as u16) << 4 | (b[2] >> 4) as u16).unwrap_or(b[0]);
     let c1 = fec_decode((b[1] as u16) << 4 | (b[2] & 15) as u16).unwrap_or(b[1]);
     let mut out = vec![c0, c1];
-    out.extend(call);
+    if header == HEADER {
+        out.extend(fix_call(&b[3..HEADER])?);
+    }
     let mut scr = Scrambler(0x1FF);
     let mut failed = 0u32;
-    for (i, blk) in b[HEADER..].chunks(BLOCK).enumerate() {
+    for (i, blk) in b[header..].chunks(BLOCK).enumerate() {
         let (data, ok) = block(blk, &mut scr);
         out.extend(data);
         failed |= (!ok as u32) << i;
     }
-    let n = (b.len() - HEADER) / BLOCK;
+    let n = (b.len() - header) / BLOCK;
     (failed.count_ones() < n as u32).then_some(())?;
     out.push(0xAA);
     out.extend(failed.to_le_bytes());
@@ -113,41 +131,67 @@ fn frame(b: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub struct Mobitex(Vec<SyncFrames>);
+/// Mobitex and Mobitex-NX with a callsign, and BEESAT-1 (NX without one).
+pub struct Mobitex {
+    called: Vec<SyncFrames>,
+    beesat1: SyncFrames,
+}
 
 impl Default for Mobitex {
     fn default() -> Self {
-        Self(SYNCS.iter().map(|&s| SyncFrames::with(s, 16, 3)).collect())
+        Self { called: SYNCS.iter().map(|&s| SyncFrames::with(s, 16, 3)).collect(), beesat1: SyncFrames::with(NX as u64, 16, 3) }
     }
 }
 
 impl Mobitex {
-    pub fn push(&mut self, bit: bool) -> Option<Vec<u8>> {
+    /// A master frame, named "Mobitex" or "BEESAT-1".
+    pub fn push(&mut self, bit: bool) -> Option<(&'static str, Vec<u8>)> {
         let mut out = None;
-        for f in &mut self.0 {
+        for f in &mut self.called {
             let got = f.push(bit, |b| {
                 if b.len() == HEADER && fix_call(&b[3..]).is_none() {
                     return Step::Stop(None);
                 }
-                if b.len() >= HEADER && b.len() == HEADER + BLOCK * blocks(b) {
-                    return Step::Stop(frame(b));
+                if b.len() >= HEADER && b.len() == HEADER + BLOCK * blocks_called(b) {
+                    return Step::Stop(frame(b, HEADER));
                 }
                 Step::More
             });
-            out = out.or(got);
+            out = out.or(got.map(|f| ("Mobitex", f)));
         }
-        out
+        let got = self.beesat1.push(bit, |b| {
+            // No callsign to check: the first block's CRC must hold, or a false sync word (three
+            // wrong bits in 16 allowed) would hold the candidate for up to 32 blocks.
+            // shortcut: a frame whose first block is damaged is lost; gr-satellites keeps any frame
+            // with one good block. Upgrade if real BEESAT-1 passes lose frames this way.
+            if b.len() == HEADER_B1 + BLOCK && !block(&b[HEADER_B1..], &mut Scrambler(0x1FF)).1 {
+                return Step::Stop(None);
+            }
+            if b.len() >= HEADER_B1 + BLOCK && b.len() == HEADER_B1 + BLOCK * blocks(b) {
+                return Step::Stop(frame(b, HEADER_B1));
+            }
+            Step::More
+        });
+        out.or(got.map(|f| ("BEESAT-1", f)))
     }
 }
 
 /// Transmitter side: sync word (0x5765), header and blocks for `callsign` (6 ASCII bytes) and
 /// `data` in 18-byte blocks (1–32 of them).
 pub fn encode(callsign: &[u8; 6], data: &[u8]) -> Vec<u8> {
+    encode_with(0x5765, Some(callsign), data)
+}
+
+/// Like [`encode`] with another sync word, and without a callsign for BEESAT-1.
+pub fn encode_with(sync: u16, callsign: Option<&[u8; 6]>, data: &[u8]) -> Vec<u8> {
     let n = data.len().div_ceil(18);
     let c = [0x20 | (n - 1) as u8, 0x02];
-    let mut out = vec![0x57, 0x65, c[0], c[1], (fec_encode(c[0]) << 4 | fec_encode(c[1])) as u8];
-    out.extend(callsign);
-    out.extend(call_crc(callsign).to_be_bytes());
+    let mut out = sync.to_be_bytes().to_vec();
+    out.extend([c[0], c[1], (fec_encode(c[0]) << 4 | fec_encode(c[1])) as u8]);
+    if let Some(callsign) = callsign {
+        out.extend(callsign);
+        out.extend(call_crc(callsign).to_be_bytes());
+    }
     let mut scr = Scrambler(0x1FF);
     for k in 0..n {
         let mut d: Vec<u8> = (0..18).map(|i| data.get(k * 18 + i).copied().unwrap_or(0)).collect();
@@ -186,7 +230,7 @@ mod tests {
         let want = include_bytes!("../testdata/beesat9_mobitex_frame.bin").to_vec();
         let mut rx = Mobitex::default();
         let got: Vec<_> = raw.as_chunks::<4>().0.iter().filter_map(|&b| rx.push(f32::from_le_bytes(b) < 0.0)).collect();
-        assert_eq!(got, vec![want]);
+        assert_eq!(got, vec![("Mobitex", want)]);
     }
 
     #[test]
@@ -196,7 +240,7 @@ mod tests {
         let run = |tx: &[u8], flip: &dyn Fn(usize) -> bool| {
             let mut rx = Mobitex::default();
             let line: Vec<bool> = [0xAAu8; 4].iter().chain(tx).chain(&[0xAA; 4]).flat_map(|&b| bits(b)).collect();
-            line.iter().enumerate().filter_map(|(i, &b)| rx.push(b ^ flip(i))).collect::<Vec<_>>()
+            line.iter().enumerate().filter_map(|(i, &b)| rx.push(b ^ flip(i)).map(|f| f.1)).collect::<Vec<_>>()
         };
         // One wrong bit in each codeword's span, two in the callsign: all corrected.
         let got = run(&tx, &|i| i == 32 + 40 + 3 || i == 32 + 40 + 17 || (i > 32 + 88 && i % 240 == 5));
@@ -207,5 +251,44 @@ mod tests {
         assert_eq!(&f[f.len() - 6..], &[0xAA, 0, 0, 0, 0, 0xBB]);
         // Every block broken: nothing.
         assert!(run(&tx, &|i| i > 32 + 88 && i % 3 == 0).is_empty());
+    }
+
+    fn run_nx(tx: &[u8], flip: impl Fn(usize) -> bool) -> Vec<(&'static str, Vec<u8>)> {
+        let mut rx = Mobitex::default();
+        let line: Vec<bool> = [0xAAu8; 4].iter().chain(tx).chain(&[0xAA; 4]).flat_map(|&b| bits(b)).collect();
+        line.iter().enumerate().filter_map(|(i, &b)| rx.push(b ^ flip(i))).collect()
+    }
+
+    #[test]
+    fn beesat1_without_a_callsign() {
+        let data: Vec<u8> = (0..40).map(|i| i * 5 + 1).collect();
+        let tx = encode_with(NX, None, &data);
+        // A wrong bit in the sync word and one in each codeword of the first block.
+        let got = run_nx(&tx, |i| i == 32 + 3 || (32 + 40..32 + 40 + 20).contains(&i));
+        assert_eq!(got.len(), 1, "{got:?}");
+        let (name, f) = &got[0];
+        assert_eq!(*name, "BEESAT-1");
+        assert_eq!(&f[..2], &tx[2..4]);
+        assert_eq!(&f[2..2 + 40], &data[..]);
+        assert_eq!(&f[f.len() - 6..], &[0xAA, 0, 0, 0, 0, 0xBB]);
+        // Its first block broken: dropped.
+        assert!(run_nx(&tx, |i| (32 + 40..32 + 40 + 240).contains(&i) && i % 5 == 0).is_empty());
+    }
+
+    #[test]
+    fn beesat9_always_has_32_blocks() {
+        let data: Vec<u8> = (0..32 * 18).map(|i| (i * 7) as u8).collect();
+        let mut tx = encode_with(NX, Some(BEESAT9), &data);
+        // Two wrong bits in the first control byte: its count is lost, BEESAT-9's is known.
+        tx[2] ^= 0x03;
+        let got = run_nx(&tx, |_| false);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, "Mobitex");
+        assert_eq!(&got[0].1[2..8], BEESAT9);
+        assert_eq!(&got[0].1[10..10 + 32 * 18], &data[..]);
+        // Another callsign with the same damage: the wrong count, so no frame ends where it should.
+        let mut tx = encode_with(NX, Some(b"DP0XYZ"), &data);
+        tx[2] ^= 0x03;
+        assert!(run_nx(&tx, |_| false).iter().all(|f| f.1.len() != 10 + 32 * 18 + 6));
     }
 }

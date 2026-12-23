@@ -41,6 +41,61 @@ impl Heat {
     }
 }
 
+/// FIS-B graphics from UAT ground stations: radar blocks keyed by (product, block) and TFR and
+/// airspace shapes keyed by (product, report number), each with the app time it last came.
+#[derive(Default)]
+pub(crate) struct FisbMap {
+    blocks: std::collections::HashMap<(u64, u64), (serde_json::Value, f64)>,
+    shapes: std::collections::HashMap<(u64, u64), (serde_json::Value, f64)>,
+}
+
+/// Graphics not sent again within this long are dropped (the decoder repeats an unchanged one
+/// every ten minutes).
+const FISB_KEEP_S: f64 = 25.0 * 60.0;
+
+/// Radar levels 1–7, light green to magenta.
+const RADAR: [Color32; 7] = [
+    Color32::from_rgb(0, 110, 0),
+    Color32::from_rgb(0, 170, 0),
+    Color32::from_rgb(0, 230, 0),
+    Color32::from_rgb(240, 230, 0),
+    Color32::from_rgb(250, 150, 0),
+    Color32::from_rgb(230, 0, 0),
+    Color32::from_rgb(210, 0, 210),
+];
+
+impl FisbMap {
+    /// A `fisb_graphic` event's radar block or shape.
+    pub(crate) fn add(&mut self, p: &serde_json::Value, now: f64) {
+        let id = p["product_id"].as_u64().unwrap_or(0);
+        if let Some(b) = p["nexrad"]["block"].as_u64() {
+            self.blocks.insert((id, b), (p["nexrad"].clone(), now));
+        }
+        if let Some(n) = p["shape"]["number"].as_u64() {
+            self.shapes.insert((id, n), (p["shape"].clone(), now));
+        }
+        self.blocks.retain(|_, v| now - v.1 < FISB_KEEP_S);
+        self.shapes.retain(|_, v| now - v.1 < FISB_KEEP_S);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.blocks.is_empty() && self.shapes.is_empty()
+    }
+
+    /// Radar cells as (north-west corner, south-east corner, colour), level 1 and up.
+    fn cells(&self) -> impl Iterator<Item = ((f64, f64), (f64, f64), Color32)> + '_ {
+        self.blocks.values().flat_map(|(b, _)| {
+            let f = |k: &str| b[k].as_f64().unwrap_or(0.0);
+            let (n, w, dh, dw) = (f("lat_n"), f("lon_w"), f("height") / 4.0, f("width") / 32.0);
+            b["bins"].as_array().into_iter().flatten().enumerate().filter_map(move |(i, l)| {
+                let l = l.as_u64().filter(|&l| (1..=7).contains(&l))?;
+                let (la, lo) = (n - (i / 32) as f64 * dh, w + (i % 32) as f64 * dw);
+                Some(((la, lo), (la - dh, lo + dw), RADAR[l as usize - 1]))
+            })
+        })
+    }
+}
+
 /// An aircraft heard only on ACARS/VDL2/HFDL (no ADS-B match): its name, when last heard (app
 /// time), how many messages and the latest few.
 #[derive(Debug, PartialEq)]
@@ -142,6 +197,8 @@ pub(crate) struct MapView {
     heat: bool,
     /// Lay the weather picture being received on the satellite view.
     wx: bool,
+    /// Draw FIS-B radar and TFR/airspace shapes.
+    fisb: bool,
 }
 
 impl MapView {
@@ -167,6 +224,7 @@ impl MapView {
             follow: None,
             heat: false,
             wx: true,
+            fisb: true,
         }
     }
 }
@@ -424,6 +482,7 @@ impl App {
         let known: Vec<(&str, Option<&str>)> = sorted.iter().map(|p| (p.a.icao.as_str(), p.a.callsign.as_deref())).collect();
         let acars = if sat { Vec::new() } else { acars_only(self.rig.dec.log.iter().chain(self.rigs.iter().flatten().flat_map(|r| r.dec.log.iter())), &known) };
         let heat = &self.heat;
+        let fisb = &self.fisb_map;
         sorted.sort_by(|a, b| {
             b.a.lat
                 .is_some()
@@ -523,6 +582,13 @@ impl App {
                 if !heat.cells.is_empty() {
                     ui.checkbox(&mut map.heat, format!("Coverage heat map ({} km cells)", (HEAT_CELL * 111.0).round()))
                         .on_hover_text("Shades where aircraft positions were received from this session: blue for a few, red for many. Shows how far your antenna hears in each direction.");
+                }
+                if !fisb.is_empty() {
+                    ui.checkbox(&mut map.fisb, "FIS-B weather radar and airspace").on_hover_text(format!(
+                        "From UAT ground stations (USA, 978 MHz): NEXRAD rain from light green to magenta ({} radar blocks), and the outlines of temporary flight restrictions (TFRs) and other airspace in red ({}). For information only, never for navigation.",
+                        fisb.blocks.len(),
+                        fisb.shapes.len()
+                    ));
                 }
                 if planes.is_empty() && acars.is_empty() {
                     if stations.is_empty() && drones.drones.is_empty() {
@@ -800,6 +866,33 @@ impl App {
                                 if painter.clip_rect().intersects(r) {
                                     painter.rect_filled(r, 0.0, theme::colormap(0.35 + 0.65 * w).gamma_multiply(0.5));
                                 }
+                            }
+                        }
+                        if map.fisb {
+                            for (nw, se, col) in fisb.cells() {
+                                let r = egui::Rect::from_two_pos(pt(nw.0, nw.1), pt(se.0, se.1));
+                                if painter.clip_rect().intersects(r) {
+                                    painter.rect_filled(r, 0.0, col.gamma_multiply(0.6));
+                                }
+                            }
+                            let red = Stroke::new(2.0, Color32::from_rgb(220, 30, 30));
+                            for (s, _) in fisb.shapes.values() {
+                                let pts: Vec<(f64, f64)> = s["points"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).collect();
+                                let Some(&first) = pts.first() else { continue };
+                                let c = pt(first.0, first.1);
+                                match s["shape"].as_str() {
+                                    Some("polygon") => polyline(&[pts.as_slice(), &[first]].concat(), red),
+                                    Some("line") => polyline(&pts, red),
+                                    Some("circle") => {
+                                        let nm = s["radius_nm"].as_f64().unwrap_or(0.0);
+                                        painter.circle_stroke(c, (pt(first.0 + nm / 60.0, first.1) - c).length(), red);
+                                    }
+                                    _ => {
+                                        painter.circle_stroke(c, 4.0, red);
+                                    }
+                                }
+                                let label = format!("{} {}", s["type"].as_str().unwrap_or(""), s["label"].as_str().map_or_else(|| s["number"].to_string(), str::to_string));
+                                painter.text(c + Vec2::new(4.0, -4.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(11.0), Color32::from_rgb(220, 30, 30));
                             }
                         }
                         for (la, lo, name, col) in &stations {

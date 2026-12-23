@@ -1,7 +1,8 @@
 //! Car keys and remote starters (300–434 MHz): Honda / Continental KR5V1X and KR5V2X, Opel Mokka,
 //! Alps FWB1U545, Astrostart 2000 / 3000, Audiovox PRO-OE3B / OE4B, Chrysler, Code Alarm FRDPC2002,
 //! Compustar 1WG3R, GM ABO1502T, MIC 6SC2, Siemens 5WY72XX, and the KeeLoq HCS361 PIWM and HCS362
-//! Manchester modes (shown as `keeloq`, like the PWM mode).
+//! Manchester modes (shown as `keeloq`, like the PWM mode). Unencrypted counter-based car-alarm
+//! remotes are named only (`car_alarm_remote`, see [`car_alarm`]).
 //!
 //! Receive only, and only what the key sends in the clear and never changes: its ID (where it has a
 //! fixed one), the button and the kind of key. Rolling and hopping codes, sequence counters and
@@ -104,6 +105,13 @@ pub static PROTOCOLS: &[Proto] = &[
         None,
         Any,
         Some(|p| siemens(&mc_zerobit(p, 220, 10_000))),
+    ),
+    p(
+        "car_alarm_remote",
+        &[(80, 84)],
+        None,
+        Pwm(300, 900),
+        Some(car_alarm),
     ),
     // Identify only (see the shortcut note at the top).
     p("ford_car_key", &[(90, 240)], None, Pwm(250, 500), None),
@@ -527,6 +535,31 @@ fn siemens(rows: &[Row]) -> Option<Decoded> {
     })
 }
 
+/// An unencrypted counter-based car-alarm remote (433.92 MHz OOK PWM, no preamble): about 41 bits
+/// of 4 chips each, 1 = a 3-chip mark, 0 = a 1-chip mark. Its bits are a random part and counters,
+/// so only that the burst has this shape is returned: the name, ID `-`, nothing read from the bits.
+/// shortcut: the bit count (40–42), bit period (600–4000 µs) and tolerances (period ±20 %, marks
+/// ±1/8 bit) come from the published description, not a capture; tighten them on a real capture.
+fn car_alarm(p: &[u32]) -> Option<Decoded> {
+    let (last, body) = p.as_chunks::<2>().0.split_last()?;
+    let mut per: Vec<u32> = body.iter().map(|b| b[0] + b[1]).collect();
+    per.sort_unstable();
+    let t = *per.get(per.len() / 2)?;
+    // The mark is k quarters of the bit, within an eighth.
+    let quarters = |m: u32, k: u32| (m * 8).abs_diff(2 * k * t) <= t;
+    let marks = || body.iter().map(|b| b[0]).chain([last[0]]);
+    let (mut short, mut long): (Vec<u32>, Vec<u32>) = marks().partition(|&m| 2 * m < t);
+    short.sort_unstable();
+    long.sort_unstable();
+    let (s, l) = (*short.get(short.len() / 2)?, *long.get(long.len() / 2)?);
+    // 3:1, not the 2:1 of the many 1/3–2/3 PWM remotes, whose marks also land within an eighth.
+    let ok = (600..=4000).contains(&t)
+        && body.iter().all(|b| (b[0] + b[1]).abs_diff(t) * 5 <= t)
+        && marks().all(|m| quarters(m, 1) || quarters(m, 3))
+        && (5 * s..=8 * s).contains(&(2 * l));
+    ok.then(|| Decoded::new("car_alarm_remote", "-".into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,7 +926,67 @@ mod tests {
             rolling("keeloq")
                 && rolling("siemens_5wy72xx")
                 && rolling("ford_car_key")
+                && rolling("car_alarm_remote")
                 && !rolling("nexus")
         );
+    }
+
+    /// 41 bits, 4 chips each at `chip` µs: 1 = 3-chip mark, 0 = 1-chip mark, no preamble.
+    fn alarm(n: usize, chip: u32) -> Vec<u32> {
+        crate::decoders::synth::counter_alarm(&bits_of(0x0C_2B1E_D5F3_u64, n), chip)
+    }
+
+    #[test]
+    fn car_alarm_named_only() {
+        for chip in [250, 400, 700] {
+            let d = dec(&alarm(41, chip)).unwrap_or_else(|| panic!("{chip}"));
+            assert_eq!((d.protocol, d.id.as_str()), ("car_alarm_remote", "-"));
+            assert!(
+                d.channel.is_none() && d.cmd.is_none() && d.values.is_empty(),
+                "{d:?}"
+            );
+        }
+        // Repeats in one burst: each copy named, nothing else.
+        let p = twice(&alarm(41, 400), 8_000);
+        let all = crate::decoders::decode_all(&p, &[], &Default::default());
+        assert!(
+            all.len() == 2
+                && all
+                    .iter()
+                    .all(|d| d.protocol == "car_alarm_remote" && d.id == "-"),
+            "{all:?}"
+        );
+        // The pulse-list tool names it but shows no bits.
+        let text = crate::tools::check(
+            &p.iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        assert!(
+            text.contains("car_alarm_remote") && !text.contains("Bits"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn car_alarm_needs_its_shape() {
+        // Too few bits, or marks of 1/3 and 2/3 of the bit, or a sync mark in front.
+        assert!(dec(&alarm(30, 400)).is_none_or(|d| d.protocol != "car_alarm_remote"));
+        let thirds: Vec<u32> = alarm(41, 400)
+            .iter()
+            .map(|&v| match v {
+                1200 => 800,
+                400 => 400,
+                x => x,
+            })
+            .collect();
+        assert!(car_alarm(&thirds).is_none());
+        let mut synced = vec![400, 12_000];
+        synced.extend(alarm(40, 400));
+        assert!(car_alarm(&synced).is_none());
+        // A learning-code remote (24 bits of the same 1:3 marks, then its sync) stays itself.
+        let d = dec(&crate::decoders::synth::chip(&bits_of(0xA5C3E7, 24), 320)).unwrap();
+        assert_eq!(d.protocol, "ev1527");
     }
 }

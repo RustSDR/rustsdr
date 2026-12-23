@@ -72,7 +72,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] The mesh frequencies in Decryption keys › How to add a key (Meshtastic 869.525/433.875/906.875 MHz, MeshCore 869.618/910.525 MHz) on a real mesh.
 
 ### Needs hardware we don't have
-- [ ] HackRF One: first real run of the driver; FPV video on a real transmitter, throughput at 14–20 MS/s in release; DECT (1880–1900 MHz); 2.4 GHz protocols; Remote ID over Bluetooth coded PHY; DJI DroneID (opt-in); DVB-S/S2 (DATV on QO-100, needs an LNB and a 13–18 V bias-T).
+- [ ] HackRF One: first real run of the driver; FPV video on a real transmitter, throughput at 14–20 MS/s in release; DECT (1880–1900 MHz); 2.4 GHz protocols; Remote ID over Bluetooth coded PHY; DJI DroneID on a real drone (checked only on DroneSecurity's recordings); DVB-S/S2 (DATV on QO-100, needs an LNB and a 13–18 V bias-T).
 - [ ] KrakenSDR or two clock-shared RTL-SDRs: direction finding (Bartlett, MUSIC, bearings on the map); real coherence; which tuner switches the noise source; passive radar on real aircraft against ADS-B; sync accuracy, resync interval and USB hub limits (`rustsdr test --coherent`); resync after USB overflows; interferometer and beam steering, MIMO device sets (SDRangel); pseudo-Doppler DF with a switched antenna board; a tool to write dongle serials to the EEPROM.
 - [ ] Linux with a monitor-mode Wi-Fi dongle: the Wi-Fi sensor on the Pi node; a BLE 5 dongle for Coded PHY Remote ID.
 - [ ] A dish and LNA: real GOES HRIT and MetOp AHRPT passes (decoded on synthetic signals only); NOAA HRPT recordings; GK-2A LRIT; HRIT files whose lines span several packets, and stitching image segments.
@@ -88,10 +88,11 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] tado° V3+ with the owner's network key: check the decryption and the record tags on a recording whose key is known, and put 6LoWPAN fragments (large messages) together.
 - [ ] 868 MHz home automation, still missing: Homematic IP frame type (no published sync word, whitening or header layout); Lutron Clear Connect type A at 433.6 MHz (public notes give 62.5 kbaud, 8N1 bytes, sync FF FA DE and a CRC-16 with polynomial 0xCA0F, but no licensed or documented field offsets, CRC start value and coverage, deviation or example frames); WeatherFlow Tempest sensor-to-hub link (only the channel plan 902–912 MHz is public: modulation, data rate, sync, framing and check are unknown); real recordings for MAX!, Homematic, KNX RF and PCA 301.
 - [ ] Cell scan follow-ups: the scan for LTE cells too weak for a MIB; LTE SIB1 and the NR MIB checked on a real cell (so far only on generated signals); SIB1 split over several turbo code blocks (TBS above 6120 bits) is not read.
-- [ ] Check QPSK31/63, aviation SELCAL and the radio clocks (DCF77, MSF, TDF, WWVB) on real recordings.
-- [ ] PSKR (fldigi), FreeDV (SDRangel), UAT FIS-B graphics (NEXRAD, TFR shapes) and segmented APDUs, Angel61 voice, Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
-- [ ] Cubesats: BY70-1's BPSK 9600 recording (`by701.wav`) finds its CCSDS sync but has about 12 % symbol errors after our BPSK demodulator, too many for Reed-Solomon. Not built from gr-satellites yet: the BEESAT-1 and BEESAT-9 Mobitex variants, SMOG-P signalling frames, AO-40 uncoded frames, SMOG-P at 5000 and 12500 Bd.
-- [ ] DJI DroneID (opt-in, SDRangel); DVB-S/S2 (DATV), DVB-S2X and HbbTV (SDRangel); SECAM in the ATV encoder.
+- [ ] Check QPSK31/63, PSK125R/250R/500R, UAT FIS-B radar and airspace shapes (the dump978 sample has no rain or circles), aviation SELCAL and the radio clocks (DCF77, MSF, TDF, WWVB) on real recordings.
+- [ ] UAT FIS-B (no usable source): segmented APDUs (long NOTAMs split over several uplinks), products 14–17, more than one graphic record per APDU, AGL polygons and line geometries, the parameter flag.
+- [ ] FreeDV (SDRangel), Angel61 voice, Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
+- [ ] Cubesats: BY70-1's BPSK 9600 recording (`by701.wav`) finds its CCSDS sync but has about 12 % symbol errors after our BPSK demodulator, too many for Reed-Solomon. BEESAT-1 and SMOG-P at 12500 Bd are checked on synthetic frames only (no recording).
+- [ ] DVB-S/S2 (DATV), DVB-S2X and HbbTV (SDRangel); SECAM in the ATV encoder.
 - [ ] ISM: field decoding for the identify-only families (needs captures; list in KNOWLEDGE.md § ISM devices); X2D and other 868 MHz devices; CC2500 links.
 - [ ] ISM not decoded or identified yet (no frame facts): DPM, Legrand CAD, Arlec RC10, Brel light switch, Mertik fireplace, Falmec hoods, BFT gate; blinds Faher DC305/DC307, Abalon BE301, Lanboo, Yooda.
 - [ ] ISM sensors (no frame facts): Alecto V4, the older Auriol models (Auriol V3 Z32171A, Auriol Z31743), Tellstick T/H, Nodo slave sensors.
@@ -149,7 +150,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ## 6. Security research (own equipment only)
 
 Receive-only; test only on equipment you own. This is not legal advice.
-- [ ] Identify (never decode) unencrypted counter-based car-alarm remotes (433 MHz OOK PWM, 1 = 3/4 mark, 0 = 1/4 mark of a 4-chip bit, about 41 bits, no preamble): name the burst only, never show or keep its random part or counters; needs one real capture for timings and bit order first.
+- [ ] Car-alarm remote identifier (`car_alarm_remote`, name only): tighten its timing gate on one real capture.
 
 ## 7. Release and repository
 
