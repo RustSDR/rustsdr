@@ -7,6 +7,8 @@
 //!   (127.0.0.1 = from this computer only).
 //! - `soundiq://NAME?freq=7.1e6`: a sound input (no NAME = the system default) at its own rate,
 //!   left = I, right = Q.
+//! - `loopback://NAME`: IQ from inside this program, as SDRangel's local input: what a
+//!   [`LoopbackOut`] named NAME sends (one receiver's own IQ, say), at its rate and frequency.
 //!
 //! `fmt` is cu8 (the default), cs8, cs16 or cf32, little-endian, I first. `rate` (S/s) is required
 //! for the network streams; `freq` (Hz) only labels the view: the stream cannot be retuned.
@@ -18,7 +20,7 @@ use sdr_core::{Complex32, Device, DeviceInfo, Error, Result};
 use sdr_plugin_api::{DevicePlugin, Registry};
 
 /// The drivers, each also the scheme of its id.
-pub const DRIVERS: [&str; 3] = ["iqtcp", "iqudp", "soundiq"];
+pub const DRIVERS: [&str; 4] = ["iqtcp", "iqudp", "soundiq", "loopback"];
 
 pub fn register(reg: &mut Registry) {
     for d in DRIVERS {
@@ -62,6 +64,9 @@ impl DevicePlugin for RawIq {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn open(&self, info: &DeviceInfo) -> Result<Box<dyn Device>> {
+        if self.0 == "loopback" {
+            return Ok(Box::new(loopback::Input::open(&info.id)?));
+        }
         Ok(Box::new(native::Stream::open(self.0, &info.id)?))
     }
 
@@ -74,6 +79,132 @@ impl DevicePlugin for RawIq {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::UdpIqOut;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use loopback::Output as LoopbackOut;
+
+/// IQ handed from one part of this program to another: an [`Output`](loopback::Output) sends
+/// blocks under a name, and `loopback://NAME` opens them as a radio. One reader per name; a slow
+/// reader loses blocks instead of holding up the sender.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod loopback {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+    use std::sync::{LazyLock, Mutex, MutexGuard};
+    use std::time::Duration;
+
+    /// (frequency, rate, samples)
+    type Block = (f64, f64, Vec<Complex32>);
+
+    #[derive(Default)]
+    struct Slot {
+        /// Frequency and rate of the latest block: a reader starts from them.
+        last: Option<(f64, f64)>,
+        reader: Option<SyncSender<Block>>,
+    }
+
+    fn slots() -> MutexGuard<'static, HashMap<String, Slot>> {
+        static SLOTS: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(Default::default);
+        SLOTS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sends IQ to `loopback://NAME`. The name is free again once this is dropped.
+    pub struct Output(String);
+
+    impl Output {
+        pub fn new(name: &str) -> Result<Self> {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(Error::InvalidArgument("a loopback output needs a name".into()));
+            }
+            let mut s = slots();
+            if s.contains_key(name) {
+                return Err(Error::InvalidArgument(format!("loopback://{name} is already in use")));
+            }
+            s.insert(name.into(), Slot::default());
+            Ok(Self(name.into()))
+        }
+
+        pub fn send(&self, freq: f64, rate: f64, block: &[Complex32]) {
+            let mut s = slots();
+            let Some(slot) = s.get_mut(&self.0) else { return };
+            slot.last = Some((freq, rate));
+            if let Some(tx) = &slot.reader
+                && let Err(TrySendError::Disconnected(_)) = tx.try_send((freq, rate, block.to_vec()))
+            {
+                slot.reader = None;
+            }
+        }
+    }
+
+    impl Drop for Output {
+        fn drop(&mut self) {
+            slots().remove(&self.0);
+        }
+    }
+
+    pub struct Input {
+        info: DeviceInfo,
+        rx: Receiver<Block>,
+        freq: f64,
+        rate: f64,
+        pending: Vec<Complex32>,
+    }
+
+    impl Input {
+        pub fn open(id: &str) -> Result<Self> {
+            let name = id.strip_prefix("loopback://").unwrap_or(id).trim_end_matches('/');
+            let mut s = slots();
+            let slot = s.get_mut(name).ok_or_else(|| Error::Device(format!("nothing sends to loopback://{name}; start a loopback output with that name first")))?;
+            let (freq, rate) = slot.last.ok_or_else(|| Error::Device(format!("loopback://{name} has not sent anything yet")))?;
+            // About a second of blocks at the usual block rate.
+            let (tx, rx) = sync_channel(64);
+            slot.reader = Some(tx);
+            let info = DeviceInfo { driver: "loopback".into(), id: format!("loopback://{name}"), label: format!("Loopback {name}") };
+            Ok(Self { info, rx, freq, rate, pending: Vec::new() })
+        }
+    }
+
+    impl Device for Input {
+        fn info(&self) -> &DeviceInfo {
+            &self.info
+        }
+        fn sample_rate(&self) -> f64 {
+            self.rate
+        }
+        fn set_sample_rate(&mut self, hz: f64) -> Result<()> {
+            if hz != self.rate {
+                return Err(Error::InvalidArgument("a loopback input's sample rate is its sender's".into()));
+            }
+            Ok(())
+        }
+        fn frequency(&self) -> f64 {
+            self.freq
+        }
+        fn set_frequency(&mut self, hz: f64) -> Result<()> {
+            if hz != self.freq {
+                return Err(Error::InvalidArgument("a loopback input follows its sender; move the sending receiver instead".into()));
+            }
+            Ok(())
+        }
+        fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+            if self.pending.is_empty() {
+                match self.rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok((f, r, b)) => {
+                        (self.freq, self.rate, self.pending) = (f, r, b);
+                    }
+                    Err(RecvTimeoutError::Timeout) => return Ok(0),
+                    Err(RecvTimeoutError::Disconnected) => return Err(Error::Device(format!("{} stopped sending", self.info.label))),
+                }
+            }
+            let n = self.pending.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.pending[..n]);
+            self.pending.drain(..n);
+            Ok(n)
+        }
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -310,6 +441,28 @@ mod tests {
         assert!((buf[0] - Complex32::new(0.5, -0.25)).norm() < 1e-4 && (buf[1] - Complex32::new(-1.0, 1.0)).norm() < 1e-4, "{buf:?}");
         sender.join().unwrap();
         assert!(dev.read(&mut buf).is_err(), "the sender hung up");
+    }
+
+    #[test]
+    fn loopback_carries_iq_inside_the_program() {
+        assert!(open("loopback", "loopback://nobody").err().unwrap().to_string().contains("nothing sends"));
+        let out = LoopbackOut::new("rx1").unwrap();
+        assert!(LoopbackOut::new("rx1").is_err(), "one sender per name");
+        assert!(open("loopback", "loopback://rx1").is_err(), "the rate is not known before a block");
+        out.send(145.8e6, 48e3, &[Complex32::new(1.0, 0.0)]);
+        let mut dev = open("loopback", "loopback://rx1").unwrap();
+        assert_eq!((dev.frequency(), dev.sample_rate()), (145.8e6, 48e3));
+        let sent: Vec<Complex32> = (0..10).map(|i| Complex32::new(i as f32, 0.5)).collect();
+        out.send(145.8e6, 96e3, &sent);
+        let mut got = [Complex32::default(); 6];
+        assert_eq!(dev.read(&mut got).unwrap(), 6);
+        assert_eq!(dev.sample_rate(), 96e3, "a new rate comes with its block");
+        assert_eq!(dev.read(&mut got).unwrap(), 4);
+        assert_eq!(&got[..4], &sent[6..]);
+        assert_eq!(dev.read(&mut got).unwrap(), 0, "nothing waiting");
+        drop(out);
+        assert!(dev.read(&mut got).is_err(), "the sender stopped");
+        LoopbackOut::new("rx1").unwrap();
     }
 
     #[test]

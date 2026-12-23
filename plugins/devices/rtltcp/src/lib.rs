@@ -5,6 +5,10 @@
 //! Wire format (see KNOWLEDGE.md § Provenance): the server first sends 12 bytes, "RTL0" then tuner type
 //! and gain count as big-endian u32, then unsigned 8-bit interleaved I/Q forever. The client sends
 //! 5-byte commands: a command byte and a big-endian u32 argument.
+//!
+//! rsp_tcp (an SDRplay RSP shared the same way): device id `rsptcp://host:port`. Its extended mode
+//! (`rsp_tcp -E`, see KNOWLEDGE.md § Provenance) sends a 45-byte capabilities block after the
+//! header, which names the sample format (u8 or little-endian i16), and adds commands from 0x1f.
 
 #![cfg_attr(target_arch = "wasm32", allow(unused))]
 
@@ -70,19 +74,73 @@ pub mod proto {
     }
 }
 
+/// rsp_tcp's extended mode: the capabilities block after the rtl_tcp header, and its commands.
+pub mod rsp {
+    use sdr_core::iq::IqFormat;
+
+    pub const MAGIC: &[u8; 4] = b"RSP0";
+    /// Bytes in the (packed) block.
+    pub const LEN: usize = 45;
+    /// AGC on (1) or off (0).
+    pub const SET_AGC: u8 = 0x22;
+    pub const SET_BIAS_TEE: u8 = 0x25;
+    /// Capability bit: the RSP has a bias tee.
+    pub const CAP_BIAS_TEE: u32 = 1;
+    /// Where the RSP can tune, Hz.
+    pub const RANGE: (f64, f64) = (1e3, 2e9);
+    /// rsp_tcp takes 2 MS/s / 64 up to 10 MS/s.
+    pub const RATES: [f64; 9] = [250e3, 500e3, 1e6, 2e6, 2.048e6, 3e6, 4e6, 6e6, 8e6];
+
+    /// What the block says: the capability bits and the sample format.
+    #[derive(Debug, PartialEq)]
+    pub struct Caps {
+        pub capabilities: u32,
+        pub fmt: IqFormat,
+    }
+
+    /// Big-endian u32s after the magic: version, capabilities, reserved, hardware, sample format.
+    pub fn parse(b: &[u8; LEN]) -> Option<Caps> {
+        let u = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap());
+        if &b[..4] != MAGIC {
+            return None;
+        }
+        let fmt = match u(20) {
+            1 => IqFormat::Cu8,
+            2 => IqFormat::Cs16,
+            _ => return None,
+        };
+        Some(Caps { capabilities: u(8), fmt })
+    }
+
+    /// A block as an rsp_tcp server sends it (format 1 = u8, 2 = i16), for tests and fakes.
+    pub fn block(capabilities: u32, format: u32) -> [u8; LEN] {
+        let mut b = [0; LEN];
+        b[..4].copy_from_slice(MAGIC);
+        b[4..8].copy_from_slice(&1u32.to_be_bytes());
+        b[8..12].copy_from_slice(&capabilities.to_be_bytes());
+        b[20..24].copy_from_slice(&format.to_be_bytes());
+        b
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub mod server;
 
 pub fn register(reg: &mut Registry) {
     reg.add_device(RtlTcpPlugin);
+    reg.add_device(RspTcpPlugin);
 }
 
 pub struct RtlTcpPlugin;
 
-/// `rtltcp://host:port` or `host:port` → `host:port` (port defaults to 1234).
+/// rsp_tcp in its extended mode (`rsp_tcp -E`).
+pub struct RspTcpPlugin;
+
+/// `rtltcp://host:port`, `rsptcp://host:port` or `host:port` → `host:port` (port defaults to 1234).
 pub fn address(id: &str) -> String {
     let a = id
         .strip_prefix("rtltcp://")
+        .or_else(|| id.strip_prefix("rsptcp://"))
         .unwrap_or(id)
         .trim_end_matches('/');
     if a.rsplit_once(':')
@@ -105,7 +163,7 @@ impl DevicePlugin for RtlTcpPlugin {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn open(&self, info: &DeviceInfo) -> Result<Box<dyn Device>> {
-        Ok(Box::new(native::RtlTcp::connect(&address(&info.id))?))
+        Ok(Box::new(native::RtlTcp::connect(&address(&info.id), false)?))
     }
 
     // shortcut: browsers cannot open raw TCP sockets; a WebSocket bridge would be needed.
@@ -114,6 +172,26 @@ impl DevicePlugin for RtlTcpPlugin {
         Err(Error::Device(
             "rtl_tcp is not available in the browser".into(),
         ))
+    }
+}
+
+impl DevicePlugin for RspTcpPlugin {
+    fn id(&self) -> &'static str {
+        "rsptcp"
+    }
+
+    fn enumerate(&self) -> Vec<DeviceInfo> {
+        Vec::new()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open(&self, info: &DeviceInfo) -> Result<Box<dyn Device>> {
+        Ok(Box::new(native::RtlTcp::connect(&address(&info.id), true)?))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn open(&self, _info: &DeviceInfo) -> Result<Box<dyn Device>> {
+        Err(Error::Device("rsp_tcp is not available in the browser".into()))
     }
 }
 
@@ -132,10 +210,13 @@ mod native {
         freq: f64,
         settings: Settings,
         bytes: Vec<u8>,
+        /// rsp_tcp's capabilities; `None` for plain rtl_tcp.
+        rsp: Option<rsp::Caps>,
     }
 
     impl RtlTcp {
-        pub fn connect(addr: &str) -> Result<Self> {
+        /// `rsp`: expect rsp_tcp's extended capabilities block after the header.
+        pub fn connect(addr: &str, rsp: bool) -> Result<Self> {
             let err = |e: std::io::Error| Error::Device(format!("rtl_tcp {addr}: {e}"));
             let stream = std::net::ToSocketAddrs::to_socket_addrs(addr)
                 .map_err(err)?
@@ -152,16 +233,28 @@ mod native {
             reader.read_exact(&mut h).map_err(err)?;
             let (tuner, _gains) = proto::parse_header(&h)
                 .ok_or_else(|| Error::Device(format!("{addr} is not an rtl_tcp server")))?;
+            let rsp = match rsp {
+                false => None,
+                true => {
+                    let mut b = [0u8; rsp::LEN];
+                    reader.read_exact(&mut b).map_err(err)?;
+                    Some(rsp::parse(&b).ok_or_else(|| {
+                        Error::Device(format!("{addr} is rtl_tcp but not rsp_tcp in its extended mode (start it with -E)"))
+                    })?)
+                }
+            };
             let tuner = proto::tuner_name(tuner);
             let settings = Settings {
-                tuner: tuner.into(),
+                // rsp_tcp maps rtl_tcp's gain onto the RSP's like an R820T's.
+                tuner: if rsp.is_some() { "SDRplay RSP".into() } else { tuner.into() },
                 gains_db: sdr_dev_rtlsdr::tuner_gains(tuner),
                 ..Default::default()
             };
+            let (driver, name) = if rsp.is_some() { ("rsptcp", "rsp_tcp") } else { ("rtltcp", "rtl_tcp") };
             let info = DeviceInfo {
-                driver: "rtltcp".into(),
-                id: format!("rtltcp://{addr}"),
-                label: format!("rtl_tcp {addr}"),
+                driver: driver.into(),
+                id: format!("{driver}://{addr}"),
+                label: format!("{name} {addr}"),
             };
             let mut dev = Self {
                 info,
@@ -171,6 +264,7 @@ mod native {
                 freq: 0.0,
                 settings,
                 bytes: Vec::new(),
+                rsp,
             };
             dev.set_sample_rate(2_048_000.0)?;
             dev.set_frequency(100e6)?;
@@ -193,9 +287,11 @@ mod native {
             self.rate
         }
         fn set_sample_rate(&mut self, hz: f64) -> Result<()> {
-            if !(225_001.0..=3_200_000.0).contains(&hz) {
+            let (lo, hi) = if self.rsp.is_some() { (31_250.0, 10e6) } else { (225_001.0, 3_200_000.0) };
+            if !(lo..=hi).contains(&hz) {
                 return Err(Error::InvalidArgument(format!(
-                    "rtl_tcp sample rate {hz} outside 0.225–3.2 MS/s"
+                    "{} sample rate {hz} outside {}–{} MS/s",
+                    self.info.label, lo / 1e6, hi / 1e6
                 )));
             }
             self.send(proto::SET_RATE, hz as u32)?;
@@ -216,25 +312,33 @@ mod native {
             Ok(())
         }
         fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
-            self.bytes.resize(buf.len() * 2, 0);
+            let fmt = self.rsp.as_ref().map_or(sdr_core::iq::IqFormat::Cu8, |c| c.fmt);
+            let bps = fmt.bytes_per_sample();
+            self.bytes.resize(buf.len() * bps, 0);
             self.reader
                 .read_exact(&mut self.bytes)
-                .map_err(|e| Error::Device(format!("rtl_tcp: {e}")))?;
-            for (s, iq) in buf.iter_mut().zip(self.bytes.as_chunks::<2>().0) {
-                *s = sdr_core::iq::decode_cu8(*iq);
+                .map_err(|e| Error::Device(format!("{}: {e}", self.info.label)))?;
+            for (s, b) in buf.iter_mut().zip(self.bytes.chunks_exact(bps)) {
+                *s = sdr_core::iq::decode(fmt, b);
             }
             Ok(buf.len())
         }
         fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+            if self.rsp.is_some() {
+                return vec![rsp::RANGE];
+            }
             // shortcut: rtl_tcp does not say if it is a Blog V4, so its HF up-conversion (from 0.5 MHz)
             // is refused below 24 MHz on an R82xx; send the model in the header if that matters.
             sdr_dev_rtlsdr::frequency_ranges(&self.settings.tuner, false, self.settings.direct_sampling)
         }
         fn sample_rates(&self) -> Vec<f64> {
-            SAMPLE_RATES.to_vec()
+            if self.rsp.is_some() { rsp::RATES.to_vec() } else { SAMPLE_RATES.to_vec() }
         }
         fn settings(&self) -> Value {
-            serde_json::to_value(&self.settings).expect("settings serialize")
+            let mut v = serde_json::to_value(&self.settings).expect("settings serialize");
+            // rtl_tcp has no command for the tuner's filter.
+            v.as_object_mut().map(|m| m.remove("bandwidth_hz"));
+            v
         }
         fn set_settings(&mut self, v: Value) -> Result<()> {
             let new: Settings =
@@ -243,6 +347,9 @@ mod native {
                 return Err(Error::InvalidArgument(
                     "ppm must be within ±1000 and direct sampling 0–2".into(),
                 ));
+            }
+            if new.bandwidth_hz.is_some() {
+                return Err(Error::InvalidArgument("rtl_tcp cannot set the tuner's filter".into()));
             }
             let old = self.settings.clone();
             if new.direct_sampling != old.direct_sampling {
@@ -258,10 +365,16 @@ mod native {
                 self.send(proto::SET_PPM, new.ppm as u32)?;
             }
             if new.bias_tee != old.bias_tee {
-                self.send(proto::SET_BIAS_TEE, new.bias_tee as u32)?;
+                if self.rsp.as_ref().is_some_and(|c| c.capabilities & rsp::CAP_BIAS_TEE == 0) {
+                    return Err(Error::InvalidArgument("this RSP has no bias tee".into()));
+                }
+                let cmd = if self.rsp.is_some() { rsp::SET_BIAS_TEE } else { proto::SET_BIAS_TEE };
+                self.send(cmd, new.bias_tee as u32)?;
             }
             if new.digital_agc != old.digital_agc {
-                self.send(proto::SET_AGC, new.digital_agc as u32)?;
+                // rsp_tcp ignores rtl_tcp's AGC command; the RSP's own AGC is an extended one.
+                let cmd = if self.rsp.is_some() { rsp::SET_AGC } else { proto::SET_AGC };
+                self.send(cmd, new.digital_agc as u32)?;
             }
             self.settings = Settings {
                 gains_db: old.gains_db,
@@ -308,6 +421,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(dev.settings()["tuner"], "R820T");
+        assert!(dev.settings().get("bandwidth_hz").is_none());
         let mut buf = [Complex32::default(); 2];
         dev.read(&mut buf).unwrap();
         assert_eq!(buf[0], Complex32::new(1.0, -1.0));
@@ -322,5 +436,59 @@ mod tests {
         assert!(cmds.contains(&proto::command(proto::SET_FREQ, 433_920_000)));
         assert!(cmds.contains(&proto::command(proto::SET_GAIN, 496)));
         assert!(cmds.contains(&[proto::SET_PPM, 0xff, 0xff, 0xff, 0xfd]));
+    }
+
+    fn open_rsp(addr: std::net::SocketAddr) -> Result<Box<dyn Device>> {
+        RspTcpPlugin.open(&DeviceInfo { driver: "rsptcp".into(), id: format!("rsptcp://{addr}"), label: String::new() })
+    }
+
+    #[test]
+    fn talks_to_a_fake_rsp_tcp_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.write_all(&proto::header(5, 28)).unwrap();
+            s.write_all(&rsp::block(rsp::CAP_BIAS_TEE, 2)).unwrap();
+            // Little-endian i16 I, Q.
+            s.write_all(&[0x00, 0x40, 0x00, 0xc0]).unwrap();
+            let mut cmds = Vec::new();
+            let mut c = [0u8; 5];
+            while s.read_exact(&mut c).is_ok() {
+                cmds.push(c);
+            }
+            cmds
+        });
+        let mut dev = open_rsp(addr).unwrap();
+        assert_eq!(dev.info().label, format!("rsp_tcp {addr}"));
+        assert_eq!(dev.frequency_ranges(), [rsp::RANGE]);
+        let mut buf = [Complex32::default(); 1];
+        dev.read(&mut buf).unwrap();
+        assert!((buf[0] - Complex32::new(0.5, -0.5)).norm() < 1e-3, "{buf:?}");
+        dev.set_sample_rate(6e6).unwrap();
+        let mut s = dev.settings();
+        s["bias_tee"] = true.into();
+        s["digital_agc"] = true.into();
+        dev.set_settings(s).unwrap();
+        drop(dev);
+        let cmds = server.join().unwrap();
+        assert!(cmds.contains(&proto::command(proto::SET_RATE, 6_000_000)));
+        assert!(cmds.contains(&proto::command(rsp::SET_BIAS_TEE, 1)));
+        assert!(cmds.contains(&proto::command(rsp::SET_AGC, 1)));
+    }
+
+    #[test]
+    fn plain_rtl_tcp_is_not_rsp_tcp() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.write_all(&proto::header(5, 29)).unwrap();
+            s.write_all(&[128; 64]).unwrap();
+        });
+        let err = open_rsp(addr).err().expect("no capabilities block").to_string();
+        assert!(err.contains("-E"), "{err}");
+        server.join().unwrap();
+        assert!(rsp::parse(&rsp::block(0, 3)).is_none(), "unknown sample format");
     }
 }

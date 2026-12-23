@@ -133,6 +133,8 @@ pub struct HackRf<U> {
     pub version: String,
     pub rate: f64,
     pub freq: f64,
+    /// Baseband filter asked for, Hz; `None` follows the rate.
+    pub bandwidth: Option<f64>,
 }
 
 impl<U: Control> HackRf<U> {
@@ -140,7 +142,7 @@ impl<U: Control> HackRf<U> {
         let board = *usb.control_in(BOARD_ID_READ, 0, 0, 1).await?.first().ok_or("no board id")?;
         let v = usb.control_in(VERSION_STRING_READ, 0, 0, 255).await?;
         let version = String::from_utf8_lossy(&v).trim_end_matches('\0').to_string();
-        let mut h = HackRf { usb, board, version, rate: 0.0, freq: 0.0 };
+        let mut h = HackRf { usb, board, version, rate: 0.0, freq: 0.0, bandwidth: None };
         h.set_mode(MODE_OFF).await?;
         Ok(h)
     }
@@ -149,17 +151,23 @@ impl<U: Control> HackRf<U> {
         self.usb.control_out(SET_TRANSCEIVER_MODE, mode, 0, &[]).await
     }
 
-    /// Sets the rate and the anti-alias filter to the widest bandwidth ≤ 75 % of it.
+    /// Sets the rate, and the anti-alias filter to the widest bandwidth ≤ 75 % of it unless one
+    /// was chosen.
     pub async fn set_sample_rate(&mut self, rate: f64) -> Result<()> {
         let real = actual_rate(rate)?;
         let (freq, div) = rate_params(rate);
         let mut payload = freq.to_le_bytes().to_vec();
         payload.extend_from_slice(&div.to_le_bytes());
         self.usb.control_out(SAMPLE_RATE_SET, 0, 0, &payload).await?;
-        let bw = filter_for((0.75 * rate) as u32);
-        self.usb.control_out(BASEBAND_FILTER_BANDWIDTH_SET, (bw & 0xFFFF) as u16, (bw >> 16) as u16, &[]).await?;
         self.rate = real;
-        Ok(())
+        self.set_bandwidth(self.bandwidth).await
+    }
+
+    /// The baseband filter: the widest one not above `bw` Hz (`None`: 75 % of the rate).
+    pub async fn set_bandwidth(&mut self, bw: Option<f64>) -> Result<()> {
+        self.bandwidth = bw;
+        let bw = filter_for(bw.unwrap_or(0.75 * self.rate) as u32);
+        self.usb.control_out(BASEBAND_FILTER_BANDWIDTH_SET, (bw & 0xFFFF) as u16, (bw >> 16) as u16, &[]).await
     }
 
     pub async fn set_frequency(&mut self, hz: f64) -> Result<()> {
@@ -269,6 +277,10 @@ pub(crate) mod tests {
         assert!(w.contains(&(BASEBAND_FILTER_BANDWIDTH_SET, 0xCFC0, 0x006A, vec![]))); // 75 % of 10 MS/s → 7 MHz filter
         assert!(pollster::block_on(h.set_frequency(7e9)).is_err());
         assert!(pollster::block_on(h.set_sample_rate(1e6)).is_err());
+        // A chosen filter stays through rate changes.
+        pollster::block_on(h.set_bandwidth(Some(2.6e6))).unwrap();
+        pollster::block_on(h.set_sample_rate(20e6)).unwrap();
+        assert_eq!(h.usb.0.last(), Some(&(BASEBAND_FILTER_BANDWIDTH_SET, 0x25A0, 0x0026, vec![]))); // 2.5 MHz
     }
 
     /// Laid out byte for byte as `hackrf_init_sweep` packs hackrf_sweep's defaults for 2400–2500

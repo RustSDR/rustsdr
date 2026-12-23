@@ -1,0 +1,15 @@
+[package]
+name = "sdr-dev-remote"
+description = "Receivers shared over the network by other programs: KiwiSDR (WebSocket) and SDR++ Server clients."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-plugin-api.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }

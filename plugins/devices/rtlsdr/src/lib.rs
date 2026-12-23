@@ -85,6 +85,8 @@ pub struct Settings {
     pub dither: bool,
     /// 0 = off, 1 = I branch, 2 = Q branch (HF on RTL-SDR Blog V3).
     pub direct_sampling: u8,
+    /// The tuner's IF filter, Hz (R820T/R828D, E4000); `None` = as wide as the sample rate.
+    pub bandwidth_hz: Option<f64>,
     /// Read-only: gains the tuner offers, in dB.
     pub gains_db: Vec<f32>,
     /// Read-only: detected tuner.
@@ -100,6 +102,7 @@ impl Default for Settings {
             digital_agc: false,
             dither: true,
             direct_sampling: 0,
+            bandwidth_hz: None,
             gains_db: calc::GAINS.iter().map(|g| *g as f32 / 10.0).collect(),
             tuner: String::new(),
         }
@@ -177,6 +180,9 @@ fn check(old: &Settings, new: &Settings) -> Result<()> {
             "ppm must be within ±1000 and direct sampling 0–2".into(),
         ));
     }
+    if new.bandwidth_hz.is_some_and(|b| !(200e3..=8e6).contains(&b)) {
+        return Err(Error::InvalidArgument("the tuner filter is 0.2–8 MHz".into()));
+    }
     // The browser applies settings later, so refuse here what `set_direct_sampling` would.
     if old.tuner == format!("{:?}", rtl::Tuner::Unknown) && new.direct_sampling == 0 {
         return Err(Error::InvalidArgument(
@@ -206,6 +212,9 @@ async fn apply<U: rtl::Usb>(r: &mut rtl::Rtl<U>, old: &Settings, new: &Settings)
     }
     if new.digital_agc != old.digital_agc {
         r.set_digital_agc(new.digital_agc).await?;
+    }
+    if new.bandwidth_hz != old.bandwidth_hz {
+        r.set_bandwidth(new.bandwidth_hz).await?;
     }
     Ok(())
 }
@@ -706,6 +715,8 @@ mod shared_tests {
         assert_eq!(rtl.usb_mut().writes, [(0x3004, 0x0210, vec![0x00]), (0x3003, 0x0210, vec![0x01]), (0x3001, 0x0210, vec![0x01])]);
         assert_eq!(merged(&s, Settings { tuner: String::new(), ..new }).tuner, "R820T");
         assert!(check(&s, &Settings { ppm: 2000, ..s.clone() }).is_err());
+        assert!(check(&s, &Settings { bandwidth_hz: Some(20e6), ..s.clone() }).is_err());
+        assert!(check(&s, &Settings { bandwidth_hz: Some(1.5e6), ..s.clone() }).is_ok());
         let unknown = Settings { tuner: "Unknown".into(), direct_sampling: 1, ..s.clone() };
         assert!(check(&unknown, &Settings { direct_sampling: 0, ..s }).is_err());
     }

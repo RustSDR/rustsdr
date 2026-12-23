@@ -172,6 +172,9 @@ pub(crate) struct Rig {
     /// Where this radio's IQ goes over UDP, while it does.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) udp_out: Option<String>,
+    /// The receiver whose own IQ goes out (rtl_tcp or loopback), while one does.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) chan_out: Option<crate::ui::share::ChanOut>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) stt: crate::ui::transcribe::RigStt,
     pub(crate) activity: crate::ui::activity::Activity,
@@ -265,6 +268,8 @@ impl Rig {
             share: None,
             #[cfg(not(target_arch = "wasm32"))]
             udp_out: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            chan_out: None,
             #[cfg(not(target_arch = "wasm32"))]
             stt: Default::default(),
             activity: Default::default(),
@@ -370,6 +375,9 @@ pub struct App {
     /// Where IQ over UDP goes, and in which format.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) iq_out: (String, sdr_core::iq::IqFormat),
+    /// Where the selected receiver's IQ goes: an rtl_tcp port, and a loopback name.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) chan_out_to: (u16, String),
     /// Address typed for a rustsdr-node (Raspberry Pi).
     pub(crate) node_addr: String,
     pub(crate) pairing: Option<crate::ui::nodes::Pairing>,
@@ -593,6 +601,8 @@ impl App {
             iq_in: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
             iq_out: ("127.0.0.1:7356".into(), sdr_core::iq::IqFormat::Cs16),
+            #[cfg(not(target_arch = "wasm32"))]
+            chan_out_to: (1235, "rx".into()),
             node_addr: String::new(),
             pairing: None,
             last_scan: 0.0,
@@ -2931,6 +2941,37 @@ impl App {
                     }
                     ui.end_row();
                 }
+                if let Some(hz) = s["offset_hz"].as_f64() {
+                    let tip = "Offset tuning: the radio tunes this far above the centre and RustSDR shifts the samples back, so the spike every radio has at its own centre moves out of the way of a signal you watch there. 0 = off. Up to a quarter of the radio's sample rate.";
+                    let quarter = (self.rig.rate * d as f64 / 4.0 / 1e3).floor();
+                    let mut khz = hz / 1e3;
+                    ui.label("Offset tuning").on_hover_text(tip);
+                    if ui.add(egui::DragValue::new(&mut khz).speed(1.0).range(-quarter..=quarter).suffix(" kHz")).on_hover_text(tip).changed() {
+                        s["offset_hz"] = (khz * 1e3).into();
+                        changed = true;
+                    }
+                    ui.end_row();
+                }
+            }
+            // Null: the driver picks the filter from the rate; a number: the user's.
+            if let Some(bw) = s.get("bandwidth_hz").map(|v| v.as_f64()) {
+                let tip = "The radio's own filter before its converter. Automatic follows the sample rate; a narrower one keeps a strong signal just outside the view from overloading it.";
+                ui.label("Filter").on_hover_text(tip);
+                ui.horizontal(|ui| {
+                    let mut auto = bw.is_none();
+                    if ui.checkbox(&mut auto, "Automatic").on_hover_text(tip).changed() {
+                        s["bandwidth_hz"] = if auto { serde_json::Value::Null } else { (self.rig.rate.clamp(1.75e6, 8e6)).into() };
+                        changed = true;
+                    }
+                    if let Some(hz) = bw {
+                        let mut mhz = hz / 1e6;
+                        if ui.add(egui::DragValue::new(&mut mhz).speed(0.05).range(0.2..=28.0).fixed_decimals(2).suffix(" MHz")).on_hover_text(tip).changed() {
+                            s["bandwidth_hz"] = (mhz * 1e6).into();
+                            changed = true;
+                        }
+                    }
+                });
+                ui.end_row();
             }
             if let Some(lo) = s["converter_hz"].as_f64() {
                 let tip = "A converter in front of the radio: an LNB on a satellite dish, or an up-converter for shortwave. Frequencies are then shown and typed as the real ones. QO-100: 9750 MHz LNB (needs an LNB power injector; the bias tee is too weak).";
@@ -2970,6 +3011,8 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.udp_out_row(ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.chan_out_row(ui);
         if changed {
             self.rig.dev_settings = s.clone();
             self.rig.engine.send(Command::SetDeviceSettings(s));
@@ -3149,7 +3192,7 @@ impl App {
                     }
                     if cfg!(not(target_arch = "wasm32")) {
                         self.node_row(ui, "Or a Raspberry Pi (rustsdr-node):");
-                        if self.rtltcp_row(ui, "Or a radio on the network (rtl_tcp):") {
+                        if self.rtltcp_row(ui, "Or a radio on the network (rtl_tcp, rsp_tcp, KiwiSDR, SDR++ Server):") {
                             action = Some(Err(3));
                         }
                         if self.rawiq_row(ui, "Or a raw IQ stream or a sound card:") {
@@ -3177,12 +3220,15 @@ impl App {
             Ok(d) => self.open_device(&d.driver, d.id),
             Err(0) => self.pick_file(ctx),
             Err(1) => self.open_demo(),
-            Err(3) => self.open_device("rtltcp", self.net_addr.trim().to_string()),
+            Err(3) => {
+                let id = self.net_addr.trim().to_string();
+                self.open_device(net_driver(&id), id)
+            }
             Err(4) => {
                 let id = self.iq_in.trim().to_string();
                 match sdr_dev_rawiq::DRIVERS.into_iter().find(|d| id.starts_with(&format!("{d}://"))) {
                     Some(d) => self.open_device(d, id),
-                    None => self.toast("Start the address with iqtcp://, iqudp:// or soundiq://", true),
+                    None => self.toast("Start the address with iqtcp://, iqudp://, soundiq:// or loopback://", true),
                 }
             }
             Err(_) => self.open_file(self.path.trim().to_string()),
@@ -3203,8 +3249,8 @@ impl App {
     fn rtltcp_row(&mut self, ui: &mut egui::Ui, label: &str) -> bool {
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).color(theme::TEXT_DIM));
-            let edit = ui.add(egui::TextEdit::singleline(&mut self.net_addr).desired_width(ui.available_width() - 80.0).hint_text("host:1234")).on_hover_text("Address of an rtl_tcp server, e.g. 192.168.1.20:1234: a radio plugged into another computer that shares it with rtl_tcp or rustsdr rtl-tcp. Press Enter to connect.");
-            ui.add_enabled(!self.net_addr.trim().is_empty(), egui::Button::new("Connect")).on_hover_text("Connect to the rtl_tcp server and use its radio like a local one").on_disabled_hover_text("Type the server's address on the left first").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.net_addr).desired_width(ui.available_width() - 80.0).hint_text("host:1234")).on_hover_text("Address of a radio another computer shares, e.g. 192.168.1.20:1234. Press Enter to connect.\n• host:port: rtl_tcp or rustsdr rtl-tcp\n• rsptcp://host:port: an SDRplay RSP shared with rsp_tcp -E\n• kiwi://host:port: a KiwiSDR (port 8073), one of its channels as IQ, about 12 kHz wide\n• sdrpp://host:port: SDR++ started with --server (port 5259); its gain and radio are set on that computer");
+            ui.add_enabled(!self.net_addr.trim().is_empty(), egui::Button::new("Connect")).on_hover_text("Connect to the server and use its radio like a local one").on_disabled_hover_text("Type the server's address on the left first").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
         })
         .inner
     }
@@ -3214,7 +3260,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).color(theme::TEXT_DIM));
             let edit = ui.add(egui::TextEdit::singleline(&mut self.iq_in).desired_width(ui.available_width() - 70.0).hint_text("iqtcp://host:5000?fmt=cs16&rate=2048000&freq=100e6")).on_hover_ui(|ui| {
-                ui.label("Raw IQ samples from another program, as a radio. Nothing connects or listens until you press Open, and only where you type:\n• iqtcp://HOST:PORT connects to a program that sends IQ over TCP\n• iqudp://HOST:PORT listens for IQ datagrams on that address (127.0.0.1: from this computer only)\n• soundiq://NAME takes a sound input as IQ, left = I, right = Q (no name: the default input)\nAdd ?fmt=cu8, cs8, cs16 or cf32 (default cu8), &rate= the stream's sample rate (needed for TCP and UDP) and &freq= its centre frequency.");
+                ui.label("Raw IQ samples from another program, as a radio. Nothing connects or listens until you press Open, and only where you type:\n• iqtcp://HOST:PORT connects to a program that sends IQ over TCP\n• iqudp://HOST:PORT listens for IQ datagrams on that address (127.0.0.1: from this computer only)\n• soundiq://NAME takes a sound input as IQ, left = I, right = Q (no name: the default input)\n• loopback://NAME takes a receiver's IQ that this window sends as a loopback (Radio tab, Share)\nAdd ?fmt=cu8, cs8, cs16 or cf32 (default cu8), &rate= the stream's sample rate (needed for TCP and UDP) and &freq= its centre frequency.");
                 #[cfg(not(target_arch = "wasm32"))]
                 ui.label(format!("Sound inputs: {}", sdr_audio::inputs().join(", ")));
             });
@@ -3304,9 +3350,9 @@ impl App {
                             });
                         });
                         if cfg!(not(target_arch = "wasm32")) {
-                            source_card(&mut cols[1], "local", "🌐", "A radio on another computer", "The radio is somewhere else: a Raspberry Pi running rustsdr-node next to your antenna (Pis on this network appear under the radios by themselves), or any computer sharing a radio with rtl_tcp.", |ui| {
+                            source_card(&mut cols[1], "local", "🌐", "A radio on another computer", "The radio is somewhere else: a Raspberry Pi running rustsdr-node next to your antenna (Pis on this network appear under the radios by themselves), any computer sharing a radio with rtl_tcp, rsp_tcp or SDR++ Server, or a KiwiSDR.", |ui| {
                                 self.node_row(ui, "Raspberry Pi:");
-                                if self.rtltcp_row(ui, "rtl_tcp server:") {
+                                if self.rtltcp_row(ui, "Network radio:") {
                                     action = Some(Err(3));
                                 }
                                 if self.rawiq_row(ui, "Raw IQ stream:") {
@@ -4288,7 +4334,12 @@ impl eframe::App for App {
 /// A source whose rate and frequency come with it (a recording, the demo, a raw IQ stream): nothing
 /// to remember or restore for its kind.
 fn is_stream(driver: &str) -> bool {
-    matches!(driver, "file" | sdr_dev_demo::DRIVER) || sdr_dev_rawiq::DRIVERS.contains(&driver)
+    matches!(driver, "file" | sdr_dev_demo::DRIVER) || sdr_dev_rawiq::DRIVERS.contains(&driver) || sdr_dev_remote::DRIVERS.iter().any(|(d, _)| *d == driver)
+}
+
+/// The driver for an address typed in the network row: by its scheme, rtl_tcp without one.
+fn net_driver(id: &str) -> &'static str {
+    ["rsptcp", "kiwi", "sdrpp"].into_iter().find(|d| id.starts_with(&format!("{d}://"))).unwrap_or("rtltcp")
 }
 
 fn driver_icon(driver: &str) -> &'static str {

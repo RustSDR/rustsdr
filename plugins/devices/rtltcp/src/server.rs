@@ -169,3 +169,104 @@ fn apply(dev: &mut dyn Device, cmd: u8, arg: u32) -> Result<(), String> {
     s[key] = v;
     dev.set_settings(s).map_err(|e| e.to_string())
 }
+
+/// Serves IQ handed to it block by block (one receiver's own IQ) to rtl_tcp clients, as u8
+/// samples at the sender's rate. A client's commands are read and ignored: the receiver sets the
+/// frequency and rate, so the client must be set to the same rate. Several clients may listen.
+/// Never blocks the sender: blocks a slow network cannot take are dropped.
+pub struct IqServer {
+    tx: mpsc::SyncSender<Vec<Complex32>>,
+    addr: SocketAddr,
+}
+
+impl IqServer {
+    pub fn bind(listen: SocketAddr) -> Result<Self, String> {
+        let listener = TcpListener::bind(listen).map_err(|e| format!("cannot listen on {listen}: {e}"))?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let (tx, rx) = mpsc::sync_channel::<Vec<Complex32>>(64);
+        std::thread::Builder::new()
+            .name("rtl_tcp IQ out".into())
+            .spawn(move || {
+                let mut clients: Vec<TcpStream> = Vec::new();
+                let mut bytes = Vec::new();
+                // Ends when the server is dropped (the sender goes away).
+                loop {
+                    let block = match rx.recv_timeout(Duration::from_millis(100)) {
+                        Ok(b) => Some(b),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    while let Ok((s, peer)) = listener.accept() {
+                        let ok = s.set_nonblocking(false).is_ok()
+                            && s.set_write_timeout(Some(Duration::from_secs(2))).is_ok()
+                            && (&s).write_all(&proto::header(0, 0)).is_ok();
+                        // Commands are drained so the client never stalls on a full socket.
+                        if ok && let Ok(mut r) = s.try_clone() {
+                            std::thread::spawn(move || while r.read(&mut [0; 64]).is_ok_and(|n| n > 0) {});
+                            eprintln!("IQ client {peer} connected");
+                            clients.push(s);
+                        }
+                    }
+                    if let Some(b) = block {
+                        bytes.clear();
+                        sdr_core::iq::encode(sdr_core::iq::IqFormat::Cu8, &b, &mut bytes);
+                        clients.retain(|mut c| {
+                            let ok = c.write_all(&bytes).is_ok();
+                            if !ok {
+                                // Also ends its command reader.
+                                let _ = c.shutdown(Shutdown::Both);
+                            }
+                            ok
+                        });
+                    }
+                }
+                for c in clients {
+                    let _ = c.shutdown(Shutdown::Both);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self { tx, addr })
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub fn send(&self, block: &[Complex32]) {
+        let _ = self.tx.try_send(block.to_vec());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RtlTcpPlugin, address};
+    use sdr_core::DeviceInfo;
+    use sdr_plugin_api::DevicePlugin;
+
+    #[test]
+    fn serves_one_receivers_iq_to_an_rtl_tcp_client() {
+        let srv = IqServer::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let id = format!("rtltcp://{}", srv.addr());
+        assert_eq!(address(&id), srv.addr().to_string());
+        let mut dev = RtlTcpPlugin.open(&DeviceInfo { driver: "rtltcp".into(), id, label: String::new() }).unwrap();
+        // The client is taken on the server's next turn; blocks sent before it are not its.
+        let block = [Complex32::new(1.0, -1.0), Complex32::new(0.0, 0.5)];
+        let mut got = [Complex32::default(); 2];
+        let t0 = std::time::Instant::now();
+        loop {
+            srv.send(&block);
+            std::thread::sleep(Duration::from_millis(150));
+            if dev.read(&mut got).is_ok() {
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(5), "no IQ reached the client");
+        }
+        assert!((got[0] - block[0]).norm() < 0.01 && (got[1] - block[1]).norm() < 0.01, "{got:?}");
+        assert_eq!(dev.settings()["tuner"], "Unknown");
+        drop(srv);
+        let mut rest = [Complex32::default(); 4096];
+        assert!(dev.read(&mut rest).is_err(), "the server went away");
+    }
+}

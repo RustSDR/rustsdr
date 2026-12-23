@@ -5327,6 +5327,7 @@ dependencies = [
  "sdr-dev-msi2500",
  "sdr-dev-node",
  "sdr-dev-rawiq",
+ "sdr-dev-remote",
  "sdr-dev-rtlsdr",
  "sdr-dev-rtltcp",
  "sdr-dev-soapy",
@@ -5978,6 +5979,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-dev-remote"
+version = "0.1.0"
+dependencies = [
+ "sdr-core",
+ "sdr-plugin-api",
+ "tungstenite",
+]
+
+[[package]]
 name = "sdr-dev-rtlsdr"
 version = "0.1.0"
 dependencies = [
@@ -6244,6 +6254,7 @@ dependencies = [
  "sdr-dev-msi2500",
  "sdr-dev-node",
  "sdr-dev-rawiq",
+ "sdr-dev-remote",
  "sdr-dev-rtlsdr",
  "sdr-dev-rtltcp",
  "sdr-dev-soapy",

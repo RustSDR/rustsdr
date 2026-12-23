@@ -66,6 +66,15 @@ IQ datagrams on that address only (127.0.0.1 accepts them from this computer onl
 `soundiq://NAME` takes a sound input as IQ, left = I and right = Q (no name: the default input).
 Add `?fmt=cu8|cs8|cs16|cf32` (default cu8), `&rate=` the stream's sample rate (needed for TCP and
 UDP) and `&freq=` its centre frequency, e.g. `iqtcp://192.168.1.5:5000?fmt=cs16&rate=2048000&freq=100e6`.
+`loopback://NAME` opens a receiver's IQ that this window sends as a loopback (📡 Radio › *Selected
+receiver's IQ to › Loopback*), to run more decoders on just that receiver in a tab of its own.
+
+Radios other computers share (desktop; start page › *Or a radio on the network*, or `--device`):
+`host:port` is an rtl_tcp server; `rsptcp://host:port` an SDRplay RSP shared with `rsp_tcp -E`
+(its extended mode: 16-bit samples, the RSP's own AGC and bias tee); `kiwi://host[:port]` one
+channel of a KiwiSDR (port 8073) as about 12 kHz of IQ, tunable up to 30 MHz (public Kiwis need no
+password; please keep sessions short, a Kiwi has few channels); `sdrpp://host[:port]` an SDR++
+started with `--server` (port 5259), whose radio, rate and gain are set on that computer.
 
 Radio not listed or not working? `rustsdr diagnose --out radio-report.md`, or *Radio not listed or not working? Diagnose…*
 on the start page, makes a Markdown report (USB descriptors, and for RTL2832U sticks the chips on the tuner's I2C bus;
@@ -145,7 +154,12 @@ round; *Remove DC* (`dc_block`) takes out the spike at the centre; *IQ balance* 
 learns the gain and phase mismatch between I and Q and removes the mirror image strong signals
 leave on the other side of the centre. *Decimation* (`decimation=2…64`) narrows the view by that
 factor at the same radio rate. *Fine correction* (`fine_ppm`) is a fractional clock correction in
-ppm on top of the radio's own, for any radio; it corrects the tuning, not the sample rate.
+ppm on top of the radio's own, for any radio; it corrects the tuning and the sample rate (the
+rate shown is the real one, a few hertz off the round number). *Offset tuning* (`offset_hz`)
+tunes the radio that far above the centre and shifts the samples back, so the radio's own spike
+moves away from a signal you watch at the centre; up to a quarter of the radio's rate.
+*Filter* (`bandwidth_hz`, RTL-SDR and HackRF) sets the radio's own filter before its converter;
+automatic follows the sample rate.
 
 ### Presets
 
@@ -170,12 +184,15 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   sound file per receiver, leaving out silence or squelched stretches, 6 dB of headroom and a daily
   recording time; the button shows the level while it records. *Play a sound file…* plays a WAV
   through the speakers.
-  On the desktop, *This receiver's IQ (SigMF)* records only the selected receiver's band, at its own
-  rate and centred on it, as `.sigmf-meta` and `.sigmf-data` (32-bit float); moving the receiver
-  or retuning ends it.
+  *This receiver's IQ (SigMF)* records only the selected receiver's band, at its own
+  rate and centred on it, as `.sigmf-meta` and `.sigmf-data` (32-bit float; the browser downloads
+  both when it stops); moving the receiver or retuning ends it.
 - **IQ over UDP** (📡 Radio, desktop): sends the radio's raw IQ (cu8, cs16 or cf32, I first) as
   datagrams of up to 1400 bytes to the address typed, 127.0.0.1:7356 unless you type another,
   while the radio keeps running here.
+- **Selected receiver's IQ** (📡 Radio, desktop): sends one receiver's own band, at its rate, to
+  rtl_tcp programs on a port (they must be set to that rate; their commands are ignored), or as a
+  loopback another tab opens (`loopback://NAME`). Not while that receiver is being recorded.
 - **💬 Transcript:** local speech-to-text per receiver (Whisper), with search, saved days and export
   to `.csv` or `.txt`. In the CSV, a cell that starts with `=`, `+`, `-` or `@` is neutralised so a
   spreadsheet does not run it. Cleaning up old transcripts only deletes day folders that hold a

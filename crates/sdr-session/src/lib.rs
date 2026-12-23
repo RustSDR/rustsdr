@@ -225,7 +225,7 @@ impl Session {
         let block = &self.iq[..n];
         // Recordings and the demo radio make their samples on demand: nothing to lose. A stream
         // (network, sound card) runs at its sender's pace, which no setting here can change.
-        if !matches!(dev.info().driver.as_str(), "file" | "demo" | "iqtcp" | "iqudp" | "soundiq")
+        if !matches!(dev.info().driver.as_str(), "file" | "demo" | "iqtcp" | "iqudp" | "soundiq" | "loopback" | "kiwi" | "sdrpp")
             && let Some(share) = self.pace.count(web_time::Instant::now(), dev.sample_rate(), dev.frequency(), n)
             && let Some(warning) = self.pace.judge(share, dev.sample_rate())
         {

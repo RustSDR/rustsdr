@@ -24,13 +24,15 @@ pub struct Settings {
     pub amp: bool,
     /// 3.3 V on the antenna port.
     pub bias_tee: bool,
+    /// Baseband (anti-alias) filter, Hz; `None` = 75 % of the sample rate.
+    pub bandwidth_hz: Option<f64>,
     /// Read-only: board and firmware.
     pub tuner: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { lna_db: 16, vga_db: 20, amp: false, bias_tee: false, tuner: String::new() }
+        Self { lna_db: 16, vga_db: 20, amp: false, bias_tee: false, bandwidth_hz: None, tuner: String::new() }
     }
 }
 
@@ -62,6 +64,9 @@ fn check(new: &Settings) -> Result<()> {
     if new.lna_db > 40 || new.vga_db > 62 {
         return Err(Error::InvalidArgument("LNA gain is 0–40 dB and baseband gain 0–62 dB".into()));
     }
+    if new.bandwidth_hz.is_some_and(|b| !(1.75e6..=28e6).contains(&b)) {
+        return Err(Error::InvalidArgument("the HackRF's baseband filter is 1.75–28 MHz".into()));
+    }
     Ok(())
 }
 
@@ -78,6 +83,9 @@ async fn apply<U: sdr_usb::Control>(d: &mut hackrf::HackRf<U>, old: &Settings, n
     }
     if new.bias_tee != old.bias_tee {
         d.set_antenna_power(new.bias_tee).await?;
+    }
+    if new.bandwidth_hz != old.bandwidth_hz {
+        d.set_bandwidth(new.bandwidth_hz).await?;
     }
     Ok(())
 }

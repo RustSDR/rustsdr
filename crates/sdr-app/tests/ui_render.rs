@@ -2784,6 +2784,19 @@ fn iq_over_udp_and_input_corrections() {
     h.get_by_label("Stop").click();
     run_for(&mut h, 100);
     assert!(h.query_by_label("Send").is_some());
+    assert!(h.query_by_label("Offset tuning").is_some(), "no offset tuning");
+    // The selected receiver's own IQ as a loopback, which a raw IQ source opens.
+    h.get_by_label("Loopback").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("goes to loopback://rx").is_some()), "no loopback");
+    run_for(&mut h, 300);
+    let info = sdr_core::DeviceInfo { driver: "loopback".into(), id: "loopback://rx".into(), label: String::new() };
+    let mut lb = sdr_plugin_api::DevicePlugin::open(&sdr_dev_rawiq::RawIq("loopback"), &info).expect("the loopback opens");
+    assert!(lb.sample_rate() < 2_048_000.0, "a receiver's rate: {}", lb.sample_rate());
+    let n = (0..50).map(|_| { h.step(); lb.read(&mut buf).unwrap() }).find(|&n| n > 0).expect("no receiver IQ arrived");
+    assert!(n > 0);
+    h.get_by_label("Stop").click();
+    run_for(&mut h, 100);
+    assert!(h.query_by_label("Loopback").is_some());
 }
 
 /// ⏺ Record in the other formats: raw radio as SigMF (data and metadata) and as `.sdriq` (which the

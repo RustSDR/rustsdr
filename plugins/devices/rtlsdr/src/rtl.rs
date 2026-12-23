@@ -348,19 +348,7 @@ impl<U: Usb> Rtl<U> {
     pub async fn set_sample_rate(&mut self, rate: f64) -> Result<f64> {
         self.rate = actual_rate(rate)?;
         let (ratio, _) = calc::resampler_ratio(rate, XTAL);
-        if self.tuner_ready && self.direct_sampling == 0 && self.is_r82() {
-            self.repeater(true).await?;
-            self.r82_set_bandwidth(self.bandwidth.unwrap_or(self.rate))
-                .await?;
-            self.repeater(false).await?;
-        }
-        if self.tuner_ready && self.direct_sampling == 0 && self.tuner == Tuner::E4000 {
-            // librtlsdr `e4000_set_bw`: all three IF filters to the rate.
-            let bw = self.bandwidth.unwrap_or(self.rate) as u32;
-            self.repeater(true).await?;
-            self.e4k_masks(&e4k::filters(bw, bw, bw)).await?;
-            self.repeater(false).await?;
-        }
+        self.set_bandwidth(self.bandwidth).await?;
         self.demod_write(1, 0x9f, &((ratio >> 16) as u16).to_be_bytes())
             .await?;
         self.demod_write(1, 0xa1, &((ratio & 0xFFFF) as u16).to_be_bytes())
@@ -979,6 +967,26 @@ impl<U: Usb> Rtl<U> {
         self.repeater(true).await?;
         self.r82_mask(0x12, if on { 0 } else { 0x10 }, 0x10).await?;
         self.repeater(false).await
+    }
+
+    /// The tuner's IF filter, Hz (R820T/R828D and E4000); `None` follows the sample rate.
+    pub async fn set_bandwidth(&mut self, bw: Option<f64>) -> Result<()> {
+        self.bandwidth = bw;
+        if !self.tuner_ready || self.direct_sampling != 0 {
+            return Ok(());
+        }
+        let b = bw.unwrap_or(self.rate);
+        if self.is_r82() {
+            self.repeater(true).await?;
+            self.r82_set_bandwidth(b).await?;
+            self.repeater(false).await?;
+        } else if self.tuner == Tuner::E4000 {
+            // librtlsdr `e4000_set_bw`: all three IF filters to the bandwidth.
+            self.repeater(true).await?;
+            self.e4k_masks(&e4k::filters(b as u32, b as u32, b as u32)).await?;
+            self.repeater(false).await?;
+        }
+        Ok(())
     }
 
     /// §10.3: bias tee on GPIO 0.

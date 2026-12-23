@@ -207,12 +207,17 @@ pub fn create_sigmf(base: &std::path::Path) -> std::io::Result<(std::path::PathB
 /// Writes the `.sigmf-meta` next to the `.sigmf-data` at `data`: cf32_le at `rate`, centred on `freq`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_sigmf_meta(data: &std::path::Path, rate: f64, freq: f64, description: &str) -> std::io::Result<()> {
+    std::fs::write(data.with_extension("sigmf-meta"), sigmf_meta_bytes(rate, freq, description))
+}
+
+/// The `.sigmf-meta` of a cf32_le recording at `rate`, centred on `freq` (the browser downloads it).
+pub fn sigmf_meta_bytes(rate: f64, freq: f64, description: &str) -> Vec<u8> {
     let meta = serde_json::json!({
         "global": { "core:datatype": "cf32_le", "core:sample_rate": rate, "core:version": "1.0.0", "core:description": description, "core:recorder": "RustSDR" },
         "captures": [{ "core:sample_start": 0, "core:frequency": freq }],
         "annotations": [],
     });
-    std::fs::write(data.with_extension("sigmf-meta"), serde_json::to_vec_pretty(&meta)?)
+    serde_json::to_vec_pretty(&meta).unwrap_or_default()
 }
 
 /// Bytes before the samples of an `.sdriq` file.

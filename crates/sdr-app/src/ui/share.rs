@@ -1,12 +1,13 @@
 //! Share this radio: lends the open radio to an rtl_tcp server (the one `rustsdr rtl-tcp` runs), so
 //! SDR++, gqrx, SDR# or another RustSDR on the network can use it. The view here pauses meanwhile.
-//! Or sends its IQ over UDP while it keeps running here.
+//! Or sends its IQ over UDP while it keeps running here. Or sends one receiver's own IQ to rtl_tcp
+//! clients, or as a loopback another source in this window opens (`loopback://NAME`).
 
 use crate::app::App;
 use crate::ui::theme;
 use egui::RichText;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 
 /// rtl_tcp's usual port.
@@ -17,6 +18,15 @@ pub(crate) struct Share {
     stop: Arc<AtomicBool>,
     /// Why it stopped, once it has (`None`: stopped by the user).
     done: Receiver<Option<String>>,
+}
+
+/// One receiver's own IQ going out while it runs.
+pub(crate) struct ChanOut {
+    id: u32,
+    /// Where: "rtl_tcp port 1235" or "loopback://rx".
+    what: String,
+    /// The receiver's rate (f64 bits) once a block went, to tell the client.
+    rate: Arc<AtomicU64>,
 }
 
 /// This computer's address on the local network, for the text the user passes on (no packet is sent:
@@ -118,6 +128,87 @@ impl App {
                 if ui.button("Send").on_hover_text(tip).clicked() {
                     let to = self.iq_out.0.clone();
                     self.start_udp_out(&to, self.iq_out.1);
+                }
+            }
+        });
+    }
+
+    /// Tests: sends receiver `id`'s own IQ to rtl_tcp clients on port `Ok(port)` of every
+    /// interface, or as the loopback `Err(name)`, as the row's buttons do.
+    pub fn start_chan_out(&mut self, id: u32, to: Result<u16, String>) {
+        if self.rig.rec.records_channel(id) {
+            return self.toast("This receiver's IQ is being recorded; stop the recording first", true);
+        }
+        self.stop_chan_out();
+        let rate = Arc::new(AtomicU64::new(0));
+        let r = rate.clone();
+        let (what, tap): (String, sdr_session::IqTap) = match to {
+            Ok(port) => match sdr_dev_rtltcp::server::IqServer::bind(([0, 0, 0, 0], port).into()) {
+                Ok(srv) => (format!("rtl_tcp port {port}"), Box::new(move |_, hz, b: &[sdr_core::Complex32]| {
+                    r.store(hz.to_bits(), Ordering::Relaxed);
+                    srv.send(b);
+                })),
+                Err(e) => return self.error(format!("Receiver IQ: {e}")),
+            },
+            Err(name) => match sdr_dev_rawiq::LoopbackOut::new(&name) {
+                Ok(out) => (format!("loopback://{}", name.trim()), Box::new(move |f, hz, b: &[sdr_core::Complex32]| {
+                    r.store(hz.to_bits(), Ordering::Relaxed);
+                    out.send(f, hz, b);
+                })),
+                Err(e) => return self.error(format!("Receiver IQ: {e}")),
+            },
+        };
+        self.rig.engine.set_channel_iq_tap(id, Some(tap));
+        self.rig.chan_out = Some(ChanOut { id, what, rate });
+    }
+
+    /// Tests: stops the receiver's IQ out.
+    pub fn stop_chan_out(&mut self) {
+        if let Some(c) = self.rig.chan_out.take() {
+            self.rig.engine.set_channel_iq_tap(c.id, None);
+        }
+    }
+
+    /// Whether receiver `id`'s IQ goes out (it cannot be recorded meanwhile).
+    pub(crate) fn chan_out_on(&self, id: u32) -> bool {
+        self.rig.chan_out.as_ref().is_some_and(|c| c.id == id)
+    }
+
+    pub(crate) fn chan_out_row(&mut self, ui: &mut egui::Ui) {
+        // The output went with its receiver.
+        if self.rig.chan_out.as_ref().is_some_and(|c| !self.rig.channels.iter().any(|ch| ch.id == c.id)) {
+            self.rig.chan_out = None;
+        }
+        ui.horizontal_wrapped(|ui| match &self.rig.chan_out {
+            Some(c) => {
+                let rate = f64::from_bits(c.rate.load(Ordering::Relaxed));
+                let at = if rate > 0.0 { format!(" ({rate:.0} samples/s)") } else { String::new() };
+                ui.label(RichText::new(format!("Receiver {}'s IQ{at} goes to {}", c.id, c.what)).color(theme::WARN))
+                    .on_hover_text("An rtl_tcp program must be set to this sample rate: the receiver sets the rate and frequency, and the program's own commands are ignored.");
+                if ui.button("Stop").on_hover_text("Stop sending this receiver's IQ").clicked() {
+                    self.stop_chan_out();
+                }
+            }
+            None => {
+                let id = self.rig.selected.filter(|id| self.rig.channels.iter().any(|c| c.id == *id));
+                let tip = "Sends only the selected receiver's own band, at its own rate and centred on it, while you keep listening here.";
+                ui.label("Selected receiver's IQ to").on_hover_text(tip);
+                ui.add(egui::DragValue::new(&mut self.chan_out_to.0).range(1024..=65535).prefix("port ")).on_hover_text("The port rtl_tcp programs connect to");
+                let rtl = ui
+                    .add_enabled(id.is_some(), egui::Button::new("rtl_tcp"))
+                    .on_hover_text("Serve it as rtl_tcp on this port (SDR++, gqrx, GNU Radio). Several programs may listen; there is no password, so anyone who can reach this computer can.")
+                    .on_disabled_hover_text("Select a receiver first");
+                ui.add(egui::TextEdit::singleline(&mut self.chan_out_to.1).desired_width(60.0)).on_hover_text("The loopback's name");
+                let lb = ui
+                    .add_enabled(id.is_some(), egui::Button::new("Loopback"))
+                    .on_hover_text("Send it inside this window: add a source and open loopback://NAME as a raw IQ stream, to run other decoders on just this receiver.")
+                    .on_disabled_hover_text("Select a receiver first");
+                if let Some(id) = id {
+                    if rtl.clicked() {
+                        self.start_chan_out(id, Ok(self.chan_out_to.0));
+                    } else if lb.clicked() {
+                        self.start_chan_out(id, Err(self.chan_out_to.1.clone()));
+                    }
                 }
             }
         });

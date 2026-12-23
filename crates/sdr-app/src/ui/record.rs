@@ -4,8 +4,8 @@
 //! or one file per receiver, leaving out silence or squelched stretches if asked. Files go to
 //! ~/RustSDR/Recordings or a folder chosen in Settings › Sound; in the browser each file is kept
 //! in memory and downloaded when the recording stops. Recordings can also start and stop on a
-//! daily schedule. A sound WAV can be played back through the speakers. On the desktop one
-//! receiver's own IQ can also be recorded, as SigMF.
+//! daily schedule. A sound WAV can be played back through the speakers. One receiver's own IQ can
+//! also be recorded, as SigMF.
 
 use super::theme;
 use crate::app::{App, fmt_hz};
@@ -59,8 +59,7 @@ impl std::io::Seek for Mem {
 pub(crate) enum Kind {
     Iq,
     Sound,
-    /// One receiver's IQ, after its mixing and decimation, as SigMF (desktop).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// One receiver's IQ, after its mixing and decimation, as SigMF.
     Channel(u32),
 }
 
@@ -118,6 +117,8 @@ struct Shared {
     peak: AtomicU32,
     /// Why it stopped by itself: retuned, write error, size limit.
     halted: Mutex<Option<String>>,
+    /// A receiver's recording: its frequency and rate, once the first block came.
+    at: Mutex<Option<(f64, f64)>>,
 }
 
 enum Sink {
@@ -176,6 +177,12 @@ impl Recorder {
 
     pub(crate) fn is_recording(&self) -> bool {
         self.now.is_some()
+    }
+
+    /// Whether receiver `id`'s own IQ is being recorded.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn records_channel(&self, id: u32) -> bool {
+        self.now.as_ref().is_some_and(|r| r.kind == Kind::Channel(id))
     }
 }
 
@@ -447,39 +454,58 @@ impl App {
     }
 
     /// Records the selected receiver's own IQ (at its rate, centred on it) as SigMF.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn start_channel_recording(&mut self) {
-        let Some(dir) = self.recordings_dir() else {
-            return self.toast("No home folder to save recordings in", true);
-        };
         let Some(id) = self.rig.selected.filter(|id| self.rig.channels.iter().any(|c| c.id == *id)) else {
             return self.toast("Select a receiver to record first", true);
         };
-        let base = dir.join(format!("rustsdr_rx{id}_{}", crate::ui::decoders::unix_now() as u64));
-        let (path, file) = match std::fs::create_dir_all(&dir).and_then(|_| sdr_dev_file::create_sigmf(&base)) {
-            Ok(m) => m,
-            Err(e) => return self.toast(format!("Could not start recording: {}: {e}", base.display()), true),
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.chan_out_on(id) {
+            return self.toast("This receiver's IQ is being sent out; stop that first", true);
+        }
+        let name = format!("rustsdr_rx{id}_{}", crate::ui::decoders::unix_now() as u64);
+        #[cfg(not(target_arch = "wasm32"))]
+        let file = {
+            let Some(dir) = self.recordings_dir() else {
+                return self.toast("No home folder to save recordings in", true);
+            };
+            let base = dir.join(&name);
+            let (path, file) = match std::fs::create_dir_all(&dir).and_then(|_| sdr_dev_file::create_sigmf(&base)) {
+                Ok(m) => m,
+                Err(e) => return self.toast(format!("Could not start recording: {}: {e}", base.display()), true),
+            };
+            RecFile { id: Some(id), path, sink: Some(Sink::Raw(file)) }
         };
-        let files = Arc::new(Mutex::new(vec![RecFile { id: Some(id), path: path.clone(), sink: Some(Sink::Raw(file)) }]));
+        // The browser keeps the samples in memory; the metadata is made when it stops.
+        #[cfg(target_arch = "wasm32")]
+        let file = {
+            let mem = Mem::default();
+            RecFile { id: Some(id), path: PathBuf::from(format!("{name}.sigmf-data")), sink: Some(Sink::Raw(mem.clone())), mem }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let data = file.path.clone();
+        let files = Arc::new(Mutex::new(vec![file]));
         let shared = Arc::new(Shared::default());
-        let (fs, sh, data) = (files.clone(), shared.clone(), path);
-        // The receiver's rate is known once its first block arrives: the metadata is written then.
-        let mut at: Option<(f64, f64)> = None;
+        let (fs, sh) = (files.clone(), shared.clone());
+        // The receiver's rate is known once its first block arrives: the desktop writes the metadata then.
         let mut buf = Vec::new();
         self.rig.engine.set_channel_iq_tap(id, Some(Box::new(move |f, r, block: &[Complex32]| {
             let mut g = fs.lock().unwrap();
             let Some(f0) = g.first_mut() else { return };
             let Some(Sink::Raw(w)) = f0.sink.as_mut() else { return };
-            let why = match at {
+            let was = sh.at.lock().unwrap().replace((f, r));
+            let why = match was {
+                #[cfg(not(target_arch = "wasm32"))]
                 None => sdr_dev_file::write_sigmf_meta(&data, r, f, &format!("RustSDR receiver {id}")).err().map(|e| format!("could not write the metadata ({e})")),
                 Some(was) if was != (f, r) => Some("the receiver moved or the radio was retuned (a recording keeps one frequency)".into()),
-                Some(_) => None,
+                _ => None,
             };
-            at = Some((f, r));
             let why = why.or_else(|| {
                 buf.clear();
                 sdr_core::iq::encode(sdr_core::iq::IqFormat::Cf32, block, &mut buf);
-                sh.bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                let total = sh.bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                if cfg!(target_arch = "wasm32") && total > MAX_BYTES.0 {
+                    return Some(format!("it reached the {}", MAX_BYTES.1));
+                }
                 w.write_all(&buf).err().map(|e| format!("could not write the file ({e}); is the disk full?"))
             });
             if why.is_some() {
@@ -487,7 +513,15 @@ impl App {
                 f0.sink = None;
             }
         })));
-        self.rig.rec.now = Some(Recording { kind: Kind::Channel(id), started: self.now, files, shared, scheduled: false });
+        self.rig.rec.now = Some(Recording {
+            kind: Kind::Channel(id),
+            started: self.now,
+            files,
+            shared,
+            scheduled: false,
+            #[cfg(target_arch = "wasm32")]
+            meta: None,
+        });
     }
 
     pub(crate) fn stop_recording(&mut self, why: Option<String>) {
@@ -519,6 +553,12 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         if let Some((name, m)) = &r.meta {
             self.save_as(name, m);
+        }
+        // A receiver's recording: its metadata, now that its rate is known.
+        #[cfg(target_arch = "wasm32")]
+        if let (Kind::Channel(id), Some((f, rate)), Some(data)) = (r.kind, *r.shared.at.lock().unwrap(), names.first()) {
+            let meta = sdr_dev_file::sigmf_meta_bytes(rate, f, &format!("RustSDR receiver {id}"));
+            self.save_as(&data.replace(".sigmf-data", ".sigmf-meta"), &meta);
         }
         // The browser's download already says where each file went.
         let file = names.join(", ");
@@ -642,7 +682,6 @@ impl App {
                 self.choose_file("a sound recording", &["wav"], |app, name, bytes| app.play_sound(name, bytes));
                 ui.close();
             }
-            #[cfg(not(target_arch = "wasm32"))]
             if ui
                 .add_enabled(self.selected_channel().is_some(), egui::Button::new("📡  This receiver's IQ (SigMF)"))
                 .on_hover_text("Saves only the selected receiver's own band, at its own sample rate and centred on it, as a SigMF recording (.sigmf-meta and .sigmf-data) that RustSDR, SDR++, inspectrum and GNU Radio open. Much smaller than the whole view. Moving the receiver or retuning ends it.")
