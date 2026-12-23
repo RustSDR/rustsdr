@@ -236,6 +236,11 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   inside the bands your licence allows (`config/transmit-bands.json`, built in). A message goes out
   only when you click *Send*; Enter does not send. With VOX you first tick, once per session, that
   your rig's dial is on the frequency shown. See [TRANSMISSION.md](TRANSMISSION.md).
+- **Spot reporting (PSK Reporter, WSPRnet):** Settings › Network › *Report what you hear* (off
+  by default, desktop) uploads the stations your FT8, FT4 and JS8 decoders hear to PSK Reporter
+  (one UDP report every five minutes, each callsign once an hour) and your WSPR decodes to
+  WSPRnet, under the callsign and locator you type there (the same as for Transmit). Nothing is
+  sent by radio.
 - **Home Assistant (MQTT):** Settings › Network › *Send detected devices* (off by default) sends
   the devices the decoders read to your MQTT broker; Home Assistant finds them by itself (MQTT
   discovery), remotes and buttons as device triggers. That includes 433/868 MHz sensors and tyre
@@ -395,6 +400,17 @@ frequency it jumped to, how often and how long it listened; *Lock out* skips one
 *IQ snippets of new signals* keeps 100 ms of IQ from each new signal (the newest 10, in memory), each
 saved as an IQ WAV on request.
 
+### Scans
+
+Every scan that borrows the radio runs on one engine: it sweeps each band, picks the channels
+worth a look, listens on each and lists what it found as it goes, then gives the radio back where
+it was. The FM station list (📻 Listen in broadcast FM, *Scan FM band*) sweeps 87.5–108 MHz and
+lists each station with its RDS name and stereo. The pager, ACARS & VDL2, 433/868 MHz, Z-Wave and
+Wireless M-Bus cards have *Scan bands*: they listen on every band of the card (bands close together
+at once, such as the three European ACARS channels or the VDL2 channels) and list the bands where
+something was decoded; click one to start the decoder there. The DAB, DVB-T, cell and FPV scans and
+the digital-voice survey run on the same engine.
+
 ### Overnight watch
 
 in the 📶 Band monitor, *Watch this range* (or right-click a signal) adds a
@@ -498,6 +514,8 @@ be locked out or tied to a protocol and colour code/NAC/RAN, and a DSD+-style li
 per line, `;` for comments and locked-out lines) can be imported. The list is kept in the settings.
 *Survey* sweeps a band again and again, listens to each carrier for 1.5 s and names its protocol
 from the decoder's syncs and frames; the table exports as CSV and any row goes onto the scan list.
+The repeater list from RadioID.net has *➕ Scan list* too: it puts the repeaters shown (DMR, with
+their colour codes) on the scan list.
 NXDN, M17 and short dPMR bursts are only named once a frame decodes (their syncs are too short to
 trust alone). Same survey from the command line: `rustsdr survey 438M 439M`.
 
@@ -617,7 +635,8 @@ Motorola Capacity Plus and Connect Plus, Hytera XPT, P25 Phase 1 and Phase 2 (wi
 IDEN_UP_TDMA channel plans; a Phase 2 call is followed to its TDMA traffic channel and shown in the
 same call list, labelled Phase 2) and NXDN Type-C. *Follow trunked calls* on the digital-voice card stays on the control channel and
 plays each call: a second receiver opens on the voice channel when it lies inside the radio's
-view, otherwise the radio retunes and comes back after a 2 s hang time. Systems that do not send
+view, otherwise the radio retunes and comes back after a 2 s hang time. Following goes on in a
+radio tab that is not in front. Systems that do not send
 their frequencies (Capacity Plus, Connect Plus, XPT, NXDN) need a channel table (channel number →
 frequency), entered on the card or imported from a DSD+ `.frequencies` file. Position reports sent
 as packet data (Motorola LRRP and ETSI LIP over IP/UDP, Tier III NMEA) show on the map by radio ID, for this
@@ -884,7 +903,7 @@ driver (install it with Zadig). The build sets `--cfg=web_sys_unstable_apis` for
 `RUSTFLAGS` environment variable replaces it, so add the flag there if you set one.
 
 Sweep (Room, Places and Band monitor), Monitor, Satellites (with pass alarms as messages in the page), Schedule,
-Space weather, Decryption keys, the FPV, DAB, DVB-T and cell scans, the digital-voice survey, calibration on FM stations, ⏺ Record and marking a signal in the waterfall work in the browser as on the desktop,
+Space weather, Decryption keys, the FPV, DAB, DVB-T and cell scans, the band scans and FM station list, the digital-voice survey, calibration on FM stations, ⏺ Record and marking a signal in the waterfall work in the browser as on the desktop,
 on the demo radio or a WebUSB radio. A recording is kept in memory (up to 500 MB) and downloaded when it stops.
 Settings, channel lists, keys, places, your satellites.json, orbit data and the JS8 inbox are kept in the browser's
 storage for the site (a few MB in all); saved reports, exports and pictures arrive as downloads, and imports (channel

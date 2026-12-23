@@ -3,6 +3,7 @@
 //! stays while the decoder reports a call. The survey borrows the radio (like the FPV scan), sweeps
 //! a band and names the protocol on each carrier with `sdr_ch_dmr::identify`. Receive only.
 
+use super::scan;
 use super::theme;
 use crate::app::App;
 use eframe::egui::{self, RichText};
@@ -81,7 +82,7 @@ pub(crate) struct DvScan {
     to_mhz: f64,
     pub(crate) found: Vec<Found>,
     note: String,
-    survey: Option<survey::Run>,
+    survey: Option<scan::Run>,
 }
 
 impl Default for DvScan {
@@ -159,18 +160,21 @@ impl App {
             }
         }
         if let Some(run) = &self.rig.dec.dvscan.survey {
-            let msgs: Vec<survey::Msg> = run.rx.try_iter().collect();
+            let msgs: Vec<scan::Msg> = run.rx.try_iter().collect();
             for msg in msgs {
                 let st = &mut self.rig.dec.dvscan;
                 match msg {
-                    survey::Msg::Note(n) => st.note = n,
-                    survey::Msg::Table(t) => {
-                        st.found = t;
+                    scan::Msg::Note(n) => st.note = n,
+                    scan::Msg::Found(p) => {
+                        let s = |k: &str| p[k].as_str().unwrap_or("").to_string();
+                        let (hz, peak) = (p["freq_hz"].as_f64().unwrap_or(0.0), p["power_db"].as_f64().unwrap_or(-200.0) as f32);
+                        sdr_session::survey::merge(&mut st.found, hz, peak, s("what"), s("code"));
+                        st.found.sort_by(|a, b| a.hz.total_cmp(&b.hz));
                         let found = std::mem::take(&mut self.rig.dec.dvscan.found);
                         self.heard_survey(&found);
                         self.rig.dec.dvscan.found = found;
                     }
-                    survey::Msg::Done(err) => {
+                    scan::Msg::Done(err) => {
                         st.survey = None;
                         st.note = err.unwrap_or_else(|| {
                             format!("Survey stopped: {} carrier(s)", st.found.len())
@@ -322,7 +326,7 @@ impl App {
                 let (from, to) = (st.from_mhz * 1e6, st.to_mhz * 1e6);
                 st.found.clear();
                 st.note = "Sweeping…".into();
-                let (run, job) = survey::start(from.min(to), from.max(to), self.ctx.clone());
+                let (run, job) = scan::start(self.ctx.clone(), survey_plan(from.min(to), from.max(to)));
                 st.survey = Some(run);
                 self.rig.engine.run_job(job);
             }
@@ -385,48 +389,22 @@ impl App {
     }
 }
 
-/// The survey as a job the engine steps with the radio (on the desktop's radio thread, or each
-/// frame in the browser): passes again and again until stopped.
-mod survey {
-    use crate::engine::RadioJob;
-    use eframe::egui;
-    use sdr_session::survey::{Found, Pass};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::Receiver;
-
-    pub(super) enum Msg {
-        Note(String),
-        Table(Vec<Found>),
-        /// Finished; why, if it failed.
-        Done(Option<String>),
-    }
-
-    pub(super) struct Run {
-        pub(super) stop: Arc<AtomicBool>,
-        pub(super) rx: Receiver<Msg>,
-    }
-
-    pub(super) fn start(from: f64, to: f64, ctx: egui::Context) -> (Run, Box<dyn RadioJob>) {
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let (mut pass, mut table) = (Pass::new(from, to), Vec::new());
-        let (rx, job) = crate::engine::tool(ctx, |e| Msg::Done(Some(e)), move |dev, budget, send| {
-            if flag.load(Ordering::Relaxed) {
-                return Some(Msg::Done(None));
-            }
-            let identify = &mut |iq: &[_], rate| sdr_ch_dmr::identify(iq, rate).map(|i| (i.protocol.to_string(), i.code()));
-            match pass.poll(dev, &mut table, &flag, budget, &mut |n| send(Msg::Note(n)), identify) {
-                Ok(false) => None,
-                Ok(true) => {
-                    send(Msg::Table(table.clone()));
-                    flag.load(Ordering::Relaxed).then_some(Msg::Done(None))
-                }
-                Err(e) => Some(Msg::Done(Some(e.to_string()))),
-            }
-        });
-        (Run { stop, rx }, job)
-    }
+/// The survey on the shared scan engine: sweeps the band again and again, listens to each narrow
+/// carrier for a moment (beside the centre spike) and names its protocol with `sdr_ch_dmr::identify`.
+fn survey_plan(from: f64, to: f64) -> scan::Plan {
+    use sdr_session::survey;
+    let gate = scan::Gate::Signals(Box::new(|rows, _| {
+        survey::carriers(rows).into_iter().map(|(hz, peak)| (scan::Channel { label: format!("{:.5} MHz", hz / 1e6), fc: hz, bw: 12.5e3 }, peak as f64)).collect()
+    }));
+    // Every carrier is listed, named or not ("no digital sync").
+    let detect = scan::whole(|iq, rate, _| {
+        let (what, code) = sdr_ch_dmr::identify(iq, rate).map(|i| (i.protocol.to_string(), i.code())).unwrap_or_default();
+        Some(serde_json::json!({ "what": what, "code": code }))
+    });
+    let segment = scan::Segment::span(format!("Sweeping {:.3}–{:.3} MHz…", from / 1e6, to / 1e6), from, to);
+    let mut plan = scan::Plan::new(vec![segment], gate, survey::LISTEN_S, detect);
+    (plan.sweep, plan.beside, plan.repeat) = (survey::sweep_config, true, true);
+    plan
 }
 
 /// The flag that stops the survey, while it runs (`ui::radio_use`).

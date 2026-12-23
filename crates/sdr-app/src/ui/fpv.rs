@@ -6,12 +6,14 @@
 use super::theme;
 use crate::app::App;
 use eframe::egui::{self, RichText};
+use super::scan;
 use sdr_core::Command;
-use sdr_session::fpv::Found;
+use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(crate) struct Fpv {
-    pub(crate) found: Vec<Found>,
+    /// One per busy channel (its strongest signal): channel, hz (the channel's), kind, power_db.
+    pub(crate) found: Vec<Value>,
     /// Where the video decoder's Start tunes: a channel clicked in the list (else the band preset).
     pub(crate) tune: Option<f64>,
     /// The video decoder's settings: used at start and sent on change while it runs.
@@ -132,7 +134,7 @@ impl App {
                     let st = &mut self.rig.dec.fpv;
                     st.found.clear();
                     st.note = "Sweeping…".into();
-                    let (run, job) = scan::start(self.ctx.clone());
+                    let (run, job) = scan::start(self.ctx.clone(), fpv_plan());
                     st.scan = Some(run);
                     self.rig.engine.run_job(job);
                 }
@@ -141,14 +143,15 @@ impl App {
         }
         let mut tune = None;
         for f in &self.rig.dec.fpv.found {
+            let (kind, hz) = (f["kind"].as_str().unwrap_or(""), f["hz"].as_f64().unwrap_or(0.0));
             let text = format!(
                 "{:<8} {:<10} {:7.1} MHz  {:6.1} dB",
-                f.kind,
-                f.channel,
-                f.hz / 1e6,
-                f.peak_db
+                kind,
+                f["channel"].as_str().unwrap_or(""),
+                hz / 1e6,
+                f["power_db"].as_f64().unwrap_or(0.0)
             );
-            let colour = if f.kind == "analog" {
+            let colour = if kind == "analog" {
                 theme::GOOD
             } else {
                 theme::TEXT_DIM
@@ -161,7 +164,7 @@ impl App {
                 .on_hover_text("Click to show the video there")
                 .clicked()
             {
-                tune = Some(f.hz);
+                tune = Some(hz);
             }
         }
         if let Some(hz) = tune {
@@ -180,52 +183,42 @@ impl App {
             let st = &mut self.rig.dec.fpv;
             match msg {
                 scan::Msg::Note(n) => st.note = n,
-                scan::Msg::Done(Ok(found)) => {
-                    st.scan = None;
-                    st.note = format!("Scan done: {} busy channel(s)", found.len());
-                    st.found = found;
+                scan::Msg::Found(f) => {
+                    // One line per channel: the strongest signal on it.
+                    let p = |v: &Value| v["power_db"].as_f64().unwrap_or(f64::NEG_INFINITY);
+                    match st.found.iter_mut().find(|o| o["hz"] == f["hz"]) {
+                        Some(o) if p(o) < p(&f) => *o = f,
+                        Some(_) => {}
+                        None => st.found.push(f),
+                    }
+                    st.found.sort_by(|a, b| a["hz"].as_f64().unwrap_or(0.0).total_cmp(&b["hz"].as_f64().unwrap_or(0.0)));
                 }
-                scan::Msg::Done(Err(e)) => {
+                scan::Msg::Done(err) => {
                     st.scan = None;
-                    st.note = e;
+                    st.note = err.unwrap_or_else(|| format!("Scan done: {} busy channel(s)", st.found.len()));
                 }
             }
         }
     }
 }
 
-/// The scan as a job the engine steps with the radio (on the desktop's radio thread, or each
-/// frame in the browser).
-mod scan {
-    use crate::engine::RadioJob;
-    use eframe::egui;
-    use sdr_session::fpv::{Found, Scan};
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::mpsc::Receiver;
-
-    pub(super) enum Msg {
-        Note(String),
-        Done(Result<Vec<Found>, String>),
-    }
-
-    pub(super) struct Run {
-        pub(super) stop: Arc<AtomicBool>,
-        pub(super) rx: Receiver<Msg>,
-    }
-
-    pub(super) fn start(ctx: egui::Context) -> (Run, Box<dyn RadioJob>) {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (flag, mut scan) = (stop.clone(), Scan::default());
-        let (rx, job) = crate::engine::tool(ctx, |e| Msg::Done(Err(e)), move |dev, budget, send| {
-            match scan.poll(dev, &flag, budget, &mut |n| send(Msg::Note(n))) {
-                Ok(None) => None,
-                Ok(Some(found)) => Some(Msg::Done(Ok(found))),
-                Err(e) => Some(Msg::Done(Err(e.to_string()))),
-            }
-        });
-        (Run { stop, rx }, job)
-    }
+/// The FPV scan on the shared engine: sweep each range, look at each signal a megahertz or more
+/// wide near a channel for one snippet, and name it analog or digital.
+fn fpv_plan() -> scan::Plan {
+    use sdr_session::fpv;
+    let segments = fpv::RANGES.iter().map(|&(from, to)| scan::Segment::span(format!("Sweeping {:.2}–{:.2} GHz…", from / 1e9, to / 1e9), from, to)).collect();
+    let gate = scan::Gate::Signals(Box::new(|rows, _| {
+        fpv::signals(rows).into_iter().map(|(channel, _, peak, width, centre)| (scan::Channel { label: channel, fc: centre, bw: width }, peak as f64)).collect()
+    }));
+    let detect = scan::whole(|iq, rate, ch| {
+        let (kind, confidence) = fpv::kind(iq, rate, ch.bw);
+        let (channel, hz) = fpv::nearest(ch.fc)?;
+        Some(json!({ "channel": channel, "hz": hz, "width_hz": ch.bw, "kind": kind, "confidence": confidence }))
+    });
+    // One snippet (~25 ms) per signal.
+    let mut plan = scan::Plan::new(segments, gate, 0.025, detect);
+    plan.sweep = |from, to, _| fpv::sweep_config(from, to);
+    plan
 }
 
 /// Video recording: one PNG per picture, written by a thread so the UI never waits on the disk.

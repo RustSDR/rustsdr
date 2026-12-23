@@ -686,6 +686,8 @@ pub(crate) struct DecoderState {
     pub fpv: super::fpv::Fpv,
     /// Digital voice scan list and survey.
     pub dvscan: super::dvscan::DvScan,
+    /// Band scans of the decoder cards, and the FM station list ("fm").
+    pub scans: BTreeMap<&'static str, super::scan::BandScan>,
     /// Digital voice: speech not played; DMR slot heard (0 = the one with the call, 3 = both).
     pub speech_off: bool,
     pub slot: u8,
@@ -1967,6 +1969,13 @@ impl App {
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 self.dvscan_body(ui, hw);
+            });
+            ui.add_space(6.0);
+        }
+        if super::scan::BAND_SCANS.iter().any(|s| s.0 == d.id) {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.band_scan_card(ui, d.id, hw);
             });
             ui.add_space(6.0);
         }

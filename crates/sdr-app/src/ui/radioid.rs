@@ -271,6 +271,20 @@ impl App {
         let list: Vec<&Repeater> = self.radioid.repeaters.iter().filter(|r| r.country == country && matches(r, &self.radioid.search)).collect();
         let count = if list.len() == all { format!("{all} repeaters") } else { format!("{} of {all} repeaters", list.len()) };
         ui.label(RichText::new(format!("{count}. Click one to listen with the digital voice decoder on its output and colour code.")).small().color(theme::TEXT_DIM));
+        let mut add = None;
+        if ui
+            .button("➕  Scan list")
+            .on_hover_text("Put the repeaters shown on the digital voice scan list (DMR, with their colour codes); Scan on the digital voice card then visits each")
+            .clicked()
+        {
+            let have: Vec<f64> = self.prefs.scan_list.iter().map(|e| e.hz).collect();
+            let new: Vec<_> = list
+                .iter()
+                .filter(|r| !have.contains(&r.freq_hz))
+                .map(|r| super::dvscan::ScanEntry { hz: r.freq_hz, protocol: "dmr".into(), code: Some(r.color_code.into()), name: r.callsign.clone(), locked_out: false })
+                .collect();
+            add = Some(new);
+        }
         let mut pick = None;
         egui::ScrollArea::vertical().id_salt("rptrs").show(ui, |ui| {
             egui::Grid::new("rptrs").striped(true).num_columns(6).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -296,6 +310,10 @@ impl App {
                 }
             });
         });
+        if let Some(new) = add {
+            self.toast(format!("{} repeaters added to the scan list", new.len()), false);
+            self.prefs.scan_list.extend(new);
+        }
         if let Some(p) = pick {
             self.rig.dec.repeater = Some(p);
             self.start_decoder("digital");

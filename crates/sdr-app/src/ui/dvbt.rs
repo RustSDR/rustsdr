@@ -257,10 +257,10 @@ impl App {
             let channels: Vec<scan::Channel> = (first..=last)
                 .filter_map(|ch| ofdm::channel_hz(ch).map(|(fc, bw)| scan::Channel { label: format!("channel {ch}"), fc, bw }))
                 .collect();
-            scan::Segment { note: note.into(), channels }
+            scan::Segment::new(note, channels)
         };
         let plan = vec![band(5, 12, "Sweeping channels 5–12…"), band(21, 48, "Sweeping channels 21–48…")];
-        let detect: scan::Detect = Box::new(|iq, rate, ch| {
+        let detect = scan::whole(|iq, rate, ch| {
             let f = sdr_ch_dvbt::find(iq, rate, ch.bw);
             let mut e = f.event(ch.fc);
             if f.kind == sdr_ch_dvbt::finder::Kind::None {
@@ -269,7 +269,7 @@ impl App {
             Some(e) // list every flat channel, even an empty one
         });
         self.dvbt_rate();
-        let (run, job) = scan::start(self.ctx.clone(), plan, sdr_ch_dvbt::BLOCK_S + 0.02, detect);
+        let (run, job) = scan::start(self.ctx.clone(), scan::Plan::new(plan, scan::Gate::FlatTop, sdr_ch_dvbt::BLOCK_S + 0.02, detect));
         let st = &mut self.rig.dec.dvbt;
         st.found.clear();
         st.note = "Sweeping…".into();

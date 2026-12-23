@@ -4,7 +4,7 @@
 
 use crate::activity::detect;
 use crate::classify::Capture;
-use crate::sweep::{SweepConfig, Sweeper};
+use crate::sweep::{Row, SweepConfig, Sweeper};
 use sdr_core::{Complex32, Device, Result};
 use sdr_dsp::Nco;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,10 +87,8 @@ impl Pass {
                 let sw = match &mut self.sweeper {
                     Some(sw) => sw,
                     None => {
-                        // About 1 kHz bins: carriers 12.5 kHz apart come out apart.
-                        let bins = ((rate / 1e3) as usize).next_power_of_two().clamp(256, 1 << 14);
                         note(format!("Sweeping {:.3}–{:.3} MHz…", self.from / 1e6, self.to / 1e6));
-                        self.sweeper.insert(Sweeper::new(SweepConfig::new(self.from, self.to, bins), rate)?)
+                        self.sweeper.insert(Sweeper::new(sweep_config(self.from, self.to, rate), rate)?)
                     }
                 };
                 let Some(rows) = sw.poll(dev, budget)? else {
@@ -98,14 +96,7 @@ impl Pass {
                     return Ok(false);
                 };
                 self.sweeper = None;
-                // shortcut: the sweep centre is good to about a bin; snapping to 3.125 kHz assumes a channel plan on that raster (all the usual ones).
-                self.todo = Some(
-                    detect(&rows, 10.0, 0.0)
-                        .into_iter()
-                        .filter(|s| (3e3..=25e3).contains(&s.width_hz()))
-                        .map(|s| ((s.center_hz() / 3125.0).round() * 3125.0, s.peak_db))
-                        .collect(),
-                );
+                self.todo = Some(carriers(&rows));
             }
             let todo = self.todo.as_mut().expect("swept above");
             if let Some(c) = &mut self.capture {
@@ -135,7 +126,24 @@ impl Pass {
     }
 }
 
-fn merge(table: &mut Vec<Found>, hz: f64, peak_db: f32, what: String, code: String) {
+/// The narrow carriers (3–25 kHz) of a sweep: (Hz on the 3.125 kHz raster, peak dB).
+pub fn carriers(rows: &[Row]) -> Vec<(f64, f32)> {
+    // shortcut: the sweep centre is good to about a bin; snapping to 3.125 kHz assumes a channel plan on that raster (all the usual ones).
+    detect(rows, 10.0, 0.0)
+        .into_iter()
+        .filter(|s| (3e3..=25e3).contains(&s.width_hz()))
+        .map(|s| ((s.center_hz() / 3125.0).round() * 3125.0, s.peak_db))
+        .collect()
+}
+
+/// The sweep for a pass from `from` to `to`: about 1 kHz bins, so carriers 12.5 kHz apart come out apart.
+pub fn sweep_config(from: f64, to: f64, rate: f64) -> SweepConfig {
+    let bins = ((rate / 1e3) as usize).next_power_of_two().clamp(256, 1 << 14);
+    SweepConfig::new(from, to, bins)
+}
+
+/// Adds what a visit heard to the table: a new row, or one more pass on the row there.
+pub fn merge(table: &mut Vec<Found>, hz: f64, peak_db: f32, what: String, code: String) {
     match table.iter_mut().find(|f| f.hz == hz) {
         Some(f) => {
             f.seen += 1;

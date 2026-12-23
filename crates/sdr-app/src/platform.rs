@@ -89,6 +89,19 @@ pub(crate) fn post_json(url: &str, json: String) {
     });
 }
 
+/// Posts an `application/x-www-form-urlencoded` body to `url` now (blocks the calling thread).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn post_form(url: &str, body: String) -> Result<(), String> {
+    reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("RustSDR")
+        .build()
+        .and_then(|c| c.post(url).header("content-type", "application/x-www-form-urlencoded").body(body).send())
+        .and_then(|r| r.error_for_status())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Saves `bytes` as a file the user picks (desktop: a save dialog; browser: a download named
 /// `name`). `Ok(None)`: the user cancelled. `Ok(Some(where))`: saved, and where.
 pub(crate) fn save_file(name: &str, bytes: &[u8]) -> Result<Option<String>, String> {

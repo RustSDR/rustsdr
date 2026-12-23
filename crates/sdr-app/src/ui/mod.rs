@@ -85,6 +85,8 @@ pub mod schedule;
 pub mod spaceweather;
 pub mod spectrum;
 pub mod spectrum_opts;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod spots;
 pub mod sweep;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod devmon;

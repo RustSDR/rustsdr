@@ -18,6 +18,9 @@ pub(crate) struct NetPrefs {
     pub rigctl_port: u16,
     pub udp: bool,
     pub udp_target: String,
+    /// Upload what the FT8/JS8 decoders hear to PSK Reporter, and WSPR decodes to WSPRnet (`ui::spots`).
+    pub pskreporter: bool,
+    pub wsprnet: bool,
 }
 
 impl Default for NetPrefs {
@@ -27,6 +30,8 @@ impl Default for NetPrefs {
             rigctl_port: 7356,
             udp: false,
             udp_target: "127.0.0.1:7355".into(),
+            pskreporter: false,
+            wsprnet: false,
         }
     }
 }
@@ -226,6 +231,7 @@ impl App {
         if changed {
             self.apply_network();
         }
+        self.spots_settings(ui);
         self.mqtt_settings(ui);
         self.dx_settings(ui);
     }

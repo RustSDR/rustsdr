@@ -92,12 +92,11 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] ISM 868 MHz: the X2D family (Tybox, Calybox, Deltia, TYXIA, X2D alarm/motion/smoke/shutter; identified only: its known layout is a guess with no check, needs a capture), Atlantic/Focus MD-210R (no frame facts), Smanos, Woonveilig, Egardia (no frame facts), WS3900 (no frame facts); heating thermostats (British Gas RC Plus, Drayton Digistat +2RF, Worcester Bosch DT10RF, Hager, Smartwares SH5-TDR-A; no frame facts).
 - [ ] ISM 2.4 GHz: MiLight/LimitlessLED (PL1167 radio), Philips Living Colors gen 1 and Ikea Ansluta (CC2500): not nRF24 framing, so the `nrf24` decoder does not hear them; each needs its own sync word and checked frame facts. An nRF24 channel scan that steps the radio over 2400–2525 MHz (the card lists the channels where frames were heard).
 - [ ] ISM tools: a regression corpus of real captures (needs captures).
-- [ ] Shared Scan engine for the rest: FM/RDS station list; FPV/ATV channel tables (its scan batches results in `Done`, reshape first); digital voice scan list, survey and RadioID repeaters; pager bands; ACARS all European channels at once; ISM/Z-Wave/wM-Bus/LoRa sub-bands and EU868 channels; BLE 37–39 and Zigbee 11–26 (HackRF); HF band hopping for FT8/WSPR/JS8/RTTY/SSTV/NAVTEX/DSC; weather satellites: "next passes" and automatic start.
+- [ ] Shared Scan engine for the rest: LoRa sub-bands and EU868 channels; BLE 37–39 and Zigbee 11–26 (HackRF); HF band hopping for FT8/WSPR/JS8/RTTY/SSTV/NAVTEX/DSC; weather satellites: "next passes" and automatic start.
 
 ## 3. App
 
 - [ ] TEMPEST "Try them all": run the test on each suggested frequency in turn; needs a queue in the emissions test runner that waits for each retune to settle.
-- [ ] Trunk following runs only for the front radio tab.
 - [ ] Conversation hunter: a second radio that listens while the first keeps sweeping (one radio now stops sweeping while it listens); lockouts kept between runs.
 - [ ] Activity monitor: click-to-listen and audio snippets (IQ snippets save as WAV now); a zoomable 1 s timeline; Parquet export.
 - [ ] Passive radar: GMSK demod-and-remodulate for a cleaner GSM reference with two receivers.
@@ -107,7 +106,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Receiver (SDR++): automatic retuning to an RDS alternative frequency when the signal fades (clicking one works).
 - [ ] Window (SDR++, SDRangel): tiled workspaces (needs a docking layout).
 - [ ] Map and space (SDRangel): radio astronomy and noise figure, aircraft/airport databases (downloaded on request), weather and OpenSky. Map overlays: repeaters, EiBi, other web SDRs (OpenWebRX+). Not planned: the 3D globe and imagery. Rotators on a local serial port go through rotctld (no serial-port code).
-- [ ] Skimmers (CW, RTTY); chat and callsign lookup; PSKReporter/WSPRnet upload (OpenWebRX+).
+- [ ] Skimmers (CW, RTTY); chat and callsign lookup (OpenWebRX+).
 - [ ] Transcription: CUDA/Vulkan builds of Whisper.
 - [ ] UX leftovers: drawn icons instead of emoji.
 - [ ] Digital FPV from a ground station (RTP video and MAVLink), only if wanted.

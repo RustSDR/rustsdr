@@ -1,0 +1,367 @@
+//! Reporting what this station hears: FT8, FT4 and JS8 decodes to PSK Reporter (IPFIX over UDP,
+//! format from pskreporter.info/pskdev.html) and WSPR decodes to WSPRnet (one form POST per spot,
+//! the fields WSPR programs send). Off until the user ticks it in Settings › Network, and only with
+//! the callsign and locator they typed. Receive side only: nothing goes out by radio. Desktop only.
+
+use super::decoders::unix_now;
+use super::theme;
+use crate::app::App;
+use eframe::egui::{self, RichText};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::net::UdpSocket;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const PSK_ADDR: &str = "report.pskreporter.info:4739";
+const WSPRNET_URL: &str = "http://wsprnet.org/post/";
+/// PSK Reporter asks for one datagram per five minutes at most, and each callsign once an hour.
+const SEND_EVERY_S: f64 = 300.0;
+const SAME_CALL_S: f64 = 3600.0;
+/// Room left in a datagram for spots (well under a typical 1500-byte MTU).
+const MAX_DATAGRAM: usize = 1200;
+
+/// PSK Reporter's enterprise number 30351 (0x768F) on every field below.
+const ENTERPRISE: [u8; 4] = [0x00, 0x00, 0x76, 0x8F];
+
+/// One heard station for PSK Reporter.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Spot {
+    pub call: String,
+    pub grid: String,
+    pub hz: u32,
+    pub snr: i8,
+    pub mode: String,
+    /// Unix seconds of the period it was heard in.
+    pub time: u32,
+}
+
+fn field(id: u8, len: u16) -> Vec<u8> {
+    let mut v = vec![0x80, id];
+    v.extend(len.to_be_bytes());
+    v.extend(ENTERPRISE);
+    v
+}
+
+fn string(v: &mut Vec<u8>, s: &str) {
+    let b = &s.as_bytes()[..s.len().min(254)];
+    v.push(b.len() as u8);
+    v.extend(b);
+}
+
+/// A set: its id, its length (header included) and the body padded with zeros to 4 bytes.
+fn set(id: [u8; 2], mut body: Vec<u8>) -> Vec<u8> {
+    body.resize(body.len().next_multiple_of(4), 0);
+    let mut v = id.to_vec();
+    v.extend(((body.len() + 4) as u16).to_be_bytes());
+    v.extend(body);
+    v
+}
+
+/// The receiver template (callsign, locator, software) and the sender template (callsign,
+/// frequency, SNR, mode, locator, information source, flowStartSeconds).
+fn templates() -> Vec<u8> {
+    let mut rx = vec![0x99, 0x92, 0x00, 0x03, 0x00, 0x01];
+    for id in [2, 4, 8] {
+        rx.extend(field(id, 0xFFFF));
+    }
+    let mut tx = vec![0x99, 0x93, 0x00, 0x07];
+    for (id, len) in [(1, 0xFFFF), (5, 4), (6, 1), (10, 0xFFFF), (3, 0xFFFF), (11, 1)] {
+        tx.extend(field(id, len));
+    }
+    tx.extend([0x00, 0x96, 0x00, 0x04]);
+    let mut v = set([0x00, 0x03], rx);
+    v.extend(set([0x00, 0x02], tx));
+    v
+}
+
+/// One IPFIX datagram: header, the templates when `with_templates`, the receiver record and the
+/// spots. `seq` counts spots sent before this datagram; `id` is the session's random observation id.
+pub(crate) fn datagram(time: u32, seq: u32, id: u32, me: (&str, &str, &str), spots: &[Spot], with_templates: bool) -> Vec<u8> {
+    let mut body = if with_templates { templates() } else { Vec::new() };
+    let mut rx = Vec::new();
+    for s in [me.0, me.1, me.2] {
+        string(&mut rx, s);
+    }
+    body.extend(set([0x99, 0x92], rx));
+    let mut tx = Vec::new();
+    for s in spots {
+        string(&mut tx, &s.call);
+        tx.extend(s.hz.to_be_bytes());
+        tx.push(s.snr as u8);
+        string(&mut tx, &s.mode);
+        string(&mut tx, &s.grid);
+        tx.push(1); // automatically extracted
+        tx.extend(s.time.to_be_bytes());
+    }
+    if !spots.is_empty() {
+        body.extend(set([0x99, 0x93], tx));
+    }
+    let mut v = vec![0x00, 0x0A];
+    v.extend(((body.len() + 16) as u16).to_be_bytes());
+    v.extend(time.to_be_bytes());
+    v.extend(seq.to_be_bytes());
+    v.extend(id.to_be_bytes());
+    v.extend(body);
+    v
+}
+
+/// Percent-encodes a form value: letters, digits and `-._~` stay.
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+/// The WSPRnet form for one `wspr` event heard with the dial at `dial_hz`; `None` when the event
+/// lacks a call, grid or time.
+pub(crate) fn wspr_form(rcall: &str, rgrid: &str, dial_hz: f64, p: &Value) -> Option<String> {
+    let (call, grid) = (p["call"].as_str()?, p["grid"].as_str()?);
+    let t = chrono::DateTime::from_timestamp(p["time"].as_f64()? as i64, 0)?;
+    let tqrg = (dial_hz + p["freq_hz"].as_f64()?) / 1e6;
+    let fields = [
+        ("function", "wspr".to_string()),
+        ("rcall", rcall.to_string()),
+        ("rgrid", rgrid.to_string()),
+        ("rqrg", format!("{:.6}", dial_hz / 1e6)),
+        ("date", t.format("%y%m%d").to_string()),
+        ("time", t.format("%H%M").to_string()),
+        ("sig", format!("{:.0}", p["snr"].as_f64().unwrap_or(0.0))),
+        ("dt", format!("{:.1}", p["dt_s"].as_f64().unwrap_or(0.0))),
+        ("drift", format!("{:.0}", p["drift"].as_f64().unwrap_or(0.0))),
+        ("tqrg", format!("{tqrg:.6}")),
+        ("tcall", call.to_string()),
+        ("tgrid", grid.to_string()),
+        ("dbm", p["dbm"].as_i64().unwrap_or(0).to_string()),
+        ("version", format!("RustSDR {}", env!("CARGO_PKG_VERSION"))),
+        ("mode", "2".to_string()),
+    ];
+    Some(fields.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect::<Vec<_>>().join("&"))
+}
+
+/// A PSK Reporter spot from an `ft8` or `js8` event heard with the dial at `dial_hz`.
+pub(crate) fn psk_spot(kind: &str, dial_hz: f64, p: &Value) -> Option<Spot> {
+    let (call, snr, time, mode) = match kind {
+        "ft8" => (p["call_de"].as_str()?, p["snr_db"].as_f64()?, p["utc"].as_f64()?, p["mode"].as_str().unwrap_or("FT8").to_string()),
+        "js8" => (p["from"].as_str()?, p["snr"].as_f64()?, p["utc"].as_f64()?, "JS8".to_string()),
+        _ => return None,
+    };
+    // Hashed calls (<…>), CQ targets and empty senders are not stations to report.
+    if call.len() < 3 || !call.chars().all(|c| c.is_ascii_alphanumeric() || c == '/') {
+        return None;
+    }
+    // A Maidenhead locator: two letters A–R, then two digits (a report such as "R-10" is not one).
+    let locator = |g: &&str| {
+        let b = g.as_bytes();
+        b.len() >= 4 && b[..2].iter().all(|c| (b'A'..=b'R').contains(&c.to_ascii_uppercase())) && b[2..4].iter().all(u8::is_ascii_digit)
+    };
+    let grid = p["grid"].as_str().filter(locator).unwrap_or("");
+    Some(Spot {
+        call: call.to_uppercase(),
+        grid: grid.to_string(),
+        hz: (dial_hz + p["freq_hz"].as_f64()?).round() as u32,
+        snr: snr.round().clamp(-128.0, 127.0) as i8,
+        mode,
+        time: time as u32,
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct Spots {
+    queue: Vec<Spot>,
+    /// When each callsign was last reported.
+    last: HashMap<String, f64>,
+    /// Datagrams and spots sent this session, the next send, the last templates, the observation id.
+    datagrams: u32,
+    seq: u32,
+    next: f64,
+    templates_at: f64,
+    id: u32,
+    socket: Option<Arc<UdpSocket>>,
+    /// WSPRnet forms waiting, and whether a thread is posting.
+    forms: Vec<String>,
+    posting: Arc<AtomicBool>,
+    pub(crate) psk_sent: u32,
+    pub(crate) wspr_sent: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl App {
+    /// A decoder event: queued for upload when the user switched it on and typed a call and locator.
+    pub(crate) fn spot_event(&mut self, kind: &str, p: &Value) {
+        let (call, grid) = (self.prefs.tx.call.trim().to_uppercase(), self.prefs.tx.grid.trim().to_string());
+        if call.is_empty() || grid.is_empty() || !matches!(kind, "ft8" | "js8" | "wspr") {
+            return;
+        }
+        let Some(dial) = self.rig.dec.vfo.and_then(|v| self.rig.channels.iter().find(|c| c.id == v)).map(|c| self.rig.center_hz + c.offset_hz) else { return };
+        if kind == "wspr" {
+            if self.prefs.net.wsprnet
+                && let Some(f) = wspr_form(&call, &grid, dial, p)
+            {
+                self.spots.forms.push(f);
+            }
+        } else if self.prefs.net.pskreporter
+            && let Some(s) = psk_spot(kind, dial, p)
+        {
+            let now = unix_now();
+            let st = &mut self.spots;
+            if st.last.get(&s.call).is_none_or(|t| now - t >= SAME_CALL_S) {
+                st.last.insert(s.call.clone(), now);
+                st.queue.push(s);
+            }
+        }
+    }
+
+    /// Every frame: a PSK Reporter datagram every five minutes, WSPRnet forms as they come.
+    pub(crate) fn spots_poll(&mut self) {
+        let now = unix_now();
+        let me = (self.prefs.tx.call.trim().to_uppercase(), self.prefs.tx.grid.trim().to_string());
+        let st = &mut self.spots;
+        if st.next == 0.0 {
+            st.next = now + SEND_EVERY_S;
+            let mut b = [0u8; 4];
+            st.id = getrandom::fill(&mut b).map_or(1, |_| u32::from_be_bytes(b));
+        }
+        if now >= st.next && !st.queue.is_empty() {
+            st.next = now + SEND_EVERY_S;
+            let software = format!("RustSDR {}", env!("CARGO_PKG_VERSION"));
+            // Templates in the first three datagrams, then hourly (UDP may lose them).
+            let with = st.datagrams < 3 || now - st.templates_at >= 3600.0;
+            if with {
+                st.templates_at = now;
+            }
+            let mut spots = std::mem::take(&mut st.queue);
+            // shortcut: spots past one datagram's room wait for the next send; fine at a few dozen calls an hour.
+            let mut n = spots.len();
+            while n > 1 && datagram(0, 0, 0, (&me.0, &me.1, &software), &spots[..n], with).len() > MAX_DATAGRAM {
+                n -= 1;
+            }
+            st.queue = spots.split_off(n);
+            let bytes = datagram(now as u32, st.seq, st.id, (&me.0, &me.1, &software), &spots, with);
+            st.seq += spots.len() as u32;
+            st.datagrams += 1;
+            st.psk_sent += spots.len() as u32;
+            if st.socket.is_none() {
+                // One socket for the session: PSK Reporter wants the same source port every time.
+                st.socket = UdpSocket::bind("0.0.0.0:0").ok().map(Arc::new);
+            }
+            if let Some(sock) = st.socket.clone() {
+                // The name lookup may block: off the UI thread.
+                std::thread::spawn(move || _ = sock.send_to(&bytes, PSK_ADDR));
+            }
+        }
+        if !st.forms.is_empty() && !st.posting.swap(true, Ordering::AcqRel) {
+            let (forms, busy, sent) = (std::mem::take(&mut st.forms), st.posting.clone(), st.wspr_sent.clone());
+            std::thread::spawn(move || {
+                for f in forms {
+                    if crate::platform::post_form(WSPRNET_URL, f).is_ok() {
+                        sent.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                busy.store(false, Ordering::Release);
+            });
+        }
+    }
+
+    /// Settings › Network: the two upload switches.
+    pub(crate) fn spots_settings(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Report what you hear (PSK Reporter, WSPRnet)");
+        ui.label("Uploads the stations your FT8, FT4 and JS8 decoders hear to PSK Reporter, and your WSPR decodes to WSPRnet, under your callsign and locator, as WSJT-X does. Nothing is sent by radio. Off until you tick it.");
+        let p = &mut self.prefs;
+        egui::Grid::new("spot_station").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label("Callsign");
+            ui.add(egui::TextEdit::singleline(&mut p.tx.call).hint_text("OZ1ABC").desired_width(120.0))
+                .on_hover_text("Your callsign (the same as under Transmit); the reports are filed under it");
+            ui.end_row();
+            ui.label("Locator");
+            ui.add(egui::TextEdit::singleline(&mut p.tx.grid).hint_text("JO65").desired_width(120.0))
+                .on_hover_text("Your Maidenhead grid square, so the maps place you");
+            ui.end_row();
+        });
+        let ready = !p.tx.call.trim().is_empty() && !p.tx.grid.trim().is_empty();
+        ui.add_enabled(ready, egui::Checkbox::new(&mut p.net.pskreporter, "Upload FT8, FT4 and JS8 decodes to PSK Reporter"))
+            .on_hover_text("Every five minutes, one small UDP packet to report.pskreporter.info with the callsigns heard since (each callsign once an hour), their frequency, SNR, mode and locator")
+            .on_disabled_hover_text("Type your callsign and locator first");
+        ui.add_enabled(ready, egui::Checkbox::new(&mut p.net.wsprnet, "Upload WSPR decodes to WSPRnet"))
+            .on_hover_text("Each WSPR decode is posted to wsprnet.org as it arrives: the station heard, its locator, power, SNR, drift and frequency")
+            .on_disabled_hover_text("Type your callsign and locator first");
+        if !ready {
+            (p.net.pskreporter, p.net.wsprnet) = (false, false);
+        }
+        if p.net.pskreporter || p.net.wsprnet {
+            let st = &self.spots;
+            ui.label(
+                RichText::new(format!(
+                    "This session: {} spot(s) to PSK Reporter, {} waiting; {} to WSPRnet",
+                    st.psk_sent,
+                    st.queue.len(),
+                    st.wspr_sent.load(Ordering::Relaxed)
+                ))
+                .small()
+                .color(theme::GOOD),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pskreporter_datagram_matches_the_documented_layout() {
+        // The receiver record of pskdev.html's example, byte for byte.
+        let me = ("N1DQ", "FN42hn", "Homebrew v5.6");
+        let d = datagram(1_200_960_114, 1, 0, me, &[], false);
+        let rx = [0x99, 0x92, 0x00, 0x20, 0x04, b'N', b'1', b'D', b'Q', 0x06, b'F', b'N', b'4', b'2', b'h', b'n', 0x0D];
+        assert_eq!(&d[..16], &[0x00, 0x0A, 0x00, 0x30, 0x47, 0x95, 0x32, 0x72, 0, 0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(&d[16..16 + rx.len()], &rx);
+        assert_eq!(&d[16 + rx.len()..], b"Homebrew v5.6\0\0");
+        // The documented receiver template, then a sender template of 7 fields (60 bytes).
+        let t = templates();
+        let mut want = vec![0x00, 0x03, 0x00, 0x24, 0x99, 0x92, 0x00, 0x03, 0x00, 0x01];
+        for id in [2, 4, 8] {
+            want.extend([0x80, id, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F]);
+        }
+        want.extend([0, 0]);
+        assert_eq!(&t[..36], &want[..]);
+        assert_eq!(&t[36..44], &[0x00, 0x02, 0x00, 0x3C, 0x99, 0x93, 0x00, 0x07]);
+        assert_eq!(t.len(), 36 + 60);
+        // A sender record: call, Hz, SNR, mode, locator, source 1, time; padded to 4 bytes.
+        let s = Spot { call: "OZ1ABC".into(), grid: "JO65".into(), hz: 14_075_123, snr: -12, mode: "FT8".into(), time: 0x4795_3254 };
+        let d = datagram(1, 7, 9, me, std::slice::from_ref(&s), true);
+        assert_eq!(u16::from_be_bytes([d[2], d[3]]) as usize, d.len());
+        assert_eq!(d.len() % 4, 0);
+        let rec = [&[6][..], b"OZ1ABC", &14_075_123u32.to_be_bytes(), &[(-12i8) as u8, 3], b"FT8", &[4], b"JO65", &[1], &[0x47, 0x95, 0x32, 0x54]].concat();
+        let at = d.windows(2).rposition(|w| w == [0x99, 0x93]).unwrap();
+        assert_eq!(u16::from_be_bytes([d[at + 2], d[at + 3]]), 4 + 28);
+        assert_eq!(&d[at + 4..at + 4 + rec.len()], &rec[..]);
+    }
+
+    #[test]
+    fn spots_from_events() {
+        let ft8 = json!({ "mode": "FT8", "call_de": "dl1abc", "grid": "JO62", "snr_db": -7.4, "freq_hz": 1234.0, "utc": 1000.0 });
+        let s = psk_spot("ft8", 14_074_000.0, &ft8).unwrap();
+        assert_eq!((s.call.as_str(), s.grid.as_str(), s.hz, s.snr, s.time), ("DL1ABC", "JO62", 14_075_234, -7, 1000));
+        // A report in the grid's place is not a locator; a hashed call is not reported.
+        assert_eq!(psk_spot("ft8", 0.0, &json!({ "call_de": "DL1ABC", "grid": "R-10", "snr_db": 0.0, "freq_hz": 1.0, "utc": 1.0 })).unwrap().grid, "");
+        assert!(psk_spot("ft8", 0.0, &json!({ "call_de": "<...>", "snr_db": 0.0, "freq_hz": 1.0, "utc": 1.0 })).is_none());
+        assert!(psk_spot("wspr", 0.0, &ft8).is_none());
+        let js8 = psk_spot("js8", 7_078_000.0, &json!({ "from": "OZ9XYZ", "grid": "JO55", "snr": 3.0, "freq_hz": 1500.0, "utc": 2.0 })).unwrap();
+        assert_eq!((js8.mode.as_str(), js8.hz), ("JS8", 7_079_500));
+    }
+
+    #[test]
+    fn wsprnet_form_fields() {
+        let p = json!({ "call": "K1ABC/P", "grid": "FN42", "dbm": 37, "snr": -21.0, "freq_hz": 1496.0, "drift": 0.0, "dt_s": -0.3, "time": 1_704_164_640.0 });
+        let f = wspr_form("OZ1ABC", "JO65", 14_095_600.0, &p).unwrap();
+        assert_eq!(
+            f,
+            format!(
+                "function=wspr&rcall=OZ1ABC&rgrid=JO65&rqrg=14.095600&date=240102&time=0304&sig=-21&dt=-0.3&drift=0&tqrg=14.097096&tcall=K1ABC%2FP&tgrid=FN42&dbm=37&version=RustSDR%20{}&mode=2",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert!(wspr_form("OZ1ABC", "JO65", 0.0, &json!({ "grid": "FN42" })).is_none());
+    }
+}

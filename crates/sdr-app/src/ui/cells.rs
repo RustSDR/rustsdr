@@ -53,15 +53,15 @@ fn plan(rate: f64) -> Vec<scan::Segment> {
     let mut plan = Vec::new();
     for (band, _, _, first, last) in lte::BANDS {
         let channels = (first..=last).filter_map(|n| lte::earfcn_hz(n).map(|e| scan::Channel { label: format!("LTE {band} EARFCN {n}"), fc: e.1, bw: 1.08e6 })).collect();
-        plan.push(scan::Segment { note: format!("Sweeping LTE {band}…"), channels });
+        plan.push(scan::Segment::new(format!("Sweeping LTE {band}…"), channels));
     }
     for (band, _, first, last) in umts::BANDS {
         let channels = (first..=last).filter_map(|n| umts::uarfcn_hz(n).map(|u| scan::Channel { label: format!("UMTS {band} UARFCN {n}"), fc: u.1, bw: 3.84e6 })).collect();
-        plan.push(scan::Segment { note: format!("Sweeping UMTS {band}…"), channels });
+        plan.push(scan::Segment::new(format!("Sweeping UMTS {band}…"), channels));
     }
     for (band, scs, first, last) in nr::BANDS.into_iter().filter(|b| b.1 < 20e3 || rate >= 3.84e6 * 0.999) {
         let channels = (first..=last).map(|g| scan::Channel { label: format!("NR {band} GSCN {g}"), fc: nr::gscn_hz(g), bw: 240.0 * scs }).collect();
-        plan.push(scan::Segment { note: format!("Sweeping 5G {band}…"), channels });
+        plan.push(scan::Segment::new(format!("Sweeping 5G {band}…"), channels));
     }
     plan
 }
@@ -124,7 +124,7 @@ impl App {
         if rate != self.rig.rate {
             self.rig.engine.send(sdr_core::Command::SetSampleRate { hz: rate });
         }
-        let detect: scan::Detect = Box::new(|iq, rate, ch| {
+        let detect = scan::whole(|iq, rate, ch| {
             let tech = match ch.label.split(' ').next()? {
                 "LTE" => "lte",
                 "UMTS" => "umts",
@@ -142,7 +142,7 @@ impl App {
             Some(cell)
         });
         // 25 ms of NR or UMTS, 35 ms for an LTE SIB1.
-        let (run, job) = scan::start(self.ctx.clone(), plan(rate), 0.035, detect);
+        let (run, job) = scan::start(self.ctx.clone(), scan::Plan::new(plan(rate), scan::Gate::FlatTop, 0.035, detect));
         let st = &mut self.rig.dec.cells;
         st.found.clear();
         st.note = "Sweeping…".into();

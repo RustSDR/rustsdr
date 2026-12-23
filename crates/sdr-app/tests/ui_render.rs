@@ -941,6 +941,44 @@ fn dab_scan_on_the_demo() {
     );
 }
 
+/// The FM station list on the demo radio: Scan FM band (Listen tab, broadcast FM) sweeps
+/// 87.5–108 MHz on the shared scan engine and lists the demo's stations, the RDS one by its name.
+#[test]
+fn fm_station_list_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    // The Listen side tab is in front on the demo, its receiver in broadcast FM.
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍  Scan FM band").is_some()), "no station list in broadcast FM");
+    h.get_by_label("🔍  Scan FM band").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("🔍  Scan FM band").click();
+    let done = (0..6).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Scan done").is_some()));
+    assert!(done, "the FM scan did not finish");
+    let stations = h.query_all_by_label_contains(" MHz · ").count();
+    assert!(stations >= 10, "only {stations} stations listed");
+    assert!(h.query_by_label_contains("100.2 MHz · RUSTSDR").is_some(), "the RDS station is not named");
+    save(&mut h, "fm_stations");
+}
+
+/// The pager card's band scan on the demo: it listens on each pager band and lists DAPNET, where the
+/// demo pages every 10 s; clicking the row starts the pager decoder there.
+#[test]
+fn pager_band_scan_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    open_page(&mut h, "Pagers (POCSAG / FLEX)");
+    h.get_by_label("🔍  Scan bands").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("🔍  Scan bands").click();
+    let done = (0..6).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Scan done").is_some()));
+    assert!(done, "the pager scan did not finish");
+    assert!(h.query_all_by_label_contains("439.9875 MHz · ").next().is_some(), "DAPNET not listed");
+    save(&mut h, "pager_band_scan");
+}
+
 /// The Monitor on a range wider than the radio sees (96–104 MHz on the demo's 4 MS/s) sweeps it: it
 /// borrows the radio, lists the always-on FM stations, fills the overnight watch and the channel
 /// bars, and gives the radio back on Stop. Then a narrow range (99–101 MHz) is watched live, with

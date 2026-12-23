@@ -41,6 +41,11 @@ impl App {
                 u.push((key, name.into()));
             }
         }
+        for (&key, s) in &d.scans {
+            if s.scan_stop().is_some() {
+                u.push((key, if key == "fm" { "FM station scan".into() } else { format!("{} band scan", super::decoders::title(key)) }));
+            }
+        }
         for (key, name, on) in [
             ("adsb", "Aircraft (ADS-B)", self.rig.adsb.is_some() || self.rig.adsb_pending),
             ("cw", "Morse (CW)", self.rig.channels.iter().any(|c| c.settings.mode == Mode::Cw)),
@@ -75,6 +80,9 @@ impl App {
                 let scans = [("dab", d.dab_scan.scan_stop()), ("gsm", d.cells.scan_stop()), ("dvbt", d.dvbt.scan_stop()), ("atv", d.fpv.scan_stop()), ("digital", d.dvscan.survey_stop())];
                 for (_, stop) in scans.into_iter().filter(|(k, _)| *k == key) {
                     stop.inspect(|s| s.store(true, Relaxed));
+                }
+                if let Some(s) = d.scans.get(key).and_then(super::scan::BandScan::scan_stop) {
+                    s.store(true, Relaxed);
                 }
             }
         }

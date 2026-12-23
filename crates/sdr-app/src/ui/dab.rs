@@ -114,8 +114,8 @@ impl App {
         let channels: Vec<scan::Channel> = super::decoders::def("dab")
             .map(|d| d.bands().iter().map(|b| scan::Channel { label: b.0.to_string(), fc: b.1, bw: 1.536e6 }).collect())
             .unwrap_or_default();
-        let plan = vec![scan::Segment { note: "Sweeping Band III…".into(), channels }];
-        let detect: scan::Detect = Box::new(|iq, rate, ch| {
+        let plan = vec![scan::Segment::new("Sweeping Band III…", channels)];
+        let detect = scan::whole(|iq, rate, ch| {
             let mut e = sdr_ch_dab::scan_ensemble(iq, rate);
             if e.is_null() {
                 return None;
@@ -123,7 +123,7 @@ impl App {
             e["block"] = ch.label.split(' ').next().unwrap_or(&ch.label).to_string().into();
             Some(e)
         });
-        let (run, job) = scan::start(self.ctx.clone(), plan, sdr_ch_dab::SCAN_S + 0.1, detect);
+        let (run, job) = scan::start(self.ctx.clone(), scan::Plan::new(plan, scan::Gate::FlatTop, sdr_ch_dab::SCAN_S + 0.1, detect));
         let st = &mut self.rig.dec.dab_scan;
         st.found.clear();
         st.note = "Sweeping…".into();

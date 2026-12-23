@@ -4,9 +4,9 @@
 //! `docs/specs/drone-links.md`). Receive only.
 
 use crate::activity::detect_with;
-use crate::classify::{Capture, Label, classify, features};
-use crate::sweep::{Integration, SweepConfig, Sweeper};
-use sdr_core::{Device, Result};
+use crate::classify::{Label, classify, features, snippet};
+use crate::sweep::{Integration, Row, SweepConfig, Sweeper};
+use sdr_core::{Complex32, Device, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// (name, MHz).
@@ -40,8 +40,8 @@ pub struct Found {
     pub confidence: f32,
 }
 
-/// Channels nearest to `hz` within 10 MHz.
-fn nearest(hz: f64) -> Option<(String, f64)> {
+/// Channels nearest to `hz` within 10 MHz: their names ("F8/R7") and frequency.
+pub fn nearest(hz: f64) -> Option<(String, f64)> {
     let d = |c: &(&str, f64)| (c.1 * 1e6 - hz).abs();
     let best = CHANNELS.iter().map(d).fold(f64::INFINITY, f64::min);
     if best > 10e6 {
@@ -56,102 +56,65 @@ fn nearest(hz: f64) -> Option<(String, f64)> {
     Some((names.join("/"), mhz * 1e6))
 }
 
+/// The sweep config for one of [`RANGES`].
+pub fn sweep_config(from: f64, to: f64) -> SweepConfig {
+    let mut cfg = SweepConfig::new(from, to, 512);
+    // A video field (20 ms) per hop: a few milliseconds can catch an even stretch of
+    // picture, where FM video is far narrower than its full swing and is not recognised.
+    cfg.integration = Integration::Seconds(0.02);
+    cfg
+}
+
+/// Signals in a sweep near a channel: (channel, its Hz, peak dB, width Hz, centre Hz).
+pub fn signals(rows: &[Row]) -> Vec<(String, f64, f32, f64, f64)> {
+    // Video links are megahertz wide; narrower signals are something else.
+    detect_with(rows, 10.0, 0.0, true)
+        .into_iter()
+        .filter(|s| s.width_hz() >= 1e6)
+        .filter_map(|s| nearest(s.center_hz()).map(|(c, hz)| (c, hz, s.peak_db, s.width_hz(), s.center_hz())))
+        .collect()
+}
+
+/// What a snippet centred on a signal `width_hz` wide is: "analog", "digital" or the classifier's
+/// label, and how sure.
+pub fn kind(iq: &[Complex32], rate: f64, width_hz: f64) -> (&'static str, f32) {
+    let h = classify(&features(iq, rate, width_hz), width_hz, 0);
+    let kind = match h.label {
+        Label::AnalogFpv => "analog",
+        Label::Ofdm | Label::Wifi => "digital",
+        l => l.text(),
+    };
+    (kind, h.confidence)
+}
+
 /// Sweeps [`RANGES`] once (a range the radio cannot tune to is skipped) and classifies every
-/// signal near a channel from a snippet at its centre. `note` gets progress lines.
+/// signal near a channel from a snippet at its centre; one line per channel, its strongest signal.
+/// `note` gets progress lines. (The app runs the same steps on its shared scan engine.)
 pub fn scan(dev: &mut dyn Device, stop: &AtomicBool, mut note: impl FnMut(String)) -> Result<Vec<Found>> {
-    let mut s = Scan::default();
-    loop {
-        if let Some(found) = s.poll(dev, stop, usize::MAX, &mut note)? {
-            return Ok(found);
+    let rate = dev.sample_rate();
+    let mut found: Vec<Found> = Vec::new();
+    for &(from, to) in &RANGES {
+        if stop.load(Ordering::Relaxed) {
+            break;
         }
-        if s.stalled {
-            return Err(sdr_core::Error::Device("the device returned no samples".into()));
-        }
-    }
-}
-
-/// [`scan`] a piece at a time, for a radio that delivers samples between frames (browser).
-#[derive(Default)]
-pub struct Scan {
-    range: usize,
-    sweeper: Option<Sweeper>,
-    /// Signals on a channel still to look at: (channel, its Hz, peak dB, width Hz, centre Hz).
-    todo: Vec<(String, f64, f32, f64, f64)>,
-    capture: Option<Capture>,
-    found: Vec<Found>,
-    /// The last poll ended because the radio had no samples waiting.
-    stalled: bool,
-}
-
-impl Scan {
-    /// Goes on with at most about `budget` samples per step; the channels found once done.
-    /// `None`: not done yet (call again).
-    pub fn poll(&mut self, dev: &mut dyn Device, stop: &AtomicBool, budget: usize, note: &mut impl FnMut(String)) -> Result<Option<Vec<Found>>> {
-        let rate = dev.sample_rate();
-        self.stalled = false;
-        loop {
+        note(format!("Sweeping {:.2}–{:.2} GHz…", from / 1e9, to / 1e9));
+        let Ok(rows) = Sweeper::new(sweep_config(from, to), rate)?.sweep(dev) else { continue };
+        for (channel, hz, peak_db, width_hz, centre) in signals(&rows) {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            if let Some(c) = &mut self.capture {
-                let Some(iq) = c.poll(dev, budget)? else {
-                    self.stalled = true;
-                    return Ok(None);
-                };
-                self.capture = None;
-                let (channel, hz, peak_db, width_hz, _) = self.todo.remove(0);
-                let h = classify(&features(&iq, rate, width_hz), width_hz, 0);
-                let kind = match h.label {
-                    Label::AnalogFpv => "analog",
-                    Label::Ofdm | Label::Wifi => "digital",
-                    l => l.text(),
-                };
-                let f = Found { channel, hz, peak_db, width_hz, kind, confidence: h.confidence };
-                // One line per channel: the strongest signal on it.
-                match self.found.iter_mut().find(|o| o.hz == f.hz) {
-                    Some(o) if o.peak_db < f.peak_db => *o = f,
-                    Some(_) => {}
-                    None => self.found.push(f),
-                }
-                continue;
+            note(format!("Looking at {channel}…"));
+            let (kind, confidence) = kind(&snippet(dev, centre)?, rate, width_hz);
+            let f = Found { channel, hz, peak_db, width_hz, kind, confidence };
+            match found.iter_mut().find(|o| o.hz == f.hz) {
+                Some(o) if o.peak_db < f.peak_db => *o = f,
+                Some(_) => {}
+                None => found.push(f),
             }
-            if let Some(t) = self.todo.first() {
-                note(format!("Looking at {}…", t.0));
-                self.capture = Some(Capture::snippet(dev, t.4));
-                continue;
-            }
-            if let Some(sw) = &mut self.sweeper {
-                match sw.poll(dev, budget) {
-                    Ok(None) => {
-                        self.stalled = true;
-                        return Ok(None);
-                    }
-                    Ok(Some(rows)) => {
-                        // Video links are megahertz wide; narrower signals are something else.
-                        self.todo = detect_with(&rows, 10.0, 0.0, true)
-                            .into_iter()
-                            .filter(|s| s.width_hz() >= 1e6)
-                            .filter_map(|s| nearest(s.center_hz()).map(|(c, hz)| (c, hz, s.peak_db, s.width_hz(), s.center_hz())))
-                            .collect();
-                    }
-                    Err(_) => {} // a range this radio cannot tune to
-                }
-                self.sweeper = None;
-                self.range += 1;
-                continue;
-            }
-            let Some(&(from, to)) = RANGES.get(self.range) else { break };
-            note(format!("Sweeping {:.2}–{:.2} GHz…", from / 1e9, to / 1e9));
-            let mut cfg = SweepConfig::new(from, to, 512);
-            // A video field (20 ms) per hop: a few milliseconds can catch an even stretch of
-            // picture, where FM video is far narrower than its full swing and is not recognised.
-            cfg.integration = Integration::Seconds(0.02);
-            self.sweeper = Some(Sweeper::new(cfg, rate)?);
         }
-        let mut found = std::mem::take(&mut self.found);
-        found.sort_by(|a, b| a.hz.total_cmp(&b.hz));
-        Ok(Some(found))
     }
+    found.sort_by(|a, b| a.hz.total_cmp(&b.hz));
+    Ok(found)
 }
 
 #[cfg(test)]

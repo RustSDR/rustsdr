@@ -386,6 +386,8 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) tx: crate::ui::transmit::Tx,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) spots: crate::ui::spots::Spots,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) js8: crate::ui::js8inbox::Js8Inbox,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) js8api: Option<crate::ui::js8call::Api>,
@@ -604,6 +606,8 @@ impl App {
             licences: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             tx: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            spots: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             js8: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1056,6 +1060,8 @@ impl App {
             if p.kind == "digital" {
                 self.trunk_event(p.source, &p.payload);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            self.spot_event(&p.kind, &p.payload);
         }
         match ev {
             Event::InputLevel { peak_dbfs, clipped } => {
@@ -2198,6 +2204,7 @@ impl App {
             }
             if s.mode == Mode::Wfm {
                 self.tmc_panel(ui);
+                self.fm_stations(ui);
             }
         }
         if let Some(hz) = af {
@@ -3417,6 +3424,9 @@ impl App {
             self.cells_poll();
             self.fpv_poll();
             self.dvscan_poll();
+            self.band_scans_poll();
+            // Trunk following goes on in every tab: its timeouts end calls and tune queued grants.
+            self.trunk_tick();
             self.in_background = false;
             std::mem::swap(&mut self.rig, &mut r);
             self.rigs[i] = Some(r);
@@ -4042,6 +4052,8 @@ impl eframe::App for App {
         self.mqtt_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.dx_poll();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.spots_poll();
         self.handle_files(&ctx);
         self.menu_shortcuts(&ctx);
         self.keyboard(&ctx);
@@ -4215,6 +4227,7 @@ impl eframe::App for App {
         self.cells_poll();
         self.fpv_poll();
         self.dvscan_poll();
+        self.band_scans_poll();
         self.chanscan_poll();
         self.radio_use_poll();
         self.record_poll();
