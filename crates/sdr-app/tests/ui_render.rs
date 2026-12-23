@@ -452,7 +452,10 @@ fn analyse_signal() {
         "side panel did not appear"
     );
     h.get_by_label("🔍 Decode").click();
-    run_for(&mut h, 200);
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("Start What is this signal?").is_some()),
+        "the Decode page did not show What is this signal?"
+    );
     h.get_by_label("Start What is this signal?").scroll_to_me();
     run_for(&mut h, 200);
     h.get_by_label("Start What is this signal?").click();
@@ -1867,7 +1870,10 @@ fn signal_id_what_is_this() {
         "side panel did not appear"
     );
     h.get_by_label("🔍 Decode").click();
-    run_for(&mut h, 200);
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("Start What is this signal?").is_some()),
+        "the Decode page did not show What is this signal?"
+    );
     h.get_by_label("Start What is this signal?").scroll_to_me();
     run_for(&mut h, 200);
     h.get_by_label("Start What is this signal?").click();
