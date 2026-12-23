@@ -123,13 +123,20 @@ pub struct Capture {
     n: usize,
     /// Samples still to skip while the tuner settles; `None` until tuned.
     settle: Option<usize>,
+    /// How long the tuner settles after retuning.
+    settle_s: f64,
     out: Vec<Complex32>,
     got: usize,
 }
 
 impl Capture {
     pub fn new(hz: f64, n: usize) -> Self {
-        Self { hz, n, settle: None, out: Vec::new(), got: 0 }
+        Self { hz, n, settle: None, settle_s: 0.01, out: Vec::new(), got: 0 }
+    }
+
+    /// Lets the tuner settle `seconds` (10 ms unless set) before the capture starts.
+    pub fn settle(self, seconds: f64) -> Self {
+        Self { settle_s: seconds, ..self }
     }
 
     /// One [`snippet`] at `hz`.
@@ -147,7 +154,7 @@ impl Capture {
             None => {
                 dev.set_frequency(self.hz)?;
                 self.out = vec![Complex32::default(); self.n.max(CHUNK)];
-                self.settle.insert((dev.sample_rate() * 0.01) as usize)
+                self.settle.insert((dev.sample_rate() * self.settle_s) as usize)
             }
         };
         let mut left = budget;

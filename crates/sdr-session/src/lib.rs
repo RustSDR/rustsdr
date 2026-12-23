@@ -508,6 +508,16 @@ impl Session {
     }
 }
 
+/// A tool that needs the radio to itself for a while (a sweep, a scan, an assistant's job). Its
+/// host takes the radio from the session and steps the job with it; the radio goes back once
+/// `poll` says it is finished, or when the host drops the job (no radio open, or the radio was
+/// closed meanwhile); a job tells its owner so in its `Drop`. The same job runs on a desktop
+/// thread and in a browser's frame loop.
+pub trait RadioJob: Send {
+    /// Goes on, reading about `budget` samples at most; true once finished.
+    fn poll(&mut self, dev: &mut dyn Device, budget: usize) -> bool;
+}
+
 /// Text of a caught panic, for the error shown to the user.
 pub fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
     p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into())

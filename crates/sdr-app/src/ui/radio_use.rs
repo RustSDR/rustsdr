@@ -10,7 +10,6 @@
 
 use crate::app::App;
 use sdr_ch_radio::Mode;
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::Ordering::Relaxed;
 
 /// The radio before a tool took it.
@@ -28,20 +27,18 @@ impl App {
         if let Some(id) = self.rig.dec.running {
             u.push((id, super::decoders::title(id).to_string()));
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let d = &self.rig.dec;
-            for (key, name, on) in [
-                ("dab", "DAB scan", d.dab_scan.scan_stop().is_some()),
-                ("gsm", "Cell scan", d.cells.scan_stop().is_some()),
-                ("dvbt", "DVB-T scan", d.dvbt.scan_stop().is_some()),
-                ("atv", "FPV scan", d.fpv.scan_stop().is_some()),
-                ("digital", "Digital voice survey", d.dvscan.survey_stop().is_some()),
-                ("radar", "Passive radar", self.radar.busy()),
-            ] {
-                if on {
-                    u.push((key, name.into()));
-                }
+        let d = &self.rig.dec;
+        for (key, name, on) in [
+            ("dab", "DAB scan", d.dab_scan.scan_stop().is_some()),
+            ("gsm", "Cell scan", d.cells.scan_stop().is_some()),
+            ("dvbt", "DVB-T scan", d.dvbt.scan_stop().is_some()),
+            ("atv", "FPV scan", d.fpv.scan_stop().is_some()),
+            ("digital", "Digital voice survey", d.dvscan.survey_stop().is_some()),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("radar", "Passive radar", self.radar.busy()),
+        ] {
+            if on {
+                u.push((key, name.into()));
             }
         }
         for (key, name, on) in [
@@ -74,13 +71,10 @@ impl App {
                 if self.rig.dec.running == Some(key) {
                     self.stop_decoder();
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let d = &self.rig.dec;
-                    let scans = [("dab", d.dab_scan.scan_stop()), ("gsm", d.cells.scan_stop()), ("dvbt", d.dvbt.scan_stop()), ("atv", d.fpv.scan_stop()), ("digital", d.dvscan.survey_stop())];
-                    for (_, stop) in scans.into_iter().filter(|(k, _)| *k == key) {
-                        stop.inspect(|s| s.store(true, Relaxed));
-                    }
+                let d = &self.rig.dec;
+                let scans = [("dab", d.dab_scan.scan_stop()), ("gsm", d.cells.scan_stop()), ("dvbt", d.dvbt.scan_stop()), ("atv", d.fpv.scan_stop()), ("digital", d.dvscan.survey_stop())];
+                for (_, stop) in scans.into_iter().filter(|(k, _)| *k == key) {
+                    stop.inspect(|s| s.store(true, Relaxed));
                 }
             }
         }

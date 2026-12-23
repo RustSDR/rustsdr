@@ -1,14 +1,12 @@
-//! The mobile cell scan on the GSM card: it borrows the radio (like the DAB scan), sweeps the
+//! The mobile cell scan on the GSM card: it borrows the radio (like the DAB scan, also in the browser), sweeps the
 //! common European LTE, UMTS and 5G NR bands with the shared scan engine, and on every raster
 //! point with a flat signal looks once for a cell (`sdr_ch_cellscan::detect`). Only what every
 //! phone reads before it connects: cell numbers, levels and the LTE MIB.
 
 use super::theme;
-#[cfg(not(target_arch = "wasm32"))]
 use super::scan;
 use crate::app::App;
 use eframe::egui::{self, RichText};
-#[cfg(not(target_arch = "wasm32"))]
 use sdr_ch_cellscan::{lte, nr, umts};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -17,9 +15,7 @@ use std::collections::BTreeMap;
 pub(crate) struct Cells {
     /// Cells found, by frequency, technology and cell number.
     pub(crate) found: BTreeMap<String, Value>,
-    #[cfg(not(target_arch = "wasm32"))]
     scan: Option<scan::Run>,
-    #[cfg(not(target_arch = "wasm32"))]
     note: String,
 }
 
@@ -43,7 +39,6 @@ pub(crate) fn line(p: &Value) -> String {
 
 /// Channels of the scan: every LTE EARFCN and UMTS UARFCN of the bands, and every NR GSCN (the
 /// 30 kHz n78 only from 3.84 MS/s up: its PSS is 3.8 MHz wide).
-#[cfg(not(target_arch = "wasm32"))]
 fn plan(rate: f64) -> Vec<scan::Segment> {
     let mut plan = Vec::new();
     for (band, _, _, first, last) in lte::BANDS {
@@ -66,9 +61,6 @@ impl App {
     pub(crate) fn cells_card(&mut self, ui: &mut egui::Ui, hw: bool) {
         ui.label(RichText::new("LTE, UMTS and 5G cells").strong());
         ui.add(egui::Label::new(RichText::new("Scan sweeps the common European 4G, 3G and 5G bands and lists every cell it can synchronise to: its cell number, level and, on LTE, bandwidth and antenna count from the Master Information Block. Only the broadcast every phone reads before it connects. The radio is busy for several minutes; it needs 1.92 MS/s or more (3.84 MS/s for UMTS and 5G n78).").small().color(theme::TEXT_DIM)).wrap());
-        #[cfg(target_arch = "wasm32")]
-        let _ = hw; // the scan borrows the radio from the engine, which the browser build does not do
-        #[cfg(not(target_arch = "wasm32"))]
         ui.horizontal(|ui| {
             if self.rig.dec.cells.scan.is_some() {
                 if ui.button("■  Stop scan").clicked() {
@@ -92,33 +84,26 @@ impl App {
 
     /// Polled every frame: scan progress, and the radio coming back.
     pub(crate) fn cells_poll(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let Some(run) = &self.rig.dec.cells.scan else { return };
-            let msgs: Vec<scan::Msg> = run.rx.try_iter().collect();
-            let mut done = None;
-            for msg in msgs {
-                match msg {
-                    scan::Msg::Note(n) => self.rig.dec.cells.note = n,
-                    scan::Msg::Found(p) => {
-                        let id = p["pci"].as_u64().or(p["psc"].as_u64()).unwrap_or(0);
-                        let key = format!("{:013.0} {} {id:04}", p["freq_hz"].as_f64().unwrap_or(0.0), p["tech"].as_str().unwrap_or(""));
-                        self.rig.dec.cells.found.insert(key, p);
-                    }
-                    scan::Msg::Done(dev, err) => done = Some((dev, err)),
+        let Some(run) = &self.rig.dec.cells.scan else { return };
+        let msgs: Vec<scan::Msg> = run.rx.try_iter().collect();
+        for msg in msgs {
+            let st = &mut self.rig.dec.cells;
+            match msg {
+                scan::Msg::Note(n) => st.note = n,
+                scan::Msg::Found(p) => {
+                    let id = p["pci"].as_u64().or(p["psc"].as_u64()).unwrap_or(0);
+                    let key = format!("{:013.0} {} {id:04}", p["freq_hz"].as_f64().unwrap_or(0.0), p["tech"].as_str().unwrap_or(""));
+                    st.found.insert(key, p);
                 }
-            }
-            if let Some((dev, err)) = done {
-                drop(dev); // the radio goes back to the engine as it drops
-                let st = &mut self.rig.dec.cells;
-                st.scan = None;
-                let n = st.found.len();
-                st.note = err.unwrap_or_else(|| format!("Scan done: {n} cell{}", if n == 1 { "" } else { "s" }));
+                scan::Msg::Done(err) => {
+                    st.scan = None;
+                    let n = st.found.len();
+                    st.note = err.unwrap_or_else(|| format!("Scan done: {n} cell{}", if n == 1 { "" } else { "s" }));
+                }
             }
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn cells_scan(&mut self) {
         self.claim_radio("gsm");
         // 3.84 MS/s carries a whole UMTS channel and an n78 PSS; else the fastest above 1.92 MS/s.
@@ -144,15 +129,15 @@ impl App {
             }
             Some(cell)
         });
-        let lent = self.rig.engine.lend_device();
+        // 25 ms of NR or UMTS, a little more for the resampler and the radio's first samples.
+        let (run, job) = scan::start(self.ctx.clone(), plan(rate), 0.03, detect);
         let st = &mut self.rig.dec.cells;
         st.found.clear();
         st.note = "Sweeping…".into();
-        // 25 ms of NR or UMTS, a little more for the resampler and the radio's first samples.
-        st.scan = Some(scan::start(lent, self.ctx.clone(), plan(rate), 0.03, detect));
+        st.scan = Some(run);
+        self.rig.engine.run_job(job);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn cells_stop_scan(&mut self) {
         if let Some(run) = &self.rig.dec.cells.scan {
             run.stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -161,7 +146,6 @@ impl App {
 }
 
 /// The flag that stops the cell scan, while it runs (`ui::radio_use`).
-#[cfg(not(target_arch = "wasm32"))]
 impl Cells {
     pub(super) fn scan_stop(&self) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
         self.scan.as_ref().map(|r| &r.stop)
@@ -182,7 +166,6 @@ mod tests {
         assert!(line(&json!({"tech": "nr", "band": "n78", "freq_hz": 3499.68e6, "pci": 333, "scs_khz": 30.0})).starts_with("5G NR n78 · 3499.68 MHz · PCI 333 · 30.0 kHz"));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn plan_skips_n78_below_3_84_ms() {
         let notes = |rate: f64| plan(rate).iter().map(|s| s.note.clone()).collect::<Vec<_>>();

@@ -8,8 +8,7 @@
 //! local noise floor, eight times; the spread of those eight is shown as the uncertainty.
 //!
 //! Automatic: the radio (borrowed) sweeps 88–108 MHz and every broadcast FM station is measured
-//! against its 50 kHz channel; not in the browser, which cannot lend the radio to a worker.
-#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+//! against its 50 kHz channel.
 
 use super::decoders::unix_now;
 use super::theme;
@@ -184,39 +183,43 @@ fn fm_result(stations: &[(f64, f64)]) -> Result<(f64, f64, usize), String> {
     }
 }
 
-/// The worker: sweeps 88–108 MHz on the borrowed radio, then tunes it back.
-#[cfg(not(target_arch = "wasm32"))]
-fn fm_worker(lent: std::sync::mpsc::Receiver<Box<dyn sdr_core::Device>>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>, tx: std::sync::mpsc::Sender<AutoMsg>, ctx: egui::Context) {
+/// The job: sweeps 88–108 MHz on the borrowed radio, step by step, then tunes it back.
+fn fm_job(stop: std::sync::Arc<std::sync::atomic::AtomicBool>, ctx: egui::Context) -> (std::sync::mpsc::Receiver<AutoMsg>, Box<dyn crate::engine::RadioJob>) {
     use sdr_session::sweep::{Integration, SweepConfig, Sweeper};
-    let send = |m| {
-        _ = tx.send(m);
-        ctx.request_repaint();
-    };
-    let Ok(mut dev) = lent.recv() else {
-        return send(AutoMsg::Result(Err("No radio is open.".into())));
-    };
-    let (tuned, rate) = (dev.frequency(), dev.sample_rate());
-    let bins = ((rate / 1e3) as usize).next_power_of_two().clamp(1024, 1 << 16);
-    let steps = fm_steps(rate);
-    let mut stations = Vec::new();
-    for (k, &c) in steps.iter().enumerate() {
-        if stop.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
-        let mut cfg = SweepConfig::new(c, c, bins);
-        (cfg.linear, cfg.crop, cfg.integration) = (true, 0.2, Integration::Seconds(PER_STEP_S));
-        match Sweeper::new(cfg, rate).and_then(|mut s| s.sweep(dev.as_mut())) {
-            Ok(rows) => {
-                for r in rows {
-                    stations.extend(fm_stations(&r.values, r.start_hz, r.step_hz, c));
-                }
+    let (mut k, mut stations, mut sweeper) = (0, Vec::new(), None::<Sweeper>);
+    crate::engine::tool(ctx, |e| AutoMsg::Result(Err(e)), move |dev, budget, send| {
+        let rate = dev.sample_rate();
+        let steps = fm_steps(rate);
+        loop {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return Some(AutoMsg::Result(Err("Stopped.".into())));
             }
-            Err(e) => return send(AutoMsg::Result(Err(format!("The radio could not tune to {:.1} MHz: {e}", c / 1e6)))),
+            let Some(&c) = steps.get(k) else { return Some(AutoMsg::Result(fm_result(&stations))) };
+            let sw = match &mut sweeper {
+                Some(sw) => sw,
+                None => {
+                    let bins = ((rate / 1e3) as usize).next_power_of_two().clamp(1024, 1 << 16);
+                    let mut cfg = SweepConfig::new(c, c, bins);
+                    (cfg.linear, cfg.crop, cfg.integration) = (true, 0.2, Integration::Seconds(PER_STEP_S));
+                    match Sweeper::new(cfg, rate) {
+                        Ok(sw) => sweeper.insert(sw),
+                        Err(e) => return Some(AutoMsg::Result(Err(format!("The radio could not tune to {:.1} MHz: {e}", c / 1e6)))),
+                    }
+                }
+            };
+            match sw.poll(dev, budget) {
+                Ok(None) => return None,
+                Ok(Some(rows)) => {
+                    for r in rows {
+                        stations.extend(fm_stations(&r.values, r.start_hz, r.step_hz, c));
+                    }
+                    (sweeper, k) = (None, k + 1);
+                    send(AutoMsg::Done(k as f32 / steps.len() as f32));
+                }
+                Err(e) => return Some(AutoMsg::Result(Err(format!("The radio could not tune to {:.1} MHz: {e}", c / 1e6)))),
+            }
         }
-        send(AutoMsg::Done((k + 1) as f32 / steps.len() as f32));
-    }
-    _ = dev.set_frequency(tuned);
-    send(AutoMsg::Result(fm_result(&stations)));
+    })
 }
 
 /// The median, or None for an empty list.
@@ -297,14 +300,11 @@ impl App {
     }
 
     /// Measure against every FM station, stepping across 88–108 MHz on the borrowed radio.
-    #[cfg(not(target_arch = "wasm32"))]
     fn start_auto(&mut self) {
         self.claim_radio("calibrate");
-        let lent = self.rig.engine.lend_device();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let flag = stop.clone();
-        crate::engine::spawn_worker("FM calibration", tx, self.ctx.clone(), |e| AutoMsg::Result(Err(e)), move |tx, ctx| fm_worker(lent, flag, tx, ctx));
+        let (rx, job) = fm_job(stop.clone(), self.ctx.clone());
+        self.rig.engine.run_job(job);
         self.rig.calibrate.result = None;
         self.rig.calibrate.job = Some(Auto { stop, rx, done: 0.0 });
     }
@@ -423,7 +423,6 @@ impl App {
 
         ui.label(RichText::new("Automatic: FM broadcast stations").strong());
         ui.add(egui::Label::new(RichText::new("Broadcast FM stations sit on a fixed channel grid, so each one shows how far off the radio is. The radio steps across 88–108 MHz, measures every station it hears and takes the middle value: about ±1 ppm in about a minute (faster on wide radios), no frequency to type.").small().color(theme::TEXT_DIM)).wrap());
-        #[cfg(not(target_arch = "wasm32"))]
         match self.rig.calibrate.job.as_ref().map(|j| j.done) {
             Some(done) => {
                 ui.horizontal(|ui| {

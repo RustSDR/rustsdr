@@ -53,7 +53,6 @@ pub mod radar;
 pub mod radar_guide;
 pub mod radio_use;
 pub mod rings;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod scan;
 pub mod settings;
 pub mod sid;

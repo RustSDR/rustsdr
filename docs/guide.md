@@ -880,7 +880,7 @@ driver (install it with Zadig). The build sets `--cfg=web_sys_unstable_apis` for
 `RUSTFLAGS` environment variable replaces it, so add the flag there if you set one.
 
 Sweep (Room, Places and Band monitor), Monitor, Satellites (with pass alarms as messages in the page), Schedule,
-Space weather, Decryption keys, the FPV band scan, ⏺ Record and marking a signal in the waterfall work in the browser as on the desktop,
+Space weather, Decryption keys, the FPV, DAB, DVB-T and cell scans, the digital-voice survey, calibration on FM stations, ⏺ Record and marking a signal in the waterfall work in the browser as on the desktop,
 on the demo radio or a WebUSB radio. A recording is kept in memory (up to 500 MB) and downloaded when it stops.
 Settings, channel lists, keys, places, your satellites.json, orbit data and the JS8 inbox are kept in the browser's
 storage for the site (a few MB in all); saved reports, exports and pictures arrive as downloads, and imports (channel

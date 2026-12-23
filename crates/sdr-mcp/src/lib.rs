@@ -19,7 +19,8 @@ pub use live::Live;
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::SessionHost;
 
-use sdr_core::{Command, Device};
+use sdr_core::Command;
+use sdr_session::RadioJob;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -30,9 +31,6 @@ pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26
 /// Key of the bearer token in the user's `secrets.json` (shared with the app's API keys).
 pub const TOKEN_KEY: &str = "mcp_token";
 
-/// Gives a borrowed device back to the session it came from.
-pub type GiveBack = Box<dyn FnOnce(Box<dyn Device>) + Send>;
-
 /// What the tools control. Methods without a default are the minimum a host provides; the rest
 /// default to driving the session with plain `Command`s.
 pub trait Host: Send + Sync + 'static {
@@ -40,8 +38,10 @@ pub trait Host: Send + Sync + 'static {
     fn send(&self, cmd: Command) -> Result<(), String>;
     /// The session's state, kept current from its events.
     fn live(&self) -> Arc<Mutex<Live>>;
-    /// Borrows the open device for a sweep, recording or calibration; receivers pause meanwhile.
-    fn lend_device(&self) -> Result<(Box<dyn Device>, GiveBack), String>;
+    /// Lends the open device to `job` (a sweep, recording or calibration) and steps it until it
+    /// is finished; receivers pause meanwhile. A job the host cannot run is dropped, and tells
+    /// its caller so.
+    fn run_job(&self, job: Box<dyn RadioJob>) -> Result<(), String>;
     /// Decoders that can be started: `[{id, title, what?, bands?: [{index, label, hz}]}]`.
     fn decoders(&self) -> Value;
     /// Optional parts this host offers: "tabs", "transcript", "transmit", "configurations".

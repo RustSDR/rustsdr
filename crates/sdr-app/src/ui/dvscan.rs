@@ -80,9 +80,7 @@ pub(crate) struct DvScan {
     from_mhz: f64,
     to_mhz: f64,
     pub(crate) found: Vec<Found>,
-    #[cfg(not(target_arch = "wasm32"))]
     note: String,
-    #[cfg(not(target_arch = "wasm32"))]
     survey: Option<survey::Run>,
 }
 
@@ -95,9 +93,7 @@ impl Default for DvScan {
             from_mhz: 438.0,
             to_mhz: 439.0,
             found: Vec::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             note: String::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             survey: None,
         }
     }
@@ -162,7 +158,6 @@ impl App {
                     .send(Command::SetChannelSettings { id, settings });
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(run) = &self.rig.dec.dvscan.survey {
             let msgs: Vec<survey::Msg> = run.rx.try_iter().collect();
             for msg in msgs {
@@ -175,12 +170,11 @@ impl App {
                         self.heard_survey(&found);
                         self.rig.dec.dvscan.found = found;
                     }
-                    survey::Msg::Done(dev, err) => {
+                    survey::Msg::Done(err) => {
                         st.survey = None;
                         st.note = err.unwrap_or_else(|| {
                             format!("Survey stopped: {} carrier(s)", st.found.len())
                         });
-                        drop(dev); // the radio goes back to the engine as it drops
                     }
                 }
             }
@@ -311,9 +305,6 @@ impl App {
                     .max_decimals(3),
             );
         });
-        #[cfg(target_arch = "wasm32")]
-        let _ = hw; // the survey borrows the radio from the engine, which the browser build does not do
-        #[cfg(not(target_arch = "wasm32"))]
         ui.horizontal(|ui| {
             if let Some(run) = &self.rig.dec.dvscan.survey {
                 if ui.button("■  Stop survey").clicked() {
@@ -327,17 +318,13 @@ impl App {
             {
                 self.claim_radio("digital");
                 self.rig.dec.dvscan.scanner = None;
-                let lent = self.rig.engine.lend_device();
                 let st = &mut self.rig.dec.dvscan;
                 let (from, to) = (st.from_mhz * 1e6, st.to_mhz * 1e6);
                 st.found.clear();
                 st.note = "Sweeping…".into();
-                st.survey = Some(survey::start(
-                    lent,
-                    from.min(to),
-                    from.max(to),
-                    self.ctx.clone(),
-                ));
+                let (run, job) = survey::start(from.min(to), from.max(to), self.ctx.clone());
+                st.survey = Some(run);
+                self.rig.engine.run_job(job);
             }
             ui.label(
                 RichText::new(&self.rig.dec.dvscan.note)
@@ -398,19 +385,21 @@ impl App {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+/// The survey as a job the engine steps with the radio (on the desktop's radio thread, or each
+/// frame in the browser): passes again and again until stopped.
 mod survey {
+    use crate::engine::RadioJob;
     use eframe::egui;
-    use sdr_core::Device;
-    use sdr_session::survey::{Found, pass};
+    use sdr_session::survey::{Found, Pass};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::mpsc::Receiver;
 
     pub(super) enum Msg {
         Note(String),
         Table(Vec<Found>),
-        Done(Option<Box<dyn Device>>, Option<String>),
+        /// Finished; why, if it failed.
+        Done(Option<String>),
     }
 
     pub(super) struct Run {
@@ -418,56 +407,29 @@ mod survey {
         pub(super) rx: Receiver<Msg>,
     }
 
-    pub(super) fn start(
-        lent: Receiver<Box<dyn Device>>,
-        from: f64,
-        to: f64,
-        ctx: egui::Context,
-    ) -> Run {
+    pub(super) fn start(from: f64, to: f64, ctx: egui::Context) -> (Run, Box<dyn RadioJob>) {
         let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = channel();
         let flag = stop.clone();
-        crate::engine::spawn_worker("survey", tx, ctx, |e| Msg::Done(None, Some(e)), move |tx, ctx| worker(lent, from, to, flag, tx, ctx));
-        Run { stop, rx }
-    }
-
-    fn worker(
-        lent: Receiver<Box<dyn Device>>,
-        from: f64,
-        to: f64,
-        stop: Arc<AtomicBool>,
-        tx: Sender<Msg>,
-        ctx: egui::Context,
-    ) {
-        let Ok(mut dev) = lent.recv() else {
-            _ = tx.send(Msg::Done(None, Some("No radio is open.".into())));
-            return;
-        };
-        let tuned = dev.frequency();
-        let mut table = Vec::new();
-        let mut err = None;
-        while !stop.load(Ordering::Relaxed) {
-            let note = |n: String| {
-                _ = tx.send(Msg::Note(n));
-                ctx.request_repaint();
-            };
-            let identify = |iq: &[_], rate| {
-                sdr_ch_dmr::identify(iq, rate).map(|i| (i.protocol.to_string(), i.code()))
-            };
-            if let Err(e) = pass(dev.as_mut(), from, to, &mut table, &stop, note, identify) {
-                err = Some(e.to_string());
-                break;
+        let (mut pass, mut table) = (Pass::new(from, to), Vec::new());
+        let (rx, job) = crate::engine::tool(ctx, |e| Msg::Done(Some(e)), move |dev, budget, send| {
+            if flag.load(Ordering::Relaxed) {
+                return Some(Msg::Done(None));
             }
-            _ = tx.send(Msg::Table(table.clone()));
-        }
-        _ = dev.set_frequency(tuned);
-        _ = tx.send(Msg::Done(Some(dev), err));
-        ctx.request_repaint();
+            let identify = &mut |iq: &[_], rate| sdr_ch_dmr::identify(iq, rate).map(|i| (i.protocol.to_string(), i.code()));
+            match pass.poll(dev, &mut table, &flag, budget, &mut |n| send(Msg::Note(n)), identify) {
+                Ok(false) => None,
+                Ok(true) => {
+                    send(Msg::Table(table.clone()));
+                    flag.load(Ordering::Relaxed).then_some(Msg::Done(None))
+                }
+                Err(e) => Some(Msg::Done(Some(e.to_string()))),
+            }
+        });
+        (Run { stop, rx }, job)
     }
 }
 
 /// The flag that stops the survey, while it runs (`ui::radio_use`).
-#[cfg(not(target_arch = "wasm32"))]
 impl DvScan {
     pub(super) fn survey_stop(&self) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
         self.survey.as_ref().map(|r| &r.stop)

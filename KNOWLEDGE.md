@@ -185,8 +185,11 @@ TODO.md; finished task lists are in git history.
 - `Loans` in `sdr-app/src/engine.rs` lends the open radio to one tool at a time (a sweep needs it alone); the session
   idles until it is back, and commands sent meanwhile wait there and are replayed in order. A tool is a `RadioJob` the
   engine steps (the engine thread on the desktop, the frame loop in the browser), so the same tool runs on both;
-  `Sweeper::poll` is resumable for that, reading what the step allows or what a browser radio has delivered. Older
-  tools still borrow the radio from their own thread with `lend_device` (desktop only).
+  `Sweeper::poll` is resumable for that, reading what the step allows or what a browser radio has delivered. Every
+  tool that borrows the radio is such a job (scans, survey, FM calibration, rtl_tcp sharing, MCP jobs, the headless
+  MCP host steps its own); `engine::tool` wraps a tab's tool with its messages, retune-back and panic report. The
+  long scans have a resumable form next to their blocking one (`fpv::Scan`, `survey::Pass`, the cell scanner's
+  calibration `Scan`/`Measure`, the rtl_tcp `Server`) for that.
 - `sdr-app/src/platform.rs` is the app's one door to the platform, with a desktop and a browser side each: kept files
   (`Store`: the settings folder, or local storage; tests point one at a temporary folder), downloads (reqwest on a
   thread, or `fetch()`, which needs the site to allow it), saving and opening a file the user picks, and local time.

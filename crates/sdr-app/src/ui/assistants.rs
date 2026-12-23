@@ -6,8 +6,8 @@
 use super::theme;
 use crate::app::App;
 use eframe::egui::{self, RichText};
-use sdr_core::{Command, Device, Event};
-use sdr_mcp::{GiveBack, Host, Live, Mcp, install, net};
+use sdr_core::{Command, Event};
+use sdr_mcp::{Host, Live, Mcp, install, net};
 use serde_json::{Value, json};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -76,12 +76,8 @@ impl Host for AppHost {
         self.live.clone()
     }
 
-    fn lend_device(&self) -> Result<(Box<dyn Device>, GiveBack), String> {
-        let lent = self.on_ui(|app| app.rig.engine.lend_device())?;
-        let dev = lent
-            .recv_timeout(Duration::from_secs(3))
-            .map_err(|_| "no radio is open, or the activity monitor is using it")?;
-        Ok((dev, Box::new(drop::<Box<dyn Device>>)))
+    fn run_job(&self, job: Box<dyn sdr_session::RadioJob>) -> Result<(), String> {
+        self.on_ui(move |app| app.rig.engine.run_job(job))
     }
 
     fn decoders(&self) -> Value {

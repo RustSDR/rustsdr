@@ -231,8 +231,8 @@ impl Host for TxHost {
     fn live(&self) -> Arc<std::sync::Mutex<sdr_mcp::Live>> {
         self.0.live()
     }
-    fn lend_device(&self) -> Result<(Box<dyn sdr_core::Device>, sdr_mcp::GiveBack), String> {
-        self.0.lend_device()
+    fn run_job(&self, job: Box<dyn sdr_session::RadioJob>) -> Result<(), String> {
+        self.0.run_job(job)
     }
     fn decoders(&self) -> Value {
         self.0.decoders()

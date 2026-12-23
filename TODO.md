@@ -137,8 +137,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ## 4. Devices and remote
 
 - [ ] Remote listening: Opus audio (browsers would decode it with WebCodecs, which needs HTTPS: `--tls`). Pure-Rust Opus encoders exist (rusty-opus, opus-pure, opus-rs: BSD-3-Clause; oxideav-opus: MIT) but are new single-maintainer crates; pick one only after a review of its code. UDP audio in stereo and audio over TCP (SDR++, gqrx); one output device per VFO (SDR++).
-- [ ] Move the tools that borrow the radio from a thread (DAB scan, DVB-T scan, band scan, DV scan, MCP jobs) to `RadioJob`s, as the FPV scan is, so they run in the browser too; `spawn_worker`, `Loan` and the thread borrower then go.
-- [ ] Browser build: DSP in a Web Worker (it runs on the UI thread today); AI analysis via fetch().
+- [ ] Browser build: DSP in a Web Worker (it runs on the UI thread today; design in `docs/specs/web-worker.md`); AI analysis via fetch().
 - [ ] MCP: trunk following; drone/radar/DF need hardware.
 - [ ] Network inputs: SpyServer, rsp_tcp, KiwiSDR and SDR++ Server clients, only with a public protocol description; SigMF file input and a local loopback input/output (SDRangel); a UDP transport for nodes; raw IQ streams and the sound card as IQ in the browser.
 - [ ] IQ out (SDRangel, SDR++): a remote sink with FEC, per-channel rtl_tcp or WebSocket IQ; IQ over UDP and the per-receiver SigMF recording in the browser.

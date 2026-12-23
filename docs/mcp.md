@@ -54,7 +54,8 @@ Every client is set up to start the `rustsdr` program installed next to the app 
 
 Frequencies are in Hz, levels in dBFS (spectrum values in dB, 0 = full-scale tone). Long tasks
 return `{job}`; poll `job_status`. One job at a time: it borrows the device, so receivers pause
-until it ends. The job list keeps the last 50 finished jobs.
+until it ends. While another tool in the app has the radio (a scan or the band monitor), a job is
+`waiting` until it is free; `stop_job` cancels it. The job list keeps the last 50 finished jobs.
 
 | Tool | Arguments | Does |
 |---|---|---|

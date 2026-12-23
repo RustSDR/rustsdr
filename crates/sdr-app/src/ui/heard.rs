@@ -100,7 +100,6 @@ impl App {
     }
 
     /// Repeaters from the digital-voice survey: carriers heard in two passes or more.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn heard_survey(&mut self, found: &[sdr_session::survey::Found]) {
         let Some(pos) = self.station_position() else { return };
         let now = super::decoders::unix_now();

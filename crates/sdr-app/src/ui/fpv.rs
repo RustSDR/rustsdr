@@ -199,11 +199,10 @@ impl App {
 mod scan {
     use crate::engine::RadioJob;
     use eframe::egui;
-    use sdr_core::Device;
     use sdr_session::fpv::{Found, Scan};
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::mpsc::Receiver;
 
     pub(super) enum Msg {
         Note(String),
@@ -215,52 +214,17 @@ mod scan {
         pub(super) rx: Receiver<Msg>,
     }
 
-    struct Job {
-        scan: Scan,
-        stop: Arc<AtomicBool>,
-        tx: Sender<Msg>,
-        ctx: egui::Context,
-        /// Where the radio was, to go back there.
-        tuned: Option<f64>,
-        done: bool,
-    }
-
     pub(super) fn start(ctx: egui::Context) -> (Run, Box<dyn RadioJob>) {
         let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = channel();
-        let job = Job { scan: Scan::default(), stop: stop.clone(), tx, ctx, tuned: None, done: false };
-        (Run { stop, rx }, Box::new(job))
-    }
-
-    impl RadioJob for Job {
-        fn poll(&mut self, dev: &mut dyn Device, budget: usize) -> bool {
-            let tuned = *self.tuned.get_or_insert_with(|| dev.frequency());
-            let (tx, ctx) = (&self.tx, &self.ctx);
-            let mut note = |n: String| {
-                _ = tx.send(Msg::Note(n));
-                ctx.request_repaint();
-            };
-            let result = match self.scan.poll(dev, &self.stop, budget, &mut note) {
-                Ok(None) => return false,
-                Ok(Some(found)) => Ok(found),
-                Err(e) => Err(e.to_string()),
-            };
-            _ = dev.set_frequency(tuned);
-            _ = self.tx.send(Msg::Done(result));
-            self.ctx.request_repaint();
-            self.done = true;
-            true
-        }
-    }
-
-    impl Drop for Job {
-        /// Dropped by the engine before it finished: there was no radio, or it was closed.
-        fn drop(&mut self) {
-            if !self.done {
-                _ = self.tx.send(Msg::Done(Err("No radio is open.".into())));
-                self.ctx.request_repaint();
+        let (flag, mut scan) = (stop.clone(), Scan::default());
+        let (rx, job) = crate::engine::tool(ctx, |e| Msg::Done(Err(e)), move |dev, budget, send| {
+            match scan.poll(dev, &flag, budget, &mut |n| send(Msg::Note(n))) {
+                Ok(None) => None,
+                Ok(Some(found)) => Some(Msg::Done(Ok(found))),
+                Err(e) => Some(Msg::Done(Err(e.to_string()))),
             }
-        }
+        });
+        (Run { stop, rx }, job)
     }
 }
 
@@ -353,7 +317,6 @@ mod rec {
 }
 
 /// The flag that stops the FPV band scan, while it runs (`ui::radio_use`).
-#[cfg(not(target_arch = "wasm32"))]
 impl Fpv {
     pub(super) fn scan_stop(&self) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
         self.scan.as_ref().map(|r| &r.stop)

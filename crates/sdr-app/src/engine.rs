@@ -1,6 +1,6 @@
 //! Drives the session in real time and mixes channel audio into the output ring.
 //! Native: runs on its own thread. Web: stepped from the UI frame loop.
-// shortcut: web runs DSP on the UI thread; move it to a Web Worker when WebUSB rates need it (phase 2).
+// shortcut: web runs DSP on the UI thread; move it to a Web Worker when WebUSB rates need it (docs/specs/web-worker.md).
 
 use sdr_audio::Producer;
 use sdr_core::{Command, Event};
@@ -23,16 +23,9 @@ fn ring_sink(mut p: Producer<f32>, master: Master) -> AudioSink {
     })
 }
 
-/// A tool that needs the radio to itself for a while (a sweep). The engine lends it the radio and
-/// steps it: on the engine's thread on the desktop, in the page's frame loop in the browser, so one
-/// tool runs on both. The radio goes back once `poll` says it is finished, or when the engine
-/// drops the job (no radio open, or the radio was closed meanwhile); a job tells its tab so in its
-/// `Drop`. Tools that block on the radio from their own thread borrow it with `lend_device`
-/// instead (desktop only).
-pub(crate) trait RadioJob: Send {
-    /// Goes on, reading about `budget` samples at most; true once finished.
-    fn poll(&mut self, dev: &mut dyn sdr_core::Device, budget: usize) -> bool;
-}
+/// A tool that borrows the radio: the engine steps it, on its own thread on the desktop and in
+/// the page's frame loop in the browser, so one tool runs on both.
+pub(crate) use sdr_session::RadioJob;
 
 /// Each engine step lets a job read this much signal: a radio whose reads wait blocks that long
 /// at most, and the demo radio (which never waits) gives no more than this per step.
@@ -63,7 +56,6 @@ enum Msg {
     Cmd(Command),
     Audio(Producer<f32>, Master),
     Tap(u32, Option<sdr_session::ChannelTap>),
-    Lend(std::sync::mpsc::Sender<Box<dyn sdr_core::Device>>),
     Job(Box<dyn RadioJob>),
     History(Option<std::sync::Arc<std::sync::Mutex<sdr_session::history::IqHistory>>>),
     IqTap(&'static str, Option<sdr_session::IqTap>),
@@ -106,8 +98,7 @@ impl EngineHandle {
                             Ok(Msg::Recorder(r)) => engine.set_recorder(r),
                             Ok(Msg::ChannelsRecorder(r)) => engine.set_channels_recorder(r),
                             Ok(Msg::Player(p)) => engine.set_player(p),
-                            Ok(Msg::Lend(to)) => loans.lend(&mut engine, Borrower::Thread(to)),
-                            Ok(Msg::Job(job)) => loans.lend(&mut engine, Borrower::Job(job)),
+                            Ok(Msg::Job(job)) => loans.lend(&mut engine, job),
                             Err(std::sync::mpsc::TryRecvError::Empty) => break,
                             Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
                         }
@@ -196,123 +187,72 @@ impl EngineHandle {
         batches.into_iter().flatten().collect()
     }
 
-    /// Lends the open device out (the receiver yields `None` when there is none); the engine
-    /// idles until the borrower drops it (see [`Loan`]).
-    pub fn lend_device(&mut self) -> std::sync::mpsc::Receiver<Box<dyn sdr_core::Device>> {
-        let (to, from) = std::sync::mpsc::channel();
-        _ = self.tx.send(Msg::Lend(to));
-        from
-    }
-
-    /// Lends the radio to `job` (after the borrower before it, if one has it) and steps it.
+    /// Lends the radio to `job` (after the job before it, if one has it) and steps it.
     pub(crate) fn run_job(&mut self, job: Box<dyn RadioJob>) {
         _ = self.tx.send(Msg::Job(job));
     }
 
 }
 
-/// Spawns a worker that borrows the radio. If it panics, `crashed(text)` goes to its tab on `tx`
-/// (the radio has gone back already: its [`Loan`] dropped while unwinding), so the tab shows it
-/// stopped with the error instead of running forever.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn spawn_worker<M: Send + 'static>(
-    name: &str,
+/// A tab's tool as a [`RadioJob`]: `step` goes on with the radio, sends its tab messages with
+/// `send`, and returns its last message once finished; the radio is tuned back to where it was
+/// then. If `step` panics, or the engine drops the tool unfinished (no radio open, or the radio was
+/// closed), the tab gets `failed(why)` instead, so it never waits forever. Every message wakes the
+/// window.
+pub(crate) fn tool<M: Send + 'static>(
+    ctx: eframe::egui::Context,
+    failed: fn(String) -> M,
+    step: impl FnMut(&mut dyn sdr_core::Device, usize, &dyn Fn(M)) -> Option<M> + Send + 'static,
+) -> (std::sync::mpsc::Receiver<M>, Box<dyn RadioJob>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    (rx, Box::new(Tool { step: Box::new(step), tx, ctx, failed, tuned: None, done: false }))
+}
+
+type Step<M> = Box<dyn FnMut(&mut dyn sdr_core::Device, usize, &dyn Fn(M)) -> Option<M> + Send>;
+
+struct Tool<M> {
+    step: Step<M>,
     tx: std::sync::mpsc::Sender<M>,
     ctx: eframe::egui::Context,
-    crashed: fn(String) -> M,
-    body: impl FnOnce(std::sync::mpsc::Sender<M>, eframe::egui::Context) + Send + 'static,
-) {
-    let (sos, wake) = (tx.clone(), ctx.clone());
-    std::thread::Builder::new()
-        .name(name.into())
-        .spawn(move || {
-            if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(tx, ctx))) {
-                _ = sos.send(crashed(format!("Stopped after an internal error: {}", sdr_session::panic_text(&*p))));
-                wake.request_repaint();
-            }
-        })
-        .expect("spawn worker thread");
+    failed: fn(String) -> M,
+    /// Where the radio was, to go back there.
+    tuned: Option<f64>,
+    done: bool,
 }
 
-type Back = (u64, Box<dyn sdr_core::Device>);
-
-/// Who borrows the radio: a worker thread (desktop only), or a job the engine steps.
-enum Borrower {
-    #[cfg(not(target_arch = "wasm32"))]
-    Thread(std::sync::mpsc::Sender<Box<dyn sdr_core::Device>>),
-    Job(Box<dyn RadioJob>),
+impl<M: Send> RadioJob for Tool<M> {
+    fn poll(&mut self, dev: &mut dyn sdr_core::Device, budget: usize) -> bool {
+        let tuned = *self.tuned.get_or_insert_with(|| dev.frequency());
+        let (tx, ctx) = (&self.tx, &self.ctx);
+        let send = |m: M| {
+            _ = tx.send(m);
+            ctx.request_repaint();
+        };
+        let step = &mut self.step;
+        let last = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(dev, budget, &send))) {
+            Ok(None) => return false,
+            Ok(Some(m)) => m,
+            Err(p) => (self.failed)(format!("Stopped after an internal error: {}", sdr_session::panic_text(&*p))),
+        };
+        _ = dev.set_frequency(tuned);
+        send(last);
+        self.done = true;
+        true
+    }
 }
 
-/// The radio as a worker borrows it: it goes back to the engine when dropped, also when the worker
-/// panics or its result is never read.
-#[cfg(not(target_arch = "wasm32"))]
-struct Loan {
-    dev: Option<Box<dyn sdr_core::Device>>,
-    /// The open (see [`Loans::open`]) it was lent from.
-    open: u64,
-    back: std::sync::mpsc::Sender<Back>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for Loan {
+impl<M> Drop for Tool<M> {
     fn drop(&mut self) {
-        if let Some(d) = self.dev.take() {
-            _ = self.back.send((self.open, d));
+        if !self.done {
+            _ = self.tx.send((self.failed)("No radio is open.".into()));
+            self.ctx.request_repaint();
         }
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-impl sdr_core::Device for Loan {
-    fn info(&self) -> &sdr_core::DeviceInfo {
-        self.dev.as_ref().unwrap().info()
-    }
-    fn sample_rate(&self) -> f64 {
-        self.dev.as_ref().unwrap().sample_rate()
-    }
-    fn set_sample_rate(&mut self, hz: f64) -> sdr_core::Result<()> {
-        self.dev.as_mut().unwrap().set_sample_rate(hz)
-    }
-    fn frequency(&self) -> f64 {
-        self.dev.as_ref().unwrap().frequency()
-    }
-    fn set_frequency(&mut self, hz: f64) -> sdr_core::Result<()> {
-        self.dev.as_mut().unwrap().set_frequency(hz)
-    }
-    fn read(&mut self, buf: &mut [sdr_core::Complex32]) -> sdr_core::Result<usize> {
-        self.dev.as_mut().unwrap().read(buf)
-    }
-    fn sample_rates(&self) -> Vec<f64> {
-        self.dev.as_ref().unwrap().sample_rates()
-    }
-    fn settings(&self) -> serde_json::Value {
-        self.dev.as_ref().unwrap().settings()
-    }
-    fn set_settings(&mut self, settings: serde_json::Value) -> sdr_core::Result<()> {
-        self.dev.as_mut().unwrap().set_settings(settings)
-    }
-    fn frequency_ranges(&self) -> Vec<(f64, f64)> {
-        self.dev.as_ref().unwrap().frequency_ranges()
-    }
-    fn stale_after_retune(&self) -> usize {
-        self.dev.as_ref().unwrap().stale_after_retune()
-    }
-    fn sweep_block(&self) -> usize {
-        self.dev.as_ref().unwrap().sweep_block()
-    }
-    fn start_sweep(&mut self, first_hz: f64, step_hz: f64, hops: usize, blocks: usize) -> sdr_core::Result<()> {
-        self.dev.as_mut().unwrap().start_sweep(first_hz, step_hz, hops, blocks)
-    }
-    fn read_sweep(&mut self, buf: &mut [sdr_core::Complex32]) -> sdr_core::Result<f64> {
-        self.dev.as_mut().unwrap().read_sweep(buf)
-    }
-    fn stop_sweep(&mut self) -> sdr_core::Result<()> {
-        self.dev.as_mut().unwrap().stop_sweep()
-    }
-}
+type Back = (u64, Box<dyn sdr_core::Device>);
 
-/// The one place the radio is handed out: to a tab's worker or job, one at a time, while the
-/// session idles. What is sent for the radio meanwhile waits here.
+/// The one place the radio is handed out: to a tab's job, one at a time, while the session idles. What is sent for the radio meanwhile waits here.
 struct Loans {
     /// Counts OpenDevice/CloseDevice: a loan from an earlier open is dropped when it comes back,
     /// so a closed radio is never taken back (and its USB interface is released).
@@ -321,7 +261,7 @@ struct Loans {
     out: Option<u64>,
     /// Borrow requests made while it is out, served as it comes back (one monitor stopping, the
     /// next one starting).
-    waiting: Vec<Borrower>,
+    waiting: Vec<Box<dyn RadioJob>>,
     /// Commands sent while it is out, replayed in order once it is back in the session.
     queued: Vec<Command>,
     back: (std::sync::mpsc::Sender<Back>, std::sync::mpsc::Receiver<Back>),
@@ -338,22 +278,18 @@ impl Loans {
         self.out == Some(self.open)
     }
 
-    fn lend(&mut self, engine: &mut Engine, b: Borrower) {
+    fn lend(&mut self, engine: &mut Engine, job: Box<dyn RadioJob>) {
         match engine.session_mut().take_device() {
-            Some(d) => self.give(d, b),
-            None if self.lent() => self.waiting.push(b),
-            None => {} // no radio: a worker sees the sender gone, a job is dropped
+            Some(d) => self.give(d, job),
+            None if self.lent() => self.waiting.push(job),
+            None => {} // no radio: the job is dropped, and tells its tab
         }
     }
 
-    /// A worker that gave up drops the loan, which comes back through [`Loans::poll`].
-    fn give(&mut self, d: Box<dyn sdr_core::Device>, b: Borrower) {
+    /// The radio comes back through [`Loans::poll`] once the job is done.
+    fn give(&mut self, d: Box<dyn sdr_core::Device>, job: Box<dyn RadioJob>) {
         self.out = Some(self.open);
-        match b {
-            #[cfg(not(target_arch = "wasm32"))]
-            Borrower::Thread(to) => _ = to.send(Box::new(Loan { dev: Some(d), open: self.open, back: self.back.0.clone() })),
-            Borrower::Job(job) => self.job = Some((job, d)),
-        }
+        self.job = Some((job, d));
     }
 
     /// Steps the job that has the radio. Once it is finished, or the radio was closed meanwhile,
@@ -452,7 +388,7 @@ impl EngineHandle {
 
     /// Lends the radio to `job` (after the job before it, if one has it) and steps it each frame.
     pub(crate) fn run_job(&mut self, job: Box<dyn RadioJob>) {
-        self.loans.lend(&mut self.engine, Borrower::Job(job));
+        self.loans.lend(&mut self.engine, job);
     }
 
     pub fn set_audio(&mut self, p: Producer<f32>) {
@@ -507,6 +443,8 @@ impl EngineHandle {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, channel};
 
     fn engine() -> Engine {
@@ -519,49 +457,48 @@ mod tests {
         e
     }
 
-    fn borrow(l: &mut Loans, e: &mut Engine) -> Receiver<Box<dyn sdr_core::Device>> {
-        let (to, from) = channel();
-        l.lend(e, Borrower::Thread(to));
-        from
+    /// Holds the radio until `release` lets it go.
+    struct Hold(Arc<AtomicBool>);
+
+    impl RadioJob for Hold {
+        fn poll(&mut self, _: &mut dyn sdr_core::Device, _: usize) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    fn hold(l: &mut Loans, e: &mut Engine) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        l.lend(e, Box::new(Hold(flag.clone())));
+        flag
+    }
+
+    /// The job holding the radio lets go, and the radio comes back.
+    fn release(l: &mut Loans, e: &mut Engine, flag: &AtomicBool) {
+        flag.store(true, Ordering::Relaxed);
+        assert!(l.step_job().is_none());
+        l.poll(e);
     }
 
     #[test]
     fn a_lend_while_lent_gets_the_radio_as_it_comes_back() {
         let (mut l, mut e) = (Loans::new(), engine());
-        let first = borrow(&mut l, &mut e).try_recv().unwrap();
-        let second = borrow(&mut l, &mut e);
-        assert!(second.try_recv().is_err());
-        drop(first);
-        l.poll(&mut e);
-        assert!(second.try_recv().is_ok());
+        let first = hold(&mut l, &mut e);
+        let _second = hold(&mut l, &mut e);
+        assert_eq!(l.waiting.len(), 1);
+        release(&mut l, &mut e, &first);
+        assert!(l.waiting.is_empty() && l.job.is_some());
         assert!(e.session().sample_rate().is_none(), "handed to the waiter, not back in the session");
-    }
-
-    #[test]
-    fn a_waiter_that_gave_up_passes_the_radio_on() {
-        let (mut l, mut e) = (Loans::new(), engine());
-        let first = borrow(&mut l, &mut e).try_recv().unwrap();
-        drop(borrow(&mut l, &mut e));
-        let third = borrow(&mut l, &mut e);
-        drop(first);
-        l.poll(&mut e);
-        let dev = third.try_recv().unwrap();
-        drop(dev);
-        l.poll(&mut e);
-        assert!(e.session().sample_rate().is_some());
-        assert!(!l.lent());
     }
 
     #[test]
     fn commands_sent_while_lent_are_replayed_in_order() {
         let (mut l, mut e) = (Loans::new(), engine());
         e.step(0.0);
-        let dev = borrow(&mut l, &mut e).try_recv().unwrap();
+        let dev = hold(&mut l, &mut e);
         l.cmd(&mut e, Command::SetFrequency { hz: 100e6 });
         l.cmd(&mut e, Command::SetRunning(true));
         assert!(e.step(0.0).is_empty(), "nothing handled while lent");
-        drop(dev);
-        l.poll(&mut e);
+        release(&mut l, &mut e, &dev);
         let ev = e.step(0.0);
         assert!(!ev.iter().any(|e| matches!(e, Event::Error(_))), "{ev:?}");
         let at = |want: &Event| ev.iter().position(|e| e == want).unwrap();
@@ -572,14 +509,13 @@ mod tests {
     fn a_failed_open_while_lent_keeps_the_radio_and_its_queue() {
         let (mut l, mut e) = (Loans::new(), engine());
         e.step(0.0);
-        let dev = borrow(&mut l, &mut e).try_recv().unwrap();
+        let dev = hold(&mut l, &mut e);
         l.cmd(&mut e, Command::SetFrequency { hz: 100e6 });
         l.cmd(&mut e, Command::OpenDevice { driver: "nope".into(), id: String::new() });
         assert!(l.lent(), "still out: the failed open is no new radio");
         let ev = e.step(0.0);
         assert!(!ev.iter().any(|e| matches!(e, Event::Error(m) if m.contains("no device open"))), "{ev:?}");
-        drop(dev);
-        l.poll(&mut e);
+        release(&mut l, &mut e, &dev);
         assert!(e.session().sample_rate().is_some(), "the radio came back");
         assert!(e.step(0.0).contains(&Event::FrequencyChanged { hz: 100e6 }), "and the queue with it");
     }
@@ -587,7 +523,7 @@ mod tests {
     #[test]
     fn only_the_latest_tuning_waits_while_lent() {
         let (mut l, mut e) = (Loans::new(), engine());
-        let _dev = borrow(&mut l, &mut e).try_recv().unwrap();
+        let _dev = hold(&mut l, &mut e);
         for i in 0..1000 {
             l.cmd(&mut e, Command::SetFrequency { hz: 100e6 + i as f64 });
         }
@@ -599,7 +535,7 @@ mod tests {
     #[test]
     fn device_settings_sent_while_lent_merge() {
         let (mut l, mut e) = (Loans::new(), engine());
-        let _dev = borrow(&mut l, &mut e).try_recv().unwrap();
+        let _dev = hold(&mut l, &mut e);
         l.cmd(&mut e, Command::SetDeviceSettings(serde_json::json!({ "gain_db": 20, "ppm": 3 })));
         l.cmd(&mut e, Command::SetDeviceSettings(serde_json::json!({ "gain_db": 30, "bias_tee": true })));
         assert_eq!(l.queued, [Command::SetDeviceSettings(serde_json::json!({ "gain_db": 30, "ppm": 3, "bias_tee": true }))]);
@@ -608,14 +544,14 @@ mod tests {
     #[test]
     fn a_close_while_lent_drops_the_radio_as_it_comes_back() {
         let (mut l, mut e) = (Loans::new(), engine());
-        let dev = borrow(&mut l, &mut e).try_recv().unwrap();
-        let waiter = borrow(&mut l, &mut e);
+        let _dev = hold(&mut l, &mut e);
+        let waiter = job(&mut l, &mut e, 1);
         l.cmd(&mut e, Command::CloseDevice);
         assert!(e.step(0.0).contains(&Event::DeviceClosed), "closed now, not when it comes back");
-        drop(dev);
+        assert!(l.step_job().is_none(), "the holder is dropped: its radio is closed");
         l.poll(&mut e);
         assert!(e.session().sample_rate().is_none());
-        assert!(waiter.recv().is_err(), "the waiter hears there is no radio");
+        assert_eq!(waiter.try_recv(), Ok(true), "the waiter hears there is no radio");
         assert!(!l.lent());
     }
 
@@ -641,7 +577,7 @@ mod tests {
 
     fn job(l: &mut Loans, e: &mut Engine, left: usize) -> Receiver<bool> {
         let (dropped, rx) = channel();
-        l.lend(e, Borrower::Job(Box::new(Count { left, dropped })));
+        l.lend(e, Box::new(Count { left, dropped }));
         rx
     }
 
@@ -663,13 +599,12 @@ mod tests {
     }
 
     #[test]
-    fn a_job_waits_for_a_worker_and_a_close_drops_it() {
+    fn a_job_waits_for_the_one_before_and_a_close_drops_it() {
         let (mut l, mut e) = (Loans::new(), engine());
-        let dev = borrow(&mut l, &mut e).try_recv().unwrap();
+        let dev = hold(&mut l, &mut e);
         let dropped = job(&mut l, &mut e, usize::MAX);
-        assert!(l.job.is_none(), "waiting");
-        drop(dev);
-        l.poll(&mut e);
+        assert_eq!(l.waiting.len(), 1, "waiting");
+        release(&mut l, &mut e, &dev);
         assert!(l.job.is_some(), "the job got the radio as it came back");
         assert!(l.step_job().is_none());
         l.cmd(&mut e, Command::CloseDevice);
@@ -684,6 +619,29 @@ mod tests {
         let mut l = Loans::new();
         let mut e = Engine::new(Registry::default());
         assert_eq!(job(&mut l, &mut e, 1).try_recv(), Ok(true));
+    }
+
+    /// A tab's tool tunes the radio back when done; dropped unfinished or panicking, its tab hears why.
+    #[test]
+    fn a_tool_reports_how_it_ended() {
+        use sdr_core::Device;
+        let mut dev = sdr_dev_demo::DemoDevice::new(None);
+        let at = dev.frequency();
+        let (rx, mut job) = tool(eframe::egui::Context::default(), Err, |dev, _, send| {
+            send(Ok("note"));
+            _ = dev.set_frequency(dev.frequency() + 1e6);
+            Some(Ok("done"))
+        });
+        assert!(job.poll(&mut dev, 1));
+        drop(job);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Ok("note"), Ok("done")]);
+        assert_eq!(dev.frequency(), at, "tuned back");
+        let (rx, job) = tool(eframe::egui::Context::default(), Err::<&str, _>, |_, _, _| None);
+        drop(job);
+        assert_eq!(rx.try_recv(), Ok(Err("No radio is open.".into())));
+        let (rx, mut job) = tool(eframe::egui::Context::default(), Err::<&str, _>, |_, _, _| panic!("scan bug"));
+        assert!(job.poll(&mut dev, 1));
+        assert!(matches!(rx.try_recv(), Ok(Err(e)) if e.contains("scan bug")));
     }
 
     /// A decoder that panics on its first block.

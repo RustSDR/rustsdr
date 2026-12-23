@@ -5,10 +5,9 @@
 use crate::app::App;
 use crate::ui::theme;
 use egui::RichText;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::sync::mpsc::Receiver;
 
 /// rtl_tcp's usual port.
 pub const PORT: u16 = 1234;
@@ -16,8 +15,8 @@ pub const PORT: u16 = 1234;
 pub(crate) struct Share {
     pub port: u16,
     stop: Arc<AtomicBool>,
-    why: Arc<Mutex<Option<String>>>,
-    thread: JoinHandle<()>,
+    /// Why it stopped, once it has (`None`: stopped by the user).
+    done: Receiver<Option<String>>,
 }
 
 /// This computer's address on the local network, for the text the user passes on (no packet is sent:
@@ -31,20 +30,24 @@ fn lan_ip() -> Option<std::net::IpAddr> {
 impl App {
     /// Tests: shares the radio on `port` of every interface (as the button does with 1234).
     pub fn share_radio(&mut self, port: u16) {
-        let lent = self.rig.engine.lend_device();
-        let (stop, why) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
-        let (s, w) = (stop.clone(), why.clone());
-        let thread = std::thread::spawn(move || {
-            let Ok(mut dev) = lent.recv_timeout(Duration::from_secs(3)) else {
-                *w.lock().unwrap() = Some("No radio to share, or another tool is using it.".into());
-                return;
-            };
-            if let Err(e) = sdr_dev_rtltcp::server::serve(&mut *dev, ([0, 0, 0, 0], port).into(), &s) {
-                *w.lock().unwrap() = Some(e);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (flag, mut server) = (stop.clone(), None);
+        // The engine steps the server with the radio, and takes the radio back once it stops.
+        let (done, job) = crate::engine::tool(self.ctx.clone(), Some, move |dev, budget, _| {
+            if flag.load(Ordering::Relaxed) {
+                return Some(None);
             }
-            // Dropping the loan gives the radio back to this window.
+            let s = match &mut server {
+                Some(s) => s,
+                None => match sdr_dev_rtltcp::server::Server::bind(([0, 0, 0, 0], port).into()) {
+                    Ok(s) => server.insert(s),
+                    Err(e) => return Some(Some(e)),
+                },
+            };
+            s.poll(dev, budget).err().map(Some)
         });
-        self.rig.share = Some(Share { port, stop, why, thread });
+        self.rig.engine.run_job(job);
+        self.rig.share = Some(Share { port, stop, done });
     }
 
     /// Tests: stops sharing; the radio comes back.
@@ -55,9 +58,9 @@ impl App {
     }
 
     pub(crate) fn share_row(&mut self, ui: &mut egui::Ui) {
-        if self.rig.share.as_ref().is_some_and(|s| s.thread.is_finished()) {
-            let s = self.rig.share.take().unwrap();
-            if let Some(e) = s.why.lock().unwrap().take() {
+        if let Some(why) = self.rig.share.as_ref().and_then(|s| s.done.try_recv().ok()) {
+            self.rig.share = None;
+            if let Some(e) = why {
                 self.error(format!("Sharing stopped: {e}"));
             }
         }

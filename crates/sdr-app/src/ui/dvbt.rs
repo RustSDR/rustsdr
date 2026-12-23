@@ -1,9 +1,8 @@
 //! The DVB-T card's extras: the channel scan and the decoded window's body. The scan borrows the
-//! radio (like the activity monitor), sweeps the TV bands with `sdr_session::sweep`, and runs the
+//! radio (like the activity monitor) on the desktop and in the browser, sweeps the TV bands with `sdr_session::sweep`, and runs the
 //! plugin's finder on every channel whose spectrum has the flat top of a multiplex.
 
 use super::theme;
-#[cfg(not(target_arch = "wasm32"))]
 use super::scan;
 use crate::app::{App, fmt_hz};
 use eframe::egui::{self, RichText};
@@ -22,9 +21,7 @@ pub(crate) struct Dvbt {
     /// Where Start tunes: a channel clicked in the list (else the band preset).
     pub(crate) tune: Option<f64>,
     pub(crate) recording: Option<(u16, String)>,
-    #[cfg(not(target_arch = "wasm32"))]
     scan: Option<scan::Run>,
-    #[cfg(not(target_arch = "wasm32"))]
     note: String,
 }
 
@@ -109,28 +106,23 @@ impl App {
             "This radio sees about 2 MHz of a 7.6 MHz channel: enough to find multiplexes and read their settings. Watching or recording a programme needs a wideband radio such as a HackRF (9.2 MS/s or more)."
         };
         ui.add(egui::Label::new(RichText::new(why).small().color(theme::TEXT_DIM)).wrap());
-        #[cfg(target_arch = "wasm32")]
-        let _ = hw; // the scan borrows the radio from the engine, which the browser build does not do
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let scanning = self.rig.dec.dvbt.scan.is_some();
-            ui.horizontal(|ui| {
-                if scanning {
-                    if ui.button("■  Stop scan").clicked() {
-                        self.dvbt_stop_scan();
-                    }
-                    ui.spinner();
-                } else if ui
-                    .add_enabled(hw, egui::Button::new("🔍  Scan channels"))
-                    .on_hover_text("Sweeps VHF 5–12 and UHF 21–48, then looks at every channel that looks like a multiplex. The radio is busy for 10–60 s.")
-                    .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
-                    .clicked()
-                {
-                    self.dvbt_scan();
+        let scanning = self.rig.dec.dvbt.scan.is_some();
+        ui.horizontal(|ui| {
+            if scanning {
+                if ui.button("■  Stop scan").clicked() {
+                    self.dvbt_stop_scan();
                 }
-                ui.label(RichText::new(&self.rig.dec.dvbt.note).small().color(theme::TEXT_DIM));
-            });
-        }
+                ui.spinner();
+            } else if ui
+                .add_enabled(hw, egui::Button::new("🔍  Scan channels"))
+                .on_hover_text("Sweeps VHF 5–12 and UHF 21–48, then looks at every channel that looks like a multiplex. The radio is busy for 10–60 s.")
+                .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
+                .clicked()
+            {
+                self.dvbt_scan();
+            }
+            ui.label(RichText::new(&self.rig.dec.dvbt.note).small().color(theme::TEXT_DIM));
+        });
         let rows: Vec<(u32, Value)> = self.rig.dec.dvbt.found.iter().map(|(k, v)| (*k, v.clone())).collect();
         for (_, p) in rows {
             let colour = if p["kind"] == "none" { theme::TEXT_DIM } else { theme::GOOD };
@@ -241,29 +233,22 @@ impl App {
 
     /// Polled every frame: scan progress, and the radio coming back.
     pub(crate) fn dvbt_poll(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let Some(run) = &self.rig.dec.dvbt.scan else { return };
-            let msgs: Vec<scan::Msg> = run.rx.try_iter().collect();
-            let mut done = None;
-            for msg in msgs {
-                match msg {
-                    scan::Msg::Note(n) => self.rig.dec.dvbt.note = n,
-                    scan::Msg::Found(p) => self.rig.dec.dvbt.on_event("dvbt_channel", p),
-                    scan::Msg::Done(dev, err) => done = Some((dev, err)),
+        let Some(run) = &self.rig.dec.dvbt.scan else { return };
+        let msgs: Vec<scan::Msg> = run.rx.try_iter().collect();
+        for msg in msgs {
+            let st = &mut self.rig.dec.dvbt;
+            match msg {
+                scan::Msg::Note(n) => st.note = n,
+                scan::Msg::Found(p) => st.on_event("dvbt_channel", p),
+                scan::Msg::Done(err) => {
+                    st.scan = None;
+                    let n = st.found.values().filter(|p| p["kind"] != "none").count();
+                    st.note = err.unwrap_or_else(|| format!("Scan done: {n} multiplexes"));
                 }
-            }
-            if let Some((dev, err)) = done {
-                drop(dev); // the radio goes back to the engine as it drops
-                let st = &mut self.rig.dec.dvbt;
-                st.scan = None;
-                let n = st.found.values().filter(|p| p["kind"] != "none").count();
-                st.note = err.unwrap_or_else(|| format!("Scan done: {n} multiplexes"));
             }
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn dvbt_scan(&mut self) {
         self.claim_radio("dvbt");
         // VHF band III (channels 5–12) and UHF 21–48, each swept as its own segment so a radio that
@@ -284,14 +269,14 @@ impl App {
             Some(e) // list every flat channel, even an empty one
         });
         self.dvbt_rate();
-        let lent = self.rig.engine.lend_device();
+        let (run, job) = scan::start(self.ctx.clone(), plan, sdr_ch_dvbt::BLOCK_S + 0.02, detect);
         let st = &mut self.rig.dec.dvbt;
         st.found.clear();
         st.note = "Sweeping…".into();
-        st.scan = Some(scan::start(lent, self.ctx.clone(), plan, sdr_ch_dvbt::BLOCK_S + 0.02, detect));
+        st.scan = Some(run);
+        self.rig.engine.run_job(job);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn dvbt_stop_scan(&mut self) {
         if let Some(run) = &self.rig.dec.dvbt.scan {
             run.stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -300,7 +285,6 @@ impl App {
 }
 
 /// The flag that stops the channel scan, while it runs (`ui::radio_use`).
-#[cfg(not(target_arch = "wasm32"))]
 impl Dvbt {
     pub(super) fn scan_stop(&self) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
         self.scan.as_ref().map(|r| &r.stop)

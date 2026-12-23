@@ -1,9 +1,8 @@
 //! The DAB card's ensemble scan: it borrows the radio (like the DVB-T scan and the activity
-//! monitor), sweeps the Band III blocks with `sdr_session::sweep`, and decodes the ensemble
+//! monitor), on the desktop and in the browser, sweeps the Band III blocks with `sdr_session::sweep`, and decodes the ensemble
 //! (label, services, quality) on every block that looks like a flat DAB multiplex.
 
 use super::theme;
-#[cfg(not(target_arch = "wasm32"))]
 use super::scan;
 use crate::app::App;
 use eframe::egui::{self, RichText};
@@ -14,9 +13,7 @@ use std::collections::BTreeMap;
 pub(crate) struct DabScan {
     /// Latest found ensemble per EID (or block centre as a fallback key).
     pub(crate) found: BTreeMap<u64, Value>,
-    #[cfg(not(target_arch = "wasm32"))]
     scan: Option<scan::Run>,
-    #[cfg(not(target_arch = "wasm32"))]
     note: String,
 }
 
@@ -39,28 +36,23 @@ impl App {
     /// Scan button, explanation and the ensembles found, under the DAB card's block picker.
     pub(crate) fn dab_card(&mut self, ui: &mut egui::Ui, hw: bool) {
         ui.add(egui::Label::new(RichText::new("Scan sweeps the Band III blocks and lists every DAB ensemble it hears, with its stations and signal quality. The radio is busy for 20–90 s.").small().color(theme::TEXT_DIM)).wrap());
-        #[cfg(target_arch = "wasm32")]
-        let _ = hw; // the scan borrows the radio from the engine, which the browser build does not do
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let scanning = self.rig.dec.dab_scan.scan.is_some();
-            ui.horizontal(|ui| {
-                if scanning {
-                    if ui.button("■  Stop scan").clicked() {
-                        self.dab_stop_scan();
-                    }
-                    ui.spinner();
-                } else if ui
-                    .add_enabled(hw, egui::Button::new("🔍  Scan ensembles"))
-                    .on_hover_text("Sweeps Band III (174–240 MHz) and decodes the ensemble on every block that carries DAB. The radio is busy for 20–90 s.")
-                    .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
-                    .clicked()
-                {
-                    self.dab_scan();
+        let scanning = self.rig.dec.dab_scan.scan.is_some();
+        ui.horizontal(|ui| {
+            if scanning {
+                if ui.button("■  Stop scan").clicked() {
+                    self.dab_stop_scan();
                 }
-                ui.label(RichText::new(&self.rig.dec.dab_scan.note).small().color(theme::TEXT_DIM));
-            });
-        }
+                ui.spinner();
+            } else if ui
+                .add_enabled(hw, egui::Button::new("🔍  Scan ensembles"))
+                .on_hover_text("Sweeps Band III (174–240 MHz) and decodes the ensemble on every block that carries DAB. The radio is busy for 20–90 s.")
+                .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
+                .clicked()
+            {
+                self.dab_scan();
+            }
+            ui.label(RichText::new(&self.rig.dec.dab_scan.note).small().color(theme::TEXT_DIM));
+        });
         let rows: Vec<Value> = self.rig.dec.dab_scan.found.values().cloned().collect();
         for p in rows {
             let resp = ui.add(egui::Label::new(RichText::new(line(&p)).monospace().color(theme::GOOD)).sense(egui::Sense::click()));
@@ -90,32 +82,25 @@ impl App {
 
     /// Polled every frame: scan progress, and the radio coming back.
     pub(crate) fn dab_poll(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let Some(run) = &self.rig.dec.dab_scan.scan else { return };
-            let msgs: Vec<scan::Msg> = run.rx.try_iter().collect();
-            let mut done = None;
-            for msg in msgs {
-                match msg {
-                    scan::Msg::Note(n) => self.rig.dec.dab_scan.note = n,
-                    scan::Msg::Found(p) => {
-                        let key = p["eid"].as_u64().unwrap_or((p["freq_hz"].as_f64().unwrap_or(0.0) / 1e3) as u64);
-                        self.rig.dec.dab_scan.found.insert(key, p);
-                    }
-                    scan::Msg::Done(dev, err) => done = Some((dev, err)),
+        let Some(run) = &self.rig.dec.dab_scan.scan else { return };
+        let msgs: Vec<scan::Msg> = run.rx.try_iter().collect();
+        for msg in msgs {
+            let st = &mut self.rig.dec.dab_scan;
+            match msg {
+                scan::Msg::Note(n) => st.note = n,
+                scan::Msg::Found(p) => {
+                    let key = p["eid"].as_u64().unwrap_or((p["freq_hz"].as_f64().unwrap_or(0.0) / 1e3) as u64);
+                    st.found.insert(key, p);
                 }
-            }
-            if let Some((dev, err)) = done {
-                drop(dev); // the radio goes back to the engine as it drops
-                let st = &mut self.rig.dec.dab_scan;
-                st.scan = None;
-                let n = st.found.len();
-                st.note = err.unwrap_or_else(|| format!("Scan done: {n} ensemble{}", if n == 1 { "" } else { "s" }));
+                scan::Msg::Done(err) => {
+                    st.scan = None;
+                    let n = st.found.len();
+                    st.note = err.unwrap_or_else(|| format!("Scan done: {n} ensemble{}", if n == 1 { "" } else { "s" }));
+                }
             }
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn dab_scan(&mut self) {
         self.claim_radio("dab");
         // DAB needs 2.048 MS/s or more; take a rate the plugin can resample from.
@@ -138,14 +123,14 @@ impl App {
             e["block"] = ch.label.split(' ').next().unwrap_or(&ch.label).to_string().into();
             Some(e)
         });
-        let lent = self.rig.engine.lend_device();
+        let (run, job) = scan::start(self.ctx.clone(), plan, sdr_ch_dab::SCAN_S + 0.1, detect);
         let st = &mut self.rig.dec.dab_scan;
         st.found.clear();
         st.note = "Sweeping…".into();
-        st.scan = Some(scan::start(lent, self.ctx.clone(), plan, sdr_ch_dab::SCAN_S + 0.1, detect));
+        st.scan = Some(run);
+        self.rig.engine.run_job(job);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn dab_stop_scan(&mut self) {
         if let Some(run) = &self.rig.dec.dab_scan.scan {
             run.stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -154,7 +139,6 @@ impl App {
 }
 
 /// The flag that stops the ensemble scan, while it runs (`ui::radio_use`).
-#[cfg(not(target_arch = "wasm32"))]
 impl DabScan {
     pub(super) fn scan_stop(&self) -> Option<&std::sync::Arc<std::sync::atomic::AtomicBool>> {
         self.scan.as_ref().map(|r| &r.stop)

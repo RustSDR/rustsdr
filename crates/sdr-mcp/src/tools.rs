@@ -411,7 +411,7 @@ const TOOLS: &[Tool] = &[
     ),
     t(
         "job_status",
-        "State of a job: running, done or failed, progress, and its result.",
+        "State of a job: waiting (another tool has the radio), running, done, stopped or failed, progress, and its result.",
         &[JOB],
         &["job"],
     ),
@@ -1509,7 +1509,7 @@ mod tests {
         fn live(&self) -> Arc<Mutex<Live>> {
             self.live.clone()
         }
-        fn lend_device(&self) -> Result<(Box<dyn sdr_core::Device>, crate::GiveBack), String> {
+        fn run_job(&self, _: Box<dyn sdr_session::RadioJob>) -> Result<(), String> {
             Err("no device".into())
         }
         fn decoders(&self) -> Value {
