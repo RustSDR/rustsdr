@@ -1,7 +1,10 @@
 //! Reporting what this station hears: FT8, FT4 and JS8 decodes to PSK Reporter (IPFIX over UDP,
-//! format from pskreporter.info/pskdev.html) and WSPR decodes to WSPRnet (one form POST per spot,
-//! the fields WSPR programs send). Off until the user ticks it in Settings › Network, and only with
-//! the callsign and locator they typed. Receive side only: nothing goes out by radio. Desktop only.
+//! format from pskreporter.info/pskdev.html), WSPR decodes to WSPRnet (one form POST per spot,
+//! the fields WSPR programs send), and as JS8Call does, JS8 decodes to JS8NET (its JSON messages
+//! RX.SPOT, RX.DIRECTED and RX.LOCAL by UDP, once a minute) and the grids stations send to
+//! `@APRSIS` to APRS-IS (a position report per station, filed by the user's callsign). Off until
+//! the user ticks it in Settings › Network, and only with the callsign and locator they typed.
+//! Receive side only: nothing goes out by radio. Desktop only.
 
 use super::decoders::unix_now;
 use super::theme;
@@ -14,6 +17,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const PSK_ADDR: &str = "report.pskreporter.info:4739";
+const JS8NET_ADDR: &str = "spot.js8call.com:50000";
+const APRSIS_ADDR: &str = "rotate.aprs2.net:14580";
+/// JS8NET gets its queue once a minute, and the station's own details every 15th time.
+const JS8NET_EVERY_S: f64 = 60.0;
+/// The same station's position goes to APRS-IS at most this often.
+const APRS_SAME_CALL_S: f64 = 600.0;
+/// APRS tocall for software without a registered one (the APZ experimental range).
+const APRS_TOCALL: &str = "APZRSD";
 const WSPRNET_URL: &str = "http://wsprnet.org/post/";
 /// PSK Reporter asks for one datagram per five minutes at most (sooner when one is full), and each
 /// callsign once an hour.
@@ -181,6 +192,103 @@ pub(crate) fn psk_spot(kind: &str, dial_hz: f64, p: &Value) -> Option<Spot> {
     })
 }
 
+/// The APRS-IS passcode of a callsign: the public hash every APRS-IS client computes from the
+/// callsign without its SSID.
+pub(crate) fn aprs_passcode(call: &str) -> u16 {
+    let base = call.split('-').next().unwrap_or("").to_uppercase();
+    let mut b = base.into_bytes();
+    if b.len() % 2 == 1 {
+        b.push(0);
+    }
+    b.chunks(2).fold(0x73E2u16, |h, p| h ^ ((p[0] as u16) << 8) ^ p[1] as u16) & 0x7FFF
+}
+
+/// A callsign as APRS takes it: the base callsign, with a `/digits` suffix as its SSID.
+fn aprs_call(call: &str) -> String {
+    let call = call.trim().to_uppercase();
+    let base = sdr_ch_js8::js8::directed::base_call(&call);
+    match call.split('/').find(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
+        Some(ssid) if call != base => format!("{base}-{ssid}"),
+        _ => base,
+    }
+}
+
+/// The APRS position (`ddmm.mmN`, `dddmm.mmE`) of the centre of a Maidenhead square.
+fn aprs_position(grid: &str) -> Option<(String, String)> {
+    let (lat, lon) = super::location::maidenhead_parse(grid)?;
+    let f = |v: f64, width: usize, pos: char, neg: char| {
+        let a = v.abs();
+        format!("{:0width$}{:05.2}{}", a.trunc() as u32, a.fract() * 60.0, if v < 0.0 { neg } else { pos })
+    };
+    Some((f(lat, 2, 'N', 'S'), f(lon, 3, 'E', 'W')))
+}
+
+/// The APRS-IS position report for a station that sent `@APRSIS GRID <grid>` (a `js8` event), heard
+/// by `by` with the dial at `dial_hz`, as JS8Call files it: `FROM>TOCALL,qAS,BY:=pos/posG#JS8 …`.
+pub(crate) fn aprs_spot(by: &str, dial_hz: f64, p: &Value) -> Option<(String, String)> {
+    if p["to"].as_str() != Some("@APRSIS") || p["cmd"].as_str() != Some("GRID") {
+        return None;
+    }
+    let from = p["from"].as_str()?;
+    let grid = p["text"].as_str()?.split_whitespace().find(|w| matches!(w.len(), 4 | 6 | 8) && super::location::maidenhead_parse(w).is_some())?;
+    let (lat, lon) = aprs_position(grid)?;
+    let mhz = (dial_hz + p["freq_hz"].as_f64().unwrap_or(0.0)) / 1e6;
+    let snr = p["snr"].as_f64().unwrap_or(0.0).round() as i32;
+    let mut comment = format!("{mhz:.6}MHz {snr:+03}dB");
+    if from.contains('/') {
+        comment = format!("{from} {comment}");
+    }
+    let comment: String = comment.chars().take(42).collect();
+    let call = aprs_call(from);
+    Some((call.clone(), format!("{call}>{APRS_TOCALL},qAS,{}:={lat}/{lon}G#JS8 {comment}\n", aprs_call(by))))
+}
+
+/// The APRS-IS login line for `call`.
+pub(crate) fn aprs_login(call: &str) -> String {
+    let call = aprs_call(call);
+    format!("user {call} pass {} vers RustSDR {}\n", aprs_passcode(&call), env!("CARGO_PKG_VERSION"))
+}
+
+/// JS8NET messages for a `js8` event heard with the dial at `dial_hz` by `me` (call, grid):
+/// RX.SPOT for the sender, and RX.DIRECTED for a message to a group (`@…`).
+pub(crate) fn js8net_messages(me: (&str, &str), dial_hz: f64, p: &Value) -> Vec<Value> {
+    let Some(from) = p["from"].as_str().filter(|f| !f.is_empty()) else { return Vec::new() };
+    let offset = p["freq_hz"].as_f64().unwrap_or(0.0).round() as i64;
+    let dial = dial_hz.round() as i64;
+    let snr = p["snr"].as_f64().unwrap_or(0.0).round() as i64;
+    let speed = p["submode"].as_str().and_then(super::js8call::speed_of).unwrap_or(0);
+    let by = serde_json::json!({ "CALLSIGN": me.0, "GRID": me.1 });
+    let grid = p["grid"].as_str().unwrap_or("");
+    let mut out = vec![serde_json::json!({ "type": "RX.SPOT", "value": "", "params": {
+        "BY": by, "CALLSIGN": from, "GRID": grid, "FREQ": dial + offset, "DIAL": dial, "OFFSET": offset, "SNR": snr, "SPEED": speed,
+    } })];
+    if let Some(to) = p["to"].as_str().filter(|t| t.starts_with('@')) {
+        out.push(serde_json::json!({ "type": "RX.DIRECTED", "value": "", "params": {
+            "BY": by, "CMD": p["cmd"].as_str().unwrap_or(""), "FROM": from, "TO": to, "PATH": "", "TEXT": p["text"].as_str().unwrap_or(""),
+            "GRID": grid, "EXTRA": "", "FREQ": dial + offset, "DIAL": dial, "OFFSET": offset, "SNR": snr, "SPEED": speed,
+        } }));
+    }
+    out
+}
+
+/// Sends APRS-IS lines: login, then each frame, on one short TCP connection.
+fn aprs_send(addr: &str, login: &str, frames: &[String]) -> Result<(), String> {
+    use std::io::Write;
+    use std::net::{TcpStream, ToSocketAddrs};
+    let timeout = std::time::Duration::from_secs(5);
+    let sa = addr.to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("APRS-IS server not found")?;
+    let mut s = TcpStream::connect_timeout(&sa, timeout).map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    s.write_all(login.as_bytes()).map_err(|e| e.to_string())?;
+    for f in frames {
+        s.write_all(f.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    s.flush().map_err(|e| e.to_string())?;
+    // A moment for the server to take the lines before the connection closes.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    Ok(())
+}
+
 #[derive(Default)]
 pub(crate) struct Spots {
     queue: Vec<Spot>,
@@ -198,6 +306,16 @@ pub(crate) struct Spots {
     posting: Arc<AtomicBool>,
     pub(crate) psk_sent: u32,
     pub(crate) wspr_sent: Arc<std::sync::atomic::AtomicU32>,
+    /// JS8NET: messages waiting, the next send, sends so far, messages sent.
+    js8net: Vec<Value>,
+    js8net_next: f64,
+    js8net_sends: u32,
+    pub(crate) js8net_sent: u32,
+    /// APRS-IS: frames waiting, when each station was last sent, a thread sending, frames sent.
+    aprs: Vec<String>,
+    aprs_last: HashMap<String, f64>,
+    aprs_posting: Arc<AtomicBool>,
+    pub(crate) aprs_sent: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl App {
@@ -208,6 +326,27 @@ impl App {
             return;
         }
         let Some(dial) = self.rig.dec.vfo.and_then(|v| self.rig.channels.iter().find(|c| c.id == v)).map(|c| self.rig.center_hz + c.offset_hz) else { return };
+        if kind == "js8" && self.prefs.net.js8net {
+            for m in js8net_messages((&call, &grid), dial, p) {
+                // One spot per station per minute: the newest.
+                let st = &mut self.spots;
+                if m["type"] == "RX.SPOT" {
+                    st.js8net.retain(|o| o["type"] != "RX.SPOT" || o["params"]["CALLSIGN"] != m["params"]["CALLSIGN"]);
+                }
+                st.js8net.push(m);
+            }
+        }
+        if kind == "js8"
+            && self.prefs.net.aprsis
+            && let Some((station, frame)) = aprs_spot(&call, dial, p)
+        {
+            let now = unix_now();
+            let st = &mut self.spots;
+            if st.aprs_last.get(&station).is_none_or(|t| now - t >= APRS_SAME_CALL_S) {
+                st.aprs_last.insert(station, now);
+                st.aprs.push(frame);
+            }
+        }
         if kind == "wspr" {
             if self.prefs.net.wsprnet
                 && let Some(f) = wspr_form(&call, &grid, dial, p)
@@ -230,6 +369,7 @@ impl App {
     pub(crate) fn spots_poll(&mut self) {
         let now = unix_now();
         let me = (self.prefs.tx.call.trim().to_uppercase(), self.prefs.tx.grid.trim().to_string());
+        let js8net = self.prefs.net.js8net;
         let st = &mut self.spots;
         if st.next == 0.0 {
             st.next = now + SEND_EVERY_S;
@@ -262,6 +402,40 @@ impl App {
                 std::thread::spawn(move || grams.iter().for_each(|b| _ = sock.send_to(b, PSK_ADDR)));
             }
         }
+        if st.js8net_next == 0.0 {
+            st.js8net_next = now + JS8NET_EVERY_S;
+        }
+        if now >= st.js8net_next && js8net && !st.js8net.is_empty() {
+            st.js8net_next = now + JS8NET_EVERY_S;
+            let mut msgs = std::mem::take(&mut st.js8net);
+            if st.js8net_sends.is_multiple_of(15) {
+                let local = serde_json::json!({ "type": "RX.LOCAL", "value": "", "params": {
+                    "CALLSIGN": me.0, "GRID": me.1, "INFO": self.prefs.js8.station.info, "VERSION": format!("RustSDR {}", env!("CARGO_PKG_VERSION")),
+                } });
+                msgs.insert(0, local);
+            }
+            st.js8net_sends += 1;
+            st.js8net_sent += msgs.len() as u32;
+            if st.socket.is_none() {
+                st.socket = UdpSocket::bind("0.0.0.0:0").ok().map(Arc::new);
+            }
+            if let Some(sock) = st.socket.clone() {
+                std::thread::spawn(move || {
+                    for m in msgs {
+                        _ = sock.send_to(m.to_string().as_bytes(), JS8NET_ADDR);
+                    }
+                });
+            }
+        }
+        if !st.aprs.is_empty() && !st.aprs_posting.swap(true, Ordering::AcqRel) {
+            let (frames, busy, sent, login) = (std::mem::take(&mut st.aprs), st.aprs_posting.clone(), st.aprs_sent.clone(), aprs_login(&me.0));
+            std::thread::spawn(move || {
+                if aprs_send(APRSIS_ADDR, &login, &frames).is_ok() {
+                    sent.fetch_add(frames.len() as u32, Ordering::Relaxed);
+                }
+                busy.store(false, Ordering::Release);
+            });
+        }
         if !st.forms.is_empty() && !st.posting.swap(true, Ordering::AcqRel) {
             let (forms, busy, sent) = (std::mem::take(&mut st.forms), st.posting.clone(), st.wspr_sent.clone());
             std::thread::spawn(move || {
@@ -277,7 +451,7 @@ impl App {
 
     /// Settings › Network: the two upload switches.
     pub(crate) fn spots_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Report what you hear (PSK Reporter, WSPRnet)");
+        theme::section(ui, "Report what you hear (PSK Reporter, WSPRnet, JS8NET, APRS-IS)");
         ui.label("Uploads the stations your FT8, FT4 and JS8 decoders hear to PSK Reporter, and your WSPR decodes to WSPRnet, under your callsign and locator, as WSJT-X does. Nothing is sent by radio. Off until you tick it.");
         let p = &mut self.prefs;
         egui::Grid::new("spot_station").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -297,17 +471,25 @@ impl App {
         ui.add_enabled(ready, egui::Checkbox::new(&mut p.net.wsprnet, "Upload WSPR decodes to WSPRnet"))
             .on_hover_text("Each WSPR decode is posted to wsprnet.org as it arrives: the station heard, its locator, power, SNR, drift and frequency")
             .on_disabled_hover_text("Type your callsign and locator first");
+        ui.add_enabled(ready, egui::Checkbox::new(&mut p.net.js8net, "Spot JS8 decodes to JS8NET (as JS8Call)"))
+            .on_hover_text("Once a minute, small UDP packets to spot.js8call.com: each station your JS8 decoder heard (callsign, grid, frequency, SNR, speed), the messages sent to groups (@…), and your callsign, locator and INFO text")
+            .on_disabled_hover_text("Type your callsign and locator first");
+        ui.add_enabled(ready, egui::Checkbox::new(&mut p.net.aprsis, "Send @APRSIS grid reports to APRS-IS (as JS8Call)"))
+            .on_hover_text("When a station sends its locator to @APRSIS (asking to be put on the APRS map), its position goes to APRS-IS (rotate.aprs2.net) filed under your callsign, at most every 10 minutes per station. Nothing else is sent there.")
+            .on_disabled_hover_text("Type your callsign and locator first");
         if !ready {
-            (p.net.pskreporter, p.net.wsprnet) = (false, false);
+            (p.net.pskreporter, p.net.wsprnet, p.net.js8net, p.net.aprsis) = (false, false, false, false);
         }
-        if p.net.pskreporter || p.net.wsprnet {
+        if p.net.pskreporter || p.net.wsprnet || p.net.js8net || p.net.aprsis {
             let st = &self.spots;
             ui.label(
                 RichText::new(format!(
-                    "This session: {} spot(s) to PSK Reporter, {} waiting; {} to WSPRnet",
+                    "This session: {} spot(s) to PSK Reporter, {} waiting; {} to WSPRnet; {} message(s) to JS8NET; {} position(s) to APRS-IS",
                     st.psk_sent,
                     st.queue.len(),
-                    st.wspr_sent.load(Ordering::Relaxed)
+                    st.wspr_sent.load(Ordering::Relaxed),
+                    st.js8net_sent,
+                    st.aprs_sent.load(Ordering::Relaxed)
                 ))
                 .small()
                 .color(theme::GOOD),
@@ -372,6 +554,51 @@ mod tests {
         assert!(psk_spot("wspr", 0.0, &ft8).is_none());
         let js8 = psk_spot("js8", 7_078_000.0, &json!({ "from": "OZ9XYZ", "grid": "JO55", "snr": 3.0, "freq_hz": 1500.0, "utc": 2.0 })).unwrap();
         assert_eq!((js8.mode.as_str(), js8.hz), ("JS8", 7_079_500));
+    }
+
+    #[test]
+    fn aprsis_spot_and_login() {
+        // The documented passcode of N0CALL; the SSID does not count.
+        assert_eq!((aprs_passcode("N0CALL"), aprs_passcode("n0call-9")), (13023, 13023));
+        assert_eq!(aprs_login("oz1abc"), format!("user OZ1ABC pass 20410 vers RustSDR {}\n", env!("CARGO_PKG_VERSION")));
+        assert_eq!((aprs_call("K1ABC/7"), aprs_call("VK2/K1ABC"), aprs_call("OZ1ABC")), ("K1ABC-7".into(), "K1ABC".into(), "OZ1ABC".into()));
+        assert_eq!(aprs_position("JO65"), Some(("5530.00N".into(), "01300.00E".into())));
+        assert_eq!(aprs_position("FN42hn"), Some(("4233.75N".into(), "07122.50W".into())));
+        let p = json!({ "from": "K1ABC/P", "to": "@APRSIS", "cmd": "GRID", "text": "FN42HN", "snr": -7.0, "freq_hz": 1500.0 });
+        let (station, frame) = aprs_spot("OZ1ABC", 7_078_000.0, &p).unwrap();
+        assert_eq!(station, "K1ABC");
+        assert_eq!(frame, "K1ABC>APZRSD,qAS,OZ1ABC:=4233.75N/07122.50WG#JS8 K1ABC/P 7.079500MHz -07dB\n");
+        // Only grids sent to @APRSIS, and only real locators.
+        assert!(aprs_spot("OZ1ABC", 0.0, &json!({ "from": "K1ABC", "to": "@ALLCALL", "cmd": "GRID", "text": "FN42" })).is_none());
+        assert!(aprs_spot("OZ1ABC", 0.0, &json!({ "from": "K1ABC", "to": "@APRSIS", "cmd": "GRID", "text": "HELLO" })).is_none());
+        assert!(aprs_spot("OZ1ABC", 0.0, &json!({ "from": "K1ABC", "to": "@APRSIS", "cmd": "MSG", "text": "FN42" })).is_none());
+        // Sent as login + frames on one connection.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let mut got = String::new();
+            std::io::Read::read_to_string(&mut l.accept().unwrap().0, &mut got).unwrap();
+            got
+        });
+        aprs_send(&addr, &aprs_login("OZ1ABC"), std::slice::from_ref(&frame)).unwrap();
+        let got = server.join().unwrap();
+        assert!(got.starts_with("user OZ1ABC pass 20410 ") && got.ends_with(&frame), "{got}");
+        assert!(aprs_send("127.0.0.1:1", "", &[]).is_err());
+    }
+
+    #[test]
+    fn js8net_messages_as_js8call_sends_them() {
+        let p = json!({ "from": "K1ABC", "to": "@HB", "cmd": "HEARTBEAT", "text": "", "grid": "FN42", "snr": -12.0, "freq_hz": 1234.4, "submode": "Fast" });
+        let m = js8net_messages(("OZ1ABC", "JO65"), 7_078_000.0, &p);
+        assert_eq!(m.len(), 2);
+        assert_eq!(
+            m[0],
+            json!({ "type": "RX.SPOT", "value": "", "params": { "BY": { "CALLSIGN": "OZ1ABC", "GRID": "JO65" }, "CALLSIGN": "K1ABC", "GRID": "FN42", "FREQ": 7_079_234, "DIAL": 7_078_000, "OFFSET": 1234, "SNR": -12, "SPEED": 1 } })
+        );
+        assert_eq!((m[1]["type"].as_str(), m[1]["params"]["TO"].as_str(), m[1]["params"]["CMD"].as_str()), (Some("RX.DIRECTED"), Some("@HB"), Some("HEARTBEAT")));
+        // A message to one station is only a spot; no sender, nothing.
+        assert_eq!(js8net_messages(("OZ1ABC", "JO65"), 0.0, &json!({ "from": "K1ABC", "to": "W9XYZ" })).len(), 1);
+        assert!(js8net_messages(("OZ1ABC", "JO65"), 0.0, &json!({ "text": "HELLO" })).is_empty());
     }
 
     #[test]

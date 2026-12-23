@@ -137,7 +137,7 @@ fn speed(s: js8::Submode) -> u8 {
     }
 }
 
-fn speed_of(name: &str) -> Option<u8> {
+pub(crate) fn speed_of(name: &str) -> Option<u8> {
     js8::Submode::ALL.into_iter().find(|s| s.name() == name).map(speed)
 }
 

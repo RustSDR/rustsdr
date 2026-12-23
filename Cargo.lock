@@ -6355,6 +6355,7 @@ dependencies = [
  "js8",
  "sdr-audio",
  "sdr-core",
+ "serde",
 ]
 
 [[package]]

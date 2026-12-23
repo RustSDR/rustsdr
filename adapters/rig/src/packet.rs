@@ -131,9 +131,10 @@ impl Keyer {
         let abort = Arc::new(AtomicBool::new(false));
         let _armed = transmit::watchdog(Duration::from_secs_f64(secs + GRACE_S), &self.link, abort.clone());
         self.history.push_back((now, secs));
-        let played = match &mut self.rig {
-            Some(r) => r.key().map(|_ptt| play(audio, &abort)),
-            None => Ok(play(audio, &abort)),
+        let played = match (&mut self.rig, &self.link) {
+            (Some(r), _) => r.key().map(|_ptt| play(audio, &abort)),
+            (None, Link::Command(c)) => transmit::CommandPtt::key(c).map(|_ptt| play(audio, &abort)),
+            (None, _) => Ok(play(audio, &abort)),
         };
         if played.is_err() {
             self.failures += 1;

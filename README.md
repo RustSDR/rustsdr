@@ -98,7 +98,7 @@ The code follows clean architecture: dependencies point inward, from the app to 
 | `plugins/channels/cubesat` | Amateur satellite packets: AX.25 at 1200 Bd AFSK and 4800/9600 Bd G3RUH, GOMspace AX100 frames |
 | `plugins/channels/flow` | Flowgraph: a graph of DSP blocks, kept as the channel's settings, run on a receiver's IQ |
 | `adapters/audio` | Sound output (cpal; WebAudio in the browser) |
-| `adapters/rig` | Transceiver link for JS8/FT8 and packet transmit: rigctld or VOX, through the transmit lock, with the packet keying limits |
+| `adapters/rig` | Transceiver link for JS8/FT8 and packet transmit: rigctld (or one it starts with the rig's serial settings and DTR/RTS PTT), a PTT command or VOX, split, a PTT test, through the transmit lock, with the packet keying limits |
 | `crates/ax25` | AX.25 2.2: frames, the connected-mode link (timers, retries, window), KISS framing (no I/O) |
 | `adapters/packet` | Packet station: the radio BBS gateway to a telnet BBS, a KISS TNC on TCP, sound-card receive (native only) |
 | `adapters/vna` | Antenna analyser: the NanoVNA's USB serial shell (serialport; WebSerial in the browser), a simulated analyser, SWR/impedance/TDR/SOL maths and Touchstone, and the maths for the radio itself with a noise source and bridge |

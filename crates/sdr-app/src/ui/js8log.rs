@@ -1,7 +1,8 @@
 //! JS8 logbook: Log QSO into an ADIF file (`js8call_log.adi` next to the inbox), the country of a
 //! callsign from cty.dat (downloaded only when the user asks), and the same QSO and every decode
-//! to other programs: WSJT-X's UDP messages (port 2237) and N1MM Logger+'s ADIF broadcast (port
-//! 2333). Desktop only.
+//! to other programs: WSJT-X's UDP messages (port 2237), N1MM Logger+'s ADIF broadcast (port
+//! 2333) and, as JS8Call sends it, N3FJP's logging API (an ADDDIRECT command over TCP, port 1100).
+//! Desktop only.
 
 use super::theme;
 use crate::app::{App, fmt_hz};
@@ -23,11 +24,14 @@ pub(crate) struct LogPrefs {
     /// N1MM Logger+: each logged QSO's ADIF record to this address.
     pub n1mm: bool,
     pub n1mm_addr: String,
+    /// N3FJP's Amateur Contact Log API: each logged QSO to this address.
+    pub n3fjp: bool,
+    pub n3fjp_addr: String,
 }
 
 impl Default for LogPrefs {
     fn default() -> Self {
-        Self { wsjtx: false, wsjtx_addr: "127.0.0.1:2237".into(), n1mm: false, n1mm_addr: "127.0.0.1:2333".into() }
+        Self { wsjtx: false, wsjtx_addr: "127.0.0.1:2237".into(), n1mm: false, n1mm_addr: "127.0.0.1:2333".into(), n3fjp: false, n3fjp_addr: "127.0.0.1:1100".into() }
     }
 }
 
@@ -95,6 +99,45 @@ pub(crate) fn adif(q: &Qso) -> String {
     }
     r.push_str("<EOR>");
     r
+}
+
+/// N3FJP's ADDDIRECT command for a QSO, with the fields JS8Call fills (date `yyyy/MM/dd`, time
+/// `H:mm`, band without the `m`, frequency in MHz).
+pub(crate) fn n3fjp_command(q: &Qso) -> String {
+    let on = sdr_ch_js8::utc_stamp(q.on_utc);
+    // Field values cannot hold the command's own brackets.
+    let v = |s: &str| s.chars().filter(|c| !matches!(c, '<' | '>') && !c.is_control()).collect::<String>();
+    let fields = [
+        ("fldDateStr", format!("{}/{}/{}", &on[..4], &on[4..6], &on[6..8])),
+        ("fldTimeOnStr", format!("{}:{}", on[9..11].parse::<u32>().unwrap_or(0), &on[11..13])),
+        ("fldCall", v(&q.call.to_uppercase())),
+        ("fldGridR", v(&q.grid.to_uppercase())),
+        ("fldBand", band(q.freq_hz).unwrap_or("").trim_end_matches('m').to_string()),
+        ("fldFrequency", format!("{:.6}", q.freq_hz / 1e6)),
+        ("fldMode", "JS8".into()),
+        ("fldOperator", v(&q.my_call.to_uppercase())),
+        ("fldNameR", v(&q.name)),
+        ("fldComments", v(&q.comment)),
+        ("fldRstS", v(&q.rst_sent)),
+        ("fldRstR", v(&q.rst_rcvd)),
+    ];
+    let body: String = fields.iter().map(|(k, x)| format!("<{k}>{x}</{k}>")).collect();
+    format!("<CMD><ADDDIRECT><EXCLUDEDUPES>TRUE</EXCLUDEDUPES><STAYOPEN>FALSE</STAYOPEN>{body}</CMD>")
+}
+
+/// Sends a QSO to N3FJP: connects (so a closed log is reported at once), sends the command, and
+/// 300 ms later CHECKLOG so the log window shows it, as JS8Call does.
+fn n3fjp_send(addr: &str, cmd: String) -> Result<(), String> {
+    use std::io::Write;
+    use std::net::{TcpStream, ToSocketAddrs};
+    let sa = addr.to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no such address")?;
+    let mut s = TcpStream::connect_timeout(&sa, std::time::Duration::from_millis(500)).map_err(|e| e.to_string())?;
+    s.write_all(format!("{cmd}\r\n").as_bytes()).map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        _ = s.write_all(b"<CMD><CHECKLOG></CMD>\r\n\r\n");
+    });
+    Ok(())
 }
 
 /// Appends a record to the log in `store`, starting the file with an ADIF header.
@@ -329,6 +372,11 @@ impl App {
         if l.n1mm {
             self.udp_send(&l.n1mm_addr, record.as_bytes());
         }
+        if l.n3fjp
+            && let Err(e) = n3fjp_send(&l.n3fjp_addr, n3fjp_command(&q))
+        {
+            self.error(format!("Could not send the QSO to N3FJP at {}: {e}", l.n3fjp_addr));
+        }
         self.js8log.form = Qso::default();
     }
 
@@ -447,6 +495,10 @@ impl App {
             ui.checkbox(&mut l.n1mm, "N1MM Logger+ ADIF broadcast to").on_hover_text("Each QSO you log, as its ADIF record by UDP (N1MM's port is 2333).");
             ui.add(egui::TextEdit::singleline(&mut l.n1mm_addr).desired_width(150.0));
         });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut l.n3fjp, "N3FJP log (TCP API) at").on_hover_text("Each QSO you log goes into N3FJP's Amateur Contact Log through its API (turn the API on in N3FJP; its port is 1100), as JS8Call sends it.");
+            ui.add(egui::TextEdit::singleline(&mut l.n3fjp_addr).desired_width(150.0));
+        });
     }
 }
 
@@ -510,6 +562,29 @@ mod tests {
         assert_eq!(i64::from_be_bytes(l[23..31].try_into().unwrap()), 2_460_263);
         assert_eq!(l[35], 1, "UTC");
         assert!(String::from_utf8_lossy(&wsjtx_adif("<CALL:5>W9XYZ <EOR>")).contains("<EOH>\n<CALL:5>W9XYZ <EOR>"));
+    }
+
+    #[test]
+    fn n3fjp_record_and_send() {
+        let c = n3fjp_command(&Qso { name: "Jo <b>".into(), ..qso() });
+        assert_eq!(
+            c,
+            "<CMD><ADDDIRECT><EXCLUDEDUPES>TRUE</EXCLUDEDUPES><STAYOPEN>FALSE</STAYOPEN><fldDateStr>2023/11/14</fldDateStr><fldTimeOnStr>22:14</fldTimeOnStr>\
+             <fldCall>W9XYZ</fldCall><fldGridR>EM12</fldGridR><fldBand>40</fldBand><fldFrequency>7.079500</fldFrequency><fldMode>JS8</fldMode>\
+             <fldOperator>OZ7TST</fldOperator><fldNameR>Jo b</fldNameR><fldComments>FB Ø</fldComments><fldRstS>-10</fldRstS><fldRstR>+02</fldRstR></CMD>"
+        );
+        // An early hour has no leading zero.
+        assert!(n3fjp_command(&Qso { on_utc: 1_700_000_040.0 - 21.0 * 3600.0, ..qso() }).contains("<fldTimeOnStr>1:14</fldTimeOnStr>"));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let mut got = String::new();
+            std::io::Read::read_to_string(&mut l.accept().unwrap().0, &mut got).unwrap();
+            got
+        });
+        n3fjp_send(&addr, c.clone()).unwrap();
+        assert_eq!(server.join().unwrap(), format!("{c}\r\n<CMD><CHECKLOG></CMD>\r\n\r\n"));
+        assert!(n3fjp_send("127.0.0.1:1", c).is_err());
     }
 
     #[test]

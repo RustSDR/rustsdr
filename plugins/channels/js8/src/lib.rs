@@ -2,7 +2,8 @@
 //! centre), resamples to 12 kHz into a 60 s ring buffer (spec 1.6) and decodes UTC-aligned periods
 //! of the chosen submode, or of all five at once (`multi`, each on its own period grid). A period
 //! is decoded early, as soon as a whole transmission may be in, again every 1.5 s, and once more
-//! when it ends (spec 5.5); a frame is reported once. Emits one `js8` event per message:
+//! when it ends (spec 5.5); a frame is reported once. While the app says it is `transmitting`, and
+//! for 2 s after (Slow: 4 s), nothing is decoded: a period that held our own signal is dropped. Emits one `js8` event per message:
 //! `{text, from, to, cmd, num, grid, snr, freq_hz, dt, submode, utc, last, record}` (see [`event`]),
 //! a `js8_status` event `{receiving: [{from, to, freq_hz}]}` whenever the set of directed
 //! messages still arriving changes (before the `js8` events of the same period), and a `js8_clock` event `{offset_s, drift_s, n}` after each
@@ -51,11 +52,14 @@ pub struct Settings {
     pub auto_clock: bool,
     /// Desktop: save every decoded period's audio as a 12 kHz WAV file in this folder.
     pub wav_dir: Option<String>,
+    /// Our own transmitter is keyed (set by the app, never saved): decoding pauses (spec 5.5).
+    #[serde(skip_serializing)]
+    pub transmitting: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { submode: Submode::Normal, multi: false, clock_offset_s: 0.0, auto_clock: false, wav_dir: None }
+        Self { submode: Submode::Normal, multi: false, clock_offset_s: 0.0, auto_clock: false, wav_dir: None, transmitting: false }
     }
 }
 
@@ -191,6 +195,8 @@ pub struct Js8 {
     /// The clock offset in use (s), and the clock error each recent decode showed (DT − offset).
     offset_s: f64,
     drift: VecDeque<f64>,
+    /// When our last transmission ended (UTC, from the clock).
+    tx_end: Option<f64>,
     #[cfg(not(target_arch = "wasm32"))]
     done: (std::sync::mpsc::Sender<Batch>, std::sync::mpsc::Receiver<Batch>),
     /// Periods waiting for this channel's decoder thread: one thread, so they decode in order
@@ -216,6 +222,7 @@ impl Js8 {
             receiving: Vec::new(),
             offset_s: settings.clock_offset_s,
             drift: VecDeque::new(),
+            tx_end: None,
             settings,
             input_rate,
             clock,
@@ -241,8 +248,11 @@ impl Js8 {
     /// Decodes a lane's period: `early` while it is still running, else because it has ended (then
     /// only if it holds at least one whole transmission).
     fn dispatch(&mut self, lane: usize, period: i64, early: bool) {
+        let mode = self.lanes[lane].mode;
+        if self.paused(mode) {
+            return;
+        }
         let l = &mut self.lanes[lane];
-        let mode = l.mode;
         if !early && l.len - l.join < 79 * mode.nsps() {
             return;
         }
@@ -274,6 +284,13 @@ impl Js8 {
         // shortcut: no threads in the browser, so decode inline; move to a web worker if it stutters.
         #[cfg(target_arch = "wasm32")]
         self.done.push(decode_period(&mut self.memories, job));
+    }
+
+    /// Spec 5.5: no decoding while we transmit and for 2 s after (Slow: 4 s), so the period that
+    /// held our own signal is not decoded.
+    fn paused(&self, mode: Submode) -> bool {
+        let hold = if mode == Submode::Slow { 4.0 } else { 2.0 };
+        self.settings.transmitting || self.tx_end.is_some_and(|t| (self.clock)() < t + hold)
     }
 
     fn take_done(&mut self) -> Vec<Batch> {
@@ -477,6 +494,9 @@ impl RxChannel for Js8 {
         if new.clock_offset_s != self.settings.clock_offset_s {
             self.shift_clock(new.clock_offset_s);
         }
+        if self.settings.transmitting && !new.transmitting {
+            self.tx_end = Some((self.clock)());
+        }
         self.settings = new;
         Ok(())
     }
@@ -670,6 +690,46 @@ mod tests {
         // The input meter: twice a second; the test signal sits near -29 dBFS (~61 dB on the meter).
         let levels: Vec<f64> = out.events.iter().filter(|e| e.kind == "js8_level").filter_map(|e| e.payload["db"].as_f64()).collect();
         assert!(levels.len() >= 12 && levels.iter().all(|db| (40.0..80.0).contains(db)), "{levels:?}");
+    }
+
+    /// Spec 5.5: a period during which we transmitted, and the 2 s after, are not decoded; the next is.
+    #[test]
+    fn pauses_while_transmitting_and_two_seconds_after() {
+        let rate = 16_000.0;
+        let mode = Submode::Turbo;
+        let frames = js8::build_frames("W9XYZ SNR?", "K1ABC", "FN42", None, mode);
+        let two: Vec<js8::Frame> = vec![frames[0].clone(), frames[0].clone()];
+        let t_start = 1_700_000_040.0 - 0.5;
+        let input = iq(&[(&two, mode, 1_500.0)], rate, t_start, 13.0);
+        let now = Arc::new(AtomicU64::new(t_start.to_bits()));
+        let clock_now = now.clone();
+        let mut ch = Js8::new(Settings { submode: mode, ..Default::default() }, rate, Box::new(move || f64::from_bits(clock_now.load(Ordering::Relaxed)))).unwrap();
+        let mut out = ChannelOutput::default();
+        let set = |ch: &mut Js8, on: bool| ch.set_settings(serde_json::json!({ "submode": mode, "transmitting": on })).unwrap();
+        let feed = |ch: &mut Js8, out: &mut ChannelOutput, from: f64, to: f64| {
+            let (a, b) = (((from - t_start) * rate) as usize, ((to - t_start) * rate) as usize);
+            for (i, block) in input[a..b].chunks(1_600).enumerate() {
+                now.store((from + ((i * 1_600 + block.len()) as f64 / rate)).to_bits(), Ordering::Relaxed);
+                ch.process(block, out);
+            }
+            for _ in 0..300 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                ch.process(&[], out);
+            }
+        };
+        let heard = |out: &ChannelOutput| out.events.iter().filter(|e| e.kind == "js8").count();
+        // Keyed through the first period (0.5 to 4.5 s into it), released 4.5 s in: its early decodes
+        // were skipped and its final one at 6 s falls inside the 2 s hold.
+        set(&mut ch, true);
+        feed(&mut ch, &mut out, t_start, t_start + 5.0);
+        set(&mut ch, false);
+        feed(&mut ch, &mut out, t_start + 5.0, t_start + 7.0);
+        assert_eq!(heard(&out), 0, "{:?}", out.events);
+        // The next period decodes as usual.
+        feed(&mut ch, &mut out, t_start + 7.0, t_start + 13.0);
+        assert_eq!(heard(&out), 1, "{:?}", out.events);
+        // Never saved with the settings.
+        assert!(ch.settings().get("transmitting").is_none());
     }
 
     #[test]

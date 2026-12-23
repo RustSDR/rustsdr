@@ -1,9 +1,12 @@
 //! One transmission: build the audio for a JS8 or FT8/FT4 message, check the licence and band,
-//! wait for the protocol's UTC time slot, set the dial, key, play, unkey.
+//! wait for the protocol's UTC time slot, set the dial (and split), key, play, unkey. Also the PTT
+//! test: the same checks, then keyed for at most a second without audio.
 
 use crate::rigctld::Rigctld;
 use sdr_core::tx::{self, Licence};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -58,6 +61,27 @@ pub enum Link {
     Cat(String),
     /// No CAT: the rig keys itself on the audio (VOX); the user sets the dial by hand.
     Vox,
+    /// No CAT: this command keys PTT (`%1` becomes `on` or `off`, added at the end when missing,
+    /// as in JS8Call); the user sets the dial by hand.
+    Command(String),
+}
+
+/// Transmitting with the audio kept at 1500–2000 Hz, where the rig's transmit filter is flat and
+/// the harmonics of the audio fall outside it (JS8Call's split): the transmit dial moves instead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Split {
+    #[default]
+    None,
+    /// The rig's own split: VFO B transmits on the shifted dial.
+    Rig,
+    /// "Fake It": the dial moves while transmitting and comes back after.
+    FakeIt,
+}
+
+/// JS8Call's split shift for an audio offset: the audio goes up by it, the dial down, so the signal
+/// stays on the same radio frequency.
+pub fn xit(audio_hz: f64) -> f64 {
+    1500.0 - (audio_hz - audio_hz.rem_euclid(500.0))
 }
 
 pub struct Job {
@@ -68,10 +92,14 @@ pub struct Job {
     pub start_s: f64,
     /// `Some(p)`: only slots whose number (UTC seconds / period) is even (0) or odd (1).
     pub parity: Option<u64>,
+    /// The dial while transmitting (with split, the receive dial − [`xit`]).
     pub dial_hz: f64,
     /// Audio frequency of the lowest tone.
     pub audio_hz: f64,
     pub bandwidth_hz: f64,
+    pub split: Split,
+    /// The dial the user picked (the rig's receive dial with split).
+    pub rx_dial_hz: f64,
 }
 
 impl Job {
@@ -79,9 +107,16 @@ impl Job {
     /// takes several slots. FT8/FT4: a standard message ("CQ OZ1ABC JO65", "K1ABC OZ1ABC -12", …)
     /// that contains your callsign.
     pub fn new(mode: Mode, text: &str, op: &Operator, to: Option<&str>, dial_hz: f64, audio_hz: f64) -> Result<Job, String> {
+        Self::new_split(mode, text, op, to, dial_hz, audio_hz, Split::None)
+    }
+
+    /// [`Job::new`] with split: the audio is made at `audio_hz` + [`xit`], to go out on the dial − it.
+    pub fn new_split(mode: Mode, text: &str, op: &Operator, to: Option<&str>, dial_hz: f64, audio_hz: f64, split: Split) -> Result<Job, String> {
         if !(100.0..=3000.0).contains(&audio_hz) {
             return Err("audio offset must be 100–3000 Hz".into());
         }
+        let shift = if split == Split::None { 0.0 } else { xit(audio_hz) };
+        let (rx_dial_hz, dial_hz, audio_hz) = (dial_hz, dial_hz - shift, audio_hz + shift);
         let call = callsign(op)?;
         let slots: Vec<Vec<f32>> = match mode {
             Mode::Js8(m) => js8::build_frames(text, &call, &op.grid, to, m).iter().map(|f| js8::modem::synthesize(&f.tones(m), m, audio_hz, RATE)).collect(),
@@ -97,7 +132,7 @@ impl Job {
         if slots.is_empty() {
             return Err("nothing to send".into());
         }
-        Ok(Job { slots, period_s: mode.period_s(), start_s: mode.start_s(), parity: None, dial_hz, audio_hz, bandwidth_hz: mode.bandwidth() })
+        Ok(Job { slots, period_s: mode.period_s(), start_s: mode.start_s(), parity: None, dial_hz, audio_hz, bandwidth_hz: mode.bandwidth(), split, rx_dial_hz })
     }
 
     /// Everything as it would go out, each slot in its own period window: for `--dry-run` and tests.
@@ -189,24 +224,104 @@ pub enum Status {
     Keyed { slot: usize, of: usize },
 }
 
-/// Releases PTT and sets `stop` if not disarmed (dropped) within `limit`, from its own connection.
+/// Releases PTT and sets `stop` if not disarmed (dropped) within `limit`, from its own connection
+/// (or by running the PTT command with `off`).
 pub(crate) fn watchdog(limit: Duration, link: &Link, stop: Arc<AtomicBool>) -> mpsc::Sender<()> {
     let (arm, rx) = mpsc::channel::<()>();
-    let addr = match link {
-        Link::Cat(a) => Some(a.clone()),
-        Link::Vox => None,
-    };
+    let link = link.clone();
     std::thread::spawn(move || {
         if rx.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
             stop.store(true, Ordering::Relaxed);
-            if let Some(a) = addr
-                && let Ok(mut r) = Rigctld::connect(&a)
-            {
-                let _ = r.set_ptt(false);
+            match link {
+                Link::Cat(a) => {
+                    if let Ok(mut r) = Rigctld::connect(&a) {
+                        let _ = r.set_ptt(false);
+                    }
+                }
+                Link::Command(c) => _ = run_ptt_command(&c, false),
+                Link::Vox => {}
             }
         }
     });
     arm
+}
+
+/// The PTT command's words for `on` (or off): `%1` replaced, or added at the end when missing.
+// shortcut: words split on spaces, no quoting; a program path with spaces needs a wrapper script.
+pub fn ptt_command_args(cmd: &str, on: bool) -> Vec<String> {
+    let cmd = if cmd.contains("%1") { cmd.to_string() } else { format!("{} %1", cmd.trim()) };
+    cmd.split_whitespace().map(|w| w.replace("%1", if on { "on" } else { "off" })).collect()
+}
+
+/// Runs the PTT command (no shell) and waits up to 2 s for it to succeed.
+fn run_ptt_command(cmd: &str, on: bool) -> Result<(), String> {
+    let args = ptt_command_args(cmd, on);
+    let (prog, rest) = args.split_first().filter(|(p, _)| p.as_str() != "on" && p.as_str() != "off").ok_or("type the PTT command first")?;
+    let mut child = Command::new(prog)
+        .args(rest)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("PTT command {prog}: {e}"))?;
+    for _ in 0..200 {
+        match child.try_wait() {
+            Ok(Some(s)) if s.success() => return Ok(()),
+            Ok(Some(s)) => return Err(format!("PTT command \"{}\" failed ({s})", args.join(" "))),
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => return Err(format!("PTT command {prog}: {e}")),
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(format!("PTT command \"{}\" did not finish within 2 s", args.join(" ")))
+}
+
+/// PTT keyed by the user's command; the command runs with `off` when this drops (also on error).
+pub struct CommandPtt(String);
+
+impl CommandPtt {
+    pub fn key(cmd: &str) -> Result<CommandPtt, String> {
+        // Made first, so a failed `on` still sends `off` (the rig may have keyed).
+        let k = CommandPtt(cmd.to_string());
+        run_ptt_command(cmd, true)?;
+        Ok(k)
+    }
+}
+
+impl Drop for CommandPtt {
+    fn drop(&mut self) {
+        let _ = run_ptt_command(&self.0, false);
+    }
+}
+
+/// The PTT test: the same checks as a transmission on `dial_hz` (with CAT and no dial given, the
+/// rig's own), then PTT on for `hold` (at most 1 s) without audio, then off. Returns the band name.
+pub fn ptt_test(op: &Operator, link: &Link, dial_hz: Option<f64>, audio_hz: f64, bandwidth_hz: f64, hold: Duration) -> Result<String, String> {
+    let hold = hold.min(Duration::from_secs(1));
+    match link {
+        Link::Vox => Err("with VOX the rig keys itself on the audio: there is no PTT to test".into()),
+        Link::Cat(addr) => {
+            let mut r = Rigctld::connect(addr)?;
+            let dial = match dial_hz {
+                Some(d) => d,
+                None => r.frequency()?,
+            };
+            let band = check(op, dial, audio_hz, bandwidth_hz)?;
+            if dial_hz.is_some() {
+                r.set_frequency(dial)?;
+            }
+            let _ptt = r.key()?;
+            std::thread::sleep(hold);
+            Ok(band)
+        }
+        Link::Command(c) => {
+            let band = check(op, dial_hz.ok_or("the dial is not known: start the JS8 or FT8 decoder first")?, audio_hz, bandwidth_hz)?;
+            let _ptt = CommandPtt::key(c)?;
+            std::thread::sleep(hold);
+            Ok(band)
+        }
+    }
 }
 
 /// Sends the job. Refuses unless [`authorize`] passes. `play` plays one slot's audio and returns
@@ -224,35 +339,55 @@ pub fn run(
     let mut rig = match link {
         Link::Cat(addr) => {
             let mut r = Rigctld::connect(addr)?;
-            r.set_frequency(job.dial_hz)?;
+            r.set_frequency(job.rx_dial_hz)?;
             r.set_data_mode()?;
+            match job.split {
+                Split::None => {}
+                Split::Rig => r.set_split(job.dial_hz)?,
+                Split::FakeIt => r.set_frequency(job.dial_hz)?,
+            }
             Some(r)
         }
-        Link::Vox => None,
+        _ if job.split != Split::None => return Err("split needs CAT (rigctld)".into()),
+        _ => None,
     };
     let of = job.slots.len();
-    for (slot, audio) in job.slots.iter().enumerate() {
-        let at = next_slot(now(), job.period_s, job.parity);
-        status(Status::Waiting { at, slot, of });
-        if !wait_until(at, stop) {
-            return Err("stopped".into());
+    let mut send = || -> Result<(), String> {
+        for (slot, audio) in job.slots.iter().enumerate() {
+            let at = next_slot(now(), job.period_s, job.parity);
+            status(Status::Waiting { at, slot, of });
+            if !wait_until(at, stop) {
+                return Err("stopped".into());
+            }
+            let limit = job.start_s + audio.len() as f64 / RATE + GRACE_S;
+            let _armed = watchdog(Duration::from_secs_f64(limit), link, stop.clone());
+            let _ptt = match &mut rig {
+                Some(r) => Some(r.key()?),
+                None => None,
+            };
+            let _cmd = match link {
+                Link::Command(c) => Some(CommandPtt::key(c)?),
+                _ => None,
+            };
+            status(Status::Keyed { slot, of });
+            if !wait_until(at + job.start_s, stop) {
+                return Err("stopped".into());
+            }
+            play(audio, stop)?;
+            if stop.load(Ordering::Relaxed) {
+                return Err("stopped".into());
+            }
         }
-        let limit = job.start_s + audio.len() as f64 / RATE + GRACE_S;
-        let _armed = watchdog(Duration::from_secs_f64(limit), link, stop.clone());
-        let _ptt = match &mut rig {
-            Some(r) => Some(r.key()?),
-            None => None,
-        };
-        status(Status::Keyed { slot, of });
-        if !wait_until(at + job.start_s, stop) {
-            return Err("stopped".into());
-        }
-        play(audio, stop)?;
-        if stop.load(Ordering::Relaxed) {
-            return Err("stopped".into());
-        }
+        Ok(())
+    };
+    let sent = send();
+    // Fake It: back to the receive dial, also after an error or a stop.
+    if job.split == Split::FakeIt
+        && let Some(r) = &mut rig
+    {
+        let _ = r.set_frequency(job.rx_dial_hz);
     }
-    Ok(band)
+    sent.map(|_| band)
 }
 
 /// [`run`] playing through the sound output `output` (`None` = default) at `level` (0–1).
@@ -424,6 +559,118 @@ mod tests {
         let el = t0.elapsed().as_secs_f64();
         assert!((2.0..4.0).contains(&el), "{el}");
         assert!(!st.lock().unwrap().ptt);
+    }
+
+    #[test]
+    fn split_moves_the_audio_up_and_the_dial_down() {
+        assert_eq!([xit(500.0), xit(1234.0), xit(1500.0), xit(1999.0), xit(2800.0)], [1000.0, 500.0, 0.0, 0.0, -1000.0]);
+        let js8 = Mode::Js8(js8::Submode::Normal);
+        for (audio, split) in [(800.0, Split::Rig), (2650.0, Split::FakeIt)] {
+            let j = Job::new_split(js8, "HELLO", &op(), None, 7.078e6, audio, split).unwrap();
+            assert!((1500.0..2000.0).contains(&j.audio_hz), "{}", j.audio_hz);
+            assert_eq!((j.dial_hz + j.audio_hz, j.rx_dial_hz, j.split), (7.078e6 + audio, 7.078e6, split));
+        }
+        // No split: as before.
+        let j = Job::new(js8, "HELLO", &op(), None, 7.078e6, 800.0).unwrap();
+        assert_eq!((j.dial_hz, j.audio_hz, j.split), (7.078e6, 800.0, Split::None));
+        // Split without CAT is refused before anything keys.
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut s = short_job(1);
+        s.split = Split::Rig;
+        assert!(run(&s, &op(), &Link::Vox, &stop, |_| {}, |_, _| Ok(())).unwrap_err().contains("CAT"));
+    }
+
+    #[test]
+    fn rig_split_and_fake_it_on_the_mock_rigctld() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let job = |split| {
+            let mut j = short_job(2);
+            (j.split, j.rx_dial_hz, j.dial_hz) = (split, 7_074_000.0, 7_073_000.0);
+            j
+        };
+        // Rig: VFO A on the receive dial, VFO B on the transmit dial, nothing moves while keyed.
+        let (addr, st) = fake::spawn();
+        run(&job(Split::Rig), &op(), &Link::Cat(addr), &stop, |_| {}, |_, _| Ok(())).unwrap();
+        let s = st.lock().unwrap();
+        assert_eq!((s.freq, s.split, s.tx_freq, s.tx_mode.as_str(), s.freq_log.as_slice()), (7_074_000, true, 7_073_000, "PKTUSB", &[7_074_000][..]));
+        drop(s);
+        // Fake It: the dial is on the transmit dial while keyed and comes back after, also after a failure.
+        let (addr, st) = fake::spawn();
+        let link = Link::Cat(addr);
+        run(&job(Split::FakeIt), &op(), &link, &stop, |_| {}, |_, _| {
+            assert_eq!(st.lock().unwrap().freq, 7_073_000);
+            Ok(())
+        })
+        .unwrap();
+        let s = st.lock().unwrap();
+        assert_eq!((s.freq_log.as_slice(), s.split), (&[7_074_000, 7_073_000, 7_074_000][..], false));
+        drop(s);
+        assert!(run(&job(Split::FakeIt), &op(), &link, &stop, |_| {}, |_, _| Err("no sound".into())).is_err());
+        assert_eq!(st.lock().unwrap().freq, 7_074_000);
+    }
+
+    #[test]
+    fn ptt_command_words() {
+        assert_eq!(ptt_command_args("gpio-ptt", true), ["gpio-ptt", "on"]);
+        assert_eq!(ptt_command_args(" rigptt --line %1 --quiet ", false), ["rigptt", "--line", "off", "--quiet"]);
+        assert!(run_ptt_command("  ", true).unwrap_err().contains("PTT command"));
+        assert!(run_ptt_command("rustsdr-no-such-ptt-program", true).is_err());
+    }
+
+    /// A PTT command that logs its argument: keyed around each slot, released by the watchdog and
+    /// after a failure, and the PTT test.
+    #[cfg(unix)]
+    #[test]
+    fn command_ptt_keys_around_each_slot() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rustsdr-ptt-cmd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, log) = (dir.join("ptt.sh"), dir.join("log"));
+        std::fs::write(&script, format!("#!/bin/sh\necho \"$1\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = Link::Command(script.display().to_string());
+        let read = || std::fs::read_to_string(&log).unwrap_or_default().split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        let stop = Arc::new(AtomicBool::new(false));
+        run(&short_job(2), &op(), &link, &stop, |_| {}, |_, _| {
+            assert_eq!(read().last().map(String::as_str), Some("on"), "keyed while playing");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(read(), ["on", "off", "on", "off"]);
+        std::fs::remove_file(&log).unwrap();
+        assert!(run(&short_job(1), &op(), &link, &stop, |_| {}, |_, _| Err("no sound".into())).is_err());
+        assert_eq!(read(), ["on", "off"]);
+        std::fs::remove_file(&log).unwrap();
+        // The PTT test: checked, then 1 s at most.
+        let t0 = std::time::Instant::now();
+        assert_eq!(ptt_test(&op(), &link, Some(7.074e6), 1500.0, 50.0, Duration::from_secs(9)).unwrap(), "40 m");
+        assert!(t0.elapsed() < Duration::from_millis(1900), "{:?}", t0.elapsed());
+        assert_eq!(read(), ["on", "off"]);
+        assert!(ptt_test(&op(), &link, Some(7.3e6), 1500.0, 50.0, Duration::from_secs(1)).is_err());
+        assert!(ptt_test(&op(), &link, None, 1500.0, 50.0, Duration::from_secs(1)).is_err());
+        assert_eq!(read(), ["on", "off"], "a refused test never keys");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ptt_test_on_the_mock_rigctld() {
+        let (addr, st) = fake::spawn();
+        st.lock().unwrap().freq = 14_078_000;
+        let link = Link::Cat(addr);
+        let t0 = std::time::Instant::now();
+        // No dial given: the rig's own is checked and kept.
+        assert_eq!(ptt_test(&op(), &link, None, 1500.0, 50.0, Duration::from_secs(5)).unwrap(), "20 m");
+        let el = t0.elapsed();
+        assert!(el >= Duration::from_millis(990) && el < Duration::from_millis(1900), "{el:?}");
+        assert_eq!(st.lock().unwrap().ptt_log, [true, false]);
+        // A dial given is set first; one outside the bands or without a licence never keys.
+        ptt_test(&op(), &link, Some(7.074e6), 1500.0, 50.0, Duration::from_millis(10)).unwrap();
+        assert_eq!(st.lock().unwrap().freq, 7_074_000);
+        assert!(ptt_test(&op(), &link, Some(7.3e6), 1500.0, 50.0, Duration::ZERO).is_err());
+        let ham = Operator { amateur: false, ..op() };
+        assert!(ptt_test(&ham, &link, None, 1500.0, 50.0, Duration::ZERO).is_err());
+        assert_eq!(st.lock().unwrap().ptt_log, [true, false, true, false]);
+        assert!(ptt_test(&op(), &Link::Vox, Some(7.074e6), 1500.0, 50.0, Duration::ZERO).is_err());
     }
 
     #[test]

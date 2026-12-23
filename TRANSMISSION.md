@@ -8,21 +8,28 @@ explicit, separate decision to change that stance. See [PURPOSE.md](PURPOSE.md):
 and can interfere with safety services.
 
 ## What is built (JS8 and FT8/FT4 only)
-- **Your own rig:** Hamlib rigctld (CAT sets the dial and data mode and keys PTT), or VOX through a
-  sound card (you set the dial and USB/DATA mode by hand). Settings › Transmit holds your callsign,
-  licence and audio offset; nothing is sent without a callsign.
+- **Your own rig:** Hamlib rigctld (CAT sets the dial and data mode and keys PTT; RustSDR can start
+  rigctld itself with the rig's model, serial port, speed, data and stop bits, handshake, and PTT on
+  CAT, DTR or RTS), a PTT command of yours (`%1` becomes on/off), or VOX through a sound card (you
+  set the dial and USB/DATA mode by hand). With CAT, split (Rig or Fake It, as in JS8Call) keeps the
+  audio at 1500–2000 Hz and moves the transmit dial instead. Settings › Transmit holds your
+  callsign, licence and audio offset; nothing is sent without a callsign.
+- **PTT test:** a click keys the rig for one second without audio, after the same checks as a send.
 - **Click to send:** a message goes out only when you click *Send*, in the next time slot. Enter in
   the Transmit box does not send. JS8 inbox replies are shown with Copy and a manual Send, never sent
   automatically.
 - **Assistants only stage:** with *Allow assistants to transmit* on (off by default), the MCP
   `transmit` tool puts a message in the Transmit box after the band-plan check. Nothing goes out until
   you click Send.
-- **VOX tick:** without CAT RustSDR cannot see the rig, so with VOX you tick "My rig's dial is on X"
-  once per session (again when the dial changes). Send checks it.
+- **Dial tick:** without CAT (VOX, a PTT command, or a started rigctld with the dummy rig) RustSDR
+  cannot see the rig, so you tick "My rig's dial is on X" once per session (again when the dial
+  changes). Send and the PTT test check it.
 - **Band plan:** `config/transmit-bands.json`, built in only (a settings file cannot widen it): the
   IARU Region 1 amateur bands, plus four licence-free SRD segments. `sdr_core::tx::check` refuses the
   signal unless all of it (dial + audio offset ± its width) lies in a segment your licence allows.
-- **PTT watchdog:** releases PTT 2 s after the audio should have ended.
+- **PTT watchdog:** releases PTT 2 s after the audio should have ended (by rigctld, or by running
+  the PTT command with off).
+- **Own signal:** the JS8 decoder pauses while the rig is keyed and for 2 s after (Slow: 4 s).
 - **Command line:** `rustsdr transmit` sends one message you typed through the same checks;
   `--dry-run` writes `transmit.wav` instead of keying anything.
 

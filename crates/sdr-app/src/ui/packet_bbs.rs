@@ -108,8 +108,8 @@ impl App {
         if p.dial_hz <= 0.0 {
             return Some("set the packet frequency".into());
         }
-        if self.prefs.tx.vox && !p.dry_run && self.packet.vox_dial != Some(p.dial_hz) {
-            return Some(format!("with VOX, tick that your rig is on {} FM", fmt_hz(p.dial_hz)));
+        if !self.prefs.tx.sets_dial() && !p.dry_run && self.packet.vox_dial != Some(p.dial_hz) {
+            return Some(format!("without CAT, tick that your rig is on {} FM", fmt_hz(p.dial_hz)));
         }
         self.packet.run.as_ref().and_then(|r| r.status().error)
     }
@@ -134,8 +134,9 @@ impl App {
             let path = crate::app::config_dir().ok_or("no settings folder for the dry-run file")?.join("packet-bbs-dry-run.wav");
             Output::DryRun { path, level: t.level }
         } else {
-            let link = if t.vox { Link::Vox } else { Link::Cat(t.rigctld.clone()) };
-            Output::Rig { link, audio_out: t.output.clone(), level: t.level }
+            self.rigctld_starter()()?;
+            let t = &self.prefs.tx;
+            Output::Rig { link: t.link(), audio_out: t.output.clone(), level: t.level }
         };
         let (input, tap) = if p.sdr_input {
             let id = self.rig.selected.ok_or("select the receiver tuned to the packet channel (NFM) first")?;
@@ -341,7 +342,12 @@ impl App {
 
             theme::section(ui, "Transmit");
             let t = &self.prefs.tx;
-            let rig = if t.vox { "VOX (no CAT): set the rig's dial and FM by hand".to_string() } else { format!("rigctld at {}: sets the dial and FM and keys PTT", t.rigctld) };
+            let rig = match t.link() {
+                Link::Vox => "VOX (no CAT): set the rig's dial and FM by hand".to_string(),
+                Link::Command(_) => "a PTT command (no CAT): set the rig's dial and FM by hand".to_string(),
+                Link::Cat(_) if !t.sets_dial() => format!("rigctld at {} keys PTT (no CAT): set the rig's dial and FM by hand", t.rigctld),
+                Link::Cat(a) => format!("rigctld at {a}: sets the dial and FM and keys PTT"),
+            };
             ui.horizontal(|ui| {
                 ui.label(format!("Your rig: {rig}; sound to the radio and level as in Settings › Transmit."));
                 if ui.link("Transmit settings…").clicked() {
@@ -350,7 +356,7 @@ impl App {
                 }
             });
             let dial = self.prefs.packet.dial_hz;
-            if self.prefs.tx.vox && dial > 0.0 {
+            if !self.prefs.tx.sets_dial() && dial > 0.0 {
                 let mut on = self.packet.vox_dial == Some(dial);
                 if ui.checkbox(&mut on, format!("My rig is on {} FM", fmt_hz(dial))).on_hover_text("No CAT: RustSDR cannot see or set your rig. Asked again when the frequency changes.").changed() {
                     self.packet.vox_dial = on.then_some(dial);

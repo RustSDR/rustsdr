@@ -1,17 +1,20 @@
-//! Transmitting JS8 and FT8/FT4 through the user's transceiver (rigctld or VOX): the Settings tab,
-//! the compose box in the JS8/FT8 decoded window and the red "Transmitting" bar. Desktop only.
-//! Every send goes through `sdr_rig::transmit::run`, which refuses anything `sdr_core::tx::check`
-//! does not allow; this file only greys out what would be refused.
+//! Transmitting JS8 and FT8/FT4 through the user's transceiver (rigctld, a PTT command or VOX):
+//! the Settings tab (with a rigctld RustSDR starts itself, split and the PTT test), the compose box
+//! in the JS8/FT8 decoded window and the red "Transmitting" bar. Desktop only. Every send and the
+//! PTT test go through `sdr_rig::transmit`, which refuses anything `sdr_core::tx::check` does not
+//! allow; this file only greys out what would be refused.
 
 use super::js8call::MIN_TX_OFFSET_HZ;
 use super::settings::SettingsTab;
 use super::theme;
 use crate::app::{App, fmt_hz};
 use eframe::egui::{self, Color32, RichText};
+use sdr_rig::rigctld::{Daemon, Handshake, Launch, PttLine};
 use sdr_rig::transmit::{self, Status};
-use sdr_rig::{Link, Mode, Operator, ft8, js8};
+use sdr_rig::{Link, Mode, Operator, Split, ft8, js8};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -22,13 +25,42 @@ pub(crate) struct TxPrefs {
     pub amateur: bool,
     /// No CAT: the rig keys on the audio.
     pub vox: bool,
+    /// No CAT: `ptt_command` keys the rig.
+    pub command: bool,
+    pub ptt_command: String,
     pub rigctld: String,
+    /// Start rigctld with `rig` (else connect to one the user started).
+    pub launch: bool,
+    pub rig: Launch,
+    pub split: Split,
     /// Sound output wired to the rig (`None` = system default).
     pub output: Option<String>,
     pub level: f32,
     /// Audio offset of the signal (Hz).
     pub offset_hz: f64,
     pub js8_speed: js8::Submode,
+}
+
+impl TxPrefs {
+    /// RustSDR sets the rig's dial (CAT on a real rig); else the user confirms it by hand.
+    pub(crate) fn sets_dial(&self) -> bool {
+        !self.vox && !self.command && !(self.launch && !self.rig.has_cat())
+    }
+
+    pub(crate) fn link(&self) -> Link {
+        if self.vox {
+            Link::Vox
+        } else if self.command {
+            Link::Command(self.ptt_command.clone())
+        } else {
+            Link::Cat(self.rigctld.clone())
+        }
+    }
+
+    /// Split only where RustSDR sets the dial.
+    pub(crate) fn split(&self) -> Split {
+        if self.sets_dial() { self.split } else { Split::None }
+    }
 }
 
 impl Default for TxPrefs {
@@ -38,7 +70,12 @@ impl Default for TxPrefs {
             grid: String::new(),
             amateur: false,
             vox: false,
+            command: false,
+            ptt_command: String::new(),
             rigctld: sdr_rig::rigctld::DEFAULT_ADDR.into(),
+            launch: false,
+            rig: Launch::default(),
+            split: Split::None,
             output: None,
             level: 0.3,
             offset_hz: 1500.0,
@@ -70,8 +107,16 @@ pub(crate) struct Tx {
     vox_dial: Option<f64>,
     /// Reading the rig's dial through rigctld so the radio follows it, this session.
     follow: Option<sdr_rig::rigctld::Follow>,
+    /// The rigctld RustSDR started (stopped when the app closes).
+    daemon: Arc<Daemon>,
+    /// The JS8 decoder was told we are keyed (it pauses).
+    keyed: bool,
+    /// Results of background rig jobs (PTT test, QSY), and a PTT test running.
+    bg: Option<(Sender<Outcome>, Receiver<Outcome>)>,
+    ptt_testing: Arc<AtomicBool>,
 }
 
+type Outcome = Result<String, String>;
 type Shared = Arc<Mutex<(Option<Status>, Option<Result<String, String>>)>>;
 
 struct Running {
@@ -99,6 +144,10 @@ impl Tx {
 
     pub(crate) fn busy(&self) -> bool {
         self.running.is_some()
+    }
+
+    pub(crate) fn keyed(&self) -> bool {
+        self.keyed
     }
 }
 
@@ -136,6 +185,42 @@ impl App {
         Some((self.rig.center_hz + vfo.offset_hz, mode))
     }
 
+    /// Starts the rigctld of Settings › Transmit if the user asked for one (blocks up to 3 s, so call
+    /// it from a worker thread or a click).
+    pub(crate) fn rigctld_starter(&self) -> impl FnOnce() -> Result<(), String> + Send + 'static {
+        let p = &self.prefs.tx;
+        let want = (p.launch && !p.vox && !p.command).then(|| p.rig.args(&p.rigctld));
+        let (daemon, addr) = (self.tx.daemon.clone(), p.rigctld.clone());
+        move || match want {
+            Some(args) => daemon.ensure("rigctld", &args?, &addr),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs `job` on its own thread; its result shows as a toast or an error.
+    pub(crate) fn tx_background(&mut self, job: impl FnOnce() -> Result<String, String> + Send + 'static) {
+        let (tx, _) = self.tx.bg.get_or_insert_with(std::sync::mpsc::channel);
+        let (tx, ctx) = (tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            ctx.request_repaint();
+        });
+    }
+
+    /// QSY with CAT: the rig's dial follows the receiver's (JS8Call moves the rig on QSY).
+    pub(crate) fn rig_follow(&mut self, dial: f64) {
+        let p = &self.prefs.tx;
+        if !(p.amateur && !p.call.trim().is_empty() && p.sets_dial()) {
+            return;
+        }
+        let (start, addr) = (self.rigctld_starter(), p.rigctld.clone());
+        self.tx_background(move || {
+            start()?;
+            sdr_rig::Rigctld::connect(&addr)?.set_frequency(dial)?;
+            Ok(format!("Rig dial moved to {}", fmt_hz(dial)))
+        });
+    }
+
     /// Dial and mode to send JS8 on, when transmitting is set up and allowed there.
     pub(crate) fn tx_ready(&self) -> Option<(f64, Mode)> {
         let (dial, mode) = self.tx_target("js8")?;
@@ -147,8 +232,8 @@ impl App {
     /// `dial`: the band check uses the receiver's dial, and without CAT nothing sets the rig's.
     pub(crate) fn tx_check(&self, dial: f64, mode: Mode) -> Result<String, String> {
         let band = transmit::check(&self.operator(), dial, self.prefs.tx.offset_hz, mode.bandwidth())?;
-        if self.prefs.tx.vox && self.tx.vox_dial != Some(dial) {
-            return Err(format!("with VOX, tick that your rig's dial is on {}", fmt_hz(dial)));
+        if !self.prefs.tx.sets_dial() && self.tx.vox_dial != Some(dial) {
+            return Err(format!("without CAT, tick that your rig's dial is on {}", fmt_hz(dial)));
         }
         // JS8Call's own holds.
         if let Mode::Js8(_) = mode {
@@ -183,18 +268,14 @@ impl App {
     pub(crate) fn start_tx(&mut self, mode: Mode, text: String, dial: f64, parity: Option<u64>) {
         let p = self.prefs.tx.clone();
         let op = self.operator();
-        let link = if p.vox {
-            Link::Vox
-        } else {
-            Link::Cat(p.rigctld.clone())
-        };
+        let (link, split, start) = (p.link(), p.split(), self.rigctld_starter());
         let to = matches!(mode, Mode::Js8(_))
             .then(|| self.tx.to.as_ref().map(|t| t.call.clone()))
             .flatten();
         let (stop, state): (Arc<AtomicBool>, Shared) = Default::default();
         let (s2, st2, ctx) = (stop.clone(), state.clone(), self.ctx.clone());
         let thread = std::thread::spawn(move || {
-            let r = sdr_rig::Job::new(mode, &text, &op, to.as_deref(), dial, p.offset_hz).and_then(
+            let r = start().and_then(|_| sdr_rig::Job::new_split(mode, &text, &op, to.as_deref(), dial, p.offset_hz, split)).and_then(
                 |mut job| {
                     job.parity = parity;
                     transmit::transmit(&job, &op, &link, p.output.as_deref(), p.level, &s2, |s| {
@@ -222,6 +303,19 @@ impl App {
 
     /// The bar across the top while a transmission is pending or on the air; Stop and Escape end it.
     pub(crate) fn tx_bar(&mut self, ui: &mut egui::Ui) {
+        let done: Vec<_> = self.tx.bg.as_ref().map(|(_, rx)| rx.try_iter().collect()).unwrap_or_default();
+        for r in done {
+            match r {
+                Ok(m) => self.toast(m, false),
+                Err(e) => self.error(format!("Rig: {e}")),
+            }
+        }
+        // Spec 5.5: the JS8 decoder pauses while we are keyed.
+        let keyed = self.tx.running.as_ref().is_some_and(|r| matches!(r.state.lock().unwrap().0, Some(Status::Keyed { .. })));
+        if keyed != self.tx.keyed {
+            self.tx.keyed = keyed;
+            self.resend_js8();
+        }
         let Some(r) = &self.tx.running else { return };
         let what = r.what.clone();
         let (status, done) = r.state.lock().unwrap().clone();
@@ -306,8 +400,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Transmit").strong());
             ui.label(RichText::new(format!("dial {}", fmt_hz(dial))).monospace())
-                .on_hover_text(if self.prefs.tx.vox { "VOX: set your rig to this dial frequency in USB (or DATA-U) by hand" } else { "rigctld sets your rig to this dial frequency in its data mode (USB if it has none)" });
-            if self.prefs.tx.vox {
+                .on_hover_text(if self.prefs.tx.sets_dial() { "rigctld sets your rig to this dial frequency in its data mode (USB if it has none)" } else { "No CAT: set your rig to this dial frequency in USB (or DATA-U) by hand" });
+            if !self.prefs.tx.sets_dial() {
                 let mut on = self.tx.vox_dial == Some(dial);
                 if ui
                     .checkbox(&mut on, format!("My rig's dial is on {}", fmt_hz(dial)))
@@ -610,56 +704,8 @@ impl App {
             });
         ui.label(RichText::new("You are responsible for following your licence. Sending stays inside the amateur bands, with the whole signal (dial + audio offset ± its width) checked.").small().color(theme::TEXT_DIM));
 
-        theme::section(ui, "Radio control");
-        ui.radio_value(&mut p.vox, false, "Hamlib rigctld (CAT)")
-            .on_hover_text("RustSDR sets the dial and data mode and keys PTT through rigctld");
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            ui.add_enabled(
-                !p.vox,
-                egui::TextEdit::singleline(&mut p.rigctld).desired_width(150.0),
-            )
-            .on_hover_text("Address of rigctld, normally 127.0.0.1:4532");
-            if let Some(r) = self.tx.testing.as_ref().and_then(|rx| rx.try_recv().ok()) {
-                (self.tx.test, self.tx.testing) = (Some(r), None);
-            }
-            if ui
-                .add_enabled(!p.vox && self.tx.testing.is_none(), egui::Button::new("Test"))
-                .on_hover_text("Read the rig's frequency and mode")
-                .clicked()
-            {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let (addr, ctx) = (p.rigctld.clone(), ui.ctx().clone());
-                std::thread::spawn(move || {
-                    let _ = tx.send(sdr_rig::Rigctld::connect(&addr).and_then(|mut r| Ok(format!("{} · {}", fmt_hz(r.frequency()?), r.mode()?))));
-                    ctx.request_repaint();
-                });
-                (self.tx.test, self.tx.testing) = (None, Some(rx));
-            }
-            if self.tx.testing.is_some() {
-                ui.spinner();
-            }
-        });
-        match &self.tx.test {
-            Some(Ok(s)) if !p.vox => ui.label(RichText::new(format!("Connected: {s}")).small().color(theme::GOOD)),
-            Some(Err(e)) if !p.vox => ui.label(RichText::new(e).small().color(theme::BAD)),
-            _ => ui.label(RichText::new("Start rigctld first, e.g.  rigctld -m <model> -r /dev/ttyUSB0  (rigctl -l lists the model numbers).").small().color(theme::TEXT_DIM)),
-        };
-        let mut follow = self.tx.follow.is_some();
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            let tip = "Panadapter: whenever the rig's dial moves, this radio tunes there too, with the selected receiver in the middle. Only reads the rig.";
-            if ui.add_enabled(!p.vox, egui::Checkbox::new(&mut follow, "Follow the rig's dial")).on_hover_text(tip).changed() {
-                self.tx.follow = follow.then(|| sdr_rig::rigctld::Follow::start(&p.rigctld, std::time::Duration::from_millis(250)));
-            }
-            if let Some(e) = self.tx.follow.as_ref().and_then(|f| f.error()) {
-                ui.label(RichText::new(e).small().color(theme::BAD));
-            }
-        });
-        ui.radio_value(&mut p.vox, true, "VOX / no CAT")
-            .on_hover_text(
-                "The rig transmits when it hears audio; you set its dial and USB/DATA mode by hand",
-            );
+        self.radio_control_settings(ui);
+        let p = &mut self.prefs.tx;
 
         theme::section(ui, "Sound to the radio");
         egui::ComboBox::from_id_salt("txout")
@@ -684,6 +730,176 @@ impl App {
     }
 }
 
+impl App {
+    /// Settings › Transmit › Radio control: rigctld (one the user runs, or one RustSDR starts with
+    /// the rig's serial settings and PTT line), a PTT command or VOX; split; the PTT test.
+    fn radio_control_settings(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Radio control");
+        let p = &mut self.prefs.tx;
+        let mut how = if p.vox { 2 } else if p.command { 1 } else { 0 };
+        ui.radio_value(&mut how, 0, "Hamlib rigctld (CAT)").on_hover_text("RustSDR sets the dial and data mode and keys PTT through rigctld");
+        let cat = how == 0;
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.add_enabled(cat, egui::TextEdit::singleline(&mut p.rigctld).desired_width(150.0)).on_hover_text("Address of rigctld, normally 127.0.0.1:4532");
+            if let Some(r) = self.tx.testing.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                (self.tx.test, self.tx.testing) = (Some(r), None);
+            }
+            if ui.add_enabled(cat && self.tx.testing.is_none(), egui::Button::new("Test")).on_hover_text("Read the rig's frequency and mode").clicked() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let (addr, ctx) = (p.rigctld.clone(), ui.ctx().clone());
+                let want = p.launch.then(|| p.rig.args(&p.rigctld));
+                let daemon = self.tx.daemon.clone();
+                std::thread::spawn(move || {
+                    let started = match want {
+                        Some(args) => args.and_then(|a| daemon.ensure("rigctld", &a, &addr)),
+                        None => Ok(()),
+                    };
+                    let _ = tx.send(started.and_then(|_| sdr_rig::Rigctld::connect(&addr)).and_then(|mut r| Ok(format!("{} · {}", fmt_hz(r.frequency()?), r.mode()?))));
+                    ctx.request_repaint();
+                });
+                (self.tx.test, self.tx.testing) = (None, Some(rx));
+            }
+            if self.tx.testing.is_some() {
+                ui.spinner();
+            }
+        });
+        match &self.tx.test {
+            Some(Ok(s)) if cat => ui.label(RichText::new(format!("Connected: {s}")).small().color(theme::GOOD)),
+            Some(Err(e)) if cat => ui.label(RichText::new(e).small().color(theme::BAD)),
+            _ => ui.label(RichText::new("Start rigctld yourself, e.g.  rigctld -m <model> -r /dev/ttyUSB0  (rigctl -l lists the model numbers), or let RustSDR start it.").small().color(theme::TEXT_DIM)),
+        };
+        let mut follow = self.tx.follow.is_some();
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            let tip = "Panadapter: whenever the rig's dial moves, this radio tunes there too, with the selected receiver in the middle. Only reads the rig.";
+            if ui.add_enabled(cat, egui::Checkbox::new(&mut follow, "Follow the rig's dial")).on_hover_text(tip).changed() {
+                self.tx.follow = follow.then(|| sdr_rig::rigctld::Follow::start(&p.rigctld, std::time::Duration::from_millis(250)));
+            }
+            if let Some(e) = self.tx.follow.as_ref().and_then(|f| f.error()) {
+                ui.label(RichText::new(e).small().color(theme::BAD));
+            }
+        });
+        if cat {
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.checkbox(&mut p.launch, "Start rigctld for me").on_hover_text("RustSDR starts Hamlib's rigctld (it must be installed) with these settings when it first needs the rig, and stops it when RustSDR closes");
+            });
+            if p.launch {
+                ui.indent("rigctld_launch", |ui| launch_settings(ui, &mut p.rig, &p.rigctld));
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    let running = self.tx.daemon.running();
+                    ui.label(RichText::new(if running { "rigctld is running" } else { "rigctld is not running" }).small().color(if running { theme::GOOD } else { theme::TEXT_DIM }));
+                    if running && ui.small_button("Stop").on_hover_text("Stop it now (it starts again when needed, with the settings above)").clicked() {
+                        self.tx.daemon.stop();
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.label("Split").on_hover_text("Keeps your transmit audio at 1500–2000 Hz, where the rig's filter is flat and audio harmonics fall outside it: the transmit dial moves instead (as in JS8Call). Your signal stays on the same frequency.");
+                ui.radio_value(&mut p.split, Split::None, "None");
+                ui.radio_value(&mut p.split, Split::Rig, "Rig").on_hover_text("The rig's own split: VFO B transmits");
+                ui.radio_value(&mut p.split, Split::FakeIt, "Fake It").on_hover_text("The dial moves while transmitting and comes back after");
+            });
+        }
+        ui.radio_value(&mut how, 1, "PTT command, no CAT").on_hover_text("A program of yours keys the rig (a GPIO, a relay, a script); you set the dial and USB/DATA mode by hand");
+        if how == 1 {
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.add(egui::TextEdit::singleline(&mut p.ptt_command).hint_text("/usr/local/bin/ptt %1").desired_width(260.0))
+                    .on_hover_text("Run with on to key and off to release; %1 is replaced, or on/off is added at the end. Run directly, not through a shell.");
+            });
+        }
+        ui.radio_value(&mut how, 2, "VOX / no CAT").on_hover_text("The rig transmits when it hears audio; you set its dial and USB/DATA mode by hand");
+        (p.vox, p.command) = (how == 2, how == 1);
+
+        // The PTT test: a click, the same checks as sending, keyed for 1 s without audio.
+        let target = self.tx_target("js8").or_else(|| self.tx_target("ft8"));
+        let sets_dial = self.prefs.tx.sets_dial();
+        let gate = match target {
+            _ if self.prefs.tx.vox => Err("with VOX the rig keys on the audio: there is no PTT to test".to_string()),
+            _ if self.tx.busy() => Err("Already transmitting".to_string()),
+            _ if self.tx.ptt_testing.load(Ordering::Relaxed) => Err("testing…".to_string()),
+            Some((dial, mode)) => self.tx_check(dial, mode).map(|_| (Some(dial), mode.bandwidth())),
+            None if sets_dial => Ok((None, js8::Submode::Normal.bandwidth())),
+            None => Err("start the JS8 or FT8 decoder first, so the dial is known".to_string()),
+        };
+        ui.horizontal(|ui| {
+            let b = ui.add_enabled(gate.is_ok(), egui::Button::new("Test PTT (1 s)")).on_hover_text("Keys your rig for one second without audio, after the same checks as sending. With CAT and no decoder running, on the rig's own dial.");
+            let b = match &gate {
+                Err(e) => b.on_disabled_hover_text(e.as_str()),
+                Ok(_) => b,
+            };
+            if b.clicked()
+                && let Ok((dial, bw)) = gate
+            {
+                let (op, link, offset, start, busy) = (self.operator(), self.prefs.tx.link(), self.prefs.tx.offset_hz, self.rigctld_starter(), self.tx.ptt_testing.clone());
+                busy.store(true, Ordering::Relaxed);
+                self.tx_background(move || {
+                    let r = start().and_then(|_| transmit::ptt_test(&op, &link, dial, offset, bw, std::time::Duration::from_secs(1)));
+                    busy.store(false, Ordering::Relaxed);
+                    r.map(|band| format!("PTT test on {band}: keyed for 1 s and released"))
+                });
+            }
+        });
+    }
+}
+
+/// The rigctld RustSDR starts: model, CAT port and its serial settings, the PTT line.
+fn launch_settings(ui: &mut egui::Ui, l: &mut Launch, addr: &str) {
+    egui::Grid::new("rigctld_args").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+        ui.label("Model");
+        ui.add(egui::DragValue::new(&mut l.model).range(1..=99_999)).on_hover_text("Hamlib's number for your rig (rigctl -l lists them). 1 = no CAT: only a PTT line keys the rig, and you set the dial by hand.");
+        ui.end_row();
+        ui.label("CAT port");
+        ui.add(egui::TextEdit::singleline(&mut l.port).hint_text(if cfg!(windows) { "COM3" } else { "/dev/ttyUSB0" }).desired_width(160.0));
+        ui.end_row();
+        ui.label("Speed");
+        egui::ComboBox::from_id_salt("rig_baud").selected_text(if l.baud == 0 { "Rig's default".to_string() } else { format!("{} baud", l.baud) }).show_ui(ui, |ui| {
+            for b in [0, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115_200] {
+                ui.selectable_value(&mut l.baud, b, if b == 0 { "Rig's default".to_string() } else { format!("{b} baud") });
+            }
+        });
+        ui.end_row();
+        ui.label("Data bits");
+        ui.horizontal(|ui| {
+            for (v, t) in [(0, "Default"), (7, "7"), (8, "8")] {
+                ui.radio_value(&mut l.data_bits, v, t);
+            }
+        });
+        ui.end_row();
+        ui.label("Stop bits");
+        ui.horizontal(|ui| {
+            for (v, t) in [(0, "Default"), (1, "1"), (2, "2")] {
+                ui.radio_value(&mut l.stop_bits, v, t);
+            }
+        });
+        ui.end_row();
+        ui.label("Handshake");
+        ui.horizontal(|ui| {
+            for (v, t) in [(Handshake::Default, "Default"), (Handshake::None, "None"), (Handshake::XonXoff, "XON/XOFF"), (Handshake::Hardware, "Hardware")] {
+                ui.radio_value(&mut l.handshake, v, t);
+            }
+        });
+        ui.end_row();
+        ui.label("PTT");
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut l.ptt, PttLine::Cat, "CAT").on_hover_text("The rig's CAT command keys it");
+            ui.radio_value(&mut l.ptt, PttLine::Dtr, "DTR").on_hover_text("The DTR line of a serial port keys it (a USB interface or a PTT cable)");
+            ui.radio_value(&mut l.ptt, PttLine::Rts, "RTS").on_hover_text("The RTS line of a serial port keys it");
+            if l.ptt != PttLine::Cat {
+                ui.add(egui::TextEdit::singleline(&mut l.ptt_port).hint_text("same as CAT port").desired_width(140.0));
+            }
+        });
+        ui.end_row();
+    });
+    if let Err(e) = l.args(addr) {
+        ui.label(RichText::new(e).small().color(theme::WARN));
+    }
+}
+
 /// The words of a typed JS8 line that are not in the JSC dictionary, and the word being typed
 /// (upper case; empty when the line ends in a space or the word has other than letters).
 fn word_hints(text: &str) -> (Vec<String>, String) {
@@ -698,11 +914,46 @@ fn word_hints(text: &str) -> (Vec<String>, String) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// 60 m and 160 m are in the JS8 band list, and every JS8 dial lets a signal anywhere in the
+    /// usual offsets through the transmit lock.
+    #[test]
+    fn every_js8_band_is_inside_a_transmit_segment() {
+        let op = Operator { call: "OZ1ABC".into(), grid: "JO65".into(), amateur: true };
+        let bands = crate::ui::decoders::def("js8").unwrap().bands();
+        for (want, name) in [(1_843_500.0, "160 m"), (5_353_000.0, "60 m")] {
+            let dial = bands.iter().find(|b| b.1 == want).expect("in the band list").1;
+            assert_eq!(transmit::check(&op, dial, 1500.0, 50.0).unwrap(), name);
+        }
+        for b in bands {
+            for offset in [500.0, 1500.0, 2500.0] {
+                assert!(transmit::check(&op, b.1, offset, 50.0).is_ok(), "{} at {offset} Hz", b.0);
+            }
+        }
+    }
+
+    /// Which link the settings make, whether RustSDR sets the dial, and when split applies.
+    #[test]
+    fn link_dial_and_split_from_the_settings() {
+        let mut p = TxPrefs { split: Split::FakeIt, ..Default::default() };
+        assert_eq!((p.link(), p.sets_dial(), p.split()), (Link::Cat(sdr_rig::rigctld::DEFAULT_ADDR.into()), true, Split::FakeIt));
+        // A started rigctld with the dummy rig only keys a PTT line: the dial is set by hand.
+        p.launch = true;
+        assert_eq!((p.sets_dial(), p.split()), (false, Split::None));
+        p.rig.model = 3073;
+        assert!(p.sets_dial());
+        (p.command, p.ptt_command) = (true, "ptt %1".into());
+        assert_eq!((p.link(), p.sets_dial(), p.split()), (Link::Command("ptt %1".into()), false, Split::None));
+        p.vox = true;
+        assert_eq!(p.link(), Link::Vox);
+    }
+
     #[test]
     fn word_hints_flag_odd_words_and_the_word_being_typed() {
-        let (odd, last) = super::word_hints("w9xyz hello qzxv hel");
+        let (odd, last) = word_hints("w9xyz hello qzxv hel");
         assert_eq!((odd, last.as_str()), (vec!["QZXV".to_string()], "HEL"));
-        assert_eq!(super::word_hints("HELLO ").1, "");
-        assert_eq!(super::word_hints("SNR?").1, "");
+        assert_eq!(word_hints("HELLO ").1, "");
+        assert_eq!(word_hints("SNR?").1, "");
     }
 }

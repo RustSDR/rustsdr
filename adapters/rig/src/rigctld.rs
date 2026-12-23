@@ -1,9 +1,14 @@
 //! Client for Hamlib's `rigctld` network daemon, which speaks to almost every transceiver's CAT
 //! port. Uses the extended response protocol from the rigctld man page: each command is sent with a
 //! `+` prefix and the reply is `Key: value` lines ending in `RPRT n` (0 = ok, negative = error).
+//! [`Launch`] and [`Daemon`] start rigctld for the user with the rig's serial settings and PTT line
+//! (CAT, DTR or RTS), so a serial port is only ever opened by Hamlib.
 
-use std::io::{BufRead, BufReader, Write};
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:4532";
@@ -103,6 +108,17 @@ impl Rigctld {
             Ok(_) => Ok("PKTFM"),
             Err(_) => self.cmd("M FM 0").map(|_| "FM"),
         }
+    }
+
+    /// The rig's own split: VFO B transmits on `tx_hz` in the data mode (USB if it has none); VFO A,
+    /// the receive dial, stays where it is.
+    pub fn set_split(&mut self, tx_hz: f64) -> Result<(), String> {
+        self.cmd("S 1 VFOB")?;
+        self.cmd(&format!("I {}", tx_hz.round() as i64))?;
+        if self.cmd("X PKTUSB 0").is_err() {
+            self.cmd("X USB 0")?;
+        }
+        Ok(())
     }
 
     pub fn ptt(&mut self) -> Result<bool, String> {
@@ -218,6 +234,174 @@ impl Drop for Keyed<'_> {
     }
 }
 
+/// Hamlib's serial handshake (`serial_handshake`); `Default` leaves the model's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Handshake {
+    #[default]
+    Default,
+    None,
+    XonXoff,
+    Hardware,
+}
+
+/// What keys the transmitter when rigctld gets `T 1`: the CAT command, or a line of a serial port.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PttLine {
+    #[default]
+    Cat,
+    Dtr,
+    Rts,
+}
+
+/// How to start rigctld for the user: the rig model and its CAT serial port settings, and the PTT line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Launch {
+    /// Hamlib model number (`rigctl -l`); 1 is the dummy rig: no CAT, only a PTT line.
+    pub model: u32,
+    /// The CAT serial port (`/dev/ttyUSB0`, `COM3`).
+    pub port: String,
+    /// 0 = the model's default speed.
+    pub baud: u32,
+    /// 0 = default, else 7 or 8.
+    pub data_bits: u8,
+    /// 0 = default, else 1 or 2.
+    pub stop_bits: u8,
+    pub handshake: Handshake,
+    pub ptt: PttLine,
+    /// The port whose DTR or RTS keys; empty = the CAT port.
+    pub ptt_port: String,
+}
+
+impl Default for Launch {
+    fn default() -> Self {
+        Self { model: 1, port: String::new(), baud: 0, data_bits: 0, stop_bits: 0, handshake: Handshake::Default, ptt: PttLine::Cat, ptt_port: String::new() }
+    }
+}
+
+impl Launch {
+    /// A rig with CAT (not the dummy rig): RustSDR can set its dial.
+    pub fn has_cat(&self) -> bool {
+        self.model != 1
+    }
+
+    /// rigctld's arguments, listening on `addr` (which must be on this computer).
+    pub fn args(&self, addr: &str) -> Result<Vec<String>, String> {
+        let (host, port) = addr.trim().rsplit_once(':').ok_or(format!("{addr}: no port"))?;
+        if !matches!(host, "127.0.0.1" | "localhost") {
+            return Err("a rigctld started here listens on 127.0.0.1 only".into());
+        }
+        let port: u16 = port.parse().map_err(|_| format!("{addr}: bad port"))?;
+        // Values that look like options would be read as options.
+        let path = |p: &str| (!p.trim().starts_with('-')).then(|| p.trim().to_string()).ok_or(format!("{p}: not a serial port"));
+        let cat = path(&self.port)?;
+        if self.model == 0 {
+            return Err("pick the rig's Hamlib model number (rigctl -l lists them; 1 = no CAT)".into());
+        }
+        if self.has_cat() && cat.is_empty() {
+            return Err("type the rig's CAT serial port".into());
+        }
+        let mut a: Vec<String> = ["-m", &self.model.to_string(), "-T", "127.0.0.1", "-t", &port.to_string()].map(String::from).to_vec();
+        if !cat.is_empty() {
+            a.extend(["-r".into(), cat.clone()]);
+        }
+        if self.baud > 0 {
+            a.extend(["-s".into(), self.baud.to_string()]);
+        }
+        let mut conf = Vec::new();
+        if matches!(self.data_bits, 7 | 8) {
+            conf.push(format!("data_bits={}", self.data_bits));
+        }
+        if matches!(self.stop_bits, 1 | 2) {
+            conf.push(format!("stop_bits={}", self.stop_bits));
+        }
+        match self.handshake {
+            Handshake::Default => {}
+            Handshake::None => conf.push("serial_handshake=None".into()),
+            Handshake::XonXoff => conf.push("serial_handshake=XONXOFF".into()),
+            Handshake::Hardware => conf.push("serial_handshake=Hardware".into()),
+        }
+        if !conf.is_empty() {
+            a.extend(["-C".into(), conf.join(",")]);
+        }
+        let line = match self.ptt {
+            PttLine::Cat => None,
+            PttLine::Dtr => Some("DTR"),
+            PttLine::Rts => Some("RTS"),
+        };
+        if let Some(line) = line {
+            let p = path(&self.ptt_port)?;
+            let p = if p.is_empty() { cat } else { p };
+            if p.is_empty() {
+                return Err(format!("type the serial port whose {line} keys the rig"));
+            }
+            a.extend(["-P".into(), line.into(), "-p".into(), p]);
+        }
+        Ok(a)
+    }
+}
+
+/// A rigctld started by RustSDR; stopped when dropped.
+#[derive(Default)]
+pub struct Daemon(Mutex<Option<(Vec<String>, Child)>>);
+
+impl Daemon {
+    /// Starts `program` (rigctld) with `args` unless it already runs with them, then waits up to
+    /// 3 s for it to listen on `addr`.
+    pub fn ensure(&self, program: &str, args: &[String], addr: &str) -> Result<(), String> {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((a, c)) = g.as_mut() {
+            if a == args && matches!(c.try_wait(), Ok(None)) {
+                return Ok(());
+            }
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        *g = None;
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("could not start {program}: {e} (is Hamlib installed?)"))?;
+        for _ in 0..30 {
+            if let Ok(Some(status)) = child.try_wait() {
+                let mut why = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    let _ = e.read_to_string(&mut why);
+                }
+                return Err(format!("{program} stopped ({status}): {}", why.trim()));
+            }
+            if TcpStream::connect(addr.trim()).is_ok() {
+                *g = Some((args.to_vec(), child));
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(format!("{program} did not start listening on {addr}"))
+    }
+
+    pub fn running(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|(_, c)| matches!(c.try_wait(), Ok(None)))
+    }
+
+    pub fn stop(&self) {
+        if let Some((_, mut c)) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod fake {
     //! A tiny rigctld stand-in: frequency, mode and PTT, extended responses, optional faults.
@@ -230,6 +414,12 @@ pub(crate) mod fake {
         pub freq: i64,
         pub mode: String,
         pub ptt: bool,
+        /// Every dial change, in order.
+        pub freq_log: Vec<i64>,
+        /// Split on, and VFO B's frequency and mode.
+        pub split: bool,
+        pub tx_freq: i64,
+        pub tx_mode: String,
         /// Every PTT change, in order.
         pub ptt_log: Vec<bool>,
         /// Modes the rig refuses (like a rig without PKTUSB).
@@ -259,6 +449,7 @@ pub(crate) mod fake {
                             ["F", hz] => match hz.parse() {
                                 Ok(hz) => {
                                     s.freq = hz;
+                                    s.freq_log.push(hz);
                                     format!("set_freq: {hz}\nRPRT 0\n")
                                 }
                                 Err(_) => "RPRT -1\n".into(),
@@ -268,6 +459,22 @@ pub(crate) mod fake {
                             ["M", m, _] => {
                                 s.mode = m.to_string();
                                 format!("set_mode: {m}\nRPRT 0\n")
+                            }
+                            ["S", on, "VFOB"] => {
+                                s.split = *on != "0";
+                                "set_split_vfo: \nRPRT 0\n".into()
+                            }
+                            ["I", hz] => match hz.parse() {
+                                Ok(hz) => {
+                                    s.tx_freq = hz;
+                                    "set_split_freq: \nRPRT 0\n".into()
+                                }
+                                Err(_) => "RPRT -1\n".into(),
+                            },
+                            ["X", m, _] if s.refuse_modes.iter().any(|r| r == m) => "RPRT -1\n".into(),
+                            ["X", m, _] => {
+                                s.tx_mode = m.to_string();
+                                "set_split_mode: \nRPRT 0\n".into()
                             }
                             ["t"] => format!("get_ptt:\nPTT: {}\nRPRT 0\n", s.ptt as u8),
                             ["T", v] => {
@@ -371,6 +578,69 @@ mod tests {
         let gone = Follow::start("127.0.0.1:1", Duration::from_millis(5));
         assert!(wait(|| gone.error()).is_some_and(|e| e.contains("127.0.0.1:1")));
         assert_eq!(gone.changed(), None);
+    }
+
+    #[test]
+    fn split_sets_vfo_b_and_falls_back_to_usb() {
+        let (addr, st) = fake::spawn();
+        let mut r = Rigctld::connect(&addr).unwrap();
+        r.set_frequency(7_078_000.0).unwrap();
+        r.set_split(7_077_000.0).unwrap();
+        let s = st.lock().unwrap();
+        assert_eq!((s.freq, s.split, s.tx_freq, s.tx_mode.as_str()), (7_078_000, true, 7_077_000, "PKTUSB"));
+        drop(s);
+        st.lock().unwrap().refuse_modes = vec!["PKTUSB".into()];
+        r.set_split(14_077_000.0).unwrap();
+        assert_eq!(st.lock().unwrap().tx_mode, "USB");
+        st.lock().unwrap().refuse_modes.push("USB".into());
+        assert!(r.set_split(14_077_000.0).is_err());
+    }
+
+    #[test]
+    fn launch_arguments() {
+        let ic7300 = Launch { model: 3073, port: "/dev/ttyUSB0".into(), baud: 19200, data_bits: 8, stop_bits: 1, handshake: Handshake::None, ..Default::default() };
+        assert_eq!(
+            ic7300.args("127.0.0.1:4532").unwrap().join(" "),
+            "-m 3073 -T 127.0.0.1 -t 4532 -r /dev/ttyUSB0 -s 19200 -C data_bits=8,stop_bits=1,serial_handshake=None"
+        );
+        // Defaults add nothing; RTS on the CAT port, DTR on a port of its own.
+        let rts = Launch { ptt: PttLine::Rts, ..ic7300.clone() };
+        let rts = Launch { baud: 0, data_bits: 0, stop_bits: 0, handshake: Handshake::Default, ..rts };
+        assert_eq!(rts.args("localhost:4600").unwrap().join(" "), "-m 3073 -T 127.0.0.1 -t 4600 -r /dev/ttyUSB0 -P RTS -p /dev/ttyUSB0");
+        // No CAT (the dummy rig): only the PTT line, with hardware handshake.
+        let dtr = Launch { model: 1, ptt: PttLine::Dtr, ptt_port: "COM4".into(), handshake: Handshake::Hardware, ..Default::default() };
+        assert!(!dtr.has_cat());
+        assert_eq!(dtr.args("127.0.0.1:4532").unwrap().join(" "), "-m 1 -T 127.0.0.1 -t 4532 -C serial_handshake=Hardware -P DTR -p COM4");
+        // Refused: another host, no port, a missing CAT or PTT port, an option in a port's place.
+        assert!(ic7300.args("192.168.1.2:4532").is_err());
+        assert!(ic7300.args("127.0.0.1").is_err());
+        assert!(Launch { port: String::new(), ..ic7300.clone() }.args("127.0.0.1:4532").is_err());
+        assert!(Launch { ptt: PttLine::Rts, ..Default::default() }.args("127.0.0.1:4532").unwrap_err().contains("RTS"));
+        assert!(Launch { port: "-o".into(), ..ic7300.clone() }.args("127.0.0.1:4532").is_err());
+        assert!(Launch { model: 0, ..ic7300 }.args("127.0.0.1:4532").is_err());
+    }
+
+    /// The daemon keeps one process per argument list, waits until the address listens, reports a
+    /// program that stops at once, and stops it when asked.
+    #[cfg(unix)]
+    #[test]
+    fn daemon_starts_once_and_reports_failures() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let d = Daemon::default();
+        let args = vec!["30".to_string()];
+        d.ensure("sleep", &args, &addr).unwrap();
+        assert!(d.running());
+        let pid = |d: &Daemon| d.0.lock().unwrap().as_ref().map(|(_, c)| c.id());
+        let first = pid(&d);
+        d.ensure("sleep", &args, &addr).unwrap();
+        assert_eq!(pid(&d), first, "not started twice");
+        d.stop();
+        assert!(!d.running());
+        drop(l);
+        let err = d.ensure("sh", &["-c".into(), "echo no such rig >&2; exit 2".into()], &addr).unwrap_err();
+        assert!(err.contains("no such rig"), "{err}");
+        assert!(d.ensure("rustsdr-no-such-program", &[], &addr).unwrap_err().contains("Hamlib"));
     }
 
     /// Against Hamlib's own `rigctld` with its dummy rig (`-m 1`); CI installs Hamlib and runs it

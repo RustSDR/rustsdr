@@ -36,6 +36,16 @@
     "label": "10 m · 28.078 MHz",
     "hz": 28078000,
     "about": "Daytime, during high solar activity"
+   },
+   {
+    "label": "60 m · 5.353 MHz",
+    "hz": 5353000,
+    "about": "Evenings, nearby countries; where your licence allows 60 m"
+   },
+   {
+    "label": "160 m · 1.8435 MHz",
+    "hz": 1843500,
+    "about": "Winter nights, nearby countries"
    }
   ]
  },

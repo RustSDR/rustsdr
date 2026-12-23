@@ -24,8 +24,9 @@ the armed packet BBS gateway, through a licensed operator's own transceiver:
   turned those on, only while the user has armed it (off at every start), never on the APRS channel, at most 10 s per keying and within a duty-cycle cap,
   under the operator's own callsign;
 - only inside the built-in band plan for the user's licence, with the whole signal checked;
-- with VOX, only after the user ticks, once per session, that the rig's dial is on the
-  frequency shown.
+- without CAT (VOX or a PTT command), only after the user ticks, once per session, that the rig's
+  dial is on the frequency shown;
+- the PTT test keys for at most one second, on a click, after the same checks.
 
 See [TRANSMISSION.md](TRANSMISSION.md).
 

@@ -178,7 +178,7 @@ impl App {
     pub(crate) fn js8_channel_settings(&self) -> Value {
         let j = &self.prefs.js8;
         let wav = j.save_wav.then(|| self.rig.rec.dir.clone().or_else(sdr_mcp::recordings_dir).map(|d| d.join("JS8").display().to_string())).flatten();
-        json!({ "submode": self.prefs.tx.js8_speed, "multi": j.multi, "clock_offset_s": j.clock_offset_s, "auto_clock": j.auto_clock, "wav_dir": wav })
+        json!({ "submode": self.prefs.tx.js8_speed, "multi": j.multi, "clock_offset_s": j.clock_offset_s, "auto_clock": j.auto_clock, "wav_dir": wav, "transmitting": self.tx.keyed() })
     }
 
     /// Sends them to the running JS8 decoder.
@@ -285,12 +285,13 @@ impl App {
             ui.add(egui::DragValue::new(&mut self.prefs.js8.centre_hz).range(MIN_TX_OFFSET_HZ..=2_500.0).speed(10.0).prefix("centre ").suffix(" Hz"))
                 .on_hover_text("The audio offset QSY moves your signal to: the middle of your rig's passband or narrow filter.");
             let enabled = dial.is_some() && (offset - centre).abs() >= 1.0;
-            if ui.add_enabled(enabled, egui::Button::new("QSY to centre")).on_hover_text(format!("Move the dial by {:+.0} Hz so your offset ({offset:.0} Hz) sits at the centre. Only the receiver moves; the rig follows when you send.", offset - centre)).clicked()
+            if ui.add_enabled(enabled, egui::Button::new("QSY to centre")).on_hover_text(format!("Move the dial by {:+.0} Hz so your offset ({offset:.0} Hz) sits at the centre. With CAT the rig's dial moves too; otherwise it follows when you send.", offset - centre)).clicked()
                 && let Some(dial) = dial
             {
                 let new = qsy(&mut self.js8.activity, dial, offset, centre);
                 self.prefs.tx.offset_hz = centre;
                 self.js8_tune(new);
+                self.rig_follow(new);
                 self.js8_save_activity();
             }
         });

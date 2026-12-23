@@ -21,6 +21,9 @@ pub(crate) struct NetPrefs {
     /// Upload what the FT8/JS8 decoders hear to PSK Reporter, and WSPR decodes to WSPRnet (`ui::spots`).
     pub pskreporter: bool,
     pub wsprnet: bool,
+    /// JS8 spots to JS8Call's JS8NET, and `@APRSIS GRID` reports to APRS-IS (`ui::spots`).
+    pub js8net: bool,
+    pub aprsis: bool,
 }
 
 impl Default for NetPrefs {
@@ -32,6 +35,8 @@ impl Default for NetPrefs {
             udp_target: "127.0.0.1:7355".into(),
             pskreporter: false,
             wsprnet: false,
+            js8net: false,
+            aprsis: false,
         }
     }
 }

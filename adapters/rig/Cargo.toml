@@ -1,6 +1,6 @@
 [package]
 name = "sdr-rig"
-description = "Transmitting through a transceiver: a Hamlib rigctld client (frequency, mode, PTT) or VOX, and UTC-slotted JS8/FT8/FT4 transmissions; antenna rotator control (rotctld, GS-232, SPID). Desktop only."
+description = "Transmitting through a transceiver: a Hamlib rigctld client (frequency, mode, split, PTT) that can start rigctld itself, a PTT command, or VOX, and UTC-slotted JS8/FT8/FT4 transmissions; antenna rotator control (rotctld, GS-232, SPID). Desktop only."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,3 +13,4 @@ sdr-audio = { path = "../audio" }
 js8 = { path = "../../crates/js8" }
 ft8 = { path = "../../crates/ft8" }
 hound = "3.5.1"
+serde.workspace = true
