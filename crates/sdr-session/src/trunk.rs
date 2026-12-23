@@ -307,6 +307,22 @@ impl Follower {
     }
 
     /// Following off: close the voice receiver and go back to the control channel.
+    /// What it is doing, for assistants (MCP) and scripts: state, system, site, the followed call
+    /// and how many grants wait.
+    pub fn report(&self) -> Value {
+        let call = self.call.as_ref().map(|(g, hz, prio)| {
+            json!({ "protocol": g.protocol, "trunk": g.trunk, "call": g.call, "from": g.src, "to": g.dst, "slot": g.slot,
+                    "frequency_hz": hz, "encrypted": g.encrypted, "emergency": g.emergency, "priority": prio })
+        });
+        let state = match self.state {
+            State::Idle => "waiting for a call",
+            State::Tuning => "tuning to a call",
+            State::Following => "following a call",
+            State::Hang => "holding after a call",
+        };
+        json!({ "state": state, "system": self.system, "site": self.site, "call": call, "waiting": self.queue.len() })
+    }
+
     pub fn stop(&mut self) -> Vec<Action> {
         let mut a = Vec::new();
         self.end(0.0, &mut a);
@@ -424,6 +440,17 @@ mod tests {
             control_hz: 438.6375e6,
         });
         f
+    }
+
+    #[test]
+    fn report_says_what_is_followed() {
+        let mut f = follower();
+        assert_eq!(f.report()["state"], "waiting for a call");
+        assert!(f.report()["call"].is_null());
+        f.on_event(0.0, false, &grant(9, 5, 2, Some(438.6625e6)));
+        let r = f.report();
+        assert_eq!((r["state"].as_str(), r["system"].as_str()), (Some("tuning to a call"), Some("DMR T3 small 37/3")));
+        assert_eq!((r["call"]["to"].as_u64(), r["call"]["slot"].as_u64(), r["call"]["frequency_hz"].as_f64()), (Some(9), Some(2), Some(438.6625e6)));
     }
 
     #[test]

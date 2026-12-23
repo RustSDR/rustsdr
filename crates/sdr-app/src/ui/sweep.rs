@@ -1685,13 +1685,7 @@ impl App {
             self.save_prefs();
         }
         if let (Some((key, m, hz)), Some(cfg)) = (ask, ai_cfg) {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(sdr_ai::analyse(&cfg, hz, &m));
-                ctx.request_repaint();
-            });
-            self.rig.sweep.ai.insert(key, Ai::Running(rx));
+            self.rig.sweep.ai.insert(key, Ai::Running(crate::platform::ask_ai(ui.ctx(), cfg, hz, m)));
         }
         if let Some(hz) = find {
             // Also stops the room sweep (the radio comes back, then tunes there).

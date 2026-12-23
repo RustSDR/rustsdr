@@ -121,6 +121,8 @@ impl Snapshot {
 struct App {
     commands: Arc<Mutex<mpsc::Sender<Command>>>,
     out: broadcast::Sender<Message>,
+    /// Receivers' IQ frames ([`iq_frame`]) for /api/iq; nothing is made while no one listens.
+    iq: broadcast::Sender<Message>,
     snapshot: Arc<Mutex<Snapshot>>,
     token: Option<Arc<str>>,
     read_only: bool,
@@ -155,6 +157,7 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
     session.handle(Command::SetFftSize(2048));
 
     let (out, _) = broadcast::channel::<Message>(256);
+    let (iq, _) = broadcast::channel::<Message>(64);
     let snapshot = Arc::new(Mutex::new(Snapshot::default()));
     for e in &opened {
         snapshot.lock().unwrap().update(e);
@@ -165,9 +168,9 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
     let mut engine = Engine::from_session(session);
     // Browsers get each receiver's own audio (taps); the mix only feeds `--udp`.
     engine.set_audio(interop.with_udp(Box::new(|_| {}))?);
-    spawn_engine(engine, cmd_rx, out.clone(), snapshot.clone(), rig, stop.clone());
+    spawn_engine(engine, cmd_rx, out.clone(), iq.clone(), snapshot.clone(), rig, stop.clone());
 
-    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets, map_tiles: args.map_tiles.map(Into::into) };
+    let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, iq, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets, map_tiles: args.map_tiles.map(Into::into) };
     let listener = tokio::net::TcpListener::bind(args.listen).await.map_err(|e| format!("cannot listen on {}: {e}", args.listen))?;
     let host = if args.listen.ip().is_unspecified() { "<this-machine>".to_string() } else { args.listen.ip().to_string() };
     let query = token.as_ref().map(|t| format!("/?token={t}")).unwrap_or_default();
@@ -204,6 +207,7 @@ fn router(app: App) -> Router {
         .route("/api/state", get(state))
         .route("/api/command", post(command))
         .route("/api/spectrum", get(spectrum_ws))
+        .route("/api/iq", get(iq_ws))
         .route("/api/openapi.json", get(openapi))
         .route("/api/docs", get(api_page))
         .route("/channels", get(get_channels).put(put_channels))
@@ -302,14 +306,42 @@ fn vfo_audio(audio_out: broadcast::Sender<Message>, id: u32) -> sdr_session::Cha
     })
 }
 
+/// One block of a receiver's IQ: [3][receiver id u32][block number u64][centre Hz f64][sample rate f64]
+/// [I f32, Q f32…], little-endian. Block numbers count up per receiver, so a gap shows dropped blocks.
+fn iq_frame(id: u32, seq: u64, hz: f64, rate: f64, block: &[sdr_core::Complex32]) -> Vec<u8> {
+    let mut f = Vec::with_capacity(29 + block.len() * 8);
+    f.push(3);
+    f.extend(id.to_le_bytes());
+    f.extend(seq.to_le_bytes());
+    f.extend(hz.to_le_bytes());
+    f.extend(rate.to_le_bytes());
+    sdr_core::iq::encode(sdr_core::iq::IqFormat::Cf32, block, &mut f);
+    f
+}
+
+/// One receiver's IQ for /api/iq clients.
+fn vfo_iq(iq_out: broadcast::Sender<Message>, id: u32) -> sdr_session::IqTap {
+    let mut seq = 0u64;
+    Box::new(move |hz, rate, block| {
+        seq += 1;
+        if iq_out.receiver_count() > 0 {
+            let _ = iq_out.send(Message::Binary(iq_frame(id, seq - 1, hz, rate, block).into()));
+        }
+    })
+}
+
 /// Runs the engine on its own thread, fanning events out to every browser (and the rigctl state).
-fn spawn_engine(mut engine: Engine, commands: mpsc::Receiver<Command>, out: broadcast::Sender<Message>, snapshot: Arc<Mutex<Snapshot>>, rig: Option<Arc<Mutex<sdr_rigctl::Rig>>>, stop: Arc<AtomicBool>) {
+fn spawn_engine(mut engine: Engine, commands: mpsc::Receiver<Command>, out: broadcast::Sender<Message>, iq: broadcast::Sender<Message>, snapshot: Arc<Mutex<Snapshot>>, rig: Option<Arc<Mutex<sdr_rigctl::Rig>>>, stop: Arc<AtomicBool>) {
     std::thread::Builder::new()
         .name("dsp".into())
         .spawn(move || {
             let radios: Vec<u32> = snapshot.lock().unwrap().channels.iter().filter(|(_, c)| c.0 == "radio").map(|(id, _)| *id).collect();
             for id in radios {
                 engine.set_channel_tap(id, Some(vfo_audio(out.clone(), id)));
+            }
+            let all: Vec<u32> = snapshot.lock().unwrap().channels.keys().copied().collect();
+            for id in all {
+                _ = engine.session_mut().set_channel_iq_tap(id, "ws", Some(vfo_iq(iq.clone(), id)));
             }
             // Live channel count, kept here because the snapshot `allowed` checks lags a burst of AddChannel.
             let mut channels = snapshot.lock().unwrap().channels.len();
@@ -347,6 +379,9 @@ fn spawn_engine(mut engine: Engine, commands: mpsc::Receiver<Command>, out: broa
                         Event::ChannelAdded { id, plugin, .. } if plugin == "radio" => engine.set_channel_tap(*id, Some(vfo_audio(out.clone(), *id))),
                         Event::ChannelRemoved { id } => engine.set_channel_tap(*id, None),
                         _ => {}
+                    }
+                    if let Event::ChannelAdded { id, .. } = &e {
+                        _ = engine.session_mut().set_channel_iq_tap(*id, "ws", Some(vfo_iq(iq.clone(), *id)));
                     }
                     match &e {
                         Event::Spectrum { .. } => {}
@@ -459,6 +494,32 @@ async fn spectrum_ws(State(app): State<App>, Query(q): Query<HashMap<String, Str
             tokio::select! {
                 msg = rx.recv() => match msg {
                     Ok(Message::Binary(b)) if b.first() == Some(&1) => if socket.send(Message::Binary(b)).await.is_err() { return },
+                    Err(broadcast::error::RecvError::Closed) => return,
+                    _ => {}
+                },
+                incoming = socket.recv() => if !matches!(incoming, Some(Ok(_))) { return },
+            }
+        }
+    })
+}
+
+/// Receivers' IQ for GNU Radio, scripts or another app: every receiver's, or with `vfo=<id>` one.
+async fn iq_ws(State(app): State<App>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    if !authorized(&app, &q, &headers) {
+        return denied();
+    }
+    let vfo = match q.get("vfo").map(|v| v.parse::<u32>()) {
+        None => None,
+        Some(Ok(v)) => Some(v),
+        Some(Err(_)) => return (StatusCode::BAD_REQUEST, "vfo must be a receiver id, as in /api/state").into_response(),
+    };
+    upgrade.on_upgrade(move |mut socket| async move {
+        let mut rx = app.iq.subscribe();
+        loop {
+            tokio::select! {
+                // A client slower than the radio misses blocks (Lagged); the block numbers show where.
+                msg = rx.recv() => match msg {
+                    Ok(Message::Binary(b)) if vfo.is_none_or(|v| b.get(1..5) == Some(&v.to_le_bytes()[..])) => if socket.send(Message::Binary(b)).await.is_err() { return },
                     Err(broadcast::error::RecvError::Closed) => return,
                     _ => {}
                 },
@@ -602,7 +663,7 @@ mod tests {
 
     fn app(token: Option<&str>, read_only: bool) -> App {
         let (tx, _rx) = mpsc::channel();
-        App { commands: Arc::new(Mutex::new(tx)), out: broadcast::channel(4).0, snapshot: Default::default(), token: token.map(Into::into), read_only, channels: None, edit_channels: false, map_tiles: None }
+        App { commands: Arc::new(Mutex::new(tx)), out: broadcast::channel(4).0, iq: broadcast::channel(4).0, snapshot: Default::default(), token: token.map(Into::into), read_only, channels: None, edit_channels: false, map_tiles: None }
     }
 
     async fn body(r: Response) -> (StatusCode, String) {
@@ -746,7 +807,7 @@ mod tests {
                 let m = method.to_uppercase();
                 let (status, _) = call(&a, &m, path, Some(t), "").await;
                 assert!(![StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED, StatusCode::UNAUTHORIZED].contains(&status), "{m} {path}: {status}");
-                if !path.ends_with("ws") && path != "/api/spectrum" {
+                if !path.ends_with("ws") && path != "/api/spectrum" && path != "/api/iq" {
                     assert_eq!(call(&a, &m, path, Some("wrong-token-1234"), "").await.0, StatusCode::UNAUTHORIZED, "{m} {path}");
                     assert_eq!(call(&a, &m, path, None, "").await.0, StatusCode::UNAUTHORIZED, "{m} {path}");
                 }
@@ -780,6 +841,61 @@ mod tests {
         };
         assert_eq!(upgrade("").await.unwrap(), "HTTP/1.1 401");
         assert_eq!(upgrade("?token=secret-token-123").await.unwrap(), "HTTP/1.1 101");
+    }
+
+    /// /api/iq: the token is checked, and a client asking for one receiver gets only its blocks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn iq_websocket_sends_one_receivers_blocks() {
+        let a = app(Some("secret-token-123"), false);
+        let iq = a.iq.clone();
+        let addr = start(a, None).await;
+        let client = tokio::task::spawn_blocking(move || {
+            use std::io::{Read, Write};
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
+            write!(s, "GET /api/iq?vfo=2&token=secret-token-123 HTTP/1.1\r\nHost: {addr}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut b = [0u8];
+                s.read_exact(&mut b).unwrap();
+                head.push(b[0]);
+            }
+            assert!(head.starts_with(b"HTTP/1.1 101"));
+            // One unmasked binary frame from the server: [0x82][126][len u16 BE][payload].
+            let mut h = [0u8; 4];
+            s.read_exact(&mut h).unwrap();
+            assert_eq!(h[..2], [0x82, 126]);
+            let mut p = vec![0u8; u16::from_be_bytes([h[2], h[3]]) as usize];
+            s.read_exact(&mut p).unwrap();
+            p
+        });
+        let block = [sdr_core::Complex32::new(0.5, -0.25); 16];
+        let (mut one, mut two) = (vfo_iq(iq.clone(), 1), vfo_iq(iq, 2));
+        while !client.is_finished() {
+            one(100e6, 48e3, &block);
+            two(100.1e6, 48e3, &block);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let p = client.await.unwrap();
+        assert_eq!(p.len(), 29 + 16 * 8);
+        assert_eq!((p[0], u32::from_le_bytes(p[1..5].try_into().unwrap())), (3, 2), "receiver 2 only");
+        assert_eq!(f64::from_le_bytes(p[13..21].try_into().unwrap()), 100.1e6);
+        assert_eq!(f64::from_le_bytes(p[21..29].try_into().unwrap()), 48e3);
+        assert_eq!(f32::from_le_bytes(p[29..33].try_into().unwrap()), 0.5);
+        assert_eq!(f32::from_le_bytes(p[33..37].try_into().unwrap()), -0.25);
+        // Refused without the token, and for a receiver id that is not a number.
+        let a = app(Some("secret-token-123"), false);
+        assert_eq!(call(&a, "GET", "/api/iq", None, "").await.0, StatusCode::BAD_REQUEST, "no upgrade headers");
+        let addr = start(a, None).await;
+        let status = |q: &'static str| tokio::task::spawn_blocking(move || {
+            use std::io::{Read, Write};
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
+            write!(s, "GET /api/iq{q} HTTP/1.1\r\nHost: {addr}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+            let mut head = [0u8; 12];
+            s.read_exact(&mut head).unwrap();
+            String::from_utf8_lossy(&head).into_owned()
+        });
+        assert_eq!(status("?vfo=1").await.unwrap(), "HTTP/1.1 401");
+        assert_eq!(status("?vfo=x&token=secret-token-123").await.unwrap(), "HTTP/1.1 400");
     }
 
     #[tokio::test(flavor = "multi_thread")]

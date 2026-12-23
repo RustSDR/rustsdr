@@ -2964,6 +2964,22 @@ impl App {
                 }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Shortwave"));
                 ui.end_row();
             }
+            // Radios with several inputs (through SoapySDR) name them; pick the one the antenna is on.
+            let antennas: Vec<String> = s["antennas"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
+            if antennas.len() > 1 {
+                let tip = "Which of the radio's inputs to receive on: the socket your antenna is plugged into. The names are the radio driver's.";
+                let now = s["antenna"].as_str().unwrap_or("").to_string();
+                ui.label("Antenna").on_hover_text(tip);
+                egui::ComboBox::from_id_salt("antenna").selected_text(&now).show_ui(ui, |ui| {
+                    for a in &antennas {
+                        if ui.selectable_label(*a == now, a).clicked() && *a != now {
+                            s["antenna"] = a.as_str().into();
+                            changed = true;
+                        }
+                    }
+                }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Antenna"));
+                ui.end_row();
+            }
             if let Some(mut on) = s["bias_tee"].as_bool() {
                 let tip = "Sends DC power up the antenna cable for an active antenna or LNA. Leave off for passive antennas: it can damage equipment that is not designed for it.";
                 ui.label("Antenna power").on_hover_text(tip);
@@ -3082,6 +3098,8 @@ impl App {
         self.udp_out_row(ui);
         #[cfg(not(target_arch = "wasm32"))]
         self.chan_out_row(ui);
+        #[cfg(target_arch = "wasm32")]
+        ui.label(egui::RichText::new("IQ out (UDP, rtl_tcp) is desktop-only: a web page cannot open UDP or TCP sockets. A `rustsdr serve` server sends receivers' IQ over its /api/iq WebSocket instead.").small().color(theme::TEXT_FAINT));
         if changed {
             self.rig.dev_settings = s.clone();
             self.rig.engine.send(Command::SetDeviceSettings(s));

@@ -91,6 +91,7 @@ until it ends. While another tool in the app has the radio (a scan or the band m
 | `get_transcript` | `since` | App only: speech-to-text lines. |
 | `set_transcription` | `channel`, `on` | App only. |
 | `transmit` | `mode` (js8/ft8/ft4), `message`, `to` | App only, and only when allowed (see Security). Stages the message; the user clicks Send. |
+| `follow_trunk` | `on` | App only. Follow trunked calls (DMR Tier III, Cap+, Con+, XPT, P25, NXDN) from the digital decoder's control channel, as the card's *Follow trunked calls* switch; without `on` it only reports the system, site and followed call. |
 | `list_tabs` / `switch_tab` | `tab` | App only. |
 | `list_configurations` | | App only: the named configurations (Settings › Window). |
 | `save_configuration` / `load_configuration` / `delete_configuration` | `name` | App only. Save keeps every setting as it is now; load reopens the radio with the saved settings but leaves the Assistants settings as they are. |
@@ -123,6 +124,7 @@ One line per app function and how an assistant reaches it. Kept in step as featu
 | Hardware diagnostics | `radio_diagnostics` |
 | Speech-to-text | `set_transcription`, `get_transcript` *(the app's own endpoint only)* |
 | Transmit (JS8/FT8/FT4), when allowed: stages the message, the user clicks Send | `transmit` *(the app's own endpoint only)* |
+| Follow trunked calls | `start_decoder digital` on the control channel, then `follow_trunk` *(the app's own endpoint only)* |
 | Switch the front source tab | `list_tabs`, `switch_tab` *(the app's own endpoint only)* |
 | Named configurations (Settings › Window) | `list_configurations`, `save_configuration`, `load_configuration`, `delete_configuration` *(the app's own endpoint only)* |
 

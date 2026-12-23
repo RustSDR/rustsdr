@@ -32,8 +32,9 @@ struct Slot {
     channel: Box<dyn RxChannel>,
     scratch: Vec<Complex32>,
     narrow: Vec<Complex32>,
-    /// Gets the channel's IQ (after mixing and decimation), when set: the per-receiver IQ sink.
-    iq_tap: Option<IqTap>,
+    /// Get the channel's IQ (after mixing and decimation), by name: per-receiver IQ sinks, so a
+    /// receiver can be recorded while its IQ also goes out.
+    iq_taps: Vec<(&'static str, IqTap)>,
 }
 
 /// Audio a channel produced during one `pump`.
@@ -193,11 +194,13 @@ impl Session {
         self.iq_taps.extend(tap.map(|t| (name, t)));
     }
 
-    /// Sends channel `id`'s IQ to `tap` from now on (None: stop): (its frequency, its rate, samples).
-    /// The tap goes with the channel.
-    pub fn set_channel_iq_tap(&mut self, id: u32, tap: Option<IqTap>) -> Result<()> {
+    /// Sends channel `id`'s IQ to `tap` from now on: (its frequency, its rate, samples), replacing
+    /// the channel's tap named `name` (None: stop it). The taps go with the channel.
+    pub fn set_channel_iq_tap(&mut self, id: u32, name: &'static str, tap: Option<IqTap>) -> Result<()> {
         let i = self.slot_index(id)?;
-        self.channels[i].iq_tap = tap;
+        let taps = &mut self.channels[i].iq_taps;
+        taps.retain(|(n, _)| *n != name);
+        taps.extend(tap.map(|t| (name, t)));
         Ok(())
     }
 
@@ -278,7 +281,7 @@ impl Session {
                 slot.decim.process(&slot.scratch, &mut slot.narrow);
             }
 
-            if let Some(tap) = &mut slot.iq_tap {
+            for (_, tap) in &mut slot.iq_taps {
                 tap(centre + slot.offset_hz, rate / slot.decim.factor() as f64, &slot.narrow);
             }
             let mut out = ChannelOutput::default();
@@ -373,7 +376,7 @@ impl Session {
                     channel,
                     scratch: Vec::new(),
                     narrow: Vec::new(),
-                    iq_tap: None,
+                    iq_taps: Vec::new(),
                 });
             }
             Command::RemoveChannel { id } => {

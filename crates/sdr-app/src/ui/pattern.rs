@@ -209,14 +209,8 @@ pub(crate) fn detail(ui: &mut egui::Ui, st: &mut Patterns, key: &str, r: &Value,
                 match ai {
                     Some(cfg) => {
                         if ui.button("✨  Ask the AI to decode this").on_hover_text(format!("Sends only these timings or frame bytes and what was read from them to {}, never audio or IQ. It names the kind of device and reads its fields (ID, temperature…) from the bits.", cfg.provider.label())).clicked() {
-                            let (tx, rx) = std::sync::mpsc::channel();
-                            let (meas, ctx) = (measurements(r, times), ui.ctx().clone());
                             let f = freq_hz.unwrap_or(433.92e6) + r["freq_hz"].as_f64().unwrap_or(0.0);
-                            std::thread::spawn(move || {
-                                let _ = tx.send(sdr_ai::analyse(&cfg, f, &meas));
-                                ctx.request_repaint();
-                            });
-                            st.ai.insert(key.to_string(), Ai::Running(rx));
+                            st.ai.insert(key.to_string(), Ai::Running(crate::platform::ask_ai(ui.ctx(), cfg, f, measurements(r, times))));
                         }
                     }
                     None => {

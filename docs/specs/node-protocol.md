@@ -6,11 +6,11 @@ plugin `sdr-dev-node` and the server binary `rustsdr-node`).
 ## Implementation status
 - **Implemented in:** `plugins/devices/node/src/proto.rs` (frames, pairing, IQ formats, rates), `plugins/devices/node/src/lib.rs` (client plugin), `crates/sdr-node/src/main.rs` (`rustsdr-node`).
 - **Done:** everything below: transport and mDNS, all seven frame kinds, the decoder feed with `--presence`, pairing, halved rates with node-side FIR decimation, cs8/cs16, generation and `seq`, STATUS.
-- **Not implemented:** browser clients (no raw TCP in a browser; the plugin lists no nodes there).
-- **Tests:** `proto.rs`: `hmac_matches_rfc4231_case_2`, `codes_are_typable_and_forgiving`, `frames_and_iq_round_trip`, `rates_add_halvings_without_duplicates`. `lib.rs`: `ids_and_addresses`, `pairing_errors_round_trip`. `main.rs`: `handshake_has_a_deadline`, `private_addresses`, `client_streams_from_node` (pairing, tuning, decimation and samples over loopback), `app_follows_decoders_on_the_node`.
+- **Not implemented:** browser clients and the app connecting over WebSocket (the node serves it with `--ws`; the client plugin speaks TCP only, and the plugin lists no nodes in a browser).
+- **Tests:** `proto.rs`: `hmac_matches_rfc4231_case_2`, `codes_are_typable_and_forgiving`, `frames_and_iq_round_trip`, `rates_add_halvings_without_duplicates`. `lib.rs`: `ids_and_addresses`, `pairing_errors_round_trip`. `ws.rs`: `upgrade_and_stream_both_ways`, `refuses_a_plain_request`. `main.rs`: `handshake_has_a_deadline`, `private_addresses`, `client_streams_from_node` (pairing, tuning, decimation, samples and a second client listening along, over loopback), `app_follows_decoders_on_the_node`, `websocket_clients_reach_the_node`, `setup_file_becomes_options`, `watchdog_needs_a_live_node`.
 - **Limits the node adds:** the AUTH frame may be at most 4096 bytes and must arrive within 10 s of connecting. Writes time out after 10 s, so a client that stops reading is dropped and frees the radio. Up to 32 frames wait for the network; IQ frames beyond that are dropped and counted. "Public address" means anything but private IPv4, loopback, link-local, 100.64.0.0/10 (Tailscale), IPv6 ULA and link-local.
 - **Deviations from this spec:** none known.
-- **`shortcut:` limits in the code:** `lib.rs`: browsers cannot open TCP sockets; nodes would need a WebSocket endpoint first.
+- **`shortcut:` limits in the code:** `lib.rs`: browsers cannot open TCP sockets; a browser client would use the WebSocket port. `ws.rs`: pings are not answered, and the client masking key is not from a CSPRNG.
 
 ## Transport
 - TCP, default port **7373**, one connection per radio. A Pi with two radios serves two connections.
@@ -36,11 +36,29 @@ plugin `sdr-dev-node` and the server binary `rustsdr-node`).
 
 A client that only wants the device list reads HELLO and hangs up.
 
+**Listening along.** AUTH for a radio that another client streams does not fail with `busy`: the node
+replies `{ok:true, state}` with that radio's state and sends the same IQ and STATUS frames as to the
+client that tunes it, plus an unsolicited REPLY `{ok:true, state}` after each of that client's
+commands, so the listener follows retunes (`generation` included). The listener's own CMDs get
+`{ok:false, error:"listening along: <who> tunes this radio"}`. When the tuning client leaves, the
+listeners are disconnected. A radio held by rtl_tcp or by the node's own decoders still answers `busy`.
+
 **Feed.** After `AUTH {device:"@decoded"}` the node replies `{ok:true}` (or `{ok:false, error:"no decoders run on this node"}`),
 sends the latest messages (up to 200), then each new one as EVENT, with a STATUS after 15 s of silence.
 The client sends nothing more. Status, meter and picture events are not forwarded, and aircraft at most
 once per aircraft every 10 s. With `--presence` the node adds a `presence` event once a minute whose `data`
 holds only counts (`minute_<kind>`, `hour_<kind>`, `new_this_hour`, `seen_earlier_today`), never IDs.
+
+## WebSocket
+`rustsdr-node --ws PORT` also accepts the protocol over a WebSocket (RFC 6455) on that port, for
+reverse proxies and clients that can only use HTTP.
+- Upgrade: `GET <any path>` with `Upgrade: websocket` and `Sec-WebSocket-Key`; anything else gets `400`.
+- After the upgrade, binary (or text) messages carry exactly the byte stream of the TCP transport,
+  frames above included, in both directions. Message boundaries mean nothing: a node frame may span
+  messages and a message may hold several frames. Clients mask their messages, as RFC 6455 requires.
+- Ping and pong are ignored; a close message ends the connection.
+- The node joins each WebSocket connection to its own TCP port, so pairing, limits and listening
+  along are the same, and each connection counts twice towards the 32-connection limit.
 
 ## Pairing
 - On first start the node makes a 100-bit random code and stores it at `~/.config/rustsdr-node/key` (mode 0600).

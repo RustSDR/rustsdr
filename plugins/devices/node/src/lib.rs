@@ -10,6 +10,8 @@
 #![cfg_attr(target_arch = "wasm32", allow(unused))]
 
 pub mod proto;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ws;
 
 use sdr_core::{Device, DeviceInfo, Error, Result};
 use sdr_plugin_api::{DevicePlugin, Registry};
@@ -643,6 +645,11 @@ mod native {
                     Ok(Incoming::Iq(g, s)) if g == self.state.generation => {
                         self.pending = s;
                         self.pos = 0;
+                    }
+                    // Listening along: the node says when the client that tunes moved the radio.
+                    Ok(Incoming::Reply(Reply { ok: true, state: Some(st), .. })) => {
+                        self.state = st;
+                        self.publish(true);
                     }
                     Ok(Incoming::Iq(..) | Incoming::Reply(_)) => {}
                     Ok(Incoming::Closed(_))

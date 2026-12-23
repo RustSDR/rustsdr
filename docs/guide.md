@@ -67,7 +67,8 @@ image at the zero-IF rates.
 Other radios (SDRplay RSP1A/RSP2/RSPdx, PlutoSDR, LimeSDR, bladeRF, …) work through [SoapySDR](https://github.com/pothosware/SoapySDR)
 when it and the module for the radio are installed (`brew install soapysdr soapyplutosdr`, or `apt install libsoapysdr0.8
 soapysdr0.8-module-plutosdr`). RustSDR loads libSoapySDR when it starts and lists each radio it finds; without it, nothing changes.
-Gain is the radio's overall gain (or its AGC); RTL-SDR, HackRF and Airspy keep their native drivers (with SoapyAirspy
+Gain is the radio's overall gain (or its AGC); the baseband filter and the antenna input can be set
+where the module reports them (see Input corrections); RTL-SDR, HackRF and Airspy keep their native drivers (with SoapyAirspy
 installed an Airspy is listed twice: pick the native one).
 
 Raw IQ from another program works as a radio too (desktop; start page › *Or a raw IQ stream*, or
@@ -184,8 +185,9 @@ ppm on top of the radio's own, for any radio; it corrects the tuning and the sam
 rate shown is the real one, a few hertz off the round number). *Offset tuning* (`offset_hz`)
 tunes the radio that far above the centre and shifts the samples back, so the radio's own spike
 moves away from a signal you watch at the centre; up to a quarter of the radio's rate.
-*Filter* (`bandwidth_hz`, RTL-SDR and HackRF) sets the radio's own filter before its converter;
-automatic follows the sample rate.
+*Filter* (`bandwidth_hz`, RTL-SDR, HackRF and SoapySDR radios that report a settable filter) sets
+the radio's own filter before its converter; automatic follows the sample rate. *Antenna*
+(`antenna`) picks the input on SoapySDR radios that report more than one, by the driver's names.
 
 ### Presets
 
@@ -219,7 +221,9 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   while the radio keeps running here.
 - **Selected receiver's IQ** (📡 Radio, desktop): sends one receiver's own band, at its rate, to
   rtl_tcp programs on a port (they must be set to that rate; their commands are ignored), or as a
-  loopback another tab opens (`loopback://NAME`). Not while that receiver is being recorded.
+  loopback another tab opens (`loopback://NAME`). The receiver can be recorded at the same time.
+  The browser build has neither: a web page cannot open UDP or TCP sockets. `rustsdr serve` sends
+  receivers' IQ over a WebSocket instead (`/api/iq`, below).
 - **💬 Transcript:** local speech-to-text per receiver (Whisper), with search, saved days and export
   to `.csv` or `.txt`. In the CSV, a cell that starts with `=`, `+`, `-` or `@` is neutralised so a
   spreadsheet does not run it. Cleaning up old transcripts only deletes day folders that hold a
@@ -1003,6 +1007,7 @@ The server describes it in OpenAPI 3 at `/api/openapi.json` and as a page at `/a
 | `POST /api/command` | One command as JSON, such as `{"SetFrequency":{"hz":101.2e6}}` or `{"SetChannelSettings":{"id":1,"settings":{…}}}`; 204 when accepted, 403 when not allowed remotely |
 | `GET /channels`, `PUT /channels` | The preset list (see above) |
 | `GET /api/spectrum` | WebSocket of spectrum frames only, at most 15 a second: `[1][centre f64][rate f64][bins u8…]`, little-endian, a bin of b being b / 255 × 160 − 160 dBFS |
+| `GET /api/iq` | WebSocket of receivers' own IQ (`?vfo=<id>` for one): `[3][receiver id u32][block number u64][centre f64][rate f64][I f32, Q f32…]`, little-endian; block numbers count up per receiver, so a gap shows blocks a slow client missed |
 | `GET /ws` | WebSocket with everything the page gets (events as JSON, spectrum and audio frames) and commands back |
 
 Send the token as `Authorization: Bearer <token>` or `?token=<token>`. Without a token on the

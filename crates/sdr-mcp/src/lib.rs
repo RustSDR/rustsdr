@@ -44,7 +44,7 @@ pub trait Host: Send + Sync + 'static {
     fn run_job(&self, job: Box<dyn RadioJob>) -> Result<(), String>;
     /// Decoders that can be started: `[{id, title, what?, bands?: [{index, label, hz}]}]`.
     fn decoders(&self) -> Value;
-    /// Optional parts this host offers: "tabs", "transcript", "transmit", "configurations".
+    /// Optional parts this host offers: "tabs", "transcript", "transmit", "configurations", "trunk".
     fn features(&self) -> &'static [&'static str] {
         &[]
     }
@@ -82,6 +82,11 @@ pub trait Host: Send + Sync + 'static {
     /// `delete` the one called `name`; answers `{configurations: [names]}`.
     fn configurations(&self, _action: &str, _name: &str) -> Result<Value, String> {
         Err("named configurations are kept by the desktop app".into())
+    }
+    /// Trunk following on the running digital-voice decoder: turns it on or off (`None`: leaves it)
+    /// and reports what it follows (`sdr_session::trunk::Follower::report`, plus `following`).
+    fn follow_trunk(&self, _on: Option<bool>) -> Result<Value, String> {
+        Err("trunk following runs in the desktop app".into())
     }
     /// Sends a JS8/FT8/FT4 message. Hosts refuse unless the user allowed assistants to transmit,
     /// and every send goes through `sdr_core::tx::check`.

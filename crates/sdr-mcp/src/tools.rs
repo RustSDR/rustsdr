@@ -467,6 +467,15 @@ const TOOLS: &[Tool] = &[
         )
     },
     Tool {
+        needs: Some("trunk"),
+        ..t(
+            "follow_trunk",
+            "Follow trunked calls (DMR Tier III, Cap+, Con+, XPT, P25, NXDN) from the control channel the digital decoder is on (start_decoder digital first): each call is heard on its voice channel. Without `on`, only reports the system, site and the call followed now.",
+            &[("on", "boolean", "true to follow calls, false to stay on the control channel; leave out to only report")],
+            &[],
+        )
+    },
+    Tool {
         needs: Some("configurations"),
         ..t(
             "list_configurations",
@@ -1419,6 +1428,11 @@ pub(crate) fn call(
             Ok(json!({ "channel": id, "transcribing": a["on"] }))
         })(),
         "transmit" => h.transmit(a),
+        "follow_trunk" => match a.get("on") {
+            None | Some(Value::Null) => h.follow_trunk(None),
+            Some(Value::Bool(on)) => h.follow_trunk(Some(*on)),
+            Some(_) => Err("on is true or false".into()),
+        },
         "list_configurations" => h.configurations("list", ""),
         "save_configuration" | "load_configuration" | "delete_configuration" => {
             match a.get("name").and_then(Value::as_str) {
@@ -1499,6 +1513,7 @@ mod tests {
         live: Arc<Mutex<Live>>,
         sent: Mutex<Vec<Command>>,
         configs: Mutex<Vec<(String, String)>>,
+        trunk: Mutex<Vec<Option<bool>>>,
     }
 
     impl Host for Fake {
@@ -1516,7 +1531,11 @@ mod tests {
             json!([])
         }
         fn features(&self) -> &'static [&'static str] {
-            &["configurations"]
+            &["configurations", "trunk"]
+        }
+        fn follow_trunk(&self, on: Option<bool>) -> Result<Value, String> {
+            self.trunk.lock().unwrap().push(on);
+            Ok(json!({ "following": on.unwrap_or(false) }))
         }
         fn configurations(&self, action: &str, name: &str) -> Result<Value, String> {
             self.configs.lock().unwrap().push((action.into(), name.into()));
@@ -1535,6 +1554,18 @@ mod tests {
         assert!(call(&h, &jobs, "load_configuration", &json!({})).unwrap().is_err());
         let got: Vec<_> = fake.configs.lock().unwrap().iter().map(|(a, n)| format!("{a} {n}")).collect();
         assert_eq!(got, ["list ", "save Home", "load Home", "delete Home"]);
+    }
+
+    #[test]
+    fn follow_trunk_passes_on_the_switch() {
+        let fake = Arc::new(Fake::default());
+        let (h, jobs): (Arc<dyn Host>, Jobs) = (fake.clone(), Jobs::default());
+        assert_eq!(call(&h, &jobs, "follow_trunk", &json!({ "on": true })).unwrap().unwrap()["following"], true);
+        call(&h, &jobs, "follow_trunk", &json!({})).unwrap().unwrap();
+        assert!(call(&h, &jobs, "follow_trunk", &json!({ "on": "yes" })).unwrap().is_err());
+        assert_eq!(*fake.trunk.lock().unwrap(), [Some(true), None]);
+        // A host without it (the headless one) does not offer the tool.
+        assert!(list(&[]).iter().all(|t| t["name"] != "follow_trunk"));
     }
 
     #[test]
@@ -1559,7 +1590,7 @@ mod tests {
 
     #[test]
     fn tool_table_is_consistent() {
-        let all = list(&["tabs", "transcript", "transmit", "configurations"]);
+        let all = list(&["tabs", "transcript", "transmit", "configurations", "trunk"]);
         assert_eq!(all.len(), TOOLS.len());
         assert!(
             list(&[])

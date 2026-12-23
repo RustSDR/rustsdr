@@ -36,12 +36,38 @@ ssh pi@roof-pi.local ./install.sh ./rustsdr-node
 
 To see the pairing code again: `rustsdr-node --show-code`. To watch the log: `journalctl -u rustsdr-node -f`.
 
+`install.sh` also keeps the system logs in RAM (32 MB at most), so they do not wear out the SD card;
+they are gone after a reboot. Undo it with `sudo rm /etc/systemd/journald.conf.d/rustsdr-ram.conf`.
+Two watchdogs keep the Pi running unattended:
+- systemd restarts the node when it stops reporting that it is well for 30 s: its shared state
+  locked up, or its own decoders (section 7) stuck for two minutes on a radio that hangs;
+- the board's hardware watchdog restarts a Pi that hangs altogether.
+
+**Setup file.** Options can also go in `rustsdr-node.txt` on the SD card's boot partition (the one a
+computer's card reader shows), for example right after flashing the card, before the Pi's first start:
+```
+# rustsdr-node.txt
+name = Roof Pi
+max_rate = 1.2M
+decode = adsb@1090M
+presence = yes
+```
+- One option per line, named as the long options below without the dashes (`_` or `-`). `decode`
+  may come more than once; `demo`, `no_mdns` and `presence` take `yes` or `no`.
+- The node reads `/boot/firmware/rustsdr-node.txt`, else `/boot/rustsdr-node.txt`, at every start.
+  Options on the command line win over the file's. A line it does not know stops the node, and the
+  log says which line.
+
 ## 2. Connect from RustSDR
 - **On the same network:**
   - The Pi shows up by itself under **Your radios**, e.g. "roof-pi · RTL-SDR".
   - Click it. The first time, RustSDR asks for the pairing code and remembers it.
 - **Elsewhere:** type the Pi's address on the start page under **Or a Raspberry Pi**, e.g. `roof-pi.local`, `192.168.1.20` or a Tailscale name.
 - **More Pis:** click **➕ Add source** for a new tab and pick the next Pi. Every tab keeps receiving and playing in the background.
+
+**Listening along.** A radio another computer is using shows as "in use". Open it anyway to listen
+along: you get the same band as they do, and follow when they retune, but only they can tune it.
+Each of you decodes and listens to your own receivers within that band.
 
 A dot on each Pi's tab shows how it is doing. Hover over the dot for details.
 - **Green:** all well.
@@ -75,6 +101,9 @@ Tips:
   - With Tailscale, install it on the Pi and on your computer, then connect to the Pi's Tailscale name.
   - mDNS does not cross Tailscale, so you type the name once. RustSDR remembers it.
 - The node warns in its log when someone connects from a public internet address.
+- **WebSocket:** `--ws 7374` also serves the node protocol over a WebSocket on that port, for a
+  reverse proxy that adds HTTPS in front of the node (Caddy, nginx), or a client that can only use
+  HTTP. The same pairing code applies. RustSDR itself still connects over TCP.
 - The node takes at most 32 connections at once. A client must send its pairing proof within 10 s,
   in a frame of at most 4 KiB, or it is dropped. A client that stops reading is dropped too.
 
@@ -116,7 +145,7 @@ To add options to the service, run `sudo systemctl edit --full rustsdr-node` and
 
 ## Options
 ```
-rustsdr-node [--name "Roof Pi"] [--port 7373] [--bind 0.0.0.0] [--max-rate 1.2M]
+rustsdr-node [--name "Roof Pi"] [--port 7373] [--bind 0.0.0.0] [--ws 7374] [--max-rate 1.2M]
              [--rtl-tcp 1234 [--rtl-tcp-device ID]] [--no-mdns] [--demo]
              [--decode PLUGIN@FREQ ... [--decode-device ID] [--presence]]
              [--devices] [--show-code] [--key-file PATH]

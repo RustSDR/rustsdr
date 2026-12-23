@@ -178,12 +178,6 @@ impl Recorder {
     pub(crate) fn is_recording(&self) -> bool {
         self.now.is_some()
     }
-
-    /// Whether receiver `id`'s own IQ is being recorded.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) fn records_channel(&self, id: u32) -> bool {
-        self.now.as_ref().is_some_and(|r| r.kind == Kind::Channel(id))
-    }
 }
 
 /// Whether `skip` leaves this block of sound out.
@@ -458,10 +452,6 @@ impl App {
         let Some(id) = self.rig.selected.filter(|id| self.rig.channels.iter().any(|c| c.id == *id)) else {
             return self.toast("Select a receiver to record first", true);
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.chan_out_on(id) {
-            return self.toast("This receiver's IQ is being sent out; stop that first", true);
-        }
         let name = format!("rustsdr_rx{id}_{}", crate::ui::decoders::unix_now() as u64);
         #[cfg(not(target_arch = "wasm32"))]
         let file = {
@@ -488,7 +478,7 @@ impl App {
         let (fs, sh) = (files.clone(), shared.clone());
         // The receiver's rate is known once its first block arrives: the desktop writes the metadata then.
         let mut buf = Vec::new();
-        self.rig.engine.set_channel_iq_tap(id, Some(Box::new(move |f, r, block: &[Complex32]| {
+        self.rig.engine.set_channel_iq_tap(id, "record", Some(Box::new(move |f, r, block: &[Complex32]| {
             let mut g = fs.lock().unwrap();
             let Some(f0) = g.first_mut() else { return };
             let Some(Sink::Raw(w)) = f0.sink.as_mut() else { return };
@@ -532,7 +522,7 @@ impl App {
                 self.rig.engine.set_recorder(None);
                 self.rig.engine.set_channels_recorder(None);
             }
-            Kind::Channel(id) => self.rig.engine.set_channel_iq_tap(id, None),
+            Kind::Channel(id) => self.rig.engine.set_channel_iq_tap(id, "record", None),
         }
         let files: Vec<RecFile> = std::mem::take(&mut *r.files.lock().unwrap());
         let mut names = Vec::new();

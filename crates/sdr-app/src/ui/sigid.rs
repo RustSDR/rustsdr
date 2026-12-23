@@ -851,13 +851,7 @@ impl App {
                             "Which of the closest database entries (if any) fits these measurements best, or what else could it be, and how could the user confirm it?"
                         }
                         .into();
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        let ctx = ui.ctx().clone();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(sdr_ai::analyse(&cfg, hz, &q));
-                            ctx.request_repaint();
-                        });
-                        self.sigid.ai = Some(Ai::Running(rx));
+                        self.sigid.ai = Some(Ai::Running(crate::platform::ask_ai(ui.ctx(), cfg, hz, q)));
                     }
                 }
             }

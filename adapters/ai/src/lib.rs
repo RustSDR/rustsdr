@@ -73,6 +73,22 @@ impl Config {
             .and_then(|v| std::env::var(v).ok())
             .filter(|k| !k.trim().is_empty())
     }
+
+    /// The Ollama server's address, without a trailing slash.
+    pub fn ollama_base(&self) -> String {
+        match self.ollama_url.trim().trim_end_matches('/') {
+            "" => "http://localhost:11434".into(),
+            u => u.into(),
+        }
+    }
+
+    /// Why the request never got an answer, with a hint for a local Ollama.
+    fn unreachable(&self, e: &str) -> String {
+        match self.provider {
+            Provider::Ollama => format!("could not reach the AI service: {e} (is Ollama running at {}?)", self.ollama_base()),
+            _ => format!("could not reach the AI service: {e}"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -251,7 +267,6 @@ pub fn schema() -> Value {
     })
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const SYSTEM: &str = "You are an RF signal analyst inside RustSDR, a software-defined radio receiver. \
 You get measurements of one captured signal (never the raw samples): its frequency, an averaged \
 spectrum relative to its peak, occupied bandwidth, on/off pulse timing clusters in microseconds, \
@@ -288,122 +303,119 @@ pub fn prompt(freq_hz: f64, measurements: &Value) -> String {
     format!("{head}\nMeasurements (JSON):\n{}", serde_json::to_string_pretty(&measurements).unwrap_or_default())
 }
 
-/// Sends the measurements to the configured provider and returns its answer.
-/// Blocking; run it off the UI thread.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn analyse(cfg: &Config, freq_hz: f64, measurements: &Value) -> Result<Analysis, String> {
+/// One HTTP POST: where, the headers, and the JSON body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request {
+    pub url: String,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Value,
+}
+
+/// Something that can POST a [`Request`] and hand back (HTTP status, JSON body): the browser's
+/// fetch() in the web build, a canned answer in tests.
+pub trait Http {
+    fn post(&self, req: Request) -> impl std::future::Future<Output = Result<(u16, Value), String>>;
+}
+
+/// The request that asks `cfg`'s provider about these measurements.
+pub fn request(cfg: &Config, freq_hz: f64, measurements: &Value) -> Result<Request, String> {
     let model = cfg.model();
     if model.is_empty() {
-        return Err(format!(
-            "Enter a model name for {} in Settings → AI analysis.",
-            cfg.provider.label()
-        ));
+        return Err(format!("Enter a model name for {} in Settings → AI analysis.", cfg.provider.label()));
     }
-    let http = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(180))
-        .build()
-        .map_err(|e| e.to_string())?;
     let user = prompt(freq_hz, measurements);
-    let text = match cfg.provider {
+    Ok(match cfg.provider {
         Provider::Claude => {
-            let key = cfg.key().ok_or(
-                "No Claude API key: add one in Settings → AI analysis, or set ANTHROPIC_API_KEY.",
-            )?;
-            let body = json!({
-                "model": model,
-                "max_tokens": 16000,
-                "system": SYSTEM,
-                "messages": [{"role": "user", "content": user}],
-                "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schema()}},
-                // On a policy decline the API retries on a fallback model in the same call.
-                "fallbacks": "default"
-            });
-            let resp: Value = send(
-                http.post("https://api.anthropic.com/v1/messages")
-                    .header("x-api-key", key)
-                    .header("anthropic-version", "2026-10-21")
-                    .header("anthropic-beta", "server-side-fallback-2026-07-01")
-                    .json(&body),
-            )?;
-            match resp["stop_reason"].as_str() {
-                Some("refusal") => return Err("Claude declined to analyse this signal.".into()),
-                Some("max_tokens") => {
-                    return Err("The answer was cut off (max_tokens). Try again.".into());
-                }
-                _ => {}
+            let key = cfg.key().ok_or("No Claude API key: add one in Settings → AI analysis, or set ANTHROPIC_API_KEY.")?;
+            Request {
+                url: "https://api.anthropic.com/v1/messages".into(),
+                headers: vec![
+                    ("x-api-key", key),
+                    ("anthropic-version", "2026-10-21".into()),
+                    ("anthropic-beta", "server-side-fallback-2026-07-01".into()),
+                ],
+                body: json!({
+                    "model": model,
+                    "max_tokens": 16000,
+                    "system": SYSTEM,
+                    "messages": [{"role": "user", "content": user}],
+                    "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schema()}},
+                    // On a policy decline the API retries on a fallback model in the same call.
+                    "fallbacks": "default"
+                }),
             }
-            resp["content"]
-                .as_array()
-                .and_then(|c| c.iter().find(|b| b["type"] == "text"))
-                .and_then(|b| b["text"].as_str())
-                .ok_or("Claude returned no text")?
-                .to_string()
         }
         Provider::OpenAi => {
-            let key = cfg.key().ok_or(
-                "No OpenAI API key: add one in Settings → AI analysis, or set OPENAI_API_KEY.",
-            )?;
-            let body = json!({
-                "model": model,
-                "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}],
-                "response_format": {"type": "json_schema", "json_schema": {"name": "signal_analysis", "strict": true, "schema": schema()}}
-            });
-            let resp: Value = send(
-                http.post("https://api.openai.com/v1/chat/completions")
-                    .bearer_auth(key)
-                    .json(&body),
-            )?;
-            resp["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or("OpenAI returned no content")?
-                .to_string()
+            let key = cfg.key().ok_or("No OpenAI API key: add one in Settings → AI analysis, or set OPENAI_API_KEY.")?;
+            Request {
+                url: "https://api.openai.com/v1/chat/completions".into(),
+                headers: vec![("authorization", format!("Bearer {key}"))],
+                body: json!({
+                    "model": model,
+                    "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}],
+                    "response_format": {"type": "json_schema", "json_schema": {"name": "signal_analysis", "strict": true, "schema": schema()}}
+                }),
+            }
         }
-        Provider::Ollama => {
-            let base = if cfg.ollama_url.trim().is_empty() {
-                "http://localhost:11434"
-            } else {
-                cfg.ollama_url.trim().trim_end_matches('/')
-            };
-            let body = json!({
+        Provider::Ollama => Request {
+            url: format!("{}/api/chat", cfg.ollama_base()),
+            headers: Vec::new(),
+            body: json!({
                 "model": model,
                 "stream": false,
                 "format": schema(),
                 "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
-            });
-            let resp: Value = send(http.post(format!("{base}/api/chat")).json(&body))
-                .map_err(|e| format!("{e} (is Ollama running at {base}?)"))?;
-            resp["message"]["content"]
-                .as_str()
-                .ok_or("Ollama returned no content")?
-                .to_string()
-        }
-    };
-    parse(&text)
+            }),
+        },
+    })
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn analyse(_: &Config, _: f64, _: &Value) -> Result<Analysis, String> {
-    // shortcut: no HTTP client in the browser build yet; use fetch() via web-sys when the web app gets AI analysis.
-    Err("AI analysis is not available in the browser yet.".into())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn send(req: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
-    let resp = req
-        .send()
-        .map_err(|e| format!("could not reach the AI service: {e}"))?;
-    let status = resp.status();
-    let body: Value = resp
-        .json()
-        .map_err(|e| format!("unreadable reply ({status}): {e}"))?;
-    if !status.is_success() {
-        let msg = body["error"]["message"]
-            .as_str()
-            .or(body["error"].as_str())
-            .unwrap_or("unknown error");
-        return Err(format!("{status}: {msg}"));
+/// Reads the provider's reply (HTTP status and JSON body) into an [`Analysis`].
+pub fn reply(cfg: &Config, status: u16, body: &Value) -> Result<Analysis, String> {
+    if !(200..300).contains(&status) {
+        let msg = body["error"]["message"].as_str().or(body["error"].as_str()).unwrap_or("unknown error");
+        return Err(format!("HTTP {status}: {msg}"));
     }
-    Ok(body)
+    let text = match cfg.provider {
+        Provider::Claude => {
+            match body["stop_reason"].as_str() {
+                Some("refusal") => return Err("Claude declined to analyse this signal.".into()),
+                Some("max_tokens") => return Err("The answer was cut off (max_tokens). Try again.".into()),
+                _ => {}
+            }
+            body["content"].as_array().and_then(|c| c.iter().find(|b| b["type"] == "text")).and_then(|b| b["text"].as_str()).ok_or("Claude returned no text")?
+        }
+        Provider::OpenAi => body["choices"][0]["message"]["content"].as_str().ok_or("OpenAI returned no content")?,
+        Provider::Ollama => body["message"]["content"].as_str().ok_or("Ollama returned no content")?,
+    };
+    parse(text)
+}
+
+/// Asks through `http` (the browser's fetch()): the same request as [`analyse`], plus the header
+/// Anthropic wants from calls made by a web page, which sends the user's key from the browser.
+pub async fn analyse_with(http: &impl Http, cfg: &Config, freq_hz: f64, measurements: &Value) -> Result<Analysis, String> {
+    let mut req = request(cfg, freq_hz, measurements)?;
+    if cfg.provider == Provider::Claude {
+        req.headers.push(("anthropic-dangerous-direct-browser-access", "true".into()));
+    }
+    let (status, body) = http.post(req).await.map_err(|e| cfg.unreachable(&e))?;
+    reply(cfg, status, &body)
+}
+
+/// Sends the measurements to the configured provider and returns its answer.
+/// Blocking; run it off the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn analyse(cfg: &Config, freq_hz: f64, measurements: &Value) -> Result<Analysis, String> {
+    let req = request(cfg, freq_hz, measurements)?;
+    let http = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(180)).build().map_err(|e| e.to_string())?;
+    let mut post = http.post(&req.url).json(&req.body);
+    for (k, v) in &req.headers {
+        post = post.header(*k, v);
+    }
+    let resp = post.send().map_err(|e| cfg.unreachable(&e.to_string()))?;
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().map_err(|e| format!("unreadable reply (HTTP {status}): {e}"))?;
+    reply(cfg, status, &body)
 }
 
 /// Parses the model's JSON answer (tolerating a ```json fence from looser providers).
@@ -520,6 +532,65 @@ mod tests {
         let d = a.decoding.expect("the model returned no decoding");
         assert!(d.frame_bits.is_some_and(|n| (30.0..=40.0).contains(&n)), "frame length {:?}", d.frame_bits);
         assert!(!d.fields.is_empty());
+    }
+
+    /// The fetch() path's stand-in: records the request and answers with a canned reply at once.
+    struct Canned(std::cell::RefCell<Option<Request>>, Result<(u16, Value), String>);
+
+    impl Http for Canned {
+        async fn post(&self, req: Request) -> Result<(u16, Value), String> {
+            *self.0.borrow_mut() = Some(req);
+            self.1.clone()
+        }
+    }
+
+    /// Polls a future that is ready at once, as [`Canned`]'s are.
+    fn now<T>(f: impl std::future::Future<Output = T>) -> T {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match std::pin::pin!(f).poll(&mut cx) {
+            std::task::Poll::Ready(v) => v,
+            std::task::Poll::Pending => panic!("the test double never waits"),
+        }
+    }
+
+    const ANSWER: &str = r#"{"modulation":"OOK","confidence":0.7,"symbol_rate_baud":null,"encoding":"PWM","likely_protocols":[],"suggested_decoder":"ism","suggested_bandwidth_hz":null,"explanation":"A remote.","next_steps":[],"decoding":null}"#;
+
+    #[test]
+    fn browser_path_sends_the_key_from_the_page_and_reads_the_answer() {
+        let cfg = Config { api_key: "sk-test".into(), ..Default::default() };
+        let ok = json!({"stop_reason": "end_turn", "content": [{"type": "text", "text": ANSWER}]});
+        let http = Canned(Default::default(), Ok((200, ok)));
+        let a = now(analyse_with(&http, &cfg, 433.92e6, &json!({"pulses_us": [1, 2]}))).unwrap();
+        assert_eq!(a.suggested_decoder, "ism");
+        let req = http.0.borrow().clone().unwrap();
+        assert_eq!(req.url, "https://api.anthropic.com/v1/messages");
+        let h = |k| req.headers.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
+        assert_eq!(h("x-api-key"), Some("sk-test"));
+        assert_eq!(h("anthropic-dangerous-direct-browser-access"), Some("true"));
+        assert!(req.body["messages"][0]["content"].as_str().unwrap().contains("433.920000 MHz"));
+
+        // An error from the service, a network failure, and no key at all.
+        let bad = Canned(Default::default(), Ok((401, json!({"error": {"message": "invalid x-api-key"}}))));
+        assert_eq!(now(analyse_with(&bad, &cfg, 1e6, &json!({}))).unwrap_err(), "HTTP 401: invalid x-api-key");
+        let down = Canned(Default::default(), Err("Failed to fetch".into()));
+        assert!(now(analyse_with(&down, &cfg, 1e6, &json!({}))).unwrap_err().contains("Failed to fetch"));
+        let keyless = Config { provider: Provider::OpenAi, model: "m".into(), ..Default::default() };
+        if std::env::var_os("OPENAI_API_KEY").is_none() {
+            assert!(now(analyse_with(&down, &keyless, 1e6, &json!({}))).unwrap_err().contains("No OpenAI API key"));
+        }
+    }
+
+    #[test]
+    fn openai_and_ollama_requests_and_replies() {
+        let cfg = Config { provider: Provider::OpenAi, model: "m".into(), api_key: "k".into(), ..Default::default() };
+        let req = request(&cfg, 1e6, &json!({})).unwrap();
+        assert_eq!(req.headers, [("authorization", "Bearer k".to_string())]);
+        assert_eq!(reply(&cfg, 200, &json!({"choices": [{"message": {"content": ANSWER}}]})).unwrap().modulation, "OOK");
+        let cfg = Config { provider: Provider::Ollama, model: "m".into(), ollama_url: "http://pi:11434/".into(), ..Default::default() };
+        let http = Canned(Default::default(), Ok((200, json!({"message": {"content": ANSWER}}))));
+        assert!(now(analyse_with(&http, &cfg, 1e6, &json!({}))).is_ok());
+        assert_eq!(http.0.borrow().as_ref().unwrap().url, "http://pi:11434/api/chat");
+        assert!(reply(&cfg, 200, &json!({})).unwrap_err().contains("no content"));
     }
 
     #[test]

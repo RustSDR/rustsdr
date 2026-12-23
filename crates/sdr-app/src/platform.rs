@@ -6,6 +6,7 @@ use crate::app::App;
 #[cfg(not(target_arch = "wasm32"))]
 use chrono::TimeZone;
 use eframe::egui;
+use serde_json::Value;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 /// A result on its way (a download, a file the user is picking, background work); the UI polls it
@@ -60,6 +61,17 @@ pub(crate) fn download(ctx: &egui::Context, url: &str) -> Download {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_futures::spawn_local(async move { done(web::fetch(&url).await) });
     pending
+}
+
+/// Asks the AI model about `measurements` off the UI thread: the desktop through `sdr_ai`'s own
+/// HTTP client, the browser with fetch(), the key going straight from the page to the provider.
+pub(crate) fn ask_ai(ctx: &egui::Context, cfg: sdr_ai::Config, freq_hz: f64, measurements: Value) -> Receiver<Result<sdr_ai::Analysis, String>> {
+    let (done, pending) = waking(ctx);
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::spawn(move || done(sdr_ai::analyse(&cfg, freq_hz, &measurements)));
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(async move { done(sdr_ai::analyse_with(&web::Fetch, &cfg, freq_hz, &measurements).await) });
+    pending.0
 }
 
 /// Downloads `url` now (desktop: blocks the calling thread).
@@ -386,6 +398,33 @@ mod web {
         }
         let buf = JsFuture::from(resp.array_buffer().map_err(text)?).await.map_err(text)?;
         Ok(js_sys::Uint8Array::new(&buf).to_vec())
+    }
+
+    /// fetch() for the AI providers: a JSON POST, answered with its status and JSON body.
+    pub(crate) struct Fetch;
+
+    impl sdr_ai::Http for Fetch {
+        async fn post(&self, req: sdr_ai::Request) -> Result<(u16, serde_json::Value), String> {
+            let w = web_sys::window().ok_or("no browser window")?;
+            let headers = web_sys::Headers::new().map_err(text)?;
+            headers.set("content-type", "application/json").map_err(text)?;
+            for (k, v) in &req.headers {
+                headers.set(k, v).map_err(text)?;
+            }
+            let init = web_sys::RequestInit::new();
+            init.set_method("POST");
+            init.set_headers(&headers);
+            init.set_body(&JsValue::from_str(&req.body.to_string()));
+            let request = web_sys::Request::new_with_str_and_init(&req.url, &init).map_err(text)?;
+            let resp: web_sys::Response = JsFuture::from(w.fetch_with_request(&request))
+                .await
+                .map_err(|e| format!("{} (the provider may not accept calls from a web page, or the network is down)", text(e)))?
+                .dyn_into()
+                .map_err(text)?;
+            let body = JsFuture::from(resp.text().map_err(text)?).await.map_err(text)?.as_string().unwrap_or_default();
+            let json = serde_json::from_str(&body).map_err(|e| format!("unreadable reply (HTTP {}): {e}", resp.status()))?;
+            Ok((resp.status(), json))
+        }
     }
 
     /// Hands `bytes` to the browser as a download named `name`.

@@ -46,7 +46,13 @@ What changed for users, newest first. The git history has the detail.
 - Screen readers find the spectrum and the signal meter by name.
 - Web receiver: HTTPS (`--tls`, or your own certificate), an aircraft map, a documented API
   (`/api/docs`) and a spectrum-only WebSocket; `rustsdr remote` speaks https://.
-- Assistants can list, save, load and delete named configurations.
+- Assistants can list, save, load and delete named configurations, and follow trunked calls.
+- The browser build asks the AI about a signal too, with your key, sent from the browser.
+- Receivers' IQ over a WebSocket from `rustsdr serve` (`/api/iq`); a receiver can be recorded
+  while its IQ goes out.
+- SoapySDR radios: antenna input and baseband filter, where the module reports them.
+- Raspberry Pi node: a setup file on the boot partition, logs in RAM, watchdogs, listening along
+  on a radio someone else tunes, and a WebSocket port.
 
 ### Speed
 - Much less work per sample in the resampler, filters, GNSS, DAB, DVB-T, TETRA, LoRa, the digital

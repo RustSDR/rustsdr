@@ -136,9 +136,6 @@ impl App {
     /// Tests: sends receiver `id`'s own IQ to rtl_tcp clients on port `Ok(port)` of every
     /// interface, or as the loopback `Err(name)`, as the row's buttons do.
     pub fn start_chan_out(&mut self, id: u32, to: Result<u16, String>) {
-        if self.rig.rec.records_channel(id) {
-            return self.toast("This receiver's IQ is being recorded; stop the recording first", true);
-        }
         self.stop_chan_out();
         let rate = Arc::new(AtomicU64::new(0));
         let r = rate.clone();
@@ -158,20 +155,15 @@ impl App {
                 Err(e) => return self.error(format!("Receiver IQ: {e}")),
             },
         };
-        self.rig.engine.set_channel_iq_tap(id, Some(tap));
+        self.rig.engine.set_channel_iq_tap(id, "out", Some(tap));
         self.rig.chan_out = Some(ChanOut { id, what, rate });
     }
 
     /// Tests: stops the receiver's IQ out.
     pub fn stop_chan_out(&mut self) {
         if let Some(c) = self.rig.chan_out.take() {
-            self.rig.engine.set_channel_iq_tap(c.id, None);
+            self.rig.engine.set_channel_iq_tap(c.id, "out", None);
         }
-    }
-
-    /// Whether receiver `id`'s IQ goes out (it cannot be recorded meanwhile).
-    pub(crate) fn chan_out_on(&self, id: u32) -> bool {
-        self.rig.chan_out.as_ref().is_some_and(|c| c.id == id)
     }
 
     pub(crate) fn chan_out_row(&mut self, ui: &mut egui::Ui) {

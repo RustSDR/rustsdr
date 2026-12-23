@@ -251,7 +251,7 @@ enum Msg {
     Job(Box<dyn RadioJob>),
     History(Option<std::sync::Arc<std::sync::Mutex<sdr_session::history::IqHistory>>>),
     IqTap(&'static str, Option<sdr_session::IqTap>),
-    ChannelIqTap(u32, Option<sdr_session::IqTap>),
+    ChannelIqTap(u32, &'static str, Option<sdr_session::IqTap>),
     Recorder(Option<sdr_session::AudioSink>),
     ChannelsRecorder(Option<sdr_session::ChannelsSink>),
     Player(Option<sdr_session::AudioSource>),
@@ -286,7 +286,7 @@ impl EngineHandle {
                             Ok(Msg::History(h)) => engine.session_mut().set_history(h),
                             Ok(Msg::IqTap(name, t)) => engine.session_mut().set_iq_tap(name, t),
                             // A channel that is gone has nothing to record; the recorder notices it is gone.
-                            Ok(Msg::ChannelIqTap(id, t)) => _ = engine.session_mut().set_channel_iq_tap(id, t),
+                            Ok(Msg::ChannelIqTap(id, name, t)) => _ = engine.session_mut().set_channel_iq_tap(id, name, t),
                             Ok(Msg::Recorder(r)) => engine.set_recorder(r),
                             Ok(Msg::ChannelsRecorder(r)) => engine.set_channels_recorder(r),
                             Ok(Msg::Player(p)) => engine.set_player(p),
@@ -354,8 +354,8 @@ impl EngineHandle {
     }
 
     /// Sends channel `id`'s own IQ to `tap` (None: stop).
-    pub fn set_channel_iq_tap(&mut self, id: u32, tap: Option<sdr_session::IqTap>) {
-        _ = self.tx.send(Msg::ChannelIqTap(id, tap));
+    pub fn set_channel_iq_tap(&mut self, id: u32, name: &'static str, tap: Option<sdr_session::IqTap>) {
+        _ = self.tx.send(Msg::ChannelIqTap(id, name, tap));
     }
 
     /// Sends the speaker mix to `rec` too (None: stop).
@@ -634,10 +634,10 @@ impl EngineHandle {
         }
     }
 
-    pub fn set_channel_iq_tap(&mut self, id: u32, tap: Option<sdr_session::IqTap>) {
+    pub fn set_channel_iq_tap(&mut self, id: u32, name: &'static str, tap: Option<sdr_session::IqTap>) {
         match &mut self.web {
-            Web::Inline(e, _) => _ = e.session_mut().set_channel_iq_tap(id, tap),
-            Web::Worker(r) => r.set_channel_iq_tap(id, tap),
+            Web::Inline(e, _) => _ = e.session_mut().set_channel_iq_tap(id, name, tap),
+            Web::Worker(r) => r.set_channel_iq_tap(id, name, tap),
         }
     }
 

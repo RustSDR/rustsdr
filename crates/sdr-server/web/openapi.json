@@ -71,6 +71,14 @@
         "responses": { "101": { "description": "Switching to WebSocket" }, "401": { "$ref": "#/components/responses/Denied" } }
       }
     },
+    "/api/iq": {
+      "get": {
+        "summary": "WebSocket: receivers' IQ",
+        "description": "Binary messages, one per block of a receiver's own IQ (mixed down to the receiver and decimated, as it reaches its demodulator): `[3][receiver id u32][block number u64][centre Hz f64][sample rate f64][I f32, Q f32…]`, little-endian. Block numbers count up per receiver; a client slower than the radio misses blocks, and the gap shows it. Every receiver's blocks, or only one's with `vfo=<id>` (ids as in /api/state). Nothing is read from the client.",
+        "parameters": [{ "name": "vfo", "in": "query", "required": false, "schema": { "type": "integer" }, "description": "Only this receiver's IQ" }],
+        "responses": { "101": { "description": "Switching to WebSocket" }, "400": { "description": "vfo is not a number" }, "401": { "$ref": "#/components/responses/Denied" } }
+      }
+    },
     "/api/openapi.json": {
       "get": { "summary": "This document", "responses": { "200": { "description": "OpenAPI 3", "content": { "application/json": {} } }, "401": { "$ref": "#/components/responses/Denied" } } }
     },

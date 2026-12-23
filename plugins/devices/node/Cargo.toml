@@ -16,3 +16,5 @@ sha2 = "0.11"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mdns-sd = "0.23"
+# The WebSocket upgrade's accept key (SHA-1, base64); the framing is ours (src/ws.rs).
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }

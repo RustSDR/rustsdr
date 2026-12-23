@@ -71,6 +71,9 @@ api! {
     SoapySDRDevice_setBandwidth: fn(*mut SoapyDevice, c_int, usize, f64) -> c_int;
     SoapySDRDevice_getBandwidthRange: fn(*const SoapyDevice, c_int, usize, *mut usize) -> *mut Range;
     SoapySDRDevice_getFrequencyRange: fn(*const SoapyDevice, c_int, usize, *mut usize) -> *mut Range;
+    SoapySDRDevice_listAntennas: fn(*const SoapyDevice, c_int, usize, *mut usize) -> *mut *mut c_char;
+    SoapySDRDevice_setAntenna: fn(*mut SoapyDevice, c_int, usize, *const c_char) -> c_int;
+    SoapySDRDevice_getAntenna: fn(*const SoapyDevice, c_int, usize) -> *mut c_char;
 }
 
 /// The first candidate that loads, has a supported ABI and every symbol.
@@ -136,6 +139,10 @@ pub struct SoapyDev {
     tunes: Vec<(f64, f64)>,
     gain: Range,
     settings: Settings,
+    /// The baseband filter widths the radio takes (empty: none settable), and the user's choice
+    /// (`None`: follow the sample rate).
+    filters: Vec<Range>,
+    filter: Option<f64>,
 }
 
 // SAFETY: the handles are used by one thread at a time (the session that owns the device).
@@ -170,6 +177,8 @@ pub fn open(api: Option<&'static Api>, info: &DeviceInfo) -> Result<SoapyDev> {
         tunes: Vec::new(),
         gain: Range { min: 0.0, max: 0.0, step: 0.0 },
         settings: Settings { tuner: format!("{driver} via SoapySDR"), ..Default::default() },
+        filters: Vec::new(),
+        filter: None,
     };
     // From here on `d`'s Drop releases the device on error.
     unsafe {
@@ -186,6 +195,19 @@ pub fn open(api: Option<&'static Api>, info: &DeviceInfo) -> Result<SoapyDev> {
         d.gain = (api.SoapySDRDevice_getGainRange)(dev, RX, 0);
         d.settings.gains_db = gain_steps(d.gain);
         d.settings.has_auto_gain = (api.SoapySDRDevice_hasGainMode)(dev, RX, 0);
+        let mut n = 0;
+        d.filters = take_ranges(api, (api.SoapySDRDevice_getBandwidthRange)(dev, RX, 0, &mut n), n);
+        let mut n = 0;
+        let mut a = (api.SoapySDRDevice_listAntennas)(dev, RX, 0, &mut n);
+        if !a.is_null() {
+            d.settings.antennas = (0..n).map(|i| cstr(*a.add(i))).collect();
+            (api.SoapySDRStrings_clear)(&mut a, n);
+        }
+        let now = (api.SoapySDRDevice_getAntenna)(dev, RX, 0);
+        d.settings.antenna = cstr(now);
+        if !now.is_null() {
+            (api.SoapySDR_free)(now.cast());
+        }
     }
     match nearest_rate(&d.rates, DEFAULT_RATE) {
         Some(r) => d.set_sample_rate(r)?,
@@ -218,6 +240,13 @@ impl SoapyDev {
         if self.active {
             unsafe { (self.api.SoapySDRDevice_deactivateStream)(self.dev, self.stream, 0, 0) };
             self.active = false;
+        }
+    }
+
+    /// The baseband filter: the view width, or the user's, where the radio has a settable filter.
+    fn apply_filter(&mut self) {
+        if let Some(bw) = filter_width(&self.filters, self.rate, self.filter) {
+            unsafe { (self.api.SoapySDRDevice_setBandwidth)(self.dev, RX, 0, bw) };
         }
     }
 
@@ -258,12 +287,7 @@ impl Device for SoapyDev {
         let (api, dev) = (self.api, self.dev);
         self.check(unsafe { (api.SoapySDRDevice_setSampleRate)(dev, RX, 0, hz) }, "setting the sample rate")?;
         self.rate = unsafe { (api.SoapySDRDevice_getSampleRate)(dev, RX, 0) };
-        // Filter to the view width where the radio has a settable filter; not all do.
-        let mut n = 0;
-        let bw = unsafe { take_ranges(api, (api.SoapySDRDevice_getBandwidthRange)(dev, RX, 0, &mut n), n) };
-        if let (Some(lo), Some(hi)) = (bw.iter().map(|r| r.min).reduce(f64::min), bw.iter().map(|r| r.max).reduce(f64::max)) {
-            unsafe { (api.SoapySDRDevice_setBandwidth)(dev, RX, 0, self.rate.clamp(lo, hi.max(lo))) };
-        }
+        self.apply_filter();
         Ok(())
     }
     fn frequency(&self) -> f64 {
@@ -322,10 +346,28 @@ impl Device for SoapyDev {
         self.rates.clone()
     }
     fn settings(&self) -> Value {
-        serde_json::to_value(&self.settings).expect("settings serialize")
+        let mut v = serde_json::to_value(&self.settings).expect("settings serialize");
+        // The app shows its Filter control (null = automatic) only when the key is there.
+        if !self.filters.is_empty() {
+            v["bandwidth_hz"] = self.filter.into();
+        }
+        v
     }
     fn set_settings(&mut self, v: Value) -> Result<()> {
+        if !self.filters.is_empty() && v.get("bandwidth_hz").is_some() {
+            let want = v["bandwidth_hz"].as_f64();
+            if want != self.filter {
+                self.filter = want;
+                self.apply_filter();
+            }
+        }
         let new: Settings = serde_json::from_value(v).map_err(|e| Error::InvalidArgument(e.to_string()))?;
+        if !new.antenna.is_empty() && new.antenna != self.settings.antenna {
+            check_antenna(&self.settings.antennas, &new.antenna)?;
+            let name = CString::new(new.antenna.as_str()).map_err(|_| Error::InvalidArgument("bad antenna name".into()))?;
+            self.check(unsafe { (self.api.SoapySDRDevice_setAntenna)(self.dev, RX, 0, name.as_ptr()) }, "choosing the antenna")?;
+            self.settings.antenna = new.antenna.clone();
+        }
         match new.gain_db {
             None if !self.settings.has_auto_gain => return Err(Error::InvalidArgument("this radio has no automatic gain; choose a gain".into())),
             Some(g) if !(self.gain.min - 0.01..=self.gain.max + 0.01).contains(&g) => {

@@ -17,6 +17,17 @@ sudo usermod -aG plugdev "$user"
 # Create the pairing code as the service user, before the service runs.
 sudo -u "$user" /usr/local/bin/rustsdr-node --show-code >/dev/null
 sed "s#@USER@#$user#; s#@HOME@#$home#" "$here/rustsdr-node.service" | sudo tee /etc/systemd/system/rustsdr-node.service >/dev/null
+# Logs in RAM, so the SD card is not worn by them (they are gone after a reboot):
+# undo with `sudo rm /etc/systemd/journald.conf.d/rustsdr-ram.conf`.
+sudo mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=32M\n' | sudo tee /etc/systemd/journald.conf.d/rustsdr-ram.conf >/dev/null
+sudo systemctl restart systemd-journald
+# The board's hardware watchdog restarts a Pi that hangs altogether.
+if [ -e /dev/watchdog ]; then
+  sudo mkdir -p /etc/systemd/system.conf.d
+  printf '[Manager]\nRuntimeWatchdogSec=15\n' | sudo tee /etc/systemd/system.conf.d/rustsdr-watchdog.conf >/dev/null
+  sudo systemctl daemon-reexec
+fi
 sudo systemctl daemon-reload
 sudo systemctl enable --now rustsdr-node
 echo

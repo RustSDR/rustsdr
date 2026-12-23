@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 #[command(
     name = "rustsdr-node",
     version,
-    about = "Share this computer's radios (RTL-SDR, HackRF, Mini SDR) with RustSDR over the network."
+    about = "Share this computer's radios (RTL-SDR, HackRF, Mini SDR) with RustSDR over the network.",
+    // The setup file's options come first; the same option on the command line wins.
+    args_override_self = true
 )]
 struct Args {
     /// Name shown in RustSDR (default: this computer's host name).
@@ -38,6 +40,10 @@ struct Args {
     /// Which radio the rtl_tcp port shares (an id from --devices; default: the first).
     #[arg(long)]
     rtl_tcp_device: Option<String>,
+    /// Also speak the node protocol over WebSocket on this port, for a reverse proxy with HTTPS in
+    /// front of the node or a client that can only use HTTP. Same pairing code as the TCP port.
+    #[arg(long, value_name = "PORT")]
+    ws: Option<u16>,
     /// Highest sample rate offered, e.g. 1.2M on a Pi 3 or over Wi-Fi.
     #[arg(long, value_parser = parse_hz)]
     max_rate: Option<f64>,
@@ -92,6 +98,53 @@ fn parse_decode(s: &str) -> Result<(String, f64), String> {
     Ok((plugin.trim().to_string(), parse_hz(f)?))
 }
 
+/// The setup file on the boot partition, which a card reader can write before the Pi's first
+/// start: Raspberry Pi OS mounts it at /boot/firmware, older releases at /boot.
+const SETUP_FILES: [&str; 2] = ["/boot/firmware/rustsdr-node.txt", "/boot/rustsdr-node.txt"];
+/// What it may set: the long options, without their dashes.
+const SETUP_KEYS: &[&str] = &["name", "port", "bind", "ws", "rtl-tcp", "rtl-tcp-device", "max-rate", "no-mdns", "demo", "decode", "presence", "decode-device"];
+const SETUP_FLAGS: &[&str] = &["no-mdns", "demo", "presence"];
+
+/// `key = value` lines (`#` starts a comment) as command-line options: `name = Roof Pi` gives
+/// `--name "Roof Pi"`, `presence = yes` gives `--presence`; `decode` may come more than once.
+fn setup_args(text: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (k, v) = line.split_once('=').map_or((line, ""), |(k, v)| (k.trim(), v.trim()));
+        let (key, v) = (k.to_lowercase().replace('_', "-"), v.trim_matches('"'));
+        if !SETUP_KEYS.contains(&key.as_str()) {
+            return Err(format!("line {}: unknown setting \"{k}\" (known: {})", n + 1, SETUP_KEYS.join(", ")));
+        }
+        if SETUP_FLAGS.contains(&key.as_str()) {
+            match v.to_lowercase().as_str() {
+                "" | "yes" | "true" | "on" | "1" => out.push(format!("--{key}")),
+                "no" | "false" | "off" | "0" => {}
+                _ => return Err(format!("line {}: {key} is yes or no", n + 1)),
+            }
+        } else if v.is_empty() {
+            return Err(format!("line {}: {key} needs a value", n + 1));
+        } else {
+            out.extend([format!("--{key}"), v.to_string()]);
+        }
+    }
+    Ok(out)
+}
+
+/// The command line with the setup file's options in front.
+fn command_line() -> Result<Vec<std::ffi::OsString>, String> {
+    let mut argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some((path, text)) = SETUP_FILES.iter().find_map(|p| std::fs::read_to_string(p).ok().map(|t| (p, t))) {
+        let extra = setup_args(&text).map_err(|e| format!("{path}: {e}"))?;
+        eprintln!("Settings from {path}: {}", extra.join(" "));
+        argv.splice(1..1, extra.into_iter().map(Into::into));
+    }
+    Ok(argv)
+}
+
 /// Radios, plus the decoders `--decode` can run.
 fn registry(demo: bool) -> Registry {
     let mut r = Registry::default();
@@ -112,6 +165,14 @@ fn registry(demo: bool) -> Registry {
     sdr_ch_pager::register(&mut r);
     sdr_ch_tones::register(&mut r);
     r
+}
+
+/// Someone listening along to a radio another client tunes: gets its IQ, state and status.
+struct Listener {
+    out: mpsc::SyncSender<(u8, Vec<u8>)>,
+    sock: TcpStream,
+    /// Has not had the radio's state yet.
+    fresh: bool,
 }
 
 /// What the node's own decoders found, for clients that follow them.
@@ -150,6 +211,16 @@ impl Read for Deadline<'_> {
     }
 }
 
+impl Write for Deadline<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut s = self.0;
+        s.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Shared by all connections.
 struct Node {
     registry: Registry,
@@ -162,9 +233,38 @@ struct Node {
     /// The decoders running here, e.g. "adsb @ 1090.000 MHz".
     feeds: Vec<String>,
     feed: Mutex<Feed>,
+    /// Device id → those listening along, for every radio a client streams now.
+    streams: Mutex<BTreeMap<String, Vec<Listener>>>,
+    /// Unix seconds of the decoders' last step (the watchdog's sign of life).
+    beat: AtomicU64,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 impl Node {
+    /// For the watchdog: the shared state is not deadlocked, and the decoders (if any) still step.
+    fn alive(&self, now: u64) -> bool {
+        drop(self.busy.lock().unwrap());
+        drop(self.feed.lock().unwrap());
+        drop(self.streams.lock().unwrap());
+        self.feeds.is_empty() || now.saturating_sub(self.beat.load(Ordering::Relaxed)) < 120
+    }
+
+    /// Hands a frame to everyone listening along to radio `id`; a new listener first gets its state.
+    fn fan_out(&self, id: &str, kind: u8, p: &[u8], state: impl Fn() -> State) {
+        let mut all = self.streams.lock().unwrap();
+        let Some(list) = all.get_mut(id).filter(|l| !l.is_empty()) else { return };
+        list.retain_mut(|l| {
+            if std::mem::take(&mut l.fresh) {
+                let r = Reply { ok: true, error: None, state: Some(state()) };
+                _ = l.out.try_send((proto::REPLY, serde_json::to_vec(&r).expect("serializable")));
+            }
+            // A full queue drops the frame (the listener sees the gap); a gone listener is forgotten.
+            !matches!(l.out.try_send((kind, p.to_vec())), Err(TrySendError::Disconnected(_)))
+        });
+    }
     fn devices(&self) -> Vec<DeviceInfo> {
         self.registry
             .devices()
@@ -209,6 +309,10 @@ struct Claim<'a>(&'a Node, String);
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
         self.0.busy.lock().unwrap().remove(&self.1);
+        // Those listening along lose the radio too.
+        for l in self.0.streams.lock().unwrap().remove(&self.1).into_iter().flatten() {
+            _ = l.sock.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
@@ -272,7 +376,13 @@ fn private(ip: IpAddr) -> bool {
 }
 
 fn main() {
-    let args = Args::parse();
+    let args = match command_line() {
+        Ok(argv) => Args::parse_from(argv),
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+    };
     if let Err(e) = run(args) {
         eprintln!("error: {e}");
         std::process::exit(1);
@@ -338,6 +448,8 @@ fn run(args: Args) -> Result<(), String> {
             .map(|(p, f)| format!("{p} @ {:.3} MHz", f / 1e6))
             .collect(),
         feed: Mutex::default(),
+        streams: Mutex::default(),
+        beat: AtomicU64::new(unix_now()),
     });
     let devices = node.devices();
     if args.devices {
@@ -398,6 +510,20 @@ fn run(args: Args) -> Result<(), String> {
         eprintln!("Decoding on {}: {}", info.label, node.feeds.join(", "));
         start_decoders(&node, info, args.decode.clone(), args.demo, args.presence);
     }
+    if let Some(port) = args.ws {
+        let ws = TcpListener::bind(SocketAddr::new(args.bind, port)).map_err(|e| format!("cannot listen on WebSocket port {port}: {e}"))?;
+        // The bridge goes to the TCP port on this machine.
+        let ip = match args.bind {
+            IpAddr::V4(v) if v.is_unspecified() => IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            IpAddr::V6(v) if v.is_unspecified() => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+            ip => ip,
+        };
+        let to = SocketAddr::new(ip, args.port);
+        std::thread::spawn(move || ws_bridge(ws, to));
+        eprintln!("WebSocket on port {port}");
+    }
+    notify("READY=1");
+    watchdog(node.clone());
 
     for conn in listener.incoming() {
         let Ok(s) = conn else { continue };
@@ -417,6 +543,94 @@ fn run(args: Args) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+/// Each WebSocket connection, after the upgrade, joined to the node's own TCP port: the same
+/// handshake, pairing and limits as a TCP client.
+fn ws_bridge(listener: TcpListener, to: SocketAddr) {
+    for conn in listener.incoming() {
+        let Ok(s) = conn else { continue };
+        if LIVE.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
+            LIVE.fetch_sub(1, Ordering::Relaxed);
+            continue;
+        }
+        let live = Live;
+        let _ = std::thread::Builder::new().spawn(move || {
+            let _live = live;
+            let peer = s.peer_addr().map(|p| p.to_string()).unwrap_or_default();
+            if let Err(e) = bridge(s, to) {
+                eprintln!("{peer} (WebSocket): {e}");
+            }
+        });
+    }
+}
+
+fn bridge(s: TcpStream, to: SocketAddr) -> io::Result<()> {
+    let peer = s.peer_addr()?;
+    s.set_write_timeout(Some(Duration::from_secs(10)))?;
+    sdr_dev_node::ws::accept(&mut Deadline(&s, Instant::now() + Duration::from_secs(10)))?;
+    s.set_read_timeout(None)?;
+    if !private(peer.ip()) {
+        eprintln!("warning: {peer} is on the public internet (WebSocket). Use HTTPS in front of the node, Tailscale or WireGuard.");
+    }
+    let inner = TcpStream::connect(to)?;
+    inner.set_nodelay(true)?;
+    s.set_nodelay(true)?;
+    let (from_node, to_client) = (inner.try_clone()?, s.try_clone()?);
+    let up = std::thread::spawn(move || {
+        let mut node = inner;
+        _ = io::copy(&mut sdr_dev_node::ws::Reader::new(&s), &mut node);
+        _ = node.shutdown(std::net::Shutdown::Both);
+        _ = s.shutdown(std::net::Shutdown::Both);
+    });
+    let mut from_node = from_node;
+    _ = io::copy(&mut from_node, &mut sdr_dev_node::ws::Writer::new(&to_client, false));
+    _ = to_client.shutdown(std::net::Shutdown::Both);
+    _ = from_node.shutdown(std::net::Shutdown::Both);
+    _ = up.join();
+    Ok(())
+}
+
+/// Tells systemd how the node is (`Type=notify`): READY=1 once it listens, WATCHDOG=1 while well.
+fn notify(msg: &str) {
+    if let Some(socket) = std::env::var_os("NOTIFY_SOCKET") {
+        notify_to(&socket.to_string_lossy(), msg);
+    }
+}
+
+fn notify_to(socket: &str, msg: &str) {
+    #[cfg(unix)]
+    {
+        let Ok(sock) = std::os::unix::net::UnixDatagram::unbound() else { return };
+        // An abstract socket name starts with '@'.
+        #[cfg(target_os = "linux")]
+        if let Some(name) = socket.strip_prefix('@') {
+            use std::os::linux::net::SocketAddrExt;
+            if let Ok(a) = std::os::unix::net::SocketAddr::from_abstract_name(name) {
+                _ = sock.send_to_addr(msg.as_bytes(), &a);
+            }
+            return;
+        }
+        _ = sock.send_to(msg.as_bytes(), socket);
+    }
+    #[cfg(not(unix))]
+    {
+        _ = (socket, msg);
+    }
+}
+
+/// With systemd's `WatchdogSec`, pings it at half that interval while [`Node::alive`]; when the
+/// pings stop (a deadlock, or decoders stuck on a hung radio) systemd restarts the node.
+fn watchdog(node: Arc<Node>) {
+    let Some(us) = std::env::var("WATCHDOG_USEC").ok().and_then(|v| v.parse::<u64>().ok()).filter(|us| *us > 0) else { return };
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_micros(us / 2));
+            if node.alive(unix_now()) {
+                notify("WATCHDOG=1");
+            }
+        }
+    });
 }
 
 fn announce(node: &Node, port: u16) -> Option<mdns_sd::ServiceDaemon> {
@@ -491,6 +705,7 @@ fn start_decoders(
     let node = node.clone();
     std::thread::spawn(move || {
         loop {
+            node.beat.store(unix_now(), Ordering::Relaxed);
             if let Err(e) = run_decoders(&node, &info, &list, demo, presence) {
                 eprintln!("decoders: {e}; starting again in 10 s");
             }
@@ -565,6 +780,7 @@ fn run_decoders(
     let mut minute = unix() as u64 / 60;
     loop {
         std::thread::sleep(Duration::from_millis(20));
+        node.beat.store(unix_now(), Ordering::Relaxed);
         let now = Instant::now();
         let events = engine.step((now - last).as_secs_f64());
         last = now;
@@ -712,9 +928,14 @@ fn serve_client(node: &Node, mut s: TcpStream) -> Result<(), String> {
             return refuse(&mut s, "that radio is not plugged in on the node");
         };
         if let Some(who) = busy.get(&info.id) {
-            let why = format!("busy: used by {who}");
+            let who = who.clone();
             drop(busy);
-            return refuse(&mut s, &why);
+            // Another client streams it: listen along. rtl_tcp and the node's decoders keep theirs.
+            if node.streams.lock().unwrap().contains_key(&info.id) {
+                eprintln!("{peer} listens along to {}", info.label);
+                return listen_along(node, &info.id, s, &who);
+            }
+            return refuse(&mut s, &format!("busy: used by {who}"));
         }
         busy.insert(info.id.clone(), peer.to_string());
         (Claim(node, info.id.clone()), info)
@@ -725,6 +946,7 @@ fn serve_client(node: &Node, mut s: TcpStream) -> Result<(), String> {
         Err(e) => return refuse(&mut s, &e),
     };
     eprintln!("{peer} opened {}", info.label);
+    node.streams.lock().unwrap().insert(info.id.clone(), Vec::new());
     let r = stream(node, dev, s);
     eprintln!(
         "{peer} closed {} ({})",
@@ -734,10 +956,42 @@ fn serve_client(node: &Node, mut s: TcpStream) -> Result<(), String> {
     r
 }
 
+/// A second client on a radio someone else tunes: the same IQ, state and status as theirs; its own
+/// commands are refused. Ends when either of them leaves.
+fn listen_along(node: &Node, id: &str, s: TcpStream, owner: &str) -> Result<(), String> {
+    let (out, out_rx) = mpsc::sync_channel::<(u8, Vec<u8>)>(32);
+    let mut w = BufWriter::with_capacity(1 << 16, s.try_clone().map_err(|e| e.to_string())?);
+    // Ends when a write fails (this client left, or the socket was shut) or the owner is gone.
+    std::thread::spawn(move || {
+        for (kind, p) in out_rx {
+            if proto::write_frame(&mut w, kind, &p).and_then(|_| w.flush()).is_err() {
+                return;
+            }
+        }
+    });
+    let sock = s.try_clone().map_err(|e| e.to_string())?;
+    match node.streams.lock().unwrap().get_mut(id) {
+        Some(list) => list.push(Listener { out: out.clone(), sock, fresh: true }),
+        None => return Err("the radio was closed meanwhile".into()),
+    }
+    let why = format!("listening along: {owner} tunes this radio");
+    let mut r = s;
+    r.set_read_timeout(None).map_err(|e| e.to_string())?;
+    while let Ok((proto::CMD, _)) = proto::read_frame(&mut r) {
+        let no = Reply { ok: false, error: Some(why.clone()), state: None };
+        if out.send((proto::REPLY, serde_json::to_vec(&no).expect("serializable"))).is_err() {
+            break;
+        }
+    }
+    _ = r.shutdown(std::net::Shutdown::Both);
+    Ok(())
+}
+
 /// The device side of one connection: commands in, IQ and status out. The device is read on this
 /// thread and never waits for the network: when the link is slower than the radio, blocks are
 /// dropped and counted (the client sees the sequence gap).
 fn stream(node: &Node, mut dev: Box<dyn Device>, s: TcpStream) -> Result<(), String> {
+    let id = dev.info().id.clone();
     let native = Some(dev.sample_rates())
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| vec![dev.sample_rate()]);
@@ -846,6 +1100,8 @@ fn stream(node: &Node, mut dev: Box<dyn Device>, s: TcpStream) -> Result<(), Str
                     error: res.err(),
                     state: Some(state(&*dev, factor, generation)),
                 };
+                let now = Reply { ok: true, error: None, state: r.state.clone() };
+                node.fan_out(&id, proto::REPLY, &serde_json::to_vec(&now).expect("serializable"), || state(&*dev, factor, generation));
                 if !reply(&out, &r) {
                     break;
                 }
@@ -883,6 +1139,7 @@ fn stream(node: &Node, mut dev: Box<dyn Device>, s: TcpStream) -> Result<(), Str
             &mut payload,
         );
         seq += 1;
+        node.fan_out(&id, proto::IQ, &payload, || state(&*dev, factor, generation));
         match out.try_send((proto::IQ, std::mem::take(&mut payload))) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => dropped += 1,
@@ -896,11 +1153,10 @@ fn stream(node: &Node, mut dev: Box<dyn Device>, s: TcpStream) -> Result<(), Str
                 ((total - last_status.1) as f64 * 8.0 / secs / 1e6) as f32,
             );
             last_status = (Instant::now(), total);
+            let st = serde_json::to_vec(&st).expect("serializable");
+            node.fan_out(&id, proto::STATUS, &st, || state(&*dev, factor, generation));
             // A full queue skips this status rather than wait on a stalled client.
-            if let Err(TrySendError::Disconnected(_)) = out.try_send((
-                proto::STATUS,
-                serde_json::to_vec(&st).expect("serializable"),
-            )) {
+            if let Err(TrySendError::Disconnected(_)) = out.try_send((proto::STATUS, st)) {
                 break;
             }
         }
@@ -991,6 +1247,8 @@ mod tests {
             busy: Mutex::new(BTreeMap::new()),
             feeds: feeds.iter().map(|f| f.to_string()).collect(),
             feed: Mutex::default(),
+            streams: Mutex::default(),
+            beat: AtomicU64::new(unix_now()),
         })
     }
 
@@ -1033,8 +1291,9 @@ mod tests {
         sdr_dev_node::set_key("n1", "aaaabbbb");
         let mut dev = open(addr).expect("paired");
         assert!(dev.info().label.starts_with("Test Pi · "));
-        // A second client cannot take the same radio.
-        assert!(open(addr).err().unwrap().to_string().contains("busy"));
+        // A second client listens along: the same samples, but it cannot tune.
+        let mut along = open(addr).expect("listens along");
+        assert!(along.set_frequency(90e6).unwrap_err().to_string().contains("listening along"));
 
         dev.set_sample_rate(300_000.0).unwrap();
         assert_eq!(dev.sample_rate(), 300_000.0);
@@ -1048,14 +1307,89 @@ mod tests {
         assert_eq!(got, buf.len());
         let power = buf.iter().map(|s| s.norm_sqr()).sum::<f32>() / buf.len() as f32;
         assert!(power > 1e-5, "silent: {power}");
+        // The listener follows the owner's tuning and gets samples too.
+        let mut got = 0;
+        let t = Instant::now();
+        while (got < buf.len() || along.sample_rate() != 300_000.0) && t.elapsed() < Duration::from_secs(10) {
+            let at = got.min(buf.len() - 1);
+            got += along.read(&mut buf[at..]).unwrap();
+        }
+        assert_eq!((along.frequency(), along.sample_rate()), (100.0e6, 300_000.0));
+        assert!(got >= buf.len());
         let id = dev.info().id.clone();
         assert!(
             sdr_dev_node::health(&id).is_some_and(|h| h.connected && h.mbps(300_000.0).is_some())
         );
+        drop(along);
         drop(dev);
         // Released: it can be opened again.
         std::thread::sleep(Duration::from_millis(300));
         assert!(open(addr).is_ok());
+    }
+
+    #[test]
+    fn setup_file_becomes_options() {
+        let text = "# Roof Pi\nname = \"Roof Pi\"\nmax_rate=1.2M\ndecode = adsb@1090M\ndecode = ism@1089M\npresence = yes\ndemo = no\n\n";
+        let a = setup_args(text).unwrap();
+        assert_eq!(a, ["--name", "Roof Pi", "--max-rate", "1.2M", "--decode", "adsb@1090M", "--decode", "ism@1089M", "--presence"]);
+        // The command line, after the file's options, wins.
+        let argv = std::iter::once("rustsdr-node".to_string()).chain(a).chain(["--name".into(), "Attic".into()]);
+        let args = Args::try_parse_from(argv).unwrap();
+        assert_eq!((args.name.as_deref(), args.max_rate, args.decode.len(), args.presence), (Some("Attic"), Some(1.2e6), 2, true));
+        assert!(setup_args("wifi_password = x").unwrap_err().contains("line 1: unknown setting"));
+        assert!(setup_args("\nport =").unwrap_err().contains("line 2: port needs a value"));
+        assert!(setup_args("demo = maybe").unwrap_err().contains("yes or no"));
+        assert!(Args::try_parse_from(["rustsdr-node", "--port", "seventy"]).is_err());
+    }
+
+    #[test]
+    fn watchdog_needs_a_live_node() {
+        let n = node("n3", "Pi", "EEEE-FFFF", &[]);
+        assert!(n.alive(unix_now() + 1000), "no decoders: only the locks count");
+        let n = node("n4", "Pi", "EEEE-FFFF", &["adsb @ 1090.000 MHz"]);
+        assert!(n.alive(unix_now()));
+        assert!(!n.alive(unix_now() + 121), "decoders stuck for two minutes");
+        #[cfg(unix)]
+        {
+            let path = std::env::temp_dir().join(format!("rustsdr-notify-{}", std::process::id()));
+            _ = std::fs::remove_file(&path);
+            let sock = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+            notify_to(&path.to_string_lossy(), "WATCHDOG=1");
+            let mut b = [0u8; 32];
+            let n = sock.recv(&mut b).unwrap();
+            assert_eq!(&b[..n], b"WATCHDOG=1");
+            _ = std::fs::remove_file(&path);
+        }
+    }
+
+    /// The node over WebSocket: upgrade, HELLO, pairing and IQ, through the bridge to the TCP port.
+    #[test]
+    fn websocket_clients_reach_the_node() {
+        let addr = serve(node("n5", "WS Pi", "GGGG-HHHH", &[]));
+        let ws = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ws_addr = ws.local_addr().unwrap();
+        std::thread::spawn(move || ws_bridge(ws, addr));
+        let mut s = TcpStream::connect(ws_addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        sdr_dev_node::ws::connect(&mut s, &ws_addr.to_string()).unwrap();
+        let (mut r, mut w) = (sdr_dev_node::ws::Reader::new(&s), sdr_dev_node::ws::Writer::new(&s, true));
+        let (kind, p) = proto::read_frame(&mut r).unwrap();
+        let hello: Hello = proto::parse(&p).unwrap();
+        assert_eq!((kind, hello.name.as_str()), (proto::HELLO, "WS Pi"));
+        let auth = Auth { mac: proto::mac("GGGGHHHH", &hello.nonce), device: String::new() };
+        proto::write_json(&mut w, proto::AUTH, &auth).unwrap();
+        let (kind, p) = proto::read_frame(&mut r).unwrap();
+        let reply: Reply = proto::parse(&p).unwrap();
+        assert!(kind == proto::REPLY && reply.ok, "{:?}", reply.error);
+        let iq = (0..20).map(|_| proto::read_frame(&mut r).unwrap()).find(|f| f.0 == proto::IQ).expect("IQ over the WebSocket");
+        let mut out = Vec::new();
+        assert!(proto::decode_iq(&iq.1, &mut out).is_some() && !out.is_empty());
+        // A plain HTTP request is refused.
+        let mut plain = TcpStream::connect(ws_addr).unwrap();
+        plain.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut head = [0u8; 12];
+        plain.read_exact(&mut head).unwrap();
+        assert_eq!(&head, b"HTTP/1.1 400");
     }
 
     /// Decoders on the node, and a paired app that finds the node following what they decode.

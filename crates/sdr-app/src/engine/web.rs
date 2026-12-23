@@ -87,7 +87,7 @@ struct Page {
     dropped: usize,
     speakers: Option<Producer<f32>>,
     iq_taps: HashMap<String, IqTap>,
-    channel_iq: HashMap<u32, IqTap>,
+    channel_iq: HashMap<u32, Vec<(&'static str, IqTap)>>,
     recorder: Option<AudioSink>,
     channels: Option<ChannelsSink>,
     history: Option<Arc<Mutex<sdr_session::history::IqHistory>>>,
@@ -118,7 +118,7 @@ impl Page {
                 let block = complex(&iq);
                 match to {
                     IqTo::Tap(name) => self.iq_taps.get_mut(&name).into_iter().for_each(|t| t(hz, rate, &block)),
-                    IqTo::Channel(id) => self.channel_iq.get_mut(&id).into_iter().for_each(|t| t(hz, rate, &block)),
+                    IqTo::Channel(id) => self.channel_iq.get_mut(&id).into_iter().flatten().for_each(|(_, t)| t(hz, rate, &block)),
                     IqTo::History => self.history.iter().for_each(|h| h.lock().unwrap().push(hz, rate, &block)),
                 }
             }
@@ -310,13 +310,20 @@ impl Remote {
         }
     }
 
-    pub(super) fn set_channel_iq_tap(&mut self, id: u32, tap: Option<IqTap>) {
-        self.post(vec![ToWorker::Sub(Sub::ChannelIq(id), tap.is_some())]);
-        let taps = &mut self.page.borrow_mut().channel_iq;
-        match tap {
-            Some(t) => _ = taps.insert(id, t),
-            None => _ = taps.remove(&id),
-        }
+    /// The worker sends the channel's IQ once while any tap wants it; the page hands it to each.
+    pub(super) fn set_channel_iq_tap(&mut self, id: u32, name: &'static str, tap: Option<IqTap>) {
+        let on = {
+            let taps = &mut self.page.borrow_mut().channel_iq;
+            let list = taps.entry(id).or_default();
+            list.retain(|(n, _)| *n != name);
+            list.extend(tap.map(|t| (name, t)));
+            let on = !list.is_empty();
+            if !on {
+                taps.remove(&id);
+            }
+            on
+        };
+        self.post(vec![ToWorker::Sub(Sub::ChannelIq(id), on)]);
     }
 
     pub(super) fn set_recorder(&mut self, rec: Option<AudioSink>) {
@@ -482,7 +489,7 @@ impl Worker {
             }
             ToWorker::Sub(Sub::ChannelIq(id), on) => {
                 let tap = on.then(|| self.iq_tap(IqTo::Channel(id)));
-                _ = self.engine.session_mut().set_channel_iq_tap(id, tap);
+                _ = self.engine.session_mut().set_channel_iq_tap(id, "page", tap);
             }
             ToWorker::Sub(Sub::Recorder, on) => self.engine.set_recorder(on.then(|| -> AudioSink { Box::new(move |mix: &[f32]| out.lock().unwrap().push(FromWorker::Recorder(mix.to_vec()))) })),
             ToWorker::Sub(Sub::Channels, on) => self.engine.set_channels_recorder(on.then(|| -> ChannelsSink {

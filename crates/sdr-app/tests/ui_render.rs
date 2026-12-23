@@ -2030,12 +2030,17 @@ fn trunked_call_followed_on_the_demo() {
     run_for(&mut h, 200);
     h.get_by_label("Trunked DMR Tier III control channel · 438.6375 MHz").click();
     run_for(&mut h, 200);
+    assert!(h.state_mut().follow_trunk(Some(true)).is_err(), "no digital decoder yet");
     h.get_by_label(CARD).click();
     run_for(&mut h, 200);
-    h.get_by_label("Follow trunked calls").click();
+    // As an assistant does (the MCP tool follow_trunk): the same switch as the card's.
+    let r = h.state_mut().follow_trunk(Some(true)).unwrap();
+    assert_eq!(r["following"], true, "{r}");
     // The site repeats every 18 s: the call starts 3 s in, the position report 12 s in.
     let followed = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Following TG 9").is_some()));
     assert!(followed, "the TG 9 call was not followed");
+    let r = h.state_mut().follow_trunk(None).unwrap();
+    assert_eq!(r["call"]["to"], 9, "{r}");
     assert!(h.query_by_label_contains("System DMR T3 small 37/3").is_some(), "no system shown");
     let located = (0..3).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains("55.6761, 12.5683").count() > 0));
     assert!(located, "no LRRP position");
@@ -2900,6 +2905,22 @@ fn iq_over_udp_and_input_corrections() {
     assert!(lb.sample_rate() < 2_048_000.0, "a receiver's rate: {}", lb.sample_rate());
     let n = (0..50).map(|_| { h.step(); lb.read(&mut buf).unwrap() }).find(|&n| n > 0).expect("no receiver IQ arrived");
     assert!(n > 0);
+    // The same receiver recorded while its IQ keeps going out.
+    let dir = std::env::temp_dir().join(format!("rustsdr-rec-and-out-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    h.state_mut().set_recordings_dir(dir.clone());
+    h.get_by_label("⏺  Record").click();
+    run_for(&mut h, 200);
+    h.get_by_label("📡  This receiver's IQ (SigMF)").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("⏹  Recording receiver IQ").is_some()), "receiver IQ recording did not start");
+    run_for(&mut h, 500);
+    let n = (0..50).map(|_| { h.step(); lb.read(&mut buf).unwrap() }).find(|&n| n > 0).expect("the loopback stopped while recording");
+    assert!(n > 0);
+    h.get_by_label_contains("⏹  Recording").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("⏺  Record").is_some()), "recording did not stop");
+    let data: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".sigmf-data")).collect();
+    assert!(data.len() == 1 && std::fs::metadata(&data[0]).unwrap().len() > 1000, "{data:?}");
+    _ = std::fs::remove_dir_all(&dir);
     h.get_by_label("Stop").click();
     run_for(&mut h, 100);
     assert!(h.query_by_label("Loopback").is_some());

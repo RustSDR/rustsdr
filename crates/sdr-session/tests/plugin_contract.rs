@@ -463,13 +463,25 @@ fn channel_iq_tap_gets_the_channels_own_iq() {
     s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: Value::Null });
     let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let g = got.clone();
-    s.set_channel_iq_tap(1, Some(Box::new(move |f, r, iq: &[Complex32]| g.lock().unwrap().push((f, r, iq.len(), iq[iq.len() - 1].norm())))))
+    s.set_channel_iq_tap(1, "a", Some(Box::new(move |f, r, iq: &[Complex32]| g.lock().unwrap().push((f, r, iq.len(), iq[iq.len() - 1].norm())))))
         .unwrap();
-    assert!(s.set_channel_iq_tap(9, None).is_err());
+    assert!(s.set_channel_iq_tap(9, "a", None).is_err());
     s.pump(20_000);
     s.pump(20_000);
     // The tone sits on the channel: a steady unit magnitude at 50 kS/s, at 100.1 MHz.
     let (f, r, n, m) = got.lock().unwrap()[1];
     assert_eq!((f, r, n), (100e6 + TONE_HZ, 50_000.0, 1000));
     assert!((m - 1.0).abs() < 0.01, "{m}");
+
+    // A second tap (recording while the IQ goes out) gets the same blocks; each stops on its own.
+    let second = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = second.clone();
+    s.set_channel_iq_tap(1, "b", Some(Box::new(move |_, _, iq: &[Complex32]| _ = c.fetch_add(iq.len(), std::sync::atomic::Ordering::Relaxed)))).unwrap();
+    s.pump(20_000);
+    assert_eq!(got.lock().unwrap().len(), 3);
+    assert_eq!(second.load(std::sync::atomic::Ordering::Relaxed), 1000);
+    s.set_channel_iq_tap(1, "a", None).unwrap();
+    s.pump(20_000);
+    assert_eq!(got.lock().unwrap().len(), 3, "a stopped");
+    assert_eq!(second.load(std::sync::atomic::Ordering::Relaxed), 2000, "b still runs");
 }

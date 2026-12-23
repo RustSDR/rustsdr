@@ -127,15 +127,14 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ## 4. Devices and remote
 
 - [ ] Remote listening: Opus audio (browsers would decode it with WebCodecs, which needs HTTPS: `--tls`). Pure-Rust Opus encoders exist (rusty-opus, opus-pure, opus-rs: BSD-3-Clause; oxideav-opus: MIT) but are new single-maintainer crates; pick one only after a review of its code. UDP audio in stereo and audio over TCP (SDR++, gqrx); one output device per VFO (SDR++).
-- [ ] Browser build: AI analysis via fetch().
-- [ ] MCP: trunk following; drone/radar/DF need hardware.
+- [ ] MCP: drone/radar/DF need hardware.
 - [ ] Network inputs: a SpyServer client (no public protocol description found: only its author's header without a licence, copied into other clients); the SDR++ Server's own source settings (its UI draw lists) and zstd-compressed samples; a KiwiSDR password and its frequency offset; KiwiSDR in the browser over its WebSocket; a UDP transport for nodes; raw IQ streams and the sound card as IQ in the browser.
-- [ ] IQ out (SDRangel, SDR++): a remote sink with FEC, WebSocket IQ; IQ over UDP in the browser; recording a receiver while its IQ goes out (one IQ tap per receiver today).
-- [ ] Input corrections (SDR++, gqrx, SDRangel): baseband filter on the MSi2500 and SoapySDR radios, antenna choice, SDRplay IF mode and notch (also rsp_tcp's antenna, notch and LNA state), Airspy HF+ AGC threshold, BladeRF bias tee.
+- [ ] IQ out (SDRangel, SDR++): a remote sink with FEC.
+- [ ] Input corrections (SDR++, gqrx, SDRangel): baseband filter on the MSi2500, SDRplay IF mode and notch (also rsp_tcp's antenna, notch and LNA state), Airspy HF+ AGC threshold, BladeRF bias tee.
 - [ ] Native Pluto, Lime and BladeRF drivers (today through SoapySDR). Pluto: libiio's USB backend (LGPL-2.1-or-later) speaks the iiod text protocol over bulk pipes of the interface named "IIO", so a pure-Rust driver is possible; sdr-usb needs interface-recipient requests, bulk OUT and a claim of that interface first. LimeSDR Mini: LimeSuite (Apache-2.0) has the facts, but the LMS7002M bring-up (CGEN and SX PLLs with VCO search, gains, filters and their calibration) plus the FT601 stream setup is thousands of lines to port. bladeRF: libbladeRF's files say LGPL-2.1-or-later, but four (`board/board.c`, `bladerf1/flash.c`, both `compatibility.c`) have no header and fall under COPYING's plain "LGPLv2.1": treat those as LGPL-2.1-only and do not copy from them (the FX3 firmware and FPGA are MIT); the host must load the FPGA image (a download from Nuand) unless it autoloads from flash, then the bladeRF 2.0's NIOS RFIC commands do the tuning. SDRplay v3 stays out: it needs SDRplay's closed API library. Not supported at all: FUNcube Pro/Pro+, Perseus, RFspace/NetSDR, Hermes Lite 2/HPSDR/Red Pitaya, Fobos, RFNM, Harogic, Aaronia Spectran, HydraSDR, DragonLabs, SDDC/RX888, KC SDR, XTRX, FreeSRP, UmTRX.
 - [ ] rigctl: an allowlist if the server ever serves other hosts.
 - [ ] A reverse API and a scripting API (SDRangel). The REST API is documented at `/api/docs` as a plain page, not SwaggerUI, so the server loads nothing from elsewhere.
-- [ ] Pi node: setup file on the boot partition, logs in RAM, watchdog, A/B updates; a WebSocket transport for nodes; several listeners per radio; the Pi's own Bluetooth in the presence counter.
+- [ ] Pi node: A/B updates (a second root partition and signed update bundles: not small); the app and the browser build connecting to a node over its WebSocket port (`--ws`); the Pi's own Bluetooth in the presence counter.
 - [ ] Transmit on the HackRF, research only (TRANSMISSION.md; every path needs the transmit rules in KNOWLEDGE.md: explicit enable, per-segment power limit, SRD duty-cycle limit, timeout, ON AIR state): modulators (AM, NFM, WFM, SSB, file and test source first; SDRangel's long list after), PTT interlock, other TX outputs (SDRangel), JS8 and ATV transmit, transmitting as your own devices (never rolling-code replay).
 
 ## 5. JS8Call
@@ -167,7 +166,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (198 in code)
+### Debt: `shortcut:` comments (203 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 24, many `[U]` vendor layouts to check against real captures.
 - [ ] `crates/sdr-app` (UI): 34 (2 in the browser worker).

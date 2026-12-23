@@ -125,12 +125,7 @@ impl App {
         self.rig.dec.trunk.tables = t;
     }
 
-    /// On the digital-voice card: follow switch, system, followed call, channel table.
-    pub(crate) fn trunk_controls(&mut self, ui: &mut egui::Ui) {
-        let mut on = self.rig.dec.follow;
-        ui.checkbox(&mut on, "Follow trunked calls").on_hover_text(
-            "Stay on the control channel and listen to each call on its voice channel: a second receiver when the channel is inside the radio's view, otherwise the radio retunes and comes back when the call ends. Works with DMR Tier III, Capacity Plus, Connect Plus, Hytera XPT, P25 and NXDN control channels. Encrypted calls stay silent.",
-        );
+    fn set_follow(&mut self, on: bool) {
         if on != self.rig.dec.follow {
             self.rig.dec.follow = on;
             if on {
@@ -139,6 +134,29 @@ impl App {
                 self.trunk_stop();
             }
         }
+    }
+
+    /// For assistants (MCP) and tests: the card's follow switch (`None`: leave it) and what is
+    /// followed now.
+    pub fn follow_trunk(&mut self, on: Option<bool>) -> Result<serde_json::Value, String> {
+        if self.rig.dec.running != Some("digital") || self.rig.dec.channel.is_none() {
+            return Err("start the digital decoder on a trunked control or rest channel first (start_decoder digital)".into());
+        }
+        if let Some(on) = on {
+            self.set_follow(on);
+        }
+        let mut r = self.rig.dec.trunk.report();
+        r["following"] = self.rig.dec.follow.into();
+        Ok(r)
+    }
+
+    /// On the digital-voice card: follow switch, system, followed call, channel table.
+    pub(crate) fn trunk_controls(&mut self, ui: &mut egui::Ui) {
+        let mut on = self.rig.dec.follow;
+        ui.checkbox(&mut on, "Follow trunked calls").on_hover_text(
+            "Stay on the control channel and listen to each call on its voice channel: a second receiver when the channel is inside the radio's view, otherwise the radio retunes and comes back when the call ends. Works with DMR Tier III, Capacity Plus, Connect Plus, Hytera XPT, P25 and NXDN control channels. Encrypted calls stay silent.",
+        );
+        self.set_follow(on);
         if !on {
             return;
         }

@@ -234,9 +234,7 @@ impl App {
 
     pub(crate) fn ai_ready(&self) -> bool {
         let c = self.ai_config();
-        // No HTTP client (or threads) in the browser build yet.
-        !cfg!(target_arch = "wasm32")
-            && !c.model().is_empty()
+        !c.model().is_empty()
             && (c.provider == sdr_ai::Provider::Ollama || c.key().is_some())
     }
 
@@ -346,14 +344,7 @@ impl App {
         a.ai = if auto {
             Ai::Off("Auto-repeat on; turn it off for an AI explanation.".into())
         } else if ready {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let (freq, meas) = (a.freq_hz, m);
-            let ctx = self.ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(sdr_ai::analyse(&cfg, freq, &meas));
-                ctx.request_repaint();
-            });
-            Ai::Running(rx)
+            Ai::Running(crate::platform::ask_ai(&self.ctx, cfg, a.freq_hz, m))
         } else {
             Ai::Off(format!(
                 "Add a {} key in ☰ › Settings › AI analysis to get an explanation.",
@@ -821,6 +812,9 @@ impl App {
         ui.label("Select a receiver on an unknown signal and press 🔬 Analyse (Decode tab). RustSDR measures it here; an AI model can then explain what it probably is and which decoder to use.");
         ui.add_space(4.0);
         ui.label(RichText::new("Privacy: only the measurements (frequency, spectrum shape, pulse timings) are sent, never audio or recordings.").small().color(theme::TEXT_DIM));
+        if cfg!(target_arch = "wasm32") {
+            ui.label(RichText::new("In the browser, your key is kept in this browser's storage only and sent from this page straight to the provider. Use a key you can revoke, and do not enter it on a shared computer.").small().color(theme::WARN));
+        }
         theme::section(ui, "Provider");
         for p in sdr_ai::Provider::ALL {
             let tip = if p == sdr_ai::Provider::Ollama {
@@ -868,14 +862,19 @@ impl App {
                     ui.label("API key");
                     let mut key = self.ai_keys.get(key_name(p)).cloned().unwrap_or_default();
                     let env = p.key_env().unwrap_or("");
+                    let (hint, tip) = if cfg!(target_arch = "wasm32") {
+                        ("your key".to_string(), "Your secret key from the provider. Kept in this browser's storage only; the page sends it to the provider with each question.".to_string())
+                    } else {
+                        (format!("or set {env}"), format!("Your secret key from the provider. Saved on this computer only. Leave empty to use the {env} environment variable instead."))
+                    };
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut key)
                                 .password(true)
-                                .hint_text(format!("or set {env}"))
+                                .hint_text(hint)
                                 .desired_width(260.0),
                         )
-                        .on_hover_text(format!("Your secret key from the provider. Saved on this computer only. Leave empty to use the {env} environment variable instead."))
+                        .on_hover_text(tip)
                         .changed()
                     {
                         self.ai_keys
@@ -894,7 +893,14 @@ impl App {
             ("Not set up yet", theme::WARN)
         };
         ui.label(RichText::new(status.0).color(status.1));
-        if p == sdr_ai::Provider::Claude {
+        if cfg!(target_arch = "wasm32") {
+            let where_ = if p == sdr_ai::Provider::Ollama {
+                "Your Ollama must allow this page: start it with OLLAMA_ORIGINS set to this site's address."
+            } else {
+                "The key goes from this browser to the provider, never to a RustSDR server."
+            };
+            ui.label(RichText::new(where_).small().color(theme::TEXT_DIM));
+        } else if p == sdr_ai::Provider::Claude {
             ui.label(RichText::new("Get a key at console.anthropic.com. Keys are stored on this computer only, AES-encrypted and readable by your user alone.").small().color(theme::TEXT_DIM));
         } else if p != sdr_ai::Provider::Ollama {
             ui.label(

@@ -298,7 +298,8 @@ fn sweep_job_on_the_demo() {
             .handle(&call(4, "job_status", json!({ "job": job })))
             .unwrap()["result"]["structuredContent"]
             .clone();
-        if s["state"] != "running" || start.elapsed() > Duration::from_secs(60) {
+        // A job waits for the radio before it runs.
+        if !["running", "waiting"].contains(&s["state"].as_str().unwrap_or("")) || start.elapsed() > Duration::from_secs(60) {
             break s;
         }
         std::thread::sleep(Duration::from_millis(200));

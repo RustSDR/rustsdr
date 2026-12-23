@@ -93,7 +93,7 @@ impl Host for AppHost {
     }
 
     fn features(&self) -> &'static [&'static str] {
-        &["tabs", "transcript", "transmit", "configurations"]
+        &["tabs", "transcript", "transmit", "configurations", "trunk"]
     }
 
     fn open_device(&self, driver: &str, id: &str) -> Result<(), String> {
@@ -183,6 +183,10 @@ impl Host for AppHost {
                 )
             }
         })?
+    }
+
+    fn follow_trunk(&self, on: Option<bool>) -> Result<Value, String> {
+        self.on_ui(move |app| app.follow_trunk(on))?
     }
 
     fn transmit(&self, args: &Value) -> Result<Value, String> {

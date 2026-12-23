@@ -44,6 +44,27 @@ pub struct Settings {
     pub gains_db: Vec<f64>,
     pub has_auto_gain: bool,
     pub tuner: String,
+    /// The input in use, one of `antennas` (empty when the radio names none).
+    pub antenna: String,
+    /// Read-only: the inputs the SoapySDR module reports.
+    pub antennas: Vec<String>,
+}
+
+/// The baseband filter to set: the user's width, or the sample rate (`None`), within what the
+/// radio reports. `None` when it reports no settable filter.
+pub fn filter_width(ranges: &[Range], rate: f64, want: Option<f64>) -> Option<f64> {
+    let lo = ranges.iter().map(|r| r.min).reduce(f64::min)?;
+    let hi = ranges.iter().map(|r| r.max).reduce(f64::max)?;
+    Some(want.unwrap_or(rate).clamp(lo, hi.max(lo)))
+}
+
+/// An antenna the user picked, if the radio has it.
+pub fn check_antenna(antennas: &[String], want: &str) -> Result<()> {
+    if antennas.iter().any(|a| a == want) {
+        Ok(())
+    } else {
+        Err(sdr_core::Error::InvalidArgument(format!("this radio's inputs are {}", antennas.join(", "))))
+    }
 }
 
 pub fn register(reg: &mut Registry) {
@@ -193,6 +214,26 @@ mod tests {
     }
 
     #[test]
+    fn filter_follows_the_rate_or_the_user_within_the_radio() {
+        let r = [Range { min: 0.2e6, max: 8e6, step: 0.0 }, Range { min: 10e6, max: 28e6, step: 0.0 }];
+        assert_eq!(filter_width(&r, 2.4e6, None), Some(2.4e6));
+        assert_eq!(filter_width(&r, 2.4e6, Some(1.5e6)), Some(1.5e6));
+        assert_eq!(filter_width(&r, 2.4e6, Some(50e6)), Some(28e6));
+        assert_eq!(filter_width(&r, 0.1e6, None), Some(0.2e6));
+        assert_eq!(filter_width(&[], 2.4e6, Some(1e6)), None, "no settable filter");
+    }
+
+    #[test]
+    fn antenna_must_be_one_the_radio_has() {
+        let list = vec!["RX".to_string(), "Antenna B".to_string()];
+        assert!(check_antenna(&list, "Antenna B").is_ok());
+        assert!(check_antenna(&list, "TX/RX").unwrap_err().to_string().contains("RX, Antenna B"));
+        // Settings without the new keys (an older saved state) still read.
+        let s: Settings = serde_json::from_value(serde_json::json!({"gain_db": 20.0})).unwrap();
+        assert!(s.antenna.is_empty() && s.antennas.is_empty());
+    }
+
+    #[test]
     fn gain_steps_cover_the_range() {
         assert_eq!(gain_steps(Range { min: 0.0, max: 3.0, step: 0.0 }), vec![0.0, 1.0, 2.0, 3.0]);
         assert_eq!(gain_steps(Range { min: 0.0, max: 1.0, step: 0.5 }), vec![0.0, 0.5, 1.0]);
@@ -231,6 +272,18 @@ mod tests {
         println!("found: {list:?}");
         let mut dev = SoapyPlugin.open(list.first().expect("plug in a SoapySDR radio")).unwrap();
         println!("rates {:?}, settings {}", dev.sample_rates(), dev.settings());
+        // Each reported antenna can be chosen, and a filter width set where the radio has one.
+        let mut s = dev.settings();
+        for a in s["antennas"].as_array().cloned().unwrap_or_default().iter().rev() {
+            s["antenna"] = a.clone();
+            dev.set_settings(s.clone()).unwrap();
+            assert_eq!(dev.settings()["antenna"], *a);
+        }
+        if s.get("bandwidth_hz").is_some() {
+            s["bandwidth_hz"] = 1.5e6.into();
+            dev.set_settings(s).unwrap();
+            println!("filter {}", dev.settings()["bandwidth_hz"]);
+        }
         dev.set_frequency(100e6).unwrap();
         let rate = dev.sample_rate();
         let mut buf = vec![Complex32::default(); (rate / 10.0) as usize];
