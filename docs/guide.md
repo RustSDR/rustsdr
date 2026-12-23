@@ -230,12 +230,16 @@ of keying. See [TRANSMISSION.md](../TRANSMISSION.md).
 
 Build your own receiver from blocks, the way GNU Radio does, and run it on a receiver (🔀 Flowgraph in the rail).
 
-- **Blocks:** pick one in the palette on the left: Receiver IQ (the source); filters (low-pass, FFT
-  low-pass for long filters, RRC, IQ balance, Hilbert and more); AM, FM, PSK and FSK demodulators,
-  AGC (real and complex), squelch, AFSK tones; sync blocks (FLL band-edge, Symbol sync with Gardner
-  or Mueller-Müller, Costas loop for BPSK, QPSK and 8PSK); math; clock recovery, binary and PSK
-  slicers, NRZI, HDLC; Audio out, Text out; and the Scope, Spectrum, Constellation, Eye, Histogram
-  and Bit raster probes.
+- **Blocks:** pick one in the palette on the left: Receiver IQ, a signal or noise source to try a
+  graph without a signal, and File source (a SigMF, WAV or raw recording); filters (low-, high- and
+  band-pass, band-reject, frequency-translating and interpolating FIR, IIR, FFT low-pass, RRC, IQ
+  balance, Hilbert and more); AM, FM, PSK and FSK demodulators, AGC (real and complex), squelch,
+  AFSK tones; sync blocks (FLL band-edge, Symbol sync with Gardner or Mueller-Müller, Costas loop
+  for BPSK, QPSK and 8PSK); math and stream tools (add, multiply, FFT, Goertzel, delay, head, keep 1
+  in N, interleave, selector and more); clock recovery, binary and PSK slicers, NRZI, HDLC, access
+  code, descrambler, differential decode, pack and unpack; Viterbi, Reed-Solomon and CRC check;
+  Audio out, Text out; and the Scope, Spectrum, Constellation, Eye, Histogram, Bit raster and Number
+  probes.
 - **Wiring:** drag from an output dot to an input dot. Dots are coloured by what flows: complex IQ,
   real samples, bits, or frames; only the same kind connects. Click an input dot to disconnect it.
   Drag a block to move it; Delete or 🗑 removes the selected one.

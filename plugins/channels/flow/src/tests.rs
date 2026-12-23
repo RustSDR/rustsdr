@@ -324,3 +324,298 @@ fn sdr_ch_wxsat_like_qpsk(bits: &[bool], rate: f64, baud: f64) -> Vec<Complex32>
     sdr_dsp::Fir::new(taps).process(&mut x);
     x
 }
+
+fn spec(kind: &str, params: Value) -> BlockSpec {
+    BlockSpec { id: "b".into(), kind: kind.into(), params: serde_json::from_value(params).unwrap(), pos: [0.0; 2] }
+}
+
+/// One block of `kind` at `rate`, run on `ins` (one buffer per input) in turn; its outputs per run.
+fn runs(kind: &str, params: Value, rate: f64, ins: &[&[Buf]]) -> Vec<Vec<Buf>> {
+    let (mut b, _) = blocks::make(&spec(kind, params), rate).unwrap();
+    ins.iter()
+        .map(|ins| {
+            let mut outs: Vec<Buf> = (0..kind_of(kind).unwrap().outputs.len()).map(|_| Buf::default()).collect();
+            b.work(&[], &ins.iter().collect::<Vec<_>>(), &mut outs, &mut ChannelOutput::default());
+            outs
+        })
+        .collect()
+}
+
+/// One run of one block; its first output.
+fn one(kind: &str, params: Value, rate: f64, ins: &[Buf]) -> Buf {
+    runs(kind, params, rate, &[ins]).remove(0).remove(0)
+}
+
+fn bits(b: &[u8]) -> Buf {
+    Buf { b: b.to_vec(), ..Buf::default() }
+}
+fn real(r: &[f32]) -> Buf {
+    Buf { r: r.to_vec(), ..Buf::default() }
+}
+fn cplx(c: &[Complex32]) -> Buf {
+    Buf { c: c.to_vec(), ..Buf::default() }
+}
+fn frames(p: &[&[u8]]) -> Buf {
+    Buf { p: p.iter().map(|f| f.to_vec()).collect(), ..Buf::default() }
+}
+fn to_bits(bytes: &[u8]) -> Vec<u8> {
+    bytes.iter().flat_map(|&b| (0..8).rev().map(move |i| b >> i & 1)).collect()
+}
+fn c(re: f32) -> Complex32 {
+    Complex32::new(re, 0.0)
+}
+
+#[test]
+fn access_code_descrambler_differential_and_packing() {
+    // The code with one bit wrong is found; with two it is not.
+    let mut code = to_bits(&[0x1A, 0xCF]);
+    code[3] ^= 1;
+    let stream: Vec<u8> = [&[1, 0, 1, 1, 0][..], &code, &to_bits(&[0xAB, 0xCD]), &[1, 1]].concat();
+    let p = json!({ "code": "0x1ACF", "errors": 1, "length": 2 });
+    assert_eq!(one("access_code", p.clone(), 1.0, &[bits(&stream)]).p, vec![vec![0xAB, 0xCD]]);
+    // The frame may arrive over several blocks.
+    let (a, b) = stream.split_at(20);
+    let r = runs("access_code", p, 1.0, &[&[bits(a)], &[bits(b)]]);
+    assert_eq!(r[1][0].p, vec![vec![0xAB, 0xCD]]);
+    code[5] ^= 1;
+    let stream: Vec<u8> = [&code[..], &to_bits(&[0xAB, 0xCD])].concat();
+    assert!(one("access_code", json!({ "code": "0x1ACF", "errors": 1, "length": 2 }), 1.0, &[bits(&stream)]).p.is_empty());
+    // Bits work as well as hex; a code that is neither is refused.
+    let got = one("access_code", json!({ "code": "0110", "length": 1 }), 1.0, &[bits(&[0, 1, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0])]);
+    assert_eq!(got.p, vec![vec![0xF0]]);
+    assert!(blocks::make(&spec("access_code", json!({ "code": "0xZZ" })), 1.0).is_err());
+
+    // G3RUH: an impulse comes out at 0, 12 and 17 bits.
+    let mut impulse = vec![0u8; 30];
+    impulse[0] = 1;
+    let out = one("descrambler", json!({}), 1.0, &[bits(&impulse)]).b;
+    assert_eq!(out.iter().enumerate().filter(|(_, b)| **b == 1).map(|(i, _)| i).collect::<Vec<_>>(), vec![0, 12, 17]);
+
+    assert_eq!(one("diff_decode", json!({}), 1.0, &[bits(&[1, 1, 0, 0, 1])]).b, vec![1, 0, 1, 0, 1]);
+
+    let b = to_bits(&[0xA5, 0x3C, 0xFF]);
+    assert_eq!(one("pack", json!({ "length": 2 }), 1.0, &[bits(&b)]).p, vec![vec![0xA5, 0x3C]]);
+    assert_eq!(one("pack", json!({ "length": 1, "order": "lsb first" }), 1.0, &[bits(&b[..8])]).p, vec![vec![0xA5]]);
+    assert_eq!(one("unpack", json!({}), 1.0, &[frames(&[&[0xA5, 0x3C]])]).b, b[..16]);
+    assert_eq!(one("unpack", json!({ "order": "lsb first" }), 1.0, &[frames(&[&[0x01]])]).b, vec![1, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+/// The CCSDS K=7 code: 400 bits encoded, 12 coded bits flipped, decoded back over two blocks.
+#[test]
+fn viterbi_corrects_a_known_stream() {
+    let data: Vec<u8> = (0..400u32).map(|i| ((i * 7919) >> 3 & 1) as u8).collect();
+    let mut sr = 0u8;
+    let mut soft: Vec<f32> = data
+        .iter()
+        .flat_map(|&b| {
+            sr = (sr << 1 | b) & 0x7F;
+            [0x4F, 0x6D].map(|g: u8| if (sr & g).count_ones() & 1 == 1 { 1.0 } else { -1.0 })
+        })
+        .collect();
+    for k in (0..12).map(|k| 7 + k * 61) {
+        soft[k] = -soft[k];
+    }
+    let (a, b) = soft.split_at(301);
+    let r = runs("viterbi", json!({}), 9600.0, &[&[real(a)], &[real(b)]]);
+    let got: Vec<u8> = r.iter().flat_map(|o| o[0].b.clone()).collect();
+    assert_eq!(got.len(), 400 - 96);
+    assert_eq!(got, data[..got.len()]);
+    assert_eq!(blocks::make(&spec("viterbi", json!({})), 9600.0).unwrap().1, 4800.0);
+}
+
+#[test]
+fn reed_solomon_and_crc_check() {
+    let data: Vec<u8> = (0..50u8).map(|i| i.wrapping_mul(37)).collect();
+    let cw = [data.clone(), sdr_dsp::rs::rs_parity(&data, 16)].concat();
+    let mut bad = cw.clone();
+    (0..8).for_each(|i| bad[i * 7] ^= 0x5A);
+    assert_eq!(one("reed_solomon", json!({ "parity": 16 }), 1.0, &[frames(&[&bad])]).p, vec![data.clone()]);
+    bad[60] ^= 1;
+    assert!(one("reed_solomon", json!({ "parity": 16 }), 1.0, &[frames(&[&bad])]).p.is_empty());
+
+    // The catalogue check values of "123456789", as each format sends them.
+    let checks: [(&str, &[u8]); 5] = [
+        ("crc16-x25", &[0x6E, 0x90]),
+        ("crc16-ccitt", &[0x29, 0xB1]),
+        ("crc16-xmodem", &[0x31, 0xC3]),
+        ("crc32", &[0x26, 0x39, 0xF4, 0xCB]),
+        ("crc32-mpeg2", &[0x03, 0x76, 0xE6, 0xE7]),
+    ];
+    for (t, crc) in checks {
+        let good = [&b"123456789"[..], crc].concat();
+        let mut wrong = good.clone();
+        wrong[2] ^= 4;
+        let got = one("crc", json!({ "type": t }), 1.0, &[frames(&[&good, &wrong])]).p;
+        assert_eq!(got, vec![b"123456789".to_vec()], "{t}");
+    }
+}
+
+/// The RMS out of a complex filter over a tone of amplitude 1 at `f`, after it settles.
+fn gain(kind: &str, p: Value, rate: f64, f: f64) -> f32 {
+    let tone: Vec<Complex32> = (0..9600).map(|i| Complex32::from_polar(1.0, (std::f64::consts::TAU * f * i as f64 / rate) as f32)).collect();
+    let out = one(kind, p, rate, &[cplx(&tone)]).c;
+    let tail = &out[out.len() / 2..];
+    (tail.iter().map(|s| s.norm_sqr()).sum::<f32>() / tail.len() as f32).sqrt()
+}
+
+#[test]
+fn filters_pass_and_stop_where_set() {
+    let near = |g: f32, want: f32| (g - want).abs() < 0.02;
+    let hp = json!({ "cutoff_hz": 3000, "taps": 255 });
+    assert!(near(gain("high_pass", hp.clone(), 48e3, 0.0), 0.0));
+    assert!(near(gain("high_pass", hp, 48e3, 12_000.0), 1.0));
+    // One-sided: +2 kHz passes, −2 kHz does not.
+    let bp = json!({ "low_hz": 1000, "high_hz": 3000, "taps": 255 });
+    assert!(near(gain("band_pass", bp.clone(), 48e3, 2000.0), 1.0));
+    assert!(near(gain("band_pass", bp.clone(), 48e3, -2000.0), 0.0));
+    assert!(near(gain("band_pass", bp, 48e3, 8000.0), 0.0));
+    let br = json!({ "low_hz": 1000, "high_hz": -1000, "taps": 255 });
+    assert!(near(gain("band_reject", br.clone(), 48e3, 0.0), 0.0));
+    assert!(near(gain("band_reject", br, 48e3, 8000.0), 1.0));
+    // Frequency-translating: 10 kHz is brought to 0 Hz and kept, 15 kHz is filtered off; a quarter of the samples.
+    let x = json!({ "freq_hz": 10_000, "cutoff_hz": 2000, "factor": 4, "taps": 255 });
+    assert!(near(gain("xlating_fir", x.clone(), 48e3, 10_000.0), 1.0));
+    assert!(near(gain("xlating_fir", x.clone(), 48e3, 15_000.0), 0.0));
+    let tone: Vec<Complex32> = (0..4800).map(|i| Complex32::from_polar(1.0, i as f32 * 0.3)).collect();
+    assert_eq!(one("xlating_fir", x, 48e3, &[cplx(&tone)]).c.len(), 1200);
+    // Interpolating: three times the samples, the tone at the same frequency without images.
+    let tone: Vec<Complex32> = (0..4800).map(|i| Complex32::from_polar(1.0, (std::f64::consts::TAU * 2000.0 * i as f64 / 48e3) as f32)).collect();
+    let up = one("interp_fir", json!({ "factor": 3, "taps": 255 }), 48e3, &[cplx(&tone)]).c;
+    assert_eq!(up.len(), 14_400);
+    assert!(up[1000..].iter().all(|s| (s.norm() - 1.0).abs() < 0.02));
+    let turn = (up[5001] * up[5000].conj()).arg();
+    assert!((turn - (std::f64::consts::TAU * 2000.0 / 144e3) as f32).abs() < 1e-3);
+
+    // IIR: the impulse response of b = 0.1, a = 1, −0.9 is 0.1 · 0.9^n.
+    let mut imp = vec![0.0; 20];
+    imp[0] = 1.0;
+    let y = one("iir", json!({}), 1.0, &[real(&imp)]).r;
+    assert!(y.iter().enumerate().all(|(n, v)| (v - 0.1 * 0.9f32.powi(n as i32)).abs() < 1e-6), "{y:?}");
+    let fir = one("iir", json!({ "b": "0.5 0.5", "a": "1" }), 1.0, &[real(&[1.0, 3.0, 5.0])]).r;
+    assert_eq!(fir, vec![0.5, 2.0, 4.0]);
+    for (b, a) in [("0.1", "1, x"), ("0.1", "0, 1"), ("", "1")] {
+        assert!(blocks::make(&spec("iir", json!({ "b": b, "a": a })), 1.0).is_err(), "{b} / {a}");
+    }
+    // Single pole: the step response is 1 − (1 − α)^(n+1).
+    let y = one("single_pole_iir", json!({ "alpha": 0.25 }), 1.0, &[real(&[1.0; 10])]).r;
+    assert!(y.iter().enumerate().all(|(n, v)| (v - (1.0 - 0.75f32.powi(n as i32 + 1))).abs() < 1e-6));
+}
+
+#[test]
+fn stream_tools_give_the_expected_samples() {
+    let cs = |v: &[f32]| v.iter().map(|&x| c(x)).collect::<Vec<_>>();
+    // Two inputs pair one to one; what one has ahead waits for the other.
+    let r = runs("add", json!({}), 1.0, &[&[cplx(&cs(&[1.0, 2.0, 3.0])), cplx(&cs(&[10.0, 20.0]))], &[Buf::default(), cplx(&cs(&[30.0]))]]);
+    assert_eq!((r[0][0].c.clone(), r[1][0].c.clone()), (cs(&[11.0, 22.0]), cs(&[33.0])));
+    let two = [cplx(&[Complex32::new(1.0, 1.0), c(2.0)]), cplx(&[Complex32::new(0.0, 1.0), c(3.0)])];
+    assert_eq!(one("multiply", json!({}), 1.0, &two).c, vec![Complex32::new(-1.0, 1.0), c(6.0)]);
+    assert_eq!(one("selector", json!({ "input": "second" }), 1.0, &two).c, two[1].c);
+    assert_eq!(one("conjugate", json!({}), 1.0, &two[..1]).c[0], Complex32::new(1.0, -1.0));
+    assert_eq!(one("float_to_complex", json!({}), 1.0, &[real(&[1.0, 2.0]), real(&[3.0, 4.0])]).c, vec![Complex32::new(1.0, 3.0), Complex32::new(2.0, 4.0)]);
+    assert_eq!(one("integrate", json!({ "length": 3 }), 1.0, &[cplx(&cs(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]))]).c, cs(&[6.0, 15.0]));
+    assert_eq!(one("threshold", json!({}), 1.0, &[real(&[0.0, 0.8, 0.5, 0.2, 0.9])]).r, vec![0.0, 1.0, 1.0, 0.0, 1.0]);
+
+    // FFT: a tone two bins up lands two bins right of the middle with the whole amplitude.
+    let tone: Vec<Complex32> = (0..8).map(|i| Complex32::from_polar(1.0, std::f32::consts::TAU * 2.0 * i as f32 / 8.0)).collect();
+    let bins = one("fft", json!({ "size": 8, "window": "none" }), 1.0, &[cplx(&[&tone[..], &tone[..3]].concat())]).c;
+    assert_eq!(bins.len(), 8);
+    assert!(bins.iter().enumerate().all(|(k, b)| (b.norm() - if k == 6 { 8.0 } else { 0.0 }).abs() < 1e-4), "{bins:?}");
+    // Goertzel: a sine of amplitude 0.5 at the frequency gives 0.25, one value per N samples.
+    let sine: Vec<f32> = (0..4800).map(|i| 0.5 * (std::f32::consts::TAU * 1000.0 * i as f32 / 48e3).sin()).collect();
+    let p = one("goertzel", json!({ "freq_hz": 1000, "length": 480 }), 48e3, &[real(&sine)]).r;
+    assert_eq!(p.len(), 10);
+    assert!(p.iter().all(|v| (v - 0.25).abs() < 0.005), "{p:?}");
+
+    let r = runs("delay", json!({ "samples": 2 }), 1.0, &[&[cplx(&cs(&[1.0, 2.0, 3.0]))], &[cplx(&cs(&[4.0]))]]);
+    assert_eq!((r[0][0].c.clone(), r[1][0].c.clone()), (cs(&[0.0, 0.0, 1.0]), cs(&[2.0])));
+    let r = runs("skip_head", json!({ "samples": 2 }), 1.0, &[&[cplx(&cs(&[1.0]))], &[cplx(&cs(&[2.0, 3.0]))]]);
+    assert_eq!((r[0][0].c.len(), r[1][0].c.clone()), (0, cs(&[3.0])));
+    let r = runs("head", json!({ "samples": 2 }), 1.0, &[&[cplx(&cs(&[1.0]))], &[cplx(&cs(&[2.0, 3.0]))]]);
+    assert_eq!((r[0][0].c.clone(), r[1][0].c.clone()), (cs(&[1.0]), cs(&[2.0])));
+    let r = runs("keep_1_in_n", json!({ "n": 3 }), 1.0, &[&[cplx(&cs(&[0.0, 1.0, 2.0, 3.0, 4.0]))], &[cplx(&cs(&[5.0, 6.0, 7.0]))]]);
+    assert_eq!((r[0][0].c.clone(), r[1][0].c.clone()), (cs(&[0.0, 3.0]), cs(&[6.0])));
+    assert_eq!(one("interleave", json!({}), 1.0, &[real(&[1.0, 3.0]), real(&[2.0, 4.0])]).r, vec![1.0, 2.0, 3.0, 4.0]);
+    let r = runs("deinterleave", json!({}), 1.0, &[&[real(&[1.0, 2.0, 3.0])], &[real(&[4.0])]]);
+    assert_eq!((r[0][0].r.clone(), r[0][1].r.clone(), r[1][1].r.clone()), (vec![1.0, 3.0], vec![2.0], vec![4.0]));
+    assert_eq!(one("valve", json!({}), 1.0, &[cplx(&cs(&[1.0]))]).c.len(), 1);
+    assert!(one("valve", json!({ "state": "closed" }), 1.0, &[cplx(&cs(&[1.0]))]).c.is_empty());
+    assert_eq!(one("sample_and_hold", json!({}), 1.0, &[real(&[1.0, 2.0, 3.0, 4.0]), bits(&[0, 1, 0, 1])]).r, vec![0.0, 2.0, 2.0, 4.0]);
+    // Peaks at 1 and 5 above 0.5 (0.3 is too low), marked one sample late.
+    let pk = one("peak_detector", json!({}), 1.0, &[real(&[0.0, 1.0, 0.0, 0.3, 0.2, 2.0, 2.0, 1.0])]).b;
+    assert_eq!(pk, vec![0, 0, 1, 0, 0, 0, 1, 0]);
+}
+
+/// Sources make samples at their own rate, paced by the receiver's IQ.
+#[test]
+fn signal_noise_and_file_sources() {
+    let iq = vec![Complex32::default(); 4800];
+    let out = one("signal_source", json!({ "rate_hz": 24_000, "freq_hz": 1000, "amplitude": 0.5 }), 48e3, &[]);
+    let (mut src, rate) = blocks::make(&spec("signal_source", json!({ "rate_hz": 24_000, "freq_hz": 1000, "amplitude": 0.5 })), 48e3).unwrap();
+    assert!(out.c.is_empty(), "no IQ, no samples");
+    assert_eq!(rate, 24_000.0);
+    let mut outs = vec![Buf::default()];
+    src.work(&iq, &[], &mut outs, &mut ChannelOutput::default());
+    let s = &outs[0].c;
+    assert_eq!(s.len(), 2400);
+    assert!(s.iter().all(|v| (v.norm() - 0.5).abs() < 1e-5));
+    assert!(((s[1] * s[0].conj()).arg() - std::f32::consts::TAU / 24.0).abs() < 1e-4);
+    let mut sq = blocks::make(&spec("signal_source", json!({ "wave": "square", "freq_hz": 12_000, "rate_hz": 48_000 })), 48e3).unwrap().0;
+    let mut outs = vec![Buf::default()];
+    sq.work(&iq[..6], &[], &mut outs, &mut ChannelOutput::default());
+    assert_eq!(outs[0].c, [1.0, 1.0, -1.0, -1.0, 1.0, 1.0].map(c));
+
+    for (dist, check) in [("gaussian", 0usize), ("uniform", 1)] {
+        let mut n = blocks::make(&spec("noise_source", json!({ "dist": dist, "amplitude": 0.1, "rate_hz": 48_000 })), 48e3).unwrap().0;
+        let mut outs = vec![Buf::default()];
+        n.work(&vec![Complex32::default(); 48_000], &[], &mut outs, &mut ChannelOutput::default());
+        let x = &outs[0].c;
+        let rms = (x.iter().map(|s| s.norm_sqr()).sum::<f32>() / x.len() as f32).sqrt();
+        // Uniform in ±0.1 on each part: RMS 0.1 · √(2/3).
+        let want = if check == 0 { 0.1 } else { 0.1 * (2.0f32 / 3.0).sqrt() };
+        assert!((rms - want).abs() < 0.003, "{dist}: {rms}");
+        assert!(check == 0 || x.iter().all(|s| s.re.abs() <= 0.1 && s.im.abs() <= 0.1));
+    }
+
+    // A SigMF recording: its own rate from the metadata, read in turn and looped.
+    let dir = std::env::temp_dir().join(format!("rustsdr-flow-sigmf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let samples: Vec<u8> = (0..10).flat_map(|i| [i as f32, -(i as f32)]).flat_map(f32::to_le_bytes).collect();
+    std::fs::write(dir.join("rec.sigmf-data"), samples).unwrap();
+    std::fs::write(dir.join("rec.sigmf-meta"), r#"{"global": {"core:datatype": "cf32_le", "core:sample_rate": 24000}, "captures": [], "annotations": []}"#).unwrap();
+    let path = dir.join("rec.sigmf-meta").to_string_lossy().into_owned();
+    let made = blocks::make(&spec("file_source", json!({ "path": path })), 48e3);
+    let missing = blocks::make(&spec("file_source", json!({ "path": dir.join("none.sigmf-meta").to_string_lossy() })), 48e3);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (mut f, rate) = made.unwrap();
+    assert_eq!(rate, 24_000.0);
+    let mut outs = vec![Buf::default()];
+    f.work(&iq[..30], &[], &mut outs, &mut ChannelOutput::default());
+    let want: Vec<Complex32> = (0..15).map(|i| Complex32::new((i % 10) as f32, -((i % 10) as f32))).collect();
+    assert_eq!(outs[0].c, want);
+    assert!(missing.is_err());
+    assert!(blocks::make(&spec("file_source", json!({})), 48e3).err().unwrap().contains("choose a file"));
+}
+
+/// A two-input block takes both inputs at one rate; the number probe reports the mean.
+#[test]
+fn two_inputs_and_the_number_probe() {
+    let g = graph(json!({
+        "blocks": [
+            { "id": "iq", "kind": "iq_in" },
+            { "id": "sum", "kind": "add" },
+            { "id": "re", "kind": "complex_to", "params": { "part": "real" } },
+            { "id": "n", "kind": "number" },
+        ],
+        "edges": [["iq", 0, "sum", 0], ["iq", 0, "sum", 1], ["sum", 0, "re", 0], ["re", 0, "n", 0]]
+    }));
+    let mut f = Flow::new(g, 48e3).unwrap();
+    let mut out = ChannelOutput::default();
+    f.process(&vec![Complex32::new(0.25, 0.0); 9600], &mut out);
+    let e = out.events.iter().find(|e| e.payload["probe"] == "number").unwrap();
+    assert_eq!(e.payload["points"], json!([0.5]));
+    let bad = graph(json!({
+        "blocks": [{ "id": "iq", "kind": "iq_in" }, { "id": "k", "kind": "keep_1_in_n" }, { "id": "sum", "kind": "add" }],
+        "edges": [["iq", 0, "k", 0], ["iq", 0, "sum", 0], ["k", 0, "sum", 1]]
+    }));
+    assert!(Flow::new(bad, 48e3).err().unwrap().contains("different rates"));
+}

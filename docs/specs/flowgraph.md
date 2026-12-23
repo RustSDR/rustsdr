@@ -8,17 +8,25 @@ receiver's IQ. Receive-only.
   (AFSK tones, zero-crossing clock, NRZI, HDLC, shared with `plugins/channels/aprs`),
   `crates/sdr-dsp/src/{psk,fsk}.rs` (the Meteor PSK and 2-FSK demodulators, shared with `wxsat` and
   `packets`), `crates/sdr-dsp/src/{sync,filter}.rs` (Costas, Symbol sync, FLL band-edge, complex AGC,
-  IQ balance, Hilbert, FFT filter), `crates/sdr-app/src/ui/flow.rs` (the tab).
-- **Done:** build steps 1, 2 and 3 below, with the Scope, Spectrum, Constellation, Eye, Histogram
-  and Bit raster probes.
+  IQ balance, Hilbert, FFT filter), `crates/sdr-dsp/src/{crc,viterbi,rs}.rs` (the codes behind the
+  FEC blocks), `plugins/devices/file` (the reader behind File source), `crates/sdr-app/src/ui/flow.rs`
+  (the tab).
+- **Done:** build steps 1, 2 and 3 below, with the Scope, Spectrum, Constellation, Eye, Histogram,
+  Bit raster and Number probes; most of step 5 and the SigMF part of step 7; the GNU Radio filters,
+  stream tools and sources listed under "GNU Radio parity" below.
 - **Tests:** `sdr-ch-flow` `conformance`, `runs_in_topological_order`, `rejects_bad_graphs`,
   `two_block_chain`, `afsk1200_example_decodes_the_aprs_test_frame`, `nfm_example_plays_audio`,
   `settings_round_trip_and_live_parameters`, `qpsk_example_locks_on_a_synthetic_signal`,
-  `demod_and_filter_blocks_run_in_a_graph`; `sdr-dsp` `packet::tests`, `sync::tests`,
+  `demod_and_filter_blocks_run_in_a_graph`, `access_code_descrambler_differential_and_packing`,
+  `viterbi_corrects_a_known_stream`, `reed_solomon_and_crc_check`, `filters_pass_and_stop_where_set`,
+  `stream_tools_give_the_expected_samples`, `signal_noise_and_file_sources`,
+  `two_inputs_and_the_number_probe`; `sdr-dsp` `crc::tests`, `packet::tests`, `sync::tests`,
   `filter::tests`, `fsk::tests`; `sdr-app --test ui_render`
   `flowgraph_runs_the_nfm_example_on_the_demo`.
-- **Deviations:** the Number probe of the first version became an Eye probe. No v1 block has two
-  inputs, so the engine does not yet line up inputs of different lengths. One Audio out per graph.
+- **Deviations:** the Number probe of the first version became an Eye probe; a Number probe came
+  back later. The engine does not line up inputs: a block with two inputs keeps what one input has
+  ahead until the other catches up, and the build refuses two inputs at different rates. One Audio
+  out per graph. No Null sink: an output may stay unconnected.
 - **`shortcut:` limits in the code:** every flowgraph gets IQ at up to 2.5 MS/s (`max_sample_rate`),
   whatever rate its Receiver IQ asks for.
 
@@ -61,6 +69,7 @@ rustradio's MIT code is a good source to port blocks from where RustSDR has none
 ## Engine
 
 - **Port types:** complex samples, real samples, bytes (one bit per byte) and packets (frames).
+- **Parameters:** numbers, choices, or text (a file path, an access code, IIR taps).
 - **Build:** checks that kinds exist, ids are unique, each edge joins ports of the same type, each
   input is wired exactly once and there is at most one Audio out; rejects loops; sorts the blocks
   topologically (among ready blocks the earlier one in the list first); computes each port's rate
@@ -121,6 +130,42 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
   RRC-shaped QPSK signal 700 Hz off with noise and gives back the sent bits (up to the Costas loop's
   quarter-turn ambiguity).
 
+## Bits and FEC blocks (step 5)
+
+| Group | Block | Wraps |
+|---|---|---|
+| Bits | Access code (hex or bit string, up to N bits wrong, then a frame of N bytes), Descrambler (self-synchronising, any mask; G3RUH by default), Differential decode, Pack bits, Unpack bits | — |
+| FEC | Viterbi (K = 7, rate 1/2, soft bits, any taps; CCSDS by default), Reed-Solomon (GF(256) 0x11D, roots from α^0, up to 255 bytes, drops what it cannot correct), CRC check (CRC-16 X.25, CCITT-FALSE and XMODEM, CRC-32 and CRC-32/MPEG-2; keeps frames that match, without the CRC) | `viterbi::Viterbi`, `rs::rs_decode`, `crc::{crc16, crc16_lsb, crc32, crc32_lsb}` |
+
+- Without stream tags, Access code turns a match straight into a frame of fixed length; Burst to
+  PDU, Wpcr and IL2P wait for tags.
+- Each block has a unit test with known output: the access code with one bit wrong found and with
+  two not, the G3RUH impulse response (bits 0, 12 and 17), Viterbi through 12 flipped coded bits,
+  Reed-Solomon with 8 bad bytes of 16 parity and failing at 9, each CRC on the catalogue check
+  value of "123456789".
+
+## GNU Radio parity: filters, stream tools, sources
+
+| Group | Block | Wraps |
+|---|---|---|
+| Source | Signal source (tone, constant, square, triangle, sawtooth), Noise source (Gaussian, uniform), File source (SigMF, WAV, raw; looped) | `sdr_dev_file::FileDevices` |
+| Filters | High-pass, Band-pass, Band-reject, Frequency-translating FIR, Interpolating FIR, IIR filter (taps as text), Single-pole IIR | `lowpass_taps`, `bandpass_taps`, `Fir`, `Nco` |
+| Math | Add, Multiply, Conjugate, Real to complex, Integrate, Threshold, FFT, Goertzel | `rustfft`, `tone::goertzel` |
+| Stream | Delay, Skip head, Head, Keep 1 in N, Interleave, Deinterleave, Selector, Valve, Sample and hold, Peak detector | — |
+| Probes | Number | — |
+
+- Sources have no input: they make samples at their own rate, as many per IQ block as the
+  receiver's IQ takes in real time, so a graph tried without a signal still runs at the right pace
+  (it is attached to a receiver like any graph). Nothing is transmitted.
+- File source opens the recording through the file device, so it reads what Open recording reads:
+  SigMF (`.sigmf-meta` with its `.sigmf-data`), WAV and raw IQ. Its rate is the recording's. It is
+  desktop only (the browser build has no paths).
+- High-pass and band-reject are all-pass minus the low-pass or band-pass taps; band-pass may be one
+  side only. Complex to magnitude² and argument were already in Complex to real (power, phase).
+- Each block has a unit test with known output: filter gains at chosen frequencies, IIR impulse and
+  step responses, the samples out of each stream tool, the FFT bin of a tone, the Goertzel power of
+  a sine, the sources' level and rate, and a SigMF file read back and looped.
+
 ## Receive-only
 
 - The palette has no modulators and no radio sinks; the engine has no transmit path.
@@ -153,12 +198,12 @@ Each step is usable on its own.
    cyclostationary spectrum sources (suscan), also in the analyser so Identify says "QPSK at 2400 Bd";
    "Inspect in flowgraph" opens PSK/FSK/ASK inspector graphs pre-filled, with a CMA equaliser
    (sigutils) and a symbol recorder.
-5. **Bits and FEC blocks:** access-code correlator, descrambler (G3RUH and LFSR), pack/unpack,
+5. **Bits and FEC blocks** (done but IL2P, Wpcr and Burst to PDU): access-code correlator, descrambler (G3RUH and LFSR), pack/unpack,
    differential decoding, Viterbi, Reed-Solomon, CRC-16/32, IL2P, burst clock recovery (Wpcr) and
    "Burst to PDU": enough to build a packet decoder for an unknown telemetry signal.
 6. **.grc import:** a YAML reader, a GNU Radio id mapping table, an expression evaluator for
    parameters and a report of what was skipped (placeholders block Run).
-7. **Files and time window:** a SigMF reader in `plugins/devices/file`; "Run on marked signal" over
+7. **Files and time window:** a SigMF reader in `plugins/devices/file` (done: File source); "Run on marked signal" over
    IQ marked in the waterfall, as fast as possible.
 8. **Long tail, in value order:** frequency-translating FFT filter and polyphase channelizer,
    channel-impairment blocks for testing decoders, drift and power inspectors, generic OFDM,

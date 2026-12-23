@@ -12,6 +12,8 @@
 //! points}` from the probes (at most 15 a second, at most 1024 points each).
 
 mod blocks;
+mod fec;
+mod stream;
 
 pub use blocks::{AUDIO_RATE, GROUPS, KINDS, Kind, Param, kind_of};
 
@@ -65,6 +67,15 @@ impl BlockSpec {
     /// A number parameter, its default when unset.
     pub fn num(&self, key: &str) -> f64 {
         self.params.get(key).and_then(Value::as_f64).unwrap_or_else(|| self.param(key).map_or(0.0, |p| p.default))
+    }
+
+    /// A text parameter, its default when unset.
+    pub fn text(&self, key: &str) -> String {
+        match self.params.get(key) {
+            Some(Value::String(s)) => s.clone(),
+            Some(v) => v.to_string(),
+            None => self.param(key).and_then(|p| p.text).unwrap_or_default().to_string(),
+        }
     }
 
     /// A choice parameter as its index (an unknown name is the first choice).
@@ -197,6 +208,10 @@ impl Flow {
             let ins: Vec<(usize, usize)> = inputs[i].iter().map(|&(f, p)| (pos[f], p)).collect();
             // Sources read the channel's IQ; the others the rate of what feeds them.
             let in_rate = ins.first().map_or(input_rate, |&(n, _)| nodes[n].out_rate);
+            // A block with two inputs pairs their samples one to one, so both must run at one rate.
+            if ins.iter().any(|&(n, _)| nodes[n].out_rate != in_rate) {
+                return Err(format!("{}: its inputs run at different rates", spec.id));
+            }
             let (block, out_rate) = blocks::make(spec, in_rate)?;
             let outs = kind_of(&spec.kind).map_or(0, |k| k.outputs.len());
             nodes.push(Node { block, inputs: ins, outs: (0..outs).map(|_| Buf::default()).collect(), in_rate, out_rate });

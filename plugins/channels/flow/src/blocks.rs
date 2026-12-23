@@ -9,7 +9,7 @@ use sdr_dsp::fsk::Fsk;
 use sdr_dsp::packet::{HdlcDeframer, Nrzi, ToneDiscriminator, ZeroCrossingClock};
 use sdr_dsp::psk::Psk;
 use sdr_dsp::sync::{Costas, FllBandEdge, SymbolSync, Ted};
-use sdr_dsp::{Decimator, Fir, Nco, Resampler, Spectrum, lowpass_taps, rrc_taps};
+use sdr_dsp::{Decimator, Fir, Nco, Resampler, Spectrum, bandpass_taps, lowpass_taps, rrc_taps};
 use sdr_plugin_api::ChannelOutput;
 use serde_json::json;
 use std::collections::VecDeque;
@@ -22,13 +22,15 @@ pub const AUDIO_RATE: f64 = 48_000.0;
 const PROBE_HZ: f64 = 15.0;
 const PROBE_POINTS: usize = 1024;
 
-/// A number parameter, or a choice when `choices` is not empty (then `default` is the index).
+/// A number parameter, a choice when `choices` is not empty (then `default` is the index), or text
+/// when `text` is set (to its default).
 pub struct Param {
     pub key: &'static str,
     pub label: &'static str,
     pub default: f64,
     pub range: (f64, f64),
     pub choices: &'static [&'static str],
+    pub text: Option<&'static str>,
 }
 
 pub struct Kind {
@@ -42,11 +44,15 @@ pub struct Kind {
 }
 
 const fn num(key: &'static str, label: &'static str, default: f64, lo: f64, hi: f64) -> Param {
-    Param { key, label, default, range: (lo, hi), choices: &[] }
+    Param { key, label, default, range: (lo, hi), choices: &[], text: None }
 }
 
 const fn pick(key: &'static str, label: &'static str, choices: &'static [&'static str]) -> Param {
-    Param { key, label, default: 0.0, range: (0.0, 0.0), choices }
+    Param { key, label, default: 0.0, range: (0.0, 0.0), choices, text: None }
+}
+
+const fn text(key: &'static str, label: &'static str, default: &'static str) -> Param {
+    Param { key, label, default: 0.0, range: (0.0, 0.0), choices: &[], text: Some(default) }
 }
 
 const fn kind(
@@ -62,15 +68,25 @@ const fn kind(
 }
 
 /// Palette groups in display order.
-pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Sync", "Math", "Bits", "Output", "Probes"];
+pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Sync", "Math", "Stream", "Bits", "FEC", "Output", "Probes"];
 
 /// Constellation sizes of Costas and PSK slicer, in the order of their choices.
 const ORDERS: [u32; 3] = [2, 4, 8];
 
 pub const KINDS: &[Kind] = &[
     kind("iq_in", "Receiver IQ", "Source", "The receiver's IQ, centred on it, decimated to about this rate.", &[], &[Complex], &[num("rate_hz", "Rate (Hz)", 48_000.0, 1_000.0, 2_500_000.0)]),
+    kind("signal_source", "Signal source", "Source", "A test signal at this rate, paced by the receiver's IQ: a tone, a constant, square, triangle or sawtooth. Nothing is transmitted.", &[], &[Complex], &[num("rate_hz", "Rate (Hz)", 48_000.0, 100.0, 2_500_000.0), pick("wave", "Waveform", &["tone", "constant", "square", "triangle", "sawtooth"]), num("freq_hz", "Frequency (Hz)", 1_000.0, -1_250_000.0, 1_250_000.0), num("amplitude", "Amplitude", 1.0, 0.0, 10.0)]),
+    kind("noise_source", "Noise source", "Source", "Gaussian (this RMS) or uniform (± this) complex noise at this rate, paced by the receiver's IQ. Nothing is transmitted.", &[], &[Complex], &[num("rate_hz", "Rate (Hz)", 48_000.0, 100.0, 2_500_000.0), pick("dist", "Distribution", &["gaussian", "uniform"]), num("amplitude", "Amplitude", 0.1, 0.0, 10.0)]),
+    kind("file_source", "File source", "Source", "IQ from a recording, looped at its own rate and paced by the receiver's IQ: SigMF (.sigmf-meta), WAV, or raw (.cu8, .cs16, .cf32 …; add ?rate=… when the name does not say it).", &[], &[Complex], &[text("path", "File", "")]),
     kind("shift", "Frequency shift", "Filters", "Moves a signal at this offset down to the centre.", &[Complex], &[Complex], &[num("freq_hz", "Offset (Hz)", 0.0, -1_250_000.0, 1_250_000.0)]),
     kind("low_pass", "Low-pass", "Filters", "Keeps ± the cutoff around the centre.", &[Complex], &[Complex], &[num("cutoff_hz", "Cutoff (Hz)", 5_000.0, 10.0, 1_250_000.0), num("taps", "Taps", 65.0, 9.0, 1023.0)]),
+    kind("high_pass", "High-pass", "Filters", "Removes ± the cutoff around the centre and keeps the rest.", &[Complex], &[Complex], &[num("cutoff_hz", "Cutoff (Hz)", 1_000.0, 10.0, 1_250_000.0), num("taps", "Taps", 65.0, 9.0, 1023.0)]),
+    kind("band_pass", "Band-pass", "Filters", "Keeps low to high; both may be on one side (as for SSB).", &[Complex], &[Complex], &[num("low_hz", "Low (Hz)", 300.0, -1_250_000.0, 1_250_000.0), num("high_hz", "High (Hz)", 3_000.0, -1_250_000.0, 1_250_000.0), num("taps", "Taps", 65.0, 9.0, 1023.0)]),
+    kind("band_reject", "Band-reject", "Filters", "Removes low to high and keeps the rest.", &[Complex], &[Complex], &[num("low_hz", "Low (Hz)", -1_000.0, -1_250_000.0, 1_250_000.0), num("high_hz", "High (Hz)", 1_000.0, -1_250_000.0, 1_250_000.0), num("taps", "Taps", 65.0, 9.0, 1023.0)]),
+    kind("xlating_fir", "Frequency-translating FIR", "Filters", "Shift, low-pass and keep one sample in N in one block: picks a narrow channel out of a wide one.", &[Complex], &[Complex], &[num("freq_hz", "Offset (Hz)", 0.0, -1_250_000.0, 1_250_000.0), num("cutoff_hz", "Cutoff (Hz)", 5_000.0, 10.0, 1_250_000.0), num("factor", "Decimation", 1.0, 1.0, 1_000.0), num("taps", "Taps", 65.0, 9.0, 1023.0)]),
+    kind("interp_fir", "Interpolating FIR", "Filters", "Raises the rate N times: zeros in between, then a low-pass at the old band edge.", &[Complex], &[Complex], &[num("factor", "Factor", 2.0, 1.0, 64.0), num("taps", "Taps", 65.0, 9.0, 1023.0)]),
+    kind("iir", "IIR filter", "Filters", "y = (Σ b·x − Σ a·y) / a0 with your taps, oldest last, commas between them.", &[Real], &[Real], &[text("b", "Feed-forward b", "0.1"), text("a", "Feedback a", "1, -0.9")]),
+    kind("single_pole_iir", "Single-pole IIR", "Filters", "y += α (x − y): a smooth low-pass; α = 1 passes everything.", &[Real], &[Real], &[num("alpha", "α", 0.1, 0.0001, 1.0)]),
     kind("decimate", "Decimate", "Filters", "Low-pass, then keeps one sample in N.", &[Complex], &[Complex], &[num("factor", "Factor", 2.0, 1.0, 100.0)]),
     kind("resample", "Resample", "Filters", "Changes the rate of a real signal.", &[Real], &[Real], &[num("rate_hz", "Rate (Hz)", 48_000.0, 100.0, 1_000_000.0)]),
     kind("fft_low_pass", "FFT low-pass", "Filters", "Low-pass by fast convolution (overlap-save), for long filters.", &[Complex], &[Complex], &[num("cutoff_hz", "Cutoff (Hz)", 5_000.0, 10.0, 1_250_000.0), num("taps", "Taps", 1023.0, 9.0, 16_383.0)]),
@@ -93,11 +109,37 @@ pub const KINDS: &[Kind] = &[
     kind("complex_to", "Complex to real", "Math", "One part of each complex sample.", &[Complex], &[Real], &[pick("part", "Part", &["magnitude", "phase", "real", "imaginary", "power"])]),
     kind("math", "Math", "Math", "Each sample times, plus, or the absolute value.", &[Real], &[Real], &[pick("op", "Operation", &["multiply", "add", "absolute"]), num("value", "Value", 1.0, -1e6, 1e6)]),
     kind("moving_average", "Moving average", "Math", "Mean of the last N samples.", &[Real], &[Real], &[num("length", "Length", 8.0, 1.0, 4_096.0)]),
+    kind("add", "Add", "Math", "The two inputs added sample by sample.", &[Complex, Complex], &[Complex], &[]),
+    kind("multiply", "Multiply", "Math", "The two inputs multiplied sample by sample (a mixer).", &[Complex, Complex], &[Complex], &[]),
+    kind("conjugate", "Conjugate", "Math", "Flips the sign of Q: the spectrum mirrored.", &[Complex], &[Complex], &[]),
+    kind("float_to_complex", "Real to complex", "Math", "The first input as I, the second as Q.", &[Real, Real], &[Complex], &[]),
+    kind("integrate", "Integrate", "Math", "The sum of each N samples; one out per N in.", &[Complex], &[Complex], &[num("length", "N", 8.0, 1.0, 65_536.0)]),
+    kind("threshold", "Threshold", "Math", "1 once the signal rises above high, 0 once it falls below low.", &[Real], &[Real], &[num("low", "Low", 0.25, -1e6, 1e6), num("high", "High", 0.75, -1e6, 1e6)]),
+    kind("fft", "FFT", "Math", "Each N samples become their N-point spectrum, 0 Hz in the middle.", &[Complex], &[Complex], &[num("size", "Size", 1_024.0, 2.0, 65_536.0), pick("window", "Window", &["hann", "none"])]),
+    kind("goertzel", "Goertzel", "Math", "The power at one frequency over each N samples (a sine of amplitude A gives A²).", &[Real], &[Real], &[num("freq_hz", "Frequency (Hz)", 1_000.0, 0.0, 1_250_000.0), num("length", "N", 480.0, 2.0, 1_000_000.0)]),
+    kind("delay", "Delay", "Stream", "The signal N samples later.", &[Complex], &[Complex], &[num("samples", "Samples", 1.0, 0.0, 1_000_000.0)]),
+    kind("skip_head", "Skip head", "Stream", "Drops the first N samples, passes the rest.", &[Complex], &[Complex], &[num("samples", "Samples", 1_000.0, 0.0, 1e12)]),
+    kind("head", "Head", "Stream", "Passes the first N samples, then nothing.", &[Complex], &[Complex], &[num("samples", "Samples", 48_000.0, 0.0, 1e12)]),
+    kind("keep_1_in_n", "Keep 1 in N", "Stream", "Keeps one sample in N, with no filter.", &[Complex], &[Complex], &[num("n", "N", 2.0, 1.0, 100_000.0)]),
+    kind("interleave", "Interleave", "Stream", "One sample from each input in turn.", &[Real, Real], &[Real], &[]),
+    kind("deinterleave", "Deinterleave", "Stream", "Samples to the two outputs in turn (soft bits I, Q, I, Q … to I and Q).", &[Real], &[Real, Real], &[]),
+    kind("selector", "Selector", "Stream", "Passes one of the two inputs.", &[Complex, Complex], &[Complex], &[pick("input", "Input", &["first", "second"])]),
+    kind("valve", "Valve", "Stream", "Passes the signal, or nothing.", &[Complex], &[Complex], &[pick("state", "State", &["open", "closed"])]),
+    kind("sample_and_hold", "Sample and hold", "Stream", "Takes the first input where the second (bits) is 1 and holds it in between.", &[Real, Bytes], &[Real], &[]),
+    kind("peak_detector", "Peak detector", "Stream", "1 at each peak above the threshold, 0 elsewhere; one sample late.", &[Real], &[Bytes], &[num("threshold", "Threshold", 0.5, -1e6, 1e6)]),
     kind("clock_recovery", "Clock recovery", "Bits", "One sample per symbol, timed from the zero crossings.", &[Real], &[Real], &[num("baud", "Baud", 1_200.0, 1.0, 100_000.0)]),
     kind("slicer", "Binary slicer", "Bits", "1 above zero, 0 below.", &[Real], &[Bytes], &[]),
     kind("psk_slicer", "PSK slicer", "Bits", "Each symbol to its bits: BPSK 1, QPSK 2 (I then Q, 1 above zero), 8PSK 3 (Gray).", &[Complex], &[Bytes], &[pick("order", "Type", &["bpsk", "qpsk", "8psk"])]),
     kind("nrzi", "NRZI decode", "Bits", "No change = 1, a change = 0.", &[Bytes], &[Bytes], &[]),
     kind("hdlc", "HDLC deframe", "Bits", "Flags, bit unstuffing and the CRC-16 check; frames out.", &[Bytes], &[Packets], &[]),
+    kind("access_code", "Access code", "Bits", "Finds a sync word in the bits (up to N wrong) and gives the bytes after it as a frame. The code is hex (0x1ACFFC1D) or bits (0110…).", &[Bytes], &[Packets], &[text("code", "Code", "0x1ACFFC1D"), num("errors", "Bits wrong", 0.0, 0.0, 16.0), num("length", "Frame bytes", 64.0, 1.0, 65_536.0)]),
+    kind("descrambler", "Descrambler", "Bits", "Self-synchronising descrambler: each bit xor the earlier bits whose places are set in the mask (G3RUH x^17 + x^12 + 1 is 135168).", &[Bytes], &[Bytes], &[num("mask", "Mask", 135_168.0, 1.0, 9.007_199_254_740_991e15)]),
+    kind("diff_decode", "Differential decode", "Bits", "A change = 1, no change = 0.", &[Bytes], &[Bytes], &[]),
+    kind("pack", "Pack bits", "Bits", "Bits into bytes, N bytes a frame.", &[Bytes], &[Packets], &[num("length", "Frame bytes", 1.0, 1.0, 65_536.0), pick("order", "Bit order", &["msb first", "lsb first"])]),
+    kind("unpack", "Unpack bits", "Bits", "Frames into bits.", &[Packets], &[Bytes], &[pick("order", "Bit order", &["msb first", "lsb first"])]),
+    kind("viterbi", "Viterbi", "FEC", "Rate 1/2, K = 7 convolutional decoder on soft bits (> 0 is 1), in pairs. Taps with the newest bit lowest; CCSDS (171, 133 octal) is 79 and 109.", &[Real], &[Bytes], &[num("g1", "Taps 1", 79.0, 1.0, 127.0), num("g2", "Taps 2", 109.0, 1.0, 127.0)]),
+    kind("reed_solomon", "Reed-Solomon", "FEC", "Corrects each frame (a codeword of up to 255 bytes, parity last; GF(256) 0x11D, roots from α^0) and drops it when it cannot.", &[Packets], &[Packets], &[num("parity", "Parity bytes", 16.0, 2.0, 64.0)]),
+    kind("crc", "CRC check", "FEC", "Keeps frames whose last bytes are their CRC, without it; drops the rest.", &[Packets], &[Packets], &[pick("type", "CRC", &["crc16-x25", "crc16-ccitt", "crc16-xmodem", "crc32", "crc32-mpeg2"])]),
     kind("audio_out", "Audio out", "Output", "Plays the signal (one per graph).", &[Real], &[], &[num("volume", "Volume", 1.0, 0.0, 4.0)]),
     kind("text_out", "Text out", "Output", "Lists each frame: AX.25 as text, hex or plain text.", &[Packets], &[], &[pick("format", "Format", &["ax25", "hex", "text"])]),
     kind("scope", "Scope", "Probes", "The signal against time.", &[Real], &[], &[]),
@@ -106,6 +148,7 @@ pub const KINDS: &[Kind] = &[
     kind("eye", "Eye", "Probes", "Two-symbol traces on top of each other.", &[Real], &[], &[num("baud", "Baud", 1_200.0, 1.0, 100_000.0)]),
     kind("histogram", "Histogram", "Probes", "How often each value occurs: two peaks for clean binary symbols.", &[Real], &[], &[]),
     kind("bit_raster", "Bit raster", "Probes", "Bits as a picture, a set number per row: repeating frames show as stripes.", &[Bytes], &[], &[num("width", "Bits per row", 64.0, 8.0, 512.0)]),
+    kind("number", "Number", "Probes", "The mean of the latest samples as a number.", &[Real], &[], &[]),
 ];
 
 pub fn kind_of(id: &str) -> Option<&'static Kind> {
@@ -130,6 +173,15 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
         "low_pass" => {
             let taps = (n("taps") as usize).clamp(9, 1023) | 1;
             (Box::new(LowPass(Fir::lowpass(taps, (n("cutoff_hz") / rate).min(0.5)))), rate)
+        }
+        "high_pass" => {
+            let t = lowpass_taps(odd(n("taps")), (n("cutoff_hz") / rate).min(0.5)).into_iter().map(|t| Complex32::new(t, 0.0)).collect();
+            (Box::new(LowPass(Fir::new(invert(t)))), rate)
+        }
+        "band_pass" | "band_reject" => {
+            let (a, b) = (n("low_hz") / rate, n("high_hz") / rate);
+            let t = bandpass_taps(odd(n("taps")), a.min(b).max(-0.5), a.max(b).min(0.5));
+            (Box::new(LowPass(Fir::new(if spec.kind == "band_pass" { t } else { invert(t) }))), rate)
         }
         "decimate" => {
             let f = (n("factor") as usize).max(1);
@@ -204,7 +256,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
         "hdlc" => (Box::new(Hdlc(HdlcDeframer::default())), rate),
         "audio_out" => (Box::new(AudioOut(Resampler::new(rate, AUDIO_RATE), n("volume") as f32, Vec::new())), rate),
         "text_out" => (Box::new(TextOut { id, format: spec.choice("format") }), rate),
-        "scope" | "eye" | "constellation" | "spectrum" | "histogram" | "bit_raster" => {
+        "scope" | "eye" | "constellation" | "spectrum" | "histogram" | "bit_raster" | "number" => {
             let probe = Probe {
                 id,
                 kind: kind_of(&spec.kind).map_or("", |k| k.id),
@@ -221,9 +273,22 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
             };
             (Box::new(probe), rate)
         }
-        other => return Err(format!("{}: unknown block kind \"{other}\"", spec.id)),
+        _ => return crate::stream::make(spec, rate),
     };
     Ok(b)
+}
+
+/// A tap count from a parameter: odd, so the filter has a centre tap.
+fn odd(taps: f64) -> usize {
+    (taps as usize).clamp(9, 1023) | 1
+}
+
+/// The taps of all-pass minus this filter: low-pass becomes high-pass, band-pass band-reject.
+fn invert(mut taps: Vec<Complex32>) -> Vec<Complex32> {
+    taps.iter_mut().for_each(|t| *t = -*t);
+    let mid = taps.len() / 2;
+    taps[mid] += 1.0;
+    taps
 }
 
 struct IqIn(Decimator);
@@ -567,6 +632,7 @@ impl Block for Probe {
             },
             "constellation" => json!(self.iq.iter().map(|s| [round(s.re), round(s.im)]).collect::<Vec<_>>()),
             "histogram" => json!(histogram(self.real.make_contiguous(), peak)),
+            "number" => json!([round(self.real.iter().sum::<f32>() / self.real.len().max(1) as f32)]),
             "bit_raster" => {
                 let skip = self.bits.len() % self.width;
                 json!(self.bits.iter().skip(skip).copied().collect::<Vec<_>>())

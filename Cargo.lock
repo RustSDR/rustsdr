@@ -5379,8 +5379,10 @@ name = "sdr-ch-flow"
 version = "0.1.0"
 dependencies = [
  "num-complex",
+ "rustfft",
  "sdr-ch-aprs",
  "sdr-core",
+ "sdr-dev-file",
  "sdr-dsp",
  "sdr-plugin-api",
  "serde",

@@ -322,7 +322,12 @@ impl App {
                     egui::Grid::new("flow_param_grid").num_columns(2).show(ui, |ui| {
                         for p in k.params {
                             ui.label(p.label);
-                            if p.choices.is_empty() {
+                            if p.text.is_some() {
+                                let mut t = b.text(p.key);
+                                if ui.text_edit_singleline(&mut t).changed() {
+                                    b.params.insert(p.key.into(), t.into());
+                                }
+                            } else if p.choices.is_empty() {
                                 let mut v = b.num(p.key);
                                 let speed = ((p.range.1 - p.range.0) / 2000.0).max(0.01);
                                 if ui.add(egui::DragValue::new(&mut v).range(p.range.0..=p.range.1).speed(speed)).changed() {
@@ -367,7 +372,8 @@ impl App {
 }
 
 /// A probe's last update drawn into `r`: scope and spectrum as lines, constellation as dots, eye
-/// as two-symbol traces on top of each other, histogram as bars, bit raster as rows of lit cells.
+/// as two-symbol traces on top of each other, histogram as bars, bit raster as rows of lit cells,
+/// number as text.
 fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
     p.rect_filled(r, 2.0, theme::BG);
     let Some(v) = v else {
@@ -414,6 +420,10 @@ fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
                     p.rect_filled(Rect::from_min_size(at, cell), 0.0, theme::GOOD);
                 }
             }
+        }
+        Some("number") => {
+            let text = nums.first().map_or_else(String::new, |v| format!("{v}"));
+            p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::monospace(22.0), theme::GOOD);
         }
         Some("eye") => {
             let sps = v["sps"].as_f64().unwrap_or(1.0).max(1.0);
