@@ -94,6 +94,8 @@ pub(crate) struct MapView {
     selected: Option<String>,
     /// Shade where aircraft positions came from.
     heat: bool,
+    /// Lay the weather picture being received on the satellite view.
+    wx: bool,
 }
 
 impl MapView {
@@ -118,6 +120,7 @@ impl MapView {
             selected: None,
             follow: None,
             heat: false,
+            wx: true,
         }
     }
 }
@@ -309,6 +312,7 @@ impl App {
         // The track and a day of passes: only the Map's satellite view shows them.
         if sat {
             self.update_space();
+            self.rig.dec.refresh_wx(ui.ctx());
         }
         let overlay = if sat { self.sat_overlay() } else { None };
         // APRS stations (red), mesh nodes (green), ships (blue), WSPR beacons (amber), Iridium satellites
@@ -350,6 +354,9 @@ impl App {
         // A decoder row's "View on map".
         let goto = if sat { None } else { self.rig.dec.map_goto.take() };
         let mut new_loc = None;
+        // The weather picture, laid along the selected satellite's track.
+        let wx = sat.then(|| self.rig.dec.wx_scan().zip(self.space.sat.as_ref())).flatten();
+        let wx_tex = &self.rig.dec.wx_tex;
         let map = if sat { self.sat_map.as_mut() } else { self.map.as_mut() };
         let Some(map) = map else { return };
         // Open on your location; the first aircraft or drone heard moves it there once.
@@ -425,6 +432,11 @@ impl App {
         egui::Panel::left(if sat { "satellite_panel" } else { "aircraft_list" }).resizable(true).default_size(330.0).min_size(220.0).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if sat {
+                    if wx.is_some() {
+                        ui.checkbox(&mut map.wx, "Weather picture on the map").on_hover_text(
+                            "The picture being decoded, laid along the track of the satellite selected below, each line where the satellite was when it came. Pick the satellite that sent it.",
+                        );
+                    }
                     space_action = crate::ui::space::space_panel(&self.space, self.prefs.location, ui, tuned_hz, &self.prefs.sat_alarms);
                     return;
                 }
@@ -676,6 +688,19 @@ impl App {
                                 }
                             }
                         };
+                        if map.wx
+                            && let Some(((cols, half, times), s)) = wx
+                        {
+                            // shortcut: a row's time is when it reached the app, so a recording played back lands under the satellite's position now.
+                            let line = |y: f32, xs: &[f32]| {
+                                let t = times[(y.max(0.0) as usize).min(times.len() - 1)];
+                                let across: Vec<f64> = xs.iter().map(|&x| f64::from(2.0 * (x - cols.0) / (cols.1 - cols.0) - 1.0)).collect();
+                                s.scan_line(t, &across, half)
+                            };
+                            for m in wx_tex.warp(cols, line, pt) {
+                                painter.add(m);
+                            }
+                        }
                         if let Some(iss) = &overlay {
                             let mut ring = iss.footprint.clone();
                             ring.push(ring[0]);

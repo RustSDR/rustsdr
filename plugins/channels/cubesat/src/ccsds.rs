@@ -10,19 +10,12 @@
 //! searched for in the soft symbols.
 
 use crate::{Step, SyncFrames, conv_encode};
-use sdr_ch_wxsat::fec::{ASM, Rs, pn_sequence};
+use sdr_ch_wxsat::fec::{ASM, Rs, from_dual_table, pn_sequence, to_dual};
 
 /// (data bytes, RS interleave depth) of every CCSDS satellite in gr-satellites' satellite files.
 const SIZES: [(usize, usize); 5] = [(114, 1), (128, 1), (223, 1), (892, 4), (1115, 5)];
 /// The longest coded frame, in bytes.
 const MAX_LEN: usize = 1115 + 5 * 32;
-
-/// Conventional → dual basis matrix rows (libfec `gen_ccsds_tal.c`).
-const TAL: [u8; 8] = [0x8d, 0xef, 0xec, 0x86, 0xfa, 0x99, 0xaf, 0x7b];
-
-fn to_dual(x: u8) -> u8 {
-    (0..8).filter(|k| x >> k & 1 == 1).fold(0, |a, k| a ^ TAL[7 - k])
-}
 
 /// Randomiser, Reed-Solomon and de-interleaving after the sync word.
 pub struct Back {
@@ -32,11 +25,7 @@ pub struct Back {
 
 impl Default for Back {
     fn default() -> Self {
-        let mut from_dual = [0; 256];
-        for x in 0..=255 {
-            from_dual[to_dual(x) as usize] = x;
-        }
-        Self { rs: Rs::default(), from_dual }
+        Self { rs: Rs::default(), from_dual: from_dual_table() }
     }
 }
 

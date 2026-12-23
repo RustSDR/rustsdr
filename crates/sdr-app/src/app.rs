@@ -1394,6 +1394,7 @@ impl App {
                         | "dvbt_status"
                         | "dvbt_services"
                         | "wxsat_line"
+                        | "wxsat_file"
                         | "wxsat_status"
                         | "cell"
                         | "calibration"

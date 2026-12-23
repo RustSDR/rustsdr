@@ -5,12 +5,18 @@
 //! → (NRZ-M decode) → derandomise → RS(255,223) ×4 interleave → VCDU → M_PDU → CCSDS source packets →
 //! MSU-MR image segments (APID 64–69) → 8-row strips 1568 px wide.
 //!
+//! The same chain serves the other CCSDS weather links, which differ only in the front end, the
+//! Reed-Solomon basis, the VCDU insert zone and what the packets carry ([`Kind`]): MetOp AHRPT
+//! (QPSK at 2.33 Msym/s, AVHRR lines in VCID 9, APID 103/104) and GOES HRIT (BPSK at 927 ksym/s,
+//! NRZ-M, xRIT files). Their parameters follow SatDump (GPL-3.0, `resources/pipelines/MetOp.json`,
+//! `GOES.json`, `metop/module_metop_instruments.cpp`, `instruments/avhrr/avhrr_reader.cpp`).
+//!
 //! The 80k deinterleaver is ported from meteor_decode `deinterleave/deinterleave.c` (MIT,
 //! © dbdexter-dev).
 
 use sdr_dsp::psk::Psk;
 use crate::fec::{self, Rs};
-use crate::jpeg;
+use crate::{avhrr, jpeg, xrit};
 use num_complex::Complex32;
 use sdr_dsp::Decimator;
 
@@ -29,8 +35,25 @@ const MARGIN: usize = 48;
 /// Soft bits one frame's decode needs from its marker's template position.
 const FRAME_SOFT: usize = TEMPLATE + 2 * (FRAME_BYTES * 8 + MARGIN);
 /// VCDU data zone after the 6-byte VCDU header, 2-byte insert zone and 2-byte M_PDU header,
-/// up to the 128 RS check bytes.
+/// up to the 128 RS check bytes (GOES has no insert zone: two bytes earlier).
 const ZONE: std::ops::Range<usize> = 10..FRAME_BYTES - 128;
+
+/// Which satellite link: what the packets carry and how the frames are coded.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    /// Meteor-M LRPT: conventional-basis RS, MSU-MR imagery.
+    Meteor,
+    /// MetOp AHRPT: dual-basis RS, AVHRR/3 lines.
+    Metop,
+    /// GOES HRIT: BPSK, dual-basis RS, no insert zone, xRIT files.
+    Goes,
+}
+
+/// MetOp AVHRR/3 source packets: APID 103 (channel 3A) or 104 (3B) in VCID 9, at least this many
+/// bytes after the primary header; 12944 bytes of 10-bit words start 14 bytes in, the earth view
+/// 55 words further.
+const METOP_AVHRR_VCID: u8 = 9;
+const METOP_AVHRR_BYTES: usize = 12_960;
 pub const WIDTH: usize = 196 * 8;
 const STRIP: usize = 8 * 8 * jpeg::BLOCKS;
 
@@ -82,16 +105,41 @@ pub struct Lrpt {
     jpeg: jpeg::Decoder,
     channels: Vec<(u16, Channel)>,
     pub stats: Stats,
+    kind: Kind,
+    /// BPSK (GOES): one soft symbol per demodulated symbol, kept from the I arm.
+    bpsk: bool,
+    /// Dual → conventional basis, for the links that send RS codewords in the dual basis.
+    from_dual: Option<[u8; 256]>,
+    avhrr_line: u32,
+    xrit: xrit::Demux,
+    /// Finished xRIT files (GOES), for the caller to take.
+    pub files: Vec<xrit::File>,
 }
 
 impl Lrpt {
     /// `interleaved`: the 80k mode with sync markers and a convolutional interleaver.
     pub fn new(input_rate: f64, symbol_rate: f64, oqpsk: bool, interleaved: bool) -> Self {
+        Self::with_kind(Kind::Meteor, input_rate, symbol_rate, oqpsk, interleaved)
+    }
+
+    /// MetOp AHRPT: QPSK at 2.3333 Msym/s.
+    pub fn metop(input_rate: f64) -> Self {
+        Self::with_kind(Kind::Metop, input_rate, 2_333_333.0, false, false)
+    }
+
+    /// GOES HRIT: BPSK at 927 ksym/s.
+    pub fn goes(input_rate: f64) -> Self {
+        Self::with_kind(Kind::Goes, input_rate, 927_000.0, false, false)
+    }
+
+    fn with_kind(kind: Kind, input_rate: f64, symbol_rate: f64, oqpsk: bool, interleaved: bool) -> Self {
         // Keep at least ~3 samples per symbol.
         let factor = ((input_rate / (3.0 * symbol_rate)).floor() as usize).max(1);
+        let rate = input_rate / factor as f64;
+        let bpsk = kind == Kind::Goes;
         Self {
             dec: Decimator::new(factor),
-            psk: Psk::new(input_rate / factor as f64, symbol_rate, oqpsk),
+            psk: if bpsk { Psk::bpsk(rate, symbol_rate) } else { Psk::new(rate, symbol_rate, oqpsk) },
             oqpsk,
             iq: Vec::new(),
             soft: Vec::new(),
@@ -108,7 +156,19 @@ impl Lrpt {
             jpeg: jpeg::Decoder::default(),
             channels: Vec::new(),
             stats: Stats::default(),
+            kind,
+            bpsk,
+            from_dual: (kind != Kind::Meteor).then(fec::from_dual_table),
+            avhrr_line: 0,
+            xrit: xrit::Demux::default(),
+            files: Vec::new(),
         }
+    }
+
+    /// Soft-bit steps between candidate marker positions: one when a symbol carries one soft bit
+    /// (BPSK) or the I/Q pairing is unknown (OQPSK).
+    fn step(&self) -> usize {
+        if self.oqpsk || self.bpsk { 1 } else { 2 }
     }
 
     pub fn snr_db(&self) -> f32 {
@@ -122,6 +182,14 @@ impl Lrpt {
             Some(d) => {
                 self.psk.process(&self.iq, &mut d.raw);
                 d.process(&mut self.soft);
+            }
+            None if self.bpsk => {
+                // The BPSK demodulator pushes (I, Q) per symbol; the data is in I.
+                let n = self.soft.len();
+                self.psk.process(&self.iq, &mut self.soft);
+                let i: Vec<f32> = self.soft[n..].iter().step_by(2).copied().collect();
+                self.soft.truncate(n);
+                self.soft.extend(i);
             }
             None => self.psk.process(&self.iq, &mut self.soft),
         }
@@ -150,7 +218,7 @@ impl Lrpt {
         if self.soft.len() < 2 * CADU_SOFT + tl {
             return false;
         }
-        let step = if self.oqpsk { 1 } else { 2 };
+        let step = self.step();
         let mut best = (0.0f32, 0usize, 0u8, false);
         for p in (0..CADU_SOFT).step_by(step) {
             for diff in [false, true] {
@@ -184,7 +252,12 @@ impl Lrpt {
     fn correlate(&self, p: usize, diff: bool) -> (f32, u8) {
         let t = &self.templates[diff as usize];
         let w = &self.soft[p..p + t.len()];
-        let norm: f32 = w.iter().map(|v| v.abs()).sum::<f32>().max(1e-9);
+        let norm: f32 = w.iter().map(|v| v.abs()).sum::<f32>();
+        // The demodulator scales symbols to about ±1: a near-silent window (a recording's end) is
+        // no marker, however well its sign pattern fits.
+        if norm < 0.05 * w.len() as f32 {
+            return (0.0, 0);
+        }
         // a·t0, b·t1, then swapped b·t0, a·t1: every mapping is a signed sum of one pair.
         let mut s = [0f32; 4];
         for (x, y) in w.as_chunks::<2>().0.iter().zip(t.as_chunks::<2>().0) {
@@ -220,7 +293,7 @@ impl Lrpt {
         if self.soft.len() < self.next + SLACK + FRAME_SOFT {
             return false;
         }
-        let step = if self.oqpsk { 1 } else { 2 };
+        let step = self.step();
         let lo = self.next.saturating_sub(SLACK);
         let mut best = (f32::MIN, self.next, self.map.unwrap_or(0));
         for p in (lo..=self.next + SLACK).filter(|p| (p + self.next).is_multiple_of(step)) {
@@ -285,13 +358,15 @@ impl Lrpt {
     /// RS-decodes the four interleaved codewords in place.
     fn correct(&mut self, frame: &mut [u8]) -> bool {
         for i in 0..4 {
-            let mut cw: Vec<u8> = (0..fec::RS_N).map(|j| frame[j * 4 + i]).collect();
+            let basis = |b: u8| self.from_dual.map_or(b, |t| t[b as usize]);
+            let mut cw: Vec<u8> = (0..fec::RS_N).map(|j| basis(frame[j * 4 + i])).collect();
             let Some(n) = self.rs.decode(&mut cw) else {
                 return false;
             };
             self.stats.rs_errors += n as u64;
+            let dual = self.from_dual.is_some();
             for (j, c) in cw.into_iter().enumerate() {
-                frame[j * 4 + i] = c;
+                frame[j * 4 + i] = if dual { fec::to_dual(c) } else { c };
             }
         }
         true
@@ -310,8 +385,10 @@ impl Lrpt {
             self.partial[v] = None;
         }
         self.last_counter[v] = Some(counter);
-        let fhp = (((f[8] & 7) as usize) << 8) | f[9] as usize;
-        let zone = &f[ZONE];
+        // GOES has no insert zone: the M_PDU header and data come two bytes earlier.
+        let skip = if self.kind == Kind::Goes { 2 } else { 0 };
+        let fhp = (((f[8 - skip] & 7) as usize) << 8) | f[9 - skip] as usize;
+        let zone = &f[ZONE.start - skip..ZONE.end];
         match self.partial[v].as_mut() {
             Some(p) => p.extend_from_slice(zone),
             None if fhp < zone.len() => self.partial[v] = Some(zone[fhp..].to_vec()),
@@ -327,12 +404,28 @@ impl Lrpt {
                 break;
             }
             let pkt: Vec<u8> = p.drain(..len).collect();
-            self.packet(&pkt, rows);
+            self.stats.packets += 1;
+            match self.kind {
+                Kind::Meteor => self.packet(&pkt, rows),
+                Kind::Metop => self.avhrr(vcid, &pkt, rows),
+                Kind::Goes => self.files.extend(self.xrit.packet(vcid, &pkt)),
+            }
         }
     }
 
+    /// A MetOp AVHRR/3 line: five 2048-px rows.
+    fn avhrr(&mut self, vcid: u8, p: &[u8], rows: &mut Vec<Row>) {
+        let apid = u16::from_be_bytes([p[0] & 7, p[1]]);
+        if vcid != METOP_AVHRR_VCID || !(103..=104).contains(&apid) || p.len() < 6 + METOP_AVHRR_BYTES {
+            return;
+        }
+        let words = avhrr::words10(&p[6 + 14..6 + 14 + 12_944]);
+        avhrr::rows(&words[55..], self.avhrr_line, rows);
+        self.avhrr_line += 1;
+    }
+
+    /// A Meteor MSU-MR image packet.
     fn packet(&mut self, p: &[u8], rows: &mut Vec<Row>) {
-        self.stats.packets += 1;
         let apid = u16::from_be_bytes([p[0] & 7, p[1]]);
         // Image packet: time (8) + MCU number (1) + scan header (2) + segment header 0xFFF0 (2) +
         // quality (1), then the entropy-coded 14 blocks.

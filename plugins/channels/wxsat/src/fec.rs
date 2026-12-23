@@ -100,6 +100,24 @@ pub fn pn_sequence(len: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Conventional → dual basis matrix rows (libfec `taltab.c` via gr-satellites; libfec © Phil Karn,
+/// LGPL-2.1-or-later; moved here from the cubesat decoder).
+const TAL: [u8; 8] = [0x8d, 0xef, 0xec, 0x86, 0xfa, 0x99, 0xaf, 0x7b];
+
+/// A byte in the CCSDS dual basis (MetOp, GOES and most cubesats send RS codewords that way).
+pub fn to_dual(x: u8) -> u8 {
+    (0..8).filter(|k| x >> k & 1 == 1).fold(0, |a, k| a ^ TAL[7 - k])
+}
+
+/// The inverse of [`to_dual`] as a table.
+pub fn from_dual_table() -> [u8; 256] {
+    let mut t = [0; 256];
+    for x in 0..=255 {
+        t[to_dual(x) as usize] = x;
+    }
+    t
+}
+
 /// Reed–Solomon (255,223) over GF(2⁸) with F(x) = x⁸+x⁷+x²+x+1, generator roots α^(11j),
 /// j = 112..=143. Codeword byte 0 is the coefficient of x²⁵⁴.
 pub struct Rs {

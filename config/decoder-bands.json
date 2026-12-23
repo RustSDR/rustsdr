@@ -653,6 +653,46 @@
     "about": "NOAA-15/18/19 analog pictures; the satellites no longer send, but old recordings decode",
     "preset": "apt",
     "bandwidth_hz": 40000
+   },
+   {
+    "label": "MetOp-B/C · 1701.3 MHz (AHRPT)",
+    "hz": 1701300000,
+    "about": "AVHRR pictures at 1 km, 2.33M symbols/s QPSK: needs a dish that tracks the pass, an LNA and a radio at 6 MS/s or more (HackRF, Airspy)",
+    "preset": "ahrpt",
+    "sample_rate_hz": 6000000,
+    "bandwidth_hz": 4000000
+   },
+   {
+    "label": "NOAA-19 · 1698.0 MHz (HRPT, recordings)",
+    "hz": 1698000000,
+    "about": "AVHRR pictures at 1 km, 665.4 kbit/s on a PM carrier; the NOAA satellites no longer send, but recordings decode (3 MS/s)",
+    "preset": "hrpt",
+    "sample_rate_hz": 3000000,
+    "bandwidth_hz": 2400000
+   },
+   {
+    "label": "NOAA-15 · 1702.5 MHz (HRPT, recordings)",
+    "hz": 1702500000,
+    "about": "AVHRR pictures from NOAA-15 recordings (3 MS/s)",
+    "preset": "hrpt",
+    "sample_rate_hz": 3000000,
+    "bandwidth_hz": 2400000
+   },
+   {
+    "label": "NOAA-18 · 1707.0 MHz (HRPT, recordings)",
+    "hz": 1707000000,
+    "about": "AVHRR pictures from NOAA-18 recordings (3 MS/s)",
+    "preset": "hrpt",
+    "sample_rate_hz": 3000000,
+    "bandwidth_hz": 2400000
+   },
+   {
+    "label": "GOES-East/West · 1694.1 MHz (HRIT)",
+    "hz": 1694100000,
+    "about": "Geostationary image files (full disk, regions, charts), 927k symbols/s BPSK: a fixed dish of about 1 m pointed at the satellite and an LNA (2.4 MS/s)",
+    "preset": "hrit",
+    "sample_rate_hz": 2400000,
+    "bandwidth_hz": 1500000
    }
   ]
  },

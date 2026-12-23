@@ -50,6 +50,58 @@ impl Tiles {
         }
         resp
     }
+
+    /// Columns `cols` (pixels) of the picture bent onto a map, as meshes to paint: `line(y, xs)`
+    /// gives where the pixels `xs` of row `y` lie (latitude, longitude; `None` off the Earth),
+    /// `screen` where a place is on the screen. Cells off the Earth or across the date line are
+    /// left out.
+    pub(crate) fn warp(
+        &self,
+        cols: (f32, f32),
+        line: impl Fn(f32, &[f32]) -> Vec<Option<(f64, f64)>>,
+        screen: impl Fn(f64, f64) -> Pos2,
+    ) -> Vec<egui::Mesh> {
+        const NX: usize = 24;
+        let mut out = Vec::new();
+        for (r, tex) in &self.tiles {
+            let (x0, x1) = (r.min.x.max(cols.0), r.max.x.min(cols.1));
+            if x1 <= x0 {
+                continue;
+            }
+            let ny = ((r.height() / 16.0).ceil() as usize).clamp(1, 256);
+            let xs: Vec<f32> = (0..=NX).map(|i| x0 + (x1 - x0) * i as f32 / NX as f32).collect();
+            let mut mesh = egui::Mesh::with_texture(tex.id());
+            let mut geo = Vec::with_capacity((ny + 1) * (NX + 1));
+            for j in 0..=ny {
+                let y = r.min.y + r.height() * j as f32 / ny as f32;
+                let row = line(y, &xs);
+                for (i, &x) in xs.iter().enumerate() {
+                    let g = row.get(i).copied().flatten();
+                    geo.push(g);
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: g.map_or(Pos2::ZERO, |(la, lo)| screen(la, lo)),
+                        uv: Pos2::new((x - r.min.x) / r.width(), (y - r.min.y) / r.height()),
+                        color: Color32::from_white_alpha(230),
+                    });
+                }
+            }
+            let k = |i: usize, j: usize| (j * (NX + 1) + i) as u32;
+            for j in 0..ny {
+                for i in 0..NX {
+                    let q = [k(i, j), k(i + 1, j), k(i, j + 1), k(i + 1, j + 1)];
+                    let lons: Option<Vec<f64>> = q.iter().map(|&v| geo[v as usize].map(|g| g.1)).collect();
+                    if let Some(l) = lons
+                        && l.iter().fold(f64::MIN, |a, &b| a.max(b)) - l.iter().fold(f64::MAX, |a, &b| a.min(b)) < 180.0
+                    {
+                        mesh.add_triangle(q[0], q[1], q[2]);
+                        mesh.add_triangle(q[1], q[3], q[2]);
+                    }
+                }
+            }
+            out.push(mesh);
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -67,5 +119,26 @@ mod tests {
         // A smaller picture next time reuses the first textures and drops the rest.
         t.set(&ctx, "fax", &eframe::egui::ColorImage::from_gray([10, 10], &[0; 100]));
         assert_eq!(t.tiles.len(), 1);
+    }
+
+    #[test]
+    fn a_picture_bends_onto_the_map() {
+        let ctx = eframe::egui::Context::default();
+        let mut t = super::Tiles::default();
+        t.set(&ctx, "wx", &eframe::egui::ColorImage::from_gray([100, 64], &[128; 6400]));
+        let screen = |la: f64, lo: f64| eframe::egui::Pos2::new(lo as f32, -la as f32);
+        // Row y at latitude 60 − y/10, column x at longitude x/10.
+        let flat = |y: f32, xs: &[f32]| xs.iter().map(|&x| Some((60.0 - y as f64 / 10.0, x as f64 / 10.0))).collect();
+        let m = t.warp((0.0, 100.0), flat, screen);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].indices.len(), 4 * 24 * 6, "4 rows of 24 cells, two triangles each");
+        let v = &m[0].vertices;
+        assert_eq!((v[0].pos, v[0].uv), (eframe::egui::Pos2::new(0.0, -60.0), eframe::egui::Pos2::ZERO));
+        // Off the Earth past column 50, and across the date line between rows 32 and 48: those
+        // cells go.
+        let cut = |y: f32, xs: &[f32]| xs.iter().map(|&x| (x <= 50.0).then(|| (0.0, if y > 32.0 { -175.0 } else { 170.0 } + x as f64 / 10.0))).collect();
+        let m = t.warp((0.0, 100.0), cut, screen);
+        assert_eq!(m[0].indices.len(), 3 * 12 * 6);
+        assert!(t.warp((200.0, 300.0), flat, screen).is_empty(), "columns outside the picture");
     }
 }

@@ -65,7 +65,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] HackRF One: first real run of the driver; FPV video on a real transmitter, throughput at 14–20 MS/s in release; DECT (1880–1900 MHz); 2.4 GHz protocols; Remote ID over Bluetooth coded PHY; DJI DroneID (opt-in); DVB-S/S2 (DATV on QO-100, needs an LNB and a 13–18 V bias-T).
 - [ ] KrakenSDR or two clock-shared RTL-SDRs: direction finding (Bartlett, MUSIC, bearings on the map); real coherence; which tuner switches the noise source; passive radar on real aircraft against ADS-B; sync accuracy, resync interval and USB hub limits (`rustsdr test --coherent`); resync after USB overflows; interferometer and beam steering, MIMO device sets (SDRangel); pseudo-Doppler DF with a switched antenna board; a tool to write dongle serials to the EEPROM.
 - [ ] Linux with a monitor-mode Wi-Fi dongle: the Wi-Fi sensor on the Pi node; a BLE 5 dongle for Coded PHY Remote ID.
-- [ ] A dish and LNA: GOES HRIT / GK-2A LRIT (~1694 MHz), MetOp AHRPT (~1701 MHz), NOAA HRPT.
+- [ ] A dish and LNA: real GOES HRIT and MetOp AHRPT passes (decoded on synthetic signals only); NOAA HRPT recordings; GK-2A LRIT; HRIT files whose lines span several packets, and stitching image segments.
 
 ## 2. Decoders
 
@@ -84,7 +84,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Cubesats: telemetry values per satellite (SatNOGS Kaitai layouts, downloaded on request only); the other gr-satellites families (USP, Mobitex, SMOG-P, GEOSCAN, AO-40 short frames, BPSK at 400 Bd, FSK at 1250/2500/19200 Bd); Doppler from the satellite tracker inside the decoder; BY70-1's BPSK 9600 recording (`by701.wav`) finds its CCSDS sync but has about 12 % symbol errors after our BPSK demodulator, too many for Reed-Solomon.
 - [ ] APRS: telemetry scaling on LoRa APRS too; optional APRS-IS upload as an iGate, off by default.
 - [ ] Constellations for M17 and the other digital decoders (SDR++); Meteor LRPT soft-symbol output (SDR++).
-- [ ] NOAA HRPT (SDR++); GOES HRIT and MetOp AHRPT; LRPT/APT map overlay (SDRangel); DJI DroneID (opt-in, SDRangel); DVB-S/S2 (DATV), DVB-S2X and HbbTV (SDRangel); SECAM in the ATV encoder.
+- [ ] DJI DroneID (opt-in, SDRangel); DVB-S/S2 (DATV), DVB-S2X and HbbTV (SDRangel); SECAM in the ATV encoder.
 - [ ] ISM: field decoding for the identify-only families (needs captures; list in KNOWLEDGE.md § ISM devices); X2D and other 868 MHz devices; CC2500 links.
 - [ ] ISM not decoded or identified yet (no frame facts): DPM, Legrand CAD, Arlec RC10, Brel light switch, Mertik fireplace, Falmec hoods, BFT gate; blinds Faher DC305/DC307, Abalon BE301, Lanboo, Yooda.
 - [ ] ISM sensors (no frame facts): Alecto V4, the older Auriol models (Auriol V3 Z32171A, Auriol Z31743), Tellstick T/H, Nodo slave sensors.

@@ -20,6 +20,16 @@
     "about": "Weather pictures of the clouds under it (LRPT, around 137.1 or 137.9 MHz). Start the weather-satellite decoder in the Decode tab."
   },
   {
+    "norad": 38771,
+    "name": "MetOp-B",
+    "about": "Weather pictures at 1 km (AHRPT, 1701.3 MHz): needs a dish that follows the pass. Start the weather-satellite decoder in the Decode tab."
+  },
+  {
+    "norad": 43689,
+    "name": "MetOp-C",
+    "about": "Weather pictures at 1 km (AHRPT, 1701.3 MHz): needs a dish that follows the pass. Start the weather-satellite decoder in the Decode tab."
+  },
+  {
     "norad": 27607,
     "name": "SO-50 (SaudiSat-1C)",
     "about": "Amateur FM repeater: radio amateurs talking during the pass. Often busy at weekends.",

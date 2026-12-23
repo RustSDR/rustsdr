@@ -59,7 +59,7 @@ fn alarm_due<'a>(passes: &'a [Pass], now: f64, done: &HashSet<i64>) -> Option<&'
 
 #[derive(Default)]
 pub(crate) struct Space {
-    sat: Option<Satellite>,
+    pub(crate) sat: Option<Satellite>,
     status: String,
     fetching: Option<Download>,
     /// When each satellite's orbit was last downloaded this session (no second automatic try

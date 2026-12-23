@@ -34,6 +34,8 @@ pub struct Psk {
     mid: Complex32,
     prev_mid: Complex32,
     gains: ((f32, f32), (f32, f32)),
+    /// Gain of the frequency aid (BPSK 0.02, QPSK 0.002).
+    aid: f32,
     level: f32,
     spread: f32,
     prev4: Complex32,
@@ -48,7 +50,7 @@ impl Psk {
     /// BPSK with an RRC roll-off of 0.35. The frequency pulls in from up to about a fifth of the
     /// symbol rate. Each symbol is pushed as (I, Q).
     pub fn bpsk(sample_rate: f64, symbol_rate: f64) -> Self {
-        Self { bpsk: true, ..Self::with_rolloff(sample_rate, symbol_rate, false, 0.35) }
+        Self { bpsk: true, aid: 0.02, ..Self::with_rolloff(sample_rate, symbol_rate, false, 0.35) }
     }
 
     fn with_rolloff(sample_rate: f64, symbol_rate: f64, oqpsk: bool, rolloff: f32) -> Self {
@@ -73,6 +75,7 @@ impl Psk {
             mid: Complex32::default(),
             prev_mid: Complex32::default(),
             gains: (loop_gains(0.01), loop_gains(0.02)),
+            aid: 0.002,
             level: 0.0,
             spread: 1.0,
             prev4: Complex32::default(),
@@ -82,6 +85,12 @@ impl Psk {
     /// Noise bandwidths (per symbol) of the timing and carrier loops; 0.01 and 0.02 at the start.
     pub fn set_loop_bandwidths(&mut self, timing: f32, carrier: f32) {
         self.gains = (loop_gains(timing), loop_gains(carrier));
+    }
+
+    /// Gain of the frequency-locked aid; 0 turns it off when the carrier is already on frequency
+    /// (its noise makes a weak signal's phase wander and slip).
+    pub fn set_freq_aid(&mut self, gain: f32) {
+        self.aid = gain;
     }
 
     /// Estimated symbol SNR in dB from the spread of |I|, |Q| around their mean.
@@ -144,7 +153,7 @@ impl Psk {
                     let z2 = Complex32::new(si, sq).powi(2);
                     let fe = (z2 * self.prev4.conj()).arg() * 0.5;
                     self.prev4 = z2;
-                    self.freq = (self.freq + cki * ec + 0.02 * fe).clamp(-1.4, 1.4);
+                    self.freq = (self.freq + cki * ec + self.aid * fe).clamp(-1.4, 1.4);
                     self.phase += ckp * ec;
                 } else {
                     let ec = (si.signum() * sq - sq.signum() * si).clamp(-1.0, 1.0);
@@ -153,7 +162,7 @@ impl Psk {
                     let z4 = Complex32::new(si, sq).powi(4);
                     let fe = (z4 * self.prev4.conj()).arg() * 0.25;
                     self.prev4 = z4;
-                    self.freq = (self.freq + cki * ec + 0.002 * fe).clamp(-0.7, 0.7);
+                    self.freq = (self.freq + cki * ec + self.aid * fe).clamp(-0.7, 0.7);
                     self.phase += ckp * ec;
                 }
 

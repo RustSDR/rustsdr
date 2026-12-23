@@ -156,6 +156,35 @@ impl Satellite {
             .collect()
     }
 
+    /// Where a cross-track scanner's pixels land (latitude, longitude) on a spherical Earth: the
+    /// line taken at `unix`, each `across` from −1 (the first pixel, right of the flight direction,
+    /// as NOAA AVHRR/APT and Meteor MSU-MR scan) to +1 (the last, left), the scan swinging
+    /// `half_angle_deg` either side of straight down. `None` for a pixel past the horizon; empty
+    /// when the orbit cannot be computed.
+    pub fn scan_line(&self, unix: f64, across: &[f64], half_angle_deg: f64) -> Vec<Option<(f64, f64)>> {
+        let (Some(p), Some(q)) = (self.position(unix), self.position(unix + 1.0)) else { return Vec::new() };
+        let (la, lo) = (p.lat.to_radians(), p.lon.to_radians());
+        let (la2, dlo) = (q.lat.to_radians(), (q.lon - p.lon).to_radians());
+        let heading = (dlo.sin() * la2.cos()).atan2(la.cos() * la2.sin() - la.sin() * la2.cos() * dlo.cos());
+        let r = 6371.0;
+        across
+            .iter()
+            .map(|&a| {
+                let theta = (a.abs() * half_angle_deg).to_radians();
+                // Earth-centre angle from nadir: sin(θ + γ) = (r + h)/r · sin θ.
+                let s = (r + p.alt_km) / r * theta.sin();
+                if s > 1.0 {
+                    return None;
+                }
+                let gamma = s.asin() - theta;
+                let bearing = heading + if a < 0.0 { PI / 2.0 } else { -PI / 2.0 };
+                let lat = (la.sin() * gamma.cos() + la.cos() * gamma.sin() * bearing.cos()).asin();
+                let lon = lo + (bearing.sin() * gamma.sin() * la.cos()).atan2(gamma.cos() - la.sin() * lat.sin());
+                Some((lat.to_degrees(), ((lon + PI).rem_euclid(TAU) - PI).to_degrees()))
+            })
+            .collect()
+    }
+
     /// How the satellite looks from `observer` at `unix`.
     pub fn look(&self, observer: Geo, unix: f64) -> Option<Look> {
         let (r, v) = self.ecef(unix)?;
@@ -345,5 +374,30 @@ mod tests {
         assert_eq!(ring.len(), 36);
         // ~2,250 km radius ≈ 20° at the equator.
         assert!((ring[0].0 - 20.3).abs() < 0.5, "{:?}", ring[0]);
+    }
+
+    /// A scan line across the track: the middle pixel under the satellite, the ends ±55.4° out
+    /// (ISS height: about 600 km), the first pixel on the right of the flight direction, which is
+    /// east while it flies north. Too wide a scan sees past the horizon.
+    #[test]
+    fn scan_line_lands_across_the_track() {
+        let s = &parse_tle(ISS)[0];
+        let t0 = s.epoch_unix();
+        // A moment flying north, near the equator.
+        let t = (0..6000).map(|k| t0 + k as f64).find(|&t| {
+            let (a, b) = (s.position(t).unwrap(), s.position(t + 1.0).unwrap());
+            a.lat.abs() < 5.0 && b.lat > a.lat
+        }).unwrap();
+        let nadir = s.position(t).unwrap();
+        let line = s.scan_line(t, &[-1.0, 0.0, 1.0], 55.4);
+        let (right, mid, left) = (line[0].unwrap(), line[1].unwrap(), line[2].unwrap());
+        assert!((mid.0 - nadir.lat).abs() < 1e-6 && (mid.1 - nadir.lon).abs() < 1e-6, "{mid:?} {nadir:?}");
+        let km = |p: (f64, f64)| {
+            let (dla, dlo) = ((p.0 - nadir.lat).to_radians(), (p.1 - nadir.lon).to_radians() * nadir.lat.to_radians().cos());
+            6371.0 * (dla * dla + dlo * dlo).sqrt()
+        };
+        assert!((km(right) - km(left)).abs() < 20.0 && (500.0..800.0).contains(&km(right)), "{} {}", km(right), km(left));
+        assert!(right.1 > nadir.lon && left.1 < nadir.lon, "{right:?} {left:?}");
+        assert_eq!(s.scan_line(t, &[1.0], 80.0), [None]);
     }
 }

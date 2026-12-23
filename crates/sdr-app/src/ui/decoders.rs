@@ -172,7 +172,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "wxsat",
         title: "Weather satellite pictures",
-        what: "Pictures of the clouds straight from Russian Meteor-M weather satellites (LRPT) as they pass overhead, 3–4 times a day for about 10 minutes each. Use a V-dipole antenna outdoors: two 53 cm legs 120° apart, lying flat, the V opening towards the south. The older NOAA satellites (APT) are switched off; their mode is kept for recordings.",
+        what: "Pictures of the clouds straight from Russian Meteor-M weather satellites (LRPT) as they pass overhead, 3–4 times a day for about 10 minutes each. Use a V-dipole antenna outdoors: two 53 cm legs 120° apart, lying flat, the V opening towards the south. The older NOAA satellites (APT) are switched off; their mode is kept for recordings. With a dish, an LNA and a fast radio (HackRF, Airspy): sharper AVHRR pictures from MetOp (AHRPT, 1701.3 MHz) and from NOAA HRPT recordings, and the GOES geostationary image files (HRIT, 1694.1 MHz). The Map can lay a picture over the ground it shows.",
         mode: Mode::Wfm,
         bandwidth_hz: 150_000.0,
     },
@@ -580,6 +580,61 @@ fn save_png(mode: &str, rgb: &[u8], width: usize) -> Result<String, String> {
     crate::platform::save_file(&name, &png).map(|at| at.unwrap_or(name))
 }
 
+/// The SSTV, fax and HRIT pictures: the one picked, thumbnails of the rest, and Save PNG; what a
+/// save did, for a toast.
+fn pictures_view(ui: &mut egui::Ui, st: &mut DecoderState, waiting: &str) -> Option<Result<String, String>> {
+    for (i, pic) in st.pics.iter_mut().enumerate() {
+        if std::mem::take(&mut pic.dirty) && pic.width > 0 && !pic.rgb.is_empty() {
+            let img = egui::ColorImage::from_rgb(
+                [pic.width, pic.rgb.len() / (pic.width * 3)],
+                &pic.rgb,
+            );
+            pic.tex.set(ui.ctx(), &format!("picture {i}"), &img);
+        }
+    }
+    let sel = st.pic_sel.min(st.pics.len().saturating_sub(1));
+    #[allow(unused_mut)]
+    let mut saved: Option<Result<String, String>> = None;
+    ui.horizontal(|ui| {
+        let Some(p) = st.pics.get(sel) else {
+            ui.label(RichText::new(waiting).color(theme::TEXT_DIM));
+            return;
+        };
+        let rows = p.rgb.len() / (p.width * 3).max(1);
+        let state = if p.done { "done" } else { "receiving…" };
+        ui.label(RichText::new(format!("{} · {}×{rows} · {state}", p.mode, p.width)).color(theme::TEXT_DIM));
+        if ui.button("Save PNG").on_hover_text("Save this picture in Pictures/RustSDR in your home folder").clicked() {
+            saved = Some(save_png(&p.mode, &p.rgb, p.width));
+        }
+    });
+    if st.pics.len() > 1 {
+        ui.horizontal(|ui| {
+            for (i, p) in st.pics.iter().enumerate() {
+                let s = p.tex.size();
+                if s.x == 0.0 {
+                    continue;
+                }
+                if p.tex
+                    .show(ui, egui::vec2(64.0 * s.x / s.y.max(1.0), 64.0), egui::Sense::click())
+                    .on_hover_text(format!("{}: show this picture", p.mode))
+                    .clicked()
+                {
+                    st.pic_sel = i;
+                }
+            }
+        });
+    }
+    if let Some(p) = st.pics.get(sel).filter(|p| p.tex.size().x > 0.0) {
+        let size = p.tex.size();
+        let w = ui.available_width().min(size.x * 3.0);
+        egui::ScrollArea::vertical()
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .show(ui, |ui| p.tex.show(ui, egui::vec2(w, w * size.y / size.x), egui::Sense::hover()));
+    }
+    saved
+}
+
 /// Half the distance between a region's Z-Wave channels, for "all channels" centred between
 /// them: Europe 868.40 / 869.85 MHz, North America 908.40 / 916.00 MHz.
 fn zwave_split(centre_hz: f64) -> f64 {
@@ -646,6 +701,8 @@ pub(crate) struct DecoderState {
     pub drm: Value,
     /// Weather satellite picture per channel: (width, 8-bit gray rows); status; channel shown.
     pub wx: BTreeMap<String, (usize, Vec<u8>)>,
+    /// When each of those rows came (Unix seconds), to put the picture on the map.
+    pub wx_times: BTreeMap<String, Vec<f64>>,
     pub wx_status: Value,
     pub wx_show: Option<String>,
     pub wx_tex: super::tiles::Tiles,
@@ -703,7 +760,48 @@ pub(crate) struct DecoderState {
 
 const LOG_MAX: usize = 500;
 
+impl DecoderState {
+    /// Brings the weather picture's texture up to date with the channel shown.
+    pub(crate) fn refresh_wx(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.wx_dirty)
+            && let Some((w, rows)) = self.wx_show.as_ref().and_then(|c| self.wx.get(c))
+            && *w > 0
+            && rows.len() >= *w
+        {
+            let img = egui::ColorImage::from_gray([*w, rows.len() / w], &rows[..rows.len() / w * w]);
+            self.wx_tex.set(ctx, "wxsat", &img);
+        }
+    }
+
+    /// The columns of the weather picture shown that are the Earth (start, end; pixels), how far
+    /// the scan swings either side of straight down, and when each row came: what laying it on
+    /// the map needs. `None` for a picture that is not a scan from orbit.
+    pub(crate) fn wx_scan(&self) -> Option<((f32, f32), f64, &[f64])> {
+        let c = self.wx_show.as_deref()?;
+        let times = self.wx_times.get(c)?;
+        let (cols, half) = match c {
+            // APT: image A of the line (sync and telemetry beside it).
+            "AB" => ((86.0, 995.0), 55.4),
+            // Meteor MSU-MR.
+            "64" | "65" | "66" | "67" | "68" | "69" => ((0.0, 1568.0), 54.0),
+            // AVHRR from HRPT and AHRPT.
+            "1" | "2" | "3" | "4" | "5" => ((0.0, 2048.0), 55.4),
+            _ => return None,
+        };
+        (!times.is_empty()).then_some((cols, half, times.as_slice()))
+    }
+}
+
 impl App {
+    /// Tells what a Save PNG did.
+    fn saved_toast(&mut self, saved: Option<Result<String, String>>) {
+        match saved {
+            Some(Ok(at)) => self.toast(format!("Saved {at}"), false),
+            Some(Err(e)) => self.toast(format!("Could not save the picture: {e}"), true),
+            None => {}
+        }
+    }
+
     /// The selected receiver ready for a decoder in `mode`: on `hz` (offset from the radio's
     /// centre), muted, and nothing left over from listening.
     pub(crate) fn receiver_for_decoder(&mut self, offset_hz: f64, mode: Mode, bandwidth_hz: f64) {
@@ -1306,15 +1404,39 @@ impl App {
                     let ch = p["channel"].as_str().unwrap_or("?").to_string();
                     let e = st.wx.entry(ch.clone()).or_insert((w as usize, Vec::new()));
                     // shortcut: keeps at most 4000 rows per channel (a full pass); older rows are dropped.
+                    // shortcut: a row's time is when it arrived, so a played-back recording maps to now.
                     if px.len() == e.0 {
                         e.1.extend_from_slice(&px);
+                        let times = st.wx_times.entry(ch.clone()).or_default();
+                        times.push(unix_now());
                         let cap = e.0 * 4000;
                         if e.1.len() > cap {
                             e.1.drain(..e.1.len() - cap);
+                            times.drain(..times.len() - 4000);
                         }
                     }
                     st.wx_show.get_or_insert(ch);
                     st.wx_dirty = true;
+                }
+                return;
+            }
+            // An HRIT image file: a finished picture beside the SSTV ones.
+            "wxsat_file" => {
+                if let (Some(w), Some(px)) = (p["width"].as_u64().filter(|w| *w > 0), p["pixels_b64"].as_str().and_then(base64)) {
+                    let mut pic = Picture {
+                        mode: p["name"].as_str().unwrap_or("image").to_string(),
+                        width: w as usize,
+                        rgb: Vec::new(),
+                        done: true,
+                        tex: Default::default(),
+                        dirty: true,
+                    };
+                    for (y, row) in px.chunks_exact(w as usize).enumerate() {
+                        pic.put_row(y, row, true);
+                    }
+                    st.pics.push_front(pic);
+                    st.pics.truncate(PICTURES_MAX);
+                    st.pic_sel = 0;
                 }
                 return;
             }
@@ -2397,11 +2519,21 @@ impl App {
                 st.raw.clear();
                 st.stations.clear();
                 st.wx.clear();
+                st.wx_times.clear();
                 st.wx_show = None;
                 st.wx_tex = Default::default();
                 st.text.clear();
                 st.psk.clear();
                 st.pics.clear();
+            }
+            if id == "wxsat"
+                && st.wx_scan().is_some()
+                && ui
+                    .button("Show on the map")
+                    .on_hover_text("Lay the picture over the ground it shows, on the Map's satellite view: pick the satellite that sent it there")
+                    .clicked()
+            {
+                (self.show_aircraft, self.map_sats) = (true, true);
             }
             if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc" | "sarsat" | "iridium" | "hfdl")
                 && ui
@@ -2442,8 +2574,11 @@ impl App {
             if let Some(n) = a["frames_ok"].as_u64() {
                 line += &format!(" · {n} frames");
             }
-            if let Some(n) = a["lines"].as_u64() {
+            if let Some(n) = a["lines"].as_u64().filter(|n| *n > 0 || a["mode"] != "hrit") {
                 line += &format!(" · {n} lines");
+            }
+            if let Some(n) = a["files"].as_u64().filter(|n| *n > 0) {
+                line += &format!(" · {n} files, the last {}", a["last_file"].as_str().unwrap_or("?"));
             }
             ui.horizontal(|ui| {
                 ui.label(RichText::new(line).color(theme::TEXT_DIM)).on_hover_text(
@@ -2458,6 +2593,11 @@ impl App {
                         "67" => "Infrared 1",
                         "68" => "Infrared 2",
                         "69" => "Infrared 3",
+                        "1" => "AVHRR 1 (visible)",
+                        "2" => "AVHRR 2 (near infrared)",
+                        "3" => "AVHRR 3 (infrared)",
+                        "4" => "AVHRR 4 (thermal)",
+                        "5" => "AVHRR 5 (thermal)",
                         "AB" => "APT (both halves)",
                         other => other,
                     };
@@ -2470,15 +2610,16 @@ impl App {
                     }
                 }
             });
-            if std::mem::take(&mut st.wx_dirty)
-                && let Some((w, rows)) = st.wx_show.as_ref().and_then(|c| st.wx.get(c))
-                && *w > 0
-                && rows.len() >= *w
-            {
-                let img =
-                    egui::ColorImage::from_gray([*w, rows.len() / w], &rows[..rows.len() / w * w]);
-                st.wx_tex.set(ui.ctx(), "wxsat", &img);
+            if a["mode"] == "hrit" {
+                let saved = pictures_view(
+                    ui,
+                    st,
+                    "GOES pictures appear here as each image file completes; other files (text, charts) are counted above.",
+                );
+                self.saved_toast(saved);
+                return;
             }
+            st.refresh_wx(ui.ctx());
             let size = st.wx_tex.size();
             if size.x > 0.0 {
                 let w = ui.available_width();
@@ -2497,60 +2638,12 @@ impl App {
             return;
         }
         if id == "sstv" {
-            for (i, pic) in st.pics.iter_mut().enumerate() {
-                if std::mem::take(&mut pic.dirty) && pic.width > 0 && !pic.rgb.is_empty() {
-                    let img = egui::ColorImage::from_rgb(
-                        [pic.width, pic.rgb.len() / (pic.width * 3)],
-                        &pic.rgb,
-                    );
-                    pic.tex.set(ui.ctx(), &format!("picture {i}"), &img);
-                }
-            }
-            let sel = st.pic_sel.min(st.pics.len().saturating_sub(1));
-            #[allow(unused_mut)]
-            let mut saved: Option<Result<String, String>> = None;
-            ui.horizontal(|ui| {
-                let Some(p) = st.pics.get(sel) else {
-                    ui.label(RichText::new("Listening… a picture appears line by line once one starts: SSTV with its opening code, a fax chart with its start tone. 20 m SSTV is busiest at weekends.").color(theme::TEXT_DIM));
-                    return;
-                };
-                let rows = p.rgb.len() / (p.width * 3).max(1);
-                let state = if p.done { "done" } else { "receiving…" };
-                ui.label(RichText::new(format!("{} · {}×{rows} · {state}", p.mode, p.width)).color(theme::TEXT_DIM));
-                if ui.button("Save PNG").on_hover_text("Save this picture in Pictures/RustSDR in your home folder").clicked() {
-                    saved = Some(save_png(&p.mode, &p.rgb, p.width));
-                }
-            });
-            if st.pics.len() > 1 {
-                ui.horizontal(|ui| {
-                    for (i, p) in st.pics.iter().enumerate() {
-                        let s = p.tex.size();
-                        if s.x == 0.0 {
-                            continue;
-                        }
-                        if p.tex
-                            .show(ui, egui::vec2(64.0 * s.x / s.y.max(1.0), 64.0), egui::Sense::click())
-                            .on_hover_text(format!("{}: show this picture", p.mode))
-                            .clicked()
-                        {
-                            st.pic_sel = i;
-                        }
-                    }
-                });
-            }
-            if let Some(p) = st.pics.get(sel).filter(|p| p.tex.size().x > 0.0) {
-                let size = p.tex.size();
-                let w = ui.available_width().min(size.x * 3.0);
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(true)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| p.tex.show(ui, egui::vec2(w, w * size.y / size.x), egui::Sense::hover()));
-            }
-            match saved {
-                Some(Ok(at)) => self.toast(format!("Saved {at}"), false),
-                Some(Err(e)) => self.toast(format!("Could not save the picture: {e}"), true),
-                None => {}
-            }
+            let saved = pictures_view(
+                ui,
+                st,
+                "Listening… a picture appears line by line once one starts: SSTV with its opening code, a fax chart with its start tone. 20 m SSTV is busiest at weekends.",
+            );
+            self.saved_toast(saved);
             return;
         }
         if id == "atv" {
@@ -3613,6 +3706,11 @@ mod tests {
             ("wxsat", "Meteor-M N2-3 · 137.900 MHz (LRPT)"),
             ("wxsat", "Meteor-M N2-4 · 137.100 MHz (LRPT)"),
             ("wxsat", "Meteor-M 80k · 137.900 MHz (LRPT)"),
+            ("wxsat", "MetOp-B/C · 1701.3 MHz (AHRPT)"),
+            ("wxsat", "NOAA-19 · 1698.0 MHz (HRPT, recordings)"),
+            ("wxsat", "NOAA-15 · 1702.5 MHz (HRPT, recordings)"),
+            ("wxsat", "NOAA-18 · 1707.0 MHz (HRPT, recordings)"),
+            ("wxsat", "GOES-East/West · 1694.1 MHz (HRIT)"),
             // Both channels at once need 8.2 MS/s; the demo radio stops at 4 (each channel has one).
             ("zwave", "North America · all channels"),
             // The demo fills Band III with DAB: blocks 8A–8D sit on VHF channel 8.
