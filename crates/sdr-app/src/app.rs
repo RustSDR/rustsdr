@@ -860,7 +860,7 @@ impl App {
     /// Whether the radio can reach `hz`; if not, tells the user its range (and nothing is tuned).
     pub(crate) fn reachable(&mut self, hz: f64) -> bool {
         let r = &self.rig.frequency_ranges;
-        if r.is_empty() || r.iter().any(|&(lo, hi)| (lo..=hi).contains(&hz)) {
+        if self.prefs.no_limits || r.is_empty() || r.iter().any(|&(lo, hi)| (lo..=hi).contains(&hz)) {
             return true;
         }
         let range = sdr_core::describe_ranges(r);
@@ -1078,6 +1078,9 @@ impl App {
                     });
                 }
                 self.rig.device = Some(info);
+                if self.prefs.no_limits {
+                    self.rig.engine.send(Command::SetDeviceSettings(serde_json::json!({ "no_limits": true })));
+                }
                 // Users expect a source to start playing as soon as it is chosen.
                 self.set_running(true);
             }
@@ -1311,6 +1314,11 @@ impl App {
                     c.heard.on_mpx(&p.payload);
                 }
             }
+            Event::Plugin(p) if p.kind == "audio" => {
+                if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == p.source) {
+                    c.heard.on_audio(p.payload);
+                }
+            }
             Event::Plugin(p) if p.kind == "aircraft" => self.on_aircraft(&p.payload),
             Event::Plugin(p) if p.kind.starts_with("flow_") => self.flow.on_event(&p.kind, p.payload),
             Event::Plugin(p) if p.kind == "analysis" => self.on_analysis(p.source, p.payload),
@@ -1501,7 +1509,7 @@ impl App {
 
     /// A recording's position: a slider, jumps, and its SigMF annotations to jump to.
     fn playback_section(&mut self, ui: &mut egui::Ui, len: f64) {
-        theme::section_help(ui, "Playback", "Where in the recording it is playing. At the end it starts again from the beginning.");
+        theme::section_help(ui, "Playback", "Where in the recording it is playing. At the end it starts again from the beginning, or from the loop's start.");
         let clock = |t: f64| format!("{}:{:04.1}", (t / 60.0) as u64, t % 60.0);
         let mut pos = self.rig.dev_settings["position_s"].as_f64().unwrap_or(0.0);
         let mut seek = None;
@@ -1520,6 +1528,32 @@ impl App {
             }
             ui.label(RichText::new(format!("of {}", clock(len))).color(theme::TEXT_DIM));
         });
+        // A–B loop: mark a start and an end while it plays; it then repeats that stretch.
+        let looped = self.rig.dev_settings["loop_s"].as_array().and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
+        let mut set_loop = None;
+        ui.horizontal_wrapped(|ui| {
+            let a_id = egui::Id::unique("loop start");
+            let a = ui.data(|d| d.get_temp::<f64>(a_id));
+            if ui.button("Loop from here").on_hover_text("Mark where the loop starts; then press To here where it should end").clicked() {
+                ui.data_mut(|d| d.insert_temp(a_id, pos));
+            }
+            if let Some(a) = a.filter(|a| *a < pos)
+                && ui.button(format!("To here (from {})", clock(a))).on_hover_text("Play from the mark to here over and over").clicked()
+            {
+                set_loop = Some(serde_json::json!([a, pos]));
+                ui.data_mut(|d| d.remove::<f64>(a_id));
+            }
+            if let Some((a, b)) = looped {
+                ui.label(RichText::new(format!("Looping {}–{}", clock(a), clock(b))).color(theme::ACCENT));
+                if ui.button("No loop").on_hover_text("Play the whole recording again").clicked() {
+                    set_loop = Some(serde_json::Value::Null);
+                }
+            }
+        });
+        if let Some(l) = set_loop {
+            self.rig.dev_settings["loop_s"] = l.clone();
+            self.rig.engine.send(Command::SetDeviceSettings(serde_json::json!({ "loop_s": l })));
+        }
         let notes = self.rig.dev_settings["annotations"].as_array().cloned().unwrap_or_default();
         if !notes.is_empty() {
             theme::section_help(ui, "Annotations", "Marked stretches of the recording, from its SigMF metadata. Click one to play from there.");
@@ -1541,7 +1575,7 @@ impl App {
     }
 
     pub(crate) fn pick_file(&mut self, ctx: &egui::Context) {
-        let filters = ["wav", "sigmf-meta", "sigmf-data", "cu8", "cs8", "cs16", "cs32", "cf32", "fc32", "cf64", "raw", "ru8", "ri8", "ri16", "rf32", "f32"];
+        let filters = ["wav", "sigmf-meta", "sigmf-data", "sdriq", "cu8", "cs8", "cs16", "cs32", "cf32", "fc32", "cf64", "raw", "ru8", "ri8", "ri16", "rf32", "f32"];
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = ctx;
@@ -2069,6 +2103,32 @@ impl App {
         {
             s.bandwidth_hz = khz * 1e3;
         }
+        if matches!(s.mode, Mode::Usb | Mode::Lsb) {
+            // SSB filter bank: width and low cut together, as on a transceiver.
+            ui.horizontal_wrapped(|ui| {
+                for (name, bw, low, tip) in [
+                    ("Narrow", 1800.0, 300.0, "300–2100 Hz: cuts noise and neighbours hard, speech stays readable"),
+                    ("Normal", 2400.0, 200.0, "200–2600 Hz: the usual SSB voice filter"),
+                    ("Wide", 2800.0, 100.0, "100–2900 Hz: fuller voice on a quiet band"),
+                    ("Hi-fi", 3200.0, 50.0, "50–3250 Hz: for strong signals and AM-like quality"),
+                    ("Data", 3000.0, 100.0, "100–3100 Hz: room for FT8, JS8 and other digital modes"),
+                ] {
+                    let on = (s.bandwidth_hz - bw).abs() < 1.0 && (s.filter_shift_hz - low).abs() < 1.0;
+                    if ui.selectable_label(on, name).on_hover_text(tip).clicked() {
+                        (s.bandwidth_hz, s.filter_shift_hz) = (bw, low);
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            use sdr_ch_radio::FilterShape;
+            ui.label("Edges").on_hover_text("How steep the filter's edges are");
+            ui.selectable_value(&mut s.filter_shape, FilterShape::Soft, "Soft").on_hover_text("Gentle edges: less ringing on clicks and CW, but neighbours leak in more");
+            ui.selectable_value(&mut s.filter_shape, FilterShape::Normal, "Normal");
+            ui.selectable_value(&mut s.filter_shape, FilterShape::Sharp, "Sharp").on_hover_text("Steep edges: keeps a station right next door out, at a little more processing");
+        });
+        ui.add(egui::Slider::new(&mut s.filter_shift_hz, -3000.0..=3000.0).suffix(" Hz").text("shift"))
+            .on_hover_text("Moves the passband against the frequency, for an asymmetric cut. In USB and LSB a positive shift raises the low cut away from the carrier (less rumble); in other modes the band moves up or down to dodge a neighbour on one side.");
 
         theme::section_help(
             ui,
@@ -2097,7 +2157,22 @@ impl App {
             )
             .on_hover_text("Sound plays only while the signal is stronger than this. Set it just above the noise (watch the signal meter at the top, or click the meter to set it there). Too high and weak stations stay silent; too low and the hiss comes back.");
         }
+        ui.add(egui::Slider::new(&mut s.squelch_gate_ms, 0.0..=500.0).suffix(" ms").text("gate"))
+            .on_hover_text("The squelch opens or closes only after the signal has stayed past the threshold this long: short noise bursts stay muted and short fades do not chop speech. 0 reacts at once.");
         if s.mode == Mode::Nfm {
+            let mut delta = s.delta_squelch_db.is_some();
+            if ui
+                .checkbox(&mut delta, "Delta squelch (by noise, not level)")
+                .on_hover_text("Opens on the drop in noise above the voice band that a real FM signal causes, whatever the noise floor: weak but clean signals open it, strong noise does not.")
+                .changed()
+            {
+                s.delta_squelch_db = delta.then_some(-20.0);
+            }
+            if let Some(d) = &mut s.delta_squelch_db {
+                let now = self.selected_channel().and_then(|c| c.heard.noise_db).map_or(String::new(), |n| format!(" (now {n:.0} dB)"));
+                ui.add(egui::Slider::new(d, -60.0..=0.0).suffix(" dB").text(format!("noise{now}")))
+                    .on_hover_text("Sound plays while the noise above the voice is below this. Lower needs a cleaner signal to open.");
+            }
             ui.checkbox(&mut s.mute_digital, "Mute on digital radio reception")
                 .on_hover_text("Silences the harsh buzz of digital voice (DMR, dPMR, NXDN, P25, YSF, D-Star, M17) on this frequency, so you only hear analog speech. To hear what digital radios say, use Digital voice in Decode instead.");
             if s.mute_digital && self.selected_channel().is_some_and(|c| c.digital) {
@@ -2105,8 +2180,9 @@ impl App {
             }
         }
 
+        let mut af = None;
         if let Some(c) = self.selected_channel() {
-            crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
+            af = crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
             if s.mode == Mode::Wfm && s.sca != Sca::Off {
                 crate::ui::sound::mpx_view(ui, &c.heard);
             }
@@ -2114,7 +2190,29 @@ impl App {
                 self.tmc_panel(ui);
             }
         }
+        if let Some(hz) = af {
+            self.tune_to(hz);
+        }
         crate::ui::sound::controls(ui, &mut s);
+        if s.audio_view
+            && let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == id)
+        {
+            crate::ui::sound::audio_view(ui, &mut c.heard);
+        }
+
+        theme::section_help(ui, "Fine tuning", "Listen a little off the receiver's frequency, or let it follow a drifting carrier.");
+        let mut rit = s.rit_hz != 0.0;
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut rit, "RIT").on_hover_text("Receive incremental tuning: listen a little off the receiver's frequency without moving it, e.g. to a station that is slightly off.").changed() {
+                s.rit_hz = if rit { 100.0 } else { 0.0 };
+            }
+            if rit {
+                ui.add(egui::DragValue::new(&mut s.rit_hz).range(-5000.0..=5000.0).speed(5.0).suffix(" Hz"));
+            }
+        });
+        if matches!(s.mode, Mode::Nfm | Mode::Wfm | Mode::Am | Mode::Cw) {
+            ui.checkbox(&mut s.afc, "AFC (follow the carrier)").on_hover_text("Automatic frequency control: follows a transmitter that drifts or is a little off, within the filter. Not for SSB, which has no carrier.");
+        }
 
         if s.mode == Mode::Cw {
             theme::section_help(
@@ -2125,6 +2223,8 @@ impl App {
             ui.add(egui::Slider::new(&mut s.cw_pitch_hz, 300.0..=1200.0).suffix(" Hz"))
                 .on_hover_text("Pitch of the beep you hear for Morse. Pick whatever is comfortable; 600–800 Hz is common.");
         }
+
+        self.profiles_section(ui, &mut s);
 
         theme::section_help(
             ui,
@@ -2157,6 +2257,52 @@ impl App {
         }
     }
 
+    /// Receive profiles: the receiver's settings saved under a name and applied in one click
+    /// (volume stays as it is).
+    fn profiles_section(&mut self, ui: &mut egui::Ui, s: &mut RadioSettings) {
+        theme::section_help(ui, "Profiles", "Save how this receiver is set up (mode, filter, squelch, noise tools) under a name, and put it back in one click.");
+        let mut gone = None;
+        for (name, p) in &self.prefs.profiles {
+            ui.horizontal(|ui| {
+                if ui.button(name).on_hover_text(format!("Apply: {} {}", mode_info(p.mode).0, fmt_hz(p.bandwidth_hz))).clicked() {
+                    *s = RadioSettings { volume: s.volume, ..p.clone() };
+                }
+                if trash(ui).on_hover_text("Delete this profile").clicked() {
+                    gone = Some(name.clone());
+                }
+            });
+        }
+        if let Some(n) = gone {
+            self.prefs.profiles.remove(&n);
+        }
+        // The name field opens on request, so the Listen tab has no text field until then.
+        let id = egui::Id::unique("new profile name");
+        let Some(mut name) = ui.data_mut(|d| d.get_temp::<String>(id)) else {
+            if ui.button("Save as profile…").on_hover_text("Save this receiver's settings under a name").clicked() {
+                ui.data_mut(|d| d.insert_temp(id, String::new()));
+            }
+            return;
+        };
+        let mut keep = true;
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut name).hint_text("Name").desired_width(120.0));
+            if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Save profile")).on_hover_text("Save this receiver's settings under the name (one with the same name is replaced)").clicked() {
+                self.prefs.profiles.insert(name.trim().to_string(), s.clone());
+                keep = false;
+            }
+            if ui.button("Cancel").clicked() {
+                keep = false;
+            }
+        });
+        ui.data_mut(|d| {
+            if keep {
+                d.insert_temp(id, name);
+            } else {
+                d.remove::<String>(id);
+            }
+        });
+    }
+
     /// The receivers (VFOs) on this source: select, remove, transcribe, add.
     fn receivers_section(&mut self, ui: &mut egui::Ui) {
         self.source_picker(ui);
@@ -2170,6 +2316,7 @@ impl App {
         );
         let mut remove = None;
         let mut select = None;
+        let mut switch = None;
         #[cfg(not(target_arch = "wasm32"))]
         let mut transcribe = None;
         for c in &self.rig.channels {
@@ -2203,6 +2350,10 @@ impl App {
                                     .small()
                                     .color(theme::TEXT_DIM),
                             );
+                            let mut on = !c.settings.off;
+                            if ui.checkbox(&mut on, "").on_hover_text("Switch this receiver on or off. Off, it is silent and uses no processing; its settings stay.").changed() {
+                                switch = Some((c.id, RadioSettings { off: !on, ..c.settings.clone() }));
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -2238,6 +2389,9 @@ impl App {
         }
         if let Some(id) = remove {
             self.rig.engine.send(Command::RemoveChannel { id });
+        }
+        if let Some((id, s)) = switch {
+            self.send_settings(id, s);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(id) = transcribe {
@@ -3662,6 +3816,12 @@ pub(crate) struct Prefs {
     pub(crate) where_heard: std::collections::BTreeMap<String, crate::ui::heard::Heard>,
     /// The Map leaves the where-heard points out.
     pub(crate) hide_heard: bool,
+    /// ⏺ Record's folder, formats, what to leave out and its schedule.
+    pub(crate) rec: crate::ui::record::RecPrefs,
+    /// Tune past the radio's stated range ("no limits").
+    pub(crate) no_limits: bool,
+    /// Receive profiles: named receiver settings (mode, filter, noise tools…) to apply in one go.
+    pub(crate) profiles: std::collections::BTreeMap<String, RadioSettings>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

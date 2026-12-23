@@ -320,6 +320,36 @@ fn channel_tap_gets_only_its_channel_and_the_mix_is_unchanged() {
 }
 
 #[test]
+fn channels_recorder_gets_every_channel_and_a_player_plays_without_a_radio() {
+    let mut s = session();
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: json!({}) });
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: 0.0, settings: json!({}) });
+    let mut engine = Engine::from_session(s);
+    let ids = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+    let i = ids.clone();
+    engine.set_channels_recorder(Some(Box::new(move |chs| i.lock().unwrap().extend(chs.iter().map(|c| c.id)))));
+    engine.step(0.05);
+    assert_eq!(ids.lock().unwrap().iter().copied().collect::<Vec<_>>(), vec![1, 2]);
+
+    // No radio: 25 ms of a file at 0.5, then it ends; the speakers get exactly that.
+    let mut engine = Engine::new(Registry::default());
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h = heard.clone();
+    engine.set_audio(Box::new(move |m| h.lock().unwrap().extend_from_slice(m)));
+    let mut left = 1200;
+    engine.set_player(Some(Box::new(move |mix: &mut [f32]| {
+        let n = (mix.len() / 2).min(left);
+        mix[..2 * n].iter_mut().for_each(|s| *s += 0.5);
+        left -= n;
+        left > 0
+    })));
+    engine.step(0.1);
+    engine.step(0.1);
+    let got = heard.lock().unwrap();
+    assert_eq!(got.iter().filter(|s| **s == 0.5).count(), 2400, "{}", got.len());
+}
+
+#[test]
 fn a_device_returned_after_close_is_dropped() {
     let mut s = session();
     let dev = s.take_device().expect("lent");
@@ -375,6 +405,19 @@ fn out_of_range_frequency_is_refused_with_the_range() {
     let ev = s.drain_events();
     assert!(ev.contains(&Event::FrequencyChanged { hz: 7.1e6 }), "{ev:?}");
     assert!(ev.iter().any(|e| matches!(e, Event::DeviceCaps { frequency_ranges, .. } if frequency_ranges == &vec![(0.0, 1641e6)])), "{ev:?}");
+}
+
+#[test]
+fn no_limits_lets_any_frequency_through() {
+    let mut s = session();
+    s.drain_events();
+    s.handle(Command::SetDeviceSettings(serde_json::json!({ "no_limits": true })));
+    s.handle(Command::SetFrequency { hz: 2400e6 });
+    assert!(s.drain_events().contains(&Event::FrequencyChanged { hz: 2400e6 }));
+    s.handle(Command::SetDeviceSettings(serde_json::json!({ "no_limits": false })));
+    s.drain_events();
+    s.handle(Command::SetFrequency { hz: 2500e6 });
+    assert!(matches!(&s.drain_events()[..], [Event::Error(m)] if m.contains("not possible")));
 }
 
 /// Two channels on one offset and rate get exactly what one alone would, and the second carries on

@@ -92,6 +92,16 @@ its side, one row per frame or the highest/average over a time step, clearing an
 PNG; scroll over its left edge to zoom in time. −, + and Full at the top right of the spectrum zoom
 the view.
 
+The Listen tab also has: soft, normal or sharp filter edges and a shift for an asymmetric cut (and
+an SSB filter bank of width and low cut together), RIT, AFC that follows a drifting carrier, a
+second (smooth) noise blanker, noise reduction for NFM and WFM, an RNNoise speech denoiser, a
+squelch gate and an NFM delta squelch that opens on quieting rather than level, removing the CTCSS
+tone from the sound, an audio high-pass, an AM boxcar filter, binaural sound and left/right swap,
+OIRT stereo and blending to mono for weak WFM stations, clickable RDS alternative frequencies,
+receive profiles (settings saved under a name), and *Show the sound*: the audio's spectrum,
+waterfall and scope with its level, strongest tone and SINAD. Each receiver can be switched off in
+the Receivers tab. Settings › Tuning › *No limits* lets any frequency through to the radio.
+
 ### Calibration in the app
 
 📡 Radio → Correction → *Calibrate…* measures the clock error against a
@@ -138,8 +148,12 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 
 ### More tools
 
-- **⏺ Record** (status bar): the sound, or raw IQ as WAV, to `~/RustSDR/Recordings`. A file never
-  overwrites another: a name that exists gets `-2`, `-3`… The IQ file stops on retune and at 4 GB.
+- **⏺ Record** (status bar): the sound, or raw IQ as WAV, SigMF or `.sdriq`, to `~/RustSDR/Recordings`
+  or a folder chosen in Settings › Sound. A file never overwrites another: a name that exists gets
+  `-2`, `-3`… The IQ file stops on retune, and a WAV at 4 GB. Settings › Sound › Recording also has one
+  sound file per receiver, leaving out silence or squelched stretches, 6 dB of headroom and a daily
+  recording time; the button shows the level while it records. *Play a sound file…* plays a WAV
+  through the speakers.
   On the desktop, *This receiver's IQ (SigMF)* records only the selected receiver's band, at its own
   rate and centred on it, as `.sigmf-meta` and `.sigmf-data` (32-bit float); moving the receiver
   or retuning ends it.
@@ -681,10 +695,10 @@ or an IQ file. Any device setting can be given with `--set key=value` (for examp
 Open a recording in the app at start with `cargo run --release -p sdr-app -- path/to/iq.wav`, or drop
 an IQ file on the browser page. Raw IQ files need their rate (and optionally frequency) after the path:
 `capture.cu8?rate=2048000&freq=100e6`. Formats: WAV, SigMF (open the `.sigmf-meta` or `.sigmf-data`;
-rate, frequency and data type come from the metadata, little-endian only), raw `cu8`, `cs8`, `cs16`,
+rate, frequency and data type come from the metadata, little-endian only), SDRangel `.sdriq`, raw `cu8`, `cs8`, `cs16`,
 `cs32`, `cf32`, `cf64`, and real-only `ru8`, `ri8`, `ri16`, `rf32` (`fmt=` names the format when the
 extension does not). While a recording plays, the Radio tab has a position slider, jumps of 1 and
-10 s, and the SigMF annotations to jump to.
+10 s, a loop over a stretch you mark, and the SigMF annotations to jump to.
 
 `rustsdr bits` runs the 433/868 MHz front end over a recording (or reads a Flipper Zero `.sub` RAW
 file or a URH bit export) and prints every message as bits and hex. The settings are found per

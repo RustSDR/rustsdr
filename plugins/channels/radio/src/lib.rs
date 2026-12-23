@@ -4,8 +4,11 @@
 //! noise reduction / notches → AGC → resample to audio.
 //!
 //! Settings (JSON, every field optional; see [`Settings`]) and events:
-//! - "level" `{db, open, stereo, ctcss, dcs}` 20×/s: channel power in dBFS, squelch state, whether
-//!   the output is stereo now, and the CTCSS tone (Hz) / DCS code (octal digits) heard, if any.
+//! - "level" `{db, open, stereo, ctcss, dcs, digital, afc_hz, noise_db}` 20×/s: channel power in
+//!   dBFS, squelch state, whether the output is stereo now, the CTCSS tone (Hz) / DCS code (octal
+//!   digits) heard, if any, the AFC correction and the NFM noise above the voice band (delta squelch).
+//! - "audio" `{db, scope, rms_db, peak_db, tone_hz, sinad_db}` 10×/s while `audio_view` is on: the
+//!   output's spectrum (256 bins, 0..24 kHz), its last 10 ms, and level, strongest tone and SINAD.
 //! - "rds" `{pi, ps, rt, pty, pty_name, tp, ta, ct, ptyn, long_ps, country, af_khz, af_regional_khz,
 //!   rt_plus, eon, tmc_ltn, tmc}` when WFM RDS data changes (`pi` as hex text, `ct` as local ISO 8601
 //!   time with offset, `rt_plus` as {content type: text}, `eon` as [{pi, ps, af_khz, pty_name, tp,
@@ -16,13 +19,15 @@
 
 use sdr_core::{Complex32, Error, PluginEvent, Result};
 use sdr_dsp::audio::{
-    Agc, Biquad, CarrierAgc, CarrierPll, DcBlock, Deemphasis, FmDiscriminator, Lms,
+    Agc, Biquad, Boxcar, CarrierAgc, CarrierPll, DcBlock, Deemphasis, FmDiscriminator, Lms,
+    SpectralNr,
 };
+use sdr_dsp::filter::Hilbert;
 use sdr_dsp::cw::CwDecoder;
 use sdr_dsp::rds::Rds;
 use sdr_dsp::stereo::StereoDecoder;
 use sdr_dsp::tone::{CtcssDetector, DCS_CODES, DcsDetector};
-use sdr_dsp::{Decimator, Fir, Nco, NoiseBlanker, Resampler, Spectrum};
+use sdr_dsp::{Decimator, Fir, Nco, NoiseBlanker, NoiseBlanker2, Resampler, Spectrum};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -146,6 +151,26 @@ impl Sca {
     }
 }
 
+/// How steep the passband edges are: a soft filter rings less, a sharp one keeps neighbours out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FilterShape {
+    Soft,
+    #[default]
+    Normal,
+    Sharp,
+}
+
+impl FilterShape {
+    /// Filter length in passbands (taps per IF-rate/bandwidth), and the fewest and most taps.
+    fn taps(self) -> (f64, usize, usize) {
+        match self {
+            FilterShape::Soft => (2.0, 15, 201),
+            FilterShape::Normal => (4.0, 31, 401),
+            FilterShape::Sharp => (16.0, 63, 1001),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -191,6 +216,45 @@ pub struct Settings {
     /// Mute while the channel carries digital voice (DMR, dPMR, NXDN, P25, YSF, D-Star, M17),
     /// whose buzz is unpleasant as analog audio.
     pub mute_digital: bool,
+    pub filter_shape: FilterShape,
+    /// Moves the passband against the carrier for an asymmetric cut (Hz). USB/LSB: a positive
+    /// shift raises the low cut away from the carrier; other modes: the band moves up.
+    pub filter_shift_hz: f64,
+    /// Receive incremental tuning: listen this many Hz off the receiver's frequency.
+    pub rit_hz: f64,
+    /// Mono sound as the signal on the left and its 90° shifted copy on the right (spatial sound).
+    pub binaural: bool,
+    /// Swap left and right.
+    pub swap_lr: bool,
+    /// Second (averaging) noise blanker: like `nb_threshold`, but a click is replaced by the
+    /// recent signal instead of silence. `None` = off.
+    pub nb2_threshold: Option<f32>,
+    /// WFM: OIRT stereo (31.25 kHz polar modulation, the 65.8–74 MHz band) instead of the pilot tone.
+    pub oirt: bool,
+    /// WFM stereo: fade towards mono as reception gets noisy instead of switching at once.
+    pub stereo_blend: bool,
+    /// NFM/WFM spectral noise reduction, 0 (off) ..= 1.
+    pub fm_nr: f32,
+    /// The squelch changes state only after the signal has stayed on the other side of the
+    /// threshold this long (ms): short bursts stay muted and short dips do not chop speech.
+    pub squelch_gate_ms: f32,
+    /// NFM delta (noise) squelch: open while the noise above the voice band, in dB of the
+    /// demodulator's full scale, is below this. Works whatever the noise floor. `None` = off.
+    pub delta_squelch_db: Option<f32>,
+    /// Remove sub-audible CTCSS/DCS tones from the sound (a steep 300 Hz high-pass).
+    pub ctcss_notch: bool,
+    /// Audio high-pass at this frequency (Hz) against hum and rumble. `None` = off.
+    pub highpass_hz: Option<f64>,
+    /// AM: boxcar (moving-average) audio low-pass with its first null at the filter edge.
+    pub am_boxcar: bool,
+    /// Automatic frequency control (NFM, WFM, AM, CW): follow a carrier that drifts within the filter.
+    pub afc: bool,
+    /// Send "audio" events (spectrum, scope trace, level and SINAD of the sound).
+    pub audio_view: bool,
+    /// Receiver switched off: nothing is processed and nothing is heard, the settings stay.
+    pub off: bool,
+    /// Neural speech denoiser (RNNoise) on the sound.
+    pub rnnoise: bool,
 }
 
 impl Default for Settings {
@@ -218,6 +282,24 @@ impl Default for Settings {
             tone_squelch: ToneSquelch::None,
             raw_iq: false,
             mute_digital: false,
+            filter_shape: FilterShape::Normal,
+            filter_shift_hz: 0.0,
+            rit_hz: 0.0,
+            binaural: false,
+            swap_lr: false,
+            nb2_threshold: None,
+            oirt: false,
+            stereo_blend: false,
+            fm_nr: 0.0,
+            squelch_gate_ms: 0.0,
+            delta_squelch_db: None,
+            ctcss_notch: false,
+            highpass_hz: None,
+            am_boxcar: false,
+            afc: false,
+            audio_view: false,
+            off: false,
+            rnnoise: false,
         }
     }
 }
@@ -236,13 +318,16 @@ impl RxChannelPlugin for RadioPlugin {
 
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
         let settings = parse(settings)?;
+        // Open from the start only when nothing can close it (a gate would else mute the first moments).
+        let open = settings.squelch_db.is_none() && settings.delta_squelch_db.is_none() && settings.tone_squelch == ToneSquelch::None;
         Ok(Box::new(Radio {
             digital: settings.mute_digital.then(|| sdr_ch_dmr::DigitalWatch::new(input_rate)),
             chain: Chain::new(&settings, input_rate),
             settings,
             input_rate,
             digital_now: false,
-            squelch_open: true,
+            squelch_open: open,
+            gate_samples: 0,
             level_samples: 0,
         }))
     }
@@ -280,8 +365,16 @@ fn parse(v: Value) -> Result<Settings> {
         && s.manual_gain_db.is_finite()
         && (0.0..=1.0).contains(&s.nr_level)
         && s.nb_threshold.is_none_or(|t| t > 1.0)
+        && s.nb2_threshold.is_none_or(|t| t > 1.0)
         && s.notch_hz.is_none_or(|f| f > 0.0)
-        && s.nfm_deviation_hz > 0.0;
+        && s.highpass_hz.is_none_or(|f| f > 0.0 && f < 10_000.0)
+        && s.nfm_deviation_hz > 0.0
+        && (0.0..=1.0).contains(&s.fm_nr)
+        && s.filter_shift_hz.is_finite()
+        && s.rit_hz.is_finite()
+        && s.squelch_gate_ms.is_finite()
+        && s.squelch_gate_ms >= 0.0
+        && s.delta_squelch_db.is_none_or(f32::is_finite);
     if !ok {
         return Err(Error::InvalidArgument(format!("bad radio settings {s:?}")));
     }
@@ -296,6 +389,8 @@ struct Radio {
     input_rate: f64,
     chain: Chain,
     squelch_open: bool,
+    /// Samples the squelch has wanted to change state for (the squelch gate).
+    gate_samples: usize,
     level_samples: usize,
     /// Watches for digital voice when `mute_digital` is on.
     digital: Option<sdr_ch_dmr::DigitalWatch>,
@@ -304,6 +399,9 @@ struct Radio {
 
 impl RxChannel for Radio {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
+        if self.settings.off {
+            return;
+        }
         let start = out.audio.len();
         if let Some(w) = &mut self.digital {
             self.digital_now = w.push(iq);
@@ -317,6 +415,12 @@ impl RxChannel for Radio {
             Some(sq) if self.squelch_open => level >= sq - 2.0,
             Some(sq) => level >= sq,
         };
+        // Delta squelch with 2 dB hysteresis, like the level squelch.
+        let noise_open = match (self.settings.delta_squelch_db, self.chain.noise_db) {
+            (Some(sq), Some(n)) if self.squelch_open => n <= sq + 2.0,
+            (Some(sq), Some(n)) => n <= sq,
+            _ => true,
+        };
         let (ctcss, dcs) = match &self.chain.tones {
             Some((c, d)) => (c.tone(), d.code()),
             None => (None, None),
@@ -326,7 +430,17 @@ impl RxChannel for Radio {
             ToneSquelch::Ctcss(f) => ctcss.is_some_and(|t| (t - f).abs() < 0.05),
             ToneSquelch::Dcs(c) => self.chain.tones.as_ref().is_some_and(|(_, d)| d.has(c)),
         };
-        self.squelch_open = level_open && tone_open && !self.digital_now;
+        let want = level_open && noise_open && tone_open && !self.digital_now;
+        // Squelch gate: the new state must hold this long before it counts.
+        let gate = (self.settings.squelch_gate_ms as f64 * 1e-3 * self.input_rate) as usize;
+        if want == self.squelch_open {
+            self.gate_samples = 0;
+        } else {
+            self.gate_samples += iq.len();
+            if self.gate_samples >= gate {
+                (self.squelch_open, self.gate_samples) = (want, 0);
+            }
+        }
         if !self.squelch_open {
             out.audio[start..].fill(0.0);
         }
@@ -342,7 +456,8 @@ impl RxChannel for Radio {
             out.events.push(PluginEvent {
                 source: 0,
                 kind: "level".into(),
-                payload: serde_json::json!({ "db": level, "open": self.squelch_open, "stereo": out.stereo, "ctcss": ctcss, "dcs": dcs, "digital": self.digital_now }),
+                payload: serde_json::json!({ "db": level, "open": self.squelch_open, "stereo": out.stereo, "ctcss": ctcss, "dcs": dcs, "digital": self.digital_now,
+                    "afc_hz": self.chain.afc.as_ref().map(|a| a.hz), "noise_db": self.chain.noise_db }),
             });
             if let Some(rds) = &mut self.chain.rds
                 && rds.decoder.take_changed()
@@ -390,6 +505,9 @@ impl RxChannel for Radio {
             squelch_db: self.settings.squelch_db,
             tone_squelch: self.settings.tone_squelch,
             mute_digital: self.settings.mute_digital,
+            squelch_gate_ms: self.settings.squelch_gate_ms,
+            delta_squelch_db: self.settings.delta_squelch_db,
+            off: self.settings.off,
             ..new.clone()
         };
         if new.mute_digital != self.settings.mute_digital {
@@ -480,8 +598,98 @@ impl ScaDemod {
     }
 }
 
+/// Automatic frequency control: the carrier offset seen in the filtered IF, followed slowly.
+struct Afc {
+    /// Correction now (Hz), applied by the input mixer.
+    hz: f64,
+    limit: f64,
+}
+
+/// RNNoise on a 48 kHz stream: it works on 10 ms frames in 16-bit scale, so the sound is 10 ms late.
+struct Rnn {
+    st: Box<nnnoiseless::DenoiseState<'static>>,
+    pend: Vec<f32>,
+    ready: Vec<f32>,
+    pos: usize,
+}
+
+impl Rnn {
+    const N: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
+
+    fn new() -> Self {
+        Self { st: nnnoiseless::DenoiseState::new(), pend: vec![0.0; Self::N], ready: vec![0.0; Self::N], pos: 0 }
+    }
+
+    fn process(&mut self, buf: &mut [f32]) {
+        for s in buf {
+            let y = self.ready[self.pos] / 32768.0;
+            self.pend[self.pos] = *s * 32768.0;
+            *s = y;
+            self.pos += 1;
+            if self.pos == Self::N {
+                self.st.process_frame(&mut self.ready, &self.pend);
+                self.pos = 0;
+            }
+        }
+    }
+}
+
+/// What the audio view measures: spectrum frames and the last 10 ms of the sound.
+struct AudioView {
+    spectrum: Spectrum,
+    buf: Vec<Complex32>,
+    scope: Vec<f32>,
+}
+
+impl AudioView {
+    const SCOPE: usize = (AUDIO_RATE / 100.0) as usize;
+
+    fn new() -> Self {
+        // 512-point frames, 10 a second.
+        Self { spectrum: Spectrum::new(512, (AUDIO_RATE / 10.0) as usize), buf: Vec::new(), scope: Vec::new() }
+    }
+
+    fn process(&mut self, audio: &[f32], out: &mut ChannelOutput) {
+        self.scope.extend_from_slice(audio);
+        let extra = self.scope.len().saturating_sub(Self::SCOPE);
+        self.scope.drain(..extra);
+        self.buf.clear();
+        self.buf.extend(audio.iter().map(|&a| Complex32::new(a, 0.0)));
+        let Some(frame) = self.spectrum.push(&self.buf) else { return };
+        // A real signal: the positive half, DC..24 kHz. A full-scale sine reads −6 dB per side.
+        let db: Vec<f32> = frame[frame.len() / 2..].iter().map(|d| d + 6.02).collect();
+        out.events.push(PluginEvent { source: 0, kind: "audio".into(), payload: audio_measure(&db, &self.scope) });
+    }
+}
+
+/// Level, strongest tone and SINAD (the tone over everything else) from a spectrum frame
+/// (dB bins from DC to Nyquist) and a stretch of the sound itself.
+fn audio_measure(db: &[f32], scope: &[f32]) -> Value {
+    let bin_hz = AUDIO_RATE / 2.0 / db.len() as f64;
+    let p: Vec<f64> = db.iter().map(|d| 10f64.powf(*d as f64 / 10.0)).collect();
+    // The strongest tone above 50 Hz, and its window's spread (±3 bins).
+    let low = (50.0 / bin_hz).ceil() as usize;
+    let peak = (low..p.len()).max_by(|&a, &b| p[a].total_cmp(&p[b])).unwrap_or(low);
+    let tone: f64 = p[peak.saturating_sub(3)..(peak + 4).min(p.len())].iter().sum();
+    let total: f64 = p[low..].iter().sum();
+    let rms = (scope.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / scope.len().max(1) as f64).sqrt();
+    let peak_amp = scope.iter().fold(0f32, |m, s| m.max(s.abs())) as f64;
+    let db_of = |a: f64| (20.0 * a.max(1e-10).log10()) as f32;
+    serde_json::json!({
+        "db": db, "scope": scope, "rms_db": db_of(rms), "peak_db": db_of(peak_amp),
+        "tone_hz": peak as f64 * bin_hz, "sinad_db": (10.0 * (total / (total - tone).max(total * 1e-12)).log10()) as f32,
+    })
+}
+
 struct Chain {
     nb: Option<NoiseBlanker>,
+    nb2: Option<NoiseBlanker2>,
+    /// RIT and AFC: shifts the input before the decimator.
+    shift: Option<Nco>,
+    rit_hz: f64,
+    afc: Option<Afc>,
+    input_rate: f64,
+    if_rate: f64,
     nb_buf: Vec<Complex32>,
     decim: Decimator,
     filter: Fir,
@@ -506,6 +714,20 @@ struct Chain {
     lowpass: Option<[Biquad; 4]>,
     /// Morse decoder, in CW mode.
     cw: Option<CwDecoder>,
+    /// Audio high-pass (CTCSS removal or the user's cut) for the main and second path.
+    highpass: Option<[[Biquad; 2]; 2]>,
+    boxcar: Option<Boxcar>,
+    /// NFM: high-pass above the voice band, and the noise it measured last block (dB).
+    noise_hp: Option<[Biquad; 2]>,
+    noise_db: Option<f32>,
+    stereo_blend: bool,
+    /// Spectral noise reduction on the output, left and right.
+    fm_nr: Option<[SpectralNr; 2]>,
+    rnnoise: Option<[Rnn; 2]>,
+    binaural: Option<Hilbert>,
+    swap_lr: bool,
+    audio_view: Option<AudioView>,
+    analytic: Vec<Complex32>,
     if_buf: Vec<Complex32>,
     audio: Vec<f32>,
     audio2: Vec<f32>,
@@ -516,14 +738,16 @@ struct Chain {
 impl Chain {
     fn new(s: &Settings, input_rate: f64) -> Self {
         let bw = s.bandwidth_hz.min(input_rate);
-        let if_min = (bw * 1.25).max(12_000.0);
+        let sh = s.filter_shift_hz.clamp(-input_rate / 4.0, input_rate / 4.0);
+        let if_min = ((bw + 2.0 * sh.abs()) * 1.25).max(12_000.0);
         let factor = ((input_rate / if_min).floor() as usize).max(1);
         let rate = input_rate / factor as f64;
-        let taps = ((4.0 * rate / bw) as usize).clamp(31, 401) | 1;
+        let (per_bw, min_taps, max_taps) = s.filter_shape.taps();
+        let taps = ((per_bw * rate / bw) as usize).clamp(min_taps, max_taps) | 1;
         let (lo, hi) = match s.mode {
-            Mode::Usb => (0.0, bw),
-            Mode::Lsb => (-bw, 0.0),
-            _ => (-bw / 2.0, bw / 2.0),
+            Mode::Usb => (sh, bw + sh),
+            Mode::Lsb => (-bw - sh, -sh),
+            _ => (-bw / 2.0 + sh, bw / 2.0 + sh),
         };
         let filter = Fir::bandpass(taps, lo / rate, hi / rate);
         let deemph =
@@ -595,10 +819,26 @@ impl Chain {
             .flatten()
             .map(|f| ScaDemod::new(f, rate, s.deemphasis_us));
         // SCA takes over the audio path, so the stereo decoder is not built alongside it.
-        let stereo = (wfm && s.stereo && sca.is_none()).then(|| (StereoDecoder::new(rate), deemph()));
+        let stereo = (wfm && s.stereo && sca.is_none()).then(|| {
+            let dec = if s.oirt { StereoDecoder::oirt(rate) } else { StereoDecoder::new(rate) };
+            (dec, deemph())
+        });
         let two_paths = stereo.is_some() || s.raw_iq;
+        let oirt_stereo = s.oirt && stereo.is_some();
+        let hp_hz = match (s.ctcss_notch, s.highpass_hz) {
+            (true, Some(f)) => Some(f.max(300.0)),
+            (true, None) => Some(300.0),
+            (false, f) => f,
+        };
+        let carrier = matches!(s.mode, Mode::Nfm | Mode::Wfm | Mode::Am | Mode::Cw) && !s.raw_iq;
         Self {
             nb: s.nb_threshold.map(|t| NoiseBlanker::new(input_rate, t)),
+            nb2: s.nb2_threshold.map(|t| NoiseBlanker2::new(input_rate, t)),
+            shift: (s.rit_hz != 0.0 || (s.afc && carrier)).then(|| Nco::new(s.rit_hz, input_rate)),
+            rit_hz: s.rit_hz,
+            afc: (s.afc && carrier).then_some(Afc { hz: 0.0, limit: bw / 2.0 }),
+            input_rate,
+            if_rate: rate,
             nb_buf: Vec::new(),
             decim: Decimator::new(factor),
             filter,
@@ -625,11 +865,24 @@ impl Chain {
                 .then(|| (CtcssDetector::new(rate), DcsDetector::new(rate))),
             resampler: Resampler::new(rate, AUDIO_RATE),
             resampler2: two_paths.then(|| Resampler::new(rate, AUDIO_RATE)),
-            lowpass: (wfm && s.wfm_lowpass).then(|| {
+            // OIRT's subcarrier starts at 16 kHz, so its stereo needs the cut.
+            lowpass: (wfm && (s.wfm_lowpass || oirt_stereo)).then(|| {
                 let lp = |q| Biquad::lowpass(AUDIO_RATE, 15_000.0, q);
                 [lp(0.541), lp(1.307), lp(0.541), lp(1.307)]
             }),
             cw: (s.mode == Mode::Cw && !s.raw_iq).then(|| CwDecoder::new(rate)),
+            highpass: hp_hz.filter(|_| !s.raw_iq).map(|f| [Biquad::highpass4(rate, f), Biquad::highpass4(rate, f)]),
+            boxcar: (s.am_boxcar && s.mode == Mode::Am && !s.raw_iq).then(|| Boxcar::new((rate / (bw / 2.0)).round() as usize)),
+            // Above 4.5 kHz an NFM voice channel carries only noise; the IF must reach that high.
+            noise_hp: (fm && s.mode == Mode::Nfm && rate > 10_000.0).then(|| Biquad::highpass4(rate, 4_500.0)),
+            noise_db: None,
+            stereo_blend: s.stereo_blend,
+            fm_nr: (fm && s.fm_nr > 0.0).then(|| [SpectralNr::new(AUDIO_RATE, s.fm_nr), SpectralNr::new(AUDIO_RATE, s.fm_nr)]),
+            rnnoise: (s.rnnoise && !s.raw_iq).then(|| [Rnn::new(), Rnn::new()]),
+            binaural: (s.binaural && !two_paths).then(|| Hilbert::new(127)),
+            swap_lr: s.swap_lr,
+            audio_view: s.audio_view.then(AudioView::new),
+            analytic: Vec::new(),
             if_buf: Vec::new(),
             audio: Vec::new(),
             audio2: Vec::new(),
@@ -642,18 +895,38 @@ impl Chain {
     /// (None if no IF samples were produced).
     fn process(&mut self, iq: &[Complex32], volume: f32, out: &mut ChannelOutput) -> Option<f32> {
         self.if_buf.clear();
-        match &mut self.nb {
-            Some(nb) => {
-                self.nb_buf.clear();
-                self.nb_buf.extend_from_slice(iq);
-                nb.process(&mut self.nb_buf);
-                self.decim.process(&self.nb_buf, &mut self.if_buf);
+        if self.shift.is_some() || self.nb.is_some() || self.nb2.is_some() {
+            self.nb_buf.clear();
+            self.nb_buf.extend_from_slice(iq);
+            if let Some(n) = &mut self.shift {
+                n.mix(&mut self.nb_buf);
             }
-            None => self.decim.process(iq, &mut self.if_buf),
+            if let Some(nb) = &mut self.nb {
+                nb.process(&mut self.nb_buf);
+            }
+            if let Some(nb) = &mut self.nb2 {
+                nb.process(&mut self.nb_buf);
+            }
+            self.decim.process(&self.nb_buf, &mut self.if_buf);
+        } else {
+            self.decim.process(iq, &mut self.if_buf);
         }
         self.filter.process(&mut self.if_buf);
         if self.if_buf.is_empty() {
             return None;
+        }
+        if let (Some(afc), Some(nco)) = (&mut self.afc, &mut self.shift) {
+            // Mean phase step = the carrier's offset; only from a coherent signal, not from noise.
+            let (mut acc, mut pw) = (Complex32::default(), 0.0f32);
+            for w in self.if_buf.windows(2) {
+                acc += w[1] * w[0].conj();
+                pw += w[0].norm_sqr();
+            }
+            if acc.norm() > 0.3 * pw {
+                let est = acc.arg() as f64 * self.if_rate / std::f64::consts::TAU;
+                afc.hz = (afc.hz + 0.2 * est).clamp(-afc.limit, afc.limit);
+                nco.set_freq(self.rit_hz + afc.hz, self.input_rate);
+            }
         }
         let power =
             self.if_buf.iter().map(|s| s.norm_sqr()).sum::<f32>() / self.if_buf.len() as f32;
@@ -666,6 +939,10 @@ impl Chain {
                 if let Some(rds) = &mut self.rds {
                     rds.process(&self.audio);
                 }
+                if let Some([a, b]) = &mut self.noise_hp {
+                    let p = self.audio.iter().map(|&x| b.run(a.run(x)).powi(2)).sum::<f32>() / self.audio.len() as f32;
+                    self.noise_db = Some(10.0 * p.max(1e-20).log10());
+                }
                 if let Some((ctcss, dcs)) = &mut self.tones {
                     ctcss.process(&self.audio);
                     dcs.process(&self.audio);
@@ -677,6 +954,10 @@ impl Chain {
                     if let Some((dec, deemph2)) = &mut self.stereo {
                         let mpx = std::mem::take(&mut self.audio);
                         dec.process(&mpx, &mut self.audio, &mut self.audio2);
+                        if self.stereo_blend {
+                            let g = dec.blend();
+                            self.audio2.iter_mut().for_each(|s| *s *= g);
+                        }
                         if let Some(d) = deemph2 {
                             d.process(&mut self.audio2);
                         }
@@ -738,6 +1019,13 @@ impl Chain {
                 self.audio2.extend(self.if_buf.iter().map(|s| s.im));
             }
         }
+        if let Some([a, b]) = &mut self.highpass {
+            a.iter_mut().for_each(|f| f.process(&mut self.audio));
+            b.iter_mut().for_each(|f| f.process(&mut self.audio2));
+        }
+        if let Some(b) = &mut self.boxcar {
+            b.process(&mut self.audio);
+        }
         if let Some((lms, level)) = &mut self.nr {
             lms.denoise(&mut self.audio, *level);
         }
@@ -780,6 +1068,37 @@ impl Chain {
                 r1.process(&mut self.out_r);
                 r2.process(&mut self.out_r);
             }
+        }
+        if let Some([l, r]) = &mut self.fm_nr {
+            l.process(&mut self.out_l);
+            if stereo {
+                r.process(&mut self.out_r);
+            }
+        }
+        if let Some([l, r]) = &mut self.rnnoise {
+            l.process(&mut self.out_l);
+            if stereo {
+                r.process(&mut self.out_r);
+            }
+        }
+        if let Some(v) = &mut self.audio_view {
+            v.process(&self.out_l, out);
+        }
+        let stereo = match &mut self.binaural {
+            Some(h) if !stereo => {
+                // The signal left, its Hilbert transform right: 90° apart at every pitch.
+                self.analytic.clear();
+                h.process(&self.out_l, &mut self.analytic);
+                self.out_l.clear();
+                self.out_r.clear();
+                self.out_l.extend(self.analytic.iter().map(|z| z.re));
+                self.out_r.extend(self.analytic.iter().map(|z| z.im));
+                true
+            }
+            _ => stereo,
+        };
+        if stereo && self.swap_lr {
+            std::mem::swap(&mut self.out_l, &mut self.out_r);
         }
         out.stereo = stereo;
         if stereo {
@@ -1185,6 +1504,255 @@ mod tests {
         assert!(tone_level(&a, 1000.0) < 0.2 * tone_level(&b, 1000.0));
     }
 
+    /// Deterministic complex noise of rms `amp`.
+    fn noise_iq(seed: u32) -> impl FnMut() -> Complex32 {
+        let mut x = seed.max(1);
+        let mut u = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as f32 / u32::MAX as f32 - 0.5
+        };
+        // Uniform in ±0.5 has rms 0.29 per part.
+        move || Complex32::new(u(), u()) * 2.45
+    }
+
+    /// Power of everything in `audio` except DC and the tone at `freq` (second half).
+    fn rest_power(audio: &[f32], freq: f64) -> f64 {
+        let x = &audio[audio.len() / 2..];
+        let mean = x.iter().map(|&s| s as f64).sum::<f64>() / x.len() as f64;
+        let total = x.iter().map(|&s| (s as f64 - mean).powi(2)).sum::<f64>() / x.len() as f64;
+        total - tone_level(audio, freq).powi(2) / 2.0
+    }
+
+    #[test]
+    fn sharp_filter_shape_cuts_more_just_outside_the_passband() {
+        // USB 2.8 kHz: a tone at 3.6 kHz lies 800 Hz outside.
+        let outside = |shape: &str| {
+            let (a, _, _) = run_with(serde_json::json!({ "mode": "Usb", "bandwidth_hz": 2800.0, "agc": "Off", "filter_shape": shape }), 1.0, |t| Complex32::from_polar(0.1, (TAU * 3600.0 * t) as f32));
+            tone_level(&a, 3600.0)
+        };
+        let (soft, normal, sharp) = (outside("Soft"), outside("Normal"), outside("Sharp"));
+        assert!(sharp < 0.3 * normal && normal < soft, "soft {soft} normal {normal} sharp {sharp}");
+    }
+
+    #[test]
+    fn filter_shift_gives_an_asymmetric_cut() {
+        // USB with the low cut raised to 1 kHz: 300 Hz is gone, 2 kHz stays (sharp edges).
+        let level = |shift: f64, f: f64| {
+            let (a, _, _) = run_with(serde_json::json!({ "mode": "Usb", "bandwidth_hz": 2800.0, "filter_shape": "Sharp", "agc": "Off", "filter_shift_hz": shift }), 1.0, move |t| Complex32::from_polar(0.1, (TAU * f * t) as f32));
+            tone_level(&a, f)
+        };
+        assert!(level(0.0, 300.0) > 0.08 && level(1000.0, 300.0) < 0.01, "{} {}", level(0.0, 300.0), level(1000.0, 300.0));
+        assert!(level(1000.0, 2000.0) > 0.08);
+    }
+
+    #[test]
+    fn rit_listens_off_the_receiver_frequency() {
+        // A carrier 1.5 kHz up, with RIT +500 Hz, is a 1 kHz USB tone.
+        let (a, _, _) = run_with(serde_json::json!({ "mode": "Usb", "rit_hz": 500.0 }), 1.0, |t| Complex32::from_polar(0.1, (TAU * 1500.0 * t) as f32));
+        assert!(tone_level(&a, 1000.0) > 0.3 && tone_level(&a, 1500.0) < 0.05);
+    }
+
+    #[test]
+    fn binaural_puts_a_90_degree_copy_on_the_right_and_flip_swaps() {
+        let up = |t: f64| Complex32::from_polar(0.1, (TAU * 1000.0 * t) as f32);
+        let (l, r, _) = run_with(serde_json::json!({ "mode": "Usb", "binaural": true }), 1.0, up);
+        assert!(l.len() > 40_000 && l.len() == r.len());
+        let (tl, tr) = (tone_level(&l, 1000.0), tone_level(&r, 1000.0));
+        assert!(tl > 0.3 && (tl - tr).abs() < 0.05 * tl, "{tl} {tr}");
+        // 90° apart: L·R averages to ~0 while L·L does not.
+        let n = l.len() / 2;
+        let lr: f32 = (n..l.len()).map(|i| l[i] * r[i]).sum::<f32>() / n as f32;
+        let ll: f32 = (n..l.len()).map(|i| l[i] * l[i]).sum::<f32>() / n as f32;
+        assert!(lr.abs() < 0.05 * ll, "{lr} {ll}");
+        // Flip on a stereo station: the 1 kHz left channel comes out on the right.
+        let (l, r, _) = run_with(serde_json::json!({ "mode": "Wfm", "bandwidth_hz": 200_000.0, "deemphasis_us": 0.0, "swap_lr": true }), 2.4, broadcast(2.4));
+        assert!(tone_level(&r, 1000.0) > 0.3 && tone_level(&l, 2000.0) > 0.3);
+        assert!(tone_level(&r, 2000.0) < 0.03);
+    }
+
+    /// FM broadcast with OIRT polar stereo: L = 1 kHz, R = 2 kHz on a 31.25 kHz subcarrier whose
+    /// carrier is 14 dB down.
+    #[test]
+    fn wfm_decodes_oirt_stereo() {
+        let mut phase = 0.0;
+        let iq: Vec<Complex32> = (0..(RATE * 2.0) as usize)
+            .map(|i| {
+                let t = i as f64 / RATE;
+                let (l, r) = ((TAU * 1000.0 * t).sin(), (TAU * 2000.0 * t).sin());
+                let c = (TAU * 31_250.0 * t).sin();
+                let mpx = 0.4 * ((l + r) / 2.0 + (l - r) / 2.0 * c) + 0.08 * c;
+                phase += TAU * 75_000.0 * mpx / RATE;
+                Complex32::from_polar(0.5, phase as f32)
+            })
+            .collect();
+        let (l, r, _) = run_with(serde_json::json!({ "mode": "Wfm", "bandwidth_hz": 200_000.0, "deemphasis_us": 0.0, "oirt": true }), 2.0, move |t| iq[((t * RATE) as usize).min(iq.len() - 1)]);
+        assert!(r.len() > 20_000, "stereo {}", r.len());
+        let (l1, l2, r1, r2) = (tone_level(&l, 1000.0), tone_level(&l, 2000.0), tone_level(&r, 1000.0), tone_level(&r, 2000.0));
+        assert!(l1 > 0.3 && r2 > 0.3, "{l1} {r2}");
+        assert!(l2 < 0.05 * l1 && r1 < 0.05 * r2, "crosstalk {l2} {r1}");
+    }
+
+    #[test]
+    fn stereo_blend_narrows_a_noisy_station() {
+        let sig = broadcast(2.4);
+        let mut n = noise_iq(5);
+        let noisy: Vec<Complex32> = (0..(RATE * 2.4) as usize).map(|i| sig(i as f64 / RATE) + n() * 0.15).collect();
+        let at = move |t: f64| noisy[((t * RATE) as usize).min(noisy.len() - 1)];
+        let sep = |blend: bool| {
+            let (l, r, _) = run_with(serde_json::json!({ "mode": "Wfm", "bandwidth_hz": 200_000.0, "deemphasis_us": 0.0, "stereo_blend": blend }), 2.4, at.clone());
+            assert!(!r.is_empty(), "still stereo");
+            // Left's own tone over the right's leak into it.
+            tone_level(&l, 1000.0) / tone_level(&l, 2000.0).max(1e-6)
+        };
+        let (hard, blended) = (sep(false), sep(true));
+        assert!(blended < 0.7 * hard, "separation {hard} -> {blended}");
+    }
+
+    #[test]
+    fn fm_noise_reduction_lowers_the_hiss() {
+        // A weak NFM carrier with a 1 kHz tone, in noise.
+        let mut n = noise_iq(9);
+        let iq: Vec<Complex32> = (0..RATE as usize)
+            .map(|i| Complex32::from_polar(0.05, (3.0 * (TAU * 1000.0 * i as f64 / RATE).sin()) as f32) + n() * 0.004)
+            .collect();
+        let at = move |t: f64| iq[((t * RATE) as usize).min(iq.len() - 1)];
+        let (plain, _, _) = run_with(serde_json::json!({ "mode": "Nfm" }), 1.0, at.clone());
+        let (clean, _, _) = run_with(serde_json::json!({ "mode": "Nfm", "fm_nr": 1.0 }), 1.0, at);
+        let (t0, t1) = (tone_level(&plain, 1000.0), tone_level(&clean, 1000.0));
+        assert!((t1 - t0).abs() < 0.15 * t0, "tone {t0} -> {t1}");
+        assert!(rest_power(&clean, 1000.0) < 0.3 * rest_power(&plain, 1000.0), "{} -> {}", rest_power(&plain, 1000.0), rest_power(&clean, 1000.0));
+    }
+
+    #[test]
+    fn squelch_gate_ignores_short_bursts() {
+        // 100 ms of signal then quiet: opens without a gate, stays shut with a 200 ms gate.
+        let burst = |t: f64| Complex32::from_polar(if t < 0.1 { 0.5 } else { 0.0005 }, (TAU * 1000.0 * t) as f32);
+        for (gate, opened) in [(0.0, true), (200.0, false)] {
+            let (_, _, ev) = run_with(serde_json::json!({ "mode": "Nfm", "squelch_db": -40.0, "squelch_gate_ms": gate }), 0.3, burst);
+            assert_eq!(ev.iter().any(|e| e.kind == "level" && e.payload["open"] == true), opened, "gate {gate}");
+        }
+        let (_, _, ev) = run_with(serde_json::json!({ "mode": "Nfm", "squelch_db": -40.0, "squelch_gate_ms": 200.0 }), 0.6, |t| Complex32::from_polar(0.5, (TAU * 1000.0 * t) as f32));
+        assert_eq!(ev.iter().rev().find(|e| e.kind == "level").unwrap().payload["open"], true);
+    }
+
+    #[test]
+    fn delta_squelch_opens_on_quieting_not_on_level() {
+        let s = serde_json::json!({ "mode": "Nfm", "delta_squelch_db": -20.0 });
+        // Loud noise alone stays shut, whatever its level.
+        let mut n = noise_iq(3);
+        let noise: Vec<Complex32> = (0..(RATE / 2.0) as usize).map(|_| n() * 0.5).collect();
+        let (a, _, ev) = run_with(s.clone(), 0.5, move |t| noise[((t * RATE) as usize).min(noise.len() - 1)]);
+        let last = ev.iter().rev().find(|e| e.kind == "level").unwrap();
+        assert_eq!(last.payload["open"], false, "{}", last.payload);
+        assert!(a.iter().rev().take(1000).all(|v| *v == 0.0));
+        // A clean carrier with speech, even a weak one, opens it.
+        let (_, _, ev) = run_with(s, 0.5, |t| Complex32::from_polar(0.01, (3.0 * (TAU * 1000.0 * t).sin()) as f32));
+        let last = ev.iter().rev().find(|e| e.kind == "level").unwrap();
+        assert_eq!(last.payload["open"], true, "{}", last.payload);
+    }
+
+    #[test]
+    fn ctcss_notch_and_high_pass_remove_the_sub_audible_tone() {
+        let sig = |t: f64| Complex32::from_polar(0.5, (500.0 / 100.0 * (TAU * 100.0 * t).sin() + 2500.0 / 1000.0 * (TAU * 1000.0 * t).sin()) as f32);
+        let (plain, _, _) = run_with(serde_json::json!({ "mode": "Nfm" }), 1.0, sig);
+        for s in [serde_json::json!({ "mode": "Nfm", "ctcss_notch": true }), serde_json::json!({ "mode": "Nfm", "highpass_hz": 400.0 })] {
+            let (cut, _, ev) = run_with(s.clone(), 1.0, sig);
+            assert!(tone_level(&cut, 100.0) < 0.05 * tone_level(&plain, 100.0), "{s}");
+            assert!(tone_level(&cut, 1000.0) > 0.9 * tone_level(&plain, 1000.0), "{s}");
+            // The tone detector still hears it: it listens before the cut.
+            assert_eq!(ev.iter().rev().find(|e| e.kind == "level").unwrap().payload["ctcss"], 100.0);
+        }
+    }
+
+    #[test]
+    fn am_boxcar_keeps_speech_and_cuts_the_top() {
+        let am = |f: f64| move |t: f64| Complex32::new((0.1 * (1.0 + 0.5 * (TAU * f * t).sin())) as f32, 0.0);
+        let s = serde_json::json!({ "mode": "Am", "am_boxcar": true });
+        let (a, _, _) = run_with(s.clone(), 1.0, am(500.0));
+        assert!(tone_level(&a, 500.0) > 0.2);
+        let (plain, _, _) = run_with(serde_json::json!({ "mode": "Am" }), 1.0, am(4000.0));
+        let (boxed, _, _) = run_with(s, 1.0, am(4000.0));
+        assert!(tone_level(&boxed, 4000.0) < 0.5 * tone_level(&plain, 4000.0));
+    }
+
+    #[test]
+    fn afc_follows_an_offset_carrier() {
+        // NFM 2 kHz off: without AFC the sound carries a 0.4 offset, with it the AFC takes it out.
+        let sig = |t: f64| Complex32::from_polar(0.5, (TAU * 2000.0 * t + 3.0 * (TAU * 1000.0 * t).sin()) as f32);
+        let mean = |a: &[f32]| a[a.len() / 2..].iter().sum::<f32>() / (a.len() / 2) as f32;
+        let (plain, _, _) = run_with(serde_json::json!({ "mode": "Nfm" }), 1.0, sig);
+        let (afc, _, ev) = run_with(serde_json::json!({ "mode": "Nfm", "afc": true }), 1.0, sig);
+        assert!((mean(&plain) - 0.4).abs() < 0.05, "{}", mean(&plain));
+        assert!(mean(&afc).abs() < 0.02, "{}", mean(&afc));
+        let hz = ev.iter().rev().find(|e| e.kind == "level").unwrap().payload["afc_hz"].as_f64().unwrap();
+        assert!((hz - 2000.0).abs() < 50.0, "{hz}");
+        assert!(tone_level(&afc, 1000.0) > 0.4);
+    }
+
+    #[test]
+    fn audio_view_measures_tone_and_sinad() {
+        let (_, _, ev) = run_with(serde_json::json!({ "mode": "Usb", "audio_view": true }), 1.0, |t| Complex32::from_polar(0.1, (TAU * 1000.0 * t) as f32));
+        let a = ev.iter().rev().find(|e| e.kind == "audio").expect("audio event");
+        let p = &a.payload;
+        assert_eq!(p["db"].as_array().unwrap().len(), 256);
+        assert_eq!(p["scope"].as_array().unwrap().len(), 480);
+        assert!((p["tone_hz"].as_f64().unwrap() - 1000.0).abs() < 100.0, "{p}");
+        assert!(p["sinad_db"].as_f64().unwrap() > 30.0, "{p}");
+        // AGC holds the sine at 0.5: rms −9 dB, peak −6 dB.
+        assert!((p["rms_db"].as_f64().unwrap() + 9.0).abs() < 1.0 && (p["peak_db"].as_f64().unwrap() + 6.0).abs() < 1.0, "{p}");
+        // Steady noise: no tone stands out.
+        let mut n = noise_iq(4);
+        let noise: Vec<Complex32> = (0..RATE as usize).map(|_| n() * 0.1).collect();
+        let (_, _, ev) = run_with(serde_json::json!({ "mode": "Usb", "audio_view": true }), 1.0, move |t| noise[((t * RATE) as usize).min(noise.len() - 1)]);
+        let p = &ev.iter().rev().find(|e| e.kind == "audio").unwrap().payload;
+        assert!(p["sinad_db"].as_f64().unwrap() < 6.0, "{p}");
+    }
+
+    #[test]
+    fn off_switch_silences_the_receiver() {
+        let (a, _, ev) = run_with(serde_json::json!({ "mode": "Usb", "off": true }), 0.5, |t| Complex32::from_polar(0.1, (TAU * 1000.0 * t) as f32));
+        assert!(a.is_empty() && ev.is_empty());
+    }
+
+    #[test]
+    fn rnnoise_quietens_hiss() {
+        let mut x = 7u32;
+        let hiss: Vec<f32> = (0..(AUDIO_RATE as usize * 2))
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x as f32 / u32::MAX as f32 - 0.5) * 0.2
+            })
+            .collect();
+        let mut out = hiss.clone();
+        let mut r = Rnn::new();
+        for c in out.chunks_mut(1000) {
+            r.process(c);
+        }
+        let rms = |v: &[f32]| (v.iter().map(|s| s * s).sum::<f32>() / v.len() as f32).sqrt();
+        let half = hiss.len() / 2;
+        assert!(rms(&out[half..]) < 0.5 * rms(&hiss[half..]), "{} -> {}", rms(&hiss[half..]), rms(&out[half..]));
+        // Through the receiver: same length of sound, no panic.
+        let (a, _, _) = run_with(serde_json::json!({ "mode": "Usb", "rnnoise": true }), 0.5, |t| Complex32::from_polar(0.1, (TAU * 1000.0 * t) as f32));
+        assert!(a.len() > 20_000);
+    }
+
+    #[test]
+    fn nb2_keeps_the_wanted_signal() {
+        let s = serde_json::json!({ "mode": "Usb", "nb2_threshold": 5.0 });
+        let sig = |t: f64| {
+            let click = if ((t * RATE) as usize).is_multiple_of(25_000) { 30.0 } else { 0.0 };
+            Complex32::from_polar(0.1, (TAU * 700.0 * t) as f32) + Complex32::new(click, 0.0)
+        };
+        // The clicks make the AGC duck the tone; blanked, it comes back.
+        let (plain, _, _) = run_with(serde_json::json!({ "mode": "Usb" }), 1.0, sig);
+        let (a, _, _) = run_with(s, 1.0, sig);
+        assert!(tone_level(&a, 700.0) > 3.0 * tone_level(&plain, 700.0), "{} {}", tone_level(&plain, 700.0), tone_level(&a, 700.0));
+    }
+
     #[test]
     fn ctcss_squelch_opens_only_on_its_tone() {
         // NFM: 100 Hz CTCSS at 500 Hz deviation plus a 1 kHz "voice" at 2.5 kHz deviation.
@@ -1226,6 +1794,9 @@ mod tests {
             serde_json::json!({ "tone_squelch": { "Dcs": 28 } }),
             serde_json::json!({ "tone_squelch": { "Ctcss": 101.0 } }),
             serde_json::json!({ "nr_level": 2.0 }),
+            serde_json::json!({ "fm_nr": 1.5 }),
+            serde_json::json!({ "highpass_hz": -5.0 }),
+            serde_json::json!({ "squelch_gate_ms": -1.0 }),
         ] {
             assert!(RadioPlugin.create(bad, RATE).is_err());
         }

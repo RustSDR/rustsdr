@@ -15,7 +15,7 @@ pub mod survey;
 pub mod sweep;
 pub mod watch;
 pub mod trunk;
-pub use engine::{AudioSink, ChannelTap, Engine};
+pub use engine::{AUDIO_RATE, AudioSink, AudioSource, ChannelTap, ChannelsSink, Engine};
 
 use sdr_core::{Command, Complex32, Device, DeviceInfo, Error, Event, FrameCombine, Result, SpectrumOptions};
 use sdr_dsp::{Decimator, Nco, Spectrum};
@@ -315,7 +315,7 @@ impl Session {
                 let plugin = self.registry.device(&driver).ok_or_else(|| Error::NotFound(format!("device plugin {driver}")))?;
                 // Outermost, the range check: a frequency the radio cannot reach (after the
                 // converter's shift) is refused before the radio is touched, also by tools it is lent to.
-                let dev: Box<dyn Device> = Box::new(sdr_core::InRange(Box::new(converter::Converter::new(plugin.open(&DeviceInfo { driver, label: id.clone(), id })?))));
+                let dev: Box<dyn Device> = Box::new(sdr_core::InRange(Box::new(converter::Converter::new(plugin.open(&DeviceInfo { driver, label: id.clone(), id })?)), false));
                 let info = dev.info().clone();
                 self.device = Some(dev);
                 self.lent = false;

@@ -2704,6 +2704,43 @@ fn iq_over_udp_and_input_corrections() {
     assert!(h.query_by_label("Send").is_some());
 }
 
+/// ⏺ Record in the other formats: raw radio as SigMF (data and metadata) and as `.sdriq` (which the
+/// file player opens again), and the sound one file per receiver.
+#[test]
+fn record_sigmf_sdriq_and_per_receiver_sound() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("rustsdr-rec-fmt-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    let mut h = harness(Some("demo"));
+    h.state_mut().set_recordings_dir(dir.clone());
+    assert!(wait_until(&mut h, |h| h.query_by_label("⏺  Record").is_some()), "no Record button");
+    let files = |ext: &str| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(ext)).collect()).unwrap_or_default()
+    };
+    for (fmt, item, ext) in [("sigmf", "📻  Raw radio (IQ)", ".sigmf-data"), ("sdriq", "📻  Raw radio (IQ)", ".sdriq"), ("wav", "🔊  Sound (what you hear)", "Hz.wav")] {
+        h.state_mut().set_recording_format(fmt, true);
+        h.get_by_label("⏺  Record").click();
+        run_for(&mut h, 200);
+        h.get_by_label(item).click();
+        assert!(wait_until(&mut h, |h| h.query_by_label_contains("⏹  Recording").is_some()), "{fmt}: did not start");
+        run_for(&mut h, 1000);
+        h.get_by_label_contains("⏹  Recording").click();
+        assert!(wait_until(&mut h, |h| h.query_by_label("⏺  Record").is_some()), "{fmt}: did not stop");
+        let f = files(ext);
+        assert_eq!(f.len(), 1, "{fmt}: {f:?}");
+        assert!(std::fs::metadata(&f[0]).unwrap().len() > 10_000, "{fmt}: too short");
+    }
+    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(files(".sigmf-meta")[0].clone()).unwrap()).unwrap();
+    assert_eq!(meta["global"]["core:datatype"], "ci16_le");
+    assert!(meta["captures"][0]["core:frequency"].as_f64().unwrap() > 1e6);
+    let dev = sdr_dev_file::FileDevices::default();
+    use sdr_plugin_api::DevicePlugin;
+    let sdriq = files(".sdriq")[0].display().to_string();
+    let d = dev.open(&sdr_core::DeviceInfo { driver: "file".into(), id: sdriq, label: String::new() }).expect("the player opens the .sdriq");
+    assert!(d.sample_rate() > 1e6 && d.settings()["length_s"].as_f64().unwrap() > 0.1);
+    _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Transcript tab: "Include saved days" reads earlier days' transcript.jsonl, and the search
 /// filters by words, MHz or mode.
 #[test]

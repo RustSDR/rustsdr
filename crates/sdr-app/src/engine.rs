@@ -66,6 +66,8 @@ enum Msg {
     IqTap(&'static str, Option<sdr_session::IqTap>),
     ChannelIqTap(u32, Option<sdr_session::IqTap>),
     Recorder(Option<sdr_session::AudioSink>),
+    ChannelsRecorder(Option<sdr_session::ChannelsSink>),
+    Player(Option<sdr_session::AudioSource>),
 }
 
 /// Unread event batches (5 ms apart) before the engine stops sending spectra.
@@ -97,6 +99,8 @@ impl EngineHandle {
                             // A channel that is gone has nothing to record; the recorder notices it is gone.
                             Ok(Msg::ChannelIqTap(id, t)) => _ = engine.session_mut().set_channel_iq_tap(id, t),
                             Ok(Msg::Recorder(r)) => engine.set_recorder(r),
+                            Ok(Msg::ChannelsRecorder(r)) => engine.set_channels_recorder(r),
+                            Ok(Msg::Player(p)) => engine.set_player(p),
                             Ok(Msg::Lend(to)) => loans.lend(&mut engine, Borrower::Thread(to)),
                             Ok(Msg::Job(job)) => loans.lend(&mut engine, Borrower::Job(job)),
                             Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -162,6 +166,16 @@ impl EngineHandle {
     /// Sends the speaker mix to `rec` too (None: stop).
     pub fn set_recorder(&mut self, rec: Option<sdr_session::AudioSink>) {
         _ = self.tx.send(Msg::Recorder(rec));
+    }
+
+    /// Sends each receiver's own sound to `rec` too (None: stop).
+    pub fn set_channels_recorder(&mut self, rec: Option<sdr_session::ChannelsSink>) {
+        _ = self.tx.send(Msg::ChannelsRecorder(rec));
+    }
+
+    /// Plays `src` through the speakers (None: stop).
+    pub fn set_player(&mut self, src: Option<sdr_session::AudioSource>) {
+        _ = self.tx.send(Msg::Player(src));
     }
 
     pub fn poll(&mut self, _dt: f64) -> Vec<Event> {
@@ -447,6 +461,14 @@ impl EngineHandle {
 
     pub fn set_recorder(&mut self, rec: Option<sdr_session::AudioSink>) {
         self.engine.set_recorder(rec);
+    }
+
+    pub fn set_channels_recorder(&mut self, rec: Option<sdr_session::ChannelsSink>) {
+        self.engine.set_channels_recorder(rec);
+    }
+
+    pub fn set_player(&mut self, src: Option<sdr_session::AudioSource>) {
+        self.engine.set_player(src);
     }
 
     pub fn poll(&mut self, dt: f64) -> Vec<Event> {

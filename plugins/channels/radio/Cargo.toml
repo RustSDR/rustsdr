@@ -13,5 +13,7 @@ sdr-dsp.workspace = true
 sdr-plugin-api.workspace = true
 # Its digital-voice detector, for "mute digital radio".
 sdr-ch-dmr = { path = "../dmr" }
+# RNNoise (BSD-3-Clause), the neural speech denoiser.
+nnnoiseless = { version = "0.5", default-features = false }
 serde.workspace = true
 serde_json.workspace = true

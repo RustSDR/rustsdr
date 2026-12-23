@@ -127,8 +127,10 @@ pub fn check_frequency(dev: &dyn Device, hz: f64) -> Result<()> {
 }
 
 /// Decorator: refuses a frequency the radio cannot tune to before the radio is touched (some
-/// drivers drop the stream on a failed tune), with an error that says its range.
-pub struct InRange(pub Box<dyn Device>);
+/// drivers drop the stream on a failed tune), with an error that says its range. The second
+/// field is "no limits": the device setting `{"no_limits": true}` lets every frequency through
+/// to the driver (many tuners work past their stated range).
+pub struct InRange(pub Box<dyn Device>, pub bool);
 
 impl Device for InRange {
     fn info(&self) -> &DeviceInfo {
@@ -144,7 +146,9 @@ impl Device for InRange {
         self.0.frequency()
     }
     fn set_frequency(&mut self, hz: f64) -> Result<()> {
-        check_frequency(&*self.0, hz)?;
+        if !self.1 {
+            check_frequency(&*self.0, hz)?;
+        }
         self.0.set_frequency(hz)
     }
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
@@ -156,7 +160,15 @@ impl Device for InRange {
     fn settings(&self) -> serde_json::Value {
         self.0.settings()
     }
-    fn set_settings(&mut self, settings: serde_json::Value) -> Result<()> {
+    fn set_settings(&mut self, mut settings: serde_json::Value) -> Result<()> {
+        if let Some(m) = settings.as_object_mut()
+            && let Some(v) = m.remove("no_limits")
+        {
+            self.1 = v.as_bool().unwrap_or(false);
+            if m.is_empty() {
+                return Ok(());
+            }
+        }
         self.0.set_settings(settings)
     }
     fn frequency_ranges(&self) -> Vec<(f64, f64)> {
@@ -169,8 +181,10 @@ impl Device for InRange {
         self.0.sweep_block()
     }
     fn start_sweep(&mut self, first_hz: f64, step_hz: f64, hops: usize, blocks: usize) -> Result<()> {
-        check_frequency(&*self.0, first_hz)?;
-        check_frequency(&*self.0, first_hz + (hops.max(1) - 1) as f64 * step_hz)?;
+        if !self.1 {
+            check_frequency(&*self.0, first_hz)?;
+            check_frequency(&*self.0, first_hz + (hops.max(1) - 1) as f64 * step_hz)?;
+        }
         self.0.start_sweep(first_hz, step_hz, hops, blocks)
     }
     fn read_sweep(&mut self, buf: &mut [Complex32]) -> Result<f64> {

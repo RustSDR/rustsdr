@@ -337,6 +337,17 @@ impl App {
         theme::section(ui, "Typing a frequency");
         ui.label(RichText::new("Just start typing digits anywhere (or press Enter). 433.92 and 145.5 are MHz; add k, M or G for other units: 7074k, 1.09G.").color(theme::TEXT_DIM));
 
+        theme::section(ui, "Tuning range");
+        if ui
+            .checkbox(&mut self.prefs.no_limits, "No limits: tune outside the radio's stated range")
+            .on_hover_text("Lets any frequency through to the radio. Many tuners still work somewhat past what their driver states; where they do not, the radio just hears nothing. Off: frequencies outside the range are refused with a message.")
+            .changed()
+            && self.rig.device.is_some()
+        {
+            let on = self.prefs.no_limits;
+            self.rig.engine.send(sdr_core::Command::SetDeviceSettings(serde_json::json!({ "no_limits": on })));
+        }
+
         theme::section(ui, "Decoder sound");
         ui.checkbox(
             &mut self.prefs.hear_data_audio,
@@ -497,7 +508,7 @@ impl App {
             RichText::new("Each receiver has its own volume (top bar). M mutes.")
                 .small()
                 .color(theme::TEXT_DIM),
-        );
+        );        self.recording_settings(ui);
     }
 
     fn saved_settings(&mut self, ui: &mut egui::Ui) {

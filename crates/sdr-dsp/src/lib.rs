@@ -238,9 +238,56 @@ impl NoiseBlanker {
     }
 }
 
+/// Second noise blanker ("NB2", averaging): a sample whose magnitude jumps above `threshold` × the
+/// running average magnitude is replaced by a short running average of the signal itself instead
+/// of zero, so the blanked stretch keeps the carrier (gentler on AM and longer pulses).
+pub struct NoiseBlanker2 {
+    sig: Complex32,
+    mag: f32,
+    k: f32,
+    thresh: f32,
+}
+
+impl NoiseBlanker2 {
+    /// `threshold` is a magnitude ratio (e.g. 3–20); the magnitude average tracks over ~10 ms.
+    pub fn new(sample_rate: f64, threshold: f32) -> Self {
+        Self { sig: Complex32::default(), mag: 0.0, k: (1.0 / (sample_rate * 0.01)) as f32, thresh: threshold }
+    }
+
+    pub fn process(&mut self, buf: &mut [Complex32]) {
+        for s in buf {
+            let m = s.norm();
+            if self.mag == 0.0 {
+                (self.mag, self.sig) = (m, *s);
+            }
+            if m > self.thresh * self.mag {
+                *s = self.sig;
+            } else {
+                self.sig = self.sig * 0.75 + *s * 0.25;
+                self.mag += (m - self.mag) * self.k;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nb2_fills_impulses_with_the_signal() {
+        let rate = 250_000.0;
+        let clean = tone(1000.0, rate, 50_000);
+        let mut x = clean.clone();
+        for i in (100..x.len()).step_by(5000) {
+            x[i..i + 3].iter_mut().for_each(|s| *s += Complex32::new(40.0, 0.0));
+        }
+        let err = |y: &[Complex32]| y.iter().zip(&clean).map(|(a, b)| (a - b).norm_sqr()).sum::<f32>();
+        let before = err(&x);
+        NoiseBlanker2::new(rate, 5.0).process(&mut x);
+        // Each pulse is replaced by the recent signal, so almost nothing of it is left.
+        assert!(err(&x) < 1e-4 * before, "{} -> {}", before, err(&x));
+    }
 
     fn tone(freq: f64, rate: f64, n: usize) -> Vec<Complex32> {
         (0..n).map(|i| Complex32::from_polar(1.0, (TAU * freq * i as f64 / rate) as f32)).collect()

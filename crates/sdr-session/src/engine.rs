@@ -8,6 +8,9 @@ use sdr_plugin_api::Registry;
 /// Longest backlog we try to catch up on; beyond this, samples are skipped.
 const MAX_BACKLOG_S: f64 = 0.2;
 
+/// The rate of the mix and of every sink: what the channels produce.
+pub const AUDIO_RATE: f64 = 48_000.0;
+
 /// Where mixed channel audio goes (sound card ring, WAV file, network stream…).
 /// Interleaved stereo (L,R frames) at `AUDIO_RATE`; mono channels are sent to both sides.
 pub type AudioSink = Box<dyn FnMut(&[f32]) + Send>;
@@ -16,6 +19,13 @@ pub type AudioSink = Box<dyn FnMut(&[f32]) + Send>;
 /// It takes ownership of the block, so tapping costs no copy.
 pub type ChannelTap = Box<dyn FnMut(ChannelAudio) + Send>;
 
+/// Gets every channel's own audio of one pump (each receiver recorded to its own file).
+pub type ChannelsSink = Box<dyn FnMut(&[ChannelAudio]) + Send>;
+
+/// Adds sound to the mix: interleaved stereo frames at [`AUDIO_RATE`] (a sound file playing);
+/// returns false once it has finished.
+pub type AudioSource = Box<dyn FnMut(&mut [f32]) -> bool + Send>;
+
 /// Drives a `Session` in real time and mixes all channel audio into one sink.
 pub struct Engine {
     session: Session,
@@ -23,7 +33,13 @@ pub struct Engine {
     taps: Vec<(u32, ChannelTap)>,
     /// Also gets the mix that goes to the speakers (recording what you hear).
     recorder: Option<AudioSink>,
+    /// Gets each channel's audio (recording receivers to separate files).
+    channels_rec: Option<ChannelsSink>,
+    /// Played into the mix, also when no radio runs.
+    player: Option<AudioSource>,
     owed: f64,
+    /// Audio frames the player owes while no radio runs.
+    play_owed: f64,
     mix: Vec<f32>,
 }
 
@@ -34,7 +50,7 @@ impl Engine {
 
     /// Wraps a session that is already set up (device opened, channels added).
     pub fn from_session(session: Session) -> Self {
-        Self { session, audio: None, taps: Vec::new(), recorder: None, owed: 0.0, mix: Vec::new() }
+        Self { session, audio: None, taps: Vec::new(), recorder: None, channels_rec: None, player: None, owed: 0.0, play_owed: 0.0, mix: Vec::new() }
     }
 
     pub fn handle(&mut self, cmd: Command) {
@@ -56,6 +72,17 @@ impl Engine {
     /// Sends the mix that goes to the speakers to `rec` too (None: stop).
     pub fn set_recorder(&mut self, rec: Option<AudioSink>) {
         self.recorder = rec;
+    }
+
+    /// Sends each channel's own audio to `rec` too (None: stop).
+    pub fn set_channels_recorder(&mut self, rec: Option<ChannelsSink>) {
+        self.channels_rec = rec;
+    }
+
+    /// Plays `src` through the mix until it finishes (None: stop).
+    pub fn set_player(&mut self, src: Option<AudioSource>) {
+        self.player = src;
+        self.play_owed = 0.0;
     }
 
     pub fn session(&self) -> &Session {
@@ -88,12 +115,24 @@ impl Engine {
                         self.mix.as_chunks_mut::<2>().0.iter_mut().zip(&ch.samples).for_each(|([l, r], s)| (*l, *r) = (*l + s, *r + s));
                     }
                 }
+                if let Some(p) = &mut self.player {
+                    let want = 2 * (block as f64 / rate * AUDIO_RATE).round() as usize;
+                    if self.mix.len() < want {
+                        self.mix.resize(want, 0.0);
+                    }
+                    if !p(&mut self.mix[..want]) {
+                        self.player = None;
+                    }
+                }
                 self.mix.iter_mut().for_each(|s| *s = s.clamp(-1.0, 1.0));
                 if let Some(sink) = &mut self.audio {
                     sink(&self.mix);
                 }
                 if let Some(rec) = &mut self.recorder {
                     rec(&self.mix);
+                }
+                if let Some(rec) = &mut self.channels_rec {
+                    rec(&out);
                 }
                 if !self.taps.is_empty() {
                     for ch in out {
@@ -105,8 +144,33 @@ impl Engine {
             }
         } else {
             self.owed = 0.0;
+            self.play_alone(elapsed_s);
         }
         self.session.drain_events()
+    }
+
+    /// With no radio running, a playing file still reaches the speakers, 10 ms at a time.
+    fn play_alone(&mut self, elapsed_s: f64) {
+        let Some(p) = &mut self.player else { return };
+        let frames = (AUDIO_RATE / 100.0) as usize;
+        self.play_owed = (self.play_owed + elapsed_s * AUDIO_RATE).min(AUDIO_RATE * MAX_BACKLOG_S);
+        while self.play_owed >= frames as f64 {
+            self.play_owed -= frames as f64;
+            self.mix.clear();
+            self.mix.resize(2 * frames, 0.0);
+            let more = p(&mut self.mix);
+            self.mix.iter_mut().for_each(|s| *s = s.clamp(-1.0, 1.0));
+            if let Some(sink) = &mut self.audio {
+                sink(&self.mix);
+            }
+            if let Some(rec) = &mut self.recorder {
+                rec(&self.mix);
+            }
+            if !more {
+                self.player = None;
+                return;
+            }
+        }
     }
 }
 

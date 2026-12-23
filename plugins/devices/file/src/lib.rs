@@ -2,11 +2,12 @@
 //!
 //! Device id: a path or an in-memory name (browser uploads), optionally followed by
 //! `?rate=2048000&freq=100000000&fmt=cu8`. Missing values are taken from the WAV header, the
-//! SigMF metadata (`.sigmf-meta` next to its `.sigmf-data`), or from the file name:
-//! `..._100000000Hz_...` (SDR++) or `gqrx_<date>_<time>_<freq>_<rate>_fc.raw` (gqrx).
+//! SigMF metadata (`.sigmf-meta` next to its `.sigmf-data`), the `.sdriq` header (SDRangel), or
+//! from the file name: `..._100000000Hz_...` (SDR++) or `gqrx_<date>_<time>_<freq>_<rate>_fc.raw` (gqrx).
 //!
-//! Settings: `{position_s, length_s, annotations: [{start_s, length_s, label, lo_hz, hi_hz}]}`;
-//! `{"seek_s": t}` jumps to `t` seconds.
+//! Settings: `{position_s, length_s, loop_s, annotations: [{start_s, length_s, label, lo_hz, hi_hz}]}`;
+//! `{"seek_s": t}` jumps to `t` seconds; `{"loop_s": [a, b]}` plays `a`..`b` seconds over and over
+//! (`null`: the whole file).
 //!
 //! The recording viewer opens the same ids as a [`Recording`] (read anywhere, never looping);
 //! its logic is in [`view`].
@@ -116,6 +117,13 @@ impl FileDevices {
             return Ok((info, rate, freq, Reader::raw(src, meta.fmt)?, meta.annotations));
         }
 
+        if lower.ends_with(".sdriq") {
+            let mut src = src;
+            let (rate, freq, fmt) = sdriq_header(&mut src).map_err(|e| Error::Device(format!("{name}: {e}")))?;
+            let info = DeviceInfo { driver: "file".into(), id: info.id.clone(), label: name.rsplit(['/', '\\']).next().unwrap_or(name).to_string() };
+            return Ok((info, rate, freq, Reader::Raw(src, fmt, Vec::new(), SDRIQ_HEADER), Vec::new()));
+        }
+
         let (reader, rate) = if lower.ends_with(".wav") {
             let wav = hound::WavReader::new(src).map_err(|e| Error::Device(format!("{name}: {e}")))?;
             let spec = wav.spec();
@@ -202,6 +210,28 @@ pub fn write_sigmf_meta(data: &std::path::Path, rate: f64, freq: f64, descriptio
     std::fs::write(data.with_extension("sigmf-meta"), serde_json::to_vec_pretty(&meta)?)
 }
 
+/// Bytes before the samples of an `.sdriq` file.
+pub const SDRIQ_HEADER: u64 = 32;
+
+/// The `.sdriq` header (SDRangel's file format, all little-endian): sample rate u32, centre
+/// frequency u64 (Hz), start time u64 (ms since 1970), sample size u32 (16 or 24 bits), 4 zero
+/// bytes, then the CRC-32 of the 28 bytes before it. 24-bit samples are kept in 32 bits.
+/// Returns (rate, frequency, format).
+fn sdriq_header(src: &mut Box<dyn Source>) -> std::result::Result<(f64, f64, RawFmt), String> {
+    let mut h = [0u8; SDRIQ_HEADER as usize];
+    src.read_exact(&mut h).map_err(|_| "shorter than an .sdriq header".to_string())?;
+    let u32_at = |i: usize| u32::from_le_bytes(h[i..i + 4].try_into().unwrap());
+    if !sdr_dsp::crc::crc32_lsb(&h[..28], 0xEDB8_8320, !0) != u32_at(28) {
+        return Err("not an .sdriq file (its header check fails)".into());
+    }
+    let fmt = match u32_at(20) {
+        16 => RawFmt::Cs16,
+        24 => RawFmt::Cs24,
+        b => return Err(format!("{b}-bit samples are not supported (16 and 24 are)")),
+    };
+    Ok((u32_at(0) as f64, u64::from_le_bytes(h[4..12].try_into().unwrap()) as f64, fmt))
+}
+
 /// What a `.sigmf-meta` file says.
 struct Meta {
     fmt: RawFmt,
@@ -261,6 +291,8 @@ enum RawFmt {
     Cs8,
     Cs16,
     Cs32,
+    /// 24-bit samples in 32-bit words (SDRangel).
+    Cs24,
     Cf32,
     Cf64,
     /// Real samples only (Q = 0).
@@ -293,7 +325,7 @@ impl RawFmt {
             RawFmt::Ru8 | RawFmt::Rs8 => 1,
             RawFmt::Cu8 | RawFmt::Cs8 | RawFmt::Rs16 => 2,
             RawFmt::Cs16 | RawFmt::Rf32 => 4,
-            RawFmt::Cs32 | RawFmt::Cf32 => 8,
+            RawFmt::Cs32 | RawFmt::Cs24 | RawFmt::Cf32 => 8,
             RawFmt::Cf64 => 16,
         }
     }
@@ -306,8 +338,9 @@ impl RawFmt {
                 let v = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as f32 / 32768.0;
                 Complex32::new(v(0), v(2))
             }
-            RawFmt::Cs32 => {
-                let v = |i: usize| i32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as f32 / 2_147_483_648.0;
+            RawFmt::Cs32 | RawFmt::Cs24 => {
+                let full = if self == RawFmt::Cs24 { 8_388_608.0 } else { 2_147_483_648.0 };
+                let v = |i: usize| i32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as f32 / full;
                 Complex32::new(v(0), v(4))
             }
             RawFmt::Cf32 => {
@@ -328,22 +361,23 @@ impl RawFmt {
 
 enum Reader {
     Wav(hound::WavReader<Box<dyn Source>>),
-    Raw(Box<dyn Source>, RawFmt, Vec<u8>),
+    /// Samples after a header of this many bytes.
+    Raw(Box<dyn Source>, RawFmt, Vec<u8>, u64),
 }
 
 impl Reader {
     fn raw(src: Box<dyn Source>, fmt: RawFmt) -> Result<Self> {
-        Ok(Reader::Raw(src, fmt, Vec::new()))
+        Ok(Reader::Raw(src, fmt, Vec::new(), 0))
     }
 
     /// Samples in the file.
     fn len(&mut self) -> Result<u64> {
         match self {
             Reader::Wav(w) => Ok(w.duration() as u64),
-            Reader::Raw(r, fmt, _) => {
+            Reader::Raw(r, fmt, _, head) => {
                 let n = r.seek(SeekFrom::End(0)).map_err(|e| Error::Device(e.to_string()))?;
-                r.seek(SeekFrom::Start(0)).map_err(|e| Error::Device(e.to_string()))?;
-                Ok(n / fmt.bytes_per_sample() as u64)
+                r.seek(SeekFrom::Start(*head)).map_err(|e| Error::Device(e.to_string()))?;
+                Ok(n.saturating_sub(*head) / fmt.bytes_per_sample() as u64)
             }
         }
     }
@@ -352,7 +386,7 @@ impl Reader {
     fn seek(&mut self, n: u64) -> Result<()> {
         match self {
             Reader::Wav(w) => w.seek(n.min(u32::MAX as u64) as u32),
-            Reader::Raw(r, fmt, _) => r.seek(SeekFrom::Start(n * fmt.bytes_per_sample() as u64)).map(drop),
+            Reader::Raw(r, fmt, _, head) => r.seek(SeekFrom::Start(*head + n * fmt.bytes_per_sample() as u64)).map(drop),
         }
         .map_err(|e| Error::Device(e.to_string()))
     }
@@ -382,7 +416,7 @@ impl Reader {
                 }
                 Ok(n)
             }
-            Reader::Raw(r, fmt, bytes) => {
+            Reader::Raw(r, fmt, bytes, _) => {
                 let bps = fmt.bytes_per_sample();
                 bytes.resize(buf.len() * bps, 0);
                 // Fill as many whole samples as the stream gives us.
@@ -412,13 +446,15 @@ struct FileDevice {
     /// Samples in the file, and the next one to play.
     len: u64,
     pos: u64,
+    /// Plays this stretch (samples) over and over instead of the whole file.
+    looped: Option<(u64, u64)>,
     annotations: Vec<Annotation>,
 }
 
 impl FileDevice {
     fn open(info: DeviceInfo, rate: f64, freq: f64, mut reader: Reader, annotations: Vec<Annotation>) -> Result<Box<dyn Device>> {
         let len = reader.len()?;
-        Ok(Box::new(FileDevice { info, rate, freq, reader, len, pos: 0, annotations }))
+        Ok(Box::new(FileDevice { info, rate, freq, reader, len, pos: 0, looped: None, annotations }))
     }
 }
 
@@ -445,12 +481,19 @@ impl Device for FileDevice {
         Ok(())
     }
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
-        let mut n = self.reader.read_once(buf)?;
+        let (start, end) = self.looped.unwrap_or((0, self.len));
+        if self.pos >= end {
+            self.reader.seek(start)?;
+            self.pos = start;
+        }
+        let first = buf.len().min((end - self.pos) as usize);
+        let mut n = self.reader.read_once(&mut buf[..first])?;
         self.pos += n as u64;
         if n < buf.len() {
-            self.reader.seek(0)?;
-            let k = self.reader.read_once(&mut buf[n..])?;
-            (n, self.pos) = (n + k, k as u64);
+            self.reader.seek(start)?;
+            let more = (buf.len() - n).min((end - start) as usize);
+            let k = self.reader.read_once(&mut buf[n..n + more])?;
+            (n, self.pos) = (n + k, start + k as u64);
             if n == 0 {
                 return Err(Error::Device(format!("{}: file has no samples", self.info.label)));
             }
@@ -464,7 +507,8 @@ impl Device for FileDevice {
             .iter()
             .map(|a| serde_json::json!({ "start_s": s(a.start), "length_s": s(a.count), "label": a.label, "lo_hz": a.lo_hz, "hi_hz": a.hi_hz }))
             .collect();
-        serde_json::json!({ "position_s": s(self.pos), "length_s": s(self.len), "annotations": notes })
+        let looped = self.looped.map(|(a, b)| serde_json::json!([s(a), s(b)]));
+        serde_json::json!({ "position_s": s(self.pos), "length_s": s(self.len), "loop_s": looped, "annotations": notes })
     }
     fn set_settings(&mut self, v: serde_json::Value) -> Result<()> {
         // Other keys (a radio's gain or correction) mean nothing to a recording.
@@ -472,6 +516,14 @@ impl Device for FileDevice {
             let n = ((t.max(0.0) * self.rate) as u64).min(self.len.saturating_sub(1));
             self.reader.seek(n)?;
             self.pos = n;
+        }
+        if let Some(l) = v.get("loop_s") {
+            let at = |t: &serde_json::Value| t.as_f64().map(|t| ((t.max(0.0) * self.rate) as u64).min(self.len));
+            self.looped = match l.as_array().map(|a| a.iter().map(at).collect::<Vec<_>>()).as_deref() {
+                Some([Some(a), Some(b)]) if a < b => Some((*a, *b)),
+                None => None,
+                _ => return Err(Error::InvalidArgument("loop_s is [start, end] in seconds with start before end, or null".into())),
+            };
         }
         Ok(())
     }
@@ -495,6 +547,55 @@ mod tests {
         assert_eq!(d.read(&mut buf).unwrap(), 5);
         assert!((buf[0].re - 0.996).abs() < 0.01 && (buf[0].im + 0.996).abs() < 0.01);
         assert_eq!(buf[3], buf[0], "loops back to the start");
+    }
+
+    #[test]
+    fn sdriq_header_rate_frequency_and_24_bits() {
+        let head = |rate: u32, freq: u64, bits: u32| {
+            let mut h: Vec<u8> = [&rate.to_le_bytes()[..], &freq.to_le_bytes(), &1_700_000_000_000u64.to_le_bytes(), &bits.to_le_bytes(), &[0; 4]].concat();
+            h.extend((!sdr_dsp::crc::crc32_lsb(&h, 0xEDB8_8320, !0)).to_le_bytes());
+            h
+        };
+        let dev = FileDevices::default();
+        let mut f = head(48_000, 433_920_000, 16);
+        f.extend([16384i16, -16384, 0, 8192].iter().flat_map(|v| v.to_le_bytes()));
+        dev.add_bytes("cap.sdriq", f);
+        let mut d = open(&dev, "cap.sdriq").unwrap();
+        assert_eq!((d.sample_rate(), d.frequency()), (48_000.0, 433_920_000.0));
+        let mut buf = [Complex32::default(); 3];
+        assert_eq!(d.read(&mut buf).unwrap(), 3);
+        assert_eq!((buf[0], buf[1], buf[2]), (Complex32::new(0.5, -0.5), Complex32::new(0.0, 0.25), Complex32::new(0.5, -0.5)));
+        let mut f = head(1000, 1, 24);
+        f.extend([4_194_304i32, -4_194_304].iter().flat_map(|v| v.to_le_bytes()));
+        dev.add_bytes("deep.sdriq", f);
+        let mut buf = [Complex32::default(); 1];
+        open(&dev, "deep.sdriq").unwrap().read(&mut buf).unwrap();
+        assert_eq!(buf[0], Complex32::new(0.5, -0.5));
+        // A damaged header is refused.
+        let mut f = head(1000, 1, 16);
+        f[0] ^= 1;
+        dev.add_bytes("bad.sdriq", f);
+        assert!(open(&dev, "bad.sdriq").is_err());
+    }
+
+    #[test]
+    fn loop_plays_one_stretch_over_and_over() {
+        let dev = FileDevices::default();
+        // Ten samples whose I counts 0..9, at 10 S/s.
+        dev.add_bytes("n.cs8", (0..10u8).flat_map(|i| [i * 10, 0]).collect());
+        let mut d = open(&dev, "n.cs8?rate=10").unwrap();
+        d.set_settings(serde_json::json!({ "loop_s": [0.3, 0.6] })).unwrap();
+        assert_eq!(d.settings()["loop_s"], serde_json::json!([0.3, 0.6]));
+        let mut buf = [Complex32::default(); 8];
+        // From the start to the loop's end, then back to its start.
+        assert_eq!(d.read(&mut buf).unwrap(), 8);
+        let i = |b: &[Complex32]| b.iter().map(|s| (s.re * 128.0 / 10.0).round() as u8).collect::<Vec<_>>();
+        assert_eq!(i(&buf), [0, 1, 2, 3, 4, 5, 3, 4]);
+        d.read(&mut buf[..3]).unwrap();
+        assert_eq!(i(&buf[..3]), [5, 3, 4]);
+        assert!(d.set_settings(serde_json::json!({ "loop_s": [0.6, 0.3] })).is_err());
+        d.set_settings(serde_json::json!({ "loop_s": null })).unwrap();
+        assert!(d.settings()["loop_s"].is_null());
     }
 
     #[test]

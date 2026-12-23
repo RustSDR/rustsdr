@@ -1,27 +1,51 @@
-//! Listen tab: the radio's sound-cleanup controls (AGC, noise blanker/reduction, notches, synchronous AM,
-//! CW sideband, NFM deviation, tone squelch, stereo) and what the receiver reports (stereo pilot, RDS, tones).
+//! Listen tab: the radio's sound-cleanup controls (AGC, noise blankers/reduction, notches, synchronous AM,
+//! CW sideband, NFM deviation, tone squelch, stereo, RIT/AFC, binaural) and what the receiver reports
+//! (stereo pilot, RDS, tones, the audio view).
 
 use crate::ui::theme;
 use eframe::egui::{self, RichText};
 use sdr_ch_radio::{AgcMode, Mode, Sca, Settings, Sideband, ToneSquelch};
 use serde_json::Value;
 
-/// What the receiver last reported: `level` fields (stereo, ctcss, dcs), the latest `rds` payload,
-/// and the latest `mpx` spectrum frame (SCA): (dB bins DC..Nyquist, Nyquist Hz, marked subcarrier Hz).
+/// What the receiver last reported: `level` fields (stereo, ctcss, dcs, AFC, noise), the latest
+/// `rds` payload, the latest `mpx` spectrum frame (SCA): (dB bins DC..Nyquist, Nyquist Hz, marked
+/// subcarrier Hz), and the audio view's frames.
 #[derive(Default, Clone)]
 pub(crate) struct Heard {
     pub stereo: bool,
     pub ctcss: Option<f64>,
     pub dcs: Option<u64>,
+    pub afc_hz: Option<f64>,
+    pub noise_db: Option<f64>,
     pub rds: Option<Value>,
     pub mpx: Option<(Vec<f32>, f64, f64)>,
+    /// The latest "audio" payload, its spectra newest first (the audio waterfall), and the
+    /// waterfall's texture with whether it needs redrawing.
+    pub audio: Option<Value>,
+    pub audio_rows: std::collections::VecDeque<Vec<f32>>,
+    pub audio_tex: Option<(egui::TextureHandle, bool)>,
 }
+
+/// Rows kept for the audio waterfall (10 a second: 12 s).
+const AUDIO_ROWS: usize = 120;
 
 impl Heard {
     pub(crate) fn on_level(&mut self, p: &Value) {
         self.stereo = p["stereo"].as_bool().unwrap_or(false);
         self.ctcss = p["ctcss"].as_f64();
         self.dcs = p["dcs"].as_u64();
+        self.afc_hz = p["afc_hz"].as_f64();
+        self.noise_db = p["noise_db"].as_f64();
+    }
+
+    pub(crate) fn on_audio(&mut self, p: Value) {
+        let db: Vec<f32> = p["db"].as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap_or(-120.0) as f32).collect()).unwrap_or_default();
+        self.audio_rows.push_front(db);
+        self.audio_rows.truncate(AUDIO_ROWS);
+        if let Some((_, dirty)) = &mut self.audio_tex {
+            *dirty = true;
+        }
+        self.audio = Some(p);
     }
 
     pub(crate) fn on_mpx(&mut self, p: &Value) {
@@ -42,7 +66,9 @@ impl Heard {
 }
 
 /// Station info for broadcast FM (RDS) and detected sub-audible tones. Shown above the controls.
-pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) {
+/// Returns an RDS alternative frequency (Hz) the user clicked, to retune there.
+pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) -> Option<f64> {
+    let mut go = None;
     if mode == Mode::Wfm {
         let rds = h.rds.as_ref();
         let text = |key: &str| {
@@ -96,10 +122,18 @@ pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) {
                     .map(|a| a.iter().filter_map(Value::as_f64).map(|k| format!("{:.1}", k / 1000.0)).collect::<Vec<_>>().join(", "))
                     .unwrap_or_default()
             };
-            let af = rds.map(|r| mhz(&r["af_khz"])).unwrap_or_default();
-            if !af.is_empty() {
-                ui.label(RichText::new(format!("Same programme on {af} MHz")).small().color(theme::TEXT_DIM))
-                    .on_hover_text("Other frequencies with the same programme (RDS alternative frequencies)");
+            let afs: Vec<f64> = rds.and_then(|r| r["af_khz"].as_array()).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+            if !afs.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Same programme on").small().color(theme::TEXT_DIM))
+                        .on_hover_text("Other frequencies with the same programme (RDS alternative frequencies)");
+                    for k in afs {
+                        if ui.small_button(format!("{:.1}", k / 1000.0)).on_hover_text("Tune there: the same programme, maybe stronger").clicked() {
+                            go = Some(k * 1e3);
+                        }
+                    }
+                    ui.label(RichText::new("MHz").small().color(theme::TEXT_DIM));
+                });
             }
             let others: Vec<String> = rds
                 .and_then(|r| r["eon"].as_array())
@@ -136,6 +170,11 @@ pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) {
             "The transmitter adds this hidden tone or code. Set the tone squelch below to it to hear only this group of radios.",
         );
     }
+    if let Some(hz) = h.afc_hz {
+        ui.label(RichText::new(format!("AFC {hz:+.0} Hz")).small().color(theme::TEXT_DIM))
+            .on_hover_text("How far the automatic frequency control has moved to follow the carrier");
+    }
+    go
 }
 
 /// Mode-specific controls. Edits `s`; the caller sends it when it changed.
@@ -172,6 +211,13 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
                     ui.checkbox(&mut s.wfm_lowpass, "Cut above 15 kHz").on_hover_text(
                         "Removes the high whistle and hiss above the programme (15 kHz). Helpful on weak stations; costs a little treble.",
                     );
+                    ui.checkbox(&mut s.stereo_blend, "Blend to mono when noisy").on_hover_text(
+                        "As reception gets noisier, stereo narrows smoothly towards mono instead of hissing until it switches off.",
+                    );
+                    ui.checkbox(&mut s.oirt, "OIRT stereo (65.8–74 MHz)").on_hover_text(
+                        "The Eastern European stereo system on the old OIRT band (polar modulation on 31.25 kHz). Leave off for the normal 87.5–108 MHz band.",
+                    );
+                    fm_nr(ui, &mut s.fm_nr);
                     theme::section_help(
                         ui,
                         "SCA subcarrier",
@@ -212,6 +258,10 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
                     .on_hover_text("For narrow 12.5 / 6.25 kHz channels. Use it when voices sound very quiet.");
             });
             tone_squelch(ui, &mut s.tone_squelch);
+            ui.checkbox(&mut s.ctcss_notch, "Remove the tone from the sound").on_hover_text(
+                "Cuts the low hidden CTCSS/DCS tone (below 300 Hz) out of what you hear, so it does not hum.",
+            );
+            fm_nr(ui, &mut s.fm_nr);
         }
         Mode::Am => {
             theme::section_help(
@@ -230,6 +280,9 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
                     "Listen to both sidebands, or only one to dodge a neighbouring station on the other side.",
                 );
             }
+            ui.checkbox(&mut s.am_boxcar, "Boxcar audio filter").on_hover_text(
+                "A simple averaging low-pass whose first null sits at the filter edge: softer treble, less hiss and splatter from the next channel.",
+            );
         }
         Mode::Cw => {
             theme::section_help(
@@ -306,6 +359,18 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
             ui.add(egui::Slider::new(t, 3.0..=30.0).text("threshold"))
                 .on_hover_text("How much louder than average a click must be to be blanked. Lower removes more, but can chop strong speech.");
         }
+        let mut nb2 = s.nb2_threshold.is_some();
+        if ui
+            .checkbox(&mut nb2, "Noise blanker 2 (smooth)")
+            .on_hover_text("Also removes clicks, but fills each one with the signal just before it instead of a gap: gentler on AM and on longer pulses.")
+            .changed()
+        {
+            s.nb2_threshold = nb2.then_some(5.0);
+        }
+        if let Some(t) = &mut s.nb2_threshold {
+            ui.add(egui::Slider::new(t, 2.0..=20.0).text("threshold 2"))
+                .on_hover_text("How much louder than average a click must be for the second blanker.");
+        }
         ui.add(egui::Slider::new(&mut s.nr_level, 0.0..=1.0).text("noise reduction").custom_formatter(|v, _| {
             if v == 0.0 { "off".into() } else { format!("{:.0} %", v * 100.0) }
         }))
@@ -343,6 +408,28 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
             .on_hover_text("Drag or type the pitch of the whistle to remove");
         }
     });
+    theme::section_help(ui, "Sound", "Shape what you hear after the receiver.");
+    ui.checkbox(&mut s.rnnoise, "Speech denoiser (RNNoise)").on_hover_text(
+        "A small neural network trained on speech removes noise between and behind the words. Best on voice; music and data come out mangled. Adds 10 ms of delay.",
+    );
+    let mut hp = s.highpass_hz.is_some();
+    ui.horizontal(|ui| {
+        if ui.checkbox(&mut hp, "Cut below").on_hover_text("An audio high-pass: removes hum and rumble below this pitch.").changed() {
+            s.highpass_hz = hp.then_some(200.0);
+        }
+        if let Some(f) = &mut s.highpass_hz {
+            ui.add(egui::DragValue::new(f).range(20.0..=3000.0).speed(5.0).suffix(" Hz"));
+        }
+    });
+    if s.mode != Mode::Wfm {
+        ui.checkbox(&mut s.binaural, "Binaural (spatial) sound").on_hover_text(
+            "Plays the signal in your left ear and a 90° shifted copy in the right. With headphones, signal and noise seem to come from different places, which can make a weak voice easier to follow.",
+        );
+    }
+    ui.checkbox(&mut s.swap_lr, "Swap left and right").on_hover_text("Flips the two sides of stereo or binaural sound.");
+    ui.checkbox(&mut s.audio_view, "Show the sound (spectrum, waterfall, scope)").on_hover_text(
+        "Draws the receiver's audio below: its spectrum and waterfall up to 24 kHz, the waveform, the level and, for a test tone, the SINAD.",
+    );
     theme::section_help(
         ui,
         "For other programs",
@@ -419,6 +506,75 @@ pub(crate) fn mpx_view(ui: &mut egui::Ui, h: &Heard) {
     resp.on_hover_text(
         "The FM multiplex baseband in kHz: 19 pilot, 38 stereo, 57 RDS, 67/92 SCA. The yellow line is the subcarrier being demodulated.",
     );
+}
+
+fn fm_nr(ui: &mut egui::Ui, level: &mut f32) {
+    ui.add(egui::Slider::new(level, 0.0..=1.0).text("noise reduction").custom_formatter(|v, _| {
+        if v == 0.0 { "off".into() } else { format!("{:.0} %", v * 100.0) }
+    }))
+    .on_hover_text("Lowers the steady hiss of a weak FM signal while keeping speech and music. More takes out more, but can sound watery.");
+}
+
+/// The receiver's sound: spectrum and waterfall (0..24 kHz), the last 10 ms as a scope trace, and
+/// its level, strongest tone and SINAD. Drawn while `audio_view` is on.
+pub(crate) fn audio_view(ui: &mut egui::Ui, h: &mut Heard) {
+    let Some(p) = h.audio.clone() else {
+        ui.label(RichText::new("Waiting for sound…").small().color(theme::TEXT_FAINT));
+        return;
+    };
+    theme::section(ui, "Sound");
+    let num = |k: &str| p[k].as_f64().unwrap_or(f64::NAN);
+    ui.label(RichText::new(format!("Level {:.0} dB · peak {:.0} dB · strongest {:.0} Hz · SINAD {:.1} dB", num("rms_db"), num("peak_db"), num("tone_hz"), num("sinad_db"))).small().color(theme::TEXT_DIM))
+        .on_hover_text("Level and peak in dB of full scale. SINAD compares the strongest tone with everything else: feed a test tone and a higher number means a cleaner receiver.");
+    let w = ui.available_width().min(380.0);
+    let (lo, hi) = (-100.0f32, 0.0f32);
+    // Spectrum.
+    let (resp, painter) = ui.allocate_painter(egui::vec2(w, 70.0), egui::Sense::hover());
+    let r = resp.rect;
+    painter.rect_filled(r, 2.0, theme::BG);
+    if let Some(db) = h.audio_rows.front().filter(|d| d.len() > 1) {
+        let n = db.len();
+        let pts: Vec<egui::Pos2> = db.iter().enumerate().map(|(i, &v)| egui::pos2(r.left() + i as f32 / (n - 1) as f32 * r.width(), r.bottom() - ((v - lo) / (hi - lo)).clamp(0.0, 1.0) * r.height())).collect();
+        painter.add(egui::Shape::line(pts, egui::Stroke::new(1.0, theme::ACCENT)));
+    }
+    resp.on_hover_text("Audio spectrum, 0 to 24 kHz, −100 to 0 dB");
+    // Waterfall, newest row on top.
+    let cols = h.audio_rows.front().map_or(0, Vec::len);
+    if cols > 0 {
+        let rows = AUDIO_ROWS;
+        let redraw = h.audio_tex.as_ref().is_none_or(|t| t.1);
+        if redraw {
+            let mut rgba = vec![0u8; cols * rows * 4];
+            for (y, row) in h.audio_rows.iter().enumerate() {
+                for (x, v) in row.iter().take(cols).enumerate() {
+                    let c = theme::colormap(((v - lo) / (hi - lo)).clamp(0.0, 1.0));
+                    rgba[(y * cols + x) * 4..][..4].copy_from_slice(&c.to_array());
+                }
+            }
+            let img = egui::ColorImage::from_rgba_unmultiplied([cols, rows], &rgba);
+            match &mut h.audio_tex {
+                Some((t, dirty)) => {
+                    t.set(img, egui::TextureOptions::LINEAR);
+                    *dirty = false;
+                }
+                None => h.audio_tex = Some((ui.ctx().load_texture("audio-waterfall", img, egui::TextureOptions::LINEAR), false)),
+            }
+        }
+        if let Some((t, _)) = &h.audio_tex {
+            ui.add(egui::Image::new((t.id(), egui::vec2(w, 60.0)))).on_hover_text("Audio waterfall: the last 12 seconds, newest at the top");
+        }
+    }
+    // Scope.
+    let (resp, painter) = ui.allocate_painter(egui::vec2(w, 60.0), egui::Sense::hover());
+    let r = resp.rect;
+    painter.rect_filled(r, 2.0, theme::BG);
+    painter.hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, theme::BORDER));
+    if let Some(sc) = p["scope"].as_array().filter(|a| a.len() > 1) {
+        let n = sc.len();
+        let pts: Vec<egui::Pos2> = sc.iter().enumerate().map(|(i, v)| egui::pos2(r.left() + i as f32 / (n - 1) as f32 * r.width(), r.center().y - (v.as_f64().unwrap_or(0.0) as f32).clamp(-1.0, 1.0) * r.height() / 2.0)).collect();
+        painter.add(egui::Shape::line(pts, egui::Stroke::new(1.0, theme::GOOD)));
+    }
+    resp.on_hover_text("Scope: the last 10 ms of the sound, full scale top to bottom");
 }
 
 fn sideband(ui: &mut egui::Ui, sb: &mut Sideband, both: bool, tip: &str) {

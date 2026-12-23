@@ -155,6 +155,7 @@ impl Biquad {
         let b = match kind {
             0 => [(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0],
             1 => [alpha, 0.0, -alpha],
+            3 => [(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0],
             _ => [1.0, -2.0 * cos, 1.0],
         };
         let a0 = 1.0 + alpha;
@@ -178,6 +179,15 @@ impl Biquad {
         Self::design(rate, freq, q, 2)
     }
 
+    pub fn highpass(rate: f64, freq: f64, q: f64) -> Self {
+        Self::design(rate, freq, q, 3)
+    }
+
+    /// 4th-order Butterworth high-pass as two sections.
+    pub fn highpass4(rate: f64, freq: f64) -> [Self; 2] {
+        [Self::highpass(rate, freq, 0.541), Self::highpass(rate, freq, 1.307)]
+    }
+
     #[inline]
     pub fn run(&mut self, x: f32) -> f32 {
         let y = self.b[0] * x + self.z[0];
@@ -188,6 +198,125 @@ impl Biquad {
 
     pub fn process(&mut self, buf: &mut [f32]) {
         buf.iter_mut().for_each(|s| *s = self.run(*s));
+    }
+}
+
+/// Moving-average (boxcar) low-pass of `len` samples: unity at DC, first null at rate / `len`.
+pub struct Boxcar {
+    hist: Vec<f32>,
+    at: usize,
+    sum: f32,
+}
+
+impl Boxcar {
+    pub fn new(len: usize) -> Self {
+        Self { hist: vec![0.0; len.max(1)], at: 0, sum: 0.0 }
+    }
+
+    pub fn process(&mut self, buf: &mut [f32]) {
+        let n = self.hist.len() as f32;
+        for s in buf {
+            self.sum += *s - self.hist[self.at];
+            self.hist[self.at] = *s;
+            self.at = (self.at + 1) % self.hist.len();
+            *s = self.sum / n;
+        }
+        // Rounding in the running sum would drift over hours; recompute it once per block.
+        self.sum = self.hist.iter().sum();
+    }
+}
+
+/// Spectral-subtraction noise reduction for any audio (FM voice and music): short-time FFT frames
+/// with 50 % overlap and √Hann windows. Each bin's noise is a slow average of the frames where the
+/// bin is not well above it (otherwise it creeps up 3 dB a second); a bin is compared with the
+/// lowest noise among its neighbours, so a steady tone is not taken for noise. The bin is scaled
+/// by 1 − over·noise/power, kept above a floor and smoothed between frames. Delay:
+/// [`SpectralNr::SIZE`] samples.
+pub struct SpectralNr {
+    fft: std::sync::Arc<dyn rustfft::Fft<f32>>,
+    ifft: std::sync::Arc<dyn rustfft::Fft<f32>>,
+    win: Vec<f32>,
+    inp: Vec<f32>,
+    ola: Vec<f32>,
+    out: Vec<f32>,
+    pos: usize,
+    noise: Vec<f32>,
+    gain: Vec<f32>,
+    over: f32,
+    floor: f32,
+    rise: f32,
+    spec: Vec<Complex32>,
+}
+
+impl SpectralNr {
+    pub const SIZE: usize = 512;
+    const HOP: usize = Self::SIZE / 2;
+
+    /// `level` 0..=1: how hard to subtract (and how low a bin may go).
+    pub fn new(rate: f64, level: f32) -> Self {
+        let mut planner = rustfft::FftPlanner::new();
+        let n = Self::SIZE;
+        let frames_per_s = rate / Self::HOP as f64;
+        Self {
+            fft: planner.plan_fft_forward(n),
+            ifft: planner.plan_fft_inverse(n),
+            win: (0..n).map(|i| (0.5 - 0.5 * (TAU * i as f64 / n as f64).cos()).sqrt() as f32).collect(),
+            inp: vec![0.0; n],
+            ola: vec![0.0; n],
+            out: vec![0.0; Self::HOP],
+            pos: n - Self::HOP,
+            noise: Vec::new(),
+            gain: vec![1.0; n],
+            over: 1.0 + 2.0 * level,
+            floor: 0.3 - 0.25 * level,
+            rise: 10f64.powf(0.3 / frames_per_s) as f32,
+            spec: vec![Complex32::default(); n],
+        }
+    }
+
+    pub fn process(&mut self, buf: &mut [f32]) {
+        let (n, hop) = (Self::SIZE, Self::HOP);
+        for s in buf {
+            let y = self.out[self.pos - (n - hop)];
+            self.inp[self.pos] = *s;
+            *s = y;
+            self.pos += 1;
+            if self.pos == n {
+                self.frame();
+                self.pos = n - hop;
+            }
+        }
+    }
+
+    fn frame(&mut self) {
+        let (n, hop) = (Self::SIZE, Self::HOP);
+        for ((z, x), w) in self.spec.iter_mut().zip(&self.inp).zip(&self.win) {
+            *z = Complex32::new(x * w, 0.0);
+        }
+        self.fft.process(&mut self.spec);
+        if self.noise.is_empty() {
+            // Start high (the frame's mean power): the average comes down to the noise within a third of a second.
+            let mean = self.spec.iter().map(|z| z.norm_sqr()).sum::<f32>() / n as f32;
+            self.noise = vec![mean; n];
+        }
+        for (z, nz) in self.spec.iter().zip(&mut self.noise) {
+            let p = z.norm_sqr();
+            *nz = if p < 3.0 * *nz { 0.95 * *nz + 0.05 * p } else { *nz * self.rise };
+        }
+        for (k, (z, g)) in self.spec.iter_mut().zip(&mut self.gain).enumerate() {
+            let nz = self.noise[k.saturating_sub(4)..(k + 5).min(n)].iter().fold(f32::MAX, |a, &b| a.min(b));
+            let want = (1.0 - self.over * nz / z.norm_sqr().max(1e-20)).max(self.floor);
+            *g = 0.5 * *g + 0.5 * want;
+            *z *= *g;
+        }
+        self.ifft.process(&mut self.spec);
+        for ((o, z), w) in self.ola.iter_mut().zip(&self.spec).zip(&self.win) {
+            *o += z.re * w / n as f32;
+        }
+        self.out.copy_from_slice(&self.ola[..hop]);
+        self.ola.copy_within(hop.., 0);
+        self.ola[n - hop..].fill(0.0);
+        self.inp.copy_within(hop.., 0);
     }
 }
 
@@ -345,6 +474,49 @@ mod tests {
         assert!(gain(Biquad::notch(rate, 1000.0, 5.0), 3000.0) > 0.95);
         assert!((gain(Biquad::bandpass(rate, 1000.0, 10.0), 1000.0) - 1.0).abs() < 0.01);
         assert!(gain(Biquad::lowpass(rate, 1000.0, 0.707), 8000.0) < 0.02);
+        // A 300 Hz high-pass removes a 100 Hz CTCSS tone and keeps 1 kHz speech.
+        let hp = |freq: f64| {
+            let [mut a, mut b] = Biquad::highpass4(rate, 300.0);
+            let mut x = sine(freq, rate, 48_000, 1.0);
+            a.process(&mut x);
+            b.process(&mut x);
+            rms(&x[24_000..]) / std::f32::consts::FRAC_1_SQRT_2
+        };
+        assert!(hp(100.0) < 0.02 && hp(1000.0) > 0.97, "{} {}", hp(100.0), hp(1000.0));
+    }
+
+    #[test]
+    fn boxcar_nulls_its_first_zero_and_passes_low_tones() {
+        let rate = 48_000.0;
+        let gain = |freq: f64| {
+            let mut x = sine(freq, rate, 9600, 1.0);
+            Boxcar::new(48).process(&mut x);
+            rms(&x[4800..]) / std::f32::consts::FRAC_1_SQRT_2
+        };
+        // 48 samples at 48 kHz: first null at 1 kHz.
+        assert!(gain(1000.0) < 0.01 && gain(100.0) > 0.98, "{} {}", gain(1000.0), gain(100.0));
+    }
+
+    #[test]
+    fn spectral_nr_lowers_hiss_and_keeps_the_tone() {
+        let rate = 48_000.0;
+        let n = 96_000;
+        let tone = sine(1000.0, rate, n, 0.3);
+        let hiss = noise(n, 0.1, 11);
+        let mut x: Vec<f32> = tone.iter().zip(&hiss).map(|(a, b)| a + b).collect();
+        let mut nr = SpectralNr::new(rate, 1.0);
+        for c in x.chunks_mut(1000) {
+            nr.process(c);
+        }
+        // The output lags by `SpectralNr::SIZE`: compare against the delayed tone.
+        let d = SpectralNr::SIZE;
+        let tail = n / 2..n;
+        let (num, den) = tail.clone().fold((0.0, 0.0), |(a, b), i| (a + x[i] * tone[i - d], b + tone[i - d] * tone[i - d]));
+        let g = num / den;
+        let resid = rms(&tail.clone().map(|i| x[i] - g * tone[i - d]).collect::<Vec<_>>());
+        assert!((g - 1.0).abs() < 0.1, "tone gain {g}");
+        // White noise of rms 0.058 must drop by more than 10 dB.
+        assert!(resid < 0.3 * rms(&hiss[tail]), "residual {resid}");
     }
 
     #[test]
