@@ -2280,7 +2280,13 @@ pub struct IqEmitter {
 }
 
 pub fn iq_all() -> Vec<IqEmitter> {
-    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), test_screen()]
+    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31(), test_screen(), qo100_beacon()]
+}
+
+/// The QO-100 wideband transponder's DVB-S2 beacon (10491.5 MHz) as a 9750 MHz LNB hands it on,
+/// at 741.5 MHz: QPSK 4/5 at 1.5 MS/s with the test stream's two services.
+fn qo100_beacon() -> IqEmitter {
+    IqEmitter { hz: 741.5e6, half_bw: 1.02e6, level: 0.02, build: sdr_ch_datv::synth::demo_beacon, built: None, phase: 0 }
 }
 
 /// A DRM (Digital Radio Mondiale) HF broadcast on 3965 kHz (a real DRM30 frequency), robustness

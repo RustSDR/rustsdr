@@ -885,6 +885,30 @@ fn drm_station_on_the_demo() {
     );
 }
 
+/// The amateur digital TV card on the demo radio: its first band is the QO-100 beacon through
+/// an LNB (741.5 MHz), which shows as DVB-S2 QPSK 4/5 with the test stream's service names.
+#[test]
+fn datv_beacon_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
+        "demo did not open"
+    );
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    let card = "Start Amateur digital TV (DVB-S/S2, QO-100)";
+    h.query_by_label_contains(card).expect("DATV decode card").scroll_to_me();
+    run_for(&mut h, 200);
+    h.query_by_label_contains(card).unwrap().click();
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains("RustSDR One").count() > 0),
+        "the demo beacon's services never showed"
+    );
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("QPSK 4/5").count() > 0), "no MODCOD shown");
+    save(&mut h, "datv");
+}
+
 /// Starting a voice/data decoder mutes the active receiver's analog audio: the top bar shows the
 /// decoder (not "NFM" with a live speaker), so no raw analog hiss can be heard underneath.
 #[test]

@@ -19,6 +19,7 @@ pub mod diagnose;
 pub mod drones;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dxcluster;
+pub mod datv;
 pub mod dvbt;
 pub mod dvscan;
 pub mod errors;

@@ -58,7 +58,7 @@ here has been ported yet.
 | Inmarsat aero | M | RTL-SDR + L-band | JAERO (MIT), xng | Done |
 | DAB data services (SPI/EPG, Journaline, TII) | M | RTL-SDR | SDRangel (GPL-3.0) | Partly: SPI/EPG and TII; Journaline open |
 | MDC1200 / FleetSync, then MPT1327 | S–M | RTL-SDR | SDRTrunk (GPL-3.0) | Done |
-| DVB-S/S2 DATV on QO-100 | L | LNB + RTL-SDR | SDRangel, leandvb (GPL-3.0) | Open |
+| DVB-S/S2 DATV on QO-100 | L | LNB + RTL-SDR | SDRangel, leandvb (GPL-3.0) | Done (QPSK/8PSK, single TS; APSK, S2X and GSE open; no on-air test yet) |
 | VOR/ILS | M | RTL-SDR | SDRangel (GPL-3.0) | Done |
 | More WSJT modes (FST4W, Q65, MSK144, JT65/JT9) | M | RTL-SDR + HF | WSJT-X / mfsk-core (GPL-3.0) | Open |
 | Wi-Fi beacons from IQ | M | HackRF | FutureSDR (Apache-2.0) | Open |
@@ -957,7 +957,7 @@ Build the LDPC/BCH once so DVB-S2 can reuse it. Before that, check our DVB-T cha
 | Meteor-M N2-3/N2-4 LRPT with NRZ-M (fix to wxsat, not new) | 137.1/137.9 MHz | meteor_decode (MIT), SatDump (GPL-3.0) | S | H | yes | Without it the live Meteor satellites very likely fail. 80k interleaved mode in the same change |
 | DVB-T2 receiver | UHF 470–694 MHz | SDRangel demoddvb (GPL-3.0+), gr-dvbs2rx (GPL-3.0), OnAir t2 (GPL-3.0+) | L | H | no (8 MHz; finder only); HackRF yes | Denmark's only terrestrial TV. LDPC/BCH shared with DVB-S2. Output stays `.ts` (no video codec) |
 | Cubesat telemetry: AX.25 1k2 AFSK / 9k6 G3RUH FSK, then GMSK/BPSK families (AX100, CCSDS, USP, AO-40 FEC…) | 145.8–146, 435–438 MHz | gr-satellites (GPL-3.0; 423 SatYAML satellite files, ~45 deframer families), satnogs-decoders (AGPL-3.0, GitLab; 173 Kaitai Struct telemetry layouts), gr-satnogs (GPL-3.0+) | M (G3RUH + AX.25 S, families M–L) | H | yes | RustSDR's APRS already has HDLC/AX.25. Test WAVs: daniestevez/satellite-recordings (Unlicense, 94 files, about 82 MB, 48 kHz). The SatNOGS DB transmitter list must be downloaded on request only, never bundled |
-| DVB-S/S2 DATV on QO-100 (beacon 10491.5 MHz, 1.5 MS/s DVB-S2) | 10.49 GHz via LNB (IF ~739–749 MHz) | SDRangel demoddvb/demoddatv (GPL-3.0+), leansdr/leandvb (GPL-3.0, stale), gr-dvbs2rx (GPL-3.0), xdsopl/LDPC (0BSD) | L (DVB-S alone M) | H for dish owners | yes for ≤1.5 MS/s with LNB + bias-T (TODO notes 13–18 V); wider needs HackRF | RustSDR already has LNB offset. Shares LDPC/BCH with DVB-T2. DATV-Express and longmynd/Minitiouner are TX or dedicated hardware: not applicable |
+| DVB-S/S2 DATV on QO-100 (beacon 10491.5 MHz, 1.5 MS/s DVB-S2) | 10.49 GHz via LNB (IF ~739–749 MHz) | SDRangel demoddvb/demoddatv (GPL-3.0+), leansdr/leandvb (GPL-3.0, stale), gr-dvbs2rx (GPL-3.0), xdsopl/LDPC (0BSD) | L (DVB-S alone M) | H for dish owners | yes for ≤1.5 MS/s with LNB + bias-T (TODO notes 13–18 V); wider needs HackRF | Done: plugins/channels/datv (DVB-S, DVB-S2 QPSK/8PSK, normal and short frames, service names, .ts recording). Shares LDPC/BCH with DVB-T2. DATV-Express and longmynd/Minitiouner are TX or dedicated hardware: not applicable |
 | Galileo OSNMA (navigation message authentication) | L1 1575.42 MHz | daniestevez/galileo-osnma (Apache-2.0, Rust) | S | H | yes | Uses the I/NAV we already decode. Public key and Merkle root are downloaded by the user (registration at the GSC). This is verification, not decryption |
 | SBAS / EGNOS on L1 | 1575.42 MHz | RTKLIB `sbas.c` (BSD-2), PocketSDR (BSD-2), GNSS-SDR (GPL-3.0) | S–M | M | yes (same capture as GPS) | 250 bps, K=7 Viterbi (already in repo). Integrity and corrections, about metre-level gain |
 | BeiDou B1C (1575.42) / B1I (1561.098) | L1 | PocketSDR (BSD-2), GNSS-SDR (GPL-3.0) | M | M | yes | B1C is in the same capture as GPS/Galileo, so it adds satellites without retuning. B1I needs its own capture. TODO already lists B1I |
@@ -1442,7 +1442,7 @@ Licences that block reuse: none of the sources below is GPL-2.0-only. The SpySer
 | HackRF: 2.4 GHz protocols | hardware: HackRF | (decoder side in open-source survey) | — | n/a | On-air test only |
 | Remote ID over Bluetooth coded PHY | hardware: HackRF or BLE 5 dongle | JiaoXianjun/BTLE (coded PHY not covered; Bluetooth Core spec Vol 6 Part B is public) | Apache-2.0 | yes | Coded PHY FEC (K=4 conv. code, pattern mapper) from the Core spec |
 | DJI DroneID (opt-in) | hardware: HackRF + DJI drone | proto17/dji_droneid | MIT | yes | ZC sync, descrambler, turbo-decode chain |
-| DVB-S/S2 DATV on QO-100 | hardware: HackRF, LNB, 13–18 V bias-T | pabr/leansdr | GPL-3.0 | yes | DVB-S/S2 receive chain (decoder detail in survey) |
+| DVB-S/S2 DATV on QO-100 | hardware: HackRF, LNB, 13–18 V bias-T | pabr/leansdr | GPL-3.0 | yes | Receiver done (plugins/channels/datv); an on-air check remains |
 | KrakenSDR / clock-shared RTL-SDRs: Bartlett, MUSIC, bearings on map | hardware: KrakenSDR | krakenrf/krakensdr_doa `_sdr/_signal_processing/`; petotamas/pyargus `pyArgus/directionEstimation.py` | GPL-3.0; GPL-3.0 | yes | Bartlett/Capon/MUSIC scanning, ULA/UCA steering vectors, forward-backward averaging |
 | Kraken: real coherence; noise-source switching tuner | hardware: KrakenSDR | krakenrf/heimdall_daq_fw (`Firmware/_daq_core/`) | GPL-3.0 | yes | Noise-source calibration, IQ/delay/phase correction loop |
 | Kraken: passive radar against ADS-B | hardware: KrakenSDR | krakensdr_pr (same org; not checked) | — | — | Our ADS-B already gives truth |
@@ -3191,7 +3191,7 @@ RustSDR check: `plugins/channels/analyser` has baud from pulse timing, mentions 
 | 10 | kFYatek/color_modem (Unlicense) | Small 3D-comb PAL decoder that may be ported freely; better colour than a notch | S |
 | 11 | Algafix/OSNMA (EUPL-1.2) | Real Galileo I/NAV `.sbf` recordings to test the planned galileo-osnma integration | S |
 | 12 | TorchDSP/torchsig (MIT) | Labelled 50+-modulation signal generator, to score Identify's classifier | M |
-| 13 | igorauad/gr-dvbs2rx (GPL-3.0) | Complete DVB-S2 receiver for the QO-100 DATV gap; LDPC shared with T2 | L |
+| 13 | igorauad/gr-dvbs2rx (GPL-3.0) | Complete DVB-S2 receiver; the QO-100 DATV gap is now closed by plugins/channels/datv, so a second reference only | L |
 | 14 | codyd51/gypsum (MIT) | 12.7 GiB real RTL-SDR GPS capture (release asset) and a from-scratch write-up | S (test data) |
 | 15 | nlsfi/FGI-GSRx (GPL-3.0) | Multi-GNSS receiver with BeiDou, NavIC and OSNMA, plus a raw I/NAV sample; a second reference for B1I | M |
 

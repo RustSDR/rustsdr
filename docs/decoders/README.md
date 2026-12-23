@@ -45,6 +45,7 @@ The APRS, ISM, pager, RTTY, AIS and weather-satellite cards have 🔀 Open as fl
 - [FM radio text (RDS)](rds.md): station names and radio text on FM.
 - [DAB+ digital radio](dab.md): digital radio stations in Band III.
 - [Digital TV (DVB-T)](dvbt.md): finding TV multiplexes and their settings.
+- [Amateur digital TV (DVB-S/S2)](datv.md): QO-100 and 70/23 cm DATV, station names and .ts recording.
 - [Analog TV and FPV video](atv.md): drone FPV cameras and amateur TV.
 - [DRM](drm.md): digital shortwave broadcasting.
 - [Time signals (DCF77, MSF, TDF, WWVB)](timesig.md): the date and time that longwave stations send to radio-controlled clocks.

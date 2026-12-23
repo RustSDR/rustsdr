@@ -6,6 +6,7 @@
 use crate::blocks::Block;
 use crate::{BlockSpec, Buf};
 use num_complex::Complex32;
+use sdr_dsp::ldpc::MinSum;
 use sdr_dsp::polar::Polar;
 use sdr_plugin_api::ChannelOutput;
 
@@ -35,7 +36,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Made {
                 0 => len,
                 k => k.min(len),
             };
-            (Box::new(Ldpc { len, checks, keep, iterations: (n("iterations") as usize).clamp(1, 1000), soft: Vec::new() }), rate * keep as f64 / len as f64)
+            (Box::new(Ldpc { code: MinSum::new(len, &checks), keep, iterations: (n("iterations") as usize).clamp(1, 1000), soft: Vec::new() }), rate * keep as f64 / len as f64)
         }
         "polar" => {
             let (k, e) = (n("k") as usize, n("e") as usize);
@@ -232,45 +233,19 @@ fn parse_checks(text: &str, n: usize) -> Result<Vec<Vec<usize>>, String> {
     Ok(checks)
 }
 
-/// Normalised min-sum: each check tells each of its bits the sign product and the smallest
-/// magnitude of its other bits (times 0.75), until every check holds.
+/// Normalised min-sum (`sdr_dsp::ldpc::MinSum`) on the user's checks.
 struct Ldpc {
-    len: usize,
-    checks: Vec<Vec<usize>>,
+    code: MinSum,
     keep: usize,
     iterations: usize,
     soft: Vec<f32>,
 }
-impl Ldpc {
-    fn decode(&self, llr: &[f32]) -> Option<Vec<u8>> {
-        let mut msg: Vec<Vec<f32>> = self.checks.iter().map(|c| vec![0.0; c.len()]).collect();
-        for _ in 0..=self.iterations {
-            let mut total = llr.to_vec();
-            for (c, m) in self.checks.iter().zip(&msg) {
-                c.iter().zip(m).for_each(|(&b, &v)| total[b] += v);
-            }
-            let bits: Vec<u8> = total.iter().map(|&v| u8::from(v > 0.0)).collect();
-            if self.checks.iter().all(|c| c.iter().fold(0, |a, &b| a ^ bits[b]) == 0) {
-                return Some(bits);
-            }
-            for (c, m) in self.checks.iter().zip(&mut msg) {
-                let ins: Vec<f32> = c.iter().zip(m.iter()).map(|(&b, &v)| total[b] - v).collect();
-                for (j, out) in m.iter_mut().enumerate() {
-                    let others = ins.iter().enumerate().filter(|&(x, _)| x != j).map(|(_, &v)| v);
-                    let (sign, mag) = others.fold((1.0f32, f32::INFINITY), |(s, m), v| (if v < 0.0 { -s } else { s }, m.min(v.abs())));
-                    *out = 0.75 * sign * mag;
-                }
-            }
-        }
-        None
-    }
-}
 impl Block for Ldpc {
     fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
         self.soft.extend_from_slice(&ins[0].r);
-        while self.soft.len() >= self.len {
-            let cw: Vec<f32> = self.soft.drain(..self.len).collect();
-            if let Some(bits) = self.decode(&cw) {
+        while self.soft.len() >= self.code.len() {
+            let cw: Vec<f32> = self.soft.drain(..self.code.len()).collect();
+            if let Some(bits) = self.code.decode(&cw, self.iterations) {
                 outs[0].b.extend_from_slice(&bits[..self.keep]);
             }
         }

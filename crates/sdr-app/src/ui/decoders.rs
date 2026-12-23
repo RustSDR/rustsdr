@@ -345,6 +345,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 250_000.0,
     },
     DecoderDef {
+        id: "datv",
+        title: "Amateur digital TV (DVB-S/S2, QO-100)",
+        what: "Receives amateur digital TV: the QO-100 satellite's wideband transponder through a 10 GHz LNB, and terrestrial DATV on 70 and 23 cm. DVB-S and DVB-S2 (QPSK and 8PSK) at the symbol rates hams use, 66k–2M symbols/s; the standard, MODCOD and phase are found by themselves, the symbol rate is picked on the page. Shows the reception and the service names, and records the transport stream as a .ts file for VLC. Pictures and sound are not decoded in RustSDR. The demo radio has the QO-100 beacon at 741.5 MHz (as a 9750 MHz LNB gives it).",
+        mode: Mode::Am,
+        bandwidth_hz: 250_000.0,
+    },
+    DecoderDef {
         id: "dab",
         title: "DAB+ digital radio",
         what: "Plays DAB and DAB+ digital radio stations (Band III, 174–240 MHz) and shows the station list and the text each station sends (song, show). Pick the block your area uses; an RTL-SDR is enough. The demo radio has an ensemble on 5A.",
@@ -787,6 +794,7 @@ pub(crate) struct DecoderState {
     /// Counts of distinct devices heard (no IDs; see `sdr_session::presence`).
     pub presence: Option<sdr_session::presence::Presence>,
     pub dvbt: super::dvbt::Dvbt,
+    pub datv: super::datv::Datv,
     /// DAB band scan: ensembles found by sweeping Band III.
     pub dab_scan: super::dab::DabScan,
     pub dect: super::dect::Dect,
@@ -989,6 +997,14 @@ impl App {
             self.rig.view.center = 0.0;
             self.rig.dec.dab = Value::Null;
             self.rig.dec.dab_slide = None;
+        } else if id == "datv" {
+            // The whole signal is wider than the channel filter: the radio centred on it.
+            self.rig.engine.send(Command::SetFrequency { hz });
+            if let Some(v) = self.rig.selected {
+                self.set_offset(v, 0.0);
+            }
+            self.rig.view.center = 0.0;
+            self.rig.dec.datv = Default::default();
         } else if id == "dect" && preset == "band" {
             // The band centre in the middle of the span.
             self.rig.engine.send(Command::SetFrequency { hz });
@@ -1354,6 +1370,7 @@ impl App {
         let st = &mut self.rig.dec;
         match kind {
             "dvbt_channel" | "dvbt_status" | "dvbt_services" => st.dvbt.on_event(kind, p),
+            "datv_status" | "datv_services" => st.datv.on_event(kind, p),
             "dect_base" | "dect_occupancy" => st.dect.on_event(kind, p, now),
             "lora_heard" => st.lora = p,
             "vor" => st.vor = (now, p),
@@ -2811,6 +2828,10 @@ impl App {
             self.dvbt_body(ui);
             return;
         }
+        if id == "datv" {
+            self.datv_body(ui);
+            return;
+        }
         if id == "vor" {
             let (t, p) = &st.vor;
             ui.label(RichText::new(vor_line(p)).heading());
@@ -4014,6 +4035,12 @@ mod tests {
             ("zwave", "North America · all channels"),
             // The demo fills Band III with DAB: blocks 8A–8D sit on VHF channel 8.
             ("dvbt", "VHF ch 8 · 198.5 MHz"),
+            // The demo radio stops at 6 GHz: the beacon is on its LNB band, 741.5 MHz.
+            ("datv", "QO-100 beacon · 10491.5 MHz"),
+            ("datv", "QO-100 wideband · 10497 MHz"),
+            // No terrestrial DATV transmitter on the demo radio (70 cm has cubesats, 23 cm analog TV).
+            ("datv", "DATV 70 cm · 437 MHz"),
+            ("datv", "DATV 23 cm · 1255 MHz"),
             // 160 kHz from the A blocks, where the demo's ensembles are; a real one uses either.
             ("dab", "10N · 210.096 MHz"),
             ("dab", "11N · 217.088 MHz"),

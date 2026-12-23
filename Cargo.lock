@@ -5407,6 +5407,7 @@ dependencies = [
  "sdr-ch-cellscan",
  "sdr-ch-cubesat",
  "sdr-ch-dab",
+ "sdr-ch-datv",
  "sdr-ch-dect",
  "sdr-ch-dmr",
  "sdr-ch-drm",
@@ -5618,6 +5619,19 @@ dependencies = [
  "num-complex",
  "rustfft",
  "sdr-aac",
+ "sdr-core",
+ "sdr-dsp",
+ "sdr-plugin-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sdr-ch-datv"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "sdr-ch-dvbt",
  "sdr-core",
  "sdr-dsp",
  "sdr-plugin-api",
@@ -6042,6 +6056,7 @@ dependencies = [
  "sdr-ch-cellscan",
  "sdr-ch-cubesat",
  "sdr-ch-dab",
+ "sdr-ch-datv",
  "sdr-ch-dect",
  "sdr-ch-dmr",
  "sdr-ch-drm",

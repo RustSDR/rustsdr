@@ -1536,6 +1536,56 @@
   ]
  },
  {
+  "decoder": "datv",
+  "bands": [
+   {
+    "label": "QO-100 beacon via 9750 MHz LNB · 741.5 MHz",
+    "hz": 741500000,
+    "about": "The QO-100 wideband beacon (DVB-S2 QPSK 4/5, 1.5 MS/s) as a 9750 MHz LNB hands it on; set the LNB in Settings to tune 10 GHz directly",
+    "sample_rate_hz": 2400000,
+    "settings": {
+     "symbol_rate": 1500000
+    }
+   },
+   {
+    "label": "QO-100 beacon · 10491.5 MHz",
+    "hz": 10491500000,
+    "about": "Through an LNB set up as a converter (Settings); the beacon runs DVB-S2 at 1.5 MS/s",
+    "sample_rate_hz": 2400000,
+    "settings": {
+     "symbol_rate": 1500000
+    }
+   },
+   {
+    "label": "QO-100 wideband · 10497 MHz",
+    "hz": 10497000000,
+    "about": "Middle of the wideband transponder's user channels; pick the station's symbol rate on the page (often 333 or 500 kS/s)",
+    "sample_rate_hz": 2400000,
+    "settings": {
+     "symbol_rate": 333000
+    }
+   },
+   {
+    "label": "DATV 70 cm · 437 MHz",
+    "hz": 437000000,
+    "about": "Terrestrial amateur DATV, often 333 kS/s; the frequency varies by country",
+    "sample_rate_hz": 2400000,
+    "settings": {
+     "symbol_rate": 333000
+    }
+   },
+   {
+    "label": "DATV 23 cm · 1255 MHz",
+    "hz": 1255000000,
+    "about": "Terrestrial amateur DATV, often 333 kS/s up to 2 MS/s",
+    "sample_rate_hz": 2400000,
+    "settings": {
+     "symbol_rate": 333000
+    }
+   }
+  ]
+ },
+ {
   "decoder": "dab",
   "bands": [
    {

@@ -45,6 +45,7 @@ sdr-remoteid = { path = "../../../crates/sdr-remoteid" }
 sdr-ch-dab = { path = "../../channels/dab" }
 sdr-ch-drm = { path = "../../channels/drm" }
 sdr-ch-dvbt = { path = "../../channels/dvbt" }
+sdr-ch-datv = { path = "../../channels/datv" }
 sdr-ch-cellscan = { path = "../../channels/cellscan" }
 sdr-ch-gsm = { path = "../../channels/gsm" }
 

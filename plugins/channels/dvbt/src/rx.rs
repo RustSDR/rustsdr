@@ -4,7 +4,7 @@
 //! demapping → symbol and bit de-interleaving → Viterbi → byte sync → outer de-interleaver →
 //! RS(204,188) → energy-dispersal removal → 188-byte TS packets.
 
-use crate::fec::{self, Dispersal, Forney, Viterbi};
+use crate::fec::{self, Outer, Viterbi};
 use crate::finder::Finding;
 use crate::inner;
 use crate::ofdm::{CodeRate, Constellation, Guard, Layout, Mode};
@@ -59,15 +59,7 @@ pub struct Rx {
     mer: (f64, f64),
     // FEC.
     vit: Viterbi,
-    bits: Vec<u8>,
-    /// Byte sync: (bit offset into `bits`, bytes since the last sync position).
-    sync: Option<usize>,
-    misses: usize,
-    deint: Forney,
-    pkt: Vec<u8>,
-    /// Packets out of the de-interleaver since sync (the first 11 are its start-up fill).
-    since_sync: usize,
-    disp: Dispersal,
+    outer: Outer,
     pub stats: Stats,
     /// The equalised data cells (one in 8), kept for a probe while it is open.
     pub cells: Option<Vec<Complex32>>,
@@ -121,13 +113,7 @@ impl Rx {
             dtau: 0.0,
             mer: (0.0, 0.0),
             vit: Viterbi::new(rate),
-            bits: Vec::new(),
-            sync: None,
-            misses: 0,
-            deint: Forney::new(true),
-            pkt: Vec::with_capacity(fec::RS_N),
-            since_sync: 0,
-            disp: Dispersal::default(),
+            outer: Outer::default(),
             stats: Stats::default(),
             y: Vec::with_capacity(nu),
             yk: Vec::with_capacity(mode.kmax() + 1),
@@ -253,90 +239,13 @@ impl Rx {
         let mut x = Vec::with_capacity(words.len());
         inner::bit_deinterleave(&words, v, &mut x);
         self.vit.restart();
-        self.vit.push(&x, &mut self.bits);
-        self.bytes(out);
+        self.vit.push(&x, &mut self.outer.bits);
+        self.outer.push(out);
+        let o = &self.outer;
+        (self.stats.packets, self.stats.errors, self.stats.corrected, self.stats.locked) = (o.packets, o.errors, o.corrected, o.locked);
         if self.mer.0 > 0.0 && self.mer.1 > 0.0 {
             self.stats.mer_db = 10.0 * (self.mer.0 / self.mer.1).log10();
         }
         self.stats.offset_hz = self.offset_hz;
-    }
-
-    /// Viterbi output → byte sync on the (inverted) sync bytes every 204 → packets.
-    fn bytes(&mut self, out: &mut dyn FnMut(&[u8; fec::TS], bool)) {
-        let byte_at = |bits: &[u8], i: usize| bits[i..i + 8].iter().fold(0u8, |a, &b| a << 1 | b);
-        let is_sync = |b: u8| b == 0x47 || b == 0xB8;
-        if self.sync.is_none() {
-            let need = 8 * fec::RS_N * 9;
-            if self.bits.len() < need {
-                return;
-            }
-            'search: for off in 0..8 {
-                for b0 in 0..fec::RS_N {
-                    let hits = (0..8).filter(|i| is_sync(byte_at(&self.bits, off + 8 * (b0 + fec::RS_N * i)))).count();
-                    if hits >= 7 {
-                        self.bits.drain(..off + 8 * b0);
-                        self.sync = Some(0);
-                        self.deint = Forney::new(true);
-                        (self.since_sync, self.misses) = (0, 0);
-                        self.pkt.clear();
-                        break 'search;
-                    }
-                }
-            }
-            if self.sync.is_none() {
-                self.bits.drain(..self.bits.len() - 8 * fec::RS_N);
-                return;
-            }
-        }
-        let mut i = 0;
-        while i + 8 <= self.bits.len() {
-            let b = byte_at(&self.bits, i);
-            i += 8;
-            let n = self.sync.as_mut().expect("synced");
-            if (*n).is_multiple_of(fec::RS_N) {
-                self.deint.reset_branch();
-                if is_sync(b) {
-                    self.misses = 0;
-                } else {
-                    self.misses += 1;
-                }
-            }
-            *n += 1;
-            self.pkt.push(self.deint.push(b));
-            if self.pkt.len() == fec::RS_N {
-                self.packet(out);
-            }
-        }
-        self.bits.drain(..i);
-        if self.misses > 8 {
-            self.sync = None;
-            self.stats.locked = false;
-        }
-    }
-
-    fn packet(&mut self, out: &mut dyn FnMut(&[u8; fec::TS], bool)) {
-        let mut cw = std::mem::take(&mut self.pkt);
-        self.since_sync += 1;
-        if self.since_sync <= 11 {
-            return;
-        }
-        let fixed = fec::rs_decode(&mut cw);
-        let mut p = [0u8; fec::TS];
-        p.copy_from_slice(&cw[..fec::TS]);
-        if !self.disp.descramble(&mut p) {
-            return;
-        }
-        self.stats.packets += 1;
-        match fixed {
-            Some(n) => {
-                self.stats.corrected += n as u64;
-                self.stats.locked = true;
-            }
-            None => {
-                self.stats.errors += 1;
-                p[1] |= 0x80;
-            }
-        }
-        out(&p, fixed.is_some());
     }
 }

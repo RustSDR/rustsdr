@@ -1112,6 +1112,19 @@ fn dvbt_multiplexes() {
     assert_eq!(of_kind(&ev, "dvbt_channel").pop().map(|c| c["kind"].clone()), Some("none".into()));
 }
 
+/// The QO-100 beacon through the LNB stand-in on 741.5 MHz, at the 2.4 MS/s the band asks for.
+#[test]
+fn datv_beacon() {
+    let rate = 2.4e6;
+    let ev = decode(sdr_ch_datv::register, "datv", serde_json::json!({ "symbol_rate": 1.5e6 }), rate, &tuned(741.5e6, rate, 0.0, 0.5));
+    let st = of_kind(&ev, "datv_status").pop().cloned().unwrap_or_default();
+    assert_eq!((st["standard"].as_str(), st["modulation"].as_str()), (Some("DVB-S2"), Some("QPSK 4/5")), "{st}");
+    assert!(st["packets"].as_u64().unwrap() > 100, "{st}");
+    let s = of_kind(&ev, "datv_services").pop().cloned().unwrap_or_default();
+    let names: Vec<&str> = s["services"].as_array().into_iter().flatten().filter_map(|v| v["name"].as_str()).collect();
+    assert_eq!(names, ["RustSDR One", "RustSDR Radio"]);
+}
+
 /// The Remote ID drone on 2.402 GHz through the BLE receiver: its serial, the operator's
 /// position, and a position that moves.
 #[test]

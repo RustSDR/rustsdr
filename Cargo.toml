@@ -45,6 +45,10 @@ opt-level = 3
 [profile.dev.package.sdr-ch-dvbt]
 opt-level = 3
 
+# LDPC decoding of 64 800-bit DVB-S2 frames and the DVB-S Viterbi pace with real time.
+[profile.dev.package.sdr-ch-datv]
+opt-level = 3
+
 # Viterbi and the PSK demodulator also pace with real time; their tests decode seconds of IQ.
 [profile.dev.package.sdr-ch-wxsat]
 opt-level = 3

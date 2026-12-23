@@ -704,6 +704,17 @@
   "decode": [{"id": "atv", "preset": "am"}]
  },
  {
+  "id": "datv",
+  "name": "Amateur digital TV (DATV)",
+  "group": "Amateur",
+  "about": "DVB-S and DVB-S2 at 66k–2M symbols/s: the QO-100 wideband transponder (beacon 10491.5 MHz) and terrestrial DATV on 70 and 23 cm. 739–749.5 MHz is the transponder as a 9750 MHz LNB hands it on.",
+  "ranges_hz": [[435000000, 438000000], [739000000, 749500000], [1240000000, 1300000000], [10491000000, 10499500000]],
+  "width_hz": [90000.0, 2800000.0],
+  "modulation": "QPSK/8PSK",
+  "listen": {"mode": "Am", "bandwidth_hz": 250000.0},
+  "decode": [{"id": "datv"}]
+ },
+ {
   "id": "video_1g2",
   "name": "1.2/1.3 GHz video senders",
   "group": "Video",

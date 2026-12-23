@@ -108,6 +108,126 @@ impl Forney {
     }
 }
 
+/// Viterbi output → TS packets (DVB-T and DVB-S share it): byte sync on the (inverted) sync
+/// bytes every 204, the outer de-interleaver, RS(204,188) and energy-dispersal removal. Decided
+/// bits go into `bits`; `push` takes whole bytes from it.
+pub struct Outer {
+    pub bits: Vec<u8>,
+    /// Bytes since the sync position, once synchronised.
+    sync: Option<usize>,
+    misses: usize,
+    deint: Forney,
+    pkt: Vec<u8>,
+    /// Packets out of the de-interleaver since sync (the first 11 are its start-up fill).
+    since_sync: usize,
+    disp: Dispersal,
+    pub packets: u64,
+    /// Packets RS could not correct.
+    pub errors: u64,
+    /// Bytes RS corrected.
+    pub corrected: u64,
+    pub locked: bool,
+}
+
+impl Default for Outer {
+    fn default() -> Self {
+        Self {
+            bits: Vec::new(),
+            sync: None,
+            misses: 0,
+            deint: Forney::new(true),
+            pkt: Vec::with_capacity(RS_N),
+            since_sync: 0,
+            disp: Dispersal::default(),
+            packets: 0,
+            errors: 0,
+            corrected: 0,
+            locked: false,
+        }
+    }
+}
+
+impl Outer {
+    /// Calls `out` with each TS packet and whether RS could correct it.
+    pub fn push(&mut self, out: &mut dyn FnMut(&[u8; TS], bool)) {
+        let byte_at = |bits: &[u8], i: usize| bits[i..i + 8].iter().fold(0u8, |a, &b| a << 1 | b);
+        let is_sync = |b: u8| b == 0x47 || b == 0xB8;
+        if self.sync.is_none() {
+            let need = 8 * RS_N * 9;
+            if self.bits.len() < need {
+                return;
+            }
+            'search: for off in 0..8 {
+                for b0 in 0..RS_N {
+                    let hits = (0..8).filter(|i| is_sync(byte_at(&self.bits, off + 8 * (b0 + RS_N * i)))).count();
+                    if hits >= 7 {
+                        self.bits.drain(..off + 8 * b0);
+                        self.sync = Some(0);
+                        self.deint = Forney::new(true);
+                        (self.since_sync, self.misses) = (0, 0);
+                        self.pkt.clear();
+                        break 'search;
+                    }
+                }
+            }
+            if self.sync.is_none() {
+                self.bits.drain(..self.bits.len() - 8 * RS_N);
+                return;
+            }
+        }
+        let mut i = 0;
+        while i + 8 <= self.bits.len() {
+            let b = byte_at(&self.bits, i);
+            i += 8;
+            let n = self.sync.as_mut().expect("synced");
+            if (*n).is_multiple_of(RS_N) {
+                self.deint.reset_branch();
+                if is_sync(b) {
+                    self.misses = 0;
+                } else {
+                    self.misses += 1;
+                }
+            }
+            *n += 1;
+            self.pkt.push(self.deint.push(b));
+            if self.pkt.len() == RS_N {
+                self.packet(out);
+            }
+        }
+        self.bits.drain(..i);
+        if self.misses > 8 {
+            self.sync = None;
+            self.locked = false;
+        }
+    }
+
+    fn packet(&mut self, out: &mut dyn FnMut(&[u8; TS], bool)) {
+        let mut cw = std::mem::take(&mut self.pkt);
+        self.since_sync += 1;
+        if self.since_sync <= 11 {
+            return;
+        }
+        let fixed = rs_decode(&mut cw);
+        let mut p = [0u8; TS];
+        p.copy_from_slice(&cw[..TS]);
+        if !self.disp.descramble(&mut p) {
+            return;
+        }
+        self.packets += 1;
+        match fixed {
+            Some(n) => {
+                self.corrected += n as u64;
+                self.locked = true;
+            }
+            None => {
+                self.errors += 1;
+                p[1] |= 0x80;
+            }
+        }
+        out(&p, fixed.is_some());
+    }
+}
+
 // ---------- Convolutional code ----------
 
 const G1: u8 = 0o171;

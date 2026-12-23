@@ -1448,6 +1448,8 @@ impl App {
                         | "dvbt_channel"
                         | "dvbt_status"
                         | "dvbt_services"
+                        | "datv_status"
+                        | "datv_services"
                         | "wxsat_line"
                         | "wxsat_file"
                         | "wxsat_soft"
