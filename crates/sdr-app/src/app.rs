@@ -3249,8 +3249,10 @@ impl App {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(driver_icon(&d.driver)).size(22.0));
                                     ui.vertical(|ui| {
-                                        ui.label(RichText::new(&d.label).strong().color(theme::TEXT));
-                                        ui.label(RichText::new(driver_blurb(&d.driver)).small().color(theme::TEXT_DIM));
+                                        // Leave room on the right for "Open ›" (or "Open in another tab").
+                                        ui.set_max_width((ui.available_width() - 150.0).max(120.0));
+                                        ui.add(egui::Label::new(RichText::new(&d.label).strong().color(theme::TEXT)).wrap());
+                                        ui.add(egui::Label::new(RichText::new(driver_blurb(&d.driver)).small().color(theme::TEXT_DIM)).wrap());
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         let (txt, col) = if busy { ("Open in another tab", theme::TEXT_FAINT) } else { ("Open  ›", theme::ACCENT) };
