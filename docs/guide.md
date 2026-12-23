@@ -30,7 +30,7 @@ The rail on the left has the six areas:
   strongest: your GNSS fix, else the location set on the Map, with the level. Only those kinds are kept,
   never phones, trackers, tyre sensors, remotes or anything that moves with a person; up to 500, in
   the settings; *Clear* forgets them.
-- **Tools**: passive radar, transcripts, the 3D spectrogram, the antenna calculator, the schedule, the flowgraph and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail. Drag the rail's right edge to make it wider.
+- **Tools**: passive radar, transcripts, the 3D spectrogram, the antenna calculator and analyser, the schedule, the flowgraph and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail. Drag the rail's right edge to make it wider.
 
 Clicking Listen or Decode again hides the side panel. Views open as tabs above the main area, under a strip
 of the spectrum (drag its lower edge to resize it); ⬈ *Pop out* puts one in its own window, and
@@ -243,7 +243,13 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 - **📐 Antenna:** cut lengths, choke and a drawing for a dipole, ground plane, V-dipole or J-pole
   from a frequency range, with an SWR and bandwidth estimate on the chosen coax. *More antennas*
   gives a Yagi (3–6 elements), a discone, a QFH for 137 MHz satellites and a dish (gain, beam width,
-  focus), all from textbook formulas.
+  focus), all from textbook formulas. *Measure it with an analyser* opens the Antenna analyser on that range.
+- **📉 Antenna analyser:** sweeps an antenna or cable with a NanoVNA (NanoVNA-H, -H4 or NanoVNA-X on USB; WebSerial
+  in Chrome or Edge) or the demo analyser: SWR, return loss, R and X, a Smith chart, the cable length and faults in
+  time domain, markers with the impedance and the series L or C, the resonance and the 2:1 and 1.5:1 bandwidth, a
+  kept reference trace, the analyser's own calibration or a short/open/load calibration made here and kept per span,
+  and Touchstone and CSV files. The analyser sends a weak test signal into the antenna, so it sweeps only when you
+  click. Details in [vna.md](vna.md).
 - **🔭 Sky:** a sky map from your location and the time: the Sun, the Moon, bright stars, strong radio
   sources (Cassiopeia A, Cygnus A, the Crab…) and the satellite picked in the Map. Click one to make
   it the target. *Control a rotator* (off by default, desktop) turns an antenna rotator through
@@ -1053,7 +1059,7 @@ driver (install it with Zadig). The build sets `--cfg=web_sys_unstable_apis` for
 `RUSTFLAGS` environment variable replaces it, so add the flag there if you set one.
 
 Sweep (Room, Places and Band monitor), Monitor, Satellites (with pass alarms as messages in the page), Schedule,
-Space weather, Decryption keys, the FPV, DAB, DVB-T and cell scans, the band scans and FM station list, the digital-voice survey, calibration on FM stations, ⏺ Record and marking a signal in the waterfall work in the browser as on the desktop,
+Space weather, Decryption keys, the Antenna analyser (a NanoVNA over WebSerial), the FPV, DAB, DVB-T and cell scans, the band scans and FM station list, the digital-voice survey, calibration on FM stations, ⏺ Record and marking a signal in the waterfall work in the browser as on the desktop,
 on the demo radio or a WebUSB radio. A recording is kept in memory (up to 500 MB) and downloaded when it stops.
 Settings, channel lists, keys, places, your satellites.json, orbit data and the JS8 inbox are kept in the browser's
 storage for the site (a few MB in all); saved reports, exports and pictures arrive as downloads, and imports (channel

@@ -560,6 +560,12 @@ impl App {
                 if ui.button("💾  Save build spec…").clicked() {
                     self.save_as(&format!("antenna-{:.0}MHz.md", d.centre_mhz), spec.as_bytes());
                 }
+                if ui.button("📉  Measure it with an analyser").on_hover_text("Open the Antenna analyser on this range: SWR, impedance and resonance with a NanoVNA").clicked() {
+                    let pad = (self.antenna.hi_mhz - self.antenna.lo_mhz).abs().max(d.centre_mhz * 0.02);
+                    let v = &mut self.vna;
+                    (v.start_mhz, v.stop_mhz) = ((self.antenna.lo_mhz.min(self.antenna.hi_mhz) - pad).max(0.05), self.antenna.lo_mhz.max(self.antenna.hi_mhz) + pad);
+                    self.go_to("vna");
+                }
             });
             ui.add_space(4.0);
             ui.collapsing("Build spec", |ui| {

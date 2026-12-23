@@ -76,6 +76,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
     ("packet_bbs", "📟 Packet BBS", "Packet BBS: packet radio callers reach a telnet BBS through your own rig; a KISS TNC"),
     ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more"),
+    ("vna", "📉 Antenna analyser", "Antenna analyser: SWR, impedance, Smith chart and cable length with a NanoVNA"),
     ("sky", "🔭 Sky", "Sky map, star tracker and antenna rotator: the Sun, Moon, stars, radio sources and satellites from your location"),
     ("spectro3d", "🗻 3D spectrogram", "3D spectrogram: the waterfall as a surface, frequency across, time going back and level up; drag to turn it"),
     ("sid", "📈 SID chart", "SID chart: a VLF transmitter's level over the day, to see solar flares"),
@@ -252,6 +253,7 @@ impl App {
             "settings" => self.show_settings = true,
             "antenna" => self.antenna.open = true,
             "fox" => self.fox.open = true,
+            "vna" => self.vna.open = true,
             "sky" => self.sky.open = true,
             "sid" => self.sid.open = true,
             "spectro3d" => self.spectro3d.open = true,

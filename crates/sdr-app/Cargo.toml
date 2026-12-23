@@ -64,6 +64,7 @@ sdr-ch-analyser = { path = "../../plugins/channels/analyser" }
 sdr-ai = { path = "../../adapters/ai" }
 sdr-sat = { path = "../sdr-sat" }
 sdr-catalog = { path = "../sdr-catalog" }
+sdr-vna = { path = "../../adapters/vna" }
 sdr-ch-ism = { path = "../../plugins/channels/ism" }
 sdr-ch-js8 = { path = "../../plugins/channels/js8" }
 sdr-ch-ft8 = { path = "../../plugins/channels/ft8" }

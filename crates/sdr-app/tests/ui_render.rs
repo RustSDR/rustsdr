@@ -3150,6 +3150,67 @@ fn antenna_build_spec() {
     save(&mut h, "antenna_yagi");
 }
 
+/// The Antenna analyser on the demo analyser: the test-signal notice, a sweep of the demo dipole
+/// with its lowest SWR, the TDR finding its 10 m of coax, a short/open/load calibration made in
+/// the app, and a continuous sweep that stops when the tab closes. The Antenna tab links to it.
+#[test]
+fn antenna_analyser_on_the_demo() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    open_tool(&mut h, "📐 Antenna");
+    h.get_by_label("📉  Measure it with an analyser").scroll_to_me();
+    run_for(&mut h, 100);
+    h.get_by_label("📉  Measure it with an analyser").click_accesskit();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Try the demo analyser").is_some()), "the Antenna tab does not lead to the analyser");
+    assert!(h.query_all_by_label_contains("The analyser sends a weak test signal into the antenna").next().is_some(), "no test-signal notice");
+    h.get_by_label("Try the demo analyser").click();
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("NanoVNA-H 4 (simulated)").next().is_some()), "the demo analyser did not connect");
+    // 20 m with the band preset of the band plan.
+    let combo = |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Amateur band");
+    h.get_by(combo).click();
+    run_for(&mut h, 200);
+    h.get_by_label("20 m").click_accesskit();
+    run_for(&mut h, 200);
+    let from = |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == egui::accesskit::Role::SpinButton && n.value().as_deref() == Some("13.965 MHz");
+    assert!(wait_until(&mut h, |h| h.query_by(from).is_some()), "the 20 m preset did not set the span");
+    if h.query_by_label("20 m").is_some() {
+        h.get_by(combo).click();
+        run_for(&mut h, 200);
+    }
+    h.get_by_label("▶  Sweep once").click();
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Lowest SWR 1.17").next().is_some()), "no lowest SWR for the demo dipole");
+    assert!(h.query_all_by_label_contains("SWR 2:1 from").next().is_some(), "no 2:1 bandwidth");
+    save(&mut h, "vna_swr");
+    h.get_by_label("Smith").click();
+    run_for(&mut h, 100);
+    save(&mut h, "vna_smith");
+    h.get_by_label("Cable (TDR)").click();
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Strongest reflection").next().is_some()), "no TDR reading");
+    save(&mut h, "vna_tdr");
+    // Calibration made here: put each standard on the demo's port and measure it.
+    h.get_by_label("Made here (short, open, load)").click();
+    run_for(&mut h, 100);
+    for (load, button) in [("Short", "Measure the short"), ("Open", "Measure the open"), ("50 Ω load", "Measure the load")] {
+        h.get_by_label(load).click();
+        run_for(&mut h, 50);
+        h.get_by_label(button).click();
+        assert!(wait_until(&mut h, |h| h.query_by_label(&format!("✔ {button}")).is_some() || h.query_all_by_label_contains("Calibrated for this span").next().is_some()), "{button} did not finish");
+    }
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Calibrated for this span").next().is_some()), "no calibration");
+    h.get_by_label("Dipole for 20 m on 10 m of coax").click();
+    h.get_by_label("Sweep continuously").click();
+    run_for(&mut h, 300);
+    assert!(h.query_all_by_label_contains("Lowest SWR 1.17").next().is_some(), "calibrated sweep differs on the ideal demo");
+    // Closing the tab stops the sweep and lets go of the analyser.
+    // The analyser's tab is the last one (the Antenna tab is still open before it).
+    h.query_all_by_label("Close tab").last().expect("no tab to close").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Try the demo analyser").is_none());
+    open_tool(&mut h, "📉 Antenna analyser");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Try the demo analyser").is_some()), "still connected after closing the tab");
+    assert!(h.query_by_label("Sweep continuously").is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::False)), "continuous sweep still on");
+}
+
 /// The Sky tab: a typed location gives the sky map and the Sun's direction; the rotator is off
 /// until switched on. The SID chart opens empty.
 #[test]

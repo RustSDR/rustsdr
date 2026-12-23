@@ -23,6 +23,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Any SoapySDR radio (libSoapySDR and its module installed): `sdr-dev-soapy` `live_radio_streams`.
 - [ ] A packets recording: `PACKETS_CU8=<file> cargo test -p sdr-ch-packets -- --ignored recording`.
 - [ ] No radio, but a key: `sdr-ai` `live_claude` (`ANTHROPIC_API_KEY`).
+- [ ] A NanoVNA (-H, -H4 or NanoVNA-X): `sdr-vna` `live_nanovna`; then the 📉 Antenna analyser on it (stock firmware's text `scan` and NanoVNA-X's `scan_bin`, a stall by pulling the cable mid-sweep, WebSerial in Chrome).
 - [ ] Screenshots in `ui_render` (`RUSTSDR_SHOTS=<dir>`), looked at by eye.
 
 ### Untested on real hardware

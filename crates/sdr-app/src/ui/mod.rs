@@ -107,6 +107,7 @@ pub mod transcribe;
 pub mod transmit;
 pub mod watch;
 pub mod trunk;
+pub mod vna;
 pub mod winctl;
 pub mod window;
 pub mod workbench;

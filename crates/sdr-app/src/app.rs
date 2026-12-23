@@ -428,6 +428,7 @@ pub struct App {
     pub(crate) packet: crate::ui::packet_bbs::Packet,
     pub(crate) antenna: crate::ui::antenna::Antenna,
     pub(crate) fox: crate::ui::fox::Fox,
+    pub(crate) vna: crate::ui::vna::Vna,
     pub(crate) sky: crate::ui::sky::Sky,
     pub(crate) sid: crate::ui::sid::Sid,
     pub(crate) spectro3d: crate::ui::spectro3d::Spectro3d,
@@ -655,6 +656,7 @@ impl App {
             packet: Default::default(),
             antenna: Default::default(),
             fox: Default::default(),
+            vna: crate::ui::vna::Vna::new(opts.audio),
             sky: Default::default(),
             sid: Default::default(),
             spectro3d: Default::default(),
@@ -4380,6 +4382,7 @@ impl eframe::App for App {
         self.decoded_window(&ctx);
         self.antenna_frame(&ctx);
         self.fox_frame(&ctx);
+        self.vna_frame(&ctx);
         self.sky_frame(&ctx);
         self.sid_frame(&ctx);
         self.spectro3d_frame(&ctx);
