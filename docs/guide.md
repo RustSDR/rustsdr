@@ -81,6 +81,17 @@ selected receiver so it follows the pointer. Starting an audio/data decoder (dig
 video, …) mutes that receiver's raw analog audio for as long as the decoder runs, and the top bar
 shows *Decoding* in place of the analog mode.
 
+⚙ Settings › Display › Spectrum and Waterfall set how they look: the FFT window, overlap, frame
+rate and whether each frame is the newest, mean or highest of the FFTs in it; the line as a line,
+filled, or a histogram of where it has been lately; min hold and how fast peaks fall; levels in
+dBFS, dBm or dBV (with a calibration offset) on a dB or linear scale; the line's own level range
+(or scroll over the level labels); grid brightness, peak labels, receiver-band measurements
+(channel power, SNR, 99 % bandwidth, adjacent channels) and a status line with the RBW; stored
+traces and CSV export. For the waterfall: colour maps, hide it or put it on top, UTC times down
+its side, one row per frame or the highest/average over a time step, clearing and saving it as a
+PNG; scroll over its left edge to zoom in time. −, + and Full at the top right of the spectrum zoom
+the view.
+
 ### Calibration in the app
 
 📡 Radio → Correction → *Calibrate…* measures the clock error against a

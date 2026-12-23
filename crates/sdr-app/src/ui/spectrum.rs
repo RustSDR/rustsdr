@@ -1,6 +1,7 @@
 //! Spectrum + frequency axis + waterfall, with VFO interaction (click to tune, drag to move,
 //! drag edges for bandwidth, scroll to zoom, right-drag to pan).
 
+use super::spectrum_opts::{Palette, TraceStyle, enbw_bins, linear_label, measure, peaks, y_frac};
 use super::theme;
 use crate::app::{App, Drag, fmt_hz, mode_info};
 use eframe::egui::{
@@ -28,6 +29,8 @@ pub struct Waterfall {
     fresh: usize,
     /// When each row was drawn and the (centre, rate) it shows, newest first.
     meta: std::collections::VecDeque<(web_time::Instant, f64, f64)>,
+    /// Colours of new rows (older rows keep theirs).
+    pub(crate) palette: Palette,
 }
 
 impl Waterfall {
@@ -58,7 +61,7 @@ impl Waterfall {
         };
         if db.len() != self.width {
             self.width = db.len();
-            self.pixels = vec![theme::colormap(0.0); self.width * WF_ROWS];
+            self.pixels = vec![self.palette.colour(0.0); self.width * WF_ROWS];
             self.rows = 0;
             self.meta.clear();
             self.texture = None;
@@ -66,7 +69,7 @@ impl Waterfall {
         self.head = (self.head + WF_ROWS - 1) % WF_ROWS;
         let w = self.width;
         for (p, v) in self.pixels[self.head * w..(self.head + 1) * w].iter_mut().zip(db) {
-            *p = theme::colormap(((v - lo) / (hi - lo)).clamp(0.0, 1.0));
+            *p = self.palette.colour(((v - lo) / (hi - lo)).clamp(0.0, 1.0));
         }
         self.rows = (self.rows + 1).min(WF_ROWS);
         self.fresh = (self.fresh + 1).min(WF_ROWS);
@@ -89,7 +92,6 @@ impl Waterfall {
         self.meta.get((frac.clamp(0.0, 1.0) * WF_ROWS as f32) as usize).copied()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     /// The rows so far (newest on top), columns `u0..u1` (fractions of the width), as RGBA bytes
     /// with their width and height.
     pub(crate) fn crop_rgba(&self, u0: f64, u1: f64) -> Option<(Vec<u8>, u32, u32)> {
@@ -155,20 +157,76 @@ impl Waterfall {
     }
 }
 
-/// A "nice" tick step (1, 2, 5 × 10^k) giving about `target` ticks across `span`.
+/// Levels in a persistence display: rows from the top of the plot down.
+const PH_ROWS: usize = 128;
+/// Share of a hit left after each frame: a level seen once fades over about a second.
+const PH_DECAY: f32 = 0.9;
+
+/// Where the spectrum line has been lately: hits per (column, level), fading each frame.
+#[derive(Default)]
+pub(crate) struct Phosphor {
+    width: usize,
+    hits: Vec<f32>,
+    pixels: Vec<Color32>,
+    dirty: bool,
+    texture: Option<TextureHandle>,
+}
+
+impl Phosphor {
+    /// Adds a frame; `frac` maps a level to its height (0 bottom, 1 top). Bins are pooled down to
+    /// `max_width` columns.
+    pub(crate) fn feed(&mut self, db: &[f32], frac: impl Fn(f32) -> f32, max_width: usize) {
+        let step = db.len().div_ceil(max_width.max(1)).max(1);
+        let w = db.len().div_ceil(step);
+        if w != self.width {
+            (self.width, self.hits, self.texture) = (w, vec![0.0; w * PH_ROWS], None);
+        }
+        self.hits.iter_mut().for_each(|h| *h *= PH_DECAY);
+        let add = 1.0 / step as f32;
+        for (i, v) in db.iter().enumerate() {
+            let r = ((1.0 - frac(*v)) * (PH_ROWS - 1) as f32).round() as usize;
+            self.hits[r.min(PH_ROWS - 1) * w + i / step] += add;
+        }
+        self.dirty = true;
+    }
+
+    /// Paints columns `u0..u1` (fractions of the width) into `rect`.
+    fn paint(&mut self, painter: &egui::Painter, rect: Rect, (u0, u1): (f32, f32), palette: Palette) {
+        if self.width == 0 {
+            return;
+        }
+        if self.dirty || self.texture.is_none() {
+            let full = 1.0 / (1.0 - PH_DECAY);
+            self.pixels.clear();
+            self.pixels.extend(self.hits.iter().map(|&h| if h < 0.02 { Color32::TRANSPARENT } else { palette.colour((h / full).sqrt().min(1.0)) }));
+            let img = ColorImage::new([self.width, PH_ROWS], self.pixels.clone());
+            match &mut self.texture {
+                Some(t) => t.set(img, TextureOptions::LINEAR),
+                None => self.texture = Some(painter.ctx().load_texture("phosphor", img, TextureOptions::LINEAR)),
+            }
+            self.dirty = false;
+        }
+        if let Some(t) = &self.texture {
+            painter.image(t.id(), rect, Rect::from_min_max(Pos2::new(u0, 0.0), Pos2::new(u1, 1.0)), Color32::WHITE);
+        }
+    }
+}
+
 /// Averaged and peak-held copies of the spectrum, started again when the radio retunes or changes rate.
 #[derive(Default)]
 pub(crate) struct Traces {
     pub(crate) avg: Vec<f32>,
     pub(crate) peak: Vec<f32>,
+    pub(crate) min: Vec<f32>,
     at: (f64, f64),
 }
 
 impl Traces {
-    /// Add one frame: `frames` is how many frames the average spans (an exponential average in dB).
-    pub(crate) fn feed(&mut self, at: (f64, f64), db: &[f32], frames: u8) {
+    /// Add one frame: `frames` is how many frames the average spans (an exponential average in
+    /// dB); the peak line falls `peak_fall` dB per frame.
+    pub(crate) fn feed(&mut self, at: (f64, f64), db: &[f32], frames: u8, peak_fall: f32) {
         if self.at != at || self.avg.len() != db.len() {
-            (self.at, self.avg, self.peak) = (at, db.to_vec(), db.to_vec());
+            (self.at, self.avg, self.peak, self.min) = (at, db.to_vec(), db.to_vec(), db.to_vec());
             return;
         }
         let a = 1.0 / frames.max(1) as f32;
@@ -179,13 +237,28 @@ impl Traces {
             self.peak = db.to_vec();
         }
         for (p, d) in self.peak.iter_mut().zip(db) {
-            *p = p.max(*d);
+            *p = (*p - peak_fall).max(*d);
         }
+        if self.min.len() != db.len() {
+            self.min = db.to_vec();
+        }
+        for (m, d) in self.min.iter_mut().zip(db) {
+            *m = m.min(*d);
+        }
+    }
+
+    /// The main spectrum line: the average when averaging is on, else the `latest` frame.
+    pub(crate) fn shown<'a>(&'a self, latest: &'a [f32], frames: u8) -> &'a [f32] {
+        if frames > 1 && self.avg.len() == latest.len() { &self.avg } else { latest }
     }
 }
 
 /// Most markers at once.
 const MAX_MARKERS: usize = 8;
+/// Width of the level labels at the spectrum's right edge and of the time labels at the
+/// waterfall's left edge, where scrolling zooms those axes.
+const SCALE_W: f32 = 56.0;
+const MEMORY_COLOURS: [Color32; 3] = [Color32::from_gray(150), Color32::from_rgb(150, 140, 110), Color32::from_rgb(120, 150, 130)];
 
 fn tick_step(span: f64, target: f64) -> f64 {
     let raw = span / target;
@@ -218,17 +291,21 @@ impl App {
             self.rig.sweep_view = Some((c, r));
             return;
         }
+        let sp = self.prefs.spec;
         let full = ui.available_rect_before_wrap();
-        let split_y = full.top() + (full.height() - AXIS_H) * self.split;
-        let spec = Rect::from_min_max(
-            full.min + Vec2::new(0.0, 6.0),
-            Pos2::new(full.right(), split_y),
-        );
-        let axis = Rect::from_min_max(
-            Pos2::new(full.left(), split_y),
-            Pos2::new(full.right(), split_y + AXIS_H),
-        );
-        let wf = Rect::from_min_max(Pos2::new(full.left(), axis.bottom()), full.max);
+        // Spectrum, frequency ruler and waterfall, top to bottom (or the waterfall on top).
+        let body_h = full.height() - AXIS_H;
+        let spec_h = if sp.wf_hidden { body_h } else { body_h * self.split };
+        let (spec, axis, wf) = if sp.wf_on_top {
+            let wf = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + body_h - spec_h));
+            let axis = Rect::from_min_max(Pos2::new(full.left(), wf.bottom()), Pos2::new(full.right(), wf.bottom() + AXIS_H));
+            (Rect::from_min_max(Pos2::new(full.left(), axis.bottom() + 6.0), full.max), axis, wf)
+        } else {
+            let split_y = full.top() + spec_h;
+            let axis = Rect::from_min_max(Pos2::new(full.left(), split_y), Pos2::new(full.right(), split_y + AXIS_H));
+            (Rect::from_min_max(full.min + Vec2::new(0.0, 6.0), Pos2::new(full.right(), split_y)), axis, Rect::from_min_max(Pos2::new(full.left(), axis.bottom()), full.max))
+        };
+        let body = spec.union(wf);
         let painter = ui.painter_at(full);
 
         if self.rig.rate <= 0.0 || self.rig.spectrum.is_empty() {
@@ -250,9 +327,16 @@ impl App {
         let (vc, vs, rate) = (self.rig.view.center, self.rig.view.span, self.rig.rate);
         let x_of = |off: f64| full.left() + (((off - vc) / vs + 0.5) as f32) * full.width();
         let off_of = |x: f32| vc + ((x - full.left()) / full.width() - 0.5) as f64 * vs;
-        let (lo, hi) = self.rig.db_range;
-        let y_of =
-            |db: f32| spec.bottom() - ((db - lo) / (hi - lo)).clamp(0.0, 1.0) * spec.height();
+        let (lo, hi) = self.rig.plot_range.unwrap_or(self.rig.db_range);
+        let y_of = |db: f32| spec.bottom() - y_frac(db, (lo, hi), sp.linear) * spec.height();
+        // Levels are dBFS inside; shown in the chosen unit.
+        let (unit, off_db) = (sp.unit, sp.unit.offset(sp.cal_db));
+        let grid = |g: f32| Color32::from_gray((g * sp.grid).min(255.0) as u8);
+        let band = |mode: Mode, off: f64, bw: f64| match mode {
+            Mode::Usb => (off, off + bw),
+            Mode::Lsb => (off - bw, off),
+            _ => (off - bw / 2.0, off + bw / 2.0),
+        };
 
         // Grid: dB lines.
         painter.rect_filled(spec, 0.0, theme::BG);
@@ -265,19 +349,24 @@ impl App {
                 theme::WARN,
             );
         }
-        let db_step = if hi - lo > 60.0 { 20.0 } else { 10.0 };
-        let mut d = (lo / db_step).ceil() * db_step;
-        while d <= hi {
-            let y = y_of(d);
-            painter.hline(spec.x_range(), y, Stroke::new(0.5, Color32::from_gray(32)));
-            painter.text(
-                Pos2::new(spec.right() - 4.0, y - 1.0),
-                Align2::RIGHT_BOTTOM,
-                format!("{d:.0} dB"),
-                FontId::proportional(10.0),
-                theme::TEXT_FAINT,
-            );
-            d += db_step;
+        let label = |y: f32, text: String| {
+            painter.hline(spec.x_range(), y, Stroke::new(0.5, grid(32.0)));
+            painter.text(Pos2::new(spec.right() - 4.0, y - 1.0), Align2::RIGHT_BOTTOM, text, FontId::proportional(10.0), theme::TEXT_FAINT);
+        };
+        if sp.linear {
+            // Even steps of power, labelled as power (or voltage).
+            let p = |d: f32| 10f32.powf(d / 10.0);
+            for k in 1..=4 {
+                let d = 10.0 * (p(lo) + (p(hi) - p(lo)) * k as f32 / 4.0).log10();
+                label(y_of(d), linear_label(d + off_db, unit));
+            }
+        } else {
+            let db_step = if hi - lo > 60.0 { 20.0 } else if hi - lo > 15.0 { 10.0 } else { 2.0 };
+            let mut d = ((lo + off_db) / db_step).ceil() * db_step;
+            while d <= hi + off_db {
+                label(y_of(d - off_db), format!("{d:.0} {}", unit.label()));
+                d += db_step;
+            }
         }
 
         // Frequency grid + axis labels.
@@ -287,7 +376,7 @@ impl App {
         let mut f = first;
         while f <= self.rig.center_hz + vc + vs / 2.0 {
             let x = x_of(f - self.rig.center_hz);
-            painter.vline(x, spec.y_range(), Stroke::new(0.5, Color32::from_gray(30)));
+            painter.vline(x, spec.y_range(), Stroke::new(0.5, grid(30.0)));
             painter.vline(
                 x,
                 axis.top()..=axis.top() + 4.0,
@@ -328,40 +417,117 @@ impl App {
                 })
                 .collect()
         };
+        let u0 = ((vc - vs / 2.0) / rate + 0.5) as f32;
+        let u1 = ((vc + vs / 2.0) / rate + 0.5) as f32;
+        if sp.style == TraceStyle::Histogram {
+            self.rig.phosphor.paint(&painter, spec, (u0, u1), sp.palette);
+        }
+        for (i, (at, m)) in self.rig.memories.iter().enumerate() {
+            if *at == (self.rig.center_hz, rate) && m.len() == n {
+                painter.add(Shape::line(line(m), Stroke::new(1.0, MEMORY_COLOURS[i % MEMORY_COLOURS.len()])));
+            }
+        }
         let shown = self.shown_trace();
         let pts = line(shown);
         let peak = (self.prefs.peak_hold && self.rig.traces.peak.len() == n).then(|| line(&self.rig.traces.peak));
-        let mut mesh = Mesh::default();
-        for (i, p) in pts.iter().enumerate() {
-            mesh.colored_vertex(*p, theme::ACCENT.gamma_multiply(0.35));
-            mesh.colored_vertex(
-                Pos2::new(p.x, spec.bottom()),
-                theme::ACCENT.gamma_multiply(0.02),
-            );
-            if i > 0 {
-                let k = (i * 2) as u32;
-                mesh.add_triangle(k - 2, k - 1, k);
-                mesh.add_triangle(k - 1, k + 1, k);
+        let min = (sp.min_hold && self.rig.traces.min.len() == n).then(|| line(&self.rig.traces.min));
+        if matches!(sp.style, TraceStyle::Gradient | TraceStyle::Fill) {
+            let (top, bottom) = if sp.style == TraceStyle::Fill { (0.3, 0.3) } else { (0.35, 0.02) };
+            let mut mesh = Mesh::default();
+            for (i, p) in pts.iter().enumerate() {
+                mesh.colored_vertex(*p, theme::ACCENT.gamma_multiply(top));
+                mesh.colored_vertex(Pos2::new(p.x, spec.bottom()), theme::ACCENT.gamma_multiply(bottom));
+                if i > 0 {
+                    let k = (i * 2) as u32;
+                    mesh.add_triangle(k - 2, k - 1, k);
+                    mesh.add_triangle(k - 1, k + 1, k);
+                }
             }
+            painter.add(Shape::mesh(mesh));
         }
-        painter.add(Shape::mesh(mesh));
-        painter.add(Shape::line(pts, Stroke::new(1.2, theme::ACCENT)));
+        painter.add(Shape::line(pts, Stroke::new(if sp.style == TraceStyle::Histogram { 0.8 } else { 1.2 }, theme::ACCENT)));
         if let Some(peak) = peak {
             painter.add(Shape::line(peak, Stroke::new(1.0, theme::WARN.gamma_multiply(0.8))));
+        }
+        if let Some(min) = min {
+            painter.add(Shape::line(min, Stroke::new(1.0, Color32::from_rgb(110, 170, 255))));
+        }
+        if sp.peak_labels {
+            // Peaks at least ~24 px apart, 6 dB above their surroundings.
+            let (a, b) = (bin_of(vc - vs / 2.0), bin_of(vc + vs / 2.0) + 1);
+            let gap = ((b - a) as f32 * 24.0 / full.width()).ceil() as usize;
+            for k in peaks::<5>(shown, a..b, gap, 6.0).into_iter().flatten() {
+                let off_hz = (k as f64 / n as f64 - 0.5) * rate;
+                let p = Pos2::new(x_of(off_hz), y_of(shown[k]));
+                painter.circle_filled(p, 2.5, theme::WARN);
+                painter.text(p - Vec2::new(0.0, 4.0), Align2::CENTER_BOTTOM, format!("{:.4}", (self.rig.center_hz + off_hz) / 1e6), FontId::proportional(10.0), theme::TEXT);
+            }
         }
         for (i, &f) in self.rig.markers.iter().enumerate() {
             let x = x_of(f - self.rig.center_hz);
             if spec.x_range().contains(x) {
                 let col = Color32::from_rgb(240, 120, 220);
-                painter.vline(x, spec.top()..=wf.bottom(), Stroke::new(1.0, col.gamma_multiply(0.8)));
+                painter.vline(x, body.y_range(), Stroke::new(1.0, col.gamma_multiply(0.8)));
                 painter.text(Pos2::new(x + 3.0, spec.top() + 24.0), Align2::LEFT_TOP, format!("M{}", i + 1), FontId::proportional(11.0), col);
             }
         }
 
-        // Waterfall.
-        let u0 = ((vc - vs / 2.0) / rate + 0.5) as f32;
-        let u1 = ((vc + vs / 2.0) / rate + 0.5) as f32;
-        self.rig.waterfall.paint(&painter, wf, Rect::from_min_max(Pos2::new(u0, 0.0), Pos2::new(u1, 1.0)));
+        // Waterfall: the newest 1/zoom of its history.
+        let zoom = self.rig.wf_zoom;
+        if wf.height() > 1.0 {
+            self.rig.waterfall.paint(&painter, wf, Rect::from_min_max(Pos2::new(u0, 0.0), Pos2::new(u1, 1.0 / zoom)));
+            if sp.wf_times {
+                let now = super::decoders::unix_now();
+                let mut y = wf.top() + 12.0;
+                while y < wf.bottom() - 6.0 {
+                    if let Some((t, ..)) = self.rig.waterfall.row_at((y - wf.top()) / wf.height() / zoom) {
+                        let s = (now - t.elapsed().as_secs_f64()) as i64;
+                        let text = format!("{:02}:{:02}:{:02}", s / 3600 % 24, s / 60 % 60, s % 60);
+                        let g = painter.layout_no_wrap(text, FontId::monospace(10.0), theme::TEXT_DIM);
+                        let r = Rect::from_min_size(Pos2::new(wf.left() + 2.0, y - g.size().y / 2.0), g.size()).expand(1.0);
+                        painter.rect_filled(r, 0.0, Color32::from_black_alpha(160));
+                        painter.galley(r.min + Vec2::splat(1.0), g, theme::TEXT_DIM);
+                    }
+                    y += 60.0;
+                }
+            }
+        }
+
+        // Status and measurement lines at the bottom of the spectrum.
+        let mut status = Vec::new();
+        if sp.measure
+            && let Some(c) = self.selected_channel()
+        {
+            let (a, b) = band(c.settings.mode, c.offset_hz, c.settings.bandwidth_hz);
+            if let Some(m) = measure(self.shown_trace(), (bin_of(a), bin_of(b) + 1), rate / n as f64, enbw_bins(sp.fft.window)) {
+                let db = |v: Option<f32>, u: &str| v.map_or("–".into(), |v| format!("{v:.1} {u}"));
+                status.push(format!(
+                    "Receiver band: {:.1} {}  ·  SNR {}  ·  99 % in {}  ·  next channels {} / {}",
+                    m.power_db + off_db,
+                    unit.label(),
+                    db(m.snr_db, "dB"),
+                    fmt_hz(m.obw_hz),
+                    db(m.acp_db.0, "dBc"),
+                    db(m.acp_db.1, "dBc")
+                ));
+            }
+        }
+        if sp.status {
+            let rbw = rate / n as f64 * enbw_bins(sp.fft.window);
+            let mut line = format!("RBW {}  ·  {:.0} fps", fmt_hz(rbw), sp.fft.fps);
+            if let Some(p) = ui.ctx().pointer_hover_pos().filter(|p| body.contains(*p)) {
+                line += &format!("  ·  pointer {:.1} {}", self.rig.spectrum[bin_of(off_of(p.x))] + off_db, unit.label());
+            }
+            status.push(line);
+        }
+        let mut y = spec.bottom() - 4.0;
+        for line in status.into_iter().rev() {
+            let g = painter.layout_no_wrap(line, FontId::monospace(11.0), theme::TEXT);
+            let r = Rect::from_min_size(Pos2::new(spec.left() + 6.0, y - g.size().y), g.size()).expand(2.0);
+            painter.rect_filled(r, 0.0, Color32::from_black_alpha(170));
+            y = r.top() - 2.0;
+            painter.galley(r.min + Vec2::splat(2.0), g, theme::TEXT);
+        }
 
         #[cfg(not(target_arch = "wasm32"))]
         if !self.prefs.hide_repeaters {
@@ -371,16 +537,11 @@ impl App {
         self.js8_markers(&painter, wf, &x_of);
 
         // VFO passbands.
-        let band = |mode: Mode, off: f64, bw: f64| match mode {
-            Mode::Usb => (off, off + bw),
-            Mode::Lsb => (off - bw, off),
-            _ => (off - bw / 2.0, off + bw / 2.0),
-        };
         for c in &self.rig.channels {
             let sel = self.rig.selected == Some(c.id);
             let (a, b) = band(c.settings.mode, c.offset_hz, c.settings.bandwidth_hz);
             let (xa, xb) = (x_of(a), x_of(b).max(x_of(a) + 2.0));
-            let r = Rect::from_x_y_ranges(xa..=xb, spec.top()..=wf.bottom());
+            let r = Rect::from_x_y_ranges(xa..=xb, body.y_range());
             painter.rect_filled(
                 r,
                 0.0,
@@ -416,9 +577,22 @@ impl App {
 
         // ---------- Interaction ----------
         let resp = ui.allocate_rect(
-            Rect::from_min_max(spec.min, wf.max),
+            body,
             Sense::click_and_drag(),
         );
+        // Zoom buttons at the top right, left of the level labels.
+        let mut at = Pos2::new(spec.right() - SCALE_W - 4.0, spec.top() + 2.0);
+        for (text, tip, f) in [("Full", "Zoom out to the whole band the radio receives", 0.0), ("+", "Zoom in", 0.5), ("−", "Zoom out", 2.0)] {
+            let w = if f == 0.0 { 38.0 } else { 20.0 };
+            at.x -= w + 2.0;
+            if ui.put(Rect::from_min_size(at, Vec2::new(w, 18.0)), egui::Button::new(text).small().wrap_mode(egui::TextWrapMode::Extend)).on_hover_text(tip).clicked() {
+                if f == 0.0 {
+                    (self.rig.view.span, self.rig.view.center) = (rate, 0.0);
+                } else {
+                    self.zoom(f, None);
+                }
+            }
+        }
         let centre = self.rig.center_hz;
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, format!("Spectrum and waterfall around {}", crate::app::fmt_hz(centre))));
         // Right-click: a marker there, or remove the one under the pointer.
@@ -456,7 +630,8 @@ impl App {
                 .interact_pointer_pos()
                 .filter(|_| split_resp.dragged())
             {
-                self.split = ((p.y - full.top()) / (full.height() - AXIS_H)).clamp(0.15, 0.85);
+                let f = (p.y - full.top()) / body_h;
+                self.split = if sp.wf_on_top { 1.0 - f } else { f }.clamp(0.15, 0.85);
             }
         }
 
@@ -500,9 +675,9 @@ impl App {
                 spec.y_range(),
                 Stroke::new(0.5, Color32::from_white_alpha(70)),
             );
-            let db = self.rig.spectrum[bin_of(off)];
+            let db = self.rig.spectrum[bin_of(off)] + off_db;
             #[allow(unused_mut)]
-            let mut label = format!("{}  ·  {db:.0} dB", fmt_hz(self.rig.center_hz + off));
+            let mut label = format!("{}  ·  {db:.0} {}", fmt_hz(self.rig.center_hz + off), unit.label());
             // Who is licensed here, within a few pixels (at least half a 12.5 kHz channel).
             #[cfg(not(target_arch = "wasm32"))]
             for l in self.licence_lines(
@@ -531,11 +706,23 @@ impl App {
             );
             painter.galley(at, galley, theme::TEXT);
 
-            // Scroll to zoom around the pointer.
+            // Scroll to zoom around the pointer: frequency; over the level labels, the level
+            // axis (the line then keeps its own range); over the time labels, the waterfall's time.
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
-                let frac = ((pos.x - full.left()) / full.width() - 0.5) as f64;
-                self.zoom((-scroll as f64 * 0.004).exp(), Some((off, frac)));
+                let f = (-scroll * 0.004).exp();
+                if spec.contains(pos) && pos.x > spec.right() - SCALE_W {
+                    let d = lo + (hi - lo) * (spec.bottom() - pos.y) / spec.height();
+                    let (nlo, nhi) = (d + (lo - d) * f, d + (hi - d) * f);
+                    if nhi - nlo >= 5.0 && nhi - nlo <= 250.0 {
+                        self.rig.plot_range = Some((nlo, nhi));
+                    }
+                } else if wf.contains(pos) && pos.x < wf.left() + SCALE_W {
+                    self.rig.wf_zoom = (self.rig.wf_zoom / f).clamp(1.0, 8.0);
+                } else {
+                    let frac = ((pos.x - full.left()) / full.width() - 0.5) as f64;
+                    self.zoom(f as f64, Some((off, frac)));
+                }
             }
         }
 
@@ -631,7 +818,7 @@ impl App {
         {
             let r = Rect::from_two_pos(from, pos).intersect(wf);
             if r.width() > 3.0 && r.height() > 2.0 {
-                let y = |y: f32| (y - wf.top()) / wf.height();
+                let y = |y: f32| (y - wf.top()) / wf.height() / zoom;
                 self.mark((y(r.top()), y(r.bottom())), (off_of(r.left()), off_of(r.right())), r.right_bottom());
             }
         }
@@ -659,11 +846,7 @@ impl App {
 impl App {
     /// The main spectrum line: the average when averaging is on, else the latest frame.
     fn shown_trace(&self) -> &[f32] {
-        if self.prefs.averaging > 1 && self.rig.traces.avg.len() == self.rig.spectrum.len() {
-            &self.rig.traces.avg
-        } else {
-            &self.rig.spectrum
-        }
+        self.rig.traces.shown(&self.rig.spectrum, self.prefs.averaging)
     }
 
     /// Level of the shown line at an absolute frequency: the highest bin within ±2 bins.
@@ -688,8 +871,9 @@ impl App {
                 self.prefs.hide_repeaters = !show;
             }
         }
-        if self.prefs.peak_hold && ui.small_button("Clear peaks").on_hover_text("Start the peak line again from now").clicked() {
+        if (self.prefs.peak_hold || self.prefs.spec.min_hold) && ui.small_button("Clear peaks").on_hover_text("Start the peak and min lines again from now").clicked() {
             self.rig.traces.peak.clear();
+            self.rig.traces.min.clear();
         }
         ui.add(egui::Slider::new(&mut self.prefs.averaging, 1..=30).text("averaging").suffix(" frames"))
             .on_hover_text("Averages this many spectrum frames into the line: the noise gets smoother, so a weak steady signal stands out of it. Short bursts get flattened; use peak hold for those. 1 = off. The waterfall is not averaged.");
@@ -698,7 +882,8 @@ impl App {
         }
         let mut remove = None;
         for (i, &f) in self.rig.markers.iter().enumerate() {
-            let level = self.level_at(f).map_or("off screen".into(), |d| format!("{d:.0} dB"));
+            let (unit, off) = (self.prefs.spec.unit, self.prefs.spec.unit.offset(self.prefs.spec.cal_db));
+            let level = self.level_at(f).map_or("off screen".into(), |d| format!("{:.0} {}", d + off, unit.label()));
             ui.label(egui::RichText::new(format!("M{}  {}  {level}", i + 1, fmt_hz(f))).monospace());
             if ui.small_button("✖").on_hover_text(format!("Remove marker M{}", i + 1)).clicked() {
                 remove = Some(i);
@@ -735,13 +920,16 @@ mod tests {
     #[test]
     fn average_and_peak_follow_frames_and_restart_on_retune() {
         let mut t = Traces::default();
-        t.feed((100e6, 2e6), &[-100.0, -100.0], 4);
-        t.feed((100e6, 2e6), &[-60.0, -100.0], 4);
+        t.feed((100e6, 2e6), &[-100.0, -100.0], 4, 0.0);
+        t.feed((100e6, 2e6), &[-60.0, -100.0], 4, 0.0);
         assert_eq!(t.avg, vec![-90.0, -100.0]); // a quarter of the way
         assert_eq!(t.peak, vec![-60.0, -100.0]);
-        t.feed((100e6, 2e6), &[-100.0, -100.0], 4);
+        t.feed((100e6, 2e6), &[-100.0, -100.0], 4, 0.0);
         assert_eq!(t.peak[0], -60.0); // held
-        t.feed((101e6, 2e6), &[-80.0, -80.0], 4);
+        assert_eq!(t.min, vec![-100.0, -100.0]);
+        t.feed((100e6, 2e6), &[-100.0, -100.0], 4, 10.0);
+        assert_eq!(t.peak[0], -70.0); // falls 10 dB a frame
+        t.feed((101e6, 2e6), &[-80.0, -80.0], 4, 0.0);
         assert_eq!((t.avg.clone(), t.peak.clone()), (vec![-80.0; 2], vec![-80.0; 2])); // retuned: start again
     }
 

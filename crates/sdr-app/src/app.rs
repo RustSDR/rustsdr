@@ -131,6 +131,14 @@ pub(crate) struct Rig {
     pub(crate) markers: Vec<f64>,
     pub(crate) db_range: (f32, f32),
     pub(crate) auto_range: bool,
+    /// The spectrum line's own level range; None: the waterfall's (`db_range`).
+    pub(crate) plot_range: Option<(f32, f32)>,
+    /// The waterfall shows the newest 1/`wf_zoom` of its history.
+    pub(crate) wf_zoom: f32,
+    pub(crate) wf_rows: crate::ui::spectrum_opts::RowPacer,
+    pub(crate) phosphor: crate::ui::spectrum::Phosphor,
+    /// Stored spectrum lines with the (centre, rate) they were taken at.
+    pub(crate) memories: Vec<((f64, f64), Vec<f32>)>,
     /// Spectrum and waterfall frozen (sound keeps playing).
     pub(crate) paused: bool,
     pub(crate) waterfall: crate::ui::spectrum::Waterfall,
@@ -223,6 +231,11 @@ impl Rig {
             markers: Vec::new(),
             db_range: (-110.0, -20.0),
             auto_range: true,
+            plot_range: None,
+            wf_zoom: 1.0,
+            wf_rows: Default::default(),
+            phosphor: Default::default(),
+            memories: Vec::new(),
             paused: false,
             waterfall: Default::default(),
             view: View {
@@ -493,6 +506,7 @@ impl App {
         } else {
             (Prefs::default(), None)
         };
+        rig.engine.send(Command::SetSpectrumOptions(prefs.spec.fft));
         if let Some(m) = &prefs.monitor {
             rig.sweep.mon = m.clone();
         }
@@ -1256,13 +1270,17 @@ impl App {
                 if self.rig.auto_range {
                     self.update_auto_range(&db);
                 }
-                self.rig.waterfall.push_row(
-                    &db,
-                    self.rig.db_range,
-                    self.ctx.input(|i| i.max_texture_side),
-                );
-                self.rig.waterfall.stamp(center_hz, sample_rate);
-                self.rig.traces.feed((center_hz, sample_rate), &db, self.prefs.averaging);
+                let (sp, side, rig) = (self.prefs.spec, self.ctx.input(|i| i.max_texture_side), &mut self.rig);
+                rig.waterfall.palette = sp.palette;
+                if let Some(row) = rig.wf_rows.feed(&db, sp.wf_mode, self.now, sp.wf_row_s as f64) {
+                    rig.waterfall.push_row(row, rig.db_range, side);
+                    rig.waterfall.stamp(center_hz, sample_rate);
+                }
+                if sp.style == crate::ui::spectrum_opts::TraceStyle::Histogram {
+                    let range = rig.plot_range.unwrap_or(rig.db_range);
+                    rig.phosphor.feed(&db, |v| crate::ui::spectrum_opts::y_frac(v, range, sp.linear), side.min(2048));
+                }
+                rig.traces.feed((center_hz, sample_rate), &db, self.prefs.averaging, sp.peak_fall_db_s / sp.fft.fps.max(1.0));
                 self.rig.spectrum = db;
             }
             Event::Plugin(p) if p.kind == "level" => {
@@ -3174,6 +3192,7 @@ impl App {
 
     pub(crate) fn add_rig(&mut self) {
         let mut rig = Rig::new(&self.files, &self.ctx);
+        rig.engine.send(Command::SetSpectrumOptions(self.prefs.spec.fft));
         if let Some(m) = &self.prefs.monitor {
             rig.sweep.mon = m.clone();
         }
@@ -3562,6 +3581,8 @@ pub(crate) struct Prefs {
     /// Spectrum: leave out the repeater callsigns over the waterfall.
     pub(crate) hide_repeaters: bool,
     pub(crate) averaging: u8,
+    /// Spectrum and waterfall display options (Settings › Display).
+    pub(crate) spec: crate::ui::spectrum_opts::SpectrumPrefs,
     /// Clicking the spectrum recentres the view on the new frequency.
     pub(crate) click_centres: bool,
     /// Clicks snap to the tuning step instead of the exact mouse position.
@@ -3709,6 +3730,8 @@ impl App {
         self.apply_network();
         self.rig.fft_size = 4096;
         self.rig.engine.send(Command::SetFftSize(4096));
+        self.rig.engine.send(Command::SetSpectrumOptions(Default::default()));
+        (self.rig.plot_range, self.rig.wf_zoom) = (None, 1.0);
         self.rig.auto_range = true;
         self.rig.step_hz = 12.5e3;
         if let Some(d) = self.rig.device.clone() {

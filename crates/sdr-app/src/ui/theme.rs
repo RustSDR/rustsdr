@@ -179,20 +179,23 @@ pub fn card() -> egui::Frame {
 
 /// Waterfall colour scale: deep blue → cyan → yellow → red.
 pub fn colormap(t: f32) -> Color32 {
-    const STOPS: [(f32, [f32; 3]); 6] = [
-        (0.0, [0.02, 0.03, 0.08]),
-        (0.25, [0.05, 0.15, 0.45]),
-        (0.5, [0.0, 0.55, 0.85]),
-        (0.7, [0.3, 0.9, 0.7]),
-        (0.85, [1.0, 0.85, 0.2]),
-        (1.0, [1.0, 0.25, 0.1]),
-    ];
-    let i = STOPS
-        .iter()
-        .position(|s| s.0 >= t)
-        .unwrap_or(STOPS.len() - 1)
-        .max(1);
-    let (a, b) = (STOPS[i - 1], STOPS[i]);
+    gradient(
+        &[
+            (0.0, [0.02, 0.03, 0.08]),
+            (0.25, [0.05, 0.15, 0.45]),
+            (0.5, [0.0, 0.55, 0.85]),
+            (0.7, [0.3, 0.9, 0.7]),
+            (0.85, [1.0, 0.85, 0.2]),
+            (1.0, [1.0, 0.25, 0.1]),
+        ],
+        t,
+    )
+}
+
+/// Colour at `t` between `stops` (position 0 to 1, RGB 0 to 1), in increasing position.
+pub fn gradient(stops: &[(f32, [f32; 3])], t: f32) -> Color32 {
+    let i = stops.iter().position(|s| s.0 >= t).unwrap_or(stops.len() - 1).max(1);
+    let (a, b) = (stops[i - 1], stops[i]);
     let f = ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
     let c = |k: usize| ((a.1[k] + (b.1[k] - a.1[k]) * f) * 255.0) as u8;
     Color32::from_rgb(c(0), c(1), c(2))

@@ -424,9 +424,10 @@ impl App {
                     ui.end_row();
                 }
             });
+        self.spectrum_settings(ui);
         ui.add_space(6.0);
         ui.label(
-            RichText::new("These apply to the current source tab.")
+            RichText::new("Resolution, zoom, colours and the level range apply to the current source tab; the rest to every tab.")
                 .small()
                 .color(theme::TEXT_DIM),
         );

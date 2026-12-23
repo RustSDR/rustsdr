@@ -213,6 +213,29 @@ fn non_integer_rate_ratio_is_accepted_and_spectrum_flows() {
 }
 
 #[test]
+fn spectrum_options_set_the_frame_rate_and_bad_ones_are_refused() {
+    use sdr_core::{FftWindow, FrameCombine, SpectrumOptions};
+    let frames = |s: &mut Session| {
+        // One second in 10 ms blocks (a block gives at most one frame).
+        (0..100).for_each(|_| _ = s.pump(10_000));
+        s.drain_events().iter().filter(|e| matches!(e, Event::Spectrum { .. })).count()
+    };
+    let mut s = session();
+    s.drain_events();
+    let n = frames(&mut s);
+    assert!((24..=26).contains(&n), "{n} frames, not 25 a second");
+    let o = SpectrumOptions { window: FftWindow::Hann, overlap: 0.5, fps: 10.0, combine: FrameCombine::Mean };
+    s.handle(Command::SetSpectrumOptions(o));
+    assert!((9..=11).contains(&frames(&mut s)));
+    s.handle(Command::SetSpectrumOptions(SpectrumOptions { fps: 0.0, ..o }));
+    s.handle(Command::SetSpectrumOptions(SpectrumOptions { overlap: 0.95, ..o }));
+    let ev = s.drain_events();
+    assert_eq!(ev.iter().filter(|e| matches!(e, Event::Error(_))).count(), 2, "{ev:?}");
+    let back: Command = serde_json::from_str(&serde_json::to_string(&Command::SetSpectrumOptions(o)).unwrap()).unwrap();
+    assert_eq!(back, Command::SetSpectrumOptions(o));
+}
+
+#[test]
 fn a_rate_rounded_just_under_the_minimum_is_accepted() {
     // The MSi2500 reports 2047999.95 for 2.048 MS/s; same shape, scaled to the 50 kS/s minimum.
     let mut s = session();

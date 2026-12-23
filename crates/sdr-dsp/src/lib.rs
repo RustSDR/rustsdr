@@ -24,7 +24,7 @@ pub mod tone;
 pub mod viterbi;
 
 pub use resample::Resampler;
-pub use spectrum::{PowerAverager, Spectrum, hann};
+pub use spectrum::{Combine, PowerAverager, Spectrum, cosine_window, enbw, hann};
 
 use num_complex::{Complex32, Complex64};
 use std::f64::consts::TAU;

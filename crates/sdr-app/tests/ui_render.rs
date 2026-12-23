@@ -2559,6 +2559,50 @@ fn spectrum_peak_hold_averaging_and_markers() {
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("M1 ").is_none()), "marker not removed");
 }
 
+/// Spectrum and waterfall options: the zoom buttons, then in Settings › Display min hold, a
+/// new FFT window (frames keep coming), the line's own range, units, labels and measurements,
+/// the waterfall on top with times, rows of the highest level, a stored trace and clearing.
+#[test]
+fn spectrum_and_waterfall_options_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("+").is_some()), "no zoom buttons on the spectrum");
+    h.get_by_label("+").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label_contains("Settings…").click();
+    run_for(&mut h, 200);
+    h.get_by_label("🖥  Display").click();
+    run_for(&mut h, 200);
+    // A combo box is named like the label in front of it: the widget is the last of the two.
+    let click = |h: &mut Harness<'static, App>, label: &str| {
+        assert!(wait_until(h, |h| h.query_all_by_label(label).next().is_some()), "no {label} in Settings › Display");
+        h.query_all_by_label(label).last().unwrap().scroll_to_me();
+        run_for(h, 100);
+        h.query_all_by_label(label).last().unwrap().click();
+        run_for(h, 100);
+    };
+    click(&mut h, "FFT window");
+    click(&mut h, "Hann");
+    let before = h.state().shown_spectrum().to_vec();
+    assert!(wait_until(&mut h, |h| h.state().shown_spectrum() != before.as_slice()), "no frames after a new window");
+    for label in ["Min hold", "The line has its own level range", "dBm", "Linear scale", "Peak labels", "Measurements", "Status line", "Above the spectrum", "Times", "Highest", "Store trace"] {
+        click(&mut h, label);
+    }
+    click(&mut h, "Line style");
+    click(&mut h, "Histogram");
+    run_for(&mut h, 1000);
+    assert!(h.query_by_label("Clear 1 stored").is_some(), "the trace was not stored");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "spectrum_options");
+    }
+    click(&mut h, "Clear waterfall");
+    click(&mut h, "Waterfall");
+    run_for(&mut h, 500);
+    assert!(!h.state().shown_spectrum().is_empty());
+}
+
 /// Scan the channels shown: on the demo, PMR446 channels 1 and 3 send bursts, so a scan of the
 /// PMR446 group stops on one; Stop ends it.
 #[test]

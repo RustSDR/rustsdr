@@ -17,12 +17,10 @@ pub mod watch;
 pub mod trunk;
 pub use engine::{AudioSink, ChannelTap, Engine};
 
-use sdr_core::{Command, Complex32, Device, DeviceInfo, Error, Event, Result};
+use sdr_core::{Command, Complex32, Device, DeviceInfo, Error, Event, FrameCombine, Result, SpectrumOptions};
 use sdr_dsp::{Decimator, Nco, Spectrum};
 use sdr_plugin_api::{ChannelOutput, Registry, RxChannel};
 use serde_json::Value;
-
-const SPECTRUM_FPS: f64 = 25.0;
 
 struct Slot {
     id: u32,
@@ -59,6 +57,7 @@ pub struct Session {
     channels: Vec<Slot>,
     next_id: u32,
     fft_size: usize,
+    spectrum_options: SpectrumOptions,
     spectrum: Option<Spectrum>,
     iq: Vec<Complex32>,
     events: Vec<Event>,
@@ -136,6 +135,7 @@ impl Session {
             channels: Vec::new(),
             next_id: 1,
             fft_size: 2048,
+            spectrum_options: SpectrumOptions::default(),
             spectrum: None,
             iq: Vec::new(),
             events: Vec::new(),
@@ -421,6 +421,15 @@ impl Session {
                 self.fft_size = n;
                 self.rebuild()?;
             }
+            Command::SetSpectrumOptions(o) => {
+                if !(0.0..=0.9).contains(&o.overlap) || !(1.0..=60.0).contains(&o.fps) {
+                    return Err(Error::InvalidArgument(format!("spectrum overlap {} (0 to 0.9) or {} frames/s (1 to 60)", o.overlap, o.fps)));
+                }
+                self.spectrum_options = o;
+                if let Some(rate) = self.sample_rate() {
+                    self.spectrum = Some(self.new_spectrum(rate));
+                }
+            }
         }
         Ok(())
     }
@@ -470,10 +479,21 @@ impl Session {
         Ok((factor, rate / factor as f64))
     }
 
+    fn new_spectrum(&self, rate: f64) -> Spectrum {
+        let o = self.spectrum_options;
+        let combine = match o.combine {
+            FrameCombine::Latest => sdr_dsp::Combine::Latest,
+            FrameCombine::Mean => sdr_dsp::Combine::Mean,
+            FrameCombine::Max => sdr_dsp::Combine::Max,
+        };
+        let window = sdr_dsp::cosine_window(o.window.cosine_terms(), self.fft_size);
+        Spectrum::with(&window, (rate / o.fps as f64) as usize, o.overlap, combine)
+    }
+
     /// Device rate or FFT size changed: rebuild the spectrum and re-create channels at their new input rate.
     fn rebuild(&mut self) -> Result<()> {
         let Some(rate) = self.sample_rate() else { return Ok(()) };
-        self.spectrum = Some(Spectrum::new(self.fft_size, (rate / SPECTRUM_FPS) as usize));
+        self.spectrum = Some(self.new_spectrum(rate));
         for i in 0..self.channels.len() {
             let (factor, input_rate) = self.channel_plan(&self.channels[i].plugin, rate)?;
             let p = self.registry.rx_channel(&self.channels[i].plugin).expect("checked by channel_plan");

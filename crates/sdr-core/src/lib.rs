@@ -243,6 +243,65 @@ pub enum Command {
     },
     SetFftSize(usize),
     SetDeviceSettings(serde_json::Value),
+    /// How the spectrum frames are made: window, overlap, frame rate and how FFTs combine.
+    SetSpectrumOptions(SpectrumOptions),
+}
+
+/// FFT window of the spectrum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FftWindow {
+    #[default]
+    BlackmanHarris,
+    Hann,
+    Hamming,
+    Blackman,
+    FlatTop,
+    Rectangular,
+}
+
+impl FftWindow {
+    pub const ALL: [FftWindow; 6] = [Self::BlackmanHarris, Self::Hann, Self::Hamming, Self::Blackman, Self::FlatTop, Self::Rectangular];
+
+    /// Cosine-sum terms a0, a1, … of w(x) = a0 − a1 cos x + a2 cos 2x − …
+    pub fn cosine_terms(self) -> &'static [f64] {
+        match self {
+            Self::BlackmanHarris => &[0.35875, 0.48829, 0.14128, 0.01168],
+            Self::Hann => &[0.5, 0.5],
+            Self::Hamming => &[0.54, 0.46],
+            Self::Blackman => &[0.42, 0.5, 0.08],
+            Self::FlatTop => &[0.21557895, 0.41663158, 0.277263158, 0.083578947, 0.006947368],
+            Self::Rectangular => &[1.0],
+        }
+    }
+}
+
+/// How the FFTs taken between two spectrum frames make the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FrameCombine {
+    /// Only the newest FFT (the least work).
+    #[default]
+    Latest,
+    /// The mean power of all of them: smoother noise.
+    Mean,
+    /// The highest power of all of them: short bursts between frames stay visible.
+    Max,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpectrumOptions {
+    pub window: FftWindow,
+    /// Share of each FFT that overlaps the one before, 0 to 0.9.
+    pub overlap: f32,
+    /// Frames per second, 1 to 60.
+    pub fps: f32,
+    pub combine: FrameCombine,
+}
+
+impl Default for SpectrumOptions {
+    fn default() -> Self {
+        Self { window: FftWindow::BlackmanHarris, overlap: 0.0, fps: 25.0, combine: FrameCombine::Latest }
+    }
 }
 
 /// Session → frontend.
