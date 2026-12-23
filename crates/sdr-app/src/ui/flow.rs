@@ -347,6 +347,14 @@ impl App {
                             ui.end_row();
                         }
                     });
+                    if b.kind == "fir_design" {
+                        match f.probes.get(&b.id) {
+                            Some(v) => draw_filter(ui, v),
+                            None => {
+                                ui.label(RichText::new("Run the graph to see the taps and the response at this block's rate.").small().color(theme::TEXT_DIM));
+                            }
+                        }
+                    }
                     ui.add_space(6.0);
                     let id = b.id.clone();
                     if ui.button("🗑 Delete block").on_hover_text("Also the Delete key").clicked() {
@@ -368,6 +376,41 @@ impl App {
                 }
             }
         });
+    }
+}
+
+/// The Filter designer's report: its size and measured ripple and attenuation, the response (dB,
+/// 0 Hz to half the rate) and the taps.
+fn draw_filter(ui: &mut egui::Ui, v: &Value) {
+    let nums = |k: &str| -> Vec<f32> { v[k].as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|x| x as f32).collect()).unwrap_or_default() };
+    let (db, taps) = (nums("points"), nums("taps"));
+    let (ripple, atten) = (v["ripple_db"].as_f64().unwrap_or(0.0), v["atten_db"].as_f64().unwrap_or(0.0));
+    let half = v["rate"].as_f64().unwrap_or(0.0) / 2.0;
+    ui.label(RichText::new(format!("{} taps · ripple {ripple:.2} dB · attenuation {atten:.1} dB", taps.len())).small());
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(vec2(w, 120.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 2.0, theme::BG);
+    // 0 dB at the top, −120 dB at the bottom, a faint line every 20 dB.
+    let y = |d: f32| r.top() + r.height() * (-d.clamp(-120.0, 0.0)) / 120.0;
+    for d in (1..6).map(|k| -20.0 * k as f32) {
+        p.hline(r.x_range(), y(d), Stroke::new(1.0, theme::TEXT_FAINT.gamma_multiply(0.3)));
+    }
+    let n = (db.len().max(2) - 1) as f32;
+    p.line(db.iter().enumerate().map(|(i, &d)| pos2(r.left() + r.width() * i as f32 / n, y(d))).collect(), Stroke::new(1.0, theme::GOOD));
+    let font = egui::FontId::proportional(9.0);
+    p.text(r.left_top(), egui::Align2::LEFT_TOP, "0 dB", font.clone(), *theme::TEXT_FAINT);
+    p.text(r.left_bottom(), egui::Align2::LEFT_BOTTOM, "−120 dB", font.clone(), *theme::TEXT_FAINT);
+    p.text(r.right_bottom(), egui::Align2::RIGHT_BOTTOM, format!("{:.1} kHz", half / 1e3), font, *theme::TEXT_FAINT);
+    ui.label(RichText::new("Taps").small().color(theme::TEXT_DIM));
+    let (r, _) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 2.0, theme::BG);
+    let peak = taps.iter().fold(1e-9f32, |m, t| m.max(t.abs()));
+    let step = r.width() / taps.len().max(1) as f32;
+    for (i, t) in taps.iter().enumerate() {
+        let x = r.left() + step * (i as f32 + 0.5);
+        p.vline(x, r.center().y..=r.center().y - r.height() / 2.0 * t / peak, Stroke::new(1.0, theme::GOOD));
     }
 }
 

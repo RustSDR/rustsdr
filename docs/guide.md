@@ -317,7 +317,12 @@ Build your own receiver from blocks, the way GNU Radio does, and run it on a rec
   in N, interleave, selector and more); clock recovery, binary and PSK slicers, NRZI, HDLC, access
   code, descrambler, differential decode, pack and unpack; Viterbi, Reed-Solomon and CRC check;
   Audio out, Text out; and the Scope, Spectrum, Constellation, Eye, Histogram, Bit raster and Number
-  probes.
+  probes. Also a PLL, CTCSS squelch, a feed-forward AGC, a CPM demodulator for GMSK, MSK and
+  M-level CPFSK, polyphase clock sync, a constellation decoder (BPSK, QPSK, 8PSK, 16QAM, hard and
+  soft bits), repack bits, symbol maps, a header/payload splitter, a baud estimator and x², x⁴, x⁸.
+- **Filter designer:** give the type, edges, transition width, ripple and attenuation; it designs
+  a windowed (Kaiser, Hamming, Hann, Blackman) or equiripple filter with the fewest taps that meet
+  them, and shows the taps and the response under its parameters while the graph runs.
 - **Wiring:** drag from an output dot to an input dot. Dots are coloured by what flows: complex IQ,
   real samples, bits, or frames; only the same kind connects. Click an input dot to disconnect it.
   Drag a block to move it; Delete or 🗑 removes the selected one.

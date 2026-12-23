@@ -2,8 +2,11 @@
 
 pub mod acf;
 pub mod audio;
+pub mod baud;
+pub mod constellation;
 pub mod crc;
 pub mod cw;
+pub mod design;
 pub mod dtmf;
 pub mod ffsk;
 pub mod filter;

@@ -210,6 +210,60 @@ impl FllBandEdge {
     }
 }
 
+/// Polyphase clock sync (RustSDR's own, after harris and Rice's polyphase filter-bank timing
+/// recovery): the RRC matched filter is split into `arms` sub-filters, each the filter at a delay
+/// of `k / arms` sample, so matched filtering and the fractional delay are one dot product. The
+/// timing error is Re(y* · dy), dy from the same arm of the filter's derivative: zero at the peak
+/// of the matched filter's output, where the symbol is. One sample per symbol out.
+pub struct PfbClockSync {
+    /// `arms[k][j]` = h[j · arms + k], the prototype at time j + k / arms samples.
+    arms: Vec<Vec<f32>>,
+    diff: Vec<Vec<f32>>,
+    sps: f32,
+    gains: (f32, f32),
+    buf: Vec<Complex32>,
+    /// The next output instant as an index into `buf` (whole part: the newest sample it uses).
+    t: f32,
+    adj: f32,
+}
+
+impl PfbClockSync {
+    /// `sps` samples per symbol, the RRC `rolloff`, `arms` sub-filters and the loop's noise
+    /// bandwidth per symbol `loop_bw`.
+    pub fn new(sps: f32, rolloff: f32, arms: usize, loop_bw: f32) -> Self {
+        let (sps, arms) = (sps.max(1.5), arms.clamp(2, 256));
+        let mut proto: Vec<f32> = crate::rrc_taps(sps * arms as f32, rolloff, 5.0).into_iter().map(|t| t * arms as f32).collect();
+        proto.resize(proto.len().div_ceil(arms) * arms, 0.0);
+        let at = |i: isize| if i < 0 { 0.0 } else { proto.get(i as usize).copied().unwrap_or(0.0) };
+        // Central difference on the fine grid, per input sample.
+        let deriv: Vec<f32> = (0..proto.len() as isize).map(|i| (at(i + 1) - at(i - 1)) * arms as f32 / 2.0).collect();
+        let split = |h: &[f32]| (0..arms).map(|k| h.iter().skip(k).step_by(arms).copied().collect()).collect();
+        let len = proto.len() / arms;
+        Self { arms: split(&proto), diff: split(&deriv), sps, gains: loop_gains(loop_bw), buf: Vec::new(), t: len as f32, adj: 0.0 }
+    }
+
+    pub fn process(&mut self, x: &[Complex32], out: &mut Vec<Complex32>) {
+        self.buf.extend_from_slice(x);
+        let (kp, ki) = self.gains;
+        let n = self.arms.len();
+        let len = self.arms[0].len();
+        let dot = |h: &[f32], i: usize| -> Complex32 { h.iter().enumerate().map(|(j, &t)| self.buf[i - j] * t).sum() };
+        while (self.t as usize) < self.buf.len() {
+            let i = self.t as usize;
+            let k = (((self.t - i as f32) * n as f32) as usize).min(n - 1);
+            let (y, dy) = (dot(&self.arms[k], i), dot(&self.diff[k], i));
+            let e = (y.conj() * dy).re.clamp(-1.0, 1.0);
+            let lim = 0.05 * self.sps;
+            self.adj = (self.adj + ki * e * self.sps).clamp(-lim, lim);
+            self.t += self.sps + self.adj + kp * e * self.sps;
+            out.push(y);
+        }
+        let drop = (self.t as usize).saturating_sub(len).min(self.buf.len());
+        self.buf.drain(..drop);
+        self.t -= drop as f32;
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -306,6 +360,27 @@ pub(crate) mod tests {
             let p = out[500..].iter().map(|z| z.re.abs().min(z.im.abs())).fold(f32::MAX, f32::min);
             assert!(p > 0.25, "{ted:?}: {p}");
         }
+    }
+
+    /// The clock 2.5 % off and no matched filter in front: the polyphase sync gives the sent
+    /// symbols with a small error vector.
+    #[test]
+    fn pfb_clock_sync_finds_the_symbol_centres() {
+        let (syms, x) = qpsk(4000, 41, 0.0, 0.0, 0.05);
+        let x10: Vec<Complex32> = x.iter().step_by(10).copied().collect();
+        let mut s = PfbClockSync::new(4.0, 0.35, 32, 0.03);
+        let mut out = Vec::new();
+        for c in x10.chunks(333) {
+            s.process(c, &mut out);
+        }
+        assert!((out.len() as f32 - 4000.0).abs() < 30.0, "{}", out.len());
+        let m = best_match(&syms, &out, 500);
+        assert!(m > 0.99, "{m}");
+        // Error vector magnitude against the nearest corner, at unit RMS.
+        let y = &out[500..];
+        let rms = (y.iter().map(|z| z.norm_sqr()).sum::<f32>() / y.len() as f32).sqrt();
+        let evm = (y.iter().map(|z| (z / rms - Complex32::new(z.re.signum(), z.im.signum()) * FRAC_1_SQRT_2).norm_sqr()).sum::<f32>() / y.len() as f32).sqrt();
+        assert!(evm < 0.12, "EVM {evm}");
     }
 
     #[test]

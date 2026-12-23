@@ -46,6 +46,47 @@ impl ComplexAgc {
     }
 }
 
+/// Feed-forward AGC (RustSDR's own): each sample scaled by `reference` over the largest magnitude
+/// in the `n` samples from it on, so the output never overshoots, even at a sudden jump. The output
+/// is `n − 1` samples late; a running maximum keeps it one comparison a sample on average.
+pub struct FeedForwardAgc {
+    n: usize,
+    reference: f32,
+    hist: std::collections::VecDeque<Complex32>,
+    /// (sample number, magnitude), magnitudes falling: the front is the window's maximum.
+    peaks: std::collections::VecDeque<(u64, f32)>,
+    count: u64,
+}
+
+impl FeedForwardAgc {
+    pub fn new(n: usize, reference: f32) -> Self {
+        let n = n.max(1);
+        // Start with n − 1 zeros, so each input gives one output.
+        let hist = std::iter::repeat_n(Complex32::default(), n - 1).collect();
+        Self { n, reference, hist, peaks: Default::default(), count: n as u64 - 1 }
+    }
+
+    pub fn process(&mut self, x: &[Complex32], out: &mut Vec<Complex32>) {
+        for &s in x {
+            let m = s.norm();
+            while self.peaks.back().is_some_and(|p| p.1 <= m) {
+                self.peaks.pop_back();
+            }
+            self.peaks.push_back((self.count, m));
+            self.hist.push_back(s);
+            self.count += 1;
+            // The window is the oldest held sample and the n − 1 after it.
+            let first = self.count - self.n as u64;
+            while self.peaks.front().is_some_and(|p| p.0 < first) {
+                self.peaks.pop_front();
+            }
+            let peak = self.peaks.front().map_or(0.0, |p| p.1);
+            let y = self.hist.pop_front().unwrap_or_default();
+            out.push(if peak > 1e-20 { y * (self.reference / peak) } else { y });
+        }
+    }
+}
+
 /// Removes the DC offset and the gain and phase mismatch between I and Q, which show as a spike
 /// at the centre and a mirror image of every signal. Averages over about `tau` samples.
 pub struct IqBalance {
@@ -186,6 +227,22 @@ mod tests {
         for range in [8000..10_000, 18_000..20_000] {
             assert!(x[range.clone()].iter().all(|s| (s.norm() - 1.0).abs() < 0.02), "{range:?}");
         }
+    }
+
+    /// A tone jumping from 0.01 to 5: no sample over the reference, and the steady parts right on it.
+    #[test]
+    fn feed_forward_agc_never_overshoots() {
+        let x: Vec<Complex32> = tone(0.01, 4000).iter().enumerate().map(|(i, s)| s * if i < 2000 { 0.01 } else { 5.0 }).collect();
+        let mut out = Vec::new();
+        let mut agc = FeedForwardAgc::new(100, 0.8);
+        for c in x.chunks(333) {
+            agc.process(c, &mut out);
+        }
+        assert_eq!(out.len(), 4000);
+        assert!(out.iter().all(|s| s.norm() <= 0.8 + 1e-5));
+        // n − 1 = 99 samples late: input 2000 comes out at 2099.
+        assert!(out[200..1990].iter().chain(&out[2099..]).all(|s| (s.norm() - 0.8).abs() < 1e-4));
+        assert!(out[2000..2098].iter().all(|s| s.norm() < 0.01));
     }
 
     #[test]

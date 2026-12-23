@@ -9,18 +9,28 @@ receiver's IQ. Receive-only.
   `crates/sdr-dsp/src/{psk,fsk}.rs` (the Meteor PSK and 2-FSK demodulators, shared with `wxsat` and
   `packets`), `crates/sdr-dsp/src/{sync,filter}.rs` (Costas, Symbol sync, FLL band-edge, complex AGC,
   IQ balance, Hilbert, FFT filter), `crates/sdr-dsp/src/{crc,viterbi,rs}.rs` (the codes behind the
-  FEC blocks), `plugins/devices/file` (the reader behind File source), `crates/sdr-app/src/ui/flow.rs`
+  FEC blocks), `crates/sdr-dsp/src/{design,constellation,baud}.rs` (filter design,
+  constellations, symbol rate estimators), `plugins/channels/flow/src/digital.rs` (their blocks),
+  `plugins/devices/file` (the reader behind File source), `crates/sdr-app/src/ui/flow.rs`
   (the tab).
 - **Done:** build steps 1, 2 and 3 below, with the Scope, Spectrum, Constellation, Eye, Histogram,
   Bit raster and Number probes; most of step 5 and the SigMF part of step 7; the GNU Radio filters,
-  stream tools and sources listed under "GNU Radio parity" below.
+  stream tools and sources listed under "GNU Radio parity" below; the analog and digital blocks,
+  the filter designer and the SigDigger estimators (part of step 4) under "GNU Radio parity:
+  analog, digital and the filter designer".
 - **Tests:** `sdr-ch-flow` `conformance`, `runs_in_topological_order`, `rejects_bad_graphs`,
   `two_block_chain`, `afsk1200_example_decodes_the_aprs_test_frame`, `nfm_example_plays_audio`,
   `settings_round_trip_and_live_parameters`, `qpsk_example_locks_on_a_synthetic_signal`,
   `demod_and_filter_blocks_run_in_a_graph`, `access_code_descrambler_differential_and_packing`,
   `viterbi_corrects_a_known_stream`, `reed_solomon_and_crc_check`, `filters_pass_and_stop_where_set`,
   `stream_tools_give_the_expected_samples`, `signal_noise_and_file_sources`,
-  `two_inputs_and_the_number_probe`; `sdr-dsp` `crc::tests`, `packet::tests`, `sync::tests`,
+  `two_inputs_and_the_number_probe`, `pll_locks_on_an_offset_carrier`,
+  `ctcss_squelch_opens_on_its_tone`, `constellation_decoder_round_trip`,
+  `cpm_demod_gmsk_and_four_level`, `header_payload_demux_splits_frames`,
+  `filter_designer_meets_the_spec`, `baud_estimator_and_x4`, `new_blocks_rates`; `sdr-dsp`
+  `design::tests`, `constellation::tests`, `baud::tests`,
+  `sync::tests::pfb_clock_sync_finds_the_symbol_centres`,
+  `filter::tests::feed_forward_agc_never_overshoots`, `crc::tests`, `packet::tests`, `sync::tests`,
   `filter::tests`, `fsk::tests`; `sdr-app --test ui_render`
   `flowgraph_runs_the_nfm_example_on_the_demo`.
 - **Deviations:** the Number probe of the first version became an Eye probe; a Number probe came
@@ -166,6 +176,55 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
   step responses, the samples out of each stream tool, the FFT bin of a tone, the Goertzel power of
   a sine, the sources' level and rate, and a SigMF file read back and looped.
 
+## GNU Radio parity: analog, digital and the filter designer
+
+| Group | Block | Wraps |
+|---|---|---|
+| Filters | Filter designer (low-, high-, band-pass, band-reject; equiripple, Kaiser, Hamming, Hann, Blackman) | `design::{design, measure, response_db}`, `Fir`, `FftFilter` |
+| Demod | PLL carrier tracking (signal at 0 Hz, and the carrier's frequency), Feed-forward AGC, CPM demod (GMSK, MSK, M-level CPFSK), CTCSS squelch | `audio::{CarrierPll, FmDiscriminator, DcBlock, Boxcar}`, `filter::FeedForwardAgc`, `sync::SymbolSync`, `tone::CtcssDetector` |
+| Sync | Polyphase clock sync | `sync::PfbClockSync` |
+| Inspect | Baud estimator (FAC, nonlinear), x² x⁴ x⁸ | `baud::BaudEstimator` |
+| Bits | Constellation decoder (BPSK, QPSK, 8PSK, 16QAM; hard and soft bits), Repack bits, Symbol map, Chunks to symbols | `constellation::Constellation` |
+| FEC | Header/payload demux | — |
+
+- **Filter designer:** a spec of edges, transition width, peak-to-peak passband ripple and stopband
+  attenuation. Equiripple is the Parks–McClellan (Remez exchange) design written from the textbook
+  algorithm: type I filters (odd length), a grid of 16 points per extremal, δ and the amplitude in
+  barycentric form, taps by frequency sampling. Taps 0 starts at Herrmann's (equiripple) or
+  Kaiser's estimate and lengthens until the measured response meets the spec; the fixed windows
+  take their estimate. The block reports its taps, response and measured ripple and attenuation
+  once as a `filter` probe, which the tab draws under the block's parameters (so they show once
+  the graph runs, at the block's real rate). Above 128 taps it filters by FFT.
+- **PLL** is the synchronous-AM `CarrierPll` (second order, damping 0.707). **CTCSS squelch** uses
+  the tones plugin's detector (0.4 s blocks), so it opens about half a second after the tone comes.
+  **Feed-forward AGC** divides by the largest magnitude in the next N samples, kept by a running
+  maximum.
+- **Constellation decoder:** point i carries the bits of i, MSB first, at unit power: QPSK I then
+  Q on the diagonals, 8PSK Gray at odd multiples of 22.5°, 16QAM Gray per axis. Soft bits are
+  max-log (nearest point with the bit 0 minus nearest with it 1, squared distances; > 0 is 1, as
+  Viterbi takes them). The PSK slicer now runs on it.
+- **CPM demod** is non-coherent: low-pass, discriminator scaled to h · baud / 2, a slow DC removal
+  for the carrier offset, a one-symbol average and Gardner timing; it gives one value per symbol
+  (±1, ±3 …); a Binary slicer makes GMSK bits.
+- **Polyphase clock sync** (after harris and Rice): the RRC matched filter split into sub-filters
+  at fractions of a sample, and its derivative alike; the error Re(y*·dy) steers to the peak.
+- **Header/payload demux** works on frames (after Access code), not on samples: without stream tags
+  a header cannot switch the demodulator.
+- **Baud estimator:** FAC averages the FFT autocorrelation over windows, takes out the frequency
+  offset's turn per lag and finds its first zero by interpolation; nonlinear finds the strongest
+  line of |x[n] − x[n−1]|² averaged over windows (the lowest of equal harmonics, for square
+  pulses). One estimate per N samples, 0 when there is none. **x², x⁴, x⁸** keep the magnitude.
+- Tests, each with a measured result: the PLL on a carrier 300 Hz off reads 300 ± 0.5 Hz and
+  leaves the carrier within 0.25 rad; QPSK at Es/N0 10 dB and 16QAM at 16 dB give the textbook
+  symbol error rates within 15 and 10 %; the equiripple low-pass (0.1/0.15, 0.5 dB, 60 dB) meets
+  its spec within 8 taps of the estimate, shorter than Kaiser, with equal stopband peaks; Kaiser
+  meets high-, band-pass and band-reject specs too; both baud estimators come within 1 % on
+  RRC-shaped QPSK 300 Hz off with noise and on square-pulse BPSK, and give none on a carrier; x⁴
+  of QPSK 500 Hz off peaks at 2 kHz; the polyphase sync recovers QPSK with the clock 2.5 % off at
+  an error vector under 0.12; the feed-forward AGC never passes the reference over a 54 dB jump;
+  GMSK (BT 0.3) 1 kHz off decodes with no errors and 4-level CPFSK with under 0.5 %; 16QAM bits
+  through repack, chunks to symbols, noise and the constellation decoder come back exactly.
+
 ## Receive-only
 
 - The palette has no modulators and no radio sinks; the engine has no transmit path.
@@ -194,8 +253,9 @@ Each step is usable on its own.
    demodulator of `packets` into `sdr-dsp`; add Costas, Symbol sync and FLL band-edge (from GNU
    Radio), complex AGC, IQ balance, Hilbert and FFT filter (from rustradio), and the Histogram and
    Bit-raster probes. With these a user can demodulate an unknown PSK or FSK signal by hand. Done.
-4. **SigDigger estimators and inspectors:** FAC and nonlinear baud estimators and the x²/x⁴/x⁸ and
-   cyclostationary spectrum sources (suscan), also in the analyser so Identify says "QPSK at 2400 Bd";
+4. **SigDigger estimators and inspectors:** FAC and nonlinear baud estimators and the x²/x⁴/x⁸
+   blocks (done); the cyclostationary spectrum source, and all of them in the analyser so Identify
+   says "QPSK at 2400 Bd";
    "Inspect in flowgraph" opens PSK/FSK/ASK inspector graphs pre-filled, with a CMA equaliser
    (sigutils) and a symbol recorder.
 5. **Bits and FEC blocks** (done but IL2P, Wpcr and Burst to PDU): access-code correlator, descrambler (G3RUH and LFSR), pack/unpack,

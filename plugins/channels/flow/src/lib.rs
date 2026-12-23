@@ -12,6 +12,7 @@
 //! points}` from the probes (at most 15 a second, at most 1024 points each).
 
 mod blocks;
+mod digital;
 mod fec;
 mod stream;
 

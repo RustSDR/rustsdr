@@ -68,7 +68,7 @@ const fn kind(
 }
 
 /// Palette groups in display order.
-pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Sync", "Math", "Stream", "Bits", "FEC", "Output", "Probes"];
+pub const GROUPS: &[&str] = &["Source", "Filters", "Demod", "Sync", "Inspect", "Math", "Stream", "Bits", "FEC", "Output", "Probes"];
 
 /// Constellation sizes of Costas and PSK slicer, in the order of their choices.
 const ORDERS: [u32; 3] = [2, 4, 8];
@@ -95,17 +95,25 @@ pub const KINDS: &[Kind] = &[
     kind("hilbert", "Hilbert", "Filters", "Real signal to complex (analytic): a tone at +f stays only at +f.", &[Real], &[Complex], &[num("taps", "Taps", 65.0, 3.0, 1023.0)]),
     kind("dc_block", "DC block", "Filters", "Removes the steady part (an FM offset, an AM carrier).", &[Real], &[Real], &[num("cutoff_hz", "Cutoff (Hz)", 30.0, 0.1, 1_000.0)]),
     kind("deemphasis", "De-emphasis", "Filters", "FM de-emphasis: 50 µs in Europe, 75 µs in the Americas.", &[Real], &[Real], &[num("tau_us", "Time constant (µs)", 50.0, 1.0, 2_000.0)]),
+    kind("fir_design", "Filter designer", "Filters", "Designs a filter to a spec and runs it: windowed (Kaiser, Hamming, Hann, Blackman) or equiripple (Parks–McClellan). Taps 0 takes the fewest that meet the ripple and attenuation; the taps and the response show here while the graph runs.", &[Complex], &[Complex], &[pick("band", "Type", &["low-pass", "high-pass", "band-pass", "band-reject"]), pick("method", "Method", &["equiripple", "kaiser", "hamming", "hann", "blackman"]), num("f1_hz", "Cutoff or low edge (Hz)", 5_000.0, 0.0, 1_250_000.0), num("f2_hz", "High edge (Hz)", 10_000.0, 0.0, 1_250_000.0), num("transition_hz", "Transition width (Hz)", 1_000.0, 1.0, 1_250_000.0), num("ripple_db", "Passband ripple (dB)", 0.5, 0.01, 10.0), num("atten_db", "Stopband attenuation (dB)", 60.0, 10.0, 150.0), num("taps", "Taps (0 = fewest)", 0.0, 0.0, 4_095.0)]),
     kind("am_demod", "AM demod", "Demod", "Envelope divided by the carrier: the modulation.", &[Complex], &[Real], &[]),
     kind("fm_demod", "FM demod", "Demod", "Quadrature discriminator; 1.0 out at the deviation.", &[Complex], &[Real], &[num("deviation_hz", "Deviation (Hz)", 5_000.0, 10.0, 200_000.0)]),
     kind("agc", "AGC", "Demod", "Keeps the level near the target.", &[Real], &[Real], &[num("attack_ms", "Attack (ms)", 2.0, 0.0, 1_000.0), num("decay_ms", "Decay (ms)", 300.0, 1.0, 10_000.0), num("target", "Target", 0.5, 0.01, 1.0)]),
     kind("complex_agc", "Complex AGC", "Demod", "Keeps the magnitude of complex samples at the reference.", &[Complex], &[Complex], &[num("attack_ms", "Attack (ms)", 2.0, 0.01, 1_000.0), num("decay_ms", "Decay (ms)", 50.0, 0.1, 10_000.0), num("reference", "Reference", 1.0, 0.01, 10.0)]),
     kind("psk_demod", "PSK demod", "Demod", "QPSK or OQPSK: RRC (roll-off 0.6), AGC, Gardner clock and Costas in one; soft bits I, Q, I, Q … out.", &[Complex], &[Real], &[num("baud", "Baud", 72_000.0, 1.0, 1_000_000.0), pick("mode", "Mode", &["qpsk", "oqpsk"])]),
     kind("fsk_demod", "FSK demod", "Demod", "2-FSK centred on 0 Hz: discriminator, adaptive threshold and clock; 1 = the higher tone.", &[Complex], &[Bytes], &[num("baud", "Baud", 9_600.0, 1.0, 1_000_000.0), num("deviation_hz", "Deviation (Hz)", 4_800.0, 10.0, 500_000.0)]),
+    kind("pll", "PLL carrier tracking", "Demod", "Locks to a carrier and turns it to 0 Hz; the second output is the carrier's frequency (Hz).", &[Complex], &[Complex, Real], &[num("loop_hz", "Loop bandwidth (Hz)", 50.0, 0.1, 10_000.0), num("max_hz", "Largest offset (Hz)", 1_000.0, 1.0, 1_250_000.0)]),
+    kind("ff_agc", "Feed-forward AGC", "Demod", "Scales each sample by the reference over the largest magnitude in the next N: no overshoot at a sudden jump; N − 1 samples late.", &[Complex], &[Complex], &[num("samples", "N", 100.0, 1.0, 100_000.0), num("reference", "Reference", 1.0, 0.01, 10.0)]),
+    kind("cpm_demod", "CPM demod (GMSK, MSK)", "Demod", "Continuous-phase FSK (GMSK and MSK are index 0.5, 2 levels): discriminator, one-symbol average and Gardner timing; one value per symbol, the levels at ±1, ±3 ….", &[Complex], &[Real], &[num("baud", "Baud", 9_600.0, 1.0, 1_000_000.0), num("index", "Modulation index", 0.5, 0.01, 4.0), pick("levels", "Levels", &["2", "4", "8"]), num("loop_bw", "Loop bandwidth", 0.01, 0.0005, 0.2)]),
     kind("squelch", "Squelch", "Demod", "Passes the signal while its power is above the threshold, silence otherwise.", &[Complex], &[Complex], &[num("threshold_db", "Threshold (dBFS)", -60.0, -140.0, 0.0)]),
+    kind("ctcss_squelch", "CTCSS squelch", "Demod", "Passes audio while its sub-audible tone is there (0 Hz: any of the 50 standard tones), silence otherwise. Opens within about half a second.", &[Real], &[Real], &[num("tone_hz", "Tone (Hz)", 0.0, 0.0, 260.0)]),
     kind("afsk_demod", "AFSK tones", "Demod", "Mark minus space tone strength over one bit (> 0 is mark).", &[Real], &[Real], &[num("mark_hz", "Mark (Hz)", 1_200.0, 10.0, 20_000.0), num("space_hz", "Space (Hz)", 2_200.0, 10.0, 20_000.0), num("baud", "Baud", 1_200.0, 1.0, 100_000.0)]),
     kind("fll", "FLL band-edge", "Sync", "Pulls a PSK signal's centre to 0 Hz before the matched filter; put a complex AGC before it.", &[Complex], &[Complex], &[num("baud", "Baud", 2_400.0, 1.0, 1_000_000.0), num("rolloff", "Roll-off", 0.35, 0.05, 1.0), num("taps", "Taps", 45.0, 5.0, 511.0), num("loop_bw", "Loop bandwidth", 0.004, 0.0001, 0.1)]),
     kind("symbol_sync", "Symbol sync", "Sync", "One sample per symbol at the symbol centres (Gardner, or Mueller-Müller after the carrier is locked).", &[Complex], &[Complex], &[num("baud", "Baud", 2_400.0, 1.0, 1_000_000.0), pick("ted", "Detector", &["gardner", "mueller-muller"]), num("loop_bw", "Loop bandwidth", 0.01, 0.0005, 0.2)]),
+    kind("pfb_sync", "Polyphase clock sync", "Sync", "Matched RRC filter and symbol timing in one: a bank of sub-filters at fractions of a sample, steered to the peak of the filtered pulse. One sample per symbol; put an AGC before it.", &[Complex], &[Complex], &[num("baud", "Baud", 2_400.0, 1.0, 1_000_000.0), num("rolloff", "Roll-off", 0.35, 0.05, 1.0), num("arms", "Sub-filters", 32.0, 2.0, 256.0), num("loop_bw", "Loop bandwidth", 0.03, 0.0005, 0.2)]),
     kind("costas", "Costas loop", "Sync", "Locks the carrier of PSK symbols: BPSK on the I axis, QPSK on the diagonals.", &[Complex], &[Complex], &[pick("order", "Type", &["bpsk", "qpsk", "8psk"]), num("loop_bw", "Loop bandwidth", 0.0628, 0.001, 0.5)]),
+    kind("baud_estimator", "Baud estimator", "Inspect", "The symbol rate of an unknown signal, one estimate per N samples (0 when none): FAC (first zero of the autocorrelation; best for square pulses) or nonlinear (the line at the symbol rate in |x[n] − x[n−1]|²; best for shaped pulses). Wire it to a Number probe.", &[Complex], &[Real], &[pick("method", "Method", &["fac", "nonlinear"]), num("size", "N (samples)", 65_536.0, 1_024.0, 1_048_576.0)]),
+    kind("power", "x², x⁴, x⁸", "Inspect", "Raises each sample to a power, keeping its magnitude: BPSK (x²), QPSK (x⁴) or 8PSK (x⁸) becomes a carrier at that multiple of its offset. Wire it to a Spectrum probe.", &[Complex], &[Complex], &[pick("power", "Power", &["x²", "x⁴", "x⁸"])]),
     kind("complex_to", "Complex to real", "Math", "One part of each complex sample.", &[Complex], &[Real], &[pick("part", "Part", &["magnitude", "phase", "real", "imaginary", "power"])]),
     kind("math", "Math", "Math", "Each sample times, plus, or the absolute value.", &[Real], &[Real], &[pick("op", "Operation", &["multiply", "add", "absolute"]), num("value", "Value", 1.0, -1e6, 1e6)]),
     kind("moving_average", "Moving average", "Math", "Mean of the last N samples.", &[Real], &[Real], &[num("length", "Length", 8.0, 1.0, 4_096.0)]),
@@ -130,6 +138,10 @@ pub const KINDS: &[Kind] = &[
     kind("clock_recovery", "Clock recovery", "Bits", "One sample per symbol, timed from the zero crossings.", &[Real], &[Real], &[num("baud", "Baud", 1_200.0, 1.0, 100_000.0)]),
     kind("slicer", "Binary slicer", "Bits", "1 above zero, 0 below.", &[Real], &[Bytes], &[]),
     kind("psk_slicer", "PSK slicer", "Bits", "Each symbol to its bits: BPSK 1, QPSK 2 (I then Q, 1 above zero), 8PSK 3 (Gray).", &[Complex], &[Bytes], &[pick("order", "Type", &["bpsk", "qpsk", "8psk"])]),
+    kind("constellation_decoder", "Constellation decoder", "Bits", "Each symbol to its bits, hard (nearest point) and soft (> 0 is 1, for Viterbi): BPSK, QPSK, 8PSK as the PSK slicer, 16QAM Gray-coded per axis, I bits first. Unit power, as after a Costas loop and AGC.", &[Complex], &[Bytes, Real], &[pick("type", "Type", &["bpsk", "qpsk", "8psk", "16qam"])]),
+    kind("repack", "Repack bits", "Bits", "The low k bits of each byte, regrouped l bits a byte (1 and 2: bits to 2-bit symbols).", &[Bytes], &[Bytes], &[num("k", "Bits in (k)", 1.0, 1.0, 8.0), num("l", "Bits out (l)", 2.0, 1.0, 8.0), pick("order", "Bit order", &["msb first", "lsb first"])]),
+    kind("symbol_map", "Symbol map", "Bits", "Each value to the one at that place in the table (0, 1, 3, 2 turns positions into Gray code).", &[Bytes], &[Bytes], &[text("table", "Table", "0, 1, 3, 2")]),
+    kind("chunks_to_symbols", "Chunks to symbols", "Bits", "Each value to the complex point at that place in the table: a reference constellation to compare with, or symbols to feed a test. Nothing is transmitted.", &[Bytes], &[Complex], &[text("table", "Table", "-1, 1")]),
     kind("nrzi", "NRZI decode", "Bits", "No change = 1, a change = 0.", &[Bytes], &[Bytes], &[]),
     kind("hdlc", "HDLC deframe", "Bits", "Flags, bit unstuffing and the CRC-16 check; frames out.", &[Bytes], &[Packets], &[]),
     kind("access_code", "Access code", "Bits", "Finds a sync word in the bits (up to N wrong) and gives the bytes after it as a frame. The code is hex (0x1ACFFC1D) or bits (0110…).", &[Bytes], &[Packets], &[text("code", "Code", "0x1ACFFC1D"), num("errors", "Bits wrong", 0.0, 0.0, 16.0), num("length", "Frame bytes", 64.0, 1.0, 65_536.0)]),
@@ -140,6 +152,7 @@ pub const KINDS: &[Kind] = &[
     kind("viterbi", "Viterbi", "FEC", "Rate 1/2, K = 7 convolutional decoder on soft bits (> 0 is 1), in pairs. Taps with the newest bit lowest; CCSDS (171, 133 octal) is 79 and 109.", &[Real], &[Bytes], &[num("g1", "Taps 1", 79.0, 1.0, 127.0), num("g2", "Taps 2", 109.0, 1.0, 127.0)]),
     kind("reed_solomon", "Reed-Solomon", "FEC", "Corrects each frame (a codeword of up to 255 bytes, parity last; GF(256) 0x11D, roots from α^0) and drops it when it cannot.", &[Packets], &[Packets], &[num("parity", "Parity bytes", 16.0, 2.0, 64.0)]),
     kind("crc", "CRC check", "FEC", "Keeps frames whose last bytes are their CRC, without it; drops the rest.", &[Packets], &[Packets], &[pick("type", "CRC", &["crc16-x25", "crc16-ccitt", "crc16-xmodem", "crc32", "crc32-mpeg2"])]),
+    kind("header_payload", "Header/payload demux", "FEC", "Splits each frame into a header and a payload whose length is a field of the header (big-endian, at byte at, width bytes) times scale plus extra (a CRC, say); frames too short are dropped.", &[Packets], &[Packets, Packets], &[num("header", "Header bytes", 4.0, 0.0, 65_536.0), num("at", "Length at byte", 0.0, 0.0, 65_535.0), num("width", "Length bytes", 1.0, 1.0, 4.0), num("scale", "Scale", 1.0, 0.0, 65_536.0), num("extra", "Plus", 0.0, -65_536.0, 65_536.0)]),
     kind("audio_out", "Audio out", "Output", "Plays the signal (one per graph).", &[Real], &[], &[num("volume", "Volume", 1.0, 0.0, 4.0)]),
     kind("text_out", "Text out", "Output", "Lists each frame: AX.25 as text, hex or plain text.", &[Packets], &[], &[pick("format", "Format", &["ax25", "hex", "text"])]),
     kind("scope", "Scope", "Probes", "The signal against time.", &[Real], &[], &[]),
@@ -224,10 +237,6 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
             (Box::new(Sync(SymbolSync::new((rate / baud) as f32, ted, n("loop_bw") as f32))), baud)
         }
         "costas" => (Box::new(InPlaceC(Box::new(Costas::new(ORDERS[spec.choice("order")], n("loop_bw") as f32)))), rate),
-        "psk_slicer" => {
-            let order = spec.choice("order");
-            (Box::new(PskSlicer(order)), rate * (order + 1) as f64)
-        }
         "dc_block" => (Box::new(RealOp(Box::new(DcBlock::new(rate, n("cutoff_hz"))))), rate),
         "deemphasis" => (Box::new(RealOp(Box::new(Deemphasis::new(rate, n("tau_us") * 1e-6)))), rate),
         "agc" => {
@@ -415,26 +424,6 @@ struct Sync(SymbolSync);
 impl Block for Sync {
     fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
         self.0.process(&ins[0].c, &mut outs[0].c);
-    }
-}
-
-/// Index into `ORDERS`: 0 BPSK, 1 QPSK, 2 8PSK.
-struct PskSlicer(usize);
-impl Block for PskSlicer {
-    fn work(&mut self, _: &[Complex32], ins: &[&Buf], outs: &mut [Buf], _: &mut ChannelOutput) {
-        let out = &mut outs[0].b;
-        for s in &ins[0].c {
-            match self.0 {
-                0 => out.push(u8::from(s.re > 0.0)),
-                1 => out.extend([u8::from(s.re > 0.0), u8::from(s.im > 0.0)]),
-                _ => {
-                    // Costas locks 8PSK at odd multiples of 22.5°: sector k, Gray-coded, MSB first.
-                    let k = (s.arg().rem_euclid(std::f32::consts::TAU) / (std::f32::consts::PI / 4.0)) as u8 & 7;
-                    let g = k ^ (k >> 1);
-                    out.extend([g >> 2 & 1, g >> 1 & 1, g & 1]);
-                }
-            }
-        }
     }
 }
 

@@ -619,3 +619,177 @@ fn two_inputs_and_the_number_probe() {
     }));
     assert!(Flow::new(bad, 48e3).err().unwrap().contains("different rates"));
 }
+
+/// One block of `kind` run over `x` in chunks of `chunk`; all its outputs, concatenated per port.
+fn chunked(kind: &str, params: Value, rate: f64, x: Buf, chunk: usize) -> (Vec<Buf>, ChannelOutput) {
+    let (mut b, _) = blocks::make(&spec(kind, params), rate).unwrap();
+    let ports = kind_of(kind).unwrap().outputs.len();
+    let mut all: Vec<Buf> = (0..ports).map(|_| Buf::default()).collect();
+    let mut out = ChannelOutput::default();
+    let n = x.c.len().max(x.r.len()).max(x.b.len());
+    for at in (0..n).step_by(chunk) {
+        fn part<T: Clone>(v: &[T], at: usize, chunk: usize) -> Vec<T> {
+            v.get(at..(at + chunk).min(v.len())).map(<[T]>::to_vec).unwrap_or_default()
+        }
+        let i = Buf { c: part(&x.c, at, chunk), r: part(&x.r, at, chunk), b: part(&x.b, at, chunk), p: Vec::new() };
+        let mut outs: Vec<Buf> = (0..ports).map(|_| Buf::default()).collect();
+        b.work(&[], &[&i], &mut outs, &mut out);
+        for (a, o) in all.iter_mut().zip(outs) {
+            a.c.extend(o.c);
+            a.r.extend(o.r);
+            a.b.extend(o.b);
+            a.p.extend(o.p);
+        }
+    }
+    (all, out)
+}
+
+/// The PLL locks on a carrier 300 Hz off: its frequency output reads 300 Hz and the carrier
+/// comes out at 0 Hz, 0 rad.
+#[test]
+fn pll_locks_on_an_offset_carrier() {
+    let rate = 48_000.0;
+    let mut n = rng(4);
+    let mut u = move || (n() as f32 / u32::MAX as f32 - 0.5) * 0.1;
+    let x: Vec<Complex32> = (0..48_000).map(|i| Complex32::from_polar(0.5, TAU * 300.0 * i as f32 / 48_000.0 + 1.0) + Complex32::new(u(), u())).collect();
+    let (o, _) = chunked("pll", json!({ "loop_hz": 50, "max_hz": 1000 }), rate, cplx(&x), 4800);
+    let f = &o[1].r[38_400..];
+    let mean = f.iter().sum::<f32>() / f.len() as f32;
+    assert!((mean - 300.0).abs() < 0.5, "{mean} Hz");
+    let worst = o[0].c[38_400..].iter().map(|z| z.arg().abs()).fold(0.0, f32::max);
+    assert!(worst < 0.25, "{worst} rad");
+}
+
+/// CTCSS squelch opens on its own tone (or on any with 0 Hz) and stays shut on another or none.
+#[test]
+fn ctcss_squelch_opens_on_its_tone() {
+    let rate = 48_000.0;
+    let audio = |tone: f32| -> Vec<f32> { (0..96_000).map(|i| { let t = i as f32 / 48_000.0; 0.3 * (TAU * 1000.0 * t).sin() + 0.1 * (TAU * tone * t).sin() }).collect() };
+    let open = |want: f32, tone: f32| {
+        let (o, _) = chunked("ctcss_squelch", json!({ "tone_hz": want }), rate, real(&audio(tone)), 4800);
+        o[0].r[72_000..].iter().any(|v| v.abs() > 0.1)
+    };
+    assert!(open(100.0, 100.0));
+    assert!(open(0.0, 123.0));
+    assert!(!open(100.0, 123.0));
+    assert!(!open(100.0, 0.0));
+}
+
+/// Repack 1 → 4 bits, the 16QAM points as a Chunks-to-symbols table, noise at 20 dB, then the
+/// constellation decoder: the bits come back, and the soft bits agree with them. The PSK slicer
+/// still gives QPSK's I then Q.
+#[test]
+fn constellation_decoder_round_trip() {
+    let mut r = rng(8);
+    let sent: Vec<u8> = (0..4000).map(|_| (r() & 1) as u8).collect();
+    let (nib, _) = chunked("repack", json!({ "k": 1, "l": 4 }), 1.0, bits(&sent), 333);
+    assert_eq!(nib[0].b.len(), 1000);
+    let table: Vec<String> = sdr_dsp::constellation::Constellation::new(3).points().iter().map(|p| format!("{}{:+}j", p.re, p.im)).collect();
+    let (pts, _) = chunked("chunks_to_symbols", json!({ "table": table.join(", ") }), 1.0, nib.into_iter().next().unwrap(), 100);
+    let mut n = rng(6);
+    let mut u = move || (n() as f32 / u32::MAX as f32 - 0.5) * 0.17;
+    let noisy: Vec<Complex32> = pts[0].c.iter().map(|s| s + Complex32::new(u(), u())).collect();
+    let (o, _) = chunked("constellation_decoder", json!({ "type": "16qam" }), 1.0, cplx(&noisy), 100);
+    assert_eq!(o[0].b, sent);
+    assert!(o[1].r.iter().zip(&sent).all(|(s, &b)| (*s > 0.0) == (b == 1)));
+    let q = one("psk_slicer", json!({ "order": "qpsk" }), 1.0, &[cplx(&[Complex32::new(0.7, -0.7), Complex32::new(-0.7, 0.7)])]);
+    assert_eq!(q.b, [1, 0, 0, 1]);
+    assert!(blocks::make(&spec("chunks_to_symbols", json!({ "table": "1, x" })), 1.0).is_err());
+    let m = one("symbol_map", json!({ "table": "0, 1, 3, 2" }), 1.0, &[bits(&[0, 1, 2, 3, 9])]);
+    assert_eq!(m.b, [0, 1, 3, 2]);
+}
+
+/// GMSK (BT 0.3) and 4-level CPFSK (index 0.25) at 10 samples a symbol, 1 kHz off, with noise:
+/// the symbols after the clock settles come back.
+#[test]
+fn cpm_demod_gmsk_and_four_level() {
+    let (rate, baud) = (96_000.0, 9_600.0);
+    for (levels, h, bt) in [(2usize, 0.5f32, 0.3f32), (4, 0.25, 0.0)] {
+        let mut r = rng(12);
+        let syms: Vec<i32> = (0..3000).map(|_| 2 * (r() % levels as u32) as i32 - (levels as i32 - 1)).collect();
+        let sps = 10;
+        // Frequency pulse: one symbol long, through a Gaussian of this BT (none at 0).
+        let mut f: Vec<f32> = syms.iter().flat_map(|&a| std::iter::repeat_n(a as f32, sps)).collect();
+        if bt > 0.0 {
+            let sigma = (2f32.ln()).sqrt() / (TAU * bt) * sps as f32;
+            let g: Vec<f32> = (-30..=30).map(|i| (-(i as f32).powi(2) / (2.0 * sigma * sigma)).exp()).collect();
+            let sum: f32 = g.iter().sum();
+            f = (0..f.len()).map(|n| g.iter().enumerate().map(|(j, w)| w / sum * f.get((n + j).wrapping_sub(30)).copied().unwrap_or(0.0)).sum()).collect();
+        }
+        let mut n = rng(2);
+        let mut u = move || (n() as f32 / u32::MAX as f32 - 0.5) * 0.1;
+        let mut ph = 0f32;
+        let x: Vec<Complex32> = f
+            .iter()
+            .map(|v| {
+                ph += TAU * (v * h * baud as f32 / 2.0 + 1000.0) / rate as f32;
+                Complex32::from_polar(1.0, ph) + Complex32::new(u(), u())
+            })
+            .collect();
+        let p = json!({ "baud": baud, "index": h, "levels": levels.to_string() });
+        let (o, _) = chunked("cpm_demod", p, rate, cplx(&x), 4096);
+        let got: Vec<i32> = o[0].r.iter().map(|v| ((v + levels as f32 - 1.0) / 2.0).round().clamp(0.0, levels as f32 - 1.0) as i32 * 2 - (levels as i32 - 1)).collect();
+        assert!((got.len() as i64 - 3000).abs() < 20, "{}", got.len());
+        let wrong = (0..20).map(|lag| got[300..2900].iter().zip(&syms[300 - lag..]).filter(|(a, b)| a != b).count()).min().unwrap();
+        // GMSK: none wrong; 4 levels, whose inner ones the slow offset removal moves a little: under 0.5 %.
+        assert!(wrong <= if levels == 2 { 0 } else { 13 }, "{levels} levels: {wrong} of 2600 wrong");
+    }
+}
+
+/// Header/payload demux: the length field picks the payload; a frame too short is dropped.
+#[test]
+fn header_payload_demux_splits_frames() {
+    let p = json!({ "header": 2, "at": 1, "width": 1, "extra": 1 });
+    let o = runs("header_payload", p, 1.0, &[&[frames(&[&[0xAA, 3, 1, 2, 3, 0xCC, 0xFF], &[0xAA, 9, 1, 2]])]]).remove(0);
+    assert_eq!(o[0].p, [vec![0xAA, 3]]);
+    assert_eq!(o[1].p, [vec![1, 2, 3, 0xCC]]);
+}
+
+/// The filter designer meets its spec and runs it; it reports the taps and the response once.
+#[test]
+fn filter_designer_meets_the_spec() {
+    let rate = 48_000.0;
+    let p = json!({ "band": "low-pass", "method": "equiripple", "f1_hz": 6000, "transition_hz": 2400, "ripple_db": 0.5, "atten_db": 60 });
+    let (_, out) = chunked("fir_design", p.clone(), rate, cplx(&[Complex32::default(); 100]), 50);
+    assert_eq!(out.events.len(), 1);
+    let e = &out.events[0].payload;
+    assert_eq!(e["probe"], "filter");
+    assert!(e["ripple_db"].as_f64().unwrap() <= 0.5 && e["atten_db"].as_f64().unwrap() >= 60.0, "{e}");
+    assert_eq!(e["points"].as_array().unwrap().len(), 512);
+    assert!(e["taps"].as_array().unwrap().len() < 80);
+    assert!((gain("fir_design", p.clone(), rate, 3000.0) - 1.0).abs() < 0.06);
+    assert!(gain("fir_design", p, rate, 10_000.0) < 0.001);
+    let bad = json!({ "band": "band-pass", "f1_hz": 9000, "f2_hz": 3000 });
+    assert!(blocks::make(&spec("fir_design", bad), rate).is_err());
+}
+
+/// The baud estimator finds RRC-shaped QPSK at 4800 Bd within 1 %; x⁴ of it has a line at four
+/// times its 500 Hz offset.
+#[test]
+fn baud_estimator_and_x4() {
+    let rate = 48_000.0;
+    let mut r = rng(10);
+    let bits: Vec<bool> = (0..80_000).map(|_| r() & 1 == 1).collect();
+    let x: Vec<Complex32> = sdr_ch_wxsat_like_qpsk(&bits, rate, 4_800.0).iter().enumerate().map(|(i, s)| s * Complex32::from_polar(1.0, TAU * 500.0 * i as f32 / rate as f32)).collect();
+    for method in ["fac", "nonlinear"] {
+        let (o, _) = chunked("baud_estimator", json!({ "method": method, "size": 65536 }), rate, cplx(&x), 4096);
+        let b = *o[0].r.last().unwrap();
+        assert!((b / 4800.0 - 1.0).abs() < 0.01, "{method}: {b} Bd");
+    }
+    let (o, _) = chunked("power", json!({ "power": "x⁴" }), rate, cplx(&x[..48_000]), 4096);
+    let mut s = o[0].c.clone();
+    rustfft::FftPlanner::new().plan_fft_forward(s.len()).process(&mut s);
+    let peak = (0..s.len()).max_by(|&a, &b| s[a].norm().total_cmp(&s[b].norm())).unwrap();
+    assert_eq!(peak, 2000, "peak at {peak} Hz");
+}
+
+/// The rest build at their rates: PLL and AGC keep it, polyphase sync gives the baud, repack k/l.
+#[test]
+fn new_blocks_rates() {
+    let rate = |kind: &str, p: Value| blocks::make(&spec(kind, p), 48_000.0).unwrap().1;
+    assert_eq!(rate("ff_agc", json!({})), 48_000.0);
+    assert_eq!(rate("pfb_sync", json!({ "baud": 4800 })), 4_800.0);
+    assert_eq!(rate("repack", json!({ "k": 1, "l": 2 })), 24_000.0);
+    assert_eq!(rate("constellation_decoder", json!({ "type": "8psk" })), 144_000.0);
+    assert_eq!(rate("baud_estimator", json!({ "size": 4096 })), 48_000.0 / 4096.0);
+}

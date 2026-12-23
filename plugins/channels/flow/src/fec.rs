@@ -29,7 +29,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
         "viterbi" => (Box::new(ViterbiBlock { v: Viterbi::new(n("g1") as u8, n("g2") as u8), half: None }), rate / 2.0),
         "reed_solomon" => (Box::new(ReedSolomon((n("parity") as usize).clamp(2, 64))), rate),
         "crc" => (Box::new(Crc(spec.choice("type"))), rate),
-        other => return Err(format!("{}: unknown block kind \"{other}\"", spec.id)),
+        _ => return crate::digital::make(spec, rate),
     };
     Ok(b)
 }
