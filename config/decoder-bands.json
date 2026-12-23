@@ -516,6 +516,31 @@
   ]
  },
  {
+  "decoder": "timesig",
+  "bands": [
+   {
+    "label": "DCF77 · 77.5 kHz",
+    "hz": 77500,
+    "about": "Mainflingen, Germany: central European time"
+   },
+   {
+    "label": "MSF · 60 kHz",
+    "hz": 60000,
+    "about": "Anthorn, UK: UK time"
+   },
+   {
+    "label": "TDF · 162 kHz",
+    "hz": 162000,
+    "about": "Allouis, France: central European time, phase-modulated"
+   },
+   {
+    "label": "WWVB · 60 kHz",
+    "hz": 60000,
+    "about": "Fort Collins, USA: UTC"
+   }
+  ]
+ },
+ {
   "decoder": "rtty",
   "bands": [
    {
@@ -1030,6 +1055,36 @@
     "label": "2 m calling · 145.500 MHz",
     "hz": 145500000,
     "about": "The amateur FM calling channel; repeaters and links are opened with DTMF"
+   },
+   {
+    "label": "Aviation HF (SELCAL) · 8.891 MHz",
+    "hz": 8891000,
+    "about": "Shanwick and Gander (North Atlantic): SELCAL calls to airliners, evenings and nights",
+    "mode": "Usb",
+    "bandwidth_hz": 3000,
+    "settings": {
+     "demod": "usb"
+    }
+   },
+   {
+    "label": "Aviation HF (SELCAL) · 5.598 MHz",
+    "hz": 5598000,
+    "about": "Shanwick and Gander at night: SELCAL calls to airliners",
+    "mode": "Usb",
+    "bandwidth_hz": 3000,
+    "settings": {
+     "demod": "usb"
+    }
+   },
+   {
+    "label": "Aviation HF (SELCAL) · 13.306 MHz",
+    "hz": 13306000,
+    "about": "Shanwick and Gander by day: SELCAL calls to airliners",
+    "mode": "Usb",
+    "bandwidth_hz": 3000,
+    "settings": {
+     "demod": "usb"
+    }
    }
   ]
  },

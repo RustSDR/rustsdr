@@ -1,4 +1,5 @@
-//! COSPAS-SARSAT 406 MHz distress beacons, first generation (ELT, EPIRB, PLB).
+//! COSPAS-SARSAT 406 MHz distress beacons (ELT, EPIRB, PLB): first generation here, second
+//! generation (406.050 MHz spread spectrum) in [`sgb`].
 //!
 //! A burst is 160 ms of unmodulated carrier, then 112 or 144 bits at 400 bit/s, biphase-L with the
 //! phase at ±1.1 rad: 15 bit-sync ones, 9 frame-sync bits (self-test or normal), the message.
@@ -9,6 +10,7 @@
 //! about 1 km, only for messages whose BCH-1 check passes.
 
 pub mod message;
+pub mod sgb;
 
 use num_complex::{Complex32, Complex64};
 use rustfft::{Fft, FftPlanner};
@@ -35,11 +37,12 @@ struct SarsatPlugin;
 
 impl RxChannelPlugin for SarsatPlugin {
     fn descriptor(&self) -> ChannelDescriptor {
-        // ±24 kHz holds every first-generation channel (406.022-406.040 MHz) around 406.031 MHz.
+        // Around 406.031 MHz: every first-generation channel (406.022-406.040 MHz) and the
+        // second-generation burst (406.050 MHz, about ±40 kHz) at four samples a chip.
         ChannelDescriptor {
             id: "sarsat",
             name: "406 MHz distress beacons (COSPAS-SARSAT)",
-            min_sample_rate: 48_000.0,
+            min_sample_rate: 4.0 * sgb::CHIP_RATE,
         }
     }
 
@@ -62,6 +65,7 @@ pub struct Sarsat {
     hit: Option<(usize, f64)>,
     /// Each FFT bin's power, averaged over about a second.
     bg: Vec<f32>,
+    sgb: sgb::Receiver,
 }
 
 impl Sarsat {
@@ -75,6 +79,7 @@ impl Sarsat {
             scanned: 0,
             bg: vec![0.0; n],
             hit: None,
+            sgb: sgb::Receiver::new(rate),
         }
     }
 
@@ -101,7 +106,7 @@ impl Sarsat {
 
     pub fn process(&mut self, iq: &[Complex32]) -> Vec<message::Beacon> {
         self.buf.extend_from_slice(iq);
-        let mut found = Vec::new();
+        let mut found = self.sgb.process(iq);
         loop {
             if let Some((start, f)) = self.hit {
                 // The carrier may have begun up to a block earlier; the message ends within 0.52 s of it.
@@ -383,6 +388,54 @@ mod tests {
             (Some(false), Some(10.0))
         );
         assert!(run(&[], 48_000.0, 0.0, false).is_empty());
+    }
+
+    /// A second-generation burst with `flips` bits inverted, 700 Hz off 406.050 MHz, with noise.
+    fn run_sgb(bits: &[u8], self_test: bool, flips: &[usize], rate: f64) -> Vec<PluginEvent> {
+        let mut bits = bits.to_vec();
+        for &i in flips {
+            bits[i] ^= 1;
+        }
+        let burst = sgb::synth::burst(&bits, self_test, rate);
+        let mut x = 777u32;
+        let mut noise = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x as f32 / u32::MAX as f32 - 0.5) * 1.5
+        };
+        let lead = (0.6 * rate) as usize;
+        let f = sgb::OFFSET_HZ + 700.0;
+        let iq: Vec<Complex32> = (0..lead + burst.len() + lead)
+            .map(|k| {
+                let s = k.checked_sub(lead).and_then(|i| burst.get(i)).map_or(Complex32::default(), |&z| {
+                    z * Complex32::from_polar(1.0, (TAU * f * k as f64 / rate) as f32 + 0.4)
+                });
+                s + Complex32::new(noise(), noise())
+            })
+            .collect();
+        let mut ch = SarsatPlugin.create(Value::Null, rate).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(8_192) {
+            ch.process(c, &mut out);
+        }
+        out.events
+    }
+
+    #[test]
+    fn second_generation_burst_end_to_end() {
+        let bits = sgb::synth::message(219, 230, 573, 2, 55.6761, 12.5683);
+        // Four channel errors are corrected; at 2.048 MS/s the receiver decimates by itself.
+        for (rate, self_test) in [(250_000.0, true), (160_000.0, true), (2_048_000.0, false)] {
+            let ev = run_sgb(&bits, self_test, &[3, 90, 141, 222], rate);
+            assert_eq!(ev.len(), 1, "{rate}: {ev:?}");
+            let p = &ev[0].payload;
+            assert_eq!((p["protocol"].as_str(), p["country"].as_u64(), p["self_test"].as_bool()), (Some("second-generation PLB"), Some(219), Some(self_test)), "{p}");
+            assert_eq!((p["lat"].as_f64(), p["lon"].as_f64()), (Some(55.68), Some(12.57)), "{p}");
+            assert_eq!(p["hex_id"].as_str().map(str::len), Some(23));
+        }
+        // Seven errors are too many: nothing is shown.
+        assert!(run_sgb(&bits, false, &[3, 30, 90, 141, 180, 222, 240], 160_000.0).is_empty());
     }
 
     /// A 16-bit stereo IQ WAV at any rate, run as the app would: shifted by RUSTSDR_SARSAT_SHIFT_HZ

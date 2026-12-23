@@ -1,7 +1,9 @@
 //! RDS-TMC traffic messages (ISO 14819-1 ALERT-C, usually in group 8A): single-group messages and
 //! multi-group messages of up to five groups with their optional fields (duration, control codes,
-//! speed limit, added events, detailed diversion route). The group layout and the multi-group
-//! assembly follow redsea (`src/tmc/tmc.cc`, `src/tmc/message.cc`; ISC/MIT, © Oona Räisänen).
+//! length of route affected, speed limit, quantifiers, supplementary information, start and stop
+//! times, added events, detailed diversion route). The group layout, the multi-group assembly,
+//! the quantifier and time scales and which events take a quantifier of which kind follow redsea
+//! (`src/tmc/tmc.cc`, `src/tmc/message.cc`, `src/tmc/events_data.cc`; ISC/MIT, © Oona Räisänen).
 //!
 //! The event texts below are RustSDR's own short wording for the most common ISO 14819-2 event
 //! codes; any other code is shown as its number. Locations are numbers in the station's location
@@ -27,19 +29,45 @@ pub struct TmcMessage {
     /// Detailed diversion: location codes of the way round.
     pub diversion_route: Vec<u16>,
     pub speed_limit_kmh: Option<u16>,
+    /// Length of route affected, as sent (0–31); see [`TmcMessage::length_text`].
+    pub length: Option<u8>,
+    /// Quantifiers as (index into `events`, value as sent).
+    pub quantifiers: Vec<(usize, u8)>,
+    /// Supplementary information codes (ISO 14819-2).
+    pub supplementary: Vec<u8>,
+    /// Start and stop time codes; see [`time_text`].
+    pub start: Option<u8>,
+    pub stop: Option<u8>,
 }
 
 impl TmcMessage {
-    /// The events as sentences, e.g. "Accident. Stationary traffic." (unknown codes by number).
+    /// The events as sentences, each with its quantifier, then the supplementary information,
+    /// e.g. "Queuing traffic (up to 20 km/h). Drive carefully." (unknown codes by number).
     pub fn describe(&self) -> String {
-        self.events
-            .iter()
-            .map(|&e| match event_text(e) {
-                Some(t) => format!("{t}."),
-                None => format!("Event {e}."),
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+        let events = self.events.iter().enumerate().map(|(i, &e)| {
+            let t = event_text(e).map_or_else(|| format!("Event {e}"), str::to_string);
+            match self.quantifiers.iter().find(|q| q.0 == i) {
+                Some(&(_, q)) => format!("{t} ({}).", quantifier_text(e, q).unwrap_or_else(|| q.to_string())),
+                None => format!("{t}."),
+            }
+        });
+        let supp = self.supplementary.iter().map(|&c| match supplementary_text(c) {
+            Some(t) => format!("{t}."),
+            None => format!("Supplementary information {c}."),
+        });
+        events.chain(supp).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The length of road affected, e.g. "for 14 km" (ISO 14819-1: 1 km steps to 10, 2 km to 20,
+    /// 5 km to 100; 0 means more than 100 km).
+    pub fn length_text(&self) -> Option<String> {
+        let km = match self.length? {
+            0 => return Some("for more than 100 km".into()),
+            l @ 1..=10 => l as u32,
+            l @ 11..=15 => 10 + 2 * (l as u32 - 10),
+            l => 25 + 5 * (l as u32 - 16),
+        };
+        Some(format!("for {km} km"))
     }
 
     /// How long the message is expected to hold, read by the main event's duration type
@@ -141,7 +169,19 @@ impl Assembler {
                 (1, 5) => m.diversion = true,
                 (1, 6) => m.extent += 8,
                 (1, 7) => m.extent += 16,
+                (2, l) => m.length = Some(l as u8),
                 (3, s) => m.speed_limit_kmh = Some(s as u16 * 5),
+                // A quantifier belongs to the event before it, if that event takes one of its size.
+                (4 | 5, q) => {
+                    let i = m.events.len() - 1;
+                    let fits = quantifier_kind(m.events[i]).is_some_and(|k| (k <= 5) == (label == 4));
+                    if fits && !m.quantifiers.iter().any(|x| x.0 == i) {
+                        m.quantifiers.push((i, q as u8));
+                    }
+                }
+                (6, c) => m.supplementary.push(c as u8),
+                (7, t) => m.start = Some(t as u8),
+                (8, t) => m.stop = Some(t as u8),
                 (9, e) => m.events.push(e as u16),
                 (10, l) => m.diversion_route.push(l as u16),
                 _ => {}
@@ -171,6 +211,110 @@ impl Bits {
         self.n -= n;
         Some((self.v >> self.n) as u32 & ((1u32 << n) - 1))
     }
+}
+
+/// A start or stop time code (ISO 14819-1): "14:30", "tomorrow at 06:00", "day 12 of the
+/// month", "mid-July" or "end of July".
+pub fn time_text(t: u8) -> String {
+    const MONTHS: [&str; 12] =
+        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    match t {
+        0..=95 => format!("{:02}:{:02}", t / 4, 15 * (t % 4)),
+        96..=200 => {
+            let (days, hour) = ((t - 96) / 24, (t - 96) % 24);
+            match days {
+                0 => format!("{hour:02}:00"),
+                1 => format!("tomorrow at {hour:02}:00"),
+                d => format!("{hour:02}:00 in {d} days"),
+            }
+        }
+        201..=231 => format!("day {} of the month", t - 200),
+        _ => {
+            let (m, end) = ((t - 232) / 2, (t - 232) % 2 == 1);
+            MONTHS.get(m as usize).map_or_else(String::new, |m| format!("{}{m}", if end { "end of " } else { "mid-" }))
+        }
+    }
+}
+
+/// The quantifier of event `code` in words, e.g. "up to 15 minutes"; None for an event that takes
+/// no quantifier. Scales as ISO 14819-1 defines them per quantifier kind.
+pub fn quantifier_text(code: u16, q: u8) -> Option<String> {
+    let kind = quantifier_kind(code)?;
+    // Five-bit quantifiers count 0 as 32.
+    let q = if kind <= 5 && q == 0 { 32 } else { q as u32 };
+    let tenths = |q: u32| { let d = if q <= 100 { q } else { 100 + (q - 100) * 5 }; format!("{}.{}", d / 10, d % 10) };
+    Some(match kind {
+        0 => (if q > 28 { 2 * q - 28 } else { q }).to_string(),
+        1 => (match q { 0..=4 => q, 5..=14 => (q - 4) * 10, _ => (q - 12) * 50 }).to_string(),
+        2 => format!("less than {} m", q * 10),
+        3 => format!("{} %", if q == 32 { 0 } else { q * 5 }),
+        4 => format!("up to {} km/h", q * 5),
+        5 => match q {
+            0..=10 => format!("up to {} minutes", q * 5),
+            11..=22 => format!("up to {} hours", q - 10),
+            _ => format!("up to {} hours", (q - 20) * 6),
+        },
+        6 => format!("{} °C", q as i32 - 51),
+        7 => { let m = q.saturating_sub(1) * 10; format!("{:02}:{:02}", m / 60, m % 60) }
+        8 => format!("{} t", tenths(q)),
+        9 => format!("{} m", tenths(q)),
+        10 => format!("up to {q} mm"),
+        11 => format!("{:.1} MHz", 87.5 + q as f64 / 10.0),
+        _ => format!("{} kHz", if q <= 15 { 153 + (q.max(1) - 1) * 9 } else { 531 + (q - 16) * 9 }),
+    })
+}
+
+/// Which kind of quantifier an event takes (ISO 14819-2), for the events in [`EVENTS`].
+fn quantifier_kind(code: u16) -> Option<u8> {
+    QUANTIFIERS.binary_search_by_key(&code, |q| q.0).ok().map(|i| QUANTIFIERS[i].1)
+}
+
+/// (event code, quantifier kind), sorted: 0 small number, 1 number, 2 less than metres, 3 percent,
+/// 4 up to km/h, 5 up to a time; 6-12 (temperature, time, tonnes, metres, millimetres, MHz, kHz)
+/// are for events not in [`EVENTS`].
+#[rustfmt::skip]
+const QUANTIFIERS: &[(u16, u8)] = &[
+    (82, 0), (108, 4), (109, 4), (110, 4), (111, 4), (112, 4), (113, 4), (115, 4), (116, 4), (117, 4), (118, 4),
+    (119, 4), (120, 4), (122, 4), (124, 4), (125, 4), (131, 4), (132, 4), (133, 4), (134, 4), (136, 4), (137, 4),
+    (138, 4), (142, 4), (143, 4), (200, 5), (201, 0), (202, 0), (203, 0), (204, 0), (205, 0), (206, 0), (207, 0),
+    (208, 0), (209, 0), (210, 0), (211, 0), (212, 0), (213, 0), (214, 0), (215, 0), (221, 0), (222, 0), (228, 0),
+    (229, 0), (236, 0), (240, 0), (241, 0), (242, 0), (243, 0), (244, 0), (245, 0), (246, 0), (247, 5), (248, 5),
+    (249, 5), (341, 0), (342, 0), (343, 0), (345, 0), (393, 0), (394, 0), (500, 0), (501, 0), (502, 0), (503, 0),
+    (701, 0), (702, 0), (703, 0), (704, 0), (705, 0), (706, 0), (707, 0), (708, 0), (709, 0), (710, 0), (716, 0),
+    (735, 0), (736, 0), (737, 0), (738, 0), (739, 0), (740, 0), (741, 0), (742, 0), (743, 0), (744, 0), (745, 0),
+    (746, 0), (747, 5), (748, 5), (749, 5), (803, 0), (901, 0), (902, 0), (905, 0), (906, 0), (1001, 0), (1003, 0),
+    (1006, 0), (1007, 0), (1008, 0), (1009, 0), (1010, 0), (1011, 0), (1012, 0), (1013, 0), (1014, 0), (1015, 0),
+    (1016, 0), (1018, 0), (1019, 0), (1020, 0), (1202, 4), (1203, 4), (1204, 4), (1205, 4), (1206, 4), (1301, 2),
+    (1304, 2), (1306, 3), (1307, 2), (1308, 2), (1309, 2), (1310, 2), (1601, 5),
+];
+
+/// Own wording for the common supplementary information codes (ISO 14819-2).
+fn supplementary_text(code: u8) -> Option<&'static str> {
+    Some(match code {
+        1 => "Lorries should avoid the area",
+        2 => "Follow the signs",
+        3 => "Follow the diversion signs",
+        4 => "Diversion in place",
+        5 => "No suitable diversion",
+        12 => "Drive carefully",
+        13 => "Keep your distance",
+        17 => "No overtaking",
+        18 => "Use headlights",
+        19 => "Use fog lights",
+        24 => "Winter equipment advised",
+        25 => "Snow chains advised",
+        26 => "Snow chains required",
+        31 => "In the opposite direction",
+        33 => "In the overtaking lane",
+        35 => "In the right lane",
+        37 => "In the left lane",
+        39 => "Police directing traffic",
+        40 => "Police on the scene",
+        42 => "Rescue and recovery work under way",
+        46 => "Travel only if you must",
+        47 => "Higher risk of accidents",
+        _ => return None,
+    })
 }
 
 /// True for an event whose duration counts in days (ISO 14819-2 "longer lasting").
@@ -523,6 +667,29 @@ mod tests {
         let mut a = Assembler::default();
         a.push(5, 0x8000 | 201, 4321, false);
         assert_eq!(a.push(6, rest[0].0, rest[0].1, false), None);
+    }
+
+    #[test]
+    fn quantifiers_supplementary_length_and_times() {
+        // Queuing traffic at 20 km/h for 14 km, from 06:30 until mid-July; drive carefully, in the
+        // left lane. A 5-bit quantifier on an event that takes none, and an 8-bit one on an event
+        // that takes a 5-bit one, are ignored.
+        let fields = [(4, 4), (2, 12), (7, 26), (8, 244), (6, 12), (6, 37), (9, 1), (4, 9), (9, 1601), (5, 3)];
+        let rest = groups(&fields, 4);
+        let mut a = Assembler::default();
+        a.push(2, 0x8000 | 108, 77, false);
+        let m = rest.iter().fold(None, |_, g| a.push(2, g.0, g.1, false)).unwrap();
+        assert_eq!(m.events, [108, 1, 1601]);
+        assert_eq!(m.quantifiers, [(0, 4)]);
+        assert_eq!(m.describe(), "Queuing traffic (up to 20 km/h). Traffic problem. Delays. Drive carefully. In the left lane.");
+        assert_eq!(m.length_text().as_deref(), Some("for 14 km"));
+        assert_eq!((time_text(m.start.unwrap()), time_text(m.stop.unwrap())), ("06:30".into(), "mid-July".into()));
+        assert_eq!([time_text(97), time_text(122), time_text(212), time_text(255)], ["01:00", "tomorrow at 02:00", "day 12 of the month", "end of December"]);
+        assert_eq!(quantifier_text(1601, 3).as_deref(), Some("up to 15 minutes"));
+        assert_eq!(quantifier_text(201, 0).as_deref(), Some("36"));
+        assert_eq!(quantifier_text(101, 3), None);
+        let l = |l| TmcMessage { length: Some(l), ..Default::default() }.length_text().unwrap();
+        assert_eq!([l(0), l(10), l(15), l(31)], ["for more than 100 km", "for 10 km", "for 20 km", "for 100 km"]);
     }
 
     #[test]

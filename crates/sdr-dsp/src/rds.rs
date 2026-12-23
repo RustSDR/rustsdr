@@ -1228,15 +1228,21 @@ pub(crate) mod tests {
             let m = &st.tmc[0];
             assert_eq!((m.events.as_slice(), m.location, m.extent, m.negative), (&[82][..], Some(9552), 1, true));
             assert_eq!(m.describe(), "Roadworks, heavy traffic expected.");
+            assert_eq!(m.stop.map(tmc::time_text).as_deref(), Some("mid-July"));
 
             let st = hex(&[0x9602_3410_0267_CD46, 0x9602_8406_D2BD_06DB, 0x9602_8406_4384_7E00]);
             let m = &st.tmc[0];
             assert_eq!((m.events.as_slice(), m.location, m.extent, m.speed_limit_kmh), (&[701][..], Some(1755), 2, Some(80)));
+            assert_eq!(m.stop.map(tmc::time_text).as_deref(), Some("mid-November"));
 
             let st = hex(&[0xA502_3410_0064_CD46, 0xA502_8405_C201_7BEB, 0xA502_8405_415D_2C8C]);
             let m = &st.tmc[0];
             assert_eq!((m.events.as_slice(), m.location, m.extent), (&[513, 803][..], Some(31723), 0));
             assert_eq!(m.describe(), "One lane, traffic in turns. Construction work.");
+
+            // Ö1 (Austria): a quantified delay, then stationary traffic.
+            let st = hex(&[0xA201_3010_0064_CD46, 0xA201_8003_C641_8097, 0xA201_8003_441F_4865]);
+            assert_eq!(st.tmc[0].describe(), "Delays (up to 15 minutes). Stationary traffic.");
 
             let st = hex(&[0xA201_3010_0064_CD46, 0xA201_8003_C641_8097, 0xA201_8003_441F_4865]);
             assert_eq!(st.tmc[0].events, [1601, 101]);

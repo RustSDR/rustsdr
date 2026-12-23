@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-sarsat"
-description = "COSPAS-SARSAT 406 MHz distress beacon decoder (first generation): identity, country, protocol, position."
+description = "COSPAS-SARSAT 406 MHz distress beacon decoder (first and second generation): identity, country, protocol, position."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,4 @@ num-complex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustfft = "6"
-
-[dev-dependencies]
 sdr-dsp.workspace = true

@@ -10,7 +10,8 @@
 //!   rt_plus, eon, tmc_ltn, tmc}` when WFM RDS data changes (`pi` as hex text, `ct` as local ISO 8601
 //!   time with offset, `rt_plus` as {content type: text}, `eon` as [{pi, ps, af_khz, pty_name, tp,
 //!   ta}], `tmc` as traffic messages [{text, events, location, extent, duration, diversion,
-//!   diversion_route, speed_limit_kmh}], `location` null when the service encrypts it).
+//!   diversion_route, speed_limit_kmh, length, starts, until, supplementary}], `location` null when
+//!   the service encrypts it).
 //! - "text" `{text, decoder: "morse", wpm}` in CW mode.
 
 use sdr_core::{Complex32, Error, PluginEvent, Result};
@@ -364,6 +365,8 @@ impl RxChannel for Radio {
                             "extent": if m.negative { -(m.extent as i32) } else { m.extent as i32 },
                             "duration": m.duration_text(), "diversion": m.diversion,
                             "diversion_route": m.diversion_route, "speed_limit_kmh": m.speed_limit_kmh,
+                            "length": m.length_text(), "starts": m.start.map(sdr_dsp::rds::tmc::time_text),
+                            "until": m.stop.map(sdr_dsp::rds::tmc::time_text), "supplementary": m.supplementary,
                         })).collect::<Vec<_>>(),
                     }),
                 });

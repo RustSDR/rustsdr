@@ -1,7 +1,9 @@
 //! Tone signalling on NFM channels: DTMF key strings, sequential-tone selective calls
 //! (CCIR, ZVEI1/2/3, PZVEI, DZVEI, EEA, EIA) and the 1200 baud FFSK ID bursts of MDC1200 and
-//! FleetSync, and two-tone sequential paging ([`twotone`]: Motorola Quick Call II, Plectron).
-//! FM → 8 kHz audio → Goertzel detectors and the FFSK demodulator in sdr_dsp.
+//! FleetSync, two-tone sequential paging ([`twotone`]: Motorola Quick Call II, Plectron) and
+//! aviation SELCAL ([`selcal`], `selcall` events with standard "SELCAL").
+//! FM (or AM, or USB for SELCAL on HF: setting `demod`) → 8 kHz audio → Goertzel detectors and the
+//! FFSK demodulator in sdr_dsp.
 //! Emits `dtmf` {digits, freq_hz} once the keys stop for a second, `selcall`
 //! {standard, code, freq_hz} per call, and `mdc1200` / `fleetsync` per burst (see
 //! [`mdc1200::payload`], [`fleetsync::payload`]), `twotone` per page ([`twotone::payload`]);
@@ -10,6 +12,7 @@
 
 pub mod fleetsync;
 pub mod mdc1200;
+pub mod selcal;
 pub mod twotone;
 
 use num_complex::Complex32;
@@ -42,11 +45,15 @@ pub struct Settings {
     pub ffsk: bool,
     /// Two-tone sequential pages.
     pub twotone: bool,
+    /// Aviation SELCAL calls.
+    pub selcal_aero: bool,
+    /// "fm", "am" or "usb".
+    pub demod: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { dtmf: true, selcall: "auto".into(), ffsk: true, twotone: true }
+        Self { dtmf: true, selcall: "auto".into(), ffsk: true, twotone: true, selcal_aero: true, demod: "fm".into() }
     }
 }
 
@@ -60,6 +67,13 @@ fn selcall_detector(s: &Settings) -> Result<Option<SelcallDetector>> {
     }
 }
 
+fn check_demod(s: &Settings) -> Result<()> {
+    match s.demod.as_str() {
+        "fm" | "am" | "usb" => Ok(()),
+        d => Err(Error::InvalidArgument(format!("unknown demod {d}: fm, am or usb"))),
+    }
+}
+
 struct TonesPlugin;
 
 impl RxChannelPlugin for TonesPlugin {
@@ -69,6 +83,7 @@ impl RxChannelPlugin for TonesPlugin {
 
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
         let s: Settings = serde_json::from_value(settings).unwrap_or_default();
+        check_demod(&s)?;
         // ~24 kS/s keeps a ±5 kHz NFM signal whole.
         let factor = ((input_rate / 24_000.0).floor() as usize).max(1);
         let rate = input_rate / factor as f64;
@@ -93,6 +108,9 @@ impl RxChannelPlugin for TonesPlugin {
             fleetsync: Default::default(),
             twotone: twotone::TwoTone::new(RATE),
             tone_dc: Vec::new(),
+            selcal: selcal::Selcal::new(RATE),
+            selcal_dc: Vec::new(),
+            am_dc: 0.0,
         }))
     }
 }
@@ -120,6 +138,10 @@ struct Tones {
     fleetsync: fleetsync::FleetSync,
     twotone: twotone::TwoTone,
     tone_dc: Vec<f32>,
+    selcal: selcal::Selcal,
+    selcal_dc: Vec<f32>,
+    /// AM: the carrier level, taken off the envelope.
+    am_dc: f32,
 }
 
 fn mean_hz(v: &mut Vec<f32>) -> f32 {
@@ -133,11 +155,22 @@ impl RxChannel for Tones {
         self.iq.clear();
         self.dec.process(iq, &mut self.iq);
         self.fm_out.clear();
-        self.fm.process(&self.iq, &mut self.fm_out);
+        match self.settings.demod.as_str() {
+            "am" => self.fm_out.extend(self.iq.iter().map(|z| z.norm())),
+            "usb" => self.fm_out.extend(self.iq.iter().map(|z| z.re)),
+            _ => self.fm.process(&self.iq, &mut self.fm_out),
+        }
         self.audio.clear();
         self.rs.process(&self.fm_out, &mut self.audio);
-        for &x in &self.audio {
-            self.dc += (x - self.dc) / (0.05 * RATE) as f32;
+        if self.settings.demod == "am" {
+            for x in &mut self.audio {
+                self.am_dc += (*x - self.am_dc) / (0.05 * RATE) as f32;
+                *x -= self.am_dc;
+            }
+        } else if self.settings.demod == "fm" {
+            for &x in &self.audio {
+                self.dc += (x - self.dc) / (0.05 * RATE) as f32;
+            }
         }
         let mut event = |kind: &str, payload: Value| {
             out.events.push(PluginEvent { source: 0, kind: kind.into(), payload });
@@ -188,6 +221,16 @@ impl RxChannel for Tones {
                 self.tone_dc.clear();
             }
         }
+        if self.settings.selcal_aero {
+            let mut codes = Vec::new();
+            self.selcal.process(&self.audio, &mut codes);
+            for code in codes {
+                event("selcall", json!({ "standard": "SELCAL", "code": code, "freq_hz": mean_hz(&mut self.selcal_dc) }));
+            }
+            if self.selcal.busy() {
+                self.selcal_dc.push(self.dc);
+            }
+        }
     }
 
     fn settings(&self) -> Value {
@@ -196,6 +239,7 @@ impl RxChannel for Tones {
 
     fn set_settings(&mut self, settings: Value) -> Result<()> {
         let s: Settings = serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))?;
+        check_demod(&s)?;
         if s.selcall != self.settings.selcall {
             self.selcall = selcall_detector(&s)?;
         }
@@ -225,6 +269,13 @@ pub mod synth {
     pub fn dtmf(keys: &str, rate: f64) -> Vec<f32> {
         let parts = keys.chars().filter_map(sdr_dsp::dtmf::tones).flat_map(|(lo, hi)| [(lo, hi, 0.08), (0.0, 0.0, 0.08)]);
         tones(parts, rate)
+    }
+
+    /// An aviation SELCAL call ("AB-CD"): two tone pairs of 1 s, 0.2 s apart; `None` for an
+    /// invalid code.
+    pub fn selcal(code: &str, rate: f64) -> Option<Vec<f32>> {
+        let [(a, b), (c, d)] = crate::selcal::tones(code)?;
+        Some(tones([(a, b, 1.0), (0.0, 0.0, 0.2), (c, d, 1.0)].into_iter(), rate))
     }
 
     /// A selective call; `None` for an unknown standard or a code that is not all digits.
@@ -346,6 +397,51 @@ mod tests {
         assert_eq!(ev[0].1["text"], "A 1063.2 Hz (group 3, tone 9), B 1153.4 Hz (group 6, tone 1)", "{ev:?}");
         assert!((ev[0].1["freq_hz"].as_f64().unwrap() - 400.0).abs() < 100.0, "{ev:?}");
         assert!(decode(&iq, json!({ "twotone": false })).is_empty());
+    }
+
+    /// `audio` as AM (on a carrier 300 Hz off) or as USB (each tone as one positive frequency),
+    /// at 48 kS/s with a second of noise around.
+    fn hf(audio: &[f32], tones: &[(f64, f64, f64)], am: bool) -> Vec<Complex32> {
+        let rate = 48_000.0;
+        let mut x = 0x1357_2468u32;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x as f32 / u32::MAX as f32 - 0.5) * 0.3
+        };
+        let mut sig: Vec<Complex32> = vec![Complex32::default(); 48_000];
+        if am {
+            sig.extend(audio.iter().enumerate().map(|(i, a)| Complex32::from_polar(1.0 + 0.5 * a, TAU * 300.0 * i as f32 / rate as f32)));
+        } else {
+            for &(a, b, secs) in tones {
+                let t0 = sig.len();
+                sig.extend((0..(secs * rate) as usize).map(|i| {
+                    let t = (t0 + i) as f64 / rate;
+                    let c = |f: f64| Complex32::from_polar(if f > 0.0 { 0.5 } else { 0.0 }, (std::f64::consts::TAU * f * t) as f32);
+                    c(a) + c(b)
+                }));
+            }
+        }
+        sig.extend(vec![Complex32::default(); 48_000]);
+        sig.into_iter().map(|z| z + Complex32::new(rnd(), rnd())).collect()
+    }
+
+    #[test]
+    fn selcal_over_usb_and_am() {
+        let parts = [(716.1, 977.2, 1.0), (0.0, 0.0, 0.2), (312.6, 1479.1, 1.0)];
+        let audio = synth::selcal("JM-AS", 48_000.0).unwrap();
+        for (am, demod) in [(false, "usb"), (true, "am")] {
+            let ev = decode(&hf(&audio, &parts, am), json!({ "demod": demod }));
+            assert_eq!(ev.len(), 1, "{demod}: {ev:?}");
+            assert_eq!((ev[0].0.as_str(), ev[0].1["standard"].as_str(), ev[0].1["code"].as_str()), ("selcall", Some("SELCAL"), Some("JM-AS")), "{ev:?}");
+        }
+        // One pair alone, or the pairs 1 s apart, is no call; nor is anything with SELCAL off.
+        assert!(decode(&hf(&audio, &parts[..1], false), json!({ "demod": "usb" })).is_empty());
+        let far = [parts[0], (0.0, 0.0, 1.0), parts[2]];
+        assert!(decode(&hf(&audio, &far, false), json!({ "demod": "usb" })).is_empty());
+        assert!(decode(&hf(&audio, &parts, false), json!({ "demod": "usb", "selcal_aero": false })).is_empty());
+        assert!(TonesPlugin.create(json!({ "demod": "lsb" }), 48_000.0).is_err());
     }
 
     #[test]

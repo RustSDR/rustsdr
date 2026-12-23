@@ -70,8 +70,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ## 2. Decoders
 
 - [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first: every decoder still unchecked on a real recording gets one from the survey's list.
-- [ ] Missing decoders from the survey: COSPAS-SARSAT second-generation beacons (DSSS OQPSK; dec406 and SarsatSDR have test frames and recordings).
-- [ ] RDS TMC: quantifiers ("queue of 4 km"), supplementary information and start/stop times in multi-group messages (`crates/sdr-dsp/src/rds/tmc.rs` skips those fields); check against a recording.
+- [ ] RDS TMC: check quantifiers, supplementary information, length of route and start/stop times against a recording; supplementary codes outside the short own-wording list show as numbers.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
 - [ ] DRM: xHE-AAC/USAC services are detected, not played. libxaac (Apache-2.0) decodes USAC; it needs the SDC type 9 configuration turned into an AudioSpecificConfig and the xHE-AAC super frame parsed (ES 201 980 §5.3.2). The FM Gold recording in docs/specs/drm.md §8 can test it.
 - [ ] DAB slideshow in its own packet-mode sub-channel; future trigger times.
@@ -83,7 +82,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] 868 MHz home automation, still missing: Homematic IP frame type (no published sync word, whitening or header layout); Lutron Clear Connect type A at 433.6 MHz (public notes give 62.5 kbaud, 8N1 bytes, sync FF FA DE and a CRC-16 with polynomial 0xCA0F, but no licensed or documented field offsets, CRC start value and coverage, deviation or example frames); WeatherFlow Tempest sensor-to-hub link (only the channel plan 902–912 MHz is public: modulation, data rate, sync, framing and check are unknown); real recordings for MAX!, Homematic, KNX RF and PCA 301.
 - [ ] Cell scan follow-ups: 5G NR PBCH/MIB (DMRS, polar decoding, TS 38.212 §7.1); UMTS and NR as live channels like `cellscan_lte` (today only the one-look band scan); the scan for LTE cells too weak for a MIB.
 - [ ] Radiosondes: RS92 position (GPS pseudorange solver); radiosonde charts (SDRangel).
-- [ ] QPSK31/63 and PSKR (fldigi), FreeDV (SDRangel), UAT (SDRangel, OpenWebRX+), HFDL on several frequencies at once (dumphfdl), aviation SELCAL, Angel61 voice, end-of-train, GSC paging (SDRangel), radio clocks DCF77/MSF/TDF/WWVB (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
+- [ ] Check QPSK31/63, aviation SELCAL and the radio clocks (DCF77, MSF, TDF, WWVB) on real recordings.
+- [ ] PSKR (fldigi), FreeDV (SDRangel), UAT (SDRangel, OpenWebRX+), HFDL on several frequencies at once (dumphfdl), Angel61 voice, end-of-train, GSC paging (SDRangel), Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
 - [ ] Cubesats: telemetry values per satellite (SatNOGS Kaitai layouts, downloaded on request only); BPSK, AO-40 FEC, CCSDS and the other gr-satellites families; AX100 Reed-Solomon mode, AX100 with the convolutional code, GOMspace U482C (4800 Bd AFSK); Doppler from the satellite tracker inside the decoder.
 - [ ] APRS: telemetry scaling on LoRa APRS too; optional APRS-IS upload as an iGate, off by default.
 - [ ] Constellations for M17 and the other digital decoders (SDR++); Meteor LRPT soft-symbol output (SDR++).

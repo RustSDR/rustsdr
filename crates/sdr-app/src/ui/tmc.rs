@@ -167,7 +167,10 @@ impl App {
                 0 => {}
                 e => what.push(format!("and {} more along the road ({})", e.abs(), if e < 0 { "negative direction" } else { "positive direction" })),
             }
+            what.extend(m["length"].as_str().map(str::to_string));
             what.extend(m["duration"].as_str().map(str::to_string));
+            what.extend(m["starts"].as_str().map(|t| format!("from {t}")));
+            what.extend(m["until"].as_str().map(|t| format!("until {t}")));
             what.extend(m["speed_limit_kmh"].as_u64().map(|s| format!("speed limit {s} km/h")));
             if m["diversion"].as_bool() == Some(true) {
                 what.push("diversion advised".into());

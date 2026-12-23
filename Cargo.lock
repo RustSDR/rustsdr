@@ -5136,6 +5136,7 @@ dependencies = [
  "sdr-ch-sstv",
  "sdr-ch-stdc",
  "sdr-ch-tetra",
+ "sdr-ch-timesig",
  "sdr-ch-tones",
  "sdr-ch-vor",
  "sdr-ch-wspr",
@@ -5607,6 +5608,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-ch-timesig"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "sdr-core",
+ "sdr-dsp",
+ "sdr-plugin-api",
+ "serde_json",
+]
+
+[[package]]
 name = "sdr-ch-tones"
 version = "0.1.0"
 dependencies = [
@@ -5712,6 +5724,7 @@ dependencies = [
  "sdr-ch-sstv",
  "sdr-ch-stdc",
  "sdr-ch-tetra",
+ "sdr-ch-timesig",
  "sdr-ch-tones",
  "sdr-ch-vor",
  "sdr-ch-wspr",
@@ -6034,6 +6047,7 @@ dependencies = [
  "sdr-ch-sstv",
  "sdr-ch-stdc",
  "sdr-ch-tetra",
+ "sdr-ch-timesig",
  "sdr-ch-tones",
  "sdr-ch-vor",
  "sdr-ch-wspr",

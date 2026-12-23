@@ -1,6 +1,7 @@
-//! PSK31, PSK63 and PSK125 (BPSK with varicode), receive only. Every PSK signal within ±3 kHz of
-//! the channel is decoded at once, each on its own line: emits `psk` {ch, freq_hz, mode, text,
-//! quality} with each new piece of text of channel `ch`.
+//! PSK31, PSK63 and PSK125 (BPSK with varicode) and QPSK31 and QPSK63, receive only. Every PSK
+//! signal within ±3 kHz of the channel is decoded at once, each on its own line: emits `psk` {ch,
+//! freq_hz, mode ("BPSK31", "QPSK63", ...), text, quality} with each new piece of text of channel
+//! `ch`.
 //!
 //! Finding the carriers: squaring BPSK removes the ±1 modulation, so the spectrum of x² has a line
 //! at twice each carrier. Per carrier, one demodulator for each speed runs. A phase reversal makes
@@ -9,8 +10,15 @@
 //! reversal is 0, none is 1. Characters are varicode, separated by "00". The phase error left
 //! after each decision tunes the carrier (AFC) and, averaged, is the quality that squelches noise.
 //!
+//! QPSK sends each varicode bit through a rate 1/2, K=5 convolutional code; the two code bits pick
+//! one of four phase steps (0, 90, 180, 270 degrees). A Viterbi decoder with soft metrics from the
+//! phase step turns them back into bits. A carrier is QPSK while many of its steps are near 90 or
+//! 270 degrees, which BPSK never sends; both send the same reversals before the text and the same
+//! steady carrier after it, so the carrier is found the same way.
+//!
 //! The varicode table is ported from fldigi `src/psk/pskvaricode.cxx` (GPL-3.0-or-later,
-//! © Dave Freese W1HKJ); the AFC step and the "00" character split follow fldigi `src/psk/psk.cxx`.
+//! © Dave Freese W1HKJ); the AFC step, the "00" character split, the QPSK code polynomials and the
+//! mapping of code bits to phase steps follow fldigi `src/psk/psk.cxx` and `src/filters/viterbi.cxx`.
 
 use num_complex::{Complex32, Complex64};
 use sdr_core::{PluginEvent, Result};
@@ -21,6 +29,15 @@ use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
 pub const BAUDS: [f64; 3] = [31.25, 62.5, 125.0];
+/// The speeds (indices into [`BAUDS`]) also sent as QPSK.
+const QPSK_BAUDS: usize = 2;
+/// QPSK convolutional code: constraint length 5, the two generator polynomials (fldigi).
+const POLY: [u32; 2] = [0x17, 0x19];
+/// Bits the Viterbi decoder waits before it decides one (about six constraint lengths).
+const DELAY: u32 = 32;
+/// A symbol sum's share of each neighbour: a one-symbol sum over raised-cosine steps that last a
+/// whole symbol gets (1/4 - 1/2π) of each neighbour against (1/2 + 1/π) of its own.
+const ISI: f64 = 0.111;
 /// Carriers are searched within ± this many Hz of the channel centre.
 const RANGE: f64 = 3_000.0;
 /// x² of ±3 kHz spans ±6 kHz: 12 kHz keeps it from folding over.
@@ -74,9 +91,66 @@ impl RxChannelPlugin for PskPlugin {
     }
 }
 
+/// Viterbi decoder for the QPSK code: 16 states, survivor paths as bit histories.
+struct Viterbi {
+    metric: [f64; 16],
+    paths: [u64; 16],
+    /// Whether each symbol was clean, delayed with the bits.
+    clean: u64,
+    n: u32,
+}
+
+/// The two code bits (as the phase step number 0..3) for the last five input bits, newest lowest.
+fn code(reg: u32) -> usize {
+    ((POLY[0] & reg).count_ones() & 1 | ((POLY[1] & reg).count_ones() & 1) << 1) as usize
+}
+
+impl Viterbi {
+    fn new() -> Self {
+        Self {
+            metric: [0.0; 16],
+            paths: [0; 16],
+            clean: 0,
+            n: 0,
+        }
+    }
+
+    /// One symbol's metric per step number; the bit decided [`DELAY`] bits ago and whether its
+    /// symbol was clean.
+    fn push(&mut self, m: [f64; 4], clean: bool) -> Option<(bool, bool)> {
+        let (mut metric, mut paths) = ([f64::NEG_INFINITY; 16], [0u64; 16]);
+        for s in 0..16u32 {
+            for b in 0..2 {
+                let reg = s << 1 | b;
+                let v = self.metric[s as usize] + m[code(reg)];
+                let next = (reg & 15) as usize;
+                if v > metric[next] {
+                    metric[next] = v;
+                    paths[next] = self.paths[s as usize] << 1 | b as u64;
+                }
+            }
+        }
+        let best = (0..16)
+            .max_by(|&a, &b| metric[a].total_cmp(&metric[b]))
+            .unwrap_or(0);
+        let top = metric[best];
+        self.metric = metric.map(|v| v - top);
+        self.paths = paths;
+        self.clean = self.clean << 1 | clean as u64;
+        self.n += 1;
+        (self.n > DELAY).then(|| (paths[best] >> DELAY & 1 == 1, self.clean >> DELAY & 1 == 1))
+    }
+}
+
 /// One speed's demodulator on one carrier.
 struct Demod {
     baud: f64,
+    /// QPSK: the Viterbi decoder; None for BPSK.
+    vit: Option<Viterbi>,
+    /// Share of recent phase steps near 90 or 270 degrees.
+    quad: f32,
+    /// QPSK: the last two symbol sums, for the neighbour correction.
+    pend: [Complex64; 2],
     rate: f64,
     freq: f64,
     /// The carrier as measured from the spectrum: the AFC stays within an eighth of the symbol
@@ -104,10 +178,13 @@ struct Demod {
 }
 
 impl Demod {
-    fn new(baud: f64, rate: f64, freq: f64) -> Self {
+    fn new(baud: f64, rate: f64, freq: f64, qpsk: bool) -> Self {
         let len = (rate / baud).round() as usize;
         Self {
             baud,
+            vit: qpsk.then(Viterbi::new),
+            quad: 0.0,
+            pend: [Complex64::default(); 2],
             rate,
             freq,
             centre: freq,
@@ -144,7 +221,15 @@ impl Demod {
         let peak = -self.env.arg() / TAU;
         let d = (self.clk - peak).rem_euclid(1.0);
         if d < self.last {
-            self.symbol(self.sum);
+            if self.vit.is_some() {
+                // Each sum holds a ninth of either neighbour (the pulse spans two symbols), which
+                // turns quarter steps by up to 25 degrees: take it off, one symbol late.
+                let z = self.pend[1] - (self.pend[0] + self.sum) * ISI;
+                self.pend = [self.pend[1], self.sum];
+                self.symbol(z);
+            } else {
+                self.symbol(self.sum);
+            }
         }
         self.last = d;
     }
@@ -152,19 +237,40 @@ impl Demod {
     fn symbol(&mut self, z: Complex64) {
         let d = z * self.prev.conj();
         self.prev = z;
-        let dd = d * d;
-        let err = dd.arg() / 2.0;
+        // BPSK steps are 0 or 180 degrees, QPSK steps multiples of 90: the step to the power of
+        // 2 or 4 is then 1, and its angle is the phase error.
+        let m = if self.vit.is_some() { 4 } else { 2 };
+        let dd = d.powi(m);
+        let err = dd.arg() / m as f64;
         self.q += ((dd.re / dd.norm().max(1e-30)) as f32 - self.q) * 0.1;
+        let quad = d.im.abs() > d.re.abs();
+        self.quad += (quad as u8 as f32 - self.quad) * 0.05;
         self.n += 1;
         let p = z.norm_sqr();
-        self.clean &= self.q >= SQUELCH && p > 0.2 * self.amp;
+        let clean = self.q >= SQUELCH && p > 0.2 * self.amp && (self.vit.is_some() || !quad);
+        let amp = self.amp.max(1e-30);
         self.amp += (p - self.amp) * 0.05;
         if self.n > 32 {
             // fldigi `phaseafc`: a share of the residual rotation per symbol, in Hz.
             let f = self.freq + err * self.baud / TAU / 8.0;
             self.freq = f.clamp(self.centre - self.baud / 8.0, self.centre + self.baud / 8.0);
         }
-        self.sr = (self.sr << 1 | (d.re > 0.0) as u32) & 0xffff;
+        match &mut self.vit {
+            None => self.bit(d.re > 0.0, clean),
+            // Step number k turns the phase by 180 - 90 k degrees (fldigi's mapping).
+            Some(v) => {
+                let s = d / amp;
+                if let Some((b, clean)) = v.push([-s.re, s.im, s.re, -s.im], clean) {
+                    self.bit(b, clean);
+                }
+            }
+        }
+    }
+
+    /// One varicode bit: characters end at "00".
+    fn bit(&mut self, b: bool, clean: bool) {
+        self.clean &= clean;
+        self.sr = (self.sr << 1 | b as u32) & 0xffff;
         if self.sr & 3 == 0 {
             let code = self.sr >> 2;
             if code != 0
@@ -185,11 +291,14 @@ impl Demod {
     }
 }
 
-/// One carrier: a demodulator per speed and the speed in use.
+/// One carrier: a demodulator per speed (BPSK for each of [`BAUDS`], then QPSK for the first
+/// [`QPSK_BAUDS`]) and the speed in use.
 struct Chan {
     id: u32,
     demods: Vec<Demod>,
+    /// Index into [`BAUDS`] of the speed in use, and whether it is QPSK (None: not known yet).
     active: Option<usize>,
+    qpsk: Option<bool>,
     /// The envelope of the fastest speed's filter, which passes every speed, has a line at the
     /// symbol rate in use (where its dips repeat) and none at the others: per speed, its phase
     /// step, phase and averaged line, and the mean envelope.
@@ -226,13 +335,34 @@ impl Chan {
         }
         // The slower speeds settle in about a second; before that the faster ones look good too.
         let dips = |i: usize| self.lines[i].norm() / self.mean.max(1e-30);
+        let good = |i: usize| {
+            self.demods[i].good() || (i < QPSK_BAUDS && self.demods[BAUDS.len() + i].good())
+        };
         if self.age > 1.5
-            && let Some(i) = (0..self.demods.len())
-                .filter(|&i| self.demods[i].good() && dips(i) > DIPS)
+            && let Some(i) = (0..BAUDS.len())
+                .filter(|&i| good(i) && dips(i) > DIPS)
                 .max_by(|&a, &b| dips(a).total_cmp(&dips(b)))
             && self.active.is_none_or(|a| dips(i) > 1.5 * dips(a))
         {
             self.active = Some(i);
+        }
+        // A carrier is BPSK once BPSK reads clean text with few quarter steps, and QPSK once many
+        // steps are quarter turns and only QPSK reads them well. It stays what it was found to be
+        // (once a signal ends, noise and neighbours can look like either).
+        if let Some(a) = self
+            .active
+            .filter(|&a| a < QPSK_BAUDS && self.qpsk.is_none())
+        {
+            let b = &self.demods[a];
+            if b.quad < 0.1 && !b.text.is_empty() {
+                self.qpsk = Some(false);
+            } else if b.quad > 0.25 && self.demods[BAUDS.len() + a].q > 0.7 && !b.good() {
+                self.qpsk = Some(true);
+            } else if b.good() {
+                // The reversals before the text: what QPSK read so far is start-up noise, and its
+                // text comes only a Viterbi delay after BPSK has stopped reading well.
+                self.demods[BAUDS.len() + a].text.clear();
+            }
         }
     }
 
@@ -245,13 +375,23 @@ impl Chan {
             }
         }
         let a = self.active?;
+        // The other modulation at this speed reads the same signal as garbage.
+        let (a, other) = match (a < QPSK_BAUDS, self.qpsk) {
+            (true, Some(true)) => (BAUDS.len() + a, Some(a)),
+            (true, Some(false)) => (a, Some(BAUDS.len() + a)),
+            (true, None) => return None,
+            _ => (a, None),
+        };
+        if let Some(o) = other {
+            self.demods[o].text.clear();
+        }
         let text = std::mem::take(&mut self.demods[a].text);
         let d = &self.demods[a];
         (!text.is_empty()).then(|| {
             json!({
                 "ch": self.id,
                 "freq_hz": (d.freq * 10.0).round() / 10.0,
-                "mode": format!("BPSK{}", d.baud.round()),
+                "mode": format!("{}PSK{}", if d.vit.is_some() { "Q" } else { "B" }, d.baud.round()),
                 "text": text,
                 "quality": (d.q.clamp(0.0, 1.0) * 100.0).round(),
             })
@@ -399,8 +539,9 @@ impl RxChannel for Psk {
                     continue;
                 }
                 seen.push(f);
-                // A known carrier: put its demodulators back on the measured frequency, which
-                // the AFC can lose while the timing settles.
+                // A known carrier: put its demodulators that are not locked back on the measured
+                // frequency, which the AFC can lose while the timing settles. (QPSK text leaves no
+                // clean line in x², so a locked demodulator keeps its own.)
                 if let Some(c) = self
                     .chans
                     .iter_mut()
@@ -408,6 +549,7 @@ impl RxChannel for Psk {
                 {
                     c.demods
                         .iter_mut()
+                        .filter(|d| !d.good())
                         .for_each(|d| (d.freq, d.centre) = (f, f));
                     continue;
                 }
@@ -420,8 +562,17 @@ impl RxChannel for Psk {
                 }
                 let mut c = Chan {
                     id: self.next_id,
-                    demods: BAUDS.iter().map(|&b| Demod::new(b, self.rate, f)).collect(),
+                    demods: BAUDS
+                        .iter()
+                        .map(|&b| Demod::new(b, self.rate, f, false))
+                        .chain(
+                            BAUDS[..QPSK_BAUDS]
+                                .iter()
+                                .map(|&b| Demod::new(b, self.rate, f, true)),
+                        )
+                        .collect(),
                     active: None,
+                    qpsk: None,
                     step: BAUDS.iter().map(|b| TAU * b / self.rate).collect(),
                     phase: vec![0.0; BAUDS.len()],
                     lines: vec![Complex64::default(); BAUDS.len()],
@@ -472,9 +623,10 @@ impl RxChannel for Psk {
     }
 }
 
-/// Test signals: varicode bits and the BPSK amplitude a PSK31 transmitter sends.
+/// Test signals: varicode bits and the BPSK amplitude or QPSK baseband a PSK31 transmitter sends.
 pub mod synth {
-    use super::VARICODE;
+    use super::{VARICODE, code};
+    use num_complex::Complex32;
 
     /// About a second of reversals (the idle a transmitter starts with), the text, then steady
     /// carrier for as long.
@@ -489,6 +641,35 @@ pub mod synth {
         }
         b.extend(vec![true; idle]);
         b
+    }
+
+    /// QPSK baseband at `rate`: the bits through the convolutional code, each pair of code bits a
+    /// phase step, each step a raised-cosine blend from the last symbol to the next.
+    pub fn qpsk(text: &str, baud: f64, rate: f64) -> Vec<Complex32> {
+        let mut reg = 0u32;
+        let mut ph = Complex32::new(1.0, 0.0);
+        let len = rate / baud;
+        let mut out = Vec::new();
+        for b in bits(text, baud) {
+            reg = (reg << 1 | b as u32) & 31;
+            let step = [
+                Complex32::new(-1.0, 0.0),
+                Complex32::new(0.0, 1.0),
+                Complex32::new(1.0, 0.0),
+                Complex32::new(0.0, -1.0),
+            ];
+            let next = ph * step[code(reg)];
+            let (t0, t1) = (
+                (out.len() as f64),
+                ((out.len() as f64 / len).round() + 1.0) * len,
+            );
+            out.extend((t0 as usize..t1 as usize).map(|n| {
+                let w = 0.5 + 0.5 * (std::f64::consts::PI * (n as f64 - t0) / (t1 - t0)).cos();
+                ph * w as f32 + next * (1.0 - w) as f32
+            }));
+            ph = next;
+        }
+        out
     }
 
     /// The real baseband amplitude (±1, cosine-shaped through each reversal) at `rate`.
@@ -523,6 +704,28 @@ mod tests {
     /// `(audio Hz, baud, text)` signals at `rate` with Gaussian-ish noise of std ≈ 0.577 × `noise`
     /// per component (each signal amplitude 1), run through the plugin in 10 ms chunks.
     fn decode(signals: &[(f64, f64, &str)], noise: f32, rate: f64, pad_s: f64) -> Vec<Value> {
+        let tracks: Vec<(f64, Vec<Complex32>)> = signals
+            .iter()
+            .map(|s| {
+                (
+                    s.0,
+                    synth::bpsk(s.2, s.1, rate)
+                        .into_iter()
+                        .map(|a| Complex32::new(a, 0.0))
+                        .collect(),
+                )
+            })
+            .collect();
+        decode_iq(&tracks, noise, rate, pad_s)
+    }
+
+    /// Like [`decode`], for baseband tracks at their audio frequencies.
+    fn decode_iq(
+        tracks: &[(f64, Vec<Complex32>)],
+        noise: f32,
+        rate: f64,
+        pad_s: f64,
+    ) -> Vec<Value> {
         let mut x = 0x1234_5678u32;
         let mut rnd = move || {
             x ^= x << 13;
@@ -531,16 +734,12 @@ mod tests {
             x as f32 / u32::MAX as f32 - 0.5
         };
         let pad = (pad_s * rate) as usize;
-        let tracks: Vec<Vec<f32>> = signals
-            .iter()
-            .map(|s| synth::bpsk(s.2, s.1, rate))
-            .collect();
-        let len = tracks.iter().map(Vec::len).max().unwrap_or(0) + 2 * pad;
+        let len = tracks.iter().map(|t| t.1.len()).max().unwrap_or(0) + 2 * pad;
         let iq: Vec<Complex32> = (0..len)
             .map(|n| {
                 let mut g = || (0..4).map(|_| rnd()).sum::<f32>() * noise;
                 let mut s = Complex32::new(g(), g());
-                for (t, (f, ..)) in tracks.iter().zip(signals) {
+                for (f, t) in tracks {
                     if let Some(a) = n.checked_sub(pad).and_then(|i| t.get(i)) {
                         s += *a
                             * Complex32::from_polar(1.0, (TAU * f * n as f64 / rate + 1.0) as f32);
@@ -612,6 +811,55 @@ mod tests {
             assert_eq!(got.2, want.2, "{got:?}");
             assert!((got.1 - want.0).abs() < 1.0);
         }
+    }
+
+    #[test]
+    fn qpsk_beside_bpsk_with_noise() {
+        // QPSK31 and QPSK63 next to a BPSK31 signal: each read in its own mode.
+        let rate = 48_000.0;
+        let q = |f: f64, baud: f64, text: &str| (f, synth::qpsk(text, baud, rate));
+        let b = (
+            1_900.0,
+            synth::bpsk(TEXT, 31.25, rate)
+                .into_iter()
+                .map(|a| Complex32::new(a, 0.0))
+                .collect(),
+        );
+        let tracks = [q(900.0, 31.25, TEXT), q(-1_234.5, 62.5, TEXT), b];
+        let mut l = lines(&decode_iq(&tracks, 0.6, rate, 0.7));
+        l.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let got: Vec<(&str, &str)> = l.iter().map(|l| (l.0.as_str(), l.2.as_str())).collect();
+        assert_eq!(
+            got,
+            [("QPSK63", TEXT), ("QPSK31", TEXT), ("BPSK31", TEXT)],
+            "{l:?}"
+        );
+        // The code corrects: a few steps turned a quarter turn too far still read right.
+        let mut t = synth::qpsk(TEXT, 31.25, rate);
+        let sym = (rate / 31.25) as usize;
+        for k in [60, 90, 130] {
+            t[k * sym..].iter_mut().for_each(|z| *z *= Complex32::i());
+        }
+        let l = lines(&decode_iq(&[(700.0, t)], 0.3, rate, 0.7));
+        assert_eq!(
+            (l.len(), l[0].0.as_str(), l[0].2.as_str()),
+            (1, "QPSK31", TEXT),
+            "{l:?}"
+        );
+    }
+
+    #[test]
+    fn viterbi_round_trip() {
+        let bits: Vec<bool> = (0..200u32).map(|i| (i * 7 + i / 3) % 5 < 2).collect();
+        let (mut reg, mut v, mut got) = (0u32, Viterbi::new(), Vec::new());
+        for (i, &b) in bits.iter().chain(&[false; 40]).enumerate() {
+            reg = (reg << 1 | b as u32) & 31;
+            let mut m = [0.0; 4];
+            // Every 9th symbol is wrong outright.
+            m[if i % 9 == 4 { code(reg) ^ 3 } else { code(reg) }] = 1.0;
+            got.extend(v.push(m, true).map(|r| r.0));
+        }
+        assert_eq!(&got[..200], &bits[..]);
     }
 
     #[test]

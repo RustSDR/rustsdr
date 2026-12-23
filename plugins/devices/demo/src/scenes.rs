@@ -299,6 +299,8 @@ pub fn all() -> Vec<Emitter> {
         rtty(),
         psk(14.071e6, 31.25, "CQ CQ de OZ1RST OZ1RST pse k\n"),
         psk(14.0716e6, 62.5, "OZ7PSK de DL2ABC: tnx for the QSO, 73\n"),
+        time_signal(),
+        selcal_call(),
         p25_conventional(),
         ysf_repeater(),
         dstar_repeater(),
@@ -424,12 +426,15 @@ fn stereo_mpx() -> Vec<f32> {
         }
         let s = (k % 8) as usize;
         let w = |o: usize| u16::from_be_bytes([rt[s * 4 + o], rt[s * 4 + o + 1]]);
-        // Each RadioText segment goes twice; the first copies of the last two make room for
-        // the TMC announcement (3A: 8A carries ALERT-C, table 1) and a message: stationary traffic
-        // for at least 1 hour at place 12345 and 2 more.
+        // Each RadioText segment goes twice; one copy of four makes room for the TMC
+        // announcement (3A: 8A carries ALERT-C, table 1) and two messages: stationary traffic for
+        // at least 1 hour at place 12345 and 2 more, and in two groups queuing traffic at up to
+        // 20 km/h at place 23456 and 1 more (quantifier 4), drive carefully (supplementary 12).
         groups.push(match k {
             6 => [pi, (3 << 12) | b0 | 0x10, 1 << 6, 0xCD46],
             7 => [pi, (8 << 12) | b0 | 0x08 | 3, (2 << 11) | 101, 12345],
+            10 => [pi, (8 << 12) | b0 | 1, 0x8000 | (1 << 11) | 108, 23456],
+            11 => [pi, (8 << 12) | b0 | 1, 0x4000 | 0x423, 0x0600],
             _ => [pi, (2 << 12) | b0 | s as u16, w(0), w(2)],
         });
     }
@@ -1132,6 +1137,34 @@ fn psk(hz: f64, baud: f64, text: &'static str) -> Emitter {
         let rate = 2_000.0;
         let t = Track::am(rate, sdr_ch_psk::synth::bpsk(text, baud, rate));
         (t.duration() + 3.0, vec![(0.0, t)])
+    })
+}
+
+/// Shanwick calling an aircraft by SELCAL on 8.891 MHz (USB): code JM-AS every 20 s. Each tone
+/// pair as one carrier halfway between the tones, its amplitude beating at their difference.
+fn selcal_call() -> Emitter {
+    emitter(8.891e6, 1_600.0, 0.02, || {
+        let rate = 8_000.0;
+        let [p, q] = sdr_ch_tones::selcal::tones("JM-AS").expect("a valid SELCAL code");
+        let (mut freq, mut amp) = (Vec::new(), Vec::new());
+        for (secs, (a, b)) in [(1.0, p), (0.2, (0.0, 0.0)), (1.0, q)] {
+            let n = (secs * rate) as usize;
+            freq.extend(vec![((a + b) / 2.0) as f32; n]);
+            amp.extend((0..n).map(|i| if a > 0.0 { (PI * (b - a) * i as f64 / rate).cos() as f32 } else { 0.0 }));
+        }
+        (20.0, vec![(3.0, Track { rate, freq, amp })])
+    })
+}
+
+/// The TDF time signal on 162 kHz (phase-modulated, central European time): two minutes, 12:00
+/// and 12:01 on a fixed demo day, looped.
+fn time_signal() -> Emitter {
+    use sdr_ch_timesig::{code, synth};
+    emitter(162e3, 20.0, 0.05, || {
+        let rate = 1_000.0;
+        let first = code::days_from_civil(2030, 6, 21) * 1440 + 12 * 60;
+        let (_, freq) = synth::modulation(code::Station::Tdf, first, 2, true, rate);
+        looped(Track::fm(rate, freq))
     })
 }
 
@@ -2074,7 +2107,7 @@ pub struct IqEmitter {
 }
 
 pub fn iq_all() -> Vec<IqEmitter> {
-    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel()]
+    vec![dab_ensemble(), drm_station(), gnss_l1(), stdc_egc(), aero_p_channel(), sgb_beacon(), qpsk31()]
 }
 
 /// A DRM (Digital Radio Mondiale) HF broadcast on 3965 kHz (a real DRM30 frequency), robustness
@@ -2140,6 +2173,46 @@ fn stdc_egc() -> IqEmitter {
         half_bw: 4_000.0,
         level: 0.06,
         build: || (48_000.0, sdr_ch_stdc::synth::demo_frame_iq(48_000.0, 1)),
+        built: None,
+        phase: 0,
+    }
+}
+
+/// QPSK31 on 20 m, 2.2 kHz above the 14.070 MHz dial, beside the BPSK signals.
+fn qpsk31() -> IqEmitter {
+    IqEmitter {
+        hz: 14.0722e6,
+        half_bw: 50.0,
+        level: 0.01,
+        build: || {
+            let rate = 2_000.0;
+            let mut iq = sdr_ch_psk::synth::qpsk("QPSK31 test de OZ9QPK OZ9QPK k\n", 31.25, rate);
+            iq.extend(vec![Complex32::default(); (3.0 * rate) as usize]);
+            (rate, iq)
+        },
+        built: None,
+        phase: 0,
+    }
+}
+
+/// A second-generation 406 MHz beacon (spread spectrum on 406.050 MHz) self-testing every 10 s:
+/// a Danish EPIRB with its position.
+fn sgb_beacon() -> IqEmitter {
+    IqEmitter {
+        hz: 406.05e6,
+        half_bw: 40e3,
+        level: 0.05,
+        build: || {
+            use sdr_ch_sarsat::sgb;
+            let rate = 4.0 * sgb::CHIP_RATE;
+            let bits = sgb::synth::message(219, 230, 573, 1, 55.7, 12.6);
+            let mut iq = vec![Complex32::default(); (10.0 * rate) as usize];
+            let at = (5.0 * rate) as usize;
+            for (k, z) in sgb::synth::burst(&bits, true, rate).into_iter().enumerate() {
+                iq[at + k] = z;
+            }
+            (rate, iq)
+        },
         built: None,
         phase: 0,
     }

@@ -1144,7 +1144,7 @@
   "id": "psk",
   "name": "PSK31 / PSK63 / PSK125",
   "group": "Amateur",
-  "about": "Keyboard chat: BPSK at 31.25, 62.5 or 125 baud, about 60 Hz wide per signal, many in one 3 kHz channel.",
+  "about": "Keyboard chat: BPSK at 31.25, 62.5 or 125 baud (QPSK at 31.25 or 62.5), about 60 Hz wide per signal, many in one 3 kHz channel.",
   "ranges_hz": [[3580000, 3585000], [7040000, 7043000], [14070000, 14073000], [21070000, 21073000], [28120000, 28123000]],
   "width_hz": [30.0, 250.0],
   "modulation": "BPSK",
@@ -1180,12 +1180,34 @@
   "id": "sarsat",
   "name": "Distress beacons (COSPAS-SARSAT)",
   "group": "Safety",
-  "about": "406 MHz emergency beacons: 400 bit/s biphase BPSK bursts every 50 s.",
+  "about": "406 MHz emergency beacons: 400 bit/s biphase BPSK bursts every 50 s; second-generation beacons send 1 s spread-spectrum OQPSK bursts (38.4 kchip/s) around 406.050 MHz.",
   "ranges_hz": [[406000000, 406100000]],
   "width_hz": [2000.0, 6000.0],
   "modulation": "BPSK",
   "symbol_rate": [400],
   "listen": {"mode": "Nfm", "bandwidth_hz": 40000.0},
   "decode": [{"id": "sarsat"}]
+ },
+ {
+  "id": "time_signals",
+  "name": "Radio time signals (DCF77, MSF, TDF, WWVB)",
+  "group": "Broadcast",
+  "about": "Long-wave clocks: DCF77 77.5 kHz and MSF 60 kHz (carrier dips), WWVB 60 kHz (reduced carrier), TDF 162 kHz (phase modulation); one bit a second, one frame a minute.",
+  "ranges_hz": [[59900, 60100], [77400, 77600], [161900, 162100]],
+  "width_hz": [5.0, 100.0],
+  "modulation": "AM",
+  "listen": {"mode": "Am", "bandwidth_hz": 1000.0},
+  "decode": [{"id": "timesig"}]
+ },
+ {
+  "id": "aero_hf",
+  "name": "Aviation HF voice (SELCAL)",
+  "group": "Aviation",
+  "about": "Oceanic air traffic control on USB; ground stations call one aircraft with a SELCAL tone pair code.",
+  "ranges_hz": [[5450000, 5680000], [6525000, 6765000], [8815000, 9040000], [10005000, 10100000], [11275000, 11400000], [13260000, 13360000], [17900000, 17970000]],
+  "width_hz": [2000.0, 3000.0],
+  "modulation": "USB",
+  "listen": {"mode": "Usb", "bandwidth_hz": 3000.0},
+  "decode": [{"id": "tones", "mode": "Usb", "bandwidth_hz": 3000.0}]
  }
 ]

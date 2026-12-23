@@ -43,6 +43,7 @@ Every decoder's list shows when each message came, as your local clock time. "Sa
 - [Digital TV (DVB-T)](dvbt.md): finding TV multiplexes and their settings.
 - [Analog TV and FPV video](atv.md): drone FPV cameras and amateur TV.
 - [DRM](drm.md): digital shortwave broadcasting.
+- [Time signals (DCF77, MSF, TDF, WWVB)](timesig.md): the date and time that longwave stations send to radio-controlled clocks.
 
 ## Smart home, meters and mesh radio
 

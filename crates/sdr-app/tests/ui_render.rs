@@ -3119,6 +3119,10 @@ fn every_decoder_decodes_on_the_demo_radio() {
                     if id == "wxsat" {
                         h.state_mut().choose_band(id, "NOAA APT");
                     }
+                    // Its only time signal is TDF.
+                    if id == "timesig" {
+                        h.state_mut().choose_band(id, "TDF");
+                    }
                     // Without a receiver the first start adds one, as on the Decode tab.
                     h.state_mut().run_decoder(Some(id));
                     run_for(&mut h, 1000);

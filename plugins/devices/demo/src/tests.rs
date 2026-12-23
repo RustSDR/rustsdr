@@ -95,7 +95,7 @@ fn fm_stereo_and_rds() {
         "radio",
         serde_json::json!({ "mode": "Wfm", "bandwidth_hz": 200e3 }),
         rate,
-        &tuned(100.2e6, rate, 0.0, 4.0),
+        &tuned(100.2e6, rate, 0.0, 5.5),
     );
     assert!(
         of_kind(&ev, "rds")
@@ -108,6 +108,7 @@ fn fm_stereo_and_rds() {
     let tmc = of_kind(&ev, "rds").last().map(|r| r["tmc"].clone()).unwrap_or_default();
     assert_eq!(tmc[0]["text"], "Stationary traffic.", "{tmc}");
     assert_eq!((tmc[0]["location"].as_u64(), tmc[0]["extent"].as_i64()), (Some(12345), Some(2)));
+    assert_eq!(tmc[1]["text"], "Queuing traffic (up to 20 km/h). Drive carefully.", "{tmc}");
 }
 
 #[test]
@@ -433,6 +434,35 @@ fn psk_band() {
     };
     assert!(line("BPSK31").contains("CQ CQ de OZ1RST OZ1RST pse k"), "{ev:?}");
     assert!(line("BPSK63").contains("OZ7PSK de DL2ABC: tnx for the QSO, 73"), "{ev:?}");
+    assert!(line("QPSK31").contains("QPSK31 test de OZ9QPK OZ9QPK k"), "{ev:?}");
+}
+
+#[test]
+fn tdf_time_signal() {
+    let rate = 250e3;
+    let mut reg = Registry::default();
+    sdr_ch_timesig::register(&mut reg);
+    let mut ch = reg.rx_channel("timesig").unwrap().create(Value::Null, rate).unwrap();
+    let (mut d, mut out) = (DemoDevice::at(119.0), ChannelOutput::default());
+    d.set_sample_rate(rate).unwrap();
+    d.set_frequency(162e3).unwrap();
+    // The loop's first minute runs from 120 to 180 s; read in blocks so 62 s of IQ is never held at once.
+    let mut c = vec![Complex32::default(); (rate / 10.0) as usize];
+    for _ in 0..620 {
+        d.read(&mut c).unwrap();
+        ch.process(&c, &mut out);
+    }
+    let texts: Vec<_> = out.events.iter().filter(|e| e.kind == "timesig").map(|e| e.payload["text"].clone()).collect();
+    assert_eq!(texts, ["TDF   Fri 2030-06-21 12:00 CEST"], "{:?}", out.events);
+}
+
+#[test]
+fn selcal_on_hf() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_tones::register, "tones", serde_json::json!({ "demod": "usb" }), rate, &tuned(8.891e6, rate, 2.5, 3.2));
+    let calls = of_kind(&ev, "selcall");
+    assert_eq!(calls.len(), 1, "{ev:?}");
+    assert_eq!((calls[0]["standard"].as_str(), calls[0]["code"].as_str()), (Some("SELCAL"), Some("JM-AS")));
 }
 
 #[test]
@@ -535,6 +565,16 @@ fn distress_beacon_self_test() {
     assert!(!b.is_empty(), "no beacon decoded: {ev:?}");
     assert_eq!((b[0]["self_test"].as_bool(), b[0]["country"].as_u64()), (Some(true), Some(219)), "{b:?}");
     assert_eq!((b[0]["lat"].as_f64(), b[0]["lon"].as_f64()), (Some(55.68), Some(12.57)), "{b:?}");
+}
+
+#[test]
+fn second_generation_beacon_self_test() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_sarsat::register, "sarsat", Value::Null, rate, &tuned(406.031e6, rate, 4.0, 2.5));
+    let b = of_kind(&ev, "sarsat");
+    assert_eq!(b.len(), 1, "{ev:?}");
+    assert_eq!((b[0]["protocol"].as_str(), b[0]["self_test"].as_bool(), b[0]["country"].as_u64()), (Some("second-generation EPIRB"), Some(true), Some(219)), "{b:?}");
+    assert_eq!((b[0]["lat"].as_f64(), b[0]["lon"].as_f64()), (Some(55.7), Some(12.6)), "{b:?}");
 }
 
 #[test]

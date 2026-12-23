@@ -151,9 +151,16 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "psk",
         title: "PSK31 (keyboard chat)",
-        what: "Radio amateurs typing to each other live, letter by letter, in narrow signals about 60 Hz wide. Every PSK31, PSK63 and PSK125 signal in the passband is decoded at once, each on its own line with its audio frequency, so you see the whole band segment like a PSK reporter. Needs shortwave reception (an RTL-SDR in direct-sampling mode or with an upconverter) and an HF antenna.",
+        what: "Radio amateurs typing to each other live, letter by letter, in narrow signals about 60 Hz wide. Every PSK31, PSK63 and PSK125 signal in the passband (and QPSK31/63, with error correction) is decoded at once, each on its own line with its audio frequency, so you see the whole band segment like a PSK reporter. Needs shortwave reception (an RTL-SDR in direct-sampling mode or with an upconverter) and an HF antenna.",
         mode: Mode::Usb,
         bandwidth_hz: 3_200.0,
+    },
+    DecoderDef {
+        id: "timesig",
+        title: "Time signals (DCF77, MSF, TDF, WWVB)",
+        what: "The longwave stations that set radio-controlled clocks: DCF77 (Germany, 77.5 kHz), MSF (UK, 60 kHz), TDF (France, 162 kHz) and WWVB (USA, 60 kHz). Each minute shows the date, time and time zone the station sends, and notes such as a coming change to summer time. The station is found from the signal by itself. Tune exactly to the carrier. Needs longwave reception: an RTL-SDR in direct-sampling mode or with an upconverter, and a long wire or a loop; best at night.",
+        mode: Mode::Am,
+        bandwidth_hz: 1_000.0,
     },
     DecoderDef {
         id: "wxsat",
@@ -249,9 +256,9 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "sarsat",
         title: "Distress beacons (COSPAS-SARSAT 406 MHz)",
-        what: "Emergency beacons of ships (EPIRB), aircraft (ELT) and hikers (PLB) calling the rescue satellites on 406 MHz: the beacon's 15-character ID, its country, the kind of beacon and, from beacons with GPS, its position on the map (rounded to about 1 km). Self-tests are marked; real alerts are rare. First-generation beacons only.",
+        what: "Emergency beacons of ships (EPIRB), aircraft (ELT) and hikers (PLB) calling the rescue satellites on 406 MHz: the beacon's 15-character ID, its country, the kind of beacon and, from beacons with GPS, its position on the map (rounded to about 1 km). Self-tests are marked; real alerts are rare. First-generation beacons and the newer second-generation ones (a 1 s spread-spectrum burst on 406.050 MHz) are both read.",
         mode: Mode::Nfm,
-        bandwidth_hz: 40_000.0,
+        bandwidth_hz: 150_000.0,
     },
     DecoderDef {
         id: "iridium",
@@ -270,7 +277,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "tones",
         title: "DTMF & selective call",
-        what: "Tone signalling on FM channels: DTMF key strings (repeater and link control, phone patches), 5-tone selective calls (CCIR, ZVEI, EEA, EIA, found automatically) that groups, fire brigades and taxi fleets use to call one radio, the short data bursts (MDC1200, FleetSync) that name the radio at the start or end of a call, with emergency and status, and two-tone fire and EMS pages (Motorola Quick Call II, Plectron) with their pager codes.",
+        what: "Tone signalling on FM channels: DTMF key strings (repeater and link control, phone patches), 5-tone selective calls (CCIR, ZVEI, EEA, EIA, found automatically) that groups, fire brigades and taxi fleets use to call one radio, the short data bursts (MDC1200, FleetSync) that name the radio at the start or end of a call, with emergency and status, two-tone fire and EMS pages (Motorola Quick Call II, Plectron) with their pager codes, and SELCAL calls to aircraft on HF (USB).",
         mode: Mode::Nfm,
         bandwidth_hz: 12_500.0,
     },
@@ -1589,6 +1596,7 @@ impl App {
                 );
                 st.log.push_front((now, line, p));
             }
+            "timesig" => st.log.push_front((now, p["text"].as_str().unwrap_or("").into(), p)),
             "twotone" => {
                 let line = format!("Two-tone  {}", p["text"].as_str().unwrap_or(""));
                 st.log.push_front((now, line, p));
@@ -2902,6 +2910,8 @@ impl App {
                         "Listening… airliners send messages every few minutes, more around airports; an aero satellite channel sends every few seconds. Columns: system, registration, flight, label (message type), text."
                     } else if id == "hfdl" {
                         "Listening… each ground station sends a squitter every 32 s on its frequencies in use; aircraft answer in short bursts. Try 8977, 11184 or 13276 kHz in the evening. Columns: system, registration, flight, label, text; or the ground station and what happened."
+                    } else if id == "timesig" {
+                        "Listening… a time appears once a whole minute has been heard, so allow up to two minutes. The waterfall should show one steady carrier on the centre line."
                     } else if id == "tones" {
                         "Listening… key strings appear once the keys stop; selective calls show their standard and the 5-digit code; MDC1200 and FleetSync bursts show the radio's ID."
                     } else if id == "cellscan" {

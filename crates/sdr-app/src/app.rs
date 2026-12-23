@@ -1340,6 +1340,7 @@ impl App {
                         | "hfdl"
                         | "rtty"
                         | "psk"
+                        | "timesig"
                         | "cubesat"
                         | "navtex"
                         | "dsc"

@@ -1,0 +1,15 @@
+[package]
+name = "sdr-ch-timesig"
+description = "Radio time signals: the DCF77, MSF, TDF and WWVB time codes read to a date and time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+num-complex.workspace = true
+serde_json.workspace = true

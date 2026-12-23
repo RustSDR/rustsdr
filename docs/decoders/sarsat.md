@@ -8,11 +8,12 @@ COSPAS-SARSAT is the international satellite system that hears emergency beacons
 
 Beacons also have a **self-test** button. A self-test sends one burst with a different sync pattern, which satellites ignore. Self-tests are what you are most likely to hear: on boats in harbour, at aircraft maintenance sites and at beacon dealers.
 
-RustSDR decodes the first-generation beacons, which are almost all beacons in use. Newer second-generation beacons use a spread-spectrum signal that is not decoded yet.
+RustSDR decodes the first-generation beacons, which are almost all beacons in use, and the newer second-generation beacons. A second-generation burst lasts one second and is spread over about 80 kHz around 406.050 MHz, so it looks like a faint wide block rather than a line. Its message has a 23-character identity, the beacon type and the GNSS position, with an error correction that fixes up to six wrong bits.
 
 ## Where and when to hear it
 
 - **406.022–406.040 MHz:** the first-generation channels (406.025, 406.028, 406.031, 406.037 and 406.040 MHz are the common ones). The band button tunes 406.031 MHz and hears all of them at once.
+- **406.050 MHz:** second-generation beacons, heard from the same 406.031 MHz setting. Keep the radio tuned there: the decoder looks for them 19 kHz above the centre.
 
 A real alert is rare. Self-tests come at random, more often near harbours and airports. The signal from a beacon on the ground carries a few kilometres; from an aircraft, much further.
 
@@ -24,11 +25,11 @@ A real alert is rare. Self-tests come at random, more often near harbours and ai
 
 ## What you will see in RustSDR
 
-Each burst shows the hex ID, the country code (the 3-digit maritime identification digits, 219 and 220 are Denmark), the protocol (for example *standard location PLB*), whether it was a self-test, and whether the two error checks (BCH) passed. Bursts that fail the first check are not shown. Beacons that send a position appear on the map, rounded to about 1 km. The position from the second part of the message is used only when its check passes.
+Each burst shows the hex ID (15 characters, or 23 for a second-generation beacon), the country code (the 3-digit maritime identification digits, 219 and 220 are Denmark), the protocol (for example *standard location PLB*), whether it was a self-test, and whether the two error checks (BCH) passed. Bursts that fail the first check are not shown. A second-generation burst is shown only when its check passes after correction; its type reads *second-generation EPIRB*, *PLB* or *ELT*, and a beacon that was switched off sends a cancellation. A second-generation burst must stand out above the noise in the whole channel to be found, so weak ones are missed. Beacons that send a position appear on the map, rounded to about 1 km. The position from the second part of the message is used only when its check passes.
 
 ## Scan
 
-No scan is needed: one setting covers all first-generation channels.
+No scan is needed: one setting covers all first-generation channels and the second-generation frequency.
 
 ## Nothing decodes?
 
