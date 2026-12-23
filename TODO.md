@@ -6,6 +6,12 @@ Legend: 📡 needs hardware · ⏸ later, by choice
 
 Done so far: the receiver, the decoders, sweeps and the Monitor, MCP, the web receiver and the browser build are built and tested on the demo radio; README.md lists what works.
 
+What blocks the rest:
+- **Hardware or real recordings** (§ 1, and the "on a real recording" and "no frame facts" lines in § 2 and § 8): radios, antennas, a dish, real networks, and captures of the ISM devices whose frames are not published. Most DMR, TETRA and GNSS `shortcut:` comments wait on real captures too.
+- **Licence or missing specs:** SpyServer (no public protocol), DVB-T2 (ETSI EN 302 755 to read first), FreeDV (codec2 is LGPL-2.1), Parquet (only the large Arrow crate writes it), MUF/E-skip (no documented feed), code signing (paid Apple and Windows certificates).
+- **A decision from the owner:** § 9.
+- **Everything else** is software that can be built without a radio.
+
 ## 1. Hardware checks 📡
 
 ### Hardware tests (`#[ignore]`)
@@ -185,3 +191,7 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] Artemis on macOS: set up a permanent `~/Artemis` copy, or leave it in a temp folder?
 - [ ] Export back to DSD+ file formats (import only today)?
 - [ ] Zigbee: decrypt with the user's own network key? Today only wM-Bus, Z-Wave and LoRa decrypt, each with a key the user entered.
+- [ ] tado° pairing key: recover the network key from a recorded pairing, or only use a key the owner types in?
+- [ ] Dockerfile: say `podman build` (the ignore file is already `.containerignore`) or keep `docker build`?
+- [ ] Opus for remote listening: which pure-Rust encoder (see § 4), or keep PCM?
+- [ ] Digital FPV from a ground station (§ 3): wanted at all?
