@@ -378,6 +378,8 @@ pub struct App {
     net_addr: String,
     /// A raw IQ stream typed on the start page (`iqtcp://…`, `iqudp://…`, `soundiq://…`).
     iq_in: String,
+    /// The ATS-Mini row's port and sound input on the start page.
+    pub(crate) atsmini: crate::ui::atsmini::Pick,
     /// Where IQ over UDP goes, and in which format.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) iq_out: (String, sdr_core::iq::IqFormat),
@@ -613,6 +615,7 @@ impl App {
             identify_db: false,
             net_addr: String::new(),
             iq_in: String::new(),
+            atsmini: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             iq_out: ("127.0.0.1:7356".into(), sdr_core::iq::IqFormat::Cs16),
             #[cfg(not(target_arch = "wasm32"))]
@@ -689,6 +692,8 @@ impl App {
         if let Some(path) = opts.open {
             if path == "demo" {
                 app.open_demo();
+            } else if path.starts_with("atsmini://") {
+                app.open_device(sdr_dev_atsmini::DRIVER, path);
             } else if path.starts_with("node://") {
                 app.open_device(sdr_dev_node::DRIVER, path);
             } else if let Some(id) = path
@@ -1183,6 +1188,10 @@ impl App {
                     center: 0.0,
                     span: hz,
                 };
+                // The ATS-Mini's IQ holds only its 3 kHz of audio: show that, not the whole rate.
+                if self.rig.device.as_ref().is_some_and(|d| d.driver == sdr_dev_atsmini::DRIVER) {
+                    self.rig.view.span = 12e3;
+                }
                 let saved = self
                     .rig
                     .device
@@ -2839,6 +2848,9 @@ impl App {
     }
 
     fn receiver_section(&mut self, ui: &mut egui::Ui) {
+        if self.rig.dev_settings["atsmini"].is_object() {
+            self.atsmini_section(ui);
+        }
         theme::section(ui, "Radio hardware");
         let mut s = self.rig.dev_settings.clone();
         let mut hand_ppm = None;
@@ -3287,6 +3299,9 @@ impl App {
                         if self.rawiq_row(ui, "Or a raw IQ stream or a sound card:") {
                             action = Some(Err(4));
                         }
+                        if let Some(d) = self.atsmini_row(ui, "Or an ATS-Mini receiver (USB serial + sound card):") {
+                            action = Some(Ok(d));
+                        }
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Or watch for drones with this computer's Bluetooth, no radio needed:").color(theme::TEXT_DIM));
                             if ui.button("Drones…").on_hover_text("Open the drone list: Remote ID heard by this computer's Bluetooth or, on Linux, a Wi-Fi dongle in monitor mode").clicked() {
@@ -3446,6 +3461,9 @@ impl App {
                                 }
                                 if self.rawiq_row(ui, "Raw IQ stream:") {
                                     action = Some(Err(4));
+                                }
+                                if let Some(d) = self.atsmini_row(ui, "ATS-Mini:") {
+                                    action = Some(Ok(d));
                                 }
                             });
                         }
@@ -4443,7 +4461,7 @@ impl eframe::App for App {
 /// A source whose rate and frequency come with it (a recording, the demo, a raw IQ stream): nothing
 /// to remember or restore for its kind.
 pub(crate) fn is_stream(driver: &str) -> bool {
-    matches!(driver, "file" | sdr_dev_demo::DRIVER) || sdr_dev_rawiq::DRIVERS.contains(&driver) || sdr_dev_remote::DRIVERS.iter().any(|(d, _)| *d == driver)
+    matches!(driver, "file" | sdr_dev_demo::DRIVER | sdr_dev_atsmini::DRIVER) || sdr_dev_rawiq::DRIVERS.contains(&driver) || sdr_dev_remote::DRIVERS.iter().any(|(d, _)| *d == driver)
 }
 
 /// The driver for an address typed in the network row: by its scheme, rtl_tcp without one.
@@ -4467,6 +4485,7 @@ fn driver_blurb(driver: &str) -> &'static str {
         "msi2500" => "Receives about 0.15 – 30 MHz, 64 – 960 MHz and 1.45 – 1.68 GHz",
         "node" => "A radio on a Raspberry Pi or another computer running rustsdr-node",
         "soapy" => "A radio through SoapySDR and its installed module",
+        "atsmini" => "Pocket receiver, 150 kHz – 30 MHz and 64 – 108 MHz: its sound through a sound card's input (3 kHz, no wide view), its dial over USB",
         _ => "SDR receiver",
     }
 }

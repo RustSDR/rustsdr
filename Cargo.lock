@@ -5438,6 +5438,7 @@ dependencies = [
  "sdr-core",
  "sdr-dev-airspy",
  "sdr-dev-airspyhf",
+ "sdr-dev-atsmini",
  "sdr-dev-coherent",
  "sdr-dev-demo",
  "sdr-dev-file",
@@ -6028,6 +6029,20 @@ dependencies = [
  "sdr-usb",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "sdr-dev-atsmini"
+version = "0.1.0"
+dependencies = [
+ "sdr-audio",
+ "sdr-core",
+ "sdr-dev-demo",
+ "sdr-dsp",
+ "sdr-plugin-api",
+ "serde_json",
+ "serialport",
+ "web-time",
 ]
 
 [[package]]

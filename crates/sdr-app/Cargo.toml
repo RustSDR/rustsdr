@@ -51,6 +51,7 @@ sdr-dev-soapy = { path = "../../plugins/devices/soapy" }
 sdr-dev-rtltcp = { path = "../../plugins/devices/rtltcp" }
 sdr-dev-node = { path = "../../plugins/devices/node" }
 sdr-dev-rawiq = { path = "../../plugins/devices/rawiq" }
+sdr-dev-atsmini = { path = "../../plugins/devices/atsmini" }
 sdr-dev-remote = { path = "../../plugins/devices/remote" }
 sdr-diagnose = { path = "../sdr-diagnose" }
 sdr-rigctl = { path = "../sdr-rigctl" }

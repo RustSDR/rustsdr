@@ -485,3 +485,72 @@ fn channel_iq_tap_gets_the_channels_own_iq() {
     assert_eq!(got.lock().unwrap().len(), 3, "a stopped");
     assert_eq!(second.load(std::sync::atomic::Ordering::Relaxed), 2000, "b still runs");
 }
+
+/// A radio with its own knob (as the ATS-Mini): it moves its dial by itself and says `live`.
+struct KnobDevice {
+    info: DeviceInfo,
+    freq: f64,
+    reads: usize,
+}
+
+impl Device for KnobDevice {
+    fn info(&self) -> &DeviceInfo {
+        &self.info
+    }
+    fn sample_rate(&self) -> f64 {
+        48_000.0
+    }
+    fn set_sample_rate(&mut self, _hz: f64) -> Result<()> {
+        Ok(())
+    }
+    fn frequency(&self) -> f64 {
+        self.freq
+    }
+    fn set_frequency(&mut self, hz: f64) -> Result<()> {
+        self.freq = hz;
+        Ok(())
+    }
+    fn settings(&self) -> Value {
+        json!({ "live": true, "rssi": 20 })
+    }
+    fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+        self.reads += 1;
+        // The knob turned 1 kHz up after a while.
+        if self.reads == 30 {
+            self.freq += 1000.0;
+        }
+        Ok(buf.len())
+    }
+}
+
+struct KnobDevices;
+
+impl DevicePlugin for KnobDevices {
+    fn id(&self) -> &'static str {
+        "knob"
+    }
+    fn enumerate(&self) -> Vec<DeviceInfo> {
+        Vec::new()
+    }
+    fn open(&self, info: &DeviceInfo) -> Result<Box<dyn Device>> {
+        Ok(Box::new(KnobDevice { info: info.clone(), freq: 14_074_000.0, reads: 0 }))
+    }
+}
+
+#[test]
+fn a_radio_turned_by_hand_moves_the_centre_and_its_meter_updates() {
+    let mut reg = Registry::default();
+    reg.add_device(KnobDevices);
+    let mut s = Session::new(reg);
+    s.handle(Command::OpenDevice { driver: "knob".into(), id: "0".into() });
+    s.handle(Command::SetRunning(true));
+    s.drain_events();
+    let mut events = Vec::new();
+    for _ in 0..100 {
+        s.pump(480);
+        events.extend(s.drain_events());
+    }
+    let freqs: Vec<f64> = events.iter().filter_map(|e| if let Event::FrequencyChanged { hz } = e { Some(*hz) } else { None }).collect();
+    assert_eq!(freqs.first(), Some(&14_075_000.0), "{freqs:?}");
+    assert!(events.iter().any(|e| matches!(e, Event::DeviceCaps { settings, .. } if settings["rssi"] == 20)));
+}

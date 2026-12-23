@@ -1,6 +1,6 @@
 //! Pictures heard on voice channels: SSTV (VIS code; Robot 36/72, Martin M1/M2, Scottie
 //! S1/S2/DX, PD 50/90/120/180, Wraase SC2-180) and HF weather fax (120 LPM, IOC 576/288).
-//! The channel is demodulated as USB (or FM for VHF FM SSTV) and turned into the audio's
+//! The channel is demodulated as USB (LSB on 40 and 80 m, or FM for VHF FM SSTV) and turned into the audio's
 //! instantaneous frequency, which both decoders read at once.
 //!
 //! Events:
@@ -37,7 +37,7 @@ const KEEP_S: f64 = 4.0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// "usb" (HF) or "fm" (VHF FM SSTV, e.g. the ISS).
+    /// "usb" (HF), "lsb" (HF below 10 MHz) or "fm" (VHF FM SSTV, e.g. the ISS).
     pub demod: String,
 }
 
@@ -171,12 +171,12 @@ struct Pictures {
 impl Pictures {
     fn new(settings: Settings, input_rate: f64) -> Result<Self> {
         let fm = match settings.demod.as_str() {
-            "usb" => None,
+            "usb" | "lsb" => None,
             // The deviation only scales the audio; the tone frequencies are what count.
             "fm" => Some(FmDiscriminator::new(input_rate, 5_000.0)),
             d => {
                 return Err(Error::InvalidArgument(format!(
-                    "demod must be usb or fm, not {d}"
+                    "demod must be usb, lsb or fm, not {d}"
                 )));
             }
         };
@@ -212,6 +212,10 @@ impl RxChannel for Pictures {
             self.dec.process(&real, &mut self.iq);
         } else {
             self.dec.process(iq, &mut self.iq);
+            // LSB: the mirror of the band below the centre is the upper sideband's audio.
+            if self.settings.demod == "lsb" {
+                self.iq.iter_mut().for_each(|z| *z = z.conj());
+            }
         }
         self.band.process(&mut self.iq);
         self.audio.clear();

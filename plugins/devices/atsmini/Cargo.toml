@@ -1,0 +1,22 @@
+[package]
+name = "sdr-dev-atsmini"
+description = "ATS-Mini pocket receiver (ESP32-S3 + SI4732) as a source: its headphone audio through a sound card turned into IQ around the dial, and its USB serial remote for the dial, mode and signal meter."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+serde_json.workspace = true
+web-time = "1"
+# The demo ATS-Mini plays the demo radio's band through a simulated receiver.
+sdr-dev-demo = { path = "../demo" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sdr-audio = { path = "../../../adapters/audio" }
+# The ATS-Mini's USB CDC port. Default features off: no libudev needed on Linux (ports are found through sysfs).
+serialport = { version = "4", default-features = false }

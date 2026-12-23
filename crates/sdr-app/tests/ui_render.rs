@@ -3972,3 +3972,35 @@ fn map_layers_are_offered_not_fetched() {
     assert!(h.query_by_label("Downloading…").is_none(), "a download started by itself");
     save(&mut h, "map_layers");
 }
+
+/// The demo ATS-Mini: a simulated receiver on a mock serial port playing the demo radio's band.
+/// Its status log is switched on, picking FT8 on 14 074 kHz tunes it key by key, the centre follows
+/// its dial, and its 3 kHz of audio show above the dial only.
+#[test]
+fn atsmini_demo_tunes_follows_and_shows_one_sideband() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("atsmini://demo"));
+    assert!(wait_until(&mut h, |h| h.state().centre_and_offset().0 == 13_920_000.0), "the radio's dial: {:?}", h.state().atsmini_state());
+    h.get_by_label("📡 Radio").click();
+    save(&mut h, "atsmini_radio");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Frequencies").is_some()), "the Radio tab's ATS-Mini part");
+    h.state_mut().atsmini_pick("FT8", 14074.0);
+    let done = |h: &Harness<'static, App>| {
+        let a = h.state().atsmini_state();
+        a["dial_hz"] == 14_074_000.0 && a["mode"] == "USB" && a["tuning"] == false
+    };
+    // About ten rounds of keys, each waiting for the radio to settle.
+    assert!(wait_until(&mut h, done) || wait_until(&mut h, done), "{:?}", h.state().atsmini_state());
+    run_for(&mut h, 1000);
+    assert_eq!(h.state().centre_and_offset(), (14_074_000.0, 0.0));
+    // The spectrum: the receiver's passband (+0.5 to +2.5 kHz) far above its mirror.
+    let s = h.state().shown_spectrum().to_vec();
+    let mean = |lo: f64, hi: f64| {
+        // 48 kHz of sound raised 6 times: 288 kS/s.
+        let bins: Vec<f32> = (0..s.len()).filter(|&i| (lo..hi).contains(&((i as f64 + 0.5) / s.len() as f64 * 288e3 - 144e3))).map(|i| s[i]).collect();
+        bins.iter().sum::<f32>() / bins.len() as f32
+    };
+    let (above, below) = (mean(500.0, 2500.0), mean(-2500.0, -500.0));
+    assert!(above > below + 15.0, "{above:.1} dB above the dial, {below:.1} dB below");
+    save(&mut h, "atsmini");
+}

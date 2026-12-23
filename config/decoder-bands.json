@@ -854,6 +854,20 @@
     "preset": "usb"
    },
    {
+    "label": "SSTV 40 m LSB · 7.165 MHz",
+    "hz": 7165000,
+    "about": "Lower sideband, the older 40 m custom",
+    "preset": "lsb",
+    "mode": "Lsb"
+   },
+   {
+    "label": "SSTV 80 m LSB · 3.730 MHz",
+    "hz": 3730000,
+    "about": "Lower sideband, the older 80 m custom",
+    "preset": "lsb",
+    "mode": "Lsb"
+   },
+   {
     "label": "SSTV 2 m · 144.500 MHz",
     "hz": 144500000,
     "about": "The 2 m SSTV calling frequency (USB)",

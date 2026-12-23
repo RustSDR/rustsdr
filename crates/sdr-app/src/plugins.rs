@@ -16,6 +16,7 @@ pub fn registry(files: FileDevices) -> Registry {
     sdr_dev_rtltcp::register(&mut reg);
     sdr_dev_node::register(&mut reg);
     sdr_dev_rawiq::register(&mut reg);
+    sdr_dev_atsmini::register(&mut reg);
     sdr_dev_remote::register(&mut reg);
     channels(&mut reg);
     sdr_ch_flow::register(&mut reg, decoders);

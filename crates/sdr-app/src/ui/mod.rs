@@ -108,6 +108,7 @@ pub mod transcribe;
 pub mod transmit;
 pub mod watch;
 pub mod trunk;
+pub mod atsmini;
 pub mod vna;
 pub mod vna_radio;
 pub mod winctl;

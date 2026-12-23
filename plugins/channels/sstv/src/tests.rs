@@ -182,6 +182,18 @@ fn fax_start_phasing_and_stop() {
 }
 
 #[test]
+fn lsb_demod() {
+    // The same picture on the lower sideband: the mirror of the USB signal.
+    let m = mode_by_name("Robot 36").unwrap();
+    let card = |x, y| test_card(x, y, 320, 240);
+    let iq: Vec<Complex32> = modulate(&sstv(m, 6, card), 0.0, 0.0, 0.0).iter().map(|z| z.conj()).collect();
+    assert!(rows(&run(&iq, json!({ "demod": "usb" })), "sstv_line").is_empty());
+    let got = rows(&run(&iq, json!({ "demod": "lsb" })), "sstv_line");
+    let want: Vec<u8> = (0..320).flat_map(|x| card(x, 3)).collect();
+    assert!(mae(&got[&3], &want) < 4.0);
+}
+
+#[test]
 fn fm_demod() {
     // VHF FM SSTV: the audio frequency-modulates the carrier (±3 kHz peak).
     let m = mode_by_name("Robot 36").unwrap();

@@ -228,7 +228,7 @@ impl Session {
         let block = &self.iq[..n];
         // Recordings and the demo radio make their samples on demand: nothing to lose. A stream
         // (network, sound card) runs at its sender's pace, which no setting here can change.
-        if !matches!(dev.info().driver.as_str(), "file" | "demo" | "iqtcp" | "iqudp" | "soundiq" | "loopback" | "kiwi" | "sdrpp")
+        if !matches!(dev.info().driver.as_str(), "file" | "demo" | "iqtcp" | "iqudp" | "soundiq" | "loopback" | "kiwi" | "sdrpp" | "atsmini")
             && let Some(share) = self.pace.count(web_time::Instant::now(), dev.sample_rate(), dev.frequency(), n)
             && let Some(warning) = self.pace.judge(share, dev.sample_rate())
         {
@@ -245,10 +245,15 @@ impl Session {
         if *seen as f64 >= dev.sample_rate() / 2.0 {
             self.events.push(Event::InputLevel { peak_dbfs: 20.0 * peak.max(1e-6).log10(), clipped: *clipped as f32 / *seen as f32 });
             self.input = (0, 0, 0.0);
-            // A recording reports where it is playing: send that along for the position slider.
+            // A recording reports where it is playing: send that along for the position slider. A
+            // radio with its own knob and meter (`live`) reports those, and where its dial is now.
             let settings = dev.settings();
-            if settings.get("position_s").is_some() {
+            let live = settings.get("live").is_some();
+            if live || settings.get("position_s").is_some() {
                 self.events.push(Event::DeviceCaps { sample_rates: dev.sample_rates(), settings, frequency_ranges: dev.frequency_ranges() });
+            }
+            if live {
+                self.events.push(Event::FrequencyChanged { hz: dev.frequency() });
             }
         }
         if let Some(h) = &self.history {

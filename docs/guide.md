@@ -88,6 +88,37 @@ channel of a KiwiSDR (port 8073) as about 12 kHz of IQ, tunable up to 30 MHz (pu
 password; please keep sessions short, a Kiwi has few channels); `sdrpp://host[:port]` an SDR++
 started with `--server` (port 5259), whose radio, rate and gain are set on that computer.
 
+#### ATS-Mini pocket receiver
+
+The ATS-Mini (an ESP32-S3 with a Skyworks SI4732, 150 kHz–30 MHz and 64–108 MHz) gives sound only, no IQ.
+Wire its headphone jack to a sound card's input (line or microphone in; recent Macs have no line in, so use a
+USB sound card) and its USB-C port to the computer (it shows as Espressif USB serial, 303a:1001). On the start
+page pick it under *Or an ATS-Mini receiver*, with its serial port and that sound input (desktop only; the
+*Demo (no radio)* port plays the demo radio through a simulated ATS-Mini).
+
+- **What you see:** the sound becomes IQ around the radio's dial (a Hilbert transform at the sound card's rate,
+  then raised to at least 250 kS/s for the receivers; the view opens zoomed on the 3 kHz). In
+  USB, audio at f Hz shows at dial + f; in LSB at dial − f. In AM and FM the sound is already demodulated and
+  shows above the dial. So the view is the radio's passband, about 3 kHz, not a wide spectrum. Decoders (FT8, JS8,
+  RTTY, CW, NAVTEX, weather fax, SSTV, PSK) run on it as on any radio.
+- **The remote:** RustSDR reads the radio's status log over USB serial: dial, band, mode, signal (RSSI, and
+  SNR from firmware 2.20). Turn the knob and the view follows. Tuning from RustSDR (typing a frequency, or the
+  Radio tab's *Frequencies* list, which also starts the right decoder) sends the radio's own keys: band and mode
+  keys, then `F<Hz>` on firmware 2.34 and newer, or encoder steps (with step changes) on older firmware. The
+  step can leave the dial a little off (the Radio tab says by how much); the view shows the real dial. Stepping
+  takes some seconds (it waits for the radio after each round of keys) and stops with a message after 500 turns. Nothing is written to the radio beyond what
+  its own knob and buttons change.
+- **The status log toggles** (`t`): RustSDR listens for a second first and only sends `t` when no log runs, and
+  sends it again on closing only if it switched the log on.
+- **Firmware:** 2.34 and newer ship with the remote off: on the radio set *Settings › USB Port › Ad hoc*.
+  Older firmware (2.11, say) always listens. If no status comes within about 2 s the Radio tab says what to check
+  and the source runs with the dial typed by hand (*Dial* and *Mode* there).
+- **Reset safety:** the serial port is opened with DTR and RTS left as the system sets them (both together);
+  RustSDR never drives either, so the ESP32 is never reset or put in its bootloader, and nothing is flashed.
+- **Another way:** firmware with *Settings › USB Port › CAT TS-2000* speaks Kenwood CAT; Hamlib's rigctld
+  (model 2014) can then drive it (*Settings › Transmit › Radio control*). RustSDR's own link uses the Ad hoc
+  protocol.
+
 Radio not listed or not working? `rustsdr diagnose --out radio-report.md`, or *Radio not listed or not working? Diagnose…*
 on the start page, makes a Markdown report (USB descriptors, and for RTL2832U sticks the chips on the tuner's I2C bus;
 no serial numbers) to send to the developers or give to an AI assistant so a driver can be written. TV sticks whose
