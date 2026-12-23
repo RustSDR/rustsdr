@@ -38,7 +38,10 @@ fn harness_sized(open: Option<&str>, size: (f32, f32)) -> Harness<'static, App> 
     }
     let wait = open.is_some();
     let open = open.map(str::to_string);
+    // Decoded broadcast text (RDS, pagers) may hold characters no font draws; the app shows a
+    // box for them, so do the tests. The app's own strings are checked in tests/glyphs.rs.
     let mut h = Harness::builder()
+        .allow_missing_glyphs()
         .with_size(eframe::egui::Vec2::new(size.0, size.1))
         .build_eframe(move |cc| App::new(cc, Options { open, audio: false }));
     // The source opens on the engine thread. Until it has a receiver and a first spectrum the

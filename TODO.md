@@ -179,7 +179,7 @@ Receive-only; test only on equipment you own. This is not legal advice.
 ## 8. Quality
 
 - [ ] An overnight soak test: memory and CPU over a long Monitor and decoder run.
-- [ ] `sweep_room_and_compare_with_normal` (UI tests) failed once in a full run: an RDS text with a damaged byte decoded as '‖' (G0 0x60), which the test fonts cannot draw, so egui panicked. Show RDS characters the font lacks as a replacement, or keep damaged RDS bytes out of the text.
+- [ ] RDS characters the app font lacks (such as '‖', G0 0x60) show as a box; add a font that has them or map them to a close character.
 - [ ] Accessibility: try the app with a screen reader (VoiceOver, NVDA); the custom views are labelled.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
