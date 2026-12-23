@@ -13,6 +13,7 @@ pub fn registry(files: FileDevices) -> Registry {
     sdr_dev_soapy::register(&mut reg);
     sdr_dev_rtltcp::register(&mut reg);
     sdr_dev_node::register(&mut reg);
+    sdr_dev_rawiq::register(&mut reg);
     sdr_ch_radio::register(&mut reg);
     sdr_ch_adsb::register(&mut reg);
     sdr_ch_analyser::register(&mut reg);

@@ -59,6 +59,14 @@ when it and the module for the radio are installed (`brew install soapysdr soapy
 soapysdr0.8-module-airspy`). RustSDR loads libSoapySDR when it starts and lists each radio it finds; without it, nothing changes.
 Gain is the radio's overall gain (or its AGC); RTL-SDR and HackRF keep their native drivers.
 
+Raw IQ from another program works as a radio too (desktop; start page › *Or a raw IQ stream*, or
+`--device` on the command line). Type where it comes from; nothing connects or listens until you do:
+`iqtcp://HOST:PORT` connects to a program that sends IQ over TCP, `iqudp://HOST:PORT` listens for
+IQ datagrams on that address only (127.0.0.1 accepts them from this computer only), and
+`soundiq://NAME` takes a sound input as IQ, left = I and right = Q (no name: the default input).
+Add `?fmt=cu8|cs8|cs16|cf32` (default cu8), `&rate=` the stream's sample rate (needed for TCP and
+UDP) and `&freq=` its centre frequency, e.g. `iqtcp://192.168.1.5:5000?fmt=cs16&rate=2048000&freq=100e6`.
+
 Radio not listed or not working? `rustsdr diagnose --out radio-report.md`, or *Radio not listed or not working? Diagnose…*
 on the start page, makes a Markdown report (USB descriptors, and for RTL2832U sticks the chips on the tuner's I2C bus;
 no serial numbers) to send to the developers or give to an AI assistant so a driver can be written. TV sticks whose
@@ -92,6 +100,16 @@ Each radio knows where it can tune (📡 Radio › Tunes; an RTL-SDR 26.3–1766
 direct sampling; a converter shifts the range with it). A frequency outside it is refused with a
 message saying the range, and the radio is not retuned, so a mistyped frequency cannot stop the stream.
 
+### Input corrections
+
+📡 Radio › Corrections work on every radio and are kept per kind of radio (`--set` on the command
+line): *Swap I/Q* (`swap_iq`) mirrors the spectrum, for a sound card or stream wired the other way
+round; *Remove DC* (`dc_block`) takes out the spike at the centre; *IQ balance* (`iq_balance`)
+learns the gain and phase mismatch between I and Q and removes the mirror image strong signals
+leave on the other side of the centre. *Decimation* (`decimation=2…64`) narrows the view by that
+factor at the same radio rate. *Fine correction* (`fine_ppm`) is a fractional clock correction in
+ppm on top of the radio's own, for any radio; it corrects the tuning, not the sample rate.
+
 ### Presets
 
 📻 Presets lists the built-in channels and yours. **⭐ Save as preset** stores the selected
@@ -111,6 +129,12 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 
 - **⏺ Record** (status bar): the sound, or raw IQ as WAV, to `~/RustSDR/Recordings`. A file never
   overwrites another: a name that exists gets `-2`, `-3`… The IQ file stops on retune and at 4 GB.
+  On the desktop, *This receiver's IQ (SigMF)* records only the selected receiver's band, at its own
+  rate and centred on it, as `.sigmf-meta` and `.sigmf-data` (32-bit float); moving the receiver
+  or retuning ends it.
+- **IQ over UDP** (📡 Radio, desktop): sends the radio's raw IQ (cu8, cs16 or cf32, I first) as
+  datagrams of up to 1400 bytes to the address typed, 127.0.0.1:7356 unless you type another,
+  while the radio keeps running here.
 - **💬 Transcript:** local speech-to-text per receiver (Whisper), with search, saved days and export
   to `.csv` or `.txt`. In the CSV, a cell that starts with `=`, `+`, `-` or `@` is neutralised so a
   spreadsheet does not run it. Cleaning up old transcripts only deletes day folders that hold a

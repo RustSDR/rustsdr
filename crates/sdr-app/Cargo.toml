@@ -48,6 +48,7 @@ sdr-dev-msi2500 = { path = "../../plugins/devices/msi2500" }
 sdr-dev-soapy = { path = "../../plugins/devices/soapy" }
 sdr-dev-rtltcp = { path = "../../plugins/devices/rtltcp" }
 sdr-dev-node = { path = "../../plugins/devices/node" }
+sdr-dev-rawiq = { path = "../../plugins/devices/rawiq" }
 sdr-diagnose = { path = "../sdr-diagnose" }
 sdr-rigctl = { path = "../sdr-rigctl" }
 sdr-audio = { path = "../../adapters/audio" }

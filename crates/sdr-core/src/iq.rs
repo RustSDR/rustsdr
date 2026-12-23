@@ -61,6 +61,16 @@ pub fn decode_cu8(iq: [u8; 2]) -> Complex32 {
     Complex32::new((iq[0] as f32 - 127.5) / 127.5, (iq[1] as f32 - 127.5) / 127.5)
 }
 
+/// One sample in `fmt` from its first `fmt.bytes_per_sample()` bytes (the inverse of `encode`).
+pub fn decode(fmt: IqFormat, b: &[u8]) -> Complex32 {
+    match fmt {
+        IqFormat::Cu8 => decode_cu8([b[0], b[1]]),
+        IqFormat::Cs8 => Complex32::new(b[0] as i8 as f32 / 127.0, b[1] as i8 as f32 / 127.0),
+        IqFormat::Cs16 => Complex32::new(i16::from_le_bytes([b[0], b[1]]) as f32 / 32767.0, i16::from_le_bytes([b[2], b[3]]) as f32 / 32767.0),
+        IqFormat::Cf32 => Complex32::new(f32::from_le_bytes([b[0], b[1], b[2], b[3]]), f32::from_le_bytes([b[4], b[5], b[6], b[7]])),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +89,11 @@ mod tests {
         assert_eq!(&enc(IqFormat::Cf32)[1..9], [1.0f32.to_le_bytes(), (-1.0f32).to_le_bytes()].concat());
         assert_eq!(IqFormat::parse("CS16"), Some(IqFormat::Cs16));
         assert_eq!(IqFormat::parse("raw"), None);
+        for f in [IqFormat::Cs8, IqFormat::Cs16, IqFormat::Cf32] {
+            let b = enc(f);
+            let n = f.bytes_per_sample();
+            assert!((decode(f, &b[1 + n..]) - s[1]).norm() < 0.01, "{f:?}");
+        }
     }
 
     #[test]

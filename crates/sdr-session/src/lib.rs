@@ -33,6 +33,8 @@ struct Slot {
     channel: Box<dyn RxChannel>,
     scratch: Vec<Complex32>,
     narrow: Vec<Complex32>,
+    /// Gets the channel's IQ (after mixing and decimation), when set: the per-receiver IQ sink.
+    iq_tap: Option<IqTap>,
 }
 
 /// Audio a channel produced during one `pump`.
@@ -62,8 +64,8 @@ pub struct Session {
     events: Vec<Event>,
     /// Every block read also goes here, when set (the desktop app's "mark a signal afterwards").
     history: Option<std::sync::Arc<std::sync::Mutex<history::IqHistory>>>,
-    /// Every block read also goes here, when set (recording IQ to a file).
-    iq_tap: Option<IqTap>,
+    /// Every block read also goes to these (recording IQ to a file, IQ over UDP), by name.
+    iq_taps: Vec<(&'static str, IqTap)>,
     pace: Pace,
     /// Samples, clipped samples and the peak (largest |I| or |Q|) since the last `InputLevel`.
     input: (usize, usize, f32),
@@ -138,7 +140,7 @@ impl Session {
             iq: Vec::new(),
             events: Vec::new(),
             history: None,
-            iq_tap: None,
+            iq_taps: Vec::new(),
             pace: Pace::default(),
             input: (0, 0, 0.0),
         }
@@ -183,9 +185,19 @@ impl Session {
         self.history = h;
     }
 
-    /// Sends every block of raw IQ read from now on to `tap` too (None: stop).
-    pub fn set_iq_tap(&mut self, tap: Option<IqTap>) {
-        self.iq_tap = tap;
+    /// Sends every block of raw IQ read from now on to `tap` too, replacing the tap named `name`
+    /// (None: stop it).
+    pub fn set_iq_tap(&mut self, name: &'static str, tap: Option<IqTap>) {
+        self.iq_taps.retain(|(n, _)| *n != name);
+        self.iq_taps.extend(tap.map(|t| (name, t)));
+    }
+
+    /// Sends channel `id`'s IQ to `tap` from now on (None: stop): (its frequency, its rate, samples).
+    /// The tap goes with the channel.
+    pub fn set_channel_iq_tap(&mut self, id: u32, tap: Option<IqTap>) -> Result<()> {
+        let i = self.slot_index(id)?;
+        self.channels[i].iq_tap = tap;
+        Ok(())
     }
 
     pub fn drain_events(&mut self) -> Vec<Event> {
@@ -210,8 +222,9 @@ impl Session {
             }
         };
         let block = &self.iq[..n];
-        // Recordings and the demo radio make their samples on demand: nothing to lose.
-        if !matches!(dev.info().driver.as_str(), "file" | "demo")
+        // Recordings and the demo radio make their samples on demand: nothing to lose. A stream
+        // (network, sound card) runs at its sender's pace, which no setting here can change.
+        if !matches!(dev.info().driver.as_str(), "file" | "demo" | "iqtcp" | "iqudp" | "soundiq")
             && let Some(share) = self.pace.count(web_time::Instant::now(), dev.sample_rate(), dev.frequency(), n)
             && let Some(warning) = self.pace.judge(share, dev.sample_rate())
         {
@@ -237,9 +250,10 @@ impl Session {
         if let Some(h) = &self.history {
             h.lock().unwrap().push(dev.frequency(), dev.sample_rate(), block);
         }
-        if let Some(tap) = &mut self.iq_tap {
+        for (_, tap) in &mut self.iq_taps {
             tap(dev.frequency(), dev.sample_rate(), block);
         }
+        let (centre, rate) = (dev.frequency(), dev.sample_rate());
 
         if let Some(frame) = self.spectrum.as_mut().and_then(|s| s.push(block)) {
             self.events.push(Event::Spectrum { center_hz: dev.frequency(), sample_rate: dev.sample_rate(), db: frame });
@@ -263,6 +277,9 @@ impl Session {
                 slot.decim.process(&slot.scratch, &mut slot.narrow);
             }
 
+            if let Some(tap) = &mut slot.iq_tap {
+                tap(centre + slot.offset_hz, rate / slot.decim.factor() as f64, &slot.narrow);
+            }
             let mut out = ChannelOutput::default();
             // A bug in one decoder removes that channel, not the whole DSP thread.
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| slot.channel.process(&slot.narrow, &mut out)));
@@ -355,6 +372,7 @@ impl Session {
                     channel,
                     scratch: Vec::new(),
                     narrow: Vec::new(),
+                    iq_tap: None,
                 });
             }
             Command::RemoveChannel { id } => {
@@ -378,7 +396,19 @@ impl Session {
                 self.events.push(Event::ChannelSettings { id, settings: ch.settings() });
             }
             Command::SetDeviceSettings(v) => {
-                self.device_mut()?.set_settings(v)?;
+                let dev = self.device_mut()?;
+                let (rate, old) = (dev.sample_rate(), dev.settings());
+                dev.set_settings(v)?;
+                // Decimation changes the rate: every channel must still run, as for SetSampleRate.
+                let new = dev.sample_rate();
+                if new != rate {
+                    if let Some(e) = self.channels.iter().find_map(|s| self.channel_plan(&s.plugin, new).err()) {
+                        self.device_mut()?.set_settings(old)?;
+                        return Err(e);
+                    }
+                    self.rebuild()?;
+                    self.emit_tuning();
+                }
                 self.emit_caps();
                 // A converter change moves the shown frequency.
                 let hz = self.device_mut()?.frequency();

@@ -23,6 +23,7 @@ pub fn registry(files: FileDevices) -> Registry {
     sdr_dev_soapy::register(&mut reg);
     sdr_dev_rtltcp::register(&mut reg);
     sdr_dev_node::register(&mut reg);
+    sdr_dev_rawiq::register(&mut reg);
     if let Ok(code) = std::env::var("RUSTSDR_NODE_CODE") {
         sdr_dev_node::set_key("*", &code);
     }
@@ -66,7 +67,7 @@ pub fn registry(files: FileDevices) -> Registry {
 
 #[derive(clap::Args, Clone)]
 pub struct SourceArgs {
-    /// rtlsdr, hackrf, msi2500 (optionally `driver:ID` from `rustsdr devices`), `rtltcp://HOST:PORT`, `node://HOST[:PORT][/ID]` (a rustsdr-node; pairing code in RUSTSDR_NODE_CODE), `demo`, or an IQ file path.
+    /// rtlsdr, hackrf, msi2500 (optionally `driver:ID` from `rustsdr devices`), `rtltcp://HOST:PORT`, `node://HOST[:PORT][/ID]` (a rustsdr-node; pairing code in RUSTSDR_NODE_CODE), a raw IQ stream (`iqtcp://HOST:PORT?fmt=cs16&rate=…&freq=…`, `iqudp://HOST:PORT?…`, `soundiq://[INPUT]?freq=…`), `demo`, or an IQ file path.
     #[arg(long, short, default_value = "rtlsdr")]
     pub device: String,
     /// Centre frequency, e.g. 100.8M, 433.92e6, 7074k.
@@ -164,6 +165,7 @@ fn resolve(device: &str) -> (String, String) {
         _ if device == "demo" => ("demo".into(), "demo".into()),
         _ if device.starts_with("rtltcp://") => ("rtltcp".into(), device.into()),
         _ if device.starts_with("node://") => ("node".into(), device.into()),
+        Some((d, _)) if sdr_dev_rawiq::DRIVERS.contains(&d) => (d.into(), device.into()),
         Some((d @ ("rtlsdr" | "hackrf" | "msi2500" | "demo"), id)) => (d.into(), id.into()),
         _ if ["rtlsdr", "hackrf", "msi2500"].contains(&device) => (device.into(), String::new()),
         _ => ("file".into(), device.into()),
@@ -455,6 +457,9 @@ mod tests {
         assert_eq!(parse_hz("2048000"), Ok(2.048e6));
         assert!(parse_hz("fm").is_err());
         assert_eq!(parse_mode("USB"), Ok(Mode::Usb));
+        let id = "iqudp://127.0.0.1:5000?rate=1e6";
+        assert_eq!(resolve(id), ("iqudp".into(), id.into()));
+        assert_eq!(resolve("capture.cu8"), ("file".into(), "capture.cu8".into()));
     }
 
     #[test]

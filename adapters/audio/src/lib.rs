@@ -127,6 +127,16 @@ pub fn inputs() -> Vec<String> {
 /// first channel) through a ring holding about 2 s, and that rate. When the reader falls behind,
 /// new samples are dropped.
 pub fn capture(input: Option<&str>) -> Result<(AudioIn, Consumer<f32>, f64), String> {
+    open_input(input, false)
+}
+
+/// As [`capture`], but the first two channels as interleaved left, right frames (right is 0 on a
+/// mono input): a sound card as an IQ input, left = I and right = Q.
+pub fn capture_stereo(input: Option<&str>) -> Result<(AudioIn, Consumer<f32>, f64), String> {
+    open_input(input, true)
+}
+
+fn open_input(input: Option<&str>, stereo: bool) -> Result<(AudioIn, Consumer<f32>, f64), String> {
     let host = cpal::default_host();
     let device = match input {
         Some(name) => host.input_devices().map_err(|e| e.to_string())?.find(|d| d.to_string() == name).ok_or(format!("sound input \"{name}\" not found"))?,
@@ -137,13 +147,19 @@ pub fn capture(input: Option<&str>) -> Result<(AudioIn, Consumer<f32>, f64), Str
         return Err("sound input does not give float samples".into());
     }
     let (channels, rate) = (config.channels().max(1) as usize, config.sample_rate());
-    let (mut producer, consumer) = rtrb::RingBuffer::new(2 * rate as usize);
+    let (mut producer, consumer) = rtrb::RingBuffer::new(if stereo { 4 } else { 2 } * rate as usize);
     let stream = device
         .build_input_stream(
             config.into(),
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
                 for frame in data.chunks(channels) {
-                    let _ = producer.push(frame[0]);
+                    if !stereo {
+                        let _ = producer.push(frame[0]);
+                    } else if producer.slots() >= 2 {
+                        // Whole frames only, so I and Q never swap.
+                        let _ = producer.push(frame[0]);
+                        let _ = producer.push(frame.get(1).copied().unwrap_or(0.0));
+                    }
                 }
             },
             |e| eprintln!("audio input: {e}"),

@@ -63,7 +63,8 @@ enum Msg {
     Lend(std::sync::mpsc::Sender<Box<dyn sdr_core::Device>>),
     Job(Box<dyn RadioJob>),
     History(Option<std::sync::Arc<std::sync::Mutex<sdr_session::history::IqHistory>>>),
-    IqTap(Option<sdr_session::IqTap>),
+    IqTap(&'static str, Option<sdr_session::IqTap>),
+    ChannelIqTap(u32, Option<sdr_session::IqTap>),
     Recorder(Option<sdr_session::AudioSink>),
 }
 
@@ -92,7 +93,9 @@ impl EngineHandle {
                             Ok(Msg::Audio(p, m)) => engine.set_audio(ring_sink(p, m)),
                             Ok(Msg::Tap(id, tap)) => engine.set_channel_tap(id, tap),
                             Ok(Msg::History(h)) => engine.session_mut().set_history(h),
-                            Ok(Msg::IqTap(t)) => engine.session_mut().set_iq_tap(t),
+                            Ok(Msg::IqTap(name, t)) => engine.session_mut().set_iq_tap(name, t),
+                            // A channel that is gone has nothing to record; the recorder notices it is gone.
+                            Ok(Msg::ChannelIqTap(id, t)) => _ = engine.session_mut().set_channel_iq_tap(id, t),
                             Ok(Msg::Recorder(r)) => engine.set_recorder(r),
                             Ok(Msg::Lend(to)) => loans.lend(&mut engine, Borrower::Thread(to)),
                             Ok(Msg::Job(job)) => loans.lend(&mut engine, Borrower::Job(job)),
@@ -146,9 +149,14 @@ impl EngineHandle {
         _ = self.tx.send(Msg::History(h));
     }
 
-    /// Sends every block of raw IQ to `tap` too (None: stop).
-    pub fn set_iq_tap(&mut self, tap: Option<sdr_session::IqTap>) {
-        _ = self.tx.send(Msg::IqTap(tap));
+    /// Sends every block of raw IQ to `tap` too, replacing the tap named `name` (None: stop it).
+    pub fn set_iq_tap(&mut self, name: &'static str, tap: Option<sdr_session::IqTap>) {
+        _ = self.tx.send(Msg::IqTap(name, tap));
+    }
+
+    /// Sends channel `id`'s own IQ to `tap` (None: stop).
+    pub fn set_channel_iq_tap(&mut self, id: u32, tap: Option<sdr_session::IqTap>) {
+        _ = self.tx.send(Msg::ChannelIqTap(id, tap));
     }
 
     /// Sends the speaker mix to `rec` too (None: stop).
@@ -429,8 +437,12 @@ impl EngineHandle {
         self.engine.session_mut().set_history(h);
     }
 
-    pub fn set_iq_tap(&mut self, tap: Option<sdr_session::IqTap>) {
-        self.engine.session_mut().set_iq_tap(tap);
+    pub fn set_iq_tap(&mut self, name: &'static str, tap: Option<sdr_session::IqTap>) {
+        self.engine.session_mut().set_iq_tap(name, tap);
+    }
+
+    pub fn set_channel_iq_tap(&mut self, id: u32, tap: Option<sdr_session::IqTap>) {
+        _ = self.engine.session_mut().set_channel_iq_tap(id, tap);
     }
 
     pub fn set_recorder(&mut self, rec: Option<sdr_session::AudioSink>) {

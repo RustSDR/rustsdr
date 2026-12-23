@@ -149,9 +149,9 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Move the tools that borrow the radio from a thread (DAB scan, DVB-T scan, band scan, DV scan, MCP jobs) to `RadioJob`s, as the FPV scan is, so they run in the browser too; `spawn_worker`, `Loan` and the thread borrower then go.
 - [ ] Browser build: DSP in a Web Worker (it runs on the UI thread today); AI analysis via fetch().
 - [ ] MCP: trunk following; drone/radar/DF need hardware.
-- [ ] Network inputs: SpyServer, rsp_tcp, KiwiSDR and SDR++ Server clients, only with a public protocol description; raw IQ over TCP/UDP; sound card as IQ input; SigMF file input and a local loopback input/output (SDRangel); a UDP transport for nodes.
-- [ ] IQ out (SDRangel, SDR++): IQ over UDP, a per-channel IQ sink with SigMF, a remote sink with FEC, per-channel rtl_tcp or WebSocket IQ.
-- [ ] Input corrections (SDR++, gqrx, SDRangel): invert IQ, user decimation, IQ/DC correction and balance toggles, fractional PPM on every radio, offset tuning, baseband filter bandwidth, antenna choice, SDRplay IF mode and notch, Airspy HF+ AGC/attenuation/HF LNA, BladeRF bias tee.
+- [ ] Network inputs: SpyServer, rsp_tcp, KiwiSDR and SDR++ Server clients, only with a public protocol description; SigMF file input and a local loopback input/output (SDRangel); a UDP transport for nodes; raw IQ streams and the sound card as IQ in the browser.
+- [ ] IQ out (SDRangel, SDR++): a remote sink with FEC, per-channel rtl_tcp or WebSocket IQ; IQ over UDP and the per-receiver SigMF recording in the browser.
+- [ ] Input corrections (SDR++, gqrx, SDRangel): sample-rate correction for the fractional PPM (only the tuning is corrected), offset tuning, baseband filter bandwidth, antenna choice, SDRplay IF mode and notch, Airspy HF+ AGC/attenuation/HF LNA, BladeRF bias tee.
 - [ ] Native Airspy, Airspy HF+, SDRplay v3, Pluto, Lime and BladeRF drivers (today through SoapySDR). Not supported at all: FUNcube Pro/Pro+, Perseus, RFspace/NetSDR, Hermes Lite 2/HPSDR/Red Pitaya, Fobos, RFNM, Harogic, Aaronia Spectran, HydraSDR, DragonLabs, SDDC/RX888, KC SDR, XTRX, FreeSRP, UmTRX.
 - [ ] rigctl: an allowlist if the server ever serves other hosts; a rigctl client that follows the rig's dial as its panadapter (SDR++).
 - [ ] A REST API (SDRangel-style) with SwaggerUI docs, a reverse API and a scripting API; a WebSocket spectrum server; MCP tools that manage configurations.
@@ -195,17 +195,17 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (163 in code)
+### Debt: `shortcut:` comments (165 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 24, many `[U]` vendor layouts to check against real captures.
 - [ ] `crates/sdr-app` (UI): 24.
 - [ ] `plugins/channels/tetra`: 6 (ETSI clauses still to confirm).
-- [ ] `crates/sdr-session`: 9.
+- [ ] `crates/sdr-session`: 10.
 - [ ] `plugins/channels/gnss`: 6.
 - [ ] `plugins/channels/sonde` 4, `drm` 4, `ism` 7, `acars` 5.
 - [ ] `crates/sdr-server` 5, `crates/sdr-dsp` 3, `crates/js8` 4, `crates/sdr-remoteid` 1, other crates 7.
 - [ ] `plugins/channels/packets` 5, `dvbt` 3, `atv` 4, `cellscan` 3, `dab` 6, other channel plugins 15.
-- [ ] Device plugins 9 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`); adapters 9 (`rig` 3, `licences` 2, …).
+- [ ] Device plugins 10 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`, `rawiq`); adapters 9 (`rig` 3, `licences` 2, …).
 
 The ones users will notice most:
 - [ ] Marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`); a thread on the desktop, and the Web Worker (§ 4) in the browser.

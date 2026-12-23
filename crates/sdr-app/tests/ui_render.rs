@@ -2614,7 +2614,50 @@ fn record_sound_and_iq_on_the_demo() {
         assert!(wav.len() > 1000, "{item}: only {} samples", wav.len());
     }
     assert!(files("sps.wav")[0].to_string_lossy().contains("Hz_"), "IQ name lacks the frequency");
+    // The selected receiver's own IQ, as SigMF that plays back at the receiver's rate and frequency.
+    h.get_by_label("⏺  Record").click();
+    run_for(&mut h, 200);
+    h.get_by_label("📡  This receiver's IQ (SigMF)").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("⏹  Recording receiver IQ").is_some()), "receiver IQ did not start");
+    run_for(&mut h, 1500);
+    h.get_by_label_contains("⏹  Recording").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("⏺  Record").is_some()), "receiver IQ did not stop");
+    let meta = files(".sigmf-meta");
+    assert_eq!(meta.len(), 1, "{meta:?}");
+    let info = sdr_core::DeviceInfo { driver: "file".into(), id: meta[0].to_string_lossy().into(), label: String::new() };
+    let dev = sdr_plugin_api::DevicePlugin::open(&sdr_dev_file::FileDevices::default(), &info).expect("the SigMF opens");
+    assert!(dev.sample_rate() < 2_048_000.0 && dev.frequency() > 0.0, "{} S/s at {} Hz", dev.sample_rate(), dev.frequency());
+    assert!(std::fs::metadata(files(".sigmf-data")[0].clone()).unwrap().len() > 10_000);
     _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Radio tab: the input corrections are there for every radio, and IQ over UDP reaches a listener
+/// on this computer while the radio keeps running.
+#[test]
+fn iq_over_udp_and_input_corrections() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("📡 Radio").is_some()), "demo did not open");
+    h.get_by_label("📡 Radio").click();
+    run_for(&mut h, 100);
+    for label in ["Swap I/Q", "Remove DC", "IQ balance", "Send"] {
+        assert!(h.query_by_label(label).is_some(), "no {label}");
+    }
+    h.get_by_label("Remove DC").click();
+    assert!(wait_until(&mut h, |h| h.state().device_settings()["dc_block"] == true), "DC removal did not reach the radio");
+    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let info = sdr_core::DeviceInfo { driver: "iqudp".into(), id: format!("iqudp://127.0.0.1:{port}?fmt=cs16&rate=2048000"), label: String::new() };
+    let mut rx = sdr_plugin_api::DevicePlugin::open(&sdr_dev_rawiq::RawIq("iqudp"), &info).unwrap();
+    h.state_mut().start_udp_out(&format!("127.0.0.1:{port}"), sdr_core::iq::IqFormat::Cs16);
+    run_for(&mut h, 200);
+    assert!(h.query_by_label_contains("Sending IQ (cs16) over UDP to").is_some(), "not sending");
+    let mut buf = vec![sdr_core::Complex32::default(); 20_000];
+    let n = (0..50).map(|_| { h.step(); rx.read(&mut buf).unwrap() }).find(|&n| n > 0).expect("no IQ arrived");
+    let power = buf[..n].iter().map(|s| s.norm_sqr()).sum::<f32>() / n as f32;
+    assert!(power > 1e-5, "silent stream: {power}");
+    h.get_by_label("Stop").click();
+    run_for(&mut h, 100);
+    assert!(h.query_by_label("Send").is_some());
 }
 
 /// Transcript tab: "Include saved days" reads earlier days' transcript.jsonl, and the search

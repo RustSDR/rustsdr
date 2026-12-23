@@ -5147,6 +5147,7 @@ dependencies = [
  "sdr-dev-hackrf",
  "sdr-dev-msi2500",
  "sdr-dev-node",
+ "sdr-dev-rawiq",
  "sdr-dev-rtlsdr",
  "sdr-dev-rtltcp",
  "sdr-dev-soapy",
@@ -5774,6 +5775,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-dev-rawiq"
+version = "0.1.0"
+dependencies = [
+ "sdr-audio",
+ "sdr-core",
+ "sdr-plugin-api",
+]
+
+[[package]]
 name = "sdr-dev-rtlsdr"
 version = "0.1.0"
 dependencies = [
@@ -6035,6 +6045,7 @@ dependencies = [
  "sdr-dev-hackrf",
  "sdr-dev-msi2500",
  "sdr-dev-node",
+ "sdr-dev-rawiq",
  "sdr-dev-rtlsdr",
  "sdr-dev-rtltcp",
  "sdr-dev-soapy",

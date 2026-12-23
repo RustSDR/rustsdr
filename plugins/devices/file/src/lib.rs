@@ -173,6 +173,35 @@ impl Recording {
     }
 }
 
+/// Starts a SigMF recording of complex float samples (`cf32_le`): creates `<base>.sigmf-data` and
+/// returns its path and the file to append samples to; [`write_sigmf_meta`] then adds the metadata
+/// once the rate is known. Never over an earlier recording: `<base>-2`, `-3` … when the name is taken.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn create_sigmf(base: &std::path::Path) -> std::io::Result<(std::path::PathBuf, std::io::BufWriter<std::fs::File>)> {
+    let name = base.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    for n in 1..1000 {
+        let stem = if n == 1 { name.clone() } else { format!("{name}-{n}") };
+        let data = base.with_file_name(format!("{stem}.sigmf-data"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&data) {
+            Ok(f) => return Ok((data, std::io::BufWriter::new(f))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+/// Writes the `.sigmf-meta` next to the `.sigmf-data` at `data`: cf32_le at `rate`, centred on `freq`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_sigmf_meta(data: &std::path::Path, rate: f64, freq: f64, description: &str) -> std::io::Result<()> {
+    let meta = serde_json::json!({
+        "global": { "core:datatype": "cf32_le", "core:sample_rate": rate, "core:version": "1.0.0", "core:description": description, "core:recorder": "RustSDR" },
+        "captures": [{ "core:sample_start": 0, "core:frequency": freq }],
+        "annotations": [],
+    });
+    std::fs::write(data.with_extension("sigmf-meta"), serde_json::to_vec_pretty(&meta)?)
+}
+
 /// What a `.sigmf-meta` file says.
 struct Meta {
     fmt: RawFmt,
@@ -533,6 +562,28 @@ mod tests {
         assert!(sigmf_meta(b"not json").is_err());
         dev.add_bytes("lone.sigmf-meta", meta.as_bytes().to_vec());
         assert!(open(&dev, "lone.sigmf-meta").is_err(), "no data file");
+    }
+
+    #[test]
+    fn sigmf_written_plays_back() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("rustsdr-sigmf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("rx");
+        let (data, mut f) = create_sigmf(&base).unwrap();
+        write_sigmf_meta(&data, 48_000.0, 145.8e6, "receiver 1").unwrap();
+        let mut b = Vec::new();
+        sdr_core::iq::encode(sdr_core::iq::IqFormat::Cf32, &[Complex32::new(0.25, -0.5)], &mut b);
+        f.write_all(&b).unwrap();
+        drop(f);
+        let (again, _) = create_sigmf(&base).unwrap();
+        assert!(again.ends_with("rx-2.sigmf-data"), "{again:?}");
+        let mut d = open(&FileDevices::default(), data.with_extension("sigmf-meta").to_str().unwrap()).unwrap();
+        assert_eq!((d.sample_rate(), d.frequency()), (48_000.0, 145.8e6));
+        let mut buf = [Complex32::default(); 1];
+        d.read(&mut buf).unwrap();
+        assert_eq!(buf[0], Complex32::new(0.25, -0.5));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

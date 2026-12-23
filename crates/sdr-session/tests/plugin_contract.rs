@@ -374,3 +374,36 @@ fn channels_on_one_offset_share_their_input_seamlessly() {
         assert_eq!(samples(two.pump(20_000)), samples(one.pump(20_000)));
     }
 }
+
+#[test]
+fn decimation_rebuilds_the_channels_or_is_refused() {
+    let mut s = session();
+    s.handle(Command::AddChannel { plugin: "wide".into(), offset_hz: 0.0, settings: Value::Null });
+    s.drain_events();
+    s.handle(Command::SetDeviceSettings(json!({ "decimation": 4 })));
+    let ev = s.drain_events();
+    assert!(ev.contains(&Event::SampleRateChanged { hz: 250_000.0 }), "{ev:?}");
+    s.pump(25_000);
+    assert_eq!(s.pump(25_000)[0].samples.len(), 25_000, "wide now runs undecimated");
+    // 1 MS/s / 32 is below the channel's 50 kS/s: refused, and the radio stays as it was.
+    s.handle(Command::SetDeviceSettings(json!({ "decimation": 32 })));
+    assert!(s.drain_events().iter().any(|e| matches!(e, Event::Error(m) if m.contains("needs at least"))));
+    assert_eq!(s.sample_rate(), Some(250_000.0));
+}
+
+#[test]
+fn channel_iq_tap_gets_the_channels_own_iq() {
+    let mut s = session();
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: TONE_HZ, settings: Value::Null });
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let g = got.clone();
+    s.set_channel_iq_tap(1, Some(Box::new(move |f, r, iq: &[Complex32]| g.lock().unwrap().push((f, r, iq.len(), iq[iq.len() - 1].norm())))))
+        .unwrap();
+    assert!(s.set_channel_iq_tap(9, None).is_err());
+    s.pump(20_000);
+    s.pump(20_000);
+    // The tone sits on the channel: a steady unit magnitude at 50 kS/s, at 100.1 MHz.
+    let (f, r, n, m) = got.lock().unwrap()[1];
+    assert_eq!((f, r, n), (100e6 + TONE_HZ, 50_000.0, 1000));
+    assert!((m - 1.0).abs() < 0.01, "{m}");
+}

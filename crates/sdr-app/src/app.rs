@@ -158,6 +158,9 @@ pub(crate) struct Rig {
     /// The radio is lent to an rtl_tcp server for other programs.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) share: Option<crate::ui::share::Share>,
+    /// Where this radio's IQ goes over UDP, while it does.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) udp_out: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) stt: crate::ui::transcribe::RigStt,
     pub(crate) activity: crate::ui::activity::Activity,
@@ -241,6 +244,8 @@ impl Rig {
             master: (1.0, false),
             #[cfg(not(target_arch = "wasm32"))]
             share: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            udp_out: None,
             #[cfg(not(target_arch = "wasm32"))]
             stt: Default::default(),
             activity: Default::default(),
@@ -340,6 +345,11 @@ pub struct App {
     pub(crate) identify_db: bool,
     pub(crate) ai_keys: std::collections::BTreeMap<String, String>,
     net_addr: String,
+    /// A raw IQ stream typed on the start page (`iqtcp://…`, `iqudp://…`, `soundiq://…`).
+    iq_in: String,
+    /// Where IQ over UDP goes, and in which format.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) iq_out: (String, sdr_core::iq::IqFormat),
     /// Address typed for a rustsdr-node (Raspberry Pi).
     pub(crate) node_addr: String,
     pub(crate) pairing: Option<crate::ui::nodes::Pairing>,
@@ -549,6 +559,9 @@ impl App {
             show_analysis: false,
             identify_db: false,
             net_addr: String::new(),
+            iq_in: String::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            iq_out: ("127.0.0.1:7356".into(), sdr_core::iq::IqFormat::Cs16),
             node_addr: String::new(),
             pairing: None,
             last_scan: 0.0,
@@ -640,6 +653,12 @@ impl App {
     #[doc(hidden)]
     pub fn calibration_result(&self) -> Option<Result<(f64, f64), String>> {
         self.rig.calibrate.result()
+    }
+
+    /// The device settings as the radio last reported them (for UI tests).
+    #[doc(hidden)]
+    pub fn device_settings(&self) -> &serde_json::Value {
+        &self.rig.dev_settings
     }
 
     #[doc(hidden)]
@@ -1029,7 +1048,7 @@ impl App {
                     .prefs
                     .radios
                     .get(&info.driver)
-                    .filter(|_| !matches!(info.driver.as_str(), "file" | sdr_dev_demo::DRIVER))
+                    .filter(|_| !is_stream(&info.driver))
                 {
                     self.rig.auto_gain = saved.auto_gain;
                     let mut device = saved.device.clone();
@@ -2680,6 +2699,44 @@ impl App {
                 }
                 ui.end_row();
             }
+            if let Some(d) = s["decimation"].as_u64() {
+                ui.label("Corrections").on_hover_text("Fixes for what the radio's converter gets wrong. They work on every radio and are kept per kind of radio.");
+                ui.horizontal_wrapped(|ui| {
+                    for (key, text, tip) in [
+                        ("swap_iq", "Swap I/Q", "Swaps the I and Q samples, which mirrors the spectrum: for a sound card or a stream wired the other way round, where signals sit on the wrong side of the centre and sideband modes are reversed."),
+                        ("dc_block", "Remove DC", "Removes the spike at the centre of the spectrum that the radio's own offset makes."),
+                        ("iq_balance", "IQ balance", "Learns the gain and phase mismatch between I and Q and takes it out, so strong signals no longer show a weaker mirror image on the other side of the centre. Also removes DC."),
+                    ] {
+                        let mut on = s[key].as_bool().unwrap_or(false);
+                        if ui.checkbox(&mut on, text).on_hover_text(tip).changed() {
+                            s[key] = on.into();
+                            changed = true;
+                        }
+                    }
+                });
+                ui.end_row();
+                let tip = "Narrows the view: the radio keeps its sample rate and the samples are filtered and thinned by this factor, for finer detail around the centre and less work for the decoders.";
+                ui.label("Decimation").on_hover_text(tip);
+                let name = |f: u64| if f == 1 { "Off".to_string() } else { format!("÷{f}  ({:.3} MS/s)", self.rig.rate * d as f64 / f as f64 / 1e6) };
+                egui::ComboBox::from_id_salt("decimation").selected_text(name(d)).show_ui(ui, |ui| {
+                    for f in [1u64, 2, 4, 8, 16, 32, 64] {
+                        if ui.selectable_label(f == d, name(f)).clicked() && f != d {
+                            s["decimation"] = f.into();
+                            changed = true;
+                        }
+                    }
+                }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Decimation"));
+                ui.end_row();
+                if let Some(mut ppm) = s["fine_ppm"].as_f64() {
+                    let tip = "A fractional crystal correction in parts per million, on top of the radio's own whole-number one: for when a station sits a few hertz off even after calibrating. Any radio; same sign as Correction.";
+                    ui.label("Fine correction").on_hover_text(tip);
+                    if ui.add(egui::DragValue::new(&mut ppm).speed(0.01).range(-100.0..=100.0).fixed_decimals(2).suffix(" ppm")).on_hover_text(tip).changed() {
+                        s["fine_ppm"] = ppm.into();
+                        changed = true;
+                    }
+                    ui.end_row();
+                }
+            }
             if let Some(lo) = s["converter_hz"].as_f64() {
                 let tip = "A converter in front of the radio: an LNB on a satellite dish, or an up-converter for shortwave. Frequencies are then shown and typed as the real ones. QO-100: 9750 MHz LNB (needs an LNB power injector; the bias tee is too weak).";
                 static KINDS: std::sync::OnceLock<Vec<sdr_catalog::Converter>> = std::sync::OnceLock::new();
@@ -2716,6 +2773,8 @@ impl App {
         if self.rig.device.as_ref().is_some_and(|d| d.driver != "file") {
             self.share_row(ui);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.udp_out_row(ui);
         if changed {
             self.rig.dev_settings = s.clone();
             self.rig.engine.send(Command::SetDeviceSettings(s));
@@ -2893,6 +2952,9 @@ impl App {
                         if self.rtltcp_row(ui, "Or a radio on the network (rtl_tcp):") {
                             action = Some(Err(3));
                         }
+                        if self.rawiq_row(ui, "Or a raw IQ stream or a sound card:") {
+                            action = Some(Err(4));
+                        }
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Or watch for drones with this computer's Bluetooth, no radio needed:").color(theme::TEXT_DIM));
                             if ui.button("Drones…").on_hover_text("Open the drone list: Remote ID heard by this computer's Bluetooth or, on Linux, a Wi-Fi dongle in monitor mode").clicked() {
@@ -2909,13 +2971,20 @@ impl App {
     }
 
     /// Opens what the start page or the new-source page picked: a radio, or 0 = choose a file,
-    /// 1 = the demo, 2 = the typed path, 3 = the typed rtl_tcp address.
+    /// 1 = the demo, 2 = the typed path, 3 = the typed rtl_tcp address, 4 = the typed raw IQ stream.
     fn start_source(&mut self, ctx: &egui::Context, a: Result<DeviceInfo, u8>) {
         match a {
             Ok(d) => self.open_device(&d.driver, d.id),
             Err(0) => self.pick_file(ctx),
             Err(1) => self.open_demo(),
             Err(3) => self.open_device("rtltcp", self.net_addr.trim().to_string()),
+            Err(4) => {
+                let id = self.iq_in.trim().to_string();
+                match sdr_dev_rawiq::DRIVERS.into_iter().find(|d| id.starts_with(&format!("{d}://"))) {
+                    Some(d) => self.open_device(d, id),
+                    None => self.toast("Start the address with iqtcp://, iqudp:// or soundiq://", true),
+                }
+            }
             Err(_) => self.open_file(self.path.trim().to_string()),
         }
     }
@@ -2936,6 +3005,20 @@ impl App {
             ui.label(RichText::new(label).color(theme::TEXT_DIM));
             let edit = ui.add(egui::TextEdit::singleline(&mut self.net_addr).desired_width(ui.available_width() - 80.0).hint_text("host:1234")).on_hover_text("Address of an rtl_tcp server, e.g. 192.168.1.20:1234: a radio plugged into another computer that shares it with rtl_tcp or rustsdr rtl-tcp. Press Enter to connect.");
             ui.add_enabled(!self.net_addr.trim().is_empty(), egui::Button::new("Connect")).on_hover_text("Connect to the rtl_tcp server and use its radio like a local one").on_disabled_hover_text("Type the server's address on the left first").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+        })
+        .inner
+    }
+
+    /// The raw IQ stream row; true when Open (or Enter) was pressed.
+    fn rawiq_row(&mut self, ui: &mut egui::Ui, label: &str) -> bool {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).color(theme::TEXT_DIM));
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.iq_in).desired_width(ui.available_width() - 70.0).hint_text("iqtcp://host:5000?fmt=cs16&rate=2048000&freq=100e6")).on_hover_ui(|ui| {
+                ui.label("Raw IQ samples from another program, as a radio. Nothing connects or listens until you press Open, and only where you type:\n• iqtcp://HOST:PORT connects to a program that sends IQ over TCP\n• iqudp://HOST:PORT listens for IQ datagrams on that address (127.0.0.1: from this computer only)\n• soundiq://NAME takes a sound input as IQ, left = I, right = Q (no name: the default input)\nAdd ?fmt=cu8, cs8, cs16 or cf32 (default cu8), &rate= the stream's sample rate (needed for TCP and UDP) and &freq= its centre frequency.");
+                #[cfg(not(target_arch = "wasm32"))]
+                ui.label(format!("Sound inputs: {}", sdr_audio::inputs().join(", ")));
+            });
+            ui.add_enabled(!self.iq_in.trim().is_empty(), egui::Button::new("Open")).on_hover_text("Open the stream typed on the left").on_disabled_hover_text("Type the stream's address on the left first").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
         })
         .inner
     }
@@ -3025,6 +3108,9 @@ impl App {
                                 self.node_row(ui, "Raspberry Pi:");
                                 if self.rtltcp_row(ui, "rtl_tcp server:") {
                                     action = Some(Err(3));
+                                }
+                                if self.rawiq_row(ui, "Raw IQ stream:") {
+                                    action = Some(Err(4));
                                 }
                             });
                         }
@@ -3590,7 +3676,7 @@ impl Prefs {
 
     fn remember(&mut self, rig: &Rig) {
         let Some(dev) = rig.device.as_ref().filter(|d| {
-            !matches!(d.driver.as_str(), "file" | sdr_dev_demo::DRIVER) && rig.rate > 0.0
+            !is_stream(&d.driver) && rig.rate > 0.0
         }) else {
             return;
         };
@@ -3928,6 +4014,12 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
     }
+}
+
+/// A source whose rate and frequency come with it (a recording, the demo, a raw IQ stream): nothing
+/// to remember or restore for its kind.
+fn is_stream(driver: &str) -> bool {
+    matches!(driver, "file" | sdr_dev_demo::DRIVER) || sdr_dev_rawiq::DRIVERS.contains(&driver)
 }
 
 fn driver_icon(driver: &str) -> &'static str {

@@ -1,0 +1,15 @@
+[package]
+name = "sdr-dev-rawiq"
+description = "Raw IQ streams as a device: over TCP (connect) or UDP (listen) in cu8, cs16 or cf32, and a sound card (left = I, right = Q); plus IQ out over UDP."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-plugin-api.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sdr-audio = { path = "../../../adapters/audio" }

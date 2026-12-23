@@ -1,5 +1,6 @@
 //! Share this radio: lends the open radio to an rtl_tcp server (the one `rustsdr rtl-tcp` runs), so
 //! SDR++, gqrx, SDR# or another RustSDR on the network can use it. The view here pauses meanwhile.
+//! Or sends its IQ over UDP while it keeps running here.
 
 use crate::app::App;
 use crate::ui::theme;
@@ -75,6 +76,45 @@ impl App {
                     .clicked()
                 {
                     self.share_radio(PORT);
+                }
+            }
+        });
+    }
+
+    /// Tests: sends the radio's IQ over UDP to `to` in `fmt`, as the Send button does.
+    pub fn start_udp_out(&mut self, to: &str, fmt: sdr_core::iq::IqFormat) {
+        match sdr_dev_rawiq::UdpIqOut::new(to.trim(), fmt) {
+            Ok(mut out) => {
+                self.rig.engine.set_iq_tap("udp", Some(Box::new(move |_, _, block: &[sdr_core::Complex32]| out.send(block))));
+                self.rig.udp_out = Some(to.trim().to_string());
+            }
+            Err(e) => self.error(format!("IQ over UDP to {to}: {e}")),
+        }
+    }
+
+    pub(crate) fn udp_out_row(&mut self, ui: &mut egui::Ui) {
+        let fmts = [sdr_core::iq::IqFormat::Cu8, sdr_core::iq::IqFormat::Cs16, sdr_core::iq::IqFormat::Cf32];
+        let name = |f: sdr_core::iq::IqFormat| format!("{f:?}").to_lowercase();
+        ui.horizontal_wrapped(|ui| match self.rig.udp_out.clone() {
+            Some(to) => {
+                ui.label(RichText::new(format!("Sending IQ ({}) over UDP to {to}", name(self.iq_out.1))).color(theme::WARN));
+                if ui.button("Stop").on_hover_text("Stop sending IQ").clicked() {
+                    self.rig.engine.set_iq_tap("udp", None);
+                    self.rig.udp_out = None;
+                }
+            }
+            None => {
+                let tip = "Sends the radio's raw IQ, the whole view, as UDP datagrams to this address while you keep listening here: for GNU Radio, SDR++'s network source or a script. 127.0.0.1 keeps it on this computer; type another address to send it on the network, unencrypted.";
+                ui.label("IQ over UDP to").on_hover_text(tip);
+                ui.add(egui::TextEdit::singleline(&mut self.iq_out.0).desired_width(140.0)).on_hover_text(tip);
+                egui::ComboBox::from_id_salt("udp-out-fmt").selected_text(name(self.iq_out.1)).width(60.0).show_ui(ui, |ui| {
+                    for f in fmts {
+                        ui.selectable_value(&mut self.iq_out.1, f, name(f));
+                    }
+                }).response.on_hover_text("Sample format: 8-bit unsigned (as rtl_sdr), 16-bit signed or 32-bit float, little-endian, I first").widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "UDP IQ format"));
+                if ui.button("Send").on_hover_text(tip).clicked() {
+                    let to = self.iq_out.0.clone();
+                    self.start_udp_out(&to, self.iq_out.1);
                 }
             }
         });

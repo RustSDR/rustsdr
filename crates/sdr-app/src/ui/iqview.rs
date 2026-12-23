@@ -234,14 +234,11 @@ impl App {
                 let Some(ch) = self.selected_channel().map(|c| Channel { offset_hz: c.offset_hz, bandwidth_hz: c.settings.bandwidth_hz }) else {
                     return self.toast("Choose a receiver first: the trigger watches its channel", true);
                 };
-                if self.rig.rec.recording_iq() {
-                    return self.toast("Stop the IQ recording first: both read the raw radio", true);
-                }
                 let iq = &mut self.workbench.iq;
                 let armed = Arc::new(Mutex::new(Armed { trigger: Trigger::new(ch, iq.trig_db, iq.pre_ms / 1e3, iq.post_ms / 1e3), captures: Vec::new() }));
                 let a = armed.clone();
                 iq.armed = Some(armed);
-                self.rig.engine.set_iq_tap(Some(Box::new(move |f, r, block: &[Complex32]| {
+                self.rig.engine.set_iq_tap("trigger", Some(Box::new(move |f, r, block: &[Complex32]| {
                     let mut a = a.lock().unwrap();
                     let got = a.trigger.push(f, r, block);
                     a.captures.extend(got);
@@ -251,7 +248,7 @@ impl App {
             }
             Act::Disarm => {
                 self.workbench.iq.armed = None;
-                self.rig.engine.set_iq_tap(None);
+                self.rig.engine.set_iq_tap("trigger", None);
             }
             Act::OpenCapture(i) => {
                 let iq = &mut self.workbench.iq;
