@@ -398,14 +398,16 @@ impl App {
         match kind {
             Kind::Iq => self.rig.engine.set_iq_tap("record", Some(Box::new(move |f, r, block: &[Complex32]| {
                 let mut g = fs.lock().unwrap();
-                let Some(sink) = g[0].sink.as_mut() else { return };
+                // Empty once stopped: the engine may call this once more before it drops it.
+                let Some(f0) = g.first_mut() else { return };
+                let Some(sink) = f0.sink.as_mut() else { return };
                 if (f, r) != (freq, rate) {
                     // One file holds one frequency and rate: its name and header say which.
                     *sh.halted.lock().unwrap() = Some("the radio was retuned (a recording keeps one frequency)".into());
                 } else if write(sink, (0..2 * block.len()).map(|k| if k % 2 == 0 { block[k / 2].re } else { block[k / 2].im }), &sh) {
                     return;
                 }
-                g[0].sink = None; // dropping the writer finishes the file
+                f0.sink = None; // dropping the writer finishes the file
             }))),
             Kind::Sound if rp.per_receiver => self.rig.engine.set_channels_recorder(Some(Box::new(move |chs: &[sdr_session::ChannelAudio]| {
                 let mut g = fs.lock().unwrap();
@@ -424,11 +426,12 @@ impl App {
             }))),
             Kind::Sound | Kind::Channel(_) => self.rig.engine.set_recorder(Some(Box::new(move |mix: &[f32]| {
                 let mut g = fs.lock().unwrap();
-                if let Some(sink) = g[0].sink.as_mut()
+                if let Some(f0) = g.first_mut()
+                    && let Some(sink) = f0.sink.as_mut()
                     && !skipped(mix, rp.skip)
                     && !write(sink, mix.iter().map(|s| s * gain), &sh)
                 {
-                    g[0].sink = None;
+                    f0.sink = None;
                 }
             }))),
         }
@@ -465,7 +468,8 @@ impl App {
         let mut buf = Vec::new();
         self.rig.engine.set_channel_iq_tap(id, Some(Box::new(move |f, r, block: &[Complex32]| {
             let mut g = fs.lock().unwrap();
-            let Some(Sink::Raw(w)) = g[0].sink.as_mut() else { return };
+            let Some(f0) = g.first_mut() else { return };
+            let Some(Sink::Raw(w)) = f0.sink.as_mut() else { return };
             let why = match at {
                 None => sdr_dev_file::write_sigmf_meta(&data, r, f, &format!("RustSDR receiver {id}")).err().map(|e| format!("could not write the metadata ({e})")),
                 Some(was) if was != (f, r) => Some("the receiver moved or the radio was retuned (a recording keeps one frequency)".into()),
@@ -480,7 +484,7 @@ impl App {
             });
             if why.is_some() {
                 *sh.halted.lock().unwrap() = why;
-                g[0].sink = None;
+                f0.sink = None;
             }
         })));
         self.rig.rec.now = Some(Recording { kind: Kind::Channel(id), started: self.now, files, shared, scheduled: false });
