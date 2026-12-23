@@ -1,4 +1,4 @@
-//! Keying the transceiver for packet radio bursts (1200 baud AFSK over FM), the second transmit
+//! Keying the transceiver for packet radio bursts (1200 baud AFSK or 9600 baud G3RUH over FM), the second transmit
 //! path besides JS8/FT8. Every burst passes the same checks as JS8/FT8 (callsign, amateur licence,
 //! the whole FM channel inside a band the licence allows) plus hard limits: at most 10 s keyed at a
 //! time, a duty-cycle cap over a sliding window, and a lockout after repeated PTT/CAT failures.
@@ -14,8 +14,12 @@ use std::time::Duration;
 
 /// The FM channel a 1200 baud AFSK signal needs (±3 kHz deviation, 2.2 kHz top tone).
 pub const WIDTH_HZ: f64 = 12_500.0;
+/// The FM channel a 9600 baud G3RUH signal needs (±3 kHz deviation, 4.8 kHz of baseband).
+pub const WIDTH_9600_HZ: f64 = 25_000.0;
 /// FM packet is a 10 m and up mode; below that the band plans have no room for a 12.5 kHz channel.
 const LOWEST_HZ: f64 = 28e6;
+/// 9600 baud is a 2 m and up mode.
+const LOWEST_9600_HZ: f64 = 144e6;
 /// The APRS channels (Europe, North America): never for a BBS or other connected packet.
 const APRS_HZ: [f64; 2] = [144.800e6, 144.390e6];
 
@@ -40,6 +44,8 @@ pub struct Keyer {
     op: Operator,
     link: Link,
     dial_hz: f64,
+    /// 1200 or 9600: sets the channel width and the lowest band.
+    baud: u32,
     limits: Limits,
     /// (start, seconds) of each keying inside the duty-cycle window.
     history: VecDeque<(f64, f64)>,
@@ -49,8 +55,8 @@ pub struct Keyer {
 
 impl Keyer {
     /// Refuses at once unless [`Keyer::authorize`] passes.
-    pub fn new(op: Operator, link: Link, dial_hz: f64, limits: Limits) -> Result<Keyer, String> {
-        let k = Keyer { op, link, dial_hz, limits, history: VecDeque::new(), failures: 0, rig: None };
+    pub fn new(op: Operator, link: Link, dial_hz: f64, baud: u32, limits: Limits) -> Result<Keyer, String> {
+        let k = Keyer { op, link, dial_hz, baud, limits, history: VecDeque::new(), failures: 0, rig: None };
         k.authorize()?;
         Ok(k)
     }
@@ -60,13 +66,18 @@ impl Keyer {
         if !self.op.amateur {
             return Err("packet transmit needs a radio amateur licence (Settings › Transmit)".into());
         }
-        if self.dial_hz < LOWEST_HZ {
-            return Err("1200 baud FM packet is for 10 m and up".into());
+        let (width, lowest, name) = match self.baud {
+            1200 => (WIDTH_HZ, LOWEST_HZ, "1200 baud FM packet is for 10 m and up"),
+            9600 => (WIDTH_9600_HZ, LOWEST_9600_HZ, "9600 baud FM packet is for 2 m and up"),
+            b => return Err(format!("{b} baud: packet sends 1200 or 9600 baud")),
+        };
+        if self.dial_hz < lowest {
+            return Err(name.into());
         }
-        if APRS_HZ.iter().any(|f| (self.dial_hz - f).abs() < WIDTH_HZ) {
+        if APRS_HZ.iter().any(|f| (self.dial_hz - f).abs() < width) {
             return Err("that is the APRS channel; pick a packet channel from your band plan".into());
         }
-        transmit::check_rf(&self.op, self.dial_hz, WIDTH_HZ, &[Licence::Amateur])
+        transmit::check_rf(&self.op, self.dial_hz, width, &[Licence::Amateur])
     }
 
     pub fn dial_hz(&self) -> f64 {
@@ -150,21 +161,27 @@ mod tests {
     #[test]
     fn refuses_without_callsign_licence_or_band() {
         let l = Limits::default();
-        assert_eq!(Keyer::new(op(), Link::Vox, 144.625e6, l.clone()).unwrap().authorize().unwrap(), "2 m");
+        assert_eq!(Keyer::new(op(), Link::Vox, 144.625e6, 1200, l.clone()).unwrap().authorize().unwrap(), "2 m");
         let no_call = Operator { call: String::new(), ..op() };
-        assert!(Keyer::new(no_call, Link::Vox, 144.625e6, l.clone()).err().unwrap().contains("callsign"));
+        assert!(Keyer::new(no_call, Link::Vox, 144.625e6, 1200, l.clone()).err().unwrap().contains("callsign"));
         let no_licence = Operator { amateur: false, ..op() };
-        assert!(Keyer::new(no_licence, Link::Vox, 433.5e6, l.clone()).err().unwrap().contains("licence"));
+        assert!(Keyer::new(no_licence, Link::Vox, 433.5e6, 1200, l.clone()).err().unwrap().contains("licence"));
         // Outside the bands, over the edge, HF, and air band.
         for f in [146.0e6, 145.995e6, 7.05e6, 121.5e6, 144.8e6, 144.39e6] {
-            assert!(Keyer::new(op(), Link::Vox, f, l.clone()).is_err(), "{f}");
+            assert!(Keyer::new(op(), Link::Vox, f, 1200, l.clone()).is_err(), "{f}");
         }
+        // 9600 baud: a 25 kHz channel, 2 m and up, further from APRS; no other speeds.
+        assert_eq!(Keyer::new(op(), Link::Vox, 433.65e6, 9600, l.clone()).unwrap().authorize().unwrap(), "70 cm");
+        for f in [29.6e6, 144.81e6, 145.99e6] {
+            assert!(Keyer::new(op(), Link::Vox, f, 9600, l.clone()).is_err(), "{f}");
+        }
+        assert!(Keyer::new(op(), Link::Vox, 144.625e6, 2400, l.clone()).err().unwrap().contains("1200 or 9600"));
     }
 
     #[test]
     fn keys_cat_and_releases() {
         let (addr, st) = fake::spawn();
-        let mut k = Keyer::new(op(), Link::Cat(addr), 144.625e6, Limits::default()).unwrap();
+        let mut k = Keyer::new(op(), Link::Cat(addr), 144.625e6, 1200, Limits::default()).unwrap();
         let audio = vec![0.0; 4800];
         k.key(&audio, 48_000.0, 0.0, |_, _| {
             assert!(st.lock().unwrap().ptt, "keyed while playing");
@@ -177,7 +194,7 @@ mod tests {
 
     #[test]
     fn hard_limits() {
-        let mut k = Keyer::new(op(), Link::Vox, 144.625e6, Limits { duty: 0.1, window_s: 100.0, ..Limits::default() }).unwrap();
+        let mut k = Keyer::new(op(), Link::Vox, 144.625e6, 1200, Limits { duty: 0.1, window_s: 100.0, ..Limits::default() }).unwrap();
         let rate = 1000.0;
         // 10 s at most per keying.
         assert!(k.key(&vec![0.0; 10_500], rate, 0.0, |_, _| Ok(())).unwrap_err().contains("longer"));
@@ -188,7 +205,7 @@ mod tests {
         assert!((k.keyed_s(20.0) - 8.0).abs() < 1e-9);
         k.key(&vec![0.0; 4000], rate, 105.0, |_, _| Ok(())).unwrap();
         // Failed rig operations lock transmitting out.
-        let mut k = Keyer::new(op(), Link::Cat("127.0.0.1:1".into()), 144.625e6, Limits::default()).unwrap();
+        let mut k = Keyer::new(op(), Link::Cat("127.0.0.1:1".into()), 144.625e6, 1200, Limits::default()).unwrap();
         for _ in 0..3 {
             assert!(k.key(&[0.0; 10], rate, 0.0, |_, _| Ok(())).is_err());
         }
@@ -199,7 +216,7 @@ mod tests {
     #[test]
     fn watchdog_releases_a_stuck_burst() {
         let (addr, st) = fake::spawn();
-        let mut k = Keyer::new(op(), Link::Cat(addr), 144.625e6, Limits::default()).unwrap();
+        let mut k = Keyer::new(op(), Link::Cat(addr), 144.625e6, 1200, Limits::default()).unwrap();
         let t0 = std::time::Instant::now();
         let r = k.key(&[0.0; 48], 48_000.0, 0.0, |_, abort| {
             while !abort.load(Ordering::Relaxed) {

@@ -1,5 +1,5 @@
-//! Packet radio station through the operator's own transceiver: AX.25 over AFSK 1200, a KISS TNC
-//! on TCP for other packet software, and a gateway that lets callers connect over the air to a
+//! Packet radio station through the operator's own transceiver: AX.25 over AFSK 1200 or G3RUH
+//! 9600, a KISS TNC on TCP for other packet software, an optional digipeater and ID beacon, and a gateway that lets callers connect over the air to a
 //! telnet BBS (one BBS connection per caller). [`station`] is the logic without devices; [`start`]
 //! runs it on a thread with a sound input (or audio fed in, e.g. an SDR receiver's) and keys the
 //! rig through `sdr_rig::packet`, or writes the audio to a WAV file in dry-run mode.
@@ -117,7 +117,7 @@ pub fn start(cfg: Config, op: Operator, dial_hz: f64, limits: Limits, input: Inp
         Output::Rig { link, .. } => link.clone(),
         Output::DryRun { .. } => Link::Vox,
     };
-    let keyer = Keyer::new(op, link, dial_hz, limits);
+    let keyer = Keyer::new(op, link, dial_hz, cfg.baud, limits);
     let station = Station::new(cfg, RATE, kiss_any)?;
     let (stop, armed, drop_all) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let status = Arc::new(Mutex::new(Status { running: true, kiss: station.kiss_addr().map(|a| a.to_string()), ..Default::default() }));

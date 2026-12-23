@@ -20,8 +20,8 @@ the armed packet BBS gateway, through a licensed operator's own transceiver:
 
 - JS8 and FT8/FT4 only when the user clicks Send (Enter does not send; an assistant can only
   stage the message, and only if the user allowed it);
-- the packet BBS gateway answers callers only while the user has armed it (off at every
-  start), never on the APRS channel, at most 10 s per keying and within a duty-cycle cap,
+- the packet BBS gateway answers callers, and digipeats and sends its ID beacon if the user
+  turned those on, only while the user has armed it (off at every start), never on the APRS channel, at most 10 s per keying and within a duty-cycle cap,
   under the operator's own callsign;
 - only inside the built-in band plan for the user's licence, with the whole signal checked;
 - with VOX, only after the user ticks, once per session, that the rig's dial is on the

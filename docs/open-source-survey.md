@@ -35,7 +35,7 @@ here has been ported yet.
 | tetra | Real physical-layer and coding tables in place of the placeholders | osmo-tetra (AGPL-3.0) | Done: real burst layouts, coding and cell messages |
 | digital | Run every protocol on real IQ files; BER and RSSI per call, missing CSBK names | dsd-neo recordings (GPL-3.0+), MMDVMHost or-later files | Partly: bit error rate per call and more CSBKs; real IQ per protocol open |
 | ft8 / wspr / js8 | Run the published real WAVs; stronger FT8 decoding (OSD, a-priori) | ft8_lib (MIT), WSJT-X samples, mfsk-core (GPL-3.0) | Partly: FT8 golden test on real WAVs; OSD and a-priori open |
-| aprs | Several slicers in parallel and bit-flip retry; 9600 baud and FX.25 | Dire Wolf (GPL-2.0-or-later) | Open |
+| aprs | Several slicers in parallel and bit-flip retry; 9600 baud and FX.25 | Dire Wolf (GPL-2.0-or-later) | Partly: 9600 baud G3RUH; slicers, bit-flip retry and FX.25 open |
 | ism | 868 MHz FSK weather sensors, then the common 433 MHz weather stations, each checked on rtl_433_tests (local only) | rtl_433 (GPL-2.0-or-later) | Done: 868 MHz and common 433 MHz weather sensors |
 | rds | AF list, PTYN, EON, RT+, long PS, full character table, test vectors | redsea (MIT) | Done: AF, PTYN, EON, RT+, long PS, character table, checked on redsea vectors |
 | pager | FLEX from the newer multimon-ng demodulator; real P2000 and POCSAG recordings | multimon-ng (GPL-3.0+) | Done: FLEX at 1600/3200/6400 bit/s |

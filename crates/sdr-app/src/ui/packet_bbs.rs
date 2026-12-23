@@ -36,6 +36,15 @@ pub(crate) struct PacketPrefs {
     pub deny: String,
     /// Write the outgoing audio to a WAV file instead of keying.
     pub dry_run: bool,
+    /// 1200 (AFSK) or 9600 (G3RUH).
+    pub baud: u32,
+    /// Accept AX.25 2.2 modulo 128 links (SABME, XID).
+    pub mod128: bool,
+    /// Repeat frames addressed via the gateway (armed only).
+    pub digipeat: bool,
+    /// Minutes between ID beacons (armed only; 0 = off).
+    pub beacon_min: f64,
+    pub beacon_text: String,
 }
 
 impl Default for PacketPrefs {
@@ -55,6 +64,11 @@ impl Default for PacketPrefs {
             allow: String::new(),
             deny: String::new(),
             dry_run: false,
+            baud: 1200,
+            mod128: false,
+            digipeat: false,
+            beacon_min: 0.0,
+            beacon_text: "packet gateway to a BBS".into(),
         }
     }
 }
@@ -110,6 +124,11 @@ impl App {
         cfg.allow = list(&p.allow);
         cfg.deny = list(&p.deny);
         cfg.kiss = p.kiss.then(|| p.kiss_addr.clone());
+        cfg.baud = p.baud;
+        cfg.link.modulo128 = p.mod128;
+        cfg.digipeat = p.digipeat;
+        cfg.beacon_min = p.beacon_min;
+        cfg.beacon_text = p.beacon_text.clone();
         let t = &self.prefs.tx;
         let output = if p.dry_run {
             let path = crate::app::config_dir().ok_or("no settings folder for the dry-run file")?.join("packet-bbs-dry-run.wav");
@@ -175,7 +194,7 @@ impl App {
         let mut on = self.packet.armed;
         let r = ui
             .add_enabled(why.is_none() || on, egui::Checkbox::new(&mut on, RichText::new("Radio BBS gateway: answer callers automatically").strong()))
-            .on_hover_text("While ticked, the station answers packet callers and KISS clients by transmitting through your rig, without asking each time. Never saved: off again when RustSDR starts.")
+            .on_hover_text("While ticked, the station answers packet callers and KISS clients, and digipeats and beacons if those are on, by transmitting through your rig, without asking each time. Never saved: off again when RustSDR starts.")
             .on_disabled_hover_text(why.clone().unwrap_or_default());
         if r.changed() {
             self.packet.armed = on;
@@ -252,7 +271,7 @@ impl App {
         let status = self.packet.run.as_ref().map(|r| r.status());
         let running = status.is_some();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.label(RichText::new("Packet callers connect over the air (AX.25, 1200 baud) to your callsign-SSID and are passed to a telnet BBS on this computer or your network, such as OxideBBS. Other packet software can use RustSDR as a KISS TNC. Transmits only through your own rig, only while armed.").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("Packet callers connect over the air (AX.25, 1200 or 9600 baud) to your callsign-SSID and are passed to a telnet BBS on this computer or your network, such as OxideBBS. Other packet software can use RustSDR as a KISS TNC. Transmits only through your own rig, only while armed.").small().color(theme::TEXT_DIM));
             ui.horizontal(|ui| {
                 if running {
                     if ui.button("Stop the station").on_hover_text("Stop listening; releases PTT and ends every session").clicked() {
@@ -287,7 +306,15 @@ impl App {
                     }
                 }
             });
-            ui.label(RichText::new("1200 baud packet uses FM: the whole 12.5 kHz channel must lie in an amateur band your licence allows (Settings › Transmit).").small().color(theme::TEXT_DIM));
+            ui.horizontal(|ui| {
+                ui.label("Speed");
+                ui.add_enabled_ui(!running, |ui| {
+                    ui.radio_value(&mut self.prefs.packet.baud, 1200, "1200 baud (AFSK)");
+                    ui.radio_value(&mut self.prefs.packet.baud, 9600, "9600 baud (G3RUH)").on_hover_text("Needs the rig's 9600 data port (not the microphone or speaker) and a sound card at 48 kHz");
+                });
+            });
+            let width = if self.prefs.packet.baud == 9600 { "9600 baud packet uses FM: the whole 25 kHz channel, on 2 m and up," } else { "1200 baud packet uses FM: the whole 12.5 kHz channel" };
+            ui.label(RichText::new(format!("{width} must lie in an amateur band your licence allows (Settings › Transmit).")).small().color(theme::TEXT_DIM));
             ui.horizontal(|ui| {
                 ui.label("Gateway");
                 ui.label(RichText::new(format!("{}-", self.prefs.tx.call.trim().to_uppercase())).monospace());
@@ -297,7 +324,7 @@ impl App {
             theme::section(ui, "Receive");
             let p = &mut self.prefs.packet;
             ui.add_enabled_ui(!running, |ui| {
-                ui.radio_value(&mut p.sdr_input, true, "The selected SDR receiver").on_hover_text("Put a receiver on the packet channel in NFM and select it before starting");
+                ui.radio_value(&mut p.sdr_input, true, "The selected SDR receiver").on_hover_text("Put a receiver on the packet channel in NFM (25 kHz wide for 9600 baud) and select it before starting");
                 ui.radio_value(&mut p.sdr_input, false, "The rig's sound card");
                 if !p.sdr_input {
                     egui::ComboBox::from_id_salt("packet_in")
@@ -356,6 +383,21 @@ impl App {
                     ui.end_row();
                     ui.label("Never these");
                     ui.add(egui::TextEdit::singleline(&mut p.deny).desired_width(200.0));
+                    ui.end_row();
+                    ui.label("Modulo 128");
+                    ui.checkbox(&mut p.mod128, "Accept AX.25 2.2 extended links (SABME, XID)").on_hover_text("Callers may use sequence numbers up to 127: more frames per acknowledgement, which helps at 9600 baud. Callers that ask for it without this get the usual modulo 8 link.");
+                    ui.end_row();
+                    ui.label("Digipeater");
+                    ui.checkbox(&mut p.digipeat, "Repeat frames sent via this callsign-SSID").on_hover_text("Off by default. Only while armed, with the same limits as every other transmission. Only frames whose next hop is your gateway's callsign-SSID.");
+                    ui.end_row();
+                    ui.label("ID beacon");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut p.beacon_min).range(0.0..=240.0).speed(1.0).suffix(" min")).on_hover_text("0: off. Only while armed; never more often than every 10 minutes.");
+                        ui.add_enabled(p.beacon_min > 0.0, egui::TextEdit::singleline(&mut p.beacon_text).desired_width(200.0)).on_hover_text("Sent after your callsign-SSID as a UI frame to ID");
+                    });
+                    if p.beacon_min > 0.0 && p.beacon_min < 10.0 {
+                        p.beacon_min = 10.0;
+                    }
                     ui.end_row();
                     ui.label("KISS TNC");
                     ui.horizontal(|ui| {

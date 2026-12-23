@@ -3,7 +3,7 @@
 
 use super::*;
 use ax25::{Address, Event, Frame, Kind, Link as AxLink, kiss};
-use sdr_dsp::packet::{AfskDemod, afsk_modulate, hdlc_bits, with_fcs};
+use sdr_dsp::packet::{AfskDemod, G3ruhDemod, afsk_modulate, g3ruh_modulate, hdlc_bits, with_fcs};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 
@@ -60,34 +60,57 @@ fn station(bbs: &str) -> Station {
 }
 
 fn audio(frames: &[Frame]) -> Vec<f32> {
+    audio_at(frames, 1200)
+}
+
+fn audio_at(frames: &[Frame], baud: u32) -> Vec<f32> {
     let with: Vec<Vec<u8>> = frames.iter().map(|f| with_fcs(&f.encode())).collect();
     let refs: Vec<&[u8]> = with.iter().map(Vec::as_slice).collect();
-    afsk_modulate(&hdlc_bits(&refs, 25, 2), RATE).iter().map(|x| x * 0.5).collect()
+    let bits = hdlc_bits(&refs, 25, 2);
+    let audio = if baud == 9600 { g3ruh_modulate(&bits, 9600.0, RATE) } else { afsk_modulate(&bits, RATE) };
+    audio.iter().map(|x| x * 0.5).collect()
+}
+
+enum Demod {
+    Afsk(AfskDemod),
+    G3ruh(G3ruhDemod),
 }
 
 /// The caller's side of the air: its link, its demodulator, the text it got.
 struct Caller {
     link: AxLink,
-    demod: AfskDemod,
+    demod: Demod,
+    baud: u32,
     text: String,
 }
 
 impl Caller {
     fn new(call: &str) -> Caller {
-        let cfg = ax25::Config { srt_s: 2.0, ..Default::default() };
-        Caller { link: AxLink::new(a(call), a("OZ1BBS-1"), vec![], cfg), demod: AfskDemod::new(RATE), text: String::new() }
+        Caller::at(call, 1200, ax25::Config { srt_s: 2.0, ..Default::default() })
+    }
+
+    fn at(call: &str, baud: u32, cfg: ax25::Config) -> Caller {
+        let demod = if baud == 9600 { Demod::G3ruh(G3ruhDemod::new(RATE, 9600.0)) } else { Demod::Afsk(AfskDemod::new(RATE)) };
+        Caller { link: AxLink::new(a(call), a("OZ1BBS-1"), vec![], cfg), demod, baud, text: String::new() }
     }
 
     /// One 50 ms step: the caller transmits (or there is silence), then the gateway may answer.
     fn step(&mut self, st: &mut Station, now: f64) {
         self.link.tick(now);
         let out = self.link.output(now);
-        let sound = if out.is_empty() { vec![0.0; 2400] } else { audio(&out) };
+        let sound = if out.is_empty() { vec![0.0; 2400] } else { audio_at(&out, self.baud) };
         st.audio(&sound, RATE, now);
         st.poll(now);
         if let Some(b) = st.burst(now) {
-            for f in self.demod.process(&b.audio).iter().chain(&self.demod.process(&[0.0; 480])) {
-                self.link.receive(&Frame::decode(f).unwrap(), now);
+            let mut heard = Vec::new();
+            for x in [&b.audio[..], &[0.0; 480]] {
+                heard.extend(match &mut self.demod {
+                    Demod::Afsk(d) => d.process(x),
+                    Demod::G3ruh(d) => d.process(x),
+                });
+            }
+            for f in heard {
+                self.link.receive(&Frame::decode_with(&f, self.link.extended()).unwrap(), now);
             }
         }
         for e in self.link.events() {
@@ -133,6 +156,99 @@ fn a_caller_reaches_the_bbs_over_the_air() {
     assert_eq!(replies, [255, 254, 1, 255, 252, 31], "WILL answered DONT, DO answered WONT");
     assert!(st.monitor.iter().any(|l| l.starts_with("TX OZ1BBS-1>OZ9CAL: <UA R F>")), "{:?}", st.monitor);
     assert!(now < 300.0, "{now}");
+}
+
+/// 9600 baud G3RUH and a modulo 128 link with XID: the caller hears the gateway's ID and why it
+/// closes (no BBS here), and the link ends cleanly.
+#[test]
+fn a_9600_baud_caller_with_modulo_128() {
+    let mut cfg = Config::new(a("OZ1BBS-1"), "127.0.0.1:1");
+    cfg.access.txdelay = 10;
+    cfg.baud = 9600;
+    cfg.link.modulo128 = true;
+    let mut st = Station::new(cfg, RATE, false).unwrap();
+    st.set_armed(true);
+    let mut c = Caller::at("OZ9CAL", 9600, ax25::Config { srt_s: 1.0, modulo128: true, ..Default::default() });
+    c.link.connect(0.0);
+    let mut now = 0.0;
+    while now < 120.0 && !(c.text.ends_with("73\r") && c.link.state() == ax25::State::Disconnected) {
+        c.step(&mut st, now);
+        now += 0.05;
+    }
+    assert!(c.text.starts_with("OZ1BBS-1 RustSDR packet gateway") && c.text.ends_with("The BBS cannot be reached now. 73\r"), "{:?} {:?}", c.text, st.monitor);
+    assert_eq!(c.link.state(), ax25::State::Disconnected);
+    assert!(st.monitor.iter().any(|l| l.starts_with("RX OZ9CAL>OZ1BBS-1: <SABME C P>")), "{:?}", st.monitor);
+    assert!(st.monitor.iter().any(|l| l.starts_with("TX OZ1BBS-1>OZ9CAL: <XID R F>")), "{:?}", st.monitor);
+    // Unknown speeds are refused.
+    let mut bad = Config::new(a("OZ1BBS-1"), "127.0.0.1:1");
+    bad.baud = 2400;
+    assert!(Station::new(bad, RATE, false).is_err());
+}
+
+/// Digipeating: off by default and never unarmed; on, the frame goes out again byte for byte with
+/// our has-been-repeated bit set, only when we are the next digipeater in its path.
+#[test]
+fn digipeats_with_the_path_rewritten() {
+    let mut f = Frame::ui(&a("OZ9AAA"), &a("OZ9BBB"), &[a("OZ8DIG"), a("OZ1BBS-1"), a("RELAY")], b"via us");
+    f.digis[0].1 = true;
+    let bytes = f.encode();
+    let mut st = station("127.0.0.1:1");
+    st.cfg.access.persist = 255;
+    st.set_armed(true);
+    st.heard(&bytes, 0.0);
+    assert_eq!(st.waiting(), 0, "off by default");
+    st.cfg.digipeat = true;
+    st.set_armed(false);
+    st.heard(&bytes, 0.0);
+    assert_eq!(st.waiting(), 0, "not armed");
+    st.set_armed(true);
+    st.heard(&bytes, 0.0);
+    let b = st.burst(1.0).unwrap();
+    let out = Frame::decode(&b.frames[0]).unwrap();
+    assert_eq!(out.digis.iter().map(|d| d.1).collect::<Vec<_>>(), [true, true, false]);
+    assert_eq!(Frame { digis: f.digis.clone(), ..out.clone() }, f, "nothing else changed");
+    assert!(st.monitor.back().unwrap().starts_with("TX OZ9AAA>OZ9BBB,OZ8DIG*,OZ1BBS-1*,RELAY: <UI C> via us"), "{:?}", st.monitor);
+    // Not ours to repeat: someone else is next, or we already did, or it came from us.
+    let mut first = f.clone();
+    first.digis[0].1 = false;
+    let mut done = f.clone();
+    done.digis[1].1 = true;
+    let mine = Frame::ui(&a("OZ1BBS-1"), &a("OZ9BBB"), &[a("OZ1BBS-1")], b"loop");
+    for x in [first, done, mine] {
+        st.heard(&x.encode(), 2.0);
+    }
+    assert_eq!(st.waiting(), 0);
+}
+
+/// The ID beacon: never while unarmed, at most every 10 minutes whatever is asked.
+#[test]
+fn beacons_only_when_armed_and_not_too_often() {
+    let mut st = station("127.0.0.1:1");
+    st.cfg.access.persist = 255;
+    st.cfg.beacon_min = 1.0;
+    let mut t = 0.0;
+    while t < 7200.0 {
+        st.poll(t);
+        assert!(st.waiting() == 0 && st.burst(t).is_none(), "unarmed at {t}");
+        t += 30.0;
+    }
+    st.set_armed(true);
+    let mut sent = Vec::new();
+    while t < 7200.0 + 3600.0 {
+        st.poll(t);
+        if let Some(b) = st.burst(t) {
+            sent.push((t, Frame::decode(&b.frames[0]).unwrap()));
+        }
+        t += 30.0;
+    }
+    assert_eq!(sent.len(), 6, "{:?}", sent.iter().map(|x| x.0).collect::<Vec<_>>());
+    assert!(sent.windows(2).all(|w| w[1].0 - w[0].0 >= 600.0));
+    let f = &sent[0].1;
+    assert_eq!((f.kind, f.dest.call.as_str(), f.info.as_slice()), (Kind::Ui, "ID", &b"OZ1BBS-1 packet gateway to a BBS"[..]));
+    // Disarmed again: silent, and the queue is dropped.
+    st.set_armed(false);
+    st.poll(t + 1000.0);
+    assert!(st.waiting() == 0 && st.burst(t + 1000.0).is_none());
 }
 
 #[test]

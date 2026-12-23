@@ -1,5 +1,5 @@
 //! `rustsdr packet-bbs`: a radio BBS gateway. Packet callers connect over the air (AX.25, 1200
-//! baud AFSK) to your callsign-SSID and are bridged to a telnet BBS such as OxideBBS; a KISS TNC
+//! baud AFSK or 9600 baud G3RUH) to your callsign-SSID and are bridged to a telnet BBS such as OxideBBS; a KISS TNC
 //! listens on 127.0.0.1:8001 for other packet software. Receive from the rig's sound card or an
 //! SDR receiver in NFM; transmit only through your own rig (rigctld CAT or VOX), and only with
 //! `--arm`. `--dry-run` writes the outgoing audio to a WAV file instead of keying anything.
@@ -77,6 +77,21 @@ pub struct PacketBbsArgs {
     /// Most of every 10 minutes the transmitter may be keyed, percent.
     #[arg(long, default_value_t = 50.0)]
     pub duty: f64,
+    /// 1200 (AFSK) or 9600 (G3RUH, through the rig's 9600 data port; a 25 kHz channel, 2 m and up).
+    #[arg(long, default_value_t = 1200)]
+    pub baud: u32,
+    /// Accept and use AX.25 2.2 modulo 128 links (SABME, XID): wider windows for fast links.
+    #[arg(long)]
+    pub mod128: bool,
+    /// Repeat frames whose next digipeater is the gateway's callsign-SSID (only with --arm).
+    #[arg(long)]
+    pub digipeat: bool,
+    /// Send a UI beacon with your callsign every this many minutes (only with --arm; at least 10).
+    #[arg(long)]
+    pub beacon: Option<f64>,
+    /// The beacon's text after your callsign.
+    #[arg(long, default_value = "packet gateway to a BBS")]
+    pub beacon_text: String,
     #[command(flatten)]
     pub source: SourceArgs,
 }
@@ -99,6 +114,14 @@ pub fn run(a: &PacketBbsArgs, stop: &AtomicBool) -> Result<(), String> {
     cfg.allow = a.allow.clone();
     cfg.deny = a.deny.clone();
     cfg.kiss = (a.kiss != "off").then(|| a.kiss.clone());
+    cfg.baud = a.baud;
+    cfg.link.modulo128 = a.mod128;
+    cfg.digipeat = a.digipeat;
+    cfg.beacon_min = a.beacon.unwrap_or(0.0);
+    cfg.beacon_text = a.beacon_text.clone();
+    if cfg.beacon_min > 0.0 && cfg.beacon_min < 10.0 {
+        eprintln!("Beacon every 10 minutes (the shortest allowed).");
+    }
     let limits = Limits { duty: (a.duty / 100.0).clamp(0.0, 1.0), ..Limits::default() };
     let output = if a.dry_run {
         Output::DryRun { path: a.out.clone(), level: a.level }
@@ -131,7 +154,7 @@ pub fn run(a: &PacketBbsArgs, stop: &AtomicBool) -> Result<(), String> {
         let mut src = a.source.clone();
         let centre = src.freq.unwrap_or(a.dial - 250e3);
         src.freq = Some(centre);
-        let radio = crate::source::RadioArgs { mode: sdr_ch_radio::Mode::Nfm, bandwidth: Some(12.5e3), offset: Some(a.dial - centre), squelch: None, volume: 1.0, decode: Vec::new() };
+        let radio = crate::source::RadioArgs { mode: sdr_ch_radio::Mode::Nfm, bandwidth: Some(if a.baud == 9600 { 25e3 } else { 12.5e3 }), offset: Some(a.dial - centre), squelch: None, volume: 1.0, decode: Vec::new() };
         (src, radio, tx)
     });
     let printer = |seen: &mut u64| {

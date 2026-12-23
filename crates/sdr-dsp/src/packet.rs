@@ -1,7 +1,8 @@
 //! Packet-radio modem pieces: AFSK tone discriminator, zero-crossing clock recovery with a data
 //! carrier detect, NRZI and the HDLC deframer with its CRC-16/X.25 check, the Bell 202 AFSK 1200
-//! demodulator and modulator. The APRS decoder, the cubesat receiver, the flowgraph and the packet
-//! station share them. Written from the public Bell 202 and AX.25 2.2 specifications.
+//! demodulator and modulator, and the G3RUH 9600 baud FSK modem (scrambler x^17 + x^12 + 1, NRZI,
+//! baseband FSK). The APRS decoder, the cubesat receiver, the flowgraph and the packet station share
+//! them. Written from the public Bell 202, AX.25 2.2 and G3RUH modem descriptions.
 
 use num_complex::Complex32;
 use std::collections::VecDeque;
@@ -277,6 +278,118 @@ impl AfskDemod {
     }
 }
 
+/// The G3RUH scrambler, x^17 + x^12 + 1, self-synchronising: the receiver's copy falls into step
+/// after 17 bits whatever state either side started in.
+#[derive(Default)]
+pub struct G3ruhScrambler {
+    reg: u32,
+}
+
+impl G3ruhScrambler {
+    /// y[n] = x[n] ^ y[n-12] ^ y[n-17].
+    pub fn scramble(&mut self, bit: bool) -> bool {
+        let y = bit ^ (self.reg >> 11 & 1 == 1) ^ (self.reg >> 16 & 1 == 1);
+        self.reg = self.reg << 1 | y as u32;
+        y
+    }
+
+    /// x[n] = y[n] ^ y[n-12] ^ y[n-17].
+    pub fn descramble(&mut self, bit: bool) -> bool {
+        let x = bit ^ (self.reg >> 11 & 1 == 1) ^ (self.reg >> 16 & 1 == 1);
+        self.reg = self.reg << 1 | bit as u32;
+        x
+    }
+}
+
+/// HDLC bits → NRZI → G3RUH scrambler: the line bits of a 9600 (or 4800) baud FSK signal.
+pub fn g3ruh_bits(bits: &[bool]) -> Vec<bool> {
+    let (mut nrzi, mut scr) = (Nrzi::default(), G3ruhScrambler::default());
+    bits.iter().map(|&b| scr.scramble(nrzi.encode(b))).collect()
+}
+
+/// HDLC bits → G3RUH line bits → baseband FSK for the rig's 9600 data input at `rate`, peak about
+/// 1. A second-order low-pass at 0.6 × baud rounds the edges so the signal stays in its FM channel.
+pub fn g3ruh_modulate(bits: &[bool], baud: f64, rate: f64) -> Vec<f32> {
+    let mut lp = crate::audio::Biquad::lowpass(rate, 0.6 * baud, std::f64::consts::FRAC_1_SQRT_2);
+    let mut out = Vec::new();
+    let mut t = 0.0;
+    for b in g3ruh_bits(bits) {
+        t += rate / baud;
+        while (out.len() as f64) < t {
+            out.push(lp.run(if b { 1.0 } else { -1.0 }));
+        }
+    }
+    out
+}
+
+/// G3RUH FSK demodulator for FM-demodulated audio (a sound card on the rig's 9600 data output, or an
+/// SDR receiver): DC removal (a frequency offset is a DC level after FM), a one-symbol matched
+/// filter, clock recovery, the descrambler, NRZI and HDLC.
+pub struct G3ruhDemod {
+    dc: crate::audio::DcBlock,
+    taps: VecDeque<f32>,
+    sum: f32,
+    clock: ZeroCrossingClock,
+    scr: G3ruhScrambler,
+    nrzi: Nrzi,
+    hdlc: HdlcDeframer,
+    buf: Vec<f32>,
+    syms: Vec<f32>,
+    raw: Vec<bool>,
+}
+
+impl G3ruhDemod {
+    pub fn new(rate: f64, baud: f64) -> Self {
+        Self {
+            dc: crate::audio::DcBlock::new(rate, baud / 500.0),
+            taps: VecDeque::from(vec![0.0; (rate / baud).round().max(1.0) as usize]),
+            sum: 0.0,
+            clock: ZeroCrossingClock::new(rate, baud),
+            scr: G3ruhScrambler::default(),
+            nrzi: Nrzi::default(),
+            hdlc: HdlcDeframer::default(),
+            buf: Vec::new(),
+            syms: Vec::new(),
+            raw: Vec::new(),
+        }
+    }
+
+    /// Feeds audio; returns every frame whose CRC checks (without the CRC bytes).
+    pub fn process(&mut self, audio: &[f32]) -> Vec<Vec<u8>> {
+        self.buf.clear();
+        self.buf.extend_from_slice(audio);
+        self.dc.process(&mut self.buf);
+        for x in &mut self.buf {
+            self.sum += *x - self.taps.pop_front().unwrap_or(0.0);
+            self.taps.push_back(*x);
+            *x = self.sum;
+        }
+        self.syms.clear();
+        self.clock.process(&self.buf, &mut self.syms);
+        self.raw.clear();
+        let mut out = Vec::new();
+        for &s in &self.syms {
+            let raw = s > 0.0;
+            self.raw.push(raw);
+            if let Some(f) = self.hdlc.push(self.nrzi.decode(self.scr.descramble(raw))) {
+                out.push(f);
+            }
+        }
+        out
+    }
+
+    /// The line bits (before descrambling) of the last [`G3ruhDemod::process`] call, for other
+    /// framings on the same FSK signal.
+    pub fn line_bits(&self) -> &[bool] {
+        &self.raw
+    }
+
+    /// Data carrier detect: someone is sending on the channel now.
+    pub fn dcd(&self) -> bool {
+        self.clock.locked()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,5 +495,38 @@ mod tests {
         assert!(chunks.iter().all(|&on| on), "{chunks:?}");
         d.process(&vec![0.0; 4800]);
         assert!(!d.dcd(), "after the packet");
+    }
+    /// 9600 baud: modulator, noise and the demodulator, two frames in one burst; DCD follows.
+    #[test]
+    fn g3ruh_round_trip_in_noise() {
+        let a: Vec<u8> = (0..60u8).map(|i| i.wrapping_mul(29) ^ 0x5A).collect();
+        let b = b"OZ1ABC 9600 baud packet".to_vec();
+        for (baud, rate) in [(9600.0, 48_000.0), (9600.0, 44_100.0), (4800.0, 48_000.0)] {
+            let mut audio = vec![0.0; 2000];
+            audio.extend(g3ruh_modulate(&hdlc_bits(&[&with_fcs(&a), &with_fcs(&b)], 40, 4), baud, rate));
+            audio.extend([0.0; 2000]);
+            let mut seed = 11;
+            let n = noise(audio.len(), 0.25, &mut seed);
+            for (x, n) in audio.iter_mut().zip(n) {
+                *x = *x * 0.5 + 0.05 + n; // and a DC offset, as from a tuning error
+            }
+            let mut d = G3ruhDemod::new(rate, baud);
+            let mut locked = false;
+            let mut got = Vec::new();
+            for c in audio.chunks(500) {
+                got.extend(d.process(c));
+                locked |= d.dcd();
+            }
+            assert_eq!(got, vec![a.clone(), b.clone()], "{baud} {rate}");
+            assert!(locked && !d.dcd(), "DCD on during the burst, off after");
+        }
+        let mut bad = with_fcs(&a);
+        bad[5] ^= 0x10;
+        assert!(G3ruhDemod::new(48_000.0, 9600.0).process(&g3ruh_modulate(&hdlc_bits(&[&bad], 40, 4), 9600.0, 48_000.0)).is_empty());
+        // The descrambler undoes the scrambler from any starting state, after 17 bits.
+        let bits: Vec<bool> = (0..200).map(|i| (i * 7) % 5 < 2).collect();
+        let (mut s, mut d) = (G3ruhScrambler::default(), G3ruhScrambler { reg: 0x1_2345 });
+        let back: Vec<bool> = bits.iter().map(|&b| d.descramble(s.scramble(b))).collect();
+        assert_eq!(back[17..], bits[17..]);
     }
 }

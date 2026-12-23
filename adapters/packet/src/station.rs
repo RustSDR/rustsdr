@@ -1,12 +1,13 @@
-//! The packet station without devices: frames heard (from demodulated audio) go to the traffic
-//! monitor, the KISS clients and the BBS gateway; what the gateway and the KISS clients want sent
-//! waits for the channel (carrier detect, p-persistence, slot time) and comes out as one burst of
-//! AFSK audio. Nothing is ever sent while the station is not armed. Time is the caller's clock in
-//! seconds, so it is tested without waiting.
+//! The packet station without devices: frames heard (from demodulated audio, 1200 baud AFSK or
+//! 9600 baud G3RUH) go to the traffic monitor, the KISS clients and the BBS gateway; what the
+//! gateway, the digipeater, the beacon and the KISS clients want sent waits for the channel
+//! (carrier detect, p-persistence, slot time) and comes out as one burst of audio. Nothing is ever
+//! sent while the station is not armed: no answer, no digipeat, no beacon. Time is the caller's
+//! clock in seconds, so it is tested without waiting.
 
 use crate::telnet::Telnet;
 use ax25::{Address, Event, Frame, Kind, Link, kiss};
-use sdr_dsp::packet::{AFSK_BAUD, AfskDemod, afsk_modulate, hdlc_bits, with_fcs};
+use sdr_dsp::packet::{AfskDemod, G3ruhDemod, afsk_modulate, g3ruh_modulate, hdlc_bits, with_fcs};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -51,6 +52,14 @@ pub struct Config {
     pub access: Access,
     /// Longest burst of audio, seconds (the keyer refuses more than 10 s).
     pub max_burst_s: f64,
+    /// 1200 (AFSK) or 9600 (G3RUH FSK, through the rig's 9600 data port).
+    pub baud: u32,
+    /// Repeat frames whose next digipeater is our callsign-SSID (armed only).
+    pub digipeat: bool,
+    /// Minutes between UI beacons with the station ID (armed only; 0 = off, at least 10).
+    pub beacon_min: f64,
+    /// The beacon's text after the callsign.
+    pub beacon_text: String,
 }
 
 impl Config {
@@ -67,7 +76,16 @@ impl Config {
             link: ax25::Config::default(),
             access: Access::default(),
             max_burst_s: 9.0,
+            baud: 1200,
+            digipeat: false,
+            beacon_min: 0.0,
+            beacon_text: "packet gateway to a BBS".into(),
         }
+    }
+
+    /// Seconds between beacons, never under 10 minutes; `None`: no beacon.
+    pub fn beacon_interval_s(&self) -> Option<f64> {
+        (self.beacon_min > 0.0).then(|| (self.beacon_min * 60.0).max(MIN_BEACON_S))
     }
 
     fn admits(&self, call: &str) -> bool {
@@ -111,11 +129,35 @@ struct Session {
 /// Stop reading the BBS while this much waits for the radio (TCP then holds it back).
 const BACKLOG: usize = 2048;
 const MONITOR_LINES: usize = 300;
+/// Beacons at most every 10 minutes.
+pub const MIN_BEACON_S: f64 = 600.0;
+
+enum Demod {
+    Afsk(AfskDemod),
+    G3ruh(G3ruhDemod),
+}
+
+impl Demod {
+    fn process(&mut self, audio: &[f32]) -> Vec<Vec<u8>> {
+        match self {
+            Demod::Afsk(d) => d.process(audio),
+            Demod::G3ruh(d) => d.process(audio),
+        }
+    }
+
+    fn dcd(&self) -> bool {
+        match self {
+            Demod::Afsk(d) => d.dcd(),
+            Demod::G3ruh(d) => d.dcd(),
+        }
+    }
+}
 
 pub struct Station {
     pub cfg: Config,
     armed: bool,
-    demod: Option<(f64, AfskDemod)>,
+    demod: Option<(f64, Demod)>,
+    last_beacon: f64,
     sessions: Vec<Session>,
     kiss: Option<TcpListener>,
     clients: Vec<(TcpStream, kiss::Decoder)>,
@@ -134,6 +176,9 @@ impl Station {
     /// Opens the KISS listener if configured; refuses a KISS address that is not loopback unless
     /// `kiss_any` (other software on the network could then key the rig).
     pub fn new(cfg: Config, tx_rate: f64, kiss_any: bool) -> Result<Station, String> {
+        if ![1200, 9600].contains(&cfg.baud) {
+            return Err(format!("{} baud: the station runs 1200 or 9600 baud", cfg.baud));
+        }
         let kiss = match &cfg.kiss {
             Some(addr) => {
                 let sa = addr.to_socket_addrs().map_err(|e| format!("KISS address {addr}: {e}"))?.next().ok_or(format!("KISS address {addr} not found"))?;
@@ -150,6 +195,7 @@ impl Station {
             cfg,
             armed: false,
             demod: None,
+            last_beacon: f64::NEG_INFINITY,
             sessions: Vec::new(),
             kiss,
             clients: Vec::new(),
@@ -212,7 +258,8 @@ impl Station {
     /// Received audio (mono) at `rate`.
     pub fn audio(&mut self, samples: &[f32], rate: f64, now: f64) {
         if self.demod.as_ref().is_none_or(|d| d.0 != rate) {
-            self.demod = Some((rate, AfskDemod::new(rate)));
+            let d = if self.cfg.baud == 9600 { Demod::G3ruh(G3ruhDemod::new(rate, 9600.0)) } else { Demod::Afsk(AfskDemod::new(rate)) };
+            self.demod = Some((rate, d));
         }
         let frames = self.demod.as_mut().map(|d| d.1.process(samples)).unwrap_or_default();
         for f in frames {
@@ -224,9 +271,22 @@ impl Station {
     pub fn heard(&mut self, bytes: &[u8], now: f64) {
         let wire = kiss::encode(bytes);
         self.clients.retain_mut(|c| c.0.write_all(&wire).is_ok());
-        let Some(f) = Frame::decode(bytes) else { return };
+        // A modulo 128 S frame reads only as such; the link of its sender says which to use.
+        let Some(mut f) = Frame::decode(bytes).or_else(|| Frame::decode_with(bytes, true)) else { return };
+        if self.sessions.iter().any(|s| s.link.peer == f.src && s.link.extended())
+            && let Some(e) = Frame::decode_with(bytes, true)
+        {
+            f = e;
+        }
         self.note(format!("RX {}", f.describe()));
-        if f.dest != self.cfg.call || !f.delivered() || !self.armed {
+        if !self.armed {
+            return;
+        }
+        if let Some(d) = self.digipeat(&f, bytes) {
+            self.queue.push(d);
+            return;
+        }
+        if f.dest != self.cfg.call || !f.delivered() {
             return;
         }
         if let Some(s) = self.sessions.iter_mut().find(|s| s.link.peer == f.src) {
@@ -235,12 +295,24 @@ impl Station {
         }
         match f.kind {
             Kind::Sabm => self.answer(&f, now),
-            Kind::Sabme => self.reply(&f, Kind::Dm),
-            Kind::Disc => self.reply(&f, Kind::Dm),
+            Kind::Sabme if self.cfg.link.modulo128 => self.answer(&f, now),
+            Kind::Sabme | Kind::Disc => self.reply(&f, Kind::Dm),
             Kind::Dm | Kind::Ua | Kind::Ui => {}
             _ if f.command => self.reply(&f, Kind::Dm),
             _ => {}
         }
+    }
+
+    /// The frame to repeat, when digipeating is on and the next digipeater in its path is us:
+    /// the same bytes with our has-been-repeated bit set (the frame's modulus does not matter).
+    fn digipeat(&self, f: &Frame, bytes: &[u8]) -> Option<Vec<u8>> {
+        let i = f.digis.iter().position(|d| !d.1)?;
+        if !self.cfg.digipeat || f.digis[i].0 != self.cfg.call || f.src == self.cfg.call {
+            return None;
+        }
+        let mut out = bytes.to_vec();
+        out[7 * (2 + i) + 6] |= 0x80;
+        Some(out)
     }
 
     fn reply(&mut self, f: &Frame, kind: Kind) {
@@ -328,6 +400,14 @@ impl Station {
         }
         if self.armed {
             self.queue.extend(out);
+            if let Some(every) = self.cfg.beacon_interval_s()
+                && now - self.last_beacon >= every
+            {
+                self.last_beacon = now;
+                let id = Address { call: "ID".into(), ssid: 0 };
+                let text = format!("{} {}", self.cfg.call, self.cfg.beacon_text.trim());
+                self.queue.push(Frame::ui(&self.cfg.call, &id, &[], text.trim().as_bytes()).encode());
+            }
         }
     }
 
@@ -403,11 +483,12 @@ impl Station {
             return None;
         }
         let a = &self.cfg.access;
-        let flags = |units: u8| (f64::from(units) / 100.0 * AFSK_BAUD / 8.0).ceil() as usize;
+        let baud = f64::from(self.cfg.baud);
+        let flags = |units: u8| (f64::from(units) / 100.0 * baud / 8.0).ceil() as usize;
         let (pre, post) = (flags(a.txdelay).max(2), flags(a.txtail).max(1));
         // Bits per frame: bytes + FCS, a flag, worst-case stuffing (one bit in five).
-        let secs = |n: usize| (n + 3) as f64 * 8.0 * 1.2 / AFSK_BAUD;
-        let mut total = (pre + post) as f64 * 8.0 / AFSK_BAUD;
+        let secs = |n: usize| (n + 3) as f64 * 8.0 * 1.2 / baud;
+        let mut total = (pre + post) as f64 * 8.0 / baud;
         let mut take = 0;
         for f in &self.queue {
             if take > 0 && total + secs(f.len()) > self.cfg.max_burst_s {
@@ -419,7 +500,8 @@ impl Station {
         let frames: Vec<Vec<u8>> = self.queue.drain(..take).collect();
         let with: Vec<Vec<u8>> = frames.iter().map(|f| with_fcs(f)).collect();
         let refs: Vec<&[u8]> = with.iter().map(Vec::as_slice).collect();
-        let audio = afsk_modulate(&hdlc_bits(&refs, pre, post), self.tx_rate);
+        let bits = hdlc_bits(&refs, pre, post);
+        let audio = if self.cfg.baud == 9600 { g3ruh_modulate(&bits, baud, self.tx_rate) } else { afsk_modulate(&bits, self.tx_rate) };
         let mut to = Vec::new();
         for f in frames.iter().filter_map(|f| Frame::decode(f)) {
             self.note(format!("TX {}", f.describe()));

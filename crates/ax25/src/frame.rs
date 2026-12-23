@@ -1,4 +1,5 @@
-//! AX.25 frames (AX.25 2.2 §3–§4): the address field, the mod-8 control field, PID and info.
+//! AX.25 frames (AX.25 2.2 §3–§4): the address field, the control field (one byte, or two for I
+//! and S frames modulo 128), PID and info, and the XID parameter field (§4.3.3.7).
 //! Bytes here are without the FCS: `sdr_dsp::packet::with_fcs` adds it, the HDLC deframer checks
 //! and strips it.
 
@@ -51,7 +52,7 @@ impl fmt::Display for Address {
     }
 }
 
-/// Frame type and its sequence numbers (modulo 8).
+/// Frame type and its sequence numbers (modulo 8, or 128 when the frame's `ext` is set).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     I { ns: u8, nr: u8 },
@@ -95,6 +96,9 @@ pub struct Frame {
     /// A command (destination C bit set, source clear); else a response.
     pub command: bool,
     pub kind: Kind,
+    /// Modulo 128 (after SABME): I and S frames have a two-byte control field. The bytes do not
+    /// say which, so the link that receives a frame decodes it with [`Frame::decode_with`].
+    pub ext: bool,
     /// Poll (in a command) or final (in a response).
     pub pf: bool,
     /// I and UI frames only.
@@ -105,7 +109,7 @@ pub struct Frame {
 impl Frame {
     pub fn new(src: &Address, dest: &Address, path: &[Address], command: bool, kind: Kind, pf: bool) -> Frame {
         let pid = matches!(kind, Kind::I { .. } | Kind::Ui).then_some(PID_NONE);
-        Frame { dest: dest.clone(), src: src.clone(), digis: path.iter().map(|a| (a.clone(), false)).collect(), command, kind, pf, pid, info: Vec::new() }
+        Frame { dest: dest.clone(), src: src.clone(), digis: path.iter().map(|a| (a.clone(), false)).collect(), command, kind, ext: false, pf, pid, info: Vec::new() }
     }
 
     /// A UI frame (unconnected: beacons, APRS).
@@ -113,16 +117,22 @@ impl Frame {
         Frame { info: info.to_vec(), ..Frame::new(src, dest, path, true, Kind::Ui, false) }
     }
 
-    fn control(&self) -> u8 {
-        let pf = (self.pf as u8) << 4;
-        let s = |ss: u8, nr: u8| 0x01 | ss << 2 | pf | (nr & 7) << 5;
-        match self.kind {
-            Kind::I { ns, nr } => (ns & 7) << 1 | pf | (nr & 7) << 5,
-            Kind::Rr { nr } => s(0, nr),
-            Kind::Rnr { nr } => s(1, nr),
-            Kind::Rej { nr } => s(2, nr),
-            Kind::Srej { nr } => s(3, nr),
-            k => U.iter().find(|u| u.0 == k).map_or(0, |u| u.1) | pf,
+    /// The control field: one byte, or two for I and S frames modulo 128 (AX.25 2.2 Figure 4.1b:
+    /// N(S) or the S bits in the first byte, N(R) and P/F in the second).
+    fn control(&self, out: &mut Vec<u8>) {
+        let pf = self.pf as u8;
+        let (first, nr) = match self.kind {
+            Kind::I { ns, nr } => ((ns & 0x7F) << 1, nr),
+            Kind::Rr { nr } => (0x01, nr),
+            Kind::Rnr { nr } => (0x05, nr),
+            Kind::Rej { nr } => (0x09, nr),
+            Kind::Srej { nr } => (0x0D, nr),
+            k => return out.push(U.iter().find(|u| u.0 == k).map_or(0, |u| u.1) | pf << 4),
+        };
+        if self.ext {
+            out.extend([first, (nr & 0x7F) << 1 | pf]);
+        } else {
+            out.push((first & 0x0F) | pf << 4 | (nr & 7) << 5);
         }
     }
 
@@ -134,14 +144,19 @@ impl Frame {
         for (i, (a, h)) in self.digis.iter().enumerate() {
             a.encode(&mut out, *h, i + 1 == self.digis.len());
         }
-        out.push(self.control());
+        self.control(&mut out);
         out.extend(self.pid);
         out.extend(&self.info);
         out
     }
 
-    /// Parses a frame (without FCS); `None` if the address field or control byte is malformed.
+    /// Parses a frame (without FCS) modulo 8; `None` if the address field or control byte is malformed.
     pub fn decode(b: &[u8]) -> Option<Frame> {
+        Frame::decode_with(b, false)
+    }
+
+    /// Parses a frame; `ext`: I and S frames have the two-byte modulo 128 control field.
+    pub fn decode_with(b: &[u8], ext: bool) -> Option<Frame> {
         let mut addrs = Vec::new();
         let mut i = 0;
         loop {
@@ -160,14 +175,28 @@ impl Frame {
         }
         let ctl = *b.get(i)?;
         i += 1;
-        let pf = ctl & 0x10 != 0;
-        let nr = ctl >> 5;
-        let kind = if ctl & 1 == 0 {
-            Kind::I { ns: (ctl >> 1) & 7, nr }
-        } else if ctl & 3 == 1 {
-            [Kind::Rr { nr }, Kind::Rnr { nr }, Kind::Rej { nr }, Kind::Srej { nr }][(ctl >> 2 & 3) as usize]
+        let (kind, pf) = if ext && ctl & 3 != 3 {
+            let c2 = *b.get(i)?;
+            i += 1;
+            let nr = c2 >> 1;
+            let kind = if ctl & 1 == 0 {
+                Kind::I { ns: ctl >> 1, nr }
+            } else if ctl & 0xF0 != 0 {
+                return None;
+            } else {
+                [Kind::Rr { nr }, Kind::Rnr { nr }, Kind::Rej { nr }, Kind::Srej { nr }][(ctl >> 2 & 3) as usize]
+            };
+            (kind, c2 & 1 != 0)
         } else {
-            U.iter().find(|u| u.1 == ctl & !0x10)?.0
+            let nr = ctl >> 5;
+            let kind = if ctl & 1 == 0 {
+                Kind::I { ns: (ctl >> 1) & 7, nr }
+            } else if ctl & 3 == 1 {
+                [Kind::Rr { nr }, Kind::Rnr { nr }, Kind::Rej { nr }, Kind::Srej { nr }][(ctl >> 2 & 3) as usize]
+            } else {
+                U.iter().find(|u| u.1 == ctl & !0x10)?.0
+            };
+            (kind, ctl & 0x10 != 0)
         };
         let pid = match kind {
             Kind::I { .. } | Kind::Ui => {
@@ -183,7 +212,7 @@ impl Frame {
         let mut it = addrs.into_iter();
         let (dest, dc) = it.next()?;
         let (src, _) = it.next()?;
-        Some(Frame { dest, src, digis: it.collect(), command: dc, kind, pf, pid, info })
+        Some(Frame { dest, src, digis: it.collect(), command: dc, kind, ext, pf, pid, info })
     }
 
     /// Every digipeater has repeated it (or there are none): it is on its last hop.
@@ -215,6 +244,79 @@ impl Frame {
         };
         let text: String = self.info.iter().map(|&c| if (0x20..0x7F).contains(&c) { c as char } else if c == b'\r' { '|' } else { '.' }).collect();
         format!("{}>{}{path}: <{kind}> {text}", self.src, self.dest).trim_end().to_string()
+    }
+}
+
+/// The XID parameters AX.25 2.2 negotiates (§4.3.3.7, §6.3.2). `None`: not sent (keep the
+/// current value). Only implicit reject (REJ) and half duplex are offered: that is what [`crate::Link`] does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Xid {
+    /// Modulo 128 (else 8).
+    pub modulo128: bool,
+    /// Longest info field the sender takes, in bytes (sent as bits).
+    pub n1: Option<usize>,
+    /// Window the sender takes (k).
+    pub k: Option<usize>,
+    /// Acknowledgement timer T1, milliseconds.
+    pub t1_ms: Option<u32>,
+    /// Retries (N2).
+    pub n2: Option<u32>,
+}
+
+impl Xid {
+    /// The info field: FI 0x82, GI 0x80, the group length, then PI/PL/PV in ascending order.
+    /// Bit fields follow the spec's Figure 4.6 byte by byte; numbers are high byte first.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut p = vec![2, 2, 0x00, 0x21, 3, 3, 0x82, if self.modulo128 { 0xA8 } else { 0xA4 }, 0x02];
+        let mut num = |pi: u8, v: u32| {
+            let bytes = v.to_be_bytes();
+            let skip = bytes.iter().take(3).take_while(|&&b| b == 0).count();
+            p.push(pi);
+            p.push((4 - skip) as u8);
+            p.extend(&bytes[skip..]);
+        };
+        if let Some(n1) = self.n1 {
+            num(6, (n1 * 8).min(u32::MAX as usize) as u32);
+        }
+        if let Some(k) = self.k {
+            num(8, k.min(127) as u32);
+        }
+        if let Some(t) = self.t1_ms {
+            num(9, t);
+        }
+        if let Some(n) = self.n2 {
+            num(10, n);
+        }
+        let mut out = vec![0x82, 0x80];
+        out.extend((p.len() as u16).to_be_bytes());
+        out.extend(p);
+        out
+    }
+
+    /// Reads an XID info field; `None` if it is not the general-purpose parameter group. Unknown
+    /// parameters are skipped, as the spec asks.
+    pub fn decode(b: &[u8]) -> Option<Xid> {
+        if b.len() < 4 || b[0] != 0x82 || b[1] != 0x80 {
+            return None;
+        }
+        let gl = u16::from_be_bytes([b[2], b[3]]) as usize;
+        let mut p = b.get(4..4 + gl)?;
+        let mut x = Xid::default();
+        while p.len() >= 2 {
+            let (pi, pl) = (p[0], p[1] as usize);
+            let v = p.get(2..2 + pl)?;
+            let num = || v.iter().fold(0u32, |a, &b| a.wrapping_shl(8) | u32::from(b));
+            match pi {
+                3 if pl >= 2 => x.modulo128 = v[1] & 0x08 != 0 && v[1] & 0x04 == 0,
+                6 if pl > 0 => x.n1 = Some(num() as usize / 8),
+                8 if pl > 0 => x.k = Some((num() & 0x7F) as usize),
+                9 if pl > 0 => x.t1_ms = Some(num()),
+                10 if pl > 0 => x.n2 = Some(num()),
+                _ => {}
+            }
+            p = &p[2 + pl..];
+        }
+        Some(x)
     }
 }
 
@@ -280,6 +382,52 @@ mod tests {
         let mut d = crate::HdlcDeframer::default();
         let got: Vec<_> = crate::hdlc_bits(&[&crate::with_fcs(&rr)], 2, 2).into_iter().filter_map(|b| d.push(b)).collect();
         assert_eq!(got, vec![rr]);
+    }
+
+    /// Modulo 128: two-byte control fields for I and S frames (AX.25 2.2 Figure 4.1b), one byte for U.
+    #[test]
+    fn modulo_128_control_fields() {
+        let (me, you) = (a("OZ1ABC"), a("OZ2BBS-1"));
+        let ctl = |k, pf| {
+            let mut f = Frame::new(&me, &you, &[], true, k, pf);
+            f.ext = true;
+            f.encode()[14..].to_vec()
+        };
+        // I N(S)=100 N(R)=77 P: bits 1–7 N(S), bit 8 P, bits 9–15 N(R).
+        assert_eq!(ctl(Kind::I { ns: 100, nr: 77 }, true)[..2], [100 << 1, 77 << 1 | 1]);
+        assert_eq!(ctl(Kind::Rej { nr: 127 }, false), [0x09, 0xFE]);
+        assert_eq!(ctl(Kind::Sabme, true), [0x7F]);
+        for k in [Kind::I { ns: 99, nr: 120 }, Kind::Rr { nr: 64 }, Kind::Rnr { nr: 3 }, Kind::Srej { nr: 126 }, Kind::Ua, Kind::Disc] {
+            for pf in [false, true] {
+                let mut f = Frame::new(&me, &you, &[a("DIGI")], false, k, pf);
+                f.ext = true;
+                if matches!(k, Kind::I { .. }) {
+                    f.info = b"data".to_vec();
+                }
+                assert_eq!(Frame::decode_with(&f.encode(), true).as_ref(), Some(&f), "{k:?}");
+            }
+        }
+        // A modulo 128 RR read as modulo 8 has a stray byte: refused rather than misread.
+        let mut rr = Frame::new(&me, &you, &[], false, Kind::Rr { nr: 64 }, false);
+        rr.ext = true;
+        assert!(Frame::decode(&rr.encode()).is_none());
+        // Reserved bits in a modulo 128 S frame.
+        let mut bad = rr.encode();
+        bad[14] |= 0x40;
+        assert!(Frame::decode_with(&bad, true).is_none());
+    }
+
+    /// The XID info field of the spec's Figure 4.6 reads back; ours round-trips; junk is refused.
+    #[test]
+    fn xid_parameters() {
+        let fig = [0x82, 0x80, 0x00, 0x17, 0x02, 0x02, 0x00, 0x20, 0x03, 0x03, 0x86, 0xA8, 0x02, 0x06, 0x02, 0x04, 0x00, 0x08, 0x01, 0x02, 0x09, 0x02, 0x10, 0x00, 0x0A, 0x01, 0x03];
+        assert_eq!(Xid::decode(&fig), Some(Xid { modulo128: true, n1: Some(128), k: Some(2), t1_ms: Some(4096), n2: Some(3) }));
+        let x = Xid { modulo128: false, n1: Some(256), k: Some(7), t1_ms: Some(3000), n2: Some(10) };
+        assert_eq!(Xid::decode(&x.encode()), Some(x.clone()));
+        assert_eq!(&x.encode()[4..9], [2, 2, 0x00, 0x21, 3], "classes: balanced ABM, half duplex");
+        assert_eq!(Xid::decode(&[0x82, 0x80, 0, 0]), Some(Xid::default()));
+        assert!(Xid::decode(&[0x81, 0x80, 0, 0]).is_none());
+        assert!(Xid::decode(&[0x82, 0x80, 0, 9, 6, 2, 1]).is_none(), "shorter than its group length");
     }
 
     #[test]

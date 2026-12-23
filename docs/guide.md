@@ -193,7 +193,7 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 ### 📟 Packet BBS (a radio BBS gateway)
 
 Tools › 📟 Packet BBS lets packet radio stations call a BBS over the air: they connect (AX.25,
-1200 baud AFSK on FM) to your callsign-SSID, and RustSDR opens a telnet connection for each caller
+1200 baud AFSK or 9600 baud G3RUH on FM) to your callsign-SSID, and RustSDR opens a telnet connection for each caller
 to a BBS on your computer or network. Other packet programs can use RustSDR as a KISS TNC on
 127.0.0.1:8001. It transmits only through your own rig, and only while you have armed it.
 
@@ -209,7 +209,9 @@ to a BBS on your computer or network. Other packet programs can use RustSDR as a
    low and raise it until the deviation is right (about 3 kHz).
 3. **The channel.** Pick a packet channel from your national band plan's packet segment. 144.800 MHz
    (and 144.390 in North America) is APRS: never use it for the BBS, and RustSDR refuses it. The whole
-   12.5 kHz channel must lie in an amateur band your licence allows.
+   12.5 kHz channel must lie in an amateur band your licence allows. For **9600 baud**, wire the rig's
+   9600 data port (not the microphone and speaker) to a 48 kHz sound card; the whole 25 kHz channel
+   must lie in a band on 2 m or higher.
 4. **Receive** from an SDR receiver in NFM on that channel (select it before starting) or from the
    rig's sound card.
 5. **Start the station**, then tick *Radio BBS gateway: answer callers automatically*. A bar across
@@ -225,6 +227,13 @@ of any 10 minutes (adjustable), never while another station is sending, and is l
 3 failed rig operations in a row. Every transmission is listed with time, frequency, length and
 destination. *Dry run* writes the audio to `packet-bbs-dry-run.wav` in the settings folder instead
 of keying. See [TRANSMISSION.md](../TRANSMISSION.md).
+
+Three more settings, all off by default, all transmitting only while armed and under the same limits:
+*Modulo 128* accepts AX.25 2.2 extended links (SABME, then XID to agree the window, info length,
+T1 and retries), which help at 9600 baud; callers that do not ask for it get the usual link.
+*Digipeater* repeats frames whose next hop is your gateway's callsign-SSID, marking that hop done.
+*ID beacon* sends a short UI frame to `ID` with your callsign-SSID and a text, never more often than
+every 10 minutes.
 
 ### 🔀 Flowgraph
 
@@ -612,7 +621,7 @@ rustsdr rtl-tcp -d rtlsdr --listen 0.0.0.0:1234   # share the radio with SDR++, 
 rustsdr calibrate -d rtlsdr --band EGSM --gsmtap [::1]:4729   # clock error from GSM masts; GSMTAP to an IPv4 or IPv6 address
 rustsdr bits keyfob.cu8 --rate 2.048M --chain man1   # each burst's messages as bits and hex (also .sub and URH files)
 rustsdr transmit --rig 127.0.0.1:4532 --mode js8 --dial 7.078M --message "HB" --call OZ1ABC --licence amateur --dry-run   # writes transmit.wav
-rustsdr packet-bbs --bbs 127.0.0.1:2323 --call OZ1ABC-1 --licence amateur --dial 144.6625M --rig rigctld://127.0.0.1:4532 --input soundcard --arm   # radio BBS gateway (--dry-run writes packet-bbs.wav; --input sdr -d rtlsdr receives with an SDR)
+rustsdr packet-bbs --bbs 127.0.0.1:2323 --call OZ1ABC-1 --licence amateur --dial 144.6625M --rig rigctld://127.0.0.1:4532 --input soundcard --arm   # radio BBS gateway (--dry-run writes packet-bbs.wav; --input sdr -d rtlsdr receives with an SDR; --baud 9600, --mod128, --digipeat and --beacon 30 add the rest)
 ```
 
 `power` hops across ranges wider than the sample rate and averages each hop (`--time` seconds or

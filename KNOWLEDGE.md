@@ -205,7 +205,11 @@ TODO.md; finished task lists are in git history.
 - The second transmit path is the packet BBS gateway (`crates/ax25`, `adapters/packet`, `sdr_rig::packet`): it
   answers callers by itself, so it runs only while armed (never saved), on the operator's own rig, with an amateur
   licence, 10 s per keying, a duty-cycle cap, a lockout after rig failures and carrier detect. The BBS is any
-  telnet BBS, not modified; RustSDR is the radio side and opens one telnet connection per caller.
+  telnet BBS, not modified; RustSDR is the radio side and opens one telnet connection per caller. Its digipeater
+  and ID beacon are off by default and go out only while armed, through the same queue, keyer and log; the beacon
+  never more often than every 10 minutes. 9600 baud G3RUH uses a 25 kHz channel on 2 m and up. AX.25 XID: the spec's
+  Figure 4.6 has Classes of Procedures high byte first but HDLC Optional Functions low byte first; RustSDR sends
+  both that way and sends XID only on modulo 128 links (a 2.0 station may answer XID with FRMR).
 - Licence AGPL-3.0-only, compatible with the GPL-3.0 reference projects. Hamlib (LGPL) is reached over the
   network through `rigctld`, not linked.
 - Sources: earlier parts were built clean-room (one person read a reference and wrote a spec in `docs/specs/`,

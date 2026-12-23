@@ -1,5 +1,6 @@
 //! APRS decoder: FM → AFSK 1200 baud (Bell 202: mark 1200 Hz = 1, space 2200 Hz = 0) → NRZI →
-//! HDLC (flags, bit stuffing, CRC-16/X.25) → AX.25 UI frame → APRS packet.
+//! HDLC (flags, bit stuffing, CRC-16/X.25) → AX.25 UI frame → APRS packet. A second path hears
+//! 9600 baud G3RUH FSK (the shared `sdr_dsp::packet::G3ruhDemod`) on the same channel. Receive only.
 //! Written from the public Bell 202, AX.25 2.2 and APRS 1.0.1 specifications and the APRS 1.2
 //! addenda (weather, telemetry). Emits `aprs` events: [`Packet`].
 
@@ -101,7 +102,7 @@ impl RxChannelPlugin for AprsPlugin {
     fn descriptor(&self) -> ChannelDescriptor {
         ChannelDescriptor {
             id: "aprs",
-            name: "APRS packet (1200 baud)",
+            name: "APRS packet (1200 and 9600 baud)",
             min_sample_rate: 48_000.0,
         }
     }
@@ -475,6 +476,8 @@ struct Aprs {
     dec: Decimator,
     fm: FmDiscriminator,
     afsk: Afsk,
+    /// 9600 baud needs the wider audio of ~48 kS/s: its own decimator and discriminator.
+    fsk: (Decimator, FmDiscriminator, sdr_dsp::packet::G3ruhDemod),
     telemetry: TelemetryBook,
     iq: Vec<Complex32>,
     audio: Vec<f32>,
@@ -485,11 +488,14 @@ impl Aprs {
         // ~24 kS/s keeps the whole FM signal (±3 kHz deviation + 2.2 kHz tone).
         let factor = ((input_rate / 24_000.0).floor() as usize).max(1);
         let rate = input_rate / factor as f64;
+        let factor96 = ((input_rate / 48_000.0).floor() as usize).max(1);
+        let rate96 = input_rate / factor96 as f64;
         Self {
             settings,
             dec: Decimator::new(factor),
             fm: FmDiscriminator::new(rate, 3_000.0),
             afsk: Afsk::new(rate),
+            fsk: (Decimator::new(factor96), FmDiscriminator::new(rate96, 3_000.0), sdr_dsp::packet::G3ruhDemod::new(rate96, 9600.0)),
             telemetry: TelemetryBook::default(),
             iq: Vec::new(),
             audio: Vec::new(),
@@ -503,7 +509,13 @@ impl RxChannel for Aprs {
         self.dec.process(iq, &mut self.iq);
         self.audio.clear();
         self.fm.process(&self.iq, &mut self.audio);
-        for f in self.afsk.process(&self.audio) {
+        let mut frames = self.afsk.process(&self.audio);
+        self.iq.clear();
+        self.fsk.0.process(iq, &mut self.iq);
+        self.audio.clear();
+        self.fsk.1.process(&self.iq, &mut self.audio);
+        frames.extend(self.fsk.2.process(&self.audio));
+        for f in frames {
             if let Some(mut p) = parse_frame(&f) {
                 self.telemetry.apply(&mut p);
                 out.events.push(PluginEvent {
@@ -621,6 +633,43 @@ mod tests {
         );
         assert_eq!(p.symbol, Some(('/', '>')));
         assert_eq!(p.comment, "Driving around");
+    }
+
+    /// 9600 baud G3RUH on the same channel, FM at 3 kHz deviation with noise; an AFSK packet still decodes beside it.
+    #[test]
+    fn decodes_9600_baud() {
+        let f = frame("OZ1ABC-9", "APRS", &[], "!5540.12N/01234.56E>9600 baud");
+        let rate = 96_000.0f32;
+        let mut audio = sdr_dsp::packet::g3ruh_modulate(&hdlc_bits(&f), 9600.0, rate as f64);
+        audio.extend(std::iter::repeat_n(0.0, 4000));
+        audio.extend(afsk_audio(&frame("OZ1XYZ", "APRS", &[], ">1200 baud"), rate).iter().map(|a| a * 2.0));
+        let (mut ph, mut x) = (0f32, 5u32);
+        let mut iq: Vec<Complex32> = std::iter::repeat_n(0.0, 4000)
+            .chain(audio)
+            .chain(std::iter::repeat_n(0.0, 4000))
+            .map(|a| {
+                ph = (ph + std::f32::consts::TAU * 3_000.0 * a / rate) % std::f32::consts::TAU;
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let n = (x as f32 / u32::MAX as f32 - 0.5) * 0.3;
+                Complex32::from_polar(1.0, ph) + Complex32::new(n, -n)
+            })
+            .collect();
+        let mut ch = AprsPlugin.create(Value::Null, rate as f64).unwrap();
+        let mut out = ChannelOutput::default();
+        for chunk in iq.chunks_mut(4096) {
+            ch.process(chunk, &mut out);
+        }
+        let got: Vec<Packet> = out.events.iter().map(|e| serde_json::from_value(e.payload.clone()).unwrap()).collect();
+        assert_eq!(got.iter().map(|p| p.from.as_str()).collect::<Vec<_>>(), ["OZ1ABC-9", "OZ1XYZ"], "{got:?}");
+        assert_eq!(got[0].comment, "9600 baud");
+        // Noise alone gives nothing.
+        let mut ch = AprsPlugin.create(Value::Null, rate as f64).unwrap();
+        let mut out = ChannelOutput::default();
+        let noise: Vec<Complex32> = (0..96_000).map(|i| Complex32::from_polar(1.0, (i as f32 * 0.37).sin() * 9.0)).collect();
+        ch.process(&noise, &mut out);
+        assert!(out.events.is_empty());
     }
 
     #[test]

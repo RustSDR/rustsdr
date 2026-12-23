@@ -1,7 +1,7 @@
 //! Amateur satellite (cubesat) packet telemetry, receive only. FM → audio, then receivers side by side:
 //! - AX.25 at 1200 Bd AFSK (Bell 202), on the APRS demodulator;
-//! - AX.25 at 9600 and 4800 Bd FSK with the G3RUH scrambler (x^17 + x^12 + 1) and NRZI, written
-//!   from the public AX.25 2.2 and G3RUH modem descriptions;
+//! - AX.25 at 9600 and 4800 Bd FSK with the G3RUH scrambler (x^17 + x^12 + 1) and NRZI, on the
+//!   shared `sdr_dsp::packet::G3ruhDemod`;
 //! - GOMspace AX100 "ASM+Golay" frames on the same FSK bits: sync word, a Golay (24,12) length
 //!   field, the CCSDS randomiser and Reed-Solomon (255,223). Ported from gr-satellites
 //!   `lib/u482c_decode_impl.cc`, `lib/golay24.c` and `python/components/deframers/ax100_deframer.py`
@@ -14,11 +14,10 @@
 use num_complex::Complex32;
 use sdr_core::{PluginEvent, Result};
 use sdr_dsp::Decimator;
-use sdr_dsp::audio::{DcBlock, FmDiscriminator};
-use sdr_dsp::packet::{HdlcDeframer, Nrzi, ZeroCrossingClock};
+use sdr_dsp::audio::FmDiscriminator;
+use sdr_dsp::packet::G3ruhDemod;
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
 
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(CubesatPlugin);
@@ -59,60 +58,25 @@ impl Audio {
     }
 }
 
-/// FSK: DC removal (a frequency offset is a DC level after FM), a one-symbol matched filter, clock,
-/// then G3RUH + NRZI + HDLC and the AX100 deframer on the same bits.
+/// FSK: the shared G3RUH demodulator, and the AX100 deframer on the same line bits.
 struct Fsk {
     baud: u32,
-    dc: DcBlock,
-    taps: VecDeque<f32>,
-    sum: f32,
-    clock: ZeroCrossingClock,
-    scr: u32,
-    nrzi: Nrzi,
-    hdlc: HdlcDeframer,
+    demod: G3ruhDemod,
     ax100: Ax100,
-    buf: Vec<f32>,
-    syms: Vec<f32>,
 }
 
 impl Fsk {
     fn new(rate: f64, baud: f64) -> Self {
-        Self {
-            baud: baud as u32,
-            dc: DcBlock::new(rate, baud / 500.0),
-            taps: VecDeque::from(vec![0.0; (rate / baud).round().max(1.0) as usize]),
-            sum: 0.0,
-            clock: ZeroCrossingClock::new(rate, baud),
-            scr: 0,
-            nrzi: Nrzi::default(),
-            hdlc: HdlcDeframer::default(),
-            ax100: Ax100::default(),
-            buf: Vec::new(),
-            syms: Vec::new(),
-        }
+        Self { baud: baud as u32, demod: G3ruhDemod::new(rate, baud), ax100: Ax100::default() }
     }
 
     fn process(&mut self, audio: &[f32], out: &mut Vec<Frame>) {
-        self.buf.clear();
-        self.buf.extend_from_slice(audio);
-        self.dc.process(&mut self.buf);
-        for x in &mut self.buf {
-            self.sum += *x - self.taps.pop_front().unwrap_or(0.0);
-            self.taps.push_back(*x);
-            *x = self.sum;
+        for f in self.demod.process(audio) {
+            out.push((format!("G3RUH {}", self.baud), f));
         }
-        self.syms.clear();
-        self.clock.process(&self.buf, &mut self.syms);
-        for &s in &self.syms {
-            let raw = s > 0.0;
-            if let Some(p) = self.ax100.push(raw) {
+        for &bit in self.demod.line_bits() {
+            if let Some(p) = self.ax100.push(bit) {
                 out.push((format!("AX100 {}", self.baud), p));
-            }
-            // G3RUH descrambler: y[n] = x[n] ^ x[n-12] ^ x[n-17].
-            let bit = raw ^ (self.scr >> 11 & 1 == 1) ^ (self.scr >> 16 & 1 == 1);
-            self.scr = self.scr << 1 | raw as u32;
-            if let Some(f) = self.hdlc.push(self.nrzi.decode(bit)) {
-                out.push((format!("G3RUH {}", self.baud), f));
             }
         }
     }
@@ -271,14 +235,7 @@ pub mod synth {
 
     /// AX.25 frame (with CRC) → HDLC → NRZI → G3RUH scrambler, `rate / baud` samples per bit.
     pub fn g3ruh(frame: &[u8], baud: f64, rate: f64) -> Vec<f32> {
-        let (mut level, mut scr) = (false, 0u32);
-        let bits = sdr_ch_aprs::synth::hdlc_bits(frame).into_iter().map(|b| {
-            level ^= !b;
-            let s = level ^ (scr >> 11 & 1 == 1) ^ (scr >> 16 & 1 == 1);
-            scr = scr << 1 | s as u32;
-            s
-        });
-        nrz(bits.collect(), baud, rate)
+        nrz(sdr_dsp::packet::g3ruh_bits(&sdr_ch_aprs::synth::hdlc_bits(frame)), baud, rate)
     }
 
     /// AX100 ASM+Golay frame: preamble, sync word, length, randomised data + RS parity.

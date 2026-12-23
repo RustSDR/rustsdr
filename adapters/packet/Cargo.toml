@@ -1,6 +1,6 @@
 [package]
 name = "sdr-packet"
-description = "Packet radio station: AX.25 over AFSK 1200 through the operator's own transceiver, a KISS TNC on TCP and a gateway that bridges callers to a telnet BBS. Desktop only."
+description = "Packet radio station: AX.25 over AFSK 1200 or G3RUH 9600 through the operator's own transceiver, a KISS TNC on TCP and a gateway that bridges callers to a telnet BBS. Desktop only."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

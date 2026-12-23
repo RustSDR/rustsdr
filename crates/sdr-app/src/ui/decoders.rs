@@ -123,7 +123,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "aprs",
         title: "APRS (radio amateur positions)",
-        what: "Positions, weather reports and short messages sent by radio amateurs on 2 m. Stations appear on the map. Tunes to the APRS frequency you pick (FM).",
+        what: "Positions, weather reports and short messages sent by radio amateurs on 2 m, at 1200 or 9600 baud. Stations appear on the map. Tunes to the APRS frequency you pick (FM).",
         mode: Mode::Nfm,
         bandwidth_hz: 12_500.0,
     },

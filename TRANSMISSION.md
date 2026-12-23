@@ -27,17 +27,22 @@ and can interfere with safety services.
   `--dry-run` writes `transmit.wav` instead of keying anything.
 
 ## What is built (packet BBS gateway)
-- **What it does:** packet radio callers connect over the air (AX.25, 1200 baud AFSK on FM) to the
+- **What it does:** packet radio callers connect over the air (AX.25, 1200 baud AFSK or 9600 baud
+  G3RUH FSK on FM; modulo 8, or modulo 128 with XID when the operator allows it) to the
   operator's callsign-SSID and are bridged to a telnet BBS (OxideBBS or any other); other packet
   software can use RustSDR as a KISS TNC on 127.0.0.1:8001. Receive comes from an SDR receiver in
   NFM or the rig's sound card. The only transmitter is the operator's own rig (rigctld CAT + PTT, or
   VOX by sound card): no SDR transmits.
-- **Armed only:** the gateway answers callers (and KISS frames go out) only while *Radio BBS
+- **Digipeater and ID beacon (both off by default):** the digipeater repeats only frames whose next
+  hop is the gateway's callsign-SSID (never its own frames); the beacon is a UI frame to `ID` with the
+  callsign-SSID and a short text, at most once every 10 minutes whatever interval is set. Both go
+  through the same queue, channel access, keyer, limits and log as the gateway's answers.
+- **Armed only:** the gateway answers callers (and KISS frames, digipeats and beacons go out) only while *Radio BBS
   gateway: answer callers automatically* is ticked (Packet BBS tab or Settings › Transmit). It is
   never saved: off at every start. Unarmed, the station listens and sends nothing, not even a
-  "busy" reply. The command line needs `--arm`.
+  "busy" reply, digipeat or beacon. The command line needs `--arm`.
 - **Same checks as JS8/FT8, stricter:** callsign and amateur licence; the whole 12.5 kHz FM channel
-  inside an amateur band (10 m and up); the APRS channels 144.800 and 144.390 MHz are refused.
+  inside an amateur band (10 m and up), or for 9600 baud the whole 25 kHz channel (2 m and up); the APRS channels 144.800 and 144.390 MHz are refused.
   KISS frames go out only with the operator's own callsign as sender.
 - **Hard limits:** at most 10 s per keying; a duty-cycle cap (50 % of every 10 minutes by default);
   transmit locked out after 3 failed PTT/CAT operations in a row until the station is restarted.
