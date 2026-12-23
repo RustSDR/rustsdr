@@ -21,11 +21,14 @@ pub(crate) struct Spectro3d {
     /// Turn about the vertical axis and tilt towards the viewer (radians).
     yaw: f32,
     pitch: f32,
+    /// Wheel zoom (1 = the whole surface fits) and where the zoomed view is centred, in points.
+    zoom: f32,
+    pan: Vec2,
 }
 
 impl Default for Spectro3d {
     fn default() -> Self {
-        Self { open: false, rows: VecDeque::new(), at: (0.0, 0.0), yaw: -0.5, pitch: 0.6 }
+        Self { open: false, rows: VecDeque::new(), at: (0.0, 0.0), yaw: -0.5, pitch: 0.6, zoom: 1.0, pan: Vec2::ZERO }
     }
 }
 
@@ -53,7 +56,8 @@ impl Spectro3d {
 
 /// The surface of `rows` (newest first) fitted into `rect`: one quad per pair of neighbouring
 /// points, sorted far to near so nearer hills cover farther ones. Levels are scaled over `range`.
-pub(crate) fn surface(rows: &VecDeque<Vec<f32>>, (yaw, pitch): (f32, f32), rect: Rect, (lo, hi): (f32, f32), palette: Palette) -> Mesh {
+/// At `zoom` 1 the surface fits `rect`; larger draws it bigger about `rect`'s centre moved by `pan`.
+pub(crate) fn surface(rows: &VecDeque<Vec<f32>>, (yaw, pitch): (f32, f32), (zoom, pan): (f32, Vec2), rect: Rect, (lo, hi): (f32, f32), palette: Palette) -> Mesh {
     let mut mesh = Mesh::default();
     let (nr, nc) = (rows.len(), rows.front().map_or(0, Vec::len));
     if nr < 2 || nc < 2 {
@@ -69,14 +73,14 @@ pub(crate) fn surface(rows: &VecDeque<Vec<f32>>, (yaw, pitch): (f32, f32), rect:
         (x1, y * cp + z1 * sp, z1 * cp - y * sp)
     };
     // Turned, the box spans at most ±0.71 across and ±(0.71 + 0.25) up: every corner stays in `rect`.
-    let scale = (rect.width() / 1.42).min(rect.height() / 1.92);
+    let scale = (rect.width() / 1.42).min(rect.height() / 1.92) * zoom;
     let pts: Vec<(Pos2, f32, Color32)> = (0..nr)
         .flat_map(|r| (0..nc).map(move |c| (r, c)))
         .map(|(r, c)| {
             let (x, y, d) = project(c, r);
             // Farther rows a little darker, for depth.
             let col = palette.colour(t_of(rows[r][c])).gamma_multiply(1.0 - 0.35 * (d + 0.75).clamp(0.0, 1.5) / 1.5);
-            (rect.center() + Vec2::new(x * scale, -y * scale), d, col)
+            (rect.center() + pan + Vec2::new(x * scale, -y * scale), d, col)
         })
         .collect();
     let mut quads: Vec<(f32, usize, usize)> = (0..nr - 1)
@@ -116,7 +120,7 @@ impl App {
         let (c, rate) = s.at;
         ui.label(
             RichText::new(format!(
-                "Frequency across, time going back, level up: {} rows, newest at the front. Drag to turn and tilt it. Rows come at the waterfall's pace (Settings › Display › Waterfall).",
+                "Frequency across, time going back, level up: {} rows, newest at the front. Drag to turn and tilt it, scroll to zoom where the pointer is, double-click to reset. Rows come at the waterfall's pace (Settings › Display › Waterfall).",
                 s.rows.len()
             ))
             .small()
@@ -125,13 +129,27 @@ impl App {
         if rate > 0.0 {
             ui.label(RichText::new(format!("{:.3} – {:.3} MHz", (c - rate / 2.0) / 1e6, (c + rate / 2.0) / 1e6)).small());
         }
-        let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::drag());
+        let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let d = resp.drag_delta();
         s.yaw += d.x * 0.01;
         s.pitch = (s.pitch + d.y * 0.01).clamp(0.05, 1.5);
+        let area = resp.rect.shrink(20.0);
+        if let Some(at) = resp.hover_pos() {
+            // Wheel or pinch; the point under the pointer stays put.
+            let k = ui.input(|i| i.zoom_delta() * (i.smooth_scroll_delta.y / 300.0).exp());
+            if k != 1.0 {
+                let z = (s.zoom * k).clamp(1.0, 20.0);
+                let off = at - area.center();
+                s.pan = if z == 1.0 { Vec2::ZERO } else { off - (off - s.pan) * (z / s.zoom) };
+                s.zoom = z;
+            }
+        }
+        if resp.double_clicked() {
+            (s.yaw, s.pitch, s.zoom, s.pan) = (-0.5, 0.6, 1.0, Vec2::ZERO);
+        }
         painter.rect_filled(resp.rect, 0.0, Color32::from_rgb(12, 14, 20));
         let range = self.rig.plot_range.unwrap_or(self.rig.db_range);
-        painter.add(surface(&s.rows, (s.yaw, s.pitch), resp.rect.shrink(20.0), range, self.prefs.spec.palette));
+        painter.add(surface(&s.rows, (s.yaw, s.pitch), (s.zoom, s.pan), area, range, self.prefs.spec.palette));
         if s.rows.is_empty() {
             painter.text(resp.rect.center(), egui::Align2::CENTER_CENTER, "Waiting for the spectrum… (start the radio)", egui::FontId::proportional(14.0), theme::TEXT_DIM.into());
         }
@@ -167,15 +185,21 @@ mod tests {
         let rows: VecDeque<Vec<f32>> = (0..4).map(|r| (0..5).map(|c| -100.0 + 10.0 * (r + c) as f32).collect()).collect();
         let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(400.0, 300.0));
         for yaw in [-2.0f32, -0.5, 0.0, 1.0, 3.0] {
-            let m = surface(&rows, (yaw, 0.6), rect, (-100.0, -30.0), Palette::Classic);
+            let m = surface(&rows, (yaw, 0.6), (1.0, Vec2::ZERO), rect, (-100.0, -30.0), Palette::Classic);
             assert_eq!((m.vertices.len(), m.indices.len()), (3 * 4 * 4, 3 * 4 * 6));
             assert!(m.vertices.iter().all(|v| rect.contains(v.pos)), "yaw {yaw}");
         }
         // Seen from the front (no turn, tilted), the newest row (front, lower on screen) is drawn last.
-        let m = surface(&rows, (0.0, 0.6), rect, (-100.0, -30.0), Palette::Classic);
+        let m = surface(&rows, (0.0, 0.6), (1.0, Vec2::ZERO), rect, (-100.0, -30.0), Palette::Classic);
         let first_y = m.vertices[..4].iter().map(|v| v.pos.y).sum::<f32>();
         let last_y = m.vertices[m.vertices.len() - 4..].iter().map(|v| v.pos.y).sum::<f32>();
         assert!(last_y > first_y, "{first_y} {last_y}");
-        assert!(surface(&VecDeque::from(vec![vec![0.0; 5]]), (0.0, 0.6), rect, (-100.0, 0.0), Palette::Classic).is_empty());
+        // Zoomed twice about a moved centre, every point is twice as far from that centre.
+        let pan = Vec2::new(30.0, -10.0);
+        let z = surface(&rows, (0.0, 0.6), (2.0, pan), rect, (-100.0, -30.0), Palette::Classic);
+        for (a, b) in m.vertices.iter().zip(&z.vertices) {
+            assert!(((b.pos - rect.center() - pan) - (a.pos - rect.center()) * 2.0).length() < 1e-3);
+        }
+        assert!(surface(&VecDeque::from(vec![vec![0.0; 5]]), (0.0, 0.6), (1.0, Vec2::ZERO), rect, (-100.0, 0.0), Palette::Classic).is_empty());
     }
 }
