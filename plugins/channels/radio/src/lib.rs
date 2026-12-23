@@ -255,6 +255,10 @@ pub struct Settings {
     pub off: bool,
     /// Neural speech denoiser (RNNoise) on the sound.
     pub rnnoise: bool,
+    /// The radio demodulated the sound itself and sends it as one sideband (the ATS-Mini; the
+    /// session sets this from the device): AM, DSB, NFM and WFM play it as USB does, since their
+    /// own demodulator would garble it.
+    pub demodulated: bool,
 }
 
 impl Default for Settings {
@@ -300,6 +304,7 @@ impl Default for Settings {
             audio_view: false,
             off: false,
             rnnoise: false,
+            demodulated: false,
         }
     }
 }
@@ -737,6 +742,14 @@ struct Chain {
 
 impl Chain {
     fn new(s: &Settings, input_rate: f64) -> Self {
+        // Sound demodulated already (up to 15 kHz of it on FM broadcast): passed through as USB.
+        let pass;
+        let s = if s.demodulated && matches!(s.mode, Mode::Am | Mode::Dsb | Mode::Nfm | Mode::Wfm) {
+            pass = Settings { mode: Mode::Usb, bandwidth_hz: s.bandwidth_hz.min(15_000.0), ..s.clone() };
+            &pass
+        } else {
+            s
+        };
         let bw = s.bandwidth_hz.min(input_rate);
         let sh = s.filter_shift_hz.clamp(-input_rate / 4.0, input_rate / 4.0);
         let if_min = ((bw + 2.0 * sh.abs()) * 1.25).max(12_000.0);

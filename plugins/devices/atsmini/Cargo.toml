@@ -20,3 +20,7 @@ sdr-dev-demo = { path = "../demo" }
 sdr-audio = { path = "../../../adapters/audio" }
 # The ATS-Mini's USB CDC port. Default features off: no libudev needed on Linux (ports are found through sysfs).
 serialport = { version = "4", default-features = false }
+
+[dev-dependencies]
+# A receiver plays the demodulated sound back (a tone in, the same tone out).
+sdr-ch-radio = { path = "../../channels/radio" }

@@ -310,10 +310,12 @@ mod tests {
         let st = l.status.clone().unwrap();
         assert_eq!((st.dial_hz, st.mode), (14_074_000.0, Mode::Usb), "{:?}", l.message);
         assert_eq!(l.target(), None, "done");
-        // The keys: t, 15 turns up in AM, USB, the step on round from 10 kHz to 100 Hz (SSB goes
-        // on to the fine steps), 40 turns. No F (2.11), no E/e.
+        // The keys: t, seven bands down from ALL to 20M (USB there), 3 turns down with its 10 kHz
+        // step, the step on round to 100 Hz (SSB goes on to the fine steps), 40 turns. No F (2.11),
+        // no E/e.
         let got = String::from_utf8(m.lock().unwrap().got.clone()).unwrap();
-        assert_eq!(got, format!("t{}mSSSS{}", "R".repeat(15), "R".repeat(40)));
+        assert_eq!(got, format!("t{}rrrSSSS{}", "b".repeat(7), "R".repeat(40)));
+        assert_eq!(st.band, "20M");
         // The knob: the link follows.
         m.lock().unwrap().turn_knob(-3);
         run(&m, &mut l, t, 1.2);
@@ -330,6 +332,6 @@ mod tests {
         run(&m, &mut l, t, 8.0);
         assert_eq!(l.status.as_ref().unwrap().dial_hz, 7_074_000.0);
         let got = String::from_utf8(m.lock().unwrap().got.clone()).unwrap();
-        assert_eq!(got, "tmF7074000\r");
+        assert_eq!(got, format!("t{}MF7074000\r", "b".repeat(9)), "40M, USB, the dial");
     }
 }

@@ -129,7 +129,9 @@ pub fn check_frequency(dev: &dyn Device, hz: f64) -> Result<()> {
 /// A narrow receiver, as it describes itself in `settings()["narrow"]`: a radio whose IQ is only
 /// its own few kHz of audio (the ATS-Mini), which tunes in its own time and has its own signal
 /// meter. Tools that need a wide view of the band step its dial instead, or are off. It takes
-/// the write-only `{"narrow": {"set_mode": "USB"}}` (LSB, USB, AM or FM).
+/// the write-only `{"narrow": {"set_mode": "USB"}}` (LSB, USB, AM or FM; null: each band's usual
+/// mode), which its later tunes keep. Its settings may also say its `"mode"` now and
+/// `"demodulated": true` (its IQ is sound it demodulated itself: receivers play it as it comes).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Narrow {
     /// The part of the IQ that is real, relative to the dial, Hz: 0 to 3000 in USB, −3000 to 0 in LSB.

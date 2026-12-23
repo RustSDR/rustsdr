@@ -1018,6 +1018,34 @@ fn atsmini_demo() -> Harness<'static, App> {
     h
 }
 
+/// The demo ATS-Mini: USB picked on the radio, the receiver follows; a typed 14.074 MHz takes the
+/// radio to the 20M band in USB (not to ALL, and in the receiver's mode), and the Radio tab says so.
+#[test]
+fn atsmini_typed_frequency_sets_band_and_mode() {
+    use eframe::egui::{Event, Key, Modifiers};
+    use egui_kittest::kittest::Queryable;
+    let mut h = atsmini_demo();
+    assert!(wait_until(&mut h, |h| h.state().receiver_mode_and_width().is_some()), "no receiver");
+    h.get_by_label("📡 Radio").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Frequencies").is_some()), "the Radio tab's ATS-Mini part");
+    h.get_by_label("USB").click();
+    assert!(wait_until(&mut h, |h| h.state().receiver_mode_and_width().is_some_and(|m| m.0 == "Usb")), "the receiver did not follow the radio: {:?}", h.state().atsmini_state());
+    h.event(Event::Text("14.074".into()));
+    h.step();
+    h.step();
+    h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    let done = |h: &Harness<'static, App>| {
+        let a = h.state().atsmini_state();
+        a["dial_hz"] == 14_074_000.0 && a["band"] == "20M" && a["mode"] == "USB" && a["tuning"] == false
+    };
+    assert!(wait_until(&mut h, done) || wait_until(&mut h, done), "{:?}", h.state().atsmini_state());
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("band 20M").is_some()), "the Radio tab does not say 20M");
+    run_for(&mut h, 1500);
+    assert_eq!(h.state().receiver_mode_and_width().map(|m| m.0), Some("Usb".into()), "the receiver's mode changed");
+    assert_eq!(h.state().atsmini_state()["mode"], "USB");
+    save(&mut h, "atsmini_typed_frequency");
+}
+
 /// Opens a decoder's page on `source` and starts its band scan.
 fn start_band_scan(source: &str, title: &str) -> Harness<'static, App> {
     use egui_kittest::kittest::Queryable;

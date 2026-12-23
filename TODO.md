@@ -29,7 +29,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ### Untested on real hardware
 - [ ] 📉 Antenna analyser › Use the radio with a real noise source and return-loss bridge, on an RTL-SDR and the Mini SDR: the OPEN-to-LOAD margin, whether the trimmed step edges (25 %) clear the tuner's filter, an antenna's SWR against a NanoVNA's; the vector mode on a KrakenSDR.
 - [ ] RTL-SDR bias tee switched off at open and on close.
-- [ ] ATS-Mini on the real radio (firmware 2.11 and 2.34+): the status log switched on and back off, the view following the knob, tuning by encoder steps (E/e or R/r by layout) and by `F`, the mode keys, the sound card's IQ the right way round in USB and LSB, no reset on open or close; a band scan, the FM station list and the Band monitor (how long each tune takes, what its meter reads); and a browser version (no sound-card IQ there yet).
+- [ ] ATS-Mini on the real radio (firmware 2.11 and 2.34+): the status log switched on and back off, the view following the knob, tuning by encoder steps (E/e or R/r by layout) and by `F`, the mode keys, the band and the receiver's mode on every tune (the broadcast bands from 11M to 90M on newer firmware too), the receiver following a mode turned on the radio, the sound card's IQ the right way round in USB and LSB, no reset on open or close; a band scan, the FM station list and the Band monitor (how long each tune takes, what its meter reads); and a browser version (no sound-card IQ there yet).
 - [ ] RTL-SDR `direct_sampling` 0 refused when the tuner is unknown.
 - [ ] Z-Wave's second channel follows the receiver.
 - [ ] Spur-comb and tuning-step rules in `crates/sdr-session/src/relate.rs`: tuned on one real RTL-SDR sweep only.

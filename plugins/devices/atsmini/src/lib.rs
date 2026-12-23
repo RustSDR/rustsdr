@@ -6,11 +6,14 @@
 //! demodulated), and its conjugate on dial − f in LSB, so the spectrum shows the radio's passband,
 //! about 3 kHz, the right way round. The IQ is then raised to a whole multiple of the card's rate of
 //! at least 250 kS/s, the rate the app's receivers start from; decoders then run on it as on any
-//! radio.
+//! radio. The sound is already demodulated, and the settings say so (`narrow.demodulated`): the
+//! session's receivers then play it as one sideband whatever their mode, since an AM or FM
+//! demodulator would garble it.
 //!
 //! Its USB serial remote (see [`proto`]) tells the dial, band, mode, RSSI and SNR, follows the knob,
-//! and tunes from the app. Without it (the remote is off, or old firmware) the source still runs:
-//! the dial and mode are typed by hand.
+//! and tunes from the app. Every tune sets the band, then the mode last asked for (the app's
+//! receiver's), then the dial. Without it (the remote is off, or old firmware) the source still
+//! runs: the dial and mode are typed by hand.
 //!
 //! Ids: `atsmini://PORT?audio=NAME` (no audio: the default sound input), `atsmini://demo` for the
 //! demo ATS-Mini: a simulated receiver on a mock port, playing the demo radio's band.
@@ -174,6 +177,9 @@ pub struct AtsMini {
     /// The dial and mode typed by hand while the remote is silent.
     manual_hz: f64,
     manual_mode: Mode,
+    /// The mode last asked for (the app's receiver's): every tune goes there, as far as the band
+    /// allows ([`proto::mode_at`]); `None`: the band's usual mode.
+    want: Option<Mode>,
 }
 
 impl AtsMini {
@@ -191,6 +197,7 @@ impl AtsMini {
             samples: 0,
             manual_hz: START_HZ,
             manual_mode: Mode::Usb,
+            want: None,
         }
     }
 
@@ -256,7 +263,7 @@ impl Device for AtsMini {
     fn set_frequency(&mut self, hz: f64) -> Result<()> {
         self.manual_hz = hz;
         if self.live().is_some() {
-            self.link.tune(Some(hz), None);
+            self.link.tune(Some(hz), Some(proto::mode_at(hz, self.want)));
         }
         Ok(())
     }
@@ -271,6 +278,9 @@ impl Device for AtsMini {
                 "passband_hz": pass,
                 "tuning": self.link.target().is_some(),
                 "tunable": st.is_some(),
+                // The radio demodulates: its sound is played as it comes, whatever the receiver's mode.
+                "demodulated": true,
+                "mode": st.map(|s| s.mode.name()),
                 "level_db": st.map(|s| s.rssi_dbuv),
                 "snr_db": st.and_then(|s| s.snr_db),
             },
@@ -289,16 +299,21 @@ impl Device for AtsMini {
             }
         })
     }
-    /// `{"atsmini": {"set_mode": "LSB"}}` (or `"narrow"` for `"atsmini"`, as scans send it) and
-    /// `{"atsmini": {"set_audio_input": NAME or null}}`; write-only keys, so an echo of
-    /// [`Device::settings`] changes nothing.
+    /// `{"atsmini": {"set_mode": "LSB"}}` (or `"narrow"` for `"atsmini"`, as the app sends it; null:
+    /// the band's usual mode from the next tune on) and `{"atsmini": {"set_audio_input": NAME or
+    /// null}}`; write-only keys, so an echo of [`Device::settings`] changes nothing.
     fn set_settings(&mut self, v: serde_json::Value) -> Result<()> {
         let a = &v["atsmini"];
         if let Some(m) = a.get("set_mode").or_else(|| v["narrow"].get("set_mode")) {
-            let m = m.as_str().and_then(Mode::parse).ok_or_else(|| Error::InvalidArgument(format!("set_mode is FM, LSB, USB or AM, not {m}")))?;
-            self.manual_mode = m;
-            if self.live().is_some() {
-                self.link.tune(None, Some(m));
+            self.want = match m {
+                serde_json::Value::Null => None,
+                m => Some(m.as_str().and_then(Mode::parse).ok_or_else(|| Error::InvalidArgument(format!("set_mode is FM, LSB, USB or AM, not {m}")))?),
+            };
+            if let Some(m) = self.want {
+                self.manual_mode = m;
+                if self.live().is_some() {
+                    self.link.tune(None, Some(proto::mode_at(self.frequency(), Some(m))));
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -559,6 +574,7 @@ mod tests {
         run(&mut d, 25.0);
         let s = d.settings();
         assert_eq!((s["atsmini"]["dial_hz"].as_f64(), s["atsmini"]["mode"].as_str(), s["atsmini"]["tuning"].as_bool()), (Some(14_074_000.0), Some("USB"), Some(false)), "{s}");
+        assert_eq!((s["atsmini"]["band"].as_str(), s["narrow"]["mode"].as_str(), s["narrow"]["demodulated"].as_bool()), (Some("20M"), Some("USB"), Some(true)), "{s}");
         // The meter follows what the radio hears (the demo's FT8 comes and goes).
         assert!((5..=60).contains(&s["atsmini"]["rssi_dbuv"].as_u64().unwrap()), "{s}");
         let n = sdr_core::Narrow::of(&s).unwrap();
@@ -572,5 +588,76 @@ mod tests {
         assert_eq!((n.passband_hz, n.tuning), ((-3000.0, 0.0), false));
         assert!(d.set_settings(json!({ "atsmini": { "set_mode": "CW" } })).is_err());
         assert!(d.set_sample_rate(96e3).is_err());
+    }
+
+    /// Runs the demo for `secs` of its sound.
+    fn run(d: &mut AtsMini, secs: f64) {
+        let mut buf = vec![Complex32::default(); 2880];
+        for _ in 0..(secs * 100.0) as usize {
+            d.read(&mut buf).unwrap();
+        }
+    }
+
+    /// (band, mode, dial) as the radio reports them.
+    fn where_is(d: &AtsMini) -> (String, String, f64) {
+        let a = &d.settings()["atsmini"];
+        (a["band"].as_str().unwrap_or("").into(), a["mode"].as_str().unwrap_or("").into(), a["dial_hz"].as_f64().unwrap_or(0.0))
+    }
+
+    #[test]
+    fn a_plain_retune_takes_the_band_and_the_receivers_mode() {
+        let mut d = AtsMini::demo();
+        run(&mut d, 2.0);
+        // The receiver is in USB; then a frequency is typed: 40M in USB, not the band's LSB.
+        d.set_settings(json!({ "narrow": { "set_mode": "USB" } })).unwrap();
+        run(&mut d, 2.0);
+        d.set_frequency(7_074_000.0).unwrap();
+        run(&mut d, 15.0);
+        assert_eq!(where_is(&d), ("40M".into(), "USB".into(), 7_074_000.0));
+        // In AM, 9.65 MHz goes to the broadcast band 31M in AM.
+        d.set_settings(json!({ "narrow": { "set_mode": "AM" } })).unwrap();
+        d.set_frequency(9_650_000.0).unwrap();
+        run(&mut d, 15.0);
+        assert_eq!(where_is(&d), ("31M".into(), "AM".into(), 9_650_000.0));
+        // No receiver: the band's usual mode (USB above 10 MHz).
+        d.set_settings(json!({ "narrow": { "set_mode": null } })).unwrap();
+        d.set_frequency(14_074_000.0).unwrap();
+        run(&mut d, 15.0);
+        assert_eq!(where_is(&d), ("20M".into(), "USB".into(), 14_074_000.0));
+    }
+
+    /// The radio's AM and FM sound is already demodulated: a receiver in AM, NFM or WFM (told so
+    /// by the session) plays a tone from the radio as the same tone.
+    #[test]
+    fn a_receiver_in_am_or_fm_plays_the_radios_sound() {
+        use sdr_plugin_api::{ChannelOutput, RxChannelPlugin};
+        let mut c = ToIq::new(48e3);
+        let audio: Vec<f32> = (0..48_000).map(|i| 0.3 * (TAU * 1000.0 * i as f32 / 48e3).cos()).collect();
+        let mut iq = Vec::new();
+        for a in audio.chunks(480) {
+            c.push(a, false, &mut iq);
+        }
+        let level = |out: &[f32], hz: f64| {
+            let x = &out[out.len() / 2..];
+            let s: Complex32 = x.iter().enumerate().map(|(i, &v)| v * Complex32::from_polar(1.0, -TAU * (hz / 48e3) as f32 * i as f32)).sum();
+            2.0 * s.norm() / x.len() as f32
+        };
+        for mode in ["Am", "Nfm", "Wfm"] {
+            for demodulated in [true, false] {
+                let settings = json!({ "mode": mode, "bandwidth_hz": 12_500.0, "demodulated": demodulated });
+                let mut ch = sdr_ch_radio::RadioPlugin.create(settings, c.rate()).unwrap();
+                let mut out = ChannelOutput::default();
+                for block in iq.chunks(4096) {
+                    ch.process(block, &mut out);
+                }
+                let (tone, other) = (level(&out.audio, 1000.0), level(&out.audio, 2000.0).max(level(&out.audio, 3000.0)));
+                if demodulated {
+                    assert!(tone > 0.1 && other < tone * 0.1, "{mode}: {tone} at 1 kHz, {other} at its harmonics");
+                } else {
+                    // Without the hint the receiver's own demodulator garbles it.
+                    assert!(tone < 0.1 || other > tone * 0.1, "{mode} without the hint: {tone}, {other}");
+                }
+            }
+        }
     }
 }

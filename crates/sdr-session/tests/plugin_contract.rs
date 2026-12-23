@@ -37,6 +37,10 @@ impl Device for ToneDevice {
     fn frequency_ranges(&self) -> Vec<(f64, f64)> {
         vec![(24e6, 1766e6)]
     }
+    /// Device "narrow" is a radio that demodulates itself (as the ATS-Mini).
+    fn settings(&self) -> Value {
+        if self.info.id == "narrow" { json!({ "narrow": { "passband_hz": [0.0, 3000.0], "demodulated": true } }) } else { Value::Null }
+    }
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
         for s in buf.iter_mut() {
             *s = Complex32::from_polar(1.0, self.phase as f32);
@@ -381,6 +385,58 @@ fn opening_or_closing_a_source_removes_every_channel_newest_first() {
     s.drain_events();
     s.handle(Command::CloseDevice);
     assert_eq!(removed(s.drain_events()), [3]);
+}
+
+/// Keeps the settings it is given, as "radio".
+struct Keeper(Value);
+
+impl RxChannel for Keeper {
+    fn process(&mut self, _: &[Complex32], _: &mut ChannelOutput) {}
+    fn settings(&self) -> Value {
+        self.0.clone()
+    }
+    fn set_settings(&mut self, v: Value) -> Result<()> {
+        self.0 = v;
+        Ok(())
+    }
+}
+
+struct KeeperPlugin;
+
+impl RxChannelPlugin for KeeperPlugin {
+    fn descriptor(&self) -> ChannelDescriptor {
+        ChannelDescriptor { id: "radio", name: "Keeper", min_sample_rate: 50_000.0 }
+    }
+    fn create(&self, settings: Value, _: f64) -> Result<Box<dyn RxChannel>> {
+        Ok(Box::new(Keeper(settings)))
+    }
+}
+
+/// On a radio that demodulates itself, its receivers are told so; on any other, told otherwise,
+/// even when their settings (saved on the first) say so.
+#[test]
+fn receivers_on_a_radio_that_demodulates_are_told_so() {
+    let mut reg = Registry::default();
+    reg.add_device(FakeDevices);
+    reg.add_rx_channel(KeeperPlugin);
+    reg.add_rx_channel(PowerMeterPlugin);
+    let mut s = Session::new(reg);
+    let told = |s: &mut Session| s.drain_events().iter().rev().find_map(|e| match e {
+        Event::ChannelAdded { settings, .. } | Event::ChannelSettings { settings, .. } => Some(settings.clone()),
+        _ => None,
+    });
+    s.handle(Command::OpenDevice { driver: "fake".into(), id: "narrow".into() });
+    s.handle(Command::AddChannel { plugin: "radio".into(), offset_hz: 0.0, settings: json!({ "mode": "Am" }) });
+    assert_eq!(told(&mut s), Some(json!({ "mode": "Am", "demodulated": true })));
+    s.handle(Command::SetChannelSettings { id: 1, settings: json!({ "mode": "Nfm" }) });
+    assert_eq!(told(&mut s), Some(json!({ "mode": "Nfm", "demodulated": true })));
+    s.handle(Command::AddChannel { plugin: "power".into(), offset_hz: 0.0, settings: json!({ "gain": 2.0 }) });
+    assert_eq!(told(&mut s).unwrap().get("demodulated"), None, "only the radio channel");
+    s.handle(Command::OpenDevice { driver: "fake".into(), id: "0".into() });
+    s.handle(Command::AddChannel { plugin: "radio".into(), offset_hz: 0.0, settings: json!({ "mode": "Am", "demodulated": true }) });
+    assert_eq!(told(&mut s), Some(json!({ "mode": "Am", "demodulated": false })));
+    s.handle(Command::AddChannel { plugin: "radio".into(), offset_hz: 0.0, settings: Value::Null });
+    assert_eq!(told(&mut s), Some(json!({ "demodulated": false })));
 }
 
 /// A frequency the radio cannot reach is refused before the radio is touched, with its range;

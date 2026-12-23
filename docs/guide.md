@@ -101,10 +101,20 @@ page pick it under *Or an ATS-Mini receiver*, with its serial port and that soun
   USB, audio at f Hz shows at dial + f; in LSB at dial − f. In AM and FM the sound is already demodulated and
   shows above the dial. So the view is the radio's passband, about 3 kHz, not a wide spectrum. Decoders (FT8, JS8,
   RTTY, CW, NAVTEX, weather fax, SSTV, PSK) run on it as on any radio.
+- **The radio demodulates, not RustSDR:** the source says so, and a receiver on it plays the sound as one
+  sideband whatever its mode. An AM or FM demodulator would otherwise run on sound that is no longer AM or FM
+  and garble it (an AM receiver hears a steady level, an FM one silence). The receiver's mode still matters: it
+  sets the radio's mode.
+- **Modes in step:** the selected receiver's mode is the radio's: LSB is LSB, AM is AM, NFM and WFM are FM, the
+  rest (USB, CW, the data modes) USB. FM works only on the VHF band, so below 64 MHz NFM and WFM put the radio in
+  AM. A mode turned on the radio itself switches the receiver to it. With no receiver, a tune takes the band's
+  usual mode: LSB below 10 MHz and USB above on the amateur bands, AM elsewhere, FM on VHF.
 - **The remote:** RustSDR reads the radio's status log over USB serial: dial, band, mode, signal (RSSI, and
-  SNR from firmware 2.20). Turn the knob and the view follows. Tuning from RustSDR (typing a frequency, or the
-  Radio tab's *Frequencies* list, which also starts the right decoder) sends the radio's own keys: band and mode
-  keys, then `F<Hz>` on firmware 2.34 and newer, or encoder steps (with step changes) on older firmware. The
+  SNR from firmware 2.20). Turn the knob and the view follows. Every tune from RustSDR (typing a frequency, a
+  click outside the 3 kHz, a bookmark, a scan, the API, or the Radio tab's *Frequencies* list, which also starts
+  the right decoder) sends the radio's own keys in one go: the band (an amateur band that holds the frequency,
+  else a broadcast band from 11M to 90M, else ALL or VHF), then the receiver's mode, then `F<Hz>` on firmware
+  2.34 and newer, or encoder steps (with step changes) on older firmware. The
   step can leave the dial a little off (the Radio tab says by how much); the view shows the real dial. Stepping
   takes some seconds (it waits for the radio after each round of keys) and stops with a message after 500 turns. Nothing is written to the radio beyond what
   its own knob and buttons change.

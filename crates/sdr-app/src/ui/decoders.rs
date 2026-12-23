@@ -912,10 +912,8 @@ impl App {
         if let Some(c) = self.selected_channel() {
             let (vid, mut s) = (c.id, decoder_receiver(&c.settings));
             s.mode = band.mode.as_ref().and_then(|m| serde_json::from_value(json!(m)).ok()).unwrap_or(d.mode);
-            // A narrow radio hears only what its own mode lets through.
-            if self.narrow().is_some() {
-                self.rig.engine.send(Command::SetDeviceSettings(json!({ "narrow": { "set_mode": super::scan::narrow_mode(&format!("{:?}", s.mode)) } })));
-            }
+            // A narrow radio hears only what its own mode lets through: the receiver's mode goes
+            // to it (App::narrow_mode_sync).
             s.bandwidth_hz = band.bandwidth_hz.unwrap_or(d.bandwidth_hz);
             if plays_own_audio(id) || !self.prefs.hear_data_audio {
                 s.volume = 0.0; // own-audio decoders replace it; data decoders are muted by default

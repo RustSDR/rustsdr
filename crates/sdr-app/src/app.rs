@@ -943,7 +943,9 @@ impl App {
         let recentre = (off - self.rig.view.center).abs() > 0.4 * self.rig.view.span;
         // So near the span's edge that the view cannot put it in the middle: on hardware, move the radio.
         let at_edge = off.abs() > 7.0 / 16.0 * self.rig.rate;
-        if off.abs() < self.rig.rate / 2.0 && !(hardware && recentre && at_edge) {
+        // A narrow radio hears only its passband: anywhere else its dial moves (band and mode too).
+        let beyond = self.narrow().is_some_and(|n| !(n.passband_hz.0..=n.passband_hz.1).contains(&off));
+        if off.abs() < self.rig.rate / 2.0 && !(hardware && recentre && at_edge) && !beyond {
             self.set_offset(id, off);
             if recentre {
                 self.centre_view_on(off);
@@ -4210,6 +4212,7 @@ impl eframe::App for App {
             *seen = dropped;
         }
         self.trunk_tick();
+        self.narrow_mode_sync();
         for e in sdr_catalog::take_errors() {
             self.error(e);
         }

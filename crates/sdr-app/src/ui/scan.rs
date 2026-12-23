@@ -367,6 +367,16 @@ pub(crate) fn narrow_mode(mode: &str) -> &'static str {
     }
 }
 
+/// [`narrow_mode`] at the dial `hz` on the ATS-Mini: its VHF band (64 MHz up) is FM only, and FM
+/// is VHF only, so below it FM becomes AM.
+pub(crate) fn narrow_mode_at(mode: &str, hz: f64) -> &'static str {
+    match narrow_mode(mode) {
+        _ if hz >= 64e6 => "FM",
+        "FM" => "AM",
+        m => m,
+    }
+}
+
 /// The FM station list: sweeps 87.5–108 MHz, then listens 2 s on each station for its RDS name and
 /// stereo pilot.
 fn fm_scan_plan() -> Plan {

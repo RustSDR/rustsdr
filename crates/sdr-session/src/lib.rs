@@ -70,6 +70,8 @@ pub struct Session {
     pace: Pace,
     /// Samples, clipped samples and the peak (largest |I| or |Q|) since the last `InputLevel`.
     input: (usize, usize, f32),
+    /// The open radio demodulates itself (`settings()["narrow"]["demodulated"]`, the ATS-Mini).
+    demodulated: bool,
 }
 
 /// How long the radio's delivery is measured before it is judged.
@@ -145,6 +147,7 @@ impl Session {
             iq_taps: Vec::new(),
             pace: Pace::default(),
             input: (0, 0, 0.0),
+            demodulated: false,
         }
     }
 
@@ -326,6 +329,7 @@ impl Session {
                 // converter's shift) is refused before the radio is touched, also by tools it is lent to.
                 let dev: Box<dyn Device> = Box::new(sdr_core::InRange(Box::new(converter::Converter::new(plugin.open(&DeviceInfo { driver, label: id.clone(), id })?)), false));
                 let info = dev.info().clone();
+                self.demodulated = dev.settings()["narrow"]["demodulated"] == true;
                 self.device = Some(dev);
                 self.lent = false;
                 self.rebuild()?;
@@ -368,7 +372,7 @@ impl Session {
                 check_offset(offset_hz, rate)?;
                 let (factor, input_rate) = self.channel_plan(&plugin, rate)?;
                 let p = self.registry.rx_channel(&plugin).expect("checked by channel_plan");
-                let channel = p.create(settings, input_rate)?;
+                let channel = p.create(self.fit(&plugin, settings), input_rate)?;
                 let id = self.next_id;
                 self.next_id += 1;
                 self.events.push(Event::ChannelAdded { id, plugin: plugin.clone(), offset_hz, settings: channel.settings() });
@@ -400,6 +404,7 @@ impl Session {
             }
             Command::SetChannelSettings { id, settings } => {
                 let i = self.slot_index(id)?;
+                let settings = self.fit(&self.channels[i].plugin, settings);
                 let ch = &mut self.channels[i].channel;
                 ch.set_settings(settings)?;
                 self.events.push(Event::ChannelSettings { id, settings: ch.settings() });
@@ -441,6 +446,20 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// A receiver on a radio that demodulates itself plays its sound as it comes: the radio
+    /// channel is told so, and told otherwise on any other radio (settings saved there carry it).
+    fn fit(&self, plugin: &str, mut settings: Value) -> Value {
+        if plugin == "radio" {
+            if settings.is_null() {
+                settings = Value::Object(Default::default());
+            }
+            if let Some(o) = settings.as_object_mut() {
+                o.insert("demodulated".into(), self.demodulated.into());
+            }
+        }
+        settings
     }
 
     /// A new or closed source starts with no channels. Newest first, so a decoder's channels go

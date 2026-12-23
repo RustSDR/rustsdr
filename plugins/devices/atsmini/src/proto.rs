@@ -183,8 +183,13 @@ pub const BANDS: [(&str, f64, f64, f64, Mode); 28] = [
     ("CB", 25e6, 30e6, 27.135e6, Mode::Am),
 ];
 
-/// Bands whose edges every version shares: tuning only relies on these.
-const STEADY: [&str; 11] = ["VHF", "ALL", "160M", "80M", "40M", "30M", "20M", "17M", "15M", "12M", "10M"];
+/// Bands tuning relies on: those whose edges every version shares, and the broadcast bands from
+/// 11M to 90M, whose 2.10 edges (above) lie inside every later version's (2.33 widened some of
+/// them, none moved). "15M" names both a broadcast and an amateur band. The MW bands and CB overlap
+/// others and stay with ALL.
+const STEADY: [&str; 23] = [
+    "VHF", "ALL", "11M", "13M", "15M", "16M", "19M", "22M", "25M", "31M", "41M", "49M", "60M", "75M", "90M", "160M", "80M", "40M", "30M", "20M", "17M", "12M", "10M",
+];
 
 /// Where the ATS-Mini receives, Hz.
 pub const RANGES: [(f64, f64); 2] = [(150e3, 30e6), (64e6, 108e6)];
@@ -197,15 +202,41 @@ fn band_index(st: &Status) -> Option<usize> {
     Some(hits.find(|(_, b)| (b.1..=b.2).contains(&st.dial_hz)).unwrap_or(first).0)
 }
 
-/// The band to tune `hz` in: an amateur band if one holds it, else ALL or VHF.
-fn target_band(hz: f64) -> Option<usize> {
-    let holds = |i: &usize| STEADY.contains(&BANDS[*i].0) && (BANDS[*i].1..=BANDS[*i].2).contains(&hz);
-    (2..BANDS.len()).find(holds).or_else(|| [1, 0].into_iter().find(holds))
+/// Whether band `i` is one tuning relies on and holds `hz`.
+fn holds(i: usize, hz: f64) -> bool {
+    STEADY.contains(&BANDS[i].0) && (BANDS[i].1..=BANDS[i].2).contains(&hz)
 }
 
-/// Whether the radio's current band reaches `hz`.
+/// The band to tune `hz` in: an amateur band if one holds it, else a broadcast band, else ALL or
+/// VHF.
+fn target_band(hz: f64) -> Option<usize> {
+    (18..BANDS.len()).chain(2..18).chain([1, 0]).find(|&i| holds(i, hz))
+}
+
+/// Whether the radio's current band is right for `hz`: it holds it, and it is not ALL while a
+/// band of its own does.
 fn in_band(st: &Status, hz: f64) -> bool {
-    band_index(st).is_some_and(|i| STEADY.contains(&BANDS[i].0) && (BANDS[i].1..=BANDS[i].2).contains(&hz))
+    band_index(st).is_some_and(|i| holds(i, hz) && (i != 1 || target_band(hz) == Some(1)))
+}
+
+/// The mode to tune `hz` in: `want` where the band allows it (VHF is FM only, and FM is VHF only:
+/// elsewhere it becomes AM); with no `want`, the band's usual mode: LSB below 10 MHz and USB above
+/// on the amateur bands, AM on the others.
+pub fn mode_at(hz: f64, want: Option<Mode>) -> Mode {
+    let band = target_band(hz);
+    match want {
+        _ if band == Some(0) => Mode::Fm,
+        Some(Mode::Fm) => Mode::Am,
+        Some(m) => m,
+        None if band.is_some_and(|i| BANDS[i].4 != Mode::Am) => {
+            if hz < 10e6 {
+                Mode::Lsb
+            } else {
+                Mode::Usb
+            }
+        }
+        None => Mode::Am,
+    }
 }
 
 /// Band keys from the current band to band `to`, the shorter way round.
@@ -378,15 +409,21 @@ mod tests {
 
     #[test]
     fn plans_a_tune_on_the_real_radio() {
-        // From the real radio's state to FT8 on 20 m in USB.
+        // From the real radio's state to FT8 on 20 m in USB: ALL holds 14.074 MHz, but 20M is its
+        // own band (seven down, the shorter way round), then 26 kHz with its 10 kHz step.
         let mut t = Tuner { hz: Some(14_074_000.0), mode: Some(Mode::Usb), ..Default::default() };
-        // ALL holds 14.074 MHz: no band change; 154 kHz with a 10 kHz step first, in AM.
-        assert_eq!(t.next(&status(REAL[0])), Next::Send(vec![b'R'; 15]));
-        assert_eq!(t.next(&status("211,14070,0,0,ALL,AM,10k,3.0k,0,35,15,1,4.83,4")), Next::Send(b"m".to_vec()));
+        assert_eq!(t.next(&status(REAL[0])), Next::Send(vec![b'b'; 7]));
+        assert_eq!(t.next(&status("211,14100,0,0,20M,USB,10k,3.0k,0,35,15,1,4.83,4")), Next::Send(b"rrr".to_vec()));
         // 4 kHz off with a 10 kHz step: a finer step first, then the turns.
-        assert_eq!(t.next(&status("211,14070,0,0,ALL,USB,10k,3.0k,0,35,15,1,4.83,5")), Next::Send(b"S".to_vec()));
-        assert_eq!(t.next(&status("211,14070,0,0,ALL,USB,1k,3.0k,0,35,15,1,4.83,6")), Next::Send(vec![b'R'; 4]));
-        assert_eq!(t.next(&status("211,14074,0,0,ALL,USB,1k,3.0k,0,35,15,1,4.83,7")), Next::Done);
+        assert_eq!(t.next(&status("211,14070,0,0,20M,USB,10k,3.0k,0,35,15,1,4.83,5")), Next::Send(b"S".to_vec()));
+        assert_eq!(t.next(&status("211,14070,0,0,20M,USB,1k,3.0k,0,35,15,1,4.83,6")), Next::Send(vec![b'R'; 4]));
+        assert_eq!(t.next(&status("211,14074,0,0,20M,USB,1k,3.0k,0,35,15,1,4.83,7")), Next::Done);
+        // Where no band but ALL holds the dial, ALL stays; far off, the dial moves first, in AM
+        // (it has the coarse steps), then the mode.
+        let mut t = Tuner { hz: Some(14_420_000.0), mode: Some(Mode::Usb), ..Default::default() };
+        assert_eq!(t.next(&status(REAL[0])), Next::Send(vec![b'R'; 50]));
+        assert_eq!(t.next(&status("211,14420,0,0,ALL,AM,10k,3.0k,0,35,15,1,4.83,4")), Next::Send(b"m".to_vec()));
+        assert_eq!(t.next(&status("211,14420,0,0,ALL,USB,10k,3.0k,0,35,15,1,4.83,5")), Next::Done);
         // Down the dial on 2.11 as tagged: e.
         let mut t = Tuner { hz: Some(14_070_000.0), ..Default::default() };
         assert_eq!(t.next(&status("211,14074,0,20M,USB,1k,3.0k,0,35,22,1,4.10,7")), Next::Send(b"eeee".to_vec()));
@@ -411,5 +448,40 @@ mod tests {
         assert!(matches!(t.next(&ham), Next::Fail(_)));
         let mut t = Tuner { hz: Some(7.2e6), ..Default::default() };
         assert!(matches!(t.next(&status("200,7100,0,40M,1,1,0,4,4,0,30,25,1,2100,9")), Next::Fail(_)));
+    }
+
+    #[test]
+    fn every_tune_picks_the_band_and_the_mode() {
+        // A plain retune to 7.074 MHz with the receiver in USB: 40M (nine down from ALL), then USB,
+        // not the band's LSB.
+        let all = status("251,13920,0,0,ALL,AM,10k,3.0k,0,40,31,12,3,4.05,1");
+        let mut t = Tuner::new(Some(7_074_000.0), Some(mode_at(7_074_000.0, Some(Mode::Usb))));
+        assert_eq!(t.next(&all), Next::Send(vec![b'b'; 9]));
+        assert_eq!(t.next(&status("251,7150,0,0,40M,LSB,1k,2.4k,0,40,31,12,3,4.05,2")), Next::Send(b"M".to_vec()));
+        assert_eq!(t.next(&status("251,7150,0,0,40M,USB,1k,2.4k,0,40,31,12,3,4.05,3")), Next::Send(b"F7074000\r".to_vec()));
+        // 9.65 MHz in AM: the broadcast band 31M rather than ALL, and AM is its own mode.
+        let mut t = Tuner::new(Some(9_650_000.0), Some(mode_at(9_650_000.0, Some(Mode::Am))));
+        assert_eq!(t.next(&all), Next::Send(vec![b'B'; 8]));
+        assert_eq!(t.next(&status("251,9650,0,0,31M,AM,5k,6.0k,0,40,31,12,3,4.05,2")), Next::Done);
+        // A band that holds the dial is kept: 41M (broadcast) at 7.25 MHz, though 40M holds it too.
+        let mut t = Tuner::new(Some(7_260_000.0), Some(Mode::Am));
+        assert_eq!(t.next(&status("251,7250,0,0,41M,AM,5k,6.0k,0,40,31,12,3,4.05,1")), Next::Send(b"F7260000\r".to_vec()));
+        // The mode as far as the band allows; with none asked for, the band's usual one.
+        for (hz, want, mode) in [
+            (7_074_000.0, None, Mode::Lsb),
+            (10_136_000.0, None, Mode::Usb),
+            (14_074_000.0, None, Mode::Usb),
+            (9_650_000.0, None, Mode::Am),
+            (1_000_000.0, None, Mode::Am),
+            (100e6, None, Mode::Fm),
+            (100e6, Some(Mode::Usb), Mode::Fm),
+            (7_000_000.0, Some(Mode::Fm), Mode::Am),
+            (14_074_000.0, Some(Mode::Lsb), Mode::Lsb),
+        ] {
+            assert_eq!(mode_at(hz, want), mode, "{hz} {want:?}");
+        }
+        assert_eq!(target_band(9_650_000.0).map(|i| BANDS[i].0), Some("31M"));
+        assert_eq!(target_band(12_500_000.0).map(|i| BANDS[i].0), Some("ALL"));
+        assert_eq!(target_band(1_000_000.0).map(|i| BANDS[i].0), Some("ALL"), "MW and LW stay on ALL");
     }
 }
