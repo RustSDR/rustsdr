@@ -6,13 +6,15 @@
 //! differential decode → block sync on the 10-bit offset words → error correction → groups.
 //! Decoded: PI, PTY (RDS or North American RBDS names), TP, TA, PS (0A/0B), alternative
 //! frequencies (0A, methods A and B), extended country code (1A), RadioText (2A/2B), RadioText+
-//! (via 3A), clock-time (4A), programme type name (10A), other networks (EON, 14A/14B) and
-//! long PS (15A). Text uses the full RDS character table, so accented letters come out right.
+//! (via 3A), clock-time (4A), programme type name (10A), other networks (EON, 14A/14B),
+//! long PS (15A) and TMC traffic messages (8A, see [`tmc`]). Text uses the full RDS character table, so accented letters come out right.
 //!
 //! Ported from redsea (github.com/windytan/redsea, `src/text/rdsstring.cc`, `src/tables.cc`,
 //! `src/station.cc`, `src/util/util.cc`; ISC/MIT, © Oona Räisänen): the G0 character table, the
 //! RBDS PTY names, the ECC country table, the RadioText+ content types, the AF list rules and the
 //! group 1A/3A/10A/14/15A layouts. The tests use redsea's `test/components-hex.cc` groups.
+
+pub mod tmc;
 
 use crate::{Decimator, Fir};
 use num_complex::Complex32;
@@ -110,29 +112,33 @@ const G0: [char; 256] = [
     'ã', 'å', 'æ', 'œ', 'ŵ', 'ý', 'õ', 'ø', 'þ', 'ŋ', 'ŕ', 'ć', 'ś', 'ź', 'ŧ', ' ',
 ];
 
-/// Countries by extended country code (group 1A), then the PI's first digit 1–F.
+/// Countries by extended country code (group 1A), then the PI's first digit 1–F; checked against
+/// IEC 62106-4:2018 tables 1–3 (Nigeria is D1 F there).
 #[rustfmt::skip]
-const ECC_COUNTRIES: [(u8, &str); 20] = [
+const ECC_COUNTRIES: [(u8, &str); 23] = [
     (0xA0, "United States|United States|United States|United States|United States|United States|United States|United States|United States|United States|United States||United States|United States|"),
     (0xA1, "||||||||||Canada|Canada|Canada|Canada|Greenland"),
     (0xA2, "Anguilla|Antigua and Barbuda|Ecuador|Falkland Islands|Barbados|Belize|Cayman Islands|Costa Rica|Cuba|Argentina|Brazil|Bermuda|Netherlands Antilles|Guadeloupe|Bahamas"),
     (0xA3, "Bolivia|Colombia|Jamaica|Martinique|French Guiana|Paraguay|Nicaragua||Panama|Dominica|Dominican Republic|Chile|Grenada|Turks and Caicos Islands|Guyana"),
-    (0xA4, "Guatemala|Honduras|Aruba||Montserrat|Trinidad and Tobago|Peru|Suriname|Uruguay|Saint Kitts and Nevis|Saint Lucia|El Salvador|Haiti|Venezuela|"),
+    (0xA4, "Guatemala|Honduras|Aruba||Montserrat|Trinidad and Tobago|Peru|Suriname|Uruguay|Saint Kitts and Nevis|Saint Lucia|El Salvador|Haiti|Venezuela|British Virgin Islands"),
     (0xA5, "||||||||||Mexico|Saint Vincent and the Grenadines|Mexico|Mexico|Mexico"),
     (0xA6, "||||||||||||||Saint Pierre and Miquelon"),
     (0xD0, "Cameroon|Central African Republic|Djibouti|Madagascar|Mali|Angola|Equatorial Guinea|Gabon|Guinea|South Africa|Burkina Faso|Congo|Togo|Benin|Malawi"),
-    (0xD1, "Namibia|Liberia|Ghana|Mauritania|São Tomé and Príncipe|Cape Verde|Senegal|Gambia|Burundi||Botswana|Comoros|Tanzania|Ethiopia|Nigeria"),
-    (0xD2, "Sierra Leone|Zimbabwe|Mozambique|Uganda|Eswatini|Kenya|Somalia|Niger|Chad|Guinea-Bissau|DR Congo|Côte d'Ivoire|Tanzania|Zambia|"),
-    (0xD3, "||Western Sahara||Rwanda|Lesotho||Seychelles||Mauritius||Sudan|||"),
+    (0xD1, "Namibia|Liberia|Ghana|Mauritania|São Tomé and Príncipe|Cape Verde|Senegal|Gambia|Burundi|Ascension Island|Botswana|Comoros|Tanzania|Ethiopia|Nigeria"),
+    (0xD2, "Sierra Leone|Zimbabwe|Mozambique|Uganda|Eswatini|Kenya|Somalia|Niger|Chad|Guinea-Bissau|DR Congo|Côte d'Ivoire|Tanzania|Zambia|Eritrea"),
+    (0xD3, "||Western Sahara|Cabinda|Rwanda|Lesotho||Seychelles||Mauritius||Sudan|||"),
+    (0xD4, "||||||||||South Sudan||||"),
     (0xE0, "Germany|Algeria|Andorra|Israel|Italy|Belgium|Russia|Palestine|Albania|Austria|Hungary|Malta|Germany||Egypt"),
     (0xE1, "Greece|Cyprus|San Marino|Switzerland|Jordan|Finland|Luxembourg|Bulgaria|Denmark|Gibraltar|Iraq|United Kingdom|Libya|Romania|France"),
     (0xE2, "Morocco|Czechia|Poland|Vatican|Slovakia|Syria|Tunisia||Liechtenstein|Iceland|Monaco|Lithuania|Serbia|Spain|Norway"),
-    (0xE3, "Montenegro|Ireland|Turkey|North Macedonia||||Netherlands|Latvia|Lebanon|Azerbaijan|Croatia|Kazakhstan|Sweden|Belarus"),
-    (0xE4, "Moldova|Estonia|Kyrgyzstan|||Ukraine|Kosovo|Portugal|Slovenia|Armenia||Georgia|||Bosnia and Herzegovina"),
+    (0xE3, "Montenegro|Ireland|Turkey||Tajikistan|||Netherlands|Latvia|Lebanon|Azerbaijan|Croatia|Kazakhstan|Sweden|Belarus"),
+    (0xE4, "Moldova|Estonia|North Macedonia|||Ukraine|Kosovo|Portugal|Slovenia|Armenia|Uzbekistan|Georgia||Turkmenistan|Bosnia and Herzegovina"),
+    (0xE5, "||Kyrgyzstan||||||||||||"),
     (0xF0, "Australia|Australia|Australia|Australia|Australia|Australia|Australia|Australia|Saudi Arabia|Afghanistan|Myanmar|China|North Korea|Bahrain|Malaysia"),
     (0xF1, "Kiribati|Bhutan|Bangladesh|Pakistan|Fiji|Oman|Nauru|Iran|New Zealand|Solomon Islands|Brunei|Sri Lanka|Taiwan|South Korea|Hong Kong"),
     (0xF2, "Kuwait|Qatar|Cambodia|Samoa|India|Macao|Vietnam|Philippines|Japan|Singapore|Maldives|Indonesia|United Arab Emirates|Nepal|Vanuatu"),
     (0xF3, "Laos|Thailand|Tonga||||||Papua New Guinea||Yemen|||Micronesia|Mongolia"),
+    (0xF4, "||||||||||Marshall Islands||||"),
 ];
 
 /// RadioText+ content types (RDS Forum R06/040_1).
@@ -196,6 +202,10 @@ pub struct RdsState {
     /// North American PTY names (RBDS). Set by the receiver (75 µs de-emphasis); a North
     /// American extended country code also selects them.
     pub rbds: bool,
+    /// TMC location table number, once the station announces TMC (0: locations encrypted).
+    pub tmc_ltn: Option<u8>,
+    /// TMC traffic messages, oldest first; an update of an event at a location replaces it.
+    pub tmc: Vec<tmc::TmcMessage>,
 }
 
 /// RDS bytes to text through the G0 table.
@@ -304,6 +314,8 @@ impl Default for RdsState {
             eon: BTreeMap::new(),
             rt_plus: Vec::new(),
             rbds: false,
+            tmc_ltn: None,
+            tmc: Vec::new(),
         }
     }
 }
@@ -400,6 +412,9 @@ pub struct RdsDecoder {
     rt_plus_group: Option<u16>,
     /// RadioText+ item toggle and item-running bits.
     rt_plus_item: Option<(bool, bool)>,
+    /// Group type code that carries TMC, from group 3A, and the message being assembled.
+    tmc_group: Option<u16>,
+    tmc: tmc::Assembler,
     /// The PI of the last group, so a station is only taken once two groups in a row agree.
     last_pi: Option<u16>,
     /// Which blocks of the current group needed error correction.
@@ -602,9 +617,17 @@ impl RdsDecoder {
                 }
             }
             3 if !version_b => {
-                // Open data application announcement; only RadioText+ (AID 0x4BD7) is used.
-                if d == Some(0x4BD7) {
-                    self.rt_plus_group = Some(b & 31);
+                // Open data application announcement: RadioText+ (AID 0x4BD7) and TMC
+                // (0xCD46/0xCD47, whose system message variant 0 carries the location table).
+                match d {
+                    Some(0x4BD7) => self.rt_plus_group = Some(b & 31),
+                    Some(0xCD46 | 0xCD47) => {
+                        self.tmc_group = Some(b & 31);
+                        if let Some(c) = c.filter(|c| c >> 14 == 0) {
+                            Self::set(&mut st.tmc_ltn, Some((c >> 6 & 63) as u8), ch);
+                        }
+                    }
+                    _ => {}
                 }
             }
             4 if !version_b => {
@@ -687,6 +710,20 @@ impl RdsDecoder {
                     st.eon.insert(on_pi, on);
                     *ch = true;
                 }
+            }
+            _ if self.tmc_group == Some(b >> 11) && st.tmc_ltn.is_some() => {
+                let (Some(c), Some(d)) = (c, d) else { return };
+                let Some(m) = self.tmc.push(b & 31, c, d, st.tmc_ltn == Some(0)) else { return };
+                let same = |o: &tmc::TmcMessage| o.location == m.location && o.events[0] == m.events[0];
+                if st.tmc.contains(&m) {
+                    return;
+                }
+                st.tmc.retain(|o| !same(o));
+                if st.tmc.len() >= 32 {
+                    st.tmc.remove(0);
+                }
+                st.tmc.push(m);
+                *ch = true;
             }
             _ if self.rt_plus_group == Some(b >> 11) => {
                 let item = (b >> 4 & 1 == 1, b >> 3 & 1 == 1);
@@ -1090,6 +1127,13 @@ pub(crate) mod tests {
             // Denmark: PI 9xxx, ECC E1.
             let st = RdsState { pi: Some(0x9201), ecc: Some(0xE1), ..Default::default() };
             assert_eq!(st.country(), Some("Denmark"));
+            // IEC 62106-4:2018 table 1.
+            for (pi, ecc, name) in [(0xF201, 0xD1, "Nigeria"), (0x3201, 0xE4, "North Macedonia"), (0x3201, 0xE5, "Kyrgyzstan")] {
+                let st = RdsState { pi: Some(pi), ecc: Some(ecc), ..Default::default() };
+                assert_eq!(st.country(), Some(name));
+            }
+            let st = RdsState { pi: Some(0x4201), ecc: Some(0xE3), ..Default::default() };
+            assert_eq!(st.country(), None);
         }
 
         #[test]
@@ -1174,6 +1218,34 @@ pub(crate) mod tests {
             assert_eq!(ct(0xF201_441D_D299_7EC4).as_deref(), Some("2022-05-26T01:59+02:00"));
             assert_eq!(ct(0xF201_441D_D29A_0004).as_deref(), Some("2022-05-26T02:00+02:00"));
             assert_eq!(ct(0xD314_41C0_7530_5AC4), None, "MJD 15000 is invalid");
+        }
+
+        /// redsea's `test/components-tmc.cc` groups (Danish and Austrian stations).
+        #[test]
+        fn tmc() {
+            let st = hex(&[0x9602_3410_0267_CD46, 0x9602_8405_C852_2550, 0x9602_8405_48F4_0000]);
+            assert_eq!(st.tmc_ltn, Some(9));
+            let m = &st.tmc[0];
+            assert_eq!((m.events.as_slice(), m.location, m.extent, m.negative), (&[82][..], Some(9552), 1, true));
+            assert_eq!(m.describe(), "Roadworks, heavy traffic expected.");
+
+            let st = hex(&[0x9602_3410_0267_CD46, 0x9602_8406_D2BD_06DB, 0x9602_8406_4384_7E00]);
+            let m = &st.tmc[0];
+            assert_eq!((m.events.as_slice(), m.location, m.extent, m.speed_limit_kmh), (&[701][..], Some(1755), 2, Some(80)));
+
+            let st = hex(&[0xA502_3410_0064_CD46, 0xA502_8405_C201_7BEB, 0xA502_8405_415D_2C8C]);
+            let m = &st.tmc[0];
+            assert_eq!((m.events.as_slice(), m.location, m.extent), (&[513, 803][..], Some(31723), 0));
+            assert_eq!(m.describe(), "One lane, traffic in turns. Construction work.");
+
+            let st = hex(&[0xA201_3010_0064_CD46, 0xA201_8003_C641_8097, 0xA201_8003_441F_4865]);
+            assert_eq!(st.tmc[0].events, [1601, 101]);
+
+            // No TMC announcement (3A): 8A groups are not read.
+            assert!(hex(&[0x9602_8405_C852_2550, 0x9602_8405_48F4_0000]).tmc.is_empty());
+            // Location table 0: the service encrypts its locations, which stay hidden.
+            let st = hex(&[0x9602_3410_0007_CD46, 0x9602_840D_0065_2550]);
+            assert_eq!((st.tmc_ltn, st.tmc[0].location, st.tmc[0].events[0]), (Some(0), None, 101));
         }
 
         #[test]

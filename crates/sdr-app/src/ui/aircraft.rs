@@ -244,7 +244,8 @@ impl App {
             self.update_space();
         }
         let overlay = if sat { self.sat_overlay() } else { None };
-        // APRS stations (red), mesh nodes (green), ships (blue) and WSPR beacons (amber) with a position.
+        // APRS stations (red), mesh nodes (green), ships (blue), WSPR beacons (amber), Iridium satellites
+        // (white) and their spot beams (grey) with a position.
         let stations: Vec<(f64, f64, String, Color32)> = self
             .rig
             .dec
@@ -260,6 +261,8 @@ impl App {
                     "gnss" => Color32::from_rgb(120, 220, 140),
                     "tetra" => Color32::from_rgb(255, 150, 60),
                     "hfdl" => Color32::from_rgb(90, 210, 230),
+                    "iridium" => Color32::from_rgb(230, 230, 230),
+                    "iridium_beam" => Color32::from_rgb(160, 160, 175),
                     _ => Color32::from_rgb(230, 80, 80),
                 };
                 Some((s.lat?, s.lon?, s.call.clone(), col))

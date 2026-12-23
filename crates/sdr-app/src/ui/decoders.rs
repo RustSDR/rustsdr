@@ -193,7 +193,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "sonde",
         title: "Radiosondes (weather balloons)",
-        what: "Weather balloons (radiosondes) overhead report their position, altitude and temperature by radio twice a day from most airports. Decodes the Vaisala RS41 (serial, GPS position and height, climb rate, battery and temperature), Graw DFM, Meteomodem M10/M20, InterMet iMet, Meisei iMS-100/RS-11G, Meteolabor SRS-C50 and Meteo-Radiy MRZ-N1 (type, serial, position, height, speed and weather readings), the Vaisala RS92 (serial only: it sends no position), and the Horus Binary v1/v2 telemetry of amateur high-altitude balloons (near 434 MHz). Balloons in range (often hundreds of km at altitude) appear on the map. The demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.",
+        what: "Weather balloons (radiosondes) overhead report their position, altitude and temperature by radio twice a day from most airports. Decodes the Vaisala RS41 (serial, GPS position and height, climb rate, battery and temperature), Graw DFM, Meteomodem M10/M20, InterMet iMet, Meisei iMS-100/RS-11G, Meteolabor SRS-C50 and Meteo-Radiy MRZ-N1 (type, serial, position, height, speed and weather readings), the Vaisala RS92 (serial only: it sends no position), and the Horus Binary v1/v2/v3 telemetry of amateur high-altitude balloons (near 434 MHz). Balloons in range (often hundreds of km at altitude) appear on the map. The demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.",
         mode: Mode::Nfm,
         bandwidth_hz: 20_000.0,
     },
@@ -252,6 +252,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         what: "Emergency beacons of ships (EPIRB), aircraft (ELT) and hikers (PLB) calling the rescue satellites on 406 MHz: the beacon's 15-character ID, its country, the kind of beacon and, from beacons with GPS, its position on the map (rounded to about 1 km). Self-tests are marked; real alerts are rare. First-generation beacons only.",
         mode: Mode::Nfm,
         bandwidth_hz: 40_000.0,
+    },
+    DecoderDef {
+        id: "iridium",
+        title: "Iridium satellites (ring alerts)",
+        what: "The ring alerts every Iridium satellite sends on 1626.27 MHz: the satellite's number, the spot beam, and on the map both where the satellite is and where the beam's centre falls on the ground. How many phones a ring alert pages is shown; who they are is not decoded. Works with an RTL-SDR and an L-band antenna (a GPS or Inmarsat patch works) with a clear view of the sky.",
+        mode: Mode::Usb,
+        bandwidth_hz: 100_000.0,
     },
     DecoderDef {
         id: "pager",
@@ -1523,6 +1530,27 @@ impl App {
                 }
                 st.log.push_front((now, format!("{id}  {what}"), p));
             }
+            "iridium" => {
+                let (sat, beam) = (p["sat"].as_u64().unwrap_or(0), p["beam"].as_u64().unwrap_or(0));
+                let (la, lo, alt) = (p["lat"].as_f64().unwrap_or(0.0), p["lon"].as_f64().unwrap_or(0.0), p["alt_km"].as_f64().unwrap_or(0.0));
+                let satellite = p["satellite"] == true;
+                let pages = p["pages"].as_u64().unwrap_or(0);
+                let what = if satellite { format!("satellite at {la:.2}, {lo:.2}, {alt:.0} km") } else { format!("beam centre at {la:.2}, {lo:.2}") };
+                let (key, call) = if satellite {
+                    (format!("iridium {sat}"), format!("Iridium {sat}"))
+                } else {
+                    (format!("iridium {sat} beam {beam}"), format!("Iridium {sat} beam {beam}"))
+                };
+                let s = st.stations.entry(key).or_insert_with(|| Station::new(call, if satellite { "iridium" } else { "iridium_beam" }, now));
+                (s.lat, s.lon, s.seen, s.comment) = (Some(la), Some(lo), now, what.clone());
+                s.count += 1;
+                let paged = match pages {
+                    0 => String::new(),
+                    1 => " · paging 1 phone".into(),
+                    n => format!(" · paging {n} phones"),
+                };
+                st.log.push_front((now, format!("Sat {sat:3}  beam {beam:2}  {what}{paged}"), p));
+            }
             "dtmf" => st.log.push_front((
                 now,
                 format!("DTMF      {}", p["digits"].as_str().unwrap_or("")),
@@ -2302,7 +2330,7 @@ impl App {
                 st.psk.clear();
                 st.pics.clear();
             }
-            if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc" | "sarsat" | "hfdl")
+            if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc" | "sarsat" | "iridium" | "hfdl")
                 && ui
                     .button("Show on the map")
                     .on_hover_text("Open the map with every station that sent its position")
@@ -2813,6 +2841,8 @@ impl App {
                         "Listening… ships call each other and coast stations now and then; distress alerts are rare and show their position on the map."
                     } else if id == "sarsat" {
                         "Listening… a beacon sends a half-second burst every 50 s when on, or one burst for a self-test. Most days there is nothing to hear."
+                    } else if id == "iridium" {
+                        "Listening… each satellite overhead sends a ring alert to one of its 48 spot beams every 90 ms, so with sky in view something shows within seconds. Bursts are 25 kHz wide and drift up to ±36 kHz with the satellite's motion."
                     } else if id == "lora" {
                         "Listening… mesh nodes send node info every few hours and positions every 15–30 min; messages whenever someone writes. LoRa APRS stations send every few minutes."
                     } else {

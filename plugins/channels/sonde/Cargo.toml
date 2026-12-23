@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-sonde"
-description = "Radiosonde (weather balloon) decoder channel on 400-406 MHz: Vaisala RS41 and RS92, Graw DFM, Meteomodem M10/M20, InterMet iMet-4/iMet-54, Meisei iMS-100/RS-11G, Meteolabor SRS-C50, Meteo-Radiy MRZ-N1, and Horus Binary v1/v2 amateur balloons. Serial, GPS position and altitude, and PTU telemetry where the type gives it simply."
+description = "Radiosonde (weather balloon) decoder channel on 400-406 MHz: Vaisala RS41 and RS92, Graw DFM, Meteomodem M10/M20, InterMet iMet-4/iMet-54, Meisei iMS-100/RS-11G, Meteolabor SRS-C50, Meteo-Radiy MRZ-N1, and Horus Binary v1/v2/v3 amateur balloons. Serial, GPS position and altitude, and PTU telemetry where the type gives it simply."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

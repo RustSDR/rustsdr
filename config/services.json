@@ -816,7 +816,8 @@
   "modulation": "DQPSK",
   "symbol_rate": [25000],
   "tdma": {"slot_us": 8280, "frame_us": 90000},
-  "listen": {"mode": "Usb", "bandwidth_hz": 40000.0}
+  "listen": {"mode": "Usb", "bandwidth_hz": 40000.0},
+  "decode": [{"id": "iridium"}]
  },
  {
   "id": "ism_433",

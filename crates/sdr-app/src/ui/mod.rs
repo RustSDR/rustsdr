@@ -63,6 +63,7 @@ pub mod js8call;
 pub mod pattern;
 pub mod sonde;
 pub mod tetra;
+pub mod tmc;
 pub mod stdc;
 pub mod sound;
 pub mod space;

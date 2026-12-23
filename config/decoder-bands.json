@@ -753,6 +753,16 @@
   ]
  },
  {
+  "decoder": "iridium",
+  "bands": [
+   {
+    "label": "1626.271 MHz · ring alert channel",
+    "hz": 1626270833,
+    "about": "Hears every satellite's ring alerts across its ±36 kHz Doppler"
+   }
+  ]
+ },
+ {
   "decoder": "sonde",
   "bands": [
    {

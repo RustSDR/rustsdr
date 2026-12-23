@@ -60,6 +60,7 @@ Every decoder's list shows when each message came, as your local clock time. "Sa
 - [Amateur satellites](cubesat.md): telemetry packets from cubesats as they pass overhead.
 - [Radiosondes](sonde.md): weather balloons' position, height and readings.
 - [Satellite navigation](gnss.md): GPS, Galileo and GLONASS satellites in view and a position fix.
+- [Iridium satellites (ring alerts)](iridium.md): which Iridium satellite and spot beam is overhead, with the satellite's position and the beam's centre on the map, on 1626.27 MHz.
 
 ## Pagers and tones
 

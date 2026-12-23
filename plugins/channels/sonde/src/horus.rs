@@ -1,4 +1,4 @@
-//! Horus Binary v1 and v2: amateur high-altitude balloon telemetry (Project Horus), 4FSK at
+//! Horus Binary v1, v2 and v3: amateur high-altitude balloon telemetry (Project Horus), 4FSK at
 //! 100 baud with 270 Hz between the tones, usually near 434 MHz. Written from the documented
 //! layout of horusdemodlib (LGPL-2.1-only, so no code taken; see THIRD_PARTY.md):
 //!
@@ -6,19 +6,25 @@
 //!   parity bits per 12 payload bits (the last group short and shifted up one), packed most
 //!   significant bit first. Everything after the unique word is interleaved (bit i moves to
 //!   b·i mod n, bits counted least significant first in each byte; b = 337 for v1's 43 bytes, 389
-//!   for v2's 63) and then scrambled (additive, 15-bit register from 0x4A80, output s0 ⊕ s1).
+//!   for v2's 63, otherwise the first prime above ⌊n / 1.62⌋) and then scrambled (additive, 15-bit register from 0x4A80, output s0 ⊕ s1).
 //! - payload v1 (22 bytes) and v2 (32 bytes), little-endian: payload ID (u8 in v1, u16 in v2),
 //!   sequence u16, time h m s, latitude f32, longitude f32, altitude u16 m, speed u8 km/h,
 //!   satellites u8, temperature i8 °C, battery u8 (5 V / 255), in v2 nine custom bytes, then a
 //!   CRC-16/CCITT (init 0xFFFF) over the rest.
+//! - payload v3: 32, 48, 64, 96 or 128 bytes: the CRC first (little-endian, over the rest), then
+//!   the ASN.1 unaligned PER `Telemetry` ([`v3`]) padded with zeros. A 32-byte frame is v2 when its
+//!   CRC at the end checks, else v3.
 //! - modem: symbols are two bits, most significant first, tone 0 the lowest.
 //!
 //! Demodulator: the four tones are found with a sliding mask over an averaged spectrum, then each
 //! tone's energy is summed over a one-symbol window; the symbol clock is the phase within a symbol
 //! where the strongest tone peaks highest on average.
 //!
-//! The payload ID is shown as a number: the ID-to-callsign list is downloaded by the user in the
-//! app. Horus Binary v3 (ASN.1 unaligned PER payload) and v2's custom fields are not decoded.
+//! A v1/v2 payload ID is shown as a number: the ID-to-callsign list is downloaded by the user in the
+//! app, and so is the list that says what each payload's nine v2 custom bytes mean (sent on as
+//! `custom_hex`). v3 sends its callsign and named values itself.
+
+mod v3;
 
 use crate::{Telemetry, crc16};
 use num_complex::{Complex32, Complex64};
@@ -31,8 +37,8 @@ const BAUD: f64 = 100.0;
 pub const SPACING: f64 = 270.0;
 /// "$$" as bits, most significant first.
 const UW: u16 = 0x2424;
-/// (version, payload bytes, coded bytes after the unique word, interleaver step).
-const MODES: [(u8, usize, usize, u32); 2] = [(1, 22, 43, 337), (2, 32, 63, 389)];
+/// Payload sizes: v1 22, v2 32, v3 32 to 128.
+const SIZES: [usize; 6] = [22, 32, 48, 64, 96, 128];
 /// Spectrum size for the tone search, and the symbol-clock phase bins.
 const FFT: usize = 1024;
 const PHASES: usize = 16;
@@ -48,6 +54,27 @@ fn pack_msb(bits: impl IntoIterator<Item = bool>, n: usize) -> Vec<u8> {
         out[i / 8] |= (b as u8) << (7 - i % 8);
     }
     out
+}
+
+/// Coded bytes after the unique word for a payload size: payload, then 11 parity bits per 12.
+fn coded_len(plen: usize) -> usize {
+    (plen * 8 + (plen * 8).div_ceil(12) * 11).div_ceil(8)
+}
+
+/// The interleaver step for `len` coded bytes.
+fn step(len: usize) -> u32 {
+    match len {
+        43 => 337,
+        63 => 389,
+        _ => {
+            let is_prime = |x: u32| (2..x).take_while(|d| d * d <= x).all(|d| !x.is_multiple_of(d));
+            let mut b = (len as f64 * 8.0 / 1.62).floor() as u32 + 1;
+            while !is_prime(b) {
+                b += 1;
+            }
+            b
+        }
+    }
 }
 
 fn bit(x: &[u8], i: usize) -> u8 {
@@ -84,7 +111,8 @@ fn groups(n_bits: usize) -> impl Iterator<Item = (usize, usize)> {
 
 /// The whole frame for a payload: unique word, payload, parity, interleaved and scrambled.
 pub fn encode(payload: &[u8]) -> Vec<u8> {
-    let (_, _, len, step) = *MODES.iter().find(|m| m.1 == payload.len()).expect("a v1 or v2 payload");
+    assert!(SIZES.contains(&payload.len()), "a v1, v2 or v3 payload size");
+    let len = coded_len(payload.len());
     let bits: Vec<bool> = bits_msb(payload).collect();
     let mut parity = Vec::new();
     for (at, n) in groups(bits.len()) {
@@ -97,7 +125,7 @@ pub fn encode(payload: &[u8]) -> Vec<u8> {
     }
     let mut body = payload.to_vec();
     body.extend(pack_msb(parity, len - payload.len()));
-    interleave(&mut body, step, false);
+    interleave(&mut body, step(len), false);
     scramble(&mut body);
     let mut f = vec![0x24, 0x24];
     f.extend(body);
@@ -105,10 +133,10 @@ pub fn encode(payload: &[u8]) -> Vec<u8> {
 }
 
 /// The payload of a received frame body (the coded bytes after the unique word), Golay-corrected.
-fn decode(body: &[u8], plen: usize, step: u32) -> Vec<u8> {
+fn decode(body: &[u8], plen: usize) -> Vec<u8> {
     let mut x = body.to_vec();
     scramble(&mut x);
-    interleave(&mut x, step, true);
+    interleave(&mut x, step(body.len()), true);
     let data: Vec<bool> = bits_msb(&x[..plen]).collect();
     let mut parity = bits_msb(&x[plen..]);
     let mut out = Vec::with_capacity(data.len());
@@ -127,10 +155,15 @@ fn decode(body: &[u8], plen: usize, step: u32) -> Vec<u8> {
     pack_msb(out, plen)
 }
 
-/// Telemetry from a v1 or v2 payload whose CRC checks.
+/// Telemetry from a v1, v2 or v3 payload whose CRC checks.
 pub fn parse(p: &[u8]) -> Option<Telemetry> {
     let n = p.len();
-    let version = MODES.iter().find(|m| m.1 == n)?.0;
+    let version = match n {
+        22 => 1,
+        32 if crc16(&p[..n - 2]) == u16::from_le_bytes([p[n - 2], p[n - 1]]) => 2,
+        _ if n >= 32 && crc16(&p[2..]) == u16::from_le_bytes([p[0], p[1]]) => return v3::parse(&p[2..]),
+        _ => return None,
+    };
     if crc16(&p[..n - 2]) != u16::from_le_bytes([p[n - 2], p[n - 1]]) {
         return None;
     }
@@ -147,6 +180,7 @@ pub fn parse(p: &[u8]) -> Option<Telemetry> {
         sats: Some(p[o + 16]),
         temperature_c: Some(p[o + 17] as i8 as f64),
         battery_v: Some(p[o + 18] as f64 * 5.0 / 255.0),
+        custom_hex: (version == 2).then(|| p[o + 19..o + 28].iter().map(|b| format!("{b:02X}")).collect()),
         ..Default::default()
     })
 }
@@ -262,14 +296,16 @@ impl Horus {
         })
     }
 
-    /// One bit in; a frame whose unique word starts a v1 or v2 frame's length back is decoded.
+    /// One bit in; a frame whose unique word starts a frame's length back is decoded.
     fn push_bit(&mut self, b: bool) -> Option<Telemetry> {
         self.bits.push(b);
-        if self.bits.len() > 4_000 {
-            self.bits.drain(..self.bits.len() - 600);
+        // Keeps the longest frame (128-byte v3: 1992 bits).
+        if self.bits.len() > 6_000 {
+            self.bits.drain(..self.bits.len() - 2_100);
         }
         let n = self.bits.len();
-        MODES.iter().find_map(|&(_, plen, len, step)| {
+        SIZES.iter().find_map(|&plen| {
+            let len = coded_len(plen);
             let start = n.checked_sub(16 + len * 8)?;
             let uw = self.bits[start..start + 16].iter().fold(0u16, |a, &b| a << 1 | b as u16);
             let inv = match (uw ^ UW).count_ones() {
@@ -278,7 +314,7 @@ impl Horus {
                 _ => return None,
             };
             let body = pack_msb(self.bits[start + 16..].iter().map(|&b| b ^ inv), len);
-            parse(&decode(&body, plen, step))
+            parse(&decode(&body, plen))
         })
     }
 }
@@ -357,28 +393,29 @@ mod tests {
             encode(&p2),
             hex("242409CF4A8B6876EAD5D5359DE0BC97BB14C1EE584F0E1B291D0410F9C3B0DD7FDE50B33464D241BEFEE036C083E79F8AAC8BE8395AFD7B5C6251A64DFEF508EA")
         );
-        for (p, step) in [(p1, 337), (p2, 389)] {
+        for p in [p1, p2] {
             let mut f = encode(&p);
             // Three bit errors in one codeword's data, spread by the interleaver.
             for k in [20, 21, 22] {
                 f[k] ^= 0x10;
             }
-            assert_eq!(decode(&f[2..], p.len(), step), p);
+            assert_eq!(decode(&f[2..], p.len()), p);
         }
     }
 
-    /// Both versions back to back, at two sample rates, and with the tones upside down (a
+    /// All three versions back to back, at two sample rates, and with the tones upside down (a
     /// receiver on the other sideband).
     #[test]
-    fn v1_and_v2_over_the_air() {
+    fn every_version_over_the_air() {
         for (rate, sign) in [(96_000.0, 1.0), (48_000.0, 1.0), (240_000.0, -1.0)] {
-            v1_and_v2_at(rate, sign);
+            every_version_at(rate, sign);
         }
     }
 
-    fn v1_and_v2_at(rate: f64, sign: f32) {
+    fn every_version_at(rate: f64, sign: f32) {
         let mut track = Vec::new();
-        for p in [v1(), v2()] {
+        let v3 = v3::tests::published();
+        for p in [v1(), v2(), v3] {
             // A few idle symbols, then the frame.
             track.extend(freq_track(&[0x1B; 8], rate));
             track.extend(freq_track(&encode(&p), rate));
@@ -389,7 +426,8 @@ mod tests {
             .into_iter()
             .filter(|t| t.model.starts_with("Horus"))
             .collect();
-        assert_eq!(got.len(), 2, "rate {rate} sign {sign}: {got:?}");
+        assert_eq!(got.len(), 3, "rate {rate} sign {sign}: {got:?}");
+        assert_eq!((got[2].model.as_str(), got[2].serial.as_str()), ("Horus v3", "4FSKTEST-V3"));
         let (a, b) = (&got[0], &got[1]);
         assert_eq!((a.model.as_str(), a.serial.as_str(), a.frame), ("Horus v1", "42", 1234));
         assert!((a.lat.unwrap() + 34.95).abs() < 1e-4 && (a.lon.unwrap() - 138.52).abs() < 1e-4, "{a:?}");
@@ -413,6 +451,51 @@ mod tests {
         scramble(&mut body);
         f.truncate(2);
         f.extend(body);
-        assert!(parse(&decode(&f[2..], 32, 389)).is_none());
+        assert!(parse(&decode(&f[2..], 32)).is_none());
+    }
+
+    /// horusdemodlib's frame sizes for v3 (its `horus_l2_get_num_tx_data_bytes` and interleaver
+    /// rule): coded bytes after the unique word and the interleaver step.
+    #[test]
+    fn v3_frame_sizes() {
+        let got: Vec<(usize, u32)> = SIZES.iter().map(|&p| (coded_len(p), step(coded_len(p)))).collect();
+        assert_eq!(got, [(43, 337), (63, 389), (92, 457), (124, 613), (184, 911), (247, 1223)]);
+    }
+
+    /// The published v3 packet (48 bytes, CRC first) in its own frame and padded to 64 bytes; a
+    /// wrong CRC is rejected, and a 32-byte v3 payload is told apart from v2 by where its CRC is.
+    #[test]
+    fn v3_frames() {
+        let p = v3::tests::published();
+        let mut padded = p[2..].to_vec();
+        padded.resize(62, 0);
+        let mut p64 = crc16(&padded).to_le_bytes().to_vec();
+        p64.extend(padded);
+        for p in [p, p64] {
+            let mut f = encode(&p);
+            f[30] ^= 0x41;
+            let t = parse(&decode(&f[2..], p.len())).expect("v3 decodes");
+            assert_eq!((t.model.as_str(), t.serial.as_str(), t.frame), ("Horus v3", "4FSKTEST-V3", 42));
+            let mut bad = p.clone();
+            bad[0] ^= 1;
+            assert!(parse(&bad).is_none());
+        }
+        let short = [0x00u8, 0x05, 0x64, 0x23, 0x8c, 0x5d, 0x70, 0x00, 0x70, 0x00, 0x02, 0x25, 0x51, 0x01, 0x12, 0xa8, 0x80];
+        let mut p32 = short.to_vec();
+        p32.resize(30, 0);
+        let mut p = crc16(&p32).to_le_bytes().to_vec();
+        p.extend(p32);
+        assert_eq!(parse(&p).map(|t| t.serial), Some("N0CALL".into()));
+        assert_eq!(parse(&v2()).map(|t| t.model), Some("Horus v2".into()));
+    }
+
+    /// The v2 custom bytes are passed on: a published ITSWINDY frame (horusdemodlib's
+    /// `horusbinaryv3/tests/ITSWINDY.json`).
+    #[test]
+    fn v2_custom_bytes() {
+        let t = parse(&hex("B87A0E00031201FFE10AC25FB10A4364000005214BF3FF00000000000000F617")).expect("decodes");
+        assert_eq!((t.serial.as_str(), t.frame, t.alt_m, t.sats, t.temperature_c), ("31416", 14, Some(100.0), Some(5), Some(33.0)));
+        assert_eq!(t.custom_hex.as_deref(), Some("F3FF00000000000000"));
+        assert!(parse(&v1()).unwrap().custom_hex.is_none());
     }
 }

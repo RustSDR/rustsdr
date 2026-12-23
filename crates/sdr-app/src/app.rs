@@ -262,6 +262,8 @@ impl Rig {
 
 pub struct App {
     pub(crate) audio_enabled: bool,
+    /// RDS-TMC location tables and the table being opened.
+    pub(crate) tmc: crate::ui::tmc::Tmc,
     /// First start: the disclaimer's log, while it still has to be accepted.
     pub(crate) disclaimer: Option<std::path::PathBuf>,
     /// Chosen sound output; `None` = system default.
@@ -477,6 +479,7 @@ impl App {
         }
         let mut app = Self {
             audio_enabled: opts.audio,
+            tmc: Default::default(),
             // Not in tests (no sound): they never touch the real settings folder.
             disclaimer: config_dir().filter(|_| opts.audio).and_then(|d| crate::ui::disclaimer::pending(d.join("disclaimer.log"))),
             audio_output: prefs.audio_output.clone(),
@@ -1261,6 +1264,7 @@ impl App {
                         | "ais"
                         | "sonde"
                         | "sarsat"
+                        | "iridium"
                         | "vor"
                         | "gnss"
                         | "stdc"
@@ -1979,6 +1983,9 @@ impl App {
             crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
             if s.mode == Mode::Wfm && s.sca != Sca::Off {
                 crate::ui::sound::mpx_view(ui, &c.heard);
+            }
+            if s.mode == Mode::Wfm {
+                self.tmc_panel(ui);
             }
         }
         crate::ui::sound::controls(ui, &mut s);

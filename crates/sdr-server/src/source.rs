@@ -53,6 +53,7 @@ pub fn registry(files: FileDevices) -> Registry {
     sdr_ch_dvbt::register(&mut reg);
     sdr_ch_sonde::register(&mut reg);
     sdr_ch_sarsat::register(&mut reg);
+    sdr_ch_iridium::register(&mut reg);
     sdr_ch_vor::register(&mut reg);
     sdr_ch_gsm::register(&mut reg);
     sdr_ch_drm::register(&mut reg);

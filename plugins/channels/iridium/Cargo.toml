@@ -1,0 +1,16 @@
+[package]
+name = "sdr-ch-iridium"
+description = "Iridium Ring Alert decoder channel on 1626.27 MHz: satellite ID, spot beam and the satellite's or beam's position. Paging identities are dropped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

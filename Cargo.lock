@@ -5091,6 +5091,7 @@ dependencies = [
  "sdr-ch-ft8",
  "sdr-ch-gnss",
  "sdr-ch-gsm",
+ "sdr-ch-iridium",
  "sdr-ch-ism",
  "sdr-ch-js8",
  "sdr-ch-lora",
@@ -5143,6 +5144,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "zip",
 ]
 
 [[package]]
@@ -5403,6 +5405,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-ch-iridium"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "sdr-core",
+ "sdr-dsp",
+ "sdr-plugin-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sdr-ch-ism"
 version = "0.1.0"
 dependencies = [
@@ -5649,6 +5663,7 @@ dependencies = [
  "sdr-ch-ft8",
  "sdr-ch-gnss",
  "sdr-ch-gsm",
+ "sdr-ch-iridium",
  "sdr-ch-ism",
  "sdr-ch-js8",
  "sdr-ch-lora",
@@ -5948,6 +5963,7 @@ dependencies = [
  "sdr-ch-ft8",
  "sdr-ch-gnss",
  "sdr-ch-gsm",
+ "sdr-ch-iridium",
  "sdr-ch-ism",
  "sdr-ch-js8",
  "sdr-ch-lora",

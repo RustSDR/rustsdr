@@ -324,6 +324,7 @@ pub fn all() -> Vec<Emitter> {
     v.push(dfm_sonde());
     v.push(m10_sonde());
     v.push(distress_beacon());
+    v.push(iridium_ring_alerts());
     v.extend(navaids());
     v.push(gsm_cell());
     v.push(tetra_cell());
@@ -405,7 +406,8 @@ fn fm_band(v: &mut Vec<Emitter>) {
 const MPX_RATE: f64 = 190_000.0;
 
 /// Stereo multiplex at 190 kS/s (160 samples per RDS bit): L+R, 19 kHz pilot, L−R on 38 kHz and
-/// RDS with PS "RUSTSDR" and a RadioText. 80 RDS groups (7.0 s) long, so it loops seamlessly.
+/// RDS with PS "RUSTSDR", a RadioText and a TMC traffic message (location table 1, so a demo
+/// place number). 80 RDS groups (7.0 s) long, so it loops seamlessly.
 fn stereo_mpx() -> Vec<f32> {
     let pi = 0xD3A2u16;
     let b0 = (10 << 5) | (1 << 10);
@@ -422,7 +424,14 @@ fn stereo_mpx() -> Vec<f32> {
         }
         let s = (k % 8) as usize;
         let w = |o: usize| u16::from_be_bytes([rt[s * 4 + o], rt[s * 4 + o + 1]]);
-        groups.push([pi, (2 << 12) | b0 | s as u16, w(0), w(2)]);
+        // Each RadioText segment goes twice; the first copies of the last two make room for
+        // the TMC announcement (3A: 8A carries ALERT-C, table 1) and a message: stationary traffic
+        // for at least 1 hour at place 12345 and 2 more.
+        groups.push(match k {
+            6 => [pi, (3 << 12) | b0 | 0x10, 1 << 6, 0xCD46],
+            7 => [pi, (8 << 12) | b0 | 0x08 | 3, (2 << 11) | 101, 12345],
+            _ => [pi, (2 << 12) | b0 | s as u16, w(0), w(2)],
+        });
     }
     let rds = sdr_dsp::rds::modulate(&groups, MPX_RATE, 0.05);
     let secs = rds.len() as f64 / MPX_RATE;
@@ -1712,6 +1721,22 @@ fn distress_beacon() -> Emitter {
         let rate = 48_000.0;
         let bits = sdr_ch_sarsat::synth::self_test_plb(55.6761, 12.5683);
         (10.0, vec![(2.0, Track::fm(rate, sdr_ch_sarsat::synth::freq(&bits, rate)))])
+    })
+}
+
+/// An Iridium satellite's ring alerts on 1626.270833 MHz, 12 kHz of Doppler: its own position
+/// over Denmark and the centre of spot beam 37 on the ground, one paging a phone, every second.
+fn iridium_ring_alerts() -> Emitter {
+    use sdr_ch_iridium::{frame, synth};
+    emitter(sdr_ch_iridium::RA_HZ + 12e3, 25e3, 0.05, || {
+        let rate = 250e3;
+        let track = |bits: Vec<u8>| {
+            let iq = synth::iq(&bits, rate);
+            Track { rate, amp: iq.iter().map(|c| c.norm()).collect(), freq: iq_to_freq(&iq, rate) }
+        };
+        let sat = frame::build(16, 37, frame::xyz(56.4, 10.9, 781.0), 7, &[]);
+        let beam = frame::build(16, 37, frame::xyz(55.7, 12.6, 0.0), 7, &[0x0123_4567]);
+        (1.0, vec![(0.1, track(sat)), (0.55, track(beam))])
     })
 }
 

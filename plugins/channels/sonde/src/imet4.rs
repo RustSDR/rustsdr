@@ -258,6 +258,7 @@ impl Imet4 {
             temperature_c: Some(i16_le(p, 7) / 100.0),
             humidity_pct: Some(u16::from_le_bytes([p[9], p[10]]) as f64 / 100.0),
             pressure_hpa: Some(pressure),
+            ..Default::default()
         })
     }
 }

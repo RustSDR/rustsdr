@@ -84,6 +84,7 @@ sdr-ch-dect = { path = "../../plugins/channels/dect" }
 sdr-ch-dvbt = { path = "../../plugins/channels/dvbt" }
 sdr-ch-sonde = { path = "../../plugins/channels/sonde" }
 sdr-ch-sarsat = { path = "../../plugins/channels/sarsat" }
+sdr-ch-iridium = { path = "../../plugins/channels/iridium" }
 sdr-ch-vor = { path = "../../plugins/channels/vor" }
 sdr-ch-gsm = { path = "../../plugins/channels/gsm" }
 sdr-ch-drm = { path = "../../plugins/channels/drm" }
@@ -119,6 +120,8 @@ sdr-galileo = { path = "../../adapters/galileo" }
 # Plays the Signal ID wiki clips (Ogg Vorbis) in the app.
 lewton = "0.10"
 sdr-licences = { path = "../../adapters/licences" }
+# RDS-TMC location tables come as zips (the same crate the licence registers use).
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 sdr-rig = { path = "../../adapters/rig" }
 sdr-mcp = { path = "../sdr-mcp" }
 sdr-bluetooth = { path = "../../adapters/bluetooth" }

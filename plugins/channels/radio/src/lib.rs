@@ -7,8 +7,10 @@
 //! - "level" `{db, open, stereo, ctcss, dcs}` 20×/s: channel power in dBFS, squelch state, whether
 //!   the output is stereo now, and the CTCSS tone (Hz) / DCS code (octal digits) heard, if any.
 //! - "rds" `{pi, ps, rt, pty, pty_name, tp, ta, ct, ptyn, long_ps, country, af_khz, af_regional_khz,
-//!   rt_plus, eon}` when WFM RDS data changes (`pi` as hex text, `ct` as local ISO 8601 time with
-//!   offset, `rt_plus` as {content type: text}, `eon` as [{pi, ps, af_khz, pty_name, tp, ta}]).
+//!   rt_plus, eon, tmc_ltn, tmc}` when WFM RDS data changes (`pi` as hex text, `ct` as local ISO 8601
+//!   time with offset, `rt_plus` as {content type: text}, `eon` as [{pi, ps, af_khz, pty_name, tp,
+//!   ta}], `tmc` as traffic messages [{text, events, location, extent, duration, diversion,
+//!   diversion_route, speed_limit_kmh}], `location` null when the service encrypts it).
 //! - "text" `{text, decoder: "morse", wpm}` in CW mode.
 
 use sdr_core::{Complex32, Error, PluginEvent, Result};
@@ -355,6 +357,13 @@ impl RxChannel for Radio {
                         "rt_plus": st.rt_plus.iter().map(|(k, v)| (k.to_string(), Value::from(v.as_str()))).collect::<serde_json::Map<_, _>>(),
                         "eon": st.eon.iter().map(|(pi, on)| serde_json::json!({
                             "pi": format!("{pi:04X}"), "ps": on.ps(), "af_khz": on.af, "pty_name": on.pty.map(|p| st.pty_label(p)), "tp": on.tp, "ta": on.ta,
+                        })).collect::<Vec<_>>(),
+                        "tmc_ltn": st.tmc_ltn,
+                        "tmc": st.tmc.iter().map(|m| serde_json::json!({
+                            "text": m.describe(), "events": m.events, "location": m.location,
+                            "extent": if m.negative { -(m.extent as i32) } else { m.extent as i32 },
+                            "duration": m.duration_text(), "diversion": m.diversion,
+                            "diversion_route": m.diversion_route, "speed_limit_kmh": m.speed_limit_kmh,
                         })).collect::<Vec<_>>(),
                     }),
                 });

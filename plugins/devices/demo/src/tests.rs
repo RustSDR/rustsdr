@@ -105,6 +105,9 @@ fn fm_stereo_and_rds() {
         of_kind(&ev, "rds")
     );
     assert!(of_kind(&ev, "level").iter().any(|l| l["stereo"] == true));
+    let tmc = of_kind(&ev, "rds").last().map(|r| r["tmc"].clone()).unwrap_or_default();
+    assert_eq!(tmc[0]["text"], "Stationary traffic.", "{tmc}");
+    assert_eq!((tmc[0]["location"].as_u64(), tmc[0]["extent"].as_i64()), (Some(12345), Some(2)));
 }
 
 #[test]
@@ -532,6 +535,15 @@ fn distress_beacon_self_test() {
     assert!(!b.is_empty(), "no beacon decoded: {ev:?}");
     assert_eq!((b[0]["self_test"].as_bool(), b[0]["country"].as_u64()), (Some(true), Some(219)), "{b:?}");
     assert_eq!((b[0]["lat"].as_f64(), b[0]["lon"].as_f64()), (Some(55.68), Some(12.57)), "{b:?}");
+}
+
+#[test]
+fn iridium_ring_alerts() {
+    let rate = 250e3;
+    let ev = decode(sdr_ch_iridium::register, "iridium", Value::Null, rate, &tuned(sdr_ch_iridium::RA_HZ, rate, 0.0, 2.2));
+    let r = of_kind(&ev, "iridium");
+    assert!(r.iter().any(|p| p["satellite"] == true && (p["lat"].as_f64().unwrap() - 56.4).abs() < 0.1), "{ev:?}");
+    assert!(r.iter().any(|p| p["satellite"] == false && p["pages"] == 1 && p["beam"] == 37), "{ev:?}");
 }
 
 #[test]
