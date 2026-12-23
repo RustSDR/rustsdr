@@ -449,7 +449,7 @@ impl App {
                 });
             }
             None => {
-                if ui.add_enabled(self.rig.calibrate.run.is_none(), egui::Button::new("⚡  Measure on FM stations")).clicked() {
+                if ui.add_enabled(self.rig.calibrate.run.is_none() && self.narrow().is_none(), egui::Button::new("⚡  Measure on FM stations")).on_disabled_hover_text(if self.narrow().is_some() { super::scan::NARROW_TIP } else { "A measurement is running" }).clicked() {
                     self.start_auto();
                 }
             }

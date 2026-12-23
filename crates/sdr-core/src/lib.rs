@@ -126,6 +126,42 @@ pub fn check_frequency(dev: &dyn Device, hz: f64) -> Result<()> {
     )))
 }
 
+/// A narrow receiver, as it describes itself in `settings()["narrow"]`: a radio whose IQ is only
+/// its own few kHz of audio (the ATS-Mini), which tunes in its own time and has its own signal
+/// meter. Tools that need a wide view of the band step its dial instead, or are off. It takes
+/// the write-only `{"narrow": {"set_mode": "USB"}}` (LSB, USB, AM or FM).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Narrow {
+    /// The part of the IQ that is real, relative to the dial, Hz: 0 to 3000 in USB, −3000 to 0 in LSB.
+    pub passband_hz: (f64, f64),
+    /// Still on its way to the dial (or mode) last asked for.
+    pub tuning: bool,
+    /// It can be tuned from here; `false`: its dial is set by hand (the remote does not answer).
+    pub tunable: bool,
+    /// Its signal meter (the ATS-Mini: RSSI, dBµV) and signal-to-noise ratio, dB.
+    pub level_db: Option<f64>,
+    pub snr_db: Option<f64>,
+}
+
+impl Narrow {
+    /// Seconds a narrow radio may take to arrive at a dial before a tool gives up on it.
+    pub const ARRIVE_S: f64 = 20.0;
+    /// Seconds after it arrived while its audio from before still drains (sound card, filters).
+    pub const SETTLE_S: f64 = 0.5;
+
+    /// The description in a device's settings (`settings()["narrow"]`), if it has one.
+    pub fn of(settings: &serde_json::Value) -> Option<Narrow> {
+        let n = settings.get("narrow")?;
+        let pb = n["passband_hz"].as_array()?;
+        let (lo, hi) = (pb.first()?.as_f64()?, pb.get(1)?.as_f64()?);
+        (hi > lo).then(|| Narrow { passband_hz: (lo, hi), tuning: n["tuning"] == true, tunable: n["tunable"] != false, level_db: n["level_db"].as_f64(), snr_db: n["snr_db"].as_f64() })
+    }
+
+    pub fn width(&self) -> f64 {
+        self.passband_hz.1 - self.passband_hz.0
+    }
+}
+
 /// Decorator: refuses a frequency the radio cannot tune to before the radio is touched (some
 /// drivers drop the stream on a failed tune), with an error that says its range. The second
 /// field is "no limits": the device setting `{"no_limits": true}` lets every frequency through
@@ -370,4 +406,22 @@ pub enum Event {
         db: Vec<f32>,
     },
     Error(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_narrow_radio_describes_itself() {
+        let s = json!({ "live": true, "narrow": { "passband_hz": [-3000.0, 0.0], "tuning": true, "level_db": 21, "snr_db": null } });
+        let n = Narrow::of(&s).unwrap();
+        assert_eq!((n.passband_hz, n.tuning, n.tunable, n.level_db, n.snr_db, n.width()), ((-3000.0, 0.0), true, true, Some(21.0), None, 3000.0));
+        assert!(!Narrow::of(&json!({ "narrow": { "passband_hz": [0, 3000], "tunable": false } })).unwrap().tunable);
+        // A wideband radio, or a passband that makes no sense.
+        assert_eq!(Narrow::of(&json!({ "gain": 30 })), None);
+        assert_eq!(Narrow::of(&json!({ "narrow": { "passband_hz": [3000.0, 0.0] } })), None);
+        assert_eq!(Narrow::of(&serde_json::Value::Null), None);
+    }
 }

@@ -15,7 +15,7 @@
 
 use crate::activity::Tracker;
 use rustfft::FftPlanner;
-use sdr_core::{Complex32, Device, Result};
+use sdr_core::{Complex32, Device, Error, Narrow, Result, format_hz};
 use std::f64::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -132,13 +132,15 @@ pub struct Capture {
     settle: Option<usize>,
     /// How long the tuner settles after retuning.
     settle_s: f64,
+    /// Samples a narrow radio may still take to arrive ([`sdr_core::Narrow`]); `None` once there.
+    arrive: Option<usize>,
     out: Vec<Complex32>,
     got: usize,
 }
 
 impl Capture {
     pub fn new(hz: f64, n: usize) -> Self {
-        Self { hz, n, settle: None, settle_s: 0.01, out: Vec::new(), got: 0 }
+        Self { hz, n, settle: None, settle_s: 0.01, arrive: None, out: Vec::new(), got: 0 }
     }
 
     /// Lets the tuner settle `seconds` (10 ms unless set) before the capture starts.
@@ -156,15 +158,45 @@ impl Capture {
     pub fn poll(&mut self, dev: &mut dyn Device, budget: usize) -> Result<Option<Vec<Complex32>>> {
         // Short reads: the demo radio repeats its shortest schedules (32 ms) once per read at most.
         const CHUNK: usize = 16_384;
-        let settle = match &mut self.settle {
-            Some(s) => s,
-            None => {
-                dev.set_frequency(self.hz)?;
-                self.out = vec![Complex32::default(); self.n.max(CHUNK)];
-                self.settle.insert((dev.sample_rate() * self.settle_s) as usize)
-            }
-        };
         let mut left = budget;
+        if self.settle.is_none() {
+            dev.set_frequency(self.hz)?;
+            self.out = vec![Complex32::default(); self.n.max(CHUNK)];
+            let rate = dev.sample_rate();
+            let narrow = Narrow::of(&dev.settings());
+            if narrow.as_ref().is_some_and(|n| !n.tunable) {
+                return Err(Error::Device("the radio does not answer its remote, so it cannot be tuned from here".into()));
+            }
+            let narrow = narrow.is_some();
+            self.arrive = narrow.then_some((rate * Narrow::ARRIVE_S) as usize);
+            self.settle = Some((rate * if narrow { self.settle_s.max(Narrow::SETTLE_S) } else { self.settle_s }) as usize);
+        }
+        // A narrow radio tunes in its own time: read on until it says it is there.
+        while let Some(wait) = self.arrive {
+            match Narrow::of(&dev.settings()) {
+                Some(n) if n.tuning => {
+                    if wait == 0 {
+                        return Err(Error::Device(format!("the radio did not get to {} within {} s", format_hz(self.hz), Narrow::ARRIVE_S)));
+                    }
+                    let k = wait.min(CHUNK).min(left);
+                    let r = if k == 0 { 0 } else { dev.read(&mut self.out[..k])? };
+                    if r == 0 {
+                        return Ok(None);
+                    }
+                    left -= r.min(left);
+                    self.arrive = Some(wait - r.min(wait));
+                }
+                n => {
+                    self.arrive = None;
+                    // It gave up, or its step stops it elsewhere: not the dial asked for.
+                    let at = dev.frequency();
+                    if n.is_some_and(|n| (at - self.hz).abs() > n.width() / 2.0) {
+                        return Err(Error::Device(format!("the radio stopped at {}, not {}", format_hz(at), format_hz(self.hz))));
+                    }
+                }
+            }
+        }
+        let Some(settle) = &mut self.settle else { unreachable!("tuned above") };
         while *settle > 0 || self.got < self.n {
             let k = if *settle > 0 { (*settle).min(CHUNK) } else { (self.n - self.got).min(CHUNK) }.min(left);
             let at = if *settle > 0 { 0 } else { self.got };
@@ -645,7 +677,7 @@ impl Links {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const RATE: f64 = 2.4e6;
@@ -693,6 +725,68 @@ mod tests {
         // 10 ms skipped while the tuner settles (10 000 samples at 1 MS/s), then every sample once.
         assert_eq!(out.len(), 40_000);
         assert!(out.iter().enumerate().all(|(i, z)| z.re == (10_000 + i) as f32));
+    }
+
+    /// A narrow radio at 10 kS/s that counts its samples and arrives `.2` samples after a retune,
+    /// at `.3` (`None`: where it was asked).
+    /// `.5`: tunable from here.
+    pub(crate) struct Slow(pub sdr_core::DeviceInfo, pub f64, pub u64, pub Option<f64>, u64, bool);
+    impl Slow {
+        pub(crate) fn new(arrive: u64, stops_at: Option<f64>) -> Self {
+            Slow(sdr_core::DeviceInfo { driver: String::new(), id: String::new(), label: String::new() }, 0.0, arrive, stops_at, 0, true)
+        }
+    }
+    impl Device for Slow {
+        fn info(&self) -> &sdr_core::DeviceInfo {
+            &self.0
+        }
+        fn sample_rate(&self) -> f64 {
+            10e3
+        }
+        fn set_sample_rate(&mut self, _: f64) -> Result<()> {
+            Ok(())
+        }
+        fn frequency(&self) -> f64 {
+            self.3.unwrap_or(self.1)
+        }
+        fn set_frequency(&mut self, hz: f64) -> Result<()> {
+            (self.1, self.4) = (hz, 0);
+            Ok(())
+        }
+        fn settings(&self) -> serde_json::Value {
+            serde_json::json!({ "narrow": { "passband_hz": [0.0, 3000.0], "tuning": self.4 < self.2, "tunable": self.5, "level_db": (self.1 / 1e6).round() } })
+        }
+        fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+            for s in buf.iter_mut() {
+                *s = Complex32::new(self.4 as f32, 0.0);
+                self.4 += 1;
+            }
+            Ok(buf.len())
+        }
+    }
+
+    #[test]
+    fn capture_waits_for_a_narrow_radio_to_arrive() {
+        let run = |dev: &mut Slow| {
+            let mut c = Capture::new(7.074e6, 1_000).settle(0.05);
+            loop {
+                if let Some(out) = c.poll(dev, 3_000).transpose() {
+                    break out;
+                }
+            }
+        };
+        // 1.5 s to get there, then half a second for the old audio to drain.
+        let out = run(&mut Slow::new(15_000, None)).unwrap();
+        assert_eq!((out.len(), out[0].re), (1_000, 15_000.0 + 5_000.0));
+        // Stopped 5 kHz off, never got there in 20 s, or cannot be tuned from here at all.
+        let e = run(&mut Slow::new(100, Some(7.079e6))).unwrap_err().to_string();
+        assert!(e.contains("stopped at 7.079 MHz, not 7.074 MHz"), "{e}");
+        let e = run(&mut Slow::new(1_000_000, None)).unwrap_err().to_string();
+        assert!(e.contains("did not get to 7.074 MHz within 20 s"), "{e}");
+        let mut deaf = Slow::new(0, None);
+        deaf.5 = false;
+        let e = run(&mut deaf).unwrap_err().to_string();
+        assert!(e.contains("does not answer its remote"), "{e}");
     }
 
     struct Rng(u64);

@@ -659,7 +659,8 @@ impl App {
     pub(crate) fn monitor_fits(&self) -> bool {
         let width = self.rig.sweep.mon.hi - self.rig.sweep.mon.lo;
         let rates = self.rig.steady_rates();
-        !self.rig.activity.links && if rates.is_empty() { self.rig.rate >= width } else { rates.iter().any(|&r| r >= width) }
+        // A narrow radio's view is not its rate: its dial is stepped and its meter read.
+        !self.rig.activity.links && self.narrow().is_none() && if rates.is_empty() { self.rig.rate >= width } else { rates.iter().any(|&r| r >= width) }
     }
 
     pub(crate) fn monitor_toggle(&mut self) {
@@ -960,8 +961,9 @@ impl App {
     fn room_page(&mut self, ui: &mut egui::Ui, running: bool) {
         ui.horizontal(|ui| {
             let label = if running { "■  Stop the sweep" } else { "🔎  Sweep this room" };
-            let can = running || self.rig.device.is_some();
-            if ui.add_enabled(can, egui::Button::new(RichText::new(label).size(15.0)).min_size(Vec2::new(260.0, 30.0))).on_disabled_hover_text("Open a radio (or the demo) first").clicked() {
+            let can = running || (self.rig.device.is_some() && self.narrow().is_none());
+            let why = if self.narrow().is_some() { super::scan::NARROW_TIP } else { "Open a radio (or the demo) first" };
+            if ui.add_enabled(can, egui::Button::new(RichText::new(label).size(15.0)).min_size(Vec2::new(260.0, 30.0))).on_disabled_hover_text(why).clicked() {
                 if running { self.stop_room_sweep() } else { self.rig.sweep.compare = None; self.start_room_sweep() }
             }
             ui.label(RichText::new("Sweeps the bands bugs, phone-network bugs, video senders and baby monitors use, about 5 minutes. The spectrum pauses meanwhile.").small());
@@ -1171,6 +1173,9 @@ impl App {
             ui.label(RichText::new("Open a radio (or the demo) first.").color(theme::WARN));
         } else if !self.monitor_fits() {
             ui.label(RichText::new("This range is wider than the radio sees at once: it will be swept: the spectrum shows the band one sweep at a time, and receivers pause while it runs.").small().color(theme::TEXT_DIM));
+        }
+        if let Some(note) = self.narrow_sweep_note(self.rig.sweep.mon.lo, self.rig.sweep.mon.hi) {
+            ui.add(egui::Label::new(RichText::new(note).small().color(theme::WARN)).wrap());
         }
         ui.label(RichText::new("Signal strength only: no content and no identities. Radio detectors may be restricted in some countries; follow local law.").small().color(theme::TEXT_DIM));
         self.monitor_view(ui);

@@ -445,7 +445,8 @@ impl App {
             return;
         }
         self.vna.poll();
-        self.vna.radio = super::calibrate::dongle_key(self);
+        // A narrow radio cannot measure a noise source across the span.
+        self.vna.radio = super::calibrate::dongle_key(self).filter(|_| self.narrow().is_none());
         self.vna.radio_auto = self.rig.auto_gain || vna_radio::gain_is_auto(&self.rig.dev_settings);
         let mut open = true;
         self.managed_window(ctx, "vna", "📉  Antenna analyser", &mut open, [960.0, 860.0], |app, ui| {
@@ -457,7 +458,7 @@ impl App {
                 self.vna.job = Some(self.rig.engine.start(&self.ctx, vna_radio::ScalarSpec { span }));
             } else {
                 let v = &mut self.vna;
-                (v.error, v.continuous, v.measuring) = (Some("Open a radio first (an RTL-SDR or the Mini SDR): a recording cannot be swept.".into()), false, None);
+                (v.error, v.continuous, v.measuring) = (Some("Open a radio first (an RTL-SDR or the Mini SDR): a recording or a narrow radio cannot be swept.".into()), false, None);
             }
         }
         if !open {
@@ -471,6 +472,7 @@ impl App {
         let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
         let ctx = ui.ctx().clone();
         let plan = self.band_plan().or(super::overlays::plans().first());
+        let narrow = self.narrow().is_some();
         let v = &mut self.vna;
         theme::section(ui, "Analyser");
         ui.horizontal_wrapped(|ui| {
@@ -636,6 +638,9 @@ impl App {
             }
         });
         let scalar = v.source == Source::Radio;
+        if scalar && narrow {
+            ui.label(RichText::new(super::scan::NARROW_TIP).small().color(theme::WARN));
+        }
         let (connected, ready, busy) = if scalar {
             (v.radio.is_some(), v.radio.is_some() && !v.radio_busy(), v.radio_busy())
         } else {

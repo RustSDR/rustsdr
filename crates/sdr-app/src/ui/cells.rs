@@ -78,9 +78,9 @@ impl App {
                 }
                 ui.spinner();
             } else if ui
-                .add_enabled(hw, egui::Button::new("🔍  Scan cells"))
+                .add_enabled(hw && self.narrow().is_none(), egui::Button::new("🔍  Scan cells"))
                 .on_hover_text("Sweeps LTE B1, B3, B7, B8, B20, B28, UMTS B1, B8 and 5G n1, n3, n7, n8, n20, n28, n78 and looks for a cell on every channel with a signal. Bands the radio cannot reach are skipped.")
-                .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
+                .on_disabled_hover_text(self.no_scan_why())
                 .clicked()
             {
                 self.cells_scan();
@@ -99,7 +99,7 @@ impl App {
         for msg in msgs {
             let st = &mut self.rig.dec.cells;
             match msg {
-                scan::Msg::Note(n) => st.note = n,
+                scan::Msg::Note(n) | scan::Msg::Skipped(n) => st.note = n,
                 scan::Msg::Found(p) => {
                     let id = p["pci"].as_u64().or(p["psc"].as_u64()).unwrap_or(0);
                     let key = format!("{:013.0} {} {id:04}", p["freq_hz"].as_f64().unwrap_or(0.0), p["tech"].as_str().unwrap_or(""));

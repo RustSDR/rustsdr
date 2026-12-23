@@ -114,9 +114,9 @@ impl App {
                 }
                 ui.spinner();
             } else if ui
-                .add_enabled(hw, egui::Button::new("🔍  Scan channels"))
+                .add_enabled(hw && self.narrow().is_none(), egui::Button::new("🔍  Scan channels"))
                 .on_hover_text("Sweeps VHF 5–12 and UHF 21–48, then looks at every channel that looks like a multiplex. The radio is busy for 10–60 s.")
-                .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
+                .on_disabled_hover_text(self.no_scan_why())
                 .clicked()
             {
                 self.dvbt_scan();
@@ -238,7 +238,7 @@ impl App {
         for msg in msgs {
             let st = &mut self.rig.dec.dvbt;
             match msg {
-                scan::Msg::Note(n) => st.note = n,
+                scan::Msg::Note(n) | scan::Msg::Skipped(n) => st.note = n,
                 scan::Msg::Found(p) => st.on_event("dvbt_channel", p),
                 scan::Msg::Done(err) => {
                     st.scan = None;

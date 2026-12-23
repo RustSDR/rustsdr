@@ -94,7 +94,7 @@ The ATS-Mini (an ESP32-S3 with a Skyworks SI4732, 150 kHz–30 MHz and 64–108 
 Wire its headphone jack to a sound card's input (line or microphone in; recent Macs have no line in, so use a
 USB sound card) and its USB-C port to the computer (it shows as Espressif USB serial, 303a:1001). On the start
 page pick it under *Or an ATS-Mini receiver*, with its serial port and that sound input (desktop only; the
-*Demo (no radio)* port plays the demo radio through a simulated ATS-Mini).
+*Demo (no radio)* port plays the demo radio, in real time, through a simulated ATS-Mini on firmware 2.51).
 
 - **What you see:** the sound becomes IQ around the radio's dial (a Hilbert transform at the sound card's rate,
   then raised to at least 250 kS/s for the receivers; the view opens zoomed on the 3 kHz). In
@@ -108,6 +108,16 @@ page pick it under *Or an ATS-Mini receiver*, with its serial port and that soun
   step can leave the dial a little off (the Radio tab says by how much); the view shows the real dial. Stepping
   takes some seconds (it waits for the radio after each round of keys) and stops with a message after 500 turns. Nothing is written to the radio beyond what
   its own knob and buttons change.
+- **Scans:** it hears only its few kHz, so scans step its dial and wait until it says it is there
+  (at most 20 s), then let the audio settle half a second. Slow: about 1–2 s per step with `F` (firmware
+  2.34+), longer when the band or mode changes, and longer still by encoder steps on older firmware.
+  A decoder card's *Scan bands* tunes each band's own dial in the band's mode (USB, or LSB where the band
+  says) and listens there; bands outside 150 kHz–30 MHz and 64–108 MHz are listed as skipped, and a scan that
+  reaches none ends with why. The FM station list steps 87.5–108 MHz 100 kHz at a time and lists the stations
+  from the radio's own meter (level and SNR, no names). The Band monitor steps the range at 3 kHz (fewer,
+  wider steps beyond 200) and reads the meter at each step. Scans that need a wide view (DAB, DVB-T, cells,
+  FPV, the digital voice survey, the room sweep, the FM calibration, the antenna analyser on the radio) are off
+  for it, and say so. Scans need the remote answering; with the dial typed by hand they say so.
 - **The status log toggles** (`t`): RustSDR listens for a second first and only sends `t` when no log runs, and
   sends it again on closing only if it switched the log on.
 - **Firmware:** 2.34 and newer ship with the remote off: on the radio set *Settings › USB Port › Ad hoc*.
@@ -569,7 +579,9 @@ click one to tune there), and the Zigbee scan visits all sixteen channels, 11 to
 Zigbee need 4 MS/s (a HackRF). On the FT8, WSPR, JS8, RTTY, SSTV, NAVTEX and DSC cards the scan
 hops: it goes round the card's dial frequencies, a dwell on each (32 s for FT8 and JS8, 4 minutes for
 a whole WSPR slot, 2 minutes for an SSTV picture), until you stop it, and the list keeps each band's
-latest round. It only changes the dial; nothing is sent. A band the radio cannot tune to is skipped.
+latest round. It only changes the dial; nothing is sent. A band the radio cannot tune to is skipped
+and listed with why under the button; a scan that could tune none ends with the reason instead of
+"0 found". A narrow radio (the ATS-Mini) is tuned band by band in each band's mode (see its section).
 The DAB, DVB-T, cell and FPV scans and the digital-voice survey run on the same engine, in the
 browser too.
 

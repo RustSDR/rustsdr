@@ -2,7 +2,8 @@
 //! power spectra at each hop. Used by `rustsdr power`; call [`Sweeper::sweep`] again and again for
 //! continuous monitoring ([`crate::activity`]).
 
-use sdr_core::{Complex32, Device, Error, Result};
+use crate::classify::Capture;
+use sdr_core::{Complex32, Device, Error, Narrow, Result};
 use sdr_dsp::{PowerAverager, hann};
 use web_time::SystemTime;
 
@@ -153,6 +154,19 @@ struct Progress {
     firmware: Option<(Vec<Hop>, f64)>,
     /// Firmware blocks read since one belonged to the hop being measured.
     idle: usize,
+    /// A narrow radio's sweep: its dial step and count, and the step under way.
+    narrow: Option<(f64, usize, Option<Capture>)>,
+}
+
+/// Most dial steps in a narrow radio's sweep (each takes it a second or two).
+// shortcut: a wide range gets steps wider than the radio's passband, so a signal between two steps can be missed; let the user pick the step if that matters.
+pub const NARROW_STEPS: usize = 200;
+
+/// A narrow radio's sweep of `from..to`: its dial step (its passband, or wider to keep within
+/// [`NARROW_STEPS`]) and how many steps.
+pub fn narrow_steps(from: f64, to: f64, n: &Narrow) -> (f64, usize) {
+    let step = n.width().max((to - from) / (NARROW_STEPS - 1) as f64);
+    (step, ((to - from) / step).ceil() as usize + 1)
 }
 
 impl Sweeper {
@@ -226,7 +240,15 @@ impl Sweeper {
     pub fn poll(&mut self, dev: &mut dyn Device, budget: usize) -> Result<Option<Vec<Row>>> {
         if !self.at.asked {
             self.at.asked = true;
-            self.at.firmware = self.start_firmware(dev);
+            if let Some(n) = Narrow::of(&dev.settings()) {
+                let (step, count) = narrow_steps(self.cfg.from_hz, self.cfg.to_hz, &n);
+                self.at.narrow = Some((step, count, None));
+            } else {
+                self.at.firmware = self.start_firmware(dev);
+            }
+        }
+        if self.at.narrow.is_some() {
+            return self.poll_narrow(dev, budget);
         }
         if self.at.firmware.is_some() {
             let r = self.poll_firmware(dev, budget);
@@ -373,6 +395,43 @@ impl Sweeper {
                 (at.hop, at.done) = (at.hop + 1, 0);
             }
         }
+    }
+
+    /// [`Sweeper::poll`] for a narrow radio ([`Narrow`]): it steps the dial and reads the radio's
+    /// own signal meter at each step, one step per call. The sweep is one row.
+    fn poll_narrow(&mut self, dev: &mut dyn Device, budget: usize) -> Result<Option<Vec<Row>>> {
+        let from = self.cfg.from_hz;
+        let at = &mut self.at;
+        let Some((step, count, capture)) = &mut at.narrow else { unreachable!("a narrow sweep") };
+        let done = at.rows.first().map_or(0, |r| r.values.len());
+        if done < *count {
+            let hz = from + done as f64 * *step;
+            let settle = self.cfg.settle_s;
+            match capture.get_or_insert_with(|| Capture::new(hz, 0).settle(settle)).poll(dev, budget) {
+                Ok(None) => return Ok(None),
+                Ok(Some(_)) => {
+                    let level = Narrow::of(&dev.settings()).and_then(|n| n.level_db).ok_or_else(|| Error::Device("the radio does not say its signal level".into()))?;
+                    *capture = None;
+                    let now = SystemTime::now();
+                    if at.rows.is_empty() {
+                        at.rows.push(Row { start_hz: from, step_hz: *step, values: Vec::new(), samples: 0, started: now, ended: now });
+                    }
+                    let row = &mut at.rows[0];
+                    (row.ended, row.samples) = (now, row.samples + 1);
+                    row.values.push(level as f32);
+                    if row.values.len() < *count {
+                        return Ok(None);
+                    }
+                }
+                // Past the top (or bottom) of the radio's range: keep the part that was swept.
+                Err(Error::InvalidArgument(_)) if done > 0 => {}
+                Err(e) => {
+                    self.at = Progress::default();
+                    return Err(e);
+                }
+            }
+        }
+        Ok(Some(std::mem::take(&mut self.at).rows))
     }
 
     /// Reads up to `at.len()` samples into that part of the buffer.
@@ -706,5 +765,36 @@ mod tests {
         for ((b, a), base) in flat(&before).iter().zip(flat(&after)).zip(baseline) {
             assert!((b - a - base).abs() < 1e-3, "{b} - {a} != {base}");
         }
+    }
+
+    /// A narrow radio is stepped across the range at its passband, waiting for it at each step,
+    /// and its own meter makes one row; past its range the part swept is kept.
+    #[test]
+    fn a_narrow_radio_is_stepped_and_its_meter_read() {
+        use crate::classify::tests::Slow;
+        let mut sw = Sweeper::new(SweepConfig::new(7.0e6, 7.009e6, 512), 10e3).unwrap();
+        let mut dev = Slow::new(4_000, None);
+        let rows = loop {
+            if let Some(rows) = sw.poll(&mut dev, 3_000).unwrap() {
+                break rows;
+            }
+        };
+        // 3 kHz steps: 7.000, 7.003, 7.006 and 7.009 MHz; the test radio's meter reads its dial in MHz.
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].start_hz, rows[0].step_hz, &rows[0].values[..]), (7.0e6, 3e3, &[7.0f32; 4][..]));
+        assert_eq!(dev.1, 7.009e6);
+        // A wide range keeps to 200 steps.
+        let n = Narrow { passband_hz: (0.0, 3e3), tuning: false, tunable: true, level_db: None, snr_db: None };
+        assert_eq!(narrow_steps(87.5e6, 108e6, &n).1, NARROW_STEPS);
+        // A radio that never gets there: the sweep says so.
+        let mut sw = Sweeper::new(SweepConfig::new(7.0e6, 7.009e6, 512), 10e3).unwrap();
+        let mut dev = Slow::new(u64::MAX, None);
+        let e = loop {
+            match sw.poll(&mut dev, 50_000) {
+                Ok(None) => continue,
+                r => break r.unwrap_err(),
+            }
+        };
+        assert!(e.to_string().contains("within 20 s"), "{e}");
     }
 }

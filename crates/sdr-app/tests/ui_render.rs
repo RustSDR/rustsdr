@@ -1008,18 +1008,93 @@ fn pager_band_scan_on_the_demo() {
 
 /// Starts the band scan of a decoder's page on the demo and waits for a row with `row` in it.
 fn band_scan_finds(title: &str, row: &str) -> Harness<'static, App> {
+    band_scan_finds_on("demo", title, row)
+}
+
+/// The demo ATS-Mini once its remote answers (the scan tunes it from there).
+fn atsmini_demo() -> Harness<'static, App> {
+    let mut h = harness(Some("atsmini://demo"));
+    assert!(wait_until(&mut h, |h| h.state().atsmini_state()["link"] == "live"), "the demo ATS-Mini did not answer: {:?}", h.state().atsmini_state());
+    h
+}
+
+/// Opens a decoder's page on `source` and starts its band scan.
+fn start_band_scan(source: &str, title: &str) -> Harness<'static, App> {
     use egui_kittest::kittest::Queryable;
-    let mut h = harness(Some("demo"));
-    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    let mut h = if source == "atsmini://demo" { atsmini_demo() } else { harness(Some(source)) };
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "{source} did not open");
     h.get_by_label("🔍 Decode").click();
     run_for(&mut h, 200);
     open_page(&mut h, title);
     h.get_by_label("🔍  Scan bands").scroll_to_me();
     run_for(&mut h, 200);
     h.get_by_label("🔍  Scan bands").click();
+    h
+}
+
+/// [`band_scan_finds`] on `source`.
+fn band_scan_finds_on(source: &str, title: &str, row: &str) -> Harness<'static, App> {
+    use egui_kittest::kittest::Queryable;
+    let mut h = start_band_scan(source, title);
     let found = (0..6).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains(row).next().is_some()));
     assert!(found, "{title}: no {row} row");
     h
+}
+
+/// The ATS-Mini (a narrow radio: its 3 kHz of audio) scans FT8 band by band, each band's dial on
+/// its own dial in USB, and lists what it decoded with the band; the card says it is slow.
+#[test]
+fn atsmini_demo_ft8_band_scan() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = band_scan_finds_on("atsmini://demo", "FT8 / FT4 (weak-signal contacts)", "40 m · 7.074 MHz · ");
+    assert!(h.query_by_label_contains("about 1–2 s per band").is_some(), "no note that it is slow");
+    save(&mut h, "atsmini_ft8_band_scan");
+    h.get_by_label("■  Stop scan").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Scan done").is_some()), "Stop did not end the scan");
+}
+
+/// RTTY on the ATS-Mini: the 14.080 MHz station is found through the radio's passband.
+#[test]
+fn atsmini_demo_rtty_band_scan() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = band_scan_finds_on("atsmini://demo", "RTTY (radioteletype)", "14.080 MHz · ");
+    h.get_by_label("■  Stop scan").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Scan done").is_some()), "Stop did not end the scan");
+}
+
+/// A scan on a radio that reaches none of its bands (pagers at 440 and 466 MHz on the ATS-Mini)
+/// ends with why, not with "0 found", and lists each band it skipped; the scans that need a wide
+/// view are off on it.
+#[test]
+fn a_scan_the_radio_cannot_tune_says_why() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = start_band_scan("atsmini://demo", "Pagers (POCSAG / FLEX)");
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Nothing could be scanned").is_some()), "no reason given");
+    assert!(h.query_by_label_contains("Scan done").is_none(), "it said done");
+    assert!(h.query_all_by_label_contains("is not possible on").next().is_some(), "the reason does not say the range");
+    assert!(h.query_by_label_contains("Skipped ").is_some(), "the skipped bands are not listed");
+    save(&mut h, "atsmini_pager_scan");
+}
+
+/// The Band monitor on the ATS-Mini: even a range narrower than its rate is swept, its dial
+/// stepped 3 kHz at a time and its meter read, with a note that says how slow that is.
+#[test]
+fn atsmini_band_monitor_steps_the_dial() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = atsmini_demo();
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "no Decode tab");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Start Band monitor").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Start Band monitor").click();
+    run_for(&mut h, 200);
+    h.state_mut().monitor_range(7.0e6, 7.012e6);
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("a sweep steps it 5 times, 3 kHz apart").is_some()), "no note on the steps");
+    h.get_by_label("▶  Start watching").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Sweeping (one pass every").is_some()) || wait_until(&mut h, |h| h.query_by_label_contains("Sweeping (one pass every").is_some()), "no pass swept");
+    h.get_by_label("Stop watching").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("▶  Start watching").is_some()), "the sweep did not stop");
 }
 
 /// The LoRa card's scan on the demo: the Meshtastic band, first of its sub-bands, has traffic.
@@ -3989,7 +4064,7 @@ fn atsmini_demo_tunes_follows_and_shows_one_sideband() {
         let a = h.state().atsmini_state();
         a["dial_hz"] == 14_074_000.0 && a["mode"] == "USB" && a["tuning"] == false
     };
-    // About ten rounds of keys, each waiting for the radio to settle.
+    // Rounds of keys (the mode, then F on firmware 2.51), each waiting for the radio to settle.
     assert!(wait_until(&mut h, done) || wait_until(&mut h, done), "{:?}", h.state().atsmini_state());
     run_for(&mut h, 1000);
     assert_eq!(h.state().centre_and_offset(), (14_074_000.0, 0.0));

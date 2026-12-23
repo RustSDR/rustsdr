@@ -125,9 +125,9 @@ impl App {
                     }
                     ui.spinner();
                 } else if ui
-                    .add_enabled(hw, egui::Button::new("🔍  Scan FPV channels"))
+                    .add_enabled(hw && self.narrow().is_none(), egui::Button::new("🔍  Scan FPV channels"))
                     .on_hover_text("One sweep over 1.0–1.37 and 5.32–5.96 GHz. The radio is busy for a few seconds.")
-                    .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
+                    .on_disabled_hover_text(self.no_scan_why())
                     .clicked()
                 {
                     self.claim_radio("atv");
@@ -180,7 +180,7 @@ impl App {
         for msg in msgs {
             let st = &mut self.rig.dec.fpv;
             match msg {
-                scan::Msg::Note(n) => st.note = n,
+                scan::Msg::Note(n) | scan::Msg::Skipped(n) => st.note = n,
                 scan::Msg::Found(f) => {
                     // One line per channel: the strongest signal on it.
                     let p = |v: &Value| v["power_db"].as_f64().unwrap_or(f64::NEG_INFINITY);

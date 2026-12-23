@@ -164,7 +164,7 @@ impl App {
             for msg in msgs {
                 let st = &mut self.rig.dec.dvscan;
                 match msg {
-                    scan::Msg::Note(n) => st.note = n,
+                    scan::Msg::Note(n) | scan::Msg::Skipped(n) => st.note = n,
                     scan::Msg::Found(p) => {
                         let s = |k: &str| p[k].as_str().unwrap_or("").to_string();
                         let (hz, peak) = (p["freq_hz"].as_f64().unwrap_or(0.0), p["power_db"].as_f64().unwrap_or(-200.0) as f32);
@@ -316,8 +316,8 @@ impl App {
                 }
                 ui.spinner();
             } else if ui
-                .add_enabled(hw, egui::Button::new("🔍  Survey"))
-                .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
+                .add_enabled(hw && self.narrow().is_none(), egui::Button::new("🔍  Survey"))
+                .on_disabled_hover_text(self.no_scan_why())
                 .clicked()
             {
                 self.claim_radio("digital");

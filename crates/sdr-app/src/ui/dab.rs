@@ -44,9 +44,9 @@ impl App {
                 }
                 ui.spinner();
             } else if ui
-                .add_enabled(hw, egui::Button::new("🔍  Scan ensembles"))
+                .add_enabled(hw && self.narrow().is_none(), egui::Button::new("🔍  Scan ensembles"))
                 .on_hover_text("Sweeps Band III (174–240 MHz) and decodes the ensemble on every block that carries DAB. The radio is busy for 20–90 s.")
-                .on_disabled_hover_text("Needs a radio (or the demo), not a recording")
+                .on_disabled_hover_text(self.no_scan_why())
                 .clicked()
             {
                 self.dab_scan();
@@ -87,7 +87,7 @@ impl App {
         for msg in msgs {
             let st = &mut self.rig.dec.dab_scan;
             match msg {
-                scan::Msg::Note(n) => st.note = n,
+                scan::Msg::Note(n) | scan::Msg::Skipped(n) => st.note = n,
                 scan::Msg::Found(p) => {
                     let key = p["eid"].as_u64().unwrap_or((p["freq_hz"].as_f64().unwrap_or(0.0) / 1e3) as u64);
                     st.found.insert(key, p);

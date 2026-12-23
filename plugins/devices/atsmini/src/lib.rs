@@ -41,6 +41,8 @@ const HILBERT_TAPS: usize = 255;
 const START_HZ: f64 = 7_074_000.0;
 /// The IQ rate at least: the app's receiver channel needs it.
 const MIN_RATE: f64 = 250_000.0;
+/// The radio's audio: about 3 kHz beside the dial.
+const PASSBAND_HZ: f64 = 3_000.0;
 
 /// Audio to IQ: the analytic signal at the sound card's rate, then raised by a whole factor to at
 /// least [`MIN_RATE`].
@@ -129,7 +131,9 @@ impl DevicePlugin for AtsMiniDevices {
     fn open(&self, info: &DeviceInfo) -> Result<Box<dyn Device>> {
         let (port, audio) = parse_id(&info.id);
         if port == "demo" {
-            return Ok(Box::new(AtsMini::demo()));
+            let mut d = AtsMini::demo();
+            d.clock = Clock::Samples(Some(web_time::Instant::now()));
+            return Ok(Box::new(d));
         }
         #[cfg(not(target_arch = "wasm32"))]
         return Ok(Box::new(AtsMini::open(&port, audio)?));
@@ -142,8 +146,10 @@ impl DevicePlugin for AtsMiniDevices {
 
 enum Clock {
     Wall(web_time::Instant),
-    /// The demo runs on its own sample time.
-    Samples,
+    /// The demo runs on its own sample time: its sound comes in real time from this instant, as a
+    /// sound card's does (the app's demo; decoders such as FT8 keep to the clock), or as fast as it
+    /// is read (`None`, tests).
+    Samples(Option<web_time::Instant>),
 }
 
 enum Audio {
@@ -188,12 +194,15 @@ impl AtsMini {
         }
     }
 
-    /// The demo ATS-Mini: the simulated firmware on a mock port, the demo radio's band as its audio.
+    /// The demo ATS-Mini: the simulated firmware (2.51, which sets the dial with `F`) on a mock
+    /// port, the demo radio's band as its audio.
     pub fn demo() -> Self {
-        let radio = mock::Mock::shared(Default::default());
+        let mut m = mock::Mock::default();
+        (m.version, m.layout) = (251, proto::Layout::Fields15);
+        let radio = mock::Mock::shared(m);
         let link = Link::new(Box::new(mock::MockPort(radio.clone())), 0.0);
         let info = DeviceInfo { driver: DRIVER.into(), id: DEMO.into(), label: "Demo ATS-Mini".into() };
-        Self::new(info, "demo".into(), None, link, Audio::Demo(Box::new(demo::DemoAudio::new(radio))), demo::RATE, Clock::Samples)
+        Self::new(info, "demo".into(), None, link, Audio::Demo(Box::new(demo::DemoAudio::new(radio))), demo::RATE, Clock::Samples(None))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -253,9 +262,18 @@ impl Device for AtsMini {
     }
     fn settings(&self) -> serde_json::Value {
         let st = self.live();
+        let pass = if self.mode() == Mode::Lsb { [-PASSBAND_HZ, 0.0] } else { [0.0, PASSBAND_HZ] };
         json!({
             // The session sends these settings on twice a second: they carry the meter.
             "live": true,
+            // Scans step its dial and wait for it (sdr_core::Narrow).
+            "narrow": {
+                "passband_hz": pass,
+                "tuning": self.link.target().is_some(),
+                "tunable": st.is_some(),
+                "level_db": st.map(|s| s.rssi_dbuv),
+                "snr_db": st.and_then(|s| s.snr_db),
+            },
             "atsmini": {
                 "port": self.port,
                 "audio_input": self.audio_name,
@@ -271,11 +289,12 @@ impl Device for AtsMini {
             }
         })
     }
-    /// `{"atsmini": {"set_mode": "LSB"}}` and `{"atsmini": {"set_audio_input": NAME or null}}`;
-    /// write-only keys, so an echo of [`Device::settings`] changes nothing.
+    /// `{"atsmini": {"set_mode": "LSB"}}` (or `"narrow"` for `"atsmini"`, as scans send it) and
+    /// `{"atsmini": {"set_audio_input": NAME or null}}`; write-only keys, so an echo of
+    /// [`Device::settings`] changes nothing.
     fn set_settings(&mut self, v: serde_json::Value) -> Result<()> {
         let a = &v["atsmini"];
-        if let Some(m) = a.get("set_mode") {
+        if let Some(m) = a.get("set_mode").or_else(|| v["narrow"].get("set_mode")) {
             let m = m.as_str().and_then(Mode::parse).ok_or_else(|| Error::InvalidArgument(format!("set_mode is FM, LSB, USB or AM, not {m}")))?;
             self.manual_mode = m;
             if self.live().is_some() {
@@ -297,14 +316,21 @@ impl Device for AtsMini {
     fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
         let now = match &self.clock {
             Clock::Wall(t0) => t0.elapsed().as_secs_f64(),
-            Clock::Samples => self.samples as f64 / self.conv.audio_rate,
+            Clock::Samples(_) => self.samples as f64 / self.conv.audio_rate,
         };
         if let Some(radio) = self.demo_radio() {
             radio.lock().unwrap_or_else(|e| e.into_inner()).tick(now);
         }
         self.link.poll(now);
+        let due = match &self.clock {
+            Clock::Samples(Some(t0)) => (t0.elapsed().as_secs_f64() * self.conv.audio_rate) as u64,
+            _ => u64::MAX,
+        };
         while self.pending.len() < buf.len() {
-            let want = (buf.len() - self.pending.len()).div_ceil(self.conv.up);
+            let want = (buf.len() - self.pending.len()).div_ceil(self.conv.up).min(due.saturating_sub(self.samples) as usize);
+            if want == 0 {
+                break;
+            }
             self.real.clear();
             match &mut self.audio {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -389,6 +415,8 @@ mod demo {
     /// The demo radio runs at this many times the audio rate.
     const OVER: usize = 5;
     const GAIN: f32 = 10.0;
+    /// dBµV for full scale: the demo radio's noise reads about 10 dBµV in SSB.
+    const RSSI_DB: f32 = 78.0;
 
     fn unix_now() -> f64 {
         web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
@@ -407,6 +435,15 @@ mod demo {
     }
 
     impl DemoAudio {
+        /// Sets the simulated radio's RSSI from the power of what it hears now.
+        fn meter(&mut self) {
+            if self.narrow.is_empty() {
+                return;
+            }
+            let p = self.narrow.iter().map(|z| z.norm_sqr()).sum::<f32>() / self.narrow.len() as f32;
+            self.radio.lock().unwrap_or_else(|e| e.into_inner()).rssi = (10.0 * p.max(1e-12).log10() + RSSI_DB).clamp(0.0, 127.0) as u8;
+        }
+
         pub fn new(radio: Arc<Mutex<mock::Mock>>) -> Self {
             let mut dev = sdr_dev_demo::DemoDevice::new(Some(unix_now));
             dev.set_sample_rate(RATE * OVER as f64).expect("the demo radio runs at 240 kS/s");
@@ -440,8 +477,15 @@ mod demo {
             }
             self.narrow.clear();
             self.decim.process(&self.wide[..got], &mut self.narrow);
+            // The meter: the power in the receiver's filter; FM's is the 48 kHz around the dial.
+            if mode == Mode::Fm {
+                self.meter();
+            }
             let side = if mode == Mode::Lsb { &mut self.lsb } else { &mut self.usb };
             side.process(&mut self.narrow);
+            if mode != Mode::Fm {
+                self.meter();
+            }
             // The real part of the one-sided band: the audio a SSB receiver gives.
             out.extend(self.narrow.iter().map(|z| z.re * GAIN));
         }
@@ -515,7 +559,17 @@ mod tests {
         run(&mut d, 25.0);
         let s = d.settings();
         assert_eq!((s["atsmini"]["dial_hz"].as_f64(), s["atsmini"]["mode"].as_str(), s["atsmini"]["tuning"].as_bool()), (Some(14_074_000.0), Some("USB"), Some(false)), "{s}");
-        assert_eq!(s["atsmini"]["rssi_dbuv"], 15);
+        // The meter follows what the radio hears (the demo's FT8 comes and goes).
+        assert!((5..=60).contains(&s["atsmini"]["rssi_dbuv"].as_u64().unwrap()), "{s}");
+        let n = sdr_core::Narrow::of(&s).unwrap();
+        assert_eq!((n.passband_hz, n.tuning, n.level_db.is_some()), ((0.0, 3000.0), false, true));
+        // As a scan asks: LSB mirrors the passband, and it is under way until it gets there.
+        d.set_settings(json!({ "narrow": { "set_mode": "LSB" } })).unwrap();
+        let n = sdr_core::Narrow::of(&d.settings()).unwrap();
+        assert!(n.tuning, "heading for LSB");
+        run(&mut d, 5.0);
+        let n = sdr_core::Narrow::of(&d.settings()).unwrap();
+        assert_eq!((n.passband_hz, n.tuning), ((-3000.0, 0.0), false));
         assert!(d.set_settings(json!({ "atsmini": { "set_mode": "CW" } })).is_err());
         assert!(d.set_sample_rate(96e3).is_err());
     }

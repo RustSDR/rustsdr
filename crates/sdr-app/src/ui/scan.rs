@@ -14,7 +14,7 @@ use super::theme;
 use crate::app::App;
 use crate::engine::RadioJob;
 use eframe::egui::{self, RichText};
-use sdr_core::{Complex32, Device, PluginEvent};
+use sdr_core::{Complex32, Device, Narrow, PluginEvent};
 use sdr_dsp::{Decimator, Nco};
 use sdr_plugin_api::{ChannelOutput, RxChannel};
 use sdr_session::classify::Capture;
@@ -38,6 +38,8 @@ pub(crate) struct Segment {
     pub from: f64,
     pub to: f64,
     pub channels: Vec<Channel>,
+    /// The mode a narrow radio ([`Narrow`]) is set to here ("USB", "LSB", "AM", "FM").
+    pub mode: Option<&'static str>,
 }
 
 impl Segment {
@@ -45,12 +47,12 @@ impl Segment {
     pub(crate) fn new(note: impl Into<String>, channels: Vec<Channel>) -> Self {
         let from = channels.iter().map(|c| c.fc - c.bw / 2.0).fold(f64::INFINITY, f64::min);
         let to = channels.iter().map(|c| c.fc + c.bw / 2.0).fold(f64::NEG_INFINITY, f64::max);
-        Self { note: note.into(), from, to, channels }
+        Self { note: note.into(), from, to, channels, mode: None }
     }
 
     /// A band with no channel plan: [`Gate::Signals`] finds them in the sweep.
     pub(crate) fn span(note: impl Into<String>, from: f64, to: f64) -> Self {
-        Self { note: note.into(), from, to, channels: Vec::new() }
+        Self { note: note.into(), from, to, channels: Vec::new(), mode: None }
     }
 }
 
@@ -97,11 +99,13 @@ pub(crate) struct Plan {
     pub beside: bool,
     /// Start again after the last segment, until stopped.
     pub repeat: bool,
+    /// The plan instead for a narrow radio ([`Narrow`]): one channel per dial, each in its mode.
+    pub narrow: Option<Box<Plan>>,
 }
 
 impl Plan {
     pub(crate) fn new(segments: Vec<Segment>, gate: Gate, dwell_s: f64, detect: Detect) -> Self {
-        Self { segments, gate, dwell_s, detect, sweep: multiplex_sweep, beside: false, repeat: false }
+        Self { segments, gate, dwell_s, detect, sweep: multiplex_sweep, beside: false, repeat: false, narrow: None }
     }
 }
 
@@ -231,6 +235,8 @@ pub(crate) fn decode(plugin: &'static str, taps: impl Fn(&Channel) -> Vec<Tap> +
 pub(crate) enum Msg {
     Note(String),
     Found(Value),
+    /// A channel or band the radio could not scan, and why.
+    Skipped(String),
     /// Finished; why, if it failed.
     Done(Option<String>),
 }
@@ -279,11 +285,11 @@ impl crate::engine::Spec for ScanSpec {
         Msg::Done(Some(why))
     }
     fn job(self, ctx: egui::Context, stop: Arc<AtomicBool>) -> (Receiver<Msg>, Box<dyn RadioJob>) {
-        let mut scan = Scan { plan: self.plan(), seg: 0, sweeper: None, todo: None, listen: None, heard: false, failed: None };
+        let mut scan = Scan::new(self.plan());
         crate::engine::tool(ctx, |e| Msg::Done(Some(e)), move |dev, budget, send| match scan.poll(dev, budget, &stop, send) {
             Ok(false) => None,
             Ok(true) => Some(Msg::Done(None)),
-            Err(e) => Some(Msg::Done(Some(e.to_string()))),
+            Err(e) => Some(Msg::Done(Some(why(&e).to_string()))),
         })
     }
 }
@@ -325,7 +331,40 @@ fn band_plan(id: &str, settings: &[Value]) -> Plan {
     let mut plan = Plan::new(segments, Gate::Every, dwell, decode(id, taps, move |e| summary(e, kind)));
     plan.beside = true;
     plan.repeat = HOPPING.contains(&id);
+    plan.narrow = Some(Box::new(narrow_band_plan(id, settings, dwell, kind)));
     plan
+}
+
+/// [`band_plan`] for a narrow radio: each band on its own, its dial frequency on the radio's dial,
+/// in the band's mode (the card's unless the band says), heard through the radio's passband as is.
+fn narrow_band_plan(id: &'static str, settings: &[Value], dwell: f64, kind: &'static str) -> Plan {
+    let card = super::decoders::def(id).map(|d| format!("{:?}", d.mode)).unwrap_or_default();
+    let bands: Vec<(usize, &'static sdr_catalog::DecoderBand)> = scan_bands(id).into_iter().enumerate().filter(|b| b.1.preset != "all").collect();
+    let segments = bands
+        .iter()
+        .map(|(_, b)| {
+            let mut seg = Segment::new("", vec![Channel { label: b.label.clone(), fc: b.hz, bw: 3e3 }]);
+            seg.mode = Some(narrow_mode(b.mode.as_deref().unwrap_or(&card)));
+            seg
+        })
+        .collect();
+    let taps: Vec<Tap> = bands.iter().map(|(i, b)| Tap { hz: b.hz, settings: settings.get(*i).cloned().unwrap_or_else(|| json!({})), tag: json!({ "band": i, "label": b.label }) }).collect();
+    // The band whose dial the channel is.
+    let taps = move |ch: &Channel| taps.iter().find(|t| t.hz == ch.fc).map(|t| Tap { hz: t.hz, settings: t.settings.clone(), tag: t.tag.clone() }).into_iter().collect();
+    let mut plan = Plan::new(segments, Gate::Every, dwell, decode(id, taps, move |e| summary(e, kind)));
+    plan.repeat = HOPPING.contains(&id);
+    plan
+}
+
+/// A receiver mode ("Usb", "Lsb", "Nfm", …) as a narrow radio's: sideband modes stay, the FM
+/// modes are FM, AM is AM, and everything else (CW, the data modes) is heard in USB.
+pub(crate) fn narrow_mode(mode: &str) -> &'static str {
+    match mode.to_ascii_lowercase().as_str() {
+        "lsb" => "LSB",
+        "am" => "AM",
+        "nfm" | "wfm" | "fm" => "FM",
+        _ => "USB",
+    }
 }
 
 /// The FM station list: sweeps 87.5–108 MHz, then listens 2 s on each station for its RDS name and
@@ -382,6 +421,11 @@ pub(crate) fn carriers(rows: &[Row], channels: &[Channel], floor: f32, db: f32) 
             (v.len() >= 4 && busy * 2 >= v.len()).then(|| mean_db(&v))
         })
         .collect();
+    peaks(channels, &power)
+}
+
+/// The channels with a power, each at least as strong as its neighbours in the list.
+fn peaks(channels: &[Channel], power: &[Option<f64>]) -> Vec<(Channel, f64)> {
     let at = |i: usize| power.get(i).copied().flatten().unwrap_or(f64::NEG_INFINITY);
     (0..channels.len())
         .filter_map(|i| {
@@ -395,7 +439,8 @@ struct Listen {
     ch: Channel,
     power: f64,
     tune: Option<Capture>,
-    look: Box<dyn Look>,
+    /// `None`: only the narrow radio's meter is read there.
+    look: Option<Box<dyn Look>>,
     left: usize,
     nco: Option<Nco>,
     buf: Vec<Complex32>,
@@ -411,14 +456,43 @@ struct Scan {
     listen: Option<Listen>,
     /// This pass read something (a repeating scan stops if a whole pass could not).
     heard: bool,
-    /// Why a channel could not be tuned: the scan's error if nothing at all was read.
+    /// Why the first channel or band could not be scanned: the scan's error if nothing was.
     failed: Option<sdr_core::Error>,
+    /// Whether the radio is narrow ([`Narrow`]); known from the first step, which has the radio.
+    narrow: Option<bool>,
+    /// A narrow radio's meter on each channel of the segment: level and SNR, dB.
+    levels: Vec<(Channel, f64, Option<f64>)>,
+}
+
+/// An error's message without its kind.
+fn why(e: &sdr_core::Error) -> &str {
+    match e {
+        sdr_core::Error::Device(m) | sdr_core::Error::InvalidArgument(m) | sdr_core::Error::NotFound(m) => m,
+    }
 }
 
 impl Scan {
+    fn new(plan: Plan) -> Self {
+        Self { plan, seg: 0, sweeper: None, todo: None, listen: None, heard: false, failed: None, narrow: None, levels: Vec::new() }
+    }
+
+    /// A channel or band the radio could not scan: listed, and the scan's error if nothing was.
+    fn skip(&mut self, what: &str, e: sdr_core::Error, send: &dyn Fn(Msg)) {
+        send(Msg::Skipped(format!("{what}: {}", why(&e))));
+        self.failed.get_or_insert(e);
+    }
+
     /// Goes on with about `budget` samples; true once done.
     fn poll(&mut self, dev: &mut dyn Device, budget: usize, stop: &AtomicBool, send: &dyn Fn(Msg)) -> sdr_core::Result<bool> {
         let rate = dev.sample_rate();
+        if self.narrow.is_none() {
+            let narrow = Narrow::of(&dev.settings()).is_some();
+            if narrow && let Some(p) = self.plan.narrow.take() {
+                self.plan = *p;
+            }
+            self.narrow = Some(narrow);
+        }
+        let narrow = self.narrow == Some(true);
         loop {
             if stop.load(Ordering::Relaxed) {
                 return Ok(true);
@@ -430,10 +504,23 @@ impl Scan {
                         Ok(Some(_)) => l.tune = None,
                         // A radio that cannot tune there skips the channel, as a sweep skips a band.
                         Err(e) => {
-                            (self.listen, self.failed) = (None, Some(e));
+                            let label = l.ch.label.clone();
+                            self.listen = None;
+                            self.skip(&label, e, send);
                             continue;
                         }
                     }
+                }
+                if l.look.is_none() {
+                    let Some(l) = self.listen.take() else { unreachable!() };
+                    match Narrow::of(&dev.settings()).and_then(|n| Some((n.level_db?, n.snr_db))) {
+                        Some((db, snr)) => {
+                            self.levels.push((l.ch, db, snr));
+                            self.heard = true;
+                        }
+                        None => self.skip(&l.ch.label, sdr_core::Error::Device("the radio does not say its signal level".into()), send),
+                    }
+                    continue;
                 }
                 // Short reads: the demo radio repeats its shortest schedules once per read at most.
                 const CHUNK: usize = 16_384;
@@ -449,11 +536,13 @@ impl Scan {
                     if let Some(n) = &mut l.nco {
                         n.mix(&mut l.buf);
                     }
-                    l.look.feed(&l.buf);
+                    if let Some(look) = &mut l.look {
+                        look.feed(&l.buf);
+                    }
                     (l.left, room) = (l.left - r.min(l.left), room - r.min(room));
                 }
                 let Some(l) = self.listen.take() else { unreachable!() };
-                for mut e in l.look.done() {
+                for mut e in l.look.map_or_else(Vec::new, |look| look.done()) {
                     if e["freq_hz"].is_null() {
                         e["freq_hz"] = l.ch.fc.into();
                     }
@@ -467,18 +556,35 @@ impl Scan {
             }
             if let Some(todo) = &mut self.todo {
                 let Some((ch, power)) = todo.pop_front() else {
+                    if let Gate::Carrier(db) = self.plan.gate {
+                        for v in narrow_carriers(std::mem::take(&mut self.levels), db) {
+                            send(Msg::Found(v));
+                        }
+                    }
                     (self.todo, self.seg) = (None, self.seg + 1);
                     continue;
                 };
                 send(Msg::Note(format!("Listening on {}…", ch.label)));
-                // A quarter of the rate beside the channel, when the channel still fits in the span.
-                let off = if self.plan.beside && ch.bw / 2.0 + rate / 4.0 < 0.45 * rate { rate / 4.0 } else { 0.0 };
-                let look = (self.plan.detect)(rate, &ch);
+                // A narrow radio's mode first, where it can go.
+                if narrow
+                    && let Some(m) = self.plan.segments.get(self.seg).and_then(|s| s.mode)
+                    && let Err(e) = sdr_core::check_frequency(dev, ch.fc).and_then(|_| dev.set_settings(json!({ "narrow": { "set_mode": m } })))
+                {
+                    self.skip(&ch.label, e, send);
+                    continue;
+                }
+                // A quarter of the rate beside the channel, when the channel still fits in the span
+                // (a narrow radio hears only its dial).
+                let off = if self.plan.beside && !narrow && ch.bw / 2.0 + rate / 4.0 < 0.45 * rate { rate / 4.0 } else { 0.0 };
+                // A narrow radio's carriers come from its meter alone: its few kHz hold no more.
+                let meter = narrow && matches!(self.plan.gate, Gate::Carrier(_));
+                let look = (!meter).then(|| (self.plan.detect)(rate, &ch));
                 self.listen = Some(Listen {
-                    // 50 ms to settle after the retune, then the dwell read as it comes.
+                    // 50 ms to settle after the retune (a narrow radio: until it is there), then
+                    // the dwell read as it comes.
                     tune: Some(Capture::new(ch.fc + off, 0).settle(0.05)),
                     nco: (off != 0.0).then(|| Nco::new(-off, rate)),
-                    left: (rate * self.plan.dwell_s) as usize,
+                    left: if meter { 0 } else { (rate * self.plan.dwell_s) as usize },
                     ch,
                     power,
                     look,
@@ -491,13 +597,20 @@ impl Scan {
                     self.seg = 0;
                     continue;
                 }
-                return match self.failed.take() {
-                    Some(e) if !self.heard => Err(e),
-                    _ => Ok(true),
-                };
+                if self.heard {
+                    return Ok(true);
+                }
+                let reason = self.failed.take().map_or("this radio has nothing to scan here".into(), |e| why(&e).to_string());
+                return Err(sdr_core::Error::Device(format!("Nothing could be scanned: {reason}")));
             };
-            if matches!(self.plan.gate, Gate::Every) {
+            let span = format!("{}–{}", sdr_core::format_hz(seg.from), sdr_core::format_hz(seg.to));
+            if matches!(self.plan.gate, Gate::Every) || (narrow && matches!(self.plan.gate, Gate::Carrier(_))) {
                 self.todo = Some(seg.channels.iter().map(|c| (c.clone(), f64::NEG_INFINITY)).collect());
+                continue;
+            }
+            if narrow {
+                self.seg += 1;
+                self.skip(&span, sdr_core::Error::InvalidArgument(NARROW_WHY.into()), send);
                 continue;
             }
             if seg.from >= seg.to {
@@ -536,11 +649,40 @@ impl Scan {
                     self.todo = Some(picked.into());
                 }
                 // A radio that cannot tune to this band skips it rather than failing the whole scan.
-                Err(_) => self.seg += 1,
+                Err(e) => {
+                    self.seg += 1;
+                    self.skip(&span, e, send);
+                }
             }
             self.sweeper = None;
         }
     }
+}
+
+/// What a band scan does on a narrow radio.
+const NARROW_BANDS: &str = "This radio hears only a few kHz at its dial: the scan tunes it to each band's dial in the band's mode and waits until it is there. Slow: about 1–2 s per band, longer when the radio changes band or mode. Bands outside its range are skipped.";
+/// What the FM station list does on a narrow radio.
+const NARROW_FM: &str = "This radio hears only a few kHz at its dial: the scan steps its dial 100 kHz at a time and reads its own signal meter (level and SNR), no station names. Slow: about 1–2 s per step, some minutes for the band.";
+/// Why a tool that needs a wide view of the band does not run on a narrow radio.
+pub(crate) const NARROW_WHY: &str = "needs a wideband radio: this one hears only a few kHz at its dial";
+/// [`NARROW_WHY`] as a button's tip.
+pub(crate) const NARROW_TIP: &str = "Needs a wideband radio: this one hears only a few kHz at its dial";
+
+/// A narrow radio's stations from its meter on each channel: `db` above the band's floor (its 5th
+/// percentile) and at least as strong as the channels beside them.
+fn narrow_carriers(levels: Vec<(Channel, f64, Option<f64>)>, db: f32) -> Vec<Value> {
+    let mut all: Vec<f64> = levels.iter().map(|l| l.1).collect();
+    all.sort_by(f64::total_cmp);
+    let floor = all.get(all.len() / 20).copied().unwrap_or(0.0);
+    let power: Vec<Option<f64>> = levels.iter().map(|l| (l.1 > floor + db as f64).then_some(l.1)).collect();
+    let channels: Vec<Channel> = levels.iter().map(|l| l.0.clone()).collect();
+    peaks(&channels, &power)
+        .into_iter()
+        .map(|(ch, p)| {
+            let snr = levels.iter().find(|l| l.0.fc == ch.fc).and_then(|l| l.2);
+            json!({ "freq_hz": ch.fc, "power_db": p, "snr_db": snr })
+        })
+        .collect()
 }
 
 /// A decoder card's band scan, or the FM station list: what it found and how far it is.
@@ -549,6 +691,8 @@ pub(crate) struct BandScan {
     pub(crate) found: Vec<Value>,
     run: Option<Run>,
     note: String,
+    /// Bands the radio could not scan, and why.
+    skipped: Vec<String>,
 }
 
 impl BandScan {
@@ -648,6 +792,9 @@ fn fm_line(p: &Value) -> String {
     if let Some(db) = p["power_db"].as_f64() {
         parts.push(format!("{db:.0} dB"));
     }
+    if let Some(snr) = p["snr_db"].as_f64() {
+        parts.push(format!("SNR {snr:.0} dB"));
+    }
     parts.join(" · ")
 }
 
@@ -675,6 +822,26 @@ fn scan_bands(id: &str) -> Vec<&'static sdr_catalog::DecoderBand> {
 }
 
 impl App {
+    /// The open radio, when it is a narrow one ([`Narrow`]).
+    pub(crate) fn narrow(&self) -> Option<Narrow> {
+        Narrow::of(&self.rig.dev_settings)
+    }
+
+    /// What sweeping `lo..hi` takes on a narrow radio ([`sdr_session::sweep::narrow_steps`]).
+    pub(crate) fn narrow_sweep_note(&self, lo: f64, hi: f64) -> Option<String> {
+        let n = self.narrow()?;
+        let (step, count) = sdr_session::sweep::narrow_steps(lo, hi, &n);
+        // About 1.5 s a step: the radio retunes, then its audio settles.
+        let secs = count as f64 * 1.5;
+        let time = if secs < 120.0 { format!("{secs:.0} s") } else { format!("{:.0} min", secs / 60.0) };
+        Some(format!("This radio hears only a few kHz at its dial: a sweep steps it {count} times, {} apart, and reads its own signal meter at each step. Slow: about 1–2 s per step, so about {time} a sweep.", sdr_core::format_hz(step)))
+    }
+
+    /// Why a scan button is off: no radio (a recording), or one too narrow for that scan.
+    pub(crate) fn no_scan_why(&self) -> &'static str {
+        if self.narrow().is_some() { NARROW_TIP } else { "Needs a radio (or the demo), not a recording" }
+    }
+
     /// The radio at `min` S/s or more for a scan (the slowest rate it delivers without losses).
     fn scan_rate(&mut self, min: f64) {
         if self.rig.rate >= min * 0.999 {
@@ -693,6 +860,7 @@ impl App {
         let run = self.start_scan(spec);
         let st = self.rig.dec.scans.entry(key).or_default();
         st.found.clear();
+        st.skipped.clear();
         st.note = "Starting…".into();
         st.run = Some(run);
     }
@@ -701,8 +869,10 @@ impl App {
     fn band_scan(&mut self, id: &'static str) {
         let settings = scan_bands(id).into_iter().map(|b| self.scan_settings(id, b)).collect();
         // Room for a group of channels beside the centre spike, and the decoder's own rate
-        // (Bluetooth and Zigbee: 4 MS/s, a HackRF).
-        self.scan_rate(crate::plugins::min_rate(id).max(1e6));
+        // (Bluetooth and Zigbee: 4 MS/s, a HackRF). A narrow radio's rate is its own.
+        if self.narrow().is_none() {
+            self.scan_rate(crate::plugins::min_rate(id).max(1e6));
+        }
         self.run_scan(id, ScanSpec::Band(id.into(), settings));
     }
 
@@ -726,7 +896,9 @@ impl App {
 
     /// Lists the FM broadcast stations ([`fm_scan_plan`]).
     fn fm_scan(&mut self) {
-        self.scan_rate(1e6);
+        if self.narrow().is_none() {
+            self.scan_rate(1e6);
+        }
         self.run_scan("fm", ScanSpec::Fm);
     }
 
@@ -738,6 +910,11 @@ impl App {
             for msg in msgs {
                 match msg {
                     Msg::Note(n) => st.note = n,
+                    Msg::Skipped(s) => {
+                        if !st.skipped.contains(&s) {
+                            st.skipped.push(s);
+                        }
+                    }
                     // A hopping scan's band again: its latest round replaces the one before.
                     Msg::Found(p) => match st.found.iter_mut().find(|f| f["label"].is_string() && f["label"] == p["label"]) {
                         Some(f) => *f = p,
@@ -772,6 +949,9 @@ impl App {
                 ui.label(RichText::new(&s.note).small().color(theme::TEXT_DIM));
             }
         });
+        if let Some(s) = self.rig.dec.scans.get(key).filter(|s| !s.skipped.is_empty()) {
+            ui.add(egui::Label::new(RichText::new(format!("Skipped {}", s.skipped.join("; "))).small().color(theme::WARN)).wrap());
+        }
         if start {
             match key {
                 "fm" => self.fm_scan(),
@@ -803,6 +983,9 @@ impl App {
             format!("Listens {dwell:.0} s on each band of the list above{more} (bands close together at once) and lists those where something was decoded. The radio is busy until it is done.")
         };
         ui.add(egui::Label::new(RichText::new(note).small().color(theme::TEXT_DIM)).wrap());
+        if self.narrow().is_some() {
+            ui.add(egui::Label::new(RichText::new(NARROW_BANDS).small().color(theme::WARN)).wrap());
+        }
         if let Some(i) = self.scan_rows(ui, id, hw, "🔍  Scan bands", "Visit every band of this decoder and count what is heard there", band_line) {
             let found = &self.rig.dec.scans[id].found[i];
             let (band, hz) = (found["band"].as_u64().unwrap_or(0) as usize, found["freq_hz"].as_f64().unwrap_or(0.0));
@@ -820,6 +1003,9 @@ impl App {
     pub(crate) fn fm_stations(&mut self, ui: &mut egui::Ui) {
         let hw = self.rig.device.as_ref().is_some_and(|d| d.driver != "file");
         theme::section(ui, "Station list");
+        if self.narrow().is_some() {
+            ui.add(egui::Label::new(RichText::new(NARROW_FM).small().color(theme::WARN)).wrap());
+        }
         if let Some(i) = self.scan_rows(ui, "fm", hw, "🔍  Scan FM band", "Sweep 87.5–108 MHz and list every station with its name (RDS). The radio is busy for about half a minute.", fm_line) {
             let hz = self.rig.dec.scans["fm"].found[i]["freq_hz"].as_f64().unwrap_or(0.0);
             self.tune_to(hz);
@@ -906,7 +1092,7 @@ mod tests {
         let run = |mhz: &[f64]| {
             let channels = mhz.iter().map(|m| Channel { label: format!("{m}"), fc: m * 1e6, bw: 10e3 }).collect();
             let plan = Plan::new(vec![Segment::new("", channels)], Gate::Every, 0.01, whole(|_, _, ch| Some(json!({ "label": ch.label }))));
-            let mut scan = Scan { plan, seg: 0, sweeper: None, todo: None, listen: None, heard: false, failed: None };
+            let mut scan = Scan::new(plan);
             let mut dev = Low(sdr_core::DeviceInfo { driver: String::new(), id: String::new(), label: String::new() }, 0.0);
             let found = std::cell::RefCell::new(Vec::new());
             let send = |m: Msg| {
@@ -915,10 +1101,120 @@ mod tests {
                 }
             };
             let done = (0..100).find_map(|_| scan.poll(&mut dev, 10_000, &AtomicBool::new(false), &send).map(|d| d.then_some(())).transpose());
-            (done.map(|d| d.is_ok()), found.into_inner())
+            (done.map(|d| d.map_err(|e| why(&e).to_string())), found.into_inner())
         };
-        assert_eq!(run(&[50.0, 500.0, 60.0]), (Some(true), vec!["50".to_string(), "60".to_string()]));
-        assert_eq!(run(&[500.0]), (Some(false), Vec::<String>::new()), "nothing reachable: an error");
+        assert_eq!(run(&[50.0, 500.0, 60.0]), (Some(Ok(())), vec!["50".to_string(), "60".to_string()]));
+        // Nothing reachable: the scan ends with why, not with nothing found.
+        assert_eq!(run(&[500.0]), (Some(Err("Nothing could be scanned: out of range".into())), Vec::<String>::new()));
+        assert_eq!(run(&[]), (Some(Err("Nothing could be scanned: this radio has nothing to scan here".into())), Vec::<String>::new()));
+    }
+
+    /// A narrow radio at 10 kS/s with the ATS-Mini's range: 0.2 s to arrive after each retune, its
+    /// meter 40 on 100.2 MHz and 30 beside it, 20 elsewhere; it keeps every dial and mode asked for.
+    struct Dial(sdr_core::DeviceInfo, f64, u64, Vec<f64>, Vec<String>);
+    impl Device for Dial {
+        fn info(&self) -> &sdr_core::DeviceInfo {
+            &self.0
+        }
+        fn sample_rate(&self) -> f64 {
+            10e3
+        }
+        fn set_sample_rate(&mut self, _: f64) -> sdr_core::Result<()> {
+            Err(sdr_core::Error::InvalidArgument("fixed".into()))
+        }
+        fn frequency(&self) -> f64 {
+            self.1
+        }
+        fn set_frequency(&mut self, hz: f64) -> sdr_core::Result<()> {
+            sdr_core::check_frequency(self, hz)?;
+            (self.1, self.2) = (hz, 0);
+            self.3.push(hz);
+            Ok(())
+        }
+        fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+            vec![(150e3, 30e6), (64e6, 108e6)]
+        }
+        fn settings(&self) -> Value {
+            let level = match ((self.1 - 100.2e6) / 1e5).round().abs() {
+                0.0 => 40,
+                1.0 => 30,
+                _ => 20,
+            };
+            json!({ "narrow": { "passband_hz": [0.0, 3000.0], "tuning": self.2 < 2_000, "level_db": level, "snr_db": level - 15 } })
+        }
+        fn set_settings(&mut self, v: Value) -> sdr_core::Result<()> {
+            self.4.push(v["narrow"]["set_mode"].as_str().unwrap_or("").into());
+            Ok(())
+        }
+        fn read(&mut self, buf: &mut [Complex32]) -> sdr_core::Result<usize> {
+            buf.fill(Complex32::default());
+            self.2 += buf.len() as u64;
+            Ok(buf.len())
+        }
+    }
+
+    /// Runs `plan` on a [`Dial`] to the end: (its error, what it found, what it skipped, the radio).
+    fn on_dial(plan: Plan) -> (Option<String>, Vec<Value>, Vec<String>, Dial) {
+        let mut scan = Scan::new(plan);
+        let mut dev = Dial(sdr_core::DeviceInfo { driver: String::new(), id: String::new(), label: "ATS-Mini".into() }, 7e6, 0, Vec::new(), Vec::new());
+        let (found, skipped) = (std::cell::RefCell::new(Vec::new()), std::cell::RefCell::new(Vec::new()));
+        let send = |m: Msg| match m {
+            Msg::Found(v) => found.borrow_mut().push(v),
+            Msg::Skipped(s) => skipped.borrow_mut().push(s),
+            _ => {}
+        };
+        let err = loop {
+            match scan.poll(&mut dev, 10_000, &AtomicBool::new(false), &send) {
+                Ok(false) => continue,
+                Ok(true) => break None,
+                Err(e) => break Some(why(&e).to_string()),
+            }
+        };
+        (err, found.into_inner(), skipped.into_inner(), dev)
+    }
+
+    /// On a narrow radio a band scan tunes each band's own dial in its mode (no grouping, nothing
+    /// beside), skips the bands out of its range with why, and the FM list comes from its meter.
+    #[test]
+    fn a_narrow_radio_scans_each_dial_and_reads_its_meter() {
+        // The narrow plans of the card scans: one channel per band, on the band's dial, in its mode.
+        let ft8 = ScanSpec::Band("ft8".into(), Vec::new()).plan().narrow.unwrap();
+        let bands = super::super::decoders::def("ft8").unwrap().bands().len();
+        assert_eq!(ft8.segments.len(), bands);
+        assert!(!ft8.beside && ft8.repeat && ft8.segments.iter().all(|s| s.mode == Some("USB") && s.channels.len() == 1));
+        assert_eq!(ft8.segments[0].channels[0].fc, 7.074e6);
+        let sstv = ScanSpec::Band("sstv".into(), Vec::new()).plan().narrow.unwrap();
+        let mode = |hz: f64| sstv.segments.iter().find(|s| s.channels[0].fc == hz).and_then(|s| s.mode);
+        assert_eq!((mode(7.171e6), mode(7.165e6), mode(145.5e6)), (Some("USB"), Some("LSB"), Some("FM")));
+
+        // A plan whose narrow version visits 7.040 LSB, 50 MHz (out of reach) and 14.080 USB.
+        let seg = |hz: f64, mode| {
+            let mut s = Segment::new("", vec![Channel { label: format!("{hz}"), fc: hz, bw: 3e3 }]);
+            s.mode = Some(mode);
+            s
+        };
+        let heard = |_: &[Complex32], _: f64, ch: &Channel| Some(json!({ "label": ch.label }));
+        let mut plan = Plan::new(vec![Segment::new("", vec![Channel { label: "group".into(), fc: 10e6, bw: 8e6 }])], Gate::Every, 0.1, whole(heard));
+        plan.beside = true;
+        plan.narrow = Some(Box::new(Plan::new(vec![seg(7.04e6, "LSB"), seg(50e6, "USB"), seg(14.08e6, "USB")], Gate::Every, 0.1, whole(heard))));
+        let (err, found, skipped, dev) = on_dial(plan);
+        assert_eq!(err, None);
+        assert_eq!(found.iter().map(|v| v["freq_hz"].as_f64().unwrap()).collect::<Vec<_>>(), [7.04e6, 14.08e6]);
+        assert_eq!(dev.3, [7.04e6, 14.08e6], "tuned on each dial, nothing beside");
+        assert_eq!(dev.4, ["LSB", "USB"], "no mode change for a band out of reach");
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].starts_with("50000000: 50 MHz is not possible on ATS-Mini"), "{skipped:?}");
+
+        // The FM list: the dial stepped across the band, the station is the strongest of its
+        // neighbours well above the floor; its level and SNR are listed.
+        let (err, found, _, dev) = on_dial(ScanSpec::Fm.plan());
+        assert_eq!((err, dev.3.len()), (None, 206));
+        assert_eq!(found, [json!({ "freq_hz": 100.2e6, "power_db": 40.0, "snr_db": 25.0 })]);
+        assert_eq!(fm_line(&found[0]), "100.2 MHz · 40 dB · SNR 25 dB");
+
+        // Scans that need a wide view skip their bands with why, and end with it.
+        let (err, ..) = on_dial(ScanSpec::Dab.plan());
+        assert_eq!(err.as_deref(), Some(format!("Nothing could be scanned: {NARROW_WHY}").as_str()));
     }
 
     fn row(start_hz: f64, step_hz: f64, values: Vec<f32>) -> Row {
