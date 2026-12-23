@@ -45,9 +45,10 @@ fn decode(iq: &[Complex32], settings: Value) -> Vec<Digital> {
     for c in iq.chunks(4096) {
         ch.process(c, &mut out);
     }
-    assert!(out.events.iter().all(|e| e.kind == "digital"));
+    assert!(out.events.iter().all(|e| matches!(e.kind.as_str(), "digital" | "digital_symbols")));
     out.events
         .iter()
+        .filter(|e| e.kind == "digital")
         .map(|e| serde_json::from_value(e.payload.clone()).unwrap())
         .collect()
 }
@@ -393,7 +394,7 @@ fn run(iq: &[Complex32], settings: Value) -> (Vec<Digital>, Vec<Voice>, Vec<f32>
         quiet.process(c, &mut sink);
         frames.append(&mut quiet.voice);
     }
-    let ev = out.events.iter().map(|e| serde_json::from_value(e.payload.clone()).unwrap()).collect();
+    let ev = out.events.iter().filter(|e| e.kind == "digital").map(|e| serde_json::from_value(e.payload.clone()).unwrap()).collect();
     (ev, frames, out.audio)
 }
 
@@ -1058,6 +1059,43 @@ fn auto_mode_keeps_protocols_apart() {
     }
     let ev = decode(&dmr, Value::Null);
     assert!(ev.iter().all(|e| e.protocol == "DMR"), "{ev:?}");
+}
+
+/// The symbol diagram: four bands at ±1 and ±1/3 while an M17 or DMR call decodes, none on noise.
+#[test]
+fn m17_symbol_diagram() {
+    let iq = modulate(&m17_voice(&m17_call(), 7), 4800.0, DEV_M17, 300.0, 0.05, false);
+    let scopes = |iq: &[Complex32], protocol: &str| {
+        let mut ch = DigitalPlugin.create(serde_json::json!({ "protocol": protocol }), RATE).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(4096) {
+            ch.process(c, &mut out);
+        }
+        out.events.into_iter().filter(|e| e.kind == "digital_symbols").map(|e| e.payload).collect::<Vec<_>>()
+    };
+    let s = scopes(&iq, "m17");
+    assert!(!s.is_empty() && s.iter().all(|p| p["protocol"] == "M17"), "{s:?}");
+    let v: Vec<f64> = s.iter().flat_map(|p| p["symbols"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap())).collect();
+    assert_eq!(v.len() % SCOPE, 0);
+    let near = |x: f64| [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0].iter().any(|l| (x - l).abs() < 0.15);
+    assert!(v.iter().filter(|&&x| near(x)).count() * 10 >= v.len() * 9, "{v:?}");
+    for l in [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0] {
+        assert!(v.iter().any(|x| (x - l).abs() < 0.15), "no symbols at {l}");
+    }
+    // The same for the other protocols, DMR here.
+    let d = scopes(&modulate(&dmr_transmission(), 4800.0, DEV_DMR, 400.0, 0.1, false), "dmr");
+    assert!(!d.is_empty() && d.iter().all(|p| p["protocol"] == "DMR"), "{d:?}");
+    // Noise: syncs may match by chance, but nothing decodes, so no diagram.
+    let mut x = 0x1357_9BDFu32;
+    let noise: Vec<Complex32> = (0..2 * RATE as usize)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            Complex32::from_polar(1.0, x as f32 / u32::MAX as f32 * TAU)
+        })
+        .collect();
+    assert!(scopes(&noise, "auto").is_empty());
 }
 
 #[test]

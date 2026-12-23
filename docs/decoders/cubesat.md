@@ -15,6 +15,12 @@ RustSDR decodes the most common packet formats:
 - **GOMspace U482C at 4800 baud AFSK** (GOMX-1, AU02, AU03 and others): tones of 2400 and 4800 Hz on FM, the ASM + Golay framing with its own sync word.
 - **CCSDS frames** at 4800 or 9600 baud FSK or BPSK: a sync word, scrambling, Reed-Solomon (in either of its two byte forms, up to five codewords interleaved), and for "concatenated" frames a convolutional code in any of its four conventions, with or without differential coding. The frame sizes are the ones satellites use (114, 128, 223, 892 and 1115 bytes).
 - **BPSK at 1200, 2400, 4800 and 9600 baud.** AX.25 with or without the G3RUH scrambler, CCSDS concatenated frames, and at 1200 baud FUNcube's differential BPSK with **AO-40 FEC** (a spread-out sync vector, interleaving, a convolutional code and two Reed-Solomon codewords for 256 bytes of telemetry).
+- **FSK at 1200, 1250, 2400, 2500, 4800, 9600 and 19200 baud.** 19200 baud needs the radio at 96 kS/s or more.
+- **USP** (the SPUTNIX satellites, 1200 to 19200 baud FSK): a long sync word, a code for the frame length, a convolutional code and Reed-Solomon around an AX.25 frame.
+- **GEOSCAN** (Geoscan-Edelveis and the Geoscan satellites, 9600 baud FSK): fixed-length frames with whitening and a CRC.
+- **Mobitex and Mobitex-NX** (BEESAT, TechnoSat and other TU Berlin satellites, 4800 and 9600 baud FSK): a header with the callsign, then blocks of 18 bytes, each with its own small error-correcting code and CRC. A frame is shown when at least one block checks; the last bytes mark the blocks that failed.
+- **SMOG-P, SMOG-1, ATL-1 and MRC-100** (1250 and 2500 baud FSK): AO-40 FEC frames, long (256 bytes) and short (128 bytes), and repeat-accumulate (RA) coded frames.
+- **BPSK at 400 baud with Manchester coding and AO-40 FEC**: the old AO-40 beacon and today's QO-100 beacon (on 10 GHz, through an LNB and in SSB).
 
 ## Where and when to hear it
 
@@ -25,7 +31,12 @@ Look up the satellite's downlink frequency (gr-satellites and SatNOGS list them)
 
 **Tuning BPSK:** the BPSK receivers follow up to about a fifth of the baud rate off the tuned frequency (±250 Hz at 1200 baud, ±2 kHz at 9600 baud), so keep a BPSK satellite closer to the dial than an FM one.
 
-**Doppler:** the satellite's frequency moves by up to ±10 kHz on 70 cm (±3.5 kHz on 2 m) during a pass. The decoder does not follow it by itself. Start the decoder on the downlink, then pick the satellite in the Map's Satellites view and turn on *Track Doppler* (add the satellite to `satellites.json` if it is not listed). An outside tracker such as Gpredict can steer the frequency through the rigctl server instead.
+**Doppler:** the satellite's frequency moves by up to ±10 kHz on 70 cm (±3.5 kHz on 2 m) during a pass. Pick the satellite in the Map's Satellites view (add it to `satellites.json` if it is not listed) and set your location, then use one of these:
+
+- *Correct the Doppler shift in the decoder* on the decoder's page: the radio stays on the downlink and the decoder takes the shift out itself, from the satellite's orbit (TLE) and your location. Tune the downlink before you turn it on; after retuning, turn it off and on again.
+- *Track Doppler* in the Map: the receiver's tuning follows the satellite once a second.
+
+Use one, not both. An outside tracker such as Gpredict can steer the frequency through the rigctl server instead.
 
 ## What you need
 
@@ -34,7 +45,7 @@ Look up the satellite's downlink frequency (gr-satellites and SatNOGS list them)
 
 ## What you will see in RustSDR
 
-One entry per packet, newest first: the satellite name you typed, the format (for example `G3RUH 9600`, `AX100 RS 4800`, `U482C 4800`, `CCSDS 9600` or `BPSK 1200 AO-40`), the sender and destination callsigns for AX.25, the number of bytes, the bytes as text (dots for bytes that are not letters) and as hex. Hover an entry for all its fields; the copy button copies them as JSON.
+One entry per packet, newest first: the satellite name you typed, the format (for example `G3RUH 9600`, `AX100 RS 4800`, `U482C 4800`, `CCSDS 9600`, `USP 9600 AX.25`, `Mobitex 4800`, `SMOG RA 1250` or `BPSK 1200 AO-40`), the sender and destination callsigns for AX.25 (the callsign for Mobitex), the number of bytes, the bytes as text (dots for bytes that are not letters) and as hex. Hover an entry for all its fields; the copy button copies them as JSON.
 
 Type the satellite's name in the **Satellite** field before a pass: it is put on every packet received after that.
 
@@ -48,9 +59,9 @@ There is no scan: a satellite is only on the air while it passes over.
 
 - Check the pass times: outside a pass there is nothing to hear.
 - Follow the Doppler shift: a 9600 baud signal needs to be within a few kHz.
-- Many satellites use their own framing, or baud rates other than those above (for example 1250, 2500, 19200 baud or BPSK at 400 baud): those are not decoded.
+- Many satellites use their own framing, or baud rates other than those above: those are not decoded.
 - AX100 and U482C frames without Reed-Solomon are skipped: nothing tells them from noise.
-- BPSK needs the satellite within a few hundred Hz at 1200 baud: turn on *Track Doppler*.
+- BPSK needs the satellite within a few hundred Hz at 1200 baud: let the decoder or *Track Doppler* follow it.
 
 ## Legal and privacy
 

@@ -2,13 +2,14 @@
 //! below 18,000 ft. Binary CPFSK at 1.041667 Mbit/s (±312.5 kHz). After a 36-bit sync word comes a
 //! basic frame (18 payload bytes + 12 Reed-Solomon bytes) or a long one (34 + 14). Emits the same
 //! `aircraft` events as the 1090 MHz decoder, a `uat` event when an aircraft is first heard or
-//! changes callsign, and `uat_status` {messages, aircraft}. Ground uplinks (FIS-B weather) are not
-//! read.
+//! changes callsign, and `uat_status` {messages, aircraft, uplinks}. Ground uplinks (sync word
+//! inverted, six interleaved Reed-Solomon (92,72) blocks) are corrected and their FIS-B text
+//! products (`fisb`) emitted as `fisb` events, each text once per ten minutes.
 //!
 //! Ported from FlightAware dump978 (BSD-2-Clause, © 2015 Oliver Jowett, © 2019 FlightAware LLC;
 //! see THIRD_PARTY.md): the sync search over both sample phases and the choice between two start
-//! samples (`demodulator.cc`), the long-then-basic Reed-Solomon check (`fec.cc`) and the payload
-//! fields (`uat_message.cc`).
+//! samples (`demodulator.cc`), the long-then-basic Reed-Solomon check and the uplink
+//! de-interleaving (`fec.cc`) and the payload fields (`uat_message.cc`).
 
 use crate::Aircraft;
 use sdr_core::{Complex32, Error, PluginEvent, Result};
@@ -22,7 +23,14 @@ pub const BIT_RATE: f64 = 1_041_666.667;
 /// Samples per bit after resampling.
 const SPB: usize = 2;
 pub const SYNC: u64 = 0xE_ACDD_A4E2;
+/// Ground uplinks use the downlink sync word inverted.
+pub const UPLINK_SYNC: u64 = 0x1_5322_5B1D;
 const SYNC_BITS: usize = 36;
+const UPLINK_BYTES: usize = 552;
+const UPLINK_DATA: usize = 432;
+const UPLINK_BLOCKS: usize = 6;
+/// A FIS-B text heard again within this time is not emitted again.
+const FISB_REPEAT_S: f64 = 600.0;
 const LONG_BYTES: usize = 48;
 const LONG_DATA: usize = 34;
 const SHORT_BYTES: usize = 30;
@@ -47,6 +55,29 @@ pub fn correct(raw: &[u8]) -> Option<(Vec<u8>, usize)> {
     let n = UAT.decode(&mut short, 12).filter(|_| short[0] >> 3 == 0)?;
     short.truncate(SHORT_DATA);
     Some((short, n))
+}
+
+/// 432 uplink data bytes → the 552 sent: six blocks of 72 bytes each with 20 parity bytes,
+/// interleaved byte by byte.
+pub fn encode_uplink(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0; UPLINK_BYTES];
+    for (b, blk) in data.chunks(UPLINK_DATA / UPLINK_BLOCKS).enumerate() {
+        for (i, &x) in blk.iter().chain(&UAT.parity(blk, 20)).enumerate() {
+            out[i * UPLINK_BLOCKS + b] = x;
+        }
+    }
+    out
+}
+
+/// The 432 data bytes of 552 received uplink bytes and the bytes corrected.
+pub fn correct_uplink(raw: &[u8]) -> Option<(Vec<u8>, usize)> {
+    let (mut out, mut n) = (Vec::with_capacity(UPLINK_DATA), 0);
+    for b in 0..UPLINK_BLOCKS {
+        let mut blk: Vec<u8> = (0..UPLINK_BYTES / UPLINK_BLOCKS).map(|i| raw[i * UPLINK_BLOCKS + b]).collect();
+        n += UAT.decode(&mut blk, 20)?;
+        out.extend(&blk[..UPLINK_DATA / UPLINK_BLOCKS]);
+    }
+    Some((out, n))
 }
 
 /// Bits `first_byte.first_bit` to `last_byte.last_bit`, counted from 1 with bit 1 the MSB, as
@@ -204,29 +235,43 @@ pub struct Uat {
     next_report_s: f64,
     tracks: HashMap<u32, Track>,
     good: u32,
+    uplinks: u32,
+    /// FIS-B texts already emitted, with when.
+    fisb_seen: HashMap<String, f64>,
 }
 
 impl Uat {
     fn new(input_rate: f64) -> Self {
-        Self { step: input_rate / (SPB as f64 * BIT_RATE), pos: 0.0, prev: Complex32::default(), buf: Vec::new(), dphi: Vec::new(), k: 0, regs: [0; 2], now_s: 0.0, next_report_s: 0.0, tracks: HashMap::new(), good: 0 }
+        Self { step: input_rate / (SPB as f64 * BIT_RATE), pos: 0.0, prev: Complex32::default(), buf: Vec::new(), dphi: Vec::new(), k: 0, regs: [0; 2], now_s: 0.0, next_report_s: 0.0, tracks: HashMap::new(), good: 0, uplinks: 0, fisb_seen: HashMap::new() }
     }
 
-    /// The 48 bytes after the sync word whose first bit is at phase step `s`.
-    fn bytes(&self, s: usize) -> Vec<u8> {
-        (0..LONG_BYTES).map(|i| (0..8).fold(0u8, |b, j| b << 1 | (self.dphi[s + SPB * (8 * i + j)] > 0.0) as u8)).collect()
+    /// The `n` bytes after the sync word whose first bit is at phase step `s`.
+    fn bytes(&self, s: usize, n: usize) -> Vec<u8> {
+        (0..n).map(|i| (0..8).fold(0u8, |b, j| b << 1 | (self.dphi[s + SPB * (8 * i + j)] > 0.0) as u8)).collect()
     }
 
-    fn scan(&mut self, events: &mut Vec<(Aircraft, u32)>) {
+    fn scan(&mut self, events: &mut Vec<(Aircraft, u32)>, uplinks: &mut Vec<Vec<u8>>) {
         self.dphi.clear();
         self.dphi.extend(self.buf.windows(2).map(|w| (w[1] * w[0].conj()).arg()));
         let mask = (1u64 << SYNC_BITS) - 1;
         let mut k = self.k;
-        while k + SPB * (8 * LONG_BYTES + 1) < self.dphi.len() {
+        while k + SPB * (8 * UPLINK_BYTES + 1) < self.dphi.len() {
             let r = &mut self.regs[k % 2];
             *r = (*r << 1 | (self.dphi[k] > 0.0) as u64) & mask;
-            if (*r ^ SYNC).count_ones() <= 4 {
+            let r = *r;
+            if (r ^ UPLINK_SYNC).count_ones() <= 4 {
+                let best = [k + SPB, k + SPB + 1].into_iter().filter_map(|s| correct_uplink(&self.bytes(s, UPLINK_BYTES)).map(|c| (s, c))).min_by_key(|(_, (_, n))| *n);
+                if let Some((s, (data, _))) = best {
+                    self.uplinks += 1;
+                    uplinks.push(data);
+                    k = s + SPB * 8 * UPLINK_BYTES;
+                    self.regs = [0; 2];
+                    continue;
+                }
+            }
+            if (r ^ SYNC).count_ones() <= 4 {
                 // The bits may sit better one sample later: keep the start with fewer corrections.
-                let best = [k + SPB, k + SPB + 1].into_iter().filter_map(|s| correct(&self.bytes(s)).map(|c| (s, c))).min_by_key(|(_, (_, n))| *n);
+                let best = [k + SPB, k + SPB + 1].into_iter().filter_map(|s| correct(&self.bytes(s, LONG_BYTES)).map(|c| (s, c))).min_by_key(|(_, (_, n))| *n);
                 if let Some((s, (payload, _))) = best {
                     self.good += 1;
                     let parity = if payload.len() == LONG_DATA { 14 } else { 12 };
@@ -269,6 +314,28 @@ impl Uat {
         }
     }
 
+    /// One `fisb` event per text report not heard in the last ten minutes: the product, its time,
+    /// the report's fields and the ground station's position.
+    fn fisb(&mut self, uplink: &[u8], out: &mut ChannelOutput) {
+        let Some(v) = crate::fisb::decode(uplink) else { return };
+        let now = self.now_s;
+        self.fisb_seen.retain(|_, t| now - *t < FISB_REPEAT_S);
+        for f in v["frames"].as_array().into_iter().flatten() {
+            for r in f["reports"].as_array().into_iter().flatten() {
+                let key = format!("{}{}{}", f["product_id"], r["location"], r["text"]);
+                if self.fisb_seen.insert(key, now).is_some() {
+                    continue;
+                }
+                let mut p = r.clone();
+                p["product_id"] = f["product_id"].clone();
+                p["product"] = f["product"].clone();
+                p["time"] = f["time"].clone();
+                p["station"] = json!({ "lat": v["lat"], "lon": v["lon"] });
+                out.events.push(PluginEvent { source: 0, kind: "fisb".into(), payload: p });
+            }
+        }
+    }
+
     fn report(&mut self, out: &mut ChannelOutput) {
         let now = self.now_s;
         let push = |out: &mut ChannelOutput, a: &Aircraft| out.events.push(PluginEvent { source: 0, kind: "aircraft".into(), payload: serde_json::to_value(a).unwrap_or_default() });
@@ -284,7 +351,7 @@ impl Uat {
             }
             !stale
         });
-        out.events.push(PluginEvent { source: 0, kind: "uat_status".into(), payload: json!({ "messages": self.good, "aircraft": self.tracks.len() }) });
+        out.events.push(PluginEvent { source: 0, kind: "uat_status".into(), payload: json!({ "messages": self.good, "aircraft": self.tracks.len(), "uplinks": self.uplinks }) });
     }
 }
 
@@ -304,10 +371,13 @@ impl RxChannel for Uat {
         self.pos -= iq.len() as f64;
         self.prev = iq[iq.len() - 1];
         self.now_s += iq.len() as f64 / (self.step * SPB as f64 * BIT_RATE);
-        let mut found = Vec::new();
-        self.scan(&mut found);
+        let (mut found, mut uplinks) = (Vec::new(), Vec::new());
+        self.scan(&mut found, &mut uplinks);
         for (a, key) in found {
             self.update(a, key, out);
+        }
+        for u in uplinks {
+            self.fisb(&u, out);
         }
         if self.now_s >= self.next_report_s {
             self.next_report_s = self.now_s + REPORT_S;
@@ -329,9 +399,10 @@ pub mod synth {
     use super::*;
 
     /// The instantaneous frequency (Hz, ±312.5 kHz) at `rate` of the sync word and a coded frame
-    /// ([`encode`]).
+    /// ([`encode`], or an uplink from [`encode_uplink`]).
     pub fn frequency(coded: &[u8], rate: f64) -> Vec<f32> {
-        let sync = (0..SYNC_BITS).rev().map(|i| SYNC >> i & 1 == 1);
+        let word = if coded.len() == UPLINK_BYTES { UPLINK_SYNC } else { SYNC };
+        let sync = (0..SYNC_BITS).rev().map(|i| word >> i & 1 == 1);
         let bits: Vec<bool> = sync.chain(coded.iter().flat_map(|b| (0..8).rev().map(move |i| b >> i & 1 == 1))).collect();
         let n = (bits.len() as f64 * rate / BIT_RATE) as usize;
         (0..n).map(|i| if bits[(i as f64 * BIT_RATE / rate) as usize] { 312_500.0 } else { -312_500.0 }).collect()
@@ -479,6 +550,37 @@ mod tests {
             frame[i * 4] ^= 0xFF;
         }
         assert_eq!(run(&air(&[frame], rate, 0.0), rate), Vec::<Value>::new());
+    }
+
+    #[test]
+    fn uplink_fisb_text_once_and_a_broken_uplink() {
+        let rate = 2_400_000.0;
+        let data = crate::fisb::synth::uplink(39.86, -104.67, &["METAR KDEN 121853Z 36005KT 10SM CLR 02/M08 A3012"], 18, 56);
+        let mut coded = encode_uplink(&data);
+        // Eight bad bytes in every block, within the ten each block's code repairs.
+        for i in (0..48).map(|i| i * 7) {
+            coded[i] ^= 0x3C;
+        }
+        let fisb = |frames: &[Vec<u8>]| {
+            let mut ch = UatPlugin.create(Value::Null, rate).unwrap();
+            let mut out = ChannelOutput::default();
+            for c in air(frames, rate, -15_000.0).chunks(10_000) {
+                ch.process(c, &mut out);
+            }
+            ch.process(&vec![Complex32::default(); (rate * 0.3) as usize], &mut out);
+            let n = out.events.iter().rev().find(|e| e.kind == "uat_status").map_or(0, |e| e.payload["uplinks"].as_u64().unwrap());
+            (out.events.into_iter().filter(|e| e.kind == "fisb").map(|e| e.payload).collect::<Vec<_>>(), n)
+        };
+        // Sent twice: the report is shown once.
+        let (ev, n) = fisb(&[coded.clone(), coded.clone()]);
+        assert_eq!((ev.len(), n), (1, 2), "{ev:?}");
+        assert_eq!((ev[0]["type"].as_str(), ev[0]["location"].as_str(), ev[0]["product_id"].as_u64()), (Some("METAR"), Some("KDEN"), Some(413)));
+        assert!((ev[0]["station"]["lat"].as_f64().unwrap() - 39.86).abs() < 1e-3);
+        // 11 bad bytes in one block: more than its 10 it can repair.
+        for i in 0..11 {
+            coded[i * 6 * 7 + 1] ^= 0xFF;
+        }
+        assert_eq!(fisb(&[coded]), (vec![], 0));
     }
 
     #[test]

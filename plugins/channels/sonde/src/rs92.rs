@@ -279,13 +279,19 @@ mod position {
     }
 
     #[test]
-    fn almanac_setting() {
+    fn almanac_and_ephemeris_settings() {
         use sdr_plugin_api::RxChannelPlugin;
         let sem = include_str!("../testdata/sem_week0843_rs92.txt");
         let ok = serde_json::json!({ "freq_hz": 403e6, "gps_almanac": sem });
         assert!(crate::SondePlugin.create(ok, 48_000.0).is_ok());
         let bad = serde_json::json!({ "gps_almanac": "<html>not found</html>" });
         assert!(crate::SondePlugin.create(bad, 48_000.0).is_err());
+        // Broadcast ephemerides beside it; an almanac is not a RINEX file.
+        let o = gps::Orbit { prn: 3, toe: 216_000.0, toc: 216_000.0, sqrt_a: 5153.6, e: 0.01, i0: 0.96, healthy: true, ..Default::default() };
+        let rinex = gps::tests::header(true) + &gps::tests::rinex_record(&o, true);
+        let mut ch = crate::SondePlugin.create(serde_json::json!({ "gps_almanac": sem }), 48_000.0).unwrap();
+        assert!(ch.set_settings(serde_json::json!({ "gps_rinex": rinex })).is_ok());
+        assert!(ch.set_settings(serde_json::json!({ "gps_rinex": sem })).is_err());
     }
 
     #[test]

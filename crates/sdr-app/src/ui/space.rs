@@ -263,6 +263,17 @@ impl App {
         }
     }
 
+    /// The picked satellite's two TLE lines (its own, else the cached download).
+    pub(crate) fn sat_tle(&self) -> Option<[String; 2]> {
+        let e = self.space.entry()?;
+        if let Some(t) = &e.tle {
+            return Some(t.clone());
+        }
+        let text = self.space.store().sub("tle").read(&cache_name(e.norad))?;
+        let mut lines = text.lines().map(str::trim).filter(|l| l.starts_with("1 ") || l.starts_with("2 "));
+        Some([lines.next()?.to_string(), lines.next()?.to_string()])
+    }
+
     fn observer(&self) -> Option<Geo> {
         self.prefs.location.map(|(lat, lon)| Geo {
             lat,

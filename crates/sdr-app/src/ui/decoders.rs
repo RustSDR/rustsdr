@@ -186,7 +186,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "cubesat",
         title: "Amateur satellites (cubesat telemetry)",
-        what: "Telemetry packets from small amateur and university satellites (cubesats) as they pass overhead, about 10 minutes at a time: AX.25 at 1200 baud (AFSK) and 4800/9600 baud (G3RUH FSK), GOMspace AX100 and U482C frames, CCSDS frames, and BPSK at 1200–9600 baud with AX.25, CCSDS or FUNcube's AO-40 FEC. Each frame shows the callsigns and its bytes as hex and text; type the satellite's name to label what you receive. Tune the satellite's downlink yourself; the decoder does not follow the Doppler shift (up to ±10 kHz on 70 cm) by itself, so turn on Track Doppler for the satellite in the Map's Satellites view. Telemetry values are shown once you download the satellite's layout from the SatNOGS decoders list.",
+        what: "Telemetry packets from small amateur and university satellites (cubesats) as they pass overhead, about 10 minutes at a time: AX.25 at 1200 baud (AFSK) and FSK from 1200 to 19200 baud (G3RUH), GOMspace AX100 and U482C frames, CCSDS, USP, GEOSCAN, Mobitex and SMOG-P frames, and BPSK at 400–9600 baud with AX.25, CCSDS or AO-40 FEC. Each frame shows the callsigns and its bytes as hex and text; type the satellite's name to label what you receive. Tune the satellite's downlink yourself. The Doppler shift (up to ±10 kHz on 70 cm) is followed either by Track Doppler in the Map's Satellites view or, for the satellite picked there, by the decoder itself. Telemetry values are shown once you download the satellite's layout from the SatNOGS decoders list.",
         mode: Mode::Nfm,
         bandwidth_hz: 25_000.0,
     },
@@ -256,7 +256,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "uat",
         title: "UAT aircraft (978 MHz, USA)",
-        what: "Light aircraft in the USA below 18,000 ft send their position on 978 MHz (UAT) instead of, or as well as, 1090 MHz, and ground stations relay the traffic around them (TIS-B, ADS-R). They appear on the map and in the aircraft list with callsign, altitude, speed and track, next to the 1090 MHz ones. Needs at least 2 MS/s; an antenna made for 1090 MHz works. There is no UAT in Europe. Weather from the ground stations (FIS-B) is not decoded.",
+        what: "Light aircraft in the USA below 18,000 ft send their position on 978 MHz (UAT) instead of, or as well as, 1090 MHz, and ground stations relay the traffic around them (TIS-B, ADS-R). They appear on the map and in the aircraft list with callsign, altitude, speed and track, next to the 1090 MHz ones. Needs at least 2 MS/s; an antenna made for 1090 MHz works. There is no UAT in Europe. The ground stations' text weather and flight information (FIS-B: METAR, TAF, winds aloft, NOTAMs, airspace status) is listed too; weather radar pictures are not drawn.",
         mode: Mode::Nfm,
         bandwidth_hz: 1_300_000.0,
     },
@@ -389,6 +389,27 @@ fn constellation(ui: &mut egui::Ui, points: &Value) {
             painter.circle_filled(p, 1.3, theme::GOOD);
         }
     }
+}
+
+/// A 4-FSK symbol diagram (as SDR++ shows for M17): each symbol's level against time, the four
+/// levels at ±1 and ±1/3. Four thin bands mean a clean signal; smeared bands, noise or mistuning.
+fn symbol_diagram(ui: &mut egui::Ui, p: &Value) {
+    let v: Vec<f32> = p["symbols"].as_array().into_iter().flatten().filter_map(|x| x.as_f64()).map(|x| x as f32).collect();
+    let (w, h) = (300.0, 110.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 3.0, theme::PANEL);
+    let y = |x: f32| rect.center().y - x * h / 2.0 / 1.4;
+    for l in [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0] {
+        painter.line_segment([egui::pos2(rect.left(), y(l)), egui::pos2(rect.right(), y(l))], (0.5, theme::BORDER));
+    }
+    for (i, &x) in v.iter().enumerate() {
+        let p = egui::pos2(rect.left() + (i as f32 + 0.5) * w / v.len().max(1) as f32, y(x));
+        if rect.contains(p) {
+            painter.circle_filled(p, 1.6, theme::GOOD);
+        }
+    }
+    resp.on_hover_text(format!("{} symbols of {} after its sync: four thin bands at the lines are a clean signal", v.len(), p["protocol"].as_str().unwrap_or("")));
 }
 
 /// (label, Hz, explanation, plugin preset; "" = the plugin's defaults).
@@ -735,6 +756,13 @@ pub(crate) struct DecoderState {
     pub sat: String,
     /// Cubesat: the SatNOGS telemetry layout for the frames' values.
     pub satnogs: super::satnogs::Satnogs,
+    /// Cubesat: the decoder follows the Doppler shift of the satellite picked in the Map itself.
+    pub sat_doppler: bool,
+    /// Digital voice: the latest symbol diagram (`digital_symbols`).
+    pub symbols: Value,
+    /// Meteor LRPT: the `.s` file the soft symbols go to while saving, and the bytes so far.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub wx_soft: Option<(std::path::PathBuf, u64)>,
     /// RTTY text so far, and what the decoder found (speed, shift).
     pub text: String,
     pub status: String,
@@ -1067,6 +1095,17 @@ impl App {
             }
             _ => settings,
         };
+        // … and the broadcast ephemerides; used only within hours of their time, so an old file
+        // does no harm.
+        let rinex = (id == "sonde" && self.audio_enabled).then(|| crate::platform::Store::user().read(crate::ui::sonde::GPS_RINEX_FILE));
+        let settings = match rinex.flatten().filter(|t| sdr_ch_sonde::gps::NavData::from_rinex(t).is_some()) {
+            Some(text) => {
+                let mut s = settings;
+                s["gps_rinex"] = json!(text);
+                s
+            }
+            _ => settings,
+        };
         // The Galileo E1-B codes the user downloaded (GPS card), for L1.
         #[cfg(not(target_arch = "wasm32"))]
         let settings = match crate::app::config_dir().and_then(|d| sdr_galileo::load(&d)) {
@@ -1150,6 +1189,12 @@ impl App {
         st.running = None;
         st.vfo = None;
         st.unmuted = false;
+        st.sat_doppler = false;
+        st.symbols = Value::Null;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            st.wx_soft = None;
+        }
         st.extra_pending = 0;
         #[cfg(not(target_arch = "wasm32"))]
         self.js8.receiving.clear();
@@ -1217,6 +1262,15 @@ impl App {
         }
         if kind == "digital" {
             self.scan_heard(&p);
+        }
+        if kind == "digital_symbols" {
+            self.rig.dec.symbols = p;
+            return;
+        }
+        if kind == "wxsat_soft" {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.save_wx_soft(&p);
+            return;
         }
         // HFDL on several frequencies at once: which one, in kHz.
         if let (Some(ch), Some(dial)) = (p["channel_hz"].as_f64(), self.decoder_dial()) {
@@ -1688,6 +1742,16 @@ impl App {
                     p["icao"].as_str().unwrap_or(""),
                     p["callsign"].as_str().unwrap_or(""),
                     p["altitude_ft"].as_i64().map_or(String::new(), |a| format!("{a} ft"))
+                );
+                st.log.push_front((now, line, p));
+            }
+            "fisb" => {
+                let line = format!(
+                    "FIS-B {:<6} {:<5} {} {}",
+                    p["type"].as_str().unwrap_or(""),
+                    p["location"].as_str().unwrap_or(""),
+                    p["report_time"].as_str().or(p["time"].as_str()).unwrap_or(""),
+                    p["text"].as_str().unwrap_or("").replace(['\r', '\n'], " ")
                 );
                 st.log.push_front((now, line, p));
             }
@@ -2217,6 +2281,58 @@ impl App {
         json!({ "voice": !d.speech_off, "slot": d.slot, "rules": rules, "color_code": d.color_code, "protocol": self.scan_protocol() })
     }
 
+    /// Tells the running cubesat decoder to follow the Map satellite's Doppler shift itself (or to
+    /// stop): its TLE, your location and the downlink it is tuned to.
+    fn send_cubesat_doppler(&mut self) {
+        let Some(id) = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("cubesat")) else { return };
+        let mut doppler = Value::Null;
+        if self.rig.dec.sat_doppler {
+            let hz = self.selected_channel().map(|c| self.rig.center_hz + c.offset_hz);
+            match (self.sat_tle(), self.prefs.location, hz) {
+                (Some(tle), Some((lat, lon)), Some(hz)) => doppler = json!({ "tle": tle, "lat": lat, "lon": lon, "hz": hz, "unix": unix_now() }),
+                _ => {
+                    self.rig.dec.sat_doppler = false;
+                    self.toast("Pick a satellite in the Map's Satellites view and set your location first.", true);
+                }
+            }
+        }
+        self.rig.engine.send(Command::SetChannelSettings { id, settings: json!({ "doppler": doppler }) });
+    }
+
+    /// Meteor LRPT soft symbols, appended to the `.s` file while saving.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_wx_soft(&mut self, p: &Value) {
+        use std::io::Write;
+        let (Some((path, n)), Some(data)) = (&mut self.rig.dec.wx_soft, p["data_b64"].as_str().and_then(base64)) else { return };
+        let r = std::fs::OpenOptions::new().append(true).open(&*path).and_then(|mut f| f.write_all(&data));
+        match r {
+            Ok(()) => *n += data.len() as u64,
+            Err(e) => {
+                let msg = format!("Could not write {}: {e}", path.display());
+                self.toggle_wx_soft();
+                self.toast(msg, true);
+            }
+        }
+    }
+
+    /// Starts or stops saving LRPT soft symbols to a new `.s` file in the recordings folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn toggle_wx_soft(&mut self) {
+        let Some(id) = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("wxsat")) else { return };
+        let on = self.rig.dec.wx_soft.is_none();
+        if on {
+            let Some(dir) = self.recordings_dir() else { return self.toast("No home folder to save in", true) };
+            let path = dir.join(format!("rustsdr_{}_{:.0}Hz_lrpt.s", unix_now() as u64, self.decoder_dial().unwrap_or(0.0)));
+            if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::File::create(&path)) {
+                return self.toast(format!("Could not create {}: {e}", path.display()), true);
+            }
+            self.rig.dec.wx_soft = Some((path, 0));
+        } else {
+            self.rig.dec.wx_soft = None;
+        }
+        self.rig.engine.send(Command::SetChannelSettings { id, settings: json!({ "soft_out": on }) });
+    }
+
     /// Sends the speech settings (directory rules included) to the running digital decoder.
     pub(crate) fn resend_speech(&mut self) {
         if let Some(id) = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("digital")) {
@@ -2699,6 +2815,23 @@ impl App {
                     }
                 }
             });
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(a["mode"].as_str(), Some("lrpt" | "lrpt80")) {
+                let mut on = st.wx_soft.is_some();
+                let tip = "Writes the demodulator's soft symbols to a .s file in the recordings folder (signed bytes, I and Q in turn), for SatDump or another decoder to read later";
+                let toggled = ui.horizontal(|ui| {
+                    let r = ui.checkbox(&mut on, "Save soft symbols").on_hover_text(tip).changed();
+                    if let Some((path, n)) = &st.wx_soft {
+                        ui.label(RichText::new(format!("{} · {:.1} MB", path.display(), *n as f64 / 1e6)).small().color(theme::TEXT_DIM));
+                    }
+                    r
+                }).inner;
+                if toggled {
+                    self.toggle_wx_soft();
+                }
+            }
+            let st = &mut self.rig.dec;
+            let a = &st.wx_status;
             if a["mode"] == "hrit" {
                 let saved = pictures_view(
                     ui,
@@ -2834,6 +2967,7 @@ impl App {
         let mut bench: Option<String> = None;
         let mut open_keys = false;
         let mut key_change = None;
+        let mut sat_doppler = false;
         let pickable = matches!(id, "js8" | "ft8") && !cfg!(target_arch = "wasm32");
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match id {
             "wspr" => {
@@ -3043,6 +3177,9 @@ impl App {
                 }
             }
             "digital" => {
+                if !st.symbols.is_null() {
+                    symbol_diagram(ui, &st.symbols);
+                }
                 if st.log.is_empty() {
                     ui.label(RichText::new("Listening… calls appear when someone keys up. Repeaters send both time slots; IDs are radio IDs (DMR, NXDN, P25) or callsigns (YSF, D-Star, M17). P25 and MPT 1327 control channels list grants and site information.").color(theme::TEXT_DIM));
                 }
@@ -3127,7 +3264,7 @@ impl App {
                     } else if id == "hfdl" {
                         "Listening… each ground station sends a squitter every 32 s on its frequencies in use; aircraft answer in short bursts. Try 8977, 11184 or 13276 kHz in the evening. Columns: system, registration, flight, label, text; or the ground station and what happened."
                     } else if id == "uat" {
-                        "Listening… aircraft send about once a second. Each one is listed here when first heard; all of them are on the map and in the aircraft list. Columns: system (UAT, or TIS-B and ADS-R for relayed traffic), address, callsign, altitude."
+                        "Listening… aircraft send about once a second. Each one is listed here when first heard; all of them are on the map and in the aircraft list. Columns: system (UAT, or TIS-B and ADS-R for relayed traffic), address, callsign, altitude. Ground stations' text reports show as FIS-B lines: kind, place, time, text."
                     } else if id == "timesig" {
                         "Listening… a time appears once a whole minute has been heard, so allow up to two minutes. The waterfall should show one steady carrier on the centre line."
                     } else if id == "tones" {
@@ -3178,6 +3315,10 @@ impl App {
                             .on_hover_text("Put this name on the frames received from now on");
                     });
                     st.satnogs.ui(ui, &st.sat);
+                    sat_doppler = ui
+                        .checkbox(&mut st.sat_doppler, "Correct the Doppler shift in the decoder")
+                        .on_hover_text("The decoder takes out the Doppler shift of the satellite picked in the Map's Satellites view, from its orbit and your location, while the radio stays on the downlink. Use this or Track Doppler in the Map, not both. Tune the downlink first; after retuning, turn this off and on again.")
+                        .changed();
                 }
                 let f = st.filter.trim().to_uppercase();
                 for (t, line, raw) in st.log.iter().filter(|(_, _, p)| !matches!(id, "acars" | "hfdl") || f.is_empty() || ["reg", "flight", "icao"].iter().any(|k| p[k].as_str().is_some_and(|v| v.to_uppercase().contains(&f)))) {
@@ -3214,6 +3355,9 @@ impl App {
         }
         if open_keys {
             self.keys.show = true;
+        }
+        if sat_doppler {
+            self.send_cubesat_doppler();
         }
         if let Some((name, key)) = key_change {
             self.set_key(name, key);

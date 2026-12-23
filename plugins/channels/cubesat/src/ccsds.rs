@@ -43,7 +43,7 @@ impl Back {
         [true, false].into_iter().find_map(|dual| self.rs(&plain, depth, dual))
     }
 
-    fn rs(&self, msg: &[u8], depth: usize, dual: bool) -> Option<Vec<u8>> {
+    pub(crate) fn rs(&self, msg: &[u8], depth: usize, dual: bool) -> Option<Vec<u8>> {
         let nn = msg.len() / depth;
         let pad = 255 - nn;
         let mut out = vec![0; msg.len() - 32 * depth];
@@ -59,6 +59,18 @@ impl Back {
             }
         }
         Some(out)
+    }
+}
+
+impl Back {
+    /// Data and parity of one shortened codeword (up to 223 data bytes), in the dual basis when
+    /// `dual`; not randomised.
+    pub fn encode(&self, data: &[u8], dual: bool) -> Vec<u8> {
+        let pad = 223 - data.len();
+        let mut msg = vec![0u8; pad];
+        msg.extend(data.iter().map(|&b| if dual { self.from_dual[b as usize] } else { b }));
+        let par = self.rs.encode(&msg);
+        msg[pad..].iter().chain(&par).map(|&b| if dual { to_dual(b) } else { b }).collect()
     }
 }
 

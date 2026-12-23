@@ -29,7 +29,7 @@ Activity depends on whether people near you run nodes; there is most in and arou
 
 ## What you will see in RustSDR
 
-Every LoRa frame is listed. On the Meshtastic and MeshCore sync words a frame's raw bytes are never shown, only its length, because the unencrypted header carries node numbers and keys. Frames that are Meshtastic or MeshCore packets are decoded further: the sender, node names, positions and telemetry, and text messages on the channels whose key you entered. Senders are shown as per-session labels (*Node #3*), never their node number or key, and positions are rounded to about 1 km. Nodes that send a position appear on the map. The card counts nodes and messages. LoRa APRS packets are decoded like the 2 m APRS decoder's: call sign, position, symbol, comment or message, and stations with a position appear on the map.
+Every LoRa frame is listed. On the Meshtastic and MeshCore sync words a frame's raw bytes are never shown, only its length, because the unencrypted header carries node numbers and keys. Frames that are Meshtastic or MeshCore packets are decoded further: the sender, node names, positions and telemetry, and text messages on the channels whose key you entered. Senders are shown as per-session labels (*Node #3*), never their node number or key, and positions are rounded to about 1 km. Nodes that send a position appear on the map. The card counts nodes and messages. LoRa APRS packets are decoded like the 2 m APRS decoder's: call sign, position, symbol, comment or message, telemetry with the names, units and scaling the station sends for it, and stations with a position appear on the map. The APRS-IS iGate (see [aprs.md](aprs.md)) passes them on too.
 
 ## Channel keys
 

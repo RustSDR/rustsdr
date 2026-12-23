@@ -313,7 +313,7 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn recordings_dir(&self) -> Option<PathBuf> {
+    pub(crate) fn recordings_dir(&self) -> Option<PathBuf> {
         self.rig.rec.dir.clone().or_else(|| self.prefs.rec.dir.clone()).or_else(sdr_mcp::recordings_dir)
     }
 

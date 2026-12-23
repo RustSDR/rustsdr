@@ -24,6 +24,8 @@ pub mod errors;
 pub mod filters;
 pub mod flow;
 pub mod heard;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod igate;
 pub mod iqview;
 pub mod fox;
 pub mod fpv;

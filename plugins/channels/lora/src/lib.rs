@@ -141,6 +141,8 @@ pub struct Lora {
     /// Packets that failed their CRC, and the counts last reported in a `lora_heard` event.
     damaged: u64,
     reported: [u64; 4],
+    /// LoRa APRS stations' telemetry names and scaling (PARM/UNIT/EQNS/BITS), as on 2 m.
+    telemetry: sdr_ch_aprs::TelemetryBook,
 }
 
 /// Per-session label for a node id (Meshtastic node number, MeshCore public key).
@@ -179,6 +181,7 @@ impl Lora {
             hops: Labels::default(),
             damaged: 0,
             reported: [0; 4],
+            telemetry: Default::default(),
         })
     }
 
@@ -197,7 +200,8 @@ impl Lora {
             self.damaged += 1;
             return;
         }
-        if let Some(p) = f.payload.strip_prefix(LORA_APRS_PREFIX).and_then(sdr_ch_aprs::parse_tnc2) {
+        if let Some(mut p) = f.payload.strip_prefix(LORA_APRS_PREFIX).and_then(sdr_ch_aprs::parse_tnc2) {
+            self.telemetry.apply(&mut p);
             out.events.push(PluginEvent {
                 source: 0,
                 kind: "aprs".into(),
@@ -480,6 +484,26 @@ mod tests {
         let (lat, lon) = (aprs["position"]["lat"].as_f64().unwrap(), aprs["position"]["lon"].as_f64().unwrap());
         assert!((lat - 55.668_67).abs() < 1e-4 && (lon - 12.576).abs() < 1e-4, "{aprs}");
         assert!(!ev.iter().any(|e| e.kind == "mesh"));
+    }
+
+    /// A LoRa APRS station's EQNS message, then its telemetry report: scaled and named, as on 2 m.
+    #[test]
+    fn lora_aprs_telemetry_is_scaled() {
+        let mut ch = Lora::new(Settings { preset: Some("LoRa APRS".into()), ..Default::default() }, 250e3).unwrap();
+        let mut out = ChannelOutput::default();
+        let frame = |text: &str, crc_ok| phy::Frame { payload: [LORA_APRS_PREFIX, text.as_bytes()].concat(), cr: 1, crc_ok: Some(crc_ok), snr_db: 5.0, rssi_db: -40.0, cfo_bins: 0.0 };
+        ch.emit(frame("OZ1TLM>APLRT1:T#001,100,000,000,000,000,00000000", true), &mut out);
+        for m in [":OZ1TLM   :PARM.Vbat", ":OZ1TLM   :UNIT.V", ":OZ1TLM   :EQNS.0,0.05,0"] {
+            ch.emit(frame(&format!("OZ1TLM>APLRT1:{m}"), true), &mut out);
+        }
+        // A damaged report is dropped.
+        ch.emit(frame("OZ1TLM>APLRT1:T#002,120,000,000,000,000,00000000", false), &mut out);
+        ch.emit(frame("OZ1TLM>APLRT1:T#003,140,000,000,000,000,00000000", true), &mut out);
+        let t: Vec<_> = out.events.iter().filter(|e| e.kind == "aprs" && e.payload["kind"] == "telemetry").map(|e| &e.payload["telemetry"]).collect();
+        assert_eq!(t.len(), 2, "{t:?}");
+        // Before the definitions the value is raw; after them, scaled and named.
+        assert_eq!((t[0]["analog"][0].as_f64(), t[0]["names"].as_array().map(Vec::len)), (Some(100.0), Some(0)));
+        assert_eq!((t[1]["analog"][0].as_f64(), t[1]["names"][0].as_str(), t[1]["units"][0].as_str()), (Some(7.0), Some("Vbat"), Some("V")));
     }
 
     #[test]

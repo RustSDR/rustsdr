@@ -143,6 +143,11 @@ fn cubesat_passes() {
     let ev = decode(sdr_ch_cubesat::register, "cubesat", Value::Null, rate, &tuned(145.935e6, rate, 0.0, 14.0));
     let p = of_kind(&ev, "cubesat");
     assert!(p.iter().any(|p| p["mode"] == "BPSK 1200 AO-40" && p["text"].as_str().unwrap().starts_with("RustSDR demo FUNcube")), "{ev:?}");
+    let ev = decode(sdr_ch_cubesat::register, "cubesat", Value::Null, rate, &tuned(437.15e6, rate, 0.0, 21.0));
+    let modes: Vec<_> = of_kind(&ev, "cubesat").iter().map(|p| p["mode"].clone()).collect();
+    for m in ["USP 9600 AX.25", "GEOSCAN 9600", "Mobitex 4800", "AO-40 2500"] {
+        assert!(modes.contains(&m.into()), "{m}: {modes:?}");
+    }
 }
 
 #[test]
@@ -702,6 +707,8 @@ fn uat_aircraft() {
     assert_eq!(n["callsign"], "N978RS", "{n}");
     assert!((n["lat"].as_f64().unwrap() - 55.70).abs() < 0.05 && n["altitude_ft"] == 4_500, "{n}");
     assert!(a.iter().any(|a| a["icao"] == "A4D5E6"));
+    let fisb: Vec<_> = ev.iter().filter(|e| e["kind"] == "fisb").collect();
+    assert!(fisb.iter().any(|e| e["p"]["type"] == "METAR" && e["p"]["location"] == "EKRS"), "{fisb:?}");
 }
 
 #[test]

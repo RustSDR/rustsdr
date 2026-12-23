@@ -292,6 +292,7 @@ pub fn all() -> Vec<Emitter> {
         cubesat_2m(),
         cubesat_70cm(),
         funcube(),
+        cubesat_437(),
         pager(),
         tone_calls(),
         end_of_train(),
@@ -688,6 +689,30 @@ fn cubesat_70cm() -> Emitter {
         ccsds.truncate(114);
         let bpsk = Track::am(rate, bpsk_ccsds(&ccsds, 9600.0, rate).iter().map(|c| c.re).collect());
         (30.0, vec![(1.0, fm(g3ruh(&tlm, 9600.0, rate))), (16.0, fm(ax100(b"\x01\x02CSP demo payload", 9600.0, rate))), (24.0, bpsk)])
+    })
+}
+
+/// More cubesat framings on 437.150 MHz, every 40 s: USP and GEOSCAN at 9600 Bd, Mobitex at
+/// 4800 Bd and a SMOG-P AO-40 short frame at 2500 Bd, all FSK.
+fn cubesat_437() -> Emitter {
+    use sdr_ch_cubesat::{geoscan, mobitex, synth};
+    emitter(437.15e6, 10e3, 0.05, || {
+        let rate = 96_000.0;
+        let fm = |x: Vec<f32>, dev: f32| Track::fm(rate, x.into_iter().map(|v| v * dev).collect());
+        let ax = sdr_ch_aprs::synth::frame("RS3USP", "CQ", &[], "RustSDR demo USP beacon");
+        let mut smog = [0u8; 128];
+        for (d, b) in smog.iter_mut().zip(b"RustSDR demo SMOG-P style frame ".iter().cycle()) {
+            *d = *b;
+        }
+        (
+            40.0,
+            vec![
+                (1.0, fm(synth::usp(&ax[..ax.len() - 2], 9600.0, rate), 3_000.0)),
+                (6.0, fm(synth::fsk_bytes(&geoscan::frame(&[0x47; 64]), 9600.0, rate), 3_000.0)),
+                (10.0, fm(synth::fsk_bytes(&mobitex::encode(b"RS4MBX", b"RustSDR demo Mobitex block"), 4800.0, rate), 2_000.0)),
+                (16.0, fm(synth::ao40_short(&smog, 2500.0, rate), 2_000.0)),
+            ],
+        )
     })
 }
 
@@ -2084,7 +2109,19 @@ fn uat_aircraft() -> Vec<Emitter> {
                 (LOOP_S, bursts)
             })
         })
+        .chain(std::iter::once(fisb_station()))
         .collect()
+}
+
+/// A FIS-B ground station on 978 MHz: one uplink with made-up weather reports every 2 s.
+fn fisb_station() -> Emitter {
+    use sdr_ch_adsb::{fisb, uat};
+    emitter(978e6, 0.7e6, 0.2, || {
+        let rate = 4.0 * uat::BIT_RATE;
+        let reports = ["METAR EKRS 121850Z 24012KT 9999 FEW030 08/03 Q1012", "TAF EKRS 121700Z 1218/1318 24012KT 9999 SCT030"];
+        let up = uat::encode_uplink(&fisb::synth::uplink(55.62, 12.65, &reports, 18, 50));
+        (2.0, vec![(0.8, Track::fm(rate, uat::synth::frequency(&up, rate)))])
+    })
 }
 
 /// The same flights on the data links: ACARS on 131.725 MHz (AM) and VDL2 on 136.975 MHz, every

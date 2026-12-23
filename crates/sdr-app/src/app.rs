@@ -414,6 +414,9 @@ pub struct App {
     /// The DX cluster connection and its spots, while connected.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) dx: Option<crate::ui::dxcluster::DxCluster>,
+    /// The APRS-IS iGate connection, while connected.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) igate: Option<crate::ui::igate::Igate>,
     /// Why the last decode could not be written to the daily log.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) decode_log_error: Option<String>,
@@ -636,6 +639,8 @@ impl App {
             mqtt: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             dx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            igate: None,
             #[cfg(not(target_arch = "wasm32"))]
             decode_log_error: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1081,6 +1086,8 @@ impl App {
             }
             #[cfg(not(target_arch = "wasm32"))]
             self.spot_event(&p.kind, &p.payload);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.igate_event(&p.kind, &p.payload);
         }
         match ev {
             Event::InputLevel { peak_dbfs, clipped } => {
@@ -1398,9 +1405,11 @@ impl App {
                         | "eot"
                         | "twotone"
                         | "digital"
+                        | "digital_symbols"
                         | "acars"
                         | "hfdl"
                         | "uat"
+                        | "fisb"
                         | "rtty"
                         | "psk"
                         | "skimmer"
@@ -1424,6 +1433,7 @@ impl App {
                         | "dvbt_services"
                         | "wxsat_line"
                         | "wxsat_file"
+                        | "wxsat_soft"
                         | "wxsat_status"
                         | "cell"
                         | "calibration"
@@ -3917,6 +3927,9 @@ pub(crate) struct Prefs {
     /// The DX cluster's address and the callsign to log in with.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) dx: crate::ui::dxcluster::DxPrefs,
+    /// The APRS-IS iGate's callsign and server (the passcode is with the secrets).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) igate: crate::ui::igate::IgatePrefs,
     /// The Packet BBS gateway (its arm switch is not saved).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) packet: crate::ui::packet_bbs::PacketPrefs,
@@ -4151,6 +4164,8 @@ impl eframe::App for App {
         #[cfg(not(target_arch = "wasm32"))]
         self.dx_poll();
         #[cfg(not(target_arch = "wasm32"))]
+        self.igate_poll();
+        #[cfg(not(target_arch = "wasm32"))]
         self.spots_poll();
         self.handle_files(&ctx);
         self.menu_shortcuts(&ctx);
@@ -4376,7 +4391,7 @@ impl eframe::App for App {
 
 /// A source whose rate and frequency come with it (a recording, the demo, a raw IQ stream): nothing
 /// to remember or restore for its kind.
-fn is_stream(driver: &str) -> bool {
+pub(crate) fn is_stream(driver: &str) -> bool {
     matches!(driver, "file" | sdr_dev_demo::DRIVER) || sdr_dev_rawiq::DRIVERS.contains(&driver) || sdr_dev_remote::DRIVERS.iter().any(|(d, _)| *d == driver)
 }
 

@@ -234,5 +234,6 @@ impl App {
         self.spots_settings(ui);
         self.mqtt_settings(ui);
         self.dx_settings(ui);
+        self.igate_settings(ui);
     }
 }

@@ -4,6 +4,7 @@
 //! Demodulation: magnitude, linearly resampled to 8 MS/s (4 samples per 0.5 µs chip), preamble
 //! search at both sample phases, PPM bits, CRC-24 with single-bit repair for DF17/18.
 
+pub mod fisb;
 pub mod modes;
 pub mod synth;
 pub mod uat;

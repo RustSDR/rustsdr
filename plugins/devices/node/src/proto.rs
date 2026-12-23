@@ -101,6 +101,8 @@ pub fn is_message(kind: &str) -> bool {
             | "video"
             | "atv_status"
             | "wxsat_line"
+            | "wxsat_soft"
+            | "digital_symbols"
             | "sstv_line"
             | "fax_line"
             | "wxsat_status"

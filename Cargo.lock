@@ -5270,6 +5270,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
+ "flate2",
  "getrandom 0.4.4",
  "hound",
  "image",
@@ -5487,6 +5488,7 @@ dependencies = [
  "sdr-core",
  "sdr-dsp",
  "sdr-plugin-api",
+ "sdr-sat",
  "serde_json",
  "yaml-rust2",
 ]

@@ -17,9 +17,9 @@ Only in the USA: there is no UAT in Europe. Light aircraft near airports, flight
 
 ## What you will see in RustSDR
 
-The page lists each aircraft when it is first heard: UAT (or TIS-B and ADS-R for relayed traffic), its address, callsign and altitude. Every aircraft goes on the 🗺 Map with the 1090 MHz traffic, with callsign, altitude, speed, track, climb rate, squawk and any emergency. An aircraft heard on both links is one entry. A relayed aircraft without an ICAO address has a `~` before its number. The demo radio has two aircraft on 978 MHz.
+The page lists each aircraft when it is first heard: UAT (or TIS-B and ADS-R for relayed traffic), its address, callsign and altitude. Every aircraft goes on the 🗺 Map with the 1090 MHz traffic, with callsign, altitude, speed, track, climb rate, squawk and any emergency. An aircraft heard on both links is one entry. A relayed aircraft without an ICAO address has a `~` before its number. The demo radio has two aircraft and a FIS-B ground station on 978 MHz.
 
-Not decoded: the weather and flight information the ground stations send (FIS-B).
+The ground stations also send weather and flight information (FIS-B) about once a second. Its text reports are listed on the page as `FIS-B` lines, each once per ten minutes: weather reports (METAR), forecasts (TAF), winds aloft, pilot reports, NOTAMs and temporary flight restrictions, and the status of special-use airspace. Weather radar pictures and the shapes of restricted areas are not drawn. FIS-B is for information only, never for navigation.
 
 ## Nothing decodes?
 
@@ -27,4 +27,4 @@ Not decoded: the weather and flight information the ground stations send (FIS-B)
 - Try more gain: UAT aircraft are small and often far away.
 - Outside the USA there is nothing to hear.
 
-The decoder is ported from FlightAware's dump978 (BSD-2-Clause).
+The decoder is ported from FlightAware's dump978 (BSD-2-Clause); the FIS-B text from Oliver Jowett's original dump978 (GPL-2.0-or-later) and Stratux (BSD-3-Clause).

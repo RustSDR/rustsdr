@@ -125,6 +125,8 @@ lewton = "0.10"
 sdr-licences = { path = "../../adapters/licences" }
 # RDS-TMC location tables come as zips (the same crate the licence registers use).
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# The GPS broadcast ephemerides (RINEX) come gzipped; the same deflate code the zips use.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 sdr-rig = { path = "../../adapters/rig" }
 sdr-packet = { path = "../../adapters/packet" }
 sdr-mcp = { path = "../sdr-mcp" }

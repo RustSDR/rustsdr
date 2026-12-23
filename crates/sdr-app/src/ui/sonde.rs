@@ -4,7 +4,9 @@
 //! balloon), so it is shown in full. Horus v1/v2 balloons send a payload ID number; the list of
 //! their callsigns (Project Horus's `payload_id_list.txt`) and the list of what each payload's nine
 //! v2 custom bytes mean (`custom_field_list.json`) are downloaded only when the user asks, and so
-//! is the GPS almanac an RS92's raw GPS needs for a position.
+//! is the GPS almanac an RS92's raw GPS needs for a position, and the day's broadcast ephemerides
+//! (RINEX, from the IGS data centre at BKG) that make that position good to metres. The selected
+//! balloon's temperature, humidity and wind are charted against its altitude.
 
 use super::theme;
 use crate::app::App;
@@ -20,6 +22,73 @@ const HORUS_FIELDS_FILE: &str = "horus_custom_fields.json";
 /// The layout a payload without its own entry uses (horusdemodlib's default, RS41ng's fields).
 const HORUS_FIELDS_DEFAULT: &str = "4FSKTEST-V2";
 pub(crate) const GPS_ALMANAC_FILE: &str = "gps_almanac.sem";
+/// The GPS records of the last downloaded navigation file.
+pub(crate) const GPS_RINEX_FILE: &str = "gps_rinex.rnx";
+/// Points kept per balloon for the charts: a flight of about three hours at one a second.
+const PROFILE_MAX: usize = 12_000;
+
+/// The IGS daily broadcast navigation file (RINEX 3, all systems, updated through the day) for
+/// the UTC day of `unix`, from BKG's IGS data centre.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn rinex_url(unix: f64) -> String {
+    let days = (unix / 86_400.0).floor() as i64;
+    // Civil date from days since 1970-01-01.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy_mar = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy_mar + 2) / 153;
+    let y = yoe + era * 400 + i64::from(mp >= 10);
+    let jan1 = {
+        let y = y - 1;
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + 306 - 719_468
+    };
+    let doy = days - jan1 + 1;
+    format!("https://igs.bkg.bund.de/root_ftp/IGS/BRDC/{y}/{doy:03}/BRDC00WRD_S_{y}{doy:03}0000_01D_MN.rnx.gz")
+}
+
+/// A downloaded navigation file: gunzipped, cut to its GPS records, and checked.
+#[cfg(not(target_arch = "wasm32"))]
+fn unpack_rinex(bytes: &[u8]) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    if bytes.starts_with(&[0x1F, 0x8B]) {
+        flate2::read::GzDecoder::new(bytes).read_to_string(&mut text).ok()?;
+    } else {
+        text = String::from_utf8_lossy(bytes).into_owned();
+    }
+    let gps = sdr_ch_sonde::gps::NavData::rinex_gps_only(&text);
+    sdr_ch_sonde::gps::NavData::from_rinex(&gps).map(|_| gps)
+}
+
+/// A balloon's last fix: latitude, longitude, app time.
+pub(crate) type Fix = (f64, f64, f64);
+
+/// One point of a balloon's profile: altitude (m), temperature (°C), humidity (%), and the wind
+/// (m/s, and the direction it blows from, degrees).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Level {
+    pub alt: f64,
+    pub temp: Option<f64>,
+    pub hum: Option<f64>,
+    pub wind: Option<(f64, f64)>,
+}
+
+/// The wind from two fixes `dt` seconds apart: a balloon drifts with the air.
+pub(crate) fn wind(from: (f64, f64), to: (f64, f64), dt: f64) -> Option<(f64, f64)> {
+    if !(0.5..=60.0).contains(&dt) {
+        return None;
+    }
+    let north = (to.0 - from.0).to_radians() * 6_371_000.0;
+    let east = (to.1 - from.1).to_radians() * 6_371_000.0 * from.0.to_radians().cos();
+    let speed = north.hypot(east) / dt;
+    // Where the air comes from: opposite to where the balloon goes.
+    let towards = east.atan2(north).to_degrees();
+    (speed < 150.0).then_some((speed, (towards + 180.0).rem_euclid(360.0)))
+}
 
 /// One payload's v2 custom bytes: a little-endian struct format ("<hhBHxx") and a (name,
 /// conversion) per value in it.
@@ -136,12 +205,20 @@ impl<T> Default for List<T> {
     }
 }
 
+fn text(b: &[u8]) -> Option<String> {
+    Some(String::from_utf8_lossy(b).into_owned())
+}
+
 /// What differs between the two lists: file, address, how to read it and the words shown.
 struct ListKind<T> {
     file: &'static str,
-    url: &'static str,
+    url: String,
+    /// The downloaded bytes as text (most lists are text already).
+    unpack: fn(&[u8]) -> Option<String>,
     /// `None` when nothing in the text could be read.
     parse: fn(&str) -> Option<T>,
+    /// The button stays to fetch a newer one (the day's ephemerides).
+    refresh: bool,
     /// "the Horus payload list"
     what: &'static str,
     button: &'static str,
@@ -159,7 +236,9 @@ fn list_ui<T>(ui: &mut egui::Ui, ctx: &egui::Context, user_files: bool, l: &mut 
     match l.dl.as_ref().map(|d| d.check()) {
         Some(Got::Done(Ok(bytes))) => {
             l.dl = None;
-            let text = String::from_utf8_lossy(&bytes);
+            let Some(text) = (k.unpack)(&bytes) else {
+                return Some(format!("{} could not be read.", capital(what)));
+            };
             let Some(got) = (k.parse)(&text) else {
                 return Some(format!("{} could not be read.", capital(what)));
             };
@@ -182,8 +261,8 @@ fn list_ui<T>(ui: &mut egui::Ui, ctx: &egui::Context, user_files: bool, l: &mut 
             None
         }
         None => {
-            if l.got.is_none() && ui.button(k.button).on_hover_text(k.tip).clicked() {
-                l.dl = Some(crate::platform::download(ctx, k.url));
+            if (l.got.is_none() || k.refresh) && ui.button(k.button).on_hover_text(k.tip).clicked() {
+                l.dl = Some(crate::platform::download(ctx, &k.url));
             }
             None
         }
@@ -220,6 +299,10 @@ pub(crate) struct Sonde {
     horus_fields: List<HashMap<String, CustomFields>>,
     /// The GPS almanac (SEM text) for RS92 positions, the same way.
     gps_almanac: List<String>,
+    /// The day's GPS broadcast ephemerides (RINEX, GPS records only), the same way.
+    gps_rinex: List<String>,
+    /// Each balloon's profile, oldest first, and its last fix (lat, lon, app time).
+    pub(crate) profile: HashMap<String, (Vec<Level>, Option<Fix>)>,
 }
 
 impl Sonde {
@@ -227,7 +310,23 @@ impl Sonde {
         if p["serial"].as_str().is_some_and(|s| !s.is_empty()) {
             let key = label(&p);
             self.selected.get_or_insert_with(|| key.clone());
+            self.add_level(&key, &p, now);
             self.heard.insert(key, (now, p));
+        }
+    }
+
+    /// A frame with an altitude adds a point to the balloon's profile.
+    fn add_level(&mut self, key: &str, p: &Value, now: f64) {
+        let Some(alt) = p["alt_m"].as_f64() else { return };
+        let (levels, last) = self.profile.entry(key.to_string()).or_default();
+        let fix = p["lat"].as_f64().zip(p["lon"].as_f64());
+        let wind = fix.zip(*last).and_then(|((la, lo), (pla, plo, t))| wind((pla, plo), (la, lo), now - t));
+        if let Some((la, lo)) = fix {
+            *last = Some((la, lo, now));
+        }
+        levels.push(Level { alt, temp: p["temperature_c"].as_f64(), hum: p["humidity_pct"].as_f64(), wind });
+        if levels.len() > PROFILE_MAX {
+            levels.drain(..levels.len() - PROFILE_MAX);
         }
     }
 }
@@ -332,6 +431,15 @@ impl App {
                     ui.end_row();
                 }
             });
+            if let Some((levels, _)) = s.selected.as_ref().and_then(|k| s.profile.get(k)).filter(|(l, _)| l.len() >= 2) {
+                theme::section(ui, "Profile");
+                ui.horizontal_wrapped(|ui| {
+                    profile_chart(ui, "Temperature", "°C", levels, |l| l.temp);
+                    profile_chart(ui, "Humidity", "%", levels, |l| l.hum);
+                    profile_chart(ui, "Wind", "m/s", levels, |l| l.wind.map(|w| w.0));
+                    profile_chart(ui, "Wind from", "°", levels, |l| l.wind.map(|w| w.1));
+                });
+            }
             // Horus: v2's custom bytes under the payload's layout, v3's further values.
             let custom = p["custom_hex"].as_str().and_then(unhex);
             let layout = s.horus_fields.got.as_ref().zip(custom.as_ref()).filter(|_| p["model"] == "Horus v2").and_then(|(list, bytes)| {
@@ -361,7 +469,9 @@ impl App {
         let s = &mut self.rig.dec.sonde;
         let names = ListKind {
             file: HORUS_IDS_FILE,
-            url: HORUS_IDS_URL,
+            url: HORUS_IDS_URL.into(),
+            unpack: text,
+            refresh: false,
             parse: |t| Some(horus_ids(t)).filter(|m| !m.is_empty()),
             what: "the Horus payload list",
             button: "Horus callsigns",
@@ -369,7 +479,9 @@ impl App {
         };
         let fields = ListKind {
             file: HORUS_FIELDS_FILE,
-            url: HORUS_FIELDS_URL,
+            url: HORUS_FIELDS_URL.into(),
+            unpack: text,
+            refresh: false,
             parse: |t| Some(horus_fields(t)).filter(|m| !m.is_empty()),
             what: "the Horus custom-field list",
             button: "Horus custom fields",
@@ -394,26 +506,77 @@ impl App {
     fn gps_almanac(&mut self, ui: &mut egui::Ui) {
         let kind = ListKind {
             file: GPS_ALMANAC_FILE,
-            url: sdr_ch_sonde::gps::SEM_URL,
+            url: sdr_ch_sonde::gps::SEM_URL.into(),
+            unpack: text,
+            refresh: false,
             parse: |t| sdr_ch_sonde::gps::NavData::from_sem(t).map(|_| t.to_string()),
             what: "the GPS almanac",
             button: "GPS almanac for RS92 positions",
             tip: "An RS92 sends raw GPS measurements, not a position. Download the US Coast Guard's GPS almanac (a few kB, kept in the settings folder) to work out where it is; good to a few km for a couple of weeks.",
         };
         let s = &mut self.rig.dec.sonde;
-        let downloading = s.gps_almanac.dl.is_some();
-        let problem = list_ui(ui, &self.ctx, self.audio_enabled, &mut s.gps_almanac, &kind);
-        if downloading
-            && s.gps_almanac.dl.is_none()
-            && let Some(sem) = s.gps_almanac.got.clone()
-            && let Some(id) = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("sonde"))
-        {
-            self.rig.engine.send(sdr_core::Command::SetChannelSettings { id, settings: serde_json::json!({ "gps_almanac": sem }) });
+        let downloading = (s.gps_almanac.dl.is_some(), s.gps_rinex.dl.is_some());
+        let mut problems = Vec::new();
+        ui.horizontal(|ui| {
+            problems.extend(list_ui(ui, &self.ctx, self.audio_enabled, &mut s.gps_almanac, &kind));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let rinex = ListKind {
+                    file: GPS_RINEX_FILE,
+                    url: rinex_url(crate::ui::decoders::unix_now()),
+                    unpack: unpack_rinex,
+                    parse: |t| sdr_ch_sonde::gps::NavData::from_rinex(t).map(|_| t.to_string()),
+                    refresh: true,
+                    what: "today's GPS broadcast orbits",
+                    button: "Today's GPS orbits (metres)",
+                    tip: "Download today's GPS broadcast ephemerides (a RINEX file of about 1.5 MB from the IGS data centre at BKG, updated through the day; its GPS part is kept in the settings folder). An RS92's position is then good to metres instead of km, for the hours the file covers. Click again later in the day for newer orbits.",
+                };
+                problems.extend(list_ui(ui, &self.ctx, self.audio_enabled, &mut s.gps_rinex, &rinex));
+            }
+        });
+        let id = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("sonde"));
+        let s = &self.rig.dec.sonde;
+        for (was, done, key, got) in [(downloading.0, s.gps_almanac.dl.is_none(), "gps_almanac", &s.gps_almanac.got), (downloading.1, s.gps_rinex.dl.is_none(), "gps_rinex", &s.gps_rinex.got)] {
+            if was
+                && done
+                && let (Some(text), Some(id)) = (got, id)
+            {
+                self.rig.engine.send(sdr_core::Command::SetChannelSettings { id, settings: serde_json::json!({ key: text }) });
+            }
         }
-        if let Some(e) = problem {
+        for e in problems {
             self.toast(e, true);
         }
     }
+}
+
+/// One value against altitude (up the side), as a sounding chart: a dot per frame.
+fn profile_chart(ui: &mut egui::Ui, title: &str, unit: &str, levels: &[Level], value: impl Fn(&Level) -> Option<f64>) {
+    let pts: Vec<(f64, f64)> = levels.iter().filter_map(|l| Some((value(l)?, l.alt))).filter(|p| p.0.is_finite()).collect();
+    let (w, h) = (170.0, 220.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 3.0, theme::PANEL);
+    let font = egui::FontId::proportional(11.0);
+    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, format!("{title} ({unit})"), font.clone(), *theme::TEXT_DIM);
+    if pts.is_empty() {
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, "no data yet", font, *theme::TEXT_FAINT);
+        return;
+    }
+    let span = |it: &mut dyn Iterator<Item = f64>| it.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let (x0, x1) = span(&mut pts.iter().map(|p| p.0));
+    let (y0, y1) = span(&mut pts.iter().map(|p| p.1));
+    let (x1, y1) = (x1.max(x0 + 1.0), y1.max(y0 + 100.0));
+    let plot = rect.shrink2(egui::vec2(8.0, 8.0)).with_min_y(rect.top() + 22.0);
+    let at = |x: f64, y: f64| egui::pos2(plot.left() + ((x - x0) / (x1 - x0)) as f32 * plot.width(), plot.bottom() - ((y - y0) / (y1 - y0)) as f32 * plot.height());
+    for &(x, y) in &pts {
+        painter.circle_filled(at(x, y), 1.2, theme::GOOD);
+    }
+    let small = egui::FontId::proportional(10.0);
+    painter.text(plot.left_bottom(), egui::Align2::LEFT_BOTTOM, format!("{x0:.0}"), small.clone(), *theme::TEXT_FAINT);
+    painter.text(plot.right_bottom(), egui::Align2::RIGHT_BOTTOM, format!("{x1:.0}"), small, *theme::TEXT_FAINT);
+    let last = pts[pts.len() - 1];
+    resp.on_hover_text(format!("{title}: {:.1} {unit} at {:.0} m now; altitude {:.0}–{:.0} m", last.0, last.1, y0, y1));
 }
 
 /// A Horus v1/v2 balloon's callsign from the downloaded list.
@@ -440,6 +603,68 @@ fn show(v: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rinex_url_by_utc_day() {
+        // 2026-12-23 07:53 UTC is day 357; 2024-12-31 is day 366 of a leap year; 2025-01-01 day 1.
+        assert!(super::rinex_url(1_798_012_380.0).ends_with("/2026/357/BRDC00WRD_S_20263570000_01D_MN.rnx.gz"), "{}", super::rinex_url(1_798_012_380.0));
+        assert!(super::rinex_url(1_735_689_599.0).contains("/2024/366/"));
+        assert!(super::rinex_url(1_735_689_600.0).contains("/2025/001/"));
+    }
+
+    /// A gzipped mixed navigation file comes out as its GPS records; anything else is refused.
+    #[test]
+    fn rinex_download_unpacked() {
+        use std::io::Write;
+        let head = format!("{:<60}RINEX VERSION / TYPE\n{:<60}END OF HEADER\n", "     3.05           N: GNSS NAV DATA    M: MIXED", "");
+        let gps = "G01 2026 12 22 02 00 00 1.022960059345e-04-7.503331289627e-12 0.000000000000e+00
+     5.700000000000e+01 4.378125000000e+01 4.931633993780e-09-2.950839191325e+00
+     2.304092049599e-06 2.425521961413e-03-3.203749656677e-07 5.153722103119e+03
+     1.800000000000e+05-2.980232238770e-08-2.129101638132e+00-6.705522537231e-08
+     9.554992819804e-01 3.832500000000e+02 1.566852937485e-01-8.527140903932e-09
+     1.082187934614e-10 1.000000000000e+00 2.450000000000e+03 0.000000000000e+00
+     2.800000000000e+00 0.000000000000e+00-9.313225746155e-09 8.250000000000e+02
+     9.999000000000e+08
+";
+        let glonass = "R05 2026 12 22 02 15 00 1.0e-05 0.0e+00 1.8e+05\n".to_string() + &"     1.0e+00 1.0e+00 1.0e+00 1.0e+00\n".repeat(4);
+        let file = head.clone() + &glonass + gps;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(file.as_bytes()).unwrap();
+        let text = super::unpack_rinex(&gz.finish().unwrap()).unwrap();
+        assert_eq!(text, head + gps);
+        assert!(super::unpack_rinex(b"<html>404</html>").is_none());
+        assert!(super::unpack_rinex(&[0x1F, 0x8B, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn wind_from_two_fixes() {
+        // 0.001° north in 10 s at 55° N: about 11 m/s, blowing from the south.
+        let (v, from) = super::wind((55.0, 12.0), (55.001, 12.0), 10.0).unwrap();
+        assert!((v - 11.12).abs() < 0.05 && (from - 180.0).abs() < 0.1, "{v} {from}");
+        // East: from the west.
+        let (_, from) = super::wind((55.0, 12.0), (55.0, 12.001), 5.0).unwrap();
+        assert!((from - 270.0).abs() < 0.1, "{from}");
+        // Too far apart in time, or a jump no balloon makes.
+        assert!(super::wind((55.0, 12.0), (55.001, 12.0), 120.0).is_none());
+        assert!(super::wind((55.0, 12.0), (56.0, 12.0), 1.0).is_none());
+    }
+
+    #[test]
+    fn profile_from_frames() {
+        let mut s = super::Sonde::default();
+        let frame = |alt: f64, lat: f64| serde_json::json!({ "model": "RS41", "serial": "V1234567", "alt_m": alt, "lat": lat, "lon": 12.0, "temperature_c": 15.0 - alt / 150.0, "humidity_pct": 60.0 });
+        for k in 0..5 {
+            s.on_event(frame(1000.0 + 5.0 * k as f64, 55.0 + 0.0001 * k as f64), k as f64);
+        }
+        // No altitude, no point.
+        s.on_event(serde_json::json!({ "model": "RS41", "serial": "V1234567" }), 6.0);
+        let (levels, _) = &s.profile["RS41 V1234567"];
+        assert_eq!(levels.len(), 5);
+        assert_eq!(levels[0].wind, None);
+        let (v, from) = levels[4].wind.unwrap();
+        assert!((v - 11.12).abs() < 0.05 && (from - 180.0).abs() < 0.1);
+        assert!((levels[4].temp.unwrap() - (15.0 - 1020.0 / 150.0)).abs() < 1e-9);
+    }
+
     #[test]
     fn horus_id_list() {
         let m = super::horus_ids("# ID, callsign\n0, 4FSKTEST\n1,HORUS \nx, nope\n2,\n");

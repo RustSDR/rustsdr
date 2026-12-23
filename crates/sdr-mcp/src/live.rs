@@ -16,6 +16,8 @@ const NOT_LOGGED: &[&str] = &[
     "sstv_line",
     "fax_line",
     "wxsat_line",
+    "wxsat_soft",
+    "digital_symbols",
     "atv_status",
     "wxsat_status",
     "drm_status",

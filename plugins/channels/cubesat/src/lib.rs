@@ -1,27 +1,37 @@
 //! Amateur satellite (cubesat) packet telemetry, receive only. Two front ends side by side on the
 //! same IQ:
-//! - FM → audio: AX.25 at 1200 Bd AFSK (Bell 202, on the APRS demodulator); 9600 and 4800 Bd FSK
-//!   (the shared `sdr_dsp::packet::G3ruhDemod`) carrying AX.25 with the G3RUH scrambler, the
-//!   GOMspace AX100 framings (`ax100`), "CCSDS Reed-Solomon" and "CCSDS Concatenated" (`ccsds`);
-//!   GOMspace U482C at 4800 Bd AFSK (2400/4800 Hz tones);
+//! - FM → audio: AX.25 at 1200 Bd AFSK (Bell 202, on the APRS demodulator); FSK at 1200, 1250,
+//!   2400, 2500, 4800, 9600 and (from 96 kS/s in) 19200 Bd (the shared `sdr_dsp::packet::G3ruhDemod`)
+//!   carrying AX.25 with the G3RUH scrambler, the GOMspace AX100 framings (`ax100`), "CCSDS
+//!   Reed-Solomon" and "CCSDS Concatenated" (`ccsds`), USP (`usp`), GEOSCAN (`geoscan`), Mobitex
+//!   (`mobitex`), and at 1250 and 2500 Bd SMOG-P's AO-40 FEC frames (`ao40`, long and short) and RA
+//!   frames (`smogp`); GOMspace U482C at 4800 Bd AFSK (2400/4800 Hz tones);
 //! - BPSK at 1200, 2400, 4800 and 9600 Bd (the shared `sdr_dsp::psk::Psk` in BPSK mode): AX.25 with
 //!   or without the G3RUH scrambler, "CCSDS Concatenated", and at 1200 Bd differential BPSK with
-//!   AO-40 FEC (`ao40`, FUNcube).
+//!   AO-40 FEC (`ao40`, FUNcube); and 400 Bd Manchester-coded differential BPSK with AO-40 FEC
+//!   (AO-40, the QO-100 beacon).
 //!
 //! The framings follow gr-satellites (GPL-3.0-or-later, © Daniel Estevez); each module names the
-//! files it is ported from. Doppler is not followed: the user (or a satellite tracker) keeps the
-//! satellite tuned. Emits `cubesat` events `{ mode, from, to, path, len, hex, text, frame }`: the
-//! calls from the AX.25 header (empty for the other framings), then the payload as hex and as text
-//! (printable ASCII, `.` otherwise), and for AX.25 the whole frame as hex. `kaitai` decodes
-//! telemetry values from a SatNOGS layout the user downloaded.
+//! files it is ported from. With a satellite's TLE and the observer in the settings the channel
+//! takes the Doppler shift out itself (`doppler`); otherwise the user (or a satellite tracker)
+//! keeps the satellite tuned. Emits `cubesat` events `{ mode, from, to, path, len, hex, text,
+//! frame }`: the calls from the AX.25 header (the callsign for Mobitex, empty for the other
+//! framings), then the payload as hex and as text (printable ASCII, `.` otherwise), and for AX.25
+//! the whole frame as hex. `kaitai` decodes telemetry values from a SatNOGS layout the user
+//! downloaded.
 
 pub mod ao40;
 pub mod ax100;
 pub mod ccsds;
+pub mod doppler;
+pub mod geoscan;
 pub mod kaitai;
+pub mod mobitex;
+pub mod smogp;
+pub mod usp;
 
 use num_complex::Complex32;
-use sdr_core::{PluginEvent, Result};
+use sdr_core::{Error, PluginEvent, Result};
 use sdr_dsp::Decimator;
 use sdr_dsp::audio::FmDiscriminator;
 use sdr_dsp::packet::{G3ruhDemod, G3ruhScrambler, HdlcDeframer, Nrzi, ToneDiscriminator, ZeroCrossingClock};
@@ -42,8 +52,10 @@ impl RxChannelPlugin for CubesatPlugin {
         ChannelDescriptor { id: "cubesat", name: "Amateur satellite packets", min_sample_rate: 48_000.0 }
     }
 
-    fn create(&self, _settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
-        Ok(Box::new(Cubesat::new(input_rate)))
+    fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
+        let mut c = Cubesat::new(input_rate);
+        c.set_settings(settings)?;
+        Ok(Box::new(c))
     }
 }
 
@@ -56,18 +68,29 @@ pub enum Step {
     Stop(Option<Vec<u8>>),
 }
 
-/// Finds a 32-bit sync word in hard bits (up to 4 wrong bits, either polarity) and collects the
-/// bytes after it, up to 8 candidates at once, until the framing's check stops each.
+/// Finds a sync word in hard bits (a few wrong bits, either polarity) and collects the bytes after
+/// it, several candidates at once, until the framing's check stops each.
 pub struct SyncFrames {
-    sync: u32,
-    reg: u32,
+    sync: u64,
+    mask: u64,
+    max_wrong: u32,
+    /// Candidates followed at once: a short sync word matches more often (in a preamble too).
+    max_caps: usize,
+    reg: u64,
     /// (inverted, bytes, partial byte, bits in it).
     caps: Vec<(bool, Vec<u8>, u8, u32)>,
 }
 
 impl SyncFrames {
+    /// A 32-bit sync word, up to 4 wrong bits.
     pub fn new(sync: u32) -> Self {
-        Self { sync, reg: 0, caps: Vec::new() }
+        Self::with(sync as u64, 32, 4)
+    }
+
+    /// A sync word of `len` bits (up to 64), up to `max_wrong` wrong bits.
+    pub fn with(sync: u64, len: u32, max_wrong: u32) -> Self {
+        let mask = if len == 64 { u64::MAX } else { (1 << len) - 1 };
+        Self { sync, mask, max_wrong, max_caps: if len < 32 { 64 } else { 8 }, reg: 0, caps: Vec::new() }
     }
 
     pub fn push(&mut self, bit: bool, mut check: impl FnMut(&[u8]) -> Step) -> Option<Vec<u8>> {
@@ -88,15 +111,18 @@ impl SyncFrames {
                 }
             }
         });
-        self.reg = self.reg << 1 | bit as u32;
+        self.reg = self.reg << 1 | bit as u64;
         for inv in [false, true] {
-            if (self.reg ^ if inv { !self.sync } else { self.sync }).count_ones() <= 4 && self.caps.len() < 8 {
+            let want = if inv { !self.sync } else { self.sync };
+            if ((self.reg ^ want) & self.mask).count_ones() <= self.max_wrong && self.caps.len() < self.max_caps {
                 self.caps.push((inv, Vec::new(), 0, 0));
             }
         }
         done
     }
 }
+
+pub use sdr_dsp::crc::{crc16 as crc16_msb, crc16_lsb};
 
 /// MSB-first bits of a byte.
 pub fn bits(b: u8) -> impl Iterator<Item = bool> {
@@ -126,6 +152,9 @@ pub fn conv_encode(bits: &[u8], g: [u8; 2], inv: [bool; 2]) -> Vec<u8> {
         .collect()
 }
 
+/// FSK baud rates on the narrow (48–96 kS/s) FM path; 19200 Bd gets its own wider path.
+const FSK_BAUDS: [f64; 6] = [9600.0, 4800.0, 2400.0, 2500.0, 1200.0, 1250.0];
+
 /// The audio-domain receivers; usable on their own for FM-demodulated recordings.
 pub struct Audio {
     afsk: sdr_ch_aprs::Afsk,
@@ -135,7 +164,11 @@ pub struct Audio {
 
 impl Audio {
     pub fn new(rate: f64) -> Self {
-        Self { afsk: sdr_ch_aprs::Afsk::new(rate), fsk: [9600.0, 4800.0].map(|b| Fsk::new(rate, b)).into(), u482c: U482c::new(rate) }
+        let mut fsk: Vec<Fsk> = FSK_BAUDS.iter().map(|&b| Fsk::new(rate, b)).collect();
+        if rate >= 19200.0 * 4.0 {
+            fsk.push(Fsk::new(rate, 19200.0));
+        }
+        Self { afsk: sdr_ch_aprs::Afsk::new(rate), fsk, u482c: U482c::new(rate) }
     }
 
     pub fn process(&mut self, audio: &[f32]) -> Vec<Frame> {
@@ -148,6 +181,12 @@ impl Audio {
     }
 }
 
+/// SMOG-P's framings, at 1250 and 2500 Bd only (the RA decoder is costly on a false sync).
+struct Smog {
+    ao40: [ao40::Ao40; 2],
+    ra: [smogp::RaFrames; 3],
+}
+
 /// FSK: the shared G3RUH demodulator, and the other framings on the same line bits.
 struct Fsk {
     baud: u32,
@@ -156,6 +195,10 @@ struct Fsk {
     ax100_rs: ax100::RsMode,
     ccsds_rs: ccsds::RsFrames,
     ccsds: ccsds::Concatenated,
+    usp: usp::Usp,
+    geoscan: geoscan::Geoscan,
+    mobitex: mobitex::Mobitex,
+    smog: Option<Box<Smog>>,
     soft: Vec<f32>,
 }
 
@@ -168,6 +211,16 @@ impl Fsk {
             ax100_rs: ax100::RsMode::default(),
             ccsds_rs: ccsds::RsFrames::default(),
             ccsds: ccsds::Concatenated::default(),
+            usp: usp::Usp::default(),
+            geoscan: geoscan::Geoscan::default(),
+            mobitex: mobitex::Mobitex::default(),
+            smog: (baud == 1250.0 || baud == 2500.0).then(|| {
+                use smogp::{RaFrames, Variant};
+                Box::new(Smog {
+                    ao40: [ao40::Ao40::new(&ao40::LONG), ao40::Ao40::new(&ao40::SHORT)],
+                    ra: [Variant::SmogP, Variant::Smog1, Variant::Mrc100].map(RaFrames::new),
+                })
+            }),
             soft: Vec::new(),
         }
     }
@@ -189,8 +242,27 @@ impl Fsk {
             if let Some(p) = self.ccsds_rs.push(bit) {
                 out.push((format!("CCSDS RS {b}"), p));
             }
+            if let Some(p) = self.geoscan.push(bit) {
+                out.push((format!("GEOSCAN {b}"), p));
+            }
+            if let Some(p) = self.mobitex.push(bit) {
+                out.push((format!("Mobitex {b}"), p));
+            }
+            if let Some(s) = &mut self.smog {
+                for r in &mut s.ra {
+                    if let Some(p) = r.push(bit) {
+                        out.push((format!("SMOG RA {b}"), p));
+                    }
+                }
+            }
         }
         out.extend(self.ccsds.process(&self.soft).into_iter().map(|p| (format!("CCSDS {b}"), p)));
+        out.extend(self.usp.process(&self.soft).into_iter().map(|p| (format!("USP {b} AX.25"), p)));
+        if let Some(s) = &mut self.smog {
+            for a in &mut s.ao40 {
+                out.extend(a.process(&self.soft).into_iter().map(|p| (format!("AO-40 {b}"), p)));
+            }
+        }
     }
 }
 
@@ -297,6 +369,58 @@ impl Bpsk {
     }
 }
 
+/// 400 Bd differential BPSK with Manchester coding and AO-40 FEC (AO-40, the QO-100 beacon): a
+/// BPSK receiver at the 800 Bd chip rate, chips paired in both alignments (one is right), each
+/// pair's difference compared with the previous pair's.
+struct Manchester400 {
+    dec: Decimator,
+    psk: Psk,
+    iq: Vec<Complex32>,
+    syms: Vec<f32>,
+    last: Complex32,
+    k: usize,
+    prev: [Complex32; 2],
+    ao40: [ao40::Ao40; 2],
+    soft: [Vec<f32>; 2],
+}
+
+impl Manchester400 {
+    fn new(rate: f64) -> Self {
+        let factor = ((rate / (800.0 * 8.0)).floor() as usize).max(1);
+        Self {
+            dec: Decimator::new(factor),
+            psk: Psk::bpsk(rate / factor as f64, 800.0),
+            iq: Vec::new(),
+            syms: Vec::new(),
+            last: Complex32::default(),
+            k: 0,
+            prev: [Complex32::default(); 2],
+            ao40: Default::default(),
+            soft: Default::default(),
+        }
+    }
+
+    fn process(&mut self, iq: &[Complex32], out: &mut Vec<Frame>) {
+        self.iq.clear();
+        self.dec.process(iq, &mut self.iq);
+        self.syms.clear();
+        self.psk.process(&self.iq, &mut self.syms);
+        self.soft.iter_mut().for_each(Vec::clear);
+        for p in self.syms.as_chunks::<2>().0 {
+            let c = Complex32::new(p[0], p[1]);
+            let a = self.k % 2;
+            let m = self.last - c;
+            self.soft[a].push((m * self.prev[a].conj()).re);
+            self.prev[a] = m;
+            self.last = c;
+            self.k += 1;
+        }
+        for (rx, soft) in self.ao40.iter_mut().zip(&self.soft) {
+            out.extend(rx.process(soft).into_iter().map(|p| ("BPSK 400 AO-40".into(), p)));
+        }
+    }
+}
+
 /// The event payload for a frame: AX.25 calls when the header reads as one, then hex and text.
 pub fn describe(mode: &str, f: &[u8]) -> Value {
     let (mut from, mut to, mut path, mut body) = (String::new(), String::new(), Vec::new(), f);
@@ -314,6 +438,8 @@ pub fn describe(mode: &str, f: &[u8]) -> Value {
                 body = &body[2..];
             }
         }
+    } else if mode.starts_with("Mobitex") && f.len() >= 8 {
+        from = String::from_utf8_lossy(&f[2..8]).trim().into();
     }
     let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
     let mut v = json!({
@@ -332,12 +458,26 @@ pub fn describe(mode: &str, f: &[u8]) -> Value {
     v
 }
 
+/// Frames with the same bytes within this many seconds are one frame heard by two receivers
+/// (e.g. 1200 and 1250 Bd).
+const DUPLICATE_S: f64 = 2.0;
+
 struct Cubesat {
+    input_rate: f64,
     dec: Decimator,
     fm: FmDiscriminator,
     rx: Audio,
+    /// 19200 Bd FSK needs a wider FM path (from 96 kS/s in).
+    wide: Option<(Decimator, FmDiscriminator, Fsk)>,
     bpsk: Vec<Bpsk>,
+    manchester: Manchester400,
+    doppler: Option<doppler::Doppler>,
+    settings: Value,
+    /// Samples in so far, and the recent frames with when they came.
+    samples: u64,
+    recent: Vec<(u64, Vec<u8>)>,
     iq: Vec<Complex32>,
+    wide_iq: Vec<Complex32>,
     audio: Vec<f32>,
 }
 
@@ -346,12 +486,25 @@ impl Cubesat {
         // 48–96 kS/s keeps a 9600 Bd FM signal and some tuning error.
         let factor = ((input_rate / 48_000.0).floor() as usize).max(1);
         let rate = input_rate / factor as f64;
+        let wide = (input_rate >= 96_000.0).then(|| {
+            let f = (input_rate / 96_000.0).floor() as usize;
+            let r = input_rate / f as f64;
+            (Decimator::new(f), FmDiscriminator::new(r, 6_000.0), Fsk::new(r, 19200.0))
+        });
         Self {
+            input_rate,
             dec: Decimator::new(factor),
             fm: FmDiscriminator::new(rate, 3_000.0),
             rx: Audio::new(rate),
+            wide,
             bpsk: [1200.0, 2400.0, 4800.0, 9600.0].map(|b| Bpsk::new(rate, b)).into(),
+            manchester: Manchester400::new(rate),
+            doppler: None,
+            settings: Value::Null,
+            samples: 0,
+            recent: Vec::new(),
             iq: Vec::new(),
+            wide_iq: Vec::new(),
             audio: Vec::new(),
         }
     }
@@ -359,24 +512,60 @@ impl Cubesat {
 
 impl RxChannel for Cubesat {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
+        let mut shifted;
+        let iq = match &mut self.doppler {
+            Some(d) => {
+                shifted = iq.to_vec();
+                d.correct(self.samples as f64 / self.input_rate, &mut shifted);
+                &shifted[..]
+            }
+            None => iq,
+        };
         self.iq.clear();
         self.dec.process(iq, &mut self.iq);
         self.audio.clear();
         self.fm.process(&self.iq, &mut self.audio);
         let mut frames = self.rx.process(&self.audio);
+        if let Some((dec, fm, fsk)) = &mut self.wide {
+            self.wide_iq.clear();
+            dec.process(iq, &mut self.wide_iq);
+            self.audio.clear();
+            fm.process(&self.wide_iq, &mut self.audio);
+            fsk.process(&self.audio, &mut frames);
+        }
         for b in &mut self.bpsk {
             b.process(&self.iq, &mut frames);
         }
+        self.manchester.process(&self.iq, &mut frames);
+        self.samples += iq.len() as u64;
+        let (now, keep) = (self.samples, (DUPLICATE_S * self.input_rate) as u64);
+        self.recent.retain(|(t, _)| now - t < keep);
         for (mode, f) in frames {
+            if self.recent.iter().any(|(_, g)| *g == f) {
+                continue;
+            }
             out.events.push(PluginEvent { source: 0, kind: "cubesat".into(), payload: describe(&mode, &f) });
+            self.recent.push((now, f));
         }
     }
 
     fn settings(&self) -> Value {
-        Value::Null
+        self.settings.clone()
     }
 
-    fn set_settings(&mut self, _settings: Value) -> Result<()> {
+    /// `{ "doppler": { "tle": [line1, line2], "lat", "lon", "alt_m", "hz", "unix" } }` takes the
+    /// Doppler shift out for a satellite whose nominal downlink `hz` is the channel's centre, from
+    /// the observer at `lat`/`lon`/`alt_m`; `unix` is the time of the first sample after this call.
+    /// No `doppler` (or null) turns it off.
+    fn set_settings(&mut self, settings: Value) -> Result<()> {
+        let d = &settings["doppler"];
+        self.doppler = if d.is_null() {
+            None
+        } else {
+            let t0 = d["unix"].as_f64().ok_or_else(|| Error::InvalidArgument("doppler.unix".into()))?;
+            Some(doppler::Doppler::from_settings(d, self.input_rate, t0 - self.samples as f64 / self.input_rate).map_err(Error::InvalidArgument)?)
+        };
+        self.settings = settings;
         Ok(())
     }
 }
@@ -451,6 +640,42 @@ pub mod synth {
             })
             .collect();
         bpsk(&syms, 1200.0, rate)
+    }
+
+    /// Line bits (MSB first after a 0xAA preamble) as FSK baseband.
+    pub fn fsk_bytes(bytes: &[u8], baud: f64, rate: f64) -> Vec<f32> {
+        nrz(with_preamble(bytes).collect(), baud, rate)
+    }
+
+    /// Symbol bits (0/1) after a 0xAA preamble as FSK baseband.
+    pub fn fsk_symbols(syms: &[u8], baud: f64, rate: f64) -> Vec<f32> {
+        nrz([0xAAu8; 20].iter().flat_map(|&b| bits(b)).chain(syms.iter().map(|&b| b == 1)).chain([false; 64]).collect(), baud, rate)
+    }
+
+    /// USP frame carrying an AX.25 frame (without CRC), as FSK baseband.
+    pub fn usp(ax25: &[u8], baud: f64, rate: f64) -> Vec<f32> {
+        fsk_symbols(&usp::encode(ax25), baud, rate)
+    }
+
+    /// One AO-40 short frame (SMOG-P: 128 data bytes) as FSK baseband.
+    pub fn ao40_short(data: &[u8], baud: f64, rate: f64) -> Vec<f32> {
+        fsk_symbols(&ao40::encode_with(&ao40::SHORT, data), baud, rate)
+    }
+
+    /// One AO-40 FEC block (256 data bytes) as 400 Bd Manchester-coded differential BPSK.
+    pub fn dbpsk400_ao40(data: &[u8; 256], rate: f64) -> Vec<Complex32> {
+        let mut level = 1.0;
+        let chips: Vec<f32> = std::iter::repeat_n(1u8, 100)
+            .chain(ao40::encode(data))
+            .chain(std::iter::repeat_n(1, 50))
+            .flat_map(|b| {
+                if b == 0 {
+                    level = -level;
+                }
+                [level, -level]
+            })
+            .collect();
+        bpsk(&chips, 800.0, rate)
     }
 
     fn with_preamble(bytes: &[u8]) -> impl Iterator<Item = bool> + '_ {
@@ -603,6 +828,96 @@ mod tests {
     }
 
     #[test]
+    fn usp_geoscan_and_mobitex_on_fsk() {
+        let ax = frame("RS1USP", "CQ", &[], "USP demo");
+        let ax = &ax[..ax.len() - 2];
+        let ev = off_air(&synth::usp(ax, 9600.0, 96_000.0), 3_000.0, 600.0, 96_000.0);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!((ev[0]["mode"].as_str(), ev[0]["from"].as_str(), ev[0]["text"].as_str()), (Some("USP 9600 AX.25"), Some("RS1USP"), Some("USP demo")));
+        let data: Vec<u8> = (0..72).map(|i| i as u8 ^ 0x5A).collect();
+        let ev = off_air(&synth::fsk_bytes(&geoscan::frame(&data), 9600.0, 96_000.0), 3_000.0, -700.0, 96_000.0);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0]["mode"], "GEOSCAN 9600");
+        assert_eq!(hex(&ev[0]), data);
+        let ev = off_air(&synth::fsk_bytes(&mobitex::encode(b"DP0RSD", b"Mobitex demo block"), 4800.0, 48_000.0), 2_000.0, 300.0, 48_000.0);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!((ev[0]["mode"].as_str(), ev[0]["from"].as_str()), (Some("Mobitex 4800"), Some("DP0RSD")));
+        assert!(ev[0]["text"].as_str().unwrap().contains("Mobitex demo block"), "{}", ev[0]);
+    }
+
+    #[test]
+    fn usp_at_19200_needs_the_wide_path() {
+        let ax = frame("RS2USP", "CQ", &[], "fast");
+        let fsk = synth::usp(&ax[..ax.len() - 2], 19200.0, 192_000.0);
+        let ev = off_air(&fsk, 8_000.0, 1_500.0, 192_000.0);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0]["mode"], "USP 19200 AX.25");
+    }
+
+    #[test]
+    fn smogp_at_1250_and_2500() {
+        let data: Vec<u8> = (0..128).map(|i| (i * 3) as u8).collect();
+        for baud in [1250.0, 2500.0] {
+            let ev = off_air(&synth::ao40_short(&data, baud, 48_000.0), 2_500.0, 200.0, 48_000.0);
+            assert_eq!(ev.len(), 1, "{baud}: {ev:?}");
+            assert_eq!(ev[0]["mode"], format!("AO-40 {baud}"));
+            assert_eq!(hex(&ev[0]), data);
+        }
+        let ra = smogp::encode(smogp::Variant::SmogP, &data);
+        let ev = off_air(&synth::fsk_bytes(&ra, 1250.0, 48_000.0), 2_500.0, -200.0, 48_000.0);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0]["mode"], "SMOG RA 1250");
+        assert_eq!(hex(&ev[0]), data);
+    }
+
+    #[test]
+    fn manchester_dbpsk_400_ao40() {
+        let data: [u8; 256] = std::array::from_fn(|i| (i * 11) as u8);
+        let ev = run(&synth::dbpsk400_ao40(&data, 48_000.0), 60.0, 0.2, 48_000.0);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0]["mode"], "BPSK 400 AO-40");
+        assert_eq!(hex(&ev[0]), data);
+    }
+
+    /// A BPSK 1200 satellite 6 kHz off its downlink (ISS orbit, early in a pass): lost without
+    /// correction, decoded once the channel has the TLE.
+    #[test]
+    fn doppler_from_the_tle() {
+        let d = json!({ "tle": doppler::tests::ISS, "lat": 55.68, "lon": 12.57, "hz": 437e6 });
+        let sat = sdr_sat::Satellite::from_tle(None, doppler::tests::ISS[0], doppler::tests::ISS[1]).unwrap();
+        let obs = sdr_sat::Geo { lat: 55.68, lon: 12.57, alt_km: 0.0 };
+        let pass = sat.passes(obs, sat.epoch_unix(), 24.0).into_iter().find(|p| p.max_elevation > 20.0).unwrap();
+        let t0 = pass.rise + 60.0;
+        let dop = doppler::Doppler::from_settings(&d, 48_000.0, t0).unwrap();
+        let f = frame("OZ7SAT", "CQ", &[], "Doppler beacon");
+        let bb = synth::bpsk_ax25(&f, 1200.0, 48_000.0);
+        // The shift over the frame, from the same model, applied sample by sample.
+        let mut ph = 0f64;
+        let iq: Vec<Complex32> = std::iter::repeat_n(Complex32::default(), 24_000)
+            .chain(bb)
+            .enumerate()
+            .map(|(i, s)| {
+                ph += std::f64::consts::TAU * dop.offset_at(t0 + i as f64 / 48_000.0).unwrap() / 48_000.0;
+                s * sdr_dsp::cis(ph)
+            })
+            .collect();
+        let decode = |settings: Value| {
+            let mut ch = CubesatPlugin.create(settings, 48_000.0).unwrap();
+            let mut out = ChannelOutput::default();
+            for c in iq.chunks(4096) {
+                ch.process(c, &mut out);
+            }
+            out.events.into_iter().map(|e| e.payload).filter(|p| p["mode"] == "BPSK 1200 G3RUH").count()
+        };
+        assert!(dop.offset_at(t0).unwrap() > 5_000.0);
+        assert_eq!(decode(Value::Null), 0);
+        let mut s = json!({ "doppler": d });
+        s["doppler"]["unix"] = t0.into();
+        assert_eq!(decode(s), 1);
+        assert!(CubesatPlugin.create(json!({ "doppler": { "tle": ["x", "y"] } }), 48_000.0).is_err());
+    }
+
+    #[test]
     fn noise_alone_decodes_nothing() {
         assert!(run(&vec![Complex32::default(); 200_000], 0.0, 0.5, 48_000.0).is_empty());
     }
@@ -611,8 +926,9 @@ mod tests {
     /// (9600 G3RUH), `swiatowid-ax25.wav` (1200 AFSK), `suomi_100.wav` (AX100):
     /// `RUSTSDR_CUBESAT_WAV=path cargo test -p sdr-ch-cubesat real_recording -- --ignored --nocapture`;
     /// `RUSTSDR_CUBESAT_MIN=n` asks for at least n frames (testdata/golden.sh). For BPSK in SSB audio
-    /// (`ao73.wav`, `by701.wav`) `RUSTSDR_CUBESAT_BPSK=baud:carrier_hz` runs that BPSK receiver
-    /// instead, on the audio mixed down from the carrier.
+    /// (`ao73.wav`, `by701.wav`; 400 is the Manchester-coded receiver, for `qo100.wav`)
+    /// `RUSTSDR_CUBESAT_BPSK=baud:carrier_hz` runs that BPSK receiver instead, on the audio mixed
+    /// down from the carrier.
     #[test]
     #[ignore]
     fn real_recording() {
@@ -623,11 +939,16 @@ mod tests {
         let audio: Vec<f32> = data.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b) as f32 / 32768.0).collect();
         let got: Vec<Frame> = if let Ok(v) = std::env::var("RUSTSDR_CUBESAT_BPSK") {
             let (baud, hz) = v.split_once(':').map(|(b, h)| (b.parse::<f64>().unwrap(), h.parse::<f64>().unwrap())).unwrap();
-            let mut rx = Bpsk::new(rate, baud);
             let iq: Vec<Complex32> =
                 audio.iter().enumerate().map(|(i, &a)| sdr_dsp::cis(-std::f64::consts::TAU * hz * i as f64 / rate) * a).collect();
             let mut out = Vec::new();
-            iq.chunks(4096).for_each(|c| rx.process(c, &mut out));
+            if baud == 400.0 {
+                let mut rx = Manchester400::new(rate);
+                iq.chunks(4096).for_each(|c| rx.process(c, &mut out));
+            } else {
+                let mut rx = Bpsk::new(rate, baud);
+                iq.chunks(4096).for_each(|c| rx.process(c, &mut out));
+            }
             out
         } else {
             let mut rx = Audio::new(rate);

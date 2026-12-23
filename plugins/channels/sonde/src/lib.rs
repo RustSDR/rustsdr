@@ -726,17 +726,24 @@ impl RxChannel for Sonde {
         match settings {
             Value::Null => Ok(()),
             Value::Object(m) if m.is_empty() => Ok(()),
-            Value::Object(m) if m.keys().all(|k| k == "freq_hz" || k == "gps_almanac") => {
+            Value::Object(m) if m.keys().all(|k| k == "freq_hz" || k == "gps_almanac" || k == "gps_rinex") => {
                 if let Some(f) = m.get("freq_hz") {
                     self.imet4.freq_hz = Some(f.as_f64().ok_or_else(|| Error::InvalidArgument("freq_hz is a number".into()))?);
                 }
-                if let Some(a) = m.get("gps_almanac") {
-                    let nav = a.as_str().and_then(gps::NavData::from_sem);
-                    self.rs92.nav = Some(nav.ok_or_else(|| Error::InvalidArgument("gps_almanac is not a SEM almanac".into()))?);
+                // The almanac and the broadcast ephemerides are kept side by side: an ephemeris
+                // while it is valid, the almanac otherwise.
+                for (key, parse, what) in [
+                    ("gps_almanac", gps::NavData::from_sem as fn(&str) -> Option<gps::NavData>, "a SEM almanac"),
+                    ("gps_rinex", gps::NavData::from_rinex, "a RINEX navigation file with GPS records"),
+                ] {
+                    if let Some(a) = m.get(key) {
+                        let nav = a.as_str().and_then(parse).ok_or_else(|| Error::InvalidArgument(format!("{key} is not {what}")))?;
+                        self.rs92.nav.get_or_insert_with(Default::default).merge(nav);
+                    }
                 }
                 Ok(())
             }
-            _ => Err(Error::InvalidArgument("sonde takes only {\"freq_hz\": number, \"gps_almanac\": SEM text}".into())),
+            _ => Err(Error::InvalidArgument("sonde takes only {\"freq_hz\": number, \"gps_almanac\": SEM text, \"gps_rinex\": RINEX text}".into())),
         }
     }
 }

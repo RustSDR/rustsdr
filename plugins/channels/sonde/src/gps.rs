@@ -4,8 +4,9 @@
 //! THIRD_PARTY.md). Satellite positions follow IS-GPS-200 (table 20-IV); the fix is iterated least
 //! squares over position and receiver clock, then velocity over the range rates and clock drift.
 //!
-//! shortcut: almanac only (a few hundred metres to a few km off); RINEX broadcast ephemerides
-//! would give metres, add them if someone needs better than a balloon on a map.
+//! The almanac puts a fix a few hundred metres to a few km off; RINEX broadcast ephemerides
+//! (navigation files, version 2 or 3, GPS records) with their harmonic corrections give metres.
+//! Both are downloaded only when the user asks.
 
 use sdr_dsp::geo::ecef_to_geodetic;
 
@@ -33,6 +34,21 @@ pub struct Orbit {
     pub w: f64,
     pub m0: f64,
     pub healthy: bool,
+    /// Broadcast ephemeris only (zero from an almanac): mean motion correction, inclination rate,
+    /// the six harmonic corrections, clock drift rate, clock reference time and group delay.
+    pub delta_n: f64,
+    pub idot: f64,
+    pub cuc: f64,
+    pub cus: f64,
+    pub crc: f64,
+    pub crs: f64,
+    pub cic: f64,
+    pub cis: f64,
+    pub af2: f64,
+    pub toc: f64,
+    pub tgd: f64,
+    /// How far from `toe` an ephemeris is used (s); zero for an almanac, used at any time.
+    pub valid_s: f64,
 }
 
 /// `dt` wrapped to ±half a 1024-week era.
@@ -53,20 +69,24 @@ impl Orbit {
     pub fn position(&self, t: f64) -> ([f64; 3], f64) {
         let a = self.sqrt_a * self.sqrt_a;
         let tk = wrap(t - self.toe);
-        let m = self.m0 + (MU / (a * a * a)).sqrt() * tk;
+        let m = self.m0 + ((MU / (a * a * a)).sqrt() + self.delta_n) * tk;
         let mut ecc = m;
         for _ in 0..12 {
             ecc = m + self.e * ecc.sin();
         }
         let nu = ((1.0 - self.e * self.e).sqrt() * ecc.sin()).atan2(ecc.cos() - self.e);
-        let u = nu + self.w;
-        let r = a * (1.0 - self.e * ecc.cos());
+        let phi = nu + self.w;
+        let (s2, c2) = (2.0 * phi).sin_cos();
+        let u = phi + self.cus * s2 + self.cuc * c2;
+        let r = a * (1.0 - self.e * ecc.cos()) + self.crs * s2 + self.crc * c2;
+        let i = self.i0 + self.idot * tk + self.cis * s2 + self.cic * c2;
         let (xp, yp) = (r * u.cos(), r * u.sin());
         // Ω0 is referred to the start of the week.
         let om = self.omega0 + (self.omega_dot - OMEGA_E) * tk - OMEGA_E * self.toe.rem_euclid(WEEK);
         let (so, co) = om.sin_cos();
-        let pos = [xp * co - yp * self.i0.cos() * so, xp * so + yp * self.i0.cos() * co, yp * self.i0.sin()];
-        let clock = self.af0 + self.af1 * tk + F_REL * self.e * self.sqrt_a * ecc.sin();
+        let pos = [xp * co - yp * i.cos() * so, xp * so + yp * i.cos() * co, yp * i.sin()];
+        let tc = wrap(t - self.toc);
+        let clock = self.af0 + self.af1 * tc + self.af2 * tc * tc + F_REL * self.e * self.sqrt_a * ecc.sin() - self.tgd;
         (pos, clock)
     }
 
@@ -111,15 +131,138 @@ impl NavData {
                 w: w * pi,
                 m0: m0 * pi,
                 healthy: health == 0.0,
+                toc: week.rem_euclid(1024.0) * WEEK + toa,
+                ..Default::default()
             });
         }
         orbits.retain(Orbit::sane);
         (!orbits.is_empty()).then_some(NavData { orbits })
     }
 
-    fn orbit(&self, prn: u8) -> Option<&Orbit> {
-        self.orbits.iter().find(|o| o.prn == prn && o.healthy)
+    /// Parses a RINEX navigation file (version 2 GPS or version 3 mixed): its GPS broadcast
+    /// ephemerides, each used within four hours of its reference time. Other systems are skipped.
+    pub fn from_rinex(text: &str) -> Option<NavData> {
+        let mut lines = text.lines();
+        let first = lines.next()?;
+        if !first.get(60..)?.starts_with("RINEX VERSION") || !first.get(20..21).is_some_and(|t| t == "N") {
+            return None;
+        }
+        let v3 = first.get(..9)?.trim().parse::<f64>().ok()? >= 3.0;
+        lines.by_ref().find(|l| l.get(60..).is_some_and(|h| h.starts_with("END OF HEADER")))?;
+        // Fixed-width numbers with Fortran exponents; values may touch.
+        let num = |l: &str, at: usize| -> f64 {
+            l.get(at..(at + 19).min(l.len())).map_or(0.0, |f| f.trim().replace(['D', 'd'], "E").parse().unwrap_or(f64::NAN))
+        };
+        let (indent, first_at) = if v3 { (4, 23) } else { (3, 22) };
+        // A record starts at a line whose first columns are not blank (the system letter, or the
+        // PRN in version 2); its broadcast-orbit lines follow, indented. Line counts differ by
+        // system and version, so records are split that way rather than counted.
+        let continues = |l: &str| l.len() > indent && l.as_bytes()[..indent].iter().all(|&b| b == b' ');
+        let lines: Vec<&str> = lines.filter(|l| !l.trim().is_empty()).collect();
+        let mut orbits = Vec::new();
+        let mut k = 0;
+        while k < lines.len() {
+            let l = lines[k];
+            let n = lines[k + 1..].iter().take_while(|r| continues(r)).count();
+            let rest = &lines[k + 1..k + 1 + n];
+            k += 1 + n;
+            if continues(l) || n < 7 || (v3 && !l.starts_with('G')) {
+                continue;
+            }
+            let prn: u8 = l.get(if v3 { 1..3 } else { 0..2 }).and_then(|p| p.trim().parse().ok()).unwrap_or(0);
+            let epoch: Vec<f64> = l.get(if v3 { 4..23 } else { 3..22 }).unwrap_or("").split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            let [y, mo, d, h, mi, sec] = epoch[..] else { continue };
+            let y = if y < 80.0 { y + 2000.0 } else if y < 100.0 { y + 1900.0 } else { y };
+            let o: Vec<[f64; 4]> = rest.iter().map(|r| std::array::from_fn(|j| num(r, indent + 19 * j))).collect();
+            let [af0, af1, af2] = std::array::from_fn(|j| num(l, first_at + 19 * j));
+            let week = o[4][2].rem_euclid(1024.0);
+            let orbit = Orbit {
+                prn,
+                toe: week * WEEK + o[2][0],
+                toc: gps_seconds(y as i64, mo as i64, d as i64) + h * 3600.0 + mi * 60.0 + sec,
+                af0,
+                af1,
+                af2,
+                crs: o[0][1],
+                delta_n: o[0][2],
+                m0: o[0][3],
+                cuc: o[1][0],
+                e: o[1][1],
+                cus: o[1][2],
+                sqrt_a: o[1][3],
+                cic: o[2][1],
+                omega0: o[2][2],
+                cis: o[2][3],
+                i0: o[3][0],
+                crc: o[3][1],
+                w: o[3][2],
+                omega_dot: o[3][3],
+                idot: o[4][0],
+                healthy: o[5][1] == 0.0,
+                tgd: o[5][2],
+                valid_s: 4.0 * 3600.0,
+            };
+            let finite = [orbit.af2, orbit.crs, orbit.delta_n, orbit.cuc, orbit.cus, orbit.cic, orbit.cis, orbit.crc, orbit.idot, orbit.tgd].iter().all(|v| v.is_finite());
+            if prn > 0 && finite && orbit.sane() {
+                orbit.toc.is_finite().then(|| orbits.push(orbit));
+            }
+        }
+        (!orbits.is_empty()).then_some(NavData { orbits })
     }
+
+    /// A RINEX navigation file cut to its header and GPS records (a mixed daily file is mostly
+    /// other systems): what is handed to the decoder.
+    pub fn rinex_gps_only(text: &str) -> String {
+        let v3 = text.get(..9).and_then(|v| v.trim().parse::<f64>().ok()).is_some_and(|v| v >= 3.0);
+        let (mut out, mut header, mut keep) = (String::new(), true, true);
+        for l in text.lines() {
+            if !header && v3 && !l.starts_with(' ') {
+                keep = l.starts_with('G');
+            }
+            if header || keep {
+                out.push_str(l);
+                out.push('\n');
+            }
+            header &= !l.get(60..).is_some_and(|h| h.starts_with("END OF HEADER"));
+        }
+        out
+    }
+
+    /// A SEM almanac or a RINEX navigation file, whichever `text` is.
+    pub fn parse(text: &str) -> Option<NavData> {
+        Self::from_rinex(text).or_else(|| Self::from_sem(text))
+    }
+
+    /// Adds `other`'s orbits, replacing those of the same kind (almanac or ephemerides).
+    pub fn merge(&mut self, other: NavData) {
+        let eph = |o: &Orbit| o.valid_s > 0.0;
+        if let Some(kind) = other.orbits.first().map(eph) {
+            self.orbits.retain(|o| eph(o) != kind);
+        }
+        self.orbits.extend(other.orbits);
+    }
+
+    /// A healthy satellite's orbit for GPS time `t`: the nearest ephemeris still valid then, or else
+    /// the almanac's.
+    fn orbit(&self, prn: u8, t: f64) -> Option<&Orbit> {
+        self.orbits
+            .iter()
+            .filter(|o| o.prn == prn && o.healthy && (o.valid_s == 0.0 || wrap(t - o.toe).abs() <= o.valid_s))
+            .min_by(|a, b| ((a.valid_s == 0.0), wrap(t - a.toe).abs()).partial_cmp(&((b.valid_s == 0.0), wrap(t - b.toe).abs())).unwrap_or(std::cmp::Ordering::Equal))
+    }
+}
+
+/// GPS seconds at 00:00 of a calendar date, weeks counted mod 1024 (leap seconds aside: the
+/// navigation files give GPS time).
+fn gps_seconds(y: i64, m: i64, d: i64) -> f64 {
+    // Days from 1970-01-01 (civil-from-days inverse).
+    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    ((days - 3657) as f64 * 86_400.0).rem_euclid(ERA)
 }
 
 /// Where the current SEM almanac is published.
@@ -245,7 +388,7 @@ fn fit(used: &[(Measurement, &Orbit)], tow: f64) -> Option<Fit> {
 /// GPS epoch, any 1024-week era: week × 604800 + time of week).
 /// Satellites without an orbit are skipped; bad ones are left out while the fit is poor.
 pub fn solve(nav: &NavData, tow: f64, meas: &[Measurement]) -> Option<Solution> {
-    let mut used: Vec<(Measurement, &Orbit)> = meas.iter().filter_map(|m| nav.orbit(m.prn).map(|o| (*m, o))).collect();
+    let mut used: Vec<(Measurement, &Orbit)> = meas.iter().filter_map(|m| nav.orbit(m.prn, tow).map(|o| (*m, o))).collect();
     // Ranges near their true size, so the flight times are right to a few ms from the start.
     let min = used.iter().map(|(m, _)| m.range).fold(f64::MAX, f64::min);
     used.iter_mut().for_each(|(m, _)| m.range += 20_000_000.0 - min);
@@ -288,7 +431,7 @@ pub fn solve(nav: &NavData, tow: f64, meas: &[Measurement]) -> Option<Solution> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use sdr_dsp::geo::geodetic_to_ecef;
 
@@ -339,6 +482,122 @@ mod tests {
         bad[0].range += 50_000.0;
         assert_eq!(solve(&nav, 216_500.0, &bad).map(|s| s.sats), Some(meas.len() - 1), "{}", meas.len());
         assert!(solve(&nav, 216_500.0, &meas[..3]).is_none());
+    }
+
+    /// One GPS record in RINEX 3 and 2 layout from `o`'s values (toe in week 2450).
+    pub(crate) fn rinex_record(o: &Orbit, v3: bool) -> String {
+        let f = |x: f64| format!("{:>19}", format!("{x:.12E}").replace('E', "D"));
+        let row = |v: [f64; 4]| format!("{}{}\n", if v3 { "    " } else { "   " }, v.map(f).concat());
+        let sow = o.toe.rem_euclid(WEEK);
+        let (h, mi) = ((sow % 86_400.0 / 3600.0).floor(), 0.0);
+        // Week 2450 starts on a Sunday, 2026-12-20; the epoch is toe's day of week.
+        let d = 20.0 + (sow / 86_400.0).floor();
+        let head = if v3 { format!("G{:02} 2026 12 {d:02} {h:02} {mi:02} 00", o.prn) } else { format!("{:2} 26 12 {d:2} {h:2} {mi:2} 0.0", o.prn) };
+        let mut s = format!("{head:<width$}{}{}{}\n", f(o.af0), f(o.af1), f(o.af2), width = if v3 { 23 } else { 22 });
+        for v in [
+            [1.0, o.crs, o.delta_n, o.m0],
+            [o.cuc, o.e, o.cus, o.sqrt_a],
+            [sow, o.cic, o.omega0, o.cis],
+            [o.i0, o.crc, o.w, o.omega_dot],
+            [o.idot, 1.0, 2450.0, 0.0],
+            [2.0, 0.0, o.tgd, 1.0],
+            [sow - 30.0, 4.0, 0.0, 0.0],
+        ] {
+            s += &row(v);
+        }
+        s
+    }
+
+    pub(crate) fn header(v3: bool) -> String {
+        let (v, t) = if v3 { ("3.04", "N: GNSS NAV DATA    M: MIXED") } else { ("2.11", "N: GPS NAV DATA") };
+        format!("{:<60}RINEX VERSION / TYPE\n{:<60}END OF HEADER\n", format!("{v:>9}{:11}{t}", ""), "")
+    }
+
+    #[test]
+    fn rinex_ephemerides_v2_and_v3() {
+        let toe = 2450.0f64.rem_euclid(1024.0) * WEEK + 3.0 * 86_400.0 + 7_200.0;
+        let o = Orbit {
+            prn: 7,
+            toe,
+            toc: toe,
+            af0: 1.2e-4,
+            af1: -3.0e-12,
+            sqrt_a: 5153.7,
+            e: 0.012,
+            i0: 0.96,
+            omega0: -1.2,
+            omega_dot: -8.1e-9,
+            w: 0.7,
+            m0: 2.1,
+            healthy: true,
+            delta_n: 4.5e-9,
+            idot: 2.0e-10,
+            cuc: 1.5e-6,
+            cus: 8.0e-6,
+            crc: 230.0,
+            crs: 25.0,
+            cic: 1.0e-7,
+            cis: -6.0e-8,
+            tgd: -1.1e-8,
+            valid_s: 4.0 * 3600.0,
+            ..Default::default()
+        };
+        // Another system's record in between is skipped, whatever its line count, and cut out.
+        let glonass = "R05 2026 12 23 02 00 00 1.0D-05 0.0D+00 0.0D+00\n".to_string() + &"    1.0D+00 1.0D+00 1.0D+00 1.0D+00\n".repeat(4);
+        for v3 in [true, false] {
+            let text = header(v3) + &if v3 { glonass.clone() } else { String::new() } + &rinex_record(&o, v3);
+            let nav = NavData::parse(&text).unwrap_or_else(|| panic!("{text}"));
+            let cut = NavData::rinex_gps_only(&text);
+            assert!(!cut.contains("R05") && cut.len() == text.len() - if v3 { glonass.len() } else { 0 });
+            assert_eq!(nav.orbits.len(), 1);
+            let got = &nav.orbits[0];
+            assert_eq!((got.prn, got.toe, got.toc), (7, toe, toe), "v3 {v3}");
+            let t = toe + 1800.0;
+            let (p, c) = got.position(t);
+            let (q, d) = o.position(t);
+            assert!(norm(sub(p, q)) < 1e-3 && (c - d).abs() < 1e-15, "{p:?} {q:?}");
+            // The harmonic corrections move it by tens to hundreds of metres.
+            let plain = Orbit { cuc: 0.0, cus: 0.0, crc: 0.0, crs: 0.0, cic: 0.0, cis: 0.0, ..o.clone() };
+            let off = norm(sub(plain.position(t).0, q));
+            assert!((10.0..2_000.0).contains(&off), "{off}");
+            // Used within four hours of toe only.
+            assert!(nav.orbit(7, t).is_some() && nav.orbit(7, toe + 5.0 * 3600.0).is_none());
+        }
+        // Merged with an almanac, the ephemeris wins while valid and the almanac after.
+        let mut nav = NavData::from_sem(include_str!("../testdata/sem_week0843_rs92.txt")).unwrap();
+        let prn = nav.orbits[0].prn;
+        let eph = NavData::from_rinex(&(header(true) + &rinex_record(&Orbit { prn, ..o.clone() }, true))).unwrap();
+        nav.merge(eph);
+        assert_eq!(nav.orbit(prn, toe).map(|o| o.valid_s), Some(4.0 * 3600.0));
+        assert_eq!(nav.orbit(prn, toe + 9.0 * 3600.0).map(|o| o.valid_s), Some(0.0));
+        // Not navigation data.
+        assert!(NavData::from_rinex(&header(true).replace("N: GNSS", "O: GNSS")).is_none());
+        assert!(NavData::from_rinex(&header(true)).is_none());
+        assert!(NavData::parse("<html>").is_none());
+    }
+
+    /// A real navigation file (not in the repository):
+    /// `RUSTSDR_RINEX=path cargo test -p sdr-ch-sonde real_rinex -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_rinex() {
+        let Ok(path) = std::env::var("RUSTSDR_RINEX") else { return };
+        let nav = NavData::from_rinex(&std::fs::read_to_string(path).unwrap()).unwrap();
+        println!("{} GPS ephemerides", nav.orbits.len());
+        for o in &nav.orbits {
+            let (r, a) = (norm(o.position(o.toe).0), o.sqrt_a * o.sqrt_a);
+            assert!(r > a * (1.0 - o.e) - 1_000.0 && r < a * (1.0 + o.e) + 1_000.0, "PRN {} {r}", o.prn);
+            assert!(wrap(o.toe - o.toc).abs() < 7200.0, "PRN {} toe {} toc {}", o.prn, o.toe, o.toc);
+        }
+        // With an almanac of the same days (`RUSTSDR_SEM=path`): the two agree to within 10 km (the almanac's error).
+        if let Ok(sem) = std::env::var("RUSTSDR_SEM") {
+            let alm = NavData::from_sem(&std::fs::read_to_string(sem).unwrap()).unwrap();
+            for o in nav.orbits.iter().filter(|o| o.healthy) {
+                let Some(a) = alm.orbit(o.prn, o.toe) else { continue };
+                let d = norm(sub(o.position(o.toe + 600.0).0, a.position(o.toe + 600.0).0));
+                assert!(d < 10_000.0, "PRN {} {d} m apart", o.prn);
+            }
+        }
     }
 
     #[test]

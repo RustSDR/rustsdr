@@ -514,6 +514,34 @@ pub(crate) struct Receiver {
     found: Vec<Found>,
     /// Every sync found (owner, pattern, first symbol), when asked for by [`identify`].
     syncs: Option<Vec<(Proto, u8, i64)>>,
+    /// The symbol diagram being filled: (front, first symbol, levels, protocol).
+    scope_job: Option<(usize, i64, Levels, Proto)>,
+    /// The latest symbol diagram, taken by the channel: protocol and [`SCOPE`] symbol values.
+    pub scope: Option<(&'static str, Vec<f32>)>,
+}
+
+/// Symbols per symbol diagram (SDR++'s symbol view), from a sync on.
+pub const SCOPE: usize = 96;
+/// The sync correlation a symbol diagram starts from, at least.
+const SCOPE_SYNC: f32 = 0.98;
+/// The ±1 level of that sync, at least: about 60 Hz deviation (the protocols use 350 Hz or more).
+const SCOPE_GAIN: f32 = 0.02;
+/// Symbol diagrams per second at most.
+const SCOPE_EVERY_S: f64 = 0.25;
+
+impl Proto {
+    fn name(self) -> &'static str {
+        match self {
+            Proto::Dmr => "DMR",
+            Proto::Dpmr => "dPMR",
+            Proto::Nxdn96 => "NXDN96",
+            Proto::Nxdn48 => "NXDN48",
+            Proto::P25 => "P25",
+            Proto::Ysf => "YSF",
+            Proto::Dstar => "D-Star",
+            Proto::M17 => "M17",
+        }
+    }
 }
 
 impl Receiver {
@@ -562,6 +590,8 @@ impl Receiver {
             mpt1327: on("mpt1327").then(mpt1327::Mpt1327::default),
             found: Vec::new(),
             syncs: None,
+            scope_job: None,
+            scope: None,
         };
         if r.dmr.is_some() {
             for (i, &p) in dmr::SYNCS.iter().enumerate() {
@@ -627,6 +657,11 @@ impl Receiver {
                 if let Some(v) = &mut self.syncs {
                     v.push((s.owner, s.id, s.start));
                 }
+                // Near-perfect syncs of a real deviation only: chance matches (on a bare carrier
+                // too) would scale the levels wrong.
+                if self.scope_job.is_none() && s.score >= SCOPE_SYNC && s.lv.gain >= SCOPE_GAIN {
+                    self.scope_job = Some((k, s.start, s.lv, s.owner));
+                }
                 match s.owner {
                     Proto::Dmr => self.dmr.iter_mut().for_each(|d| d.on_sync(f, &s)),
                     Proto::Dpmr => self.dpmr.iter_mut().for_each(|d| d.on_sync(f, &s)),
@@ -637,6 +672,15 @@ impl Receiver {
                     Proto::Dstar => self.dstar.iter_mut().for_each(|d| d.on_sync(f, &s)),
                     Proto::M17 => self.m17.iter_mut().for_each(|d| d.on_sync(f, &s)),
                 }
+            }
+            if let Some((j, start, lv, owner)) = self.scope_job
+                && j == k
+                && f.now() >= start + SCOPE as i64 * f.sps
+            {
+                // Outer levels at ±1, inner at ±1/3.
+                let v = (0..SCOPE as i64).filter_map(|i| f.at(start + i * f.sps)).map(|x| (x - lv.dc) / lv.gain / 3.0).collect();
+                self.scope = Some((owner.name(), v));
+                self.scope_job = None;
             }
             if k == 2 {
                 self.p25.iter_mut().for_each(|d| d.tick_p2(f, out));
@@ -888,6 +932,10 @@ struct DigitalChannel {
     calls: Vec<Digital>,
     /// Bit errors and bits checked in the current call per (protocol, DMR slot).
     errors: Vec<(&'static str, u8, u32, u32)>,
+    /// Samples at [`RATE`] so far, when a frame last decoded and when a symbol diagram last went out.
+    samples: u64,
+    heard_at: Option<u64>,
+    scope_at: u64,
 }
 
 impl DigitalChannel {
@@ -912,6 +960,9 @@ impl DigitalChannel {
             speech: Default::default(),
             calls: Vec::new(),
             errors: Vec::new(),
+            samples: 0,
+            heard_at: None,
+            scope_at: 0,
         }
     }
 }
@@ -948,6 +999,19 @@ impl RxChannel for DigitalChannel {
         // Frames of this block only (left in `voice` when speech is off).
         self.voice.clear();
         self.rx.take_voice(&mut self.voice);
+        self.samples += self.demod.len() as u64;
+        if !self.events.is_empty() || !self.voice.is_empty() {
+            self.heard_at = Some(self.samples);
+        }
+        // The symbol diagram only while frames decode: syncs on noise are not shown.
+        if let Some((protocol, v)) = self.rx.scope.take()
+            && self.heard_at.is_some_and(|t| self.samples - t < RATE as u64)
+            && (self.samples - self.scope_at) as f64 >= SCOPE_EVERY_S * RATE
+        {
+            self.scope_at = self.samples;
+            let v: Vec<f32> = v.iter().map(|x| (x * 1000.0).round() / 1000.0).collect();
+            out.events.push(PluginEvent { source: 0, kind: "digital_symbols".into(), payload: serde_json::json!({ "protocol": protocol, "symbols": v }) });
+        }
         // BER per call. shortcut: the frames of the block (~85 ms) a call starts in are not
         // counted for it (they may end the call before); count per frame if that matters.
         for v in &self.voice {

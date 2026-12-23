@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-cubesat"
-description = "Amateur satellite packet telemetry: AX.25 (AFSK, G3RUH FSK, BPSK), GOMspace AX100 and U482C, CCSDS Reed-Solomon and concatenated frames, AO-40 FEC."
+description = "Amateur satellite packet telemetry: AX.25 (AFSK, G3RUH FSK, BPSK), GOMspace AX100 and U482C, CCSDS Reed-Solomon and concatenated frames, AO-40 FEC, USP, GEOSCAN, Mobitex, SMOG-P RA, Doppler from a TLE."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,7 @@ sdr-dsp.workspace = true
 sdr-plugin-api.workspace = true
 sdr-ch-aprs = { path = "../aprs" }
 sdr-ch-wxsat = { path = "../wxsat" }
+sdr-sat = { path = "../../../crates/sdr-sat" }
 num-complex.workspace = true
 serde_json.workspace = true
 yaml-rust2 = { version = "0.13", default-features = false }

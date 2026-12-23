@@ -28,6 +28,10 @@ no setting; 9600 baud needs a 25 kHz wide channel. It only receives.
 
 Each packet appears in the list with the sender's call sign and what it carried: a position, a weather report or a message. Weather reports show as values in metric units (temperature, humidity, pressure, wind, rain), and telemetry with the names, units and scaling the station sends for it. The card counts the stations heard. Stations that send a position appear on the map (*Show on the map*).
 
+### Passing packets on to the internet (iGate)
+
+In Settings › Network, *APRS-IS iGate* passes every packet the APRS and LoRa APRS decoders hear on to the APRS internet system (aprs.fi and other maps), as a receive-only iGate does. It needs your callsign (usually with SSID -10) and your APRS-IS passcode, which is kept with the other secrets on this computer. It is off until you click Connect, and nothing comes back from the internet or goes out by radio. Packets marked to stay on the air (NOGATE, RFONLY, or already from the internet), queries and third-party packets are not passed on, nor anything from the demo radio, a recording or someone else's shared radio (KiwiSDR, SDR++ Server). The same packet heard twice within 30 seconds goes once.
+
 ## Scan
 
 No scan is needed: APRS uses one frequency per region. For the ISS, the map shows the next passes over you.

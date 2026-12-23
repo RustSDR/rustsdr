@@ -13,6 +13,8 @@
 //!   rows with `channel` "1".."5".
 //! - `wxsat_file` `{ mode, name, file_type, size, width, height, pixels_b64 }`: an xRIT file (HRIT);
 //!   the picture fields only for 8-bit images.
+//! - `wxsat_soft` `{ mode, data_b64 }`: LRPT only, while `soft_out` is set: the demodulator's
+//!   soft symbols as signed bytes, I and Q in turn (an `.s` file for SatDump), about 64 KiB at a time.
 //! - `wxsat_status` `{ mode, locked, snr_db, lines, stage, frames_ok, frames_bad, rs_errors,
 //!   packets, scid, vcid, files, last_file }` about once a second.
 
@@ -48,6 +50,9 @@ pub struct Settings {
     pub lrpt_symbol_rate: u32,
     /// Offset QPSK (Meteor-M N2-3, N2-4); false for plain QPSK.
     pub lrpt_oqpsk: bool,
+    /// LRPT: send the soft symbols out (`wxsat_soft`) to be saved.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub soft_out: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +61,7 @@ impl Default for Settings {
             mode: "apt".into(),
             lrpt_symbol_rate: 72_000,
             lrpt_oqpsk: true,
+            soft_out: false,
         }
     }
 }
@@ -87,6 +93,9 @@ enum Decoder {
     Lrpt(Box<lrpt::Lrpt>),
     Hrpt(Box<hrpt::Hrpt>),
 }
+
+/// Soft-symbol bytes per `wxsat_soft` event.
+const SOFT_CHUNK: usize = 65_536;
 
 /// The lowest input rate of each L-band mode: about two samples per symbol (HRPT: the
 /// Manchester subcarrier and its data sidebands, mostly).
@@ -147,7 +156,7 @@ impl Wxsat {
                 )));
             }
         };
-        Ok(Self {
+        let mut w = Self {
             settings,
             rate,
             dec,
@@ -158,7 +167,19 @@ impl Wxsat {
             rows: Vec::new(),
             files: 0,
             last_file: String::new(),
-        })
+        };
+        w.apply_soft_out();
+        Ok(w)
+    }
+
+    /// Meteor LRPT only: the L-band links are too fast to save this way.
+    fn apply_soft_out(&mut self) {
+        if let Decoder::Lrpt(l) = &mut self.dec {
+            let on = self.settings.soft_out && matches!(self.settings.mode.as_str(), "lrpt" | "lrpt80");
+            if on != l.soft_out.is_some() {
+                l.soft_out = on.then(Vec::new);
+            }
+        }
     }
 
     fn line_event(&self, line: u64, channel: &str, pixels: &[u8]) -> PluginEvent {
@@ -201,6 +222,13 @@ impl RxChannel for Wxsat {
             }
             Decoder::Lrpt(l) => {
                 l.process(iq, &mut self.rows);
+                if let Some(o) = &mut l.soft_out
+                    && o.len() >= SOFT_CHUNK
+                {
+                    let data = base64::engine::general_purpose::STANDARD.encode(o.iter().map(|&x| x as u8).collect::<Vec<u8>>());
+                    o.clear();
+                    out.events.push(PluginEvent { source: 0, kind: "wxsat_soft".into(), payload: json!({ "mode": self.settings.mode, "data_b64": data }) });
+                }
                 for f in std::mem::take(&mut l.files) {
                     self.files += 1;
                     self.last_file.clone_from(&f.name);
@@ -270,11 +298,20 @@ impl RxChannel for Wxsat {
         serde_json::to_value(&self.settings).unwrap_or_default()
     }
 
+    /// Fields left out keep their values, so `{"soft_out": true}` alone switches the soft symbols on
+    /// without restarting the decoder.
     fn set_settings(&mut self, settings: Value) -> Result<()> {
-        let s: Settings =
-            serde_json::from_value(settings).map_err(|e| Error::InvalidArgument(e.to_string()))?;
-        if s != self.settings {
+        let mut merged = serde_json::to_value(&self.settings).unwrap_or_default();
+        match (merged.as_object_mut(), settings.as_object()) {
+            (Some(m), Some(n)) => m.extend(n.clone()),
+            _ => merged = settings,
+        }
+        let s: Settings = serde_json::from_value(merged).map_err(|e| Error::InvalidArgument(e.to_string()))?;
+        if (Settings { soft_out: self.settings.soft_out, ..s.clone() }) != self.settings {
             *self = Wxsat::new(s, self.rate)?;
+        } else {
+            self.settings.soft_out = s.soft_out;
+            self.apply_soft_out();
         }
         Ok(())
     }
@@ -567,6 +604,45 @@ mod tests {
             "{}",
             status.payload
         );
+    }
+
+    /// Soft symbols on request, without a restart: QPSK pairs near ±64, none for APT.
+    #[test]
+    fn lrpt_soft_symbols_on_request() {
+        let bits = cadu_bits(&image_packets(1, |_, _| 100), 2, 2);
+        let rate = 250_000.0;
+        let mut iq = psk_iq(&bits, rate, false, OFFSET_HZ, NOISE);
+        // At least two seconds, two chunks after the switch.
+        while iq.len() < 2 * rate as usize {
+            iq.extend_from_within(..);
+        }
+        let mut ch = WxsatPlugin.create(json!({ "mode": "lrpt", "lrpt_oqpsk": false }), rate).unwrap();
+        let mut out = ChannelOutput::default();
+        let half = iq.len() / 2;
+        ch.process(&iq[..half], &mut out);
+        assert!(!out.events.iter().any(|e| e.kind == "wxsat_soft"));
+        ch.set_settings(json!({ "soft_out": true })).unwrap();
+        assert_eq!((ch.settings()["mode"].as_str(), ch.settings()["soft_out"].as_bool()), (Some("lrpt"), Some(true)));
+        for c in iq[half..].chunks(10_000) {
+            ch.process(c, &mut out);
+        }
+        let soft: Vec<i8> = out
+            .events
+            .iter()
+            .filter(|e| e.kind == "wxsat_soft")
+            .flat_map(|e| base64::engine::general_purpose::STANDARD.decode(e.payload["data_b64"].as_str().unwrap()).unwrap())
+            .map(|b| b as i8)
+            .collect();
+        // Half the burst at 72 ksym/s, two bytes a symbol, less what waits for the next event.
+        let want = (iq.len() - half) as f64 / rate * 72_000.0 * 2.0;
+        assert!(soft.len() as f64 > want - SOFT_CHUNK as f64 && soft.len() as f64 <= want + 100.0, "{} of {want}", soft.len());
+        let strong = soft.iter().filter(|x| x.unsigned_abs() > 30).count();
+        assert!(strong * 10 > soft.len() * 8, "{strong} of {}", soft.len());
+        // APT has none, even when asked.
+        let mut apt = WxsatPlugin.create(json!({ "mode": "apt", "soft_out": true }), rate).unwrap();
+        let mut out = ChannelOutput::default();
+        apt.process(&iq[..200_000], &mut out);
+        assert!(!out.events.iter().any(|e| e.kind == "wxsat_soft"));
     }
 
     #[test]

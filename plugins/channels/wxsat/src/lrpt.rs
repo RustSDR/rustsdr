@@ -114,6 +114,14 @@ pub struct Lrpt {
     xrit: xrit::Demux,
     /// Finished xRIT files (GOES), for the caller to take.
     pub files: Vec<xrit::File>,
+    /// When set: the demodulator's soft symbols as signed bytes, I and Q in turn (an `.s` file
+    /// as SDR++'s Meteor demodulator writes and SatDump reads), for the caller to take.
+    pub soft_out: Option<Vec<i8>>,
+}
+
+/// A soft symbol (about ±1) as a signed byte.
+fn soft_byte(x: f32) -> i8 {
+    (x * 64.0).round().clamp(-127.0, 127.0) as i8
 }
 
 impl Lrpt {
@@ -162,6 +170,7 @@ impl Lrpt {
             avhrr_line: 0,
             xrit: xrit::Demux::default(),
             files: Vec::new(),
+            soft_out: None,
         }
     }
 
@@ -180,7 +189,11 @@ impl Lrpt {
         self.dec.process(iq, &mut self.iq);
         match &mut self.deint {
             Some(d) => {
+                let n = d.raw.len();
                 self.psk.process(&self.iq, &mut d.raw);
+                if let Some(o) = &mut self.soft_out {
+                    o.extend(d.raw[n..].iter().map(|&x| soft_byte(x)));
+                }
                 d.process(&mut self.soft);
             }
             None if self.bpsk => {
@@ -191,7 +204,13 @@ impl Lrpt {
                 self.soft.truncate(n);
                 self.soft.extend(i);
             }
-            None => self.psk.process(&self.iq, &mut self.soft),
+            None => {
+                let n = self.soft.len();
+                self.psk.process(&self.iq, &mut self.soft);
+                if let Some(o) = &mut self.soft_out {
+                    o.extend(self.soft[n..].iter().map(|&x| soft_byte(x)));
+                }
+            }
         }
         loop {
             match self.map {
