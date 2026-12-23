@@ -165,18 +165,14 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 ## 5. JS8Call
 
-- [ ] Check against real JS8Call: WAV round trip both ways, also at low SNR with added noise (spec open question 2).
-- [ ] MULTI decode (all speeds at once); Ultra mode ("JS8 60"); OSD decoding and the 3.x/4.x decoder gains (coherent likelihood, SIC, soft combining, frequency tracker).
-- [ ] Clock-drift tools.
-- [ ] Composer: typeahead, saved messages and macro variables, repeating heartbeat and CQ, Tune carrier, composer pills, a reply button with three targets, `HW CPY?`, word suggestion, configurable end-of-transmission and missing-frame markers.
-- [ ] Call activity table (grid, distance, azimuth, icons, heard graph, context menu) and a per-band activity DB; offset markers on the waterfall, QSY to centre; a UTC clock; a JS8 signal meter and attenuation fader; save RX periods as WAV; RX callsign blocklist.
-- [ ] Groups (joining) and settable INFO/STATUS/CQ/HB/reply texts; allow/block lists; @ALLCALL opt-out; HB ACK rate limit and blacklist, intelligent HB ACK, HB paused in a QSO.
-- [ ] Inbox: delete and management; `RETRIEVE MSG` push; waiting-message counts in MSGS?/HB/MSG replies; check Latin-1 letters.
+- [ ] Check against real JS8Call: WAV round trip both ways, also at low SNR with added noise (spec open question 2). Also check the WSJT-X UDP output, the N1MM broadcast and the new API messages against real listeners and clients.
+- [ ] Ultra mode / JS8 60 (needs a spec pass).
+- [ ] Decoder: still a few dB short of the reference's thresholds (`sensitivity` test); the candidate search loses signals below about −22 dB (Normal). No 60 s ring buffer or early decodes (spec 1.6, 5.5).
+- [ ] Composer: typeahead, word suggestion, composer pills, a reply button with three targets, configurable end-of-transmission and missing-frame markers. Repeating heartbeat and CQ and the Tune carrier are left out: they transmit without a click.
+- [ ] Call activity: icons, the heard graph, a per-band activity store that lasts across restarts (now per session). Offset markers on the waterfall and QSY to centre; a JS8 signal meter and attenuation fader.
+- [ ] Intelligent HB ACK, `RETRIEVE MSG` push and waiting-message counts in MSGS?/HB/MSG replies: the JS8Call versions that have them were not read, so their rules are not known.
 - [ ] PTT by DTR/RTS or a command, a PTT test; CAT serial parameters; split (Rig / Fake It); TCI, DX Lab Commander and Ham Radio Deluxe back ends; QSY; 60 m and 160 m; sound card as receive input and a separate notification sound card; multiple instances and configurations; custom frequency descriptions; band hopping.
-- [ ] ADIF log with DXCC (cty.dat) and Log QSO; notifications and sounds; an idle watchdog; APRS-IS/JS8NET; WSJT-X UDP output; N1MM/N3FJP log broadcast; open the log folder from the menu.
-- [ ] PSKReporter.
-- [ ] API on port 2242: the `*.SET_*`, `STATION.GET_INFO/STATUS`, `RX.GET_SELECTED_CALL`, `TX.GET_TEXT/SET_TEXT` and `INBOX.*` messages (the receive events and getters are done).
-- [ ] JS8 60 (needs a spec pass).
+- [ ] Notification sounds (there are toasts); APRS-IS/JS8NET; N3FJP log broadcast; PSKReporter.
 
 ## 6. Security research (own equipment only)
 

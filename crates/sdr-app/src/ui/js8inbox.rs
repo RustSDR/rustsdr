@@ -13,12 +13,20 @@ use crate::platform::Store;
 
 #[derive(Default)]
 pub(crate) struct Js8Inbox {
-    inbox: Inbox,
+    pub(crate) inbox: Inbox,
     loaded: bool,
     /// Tests: where to keep the inbox instead of the user's storage.
-    file: Option<(Store, String)>,
+    pub(crate) file: Option<(Store, String)>,
     /// Who the directed messages still arriving are for (the decoder's `js8_status`).
     pub(crate) receiving: Vec<String>,
+    /// The decoder's last `js8_clock` event.
+    pub(crate) clock: Value,
+    /// Who was heard, per band, this session.
+    pub(crate) activity: super::js8tools::Activity,
+    /// When the user last typed in the transmit box (UTC s).
+    pub(crate) last_typed: f64,
+    /// Callsign lists being edited in Settings, as typed.
+    pub(crate) list_edits: std::collections::BTreeMap<&'static str, String>,
 }
 
 /// `HH:MM:SS` of a UTC time in seconds.
@@ -48,7 +56,7 @@ impl App {
         self.js8.file.clone().or_else(|| self.audio_enabled.then(|| (Store::user(), "js8_inbox.json".into())))
     }
 
-    fn js8_load(&mut self) {
+    pub(crate) fn js8_load(&mut self) {
         if std::mem::replace(&mut self.js8.loaded, true) {
             return;
         }
@@ -69,7 +77,7 @@ impl App {
     }
 
     /// Your own traffic: kept on this computer only, never sent anywhere.
-    fn js8_save(&mut self) {
+    pub(crate) fn js8_save(&mut self) {
         let Some((store, name)) = self.js8_inbox_file() else { return };
         let json = serde_json::to_string_pretty(&self.js8.inbox).unwrap_or_default();
         if let Err(e) = store.write(&name, &json, false) {
@@ -79,11 +87,21 @@ impl App {
 
     /// A `js8` event: files it for the user's callsign.
     pub(crate) fn js8_heard(&mut self, p: &Value) {
+        let shown = serde_json::from_value::<Record>(p["record"].clone()).map_or_else(|_| p["text"].as_str().unwrap_or("").to_string(), |r| r.display());
+        self.js8_log_heard(p, &shown);
+        let dial = self.tx_target("js8").map_or(0.0, |(d, _)| d);
+        super::js8tools::note_heard(&mut self.js8.activity, dial, p);
         let Ok(rec) = serde_json::from_value::<Record>(p["record"].clone()) else { return };
         self.js8_load();
-        let dial = self.tx_target("js8").map_or(0.0, |(d, _)| d);
         let (call, grid) = (self.prefs.tx.call.clone(), self.prefs.tx.grid.clone());
-        if self.js8.inbox.take(&rec, &call, &grid) {
+        let ctx = self.js8_context();
+        let before = self.js8.inbox.entries.iter().filter(|e| !e.read).count();
+        if self.js8.inbox.take_with(&rec, &call, &grid, &self.prefs.js8.station, &ctx) {
+            // A notification for something new for the user (not for a resend).
+            if let Some(e) = self.js8.inbox.entries.last().filter(|_| self.js8.inbox.entries.iter().filter(|e| !e.read).count() > before) {
+                let what = format!("JS8 {} from {}: {}", e.kind.label().to_lowercase(), e.from, if e.note.is_empty() { &e.text } else { &e.note });
+                self.toast(what, false);
+            }
             for e in self.js8.inbox.entries.iter_mut().filter(|e| e.dial_hz == 0.0) {
                 e.dial_hz = dial;
             }
@@ -119,6 +137,20 @@ impl App {
                 if ib.entries.is_empty() && ib.previews.is_empty() && ib.held.is_empty() {
                     ui.label(RichText::new(format!("Nothing for {call} yet. Messages to you, relays and the replies JS8Call would send show here.")).color(theme::TEXT_DIM));
                 }
+                if !ib.entries.is_empty() || ib.held.iter().any(|h| h.delivered) {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Mark all read").clicked() {
+                            ib.entries.iter_mut().for_each(|e| e.read = true);
+                            changed = true;
+                        }
+                        if ui.small_button("Delete read").on_hover_text("Delete the messages you have opened, and held messages ticked as sent").clicked() {
+                            ib.entries.retain(|e| !e.read);
+                            ib.held.retain(|h| !h.delivered);
+                            changed = true;
+                        }
+                    });
+                }
+                let mut delete = None;
                 egui::ScrollArea::vertical().id_salt("js8_inbox_list").max_height(260.0).show(ui, |ui| {
                     for (i, e) in ib.entries.iter_mut().enumerate().rev().take(50) {
                         let mut head = format!("{} · {} · {}", e.kind.label(), e.from, hms(e.utc));
@@ -148,11 +180,18 @@ impl App {
                                         }
                                     });
                                 }
+                                if ui.small_button("Delete").clicked() {
+                                    delete = Some(i);
+                                }
                             });
                         if shown.body_returned.is_some() && !e.read {
                             e.read = true;
                             changed = true;
                         }
+                    }
+                    if let Some(i) = delete {
+                        ib.entries.remove(i);
+                        changed = true;
                     }
                     if !ib.held.is_empty() {
                         theme::section(ui, "Held for others");

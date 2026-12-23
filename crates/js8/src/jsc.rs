@@ -76,6 +76,12 @@ fn code_bits(index: u32, sep: bool) -> Vec<u8> {
     bits
 }
 
+/// `c` can be sent on its own: it is a single-character dictionary entry (ASCII and the Latin-1
+/// letters the reference allows).
+pub fn sendable(c: char) -> bool {
+    dict().index.contains_key(c.encode_utf8(&mut [0; 4]) as &str)
+}
+
 /// Splits `text` into dictionary code words (sender side).
 pub fn encode(text: &str) -> Vec<Code> {
     let d = dict();
@@ -169,6 +175,16 @@ mod tests {
                 text.chars().count(),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn latin1_letters_are_sendable_others_not() {
+        for c in ['A', '9', ' ', '?', '/', 'Å', 'Ø', 'Ü'] {
+            assert!(sendable(c), "{c}");
+        }
+        for c in ['å', '€', '😀', 'ß'] {
+            assert!(!sendable(c), "{c}");
         }
     }
 

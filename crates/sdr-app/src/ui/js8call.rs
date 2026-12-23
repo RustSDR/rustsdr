@@ -1,7 +1,8 @@
 //! JS8Call behaviour around the JS8 decoder: its receive filters, its transmit holds, and its API
 //! (JS8Call's API.md: one JSON object `{type, value, params}` per line, TCP on 127.0.0.1:2242 and
-//! the same messages by UDP to 127.0.0.1:2242). The API is the receive side plus TX.SEND_MESSAGE,
-//! which only puts the text in the transmit box: the user's click on Send transmits it. Desktop only.
+//! the same messages by UDP to 127.0.0.1:2242). The API is the receive side, the station's texts
+//! and settings, the inbox, and TX.SEND_MESSAGE / TX.SET_TEXT, which only put the text in the
+//! transmit box: the user's click on Send transmits it. Desktop only.
 
 use super::theme;
 use crate::app::App;
@@ -33,11 +34,35 @@ pub(crate) struct Js8Prefs {
     pub band_hi_hz: f64,
     /// The JS8Call API on port 2242.
     pub api: bool,
+    /// JS8Call's station settings (texts, groups, lists, heartbeat acknowledgements).
+    pub station: js8::directed::Station,
+    /// Decode all speeds at once; the decoder's clock offset (s) and automatic correction; save
+    /// each period as WAV.
+    pub multi: bool,
+    pub clock_offset_s: f64,
+    pub auto_clock: bool,
+    pub save_wav: bool,
+    /// RX block list: decodes from these callsigns are dropped.
+    pub rx_block: Vec<String>,
+    /// Saved messages for the composer (macros expanded when used).
+    pub saved: Vec<String>,
 }
 
 impl Default for Js8Prefs {
     fn default() -> Self {
-        Self { rx_filter: false, band_lo_hz: 0.0, band_hi_hz: 3_200.0, api: false }
+        Self {
+            rx_filter: false,
+            band_lo_hz: 0.0,
+            band_hi_hz: 3_200.0,
+            api: false,
+            station: Default::default(),
+            multi: false,
+            clock_offset_s: 0.0,
+            auto_clock: false,
+            save_wav: false,
+            rx_block: Vec::new(),
+            saved: Vec::new(),
+        }
     }
 }
 
@@ -66,6 +91,26 @@ pub(crate) struct Station {
     pub dial: f64,
     pub offset: f64,
     pub speed: js8::Submode,
+    pub info: String,
+    pub status: String,
+    /// The callsign picked for a reply, and the text in the transmit box.
+    pub selected: String,
+    pub text: String,
+}
+
+/// What a program asked the app to change (`*.SET_*`, `TX.*`, `INBOX.STORE_MESSAGE`).
+#[derive(Debug, PartialEq)]
+pub(crate) enum Action {
+    /// TX.SEND_MESSAGE and TX.SET_TEXT: into the transmit box, never sent by the API.
+    Text(String),
+    Grid(String),
+    Info(String),
+    Status(String),
+    Speed(js8::Submode),
+    /// RIG.SET_FREQ: the receiver's dial and/or the transmit audio offset (Hz).
+    Freq { dial: Option<f64>, offset: Option<f64> },
+    /// INBOX.STORE_MESSAGE: hold `text` for `call`; answered with the new ID.
+    Store { call: String, text: String },
 }
 
 
@@ -81,6 +126,34 @@ fn speed(s: js8::Submode) -> u8 {
 
 fn speed_of(name: &str) -> Option<u8> {
     js8::Submode::ALL.into_iter().find(|s| s.name() == name).map(speed)
+}
+
+fn submode_of(n: u64) -> Option<js8::Submode> {
+    js8::Submode::ALL.into_iter().find(|s| speed(*s) as u64 == n)
+}
+
+/// INBOX.MESSAGES: the user's messages (READ/UNREAD, numbered from 1 in the order kept) and the
+/// ones held for others (STORE, with their own IDs), for `call` only when it is given.
+fn inbox_messages(inbox: &js8::directed::Inbox, call: &str) -> Vec<Value> {
+    use js8::directed::EntryKind;
+    let call = call.trim().to_uppercase();
+    let wanted = |from: &str, to: &str| call.is_empty() || [from, to].iter().any(|c| js8::directed::base_call(c) == js8::directed::base_call(&call));
+    let mut out: Vec<Value> = inbox
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e.kind, EntryKind::Message | EntryKind::Relayed | EntryKind::Delivered) && wanted(&e.path, &e.to))
+        .map(|(i, e)| {
+            let p = json!({ "_ID": i + 1, "CMD": " MSG", "FROM": e.from, "TO": e.to, "PATH": e.path, "TEXT": e.text, "SNR": e.snr,
+                "DIAL": e.dial_hz as u64, "OFFSET": e.offset_hz as u64, "FREQ": (e.dial_hz + e.offset_hz) as u64, "UTC": (e.utc * 1000.0) as u64 });
+            json!({ "type": if e.read { "READ" } else { "UNREAD" }, "value": "", "params": p })
+        })
+        .collect();
+    out.extend(inbox.held.iter().filter(|h| !h.delivered && wanted(&h.from, &h.to)).map(|h| {
+        let p = json!({ "_ID": h.id, "CMD": " MSG TO:", "FROM": h.from, "TO": h.to, "PATH": h.path, "TEXT": h.text, "UTC": (h.utc * 1000.0) as u64 });
+        json!({ "type": "STORE", "value": "", "params": p })
+    }));
+    out
 }
 
 fn message(ty: &str, value: impl Into<String>, mut params: Map<String, Value>, id: Value) -> String {
@@ -229,8 +302,9 @@ impl Api {
         }
     }
 
-    /// Per frame: announcements, then answers to requests. Returns TX.SEND_MESSAGE texts.
-    pub(crate) fn poll(&mut self, st: &Station, now_utc: f64) -> Vec<String> {
+    /// Per frame: announcements, then answers to requests. Returns what programs asked to change;
+    /// a [`Action::Store`] is answered by [`Api::stored`] once the app has its ID.
+    pub(crate) fn poll(&mut self, st: &Station, inbox: &js8::directed::Inbox, now_utc: f64) -> Vec<(Action, Value)> {
         let fresh: Vec<u64> = self.new.try_iter().collect();
         let callsign = message("STATION.CALLSIGN", &st.call, Map::new(), json!(-1));
         if st.call != self.call {
@@ -260,22 +334,53 @@ impl Api {
                 }
             }
         }
-        let mut send = Vec::new();
+        let mut actions = Vec::new();
         for (from, req) in asked {
-            if req["type"] == "TX.SEND_MESSAGE" {
-                send.extend(req["value"].as_str().map(str::to_string));
-            } else if let Some(line) = self.answer(&req, st) {
-                self.reply(from, &line);
+            let value = || req["value"].as_str().unwrap_or("").to_string();
+            let p = &req["params"];
+            let action = match req["type"].as_str().unwrap_or("") {
+                "TX.SEND_MESSAGE" | "TX.SET_TEXT" => Some(Action::Text(value())),
+                "STATION.SET_GRID" => Some(Action::Grid(value())),
+                "STATION.SET_INFO" => Some(Action::Info(value())),
+                "STATION.SET_STATUS" => Some(Action::Status(value())),
+                "MODE.SET_SPEED" => p["SPEED"].as_u64().and_then(submode_of).map(Action::Speed),
+                "RIG.SET_FREQ" => Some(Action::Freq { dial: p["DIAL"].as_f64(), offset: p["OFFSET"].as_f64() }),
+                "INBOX.STORE_MESSAGE" => Some(Action::Store { call: p["CALLSIGN"].as_str().unwrap_or("").to_string(), text: p["TEXT"].as_str().unwrap_or("").to_string() }),
+                _ => None,
+            };
+            match action {
+                Some(a) => {
+                    let to = match from {
+                        Peer::Tcp(id) => json!({ "tcp": id }),
+                        Peer::Udp(addr) => json!({ "udp": addr.to_string() }),
+                    };
+                    actions.push((a, json!({ "peer": to, "id": request_id(&req) })));
+                }
+                None => {
+                    if let Some(line) = self.answer(&req, st, inbox) {
+                        self.reply(from, &line);
+                    }
+                }
             }
         }
-        send
+        actions
     }
 
-    fn answer(&self, req: &Value, st: &Station) -> Option<String> {
-        let id = match &req["params"]["_ID"] {
-            Value::Null => json!(-1),
-            v => v.clone(),
+    /// Answers an INBOX.STORE_MESSAGE (`ticket` from [`Api::poll`]) with the stored message's ID.
+    pub(crate) fn stored(&mut self, ticket: &Value, id: u64) {
+        let to = if let Some(n) = ticket["peer"]["tcp"].as_u64() {
+            Peer::Tcp(n)
+        } else if let Some(addr) = ticket["peer"]["udp"].as_str().and_then(|a| a.parse().ok()) {
+            Peer::Udp(addr)
+        } else {
+            return;
         };
+        let line = message("INBOX.MESSAGE", "", params(json!({ "ID": id })), ticket["id"].clone());
+        self.reply(to, &line);
+    }
+
+    fn answer(&self, req: &Value, st: &Station, inbox: &js8::directed::Inbox) -> Option<String> {
+        let id = request_id(req);
         let freq = json!({ "DIAL": st.dial as u64, "FREQ": (st.dial + st.offset) as u64, "OFFSET": st.offset as u64 });
         let (ty, value, p) = match req["type"].as_str()? {
             "STATION.GET_CALLSIGN" => ("STATION.CALLSIGN", st.call.clone(), Map::new()),
@@ -285,9 +390,26 @@ impl Api {
             "RX.GET_CALL_ACTIVITY" => ("RX.CALL_ACTIVITY", String::new(), self.calls.clone().into_iter().collect()),
             "RX.GET_BAND_ACTIVITY" => ("RX.BAND_ACTIVITY", String::new(), self.band.clone().into_iter().collect()),
             "MODE.GET_SPEED" => ("MODE.SPEED", String::new(), params(json!({ "SPEED": speed(st.speed) }))),
+            "STATION.GET_INFO" => ("STATION.INFO", st.info.clone(), Map::new()),
+            "STATION.GET_STATUS" => ("STATION.STATUS", st.status.clone(), Map::new()),
+            // JS8Call's name, and the one its API notes also use.
+            "RX.GET_CALL_SELECTED" | "RX.GET_SELECTED_CALL" => ("RX.CALL_SELECTED", st.selected.clone(), Map::new()),
+            "TX.GET_TEXT" => ("TX.TEXT", st.text.clone(), Map::new()),
+            "INBOX.GET_MESSAGES" => {
+                let list = inbox_messages(inbox, req["params"]["CALLSIGN"].as_str().unwrap_or(""));
+                ("INBOX.MESSAGES", String::new(), params(json!({ "MESSAGES": list })))
+            }
             _ => return None,
         };
         Some(message(ty, value, p, id))
+    }
+}
+
+/// A request's `_ID`, or -1.
+fn request_id(req: &Value) -> Value {
+    match &req["params"]["_ID"] {
+        Value::Null => json!(-1),
+        v => v.clone(),
     }
 }
 
@@ -326,7 +448,18 @@ impl App {
     fn js8_station(&self) -> Station {
         let dial = self.tx_target("js8").map_or(0.0, |(d, _)| d);
         let p = &self.prefs.tx;
-        Station { call: p.call.trim().to_uppercase(), grid: p.grid.trim().to_uppercase(), dial, offset: p.offset_hz, speed: p.js8_speed }
+        let st = &self.prefs.js8.station;
+        Station {
+            call: p.call.trim().to_uppercase(),
+            grid: p.grid.trim().to_uppercase(),
+            dial,
+            offset: p.offset_hz,
+            speed: p.js8_speed,
+            info: st.info.clone(),
+            status: st.status.clone(),
+            selected: self.tx.to.as_ref().map_or(String::new(), |t| t.call.clone()),
+            text: self.tx.text.clone(),
+        }
     }
 
     /// Starts or stops the API to match the switch; called with the other network servers.
@@ -354,13 +487,42 @@ impl App {
         }
         let st = self.js8_station();
         let now = super::decoders::unix_now();
-        let send = self.js8api.as_mut().map(|a| a.poll(&st, now)).unwrap_or_default();
-        for text in send.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
-            // The same checks as the Send button; only the user's click on Send transmits.
-            if self.tx_ready().is_some() && !self.tx.busy() {
-                self.tx.to = None;
-                self.tx.text = text;
-                self.toast("A program put a JS8 message in the transmit box: press Send to transmit it", false);
+        self.js8_load();
+        let Some(api) = self.js8api.as_mut() else { return };
+        let actions = api.poll(&st, &self.js8.inbox, now);
+        for (action, ticket) in actions {
+            match action {
+                Action::Text(text) => {
+                    let text = text.trim().to_string();
+                    // The same checks as the Send button; only the user's click on Send transmits.
+                    if !text.is_empty() && self.tx_ready().is_some() && !self.tx.busy() {
+                        self.tx.to = None;
+                        self.tx.text = text;
+                        self.toast("A program put a JS8 message in the transmit box: press Send to transmit it", false);
+                    }
+                }
+                Action::Grid(g) => self.prefs.tx.grid = g.trim().to_uppercase(),
+                Action::Info(t) => self.prefs.js8.station.info = t,
+                Action::Status(t) => self.prefs.js8.station.status = t,
+                Action::Speed(s) => {
+                    self.prefs.tx.js8_speed = s;
+                    self.resend_js8();
+                }
+                Action::Freq { dial, offset } => {
+                    if let Some(o) = offset {
+                        self.prefs.tx.offset_hz = o.clamp(MIN_TX_OFFSET_HZ, 2_800.0);
+                    }
+                    // Only the receiver moves; the rig follows when the user sends.
+                    if let Some(d) = dial.filter(|d| *d > 0.0) {
+                        self.js8_tune(d);
+                    }
+                }
+                Action::Store { call, text } => {
+                    let id = self.js8_hold(&call, &text);
+                    if let (Some(api), Some(id)) = (self.js8api.as_mut(), id) {
+                        api.stored(&ticket, id);
+                    }
+                }
             }
         }
     }
@@ -368,7 +530,7 @@ impl App {
     /// A `js8` event: false when it lies outside the decode band limit (dropped).
     pub(crate) fn js8_filter(&mut self, p: &Value) -> bool {
         let j = &self.prefs.js8;
-        if !in_band(p, j.band_lo_hz, j.band_hi_hz) {
+        if !in_band(p, j.band_lo_hz, j.band_hi_hz) || self.js8_blocked(p) {
             return false;
         }
         let shown = rx_shown(p, j.rx_filter, self.prefs.tx.offset_hz);
@@ -432,7 +594,8 @@ mod tests {
         let udp = UdpSocket::bind(lo).unwrap();
         udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut api = Api::start(lo, udp.local_addr().unwrap(), || {}).unwrap();
-        let st = Station { call: "OZ7TST".into(), grid: "JO65".into(), dial: 7_078_000.0, offset: 1500.0, speed: js8::Submode::Normal };
+        let st = Station { call: "OZ7TST".into(), grid: "JO65".into(), dial: 7_078_000.0, offset: 1500.0, speed: js8::Submode::Normal, info: "QRP".into(), status: "IDLE".into(), selected: "DL2XYZ".into(), text: "HI".into() };
+        let mut inbox = js8::directed::Inbox::default();
         let c = TcpStream::connect(api.addr).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut lines = BufReader::new(c.try_clone().unwrap()).lines();
@@ -446,7 +609,7 @@ mod tests {
         while api.clients.lock().unwrap().is_empty() {
             std::thread::sleep(Duration::from_millis(10));
         }
-        api.poll(&st, 1_700_000_000.0);
+        api.poll(&st, &inbox, 1_700_000_000.0);
         assert_eq!(next("STATION.CALLSIGN")["value"], "OZ7TST");
 
         // A synthetic directed message, through the reassembler and the channel's event.
@@ -471,23 +634,57 @@ mod tests {
 
         let mut w = c;
         // The client's thread reads a request; poll until its answer is on the socket.
-        let mut ask = |api: &mut Api, req: &str| {
+        let mut ask = |api: &mut Api, inbox: &js8::directed::Inbox, req: &str| {
             w.write_all(format!("{req}\n").as_bytes()).unwrap();
             w.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+            let mut actions = Vec::new();
             for _ in 0..500 {
-                api.poll(&st, 1_700_000_001.0);
-                if w.peek(&mut [0u8]).is_ok() {
+                actions.extend(api.poll(&st, inbox, 1_700_000_001.0));
+                if !actions.is_empty() || w.peek(&mut [0u8]).is_ok() {
                     break;
                 }
             }
             w.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            actions
         };
-        ask(&mut api, r#"{"type":"RX.GET_BAND_ACTIVITY","value":"","params":{"_ID":42}}"#);
+        ask(&mut api, &inbox, r#"{"type":"RX.GET_BAND_ACTIVITY","value":"","params":{"_ID":42}}"#);
         let b = next("RX.BAND_ACTIVITY");
         assert_eq!(b["params"]["_ID"], 42);
         assert_eq!(b["params"]["1520"]["SNR"].as_i64(), Some(-7));
         assert!(b["params"]["1520"]["TEXT"].as_str().unwrap().contains("SNR?"));
-        ask(&mut api, r#"{"type":"STATION.GET_CALLSIGN","value":"","params":{}}"#);
+        ask(&mut api, &inbox, r#"{"type":"STATION.GET_CALLSIGN","value":"","params":{}}"#);
         assert_eq!(next("STATION.CALLSIGN")["value"], "OZ7TST");
+        for (req, ty, value) in [("STATION.GET_INFO", "STATION.INFO", "QRP"), ("STATION.GET_STATUS", "STATION.STATUS", "IDLE"), ("RX.GET_CALL_SELECTED", "RX.CALL_SELECTED", "DL2XYZ"), ("TX.GET_TEXT", "TX.TEXT", "HI")] {
+            ask(&mut api, &inbox, &format!(r#"{{"type":"{req}","value":"","params":{{"_ID":7}}}}"#));
+            let v = next(ty);
+            assert_eq!((v["value"].as_str(), v["params"]["_ID"].as_i64()), (Some(value), Some(7)), "{req}");
+        }
+        // Setters come back as actions; nothing is answered for them.
+        for (req, want) in [
+            (r#"{"type":"STATION.SET_GRID","value":"jo65ab","params":{}}"#, Action::Grid("jo65ab".into())),
+            (r#"{"type":"STATION.SET_INFO","value":"40M DIPOLE","params":{}}"#, Action::Info("40M DIPOLE".into())),
+            (r#"{"type":"STATION.SET_STATUS","value":"QRV","params":{}}"#, Action::Status("QRV".into())),
+            (r#"{"type":"MODE.SET_SPEED","value":"","params":{"SPEED":2}}"#, Action::Speed(js8::Submode::Turbo)),
+            (r#"{"type":"RIG.SET_FREQ","value":"","params":{"DIAL":14078000,"OFFSET":1200}}"#, Action::Freq { dial: Some(14_078_000.0), offset: Some(1200.0) }),
+            (r#"{"type":"TX.SET_TEXT","value":"DL2XYZ HW CPY?","params":{}}"#, Action::Text("DL2XYZ HW CPY?".into())),
+        ] {
+            assert_eq!(ask(&mut api, &inbox, req).into_iter().map(|a| a.0).collect::<Vec<_>>(), [want], "{req}");
+        }
+        // A speed JS8Call does not have is ignored.
+        assert!(ask(&mut api, &inbox, r#"{"type":"MODE.SET_SPEED","value":"","params":{"SPEED":8}}"#).is_empty());
+        // The inbox: a message held for DL2XYZ, stored by a program and answered with its ID.
+        let got = ask(&mut api, &inbox, r#"{"type":"INBOX.STORE_MESSAGE","value":"","params":{"CALLSIGN":"DL2XYZ","TEXT":"SEE YOU","_ID":9}}"#);
+        let [(Action::Store { call, text }, ticket)] = &got[..] else { panic!("{got:?}") };
+        inbox.held.push(js8::directed::Held { id: 3, to: call.clone(), from: "OZ7TST".into(), text: text.clone(), ..Default::default() });
+        api.stored(ticket, 3);
+        let m = next("INBOX.MESSAGE");
+        assert_eq!((m["params"]["ID"].as_u64(), m["params"]["_ID"].as_i64()), (Some(3), Some(9)));
+        ask(&mut api, &inbox, r#"{"type":"INBOX.GET_MESSAGES","value":"","params":{"CALLSIGN":"DL2XYZ/P","_ID":10}}"#);
+        let list = next("INBOX.MESSAGES");
+        let msgs = list["params"]["MESSAGES"].as_array().unwrap();
+        assert_eq!(msgs.len(), 1, "{list}");
+        assert_eq!((msgs[0]["type"].as_str(), msgs[0]["params"]["_ID"].as_u64(), msgs[0]["params"]["TEXT"].as_str()), (Some("STORE"), Some(3), Some("SEE YOU")));
+        ask(&mut api, &inbox, r#"{"type":"INBOX.GET_MESSAGES","value":"","params":{"CALLSIGN":"K1ABC"}}"#);
+        assert!(next("INBOX.MESSAGES")["params"]["MESSAGES"].as_array().unwrap().is_empty());
     }
 }

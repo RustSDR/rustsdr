@@ -352,28 +352,47 @@ impl App {
             .chars()
             .take(4)
             .collect();
+        // JS8: the user's CQ, HB and reply texts and saved messages, macros filled in.
+        let st = self.prefs.js8.station.clone();
+        let ctx = self.js8_context();
+        let expand = |t: &str| sdr_ch_js8::js8::directed::expand(t, &me, &self.prefs.tx.grid, &st, &ctx).0;
+        let mut fill: Option<String> = None;
         ui.horizontal(|ui| {
             if let Mode::Js8(_) = mode {
-                for (label, text, tip) in [
-                    (
-                        "CQ",
-                        format!("CQ CQ CQ {grid}"),
-                        "Call anyone (CQ with your locator)",
-                    ),
-                    (
-                        "HB",
-                        format!("@HB HEARTBEAT {grid}"),
-                        "Heartbeat: tells listeners you are on the air",
-                    ),
+                let them = self.tx.to.as_ref().map(|t| t.call.clone());
+                let hb = expand(&st.hb);
+                for (label, text, tip, needs_to) in [
+                    ("CQ", expand(&st.cq), "Call anyone: your CQ text", false),
+                    ("HB", hb, "Heartbeat: tells listeners you are on the air", false),
+                    ("Reply", them.as_ref().map_or(String::new(), |t| format!("{t} {}", expand(&st.reply))), "Your reply text to the picked station", true),
+                    ("HW CPY?", them.as_ref().map_or(String::new(), |t| format!("{t} HW CPY?")), "Ask the picked station how they copy you", true),
                 ] {
+                    let ok = can && (!needs_to || them.is_some());
                     if ui
-                        .add_enabled(can, egui::Button::new(label))
-                        .on_hover_text(tip)
-                        .on_disabled_hover_text(&why)
+                        .add_enabled(ok, egui::Button::new(label))
+                        .on_hover_text(format!("{tip}: {text}"))
+                        .on_disabled_hover_text(if can { "Click a station in the list below first" } else { &why })
                         .clicked()
                     {
                         send = Some((text, None));
                     }
+                }
+                if !self.prefs.js8.saved.is_empty() {
+                    ui.separator();
+                }
+                let mut drop = None;
+                for (i, t) in self.prefs.js8.saved.iter().enumerate() {
+                    let short: String = t.chars().take(16).collect();
+                    let b = ui.small_button(short).on_hover_text(format!("Put in the box: {}\nRight-click to forget it", expand(t)));
+                    if b.clicked() {
+                        fill = Some(expand(t));
+                    }
+                    if b.secondary_clicked() {
+                        drop = Some(i);
+                    }
+                }
+                if let Some(i) = drop {
+                    self.prefs.js8.saved.remove(i);
                 }
             } else {
                 let to = self.tx.to.clone();
@@ -443,6 +462,16 @@ impl App {
             if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 edit.request_focus();
             }
+            if edit.changed() {
+                self.js8.last_typed = super::decoders::unix_now();
+            }
+            if let Mode::Js8(_) = mode
+                && !self.tx.text.trim().is_empty()
+                && !self.prefs.js8.saved.contains(&self.tx.text.trim().to_string())
+                && ui.small_button("Save").on_hover_text("Keep this text as a button (macros like <MYGRID4> and <CALL> are filled in when used)").clicked()
+            {
+                self.prefs.js8.saved.push(self.tx.text.trim().to_string());
+            }
             if ui
                 .add_enabled(
                     can && !self.tx.text.trim().is_empty(),
@@ -461,6 +490,16 @@ impl App {
                 send = Some((self.tx.text.trim().to_string(), parity));
             }
         });
+        if let Some(t) = fill {
+            self.tx.text = t;
+        }
+        if let Mode::Js8(_) = mode {
+            let bad = sdr_ch_js8::js8::message::unsendable(&self.tx.text);
+            if !bad.is_empty() {
+                let list: String = bad.iter().map(|c| format!("“{c}” ")).collect();
+                ui.label(RichText::new(format!("JS8 cannot send {list}: these characters are dropped")).small().color(theme::WARN));
+            }
+        }
         if let Err(e) = &gate {
             ui.horizontal(|ui| {
                 ui.label(
@@ -574,5 +613,6 @@ impl App {
         theme::section(ui, "Packet BBS gateway");
         ui.label(RichText::new("Packet callers reach a telnet BBS through your rig (the Packet BBS tab under Tools). It transmits by itself only while this is ticked: off by default and again at every start.").small().color(theme::TEXT_DIM));
         self.packet_arm_switch(ui);
+        self.js8_station_settings(ui);
     }
 }

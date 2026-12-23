@@ -862,6 +862,12 @@ impl App {
             json!({ "demod": preset })
         } else if id == "ft8" {
             json!({ "mode": if preset.is_empty() { "FT8" } else { preset } })
+        } else if id == "js8" {
+            #[cfg(not(target_arch = "wasm32"))]
+            let s = self.js8_channel_settings();
+            #[cfg(target_arch = "wasm32")]
+            let s = json!({});
+            s
         } else if id == "digital" {
             self.speech_settings()
         } else if preset.is_empty() {
@@ -1056,6 +1062,11 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if kind == "js8_status" {
             self.js8.receiving = p["receiving"].as_array().into_iter().flatten().filter_map(|r| r["to"].as_str().map(str::to_string)).collect();
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if kind == "js8_clock" {
+            self.js8.clock = p;
             return;
         }
         // Outside the decode band limit: dropped.
@@ -2295,6 +2306,9 @@ impl App {
         if id == "js8" {
             self.js8_inbox_ui(ui);
             self.js8_filters_ui(ui);
+            self.js8_tools_ui(ui);
+            self.js8_activity_ui(ui);
+            self.js8_log_ui(ui);
             ui.separator();
         }
         let now = self.now;

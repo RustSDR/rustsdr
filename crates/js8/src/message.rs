@@ -625,6 +625,17 @@ fn structured(bits: &[u8], i3: u8) -> Option<Message> {
 
 // ---------------------------------------------------------------- build
 
+/// The characters of `text` that cannot be sent (after upper-casing), each once, in order.
+pub fn unsendable(text: &str) -> Vec<char> {
+    let mut out: Vec<char> = Vec::new();
+    for c in text.to_uppercase().chars().filter(|c| !crate::jsc::sendable(*c) && *c != '\n') {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// CRC-16/KERMIT over the Latin-1 bytes of `text`, as 3 B41 characters (spec 3.8).
 pub fn checksum(text: &str) -> String {
     let mut crc: u16 = 0;
@@ -1279,6 +1290,9 @@ mod tests {
     fn checksum_matches_spec() {
         assert_eq!(checksum("HELLO THERE"), "J8F");
         assert_eq!(checksum("K2DEF HI THERE"), "92A");
+        // Lower case is sent upper-cased; Latin-1 letters go, other characters do not.
+        assert!(unsendable("hej Søren, 73!").is_empty());
+        assert_eq!(unsendable("50 € or 5™ €"), ['€', '™']);
     }
 
     #[test]

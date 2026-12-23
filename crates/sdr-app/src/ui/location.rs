@@ -43,7 +43,7 @@ fn angle(s: &str, neg: char) -> Option<f64> {
 }
 
 /// The centre of a Maidenhead square (2, 4, 6 or 8 characters).
-fn maidenhead_parse(s: &str) -> Option<(f64, f64)> {
+pub(crate) fn maidenhead_parse(s: &str) -> Option<(f64, f64)> {
     let c: Vec<char> = s.to_ascii_uppercase().chars().collect();
     if !matches!(c.len(), 2 | 4 | 6 | 8) {
         return None;

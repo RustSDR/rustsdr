@@ -219,6 +219,7 @@ impl App {
         if self.js8api.is_some() {
             ui.label(RichText::new(format!("Listening on 127.0.0.1:{} (this computer only)", super::js8call::PORT)).small().color(theme::GOOD));
         }
+        self.js8_log_settings(ui);
 
         theme::section(ui, "Share this radio (rtl_tcp)");
         ui.label(RichText::new("To let another computer use this radio, close it here and run  rustsdr rtl-tcp --device rtlsdr --listen 0.0.0.0:1234  (no button for that yet). To use a radio shared by another computer, type its address on the start page under “Or a radio on the network”.").small().color(theme::TEXT_DIM));

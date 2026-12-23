@@ -11,21 +11,18 @@
 
 - **Implemented in:** `crates/js8/src/directed.rs` (`Record`, `Inbox`, relay, reply preview; pure, no clock or I/O). Header-frame lookup and the `record` field of the `js8` event: `plugins/channels/js8/src/lib.rs`. Inbox UI under the JS8 compose box, saved as `js8_inbox.json` in the config folder (desktop only): `crates/sdr-app/src/ui/js8inbox.rs`.
 - **Done:** sections 1.3 (both gaps), 1.4, 2, 2.1 with the inbox-only variant, 3, 3.1, 3.2, 4 (forward, final hop, path, display), 5.3, 6.2, 7.1 entry kinds, the 30-minute duplicate rule, read flags, 7.2 (reply text, its frames, own offset or random free 500–1000 Hz, earliest period, Copy), 8.
+- **Done (settings):** 7.1 settings as `directed::Station` (Settings › Transmit › JS8 station): joined groups, info, status, HB/CQ/reply texts, version string, allow and block lists, avoid @ALLCALL, HB acknowledgements with their own block list, the per-station rate limit (default 15 min), pause during a QSO, relaying, an idle watchdog. 6.4 macros (`directed::expand`). 6.1 gates 2, 4, 5, 6, 10 and 11 and the heartbeat checks of 6.3 use `directed::Context` from the app (picked callsign, time since typing, text in the box, messages still arriving). Messages to a joined group are filed and answered like the user's own (AGN? not for groups).
 - **Partial:**
-  - 7.1 settings: only `MYCALL` and the grid exist. They come from Settings › Transmit (`TxPrefs`). There are no settings for joined groups, info text, status text, version string, HB acknowledgements, relaying or avoid @ALLCALL; their JS8Call defaults are assumed.
-  - `INFO?` always gives "no info text set". `STATUS?` gives the default status `IDLE 0M VERSION` and is marked approximate.
+  - `<MYVERSION>` is the user-entered version string; a reply that needs it while it is empty is marked approximate.
   - 5.2: personal messages only. There is no group fallback.
-  - 6.1: gates 4, 6, 10 and 11 and the heartbeat checks "no buffer open" and "no call selected" are taken as passed.
-- **Not implemented:** groups (2.1 "group", 5.2 group messages). Automatic replies (on purpose: receive-only, see Ground rules).
-- **Tests:** `crates/js8/src/directed.rs`: `e1_snr_query` … `e9_compound` (the worked examples of section 9), `base_and_to_me`, `relay_paths`, `all_32_commands_parse`. `crates/sdr-app/tests/ui_render.rs`: `js8_inbox_and_reply_preview`. `plugins/channels/js8`: `decodes_a_two_frame_message_from_iq` (the header frame's period is kept).
+- **Not implemented:** automatic replies (on purpose: receive-only, see Ground rules).
+- **Tests:** `crates/js8/src/directed.rs`: `e1_snr_query` … `e9_compound` (the worked examples of section 9), `base_and_to_me`, `relay_paths`, `all_32_commands_parse`, `station_settings_and_gates`. `crates/sdr-app/tests/ui_render.rs`: `js8_inbox_and_reply_preview`. `plugins/channels/js8`: `decodes_a_two_frame_message_from_iq` (the header frame's period is kept).
 - **Deviations from this spec:**
   - 4.3: the example path `R2>R1>K1ORIG` does not follow the spec's own rule 3.1 (see the note in 4.3).
   - 7.2: there is a Send button (see Ground rules).
 - **`shortcut:` limits in the code:**
   - `directed.rs`: an answer to `QUERY MSG` closes the oldest open Waiting entry from that holder, because the answer does not carry the ID.
-  - `directed.rs`: there is no group fallback in 5.2, because groups cannot be joined yet.
-  - `directed.rs`: gates 4, 6, 10 and 11 and the heartbeat buffer and selection checks are assumed passed, because RustSDR cannot see the user's JS8Call.
-  - `directed.rs`: STATUS uses the JS8Call default with idle `0M` and no version.
+  - `directed.rs`: there is no group fallback in 5.2 (group messages held for anyone, 48 h).
   - `js8inbox.rs`: automatic replies are left out on purpose. A reply goes out only on Send.
 
 Terminology:

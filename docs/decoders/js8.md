@@ -28,6 +28,8 @@ Expect a few stations at a time, not the dozens you see on FT8.
 
 At the end of each 15-second period, every message decoded in that period appears in the list: time, signal-to-noise ratio, audio offset, sender, recipient and text. Grid squares (rough locations) are shown when a station sends one. Licensed amateurs who have set up transmitting (Settings › Transmit) get a compose box above the list; click a station to reply to it. A message goes out only when you click **Send** or one of the ready-made message buttons; pressing Enter does not send. Without CAT control (VOX), you first tick *My rig's dial is on …* once per session, and again when the dial changes. AI assistants (MCP) can only put a message in the box; you still click Send.
 
+Above the list: a **UTC clock**; **All speeds** decodes Normal, Fast, JS8 40 and Slow at once; the decoder's clock drift (the mean time offset of what it decodes) with **Correct now**, a manual offset and **Automatic** correction; and **Save periods as WAV** (Recordings/JS8). **Call activity** lists who was heard on this band (SNR, offset, how long ago, grid, distance and bearing from your locator); click a callsign to reply, right-click to copy it or hide it. **Log QSO** writes the contact to `js8call_log.adi` (ADIF) in the settings folder; **Download country list** fetches AD1C's cty.dat (only when you click) to show the country of a callsign. In the compose box, **CQ**, **HB**, **Reply** and **HW CPY?** use your texts from Settings › Transmit › JS8 station (macros like `<MYGRID4>` are filled in), **Save** keeps a text as a button, and a warning names characters JS8 cannot send.
+
 As in JS8Call, the audio offset cannot go below 500 Hz, and transmitting waits while a directed message to you is still arriving. Under the inbox, **Undirected text only near …** hides text not addressed to anyone unless it is within ±10 Hz of your offset, and the **Decode** range drops everything outside the audio offsets you set (0–3200 Hz, the whole passband, by default).
 
 ## JS8Call API
@@ -35,8 +37,11 @@ As in JS8Call, the audio offset cannot go below 500 Hz, and transmitting waits w
 Programs written for JS8Call can read what RustSDR hears: turn on Settings › Network › *Serve the JS8Call API on port 2242* (off by default). It speaks JS8Call's API, one JSON object `{"type", "value", "params"}` per line, over TCP on 127.0.0.1:2242 and by UDP to 127.0.0.1:2242, this computer only.
 
 - Sent on its own: `RX.ACTIVITY`, `RX.DIRECTED`, `RX.SPOT`, `STATION.CALLSIGN`, `RIG.FREQ`, and `PING` every 15 s.
-- Answered (with the request's `_ID`): `STATION.GET_CALLSIGN`, `STATION.GET_GRID`, `RIG.GET_FREQ`, `RX.GET_TEXT`, `RX.GET_CALL_ACTIVITY`, `RX.GET_BAND_ACTIVITY`, `MODE.GET_SPEED`.
-- `TX.SEND_MESSAGE` only puts the text in the transmit box, when transmitting is set up; nothing goes out until you click Send. Other requests (setting the frequency, grid, speed or station info, inbox commands) are ignored.
+- Answered (with the request's `_ID`): `STATION.GET_CALLSIGN`, `STATION.GET_GRID`, `STATION.GET_INFO`, `STATION.GET_STATUS`, `RIG.GET_FREQ`, `RX.GET_TEXT`, `RX.GET_CALL_ACTIVITY`, `RX.GET_BAND_ACTIVITY`, `RX.GET_CALL_SELECTED`, `TX.GET_TEXT`, `MODE.GET_SPEED`, `INBOX.GET_MESSAGES` (optionally for one `CALLSIGN`).
+- Changed on request: `STATION.SET_GRID`, `STATION.SET_INFO`, `STATION.SET_STATUS`, `MODE.SET_SPEED`, `RIG.SET_FREQ` (moves only the receiver and your audio offset), `INBOX.STORE_MESSAGE` (held for that station, answered with `INBOX.MESSAGE` and its `ID`).
+- `TX.SEND_MESSAGE` and `TX.SET_TEXT` only put the text in the transmit box, when transmitting is set up; nothing goes out until you click Send.
+
+Settings › Network also sends to other logging programs, each off by default: **WSJT-X UDP messages** (every decode, a heartbeat every 15 s and each logged QSO, to 127.0.0.1:2237) and the **N1MM Logger+** ADIF broadcast of each logged QSO (127.0.0.1:2333).
 
 ## Inbox
 
@@ -46,6 +51,8 @@ With your callsign set (Settings › Transmit), the **📥 Inbox** above the lis
 - **Waiting:** a station says it holds a message for you, with the command to fetch it (`W9XYZ QUERY MSG 42`).
 - **Overheard deposits** and **relays in transit** to you, and **acks** of your own messages.
 - **Held for others:** messages someone asked your station to store.
+
+Settings › Transmit › **JS8 station** holds what JS8Call would answer with: joined groups (their messages land in the inbox too), INFO and STATUS texts, your CQ, HB and reply texts, allow and block lists, ignoring @ALLCALL, heartbeat acknowledgements (how often per station, a block list, not during a QSO), relaying, an idle watchdog, and an RX block list that hides stations altogether. A toast tells you when something new for you arrives; each inbox entry can be deleted.
 
 Under it, **What JS8Call would answer** shows, for each request to you (`SNR?`, `GRID?`, `HEARING?`, `MSG`, `QUERY MSGS`, heartbeats…), the exact reply JS8Call sends by itself with its default settings, or why it would stay silent. Copy the text, or click **Send** if transmitting is set up. RustSDR never answers by itself. The inbox stays on this computer (`js8_inbox.json` in the settings folder).
 

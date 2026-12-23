@@ -4,7 +4,7 @@
 //! grid). Emits one `js8` event per message:
 //! `{text, from, to, cmd, num, grid, snr, freq_hz, dt, submode, utc, last, record}` (see [`event`]),
 //! a `js8_status` event `{receiving: [{from, to, freq_hz}]}` whenever the set of directed
-//! messages still arriving changes, and a `js8_clock` event `{offset_s, drift_s, n}` after each
+//! messages still arriving changes (before the `js8` events of the same period), and a `js8_clock` event `{offset_s, drift_s, n}` after each
 //! decoded period that had signals (spec 5.6: the clock offset in use and the mean DT that says
 //! how far the clock is off).
 
@@ -259,22 +259,25 @@ impl Js8 {
         decoded.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
         self.recent.retain(|(t, _)| utc - t < 120.0);
         let Some(k) = self.lanes.iter().position(|l| l.mode == mode) else { return };
+        let mut messages = Vec::new();
         // Stale half-received messages: closed now, without a frame of their own.
         for m in self.lanes[k].reasm.expire(utc) {
-            out.events.push(event(&m, self.header(&m, mode), utc));
+            messages.push(event(&m, self.header(&m, mode), utc));
         }
         for d in &decoded {
             self.recent.push((utc, d.clone()));
             for m in self.lanes[k].reasm.push(&d.frame, d.freq_hz, utc) {
-                out.events.push(event(&m, self.header(&m, mode).or(Some(d)), utc));
+                messages.push(event(&m, self.header(&m, mode).or(Some(d)), utc));
             }
         }
+        // The status first: a message that just completed is no longer "still arriving".
         let receiving: Vec<_> = self.lanes.iter().flat_map(|l| l.reasm.receiving()).collect();
         if receiving != self.receiving {
             let list: Vec<Value> = receiving.iter().map(|(from, to, f)| serde_json::json!({ "from": from, "to": to, "freq_hz": f })).collect();
             out.events.push(PluginEvent { source: 0, kind: "js8_status".into(), payload: serde_json::json!({ "receiving": list }) });
             self.receiving = receiving;
         }
+        out.events.extend(messages);
         if !decoded.is_empty() {
             self.clock_drift(&decoded, offset, out);
         }

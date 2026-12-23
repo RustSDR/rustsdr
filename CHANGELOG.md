@@ -24,6 +24,9 @@ What changed for users, newest first. The git history has the detail.
 - AIS reads all 27 message types; Mode S gives selected altitude, heading, speeds and weather.
 - FLEX pagers at all speeds; DMR vendor layouts, call bit error rates and data.
 - RDS and DVB-T show accented letters correctly; RDS shows alternative frequencies.
+- JS8 decodes all four speeds at once and reaches about 1.5 dB deeper; it measures and corrects
+  clock drift, keeps a call activity table, logs QSOs to ADIF, and talks to WSJT-X and N1MM
+  listeners; the JS8Call API answers the station, selection, text and inbox requests too.
 
 ### App
 - A left rail with the six areas (Listen, Decode, Identify, Survey, Map, Tools); resizable rail

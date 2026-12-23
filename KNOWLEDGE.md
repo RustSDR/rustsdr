@@ -95,6 +95,9 @@ Which source was read, by whom and for what is logged row by row in [§ Provenan
 - Meshtastic protobufs: https://github.com/meshtastic/protobufs
 - MeshCore: https://github.com/meshcore-dev/MeshCore
 - JS8Call: https://js8call.com · https://github.com/js8call/js8call · https://bitbucket.org/widefido/js8call
+- cty.dat country file by AD1C (downloaded on request, never bundled): https://www.country-files.com/cty/cty.dat · format https://www.country-files.com/cty-dat-format/
+- ADIF (JS8 is mode MFSK, submode JS8): https://adif.org/
+- WSJT-X UDP messages (NetworkMessage.hpp in WSJT-X): https://sourceforge.net/p/wsjt/wsjtx/ci/master/tree/Network/NetworkMessage.hpp
 - ft8_lib: https://github.com/kgoba/ft8_lib
 - Pi-Star / RasPINE (node refs): https://github.com/MW0MWZ/Pi-Star_OS · https://github.com/MW0MWZ/RasPINE · https://www.pistar.uk
 
@@ -450,6 +453,7 @@ The earlier rows were written under a clean-room rule: one person or agent read 
 | Source (URL / document / experiment) | What it fed | Licence / notes |
 |---|---|---|
 | Project READMEs, user manuals, general knowledge; no source code | Feature inventory (now TODO.md and KNOWLEDGE.md § Design decisions and history) | Feature lists only |
+| General knowledge, no source read: ordered-statistics decoding (Fossorier and Lin's textbook method), coherent FSK detection, the WSJT-X UDP message layout (types 0, 2, 5, 12; QDataStream, schema 2), N1MM Logger+'s ADIF broadcast (UDP 2333), ADIF field names, the cty.dat layout, the JS8Call API message names (`STATION.SET_*`, `RX.GET_CALL_SELECTED`, `TX.GET_TEXT`, `INBOX.GET_MESSAGES`, `INBOX.STORE_MESSAGE`) | JS8 decoder gains (`crates/js8/src/decode.rs`, `ldpc.rs`), JS8 logbook (`crates/sdr-app/src/ui/js8log.rs`), the JS8Call API (`js8call.rs`) | Written anew; not yet checked against WSJT-X listeners, N1MM or real JS8Call clients |
 | Standard DSP textbook material (e.g. Lyons, *Understanding DSP*; harris 1978 window paper) | DSP: windowed-sinc FIR, Blackman/Blackman-Harris windows, FM quadrature discriminator, AGC, de-emphasis | No SDR app code consulted |
 | Tool man pages/READMEs and user documentation, observed file names | IQ file formats and naming (cu8 = rtl_sdr, cs8 = hackrf_transfer, cf32 = gqrx `.raw`; SDR++ `_<freq>Hz` and gqrx `gqrx_<date>_<time>_<freq>_<rate>_fc.raw` names) | No source code consulted |
 | osmocom rtl-sdr `src/librtlsdr.c` @ 797f8143266d (https://github.com/osmocom/rtl-sdr) | RTL-SDR driver spec (docs/specs/rtlsdr.md): USB ids, control transfers, demod init, FIR, sample rate, ppm, direct sampling, GPIO/bias tee, streaming | GPL; read by spec author only |

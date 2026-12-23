@@ -360,6 +360,8 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) js8api: Option<crate::ui::js8call::Api>,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) js8log: crate::ui::js8log::Js8Log,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nmea: crate::ui::nmea::NmeaOut,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) mqtt: crate::ui::mqtt::Mqtt,
@@ -564,6 +566,8 @@ impl App {
             js8: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             js8api: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            js8log: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             nmea: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1275,6 +1279,7 @@ impl App {
                     p.kind.as_str(),
                     "js8"
                         | "js8_status"
+                        | "js8_clock"
                         | "ism"
                         | "ism_raw"
                         | "aprs"
@@ -3512,6 +3517,9 @@ pub(crate) struct Prefs {
     /// JS8Call's filters and API.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) js8: crate::ui::js8call::Js8Prefs,
+    /// The JS8 logbook's outputs to other programs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) js8log: crate::ui::js8log::LogPrefs,
     /// The Monitor's overnight watch list.
     pub(crate) watch: crate::ui::watch::WatchPrefs,
     /// The Monitor's band, range and signals that count, as last used.

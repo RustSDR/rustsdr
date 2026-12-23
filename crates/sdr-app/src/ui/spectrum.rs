@@ -367,6 +367,8 @@ impl App {
         if !self.prefs.hide_repeaters {
             self.repeater_markers(&painter, wf, &x_of);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.js8_markers(&painter, wf, &x_of);
 
         // VFO passbands.
         let band = |mode: Mode, off: f64, bw: f64| match mode {

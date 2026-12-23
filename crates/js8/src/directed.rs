@@ -282,6 +282,128 @@ pub fn age(d: f64) -> String {
     }
 }
 
+// ---------------------------------------------------------------- the user's settings (6.1, 6.4, 7.1)
+
+/// The user's JS8Call station settings that change what would be answered (defaults: JS8Call's).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Station {
+    /// Joined groups (`@ARES`): messages to them are for the user too.
+    pub groups: Vec<String>,
+    /// The texts sent for INFO? and STATUS?, and the user's HB, CQ and reply texts (6.4 macros).
+    pub info: String,
+    pub status: String,
+    pub hb: String,
+    pub cq: String,
+    pub reply: String,
+    /// What `<MYVERSION>` says (RustSDR cannot know the user's JS8Call version).
+    pub version: String,
+    /// Gate 4: with an allow list only those stations are answered; the block list never.
+    pub allow: Vec<String>,
+    pub block: Vec<String>,
+    /// Gate 2: messages to @ALLCALL are ignored (CQ and heartbeats still count).
+    pub avoid_allcall: bool,
+    /// Heartbeat acknowledgements, stations never acknowledged, and at most once per this many
+    /// minutes per station (gate 5).
+    pub hb_ack: bool,
+    pub hb_block: Vec<String>,
+    pub ack_minutes: u32,
+    /// No heartbeat acknowledgements while a callsign is selected (in a QSO).
+    pub hb_pause_in_qso: bool,
+    /// Forward relays and store messages for others.
+    pub relay: bool,
+    /// Gate 6: nothing is answered after this many minutes without typing (0 = off).
+    pub idle_minutes: u32,
+}
+
+impl Default for Station {
+    fn default() -> Self {
+        Self {
+            groups: Vec::new(),
+            info: String::new(),
+            status: "IDLE <MYIDLE> VERSION <MYVERSION>".into(),
+            hb: "HB <MYGRID4>".into(),
+            cq: "CQ CQ CQ <MYGRID4>".into(),
+            reply: "HW CPY?".into(),
+            version: String::new(),
+            allow: Vec::new(),
+            block: Vec::new(),
+            avoid_allcall: false,
+            hb_ack: true,
+            hb_block: Vec::new(),
+            ack_minutes: 15,
+            hb_pause_in_qso: true,
+            relay: true,
+            idle_minutes: 0,
+        }
+    }
+}
+
+impl Station {
+    /// `to` is a group the user joined.
+    pub fn joined(&self, to: &str) -> bool {
+        to.starts_with('@') && self.groups.iter().any(|g| g.trim().eq_ignore_ascii_case(to))
+    }
+}
+
+/// `c` or `BASE(c)` on a callsign list (case and spaces ignored).
+pub fn listed(list: &[String], c: &str) -> bool {
+    let base = base_call(c);
+    list.iter().map(|l| l.trim().to_uppercase()).any(|l| !l.is_empty() && (l == c.trim().to_uppercase() || l == base))
+}
+
+/// What the app knows about the moment a request came (gates 6, 10, 11 and the heartbeat checks).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Context {
+    /// The callsign selected for a reply (a QSO is going on).
+    pub selected: Option<String>,
+    /// Seconds since the user last typed.
+    pub idle_s: f64,
+    /// Text in the transmit box.
+    pub typing: bool,
+    /// A directed message to the user is still arriving; any message is still arriving.
+    pub receiving_for_me: bool,
+    pub receiving_any: bool,
+}
+
+/// 6.4: the macros of an INFO/STATUS/HB/CQ/reply text replaced and upper-cased; true when a value
+/// RustSDR cannot know (`<MYVERSION>` with no version set) went in.
+pub fn expand(text: &str, call: &str, grid: &str, st: &Station, ctx: &Context) -> (String, bool) {
+    let mut approximate = false;
+    let mut out = text.to_string();
+    let idle = match age(ctx.idle_s).as_str() {
+        "NOW" => "0M".to_string(),
+        a => a.to_string(),
+    };
+    let grid = grid.trim().to_uppercase();
+    for (token, value) in [
+        ("<MYINFO>", st.info.clone()),
+        ("<MYSTATUS>", st.status.clone()),
+        ("<MYHB>", st.hb.clone()),
+        ("<MYCQ>", st.cq.clone()),
+        ("<MYREPLY>", st.reply.clone()),
+        ("<MYCALL>", call.to_string()),
+        ("<MYGRID4>", grid.chars().take(4).collect()),
+        ("<MYGRID12>", grid.chars().take(12).collect()),
+        ("<MYIDLE>", idle),
+        ("<CALL>", ctx.selected.clone().unwrap_or_default()),
+    ] {
+        out = out.replace(token, &value);
+    }
+    if out.contains("<MYVERSION>") {
+        approximate |= st.version.trim().is_empty();
+        out = out.replace("<MYVERSION>", st.version.trim());
+    }
+    // The texts go in first, so their own macros are replaced once; anything left over goes.
+    while let (Some(a), Some(b)) = (out.find('<'), out.find('>')) {
+        if b < a {
+            break;
+        }
+        out.replace_range(a..=b, "");
+    }
+    (out.split_whitespace().collect::<Vec<_>>().join(" ").to_uppercase(), approximate)
+}
+
 // ---------------------------------------------------------------- inbox (7.1)
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,9 +531,15 @@ pub struct Inbox {
 }
 
 impl Inbox {
-    /// Takes one record heard while the user is `my_call` (grid `my_grid`): files inbox entries and
-    /// adds a reply preview. True when what is kept on disk changed.
+    /// Takes one record heard while the user is `my_call` (grid `my_grid`), with JS8Call's default
+    /// settings. True when what is kept on disk changed.
     pub fn take(&mut self, r: &Record, my_call: &str, my_grid: &str) -> bool {
+        self.take_with(r, my_call, my_grid, &Station::default(), &Context::default())
+    }
+
+    /// Takes one record: files inbox entries and adds a reply preview under the user's settings
+    /// `st` and the moment `ctx`. True when what is kept on disk changed.
+    pub fn take_with(&mut self, r: &Record, my_call: &str, my_grid: &str, st: &Station, ctx: &Context) -> bool {
         let me = my_call.trim().to_uppercase();
         if me.is_empty() || r.from.is_empty() {
             return false;
@@ -426,9 +554,9 @@ impl Inbox {
         }
         let before = (self.entries.len(), self.held.len(), self.entries.iter().map(|e| e.count).sum::<u32>());
         if !missing {
-            self.file(r, &me);
+            self.file(r, &me, st);
         }
-        if let Some(p) = self.preview(r, &me, &my_grid.trim().to_uppercase()) {
+        if let Some(p) = self.preview(r, &me, &my_grid.trim().to_uppercase(), st, ctx) {
             self.previews.insert(0, p);
             self.previews.truncate(50);
         }
@@ -462,11 +590,12 @@ impl Inbox {
     }
 
     /// Inbox entries for one record (7.1).
-    fn file(&mut self, r: &Record, me: &str) {
+    fn file(&mut self, r: &Record, me: &str, st: &Station) {
         let to_me = is_to_me(&r.to, me);
+        let group = st.joined(&r.to);
         // RustSDR extension (2.1): sent to another form of the user's callsign.
         let variant = !to_me && !r.to.starts_with('@') && base_call(&r.to) == base_call(me);
-        let mine = to_me || variant;
+        let mine = to_me || variant || group;
         let sent_to = if variant { format!("sent to {}", r.to) } else { String::new() };
         let reply_to = if r.path.is_empty() { &r.from } else { &r.path };
         match r.cmd.as_str() {
@@ -494,7 +623,7 @@ impl Inbox {
             " MSG TO:" => {
                 let (c2, rest) = r.text.split_once(' ').unwrap_or((&r.text, ""));
                 let rest = rest.trim();
-                if to_me {
+                if to_me && st.relay {
                     let dup = self.held.iter().any(|h| {
                         h.to == c2 && h.from == r.from && h.text == rest && (r.utc - h.utc).abs() < 1800.0
                     });
@@ -517,7 +646,7 @@ impl Inbox {
             }
             ">" if to_me => match relay(r) {
                 Hop::Forward(_) => {}
-                Hop::Final { cmd: Some(c), .. } => self.file(&c, me),
+                Hop::Final { cmd: Some(c), .. } => self.file(&c, me, st),
                 Hop::Final { path, cmd: None } => {
                     let r = Record { path, ..r.clone() };
                     if r.text.starts_with("ACK") {
@@ -554,7 +683,7 @@ impl Inbox {
     }
 
     /// The next stored message for `x` (5.2), personal messages only.
-    // shortcut: groups are not joinable in RustSDR yet, so the group fallback (48 h, per-callsign delivery) is left out; add it with a groups setting.
+    // shortcut: no group fallback (group messages held for anyone, 48 h, per-callsign delivery); add it if group storage is asked for.
     fn next_id(&self, x: &str) -> Option<u64> {
         let find = |x: &str| {
             self.held
@@ -567,11 +696,11 @@ impl Inbox {
     }
 
     /// The reply preview for one record (7.2); `None` when the record is not for the user.
-    // shortcut: gates 4 (allow/block lists), 6 (idle), 10 (you are typing), 11 (message in progress) and the heartbeat "no buffer open / no call selected" checks are taken as passed: RustSDR cannot see the user's JS8Call. Model them if a JS8Call API link is added.
-    fn preview(&mut self, r: &Record, me: &str, grid: &str) -> Option<Preview> {
+    fn preview(&mut self, r: &Record, me: &str, grid: &str, st: &Station, ctx: &Context) -> Option<Preview> {
         let all = is_all_call(&r.to);
+        let group = st.joined(&r.to);
         let missing = r.from == PLACEHOLDER || r.to == PLACEHOLDER;
-        if !all && !is_to_me(&r.to, me) && !missing {
+        if !all && !group && !is_to_me(&r.to, me) && !missing {
             return None;
         }
         let mut p = Preview {
@@ -583,21 +712,50 @@ impl Inbox {
             approximate: false,
             at: r.end_utc + r.submode.period_s() as f64,
         };
+        let hb = p.hb;
         let outcome = if missing {
             // Gate 1: only shown when the destination is still the user (or unknown).
             if !is_to_me(&r.to, me) && r.to != PLACEHOLDER {
                 return None;
             }
             Err("compound callsign missing".to_string())
+        } else if all && st.avoid_allcall && !matches!(r.cmd.as_str(), " CQ" | " HB" | " HEARTBEAT") {
+            Err("@ALLCALL ignored (your setting)".to_string())
+        } else if listed(&st.block, &r.from) {
+            Err("blocked (your block list)".to_string())
+        } else if st.allow.iter().any(|a| !a.trim().is_empty()) && !listed(&st.allow, &r.from) {
+            Err("not on your allow list".to_string())
+        } else if st.idle_minutes > 0 && ctx.idle_s > st.idle_minutes as f64 * 60.0 {
+            Err(format!("idle: you have not typed for {} min (watchdog)", st.idle_minutes))
+        } else if hb && !st.hb_ack {
+            Err("heartbeat acknowledgements are off".to_string())
+        } else if hb && listed(&st.hb_block, &r.from) {
+            Err("on your heartbeat block list".to_string())
+        } else if hb && st.hb_pause_in_qso && ctx.selected.is_some() {
+            Err("heartbeats paused during a QSO (a callsign is selected)".to_string())
+        } else if hb && ctx.receiving_any {
+            Err("a message is still arriving".to_string())
         } else {
-            self.reply(r, all, grid, &mut p)
+            self.reply(r, all, grid, &mut p, me, st, ctx).and_then(|o| {
+                // Gates 10 and 11 hold directed replies, not heartbeat acknowledgements.
+                if hb {
+                    Ok(o)
+                } else if ctx.typing {
+                    Err("you are typing (text in the transmit box)".to_string())
+                } else if ctx.receiving_for_me {
+                    Err("a message to you is still arriving".to_string())
+                } else {
+                    Ok(o)
+                }
+            })
         };
         p.outcome = match outcome {
             Ok(o) => {
                 // Gate 5 (checked once a reply exists, so silent commands keep their own reason).
                 if all {
-                    if self.answered.iter().any(|(c, t)| *c == r.from && r.utc - t < 900.0) {
-                        Outcome::NoReply("answered this station < 15 min ago".into())
+                    let limit = st.ack_minutes as f64 * 60.0;
+                    if self.answered.iter().any(|(c, t)| *c == r.from && r.utc - t < limit) {
+                        Outcome::NoReply(format!("answered this station < {} min ago", st.ack_minutes))
                     } else {
                         self.answered.retain(|(c, _)| *c != r.from);
                         self.answered.push((r.from.clone(), r.utc));
@@ -619,7 +777,8 @@ impl Inbox {
     }
 
     /// Sections 4 and 6.2/6.3: the reply text, or why there is none.
-    fn reply(&self, r: &Record, all: bool, grid: &str, p: &mut Preview) -> Result<Outcome, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn reply(&self, r: &Record, all: bool, grid: &str, p: &mut Preview, me: &str, st: &Station, ctx: &Context) -> Result<Outcome, String> {
         // Gate 7 and 5.3: relayed requests are answered along the path.
         let req = if r.path.is_empty() { r.from.as_str() } else { r.path.as_str() };
         let requester = req.rsplit('>').next().unwrap_or(req);
@@ -634,12 +793,16 @@ impl Inbox {
         let snr = format_snr(r.snr);
         up(match r.cmd.as_str() {
             " SNR?" => not_all(format!("{req} SNR {snr}")),
-            " INFO?" if all => Err(NOT_ALLCALL.into()),
-            " INFO?" => Err("no info text set".into()),
-            " STATUS?" => {
-                // shortcut: JS8Call's default status `IDLE <MYIDLE> VERSION <MYVERSION>` with idle 0M and no version; add a status setting if anyone asks.
-                p.approximate = true;
-                not_all(format!("{req} STATUS IDLE 0M VERSION"))
+            " INFO?" | " STATUS?" if all => Err(NOT_ALLCALL.into()),
+            " INFO?" | " STATUS?" => {
+                let (word, text) = if r.cmd == " INFO?" { ("INFO", &st.info) } else { ("STATUS", &st.status) };
+                let (text, approximate) = expand(text, me, grid, st, ctx);
+                p.approximate = approximate;
+                if text.is_empty() {
+                    Err(format!("no {} text set", word.to_lowercase()))
+                } else {
+                    Ok(Outcome::Reply(format!("{req} {word} {text}")))
+                }
             }
             " GRID?" if !all && grid.is_empty() => Err("no grid set (Settings › Transmit › Locator)".into()),
             " GRID?" => not_all(format!("{req} GRID {grid}")),
@@ -655,6 +818,7 @@ impl Inbox {
                 not_all([format!("{req} HEARING"), calls.join(" ")].join(" "))
             }
             ">" if all => Err(NOT_ALLCALL.into()),
+            ">" | " MSG TO:" if !st.relay => Err("relaying is off (your setting)".into()),
             ">" => match relay(r) {
                 Hop::Forward(t) => Ok(Outcome::Forward(t)),
                 Hop::Final { .. } if r.text.starts_with("ACK") => {
@@ -662,7 +826,7 @@ impl Inbox {
                 }
                 Hop::Final { path, cmd: Some(c) } => {
                     let c = Record { path, ..*c };
-                    return self.reply(&c, all, grid, p);
+                    return self.reply(&c, all, grid, p, me, st, ctx);
                 }
                 Hop::Final { path, cmd: None } => Ok(Outcome::Reply(format!("{path} ACK"))),
             },
@@ -672,6 +836,7 @@ impl Inbox {
                 not_all(format!("{path} ACK"))
             }
             " AGN?" if all => Err(NOT_ALLCALL.into()),
+            " AGN?" if st.joined(&r.to) => Err("not answered for groups".into()),
             " AGN?" => Err("would repeat your last transmission, which RustSDR does not know".into()),
             " MSG" => not_all(format!("{req} ACK")),
             " QUERY" if all => Err(NOT_ALLCALL.into()),
@@ -1011,5 +1176,78 @@ mod tests {
         plain.take(&r, "W9XYZ", GRID);
         assert!(plain.previews.is_empty(), "not to me: no preview");
         assert_eq!((plain.entries[0].kind, plain.entries[0].note.as_str()), (EntryKind::Message, "sent to W9XYZ/MM"));
+    }
+
+    #[test]
+    fn station_settings_and_gates() {
+        let st = Station { info: "QTH <MYGRID12> RIG <MYINFO2>".into(), version: String::new(), ..Default::default() };
+        let ctx = Context { idle_s: 200.0, selected: Some("W9XYZ".into()), ..Default::default() };
+        assert_eq!(expand(&st.info, ME, "fn42ab", &st, &ctx), ("QTH FN42AB RIG".into(), false));
+        assert_eq!(expand("<MYSTATUS>", ME, GRID, &st, &ctx), ("IDLE 3M VERSION".into(), true));
+        assert_eq!(expand("<MYCQ> DE <MYCALL> TO <CALL>", ME, GRID, &st, &Context::default()).0, "CQ CQ CQ FN42 DE K1ABC TO");
+        // A text that names itself is not expanded forever.
+        let me_again = Station { info: "A <MYINFO>".into(), ..Default::default() };
+        assert_eq!(expand("<MYINFO>", ME, GRID, &me_again, &ctx).0, "A");
+        assert!(listed(&[" k1abc ".into()], "K1ABC/P") && !listed(&["K1ABC".into()], "W9XYZ"));
+
+        let snr = |from: &str| Record { from: from.into(), to: ME.into(), cmd: " SNR?".into(), snr: -7, utc: 100.0, ..Default::default() };
+        let ask = |st: &Station, ctx: &Context, r: &Record| {
+            let mut inbox = Inbox::default();
+            inbox.take_with(r, ME, GRID, st, ctx);
+            inbox.previews.first().map(|p| p.outcome.clone())
+        };
+        let quiet = Context::default();
+        assert_eq!(ask(&Station::default(), &quiet, &snr("W9XYZ")), says("W9XYZ SNR -07"));
+        let why = |o: Option<Outcome>| match o {
+            Some(Outcome::NoReply(w)) => w,
+            o => panic!("{o:?}"),
+        };
+        let blocked = Station { block: vec!["W9XYZ".into()], ..Default::default() };
+        assert!(why(ask(&blocked, &quiet, &snr("W9XYZ/P"))).contains("block"));
+        let allow = Station { allow: vec!["K2DEF".into()], ..Default::default() };
+        assert!(why(ask(&allow, &quiet, &snr("W9XYZ"))).contains("allow"));
+        assert_eq!(ask(&allow, &quiet, &snr("K2DEF")), says("K2DEF SNR -07"));
+        let idle = Station { idle_minutes: 2, ..Default::default() };
+        assert!(why(ask(&idle, &Context { idle_s: 121.0, ..Default::default() }, &snr("W9XYZ"))).contains("idle"));
+        assert!(why(ask(&Station::default(), &Context { typing: true, ..Default::default() }, &snr("W9XYZ"))).contains("typing"));
+        assert!(why(ask(&Station::default(), &Context { receiving_for_me: true, ..Default::default() }, &snr("W9XYZ"))).contains("arriving"));
+        // INFO? with a text, @ALLCALL opt-out, relaying off.
+        let info = Station { info: "40M DIPOLE <MYGRID4>".into(), ..Default::default() };
+        assert_eq!(ask(&info, &quiet, &Record { cmd: " INFO?".into(), ..snr("W9XYZ") }), says("W9XYZ INFO 40M DIPOLE FN42"));
+        assert!(why(ask(&Station::default(), &quiet, &Record { cmd: " INFO?".into(), ..snr("W9XYZ") })).contains("no info text"));
+        let avoid = Station { avoid_allcall: true, ..Default::default() };
+        let all_q = Record { to: "@ALLCALL".into(), cmd: " QUERY MSGS".into(), ..snr("W9XYZ") };
+        assert!(why(ask(&avoid, &quiet, &all_q)).contains("@ALLCALL ignored"));
+        let no_relay = Station { relay: false, ..Default::default() };
+        assert!(why(ask(&no_relay, &quiet, &Record { cmd: " MSG TO:".into(), text: "K2DEF HI".into(), ..snr("W9XYZ") })).contains("relaying is off"));
+
+        // Heartbeats: acks off, blocked, paused in a QSO, a message arriving, the rate limit.
+        let hb = Record { to: "@HB".into(), cmd: " HEARTBEAT".into(), ..snr("W9XYZ") };
+        assert_eq!(ask(&Station::default(), &quiet, &hb), says("W9XYZ HEARTBEAT SNR -07"));
+        assert!(why(ask(&Station { hb_ack: false, ..Default::default() }, &quiet, &hb)).contains("off"));
+        assert!(why(ask(&Station { hb_block: vec!["W9XYZ".into()], ..Default::default() }, &quiet, &hb)).contains("heartbeat block"));
+        assert!(why(ask(&Station::default(), &ctx, &hb)).contains("QSO"));
+        assert_eq!(ask(&Station { hb_pause_in_qso: false, ..Default::default() }, &ctx, &hb), says("W9XYZ HEARTBEAT SNR -07"));
+        assert!(why(ask(&Station::default(), &Context { receiving_any: true, ..Default::default() }, &hb)).contains("arriving"));
+        // Typing does not hold a heartbeat acknowledgement.
+        assert_eq!(ask(&Station::default(), &Context { typing: true, ..Default::default() }, &hb), says("W9XYZ HEARTBEAT SNR -07"));
+        let mut inbox = Inbox::default();
+        let five = Station { ack_minutes: 5, ..Default::default() };
+        inbox.take_with(&hb, ME, GRID, &five, &quiet);
+        inbox.take_with(&Record { utc: 100.0 + 299.0, ..hb.clone() }, ME, GRID, &five, &quiet);
+        assert!(matches!(&inbox.previews[0].outcome, Outcome::NoReply(w) if w.contains("< 5 min")));
+        inbox.take_with(&Record { utc: 100.0 + 301.0, ..hb.clone() }, ME, GRID, &five, &quiet);
+        assert_eq!(inbox.previews[0].outcome, Outcome::Reply("W9XYZ HEARTBEAT SNR -07".into()));
+
+        // A joined group: its messages are filed and answered like the user's own.
+        let ares = Station { groups: vec!["@ARES".into()], ..Default::default() };
+        let msg = Record { to: "@ARES".into(), cmd: " MSG".into(), text: "NET AT 2000Z".into(), ..snr("W9XYZ") };
+        let mut inbox = Inbox::default();
+        inbox.take_with(&msg, ME, GRID, &ares, &quiet);
+        assert_eq!((inbox.entries.len(), inbox.previews[0].outcome.clone()), (1, Outcome::Reply("W9XYZ ACK".into())));
+        let mut not_joined = Inbox::default();
+        not_joined.take_with(&msg, ME, GRID, &Station::default(), &quiet);
+        assert!(not_joined.entries.is_empty() && not_joined.previews.is_empty());
+        assert!(why(ask(&ares, &quiet, &Record { cmd: " AGN?".into(), ..msg.clone() })).contains("groups"));
     }
 }
