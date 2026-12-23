@@ -756,6 +756,39 @@
   "sweep": {"role": "expected", "note": "weather satellites"}
  },
  {
+  "id": "metop_ahrpt",
+  "name": "Weather satellite (MetOp AHRPT)",
+  "group": "Satellites",
+  "about": "2.33M symbols/s QPSK AVHRR pictures at 1701.3 MHz during a pass; needs a tracking dish.",
+  "ranges_hz": [[1701000000, 1701600000]],
+  "width_hz": [3000000.0, 5000000.0],
+  "modulation": "QPSK",
+  "listen": {"mode": "Wfm", "bandwidth_hz": 4000000.0},
+  "decode": [{"id": "wxsat", "preset": "ahrpt"}]
+ },
+ {
+  "id": "noaa_hrpt",
+  "name": "Weather satellite HRPT (recordings)",
+  "group": "Satellites",
+  "about": "665.4 kbit/s split-phase AVHRR pictures at 1698, 1702.5 and 1707 MHz; the NOAA satellites that sent it are switched off.",
+  "ranges_hz": [[1697500000, 1707500000]],
+  "width_hz": [1500000.0, 2400000.0],
+  "modulation": "PM",
+  "listen": {"mode": "Wfm", "bandwidth_hz": 2400000.0},
+  "decode": [{"id": "wxsat", "preset": "hrpt"}]
+ },
+ {
+  "id": "goes_hrit",
+  "name": "Geostationary weather satellite (GOES HRIT)",
+  "group": "Satellites",
+  "about": "927k symbols/s BPSK image files at 1694.1 MHz from a fixed dish.",
+  "ranges_hz": [[1693800000, 1694400000]],
+  "width_hz": [1000000.0, 1500000.0],
+  "modulation": "BPSK",
+  "listen": {"mode": "Wfm", "bandwidth_hz": 1500000.0},
+  "decode": [{"id": "wxsat", "preset": "hrit"}]
+ },
+ {
   "id": "noaa_apt",
   "name": "Weather satellite APT (recordings)",
   "group": "Satellites",
