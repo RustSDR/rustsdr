@@ -97,8 +97,9 @@ impl Tracker {
         Self { threshold_db, gap_s, sweep_floor: false, active: Vec::new() }
     }
 
-    /// Feeds one sweep taken at `t_s`; returns the signals that ended.
-    // shortcut: a detection joins the first active signal it overlaps and widens it, so a wandering signal can swallow a quiet neighbour; match by centre if busy bands need it.
+    /// Feeds one sweep taken at `t_s`; returns the signals that ended. A detection joins the
+    /// overlapping signal with the nearest centre and widens it; one that spans the centres of two
+    /// or more (a moment where neighbours' skirts touch) refreshes them without merging them.
     pub fn update(&mut self, rows: &[Row], t_s: f64) -> Vec<Signal> {
         self.update_floored(rows, &floors(rows), t_s)
     }
@@ -106,7 +107,15 @@ impl Tracker {
     /// [`Tracker::update`] with each hop's floor given ([`floors`]).
     pub fn update_floored(&mut self, rows: &[Row], floors: &[f32], t_s: f64) -> Vec<Signal> {
         for d in detect_floored(rows, floors, self.threshold_db, t_s, self.sweep_floor) {
-            match self.active.iter_mut().find(|s| d.lo_hz < s.hi_hz && d.hi_hz > s.lo_hz) {
+            let spans = |s: &Signal| (d.lo_hz..=d.hi_hz).contains(&s.center_hz());
+            if self.active.iter().filter(|s| spans(s)).count() >= 2 {
+                for s in self.active.iter_mut().filter(|s| spans(s)) {
+                    s.last_s = t_s;
+                }
+                continue;
+            }
+            let near = |s: &&mut Signal| (s.center_hz() - d.center_hz()).abs();
+            match self.active.iter_mut().filter(|s| d.lo_hz < s.hi_hz && d.hi_hz > s.lo_hz).min_by(|a, b| near(a).total_cmp(&near(b))) {
                 Some(s) => {
                     s.lo_hz = s.lo_hz.min(d.lo_hz);
                     s.hi_hz = s.hi_hz.max(d.hi_hz);
@@ -246,6 +255,24 @@ mod tests {
         let (t, a) = &log[1];
         assert_eq!((*t, a.start_s, a.duration_s(), a.peak_db), (14, 1.0, 9.0, -61.0));
         assert_eq!((a.center_hz(), a.width_hz()), (100e6 + 11.0 * STEP, 3.0 * STEP));
+    }
+
+    #[test]
+    fn neighbours_whose_skirts_touch_stay_apart() {
+        let mut seed = 5;
+        let mut tr = Tracker::new(10.0, 3.0);
+        for t in 0..10 {
+            // A wide station and a narrow neighbour; at t = 4 one sweep fills the gap between them.
+            let mut on = vec![(20, 10, -50.0), (40, 2, -60.0)];
+            if t == 4 {
+                on.push((30, 10, -55.0));
+            }
+            tr.update(&sweep(&on, &mut seed), t as f64);
+        }
+        let mut got = tr.finish();
+        got.sort_by(|a, b| a.lo_hz.total_cmp(&b.lo_hz));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!((got[0].center_hz(), got[1].center_hz()), (100e6 + 24.5 * STEP, 100e6 + 40.5 * STEP));
     }
 
     #[test]

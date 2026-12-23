@@ -196,16 +196,17 @@ Receive-only; test only on equipment you own. This is not legal advice.
 ## 8. Quality
 
 - [ ] An overnight soak test: memory and CPU over a long Monitor and decoder run.
+- [ ] The full UI test run (`cargo test -p sdr-app --test ui_render`) fails about one run in four: `monitor_sweeps_wide_ranges_and_watches_narrow_ones_live` (the live log lists 100.08 and 100.31 MHz, not the 100.2 MHz station) and `digital_directory_on_the_demo` (alias not shown), often in the same run. Each passes alone, also with every core busy. Likely the demo engine is starved by the tests running beside it, and one splattered spectrum becomes a wide signal that the Monitor's tracker then keeps, because a signal only ever widens. Find what starves the demo, and let a tracked signal narrow again after a one-off wide detection without losing the steady centre a wandering FM signal gets from the union.
 - [ ] Accessibility: try the app with a screen reader (VoiceOver, NVDA); the custom views are labelled.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (164 in code)
+### Debt: `shortcut:` comments (163 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 24, many `[U]` vendor layouts to check against real captures.
 - [ ] `crates/sdr-app` (UI): 24.
 - [ ] `plugins/channels/tetra`: 6 (ETSI clauses still to confirm).
-- [ ] `crates/sdr-session`: 10.
+- [ ] `crates/sdr-session`: 9.
 - [ ] `plugins/channels/gnss`: 6.
 - [ ] `plugins/channels/sonde` 4, `drm` 4, `ism` 7, `acars` 5.
 - [ ] `crates/sdr-server` 5, `crates/sdr-dsp` 3, `crates/js8` 4, `crates/sdr-remoteid` 1, other crates 7.
