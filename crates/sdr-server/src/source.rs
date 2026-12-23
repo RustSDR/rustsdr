@@ -28,43 +28,54 @@ pub fn registry(files: FileDevices) -> Registry {
     if let Ok(code) = std::env::var("RUSTSDR_NODE_CODE") {
         sdr_dev_node::set_key("*", &code);
     }
-    sdr_ch_radio::register(&mut reg);
-    sdr_ch_analyser::register(&mut reg); // the analyze_signal MCP tool
-    sdr_ch_adsb::register(&mut reg);
-    sdr_ch_ism::register(&mut reg);
-    sdr_ch_js8::register(&mut reg);
-    sdr_ch_ft8::register(&mut reg);
-    sdr_ch_wspr::register(&mut reg);
-    sdr_ch_aprs::register(&mut reg);
-    sdr_ch_ais::register(&mut reg);
-    sdr_ch_lora::register(&mut reg);
-    sdr_ch_pager::register(&mut reg);
-    sdr_ch_tones::register(&mut reg);
-    sdr_ch_dmr::register(&mut reg);
-    sdr_ch_acars::register(&mut reg);
-    sdr_ch_fsk::register(&mut reg);
-    sdr_ch_psk::register(&mut reg);
-    sdr_ch_timesig::register(&mut reg);
-    sdr_ch_cubesat::register(&mut reg);
-    sdr_ch_atv::register(&mut reg);
-    sdr_ch_dab::register(&mut reg);
-    sdr_ch_wxsat::register(&mut reg);
-    sdr_ch_cellscan::register(&mut reg);
-    sdr_ch_sstv::register(&mut reg);
-    sdr_ch_packets::register(&mut reg);
-    sdr_ch_dect::register(&mut reg);
-    sdr_ch_dvbt::register(&mut reg);
-    sdr_ch_sonde::register(&mut reg);
-    sdr_ch_sarsat::register(&mut reg);
-    sdr_ch_iridium::register(&mut reg);
-    sdr_ch_vor::register(&mut reg);
-    sdr_ch_gsm::register(&mut reg);
-    sdr_ch_drm::register(&mut reg);
-    sdr_ch_gnss::register(&mut reg);
-    sdr_ch_tetra::register(&mut reg);
-    sdr_ch_stdc::register(&mut reg);
-    sdr_ch_flow::register(&mut reg);
+    channels(&mut reg);
+    sdr_ch_flow::register(&mut reg, decoders);
     reg
+}
+
+/// Every decoder but the flowgraph: what a flowgraph's Decoder block can run.
+fn decoders() -> Registry {
+    let mut reg = Registry::default();
+    channels(&mut reg);
+    reg
+}
+
+fn channels(reg: &mut Registry) {
+    sdr_ch_radio::register(reg);
+    sdr_ch_analyser::register(reg); // the analyze_signal MCP tool
+    sdr_ch_adsb::register(reg);
+    sdr_ch_ism::register(reg);
+    sdr_ch_js8::register(reg);
+    sdr_ch_ft8::register(reg);
+    sdr_ch_wspr::register(reg);
+    sdr_ch_aprs::register(reg);
+    sdr_ch_ais::register(reg);
+    sdr_ch_lora::register(reg);
+    sdr_ch_pager::register(reg);
+    sdr_ch_tones::register(reg);
+    sdr_ch_dmr::register(reg);
+    sdr_ch_acars::register(reg);
+    sdr_ch_fsk::register(reg);
+    sdr_ch_psk::register(reg);
+    sdr_ch_timesig::register(reg);
+    sdr_ch_cubesat::register(reg);
+    sdr_ch_atv::register(reg);
+    sdr_ch_dab::register(reg);
+    sdr_ch_wxsat::register(reg);
+    sdr_ch_cellscan::register(reg);
+    sdr_ch_sstv::register(reg);
+    sdr_ch_packets::register(reg);
+    sdr_ch_dect::register(reg);
+    sdr_ch_dvbt::register(reg);
+    sdr_ch_sonde::register(reg);
+    sdr_ch_sarsat::register(reg);
+    sdr_ch_iridium::register(reg);
+    sdr_ch_vor::register(reg);
+    sdr_ch_gsm::register(reg);
+    sdr_ch_drm::register(reg);
+    sdr_ch_gnss::register(reg);
+    sdr_ch_tetra::register(reg);
+    sdr_ch_stdc::register(reg);
 }
 
 #[derive(clap::Args, Clone)]

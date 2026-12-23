@@ -265,6 +265,37 @@ impl Ism {
     }
 }
 
+/// The protocol half on its own, for a flowgraph that builds the OOK front end from blocks: on/off
+/// levels (above 0.5 is on) at `rate` become pulse trains, then `ism` events as the decoder's own.
+/// The levels carry no strength, so `rssi_db` is 0.
+pub struct OokLevels {
+    ism: Ism,
+    pulser: frontend::Pulser,
+    min: u32,
+    max_gap: u32,
+    dt_us: f64,
+}
+
+impl OokLevels {
+    pub fn new(settings: Settings, rate: f64) -> Self {
+        let dt_us = 1e6 / rate;
+        let min = ((settings.min_pulse_us as f64 / dt_us).round() as u32).max(1);
+        let max_gap = ((settings.max_gap_us as f64 / dt_us).round() as u32).max(2);
+        Self { ism: Ism::new(settings, rate), pulser: Default::default(), min, max_gap, dt_us }
+    }
+
+    pub fn process(&mut self, levels: &[f32], out: &mut ChannelOutput) {
+        for &l in levels {
+            if let Some(p) = self.pulser.push(l > 0.5, self.min, self.max_gap) {
+                let pulses = p.iter().map(|&x| (x as f64 * self.dt_us).round() as u32).collect();
+                self.ism.handle(Burst { pulses, rssi_db: 0.0, freq_hz: 0.0, fsk: false }, out);
+            }
+        }
+        self.ism.now_s += levels.len() as f64 / self.ism.rate;
+        self.ism.flush(out);
+    }
+}
+
 impl RxChannel for Ism {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
         self.fe.process(iq, &mut self.bursts);

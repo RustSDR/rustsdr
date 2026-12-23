@@ -2079,6 +2079,12 @@ impl App {
                     self.start_decoder(d.id);
                 }
             }
+            if let Some((_, name, g)) = sdr_ch_flow::decoder_graphs().into_iter().find(|g| g.0 == d.id)
+                && ui.small_button("🔀 Open as flowgraph").on_hover_text(format!("This decoder's signal processing as blocks in the Flowgraph tab ({name}), ending in its protocol block")).clicked()
+            {
+                self.flow.load(g);
+                self.go_to("flow");
+            }
             if d.id == "nrf24" {
                 self.shockburst_control(ui);
             }

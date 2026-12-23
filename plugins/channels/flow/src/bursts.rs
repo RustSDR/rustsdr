@@ -20,7 +20,7 @@ pub fn make(spec: &BlockSpec, rate: f64) -> Result<(Box<dyn Block>, f64), String
         }
         "wpcr" => (Box::new(Wpcr { rate, max: (spec.num("max") as usize).clamp(16, 1 << 22), buf: None }), rate),
         "il2p" => (Box::new(Il2p::default()), rate),
-        other => return Err(format!("{}: unknown block kind \"{other}\"", spec.id)),
+        _ => return crate::decoders::make(spec, rate),
     };
     Ok(b)
 }

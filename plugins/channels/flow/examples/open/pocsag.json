@@ -1,0 +1,23 @@
+{
+  "blocks": [
+    {"id": "iq", "kind": "iq_in", "params": {"rate_hz": 24000}, "pos": [10, 20]},
+    {"id": "filter", "kind": "low_pass", "params": {"cutoff_hz": 7000, "taps": 65}, "pos": [165, 20]},
+    {"id": "fm", "kind": "fm_demod", "params": {"deviation_hz": 4500}, "pos": [320, 20]},
+    {"id": "matched", "kind": "moving_average", "params": {"length": 20}, "pos": [10, 100]},
+    {"id": "clock", "kind": "clock_recovery", "params": {"baud": 1200}, "pos": [165, 100]},
+    {"id": "slicer", "kind": "slicer", "params": {}, "pos": [320, 100]},
+    {"id": "pocsag", "kind": "pocsag_bits", "params": {"baud": "1200"}, "pos": [10, 180]},
+    {"id": "eye", "kind": "eye", "params": {"baud": 1200}, "pos": [165, 180]},
+    {"id": "raster", "kind": "bit_raster", "params": {"width": 64}, "pos": [320, 180]}
+  ],
+  "edges": [
+    ["iq", 0, "filter", 0],
+    ["filter", 0, "fm", 0],
+    ["fm", 0, "matched", 0],
+    ["matched", 0, "clock", 0],
+    ["clock", 0, "slicer", 0],
+    ["slicer", 0, "pocsag", 0],
+    ["matched", 0, "eye", 0],
+    ["slicer", 0, "raster", 0]
+  ]
+}

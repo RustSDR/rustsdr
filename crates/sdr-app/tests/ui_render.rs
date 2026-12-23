@@ -3430,6 +3430,26 @@ fn flowgraph_runs_on_a_marked_signal() {
     save(&mut h, "flowgraph_marked");
 }
 
+/// Flowgraph: a decoder opened as a flowgraph (APRS, from Examples) shows its blocks, with the
+/// decoders in the palette, and runs on the demo's receiver.
+#[test]
+fn flowgraph_opens_a_decoder_as_blocks() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    open_tool(&mut h, "🔀 Flowgraph");
+    h.get_by_label("Examples ⏷").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("APRS (AFSK 1200)").is_some()), "no decoders in Examples");
+    h.get_by_label("APRS (AFSK 1200)").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("APRS (from frames)").is_some(), "no APRS block in the palette");
+    h.get_by_label("▶ Run on receiver").click();
+    assert!(wait_until(&mut h, |h| h.state().decoder_running() == Some("flow")), "the flowgraph did not start");
+    assert!(wait_until(&mut h, |h| h.state().event_kinds().get("flow_probe").is_some_and(|k| k.0 >= 2)), "no probe updates");
+    save(&mut h, "flowgraph_aprs_opened");
+    h.get_by_label("⏹ Stop").click();
+    assert!(wait_until(&mut h, |h| h.state().decoder_running().is_none()), "the flowgraph did not stop");
+}
+
 /// A screen reader finds the custom-drawn views by name: the spectrum and waterfall, and the
 /// signal meter.
 #[test]

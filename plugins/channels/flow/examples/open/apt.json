@@ -1,0 +1,23 @@
+{
+  "blocks": [
+    {"id": "iq", "kind": "iq_in", "params": {"rate_hz": 50000}, "pos": [10, 20]},
+    {"id": "fm", "kind": "fm_demod", "params": {"deviation_hz": 17000}, "pos": [165, 20]},
+    {"id": "analytic", "kind": "hilbert", "params": {"taps": 65}, "pos": [320, 20]},
+    {"id": "sub", "kind": "shift", "params": {"freq_hz": 2400}, "pos": [10, 100]},
+    {"id": "filter", "kind": "low_pass", "params": {"cutoff_hz": 2200, "taps": 65}, "pos": [165, 100]},
+    {"id": "env", "kind": "complex_to", "params": {"part": "magnitude"}, "pos": [320, 100]},
+    {"id": "words", "kind": "resample", "params": {"rate_hz": 4160}, "pos": [10, 180]},
+    {"id": "apt", "kind": "apt_words", "params": {}, "pos": [165, 180]},
+    {"id": "scope", "kind": "scope", "params": {}, "pos": [320, 180]}
+  ],
+  "edges": [
+    ["iq", 0, "fm", 0],
+    ["fm", 0, "analytic", 0],
+    ["analytic", 0, "sub", 0],
+    ["sub", 0, "filter", 0],
+    ["filter", 0, "env", 0],
+    ["env", 0, "words", 0],
+    ["words", 0, "apt", 0],
+    ["words", 0, "scope", 0]
+  ]
+}

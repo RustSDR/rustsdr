@@ -117,11 +117,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Run on marked signal: move the run off the UI thread (a long mark through a heavy graph takes seconds).
 - [ ] Long tail: FFT channel filter and polyphase channelizer, impairment blocks, generic OFDM, wavelets, socket/ZeroMQ outputs, a per-instance sample-rate hook in `sdr-plugin-api`.
 - [ ] GNU Radio parity, digital remainder: a coherent CPM demodulator (trellis; the CPM demod block is a discriminator); Header/payload demux on samples, steered by stream tags (it splits frames now).
-- [ ] GNU Radio parity, sinks: a file sink (raw and WAV) inside a graph; a time probe with a trigger (level, edge, tag) and several traces.
-- [ ] GNU Radio parity, LDPC and polar decoders, and a generic Viterbi/BCJR trellis decoder with a user-given trellis.
 - [ ] A script block: a small user-written function on samples or bits (GNU Radio's embedded Python block), sandboxed, also in the browser.
-- [ ] Every decoder as one block in the palette (they share the channel interface), so a filter, AGC or shift can go in front of a real decoder and one receiver can feed two.
-- [ ] "Open as flowgraph" for the simple decoders (NFM/AM/SSB, AFSK/APRS, POCSAG/FFSK, RTTY, AIS, ADS-B, the 433 MHz OOK front end, NOAA APT): the DSP half as real blocks, the protocol half as one block; each with a test that decodes the same golden recording as the built-in decoder. APRS and the 433 MHz front end first.
+- [ ] "Open as flowgraph" for FFSK (the others are done); the opened graphs tested on golden recordings, not only on synthetic signals.
 - [ ] Probe points inside the large decoders (the constellation inside DMR and DVB-T, the eye inside AIS, DAB symbols before deinterleaving), shown like flowgraph probes.
 - [ ] ⏸ Transmit blocks (modulators, encoders, radio sinks), only once transmit is opened, behind `sdr_core::tx::check`.
 

@@ -1,0 +1,13 @@
+{
+  "blocks": [
+    {"id": "iq", "kind": "iq_in", "params": {"rate_hz": 2000000}, "pos": [10, 20]},
+    {"id": "mag", "kind": "complex_to", "params": {"part": "magnitude"}, "pos": [165, 20]},
+    {"id": "adsb", "kind": "adsb_magnitude", "params": {}, "pos": [320, 20]},
+    {"id": "scope", "kind": "scope", "params": {}, "pos": [10, 100]}
+  ],
+  "edges": [
+    ["iq", 0, "mag", 0],
+    ["mag", 0, "adsb", 0],
+    ["mag", 0, "scope", 0]
+  ]
+}

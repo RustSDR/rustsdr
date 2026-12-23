@@ -379,6 +379,22 @@ Build your own receiver from blocks, the way GNU Radio does, and run it on a rec
   soft bits), repack bits, symbol maps, a header/payload splitter, a baud estimator and x², x⁴, x⁸,
   and SigDigger's inspectors: the cyclostationary product (its spectrum shows lines at the symbol
   rate), the drift inspector (the carrier's offset over time) and the power inspector (dBFS over time).
+- **Decoders as blocks:** the Decoders group lists every decoder; one is a block that takes IQ, so
+  a filter, AGC or shift can go in front of it and one receiver can feed several. What it decodes
+  shows in its usual view (the APRS list, the ships, the pagers …), its sound comes out of its
+  output. Give it at least the rate it needs (Receiver IQ's rate). The group also has the protocol
+  halves of the simple decoders: APRS and AIS from frames, POCSAG from bits, RTTY from levels,
+  ADS-B from magnitude, NOAA APT from the envelope and ISM devices from on/off levels.
+- **Open as flowgraph:** the 🔀 Open as flowgraph button on the APRS, ISM, pager, RTTY, AIS and
+  weather-satellite cards (and Examples ⏷ › Decoders as flowgraphs, also with NFM, AM, SSB and
+  ADS-B) shows the decoder's signal processing as blocks, ending in its protocol block. It decodes
+  what the decoder decodes; probes show each step. The ISM graph has a slider for the pulse level.
+- **FEC on your own code:** a trellis decoder (Viterbi, or BCJR with soft bits out) on a trellis
+  you type in (next state and output per state and input), an LDPC decoder on your parity checks,
+  and the 5G polar decoder.
+- **File sinks and the time probe:** File sink writes complex or real samples to a raw or WAV file
+  (desktop only). The time probe shows up to 4 traces held still by a trigger: a level crossed
+  rising or falling, or a stream tag.
 - **Filter designer:** give the type, edges, transition width, ripple and attenuation; it designs
   a windowed (Kaiser, Hamming, Hann, Blackman) or equiripple filter with the fewest taps that meet
   them, and shows the taps and the response under its parameters while the graph runs.

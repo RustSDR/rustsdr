@@ -1,0 +1,27 @@
+{
+  "blocks": [
+    {"id": "iq", "kind": "iq_in", "params": {"rate_hz": 96000}, "pos": [10, 20]},
+    {"id": "shift", "kind": "shift", "params": {"freq_hz": -25000}, "pos": [165, 20]},
+    {"id": "filter", "kind": "low_pass", "params": {"cutoff_hz": 7500, "taps": 65}, "pos": [320, 20]},
+    {"id": "dec", "kind": "decimate", "params": {"factor": 2}, "pos": [10, 100]},
+    {"id": "fm", "kind": "fm_demod", "params": {"deviation_hz": 2400}, "pos": [165, 100]},
+    {"id": "clock", "kind": "clock_recovery", "params": {"baud": 9600}, "pos": [10, 180]},
+    {"id": "slicer", "kind": "slicer", "params": {}, "pos": [165, 180]},
+    {"id": "nrzi", "kind": "nrzi", "params": {}, "pos": [320, 180]},
+    {"id": "hdlc", "kind": "hdlc", "params": {}, "pos": [10, 260]},
+    {"id": "ais", "kind": "ais_frames", "params": {"channel": "A"}, "pos": [200, 260]},
+    {"id": "eye", "kind": "eye", "params": {"baud": 9600}, "pos": [390, 260]}
+  ],
+  "edges": [
+    ["iq", 0, "shift", 0],
+    ["shift", 0, "filter", 0],
+    ["filter", 0, "dec", 0],
+    ["dec", 0, "fm", 0],
+    ["fm", 0, "clock", 0],
+    ["clock", 0, "slicer", 0],
+    ["slicer", 0, "nrzi", 0],
+    ["nrzi", 0, "hdlc", 0],
+    ["hdlc", 0, "ais", 0],
+    ["fm", 0, "eye", 0]
+  ]
+}

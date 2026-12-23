@@ -11,6 +11,9 @@ receiver's IQ. Receive-only.
   IQ balance, Hilbert, FFT filter), `crates/sdr-dsp/src/{crc,viterbi,rs}.rs` (the codes behind the
   FEC blocks), `crates/sdr-dsp/src/{design,constellation,baud}.rs` (filter design,
   constellations, symbol rate estimators), `plugins/channels/flow/src/digital.rs` (their blocks),
+  `plugins/channels/flow/src/{decoders,codes,sinks}.rs` (decoder blocks, trellis/LDPC/polar
+  decoders, file sinks and the time probe), `plugins/channels/flow/examples/open/` (the decoders
+  opened as flowgraphs),
   `plugins/devices/file` (the reader behind File source), `crates/sdr-app/src/ui/flow.rs`
   (the tab).
 - **Done:** build steps 1, 2, 3, 5 and 6 below, with the Scope, Spectrum, Constellation, Eye,
@@ -18,7 +21,8 @@ receiver's IQ. Receive-only.
   tools and sources listed under "GNU Radio parity" below; the analog and digital blocks, the filter
   designer and the SigDigger estimators (part of step 4) under "GNU Radio parity: analog, digital
   and the filter designer"; stream tags, variables with live controls and sub-graphs (the GNU Radio
-  engine parity).
+  engine parity); every decoder as a block, "Open as flowgraph" for the simple decoders, file sinks,
+  the time probe, and the trellis (Viterbi, BCJR), LDPC and polar decoders.
 - **Tests:** `sdr-ch-flow` `conformance`, `runs_in_topological_order`, `rejects_bad_graphs`,
   `two_block_chain`, `afsk1200_example_decodes_the_aprs_test_frame`, `nfm_example_plays_audio`,
   `settings_round_trip_and_live_parameters`, `qpsk_example_locks_on_a_synthetic_signal`,
@@ -33,12 +37,20 @@ receiver's IQ. Receive-only.
   `sub_graph_runs_like_its_blocks_inline`, `burst_to_pdu_cuts_tagged_bursts`,
   `wpcr_recovers_the_bits_of_a_burst`, `il2p_decodes_a_frame_with_errors`,
   `grc_import_maps_blocks_and_reports_the_rest`, `yaml_reader_reads_grc_shapes`,
+  `decoder_block_feeds_two_decoders_from_one_receiver`, `opened_aprs_decodes_as_the_decoder`,
+  `opened_ism_front_end_decodes_as_the_decoder`, `opened_receivers_play_as_the_radio`,
+  `opened_pocsag_decodes_as_the_decoder`, `opened_rtty_decodes_as_the_decoder`,
+  `opened_ais_decodes_as_the_decoder`, `opened_adsb_decodes_as_the_decoder`,
+  `opened_apt_decodes_as_the_decoder`, `opened_graphs_check_and_name_real_decoders`,
+  `protocol_blocks_decode_their_input`, `file_sinks_write_raw_and_wav`,
+  `time_probe_triggers_on_level_edge_and_tag`, `trellis_decoders_on_the_7_5_code`,
+  `ldpc_corrects_a_wrong_bit`, `polar_decodes_the_pbch_code`,
   `expr::tests::arithmetic_and_variables`; `sdr-dsp`
   `design::tests`, `constellation::tests`, `baud::tests`,
   `sync::tests::pfb_clock_sync_finds_the_symbol_centres`,
   `filter::tests::feed_forward_agc_never_overshoots`, `crc::tests`, `packet::tests`, `sync::tests`,
   `filter::tests`, `fsk::tests`; `sdr-app --test ui_render`
-  `flowgraph_runs_the_nfm_example_on_the_demo`.
+  `flowgraph_runs_the_nfm_example_on_the_demo`, `flowgraph_opens_a_decoder_as_blocks`.
 - **Deviations:** the Number probe of the first version became an Eye probe; a Number probe came
   back later. The engine does not line up inputs: a block with two inputs keeps what one input has
   ahead until the other catches up, and the build refuses two inputs at different rates. One Audio
@@ -48,7 +60,8 @@ receiver's IQ. Receive-only.
   has no ports, so its connections are left out (the report says so). IL2P's CRC trailer is not
   read.
 - **`shortcut:` limits in the code:** every flowgraph gets IQ at up to 2.5 MS/s (`max_sample_rate`),
-  whatever rate its Receiver IQ asks for. The YAML reader knows what .grc files use: no anchors,
+  whatever rate its Receiver IQ asks for. The time probe takes its traces sample for sample and
+  drops what one has beyond the others in a run. The YAML reader knows what .grc files use: no anchors,
   tags or quoted text over several lines.
 
 ## Choice: our own small engine, not the rustradio crate
@@ -297,6 +310,70 @@ APRS decoder now runs on the same code, so the AFSK1200 example decodes exactly 
   an error vector under 0.12; the feed-forward AGC never passes the reference over a 54 dB jump;
   GMSK (BT 0.3) 1 kHz off decodes with no errors and 4-level CPFSK with under 0.5 %; 16QAM bits
   through repack, chunks to symbols, noise and the constellation decoder come back exactly.
+
+## Decoders as blocks
+
+- **Decoder** runs any registered decoder (every channel plugin but the flowgraph) through the
+  channel interface. The host hands the flowgraph the decoders when it registers it
+  (`sdr_ch_flow::register(reg, decoders)`). The block decimates as the host would for that decoder
+  (the largest integer factor that keeps its lowest rate, or the smallest that reaches its
+  highest), passes the decoder's events on unchanged, so they show in its usual views, and gives
+  its sound (stereo as the mean) on its real output at the decoder's audio rate. Its settings are
+  the decoder's JSON settings. A rate below the decoder's lowest stops the build with the block's
+  name. The palette lists each decoder by name.
+- **Protocol halves** of the simple decoders, each the decoder's own code made public so the
+  plain decoder runs on it too: APRS from AX.25 frames (`parse_frame`, telemetry book), AIS from
+  HDLC frames (`frame_bits`, `decode`, `to_nmea`), POCSAG from bits (`PocsagBits`: either
+  polarity), RTTY from a one-bit-long mark-minus-space level (`RttyLevels`), ADS-B from the
+  magnitude at 2 MS/s or more (`Adsb::process_magnitude`), NOAA APT from the subcarrier's envelope
+  at 4160 words/s (`Apt::push_words`, `line_event`) and ISM devices from on/off levels
+  (`OokLevels`: the pulse trains and protocol rows of the decoder; no strength, so `rssi_db` 0).
+- **Open as flowgraph** (`decoder_graphs`, `examples/open/*.json`; the 🔀 button on the decoder
+  cards and Examples ⏷): APRS (FM, AFSK tones, clock, NRZI, HDLC), the 433 MHz OOK front end
+  (magnitude, a 4 µs smoothing, a threshold with hysteresis set by a `pulse_level` slider, and a
+  time probe on both), NFM, AM and USB receivers, POCSAG 1200 (FM, a one-bit matched filter,
+  clock, slicer), RTTY 45.45 Bd 170 Hz (FM, a one-bit average), AIS channel A (shift, low-pass,
+  decimate, FM, clock, NRZI, HDLC), ADS-B (magnitude) and NOAA APT (FM, Hilbert, shift by 2400 Hz,
+  low-pass, magnitude, resample to 4160 Hz). Each has a test that it decodes what the plain
+  decoder decodes from the same synthetic signal: the same APRS packet, ISM device, pages, AIS
+  message (its NMEA too) and aircraft, the RTTY text, as many APT lines within one, and the same
+  1 kHz tone from the receivers.
+- **Deviations:** the opened graphs use one zero-crossing clock where AIS runs six bit-clock
+  phases, a fixed threshold where the ISM front end tracks the noise floor and the burst's peak,
+  and no DC removal after AIS's FM; they are for seeing and changing each step, the decoders stay
+  the more sensitive.
+
+## Sinks and the time probe
+
+- **File sink** (complex) and **File sink (real)** write every sample as raw 32-bit floats (I and Q
+  interleaved) or a 32-bit float WAV (2 or 1 channels) at the port's rate; a new file each time
+  the block is built; the WAV header is brought up to date about once a second and when the graph
+  stops. A failed write stops the sink and says so once in Text out. Desktop only.
+- **Time probe:** 1 to 4 real traces (its inputs follow Traces), the last N points each. Free:
+  sent 15 times a second. Level: when the first trace crosses the level on the chosen edge; tag:
+  on a sample of the first trace with that tag. The trigger point sits after the "before" share,
+  and a trigger is taken at most 15 times a second. `flow_probe` `{probe: "time", trigger, level,
+  pre, points: [[…], …]}`; the tab draws the traces in colours with the level and the trigger
+  point dashed. The engine reads each block's ports from `ports()`, so a block's port count may
+  follow its parameters.
+
+## FEC on a code the user gives
+
+- **Trellis decoder (Viterbi)** and **(BCJR)**: the trellis as a finite-state machine, GNU Radio's
+  way: inputs per step (a power of two), and per state and input (state 0's inputs first) the next
+  state and the output symbol, sent as `bits` soft values, MSB first. Branch metrics are
+  correlations. Viterbi streams: after each run it traces back from the best state and gives out
+  all but the newest `depth` steps. BCJR is max-log-MAP on blocks of steps with the start and end
+  states unknown, a soft value per input bit out (> 0 is 1). The default is the K = 3 (7, 5) code.
+- **LDPC decoder:** normalised min-sum (0.75) on any parity-check matrix given as each check's bit
+  positions; N soft bits per codeword; the first K bits out once every check holds, else nothing.
+- **Polar decoder:** `sdr_dsp::polar` (the 5G code as on the PBCH: N at most 512, repetition
+  only), successive-cancellation list decoding, the CRC-24C (or none) choosing the path; a K and E
+  it does not support stop the build (`Polar::try_new`).
+- Tests: the (7, 5) code through noise with every 37th coded bit wrong comes back exactly through
+  Viterbi and with at most 2 of 400 signs wrong through BCJR; Hamming (7, 4) as checks corrects a
+  weak wrong bit; the PBCH code (K 56, E 864) decodes through noise of σ ≈ 0.75 and noise alone
+  passes no CRC.
 
 ## Receive-only
 

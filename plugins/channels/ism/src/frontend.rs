@@ -51,7 +51,7 @@ pub struct Burst {
 
 /// Turns a stream of levels into pulse trains (in samples): drops glitches, splits bursts.
 #[derive(Default)]
-struct Pulser {
+pub(crate) struct Pulser {
     level: bool,
     run: u32,
     pulses: Vec<u32>,
@@ -59,7 +59,7 @@ struct Pulser {
 }
 
 impl Pulser {
-    fn push(&mut self, level: bool, min: u32, max_gap: u32) -> Option<Vec<u32>> {
+    pub(crate) fn push(&mut self, level: bool, min: u32, max_gap: u32) -> Option<Vec<u32>> {
         if level == self.level {
             self.run = self.run.saturating_add(1);
             return (!level && self.active && self.run >= max_gap)

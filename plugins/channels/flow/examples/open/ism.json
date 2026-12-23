@@ -1,0 +1,21 @@
+{
+  "blocks": [
+    {"id": "iq", "kind": "iq_in", "params": {"rate_hz": 250000}, "pos": [10, 20]},
+    {"id": "mag", "kind": "complex_to", "params": {"part": "magnitude"}, "pos": [165, 20]},
+    {"id": "smooth", "kind": "single_pole_iir", "params": {"alpha": 0.63}, "pos": [320, 20]},
+    {"id": "on", "kind": "threshold", "params": {"low": "pulse_level * 0.6", "high": "pulse_level"}, "pos": [10, 100]},
+    {"id": "ism", "kind": "ism_levels", "params": {"min_pulse_us": 25, "max_gap_us": 10000}, "pos": [165, 100]},
+    {"id": "time", "kind": "time_probe", "params": {"traces": 2, "trigger": "level", "edge": "rising", "level": "pulse_level", "length": 1024, "pre": 10}, "pos": [320, 100]}
+  ],
+  "edges": [
+    ["iq", 0, "mag", 0],
+    ["mag", 0, "smooth", 0],
+    ["smooth", 0, "on", 0],
+    ["on", 0, "ism", 0],
+    ["smooth", 0, "time", 0],
+    ["on", 0, "time", 1]
+  ],
+  "variables": [
+    {"name": "pulse_level", "value": 0.05, "control": "slider", "min": 0.001, "max": 1.0}
+  ]
+}

@@ -1,6 +1,6 @@
 [package]
 name = "sdr-ch-flow"
-description = "Flowgraph channel: runs a graph of DSP blocks (sources, filters, demodulators, stream tools, bit, FEC and packet blocks, probes) on a receiver's IQ."
+description = "Flowgraph channel: runs a graph of DSP blocks (sources, filters, demodulators, stream tools, bit, FEC and packet blocks, decoders, sinks, probes) on a receiver's IQ."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,8 +12,18 @@ sdr-core.workspace = true
 sdr-dsp.workspace = true
 sdr-plugin-api.workspace = true
 sdr-ch-aprs = { path = "../aprs" }
+sdr-ch-ais = { path = "../ais" }
+sdr-ch-pager = { path = "../pager" }
+sdr-ch-fsk = { path = "../fsk" }
+sdr-ch-adsb = { path = "../adsb" }
+sdr-ch-ism = { path = "../ism" }
+sdr-ch-wxsat = { path = "../wxsat" }
 sdr-dev-file = { path = "../../devices/file" }
 num-complex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustfft = "6"
+hound = "3"
+
+[dev-dependencies]
+sdr-ch-radio = { path = "../radio" }

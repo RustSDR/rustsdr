@@ -1,0 +1,27 @@
+{
+  "blocks": [
+    {"id": "iq", "kind": "iq_in", "params": {"rate_hz": 24000}, "pos": [10, 20]},
+    {"id": "fm", "kind": "fm_demod", "params": {"deviation_hz": 3000}, "pos": [165, 20]},
+    {"id": "tones", "kind": "afsk_demod", "params": {"mark_hz": 1200, "space_hz": 2200, "baud": 1200}, "pos": [320, 20]},
+    {"id": "clock", "kind": "clock_recovery", "params": {"baud": 1200}, "pos": [10, 100]},
+    {"id": "slicer", "kind": "slicer", "params": {}, "pos": [165, 100]},
+    {"id": "nrzi", "kind": "nrzi", "params": {}, "pos": [320, 100]},
+    {"id": "hdlc", "kind": "hdlc", "params": {}, "pos": [10, 180]},
+    {"id": "aprs", "kind": "aprs_frames", "params": {}, "pos": [165, 180]},
+    {"id": "text", "kind": "text_out", "params": {"format": "ax25"}, "pos": [320, 180]},
+    {"id": "scope", "kind": "scope", "params": {}, "pos": [10, 260]},
+    {"id": "eye", "kind": "eye", "params": {"baud": 1200}, "pos": [200, 260]}
+  ],
+  "edges": [
+    ["iq", 0, "fm", 0],
+    ["fm", 0, "tones", 0],
+    ["tones", 0, "clock", 0],
+    ["clock", 0, "slicer", 0],
+    ["slicer", 0, "nrzi", 0],
+    ["nrzi", 0, "hdlc", 0],
+    ["hdlc", 0, "aprs", 0],
+    ["hdlc", 0, "text", 0],
+    ["fm", 0, "scope", 0],
+    ["tones", 0, "eye", 0]
+  ]
+}

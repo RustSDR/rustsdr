@@ -66,18 +66,28 @@ impl Polar {
     /// K bits into E, N at most 2^`n_max`; `interleave` is I_IL.
     // shortcut: repetition only (E ≥ N, as on the PBCH); add puncturing and shortening (§5.4.1.1) when a channel with E < N is decoded.
     pub fn new(k: usize, e: usize, n_max: u32, interleave: bool) -> Self {
+        Self::try_new(k, e, n_max, interleave).unwrap_or_else(|| panic!("polar code K {k}, E {e} not supported"))
+    }
+
+    /// As `new`; `None` for a K and E it does not support (E below N, K above N or above 164).
+    pub fn try_new(k: usize, e: usize, n_max: u32, interleave: bool) -> Option<Self> {
+        if k == 0 || e < 2 {
+            return None;
+        }
         let log_e = e.next_power_of_two().trailing_zeros();
         let n1 = if (e as f64) <= 9.0 / 8.0 * (1u64 << (log_e - 1)) as f64 && (k as f64) < 9.0 / 16.0 * e as f64 { log_e - 1 } else { log_e };
         let n2 = (8 * k).next_power_of_two().trailing_zeros();
         let n = 1usize << n1.min(n2).min(n_max).max(5);
-        assert!(e >= n && k <= n && k <= PI_IL.len(), "polar code K {k}, E {e}, N {n} not supported");
+        if !(e >= n && k <= n && k <= PI_IL.len()) {
+            return None;
+        }
         let mut info: Vec<usize> = Q.iter().map(|&q| q as usize).filter(|&q| q < n).rev().take(k).collect();
         info.sort_unstable();
         let mut frozen = vec![true; n];
         info.iter().for_each(|&i| frozen[i] = false);
         let skip = PI_IL.len() - k;
         let il = if interleave { PI_IL.iter().filter(|&&p| p as usize >= skip).map(|&p| p as usize - skip).collect() } else { (0..k).collect() };
-        Self { n, e, info, frozen, il }
+        Some(Self { n, e, info, frozen, il })
     }
 
     /// Position in d of rate-matched bit `k` (sub-block interleaver, then repetition).

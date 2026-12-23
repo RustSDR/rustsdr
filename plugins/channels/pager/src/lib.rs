@@ -420,29 +420,9 @@ impl Pager {
                 }
             }
             for m in done.drain(..) {
-                let (kind, mut text) = if m.data.is_empty() && !m.truncated {
-                    ("tone", String::new())
-                } else {
-                    guess(m.function, numeric(&m.data), alpha(&m.data))
-                };
-                if kind == "tone" && !s.show_tone_only {
-                    continue;
+                if let Some(page) = page(m, rx.baud, s.show_tone_only, rx.slicer.dc * DEVIATION as f32) {
+                    emit(out, &page);
                 }
-                if m.truncated {
-                    text += TRUNCATED;
-                }
-                let page = Page {
-                    protocol: "POCSAG".into(),
-                    baud: rx.baud,
-                    address: m.address.into(),
-                    function: m.function,
-                    kind: kind.into(),
-                    text,
-                    errors_corrected: m.errors,
-                    freq_hz: rx.slicer.dc * DEVIATION as f32,
-                    phase: String::new(),
-                };
-                emit(out, &page);
             }
         }
         if s.baud.is_none_or(|b| b == gsc::BAUD) {
@@ -467,6 +447,52 @@ impl Pager {
                 }
             }
         }
+    }
+}
+
+/// A finished POCSAG message as a page; `None` for a tone-only page when those are not wanted.
+fn page(m: Msg, baud: u32, show_tone_only: bool, freq_hz: f32) -> Option<Page> {
+    let (kind, mut text) = if m.data.is_empty() && !m.truncated {
+        ("tone", String::new())
+    } else {
+        guess(m.function, numeric(&m.data), alpha(&m.data))
+    };
+    if kind == "tone" && !show_tone_only {
+        return None;
+    }
+    if m.truncated {
+        text += TRUNCATED;
+    }
+    Some(Page {
+        protocol: "POCSAG".into(),
+        baud,
+        address: m.address.into(),
+        function: m.function,
+        kind: kind.into(),
+        text,
+        errors_corrected: m.errors,
+        freq_hz,
+        phase: String::new(),
+    })
+}
+
+/// POCSAG's protocol half on its own: bits at the baud rate (either polarity) to pages, for a
+/// flowgraph that does the FM demodulation and the bit timing with its own blocks.
+pub struct PocsagBits {
+    rx: Pocsag,
+    done: Vec<Msg>,
+}
+
+impl PocsagBits {
+    pub fn new(baud: u32) -> Self {
+        Self { rx: Pocsag::new(48_000.0, baud), done: Vec::new() }
+    }
+
+    /// One bit; the pages it finished.
+    pub fn push(&mut self, bit: bool) -> Vec<Page> {
+        self.rx.bit(bit, None, &mut self.done);
+        let baud = self.rx.baud;
+        self.done.drain(..).filter_map(|m| page(m, baud, true, 0.0)).collect()
     }
 }
 

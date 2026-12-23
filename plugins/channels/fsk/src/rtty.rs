@@ -88,6 +88,24 @@ struct Framer {
 }
 
 impl Framer {
+    fn new(det: usize, baud: f64, inv: bool, rate: f64, unshift_on_space: bool) -> Self {
+        Self {
+            det,
+            baud,
+            inv,
+            len: (rate / baud) as f32,
+            t: None,
+            code: 0,
+            prev: 0.0,
+            run: 0.0,
+            coh: Complex32::default(),
+            q: 0.0,
+            chars: 0,
+            ita2: Ita2::new(unshift_on_space),
+            pending: String::new(),
+        }
+    }
+
     fn push(&mut self, d: f32) {
         let d = if self.inv { -d } else { d };
         if d < 0.0 {
@@ -148,6 +166,22 @@ impl Framer {
     }
 }
 
+/// RTTY's protocol half on its own: a one-bit-long mark-minus-space level (> 0 is mark) at `rate`
+/// to text, for a flowgraph that does the demodulation with its own blocks.
+pub struct RttyLevels(Framer);
+
+impl RttyLevels {
+    pub fn new(rate: f64, baud: f64, inverted: bool) -> Self {
+        Self(Framer::new(0, baud, inverted, rate, true))
+    }
+
+    /// The levels; the text they finished.
+    pub fn push(&mut self, levels: &[f32]) -> String {
+        levels.iter().for_each(|&d| self.0.push(d));
+        std::mem::take(&mut self.0.pending)
+    }
+}
+
 pub(crate) struct Rtty {
     settings: Settings,
     front: Front,
@@ -185,21 +219,7 @@ impl Rtty {
         self.framers = (0..bauds.len())
             .flat_map(|det| [false, true].map(|inv| (det, inv)))
             .filter(|(_, inv)| self.settings.inverted.is_none_or(|i| i == *inv))
-            .map(|(det, inv)| Framer {
-                det,
-                baud: bauds[det],
-                inv,
-                len: (rate / bauds[det]) as f32,
-                t: None,
-                code: 0,
-                prev: 0.0,
-                run: 0.0,
-                coh: Complex32::default(),
-                q: 0.0,
-                chars: 0,
-                ita2: Ita2::new(self.settings.unshift_on_space),
-                pending: String::new(),
-            })
+            .map(|(det, inv)| Framer::new(det, bauds[det], inv, rate, self.settings.unshift_on_space))
             .collect();
     }
 }

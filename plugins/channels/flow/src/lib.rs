@@ -11,16 +11,21 @@
 //!   message port whose frames are PDUs, with their tags as metadata.
 //! - Variables (with a slider, choice or entry) feed parameter expressions; a graph with pads can
 //!   be used inside another as one block (a sub-graph). Both are expanded before the graph is built.
+//! - Every decoder is a block too (it shares the channel interface), and the protocol halves of the
+//!   simple decoders take what the DSP blocks give them; their events are the decoders' own.
 //!
 //! Emits `flow_text` `{block, text}` from Text out and `flow_probe` `{block, probe, rate, sps,
 //! points}` from the probes (at most 15 a second, at most 1024 points each).
 
 mod blocks;
 mod bursts;
+mod codes;
+mod decoders;
 mod digital;
 mod expr;
 mod fec;
 mod grc;
+mod sinks;
 mod stream;
 
 pub use blocks::{AUDIO_RATE, GROUPS, KINDS, Kind, Param, kind_of};
@@ -35,7 +40,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub fn register(reg: &mut Registry) {
+/// Registers the flowgraph; `decoders` gives the decoders its Decoder block can run (every
+/// channel plugin but the flowgraph itself).
+pub fn register(reg: &mut Registry, decoders: fn() -> Registry) {
+    decoders::DECODERS.get_or_init(decoders);
     reg.add_rx_channel(FlowPlugin);
 }
 
@@ -110,6 +118,7 @@ pub fn ports(b: &BlockSpec) -> (Vec<PortType>, Vec<PortType>) {
     match b.kind.as_str() {
         "pad_in" => (vec![], vec![pad(b)]),
         "pad_out" => (vec![pad(b)], vec![]),
+        "time_probe" => (vec![PortType::Real; sinks::traces(b)], vec![]),
         "hier" => {
             let g = b.inner().unwrap_or_default();
             let of = |k: &str| g.blocks.iter().filter(|x| x.kind == k).map(pad).collect();
@@ -270,6 +279,26 @@ pub fn examples() -> Vec<(&'static str, Graph)> {
     .collect()
 }
 
+/// "Open as flowgraph": the simple decoders built from blocks, each ending in its protocol half
+/// (decoder id, menu name, graph).
+pub fn decoder_graphs() -> Vec<(&'static str, &'static str, Graph)> {
+    [
+        ("aprs", "APRS (AFSK 1200)", include_str!("../examples/open/aprs.json")),
+        ("ism", "ISM 433 MHz OOK front end", include_str!("../examples/open/ism.json")),
+        ("radio", "NFM receiver", include_str!("../examples/open/nfm.json")),
+        ("radio", "AM receiver", include_str!("../examples/open/am.json")),
+        ("radio", "SSB (USB) receiver", include_str!("../examples/open/usb.json")),
+        ("pager", "POCSAG 1200", include_str!("../examples/open/pocsag.json")),
+        ("rtty", "RTTY 45.45 Bd, 170 Hz", include_str!("../examples/open/rtty.json")),
+        ("ais", "AIS channel A", include_str!("../examples/open/ais.json")),
+        ("adsb", "ADS-B", include_str!("../examples/open/adsb.json")),
+        ("wxsat", "NOAA APT", include_str!("../examples/open/apt.json")),
+    ]
+    .into_iter()
+    .filter_map(|(id, name, json)| Some((id, name, serde_json::from_str(json).ok()?)))
+    .collect()
+}
+
 /// A stream tag: `key` = `value` on item `at` of this run's buffer (a sample, a bit or a frame).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tag {
@@ -346,7 +375,7 @@ struct Node {
     /// (node index, output port) feeding each input; always an earlier node.
     inputs: Vec<(usize, usize)>,
     outs: Vec<Buf>,
-    outputs: &'static [PortType],
+    outputs: Vec<PortType>,
     packets_in: bool,
     /// Tags waiting for an output's next item.
     carry: Vec<Vec<Tag>>,
@@ -377,7 +406,6 @@ pub fn check(g: &Graph) -> std::result::Result<Plan, String> {
 
 fn plan(g: &Graph) -> std::result::Result<Plan, String> {
     let index = |id: &str| g.blocks.iter().position(|b| b.id == id);
-    let mut kinds = Vec::new();
     for (i, b) in g.blocks.iter().enumerate() {
         if index(&b.id) != Some(i) {
             return Err(format!("two blocks are called \"{}\"", b.id));
@@ -387,17 +415,18 @@ fn plan(g: &Graph) -> std::result::Result<Plan, String> {
             "placeholder" => return Err(format!("{}: stands in for GNU Radio's {}; replace or delete it", b.id, b.text("grc_id"))),
             _ => {}
         }
-        kinds.push(kind_of(&b.kind).ok_or_else(|| format!("{}: unknown block kind \"{}\"", b.id, b.kind))?);
+        kind_of(&b.kind).ok_or_else(|| format!("{}: unknown block kind \"{}\"", b.id, b.kind))?;
     }
+    let io: Vec<(Vec<PortType>, Vec<PortType>)> = g.blocks.iter().map(ports).collect();
     if g.blocks.iter().filter(|b| b.kind == "audio_out").count() > 1 {
         return Err("only one Audio out per graph".into());
     }
-    let mut inputs: Vec<Vec<Option<(usize, usize)>>> = kinds.iter().map(|k| vec![None; k.inputs.len()]).collect();
+    let mut inputs: Vec<Vec<Option<(usize, usize)>>> = io.iter().map(|(i, _)| vec![None; i.len()]).collect();
     for (from, op, to, ip) in &g.edges {
         let (Some(f), Some(t)) = (index(from), index(to)) else {
             return Err(format!("a connection names a block that is not there ({from} ➡ {to})"));
         };
-        let (Some(out), Some(inp)) = (kinds[f].outputs.get(*op), kinds[t].inputs.get(*ip)) else {
+        let (Some(out), Some(inp)) = (io[f].1.get(*op), io[t].0.get(*ip)) else {
             return Err(format!("{from} ➡ {to}: no such port"));
         };
         if out != inp {
@@ -445,7 +474,7 @@ impl Flow {
                 return Err(format!("{}: its inputs run at different rates", spec.id));
             }
             let (block, out_rate) = blocks::make(spec, in_rate)?;
-            let outputs = kind_of(&spec.kind).map_or(&[][..], |k| k.outputs);
+            let outputs = ports(spec).1;
             let packets_in = ins.first().is_some_and(|&(n, p)| nodes[n].outputs.get(p) == Some(&PortType::Packets));
             let (outs, carry) = (0..outputs.len()).map(|_| Default::default()).unzip();
             nodes.push(Node { block, inputs: ins, outs, outputs, packets_in, carry, in_rate, out_rate });
@@ -468,7 +497,7 @@ impl Flow {
             if node.block.passes_tags()
                 && let Some(src) = ins.first()
             {
-                pass_tags(src, node.packets_in, node.outputs, &mut node.outs, &mut node.carry);
+                pass_tags(src, node.packets_in, &node.outputs, &mut node.outs, &mut node.carry);
             }
         }
     }
@@ -545,5 +574,7 @@ impl RxChannel for FlowChannel {
     }
 }
 
+#[cfg(test)]
+mod decoder_tests;
 #[cfg(test)]
 mod tests;

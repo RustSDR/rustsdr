@@ -5561,9 +5561,17 @@ dependencies = [
 name = "sdr-ch-flow"
 version = "0.1.0"
 dependencies = [
+ "hound",
  "num-complex",
  "rustfft",
+ "sdr-ch-adsb",
+ "sdr-ch-ais",
  "sdr-ch-aprs",
+ "sdr-ch-fsk",
+ "sdr-ch-ism",
+ "sdr-ch-pager",
+ "sdr-ch-radio",
+ "sdr-ch-wxsat",
  "sdr-core",
  "sdr-dev-file",
  "sdr-dsp",

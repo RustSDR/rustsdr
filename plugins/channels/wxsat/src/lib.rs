@@ -23,6 +23,7 @@ mod rice;
 mod xrit;
 /// NOAA APT transmitter side, for tests and the demo radio.
 pub use apt::synth as apt_synth;
+pub use apt::{Apt, Line as AptLine, WORD_RATE as APT_WORD_RATE};
 /// CCSDS coding; the cubesat decoder reuses the Reed-Solomon (255,223) code and the randomiser.
 pub mod fec;
 mod jpeg;
@@ -161,17 +162,22 @@ impl Wxsat {
     }
 
     fn line_event(&self, line: u64, channel: &str, pixels: &[u8]) -> PluginEvent {
-        PluginEvent {
-            source: 0,
-            kind: "wxsat_line".into(),
-            payload: json!({
-                "mode": self.settings.mode,
-                "line": line,
-                "width": pixels.len(),
-                "channel": channel,
-                "pixels_b64": base64::engine::general_purpose::STANDARD.encode(pixels),
-            }),
-        }
+        line_event(&self.settings.mode, line, channel, pixels)
+    }
+}
+
+/// A `wxsat_line` event: picture line `line` of `mode` ("apt", "lrpt" …), channel "AB" for APT.
+pub fn line_event(mode: &str, line: u64, channel: &str, pixels: &[u8]) -> PluginEvent {
+    PluginEvent {
+        source: 0,
+        kind: "wxsat_line".into(),
+        payload: json!({
+            "mode": mode,
+            "line": line,
+            "width": pixels.len(),
+            "channel": channel,
+            "pixels_b64": base64::engine::general_purpose::STANDARD.encode(pixels),
+        }),
     }
 }
 

@@ -4,6 +4,8 @@ Background pages for every decoder and signal tool in RustSDR: what the signal i
 
 Every decoder's list shows when each message came, as your local clock time. "Save every decode to a daily log file" on any decoder's card writes each decoded message as one JSON line (`{"time", "kind", "data"}`) to `Recordings/Decoded/<decoder>-<date>.jsonl`, one file per decoder and day; the switch is the same for all of them. Drones have their own log switch, which hides operator IDs and rounds positions (see [Remote ID](remote_id.md)).
 
+The APRS, ISM, pager, RTTY, AIS and weather-satellite cards have 🔀 Open as flowgraph: the decoder's signal processing as blocks in the Flowgraph tab, ending in its protocol block, so you can watch and change each step. In a flowgraph every decoder is also a block of its own, behind any filter you like.
+
 ## Aviation
 
 - [Aircraft map (ADS-B)](adsb.md): airliners' positions, height and speed on 1090 MHz.

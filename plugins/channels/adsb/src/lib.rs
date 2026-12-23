@@ -144,7 +144,7 @@ pub struct Adsb {
 }
 
 impl Adsb {
-    fn new(settings: Settings, input_rate: f64) -> Self {
+    pub fn new(settings: Settings, input_rate: f64) -> Self {
         // CRC of each single-bit error pattern in a 112-bit message, to repair one flipped bit.
         let syndromes = (0..112)
             .map(|k| {
@@ -156,22 +156,42 @@ impl Adsb {
         Self { settings, step: input_rate / (SPU as f64 * 1e6), pos: 0.0, prev: 0.0, mag: Vec::new(), noise: 0.0, now_s: 0.0, next_report_s: 0.0, tracks: HashMap::new(), syndromes, good: 0, abs: Vec::new() }
     }
 
-    /// Magnitudes resampled to 8 MS/s, appended to `self.mag`.
-    fn resample(&mut self, iq: &[Complex32]) {
-        self.abs.clear();
-        self.abs.extend(iq.iter().map(|z| z.norm()));
+    /// The magnitudes in `self.abs` resampled to 8 MS/s, appended to `self.mag`.
+    fn resample(&mut self) {
         let abs = &self.abs;
         let at = |i: isize, prev: f32| if i < 0 { prev } else { abs[i as usize] };
-        while self.pos < iq.len() as f64 - 1.0 {
+        while self.pos < abs.len() as f64 - 1.0 {
             let i = self.pos.floor() as isize;
             let f = (self.pos - i as f64) as f32;
             let (a, b) = (at(i, self.prev), at(i + 1, self.prev));
             self.mag.push(a + (b - a) * f);
             self.pos += self.step;
         }
-        self.pos -= iq.len() as f64;
+        self.pos -= abs.len() as f64;
         if let Some(&last) = self.abs.last() {
             self.prev = last;
+        }
+    }
+
+    /// The protocol half on its own: the signal's magnitude at the input rate (as a flowgraph's
+    /// Complex to real gives it) to aircraft, as `process` does with the IQ.
+    pub fn process_magnitude(&mut self, mag: &[f32], out: &mut ChannelOutput) {
+        self.abs.clear();
+        self.abs.extend_from_slice(mag);
+        self.magnitudes(out);
+    }
+
+    fn magnitudes(&mut self, out: &mut ChannelOutput) {
+        if self.abs.is_empty() {
+            return;
+        }
+        self.resample();
+        self.now_s += self.abs.len() as f64 / (self.step * SPU as f64 * 1e6);
+        let used = self.scan();
+        self.mag.drain(..used);
+        if self.now_s >= self.next_report_s {
+            self.next_report_s = self.now_s + REPORT_S;
+            self.report(out);
         }
     }
 
@@ -372,17 +392,9 @@ impl Adsb {
 
 impl RxChannel for Adsb {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
-        if iq.is_empty() {
-            return;
-        }
-        self.resample(iq);
-        self.now_s += iq.len() as f64 / (self.step * SPU as f64 * 1e6);
-        let used = self.scan();
-        self.mag.drain(..used);
-        if self.now_s >= self.next_report_s {
-            self.next_report_s = self.now_s + REPORT_S;
-            self.report(out);
-        }
+        self.abs.clear();
+        self.abs.extend(iq.iter().map(|z| z.norm()));
+        self.magnitudes(out);
     }
 
     fn settings(&self) -> Value {

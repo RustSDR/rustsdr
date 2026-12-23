@@ -54,6 +54,15 @@ fn block_rect(b: &BlockSpec, origin: Pos2) -> Rect {
     Rect::from_min_size(origin + vec2(b.pos[0], b.pos[1]), size)
 }
 
+/// A block's title: its kind's name, or for a Decoder block the decoder's.
+fn block_title(b: &BlockSpec, k: &Kind) -> String {
+    let plugin = b.text("plugin");
+    match crate::plugins::decoder_names().iter().find(|d| d.0 == plugin) {
+        Some((_, name)) if b.kind == "decoder" => name.chars().take(18).collect(),
+        _ => k.name.to_string(),
+    }
+}
+
 /// Where port `i` of `n` sits on the left (inputs) or right (outputs) edge.
 fn port_pos(r: Rect, i: usize, n: usize, output: bool) -> Pos2 {
     let y = r.top() + r.height() * (i as f32 + 1.0) / (n as f32 + 1.0);
@@ -86,7 +95,7 @@ impl FlowView {
         }
     }
 
-    fn load(&mut self, g: Graph) {
+    pub(crate) fn load(&mut self, g: Graph) {
         self.graph = g;
         self.selected = None;
         self.pan = Vec2::ZERO;
@@ -168,6 +177,8 @@ impl App {
     // shortcut: runs on the UI thread (a long mark through a heavy graph can take seconds); move to a thread if it stutters.
     pub(crate) fn flow_run_marked(&mut self) {
         let Some((rate, iq, what)) = self.flow.marked.take() else { return };
+        // Decoder blocks run here too, not only in the radio's thread or worker.
+        sdr_ch_flow::register(&mut Default::default(), crate::plugins::decoders);
         let mut f = match sdr_ch_flow::Flow::new(self.flow.graph.clone(), rate) {
             Ok(f) if !self.flow.graph.blocks.is_empty() => f,
             Ok(_) => {
@@ -200,6 +211,14 @@ impl App {
             ui.menu_button("Examples ⏷", |ui| {
                 for (name, g) in sdr_ch_flow::examples() {
                     if ui.button(name).clicked() {
+                        pick = Some(g);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                ui.label(RichText::new("Decoders as flowgraphs").small().color(theme::TEXT_DIM));
+                for (_, name, g) in sdr_ch_flow::decoder_graphs() {
+                    if ui.button(name).on_hover_text("The decoder's signal processing as blocks, ending in its protocol block; what it decodes shows in the decoder's usual view").clicked() {
                         pick = Some(g);
                         ui.close();
                     }
@@ -268,7 +287,16 @@ impl App {
         egui::ScrollArea::vertical().id_salt("flow_palette").show(ui, |ui| {
             for group in GROUPS {
                 ui.label(RichText::new(*group).small().color(theme::TEXT_DIM));
-                for k in KINDS.iter().filter(|k| k.group == *group) {
+                if *group == "Decoders" {
+                    // Every decoder as one block, by its name.
+                    for &(id, name) in crate::plugins::decoder_names() {
+                        if ui.add_sized([140.0, 20.0], egui::Button::new(name).truncate()).on_hover_text(kind_of("decoder").map_or("", |k| k.help)).clicked() {
+                            self.flow.add_block(id, "decoder", [("plugin".to_string(), json!(id))].into());
+                        }
+                    }
+                    ui.add_space(2.0);
+                }
+                for k in KINDS.iter().filter(|k| k.group == *group && k.id != "decoder") {
                     if ui.add_sized([140.0, 20.0], egui::Button::new(k.name)).on_hover_text(k.help).clicked() {
                         self.flow.add(k);
                     }
@@ -321,7 +349,7 @@ impl App {
             let selected = f.selected.as_deref() == Some(b.id.as_str());
             painter.rect_filled(r, 5.0, if selected { theme::HOVER } else { theme::RAISED });
             painter.rect_stroke(r, 5.0, Stroke::new(1.0, if selected { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Inside);
-            painter.text(r.left_top() + vec2(8.0, 5.0), egui::Align2::LEFT_TOP, k.name, egui::FontId::proportional(13.0), *theme::TEXT);
+            painter.text(r.left_top() + vec2(8.0, 5.0), egui::Align2::LEFT_TOP, block_title(b, k), egui::FontId::proportional(13.0), *theme::TEXT);
             painter.text(r.left_top() + vec2(8.0, 22.0), egui::Align2::LEFT_TOP, &b.id, egui::FontId::proportional(11.0), *theme::TEXT_FAINT);
             if is_probe(k) {
                 let plot = Rect::from_min_max(r.left_top() + vec2(8.0, 38.0), r.right_bottom() - vec2(8.0, 6.0));
@@ -601,7 +629,7 @@ fn flow_variables(ui: &mut egui::Ui, f: &mut FlowView) {
 
 /// A probe's last update drawn into `r`: scope and spectrum as lines, constellation as dots, eye
 /// as two-symbol traces on top of each other, histogram as bars, bit raster as rows of lit cells,
-/// number as text.
+/// number as text, time probe as coloured traces with the trigger dashed.
 fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
     p.rect_filled(r, 2.0, theme::BG);
     let Some(v) = v else {
@@ -647,6 +675,24 @@ fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
                     let at = r.min + vec2(cell.x * (i % width) as f32, cell.y * (i / width) as f32);
                     p.rect_filled(Rect::from_min_size(at, cell), 0.0, theme::GOOD);
                 }
+            }
+        }
+        Some("time") => {
+            // Each trace in its own colour on one scale, the trigger level and point dashed.
+            let traces: Vec<Vec<f32>> = pts.iter().map(|t| t.as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|x| x as f32).collect()).unwrap_or_default()).collect();
+            let peak = traces.iter().flatten().fold(1e-9f32, |m, v| m.max(v.abs()));
+            let colors = [*theme::GOOD, *theme::ACCENT, *theme::WARN, Color32::from_rgb(190, 140, 255)];
+            if v["trigger"] == "level" {
+                let y = r.center().y - r.height() / 2.0 * v["level"].as_f64().unwrap_or(0.0) as f32 / peak;
+                p.add(egui::Shape::dashed_line(&[pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, theme::TEXT_FAINT.gamma_multiply(0.6)), 3.0, 3.0));
+            }
+            if v["trigger"] != "free" {
+                let n = traces.first().map_or(1, Vec::len).max(2) - 1;
+                let x = r.left() + r.width() * v["pre"].as_f64().unwrap_or(0.0) as f32 / n as f32;
+                p.add(egui::Shape::dashed_line(&[pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.0, theme::TEXT_FAINT.gamma_multiply(0.6)), 3.0, 3.0));
+            }
+            for (t, c) in traces.iter().zip(colors) {
+                p.line(line(t, -peak, peak), Stroke::new(1.0, c));
             }
         }
         Some("number") => {

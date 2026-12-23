@@ -102,6 +102,17 @@ impl Apt {
             self.frac -= 1.0;
             self.prev = env;
         }
+        self.cut(lines);
+    }
+
+    /// The protocol half on its own: the subcarrier's envelope at `WORD_RATE` (as a flowgraph's
+    /// blocks give it) to lines, as `process` does with the IQ.
+    pub fn push_words(&mut self, words: &[f32], lines: &mut Vec<Line>) {
+        self.words.extend_from_slice(words);
+        self.cut(lines);
+    }
+
+    fn cut(&mut self, lines: &mut Vec<Line>) {
         while self.words.len() >= 2 * LINE {
             lines.push(self.line());
         }

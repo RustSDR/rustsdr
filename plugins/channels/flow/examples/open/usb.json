@@ -1,0 +1,17 @@
+{
+  "blocks": [
+    {"id": "iq", "kind": "iq_in", "params": {"rate_hz": 48000}, "pos": [10, 20]},
+    {"id": "filter", "kind": "band_pass", "params": {"low_hz": 300, "high_hz": 3000, "taps": 129}, "pos": [165, 20]},
+    {"id": "real", "kind": "complex_to", "params": {"part": "real"}, "pos": [320, 20]},
+    {"id": "agc", "kind": "agc", "params": {"attack_ms": 2, "decay_ms": 300, "target": 0.5}, "pos": [10, 100]},
+    {"id": "audio", "kind": "audio_out", "params": {"volume": 1}, "pos": [165, 100]},
+    {"id": "spectrum", "kind": "spectrum", "params": {}, "pos": [320, 100]}
+  ],
+  "edges": [
+    ["iq", 0, "filter", 0],
+    ["filter", 0, "real", 0],
+    ["real", 0, "agc", 0],
+    ["agc", 0, "audio", 0],
+    ["filter", 0, "spectrum", 0]
+  ]
+}

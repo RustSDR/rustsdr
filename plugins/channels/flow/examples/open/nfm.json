@@ -1,0 +1,17 @@
+{
+  "blocks": [
+    {"id": "iq", "kind": "iq_in", "params": {"rate_hz": 48000}, "pos": [10, 20]},
+    {"id": "filter", "kind": "low_pass", "params": {"cutoff_hz": 6250, "taps": 65}, "pos": [165, 20]},
+    {"id": "fm", "kind": "fm_demod", "params": {"deviation_hz": 5000}, "pos": [320, 20]},
+    {"id": "dc", "kind": "dc_block", "params": {"cutoff_hz": 30}, "pos": [10, 100]},
+    {"id": "audio", "kind": "audio_out", "params": {"volume": 0.5}, "pos": [165, 100]},
+    {"id": "spectrum", "kind": "spectrum", "params": {}, "pos": [320, 100]}
+  ],
+  "edges": [
+    ["iq", 0, "filter", 0],
+    ["filter", 0, "fm", 0],
+    ["fm", 0, "dc", 0],
+    ["dc", 0, "audio", 0],
+    ["filter", 0, "spectrum", 0]
+  ]
+}
