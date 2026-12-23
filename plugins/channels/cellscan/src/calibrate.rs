@@ -167,7 +167,7 @@ impl Measure {
         // GSM: tune beside the channel to keep the DC spike out of it. LTE leaves its centre subcarrier empty.
         let lo = if lte { 0.0 } else { (rate * 0.25 / 1e3).round() * 1e3 };
         let reader = Reader::tune(dev, freq - lo, (rate * 0.05) as usize)?;
-        let ch = CellScan { lte }.create(json!({ "freq_hz": freq }), rate).map_err(|e| e.to_string())?;
+        let ch = CellScan { kind: if lte { "lte" } else { "gsm" } }.create(json!({ "freq_hz": freq }), rate).map_err(|e| e.to_string())?;
         Ok(Self { seconds, done: 0.0, ch, nco: Nco::new(lo, rate), reader, cell: None })
     }
 

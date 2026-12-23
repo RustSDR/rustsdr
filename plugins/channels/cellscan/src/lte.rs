@@ -1,8 +1,10 @@
 //! LTE (FDD, normal cyclic prefix) cell search on the centre 6 resource blocks at 1.92 MS/s:
 //! PSS → N_ID2, timing and carrier offset; SSS → N_ID1 and the half frame; then the cell-specific
 //! reference signals and the PBCH of subframe 0 → RSRP and the Master Information Block
-//! (bandwidth, PHICH, frame number, antenna ports). Written from 3GPP TS 36.211 §6.6, §6.10,
-//! §6.11, §6.12 and §7.2, TS 36.212 §5.1 and §5.3.1, and TS 36.331 §6.2.2 (the MIB).
+//! (bandwidth, PHICH, frame number, antenna ports). With the whole bandwidth, [`sib1`] reads
+//! System Information Block 1 (network, tracking area, cell identity): PCFICH, the PDCCH with the
+//! SI-RNTI, the PDSCH and its turbo code. Written from 3GPP TS 36.211 §6.2–6.12 and §7.2,
+//! TS 36.212 §5.1, §5.3.1–5.3.4, TS 36.213 §7.1 and TS 36.331 §6.2.2 (MIB, SIB1).
 
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
@@ -85,6 +87,8 @@ pub struct Found {
     pub exact_hz: f64,
     /// Reference signals and MIB of the subframe 0 in the block.
     pub pbch: Option<Pbch>,
+    /// Where that subframe's PSS FFT window starts in the block.
+    pub sf0: usize,
 }
 
 /// Exact estimates placed on the multiple of 200 Hz the coarse ones point to; averaging the
@@ -218,7 +222,7 @@ impl LteRx {
         // The SSS before this PSS tells which half frame it is; subframe 0 is this one or the next.
         let sf0 = if sf5 { t + HALF } else { t };
         let pbch = pbch(self.fft128.as_ref(), &shift(sf0, PBCH_SPAN.min(x.len() - sf0), exact_hz), 0, pci);
-        Some(Found { pci, coarse_hz, exact_hz, pbch })
+        Some(Found { pci, coarse_hz, exact_hz, pbch, sf0 })
     }
 }
 
@@ -239,14 +243,31 @@ pub fn gold(c_init: u32, len: usize) -> Vec<u8> {
 
 /// FFT bin of subcarrier `k` (0..72) of the centre 6 resource blocks; DC sits between 35 and 36.
 pub fn bin72(k: usize) -> usize {
-    (k as isize - 36 + isize::from(k >= 36)).rem_euclid(NFFT as isize) as usize
+    bin_rb(k, 6, NFFT)
+}
+
+/// FFT bin of subcarrier `k` of `n_rb` resource blocks in an `nfft`-point FFT.
+pub fn bin_rb(k: usize, n_rb: usize, nfft: usize) -> usize {
+    let half = 6 * n_rb as isize;
+    (k as isize - half + isize::from(k as isize >= half)).rem_euclid(nfft as isize) as usize
+}
+
+/// FFT size used for a cell of `n_rb` resource blocks: the smallest multiple of 128 above its
+/// subcarriers, so its sample rate is this times 15 kHz (1.92 MS/s for 1.4 MHz, 19.2 for 20 MHz).
+pub fn nfft_for(n_rb: u16) -> usize {
+    (12 * n_rb as usize + 1).div_ceil(NFFT) * NFFT
 }
 
 /// Cell-specific reference signals of antenna `port` in slot `ns`, symbol `l` of the centre 6
 /// resource blocks: (subcarrier, value) for each of the 12 (§6.10.1).
 pub fn crs(pci: u16, port: usize, ns: usize, l: usize) -> Vec<(usize, Complex32)> {
+    crs_rb(pci, port, ns, l, 6)
+}
+
+/// The same over `n_rb` resource blocks: 2·n_rb of them.
+pub fn crs_rb(pci: u16, port: usize, ns: usize, l: usize, n_rb: usize) -> Vec<(usize, Complex32)> {
     let c_init = (1 << 10) * (7 * (ns as u32 + 1) + l as u32 + 1) * (2 * pci as u32 + 1) + 2 * pci as u32 + 1;
-    let c = gold(c_init, 2 * 116);
+    let c = gold(c_init, 4 * 110);
     let v = match port {
         0 => 3 * usize::from(l != 0),
         1 => 3 * usize::from(l == 0),
@@ -254,10 +275,10 @@ pub fn crs(pci: u16, port: usize, ns: usize, l: usize) -> Vec<(usize, Complex32)
         _ => 3 + 3 * (ns % 2),
     };
     let r = std::f32::consts::FRAC_1_SQRT_2;
-    (0..12)
+    (0..2 * n_rb)
         .map(|m| {
             // m' = m + N_RB^max − N_RB: the centre 6 RBs are the same whatever the bandwidth.
-            let mp = m + 104;
+            let mp = m + 110 - n_rb;
             (6 * m + (v + pci as usize % 6) % 6, Complex32::new(r * (1.0 - 2.0 * c[2 * mp] as f32), r * (1.0 - 2.0 * c[2 * mp + 1] as f32)))
         })
         .collect()
@@ -326,20 +347,28 @@ fn tbcc_word(s: usize, x: usize) -> u8 {
     g0 | g1 << 1 | g2 << 2
 }
 
-/// Sub-block interleaver and bit collection of the rate matcher for 40-bit code streams (§5.1.4.2):
-/// (stream, bit) of each non-null bit of w in order. The PBCH repeats these 120 bits.
-fn collect_order() -> Vec<(usize, usize)> {
-    const P: [usize; 32] = [1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31, 0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30];
-    (0..3).flat_map(|s| (0..64).map(move |k| (s, P[k / 2] + 32 * (k % 2))).filter(|&(_, y)| y >= 24).map(|(s, y)| (s, y - 24))).collect()
+/// Inter-column permutation of the sub-block interleaver for convolutional codes (TS 36.212
+/// Table 5.1.4-2); the PDCCH quadruplets use it too.
+const P_CC: [usize; 32] = [1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31, 0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30];
+
+/// Sub-block interleaving of `d` items (§5.1.4.2.1): their order, nulls dropped.
+fn interleave_cc(d: usize) -> Vec<usize> {
+    let r = d.div_ceil(32);
+    let nd = 32 * r - d;
+    (0..32 * r).map(|k| P_CC[k / r] + 32 * (k % r)).filter(|&y| y >= nd).map(|y| y - nd).collect()
 }
 
-/// The 1920 scrambled PBCH bits of one 40 ms period (§5.3.1, TS 36.211 §6.6.1).
-pub fn pbch_encode(mib: &Mib, pci: u16) -> Vec<u8> {
-    let a = mib.bits();
-    let crc = sdr_dsp::crc::crc16_bits(a.iter().map(|&b| b == 1), 0x1021, 0) ^ port_mask(mib.ports);
-    let c: Vec<u8> = a.iter().copied().chain((0..16).map(|i| (crc >> (15 - i) & 1) as u8)).collect();
-    let mut s = c[34..].iter().fold(0usize, |s, &b| s << 1 | b as usize); // the last six bits, newest low
-    let mut d = [[0u8; 40]; 3];
+/// Rate matcher of a convolutionally coded block of `d` bits per stream (§5.1.4.2): (stream, bit)
+/// of each bit of the circular buffer in order; the `e` bits sent repeat it.
+fn cc_order(d: usize) -> Vec<(usize, usize)> {
+    let v = interleave_cc(d);
+    (0..3).flat_map(|s| v.iter().map(move |&k| (s, k))).collect()
+}
+
+/// Tail-biting convolutional encoding (§5.1.3.1) and rate matching of `c` to `e` bits.
+fn tbcc_encode(c: &[u8], e: usize) -> Vec<u8> {
+    let mut s = c[c.len() - 6..].iter().fold(0usize, |s, &b| s << 1 | b as usize); // the last six bits, newest low
+    let mut d = [vec![0u8; c.len()], vec![0u8; c.len()], vec![0u8; c.len()]];
     for (k, &x) in c.iter().enumerate() {
         let w = tbcc_word(s, x as usize);
         for (i, stream) in d.iter_mut().enumerate() {
@@ -347,38 +376,54 @@ pub fn pbch_encode(mib: &Mib, pci: u16) -> Vec<u8> {
         }
         s = (s << 1 | x as usize) & 63;
     }
-    let e: Vec<u8> = collect_order().iter().map(|&(i, k)| d[i][k]).collect();
+    cc_order(c.len()).iter().map(|&(i, k)| d[i][k]).cycle().take(e).collect()
+}
+
+/// The inverse: `d` bits from any number of received soft values.
+fn tbcc_decode(soft: &[f32], d: usize) -> Vec<u8> {
+    let order = cc_order(d);
+    let mut streams = [vec![0f32; d], vec![0f32; d], vec![0f32; d]];
+    for (&(s, k), &v) in order.iter().cycle().zip(soft) {
+        streams[s][k] += v;
+    }
+    // Tail-biting: run the block three times from any state and keep the middle pass.
+    let mut t = sdr_dsp::viterbi::Trellis::newest_low(7, tbcc_word);
+    let mut bm = [0f32; 8];
+    for k in (0..3 * d).map(|k| k % d) {
+        sdr_dsp::viterbi::Trellis::branch_metrics(&[streams[0][k], streams[1][k], streams[2][k]], &mut bm);
+        t.step(&bm);
+    }
+    let mut bits = Vec::new();
+    t.traceback(t.best(), 0, &mut bits);
+    bits[d..2 * d].to_vec()
+}
+
+/// `a` followed by its CRC-16, masked with `mask` (§5.3.1.1, §5.3.3.2).
+fn with_crc16(a: &[u8], mask: u16) -> Vec<u8> {
+    let crc = sdr_dsp::crc::crc16_bits(a.iter().map(|&b| b == 1), 0x1021, 0) ^ mask;
+    a.iter().copied().chain((0..16).map(|i| (crc >> (15 - i) & 1) as u8)).collect()
+}
+
+/// `c` without its CRC-16, if that matches under `mask`.
+fn check_crc16(c: &[u8], mask: u16) -> Option<&[u8]> {
+    let a = &c[..c.len() - 16];
+    (with_crc16(a, mask) == c).then_some(a)
+}
+
+/// The 1920 scrambled PBCH bits of one 40 ms period (§5.3.1, TS 36.211 §6.6.1).
+pub fn pbch_encode(mib: &Mib, pci: u16) -> Vec<u8> {
+    let e = tbcc_encode(&with_crc16(&mib.bits(), port_mask(mib.ports)), 1920);
     let scr = gold(pci as u32, 1920);
-    (0..1920).map(|i| e[i % 120] ^ scr[i]).collect()
+    (0..1920).map(|i| e[i] ^ scr[i]).collect()
 }
 
 /// One radio frame's 480 PBCH soft bits (positive = 0) → the MIB, if a CRC matches; the frame's
 /// place in the 40 ms period gives the two low SFN bits.
 pub fn pbch_decode(soft: &[f32], pci: u16, ports: u8) -> Option<Mib> {
     let scr = gold(pci as u32, 1920);
-    let order = collect_order();
     (0..4).find_map(|q| {
-        let mut acc = [0f32; 120];
-        for (i, &v) in soft.iter().enumerate() {
-            acc[i % 120] += if scr[480 * q + i] == 1 { -v } else { v };
-        }
-        let mut streams = [[0f32; 40]; 3];
-        for (&(s, k), &v) in order.iter().zip(&acc) {
-            streams[s][k] = v;
-        }
-        // Tail-biting: run the block three times from any state and keep the middle pass.
-        let mut t = sdr_dsp::viterbi::Trellis::newest_low(7, tbcc_word);
-        let mut bm = [0f32; 8];
-        for k in (0..120).map(|k| k % 40) {
-            sdr_dsp::viterbi::Trellis::branch_metrics(&[streams[0][k], streams[1][k], streams[2][k]], &mut bm);
-            t.step(&bm);
-        }
-        let mut bits = Vec::new();
-        t.traceback(t.best(), 0, &mut bits);
-        let c = &bits[40..80];
-        let crc = sdr_dsp::crc::crc16_bits(c[..24].iter().map(|&b| b == 1), 0x1021, 0) ^ port_mask(ports);
-        let got = c[24..].iter().fold(0u16, |v, &b| v << 1 | b as u16);
-        (crc == got).then(|| Mib::from_bits(&c[..24], ports, q as u16)).flatten()
+        let d: Vec<f32> = soft.iter().enumerate().map(|(i, &v)| if scr[480 * q + i] == 1 { -v } else { v }).collect();
+        Mib::from_bits(check_crc16(&tbcc_decode(&d, 40), port_mask(ports))?, ports, q as u16)
     })
 }
 
@@ -396,12 +441,41 @@ pub struct Pbch {
 fn estimate(y: &[Complex32], pci: u16, port: usize, ns: usize, l: usize) -> ([Complex32; 72], f32) {
     let pts: Vec<(usize, Complex32)> = crs(pci, port, ns, l).into_iter().map(|(k, r)| (k, y[bin72(k)] * r.conj())).collect();
     let power = pts.iter().map(|p| p.1.norm_sqr()).sum::<f32>() / pts.len() as f32;
-    let h = std::array::from_fn(|k| {
-        let j = pts.iter().rposition(|p| p.0 <= k).unwrap_or(0).min(pts.len() - 2);
-        let ((k0, h0), (k1, h1)) = (pts[j], pts[j + 1]);
-        h0 + (h1 - h0) * ((k as f32 - k0 as f32) / (k1 - k0) as f32)
-    });
-    (h, power)
+    let h = interpolate(&pts, 72);
+    (std::array::from_fn(|k| h[k]), power)
+}
+
+/// Values at subcarriers 0..n, linear between (and beyond) the points (subcarrier, value).
+fn interpolate(pts: &[(usize, Complex32)], n: usize) -> Vec<Complex32> {
+    let mut j = 0;
+    (0..n)
+        .map(|k| {
+            while j + 2 < pts.len() && pts[j + 1].0 <= k {
+                j += 1;
+            }
+            let ((k0, h0), (k1, h1)) = (pts[j], pts[j + 1]);
+            h0 + (h1 - h0) * ((k as f32 - k0 as f32) / (k1 - k0) as f32)
+        })
+        .collect()
+}
+
+/// Soft bits (two per symbol, positive = 0) of the QPSK on the resource elements `r`, with the
+/// channel `h(port, i)` of each: one port as is, two or four by transmit diversity (§6.3.4.3).
+fn demod(r: &[Complex32], h: impl Fn(usize, usize) -> Complex32, ports: u8) -> Vec<f32> {
+    // Alamouti pair of REs i, i+1 on ports a, b → the two symbols.
+    let sfbc = |i: usize, a: usize, b: usize| {
+        let (ha, hb) = (h(a, i), h(b, i));
+        let (r0, r1) = (r[i], r[i + 1]);
+        [ha.conj() * r0 + hb * r1.conj(), ha.conj() * r1 - hb * r0.conj()]
+    };
+    let d: Vec<Complex32> = match ports {
+        1 => (0..r.len()).map(|i| r[i] * h(0, i).conj()).collect(),
+        2 => (0..r.len() / 2 * 2).step_by(2).flat_map(|i| sfbc(i, 0, 1)).collect(),
+        _ => (0..r.len() / 4 * 4).step_by(4).flat_map(|i| [sfbc(i, 0, 2), sfbc(i + 2, 1, 3)].concat()).collect(),
+    };
+    let mut soft: Vec<f32> = d.iter().flat_map(|v| [v.re, v.im]).collect();
+    soft.resize(2 * r.len(), 0.0);
+    soft
 }
 
 /// Subframe 0 whose PSS FFT window starts at `t` in `x` (already shifted to the carrier), for
@@ -434,22 +508,500 @@ pub fn pbch(fft: &dyn Fft<f32>, x: &[Complex32], t: usize, pci: u16) -> Option<P
             _ => h3[k],
         }
     };
-    // Alamouti pair of REs i, i+1 on ports a, b → the two symbols.
-    let sfbc = |i: usize, a: usize, b: usize| {
-        let (ha, hb) = (h(a, i), h(b, i));
-        let (r0, r1) = (r[i], r[i + 1]);
-        [ha.conj() * r0 + hb * r1.conj(), ha.conj() * r1 - hb * r0.conj()]
-    };
-    let soft = |d: Vec<Complex32>| -> Vec<f32> { d.iter().flat_map(|v| [v.re, v.im]).collect() };
-    let mib = [1u8, 2, 4].into_iter().find_map(|ports| {
-        let d: Vec<Complex32> = match ports {
-            1 => (0..r.len()).map(|i| r[i] * h(0, i).conj()).collect(),
-            2 => (0..r.len()).step_by(2).flat_map(|i| sfbc(i, 0, 1)).collect(),
-            _ => (0..r.len()).step_by(4).flat_map(|i| [sfbc(i, 0, 2), sfbc(i + 2, 1, 3)].concat()).collect(),
-        };
-        pbch_decode(&soft(d), pci, ports)
-    });
+    let mib = [1u8, 2, 4].into_iter().find_map(|ports| pbch_decode(&demod(&r, h, ports), pci, ports));
     Some(Pbch { mib, rsrp_db: 10.0 * (p0 as f64 / (NFFT * NFFT) as f64).max(1e-20).log10() })
+}
+
+// ---- System Information Block 1, over the whole bandwidth ----
+
+/// The RNTI that scrambles system information (TS 36.321 §7.1).
+pub const SI_RNTI: u16 = 0xFFFF;
+
+/// The 14 symbols × 12·n_rb subcarriers of the subframe whose first cyclic prefix starts at `t`
+/// in `x` (carrier-centred, sampled at the FFT size of `fft` times 15 kHz).
+pub fn subframe(fft: &dyn Fft<f32>, x: &[Complex32], t: usize, n_rb: usize) -> Option<Vec<Vec<Complex32>>> {
+    let n = fft.len();
+    // Windows start a little into the cyclic prefix, safe from the next symbol; undone per bin.
+    let (cp0, cp, back) = (n * 10 / NFFT, n * 9 / NFFT, n / NFFT);
+    (0..14)
+        .map(|l| {
+            let at = t + (l / 7) * (n * 15 / 2) + cp0 + (l % 7) * (n + cp) - back;
+            let mut s = x.get(at..at + n)?.to_vec();
+            fft.process(&mut s);
+            Some(
+                (0..12 * n_rb)
+                    .map(|k| {
+                        let b = bin_rb(k, n_rb, n);
+                        let f = if b > n / 2 { b as f64 - n as f64 } else { b as f64 };
+                        s[b] * Complex32::from_polar(1.0, (TAU * f * back as f64 / n as f64) as f32)
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// Channel of `port` on every resource element of subframe `sf`'s grid `y`, from its reference
+/// signals: linear between them in frequency, then in time.
+fn channel(y: &[Vec<Complex32>], pci: u16, port: usize, sf: usize, n_rb: usize) -> Vec<Vec<Complex32>> {
+    let at: &[usize] = if port < 2 { &[0, 4, 7, 11] } else { &[1, 8] };
+    let est: Vec<Vec<Complex32>> = at
+        .iter()
+        .map(|&l| interpolate(&crs_rb(pci, port, 2 * sf + l / 7, l % 7, n_rb).into_iter().map(|(k, r)| (k, y[l][k] * r.conj())).collect::<Vec<_>>(), 12 * n_rb))
+        .collect();
+    (0..14)
+        .map(|l| {
+            let j = at.iter().rposition(|&a| a <= l).unwrap_or(0).min(at.len() - 2);
+            let w = ((l as f32 - at[j] as f32) / (at[j + 1] - at[j]) as f32).clamp(0.0, 1.0);
+            est[j].iter().zip(&est[j + 1]).map(|(a, b)| a + (b - a) * w).collect()
+        })
+        .collect()
+}
+
+/// A resource-element group (§6.2.4): its symbol, representative subcarrier and four REs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Reg {
+    pub l: usize,
+    pub k0: usize,
+    pub k: [usize; 4],
+}
+
+/// The REGs of symbol `l`, in frequency order: six subcarriers less two reference signals in
+/// the symbols that carry them, four otherwise.
+fn regs(l: usize, n_rb: usize, pci: u16, ports: u8) -> Vec<Reg> {
+    let rs = l == 0 || (l == 1 && ports == 4);
+    let size = if rs { 6 } else { 4 };
+    (0..12 * n_rb)
+        .step_by(size)
+        .map(|k0| {
+            let mut ks = (k0..k0 + size).filter(|&k| !rs || k % 3 != pci as usize % 3);
+            Reg { l, k0, k: std::array::from_fn(|_| ks.next().unwrap_or(k0)) }
+        })
+        .collect()
+}
+
+/// The control region of `symbols` symbols: the PCFICH's four REGs (§6.7.4) and the PDCCH's in
+/// mapping order (§6.8.5), the PHICH's (§6.9.3) left out.
+pub(crate) fn control(n_rb: usize, pci: u16, mib: &Mib, symbols: usize) -> (Vec<Reg>, Vec<Reg>) {
+    let all: Vec<Vec<Reg>> = (0..symbols.max(3)).map(|l| regs(l, n_rb, pci, mib.ports)).collect();
+    let n = 2 * n_rb;
+    let pcfich: Vec<Reg> = (0..4).map(|i| all[0][(pci as usize % n + i * n_rb / 2) % n]).collect();
+    let free: Vec<Vec<Reg>> = all.iter().map(|s| s.iter().filter(|r| !pcfich.contains(r)).copied().collect()).collect();
+    let groups = (mib.phich_ng_sixths as usize * n_rb).div_ceil(48);
+    let n0 = free[0].len();
+    let phich: Vec<Reg> = (0..groups)
+        .flat_map(|m| (0..3).map(move |i| (m, i)))
+        .map(|(m, i)| {
+            let s = &free[if mib.phich_extended { i } else { 0 }];
+            s[(pci as usize * s.len() / n0 + m + i * s.len() / 3) % s.len()]
+        })
+        .collect();
+    let mut pdcch: Vec<Reg> = free[..symbols].concat().into_iter().filter(|r| !phich.contains(r)).collect();
+    pdcch.sort_by_key(|r| (r.k0, r.l));
+    (pcfich, pdcch)
+}
+
+/// For each PDCCH REG in order, the symbol quadruplet it carries: the sub-block interleaver,
+/// then a cyclic shift by the cell id (§6.8.5).
+pub(crate) fn quadruplets(m: usize, pci: u16) -> Vec<usize> {
+    let w = interleave_cc(m);
+    (0..m).map(|j| w[(j + pci as usize) % m]).collect()
+}
+
+/// PCFICH codeword of a CFI (TS 36.212 Table 5.3.4-1).
+pub(crate) fn cfi_bits(cfi: u8) -> [u8; 32] {
+    let p = [[0, 1, 1], [1, 0, 1], [1, 1, 0]][cfi as usize - 1];
+    std::array::from_fn(|i| p[i % 3])
+}
+
+/// Scrambling of the PCFICH (§6.7.1), the PDCCH (§6.8.2) and a PDSCH for `rnti` (§6.3.1) in
+/// subframe `sf`.
+pub(crate) fn scrambling(what: &str, pci: u16, sf: usize, rnti: u16, len: usize) -> Vec<u8> {
+    let (sf, id) = (sf as u32, pci as u32);
+    let c_init = match what {
+        "pcfich" => (((sf + 1) * (2 * id + 1)) << 9) + id,
+        "pdcch" => (sf << 9) + id,
+        _ => ((rnti as u32) << 14) + (sf << 9) + id,
+    };
+    gold(c_init, len)
+}
+
+/// Positive soft values for 0, negative for 1, under scrambling bits `c`.
+fn descramble(soft: &mut [f32], c: &[u8]) {
+    for (v, &b) in soft.iter_mut().zip(c) {
+        if b == 1 {
+            *v = -*v;
+        }
+    }
+}
+
+/// A downlink assignment of DCI format 1A or 1C for a broadcast block (TS 36.212 §5.3.3.1.3–4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dci {
+    pub format_1c: bool,
+    /// Distributed virtual resource blocks (always on 1C).
+    pub distributed: bool,
+    /// The second RB gap (from 50 resource blocks up).
+    pub gap2: bool,
+    /// Resource indication value (§7.1.6.3 of TS 36.213).
+    pub riv: u32,
+    /// 1A: the MCS, which is the TBS index for broadcast; 1C: the TBS index.
+    pub mcs: u8,
+    /// 1A: redundancy version; 1C carries none.
+    pub rv: u8,
+    /// 1A: the TBS table column N_PRB is 3 rather than 2.
+    pub n_prb3: bool,
+}
+
+fn bits_for(values: usize) -> usize {
+    (usize::BITS - (values - 1).leading_zeros()) as usize
+}
+
+/// N_gap of a bandwidth (TS 36.211 Table 6.2.3.2-1).
+fn n_gap(n_rb: usize, gap2: bool) -> usize {
+    match (n_rb, gap2) {
+        (..=10, _) => n_rb.div_ceil(2),
+        (11, _) => 4,
+        (..=19, _) => 8,
+        (..=26, _) => 12,
+        (..=44, _) => 18,
+        (..=63, false) | (..=49, true) => 27,
+        (..=63, true) => 9,
+        (..=79, false) => 32,
+        (_, false) => 48,
+        (_, true) => 16,
+    }
+}
+
+/// Number of distributed VRBs: N_VRB^DL.
+fn n_vrb(n_rb: usize, gap2: bool) -> usize {
+    let g = n_gap(n_rb, gap2);
+    if gap2 { n_rb / (2 * g) * 2 * g } else { 2 * g.min(n_rb - g) }
+}
+
+/// 1C's allocation step (TS 36.213 Table 7.1.6.3-1).
+fn n_step(n_rb: usize) -> usize {
+    if n_rb < 50 { 2 } else { 4 }
+}
+
+/// RIV ↔ (start, length) over `n` blocks.
+fn riv(start: usize, len: usize, n: usize) -> u32 {
+    (if len - 1 <= n / 2 { n * (len - 1) + start } else { n * (n - len + 1) + n - 1 - start }) as u32
+}
+
+fn from_riv(riv: u32, n: usize) -> (usize, usize) {
+    let (len, start) = (riv as usize / n + 1, riv as usize % n);
+    if start + len > n { (n - 1 - start, n - len + 2) } else { (start, len) }
+}
+
+/// PRB of distributed VRB `v` in slot `slot` (TS 36.211 §6.2.3.2).
+fn vrb_to_prb(v: usize, slot: usize, n_rb: usize, gap2: bool) -> usize {
+    let (gap, nv) = (n_gap(n_rb, gap2), n_vrb(n_rb, gap2));
+    let unit = if gap2 { 2 * gap } else { nv };
+    let p = match n_rb {
+        0..=10 => 1,
+        11..=26 => 2,
+        27..=63 => 3,
+        _ => 4,
+    };
+    let rows = unit.div_ceil(4 * p) * p;
+    let nulls = 4 * rows - unit;
+    let (t, base) = (v % unit, unit * (v / unit));
+    let n1 = 2 * rows * (t % 2) + t / 2 + base;
+    let n2 = rows * (t % 4) + t / 4 + base;
+    let mut n = if nulls != 0 && t >= unit - nulls {
+        if t % 2 == 1 { n1 - rows } else { n1 - rows + nulls / 2 }
+    } else if nulls != 0 && t % 4 >= 2 {
+        n2 - nulls / 2
+    } else {
+        n2
+    };
+    if slot == 1 {
+        n = (n - base + unit / 2) % unit + base;
+    }
+    if n < nv / 2 { n } else { n + gap - nv / 2 }
+}
+
+/// Transport block sizes for broadcast assignments (TS 36.213 Table 7.1.7.2.1-1, columns 2 and 3,
+/// and Table 7.1.7.2.3-1).
+const TBS_2: [u16; 27] = [32, 56, 72, 104, 120, 144, 176, 224, 256, 296, 328, 376, 440, 488, 552, 600, 632, 696, 776, 840, 904, 1000, 1064, 1128, 1192, 1256, 1480];
+const TBS_3: [u16; 27] = [56, 88, 144, 176, 208, 224, 256, 328, 392, 456, 504, 584, 680, 744, 840, 904, 968, 1064, 1160, 1288, 1384, 1480, 1608, 1736, 1800, 1864, 2216];
+const TBS_1C: [u16; 32] = [40, 56, 72, 120, 136, 144, 176, 208, 224, 256, 280, 296, 328, 336, 392, 488, 552, 600, 632, 696, 776, 840, 904, 1000, 1064, 1128, 1224, 1288, 1384, 1480, 1608, 1736];
+
+impl Dci {
+    /// Payload size in bits: format 1A padded as the common search space requires, or 1C.
+    pub fn size(n_rb: usize, format_1c: bool) -> usize {
+        if format_1c {
+            let n = n_vrb(n_rb, false) / n_step(n_rb);
+            usize::from(n_rb >= 50) + bits_for(n * (n + 1) / 2) + 5
+        } else {
+            let a = bits_for(n_rb * (n_rb + 1) / 2) + 15;
+            a + usize::from([12, 14, 16, 20, 24, 26, 32, 40, 44, 56].contains(&a))
+        }
+    }
+
+    /// An assignment of `len` resource blocks from `start`, for tests and the transmitter.
+    pub fn new(n_rb: usize, format_1c: bool, distributed: bool, start: usize, len: usize, mcs: u8, rv: u8) -> Self {
+        let r = if format_1c {
+            let s = n_step(n_rb);
+            riv(start / s, len / s, n_vrb(n_rb, false) / s)
+        } else {
+            riv(start, len, n_rb)
+        };
+        Self { format_1c, distributed: distributed || format_1c, gap2: false, riv: r, mcs, rv, n_prb3: true }
+    }
+
+    pub fn bits(&self, n_rb: usize) -> Vec<u8> {
+        let mut b = Vec::new();
+        let mut put = |v: u32, n: usize| b.extend((0..n).rev().map(|i| (v >> i & 1) as u8));
+        let rb = bits_for(n_rb * (n_rb + 1) / 2);
+        if self.format_1c {
+            if n_rb >= 50 {
+                put(self.gap2.into(), 1);
+            }
+            let n = n_vrb(n_rb, false) / n_step(n_rb);
+            put(self.riv, bits_for(n * (n + 1) / 2));
+            put(self.mcs.into(), 5);
+        } else {
+            put(1, 1);
+            put(self.distributed.into(), 1);
+            put(self.riv, rb);
+            put(self.mcs.into(), 5);
+            put(0, 3);
+            put(self.gap2.into(), 1);
+            put(self.rv.into(), 2);
+            put(self.n_prb3.into(), 2);
+        }
+        b.resize(Self::size(n_rb, self.format_1c), 0);
+        b
+    }
+
+    pub fn from_bits(b: &[u8], n_rb: usize, format_1c: bool) -> Option<Self> {
+        let mut at = 0;
+        let mut get = |n: usize| {
+            at += n;
+            b[at - n..at].iter().fold(0u32, |v, &x| v << 1 | x as u32)
+        };
+        if format_1c {
+            let gap2 = n_rb >= 50 && get(1) == 1;
+            let n = n_vrb(n_rb, false) / n_step(n_rb);
+            let riv = get(bits_for(n * (n + 1) / 2));
+            return Some(Self { format_1c, distributed: true, gap2, riv, mcs: get(5) as u8, rv: 0, n_prb3: false });
+        }
+        if get(1) != 1 {
+            return None; // format 0
+        }
+        let distributed = get(1) == 1;
+        let riv = get(bits_for(n_rb * (n_rb + 1) / 2));
+        let mcs = get(5) as u8;
+        get(3);
+        let gap2 = get(1) == 1 && distributed && n_rb >= 50;
+        Some(Self { format_1c, distributed, gap2, riv, mcs, rv: get(2) as u8, n_prb3: get(2) & 1 == 1 })
+    }
+
+    /// The physical resource blocks of each slot, if the allocation fits the bandwidth.
+    pub fn prbs(&self, n_rb: usize) -> Option<[Vec<usize>; 2]> {
+        let (start, len, limit) = if self.format_1c {
+            let s = n_step(n_rb);
+            let (a, l) = from_riv(self.riv, n_vrb(n_rb, false) / s);
+            (a * s, l * s, n_vrb(n_rb, false))
+        } else {
+            let (a, l) = from_riv(self.riv, n_rb);
+            (a, l, if self.distributed { n_vrb(n_rb, self.gap2) } else { n_rb })
+        };
+        if start + len > limit || len == 0 {
+            return None;
+        }
+        Some(std::array::from_fn(|slot| {
+            let mut p: Vec<usize> = (start..start + len).map(|v| if self.distributed { vrb_to_prb(v, slot, n_rb, self.gap2) } else { v }).collect();
+            p.sort_unstable();
+            p
+        }))
+    }
+
+    /// Transport block size in bits.
+    pub fn tbs(&self) -> Option<usize> {
+        let t = if self.format_1c { TBS_1C.get(self.mcs as usize) } else if self.n_prb3 { TBS_3.get(self.mcs as usize) } else { TBS_2.get(self.mcs as usize) };
+        t.map(|&t| t as usize)
+    }
+
+    /// Coded onto `e` PDCCH bits, its CRC masked with `rnti` (TS 36.212 §5.3.3).
+    pub fn encode(&self, n_rb: usize, rnti: u16, e: usize) -> Vec<u8> {
+        tbcc_encode(&with_crc16(&self.bits(n_rb), rnti), e)
+    }
+}
+
+/// PDSCH resource elements (symbol, subcarrier) of subframe `sf` on the blocks `prbs` of each
+/// slot, from symbol `first`, in mapping order (§6.3.5): reference signals, and the sync signals
+/// and PBCH in the centre 72 subcarriers of subframes 0 and 5, left out.
+pub(crate) fn pdsch_res(prbs: &[Vec<usize>; 2], first: usize, n_rb: usize, pci: u16, ports: u8, sf: usize) -> Vec<(usize, usize)> {
+    let v = pci as usize % 6;
+    let centre = 6 * n_rb - 36..6 * n_rb + 36;
+    (first..14)
+        .flat_map(|l| prbs[l / 7].iter().flat_map(move |&p| (12 * p..12 * p + 12).map(move |k| (l, k))))
+        .filter(|&(l, k)| {
+            let s = l % 7;
+            let crs = match s {
+                0 | 4 if ports == 1 => k % 6 == (v + if s == 4 { 3 } else { 0 }) % 6,
+                0 | 4 => k % 3 == v % 3,
+                1 => ports == 4 && k % 3 == v % 3,
+                _ => false,
+            };
+            let sync = (sf == 0 || sf == 5) && l < 7 && s >= 5 && centre.contains(&k);
+            let pbch = sf == 0 && l >= 7 && s < 4 && centre.contains(&k);
+            !(crs || sync || pbch)
+        })
+        .collect()
+}
+
+/// DL-SCH channel coding of transport block `a` onto `g` bits (TS 36.212 §5.3.2): CRC-24A, one
+/// code block (enough for system information), turbo code, rate matching for `rv`.
+pub fn dlsch_encode(a: &[u8], g: usize, rv: usize) -> Option<Vec<u8>> {
+    let crc = sdr_dsp::crc::crc24_bits(a.iter().map(|&b| b == 1), CRC24A, 0);
+    let b: Vec<u8> = a.iter().copied().chain((0..24).rev().map(|i| (crc >> i & 1) as u8)).collect();
+    let k = sdr_dsp::turbo::block_size(b.len())?;
+    let filler = k - b.len();
+    let c: Vec<u8> = std::iter::repeat_n(0, filler).chain(b).collect();
+    Some(sdr_dsp::turbo::rate_match(&sdr_dsp::turbo::encode(&c)?, filler, g, rv))
+}
+
+const CRC24A: u32 = 0x86_4CFB;
+
+/// The inverse for a block of `tbs` bits: the block, if its CRC matches.
+pub fn dlsch_decode(soft: &[f32], tbs: usize, rv: usize) -> Option<Vec<u8>> {
+    let k = sdr_dsp::turbo::block_size(tbs + 24)?;
+    let filler = k - tbs - 24;
+    let d = sdr_dsp::turbo::rate_recover(soft, k, filler, rv);
+    let ok = |c: &[u8]| sdr_dsp::crc::crc24_bits(c[filler..].iter().map(|&b| b == 1), CRC24A, 0) == 0;
+    let c = sdr_dsp::turbo::decode([&d[0], &d[1], &d[2]], 8, ok)?;
+    Some(c[filler..filler + tbs].to_vec())
+}
+
+/// What a cell's System Information Block 1 says about it (TS 36.331 §6.2.2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sib1 {
+    /// The networks the cell belongs to: (MCC, MNC) as digit strings, the primary one first.
+    pub plmns: Vec<(String, String)>,
+    pub tac: u16,
+    /// The 28-bit cell identity: eNodeB id (20 bits) and cell (8 bits).
+    pub cid: u32,
+    pub barred: bool,
+    /// Frequency band indicator (1..64).
+    pub band: u8,
+}
+
+impl Sib1 {
+    /// Unaligned PER of a BCCH-DL-SCH message carrying this SIB1, with one scheduling entry,
+    /// padded to `bits`.
+    pub fn encode(&self, bits: usize) -> Vec<u8> {
+        let mut b = Vec::new();
+        let mut put = |v: u32, n: usize| b.extend((0..n).rev().map(|i| (v >> i & 1) as u8));
+        put(0b01, 2); // c1, systemInformationBlockType1
+        put(0, 3); // no p-Max, tdd-Config, nonCriticalExtension
+        put(0, 1); // no csg-Identity
+        put(self.plmns.len() as u32 - 1, 3);
+        for (mcc, mnc) in &self.plmns {
+            put(1, 1);
+            mcc.bytes().for_each(|d| put((d - b'0').into(), 4));
+            put(u32::from(mnc.len() == 3), 1);
+            mnc.bytes().for_each(|d| put((d - b'0').into(), 4));
+            put(1, 1); // notReserved
+        }
+        put(self.tac.into(), 16);
+        put(self.cid, 28);
+        put(u32::from(!self.barred), 1);
+        put(0b10, 2); // intraFreqReselection notAllowed, csg-Indication false
+        put(0, 1);
+        put(70 - 64, 6); // q-RxLevMin -64
+        put(self.band as u32 - 1, 6);
+        put(0, 5); // one SchedulingInfo
+        put(1, 3); // rf16
+        put(0, 5); // mapping no further SIBs
+        put(3, 3); // ms10
+        put(0, 5); // systemInfoValueTag
+        b.resize(bits, 0);
+        b
+    }
+
+    /// Parses the BCCH-DL-SCH message `b` (bits) up to the band indicator.
+    pub fn parse(b: &[u8]) -> Option<Self> {
+        let mut at = 0;
+        let mut get = |n: usize| -> Option<u32> {
+            at += n;
+            Some(b.get(at - n..at)?.iter().fold(0u32, |v, &x| v << 1 | x as u32))
+        };
+        if get(2)? != 0b01 {
+            return None; // another message (SystemInformation)
+        }
+        let opt = get(3)?;
+        let csg = get(1)? == 1;
+        let mut plmns: Vec<(String, String)> = Vec::new();
+        let digits = |get: &mut dyn FnMut(usize) -> Option<u32>, n: usize| -> Option<String> { (0..n).map(|_| get(4).filter(|&d| d < 10).map(|d| char::from(b'0' + d as u8))).collect() };
+        for _ in 0..=get(3)? {
+            let mcc = if get(1)? == 1 { digits(&mut get, 3)? } else { plmns.last()?.0.clone() };
+            let n = 2 + get(1)? as usize;
+            plmns.push((mcc, digits(&mut get, n)?));
+            get(1)?;
+        }
+        let tac = get(16)? as u16;
+        let cid = get(28)?;
+        let barred = get(1)? == 0;
+        get(2 + if csg { 27 } else { 0 })?;
+        let offset = get(1)? == 1;
+        get(6 + if offset { 3 } else { 0 } + if opt & 4 != 0 { 6 } else { 0 })?;
+        let band = get(6)? as u8 + 1;
+        Some(Self { plmns, tac, cid, barred, band })
+    }
+}
+
+/// Reads SIB1 from subframe 5 of frame `sfn` (even), which starts at `t` in `x` (sampled at
+/// [`nfft_for`]`(mib.n_rb)` × 15 kHz, carrier-centred): CFI from the PCFICH, a format 1A or 1C
+/// assignment for the SI-RNTI in the PDCCH's common search space, then the PDSCH.
+pub fn sib1(fft: &dyn Fft<f32>, x: &[Complex32], t: usize, pci: u16, mib: &Mib, sfn: u16) -> Option<Sib1> {
+    let (n_rb, ports, sf) = (mib.n_rb as usize, mib.ports, 5);
+    let y = subframe(fft, x, t, n_rb)?;
+    let h: Vec<Vec<Vec<Complex32>>> = (0..ports as usize).map(|p| channel(&y, pci, p, sf, n_rb)).collect();
+    let soft = |res: &[(usize, usize)]| {
+        let r: Vec<Complex32> = res.iter().map(|&(l, k)| y[l][k]).collect();
+        demod(&r, |p, i| h[p][res[i].0][res[i].1], ports)
+    };
+    let reg_res = |regs: &[Reg]| -> Vec<(usize, usize)> { regs.iter().flat_map(|r| r.k.map(|k| (r.l, k))).collect() };
+    // PCFICH: the CFI whose codeword correlates best.
+    let (pcfich, _) = control(n_rb, pci, mib, 1);
+    let mut s = soft(&reg_res(&pcfich));
+    descramble(&mut s, &scrambling("pcfich", pci, sf, 0, 32));
+    let cfi = (1..=3u8).max_by(|&a, &b| {
+        let score = |c: u8| cfi_bits(c).iter().zip(&s).map(|(&b, &v)| if b == 0 { v } else { -v }).sum::<f32>();
+        score(a).total_cmp(&score(b))
+    })?;
+    let symbols = cfi as usize + usize::from(n_rb <= 10);
+    let (_, pdcch) = control(n_rb, pci, mib, symbols);
+    let quad = quadruplets(pdcch.len(), pci);
+    let s = soft(&reg_res(&pdcch));
+    let mut z = vec![0f32; s.len()];
+    for (j, &q) in quad.iter().enumerate() {
+        z[8 * q..8 * q + 8].copy_from_slice(&s[8 * j..8 * j + 8]);
+    }
+    let c = scrambling("pdcch", pci, sf, 0, z.len());
+    descramble(&mut z, &c);
+    // Common search space: aggregation 4 and 8 over the first 16 CCEs (TS 36.213 §9.1.1).
+    let cces = pdcch.len() / 9;
+    let dci = [4usize, 8]
+        .into_iter()
+        .flat_map(|l| (0..16 / l).map(move |m| (l, l * (m % (cces / l).max(1)))))
+        .filter(|&(l, c)| c + l <= cces)
+        .flat_map(|(l, c)| [false, true].map(|f| (l, c, f)))
+        .find_map(|(l, c, f)| {
+            let a = check_crc16(&tbcc_decode(&z[72 * c..72 * (c + l)], Dci::size(n_rb, f) + 16), SI_RNTI)?.to_vec();
+            Dci::from_bits(&a, n_rb, f)
+        })?;
+    let res = pdsch_res(&dci.prbs(n_rb)?, symbols, n_rb, pci, ports, sf);
+    let mut s = soft(&res);
+    let c = scrambling("pdsch", pci, sf, SI_RNTI, s.len());
+    descramble(&mut s, &c);
+    // 1C has no RV field: SIB1 cycles through them over four transmissions (TS 36.321 §5.3.1).
+    let rv = if dci.format_1c { (3 * (sfn as usize / 2 % 4)).div_ceil(2) % 4 } else { dci.rv as usize };
+    Sib1::parse(&dlsch_decode(&s, dci.tbs()?, rv)?)
 }
 
 /// LTE downlink bands in common European use: (name, F_DL_low MHz, N_Offs-DL, first, last EARFCN)
@@ -516,6 +1068,82 @@ mod tests {
             soft[..120].iter_mut().for_each(|v| *v = -*v);
             soft[200..260].iter_mut().for_each(|v| *v = 0.0);
             assert_eq!(pbch_decode(&soft, pci, 2).map(|m| m.sfn), Some(sfn));
+        }
+    }
+
+    fn test_sib1() -> Sib1 {
+        Sib1 { plmns: vec![("238".into(), "01".into()), ("238".into(), "020".into())], tac: 0x1234, cid: 0x0AB_CDE1, barred: false, band: 20 }
+    }
+
+    #[test]
+    fn sib1_and_dci_fields_round_trip() {
+        let s = test_sib1();
+        let b = s.encode(176);
+        assert_eq!(Sib1::parse(&b), Some(s.clone()));
+        // A SystemInformation message, or one cut short, is not a SIB1.
+        assert_eq!(Sib1::parse(&[&[0, 0][..], &b[2..]].concat()), None);
+        assert_eq!(Sib1::parse(&b[..60]), None);
+        // DCI sizes for 1.4 to 20 MHz (format 1A padded, as the common search space has them).
+        let sizes: Vec<usize> = [6, 15, 25, 50, 75, 100].iter().map(|&n| Dci::size(n, false)).collect();
+        assert_eq!(sizes, [21, 22, 25, 27, 27, 28]);
+        for n_rb in [6usize, 15, 25, 50, 100] {
+            for (f1c, dist) in [(false, false), (false, true), (true, true)] {
+                let d = Dci::new(n_rb, f1c, dist, 2, 4, 3, 1);
+                let back = Dci::from_bits(&d.bits(n_rb), n_rb, f1c).unwrap();
+                assert_eq!((back.riv, back.mcs, back.distributed), (d.riv, d.mcs, d.distributed), "{n_rb} {f1c}");
+                let p = back.prbs(n_rb).unwrap();
+                for slot in &p {
+                    assert_eq!(slot.len(), 4);
+                    assert!(slot.iter().all(|&b| b < n_rb) && slot.windows(2).all(|w| w[0] < w[1]), "{n_rb} {f1c} {dist}: {p:?}");
+                }
+                if !dist {
+                    assert_eq!(p[0], p[1]);
+                }
+            }
+        }
+        // An allocation beyond the distributed blocks (24 of 25 here) is refused.
+        assert_eq!(Dci { distributed: true, ..Dci::new(25, false, false, 20, 5, 0, 0) }.prbs(25), None);
+    }
+
+    #[test]
+    fn dlsch_needs_its_crc() {
+        let a = test_sib1().encode(176);
+        let e = dlsch_encode(&a, 800, 0).unwrap();
+        let soft: Vec<f32> = e.iter().map(|&b| 1.0 - 2.0 * b as f32).collect();
+        assert_eq!(dlsch_decode(&soft, 176, 0), Some(a.clone()));
+        assert_eq!(dlsch_decode(&soft, 176, 2), None);
+        // The same block with its CRC off by one bit never passes.
+        let crc = sdr_dsp::crc::crc24_bits(a.iter().map(|&b| b == 1), CRC24A, 0) ^ 1;
+        let c: Vec<u8> = std::iter::repeat_n(0, 8).chain(a.iter().copied()).chain((0..24).rev().map(|i| (crc >> i & 1) as u8)).collect();
+        let bad = sdr_dsp::turbo::rate_match(&sdr_dsp::turbo::encode(&c).unwrap(), 8, 800, 0);
+        assert_eq!(dlsch_decode(&bad.iter().map(|&b| 1.0 - 2.0 * b as f32).collect::<Vec<f32>>(), 176, 0), None);
+    }
+
+    #[test]
+    fn sib1_from_a_generated_cell() {
+        let sib = test_sib1();
+        let cases = [(17u16, 1u8, false, false, false, 2u8), (152, 2, true, true, false, 2), (431, 4, false, true, true, 3), (5, 2, false, false, false, 3)];
+        for (pci, ports, f1c, dist, ext, cfi) in cases {
+            let mib = Mib { n_rb: 6, phich_extended: ext, phich_ng_sixths: 6, sfn: 0, ports };
+            // 176 bits: MCS 3 in the N_PRB = 3 column (1A), or TBS index 6 (1C).
+            let dci = Dci::new(6, f1c, dist, 2, 4, if f1c { 6 } else { 3 }, 1);
+            let tx = |rnti| crate::synth::Sib1Tx { tb: sib.encode(176), dci, rnti, cfi, cces: 4 };
+            let rx = LteRx::default();
+            let fft = FftPlanner::new().plan_fft_forward(NFFT);
+            let look = |x: &[Complex32]| {
+                let f = rx.search(&x[..BLOCK])?;
+                let shifted: Vec<Complex32> = x.iter().enumerate().map(|(n, &v)| v * Complex32::from_polar(1.0, (-TAU * f.exact_hz * n as f64 / RATE % TAU) as f32)).collect();
+                let m = f.pbch?.mib?;
+                // Subframe 5 of this frame, or of the next if this one is odd; subframe 0 starts
+                // 6.5 symbols before its PSS window.
+                let odd = m.sfn as usize % 2;
+                sib1(fft.as_ref(), &shifted, f.sf0 - 832 + HALF + 2 * HALF * odd, f.pci, &m, m.sfn + odd as u16)
+            };
+            let x = crate::synth::lte_sib1(pci, &mib, &tx(SI_RNTI), 40, 3, 2_500.0, 10.0, pci as u64);
+            assert_eq!(look(&x[19_200 - 500..]).as_ref(), Some(&sib), "PCI {pci}, {ports} ports, 1C {f1c}");
+            // Another RNTI's assignment is not system information.
+            let x = crate::synth::lte_sib1(pci, &mib, &tx(0x1234), 40, 3, 2_500.0, 10.0, pci as u64);
+            assert_eq!(look(&x[19_200 - 500..]), None, "PCI {pci}");
         }
     }
 

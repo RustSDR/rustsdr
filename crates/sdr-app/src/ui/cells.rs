@@ -1,7 +1,7 @@
 //! The mobile cell scan on the GSM card: it borrows the radio (like the DAB scan, also in the browser), sweeps the
 //! common European LTE, UMTS and 5G NR bands with the shared scan engine, and on every raster
 //! point with a flat signal looks once for a cell (`sdr_ch_cellscan::detect`). Only what every
-//! phone reads before it connects: cell numbers, levels and the LTE MIB.
+//! phone reads before it connects: cell numbers, levels and the LTE and NR MIB.
 
 use super::theme;
 use super::scan;
@@ -30,10 +30,20 @@ pub(crate) fn line(p: &Value) -> String {
                 Some(bw) => format!(" · {bw} MHz, {} port{}", p["ports"], if p["ports"] == 1 { "" } else { "s" }),
                 None => String::new(),
             };
-            format!("LTE {band} · {mhz:.1} MHz · PCI {}{mib} · RSRP {:.1} dB", p["pci"], f("rsrp_db"))
+            let sib1 = match (p["mcc"].as_str(), p["mnc"].as_str(), p["cid"].as_u64()) {
+                (Some(mcc), Some(mnc), Some(cid)) => format!(" · {mcc}-{mnc} · TAC {} · eNB {}, cell {}{}", p["tac"], cid >> 8, cid & 0xFF, if p["cell_barred"] == true { " · barred" } else { "" }),
+                _ => String::new(),
+            };
+            format!("LTE {band} · {mhz:.1} MHz · PCI {}{mib} · RSRP {:.1} dB{sib1}", p["pci"], f("rsrp_db"))
         }
         Some("umts") => format!("UMTS {band} · {mhz:.1} MHz · PSC {} · RSCP {:.1} dB · Ec/No {:.1} dB", p["psc"], f("rscp_db"), f("ec_no_db")),
-        _ => format!("5G NR {band} · {mhz:.2} MHz · PCI {} · {} kHz · SS-RSRP {:.1} dB", p["pci"], p["scs_khz"], f("ss_rsrp_db")),
+        _ => {
+            let mib = match p["sfn"].as_u64() {
+                Some(sfn) => format!(" · SFN {sfn}{}", if p["cell_barred"] == true { " · barred" } else { "" }),
+                None => String::new(),
+            };
+            format!("5G NR {band} · {mhz:.2} MHz · PCI {} · {} kHz · SS-RSRP {:.1} dB{mib}", p["pci"], p["scs_khz"], f("ss_rsrp_db"))
+        }
     }
 }
 
@@ -60,7 +70,7 @@ impl App {
     /// Scan button, explanation and the cells found, under the GSM card.
     pub(crate) fn cells_card(&mut self, ui: &mut egui::Ui, hw: bool) {
         ui.label(RichText::new("LTE, UMTS and 5G cells").strong());
-        ui.add(egui::Label::new(RichText::new("Scan sweeps the common European 4G, 3G and 5G bands and lists every cell it can synchronise to: its cell number, level and, on LTE, bandwidth and antenna count from the Master Information Block. Only the broadcast every phone reads before it connects. The radio is busy for several minutes; it needs 1.92 MS/s or more (3.84 MS/s for UMTS and 5G n78).").small().color(theme::TEXT_DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new("Scan sweeps the common European 4G, 3G and 5G bands and lists every cell it can synchronise to: its cell number, level and, from the Master Information Block, the bandwidth and antenna count on LTE and the frame number and whether the cell is barred on 5G. When the radio is fast enough for a whole LTE cell (a HackRF), also its network, tracking area and cell identity from SIB1. Only the broadcast every phone reads before it connects. The radio is busy for several minutes; it needs 1.92 MS/s or more (3.84 MS/s for UMTS and 5G n78).").small().color(theme::TEXT_DIM)).wrap());
         ui.horizontal(|ui| {
             if self.rig.dec.cells.scan.is_some() {
                 if ui.button("■  Stop scan").clicked() {
@@ -106,9 +116,11 @@ impl App {
 
     fn cells_scan(&mut self) {
         self.claim_radio("gsm");
-        // 3.84 MS/s carries a whole UMTS channel and an n78 PSS; else the fastest above 1.92 MS/s.
+        // The fastest up to 20 MS/s: 3.84 MS/s carries a whole UMTS channel and an n78 PSS, 19.2 MS/s
+        // a whole 20 MHz LTE cell for its SIB1; at least 1.92 MS/s.
         let rates = &self.rig.sample_rates;
-        let rate = rates.iter().copied().filter(|r| *r >= 3.84e6 * 0.999).reduce(f64::min).or_else(|| rates.iter().copied().filter(|r| *r >= 1.92e6 * 0.999).reduce(f64::max)).unwrap_or(self.rig.rate);
+        let usable = || rates.iter().copied().filter(|r| *r >= 1.92e6 * 0.999);
+        let rate = usable().filter(|r| *r <= 20e6).reduce(f64::max).or_else(|| usable().reduce(f64::min)).unwrap_or(self.rig.rate);
         if rate != self.rig.rate {
             self.rig.engine.send(sdr_core::Command::SetSampleRate { hz: rate });
         }
@@ -129,8 +141,8 @@ impl App {
             }
             Some(cell)
         });
-        // 25 ms of NR or UMTS, a little more for the resampler and the radio's first samples.
-        let (run, job) = scan::start(self.ctx.clone(), plan(rate), 0.03, detect);
+        // 25 ms of NR or UMTS, 35 ms for an LTE SIB1.
+        let (run, job) = scan::start(self.ctx.clone(), plan(rate), 0.035, detect);
         let st = &mut self.rig.dec.cells;
         st.found.clear();
         st.note = "Sweeping…".into();
@@ -161,9 +173,13 @@ mod tests {
     fn lines_per_technology() {
         let lte = json!({"tech": "lte", "band": "B20", "freq_hz": 806e6, "pci": 77, "bandwidth_mhz": 10.0, "ports": 2, "rsrp_db": -71.24});
         assert_eq!(line(&lte), "LTE B20 · 806.0 MHz · PCI 77 · 10 MHz, 2 ports · RSRP -71.2 dB");
+        let sib1 = json!({"tech": "lte", "band": "B20", "freq_hz": 806e6, "pci": 77, "rsrp_db": -71.24, "mcc": "238", "mnc": "02", "tac": 3841, "cid": 0x123_4567});
+        assert_eq!(line(&sib1), "LTE B20 · 806.0 MHz · PCI 77 · RSRP -71.2 dB · 238-02 · TAC 3841 · eNB 74565, cell 103");
         let umts = json!({"tech": "umts", "band": "B1", "freq_hz": 2140e6, "psc": 200, "rscp_db": -80.0, "ec_no_db": -9.5});
         assert_eq!(line(&umts), "UMTS B1 · 2140.0 MHz · PSC 200 · RSCP -80.0 dB · Ec/No -9.5 dB");
         assert!(line(&json!({"tech": "nr", "band": "n78", "freq_hz": 3499.68e6, "pci": 333, "scs_khz": 30.0})).starts_with("5G NR n78 · 3499.68 MHz · PCI 333 · 30.0 kHz"));
+        let nr = json!({"tech": "nr", "band": "n78", "freq_hz": 3499.68e6, "pci": 333, "scs_khz": 30.0, "ss_rsrp_db": -60.0, "sfn": 40, "cell_barred": true});
+        assert_eq!(line(&nr), "5G NR n78 · 3499.68 MHz · PCI 333 · 30.0 kHz · SS-RSRP -60.0 dB · SFN 40 · barred");
     }
 
     #[test]

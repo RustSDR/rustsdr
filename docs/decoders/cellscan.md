@@ -32,11 +32,13 @@ A table of cells with their channel, the offset at which they are heard, the err
 
 **4G, 3G and 5G cells:** *Scan cells* on the GSM cell info page sweeps the common European bands (LTE B1, B3, B7, B8, B20, B28; UMTS B1, B8; 5G n1, n3, n7, n8, n20, n28, n78) and lists every cell it can synchronise to:
 
-- **LTE:** the cell number (PCI), the reference signal level (RSRP) and, from the Master Information Block, the bandwidth, the number of transmit antennas and the frame number.
+- **LTE:** the cell number (PCI), the reference signal level (RSRP) and, from the Master Information Block, the bandwidth, the number of transmit antennas and the frame number. When the radio's sample rate covers the whole cell, also System Information Block 1: the network (MCC-MNC, every one if the cell is shared), the tracking area code, the cell identity (eNodeB and cell number), the band and whether the cell is barred.
 - **UMTS:** the primary scrambling code, the pilot level (RSCP) and its share of the channel (Ec/No).
-- **5G NR:** the cell number (PCI) and the sync block level (SS-RSRP).
+- **5G NR:** the cell number (PCI), the sync block level (SS-RSRP) and, from the Master Information Block, the frame number, whether the cell is barred, the block index and where its SIB1 is scheduled (CORESET 0 and search space 0).
 
-Levels are relative to the radio's full scale, not calibrated dBm. The scan takes several minutes and needs 1.92 MS/s or more; UMTS and 5G n78 want 3.84 MS/s. An RTL-SDR reaches the 800 and 900 MHz bands only.
+Levels are relative to the radio's full scale, not calibrated dBm. The scan takes several minutes and needs 1.92 MS/s or more; UMTS and 5G n78 want 3.84 MS/s. SIB1 needs the cell's whole bandwidth: 1.92 MS/s for a 1.4 MHz cell, 3.84 for 3 MHz, 5.76 for 5 MHz, 9.6 for 10 MHz, 15.36 for 15 MHz and 19.2 for 20 MHz, so in practice a HackRF (the scan runs it at 20 MS/s). An RTL-SDR reaches the 800 and 900 MHz bands only.
+
+The cell scanner also runs as live channels for other programs and the API: `cellscan_lte` (with SIB1 when the rate allows), `cellscan_umts` and `cellscan_nr` (`scs_khz` 15 or 30), each reporting its cell and the clock error it measures.
 
 ## Nothing decodes?
 

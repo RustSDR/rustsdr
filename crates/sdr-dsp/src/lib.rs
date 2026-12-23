@@ -14,6 +14,7 @@ pub mod fsk;
 pub mod geo;
 pub mod ldpc;
 pub mod packet;
+pub mod polar;
 pub mod psk;
 pub mod rds;
 pub mod resample;
@@ -24,6 +25,7 @@ pub mod stereo;
 pub mod sync;
 pub mod text;
 pub mod tone;
+pub mod turbo;
 pub mod viterbi;
 
 pub use resample::Resampler;

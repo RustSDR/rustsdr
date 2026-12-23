@@ -1,8 +1,10 @@
 //! 5G NR (FR1) SS/PBCH block search: the PSS (three m-sequences) gives N_ID2, timing and the
 //! carrier offset, the SSS two symbols later gives N_ID1, so the PCI (0..1008), and its resource
-//! elements give SS-RSRP. Works at 256 samples per symbol, 3.84 MS/s for 15 kHz subcarriers and
-//! 7.68 MS/s for 30 kHz. Written from 3GPP TS 38.211 §7.4.2.2, §7.4.2.3 (sequences) and §7.4.3
-//! (SS/PBCH block layout) and TS 38.101-1 §5.4.3 (the GSCN synchronisation raster).
+//! elements give SS-RSRP; the PBCH around them carries the MIB. Works at 256 samples per symbol,
+//! 3.84 MS/s for 15 kHz subcarriers and 7.68 MS/s for 30 kHz. Written from 3GPP TS 38.211
+//! §7.4.2.2, §7.4.2.3 (sequences), §7.3.3 and §7.4.1.4 (PBCH and its DM-RS) and §7.4.3 (SS/PBCH
+//! block layout), TS 38.212 §7.1 (PBCH coding), TS 38.331 §6.2.2 (the MIB) and TS 38.101-1
+//! §5.4.3 (the GSCN synchronisation raster).
 
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
@@ -68,6 +70,8 @@ pub struct Found {
     pub offset_hz: f64,
     /// SSS power per resource element, dB below a full-scale carrier (uncalibrated).
     pub ss_rsrp_db: f64,
+    /// The MIB, when the PBCH passed its CRC.
+    pub mib: Option<Mib>,
 }
 
 /// SSB bursts repeat every 20 ms when a phone first looks for a cell.
@@ -159,8 +163,185 @@ impl NrRx {
         // That turn, two symbols apart, is the rest of the offset.
         let off = off + sum.arg() as f64 / (TAU * (2 * SYMBOL) as f64 / rate);
         let rsrp = (0..127).map(|n| ys[bin(SYNC_K0 + n)].norm_sqr() as f64).sum::<f64>() / 127.0 / (NFFT * NFFT) as f64;
-        Some(Found { pci: 3 * nid1 + r as u16, offset_hz: off, ss_rsrp_db: 10.0 * rsrp.max(1e-20).log10() })
+        let pci = 3 * nid1 + r as u16;
+        // The PBCH symbols, on the finer offset.
+        let y: Vec<Vec<Complex32>> = (1..4)
+            .map(|l| {
+                let mut s = shift(t + l * SYMBOL, off);
+                self.fft256.process(&mut s);
+                s
+            })
+            .collect();
+        let mib = pbch(|(l, k)| y[l - 1][bin(k)], pci);
+        Some(Found { pci, offset_hz: off, ss_rsrp_db: 10.0 * rsrp.max(1e-20).log10(), mib })
     }
+}
+
+/// Master Information Block (TS 38.331 §6.2.2) with the PBCH's own timing bits (TS 38.212 §7.1.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mib {
+    /// System frame number (0..1023): six bits from the MIB, four from the PBCH.
+    pub sfn: u16,
+    pub half_frame: bool,
+    /// SS/PBCH block index: its two low bits (up to four blocks, below 3 GHz) or three (eight).
+    pub ssb_index: u8,
+    /// subCarrierSpacingCommon in kHz: 15 or 30 (FR1).
+    pub scs_common_khz: u8,
+    /// k_SSB (0..23): ssb-SubcarrierOffset and the PBCH's high bit.
+    pub k_ssb: u8,
+    /// dmrs-TypeA-Position: 2 or 3.
+    pub dmrs_typea_pos: u8,
+    /// pdcch-ConfigSIB1: controlResourceSetZero and searchSpaceZero.
+    pub coreset0: u8,
+    pub searchspace0: u8,
+    pub cell_barred: bool,
+    /// intraFreqReselection: allowed.
+    pub intra_freq_reselection: bool,
+}
+
+/// PBCH payload interleaver pattern G(j) (TS 38.212 Table 7.1.1-1).
+const G: [usize; 32] = [16, 23, 18, 17, 8, 30, 10, 6, 24, 7, 0, 5, 3, 2, 1, 4, 9, 11, 12, 13, 14, 15, 19, 20, 21, 22, 25, 26, 27, 28, 29, 31];
+/// CRC-24C (TS 38.212 §5.1).
+const CRC24C: u32 = 0xB2_B117;
+/// Bits on the PBCH of one SS/PBCH block.
+const E: usize = 864;
+
+/// Interleaved position of each payload bit (§7.1.1): SFN bits, half frame, the three bits after
+/// it, the rest.
+fn order() -> [usize; 32] {
+    let (mut sfn, mut ssb, mut other) = (0..10, 11..14, 14..32);
+    std::array::from_fn(|i| {
+        G[match i {
+            1..=6 | 24..=27 => sfn.next(),
+            28 => Some(10),
+            29..=31 => ssb.next(),
+            _ => other.next(),
+        }
+        .unwrap_or(0)]
+    })
+}
+
+/// Payload scrambling (§7.1.2) for blocks up to eight per half frame: all but the 2nd and 3rd
+/// lowest SFN bits and the half-frame bit, from `v` = SFN bits 2..1.
+fn scramble(a: &mut [u8], pci: u16, v: usize) {
+    let c = crate::lte::gold(pci as u32, 4 * 29);
+    let keep = [G[7], G[8], G[10]];
+    for (j, b) in a.iter_mut().enumerate().filter(|(i, _)| !keep.contains(i)).map(|(_, b)| b).enumerate() {
+        *b ^= c[j + v * 29];
+    }
+}
+
+fn polar() -> sdr_dsp::polar::Polar {
+    sdr_dsp::polar::Polar::new(56, E, 9, true)
+}
+
+/// The 864 PBCH bits of `mib` for `pci`, after both scramblings. Up to four blocks per half frame
+/// unless `mib.ssb_index` ≥ 4.
+pub fn pbch_encode(mib: &Mib, pci: u16) -> Vec<u8> {
+    let fields: [(u32, usize); 14] = [
+        (0, 1),
+        (mib.sfn as u32 >> 4, 6),
+        ((mib.scs_common_khz == 30) as u32, 1),
+        (mib.k_ssb as u32 & 15, 4),
+        ((mib.dmrs_typea_pos == 3) as u32, 1),
+        (mib.coreset0 as u32, 4),
+        (mib.searchspace0 as u32, 4),
+        (!mib.cell_barred as u32, 1),
+        (!mib.intra_freq_reselection as u32, 1),
+        (0, 1),
+        (mib.sfn as u32 & 15, 4),
+        (mib.half_frame as u32, 1),
+        (mib.k_ssb as u32 >> 4, 1),
+        (0, 2),
+    ];
+    let raw: Vec<u8> = fields.iter().flat_map(|&(v, n)| (0..n).rev().map(move |i| (v >> i & 1) as u8)).collect();
+    let mut a = [0u8; 32];
+    for (i, &o) in order().iter().enumerate() {
+        a[o] = raw[i];
+    }
+    scramble(&mut a, pci, (mib.sfn as usize >> 1) & 3);
+    let crc = sdr_dsp::crc::crc24_bits(a.iter().map(|&b| b == 1), CRC24C, 0);
+    let c: Vec<u8> = a.iter().copied().chain((0..24).map(|i| (crc >> (23 - i) & 1) as u8)).collect();
+    let s = crate::lte::gold(pci as u32, 8 * E);
+    let v = mib.ssb_index as usize & 7;
+    polar().encode(&c).iter().enumerate().map(|(i, &b)| b ^ s[i + v * E]).collect()
+}
+
+/// PBCH soft bits (positive = 0) of the block whose DM-RS is `issb` (§7.4.1.4.1: i_SSB plus 4 in
+/// a second half frame, or the three low bits of the index) → the MIB, if a CRC matches.
+pub fn pbch_decode(soft: &[f32], pci: u16, issb: u8) -> Option<Mib> {
+    let s = crate::lte::gold(pci as u32, 8 * E);
+    let code = polar();
+    let ok = |c: &[u8]| sdr_dsp::crc::crc24_bits(c[..32].iter().map(|&b| b == 1), CRC24C, 0) == c[32..].iter().fold(0u32, |v, &b| v << 1 | b as u32);
+    // Up to four blocks per half frame scramble with the two low bits, else with three.
+    let mut tries = vec![issb as usize & 3];
+    if issb >= 4 {
+        tries.push(issb as usize);
+    }
+    tries.into_iter().find_map(|v| {
+        let llr: Vec<f32> = soft.iter().enumerate().map(|(i, &x)| if s[i + v * E] == 1 { -x } else { x }).collect();
+        let mut a = code.decode(&llr, 8, ok)?;
+        let sfn_bits = (a[G[7]] << 1 | a[G[8]]) as usize;
+        scramble(&mut a[..32], pci, sfn_bits);
+        let o = order();
+        let f = |r: std::ops::Range<usize>| r.fold(0u16, |v, i| v << 1 | a[o[i]] as u16);
+        (f(0..1) == 0).then(|| Mib {
+            sfn: f(1..7) << 4 | f(24..28),
+            half_frame: f(28..29) == 1,
+            ssb_index: v as u8,
+            scs_common_khz: if f(7..8) == 1 { 30 } else { 15 },
+            k_ssb: (f(29..30) << 4 | f(8..12)) as u8,
+            dmrs_typea_pos: 2 + f(12..13) as u8,
+            coreset0: f(13..17) as u8,
+            searchspace0: f(17..21) as u8,
+            cell_barred: f(21..22) == 0,
+            intra_freq_reselection: f(22..23) == 0,
+        })
+    })
+}
+
+/// The DM-RS index of a block: i_SSB plus 4 in a second half frame (up to four blocks), else i_SSB.
+pub fn issb(mib: &Mib) -> u8 {
+    if mib.ssb_index < 4 { mib.ssb_index + 4 * mib.half_frame as u8 } else { mib.ssb_index }
+}
+
+/// PBCH DM-RS sequence for `issb` (§7.4.1.4.1).
+pub fn dmrs(pci: u16, issb: u8) -> Vec<Complex32> {
+    let i = issb as u32 + 1;
+    let c = crate::lte::gold((1 << 11) * i * (pci as u32 / 4 + 1) + (1 << 6) * i + pci as u32 % 4, 288);
+    let r = std::f32::consts::FRAC_1_SQRT_2;
+    (0..144).map(|m| Complex32::new(r * (1.0 - 2.0 * c[2 * m] as f32), r * (1.0 - 2.0 * c[2 * m + 1] as f32))).collect()
+}
+
+/// A resource element of an SS/PBCH block: (symbol, subcarrier).
+pub type Re = (usize, usize);
+
+/// PBCH data and DM-RS resource elements (symbols 1..=3) in mapping order (§7.4.3.1).
+pub fn pbch_res(pci: u16) -> (Vec<Re>, Vec<Re>) {
+    (1..4).flat_map(|l| (0..240).filter(move |&k| l != 2 || !(48..192).contains(&k)).map(move |k| (l, k))).partition(|&(_, k)| k % 4 != pci as usize % 4)
+}
+
+/// The MIB from the PBCH resource elements `y(l, k)`: the DM-RS index that fits best, the channel
+/// from it (linear between DM-RS of a symbol), then the PBCH.
+fn pbch(y: impl Fn(Re) -> Complex32, pci: u16) -> Option<Mib> {
+    let (data, dm) = pbch_res(pci);
+    let z = |issb: u8| -> Vec<Complex32> { dm.iter().zip(dmrs(pci, issb)).map(|(&p, r)| y(p) * r.conj()).collect() };
+    // Neighbouring DM-RS see nearly the same channel: their products add up for the right sequence.
+    let score = |issb: u8| -> f32 { z(issb).windows(2).zip(dm.windows(2)).filter(|(_, d)| d[0].0 == d[1].0).map(|(w, _)| (w[0] * w[1].conj()).re).sum() };
+    let issb = (0..8u8).max_by(|&a, &b| score(a).total_cmp(&score(b)))?;
+    let z = z(issb);
+    let soft: Vec<f32> = data
+        .iter()
+        .flat_map(|&(l, k)| {
+            let pts: Vec<(usize, Complex32)> = dm.iter().zip(&z).filter(|(d, _)| d.0 == l).map(|(d, &v)| (d.1, v)).collect();
+            let j = pts.iter().rposition(|p| p.0 <= k).unwrap_or(0).min(pts.len() - 2);
+            let ((k0, h0), (k1, h1)) = (pts[j], pts[j + 1]);
+            let h = h0 + (h1 - h0) * ((k as f32 - k0 as f32) / (k1 - k0) as f32);
+            let v = y((l, k)) * h.conj();
+            [v.re, v.im]
+        })
+        .collect();
+    pbch_decode(&soft, pci, issb)
 }
 
 /// SSB reference frequency of a GSCN (TS 38.101-1 Table 5.4.3.1-1).
@@ -206,18 +387,46 @@ mod tests {
         assert!((gscn_hz(7846) - 3499.68e6).abs() < 1.0);
     }
 
+    fn mib() -> Mib {
+        Mib { sfn: 700, half_frame: false, ssb_index: 0, scs_common_khz: 30, k_ssb: 19, dmrs_typea_pos: 3, coreset0: 12, searchspace0: 5, cell_barred: false, intra_freq_reselection: true }
+    }
+
     #[test]
-    fn finds_a_generated_ssb() {
-        for (pci, scs, off) in [(0u16, 15e3, 0.0), (500, 15e3, -23_456.0), (1007, 30e3, 41_000.0)] {
+    fn finds_a_generated_ssb_and_its_mib() {
+        for (pci, scs, off, ssb_index, half_frame) in [(0u16, 15e3, 0.0, 0u8, false), (500, 15e3, -23_456.0, 3, true), (1007, 30e3, 41_000.0, 6, true)] {
             let rx = NrRx::new(scs);
-            let x = crate::synth::nr(pci, scs, 3, off, 0.0, pci as u64 + 3);
+            let mib = Mib { ssb_index, half_frame, ..mib() };
+            let x = crate::synth::nr(pci, scs, &mib, 3, off, 0.0, pci as u64 + 3);
             let f = rx.search(&x[12_345..12_345 + rx.block()]).unwrap_or_else(|| panic!("PCI {pci}: not found"));
             assert_eq!(f.pci, pci);
             assert!((f.offset_hz - off).abs() < 300.0, "PCI {pci}: {} Hz", f.offset_hz);
+            // The block found is the second one: two frames on.
+            assert_eq!(f.mib, Some(Mib { sfn: 702, ..mib }), "PCI {pci}");
         }
         let rx = NrRx::new(15e3);
         let mut rng = crate::synth::Rng::new(8);
         let noise: Vec<Complex32> = (0..rx.block()).map(|_| rng.gauss(1.0)).collect();
         assert_eq!(rx.search(&noise), None);
+    }
+
+    #[test]
+    fn pbch_round_trip_and_bad_cases() {
+        for (sfn, pci, ssb_index, half_frame) in [(0u16, 0u16, 0u8, false), (513, 301, 2, true), (1023, 1007, 7, false)] {
+            let mib = Mib { sfn, ssb_index, half_frame, cell_barred: true, ..mib() };
+            let soft: Vec<f32> = pbch_encode(&mib, pci).iter().map(|&b| 1.0 - 2.0 * b as f32).collect();
+            assert_eq!(pbch_decode(&soft, pci, issb(&mib)), Some(mib));
+            // Another cell's scrambling, or a flipped CRC bit, fails.
+            assert_eq!(pbch_decode(&soft, pci + 1, issb(&mib)), None);
+            let s = crate::lte::gold(pci as u32, 8 * E);
+            let v = ssb_index as usize * E;
+            let llr: Vec<f32> = soft.iter().enumerate().map(|(i, &x)| if s[i + v] == 1 { -x } else { x }).collect();
+            let mut c = polar().decode(&llr, 1, |_| true).unwrap();
+            c[40] ^= 1;
+            let wrong: Vec<f32> = polar().encode(&c).iter().enumerate().map(|(i, &b)| 1.0 - 2.0 * (b ^ s[i + v]) as f32).collect();
+            assert_eq!(pbch_decode(&wrong, pci, issb(&mib)), None);
+        }
+        let mut rng = crate::synth::Rng::new(9);
+        let noise: Vec<f32> = (0..E).map(|_| rng.gauss(1.0).re).collect();
+        assert_eq!(pbch_decode(&noise, 5, 0), None);
     }
 }
