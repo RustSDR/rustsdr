@@ -7,8 +7,12 @@
 
 use sdr_core::Complex32;
 
-/// Bursts with fewer pulses are noise.
+/// Bursts with fewer pulses are noise, unless a protocol row accepts fewer (its pulse-count gate
+/// is its own minimum, Linear Delta-3: 16): such short bursts go only to those rows, never raw.
 pub const MIN_PULSES: usize = 20;
+/// The shortest burst any protocol row accepts.
+static SHORTEST: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| crate::decoders::shortest().min(MIN_PULSES));
 /// Longer bursts are cut (the longest documented frames, ERT IDM meter readings, have ~1100 pulses).
 pub const MAX_PULSES: usize = 2048;
 /// Envelope / frequency smoothing time constant (µs).
@@ -94,7 +98,7 @@ impl Pulser {
         self.pulses.push(max_gap);
         let p = std::mem::take(&mut self.pulses);
         (self.active, self.run) = (false, 0);
-        (p.len() >= MIN_PULSES).then_some(p)
+        (p.len() >= *SHORTEST).then_some(p)
     }
 }
 

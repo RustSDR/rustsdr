@@ -25,6 +25,7 @@ pub mod remotes;
 pub mod remotes_b;
 pub mod sensors;
 pub mod sensors_b;
+pub mod tools;
 pub mod tpms;
 pub mod weather;
 pub mod weather_a;
@@ -45,6 +46,8 @@ pub fn register(reg: &mut Registry) {
 
 /// Repeats of one decode inside this window (s) count as one event.
 const REPEAT_S: f64 = 0.5;
+/// The two packets of a Security+ press come within this time (s).
+const JOIN_S: f64 = 0.8;
 const MIN_RATE: f64 = 250_000.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -58,6 +61,10 @@ pub struct Settings {
     pub raw_events: bool,
     /// Protocol names (see `decoders::PROTOCOLS` and `tpms::PROTOCOLS`) the router skips.
     pub protocols_disabled: Vec<String>,
+    /// Only this protocol's decoder runs (when auto-detection picks the wrong family); empty = all.
+    pub force: String,
+    /// Bursts weaker than this (dBFS) are ignored; none = all.
+    pub min_rssi_db: Option<f32>,
 }
 
 impl Default for Settings {
@@ -68,6 +75,8 @@ impl Default for Settings {
             max_gap_us: 10_000,
             raw_events: true,
             protocols_disabled: Vec::new(),
+            force: String::new(),
+            min_rssi_db: None,
         }
     }
 }
@@ -131,12 +140,24 @@ pub struct Ism {
     bursts: Vec<Burst>,
     /// Hashes tyre-sensor IDs; new for every receiver, never stored.
     key: tpms::Key,
+    /// What the router skips: `protocols_disabled`, or every protocol but `force`.
+    disabled: Vec<String>,
+    /// The last Security+ packet waiting for its other half: its decode, burst, time (s). One only.
+    half: Option<(decoders::Decoded, Burst, f64)>,
+}
+
+fn disabled(s: &Settings) -> Vec<String> {
+    if s.force.is_empty() {
+        return s.protocols_disabled.clone();
+    }
+    decoders::names().filter(|n| !n.eq_ignore_ascii_case(&s.force)).map(String::from).collect()
 }
 
 impl Ism {
     fn new(settings: Settings, rate: f64) -> Self {
         let fe = FrontEnd::new(rate, settings.min_pulse_us, settings.max_gap_us);
         Self {
+            disabled: disabled(&settings),
             settings,
             rate,
             fe,
@@ -144,13 +165,19 @@ impl Ism {
             pending: Vec::new(),
             bursts: Vec::new(),
             key: tpms::Key::new(),
+            half: None,
         }
     }
 
     fn handle(&mut self, b: Burst, out: &mut ChannelOutput) {
-        let dis = &self.settings.protocols_disabled;
+        if self.settings.min_rssi_db.is_some_and(|m| b.rssi_db < m) {
+            return;
+        }
+        let dis = &self.disabled;
         let found = match decoders::route(&b.pulses, dis, &self.key) {
             Some(d) => vec![d],
+            // Shorter than usual: only for the rows that ask for it, never raw.
+            None if b.pulses.len() < frontend::MIN_PULSES => return,
             None => decoders::route_frames(&b.pulses, dis, &self.key),
         };
         if found.is_empty() {
@@ -165,8 +192,28 @@ impl Ism {
             return;
         }
         for d in found {
-            self.add(d, &b);
+            match d.half {
+                Some(h) => self.join(d, h, &b),
+                None => self.add(d, &b),
+            }
         }
+    }
+
+    /// A packet of a two-packet code: joined with the other half of the same press, or kept until
+    /// it comes (a half that waits too long is reported on its own, with ID "-").
+    fn join(&mut self, d: decoders::Decoded, (k, v): (u8, u64), b: &Burst) {
+        if let Some((w, wb, t)) = self.half.take() {
+            match w.half {
+                Some((k0, v0)) if w.protocol == d.protocol && k0 != k && self.now_s - t <= JOIN_S => {
+                    let (first, second) = if k == 1 { (v0, v) } else { (v, v0) };
+                    if let Some(j) = gates::join(d.protocol, first, second) {
+                        return self.add(j, b);
+                    }
+                }
+                _ => self.add(w, &wb),
+            }
+        }
+        self.half = Some((d, b.clone(), self.now_s));
     }
 
     fn add(&mut self, d: decoders::Decoded, b: &Burst) {
@@ -200,6 +247,9 @@ impl Ism {
 
     fn flush(&mut self, out: &mut ChannelOutput) {
         let now = self.now_s;
+        if let Some((d, b, _)) = self.half.take_if(|h| now - h.2 > JOIN_S) {
+            self.add(d, &b);
+        }
         self.pending.retain(|p| {
             let done = now - p.last_s > REPEAT_S;
             if done {
@@ -240,6 +290,7 @@ impl RxChannel for Ism {
         {
             self.fe = FrontEnd::new(self.rate, s.min_pulse_us, s.max_gap_us);
         }
+        self.disabled = disabled(&s);
         self.settings = s;
         Ok(())
     }
@@ -590,6 +641,49 @@ mod tests {
             println!("{fam}: {ok} of {n} files");
         }
         println!("weather decodes the reference did not report: {extra}");
+    }
+
+    /// The two packets of a Security+ press become one event with the fixed ID; a lone packet is
+    /// reported on its own once its partner is overdue.
+    #[test]
+    fn security_plus_packets_are_joined() {
+        use gates::tests::secplus_v1_frame;
+        let r = [2, 1, 0, 2, 1, 0, 0, 2, 1, 1];
+        let (p1, p2) = (secplus_v1_frame(500, r, [0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), secplus_v1_frame(1500, r, [0, 0, 0, 0, 0, 0, 0, 1, 2, 1]));
+        let d = devices(&run(&[p1.clone(), p2], 1e6, false, Value::Null));
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!((d[0].protocol.as_str(), d[0].id.as_str(), d[0].cmd.as_deref()), ("secplus_v1", "2187", Some("left")));
+        let mut ch = IsmPlugin.create(Value::Null, 1e6).unwrap();
+        let mut out = ChannelOutput::default();
+        ch.process(&render(&[p1], 1e6, false, 20_000.0, 0.03), &mut out);
+        for _ in 0..200 {
+            ch.process(&[Complex32::default(); 8192], &mut out);
+        }
+        let d = devices(&out.events);
+        assert_eq!((d.len(), d[0].id.as_str(), d[0].values["packet"].as_u64()), (1, "-", Some(1)), "{d:?}");
+    }
+
+    /// Linear Delta-3's 16-pulse frames get through the front end; other short bursts are dropped.
+    #[test]
+    fn short_bursts_only_for_rows_that_want_them() {
+        let f: Vec<u32> = (0..8).flat_map(|k| if 0xA6 >> (7 - k) & 1 == 1 { [500, 3500] } else { [2000, 2000] }).collect();
+        let mut f = f;
+        *f.last_mut().unwrap() = 40_000;
+        let d = devices(&run(&[f.clone(), f.clone()], 1e6, false, Value::Null));
+        assert_eq!((d.len(), d[0].protocol.as_str(), d[0].id.as_str()), (1, "linear_delta3", "A6"), "{d:?}");
+        f[4] = 1200;
+        assert!(run(&[f.clone(), f], 1e6, false, Value::Null).is_empty());
+    }
+
+    #[test]
+    fn forcing_a_family_and_the_rssi_threshold() {
+        let frame = trit_frame("0F000F000FFF", 350);
+        let one = |s: Value| devices(&run(std::slice::from_ref(&frame), 1e6, false, s));
+        assert_eq!(one(json!({ "force": "ev1527" }))[0].protocol, "ev1527");
+        assert!(one(json!({ "force": "newkaku" })).is_empty());
+        // The burst is about −6 dBFS.
+        assert_eq!(one(json!({ "min_rssi_db": -20.0 }))[0].protocol, "arc");
+        assert!(run(std::slice::from_ref(&frame), 1e6, false, json!({ "min_rssi_db": 0.0 })).is_empty());
     }
 
     #[test]

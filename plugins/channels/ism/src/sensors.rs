@@ -19,9 +19,7 @@
 //! sensor's long wake-up preamble can push its frame past one burst's pulse limit and lose it.
 
 use crate::decoders::{Decoded, Proto, Timing::*, crc8, p};
-use crate::weather::{
-    ANY, Row, lfsr8_reflect, lfsr16, nibble_sum, nrz, out, pwm, r1, repeated, sum, take,
-};
+use crate::weather::{ANY, Row, lfsr8_reflect, lfsr16, nibble_sum, nrz, out, pwm, r1, repeated, sum, take, f_to_c};
 use serde_json::json;
 
 /// Tried after every other decoder.
@@ -346,10 +344,6 @@ fn lfsr8(data: &[u8], gen_: u8, mut key: u8) -> u8 {
         }
     }
     s
-}
-
-fn f_to_c(f: f64) -> f64 {
-    (f - 32.0) / 1.8
 }
 
 /// 12-bit raw reading in 0.1 °C + 50 °C.

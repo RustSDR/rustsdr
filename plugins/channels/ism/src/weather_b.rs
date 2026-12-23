@@ -15,9 +15,7 @@
 //! layouts have no check and no second source. Add them when a capture confirms the layout.
 
 use crate::decoders::{Decoded, Proto, Timing::*, p};
-use crate::weather::{
-    ANY, Row, bcd, mc_zerobit, nibble_sum, out, ppm, pwm, r1, repeated, sum, take, temp12, wind,
-};
+use crate::weather::{ANY, Row, bcd, mc_zerobit, nibble_sum, out, ppm, pwm, r1, repeated, sum, take, temp12, wind, f_to_c, compass16};
 use serde_json::json;
 
 /// Tried after every other decoder.
@@ -127,10 +125,6 @@ fn inv(rows: Vec<Row>) -> Vec<Row> {
     rows.into_iter()
         .map(|r| r.into_iter().map(|x| !x).collect())
         .collect()
-}
-
-fn f_to_c(f: f64) -> f64 {
-    (f - 32.0) * 5.0 / 9.0
 }
 
 /// The row's 4-bit groups, MSB first.
@@ -659,7 +653,7 @@ fn wh5029(rows: &[Row]) -> Option<Decoded> {
         Some(b[4] & 0x80 != 0),
     );
     Some(
-        wind(d, Some(kmh / 3.6), None, Some((b[9] & 0xF) as f64 * 22.5)).value("rain_mm", r1(rain)),
+        wind(d, Some(kmh / 3.6), None, Some(compass16(b[9]))).value("rain_mm", r1(rain)),
     )
 }
 

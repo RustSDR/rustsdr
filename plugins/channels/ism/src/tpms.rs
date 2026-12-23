@@ -171,11 +171,8 @@ fn crc8(data: &[u8], poly: u8, init: u8) -> u8 {
     })
 }
 
+use crate::weather::xor;
 use sdr_dsp::crc::crc16;
-
-fn xor(d: &[u8]) -> u8 {
-    d.iter().fold(0, |a, b| a ^ b)
-}
 
 fn sum(d: &[u8]) -> u8 {
     d.iter().fold(0u8, |a, &b| a.wrapping_add(b))

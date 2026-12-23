@@ -880,6 +880,8 @@ impl App {
         } else if id == "ism" {
             let mut s = settings;
             s["protocols_disabled"] = json!(self.prefs.ism_off);
+            s["force"] = json!(self.prefs.ism_force);
+            s["min_rssi_db"] = json!(self.prefs.ism_min_rssi_db);
             s
         } else if id == "nrf24" {
             let mut s = settings;

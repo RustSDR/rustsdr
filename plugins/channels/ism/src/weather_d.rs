@@ -16,12 +16,9 @@
 //! Alecto V4 is identify-only (no stated frame). Add them when a capture settles the scaling.
 
 use crate::decoders::{Decoded, Proto, Timing::*, crc8, p};
-use crate::weather::{
-    ANY, Row, after, crc8i, lfsr8_reflect, mc_zerobit, nrz, os_checksum, out, ppm, pwm, r1,
-    reflect_nibbles, repeated, sum, take, temp12, wind,
-};
+use crate::weather::{ANY, Row, after, crc8i, lfsr8_reflect, mc_zerobit, nrz, os_checksum, out, ppm, pwm, r1, reflect_nibbles, repeated, sum, take, temp12, wind, xor, odd, compass16};
 use crate::weather_a::{clock, crc4, inv};
-use crate::weather_fsk::crc16;
+use crate::weather::crc16;
 use serde_json::json;
 
 /// Tried after every other decoder.
@@ -256,14 +253,6 @@ fn crc16_lsb(data: &[u8], poly: u16, init: u16) -> u16 {
         }
         c
     })
-}
-
-fn xor(b: &[u8]) -> u8 {
-    b.iter().fold(0, |a, x| a ^ x)
-}
-
-fn odd(x: u8) -> bool {
-    x.count_ones() % 2 == 1
 }
 
 /// The first row of exactly `bits` bits that occurs at least `n` times.
@@ -849,7 +838,7 @@ fn ws2032(rows: &[Row]) -> Option<Decoded> {
         d,
         Some(b[7] as f64 * 0.43),
         Some(b[8] as f64 * 0.43),
-        Some((b[4] >> 4) as f64 * 22.5),
+        Some(compass16(b[4] >> 4)),
     ))
 }
 
@@ -885,7 +874,7 @@ fn lacrosse_tx22u(rows: &[Row]) -> Option<Decoded> {
                 0 => d.value("temperature_c", r1((bcd? - 400) as f64 / 10.0)),
                 1 => d.value("humidity", json!(bcd?)),
                 2 if ext => d.value("rain_mm", r1(v as f64 * 0.518)),
-                3 if ext => wind(d, None, None, Some((q[0] & 0xF) as f64 * 22.5)),
+                3 if ext => wind(d, None, None, Some(compass16(q[0]))),
                 2..=4 => d,
                 _ => return None,
             };

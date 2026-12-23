@@ -15,7 +15,7 @@
 //! their layout is known.
 
 use crate::decoders::{Decoded, Proto, Timing::*, crc8, p};
-use crate::weather::{ANY, Row, lfsr8_reflect, lfsr16, nrz, out, pwm, r1, sum, take, wind};
+use crate::weather::{ANY, Row, lfsr8_reflect, lfsr16, nrz, out, pwm, r1, sum, take, wind, f_to_c, crc16, compass16};
 use serde_json::json;
 
 /// Tried after all the other protocols.
@@ -202,20 +202,6 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02X}")).collect()
 }
 
-pub(crate) fn crc16(data: &[u8], poly: u16, init: u16) -> u16 {
-    data.iter().fold(init, |mut c, &b| {
-        c ^= (b as u16) << 8;
-        for _ in 0..8 {
-            c = if c & 0x8000 != 0 {
-                c << 1 ^ poly
-            } else {
-                c << 1
-            };
-        }
-        c
-    })
-}
-
 /// CRC-32 (0x04C11DB7), MSB first, no final xor.
 fn crc32(data: &[u8], init: u32) -> u32 {
     data.iter().fold(init, |mut c, &b| {
@@ -277,10 +263,6 @@ fn manchester(l: &[bool], k: usize) -> Vec<Row> {
     }
     rows.retain(|r| !r.is_empty());
     rows
-}
-
-fn f_to_c(f: f64) -> f64 {
-    (f - 32.0) / 1.8
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -578,7 +560,7 @@ fn tfa_30_3307(p: &[u32]) -> Option<Decoded> {
                 Decoded::new("tfa_30_3307", hex(&f[1..7])),
                 Some(nine(16, 25)),
                 Some(nine(8, 24)),
-                Some((v >> 28) as f64 * 22.5),
+                Some(compass16((v >> 28) as u8)),
             ))
         })
     })
@@ -653,7 +635,7 @@ fn aok_ws5029(rows: &[Row]) -> Option<Decoded> {
             d,
             Some(b[6] as f64 / 3.6),
             None,
-            Some((b[7] >> 4) as f64 * 22.5),
+            Some(compass16(b[7] >> 4)),
         );
         Some(if plain {
             d.value("model", json!("WS5029"))

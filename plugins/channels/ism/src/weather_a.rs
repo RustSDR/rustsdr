@@ -8,10 +8,7 @@
 //! [`crate::weather`].
 
 use crate::decoders::{Decoded, Proto, Timing::*, crc8, p};
-use crate::weather::{
-    ANY, Row, after, bcd, crc8i, lfsr8_reflect, mc_zerobit, nibble_sum, nrz, out, ppm, pwm, r1,
-    repeated, sum, take, temp12, wind,
-};
+use crate::weather::{ANY, Row, after, bcd, crc8i, lfsr8_reflect, mc_zerobit, nibble_sum, nrz, out, ppm, pwm, r1, repeated, sum, take, temp12, wind, f_to_c};
 use serde_json::json;
 
 /// Tried after every other decoder.
@@ -148,10 +145,6 @@ pub(crate) fn inv(rows: Vec<Row>) -> Vec<Row> {
     rows.into_iter()
         .map(|r| r.into_iter().map(|x| !x).collect())
         .collect()
-}
-
-fn f_to_c(f: f64) -> f64 {
-    (f - 32.0) * 5.0 / 9.0
 }
 
 /// CRC-4, MSB first, over whole bytes.

@@ -219,6 +219,32 @@ pub(crate) fn bcd(b: u8) -> i32 {
     (b >> 4) as i32 * 10 + (b & 0xF) as i32
 }
 
+// ---------------------------------------------------------------------------------------------
+// Shared building blocks: checks and units (Manchester for OOK pulse trains: `mc_zerobit`, `dmc`)
+
+/// CRC-16, MSB first, no final XOR (the 868 MHz FSK sensors and the 2.4 GHz links use it).
+pub(crate) use sdr_dsp::crc::crc16;
+
+/// XOR of all bytes (a frame whose last byte is the XOR of the others gives 0 over all of them).
+pub(crate) fn xor(b: &[u8]) -> u8 {
+    b.iter().fold(0, |a, x| a ^ x)
+}
+
+/// True for an odd number of 1 bits: an even-parity bit over `x` must equal this.
+pub(crate) fn odd(x: impl Into<u64>) -> bool {
+    x.into().count_ones() % 2 == 1
+}
+
+/// °F → °C.
+pub(crate) fn f_to_c(f: f64) -> f64 {
+    (f - 32.0) / 1.8
+}
+
+/// A 16-point compass step (0 = N, 4 = E, only the low nibble counts) in degrees.
+pub(crate) fn compass16(step: u8) -> f64 {
+    (step & 0xF) as f64 * 22.5
+}
+
 /// Tenths, rounded as shown.
 pub(crate) fn r1(x: f64) -> Value {
     json!((x * 10.0).round() / 10.0)
@@ -907,6 +933,16 @@ pub(crate) mod tests {
 
     fn val(d: &Decoded, k: &str) -> Value {
         d.values.get(k).cloned().unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn building_blocks() {
+        assert_eq!((xor(&[0x12, 0x34, 0x26]), xor(&[0x12, 0x34, 0x27])), (0, 1));
+        assert_eq!((odd(0b1011u8), odd(0b1001u8), odd(u64::MAX)), (true, false, false));
+        assert_eq!((f_to_c(212.0), r1(f_to_c(70.0))), (100.0, json!(21.1)));
+        assert_eq!((compass16(4), compass16(0x1F)), (90.0, 337.5));
+        assert_eq!(crc16(b"123456789", 0x1021, 0), 0x31C3);
+        assert_eq!(bcd(0x47), 47);
     }
 
     #[test]

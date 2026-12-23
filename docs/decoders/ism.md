@@ -20,7 +20,7 @@ Sensors send every 30–60 seconds; remotes only when someone presses a button.
 ## What you need
 
 - **Any RTL-SDR or HackRF.** Each choice listens about ±120 kHz around its frequency.
-- **An antenna.** For 433 MHz a quarter-wave whip is about 17 cm; for 868 MHz about 8.6 cm. The small antenna that comes with a dongle often works for devices in your own house.
+- **An antenna.** For 433 MHz a quarter-wave whip is about 17 cm; for 868 MHz about 8.6 cm (315 MHz: about 24 cm). The length in cm is 7500 divided by the frequency in MHz. A whip works best straight up over a metal plate or with a few wires of the same length spreading down from its base. The small antenna that comes with a dongle often works for devices in your own house.
 
 ## What you will see in RustSDR
 
@@ -39,7 +39,14 @@ Each frame must pass its checksum, or come several times the same, before it is 
 
 ## Gates, garages, doorbells and pagers
 
-RustSDR also reads many gate and garage remotes (CAME, Nice, FAAC, Hörmann, Marantec, Chamberlain, Linear, Kinggates and more), Magellan alarm sensors, restaurant pagers (restaurant and pager number), Novy cooker hoods, Harbor Breeze fans, Pilota Casa sockets, Honeywell string lights and the Wendox W6726 thermometer. Fixed-code remotes show their code; rolling-code remotes show only their fixed serial number and the button, never the changing part. Nice FLOR-S, Hörmann BiSecur, StarLine and Security+ 2.0 are encrypted and shown by name only.
+RustSDR also reads many gate and garage remotes (CAME, Nice, FAAC, Hörmann, Marantec, Chamberlain, Linear, Kinggates and more), Magellan alarm sensors, restaurant pagers (restaurant and pager number), Novy cooker hoods, Harbor Breeze fans, Pilota Casa sockets, Honeywell string lights and the Wendox W6726 thermometer. Fixed-code remotes show their code; rolling-code remotes show only their fixed serial number and the button, never the changing part. Chamberlain/LiftMaster Security+ 1.0 and 2.0 send their fixed ID in two packets: once both of a press are heard, the remote's ID (and on 1.0 the button) is shown; a keypad shows only its own ID, never the PIN. Linear Delta-3 remotes (8 DIP switches) show their code, marked unchecked because the frame has no check. Nice FLOR-S, Hörmann BiSecur and StarLine are encrypted and shown by name only.
+
+## Tools on the card
+
+- **Decode only** runs a single protocol, for a device that is taken for the wrong make. **Ignore bursts weaker than** leaves out distant devices and noise below a level in dBFS.
+- **Check a pulse train** decodes a pasted burst, or lists the protocols whose timing is closest, and shows its bits.
+- A decoded device's detail shows its **bits as the decoder times them**: short = 0, long = 1 (some makes use the opposite), `?` for a width that fits neither, `|` at a pause.
+- **Copy pulses as text** copies a burst as one line, for example `RSP1 320,960,10000 1011…02`: the tag, the distinct widths in µs, then one symbol per mark or gap (mark first) giving its width by position (0–9, then a–z). Widths within 15 % of each other share one value. Check a pulse train reads this line, or a plain list of µs values.
 
 ## Smoke alarms, alarm remotes, blinds and energy monitors
 

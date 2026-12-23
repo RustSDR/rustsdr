@@ -15,6 +15,9 @@ pub(crate) struct Patterns {
     pub(crate) selected: Option<String>,
     /// AI answers per group.
     ai: BTreeMap<String, Ai>,
+    /// The ISM card's pasted pulse train and what it was found to be.
+    pub(crate) paste: String,
+    pub(crate) pasted: Option<String>,
 }
 
 const MARK: Color32 = theme::ACCENT;
@@ -180,6 +183,16 @@ pub(crate) fn detail(ui: &mut egui::Ui, st: &mut Patterns, key: &str, r: &Value,
             let fmt = |c: &[(u64, usize)]| c.iter().take(4).map(|(us, n)| format!("{us} µs ×{n}")).collect::<Vec<_>>().join(", ");
             ui.label(format!("Marks: {}", fmt(&clusters(p.iter().step_by(2).copied()))));
             ui.label(format!("Gaps: {}", fmt(&clusters(p.iter().skip(1).step_by(2).copied()))));
+            let p32: Vec<u32> = p.iter().map(|&w| w.min(u32::MAX as u64) as u32).collect();
+            if let Some(t) = r["protocol"].as_str().and_then(|n| sdr_ch_ism::tools::trace(n, &p32)) {
+                ui.label(RichText::new("Its bits as the decoder times them (short = 0, long = 1, | = pause)").small().color(theme::TEXT_DIM));
+                ui.add(egui::Label::new(RichText::new(t).monospace().small()).wrap());
+            }
+            if let Some(t) = sdr_ch_ism::tools::to_text(&p32)
+                && ui.button("📋  Copy pulses as text").on_hover_text("The burst as one RSP1 line (its pulse widths and their order), to share or paste into Check a pulse train on the ISM card").clicked()
+            {
+                ui.ctx().copy_text(t);
+            }
         }
         ui.add_space(6.0);
         let entry = st.ai.get_mut(key);

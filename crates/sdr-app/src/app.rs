@@ -3436,6 +3436,10 @@ pub(crate) struct Prefs {
     pub(crate) ism_hide_zwave: bool,
     /// … and the bursts that look like the 868 MHz home automation radios (tado°, MAX!, Homematic, PCA 301).
     pub(crate) ism_hide_homeauto: bool,
+    /// The one ISM protocol to run when auto-detection picks the wrong family; empty = all.
+    pub(crate) ism_force: String,
+    /// ISM bursts weaker than this (dBFS) are ignored.
+    pub(crate) ism_min_rssi_db: Option<f32>,
     /// Payload length of old ShockBurst links for the nRF24 decoder; 0 = Enhanced ShockBurst only.
     pub(crate) nrf24_shockburst_len: u8,
     /// Every decoded message goes to a daily JSONL file (`ui::decode_log`).

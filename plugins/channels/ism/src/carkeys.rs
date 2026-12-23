@@ -15,7 +15,7 @@
 
 use crate::decoders::{Decoded, Proto, Timing::*, crc8, hcs_crc, keeloq_fixed, p};
 use crate::tpms::line;
-use crate::weather::{ANY, Row, after, mc_zerobit, ppm, pwm, take};
+use crate::weather::{ANY, Row, after, mc_zerobit, ppm, pwm, take, xor};
 
 /// Tried after every other decoder.
 pub static PROTOCOLS: &[Proto] = &[
@@ -114,10 +114,6 @@ pub static PROTOCOLS: &[Proto] = &[
 /// Protocols whose frames carry a rolling, encrypted or replayable code: their pulses are not kept.
 pub(crate) fn rolling(protocol: &str) -> bool {
     protocol == "keeloq" || PROTOCOLS.iter().any(|x| x.name == protocol)
-}
-
-fn xor(b: &[u8]) -> u8 {
-    b.iter().fold(0, |a, x| a ^ x)
 }
 
 fn be(b: &[u8]) -> u32 {

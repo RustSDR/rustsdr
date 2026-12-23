@@ -20,9 +20,7 @@
 //! captures.
 
 use crate::decoders::{Decoded, Proto, Timing::*, bytes, crc8, p, word};
-use crate::weather::{
-    ANY, Row, bcd, lfsr16, mc_zerobit, nibble_sum, nrz, out, ppm, pwm, r1, repeated, sum, take,
-};
+use crate::weather::{ANY, Row, bcd, lfsr16, mc_zerobit, nibble_sum, nrz, out, ppm, pwm, r1, repeated, sum, take, f_to_c, xor};
 use serde_json::json;
 
 /// Tried after every other decoder.
@@ -258,14 +256,6 @@ fn frames(rows: &[Row], pat: &[u8], bits: usize, n: usize) -> Vec<Vec<u8>> {
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02X}")).collect()
-}
-
-fn f_to_c(f: f64) -> f64 {
-    (f - 32.0) / 1.8
-}
-
-fn xor(b: &[u8]) -> u8 {
-    b.iter().fold(0, |a, x| a ^ x)
 }
 
 /// CRC-8 with bits LSB first (`poly` as written MSB first), init 0.

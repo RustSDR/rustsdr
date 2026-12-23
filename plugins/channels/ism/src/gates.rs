@@ -18,16 +18,20 @@
 //! Only fixed parts are shown: rolling codes, hopping codes, counters and encrypted parts are never
 //! shown, logged, kept or used as an ID. Rolling remotes show their fixed serial and button where
 //! the frame has a plain one (CAME Atomo, FAAC SLH, Phoenix V2, Power Smart, Kinggates,
-//! Superrollo). Nice FLOR-S, Hörmann BiSecur, StarLine and Security+ 2.0 are named only (ID "-");
-//! CAME TWEE, Doitrand and Security+ 1.0 show the button only. Fixed-code (DIP switch) remotes show
+//! Superrollo). Nice FLOR-S, Hörmann BiSecur and StarLine are named only (ID "-"); CAME TWEE and
+//! Doitrand show the button only; Security+ 1.0 and 2.0 show their fixed ID once both packets of a
+//! press are heard (each packet alone: ID "-"). Fixed-code (DIP switch) remotes show
 //! their code as the ID. Frames with no check of their own (most fixed codes) must match their
 //! timing, pulse count and end gap exactly; Legrand and the string lights need a repeat.
 //!
-//! shortcut: Linear Delta-3 (8 bits, 16 pulses) is shorter than the front end's 20-pulse minimum,
-//! so it is not decoded; lower `frontend::MIN_PULSES` if it is wanted. CAME 12-bit and Holtek HT12E
-//! frames look the same: a bit time near 320 µs is read as CAME, any other as HT12E. CAME Airforce
-//! (18 bits) is taken by the Bosch decoder first. Security+ sends its fixed ID over two packets in
-//! separate bursts; the router sees one burst at a time, so the ID is not assembled.
+//! Security+ 1.0 and 2.0 send their fixed ID over two packets in separate bursts: each packet's
+//! decode carries its fixed half (never shown), and the receiver joins the two halves of one press
+//! ([`join`]); the rolling parts are dropped as soon as they are read. Linear Delta-3 (8 bits, 16
+//! pulses) has no check: its row gates on exactly 16 pulses (below the front end's usual minimum)
+//! and strict timing, and its decode is marked `unchecked`.
+//!
+//! shortcut: CAME 12-bit and Holtek HT12E frames look the same: a bit time near 320 µs is read as
+//! CAME, any other as HT12E. CAME Airforce (18 bits) is taken by the Bosch decoder first.
 
 use crate::decoders::{Decoded, Proto, Timing::*, crc8, p};
 use crate::weather::ANY;
@@ -62,6 +66,7 @@ pub static PROTOCOLS: &[Proto] = &[
     p("chamberlain_code", ANY, None, Any, Some(chamberlain)),
     p("secplus_v1", ANY, None, Any, Some(secplus_v1)),
     p("linear", ANY, None, Pwm(500, 1500), Some(linear)),
+    p("linear_delta3", &[(16, 16)], None, Pwm(500, 2000), Some(linear_delta3)),
     p("bett", ANY, None, Pwm(340, 2000), Some(bett)),
     p("clemsa", ANY, None, Pwm(385, 2695), Some(clemsa)),
     p("mastercode", ANY, None, Pwm(1072, 2145), Some(mastercode)),
@@ -342,7 +347,8 @@ fn chamberlain(p: &[u32]) -> Option<Decoded> {
 /// Chamberlain Security+ 1.0 (rolling), 315/390 MHz: two packets of 21 trits in 2 ms slots, each
 /// its own burst. Start mark 0.5 ms (packet 1) or 1.5 ms (packet 2), then trits as (gap, mark):
 /// (1.5, 0.5) ms = 0, (1, 1) = 1, (0.5, 1.5) = 2. Each packet interleaves rolling and fixed trits;
-/// the fixed ID spans both packets, so only packet 2's button (its last fixed trit) is shown.
+/// the fixed ID spans both packets: this packet's 10 fixed trits go to [`join`], and packet 2's
+/// button (its last fixed trit) is shown.
 fn secplus_v1(p: &[u32]) -> Option<Decoded> {
     const PATS: [Pat; 3] = [(1500, 500, 300, 100), (1000, 1000, 200, 200), (500, 1500, 100, 300)];
     let second = if near(p[0], 500, 100) {
@@ -356,17 +362,34 @@ fn secplus_v1(p: &[u32]) -> Option<Decoded> {
     if *p.get(41)? < 5000 {
         return None;
     }
-    let d = Decoded::new("secplus_v1", "-".into()).value("packet", json!(1 + second as u8));
-    if !second {
-        return Some(d);
-    }
-    let (mut acc, mut fixed) = (0usize, 0);
+    let mut d = Decoded::new("secplus_v1", "-".into()).value("packet", json!(1 + second as u8));
+    let (mut acc, mut fixed, mut half) = (0usize, 0, 0u64);
     for c in t.as_chunks::<2>().0 {
         acc += c[0];
         fixed = (c[1] + 3 * 20 - acc) % 3;
         acc += fixed;
+        half = half * 3 + fixed as u64;
     }
-    Some(d.channel(fixed))
+    d.half = Some((second as u8, half));
+    Some(if second { d.channel(fixed) } else { d })
+}
+
+/// The fixed ID of a two-packet code from its halves (packet 0's, packet 1's). Security+ 1.0: 20
+/// trits; trit 2 (from the end) = 0 marks a keypad, whose ID is trits 3–9 (the PIN in packet 0 is
+/// never read); a remote's ID is the code / 27 and its button the last trit. Security+ 2.0: the
+/// two 20-bit halves as one 40-bit ID.
+pub(crate) fn join(protocol: &'static str, first: u64, second: u64) -> Option<Decoded> {
+    match protocol {
+        "secplus_v1" if (second / 9).is_multiple_of(3) => {
+            Some(Decoded::new(protocol, (second / 27 % 2187).to_string()).value("keypad", json!(true)))
+        }
+        "secplus_v1" => {
+            let fixed = first * 59_049 + second;
+            Some(Decoded::new(protocol, (fixed / 27).to_string()).cmd(["middle", "left", "right"][(fixed % 3) as usize]))
+        }
+        "secplus_v2" => Some(Decoded::new(protocol, format!("{:010X}", first << 20 | second))),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -377,6 +400,13 @@ fn secplus_v1(p: &[u32]) -> Option<Decoded> {
 fn linear(p: &[u32]) -> Option<Decoded> {
     let v = mg(p, 10, &sl(500, 1500, 150, 150), 2500)?;
     Some(Decoded::new("linear", format!("{v:03X}")))
+}
+
+/// Linear Delta-3, 318 MHz: after a ≈ 35 ms pause, 8 (mark, gap) bits (500, 3500) µs = 1, (2000,
+/// 2000) = 0, the last gap ≥ 5 ms. The DIP code is the ID; no check, so strict timing only.
+fn linear_delta3(p: &[u32]) -> Option<Decoded> {
+    let v = mg(p, 8, &[(2000, 2000, 150, 150), (500, 3500, 150, 150)], 5000)?;
+    Some(Decoded::new("linear_delta3", format!("{v:02X}")).value("unchecked", json!(true)))
 }
 
 /// BETT: 18 bits in the mark width (340 µs = 0, 2 ms = 1), gaps either, ≈ 15 ms between frames.
@@ -742,16 +772,21 @@ fn marantec(p: &[u32]) -> Option<Decoded> {
 }
 
 /// Chamberlain Security+ 2.0 (rolling), 315/390 MHz: a ≈ 65 ms gap, 62 Manchester bits at 250 µs:
-/// 16 zero bits, header 0x3C, packet number 0 or 1. The ID spans both packets (separate bursts), so
-/// it is named only.
+/// 16 zero bits, header 0x3C, packet number 0 or 1, then a 40-bit half: an order and an invert
+/// nibble and three interleaved 10-bit words, two fixed and one rolling. The ID spans both packets
+/// (separate bursts): each packet's 20 fixed bits go to [`join`].
 fn secplus_v2(p: &[u32]) -> Option<Decoded> {
     let (e, i) = manchester(p, 0, 250, 500, 110, 110, START0);
     if e.len() != 62 || i % 2 == 0 || p.get(i).is_none_or(|&g| g < 1110) {
         return None;
     }
     let v = word(&e, false);
-    (v & 0xFFFF_3C00_0000_0000 == 0x3C00_0000_0000 && v >> 40 & 3 < 2)
-        .then(|| Decoded::new("secplus_v2", "-".into()).value("packet", json!((v >> 40 & 3) + 1)))
+    (v & 0xFFFF_3C00_0000_0000 == 0x3C00_0000_0000 && v >> 40 & 3 < 2).then(|| {
+        let mut d = Decoded::new("secplus_v2", "-".into()).value("packet", json!((v >> 40 & 3) + 1));
+        // The rolling trits are only checked there, never kept.
+        d.half = crate::alarms::cwpirc_half(&v.to_be_bytes()[3..]).map(|f| ((v >> 40 & 1) as u8, f as u64));
+        d
+    })
 }
 
 /// Power Smart (rolling), 433.92 MHz: continuous Manchester at 225 µs (inverted); a 64-bit window
@@ -816,9 +851,53 @@ fn crc4(data: &[u8], poly: u8, init: u8) -> u8 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::decoders::{route, synth::bits_of};
+
+    /// A Security+ 1.0 packet (start mark 500 µs: packet 1, 1500: packet 2) carrying these rolling
+    /// and fixed trits, interleaved, each fixed one offset by the sum so far; a 60 ms gap after.
+    pub(crate) fn secplus_v1_frame(start: u32, rolling: [usize; 10], fixed: [usize; 10]) -> Vec<u32> {
+        let mut p = vec![start];
+        let mut acc = 0;
+        for k in 0..10 {
+            acc += rolling[k];
+            for t in [rolling[k], (fixed[k] + acc) % 3] {
+                p.extend([[1500, 500], [1000, 1000], [500, 1500]][t]);
+            }
+            acc += fixed[k];
+        }
+        p.push(60_000);
+        p
+    }
+
+    #[test]
+    fn security_plus_fixed_ids_from_both_packets() {
+        let r = [2, 1, 0, 2, 1, 0, 0, 2, 1, 1];
+        let half = |p: &[u32]| is(p, "secplus_v1").half;
+        // Remote: fixed code 1 · 3^10 + 16, so ID 59065 / 27 = 2187, last trit 1 = left.
+        let (a, b) = (half(&secplus_v1_frame(500, r, [0, 0, 0, 0, 0, 0, 0, 0, 0, 1])), half(&secplus_v1_frame(1500, r, [0, 0, 0, 0, 0, 0, 0, 1, 2, 1])));
+        assert_eq!((a, b), (Some((0, 1)), Some((1, 16))));
+        assert_eq!(f(&join("secplus_v1", 1, 16).unwrap()), ("2187", None, Some("left")));
+        // Keypad (trit 2 from the end is 0): its ID from packet 2 alone, packet 1 (the PIN) unused.
+        let k = join("secplus_v1", 12_345, 29).unwrap();
+        assert_eq!((f(&k), k.values["keypad"].as_bool()), (("1", None, None), Some(true)));
+        assert_eq!(join("secplus_v1", 0, 29), Some(k));
+        assert_eq!(join("secplus_v2", 0x12345, 0xABCDE).unwrap().id, "12345ABCDE");
+        assert_eq!(join("came", 1, 2), None);
+    }
+
+    #[test]
+    fn linear_delta3_code() {
+        let p = mg_frame(&bits_of(0xA6, 8), (2000, 2000), (500, 3500), GAP);
+        assert_eq!(p.len(), 16);
+        let d = is(&p, "linear_delta3");
+        assert_eq!((f(&d), d.values["unchecked"].as_bool()), (("A6", None, None), Some(true)));
+        let mut bad = p.clone();
+        bad[2] = 1200;
+        not(&bad, "linear_delta3");
+        not(&[&p[..14], &p[..]].concat(), "linear_delta3");
+    }
 
     const GAP: u32 = 10_000;
 

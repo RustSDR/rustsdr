@@ -11,7 +11,7 @@
 
 use crate::decoders::{Decoded, Proto, Timing::*, crc8, p};
 use crate::tpms::line;
-use crate::weather::{ANY, Row, after, mc_zerobit, nrz, ppm, pwm, take};
+use crate::weather::{ANY, Row, after, mc_zerobit, nrz, ppm, pwm, take, xor};
 use sdr_dsp::crc::crc16;
 use serde_json::json;
 
@@ -178,10 +178,6 @@ fn crc8le(data: &[u8], poly: u8, init: u8) -> u8 {
     })
 }
 
-fn xor(b: &[u8]) -> u8 {
-    b.iter().fold(0, |a, x| a ^ x)
-}
-
 fn flag(d: Decoded, k: &str, v: bool) -> Decoded {
     d.value(k, json!(v))
 }
@@ -321,7 +317,7 @@ fn simplisafe_gen3(p: &[u32]) -> Option<Decoded> {
 /// One 40-bit half of a Chamberlain CWPIRC frame → its 20-bit fixed part: an order nibble and an
 /// invert nibble pick how the three interleaved 10-bit words are swapped and inverted; the rolling
 /// trits (2-bit digits, 3 is invalid) are only checked, never kept.
-fn cwpirc_half(h: &[u8]) -> Option<u32> {
+pub(crate) fn cwpirc_half(h: &[u8]) -> Option<u32> {
     let h40 = h.iter().fold(0u64, |a, &x| a << 8 | x as u64);
     let oi = (h40 >> 30) as u8;
     let mut x = h40 as u32 & 0x3FFF_FFFF;
