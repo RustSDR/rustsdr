@@ -122,6 +122,7 @@ impl App {
             if let Some(e) = self.js8.inbox.entries.last().filter(|_| self.js8.inbox.entries.iter().filter(|e| !e.read).count() > before) {
                 let what = format!("JS8 {} from {}: {}", e.kind.label().to_lowercase(), e.from, if e.note.is_empty() { &e.text } else { &e.note });
                 self.toast(what, false);
+                self.notify_sound(crate::ui::settings::Event::Message);
             }
             for e in self.js8.inbox.entries.iter_mut().filter(|e| e.dial_hz == 0.0) {
                 e.dial_hz = dial;

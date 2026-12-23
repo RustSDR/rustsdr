@@ -729,6 +729,22 @@ impl App {
         }
     }
 
+    /// Plays a short piece of sound (at the audio rate), through the same output as the beeps.
+    pub(crate) fn play_clip(&mut self, audio: &[f32]) {
+        if !self.audio_enabled {
+            return;
+        }
+        let s = &mut self.rig.sweep;
+        if s.beep.is_none() {
+            s.beep = sdr_audio::start(sdr_ch_radio::AUDIO_RATE as u32, 1.0, self.audio_output.as_deref()).ok();
+        }
+        let Some((_, p)) = &mut s.beep else { return };
+        for &v in audio.iter().take(p.slots() / 2) {
+            _ = p.push(v);
+            _ = p.push(v);
+        }
+    }
+
     /// Every spectrum frame: Tune radio's level, and the band monitor.
     pub(crate) fn sweep_feed(&mut self, center: f64, rate: f64, db: &[f32]) {
         let s = &mut self.rig.sweep;

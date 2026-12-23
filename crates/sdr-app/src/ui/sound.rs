@@ -65,6 +65,122 @@ impl Heard {
     }
 }
 
+/// Seconds faded before trying an alternative, seconds a new frequency gets to settle, and how
+/// much better it must be to stay there (dB).
+pub(crate) const AF_HOLD_S: f64 = 3.0;
+pub(crate) const AF_SETTLE_S: f64 = 2.0;
+pub(crate) const AF_HYST_DB: f32 = 6.0;
+
+/// Following RDS alternative frequencies when the signal fades (off unless switched on). After
+/// [`AF_HOLD_S`] below the fade level it tries the strongest alternative in view that is
+/// [`AF_HYST_DB`] better, else one not tried yet; after [`AF_SETTLE_S`] it stays only if the
+/// signal there is [`AF_HYST_DB`] better than before, and otherwise goes back.
+#[derive(Default)]
+pub(crate) struct AfFollow {
+    /// Where the receiver was before the first switch, for "Back to …".
+    pub(crate) origin: Option<f64>,
+    low_since: Option<f64>,
+    /// Trying an alternative: from, to (Hz), when, and the signal before (dB above the noise).
+    trial: Option<(f64, f64, f64, f32)>,
+    tried: Vec<f64>,
+}
+
+impl AfFollow {
+    /// One spectrum frame at `now` (s): the receiver is on `hz`, `snr_db` above the noise; `afs`
+    /// are the alternatives with their level above the noise when in view. Where to tune, if anywhere.
+    pub(crate) fn step(&mut self, now: f64, hz: f64, snr_db: f32, afs: &[(f64, Option<f32>)], fade_db: f32) -> Option<f64> {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e3;
+        if let Some((from, to, t0, before)) = self.trial {
+            if now - t0 < AF_SETTLE_S {
+                return None;
+            }
+            self.trial = None;
+            self.tried.push(to);
+            // Tuned elsewhere by hand meanwhile, or better by the hysteresis: stay.
+            if !near(hz, to) || snr_db >= before + AF_HYST_DB {
+                self.low_since = None;
+                return None;
+            }
+            self.low_since = Some(now);
+            return Some(from);
+        }
+        if snr_db >= fade_db {
+            self.low_since = None;
+            self.tried.clear();
+            return None;
+        }
+        if now - *self.low_since.get_or_insert(now) < AF_HOLD_S {
+            return None;
+        }
+        let fresh = afs.iter().filter(|(f, _)| !near(*f, hz) && !self.tried.iter().any(|t| near(*t, *f)));
+        // The strongest one in view that is clearly better, else the first one out of view.
+        let to = fresh
+            .clone()
+            .filter_map(|&(f, s)| Some((f, s?)))
+            .filter(|&(_, s)| s >= snr_db + AF_HYST_DB)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(f, _)| f)
+            .or_else(|| fresh.clone().find(|(_, s)| s.is_none()).map(|(f, _)| *f))?;
+        self.origin.get_or_insert(hz);
+        self.trial = Some((hz, to, now, snr_db));
+        Some(to)
+    }
+}
+
+impl crate::app::App {
+    /// Each spectrum frame: follow an RDS alternative frequency when the selected WFM receiver fades.
+    pub(crate) fn af_follow_frame(&mut self) {
+        let Some(fade) = self.prefs.af_fade_db else { return };
+        let Some(c) = self.selected_channel().filter(|c| c.settings.mode == Mode::Wfm) else { return };
+        let afs: Vec<f64> = c.heard.rds.as_ref().and_then(|r| r["af_khz"].as_array()).map(|a| a.iter().filter_map(Value::as_f64).map(|k| k * 1e3).collect()).unwrap_or_default();
+        let hz = self.rig.center_hz + c.offset_hz;
+        let Some(floor) = crate::ui::spectrum::noise_floor(&self.rig.spectrum) else { return };
+        let Some(level) = self.level_at(hz) else { return };
+        let afs: Vec<(f64, Option<f32>)> = afs.into_iter().map(|f| (f, self.level_at(f).map(|l| l - floor))).collect();
+        if let Some(to) = self.rig.af.step(self.now, hz, level - floor, &afs, fade) {
+            self.tune_to(to);
+        }
+    }
+
+    /// The switch for following alternative frequencies, and the way back to where it started.
+    /// A frequency to tune to when "Back" is clicked.
+    pub(crate) fn af_follow_ui(&mut self, ui: &mut egui::Ui) -> Option<f64> {
+        let mut back = None;
+        ui.horizontal_wrapped(|ui| {
+            let mut on = self.prefs.af_fade_db.is_some();
+            if ui.checkbox(&mut on, "Follow when it fades").on_hover_text(format!("When the station stays weak for {AF_HOLD_S:.0} s, move to one of its other frequencies that is stronger; if that is not {AF_HYST_DB:.0} dB better after {AF_SETTLE_S:.0} s, come back. Off by default.")).changed() {
+                self.prefs.af_fade_db = on.then_some(15.0);
+                self.rig.af = Default::default();
+            }
+            if let Some(db) = &mut self.prefs.af_fade_db {
+                ui.add(egui::DragValue::new(db).range(3.0..=40.0).speed(0.5).prefix("below ").suffix(" dB above the noise"));
+            }
+            if let Some(o) = self.rig.af.origin
+                && ui.small_button(format!("Back to {:.1} MHz", o / 1e6)).on_hover_text("Where the receiver was before it followed the station").clicked()
+            {
+                back = Some(o);
+                self.rig.af = Default::default();
+            }
+        });
+        back
+    }
+}
+
+/// RDS characters (G0 table) the app's font has no glyph for, and the close character shown instead.
+pub(crate) const RDS_FALLBACK: [(char, char); 5] = [('\u{2016}', '\u{00A6}'), ('\u{2190}', '\u{2B05}'), ('\u{2191}', '\u{2B06}'), ('\u{2192}', '\u{27A1}'), ('\u{2193}', '\u{2B07}')];
+
+/// Every text in an RDS payload with [`RDS_FALLBACK`] applied, so nothing shows as a box.
+pub(crate) fn rds_drawable(v: &mut Value) {
+    match v {
+        Value::String(s) if s.chars().any(|c| RDS_FALLBACK.iter().any(|f| f.0 == c)) => {
+            *s = s.chars().map(|c| RDS_FALLBACK.iter().find(|f| f.0 == c).map_or(c, |f| f.1)).collect();
+        }
+        Value::Array(a) => a.iter_mut().for_each(rds_drawable),
+        Value::Object(o) => o.values_mut().for_each(rds_drawable),
+        _ => {}
+    }
+}
+
 /// Station info for broadcast FM (RDS) and detected sub-audible tones. Shown above the controls.
 /// Returns an RDS alternative frequency (Hz) the user clicked, to retune there.
 pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) -> Option<f64> {
@@ -617,4 +733,53 @@ fn tone_squelch(ui: &mut egui::Ui, t: &mut ToneSquelch) {
             .response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Tone squelch"));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rds_text_only_uses_characters_the_font_draws() {
+        use eframe::egui::FontId;
+        // As tests/glyphs.rs checks the app's own strings.
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let text: String = (0..=255u8).map(sdr_dsp::rds::g0).collect();
+        let mut v = serde_json::json!({ "ps": text, "eon": [{ "ps": "\u{2016}" }] });
+        rds_drawable(&mut v);
+        // Control characters (the line break) are laid out, not drawn.
+        let missing: Vec<char> = v["ps"].as_str().unwrap().chars().filter(|&c| !c.is_control() && !ctx.fonts_mut(|f| f.has_glyph(&FontId::proportional(14.0), c))).collect();
+        assert!(missing.is_empty(), "no glyph for {missing:?}");
+        assert_eq!(v["eon"][0]["ps"], "\u{00A6}");
+        assert!(RDS_FALLBACK.iter().all(|(from, _)| text.contains(*from)), "every row is an RDS character");
+    }
+
+    #[test]
+    fn af_follow_waits_tries_and_comes_back() {
+        let mut f = AfFollow::default();
+        let afs = [(95.0e6, None), (98.0e6, Some(30.0))];
+        // Strong: nothing. Faded, but not long enough: nothing.
+        assert_eq!(f.step(0.0, 90e6, 30.0, &afs, 15.0), None);
+        assert_eq!(f.step(1.0, 90e6, 5.0, &afs, 15.0), None);
+        // Faded for the hold time: the strongest one in view.
+        assert_eq!(f.step(1.0 + AF_HOLD_S, 90e6, 5.0, &afs, 15.0), Some(98e6));
+        assert_eq!(f.origin, Some(90e6));
+        let t = 1.0 + AF_HOLD_S;
+        assert_eq!(f.step(t + 0.5, 98e6, 30.0, &afs, 15.0), None, "settling");
+        // Only 3 dB better there after settling: back to where it was.
+        assert_eq!(f.step(t + AF_SETTLE_S, 98e6, 8.0, &afs, 15.0), Some(90e6));
+        // Still faded: next the one not tried yet (out of view), after the hold time again.
+        let t = t + AF_SETTLE_S;
+        assert_eq!(f.step(t + 1.0, 90e6, 5.0, &afs, 15.0), None);
+        assert_eq!(f.step(t + AF_HOLD_S, 90e6, 5.0, &afs, 15.0), Some(95e6));
+        // Much better there: it stays, and the way back is kept.
+        assert_eq!(f.step(t + AF_HOLD_S + AF_SETTLE_S, 95e6, 25.0, &afs, 15.0), None);
+        assert_eq!(f.step(t + 20.0, 95e6, 25.0, &afs, 15.0), None);
+        assert_eq!(f.origin, Some(90e6));
+        // Nothing left to try: it stays put.
+        let mut g = AfFollow::default();
+        assert_eq!(g.step(0.0, 90e6, 5.0, &[(98e6, Some(6.0))], 15.0), None);
+        assert_eq!(g.step(10.0, 90e6, 5.0, &[(98e6, Some(6.0))], 15.0), None, "not better by the hysteresis");
+    }
 }

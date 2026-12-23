@@ -221,6 +221,7 @@ impl App {
     /// An alert: a notice in the app, a desktop notification if wanted, and the webhook if set.
     fn watch_notify(&mut self, title: &str, text: &str, item: &WatchItem) {
         self.toast(format!("{title} ({text})"), false);
+        self.notify_sound(crate::ui::settings::Event::Alert);
         // Not from tests, which run without sound.
         if self.prefs.watch.desktop && self.audio_enabled {
             #[cfg(not(target_arch = "wasm32"))]

@@ -208,6 +208,11 @@ pub struct RdsState {
     pub tmc: Vec<tmc::TmcMessage>,
 }
 
+/// One RDS byte through the G0 table.
+pub fn g0(b: u8) -> char {
+    G0[b as usize]
+}
+
 /// RDS bytes to text through the G0 table.
 fn text(b: &[u8]) -> String {
     b.iter().map(|&c| G0[c as usize]).collect()

@@ -5,6 +5,66 @@ use crate::app::App;
 use eframe::egui::{self, RichText, Vec2};
 use sdr_core::Command;
 
+/// Which events play a short sound with their notice (all off by default).
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Sounds {
+    /// Satellite pass alarms.
+    pub(crate) alarms: bool,
+    /// Monitor and device alerts: getting closer, the overnight watch.
+    pub(crate) alerts: bool,
+    /// New JS8 messages for you.
+    pub(crate) messages: bool,
+    /// Error notices.
+    pub(crate) errors: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Event {
+    Alarm,
+    Alert,
+    /// JS8 is desktop only.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Message,
+    Error,
+}
+
+impl Event {
+    /// The event a notice stands for, by how the app words it: errors, "🔔" pass alarms and
+    /// "🚨" alerts. Watch alerts and JS8 messages say so themselves.
+    pub(crate) fn of_toast(text: &str, error: bool) -> Option<Self> {
+        if error {
+            Some(Self::Error)
+        } else if text.starts_with('🔔') {
+            Some(Self::Alarm)
+        } else if text.starts_with('🚨') {
+            Some(Self::Alert)
+        } else {
+            None
+        }
+    }
+
+    /// Tones (Hz, s) to play, if the user chose this event.
+    pub(crate) fn tones(self, s: &Sounds) -> &'static [(f32, f32)] {
+        match self {
+            Self::Alarm if s.alarms => &[(880.0, 0.15), (0.0, 0.08), (880.0, 0.15)],
+            Self::Alert if s.alerts => &[(1200.0, 0.25)],
+            Self::Message if s.messages => &[(660.0, 0.12), (880.0, 0.18)],
+            Self::Error if s.errors => &[(330.0, 0.3)],
+            _ => &[],
+        }
+    }
+}
+
+impl App {
+    /// The sound for `e`, when chosen in Settings › Sound.
+    pub(crate) fn notify_sound(&mut self, e: Event) {
+        for &(hz, secs) in e.tones(&self.prefs.sounds) {
+            self.sweep_beep(hz, secs);
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SettingsTab {
     #[default]
@@ -515,7 +575,17 @@ impl App {
             RichText::new("Each receiver has its own volume (top bar). M mutes.")
                 .small()
                 .color(theme::TEXT_DIM),
-        );        self.recording_settings(ui);
+        );
+        theme::section(ui, "Notification sounds");
+        ui.horizontal_wrapped(|ui| {
+            let s = &mut self.prefs.sounds;
+            ui.checkbox(&mut s.alarms, "Satellite pass alarms");
+            ui.checkbox(&mut s.alerts, "Device and watch alerts").on_hover_text("A device getting closer, and the Monitor's overnight watch");
+            ui.checkbox(&mut s.messages, "JS8 messages for you");
+            ui.checkbox(&mut s.errors, "Error notices");
+        });
+        ui.label(RichText::new("A short tone with the notice, through the sound output above. All off by default.").small().color(theme::TEXT_DIM));
+        self.recording_settings(ui);
     }
 
     fn saved_settings(&mut self, ui: &mut egui::Ui) {
@@ -558,5 +628,22 @@ impl App {
             ui.label(RichText::new("Feature ideas from SDR++, SDRangel, gqrx and JS8Call. Map data © OpenStreetMap contributors.").small().color(theme::TEXT_DIM));
         });
         self.show_about = open;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_chosen_events_make_a_sound() {
+        assert_eq!(Event::of_toast("🔔 ISS comes up in 5 min: …", false), Some(Event::Alarm));
+        assert_eq!(Event::of_toast("🚨  Device #3 is getting closer", false), Some(Event::Alert));
+        assert_eq!(Event::of_toast("Saved Club net", false), None);
+        assert_eq!(Event::of_toast("Could not save", true), Some(Event::Error));
+        let off = Sounds::default();
+        assert!([Event::Alarm, Event::Alert, Event::Message, Event::Error].iter().all(|e| e.tones(&off).is_empty()), "all off by default");
+        let alerts = Sounds { alerts: true, ..off };
+        assert!(!Event::Alert.tones(&alerts).is_empty() && Event::Error.tones(&alerts).is_empty());
     }
 }

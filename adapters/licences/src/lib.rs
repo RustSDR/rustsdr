@@ -249,18 +249,17 @@ pub fn download(
         }
         std::fs::rename(&part, &raw).map_err(|e| format!("{}: {e}", raw.display()))?;
         progress(format!("{name}: importing…"));
-        // shortcut: the whole file's rows are sorted in memory (about 1 GB peak for the US
-        // l_LMpriv); switch to an external sort if this has to run on small machines.
-        let lines = import::import(&raw, format);
-        _ = std::fs::remove_file(&raw);
-        let lines = lines.map_err(|e| format!("import {name}: {e}"))?;
-        rows += lines.len();
         let tmp = index.with_extension("tsv.part");
-        std::fs::write(&tmp, lines.concat())
-            .and_then(|_| std::fs::rename(&tmp, &index))
-            .map_err(|e| format!("{}: {e}", index.display()))?;
+        let lines = import::import(&raw, format, &tmp);
+        _ = std::fs::remove_file(&raw);
+        let lines = lines.map_err(|e| {
+            _ = std::fs::remove_file(&tmp);
+            format!("import {name}: {e}")
+        })?;
+        rows += lines;
+        std::fs::rename(&tmp, &index).map_err(|e| format!("{}: {e}", index.display()))?;
         _ = std::fs::write(&tag_path, tags);
-        progress(format!("{name}: {} frequencies", lines.len()));
+        progress(format!("{name}: {lines} frequencies"));
     }
     Ok(rows)
 }

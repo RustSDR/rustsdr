@@ -1,7 +1,7 @@
 //! Spectrum + frequency axis + waterfall, with VFO interaction (click to tune, drag to move,
 //! drag edges for bandwidth, scroll to zoom, right-drag to pan).
 
-use super::spectrum_opts::{Palette, TraceStyle, enbw_bins, linear_label, measure, peaks, y_frac};
+use super::spectrum_opts::{Palette, TraceStyle, distortion, enbw_bins, linear_label, measure, peaks, y_frac};
 use super::theme;
 use crate::app::{App, Drag, fmt_hz, mode_info};
 use eframe::egui::{
@@ -253,20 +253,20 @@ impl Traces {
     }
 }
 
-/// Labels (x, Hz, text) along a line at `top`, in up to three rows so they do not overlap; labels on
-/// the same frequency are one "+n" label, and those with no room left are a short tick.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn freq_tags(painter: &egui::Painter, top: f32, mut here: Vec<(f32, u64, &str)>, col: Color32) {
-    here.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(b.2)));
+/// Labels (x, Hz, text, colour) along a line at `top`, in up to three rows so they do not overlap;
+/// labels on the same frequency are one "+n" label, and those with no room left are a short tick.
+pub(crate) fn freq_tags<S: AsRef<str>>(painter: &egui::Painter, top: f32, mut here: Vec<(f32, u64, S, Color32)>) {
+    here.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.as_ref().cmp(b.2.as_ref())));
     const ROWS: usize = 3;
     let font = FontId::proportional(10.5);
     let row_h = 13.0;
     let mut row_end = [f32::NEG_INFINITY; ROWS];
     let mut k = 0;
     while k < here.len() {
-        let (x, hz, call) = here[k];
+        let (x, hz, ref call, col) = here[k];
         let same = here[k..].iter().take_while(|h| h.1 == hz).count();
         k += same;
+        let call = call.as_ref();
         let text = if same > 1 { format!("{call} +{}", same - 1) } else { call.to_string() };
         let g = painter.layout_no_wrap(text, font.clone(), col);
         let Some(row) = row_end.iter().position(|&end| x + 3.0 > end + 4.0) else {
@@ -488,6 +488,10 @@ impl App {
         if let Some(min) = min {
             painter.add(Shape::line(min, Stroke::new(1.0, Color32::from_rgb(110, 170, 255))));
         }
+        let mask = self.rig.mask.as_ref().and_then(|m| m.check((self.rig.center_hz, rate), shown).map(|c| (m, c)));
+        if let Some((m, _)) = mask {
+            painter.add(Shape::dashed_line(&line(&m.limit), Stroke::new(1.0, theme::BAD), 6.0, 3.0));
+        }
         if sp.peak_labels {
             // Peaks at least ~24 px apart, 6 dB above their surroundings.
             let (a, b) = (bin_of(vc - vs / 2.0), bin_of(vc + vs / 2.0) + 1);
@@ -548,6 +552,27 @@ impl App {
                 ));
             }
         }
+        if sp.distortion
+            && let Some(d) = distortion(self.shown_trace(), (bin_of(vc - vs / 2.0), bin_of(vc + vs / 2.0) + 1), self.rig.center_hz - rate / 2.0, rate / n as f64)
+        {
+            status.push(format!(
+                "Tone {}  ·  THD {}  ·  SINAD {:.1} dB  ·  SFDR {:.1} dBc",
+                fmt_hz(d.tone_hz),
+                d.thd_db.map_or("– (no harmonic in view)".into(), |t| format!("{t:.1} dB")),
+                d.sinad_db,
+                d.sfdr_db
+            ));
+        }
+        match (&self.rig.mask, mask) {
+            (Some(m), Some((_, (over, worst)))) => status.push(format!(
+                "Mask: {}  ·  {} of {} frames failed",
+                if over == 0 { "pass".to_string() } else { format!("FAIL, {over} point(s) over, worst +{worst:.1} dB") },
+                m.fails,
+                m.frames
+            )),
+            (Some(_), None) => status.push("Mask: made at another tuning; tune back or make a new one".into()),
+            _ => {}
+        }
         if sp.status {
             let rbw = rate / n as f64 * enbw_bins(sp.fft.window);
             let mut line = format!("RBW {}  ·  {:.0} fps", fmt_hz(rbw), sp.fft.fps);
@@ -556,7 +581,9 @@ impl App {
             }
             status.push(line);
         }
-        let mut y = spec.bottom() - 4.0;
+        let strip = Rect::from_x_y_ranges(spec.x_range(), spec.bottom() - super::overlays::STRIP_H..=spec.bottom());
+        self.band_plan_strip(&painter, strip, &x_of);
+        let mut y = if self.prefs.band_plan.is_some() { strip.top() - 3.0 } else { spec.bottom() - 4.0 };
         for line in status.into_iter().rev() {
             let g = painter.layout_no_wrap(line, FontId::monospace(11.0), *theme::TEXT);
             let r = Rect::from_min_size(Pos2::new(spec.left() + 6.0, y - g.size().y), g.size()).expand(2.0);
@@ -573,6 +600,7 @@ impl App {
         self.js8_markers(&painter, wf, &x_of);
         #[cfg(not(target_arch = "wasm32"))]
         self.dx_markers(&painter, spec, &x_of);
+        self.saved_channel_marks(&painter, spec.top() + 22.0, spec.x_range(), &x_of);
 
         // VFO passbands.
         for c in &self.rig.channels {
@@ -722,6 +750,9 @@ impl App {
             if let Some(c) = self.selected_channel() {
                 let d = off - c.offset_hz;
                 label += &format!("\n{}{} from the receiver", if d < 0.0 { "-" } else { "+" }, fmt_hz(d.abs()));
+            }
+            for l in self.band_plan_lines(self.rig.center_hz + off) {
+                label = label + "\n" + &l;
             }
             #[cfg(not(target_arch = "wasm32"))]
             for l in self.dx_lines(self.rig.center_hz + off, (self.rig.view.span / full.width() as f64 * 4.0).max(500.0)) {
@@ -915,7 +946,7 @@ impl App {
     }
 
     /// Level of the shown line at an absolute frequency: the highest bin within ±2 bins.
-    fn level_at(&self, hz: f64) -> Option<f32> {
+    pub(crate) fn level_at(&self, hz: f64) -> Option<f32> {
         let (data, rate) = (self.shown_trace(), self.rig.rate);
         let n = data.len();
         let off = hz - self.rig.center_hz;

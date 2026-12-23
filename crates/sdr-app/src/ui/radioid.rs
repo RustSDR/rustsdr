@@ -329,14 +329,14 @@ impl App {
         }
         let country = self.country();
         // The frequency test first: it drops nearly all of a large list before the text compare.
-        let mut here: Vec<(f32, u64, &str)> = Vec::new();
+        let mut here = Vec::new();
         for r in &self.radioid.repeaters {
             let x = x_of(r.freq_hz - self.rig.center_hz);
             if (wf.left()..=wf.right()).contains(&x) && r.country == country {
-                here.push((x, r.freq_hz.round() as u64, &r.callsign));
+                here.push((x, r.freq_hz.round() as u64, r.callsign.as_str(), *theme::WARN));
             }
         }
-        super::spectrum::freq_tags(painter, wf.top(), here, *theme::WARN);
+        super::spectrum::freq_tags(painter, wf.top(), here);
     }
 }
 

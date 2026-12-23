@@ -140,13 +140,13 @@ impl App {
     /// The spots in view, over the top of the spectrum.
     pub(crate) fn dx_markers(&self, painter: &egui::Painter, spec: egui::Rect, x_of: &dyn Fn(f64) -> f32) {
         let Some(dx) = &self.dx else { return };
-        let here: Vec<(f32, u64, &str)> = dx
+        let here: Vec<_> = dx
             .spots
             .iter()
-            .map(|(_, s)| (x_of(s.hz - self.rig.center_hz), s.hz.round() as u64, s.call.as_str()))
+            .map(|(_, s)| (x_of(s.hz - self.rig.center_hz), s.hz.round() as u64, s.call.as_str(), *theme::GOOD))
             .filter(|h| spec.x_range().contains(h.0))
             .collect();
-        super::spectrum::freq_tags(painter, spec.top() + 22.0, here, *theme::GOOD);
+        super::spectrum::freq_tags(painter, spec.top() + 22.0, here);
     }
 
     /// The spots within `near` Hz of `hz`, as lines for the cursor readout.

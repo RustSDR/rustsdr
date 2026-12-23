@@ -3,14 +3,126 @@
 //! persons are never read into the index.
 
 use crate::Format;
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read};
-use std::path::Path;
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
 
-/// Index lines of one downloaded file, sorted by frequency, duplicates removed.
-pub(crate) fn import(path: &Path, format: Format) -> io::Result<Vec<String>> {
-    let mut out = Vec::new();
+/// Where the parsers put index lines.
+pub(crate) trait Rows {
+    fn push(&mut self, row: String);
+}
+
+impl Rows for Vec<String> {
+    fn push(&mut self, row: String) {
+        Vec::push(self, row);
+    }
+}
+
+/// Index lines sorted and deduplicated on disk: runs of up to `limit` bytes are sorted in memory
+/// and written next to the index, then merged into it, so a large register (the US land mobile
+/// file, about 1 GB of lines) never sits in memory whole. Its run files go when it is dropped.
+pub(crate) struct Sorter {
+    dir: PathBuf,
+    run: Vec<String>,
+    bytes: usize,
+    limit: usize,
+    spills: Vec<PathBuf>,
+    error: Option<io::Error>,
+}
+
+/// Bytes of lines sorted in memory at a time.
+const RUN_BYTES: usize = 64 << 20;
+
+impl Rows for Sorter {
+    fn push(&mut self, row: String) {
+        self.bytes += row.len();
+        self.run.push(row);
+        if self.bytes >= self.limit && self.error.is_none() {
+            self.error = self.spill().err();
+        }
+    }
+}
+
+impl Sorter {
+    pub(crate) fn new(dir: &Path, limit: usize) -> Self {
+        Self { dir: dir.into(), run: Vec::new(), bytes: 0, limit, spills: Vec::new(), error: None }
+    }
+
+    fn sorted_run(&mut self) -> Vec<String> {
+        let mut run = std::mem::take(&mut self.run);
+        self.bytes = 0;
+        run.sort_unstable();
+        run.dedup();
+        run
+    }
+
+    fn spill(&mut self) -> io::Result<()> {
+        let path = self.dir.join(format!("sort-{}.part", self.spills.len()));
+        self.spills.push(path.clone());
+        let mut w = BufWriter::new(File::create(&path)?);
+        for line in self.sorted_run() {
+            w.write_all(line.as_bytes())?;
+        }
+        w.flush()
+    }
+
+    /// Writes every line, sorted and without duplicates, to `to`; the number of lines.
+    pub(crate) fn finish(mut self, to: &Path) -> io::Result<usize> {
+        if let Some(e) = self.error.take() {
+            return Err(e);
+        }
+        let mut w = BufWriter::new(File::create(to)?);
+        let mut n = 0;
+        if self.spills.is_empty() {
+            for line in self.sorted_run() {
+                w.write_all(line.as_bytes())?;
+                n += 1;
+            }
+            w.flush()?;
+            return Ok(n);
+        }
+        self.spill()?;
+        let mut runs = self.spills.iter().map(|p| File::open(p).map(BufReader::new)).collect::<io::Result<Vec<_>>>()?;
+        let next = |r: &mut BufReader<File>| -> io::Result<Option<String>> {
+            let mut line = String::new();
+            Ok((r.read_line(&mut line)? > 0).then_some(line))
+        };
+        let mut heap = BinaryHeap::new();
+        for (i, r) in runs.iter_mut().enumerate() {
+            if let Some(l) = next(r)? {
+                heap.push(Reverse((l, i)));
+            }
+        }
+        let mut last = String::new();
+        while let Some(Reverse((line, i))) = heap.pop() {
+            if line != last {
+                w.write_all(line.as_bytes())?;
+                n += 1;
+                last = line;
+            }
+            if let Some(l) = next(&mut runs[i])? {
+                heap.push(Reverse((l, i)));
+            }
+        }
+        w.flush()?;
+        Ok(n)
+    }
+}
+
+impl Drop for Sorter {
+    fn drop(&mut self) {
+        for p in &self.spills {
+            _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Imports one downloaded file into the index `to` (lines sorted by frequency, duplicates
+/// removed, run files in `to`'s folder meanwhile); the number of lines.
+pub(crate) fn import(path: &Path, format: Format, to: &Path) -> io::Result<usize> {
+    let mut out = Sorter::new(to.parent().unwrap_or(Path::new(".")), RUN_BYTES);
     match format {
         Format::Uls => {
             let mut zip = zip::ZipArchive::new(File::open(path)?).map_err(io::Error::other)?;
@@ -32,9 +144,7 @@ pub(crate) fn import(path: &Path, format: Format) -> io::Result<Vec<String>> {
         }
         Format::Traficom(service) => traficom(BufReader::new(File::open(path)?), service, &mut out)?,
     }
-    out.sort_unstable();
-    out.dedup();
-    Ok(out)
+    out.finish(to)
 }
 
 fn member<'a>(zip: &'a mut zip::ZipArchive<File>, name: &str) -> io::Result<impl BufRead + 'a> {
@@ -155,7 +265,7 @@ impl Uls {
         })
     }
 
-    pub(crate) fn fr(&self, r: impl BufRead, out: &mut Vec<String>) -> io::Result<()> {
+    pub(crate) fn fr(&self, r: impl BufRead, out: &mut impl Rows) -> io::Result<()> {
         records(r, |f| {
             if f.len() > 10 && f[0] == "FR"
                 && let Ok(id) = f[1].parse::<u64>()
@@ -261,7 +371,7 @@ fn town_without_address(place: &str) -> String {
 /// ISED TAFL: granted authorizations only. The licensee address and account are not read; a
 /// contact person after "Attn" is cut off; a station location that is a street address is
 /// replaced by the province.
-pub(crate) fn tafl(r: impl BufRead, out: &mut Vec<String>) -> io::Result<()> {
+pub(crate) fn tafl(r: impl BufRead, out: &mut impl Rows) -> io::Result<()> {
     csv_records(r, |f| {
         if f.len() < 55 || !matches!(f[51].as_str(), "G" | "P" | "11" | "12" | "13" | "14" | "15" | "16") {
             return;
@@ -292,7 +402,7 @@ pub(crate) fn tafl(r: impl BufRead, out: &mut Vec<String>) -> io::Result<()> {
 }
 
 /// Traficom OData JSON: `{"value": [{Frequency, StationName, Municipality, Latitude, …}]}`.
-pub(crate) fn traficom(r: impl Read, service: &str, out: &mut Vec<String>) -> io::Result<()> {
+pub(crate) fn traficom(r: impl Read, service: &str, out: &mut impl Rows) -> io::Result<()> {
     let v: serde_json::Value = serde_json::from_reader(r).map_err(io::Error::other)?;
     let s = |x: &serde_json::Value, k: &str| x[k].as_str().unwrap_or("").to_string();
     for x in v["value"].as_array().into_iter().flatten() {
@@ -412,6 +522,31 @@ mod tests {
         for secret in ["Burgess", "SOURIS", "Box 1749", "Cancelled", "MACADOO"] {
             assert!(!all.contains(secret), "{secret} leaked");
         }
+    }
+
+    #[test]
+    fn sorting_on_disk_matches_sorting_in_memory() {
+        let dir = std::env::temp_dir().join(format!("rustsdr-sorter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines: Vec<String> = (0..500u64).map(|i| format!("{:012}\tx\n", (i * 7919) % 211)).collect();
+        // Tiny runs: many run files, merged; the same lines once each.
+        let mut s = Sorter::new(&dir, 100);
+        for l in &lines {
+            Rows::push(&mut s, l.clone());
+        }
+        let n = s.finish(&dir.join("index.tsv")).unwrap();
+        let mut want = lines.clone();
+        want.sort();
+        want.dedup();
+        assert_eq!((n, std::fs::read_to_string(dir.join("index.tsv")).unwrap()), (want.len(), want.concat()));
+        // All in memory when it fits; the run files are gone either way.
+        let mut s = Sorter::new(&dir, usize::MAX);
+        lines.iter().for_each(|l| Rows::push(&mut s, l.clone()));
+        assert_eq!(s.finish(&dir.join("small.tsv")).unwrap(), want.len());
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["index.tsv", "small.tsv"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

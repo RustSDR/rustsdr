@@ -17,6 +17,19 @@ pub struct Preset {
     pub squelch_db: Option<f32>,
     /// Decoder to start with this channel (a Decode tab id, e.g. "pager").
     pub decoder: Option<String>,
+    /// The user's own words for it, drawn with it on the spectrum.
+    pub tags: Vec<String>,
+    /// Its colour on the spectrum, "#rrggbb".
+    pub colour: Option<String>,
+    /// From the user's own lists (not a built-in channel).
+    pub saved: bool,
+}
+
+/// "#rrggbb" (or "rrggbb") as red, green and blue.
+pub fn parse_colour(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().trim_start_matches('#');
+    let v = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6)?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 
 fn p(
@@ -37,6 +50,9 @@ fn p(
         range: None,
         squelch_db: None,
         decoder: None,
+        tags: Vec::new(),
+        colour: None,
+        saved: false,
     }
 }
 
@@ -706,6 +722,11 @@ pub struct Entry {
     pub squelch_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoder: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// "#rrggbb", its colour on the spectrum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide: bool,
 }
@@ -759,6 +780,8 @@ pub fn entry(p: &Preset) -> Entry {
         note: p.note.clone(),
         squelch_db: p.squelch_db,
         decoder: p.decoder.clone(),
+        tags: p.tags.clone(),
+        colour: p.colour.clone(),
         hide: false,
     }
 }
@@ -772,6 +795,9 @@ fn check(e: &Entry) -> Result<(), String> {
         return Err(format!(
             "unknown mode {m:?} (use WFM, NFM, AM, DSB, USB, LSB or CW)"
         ));
+    }
+    if e.colour.as_deref().is_some_and(|c| parse_colour(c).is_none()) {
+        return Err("colour must be like \"#ff8800\"".into());
     }
     if e.squelch_db.is_some_and(|s| !s.is_finite())
         || e.bandwidth_hz.is_some_and(|b| !(b.is_finite() && b > 0.0))
@@ -883,6 +909,9 @@ pub fn merge(presets: Vec<Preset>, entries: &[Entry]) -> Vec<Preset> {
                 .map(|(to, step)| ((to * 1e6).round(), step * 1e3)),
             squelch_db: e.squelch_db,
             decoder: e.decoder.clone(),
+            tags: e.tags.clone(),
+            colour: e.colour.clone(),
+            saved: true,
         };
         match first {
             Some(i) => presets[i] = Some(p),
@@ -966,9 +995,10 @@ mod tests {
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!(
             merge(Vec::new(), &back),
-            std,
-            "exported list reads back identically"
+            std.iter().cloned().map(|p| Preset { saved: true, ..p }).collect::<Vec<_>>(),
+            "exported list reads back identically, as the user's own"
         );
+        assert!(std.iter().all(|p| !p.saved));
 
         let user = r#"
 // my channels
@@ -1030,6 +1060,21 @@ not json
         let (back, bad) = parse_jsonl(&to_jsonl(&list));
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!(merge(Vec::new(), &back), list);
+    }
+
+    #[test]
+    fn tags_and_colours_round_trip() {
+        let text = r##"{"group":"Mine","name":"Club net","mhz":145.5,"tags":["club","Sunday"],"colour":"#ff8800"}
+{"group":"Bad","name":"colour","mhz":145.6,"colour":"orange"}
+"##;
+        let (entries, bad) = parse_jsonl(text);
+        assert_eq!((entries.len(), bad.len()), (1, 1), "{bad:?}");
+        let list = merge(Vec::new(), &entries);
+        assert_eq!((list[0].tags.as_slice(), list[0].colour.as_deref(), list[0].saved), (&["club".to_string(), "Sunday".to_string()][..], Some("#ff8800"), true));
+        assert_eq!(parse_colour("#ff8800"), Some([255, 136, 0]));
+        assert_eq!(parse_colour("0a0B0c"), Some([10, 11, 12]));
+        assert_eq!(parse_colour("#fff"), None);
+        assert_eq!(merge(Vec::new(), &parse_jsonl(&to_jsonl(&list)).0), list);
     }
 
     #[test]

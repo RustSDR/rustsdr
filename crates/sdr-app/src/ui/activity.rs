@@ -66,6 +66,24 @@ const SNIPPETS_PER_SWEEP: usize = 2;
 const HANG_S: f64 = 3.0;
 const CARRIER_S: f64 = 30.0;
 
+/// The conversation hunter's lockouts (Hz), kept between runs in the settings folder.
+const LOCKOUTS: &str = "hunter-lockouts.json";
+
+fn load_lockouts(store: &crate::platform::Store) -> Vec<f64> {
+    store.read(LOCKOUTS).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_lockouts(store: &crate::platform::Store, hz: &[f64]) -> Result<(), String> {
+    store.write(LOCKOUTS, &serde_json::to_string(hz).map_err(|e| e.to_string())?, false)
+}
+
+/// A hunter with the lockouts of earlier runs.
+fn new_hunter() -> Hunter {
+    let mut h = Hunter::new(HANG_S, CARRIER_S, 6.25e3);
+    h.lockouts = load_lockouts(&crate::platform::Store::user());
+    h
+}
+
 /// A short IQ recording taken at a new signal's centre, at the radio's rate.
 pub(crate) struct Snippet {
     t: f64,
@@ -74,7 +92,39 @@ pub(crate) struct Snippet {
     iq: Vec<sdr_core::Complex32>,
 }
 
+/// Sound from IQ centred on a signal at `rate`: boxcar-averaged down to the audio rate (the
+/// channel filter), then the AM envelope or the FM discriminator, scaled to a peak of 0.9.
+// shortcut: SSB and CW snippets are played as AM envelopes and wide FM is squeezed into 48 kHz; use the radio plugin's demodulators if snippets need to sound right.
+pub(crate) fn clip_audio(iq: &[sdr_core::Complex32], rate: f64, am: bool) -> Vec<f32> {
+    let k = (rate / sdr_ch_radio::AUDIO_RATE).round().max(1.0) as usize;
+    let z: Vec<sdr_core::Complex32> = iq.chunks_exact(k).map(|c| c.iter().sum::<sdr_core::Complex32>() / k as f32).collect();
+    let mut out: Vec<f32> = if am {
+        let env: Vec<f32> = z.iter().map(|c| c.norm()).collect();
+        let mean = env.iter().sum::<f32>() / env.len().max(1) as f32;
+        env.iter().map(|e| e - mean).collect()
+    } else {
+        z.windows(2).map(|w| (w[1] * w[0].conj()).arg() / std::f32::consts::PI).collect()
+    };
+    let peak = out.iter().fold(0f32, |m, v| m.max(v.abs()));
+    if peak > 0.0 {
+        out.iter_mut().for_each(|v| *v *= 0.9 / peak);
+    }
+    out
+}
+
+/// Whether the service at `hz` is listened to in an amplitude mode (AM, SSB, CW), and the receiver
+/// setting for it (most specific service first; nothing for a class that can be anywhere).
+pub(crate) fn listen_at(hz: f64) -> Option<&'static sdr_catalog::Listen> {
+    sdr_catalog::services_at(sdr_catalog::services(), hz).into_iter().find(|s| !s.generic()).map(|s| &s.listen)
+}
+
 impl Snippet {
+    /// The snippet as sound, demodulated as the service there is listened to (FM when unknown).
+    fn audio(&self) -> Vec<f32> {
+        let am = listen_at(self.hz).is_some_and(|l| !matches!(l.mode.as_str(), "Nfm" | "Wfm"));
+        clip_audio(&self.iq, self.rate, am)
+    }
+
     /// A 16-bit stereo WAV (I left, Q right), as the IQ recorder writes.
     fn wav(&self) -> Vec<u8> {
         let spec = hound::WavSpec { channels: 2, sample_rate: self.rate.round() as u32, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
@@ -139,6 +189,8 @@ pub(crate) struct Activity {
     /// (twice a second at most, and only when the log, the live signals or the tuning changed).
     fold: Option<(f64, Vec<Heard>, Related)>,
     fold_from: Option<FoldFrom>,
+    /// Seconds the timeline shows, up to now (0: the default).
+    timeline_s: f64,
 }
 
 /// One channel of the signal log: the signals heard on it, folded.
@@ -342,7 +394,94 @@ fn clock(t: f64) -> String {
     format!("{:02}:{:02}:{:02}", s / 3600 % 24, s / 60 % 60, s % 60)
 }
 
+/// A 16-bit mono WAV at the audio rate.
+fn mono_wav(audio: &[f32]) -> Vec<u8> {
+    let spec = hound::WavSpec { channels: 1, sample_rate: sdr_ch_radio::AUDIO_RATE as u32, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut out = std::io::Cursor::new(Vec::new());
+    if let Ok(mut w) = hound::WavWriter::new(&mut out, spec) {
+        for &v in audio {
+            _ = w.write_sample((v.clamp(-1.0, 1.0) * 32767.0) as i16);
+        }
+        _ = w.finalize();
+    }
+    out.into_inner()
+}
+
+/// Shortest and longest time the timeline shows, s.
+const TIMELINE_MIN_S: f64 = 10.0;
+const TIMELINE_MAX_S: f64 = 86_400.0;
+
+/// Where each signal sits on the timeline, as fractions of its width (time, ending `now`, `span_s`
+/// long) and height (frequency, `lo` at the bottom to `hi`): (index, x0, x1, y0, y1). Time is in
+/// whole seconds, so a burst shorter than a second is a second wide.
+pub(crate) fn timeline_boxes(sigs: &[&Signal], now: f64, span_s: f64, (lo, hi): (f64, f64)) -> Vec<(usize, f32, f32, f32, f32)> {
+    let start = now - span_s;
+    let x = |t: f64| ((t - start) / span_s).clamp(0.0, 1.0) as f32;
+    let y = |hz: f64| (1.0 - (hz - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+    sigs.iter()
+        .enumerate()
+        .filter(|(_, s)| s.last_s.ceil() >= start && hi > lo && s.hi_hz >= lo && s.lo_hz <= hi)
+        .map(|(i, s)| (i, x(s.start_s.floor()), x(s.last_s.floor() + 1.0), y(s.hi_hz), y(s.lo_hz)))
+        .collect()
+}
+
 impl App {
+    /// Click-to-listen: the selected receiver takes the mode and filter of the band at `hz`.
+    fn listen_mode_for(&mut self, hz: f64) {
+        let Some(l) = listen_at(hz) else { return };
+        let Ok(mode) = serde_json::from_value::<sdr_ch_radio::Mode>(serde_json::Value::String(l.mode.clone())) else { return };
+        if let Some(c) = self.selected_channel()
+            && (c.settings.mode, c.settings.bandwidth_hz) != (mode, l.bandwidth_hz)
+        {
+            let (id, mut s) = (c.id, c.settings.clone());
+            (s.mode, s.bandwidth_hz) = (mode, l.bandwidth_hz);
+            self.send_settings(id, s);
+        }
+    }
+
+    /// The signal log on a time line: frequency up, time across to now, each signal a box at least
+    /// a second wide. Scroll to zoom from 10 s to a day; click a box to listen there.
+    fn activity_timeline(&mut self, ui: &mut egui::Ui) {
+        let a = &mut self.rig.activity;
+        if a.log.is_empty() && a.active.is_empty() {
+            return;
+        }
+        if a.timeline_s <= 0.0 {
+            a.timeline_s = 600.0;
+        }
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 90.0), egui::Sense::click());
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            a.timeline_s = (a.timeline_s * (-scroll as f64 / 200.0).exp()).clamp(TIMELINE_MIN_S, TIMELINE_MAX_S);
+        }
+        let span = a.timeline_s;
+        let now = unix_now();
+        let sigs: Vec<&Signal> = a.log.iter().chain(&a.active).collect();
+        let boxes = timeline_boxes(&sigs, now, span, (a.lo, a.hi));
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 2.0, theme::BG);
+        let at = |f: (f32, f32)| Pos2::new(rect.left() + f.0 * rect.width(), rect.top() + f.1 * rect.height());
+        let mut hit = None;
+        for &(i, x0, x1, y0, y1) in &boxes {
+            let r = Rect::from_min_max(at((x0, y0)), at((x1, y1))).expand2(Vec2::new(0.0, 1.0));
+            let r = Rect::from_min_max(r.min, r.max.max(r.min + Vec2::splat(1.5)));
+            p.rect_filled(r, 0.0, theme::ACCENT.gamma_multiply(0.8));
+            if resp.hover_pos().is_some_and(|h| r.expand(2.0).contains(h)) {
+                hit = Some(i);
+            }
+        }
+        let label = |s: f64| if s >= 3600.0 { format!("{:.0} h", s / 3600.0) } else if s >= 60.0 { format!("{:.0} min", s / 60.0) } else { format!("{s:.0} s") };
+        p.text(rect.left_bottom() + Vec2::new(4.0, -2.0), egui::Align2::LEFT_BOTTOM, format!("−{}", label(span)), egui::FontId::proportional(10.0), *theme::TEXT_DIM);
+        p.text(rect.right_bottom() + Vec2::new(-4.0, -2.0), egui::Align2::RIGHT_BOTTOM, "now", egui::FontId::proportional(10.0), *theme::TEXT_DIM);
+        let resp = resp.on_hover_text(match hit.map(|i| sigs[i]) {
+            Some(s) => format!("{} UTC  {:.6} MHz  {:.1} s  {:.1} dB · click to listen", clock(s.start_s), s.center_hz() / 1e6, s.duration_s(), s.peak_db),
+            None => format!("The last {} of the log: frequency up, time across. Scroll to zoom in to seconds or out to a day; click a signal to listen there.", label(span)),
+        });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Signal timeline"));
+        let tune = hit.filter(|_| resp.clicked()).map(|i| sigs[i].center_hz());
+        self.log_click(tune, None);
+    }
+
     pub(crate) fn start_activity(&mut self) {
         let a = &mut self.rig.activity;
         let (from, to) = (a.lo, a.hi);
@@ -578,6 +717,7 @@ impl App {
                 });
             });
         }
+        self.activity_timeline(ui);
         let (from, to) = (self.rig.sweep.mon.lo / 1e6, self.rig.sweep.mon.hi / 1e6);
         self.watch_body(ui, from, to);
         ui.separator();
@@ -659,6 +799,7 @@ impl App {
             self.watch_add(lo, hi);
         }
         if let Some(hz) = tune {
+            self.listen_mode_for(hz);
             self.keep_radio_here();
             if self.rig.activity.run.is_some() {
                 self.rig.activity.tune = Some(hz);
@@ -837,11 +978,17 @@ impl App {
         if a.snippets.is_empty() {
             return;
         }
-        let mut save = None;
+        let (mut save, mut play, mut save_audio) = (None, None, None);
         egui::CollapsingHeader::new(format!("IQ snippets of new signals ({})", a.snippets.len())).show(ui, |ui| {
             for (i, s) in a.snippets.iter().enumerate().rev() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{}  {:11.6} MHz  {:4.0} ms", clock(s.t), s.hz / 1e6, s.iq.len() as f64 / s.rate * 1e3)).monospace());
+                    if ui.small_button("🔊  Play").on_hover_text("Plays the snippet as sound, demodulated as that band is listened to (AM or FM)").clicked() {
+                        play = Some(i);
+                    }
+                    if ui.small_button("💾  Save sound…").on_hover_text("The snippet as sound: a mono WAV at 48 kHz").clicked() {
+                        save_audio = Some(i);
+                    }
                     if ui.small_button("💾  Save IQ…").on_hover_text("As a 16-bit stereo WAV (I and Q) at the radio's sample rate, centred on the signal; the File radio plays it back").clicked() {
                         save = Some(i);
                     }
@@ -851,6 +998,13 @@ impl App {
         if let Some(s) = save.and_then(|i| self.rig.activity.snippets.get(i)) {
             let (name, bytes) = (format!("rustsdr_{}_{:.0}Hz_{:.0}sps.wav", s.t as u64, s.hz, s.rate), s.wav());
             self.save_as(&name, &bytes);
+        }
+        if let Some(s) = save_audio.and_then(|i| self.rig.activity.snippets.get(i)) {
+            let (name, bytes) = (format!("rustsdr_{}_{:.0}Hz_audio.wav", s.t as u64, s.hz), mono_wav(&s.audio()));
+            self.save_as(&name, &bytes);
+        }
+        if let Some(audio) = play.and_then(|i| self.rig.activity.snippets.get(i)).map(Snippet::audio) {
+            self.play_clip(&audio);
         }
     }
 
@@ -863,7 +1017,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let mut on = a.hunt.is_some();
                 if ui.checkbox(&mut on, "Conversation hunter").on_hover_text(format!("Between sweeps, the selected receiver jumps to each new burst and stays while its squelch is open (with no squelch set: while the signal is 10 dB above the noise), and {HANG_S:.0} s after; then the sweep goes on. Signals on air when it starts, and any that stay open {CARRIER_S:.0} s, are constant carriers and ignored.")).changed() {
-                    a.hunt = on.then(|| Hunter::new(HANG_S, CARRIER_S, 6.25e3));
+                    a.hunt = on.then(new_hunter);
                 }
                 ui.checkbox(&mut a.snip, "IQ snippets of new signals").on_hover_text(format!("Record {:.0} ms of IQ at each new signal ({SNIPPETS_PER_SWEEP} per sweep at most, the newest {SNIPPETS} kept, in memory only), to save as a WAV. Slows the sweep a little.", SNIPPET_S * 1e3));
             });
@@ -877,7 +1031,7 @@ impl App {
                 Some(hz) => {
                     ui.label(RichText::new(format!("🔊  Listening on {:.4} MHz", hz / 1e6)).strong().color(theme::GOOD));
                     skip = ui.button("⏭  Skip").on_hover_text("Sweep on now").clicked();
-                    if ui.button("🚫  Lock out").on_hover_text("Never jump here again (this run)").clicked() {
+                    if ui.button("🚫  Lock out").on_hover_text("Never jump here again (kept for the next runs too)").clicked() {
                         lock = Some(hz);
                     }
                 }
@@ -908,13 +1062,18 @@ impl App {
             // Tuned by hand: the hunt ends there.
             h.leave();
         }
+        let mut failed = None;
         if let Some(hz) = lock {
             h.toggle_lockout(hz);
+            failed = save_lockouts(&crate::platform::Store::user(), &h.lockouts).err();
         }
         // Skipped, or locked out where it listened: sweep on.
         if skip || (was && h.listening().is_none() && tune.is_none()) {
             h.leave();
             self.monitor_toggle();
+        }
+        if let Some(e) = failed {
+            self.toast(format!("Could not keep the lockouts: {e}"), true);
         }
         self.log_click(tune, None);
     }
@@ -966,6 +1125,57 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snippets_play_as_sound() {
+        use sdr_core::Complex32;
+        let rate = 2.4e6;
+        // FM: a 1 kHz tone at 3 kHz deviation; AM: the same tone at 50 %.
+        let t = |i: usize| i as f64 / rate;
+        let mut ph = 0.0f64;
+        let fm: Vec<Complex32> = (0..240_000).map(|i| { ph += std::f64::consts::TAU * 3e3 * (std::f64::consts::TAU * 1e3 * t(i)).sin() / rate; Complex32::from_polar(1.0, ph as f32) }).collect();
+        let am: Vec<Complex32> = (0..240_000).map(|i| Complex32::new((1.0 + 0.5 * (std::f64::consts::TAU * 1e3 * t(i)).sin()) as f32, 0.0)).collect();
+        for (iq, is_am) in [(fm, false), (am, true)] {
+            let a = clip_audio(&iq, rate, is_am);
+            assert!((4790..=4800).contains(&a.len()), "48 kHz: {}", a.len());
+            let crossings = a.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+            assert!((195..=205).contains(&crossings), "1 kHz for 0.1 s: {crossings}");
+            assert!(a.iter().all(|v| v.abs() <= 0.9001));
+        }
+        // Airband is AM, the 2 m band FM.
+        assert_eq!(listen_at(121.5e6).map(|l| l.mode.as_str()), Some("Am"));
+        assert_eq!(listen_at(145.5e6).map(|l| l.mode.as_str()), Some("Nfm"));
+    }
+
+    #[test]
+    fn the_timeline_shows_each_signal_at_least_a_second_wide() {
+        let sig = |hz: f64, start: f64, last: f64| Signal { lo_hz: hz - 5e3, hi_hz: hz + 5e3, peak_db: -50.0, start_s: start, last_s: last, hint: None };
+        let (a, b, old) = (sig(150e6, 995.2, 995.4), sig(110e6, 900.0, 960.0), sig(150e6, 100.0, 101.0));
+        let boxes = timeline_boxes(&[&a, &b, &old], 1000.0, 100.0, (100e6, 200e6));
+        assert_eq!(boxes.len(), 2, "the old one is out of view");
+        let (i, x0, x1, y0, y1) = boxes[0];
+        assert_eq!(i, 0);
+        assert!((x0 - 0.95).abs() < 1e-6 && (x1 - 0.96).abs() < 1e-6, "one second wide: {x0}..{x1}");
+        assert!(y0 < y1 && (y0 - 0.49995).abs() < 1e-4, "{y0}");
+        // Zoomed out to a day, the same burst is a sliver near now.
+        let day = timeline_boxes(&[&a], 1000.0, 86_400.0, (100e6, 200e6));
+        assert!(day[0].2 - day[0].1 < 1e-4 && day[0].2 > 0.99);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn hunter_lockouts_are_kept_between_runs() {
+        let dir = std::env::temp_dir().join(format!("rustsdr-lockouts-{}", std::process::id()));
+        let store = crate::platform::Store::at(dir.clone());
+        assert!(load_lockouts(&store).is_empty(), "none yet");
+        save_lockouts(&store, &[119.905e6, 127.825e6]).unwrap();
+        let mut h = Hunter::new(HANG_S, CARRIER_S, 6.25e3);
+        h.lockouts = load_lockouts(&store);
+        assert!(h.locked_out(119.906e6) && !h.locked_out(121.5e6));
+        store.write(LOCKOUTS, "not json", false).unwrap();
+        assert!(load_lockouts(&store).is_empty(), "a damaged file is no lockouts");
+        _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_logged_channel_rises_when_its_latest_signal_is_stronger() {

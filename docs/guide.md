@@ -96,7 +96,13 @@ filled, or a histogram of where it has been lately; min hold and how fast peaks 
 dBFS, dBm or dBV (with a calibration offset) on a dB or linear scale; the line's own level range
 (or scroll over the level labels); grid brightness, peak labels, receiver-band measurements
 (channel power, SNR, 99 % bandwidth, adjacent channels) and a status line with the RBW; stored
-traces and CSV export. For the waterfall: colour maps, hide it or put it on top, UTC times down
+traces and CSV export. *Distortion* shows the strongest tone's THD (its 2nd to 5th harmonics,
+when they are in view), SINAD and SFDR. *Mask test* makes a limit line from the line as it is now plus a
+margin and checks every frame against it: the status line says pass or how far it is over, and how many
+frames failed. *Band plan* draws a region's bands along the bottom of the spectrum (IARU Region 1, 2 or 3:
+amateur bands in green, broadcast in blue, aviation in orange; `config/band-plans.json`, and your own
+`band-plans.json` in the settings folder adds or replaces plans); pointing at one names it. *Saved channels*
+draws your own presets at their frequencies, with their tags in their colours. For the waterfall: colour maps, hide it or put it on top, UTC times down
 its side, one row per frame or the highest/average over a time step, clearing and saving it as a
 PNG; scroll over its left edge to zoom in time. −, + and Full at the top right of the spectrum zoom
 the view.
@@ -106,7 +112,11 @@ an SSB filter bank of width and low cut together), RIT, AFC that follows a drift
 second (smooth) noise blanker, noise reduction for NFM and WFM, an RNNoise speech denoiser, a
 squelch gate and an NFM delta squelch that opens on quieting rather than level, removing the CTCSS
 tone from the sound, an audio high-pass, an AM boxcar filter, binaural sound and left/right swap,
-OIRT stereo and blending to mono for weak WFM stations, clickable RDS alternative frequencies,
+OIRT stereo and blending to mono for weak WFM stations, clickable RDS alternative frequencies and
+*Follow when it fades* (off by default: after 3 s below the level you set it tries the station's
+strongest other frequency, stays only if that is 6 dB better after 2 s and otherwise comes back;
+*Back to …* returns to where it started), RDS characters the font lacks shown as close ones (‖ as ¦,
+arrows as ⬅ ⬆ ➡ ⬇),
 receive profiles (settings saved under a name), and *Show the sound*: the audio's spectrum,
 waterfall and scope with its level, strongest tone and SINAD. Each receiver can be switched off in
 the Receivers tab. Settings › Tuning › *No limits* lets any frequency through to the radio. The sound
@@ -119,6 +129,9 @@ far from the selected receiver. *N dropped frames* in the status bar means the s
 radio and some waterfall lines are missing. On the desktop, Settings › Network › *DX cluster* connects
 to a telnet DX cluster you type in (host:port and your callsign; none is built in) and draws its spots
 in view along the top of the spectrum.
+
+Settings › Sound › *Notification sounds* plays a short tone with chosen notices: satellite pass
+alarms, device and watch alerts, JS8 messages for you, errors. All are off by default.
 
 Settings › Window has a light and a night (red) theme next to the dark one, a scale for everything on
 screen, the receiver colours, the mouse wheel tuning instead of zooming, and every key (gqrx's by
@@ -165,7 +178,8 @@ automatic follows the sample rate.
 
 📻 Presets lists the built-in channels and yours. **⭐ Save as preset** stores the selected
 receiver (frequency, mode, filter, squelch and its running decoder); right-click a channel to
-edit or delete it. A preset picked while there is no receiver adds one and is applied to it.
+edit or delete it. A preset picked while there is no receiver adds one and is applied to it. Your
+own presets can carry tags and a colour (`"tags":["club"],"colour":"#ff8800"`); the spectrum draws them.
 **Import** adds a `.jsonl` list, **Export** saves the channels shown. Your lists
 are `<config>/channels/*.jsonl` (in the browser build: its local storage), one JSON object per line:
 
@@ -425,9 +439,14 @@ On a swept band, *Conversation hunter* stops the sweep at each new burst: the se
 there and stays while its squelch is open (with no squelch set, while the signal is 10 dB above the
 noise) and a few seconds after, then the sweep goes on. Signals already on air when it starts, and
 any that hold the squelch open for 30 s, are constant carriers and ignored. Its list shows each
-frequency it jumped to, how often and how long it listened; *Lock out* skips one, *Skip* sweeps on.
+frequency it jumped to, how often and how long it listened; *Lock out* skips one (kept for later runs
+in `hunter-lockouts.json` in the settings folder), *Skip* sweeps on.
 *IQ snippets of new signals* keeps 100 ms of IQ from each new signal (the newest 10, in memory), each
-saved as an IQ WAV on request.
+played as sound (AM or FM, as that band is listened to), saved as a sound WAV or saved as an IQ WAV.
+Clicking a signal in the log or the timeline tunes the selected receiver there with the band's mode
+and filter. The timeline shows the log with frequency up and time across, each signal at least a
+second wide; scroll over it to zoom from 10 s to a day. Parquet export is not built: the only Parquet
+writer for Rust is the large Apache Arrow crate.
 
 ### Scans
 
@@ -463,7 +482,9 @@ and lists what to look at; *Save as normal* / *Compare with normal* keep a place
 *Tune radio* tunes to one signal and shows its strength (with an optional hot/cold beep); *This computer* lists what your own computer gives off,
 with suggested frequencies to tune to first (pixel clocks of common screens, USB 2.0, Gigabit Ethernet, PCIe,
 crystals, DDR4; config/tempest.json). It is for your own equipment and defensive testing only, and says
-so on the page: never aim it at another person's devices; no captures of anyone else's emissions are kept.
+so on the page: never aim it at another person's devices; no captures of anyone else's emissions are kept. *Try them all* tunes to each suggested frequency the radio reaches in
+turn, waits for the radio to settle there, runs the processor or screen test on it and lists what each
+one found.
 The report groups signals by service (else band), the ones to look closer at first and open; within a group,
 neighbours within 200 kHz fold into one row and the ten oddest rows show. Harmonics, mixing products and the
 radio's own spurs (a crystal comb, a spur in every tuning step) fold under the signal they come from and do
@@ -765,8 +786,9 @@ while it is open.
 
 Settings › Licences downloads an official open licence register (USA: FCC ULS, public domain;
 Canada: ISED TAFL, Open Government Licence – Canada; Finland: Traficom radio and TV stations).
-Hovering over the spectrum then shows *Licensed to: name · service · town*, nearest to your
-location first. Nothing is shipped with RustSDR and nothing is downloaded until you press the
+Hovering over the spectrum, or over the selected receiver's frequency in the top bar, then shows
+*Licensed to: name · service · town*, nearest to your location first. A large register (the US land
+mobile file) is sorted on disk while it is imported, so it no longer needs about 1 GB of memory. Nothing is shipped with RustSDR and nothing is downloaded until you press the
 button; the app keeps only frequency, licensee, service, town/coordinates and licence id/expiry
 (no addresses, no amateur licences) in the settings folder. On the command line:
 `rustsdr licences download ca`, then `rustsdr licences 156.8M --near 44.65,-63.57`. Other countries

@@ -7,6 +7,7 @@
 use super::theme;
 use crate::app::{App, fmt_hz};
 use eframe::egui::{self, Color32, RichText};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -94,6 +95,52 @@ pub(crate) struct Emissions {
     run: Option<Run>,
     pub(crate) found: Option<Vec<Found>>,
     pub(crate) note: String,
+    queue: Option<Queue>,
+}
+
+/// Seconds the radio's tuning must stay the same after a retune before a queued test starts.
+const RETUNE_S: f64 = 1.0;
+
+/// "Try them all": each suggested frequency tested in turn with one load.
+struct Queue {
+    load: Load,
+    total: usize,
+    left: VecDeque<f64>,
+    /// Retuned to this frequency, waiting for the radio to settle there.
+    settling: Option<(f64, Settle)>,
+    /// The frequency the running test is on.
+    testing: Option<f64>,
+    results: Vec<(f64, Vec<Found>)>,
+}
+
+/// Waits for a retune to settle: the spectrum's tuning (centre, rate) unchanged for
+/// [`RETUNE_S`], with the wanted frequency in it.
+#[derive(Default)]
+pub(crate) struct Settle {
+    at: Option<(f64, f64)>,
+    since: f64,
+}
+
+impl Settle {
+    /// A spectrum frame at tuning `at` and time `now`: true once settled with `hz` in view.
+    pub(crate) fn feed(&mut self, at: (f64, f64), now: f64, hz: f64) -> bool {
+        if self.at != Some(at) {
+            (self.at, self.since) = (Some(at), now);
+        }
+        (hz - at.0).abs() < at.1 / 2.0 && now - self.since >= RETUNE_S
+    }
+}
+
+/// The suggested frequencies (Hz) the radio can reach, each once, in the list's order.
+pub(crate) fn try_list(clocks: &[sdr_catalog::Clock], ranges: &[(f64, f64)]) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    for hz in clocks.iter().flat_map(|c| c.mhz.iter().map(|m| m * 1e6)) {
+        let reach = ranges.is_empty() || ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&hz));
+        if reach && !out.contains(&hz) {
+            out.push(hz);
+        }
+    }
+    out
 }
 
 struct Run {
@@ -138,10 +185,16 @@ impl App {
             }
         }
         let at = (self.rig.center_hz, self.rig.rate);
-        self.rig.emissions = Emissions { run: Some(Run { load, started: self.now, at, on: Acc::default(), off: Acc::default(), busy, quit }), found: None, note: String::new() };
+        let e = &mut self.rig.emissions;
+        (e.run, e.found, e.note) = (Some(Run { load, started: self.now, at, on: Acc::default(), off: Acc::default(), busy, quit }), None, String::new());
     }
 
     fn stop_emissions(&mut self, note: &str) {
+        // Stopped by hand (or retuned): "Try them all" ends too, without this half-done test.
+        if let Some(q) = self.rig.emissions.queue.as_mut().filter(|_| !note.is_empty()) {
+            q.left.clear();
+            (q.settling, q.testing) = (None, None);
+        }
         if let Some(r) = self.rig.emissions.run.take() {
             r.quit.store(true, Ordering::Relaxed);
             let bin = r.at.1 / r.on.sum.len().max(1) as f64;
@@ -153,6 +206,14 @@ impl App {
     /// Each spectrum frame: add it to the half it belongs to.
     pub(crate) fn emissions_feed(&mut self, center: f64, rate: f64, db: &[f32]) {
         let now = self.now;
+        if let Some(q) = &mut self.rig.emissions.queue
+            && let Some((hz, settle)) = &mut q.settling
+            && settle.feed((center, rate), now, *hz)
+        {
+            (q.testing, q.settling) = (Some(*hz), None);
+            let load = q.load;
+            return self.start_emissions(load);
+        }
         let Some(r) = &mut self.rig.emissions.run else { return };
         if (center, rate) != r.at {
             return self.stop_emissions("Stopped early: the radio was retuned.");
@@ -167,6 +228,21 @@ impl App {
     /// Each frame: drive the load, end the run, and paint the stripes for the screen load.
     pub(crate) fn emissions_frame(&mut self, ctx: &egui::Context) {
         let now = self.now;
+        // "Try them all": a test has ended (or none started yet): keep its result, retune to the next.
+        let e = &mut self.rig.emissions;
+        if e.run.is_none()
+            && let Some(q) = &mut e.queue
+            && q.settling.is_none()
+        {
+            if let Some(hz) = q.testing.take() {
+                q.results.push((hz, e.found.take().unwrap_or_default()));
+            }
+            if let Some(hz) = q.left.pop_front() {
+                q.settling = Some((hz, Settle::default()));
+                self.tune_centred(hz);
+                ctx.request_repaint();
+            }
+        }
         let Some(r) = &self.rig.emissions.run else { return };
         if now - r.started >= HALVES as f64 * HALF_S {
             return self.stop_emissions("");
@@ -198,7 +274,77 @@ impl App {
 
     /// A test is running.
     pub(crate) fn emissions_running(&self) -> bool {
-        self.rig.emissions.run.is_some()
+        self.rig.emissions.run.is_some() || self.rig.emissions.queue.as_ref().is_some_and(|q| q.settling.is_some() || q.testing.is_some())
+    }
+
+    /// "Try them all": its buttons, progress and results. True while it waits for a retune (the
+    /// single tests wait; a queued test shows its own progress and Stop below).
+    fn emissions_queue_ui(&mut self, ui: &mut egui::Ui, clocks: &[sdr_catalog::Clock]) -> bool {
+        let list = try_list(clocks, &self.rig.frequency_ranges);
+        let busy = self.rig.emissions.run.is_some();
+        let mut start = None;
+        if self.rig.emissions.queue.as_ref().is_none_or(|q| q.left.is_empty() && q.settling.is_none() && q.testing.is_none()) {
+            ui.horizontal(|ui| {
+                ui.label(format!("Try them all ({} this radio reaches):", list.len()));
+                let can = !busy && !list.is_empty() && self.rig.rate > 0.0;
+                if ui.add_enabled(can, egui::Button::new("🖥  Processor")).on_hover_text("Tunes to each suggested frequency in turn, waits for the radio to settle there, and runs the processor test on it (about 35 s each)").clicked() {
+                    start = Some(Load::Cpu);
+                }
+                if ui.add_enabled(can, egui::Button::new("🔲  Screen")).on_hover_text("Tunes to each suggested frequency in turn, waits for the radio to settle there, and runs the screen test on it (about 35 s each)").clicked() {
+                    start = Some(Load::Screen);
+                }
+            });
+        }
+        if let Some(load) = start {
+            self.rig.emissions.found = None;
+            self.rig.emissions.queue = Some(Queue { load, total: list.len(), left: list.into(), settling: None, testing: None, results: Vec::new() });
+            return true;
+        }
+        let Some(q) = &self.rig.emissions.queue else { return false };
+        let running = q.settling.is_some() || q.testing.is_some() || !q.left.is_empty();
+        let mut stop = false;
+        if running {
+            let n = q.results.len() + 1;
+            ui.horizontal(|ui| {
+                let what = match (q.settling.as_ref(), q.testing) {
+                    (Some((hz, _)), _) => format!("waiting for the radio to settle on {}", fmt_hz(*hz)),
+                    (_, Some(hz)) => format!("testing {}", fmt_hz(hz)),
+                    _ => "next".into(),
+                };
+                ui.label(RichText::new(format!("Trying them all: {n} of {} · {what}", q.total)).strong());
+                stop = ui.button("■  Stop trying").clicked();
+            });
+        }
+        let mut tune = None;
+        if !q.results.is_empty() {
+            ui.label(RichText::new("Each frequency tried: emissions that followed the load, the strongest first").small().color(theme::TEXT_DIM));
+            egui::Grid::new("tempest-all").num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
+                for (hz, found) in &q.results {
+                    if ui.small_button(fmt_hz(*hz)).on_hover_text("Tune here").clicked() {
+                        tune = Some(*hz);
+                    }
+                    match found.first() {
+                        Some(f) => {
+                            ui.label(RichText::new(format!("{} emission(s)", found.len())).color(theme::WARN));
+                            ui.label(format!("strongest +{:.0} dB at {}", f.rise_db, fmt_hz(f.hz)));
+                        }
+                        None => {
+                            ui.label(RichText::new("nothing").color(theme::GOOD));
+                            ui.label("");
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        }
+        if stop {
+            self.stop_emissions("Stopped early.");
+            self.rig.emissions.queue = self.rig.emissions.queue.take().filter(|q| !q.results.is_empty());
+        }
+        if let Some(hz) = tune {
+            self.tune_centred(hz);
+        }
+        running && !stop && self.rig.emissions.run.is_none()
     }
 
     /// The Survey tab's section on this computer's own emissions.
@@ -229,6 +375,9 @@ impl App {
             self.tune_centred(hz);
         }
         let now = self.now;
+        if self.emissions_queue_ui(ui, clocks) {
+            return;
+        }
         if let Some(r) = &self.rig.emissions.run {
             let left = (HALVES as f64 * HALF_S - (now - r.started)).max(0.0);
             let on = (((now - r.started) / HALF_S) as usize).is_multiple_of(2);
@@ -272,6 +421,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn try_them_all_waits_for_the_retune_and_skips_what_the_radio_cannot_reach() {
+        let clock = |mhz: &[f64]| sdr_catalog::Clock { name: "x".into(), why: "y".into(), mhz: mhz.to_vec(), hf_only: false };
+        let clocks = [clock(&[24.0, 100.0]), clock(&[100.0, 3000.0])];
+        assert_eq!(try_list(&clocks, &[(24e6, 1766e6)]), [24e6, 100e6]);
+        assert_eq!(try_list(&clocks, &[]).len(), 3, "unknown range: all");
+        let mut s = Settle::default();
+        // The old tuning first: not there yet.
+        assert!(!s.feed((50e6, 2e6), 0.0, 100e6));
+        assert!(!s.feed((100e6, 2e6), 0.1, 100e6), "just arrived");
+        assert!(!s.feed((100e6, 2e6), 0.1 + RETUNE_S - 0.01, 100e6));
+        assert!(s.feed((100e6, 2e6), 0.1 + RETUNE_S, 100e6), "settled");
+        assert!(!s.feed((100.5e6, 2e6), 2.0, 100e6), "moved again: wait again");
+    }
 
     #[test]
     fn a_bin_that_rises_with_the_load_is_found() {

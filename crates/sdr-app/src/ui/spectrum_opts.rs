@@ -101,6 +101,10 @@ pub(crate) struct SpectrumPrefs {
     pub(crate) grid: f32,
     pub(crate) peak_labels: bool,
     pub(crate) measure: bool,
+    /// THD, SINAD and SFDR of the strongest tone in view.
+    pub(crate) distortion: bool,
+    /// How far above the stored trace the mask test's line goes, dB.
+    pub(crate) mask_margin_db: f32,
     pub(crate) status: bool,
     pub(crate) palette: Palette,
     pub(crate) wf_hidden: bool,
@@ -123,6 +127,8 @@ impl Default for SpectrumPrefs {
             grid: 1.0,
             peak_labels: false,
             measure: false,
+            distortion: false,
+            mask_margin_db: 6.0,
             status: false,
             palette: Palette::Classic,
             wf_hidden: false,
@@ -236,6 +242,85 @@ pub(crate) fn measure(db: &[f32], (a, b): (usize, usize), bin_hz: f64, enbw: f64
         obw_hz: (last.min(b - 1) + 1 - first.min(last)) as f64 * bin_hz,
         acp_db: (lower.map(dbc), upper.map(dbc)),
     })
+}
+
+/// A tone's distortion: harmonics against the tone (THD, dB; `None` when no harmonic is in view),
+/// the tone against everything else (SINAD, dB) and against the strongest other bin (SFDR, dBc).
+#[derive(Debug, PartialEq)]
+pub(crate) struct Distortion {
+    pub(crate) tone_hz: f64,
+    pub(crate) thd_db: Option<f32>,
+    pub(crate) sinad_db: f32,
+    pub(crate) sfdr_db: f32,
+}
+
+/// Bins either side of a peak that belong to it (the window's main lobe).
+const LOBE: usize = 4;
+
+/// [`Distortion`] of the strongest bin in `a..b` of a dB frame whose bin 0 is at `start_hz`,
+/// `bin_hz` apart. Harmonics are at whole multiples of the tone's own frequency, so on a radio's
+/// spectrum they show only when the view reaches that far.
+pub(crate) fn distortion(db: &[f32], (a, b): (usize, usize), start_hz: f64, bin_hz: f64) -> Option<Distortion> {
+    let b = b.min(db.len());
+    if b < a + 2 * LOBE + 2 || bin_hz <= 0.0 {
+        return None;
+    }
+    let k = (a..b).max_by(|&x, &y| db[x].total_cmp(&db[y]))?;
+    let p = |i: usize| 10f64.powf(db[i] as f64 / 10.0);
+    let lobe = |c: usize| c.saturating_sub(LOBE).max(a)..(c + LOBE + 1).min(b);
+    let tone: f64 = lobe(k).map(p).sum();
+    let total: f64 = (a..b).map(p).sum();
+    let tone_hz = start_hz + k as f64 * bin_hz;
+    let spur = (a..b).filter(|i| !lobe(k).contains(i)).map(|i| db[i]).fold(f32::MIN, f32::max);
+    let harmonics: Vec<f64> = (2..=5)
+        .map(|h| ((h as f64 * tone_hz - start_hz) / bin_hz).round())
+        .filter(|&i| i >= a as f64 && i < b as f64)
+        .map(|i| lobe(i as usize).map(p).sum())
+        .collect();
+    let db10 = |x: f64| (10.0 * x.log10()) as f32;
+    Some(Distortion {
+        tone_hz,
+        thd_db: (!harmonics.is_empty()).then(|| db10(harmonics.iter().sum::<f64>() / tone)),
+        sinad_db: db10(total / (total - tone).max(total * 1e-12)),
+        sfdr_db: db[k] - spur,
+    })
+}
+
+/// A limit line for the spectrum: made from a trace plus a margin, then every frame is checked
+/// against it, bin by bin, at the same tuning.
+pub(crate) struct Mask {
+    /// The tuning it was made at (centre, rate), Hz.
+    pub(crate) at: (f64, f64),
+    pub(crate) limit: Vec<f32>,
+    /// Frames checked and frames over the line.
+    pub(crate) frames: u32,
+    pub(crate) fails: u32,
+}
+
+impl Mask {
+    /// `margin_db` above the highest level within `spread` bins either side, so a signal that
+    /// drifts a little stays under it.
+    pub(crate) fn from_trace(at: (f64, f64), db: &[f32], margin_db: f32, spread: usize) -> Self {
+        let n = db.len();
+        let limit = (0..n).map(|i| db[i.saturating_sub(spread)..(i + spread + 1).min(n)].iter().copied().fold(f32::MIN, f32::max) + margin_db).collect();
+        Self { at, limit, frames: 0, fails: 0 }
+    }
+
+    /// Bins over the line and the most any is over (dB); `None` when the frame is at another
+    /// tuning or size.
+    pub(crate) fn check(&self, at: (f64, f64), db: &[f32]) -> Option<(usize, f32)> {
+        (at == self.at && db.len() == self.limit.len()).then(|| {
+            db.iter().zip(&self.limit).filter(|(d, l)| d > l).fold((0, 0.0), |(n, worst), (d, l)| (n + 1, f32::max(worst, d - l)))
+        })
+    }
+
+    /// Counts a frame in the pass/fail tally.
+    pub(crate) fn feed(&mut self, at: (f64, f64), db: &[f32]) {
+        if let Some((over, _)) = self.check(at, db) {
+            self.frames += 1;
+            self.fails += (over > 0) as u32;
+        }
+    }
 }
 
 /// Makes waterfall rows from spectrum frames: every frame, or one row per time step of the
@@ -389,7 +474,25 @@ impl App {
                 ui.checkbox(&mut s.peak_labels, "Peak labels").on_hover_text("Labels the five strongest signals in view with their frequency");
                 ui.checkbox(&mut s.measure, "Measurements").on_hover_text("The selected receiver's band: channel power, signal to noise, the width holding 99 % of the power, and the power in the channels either side (adjacent channel power)");
                 ui.checkbox(&mut s.status, "Status line").on_hover_text("Resolution bandwidth (RBW), frame rate and the level under the pointer, at the bottom of the spectrum");
+                ui.checkbox(&mut s.distortion, "Distortion").on_hover_text("The strongest tone in view: total harmonic distortion (THD, its 2nd to 5th harmonics when they are in view), SINAD (the tone against noise and distortion) and SFDR (the tone against the strongest other signal), for testing a transmitter or signal generator into the radio");
+                let mut saved = !self.prefs.hide_saved_channels;
+                if ui.checkbox(&mut saved, "Saved channels").on_hover_text("Your own channels (Channels tab) at their frequencies, with their tags and colours").changed() {
+                    self.prefs.hide_saved_channels = !saved;
+                }
             });
+            ui.end_row();
+            ui.label("Band plan");
+            egui::ComboBox::from_id_salt("band-plan")
+                .selected_text(self.prefs.band_plan.as_deref().unwrap_or("Off"))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.prefs.band_plan, None, "Off");
+                    for p in super::overlays::plans() {
+                        ui.selectable_value(&mut self.prefs.band_plan, Some(p.name.clone()), &p.name).on_hover_text(&p.about);
+                    }
+                })
+                .response
+                .on_hover_text("Draws the bands of a region along the bottom of the spectrum: amateur (green), broadcast (blue) and aviation (orange). Add your own plan as band-plans.json in the settings folder.")
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Band plan"));
             ui.end_row();
         });
         let mut own = self.rig.plot_range.is_some();
@@ -414,6 +517,15 @@ impl App {
             }
             if !self.rig.memories.is_empty() && ui.button(format!("Clear {} stored", self.rig.memories.len())).clicked() {
                 self.rig.memories.clear();
+            }
+            if self.rig.mask.is_none() {
+                if ui.button("Mask test").on_hover_text("Makes a limit line from the line as it is now, plus the margin, and checks every frame against it: anything new or stronger fails (at this tuning only)").clicked() && !self.rig.spectrum.is_empty() {
+                    let trace = self.rig.traces.shown(&self.rig.spectrum, self.prefs.averaging);
+                    self.rig.mask = Some(Mask::from_trace((self.rig.center_hz, self.rig.rate), trace, self.prefs.spec.mask_margin_db, 2));
+                }
+                ui.add(egui::DragValue::new(&mut self.prefs.spec.mask_margin_db).range(0.0..=40.0).speed(0.5).suffix(" dB margin"));
+            } else if ui.button("Clear mask").clicked() {
+                self.rig.mask = None;
             }
             if ui.button("Save as CSV…").on_hover_text("The line as frequency and level, one row per point").clicked() && !self.rig.spectrum.is_empty() {
                 let s = self.prefs.spec;
@@ -563,6 +675,43 @@ mod tests {
         // At the edge there is no channel below.
         assert_eq!(measure(&d, (2, 12), 1000.0, 1.0).unwrap().acp_db.0, None);
         assert_eq!(measure(&d, (5, 5), 1000.0, 1.0), None);
+    }
+
+    #[test]
+    fn thd_sinad_and_sfdr_of_a_tone() {
+        // A 0 dB tone at 100 kHz, its 2nd harmonic at -40 dB and 3rd at -50 dB, a -60 dB spur, noise at -120 dB.
+        let mut db = vec![-120.0f32; 1000];
+        db[100] = 0.0;
+        db[200] = -40.0;
+        db[300] = -50.0;
+        db[450] = -60.0;
+        let d = distortion(&db, (0, 1000), 0.0, 1e3).unwrap();
+        assert_eq!(d.tone_hz, 100e3);
+        assert!((d.thd_db.unwrap() - -39.6).abs() < 0.1, "{d:?}");
+        assert!((d.sinad_db - 39.6).abs() < 0.2, "{d:?}");
+        assert_eq!(d.sfdr_db, 40.0);
+        // On a radio's spectrum (100 MHz, 2 MHz wide) no harmonic is in view.
+        let d = distortion(&db, (0, 1000), 100e6, 2e3).unwrap();
+        assert_eq!(d.thd_db, None);
+        assert!(distortion(&db, (5, 8), 0.0, 1e3).is_none(), "too few bins");
+    }
+
+    #[test]
+    fn mask_passes_its_own_trace_and_fails_a_new_signal() {
+        let mut db = vec![-100.0f32; 64];
+        db[20] = -40.0;
+        let at = (100e6, 2e6);
+        let mut m = Mask::from_trace(at, &db, 6.0, 1);
+        assert_eq!(m.limit[21], -34.0, "spread to the neighbours");
+        assert_eq!(m.check(at, &db), Some((0, 0.0)));
+        let mut new = db.clone();
+        new[40] = -80.0;
+        assert_eq!(m.check(at, &new), Some((1, 14.0)));
+        assert_eq!(m.check((101e6, 2e6), &new), None, "another tuning");
+        m.feed(at, &db);
+        m.feed(at, &new);
+        m.feed((101e6, 2e6), &new);
+        assert_eq!((m.frames, m.fails), (2, 1));
     }
 
     #[test]

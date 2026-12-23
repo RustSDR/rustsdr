@@ -32,6 +32,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("satellites", include_str!("../../../config/satellites.json")),
     ("tempest", include_str!("../../../config/tempest.json")),
     ("services", include_str!("../../../config/services.json")),
+    ("band-plans", include_str!("../../../config/band-plans.json")),
 ];
 
 impl ConfigSource for Builtin {
@@ -212,6 +213,38 @@ pub struct Span {
 impl Keyed for Span {
     fn key(&self) -> &str {
         &self.name
+    }
+}
+
+/// A band plan the spectrum can draw (`band-plans`): a region's bands, each with its kind.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BandPlan {
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+    pub bands: Vec<PlanBand>,
+}
+
+/// One band of a [`BandPlan`]; `kind` picks its colour ("amateur", "broadcast", "aviation", …).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanBand {
+    pub name: String,
+    pub lo_hz: f64,
+    pub hi_hz: f64,
+    #[serde(default)]
+    pub kind: String,
+}
+
+impl Keyed for BandPlan {
+    fn key(&self) -> &str {
+        &self.name
+    }
+}
+
+impl BandPlan {
+    /// The bands overlapping `lo`–`hi` Hz.
+    pub fn bands_in(&self, lo: f64, hi: f64) -> impl Iterator<Item = &PlanBand> {
+        self.bands.iter().filter(move |b| b.hi_hz > lo && b.lo_hz < hi)
     }
 }
 
@@ -478,6 +511,24 @@ mod tests {
         assert!(load::<DroneBand>(&Builtin, None, "drone-bands").0.iter().all(|b| b.lo_hz < b.hi_hz));
         assert!(load::<Clock>(&Builtin, None, "tempest").0.iter().all(|c| !c.mhz.is_empty() && !c.why.is_empty()));
         assert_eq!(load::<Converter>(&Builtin, None, "converters").0[0].hz, 0.0);
+    }
+
+    #[test]
+    fn band_plans_cover_the_three_regions() {
+        let (plans, e) = load::<BandPlan>(&Builtin, None, "band-plans");
+        assert!(e.is_none());
+        let names: Vec<&str> = plans.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["IARU Region 1", "IARU Region 2", "IARU Region 3"]);
+        for p in &plans {
+            assert!(p.bands.iter().all(|b| b.lo_hz < b.hi_hz && ["amateur", "broadcast", "aviation"].contains(&b.kind.as_str())), "{}", p.name);
+            assert!(p.bands.windows(2).all(|w| w[0].lo_hz <= w[1].lo_hz), "{}: sorted", p.name);
+        }
+        // 40 m differs by region; 20 m and the airband do not.
+        let at = |p: &BandPlan, hz: f64| p.bands_in(hz, hz + 1.0).map(|b| b.name.clone()).collect::<Vec<_>>();
+        assert_eq!(at(&plans[0], 7.25e6), ["SW broadcast"]);
+        assert_eq!(at(&plans[1], 7.25e6), ["40 m", "SW broadcast"]);
+        assert!(plans.iter().all(|p| at(p, 14.2e6) == ["20 m"] && at(p, 121.5e6) == ["Airband"]));
+        assert!(at(&plans[0], 1.0).is_empty());
     }
 
     /// The services are the one source of facts: well formed, and every other list agrees with them.

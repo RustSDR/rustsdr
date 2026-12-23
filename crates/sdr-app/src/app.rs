@@ -139,6 +139,10 @@ pub(crate) struct Rig {
     pub(crate) phosphor: crate::ui::spectrum::Phosphor,
     /// Stored spectrum lines with the (centre, rate) they were taken at.
     pub(crate) memories: Vec<((f64, f64), Vec<f32>)>,
+    /// The spectrum's limit line, while a mask test runs.
+    pub(crate) mask: Option<crate::ui::spectrum_opts::Mask>,
+    /// Following RDS alternative frequencies on the selected receiver.
+    pub(crate) af: crate::ui::sound::AfFollow,
     /// Spectrum and waterfall frozen (sound keeps playing).
     pub(crate) paused: bool,
     /// Frames the screen missed: (the engine's count of dropped spectra seen so far, all
@@ -244,6 +248,8 @@ impl Rig {
             wf_rows: Default::default(),
             phosphor: Default::default(),
             memories: Vec::new(),
+            mask: None,
+            af: Default::default(),
             paused: false,
             frames_lost: (0, 0, 0.0),
             waterfall: Default::default(),
@@ -817,6 +823,9 @@ impl App {
 
     pub(crate) fn toast(&mut self, text: impl Into<String>, error: bool) {
         let text = text.into();
+        if let Some(e) = crate::ui::settings::Event::of_toast(&text, error) {
+            self.notify_sound(e);
+        }
         self.toasts.retain(|t| t.text != text);
         self.toasts.push(Toast {
             text,
@@ -1321,7 +1330,11 @@ impl App {
                     rig.phosphor.feed(&db, |v| crate::ui::spectrum_opts::y_frac(v, range, sp.linear), side.min(2048));
                 }
                 rig.traces.feed((center_hz, sample_rate), &db, self.prefs.averaging, sp.peak_fall_db_s / sp.fft.fps.max(1.0));
+                if let Some(m) = &mut rig.mask {
+                    m.feed((center_hz, sample_rate), &db);
+                }
                 self.rig.spectrum = db;
+                self.af_follow_frame();
             }
             Event::Plugin(p) if p.kind == "level" => {
                 if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == p.source) {
@@ -1343,7 +1356,9 @@ impl App {
             }
             Event::Plugin(p) if p.kind == "rds" => {
                 if let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == p.source) {
-                    c.heard.rds = Some(p.payload);
+                    let mut rds = p.payload;
+                    crate::ui::sound::rds_drawable(&mut rds);
+                    c.heard.rds = Some(rds);
                 }
             }
             Event::Plugin(p) if p.kind == "mpx" => {
@@ -1852,7 +1867,14 @@ impl App {
             if let Some(new) = freq_resp.inner {
                 self.tune_to(new);
             }
-            freq_resp.response.on_hover_text("Listening frequency. Type a number (433.92, 7074k) and press Enter, or scroll over a digit / click its top or bottom half.");
+            let tip = "Listening frequency. Type a number (433.92, 7074k) and press Enter, or scroll over a digit / click its top or bottom half.".to_string();
+            // Who is licensed on the selected receiver's channel (half its filter either side, at least 6.25 kHz).
+            #[cfg(not(target_arch = "wasm32"))]
+            let tip = match self.selected_channel().map(|c| c.settings.bandwidth_hz).filter(|_| freq_resp.response.hovered()) {
+                Some(bw) => self.licence_lines(hz, (bw / 2.0).max(6_250.0)).into_iter().fold(tip, |t, l| t + "\n" + &l),
+                None => tip,
+            };
+            freq_resp.response.on_hover_text(tip);
             if ui.add(egui::Label::new(RichText::new("Hz").color(theme::TEXT_DIM)).sense(Sense::click())).on_hover_text("Type a frequency (or just start typing digits)").clicked() {
                 crate::ui::freq::open_entry(ui.ctx());
             }
@@ -2211,9 +2233,15 @@ impl App {
             }
         }
 
-        let mut af = None;
+        let (mut af, mut follow) = (None, false);
         if let Some(c) = self.selected_channel() {
             af = crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
+            follow = s.mode == Mode::Wfm && c.heard.rds.as_ref().is_some_and(|r| r["af_khz"].as_array().is_some_and(|a| !a.is_empty()));
+        }
+        if follow {
+            af = af.or(self.af_follow_ui(ui));
+        }
+        if let Some(c) = self.selected_channel() {
             if s.mode == Mode::Wfm && s.sca != Sca::Off {
                 crate::ui::sound::mpx_view(ui, &c.heard);
             }
@@ -3813,6 +3841,9 @@ pub(crate) fn tmp_path(path: &std::path::Path) -> std::path::PathBuf {
 #[serde(default)]
 pub(crate) struct Prefs {
     audio_output: Option<String>,
+    /// Follow RDS alternative frequencies when the signal falls below this many dB above the noise
+    /// (`None`: off).
+    pub(crate) af_fade_db: Option<f32>,
     /// Waterfall colours with automatic brightness: how many dB lower the hottest colour starts
     /// (weak signals look brighter), and how far the dark end moves up (hides noise) or down.
     pub(crate) colour_gain_db: f32,
@@ -3827,6 +3858,10 @@ pub(crate) struct Prefs {
     pub(crate) peak_hold: bool,
     /// Spectrum: leave out the repeater callsigns over the waterfall.
     pub(crate) hide_repeaters: bool,
+    /// Spectrum: leave out the user's saved channels.
+    pub(crate) hide_saved_channels: bool,
+    /// Spectrum: the band plan drawn along its bottom (a name from `ui::overlays::plans`).
+    pub(crate) band_plan: Option<String>,
     pub(crate) averaging: u8,
     /// Spectrum and waterfall display options (Settings › Display).
     pub(crate) spec: crate::ui::spectrum_opts::SpectrumPrefs,
@@ -3921,6 +3956,8 @@ pub(crate) struct Prefs {
     pub(crate) profiles: std::collections::BTreeMap<String, RadioSettings>,
     /// Theme, scale, keys and layout (Settings › Window).
     pub(crate) window: crate::ui::window::WindowPrefs,
+    /// Events that play a sound with their notice.
+    pub(crate) sounds: crate::ui::settings::Sounds,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

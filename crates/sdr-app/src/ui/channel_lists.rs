@@ -114,6 +114,8 @@ pub(crate) struct Draft {
     range: bool,
     to_mhz: f64,
     step_khz: f64,
+    /// The tags as typed, comma-separated.
+    tags: String,
     error: Option<String>,
 }
 
@@ -129,6 +131,7 @@ impl Draft {
             range: p.range.is_some(),
             to_mhz,
             step_khz,
+            tags: p.tags.join(", "),
             error: None,
         }
     }
@@ -141,6 +144,7 @@ impl Draft {
             return Err("Give the channel a name and a group".into());
         }
         e.mode = Some(presets::mode_name(self.mode).into());
+        e.tags = self.tags.split(',').map(str::trim).filter(|t| !t.is_empty()).map(Into::into).collect();
         (e.to_mhz, e.step_khz) = if self.range {
             (Some(self.to_mhz), Some(self.step_khz))
         } else {
@@ -231,6 +235,9 @@ impl App {
             range: None,
             squelch_db: c.settings.squelch_db,
             decoder: decoder.map(Into::into),
+            tags: Vec::new(),
+            colour: None,
+            saved: true,
         };
         self.channels.draft = Some(Draft::of(&p, false));
     }
@@ -312,6 +319,24 @@ impl App {
             ui.end_row();
             ui.label("Note");
             ui.add(egui::TextEdit::singleline(&mut d.entry.note).desired_width(f32::INFINITY));
+            ui.end_row();
+            ui.label("Tags");
+            ui.add(egui::TextEdit::singleline(&mut d.tags).hint_text("club, weekend").desired_width(f32::INFINITY))
+                .on_hover_text("Your own words for this channel, comma-separated; the spectrum shows them with its name");
+            ui.end_row();
+            ui.label("Colour");
+            ui.horizontal(|ui| {
+                let mut on = d.entry.colour.is_some();
+                if ui.checkbox(&mut on, "").on_hover_text("Its own colour on the spectrum").changed() {
+                    d.entry.colour = on.then(|| "#ffaa33".into());
+                }
+                if let Some(c) = &mut d.entry.colour {
+                    let mut rgb = presets::parse_colour(c).unwrap_or([255, 170, 51]);
+                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                        *c = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                    }
+                }
+            });
             ui.end_row();
         });
         ui.horizontal(|ui| {

@@ -1020,6 +1020,7 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
             && h.query_by_label_contains("Occupancy heatmap").is_some()),
         "no trend or heatmap"
     );
+    assert!(h.query_by_label("Signal timeline").is_some(), "no timeline of the log");
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("is active (").is_some()), "no alert");
     assert!(
         wait_until(&mut h, |h| h.query_by_label_contains(" 0 channel(s) heard").is_none()),
@@ -2904,6 +2905,66 @@ fn own_emissions_screen_test() {
     h.get_by_label("■  Stop the test").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Stopped early.").is_some()), "Stop did not end it");
     assert!(h.query_by_label_contains("followed the load").is_some(), "no result");
+}
+
+/// This computer › Try them all: it retunes to the first suggested frequency the demo reaches,
+/// waits for the radio to settle, runs the test there, and Stop ends the round.
+#[test]
+fn own_emissions_try_them_all() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🛡 Survey").is_some()), "no Survey in the rail");
+    h.get_by_label("🛡 Survey").click();
+    run_for(&mut h, 300);
+    h.get_by_label("💻 This computer").click();
+    run_for(&mut h, 200);
+    h.get_by_label("🖥  Processor").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Trying them all: 1 of").is_some()), "the round did not start");
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("load ON").is_some() || h.query_by_label_contains("load off").is_some()), "no test after the retune settled");
+    save(&mut h, "emissions_try_all");
+    h.get_by_label("■  Stop trying").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Trying them all").is_none()), "Stop did not end the round");
+}
+
+/// Settings › Display: a band plan, saved channels, distortion and a mask test on the spectrum;
+/// Settings › Sound: notification sounds, all off.
+#[test]
+fn spectrum_band_plan_distortion_and_mask() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("Menu").click();
+    run_for(&mut h, 200);
+    h.get_by_label_contains("Settings…").click();
+    run_for(&mut h, 200);
+    h.get_by_label("🖥  Display").click();
+    run_for(&mut h, 200);
+    let combo = |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Band plan");
+    h.get_by(combo).click();
+    run_for(&mut h, 200);
+    h.get_by_label("IARU Region 1").click();
+    run_for(&mut h, 200);
+    h.get_by(combo).click();
+    run_for(&mut h, 200);
+    let n = h.get_by_label("IARU Region 1").accesskit_node();
+    assert!(n.is_selected() == Some(true) || n.toggled() == Some(egui::accesskit::Toggled::True), "the plan was not chosen: {n:?}");
+    h.get_by(combo).click();
+    run_for(&mut h, 200);
+    h.get_by_label("Distortion").click();
+    h.get_by_label("Mask test").scroll_to_me();
+    run_for(&mut h, 200);
+    h.get_by_label("Mask test").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Clear mask").is_some()), "no mask made");
+    run_for(&mut h, 500);
+    save(&mut h, "spectrum_band_plan_mask");
+    h.get_by_label("Clear mask").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Mask test").is_some(), "the mask did not clear");
+    h.get_by_label("🎧  Sound").click();
+    run_for(&mut h, 200);
+    for l in ["Satellite pass alarms", "Device and watch alerts", "JS8 messages for you", "Error notices"] {
+        assert!(h.query_by_label(l).is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::False)), "{l} is not an unticked switch");
+    }
 }
 
 /// The Antenna tab: a 2 m dipole by default, live lengths, a ground plane with radials, the spec.

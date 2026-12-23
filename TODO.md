@@ -96,14 +96,11 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 ## 3. App
 
-- [ ] TEMPEST "Try them all": run the test on each suggested frequency in turn; needs a queue in the emissions test runner that waits for each retune to settle.
-- [ ] Conversation hunter: a second radio that listens while the first keeps sweeping (one radio now stops sweeping while it listens); lockouts kept between runs.
-- [ ] Activity monitor: click-to-listen and audio snippets (IQ snippets save as WAV now); a zoomable 1 s timeline; Parquet export.
+- [ ] Conversation hunter: a second radio that listens while the first keeps sweeping (one radio now stops sweeping while it listens).
+- [ ] Activity monitor: Parquet export (the only Rust writer is the large Apache Arrow `parquet` crate).
 - [ ] Passive radar: GMSK demod-and-remodulate for a cleaner GSM reference with two receivers.
 - [ ] Space weather: no MUF/E-skip (no documented SWPC JSON feed).
-- [ ] Licence registers: US import peaks ~1 GB (in-memory sort); hover shows on the spectrum, not yet on the selected receiver.
-- [ ] Spectrum (SDR++, gqrx, SDRangel): band-plan overlay (SDR++ has 22 regional plans), saved channels drawn with tags and colours, THD, SINAD, SFDR and mask-test measurements, 3D spectrogram, the spectrum line saved as an image.
-- [ ] Receiver (SDR++): automatic retuning to an RDS alternative frequency when the signal fades (clicking one works).
+- [ ] Spectrum (SDR++, gqrx, SDRangel): band plans for single countries (SDR++ has 22; the three IARU regions are built in), 3D spectrogram, the spectrum line saved as an image.
 - [ ] Window (SDR++, SDRangel): tiled workspaces (needs a docking layout).
 - [ ] Map and space (SDRangel): radio astronomy and noise figure, aircraft/airport databases (downloaded on request), weather and OpenSky. Map overlays: repeaters, EiBi, other web SDRs (OpenWebRX+). Not planned: the 3D globe and imagery. Rotators on a local serial port go through rotctld (no serial-port code).
 - [ ] Chat and callsign lookup (OpenWebRX+).
@@ -150,7 +147,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Call activity: the relay-through icon (`⚟`, needs the relay path kept per station) and a "clear all activity" button.
 - [ ] Intelligent HB ACK, `RETRIEVE MSG` push and waiting-message counts in MSGS?/HB/MSG replies: the JS8Call versions that have them were not read, so their rules are not known.
 - [ ] PTT by DTR/RTS or a command, a PTT test; CAT serial parameters; split (Rig / Fake It); TCI, DX Lab Commander and Ham Radio Deluxe back ends; QSY; 60 m and 160 m; sound card as receive input and a separate notification sound card; multiple instances and configurations; custom frequency descriptions; band hopping.
-- [ ] Notification sounds (there are toasts); APRS-IS/JS8NET; N3FJP log broadcast; PSKReporter.
+- [ ] APRS-IS/JS8NET; N3FJP log broadcast; PSKReporter.
 
 ## 6. Security research (own equipment only)
 
@@ -172,7 +169,6 @@ Receive-only; test only on equipment you own. This is not legal advice.
 ## 8. Quality
 
 - [ ] An overnight soak test: memory and CPU over a long Monitor and decoder run.
-- [ ] RDS characters the app font lacks (such as '‖', G0 0x60) show as a box; add a font that has them or map them to a close character.
 - [ ] Accessibility: try the app with a screen reader (VoiceOver, NVDA); the custom views are labelled.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
@@ -187,7 +183,7 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/sonde` 4, `drm` 4, `ism` 7, `acars` 5.
 - [ ] `crates/sdr-server` 4, `crates/sdr-dsp` 3, `crates/js8` 4, `crates/sdr-remoteid` 1, other crates 7.
 - [ ] `plugins/channels/packets` 5, `dvbt` 3, `atv` 4, `cellscan` 3, `dab` 6, other channel plugins 15.
-- [ ] Device plugins 10 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`, `rawiq`); adapters 9 (`rig` 3, `licences` 2, …).
+- [ ] Device plugins 10 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`, `rawiq`); adapters 9 (`rig` 3, `licences` 1, …).
 
 The ones users will notice most:
 - [ ] Marking mixes on the UI thread up to ~0.3 s (`ui/mark.rs`); a thread on the desktop, and the Web Worker (§ 4) in the browser.

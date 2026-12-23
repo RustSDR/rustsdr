@@ -84,6 +84,7 @@ pub mod sound;
 pub mod space;
 pub mod schedule;
 pub mod spaceweather;
+pub mod overlays;
 pub mod spectrum;
 pub mod spectrum_opts;
 #[cfg(not(target_arch = "wasm32"))]

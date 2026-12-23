@@ -604,7 +604,9 @@ impl App {
         let station: fn(&[PluginEvent]) -> Option<Value> = |events| {
             let rds = events.iter().rev().find(|e| e.kind == "rds").map(|e| &e.payload);
             let stereo = events.iter().any(|e| e.kind == "level" && e.payload["stereo"] == true);
-            Some(json!({ "ps": rds.and_then(|r| r["ps"].as_str()), "pi": rds.and_then(|r| r["pi"].as_str()), "stereo": stereo }))
+            let mut v = json!({ "ps": rds.and_then(|r| r["ps"].as_str()), "pi": rds.and_then(|r| r["pi"].as_str()), "stereo": stereo });
+            crate::ui::sound::rds_drawable(&mut v);
+            Some(v)
         };
         let mut plan = Plan::new(fm_plan(), Gate::Carrier(10.0), 2.0, decode("radio", taps, station));
         plan.beside = true;

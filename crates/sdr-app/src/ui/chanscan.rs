@@ -146,7 +146,7 @@ mod tests {
     use sdr_ch_radio::Mode;
 
     fn preset(name: &str, hz: f64, range: Option<(f64, f64)>) -> Preset {
-        Preset { group: "Test".into(), name: name.into(), hz, mode: Mode::Nfm, bandwidth_hz: 12_500.0, note: String::new(), range, squelch_db: None, decoder: None }
+        Preset { group: "Test".into(), name: name.into(), hz, mode: Mode::Nfm, bandwidth_hz: 12_500.0, note: String::new(), range, squelch_db: None, decoder: None, tags: Vec::new(), colour: None, saved: false }
     }
 
     #[test]
