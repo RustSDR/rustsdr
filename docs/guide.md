@@ -361,7 +361,15 @@ when a signal gets 10 dB stronger within 60 s ("getting closer"). Presets includ
 (380–385 MHz: swept on an RTL-SDR, live on a Mini SDR at 8 MS/s), PMR446, marine, airband and every
 amateur band. Opening the tab starts nothing; starting one monitor stops the others; a running
 monitor keeps going when its radio tab is in the background. The band and kind you pick are not
-saved between runs yet.
+saved between runs yet. The log can also sort by *busiest* (most airtime first).
+
+On a swept band, *Conversation hunter* stops the sweep at each new burst: the selected receiver goes
+there and stays while its squelch is open (with no squelch set, while the signal is 10 dB above the
+noise) and a few seconds after, then the sweep goes on. Signals already on air when it starts, and
+any that hold the squelch open for 30 s, are constant carriers and ignored. Its list shows each
+frequency it jumped to, how often and how long it listened; *Lock out* skips one, *Skip* sweeps on.
+*IQ snippets of new signals* keeps 100 ms of IQ from each new signal (the newest 10, in memory), each
+saved as an IQ WAV on request.
 
 ### Overnight watch
 
@@ -369,8 +377,14 @@ in the 📶 Band monitor, *Watch this range* (or right-click a signal) adds a
 named range or channel to a watch list kept in the settings. Each item gets busy %, peak and mean
 level and a transmission count per 1 s, 1 min and 1 h (kept 15 min, 1 day and 30 days in memory),
 a trend chart, and an optional notice when it stays active; the swept range gets an occupancy
-heatmap. Rollups and the signal list export as CSV. Writing the 1-minute history to disk is off by
-default (then kept 7 days unless you change it); only frequencies and levels are stored.
+heatmap. A transmission ends only after 3 s of quiet, so a flickering signal counts once. *Week
+grid* shows each item's busy % by weekday and hour; once a week of history is there, an item more
+than twice as busy as the same hour in earlier weeks says *busier than usual* (and alerts once that
+hour). Alerts also show as a desktop notification (macOS and Linux; untick to stop), and are posted
+as JSON to a webhook only if you type its URL in (off by default). Rollups and the signal list
+export as CSV. Writing the history to disk is off by default: a row per second is kept 7 days, then
+thinned to a row per minute kept 90 days, then a row per hour kept for ever, in a compact binary
+file per watched range in the settings folder; only frequencies and levels are stored.
 
 ### 🛡 Survey
 

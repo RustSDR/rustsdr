@@ -7,6 +7,7 @@ pub mod converter;
 mod engine;
 pub mod fpv;
 pub mod history;
+pub mod hunt;
 pub mod presence;
 pub mod relate;
 pub mod roomsweep;

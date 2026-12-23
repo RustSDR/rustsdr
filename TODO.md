@@ -102,8 +102,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 - [ ] TEMPEST "Try them all": run the test on each suggested frequency in turn; needs a queue in the emissions test runner that waits for each retune to settle.
 - [ ] Trunk following runs only for the front radio tab.
-- [ ] Conversation hunter: one radio sweeps a wide span and logs bursts above the noise floor; a second radio (or a receiver on the same one) jumps to each active frequency and stays while the squelch is open. Constant carriers ignored. Activity list, lockouts.
-- [ ] Activity monitor: "busier than usual" trends, the week grid, 1 s rows on disk (planned: 1 s 7 days, 1 min 90 days, 1 h for ever); a gap before a transmission ends; a busiest list; webhook and desktop notifications; short IQ/audio snippets of new activity with click-to-listen; a zoomable 1 s timeline; Parquet export; a second radio sweeping while the first listens.
+- [ ] Conversation hunter: a second radio that listens while the first keeps sweeping (one radio now stops sweeping while it listens); lockouts kept between runs.
+- [ ] Activity monitor: click-to-listen and audio snippets (IQ snippets save as WAV now); a zoomable 1 s timeline; Parquet export.
 - [ ] Passive radar: GMSK demod-and-remodulate for a cleaner GSM reference with two receivers.
 - [ ] Space weather: no MUF/E-skip (no documented SWPC JSON feed).
 - [ ] Licence registers: US import peaks ~1 GB (in-memory sort); hover shows on the spectrum, not yet on the selected receiver.

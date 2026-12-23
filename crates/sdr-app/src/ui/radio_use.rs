@@ -47,7 +47,7 @@ impl App {
         for (key, name, on) in [
             ("adsb", "Aircraft (ADS-B)", self.rig.adsb.is_some() || self.rig.adsb_pending),
             ("cw", "Morse (CW)", self.rig.channels.iter().any(|c| c.settings.mode == Mode::Cw)),
-            ("monitor", "Band monitor", self.rig.sweep.watching() || self.activity_running()),
+            ("monitor", "Band monitor", self.rig.sweep.watching() || self.activity_running() || self.hunt_listening()),
             ("sweep", "Room sweep", self.rig.sweep.sweeping()),
             ("chanscan", "Channel scan", self.channels.scan.is_some()),
             ("calibrate", "Calibration", self.rig.calibrate.measuring()),

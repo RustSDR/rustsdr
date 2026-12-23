@@ -1,13 +1,15 @@
 //! Watch list for the activity monitor: named ranges and channels kept in the settings, their
-//! 1 s / 1 min / 1 h rollups (`sdr_session::watch`) with trend charts, an occupancy heatmap of the
-//! swept range, alerts as a small notice, CSV export, and an optional on-disk history (off by
-//! default, with a retention limit). Frequencies and levels only; nothing leaves the machine.
+//! 1 s / 1 min / 1 h rollups (`sdr_session::watch`) with trend charts, a week grid and "busier than
+//! usual", an occupancy heatmap of the swept range, alerts as a notice (also on the desktop, and to
+//! a webhook only if you type one in), CSV export, and an optional on-disk history (off by default;
+//! 1 s rows kept 7 days, 1 min rows 90 days, 1 h rows for ever). Frequencies and levels only;
+//! nothing leaves the machine unless you set a webhook.
 
 use super::theme;
 use crate::app::App;
 use eframe::egui::{self, Color32, Rect, RichText, Vec2};
 use sdr_session::sweep::Row;
-use sdr_session::watch::{CSV_HEADER, History, PERIODS, Rollup, measure_floored};
+use sdr_session::watch::{CSV_HEADER, History, PERIODS, Rollup, busier, disk, measure_floored, week_grid};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -27,7 +29,7 @@ pub(crate) struct WatchItem {
     /// Equal for a single channel.
     pub(crate) from_hz: f64,
     pub(crate) to_hz: f64,
-    /// Show a notice when it becomes active.
+    /// Show a notice when it becomes active (and when it is busier than usual).
     pub(crate) alert: bool,
 }
 
@@ -38,14 +40,25 @@ pub(crate) struct WatchPrefs {
     pub(crate) items: Vec<WatchItem>,
     /// Seconds a watched range must stay active before the notice.
     pub(crate) alert_s: f64,
-    /// Days of 1-minute rollups kept on disk; 0 = not written.
+    /// History on disk when > 0 (it was a number of days; the keep times are fixed now).
     pub(crate) keep_days: u32,
+    /// Alerts also as a desktop notification.
+    pub(crate) desktop: bool,
+    /// Alerts also posted as JSON to this URL; empty = off.
+    pub(crate) webhook: String,
 }
 
 impl Default for WatchPrefs {
     fn default() -> Self {
-        Self { items: Vec::new(), alert_s: 2.0, keep_days: 0 }
+        Self { items: Vec::new(), alert_s: 2.0, keep_days: 0, desktop: true, webhook: String::new() }
     }
+}
+
+/// A webhook URL worth posting to: http(s), with a host, no spaces.
+#[cfg(not(target_arch = "wasm32"))]
+fn webhook_ok(url: &str) -> bool {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/') && !url.contains(char::is_whitespace))
 }
 
 /// History per watch item (by name), the period shown, and the ranges the running sweep measures.
@@ -54,8 +67,13 @@ pub(crate) struct Watch {
     history: HashMap<String, History>,
     period: usize,
     loaded: bool,
-    /// Newest minute read back from disk (already stored, so not written again).
+    /// Newest second read back from disk (already stored, so not written again), and the day the
+    /// files were last thinned.
     loaded_until: f64,
+    thinned_day: u64,
+    /// Show each item's week grid; the hour each item was last said to be busier than usual.
+    week: bool,
+    told: HashMap<String, f64>,
     /// Shared with the sweep thread, so an item added while it runs counts at once.
     pub(crate) ranges: Ranges,
 }
@@ -108,25 +126,31 @@ fn folder() -> Option<std::path::PathBuf> {
     crate::app::config_dir().map(|d| d.join("activity"))
 }
 
-/// Day files `watch-day<N>.csv` in the history folder, oldest first, after deleting those older than `keep_days`.
-fn day_files(keep_days: u32) -> Vec<std::path::PathBuf> {
-    let today = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
-    let mut v: Vec<_> = folder()
-        .and_then(|d| std::fs::read_dir(d).ok())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().to_string();
-            let day = name.strip_prefix("watch-day")?.strip_suffix(".csv")?.parse::<u64>().ok()?;
-            Some((day, e.path()))
-        })
-        .collect();
-    v.sort();
-    v.into_iter()
-        .filter(|(day, path)| day + keep_days as u64 > today || std::fs::remove_file(path).is_err())
-        .map(|(_, p)| p)
-        .collect()
+/// A watched range's folder in the history folder, by its range in Hz (a new name keeps it).
+fn item_dir(dir: &std::path::Path, (lo, hi): (f64, f64)) -> std::path::PathBuf {
+    dir.join(format!("{lo:.0}-{hi:.0}"))
+}
+
+/// Moves the 1-minute rows of the older CSV day files (`watch-day<N>.csv`) into each item's
+/// folder, then deletes the files. Rows of items no longer watched go with them.
+fn migrate_csv(dir: &std::path::Path, items: &[WatchItem]) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !(name.starts_with("watch-day") && name.ends_with(".csv")) {
+            continue;
+        }
+        let mut rows: HashMap<(u64, u64), Vec<Rollup>> = HashMap::new();
+        for (item, _, r) in std::fs::read_to_string(e.path()).unwrap_or_default().lines().filter_map(Rollup::parse_csv).filter(|l| l.1 == 60.0) {
+            if let Some(i) = items.iter().find(|i| i.name == item) {
+                let (lo, hi) = range(i);
+                rows.entry((lo.to_bits(), hi.to_bits())).or_default().push(r);
+            }
+        }
+        let moved = rows.into_iter().all(|((lo, hi), v)| disk::append(&item_dir(dir, (f64::from_bits(lo), f64::from_bits(hi))), 1, &v).is_ok());
+        if moved {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 impl App {
@@ -152,9 +176,10 @@ impl App {
         }
     }
 
-    /// Folds the sweeps into the heatmap and watch histories; writes closed minutes and raises alerts.
+    /// Folds the sweeps into the heatmap and watch histories; writes closed seconds and raises alerts.
     pub(crate) fn watch_record(&mut self, sweeps: Vec<Sweep>) {
         let (mut notices, mut closed) = (Vec::new(), Vec::new());
+        let last = sweeps.last().map(|s| s.t);
         for s in sweeps {
             let heat = &mut self.rig.activity.heat;
             for (h, m) in heat.rows.iter_mut().zip(&s.heat) {
@@ -166,54 +191,85 @@ impl App {
                 let Some((level, active)) = *m else { continue };
                 for item in self.prefs.watch.items.iter().filter(|i| range(i) == *r) {
                     let h = self.watch.history.entry(item.name.clone()).or_default();
-                    if let Some(min) = h.add(s.t, level, active)[1] {
-                        closed.push((item.name.clone(), min));
+                    if let Some(sec) = h.add(s.t, level, active)[0] {
+                        closed.push((*r, sec));
                     }
                     if h.alert(s.t, self.prefs.watch.alert_s) && item.alert {
-                        notices.push(format!("{} is active ({level:.0} dB)", item.name));
+                        notices.push((format!("{} is active", item.name), format!("{level:.0} dB"), item.clone()));
                     }
                 }
             }
         }
-        for (name, r) in closed {
-            self.watch_store(&name, &r);
+        // Busier than usual: said once an hour per item.
+        for item in self.prefs.watch.items.iter().filter(|i| i.alert) {
+            let (Some(t), Some(h)) = (last, self.watch.history.get(&item.name)) else { continue };
+            let hour = (t / 3600.0).floor();
+            if let Some((now, usual)) = busier(h, t)
+                && self.watch.told.insert(item.name.clone(), hour) != Some(hour)
+            {
+                notices.push((format!("{} is busier than usual", item.name), format!("{:.0} % busy this hour, usually {:.0} %", 100.0 * now, 100.0 * usual), item.clone()));
+            }
         }
-        for n in notices {
-            self.toast(n, false);
+        self.watch_store(closed);
+        for (title, text, item) in notices {
+            self.watch_notify(&title, &text, &item);
         }
     }
 
-    /// Appends a closed 1-minute rollup to today's file, if keeping history on disk.
-    fn watch_store(&self, name: &str, r: &Rollup) {
-        use std::io::Write;
-        let Some(dir) = folder().filter(|_| self.prefs.watch.keep_days > 0 && r.start_s > self.watch.loaded_until) else { return };
-        let path = dir.join(format!("watch-day{}.csv", (r.start_s / 86_400.0) as u64));
-        let new = !path.exists();
-        if new {
-            day_files(self.prefs.watch.keep_days);
+    /// An alert: a notice in the app, a desktop notification if wanted, and the webhook if set.
+    fn watch_notify(&mut self, title: &str, text: &str, item: &WatchItem) {
+        self.toast(format!("{title} ({text})"), false);
+        // Not from tests, which run without sound.
+        if self.prefs.watch.desktop && self.audio_enabled {
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::ui::sweep::system_notice(title, text);
         }
-        let _ = std::fs::create_dir_all(&dir)
-            .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(&path))
-            .and_then(|mut f| {
-                if new {
-                    writeln!(f, "{CSV_HEADER}")?;
-                }
-                writeln!(f, "{}", r.csv(name, 60.0))
-            });
+        let url = self.prefs.watch.webhook.trim();
+        #[cfg(not(target_arch = "wasm32"))]
+        if webhook_ok(url) {
+            let body = serde_json::json!({ "text": format!("{title} ({text})"), "title": title, "detail": text, "item": item.name, "from_hz": item.from_hz, "to_hz": item.to_hz });
+            crate::platform::post_json(url, body.to_string());
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (url, item);
     }
 
-    /// Deletes day files past the retention limit and reads the rest back into the histories.
+    /// Appends closed 1 s rollups to their items' files, if keeping history on disk; thins the
+    /// files once a day.
+    fn watch_store(&mut self, rows: Vec<((f64, f64), Rollup)>) {
+        let Some(dir) = folder().filter(|_| self.prefs.watch.keep_days > 0) else { return };
+        let mut by_item: HashMap<(u64, u64), Vec<Rollup>> = HashMap::new();
+        for (r, row) in rows.into_iter().filter(|(_, row)| row.start_s > self.watch.loaded_until) {
+            by_item.entry((r.0.to_bits(), r.1.to_bits())).or_default().push(row);
+        }
+        for ((lo, hi), v) in by_item {
+            let _ = disk::append(&item_dir(&dir, (f64::from_bits(lo), f64::from_bits(hi))), 0, &v);
+        }
+        let now = super::decoders::unix_now();
+        if (now / 86_400.0) as u64 != self.watch.thinned_day {
+            self.watch.thinned_day = (now / 86_400.0) as u64;
+            for item in &self.prefs.watch.items {
+                let _ = disk::thin(&item_dir(&dir, range(item)), now);
+            }
+        }
+    }
+
+    /// Thins the history on disk and reads it back into the watch items' histories.
     fn watch_load(&mut self) {
-        if self.prefs.watch.keep_days == 0 {
-            return;
-        }
-        for path in day_files(self.prefs.watch.keep_days) {
-            for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
-                if let Some((name, 60.0, r)) = Rollup::parse_csv(line) {
+        let Some(dir) = folder().filter(|_| self.prefs.watch.keep_days > 0) else { return };
+        migrate_csv(&dir, &self.prefs.watch.items);
+        let now = super::decoders::unix_now();
+        self.watch.thinned_day = (now / 86_400.0) as u64;
+        for item in &self.prefs.watch.items {
+            let d = item_dir(&dir, range(item));
+            let _ = disk::thin(&d, now);
+            let h = self.watch.history.entry(item.name.clone()).or_default();
+            for (level, r) in disk::load(&d) {
+                if level == 0 {
                     self.watch.loaded_until = self.watch.loaded_until.max(r.start_s);
-                    let h = self.watch.history.entry(name).or_default();
-                    h.fold(1, r);
-                    h.fold(2, r);
+                }
+                for l in level..3 {
+                    h.fold(l, r);
                 }
             }
         }
@@ -231,7 +287,10 @@ impl App {
                 for (i, n) in PERIOD_NAMES.iter().enumerate() {
                     ui.selectable_value(&mut self.watch.period, i, *n);
                 }
+                ui.checkbox(&mut self.watch.week, "Week grid").on_hover_text("Each item's busy % by weekday and hour (local time), from the hours kept");
             });
+            let now = super::decoders::unix_now();
+            let tz = crate::platform::local(now).offset().local_minus_utc() as f64;
             let period = self.watch.period;
             let mut remove = None;
             let mut rename = None;
@@ -245,16 +304,22 @@ impl App {
                     }
                     ui.label(RichText::new(mhz_range(range(item))).small().color(theme::TEXT_DIM));
                     ui.checkbox(&mut item.alert, "Alert").on_hover_text("Show a notice when it has been active for the time set below.");
-                    let text = match q.and_then(|q| q.back()) {
+                    let mut text = match q.and_then(|q| q.back()) {
                         Some(r) => format!("{:.0} % busy · peak {:.0} dB · mean {:.0} dB · {} tx", 100.0 * r.busy_share(), r.peak_db, r.mean_db(), r.transmissions),
                         None => "no data yet".into(),
                     };
+                    if let Some((b, u)) = h.and_then(|h| busier(h, now)) {
+                        text += &format!(" · busier than usual ({:.0} %, usually {:.0} %)", 100.0 * b, 100.0 * u);
+                    }
                     ui.label(RichText::new(text).small()).on_hover_text(format!("Latest {} period", PERIOD_NAMES[period]));
                     if ui.small_button("🗑").on_hover_text("Stop watching (its history in memory goes too)").clicked() {
                         remove = Some(k);
                     }
                 });
                 trend(ui, q, PERIODS[period].0);
+                if self.watch.week {
+                    week(ui, h.map(|h| week_grid(h, tz)));
+                }
             }
             if let Some((old, new)) = rename
                 && let Some(h) = self.watch.history.remove(&old)
@@ -275,12 +340,19 @@ impl App {
                 ui.add(egui::DragValue::new(&mut w.alert_s).range(0.0..=600.0).speed(0.5).suffix(" s"));
                 ui.label("active.");
                 let mut keep = w.keep_days > 0;
-                if ui.checkbox(&mut keep, "Keep 1-minute history on disk").on_hover_text("Off by default. Writes frequencies and levels only, to the activity folder in the settings folder; older days are deleted.").changed() {
+                if ui.checkbox(&mut keep, "Keep history on disk").on_hover_text("Off by default. Writes frequencies and levels only, to the activity folder in the settings folder: a row per second kept 7 days, then thinned to a row per minute kept 90 days, then a row per hour kept for ever. Read back at the next start, for the trends and the week grid.").changed() {
                     w.keep_days = if keep { 7 } else { 0 };
                 }
-                if w.keep_days > 0 {
-                    ui.label("for");
-                    ui.add(egui::DragValue::new(&mut w.keep_days).range(1..=90).suffix(" days"));
+                ui.checkbox(&mut w.desktop, "Desktop notification").on_hover_text("Alerts also show as a system notification (macOS and Linux)");
+            });
+            #[cfg(not(target_arch = "wasm32"))]
+            ui.horizontal_wrapped(|ui| {
+                let w = &mut self.prefs.watch;
+                ui.label("Webhook");
+                ui.add(egui::TextEdit::singleline(&mut w.webhook).hint_text("off (type a URL to post alerts to)").desired_width(320.0))
+                    .on_hover_text("Off when empty. Each alert is posted as JSON (text, title, detail, item, from_hz, to_hz) to this URL and nowhere else: only the item's name, range and level leave the machine.");
+                if !w.webhook.trim().is_empty() && !webhook_ok(w.webhook.trim()) {
+                    ui.label(RichText::new("Not an http:// or https:// URL: nothing is sent").small().color(theme::WARN));
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -341,6 +413,27 @@ fn trend(ui: &mut egui::Ui, q: Option<&std::collections::VecDeque<Rollup>>, peri
     }
 }
 
+/// Busy % by weekday (rows, Monday first) and hour (columns, local time); grey where nothing was kept.
+fn week(ui: &mut egui::Ui, grid: Option<[[Option<f32>; 24]; 7]>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(520.0), 7.0 * 12.0 + 12.0), egui::Sense::hover());
+    let p = ui.painter();
+    let font = egui::FontId::proportional(9.0);
+    let left = rect.left() + 28.0;
+    let w = (rect.right() - left) / 24.0;
+    for (d, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].iter().enumerate() {
+        let y = rect.top() + d as f32 * 12.0;
+        p.text(egui::pos2(rect.left(), y + 6.0), egui::Align2::LEFT_CENTER, *name, font.clone(), *theme::TEXT_DIM);
+        for hr in 0..24 {
+            let cell = Rect::from_min_size(egui::pos2(left + hr as f32 * w, y), Vec2::new(w - 1.0, 11.0));
+            let share = grid.and_then(|g| g[d][hr]);
+            p.rect_filled(cell, 0.0, share.map_or(*theme::PANEL, busy_colour));
+        }
+    }
+    for hr in (0..24).step_by(6) {
+        p.text(egui::pos2(left + hr as f32 * w, rect.bottom() - 6.0), egui::Align2::LEFT_CENTER, format!("{hr:02}"), font.clone(), *theme::TEXT_DIM);
+    }
+}
+
 /// Frequency × time occupancy of the swept range at `period`, newest right.
 fn heatmap(ui: &mut egui::Ui, heat: &mut Heat, period: usize) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 128.0), egui::Sense::hover());
@@ -385,6 +478,32 @@ fn heatmap(ui: &mut egui::Ui, heat: &mut Heat, period: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webhook_urls() {
+        assert!(webhook_ok("https://example.org/hook"));
+        assert!(webhook_ok("http://192.168.1.5:8123/api/webhook/x"));
+        for bad in ["", "example.org", "ftp://x", "https://", "https:///x", "https://a b", "javascript:alert(1)"] {
+            assert!(!webhook_ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn old_csv_history_moves_into_the_item_folders() {
+        let dir = std::env::temp_dir().join(format!("rustsdr-watch-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = Rollup { start_s: 1_700_000_040.0, sweeps: 10, busy: 3, peak_db: -41.5, sum_db: -800.0, transmissions: 2 };
+        let csv = format!("{CSV_HEADER}\n{}\n{}\n", r.csv("PMR 1", 60.0), r.csv("gone", 60.0));
+        std::fs::write(dir.join("watch-day19675.csv"), csv).unwrap();
+        let items = [WatchItem { name: "PMR 1".into(), from_hz: 446.00625e6, to_hz: 446.00625e6, alert: true }];
+        migrate_csv(&dir, &items);
+        assert!(!dir.join("watch-day19675.csv").exists());
+        let rows = disk::load(&item_dir(&dir, (446.00625e6, 446.00625e6)));
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].0, rows[0].1.busy, rows[0].1.peak_db), (1, 3, -41.5));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn signals_csv_lines() {

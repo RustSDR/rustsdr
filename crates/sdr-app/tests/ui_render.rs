@@ -1037,6 +1037,32 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
     }
 }
 
+/// The conversation hunter on the demo's airband (118–128 MHz, swept): the receiver jumps to one
+/// of the bursty channels, listens, and the sweep goes on once it is quiet; the always-on
+/// 127.825 MHz carrier is never jumped to.
+#[test]
+fn conversation_hunter_on_the_demo_airband() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    open_band_monitor(&mut h);
+    h.state_mut().monitor_range(118e6, 128e6);
+    run_for(&mut h, 200);
+    h.get_by_label("Conversation hunter").click();
+    run_for(&mut h, 100);
+    h.get_by_label("▶  Start watching").click();
+    let listening = |h: &Harness<'static, App>| h.query_by_label_contains("Listening on 11").is_some() || h.query_by_label_contains("Listening on 121.").is_some();
+    assert!((0..3).any(|_| wait_until(&mut h, listening)), "never jumped to a burst");
+    assert!(h.query_by_label("Stop watching").is_some(), "listening does not show as running");
+    assert!(h.query_by_label_contains("Conversations: 1 frequency").is_some(), "no activity list");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "conversation_hunter");
+    }
+    assert!(wait_until(&mut h, |h| h.query_by_label("Hunting: sweeping for a new burst").is_some()), "the sweep did not go on");
+    assert!(h.query_all_by_label_contains("127.825").count() == 0, "jumped to the constant carrier");
+    h.get_by_label("Stop watching").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("▶  Start watching").is_some()), "did not stop");
+}
+
 /// A Monitor left running in a tab in the background keeps going: its watch alerts while another
 /// tab is in front.
 #[test]

@@ -1,7 +1,9 @@
 //! The band monitor's (Survey tab) signal log and frequency × time strip. A range wider than the radio sees at
 //! once is swept: the sweep borrows the radio from the engine, so the spectrum and receivers pause
 //! while it runs. A narrower one is watched live: the log and strip come from the live spectrum. The drone-links mode adds band presets and labels each new
-//! signal from a short IQ snippet (`sdr_session::classify`). Receive only.
+//! signal from a short IQ snippet (`sdr_session::classify`). A swept band can also keep a short IQ
+//! snippet of each new signal, and hunt conversations (`sdr_session::hunt`): stop sweeping, listen
+//! to each new burst while the receiver's squelch is open, then sweep on. Receive only.
 
 use super::decoders::unix_now;
 use super::theme;
@@ -15,9 +17,10 @@ use eframe::egui::{self, Pos2, Rect, RichText, Vec2};
 use sdr_session::relate::{Related, relate, summary};
 use sdr_core::Device;
 use sdr_session::activity::{Signal, Tracker, drone_band_warning, drone_bands, noise_floor};
-use sdr_session::classify::Links;
+use sdr_session::classify::{Links, capture};
+use sdr_session::hunt::Hunter;
 use sdr_session::sweep::{Integration, Row, SweepConfig, Sweeper, tuning_step};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -48,9 +51,43 @@ enum Msg {
         /// for the spectrum line between sweeps (empty: nothing new); and seconds per sweep.
         live: Vec<f32>,
         sweep_s: f32,
+        /// IQ snippets of signals new in these sweeps.
+        snippets: Vec<Snippet>,
     },
     /// The sweep stopped (and why, if it failed); the radio has gone back to the engine.
     Done(Option<String>),
+}
+
+/// IQ snippets kept (the newest), each about this many seconds, and taken per sweep at most.
+const SNIPPETS: usize = 10;
+const SNIPPET_S: f64 = 0.1;
+const SNIPPETS_PER_SWEEP: usize = 2;
+/// Hunter: seconds to stay after the squelch closes, and open this long is a constant carrier.
+const HANG_S: f64 = 3.0;
+const CARRIER_S: f64 = 30.0;
+
+/// A short IQ recording taken at a new signal's centre, at the radio's rate.
+pub(crate) struct Snippet {
+    t: f64,
+    hz: f64,
+    rate: f64,
+    iq: Vec<sdr_core::Complex32>,
+}
+
+impl Snippet {
+    /// A 16-bit stereo WAV (I left, Q right), as the IQ recorder writes.
+    fn wav(&self) -> Vec<u8> {
+        let spec = hound::WavSpec { channels: 2, sample_rate: self.rate.round() as u32, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut out = std::io::Cursor::new(Vec::new());
+        if let Ok(mut w) = hound::WavWriter::new(&mut out, spec) {
+            let q = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0) as i16;
+            for c in &self.iq {
+                _ = w.write_sample(q(c.re)).and_then(|_| w.write_sample(q(c.im)));
+            }
+            _ = w.finalize();
+        }
+        out.into_inner()
+    }
 }
 
 #[derive(Default)]
@@ -72,6 +109,12 @@ pub(crate) struct Activity {
     band: usize,
     /// Dwell mode: ms to stay on each new narrow signal (0 = off).
     dwell_ms: f64,
+    /// Keep an IQ snippet of each new signal (swept only), and the newest ones.
+    snip: bool,
+    snippets: VecDeque<Snippet>,
+    /// Conversation hunter (swept only): on while `Some`; when it tuned to the signal it listens to.
+    pub(crate) hunt: Option<Hunter>,
+    hunt_tuned: f64,
     run: Option<(Arc<AtomicBool>, Receiver<Msg>)>,
     pub(crate) active: Vec<Signal>,
     /// Ended signals, oldest first.
@@ -84,7 +127,7 @@ pub(crate) struct Activity {
     error: Option<String>,
     pub(crate) heat: Heat,
     /// The log newest first (else by frequency), sorted by `sort` (0 most heard, 1 strongest,
-    /// 2 most recent), as rings instead of rows; and the channels showing their related signals.
+    /// 2 most recent, 3 busiest: most airtime), as rings instead of rows; and the channels showing their related signals.
     newest: bool,
     sort: u8,
     rings: bool,
@@ -149,6 +192,7 @@ struct Job {
     range: (f64, f64),
     links: bool,
     dwell_s: f64,
+    snip: bool,
     heat: Vec<(f64, f64)>,
     watch: Ranges,
     stop: Arc<AtomicBool>,
@@ -168,6 +212,7 @@ struct Run {
     ended: Vec<Signal>,
     levels: Vec<f32>,
     sweeps: Vec<Sweep>,
+    snippets: Vec<Snippet>,
     sent: Instant,
     /// The last whole sweep, when it ended, and how long it took.
     last: Vec<f32>,
@@ -191,12 +236,12 @@ impl Job {
                 let mut labeller = Links::new();
                 labeller.dwell_s = self.dwell_s;
                 let sweeper = Sweeper::new(cfg, dev.sample_rate())?;
-                self.run.insert(Run { tuned: dev.frequency(), sweeper, tracker, labeller, ended: Vec::new(), levels: Vec::new(), sweeps: Vec::new(), sent: Instant::now(), last: Vec::new(), last_at: Instant::now(), sweep_s: 0.0 })
+                self.run.insert(Run { tuned: dev.frequency(), sweeper, tracker, labeller, ended: Vec::new(), levels: Vec::new(), sweeps: Vec::new(), snippets: Vec::new(), sent: Instant::now(), last: Vec::new(), last_at: Instant::now(), sweep_s: 0.0 })
             }
         };
         let done = run.sweeper.poll(dev, budget)?;
         if let Some(rows) = done {
-            run.sweep(dev, rows, (&self.heat, &self.watch, self.links));
+            run.sweep(dev, rows, (&self.heat, &self.watch, self.links, self.snip));
         }
         if run.sent.elapsed() >= Duration::from_millis(100) {
             // Each hop shows as soon as it is measured, not only once the whole band is swept.
@@ -213,6 +258,7 @@ impl Job {
                 sweeps: std::mem::take(&mut run.sweeps),
                 live,
                 sweep_s: run.sweep_s,
+                snippets: std::mem::take(&mut run.snippets),
             };
             if self.tx.send(msg).is_err() {
                 return Ok(true);
@@ -226,7 +272,7 @@ impl Job {
 
 impl Run {
     /// A whole sweep is in: signals, measurements and the band's levels.
-    fn sweep(&mut self, dev: &mut dyn Device, rows: Vec<Row>, (heat, watch, links): (&[(f64, f64)], &Ranges, bool)) {
+    fn sweep(&mut self, dev: &mut dyn Device, rows: Vec<Row>, (heat, watch, links, snip): (&[(f64, f64)], &Ranges, bool, bool)) {
         let run = self;
         let t = unix_now();
         // Each hop's noise floor once, for the tracker, the watch ranges and the heat map.
@@ -237,6 +283,17 @@ impl Run {
             // A browser radio may have no samples waiting for a snippet: that signal stays
             // unlabelled. A radio that is really gone fails the next sweep.
             _ = run.labeller.label(dev, &mut run.tracker, t);
+        }
+        if snip {
+            let rate = dev.sample_rate();
+            let n = ((rate * SNIPPET_S) as usize).clamp(1 << 14, 1 << 18);
+            let new: Vec<f64> = run.tracker.active().iter().filter(|s| s.start_s == t).map(|s| s.center_hz()).take(SNIPPETS_PER_SWEEP).collect();
+            for hz in new {
+                // A browser radio with no samples waiting gives none: that signal has no snippet.
+                if let Ok(iq) = capture(dev, hz, n) {
+                    run.snippets.push(Snippet { t, hz, rate, iq });
+                }
+            }
         }
         let now = rows.iter().flat_map(|r| r.values.iter().copied());
         if run.levels.is_empty() {
@@ -259,7 +316,7 @@ impl RadioJob for Job {
         };
         if let Some(mut run) = self.run.take() {
             run.ended.extend(run.tracker.finish());
-            _ = self.tx.send(Msg::Update { ended: run.ended, active: Vec::new(), levels: Vec::new(), sweeps: run.sweeps, live: Vec::new(), sweep_s: run.sweep_s });
+            _ = self.tx.send(Msg::Update { ended: run.ended, active: Vec::new(), levels: Vec::new(), sweeps: run.sweeps, live: Vec::new(), sweep_s: run.sweep_s, snippets: run.snippets });
             _ = dev.set_frequency(run.tuned);
         }
         _ = self.tx.send(Msg::Done(err));
@@ -289,14 +346,14 @@ impl App {
     pub(crate) fn start_activity(&mut self) {
         let a = &mut self.rig.activity;
         let (from, to) = (a.lo, a.hi);
-        let links = (a.links, a.dwell_ms / 1e3);
+        let links = (a.links, a.dwell_ms / 1e3, a.snip);
         a.heat = Heat::new(from, to);
         let heat = a.heat.cols().to_vec();
         self.watch_sync();
         let watch = self.watch.ranges.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
-        let job = Job { range: (from, to), links: links.0, dwell_s: links.1, heat, watch, stop: stop.clone(), tx, ctx: self.ctx.clone(), run: None, done: false };
+        let job = Job { range: (from, to), links: links.0, dwell_s: links.1, snip: links.2, heat, watch, stop: stop.clone(), tx, ctx: self.ctx.clone(), run: None, done: false };
         self.rig.engine.run_job(Box::new(job));
         let a = &mut self.rig.activity;
         (a.run, a.error, a.active) = (Some((stop, rx)), None, Vec::new());
@@ -335,7 +392,10 @@ impl App {
                         sweeps: s,
                         live: l,
                         sweep_s,
+                        snippets,
                     } => {
+                        a.snippets.extend(snippets);
+                        a.snippets.drain(..a.snippets.len().saturating_sub(SNIPPETS));
                         sweeps.extend(s);
                         a.sweep_s = sweep_s;
                         if !l.is_empty() {
@@ -393,13 +453,47 @@ impl App {
             }
             if let Some(hz) = self.rig.activity.tune.take() {
                 self.tune_centred(hz);
+                self.rig.activity.hunt_tuned = unix_now();
             }
             self.monitor_sweep_ended(again);
         }
+        // Conversation hunter: a new burst in this sweep stops it, and the receiver goes there once the radio is back.
+        let a = &mut self.rig.activity;
+        if whole
+            && a.run.is_some()
+            && let Some(h) = &mut a.hunt
+            && let Some(hz) = h.pick(&a.active)
+        {
+            a.tune = Some(hz);
+            self.stop_activity();
+        }
+        self.hunt_poll();
         if !self.rig.sweep.open {
             // Survey tab closed: the radio goes back, and nothing starts again by itself.
             self.stop_activity();
             self.rig.activity.restart = false;
+            if let Some(h) = &mut self.rig.activity.hunt {
+                h.leave();
+            }
+        }
+    }
+
+    /// The hunter is listening (the sweep has stopped for it).
+    pub(crate) fn hunt_listening(&self) -> bool {
+        self.rig.activity.hunt.as_ref().is_some_and(|h| h.listening().is_some())
+    }
+
+    /// While the hunter listens: the selected receiver's squelch (or, with none set, its level 10 dB
+    /// above its noise floor) keeps it there; then the sweep goes on.
+    fn hunt_poll(&mut self) {
+        let a = &self.rig.activity;
+        // The receiver's level needs a moment after the retune.
+        if a.run.is_some() || !self.hunt_listening() || unix_now() - a.hunt_tuned < 0.5 {
+            return;
+        }
+        let open = self.selected_channel().is_some_and(|c| if c.settings.squelch_db.is_some() { c.squelch_open } else { c.level_db > c.floor_db.unwrap_or(c.level_db) + 10.0 });
+        if self.rig.activity.hunt.as_mut().is_some_and(|h| h.listen(unix_now(), open)) {
+            self.monitor_toggle();
         }
     }
 
@@ -509,8 +603,10 @@ impl App {
                 ui.selectable_value(&mut a.sort, 0, "most heard");
                 ui.selectable_value(&mut a.sort, 1, "strongest");
                 ui.selectable_value(&mut a.sort, 2, "most recent");
+                ui.selectable_value(&mut a.sort, 3, "busiest").on_hover_text("Most airtime first: the busiest channels");
             }
         });
+        self.snippets_list(ui);
         let (mut tune, mut watch) = (None, None);
         if !self.rig.activity.newest || self.rig.activity.rings {
             self.log_by_channel(ui);
@@ -618,6 +714,7 @@ impl App {
         match a.sort {
             1 => parents.sort_by(|&x, &y| ch[y].peak_db.total_cmp(&ch[x].peak_db)),
             2 => parents.sort_by(|&x, &y| ch[y].last_s.total_cmp(&ch[x].last_s)),
+            3 => parents.sort_by(|&x, &y| ch[y].airtime.total_cmp(&ch[x].airtime)),
             _ => parents.sort_by(|&x, &y| ch[y].times.cmp(&ch[x].times)),
         }
         parents.sort_by_key(|&i| !pinned(&ch[i]));
@@ -732,6 +829,94 @@ impl App {
         if forget || unpin {
             self.save_prefs();
         }
+    }
+
+    /// The newest IQ snippets of new signals, each saved as an IQ WAV on request.
+    fn snippets_list(&mut self, ui: &mut egui::Ui) {
+        let a = &self.rig.activity;
+        if a.snippets.is_empty() {
+            return;
+        }
+        let mut save = None;
+        egui::CollapsingHeader::new(format!("IQ snippets of new signals ({})", a.snippets.len())).show(ui, |ui| {
+            for (i, s) in a.snippets.iter().enumerate().rev() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}  {:11.6} MHz  {:4.0} ms", clock(s.t), s.hz / 1e6, s.iq.len() as f64 / s.rate * 1e3)).monospace());
+                    if ui.small_button("💾  Save IQ…").on_hover_text("As a 16-bit stereo WAV (I and Q) at the radio's sample rate, centred on the signal; the File radio plays it back").clicked() {
+                        save = Some(i);
+                    }
+                });
+            }
+        });
+        if let Some(s) = save.and_then(|i| self.rig.activity.snippets.get(i)) {
+            let (name, bytes) = (format!("rustsdr_{}_{:.0}Hz_{:.0}sps.wav", s.t as u64, s.hz, s.rate), s.wav());
+            self.save_as(&name, &bytes);
+        }
+    }
+
+    /// The conversation hunter's and IQ snippets' switches (swept bands only), where the hunter
+    /// listens, and its activity list with lockouts.
+    pub(crate) fn hunt_controls(&mut self, ui: &mut egui::Ui, running: bool) {
+        let swept = !self.monitor_fits();
+        let a = &mut self.rig.activity;
+        ui.add_enabled_ui(!running && swept, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut on = a.hunt.is_some();
+                if ui.checkbox(&mut on, "Conversation hunter").on_hover_text(format!("Between sweeps, the selected receiver jumps to each new burst and stays while its squelch is open (with no squelch set: while the signal is 10 dB above the noise), and {HANG_S:.0} s after; then the sweep goes on. Signals on air when it starts, and any that stay open {CARRIER_S:.0} s, are constant carriers and ignored.")).changed() {
+                    a.hunt = on.then(|| Hunter::new(HANG_S, CARRIER_S, 6.25e3));
+                }
+                ui.checkbox(&mut a.snip, "IQ snippets of new signals").on_hover_text(format!("Record {:.0} ms of IQ at each new signal ({SNIPPETS_PER_SWEEP} per sweep at most, the newest {SNIPPETS} kept, in memory only), to save as a WAV. Slows the sweep a little.", SNIPPET_S * 1e3));
+            });
+        })
+        .response
+        .on_disabled_hover_text("Only for a band wider than the radio sees at once (it is swept); stop the monitor to change these.");
+        let Some(h) = &mut self.rig.activity.hunt else { return };
+        let (mut skip, mut lock, mut tune) = (false, None, None);
+        ui.horizontal_wrapped(|ui| {
+            match h.listening() {
+                Some(hz) => {
+                    ui.label(RichText::new(format!("🔊  Listening on {:.4} MHz", hz / 1e6)).strong().color(theme::GOOD));
+                    skip = ui.button("⏭  Skip").on_hover_text("Sweep on now").clicked();
+                    if ui.button("🚫  Lock out").on_hover_text("Never jump here again (this run)").clicked() {
+                        lock = Some(hz);
+                    }
+                }
+                None if running => _ = ui.label(RichText::new("Hunting: sweeping for a new burst").color(theme::TEXT_DIM)),
+                None => {}
+            }
+            ui.add(egui::Slider::new(&mut h.hang_s, 0.0..=30.0).text("stay after").suffix(" s").fixed_decimals(0)).on_hover_text("How long it stays after the squelch closes, to hear the reply.");
+        });
+        if !h.hits.is_empty() {
+            ui.label(RichText::new(format!("Conversations: {} frequency(ies), times jumped there, time listened, last (UTC); {} constant carrier(s) ignored. Click one to tune there.", h.hits.len(), h.carriers.len())).small());
+            egui::ScrollArea::vertical().id_salt("hunt_hits").max_height(160.0).show(ui, |ui| {
+                for x in h.hits.iter().rev() {
+                    let locked = h.locked_out(x.hz);
+                    ui.horizontal(|ui| {
+                        let text = format!("{:11.6} MHz  {:4}×  {:6.0} s  {}{}", x.hz / 1e6, x.times, x.listened_s, clock(x.last_s), if locked { "  locked out" } else { "" });
+                        if ui.selectable_label(false, RichText::new(text).monospace()).clicked() {
+                            tune = Some(x.hz);
+                        }
+                        if ui.small_button(if locked { "Let back in" } else { "🚫  Lock out" }).clicked() {
+                            lock = Some(x.hz);
+                        }
+                    });
+                }
+            });
+        }
+        let was = h.listening().is_some();
+        if tune.is_some() {
+            // Tuned by hand: the hunt ends there.
+            h.leave();
+        }
+        if let Some(hz) = lock {
+            h.toggle_lockout(hz);
+        }
+        // Skipped, or locked out where it listened: sweep on.
+        if skip || (was && h.listening().is_none() && tune.is_none()) {
+            h.leave();
+            self.monitor_toggle();
+        }
+        self.log_click(tune, None);
     }
 
     /// Drone-links switch, band presets, the radio's reach and the receive-only note. Drone links

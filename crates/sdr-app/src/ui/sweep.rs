@@ -488,6 +488,9 @@ impl App {
     /// the engine keeps the next one's request until then.
     pub(crate) fn stop_monitors(&mut self) {
         self.stop_activity();
+        if let Some(h) = &mut self.rig.activity.hunt {
+            h.leave();
+        }
         self.stop_room_sweep();
         if self.rig.sweep.watch.is_some() {
             self.monitor_toggle();
@@ -636,13 +639,17 @@ impl App {
 
     /// Whether the range fits in what the radio sees at once (then it is watched live). Drone
     /// links always sweep: labelling a signal needs the radio itself.
-    fn monitor_fits(&self) -> bool {
+    pub(crate) fn monitor_fits(&self) -> bool {
         let width = self.rig.sweep.mon.hi - self.rig.sweep.mon.lo;
         let rates = self.rig.steady_rates();
         !self.rig.activity.links && if rates.is_empty() { self.rig.rate >= width } else { rates.iter().any(|&r| r >= width) }
     }
 
     pub(crate) fn monitor_toggle(&mut self) {
+        // The hunter listening between sweeps: Stop ends the hunt there.
+        if self.rig.sweep.watch.is_none() && self.rig.activity.hunt.as_mut().is_some_and(|h| h.leave()) {
+            return;
+        }
         let s = &mut self.rig.sweep;
         if let Some(w) = s.watch.take() {
             if w.swept {
@@ -1014,11 +1021,14 @@ impl App {
                 return;
             }
         }
-        let on = self.rig.sweep.watch.is_some();
+        let on = self.rig.sweep.watch.is_some() || self.hunt_listening();
         ui.horizontal(|ui| {
             let label = if on { "Stop watching" } else { "▶  Start watching" };
             let b = egui::Button::new(RichText::new(label).strong().size(15.0)).fill(if on { theme::BAD.linear_multiply(0.6) } else { theme::ACCENT.linear_multiply(0.5) }).min_size(Vec2::new(170.0, 30.0));
             if ui.add(b).on_hover_text("Tunes the radio to the band (or sweeps it, if it is wider than the radio sees at once), lists each channel's strength, logs each signal and alerts when the strongest one gets 10 dB stronger within a minute. Stops any other monitor (Room sweep, Bluetooth/Wi-Fi) and decoder.").clicked() {
+                if let Some(h) = self.rig.activity.hunt.as_mut().filter(|_| !on) {
+                    h.restart();
+                }
                 self.monitor_toggle();
             }
         });
@@ -1100,9 +1110,13 @@ impl App {
             self.edit_monitor_bands();
         }
         self.drone_links_controls(ui, on);
+        self.hunt_controls(ui, on);
         let s = &mut self.rig.sweep;
         // Another band or kind while watching: start over.
         if on && s.mon != before {
+            if let Some(h) = &mut self.rig.activity.hunt {
+                h.restart();
+            }
             self.monitor_toggle();
             self.monitor_toggle();
         }

@@ -76,6 +76,19 @@ pub(crate) fn get(url: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Posts `json` to `url` off the UI thread. Best effort: an alert webhook that fails is not retried.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn post_json(url: &str, json: String) {
+    let url = url.to_string();
+    std::thread::spawn(move || {
+        let _ = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .user_agent("RustSDR")
+            .build()
+            .and_then(|c| c.post(url).header("content-type", "application/json").body(json).send());
+    });
+}
+
 /// Saves `bytes` as a file the user picks (desktop: a save dialog; browser: a download named
 /// `name`). `Ok(None)`: the user cancelled. `Ok(Some(where))`: saved, and where.
 pub(crate) fn save_file(name: &str, bytes: &[u8]) -> Result<Option<String>, String> {
