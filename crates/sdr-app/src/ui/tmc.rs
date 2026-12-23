@@ -29,6 +29,7 @@ fn file(ltn: u8) -> String {
 }
 
 /// Text as UTF-8, else ISO 8859-1 (what most exchange-format tables use).
+#[cfg(not(target_arch = "wasm32"))] // opened from a desktop file picker only
 fn text(b: &[u8]) -> String {
     match std::str::from_utf8(b) {
         Ok(s) => s.to_string(),
@@ -37,6 +38,7 @@ fn text(b: &[u8]) -> String {
 }
 
 /// Rows of one exchange-format file: ';'-separated with a header line, by column name.
+#[cfg(not(target_arch = "wasm32"))] // opened from a desktop file picker only
 fn rows(text: &str) -> Vec<HashMap<String, String>> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let Some(head) = lines.next() else { return Vec::new() };
@@ -49,6 +51,7 @@ fn rows(text: &str) -> Vec<HashMap<String, String>> {
 /// Reads a location table from its exchange-format files (name, text): POINTS.DAT and NAMES.DAT,
 /// with ROADS.DAT for road numbers. Gives its table number and the form kept in the settings
 /// folder: one "code;name;lat;lon" line per point.
+#[cfg(not(target_arch = "wasm32"))] // opened from a desktop file picker only
 pub(crate) fn lcl_from_files(files: &[(String, String)]) -> Result<(u8, String), String> {
     let get = |n: &str| files.iter().find(|(f, _)| f.to_uppercase().ends_with(n)).map(|(_, t)| rows(t));
     let points = get("POINTS.DAT").ok_or("No POINTS.DAT: this is not a TMC location table in the exchange format.")?;
