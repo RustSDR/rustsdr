@@ -978,7 +978,15 @@ fn fm_station_list_on_the_demo() {
     assert!(wait_until(&mut h, |h| h.query_by_label("🔍  Scan FM band").is_some()), "no station list in broadcast FM");
     h.get_by_label("🔍  Scan FM band").scroll_to_me();
     run_for(&mut h, 200);
-    h.get_by_label("🔍  Scan FM band").click();
+    // A click lands where the button was a frame before: again if the layout moved it meanwhile.
+    let started = |h: &Harness<'static, App>| h.query_by_label("■  Stop scan").is_some() || h.query_by_label_contains("Scan done").is_some();
+    for _ in 0..3 {
+        if started(&h) {
+            break;
+        }
+        h.get_by_label("🔍  Scan FM band").click();
+        wait_until(&mut h, started);
+    }
     let done = (0..6).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Scan done").is_some()));
     assert!(done, "the FM scan did not finish");
     let stations = h.query_all_by_label_contains(" MHz · ").count();
@@ -1840,17 +1848,22 @@ fn reopening_a_source_stops_its_receivers() {
         };
         let ids = |s: &Value| s["channels"].as_array().unwrap().iter().map(|c| c["channel"].as_u64().unwrap()).collect::<Vec<_>>();
         call("start_decoder", json!({ "decoder": "js8", "band": 0 }));
-        let mut before = Value::Null;
-        for _ in 0..50 * patience() {
-            before = call("get_status", json!({}));
-            if before["decoders_running"].as_array().is_some_and(|d| !d.is_empty()) {
-                break;
+        // Polled, not slept: under load the engine answers late.
+        let until = |done: &dyn Fn(&Value) -> bool| {
+            let mut s = Value::Null;
+            for _ in 0..50 * patience() {
+                s = call("get_status", json!({}));
+                if done(&s) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
+            s
+        };
+        let before = ids(&until(&|s| s["decoders_running"].as_array().is_some_and(|d| !d.is_empty()) && ids(s).len() >= 2));
         call("open_device", json!({ "driver": "demo" }));
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        (ids(&before), call("get_status", json!({})))
+        let after = until(&|s| s["decoders_running"] == json!([]) && !ids(s).iter().any(|c| before.contains(c)));
+        (before, after)
     });
     while !client.is_finished() {
         run_for(&mut h, 100);

@@ -167,7 +167,6 @@ Receive-only; test only on equipment you own. This is not legal advice.
 
 - [ ] Accessibility: try the app with a screen reader (VoiceOver, NVDA); the custom views are labelled.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
-- [ ] Tests that fail now and then when the whole app suite runs at full load, and pass alone: `fm_station_list_on_the_demo` (fewer than 10 stations listed), `reopening_a_source_stops_its_receivers`. Give their scans a fixed amount of demo time instead of wall-clock waits.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
 ### Debt: `shortcut:` comments (203 in code)

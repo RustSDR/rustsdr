@@ -389,8 +389,16 @@ fn fm_scan_plan() -> Plan {
         Some(v)
     };
     let mut plan = Plan::new(fm_plan(), Gate::Carrier(10.0), 2.0, decode("radio", taps, station));
-    plan.beside = true;
+    (plan.beside, plan.sweep) = (true, fm_sweep);
     plan
+}
+
+/// [`multiplex_sweep`] averaged over 0.1 s per hop: 5 ms can catch a station in a quiet moment,
+/// its FM too narrow to fill half its channel.
+fn fm_sweep(from: f64, to: f64, rate: f64) -> SweepConfig {
+    let mut cfg = multiplex_sweep(from, to, rate);
+    cfg.integration = Integration::Seconds(0.1);
+    cfg
 }
 
 /// The levels (dB) of the sweep bins within 45 % of `bw` around `fc`.
@@ -1027,6 +1035,20 @@ impl App {
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    /// The FM sweep lists every demo station at any moment of their music; 20 spectra (5 ms) per
+    /// hop missed two or three of them at these times.
+    #[test]
+    fn fm_sweep_finds_every_demo_station() {
+        let seg = &fm_plan()[0];
+        for t in [1.85, 5.92, 11.84] {
+            let mut dev = sdr_dev_demo::DemoDevice::at(1e9 + t);
+            let rows = Sweeper::new(fm_sweep(seg.from, seg.to, 2.048e6), 2.048e6).unwrap().sweep(&mut dev).unwrap();
+            let mut all: Vec<f32> = rows.iter().flat_map(|r| r.values.iter().copied()).collect();
+            all.sort_by(f32::total_cmp);
+            assert_eq!(carriers(&rows, &seg.channels, all[all.len() / 20], 10.0).len(), 12, "at {t} s");
+        }
+    }
 
     /// Every scan's spec builds its plan (in the worker too), and its finds cross whole.
     #[test]
