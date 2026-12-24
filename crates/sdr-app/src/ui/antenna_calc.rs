@@ -125,7 +125,8 @@ pub(crate) enum Calc {
 }
 
 pub(crate) struct More {
-    calc: Calc,
+    /// One of these instead of the Antenna tab's own kinds; None: one of those.
+    pub(crate) calc: Option<Calc>,
     yagi_n: usize,
     qfh_turns: f64,
     qfh_ratio: f64,
@@ -137,7 +138,7 @@ pub(crate) struct More {
 
 impl Default for More {
     fn default() -> Self {
-        Self { calc: Calc::Yagi, yagi_n: 3, qfh_turns: 0.5, qfh_ratio: 0.44, bend_mm: 15.0, dish_m: 1.0, depth_m: 0.1, efficiency: 0.55 }
+        Self { calc: None, yagi_n: 3, qfh_turns: 0.5, qfh_ratio: 0.44, bend_mm: 15.0, dish_m: 1.0, depth_m: 0.1, efficiency: 0.55 }
     }
 }
 
@@ -155,18 +156,16 @@ fn grid(ui: &mut egui::Ui, id: &str, rows: Vec<(String, String)>) {
     });
 }
 
-/// The "More antennas" section: uses the tab's range (`lo`–`hi`, centre), thickness and the
+/// The antennas the Antenna tab's picker offers beside its own kinds.
+pub(crate) const CALCS: [(Calc, &str); 4] = [(Calc::Yagi, "Yagi"), (Calc::Discone, "Discone"), (Calc::Qfh, "QFH"), (Calc::Dish, "Dish")];
+
+/// The chosen antenna of [`CALCS`]: uses the tab's range (`lo`–`hi`, centre), thickness and the
 /// driven-element length the main calculation gives.
 pub(crate) fn more_ui(ui: &mut egui::Ui, m: &mut More, lo: f64, centre: f64, dia_mm: f64, driven: f64) {
     let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
-    theme::section(ui, "More antennas");
-    ui.horizontal_wrapped(|ui| {
-        for (c, name) in [(Calc::Yagi, "Yagi"), (Calc::Discone, "Discone"), (Calc::Qfh, "QFH"), (Calc::Dish, "Dish")] {
-            ui.selectable_value(&mut m.calc, c, name);
-        }
-    });
+    let Some(calc) = m.calc else { return };
     let lambda = C / centre;
-    match m.calc {
+    match calc {
         Calc::Yagi => {
             ui.label(dim("A beam: hears well in one direction and little behind. Point it at a repeater, a TV or FM transmitter for passive radar, or a satellite (with a rotator). For the centre frequency above, elements of the thickness above."));
             ui.horizontal(|ui| {

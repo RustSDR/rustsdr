@@ -492,11 +492,23 @@ impl App {
             });
             ui.horizontal_wrapped(|ui| {
                 for k in Kind::ALL {
-                    ui.selectable_value(&mut a.kind, k, k.name());
+                    if ui.selectable_label(a.more.calc.is_none() && a.kind == k, k.name()).clicked() {
+                        (a.kind, a.more.calc) = (k, None);
+                    }
+                }
+                for (c, name) in super::antenna_calc::CALCS {
+                    if ui.selectable_label(a.more.calc == Some(c), name).clicked() {
+                        a.more.calc = Some(c);
+                    }
                 }
             });
-            ui.label(RichText::new(a.kind.about()).small().color(theme::TEXT_DIM));
             let d = a.design();
+            if a.more.calc.is_some() {
+                let lo = a.lo_mhz.min(a.hi_mhz).max(0.1);
+                super::antenna_calc::more_ui(ui, &mut a.more, lo, d.centre_mhz, a.dia_mm, 2.0 * d.element);
+                return;
+            }
+            ui.label(RichText::new(a.kind.about()).small().color(theme::TEXT_DIM));
             ui.add_space(6.0);
             theme::section(ui, "What it is good for");
             let g = a.kind.guide();
@@ -571,10 +583,6 @@ impl App {
             ui.collapsing("Build spec", |ui| {
                 ui.add(egui::Label::new(RichText::new(spec).monospace().size(12.0)).wrap());
             });
-            ui.add_space(8.0);
-            let a = &mut self.antenna;
-            let lo = a.lo_mhz.min(a.hi_mhz).max(0.1);
-            super::antenna_calc::more_ui(ui, &mut a.more, lo, d.centre_mhz, a.dia_mm, 2.0 * d.element);
         });
     }
 }

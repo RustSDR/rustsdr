@@ -3308,7 +3308,10 @@ fn antenna_build_spec() {
     assert!(wait_until(&mut h, |h| h.query_by_label("Large loop").is_some()), "no QFH");
     h.get_by_label("Yagi").click_accesskit();
     assert!(wait_until(&mut h, |h| h.query_by_label("Director 1").is_some()), "no Yagi");
+    assert!(h.query_by_label("📋  Copy build spec").is_none(), "the dipole build spec shows under a Yagi");
     save(&mut h, "antenna_yagi");
+    h.get_by_label("J-pole").click_accesskit();
+    assert!(wait_until(&mut h, |h| h.query_by_label("📋  Copy build spec").is_some()), "back to the J-pole");
 }
 
 /// The Antenna analyser on the demo analyser: the test-signal notice, a sweep of the demo dipole

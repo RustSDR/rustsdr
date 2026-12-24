@@ -302,10 +302,10 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   frequencies while it steps; the tuning comes back on *Stop*.
 - **🗻 3D spectrogram:** the last 64 waterfall rows as a surface, frequency across, time going back and
   level up, in the waterfall's colours; drag to turn and tilt it. Rows come at the waterfall's pace.
-- **📐 Antenna:** cut lengths, choke and a drawing for a dipole, ground plane, V-dipole or J-pole
-  from a frequency range, with an SWR and bandwidth estimate on the chosen coax. *More antennas*
-  gives a Yagi (3–6 elements), a discone, a QFH for 137 MHz satellites and a dish (gain, beam width,
-  focus), all from textbook formulas. *Measure it with an analyser* opens the Antenna analyser on that range.
+- **📐 Antenna:** pick the antenna and type a frequency range. A dipole, ground plane, V-dipole or
+  J-pole gets cut lengths, choke and a drawing, with an SWR and bandwidth estimate on the chosen coax;
+  a Yagi (3–6 elements), a discone, a QFH for 137 MHz satellites or a dish (gain, beam width, focus)
+  gets its dimensions, all from textbook formulas. *Measure it with an analyser* opens the Antenna analyser on that range.
 - **📉 Antenna analyser:** sweeps an antenna or cable with a NanoVNA (NanoVNA-H, -H4 or NanoVNA-X on USB; WebSerial
   in Chrome or Edge) or the demo analyser, or with no analyser at all: *Use the radio* sweeps your own SDR on a
   return-loss bridge fed by a noise source (SWR and return loss, calibrated with an open or short and a 50 Ω load;
