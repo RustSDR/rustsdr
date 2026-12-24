@@ -203,7 +203,14 @@ screen, the receiver colours, the mouse wheel tuning instead of zooming, and eve
 default: F11 full screen, F type a frequency, Z zero offset, R record, Delete clear the waterfall, A/N/W/S
 and Shift+S/Shift+C for the modes; click one to change it). Named configurations keep all settings
 under a name to switch between set-ups (assistants can list, save, load and delete them too). Panel sizes are kept, and the side panel's tabs can be dragged
-into another order. *Check for a newer version* asks GitHub once, on the click.
+into another order.
+
+RustSDR asks GitHub for the newest release when it starts and then once a day while it stays open (the
+browser version on page load and every 6 hours). It is a plain request that sends nothing about you; if
+a newer version is out, a line at the top says so with a *Download* link for your system (in the browser
+*Reload* loads the new build). *Dismiss* hides it until a later version comes out. Switch the check off
+with *Check for new versions* in Settings › Window; *Check now* there asks at once. Without a network
+the automatic check stays quiet.
 
 ### Calibration in the app
 

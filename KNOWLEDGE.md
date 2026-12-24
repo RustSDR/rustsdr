@@ -4,7 +4,10 @@ Every external link and reference read or cited while building RustSDR, grouped 
 Government/standards bodies and public specs are the primary sources. Open-source code under a license
 compatible with AGPL-3.0-only may be read and reused; whatever is copied or ported into this repository is
 listed in [THIRD_PARTY.md](THIRD_PARTY.md), with the rules for adding to it. Data sources (SigID, RadioID,
-licence registers) are downloaded by the user on request, never bundled.
+licence registers) are downloaded by the user on request, never bundled. The check for a newer release
+(https://api.github.com/repos/RustSDR/rustsdr/releases/latest) is on by default and can be switched off in
+Settings › Window: a plain GET with the User-Agent `RustSDR` and nothing that identifies the user, at start
+and then daily on the desktop, on page load and then every 6 hours in the browser.
 
 Which source was read, by whom and for what is logged row by row in [§ Provenance](#provenance) at the end of this file.
 

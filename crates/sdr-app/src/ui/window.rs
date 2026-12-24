@@ -1,9 +1,9 @@
 //! Settings › Window: the theme, the size of everything, receiver colours, keys, named
-//! configurations, the panel layout and a check for a newer release. Also the keys themselves.
+//! configurations, the panel layout and the check for a newer release. Also the keys themselves.
 
 use super::theme::{self, Theme};
 use crate::app::{App, Prefs};
-use crate::platform::{Download, Got, Store};
+use crate::platform::Store;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText};
 use std::collections::BTreeMap;
 
@@ -23,6 +23,10 @@ pub(crate) struct WindowPrefs {
     pub panels: BTreeMap<String, f32>,
     /// The side panel's tabs, by their place in the default order.
     pub side_order: Vec<usize>,
+    /// Ask GitHub for a newer release at start and then daily (6-hourly in the browser).
+    pub check_updates: bool,
+    /// The newer version whose notice was dismissed; only a later one shows again.
+    pub dismissed_update: String,
 }
 
 impl Default for WindowPrefs {
@@ -35,6 +39,8 @@ impl Default for WindowPrefs {
             scroll_tunes: false,
             panels: BTreeMap::new(),
             side_order: Vec::new(),
+            check_updates: true,
+            dismissed_update: String::new(),
         }
     }
 }
@@ -152,8 +158,7 @@ pub(crate) struct WindowState {
     pub config_name: String,
     /// The layout was reset: panel sizes are not kept again until the next start.
     pub reset_layout: bool,
-    release: Option<Download>,
-    release_text: Option<(String, bool)>,
+    pub update: super::update::UpdateState,
 }
 
 impl App {
@@ -298,7 +303,7 @@ impl App {
         }
 
         theme::section(ui, "Updates");
-        self.release_check(ui);
+        self.update_settings(ui);
 
         if changed {
             self.apply_window();
@@ -424,51 +429,12 @@ impl App {
         }
         Ok(serde_json::json!({ "configurations": self.configuration_names() }))
     }
-
-    fn release_check(&mut self, ui: &mut egui::Ui) {
-        if let Some(Got::Done(r)) = self.win.release.as_ref().map(Download::check) {
-            self.win.release = None;
-            self.win.release_text = Some(match r.and_then(|b| latest_tag(&b)) {
-                Ok(tag) if newer(&tag, env!("CARGO_PKG_VERSION")) => (format!("Version {tag} is out (you have {}).", env!("CARGO_PKG_VERSION")), true),
-                Ok(_) => (format!("You have the newest version ({}).", env!("CARGO_PKG_VERSION")), false),
-                Err(e) => (format!("Could not check: {e}"), false),
-            });
-        }
-        ui.horizontal(|ui| {
-            if ui.add_enabled(self.win.release.is_none(), egui::Button::new("Check for a newer version")).on_hover_text("Asks GitHub once, now, which RustSDR release is the newest. Nothing is checked on its own.").clicked() {
-                self.win.release = Some(crate::platform::download(&self.ctx, "https://api.github.com/repos/RustSDR/rustsdr/releases/latest"));
-            }
-            if self.win.release.is_some() {
-                ui.spinner();
-            }
-        });
-        if let Some((text, new)) = &self.win.release_text {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(text).color(if *new { theme::GOOD } else { theme::TEXT_DIM }));
-                if *new {
-                    ui.hyperlink_to("Download", "https://github.com/RustSDR/rustsdr/releases/latest");
-                }
-            });
-        }
-    }
 }
 
 /// The file for a configuration named `name`: letters, digits, spaces, - and _ only.
 fn config_file(name: &str) -> Option<String> {
     let n = name.trim();
     (!n.is_empty() && n.len() <= 60 && n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))).then(|| format!("{n}.json"))
-}
-
-/// The tag of GitHub's "latest release" answer, without a leading v.
-fn latest_tag(body: &[u8]) -> Result<String, String> {
-    let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
-    v["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or_else(|| "no release found".into())
-}
-
-/// `a` is a later version than `b` (dotted numbers; anything else counts as 0).
-fn newer(a: &str, b: &str) -> bool {
-    let nums = |s: &str| s.split(['.', '-']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    nums(a) > nums(b)
 }
 
 #[cfg(test)]
@@ -495,13 +461,10 @@ mod tests {
     }
 
     #[test]
-    fn configuration_names_and_versions() {
+    fn configuration_names() {
         assert_eq!(config_file(" Home 2 ").as_deref(), Some("Home 2.json"));
         assert_eq!(config_file("../etc"), None);
         assert_eq!(config_file(""), None);
-        assert!(newer("0.10.0", "0.9.3") && !newer("0.9.3", "0.9.3"));
-        assert_eq!(latest_tag(br#"{"tag_name":"v1.2.3"}"#).as_deref(), Ok("1.2.3"));
-        assert!(latest_tag(b"{}").is_err());
     }
 
     #[test]

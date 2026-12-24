@@ -4217,6 +4217,7 @@ impl eframe::App for App {
             self.error(e);
         }
         self.poll_background(dt);
+        self.update_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_rigctl();
         #[cfg(not(target_arch = "wasm32"))]
@@ -4247,6 +4248,7 @@ impl eframe::App for App {
         self.tx_bar(ui);
         #[cfg(not(target_arch = "wasm32"))]
         self.packet_bar(ui);
+        self.update_bar(ui);
         if !self.errors.is_empty() {
             egui::Panel::top("errors")
                 .frame(
