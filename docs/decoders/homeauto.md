@@ -27,7 +27,7 @@ Thermostats report every few minutes and when someone turns the knob. Window con
 
 ## What you will see in RustSDR
 
-Each device appears in the device table as "device #N" with its system and its latest values. Device addresses are never shown: each device gets a number that lasts only this session. KNX group addresses are shown, because they name a function, not a device.
+Each device appears in the device table as "device #N" with its system and its latest values. Device addresses are never shown: each device gets a number that lasts only this session. KNX group addresses are shown, because they name a function, not a device. A PCA 301 frame is only taken after at least two preamble bytes, so plain noise no longer shows up as PCA 301 frames that fail their check.
 
 ## Nothing decodes?
 

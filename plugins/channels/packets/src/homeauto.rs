@@ -60,8 +60,9 @@ const BIDCOS_SYNC: u64 = 0xE9CA_E9CA;
 const KNX_DEV: f64 = 47.6e3;
 const PCA_BAUD: f64 = 6631.0;
 const PCA_DEV: f64 = 45e3;
-/// Last preamble byte and the sync.
-const PCA_SYNC: u64 = 0xAA_2DD4;
+/// The last two preamble bytes and the sync: with only one, noise passed for a frame (failing
+/// its CRC) every few minutes.
+const PCA_SYNC: u64 = 0xAAAA_2DD4;
 const PCA_LEN: usize = 12;
 const TADO_BAUD: f64 = 49_988.0;
 const TADO_DEV: f64 = 25_390.0;
@@ -101,7 +102,7 @@ impl Rx {
             ),
             pca: (
                 Fsk::new(rate, 0.0, PCA_BAUD, PCA_DEV + CRYSTAL_HZ),
-                Grab::new(PCA_SYNC, 24),
+                Grab::new(PCA_SYNC, 32),
             ),
             tado: (
                 Fsk::new(rate, 0.0, TADO_BAUD, TADO_DEV + TADO_MARGIN),
@@ -1187,6 +1188,9 @@ mod tests {
         let mut bad = pca(&PCA);
         bad[7] ^= 1;
         assert_eq!(pca_run(&bad), vec![crc_failed("PCA 301")]);
+        // One AA before the sync is not enough: other bits, AA 2DD4, 12 bytes.
+        let lone = syms(0, 0x0033_CCAA_2DD4, 40, &bad);
+        assert!(run(fsk(&lone, PCA_BAUD, MIN_RATE, PCA_DEV, None)).is_empty());
         let mut l = Labels::default();
         let ask = pca_decode(&pca(&[1, 0x04, 1, 2, 3, 0, 0xAA, 0xAA, 0xAA, 0xAA]), &mut l);
         assert_eq!(

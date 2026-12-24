@@ -968,7 +968,9 @@ fn rainpoint_soil(rows: &[Row]) -> Option<Decoded> {
                 .iter()
                 .map(|x| x.reverse_bits())
                 .collect();
-            if nibble_sum(&b[..10]) & 0xFF != b[10] as u32 || b[8] > 100 {
+            // The leading AA: a run of alternating chips (another device's preamble) reads as
+            // all-zero bytes, whose sum checks.
+            if b[0] != 0xAA || nibble_sum(&b[..10]) & 0xFF != b[10] as u32 || b[8] > 100 {
                 return None;
             }
             let d = out(
@@ -1585,5 +1587,9 @@ mod tests {
             ("F703", Some("2"), json!(18.0), json!(8))
         );
         not(&frame("aa81f703b104001208005215"), "rainpoint_soil");
+        // A Z-Wave 9.6 kbit/s frame heard at 868.4 MHz: chips of 52–104 µs each read as one
+        // 500 µs chip, with a 1 ms gap before and after.
+        let zwave: Vec<u32> = [&[104; 227][..], &[980], &[104; 393], &[984, 104, 10_000]].concat();
+        assert!(rainpoint_soil(&pcm(&zwave, 500, 1500)).is_none());
     }
 }

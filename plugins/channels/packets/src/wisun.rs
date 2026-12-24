@@ -1,13 +1,15 @@
 //! IEEE 802.15.4g SUN-FSK PHY (IEEE 802.15.4-2015 § 20), the radio of Wi-SUN smart meters and
 //! street lights on 863–870 MHz, feeding the 802.15.4 MAC decoder of `zigbee`.
 //!
-//! 2-FSK at 50, 100 and 150 kbit/s, all three at once on the channel centre. Preamble 01010101…,
-//! a 16-bit SFD (0x904E, or 0x7A0E for phySunFskSfd 1; the coded SFDs 0x6F4E and 0x632D are not
-//! taken, as FEC frames are not decoded), then the 16-bit PHR as sent: mode switch, two reserved
-//! bits, FCS type (1 = 2-byte CRC-16, 0 = 4-byte CRC-32), data whitening, an 11-bit length (PSDU
-//! with its FCS). PSDU bytes are sent LSB first; with whitening on, each is XORed with the PN9
-//! sequence (x^9 + x^5 + 1 from all ones). The FCS is the 802.15.4 CRC-16 or the IEEE 802.3
-//! CRC-32, low byte first.
+//! 2-FSK at 50, 100 and 150 kbit/s, all three at once on the channel centre. Preamble 01010101…
+//! (at least 4 bytes), a 16-bit SFD (0x904E, or 0x7A0E for phySunFskSfd 1; the coded SFDs 0x6F4E
+//! and 0x632D are not taken, as FEC frames are not decoded), then the 16-bit PHR as sent: mode
+//! switch, two reserved bits, FCS type (1 = 2-byte CRC-16, 0 = 4-byte CRC-32), data whitening, an
+//! 11-bit length (PSDU with its FCS). The hunt takes the last two preamble bytes with the SFD and
+//! drops PHRs with a reserved bit set: on a recording of the 868 MHz band, a 24-bit match found
+//! about one frame a minute in plain noise, every one failing its check. PSDU bytes are sent LSB
+//! first; with whitening on, each is XORed with the PN9 sequence (x^9 + x^5 + 1 from all ones).
+//! The FCS is the 802.15.4 CRC-16 or the IEEE 802.3 CRC-32, low byte first.
 //!
 //! Wi-SUN FAN frames carry a Wi-SUN header IE (element 0x2A) whose UTT-IE (sub-ID 1) names the
 //! frame type (PAN advertisement, data, EAPOL…); those are shown as "Wi-SUN". Wi-SUN data is
@@ -27,8 +29,8 @@ pub const MIN_RATE: f64 = 600e3;
 /// (bit rate, deviation): 50 kbit/s with modulation index 0.5 or 1, 100 kbit/s with 0.5 or 1
 /// (a deviation between them), 150 kbit/s with 0.5.
 pub const MODES: [(f64, f64); 3] = [(50e3, 25e3), (100e3, 37.5e3), (150e3, 37.5e3)];
-/// The last preamble byte and the SFD for phySunFskSfd 0 and 1 (uncoded).
-const SYNC: [u64; 2] = [0x55_904E, 0x55_7A0E];
+/// The last two preamble bytes and the SFD for phySunFskSfd 0 and 1 (uncoded).
+const SYNC: [u64; 2] = [0x5555_904E, 0x5555_7A0E];
 /// aMaxPhyPacketSize for SUN PHYs.
 const MAX_LEN: usize = 2047;
 
@@ -47,21 +49,22 @@ impl Rx {
         Self {
             rx: MODES
                 .iter()
-                .map(|&(baud, dev)| (Fsk::new(rate, 0.0, baud, dev), Grab::new(SYNC[0], 24), Grab::new(SYNC[1], 24)))
+                .map(|&(baud, dev)| (Fsk::new(rate, 0.0, baud, dev), Grab::new(SYNC[0], 32), Grab::new(SYNC[1], 32)))
                 .collect(),
             labels: Labels::default(),
         }
     }
 }
 
-/// Symbols after the SFD: the PHR, then the length it gives; 0 for mode switch PHRs.
+/// Symbols after the SFD: the PHR, then the length it gives; 0 for mode switch PHRs and PHRs
+/// with a reserved bit set.
 fn need(s: &[bool]) -> usize {
     if s.len() < 16 {
         return 16;
     }
     let phr = word(&s[..16]) as usize;
     let len = phr & 0x7FF;
-    if phr & 0x8000 != 0 || !(5..=MAX_LEN).contains(&len) { 0 } else { 16 + 8 * len }
+    if phr & 0xE000 != 0 || !(5..=MAX_LEN).contains(&len) { 0 } else { 16 + 8 * len }
 }
 
 impl RxChannel for Rx {
@@ -212,6 +215,7 @@ pub mod synth {
 mod tests {
     use super::synth::*;
     use super::*;
+    use crate::phy::bits_of;
     use crate::phy::synth::{fsk, iq, noisy};
 
     const SRC: [u8; 8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
@@ -272,5 +276,24 @@ mod tests {
         assert_eq!((ev[0]["protocol"].as_str(), ev[0]["id"].as_str()), (Some("Zigbee"), Some("PAN 1A62 · 0x0001")));
         let ack = [0x02, 0x00, 0x05];
         assert!(run(&ppdu(&ack, false, true, false), 100e3, 50e3, 0.0).is_empty());
+    }
+
+    /// What noise once passed for a frame: one 0x55 before the SFD, or a PHR with a reserved bit
+    /// set, followed by bits that fail the check. Neither is taken now.
+    #[test]
+    fn noise_shaped_like_a_header_is_not_a_frame() {
+        let body: Vec<bool> = (0..8 * 40).map(|i| (i * 7 + i / 3) % 5 < 2).collect();
+        let frame = |lead: u64, phr: u64| -> Vec<bool> {
+            bits_of(lead, 16)
+                .chain(bits_of(0x55, 8))
+                .chain(bits_of(0x904E, 16))
+                .chain(bits_of(phr, 16))
+                .chain(body.iter().copied())
+                .collect()
+        };
+        // One preamble byte after other bits, a sane PHR (CRC-16, 38 bytes).
+        assert!(run(&frame(0x33CC, 0x1026), 150e3, 37.5e3, 0.0).is_empty());
+        // A full preamble, but both reserved bits set in the PHR.
+        assert!(run(&frame(0x5555, 0x7026), 150e3, 37.5e3, 0.0).is_empty());
     }
 }

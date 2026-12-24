@@ -18,7 +18,7 @@ Wi-SUN FAN (Field Area Network) links a utility's meters and street lights to co
 
 ## What you will see in RustSDR
 
-Each frame shows the network (PAN ID, when the frame carries it), the frame type, the rate and who sends to whom. Long (64-bit) addresses are never shown: each device gets a number that lasts only this session. Wi-SUN encrypts its data with keys the network hands out to its members, which no owner is given, so payloads are shown as encrypted. Plain IEEE 802.15.4g frames (not Wi-SUN) and Zigbee frames sent over SUN-FSK are shown as such. Frames whose check fails are listed without content. Frames with forward error correction and mode switch frames are not decoded.
+Each frame shows the network (PAN ID, when the frame carries it), the frame type, the rate and who sends to whom. Long (64-bit) addresses are never shown: each device gets a number that lasts only this session. Wi-SUN encrypts its data with keys the network hands out to its members, which no owner is given, so payloads are shown as encrypted. Plain IEEE 802.15.4g frames (not Wi-SUN) and Zigbee frames sent over SUN-FSK are shown as such. Frames whose check fails are listed without content. A frame is only taken after at least two preamble bytes and a header with its reserved bits clear: before, plain noise passed for a frame every minute or two, always failing its check. Frames with forward error correction and mode switch frames are not decoded.
 
 ## Nothing decodes?
 
