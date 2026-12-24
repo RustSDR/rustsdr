@@ -93,7 +93,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Check QPSK31/63, PSK125R/250R/500R, UAT FIS-B radar and airspace shapes (the dump978 sample has no rain or circles), aviation SELCAL and the radio clocks (DCF77, MSF, TDF, WWVB) on real recordings.
 - [ ] UAT FIS-B (no usable source): segmented APDUs (long NOTAMs split over several uplinks), products 14–17, more than one graphic record per APDU, AGL polygons and line geometries, the parameter flag.
 - [ ] FreeDV (SDRangel), Angel61 voice, Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
-- [ ] Cubesats: BEESAT-1 and SMOG-P at 12500 Bd are checked on synthetic frames only (no recording in daniestevez/satellite-recordings). The Mobitex deframer reports false BEESAT-1 frames on two other satellites' recordings (`smog_p_long` as BEESAT-1 12500, `atl_1` as BEESAT-1 9600): tighten its check.
+- [ ] Cubesats: BEESAT-1 and SMOG-P at 12500 Bd are checked on synthetic frames only (no recording in daniestevez/satellite-recordings).
 - [ ] DVB-S2X, 16/32APSK, GSE and several streams for DATV, and HbbTV (SDRangel); SECAM in the ATV encoder.
 - [ ] ISM: field decoding for the identify-only families (needs captures; list in KNOWLEDGE.md § ISM devices); X2D and other 868 MHz devices; CC2500 links.
 - [ ] ISM not decoded or identified yet (no frame facts): DPM, Legrand CAD, Arlec RC10, Brel light switch, Mertik fireplace, Falmec hoods, BFT gate; blinds Faher DC305/DC307, Abalon BE301, Lanboo, Yooda.

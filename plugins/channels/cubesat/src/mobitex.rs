@@ -87,18 +87,24 @@ impl Scrambler {
 }
 
 /// One 30-byte block (the scrambler running on from the previous block) → 18 data bytes and
-/// whether its CRC checks.
+/// whether it checks: every codeword correctable and the CRC right.
 fn block(b: &[u8], scr: &mut Scrambler) -> (Vec<u8>, bool) {
     let bits: Vec<u8> = b.iter().flat_map(|&x| crate::bits(x)).map(|x| x as u8 ^ scr.next()).collect();
-    let data: Vec<u8> = (0..20).map(|c| (0..12).fold(0u16, |w, r| w << 1 | bits[r * 20 + c] as u16)).map(|cw| fec_decode(cw).unwrap_or((cw >> 4) as u8)).collect();
-    let ok = crc16_x25(&data[..18]) == u16::from_be_bytes([data[18], data[19]]);
+    let cws: Vec<u16> = (0..20).map(|c| (0..12).fold(0u16, |w, r| w << 1 | bits[r * 20 + c] as u16)).collect();
+    let fixed = cws.iter().all(|&cw| fec_decode(cw).is_some());
+    let data: Vec<u8> = cws.iter().map(|&cw| fec_decode(cw).unwrap_or((cw >> 4) as u8)).collect();
+    let ok = fixed && crc16_x25(&data[..18]) == u16::from_be_bytes([data[18], data[19]]);
     (data[..18].to_vec(), ok)
 }
 
-/// The number of blocks from the control bytes, or `None` if their code is broken.
+/// Control byte `i` (0 or 1) of a header, one wrong bit corrected; `None` when uncorrectable.
+fn control(h: &[u8], i: usize) -> Option<u8> {
+    fec_decode((h[i] as u16) << 4 | (h[2] >> (4 - 4 * i) & 15) as u16)
+}
+
+/// The number of blocks from the control bytes (as received if their code is broken).
 fn blocks(h: &[u8]) -> usize {
-    let c0 = fec_decode((h[0] as u16) << 4 | (h[2] >> 4) as u16).unwrap_or(h[0]);
-    (c0 & 0x1F) as usize + 1
+    (control(h, 0).unwrap_or(h[0]) & 0x1F) as usize + 1
 }
 
 /// The number of blocks of a frame with a callsign: 32 for BEESAT-9 (its callsign within two
@@ -110,9 +116,7 @@ fn blocks_called(h: &[u8]) -> usize {
 
 /// The master frame of a frame with a header of `header` bytes (11 with a callsign, 3 without).
 fn frame(b: &[u8], header: usize) -> Option<Vec<u8>> {
-    let c0 = fec_decode((b[0] as u16) << 4 | (b[2] >> 4) as u16).unwrap_or(b[0]);
-    let c1 = fec_decode((b[1] as u16) << 4 | (b[2] & 15) as u16).unwrap_or(b[1]);
-    let mut out = vec![c0, c1];
+    let mut out = vec![control(b, 0).unwrap_or(b[0]), control(b, 1).unwrap_or(b[1])];
     if header == HEADER {
         out.extend(fix_call(&b[3..HEADER])?);
     }
@@ -160,10 +164,14 @@ impl Mobitex {
             out = out.or(got.map(|f| ("Mobitex", f)));
         }
         let got = self.beesat1.push(bit, |b| {
-            // No callsign to check: the first block's CRC must hold, or a false sync word (three
+            // No callsign to check: both control codewords must be correctable (gr-satellites'
+            // `drop_invalid_control`), and the first block must check, or a false sync word (three
             // wrong bits in 16 allowed) would hold the candidate for up to 32 blocks.
             // shortcut: a frame whose first block is damaged is lost; gr-satellites keeps any frame
             // with one good block. Upgrade if real BEESAT-1 passes lose frames this way.
+            if b.len() == HEADER_B1 && (control(b, 0).is_none() || control(b, 1).is_none()) {
+                return Step::Stop(None);
+            }
             if b.len() == HEADER_B1 + BLOCK && !block(&b[HEADER_B1..], &mut Scrambler(0x1FF)).1 {
                 return Step::Stop(None);
             }
@@ -273,6 +281,25 @@ mod tests {
         assert_eq!(&f[f.len() - 6..], &[0xAA, 0, 0, 0, 0, 0xBB]);
         // Its first block broken: dropped.
         assert!(run_nx(&tx, |i| (32 + 40..32 + 40 + 240).contains(&i) && i % 5 == 0).is_empty());
+    }
+
+    /// Bits after a false NX sync word on other satellites' recordings, whose first block's CRC
+    /// held by chance: `atl_1` at 9600 Bd (an uncorrectable control byte, one block) and
+    /// `smog_p_long` at 12500 Bd (uncorrectable codewords in the first block; seven blocks, the
+    /// rest left out as zeros).
+    #[test]
+    fn beesat1_false_syncs_give_nothing() {
+        const ATL_1: [u8; 33] = [
+            0x00, 0x3f, 0xe0, 0x00, 0x7f, 0xc0, 0x00, 0xff, 0x41, 0xff, 0x01, 0xfe, 0x00, 0x07, 0xfc, 0x00, 0x07, 0xff, 0xff, 0xff,
+            0xf0, 0x1f, 0xc0, 0x00, 0x00, 0x00, 0x7f, 0xff, 0x80, 0x00, 0xff, 0xff, 0xff,
+        ];
+        const SMOG_P_LONG: [u8; 33] = [
+            0x07, 0xff, 0xff, 0xff, 0xf0, 0x1f, 0xff, 0xff, 0xff, 0xc0, 0x03, 0xf8, 0x00, 0x3f, 0xff, 0xe0, 0x00, 0x00, 0x00, 0x1f,
+            0xff, 0xff, 0xff, 0xff, 0xe0, 0x00, 0x01, 0xff, 0x80, 0x0f, 0xf8, 0x01, 0xff,
+        ];
+        let tx = |b: &[u8], n: usize| [&NX.to_be_bytes()[..], b, &vec![0; HEADER_B1 + BLOCK * n - b.len()]].concat();
+        assert_eq!(run_nx(&tx(&ATL_1, 1), |_| false), vec![]);
+        assert_eq!(run_nx(&tx(&SMOG_P_LONG, 7), |_| false), vec![]);
     }
 
     #[test]
