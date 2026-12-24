@@ -105,7 +105,7 @@ Which source was read, by whom and for what is logged row by row in [§ Provenan
 
 ## rtl-sdr.com tutorial survey (feature gap)
 Every rtl-sdr.com tutorial the user listed was read. Status: ✅ built (Round 10 items included) · 🧊 backlog
-(needs hardware we don't have) · ⛔ out of scope (transmit). "Views" = how each tutorial shows the data.
+(needs hardware we don't have) · ⛔ out of scope (transmit outside TRANSMISSION.md's HackRF path). "Views" = how each tutorial shows the data.
 
 **Aviation / marine**
 - ADS-B radar — 1090 MHz Mode S; RTL-SDR (+1090 filter/LNA optional); views: aircraft map, altitude/speed. https://www.rtl-sdr.com/adsb-aircraft-radar-with-rtl-sdr/ — ✅ adsb + map
@@ -150,7 +150,7 @@ Every rtl-sdr.com tutorial the user listed was read. Status: ✅ built (Round 10
 **Security**
 - TempestSDR — unintended monitor RF; any SDR + ExtIO; views: reconstructed screen image, autocorrelation for res/FPS. https://www.rtl-sdr.com/tempestsdr-a-sdr-tool-for-eavesdropping-on-computer-screens-via-unintentionally-radiated-rf/ — built as Survey › This computer › Screen (own equipment only)
 
-**Transmit (out of scope — research only; the one built path is JS8/FT8 through a licensed rig, see TRANSMISSION.md)**
+**Transmit (a Raspberry Pi GPIO transmitter stays out of scope: unfiltered square waves; learning transmits use the HackRF, see TRANSMISSION.md)**
 - Pi TX (PiTX/F5OEO) — FM/AM/SSB/SSTV/FSQ, 130 kHz–750 MHz, square-wave on GPIO18, needs filtering. https://www.rtl-sdr.com/transmitting-fm-am-ssb-sstv-and-fsq-with-just-a-raspberry-pi/ — ⛔
 - rpitx (F5OEO) — 5 kHz–1500 MHz: carrier/chirp/spectrum-paint/FM+RDS/SSB/SSTV Martin1/POCSAG/FreeDV/beacon; GPIO4; terminal menu, no GUI; "educational", untested for compliance. https://github.com/F5OEO/rpitx — ⛔
 
@@ -205,8 +205,15 @@ TODO.md; finished task lists are in git history.
 - Web: Chromium with WebUSB, the radio on the browser's own machine, about 2–3 MS/s. WebUSB is Chromium only;
   a HackRF at full rate will not keep up in the browser; on Windows the radio needs WinUSB first (Zadig, see README).
 - JS8 transmit was first planned two ways: an HF rig (sound card + CAT) and direct from the HackRF. What is built:
-  JS8 and FT8/FT4 through the user's own transceiver only, on a click of Send. HackRF transmit is research only
-  (PURPOSE.md, TRANSMISSION.md).
+  JS8 and FT8/FT4 through the user's own transceiver only, on a click of Send. HackRF transmit was research only
+  at first; it is now decided for learning (next point).
+- HackRF transmit for learning (TRANSMISSION.md): three modes, each enabled per session and never saved:
+  conducted (dummy load, cable with at least 40 dB attenuation, or a shielded box; the band gate is lifted, the
+  amplifier stays off), the licence-free SRD segments (power cap for the stated antenna, duty cycle counted) and
+  the amateur bands (licence and callsign, a filter reminder). Aviation, marine, 406 MHz, GNSS and mobile bands
+  are refused in every mode, as software cannot tell a cable from an antenna; their decoders keep using generated
+  IQ files. The *Never* list (jamming, rolling codes, other people's devices, safety and navigation signals) stays
+  closed.
 - The second transmit path is the packet BBS gateway (`crates/ax25`, `adapters/packet`, `sdr_rig::packet`): it
   answers callers by itself, so it runs only while armed (never saved), on the operator's own rig, with an amateur
   licence, 10 s per keying, a duty-cycle cap, a lockout after rig failures and carrier detect. The BBS is any
@@ -446,8 +453,8 @@ in the comparison tables. Every feature RustSDR still lacks is in TODO.md, tagge
   868 = 8.6 cm, 2.4 GHz = 3.1 cm. Typical range 20–200 m. Energy monitors send long bursts every 10 s.
 - Order of work: the shared front end, then generic remote chips and Kaku-style switches, then common weather
   stations, blinds, 868 MHz after the FSK path, 2.4 GHz last (HackRF only).
-- RustSDR stays receive-only on these bands: no pulse replay, learning, rolling-code counter
-  store or echo. Missing decoders are in TODO.md.
+- On these bands RustSDR never stores, replays or echoes rolling codes and never sends as someone else's device.
+  Fixed-code frames go only to the user's own devices, within the SRD limits (TRANSMISSION.md). Missing decoders are in TODO.md.
 
 ## Libraries used in RustSDR
 - egui: https://github.com/emilk/egui

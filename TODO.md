@@ -120,12 +120,12 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] SDRangel long tail: PER tester, IoT and VISA instrument control, LimeRFE, jog dial (ShuttleXpress), a large frequency display with TTS, pager message routing, a connections view; Discord presence (SDR++, low value).
 
 ### Signal workbench (what URH, inspectrum and SigDigger have; receive side only)
-- Not planned: URH's generator, fuzzer, simulator and send, and signal editing meant for transmitting (receive-only).
+- URH's generator and send become the HackRF signal generator and frame builder (§ 4). Its fuzzer and simulator only in conducted mode against your own device.
 
 ### Flowgraph (design and order in docs/specs/flowgraph.md)
 - [ ] Long tail: impairment blocks, generic OFDM, wavelets, socket/ZeroMQ outputs, a per-instance sample-rate hook in `sdr-plugin-api`.
 - [ ] The opened graphs ("Open as flowgraph") tested on golden recordings, not only on synthetic signals.
-- [ ] ⏸ Transmit blocks (modulators, encoders, radio sinks), only once transmit is opened, behind `sdr_core::tx::check`.
+- [ ] Transmit blocks (modulators, encoders, radio sinks) behind `sdr_core::tx::check`, after the HackRF transmit core (§ 4).
 
 ## 4. Devices and remote
 
@@ -138,7 +138,16 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] rigctl: an allowlist if the server ever serves other hosts.
 - [ ] A reverse API and a scripting API (SDRangel). The REST API is documented at `/api/docs` as a plain page, not SwaggerUI, so the server loads nothing from elsewhere.
 - [ ] Pi node: A/B updates (a second root partition and signed update bundles: not small); the app and the browser build connecting to a node over its WebSocket port (`--ws`); the Pi's own Bluetooth in the presence counter.
-- [ ] Transmit on the HackRF, research only (TRANSMISSION.md; every path needs the transmit rules in KNOWLEDGE.md: explicit enable, per-segment power limit, SRD duty-cycle limit, timeout, ON AIR state): modulators (AM, NFM, WFM, SSB, file and test source first; SDRangel's long list after), PTT interlock, other TX outputs (SDRangel), JS8 and ATV transmit, transmitting as your own devices (never rolling-code replay).
+- [ ] HackRF transmit for learning (TRANSMISSION.md § HackRF transmit for learning; rules in KNOWLEDGE.md), in this order:
+  - [ ] The core: bulk OUT in `adapters/usb`, HackRF transmit mode (TX gain, amplifier, sample rate, frequency) in `sdr-dev-hackrf`, a transmit side in the device plugin API, and the engine's gate (`sdr_core::tx::check` plus the protected bands, the three modes, power cap, SRD duty-cycle counter, timeout, ON AIR state, log, Stop) so no channel, API or assistant can get around it.
+  - [ ] A signal generator (carrier, tones, two-tone, sweep, chirp, noise) and IQ-file playback of your own recordings; `rustsdr transmit-sdr` with `--dry-run` writing the IQ file; a Transmit tab with Enable transmit, the mode, ON AIR and Stop.
+  - [ ] Checked on air: a weak carrier in the 433 MHz SRD segment received by an RTL-SDR, then each modulator into a cable with attenuators and RustSDR's own decoder on the other end.
+  - [ ] Voice modulators: AM, NFM, WFM (stereo, RDS) and SSB from the microphone or a file.
+  - [ ] Amateur digital modes from the existing encoders: CW and WSPR beacons, RTTY, PSK31, FT8/FT4 and JS8 direct from the HackRF, SSTV, APRS/AX.25, POCSAG on amateur paging, M17.
+  - [ ] ATV and DATV (DVB-S/S2; the QO-100 uplink needs an amplifier and a filter), spectrum painting.
+  - [ ] Your own devices in the SRD segments: fixed-code OOK/FSK frames (PT2262, EV1527, Intertechno), a frame builder for the ISM decoders' own layouts, LoRa and Meshtastic/MeshCore to your own nodes, a BLE beacon of your own, ANT+ to your own watch, nRF24 to your own devices.
+  - [ ] Conducted test signals for the receivers: DAB, DVB-T and the other broadcast generators the tests already have (`synth` modules), into a cable only.
+  - [ ] Flowgraph transmit blocks (modulators, encoders, the HackRF sink) behind the same gate.
 
 ## 5. JS8Call
 

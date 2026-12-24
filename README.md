@@ -2,8 +2,9 @@
 
 A software-defined radio (SDR) app written in Rust: listen, look at the spectrum, and decode what is on air.
 It runs on macOS, Windows, Linux and in the browser, with RTL-SDR, HackRF, Airspy (R2, Mini, HF+) and Mini SDR (MSi2500) radios,
-and more radios through SoapySDR. It is open source (AGPL-3.0) and receive-only, apart from JS8/FT8 and an armed
-packet BBS gateway through your own licensed transceiver.
+and more radios through SoapySDR. It is open source (AGPL-3.0) and receive-first: it transmits only to learn, from a HackRF into a
+cable or within the licence-free and amateur bands (being built), and JS8/FT8 and an armed packet BBS
+gateway through your own licensed transceiver ([TRANSMISSION.md](TRANSMISSION.md)).
 
 **[▶ Try it in your browser](https://rustsdr.github.io/rustsdr/)** · **[Download](https://github.com/RustSDR/rustsdr/releases)** · **[Guide](docs/guide.md)** · [Open work](TODO.md) · [Design notes](KNOWLEDGE.md)
 

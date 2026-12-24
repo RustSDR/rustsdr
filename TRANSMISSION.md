@@ -1,11 +1,73 @@
-# Transmission — two small paths built, the rest ideas only
+# Transmission — learning on the HackRF, and two paths through your own rig
 
-**RustSDR is receive-first.** Two transmit paths exist, both through a licensed operator's own
-transceiver: JS8 and FT8/FT4 text, and the armed packet BBS gateway. Everything else in this file
-stays research only (RPiTX, HackRF transmit and the rest), and none of it will be built without an
-explicit, separate decision to change that stance. See [PURPOSE.md](PURPOSE.md): the project exists to learn about radio by
-*listening*. Transmitting is legally restricted almost everywhere, needs a licence for most bands,
-and can interfere with safety services.
+**RustSDR is receive-first, and transmitting is for learning.** Three paths send:
+- **the HackRF, for learning:** test signals and the modes RustSDR decodes, sent only where the user
+  may send them (below);
+- JS8 and FT8/FT4 text through a licensed operator's own transceiver;
+- the armed packet BBS gateway, through the same rig.
+
+Transmitting is restricted almost everywhere: most bands need a licence, the licence-free bands have
+power and duty-cycle limits, and a careless signal can disturb safety services. Every path goes
+through the same gate, and the list under *Never* stays closed. See [PURPOSE.md](PURPOSE.md).
+
+## HackRF transmit for learning (decided; being built)
+
+The HackRF One sends 1 MHz–6 GHz, half-duplex, up to 20 MS/s, at roughly −40 to +15 dBm depending on
+frequency and gain. Its output is not filtered: harmonics and images go out with the signal.
+
+### Where it may send
+1. **Conducted: a dummy load, or a coax cable with at least 40 dB of attenuation into your own
+   receiver, or a shielded box.** Nothing is radiated, so the band gate is lifted for learning and for
+   testing RustSDR's own receivers. The user confirms this mode per session; the HackRF's amplifier
+   stays off and its gain low. The protected bands below stay refused even here, because software
+   cannot tell a cable from an antenna.
+2. **Over the air in the licence-free SRD segments** of `config/transmit-bands.json` (433.05–434.79 MHz
+   at 10 mW, 868.0–868.6 MHz at 25 mW and 1 % duty cycle, 869.4–869.65 MHz at 500 mW and 10 %,
+   2.4 GHz at 10 mW): test signals, frames for your own devices and two of your own radios talking.
+   The gain is capped so the radiated power stays under the segment's limit for the antenna the user
+   states, and the duty cycle is counted.
+3. **Over the air on the amateur bands,** with the amateur licence switched on and a callsign, inside
+   the IARU Region 1 band plan, identifying with the callsign as the licence requires. A low-pass or
+   band-pass filter is required for the band (the app reminds before every session).
+
+**Protected, refused in every mode:** aviation (108–137 MHz, 960–1215 MHz, so also ADS-B, UAT and
+VOR), marine (156–162.05 MHz, so also AIS and DSC), the 406 MHz distress band, GNSS (1164–1300 and
+1559–1610 MHz) and mobile-network bands. Their decoders are tested with generated IQ files instead.
+
+### What the HackRF can send
+| Signal | Conducted | SRD | Amateur |
+|---|---|---|---|
+| Carrier, tones, two-tone, sweep, chirp, noise (signal generator) | yes | yes | yes |
+| IQ playback of your own recordings (never rolling codes, never other people's devices) | yes | own fixed-code devices only | own signals only |
+| AM, NFM, WFM (stereo, RDS) and SSB voice from the microphone or a file | yes | narrow modes, within duty cycle | yes, where the band plan allows the mode |
+| CW and WSPR beacons, RTTY, PSK31, FT8/FT4, JS8 | yes | no | yes |
+| SSTV, APRS/AX.25 packet, POCSAG on amateur paging, M17 | yes | no | yes |
+| ATV, DATV (DVB-S/S2, e.g. the QO-100 uplink with an amplifier and filter), spectrum painting | yes | no | yes |
+| Fixed-code OOK/FSK frames (PT2262, EV1527, Intertechno and other fixed codes), own sensor frames to test decoders | yes | own devices only | no |
+| LoRa and Meshtastic/MeshCore to your own nodes, a BLE beacon of your own, ANT+ to your own watch, nRF24 to your own devices | yes | yes, within the segment's limits | no |
+| DAB, DVB-T and other broadcast test signals to test the receivers | yes | no | no |
+
+### Rules every HackRF transmission follows
+- **Enable transmit** per session, with the mode (conducted, SRD or amateur); never saved, off at every start.
+- `sdr_core::tx::check` on the whole signal (centre ± half its width), plus the protected list, in the
+  engine, so no plugin, API or assistant can get around it.
+- A power cap per segment (HackRF gain and amplifier), a duty-cycle counter for SRD segments, and a
+  timeout (60 s per transmission unless the mode needs longer and the user raises it).
+- A visible red ON AIR bar with Stop, a log of every transmission (time, frequency, width, power
+  setting, length), and a dry run that writes the IQ file instead of sending.
+- Nothing is sent without a click (assistants may only stage, as for JS8). Beacons repeat only while
+  armed, as the packet BBS does.
+
+## Never (closed, whatever another tool does)
+- **Jamming and flooding:** jammers of any kind; BLE advertisement spam, Wi-Fi beacon spam (fake SSIDs)
+  and shop-alarm spam.
+- **Rolling codes and keys:** KeeLoq, Security+ and car key-fob transmit, code brute force, replaying a
+  captured rolling or counter code, and any cloning of someone else's remote.
+- **Other people's devices and public infrastructure:** shopping-cart wheel locks, restaurant pagers,
+  jukeboxes, public-lighting and siren control (LCR, BHT/Xylos), other people's Bluetooth devices, TPMS
+  spoofing.
+- **Safety, navigation and alert signals and networks:** ADS-B, VOR, AIS, 406 MHz EPIRB/PLB, EAS/SAME,
+  GNSS and cellular signals over the air (generated IQ files for testing the receivers stay fine).
 
 ## What is built (JS8 and FT8/FT4 only)
 - **Your own rig:** Hamlib rigctld (CAT sets the dial and data mode and keys PTT; RustSDR can start
@@ -62,22 +124,6 @@ and can interfere with safety services.
 - **Dry run:** writes the outgoing audio to a WAV file instead of keying; every check still applies
   (`rustsdr packet-bbs --dry-run`, or the tab's *Dry run*).
 
-## Why it is off by default
-- **Legal:** transmitting without a licence on most frequencies is illegal; even licensed operators
-  are bound to specific bands, power limits and modes.
-- **Safety:** unfiltered transmitters (e.g. a Raspberry Pi GPIO pin) emit strong harmonics across the
-  spectrum and can jam aviation, emergency and other services.
-- **Project stance:** receive-only keeps RustSDR squarely a learning and monitoring tool and avoids
-  jamming, spoofing and impersonation entirely.
-
-## If any other transmit were ever added, it would require (all of these, not some)
-- A hard **band/licence gate**: the user states their licence class and region; TX is refused outside
-  the bands that licence permits, and never on aviation/marine/emergency/GNSS or other protected bands.
-- A visible, armed **interlock** (a deliberate "I am licensed and legally permitted" confirmation per
-  session), a power ceiling, and a mandatory **low-pass/band-pass filter reminder**.
-- A dry-run/attenuated mode and a clear on-air indicator.
-- No replay/jamming/spoofing/impersonation features — the receive-only prohibitions stay.
-
 ## What the hardware can do (reference)
 **Raspberry Pi — rpitx (F5OEO) / PiTX.** A GPIO pin (GPIO4 on rpitx, GPIO18 on PiTX) used as a
 square-wave transmitter, ~5 kHz–1500 MHz, no extra hardware but **requires external filtering**.
@@ -86,20 +132,19 @@ Documented modes: carrier, chirp, spectrum paint (image on a waterfall), FM with
 and "not tested for compliance with regulations." A GUI is just a terminal menu.
 
 **HackRF One (TX-capable SDR already supported here for *receive*).** 1 MHz–6 GHz, half-duplex,
-up to 20 MS/s. Earlier RustSDR notes raised these TX ideas (all would need the gate above): an M17 or
-FreeDV voice beacon, JS8/FT8 HF transmit (through an upconverter/amp), ATV (analog TV) transmit, and
-SSTV. None are built: RustSDR uses the HackRF for receive only.
+up to 20 MS/s. Transmit for learning is decided and being built: see *HackRF transmit for learning*
+above.
 
-## References for transmitting later
+## References for transmitting
 
-Transmitting may be added to RustSDR later. Until it is decided, nothing here is built; this lists the open-source
-projects to start from, what each transmits, what it needs and what the law says. The list comes from the
+The open-source projects to learn from for the HackRF path above: what each transmits, what it needs and what the
+law says. The list comes from the
 "supported open-source projects and software" of an AD9361 transmit-capable board (openwifi, srsRAN, Open5G-PHY,
 gps-sdr-sim; GNU Radio, SDR#, SDRangel, Matlab Simulink, Gqrx, STASAGEN, DragonOS, SigDigger). STASAGEN, described
 only as "a signal generator framework for testing", could not be found. What these projects offer for *receive* is in
 [docs/open-source-survey.md](docs/open-source-survey.md).
 
-Everything here stays research only, under the TRANSMISSION.md stance and its gate. **Transmitting GNSS or cellular
+Everything here follows the gate above and its protected list. **Transmitting GNSS or cellular
 signals over the air without authorisation is illegal in essentially every country**, and so is running a Wi-Fi or
 cellular base station outside licence-exempt rules. A licence to experiment does not cover jamming or spoofing.
 
@@ -118,21 +163,21 @@ cellular base station outside licence-exempt rules. A licence to experiment does
 | **Matlab Simulink** | Waveform generation for any standard (toolboxes), sent to radios through vendor support packages. | Pluto, USRP, AD9361 boards. | Proprietary | Same band rules as GNU Radio. | Interop through SigMF files only. |
 | **STASAGEN** | Unknown; described as a "signal generator framework for testing". | — | unknown | Treat it like any signal generator: cable or shielded box only, unless operating under a licence on the band. | Unknown. |
 
-- **Never, even later:** transmitting cellular (srsRAN/OCUDU, OpenBTS/YateBTS, SDRangel Cellular) or GNSS
+- **Never:** transmitting cellular (srsRAN/OCUDU, OpenBTS/YateBTS, SDRangel Cellular) or GNSS
   (gps-sdr-sim) signals over the air. gps-sdr-sim is used only to write IQ *files* that test the GNSS receiver offline.
-- **Likely first, if amateur transmit is widened:** SDRangel's FreeDV, M17 and PSK31 modulators (GPL-3.0), under the
+- **Modulator references for the amateur modes:** SDRangel's FreeDV, M17 and PSK31 modulators (GPL-3.0), under the
   gate above.
 - **Not relevant:** openwifi is an FPGA access point, not something RustSDR would run.
 
-## Transmit features in other tools (research list for later)
+## Transmit features in other tools (what to build, and what never)
 
 What the receive tools studied for RustSDR can also send, sorted by whether RustSDR could ever offer it under the gate
-above. Nothing here is built. Sources: URH (GPL-3.0: generator, simulator, fuzzer, send), the PortaPack Mayhem
+above. Sources: URH (GPL-3.0: generator, simulator, fuzzer, send), the PortaPack Mayhem
 firmware for the HackRF (GPL-3.0: 37 transmit apps), GNU Radio and SDRangel (table above), 433/868 MHz
 home-automation gateway firmware (sending to sockets, switches and blinds), and a write-up on cloning counter-based
 car-alarm remotes. inspectrum, SigDigger, the nRF24/BLE sniffer and the Bluetooth decoder libraries transmit nothing.
 
-**Could be built later, under the gate (licensed amateur bands, or licence-free SRD with your own equipment):**
+**To build, under the gate (conducted, licensed amateur bands, or licence-free SRD with your own equipment):**
 - **Test signals:** a signal generator (carrier, tones, sweeps, noise) and URH-style frame generation (build a frame
   from a protocol model, then ASK/FSK/GFSK/PSK modulation with its parameters), into a dummy load or a cable first.
 - **Amateur modes:** voice from the microphone or sound files (AM, NFM, WFM, SSB), a CW/Morse beacon, RTTY, SSTV,
@@ -149,7 +194,7 @@ car-alarm remotes. inspectrum, SigDigger, the nRF24/BLE sniffer and the Bluetoot
 - **URH's simulator and fuzzer, against your own device only, in a cable or shielded box:** answer a device's frames
   by a state machine, or vary fields to test how it copes.
 
-**Never, even later (the receive-only prohibitions stay):**
+**Never (as in *Never* above):**
 - **Jamming and flooding:** jammers and frequency-hopping jammers; BLE advertisement spam, Wi-Fi beacon spam (fake
   SSIDs) and shop-alarm spam.
 - **Rolling codes and keys:** KeeLoq, Security+ and car key-fob transmit, OOK code brute force, replaying a captured
@@ -164,7 +209,3 @@ car-alarm remotes. inspectrum, SigDigger, the nRF24/BLE sniffer and the Bluetoot
   file source already do this) to exercise decoders without any RF.
 - **Standards study:** the `docs/specs/` write-ups describe how each mode is *built*, which is the
   learning goal, without putting a signal on the air.
-
-_If you want transmit for a specific, lawful purpose (e.g. licensed amateur experiments on your own
-band), that is a separate conversation and a separate, explicitly-approved change — not something this
-project turns on by default._

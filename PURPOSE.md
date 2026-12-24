@@ -13,10 +13,20 @@ and a bench instrument for software-defined radio — nothing more.
 - Receiving and decoding transmissions on your own equipment, or public broadcasts
   that anyone may listen to where you live.
 - Teaching, experimenting, and building intuition for digital signal processing.
+- Learning how transmitters work by sending with a HackRF: test signals and the modes RustSDR
+  decodes, into a dummy load or a cable, or over the air only where you may send (licence-free
+  short-range bands within their limits, or the amateur bands under your own licence).
 
-**Receive first.** RustSDR is built to listen and to measure. It does not jam, spoof,
-inject, or impersonate transmitters. The exceptions are sending JS8 and FT8/FT4 text, and
-the armed packet BBS gateway, through a licensed operator's own transceiver:
+**Receive first; transmit to learn.** RustSDR is built to listen and to measure, and it transmits
+only to learn: it never jams, spoofs, injects, or impersonates transmitters. Three paths send:
+
+- **the HackRF, for learning:** test signals and the modes RustSDR decodes, in a cable or dummy
+  load, in the licence-free short-range segments within their power and duty-cycle limits, or on the
+  amateur bands with the user's licence and callsign. Aviation, marine, distress, GNSS and mobile
+  bands are refused in every mode. Transmit is enabled per session, never saved, and every
+  transmission needs a click and shows ON AIR with a Stop;
+
+The other two go through a licensed operator's own transceiver:
 
 - JS8 and FT8/FT4 only when the user clicks Send (Enter does not send; an assistant can only
   stage the message, and only if the user allowed it);
@@ -55,8 +65,9 @@ Three things are never built, whatever another open-source decoder does:
   channel, is not covered: anyone in that network is meant to read it.
 - **No rolling codes.** Codes from car keys, garage doors and remotes are never stored, replayed,
   predicted or recovered. A remote's fixed ID and which button was pressed may be shown.
-- **No transmitting** beyond the one path in [TRANSMISSION.md](TRANSMISSION.md), until that is
-  decided separately.
+- **No transmitting outside [TRANSMISSION.md](TRANSMISSION.md)'s paths and gate,** and never its
+  *Never* list: jamming, replaying or cloning other people's remotes and rolling codes, other people's
+  devices, and safety, navigation, GNSS or mobile-network signals over the air.
 
 Identities and positions are hidden or coarsened on purpose: people, radios and nodes show
 as per-session labels (*SSI #N*, *Node #N*, *BT #N*) or salted hashes, and positions
@@ -71,7 +82,8 @@ forbidden or need a licence where they are; it asks until they accept or quit.
 ## Your responsibility
 
 Radio law differs by country and by band. **What you are allowed to receive, record,
-decode, and act on is up to you to know and obey.** Receiving a signal is not the same
+decode, transmit, and act on is up to you to know and obey.** RustSDR's band plan follows the
+European defaults; your national rules and your licence decide. Receiving a signal is not the same
 as being permitted to use its contents. When in doubt, don't — ask your national
 regulator or a licensed operator first.
 
