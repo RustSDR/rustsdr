@@ -7,6 +7,9 @@ use sdr_plugin_api::Registry;
 
 /// Longest backlog we try to catch up on; beyond this, samples are skipped.
 const MAX_BACKLOG_S: f64 = 0.2;
+/// The same for the radio's samples: a decoder busy for longer than 0.2 s (the DVB-T search takes
+/// 0.35 s) must be caught up on from the radio's queue, or every such spell loses samples.
+const IQ_BACKLOG_S: f64 = 1.0;
 
 /// The rate of the mix and of every sink: what the channels produce.
 pub const AUDIO_RATE: f64 = 48_000.0;
@@ -98,7 +101,7 @@ impl Engine {
     pub fn step(&mut self, elapsed_s: f64) -> Vec<Event> {
         if let (true, Some(rate)) = (self.session.is_running(), self.session.sample_rate()) {
             let block = (rate / 100.0).max(1.0) as usize;
-            self.owed = (self.owed + elapsed_s * rate).min(rate * MAX_BACKLOG_S);
+            self.owed = (self.owed + elapsed_s * rate).min(rate * IQ_BACKLOG_S);
             while self.owed >= block as f64 {
                 self.owed -= block as f64;
                 let out = self.session.pump(block);

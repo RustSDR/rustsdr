@@ -122,6 +122,9 @@ pub struct Demod {
     pub snr_db: f32,
     /// Frames in a row that showed no phase reference symbol.
     misses: u32,
+    /// The frame start was just moved by a large timing error; a second such move in a row
+    /// counts as a miss, so two equal echoes can't bounce the window between them for ever.
+    realigned: bool,
     pub locked: bool,
     scratch: Vec<Complex32>,
     /// The DQPSK symbols of one carrier in 8, as demodulated (before deinterleaving and
@@ -146,6 +149,7 @@ impl Default for Demod {
             freq_hz: 0.0,
             snr_db: 0.0,
             misses: 0,
+            realigned: false,
             locked: false,
             scratch: vec![Complex32::default(); T_U],
             symbols: None,
@@ -259,7 +263,10 @@ impl Demod {
             .enumerate()
             .fold((0, 0f32), |a, (i, &p)| if p > a.1 { (i, p) } else { a });
         let mean = pw.iter().sum::<f32>() / T_U as f32;
-        if top < 30.0 * mean {
+        let err =
+            (peak as i32 + T_U as i32 / 2).rem_euclid(T_U as i32) - T_U as i32 / 2 - BACKOFF as i32;
+        if top < 30.0 * mean || (err.abs() > 40 && self.realigned) {
+            self.realigned = false;
             self.misses += 1;
             if self.misses >= 4 {
                 self.lose();
@@ -269,8 +276,7 @@ impl Demod {
             return None;
         }
         self.misses = 0;
-        let err =
-            (peak as i32 + T_U as i32 / 2).rem_euclid(T_U as i32) - T_U as i32 / 2 - BACKOFF as i32;
+        self.realigned = false;
         if err.abs() > 4 {
             // Re-align and demodulate this frame again on the corrected timing.
             let fs2 = fs as i64 + err as i64;
@@ -280,6 +286,7 @@ impl Demod {
             }
             self.frame_start = Some(fs2 as usize);
             if err.abs() > 40 {
+                self.realigned = true;
                 return None;
             }
             return self.frame_aligned(fs2 as usize);
@@ -365,6 +372,8 @@ impl Demod {
     }
 
     fn lose(&mut self) {
+        // A correction learnt on noise would otherwise stay (it reached 131 kHz on air).
+        self.freq_hz = 0.0;
         self.frame_start = None;
         self.locked = false;
         self.misses = 0;

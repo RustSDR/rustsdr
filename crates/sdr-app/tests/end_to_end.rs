@@ -255,19 +255,21 @@ fn live_rtlsdr_receives_fm_broadcast() {
     assert!(rms > 0.01, "silent audio");
 }
 
-/// Live: two devices at once, each in its own session thread (what the app's tabs do).
+/// Live: two devices at once, each in its own session thread (what the app's tabs do). The second
+/// is a Mini SDR unless `RUSTSDR_DRIVER2` names another (e.g. hackrf).
 /// `cargo test --release -p sdr-app --test end_to_end -- --ignored two_devices --nocapture`
 #[test]
 #[ignore]
 fn live_two_devices_at_once() {
-    let run = |driver: &'static str| {
+    let run = |driver: String| {
         std::thread::spawn(move || {
             let mut reg = Registry::default();
             sdr_dev_rtlsdr::register(&mut reg);
             sdr_dev_msi2500::register(&mut reg);
+            sdr_dev_hackrf::register(&mut reg);
             let mut s = Session::new(reg);
             s.handle(Command::OpenDevice {
-                driver: driver.into(),
+                driver: driver.clone(),
                 id: String::new(),
             });
             s.handle(Command::SetFrequency { hz: 98.3e6 });
@@ -290,7 +292,7 @@ fn live_two_devices_at_once() {
             assert!(got > rate * 0.95 && spectra > 30, "{driver} fell behind");
         })
     };
-    let (a, b) = (run("rtlsdr"), run("msi2500"));
+    let (a, b) = (run("rtlsdr".into()), run(std::env::var("RUSTSDR_DRIVER2").unwrap_or("msi2500".into())));
     a.join().unwrap();
     b.join().unwrap();
 }

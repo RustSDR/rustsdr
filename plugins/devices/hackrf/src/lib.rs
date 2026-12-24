@@ -36,8 +36,10 @@ impl Default for Settings {
     }
 }
 
-/// 262 144-byte transfers as in libhackrf; 8 of them ≈ 100 ms at 10 MS/s.
-const TRANSFERS: usize = 8;
+/// 262 144-byte transfers as in libhackrf. On the desktop 64 stay queued (16 MB ≈ 0.8 s at
+/// 10 MS/s), so a decoder that is busy for a few hundred ms loses no samples (8, ≈ 100 ms, lost
+/// 44 % to the DVB-T search); the browser keeps 8.
+const TRANSFERS: usize = if cfg!(target_arch = "wasm32") { 8 } else { 64 };
 const TRANSFER_LEN: usize = 262_144;
 
 fn label(product: Option<&str>, serial: Option<&str>) -> String {

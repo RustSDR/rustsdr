@@ -87,6 +87,9 @@ struct Pace {
     last: Option<web_time::Instant>,
     samples: u64,
     warned: bool,
+    /// The last window was short too. A decoder busy for a moment leaves a backlog that the
+    /// next window catches up on (more than 100 %); only losses stay short window after window.
+    short: bool,
 }
 
 impl Pace {
@@ -114,7 +117,8 @@ impl Pace {
         if share >= 0.98 {
             self.warned = false;
         }
-        if share >= 0.95 || self.warned {
+        let was_short = std::mem::replace(&mut self.short, share < 0.95);
+        if share >= 0.95 || !was_short || self.warned {
             return None;
         }
         self.warned = true;
@@ -583,6 +587,9 @@ mod pace_tests {
         let said: Vec<String> = short.iter().filter_map(|&s| p.judge(s, 3.2e6)).collect();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].contains("90 %") && said[0].contains("3.20 MS/s"), "{}", said[0]);
+        // A backlog caught up on in the next window is no loss.
+        let mut q = Pace::default();
+        assert!([1.0, 0.88, 1.12, 0.9, 1.1].iter().all(|&s| q.judge(s, 10e6).is_none()));
         // A pause (radio lent out) starts over instead of counting the gap as lost.
         t += Duration::from_secs(5);
         assert!(feed(&mut p, &mut t, 3.2e6, 1.0, 1.0).is_empty());

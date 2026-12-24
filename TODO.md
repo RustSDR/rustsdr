@@ -19,7 +19,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Mini SDR (MSi2500): `sdr-dev-msi2500` `live_dongle_streams`.
 - [ ] Airspy R2 or Mini: `sdr-dev-airspy` `live_airspy_streams` (packed 12-bit samples, the real-to-IQ conversion, the spectrum the right way round).
 - [ ] Airspy HF+ (Dual port or Discovery): `sdr-dev-airspyhf` `live_airspyhf_streams` (the fine shift puts a known station on its frequency).
-- [ ] RTL-SDR and Mini SDR together: `sdr-app --test end_to_end` `live_two_devices_at_once`.
+- [ ] RTL-SDR and Mini SDR together: `sdr-app --test end_to_end` `live_two_devices_at_once` (an RTL-SDR with a HackRF passes: `RUSTSDR_DRIVER2=hackrf`).
 - [ ] Any SoapySDR radio (libSoapySDR and its module installed): `sdr-dev-soapy` `live_radio_streams`.
 - [ ] A packets recording: `PACKETS_CU8=<file> cargo test -p sdr-ch-packets -- --ignored recording`.
 - [ ] No radio, but a key: `sdr-ai` `live_claude` (`ANTHROPIC_API_KEY`).
@@ -29,6 +29,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ### Untested on real hardware
 - [ ] 📉 Antenna analyser › Use the radio with a real noise source and return-loss bridge, on an RTL-SDR and the Mini SDR: the OPEN-to-LOAD margin, whether the trimmed step edges (25 %) clear the tuner's filter, an antenna's SWR against a NanoVNA's; the vector mode on a KrakenSDR.
 - [ ] RTL-SDR bias tee switched off at open and on close.
+- [ ] DAB on a weak single-frequency block (sync but no FIC): a receiver once spun for ever there, re-aligning between two timing peaks; the fix (one large re-alignment per frame, the offset reset when lock is lost) is checked on generated echoes only, as a 60 s recording of the same block did not trigger it.
 - [ ] ATS-Mini on the real radio (firmware 2.11 and 2.34+): the status log switched on and back off, the view following the knob, tuning by encoder steps (E/e or R/r by layout) and by `F`, the mode keys, the band and the receiver's mode on every tune (the broadcast bands from 11M to 90M on newer firmware too), the receiver following a mode turned on the radio, the sound card's IQ the right way round in USB and LSB, no reset on open or close; a band scan, the FM station list and the Band monitor (how long each tune takes, what its meter reads); and a browser version (no sound-card IQ there yet).
 - [ ] RTL-SDR `direct_sampling` 0 refused when the tuner is unknown.
 - [ ] Z-Wave's second channel follows the receiver.
@@ -37,7 +38,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Unexplained pairs in a room sweep, 2.16 MHz apart: 41.906/44.066 MHz and 51.569/53.725 MHz.
 - [ ] RTL-SDR spec open questions on the dongle: PLL lock, register 0x05 bit 7.
 - [ ] RTL-SDR Blog V4.
-- [ ] The 📶 Monitor on the TETRA uplink (swept on an RTL-SDR, live on a Mini SDR). An RTL-SDR reads a real cell's system information (country, network, location area, carrier).
+- [ ] The 📶 Monitor on the TETRA uplink (swept on an RTL-SDR, live on a Mini SDR).
 - [ ] One-radio echo test on a strong FM station; passive radar with GSM on a real mast.
 - [ ] Room sweep + Save/Compare with a 433 MHz remote; typed digits and the mode menu.
 - [ ] TEMPEST: Sweep › This computer on real hardware: the load test and its span sweep, the screen lab on a real monitor with a HackRF, the keyboard lab on a real USB keyboard.
@@ -55,8 +56,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] A trunked DMR/P25/NXDN system: call following and LRRP; Cap+/Con+/XPT and LRRP token layouts are `shortcut: [U]`.
 - [ ] Real off-air digital voice: DMR, dPMR, NXDN, P25, YSF, D-Star and M17.
 - [ ] DAB programme guide (SPI/EPG) on a real station (ensemble, DAB+ audio, text and slideshow decode on air); the DVB-T programme list on a real DVB-T multiplex (Denmark sends only DVB-T2, which the finder recognises).
-- [ ] DVB-T finder on a weak multiplex (about 0 dB SNR): the mode flips between 8k, 16k and 32k from pass to pass, and twice it called a DVB-T2 multiplex DVB-T (8k, 1/16). Report only what most passes agree on.
-- [ ] ACARS, VDL2 and AIS on air: the test antenna heard no bursts at 131–162 MHz (2 minutes at 136.975 MHz).
+- [ ] DVB-T finder on a weak multiplex (about 0 dB SNR and below): the mode flips between 4k, 8k, 16k and 32k from pass to pass, and twice it called a DVB-T2 multiplex DVB-T (8k, 1/16). Report only what most passes agree on. On air at 0 dB and above every pass agreed (two DVB-T2 multiplexes, 50 and 80 passes); at about −6 dB a HackRF saw 32k, 8k and 4k on one.
+- [ ] ACARS, VDL2, AIS and APRS on air: the indoor test antennas (an RTL-SDR's and a HackRF's) heard no bursts at 131–162 MHz (VDL2 3 minutes at 136.975 MHz, ACARS 2–3 at 131.725 MHz, AIS and APRS 3–4 each).
 - [ ] FC2580 sticks have no gain control and clip 2–6 % of samples near strong stations; try the RTL2832's own IF AGC.
 - [ ] ISM: a 433 MHz burst decoded as `alecto_v3` with 0.0 °C and 0 % (pulses 400 µs, gaps 2000/4000 µs, sync 7850 µs): probably another sensor.
 - [ ] STD-C: one real capture end to end, ideally with a circle or rectangle area broadcast (the area packing and the rectangle extent unit are unverified).
@@ -75,7 +76,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] The mesh frequencies in Decryption keys › How to add a key (Meshtastic 869.525/433.875/906.875 MHz, MeshCore 869.618/910.525 MHz) on a real mesh.
 
 ### Needs hardware we don't have
-- [ ] HackRF One: first real run of the driver; FPV video on a real transmitter, throughput at 14–20 MS/s in release; DECT (1880–1900 MHz); 2.4 GHz protocols; Remote ID over Bluetooth coded PHY; DJI DroneID on a real drone (checked only on DroneSecurity's recordings); DATV on QO-100 (the DVB-S/S2 receiver, needs an LNB and a 13–18 V bias-T).
+- [ ] HackRF One: FPV video on a real transmitter; DECT (1880–1900 MHz; no base station was in reach of the test); Zigbee (nothing heard on channels 11, 15, 20, 25 and 26) and nRF24 on a known device; Remote ID over Bluetooth coded PHY; DJI DroneID on a real drone (checked only on DroneSecurity's recordings); DATV on QO-100 (the DVB-S/S2 receiver, needs an LNB and a 13–18 V bias-T).
 - [ ] KrakenSDR or two clock-shared RTL-SDRs: direction finding (Bartlett, MUSIC, bearings on the map); real coherence; which tuner switches the noise source; passive radar on real aircraft against ADS-B; sync accuracy, resync interval and USB hub limits (`rustsdr test --coherent`); resync after USB overflows; interferometer and beam steering, MIMO device sets (SDRangel); pseudo-Doppler DF with a switched antenna board; a tool to write dongle serials to the EEPROM.
 - [ ] Linux with a monitor-mode Wi-Fi dongle: the Wi-Fi sensor on the Pi node; a BLE 5 dongle for Coded PHY Remote ID.
 - [ ] A dish and LNA: real GOES HRIT and MetOp AHRPT passes (decoded on synthetic signals only); NOAA HRPT recordings; GK-2A LRIT; HRIT files whose lines span several packets, and stitching image segments.

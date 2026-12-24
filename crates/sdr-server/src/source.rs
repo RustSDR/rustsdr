@@ -117,6 +117,7 @@ pub struct RadioArgs {
     #[arg(long, default_value_t = 1.0)]
     pub volume: f32,
     /// Also run this decoder on the station (tones, pager, aprs, ism, ais, …); repeatable. Decoded messages are printed as JSON lines on stdout.
+    /// Settings follow a colon as JSON, e.g. `acars:{"mode":"vdl2"}`.
     #[arg(long, value_name = "PLUGIN")]
     pub decode: Vec<String>,
 }
@@ -258,8 +259,12 @@ pub fn open(session: &mut Session, src: &SourceArgs, radio: Option<&RadioArgs>) 
     if let Some(r) = radio {
         let settings = RadioSettings { mode: r.mode, bandwidth_hz: r.bandwidth.unwrap_or(r.mode.default_bandwidth()), volume: r.volume, squelch_db: r.squelch, ..Default::default() };
         session.handle(Command::AddChannel { plugin: "radio".into(), offset_hz: r.offset.unwrap_or(0.0), settings: serde_json::to_value(settings).expect("radio settings") });
-        for plugin in &r.decode {
-            session.handle(Command::AddChannel { plugin: plugin.clone(), offset_hz: r.offset.unwrap_or(0.0), settings: Value::Null });
+        for d in &r.decode {
+            let (plugin, settings) = match d.split_once(':') {
+                Some((p, json)) => (p, serde_json::from_str(json).map_err(|e| format!("--decode {p}: settings are not JSON ({e})"))?),
+                None => (d.as_str(), Value::Null),
+            };
+            session.handle(Command::AddChannel { plugin: plugin.into(), offset_hz: r.offset.unwrap_or(0.0), settings });
         }
     }
     session.handle(Command::SetRunning(true));

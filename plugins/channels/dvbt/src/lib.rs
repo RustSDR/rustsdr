@@ -156,6 +156,10 @@ struct Channel {
     front: Front,
     x: Vec<Complex32>,
     block: Vec<Complex32>,
+    /// Working-rate samples to let pass unsearched: at the full rate one search of a 0.3 s block
+    /// takes about 0.35 s, so after a search that found nothing to lock (a DVB-T2 multiplex) the
+    /// next two blocks are skipped and the radio's thread keeps up.
+    idle: usize,
     rx: Option<Box<rx::Rx>>,
     last: Option<finder::Finding>,
     demux: ts::Demux,
@@ -183,6 +187,7 @@ impl Channel {
             front: Front::new(input_rate, fw),
             x: Vec::new(),
             block: Vec::new(),
+            idle: 0,
             rx: None,
             last: None,
             demux: ts::Demux::default(),
@@ -312,7 +317,9 @@ impl RxChannel for Channel {
             }
             return;
         }
-        self.block.extend_from_slice(&self.x);
+        let skip = self.idle.min(self.x.len());
+        self.idle -= skip;
+        self.block.extend_from_slice(&self.x[skip..]);
         if self.block.len() < block_len {
             return;
         }
@@ -326,6 +333,8 @@ impl RxChannel for Channel {
                 rx.push(&block, &mut |p, _| pkts.push(*p));
                 self.rx = Some(rx);
                 pkts.iter().for_each(|p| self.packet(p));
+            } else {
+                self.idle = 2 * block_len;
             }
             out.events.push(event("dvbt_status", self.status()));
         }

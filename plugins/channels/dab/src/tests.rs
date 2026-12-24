@@ -211,3 +211,17 @@ fn symbol_probe_shows_dqpsk_only_when_on() {
     assert!(ch.set_settings(json!({ "probes": true })).is_ok());
     assert_eq!(ch.settings()["probes"], true);
 }
+
+/// Two transmitters of a single-frequency network heard almost equally strong, 300 samples apart:
+/// the receiver still decodes the ensemble and keeps moving (on air it once re-aligned back and forth
+/// between two timing peaks on the same frame for ever).
+#[test]
+fn equal_echoes_still_decode_and_do_not_stall() {
+    let s = signal(3);
+    let two: Vec<Complex32> = (0..s.len()).map(|i| s[i] + if i >= 300 { s[i - 300] * 0.98 } else { Complex32::default() }).collect();
+    let iq = channel(&two, 0.0, 0.3, ofdm::RATE);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(last(&run(json!({}), &iq, ofdm::RATE), "dab_ensemble").cloned()).unwrap());
+    let ens = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the receiver stalled").expect("ensemble");
+    assert_eq!(ens["label"], "RustSDR DAB");
+}

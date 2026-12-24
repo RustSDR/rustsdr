@@ -64,8 +64,12 @@ pub fn run(args: &CalibrateArgs, stop: &AtomicBool) -> Result<(), String> {
     let lte = args.band.eq_ignore_ascii_case("LTE");
     let mut src = args.source.clone();
     let target = src.freq.take();
-    src.rate = Some(src.rate.unwrap_or(lte::RATE));
     let mut dev = open_device(&src)?;
+    if src.rate.is_none() {
+        // The cell scanner resamples, so any rate from 1.92 MS/s up will do (a HackRF starts at 2).
+        let rate = dev.sample_rates().into_iter().filter(|r| *r >= lte::RATE).reduce(f64::min).unwrap_or(lte::RATE);
+        dev.set_sample_rate(rate).map_err(|e| e.to_string())?;
+    }
     let udp = match &args.gsmtap {
         Some(t) => {
             let t = gsmtap_target(t)?;

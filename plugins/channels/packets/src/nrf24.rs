@@ -148,11 +148,22 @@ impl Rx {
     }
 }
 
+/// Bluetooth LE's advertising access address within the first bits, wherever the hunt locked:
+/// adverts are 1 Mbit/s GFSK after a 0xAA/0x55 preamble too, and some pass a CRC-8 by chance.
+fn is_ble(bits: &[bool]) -> bool {
+    let aa: Vec<bool> = (0..32).map(|i| crate::ble::ACCESS_ADDRESS >> i & 1 == 1).collect();
+    let head = &bits[..bits.len().min(48)];
+    (0..=8).any(|k| head.windows(24).any(|w| w == &aa[k..k + 24]))
+}
+
 impl RxChannel for Rx {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
         let fixed = (self.fixed > 0).then_some(self.fixed);
         let mut frames = Vec::new();
         self.hunt.process(&mut self.fsk, iq, |b| {
+            if is_ble(b) {
+                return None;
+            }
             let f = parse(b, fixed)?;
             let n = f.bits;
             frames.push(f);
@@ -502,6 +513,27 @@ mod tests {
             })
             .collect();
         assert_eq!(run("2M", 4, 8e6, &[&junk], 0.0, 1), Vec::<Value>::new());
+    }
+
+    /// Bluetooth LE adverts (1 Mbit/s GFSK after a 0xAA/0x55 preamble too) are not nRF24 frames,
+    /// however many pass a CRC by chance: on air 2 of 9 "frames" on 2426 MHz were adverts.
+    #[test]
+    fn bluetooth_adverts_are_not_nrf24() {
+        let mut x = 7u32;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        };
+        let adverts: Vec<Vec<bool>> = (0..300)
+            .map(|_| {
+                let ad: Vec<u8> = (0..(rnd() % 20 + 4)).map(|_| rnd()).collect();
+                crate::ble::synth::bits(&crate::ble::synth::adv(0, [rnd(), rnd(), rnd(), rnd(), rnd(), rnd()], true, &ad), 38)
+            })
+            .collect();
+        let refs: Vec<&[bool]> = adverts.iter().map(Vec::as_slice).collect();
+        assert_eq!(run("1M", 0, 4e6, &refs, 0.0, 3), Vec::<Value>::new());
     }
 
     /// CRC-8 frames count from the second time an address is heard.
