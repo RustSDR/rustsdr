@@ -60,6 +60,17 @@ pub fn frame_ok(p: &[u8]) -> bool {
     }
 }
 
+/// Whether every LPDU of an MPDU passes its check too, not only the header.
+pub fn frame_whole(p: &[u8]) -> bool {
+    let Some((hdr, sizes, _)) = p.first().filter(|&&b| b & 1 == 1).and_then(|_| mpdu_header(p)) else { return frame_ok(p) };
+    let mut off = hdr + 2;
+    sizes.into_iter().all(|n| {
+        let l = p.get(off..off + n);
+        off += n;
+        l.is_some_and(|l| l.len() >= 3 && fcs_ok(&l[..l.len() - 2], &l[l.len() - 2..]))
+    })
+}
+
 /// 20-bit two's complement, 180/2^19 degrees per step.
 fn coordinate(v: u32) -> f64 {
     (((v << 12) as i32) >> 12) as f64 * 180.0 / (1 << 19) as f64

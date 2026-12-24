@@ -124,7 +124,7 @@ fn scrambler(n: usize) -> Vec<bool> {
 }
 
 /// Thresholds, tuned on off-air captures (see the xng notes this is ported from).
-const CORR_A1: f32 = 0.3;
+const CORR_A1: f32 = 0.25;
 const M1_GATE: f32 = 0.2;
 const M1_WEAK: f32 = 0.15;
 const T_GATE: f32 = 0.10;
@@ -134,6 +134,8 @@ const EQ_TAPS: usize = 5;
 const EQ_MU: f32 = 0.06;
 const CARR_KP: f32 = 0.04;
 const CARR_KF: f32 = 0.0005;
+/// How far (symbols) the coherent preamble search reaches from where the hunt stopped.
+const REACH: f64 = 64.0;
 const PREAMBLE_SYMS: usize = 127 + 127 + 127 + 15 + 135;
 
 /// Sign of the product of A chips j−1 and j (+1 same, −1 change).
@@ -373,7 +375,7 @@ impl Demod {
         best.map(|(_, p, th)| (p, th))
     }
 
-    /// Joint A1+A2 coherent search (254 symbols) over ±3 samples and ±0.26 rad/symbol.
+    /// Joint A1+A2 coherent search (254 symbols) over ±`REACH` symbols and ±0.26 rad/symbol.
     fn coarse_refine(&self, pos: f64, theta0: f32) -> (f64, f32) {
         let a = chips(A_BITS);
         let score = |z: &[Complex32; 254], th: f32| {
@@ -394,30 +396,27 @@ impl Demod {
             true
         };
         let mut z = [Complex32::default(); 254];
-        if !fill(&mut z, pos) {
-            return (pos, theta0);
-        }
-        let mut coarse = (0.0f32, 0.0f32);
-        for k in -13..=13 {
-            let th = k as f32 * 0.02;
-            let v = score(&z, th);
-            if v > coarse.0 {
-                coarse = (v, th);
-            }
-        }
-        let mut best = (0.0f32, pos, coarse.1);
-        for i in -3..=3 {
-            let p = pos + i as f64;
-            if !fill(&mut z, p) {
-                continue;
-            }
-            for k in -2..=2 {
-                let th = coarse.1 + k as f32 * 0.005;
-                let v = score(&z, th);
-                if v > best.0 {
-                    best = (v, p, th);
+        // A weak burst's differential timing and carrier can both be far off: search them together
+        // in half-symbol steps, then to the sample.
+        let search = |z: &mut [Complex32; 254], best: &mut (f32, f64, f32), p: f64, ths: &mut dyn Iterator<Item = f32>| {
+            if fill(z, p) {
+                for th in ths {
+                    let v = score(z, th);
+                    if v > best.0 {
+                        *best = (v, p, th);
+                    }
                 }
             }
+        };
+        let mut best = (0.0f32, pos, theta0);
+        let steps = 2 * REACH as i32;
+        for i in -steps..=steps {
+            search(&mut z, &mut best, pos + i as f64 * self.sps / 2.0, &mut (-26..=26).map(|k| k as f32 * 0.01));
+        }
+        let (_, p0, th0) = best;
+        let reach = (self.sps / 2.0).ceil() as i32;
+        for i in -reach..=reach {
+            search(&mut z, &mut best, p0 + i as f64, &mut (-2..=2).map(|k| th0 + k as f32 * 0.005));
         }
         (best.1, best.2)
     }
@@ -525,18 +524,22 @@ impl Demod {
     /// Demodulates and decodes the whole burst.
     fn finish(&self, a1: f64, theta0: f32, s: Setting) -> Option<Burst> {
         let (a, t, m) = (chips(A_BITS), chips(T_BITS), chips(M_BITS));
-        // Carrier from the A1/A2 phases, the π ambiguity from the correlation's sign.
+        // Carrier from the A1/A2 phases, the π ambiguity from the correlation's sign. On a weak
+        // burst that step can alias, so it is kept only when M1 correlates better with it.
+        let m1: Vec<u8> = (0..127).map(|j| m[(s.m1_shift + j) % 127]).collect();
+        let m1_at = |th: f32| self.coherent(a1 + 254.0 * self.sps, &m1, th).map(|(_, q)| q);
         let (c1, _) = self.coherent(a1, &a, theta0)?;
         let (c2, _) = self.coherent(a1 + 127.0 * self.sps, &a, theta0)?;
-        let theta = theta0 + (c2 * c1.conj()).arg() / 127.0;
+        let fine = theta0 + (c2 * c1.conj()).arg() / 127.0;
+        let (q_fine, q0) = (m1_at(fine)?, m1_at(theta0)?);
+        let theta = if q_fine >= q0 { fine } else { theta0 };
+        if q_fine.max(q0) < 0.2 {
+            return None;
+        }
         let (c1, _) = self.coherent(a1, &a, theta)?;
         let flip = if c1.re < 0.0 { -1.0 } else { 1.0 };
         let phase = (c1 * flip).arg();
         let amp = (c1.norm() / 127.0).max(1e-9);
-        let m1: Vec<u8> = (0..127).map(|j| m[(s.m1_shift + j) % 127]).collect();
-        if self.coherent(a1 + 254.0 * self.sps, &m1, theta)?.1 < 0.2 {
-            return None;
-        }
         let derot = |p: f64, extra: f32| {
             let rel = ((p - a1) / self.sps) as f32;
             self.sample(p).map(|y| y * Complex32::from_polar(flip / amp, -theta * rel - phase - extra))
@@ -615,7 +618,7 @@ impl Demod {
                 },
                 State::Collect { mut a1, mut theta, mut setting } => {
                     if setting.is_none() {
-                        if self.sample(a1 + (PREAMBLE_SYMS as f64 + 4.0) * self.sps).is_none() {
+                        if self.sample(a1 + (PREAMBLE_SYMS as f64 + REACH + 4.0) * self.sps).is_none() {
                             self.state = State::Collect { a1, theta, setting };
                             break;
                         }
@@ -646,21 +649,25 @@ impl Demod {
                         self.state = State::Collect { a1, theta, setting };
                         break;
                     }
-                    // A burst that fails its checks is retried at small timing and carrier steps.
+                    // A burst that fails its checks is retried at small timing and carrier steps;
+                    // one with a good header but a bad LPDU keeps looking for a try where all pass.
+                    use crate::hfdl_pdu::{frame_ok, frame_whole};
                     let mut fin = self.finish(a1, theta, s);
-                    if !fin.as_ref().is_some_and(|b| crate::hfdl_pdu::frame_ok(&b.payload)) {
+                    if !fin.as_ref().is_some_and(|b| frame_whole(&b.payload)) {
                         'rescue: for dt in [-1.0, -0.5, 0.5, 1.0] {
                             for dth in [0.0, -0.007, 0.007, -0.017, 0.017] {
-                                if let Some(b) = self.finish(a1 + dt, theta + dth, s)
-                                    && crate::hfdl_pdu::frame_ok(&b.payload)
-                                {
+                                let Some(b) = self.finish(a1 + dt, theta + dth, s) else { continue };
+                                let whole = frame_whole(&b.payload);
+                                if whole || (frame_ok(&b.payload) && !fin.as_ref().is_some_and(|f| frame_ok(&f.payload))) {
                                     fin = Some(b);
+                                }
+                                if whole {
                                     break 'rescue;
                                 }
                             }
                         }
                     }
-                    let ok = fin.as_ref().is_some_and(|b| crate::hfdl_pdu::frame_ok(&b.payload));
+                    let ok = fin.as_ref().is_some_and(|b| frame_ok(&b.payload));
                     out.extend(fin.filter(|_| ok));
                     // Skip the burst only when it decoded: a false lock must not hide a real one.
                     self.cursor = if ok { end } else { self.cursor.max(a1 + 64.0) };
@@ -668,7 +675,7 @@ impl Demod {
             }
         }
         let active = match &self.state {
-            State::Collect { a1, .. } => *a1,
+            State::Collect { a1, .. } => *a1 - REACH * self.sps,
             State::Hunt => self.cursor,
         } - 4.0 * self.sps;
         let drop = (active - self.start).max(0.0) as usize;

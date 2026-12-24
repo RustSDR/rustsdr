@@ -34,6 +34,7 @@ The band *HFDL · 8 MHz band, all at once* listens to all fourteen HFDL frequenc
 - Tune the dial frequency in USB, exactly: the signal sits about 1.4 kHz above it. A few hundred Hz off and nothing decodes.
 - Try another frequency or time of day: most frequencies are only open part of the day.
 - Watch the waterfall: squitters show as a 2 kHz wide burst every 32 seconds. If you see them but nothing decodes, the signal is too weak or fading too fast.
+- Weak aircraft bursts, a few dB above the noise, still decode: on a public test recording RustSDR reads as many messages as dumphfdl, and some it misses.
 
 ## Legal and privacy
 

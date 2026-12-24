@@ -60,6 +60,11 @@ wav "$xng/crates/xng-mode-hfdl/tests/data/hfdl_21931khz_8s.i16" hfdl/hfdl_21931k
 wav "$xng/crates/xng-mode-aero/tests/data/600bps_offair_12s.i16" aero/aero_600.wav 48000 1
 wav "$xng/crates/xng-mode-aero/tests/data/1200bps_burst1.i16" aero/aero_burst1.wav 48000 1
 wav "$xng/crates/xng-mode-aero/tests/data/1200bps_burst2.i16" aero/aero_burst2.wav 48000 1
+# HFDL: the whole sigidwiki recording (skip.land, CC BY-SA), 127 s of float IQ at 20.25 kHz.
+if [ ! -s hfdl/hfdl_21931khz_full.wav ]; then
+    get "https://www.sigidwiki.com/images/c/ca/Skip.land_2024-11-05T21_18_09Z_21931.00_iq.wav.zip" hfdl/full.zip
+    unzip -p hfdl/full.zip > hfdl/hfdl_21931khz_full.wav && rm hfdl/full.zip
+fi
 # STD-C: a sigidwiki TDM/EGC slice (CC BY-SA), IQ at 24 kHz. VDL2: a sigidwiki slice (CC BY-SA), IQ
 # at 50 kHz. COSPAS-SARSAT: a first-generation EPIRB burst (sigidwiki), IQ at 37.5 kHz.
 wav "$xng/crates/xng-mode-stdc/tests/data/stdc_egc_14s.i16" stdc/stdc_egc.wav 24000 2
@@ -96,6 +101,9 @@ RUSTSDR_CUBESAT_WAV="$here/cubesat/by701.wav" RUSTSDR_CUBESAT_BPSK=9600:12000 RU
 RUSTSDR_LRPT_IQ="$here/lrpt/meteor-m2-4.cu8" RUSTSDR_LRPT_MIN=20 cargo test --release -q -p sdr-ch-wxsat real_lrpt_recording -- --ignored
 # dumphfdl reads the same squitter: ground station 4, frame 2397, system table 52.
 RUSTSDR_HFDL_WAV="$here/hfdl/hfdl_21931khz.wav" RUSTSDR_HFDL_EXPECT='"frame_index":2397,"freq_hz"' cargo test --release -q -p sdr-ch-acars real_hfdl_recording -- --ignored
+# dumphfdl reads 36 PDUs from the whole file (37 resampled to 24 kHz); we give 38, among them THY8DE's
+# performance report that dumphfdl misses.
+RUSTSDR_HFDL_WAV="$here/hfdl/hfdl_21931khz_full.wav" RUSTSDR_HFDL_EXPECT=THY8DE RUSTSDR_HFDL_MIN=45 cargo test --release -q -p sdr-ch-acars real_hfdl_recording -- --ignored
 RUSTSDR_AERO_WAV="$here/aero/aero_600.wav" RUSTSDR_AERO_EXPECT=B-16333,HL8217 cargo test --release -q -p sdr-ch-acars real_aero_recording -- --ignored
 RUSTSDR_AERO_WAV="$here/aero/aero_burst1.wav" RUSTSDR_AERO_BPS=1200 RUSTSDR_AERO_EXPECT=/YQXE2YA.ADS.C-GGTS07224 cargo test --release -q -p sdr-ch-acars real_aero_recording -- --ignored
 RUSTSDR_AERO_WAV="$here/aero/aero_burst2.wav" RUSTSDR_AERO_BPS=1200 RUSTSDR_AERO_EXPECT="#M1B/B6 YQXE2YA.ADS." cargo test --release -q -p sdr-ch-acars real_aero_recording -- --ignored

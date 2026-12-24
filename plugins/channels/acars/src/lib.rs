@@ -470,6 +470,24 @@ mod tests {
         }
     }
 
+    /// Weak squitters (about −3.5 dB SNR in 3 kHz, up to 20 Hz off), where the differential hunt
+    /// lands symbols away or on the wrong carrier: the coherent search still finds them.
+    #[test]
+    fn hfdl_weak_bursts() {
+        use hfdl_pdu::build;
+        let (rate, s) = (24_000.0, &hfdl::SETTINGS[0]);
+        let found = (0..20u16)
+            .filter(|&k| {
+                let mut g = noise(0x9E37 + 7919 * k as u32);
+                let pad = vec![Complex32::default(); (0.3 * rate) as usize];
+                let burst = hfdl::modulate(&build::squitter(4, k, 52), s, rate, hfdl::SUBCARRIER_HZ - 20.0 + 2.0 * k as f64);
+                let iq: Vec<Complex32> = [&pad[..], &burst, &pad].concat().into_iter().map(|x| x + Complex32::new(g() * 3.0, g() * 3.0)).collect();
+                hfdl_decode(&iq, rate).iter().any(|(_, p)| p["frame_index"].as_u64() == Some(k as u64))
+            })
+            .count();
+        assert!(found >= 19, "{found} of 20");
+    }
+
     /// Three ground stations 25 kHz apart in one 96 kHz capture decode at once, each tagged with
     /// its frequency; a channel outside the capture is refused.
     #[test]
@@ -502,7 +520,8 @@ mod tests {
 
     /// An off-air capture: `RUSTSDR_HFDL_WAV=path cargo test -p sdr-ch-acars real_hfdl_recording
     /// -- --ignored --nocapture` (stereo IQ WAV, 16-bit or float, centred on the dial frequency).
-    /// `RUSTSDR_HFDL_EXPECT=text`: some event must contain that text (testdata/golden.sh).
+    /// `RUSTSDR_HFDL_EXPECT=text`: some event must contain that text; `RUSTSDR_HFDL_MIN=n`: at
+    /// least n events (testdata/golden.sh).
     #[test]
     #[ignore]
     fn real_hfdl_recording() {
@@ -523,6 +542,9 @@ mod tests {
         assert!(!ev.is_empty());
         if let Ok(want) = std::env::var("RUSTSDR_HFDL_EXPECT") {
             assert!(lines.iter().any(|l| l.contains(&want)), "no event with {want}");
+        }
+        if let Ok(min) = std::env::var("RUSTSDR_HFDL_MIN") {
+            assert!(ev.len() >= min.parse().unwrap(), "{} events, want {min}", ev.len());
         }
     }
 
