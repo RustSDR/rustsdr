@@ -377,6 +377,12 @@ impl RxChannelPlugin for CellScan {
         }
     }
 
+    /// LTE keeps the radio's whole rate (up to a 20 MHz cell's 19.2 MS/s, and a HackRF's 20 MS/s
+    /// undecimated) for SIB1; the others want only their minimum.
+    fn max_sample_rate(&self) -> Option<f64> {
+        (self.kind == "lte").then_some(20e6)
+    }
+
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
         let settings: Settings = serde_json::from_value(settings).unwrap_or_default();
         let look = |tech: &str| {
@@ -698,6 +704,34 @@ mod tests {
         let cell = &out.events.iter().rev().find(|e| e.kind == "cell").expect("NR cell").payload;
         assert_eq!((cell["pci"].as_u64(), cell["scs_khz"].as_f64(), cell["cell_barred"].as_bool()), (Some(333), Some(30.0), Some(false)), "{cell}");
         assert!((cell["offset_hz"].as_f64().unwrap() - 9_000.0).abs() < 300.0, "{cell}");
+    }
+
+    #[test]
+    fn lte_channel_keeps_the_rate_sib1_needs() {
+        // The host decimates by the smallest factor that brings the rate to or below the maximum.
+        let input = |p: &CellScan, rate: f64| rate / p.max_sample_rate().map_or((rate / p.descriptor().min_sample_rate).floor(), |m| (rate / m).ceil());
+        let wide = |n_rb| lte::nfft_for(n_rb) as f64 * 15e3;
+        let lte = CellScan { kind: "lte" };
+        assert!(input(&lte, 16e6) >= wide(50) && input(&lte, 20e6) >= wide(100));
+        assert!(input(&CellScan { kind: "gsm" }, 16e6) < 1e6);
+    }
+
+    /// A HackRF `.cs8` recording of an LTE cell through the live channel at the recording's rate:
+    /// `LTE_CAPTURE=<file.cs8> LTE_RATE=16000000 LTE_FREQ=796000000 cargo test --release -p
+    /// sdr-ch-cellscan lte_recording -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a capture file"]
+    fn lte_recording() {
+        let path = std::env::var("LTE_CAPTURE").expect("LTE_CAPTURE");
+        let env = |k: &str, d: f64| std::env::var(k).map_or(d, |v| v.parse().unwrap());
+        let (rate, freq) = (env("LTE_RATE", 16e6), env("LTE_FREQ", 796e6));
+        let raw = std::fs::read(path).unwrap();
+        let iq: Vec<Complex32> = raw.as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i as i8 as f32 / 128.0, q as i8 as f32 / 128.0)).collect();
+        println!("one look: {}", detect("lte", &iq[..(0.035 * rate) as usize], rate, freq).expect("LTE cell"));
+        let ev = run(CellScan { kind: "lte" }, freq, rate, &iq);
+        let cell = &ev.iter().rev().find(|e| e.kind == "cell").expect("LTE cell").payload;
+        println!("live: {cell}");
+        assert!(cell["mcc"].is_string() && cell["tac"].is_u64(), "no SIB1");
     }
 
     #[test]
