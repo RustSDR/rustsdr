@@ -89,6 +89,9 @@ impl Usb {
     }
 }
 
+// shortcut: no bulk OUT in the browser, so no radio transmits there; add `transferOut` through
+// nusb's WebUSB endpoint (as `BulkIn` reads) when the HackRF's Transmit tab comes to the browser build.
+
 /// Streaming bulk IN for the browser: `start` hands it to a task.
 pub struct BulkIn {
     ep: nusb::Endpoint<Bulk, In>,

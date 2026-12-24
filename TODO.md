@@ -137,9 +137,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] A reverse API and a scripting API (SDRangel). The REST API is documented at `/api/docs` as a plain page, not SwaggerUI, so the server loads nothing from elsewhere.
 - [ ] Pi node: A/B updates (a second root partition and signed update bundles: not small); the app and the browser build connecting to a node over its WebSocket port (`--ws`); the Pi's own Bluetooth in the presence counter.
 - [ ] HackRF transmit for learning (TRANSMISSION.md § HackRF transmit for learning; rules in KNOWLEDGE.md), in this order:
-  - [ ] The core: bulk OUT in `adapters/usb`, HackRF transmit mode (TX gain, amplifier, sample rate, frequency) in `sdr-dev-hackrf`, a transmit side in the device plugin API, and the engine's gate (`sdr_core::tx::check` plus the protected bands, the three modes, power cap, SRD duty-cycle counter, timeout, ON AIR state, log, Stop) so no channel, API or assistant can get around it.
-  - [ ] A signal generator (carrier, tones, two-tone, sweep, chirp, noise) and IQ-file playback of your own recordings; `rustsdr transmit-sdr` with `--dry-run` writing the IQ file; a Transmit tab with Enable transmit, the mode, ON AIR and Stop.
-  - [ ] Checked on air: a weak carrier in the 433 MHz SRD segment received by an RTL-SDR, then each modulator into a cable with attenuators and RustSDR's own decoder on the other end.
+  - [ ] A Transmit tab with Enable transmit, the mode, ON AIR and Stop (over `Engine::transmitter` and `Engine::transmit`); HackRF transmit in the browser build (WebUSB bulk OUT).
+  - [ ] Checked on air: a weak carrier in the 433 MHz SRD segment received by an RTL-SDR (`cargo test --release -p sdr-server on_air_carrier -- --ignored --nocapture`, not run yet), then each modulator into a cable with attenuators and RustSDR's own decoder on the other end.
   - [ ] Voice modulators: AM, NFM, WFM (stereo, RDS) and SSB from the microphone or a file.
   - [ ] Amateur digital modes from the existing encoders: CW and WSPR beacons, RTTY, PSK31, FT8/FT4 and JS8 direct from the HackRF, SSTV, APRS/AX.25, POCSAG on amateur paging, M17.
   - [ ] ATV and DATV (DVB-S/S2; the QO-100 uplink needs an amplifier and a filter), spectrum painting.

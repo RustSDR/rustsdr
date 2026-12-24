@@ -16,6 +16,7 @@ mod source;
 mod survey;
 mod tls;
 mod transmit;
+mod transmit_sdr;
 mod web;
 
 use clap::{Parser, Subcommand};
@@ -141,6 +142,12 @@ enum Cmd {
     /// Example: rustsdr transmit --rig 127.0.0.1:4532 --audio-out "USB Audio CODEC" --mode js8 --dial 7.078M --offset 1500 --message "@ALLCALL CQ CQ CQ JO65" --call OZ1ABC --licence amateur
     /// Add --dry-run to write transmit.wav instead of keying the rig.
     Transmit(transmit::TransmitArgs),
+    /// Send a test signal from a HackRF (carrier, tones, sweep, chirp, noise or your own recording),
+    /// conducted, in the licence-free SRD segments or on the amateur bands, through the transmit gate.
+    ///
+    /// Example: rustsdr transmit-sdr --device hackrf --freq 433.92M --rate 2M --mode srd --signal carrier --seconds 1 --dry-run --out carrier.cs8
+    /// Without --dry-run it needs --i-understand-this-transmits.
+    TransmitSdr(transmit_sdr::TransmitSdrArgs),
     /// A radio BBS: packet callers connect over the air (AX.25, 1200 baud) and are bridged to a
     /// telnet BBS such as OxideBBS; a KISS TNC on 127.0.0.1:8001. Transmits only through your own
     /// rig, only with --arm.
@@ -211,6 +218,7 @@ async fn main() {
         Cmd::Test(args) => tokio::task::spawn_blocking(move || power::test(&args, &stop)).await.expect("test task"),
         Cmd::Calibrate(args) => tokio::task::spawn_blocking(move || calibrate::run(&args, &stop)).await.expect("calibrate task"),
         Cmd::Transmit(args) => tokio::task::spawn_blocking(move || transmit::run(&args, &stop)).await.expect("transmit task"),
+        Cmd::TransmitSdr(args) => tokio::task::spawn_blocking(move || transmit_sdr::run(&args, &stop)).await.expect("transmit-sdr task"),
         Cmd::PacketBbs(args) => tokio::task::spawn_blocking(move || packet_bbs::run(&args, &stop)).await.expect("packet-bbs task"),
         Cmd::Licences(args) => tokio::task::spawn_blocking(move || licences::run(&args, &stop)).await.expect("licences task"),
         Cmd::Mcp(args) => tokio::task::spawn_blocking(move || mcp::run(args, &stop)).await.expect("mcp task"),

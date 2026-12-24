@@ -14,6 +14,7 @@ pub mod roomsweep;
 pub mod scan;
 pub mod survey;
 pub mod sweep;
+pub mod transmit;
 pub mod watch;
 pub mod trunk;
 pub use engine::{AUDIO_RATE, AudioSink, AudioSource, ChannelTap, ChannelsSink, Engine};
@@ -182,6 +183,32 @@ impl Session {
         }
     }
 
+    fn open_wrapped(&self, driver: String, id: String) -> Result<Box<dyn Device>> {
+        let plugin = self.registry.device(&driver).ok_or_else(|| Error::NotFound(format!("device plugin {driver}")))?;
+        // Outermost, the range check: a frequency the radio cannot reach (after the
+        // converter's shift) is refused before the radio is touched, also by tools it is lent to.
+        Ok(Box::new(sdr_core::InRange(Box::new(converter::Converter::new(plugin.open(&DeviceInfo { driver, label: id.clone(), id })?)), false)))
+    }
+
+    /// After [`Session::take_device`] and dropping the radio (a half-duplex radio transmitting):
+    /// opens it again as it was, keeping the receivers. If it cannot, the radio is closed.
+    pub fn reopen_device(&mut self, info: &DeviceInfo, rate: f64, hz: f64, settings: Value) {
+        let r = self.open_wrapped(info.driver.clone(), info.id.clone()).and_then(|mut d| {
+            d.set_sample_rate(rate)?;
+            d.set_frequency(hz)?;
+            // Read-only fields come back as they are; a setting the radio now refuses is not fatal.
+            let _ = d.set_settings(settings);
+            Ok(d)
+        });
+        match r {
+            Ok(d) => self.return_device(d),
+            Err(e) => {
+                self.handle(Command::CloseDevice);
+                self.events.push(Event::Error(format!("the receiver could not take the radio back: {e}")));
+            }
+        }
+    }
+
     /// Applies a command. Failures are reported as `Event::Error`, never panics.
     pub fn handle(&mut self, cmd: Command) {
         if let Err(e) = self.try_handle(cmd) {
@@ -328,10 +355,7 @@ impl Session {
             }
             Command::OpenDevice { driver, id } => {
                 self.remove_channels();
-                let plugin = self.registry.device(&driver).ok_or_else(|| Error::NotFound(format!("device plugin {driver}")))?;
-                // Outermost, the range check: a frequency the radio cannot reach (after the
-                // converter's shift) is refused before the radio is touched, also by tools it is lent to.
-                let dev: Box<dyn Device> = Box::new(sdr_core::InRange(Box::new(converter::Converter::new(plugin.open(&DeviceInfo { driver, label: id.clone(), id })?)), false));
+                let dev = self.open_wrapped(driver, id)?;
                 let info = dev.info().clone();
                 self.demodulated = dev.settings()["narrow"]["demodulated"] == true;
                 self.device = Some(dev);

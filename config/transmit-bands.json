@@ -4,21 +4,24 @@
   "from_hz": 433050000,
   "to_hz": 434790000,
   "licence": "none",
-  "max_mw": 10
+  "max_mw": 10,
+  "duty": 0.1
  },
  {
   "name": "868 MHz SRD (1 % duty cycle)",
   "from_hz": 868000000,
   "to_hz": 868600000,
   "licence": "none",
-  "max_mw": 25
+  "max_mw": 25,
+  "duty": 0.01
  },
  {
   "name": "869.5 MHz SRD (10 % duty cycle)",
   "from_hz": 869400000,
   "to_hz": 869650000,
   "licence": "none",
-  "max_mw": 500
+  "max_mw": 500,
+  "duty": 0.1
  },
  {
   "name": "2.4 GHz SRD",

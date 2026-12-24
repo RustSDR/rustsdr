@@ -21,6 +21,7 @@ pub mod rds;
 pub mod resample;
 pub mod rs;
 pub mod selcall;
+pub mod siggen;
 pub mod spectrum;
 pub mod stereo;
 pub mod sync;

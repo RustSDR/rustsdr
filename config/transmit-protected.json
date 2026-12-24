@@ -1,0 +1,17 @@
+[
+ { "name": "aviation VHF (VOR, ILS, air band)", "from_hz": 108000000, "to_hz": 137000000 },
+ { "name": "marine VHF (AIS, DSC)", "from_hz": 156000000, "to_hz": 162050000 },
+ { "name": "406 MHz distress beacons", "from_hz": 406000000, "to_hz": 406100000 },
+ { "name": "mobile network 700 MHz uplink", "from_hz": 703000000, "to_hz": 733000000 },
+ { "name": "mobile network 700 MHz downlink", "from_hz": 758000000, "to_hz": 788000000 },
+ { "name": "mobile network 800 MHz", "from_hz": 791000000, "to_hz": 862000000 },
+ { "name": "mobile network 900 MHz", "from_hz": 880000000, "to_hz": 960000000 },
+ { "name": "aviation (DME, ADS-B, UAT, SSR)", "from_hz": 960000000, "to_hz": 1215000000 },
+ { "name": "GNSS L5/E5/L2/E6", "from_hz": 1164000000, "to_hz": 1300000000 },
+ { "name": "GNSS L1/E1/G1", "from_hz": 1559000000, "to_hz": 1610000000 },
+ { "name": "mobile network 1800 MHz", "from_hz": 1710000000, "to_hz": 1880000000 },
+ { "name": "mobile network 2100 MHz uplink", "from_hz": 1920000000, "to_hz": 1980000000 },
+ { "name": "mobile network 2100 MHz downlink", "from_hz": 2110000000, "to_hz": 2170000000 },
+ { "name": "mobile network 2600 MHz", "from_hz": 2500000000, "to_hz": 2690000000 },
+ { "name": "mobile network n78", "from_hz": 3300000000, "to_hz": 3800000000 }
+]

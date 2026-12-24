@@ -29,6 +29,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("drone-bands", include_str!("../../../config/drone-bands.json")),
     ("converters", include_str!("../../../config/converters.json")),
     ("transmit-bands", include_str!("../../../config/transmit-bands.json")),
+    ("transmit-protected", include_str!("../../../config/transmit-protected.json")),
     ("satellites", include_str!("../../../config/satellites.json")),
     ("tempest", include_str!("../../../config/tempest.json")),
     ("services", include_str!("../../../config/services.json")),

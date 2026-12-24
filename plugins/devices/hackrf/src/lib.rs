@@ -1,7 +1,10 @@
-//! HackRF device plugin (receive). Protocol in `hackrf`; this file adapts it to the `Device` port:
+//! HackRF device plugin. Protocol in `hackrf`; this file adapts it to the `Device` port:
 //! blocking over nusb natively, and in the browser through a task that owns the driver (`web`).
+//! Transmit (desktop only) is in `tx`.
 
 pub mod hackrf;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tx;
 
 use sdr_core::{Complex32, Device, DeviceInfo, Error, Result};
 use sdr_plugin_api::{DevicePlugin, Registry};
@@ -224,11 +227,20 @@ impl DevicePlugin for HackRfPlugin {
     fn open(&self, info: &DeviceInfo) -> Result<Box<dyn Device>> {
         Ok(Box::new(native::open(info)?))
     }
+    /// Four transfers in flight, as libhackrf keeps.
+    fn open_tx(&self, info: &DeviceInfo) -> Result<Box<dyn sdr_plugin_api::TxDevice>> {
+        let (info, di) = native::list().into_iter().find(|(i, _)| i.id == info.id || info.id.is_empty()).ok_or_else(|| Error::NotFound("HackRF not connected".into()))?;
+        let usb = sdr_usb::open(&di).map_err(|e| Error::Device(format!("{e} (a receiver using this HackRF must stop first)")))?;
+        let out = usb.bulk_out(hackrf::TX_ENDPOINT, 4, TRANSFER_LEN).map_err(Error::Device)?;
+        let dev = sdr_usb::block_on(hackrf::HackRf::open(usb)).map_err(Error::Device)?;
+        Ok(Box::new(tx::HackRfTx::new(info, dev, out)))
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 pub use web::connect;
 
+// shortcut: the browser build has no HackRF transmit (`open_tx` refuses); see sdr-usb's web side.
 /// Browser: "Connect a USB radio…" runs `connect`, which opens and sets up the HackRF over WebUSB and
 /// leaves a task owning the driver. The plugin then hands out that device once.
 #[cfg(target_arch = "wasm32")]

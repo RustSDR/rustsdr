@@ -58,6 +58,21 @@ VOR), marine (156–162.05 MHz, so also AIS and DSC), the 406 MHz distress band,
 - Nothing is sent without a click (assistants may only stage, as for JS8). Beacons repeat only while
   armed, as the packet BBS does.
 
+### What is built (HackRF)
+- **Driver:** HackRF transmit on the desktop (bulk OUT to endpoint 0x02 in 262 144-byte transfers,
+  TX gain 0–47 dB, amplifier off unless asked, a zero transfer and mode OFF at the end; off on Stop,
+  on any error, on drop, and by the firmware's underrun limit after 0.5 s without samples). Half-duplex:
+  a receiver on the same HackRF closes while it sends and reopens after at the same settings. Not in
+  the browser build yet.
+- **Gate:** `sdr_session::transmit::Transmitter`, the one path to `open_tx`: the protected list
+  (`config/transmit-protected.json`, every mode), the three modes, the timeout, the duty cycle (`duty`
+  in `config/transmit-bands.json`: 10 % at 433 and 869.5 MHz, 1 % at 868 MHz), the log, ON AIR and Stop.
+  Power is estimated from the HackRF's documented maximum (15 dBm to 2.75 GHz, 5 dBm to 4 GHz, 0 dBm
+  to 6 GHz at gain 47 with the amplifier) less 11 dB without the amplifier, so caps err low. Conducted
+  caps the gain at 20 dB (at most −23 dBm). The 23 cm amateur band lies in a protected GNSS band, so it is refused.
+- **Signal generator** (`sdr_dsp::siggen`) and **`rustsdr transmit-sdr`** (docs/guide.md), with
+  `--dry-run` writing the exact cs8 IQ.
+
 ## Never (closed, whatever another tool does)
 - **Jamming and flooding:** jammers of any kind; BLE advertisement spam, Wi-Fi beacon spam (fake SSIDs)
   and shop-alarm spam.

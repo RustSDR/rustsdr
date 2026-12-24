@@ -3,6 +3,8 @@
 //! Firmware sweep: request layout ported from libhackrf `hackrf_init_sweep` (BSD-3-Clause, as above);
 //! block header and stepping from hackrf-tools `hackrf_sweep.c` and firmware `usb_api_sweep.c`
 //! (GPL-2.0-or-later, © Great Scott Gadgets, Dominic Spill, Mike Walters).
+//! Transmit: request numbers, the TX gain limit, transceiver mode TRANSMIT, the TX endpoint and the
+//! underrun limit from libhackrf (BSD-3-Clause, as above).
 
 use sdr_usb::Control;
 
@@ -17,12 +19,20 @@ const SET_FREQ: u8 = 16;
 const AMP_ENABLE: u8 = 17;
 const SET_LNA_GAIN: u8 = 19;
 const SET_VGA_GAIN: u8 = 20;
+const SET_TXVGA_GAIN: u8 = 21;
 const ANTENNA_ENABLE: u8 = 23;
 const INIT_SWEEP: u8 = 26;
+const SET_TX_UNDERRUN_LIMIT: u8 = 42;
 
 pub const MODE_OFF: u16 = 0;
 pub const MODE_RECEIVE: u16 = 1;
+pub const MODE_TRANSMIT: u16 = 2;
 pub const MODE_RX_SWEEP: u16 = 5;
+
+/// Bulk OUT endpoint for transmit samples.
+pub const TX_ENDPOINT: u8 = 0x02;
+/// Highest TX VGA gain, dB.
+pub const TX_GAIN_MAX: u32 = 47;
 
 /// A sweep block: `0x7F 0x7F`, the step's frequency (u64 LE, Hz, without the offset), then 8-bit I/Q.
 pub const SWEEP_BLOCK: usize = 16_384;
@@ -191,6 +201,20 @@ impl<U: Control> HackRf<U> {
         self.gain(SET_VGA_GAIN, db.min(62) & !1).await
     }
 
+    /// Transmit VGA gain 0–47 dB in 1 dB steps.
+    pub async fn set_txvga_gain(&mut self, db: u32) -> Result<()> {
+        if db > TX_GAIN_MAX {
+            return Err(format!("the HackRF's transmit gain is 0–{TX_GAIN_MAX} dB, not {db}"));
+        }
+        self.gain(SET_TXVGA_GAIN, db).await
+    }
+
+    /// The firmware turns transmit off by itself once this many bytes are missing (the host
+    /// crashed or hung). Firmware older than USB API 0x0106 does not know it.
+    pub async fn set_tx_underrun_limit(&mut self, bytes: u32) -> Result<()> {
+        self.usb.control_out(SET_TX_UNDERRUN_LIMIT, (bytes & 0xFFFF) as u16, (bytes >> 16) as u16, &[]).await
+    }
+
     async fn gain(&mut self, req: u8, v: u32) -> Result<()> {
         match self.usb.control_in(req, 0, v as u16, 1).await?.first() {
             Some(ok) if *ok != 0 => Ok(()),
@@ -226,11 +250,13 @@ impl<U: Control> HackRf<U> {
 pub(crate) mod tests {
     use super::*;
 
+    /// Records control OUT requests in `.0` and control IN requests (request, index) in `.1`.
     #[derive(Default)]
-    pub struct Fake(pub Vec<(u8, u16, u16, Vec<u8>)>);
+    pub struct Fake(pub Vec<(u8, u16, u16, Vec<u8>)>, pub Vec<(u8, u16)>);
 
     impl Control for Fake {
-        async fn control_in(&mut self, req: u8, _v: u16, _i: u16, _len: u16) -> Result<Vec<u8>> {
+        async fn control_in(&mut self, req: u8, _v: u16, i: u16, _len: u16) -> Result<Vec<u8>> {
+            self.1.push((req, i));
             Ok(match req {
                 BOARD_ID_READ => vec![2],
                 VERSION_STRING_READ => b"2024.02.1\0".to_vec(),

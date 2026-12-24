@@ -44,6 +44,34 @@ pub trait DevicePlugin: Send + Sync {
     fn id(&self) -> &'static str;
     fn enumerate(&self) -> Vec<DeviceInfo>;
     fn open(&self, info: &DeviceInfo) -> Result<Box<dyn Device>>;
+    /// Opens the radio for transmitting. Half-duplex: it fails while the radio is open for
+    /// receiving. Only `sdr_session::transmit` may call it: that is where the gate is.
+    fn open_tx(&self, _info: &DeviceInfo) -> Result<Box<dyn TxDevice>> {
+        Err(sdr_core::Error::InvalidArgument("this radio cannot transmit".into()))
+    }
+}
+
+/// How a transmission is set up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TxSettings {
+    pub freq_hz: f64,
+    pub rate: f64,
+    /// The radio's transmit gain, dB (HackRF: 0–47).
+    pub gain_db: u32,
+    /// The RF amplifier.
+    pub amp: bool,
+}
+
+/// The transmit side of a radio. Whatever happens (an error, a drop), it must end with the
+/// transmitter off.
+pub trait TxDevice: Send {
+    fn info(&self) -> &DeviceInfo;
+    /// Tunes, sets the rate and gains, and starts transmitting.
+    fn start(&mut self, settings: &TxSettings) -> Result<()>;
+    /// Sends IQ (full scale ±1). An error turns the transmitter off.
+    fn write(&mut self, iq: &[Complex32]) -> Result<()>;
+    /// Sends what is queued and turns the transmitter off.
+    fn stop(&mut self) -> Result<()>;
 }
 
 #[derive(Debug, Clone, PartialEq)]

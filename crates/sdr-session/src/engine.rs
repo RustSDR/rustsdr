@@ -1,8 +1,9 @@
 //! Real-time driver for a `Session`: paces sample processing by wall clock and mixes channel audio.
 //! Shared by every frontend (desktop app, CLI, web server).
 
+use crate::transmit::{Plan, Transmitter, TxLog};
 use crate::{ChannelAudio, Session};
-use sdr_core::{Command, Event};
+use sdr_core::{Command, Complex32, DeviceInfo, Event};
 use sdr_plugin_api::Registry;
 
 /// Longest backlog we try to catch up on; beyond this, samples are skipped.
@@ -44,6 +45,8 @@ pub struct Engine {
     /// Audio frames the player owes while no radio runs.
     play_owed: f64,
     mix: Vec<f32>,
+    /// The transmit gate: off at every start.
+    tx: Transmitter,
 }
 
 impl Engine {
@@ -53,7 +56,7 @@ impl Engine {
 
     /// Wraps a session that is already set up (device opened, channels added).
     pub fn from_session(session: Session) -> Self {
-        Self { session, audio: None, taps: Vec::new(), recorder: None, channels_rec: None, player: None, owed: 0.0, play_owed: 0.0, mix: Vec::new() }
+        Self { session, audio: None, taps: Vec::new(), recorder: None, channels_rec: None, player: None, owed: 0.0, play_owed: 0.0, mix: Vec::new(), tx: Transmitter::new() }
     }
 
     pub fn handle(&mut self, cmd: Command) {
@@ -94,6 +97,36 @@ impl Engine {
 
     pub fn session_mut(&mut self) -> &mut Session {
         &mut self.session
+    }
+
+    /// Transmit's enable, mode, timeout, ON AIR, Stop and log.
+    pub fn transmitter(&mut self) -> &mut Transmitter {
+        &mut self.tx
+    }
+
+    /// Sends `plan` on `radio` through the gate ([`Transmitter::transmit`]). Half-duplex: a
+    /// receiver on the same radio lets go of it while it transmits and takes it back after, at the
+    /// same rate, frequency and settings; its receivers stay. Blocks until the transmission ends.
+    pub fn transmit(&mut self, radio: &DeviceInfo, plan: &Plan, source: &mut dyn FnMut(&mut [Complex32]) -> usize) -> Result<TxLog, String> {
+        // A refused plan leaves the receiver alone.
+        self.tx.check(plan)?;
+        let rx = self.session.take_device();
+        let (other, was) = match rx {
+            Some(d) if d.info().driver == radio.driver && (radio.id.is_empty() || d.info().id == radio.id) => {
+                let was = (d.info().clone(), d.sample_rate(), d.frequency(), d.settings());
+                drop(d);
+                (None, Some(was))
+            }
+            d => (d, None),
+        };
+        let session = &self.session;
+        let r = self.tx.transmit(plan, || session.registry().device(&radio.driver).ok_or_else(|| sdr_core::Error::NotFound(format!("device plugin {}", radio.driver)))?.open_tx(radio), source);
+        match (other, was) {
+            (Some(d), _) => self.session.return_device(d),
+            (None, Some((info, rate, hz, settings))) => self.session.reopen_device(&info, rate, hz, settings),
+            (None, None) => {}
+        }
+        r
     }
 
     /// Processes `elapsed_s` worth of samples and returns the events produced.

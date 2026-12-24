@@ -1,6 +1,6 @@
 [package]
 name = "sdr-usb"
-description = "USB transport for SDR drivers: vendor control transfers and streaming bulk IN (nusb natively, nusb's WebUSB backend in the browser)."
+description = "USB transport for SDR drivers: vendor control transfers, streaming bulk IN and, on the desktop, bulk OUT (nusb natively, nusb's WebUSB backend in the browser)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -13,6 +13,17 @@ pub trait Control {
     async fn control_out(&mut self, request: u8, value: u16, index: u16, data: &[u8]) -> Result<(), String>;
 }
 
+/// Streaming bulk OUT as a transmitting driver sees it (`BulkOut` natively, a fake in tests).
+pub trait BulkWrite: Send {
+    /// Queues bytes; each full transfer goes out at once, waiting while all are in flight.
+    fn write(&mut self, data: &[u8]) -> Result<(), String>;
+    /// Pads the last transfer with zeros, sends one more transfer of zeros so the last samples
+    /// leave the radio's buffer, and waits until everything has gone out.
+    fn finish(&mut self) -> Result<(), String>;
+    /// Drops what is queued and in flight, at once.
+    fn cancel(&mut self);
+}
+
 /// Run a driver future to completion on the calling thread (native drivers are synchronous ports).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -48,7 +59,7 @@ mod web;
 mod native {
     use super::Usb;
     use nusb::MaybeFuture;
-    use nusb::transfer::{Bulk, In};
+    use nusb::transfer::{Bulk, Buffer, In, Out};
     use std::time::Duration;
 
     /// Connected devices matching any of `ids` (VID, PID).
@@ -106,6 +117,85 @@ mod native {
         pub fn bulk_in(&self, endpoint: u8, transfers: usize, transfer_len: usize) -> Result<BulkIn, String> {
             let ep = self.0.endpoint::<Bulk, In>(endpoint).map_err(|e| e.to_string())?;
             Ok(BulkIn { ep, transfers, transfer_len, data: Vec::new(), errors: 0 })
+        }
+
+        pub fn bulk_out(&self, endpoint: u8, transfers: usize, transfer_len: usize) -> Result<BulkOut, String> {
+            let ep = self.0.endpoint::<Bulk, Out>(endpoint).map_err(|e| e.to_string())?;
+            Ok(BulkOut { ep, transfers, transfer_len, buf: None })
+        }
+    }
+
+    /// Streaming bulk OUT: fills `transfer_len`-byte transfers and keeps at most `transfers` in flight.
+    pub struct BulkOut {
+        ep: nusb::Endpoint<Bulk, Out>,
+        transfers: usize,
+        transfer_len: usize,
+        buf: Option<Buffer>,
+    }
+
+    impl BulkOut {
+        /// Waits for the oldest transfer in flight; a transfer that takes over 2 s fails the stream.
+        fn reap(&mut self) -> Result<(), String> {
+            let c = self.ep.wait_next_complete(Duration::from_secs(2)).ok_or("the radio stopped taking samples")?;
+            c.status.map_err(|e| format!("the radio was unplugged or stopped taking samples ({e})"))
+        }
+
+        fn send(&mut self) -> Result<(), String> {
+            while self.ep.pending() >= self.transfers {
+                self.reap()?;
+            }
+            if let Some(b) = self.buf.take() {
+                self.ep.submit(b);
+            }
+            Ok(())
+        }
+    }
+
+    impl super::BulkWrite for BulkOut {
+        fn write(&mut self, mut data: &[u8]) -> Result<(), String> {
+            while !data.is_empty() {
+                let len = self.transfer_len;
+                let buf = self.buf.get_or_insert_with(|| self.ep.allocate(len));
+                let n = (len - buf.len()).min(data.len());
+                buf.extend_from_slice(&data[..n]);
+                data = &data[n..];
+                if buf.len() == len {
+                    self.send()?;
+                }
+            }
+            Ok(())
+        }
+
+        fn finish(&mut self) -> Result<(), String> {
+            let len = self.transfer_len;
+            if let Some(b) = &mut self.buf {
+                b.extend_fill(len - b.len(), 0);
+                self.send()?;
+            }
+            let mut zeros = self.ep.allocate(len);
+            zeros.extend_fill(len, 0);
+            self.buf = Some(zeros);
+            self.send()?;
+            while self.ep.pending() > 0 {
+                self.reap()?;
+            }
+            Ok(())
+        }
+
+        fn cancel(&mut self) {
+            self.buf = None;
+            self.ep.cancel_all();
+            while self.ep.pending() > 0 {
+                if self.ep.wait_next_complete(Duration::from_millis(500)).is_none() {
+                    break;
+                }
+            }
+        }
+    }
+
+    impl Drop for BulkOut {
+        fn drop(&mut self) {
+            super::BulkWrite::cancel(self);
         }
     }
 

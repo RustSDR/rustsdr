@@ -1,0 +1,201 @@
+//! Signal generator for the transmitter: carrier, tones, two-tone, linear sweep, chirp and white
+//! noise as IQ blocks at a given sample rate, never above a given peak level.
+
+use num_complex::Complex32;
+use std::f64::consts::TAU;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Signal {
+    /// An unmodulated carrier at the centre.
+    Carrier,
+    /// One tone this many Hz from the centre.
+    Tone(f64),
+    /// Two tones at these offsets, each at half the level.
+    TwoTone(f64, f64),
+    /// From one offset to the other, linearly, over `period_s`, then again. A chirp is a fast sweep.
+    Sweep { from_hz: f64, to_hz: f64, period_s: f64 },
+    /// White Gaussian noise across the whole sample rate.
+    Noise,
+}
+
+/// A chirp's period: 1 ms.
+pub const CHIRP_S: f64 = 1e-3;
+
+impl Signal {
+    /// `carrier`, `tone:HZ`, `two-tone:HZ,HZ`, `sweep:FROM,TO` (over 1 s), `chirp:FROM,TO` (over
+    /// 1 ms) or `noise`. Offsets are plain Hz, negative below the centre.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let (kind, args) = s.split_once(':').unwrap_or((s, ""));
+        let nums: Vec<f64> = if args.is_empty() { Vec::new() } else { args.split(',').map(|a| a.trim().parse::<f64>().map_err(|_| format!("not a number of Hz: {a}"))).collect::<Result<_, _>>()? };
+        Ok(match (kind, nums.as_slice()) {
+            ("carrier", []) => Signal::Carrier,
+            ("tone", [f]) => Signal::Tone(*f),
+            ("two-tone", [a, b]) => Signal::TwoTone(*a, *b),
+            ("sweep", [a, b]) => Signal::Sweep { from_hz: *a, to_hz: *b, period_s: 1.0 },
+            ("chirp", [a, b]) => Signal::Sweep { from_hz: *a, to_hz: *b, period_s: CHIRP_S },
+            ("noise", []) => Signal::Noise,
+            _ => return Err(format!("unknown signal {s}: use carrier, tone:HZ, two-tone:HZ,HZ, sweep:FROM,TO, chirp:FROM,TO or noise")),
+        })
+    }
+
+    /// The signal lies within the centre ± this, Hz.
+    pub fn half_width_hz(&self, rate: f64) -> f64 {
+        match *self {
+            Signal::Carrier => 0.0,
+            Signal::Tone(f) => f.abs(),
+            Signal::TwoTone(a, b) => a.abs().max(b.abs()),
+            Signal::Sweep { from_hz, to_hz, .. } => from_hz.abs().max(to_hz.abs()),
+            Signal::Noise => rate / 2.0,
+        }
+    }
+}
+
+pub struct Generator {
+    signal: Signal,
+    rate: f64,
+    level: f32,
+    phase: [f64; 2],
+    /// Samples since the start (the sweep's position).
+    n: u64,
+    rng: u64,
+}
+
+impl Generator {
+    /// `level` is the peak amplitude, 0–1 of full scale. Every offset must lie inside ± rate / 2.
+    pub fn new(signal: Signal, rate: f64, level: f32) -> Result<Self, String> {
+        if !(rate > 0.0 && rate.is_finite()) || !(0.0..=1.0).contains(&level) {
+            return Err("the rate must be positive and the level 0–1".into());
+        }
+        if signal.half_width_hz(rate) > rate / 2.0 {
+            return Err(format!("{signal:?} does not fit in {} Hz of bandwidth (± half the sample rate)", rate));
+        }
+        if matches!(signal, Signal::Sweep { period_s, .. } if period_s * rate < 2.0 || period_s.is_nan()) {
+            return Err("a sweep needs at least two samples per period".into());
+        }
+        Ok(Self { signal, rate, level, phase: [0.0; 2], n: 0, rng: 0x9E37_79B9_7F4A_7C15 })
+    }
+
+    fn step(&mut self, i: usize, hz: f64) -> Complex32 {
+        let p = self.phase[i];
+        self.phase[i] = (p + TAU * hz / self.rate) % TAU;
+        Complex32::new(p.cos() as f32, p.sin() as f32)
+    }
+
+    /// A uniform number in (0, 1] (xorshift64).
+    fn uniform(&mut self) -> f64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        ((self.rng >> 11) as f64 + 1.0) / (1u64 << 53) as f64
+    }
+
+    pub fn fill(&mut self, out: &mut [Complex32]) {
+        let level = self.level;
+        for s in out {
+            *s = match self.signal {
+                Signal::Carrier => Complex32::new(level, 0.0),
+                Signal::Tone(f) => self.step(0, f) * level,
+                Signal::TwoTone(a, b) => (self.step(0, a) + self.step(1, b)) * (level / 2.0),
+                Signal::Sweep { from_hz, to_hz, period_s } => {
+                    let len = (period_s * self.rate).round() as u64;
+                    let f = from_hz + (to_hz - from_hz) * (self.n % len) as f64 / len as f64;
+                    self.step(0, f) * level
+                }
+                Signal::Noise => {
+                    // Box-Muller; rms a third of the peak, the rare peaks beyond it clipped.
+                    let (r, a) = ((-2.0 * self.uniform().ln()).sqrt() * level as f64 / 3.0 / 2f64.sqrt(), TAU * self.uniform());
+                    let c = |v: f64| (v as f32).clamp(-level, level);
+                    Complex32::new(c(r * a.cos()), c(r * a.sin()))
+                }
+            };
+            self.n += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustfft::FftPlanner;
+
+    const RATE: f64 = 1e6;
+    const N: usize = 4096;
+
+    /// Power per FFT bin, bin 0 = DC, negative frequencies in the upper half.
+    fn spectrum(s: Signal) -> Vec<f32> {
+        let mut g = Generator::new(s, RATE, 0.8).unwrap();
+        let mut b = vec![Complex32::default(); N];
+        g.fill(&mut b);
+        FftPlanner::new().plan_fft_forward(N).process(&mut b);
+        b.iter().map(|c| c.norm_sqr()).collect()
+    }
+
+    fn bin(hz: f64) -> usize {
+        ((hz / RATE * N as f64).round() as i64).rem_euclid(N as i64) as usize
+    }
+
+    fn peaks(p: &[f32], k: usize) -> Vec<usize> {
+        let mut i: Vec<usize> = (0..p.len()).collect();
+        i.sort_by(|a, b| p[*b].total_cmp(&p[*a]));
+        let mut top = i[..k].to_vec();
+        top.sort();
+        top
+    }
+
+    #[test]
+    fn tones_land_on_their_bins() {
+        assert_eq!(peaks(&spectrum(Signal::Carrier), 1), [0]);
+        assert_eq!(peaks(&spectrum(Signal::Tone(125e3)), 1), [bin(125e3)]);
+        assert_eq!(peaks(&spectrum(Signal::Tone(-62_500.0)), 1), [bin(-62_500.0)]);
+        let two = spectrum(Signal::TwoTone(-125e3, 250e3));
+        assert_eq!(peaks(&two, 2), [bin(250e3), bin(-125e3)]);
+        assert!((two[bin(250e3)] / two[bin(-125e3)] - 1.0).abs() < 0.01, "equal tones");
+    }
+
+    #[test]
+    fn sweep_covers_its_span_and_stays_at_level() {
+        // Over one 4096-sample period from -200 to +200 kHz the power spreads across that span only.
+        let p = spectrum(Signal::Sweep { from_hz: -200e3, to_hz: 200e3, period_s: N as f64 / RATE });
+        let total: f32 = p.iter().sum();
+        let inside: f32 = (0..N).filter(|&k| { let f = if k < N / 2 { k as f64 } else { k as f64 - N as f64 } * RATE / N as f64; f.abs() <= 210e3 }).map(|k| p[k]).sum();
+        assert!(inside / total > 0.98, "{}", inside / total);
+        let mut g = Generator::new(Signal::Sweep { from_hz: 0.0, to_hz: 100e3, period_s: CHIRP_S }, RATE, 0.5).unwrap();
+        let mut b = vec![Complex32::default(); 2000];
+        g.fill(&mut b);
+        assert!(b.iter().all(|s| (s.norm() - 0.5).abs() < 1e-4));
+        // Instantaneous frequency halfway through the first chirp: 50 kHz.
+        let f = (b[501] * b[500].conj()).arg() as f64 * RATE / TAU;
+        assert!((f - 50e3).abs() < 200.0, "{f}");
+        // The next period starts again at 0 Hz.
+        let f = (b[1001] * b[1000].conj()).arg() as f64 * RATE / TAU;
+        assert!(f.abs() < 200.0, "{f}");
+    }
+
+    #[test]
+    fn noise_is_flat_and_never_above_the_level() {
+        let mut g = Generator::new(Signal::Noise, RATE, 0.6).unwrap();
+        let mut b = vec![Complex32::default(); 1 << 16];
+        g.fill(&mut b);
+        assert!(b.iter().all(|s| s.re.abs() <= 0.6 && s.im.abs() <= 0.6));
+        let rms = (b.iter().map(|s| s.norm_sqr()).sum::<f32>() / b.len() as f32).sqrt();
+        assert!((rms - 0.2).abs() < 0.01, "{rms}");
+        // Each quarter of the band holds about a quarter of the power.
+        FftPlanner::new().plan_fft_forward(b.len()).process(&mut b);
+        let q: Vec<f32> = b.chunks(b.len() / 4).map(|c| c.iter().map(|s| s.norm_sqr()).sum()).collect();
+        let mean = q.iter().sum::<f32>() / 4.0;
+        assert!(q.iter().all(|x| (x / mean - 1.0).abs() < 0.1), "{q:?}");
+    }
+
+    #[test]
+    fn parse_and_refuse() {
+        assert_eq!(Signal::parse("tone:1000"), Ok(Signal::Tone(1000.0)));
+        assert_eq!(Signal::parse("two-tone:-700,1900"), Ok(Signal::TwoTone(-700.0, 1900.0)));
+        assert_eq!(Signal::parse("chirp:-1e5,1e5"), Ok(Signal::Sweep { from_hz: -1e5, to_hz: 1e5, period_s: CHIRP_S }));
+        assert_eq!(Signal::parse("noise").unwrap().half_width_hz(2e6), 1e6);
+        for bad in ["tone", "tone:x", "two-tone:5", "carrier:3", "square"] {
+            assert!(Signal::parse(bad).is_err(), "{bad}");
+        }
+        assert!(Generator::new(Signal::Tone(600e3), RATE, 0.5).is_err(), "beyond Nyquist");
+        assert!(Generator::new(Signal::Carrier, RATE, 1.5).is_err());
+    }
+}

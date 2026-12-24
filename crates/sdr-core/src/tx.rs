@@ -22,7 +22,41 @@ pub struct Segment {
     /// Maximum radiated power in mW (ERP); `None` = set by the licence.
     #[serde(default)]
     pub max_mw: Option<f64>,
+    /// Share of any hour a transmitter may be on (0.01 = 1 %); `None` = no duty-cycle limit.
+    #[serde(default)]
+    pub duty: Option<f64>,
     pub name: String,
+}
+
+/// A band no transmit path may touch in any mode, not even into a cable: software cannot tell a
+/// cable from an antenna (aviation, marine, distress, GNSS, mobile networks).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Protected {
+    pub from_hz: f64,
+    pub to_hz: f64,
+    pub name: String,
+}
+
+/// The protected bands, from `config/transmit-protected.json`. Built-in only, like [`europe`].
+pub fn protected() -> Vec<Protected> {
+    use sdr_catalog::ConfigSource;
+    let text = sdr_catalog::Builtin.read("transmit-protected").expect("built-in transmit-protected");
+    serde_json::from_str(&text).expect("built-in transmit-protected")
+}
+
+/// Refuses a signal `bandwidth_hz` wide centred on `hz` if any of it touches a protected band.
+pub fn check_protected(hz: f64, bandwidth_hz: f64, bands: &[Protected]) -> Result<(), String> {
+    let (lo, hi) = (hz - bandwidth_hz / 2.0, hz + bandwidth_hz / 2.0);
+    if !(lo.is_finite() && hi.is_finite() && bandwidth_hz >= 0.0) {
+        return Err("invalid frequency".into());
+    }
+    match bands.iter().find(|b| hi >= b.from_hz && lo <= b.to_hz) {
+        Some(b) => Err(format!(
+            "{:.4}–{:.4} MHz touches the {} band ({:.3}–{:.3} MHz), which is never transmitted on, not even into a cable",
+            lo / 1e6, hi / 1e6, b.name, b.from_hz / 1e6, b.to_hz / 1e6
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Europe (CEPT / IARU Region 1), from `config/transmit-bands.json`. PMR446 is left out on purpose:
@@ -97,5 +131,20 @@ mod tests {
         );
         assert!(check(f64::NAN, 1.0, &ham, &eu).is_err());
         assert_eq!((eu.len(), eu[0].max_mw, eu[4].from_hz, eu[19].to_hz), (20, Some(10.0), 1.81e6, 5850e6));
+        assert_eq!(eu.iter().map(|s| s.duty).collect::<Vec<_>>()[..5], [Some(0.1), Some(0.01), Some(0.1), None, None]);
+    }
+
+    #[test]
+    fn protected_bands_refused() {
+        let p = protected();
+        for f in [121.5e6, 162.0e6, 406.05e6, 1090e6, 1575.42e6, 1227.6e6, 806e6, 947e6, 1842.5e6, 2140e6, 2655e6, 3500e6] {
+            assert!(check_protected(f, 0.0, &p).is_err(), "{f}");
+        }
+        // Wholly outside: fine; an edge reaching in: refused.
+        for f in [433.92e6, 868.3e6, 144.8e6, 2450e6, 10e6] {
+            assert_eq!(check_protected(f, 25e3, &p), Ok(()), "{f}");
+        }
+        assert!(check_protected(107.9e6, 250e3, &p).unwrap_err().contains("aviation"));
+        assert!(check_protected(f64::NAN, 0.0, &p).is_err());
     }
 }

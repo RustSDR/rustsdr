@@ -984,8 +984,19 @@ rustsdr rtl-tcp -d rtlsdr --listen 0.0.0.0:1234   # share the radio with SDR++, 
 rustsdr calibrate -d rtlsdr --band EGSM --gsmtap [::1]:4729   # clock error from GSM masts; GSMTAP to an IPv4 or IPv6 address
 rustsdr bits keyfob.cu8 --rate 2.048M --chain man1   # each burst's messages as bits and hex (also .sub and URH files)
 rustsdr transmit --rig 127.0.0.1:4532 --mode js8 --dial 7.078M --message "HB" --call OZ1ABC --licence amateur --dry-run   # writes transmit.wav
+rustsdr transmit-sdr --device hackrf --freq 433.92M --rate 2M --mode srd --signal carrier --seconds 1 --dry-run --out carrier.cs8   # HackRF test signal through the transmit gate; prints its verdict; --dry-run writes the exact cs8 IQ
 rustsdr packet-bbs --bbs 127.0.0.1:2323 --call OZ1ABC-1 --licence amateur --dial 144.6625M --rig rigctld://127.0.0.1:4532 --input soundcard --arm   # radio BBS gateway (--dry-run writes packet-bbs.wav; --input sdr -d rtlsdr receives with an SDR; --baud 9600, --mod128, --digipeat and --beacon 30 add the rest)
 ```
+
+`transmit-sdr` sends a test signal from a HackRF (TRANSMISSION.md, *HackRF transmit for learning*):
+`--signal` is `carrier`, `tone:HZ`, `two-tone:HZ,HZ`, `sweep:FROM,TO` (1 s), `chirp:FROM,TO` (1 ms),
+`noise` or `file:PATH` (your own recording, at its own `--rate`). `--mode conducted` (dummy load, a
+cable with at least 40 dB attenuation or a shielded box: any frequency outside the protected bands,
+gain at most 20 dB, amplifier off), `srd` (the licence-free segments; gain capped from the segment's
+power limit and `--antenna-dbi`, duty cycle counted) or `amateur` (with `--callsign`). Aviation,
+marine, 406 MHz, GNSS and mobile-network bands are refused in every mode. `--gain` (default 0),
+`--seconds` (default 1) and `--timeout` (default 60 s). Without `--dry-run` it needs
+`--i-understand-this-transmits`; Ctrl-C stops at once.
 
 `power` hops across ranges wider than the sample rate and averages each hop (`--time` seconds or
 `--repeats` spectra). Output is `text` (frequency/power pairs), `csv` (one line per hop) or
