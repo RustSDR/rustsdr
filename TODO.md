@@ -33,7 +33,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] ATS-Mini on the real radio (firmware 2.11 and 2.34+): the status log switched on and back off, the view following the knob, tuning by encoder steps (E/e or R/r by layout) and by `F`, the mode keys, the band and the receiver's mode on every tune (the broadcast bands from 11M to 90M on newer firmware too), the receiver following a mode turned on the radio, the sound card's IQ the right way round in USB and LSB, no reset on open or close; a band scan, the FM station list and the Band monitor (how long each tune takes, what its meter reads); and a browser version (no sound-card IQ there yet).
 - [ ] RTL-SDR `direct_sampling` 0 refused when the tuner is unknown.
 - [ ] Z-Wave's second channel follows the receiver.
-- [ ] Spur-comb and tuning-step rules in `crates/sdr-session/src/relate.rs`: tuned on one real RTL-SDR sweep only.
+- [ ] Spur-comb and tuning-step rules in `crates/sdr-session/src/relate.rs`: tuned on one real RTL-SDR sweep only. A HackRF sweep of 3.4–3.8 GHz showed its own narrow spurs on a 625 kHz / 1.25 MHz grid (3485.000, 3597.500, 3598.750, 3646.875 MHz) that looked like 5G sync blocks: check that the rules mark them.
 - [ ] The Mini SDR drops off USB behind hubs: seen once, 6.6 s into an 8 MS/s FM capture behind two hubs (request failed with 0xe00002d8; a monitor's USB audio on the same hub dropped too; back only after a replug). Does the hub reset under load? Try a powered hub.
 - [ ] Unexplained pairs in a room sweep, 2.16 MHz apart: 41.906/44.066 MHz and 51.569/53.725 MHz.
 - [ ] RTL-SDR spec open questions on the dongle: PLL lock, register 0x05 bit 7.
@@ -48,32 +48,32 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Airspy and Airspy HF+ over WebUSB in Chrome; the Airspy gain steps in dB; the HF+ calibration from flash and its AGC.
 - [ ] Follow the rig's dial with a real rig through rigctld.
 - [ ] Packet BBS on air: a real rig (rigctld and VOX), a real OxideBBS, and callers using another TNC (a hardware TNC or other KISS software) at 1200 baud.
-- [ ] A hardware smoke test per release, per OS and in Chrome: HackRF and RTL-SDR play FM broadcast; the waterfall keeps up at 20 MS/s (HackRF) and 2.4 MS/s on the web.
+- [ ] A hardware smoke test per release, per OS and in Chrome: HackRF and RTL-SDR play FM broadcast (both pass from the command line on macOS, the HackRF with RDS and with no short reads at 2–20 MS/s); the waterfall in the app keeps up at 20 MS/s (HackRF) and 2.4 MS/s on the web.
 
 ### Decoders on air
 - [ ] M17 voice against a real capture (levels, frame order).
 - [ ] P25 Phase 2 on a real system; NXDN control channel on a real site.
 - [ ] A trunked DMR/P25/NXDN system: call following and LRRP; Cap+/Con+/XPT and LRRP token layouts are `shortcut: [U]`.
 - [ ] Real off-air digital voice: DMR, dPMR, NXDN, P25, YSF, D-Star and M17.
-- [ ] DAB on a real station: the ensemble and its service list decode on air. DAB+ audio, the dynamic label text, the slideshow and the programme guide (SPI/EPG) still need a stronger recording: at about 4 dB carrier SNR almost every DAB+ access unit fails its CRC (the PAD found in the few that pass parses correctly); the DVB-T programme list on a real DVB-T multiplex (Denmark sends only DVB-T2, which the finder recognises).
+- [ ] DAB on a real station: the ensemble and its service list decode on air. DAB+ audio, the dynamic label text, the slideshow and the programme guide (SPI/EPG) still need a stronger recording: at about 4 dB carrier SNR almost every DAB+ access unit fails its CRC (the PAD found in the few that pass parses correctly). Indoors only block 11C synchronised, at the HackRF's full gain and 1–3 dB; the energy a sweep shows over 13A–13F has no DAB sync at any gain. Weighting each carrier by its own noise gained about 1–2 dB in a trial (not merged); the DVB-T programme list on a real DVB-T multiplex (Denmark sends only DVB-T2, which the finder recognises).
 - [ ] DVB-T finder on a weak multiplex (about 0 dB SNR and below): the mode flips between 4k, 8k, 16k and 32k from pass to pass, and twice it called a DVB-T2 multiplex DVB-T (8k, 1/16). Report only what most passes agree on. On air at 0 dB and above every pass agreed (two DVB-T2 multiplexes, 50 and 80 passes); at about −6 dB a HackRF saw 32k, 8k and 4k on one.
 - [ ] ACARS, VDL2, AIS and APRS on air: the indoor test antennas (an RTL-SDR's and a HackRF's) heard no bursts at 131–162 MHz (VDL2 3 minutes at 136.975 MHz, ACARS 2–3 at 131.725 MHz, AIS and APRS 3–4 each).
 - [ ] FC2580 sticks have no gain control and clip 2–6 % of samples near strong stations; try the RTL2832's own IF AGC.
 - [ ] ISM: a 433 MHz burst decoded as `alecto_v3` with 0.0 °C and 0 % (pulses 400 µs, gaps 2000/4000 µs, sync 7850 µs): probably another sensor.
-- [ ] STD-C: one real capture end to end, ideally with a circle or rectangle area broadcast (the area packing and the rectangle extent unit are unverified).
+- [ ] STD-C: one real capture end to end (an indoor HackRF heard nothing at 1537.7 and 1541.45 MHz), ideally with a circle or rectangle area broadcast (the area packing and the rectangle extent unit are unverified).
 - [ ] TPMS on a real car: FSK polarity per radio, the Kia check, SMD3MA4/NIS315G3 pressure scale, 315 MHz tuning.
-- [ ] GNSS (GPS, Galileo, GLONASS) with an active L-band antenna; DRM on an HF path.
+- [ ] GNSS (GPS, Galileo, GLONASS) with an active L-band antenna (30 s on a HackRF indoors with its amplifier and a whip found no satellite); DRM on an HF path.
 - [ ] GPS, Galileo, GLONASS: confirm the navigation-message decoders on a real capture (first fix, week, time); for Galileo, after *Download the Galileo codes* in the GPS tab.
 - [ ] Remote ID with a real drone or a test app; the Wi-Fi beacon vendor type 0x0D needs F3411 or a real capture.
-- [ ] The two unknown FSK groups at 868 MHz (~79 and ~50 kbit/s): a ~60 s IQ recording at 868.3 MHz.
+- [ ] The two unknown FSK groups at 868 MHz (~79 and ~50 kbit/s), and a Danfoss floor-heating system in reach that no decoder names (Danfoss CFR is the only Danfoss layout): local HackRF recordings exist (60 s at 868.3 MHz; 3 min at 868.6 MHz with one wM-Bus frame and four unidentified FSK bursts), and an RTL-SDR activity log of 867–871 MHz over 10 min (208 bursts, clusters at 868.11, 868.5, 868.96 and 869.06 MHz). Analyse them.
 - [ ] VOR reads 21–23° low on the martinber recordings (their audio chain or ours?); no VOR or ILS was heard on air by an indoor HackRF (seven frequencies from 109.65 to 117.76 MHz).
-- [ ] HFDL finds 25 bursts where dumphfdl finds 37 frames on the same sigidwiki recording; Inmarsat aero on a real 1545 MHz signal (the band list is unverified).
+- [ ] HFDL finds 25 bursts where dumphfdl finds 37 frames on the same sigidwiki recording; Inmarsat aero on a real 1545 MHz signal (the band list is unverified; an indoor HackRF heard nothing at 1545.035 and 1545.06 MHz).
 - [ ] Inmarsat aero: JAERO's 1200 bit/s C-band T-channel burst samples (xng `1200bps_burst*.i16`) decode nothing, as only the continuous P channel is read; on JAERO's 600 bit/s sample xng also finds a message from HL8217 that we miss (we read the one from B-16333).
 - [ ] PSK31/63/125 on a real HF signal (the test samples look synthetic).
 - [ ] MPT1327 on a real site: auto mode can take other FFSK for MPT1327, and trunk following can tune to an analog voice channel.
 - [ ] Cubesats: 2 of the 11 satellite recordings do not decode.
 - [ ] Burst decoders (BLE, LoRa, DECT) with a slow hardware AGC: do bursts get lost? (ADS-B lost all of them on an R820T's own AGC and now starts at the top gain; ISM, Z-Wave and wM-Bus decode on it.)
-- [ ] The mesh frequencies in Decryption keys › How to add a key (Meshtastic 869.525/433.875/906.875 MHz, MeshCore 869.618/910.525 MHz) on a real mesh.
+- [ ] The mesh frequencies in Decryption keys › How to add a key (Meshtastic 869.525/433.875/906.875 MHz, MeshCore 869.618/910.525 MHz) on a real mesh (nothing heard at 869.525 MHz in 3 minutes).
 
 ### Needs hardware we don't have
 - [ ] HackRF One: FPV video on a real transmitter; DECT (1880–1900 MHz; no base station was in reach of the test); Zigbee (nothing heard on channels 11, 15, 20, 25 and 26) and nRF24 on a known device; Remote ID over Bluetooth coded PHY; DJI DroneID on a real drone (checked only on DroneSecurity's recordings); DATV on QO-100 (the DVB-S/S2 receiver, needs an LNB and a 13–18 V bias-T).
@@ -88,7 +88,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
 - [ ] LRPT: 17–18 of the 20 frames in the 2.4 s Meteor-M N2-4 cut (SatDump: 20); the 2–3 lost have a clean marker but fail Reed-Solomon. The 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording.
 - [ ] Protocol catalogue: EnOcean, Sigfox, DECT NR+, a Wi-Fi beacon list from the SDR (only if worth it); Z-Wave Long Range (headers), wM-Bus N mode channel g (19.2 kbit/s 4-GFSK); BLE 2M/coded PHY, Zigbee 868/915 BPSK (SDRangel), a Zigbee network map; GNSS BeiDou B1I.
-- [ ] Wi-SUN (`wisun`) and wM-Bus mode N are checked only against our own transmitter: check the SUN-FSK bit orders and whitening on a recording of a real Wi-SUN network, and mode N on a real meter. Not built: SUN-FSK FEC frames (coded SFDs 0x6F4E/0x632D) and mode switch.
+- [ ] Wi-SUN (`wisun`) and wM-Bus mode N are checked only against our own transmitter (on air an indoor HackRF caught 5 Wi-SUN frames at 866.3 MHz, all failing the CRC: bit order, whitening or a weak signal? Record and compare; nothing at 169.43 MHz for mode N): check the SUN-FSK bit orders and whitening on a recording of a real Wi-SUN network, and mode N on a real meter. Not built: SUN-FSK FEC frames (coded SFDs 0x6F4E/0x632D) and mode switch.
 - [ ] tado° V3+ with the owner's network key: check the decryption and the record tags on a recording whose key is known, and put 6LoWPAN fragments (large messages) together.
 - [ ] 868 MHz home automation, still missing: Homematic IP frame type (no published sync word, whitening or header layout); Lutron Clear Connect type A at 433.6 MHz (public notes give 62.5 kbaud, 8N1 bytes, sync FF FA DE and a CRC-16 with polynomial 0xCA0F, but no licensed or documented field offsets, CRC start value and coverage, deviation or example frames); WeatherFlow Tempest sensor-to-hub link (only the channel plan 902–912 MHz is public: modulation, data rate, sync, framing and check are unknown); real recordings for MAX!, Homematic, KNX RF and PCA 301.
 - [ ] Cell scan follow-ups: the scan for LTE cells too weak for a MIB; the NR MIB checked on a real cell (so far only on generated signals; an indoor HackRF heard no sync block on n78: seven raster points from 3450.72 to 3750.24 MHz for 20 s each and a 2 s capture with the amplifier on held only noise; needs a 3.5 GHz or outdoor antenna).
