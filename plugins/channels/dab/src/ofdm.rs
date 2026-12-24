@@ -130,6 +130,11 @@ pub struct Demod {
     /// The DQPSK symbols of one carrier in 8, as demodulated (before deinterleaving and
     /// Viterbi), kept for a probe while it is open.
     pub symbols: Option<Vec<Complex32>>,
+    /// Channel-state information per carrier (QPSK symbol order), smoothed over frames: the mean
+    /// and the variance of the DQPSK symbols turned onto the real axis. Empty until the first frame.
+    csi: Vec<(f32, f32)>,
+    /// Weigh the soft bits by `csi` (off only to compare in a test).
+    pub weigh: bool,
 }
 
 /// FFT windows start this many samples into the guard interval before the useful part, so the
@@ -153,6 +158,8 @@ impl Default for Demod {
             locked: false,
             scratch: vec![Complex32::default(); T_U],
             symbols: None,
+            csi: Vec::new(),
+            weigh: true,
         }
     }
 }
@@ -336,27 +343,67 @@ impl Demod {
         let null = self.fft_at(fs + (T_NULL - T_U) / 2, nco).iter().map(|c| c.norm_sqr()).collect();
         let mut prev = self.fft_at(win(1), nco);
         let mut y = Vec::with_capacity(T_U);
-        let mut bits = Vec::with_capacity((SYMBOLS - 1) * SYMBOL_BITS);
+        let mut ds = Vec::with_capacity((SYMBOLS - 1) * K);
         for l in 2..=SYMBOLS {
             self.fft_into(win(l), nco, &mut y);
             let d = |b: usize| y[b] * prev[b].conj();
             let scale = K as f32 / self.bins.iter().map(|&b| d(b).norm()).sum::<f32>().max(1e-20);
-            let start = bits.len();
-            bits.resize(start + SYMBOL_BITS, 0.0);
-            for (n, &b) in self.bins.iter().enumerate() {
-                let c = d(b);
-                bits[start + n] = c.re * scale;
-                bits[start + n + K] = c.im * scale;
-            }
+            ds.extend(self.bins.iter().map(|&b| d(b) * scale));
             if let Some(s) = &mut self.symbols {
                 s.extend(self.bins.iter().step_by(8).map(|&b| d(b) * scale));
             }
             std::mem::swap(&mut prev, &mut y);
         }
+        let w = if self.weigh { self.weights(&ds) } else { vec![1.0; K] };
+        let mut bits = vec![0.0; (SYMBOLS - 1) * SYMBOL_BITS];
+        for (sym, out) in ds.chunks(K).zip(bits.chunks_mut(SYMBOL_BITS)) {
+            for (n, (c, w)) in sym.iter().zip(&w).enumerate() {
+                out[n] = c.re * w;
+                out[n + K] = c.im * w;
+            }
+        }
         self.locked = true;
         self.skip(fs);
         let msc = bits.split_off(3 * SYMBOL_BITS);
         Some(Frame { fic: bits, msc, null })
+    }
+
+    /// Soft-bit weight per carrier (mean 1) from this frame's DQPSK symbols `ds` (one row of K per
+    /// symbol): channel-state information for the Viterbi decoder. A symbol turned onto the real axis
+    /// by its QPSK decision has mean m and variance v there, so its bits' log-likelihood ratio is
+    /// about m·x/v: noisy carriers, faded ones and those under an interferer count for less.
+    fn weights(&mut self, ds: &[Complex32]) -> Vec<f32> {
+        let rows = ds.len() / K;
+        let r = std::f32::consts::FRAC_1_SQRT_2;
+        let mut stats = vec![(0f32, 0f32); K];
+        for (n, st) in stats.iter_mut().enumerate() {
+            let turned = || {
+                (0..rows).map(move |l| {
+                    let c = ds[l * K + n];
+                    c * Complex32::new(r.copysign(c.re), -r.copysign(c.im))
+                })
+            };
+            let m = turned().map(|z| z.re).sum::<f32>() / rows as f32;
+            let v = turned().map(|z| (z - m).norm_sqr()).sum::<f32>() / rows as f32;
+            *st = (m, v);
+        }
+        if !self.locked || self.csi.len() != K {
+            // Start flat: one frame's estimate per carrier is too noisy to weigh by.
+            let m = stats.iter().fold((0.0, 0.0), |a, s| (a.0 + s.0 / K as f32, a.1 + s.1 / K as f32));
+            self.csi = vec![m; K];
+        }
+        // About two seconds of memory: 75 symbols per carrier per frame are a noisy estimate.
+        for (c, s) in self.csi.iter_mut().zip(&stats) {
+            c.0 += 0.05 * (s.0 - c.0);
+            c.1 += 0.05 * (s.1 - c.1);
+        }
+        let w: Vec<f32> = self.csi.iter().map(|&(m, v)| m.max(0.0) / v.max(1e-6)).collect();
+        let mean = w.iter().sum::<f32>() / K as f32;
+        if mean > 0.0 {
+            w.iter().map(|x| x / mean).collect()
+        } else {
+            vec![1.0; K]
+        }
     }
 
     /// Moves on to the frame after the one at `fs`.

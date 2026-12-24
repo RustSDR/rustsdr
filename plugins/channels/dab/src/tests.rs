@@ -170,9 +170,9 @@ fn dab_plus_service_at_another_sample_rate() {
     }
 }
 
-/// A real Band III capture at 2.048 MS/s: unsigned 8-bit IQ (rtl_sdr / welle.io raw), or a HackRF's
-/// signed 8-bit IQ when the name ends in `.cs8`; path in `RUSTSDR_DAB_RAW`, the service in
-/// `RUSTSDR_DAB_SID` (default the first). Run with
+/// A real Band III capture at 2.048 MS/s: unsigned 8-bit IQ (rtl_sdr / welle.io raw), a HackRF's
+/// signed 8-bit IQ when the name ends in `.cs8`, or little-endian float pairs for `.cf32`; path in
+/// `RUSTSDR_DAB_RAW`, the service in `RUSTSDR_DAB_SID` (default the first). Run with
 /// `cargo test --release -p sdr-ch-dab real_capture -- --ignored --nocapture`.
 #[test]
 #[ignore]
@@ -181,12 +181,11 @@ fn real_capture() {
     let raw = std::fs::read(&path).unwrap();
     let signed = path.ends_with(".cs8");
     let level = |b: u8| if signed { b as i8 as f32 / 128.0 } else { (b as f32 - 127.5) / 128.0 };
-    let iq: Vec<Complex32> = raw
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| Complex32::new(level(c[0]), level(c[1])))
-        .collect();
+    let iq: Vec<Complex32> = if path.ends_with(".cf32") {
+        raw.as_chunks::<8>().0.iter().map(|c| Complex32::new(f32::from_le_bytes([c[0], c[1], c[2], c[3]]), f32::from_le_bytes([c[4], c[5], c[6], c[7]]))).collect()
+    } else {
+        raw.as_chunks::<2>().0.iter().map(|c| Complex32::new(level(c[0]), level(c[1]))).collect()
+    };
     let sid: Option<u32> = std::env::var("RUSTSDR_DAB_SID").ok().and_then(|s| s.parse().ok());
     let out = run(json!({ "sid": sid }), &iq, ofdm::RATE);
     // Damaged DAB+ access units play as silence: this is the share of sound really decoded.
@@ -232,4 +231,46 @@ fn equal_echoes_still_decode_and_do_not_stall() {
     std::thread::spawn(move || tx.send(last(&run(json!({}), &iq, ofdm::RATE), "dab_ensemble").cloned()).unwrap());
     let ens = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the receiver stalled").expect("ensemble");
     assert_eq!(ens["label"], "RustSDR DAB");
+}
+
+/// A strong interferer over a quarter of the carriers, 1.5 dB above the ensemble there, on top of
+/// noise: weighing each carrier's soft bits by its own noise keeps the DAB+ service playing, plain
+/// soft bits lose nearly every access unit.
+#[test]
+fn narrowband_interferer_is_weighed_down() {
+    let mut iq = channel(&signal(4), 0.0, 0.2, ofdm::RATE);
+    let jam = interferer(iq.len(), 0.35);
+    iq.iter_mut().zip(jam).for_each(|(a, b)| *a += b);
+    let sound = |weigh: bool| {
+        let mut d = Dab::new(Settings { sid: Some(0xD202), ..Default::default() }, ofdm::RATE);
+        d.demod.weigh = weigh;
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks((ofdm::RATE / 100.0) as usize) {
+            d.process(c, &mut out);
+        }
+        out.audio.chunks(9_600).filter(|b| b.iter().any(|x| x.abs() > 1e-3)).count()
+    };
+    let (with, without) = (sound(true), sound(false));
+    assert!(with >= 25 && without * 4 < with, "tenths of a second with sound: {with} weighed, {without} plain");
+}
+
+/// Gaussian noise of total power `power` on carriers +128 … +511 (a quarter of the ensemble).
+fn interferer(len: usize, power: f32) -> Vec<Complex32> {
+    let n = len.next_power_of_two();
+    let mut z = channel(&vec![Complex32::default(); n], 0.0, 1.0, ofdm::RATE);
+    // Reversed: independent of the channel's own noise, which has the same seed.
+    z.reverse();
+    let mut p = rustfft::FftPlanner::new();
+    p.plan_fft_forward(n).process(&mut z);
+    let bin = |khz: usize| khz * n / 2048;
+    for (i, c) in z.iter_mut().enumerate() {
+        if !(bin(128)..bin(512)).contains(&i) {
+            *c = Complex32::default();
+        }
+    }
+    p.plan_fft_inverse(n).process(&mut z);
+    z.truncate(len);
+    let have = z.iter().map(|c| c.norm_sqr()).sum::<f32>() / len as f32;
+    let k = (power / have).sqrt();
+    z.iter().map(|c| c * k).collect()
 }

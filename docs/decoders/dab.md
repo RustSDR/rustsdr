@@ -47,6 +47,7 @@ You can play back a DAB capture instead of a live radio. A welle.io or rtl_sdr r
 - Lower the gain. Overload breaks the signal even when it looks strong.
 - Correct the frequency error (ppm) if lock comes and goes.
 - If the station list appears but there is no sound, the signal is too weak for the audio: improve the antenna.
+- A narrow interferer over part of the block counts for less: RustSDR weighs each carrier by how noisy it is, so a station can still play next to one. This does not help a block that is weak all across.
 - The "now playing" text and the pictures need a cleaner signal than the sound. They come in small pieces spread over several audio frames, so one damaged frame loses the whole text until the station sends it again. If the sound breaks up, the text will rarely show.
 - Hold the antenna vertical and try another position in the room.
 
