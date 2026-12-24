@@ -52,10 +52,12 @@ for s in $sats ao73 qo100 ao40_uncoded; do
 done
 
 # airframesio/xng off-air fixtures. HFDL: a sigidwiki recording slice (CC BY-SA), IQ at 24 kHz.
-# Inmarsat aero: JAERO's 600 bit/s sample (MIT), USB audio at 48 kHz.
+# Inmarsat aero: JAERO's 600 bit/s sample and two 1200 bit/s C-band T-burst samples (MIT), USB audio at 48 kHz.
 xng=https://raw.githubusercontent.com/airframesio/xng/5cb6b17d417480f6e5eae3ff52e8771c6859632d
 wav "$xng/crates/xng-mode-hfdl/tests/data/hfdl_21931khz_8s.i16" hfdl/hfdl_21931khz.wav 24000 2
 wav "$xng/crates/xng-mode-aero/tests/data/600bps_offair_12s.i16" aero/aero_600.wav 48000 1
+wav "$xng/crates/xng-mode-aero/tests/data/1200bps_burst1.i16" aero/aero_burst1.wav 48000 1
+wav "$xng/crates/xng-mode-aero/tests/data/1200bps_burst2.i16" aero/aero_burst2.wav 48000 1
 # STD-C: a sigidwiki TDM/EGC slice (CC BY-SA), IQ at 24 kHz. VDL2: a sigidwiki slice (CC BY-SA), IQ
 # at 50 kHz. COSPAS-SARSAT: a first-generation EPIRB burst (sigidwiki), IQ at 37.5 kHz.
 wav "$xng/crates/xng-mode-stdc/tests/data/stdc_egc_14s.i16" stdc/stdc_egc.wav 24000 2
@@ -91,7 +93,9 @@ RUSTSDR_CUBESAT_WAV="$here/cubesat/ao40_uncoded.wav" RUSTSDR_CUBESAT_BPSK=400:15
 RUSTSDR_LRPT_IQ="$here/lrpt/meteor-m2-4.cu8" RUSTSDR_LRPT_MIN=17 cargo test --release -q -p sdr-ch-wxsat real_lrpt_recording -- --ignored
 # dumphfdl reads the same squitter: ground station 4, frame 2397, system table 52.
 RUSTSDR_HFDL_WAV="$here/hfdl/hfdl_21931khz.wav" RUSTSDR_HFDL_EXPECT='"frame_index":2397,"freq_hz"' cargo test --release -q -p sdr-ch-acars real_hfdl_recording -- --ignored
-RUSTSDR_AERO_WAV="$here/aero/aero_600.wav" RUSTSDR_AERO_EXPECT=B-16333 cargo test --release -q -p sdr-ch-acars real_aero_recording -- --ignored
+RUSTSDR_AERO_WAV="$here/aero/aero_600.wav" RUSTSDR_AERO_EXPECT=B-16333,HL8217 cargo test --release -q -p sdr-ch-acars real_aero_recording -- --ignored
+RUSTSDR_AERO_WAV="$here/aero/aero_burst1.wav" RUSTSDR_AERO_BPS=1200 RUSTSDR_AERO_EXPECT=/YQXE2YA.ADS.C-GGTS07224 cargo test --release -q -p sdr-ch-acars real_aero_recording -- --ignored
+RUSTSDR_AERO_WAV="$here/aero/aero_burst2.wav" RUSTSDR_AERO_BPS=1200 RUSTSDR_AERO_EXPECT="#M1B/B6 YQXE2YA.ADS." cargo test --release -q -p sdr-ch-acars real_aero_recording -- --ignored
 # xng reads the same frame number from this window (bulletin board, frame 5987).
 RUSTSDR_STDC_WAV="$here/stdc/stdc_egc.wav" RUSTSDR_STDC_FRAME=5987 cargo test --release -q -p sdr-ch-stdc real_stdc_recording -- --ignored
 # xng reads these two of HB-IJW's three messages (A9 ATIS, _d); B9 is a known gap (README.md).

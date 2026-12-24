@@ -1,15 +1,22 @@
-//! Inmarsat Classic Aero P-channel (ground to aircraft, 1545–1547 MHz) at 600 and 1200 bit/s.
-//! The carrier is MSK-like (each bit turns the phase a quarter turn up or down), so a frequency
-//! discriminator and a bit clock read it. Frames: 32-bit unique word, 16-bit header, 1152 coded
+//! Inmarsat Classic Aero P-channel (ground to aircraft, 1545–1547 MHz) at 600 and 1200 bit/s,
+//! and T-channel bursts (aircraft to ground, read on the C-band feeder downlink). The carrier is
+//! MSK-like (each bit turns the phase a quarter turn up or down), so a frequency discriminator
+//! and a bit clock read it. Frames: 32-bit unique word, 16-bit header, 1152 coded
 //! bits in blocks of 64 interleaver rows → K=7 rate-1/2 Viterbi (continuous across frames) →
 //! descrambler → six 12-octet signal units (SUs) with a CRC-16 each. A user data SU (0x71) and
 //! its subsequent SUs (0xC0–0xFF) are joined into one octet string; ACARS travels in those.
+//! A T burst has no frame header: after its unique word come a 5-column interleaver block and
+//! then 3-column blocks, decoding (code and scrambler started afresh) to a 6-octet header (AES
+//! address, GES, CRC) and the same 12-octet SUs. A lock that may be a burst is tried as one
+//! once its first block is in; the header CRC decides.
 //!
 //! Ported from JAERO `JAERO/aerol.cpp` and `JAERO/aerol.h` (MIT, © Jonathan Olds): frame sizes,
 //! unique word, interleaver row permutation, code polynomials, scrambler seed, SU CRC and the
-//! SU/SSU reassembly. The demodulator is our own.
+//! SU/SSU reassembly, and the burst layout from `RTChannelDeleaveFECScram`. The demodulator is
+//! our own.
 //!
-//! Receive-only. The C-channel (voice) and the 10500 bit/s carriers are not decoded.
+//! Receive-only. The C-channel (voice), the R-channel access bursts and the 10500 bit/s carriers
+//! are not decoded.
 
 use num_complex::Complex32;
 use sdr_dsp::packet::{ZeroCrossingClock, crc16_x25};
@@ -31,6 +38,12 @@ const PER_FRAME: usize = INFO / 8 / SU;
 const HOLD: usize = 48;
 /// Partly joined user data messages kept at once.
 const PENDING: usize = 16;
+/// T burst: the first interleaver block (5 columns), each further block (3 columns), the
+/// longest burst (95 columns, as JAERO reads) and the header octets.
+const T_FIRST: usize = 5 * ROWS;
+const T_NEXT: usize = 3 * ROWS;
+const T_MAX: usize = 95 * ROWS;
+const T_HEAD: usize = 6;
 
 /// Interleaver columns: 6 at 600 bit/s, 9 at 1200 bit/s.
 fn cols(bit_rate: f64) -> usize {
@@ -43,10 +56,10 @@ fn leave(k: usize, cols: usize) -> usize {
     (k % ROWS) * 27 % ROWS * cols + k / ROWS
 }
 
-/// The 576 scrambler bits of one frame (15-bit register, restarted every frame).
+/// The scrambler bits (15-bit register, restarted every frame and every burst).
 fn scrambler() -> impl Iterator<Item = u8> {
     let mut s: [u8; 15] = [1, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1];
-    (0..INFO).map(move |_| {
+    std::iter::repeat_with(move || {
         let v = s[0] ^ s[14];
         s.rotate_right(1);
         s[0] = v;
@@ -60,8 +73,10 @@ pub fn su_crc(su: &mut [u8; SU]) {
     su[10..].copy_from_slice(&c);
 }
 
-fn su_ok(su: &[u8]) -> bool {
-    crc16_x25(&su[..10]) == u16::from_le_bytes([su[10], su[11]])
+/// An SU or burst header whose last two octets are the CRC of the rest.
+fn crc_ok(x: &[u8]) -> bool {
+    let n = x.len() - 2;
+    crc16_x25(&x[..n]) == u16::from_le_bytes([x[n], x[n + 1]])
 }
 
 /// One joined user data message: the aircraft (AES) address, the ground station and the octets.
@@ -177,7 +192,7 @@ impl Demod {
     }
 }
 
-/// P-channel receiver: IQ in, joined user data messages out.
+/// P-channel and T-burst receiver: IQ in, joined user data messages out.
 pub struct Receiver {
     demod: Demod,
     cols: usize,
@@ -188,6 +203,9 @@ pub struct Receiver {
     invert: bool,
     misses: u32,
     frame: Vec<f32>,
+    /// The lock is new (it may be a T burst), and the SUs read from the T burst being read.
+    fresh: bool,
+    burst: Option<usize>,
     vit: Viterbi,
     info: Vec<u8>,
     join: Joiner,
@@ -206,6 +224,8 @@ impl Receiver {
             invert: false,
             misses: 0,
             frame: Vec::with_capacity(FRAME),
+            fresh: false,
+            burst: None,
             vit: Viterbi::new(G1, G2),
             info: Vec::new(),
             join: Joiner::default(),
@@ -226,7 +246,7 @@ impl Receiver {
             self.reg = (self.reg << 1) | (s > 0.0) as u32;
             let d = (self.reg ^ UW).count_ones();
             if d <= 2 || d >= 30 {
-                (self.locked, self.invert, self.misses) = (true, d >= 30, 0);
+                (self.locked, self.invert, self.misses, self.fresh) = (true, d >= 30, 0, true);
                 self.frame.clear();
                 self.vit = Viterbi::new(G1, G2);
                 self.info.clear();
@@ -234,11 +254,31 @@ impl Receiver {
             return;
         }
         self.frame.push(if self.invert { -s } else { s });
-        if self.frame.len() < FRAME {
+        let len = self.frame.len();
+        if (self.fresh || self.burst.is_some()) && len >= T_FIRST && (len - T_FIRST).is_multiple_of(T_NEXT) {
+            self.fresh = false;
+            if let Some(rest) = self.read_burst(out) {
+                // What came after the burst may hold the next burst's unique word.
+                let inv = self.invert;
+                rest.into_iter().for_each(|s| self.bit(if inv { -s } else { s }, out));
+                return;
+            }
+        }
+        if self.burst.is_some() || !self.locked {
+            return;
+        }
+        // Each interleaver block goes to the Viterbi as soon as it is in, so a frame's last SUs
+        // come out with the next frame's first block, not a whole frame later.
+        let n = self.cols * ROWS;
+        if len > HEADER && len <= HEADER + CODED && (len - HEADER).is_multiple_of(n) {
+            let blk = std::mem::take(&mut self.frame);
+            self.decode(&blk[len - n..], out);
+            self.frame = blk;
+        }
+        if len < FRAME {
             return;
         }
         let frame = std::mem::take(&mut self.frame);
-        self.decode(&frame[HEADER..HEADER + CODED], out);
         let uw = frame[HEADER + CODED..].iter().fold(0u32, |a, &b| (a << 1) | (b > 0.0) as u32);
         // The next unique word is where it should be, or the frame clock has slipped.
         self.misses = if (uw ^ UW).count_ones() <= 8 { 0 } else { self.misses + 1 };
@@ -249,12 +289,49 @@ impl Receiver {
         self.frame.clear();
     }
 
-    fn decode(&mut self, coded: &[f32], out: &mut Vec<UserData>) {
-        let n = self.cols * ROWS;
-        for blk in coded.chunks(n) {
-            for k in (0..n).step_by(2) {
-                self.vit.push(blk[leave(k, self.cols)], blk[leave(k + 1, self.cols)]);
+    /// Decodes the burst so far afresh (bursts are short) and passes on the SUs not yet read. Not
+    /// a burst if the header fails its CRC; the burst ends at an SU that fails its CRC once a
+    /// block after it is in, or at the longest burst. At the end, returns the bits after it.
+    fn read_burst(&mut self, out: &mut Vec<UserData>) -> Option<Vec<f32>> {
+        let mut vit = Viterbi::new(G1, G2);
+        let mut at = 0;
+        for cols in std::iter::once(5).chain(std::iter::repeat(3)) {
+            let Some(blk) = self.frame.get(at..at + cols * ROWS) else { break };
+            for k in (0..blk.len()).step_by(2) {
+                vit.push(blk[leave(k, cols)], blk[leave(k + 1, cols)]);
             }
+            at += blk.len();
+        }
+        let m = vit.metric();
+        let best = (0..64).max_by(|&a, &b| m[a].total_cmp(&m[b])).unwrap_or(0);
+        let mut bits = Vec::new();
+        vit.traceback(best, 0, &mut bits);
+        let mut b = vec![0u8; bits.len() / 8];
+        for (i, (x, s)) in bits.iter().zip(scrambler()).enumerate() {
+            b[i / 8] |= (x ^ s) << (i % 8);
+        }
+        let mut read = self.burst.or(crc_ok(&b[..T_HEAD]).then_some(0))?;
+        let mut end = self.frame.len() >= T_MAX;
+        while let Some(su) = b.get(T_HEAD + SU * read..T_HEAD + SU * (read + 1)) {
+            if !crc_ok(su) {
+                end |= b.len() >= T_HEAD + SU * (read + 2);
+                break;
+            }
+            self.good_sus += 1;
+            self.join.su(su, out);
+            read += 1;
+        }
+        self.burst = Some(read);
+        if !end {
+            return None;
+        }
+        (self.burst, self.locked) = (None, false);
+        Some(self.frame.split_off(T_FIRST + read.saturating_sub(1) * T_NEXT))
+    }
+
+    fn decode(&mut self, blk: &[f32], out: &mut Vec<UserData>) {
+        for k in (0..blk.len()).step_by(2) {
+            self.vit.push(blk[leave(k, self.cols)], blk[leave(k + 1, self.cols)]);
         }
         let m = self.vit.metric();
         let best = (0..64).max_by(|&a, &b| m[a].total_cmp(&m[b])).unwrap_or(0);
@@ -264,7 +341,7 @@ impl Receiver {
             for (i, (b, s)) in self.info.drain(..INFO).zip(scrambler()).enumerate() {
                 bytes[i / 8] |= (b ^ s) << (i % 8);
             }
-            for su in bytes.chunks(SU).filter(|su| su_ok(su)) {
+            for su in bytes.chunks(SU).filter(|su| crc_ok(su)) {
                 self.good_sus += 1;
                 self.join.su(su, out);
             }
@@ -305,28 +382,59 @@ pub mod synth {
         all.extend_from_slice(sus);
         all.extend(std::iter::repeat_n(fill, 2 * PER_FRAME + (PER_FRAME - sus.len() % PER_FRAME) % PER_FRAME));
         let (cols, mut state) = (cols(bit_rate), 0u8);
-        let uw = |out: &mut Vec<bool>| out.extend((0..32).rev().map(|i| UW >> i & 1 == 1));
         let mut out = Vec::new();
         uw(&mut out);
         for f in all.chunks(PER_FRAME) {
-            let bytes: Vec<u8> = f.concat();
-            let mut coded = Vec::with_capacity(CODED);
-            for (i, s) in scrambler().enumerate() {
-                let sr = ((state << 1) | ((bytes[i / 8] >> (i % 8)) & 1 ^ s)) & 0x7F;
-                coded.extend([(sr & G1).count_ones() & 1 == 1, (sr & G2).count_ones() & 1 == 1]);
-                state = sr & 0x3F;
-            }
+            let coded = encode(&f.concat(), &mut state);
             out.extend((0..HEADER).map(|i| 0x1000u16 >> (15 - i) & 1 == 1));
             for blk in coded.chunks(cols * ROWS) {
-                let mut tx = vec![false; blk.len()];
-                for (k, &b) in blk.iter().enumerate() {
-                    tx[leave(k, cols)] = b;
-                }
-                out.extend(tx);
+                out.extend(interleave(blk, cols));
             }
             uw(&mut out);
         }
         out
+    }
+
+    /// A T burst: alternating bits, the unique word, then the header for `aes` and `ges`, `sus`
+    /// and two flush octets, coded and interleaved, then a few more alternating bits.
+    pub fn burst_bits(aes: u32, ges: u8, sus: &[[u8; SU]]) -> Vec<bool> {
+        let a = aes.to_be_bytes();
+        let mut info = vec![a[1], a[2], a[3], ges];
+        info.extend(crc16_x25(&info).to_le_bytes());
+        info.extend(sus.concat());
+        info.extend([0, 0]);
+        let coded = encode(&info, &mut 0);
+        let mut out: Vec<bool> = (0..64).map(|i| i % 2 == 0).collect();
+        uw(&mut out);
+        out.extend(interleave(&coded[..T_FIRST], 5));
+        for blk in coded[T_FIRST..].chunks(T_NEXT) {
+            out.extend(interleave(blk, 3));
+        }
+        out.extend((0..32).map(|i| i % 2 == 0));
+        out
+    }
+
+    fn uw(out: &mut Vec<bool>) {
+        out.extend((0..32).rev().map(|i| UW >> i & 1 == 1));
+    }
+
+    /// Scrambles `bytes` (the scrambler from its start) and codes them from encoder `state`.
+    fn encode(bytes: &[u8], state: &mut u8) -> Vec<bool> {
+        let mut coded = Vec::with_capacity(16 * bytes.len());
+        for (i, s) in scrambler().take(8 * bytes.len()).enumerate() {
+            let sr = ((*state << 1) | ((bytes[i / 8] >> (i % 8)) & 1 ^ s)) & 0x7F;
+            coded.extend([(sr & G1).count_ones() & 1 == 1, (sr & G2).count_ones() & 1 == 1]);
+            *state = sr & 0x3F;
+        }
+        coded
+    }
+
+    fn interleave(blk: &[bool], cols: usize) -> Vec<bool> {
+        let mut tx = vec![false; blk.len()];
+        for (k, &b) in blk.iter().enumerate() {
+            tx[leave(k, cols)] = b;
+        }
+        tx
     }
 
     /// MSK at `rate`: each bit turns the phase a quarter turn, up for 1 and down for 0.
@@ -392,6 +500,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// A message that fills the last frame before the signal stops: it comes out once the next
+    /// frame's first interleaver block is in, without waiting for that whole frame.
+    #[test]
+    fn last_frame_is_read_when_the_signal_stops() {
+        let data: Vec<u8> = (0..42u8).collect();
+        let sus = user_data_sus(0x71C217, 0x82, 0x4A, &data);
+        assert_eq!(sus.len(), PER_FRAME);
+        let mut b = bits(&sus, 600.0);
+        // Opening unique word, two fill frames, the message's frame, then the next header and block.
+        b.truncate(32 + 3 * FRAME + HEADER + cols(600.0) * ROWS + 8);
+        let mut rx = Receiver::new(48_000.0, 600.0);
+        let mut out = Vec::new();
+        rx.process(&modulate(&b, 600.0, 48_000.0), &mut out);
+        assert_eq!(out, vec![UserData { aes: 0x71C217, ges: 0x82, data }]);
+    }
+
+    /// A message split over two T bursts, upside down as a C-band receiver gets it, with noise
+    /// between and around the bursts; with its header broken the burst gives nothing.
+    #[test]
+    fn t_bursts_are_read() {
+        let data: Vec<u8> = (0..41u8).map(|i| i.wrapping_mul(29)).collect();
+        let sus = user_data_sus(0xC078BD, 0x82, 0x35, &data);
+        let (rate, bit_rate) = (48_000.0, 1200.0);
+        let burst = |b: Vec<bool>| modulate(&b.into_iter().map(|b| !b).collect::<Vec<_>>(), bit_rate, rate);
+        let gap = vec![Complex32::new(0.0, 0.0); 9600];
+        let iq = [gap.clone(), burst(burst_bits(0xC078BD, 0x82, &sus[..4])), gap.clone(), burst(burst_bits(0xC078BD, 0x82, &sus[4..])), gap].concat();
+        let mut rx = Receiver::new(rate, bit_rate);
+        let mut out = Vec::new();
+        for c in tests::noisy(&iq, rate, 120.0, 1.0).chunks(4096) {
+            rx.process(c, &mut out);
+        }
+        assert_eq!(out, vec![UserData { aes: 0xC078BD, ges: 0x82, data }]);
+        assert_eq!(rx.good_sus, 6);
+
+        // The header's coded bits, all flipped: more than the code can mend.
+        let mut b = burst_bits(0xC078BD, 0x82, &sus);
+        (0..96).for_each(|k| b[64 + 32 + leave(k, 5)] ^= true);
+        let mut rx = Receiver::new(rate, bit_rate);
+        rx.process(&modulate(&b, bit_rate, rate), &mut out);
+        assert_eq!(rx.good_sus, 0);
+    }
+
     #[test]
     fn upside_down_signal_is_read() {
         let data = b"ABCDEFGHIJ".to_vec();
@@ -404,30 +554,41 @@ pub(crate) mod tests {
         assert_eq!(out[0].data, data);
     }
 
-    /// A real P-channel recording: 16-bit mono WAV of the USB audio (as JAERO takes it), the
-    /// carrier anywhere in 500–3500 Hz. Prints the SUs that pass their CRC and the messages.
-    /// `RUSTSDR_AERO_WAV=path RUSTSDR_AERO_BPS=600 cargo test -p sdr-ch-acars real_aero_recording -- --ignored --nocapture`;
-    /// `RUSTSDR_AERO_EXPECT=text`: some message must contain that text (testdata/golden.sh).
-    #[test]
-    #[ignore]
-    fn real_aero_recording() {
-        let path = std::env::var("RUSTSDR_AERO_WAV").expect("RUSTSDR_AERO_WAV");
-        let bit_rate: f64 = std::env::var("RUSTSDR_AERO_BPS").map_or(600.0, |v| v.parse().unwrap());
+    /// A real recording: 16-bit mono WAV of the USB audio (as JAERO takes it), the carrier at
+    /// `RUSTSDR_AERO_HZ` or else the 800 Hz wide slot in 500–3500 Hz with the most power. Returns
+    /// the sample rate, the carrier and the IQ with the carrier at 0 Hz.
+    fn wav_iq(path: &str) -> (f64, f64, Vec<Complex32>) {
         let wav = std::fs::read(path).unwrap();
         let at = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
         let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
         let x: Vec<f32> = wav[at..].as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b) as f32 / 32768.0).collect();
-        // The carrier: the 800 Hz wide slot with the most power.
         let power = |f: f64| {
             let w = std::f64::consts::TAU * f / rate;
             let s: Complex32 = x.iter().take((10.0 * rate) as usize).enumerate().map(|(n, &a)| a * Complex32::from_polar(1.0, -(w * n as f64) as f32)).sum();
             s.norm_sqr()
         };
-        let p: Vec<f32> = (0..120).map(|i| power(500.0 + 25.0 * i as f64)).collect();
-        let best = (0..p.len() - 32).max_by(|&a, &b| p[a..a + 32].iter().sum::<f32>().total_cmp(&p[b..b + 32].iter().sum())).unwrap();
-        let f0 = 500.0 + 25.0 * (best + 16) as f64;
+        let f0 = std::env::var("RUSTSDR_AERO_HZ").map_or_else(
+            |_| {
+                let p: Vec<f32> = (0..120).map(|i| power(500.0 + 25.0 * i as f64)).collect();
+                let best = (0..p.len() - 32).max_by(|&a, &b| p[a..a + 32].iter().sum::<f32>().total_cmp(&p[b..b + 32].iter().sum())).unwrap();
+                500.0 + 25.0 * (best + 16) as f64
+            },
+            |v| v.parse().unwrap(),
+        );
         let w = std::f64::consts::TAU * f0 / rate;
-        let iq: Vec<Complex32> = x.iter().enumerate().map(|(n, &a)| a * Complex32::from_polar(1.0, -((w * n as f64) % std::f64::consts::TAU) as f32)).collect();
+        (rate, f0, x.iter().enumerate().map(|(n, &a)| a * Complex32::from_polar(1.0, -((w * n as f64) % std::f64::consts::TAU) as f32)).collect())
+    }
+
+    /// A real recording through the receiver (see `wav_iq`). Prints the SUs that pass their CRC
+    /// and the messages.
+    /// `RUSTSDR_AERO_WAV=path RUSTSDR_AERO_BPS=600 cargo test -p sdr-ch-acars real_aero_recording -- --ignored --nocapture`;
+    /// `RUSTSDR_AERO_EXPECT=text,text`: for each text some message must contain it (testdata/golden.sh).
+    #[test]
+    #[ignore]
+    fn real_aero_recording() {
+        let path = std::env::var("RUSTSDR_AERO_WAV").expect("RUSTSDR_AERO_WAV");
+        let bit_rate: f64 = std::env::var("RUSTSDR_AERO_BPS").map_or(600.0, |v| v.parse().unwrap());
+        let (rate, f0, iq) = wav_iq(&path);
         let mut rx = Receiver::new(rate, bit_rate);
         let mut out = Vec::new();
         for c in iq.chunks(4096) {
@@ -440,8 +601,8 @@ pub(crate) mod tests {
         }
         println!("carrier {f0} Hz, {} SUs passed their CRC, {} user data messages", rx.good_sus, out.len());
         assert!(rx.good_sus > 0);
-        if let Ok(want) = std::env::var("RUSTSDR_AERO_EXPECT") {
-            assert!(out.iter().any(|u| u.data.iter().map(|&b| (b & 0x7F) as char).collect::<String>().contains(&want)), "no message with {want}");
+        for want in std::env::var("RUSTSDR_AERO_EXPECT").iter().flat_map(|w| w.split(',')) {
+            assert!(out.iter().any(|u| u.data.iter().map(|&b| (b & 0x7F) as char).collect::<String>().contains(want)), "no message with {want}");
         }
     }
 }

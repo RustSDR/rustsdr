@@ -10,7 +10,8 @@ never committed (`.gitignore`); the first run downloads about 80 MB.
 | ADS-B | `adsb/modes1.bin`, 8-bit IQ at 2 MS/s | antirez/dump1090 `testfiles/` (BSD-3-Clause) | at least 319 messages; one aircraft, 4D2023 AMC421, at its position |
 | FT8 | `ft8/*.wav`, 62 periods at 12 kHz with WSJT-X's decodes in `*.txt` | kgoba/ft8_lib `test/wav/` (MIT) | at least 85% of WSJT-X's decodes (90% when added) |
 | HFDL | `hfdl/hfdl_21931khz.wav`, 8 s of IQ at 24 kHz | airframesio/xng `crates/xng-mode-hfdl/tests/data/` (Apache-2.0), cut from a sigidwiki recording (CC BY-SA) | the squitter dumphfdl reads: ground station 4, frame 2397 |
-| Inmarsat aero | `aero/aero_600.wav`, 12 s of 600 bit/s P-channel audio | airframesio/xng `crates/xng-mode-aero/tests/data/`, from JAERO's sample (MIT) | the ACARS message from B-16333 |
+| Inmarsat aero | `aero/aero_600.wav`, 12 s of 600 bit/s P-channel audio | airframesio/xng `crates/xng-mode-aero/tests/data/`, from JAERO's sample (MIT) | the ACARS messages from B-16333 and HL8217 |
+| Inmarsat aero C-band bursts | `aero/aero_burst1.wav` and `aero/aero_burst2.wav`, 6.8 s each of 1200 bit/s T-channel audio, two bursts per file | airframesio/xng `crates/xng-mode-aero/tests/data/`, from JAERO's samples (MIT) | the ADS-C messages xng reads: C-GGTS's B6 `/YQXE2YA.ADS.C-GGTS07224…` and AES AE04D9's H1 `#M1B/B6 YQXE2YA.ADS.…`, each joined from both bursts |
 | Cubesats | `cubesat/*.wav`, nineteen FM-demodulated satellite passes (AX.25 AFSK, G3RUH 4800/9600, AX100 in both modes, U482C, CCSDS Reed-Solomon, SMOG-P and ATL-1 at 1250 Bd with AO-40 and RA frames, BEESAT-9 and TechnoSat Mobitex) and in SSB audio FUNcube-1 (BPSK, AO-40 FEC) and the QO-100 beacon (400 Bd Manchester DBPSK, AO-40 FEC) | daniestevez/satellite-recordings (Unlicense) | at least the frames each gave when added (1 to 9 per file) |
 | STD-C | `stdc/stdc_egc.wav`, 14 s of TDM IQ at 24 kHz | airframesio/xng `crates/xng-mode-stdc/tests/data/`, cut from a sigidwiki recording (CC BY-SA) | the frame xng reads: frame number 5987 (the window holds no EGC message) |
 | VDL2 | `vdl2/vdl2_offair.wav`, 6 s of IQ at 50 kHz | airframesio/xng `crates/xng-mode-vdl2/tests/data/`, cut from a sigidwiki recording (CC BY-SA) | two of the three HB-IJW messages xng reads: the A9 EHAM ATIS and the _d (LX072K) |
@@ -25,7 +26,6 @@ Openly licensed recordings for more decoders, still to wire up:
 | Decoder | Recording | Source and licence |
 |---|---|---|
 | Cubesats, packet | about 85 more satellite WAVs | daniestevez/satellite-recordings (Unlicense) |
-| Inmarsat aero C-band bursts | `1200bps_burst*.i16` | airframesio/xng `crates/xng-mode-aero/tests/data/` (JAERO MIT) |
 | DSC | VHF calls as WAV | airframesio/xng `crates/xng-mode-dsc/tests/testdata/vhf/` (Apache-2.0) |
 | COSPAS-SARSAT, second generation | `sgb/sgb_*.cs8` | airframesio/xng `bench/data/` (Apache-2.0), from dec406 (MIT) |
 | ISM (OOK/FSK) | more URH captures | jopohl/urh `tests/data/` (GPL-3.0) |

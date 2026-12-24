@@ -1,6 +1,7 @@
 //! Aircraft data link messages: ACARS (AM, 2400 bit/s MSK, ARINC 618) and VDL Mode 2 (D8PSK
 //! 31.5 kbit/s with ACARS over AVLC) around 131–137 MHz, and ACARS over the Inmarsat Classic Aero
-//! P-channel (600 or 1200 bit/s, ground to aircraft) at 1545–1547 MHz. Settings
+//! P-channel (600 or 1200 bit/s, ground to aircraft) at 1545–1547 MHz and in its T-channel
+//! bursts (aircraft to ground, read on the C-band feeder downlink). Settings
 //! `{mode: "acars" | "vdl2" | "aero600" | "aero1200"}`.
 //! Emits `acars` {freq_hz, mode, reg, flight, label, block, msg_no, text, crc_ok, source,
 //! icao?, station?, ges?} per message, multi-block messages joined; `freq_hz` is the carrier offset

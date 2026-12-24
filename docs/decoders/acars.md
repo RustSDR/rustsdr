@@ -6,7 +6,7 @@ ACARS and VDL2 carry short text messages between airliners and their airlines, a
 
 ACARS (Aircraft Communications Addressing and Reporting System) dates from the late 1970s. It lets an aircraft and its airline exchange short messages without a voice call: departure and arrival times, fuel, weather, delays, technical reports and much more. The classic signal is AM at 2400 bit/s; you can hear it as a short, harsh buzz. VDL Mode 2 (VDL2) is the faster digital successor (31.5 kbit/s). It carries the same kind of messages, and also the aircraft's 24-bit ICAO address. In Europe, much of the traffic has moved to VDL2.
 
-Far from land, aircraft send and receive ACARS through Inmarsat satellites. The satellite sends the ground-to-aircraft traffic on narrow P-channels at 600 or 1200 bit/s near 1545 MHz, and anyone under the satellite can receive them. The messages carry the aircraft's 24-bit address and the ground earth station.
+Far from land, aircraft send and receive ACARS through Inmarsat satellites. The satellite sends the ground-to-aircraft traffic on narrow P-channels at 600 or 1200 bit/s near 1545 MHz, and anyone under the satellite can receive them. The messages carry the aircraft's 24-bit address and the ground earth station. The 1200 bit/s setting also reads the aircraft's own short T-channel bursts (aircraft to ground), which a dish hears on the satellite's C-band feeder downlink; they often carry ADS-C position reports.
 
 ## Where and when to hear it
 
@@ -36,7 +36,7 @@ There is no scan yet. Listening to all European ACARS channels at once is planne
 ## Nothing decodes?
 
 - Pick the right mode: ACARS channels need the ACARS setting, VDL2 channels the VDL2 setting and aero channels the right speed (600 or 1200 bit/s). The band buttons set this for you.
-- Aero: put the narrow carrier within about 200 Hz of the centre and correct the dongle's ppm; the decoder needs a clean signal (about 9 dB Eb/N0). The 10500 bit/s carriers and the voice channels are not decoded.
+- Aero: put the narrow carrier within about 200 Hz of the centre and correct the dongle's ppm; the decoder needs a clean signal (about 9 dB Eb/N0). The 10500 bit/s carriers, the voice channels and the R-channel access bursts are not decoded.
 - Correct the frequency error (ppm). VDL2 is sensitive to a dongle that is a few kHz off.
 - Lower the gain. Strong FM broadcast and pager signals can overload the dongle; an FM band-stop filter helps.
 - Try during the day. At night there are few flights.
