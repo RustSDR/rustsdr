@@ -414,6 +414,9 @@ const GSM_REPORT: usize = 20;
 /// LTE: one search per 100 ms, a report every 5.
 const LTE_PERIOD: usize = 192_000;
 const LTE_REPORT: usize = 5;
+/// NR: one search per 0.5 s. Each costs about 60 ms of a core at 30 kHz SCS (±100 kHz in 21
+/// offsets), too much for every 100 ms beside the rest of the receiver at 8 MS/s.
+const NR_PERIOD_S: f64 = 0.5;
 /// Input kept for a SIB1 look: subframe 5 of an even frame after the 12 ms search block.
 const SIB1_CAPTURE_S: f64 = 0.035;
 
@@ -523,7 +526,8 @@ impl RxChannel for Channel {
                 }
             }
             Tech::Look(s) => {
-                let (block, period) = (s.look.block(), (s.look.rate() * 0.1) as usize);
+                let every = if matches!(s.look, Look::Nr(..)) { NR_PERIOD_S } else { 0.1 };
+                let (block, period) = (s.look.block(), (s.look.rate() * every) as usize);
                 for &v in &self.x {
                     if s.skip > 0 {
                         s.skip -= 1;
@@ -698,7 +702,7 @@ mod tests {
         let mib = nr::Mib { sfn: 8, ..Default::default() };
         let mut ch = CellScan { kind: "nr" }.create(json!({ "freq_hz": nr::gscn_hz(7846), "scs_khz": 30.0 }), nr::rate(30e3)).unwrap();
         let mut out = ChannelOutput::default();
-        for c in synth::nr(333, 30e3, &mib, 30, 9_000.0, 0.0, 3).chunks(8192) {
+        for c in synth::nr(333, 30e3, &mib, 130, 9_000.0, 0.0, 3).chunks(8192) {
             ch.process(c, &mut out);
         }
         let cell = &out.events.iter().rev().find(|e| e.kind == "cell").expect("NR cell").payload;

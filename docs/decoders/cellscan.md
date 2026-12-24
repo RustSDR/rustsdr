@@ -40,6 +40,8 @@ Levels are relative to the radio's full scale, not calibrated dBm. The scan take
 
 The cell scanner also runs as live channels for other programs and the API: `cellscan_lte` (with SIB1 when the rate allows), `cellscan_umts` and `cellscan_nr` (`scs_khz` 15 or 30), each reporting its cell and the clock error it measures. `cellscan_lte` takes the radio's full rate up to 20 MS/s, so a HackRF at 16 or 20 MS/s gets SIB1 live too; this was checked on a real 10 MHz cell with two antennas.
 
+`cellscan_nr` searches ±100 kHz around the frequency you give it, enough for a radio off by 25 ppm at 3.8 GHz, and looks once every half second so it keeps up at 8 MS/s. Tune it to the block's GSCN raster frequency. A 5G sync block is 3.6 MHz (15 kHz spacing) or 7.2 MHz (30 kHz) wide and comes in short bursts, so it barely shows in an averaged sweep; narrow peaks a sweep shows are not sync blocks.
+
 ## Nothing decodes?
 
 - Pick a channel with a strong, always-on 200 kHz carrier. Many channels are empty or used by 4G/5G.

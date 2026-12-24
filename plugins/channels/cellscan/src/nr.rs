@@ -77,6 +77,9 @@ pub struct Found {
 /// SSB bursts repeat every 20 ms when a phone first looks for a cell.
 pub const PERIOD_S: f64 = 0.02;
 
+/// Widest carrier offset searched: a ±25 ppm radio at 3.8 GHz (top of n78), whatever the SCS.
+pub const MAX_OFFSET_HZ: f64 = 100e3;
+
 pub struct NrRx {
     scs: f64,
     n: usize,
@@ -117,7 +120,8 @@ impl NrRx {
         f.resize(self.n, Complex32::default());
         self.fft.process(&mut f);
         let bin_hz = rate / self.n as f64;
-        let (step, steps) = (self.scs / 3.0, 9i64);
+        let step = self.scs / 3.0;
+        let steps = (MAX_OFFSET_HZ / step).ceil() as i64;
         let (mut best, mut at) = (0f32, (0usize, 0usize, 0i64));
         let mut y = vec![Complex32::default(); self.n];
         for h in -steps..=steps {
@@ -407,6 +411,49 @@ mod tests {
         let mut rng = crate::synth::Rng::new(8);
         let noise: Vec<Complex32> = (0..rx.block()).map(|_| rng.gauss(1.0)).collect();
         assert_eq!(rx.search(&noise), None);
+    }
+
+    #[test]
+    fn finds_an_ssb_a_cheap_clock_puts_far_off() {
+        // −15 ppm at 3.5 GHz is +52 kHz; ±25 ppm at 3.8 GHz is ±95 kHz; 15 kHz SCS at 2.7 GHz ±67 kHz.
+        for (pci, scs, off) in [(17u16, 30e3, 52_000.0), (600, 30e3, -97_000.0), (901, 15e3, 50_000.0), (44, 15e3, -67_000.0)] {
+            let rx = NrRx::new(scs);
+            let x = crate::synth::nr(pci, scs, &mib(), 2, off, 10.0, pci as u64);
+            let f = rx.search(&x[5_000..5_000 + rx.block()]).unwrap_or_else(|| panic!("PCI {pci} at {off} Hz: not found"));
+            assert_eq!(f.pci, pci);
+            assert!((f.offset_hz - off).abs() < 300.0, "PCI {pci}: {} Hz, want {off}", f.offset_hz);
+        }
+    }
+
+    /// A real capture: `NR_CS8` = signed 8-bit IQ (HackRF), `NR_RATE` its rate (default 8 MS/s),
+    /// `NR_SCS_KHZ` 30 (default) or 15. Prints every block's cell, then runs the live channel and
+    /// its speed against real time.
+    #[test]
+    #[ignore]
+    fn real_capture() {
+        use sdr_plugin_api::RxChannelPlugin;
+        let Ok(path) = std::env::var("NR_CS8") else { return };
+        let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let (rate, scs) = (env("NR_RATE", 8e6), env("NR_SCS_KHZ", 30.0));
+        let iq: Vec<Complex32> = std::fs::read(path).unwrap().as_chunks::<2>().0.iter().map(|&[i, q]| Complex32::new(i as i8 as f32, q as i8 as f32) / 128.0).collect();
+        let tech = if scs == 30.0 { "nr30" } else { "nr15" };
+        let (step, len) = ((rate * PERIOD_S) as usize, (rate * 0.025) as usize);
+        let mut found = 0;
+        for (i, from) in (0..iq.len().saturating_sub(len)).step_by(step).enumerate() {
+            if let Some(cell) = crate::detect(tech, &iq[from..from + len], rate, 0.0) {
+                found += 1;
+                println!("block {i}: {cell}");
+            }
+        }
+        println!("{found} of {} blocks found a cell", iq.len() / step);
+        let mut ch = crate::CellScan { kind: "nr" }.create(serde_json::json!({ "scs_khz": scs }), rate).unwrap();
+        let mut out = sdr_plugin_api::ChannelOutput::default();
+        let t = std::time::Instant::now();
+        for c in iq.chunks(65_536) {
+            ch.process(c, &mut out);
+        }
+        let secs = t.elapsed().as_secs_f64();
+        println!("live channel: {:.2} s for {:.2} s of signal ({:.0} % of real time), {} events", secs, iq.len() as f64 / rate, 100.0 * secs * rate / iq.len() as f64, out.events.len());
     }
 
     #[test]
