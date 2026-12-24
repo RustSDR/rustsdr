@@ -41,15 +41,17 @@ pub fn encode(fmt: IqFormat, samples: &[Complex32], out: &mut Vec<u8>) {
                 (s.re * 127.5 + 127.5).clamp(0.0, 255.0) as u8,
                 (s.im * 127.5 + 127.5).clamp(0.0, 255.0) as u8,
             ]),
+            // Rounded, not truncated: truncation moved every HackRF level one step towards zero
+            // (±1 became 0), and a weak DAB block recorded that way no longer synchronised.
             IqFormat::Cs8 => out.extend([
-                (s.re * 127.0).clamp(-128.0, 127.0) as i8 as u8,
-                (s.im * 127.0).clamp(-128.0, 127.0) as i8 as u8,
+                (s.re * 127.0).round().clamp(-128.0, 127.0) as i8 as u8,
+                (s.im * 127.0).round().clamp(-128.0, 127.0) as i8 as u8,
             ]),
             IqFormat::Cs16 => out.extend(
-                ((s.re * 32767.0) as i16)
+                ((s.re * 32767.0).round() as i16)
                     .to_le_bytes()
                     .into_iter()
-                    .chain(((s.im * 32767.0) as i16).to_le_bytes()),
+                    .chain(((s.im * 32767.0).round() as i16).to_le_bytes()),
             ),
             IqFormat::Cf32 => out.extend(s.re.to_le_bytes().into_iter().chain(s.im.to_le_bytes())),
         }
@@ -84,8 +86,8 @@ mod tests {
             v
         };
         assert_eq!(enc(IqFormat::Cu8), [9, 255, 0, 127, 191, 255, 0]);
-        assert_eq!(enc(IqFormat::Cs8), [9, 127, 129, 0, 63, 127, 128]);
-        assert_eq!(enc(IqFormat::Cs16), [9, 0xff, 0x7f, 0x01, 0x80, 0, 0, 0xff, 0x3f, 0xff, 0x7f, 0x00, 0x80]);
+        assert_eq!(enc(IqFormat::Cs8), [9, 127, 129, 0, 64, 127, 128]);
+        assert_eq!(enc(IqFormat::Cs16), [9, 0xff, 0x7f, 0x01, 0x80, 0, 0, 0x00, 0x40, 0xff, 0x7f, 0x00, 0x80]);
         assert_eq!(&enc(IqFormat::Cf32)[1..9], [1.0f32.to_le_bytes(), (-1.0f32).to_le_bytes()].concat());
         assert_eq!(IqFormat::parse("CS16"), Some(IqFormat::Cs16));
         assert_eq!(IqFormat::parse("raw"), None);
@@ -93,6 +95,16 @@ mod tests {
             let b = enc(f);
             let n = f.bytes_per_sample();
             assert!((decode(f, &b[1 + n..]) - s[1]).norm() < 0.01, "{f:?}");
+        }
+    }
+
+    /// A HackRF's levels (n/128) survive a .cs8 recording up to ±64.
+    #[test]
+    fn hackrf_levels_survive_cs8() {
+        for n in -64..=64i8 {
+            let mut v = Vec::new();
+            encode(IqFormat::Cs8, &[Complex32::new(n as f32 / 128.0, -(n as f32) / 128.0)], &mut v);
+            assert_eq!(v, [n as u8, (-n) as u8], "{n}");
         }
     }
 
