@@ -457,6 +457,30 @@ T1 and retries), which help at 9600 baud; callers that do not ask for it get the
 *ID beacon* sends a short UI frame to `ID` with your callsign-SSID and a text, never more often than
 every 10 minutes.
 
+### 📶 Transmit (HackRF, for learning)
+
+Tools › 📶 Transmit sends test signals from a HackRF, through the same gate as `rustsdr transmit-sdr`
+(see [TRANSMISSION.md](../TRANSMISSION.md)). Tick **Enable transmit** first: it is for this session
+only, never saved. Pick the mode: *conducted* (a dummy load, a cable with at least 40 dB attenuation
+or a shielded box; gain at most 20 dB, amplifier off), *SRD* (the licence-free segments, with your
+antenna's gain in dBi; the gain is capped and the duty cycle counted) or *amateur* (your callsign
+from Settings › Transmit; put a filter for the band on the HackRF). Set the frequency, sample rate,
+gain (the cap for this plan shows beside it), length and timeout, and the signal: pick one from the
+list (the test signals, voice from a WAV file, CW, RTTY, PSK31, FT8, FT4, JS8, WSPR, SSTV, APRS,
+POCSAG, or one of your own recordings) or type it as for `--signal`. A message sends for its own
+length, shown in the tab, with a warning when it is longer than the timeout (long SSTV modes need a
+higher one). FT8, FT4, JS8 and WSPR start when you click, not at the next slot: click on a slot
+boundary. The gate's verdict shows as you change anything: the segment it lies in, or why it is
+refused. Aviation, marine, 406 MHz, GNSS and mobile-network bands are refused in every mode.
+
+**Send** is a click only; assistants cannot send. While it sends, a red **ON AIR** bar runs across
+the app; its **Stop** (or Esc) turns the transmitter off at once. A receiver on the same HackRF lets
+go of it and takes it back after; other radios keep receiving. Every transmission is listed with
+its time, frequency, width, mode, gain and length. **Dry run** writes the exact cs8 IQ to a file
+instead (`transmit-dry-run.cs8` in the settings folder unless you name one); a dry run does not
+count against the duty cycle. The demo radio can stand in for the HackRF: it takes the samples and
+sends nothing. The browser build cannot transmit yet.
+
 ### 🔀 Flowgraph
 
 Build your own receiver from blocks, the way GNU Radio does, and run it on a receiver (🔀 Flowgraph in the rail).

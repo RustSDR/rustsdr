@@ -4120,3 +4120,63 @@ fn atsmini_demo_tunes_follows_and_shows_one_sideband() {
     assert!(above > below + 15.0, "{above:.1} dB above the dial, {below:.1} dB below");
     save(&mut h, "atsmini");
 }
+
+/// The Transmit tab (nothing reaches a real radio: a dry run and the demo radio, which sends
+/// nowhere): Send waits for Enable, the gate's verdict shows live (a protected frequency is
+/// refused), a dry run writes its file, and a transmission shows ON AIR until Stop.
+#[test]
+fn transmit_tab_gate_dry_run_and_stop() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let enabled = |h: &Harness<'static, App>| !h.get_by_label("Send").accesskit_node().is_disabled();
+    // Send sits below the form: brought into view first.
+    let send = |h: &mut Harness<'static, App>| {
+        h.get_by_label("Send").scroll_to_me();
+        run_for(h, 100);
+        h.get_by_label("Send").click();
+    };
+    let mut h = harness(Some("demo"));
+    open_tool(&mut h, "📶 Transmit");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Enable transmit").is_some()), "no Transmit tab");
+    assert!(h.query_by_label_contains("not enabled").is_some(), "the gate's verdict before Enable");
+    assert!(!enabled(&h), "Send before Enable");
+    save(&mut h, "transmit_tab");
+    // Never the HackRF in a test.
+    h.get_by_label("Demo radio (sends nowhere)").click();
+    run_for(&mut h, 40);
+    h.get_by_label("Enable transmit").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Allowed: conducted").is_some()), "no verdict after Enable");
+    assert!(enabled(&h), "Send after Enable");
+
+    // ADS-B's frequency: refused in every mode.
+    h.get_by_label("Transmit frequency").set_value_accesskit(1090.0);
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("never transmitted").is_some()), "1090 MHz not refused");
+    assert!(!enabled(&h), "Send on a protected frequency");
+    h.get_by_label("Transmit frequency").set_value_accesskit(100.0);
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Allowed: conducted").is_some()), "100 MHz conducted not allowed");
+
+    // A dry run of 1 s at 2 MS/s: 2 bytes a sample.
+    let out = std::env::temp_dir().join(format!("rustsdr_transmit_tab_{}.cs8", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    h.get_by_label("Write the IQ (cs8) to a file instead of sending").click();
+    run_for(&mut h, 40);
+    h.get_by_label("Dry run file").set_text_value_accesskit(&out.display().to_string());
+    run_for(&mut h, 40);
+    send(&mut h);
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("(dry run)").is_some()), "no dry run in the log");
+    assert_eq!(std::fs::metadata(&out).map(|m| m.len()).ok(), Some(4_000_000));
+    assert!(h.query_by_label_contains("ON AIR").is_none(), "a dry run is not on air");
+    std::fs::remove_file(&out).unwrap();
+
+    // The demo radio for 30 s, stopped at once.
+    h.get_by_label("Write the IQ (cs8) to a file instead of sending").click();
+    h.get_by_label("Transmit length").set_value_accesskit(30.0);
+    run_for(&mut h, 40);
+    send(&mut h);
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("ON AIR").is_some()), "no ON AIR bar");
+    save(&mut h, "transmit_on_air");
+    h.get_by_label("■  Stop transmitting").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("ON AIR").is_none()), "ON AIR after Stop");
+    assert!(wait_until(&mut h, |h| h.query_by_label("stopped").is_some()), "no stopped transmission in the log");
+    // The demo receiver had to let go of the radio, and has it back.
+    assert!(wait_until(&mut h, |h| h.state().running_and_view().0), "the receiver did not come back");
+}

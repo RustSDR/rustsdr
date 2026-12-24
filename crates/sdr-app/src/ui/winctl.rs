@@ -75,6 +75,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
     ("fox", "📊 Level meter", "Level meter and fox hunt: a large meter with peak hold and a tone, and a bug detector that steps through the GSM, LTE, ISM and 2.4 GHz bands"),
     #[cfg(not(target_arch = "wasm32"))]
     ("packet_bbs", "📟 Packet BBS", "Packet BBS: packet radio callers reach a telnet BBS through your own rig; a KISS TNC"),
+    ("sdr_tx", "📶 Transmit", "Transmit: test signals from a HackRF, for learning, through the transmit gate"),
     ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more"),
     ("vna", "📉 Antenna analyser", "Antenna analyser: SWR, impedance, Smith chart and cable length with a NanoVNA, or your radio with a noise source and bridge"),
     ("sky", "🔭 Sky", "Sky map, star tracker and antenna rotator: the Sun, Moon, stars, radio sources and satellites from your location"),
@@ -272,6 +273,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             "packet_bbs" => self.packet.open = true,
             "keys" => self.keys.show = true,
+            "sdr_tx" => self.sdr_tx.open = true,
             _ => {}
         }
     }

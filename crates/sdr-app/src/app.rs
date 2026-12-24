@@ -428,6 +428,8 @@ pub struct App {
     pub(crate) radar: crate::ui::radar::Radar,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) packet: crate::ui::packet_bbs::Packet,
+    /// The Transmit tab (HackRF transmit for learning).
+    pub(crate) sdr_tx: crate::ui::sdr_tx::SdrTx,
     pub(crate) antenna: crate::ui::antenna::Antenna,
     pub(crate) fox: crate::ui::fox::Fox,
     pub(crate) vna: crate::ui::vna::Vna,
@@ -657,6 +659,7 @@ impl App {
             radar: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             packet: Default::default(),
+            sdr_tx: Default::default(),
             antenna: Default::default(),
             fox: Default::default(),
             vna: crate::ui::vna::Vna::new(opts.audio),
@@ -4194,6 +4197,8 @@ impl eframe::App for App {
         self.stop_transcription();
         #[cfg(not(target_arch = "wasm32"))]
         self.tx.stop();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sdr_tx_stop();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -4246,6 +4251,8 @@ impl eframe::App for App {
 
         #[cfg(not(target_arch = "wasm32"))]
         self.tx_bar(ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sdr_tx_bar(ui);
         #[cfg(not(target_arch = "wasm32"))]
         self.packet_bar(ui);
         self.update_bar(ui);
@@ -4408,6 +4415,7 @@ impl eframe::App for App {
         self.radar_frame(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.packet_frame(&ctx);
+        self.sdr_tx_frame(&ctx);
         self.mark_sync();
         self.dvbt_poll();
         self.dab_poll();

@@ -137,7 +137,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] A reverse API and a scripting API (SDRangel). The REST API is documented at `/api/docs` as a plain page, not SwaggerUI, so the server loads nothing from elsewhere.
 - [ ] Pi node: A/B updates (a second root partition and signed update bundles: not small); the app and the browser build connecting to a node over its WebSocket port (`--ws`); the Pi's own Bluetooth in the presence counter.
 - [ ] HackRF transmit for learning (TRANSMISSION.md § HackRF transmit for learning; rules in KNOWLEDGE.md), in this order:
-  - [ ] A Transmit tab with Enable transmit, the mode, ON AIR and Stop (over `Engine::transmitter` and `Engine::transmit`); HackRF transmit in the browser build (WebUSB bulk OUT).
+  - [ ] HackRF transmit in the browser build (WebUSB bulk OUT), and the Transmit tab there.
   - [ ] Checked on air: a weak carrier in the 433 MHz SRD segment received by an RTL-SDR (`cargo test --release -p sdr-server on_air_carrier -- --ignored --nocapture`, not run yet), then each modulator into a cable with attenuators and RustSDR's own decoder on the other end.
   - [ ] Voice and digital-mode leftovers (files and the modes in the tree are done, `sdr_txmodes`): voice from the microphone; RDS on WFM (`sdr_dsp::rds::modulate` exists, a PS/PI setting is needed); M17 (no Codec 2 encoder or M17 modulator in the tree); beacons that repeat while armed.
   - [ ] ATV and DATV (DVB-S/S2; the QO-100 uplink needs an amplifier and a filter), spectrum painting.

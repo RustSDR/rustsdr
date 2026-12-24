@@ -92,7 +92,7 @@ pub enum End {
 /// One line of the transmit log.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TxLog {
-    /// Seconds since 1970 (UTC).
+    /// When it started, seconds since 1970 (UTC).
     pub unix_s: f64,
     pub freq_hz: f64,
     pub width_hz: f64,
@@ -291,23 +291,34 @@ impl Transmitter {
     /// Checks `plan`, opens the radio with `open`, sends `seconds` of what `source` gives (it
     /// fills a block and returns how many samples it wrote, 0 when it has no more), and turns the
     /// radio off. Ends early on the stop flag or the timeout. Every transmission is logged.
+    /// Blocks until it ends: [`Transmitter::start`] and [`Transmitter::finish`] are the same in
+    /// two halves, so [`Sending::run`] can run on another thread.
     pub fn transmit(&mut self, plan: &Plan, open: impl FnOnce() -> sdr_core::Result<Box<dyn TxDevice>>, source: &mut dyn FnMut(&mut [Complex32]) -> usize) -> Result<TxLog, String> {
+        let sending = self.start(plan, open)?;
+        let sent = sending.run(source);
+        self.finish(sent)
+    }
+
+    /// Checks `plan` and opens the radio with `open`: ON AIR from here until the [`Sending`]
+    /// has run (or is dropped). Hand what it returns to [`Transmitter::finish`].
+    pub fn start(&mut self, plan: &Plan, open: impl FnOnce() -> sdr_core::Result<Box<dyn TxDevice>>) -> Result<Sending, String> {
         let v = self.check(plan)?;
-        let mut dev = open().map_err(|e| e.to_string())?;
+        let dev = open().map_err(|e| e.to_string())?;
         self.stop.store(false, Ordering::Relaxed);
-        let (t0, started) = (self.now(), Instant::now());
         self.on_air.store(true, Ordering::Relaxed);
-        let end = self.run(&mut *dev, plan, source, started);
-        // A drop turns the radio off whatever state it is in (after Stop, a timeout or an error).
-        drop(dev);
-        self.on_air.store(false, Ordering::Relaxed);
-        let seconds = started.elapsed().as_secs_f64();
-        if let Some(s) = v.segment {
+        let mode = self.mode.as_ref().map_or("", Mode::name);
+        Ok(Sending { dev: Some(dev), plan: plan.clone(), segment: v.segment, mode, t0: self.now(), timeout_s: self.timeout_s, stop: self.stop.clone(), on_air: self.on_air.clone() })
+    }
+
+    /// Logs a transmission [`Sending::run`] ended and counts it against its segment's duty cycle.
+    pub fn finish(&mut self, sent: Sent) -> Result<TxLog, String> {
+        let Sent { plan, segment, mode, t0, seconds, end } = sent;
+        if let Some(s) = segment {
             self.on_air_by_segment.retain(|(_, t, len)| t + len > t0 - HOUR_S);
             self.on_air_by_segment.push((s, t0, seconds));
         }
-        let unix_s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-        let log = TxLog { unix_s, freq_hz: plan.freq_hz, width_hz: plan.width_hz, mode: self.mode.as_ref().map_or("", Mode::name), gain_db: plan.gain_db, amp: plan.amp, seconds, end: end.clone() };
+        let unix_s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) - seconds;
+        let log = TxLog { unix_s, freq_hz: plan.freq_hz, width_hz: plan.width_hz, mode, gain_db: plan.gain_db, amp: plan.amp, seconds, end: end.clone() };
         self.log.push(log.clone());
         match end {
             End::Done | End::Stopped => Ok(log),
@@ -315,8 +326,53 @@ impl Transmitter {
             End::Failed(e) => Err(format!("transmit stopped: {e}")),
         }
     }
+}
 
-    fn run(&self, dev: &mut dyn TxDevice, plan: &Plan, source: &mut dyn FnMut(&mut [Complex32]) -> usize, started: Instant) -> End {
+/// A transmission the gate let through, with its radio open: [`Sending::run`] sends it (on any
+/// thread), then [`Transmitter::finish`] logs it. Dropped unrun, the radio turns off.
+pub struct Sending {
+    dev: Option<Box<dyn TxDevice>>,
+    plan: Plan,
+    segment: Option<String>,
+    mode: &'static str,
+    t0: f64,
+    timeout_s: f64,
+    stop: Arc<AtomicBool>,
+    on_air: Arc<AtomicBool>,
+}
+
+/// What [`Sending::run`] did, for [`Transmitter::finish`].
+pub struct Sent {
+    plan: Plan,
+    segment: Option<String>,
+    mode: &'static str,
+    t0: f64,
+    seconds: f64,
+    end: End,
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        // A drop turns the radio off whatever state it is in (after Stop, a timeout or an error).
+        self.dev.take();
+        self.on_air.store(false, Ordering::Relaxed);
+    }
+}
+
+impl Sending {
+    /// Sends what `source` gives until the plan's length, Stop or the timeout, and turns the radio off.
+    pub fn run(mut self, source: &mut dyn FnMut(&mut [Complex32]) -> usize) -> Sent {
+        let started = Instant::now();
+        let end = match self.dev.take() {
+            Some(mut dev) => self.send(&mut *dev, source, started),
+            None => End::Failed("no radio".into()),
+        };
+        self.on_air.store(false, Ordering::Relaxed);
+        Sent { plan: self.plan.clone(), segment: self.segment.take(), mode: self.mode, t0: self.t0, seconds: started.elapsed().as_secs_f64(), end }
+    }
+
+    fn send(&self, dev: &mut dyn TxDevice, source: &mut dyn FnMut(&mut [Complex32]) -> usize, started: Instant) -> End {
+        let plan = &self.plan;
         if let Err(e) = dev.start(&TxSettings { freq_hz: plan.freq_hz, rate: plan.rate, gain_db: plan.gain_db, amp: plan.amp }) {
             return End::Failed(e.to_string());
         }
@@ -635,5 +691,41 @@ pub(crate) mod tests {
         assert_eq!(radio.rx_open.load(Ordering::Relaxed), 1, "reopened");
         assert!(e.session().is_running());
         assert_eq!(e.session_mut().take_device().unwrap().frequency(), 145e6, "at the frequency it had");
+    }
+
+    #[test]
+    fn engine_sends_on_another_thread() {
+        let radio = Radio::default();
+        let mut reg = sdr_plugin_api::Registry::default();
+        reg.add_device(radio.clone());
+        let mut e = crate::Engine::new(reg);
+        e.handle(sdr_core::Command::OpenDevice { driver: "mock".into(), id: "1".into() });
+        e.handle(sdr_core::Command::SetFrequency { hz: 145e6 });
+        e.handle(sdr_core::Command::SetRunning(true));
+        let info = DeviceInfo { driver: "mock".into(), id: "1".into(), label: String::new() };
+        e.transmitter().enable(Some(Mode::Conducted));
+        let sending = e.start_transmit(&info, &Plan { seconds: 50.0, ..plan(100e6, 0.0) }).unwrap();
+        assert_eq!(radio.rx_open.load(Ordering::Relaxed), 0, "the receiver let go");
+        let stop = e.transmitter().stop_flag();
+        let on_air = e.transmitter().on_air();
+        let th = std::thread::spawn(move || {
+            sending.run(&mut |b: &mut [Complex32]| {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                carrier(b)
+            })
+        });
+        // The engine and the gate go on while it sends.
+        e.step(0.01);
+        assert!(on_air.load(Ordering::Relaxed));
+        assert!(e.transmitter().check(&plan(100e6, 0.0)).is_ok());
+        stop.store(true, Ordering::Relaxed);
+        let log = e.finish_transmit(th.join().unwrap()).unwrap();
+        assert_eq!((log.end, log.mode), (End::Stopped, "conducted"));
+        assert!(!on_air.load(Ordering::Relaxed) && radio.calls.lock().unwrap().dropped);
+        assert_eq!(radio.rx_open.load(Ordering::Relaxed), 1, "reopened");
+        assert!(e.session().is_running());
+        // A refused plan keeps the receiver.
+        assert!(e.start_transmit(&info, &plan(1090e6, 0.0)).is_err());
+        assert_eq!(radio.rx_open.load(Ordering::Relaxed), 1);
     }
 }

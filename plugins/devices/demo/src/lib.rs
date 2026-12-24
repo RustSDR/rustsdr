@@ -57,6 +57,42 @@ impl DevicePlugin for DemoDevices {
     fn open(&self, _info: &DeviceInfo) -> Result<Box<dyn Device>> {
         Ok(Box::new(DemoDevice::new(Some(sdr_ch_js8::system_clock))))
     }
+
+    /// A transmitter that sends nowhere, at the pace a real radio takes samples: for trying the
+    /// Transmit tab without a radio.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_tx(&self, _info: &DeviceInfo) -> Result<Box<dyn sdr_plugin_api::TxDevice>> {
+        Ok(Box::new(DemoTx { info: info(), rate: 0.0, sent: 0.0, t0: std::time::Instant::now() }))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct DemoTx {
+    info: DeviceInfo,
+    rate: f64,
+    /// Samples taken since `t0`.
+    sent: f64,
+    t0: std::time::Instant,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl sdr_plugin_api::TxDevice for DemoTx {
+    fn info(&self) -> &DeviceInfo {
+        &self.info
+    }
+    fn start(&mut self, s: &sdr_plugin_api::TxSettings) -> Result<()> {
+        (self.rate, self.sent, self.t0) = (s.rate, 0.0, std::time::Instant::now());
+        Ok(())
+    }
+    fn write(&mut self, iq: &[Complex32]) -> Result<()> {
+        self.sent += iq.len() as f64;
+        let due = std::time::Duration::from_secs_f64(self.sent / self.rate.max(1.0));
+        std::thread::sleep(due.saturating_sub(self.t0.elapsed()));
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub struct DemoDevice {

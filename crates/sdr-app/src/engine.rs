@@ -232,6 +232,9 @@ pub struct EngineHandle {
     /// Spectra dropped that way, for the status bar.
     #[cfg(not(target_arch = "wasm32"))]
     dropped: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// The engine's transmit gate, for the Transmit tab's verdict, log and Stop.
+    #[cfg(not(target_arch = "wasm32"))]
+    transmitter: Arc<std::sync::Mutex<sdr_session::transmit::Transmitter>>,
     #[cfg(target_arch = "wasm32")]
     web: Web,
     master: Master,
@@ -256,7 +259,15 @@ enum Msg {
     Recorder(Option<sdr_session::AudioSink>),
     ChannelsRecorder(Option<sdr_session::ChannelsSink>),
     Player(Option<sdr_session::AudioSource>),
+    Transmit(sdr_core::DeviceInfo, sdr_session::transmit::Plan, TxSource, TxDone),
 }
+
+/// The samples a transmission sends ([`sdr_session::transmit::Sending::run`]'s source).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type TxSource = Box<dyn FnMut(&mut [sdr_core::Complex32]) -> usize + Send>;
+/// Gets how a transmission ended.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type TxDone = Box<dyn FnOnce(Result<sdr_session::transmit::TxLog, String>) + Send>;
 
 /// Unread event batches (5 ms apart) before the engine stops sending spectra.
 #[cfg(not(target_arch = "wasm32"))]
@@ -272,12 +283,17 @@ impl EngineHandle {
         let queued = waiting.clone();
         let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let lost = dropped.clone();
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("dsp".into())
             .spawn(move || {
                 let mut engine = Engine::new(registry);
+                _ = gate_tx.send(engine.shared_transmitter());
                 let mut last = Instant::now();
                 let mut loans = Loans::new();
+                // The transmission running on its own thread: how it ends comes back here, where the
+                // engine logs it and gives the receiver its radio back.
+                let mut sending: Option<(std::sync::mpsc::Receiver<sdr_session::transmit::Sent>, TxDone)> = None;
                 loop {
                     loop {
                         match cmd_rx.try_recv() {
@@ -292,9 +308,25 @@ impl EngineHandle {
                             Ok(Msg::ChannelsRecorder(r)) => engine.set_channels_recorder(r),
                             Ok(Msg::Player(p)) => engine.set_player(p),
                             Ok(Msg::Job(job)) => loans.lend(&mut engine, job),
+                            Ok(Msg::Transmit(_, _, _, done)) if sending.is_some() => done(Err("a transmission is running".into())),
+                            Ok(Msg::Transmit(radio, plan, mut src, done)) => match engine.start_transmit(&radio, &plan) {
+                                Err(e) => done(Err(e)),
+                                Ok(s) => {
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    std::thread::spawn(move || _ = tx.send(s.run(&mut *src)));
+                                    sending = Some((rx, done));
+                                }
+                            },
                             Err(std::sync::mpsc::TryRecvError::Empty) => break,
                             Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
                         }
+                    }
+                    let ended = sending.as_ref().map(|(rx, _)| rx.try_recv());
+                    match (ended, sending.take()) {
+                        (Some(Ok(sent)), Some((_, done))) => done(engine.finish_transmit(sent)),
+                        // Its thread panicked: the radio turned off as it unwound.
+                        (Some(Err(std::sync::mpsc::TryRecvError::Disconnected)), Some((_, done))) => done(Err("the transmission stopped after an internal error".into())),
+                        (_, s) => sending = s,
                     }
                     loans.poll(&mut engine);
                     let crashed = loans.step_job();
@@ -323,7 +355,19 @@ impl EngineHandle {
                 }
             })
             .expect("spawn dsp thread");
-        Self { tx, rx, waiting, dropped, master: Master::new(1f32.to_bits().into()) }
+        let transmitter = gate_rx.recv().expect("dsp thread");
+        Self { tx, rx, waiting, dropped, transmitter, master: Master::new(1f32.to_bits().into()) }
+    }
+
+    /// The engine's transmit gate.
+    pub(crate) fn transmitter(&self) -> Arc<std::sync::Mutex<sdr_session::transmit::Transmitter>> {
+        self.transmitter.clone()
+    }
+
+    /// Sends `plan` on `radio` through the gate, on a thread of its own: the engine goes on (other
+    /// radios keep receiving), the gate's Stop ends it, and `done` gets how it ended.
+    pub(crate) fn transmit(&mut self, radio: sdr_core::DeviceInfo, plan: sdr_session::transmit::Plan, source: TxSource, done: TxDone) {
+        _ = self.tx.send(Msg::Transmit(radio, plan, source, done));
     }
 
     /// How many spectra the engine has left out because the screen fell behind.

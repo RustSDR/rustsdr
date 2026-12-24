@@ -58,6 +58,7 @@ pub mod radar_guide;
 pub mod radio_use;
 pub mod rings;
 pub mod scan;
+pub mod sdr_tx;
 pub mod settings;
 pub mod update;
 pub mod satnogs;

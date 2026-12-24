@@ -87,6 +87,11 @@ VOR), marine (156–162.05 MHz, so also AIS and DSC), the 406 MHz distress band,
     on voice, inside the passband on the digital modes; `DE CALL` on CW).
   - FT8, FT4, JS8 and WSPR start with the protocol's offset into the slot: send them on a slot
     boundary.
+- **The Transmit tab** (desktop): Enable transmit (never saved), the mode, frequency, rate, gain up
+  to the gate's cap, amplifier where allowed, timeout, a signal picker, the gate's verdict live, Send
+  on a click, the red ON AIR bar with Stop, the session's log and a dry run. The transmission runs on
+  its own thread (`Engine::start_transmit`, `Sending::run`, `Engine::finish_transmit`), so the app
+  and other radios go on. Assistants cannot send from it.
 
 ## Never (closed, whatever another tool does)
 - **Jamming and flooding:** jammers of any kind; BLE advertisement spam, Wi-Fi beacon spam (fake SSIDs)

@@ -140,6 +140,8 @@ sdr-wifi = { path = "../../adapters/wifi" }
 sdr-mqtt = { path = "../../adapters/mqtt" }
 sdr-radar = { path = "../sdr-radar" }
 sdr-dev-coherent = { path = "../../plugins/devices/coherent" }
+# The Transmit tab's signals: voice and the amateur digital modes.
+sdr-txmodes = { path = "../sdr-txmodes" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Name the macOS application menu (About/Hide/Quit) "RustSDR" instead of the binary name.

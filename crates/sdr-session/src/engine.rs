@@ -1,7 +1,8 @@
 //! Real-time driver for a `Session`: paces sample processing by wall clock and mixes channel audio.
 //! Shared by every frontend (desktop app, CLI, web server).
 
-use crate::transmit::{Plan, Transmitter, TxLog};
+use crate::transmit::{Plan, Sending, Sent, Transmitter, TxLog};
+use std::sync::{Arc, Mutex, MutexGuard};
 use crate::{ChannelAudio, Session};
 use sdr_core::{Command, Complex32, DeviceInfo, Event};
 use sdr_plugin_api::Registry;
@@ -45,8 +46,11 @@ pub struct Engine {
     /// Audio frames the player owes while no radio runs.
     play_owed: f64,
     mix: Vec<f32>,
-    /// The transmit gate: off at every start.
-    tx: Transmitter,
+    /// The transmit gate: off at every start. Shared, so a window can check plans and read the
+    /// log while a transmission runs on another thread.
+    tx: Arc<Mutex<Transmitter>>,
+    /// The receiver's radio while it transmits, to open again as it was: (radio, rate, Hz, settings).
+    tx_rx: Option<(DeviceInfo, f64, f64, serde_json::Value)>,
 }
 
 impl Engine {
@@ -56,7 +60,7 @@ impl Engine {
 
     /// Wraps a session that is already set up (device opened, channels added).
     pub fn from_session(session: Session) -> Self {
-        Self { session, audio: None, taps: Vec::new(), recorder: None, channels_rec: None, player: None, owed: 0.0, play_owed: 0.0, mix: Vec::new(), tx: Transmitter::new() }
+        Self { session, audio: None, taps: Vec::new(), recorder: None, channels_rec: None, player: None, owed: 0.0, play_owed: 0.0, mix: Vec::new(), tx: Arc::default(), tx_rx: None }
     }
 
     pub fn handle(&mut self, cmd: Command) {
@@ -100,33 +104,57 @@ impl Engine {
     }
 
     /// Transmit's enable, mode, timeout, ON AIR, Stop and log.
-    pub fn transmitter(&mut self) -> &mut Transmitter {
-        &mut self.tx
+    pub fn transmitter(&self) -> MutexGuard<'_, Transmitter> {
+        self.tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The same gate, for another thread (a window's live verdict, log and Stop).
+    pub fn shared_transmitter(&self) -> Arc<Mutex<Transmitter>> {
+        self.tx.clone()
     }
 
     /// Sends `plan` on `radio` through the gate ([`Transmitter::transmit`]). Half-duplex: a
     /// receiver on the same radio lets go of it while it transmits and takes it back after, at the
-    /// same rate, frequency and settings; its receivers stay. Blocks until the transmission ends.
+    /// same rate, frequency and settings; its receivers stay. Blocks until the transmission ends;
+    /// [`Engine::start_transmit`] and [`Engine::finish_transmit`] are the same in two halves.
     pub fn transmit(&mut self, radio: &DeviceInfo, plan: &Plan, source: &mut dyn FnMut(&mut [Complex32]) -> usize) -> Result<TxLog, String> {
+        let sending = self.start_transmit(radio, plan)?;
+        let sent = sending.run(source);
+        self.finish_transmit(sent)
+    }
+
+    /// Checks `plan` and opens `radio` for it (a receiver on that radio lets go of it). Run the
+    /// [`Sending`] on any thread while this engine goes on stepping (other radios keep
+    /// receiving), then give what it returns to [`Engine::finish_transmit`].
+    pub fn start_transmit(&mut self, radio: &DeviceInfo, plan: &Plan) -> Result<Sending, String> {
         // A refused plan leaves the receiver alone.
-        self.tx.check(plan)?;
-        let rx = self.session.take_device();
-        let (other, was) = match rx {
+        self.transmitter().check(plan)?;
+        match self.session.take_device() {
             Some(d) if d.info().driver == radio.driver && (radio.id.is_empty() || d.info().id == radio.id) => {
-                let was = (d.info().clone(), d.sample_rate(), d.frequency(), d.settings());
-                drop(d);
-                (None, Some(was))
+                self.tx_rx = Some((d.info().clone(), d.sample_rate(), d.frequency(), d.settings()));
             }
-            d => (d, None),
-        };
+            Some(d) => self.session.return_device(d),
+            None => {}
+        }
         let session = &self.session;
-        let r = self.tx.transmit(plan, || session.registry().device(&radio.driver).ok_or_else(|| sdr_core::Error::NotFound(format!("device plugin {}", radio.driver)))?.open_tx(radio), source);
-        match (other, was) {
-            (Some(d), _) => self.session.return_device(d),
-            (None, Some((info, rate, hz, settings))) => self.session.reopen_device(&info, rate, hz, settings),
-            (None, None) => {}
+        let r = self.tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).start(plan, || session.registry().device(&radio.driver).ok_or_else(|| sdr_core::Error::NotFound(format!("device plugin {}", radio.driver)))?.open_tx(radio));
+        if r.is_err() {
+            self.reopen_receiver();
         }
         r
+    }
+
+    /// Logs a transmission [`Engine::start_transmit`] began, and gives the receiver its radio back.
+    pub fn finish_transmit(&mut self, sent: Sent) -> Result<TxLog, String> {
+        let r = self.transmitter().finish(sent);
+        self.reopen_receiver();
+        r
+    }
+
+    fn reopen_receiver(&mut self) {
+        if let Some((info, rate, hz, settings)) = self.tx_rx.take() {
+            self.session.reopen_device(&info, rate, hz, settings);
+        }
     }
 
     /// Processes `elapsed_s` worth of samples and returns the events produced.
