@@ -33,7 +33,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] ATS-Mini on the real radio (firmware 2.11 and 2.34+): the status log switched on and back off, the view following the knob, tuning by encoder steps (E/e or R/r by layout) and by `F`, the mode keys, the band and the receiver's mode on every tune (the broadcast bands from 11M to 90M on newer firmware too), the receiver following a mode turned on the radio, the sound card's IQ the right way round in USB and LSB, no reset on open or close; a band scan, the FM station list and the Band monitor (how long each tune takes, what its meter reads); and a browser version (no sound-card IQ there yet).
 - [ ] RTL-SDR `direct_sampling` 0 refused when the tuner is unknown.
 - [ ] Z-Wave's second channel follows the receiver.
-- [ ] Spur-comb and tuning-step rules in `crates/sdr-session/src/relate.rs`: tuned on one real RTL-SDR sweep only. A HackRF sweep of 3.4–3.8 GHz showed its own narrow spurs on a 625 kHz / 1.25 MHz grid (3485.000, 3597.500, 3598.750, 3646.875 MHz) that looked like 5G sync blocks: check that the rules mark them.
+- [ ] Spur rules in `crates/sdr-session/src/relate.rs` (comb, tuning step, 625 kHz grid): tuned on RTL-SDR and HackRF sweeps only; check them on an Airspy, an SDRplay and the Mini SDR.
 - [ ] The Mini SDR drops off USB behind hubs: seen once, 6.6 s into an 8 MS/s FM capture behind two hubs (request failed with 0xe00002d8; a monitor's USB audio on the same hub dropped too; back only after a replug). Does the hub reset under load? Try a powered hub.
 - [ ] Unexplained pairs in a room sweep, 2.16 MHz apart: 41.906/44.066 MHz and 51.569/53.725 MHz.
 - [ ] RTL-SDR spec open questions on the dongle: PLL lock, register 0x05 bit 7.

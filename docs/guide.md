@@ -634,7 +634,8 @@ templates. Templates and pictures stay in memory for the session and are never s
 against anything you did not record, and none of it can be started from the assistant endpoint or the REST API.
 The report groups signals by service (else band), the ones to look closer at first and open; within a group,
 neighbours within 200 kHz fold into one row and the ten oddest rows show. Harmonics, mixing products and the
-radio's own spurs (a crystal comb, a spur in every tuning step) fold under the signal they come from and do
+radio's own spurs (a crystal comb, a spur at the same place in each tuning step even if some steps miss it,
+a HackRF's spurs on a 625 kHz grid) fold under the signal they come from and do
 not count as look closer. *Rings* shows each signal as a dot, the stronger the nearer the centre, around the
 dial by frequency; click one to tune there. "Appeared during the sweep" needs two passes without it, then two
 with it. The report has the same filters as the band monitor's log: strongest at least (dB above the noise),
