@@ -101,9 +101,10 @@ pub struct SourceArgs {
 
 #[derive(clap::Args, Clone)]
 pub struct RadioArgs {
-    /// wfm, nfm, am, dsb, usb, lsb or cw.
-    #[arg(long, short, default_value = "wfm", value_parser = parse_mode)]
-    pub mode: Mode,
+    /// wfm, nfm, am, dsb, usb, lsb or cw. Default wfm; with --decode and no mode, only the
+    /// decoders' own sound is heard.
+    #[arg(long, short, value_parser = parse_mode)]
+    pub mode: Option<Mode>,
     /// Channel bandwidth (default depends on the mode).
     #[arg(long, value_parser = parse_hz)]
     pub bandwidth: Option<f64>,
@@ -257,8 +258,11 @@ pub fn open(session: &mut Session, src: &SourceArgs, radio: Option<&RadioArgs>) 
         session.handle(Command::SetDeviceSettings(s));
     }
     if let Some(r) = radio {
-        let settings = RadioSettings { mode: r.mode, bandwidth_hz: r.bandwidth.unwrap_or(r.mode.default_bandwidth()), volume: r.volume, squelch_db: r.squelch, ..Default::default() };
-        session.handle(Command::AddChannel { plugin: "radio".into(), offset_hz: r.offset.unwrap_or(0.0), settings: serde_json::to_value(settings).expect("radio settings") });
+        // A radio beside a decoder mixed its noise into the decoder's sound (DAB+ seemed to play).
+        if let Some(mode) = r.mode.or(r.decode.is_empty().then_some(Mode::Wfm)) {
+            let settings = RadioSettings { mode, bandwidth_hz: r.bandwidth.unwrap_or(mode.default_bandwidth()), volume: r.volume, squelch_db: r.squelch, ..Default::default() };
+            session.handle(Command::AddChannel { plugin: "radio".into(), offset_hz: r.offset.unwrap_or(0.0), settings: serde_json::to_value(settings).expect("radio settings") });
+        }
         for d in &r.decode {
             let (plugin, settings) = match d.split_once(':') {
                 Some((p, json)) => (p, serde_json::from_str(json).map_err(|e| format!("--decode {p}: settings are not JSON ({e})"))?),
@@ -501,7 +505,7 @@ mod tests {
     fn demo_listens_to_wav() {
         let dir = std::env::temp_dir().join("rustsdr_cli_test.wav");
         let src = SourceArgs { device: "demo".into(), freq: None, rate: None, gain: None, sets: vec![] };
-        let radio = RadioArgs { mode: Mode::Wfm, bandwidth: None, offset: Some(200e3), squelch: None, volume: 1.0, decode: vec![] };
+        let radio = RadioArgs { mode: Some(Mode::Wfm), bandwidth: None, offset: Some(200e3), squelch: None, volume: 1.0, decode: vec![] };
         listen(&src, &radio, &InteropArgs::default(), Some(dir.clone()), Some(3.0), None, &[], &AtomicBool::new(false)).unwrap();
         let r = hound::WavReader::open(&dir).unwrap();
         // ~144k expected; start-up latency eats some of the real-time seconds (much more on a slow CI machine).
@@ -521,7 +525,7 @@ mod tests {
         let stop2 = stop.clone();
         let listener = std::thread::spawn(move || {
             let src = SourceArgs { device: "demo".into(), freq: None, rate: None, gain: None, sets: vec![] };
-            let radio = RadioArgs { mode: Mode::Nfm, bandwidth: None, offset: Some(200e3), squelch: Some(0.0), volume: 1.0, decode: vec![] };
+            let radio = RadioArgs { mode: Some(Mode::Nfm), bandwidth: None, offset: Some(200e3), squelch: Some(0.0), volume: 1.0, decode: vec![] };
             listen(&src, &radio, &interop, Some(wav), Some(60.0), None, &[100.0e6, 100.5e6], &stop2)
         });
         let stream = (0..50).find_map(|_| {
@@ -553,7 +557,7 @@ mod tests {
         let wav = std::env::temp_dir().join("rustsdr_rigctl_test.wav");
         let listener = std::thread::spawn(move || {
             let src = SourceArgs { device: "demo".into(), freq: None, rate: None, gain: None, sets: vec![] };
-            let radio = RadioArgs { mode: Mode::Wfm, bandwidth: None, offset: Some(200e3), squelch: None, volume: 1.0, decode: vec![] };
+            let radio = RadioArgs { mode: Some(Mode::Wfm), bandwidth: None, offset: Some(200e3), squelch: None, volume: 1.0, decode: vec![] };
             listen(&src, &radio, &interop, Some(wav), Some(3.0), None, &[], &AtomicBool::new(false))
         });
         let mut buf = [0u8; 2048];

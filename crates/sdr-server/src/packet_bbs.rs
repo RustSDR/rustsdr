@@ -154,7 +154,7 @@ pub fn run(a: &PacketBbsArgs, stop: &AtomicBool) -> Result<(), String> {
         let mut src = a.source.clone();
         let centre = src.freq.unwrap_or(a.dial - 250e3);
         src.freq = Some(centre);
-        let radio = crate::source::RadioArgs { mode: sdr_ch_radio::Mode::Nfm, bandwidth: Some(if a.baud == 9600 { 25e3 } else { 12.5e3 }), offset: Some(a.dial - centre), squelch: None, volume: 1.0, decode: Vec::new() };
+        let radio = crate::source::RadioArgs { mode: Some(sdr_ch_radio::Mode::Nfm), bandwidth: Some(if a.baud == 9600 { 25e3 } else { 12.5e3 }), offset: Some(a.dial - centre), squelch: None, volume: 1.0, decode: Vec::new() };
         (src, radio, tx)
     });
     let printer = |seen: &mut u64| {
