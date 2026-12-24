@@ -170,20 +170,28 @@ fn dab_plus_service_at_another_sample_rate() {
     }
 }
 
-/// A real Band III capture: unsigned 8-bit IQ at 2.048 MS/s (rtl_sdr / welle.io raw), path in
-/// `RUSTSDR_DAB_RAW`. Run with `cargo test -p sdr-ch-dab real_capture -- --ignored --nocapture`.
+/// A real Band III capture at 2.048 MS/s: unsigned 8-bit IQ (rtl_sdr / welle.io raw), or a HackRF's
+/// signed 8-bit IQ when the name ends in `.cs8`; path in `RUSTSDR_DAB_RAW`, the service in
+/// `RUSTSDR_DAB_SID` (default the first). Run with
+/// `cargo test --release -p sdr-ch-dab real_capture -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn real_capture() {
     let path = std::env::var("RUSTSDR_DAB_RAW").expect("RUSTSDR_DAB_RAW");
-    let raw = std::fs::read(path).unwrap();
+    let raw = std::fs::read(&path).unwrap();
+    let signed = path.ends_with(".cs8");
+    let level = |b: u8| if signed { b as i8 as f32 / 128.0 } else { (b as f32 - 127.5) / 128.0 };
     let iq: Vec<Complex32> = raw
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|c| Complex32::new((c[0] as f32 - 127.5) / 128.0, (c[1] as f32 - 127.5) / 128.0))
+        .map(|c| Complex32::new(level(c[0]), level(c[1])))
         .collect();
-    let out = run(json!({}), &iq, ofdm::RATE);
+    let sid: Option<u32> = std::env::var("RUSTSDR_DAB_SID").ok().and_then(|s| s.parse().ok());
+    let out = run(json!({ "sid": sid }), &iq, ofdm::RATE);
+    // Damaged DAB+ access units play as silence: this is the share of sound really decoded.
+    let blocks: Vec<bool> = out.audio.chunks(9_600).map(|b| b.iter().any(|x| x.abs() > 1e-3)).collect();
+    eprintln!("audio: {} of {} tenths of a second decoded", blocks.iter().filter(|&&b| b).count(), blocks.len());
     let count = |k: &str| out.events.iter().filter(|e| e.kind == k).count();
     for k in ["dab_ensemble", "dab_status", "dab_dls", "dab_epg", "dab_slide"] {
         eprintln!("{k}: {} events, last {}", count(k), last(&out, k).map(|v| v.to_string().chars().take(600).collect::<String>()).unwrap_or_default());

@@ -55,7 +55,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] P25 Phase 2 on a real system; NXDN control channel on a real site.
 - [ ] A trunked DMR/P25/NXDN system: call following and LRRP; Cap+/Con+/XPT and LRRP token layouts are `shortcut: [U]`.
 - [ ] Real off-air digital voice: DMR, dPMR, NXDN, P25, YSF, D-Star and M17.
-- [ ] DAB programme guide (SPI/EPG) on a real station (ensemble, DAB+ audio, text and slideshow decode on air); the DVB-T programme list on a real DVB-T multiplex (Denmark sends only DVB-T2, which the finder recognises).
+- [ ] DAB on a real station: the ensemble and its service list decode on air. DAB+ audio, the dynamic label text, the slideshow and the programme guide (SPI/EPG) still need a stronger recording: at about 4 dB carrier SNR almost every DAB+ access unit fails its CRC (the PAD found in the few that pass parses correctly); the DVB-T programme list on a real DVB-T multiplex (Denmark sends only DVB-T2, which the finder recognises).
 - [ ] DVB-T finder on a weak multiplex (about 0 dB SNR and below): the mode flips between 4k, 8k, 16k and 32k from pass to pass, and twice it called a DVB-T2 multiplex DVB-T (8k, 1/16). Report only what most passes agree on. On air at 0 dB and above every pass agreed (two DVB-T2 multiplexes, 50 and 80 passes); at about −6 dB a HackRF saw 32k, 8k and 4k on one.
 - [ ] ACARS, VDL2, AIS and APRS on air: the indoor test antennas (an RTL-SDR's and a HackRF's) heard no bursts at 131–162 MHz (VDL2 3 minutes at 136.975 MHz, ACARS 2–3 at 131.725 MHz, AIS and APRS 3–4 each).
 - [ ] FC2580 sticks have no gain control and clip 2–6 % of samples near strong stations; try the RTL2832's own IF AGC.

@@ -398,6 +398,52 @@ mod tests {
         assert_eq!(pad.tags, [(4, "Björk".to_string()), (1, "Jóga".to_string())]);
     }
 
+    /// The layout seen on air in DAB+: small variable X-PAD fields whose contents indicator list
+    /// mixes the tail of one DLS segment (AppTy 3) with the start of the next (AppTy 2) and its
+    /// continuation, in 4- and 6-byte sub-fields.
+    #[test]
+    fn dls_segments_sharing_a_field() {
+        let msg = "Two segments: the label runs on past sixteen";
+        let stream = dls_groups(msg, true);
+        assert_eq!(stream.len(), 3);
+        // (CI byte, sub-field) lists per field; length codes 0 = 4 bytes, 1 = 6, 4 = 16.
+        let (a, b, c) = (&stream[0], &stream[1], &stream[2]);
+        let fields: Vec<Vec<(u8, &[u8])>> = vec![
+            vec![(0x80 | 2, &a[..16])],
+            vec![(3, &a[16..]), (2, &b[..4]), (0x20 | 3, &b[4..10])],
+            vec![(0x80 | 3, &b[10..])],
+            vec![(0x80 | 2, &c[..16])],
+            vec![(0x80 | 3, &c[16..])],
+        ];
+        let mut pad = Pad::default();
+        let mut got = None;
+        for f in fields {
+            let mut x: Vec<u8> = f.iter().map(|s| s.0).collect();
+            if x.len() < 4 {
+                x.push(0);
+            }
+            for (ci, d) in &f {
+                let len = CI_LEN[(ci >> 5) as usize];
+                x.extend_from_slice(d);
+                x.resize(x.len() + len - d.len(), 0);
+            }
+            x.reverse();
+            if let Some(l) = pad.feed(&x, [0x20, 0x02], true) {
+                got = Some(l);
+            }
+        }
+        assert_eq!(got.as_deref(), Some(msg));
+        // A field lost on the way (a damaged access unit) loses the label until it is sent again.
+        let mut pad = Pad::default();
+        let fields = pad_fields(&dls_groups(msg, false));
+        let mut feed = |f: &Vec<u8>| {
+            let (x, fp) = f.split_at(f.len() - 2);
+            pad.feed(x, [fp[0], fp[1]], true)
+        };
+        assert_eq!(fields.iter().enumerate().filter(|(i, _)| *i != 1).find_map(|(_, f)| feed(f)), None);
+        assert_eq!(fields.iter().find_map(feed).as_deref(), Some(msg));
+    }
+
     #[test]
     fn short_xpad_with_continuation() {
         let msg = "Short X-PAD text";
