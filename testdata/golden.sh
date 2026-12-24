@@ -45,9 +45,11 @@ fi
 # 5000 Bd), ATL-1's RA frames (atl_1), Mobitex (beesat_9, technosat), all at 1250 or 4800 Bd FSK;
 # ao73 is FUNcube-1's differential BPSK with AO-40 FEC in SSB audio, its carrier near 1100 Hz;
 # qo100 is the QO-100 beacon's 400 Bd Manchester-coded DBPSK in SSB audio, its carrier near 1500 Hz;
-# ao40_uncoded is AO-40's uncoded frames on the same kind of signal.
-sats="swiatowid-ax25:2 us01:1 koyo:3 quetzal1:1 facsat_1:8 suomi_100:2 ty_4:3 innosat_2:7 luojia-1:8 gomx_1:1 au03:1 ca03_9k6:9 tw_1c:3 astrocast_9k6:3 smog_p:3 smog_p_5k:3 smog_p_long:3 atl_1:4 beesat_9:1 technosat:2"
-for s in $sats ao73 qo100 ao40_uncoded; do
+# ao40_uncoded is AO-40's uncoded frames on the same kind of signal; by701 is BY70-1's 9600 Bd BPSK
+# (CCSDS concatenated) in SSB audio, its carrier near 12 kHz. cape3 is CAPE-3's AX5043 FEC frames at
+# 1200 Bd; swiatowid is Swiatowid's 9600 Bd image packets (each 58-byte Reed-Solomon piece a frame).
+sats="swiatowid-ax25:2 us01:1 koyo:3 quetzal1:1 facsat_1:8 suomi_100:2 ty_4:3 innosat_2:7 luojia-1:8 gomx_1:1 au03:1 ca03_9k6:9 tw_1c:3 astrocast_9k6:3 smog_p:3 smog_p_5k:3 smog_p_long:3 atl_1:4 beesat_9:1 technosat:2 cape3:1 swiatowid:282"
+for s in $sats ao73 qo100 ao40_uncoded by701; do
     get "https://raw.githubusercontent.com/daniestevez/satellite-recordings/952ddfe53f62a150c53559249c83370630254cab/${s%:*}.wav" "cubesat/${s%:*}.wav"
 done
 
@@ -89,6 +91,7 @@ done
 RUSTSDR_CUBESAT_WAV="$here/cubesat/ao73.wav" RUSTSDR_CUBESAT_BPSK=1200:1100 cargo test --release -q -p sdr-ch-cubesat real_recording -- --ignored
 RUSTSDR_CUBESAT_WAV="$here/cubesat/qo100.wav" RUSTSDR_CUBESAT_BPSK=400:1500 RUSTSDR_CUBESAT_MIN=2 cargo test --release -q -p sdr-ch-cubesat real_recording -- --ignored
 RUSTSDR_CUBESAT_WAV="$here/cubesat/ao40_uncoded.wav" RUSTSDR_CUBESAT_BPSK=400:1500 RUSTSDR_CUBESAT_MIN=3 cargo test --release -q -p sdr-ch-cubesat real_recording -- --ignored
+RUSTSDR_CUBESAT_WAV="$here/cubesat/by701.wav" RUSTSDR_CUBESAT_BPSK=9600:12000 RUSTSDR_CUBESAT_MIN=27 cargo test --release -q -p sdr-ch-cubesat real_recording -- --ignored
 # SatDump decodes 20 frames in this cut.
 RUSTSDR_LRPT_IQ="$here/lrpt/meteor-m2-4.cu8" RUSTSDR_LRPT_MIN=20 cargo test --release -q -p sdr-ch-wxsat real_lrpt_recording -- --ignored
 # dumphfdl reads the same squitter: ground station 4, frame 2397, system table 52.

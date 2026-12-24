@@ -118,6 +118,8 @@ pub fn crc16_x25(data: &[u8]) -> u16 {
 /// HDLC deframer: flags, bit unstuffing, LSB-first bytes and the CRC-16/X.25 check.
 #[derive(Default)]
 pub struct HdlcDeframer {
+    /// Another frame check than CRC-16/X.25, on the frame with its last two bytes.
+    check: Option<fn(&[u8]) -> bool>,
     ones: u32,
     byte: u8,
     nbits: u32,
@@ -126,6 +128,11 @@ pub struct HdlcDeframer {
 }
 
 impl HdlcDeframer {
+    /// A deframer whose frames pass `check` (given the frame with its two check bytes).
+    pub fn with_check(check: fn(&[u8]) -> bool) -> Self {
+        Self { check: Some(check), ..Self::default() }
+    }
+
     /// Feeds one bit; returns a frame whose CRC checks (without the CRC bytes) when a flag ends one.
     pub fn push(&mut self, bit: bool) -> Option<Vec<u8>> {
         if bit {
@@ -148,7 +155,7 @@ impl HdlcDeframer {
                 // The shortest AX.25 frame: two addresses, control, FCS.
                 if self.in_frame && self.nbits == 7 && self.frame.len() >= 17 {
                     let f = std::mem::take(&mut self.frame);
-                    if crc_ok(&f) {
+                    if self.check.unwrap_or(crc_ok)(&f) {
                         out = Some(f[..f.len() - 2].to_vec());
                     }
                 }

@@ -4,7 +4,8 @@
 //!   2400, 2500, 4800, 5000, 9600, 12500 and (from 96 kS/s in) 19200 Bd (the shared `sdr_dsp::packet::G3ruhDemod`)
 //!   carrying AX.25 with the G3RUH scrambler, the GOMspace AX100 framings (`ax100`), "CCSDS
 //!   Reed-Solomon" and "CCSDS Concatenated" (`ccsds`), USP (`usp`), GEOSCAN (`geoscan`), Mobitex
-//!   (`mobitex`, with the BEESAT-1 and BEESAT-9 variants), and at 1250, 2500, 5000 and 12500 Bd
+//!   (`mobitex`, with the BEESAT-1 and BEESAT-9 variants), AX5043 FEC frames (`ax5043`, CAPE-3),
+//!   Swiatowid's image packets (`swiatowid`), and at 1250, 2500, 5000 and 12500 Bd
 //!   SMOG-P's AO-40 FEC frames (`ao40`, long and short), RA frames and signalling frames
 //!   (`smogp`); GOMspace U482C at 4800 Bd AFSK (2400/4800 Hz tones);
 //! - BPSK at 1200, 2400, 4800 and 9600 Bd (the shared `sdr_dsp::psk::Psk` in BPSK mode): AX.25 with
@@ -23,12 +24,14 @@
 
 pub mod ao40;
 pub mod ax100;
+pub mod ax5043;
 pub mod ccsds;
 pub mod doppler;
 pub mod geoscan;
 pub mod kaitai;
 pub mod mobitex;
 pub mod smogp;
+pub mod swiatowid;
 pub mod usp;
 
 use num_complex::Complex32;
@@ -202,6 +205,8 @@ struct Fsk {
     usp: usp::Usp,
     geoscan: geoscan::Geoscan,
     mobitex: mobitex::Mobitex,
+    ax5043: ax5043::Ax5043,
+    swiatowid: swiatowid::Swiatowid,
     smog: Option<Box<Smog>>,
     soft: Vec<f32>,
 }
@@ -218,6 +223,8 @@ impl Fsk {
             usp: usp::Usp::default(),
             geoscan: geoscan::Geoscan::default(),
             mobitex: mobitex::Mobitex::default(),
+            ax5043: ax5043::Ax5043::default(),
+            swiatowid: swiatowid::Swiatowid::default(),
             smog: SMOG_BAUDS.contains(&baud).then(|| {
                 use smogp::{RaFrames, Variant};
                 Box::new(Smog {
@@ -253,6 +260,10 @@ impl Fsk {
             if let Some((name, p)) = self.mobitex.push(bit) {
                 out.push((format!("{name} {b}"), p));
             }
+            if let Some(p) = self.ax5043.push(bit) {
+                out.push((format!("AX5043 {b}"), p));
+            }
+            out.extend(self.swiatowid.push(bit).into_iter().map(|p| (format!("Swiatowid {b}"), p)));
             if let Some(s) = &mut self.smog {
                 for r in &mut s.ra {
                     if let Some(p) = r.push(bit) {
@@ -332,10 +343,15 @@ struct Bpsk {
 impl Bpsk {
     fn new(rate: f64, baud: f64) -> Self {
         let factor = ((rate / (baud * 8.0)).floor() as usize).max(1);
+        let mut psk = Psk::bpsk(rate / factor as f64, baud);
+        // A wide carrier loop with little frequency aid follows the phase noise of a real
+        // downlink (BY70-1 at 9600 Bd: 1 frame of 27 with the defaults); a slow clock loop.
+        psk.set_loop_bandwidths(0.005, 0.05);
+        psk.set_freq_aid(0.005);
         Self {
             baud: baud as u32,
             dec: Decimator::new(factor),
-            psk: Psk::bpsk(rate / factor as f64, baud),
+            psk,
             iq: Vec::new(),
             syms: Vec::new(),
             prev: Complex32::default(),
@@ -836,6 +852,17 @@ mod tests {
         assert_eq!(ev.len(), 1, "{ev:?}");
         assert_eq!(ev[0]["mode"], "BPSK 9600 CCSDS");
         assert_eq!(hex(&ev[0]), data);
+    }
+
+    /// BPSK 9600 CCSDS frames near the threshold, as BY70-1's recording gives them (8 of 8 here, 1
+    /// with the demodulator's default loops, whose frequency aid wanders in the noise).
+    #[test]
+    fn bpsk_ccsds_9600_weak() {
+        let iq: Vec<Complex32> = (0..8u8)
+            .flat_map(|k| synth::bpsk_ccsds(&(0..114).map(|i| (i * 7) as u8 ^ k).collect::<Vec<_>>(), 9600.0, 48_000.0))
+            .collect();
+        let ev = run(&iq, 300.0, 3.3, 48_000.0);
+        assert_eq!(ev.len(), 8, "{ev:?}");
     }
 
     #[test]

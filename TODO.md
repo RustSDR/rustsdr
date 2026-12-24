@@ -70,7 +70,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] HFDL finds 25 bursts where dumphfdl finds 37 frames on the same sigidwiki recording; Inmarsat aero on a real 1545 MHz signal (the band list is unverified; an indoor HackRF heard nothing at 1545.035 and 1545.06 MHz).
 - [ ] PSK31/63/125 on a real HF signal (the test samples look synthetic).
 - [ ] MPT1327 on a real site: auto mode can take other FFSK for MPT1327, and trunk following can tune to an analog voice channel.
-- [ ] Cubesats: 2 of the 11 satellite recordings do not decode.
 - [ ] Burst decoders (BLE, LoRa, DECT) with a slow hardware AGC: do bursts get lost? (ADS-B lost all of them on an R820T's own AGC and now starts at the top gain; ISM, Z-Wave and wM-Bus decode on it.)
 - [ ] The mesh frequencies in Decryption keys › How to add a key (Meshtastic 869.525/433.875/906.875 MHz, MeshCore 869.618/910.525 MHz) on a real mesh (nothing heard at 869.525 MHz in 3 minutes).
 
@@ -94,7 +93,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Check QPSK31/63, PSK125R/250R/500R, UAT FIS-B radar and airspace shapes (the dump978 sample has no rain or circles), aviation SELCAL and the radio clocks (DCF77, MSF, TDF, WWVB) on real recordings.
 - [ ] UAT FIS-B (no usable source): segmented APDUs (long NOTAMs split over several uplinks), products 14–17, more than one graphic record per APDU, AGL polygons and line geometries, the parameter flag.
 - [ ] FreeDV (SDRangel), Angel61 voice, Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
-- [ ] Cubesats: BY70-1's BPSK 9600 recording (`by701.wav`) finds its CCSDS sync but has about 12 % symbol errors after our BPSK demodulator, too many for Reed-Solomon. BEESAT-1 and SMOG-P at 12500 Bd are checked on synthetic frames only (no recording).
+- [ ] Cubesats: BEESAT-1 and SMOG-P at 12500 Bd are checked on synthetic frames only (no recording in daniestevez/satellite-recordings).
 - [ ] DVB-S2X, 16/32APSK, GSE and several streams for DATV, and HbbTV (SDRangel); SECAM in the ATV encoder.
 - [ ] ISM: field decoding for the identify-only families (needs captures; list in KNOWLEDGE.md § ISM devices); X2D and other 868 MHz devices; CC2500 links.
 - [ ] ISM not decoded or identified yet (no frame facts): DPM, Legrand CAD, Arlec RC10, Brel light switch, Mertik fireplace, Falmec hoods, BFT gate; blinds Faher DC305/DC307, Abalon BE301, Lanboo, Yooda.
