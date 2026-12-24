@@ -17,7 +17,7 @@ never committed (`.gitignore`); the first run downloads about 80 MB.
 | VDL2 | `vdl2/vdl2_offair.wav`, 6 s of IQ at 50 kHz | airframesio/xng `crates/xng-mode-vdl2/tests/data/`, cut from a sigidwiki recording (CC BY-SA) | two of the three HB-IJW messages xng reads: the A9 EHAM ATIS and the _d (LX072K) |
 | COSPAS-SARSAT | `sarsat/epirb.wav`, one first-generation EPIRB burst, IQ at 37.5 kHz | airframesio/xng `bench/data/` (Apache-2.0), from sigidwiki | the message xng reads: `A00B0CB61FC0FF02A3C6779F3C0010`, hex ID `4016196C3F81FE0`, country 512, national location PLB |
 | ISM | `ism/steckdose_anlernen.complex` (FSK) and `ism/ook_overshoot.complex16s` (OOK), raw IQ read as 1 MS/s | jopohl/urh `tests/data/` (GPL-3.0) | the 408 FSK bits after the preamble that URH demodulates; PT2262 code `01FF1FF10100` (no published reference) |
-| Meteor LRPT | `lrpt/meteor-m2-4.cu8`, 2.4 s of Meteor-M N2-4 at 72k OQPSK, RTL-SDR IQ at 1.024 MS/s, 150 kHz below the signal | RodeanAzari/ccsds-meteor-lrpt-receiver `data/samples/` (MIT) | at least 17 of the 20 frames SatDump decodes from it (11 when added) |
+| Meteor LRPT | `lrpt/meteor-m2-4.cu8`, 2.4 s of Meteor-M N2-4 at 72k OQPSK, RTL-SDR IQ at 1.024 MS/s, 150 kHz below the signal | RodeanAzari/ccsds-meteor-lrpt-receiver `data/samples/` (MIT) | all 20 frames SatDump decodes from it (11 when added) |
 | NOAA APT | `apt/test_11025hz.wav`, an 822 s pass as FM-demodulated audio | martinber/noaa-apt `test/` (GPL-3.0) | at least 1504 of 1626 lines locked (when added; no published reference) |
 | APRS | `aprs/aprs.wav` and `aprs/aprs_random.wav`, FM-demodulated audio at 24 kHz | handiko/gr-APRS `WAV/` (GPL-3.0) | at least 82 and 69 frames whose CRC checks (when added; no published count) |
 

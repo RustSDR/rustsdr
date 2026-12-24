@@ -661,6 +661,18 @@ mod tests {
         lrpt_end_to_end(true, true);
     }
 
+    /// A weak NRZ-M OQPSK signal: once locked, the frequency aid's noise must not slip the
+    /// timing (with it on, and a wider timing loop until the lock: 15 of the 26 frames).
+    #[test]
+    fn lrpt_weak_oqpsk_keeps_its_frames() {
+        let bits = nrzm(&cadu_bits(&image_packets(2, |x, y| (x + y) as u8), 12, 12));
+        let rate = 256_000.0;
+        let mut iq = psk_iq(&bits, rate, true, OFFSET_HZ, 2.8);
+        iq.extend(vec![Complex32::default(); rate as usize]);
+        let status = last_status(&run("lrpt", rate, &iq));
+        assert!(status["frames_ok"].as_u64().unwrap() >= 22, "{status}");
+    }
+
     /// A recording from `RUSTSDR_<NAME>_IQ`, at `RUSTSDR_<NAME>_RATE`, mixed down by
     /// `RUSTSDR_<NAME>_OFFSET_HZ`: `.cs8` (HackRF), `.cs16`, `.cf32`, anything else unsigned 8-bit
     /// (RTL-SDR); one quiet second appended so the last status reports the totals.

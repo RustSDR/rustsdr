@@ -12,7 +12,7 @@ With a dish there is more, on 1.7 GHz. The European **MetOp** satellites send AH
 
 ## Where and when to hear it
 
-- **Meteor-M LRPT, 137.100 or 137.900 MHz:** the operator sometimes changes which satellite uses which frequency, so try both. RustSDR has buttons for Meteor-M N2-3 and N2-4, and one for the 80k mode that some passes use. N2-3 and N2-4 code their data differentially; RustSDR finds out by itself whether a signal is coded that way, so older recordings still decode. Once locked, every frame's sync marker is looked for again, so a slip of the carrier or the symbol clock costs one frame instead of several.
+- **Meteor-M LRPT, 137.100 or 137.900 MHz:** the operator sometimes changes which satellite uses which frequency, so try both. RustSDR has buttons for Meteor-M N2-3 and N2-4, and one for the 80k mode that some passes use. N2-3 and N2-4 code their data differentially; RustSDR finds out by itself whether a signal is coded that way, so older recordings still decode. Once locked, every frame's sync marker is looked for again, so a slip of the carrier or the symbol clock costs one frame instead of several. Once locked, the demodulator also stops searching for the carrier frequency, as that search's noise could slip the symbol clock; a real N2-4 recording decodes all 20 frames that SatDump finds in it.
 
 - **MetOp-B and MetOp-C AHRPT, 1701.3 MHz.** A dish of 60–100 cm that follows the pass (by hand or with a rotator), an LNA at the feed, and a radio at 6 MS/s or more (HackRF, Airspy). Choose the *ahrpt* button.
 - **NOAA HRPT, 1698, 1702.5 or 1707 MHz (recordings).** Play a recording at 3 MS/s and choose *hrpt*.

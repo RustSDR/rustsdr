@@ -84,6 +84,8 @@ struct Channel {
 pub struct Lrpt {
     dec: Decimator,
     psk: Psk,
+    /// The demodulator's frequency-aid gain, used until the lock.
+    aid: f32,
     oqpsk: bool,
     iq: Vec<Complex32>,
     soft: Vec<f32>,
@@ -145,9 +147,14 @@ impl Lrpt {
         let factor = ((input_rate / (3.0 * symbol_rate)).floor() as usize).max(1);
         let rate = input_rate / factor as f64;
         let bpsk = kind == Kind::Goes;
+        let mut psk = if bpsk { Psk::bpsk(rate, symbol_rate) } else { Psk::new(rate, symbol_rate, oqpsk) };
+        // A narrow timing loop from the start: the first frames come before the lock (a real
+        // N2-4 cut: 20 of its 20 frames, 19 with 0.01 until the lock).
+        psk.set_loop_bandwidths(0.003, 0.02);
         Self {
             dec: Decimator::new(factor),
-            psk: if bpsk { Psk::bpsk(rate, symbol_rate) } else { Psk::new(rate, symbol_rate, oqpsk) },
+            aid: psk.freq_aid(),
+            psk,
             oqpsk,
             iq: Vec::new(),
             soft: Vec::new(),
@@ -258,9 +265,9 @@ impl Lrpt {
             self.diff = diff;
             self.misses = 0;
             self.stats.locked = true;
-            // Locked: a narrower timing loop slips less (a real N2-4 cut, tuned ±2 kHz off: 17–18
-            // of its 20 frames, 12–17 with the acquisition bandwidth; 11 before frames re-synced).
-            self.psk.set_loop_bandwidths(0.003, 0.02);
+            // Locked: the carrier is on frequency, and the frequency aid's noise only slips the
+            // timing by half a symbol now and then (a real N2-4 cut: 17 of its 20 frames with it).
+            self.psk.set_freq_aid(0.0);
         } else {
             self.soft.drain(..CADU_SOFT);
         }
@@ -299,7 +306,7 @@ impl Lrpt {
     }
 
     fn unlock(&mut self) {
-        self.psk.set_loop_bandwidths(0.01, 0.02);
+        self.psk.set_freq_aid(self.aid);
         self.map = None;
         self.stats.locked = false;
         self.partial.iter_mut().for_each(|p| *p = None);

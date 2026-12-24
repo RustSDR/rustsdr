@@ -93,6 +93,11 @@ impl Psk {
         self.aid = gain;
     }
 
+    /// The frequency aid's gain.
+    pub fn freq_aid(&self) -> f32 {
+        self.aid
+    }
+
     /// Estimated symbol SNR in dB from the spread of |I|, |Q| around their mean.
     pub fn snr_db(&self) -> f32 {
         10.0 * (self.level * self.level / self.spread.max(1e-9)).log10()

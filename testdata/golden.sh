@@ -90,7 +90,7 @@ RUSTSDR_CUBESAT_WAV="$here/cubesat/ao73.wav" RUSTSDR_CUBESAT_BPSK=1200:1100 carg
 RUSTSDR_CUBESAT_WAV="$here/cubesat/qo100.wav" RUSTSDR_CUBESAT_BPSK=400:1500 RUSTSDR_CUBESAT_MIN=2 cargo test --release -q -p sdr-ch-cubesat real_recording -- --ignored
 RUSTSDR_CUBESAT_WAV="$here/cubesat/ao40_uncoded.wav" RUSTSDR_CUBESAT_BPSK=400:1500 RUSTSDR_CUBESAT_MIN=3 cargo test --release -q -p sdr-ch-cubesat real_recording -- --ignored
 # SatDump decodes 20 frames in this cut.
-RUSTSDR_LRPT_IQ="$here/lrpt/meteor-m2-4.cu8" RUSTSDR_LRPT_MIN=17 cargo test --release -q -p sdr-ch-wxsat real_lrpt_recording -- --ignored
+RUSTSDR_LRPT_IQ="$here/lrpt/meteor-m2-4.cu8" RUSTSDR_LRPT_MIN=20 cargo test --release -q -p sdr-ch-wxsat real_lrpt_recording -- --ignored
 # dumphfdl reads the same squitter: ground station 4, frame 2397, system table 52.
 RUSTSDR_HFDL_WAV="$here/hfdl/hfdl_21931khz.wav" RUSTSDR_HFDL_EXPECT='"frame_index":2397,"freq_hz"' cargo test --release -q -p sdr-ch-acars real_hfdl_recording -- --ignored
 RUSTSDR_AERO_WAV="$here/aero/aero_600.wav" RUSTSDR_AERO_EXPECT=B-16333,HL8217 cargo test --release -q -p sdr-ch-acars real_aero_recording -- --ignored
