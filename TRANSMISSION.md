@@ -72,6 +72,21 @@ VOR), marine (156–162.05 MHz, so also AIS and DSC), the 406 MHz distress band,
   caps the gain at 20 dB (at most −23 dBm). The 23 cm amateur band lies in a protected GNSS band, so it is refused.
 - **Signal generator** (`sdr_dsp::siggen`) and **`rustsdr transmit-sdr`** (docs/guide.md), with
   `--dry-run` writing the exact cs8 IQ.
+- **Voice and the amateur digital modes** (`sdr_txmodes::parse`, modulators in `sdr_dsp::modulate`),
+  each one decoded back by RustSDR's own receiver in the tests and its width (40 dB down) inside what
+  the gate checks:
+  - Voice from a WAV file: `am:` (3 kHz audio), `nfm:` (2.5 kHz deviation or `nfm:FILE,DEV`, 750 µs
+    pre-emphasis, 3 kHz audio), `wfm:` (75 kHz, 50 µs; stereo with the 19 kHz pilot when the file is
+    stereo), `usb:` and `lsb:` (300–2700 Hz).
+  - `cw:TEXT[,WPM]` (the carrier keyed with 5 ms raised-cosine edges); on USB at 1500 Hz audio, so
+    the RF is the dial plus that: `rtty:` (45.45 Bd, 170 Hz, at 2210 Hz), `psk31:`, `ft8:`, `ft4:`,
+    `js8:CALL,TEXT`, `wspr:CALL,GRID,DBM` and `sstv:IMAGE[,MODE]` (Robot 36 unless named);
+    `aprs:SOURCE>DEST:TEXT` (1200 Bd AFSK on NFM, 3 kHz deviation) and `pocsag:RIC,TEXT` (1200 Bd
+    FSK, ±4.5 kHz).
+  - `,id=CALL` at the end of any of them adds a CW identification after the signal (an 800 Hz tone
+    on voice, inside the passband on the digital modes; `DE CALL` on CW).
+  - FT8, FT4, JS8 and WSPR start with the protocol's offset into the slot: send them on a slot
+    boundary.
 
 ## Never (closed, whatever another tool does)
 - **Jamming and flooding:** jammers of any kind; BLE advertisement spam, Wi-Fi beacon spam (fake SSIDs)

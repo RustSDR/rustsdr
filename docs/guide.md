@@ -990,13 +990,27 @@ rustsdr packet-bbs --bbs 127.0.0.1:2323 --call OZ1ABC-1 --licence amateur --dial
 
 `transmit-sdr` sends a test signal from a HackRF (TRANSMISSION.md, *HackRF transmit for learning*):
 `--signal` is `carrier`, `tone:HZ`, `two-tone:HZ,HZ`, `sweep:FROM,TO` (1 s), `chirp:FROM,TO` (1 ms),
-`noise` or `file:PATH` (your own recording, at its own `--rate`). `--mode conducted` (dummy load, a
+`noise` or `file:PATH` (your own recording, at its own `--rate`), voice from a WAV file (`am:`,
+`nfm:FILE[,DEV]`, `wfm:` (stereo files get stereo with the pilot), `usb:`, `lsb:`) or an amateur
+digital mode: `cw:TEXT[,WPM]`, `rtty:TEXT`, `psk31:TEXT`, `ft8:MESSAGE`, `ft4:MESSAGE`,
+`js8:CALL,TEXT`, `wspr:CALL,GRID,DBM`, `sstv:IMAGE[,MODE]`, `aprs:SOURCE>DEST:TEXT` or
+`pocsag:RIC,TEXT`. The SSB digital modes sit 1500 Hz above `--freq` (RTTY at 2210 Hz). `,id=CALL`
+ends any of them with a CW identification. Without `--seconds` a voice file or message is sent
+whole. `--mode conducted` (dummy load, a
 cable with at least 40 dB attenuation or a shielded box: any frequency outside the protected bands,
 gain at most 20 dB, amplifier off), `srd` (the licence-free segments; gain capped from the segment's
 power limit and `--antenna-dbi`, duty cycle counted) or `amateur` (with `--callsign`). Aviation,
 marine, 406 MHz, GNSS and mobile-network bands are refused in every mode. `--gain` (default 0),
-`--seconds` (default 1) and `--timeout` (default 60 s). Without `--dry-run` it needs
+`--seconds` (default 1, or the whole file or message) and `--timeout` (default 60 s). Without `--dry-run` it needs
 `--i-understand-this-transmits`; Ctrl-C stops at once.
+
+```sh
+rustsdr transmit-sdr --device hackrf --freq 145.5M --rate 2M --mode conducted --signal nfm:talk.wav,id=OZ1ABC --dry-run --out nfm.cs8
+rustsdr transmit-sdr --device hackrf --freq 14.074M --rate 2M --mode amateur --callsign OZ1ABC --signal "ft8:CQ OZ1ABC JO65" --dry-run --out ft8.cs8
+rustsdr transmit-sdr --device hackrf --freq 144.05M --rate 2M --mode amateur --callsign OZ1ABC --signal "cw:CQ CQ DE OZ1ABC K,18" --dry-run
+rustsdr transmit-sdr --device hackrf --freq 144.5M --rate 2M --mode amateur --callsign OZ1ABC --signal "sstv:card.png,Martin M1" --timeout 120 --dry-run
+rustsdr transmit-sdr --device hackrf --freq 144.8M --rate 2M --mode amateur --callsign OZ1ABC --signal "aprs:OZ1ABC-9>APRS:>Testing" --dry-run
+```
 
 `power` hops across ranges wider than the sample rate and averages each hop (`--time` seconds or
 `--repeats` spectra). Output is `text` (frequency/power pairs), `csv` (one line per hop) or

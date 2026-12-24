@@ -6470,6 +6470,7 @@ dependencies = [
  "sdr-rigctl",
  "sdr-session",
  "sdr-sigid",
+ "sdr-txmodes",
  "serde",
  "serde_json",
  "tokio",
@@ -6514,6 +6515,28 @@ dependencies = [
  "sdr-dsp",
  "serde_json",
  "whisper-rs",
+]
+
+[[package]]
+name = "sdr-txmodes"
+version = "0.1.0"
+dependencies = [
+ "ft8",
+ "hound",
+ "image",
+ "js8",
+ "num-complex",
+ "rustfft",
+ "sdr-ch-aprs",
+ "sdr-ch-fsk",
+ "sdr-ch-pager",
+ "sdr-ch-psk",
+ "sdr-ch-radio",
+ "sdr-ch-sstv",
+ "sdr-dsp",
+ "sdr-plugin-api",
+ "serde_json",
+ "wspr",
 ]
 
 [[package]]

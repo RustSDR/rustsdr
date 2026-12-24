@@ -139,8 +139,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] HackRF transmit for learning (TRANSMISSION.md § HackRF transmit for learning; rules in KNOWLEDGE.md), in this order:
   - [ ] A Transmit tab with Enable transmit, the mode, ON AIR and Stop (over `Engine::transmitter` and `Engine::transmit`); HackRF transmit in the browser build (WebUSB bulk OUT).
   - [ ] Checked on air: a weak carrier in the 433 MHz SRD segment received by an RTL-SDR (`cargo test --release -p sdr-server on_air_carrier -- --ignored --nocapture`, not run yet), then each modulator into a cable with attenuators and RustSDR's own decoder on the other end.
-  - [ ] Voice modulators: AM, NFM, WFM (stereo, RDS) and SSB from the microphone or a file.
-  - [ ] Amateur digital modes from the existing encoders: CW and WSPR beacons, RTTY, PSK31, FT8/FT4 and JS8 direct from the HackRF, SSTV, APRS/AX.25, POCSAG on amateur paging, M17.
+  - [ ] Voice and digital-mode leftovers (files and the modes in the tree are done, `sdr_txmodes`): voice from the microphone; RDS on WFM (`sdr_dsp::rds::modulate` exists, a PS/PI setting is needed); M17 (no Codec 2 encoder or M17 modulator in the tree); beacons that repeat while armed.
   - [ ] ATV and DATV (DVB-S/S2; the QO-100 uplink needs an amplifier and a filter), spectrum painting.
   - [ ] Your own devices in the SRD segments: fixed-code OOK/FSK frames (PT2262, EV1527, Intertechno), a frame builder for the ISM decoders' own layouts, LoRa and Meshtastic/MeshCore to your own nodes, a BLE beacon of your own, ANT+ to your own watch, nRF24 to your own devices.
   - [ ] Conducted test signals for the receivers: DAB, DVB-T and the other broadcast generators the tests already have (`synth` modules), into a cable only.

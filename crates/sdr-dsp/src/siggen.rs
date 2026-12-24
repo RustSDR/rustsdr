@@ -1,6 +1,9 @@
-//! Signal generator for the transmitter: carrier, tones, two-tone, linear sweep, chirp and white
-//! noise as IQ blocks at a given sample rate, never above a given peak level.
+//! Signal generator for the transmitter: carrier, tones, two-tone, linear sweep, chirp, white
+//! noise and modulated audio ([`Baseband`]) as IQ blocks at a given sample rate, never above a
+//! given peak level.
 
+pub use crate::modulate::Baseband;
+use crate::Resampler;
 use num_complex::Complex32;
 use std::f64::consts::TAU;
 
@@ -16,6 +19,9 @@ pub enum Signal {
     Sweep { from_hz: f64, to_hz: f64, period_s: f64 },
     /// White Gaussian noise across the whole sample rate.
     Noise,
+    /// Voice, a digital mode's audio or a keyed carrier, modulated and resampled to the IQ rate
+    /// (`crate::modulate`; `sdr_txmodes::parse` builds them from text).
+    Baseband(Baseband),
 }
 
 /// A chirp's period: 1 ms.
@@ -40,14 +46,41 @@ impl Signal {
 
     /// The signal lies within the centre ± this, Hz.
     pub fn half_width_hz(&self, rate: f64) -> f64 {
-        match *self {
+        match self {
             Signal::Carrier => 0.0,
             Signal::Tone(f) => f.abs(),
             Signal::TwoTone(a, b) => a.abs().max(b.abs()),
             Signal::Sweep { from_hz, to_hz, .. } => from_hz.abs().max(to_hz.abs()),
             Signal::Noise => rate / 2.0,
+            Signal::Baseband(b) => b.half_width_hz,
         }
     }
+
+    /// How long the signal lasts, s; `None` for the endless test signals.
+    pub fn duration_s(&self) -> Option<f64> {
+        match self {
+            Signal::Baseband(b) => Some(b.duration_s()),
+            _ => None,
+        }
+    }
+}
+
+/// Zeros after a baseband's end, to push its last samples through the resampler.
+const FLUSH: usize = 64;
+
+/// A [`Baseband`] resampled to the IQ rate, block by block.
+struct Upsampler {
+    re: Resampler,
+    im: Resampler,
+    /// Next baseband sample to resample.
+    pos: usize,
+    i: Vec<f32>,
+    q: Vec<f32>,
+    /// Next of `i`/`q` to send.
+    at: usize,
+    /// FM: radians per sample at full swing, and the phase.
+    step: f64,
+    phase: f64,
 }
 
 pub struct Generator {
@@ -58,6 +91,7 @@ pub struct Generator {
     /// Samples since the start (the sweep's position).
     n: u64,
     rng: u64,
+    up: Option<Upsampler>,
 }
 
 impl Generator {
@@ -72,7 +106,20 @@ impl Generator {
         if matches!(signal, Signal::Sweep { period_s, .. } if period_s * rate < 2.0 || period_s.is_nan()) {
             return Err("a sweep needs at least two samples per period".into());
         }
-        Ok(Self { signal, rate, level, phase: [0.0; 2], n: 0, rng: 0x9E37_79B9_7F4A_7C15 })
+        let up = match &signal {
+            Signal::Baseband(b) => Some(Upsampler {
+                re: Resampler::new(b.rate, rate),
+                im: Resampler::new(b.rate, rate),
+                pos: 0,
+                i: Vec::new(),
+                q: Vec::new(),
+                at: 0,
+                step: TAU * b.fm_deviation_hz.unwrap_or(0.0) / rate,
+                phase: 0.0,
+            }),
+            _ => None,
+        };
+        Ok(Self { signal, rate, level, phase: [0.0; 2], n: 0, rng: 0x9E37_79B9_7F4A_7C15, up })
     }
 
     fn step(&mut self, i: usize, hz: f64) -> Complex32 {
@@ -89,9 +136,13 @@ impl Generator {
         ((self.rng >> 11) as f64 + 1.0) / (1u64 << 53) as f64
     }
 
-    pub fn fill(&mut self, out: &mut [Complex32]) {
+    /// Fills `out` and returns how many samples it wrote: all of them, until a [`Baseband`] ends.
+    pub fn fill(&mut self, out: &mut [Complex32]) -> usize {
         let level = self.level;
-        for s in out {
+        if let (Some(up), Signal::Baseband(b)) = (&mut self.up, &self.signal) {
+            return up.fill(b, level, out);
+        }
+        for s in out.iter_mut() {
             *s = match self.signal {
                 Signal::Carrier => Complex32::new(level, 0.0),
                 Signal::Tone(f) => self.step(0, f) * level,
@@ -107,9 +158,49 @@ impl Generator {
                     let c = |v: f64| (v as f32).clamp(-level, level);
                     Complex32::new(c(r * a.cos()), c(r * a.sin()))
                 }
+                Signal::Baseband(_) => unreachable!("resampled above"),
             };
             self.n += 1;
         }
+        out.len()
+    }
+}
+
+impl Upsampler {
+    fn fill(&mut self, b: &Baseband, level: f32, out: &mut [Complex32]) -> usize {
+        let fm = b.fm_deviation_hz.is_some();
+        let mut n = 0;
+        while n < out.len() {
+            if self.at == self.i.len() {
+                let end = b.samples.len() + FLUSH;
+                if self.pos >= end {
+                    break;
+                }
+                let to = (self.pos + 256).min(end);
+                let (re, im): (Vec<f32>, Vec<f32>) = (self.pos..to).map(|k| b.samples.get(k).map_or((0.0, 0.0), |c| (c.re, c.im))).unzip();
+                self.pos = to;
+                self.at = 0;
+                self.i.clear();
+                self.q.clear();
+                self.re.process(&re, &mut self.i);
+                if !fm {
+                    self.im.process(&im, &mut self.q);
+                }
+                continue;
+            }
+            let k = self.at;
+            self.at += 1;
+            out[n] = if fm {
+                self.phase = (self.phase + self.step * self.i[k] as f64) % TAU;
+                Complex32::new(self.phase.cos() as f32, self.phase.sin() as f32) * level
+            } else {
+                // The resampler may overshoot full scale a little between samples.
+                let c = Complex32::new(self.i[k], self.q[k]);
+                c / c.norm().max(1.0) * level
+            };
+            n += 1;
+        }
+        n
     }
 }
 

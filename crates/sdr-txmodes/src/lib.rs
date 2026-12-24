@@ -1,0 +1,207 @@
+//! Transmit signals from text, for the HackRF's transmit gate: voice from WAV files (AM, NFM, WFM,
+//! SSB) and the amateur digital modes built with the encoders already in the tree (CW, RTTY,
+//! PSK31, FT8/FT4, JS8, WSPR, SSTV, APRS, POCSAG). [`parse`] gives an `sdr_dsp::siggen::Signal`
+//! for its `Generator`, and knows the test signals too.
+
+use sdr_dsp::modulate::{self as m, Baseband, MPX_RATE, NARROW_RATE};
+pub use sdr_dsp::siggen::{Generator, Signal};
+
+/// Where the digital modes sit on USB: the RF frequency is the dial plus this.
+pub const AUDIO_HZ: f64 = 1500.0;
+/// RTTY's audio centre: mark 2295 Hz, space 2125 Hz on USB (mark the higher RF frequency).
+const RTTY_HZ: f64 = 2210.0;
+/// Room left around a digital mode's tones by its SSB filter.
+const GUARD_HZ: f64 = 200.0;
+/// Speech: SSB passband, and the audio band of AM and NFM.
+const SSB_LO: f64 = 300.0;
+const SSB_HI: f64 = 2700.0;
+const SPEECH_HZ: f64 = 3000.0;
+/// Speed of CW, and of the CW identification.
+const WPM: f64 = 20.0;
+
+/// The signals [`parse`] knows, for help texts and errors.
+pub const HELP: &str = "carrier, tone:HZ, two-tone:HZ,HZ, sweep:FROM,TO, chirp:FROM,TO, noise; \
+am:WAV, nfm:WAV[,DEV], wfm:WAV, usb:WAV, lsb:WAV; cw:TEXT[,WPM], rtty:TEXT, psk31:TEXT, \
+ft8:MESSAGE, ft4:MESSAGE, js8:CALL,TEXT, wspr:CALL,GRID,DBM, sstv:IMAGE[,MODE], \
+aprs:SOURCE>DEST[,PATH]:TEXT, pocsag:RIC,TEXT; add ,id=CALL to end with a CW identification";
+
+/// A signal from its text form ([`HELP`]). Files are read and the whole signal is built here.
+pub fn parse(s: &str) -> Result<Signal, String> {
+    let (kind, args) = s.split_once(':').unwrap_or((s, ""));
+    let (args, id) = match args.rsplit_once(",id=") {
+        Some((a, call)) => (a, Some(callsign(call)?)),
+        None => (args, None),
+    };
+    let id = id.as_deref();
+    let need = |ok: bool, what: &str| if ok { Ok(()) } else { Err(format!("{kind}: {what}")) };
+    let bb = match kind {
+        "am" | "nfm" | "usb" | "lsb" => {
+            let (file, dev) = match (kind, args.rsplit_once(',')) {
+                ("nfm", Some((f, d))) => (f, d.trim().parse::<f64>().map_err(|_| format!("nfm: not a deviation in Hz: {d}"))?),
+                _ => (args, 2500.0),
+            };
+            need((100.0..=10e3).contains(&dev), "deviation 100–10000 Hz")?;
+            let audio = with_id(wav(file, NARROW_RATE)?.0, id, 800.0, NARROW_RATE);
+            match kind {
+                "am" => Baseband::am(s, &audio, SPEECH_HZ),
+                "nfm" => Baseband::fm(s, &audio, NARROW_RATE, dev, SPEECH_HZ, 750e-6),
+                _ => Baseband::ssb(s, &audio, SSB_LO, SSB_HI, kind == "usb"),
+            }
+        }
+        "wfm" => {
+            let (l, r) = wav(args, MPX_RATE)?;
+            let (l, r) = (with_id(l, id, 800.0, MPX_RATE), r.map(|r| with_id(r, id, 800.0, MPX_RATE)));
+            Baseband::wfm(s, &l, r.as_deref())
+        }
+        "cw" => {
+            let (text, wpm) = match args.rsplit_once(',').map(|(t, w)| (t, w.trim().parse::<f64>())) {
+                Some((t, Ok(w))) => (t, w),
+                _ => (args, WPM),
+            };
+            need((5.0..=60.0).contains(&wpm), "speed 5–60 WPM")?;
+            need(!text.trim().is_empty(), "no text")?;
+            let text = id.map_or(text.to_string(), |c| format!("{text} DE {c}"));
+            Baseband::cw(s, &text, wpm)
+        }
+        "rtty" => {
+            need(!args.trim().is_empty(), "no text")?;
+            let track = sdr_ch_fsk::synth::rtty(args, 45.45, 170.0, false, NARROW_RATE);
+            usb(s, m::tones(track.iter().map(|f| RTTY_HZ + *f as f64), NARROW_RATE), RTTY_HZ - 85.0, RTTY_HZ + 85.0, id)
+        }
+        "psk31" => {
+            need(!args.trim().is_empty(), "no text")?;
+            let amp = sdr_ch_psk::synth::bpsk(args, 31.25, NARROW_RATE);
+            let audio = amp.iter().enumerate().map(|(i, a)| a * (std::f64::consts::TAU * AUDIO_HZ * i as f64 / NARROW_RATE).cos() as f32).collect();
+            usb(s, audio, AUDIO_HZ - 31.25, AUDIO_HZ + 31.25, id)
+        }
+        "ft8" | "ft4" => {
+            let mode = if kind == "ft8" { ft8::Mode::Ft8 } else { ft8::Mode::Ft4 };
+            let text = args.trim().to_uppercase();
+            let bits = ft8::pack(&text).ok_or(format!("\"{text}\" is not a valid {} message", mode.name()))?;
+            let wave = ft8::modem::waveform(&mode.encode(&bits), mode, AUDIO_HZ, NARROW_RATE);
+            // Started on a period boundary, the tones begin where receivers expect them.
+            let audio = silence(mode.start_s(), NARROW_RATE).chain(wave.iter().map(|c| c.im)).collect();
+            usb(s, audio, AUDIO_HZ, AUDIO_HZ + mode.bandwidth(), id)
+        }
+        "js8" => {
+            let (call, text) = args.split_once(',').ok_or("js8:CALL,TEXT")?;
+            let call = callsign(call)?;
+            let mode = js8::Submode::Normal;
+            let frames = js8::build_frames(text, &call, "", None, mode);
+            need(!frames.is_empty(), "nothing to send")?;
+            // One frame per period, each starting where JS8Call's own would.
+            let period = (mode.period_s() as f64 * NARROW_RATE) as usize;
+            let mut audio = vec![0.0; period * frames.len()];
+            for (i, f) in frames.iter().enumerate() {
+                let start = i * period + (mode.start_s() * NARROW_RATE) as usize;
+                for (o, x) in audio[start..].iter_mut().zip(js8::modem::synthesize(&f.tones(mode), mode, AUDIO_HZ, NARROW_RATE)) {
+                    *o = x;
+                }
+            }
+            usb(s, audio, AUDIO_HZ, AUDIO_HZ + mode.bandwidth(), id)
+        }
+        "wspr" => {
+            let [call, grid, dbm] = args.split(',').map(str::trim).collect::<Vec<_>>()[..] else {
+                return Err("wspr:CALL,GRID,DBM".into());
+            };
+            let dbm = dbm.parse().map_err(|_| format!("wspr: not a power in dBm: {dbm}"))?;
+            let msg = wspr::pack(&call.to_uppercase(), &grid.to_uppercase(), dbm).ok_or("wspr: a callsign, a 4-character grid and 0–60 dBm ending in 0, 3 or 7")?;
+            let wave = wspr::decode::waveform(&wspr::fec::tones(msg), AUDIO_HZ, 0.0);
+            usb(s, silence(wspr::decode::START_S, NARROW_RATE).chain(wave).collect(), AUDIO_HZ - 3.0, AUDIO_HZ + 3.0, id)
+        }
+        "sstv" => {
+            let (file, mode) = match args.rsplit_once(',') {
+                Some((f, name)) if sdr_ch_sstv::mode_by_name(name.trim()).is_some() => (f, name.trim()),
+                _ => (args, "Robot 36"),
+            };
+            let mode = sdr_ch_sstv::mode_by_name(mode).ok_or("unknown SSTV mode")?;
+            let img = image::open(file).map_err(|e| format!("{file}: {e}"))?.to_rgb8();
+            let (iw, ih) = (img.width() as usize, img.height() as usize);
+            // Nearest pixel: the picture is stretched to the mode's size.
+            let px = |x: usize, y: usize| img.get_pixel((x * iw / mode.width) as u32, (y * ih / mode.height) as u32).0;
+            let tones = sdr_ch_sstv::synth::sstv(mode, mode.lines(), px);
+            let freq = sdr_ch_sstv::synth::freq(&tones, NARROW_RATE);
+            usb(s, m::tones(freq.iter().map(|f| *f as f64), NARROW_RATE), 1100.0, 2300.0, id)
+        }
+        "aprs" => {
+            let (head, info) = args.split_once(':').ok_or("aprs:SOURCE>DEST:TEXT")?;
+            let (from, to) = head.split_once('>').ok_or("aprs:SOURCE>DEST:TEXT")?;
+            let mut to = to.split(',').map(str::trim);
+            let dest = to.next().unwrap_or_default();
+            let path: Vec<&str> = to.collect();
+            callsign(from.split('-').next().unwrap_or_default())?;
+            need(!dest.is_empty() && dest.len() <= 9, "a destination such as APRS")?;
+            let frame = sdr_ch_aprs::synth::frame(&from.trim().to_uppercase(), &dest.to_uppercase(), &path, info);
+            let audio = with_id(sdr_ch_aprs::synth::afsk_audio(&frame, NARROW_RATE as f32), id, 1700.0, NARROW_RATE);
+            Baseband::fm(s, &audio, NARROW_RATE, 3000.0, SPEECH_HZ, 0.0)
+        }
+        "pocsag" => {
+            let (ric, text) = args.split_once(',').ok_or("pocsag:RIC,TEXT")?;
+            let ric: u32 = ric.trim().parse().ok().filter(|r| *r < 1 << 21).ok_or("pocsag: the RIC is 0–2097151")?;
+            let bits = sdr_ch_pager::synth::transmission(&[(ric, sdr_ch_pager::synth::message(ric, 3, text, false))], &|_| 0);
+            // 1200 Bd, a 1 the lower frequency.
+            let per = NARROW_RATE / 1200.0;
+            let nrz = (0..(bits.len() as f64 * per) as usize).map(|i| if bits[(i as f64 / per) as usize] { -1.0 } else { 1.0 }).collect();
+            Baseband::fm(s, &with_id(nrz, id, 800.0, NARROW_RATE), NARROW_RATE, 4500.0, 1800.0, 0.0)
+        }
+        _ => return Signal::parse(s).map_err(|_| format!("unknown signal {s}: use {HELP}")),
+    };
+    Ok(Signal::Baseband(bb))
+}
+
+/// A digital mode's audio (tones between `lo` and `hi` Hz) on USB, with room around it.
+fn usb(name: &str, audio: Vec<f32>, lo: f64, hi: f64, id: Option<&str>) -> Baseband {
+    let audio = with_id(audio, id, (lo + hi) / 2.0, NARROW_RATE);
+    Baseband::ssb(name, &audio, lo - GUARD_HZ, hi + GUARD_HZ, true)
+}
+
+/// `audio` followed by `call` in CW on a `tone_hz` tone at half the audio's peak.
+fn with_id(mut audio: Vec<f32>, call: Option<&str>, tone_hz: f64, rate: f64) -> Vec<f32> {
+    if let Some(call) = call {
+        let peak = audio.iter().fold(0.0f32, |p, s| p.max(s.abs())).max(0.1);
+        audio.extend(silence(0.5, rate));
+        audio.extend(m::cw_audio(call, WPM, tone_hz, rate, 0.5 * peak));
+    }
+    audio
+}
+
+fn silence(s: f64, rate: f64) -> impl Iterator<Item = f32> {
+    std::iter::repeat_n(0.0, (s * rate) as usize)
+}
+
+/// A WAV file at `rate`: mono (stereo mixed), or the left channel and the right one.
+fn wav(path: &str, rate: f64) -> Result<(Vec<f32>, Option<Vec<f32>>), String> {
+    let mut r = hound::WavReader::open(path.trim()).map_err(|e| format!("{path}: {e}"))?;
+    let spec = r.spec();
+    let x: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>(),
+        hound::SampleFormat::Int => {
+            let full = (1u64 << (spec.bits_per_sample - 1)) as f32;
+            r.samples::<i32>().map(|s| s.map(|s| s as f32 / full)).collect()
+        }
+    }
+    .map_err(|e| format!("{path}: {e}"))?;
+    let ch = spec.channels as usize;
+    if x.len() < ch {
+        return Err(format!("{path}: no sound"));
+    }
+    let chan = |c: usize| m::resample(&x.iter().skip(c).step_by(ch).copied().collect::<Vec<_>>(), spec.sample_rate as f64, rate);
+    Ok(match ch {
+        1 => (chan(0), None),
+        2 if rate == MPX_RATE => (chan(0), Some(chan(1))),
+        _ => {
+            let mono: Vec<f32> = x.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
+            (m::resample(&mono, spec.sample_rate as f64, rate), None)
+        }
+    })
+}
+
+/// An amateur callsign: 3–11 letters, digits and `/`, with a letter and a digit.
+fn callsign(c: &str) -> Result<String, String> {
+    let c = c.trim().to_uppercase();
+    let ok = (3..=11).contains(&c.len()) && c.chars().all(|c| c.is_ascii_alphanumeric() || c == '/') && c.chars().any(|c| c.is_ascii_digit()) && c.chars().any(|c| c.is_ascii_alphabetic());
+    if ok { Ok(c) } else { Err(format!("not a callsign: {c}")) }
+}
+
+#[cfg(test)]
+mod tests;

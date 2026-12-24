@@ -1,0 +1,266 @@
+//! Modulators for the transmitter: voice, a digital mode's audio or a keyed carrier made into a
+//! complex baseband at a low working rate, which [`crate::siggen::Generator`] resamples to the IQ
+//! rate. Each one knows how wide it is, so the transmit gate can check the whole signal.
+
+use crate::filter::FftFilter;
+use crate::{Resampler, bandpass_taps, lowpass_taps};
+use num_complex::Complex32;
+use std::f64::consts::TAU;
+use std::sync::Arc;
+
+/// Working rate of the narrow modes (AM, NFM, SSB, CW and the digital modes' audio).
+pub const NARROW_RATE: f64 = 12_000.0;
+/// Working rate of broadcast FM's multiplex (stereo reaches 53 kHz).
+pub const MPX_RATE: f64 = 192_000.0;
+/// Taps of the band-limiting filters.
+const TAPS: usize = 1023;
+/// Rise and fall of a keyed carrier (raised cosine).
+pub const CW_EDGE_S: f64 = 5e-3;
+/// Where a keyed carrier's sidebands fall 40 dB below its peak at 10 Hz resolution: 190 Hz measured
+/// at 40–60 WPM, plus margin.
+const CW_HALF_WIDTH_HZ: f64 = 250.0;
+
+/// Past its corner a band-limiting filter passes nothing above −74 dB (Blackman: 5.5 / taps).
+fn edge(rate: f64) -> f64 {
+    5.5 * rate / TAPS as f64
+}
+
+/// A modulated signal at its working rate.
+#[derive(Clone, PartialEq)]
+pub struct Baseband {
+    /// What it is, for messages: `nfm:talk.wav`.
+    pub name: String,
+    pub rate: f64,
+    /// The complex envelope (AM, SSB, CW), or for FM the modulating signal in `re`, within ±1.
+    pub samples: Arc<[Complex32]>,
+    /// `Some`: FM, ±1 in `samples` swings the carrier this many Hz.
+    pub fm_deviation_hz: Option<f64>,
+    /// The signal lies within the centre ± this, Hz (40 dB down).
+    pub half_width_hz: f64,
+}
+
+impl std::fmt::Debug for Baseband {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({:.1} s)", self.name, self.duration_s())
+    }
+}
+
+impl Baseband {
+    pub fn duration_s(&self) -> f64 {
+        self.samples.len() as f64 / self.rate
+    }
+
+    /// AM: `audio` at [`NARROW_RATE`] low-passed to `audio_hz`, 90 % modulation at its loudest.
+    pub fn am(name: &str, audio: &[f32], audio_hz: f64) -> Self {
+        let m = normalise(filter(audio, &lowpass(audio_hz, NARROW_RATE)).iter().map(|c| c.re).collect());
+        let samples = m.iter().map(|m| Complex32::new(0.5 + 0.45 * m, 0.0)).collect();
+        Self { name: name.into(), rate: NARROW_RATE, samples, fm_deviation_hz: None, half_width_hz: audio_hz + edge(NARROW_RATE) }
+    }
+
+    /// FM: `audio` at `rate`, pre-emphasised with `tau_s` (0: none), low-passed to `audio_hz`, its
+    /// loudest sample at `deviation_hz`.
+    // shortcut: peak-normalised, no compressor or clipper; add one if speech comes out too quiet.
+    pub fn fm(name: &str, audio: &[f32], rate: f64, deviation_hz: f64, audio_hz: f64, tau_s: f64) -> Self {
+        let m = normalise(band(audio, rate, audio_hz, tau_s));
+        Self::fm_of(name, m, rate, deviation_hz, audio_hz)
+    }
+
+    fn fm_of(name: &str, m: Vec<f32>, rate: f64, deviation_hz: f64, audio_hz: f64) -> Self {
+        let samples = m.into_iter().map(|m| Complex32::new(m, 0.0)).collect();
+        Self { name: name.into(), rate, samples, fm_deviation_hz: Some(deviation_hz), half_width_hz: fm_half_width(deviation_hz, audio_hz + edge(rate)) }
+    }
+
+    /// Broadcast FM, 75 kHz deviation and 50 µs pre-emphasis, audio at [`MPX_RATE`]: mono, or stereo
+    /// with the 19 kHz pilot when there is a right channel.
+    pub fn wfm(name: &str, left: &[f32], right: Option<&[f32]>) -> Self {
+        const DEV: f64 = 75e3;
+        const AUDIO: f64 = 15e3;
+        let Some(right) = right else {
+            return Self::fm(name, left, MPX_RATE, DEV, AUDIO, 50e-6);
+        };
+        let (l, r) = (band(left, MPX_RATE, AUDIO, 50e-6), band(right, MPX_RATE, AUDIO, 50e-6));
+        let peak = l.iter().chain(&r).fold(1e-9f32, |p, s| p.max(s.abs()));
+        // 90 % programme (sum plus the 38 kHz difference) and a 10 % pilot: never above full deviation.
+        let mpx = l
+            .iter()
+            .zip(&r)
+            .enumerate()
+            .map(|(i, (l, r))| {
+                let th = TAU * 19e3 * i as f64 / MPX_RATE;
+                let (l, r) = (l / peak, r / peak);
+                0.9 * ((l + r) / 2.0 + (l - r) / 2.0 * (2.0 * th).sin() as f32) + 0.1 * th.sin() as f32
+            })
+            .collect();
+        Self::fm_of(name, mpx, MPX_RATE, DEV, 38e3 + AUDIO)
+    }
+
+    /// SSB: `audio` at [`NARROW_RATE`] between `lo` and `hi` Hz, above the carrier (USB) or below it.
+    pub fn ssb(name: &str, audio: &[f32], lo: f64, hi: f64, upper: bool) -> Self {
+        let r = NARROW_RATE;
+        let taps = if upper { bandpass_taps(TAPS, lo / r, hi / r) } else { bandpass_taps(TAPS, -hi / r, -lo / r) };
+        let x = filter(audio, &taps);
+        let peak = x.iter().fold(1e-9f32, |p, s| p.max(s.norm()));
+        let samples = x.iter().map(|s| s / peak).collect();
+        Self { name: name.into(), rate: r, samples, fm_deviation_hz: None, half_width_hz: hi + edge(r) }
+    }
+
+    /// CW: the carrier keyed by `text` at `wpm`.
+    pub fn cw(name: &str, text: &str, wpm: f64) -> Self {
+        let samples = keyed(text, wpm, NARROW_RATE).into_iter().map(|e| Complex32::new(e, 0.0)).collect();
+        Self { name: name.into(), rate: NARROW_RATE, samples, fm_deviation_hz: None, half_width_hz: CW_HALF_WIDTH_HZ }
+    }
+}
+
+/// The key-down envelope (0–1) of `text` at `wpm`, each edge a [`CW_EDGE_S`] raised cosine.
+pub fn keyed(text: &str, wpm: f64, rate: f64) -> Vec<f32> {
+    let step = 1.0 / (CW_EDGE_S * rate);
+    let mut p = 0.0f64;
+    crate::cw::keying(&text.to_uppercase(), wpm, rate)
+        .into_iter()
+        .map(|on| {
+            p = if on { (p + step).min(1.0) } else { (p - step).max(0.0) };
+            (0.5 - 0.5 * (std::f64::consts::PI * p).cos()) as f32
+        })
+        .collect()
+}
+
+/// `text` in Morse as a `tone_hz` audio tone at `rate`, peak `level`: a CW identification to add
+/// after a mode's audio.
+pub fn cw_audio(text: &str, wpm: f64, tone_hz: f64, rate: f64, level: f32) -> Vec<f32> {
+    keyed(text, wpm, rate).into_iter().enumerate().map(|(i, e)| e * level * (TAU * tone_hz * i as f64 / rate).sin() as f32).collect()
+}
+
+/// `x` at `from` S/s resampled to `to`, the same length in time.
+pub fn resample(x: &[f32], from: f64, to: f64) -> Vec<f32> {
+    let mut r = Resampler::new(from, to);
+    let mut out = Vec::new();
+    r.process(x, &mut out);
+    // The kernel's right half needs samples past the end.
+    r.process(&[0.0; 64], &mut out);
+    out.truncate((x.len() as f64 * to / from).round() as usize);
+    out
+}
+
+/// A tone per sample (Hz) at `rate` as phase-continuous audio, peak 1.
+pub fn tones(freq: impl IntoIterator<Item = f64>, rate: f64) -> Vec<f32> {
+    let mut ph = 0.0f64;
+    freq.into_iter()
+        .map(|f| {
+            ph = (ph + TAU * f / rate) % TAU;
+            ph.sin() as f32
+        })
+        .collect()
+}
+
+/// FM's half-width 40 dB down: the worst case over sine modulation at full `deviation_hz` with any
+/// tone up to `audio_hz` (Bessel sidebands; Carson's rule is only the 98 % power width).
+pub fn fm_half_width(deviation_hz: f64, audio_hz: f64) -> f64 {
+    (1..=200)
+        .map(|k| {
+            let f = audio_hz * k as f64 / 200.0;
+            let j = bessel_j(deviation_hz / f, (deviation_hz / f) as usize + 60);
+            let peak = j.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+            // Power 40 dB down is amplitude 1 %.
+            f * j.iter().rposition(|v| v.abs() >= 0.01 * peak).unwrap_or(0) as f64
+        })
+        .fold(0.0, f64::max)
+}
+
+/// J₀(x) … Jₙ(x) by Miller's backward recurrence, normalised by J₀ + 2(J₂ + J₄ + …) = 1.
+fn bessel_j(x: f64, n: usize) -> Vec<f64> {
+    if x == 0.0 {
+        return (0..=n).map(|k| (k == 0) as u8 as f64).collect();
+    }
+    let m = 2 * ((n + x as usize + 30) / 2);
+    let mut j = vec![0.0; m + 2];
+    j[m] = 1e-30;
+    for k in (1..=m).rev() {
+        j[k - 1] = 2.0 * k as f64 / x * j[k] - j[k + 1];
+        if j[k - 1].abs() > 1e250 {
+            j.iter_mut().for_each(|v| *v *= 1e-250);
+        }
+    }
+    let norm = j[0] + 2.0 * j.iter().skip(2).step_by(2).sum::<f64>();
+    j.truncate(n + 1);
+    j.iter().map(|v| v / norm).collect()
+}
+
+/// Pre-emphasis (the exact inverse of [`crate::audio::Deemphasis`]) then a low-pass at `audio_hz`.
+fn band(audio: &[f32], rate: f64, audio_hz: f64, tau_s: f64) -> Vec<f32> {
+    let mut x = audio.to_vec();
+    if tau_s > 0.0 {
+        let a = (1.0 - (-1.0 / (rate * tau_s)).exp()) as f32;
+        let mut prev = 0.0;
+        for s in &mut x {
+            (*s, prev) = (prev + (*s - prev) / a, *s);
+        }
+    }
+    filter(&x, &lowpass(audio_hz, rate)).iter().map(|c| c.re).collect()
+}
+
+fn lowpass(hz: f64, rate: f64) -> Vec<Complex32> {
+    lowpass_taps(TAPS, hz / rate).into_iter().map(|t| Complex32::new(t, 0.0)).collect()
+}
+
+/// `x` through the linear-phase `taps`, delay removed: the same length out.
+fn filter(x: &[f32], taps: &[Complex32]) -> Vec<Complex32> {
+    let mut f = FftFilter::new(taps);
+    let mut out = Vec::new();
+    let input: Vec<Complex32> = x.iter().map(|&s| Complex32::new(s, 0.0)).collect();
+    f.process(&input, &mut out);
+    // Zeros push the last samples (and the filter's own block) through.
+    f.process(&vec![Complex32::default(); 4 * taps.len() + 64], &mut out);
+    out.drain(..(taps.len() - 1) / 2);
+    out.truncate(x.len());
+    out
+}
+
+fn normalise(mut x: Vec<f32>) -> Vec<f32> {
+    let peak = x.iter().fold(1e-9f32, |p, s| p.max(s.abs()));
+    x.iter_mut().for_each(|s| *s /= peak);
+    x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bessel_matches_tables() {
+        // J0(1), J1(1), J2(1); J0(2.405) is near its first zero; J5(5).
+        let j = bessel_j(1.0, 2);
+        assert!((j[0] - 0.765_197_7).abs() < 1e-6 && (j[1] - 0.440_050_6).abs() < 1e-6 && (j[2] - 0.114_903_5).abs() < 1e-6, "{j:?}");
+        assert!(bessel_j(2.404_825_6, 0)[0].abs() < 1e-6);
+        assert!((bessel_j(5.0, 5)[5] - 0.261_140_5).abs() < 1e-6);
+        assert!(bessel_j(400.0, 500).iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn fm_width_grows_past_carson() {
+        // 2.5 kHz deviation, 3 kHz audio: Carson's 5.5 kHz is not 40 dB down; the third sideband
+        // of a 3 kHz tone (9 kHz) still is above it.
+        let w = fm_half_width(2500.0, 3000.0);
+        assert!((9000.0..12_000.0).contains(&w), "{w}");
+        assert!(fm_half_width(75e3, 15e3) > 75e3 + 15e3);
+    }
+
+    #[test]
+    fn resample_keeps_length_and_tone() {
+        let x = tones(std::iter::repeat_n(1000.0, 48_000), 48_000.0);
+        let y = resample(&x, 48_000.0, NARROW_RATE);
+        assert_eq!(y.len(), 12_000);
+        // Full level up to the end: the kernel's tail was pushed through.
+        let peak = |s: &[f32]| s.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+        assert!((peak(&y[100..200]) - 1.0).abs() < 0.02 && (peak(&y[11_980..]) - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn keyed_edges_are_raised_cosines() {
+        let e = keyed("E", 20.0, NARROW_RATE);
+        let rise = (CW_EDGE_S * NARROW_RATE) as usize;
+        assert!(e[0] < 0.01);
+        assert!((e[rise / 2 - 1] - 0.5).abs() < 0.02 && e[rise] > 0.999, "{} {}", e[rise / 2], e[rise]);
+        assert!(e.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert_eq!(*e.last().unwrap(), 0.0);
+    }
+}

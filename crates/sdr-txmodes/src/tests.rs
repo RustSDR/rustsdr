@@ -1,0 +1,248 @@
+//! Each signal modulated, then decoded by RustSDR's own receiver for it, and its width checked.
+
+use super::*;
+use num_complex::Complex32;
+use rustfft::FftPlanner;
+use serde_json::{Value, json};
+use std::f64::consts::TAU;
+use std::path::PathBuf;
+
+/// Everything `signal` sends at `rate`, peak 0.5.
+fn iq(signal: &str, rate: f64) -> Vec<Complex32> {
+    let mut g = Generator::new(parse(signal).unwrap(), rate, 0.5).unwrap();
+    let (mut out, mut b): (Vec<Complex32>, _) = (Vec::new(), vec![Complex32::default(); 4096]);
+    loop {
+        let n = g.fill(&mut b);
+        if n == 0 {
+            assert!(out.iter().all(|s| s.norm() <= 0.5001), "{signal}: above the level");
+            return out;
+        }
+        out.extend_from_slice(&b[..n]);
+    }
+}
+
+/// The signal 40 dB down (10 Hz resolution, averaged over the whole signal) lies within the half
+/// width the gate is told.
+fn check_width(signal: &str, x: &[Complex32], rate: f64) {
+    let half = parse(signal).unwrap().half_width_hz(rate);
+    let n = (rate / 10.0) as usize;
+    let fft = FftPlanner::new().plan_fft_forward(n);
+    let mut psd = vec![0.0f64; n];
+    for c in x.chunks_exact(n) {
+        let mut b: Vec<Complex32> = c.iter().enumerate().map(|(i, s)| s * (0.5 - 0.5 * (TAU * i as f64 / n as f64).cos()) as f32).collect();
+        fft.process(&mut b);
+        psd.iter_mut().zip(&b).for_each(|(p, s)| *p += s.norm_sqr() as f64);
+    }
+    let peak = psd.iter().fold(0.0f64, |a, b| a.max(*b));
+    let hz = |k: usize| if k < n / 2 { k as f64 } else { k as f64 - n as f64 } * rate / n as f64;
+    let widest = (0..n).filter(|&k| psd[k] >= peak * 1e-4).map(|k| hz(k).abs()).fold(0.0, f64::max);
+    assert!(widest <= half, "{signal}: {widest:.0} Hz 40 dB down, the gate is told {half:.0}");
+}
+
+/// A temporary file name of this test run.
+fn temp(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("rustsdr_txmodes_{}_{name}", std::process::id()))
+}
+
+/// One second of 1 kHz (left) and 2 kHz (right) at 48 kHz, 16 bits, as a WAV.
+fn wav_file(name: &str, stereo: bool) -> String {
+    let p = temp(name);
+    let spec = hound::WavSpec { channels: 1 + stereo as u16, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut w = hound::WavWriter::create(&p, spec).unwrap();
+    for i in 0..48_000 {
+        let t = i as f64 / 48_000.0;
+        w.write_sample(((TAU * 1000.0 * t).sin() * 16_000.0) as i16).unwrap();
+        if stereo {
+            w.write_sample(((TAU * 2000.0 * t).sin() * 16_000.0) as i16).unwrap();
+        }
+    }
+    w.finalize().unwrap();
+    p.display().to_string()
+}
+
+/// Runs channel plugin `id` (registered by `register`) over `x` in 10 ms blocks; its audio (the
+/// left channel when stereo) and right channel, and its events.
+fn receive(register: fn(&mut sdr_plugin_api::Registry), id: &str, settings: Value, rate: f64, x: &[Complex32]) -> (Vec<f32>, Vec<f32>, Vec<(String, Value)>) {
+    let mut reg = sdr_plugin_api::Registry::default();
+    register(&mut reg);
+    let mut ch = reg.rx_channel(id).unwrap().create(settings, rate).unwrap();
+    let pad = vec![Complex32::default(); rate as usize / 2];
+    let (mut l, mut r, mut ev) = (Vec::new(), Vec::new(), Vec::new());
+    for c in pad.iter().chain(x).chain(&pad).copied().collect::<Vec<_>>().chunks(rate as usize / 100) {
+        let mut out = sdr_plugin_api::ChannelOutput::default();
+        ch.process(c, &mut out);
+        if out.stereo {
+            l.extend(out.audio.iter().step_by(2));
+            r.extend(out.audio.iter().skip(1).step_by(2));
+        } else {
+            l.extend(&out.audio);
+        }
+        ev.extend(out.events.into_iter().map(|e| (e.kind.to_string(), e.payload)));
+    }
+    (l, r, ev)
+}
+
+/// Text of every event of `kind` in `field`, joined.
+fn text(ev: &[(String, Value)], kind: &str, field: &str) -> String {
+    ev.iter().filter(|e| e.0 == kind).filter_map(|e| e.1[field].as_str()).collect()
+}
+
+/// Level of `hz` in the radio's 48 kHz audio (second half), a full-scale sine = 1.
+fn tone(audio: &[f32], hz: f64) -> f64 {
+    let x = &audio[audio.len() / 2..];
+    let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, s)| {
+        let ph = TAU * hz * i as f64 / sdr_ch_radio::AUDIO_RATE;
+        (re + *s as f64 * ph.cos(), im + *s as f64 * ph.sin())
+    });
+    2.0 * f64::hypot(re, im) / x.len() as f64
+}
+
+#[test]
+fn voice_tone_in_tone_out() {
+    const RATE: f64 = 250_000.0;
+    let mono = wav_file("mono.wav", false);
+    for (kind, mode) in [("am", "Am"), ("nfm", "Nfm"), ("usb", "Usb"), ("lsb", "Lsb")] {
+        let signal = format!("{kind}:{mono}");
+        let x = iq(&signal, RATE);
+        check_width(&signal, &x, RATE);
+        let settings = json!({ "mode": mode, "bandwidth_hz": if kind == "am" { 10_000.0 } else { 12_500.0 }, "nfm_deviation_hz": 2500.0, "deemphasis_us": 750.0 });
+        let settings = if kind.ends_with("sb") { json!({ "mode": mode }) } else { settings };
+        let (audio, ..) = receive(sdr_ch_radio::register, "radio", settings, RATE, &x[..x.len() * 3 / 4]);
+        let (one, three) = (tone(&audio, 1000.0), tone(&audio, 3000.0));
+        assert!(one > 0.1 && three < 0.1 * one, "{kind}: 1 kHz {one:.3}, 3 kHz {three:.3}");
+    }
+    // Nothing in the other sideband: 60 dB down.
+    let x = iq(&format!("usb:{mono}"), RATE);
+    let at = |f: f64| x.iter().enumerate().map(|(i, s)| s * Complex32::from_polar(1.0, (-TAU * f * i as f64 / RATE) as f32)).sum::<Complex32>().norm();
+    assert!(at(-1000.0) < 1e-3 * at(1000.0), "{} {}", at(-1000.0), at(1000.0));
+    std::fs::remove_file(mono).unwrap();
+}
+
+#[test]
+fn wfm_stereo_keeps_left_and_right_apart() {
+    const RATE: f64 = 1_000_000.0;
+    let stereo = wav_file("stereo.wav", true);
+    let signal = format!("wfm:{stereo}");
+    let x = iq(&signal, RATE);
+    check_width(&signal, &x, RATE);
+    let mut narrow = Vec::new();
+    sdr_dsp::Decimator::new(4).process(&x, &mut narrow);
+    let (l, r, _) = receive(sdr_ch_radio::register, "radio", json!({ "mode": "Wfm", "bandwidth_hz": 200_000.0, "deemphasis_us": 50.0 }), RATE / 4.0, &narrow[..narrow.len() * 3 / 4]);
+    assert!(!r.is_empty(), "no stereo");
+    let (l1, l2, r1, r2) = (tone(&l, 1000.0), tone(&l, 2000.0), tone(&r, 1000.0), tone(&r, 2000.0));
+    assert!(l1 > 5.0 * l2 && r2 > 5.0 * r1, "left {l1:.3}/{l2:.3}, right {r1:.3}/{r2:.3}");
+    std::fs::remove_file(stereo).unwrap();
+}
+
+#[test]
+fn cw_with_its_speed_decodes() {
+    const RATE: f64 = 250_000.0;
+    let fast = iq("cw:EEEEE TTTTT PARIS,60", 48_000.0);
+    check_width("cw:EEEEE TTTTT PARIS,60", &fast, 48_000.0);
+    let x = iq("cw:CQ TEST,25", RATE);
+    check_width("cw:CQ TEST,25", &x, RATE);
+    let (_, _, ev) = receive(sdr_ch_radio::register, "radio", json!({ "mode": "Cw", "bandwidth_hz": 500.0 }), RATE, &[x.clone(), x].concat());
+    assert!(text(&ev, "text", "text").contains("CQ TEST"), "{:?}", text(&ev, "text", "text"));
+}
+
+#[test]
+fn rtty_and_psk31_decode() {
+    const RATE: f64 = 48_000.0;
+    for (signal, id, want) in [("rtty:RYRYRY CQ CQ DE OZ1ABC OZ1ABC K", "rtty", "CQ CQ DE OZ1ABC"), ("psk31:CQ CQ DE OZ1ABC PSE K", "psk", "CQ CQ DE OZ1ABC PSE K")] {
+        let x = iq(signal, RATE);
+        check_width(signal, &x, RATE);
+        let register = if id == "rtty" { sdr_ch_fsk::register } else { sdr_ch_psk::register };
+        let (_, _, ev) = receive(register, id, Value::Null, RATE, &x);
+        assert!(text(&ev, id, "text").contains(want), "{signal}: {:?}", text(&ev, id, "text"));
+    }
+}
+
+/// USB on a 12 kHz IQ rate is the audio itself in the real part.
+fn usb_audio(signal: &str, secs: f64) -> Vec<f32> {
+    let x = iq(signal, NARROW_RATE);
+    check_width(signal, &x, NARROW_RATE);
+    let mut a: Vec<f32> = x.iter().map(|c| c.re).collect();
+    a.resize((secs * NARROW_RATE) as usize, 0.0);
+    a
+}
+
+#[test]
+fn ft8_ft4_and_js8_decode() {
+    for (kind, mode) in [("ft8", ft8::Mode::Ft8), ("ft4", ft8::Mode::Ft4)] {
+        let audio = usb_audio(&format!("{kind}:CQ OZ1ABC JO65"), mode.period_s());
+        let d = ft8::decode(&audio, mode, &Default::default());
+        let mut h = Default::default();
+        let got: Vec<String> = d.iter().filter_map(|d| ft8::unpack(&d.bits.clone().try_into().unwrap(), &mut h)).map(|m| m.text).collect();
+        assert_eq!(got, ["CQ OZ1ABC JO65"], "{kind}");
+        assert!(d.iter().all(|d| (d.freq_hz - AUDIO_HZ).abs() < 5.0 && d.dt_s.abs() < 0.1), "{kind}");
+    }
+    let audio = usb_audio("js8:OZ1ABC,HELLO WORLD", 15.0);
+    let want = js8::build_frames("HELLO WORLD", "OZ1ABC", "", None, js8::Submode::Normal);
+    let got = js8::decode(&audio, js8::Submode::Normal, &Default::default());
+    assert!(got.iter().any(|d| d.frame == want[0]), "{} decodes", got.len());
+}
+
+#[test]
+fn wspr_decodes() {
+    let audio = usb_audio("wspr:OZ1ABC,JO65,23", 120.0);
+    let got: Vec<_> = wspr::decode::decode(&audio).into_iter().map(|d| (d.message.call, d.message.grid, d.message.dbm)).collect();
+    assert_eq!(got, [("OZ1ABC".to_string(), "JO65".to_string(), 23)]);
+}
+
+#[test]
+fn sstv_picture_decodes() {
+    const RATE: f64 = 24_000.0;
+    let png = temp("card.png");
+    image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, 128])).save(&png).unwrap();
+    let signal = format!("sstv:{},Robot 36", png.display());
+    let x = iq(&signal, RATE);
+    check_width(&signal, &x, RATE);
+    let (_, _, ev) = receive(sdr_ch_sstv::register, "sstv", json!({ "demod": "usb" }), RATE, &x);
+    let pics: Vec<&Value> = ev.iter().filter(|e| e.0 == "picture").map(|e| &e.1).collect();
+    assert_eq!(pics.first().map(|p| p["mode"].clone()), Some(json!("Robot 36")));
+    assert!(ev.iter().filter(|e| e.0 == "sstv_line").count() > 200);
+    std::fs::remove_file(png).unwrap();
+}
+
+#[test]
+fn aprs_and_pocsag_decode() {
+    const RATE: f64 = 48_000.0;
+    let signal = "aprs:OZ1ABC-9>APRS,WIDE1-1:!5540.12N/01234.56E>Driving around";
+    let x = iq(signal, RATE);
+    check_width(signal, &x, RATE);
+    let (_, _, ev) = receive(sdr_ch_aprs::register, "aprs", Value::Null, RATE, &x);
+    let p = &ev.iter().find(|e| e.0 == "aprs").expect("no APRS packet").1;
+    assert_eq!((p["from"].as_str(), p["comment"].as_str()), (Some("OZ1ABC-9"), Some("Driving around")));
+
+    let signal = "pocsag:1234567,Hello from RustSDR";
+    let x = iq(signal, RATE);
+    check_width(signal, &x, RATE);
+    let (_, _, ev) = receive(sdr_ch_pager::register, "pager", Value::Null, RATE, &x);
+    let p = &ev.iter().find(|e| e.0 == "pager").expect("no page").1;
+    assert_eq!((p["address"].as_u64(), p["text"].as_str()), (Some(1_234_567), Some("Hello from RustSDR")));
+}
+
+#[test]
+fn cw_identification_follows_the_mode() {
+    const RATE: f64 = 250_000.0;
+    let mono = wav_file("id.wav", false);
+    let plain = iq(&format!("nfm:{mono}"), RATE);
+    let signal = format!("nfm:{mono},id=OZ1ABC");
+    let with = iq(&signal, RATE);
+    assert!(with.len() > plain.len() + RATE as usize * 2, "the ID adds a few seconds");
+    check_width(&signal, &with, RATE);
+    let (audio, ..) = receive(sdr_ch_radio::register, "radio", json!({ "mode": "Nfm", "nfm_deviation_hz": 2500.0 }), RATE, &with[plain.len()..]);
+    assert!(tone(&audio, 800.0) > 0.02, "no 800 Hz ID tone");
+    // CW itself gets "DE CALL" in its text.
+    assert_eq!(parse("cw:TEST,id=OZ1ABC").unwrap().duration_s(), parse("cw:TEST DE OZ1ABC").unwrap().duration_s());
+    std::fs::remove_file(mono).unwrap();
+}
+
+#[test]
+fn bad_signals_are_refused() {
+    for bad in ["am:/nonexistent.wav", "nfm:x.wav,abc", "cw:", "cw:HI,200", "rtty:", "ft8:HELLO THERE MY FRIEND", "js8:HELLO", "wspr:OZ1ABC,JO65", "wspr:OZ1ABC,JO65,21", "sstv:/nonexistent.png", "aprs:OZ1ABC", "pocsag:9999999,HI", "pocsag:HI", "tone:1000,id=me", "square"] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+    assert_eq!(parse("tone:1000"), Ok(Signal::Tone(1000.0)));
+    assert!(parse("tone:1000").unwrap().duration_s().is_none());
+}

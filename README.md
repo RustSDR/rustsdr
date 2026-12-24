@@ -87,6 +87,7 @@ The code follows clean architecture: dependencies point inward, from the app to 
 | `sdr-vocoder` | Speech decoders for digital voice: AMBE+2 3600x2450, D-Star AMBE 3600x2400, IMBE 7200x4400, Codec 2 3200/1600 (M17) |
 | `sdr-sat` | Satellites from TLEs: SGP4 position/track, look angles, pass prediction, Doppler, footprint (no I/O) |
 | `sdr-catalog` | Presets as JSON: the built-in `config/*.json` documents merged with the user's own files by key |
+| `sdr-txmodes` | Transmit signals from text for the HackRF: voice from WAV files (AM, NFM, WFM, SSB) and the amateur digital modes built with the encoders in the tree |
 | `sdr-rigctl` | gqrx-compatible rigctl server (lines over 1 KiB and HTTP requests are dropped) |
 | `plugins/devices/file` | IQ file playback: WAV, SigMF, raw cu8/cs8/cs16/cs32/cf32/cf64 and real-only samples; seek; reads SDR++/gqrx file names |
 | `plugins/devices/rawiq` | Raw IQ as a radio: over TCP (connect) or UDP (listen) in cu8/cs8/cs16/cf32, a sound card (left = I, right = Q), or a loopback from a receiver in this program; IQ out over UDP |

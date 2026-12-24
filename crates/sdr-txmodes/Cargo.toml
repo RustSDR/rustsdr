@@ -1,0 +1,28 @@
+[package]
+name = "sdr-txmodes"
+description = "Transmit signals from text: voice from WAV files and the amateur digital modes, built with the encoders in the tree."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-dsp.workspace = true
+ft8 = { path = "../ft8" }
+js8 = { path = "../js8" }
+wspr = { path = "../wspr" }
+sdr-ch-fsk = { path = "../../plugins/channels/fsk" }
+sdr-ch-psk = { path = "../../plugins/channels/psk" }
+sdr-ch-aprs = { path = "../../plugins/channels/aprs" }
+sdr-ch-pager = { path = "../../plugins/channels/pager" }
+sdr-ch-sstv = { path = "../../plugins/channels/sstv" }
+hound = "3.5.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[dev-dependencies]
+sdr-plugin-api.workspace = true
+sdr-ch-radio = { path = "../../plugins/channels/radio" }
+serde_json.workspace = true
+num-complex.workspace = true
+rustfft = "6"

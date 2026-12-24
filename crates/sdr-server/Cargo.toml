@@ -40,6 +40,7 @@ sdr-ch-cubesat = { path = "../../plugins/channels/cubesat" }
 sdr-ch-wxsat = { path = "../../plugins/channels/wxsat" }
 sdr-ch-cellscan = { path = "../../plugins/channels/cellscan" }
 sdr-dsp.workspace = true
+sdr-txmodes = { path = "../sdr-txmodes" }
 sdr-ch-wspr = { path = "../../plugins/channels/wspr" }
 sdr-ch-sstv = { path = "../../plugins/channels/sstv" }
 sdr-ch-packets = { path = "../../plugins/channels/packets" }
