@@ -161,7 +161,7 @@ impl DevicePlugin for NodePlugin {
         Ok(Box::new(native::NodeClient::open(&addr, &dev)?))
     }
 
-    // shortcut: browsers cannot open TCP sockets; nodes need a WebSocket endpoint first (web parity).
+    // shortcut: browsers cannot open TCP sockets; the node serves WebSocket (`--ws`), but this client has no WebSocket transport yet (web parity).
     #[cfg(target_arch = "wasm32")]
     fn enumerate(&self) -> Vec<DeviceInfo> {
         Vec::new()

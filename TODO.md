@@ -66,7 +66,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] TPMS on a real car: FSK polarity per radio, the Kia check, SMD3MA4/NIS315G3 pressure scale, 315 MHz tuning.
 - [ ] GNSS (GPS, Galileo, GLONASS) with an active L-band antenna (30 s on a HackRF indoors with its amplifier and a whip found no satellite); DRM on an HF path.
 - [ ] GPS, Galileo, GLONASS: confirm the navigation-message decoders on a real capture (first fix, week, time); for Galileo, after *Download the Galileo codes* in the GPS tab.
-- [ ] Remote ID with a real drone or a test app; the Wi-Fi beacon vendor type 0x0D needs F3411 or a real capture.
+- [ ] Remote ID with a real drone or a test app; the Wi-Fi beacon vendor type 0x0D needs F3411 or a real capture. opendroneid-core-c (Apache-2.0, `libopendroneid/wifi.c`) builds the element as CID FA-0B-BC with type 0x0D, and its beacon frames can become tests.
 - [ ] 868 MHz devices near the test site that no decoder names, measured from a HackRF recording of 866–870 MHz (local only): (a) 2-FSK at 19.2 kbit/s, about ±35 kHz, on 868.1 and 868.5 MHz: an 80-bit 1010… preamble, then 474F and a first byte BA (13.8 ms frames) or D2 (11.3 ms, sent 16 ms after a BA frame on the same channel, starting with the same bytes), and after those a 6.1 ms D2 frame at about 38 kbit/s, ±44 kHz, on 868.3 MHz; (b) 2-FSK at 40 kbit/s, ±24 kHz, on 869.06 MHz, 8 or 11.3 ms: a 0101… preamble, then A723A723, Elero's sync word, but Elero (in `ism`) sends 13 µs bits on 868.3 MHz and its length byte (after PN9) does not fit these frames; (c) short 40 kbit/s bursts (4.5 and 6.9 ms) on 868.1 MHz. No public layout matches any of them: name them first (a device on the bench, a label or a data sheet). Settled: 868.95 MHz is wM-Bus C1 (heat and water meters, decoded) and 868.42 MHz is Z-Wave 9.6 kbit/s (decoded). The Danfoss floor heating is most likely that Z-Wave traffic (two networks whose commands are all in class 0xF0, shown as Non-Interoperable): the Danfoss Link data sheet gives 868.42 MHz, and owners report it is Z-Wave with Danfoss's own commands; their layout is not published, so they stay bytes.
 - [ ] No VOR or ILS was heard on air by an indoor HackRF (seven frequencies from 109.65 to 117.76 MHz).
 - [ ] HFDL: on the sigidwiki recording dumphfdl's 37 "frames" are PDUs (36 at its native 20.25 kHz); we read 38 there and 39 resampled to 24 kHz, all of dumphfdl's except TAM383's report at 20.25 kHz, where one LPDU fails its check; Inmarsat aero on a real 1545 MHz signal (the band list is unverified; an indoor HackRF heard nothing at 1545.035 and 1545.06 MHz).
@@ -202,3 +202,35 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] Dockerfile: say `podman build` (the ignore file is already `.containerignore`) or keep `docker build`?
 - [ ] Opus for remote listening: which pure-Rust encoder (see § 4), or keep PCM?
 - [ ] Digital FPV from a ground station (§ 3): wanted at all?
+
+## 10. From the knowledge sources (not started)
+
+What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use yet, best value for effort first. Effort S/M/L. Check each source's file headers before porting code; GPL-2.0-only sources give ideas, not code.
+
+- [ ] WSJT-X UDP output for FT8, FT4 and WSPR (Decode, Status, WSPRDecode), so GridTracker and loggers see them; today only JS8 uses the writer in `crates/sdr-app/src/ui/js8log.rs`. S.
+- [ ] ADS-B Beast (TCP 30005) and SBS (TCP 30003) output for feeders and plotting tools. S–M.
+- [ ] Real recordings as golden tests, fetched by `testdata/golden.sh` and never committed: WSJT-X's WSPR sample (GPL-3.0); sdrmm's JJY, WWVB and DCF77, Meteor HRPT, GOES HRIT, GPS L1, UAT, Horus v1–v3 and end-of-train files (GPL-3.0). sdrmm's ISM and most wM-Bus files have no licence: local use only. S each.
+- [ ] AIS: tag AIS-SART, man-overboard and EPIRB-AIS by their MMSI prefixes 970, 972 and 974, not only by type 14 text. S.
+- [ ] DRM text messages: the 4 bytes per frame are split off in `plugins/channels/drm/src/lib.rs` and dropped. S.
+- [ ] 406 MHz first-generation beacons: BCH error correction with the decoder already in `plugins/channels/sarsat/src/sgb.rs`, not only the check. S.
+- [ ] ADS-B: repair two-bit CRC errors using each bit's confidence, and check the Mode S preamble more strictly. S.
+- [ ] FT8/FT4 ordered-statistics decoding after belief propagation, adapted from the OSD in `crates/js8`; a-priori decoding after that. M.
+- [ ] LoRa soft-decision demapping and Hamming decoding, and implicit-header frames (gr-lora_sdr, GPL-3.0): about 1–2 dB at the sensitivity limit. M.
+- [ ] TETRA speech: replace the simplified `plugins/channels/tetra/src/acelp.rs` with a decoder that matches the ETSI reference (OpenACELP, GPL-3.0, or mbelib-neo's TETRA decoder as the reference); codebook tables from the ETSI standard text. M.
+- [ ] APRS/AX.25: parallel slicers with bit-flip retry, then FX.25 (ideas from Dire Wolf, GPL-2.0-or-later). M.
+- [ ] SoapySDR bridge: per-stage gains, device settings (SDRplay notch and IF mode, bias tee), ppm and DC/IQ correction. S–M.
+- [ ] `rustsdr test`: count dropped USB bytes exactly with the RTL2832U test-mode counter. S.
+- [ ] Meteor LRPT RGB composites (123 and 125), north-up flip, then a map projection from the orbit data. S, then M.
+- [ ] Meshtastic: more port numbers (traceroute, neighbour info, waypoint, map report, routing, power and air-quality telemetry), and the frequency slot computed from region and preset. S each.
+- [ ] LoRaWAN header for sync word 0x34 frames: DevAddr hashed, payload left opaque. S.
+- [ ] IQ files: read the centre frequency from the WAV `auxi` chunk and HDSDR file names. S.
+- [ ] RDS: enhanced RadioText, RBDS call signs, PIN, and type-B groups when block 2 is lost (redsea, MIT); RDS2 and station logos later. S each, RDS2 L.
+- [ ] DAB: SPI and slideshow carried in X-PAD; Journaline; check the 9 `[unverified]` MOT tags in `docs/specs/dab.md` against TS 101 499 and EN 301 234, which now download. S–M.
+- [ ] RS41: calibrated humidity and pressure, XDATA (ozone sensors) and the configuration block (rs41mod.c, GPL-3.0). M.
+- [ ] New device types: MRZ-H1/MP3-H1 sondes; Nissan, Schrader FSK, solar valve-cap and Jeep tyre sensors (rtl_433, GPL-2.0-or-later); the missing Victron BLE records (inverter, Smart Lithium, Multi RS, Lynx BMS, VE.Bus, DC energy meter; victron-ble, Unlicense). S each.
+- [ ] rtl_433 flex decoder specs: an interpreter so users can add OOK/FSK devices and load `conf/*.conf` files. M.
+- [ ] Space weather: F10.7, solar wind Bz and speed, the Kp forecast, D-RAP HF absorption and the aurora oval. S.
+- [ ] Orbcomm on 137 MHz (from SatDump), its ephemeris feeding Satellite Doppler. M.
+- [ ] ATS-Mini: the TS-2000 CAT or FM-DX back end of firmware 2.47+, for absolute tuning and RDS from the radio. M.
+- [ ] FT4 start-offset check against WSJT-X's FT4 sample; FST4W for LF/MF. S, M.
+- [ ] Smaller: airport frequencies from OurAirports on the Map; a DX-cluster telnet port for skimmer spots; GDL90 output for flight apps; DVB-T time, now/next and network name; DRM time and alternative frequencies; TETRA fragment reassembly and SDS character sets; SBAS/EGNOS; GSM cell broadcast; more radio clocks (JJY, BPC, CHU, WWV); Iridium IBC/ITL and ACARS over Iridium; KiwiSDR TDOA from the GPS time in each IQ frame (L).

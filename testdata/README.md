@@ -38,8 +38,8 @@ Known gaps on wired recordings:
 - VDL2: xng also reads HB-IJW's B9, and dumpvdl2 reads B9 and an AVLC RR frame. The window's
   other bursts start with a power spike and then a dip to the noise floor over the unique word,
   and our sync finds none of them.
-- COSPAS-SARSAT: our decoder reads first-generation beacons only, so xng's two second-generation
-  bursts (`sgb_*.cs8`, with dec406's published messages) give nothing yet.
+- COSPAS-SARSAT: the second-generation decoder (`plugins/channels/sarsat/src/sgb.rs`) has not been
+  run on xng's two second-generation bursts (`sgb_*.cs8`, with dec406's published messages) yet.
 - ISM: URH reads 18 FSK messages in `two_participants.complex16s`; our front end finds no burst in
   it (read as 1 MS/s).
 
