@@ -8,6 +8,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::wasm_bindgen::{JsCast, JsValue};
 
 pub struct WebPort {
+    port: web_sys::SerialPort,
     reader: web_sys::ReadableStreamDefaultReader,
     writer: web_sys::WritableStreamDefaultWriter,
     pending: Option<Promise>,
@@ -36,7 +37,7 @@ pub async fn request() -> Result<Device, String> {
         .map_err(|e| format!("Could not open the analyser (is another tab or program using it?): {}", text(e)))?;
     let reader = port.readable().get_reader().unchecked_into();
     let writer = port.writable().get_writer().map_err(text)?;
-    Ok(Device::Web(WebPort { reader, writer, pending: None, left: Vec::new() }))
+    Ok(Device::Web(WebPort { port, reader, writer, pending: None, left: Vec::new() }))
 }
 
 impl WebPort {
@@ -68,5 +69,19 @@ impl WebPort {
         buf[..n].copy_from_slice(&self.left[..n]);
         self.left.drain(..n);
         Ok(n)
+    }
+}
+
+impl Drop for WebPort {
+    /// Frees the port so it can be opened again: the browser keeps it open (even after the cable
+    /// is pulled) until its streams are unlocked and it is closed.
+    fn drop(&mut self) {
+        let (reader, writer, port) = (self.reader.clone(), self.writer.clone(), self.port.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            _ = JsFuture::from(reader.cancel()).await;
+            reader.release_lock();
+            writer.release_lock();
+            _ = JsFuture::from(port.close()).await;
+        });
     }
 }
