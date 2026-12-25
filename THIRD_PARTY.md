@@ -9,6 +9,9 @@ licenses with `cargo deny check licenses` ([deny.toml](deny.toml)). Sources that
 manuals, other projects' code) are logged in [KNOWLEDGE.md § Provenance](KNOWLEDGE.md#provenance). Data the app downloads only when the user asks
 is not in the repository either; its sources and licences are in KNOWLEDGE.md (for example the Position tab's
 OurAirports navaids, public domain, and OpenCellID cells, CC BY-SA 4.0, fetched with the user's own token).
+Online services the app asks only on request are listed there too: BeaconDB (beacondb.net) answers the Position
+tab's Wi-Fi and Bluetooth lookup; no terms of service published, its data described as public domain, and nothing
+from it is stored in the repository.
 
 | Software or data | Version | License | Where in this repo | What it is used for | Changes |
 |---|---|---|---|---|---|

@@ -8,6 +8,8 @@
 //!   frame timing is stored once at a known place; later the change against it gives TDOA. Base
 //!   station clocks drift, so a calibration ages out.
 //! - **Signal strength:** a log-distance path-loss model; coarse.
+//! - **Wi-Fi and Bluetooth:** a fix from elsewhere (BeaconDB or the user's own access point list,
+//!   `sdr-beacondb`), added to a report with [`Report::add`].
 //! - **Combined:** every fix weighted by its covariance.
 //!
 //! [`Collector`] keeps the latest measurement per transmitter from the decoders' events
@@ -38,10 +40,11 @@ pub enum Method {
     Tdoa,
     Timing,
     Strength,
+    Wifi,
 }
 
 impl Method {
-    pub const ALL: [Method; 4] = [Method::Bearings, Method::Tdoa, Method::Timing, Method::Strength];
+    pub const ALL: [Method; 5] = [Method::Bearings, Method::Tdoa, Method::Timing, Method::Strength, Method::Wifi];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -49,6 +52,7 @@ impl Method {
             Method::Tdoa => "TDOA (single-frequency network)",
             Method::Timing => "Calibrated timing (cells)",
             Method::Strength => "Signal strength (coarse)",
+            Method::Wifi => "Wi-Fi and Bluetooth",
         }
     }
 }
@@ -238,6 +242,17 @@ pub struct Report {
     pub methods: Vec<MethodResult>,
     pub combined: Option<Combined>,
     pub rows: Vec<Row>,
+}
+
+impl Report {
+    /// Adds (or replaces) one method's fix made elsewhere, from `used` measurements, and combines
+    /// again.
+    pub fn add(&mut self, method: Method, fix: Fix, used: usize) {
+        self.methods.retain(|m| m.method != method);
+        self.methods.push(MethodResult { method, fix: Some(fix), note: String::new(), degenerate: false, hyperbola: Vec::new(), used });
+        let fixes: Vec<(Method, &Fix)> = self.methods.iter().filter_map(|m| Some((m.method, m.fix.as_ref()?))).collect();
+        self.combined = solve::combine(&fixes.iter().map(|f| f.1).collect::<Vec<_>>()).map(|fix| Combined { fix, methods: fixes.iter().map(|f| f.0).collect() });
+    }
 }
 
 /// Frame times corrected for the receiver's clock error: within each channel's clock, every time

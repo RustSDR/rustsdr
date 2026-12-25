@@ -21,6 +21,7 @@ mod tls;
 mod transmit;
 mod transmit_sdr;
 mod web;
+mod wifi_fix;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -172,6 +173,7 @@ enum Cmd {
     ///
     /// Example: rustsdr position --device rtlsdr --freq 114.5M --decode vor --seconds 30 --db navaids.csv
     /// Calibrate cells where you know you are: rustsdr position --device rtlsdr --freq 935.2M --decode cellscan --calibrate 55.676,12.568
+    /// From nearby Wi-Fi: rustsdr position --wifi --wifi-list my-aps.csv   (or --beacondb, which sends the networks' addresses to BeaconDB)
     Position(position::PositionArgs),
     /// Download RadioID.net's amateur DMR/NXDN ID and repeater lists (only changed ones), or look up an ID.
     ///

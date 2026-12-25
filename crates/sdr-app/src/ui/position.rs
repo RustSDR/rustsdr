@@ -100,7 +100,7 @@ pub(crate) struct Position {
     loaded: bool,
     cal: Vec<Calibration>,
     report: Option<Report>,
-    dirty: bool,
+    pub(crate) dirty: bool,
     solved_at: f64,
     #[cfg(not(target_arch = "wasm32"))]
     shared_at: f64,
@@ -119,6 +119,9 @@ pub(crate) struct Position {
     /// Licence register rows for the form's frequency: (summary, position).
     #[cfg(not(target_arch = "wasm32"))]
     found: Vec<(String, (f64, f64))>,
+    /// Wi-Fi and Bluetooth (BeaconDB or the user's access point list).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) nearby: super::position_wifi::Nearby,
 }
 
 /// A finished download as text: OpenCellID's comes gzipped.
@@ -144,6 +147,7 @@ fn colour(m: Option<Method>) -> Color32 {
         Some(Method::Tdoa) => Color32::from_rgb(230, 130, 20),
         Some(Method::Timing) => Color32::from_rgb(150, 70, 200),
         Some(Method::Strength) => Color32::from_gray(110),
+        Some(Method::Wifi) => Color32::from_rgb(20, 150, 120),
         None => Color32::from_rgb(220, 30, 30),
     }
 }
@@ -298,6 +302,10 @@ impl App {
         if p.dirty && now - p.solved_at >= 1.0 {
             (p.dirty, p.solved_at) = (false, now);
             p.report = Some(sdr_position::solve(&p.col, &p.db, &p.cal, &Options::default(), self.prefs.location, now));
+            #[cfg(not(target_arch = "wasm32"))]
+            if let (Some(r), Some((f, n))) = (&mut p.report, p.nearby.fix.clone()) {
+                r.add(Method::Wifi, f, n);
+            }
         }
     }
 
@@ -348,6 +356,8 @@ impl App {
         if self.position.open || share {
             self.position_load();
             self.position_poll();
+            #[cfg(not(target_arch = "wasm32"))]
+            self.nearby_poll();
             self.position_solve();
             if self.position.dirty {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -407,6 +417,10 @@ impl App {
                     }
                     if ui.button("Clear measurements").clicked() {
                         self.position.col = Collector::default();
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            self.position.nearby.fix = None;
+                        }
                         (self.position.report, self.position.dirty) = (None, true);
                     }
                 });
@@ -429,6 +443,8 @@ impl App {
                 });
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.position_wifi_ui(ui);
         self.position_calibrate_ui(ui);
         self.position_transmitters_ui(ui);
     }

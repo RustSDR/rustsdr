@@ -32,6 +32,16 @@ pub struct PositionArgs {
     /// Print JSON instead of text.
     #[arg(long)]
     pub json: bool,
+    /// Also from the Wi-Fi networks around (scanned here), with --wifi-list and/or --beacondb.
+    #[arg(long)]
+    pub wifi: bool,
+    /// Your own access points, a CSV of bssid,lat,lon: solved here, nothing is sent.
+    #[arg(long, value_name = "CSV", requires = "wifi")]
+    pub wifi_list: Option<PathBuf>,
+    /// Ask BeaconDB (beacondb.net), an outside service: sends the networks' addresses (BSSID),
+    /// signal, frequency and age, never their names.
+    #[arg(long, requires = "wifi")]
+    pub beacondb: bool,
 }
 
 fn parse_lat_lon(s: &str) -> Result<(f64, f64), String> {
@@ -53,11 +63,29 @@ pub fn load_db(path: &Path) -> Result<Vec<Transmitter>, String> {
     }
 }
 
-/// Listens, then solves; `dir` is where the app keeps its position files (None: nowhere).
+/// Scans Wi-Fi (with --wifi), listens (with decoders), then solves; `dir` is where the app keeps
+/// its position files (None: nowhere).
 pub fn measure(a: &PositionArgs, dir: Option<&Path>, stop: &AtomicBool) -> Result<Report, String> {
-    if a.radio.decode.is_empty() {
-        return Err("give the decoders to run: --decode vor, --decode dab, --decode cellscan or --decode gsm".into());
+    if a.radio.decode.is_empty() && !a.wifi {
+        return Err("give the decoders to run: --decode vor, --decode dab, --decode cellscan or --decode gsm (or --wifi)".into());
     }
+    let wifi = match a.wifi.then(|| crate::wifi_fix::fix(a.wifi_list.as_deref(), a.beacondb)) {
+        Some(Err(e)) if a.radio.decode.is_empty() => return Err(e),
+        Some(Err(e)) => {
+            eprintln!("Wi-Fi: {e}");
+            None
+        }
+        Some(Ok(f)) => f,
+        None => None,
+    };
+    let mut r = if a.radio.decode.is_empty() { sdr_position::solve(&Collector::default(), &[], &[], &Options::default(), None, crate::radar::now_unix()) } else { listen(a, dir, stop)? };
+    if let Some((f, n)) = wifi {
+        r.add(sdr_position::Method::Wifi, f, n);
+    }
+    Ok(r)
+}
+
+fn listen(a: &PositionArgs, dir: Option<&Path>, stop: &AtomicBool) -> Result<Report, String> {
     let known = a.calibrate.as_deref().map(parse_lat_lon).transpose()?;
     let db = match (&a.db, dir.map(|d| d.join("transmitters.json"))) {
         (Some(p), _) => load_db(p)?,
@@ -162,6 +190,9 @@ mod tests {
             db: Some(db),
             calibrate: None,
             json: true,
+            wifi: false,
+            wifi_list: None,
+            beacondb: false,
         };
         let r = measure(&args, Some(&dir), &AtomicBool::new(false)).unwrap();
         _ = std::fs::remove_dir_all(&dir);

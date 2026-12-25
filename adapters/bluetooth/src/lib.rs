@@ -140,6 +140,19 @@ pub fn sensor(p: &mut Value, service_data: &[(u16, &[u8])], manufacturer: &[(u16
     }
 }
 
+/// Scans for `secs` seconds and returns each device's public address and signal, for a position
+/// lookup only: the caller holds them in memory for that one request and never shows, logs or
+/// stores them. Random (private, rotating) addresses are left out. macOS gives apps no addresses,
+/// so there it is an error. Not on the [`Scanner`]'s events, which stay hashed.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn beacons(secs: u64) -> Result<Vec<(String, i16)>, String> {
+    if cfg!(target_os = "macos") {
+        return Err("macOS does not give apps Bluetooth addresses, so Bluetooth beacons cannot be used here".into());
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    rt.block_on(native::beacons(secs))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::*;
@@ -252,6 +265,24 @@ mod native {
         }
         let _ = adapter.stop_scan().await;
         Ok(())
+    }
+
+    pub async fn beacons(secs: u64) -> Result<Vec<(String, i16)>, String> {
+        let e = |e: btleplug::Error| e.to_string();
+        let adapter = Manager::new().await.map_err(e)?.adapters().await.map_err(e)?.into_iter().next().ok_or("no Bluetooth adapter found")?;
+        adapter.start_scan(ScanFilter::default()).await.map_err(e)?;
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        let mut out = Vec::new();
+        for p in adapter.peripherals().await.map_err(e)? {
+            let Ok(Some(props)) = p.properties().await else { continue };
+            if let (Some(rssi), Some(btleplug::api::AddressType::Public)) = (props.rssi, props.address_type)
+                && props.address != btleplug::api::BDAddr::default()
+            {
+                out.push((props.address.to_string(), rssi));
+            }
+        }
+        let _ = adapter.stop_scan().await;
+        Ok(out)
     }
 }
 

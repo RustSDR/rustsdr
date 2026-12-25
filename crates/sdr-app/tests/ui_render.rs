@@ -4223,3 +4223,22 @@ fn position_tab_shows_a_bearings_fix() {
     assert!(h.query_by_label("Kastrup").is_some() && h.query_by_label("not in the list").is_some(), "measurement table");
     save(&mut h, "position");
 }
+
+/// Position: a Wi-Fi scan solved from the user's own access point list gives a Wi-Fi fix that is
+/// combined like the others; the section counts what BeaconDB would get and never sends unasked.
+#[test]
+fn position_tab_wifi_from_own_list() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    open_tool(&mut h, "🎯 Position");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Look up with BeaconDB").is_some()), "no BeaconDB section");
+    h.state_mut().inject_nearby(
+        &[("00:11:22:33:44:55", "Home", -50), ("00:11:22:33:44:66", "Shop", -50), ("00:11:22:33:44:77", "Cafe_nomap", -40)],
+        "bssid,lat,lon\n00:11:22:33:44:55,55.7,12.3\n00:11:22:33:44:66,55.7,12.3\n",
+    );
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("2 Wi-Fi networks and 0 Bluetooth beacons may be sent").is_some()), "no counts");
+    assert!(h.query_by_label_contains("1 _nomap or _optout").is_some(), "no exclusion reasons");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Wi-Fi and Bluetooth").is_some()), "no Wi-Fi fix row");
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("55.70000° N, 12.30000° E").count() >= 2), "no fix at the access points");
+    assert!(h.query_by_label("Combined").is_some(), "not combined");
+}

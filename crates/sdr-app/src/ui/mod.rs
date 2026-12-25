@@ -85,6 +85,8 @@ pub mod js8tools;
 pub mod js8log;
 pub mod pattern;
 pub mod position;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod position_wifi;
 pub mod sonde;
 pub mod tetra;
 pub mod tmc;

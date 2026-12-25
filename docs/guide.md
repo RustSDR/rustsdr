@@ -1054,7 +1054,22 @@ tab, and each method's fix shows with its 95 % error ellipse, on the Map too (ðŸ
   does); the receiver's own clock error between timings is taken out with the cells' carrier offset (ppm).
 - **Signal strength:** a path-loss model over three or more transmitters; only a rough area, drawn as a wide
   circle.
+- **Wi-Fi and Bluetooth (desktop):** *Scan* lists the Wi-Fi networks around (macOS needs Location access
+  for their addresses; Linux scans through NetworkManager) and, on Linux and Windows, Bluetooth beacons
+  (macOS gives apps no Bluetooth addresses). The scan is local and shows how many networks may be sent and how
+  many never are, and why. Then either *Use my access point listâ€¦*, a CSV of `bssid,lat,lon` for access points
+  whose places you know, solved here by a weighted centroid with nothing sent; or *Look up with BeaconDB*.
 - **Combined:** every fix weighted by its uncertainty, with the methods it used.
+
+**What BeaconDB gets.** [BeaconDB](https://beacondb.net) is an open location service. Only when you press
+*Look up with BeaconDB* (the first time after a notice you confirm once), one request goes to
+`api.beacondb.net` with each network's address (BSSID), signal strength, frequency and age, and Bluetooth
+beacon addresses with signal and age. Never network names, never IP-based guessing (`considerIp` off).
+Never sent at all: networks whose name ends in `_nomap` or contains `_optout` (the owner's opt-out), hidden
+networks, and randomised (locally administered) addresses. It needs at least two networks or beacons. Like any
+web server, BeaconDB sees your IP address (its logs are kept 28 days). Nothing is looked up by itself or
+repeated; scan again for another lookup. Bluetooth addresses are held in memory for that one request only and
+never shown or stored.
 
 The table lists each measurement and the transmitter it matched (or *not in the list*). Bad geometry (VORs in
 a line with you, two places that fit equally) is reported as such, not as a wrong fix.
@@ -1077,6 +1092,8 @@ with the app's transmitter list or `--db FILE` (the app's `transmitters.json` or
 ```sh
 rustsdr position -d rtlsdr -f 114.5M --decode vor --seconds 30 --db navaids.csv
 rustsdr position -d rtlsdr -f 935.2M --decode cellscan --calibrate 55.676,12.568   # store the cells' timing here
+rustsdr position --wifi --wifi-list my-aps.csv    # Wi-Fi from your own access point list: nothing is sent
+rustsdr position --wifi --beacondb                # asks BeaconDB, as above (Wi-Fi only; prints what it sends first)
 ```
 
 ## Command line

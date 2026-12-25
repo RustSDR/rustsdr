@@ -44,6 +44,15 @@ impl Fix {
     }
 }
 
+impl Fix {
+    /// A fix given as a centre and the radius of its 95 % circle (as location services report).
+    pub fn circle(lat: f64, lon: f64, r95_m: f64) -> Fix {
+        let sigma = (r95_m / K95).max(1.0);
+        let cov = [[sigma * sigma, 0.0], [0.0, sigma * sigma]];
+        Fix { lat, lon, ellipse: Ellipse { major_m: sigma, minor_m: sigma, azimuth_deg: 0.0 }, cov, coarse: false }
+    }
+}
+
 /// Why there is no fix.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NoFix {

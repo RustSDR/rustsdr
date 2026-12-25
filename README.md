@@ -18,7 +18,7 @@ Chrome or Edge.
 | **Listen** | WFM with stereo and RDS, NFM, AM, SSB, CW · several receivers per radio · recording · speech-to-text transcripts |
 | **Decode** | Digital voice (DMR, P25, NXDN, D-Star, YSF, M17) with trunk following · aircraft (ADS-B, ACARS, VDL2, HFDL, Inmarsat aero) · VOR and ILS navaids · ships (AIS) · pagers · APRS · DAB+ and DRM radio · weather satellites · radiosondes · 406 MHz distress beacons · GPS/Galileo position · TETRA · DECT · GSM cell info · Inmarsat-C · LoRa/Meshtastic and LoRa APRS · ISM sensors · JS8, FT8 and WSPR |
 | **Watch** | 🛡 Survey › 📶 Band monitor: live or swept bands, signal log, rings view, overnight watch · 🔎 Room: find unknown transmitters in a room, compare with a saved normal, what your computer gives off (load test waterfall, screen and keyboard labs on your own equipment) · drone links, Remote ID and DJI DroneID (opt-in) |
-| **Position** | 🎯 Where your receiver is without GPS: VOR bearings, DAB network delays, cell timing calibrated at a known place and signal strengths, each with its error ellipse on the map and combined; stays on your computer |
+| **Position** | 🎯 Where your receiver is without GPS: VOR bearings, DAB network delays, cell timing calibrated at a known place, signal strengths and nearby Wi-Fi (your own access point list, or BeaconDB only when you press its button), each with its error ellipse on the map and combined; stays on your computer |
 | **Measure** | 📉 Antenna analyser with a NanoVNA or your own SDR plus a noise source and bridge: SWR, impedance, Smith chart, cable length and faults, calibration, Touchstone files ([docs/vna.md](docs/vna.md)) · 📐 antenna calculator |
 | **Experiment** | 🔀 Flowgraph: wire filters, demodulators, bit and packet blocks and probes on a canvas, GNU Radio style, and run the graph on a receiver |
 | **Identify** | The Identify tab: measure a signal and match it against the Signal Identification Wiki database, and the AI when nothing matches · official licence registers · harmonics and spurs grouped under their source |
@@ -108,6 +108,7 @@ The code follows clean architecture: dependencies point inward, from the app to 
 | `adapters/packet` | Packet station: the radio BBS gateway to a telnet BBS, a KISS TNC on TCP, sound-card receive (native only) |
 | `adapters/vna` | Antenna analyser: the NanoVNA's USB serial shell (serialport; WebSerial in the browser), a simulated analyser, SWR/impedance/TDR/SOL maths and Touchstone, and the maths for the radio itself with a noise source and bridge |
 | `adapters/radioid` | RadioID.net amateur lists: download on request (conditional GET), ID index, repeaters (native only) |
+| `adapters/beacondb` | Wi-Fi and Bluetooth position: BeaconDB's geolocate lookup only on request (filtered, no names sent) and the user's own access point list solved locally (native only) |
 | `adapters/galileo` | Galileo E1-B spreading codes: taken on request from the EU's Galileo interface document, never shipped (native only) |
 | `sdr-app` | egui desktop + browser UI: spectrum, waterfall, channels |
 | `sdr-mcp` | MCP server: the tools, stdio/HTTP transports, assistant setup (`rustsdr mcp`, Settings › Assistants) |

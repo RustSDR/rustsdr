@@ -13,9 +13,14 @@ sdr-remoteid = { path = "../../crates/sdr-remoteid" }
 sdr-ch-packets = { path = "../../plugins/channels/packets" }
 serde_json.workspace = true
 
-# libpcap is linked on Linux only; other platforms build a stub without it.
+# libpcap is linked on Linux only, for the monitor-mode sensor; other platforms build a stub
+# without it. The command line leaves `monitor` off and keeps only the network scan.
+[features]
+default = ["monitor"]
+monitor = ["dep:pcap"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
-pcap = "2.5"
+pcap = { version = "2.5", optional = true }
 
 # macOS: the Mac's own Wi-Fi scan (CoreWLAN) and the Location permission it needs for names.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -81,6 +81,7 @@ Which source was read, by whom and for what is logged row by row in [§ Provenan
 ## Own position (Position tab, `crates/sdr-position`)
 - OurAirports navaids (VOR frequency, ident, position, magnetic and slaved variation; public domain, downloaded on request): https://ourairports.com/data/ · https://davidmegginson.github.io/ourairports-data/navaids.csv
 - OpenCellID cell positions (CC BY-SA 4.0, downloaded on request with the user's own token): https://opencellid.org · downloads https://opencellid.org/ocid/downloads?token=<token>&type=mcc&file=<mcc>.csv.gz · licence https://creativecommons.org/licenses/by-sa/4.0/
+- BeaconDB (Wi-Fi and Bluetooth lookups, a service, nothing bundled): https://beacondb.net · endpoint https://api.beacondb.net/v1/geolocate, the Mozilla Location Service / Ichnaea geolocate API https://ichnaea.readthedocs.io/en/latest/api/geolocate.html (request fields, `considerIp`, `fallbacks`, 404 `notFound`, at least two networks, clients must leave out hidden and `_nomap` networks) · privacy https://beacondb.net/privacy (request bodies not recorded; server logs with IP address and user agent kept 28 days; `_nomap` opts an access point out). No terms of service or rate limit published; clients are asked to send a user agent (ours: the generic "RustSDR"). Its database is described as public domain (dumps not yet published).
 - Methods from textbooks: weighted least squares and Gauss-Newton (any numerical-methods text), bearing fixes and the error ellipse (Bowditch, *American Practical Navigator*), hyperbolic positioning (Kaplan & Hegarty, *Understanding GPS/GNSS*), the log-distance path-loss model (Rappaport, *Wireless Communications*), WGS84 (NIMA TR8350.2).
 
 ## Devices, drivers, radios
@@ -326,6 +327,13 @@ TODO.md; finished task lists are in git history.
   the tab, on the Map and on the command line's output; it goes to MQTT or assistants (MCP) only with Settings ›
   Network › *Share my estimated position*, off by default. The web receiver never gets it. Cell calibrations and the
   transmitter list stay in the settings folder.
+- Wi-Fi and Bluetooth position (BeaconDB): the only lookup that sends something about the surroundings. It sends
+  BSSIDs (and Bluetooth beacon addresses on Linux and Windows) with signal, frequency and age only when the user
+  presses *Look up with BeaconDB* (after a one-time notice) or passes `--beacondb`; never SSIDs, never automatic or
+  periodic, `considerIp` and the fallbacks off. Left out always: SSIDs ending in `_nomap` or containing `_optout`,
+  hidden networks, locally administered (randomised) addresses, and Bluetooth random addresses. The Bluetooth MAC
+  rule still holds: `sdr_bluetooth::beacons` hands raw addresses to that one request in memory, never shown,
+  logged or stored, and the scanner's events stay hashed. The user's own access point list is solved locally.
 - Where heard (Map) keeps this station's position only with fixed stations (cells, survey repeaters, VOR beacons,
   weather sensors, meters), chosen by a list of kinds in `ui::heard`; phones, trackers, tyre sensors, remotes and
   Bluetooth never get a position, so nothing that moves with a person is mapped.

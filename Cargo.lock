@@ -5396,6 +5396,7 @@ dependencies = [
  "rfd",
  "sdr-ai",
  "sdr-audio",
+ "sdr-beacondb",
  "sdr-bluetooth",
  "sdr-catalog",
  "sdr-ch-acars",
@@ -5490,6 +5491,14 @@ dependencies = [
  "cpal",
  "rtrb",
  "web-time",
+]
+
+[[package]]
+name = "sdr-beacondb"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde_json",
 ]
 
 [[package]]
@@ -6432,6 +6441,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "sdr-audio",
+ "sdr-beacondb",
  "sdr-ch-acars",
  "sdr-ch-adsb",
  "sdr-ch-ais",
@@ -6499,6 +6509,7 @@ dependencies = [
  "sdr-session",
  "sdr-sigid",
  "sdr-txmodes",
+ "sdr-wifi",
  "serde",
  "serde_json",
  "tokio",

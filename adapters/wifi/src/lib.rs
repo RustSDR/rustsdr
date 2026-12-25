@@ -348,7 +348,7 @@ impl Sensor {
     pub fn start(iface: &str, channels: &[u16], dwell_ms: u64) -> Self {
         let (tx, rx) = mpsc::sync_channel(4096);
         let stop = Arc::new(AtomicBool::new(false));
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", feature = "monitor"))]
         {
             let (iface, channels, s) = (iface.to_string(), channels.to_vec(), stop.clone());
             let err = tx.clone();
@@ -363,7 +363,7 @@ impl Sensor {
                 let _ = err.try_send(status("error", &e.to_string()));
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(all(target_os = "linux", feature = "monitor")))]
         {
             let _ = (iface, channels, dwell_ms);
             let _ = tx.try_send(status(
@@ -440,9 +440,67 @@ pub fn scan_event(labels: &mut Labels, nets: &[ScannedNetwork]) -> PluginEvent {
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use mac::{Location, MacScanner, location_status, request_location};
+pub use mac::{Location, MacScanner, location_status, request_location, scan};
 
+/// One scan of nearby networks through NetworkManager (`nmcli`), as the Linux desktop has it.
 #[cfg(target_os = "linux")]
+pub fn scan() -> Result<Vec<ScannedNetwork>, String> {
+    let out = std::process::Command::new("nmcli")
+        .args(["-t", "-f", "BSSID,SSID,CHAN,FREQ,SIGNAL", "device", "wifi", "list"])
+        .output()
+        .map_err(|e| format!("cannot run nmcli (NetworkManager) for a Wi-Fi scan: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("nmcli: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(parse_nmcli(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// `nmcli -t -f BSSID,SSID,CHAN,FREQ,SIGNAL device wifi list` lines (`:` between fields, `\:`
+/// inside them). nmcli gives the signal as 0-100 %; taken as dBm = % / 2 - 100, its own mapping.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_nmcli(text: &str) -> Vec<ScannedNetwork> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = vec![String::new()];
+            let mut esc = false;
+            for c in line.chars() {
+                match (esc, c) {
+                    (false, '\\') => esc = true,
+                    (false, ':') => f.push(String::new()),
+                    _ => {
+                        esc = false;
+                        f.last_mut()?.push(c);
+                    }
+                }
+            }
+            let [bssid, ssid, chan, freq, signal] = f.as_slice() else { return None };
+            let freq: u32 = freq.split_whitespace().next()?.parse().ok()?;
+            Some(ScannedNetwork {
+                bssid: Some(bssid.clone()).filter(|b| !b.is_empty()),
+                ssid: Some(ssid.clone()).filter(|s| !s.is_empty()),
+                channel: chan.parse().ok()?,
+                band: match freq { ..3000 => 1, 5925.. => 3, _ => 2 },
+                rssi_dbm: signal.parse::<isize>().ok()? / 2 - 100,
+                noise_dbm: 0,
+            })
+        })
+        .collect()
+}
+
+/// A channel's centre frequency in MHz from CoreWLAN's band (see [`ScannedNetwork::band`]) and
+/// its number; 0 when unknown.
+pub fn freq_of(band: isize, channel: u16) -> u32 {
+    let ch = channel as u32;
+    match (band_name(band, channel), ch) {
+        (_, 0) => 0,
+        ("2.4 GHz", 14) => 2484,
+        ("2.4 GHz", _) => 2407 + 5 * ch,
+        ("6 GHz", _) => 5950 + 5 * ch,
+        _ => 5000 + 5 * ch,
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "monitor"))]
 mod linux {
     use super::*;
     use std::time::{Duration, Instant};
@@ -524,6 +582,25 @@ mod linux {
 mod tests {
     use super::*;
     use sdr_remoteid::{Location, Message, encode};
+
+    #[test]
+    fn nmcli_lines_and_frequencies() {
+        let n = parse_nmcli("00\\:11\\:22\\:33\\:44\\:55:Caf\\:e:6:2437 MHz:70\n00\\:11\\:22\\:33\\:44\\:66::36:5180 MHz:40\nbroken line\n");
+        assert_eq!(n.len(), 2);
+        assert_eq!(n[0].bssid.as_deref(), Some("00:11:22:33:44:55"));
+        assert_eq!(n[0].ssid.as_deref(), Some("Caf:e"));
+        assert_eq!((n[0].channel, n[0].band, n[0].rssi_dbm), (6, 1, -65));
+        assert_eq!((n[1].ssid.as_deref(), n[1].band, n[1].rssi_dbm), (None, 2, -80));
+        assert_eq!(freq_of(1, 6), 2437);
+        assert_eq!(freq_of(0, 14), 2484);
+        assert_eq!(freq_of(2, 36), 5180);
+        assert_eq!(freq_of(3, 5), 5975);
+        assert_eq!(freq_of(0, 0), 0);
+        for f in [2412u16, 2484, 5180, 5975] {
+            let b = if f < 3000 { 1 } else if f >= 5925 { 3 } else { 2 };
+            assert_eq!(freq_of(b, channel_of(f)), f as u32);
+        }
+    }
 
     /// Radiotap: Flags (FCS present), Channel, antenna signal; 8 + 1 + pad + 4 + 1 = 15 bytes.
     fn radiotap_hdr(freq: u16, dbm: i8) -> Vec<u8> {

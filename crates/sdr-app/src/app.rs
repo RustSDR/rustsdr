@@ -3942,6 +3942,8 @@ pub(crate) struct Prefs {
     pub(crate) keep_iq: bool,
     /// Send the Position tab's estimate to MQTT and assistants (off: it stays local).
     pub(crate) share_position: bool,
+    /// The one-time notice before the first BeaconDB lookup was accepted.
+    pub(crate) beacondb_noticed: bool,
     /// Hide the colour controls under the waterfall (🎨 Colours in the status bar).
     pub(crate) hide_colours: bool,
     /// Spectrum: keep each frequency's highest level (a second line), and average this many

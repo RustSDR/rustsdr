@@ -120,3 +120,23 @@ fn unmatched_measurements_are_listed_but_not_used() {
     assert!(r.methods.iter().all(|m| m.fix.is_none()) && r.combined.is_none());
     assert!(serde_json::to_value(&r).unwrap()["methods"][0]["note"].as_str().unwrap().contains("2 stations"));
 }
+
+#[test]
+fn a_wifi_fix_is_added_and_combined() {
+    let mut r = solve(&Collector::default(), &[], &[], &Options::default(), None, 0.0);
+    assert!(r.combined.is_none());
+    let f = Fix::circle(RX.0, RX.1, 100.0);
+    assert!((solve::K95 * f.ellipse.major_m - 100.0).abs() < 1e-9);
+    r.add(Method::Wifi, f.clone(), 3);
+    let c = r.combined.clone().unwrap();
+    assert_eq!(c.methods, vec![Method::Wifi]);
+    assert!(off((c.fix.lat, c.fix.lon), RX) < 0.01);
+    // A second, equally good fix 200 m east: the combined one lies half-way, tighter than either.
+    r.add(Method::Strength, Fix::circle(RX.0, geo::destination(RX, 90.0, 200.0).1, 100.0), 1);
+    let c = r.combined.clone().unwrap();
+    assert!((off((c.fix.lat, c.fix.lon), RX) - 100.0).abs() < 1.0, "{c:?}");
+    assert!(c.fix.ellipse.major_m < f.ellipse.major_m);
+    // Replacing keeps one result per method.
+    r.add(Method::Wifi, f, 3);
+    assert_eq!(r.methods.iter().filter(|m| m.method == Method::Wifi).count(), 1);
+}

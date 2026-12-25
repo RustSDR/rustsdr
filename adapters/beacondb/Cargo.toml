@@ -1,0 +1,15 @@
+[package]
+name = "sdr-beacondb"
+description = "Where this computer is from nearby Wi-Fi and Bluetooth: BeaconDB's geolocate lookup (only on request, filtered, no names sent) or the user's own list of access points (offline)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+# The lookup is desktop only (the browser cannot scan Wi-Fi or Bluetooth).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
