@@ -4,6 +4,87 @@ What changed for users, newest first. The git history has the detail.
 
 ## Unreleased
 
+### Position
+- A Position tab and `rustsdr position`: the receiver's own position from VOR bearings, DAB
+  single-frequency-network delays, cell timing calibrated at a known place and signal strengths,
+  each with its error ellipse on the map and combined. Transmitter lists are downloaded or imported
+  on request; the position stays on your computer unless sharing is switched on (MQTT and MCP only).
+- Nearby Wi-Fi and Bluetooth: solved from your own access point list, or looked up with BeaconDB
+  only when you press its button after a one-time notice; network names are never sent.
+- Satellite Doppler: a carrier tracker measures a satellite's downlink once a second, and
+  `rustsdr satfix` and the Position tab find the receiver from the Doppler curves of NOAA, Meteor,
+  Orbcomm or cubesat passes, showing both mirror places until a second pass settles it.
+- Aircraft Doppler: a Workbench page and `rustsdr flyover` find where an audio recording was made
+  from passing propeller aircraft and helicopters, matched against aircraft tracks from the app,
+  from files or downloaded from adsb.lol on request (ported from dopplertrack, MIT).
+- DAB reports each transmitter's arrival delay, VOR readings carry the radial, and GSM and LTE cells
+  carry their frame time, as measurements for the position.
+
+### Transmit
+- HackRF transmit for learning, behind one gate: conducted, licence-free SRD and amateur modes,
+  protected bands refused in every mode, power caps, duty cycle, timeout, a log and Stop.
+- A Transmit tab: Enable per session, mode, frequency, gain up to the cap, the gate's verdict live,
+  Send on a click with a red ON AIR bar and Stop, and a dry run; `rustsdr transmit-sdr` does the same
+  from the command line.
+- Signals: carrier, tones, sweeps and noise; voice from WAV files (AM, NFM, WFM stereo, USB, LSB);
+  CW, RTTY, PSK31, FT8, FT4, JS8, WSPR, SSTV, APRS and POCSAG, each with an optional CW ID; playback of
+  your own recordings.
+- JS8 rig control: RustSDR can start rigctld with the rig's serial settings and DTR/RTS PTT, key by
+  a PTT command, use split, test PTT for one second, follow QSY, list 60 m and 160 m, and send to
+  JS8NET, APRS-IS and N3FJP.
+- The packet station's Stop is called Stop transmitting and is greyed out, with the reason, while
+  there is nothing to stop.
+
+### Analysis
+- `rustsdr analyse` and a Workbench Analyse page find every emission in a recording, name its
+  modulation with the evidence and a confidence, give the symbol rate, FSK shift and bits, and group
+  emissions from one sender; with SigMF export and a demo signal.
+- The Flow tab explains itself: help on every block and parameter, wiring errors that say how to
+  fix them, and described examples.
+
+### New decoders
+- Amateur digital TV: DVB-S and DVB-S2 for QO-100 and 70/23 cm DATV, finding the standard and
+  MODCOD by itself and recording the transport stream; the QO-100 beacon is on the demo radio.
+
+### Decoders improved
+- Cubesats: CAPE-3 FEC frames, Swiatowid image packets, many more BY70-1 frames, and no false
+  BEESAT-1 frames.
+- Meteor LRPT keeps every frame of a real N2-4 pass.
+- Inmarsat aero reads the aircraft's own T-channel bursts and no longer loses the last frame.
+- HFDL finds weak bursts it missed and retries bursts whose messages fail their check.
+- DAB weighs each carrier by its own noise, so a station still plays next to a narrowband
+  interferer.
+- 868 MHz: noise no longer shows as failed Wi-SUN or PCA 301 frames.
+- The 5G cell scanner finds sync blocks up to 100 kHz off tune; the live LTE channel reads SIB1
+  from real cells with a HackRF.
+- The FM station list no longer misses a station caught in a quiet moment.
+
+### Radios
+- ATS-Mini pocket receiver as a source: its headphone audio becomes IQ, RustSDR tunes it and sets
+  its mode over USB serial, and band scans, the FM station list and the Band monitor work on it;
+  a demo ATS-Mini too.
+- HackRF: sweeps mark its own spurs; calibrate picks a rate it supports; DVB-T and the engine keep
+  up at 10–20 MS/s.
+- IQ recordings round to the nearest level, so a weak signal recorded as .cs8 still decodes.
+- `rustsdr listen --decode` without `--mode` plays only the decoders' own sound.
+
+### App
+- Antenna analyser without a NanoVNA: your own SDR with a noise source and a bridge, phase from two
+  coherent receivers, and a noise bridge on the demo radio.
+- The Yagi, discone, QFH and dish are in the main antenna picker.
+- The app checks for a newer RustSDR at start and then daily, with a download for this system; it
+  can be switched off in Settings › Window.
+- The 3D spectrogram zooms with the wheel or a pinch, pans with Space and drag, and resets on a
+  double-click.
+- The demo radio no longer reads as overloaded.
+
+### Project
+- Every push to `radio-use` that passes CI is released for macOS, Windows, Linux and the browser
+  at one new version.
+- Debug builds no longer stop on arithmetic overflow.
+
+## Earlier, after 0.1.0
+
 ### New decoders
 - HFDL (HF Data Link) on shortwave: squitters, logons and logoffs, position and frequency data.
 - Inmarsat Classic Aero P-channel at 600 and 1200 bit/s, with ADS-C reports.

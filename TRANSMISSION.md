@@ -10,7 +10,7 @@ Transmitting is restricted almost everywhere: most bands need a licence, the lic
 power and duty-cycle limits, and a careless signal can disturb safety services. Every path goes
 through the same gate, and the list under *Never* stays closed. See [PURPOSE.md](PURPOSE.md).
 
-## HackRF transmit for learning (decided; being built)
+## HackRF transmit for learning (built on the desktop and the command line)
 
 The HackRF One sends 1 MHz–6 GHz, half-duplex, up to 20 MS/s, at roughly −40 to +15 dBm depending on
 frequency and gain. Its output is not filtered: harmonics and images go out with the signal.
@@ -26,15 +26,18 @@ frequency and gain. Its output is not filtered: harmonics and images go out with
    2.4 GHz at 10 mW): test signals, frames for your own devices and two of your own radios talking.
    The gain is capped so the radiated power stays under the segment's limit for the antenna the user
    states, and the duty cycle is counted.
-3. **Over the air on the amateur bands,** with the amateur licence switched on and a callsign, inside
-   the IARU Region 1 band plan, identifying with the callsign as the licence requires. A low-pass or
-   band-pass filter is required for the band (the app reminds before every session).
+3. **Over the air on the amateur bands,** with your callsign (Settings › Transmit), inside the IARU
+   Region 1 band plan, identifying with the callsign as the licence requires. A low-pass or band-pass
+   filter is required for the band (the Transmit tab reminds you while amateur mode is picked).
 
 **Protected, refused in every mode:** aviation (108–137 MHz, 960–1215 MHz, so also ADS-B, UAT and
 VOR), marine (156–162.05 MHz, so also AIS and DSC), the 406 MHz distress band, GNSS (1164–1300 and
 1559–1610 MHz) and mobile-network bands. Their decoders are tested with generated IQ files instead.
 
 ### What the HackRF can send
+What each mode may send. Not every row is built yet: *What is built (HackRF)* below lists what RustSDR
+sends today.
+
 | Signal | Conducted | SRD | Amateur |
 |---|---|---|---|
 | Carrier, tones, two-tone, sweep, chirp, noise (signal generator) | yes | yes | yes |
@@ -53,9 +56,10 @@ VOR), marine (156–162.05 MHz, so also AIS and DSC), the 406 MHz distress band,
   engine, so no plugin, API or assistant can get around it.
 - A power cap per segment (HackRF gain and amplifier), a duty-cycle counter for SRD segments, and a
   timeout (60 s per transmission unless the mode needs longer and the user raises it).
-- A visible red ON AIR bar with Stop, a log of every transmission (time, frequency, width, power
+- A visible red ON AIR bar with Stop (Esc stops too), a log of every transmission (time, frequency, width, power
   setting, length), and a dry run that writes the IQ file instead of sending.
-- Nothing is sent without a click (assistants may only stage, as for JS8). Beacons repeat only while
+- Nothing is sent without a click; assistants cannot send, and the command line needs
+  `--i-understand-this-transmits` (not for a dry run). Beacons repeat only while
   armed, as the packet BBS does.
 
 ### What is built (HackRF)
@@ -70,8 +74,11 @@ VOR), marine (156–162.05 MHz, so also AIS and DSC), the 406 MHz distress band,
   Power is estimated from the HackRF's documented maximum (15 dBm to 2.75 GHz, 5 dBm to 4 GHz, 0 dBm
   to 6 GHz at gain 47 with the amplifier) less 11 dB without the amplifier, so caps err low. Conducted
   caps the gain at 20 dB (at most −23 dBm). The 23 cm amateur band lies in a protected GNSS band, so it is refused.
-- **Signal generator** (`sdr_dsp::siggen`) and **`rustsdr transmit-sdr`** (docs/guide.md), with
-  `--dry-run` writing the exact cs8 IQ.
+- **Signal generator** (`sdr_dsp::siggen`: `carrier`, `tone:HZ`, `two-tone:HZ,HZ`, `sweep:FROM,TO`,
+  `chirp:FROM,TO`, `noise`) and **`rustsdr transmit-sdr`** (docs/guide.md), with `--dry-run` writing
+  the exact cs8 IQ.
+- **IQ playback** of your own recording (`file:PATH`, sent at the rate it was recorded at; its whole
+  band counts as the signal's width).
 - **Voice and the amateur digital modes** (`sdr_txmodes::parse`, modulators in `sdr_dsp::modulate`),
   each one decoded back by RustSDR's own receiver in the tests and its width (40 dB down) inside what
   the gate checks:
@@ -81,15 +88,16 @@ VOR), marine (156–162.05 MHz, so also AIS and DSC), the 406 MHz distress band,
   - `cw:TEXT[,WPM]` (the carrier keyed with 5 ms raised-cosine edges); on USB at 1500 Hz audio, so
     the RF is the dial plus that: `rtty:` (45.45 Bd, 170 Hz, at 2210 Hz), `psk31:`, `ft8:`, `ft4:`,
     `js8:CALL,TEXT`, `wspr:CALL,GRID,DBM` and `sstv:IMAGE[,MODE]` (Robot 36 unless named);
-    `aprs:SOURCE>DEST:TEXT` (1200 Bd AFSK on NFM, 3 kHz deviation) and `pocsag:RIC,TEXT` (1200 Bd
+    `aprs:SOURCE>DEST[,PATH]:TEXT` (1200 Bd AFSK on NFM, 3 kHz deviation) and `pocsag:RIC,TEXT` (1200 Bd
     FSK, ±4.5 kHz).
   - `,id=CALL` at the end of any of them adds a CW identification after the signal (an 800 Hz tone
     on voice, inside the passband on the digital modes; `DE CALL` on CW).
   - FT8, FT4, JS8 and WSPR start with the protocol's offset into the slot: send them on a slot
     boundary.
-- **The Transmit tab** (desktop): Enable transmit (never saved), the mode, frequency, rate, gain up
-  to the gate's cap, amplifier where allowed, timeout, a signal picker, the gate's verdict live, Send
-  on a click, the red ON AIR bar with Stop, the session's log and a dry run. The transmission runs on
+- **The Transmit tab** (desktop): Enable transmit (never saved), the mode, the HackRF or the demo
+  radio (sends nowhere), frequency, rate, gain up to the gate's cap, amplifier where allowed, timeout,
+  a signal picker, the gate's verdict live, Send on a click, the red ON AIR bar with Stop, the
+  session's log and a dry run. The transmission runs on
   its own thread (`Engine::start_transmit`, `Sending::run`, `Engine::finish_transmit`), so the app
   and other radios go on. Assistants cannot send from it.
 
@@ -167,8 +175,7 @@ Documented modes: carrier, chirp, spectrum paint (image on a waterfall), FM with
 and "not tested for compliance with regulations." A GUI is just a terminal menu.
 
 **HackRF One (TX-capable SDR already supported here for *receive*).** 1 MHz–6 GHz, half-duplex,
-up to 20 MS/s. Transmit for learning is decided and being built: see *HackRF transmit for learning*
-above.
+up to 20 MS/s. Transmit for learning is built: see *HackRF transmit for learning* above.
 
 ## References for transmitting
 

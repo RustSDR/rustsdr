@@ -24,7 +24,8 @@ only to learn: it never jams, spoofs, injects, or impersonates transmitters. Thr
   load, in the licence-free short-range segments within their power and duty-cycle limits, or on the
   amateur bands with the user's licence and callsign. Aviation, marine, distress, GNSS and mobile
   bands are refused in every mode. Transmit is enabled per session, never saved, and every
-  transmission needs a click and shows ON AIR with a Stop;
+  transmission needs a click and shows ON AIR with a Stop; the command line (`rustsdr transmit-sdr`)
+  needs `--i-understand-this-transmits` except for a dry run, and assistants cannot send;
 
 The other two go through a licensed operator's own transceiver:
 
