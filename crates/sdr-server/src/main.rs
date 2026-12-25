@@ -16,6 +16,7 @@ mod remote;
 mod rtltcp;
 mod satfix;
 mod sigid;
+mod freedv;
 mod source;
 mod survey;
 mod tls;
@@ -184,6 +185,10 @@ enum Cmd {
     ///
     /// Example: rustsdr sigid download   then   rustsdr sigid 4625k --bandwidth 3k   or   rustsdr sigid --search buzzer
     Sigid(sigid::SigidArgs),
+    /// FreeDV digital voice: build its decoder (librade, from the FreeDV project) on this computer, or show whether it is there.
+    ///
+    /// Example: rustsdr freedv install   then   rustsdr listen --device rtlsdr --freq 14.236M --decode freedv
+    Freedv(freedv::FreedvArgs),
     /// Demodulate a recording, a Flipper Zero .sub RAW file or a URH bit export with the 433/868 MHz
     /// front end and print each message's bits and hex (settings found per burst unless given).
     ///
@@ -262,6 +267,7 @@ async fn main() {
         Cmd::Position(args) => tokio::task::spawn_blocking(move || position::run(&args, &stop)).await.expect("position task"),
         Cmd::Radioid(args) => tokio::task::spawn_blocking(move || radioid::run(&args)).await.expect("radioid task"),
         Cmd::Sigid(args) => tokio::task::spawn_blocking(move || sigid::run(&args, &stop)).await.expect("sigid task"),
+        Cmd::Freedv(args) => tokio::task::spawn_blocking(move || freedv::run(&args, &stop)).await.expect("freedv task"),
         Cmd::Bits(args) => tokio::task::spawn_blocking(move || bits::run(&args, &stop)).await.expect("bits task"),
         Cmd::Satfix(args) => tokio::task::spawn_blocking(move || satfix::run(&args, &stop)).await.expect("satfix task"),
         Cmd::Analyse(args) => tokio::task::spawn_blocking(move || analyse::run(&args, &stop)).await.expect("analyse task"),

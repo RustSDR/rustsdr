@@ -618,6 +618,41 @@
   ]
  },
  {
+  "decoder": "freedv",
+  "bands": [
+   {
+    "label": "40 m · 7.174 MHz",
+    "hz": 7174000,
+    "about": "Europe's busiest FreeDV spot, evenings and weekends"
+   },
+   {
+    "label": "20 m · 14.236 MHz",
+    "hz": 14236000,
+    "about": "The main FreeDV frequency worldwide, daytime"
+   },
+   {
+    "label": "80 m · 3.640 MHz",
+    "hz": 3640000,
+    "about": "Evenings and nights, nearby countries"
+   },
+   {
+    "label": "17 m · 18.118 MHz",
+    "hz": 18118000,
+    "about": "Daytime long distance"
+   },
+   {
+    "label": "15 m · 21.313 MHz",
+    "hz": 21313000,
+    "about": "Daytime long distance when the sun is active"
+   },
+   {
+    "label": "10 m · 28.330 MHz",
+    "hz": 28330000,
+    "about": "Long distance when the sun is active"
+   }
+  ]
+ },
+ {
   "decoder": "timesig",
   "bands": [
    {

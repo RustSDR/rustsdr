@@ -1,0 +1,261 @@
+//! FreeDV digital voice receiver: RADE V1 (FreeDV 2) or V2 (FreeDV 3), through librade (see
+//! `sdr_freedv`). The channel centre is the dial frequency, as on a radio in USB: the signal lies
+//! 0–4 kHz above it. That slice is filtered, resampled to 8 kHz complex baseband for librade, and
+//! its 16 kHz speech, resampled to 48 kHz like every channel's sound, is the channel's audio.
+//!
+//! Emits `freedv` twice a second: `{state, mode, sync, snr_db, freq_offset_hz, mistune, overs,
+//! message}`, where `state` is `listening`, `sync`, `not_installed`, `desktop_only` or `error`
+//! (with `message`), and `overs` counts the transmissions that ended while it listened.
+
+// The browser build only reports that FreeDV needs the desktop app: the decoding parts stay idle.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
+use sdr_core::{Complex32, Error, PluginEvent, Result};
+use sdr_dsp::filter::FftFilter;
+use sdr_dsp::{Resampler, bandpass_taps};
+use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub fn register(reg: &mut Registry) {
+    reg.add_rx_channel(FreeDvPlugin);
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// RADE V1: FreeDV 2's mode, the one most stations use.
+    #[default]
+    V1,
+    /// RADE V2: FreeDV 3's narrower mode.
+    V2,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub mode: Mode,
+}
+
+struct FreeDvPlugin;
+
+impl RxChannelPlugin for FreeDvPlugin {
+    fn descriptor(&self) -> ChannelDescriptor {
+        ChannelDescriptor { id: "freedv", name: "FreeDV digital voice (RADE)", min_sample_rate: sdr_freedv::MODEM_RATE }
+    }
+
+    fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
+        Ok(Box::new(FreeDv::new(parse(settings)?, input_rate)))
+    }
+}
+
+fn parse(v: Value) -> Result<Settings> {
+    if v.is_null() { Ok(Settings::default()) } else { serde_json::from_value(v).map_err(|e| Error::InvalidArgument(e.to_string())) }
+}
+
+/// Top of the slice handed to librade: just under half its 8 kHz rate.
+const TOP_HZ: f64 = 3_900.0;
+/// How often a status event goes out, and how often a missing or busy decoder is looked for again.
+const STATUS_S: f64 = 0.5;
+const RETRY_S: f64 = 5.0;
+/// The rate the engine mixes every channel's sound at.
+const AUDIO_RATE: f64 = 48_000.0;
+
+pub struct FreeDv {
+    settings: Settings,
+    input_rate: f64,
+    filter: FftFilter,
+    re: Resampler,
+    im: Resampler,
+    #[cfg(not(target_arch = "wasm32"))]
+    rade: Option<sdr_freedv::Rade>,
+    /// Why there is no decoder, while there is none.
+    problem: Option<(&'static str, String)>,
+    /// Input samples since the last status event, and since the last try to open the decoder.
+    since_status: f64,
+    since_try: f64,
+    overs: u64,
+    iq: Vec<Complex32>,
+    tmp: (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>),
+    base: Vec<Complex32>,
+    speech: Vec<f32>,
+    up: Resampler,
+}
+
+impl FreeDv {
+    pub fn new(settings: Settings, input_rate: f64) -> Self {
+        let taps = ((input_rate / 50.0) as usize) | 1;
+        Self {
+            settings,
+            input_rate,
+            filter: FftFilter::new(&bandpass_taps(taps, 0.0, TOP_HZ / input_rate)),
+            re: Resampler::new(input_rate, sdr_freedv::MODEM_RATE),
+            im: Resampler::new(input_rate, sdr_freedv::MODEM_RATE),
+            #[cfg(not(target_arch = "wasm32"))]
+            rade: None,
+            problem: None,
+            since_status: 0.0,
+            // Try at the first block.
+            since_try: f64::INFINITY,
+            overs: 0,
+            iq: Vec::new(),
+            tmp: Default::default(),
+            base: Vec::new(),
+            speech: Vec::new(),
+            up: Resampler::new(sdr_freedv::SPEECH_RATE, AUDIO_RATE),
+        }
+    }
+
+    /// Opens the decoder if there is none, at most every `RETRY_S` (so an install while the
+    /// channel runs is picked up).
+    fn ensure_open(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.problem = Some(("desktop_only", "FreeDV needs the desktop app: the browser cannot load the decoder library".into()));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.rade.is_some() || self.since_try < RETRY_S * self.input_rate {
+                return;
+            }
+            self.since_try = 0.0;
+            let Some(lib) = sdr_freedv::library() else {
+                self.problem = Some(("not_installed", sdr_freedv::NOT_INSTALLED.into()));
+                return;
+            };
+            match sdr_freedv::Rade::open(&lib, self.settings.mode == Mode::V2) {
+                Ok(r) => (self.rade, self.problem) = (Some(r), None),
+                Err(e) => self.problem = Some(("error", e)),
+            }
+        }
+    }
+
+    fn status(&self) -> Value {
+        let mode = self.settings.mode;
+        if let Some((state, message)) = &self.problem {
+            return json!({ "state": state, "mode": mode, "sync": false, "overs": self.overs, "message": message });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(r) = &self.rade {
+            let s = r.status();
+            return json!({
+                "state": if s.sync { "sync" } else { "listening" },
+                "mode": mode,
+                "sync": s.sync,
+                "snr_db": s.snr_db,
+                "freq_offset_hz": s.freq_offset_hz,
+                "mistune": s.mistune,
+                "overs": self.overs,
+            });
+        }
+        json!({ "state": "listening", "mode": mode, "sync": false, "overs": self.overs })
+    }
+}
+
+impl RxChannel for FreeDv {
+    fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
+        self.since_try += iq.len() as f64;
+        self.since_status += iq.len() as f64;
+        self.ensure_open();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(rade) = &mut self.rade {
+            // The filter appends.
+            self.iq.clear();
+            self.filter.process(iq, &mut self.iq);
+            let (re, im, ro, io) = &mut self.tmp;
+            re.clear();
+            im.clear();
+            re.extend(self.iq.iter().map(|c| c.re));
+            im.extend(self.iq.iter().map(|c| c.im));
+            ro.clear();
+            io.clear();
+            self.re.process(re, ro);
+            self.im.process(im, io);
+            self.base.clear();
+            self.base.extend(ro.iter().zip(io.iter()).map(|(&r, &i)| Complex32::new(r, i)));
+            self.speech.clear();
+            if rade.push(&self.base, &mut self.speech) {
+                self.overs += 1;
+            }
+            self.up.process(&self.speech, &mut out.audio);
+        }
+        if self.since_status >= STATUS_S * self.input_rate {
+            self.since_status = 0.0;
+            out.events.push(PluginEvent { source: 0, kind: "freedv".into(), payload: self.status() });
+        }
+    }
+
+    fn audio_rate(&self) -> Option<f64> {
+        Some(AUDIO_RATE)
+    }
+
+    fn settings(&self) -> Value {
+        serde_json::to_value(&self.settings).expect("settings serialize")
+    }
+
+    fn set_settings(&mut self, settings: Value) -> Result<()> {
+        let new = parse(settings)?;
+        if new.mode != self.settings.mode {
+            // Reopened in the new mode at the next block.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.rade = None;
+            }
+            self.since_try = f64::INFINITY;
+        }
+        self.settings = new;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passes_the_plugin_checks() {
+        sdr_plugin_api::test_rx_channel(&FreeDvPlugin);
+    }
+
+    /// Without the library the channel still runs and says how to get it.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn says_how_to_install_when_missing() {
+        if sdr_freedv::library().is_some() {
+            return; // installed on this computer: nothing to check
+        }
+        let mut ch = FreeDv::new(Settings::default(), 48_000.0);
+        let mut out = ChannelOutput::default();
+        ch.process(&vec![Complex32::default(); 48_000], &mut out);
+        let ev = out.events.last().expect("a status event");
+        assert_eq!(ev.payload["state"], "not_installed");
+        assert!(ev.payload["message"].as_str().unwrap().contains("rustsdr freedv install"));
+        assert_eq!(ch.settings(), json!({ "mode": "v1" }));
+    }
+}
+
+#[cfg(test)]
+mod real {
+    use super::*;
+
+    /// Runs the channel on a 48 kHz cf32 recording with the dial `RUSTSDR_FREEDV_OFFSET` Hz above
+    /// its centre and writes the speech to `RUSTSDR_FREEDV_OUT` (48 kHz raw f32): needs librade.
+    #[test]
+    #[ignore]
+    fn real_iq_recording() {
+        let bytes = std::fs::read(std::env::var("RUSTSDR_FREEDV_IQ").expect("RUSTSDR_FREEDV_IQ")).unwrap();
+        let off: f64 = std::env::var("RUSTSDR_FREEDV_OFFSET").map_or(0.0, |v| v.parse().unwrap());
+        let iq: Vec<Complex32> = bytes.as_chunks::<8>().0.iter().enumerate().map(|(n, b)| {
+            let c = Complex32::new(f32::from_le_bytes([b[0], b[1], b[2], b[3]]), f32::from_le_bytes([b[4], b[5], b[6], b[7]]));
+            c * Complex32::from_polar(1.0, (-2.0 * std::f64::consts::PI * off * n as f64 / 48_000.0) as f32)
+        }).collect();
+        let mut ch = FreeDv::new(Settings::default(), 48_000.0);
+        let mut out = ChannelOutput::default();
+        for b in iq.chunks(4800) {
+            ch.process(b, &mut out);
+        }
+        let pcm: Vec<u8> = out.audio.iter().flat_map(|s| s.to_le_bytes()).collect();
+        std::fs::write(std::env::var("RUSTSDR_FREEDV_OUT").expect("RUSTSDR_FREEDV_OUT"), pcm).unwrap();
+        eprintln!("{:.1} s of speech; last status {}", out.audio.len() as f64 / AUDIO_RATE, out.events.last().unwrap().payload);
+    }
+}

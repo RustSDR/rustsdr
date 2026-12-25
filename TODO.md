@@ -8,7 +8,7 @@ Done so far: the receiver, the decoders, sweeps and the Monitor, MCP, the web re
 
 What blocks the rest:
 - **Hardware or real recordings** (§ 1, and the "on a real recording" and "no frame facts" lines in § 2 and § 8): radios, antennas, a dish, real networks, and captures of the ISM devices whose frames are not published. Most DMR, TETRA and GNSS `shortcut:` comments wait on real captures too.
-- **Licence or missing specs:** SpyServer (no public protocol), DVB-T2 (ETSI EN 302 755 to read first), FreeDV (codec2 is LGPL-2.1), Parquet (only the large Arrow crate writes it), MUF/E-skip (no documented feed), code signing (paid Apple and Windows certificates).
+- **Licence or missing specs:** SpyServer (no public protocol), DVB-T2 (ETSI EN 302 755 to read first), Parquet (only the large Arrow crate writes it), MUF/E-skip (no documented feed), code signing (paid Apple and Windows certificates).
 - **A decision from the owner:** § 9.
 - **Everything else** is software that can be built without a radio.
 
@@ -87,7 +87,8 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Cell scan follow-ups: the scan for LTE cells too weak for a MIB; the NR MIB checked on a real cell (so far only on generated signals; an indoor HackRF heard no sync block on n78: seven raster points from 3450.72 to 3750.24 MHz for 20 s each and a 2 s capture with the amplifier on held only noise; needs a 3.5 GHz or outdoor antenna).
 - [ ] Check QPSK31/63, PSK125R/250R/500R, UAT FIS-B radar and airspace shapes (the dump978 sample has no rain or circles), aviation SELCAL and the radio clocks (DCF77, MSF, TDF, WWVB) on real recordings.
 - [ ] UAT FIS-B (no usable source): segmented APDUs (long NOTAMs split over several uplinks), products 14–17, more than one graphic record per APDU, AGL polygons and line geometries, the parameter flag.
-- [ ] FreeDV (SDRangel), Angel61 voice, Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
+- [ ] FreeDV on air (checked on FreeDV's own off-air recording and on a test transmission made with its encoder, not yet live); its end-of-over callsign text (FreeDV Reporter's encoding, in freedv-backend, BSD-2); building librade on Windows (MinGW-w64).
+- [ ] Angel61 voice, Falcon 9 telemetry and RyFi (SDR++), EDACS and ProVoice voice and per-call WAV files (dsd-fme), JT65/JT9/FST4/Q65/MSK144 and selective SITOR-B (OpenWebRX+).
 - [ ] Aircraft Doppler (`sdr-flyover`, `rustsdr flyover`, Workbench page): a terrain model for the observer's height (now a parameter, sea level by default), trains (horn and wheel tones on known lines) as a second source, and a check on a real recording with tracks of the same day.
 - [ ] Satellite Doppler positioning (`satdoppler` channel, `rustsdr satfix`, 🎯 Position tab): Iridium ring alerts as measurements (the burst's frequency and time in the event, the burst matched to an Iridium element set by its Doppler); check on real 137 MHz passes (no recording here yet); Starlink and other wideband signals (needs a HackRF and more).
 - [ ] Cubesats: BEESAT-1 and SMOG-P at 12500 Bd are checked on synthetic frames only (no recording in daniestevez/satellite-recordings).

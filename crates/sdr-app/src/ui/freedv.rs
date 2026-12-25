@@ -1,0 +1,169 @@
+//! The FreeDV decoder page: installing the decoder (the FreeDV project's librade, built on this
+//! computer on request), what the receiver hears, the mode and transcription.
+
+use crate::app::App;
+use crate::ui::theme;
+use egui::RichText;
+use sdr_core::Command;
+use serde_json::{Value, json};
+
+/// The decoder's status in a few words, for the running decoder's card.
+pub(crate) fn summary(s: &Value) -> String {
+    match s["state"].as_str() {
+        Some("sync") => format!("receiving · {:.0} dB SNR", s["snr_db"].as_f64().unwrap_or(0.0)),
+        Some("not_installed") => "decoder not installed".into(),
+        Some("desktop_only") => "needs the desktop app".into(),
+        Some("error") => "decoder error".into(),
+        _ => "listening…".into(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod install {
+    use std::sync::Mutex;
+
+    /// Lines so far, and the outcome once finished.
+    #[derive(Default)]
+    pub struct Job {
+        pub running: bool,
+        pub lines: Vec<String>,
+        pub result: Option<Result<String, String>>,
+    }
+
+    pub static JOB: Mutex<Job> = Mutex::new(Job { running: false, lines: Vec::new(), result: None });
+
+    pub fn start(ctx: egui::Context) {
+        let Some(config) = sdr_freedv::config_dir() else {
+            JOB.lock().unwrap().result = Some(Err("no home folder for the settings".into()));
+            return;
+        };
+        *JOB.lock().unwrap() = Job { running: true, ..Job::default() };
+        std::thread::spawn(move || {
+            let c = ctx.clone();
+            let r = sdr_freedv::install::install(
+                &config,
+                |line| {
+                    JOB.lock().unwrap().lines.push(line.to_string());
+                    c.request_repaint();
+                },
+                || false,
+            );
+            let mut job = JOB.lock().unwrap();
+            job.running = false;
+            job.result = Some(r.map(|p| p.display().to_string()));
+            ctx.request_repaint();
+        });
+    }
+}
+
+impl App {
+    pub(crate) fn freedv_body(&mut self, ui: &mut egui::Ui) {
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut s = self.rig.dec.freedv.clone();
+        // Before the receiver's first report, or right after an install, the file decides.
+        #[cfg(not(target_arch = "wasm32"))]
+        if sdr_freedv::library().is_none() {
+            s["state"] = "not_installed".into();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.freedv_install(ui, &s);
+        let status = match s["state"].as_str() {
+            Some("sync") => {
+                let mut t = format!(
+                    "Receiving FreeDV · {:.0} dB SNR · {:+.0} Hz off tune",
+                    s["snr_db"].as_f64().unwrap_or(0.0),
+                    s["freq_offset_hz"].as_f64().unwrap_or(0.0)
+                );
+                if let Some(n) = s["overs"].as_u64().filter(|n| *n > 0) {
+                    t += &format!(" · {n} transmissions heard");
+                }
+                t
+            }
+            Some("desktop_only") => "FreeDV needs the desktop app: the browser cannot load the decoder.".into(),
+            Some("error") => format!("The decoder could not start: {}", s["message"].as_str().unwrap_or("?")),
+            Some("not_installed") => "Install the decoder above to hear FreeDV.".into(),
+            _ => "Listening for FreeDV… tune the dial to the frequency stations give (USB); the signal sits about 1–3 kHz above it.".into(),
+        };
+        ui.label(RichText::new(status).color(theme::TEXT_DIM)).on_hover_text(
+            "Receiving: the decoder found a FreeDV signal and plays its speech. Below about 0 dB SNR the speech breaks up. 'Off tune' is how far the signal is from where the decoder expects it; it follows a few tens of Hz by itself.",
+        );
+        match s["mistune"].as_i64() {
+            Some(1) => {
+                ui.label(RichText::new("⬆ The signal is a little too high: tune up by about 60 Hz.").color(theme::WARN));
+            }
+            Some(-1) => {
+                ui.label(RichText::new("⬇ The signal is a little too low: tune down by about 60 Hz.").color(theme::WARN));
+            }
+            _ => {}
+        }
+        let Some(id) = self.rig.dec.channel else { return };
+        ui.horizontal(|ui| {
+            ui.label("Mode");
+            let v2 = s["mode"] == "v2";
+            let mut pick = None;
+            if ui.selectable_label(!v2, "RADE V1").on_hover_text("FreeDV 2's mode, which most stations use").clicked() && v2 {
+                pick = Some("v1");
+            }
+            if ui.selectable_label(v2, "RADE V2").on_hover_text("FreeDV 3's newer, narrower mode").clicked() && !v2 {
+                pick = Some("v2");
+            }
+            if let Some(m) = pick {
+                self.rig.engine.send(Command::SetChannelSettings { id, settings: json!({ "mode": m }) });
+                self.rig.dec.freedv["mode"] = m.into();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                ui.add_space(12.0);
+                if crate::ui::transcribe::row_button(ui, self.rig.stt.0.contains_key(&id)) {
+                    self.toggle_transcribe(id);
+                }
+                ui.label(RichText::new("Transcribe what is said").small().color(theme::TEXT_DIM));
+            }
+        });
+    }
+
+    /// The install section: only while the decoder is missing, or being built.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn freedv_install(&mut self, ui: &mut egui::Ui, s: &Value) {
+        let job = install::JOB.lock().unwrap();
+        let missing = s["state"] == "not_installed";
+        if !missing && !job.running && job.result.is_none() {
+            return;
+        }
+        let mut start = false;
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if missing && !job.running {
+                ui.label(RichText::new("The FreeDV decoder is not installed").strong());
+                ui.label(
+                    "RustSDR uses the FreeDV project's own decoder (librade, BSD licence) but does not include it. \
+                     Install downloads its source from GitHub (about 46 MB), checks it, builds it on this computer \
+                     (a minute or two) and keeps only the finished library in RustSDR's settings folder.",
+                );
+                if let Some(m) = sdr_freedv::install::missing_tools() {
+                    ui.label(RichText::new(format!("First: {m}. Then press Install.")).color(theme::WARN));
+                }
+                start = ui.button("⬇  Install FreeDV decoder").on_hover_text("The same as `rustsdr freedv install` on the command line").clicked();
+            }
+            if job.running {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(job.lines.last().map_or("Starting…", String::as_str));
+                });
+            }
+            match &job.result {
+                Some(Ok(path)) => {
+                    ui.label(RichText::new(format!("Installed: {path}. The receiver picks it up within a few seconds.")).color(theme::GOOD));
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(format!("Install failed: {e}")).color(theme::BAD));
+                }
+                None => {}
+            }
+        });
+        drop(job);
+        if start {
+            install::start(ui.ctx().clone());
+        }
+    }
+}

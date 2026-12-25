@@ -885,6 +885,27 @@ fn drm_station_on_the_demo() {
     );
 }
 
+/// The FreeDV card on the demo radio: started, the page tells how things stand. Without the
+/// decoder it offers to install it; with it (this computer built it) it listens.
+#[test]
+fn freedv_page_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    let card = "Start FreeDV digital voice (shortwave)";
+    h.query_by_label_contains(card).expect("FreeDV decode card").scroll_to_me();
+    run_for(&mut h, 200);
+    h.query_by_label_contains(card).unwrap().click();
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("Install FreeDV decoder").is_some() || h.query_by_label_contains("Listening for FreeDV").is_some()),
+        "the FreeDV page shows neither the install button nor the listening line"
+    );
+    assert!(wait_until(&mut h, |h| h.query_by_label("RADE V1").is_some() && h.query_by_label("Transcribe").is_some()), "no mode choice or transcribe button");
+    save(&mut h, "freedv");
+}
+
 /// The amateur digital TV card on the demo radio: its first band is the QO-100 beacon through
 /// an LNB (741.5 MHz), which shows as DVB-S2 QPSK 4/5 with the test stream's service names.
 #[test]

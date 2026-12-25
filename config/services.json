@@ -609,6 +609,17 @@
   "decode": [{"id": "ft8", "preset": "FT4"}]
  },
  {
+  "id": "freedv",
+  "name": "FreeDV digital voice",
+  "group": "Amateur",
+  "about": "Open digital voice of radio amateurs on HF: RADE V1 and V2, about 1.5 kHz wide, sent on USB just above the dial frequency.",
+  "ranges_hz": [[3622000, 3626000], [3640000, 3644000], [7174000, 7178000], [7194000, 7198000], [14236000, 14240000], [18118000, 18122000], [21313000, 21317000], [28330000, 28334000]],
+  "width_hz": [1300.0, 3000.0],
+  "modulation": "OFDM",
+  "listen": {"mode": "Usb", "bandwidth_hz": 3000.0},
+  "decode": [{"id": "freedv"}]
+ },
+ {
   "id": "js8",
   "name": "JS8 chat",
   "group": "Amateur",

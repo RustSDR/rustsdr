@@ -221,7 +221,7 @@ pub const DECODERS: &[&str] = &[
     "none", "nfm", "wfm", "am", "usb", "lsb", "cw", "adsb", "ism", "lora", "js8", "raw",
     "zwave", "wmbus", "ble_adv", "remote_id", "droneid", "zigbee", "nrf24", "ant", "badger_orion", "homeauto", "wisun", "dect", "aprs", "ft8", "wspr", "rtty", "psk", "skimmer", "timesig", "wxsat", "cubesat",
     "sstv", "atv", "ais", "sonde", "sarsat", "iridium", "tetra", "stdc", "acars", "hfdl", "uat", "vor", "navtex", "dsc", "pager", "tones",
-    "digital", "cellscan", "gsm", "dvbt", "datv", "dab", "drm", "gnss",
+    "digital", "cellscan", "gsm", "dvbt", "datv", "dab", "drm", "gnss", "freedv",
 ];
 
 fn nullable(t: &str) -> Value {

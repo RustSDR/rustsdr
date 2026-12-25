@@ -82,6 +82,8 @@ sdr-ch-acars = { path = "../../plugins/channels/acars" }
 sdr-ch-fsk = { path = "../../plugins/channels/fsk" }
 sdr-ch-psk = { path = "../../plugins/channels/psk" }
 sdr-ch-timesig = { path = "../../plugins/channels/timesig" }
+sdr-ch-freedv = { path = "../../plugins/channels/freedv" }
+sdr-freedv = { path = "../../adapters/freedv" }
 sdr-ch-cubesat = { path = "../../plugins/channels/cubesat" }
 sdr-ch-wxsat = { path = "../../plugins/channels/wxsat" }
 sdr-ch-cellscan = { path = "../../plugins/channels/cellscan" }

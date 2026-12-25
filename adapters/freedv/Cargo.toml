@@ -1,0 +1,19 @@
+[package]
+name = "sdr-freedv"
+description = "FreeDV digital voice (RADE): builds librade from the FreeDV project's rade_c source on the user's request, then loads it at run time. Nothing of it is bundled."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+
+# Loading a library and building one are native only.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libloading = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+sha2 = "0.11"

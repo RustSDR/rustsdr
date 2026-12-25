@@ -226,6 +226,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 20_000.0,
     },
     DecoderDef {
+        id: "freedv",
+        title: "FreeDV digital voice (shortwave)",
+        what: "Radio amateurs talking with FreeDV, an open digital voice mode for shortwave: the hiss-free speech of FreeDV's RADE V1 and V2 modes, plus the signal's strength and how far off tune it is. You can transcribe what is said, like any receiver. The decoder is the FreeDV project's own, built on this computer the first time you press Install (about a minute; needs CMake and a C compiler); RustSDR does not include it. Needs shortwave reception (an RTL-SDR in direct-sampling mode or with an upconverter) and an HF antenna; most activity is on 14.236 and 7.174 MHz.",
+        mode: Mode::Usb,
+        bandwidth_hz: 3_000.0,
+    },
+    DecoderDef {
         id: "tetra",
         title: "TETRA (professional radio)",
         what: "Who is on a TETRA professional/dispatch network (the radio used by many emergency and transport services): the cell's country and network (MCC/MNC), colour code and location area, call setup/grant/release with the talking parties' IDs (SSI), short data (SDS) text and status messages, and position reports — shown on the map. Speech is not decoded yet (the demo cell's call plays). Encrypted calls are detected, marked, and left silent; this receiver never decrypts. The demo radio has a cell on 390.0 MHz.",
@@ -505,7 +512,7 @@ impl Search {
 }
 
 pub(crate) fn plays_own_audio(id: &str) -> bool {
-    matches!(id, "atv" | "dab" | "drm" | "digital" | "tetra" | "flow")
+    matches!(id, "atv" | "dab" | "drm" | "digital" | "tetra" | "flow" | "freedv")
 }
 
 /// A running decoder's name; the flowgraph (Tools) is not a card but counts as one.
@@ -754,6 +761,8 @@ pub(crate) struct DecoderState {
     pub dab_slide: Option<(u64, String, egui::TextureHandle)>,
     /// DRM: last `station` and `status` events.
     pub drm: Value,
+    /// FreeDV: the last `freedv` status.
+    pub freedv: Value,
     /// Weather satellite picture per channel: (width, 8-bit gray rows); status; channel shown.
     pub wx: BTreeMap<String, (usize, Vec<u8>)>,
     /// When each of those rows came (Unix seconds), to put the picture on the map.
@@ -1665,6 +1674,7 @@ impl App {
                 st.dab[&kind[4..]] = p;
                 return;
             }
+            "freedv" => st.freedv = p,
             "drm_station" | "drm_status" => {
                 st.drm[&kind[4..]] = p;
                 return;
@@ -2223,6 +2233,7 @@ impl App {
                     "psk" => format!("{} signals", self.rig.dec.psk.len()),
                     "sstv" => format!("{} pictures", self.rig.dec.pics.len()),
                     "dab" => format!("{} stations", self.rig.dec.dab["ensemble"]["services"].as_array().map_or(0, Vec::len)),
+                    "freedv" => crate::ui::freedv::summary(&self.rig.dec.freedv),
                     "drm" => self.rig.dec.drm["station"]["label"].as_str().filter(|s| !s.is_empty()).map_or_else(|| "searching…".into(), |l| l.to_string()),
                     _ => match self.rig.dec.log.len() {
                         1 => "1 message".into(),
@@ -3002,6 +3013,10 @@ impl App {
         }
         if id == "drm" {
             self.drm_body(ui);
+            return;
+        }
+        if id == "freedv" {
+            self.freedv_body(ui);
             return;
         }
         if id == "rtty" {

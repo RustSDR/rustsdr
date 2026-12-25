@@ -172,6 +172,12 @@ const TOOLS: &[Tool] = &[
         &[],
     ),
     t(
+        "freedv_install",
+        "Install the FreeDV digital voice decoder (the FreeDV project's librade) if it is not there yet: downloads its source from GitHub (about 46 MB, checked against a fixed SHA-256) and builds it on this computer with CMake and a C compiler (a minute or two). Returns where it is. Then add a channel with plugin `freedv` on a FreeDV frequency in USB, e.g. 14.236 MHz.",
+        &[],
+        &[],
+    ),
+    t(
         "identify_signal",
         "What could a signal be? Ranked candidates from the Signal Identification Wiki database (installed on request in RustSDR's Identify tab or with `rustsdr sigid download`), with why each matched.",
         &[
@@ -1310,6 +1316,14 @@ pub(crate) fn call(
             Ok(json!({ "channels": channels(&h.live().lock().unwrap()) }))
         })(),
         "search_presets" => search_presets(h, a),
+        "freedv_install" => (|| {
+            let config = sdr_freedv::config_dir().ok_or("no home folder for the settings")?;
+            if let Some(v) = sdr_freedv::install::installed(&config) {
+                return Ok(json!({ "installed": v, "library": sdr_freedv::library(), "already": true }));
+            }
+            let lib = sdr_freedv::install::install(&config, |_| {}, || false)?;
+            Ok(json!({ "installed": sdr_freedv::install::VERSION, "library": lib, "already": false }))
+        })(),
         "analyse_antenna" => sdr_vna::serial::analyse_antenna().map(|(about, r)| json!({ "analyser": about, "report": r })),
         "identify_signal" => identify_signal(a),
         "radioid_lookup" => radioid_lookup(a),

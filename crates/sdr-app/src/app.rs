@@ -1503,6 +1503,7 @@ impl App {
                         | "dab_slide"
                         | "dab_status"
                         | "drm_station"
+                        | "freedv"
                         | "drm_status"
                         | "tetra_cell"
                         | "tetra_call"

@@ -48,6 +48,10 @@ What changed for users, newest first. The git history has the detail.
   fix them, and described examples.
 
 ### New decoders
+- FreeDV digital voice (RADE V1 and V2) on shortwave, with transcription like any receiver. The
+  decoder is the FreeDV project's own librade: RustSDR builds it on your computer when you press
+  Install (or `rustsdr freedv install`) and does not include it. `rustsdr listen --decode freedv`
+  and the `freedv_install` assistant tool do the same from outside the app.
 - Amateur digital TV: DVB-S and DVB-S2 for QO-100 and 70/23 cm DATV, finding the standard and
   MODCOD by itself and recording the transport stream; the QO-100 beacon is on the demo radio.
 

@@ -60,6 +60,7 @@ fn channels(reg: &mut Registry) {
     sdr_ch_fsk::register(reg);
     sdr_ch_psk::register(reg);
     sdr_ch_timesig::register(reg);
+    sdr_ch_freedv::register(reg);
     sdr_ch_cubesat::register(reg);
     sdr_ch_atv::register(reg);
     sdr_ch_dab::register(reg);

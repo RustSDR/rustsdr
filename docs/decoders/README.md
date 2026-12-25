@@ -37,6 +37,7 @@ The APRS, ISM, pager, RTTY, AIS, DTMF & selective call and weather-satellite car
 ## Digital voice
 
 - [Digital voice (DMR, dPMR, NXDN, P25, YSF, D-Star, M17)](digital.md): who is talking, and the speech when it is not encrypted.
+- [FreeDV](freedv.md): digital voice of radio amateurs on shortwave (RADE V1 and V2), with transcription; the decoder is built on your computer on request.
 - [TETRA](tetra.md): professional and emergency-service radio; cell info and unencrypted calls and messages.
 - [DECT cordless phones](dect.md): home and office cordless-phone base stations (no speech).
 

@@ -5414,6 +5414,7 @@ dependencies = [
  "sdr-ch-drm",
  "sdr-ch-dvbt",
  "sdr-ch-flow",
+ "sdr-ch-freedv",
  "sdr-ch-fsk",
  "sdr-ch-ft8",
  "sdr-ch-gnss",
@@ -5455,6 +5456,7 @@ dependencies = [
  "sdr-diagnose",
  "sdr-dsp",
  "sdr-flyover",
+ "sdr-freedv",
  "sdr-galileo",
  "sdr-licences",
  "sdr-mcp",
@@ -5730,6 +5732,18 @@ dependencies = [
  "serde",
  "serde_json",
  "web-time",
+]
+
+[[package]]
+name = "sdr-ch-freedv"
+version = "0.1.0"
+dependencies = [
+ "sdr-core",
+ "sdr-dsp",
+ "sdr-freedv",
+ "sdr-plugin-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6277,6 +6291,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-freedv"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "libloading",
+ "reqwest",
+ "sdr-core",
+ "sha2 0.11.3",
+ "tar",
+]
+
+[[package]]
 name = "sdr-galileo"
 version = "0.1.0"
 dependencies = [
@@ -6307,6 +6333,7 @@ dependencies = [
  "sdr-core",
  "sdr-dev-demo",
  "sdr-diagnose",
+ "sdr-freedv",
  "sdr-licences",
  "sdr-plugin-api",
  "sdr-radar",
@@ -6474,6 +6501,7 @@ dependencies = [
  "sdr-ch-drm",
  "sdr-ch-dvbt",
  "sdr-ch-flow",
+ "sdr-ch-freedv",
  "sdr-ch-fsk",
  "sdr-ch-ft8",
  "sdr-ch-gnss",
@@ -6514,6 +6542,7 @@ dependencies = [
  "sdr-diagnose",
  "sdr-dsp",
  "sdr-flyover",
+ "sdr-freedv",
  "sdr-licences",
  "sdr-mcp",
  "sdr-packet",

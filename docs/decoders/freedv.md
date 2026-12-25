@@ -1,0 +1,95 @@
+# FreeDV digital voice (shortwave)
+
+FreeDV is digital voice for radio amateurs on shortwave. RustSDR plays its speech, shows how well it is received, and can write down what is said.
+
+## What it is
+
+FreeDV is an open, free digital voice system. Instead of the hiss and fading of ordinary SSB voice, a FreeDV signal carries speech as data, so a weak station sounds clear until the signal drops out altogether. Its current modes are called **RADE** (Radio Autoencoder): a neural network turns speech into a compact signal about 1.5 kHz wide and back again. **RADE V1** is the mode of FreeDV 2 and the one most stations use. **RADE V2**, new in FreeDV 3, is narrower and copes better with a drifting radio. Older FreeDV modes (700D, 700E, 1600) are no longer part of FreeDV and are not decoded.
+
+On the waterfall a FreeDV signal is a flat block about 1.5 kHz wide, unlike the uneven shape of SSB speech. It is sent on USB, like data modes, on every band.
+
+## Where and when to hear it
+
+FreeDV stations gather on a few frequencies. RustSDR offers FreeDV's own list (dial frequencies, USB):
+
+- **40 m · 7.174 MHz:** the busiest spot in Europe, in the evenings and at weekends.
+- **20 m · 14.236 MHz:** the main FreeDV frequency worldwide, in daytime.
+- **80 m · 3.640 MHz:** evenings and nights, nearby countries.
+- **17 m · 18.118 MHz**, **15 m · 21.313 MHz** and **10 m · 28.330 MHz:** daytime long distance when the bands are open.
+
+Activity comes and goes; weekends are best. The [FreeDV Reporter](https://qso.freedv.org/) website shows who is on the air right now and where.
+
+## What you need
+
+- **Reception below 30 MHz.** A plain RTL-SDR needs its direct-sampling mode (Settings › Device) or an upconverter. The RTL-SDR Blog V4 has one built in. A HackRF, an Airspy HF+ or an SDRplay covers shortwave directly.
+- **A shortwave antenna.** A long wire outdoors, 10 m or more, or an active loop. The dongle's small antenna does not work here.
+- **The desktop app.** The browser version cannot load the decoder.
+- **The FreeDV decoder, installed once** (below). It needs an internet connection the first time, CMake and a C compiler.
+
+## Installing the decoder
+
+RustSDR uses the FreeDV project's own decoder, a library called librade from the project's [rade_c](https://github.com/freedv/rade_c) code (BSD licence). RustSDR does not include it. Instead, it builds it on your computer when you ask:
+
+1. Get the build tools, if you do not have them yet:
+   - **macOS:** run `xcode-select --install` for the compiler, and install CMake (`brew install cmake` with Homebrew, or from cmake.org).
+   - **Linux (Debian, Ubuntu, Raspberry Pi OS):** `sudo apt install cmake build-essential`.
+   - **Linux (Fedora):** `sudo dnf install cmake gcc`.
+2. In RustSDR, open **Decode › FreeDV digital voice** and press **Start**. The page says the decoder is not installed. Press **Install FreeDV decoder**.
+
+   Or, on the command line: `rustsdr freedv install`.
+3. Wait a minute or two. RustSDR downloads the source of rade_c release 2.0.0 from GitHub (about 46 MB) and checks it against a fixed checksum, so a changed or damaged download is refused. CMake then downloads the Opus code that rade_c uses and checks it the same way. Then RustSDR builds the library and keeps only that one file (about 25 MB) in its settings folder, in `freedv/`. The source and the build files are deleted.
+
+A receiver that is already running picks the decoder up within a few seconds. `rustsdr freedv status` tells you whether it is installed and where.
+
+**Windows:** building it inside RustSDR is not supported yet, because the FreeDV project builds its Windows library with MinGW-w64 rather than Visual Studio. Build `rade.dll` as the rade_c README describes and put it in RustSDR's settings folder as `%APPDATA%\rustsdr\freedv\rade.dll`.
+
+**A decoder built elsewhere:** set the environment variable `RUSTSDR_RADE_LIB` to the library's path, and RustSDR uses that one instead.
+
+**Removing it:** delete the `freedv` folder in RustSDR's settings folder (`~/Library/Application Support/rustsdr/` on macOS, `~/.config/rustsdr/` on Linux).
+
+## Listening
+
+1. Open **Decode › FreeDV digital voice**, pick a band (14.236 MHz in daytime, 7.174 MHz in the evening) and press **Start**. RustSDR tunes there in USB.
+2. Look at the waterfall for a flat block about 1.5 kHz wide just above the dial frequency. The page says "Listening for FreeDV…" until a signal is found.
+3. Once it locks, the page says **Receiving FreeDV** with the signal-to-noise ratio and how far the signal is off tune, and the speech plays. Between transmissions it is silent: FreeDV sends nothing while nobody talks.
+
+The decoder follows a signal that is a few tens of Hz off by itself. For RADE V2 it also says when you should tune up or down a little (about 60 Hz). If you hear nothing on a signal that looks like FreeDV, try the other **Mode** (RADE V1 or V2).
+
+To listen beside another receiver, add the decoder on its own VFO as with the other decoders: it decodes the signal above that receiver's frequency.
+
+## Writing down what is said
+
+Press **💬** on the FreeDV page (next to Mode) to transcribe the speech, as with any receiver. Each transmission becomes one line in the **Transcript** window, with the time and frequency, and is saved to the day's transcript file. The speech model runs on your computer; nothing is sent anywhere. The first time, RustSDR asks you to download a speech model in **Settings › Transcription** (the "base" model is a good start).
+
+FreeDV speech is clean once it is decoded, so it transcribes well. Callsigns spelled in the phonetic alphabet come out as words ("Oscar Zulu …").
+
+## From the command line and from assistants
+
+- `rustsdr listen --device rtlsdr --freq 14.236M --decode freedv` plays FreeDV through the speakers and prints its status twice a second as JSON lines. `--decode 'freedv:{"mode":"v2"}'` picks RADE V2, and `--out speech.wav` writes the speech to a file instead.
+- `rustsdr freedv install` and `rustsdr freedv status` install the decoder and say where it is.
+- AI assistants connected over MCP can add the decoder with `add_channel` (plugin `freedv`), read its status from the channel's events, and transcribe it with `set_transcription`, the same as a receiver; `freedv_install` builds the decoder.
+
+## Nothing decodes?
+
+- Check that someone is on the air: FreeDV Reporter shows active stations, and a FreeDV signal is a flat block about 1.5 kHz wide on the waterfall.
+- Put the dial on the frequency the station gives, in USB. The signal must lie above the dial, not on it.
+- Try the other mode: a RADE V2 station is not heard in V1 and the other way round.
+- On an RTL-SDR, turn on direct sampling (or set the upconverter offset).
+- Correct the radio's frequency error (ppm, Settings › Device) if the signal is more than about 50 Hz off; RADE V2 in particular does not follow a large offset.
+- If the page says the decoder could not start, read its message: "only one FreeDV receiver can run at a time" means another FreeDV receiver already has the decoder (it allows one).
+- If the install fails, the page shows the last lines of the build. Usually CMake or the compiler is missing, or the download was blocked.
+
+## Legal and privacy
+
+Amateur radio is meant to be heard by anyone: in most countries listening to it is allowed, and FreeDV is not encrypted. Transcripts stay on your computer. This is not legal advice.
+
+## How it works
+
+RustSDR gives the decoder the slice from the dial frequency to 3.9 kHz above it, as complex samples at 8 kHz. The decoder finds the OFDM signal, follows its timing and frequency, and turns it into the features of a speech vocoder (FARGAN), which make 16 kHz speech. When a station stops sending, a short end-of-over frame marks the end of the transmission; RustSDR counts those. The decoder's callsign text in that frame is not read yet.
+
+## Links
+
+- [FreeDV](https://freedv.org/): the project, with the FreeDV program for your own station.
+- [freedv/rade_c](https://github.com/freedv/rade_c): the decoder RustSDR builds, with its API notes.
+- [FreeDV Reporter](https://qso.freedv.org/): who is on the air now.
+- [Signal Identification Wiki: FreeDV](https://www.sigidwiki.com/wiki/FreeDV)

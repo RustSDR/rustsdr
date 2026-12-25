@@ -867,6 +867,20 @@ single bit errors in its strings and is tested on synthetic signals only; BeiDou
 not implemented. Start it on its card in the Decode tab; its decoded view shows the sky plot,
 position, clock and every satellite.
 
+### FreeDV digital voice
+
+Decode › *FreeDV digital voice (shortwave)* plays the speech of FreeDV's RADE V1 and V2 modes, the
+digital voice of radio amateurs on HF (most activity on 14.236 and 7.174 MHz, USB), with the SNR,
+how far off tune the signal is and, for V2, a hint to tune up or down. Press 💬 on its page to
+transcribe the speech like any receiver. The decoder is the FreeDV project's librade (rade_c, BSD-2),
+which RustSDR does not include: *Install FreeDV decoder* on the page, `rustsdr freedv install` or the
+`freedv_install` assistant tool downloads the pinned rade_c release (about 46 MB, checked against a
+fixed SHA-256), builds it with CMake and a C compiler and keeps only the library in the settings
+folder (`freedv/`). Windows builds are not supported yet (put a MinGW-built `rade.dll` there by
+hand); `RUSTSDR_RADE_LIB` points to a librade built elsewhere. The browser build cannot load it. From
+the command line: `rustsdr listen --device rtlsdr --freq 14.236M --decode freedv`. Full guide:
+[decoders/freedv.md](decoders/freedv.md).
+
 ### TETRA (professional radio)
 
 Decode › *TETRA (professional radio)* follows a TETRA (TMO) downlink
