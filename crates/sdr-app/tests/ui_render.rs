@@ -4328,6 +4328,51 @@ fn position_tab_wifi_from_own_list() {
     assert!(h.query_by_label("Combined").is_some(), "not combined");
 }
 
+/// Position, Satellite Doppler: one Meteor pass heard (synthetic `sat_doppler` events from the
+/// orbit) leaves two mirror places outside the combined fix; a pass of the second Meteor settles it
+/// into a Satellite Doppler fix that is combined.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn position_tab_satellite_doppler_fix() {
+    use egui_kittest::kittest::Queryable;
+    const TLE: [(&str, &str); 2] = [
+        ("57166", "METEOR-M2 3\n1 57166U 23091A   26358.78947544  .00000001  00000+0  19342-4 0  9995\n2 57166  98.5839  49.6075 0003580 352.4995   7.6130 14.24059011181647\n"),
+        ("59051", "METEOR-M2 4\n1 59051U 24039A   26357.19117347 -.00000032  00000+0  53053-5 0  9990\n2 59051  98.7301 314.3654 0006936 352.2989   7.8081 14.22446726146135\n"),
+    ];
+    let dir = std::env::temp_dir().join(format!("rustsdr-ui-satfix-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("tle")).unwrap();
+    for (n, t) in TLE {
+        std::fs::write(dir.join("tle").join(format!("{n}.txt")), t).unwrap();
+    }
+    // What a receiver at 52.1 N 1.3 W hears of one pass above 20°, once a second from 5° up.
+    let home = sdr_sat::Geo { lat: 52.1, lon: -1.3, alt_km: 0.0 };
+    let pass = |tle: &str, f: f64| -> Vec<(&'static str, serde_json::Value)> {
+        let s = &sdr_sat::parse_tle(tle)[0];
+        let p = s.passes(home, s.epoch_unix(), 48.0).into_iter().find(|p| p.max_elevation > 20.0).unwrap();
+        (0..(p.set - p.rise) as usize)
+            .map(|k| p.rise + k as f64)
+            .filter_map(|t| s.look(home, t).filter(|l| l.elevation > 5.0).map(|l| (t, l.doppler(f))))
+            .map(|(t, hz)| ("sat_doppler", serde_json::json!({ "norad": s.norad_id, "name": s.name, "unix_s": t, "freq_hz": hz, "snr_db": 30.0 })))
+            .collect()
+    };
+    let mut h = harness(Some("demo"));
+    h.state_mut().set_satellites_dir(dir.clone());
+    open_tool(&mut h, "🎯 Position");
+    assert!(wait_until(&mut h, |h| h.query_by_label("SATELLITE DOPPLER").is_some()), "no Satellite Doppler section");
+    h.state_mut().inject_position("", &pass(TLE[0].1, 137.9e6));
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("places fit, either side").is_some()), "no mirror places");
+    assert!(h.query_all_by_label_contains("Place ").count() >= 2, "the mirror places are not listed");
+    assert!(h.query_by_label_contains("mirror places fit: not combined").is_some(), "no Satellite Doppler row");
+    assert!(h.query_by_label("Combined").is_some() && h.query_by_label("no fix yet").is_some(), "a mirror was combined");
+    h.state_mut().inject_position("", &pass(TLE[1].1, 137.1e6));
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Fix: 52.1").is_some() || h.query_by_label_contains("Fix: 52.09").is_some()), "no settled fix");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Satellite Doppler").is_some()), "no Satellite Doppler row in the fixes");
+    assert!(h.query_by_label("no fix yet").is_none(), "not combined");
+    assert!(h.query_by_label("Clear passes").is_some());
+    save(&mut h, "position_satellite_doppler");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Workbench, Aircraft Doppler: the page with its notice, and a fix it found listed in the
 /// Position tab and combined.
 #[cfg(not(target_arch = "wasm32"))]

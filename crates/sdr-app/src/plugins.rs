@@ -67,6 +67,7 @@ fn channels(reg: &mut Registry) {
     sdr_ch_gnss::register(reg);
     sdr_ch_tetra::register(reg);
     sdr_ch_stdc::register(reg);
+    sdr_ch_satdoppler::register(reg);
 }
 
 /// Each decoder's id and name, for the flowgraph palette.

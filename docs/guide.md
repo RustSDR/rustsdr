@@ -986,8 +986,21 @@ A low-orbit satellite's downlink slides down in frequency as it passes, and the 
 slide depends on where you are. With the satellite's orbit known, a few minutes of its carrier
 give your own position, with one radio and no GPS: the method Transit and Argos used, run the
 other way round. The `satdoppler` channel measures the carrier once a second (to a fraction of a
-Hz) and `rustsdr satfix` turns the measurements into a position with an error ellipse. Command
-line only for now.
+Hz) and turns the measurements into a position with an error ellipse, in the 🎯 Position tab or
+with `rustsdr satfix`.
+
+**In the 🎯 Position tab**, the *Satellite Doppler* section lists the coming passes (15° up or more)
+of the satellites in the list whose carrier it can follow: Meteor-M LRPT, the cubesat beacons, and
+any entry of your own satellites.json whose downlink is `cw`, `carrier`, `bpsk` or `qpsk` or is
+labelled a beacon (add NOAA APT or Orbcomm that way). It needs a rough location on the Map to
+predict them and the orbits (*Download orbits (CelesTrak)* when they are missing or more than two
+days old). *Measure this pass* waits for the pass (or starts now if it has begun), tunes the radio
+to the downlink, measures until the satellite sets and puts the radio back; RustSDR must stay open
+with the radio free then, and starting it stops whatever else uses the radio. While it measures, a
+small plot shows the measured points against the curve the orbit predicts for your map location.
+After the pass the fix goes to the tab's fixes as *Satellite Doppler* and into the combined one;
+after a single pass both mirror places are listed and drawn on the Map, and neither is combined
+until a pass of another satellite settles it. *Clear passes* forgets the measurements.
 
 - **Satellites:** Meteor-M N2-3 and N2-4 (137.1/137.9 MHz, LRPT, `--mode qpsk`), NOAA APT where
   still on air (137.1/137.62/137.9125 MHz, `--mode fm --span 25k`), Orbcomm (137–138 MHz, `--mode
@@ -1115,6 +1128,9 @@ tab, and each method's fix shows with its 95 % error ellipse, on the Map too (�
   many never are, and why. Then either *Use my access point list…*, a CSV of `bssid,lat,lon` for access points
   whose places you know, solved here by a weighted centroid with nothing sent; or *Look up with BeaconDB*.
 - **Acoustic Doppler (aircraft):** from flyovers in a recording, Workbench › Aircraft Doppler (see Aircraft Doppler above).
+- **Satellite Doppler:** from measured passes of low-orbit satellites, in the tab's *Satellite Doppler*
+  section (see Satellite Doppler above). One pass gives two mirror places, kept out of the combined fix
+  until a second satellite settles it.
 - **Combined:** every fix weighted by its uncertainty, with the methods it used.
 
 **What BeaconDB gets.** [BeaconDB](https://beacondb.net) is an open location service. Only when you press

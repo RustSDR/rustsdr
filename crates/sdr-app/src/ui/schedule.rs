@@ -50,7 +50,7 @@ pub(crate) struct Schedule {
     done: HashSet<(usize, i64)>,
     checked: f64,
     /// Satellite pass windows per NORAD number and when they were computed.
-    passes: std::collections::HashMap<u64, (Vec<PassWindow>, f64)>,
+    pub(crate) passes: std::collections::HashMap<u64, (Vec<PassWindow>, f64)>,
 }
 
 /// The window of a daily job that contains `now` (local time), if any, and the local date it opened on.
@@ -128,7 +128,7 @@ impl App {
 
     /// The passes of satellite `norad` from an hour ago to a day ahead (worked out again every 10
     /// min); none without its orbit, `None` without your location.
-    fn pass_windows(&mut self, norad: u64, now: f64) -> Option<&[PassWindow]> {
+    pub(crate) fn pass_windows(&mut self, norad: u64, now: f64) -> Option<&[PassWindow]> {
         let loc = self.prefs.location?;
         let obs = sdr_sat::Geo { lat: loc.0, lon: loc.1, alt_km: 0.0 };
         self.space.refresh_catalogue(now);

@@ -10,6 +10,8 @@
 //! - **Signal strength:** a log-distance path-loss model; coarse.
 //! - **Wi-Fi and Bluetooth:** a fix from elsewhere (BeaconDB or the user's own access point list,
 //!   `sdr-beacondb`), added to a report with [`Report::add`].
+//! - **Satellite Doppler:** a fix from the Doppler curves of low-orbit satellites
+//!   (`sdr_sat::doppler_fix`), added the same way.
 //! - **Combined:** every fix weighted by its covariance.
 //!
 //! [`Collector`] keeps the latest measurement per transmitter from the decoders' events
@@ -43,10 +45,12 @@ pub enum Method {
     Wifi,
     /// From the Doppler curves of aircraft a recording caught (`sdr-flyover`, Workbench › Aircraft Doppler), added with [`Report::add`].
     Acoustic,
+    /// From the Doppler curves of low-orbit satellites (`sdr_sat::doppler_fix`), added with [`Report::add`].
+    Satellite,
 }
 
 impl Method {
-    pub const ALL: [Method; 6] = [Method::Bearings, Method::Tdoa, Method::Timing, Method::Strength, Method::Wifi, Method::Acoustic];
+    pub const ALL: [Method; 7] = [Method::Bearings, Method::Tdoa, Method::Timing, Method::Strength, Method::Wifi, Method::Acoustic, Method::Satellite];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -56,6 +60,7 @@ impl Method {
             Method::Strength => "Signal strength (coarse)",
             Method::Wifi => "Wi-Fi and Bluetooth",
             Method::Acoustic => "Acoustic Doppler (aircraft)",
+            Method::Satellite => "Satellite Doppler",
         }
     }
 }

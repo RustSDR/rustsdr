@@ -51,6 +51,15 @@ impl Fix {
         let cov = [[sigma * sigma, 0.0], [0.0, sigma * sigma]];
         Fix { lat, lon, ellipse: Ellipse { major_m: sigma, minor_m: sigma, azimuth_deg: 0.0 }, cov, coarse: false }
     }
+
+    /// A fix given as a centre and its 95 % ellipse: semi-axes (m) and the major axis' azimuth.
+    pub fn ellipse95(lat: f64, lon: f64, major95_m: f64, minor95_m: f64, azimuth_deg: f64) -> Fix {
+        let (a, b) = ((major95_m / K95).max(1.0), (minor95_m / K95).max(1.0));
+        let (s, c) = azimuth_deg.to_radians().sin_cos();
+        // East-north: a² along (sin, cos), b² across it.
+        let (ee, en, nn) = (a * a * s * s + b * b * c * c, (a * a - b * b) * s * c, a * a * c * c + b * b * s * s);
+        Fix { lat, lon, ellipse: Ellipse { major_m: a, minor_m: b, azimuth_deg: azimuth_deg.rem_euclid(180.0) }, cov: [[ee, en], [en, nn]], coarse: false }
+    }
 }
 
 /// Why there is no fix.
@@ -442,6 +451,14 @@ mod tests {
         let e = geo::enu(RX, (c.lat, c.lon));
         assert!((e[0] - 9.9).abs() < 0.5 && e[1].abs() < 0.5, "{e:?}");
         assert!(c.ellipse.major_m < 100.0);
+    }
+
+    #[test]
+    fn a_95_ellipse_keeps_its_axes_and_bearing() {
+        let f = Fix::ellipse95(55.0, 12.0, 2_000.0, 500.0, 30.0);
+        let e = ellipse(f.cov).unwrap();
+        assert!((K95 * e.major_m - 2_000.0).abs() < 1e-6 && (K95 * e.minor_m - 500.0).abs() < 1e-6 && (e.azimuth_deg - 30.0).abs() < 1e-6, "{e:?}");
+        assert!((f.ellipse.major_m - e.major_m).abs() < 1e-6 && (f.ellipse.azimuth_deg - e.azimuth_deg).abs() < 1e-6);
     }
 
     #[test]

@@ -86,6 +86,7 @@ pub mod js8tools;
 pub mod js8log;
 pub mod pattern;
 pub mod position;
+pub mod position_sat;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod position_wifi;
 #[cfg(not(target_arch = "wasm32"))]

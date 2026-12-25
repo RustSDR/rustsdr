@@ -1266,6 +1266,7 @@ impl App {
             Event::ChannelAdded { id, plugin, .. } if plugin == "analyser" => {
                 self.on_analyser_added(id)
             }
+            Event::ChannelAdded { id, plugin, .. } if plugin == "satdoppler" => self.satfix_added(id),
             Event::ChannelAdded { id, plugin, .. }
                 if plugin == "flow" || crate::ui::decoders::def(&plugin).is_some() =>
             {
@@ -1306,6 +1307,7 @@ impl App {
                 }
             }
             Event::ChannelRemoved { id } if self.rig.adsb == Some(id) => self.rig.adsb = None,
+            Event::ChannelRemoved { id } if self.position.sat.channel() == Some(id) => self.satfix_removed(),
             Event::ChannelRemoved { id } => {
                 // The session removed it already (crashed, or the source changed): stopping must not
                 // remove it again. A source change removes newest first, so the decoder's own

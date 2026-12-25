@@ -9,7 +9,8 @@
 //! `<config>/position/` (the browser's storage on the web).
 //!
 //! Workbench › Aircraft Doppler (`flyover.rs`, desktop) adds a fix from the Doppler curves of
-//! aircraft a recording caught.
+//! aircraft a recording caught; the Satellite Doppler section (`position_sat.rs`) one from passes
+//! of low-orbit satellites.
 //!
 //! The estimated position is the user's own: it stays in this window and on the Map unless
 //! Settings › Network › "Share my estimated position" is on, which sends it to the MQTT broker and
@@ -127,6 +128,8 @@ pub(crate) struct Position {
     pub(crate) nearby: super::position_wifi::Nearby,
     /// The acoustic fix and how many flyovers it came from, fused with the others.
     pub(crate) acoustic: Option<(sdr_position::Fix, usize)>,
+    /// Satellite Doppler: measured passes, planned ones and the fix.
+    pub(crate) sat: super::position_sat::SatFix,
 }
 
 /// A finished download as text: OpenCellID's comes gzipped.
@@ -154,6 +157,7 @@ fn colour(m: Option<Method>) -> Color32 {
         Some(Method::Strength) => Color32::from_gray(110),
         Some(Method::Wifi) => Color32::from_rgb(20, 150, 120),
         Some(Method::Acoustic) => Color32::from_rgb(20, 160, 120),
+        Some(Method::Satellite) => Color32::from_rgb(200, 160, 20),
         None => Color32::from_rgb(220, 30, 30),
     }
 }
@@ -199,6 +203,9 @@ impl App {
     pub(crate) fn position_observe(&mut self, source: u32, kind: &str, p: &Value) {
         #[cfg(not(target_arch = "wasm32"))]
         self.workbench.flyover.hear(kind, p, unix_now());
+        if kind == "sat_doppler" {
+            self.position.sat.take(p);
+        }
         if matches!(kind, "vor" | "dab_tii" | "cell" | "gsm") {
             let dial = self.decoder_dial();
             self.position.dirty |= self.position.col.observe_from(source, kind, p, dial, unix_now());
@@ -229,6 +236,13 @@ impl App {
             })
             .filter(|l| l.centre.is_some() || !l.curve.is_empty())
             .collect();
+        // Mirror places: drawn, but not a method's fix until one is settled.
+        if let [_, _, ..] = self.position.sat.fixes.as_slice() {
+            for (i, f) in self.position.sat.fixes.iter().enumerate() {
+                let fix = super::position_sat::SatFix::as_fix(f);
+                out.push(Layer { colour: colour(Some(Method::Satellite)), label: format!("Satellite Doppler, place {}", i + 1), centre: Some((f.lat, f.lon)), ring: fix.ring(), curve: Vec::new() });
+            }
+        }
         if let Some(c) = &r.combined {
             out.push(Layer { colour: colour(None), label: "Combined".into(), centre: Some((c.fix.lat, c.fix.lon)), ring: c.fix.ring(), curve: Vec::new() });
         }
@@ -317,6 +331,19 @@ impl App {
             if let (Some(r), Some((f, n))) = (&mut p.report, p.nearby.fix.clone()) {
                 r.add(Method::Wifi, f, n);
             }
+            let used = p.sat.obs.len();
+            match (&mut p.report, p.sat.fixes.as_slice()) {
+                (Some(r), [f]) => r.add(Method::Satellite, super::position_sat::SatFix::as_fix(f), used),
+                (Some(r), many @ [_, _, ..]) => r.methods.push(sdr_position::MethodResult {
+                    method: Method::Satellite,
+                    fix: None,
+                    note: format!("{} mirror places fit: not combined until a pass of another satellite settles it", many.len()),
+                    degenerate: false,
+                    hyperbola: Vec::new(),
+                    used,
+                }),
+                _ => {}
+            }
         }
     }
 
@@ -364,11 +391,13 @@ impl App {
         let share = self.prefs.share_position;
         #[cfg(target_arch = "wasm32")]
         let share = false;
+        self.satfix_poll(ctx);
         if self.position.open || share {
             self.position_load();
             self.position_poll();
             #[cfg(not(target_arch = "wasm32"))]
             self.nearby_poll();
+            self.satfix_solve();
             self.position_solve();
             if self.position.dirty {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -454,6 +483,7 @@ impl App {
                 });
             }
         }
+        self.position_sat_ui(ui);
         #[cfg(not(target_arch = "wasm32"))]
         self.position_wifi_ui(ui);
         self.position_calibrate_ui(ui);

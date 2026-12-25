@@ -5427,6 +5427,7 @@ dependencies = [
  "sdr-ch-psk",
  "sdr-ch-radio",
  "sdr-ch-sarsat",
+ "sdr-ch-satdoppler",
  "sdr-ch-sonde",
  "sdr-ch-sstv",
  "sdr-ch-stdc",

@@ -18,13 +18,13 @@ const MAX_AGE_S: f64 = 24.0 * 3600.0;
 const ALARM_LEAD_S: f64 = 5.0 * 60.0;
 const ALARM_MIN_EL: f64 = 10.0;
 
-fn tle_url(norad: u64) -> String {
+pub(crate) fn tle_url(norad: u64) -> String {
     format!("https://celestrak.org/NORAD/elements/gp.php?CATNR={norad}&FORMAT=tle")
 }
 
 pub(crate) use super::decoders::unix_now;
 
-fn cache_name(norad: u64) -> String {
+pub(crate) fn cache_name(norad: u64) -> String {
     format!("{norad}.txt")
 }
 
