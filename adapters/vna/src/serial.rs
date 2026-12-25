@@ -42,6 +42,18 @@ impl Serial {
     }
 }
 
+/// Analyse antenna on the first NanoVNA found: what it is, and the report. Blocks for a few seconds.
+pub fn analyse_antenna() -> Result<(String, crate::analyse::Report), String> {
+    let name = find().into_iter().next().ok_or("No NanoVNA found (USB 0483:5740): plug it in and switch it on")?;
+    let mut sh = crate::Shell::new(crate::Device::Serial(open(&name)?));
+    pollster::block_on(sh.connect())?;
+    let mut all = Vec::new();
+    for span in crate::analyse::plan(crate::analyse::max_hz(&sh.about)) {
+        all.extend(pollster::block_on(sh.sweep(&span, false))?);
+    }
+    Ok((sh.about.clone(), crate::analyse::analyse(&all)))
+}
+
 /// With a NanoVNA plugged in: `cargo test --release -p sdr-vna -- --ignored --nocapture live_nanovna`.
 #[test]
 #[ignore]
@@ -66,16 +78,6 @@ fn live_nanovna() {
 #[test]
 #[ignore]
 fn live_analyse_antenna() {
-    let name = find().into_iter().next().expect("no NanoVNA found (USB 0483:5740)");
-    let mut sh = super::Shell::new(super::Device::Serial(open(&name).unwrap()));
-    pollster::block_on(sh.connect()).unwrap();
-    let mut all = Vec::new();
-    for span in super::analyse::plan(super::analyse::max_hz(&sh.about)) {
-        all.extend(pollster::block_on(sh.sweep(&span, false)).unwrap());
-    }
-    let r = super::analyse::analyse(&all);
-    println!("{}: {} points\n{}", sh.about, all.len(), r.text.join("\n\n"));
-    for d in &r.dips {
-        println!("  dip {:.3} MHz SWR {:.2}, usable {:.3}–{:.3} MHz", d.best_hz / 1e6, d.swr, d.usable.0 / 1e6, d.usable.1 / 1e6);
-    }
+    let (about, r) = analyse_antenna().unwrap();
+    println!("{about}\n{}", r.text.join("\n\n"));
 }

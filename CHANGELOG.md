@@ -39,7 +39,8 @@ What changed for users, newest first. The git history has the detail.
 - Antenna analyser: **Analyse antenna** measures everything a NanoVNA covers in one click and says
   in plain words what the antenna is tuned for, how well, which common bands that covers, what kind
   of antenna it looks like and how long one for that band would be; cable loss at the top is named
-  as such. Pulling the cable mid-sweep now offers Connect again.
+  as such, and so are a band at the top of the range and a DC-grounded antenna. Also `rustsdr antenna`
+  and the MCP tool `analyse_antenna`. Pulling the cable mid-sweep now offers Connect again.
 - `rustsdr analyse` and a Workbench Analyse page find every emission in a recording, name its
   modulation with the evidence and a confidence, give the symbol rate, FSK shift and bits, and group
   emissions from one sender; with SigMF export and a demo signal.

@@ -44,8 +44,8 @@ The analyser measures everything it covers (50 kHz to 1.5 GHz on a -H4 or NanoVN
 - when the SWR drifts low all the way to the top, that this is the cable's loss, not a tuned range.
 
 The analyser's own calibration is used, so calibrate it on its screen over its whole range first for
-the best readings. From the command line, with the app closed:
-`cargo test --release -p sdr-vna -- --ignored --nocapture live_analyse_antenna`.
+the best readings. The same from the command line, `rustsdr antenna` (or `--json`), and for AI assistants the MCP
+tool `analyse_antenna`; both need the analyser free, so disconnect it in the app first.
 
 ## Sweeping
 

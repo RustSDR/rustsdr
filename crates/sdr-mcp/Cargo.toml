@@ -16,6 +16,7 @@ sdr-ch-cellscan = { path = "../../plugins/channels/cellscan" }
 sdr-ch-dmr = { path = "../../plugins/channels/dmr" }
 sdr-ch-analyser = { path = "../../plugins/channels/analyser" }
 sdr-diagnose = { path = "../sdr-diagnose" }
+sdr-vna = { path = "../../adapters/vna" }
 sdr-sigid = { path = "../../adapters/sigid" }
 serde_json.workspace = true
 

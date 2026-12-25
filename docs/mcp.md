@@ -78,6 +78,7 @@ until it ends. While another tool in the app has the radio (a scan or the band m
 | `get_spectrum` | `bins`, `from_hz`, `to_hz` | dB array (max-pooled), noise floor, strongest signals. |
 | `list_signals` | `threshold_db` | Signals above the noise floor: frequency, width, peak. |
 | `analyze_signal` | `frequency_hz`, `bandwidth_hz`, `capture_ms` (50–10000, default 1500) | Measures a signal automatically: modulation guess, occupied bandwidth, SNR, symbol rate, FSK shift, duty cycle, bursts, frame period, peaks, and coarse likely-type `candidates` (band + features). |
+| `analyse_antenna` | | What the antenna on a NanoVNA's port 1 is tuned for: ranges, SWR, common bands, kind, and plain words (desktop; a few seconds; the analyser sends a few µW). Not while the app's Antenna analyser tab has it connected. |
 | `identify_signal` | `frequency_hz`, `bandwidth_hz`, `acf_ms` | Ranked candidates from the Signal ID Wiki database (installed on request). Feed it the `analyze_signal` numbers. |
 | `radioid_lookup` | `id`, `protocol` | Who is a DMR/NXDN radio ID, from the offline RadioID directory (downloaded on request). Resolves ids seen in `read_events`. |
 | `passive_radar` | `name`, `reference`, `surveillance`, `doppler_only`, `cpi_s`, `max_range_km`, `threshold_db`, `max_intervals` | Passive radar on a two-receiver recording (`rustsdr record --coherent`) in `~/RustSDR/Recordings`: echoes per interval, bistatic range and Doppler (or Doppler only). Offline. |
@@ -116,6 +117,7 @@ One line per app function and how an assistant reaches it. Kept in step as featu
 | Power spectrum and the signals in it | `get_spectrum`, `list_signals` |
 | Measure a signal (modulation, bandwidth, SNR, symbol rate, likely type) | `analyze_signal` |
 | Identify a signal against the Signal ID Wiki | `identify_signal` |
+| Antenna analyser: Analyse antenna | `analyse_antenna` (sweeps and calibration stay in the app) |
 | Who is a DMR / NXDN radio ID | `radioid_lookup` |
 | Who is licensed on a frequency | `licence_lookup` |
 | Every decoder (ADS-B, AIS, ACARS, pagers, DMR/P25/NXDN/YSF/D-Star/M17, DAB, DECT, GNSS, TETRA, STD-C, GSM, DRM, radiosonde, 406 MHz beacons, SCA, SSTV, LoRa…) | `list_decoders`, `start_decoder`, `stop_decoder`, `read_events` |

@@ -2,6 +2,7 @@
 //! well, which common bands that covers, and what kind of antenna the pattern suggests.
 
 use crate::{Point, Span, rf};
+use serde::Serialize;
 
 /// SWR at or below this counts as tuned: three quarters of the power goes into the antenna.
 const USABLE: f64 = 3.0;
@@ -64,7 +65,7 @@ pub fn max_hz(about: &str) -> u64 {
 }
 
 /// One frequency range the antenna is tuned to.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Dip {
     pub best_hz: f64,
     pub swr: f64,
@@ -74,7 +75,8 @@ pub struct Dip {
     pub good: Option<(f64, f64)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// Tuned nowhere in the sweep.
     Untuned,
@@ -84,9 +86,11 @@ pub enum Kind {
     MultiBand,
     /// One range wider than 40 % of its centre.
     Wideband,
+    /// Best in the top tenth of the sweep and still usable at its end: tuned near or above what the analyser reaches.
+    AboveRange,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Report {
     pub from_hz: f64,
     pub to_hz: f64,
@@ -95,6 +99,8 @@ pub struct Report {
     /// A clearly tuned antenna whose SWR also stays low from here to the top of the sweep: the
     /// cable's loss hiding the antenna at high frequencies, not a tuned range.
     pub lossy_above: Option<f64>,
+    /// Impedance at the lowest frequency, when it is nearly a short circuit (ohms).
+    pub dc_short_ohms: Option<f64>,
     /// The headline, then one paragraph per range, then a note.
     pub text: Vec<String>,
 }
@@ -111,39 +117,49 @@ pub fn analyse(points: &[Point]) -> Report {
     if dips.iter().any(|d| !wide(d)) && dips.last().is_some_and(|d| wide(d) && d.usable.1 >= to_hz) {
         lossy_above = dips.pop().map(|d| d.usable.0);
     }
-    let kind = kind(&dips);
+    let kind = kind(&dips, to_hz);
     let mut text = words(&dips, kind, from_hz, to_hz);
+    let dc_short_ohms = p.first().map(|x| rf::z(x.s11).norm()).filter(|z| *z < 10.0);
+    if let Some(z) = dc_short_ohms {
+        let at = text.len() - 1;
+        text.insert(at, format!("At {} it is nearly a short circuit ({z:.1} Ω): the antenna is DC-grounded (a folded, loop or grounded design, or one with a coil across its feed), or the cable is shorted.", freq(from_hz)));
+    }
     if let Some(f) = lossy_above {
         let at = text.len() - 1;
         text.insert(at, format!("Above {} the SWR stays low all the way up: that is the cable's loss hiding the antenna there (it swallows the reflection), not a tuned range. A shorter or better cable shows the antenna as it is.", freq(f)));
     }
-    Report { from_hz, to_hz, dips, kind, lossy_above, text }
+    Report { from_hz, to_hz, dips, kind, lossy_above, dc_short_ohms, text }
 }
 
 fn dips(p: &[Point]) -> Vec<Dip> {
-    let ok: Vec<bool> = p.iter().map(|x| rf::swr(x.s11) <= USABLE).collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < p.len() {
-        if !ok[i] {
-            i += 1;
+    // Runs of points at or below SWR 3, as (first, past-the-end) indices.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (i, x) in p.iter().enumerate() {
+        if rf::swr(x.s11) > USABLE {
             continue;
         }
-        let a = i;
-        while i < p.len() && ok[i] {
-            i += 1;
+        match runs.last_mut() {
+            // A gap under 3 % of the frequency is noise around the limit: one range.
+            Some(r) if p[i].hz - p[r.1 - 1].hz < 0.03 * p[i].hz => r.1 = i + 1,
+            _ => runs.push((i, i + 1)),
         }
-        // The run with one point either side, so its edges are interpolated to SWR 3.
-        let run = &p[a.saturating_sub(1)..(i + 1).min(p.len())];
-        let best = rf::min_swr(run).map(|k| run[k]).unwrap_or(p[a]);
-        let usable = rf::swr_band(run, USABLE).unwrap_or((p[a].hz, p[i - 1].hz));
-        out.push(Dip { best_hz: best.hz, swr: rf::swr(best.s11), usable, good: rf::swr_band(run, GOOD) });
     }
-    out
+    runs.into_iter()
+        .map(|(a, b)| {
+            // The run with one point either side, so its edges are interpolated to SWR 3.
+            let run = &p[a.saturating_sub(1)..(b + 1).min(p.len())];
+            let best = rf::min_swr(run).map_or(p[a], |k| run[k]);
+            let usable = rf::swr_band(run, USABLE).filter(|u| u.1 - u.0 >= p[b - 1].hz - p[a].hz).unwrap_or((p[a].hz, p[b - 1].hz));
+            Dip { best_hz: best.hz, swr: rf::swr(best.s11), usable, good: rf::swr_band(run, GOOD) }
+        })
+        .collect()
 }
 
-fn kind(d: &[Dip]) -> Kind {
+fn kind(d: &[Dip], to_hz: f64) -> Kind {
     let Some(first) = d.first() else { return Kind::Untuned };
+    if d.last().is_some_and(|x| x.best_hz >= 0.9 * to_hz && x.usable.1 >= to_hz) {
+        return Kind::AboveRange;
+    }
     if d.iter().any(|x| (x.usable.1 - x.usable.0) > 0.4 * x.best_hz) {
         return Kind::Wideband;
     }
@@ -205,6 +221,21 @@ fn words(d: &[Dip], kind: Kind, from: f64, to: f64) -> Vec<String> {
             list(&d[1..].iter().map(|x| freq(x.best_hz)).collect::<Vec<_>>())
         ),
         Kind::MultiBand => format!("A multi-band antenna, tuned to {} ranges: {}.", d.len(), list(&d.iter().map(|x| freq(x.best_hz)).collect::<Vec<_>>())),
+        Kind::AboveRange => {
+            let x = d.last().unwrap();
+            let above: Vec<String> = [("ADS-B aircraft tracking (1090 MHz)", 1.09e9), ("GPS and other satellite navigation (1.575 GHz)", 1.575e9), ("mobile phones (1.7–2.7 GHz)", 1.7e9), ("Wi-Fi and Bluetooth (2.4 GHz)", 2.4e9)]
+                .iter()
+                .filter(|u| u.1 > to)
+                .map(|u| u.0.to_string())
+                .collect();
+            format!(
+                "Tuned near or above {}, the top of what this analyser measures: it is best close to the top (SWR {:.1} at {}) and still good at the edge, so its real band may lie higher. Antennas made for up there include {}.",
+                freq(to),
+                x.swr,
+                freq(x.best_hz),
+                list(&above)
+            )
+        }
         Kind::Wideband => {
             let w = d.iter().max_by(|a, b| (a.usable.1 - a.usable.0).total_cmp(&(b.usable.1 - b.usable.0))).unwrap();
             format!("A wideband antenna: usable from {}. (A long or lossy cable, or an attenuator, can look like this too.)", range(w.usable))
@@ -232,7 +263,7 @@ fn words(d: &[Dip], kind: Kind, from: f64, to: f64) -> Vec<String> {
         s += &if u.is_empty() { "No common band falls in this range.".to_string() } else { format!("That covers {}.", list(&u)) };
         t.push(s);
     }
-    if let Some(x) = d.first().filter(|_| kind != Kind::Wideband) {
+    if let Some(x) = d.first().filter(|_| !matches!(kind, Kind::Wideband | Kind::AboveRange)) {
         // Physical lengths are a little shorter than the free-space wavelength: 95 %.
         let quarter = 0.95 * 299.792_458 / (x.best_hz / 1e6) / 4.0;
         t.push(format!(
@@ -313,6 +344,27 @@ mod tests {
         assert_eq!((r.kind, r.dips.len()), (Kind::SingleBand, 1), "{:?}", r.dips);
         assert!(r.lossy_above.is_some_and(|f| (f - 400e6).abs() < 2e6));
         assert!(r.text.join(" ").contains("cable's loss"));
+    }
+
+    /// As measured on a grounded antenna: 3.5 Ω at the bottom, the SWR falling all the way to 1.5 GHz.
+    #[test]
+    fn tuned_above_the_top_and_dc_grounded() {
+        let mut p = sweep(50e3, 1500e6, 1201, |hz| if hz > 1400e6 { 1.4 } else { 14.5 - 13.0 * hz / 1400e6 });
+        p[0].s11 = rf::gamma(C64::new(3.5, 0.0));
+        let r = analyse(&p);
+        assert_eq!(r.kind, Kind::AboveRange, "{:?}", r.dips);
+        assert!(r.text[0].contains("GPS") && r.text[0].contains("1.50 GHz"), "{}", r.text[0]);
+        assert!(r.dc_short_ohms.is_some_and(|z| (z - 3.5).abs() < 0.1));
+        assert!(r.text.join(" ").contains("DC-grounded"));
+    }
+
+    /// Noise around SWR 3 where the SWR drifts across it is one range, not several.
+    #[test]
+    fn noise_at_the_limit_is_one_range() {
+        let p = sweep(300e6, 1500e6, 601, |hz| 4.0 - 2.6 * (hz - 300e6) / 1200e6 + if (hz / 2e6) as i64 % 2 == 0 { 0.05 } else { -0.05 });
+        let r = analyse(&p);
+        assert_eq!(r.dips.len(), 1, "{:?}", r.dips);
+        assert_eq!(r.kind, Kind::AboveRange);
     }
 
     #[test]

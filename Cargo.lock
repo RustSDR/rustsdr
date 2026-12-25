@@ -6314,6 +6314,7 @@ dependencies = [
  "sdr-remoteid",
  "sdr-session",
  "sdr-sigid",
+ "sdr-vna",
  "serde_json",
  "tokio",
 ]
@@ -6527,6 +6528,7 @@ dependencies = [
  "sdr-session",
  "sdr-sigid",
  "sdr-txmodes",
+ "sdr-vna",
  "sdr-wifi",
  "serde",
  "serde_json",

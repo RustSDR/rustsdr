@@ -204,6 +204,16 @@ enum Cmd {
     ///
     /// Example: rustsdr flyover spectrogram rec.wav rec.spec   then detect, fit, fetch, search and refine
     Flyover(flyover::FlyoverArgs),
+    /// What is this antenna for? Measures everything a NanoVNA on USB covers and says in plain words
+    /// where the antenna on its port 1 is tuned, how well, which common bands that covers and what
+    /// kind of antenna it looks like. The analyser sends a weak test signal (a few µW) while it measures.
+    ///
+    /// Example: rustsdr antenna   or   rustsdr antenna --json
+    Antenna {
+        /// The report as JSON (ranges, SWR, kind, text) instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Report on connected USB radios RustSDR cannot use yet, as Markdown to send to the developers
     /// (or to an AI assistant) so a driver can be written. Close other programs using the radio first.
     ///
@@ -256,6 +266,17 @@ async fn main() {
         Cmd::Satfix(args) => tokio::task::spawn_blocking(move || satfix::run(&args, &stop)).await.expect("satfix task"),
         Cmd::Analyse(args) => tokio::task::spawn_blocking(move || analyse::run(&args, &stop)).await.expect("analyse task"),
         Cmd::Flyover(args) => tokio::task::spawn_blocking(move || flyover::run(&args, &stop)).await.expect("flyover task"),
+        Cmd::Antenna { json } => tokio::task::spawn_blocking(move || {
+            let (about, r) = sdr_vna::serial::analyse_antenna()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "analyser": about, "report": r })).map_err(|e| e.to_string())?);
+            } else {
+                println!("{about}\n\n{}", r.text.join("\n\n"));
+            }
+            Ok(())
+        })
+        .await
+        .expect("antenna task"),
         Cmd::Diagnose { all, out } => {
             let report = tokio::task::spawn_blocking(move || sdr_diagnose::report(all)).await.expect("diagnose task");
             match out {

@@ -308,7 +308,9 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   a Yagi (3–6 elements), a discone, a QFH for 137 MHz satellites or a dish (gain, beam width, focus)
   gets its dimensions, all from textbook formulas. *Measure it with an analyser* opens the Antenna analyser on that range.
 - **📉 Antenna analyser:** sweeps an antenna or cable with a NanoVNA (NanoVNA-H, -H4 or NanoVNA-X on USB; WebSerial
-  in Chrome or Edge) or the demo analyser, or with no analyser at all: *Use the radio* sweeps your own SDR on a
+  in Chrome or Edge) or the demo analyser. *🔍 Analyse antenna* measures everything the NanoVNA covers in one click
+  and says in plain words what the antenna is tuned for (also `rustsdr antenna`, and the MCP tool `analyse_antenna`).
+  It also works with no analyser at all: *Use the radio* sweeps your own SDR on a
   return-loss bridge fed by a noise source (SWR and return loss, calibrated with an open or short and a 50 Ω load;
   the demo radio has a noise bridge scene), and two coherent receivers on the bridge add the phase. It shows
   SWR, return loss, R and X, a Smith chart, the cable length and faults in

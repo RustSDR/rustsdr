@@ -166,6 +166,12 @@ const TOOLS: &[Tool] = &[
         &["channel"],
     ),
     t(
+        "analyse_antenna",
+        "What is the antenna on a NanoVNA's port 1 for? Measures everything the analyser covers (a few seconds; it sends a weak test signal of a few µW) and returns where the antenna is tuned, its SWR, which common bands that covers, the kind of antenna it looks like and the same in plain words. Fails while the app's Antenna analyser tab has the NanoVNA connected.",
+        &[],
+        &[],
+    ),
+    t(
         "identify_signal",
         "What could a signal be? Ranked candidates from the Signal Identification Wiki database (installed on request in RustSDR's Identify tab or with `rustsdr sigid download`), with why each matched.",
         &[
@@ -1304,6 +1310,7 @@ pub(crate) fn call(
             Ok(json!({ "channels": channels(&h.live().lock().unwrap()) }))
         })(),
         "search_presets" => search_presets(h, a),
+        "analyse_antenna" => sdr_vna::serial::analyse_antenna().map(|(about, r)| json!({ "analyser": about, "report": r })),
         "identify_signal" => identify_signal(a),
         "radioid_lookup" => radioid_lookup(a),
         "passive_radar" => passive_radar(a),
