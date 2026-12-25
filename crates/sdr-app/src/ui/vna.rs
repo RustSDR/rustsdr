@@ -324,7 +324,12 @@ impl Vna {
                     self.about = Some(Err(e));
                 }
                 Reply::Swept(Err(e)) => {
-                    (self.error, self.continuous, self.measuring) = (Some(e), false, None);
+                    // Unplugged or stalled: the link is dead, so offer Connect again (and look for
+                    // the port anew, as it can come back under another name).
+                    self.disconnect();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.ports.clear();
+                    (self.error, self.about) = (None, Some(Err(format!("{e}. Check the cable, then connect again."))));
                 }
                 Reply::Swept(Ok(p)) => {
                     self.error = None;
@@ -558,8 +563,10 @@ impl App {
                         if v.ports.is_empty() {
                             v.ports = sdr_vna::serial::find();
                         }
+                        let several = v.ports.len() > 1;
                         for name in v.ports.clone() {
-                            if ui.button(format!("🔌  Connect {name}")).clicked() {
+                            let label = if several { format!("🔌  Connect the NanoVNA on {name}") } else { "🔌  Connect the NanoVNA".to_string() };
+                            if ui.button(label).on_hover_text(format!("The analyser on serial port {name}")).clicked() {
                                 v.connect(&ctx, async move { sdr_vna::serial::open(&name).map(Device::Serial) });
                             }
                         }

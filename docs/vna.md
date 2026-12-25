@@ -14,7 +14,7 @@ closes. Nothing here is offered to MCP or the API.
 
 - **NanoVNA-H and NanoVNA-H4** with their stock firmware, and **NanoVNA-X** (https://github.com/momentics/NanoVNA-X).
   They are found by their USB ids (0483:5740, a USB serial port).
-- **Desktop:** the found ports are listed as *Connect /dev/…* (or *Connect COM3*). On Linux your user needs access to
+- **Desktop:** click *Connect the NanoVNA* (with two analysers plugged in, each button names its port, /dev/… or COM3). If the cable comes out mid-sweep the app says so and offers *Connect* again. On Linux your user needs access to
   the port (the `dialout` group on most distributions).
 - **Browser (Chrome or Edge):** *Connect a NanoVNA…* opens the browser's serial port chooser (WebSerial).
 - **Demo:** *Try the demo analyser* is a simulated NanoVNA with four things to put on its port: a dipole for 20 m on
