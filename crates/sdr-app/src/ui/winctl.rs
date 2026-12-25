@@ -25,6 +25,8 @@ pub(crate) struct Tabs {
     pub(crate) close: Option<&'static str>,
     /// A second view tiled to the right of the active one.
     pub(crate) beside: Option<&'static str>,
+    /// The live spectrum strip was drawn above the active view this frame.
+    pub(crate) strip: bool,
 }
 
 impl Tabs {
@@ -83,7 +85,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
     ("sid", "📈 SID chart", "SID chart: a VLF transmitter's level over the day, to see solar flares"),
     ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves"),
     ("flow", "🔀 Flowgraph", "Flowgraph: wire DSP blocks on a canvas and run them on a receiver"),
-    ("workbench", "🔧 Workbench", "Signal workbench: line up undecoded 433/868 MHz messages, decode their bits, name fields, find the checksum; look at IQ recordings"),
+    ("workbench", "🔧 Workbench", "Signal workbench: find and analyse every emission in an IQ recording; line up a device's messages, decode their bits, name fields, find the checksum"),
     ("position", "🎯 Position", "Position: where this receiver is, from VOR bearings, DAB network delays, cell timing and signal strengths"),
     ("keys", "🔑 Keys", "Decryption keys for your own meters and devices"),
 ];

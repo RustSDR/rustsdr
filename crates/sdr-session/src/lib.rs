@@ -8,6 +8,7 @@ mod engine;
 pub mod fpv;
 pub mod history;
 pub mod hunt;
+pub mod offline;
 pub mod presence;
 pub mod relate;
 pub mod roomsweep;
@@ -522,17 +523,7 @@ impl Session {
     /// Decimation factor and resulting channel input rate for `plugin` at device rate `rate`.
     fn channel_plan(&self, plugin: &str, rate: f64) -> Result<(usize, f64)> {
         let p = self.registry.rx_channel(plugin).ok_or_else(|| Error::NotFound(format!("channel plugin {plugin}")))?;
-        let min = p.descriptor().min_sample_rate;
-        // Radios quantise their rate (the MSi2500 gives 2047999.95 for 2.048 MS/s): allow 0.1 % under.
-        if rate < min * 0.999 {
-            return Err(Error::InvalidArgument(format!("{plugin} needs at least {min} S/s, device runs at {rate}")));
-        }
-        let most = ((rate / min).floor() as usize).max(1);
-        let factor = match p.max_sample_rate() {
-            Some(max) => ((rate / max).ceil() as usize).clamp(1, most),
-            None => most,
-        };
-        Ok((factor, rate / factor as f64))
+        offline::plan(p, rate)
     }
 
     fn new_spectrum(&self, rate: f64) -> Spectrum {

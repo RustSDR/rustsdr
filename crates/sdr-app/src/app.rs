@@ -740,6 +740,12 @@ impl App {
         &self.rig.dev_settings
     }
 
+    /// Tests: whether the live spectrum strip was drawn above the active tab this frame.
+    #[doc(hidden)]
+    pub fn strip_shown(&self) -> bool {
+        self.tabs.strip
+    }
+
     #[doc(hidden)]
     pub fn shown_spectrum(&self) -> &[f32] {
         &self.rig.spectrum
@@ -1720,6 +1726,10 @@ impl App {
         // A focused widget (text field, slider, button) owns the keys, and so does Settings › Window
         // while it waits for a new key.
         if ctx.egui_wants_keyboard_input() || ctx.memory(|m| m.focused().is_some()) || self.win.capture.is_some() {
+            return;
+        }
+        // The Workbench's Analyse page uses the arrows, F and Enter itself.
+        if self.tabs.active == Some("workbench") && self.workbench.page == crate::ui::workbench::Page::Analyse {
             return;
         }
         let key = |a| self.key_hit(ctx, a);
@@ -4341,7 +4351,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(*theme::BG))
             .show(ui, |ui| {
-                self.tabs.rect = None;
+                (self.tabs.rect, self.tabs.strip) = (None, false);
                 if self.rig.device.is_some() || !self.tabs.list.is_empty() {
                     egui::Frame::new()
                         .inner_margin(egui::Margin::symmetric(10, 4))
@@ -4377,7 +4387,9 @@ impl eframe::App for App {
                 } else {
                     let full = ui.available_rect_before_wrap();
                     let mut top = full.top();
-                    if self.rig.device.is_some() {
+                    // Not above the Workbench: its analysis is of recordings, not of the live radio.
+                    self.tabs.strip = self.rig.device.is_some() && !matches!(self.tabs.active, Some("workbench" | "position"));
+                    if self.tabs.strip {
                         // A spectrum + waterfall strip stays above every tab; drag its lower edge to resize it.
                         let id = egui::Id::unique("strip-height");
                         let max = (full.height() - 120.0).max(60.0);

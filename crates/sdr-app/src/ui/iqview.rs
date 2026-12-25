@@ -1,4 +1,5 @@
-//! Workbench tab, Recording page: an IQ recording of any size, read in pieces as it is looked at.
+//! Workbench tab, Analyse page, Measure panel: the manual tools for an IQ recording of any size,
+//! read in pieces as it is looked at.
 //! Its spectrogram with zoom and pan, FFT size, colour range, a time scale and SigMF annotations;
 //! a channel dragged over a signal gives its amplitude, frequency, phase and I/Q traces and a
 //! slicer; cursors spanning N symbols give the period and symbol rate; the selected span exports
@@ -62,10 +63,10 @@ pub(crate) struct Armed {
 }
 
 pub(crate) struct IqView {
-    path: String,
-    rec: Option<Recording>,
-    /// Files held in memory: browser uploads and captures.
-    mem: FileDevices,
+    pub(crate) path: String,
+    pub(crate) rec: Option<Recording>,
+    /// Files held in memory: browser uploads, captures and the demo signal.
+    pub(crate) mem: FileDevices,
     start: u64,
     /// Samples per column; 0: the whole file.
     step: u64,
@@ -94,7 +95,7 @@ pub(crate) struct IqView {
     captures: Vec<(Capture, String)>,
     /// The last ISM capture's pulses, to compare the next press with (in memory only, never shown).
     last_press: Option<Vec<u32>>,
-    error: String,
+    pub(crate) error: String,
 }
 
 impl Default for IqView {
@@ -131,8 +132,6 @@ impl Default for IqView {
 
 /// What the page asks the app to do once drawn.
 enum Act {
-    Open(String),
-    Browse,
     Export(u8),
     ToBench,
     /// Demodulated bits and the symbol period (µs).
@@ -157,17 +156,34 @@ fn to_pulses(ch: &[Complex32], rate: f64, t: Trace, level: Option<f32>) -> Vec<u
     view::pulses_us(&view::slice(&v, level), rate, sdr_ch_ism::bench::import::MAX_GAP_US)
 }
 
-impl App {
-    /// Opens a recording (a path, or a device id with `?rate=` and `fmt=`) in the Workbench tab's
-    /// recording viewer.
-    pub fn open_in_workbench(&mut self, id: &str) {
-        self.workbench.open = true;
-        self.workbench.page = super::workbench::Page::Recording;
-        self.go_to("workbench");
-        self.iq_open(id);
+impl IqView {
+    /// Shows `t0_s` to `t1_s` with the channel `offset_hz` from the centre, `bw_hz` wide (an emission picked on the Analyse page).
+    pub(crate) fn focus(&mut self, t0_s: f64, t1_s: f64, offset_hz: f64, bw_hz: f64, rate: f64) {
+        let pad = (t1_s - t0_s) * 0.25;
+        self.start = ((t0_s - pad).max(0.0) * rate) as u64;
+        self.step = (((t1_s - t0_s + 2.0 * pad) * rate / 1000.0) as u64).max(1);
+        self.channel = Some(Channel { offset_hz, bandwidth_hz: (bw_hz * 1.5).max(1.0) });
+        (self.cursors, self.traces) = (None, None);
     }
 
-    fn iq_open(&mut self, id: &str) {
+    /// The channel dragged in the viewer, if any.
+    pub(crate) fn marked(&self) -> Option<Channel> {
+        self.channel
+    }
+}
+
+impl App {
+    /// Opens a recording (a path, or a device id with `?rate=` and `fmt=`) on the Workbench tab's
+    /// Analyse page.
+    pub fn open_in_workbench(&mut self, id: &str) {
+        self.workbench.open = true;
+        self.workbench.page = super::workbench::Page::Analyse;
+        self.go_to("workbench");
+        self.an_open(id, false);
+    }
+
+    /// Opens a recording in the viewer (the Analyse page calls it for every file it opens).
+    pub(crate) fn iq_open(&mut self, id: &str) {
         let iq = &mut self.workbench.iq;
         iq.path = id.to_string();
         match iq.mem.recording(id) {
@@ -176,30 +192,32 @@ impl App {
                 (iq.rec, iq.start, iq.step, iq.cols, iq.channel, iq.traces, iq.cursors, iq.level) = (Some(r), 0, 0, None, None, None, None, None);
                 iq.error.clear();
             }
-            Err(e) => iq.error = e.to_string(),
+            Err(e) => {
+                iq.rec = None;
+                iq.error = e.to_string();
+            }
         }
     }
 
-    pub(crate) fn iqview_body(&mut self, ui: &mut egui::Ui) {
+    /// The Measure panel: the open recording's spectrogram with a channel, cursors, a slicer and exports.
+    pub(crate) fn iq_measure(&mut self, ui: &mut egui::Ui) {
         let mut acts = Vec::new();
         let iq = &mut self.workbench.iq;
-        ui.label(RichText::new("Look at an IQ recording of any size: it is read in pieces as you move through it, never whole. Drag a channel over a signal for its traces and a slicer; set cursors over a number of symbols for the symbol rate.").small().color(theme::TEXT_DIM));
-        ui.horizontal_wrapped(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut iq.path).hint_text("a .wav, .sigmf-meta or raw IQ file; raw files: add ?rate=<Hz>").desired_width(420.0));
-            if ui.button("📂  Browse…").clicked() {
-                acts.push(Act::Browse);
-            }
-            if ui.button("Open").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                acts.push(Act::Open(iq.path.clone()));
-            }
-        });
         if !iq.error.is_empty() {
             ui.label(RichText::new(&iq.error).color(theme::BAD));
         }
         if iq.rec.is_some() {
             recording(ui, iq, &mut acts);
         }
-        trigger(ui, iq, &mut acts);
+        for a in acts {
+            self.iq_act(a);
+        }
+    }
+
+    /// Capture from the receiver on a level trigger; the captures open on the Analyse page.
+    pub(crate) fn iq_capture(&mut self, ui: &mut egui::Ui) {
+        let mut acts = Vec::new();
+        trigger(ui, &mut self.workbench.iq, &mut acts);
         for a in acts {
             self.iq_act(a);
         }
@@ -214,19 +232,6 @@ impl App {
 
     fn iq_act(&mut self, a: Act) {
         match a {
-            Act::Open(p) => self.iq_open(&p),
-            Act::Browse => {
-                // The desktop opens the file where it is (never read whole); the browser has only its bytes.
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(p) = rfd::FileDialog::new().add_filter("IQ recordings", &["wav", "sigmf-meta", "sigmf-data", "cu8", "cs8", "cs16", "cf32", "cf64", "raw", "iq", "bin"]).pick_file() {
-                    self.iq_open(&p.display().to_string());
-                }
-                #[cfg(target_arch = "wasm32")]
-                self.choose_file("IQ recordings", &["wav", "cu8", "cs8", "cs16", "cf32", "cf64", "raw", "iq", "bin"], |app, name, bytes| {
-                    app.workbench.iq.mem.add_bytes(&name, bytes);
-                    app.iq_open(&name);
-                });
-            }
             Act::Export(kind) => match span_channel(&mut self.workbench.iq, kind > 0) {
                 Ok((stem, freq, raw, rate, ch)) => {
                     let t = self.workbench.iq.slice_on;
@@ -280,7 +285,7 @@ impl App {
                     iq.mem.remove(&n);
                 }
                 iq.mem.add_bytes(&name, bytes);
-                self.iq_open(&name);
+                self.an_open(&name, true);
             }
             Act::CaptureToBench(i) => {
                 let Some((c, _)) = self.workbench.iq.captures.get(i) else { return };
@@ -326,7 +331,6 @@ fn recording(ui: &mut egui::Ui, iq: &mut IqView, acts: &mut Vec<Act>) {
 
 fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &mut Vec<Act>) {
     let (rate, len) = (rec.rate, rec.len.max(1));
-    ui.label(RichText::new(format!("{}: {} at {:.0} S/s, {:.3} s ({} samples)", rec.name, fmt_hz(rec.freq), rate, len as f64 / rate, rec.len)).strong());
     ui.horizontal_wrapped(|ui| {
         ui.label("FFT");
         egui::ComboBox::from_id_salt("iq_fft").selected_text(iq.fft.to_string()).show_ui(ui, |ui| {
@@ -542,7 +546,7 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
         } else {
             ui.label(RichText::new(format!("{level:.4}")).monospace());
         }
-        if ui.button("To the burst table").on_hover_text("The sliced pulses of the selected span (between the cursors, else on screen) go to the Bursts page, through the 433/868 MHz decoders").clicked() {
+        if ui.button("To the Protocol page").on_hover_text("The sliced pulses of the selected span (between the cursors, else on screen) go to the Protocol page, through the 433/868 MHz decoders").clicked() {
             acts.push(Act::ToBench);
         }
     });
@@ -611,7 +615,7 @@ fn demodulate(ui: &mut egui::Ui, how: &mut SymbolsAs, slice_on: Trace, n: usize,
         if ui.button("Copy bits").on_hover_text("Each symbol's level as bits, highest first").clicked() {
             ui.ctx().copy_text(sy.bits.iter().map(|&b| if b { '1' } else { '0' }).collect());
         }
-        if ui.button("Bits to the burst table").on_hover_text("These bits as one message on the Bursts page, to line up, decode step by step and search for a checksum").clicked() && !sy.bits.is_empty() {
+        if ui.button("Bits to the Protocol page").on_hover_text("These bits as one message on the Protocol page, to line up, decode step by step and search for a checksum").clicked() && !sy.bits.is_empty() {
             acts.push(Act::SymbolsToBench(sy.bits.clone(), (period * 1e6).round().max(1.0) as u32));
         }
     });
@@ -702,10 +706,10 @@ fn ism_label(c: &Capture, last: &mut Option<Vec<u32>>) -> String {
     format!("{name}{kind}")
 }
 
-/// The level trigger: arm it on the selected receiver's channel; its captures open in the viewer
-/// or go to the burst table.
+/// The level trigger: arm it on the selected receiver's channel; its captures open on the Analyse
+/// page or go to the Protocol page.
 fn trigger(ui: &mut egui::Ui, iq: &mut IqView, acts: &mut Vec<Act>) {
-    theme::section_help(ui, "Capture on a level trigger", "Watches the selected receiver's channel on the running radio and keeps a time window of it each time its level rises above the trigger level: a little before, the rest after. The last 50 are kept here, to open in the viewer or send to the burst table. On the 315, 433 and 868 MHz ISM bands each one also says what the 433/868 MHz identifier makes of it and, pressing a remote's button twice, whether its code is fixed or rolling (the bits are never shown).");
+    theme::section_help(ui, "Capture from the receiver", "Watches the selected receiver's channel on the running radio and keeps a time window of it each time its level rises above the trigger level: a little before, the rest after. The last 50 are kept here, to analyse here or send to the Protocol page. On the 315, 433 and 868 MHz ISM bands each one also says what the 433/868 MHz identifier makes of it and, pressing a remote's button twice, whether its code is fixed or rolling (the bits are never shown).");
     let now = iq.armed.as_ref().map(|a| {
         let mut a = a.lock().unwrap();
         for c in a.captures.drain(..) {
@@ -743,10 +747,10 @@ fn trigger(ui: &mut egui::Ui, iq: &mut IqView, acts: &mut Vec<Act>) {
             if !what.is_empty() {
                 ui.label(RichText::new(what).small().color(theme::TEXT_DIM)).on_hover_text("What the 433/868 MHz identifier makes of it, by name only; pressing a remote's button twice tells a fixed code from a rolling one. The bits are never shown or kept.");
             }
-            if ui.small_button("Open").clicked() {
+            if ui.small_button("Analyse").on_hover_text("Open this capture on the Analyse page").clicked() {
                 acts.push(Act::OpenCapture(i));
             }
-            if ui.small_button("To the burst table").clicked() {
+            if ui.small_button("To the Protocol page").on_hover_text("Its pulses as a message on the Protocol page").clicked() {
                 acts.push(Act::CaptureToBench(i));
             }
         });

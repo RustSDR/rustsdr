@@ -3995,9 +3995,9 @@ fn sharing_the_radio_over_rtl_tcp() {
     assert!(h.query_by_label("📡  Share this radio").is_some());
 }
 
-/// Workbench, Recording viewer: a small temp SigMF recording opens with its annotation; clicking
-/// the annotation zooms to it and makes its band the channel, whose traces show; the sliced
-/// pulses go to the burst table.
+/// Workbench, Analyse page: a small temp SigMF recording opens with its facts and its burst found;
+/// in the Measure panel clicking the annotation zooms to it and makes its band the channel, whose
+/// traces show; the sliced pulses go to the Protocol page.
 #[test]
 fn recording_viewer_opens_a_temp_recording() {
     use egui_kittest::kittest::Queryable;
@@ -4006,11 +4006,18 @@ fn recording_viewer_opens_a_temp_recording() {
     let (rate, n) = (1e6, 100_000usize);
     // On-off keyed tone at +100 kHz: 500 µs symbols from 20 ms.
     let bits = [true, false, true, true, false, true, false, false, true, true, true, false];
+    // A little noise, as every real recording has, so the burst stands above a floor.
+    let mut seed = 1u32;
+    let mut noise = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1u32 << 24) as f32 * 0.02 - 0.01
+    };
     let iq: Vec<f32> = (0..n)
         .flat_map(|k| {
             let on = k >= 20_000 && bits.get((k - 20_000) / 500).copied().unwrap_or(false);
             let ph = std::f64::consts::TAU * 100e3 * k as f64 / rate;
-            if on { [0.5 * ph.cos() as f32, 0.5 * ph.sin() as f32] } else { [0.0, 0.0] }
+            let (i, q) = if on { (0.5 * ph.cos() as f32, 0.5 * ph.sin() as f32) } else { (0.0, 0.0) };
+            [i + noise(), q + noise()]
         })
         .collect();
     std::fs::write(dir.join("ook.sigmf-data"), iq.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
@@ -4022,15 +4029,93 @@ fn recording_viewer_opens_a_temp_recording() {
     std::fs::write(dir.join("ook.sigmf-meta"), meta.to_string()).unwrap();
     let mut h = harness(None);
     h.state_mut().open_in_workbench(dir.join("ook.sigmf-meta").to_str().unwrap());
-    assert!(wait_until(&mut h, |h| h.query_by_label_contains("(100000 samples)").is_some()), "the recording did not open");
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("100000 samples").is_some()), "the recording did not open");
+    // Found and analysed: the card is at its full height before scrolling below it.
+    assert!(wait_until(&mut h, |h| h.state().analyse_state().1 >= 1), "the burst was not found and analysed");
+    run_for(&mut h, 200);
+    h.get_by_label("Measure by hand").scroll_to_me();
+    run_for(&mut h, 100);
+    h.get_by_label("Measure by hand").click();
+    run_for(&mut h, 200);
+    h.get_by_label("Test burst").scroll_to_me();
+    run_for(&mut h, 100);
     h.get_by_label("Test burst").click();
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("traces at").is_some()), "no channel traces after clicking the annotation");
     assert!(h.query_by_label_contains("Channel at 434.0200").is_some(), "the annotation's band is not the channel");
     save(&mut h, "recording_viewer");
-    h.get_by_label("To the burst table").scroll_to_me();
+    h.get_by_label("To the Protocol page").scroll_to_me();
     run_for(&mut h, 200);
-    h.get_by_label("To the burst table").click();
-    assert!(wait_until(&mut h, |h| h.query_by_label_contains("WHAT THE 433/868 MHZ DECODERS READ").is_some()), "the slicer's pulses did not reach the burst table");
+    h.get_by_label("To the Protocol page").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("WHAT THE 433/868 MHZ DECODERS READ").is_some()), "the slicer's pulses did not reach the Protocol page");
+    _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Workbench: the Analyse page opens empty with its three steps, and the live spectrum strip is
+/// left out above it but stays above another tab.
+#[test]
+fn analyse_page_guides_without_the_live_strip() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    open_tool(&mut h, "🔧 Workbench");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Analyse a signal in three steps").is_some()), "no steps on the empty page");
+    for step in ["Open or capture", "Pick a signal", "Read the card"] {
+        assert!(h.query_by_label(step).is_some(), "no step {step}");
+    }
+    assert!(h.query_all_by_label("Try a demo signal").next().is_some(), "no demo button");
+    run_for(&mut h, 100);
+    assert!(!h.state().strip_shown(), "the live strip shows above the Workbench");
+    save(&mut h, "analyse_empty");
+    open_tool(&mut h, "📈 SID chart");
+    assert!(wait_until(&mut h, |h| h.state().strip_shown()), "the live strip is gone from other tabs");
+}
+
+/// Workbench, Analyse page: the demo signal is found and analysed on the worker (the page draws
+/// while it waits), its emissions are listed and grouped and the card names a class; picking
+/// another row changes the card; the report and the emission export to the recordings folder.
+#[test]
+fn analyse_page_demo_signal() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let dir = std::env::temp_dir().join(format!("rustsdr-analyse-ui-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    let mut h = harness(Some("demo"));
+    h.state_mut().set_recordings_dir(dir.clone());
+    open_tool(&mut h, "🔧 Workbench");
+    assert!(wait_until(&mut h, |h| h.query_all_by_label("Try a demo signal").next().is_some()), "no demo button");
+    // Held, the worker starts nothing: the page keeps drawing in its waiting state.
+    h.state_mut().hold_analysis(true);
+    h.query_all_by_label("Try a demo signal").next().unwrap().click();
+    run_for(&mut h, 300);
+    assert!(h.query_by_label("Finding emissions…").is_some(), "no waiting state while the worker is held");
+    assert_eq!(h.state().analyse_state().0, 0, "found on the UI thread");
+    h.state_mut().hold_analysis(false);
+    assert!(wait_until(&mut h, |h| { let s = h.state().analyse_state(); s.0 >= 4 && s.1 == s.0 }), "the demo's emissions were not found and analysed: {:?}", h.state().analyse_state());
+    let (_, _, groups, sel, class) = h.state().analyse_state();
+    assert!(groups >= 1, "no groups");
+    assert!(h.query_by_label_contains("G1  ").is_some(), "no group list");
+    let class = class.expect("no class on the card");
+    assert!(h.query_all_by_label(&class).next().is_some() && h.query_all_by_label_contains("% sure").next().is_some(), "the card does not show its class");
+    save(&mut h, "analyse_demo");
+
+    // Another row: the time cell shown once (the selected one also shows on the card).
+    let times: Vec<String> = h.query_all_by_label_contains(" s").filter_map(|n| n.accesskit_node().label()).filter(|l| l.len() == 8 && l.ends_with(" s") && l.starts_with("0.")).collect();
+    let other = times.iter().find(|t| times.iter().filter(|u| u == t).count() == 1).expect("no other row").clone();
+    h.query_all_by_label(&other).next().unwrap().scroll_to_me();
+    run_for(&mut h, 100);
+    h.query_all_by_label(&other).next().unwrap().click();
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains(&format!("·  {other}  ·")).is_some()), "the card did not follow the row {other}");
+    assert_ne!(h.state().analyse_state().3, sel);
+
+    // Exports land in the recordings folder's Analysis folder.
+    h.get_by_label("Export report").scroll_to_me();
+    run_for(&mut h, 100);
+    save(&mut h, "analyse_card");
+    h.get_by_label("Export report").click();
+    h.get_by_label("Export emission").click();
+    let names = |ext: &str| std::fs::read_dir(dir.join("Analysis")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(ext)).count();
+    assert!(wait_until(&mut h, |_| names("_report.md") == 1 && names("_report.json") == 1 && names(".sigmf-meta") == 1 && names(".sigmf-data") == 1), "the exports were not written");
+    let meta = std::fs::read_dir(dir.join("Analysis")).unwrap().flatten().find(|e| e.file_name().to_string_lossy().ends_with(".sigmf-meta")).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(meta.path()).unwrap()).unwrap();
+    assert!(v["annotations"][0]["core:label"].as_str().is_some_and(|l| !l.is_empty()), "no report in the SigMF annotation: {v}");
     _ = std::fs::remove_dir_all(&dir);
 }
 

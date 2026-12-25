@@ -324,31 +324,45 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 - **📈 SID chart:** logs the selected receiver's level once a minute over the day, with daylight at
   your location shaded and yesterday behind it, to catch the sudden jumps a solar flare gives on a
   VLF transmitter (GQD, DHO38, NAA…). Saves as CSV.
-- **🔧 Workbench:** for 433/868 MHz transmissions no decoder reads (*Open in the workbench* on a
-  *Not decoded yet* group, or a Flipper Zero `.sub` RAW file or URH bit export opened in the tab).
-  The demodulation (NRZ, PWM or PPM, bit length, pause between messages) is found from the newest
-  burst and can be changed. Build a decoding chain (NRZ-I, Manchester I/II, differential Manchester,
-  invert, LSB first, bit repetition, cut before or after a pattern, substitution of chip groups,
-  CC1101 PN9 or your own LFSR whitening after the sync). The messages are lined up on their sync
-  word as bits, hex or ASCII, with the bits that change between them in yellow. *Find fields* marks
-  preamble, sync, length, address, counter, checksum and data; each field shows as hex, decimal, BCD
-  or text. The checksum finder tries common CRC-8/16/32, sums and XOR, then every CRC-8/16
-  polynomial. Settings, chain and fields are kept per group. Pulse files are only read for
-  decoding; nothing is made to send. Its *Recording viewer* page opens an IQ recording of any size
-  (WAV, SigMF or raw; read in pieces, never whole) as a spectrogram you zoom and pan, with FFT size,
-  colour range, a time scale and the SigMF annotations. Drag a channel over a signal for its
-  amplitude, frequency, phase and I/Q traces and a slicer whose pulses go to the burst table; drag
-  cursors over N symbols for the period and symbol rate. The symbols between the cursors demodulate
-  from the IQ itself: the sliced trace in 2 or 4 levels (4-FSK on the frequency trace, 4-ASK on the
-  amplitude), or the channel's phase as BPSK, QPSK or 8PSK with the carrier's drift and phase taken
-  out; it shows where the levels sit, where they are cut and how much noise there is, and the bits
-  copy or go to the burst table. The
-  span between the cursors (or on screen) exports as raw IQ, the filtered channel or a trace. *Capture
-  on a level trigger* keeps a window of the selected receiver's channel each time a burst starts,
-  to open in the viewer or send to the burst table. On the 315, 433 and 868 MHz ISM bands each
-  capture says what the 433/868 MHz identifier makes of it (a name only); press a remote's button
-  twice and it says whether the code is fixed or rolling, as the Bursts page does for the last two
-  bursts of a group. The bits of a rolling code are never shown or kept.
+- **🔧 Workbench:** work out what a signal is. Its *Analyse* page does it in three steps:
+  1. *Open a recording* (WAV, SigMF, .sdriq or raw; read in pieces, never whole), pick one from
+     *Recent* in the recordings folder (desktop), or *Capture from receiver* (a level trigger keeps a few
+     seconds of the selected receiver's channel each time a burst starts). *Try a demo signal*
+     makes a short 868 MHz recording in memory to try the page without a radio.
+  2. *Pick a signal.* Every emission is found and boxed in the overview (wheel zooms time, Ctrl +
+     wheel frequency, drag pans, double-click zooms to a box, F or *Fit* shows it all) and listed
+     in a sortable table. Emissions that look like one emitter are grouped ("868.30 MHz · 2-FSK ·
+     38.4 kBd · 12× every 60.0 s"), and a group whose members carry the same bits is marked.
+  3. *Read the card:* the class and how sure, the alternatives, the centre, 99 % and -26 dB
+     bandwidths, SNR, symbol rate, shift or deviation, levels, PSK order and EVM, coding, preamble
+     and sync word; why; the bits and hex with preamble and sync marked; and what may use it: the
+     decoders for the band run on the emission (and the 433/868 MHz identifier), the services and
+     band plan at that frequency, how often the Monitor heard it, and Signal ID wiki matches (desktop)
+     (*Download Signal ID wiki* when it is not there yet).
+
+  Under the card, the modulation views of the analysis: spectrum with the occupied bandwidth,
+  envelope, frequency or phase over time with the symbol clock, constellation, eye, histograms,
+  power spectra (x², x⁴, x⁸), cyclostationary spectrum and autocorrelation. The arrows move
+  between emissions, Enter analyses again. *Export report* (Markdown and JSON) and *Export
+  emission* (SigMF with the report as its annotation) save into the recordings folder's
+  `Analysis` folder (the browser downloads them); *Send bits to Protocol* hands the bits on; *Analyse all* runs in the
+  background. When the automatic analysis is wrong, *Measure by hand* has the manual tools: a
+  channel dragged over the signal with its amplitude, frequency, phase and I/Q traces and a
+  slicer, cursors over N symbols for the symbol rate, demodulation in 2 or 4 levels or as BPSK,
+  QPSK or 8PSK, exports of the span, and *Re-analyse with these settings* for your own centre,
+  width, class or rate.
+
+  The *Protocol* page lines up the messages of one device: 433/868 MHz transmissions no decoder
+  reads (*Open in the workbench* on a *Not decoded yet* group), a Flipper Zero `.sub` RAW file, a
+  URH bit export, or bits from the Analyse page. The demodulation (NRZ, PWM or PPM) is found from
+  the newest burst and can be changed; a decoding chain (NRZ-I, Manchester, invert, LSB first,
+  repetition, cuts, substitution, CC1101 PN9 or your own LFSR whitening) runs on every message;
+  the messages line up on their sync word with the changing bits in yellow; *Find fields* marks
+  preamble, sync, length, address, counter, checksum and data; the checksum finder tries common
+  CRCs, sums and XOR, then every CRC-8/16 polynomial. On the ISM bands a capture says what the
+  433/868 MHz identifier makes of it and, pressing a remote's button twice, whether its code is
+  fixed or rolling; the bits of a rolling code are never shown or kept. Nothing here makes a
+  signal to send.
 - **🔑 Decryption keys:** wM-Bus and Z-Wave devices you own can be decrypted with a key you enter
   per device. In a decoder's device list, every encrypted row has a **Key** button: it opens a key
   field under the row (a meter's key, a Z-Wave or Thread network key, a Bluetooth sensor's bindkey,

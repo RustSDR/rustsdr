@@ -1,9 +1,10 @@
-//! Workbench tab: a closer look at the 433/868 MHz transmissions no decoder reads, or at a pulse
-//! file from a Flipper Zero (.sub RAW) or URH (bit export). Each group's messages are lined up in
-//! a table on their sync word with the changing bits marked; the user sets the demodulation and
-//! builds a decoding chain, marks fields and finds the checksum. What is set is kept per group.
-//! The Recording page (`iqview`) looks at IQ recordings. Receive only: nothing here makes a
-//! signal to send. The logic is in `sdr_ch_ism::bench`.
+//! Workbench tab. The Analyse page (`analyse`, the default) finds and analyses every emission in
+//! an IQ recording. The Protocol page here takes a closer look at the 433/868 MHz transmissions no
+//! decoder reads, at a pulse file from a Flipper Zero (.sub RAW) or URH (bit export), or at bits
+//! sent from the Analyse page. Each group's messages are lined up in a table on their sync word
+//! with the changing bits marked; the user sets the demodulation and builds a decoding chain,
+//! marks fields and finds the checksum. What is set is kept per group. Receive only: nothing here
+//! makes a signal to send. The logic is in `sdr_ch_ism::bench`.
 
 use super::theme;
 use crate::app::App;
@@ -32,8 +33,8 @@ pub(crate) struct Setup {
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum Page {
     #[default]
+    Analyse,
     Bursts,
-    Recording,
 }
 
 #[derive(Default)]
@@ -41,6 +42,7 @@ pub(crate) struct Workbench {
     pub(crate) open: bool,
     pub(crate) page: Page,
     pub(crate) iq: super::iqview::IqView,
+    pub(crate) an: super::analyse::Analyse,
     /// The group shown: a "Not decoded yet" line of the 433/868 MHz decoder, or [`FILE`].
     pub(crate) group: Option<String>,
     /// A loaded file: its name, pulse trains (Flipper) or bit messages (URH), and what the decoders read.
@@ -123,11 +125,11 @@ impl App {
     fn workbench_body(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let page = &mut self.workbench.page;
-            ui.selectable_value(page, Page::Bursts, "Bursts").on_hover_text("433/868 MHz messages no decoder reads, lined up bit by bit");
-            ui.selectable_value(page, Page::Recording, "Recording viewer").on_hover_text("An IQ recording's spectrogram, a channel's traces, a slicer, symbol cursors, exports and a level trigger");
+            ui.selectable_value(page, Page::Analyse, RichText::new("Analyse").size(15.0)).on_hover_text("Find every emission in a recording and work out what each one is");
+            ui.selectable_value(page, Page::Bursts, RichText::new("Protocol").size(15.0)).on_hover_text("Line up the messages of one device bit by bit, decode them and find their fields and checksum");
         });
-        if self.workbench.page == Page::Recording {
-            egui::ScrollArea::vertical().id_salt("wb_iq").auto_shrink([false, false]).show(ui, |ui| self.iqview_body(ui));
+        if self.workbench.page == Page::Analyse {
+            egui::ScrollArea::vertical().id_salt("wb_iq").auto_shrink([false, false]).show(ui, |ui| self.analyse_body(ui));
             return;
         }
         let dial = self.decoder_dial();
