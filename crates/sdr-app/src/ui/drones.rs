@@ -404,7 +404,8 @@ impl App {
             });
         }
         #[cfg(not(target_os = "linux"))]
-        ui.label(RichText::new("Wi-Fi (Remote ID beacons, FPV links): needs Linux and a dongle in monitor mode. Run RustSDR on a Linux PC or the Raspberry Pi node for that.").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Wi-Fi drone sensing needs Linux.").small().color(theme::TEXT_DIM))
+            .on_hover_text("Wi-Fi (Remote ID beacons, FPV links) needs Linux and a dongle in monitor mode. Run RustSDR on a Linux PC or the Raspberry Pi node for that.");
         let d = &mut self.drones;
         for s in [&d.bt_status, &d.wifi_status]
             .into_iter()
@@ -412,17 +413,19 @@ impl App {
         {
             ui.label(RichText::new(s).small().color(theme::TEXT_DIM));
         }
-        ui.checkbox(&mut d.show_operator, "Show operator positions")
-            .on_hover_text("Pilots' positions are personal data. Off: rounded to about 1 km and kept off the map. On: exact, for this session only (never saved).");
-        #[cfg(not(target_arch = "wasm32"))]
-        if ui
-            .checkbox(&mut d.log, "Log drones to a file")
-            .on_hover_text("Off unless you switch it on, for this session. Writes what drones send to a file per day in the settings folder (drones/), with operator IDs hashed and operator positions rounded to about 1 km; files older than 30 days are deleted.")
-            .changed()
-            && d.log
-        {
-            Drones::prune_logs();
-        }
+        theme::more(ui, "drone settings", |ui| {
+            ui.checkbox(&mut d.show_operator, "Show operator positions")
+                .on_hover_text("Pilots' positions are personal data. Off: rounded to about 1 km and kept off the map. On: exact, for this session only (never saved).");
+            #[cfg(not(target_arch = "wasm32"))]
+            if ui
+                .checkbox(&mut d.log, "Log drones to a file")
+                .on_hover_text("Off unless you switch it on, for this session. Writes what drones send to a file per day in the settings folder (drones/), with operator IDs hashed and operator positions rounded to about 1 km; files older than 30 days are deleted.")
+                .changed()
+                && d.log
+            {
+                Drones::prune_logs();
+            }
+        });
     }
 
     pub(crate) fn drones_window(&mut self, ctx: &egui::Context) {
@@ -483,8 +486,7 @@ impl App {
         rows.sort_by(|a, b| b.seen.total_cmp(&a.seen));
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             if !rows.is_empty() {
-                egui::Grid::new("drones").striped(true).num_columns(9).spacing([12.0, 4.0]).show(ui, |ui| {
-                    ui.label("");
+                egui::Grid::new("drones").striped(true).num_columns(10).spacing([12.0, 4.0]).show(ui, |ui| {
                     for (h, tip) in [
                         ("Drone", "Serial number or registration (UAS ID); hover for everything it sent"),
                         ("Type", "Aircraft type it declares"),
@@ -492,27 +494,31 @@ impl App {
                         ("Speed", "Ground speed"),
                         ("Heading", "Direction of travel, clockwise from north"),
                         ("Distance", "From your location (Settings › Location)"),
-                        ("Seen", "When the last message came (local time)"),
+                        ("Seen", "How long ago the last message came; the time is on hover"),
                         ("Heard by", "SDR (HackRF on 2.4 GHz), this computer's Bluetooth, or a Wi-Fi dongle"),
+                        ("", ""),
                     ] {
                         ui.label(RichText::new(h).small().strong().color(theme::TEXT_DIM)).on_hover_text(tip);
                     }
                     ui.end_row();
                     for x in rows {
-                        theme::copy_json(ui, &x.json(d.show_operator));
-                        ui.label(RichText::new(x.name()).monospace()).on_hover_text(details(x, d.show_operator));
+                        ui.label(RichText::new(x.name()).monospace().strong()).on_hover_text(details(x, d.show_operator));
                         let s = |k: &str| x.f.get(k).and_then(Value::as_str).unwrap_or("—").to_string();
-                        ui.label(s("ua_type"));
+                        // A long type ("helicopter or multirotor") is cut, whole on hover.
+                        let kind = s("ua_type");
+                        let short = if kind.chars().count() > 14 { format!("{}…", kind.chars().take(13).collect::<String>()) } else { kind.clone() };
+                        ui.label(short).on_hover_text(kind);
                         ui.label(fmt(x.num("height_m"), " m", 0));
                         ui.label(fmt(x.num("speed_mps"), " m/s", 1));
                         ui.label(fmt(x.num("track_deg"), "°", 0));
                         let dist = home.zip(x.pos()).map(|(h, p)| super::decoders::distance_km(h, p));
-                        ui.horizontal(|ui| {
-                            ui.label(fmt(dist, " km", 2));
-                            super::decoders::map_button(ui, x.pos(), goto);
-                        });
-                        ui.label(RichText::new(crate::ui::decoders::clock(now, x.seen)).color(theme::TEXT_DIM));
+                        ui.label(fmt(dist, " km", 2));
+                        ui.label(RichText::new(super::aircraft::ago(now - x.seen)).color(theme::TEXT_DIM)).on_hover_text(crate::ui::decoders::clock(now, x.seen));
                         ui.label(x.sources.iter().cloned().collect::<Vec<_>>().join(", "));
+                        ui.horizontal(|ui| {
+                            super::decoders::map_button(ui, x.pos(), goto);
+                            theme::copy_json(ui, &x.json(d.show_operator));
+                        });
                         ui.end_row();
                     }
                 });

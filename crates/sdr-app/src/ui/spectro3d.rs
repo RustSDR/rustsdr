@@ -118,17 +118,15 @@ impl App {
     fn spectro3d_body(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.spectro3d;
         let (c, rate) = s.at;
-        ui.label(
-            RichText::new(format!(
-                "Frequency across, time going back, level up: {} rows, newest at the front. Drag to turn and tilt it, hold Space and drag to move it, scroll to zoom where the pointer is, double-click to reset. Rows come at the waterfall's pace (Settings › Display › Waterfall).",
-                s.rows.len()
-            ))
-            .small()
-            .color(theme::TEXT_DIM),
-        );
-        if rate > 0.0 {
-            ui.label(RichText::new(format!("{:.3} – {:.3} MHz", (c - rate / 2.0) / 1e6, (c + rate / 2.0) / 1e6)).small());
-        }
+        ui.horizontal_wrapped(|ui| {
+            if rate > 0.0 {
+                ui.label(RichText::new(format!("{:.3} – {:.3} MHz", (c - rate / 2.0) / 1e6, (c + rate / 2.0) / 1e6)).strong());
+            }
+            ui.label(RichText::new(format!("Frequency across, time going back, level up: {} rows, newest at the front", s.rows.len())).color(theme::TEXT_DIM));
+            ui.label(RichText::new("ℹ").color(theme::TEXT_FAINT)).on_hover_text(
+                "Drag to turn and tilt it, hold Space and drag to move it, scroll to zoom where the pointer is, double-click to reset. Rows come at the waterfall's pace (Settings › Display › Waterfall).",
+            );
+        });
         let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let d = resp.drag_delta();
         // Space + drag moves the view, as it pans the spectrum; the release is then not a tap.

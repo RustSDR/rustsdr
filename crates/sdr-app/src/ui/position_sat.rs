@@ -254,11 +254,18 @@ impl App {
     }
 
     pub(crate) fn position_sat_ui(&mut self, ui: &mut egui::Ui) {
+        super::position::method(
+            ui,
+            "Satellite Doppler",
+            "A low-orbit satellite's downlink slides in frequency as it passes, and the shape of the slide depends on where you are. Measure a few passes of the satellites below and their known orbits give your position, with no transmitter list.\n\nOne pass fits two mirror places either side of the satellite's track; a pass of another satellite settles it. The computer's clock must be right (NTP) and the orbits fresh (a day or two old).",
+            |ui| self.position_sat_body(ui),
+        );
+    }
+
+    fn position_sat_body(&mut self, ui: &mut egui::Ui) {
         let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
         let now = unix_now();
-        theme::section(ui, "Satellite Doppler");
-        ui.label(dim("A low-orbit satellite's downlink slides in frequency as it passes, and the shape of the slide depends on where you are. Measure a few passes of the satellites below and their known orbits give your position, with no transmitter list."));
-        ui.label(dim("One pass fits two mirror places either side of the satellite's track; a pass of another satellite settles it. The computer's clock must be right (NTP) and the orbits fresh (a day or two old)."));
+        ui.label(dim("Measure passes of two satellites: their slide in frequency gives your place."));
         self.space.refresh_catalogue(now);
         let sats = usable(&self.space.cat);
         let store = self.space.store();
@@ -288,6 +295,9 @@ impl App {
         rows.sort_by(|a, b| a.1.total_cmp(&b.1));
         if self.prefs.location.is_none() {
             ui.label(dim("Set a rough location on the Map to see the coming passes (it only predicts them; the fix does not use it)."));
+            if ui.button("Open the Map").clicked() {
+                self.show_map();
+            }
         } else if rows.is_empty() {
             ui.label(dim(&format!("No pass above {MIN_EL:.0}° within a day, or the orbits are not downloaded yet.")));
         } else {

@@ -320,7 +320,7 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   click. Details in [vna.md](vna.md).
 - **🔭 Sky:** a sky map from your location and the time: the Sun, the Moon, bright stars, strong radio
   sources (Cassiopeia A, Cygnus A, the Crab…) and the satellite picked in the Map. Click one to make
-  it the target. *Control a rotator* (off by default, desktop) turns an antenna rotator through
+  it the target. *Control a rotator* (off by default, desktop, under *More rotator settings* in Simple mode) turns an antenna rotator through
   Hamlib's rotctld, or a Yaesu GS-232 or SPID Rot2Prog controller on a serial-to-network bridge, at
   the address you type: *Go to target*, *Track the target*, a typed azimuth and elevation, and
   *Stop*. A controller on a USB serial port is reached through rotctld.
@@ -943,10 +943,10 @@ vector and the nearby traffic. ADS-B carries no attitude, so there is no artific
 Positions come from an even/odd pair of position messages; the receiver's own location is not used
 as a first reference. The demo radio has aircraft overhead. Aircraft heard only on ACARS, VDL2 or
 HFDL (no ADS-B from them) are listed under the others as *ACARS only*; hovering shows their latest
-messages. *Coverage heat map* shades where positions came from this session, which shows how far
+messages. *Coverage heat map* (under *Layers*) shades where positions came from this session, which shows how far
 your antenna hears in each direction.
 
-*Map layers* in the Map's list are fetched only when you ask, never shipped with the app: *Download
+*Map layers* under the Map's *Layers* button are fetched only when you ask, never shipped with the app: *Download
 airports* (OurAirports' `airports.csv`, public domain; large airports always, medium and small ones as
 you zoom in) and *Download aircraft types* (the OpenSky Network aircraft database: registration, type
 and operator next to each aircraft you receive; crowdsourced with no licence stated, so OpenSky's terms
@@ -988,7 +988,7 @@ prediction and Doppler). Pick a satellite — the International Space Station, M
 or MetOp-B/C for weather pictures, or one of the amateur satellites (SO-50, AO-91, PO-101, AO-73, RS-44); add
 your own in `satellites.json` ([satellites.md](satellites.md)) — and it shows where it is now, its ground track, the footprint it can reach,
 the upcoming passes over you (start time, length, maximum elevation) and a polar *sky track* of the
-next pass (the arc it draws across the sky, north up). Set *your* location with *Set to map centre*;
+next pass (the arc it draws across the sky, north up). Set *your* location with *Set your location* above the map (click the map, or type it);
 it is stored on this computer only and used for pass times and Doppler. Orbit element sets are
 downloaded from CelesTrak only when you press *Update orbit* (with a time-out); only satellites with
 a pass alarm (🔔, a notice 5 minutes before each pass above 10°) refresh their orbit by themselves,

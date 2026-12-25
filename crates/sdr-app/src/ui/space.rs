@@ -532,7 +532,7 @@ pub(crate) fn space_panel(
     let Some(obs) = location.map(|(lat, lon)| Geo { lat, lon, alt_km: 0.0 }) else {
         // Everything below (times, directions, Doppler) depends on where you are: ask first.
         ui.label(RichText::new("Where are you?").strong());
-        ui.label(dim("Pass times, directions and Doppler correction need your location. Set it above the map: press Place pin on map and click your home, right-click the map, or type it.".into()));
+        ui.label(dim("Pass times, directions and Doppler correction need it: press Set your location above the map.".into()));
         return action;
     };
 
@@ -623,28 +623,30 @@ pub(crate) fn space_panel(
 
     // Housekeeping, out of the way.
     ui.add_space(6.0);
-    ui.separator();
-    ui.horizontal_wrapped(|ui| {
-        ui.label(dim(format!("Your location: {} (change it above the map)", latlon(obs.lat, obs.lon))));
-    });
     let age_days = (now - sat.epoch_unix()) / 86_400.0;
-    ui.horizontal_wrapped(|ui| {
-        let age = if age_days < 1.0 { "less than a day".to_string() } else { format!("{age_days:.0} days") };
-        let text = RichText::new(format!("Orbit data: {age} old")).small();
-        ui.label(if age_days > 7.0 { text.color(theme::WARN) } else { text.color(theme::TEXT_DIM) })
-            .on_hover_text("Positions drift as the orbit data ages; update it if it is more than a week old.");
-        if sp.fetching.is_some() {
-            ui.label(dim("downloading…".into()));
-        } else if ui.small_button("Update").on_hover_text("Download this satellite's latest orbit from CelesTrak now.").clicked() {
-            action = Some(SpaceAction::Fetch);
+    // Old orbit data is worth seeing in Simple mode too.
+    if age_days > 7.0 && !theme::advanced() {
+        ui.label(RichText::new(format!("Orbit data: {age_days:.0} days old (update it under More orbit details)")).small().color(theme::WARN));
+    }
+    theme::more(ui, "orbit details", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let age = if age_days < 1.0 { "less than a day".to_string() } else { format!("{age_days:.0} days") };
+            let text = RichText::new(format!("Orbit data: {age} old")).small();
+            ui.label(if age_days > 7.0 { text.color(theme::WARN) } else { text.color(theme::TEXT_DIM) })
+                .on_hover_text("Positions drift as the orbit data ages; update it if it is more than a week old.");
+            if sp.fetching.is_some() {
+                ui.label(dim("downloading…".into()));
+            } else if ui.small_button("Update").on_hover_text("Download this satellite's latest orbit from CelesTrak now.").clicked() {
+                action = Some(SpaceAction::Fetch);
+            }
+        });
+        if !sp.status.is_empty() {
+            ui.label(dim(sp.status.clone()));
+        }
+        if let Some(p) = sat.position(now) {
+            ui.label(dim(format!("Right now over {}, {:.0} km up (the dot on the map)", latlon(p.lat, p.lon), p.alt_km)));
         }
     });
-    if !sp.status.is_empty() {
-        ui.label(dim(sp.status.clone()));
-    }
-    if let Some(p) = sat.position(now) {
-        ui.label(dim(format!("Right now over {}, {:.0} km up (the dot on the map)", latlon(p.lat, p.lon), p.alt_km)));
-    }
     action
 }
 

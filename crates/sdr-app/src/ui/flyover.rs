@@ -313,12 +313,16 @@ impl App {
         let ctx = ui.ctx().clone();
         self.flyover_poll(&ctx);
         let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
-        ui.label(RichText::new(sdr_flyover::NOTICE).color(theme::WARN));
-        ui.label(dim("Where a recording was made, or where the microphone is: propeller aircraft and helicopters passing leave faint tones that sweep down as they pass, and the shape of each sweep depends on where the listener was. Outdoors works best; two flyovers are needed, at least one low and to the side. Matched against aircraft tracks; the result stays here unless you share your position."));
+        super::sweep::page_intro(
+            ui,
+            "Find where a recording was made from the tones of aircraft flying over.",
+            "Where a recording was made, or where the microphone is: propeller aircraft and helicopters passing leave faint tones that sweep down as they pass, and the shape of each sweep depends on where the listener was. Outdoors works best; two flyovers are needed, at least one low and to the side. Matched against aircraft tracks; the result stays here unless you share your position.",
+        );
+        ui.label(RichText::new(sdr_flyover::NOTICE).small().color(theme::WARN));
         let busy = self.workbench.flyover.job.is_some();
         ui.horizontal_wrapped(|ui| {
             let f = &mut self.workbench.flyover;
-            if ui.add_enabled(!busy && f.mic.is_none(), egui::Button::new("Open recording…")).on_hover_text("A WAV or Ogg Vorbis file").clicked() {
+            if ui.add_enabled(!busy && f.mic.is_none(), egui::Button::new("Open recording…").fill(theme::ACCENT.linear_multiply(0.5))).on_hover_text("A WAV or Ogg Vorbis file").clicked() {
                 f.audio = Some(open_file(&ctx, "Recording", &["wav", "ogg"]));
             }
             match &f.mic {

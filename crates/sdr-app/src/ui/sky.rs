@@ -122,14 +122,18 @@ impl App {
 
     fn sky_body(&mut self, ui: &mut egui::Ui) {
         let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
-        theme::section(ui, "Sky map");
+        super::sweep::page_intro(
+            ui,
+            "Where the Sun, Moon, bright stars, radio sources and your satellite are now, to aim an antenna.",
+            "Seen from your location now: zenith in the middle, the horizon at the edge, north up. Stars are white, radio sources blue, the satellite picked in the Map pink. The red cross is where the rotator points. Click an object to make it the target.",
+        );
         let Some((lat, lon)) = self.prefs.location else {
-            ui.label(RichText::new("Your location is needed for the sky. Type it here (or set it in the Map).").color(theme::WARN));
+            ui.label(RichText::new("The sky needs your location. Type it here, or set it on the Map.").strong());
             ui.horizontal(|ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut self.sky.loc_text).hint_text("55.676, 12.568 · JO65hq").desired_width(220.0));
                 theme::named(r, "Sky location");
                 let parsed = super::location::parse(&self.sky.loc_text);
-                if ui.add_enabled(parsed.is_some(), egui::Button::new("Set location")).clicked() {
+                if ui.add_enabled(parsed.is_some(), egui::Button::new("Set location").fill(theme::ACCENT.linear_multiply(0.5))).clicked() {
                     self.prefs.location = parsed;
                     self.space.computed = 0.0;
                 }
@@ -139,38 +143,49 @@ impl App {
         let now = unix_now();
         let obs = Geo { lat, lon, alt_km: 0.0 };
         let objs = objects(obs, now, self.sat_look_now());
-        ui.label(dim("Seen from your location now: zenith in the middle, the horizon at the edge, north up. Stars are white, radio sources blue, the satellite picked in the Map pink. The red cross is where the rotator points. Click an object to make it the target."));
         let rot = self.sky.pos.filter(|_| self.rotator_linked());
-        if let Some(name) = sky_map(ui, &objs, self.sky.target.as_deref(), rot) {
-            self.sky.target = Some(name);
-        }
-        let target = self.sky.target.as_ref().and_then(|t| objs.iter().find(|o| &o.0 == t)).map(|o| (o.0.clone(), o.1, o.2));
-        theme::section(ui, "Target");
-        match &target {
-            Some((name, az, alt)) => {
-                let where_ = if *alt < 0.0 { " · below the horizon".to_string() } else { String::new() };
-                ui.label(RichText::new(format!("{name}: azimuth {az:.1}°, elevation {alt:.1}°{where_}")).strong());
-            }
-            None => {
-                ui.label(dim("No target: click one on the map or in the list."));
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        self.rotator_ui(ui, target.as_ref().map(|t| (t.1, t.2)));
-        #[cfg(target_arch = "wasm32")]
-        ui.label(dim("Rotator control needs the desktop app."));
-        theme::section(ui, "Above the horizon");
-        let mut up: Vec<&Object> = objs.iter().filter(|o| o.2 >= 0.0).collect();
-        up.sort_by(|a, b| b.2.total_cmp(&a.2));
-        egui::Grid::new("sky-list").striped(true).num_columns(3).spacing([16.0, 3.0]).show(ui, |ui| {
-            for o in up {
-                if ui.selectable_label(self.sky.target.as_deref() == Some(o.0.as_str()), &o.0).clicked() {
-                    self.sky.target = Some(o.0.clone());
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_max_width(440.0);
+                if let Some(name) = sky_map(ui, &objs, self.sky.target.as_deref(), rot) {
+                    self.sky.target = Some(name);
                 }
-                ui.label(format!("az {:.1}°", o.1));
-                ui.label(format!("el {:.1}°", o.2));
-                ui.end_row();
-            }
+            });
+            ui.vertical(|ui| {
+                theme::section(ui, "Target");
+                let target = self.sky.target.as_ref().and_then(|t| objs.iter().find(|o| &o.0 == t)).map(|o| (o.0.clone(), o.1, o.2));
+                match &target {
+                    Some((name, az, alt)) => {
+                        let where_ = if *alt < 0.0 { " · below the horizon".to_string() } else { String::new() };
+                        ui.label(RichText::new(name).strong().size(16.0));
+                        ui.label(format!("Azimuth {az:.1}° · elevation {alt:.1}°{where_}"))
+                            .on_hover_text("Azimuth: the compass direction (0° north, 90° east). Elevation: how high above the horizon (90° straight up).");
+                    }
+                    None => {
+                        if ui.add(super::sweep::primary("Aim at the Sun", false)).on_hover_text("Make the Sun the target: the easiest radio source for a dish").clicked() {
+                            self.sky.target = Some("Sun".into());
+                        }
+                        ui.label(dim("or click anything on the sky map or in the list."));
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                theme::more(ui, "rotator settings", |ui| self.rotator_ui(ui, target.as_ref().map(|t| (t.1, t.2))));
+                #[cfg(target_arch = "wasm32")]
+                ui.label(dim("Rotator control needs the desktop app."));
+                theme::section(ui, "Above the horizon");
+                let mut up: Vec<&Object> = objs.iter().filter(|o| o.2 >= 0.0).collect();
+                up.sort_by(|a, b| b.2.total_cmp(&a.2));
+                egui::Grid::new("sky-list").striped(true).num_columns(3).spacing([16.0, 3.0]).show(ui, |ui| {
+                    for o in up {
+                        if ui.selectable_label(self.sky.target.as_deref() == Some(o.0.as_str()), &o.0).clicked() {
+                            self.sky.target = Some(o.0.clone());
+                        }
+                        ui.label(format!("az {:.1}°", o.1));
+                        ui.label(format!("el {:.1}°", o.2));
+                        ui.end_row();
+                    }
+                });
+            });
         });
     }
 
@@ -222,17 +237,15 @@ impl App {
     fn rotator_ui(&mut self, ui: &mut egui::Ui, target: Option<(f64, f64)>) {
         use sdr_rig::rotator::{Ask, Link, Protocol};
         let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
-        theme::section(ui, "Rotator");
         let p = &mut self.prefs.rotator;
         let was = p.enabled;
         ui.checkbox(&mut p.enabled, "Control a rotator")
-            .on_hover_text("Turns your antenna rotator towards the target. Off by default; it only talks to the address you type.");
+            .on_hover_text("Turns your antenna (a dish, Yagi or helix) towards the target to follow the Sun, a radio source or a satellite. It moves an antenna only; nothing is transmitted. Off by default; it only talks to the address you type.");
         if was && !p.enabled {
             // Dropping the link stops the rotator.
             (self.sky.link, self.sky.track, self.sky.pos) = (None, false, None);
         }
         if !p.enabled {
-            ui.label(dim("A rotator turns the antenna (a dish, Yagi or helix) to follow the Sun, a radio source or a satellite. It moves an antenna only; nothing is transmitted."));
             return;
         }
         let linked = self.sky.link.is_some();

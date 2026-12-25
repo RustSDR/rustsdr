@@ -175,13 +175,21 @@ impl App {
     }
 
     pub(crate) fn position_wifi_ui(&mut self, ui: &mut egui::Ui) {
-        let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
-        theme::section(ui, "Wi-Fi and Bluetooth (BeaconDB)");
-        ui.label(dim("Where this computer is from the Wi-Fi networks around it, and on Linux and Windows Bluetooth beacons (macOS gives apps no Bluetooth addresses). Scanning is local. Solve it here from your own list of access points (a CSV of bssid,lat,lon; nothing is sent), or ask BeaconDB."));
-        ui.label(
-            RichText::new("Look up with BeaconDB sends to BeaconDB (beacondb.net, an open location service): each network's address (BSSID), signal strength, frequency and age, and Bluetooth beacon addresses with signal and age. Never network names. Left out: networks whose name ends in _nomap or contains _optout, hidden networks and randomised addresses. BeaconDB sees your IP address (its server logs are kept 28 days). Nothing is sent until you press the button, once per press.")
-                .small(),
+        super::position::method(
+            ui,
+            "Wi-Fi and Bluetooth (BeaconDB)",
+            "Where this computer is from the Wi-Fi networks around it, and on Linux and Windows Bluetooth beacons (macOS gives apps no Bluetooth addresses). Scanning is local. Solve it here from your own list of access points (a CSV of bssid,lat,lon; nothing is sent), or ask BeaconDB.",
+            |ui| self.position_wifi_body(ui),
         );
+    }
+
+    fn position_wifi_body(&mut self, ui: &mut egui::Ui) {
+        let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
+        const SENT: &str = "Look up with BeaconDB sends to BeaconDB (beacondb.net, an open location service): each network's address (BSSID), signal strength, frequency and age, and Bluetooth beacon addresses with signal and age. Never network names. Left out: networks whose name ends in _nomap or contains _optout, hidden networks and randomised addresses. BeaconDB sees your IP address (its server logs are kept 28 days). Nothing is sent until you press the button, once per press.";
+        ui.horizontal_wrapped(|ui| {
+            ui.label(dim("Scan the networks around this computer (nothing is sent), then solve it from your own list or ask BeaconDB."));
+            ui.label(RichText::new("ℹ").color(theme::TEXT_FAINT)).on_hover_text(SENT);
+        });
         #[cfg(target_os = "macos")]
         if self.audio_enabled {
             let loc = sdr_wifi::location_status();
@@ -201,7 +209,7 @@ impl App {
                 n.scanning = Some(spawn(&ctx, scan));
             }
             let sendable = self.position.nearby.scan.is_some() && self.position.nearby.counts.as_ref().is_some_and(|c| c.0.wifi + c.0.ble >= 2);
-            if ui.add_enabled(!busy && sendable, egui::Button::new("Look up with BeaconDB")).on_hover_text("Needs at least two networks or beacons that may be sent; scan again after each lookup").clicked() {
+            if ui.add_enabled(!busy && sendable, egui::Button::new("Look up with BeaconDB")).on_hover_text(format!("{SENT}\n\nNeeds at least two networks or beacons that may be sent; scan again after each lookup.")).clicked() {
                 if self.prefs.beacondb_noticed {
                     self.nearby_send(&ctx);
                 } else {

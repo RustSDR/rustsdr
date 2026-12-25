@@ -1671,7 +1671,12 @@ fn location_on_the_map_and_satellites_apart() {
     let mut h = harness(Some("demo"));
     assert!(wait_until(&mut h, |h| h.query_by_label("🗺 Map").is_some()), "no Map in the rail");
     h.get_by_label("🗺 Map").click();
+    // One button asks for the location; the typed form is behind it.
+    assert!(wait_until(&mut h, |h| h.query_by_label("Set your location").is_some()), "no location prompt");
+    assert!(h.query_by_label("Type your location").is_none(), "the typed form shows before it is asked for");
+    h.get_by_label("Set your location").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Type your location").is_some()), "no location field");
+    save(&mut h, "location_form");
     assert!(h.query_by_label("Satellite").is_none(), "satellites on the stations map");
     h.get_by_label("Type your location").click();
     run_for(&mut h, 5);
@@ -2028,6 +2033,8 @@ fn drones_card_on_the_demo() {
     // The Basic ID comes every 4 s, after the switch to 4 MS/s.
     let heard = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label("1596DEMODRONE01").is_some()));
     assert!(heard, "the demo drone is not in the list");
+    // The table sizes its columns on the next frames.
+    run_for(&mut h, 200);
     save(&mut h, "drones");
     // On the map, listed with its height once a position came in.
     h.get_by_label("Show on the map").click();
@@ -2681,6 +2688,8 @@ fn uat_fisb_radar_and_tfr_on_the_map() {
     });
     assert!(started, "UAT did not start");
     h.get_by_label("🗺 Map").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Layers  ⏷").is_some()), "no Layers on the map");
+    h.get_by_label("Layers  ⏷").click();
     let shown = (0..4).any(|_| wait_until(&mut h, |h| h.query_by_label("FIS-B weather radar and airspace").is_some()));
     assert!(shown, "no FIS-B graphics on the map");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
@@ -2704,7 +2713,7 @@ fn view_on_map_from_a_decoder_row() {
     assert!(heard, "no row with a View on map button");
     h.query_all_by_label("🗺  View on map").next().unwrap().click();
     run_for(&mut h, 500);
-    assert!(h.query_by_label_contains("Layers: APRS stations").is_some(), "the Map tab did not open");
+    assert!(h.query_by_label("Layers  ⏷").is_some(), "the Map tab did not open");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "view_on_map");
     }
@@ -3605,6 +3614,10 @@ fn sky_map_and_sid_chart() {
     h.get_by_label("Control a rotator").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Rotator address").is_some()), "rotator not switched on");
     save(&mut h, "sky");
+    h.state_mut().set_advanced(false);
+    assert!(wait_until(&mut h, |h| h.query_by_label("Rotator address").is_none()), "rotator settings open in Simple mode");
+    save(&mut h, "sky_simple");
+    h.state_mut().set_advanced(true);
     open_tool(&mut h, "📈 SID chart");
     assert!(wait_until(&mut h, |h| h.query_by_label("0 minutes logged").is_some()), "no SID chart");
     save(&mut h, "sid");
@@ -4388,6 +4401,15 @@ fn map_layers_are_offered_not_fetched() {
     let mut h = harness(Some("demo"));
     assert!(wait_until(&mut h, |h| h.query_by_label("🗺 Map").is_some()), "no Map in the rail");
     h.get_by_label("🗺 Map").click();
+    // An empty map offers what fills it.
+    assert!(wait_until(&mut h, |h| h.query_by_label("✈  Start aircraft").is_some()), "no journeys on the empty map");
+    assert!(h.query_by_label("⚓  Start ships").is_some(), "no ships journey");
+    assert!(h.query_by_label("OpenSky aircraft").is_none(), "the layers show before Layers is opened");
+    h.state_mut().set_advanced(false);
+    run_for(&mut h, 100);
+    save(&mut h, "map_simple");
+    h.state_mut().set_advanced(true);
+    h.get_by_label("Layers  ⏷").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("OpenSky aircraft").is_some()), "no map layers");
     for l in ["OpenSky aircraft", "Weather (METAR)"] {
         assert_eq!(h.get_by_label(l).accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "{l} is on");
@@ -4513,6 +4535,11 @@ fn position_tab_shows_a_bearings_fix() {
     assert!(h.query_by_label("Combined").is_some(), "no combined fix");
     assert!(h.query_by_label("Kastrup").is_some() && h.query_by_label("not in the list").is_some(), "measurement table");
     save(&mut h, "position");
+    // Simple mode folds each way's details under its title.
+    h.state_mut().set_advanced(false);
+    assert!(wait_until(&mut h, |h| h.query_by_label("SATELLITE DOPPLER").is_none()), "Satellite Doppler open in Simple mode");
+    assert!(h.query_by_label("Satellite Doppler").is_some(), "no folded Satellite Doppler");
+    save(&mut h, "position_simple");
 }
 
 /// Position: a Wi-Fi scan solved from the user's own access point list gives a Wi-Fi fix that is

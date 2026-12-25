@@ -76,34 +76,43 @@ impl App {
 
     fn sid_body(&mut self, ui: &mut egui::Ui) {
         let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
-        theme::section(ui, "Sudden ionospheric disturbances");
-        ui.label(dim("Tune the selected receiver (AM or CW, narrow) to a VLF transmitter and start logging; leave it running all day. A solar flare makes the level jump within minutes on the day side; sunrise and sunset show as dips. VLF needs a radio that reaches 15–50 kHz (direct sampling, an upconverter or a sound card) and a loop or long wire away from mains noise."));
+        super::sweep::page_intro(
+            ui,
+            "See solar flares as jumps in the level of a distant VLF transmitter, logged all day.",
+            "Sudden ionospheric disturbances (SID). Tune the selected receiver (AM or CW, narrow) to a VLF transmitter and start logging; leave it running all day. A solar flare makes the level jump within minutes on the day side; sunrise and sunset show as dips. VLF needs a radio that reaches 15–50 kHz (direct sampling, an upconverter or a sound card) and a loop or long wire away from mains noise.",
+        );
         let tuned = self.selected_channel().map(|c| self.rig.center_hz + c.offset_hz);
         ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("1. Tune a VLF station").strong());
             for (call, hz, place) in STATIONS {
                 if ui.small_button(format!("{call} {:.1} kHz", hz / 1e3)).on_hover_text(*place).clicked() {
                     self.tune_to(*hz);
                 }
             }
         });
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
+            ui.label(RichText::new("2.").strong());
             let label = if self.sid.recording { "■  Stop logging" } else { "⏺  Start logging" };
-            if ui.add_enabled(self.sid.recording || tuned.is_some(), egui::Button::new(label)).clicked() {
+            if ui.add_enabled(self.sid.recording || tuned.is_some(), super::sweep::primary(label, self.sid.recording)).clicked() {
                 self.sid.recording = !self.sid.recording;
             }
             match tuned {
                 Some(hz) => ui.label(format!("the selected receiver on {}", crate::app::fmt_hz(hz))),
                 None => ui.label(dim("No receiver selected")),
             };
-            if ui.add_enabled(!self.sid.points.is_empty(), egui::Button::new("💾  Save CSV…")).clicked() {
-                let csv = self.sid.csv();
-                self.save_as("sid.csv", csv.as_bytes());
-            }
-            if ui.add_enabled(!self.sid.points.is_empty(), egui::Button::new("Clear")).clicked() {
-                self.sid.points.clear();
-            }
+            ui.label(dim(&format!("{} minutes logged", self.sid.points.len())));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(!self.sid.points.is_empty(), egui::Button::new("Clear")).clicked() {
+                    self.sid.points.clear();
+                }
+                if ui.add_enabled(!self.sid.points.is_empty(), egui::Button::new("💾  Save CSV…")).clicked() {
+                    let csv = self.sid.csv();
+                    self.save_as("sid.csv", csv.as_bytes());
+                }
+            });
         });
-        ui.label(dim(&format!("{} minutes logged", self.sid.points.len())));
+        ui.add_space(4.0);
         chart(ui, &self.sid.points, unix_now(), self.prefs.location);
     }
 }
