@@ -126,6 +126,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 sdr-radioid = { path = "../../adapters/radioid" }
 sdr-sigid = { path = "../../adapters/sigid" }
 sdr-galileo = { path = "../../adapters/galileo" }
+sdr-flyover = { path = "../sdr-flyover", features = ["parallel"] }
 # Plays the Signal ID wiki clips (Ogg Vorbis) in the app.
 lewton = "0.10"
 sdr-licences = { path = "../../adapters/licences" }

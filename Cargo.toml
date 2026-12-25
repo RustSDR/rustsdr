@@ -121,6 +121,10 @@ opt-level = 3
 [profile.dev.package.sdr-radar]
 opt-level = 3
 
+# The flyover grid search and lens scoring run over hours of spectrogram and thousands of flights.
+[profile.dev.package.sdr-flyover]
+opt-level = 3
+
 # Licence register import parses hundreds of MB of CSV and zip.
 [profile.dev.package.sdr-licences]
 opt-level = 3

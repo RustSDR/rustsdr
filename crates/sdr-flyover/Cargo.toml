@@ -1,0 +1,25 @@
+[package]
+name = "sdr-flyover"
+description = "Acoustic Doppler position: where a recording was made, from the Doppler curves of propeller aircraft and helicopter tones matched against known aircraft tracks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+# Threads for the window scan, the lens stage and scoring (the command line); the core runs on one.
+parallel = ["dep:rayon"]
+
+[dependencies]
+sdr-dsp.workspace = true
+rustfft = "6"
+serde.workspace = true
+serde_json.workspace = true
+rayon = { version = "1", optional = true }
+
+# Reading gzipped files and the download are native only.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+tar = { version = "0.4", default-features = false }

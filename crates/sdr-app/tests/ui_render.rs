@@ -4327,3 +4327,22 @@ fn position_tab_wifi_from_own_list() {
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("55.70000° N, 12.30000° E").count() >= 2), "no fix at the access points");
     assert!(h.query_by_label("Combined").is_some(), "not combined");
 }
+
+/// Workbench, Aircraft Doppler: the page with its notice, and a fix it found listed in the
+/// Position tab and combined.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn aircraft_doppler_page_sends_its_fix_to_position() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    open_tool(&mut h, "🔧 Workbench");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Aircraft Doppler").is_some()), "no Aircraft Doppler page");
+    h.get_by_label("Aircraft Doppler").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Use on your own recordings: audio can reveal where it was made.").is_some()), "no notice");
+    assert!(h.query_by_label("Open recording…").is_some() && h.query_by_label("Record from the microphone").is_some());
+    save(&mut h, "aircraft_doppler");
+    h.state_mut().inject_acoustic_fix(55.7, 12.3, 300.0);
+    open_tool(&mut h, "🎯 Position");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Acoustic Doppler (aircraft)").is_some()), "no acoustic fix row");
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("55.70000° N, 12.30000° E").count() == 2), "the fix and the combined one");
+}

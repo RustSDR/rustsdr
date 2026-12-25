@@ -363,6 +363,9 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   433/868 MHz identifier makes of it and, pressing a remote's button twice, whether its code is
   fixed or rolling; the bits of a rolling code are never shown or kept. Nothing here makes a
   signal to send.
+
+  The *Aircraft Doppler* page (desktop) works out where an audio recording was made from the
+  propeller aircraft and helicopters it caught; see [Aircraft Doppler](#aircraft-doppler-where-a-recording-was-made).
 - **🔑 Decryption keys:** wM-Bus and Z-Wave devices you own can be decrypted with a key you enter
   per device. In a decoder's device list, every encrypted row has a **Key** button: it opens a key
   field under the row (a meter's key, a Z-Wave or Thread network key, a Bluetooth sensor's bindkey,
@@ -1050,6 +1053,44 @@ button; the app keeps only frequency, licensee, service, town/coordinates and li
 `rustsdr licences download ca`, then `rustsdr licences 156.8M --near 44.65,-63.57`. Other countries
 (Denmark, UK, Australia, …) publish no open bulk register; see [docs/specs/licences.md](docs/specs/licences.md).
 
+### Aircraft Doppler (where a recording was made)
+
+**Use on your own recordings: audio can reveal where it was made.** Propeller aircraft and helicopters
+passing overhead leave faint engine and rotor tones that sweep down as they pass; the shape of each sweep
+depends on the aircraft's speed and how close it came. Two such flyovers, matched against aircraft tracks of
+the same time, say where the listener was. Workbench › *Aircraft Doppler* (desktop):
+
+1. *Open recording…* (WAV or Ogg Vorbis; its clock time is not needed, the gap between two flyovers is matched against the day) or *Record from the microphone*, then
+   *Stop and analyse*. Tick *Helicopters too* to look for rotor tones (10–30 Hz blade pass, heard through its
+   harmonics).
+2. The whitened spectrogram shows each flyover found with its fitted curve, and the table its tone, speed,
+   closest distance and time. Tick the flyovers to use (the two best are ticked; more rescore the best pairs).
+3. Pick the aircraft tracks: what this app heard in the last 6 hours (ADS-B and AIS from any tab, so for the
+   microphone start ADS-B on a radio first), track files (readsb or tar1090 traces, the decode logs in
+   `Recordings/Decoded/`, or a day saved by `rustsdr flyover fetch`), or *Download the day* from adsb.lol's
+   history for a box around you (only on request; several GB read, only flights in the box kept, jets dropped
+   by speed and height).
+4. *Search*: the best place, its verdict (*located*, *ambiguous* or *no match*) with p, the chance a wrong pair
+   would score as well. A located result goes to the 🎯 Position tab's fixes as *Acoustic Doppler
+   (aircraft)* with its error circle (*Open in Position*) and is combined with the others; it stays local
+   like them.
+
+Limits: propeller aircraft and helicopters only (jets are too fast and too high to give a clean curve), outdoors,
+and two passes with at least one low and to the side; a pass straight overhead gives no distance. Ships (AIS)
+can be used as tracks but sweep too little to be of much use. Terrain height is not modelled (the observer is
+taken at sea level unless `--elevation` is given).
+
+From the command line, each step writes a file for the next:
+
+```sh
+rustsdr flyover spectrogram rec.wav rec.spec
+rustsdr flyover detect rec.spec --band 60 300                        # likely flyovers, best first (--heli for rotors)
+rustsdr flyover fit rec.spec --window 2090 2200 --band 70 200 --out ev1.json
+rustsdr flyover fetch YYYY-MM-DD day.jsonl.gz --bbox 40.5 41.2 -74.2 -73.0   # adsb.lol, on request
+rustsdr flyover search rec.spec --events ev1.json ev2.json --day day.jsonl.gz --out hits.csv
+rustsdr flyover refine rec.spec hits.csv --events ev1.json ev2.json --day day.jsonl.gz --out fine.csv
+```
+
 ## Your own position (🎯 Position)
 
 Tools › 🎯 Position works out where the receiver is from fixed transmitters whose positions are known, with
@@ -1073,6 +1114,7 @@ tab, and each method's fix shows with its 95 % error ellipse, on the Map too (�
   (macOS gives apps no Bluetooth addresses). The scan is local and shows how many networks may be sent and how
   many never are, and why. Then either *Use my access point list…*, a CSV of `bssid,lat,lon` for access points
   whose places you know, solved here by a weighted centroid with nothing sent; or *Look up with BeaconDB*.
+- **Acoustic Doppler (aircraft):** from flyovers in a recording, Workbench › Aircraft Doppler (see Aircraft Doppler above).
 - **Combined:** every fix weighted by its uncertainty, with the methods it used.
 
 **What BeaconDB gets.** [BeaconDB](https://beacondb.net) is an open location service. Only when you press
@@ -1123,6 +1165,7 @@ rustsdr record -d rtlsdr -f 433.92M -r 2.048M --seconds 10 --out keyfob.cu8
 rustsdr listen -d "keyfob.cu8?rate=2048000&freq=433920000" -m am
 rustsdr power -d rtlsdr -f 88M:108M -b 256 -t 1 --format csv -o fm.csv   # sweep a range (rtl_power-style CSV)
 rustsdr satfix pass.wav --tle weather.txt --norad 57166 --mode qpsk   # your position from a satellite pass
+rustsdr flyover spectrogram rec.wav rec.spec   # where a recording was made, from aircraft flyovers (see Aircraft Doppler)
 rustsdr power -d rtlsdr -f 430M:440M --crop 20 --continue --elapsed 1h --format matrix -o uhf   # uhf.bin + uhf.met
 rustsdr activity -d rtlsdr -f 430M:440M --threshold 10 --gap 3 --format csv -o uhf.csv   # one line per signal: start, MHz, width, peak, duration
 rustsdr activity -d rtlsdr -f 446.0M:446.2M --rollup 1m --format csv -o pmr.csv   # per minute: busy %, peak/mean dB, transmissions

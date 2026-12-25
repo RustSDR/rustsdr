@@ -8,6 +8,9 @@
 //! CSV the user imports or rows typed in. They and the cell calibrations are kept in
 //! `<config>/position/` (the browser's storage on the web).
 //!
+//! Workbench › Aircraft Doppler (`flyover.rs`, desktop) adds a fix from the Doppler curves of
+//! aircraft a recording caught.
+//!
 //! The estimated position is the user's own: it stays in this window and on the Map unless
 //! Settings › Network › "Share my estimated position" is on, which sends it to the MQTT broker and
 //! to connected assistants (MCP).
@@ -122,6 +125,8 @@ pub(crate) struct Position {
     /// Wi-Fi and Bluetooth (BeaconDB or the user's access point list).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nearby: super::position_wifi::Nearby,
+    /// The acoustic fix and how many flyovers it came from, fused with the others.
+    pub(crate) acoustic: Option<(sdr_position::Fix, usize)>,
 }
 
 /// A finished download as text: OpenCellID's comes gzipped.
@@ -148,6 +153,7 @@ fn colour(m: Option<Method>) -> Color32 {
         Some(Method::Timing) => Color32::from_rgb(150, 70, 200),
         Some(Method::Strength) => Color32::from_gray(110),
         Some(Method::Wifi) => Color32::from_rgb(20, 150, 120),
+        Some(Method::Acoustic) => Color32::from_rgb(20, 160, 120),
         None => Color32::from_rgb(220, 30, 30),
     }
 }
@@ -191,6 +197,8 @@ pub(crate) fn paint(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2
 impl App {
     /// A decoder event: the measurements the Position tab uses are kept (every tab, all the time).
     pub(crate) fn position_observe(&mut self, source: u32, kind: &str, p: &Value) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.workbench.flyover.hear(kind, p, unix_now());
         if matches!(kind, "vor" | "dab_tii" | "cell" | "gsm") {
             let dial = self.decoder_dial();
             self.position.dirty |= self.position.col.observe_from(source, kind, p, dial, unix_now());
@@ -302,6 +310,9 @@ impl App {
         if p.dirty && now - p.solved_at >= 1.0 {
             (p.dirty, p.solved_at) = (false, now);
             p.report = Some(sdr_position::solve(&p.col, &p.db, &p.cal, &Options::default(), self.prefs.location, now));
+            if let (Some(r), Some((f, n))) = (&mut p.report, p.acoustic.clone()) {
+                r.add(Method::Acoustic, f, n);
+            }
             #[cfg(not(target_arch = "wasm32"))]
             if let (Some(r), Some((f, n))) = (&mut p.report, p.nearby.fix.clone()) {
                 r.add(Method::Wifi, f, n);

@@ -88,6 +88,8 @@ pub mod pattern;
 pub mod position;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod position_wifi;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod flyover;
 pub mod sonde;
 pub mod tetra;
 pub mod tmc;

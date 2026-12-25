@@ -5453,6 +5453,7 @@ dependencies = [
  "sdr-dev-soapy",
  "sdr-diagnose",
  "sdr-dsp",
+ "sdr-flyover",
  "sdr-galileo",
  "sdr-licences",
  "sdr-mcp",
@@ -6261,6 +6262,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-flyover"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "rayon",
+ "reqwest",
+ "rustfft",
+ "sdr-dsp",
+ "serde",
+ "serde_json",
+ "tar",
+]
+
+[[package]]
 name = "sdr-galileo"
 version = "0.1.0"
 dependencies = [
@@ -6437,6 +6452,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hound",
  "image",
+ "lewton",
  "rcgen",
  "rustls",
  "rustls-native-certs",
@@ -6495,6 +6511,7 @@ dependencies = [
  "sdr-dev-soapy",
  "sdr-diagnose",
  "sdr-dsp",
+ "sdr-flyover",
  "sdr-licences",
  "sdr-mcp",
  "sdr-packet",

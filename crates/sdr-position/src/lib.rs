@@ -41,10 +41,12 @@ pub enum Method {
     Timing,
     Strength,
     Wifi,
+    /// From the Doppler curves of aircraft a recording caught (`sdr-flyover`, Workbench › Aircraft Doppler), added with [`Report::add`].
+    Acoustic,
 }
 
 impl Method {
-    pub const ALL: [Method; 5] = [Method::Bearings, Method::Tdoa, Method::Timing, Method::Strength, Method::Wifi];
+    pub const ALL: [Method; 6] = [Method::Bearings, Method::Tdoa, Method::Timing, Method::Strength, Method::Wifi, Method::Acoustic];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -53,6 +55,7 @@ impl Method {
             Method::Timing => "Calibrated timing (cells)",
             Method::Strength => "Signal strength (coarse)",
             Method::Wifi => "Wi-Fi and Bluetooth",
+            Method::Acoustic => "Acoustic Doppler (aircraft)",
         }
     }
 }

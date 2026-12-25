@@ -86,6 +86,8 @@ sdr-licences = { path = "../../adapters/licences" }
 sdr-beacondb = { path = "../../adapters/beacondb" }
 # Only the network scan: no libpcap in the command line.
 sdr-wifi = { path = "../../adapters/wifi", default-features = false }
+sdr-flyover = { path = "../sdr-flyover", features = ["parallel"] }
+lewton = "0.10"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 axum = { version = "0.8.9", features = ["ws"] }

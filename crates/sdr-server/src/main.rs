@@ -6,6 +6,7 @@ mod activity;
 mod analyse;
 mod bits;
 mod calibrate;
+mod flyover;
 mod licences;
 mod mcp;
 mod packet_bbs;
@@ -198,6 +199,11 @@ enum Cmd {
     ///
     /// Example: rustsdr analyse capture_868000000Hz_2048000sps.wav   or   rustsdr analyse band.cs8 --rate 4M --freq 868M --json
     Analyse(analyse::AnalyseArgs),
+    /// Where a recording was made, from the Doppler curves of propeller aircraft and helicopters it
+    /// caught, matched against aircraft tracks. Use on your own recordings.
+    ///
+    /// Example: rustsdr flyover spectrogram rec.wav rec.spec   then detect, fit, fetch, search and refine
+    Flyover(flyover::FlyoverArgs),
     /// Report on connected USB radios RustSDR cannot use yet, as Markdown to send to the developers
     /// (or to an AI assistant) so a driver can be written. Close other programs using the radio first.
     ///
@@ -249,6 +255,7 @@ async fn main() {
         Cmd::Bits(args) => tokio::task::spawn_blocking(move || bits::run(&args, &stop)).await.expect("bits task"),
         Cmd::Satfix(args) => tokio::task::spawn_blocking(move || satfix::run(&args, &stop)).await.expect("satfix task"),
         Cmd::Analyse(args) => tokio::task::spawn_blocking(move || analyse::run(&args, &stop)).await.expect("analyse task"),
+        Cmd::Flyover(args) => tokio::task::spawn_blocking(move || flyover::run(&args, &stop)).await.expect("flyover task"),
         Cmd::Diagnose { all, out } => {
             let report = tokio::task::spawn_blocking(move || sdr_diagnose::report(all)).await.expect("diagnose task");
             match out {
