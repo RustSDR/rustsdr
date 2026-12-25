@@ -746,6 +746,8 @@ pub mod synth {
     }
 }
 
+// The sample payloads in these tests come from the comments in rtl_433's device files
+// (GPL-2.0-or-later, © Benjamin Larsson and contributors).
 #[cfg(test)]
 mod tests {
     use super::synth::*;

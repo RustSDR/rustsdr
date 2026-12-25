@@ -85,6 +85,7 @@ impl Encoder {
 const MAX_GROUP: usize = 64 * 1024;
 
 /// Packet mode (EN 300 401 §5.3.2): the packets of one address joined into MSC data groups.
+/// Ported from SDRangel `modemdab/dabmsc` (GPL-3.0-or-later, © Jon Beniston, M7RCE).
 // shortcut: packet-mode FEC (FIG 0/14, RS over the packets) is not applied; a damaged packet
 // loses its data group until the carousel repeats it.
 #[derive(Default)]
