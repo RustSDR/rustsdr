@@ -93,7 +93,7 @@ impl std::str::FromStr for Harmonics {
         match s.split_once('-') {
             Some((a, b)) => {
                 let (a, b) = (num(a)?, num(b)?);
-                (b >= a).then_some(Harmonics { first: a, count: b - a + 1 }).ok_or_else(bad)
+                (b >= a).then(|| Harmonics { first: a, count: b - a + 1 }).ok_or_else(bad)
             }
             None => Ok(Harmonics::up_to(num(s)?)),
         }

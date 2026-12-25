@@ -175,7 +175,7 @@ fn circular(k: usize, filler: usize) -> Vec<Option<(usize, usize)>> {
     let r = d.div_ceil(32);
     let kp = 32 * r;
     let nd = kp - d;
-    let at = |s: usize, y: usize| (y >= nd && (s == 2 || y - nd >= filler)).then_some((s, y - nd));
+    let at = |s: usize, y: usize| (y >= nd && (s == 2 || y - nd >= filler)).then(|| (s, y - nd));
     let v = |s: usize, i: usize| {
         let y = P[i / r] + 32 * (i % r);
         at(s, if s == 2 { (y + 1) % kp } else { y })

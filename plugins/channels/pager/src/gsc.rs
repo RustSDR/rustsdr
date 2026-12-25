@@ -460,7 +460,7 @@ mod tests {
     fn run(bits: &[bool], inverted: bool) -> Vec<Page> {
         let mut g = Gsc::default();
         // Noise first, so the hunt starts mid-stream.
-        let noise = (0..300u32).map(|i| (i * 2_654_435_761) >> 13 & 1 == 1);
+        let noise = (0..300u32).map(|i| i.wrapping_mul(2_654_435_761) >> 13 & 1 == 1);
         noise.chain(bits.iter().copied()).chain(std::iter::repeat_n(false, 60)).flat_map(|b| g.push(b != inverted)).collect()
     }
 

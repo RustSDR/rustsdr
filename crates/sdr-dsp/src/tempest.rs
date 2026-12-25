@@ -526,7 +526,7 @@ mod tests {
 
     /// A key's burst: its own edge pattern, `per_bit` samples per bit, starting `at` samples in.
     fn key_burst(key: u32, per_bit: usize, at: usize, out: &mut [f32]) {
-        let mut x = key * 2_654_435_761 + 1;
+        let mut x = key.wrapping_mul(2_654_435_761).wrapping_add(1);
         for slot in 0..400 {
             x ^= x << 13;
             x ^= x >> 17;
