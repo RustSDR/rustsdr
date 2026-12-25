@@ -963,6 +963,35 @@ correcting its Doppler shift while it passes; for the weather satellites, tune t
 the Decode tab (*Weather satellite pictures*, 137.100/137.900 MHz) and turn on *Track Doppler* so
 the receiver follows the shift through the pass. Desktop only.
 
+### Satellite Doppler (your position from satellite passes)
+
+A low-orbit satellite's downlink slides down in frequency as it passes, and the shape of that
+slide depends on where you are. With the satellite's orbit known, a few minutes of its carrier
+give your own position, with one radio and no GPS: the method Transit and Argos used, run the
+other way round. The `satdoppler` channel measures the carrier once a second (to a fraction of a
+Hz) and `rustsdr satfix` turns the measurements into a position with an error ellipse. Command
+line only for now.
+
+- **Satellites:** Meteor-M N2-3 and N2-4 (137.1/137.9 MHz, LRPT, `--mode qpsk`), NOAA APT where
+  still on air (137.1/137.62/137.9125 MHz, `--mode fm --span 25k`), Orbcomm (137–138 MHz, `--mode
+  bpsk`), cubesat CW and FSK beacons (`--mode carrier`) and the ISS on 145.825 MHz (FM, coarse).
+- **Antenna:** whatever hears the pass well from horizon to horizon: a V-dipole or QFH for 137 MHz,
+  a 2 m vertical for the ISS. An LNA helps for the low ends of the pass.
+- **How many passes:** one pass fits equally well on either side of the satellite's ground track,
+  so it gives two places; a pass of a second satellite (or a second pass on another track) picks
+  the right one. Two clean passes from 5° up land within 500 m in the tests (1 Hz of noise);
+  real passes add the orbit's own errors. A short or low pass gives a large ellipse or several
+  far-apart places, not one confident wrong one.
+- **What you need:** the orbits (`--tle`, downloaded from CelesTrak when you ask; nothing is
+  bundled), the computer's clock right to a tenth of a second (NTP), and the start time and
+  centre frequency of a recording (in its `rustsdr_<unix>_<Hz>Hz_…` name, or `--start` and
+  `--freq`). The radio's frequency error does not matter: each satellite gets its own offset.
+
+```sh
+rustsdr satfix pass.wav --tle weather.txt --norad 57166 --downlink 137.9M --mode qpsk --track m3.jsonl
+rustsdr satfix both.jsonl --tle weather.txt --json     # sat_doppler lines of two passes joined
+```
+
 ## Identifying signals
 
 ### Identify: what is this signal?
@@ -1019,6 +1048,7 @@ rustsdr listen -d rtlsdr -f 446M -m nfm --squelch -60 --scan 446.00625M,446.0187
 rustsdr record -d rtlsdr -f 433.92M -r 2.048M --seconds 10 --out keyfob.cu8
 rustsdr listen -d "keyfob.cu8?rate=2048000&freq=433920000" -m am
 rustsdr power -d rtlsdr -f 88M:108M -b 256 -t 1 --format csv -o fm.csv   # sweep a range (rtl_power-style CSV)
+rustsdr satfix pass.wav --tle weather.txt --norad 57166 --mode qpsk   # your position from a satellite pass
 rustsdr power -d rtlsdr -f 430M:440M --crop 20 --continue --elapsed 1h --format matrix -o uhf   # uhf.bin + uhf.met
 rustsdr activity -d rtlsdr -f 430M:440M --threshold 10 --gap 3 --format csv -o uhf.csv   # one line per signal: start, MHz, width, peak, duration
 rustsdr activity -d rtlsdr -f 446.0M:446.2M --rollup 1m --format csv -o pmr.csv   # per minute: busy %, peak/mean dB, transmissions

@@ -5885,6 +5885,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-ch-satdoppler"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "sdr-core",
+ "sdr-dsp",
+ "sdr-plugin-api",
+ "sdr-sat",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sdr-ch-sonde"
 version = "0.1.0"
 dependencies = [
@@ -6435,6 +6448,7 @@ dependencies = [
  "sdr-ch-psk",
  "sdr-ch-radio",
  "sdr-ch-sarsat",
+ "sdr-ch-satdoppler",
  "sdr-ch-sonde",
  "sdr-ch-sstv",
  "sdr-ch-stdc",
@@ -6469,6 +6483,7 @@ dependencies = [
  "sdr-remoteid",
  "sdr-rig",
  "sdr-rigctl",
+ "sdr-sat",
  "sdr-session",
  "sdr-sigid",
  "sdr-txmodes",

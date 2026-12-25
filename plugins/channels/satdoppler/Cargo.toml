@@ -1,0 +1,17 @@
+[package]
+name = "sdr-ch-satdoppler"
+description = "Satellite Doppler channel: the received frequency of a satellite's carrier once a second, for finding the receiver's position."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+sdr-sat = { path = "../../../crates/sdr-sat" }
+num-complex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

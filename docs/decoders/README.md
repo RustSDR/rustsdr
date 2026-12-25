@@ -68,6 +68,7 @@ The APRS, ISM, pager, RTTY, AIS and weather-satellite cards have 🔀 Open as fl
 - [Radiosondes](sonde.md): weather balloons' position, height and readings.
 - [Satellite navigation](gnss.md): GPS, Galileo and GLONASS satellites in view and a position fix.
 - [Iridium satellites (ring alerts)](iridium.md): which Iridium satellite and spot beam is overhead, with the satellite's position and the beam's centre on the map, on 1626.27 MHz.
+- [Satellite Doppler](../guide.md#satellite-doppler-your-position-from-satellite-passes): your own position from the Doppler slide of a few satellite passes, with one radio.
 
 ## Pagers and tones
 

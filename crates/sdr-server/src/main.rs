@@ -11,6 +11,7 @@ mod packet_bbs;
 mod radioid;
 mod remote;
 mod rtltcp;
+mod satfix;
 mod sigid;
 mod source;
 mod survey;
@@ -177,6 +178,11 @@ enum Cmd {
     ///
     /// Example: rustsdr bits capture.cu8 --rate 1M --chain man1   or   rustsdr bits remote.sub --coding pwm
     Bits(bits::BitsArgs),
+    /// Find the receiver's position from the Doppler curves of low-orbit satellites (NOAA, Meteor,
+    /// Orbcomm, cubesats), from `sat_doppler` events or an IQ recording of a pass, with element sets.
+    ///
+    /// Example: rustsdr satfix track.jsonl --tle weather.txt   or   rustsdr satfix pass.wav --tle weather.txt --norad 57166 --mode qpsk
+    Satfix(satfix::SatfixArgs),
     /// Report on connected USB radios RustSDR cannot use yet, as Markdown to send to the developers
     /// (or to an AI assistant) so a driver can be written. Close other programs using the radio first.
     ///
@@ -225,6 +231,7 @@ async fn main() {
         Cmd::Radioid(args) => tokio::task::spawn_blocking(move || radioid::run(&args)).await.expect("radioid task"),
         Cmd::Sigid(args) => tokio::task::spawn_blocking(move || sigid::run(&args, &stop)).await.expect("sigid task"),
         Cmd::Bits(args) => tokio::task::spawn_blocking(move || bits::run(&args, &stop)).await.expect("bits task"),
+        Cmd::Satfix(args) => tokio::task::spawn_blocking(move || satfix::run(&args, &stop)).await.expect("satfix task"),
         Cmd::Diagnose { all, out } => {
             let report = tokio::task::spawn_blocking(move || sdr_diagnose::report(all)).await.expect("diagnose task");
             match out {

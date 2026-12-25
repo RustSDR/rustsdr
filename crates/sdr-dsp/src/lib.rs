@@ -3,6 +3,7 @@
 pub mod acf;
 pub mod audio;
 pub mod baud;
+pub mod carrier;
 pub mod constellation;
 pub mod crc;
 pub mod cyclo;

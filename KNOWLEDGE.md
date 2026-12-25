@@ -174,6 +174,22 @@ Every rtl-sdr.com tutorial the user listed was read. Status: ✅ built (Round 10
 - **RTL-SDR bias tee on close:** GPIO 0 keeps its level while the stick has power, and the reference
   close sequence (spec §11.3) does not touch it, so the bias tee stays on after the program exits.
   RustSDR switches it off at start (after a crash or another app) and on close.
+- **Satellite Doppler positioning** (`sdr_sat::doppler_fix`, `sdr_dsp::carrier`, `rustsdr satfix`):
+  textbook Transit/Argos Doppler positioning, receiver side. Model f₀(1 − ṙ/c) + b per satellite,
+  ṙ from SGP4 in Earth-fixed coordinates (Earth rotation in the velocity), the satellite taken a
+  light-time earlier. The receiver's clock error and the transmitter's own offset are one constant
+  per satellite and cannot be separated from Doppler alone, so b holds both and no ppm is reported.
+  The offsets are linear, so they are solved inside the cost (mean misfit per satellite) and the
+  search is over latitude and longitude only: a 50 km grid over the first satellite's footprint,
+  then Levenberg-Marquardt per basin. On a full Meteor pass with 1 Hz noise the mirror solution
+  misfits by about 11 Hz against 1 Hz (Earth rotation); at 1.6 GHz about 60 Hz against 5 Hz. An
+  element set's km-level errors make Doppler errors of that order, so a mirror is kept while it
+  fits within 3× the best plus 100 ppb of the frequency. A short, low pass (first 40 % of a 5°
+  pass) gives equally good fits 5000 km apart, each with a km-sized ellipse: the covariance is
+  local, so several far-apart answers are the warning. The tracker mixes each block down by the
+  predicted frequency and drift before the FFT: a 30 Hz/s sweep then measures to a few mHz at
+  10 dB over the noise in 20 kHz. FM signals (APT) use the mean discriminator, since their carrier
+  line fades with the modulation.
 
 ## Design decisions and history
 From the plan the project started with. Open items from it are in

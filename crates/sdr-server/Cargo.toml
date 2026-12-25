@@ -49,6 +49,8 @@ sdr-ch-dvbt = { path = "../../plugins/channels/dvbt" }
 sdr-ch-sonde = { path = "../../plugins/channels/sonde" }
 sdr-ch-sarsat = { path = "../../plugins/channels/sarsat" }
 sdr-ch-iridium = { path = "../../plugins/channels/iridium" }
+sdr-ch-satdoppler = { path = "../../plugins/channels/satdoppler" }
+sdr-sat = { path = "../sdr-sat" }
 sdr-ch-vor = { path = "../../plugins/channels/vor" }
 sdr-ch-gsm = { path = "../../plugins/channels/gsm" }
 sdr-ch-drm = { path = "../../plugins/channels/drm" }
