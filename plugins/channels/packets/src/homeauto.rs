@@ -897,6 +897,13 @@ pub mod synth {
             .collect()
     }
 
+    /// Instantaneous frequency (Hz) at `rate` of a MAX! frame, or with `bidcos` a Homematic one,
+    /// from its length byte (scrambled and whitened here).
+    pub fn cc_freq(d: &[u8], bidcos: bool, rate: f64) -> Vec<f32> {
+        let (sync, body) = if bidcos { (BIDCOS_SYNC, cc(&scramble(d))) } else { (MAX_SYNC, cc(d)) };
+        crate::phy::synth::fsk(&syms(8, sync, 32, &body), CC_BAUD, rate, CC_DEV, None)
+    }
+
     /// tado° frame after the sync: length byte, `d`, CRC-16 (0x8005, init FFFF, MSB first).
     pub fn tado(d: &[u8]) -> Vec<u8> {
         let mut b = vec![d.len() as u8];

@@ -10,6 +10,8 @@ An ORION Endpoint sits on a water meter and sends the reading so the utility can
 
 ORION Endpoints are used in North America, in the 902–928 MHz band. A meter hops over **50 channels 400 kHz apart, from 904.56 to 924.56 MHz**, and moves to a new one every 150 seconds. The card offers the lowest, middle and highest channel. One channel hears a given meter only now and then, so leave it running.
 
+The demo radio has a meter that stays on 904.56 MHz and reports every 6 seconds.
+
 ## What you need
 
 - **A radio at 1.6 MS/s or more** that reaches 915 MHz. Any RTL-SDR or a HackRF works.

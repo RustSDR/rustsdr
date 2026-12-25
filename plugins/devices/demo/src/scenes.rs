@@ -7,7 +7,7 @@ use sdr_ch_ism::decoders::synth as ism;
 use sdr_ch_lora::meshtastic::synth as mesh;
 use sdr_ch_lora::phy::synth::Tx;
 use sdr_ch_packets::phy::synth as phy;
-use sdr_ch_packets::{wisun, wmbus, zwave};
+use sdr_ch_packets::{homeauto, orion, wisun, wmbus, zwave};
 use sdr_core::Complex32;
 use std::f64::consts::{PI, TAU};
 
@@ -1547,8 +1547,9 @@ fn ism_devices(v: &mut Vec<Emitter>) {
 /// A Z-Wave network on 868.40 MHz (a switch and its energy meter reporting at 40 kbit/s, a sensor's
 /// temperature, and its battery report at 9.6 kbit/s on 868.42 MHz, an S0-secured lock command), a newer node at 100 kbit/s on 869.85 MHz, and two meters on
 /// 868.95 MHz (a water meter in T1, an encrypted heat meter in C1), every 10 / 12 s; a gas meter
-/// in wM-Bus mode N on 169.40625 MHz and a Wi-SUN meter on 866.3 MHz.
-fn smart_home() -> [Emitter; 5] {
+/// in wM-Bus mode N on 169.40625 MHz, a Wi-SUN meter on 866.3 MHz, a MAX! radiator thermostat and
+/// a Homematic weather sensor on 868.3 MHz, and a Badger ORION Endpoint water meter on 904.56 MHz.
+fn smart_home() -> [Emitter; 7] {
     let rate = 400e3;
     [
         emitter(868.4e6, 60e3, 0.1, move || {
@@ -1608,6 +1609,21 @@ fn smart_home() -> [Emitter; 5] {
             let data = wisun::synth::wisun(4, 0x5A17, meter, Some(parent), true, &[0xC3; 40]);
             let track = |m: &[u8]| Track::fm(rate, phy::fsk(&wisun::synth::ppdu(m, false, false, true), 100e3, rate, 25e3, Some(1.0)));
             (12.0, vec![(2.0, track(&pa)), (7.0, track(&data))])
+        }),
+        emitter(868.3e6, 40e3, 0.1, move || {
+            // A radiator thermostat (auto, valve 30 %, set 21.0 °C, measured 20.5 °C) and a weather
+            // sensor (21.0 °C, 48 %), both to everyone; clear of the blind motor's bursts at 5 s.
+            let max = [16, 0x17, 0x04, 0x60, 0x1D, 0x4F, 0x22, 0, 0, 0, 0, 0x00, 30, 42, 0, 205, 0];
+            let weather = [12, 0x9A, 0x86, 0x70, 0x2B, 0x5C, 0x71, 0, 0, 0, 0x00, 0xD2, 48];
+            let track = |d: &[u8], bidcos| Track::fm(rate, homeauto::synth::cc_freq(d, bidcos, rate));
+            (15.0, vec![(1.0, track(&max, false)), (9.0, track(&weather, true))])
+        }),
+        emitter(904.56e6, 200e3, 0.1, || {
+            // The meter hops over 50 channels; this one stays on the lowest. 123 460 gal, 123 200
+            // at the day's start, no leak.
+            let rate = 2e6;
+            let f = orion::synth::frame(41_234_567, [0x0B, 0x41, 0x03], 12_346, 12_320);
+            (6.0, vec![(1.0, Track::fm(rate, orion::synth::freq(&f, rate)))])
         }),
     ]
 }

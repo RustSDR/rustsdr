@@ -20,6 +20,8 @@ One decoder listens for five systems at once:
 
 Thermostats report every few minutes and when someone turns the knob. Window contacts send when the window opens or closes. PCA 301 plugs send when their base station asks for a reading.
 
+The demo radio has a MAX! radiator thermostat and a Homematic weather sensor on 868.30 MHz.
+
 ## What you need
 
 - **Any RTL-SDR or HackRF.** No special sample rate.

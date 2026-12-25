@@ -4047,14 +4047,9 @@ mod tests {
             ("dab", "10N · 210.096 MHz"),
             ("dab", "11N · 217.088 MHz"),
             ("dab", "12N · 224.096 MHz"),
-            // The demo radio has no ORION Endpoint meter.
-            ("badger_orion", "904.56 MHz · lowest channel"),
+            // The demo's ORION Endpoint meter stays on the lowest channel, 904.56 MHz.
             ("badger_orion", "914.56 MHz · middle channel"),
             ("badger_orion", "924.56 MHz · highest channel"),
-            // The demo radio has no 868 MHz home-automation devices.
-            ("homeauto", "868.30 MHz · MAX!, Homematic, KNX-RF"),
-            ("homeauto", "868.95 MHz · ELV PCA 301"),
-            ("homeauto", "868.32 MHz · tado° V3+"),
             // The demo's end-of-train device is on 457.9375 MHz.
             ("tones", "End-of-train (New Zealand) · 450.2625 MHz"),
         ];

@@ -107,10 +107,42 @@ pub fn decode(frame: &[u8]) -> Value {
     p
 }
 
+pub mod synth {
+    use super::*;
+    use crate::phy::bits_of;
+
+    /// The 23 whitened bytes after the sync: `serial`, `flags` (bit 5 of the middle byte = leak),
+    /// the reading and the day's starting reading in units of 10 gallons.
+    pub fn frame(serial: u32, flags: [u8; 3], reading: u32, day_start: u32) -> Vec<u8> {
+        let mut b = vec![0x14, 0, 0, 0, 0];
+        b.extend(serial.to_le_bytes());
+        b.extend(flags);
+        b.extend(reading.to_le_bytes());
+        b.extend(day_start.to_le_bytes());
+        b.push(0x10);
+        b.extend(crc16(&b, 0x8005, 0xFFFF).to_be_bytes());
+        b.iter().zip(pn9(LEN)).map(|(x, k)| x ^ k).collect()
+    }
+
+    /// Symbols on air: preamble, sync, `frame` and a trailing byte.
+    pub fn syms(frame: &[u8]) -> Vec<bool> {
+        bits_of(0xAAAA_AAAA, 32)
+            .chain(bits_of(SYNC, 32))
+            .chain(frame.iter().flat_map(|&x| bits_of(x as u64, 8)))
+            .chain(bits_of(0, 8))
+            .collect()
+    }
+
+    /// Instantaneous frequency (Hz) of `frame` sent at `rate`.
+    pub fn freq(frame: &[u8], rate: f64) -> Vec<f32> {
+        crate::phy::synth::fsk(&syms(frame), BIT_RATE, rate, DEV, None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::phy::{bits_of, synth};
+    use crate::phy::synth;
 
     /// A frame heard from an ORION Endpoint (the same layout at half the rate), after the sync.
     const FRAME: [u8; 23] = [
@@ -120,12 +152,7 @@ mod tests {
 
     fn events(frame: &[u8], invert: bool) -> Vec<Value> {
         let rate = MIN_RATE;
-        let syms: Vec<bool> = bits_of(0xAAAA_AAAA, 32)
-            .chain(bits_of(SYNC, 32))
-            .chain(frame.iter().flat_map(|&x| bits_of(x as u64, 8)))
-            .chain(bits_of(0, 8))
-            .map(|s| s ^ invert)
-            .collect();
+        let syms: Vec<bool> = super::synth::syms(frame).into_iter().map(|s| s ^ invert).collect();
         let iq = synth::noisy(
             &synth::iq(&synth::fsk(&syms, BIT_RATE, rate, DEV, None), rate, 30e3),
             4000,
@@ -137,6 +164,13 @@ mod tests {
         rx.process(&iq, &mut out);
         assert!(out.events.iter().all(|e| e.kind == "badger_orion"));
         out.events.into_iter().map(|e| e.payload).collect()
+    }
+
+    #[test]
+    fn synth_builds_the_heard_frame() {
+        assert_eq!(super::synth::frame(40_466_920, [0x0B, 0x41, 0x03], 46_088, 46_074), FRAME);
+        let leak = decode(&super::synth::frame(1, [0, 0x20, 0], 5, 0));
+        assert_eq!((leak["leak"].as_bool(), leak["volume_gal"].as_u64(), leak.get("day_start_gal")), (Some(true), Some(50), None));
     }
 
     #[test]

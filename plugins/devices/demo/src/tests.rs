@@ -786,6 +786,28 @@ fn wisun_meter() {
     assert!(w.iter().any(|p| p["summary"] == "data › device #2 · encrypted" && p["rate"] == "100 kbit/s"), "{ev:?}");
 }
 
+/// The MAX! thermostat and the Homematic weather sensor on 868.3 MHz, addresses as device numbers.
+#[test]
+fn home_automation_868() {
+    let rate = 409.6e3;
+    let ev = decode(sdr_ch_packets::register, "homeauto", Value::Null, rate, &tuned(868.3e6, rate, 0.0, 10.0));
+    let h = of_kind(&ev, "homeauto");
+    assert!(
+        h.iter().any(|p| p["protocol"] == "MAX!" && p["temperature_c"] == 20.5 && p["valve_pct"] == 30 && p["id"].as_str().is_some_and(|i| i.starts_with("device #"))),
+        "{ev:?}"
+    );
+    assert!(h.iter().any(|p| p["protocol"] == "Homematic" && p["temperature_c"] == 21.0 && p["humidity_pct"] == 48), "{ev:?}");
+}
+
+/// The Badger ORION Endpoint water meter on 904.56 MHz.
+#[test]
+fn orion_water_meter() {
+    let rate = 1.6e6;
+    let ev = decode(sdr_ch_packets::register, "badger_orion", Value::Null, rate, &tuned(904.56e6, rate, 0.0, 2.5));
+    let m = of_kind(&ev, "badger_orion");
+    assert!(m.iter().any(|p| p["model"] == "ME or SE" && p["volume_gal"] == 123_460 && p["day_start_gal"] == 123_200 && p["leak"] == false), "{ev:?}");
+}
+
 /// The presence counter sees the five 433.92 MHz devices once each: two sensors, three remotes.
 #[test]
 fn presence_counts_ism_devices() {
