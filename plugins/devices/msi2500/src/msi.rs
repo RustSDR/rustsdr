@@ -207,7 +207,8 @@ impl<U: Control> Msi<U> {
         let mut m = Msi { usb, rate: 0.0, freq: 0.0, format: Format::S14, gain: 43, bias_tee: false, am: false };
         let _ = m.usb.control_out(STOP, 0, 0, &[]).await;
         let _ = m.wreg(0x0100_0003).await;
-        m.set_sample_rate(2_048_000.0).await?;
+        // 2 MS/s, not 2.048: a whole multiple of 48 MHz, so no fractional-synthesiser spurs.
+        m.set_sample_rate(2_000_000.0).await?;
         m.set_frequency(100e6).await?;
         Ok(m)
     }
@@ -272,6 +273,22 @@ impl<U: Control> Msi<U> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every offered rate's sample clock is a whole or half multiple of the 48 MHz reference: no
+    /// finer fraction, which leaves spurs (recorded: none at 2, 3, 4, 6 and 8 MS/s, a pair at 2.048).
+    #[test]
+    fn offered_rates_have_no_fine_fraction() {
+        // The 21-bit fraction: bits 19:0 in reg4 8:27, bit 20 in reg3 bit 15.
+        let frac = |r: f64| {
+            let (reg4, reg3, _) = rate_regs(r, Format::for_rate(r));
+            (reg3 >> 15 & 1) << 20 | reg4 >> 8
+        };
+        for r in crate::SAMPLE_RATES {
+            assert_eq!(frac(r) % (1 << 20), 0, "{r}: fractional clock");
+            assert_eq!(rate_regs(r, Format::for_rate(r)).2, r);
+        }
+        assert_ne!(frac(2.048e6) % (1 << 20), 0, "2.048 MS/s is fractional");
+    }
 
     #[test]
     fn rates_match_tv2() {

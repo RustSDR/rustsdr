@@ -11,8 +11,10 @@ use serde_json::Value;
 /// §1.1 ids that share the protocol (RSP1A/RSP2 excluded).
 pub const IDS: &[(u16, u16)] = &[(0x1df7, 0x2500), (0x2040, 0xd300), (0x07ca, 0x8591), (0x04bb, 0x0537), (0x0511, 0x0037)];
 
-/// Bulk mode is only known to be gap-free up to ~10 MS/s (spec open question 3).
-pub const SAMPLE_RATES: [f64; 8] = [1.536e6, 2e6, 2.048e6, 3e6, 4e6, 5e6, 6e6, 8e6];
+/// Bulk mode is only known to be gap-free up to ~10 MS/s (spec open question 3). Only rates whose
+/// sample clock is a whole or half multiple of the 48 MHz reference: at 1.536 and 2.048 MS/s the
+/// fractional synthesiser puts a spur pair in the spectrum (±576 kHz at 2.048 MS/s, on every frequency).
+pub const SAMPLE_RATES: [f64; 6] = [2e6, 3e6, 4e6, 5e6, 6e6, 8e6];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
