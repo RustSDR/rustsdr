@@ -4,6 +4,10 @@
 //! the cyclostationary spectrum's cycle frequency and a local modulation guess ("QPSK at 2400 Bd").
 //! The numbers are what an AI provider sees; no audio or raw IQ ever leaves the app.
 
+pub mod detect;
+pub mod group;
+pub mod report;
+
 use num_complex::Complex32;
 use rustfft::FftPlanner;
 use sdr_core::{PluginEvent, Result};

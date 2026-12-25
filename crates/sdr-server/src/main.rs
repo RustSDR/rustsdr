@@ -3,6 +3,7 @@
 mod power;
 mod radar;
 mod activity;
+mod analyse;
 mod bits;
 mod calibrate;
 mod licences;
@@ -190,6 +191,11 @@ enum Cmd {
     ///
     /// Example: rustsdr satfix track.jsonl --tle weather.txt   or   rustsdr satfix pass.wav --tle weather.txt --norad 57166 --mode qpsk
     Satfix(satfix::SatfixArgs),
+    /// Find every emission in a recording, name its modulation (with the evidence, symbol rate,
+    /// shift, bits) and group emissions that look like one sender. Receive only.
+    ///
+    /// Example: rustsdr analyse capture_868000000Hz_2048000sps.wav   or   rustsdr analyse band.cs8 --rate 4M --freq 868M --json
+    Analyse(analyse::AnalyseArgs),
     /// Report on connected USB radios RustSDR cannot use yet, as Markdown to send to the developers
     /// (or to an AI assistant) so a driver can be written. Close other programs using the radio first.
     ///
@@ -240,6 +246,7 @@ async fn main() {
         Cmd::Sigid(args) => tokio::task::spawn_blocking(move || sigid::run(&args, &stop)).await.expect("sigid task"),
         Cmd::Bits(args) => tokio::task::spawn_blocking(move || bits::run(&args, &stop)).await.expect("bits task"),
         Cmd::Satfix(args) => tokio::task::spawn_blocking(move || satfix::run(&args, &stop)).await.expect("satfix task"),
+        Cmd::Analyse(args) => tokio::task::spawn_blocking(move || analyse::run(&args, &stop)).await.expect("analyse task"),
         Cmd::Diagnose { all, out } => {
             let report = tokio::task::spawn_blocking(move || sdr_diagnose::report(all)).await.expect("diagnose task");
             match out {

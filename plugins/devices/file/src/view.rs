@@ -21,10 +21,16 @@ const TAPS: usize = 63;
 /// `cols` columns of `fft` bins each (dB, negative frequencies first, full-scale tone 0 dB), one
 /// column per `step` samples from sample `start`. Only the samples the FFTs need are read.
 pub fn spectrogram(rec: &mut Recording, start: u64, step: u64, cols: usize, fft: usize) -> Result<Vec<Vec<f32>>> {
+    spectrogram_max(rec, start, step, cols, fft, PER_COLUMN)
+}
+
+/// [`spectrogram`] with the strongest of up to `per_column` FFTs a column: as many as a column
+/// holds makes every sample count (nothing between the FFTs is missed).
+pub fn spectrogram_max(rec: &mut Recording, start: u64, step: u64, cols: usize, fft: usize, per_column: u64) -> Result<Vec<Vec<f32>>> {
     let mut spec = Spectrum::new(fft, fft);
     spec.alpha = 1.0;
     let mut buf = vec![Complex32::default(); fft];
-    let k = (step / fft as u64).clamp(1, PER_COLUMN);
+    let k = (step / fft as u64).clamp(1, per_column.max(1));
     let mut out = Vec::with_capacity(cols);
     for c in 0..cols as u64 {
         let mut col = vec![EMPTY_DB; fft];

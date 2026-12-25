@@ -88,5 +88,6 @@ The APRS, ISM, pager, RTTY, AIS and weather-satellite cards have 🔀 Open as fl
 ## Tools
 
 - [What is this signal?](analysis.md): measuring an unknown signal, with an optional AI explanation.
+- [Signal analyser](analyser.md): every transmission in a recording found, its modulation named with the evidence, its bits read, and transmissions from one sender grouped.
 - [Monitor](activity.md): logging when and where signals appear in a range, or nearby Bluetooth and Wi-Fi devices.
 - [Passive radar](radar.md): aircraft and cars seen by the echoes of broadcast transmitters.

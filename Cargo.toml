@@ -35,6 +35,10 @@ opt-level = 3
 [profile.dev.package.sdr-ch-psk]
 opt-level = 3
 
+# The analyser's tests classify synthetic signals of every kind.
+[profile.dev.package.sdr-ch-analyser]
+opt-level = 3
+
 [profile.dev.package.sdr-ch-cubesat]
 opt-level = 3
 

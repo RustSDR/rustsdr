@@ -1102,6 +1102,7 @@ rustsdr rtl-tcp -d rtlsdr --listen 0.0.0.0:1234   # share the radio with SDR++, 
 rustsdr calibrate -d rtlsdr --band EGSM --gsmtap [::1]:4729   # clock error from GSM masts; GSMTAP to an IPv4 or IPv6 address
 rustsdr position -d rtlsdr -f 114.5M --decode vor --seconds 30 --db navaids.csv   # your position from VORs, DAB TII and cells (see Your own position)
 rustsdr bits keyfob.cu8 --rate 2.048M --chain man1   # each burst's messages as bits and hex (also .sub and URH files)
+rustsdr analyse band.cs8 --rate 4M --freq 868M   # every emission: modulation with evidence, symbol rate, shift, bits; then senders grouped (--json for everything)
 rustsdr transmit --rig 127.0.0.1:4532 --mode js8 --dial 7.078M --message "HB" --call OZ1ABC --licence amateur --dry-run   # writes transmit.wav
 rustsdr transmit-sdr --device hackrf --freq 433.92M --rate 2M --mode srd --signal carrier --seconds 1 --dry-run --out carrier.cs8   # HackRF test signal through the transmit gate; prints its verdict; --dry-run writes the exact cs8 IQ
 rustsdr packet-bbs --bbs 127.0.0.1:2323 --call OZ1ABC-1 --licence amateur --dial 144.6625M --rig rigctld://127.0.0.1:4532 --input soundcard --arm   # radio BBS gateway (--dry-run writes packet-bbs.wav; --input sdr -d rtlsdr receives with an SDR; --baud 9600, --mod128, --digipeat and --beacon 30 add the rest)
@@ -1156,6 +1157,12 @@ file or a URH bit export) and prints every message as bits and hex. The settings
 burst; `--coding nrz|pwm|ppm`, `--symbol-us`, `--split-us` and `--pause-us` set them, and
 `--chain` applies decoding steps (`man1`, `man2`, `nrzi`, `diffman`, `invert`, `lsb`, `repeat:3`,
 `before:0x2DD4`, `after:<bits>`, `sub:1000=0/1110=1`, `pn9:0xD391`, `lfsr:<len>:<taps>:<seed>`).
+
+`rustsdr analyse` finds every emission in a recording, names its modulation (OOK, 2/4-FSK, GFSK,
+MSK, BPSK/QPSK/8PSK, 16QAM, OFDM, chirp, AM, FM, SSB, carrier) with the evidence and a confidence,
+lists the symbol rate by every method, the FSK shift and index, the bits with preamble, sync word
+and line coding, and groups the emissions that look like one sender, with their repeat interval
+(docs/decoders/analyser.md).
 
 ## Listening from anywhere (`rustsdr serve`)
 

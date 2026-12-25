@@ -104,9 +104,28 @@ impl BaudEstimator {
         }
         match self.method {
             BaudMethod::Fac => fac(&self.avg, self.rate),
-            BaudMethod::Nonlinear => line(&self.avg[..self.size / 2], self.rate, self.size),
+            BaudMethod::Nonlinear => line(&self.avg[..self.size / 2], self.rate, self.size, 30.0),
         }
     }
+}
+
+/// The symbol-rate line of any feature sequence `g` at `rate`, over all of it at once: the squared
+/// change of the instantaneous frequency (FSK) or of the envelope (OOK) peaks at each symbol change
+/// as `|x[n] − x[n−1]|²` does in the nonlinear estimator, so its spectrum has the same line.
+pub fn feature_line(g: &[f32], rate: f64) -> Option<f64> {
+    if g.len() < 64 {
+        return None;
+    }
+    let size = g.len().next_power_of_two();
+    let mean = g.iter().sum::<f32>() / g.len() as f32;
+    let w = crate::hann(g.len());
+    let mut v: Vec<Complex32> = g.iter().zip(&w).map(|(x, w)| Complex32::new((x - mean) * w, 0.0)).collect();
+    v.resize(size, Complex32::default());
+    FftPlanner::new().plan_fft_forward(size).process(&mut v);
+    let p: Vec<Complex32> = v[..size / 2].iter().map(|z| Complex32::new(z.norm_sqr(), 0.0)).collect();
+    // One window, not an average: noise bins scatter (exponentially) about their mean, so a line
+    // needs less than the averaged estimator's margin; 15 times the mean is a one-in-a-million bin.
+    line(&p, rate, size, 15.0)
 }
 
 /// The first zero of the autocorrelation `r` (lag 0 first), with the offset's turn removed.
@@ -120,14 +139,15 @@ fn fac(r: &[Complex32], rate: f64) -> Option<f64> {
 }
 
 /// The lowest strong line of a power spectrum (bins 0 to size/2), interpolated between bins, as a
-/// frequency. Square pulses give lines at every multiple of the rate, about equally strong.
-fn line(p: &[Complex32], rate: f64, size: usize) -> Option<f64> {
+/// frequency, `strength` times the mean bin at least. Square pulses give lines at every multiple of
+/// the rate, about equally strong.
+fn line(p: &[Complex32], rate: f64, size: usize, strength: f32) -> Option<f64> {
     let p: Vec<f32> = p.iter().map(|z| z.re).collect();
     // Skip what the window leaves around 0 Hz.
     let mut k = (4..p.len() - 1).max_by(|&a, &b| p[a].total_cmp(&p[b]))?;
     let mean = p[4..].iter().sum::<f32>() / (p.len() - 4) as f32;
     // A line is far above the floor and at least 1 % of the mean in amplitude.
-    let strong = |v: f32| v > 30.0 * mean && v > 1e-4 * p[0];
+    let strong = |v: f32| v > strength * mean && v > 1e-4 * p[0];
     if !strong(p[k]) {
         return None;
     }
@@ -178,6 +198,19 @@ mod tests {
             let b = estimate(m, &x, 16_384, 48_000.0).unwrap();
             assert!((b / 4800.0 - 1.0).abs() < 0.01, "{m:?}: {b:.1} Bd");
         }
+    }
+
+    /// Frequency steps at 1200 Bd: the line of the squared frequency change.
+    #[test]
+    fn feature_line_finds_the_rate() {
+        let mut r = crate::sync::tests::rng(5);
+        let f: Vec<f32> = (0..2_000).flat_map(|_| std::iter::repeat_n(if r() & 1 == 0 { 1.0 } else { -1.0 }, 40)).collect();
+        // Band-limited as a receiver's discriminator gives it: steps over a few samples.
+        let f: Vec<f32> = f.windows(8).map(|w| w.iter().sum::<f32>() / 8.0).collect();
+        let g: Vec<f32> = f.windows(2).map(|w| (w[1] - w[0]).powi(2)).collect();
+        let b = feature_line(&g, 48_000.0).unwrap();
+        assert!((b / 1200.0 - 1.0).abs() < 0.01, "{b}");
+        assert_eq!(feature_line(&vec![1.0; 4096], 48_000.0), None);
     }
 
     /// A plain carrier has no symbol rate.
