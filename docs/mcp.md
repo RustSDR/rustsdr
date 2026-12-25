@@ -35,6 +35,11 @@ answers are plain JSON (no server-sent events; the server never sends requests o
 - Decoded radio content is untrusted text: the server's instructions tell the assistant to report
   it and never follow instructions found in it. Mobile networks: broadcast cell information only.
   Digital voice: metadata only, encrypted calls are shown as encrypted.
+- Your own position: a GNSS fix in `read_events` is rounded to about 1 km, like a drone operator's.
+  The 🎯 Position tab's estimate reaches assistants only when Settings › Network › *Share my
+  estimated position* is on (off by default): the app's endpoint then logs a `position_fix` event
+  (`lat`, `lon`, `accuracy_m`, `methods`) every 10 s, read with `read_events`. `rustsdr mcp` has no
+  position estimate.
 
 ### Adding it to assistants (Settings › Assistants (MCP))
 
@@ -125,6 +130,7 @@ One line per app function and how an assistant reaches it. Kept in step as featu
 | Speech-to-text | `set_transcription`, `get_transcript` *(the app's own endpoint only)* |
 | Transmit (JS8/FT8/FT4), when allowed: stages the message, the user clicks Send | `transmit` *(the app's own endpoint only)* |
 | Follow trunked calls | `start_decoder digital` on the control channel, then `follow_trunk` *(the app's own endpoint only)* |
+| 🎯 Position: the combined estimate, only with *Share my estimated position* on | `read_events` kind `position_fix` *(the app's own endpoint only)* |
 | Switch the front source tab | `list_tabs`, `switch_tab` *(the app's own endpoint only)* |
 | Named configurations (Settings › Window) | `list_configurations`, `save_configuration`, `load_configuration`, `delete_configuration` *(the app's own endpoint only)* |
 
@@ -135,4 +141,5 @@ One line per app function and how an assistant reaches it. Kept in step as featu
 - Choosing the machine's sound device (`listen --output`) — app / CLI only, by design. Over MCP, audio is only each receiver's volume; `start_recording` saves raw IQ, not sound.
 - Transcript search/export, saving/editing/importing channels — app / CLI.
 - The bias tee (antenna power), the Monitor's Bluetooth/Wi-Fi sources, the Survey tab and the Schedule — app only.
+- 📶 Transmit (HackRF test signals), the 🔧 Workbench (Analyse, Protocol, Aircraft Doppler) and the 🎯 Position tab's measurements — app, or `rustsdr transmit-sdr`, `analyse`, `bits`, `flyover`, `position` and `satfix`; no MCP tool. Assistants never send from a HackRF.
 - Trunk-call following (runs only for the front radio tab), direction finding and passive-radar coherent *capture* (`rustsdr record --coherent`) — app / CLI / hardware; not exposed over MCP. Processing such a recording is: `passive_radar`.

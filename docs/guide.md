@@ -2,11 +2,12 @@
 
 Everything RustSDR does, feature by feature. Install and quick start are in the [README](../README.md).
 
-- [The desktop app](#the-desktop-app): first start, radios, tuning, calibration, converters, channels, tools
+- [The desktop app](#the-desktop-app): first start, radios, tuning, calibration, converters, channels, tools (Workbench, Packet BBS, Transmit, Flowgraph)
 - [Watching bands](#watching-bands): Survey (band monitor, overnight watch, room sweep), drone links, passive radar, Bluetooth and Wi-Fi
 - [Decoders](#decoders): digital voice, trunking, DECT, radiosondes, GSM, DRM, GNSS, TETRA, STD-C, ADS-B, Remote ID
-- [Satellites and passes](#satellites-and-passes)
-- [Identifying signals](#identifying-signals): the Identify tab, licence registers, space weather
+- [Satellites and passes](#satellites-and-passes): tracking, Satellite Doppler
+- [Identifying signals](#identifying-signals): the Identify tab, licence registers, space weather, Aircraft Doppler
+- [Your own position](#your-own-position--position): the 🎯 Position tab and `rustsdr position`
 - [Command line](#command-line)
 - [Listening from anywhere](#listening-from-anywhere-rustsdr-serve)
 - [Radios on Raspberry Pis](#radios-on-raspberry-pis-rustsdr-node)
@@ -30,10 +31,10 @@ The rail on the left has the six areas:
   strongest: your GNSS fix, else the location set on the Map, with the level. Only those kinds are kept,
   never phones, trackers, tyre sensors, remotes or anything that moves with a person; up to 500, in
   the settings; *Clear* forgets them.
-- **Tools**: passive radar, transcripts, the 3D spectrogram, the antenna calculator and analyser, the schedule, the flowgraph and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail. Drag the rail's right edge to make it wider.
+- **Tools**: passive radar, transcripts, the level meter, the packet BBS, 📶 Transmit, the antenna calculator and analyser, the sky map, the 3D spectrogram, the SID chart, the schedule, the flowgraph, the 🔧 Workbench, 🎯 Position and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail. Drag the rail's right edge to make it wider.
 
 Clicking Listen or Decode again hides the side panel. Views open as tabs above the main area, under a strip
-of the spectrum (drag its lower edge to resize it); ⬈ *Pop out* puts one in its own window, and
+of the spectrum (drag its lower edge to resize it; the Workbench and Position have no strip); ⬈ *Pop out* puts one in its own window, and
 *Side by side…* tiles a second open view to the right of the one in front (*One view* undoes it). Calibrating the radio (FM stations, a known signal,
 a phone mast or GPS) is under 📡 Radio › *Calibrate…*.
 
@@ -44,7 +45,7 @@ licence where you are. It asks once; each answer is added to `disclaimer.log` in
 
 Frequency tables (decoder bands, Monitor bands, room-sweep bands, drone bands, converters, satellites) are JSON in
 `config/`, built in. A file of the same name in your settings folder overrides entries by key; the transmit band
-plan is built in only. See [docs/config.md](docs/config.md).
+plan is built in only. See [config.md](config.md).
 
 Files the app keeps (settings, secrets, the JS8 inbox, a place's normal) are written to a temporary file and then
 renamed, so a crash never leaves half a file. A damaged settings or inbox file is kept as `.bad` and defaults are
@@ -382,7 +383,7 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   split (Rig or Fake It) keeps the audio at 1500–2000 Hz. A message goes out only when you click
   *Send*; Enter does not send. Without CAT you first tick, once per session, that your rig's dial is
   on the frequency shown. *Test PTT* keys the rig for one second without audio. See
-  [TRANSMISSION.md](TRANSMISSION.md).
+  [TRANSMISSION.md](../TRANSMISSION.md).
 - **Panadapter for your rig:** Settings › Transmit › Radio control › *Follow the rig's dial*
   (desktop) reads the rig's frequency from rigctld four times a second; whenever the dial moves,
   the radio tunes there with the selected receiver in the middle. It only reads the rig.
@@ -724,7 +725,7 @@ stays 100–500 ms on each narrow signal and adds its packets and hops per secon
 card's *Scan FPV channels* sweeps the 5.8 GHz bands R, A, B, E, F, L and 1.2/1.3 GHz once and marks
 each busy channel analog or digital; click one to watch it. The same card sets the sound
 carrier (off/5.5/6.0/6.5 MHz), noise reduction (1–4 frames), de-emphasis and deviation, and
-records the pictures as a PNG sequence in Movies/RustSDR. Sources: [docs/specs/drone-links.md](docs/specs/drone-links.md).
+records the pictures as a PNG sequence in Movies/RustSDR. Sources: [docs/specs/drone-links.md](specs/drone-links.md).
 
 ### Passive radar (receive only)
 
@@ -733,7 +734,7 @@ fm.cf32` records two or more clock-shared RTL-SDRs (or a KrakenSDR), `rustsdr ra
 prints detections and tracks (`--adsb log --tx lat,lon --rx lat,lon` compares with aircraft,
 `--doppler-only` gives a Doppler-versus-time waterfall for close movers). In the app, the Decode
 tab's *Passive radar* card (or opening such a recording) shows the delay-Doppler map live, with
-detections, tracks and the ADS-B aircraft this tab decodes. Notes: [docs/specs/radar.md](docs/specs/radar.md).
+detections, tracks and the ADS-B aircraft this tab decodes. Notes: [docs/specs/radar.md](specs/radar.md).
 
 ### Bluetooth and Wi-Fi
 
@@ -968,8 +969,8 @@ is no bundle yet: `cargo run` from a terminal uses the terminal's Bluetooth perm
 
 The 🗺 Map's 🌍 Satellites view tracks satellites (`sdr-sat`: TLE parsing, SGP4 propagation, look angles, pass
 prediction and Doppler). Pick a satellite — the International Space Station, Meteor-M N2-3/N2-4
-for weather pictures, or one of the amateur satellites (SO-50, AO-91, PO-101, AO-73, RS-44); add
-your own in `satellites.json` ([docs/satellites.md](docs/satellites.md)) — and it shows where it is now, its ground track, the footprint it can reach,
+or MetOp-B/C for weather pictures, or one of the amateur satellites (SO-50, AO-91, PO-101, AO-73, RS-44); add
+your own in `satellites.json` ([satellites.md](satellites.md)) — and it shows where it is now, its ground track, the footprint it can reach,
 the upcoming passes over you (start time, length, maximum elevation) and a polar *sky track* of the
 next pass (the arc it draws across the sky, north up). Set *your* location with *Set to map centre*;
 it is stored on this computer only and used for pass times and Doppler. Orbit element sets are
@@ -978,7 +979,7 @@ a pass alarm (🔔, a notice 5 minutes before each pass above 10°) refresh thei
 once a day. Nothing is bundled. For the ISS, one click tunes a downlink (FM) and keeps
 correcting its Doppler shift while it passes; for the weather satellites, tune the LRPT downlink in
 the Decode tab (*Weather satellite pictures*, 137.100/137.900 MHz) and turn on *Track Doppler* so
-the receiver follows the shift through the pass. Desktop only.
+the receiver follows the shift through the pass. It works in the browser build too.
 
 ### Satellite Doppler (your position from satellite passes)
 
@@ -991,8 +992,8 @@ with `rustsdr satfix`.
 
 **In the 🎯 Position tab**, the *Satellite Doppler* section lists the coming passes (15° up or more)
 of the satellites in the list whose carrier it can follow: Meteor-M LRPT, the cubesat beacons, and
-any entry of your own satellites.json whose downlink is `cw`, `carrier`, `bpsk` or `qpsk` or is
-labelled a beacon (add NOAA APT or Orbcomm that way). It needs a rough location on the Map to
+any entry of your own satellites.json whose downlink is `cw`, `carrier`, `bpsk` or `qpsk`, or is
+labelled a beacon in `usb`, `lsb` or `fm` (add NOAA APT or Orbcomm that way). It needs a rough location on the Map to
 predict them and the orbits (*Download orbits (CelesTrak)* when they are missing or more than two
 days old). *Measure this pass* waits for the pass (or starts now if it has begun), tunes the radio
 to the downlink, measures until the satellite sets and puts the radio back; RustSDR must stay open
@@ -1064,7 +1065,7 @@ mobile file) is sorted on disk while it is imported, so it no longer needs about
 button; the app keeps only frequency, licensee, service, town/coordinates and licence id/expiry
 (no addresses, no amateur licences) in the settings folder. On the command line:
 `rustsdr licences download ca`, then `rustsdr licences 156.8M --near 44.65,-63.57`. Other countries
-(Denmark, UK, Australia, …) publish no open bulk register; see [docs/specs/licences.md](docs/specs/licences.md).
+(Denmark, UK, Australia, …) publish no open bulk register; see [docs/specs/licences.md](specs/licences.md).
 
 ### Aircraft Doppler (where a recording was made)
 
@@ -1086,7 +1087,8 @@ the same time, say where the listener was. Workbench › *Aircraft Doppler* (des
 4. *Search*: the best place, its verdict (*located*, *ambiguous* or *no match*) with p, the chance a wrong pair
    would score as well. A located result goes to the 🎯 Position tab's fixes as *Acoustic Doppler
    (aircraft)* with its error circle (*Open in Position*) and is combined with the others; it stays local
-   like them.
+   like them. Any other verdict goes there only with *Use as a fix anyway*; *Remove the acoustic fix*
+   takes it out.
 
 Limits: propeller aircraft and helicopters only (jets are too fast and too high to give a clean curve), outdoors,
 and two passes with at least one low and to the side; a pass straight overhead gives no distance. Ships (AIS)
@@ -1333,7 +1335,8 @@ another machine: one tab per Pi, all playing at once. Pis on the same network ap
 samples so a radio fits over Wi-Fi or Tailscale. A Pi can also run decoders by itself around the
 clock (`rustsdr-node --decode adsb@1090M`) and send only what they find; RustSDR shows it under
 **🌐 Pis**. A node takes at most 32 connections, and a client must authenticate within 10 s
-(an auth frame of at most 4 KiB). Setup, install script and bandwidth table: [docs/raspberry-pi.md](docs/raspberry-pi.md).
+(an auth frame of at most 4 KiB). Each release's Linux `aarch64` `.tar.gz` has `rustsdr-node` and
+the install script ready for a 64-bit Pi. Setup, install script and bandwidth table: [raspberry-pi.md](raspberry-pi.md).
 
 ```sh
 cargo build --release -p sdr-node && ./scripts/pi/install.sh target/release/rustsdr-node
@@ -1345,7 +1348,7 @@ Claude, ChatGPT, Cursor, VS Code and other assistants can use the radio through 
 Protocol: tune, read the spectrum and the signal list, measure a signal automatically (modulation,
 bandwidth, symbol rate, SNR…) and identify it, start decoders and read what they heard
 (RDS, aircraft, ships, sensors, pagers, FT8/JS8/WSPR spots…), sweep a band, watch for activity,
-record IQ and calibrate the receiver. Every tool is listed in [docs/mcp.md](docs/mcp.md). Some
+record IQ and calibrate the receiver. Every tool is listed in [mcp.md](mcp.md). Some
 things stay with you: assistants cannot switch the bias tee (antenna power), downloads are a click
 in the app, and recordings are capped at 4 GiB and never overwrite a file.
 

@@ -1,6 +1,6 @@
 # Raspberry Pi radios (`rustsdr-node`)
 
-Plug an RTL-SDR, HackRF or Mini SDR into a Raspberry Pi, put the Pi where reception is good (an attic, a mast, a summer house) and listen from RustSDR on your computer. Several Pis can be open at once, one tab each, all playing and decoding at the same time.
+Plug an RTL-SDR, HackRF, Airspy or Mini SDR into a Raspberry Pi, put the Pi where reception is good (an attic, a mast, a summer house) and listen from RustSDR on your computer. Several Pis can be open at once, one tab each, all playing and decoding at the same time.
 
 ```
  Pi in the attic  ─┐
@@ -11,15 +11,27 @@ Plug an RTL-SDR, HackRF or Mini SDR into a Raspberry Pi, put the Pi where recept
 ## 1. Install on the Pi
 You need Raspberry Pi OS (64-bit recommended) on a Pi 3, 4, 5 or Zero 2 W.
 
-**Option A, build on the Pi.** This is simplest. It takes about 15–30 minutes on a Pi 4.
+**Option A, a release.** Each [release](https://github.com/RustSDR/rustsdr/releases) has a Linux
+`aarch64` build for 64-bit Raspberry Pi OS, as a `.tar.gz` and a `.deb`. The `.tar.gz` holds
+`rustsdr-node`, `rustsdr`, the app (`rustsdr-gui`) and the install files:
+```sh
+sudo apt install libasound2 libdbus-1-3 libpcap0.8
+tar xzf RustSDR-v*-linux-aarch64.tar.gz && cd RustSDR-v*-linux-aarch64
+./install.sh
+```
+The `.deb` (`sudo apt install ./RustSDR-v*-linux-aarch64.deb`) puts the app, `rustsdr` and
+`rustsdr-node` in `/usr/bin` with the udev rule, but sets up no service: for that, run `install.sh`
+from the `.tar.gz`.
+
+**Option B, build on the Pi.** It takes about 15–30 minutes on a Pi 4.
 ```sh
 curl https://sh.rustup.rs -sSf | sh        # Rust, if not installed
-git clone <this repository> rustsdr && cd rustsdr
+git clone -b radio-use https://github.com/RustSDR/rustsdr rustsdr && cd rustsdr
 cargo build --release -p sdr-node
 ./scripts/pi/install.sh target/release/rustsdr-node
 ```
 
-**Option B, cross-build on your computer**, then copy the binary to the Pi:
+**Option C, cross-build on your computer**, then copy the binary to the Pi:
 ```sh
 cargo install cargo-zigbuild && rustup target add aarch64-unknown-linux-gnu   # 64-bit Pi OS
 cargo zigbuild --release -p sdr-node --target aarch64-unknown-linux-gnu
