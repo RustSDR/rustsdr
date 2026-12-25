@@ -18,9 +18,7 @@ What blocks the rest:
 Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --nocapture`.
 - [ ] Airspy R2 or Mini: `sdr-dev-airspy` `live_airspy_streams` (packed 12-bit samples, the real-to-IQ conversion, the spectrum the right way round).
 - [ ] Airspy HF+ (Dual port or Discovery): `sdr-dev-airspyhf` `live_airspyhf_streams` (the fine shift puts a known station on its frequency).
-- [ ] Any SoapySDR radio (libSoapySDR and its module installed): `sdr-dev-soapy` `live_radio_streams`.
-- [ ] A packets recording: `PACKETS_CU8=<file> cargo test -p sdr-ch-packets -- --ignored recording`.
-- [ ] No radio, but a key: `sdr-ai` `live_claude` (`ANTHROPIC_API_KEY`).
+- [ ] Any SoapySDR radio (libSoapySDR and its module installed): `sdr-dev-soapy` `live_radio_streams`; with an RTL-SDR or HackRF set `RUSTSDR_SOAPY_NATIVE=1`, as the bridge hides radios that have a native driver.
 - [ ] A NanoVNA (-H, -H4 or NanoVNA-X): `sdr-vna` `live_nanovna`; then the 📉 Antenna analyser on it (stock firmware's text `scan` and NanoVNA-X's `scan_bin`, a stall by pulling the cable mid-sweep, WebSerial in Chrome).
 - [ ] Screenshots in `ui_render` (`RUSTSDR_SHOTS=<dir>`), looked at by eye.
 
@@ -32,7 +30,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] RTL-SDR `direct_sampling` 0 refused when the tuner is unknown.
 - [ ] Z-Wave's second channel follows the receiver.
 - [ ] Spur rules in `crates/sdr-session/src/relate.rs` (comb, tuning step, 625 kHz grid): tuned on RTL-SDR and HackRF sweeps only; check them on an Airspy, an SDRplay and the Mini SDR.
-- [ ] The Mini SDR drops off USB behind hubs: seen once, 6.6 s into an 8 MS/s FM capture behind two hubs (request failed with 0xe00002d8; a monitor's USB audio on the same hub dropped too; back only after a replug). Does the hub reset under load? Try a powered hub.
 - [ ] Unexplained pairs in a room sweep, 2.16 MHz apart: 41.906/44.066 MHz and 51.569/53.725 MHz.
 - [ ] RTL-SDR spec open questions on the dongle: PLL lock, register 0x05 bit 7.
 - [ ] RTL-SDR Blog V4.

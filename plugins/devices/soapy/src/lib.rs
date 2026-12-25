@@ -124,7 +124,8 @@ pub fn parse_args(s: &str) -> Vec<(String, String)> {
 pub fn entry(kv: &[(String, String)]) -> Option<DeviceInfo> {
     let get = |key: &str| kv.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
     let driver = get("driver").unwrap_or("SoapySDR");
-    if NATIVE.contains(&driver) {
+    // RUSTSDR_SOAPY_NATIVE=1 lists them too, to test the bridge with an RTL-SDR or HackRF.
+    if NATIVE.contains(&driver) && std::env::var_os("RUSTSDR_SOAPY_NATIVE").is_none() {
         return None;
     }
     let id = kv.iter().filter(|(k, _)| k != "label").map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",");
