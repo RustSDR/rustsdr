@@ -654,11 +654,7 @@ impl App {
                 IqFormat::Sigmf => "a SigMF pair (.sigmf-data and .sigmf-meta)",
                 IqFormat::Sdriq => "an SDRangel .sdriq file",
             };
-            let iq = format!("Saves the radio's raw samples across the whole {:.1} MHz view at {} as {fmt} you can open again in RustSDR (Sources) or other SDR programs, to listen and decode later. About {:.0} MB a minute. Retuning ends it. The format is in Settings › Sound.", rate / 1e6, fmt_hz(self.rig.center_hz), rate * 4.0 * 60.0 / 1e6);
-            if ui.button("📻  Raw radio (IQ)").on_hover_text(iq).clicked() {
-                self.start_recording(Kind::Iq);
-                ui.close();
-            }
+            ui.label(RichText::new("What to record").small().color(theme::TEXT_DIM));
             let sound = if self.prefs.rec.per_receiver {
                 "Saves each receiver's sound to its own 48 kHz stereo WAV. About 11 MB a minute each. Options in Settings › Sound."
             } else {
@@ -668,10 +664,6 @@ impl App {
                 self.start_recording(Kind::Sound);
                 ui.close();
             }
-            if ui.button("▶  Play a sound file…").on_hover_text("Plays a WAV sound recording through the speakers, with this tab's volume. To decode a recording of the raw radio, open it under Sources instead.").clicked() {
-                self.choose_file("a sound recording", &["wav"], |app, name, bytes| app.play_sound(name, bytes));
-                ui.close();
-            }
             if ui
                 .add_enabled(self.selected_channel().is_some(), egui::Button::new("📡  This receiver's IQ (SigMF)"))
                 .on_hover_text("Saves only the selected receiver's own band, at its own sample rate and centred on it, as a SigMF recording (.sigmf-meta and .sigmf-data) that RustSDR, SDR++, inspectrum and GNU Radio open. Much smaller than the whole view. Moving the receiver or retuning ends it.")
@@ -679,6 +671,16 @@ impl App {
                 .clicked()
             {
                 self.start_channel_recording();
+                ui.close();
+            }
+            let iq = format!("Saves the radio's raw samples across the whole {:.1} MHz view at {} as {fmt} you can open again in RustSDR (Sources) or other SDR programs, to listen and decode later. About {:.0} MB a minute. Retuning ends it. The format is in Settings › Sound.", rate / 1e6, fmt_hz(self.rig.center_hz), rate * 4.0 * 60.0 / 1e6);
+            if ui.button("📻  Raw radio (IQ)").on_hover_text(iq).clicked() {
+                self.start_recording(Kind::Iq);
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("▶  Play a sound file…").on_hover_text("Plays a WAV sound recording through the speakers, with this tab's volume. To decode a recording of the raw radio, open it under Sources instead.").clicked() {
+                self.choose_file("a sound recording", &["wav"], |app, name, bytes| app.play_sound(name, bytes));
                 ui.close();
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -707,22 +709,6 @@ impl App {
                 self.prefs.rec.dir = None;
             }
         });
-        ui.horizontal(|ui| {
-            ui.label("Raw radio as");
-            let r = &mut self.prefs.rec.iq_format;
-            ui.selectable_value(r, IqFormat::Wav, "WAV").on_hover_text("2-channel 16-bit WAV, the frequency in the file name (SDR++ style). Stops at 4 GB.");
-            ui.selectable_value(r, IqFormat::Sigmf, "SigMF").on_hover_text("A .sigmf-data file of 16-bit samples with a .sigmf-meta file that says the rate, frequency and time. Opens in most signal tools. No size limit.");
-            ui.selectable_value(r, IqFormat::Sdriq, ".sdriq").on_hover_text("SDRangel's format: a short header with the rate, frequency and time, then 16-bit samples. No size limit.");
-        });
-        ui.checkbox(&mut self.prefs.rec.per_receiver, "Sound: one file per receiver").on_hover_text("Each receiver (VFO) to its own WAV instead of the mix you hear. Receivers added during a recording are not included.");
-        ui.horizontal(|ui| {
-            ui.label("Leave out");
-            let s = &mut self.prefs.rec.skip;
-            ui.selectable_value(s, Skip::Never, "nothing").on_hover_text("Record everything, also the quiet stretches.");
-            ui.selectable_value(s, Skip::Silence, "silence").on_hover_text("Leave out stretches quieter than −50 dB: a long recording keeps only what was heard.");
-            ui.selectable_value(s, Skip::Squelched, "squelched").on_hover_text("Record only while the squelch is open (set a squelch in the Listen tab).");
-        });
-        ui.checkbox(&mut self.prefs.rec.headroom, "Sound: record 6 dB lower (headroom)").on_hover_text("Leaves room above loud passages so they do not clip in the file.");
         let mut on = self.prefs.rec.schedule.is_some();
         ui.horizontal(|ui| {
             if ui.checkbox(&mut on, "Record every day from").on_hover_text("Starts a recording on its own at the first time and stops it at the second, every day, on the radio tab in front while the app runs.").changed() {
@@ -741,6 +727,24 @@ impl App {
                 ui.selectable_value(&mut sc.iq, false, "sound");
                 ui.selectable_value(&mut sc.iq, true, "raw radio");
             }
+        });
+        theme::more(ui, "recording settings", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Raw radio as");
+                let r = &mut self.prefs.rec.iq_format;
+                ui.selectable_value(r, IqFormat::Wav, "WAV").on_hover_text("2-channel 16-bit WAV, the frequency in the file name (SDR++ style). Stops at 4 GB.");
+                ui.selectable_value(r, IqFormat::Sigmf, "SigMF").on_hover_text("A .sigmf-data file of 16-bit samples with a .sigmf-meta file that says the rate, frequency and time. Opens in most signal tools. No size limit.");
+                ui.selectable_value(r, IqFormat::Sdriq, ".sdriq").on_hover_text("SDRangel's format: a short header with the rate, frequency and time, then 16-bit samples. No size limit.");
+            });
+            ui.checkbox(&mut self.prefs.rec.per_receiver, "Sound: one file per receiver").on_hover_text("Each receiver (VFO) to its own WAV instead of the mix you hear. Receivers added during a recording are not included.");
+            ui.horizontal(|ui| {
+                ui.label("Leave out");
+                let s = &mut self.prefs.rec.skip;
+                ui.selectable_value(s, Skip::Never, "nothing").on_hover_text("Record everything, also the quiet stretches.");
+                ui.selectable_value(s, Skip::Silence, "silence").on_hover_text("Leave out stretches quieter than −50 dB: a long recording keeps only what was heard.");
+                ui.selectable_value(s, Skip::Squelched, "squelched").on_hover_text("Record only while the squelch is open (set a squelch in the Listen tab).");
+            });
+            ui.checkbox(&mut self.prefs.rec.headroom, "Sound: record 6 dB lower (headroom)").on_hover_text("Leaves room above loud passages so they do not clip in the file.");
         });
     }
 }

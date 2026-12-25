@@ -117,6 +117,11 @@ impl App {
     }
 }
 
+/// The one primary action of a screen: the accent button.
+pub(crate) fn primary(text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text).strong()).fill(theme::ACCENT.linear_multiply(0.5))
+}
+
 /// The AI model's answer: modulation, how sure, the explanation, candidates and next steps. With
 /// `actionable`, a button to switch to the suggested decoder; returns it when clicked.
 pub(crate) fn show_answer(ui: &mut egui::Ui, r: &sdr_ai::Analysis, actionable: bool) -> Option<(String, Option<f64>)> {
@@ -470,14 +475,17 @@ impl App {
         let (db, downloading): (Option<Option<DbMatches>>, bool) = (None, false);
         let mut download = false;
         let Some(a) = &self.analysis else {
-            ui.label("Put a receiver on the signal, then measure it: its width, shape, timing and modulation, and what it most likely is.");
-            if ui.button("🔬  Measure the selected receiver").clicked() {
+            ui.label(RichText::new("What is this signal?").size(18.0).strong());
+            ui.label(RichText::new("Put a receiver on the signal in the waterfall, then measure it.").color(theme::TEXT_DIM));
+            ui.add_space(6.0);
+            if ui.add(primary("🔬  Measure the selected receiver")).on_hover_text("Measures its width, shape, timing and modulation, and says what it most likely is").clicked() {
                 self.start_analysis();
             }
             return;
         };
         let mut apply = None;
         let mut again = false;
+        let mut stop = false;
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut classify = false;
         let mut set_auto = None;
@@ -495,77 +503,131 @@ impl App {
                 let Some(m) = &a.measurements else {
                     if a.timed_out {
                         ui.label(RichText::new("Nothing came on in 2 minutes.").strong());
-                        ui.label(RichText::new("Check the receiver is on the signal, or press Listen again when it is about to transmit (press the remote, key the radio).").color(theme::TEXT_DIM));
-                        if ui.button("↻  Listen again").clicked() {
+                        ui.label(RichText::new("Check the receiver is on the signal, then listen again just before it sends.").color(theme::TEXT_DIM))
+                            .on_hover_text("Press the remote, key the radio or wait for the sensor, right after pressing Listen again.");
+                        if ui.add(primary("↻  Listen again")).clicked() {
                             again = true;
                         }
                     } else {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Waiting for the signal to come on (up to 2 minutes)…");
+                            ui.label("Waiting for the signal to come on (up to 2 minutes)…")
+                                .on_hover_text("A signal that is already on is measured at once. One that comes and goes (a remote, a sensor, someone talking) is recorded from just before it starts, for 1.5 s.");
+                            stop = ui.button("Stop").on_hover_text("Stop waiting").clicked();
                         });
-                        ui.label(RichText::new("A signal that is already on is measured at once. One that comes and goes (a remote, a sensor, someone talking) is recorded from just before it starts, for 1.5 s.").small().color(theme::TEXT_DIM));
                     }
                     return;
                 };
-                theme::section(ui, "Measured here");
-                ui.label(
-                    RichText::new(m["local_guess"].as_str().unwrap_or("?"))
-                        .strong()
-                        .size(15.0),
-                );
-                if let Ok(meas) =
-                    serde_json::from_value::<sdr_ch_analyser::Measurements>(m.clone())
-                {
-                    for c in sdr_ch_analyser::classify(a.freq_hz, &meas) {
-                        ui.label(
-                            RichText::new(format!("• {}  ({:.0}%)", c.name, c.confidence * 100.0))
-                                .color(theme::TEXT_DIM),
-                        )
-                        .on_hover_text(c.why);
-                    }
-                }
-                if let Some(db) = &db {
-                    theme::section(ui, "In the signal database");
-                    match db {
-                        None if downloading => {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label("Downloading the signal database… matches appear here when it is done.");
-                            });
-                        }
-                        None => {
-                            ui.add(egui::Label::new(RichText::new("Download the Signal Identification Wiki database once (about 300 MB) and every signal you measure is matched against it automatically.").color(theme::TEXT_DIM)).wrap());
-                            if ui.button("⬇  Download the signal database").on_hover_text("Fetches the database from GitHub now; nothing is downloaded until you press this").clicked() {
-                                download = true;
+                let local = m["local_guess"].as_str().unwrap_or("?");
+                let kinds = serde_json::from_value::<sdr_ch_analyser::Measurements>(m.clone())
+                    .map(|meas| sdr_ch_analyser::classify(a.freq_hz, &meas))
+                    .unwrap_or_default();
+                let matches = db.as_ref().and_then(|d| d.as_deref()).unwrap_or_default();
+                // The answer first: the closest database entry, else the best kind measured here.
+                theme::card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("Most likely").small().color(theme::TEXT_DIM));
+                    let sure = match (matches.first(), kinds.first()) {
+                        (Some((title, _, dir)), _) => {
+                            if ui.selectable_label(false, RichText::new(title).strong().size(20.0)).on_hover_text("Show it in the signal database").clicked() {
+                                lookup = Some((m.clone(), Some(dir.clone())));
                             }
+                            "best fit in the signal database".to_string()
                         }
-                        Some(v) if v.is_empty() => {
-                            ui.label(RichText::new("Nothing in the database fits these measurements.").color(theme::TEXT_DIM));
+                        (None, Some(c)) => {
+                            ui.label(RichText::new(&c.name).strong().size(20.0)).on_hover_text(&c.why);
+                            format!("{:.0} % sure", c.confidence * 100.0)
                         }
-                        Some(v) => {
-                            ui.label(RichText::new("Closest by frequency, width and repetition; click one for its waterfall picture and sound.").small().color(theme::TEXT_DIM));
-                            for (title, detail, dir) in v {
-                                if ui.selectable_label(false, RichText::new(title).strong()).on_hover_text("Show it in the signal database").clicked() {
+                        (None, None) => {
+                            ui.label(RichText::new(local).strong().size(20.0));
+                            String::new()
+                        }
+                    };
+                    let looks = if sure.is_empty() { String::new() } else { format!("Looks like {local}  ·  {sure}") };
+                    if !looks.is_empty() {
+                        ui.label(RichText::new(looks).color(theme::TEXT_DIM));
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        match (matches.first(), &db) {
+                            (Some((_, _, dir)), _) => {
+                                if ui.add(primary("🔎  Compare in the database")).on_hover_text("See its waterfall picture, hear its sound and read about it, next to what you measured").clicked() {
                                     lookup = Some((m.clone(), Some(dir.clone())));
                                 }
-                                ui.label(RichText::new(detail).small().color(theme::TEXT_DIM));
                             }
-                            if ui.button("🔎  All matches and filters").on_hover_text("Open the signal database with these measurements as the filter").clicked() {
-                                lookup = Some((m.clone(), None));
+                            (None, Some(None)) if !downloading => {
+                                download = ui.add(primary("⬇  Download the signal database")).on_hover_text("The Signal Identification Wiki database, about 300 MB from GitHub, downloaded once; every signal you measure is then matched against it. Nothing is downloaded until you press this.").clicked();
                             }
+                            _ => {}
                         }
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        theme::section(ui, "Classify it yourself");
-                        ui.add(egui::Label::new(RichText::new("Keep it in My signals with its waterfall picture, a sound clip, this recording (IQ) and these measurements, then give it a name and a description. Your own signals are matched first next time.").color(theme::TEXT_DIM)).wrap());
-                        if ui.button("💾  Save to My signals").clicked() {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if ui.button("💾  Save to My signals").on_hover_text("Keep it with its waterfall picture, a sound clip, this recording (IQ) and these measurements, then name and describe it. Your own signals are matched first next time.").clicked() {
                             classify = true;
                         }
+                        if ui.button("↻  Analyse again").on_hover_text("Measure the signal again, e.g. after retuning or once it transmits again").clicked() {
+                            again = true;
+                        }
+                    });
+                    if db.is_some() && downloading {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new("Downloading the signal database… matches appear here when it is done.").small());
+                        });
+                    } else if matches!(&db, Some(Some(v)) if v.is_empty()) {
+                        ui.label(RichText::new("Nothing in the signal database fits these measurements.").small().color(theme::TEXT_DIM));
                     }
-                    theme::section(ui, "Measurements");
+                });
+
+                theme::section_help(ui, "AI explanation", "An AI model's view of the measurements. Only the numbers are sent, never audio or recordings. Treat it as a hint, not proof.");
+                match &a.ai {
+                    Ai::Off(why) => {
+                        ui.label(RichText::new(why).small().color(theme::TEXT_DIM));
+                    }
+                    Ai::Running(_) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(format!(
+                                "Asking {}… (only the measurements are sent)",
+                                self.prefs.ai.provider.label()
+                            ));
+                        });
+                    }
+                    Ai::Done(Err(e)) => {
+                        ui.label(RichText::new(format!("⚠  {e}")).color(theme::BAD));
+                    }
+                    Ai::Done(Ok(r)) => {
+                        if let Some(x) = show_answer(ui, r, true) {
+                            apply = Some(x);
+                        }
+                    }
                 }
+
+                ui.add_space(6.0);
+                theme::more(ui, "likely matches", |ui| {
+                    if theme::advanced() {
+                        theme::section(ui, "Other matches");
+                    }
+                    for c in &kinds {
+                        ui.label(RichText::new(format!("•  {}  ·  {:.0} %", c.name, c.confidence * 100.0)).color(theme::TEXT_DIM))
+                            .on_hover_text(&c.why);
+                    }
+                    // The first is the answer above.
+                    for (title, detail, dir) in matches.iter().skip(1) {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.selectable_label(false, RichText::new(title).strong()).on_hover_text("Show it in the signal database").clicked() {
+                                lookup = Some((m.clone(), Some(dir.clone())));
+                            }
+                            ui.label(RichText::new(detail).small().color(theme::TEXT_DIM));
+                        });
+                    }
+                    if !matches.is_empty() && ui.button("🔎  All matches and filters").on_hover_text("Open the signal database with these measurements as the filter").clicked() {
+                        lookup = Some((m.clone(), None));
+                    }
+                });
+                theme::more(ui, "measurements", |ui| {
+                    if theme::advanced() {
+                        theme::section(ui, "Measurements");
+                    }
                 let num = |k: &str| m[k].as_f64();
                 egui::Grid::new("meas")
                     .num_columns(2)
@@ -665,39 +727,7 @@ impl App {
                         *theme::TEXT_DIM,
                     );
                 }
-
-                theme::section(ui, "AI explanation");
-                match &a.ai {
-                    Ai::Off(why) => {
-                        ui.label(RichText::new(why).color(theme::TEXT_DIM));
-                    }
-                    Ai::Running(_) => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(format!(
-                                "Asking {}… (only the numbers above are sent)",
-                                self.prefs.ai.provider.label()
-                            ));
-                        });
-                    }
-                    Ai::Done(Err(e)) => {
-                        ui.label(RichText::new(format!("⚠  {e}")).color(theme::BAD));
-                    }
-                    Ai::Done(Ok(r)) => {
-                        if let Some(x) = show_answer(ui, r, true) {
-                            apply = Some(x);
-                        }
-                    }
-                }
-                ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .button("↻  Analyse again")
-                        .on_hover_text("Measure the signal again, e.g. after retuning or once it transmits again")
-                        .clicked()
-                    {
-                        again = true;
-                    }
                     let mut auto_now = a.auto;
                     if ui
                         .checkbox(&mut auto_now, "Auto-repeat")
@@ -706,9 +736,10 @@ impl App {
                     {
                         set_auto = Some(auto_now);
                     }
-                    if a.measurements.is_some() && ui.button("🔀  Inspect in flowgraph").on_hover_text("Open a graph that takes this signal apart step by step (PSK: AGC, symbol sync, CMA equaliser, Costas; FSK or on/off: demodulator and clock), ending in a symbol recorder, and run it on this capture").clicked() {
+                    if ui.button("🔀  Inspect in flowgraph").on_hover_text("Open a graph that takes this signal apart step by step (PSK: AGC, symbol sync, CMA equaliser, Costas; FSK or on/off: demodulator and clock), ending in a symbol recorder, and run it on this capture").clicked() {
                         inspect = true;
                     }
+                });
                 });
             });
         let vfo = a.vfo;
@@ -726,6 +757,9 @@ impl App {
         }
         if again {
             self.start_analysis();
+        }
+        if stop && let Some(id) = self.analysis.take().and_then(|a| a.channel) {
+            self.rig.engine.send(Command::RemoveChannel { id });
         }
         if inspect {
             self.flow_inspect();

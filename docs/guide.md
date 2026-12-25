@@ -1044,12 +1044,15 @@ rustsdr satfix both.jsonl --tle weather.txt --json     # sat_doppler lines of tw
 ### Identify: what is this signal?
 
 The 🔬 *Identify* tab has two views. *This signal* measures the selected receiver (width, shape,
-timing, modulation), lists its likeliest matches and can ask the AI; start it there or with *What is
-this signal?* in the Decode tab. *Signal database* (☰ › *Identify…*) looks signals up in the Signal Identification Wiki
+timing, modulation) and leads with the answer: *Most likely* and what to do next (compare it in the
+database, save it to My signals, analyse again), then the AI's view; the other matches and the
+measurements sit under *More* in Simple mode. Start it there or with *What is this signal?* in the
+Decode tab. *Signal database* (☰ › *Identify…*) looks signals up in the Signal Identification Wiki
 database: about 580 signal descriptions with waterfall pictures and sound clips, packaged by the
 Artemis-Database project. It is not shipped with RustSDR: press *Download* (about 300 MB from
 GitHub, once; *Check for update* asks GitHub for a newer release) and it is kept in the settings
-folder under `sigid/`. Filter by text, frequency, bandwidth, ACF (frame period), modulation, mode,
+folder under `sigid/`. The search field comes first; the database version, update check and
+importing or exporting your signals sit under *More database and sharing*. Filter by text, frequency, bandwidth, ACF (frame period), modulation, mode,
 location, category and database version; *Analyse this frequency* measures the selected receiver for 3 s,
 shows what it found and fills the filters in. Your own signals (with a waterfall snapshot and a sound clip) live in
 `sigid-mine/` and can be exported and imported as `.tar`. On the command line:

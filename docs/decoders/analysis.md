@@ -34,7 +34,7 @@ Anywhere. Use it on any signal you can put a receiver on, in any band your radio
 
 ## What you will see in RustSDR
 
-The measurements with short explanations, the close-up spectrum, and, with AI set up, the likely signal type with a confidence and buttons to apply the suggested mode or decoder. Below about 10 dB signal-to-noise, the numbers get unreliable.
+First the answer: *Most likely*, the closest entry in the signal database (or the likeliest signal type with how sure it is), with buttons to compare it in the database, save it to My signals or analyse again. With AI set up, its explanation follows, with buttons to apply the suggested mode or decoder. The other matches and the measurements with short explanations and the close-up spectrum are a click away under *More* (always open in Advanced mode). Below about 10 dB signal-to-noise, the numbers get unreliable.
 
 After a measurement, **🔀 Inspect in flowgraph** opens a graph built for what was measured (PSK, FSK
 or on/off) and runs it on the captured signal, ending in a symbol recorder you can save.

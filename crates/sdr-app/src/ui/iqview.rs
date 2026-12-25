@@ -332,17 +332,12 @@ fn recording(ui: &mut egui::Ui, iq: &mut IqView, acts: &mut Vec<Act>) {
 fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &mut Vec<Act>) {
     let (rate, len) = (rec.rate, rec.len.max(1));
     ui.horizontal_wrapped(|ui| {
-        ui.label("FFT");
-        egui::ComboBox::from_id_salt("iq_fft").selected_text(iq.fft.to_string()).show_ui(ui, |ui| {
-            for f in FFTS {
-                ui.selectable_value(&mut iq.fft, f, f.to_string());
+        if iq.channel.is_none() {
+            if ui.add(super::analysis::primary("Mark a channel")).on_hover_text("Then drag up or down over a signal in the picture: its band becomes the channel and its traces show below").clicked() {
+                iq.drag = Drag::Channel;
             }
-        });
-        ui.label("Colours from");
-        ui.add(egui::DragValue::new(&mut iq.db.0).range(-200.0..=iq.db.1 - 1.0).suffix(" dB"));
-        ui.label("to");
-        ui.add(egui::DragValue::new(&mut iq.db.1).range(iq.db.0 + 1.0..=20.0).suffix(" dB"));
-        ui.separator();
+            ui.separator();
+        }
         ui.label("Drag to");
         ui.radio_value(&mut iq.drag, Drag::Pan, "move").on_hover_text("Drag the spectrogram sideways through the recording; Ctrl + scroll or a pinch zooms");
         ui.radio_value(&mut iq.drag, Drag::Channel, "mark a channel").on_hover_text("Drag up or down over a signal: its band becomes the channel");
@@ -358,6 +353,20 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
         if ui.button("Whole").clicked() {
             (iq.start, iq.step) = (0, 0);
         }
+    });
+    theme::more(ui, "picture settings", |ui| {
+        ui.horizontal_wrapped(|ui| {
+        ui.label("FFT");
+        egui::ComboBox::from_id_salt("iq_fft").selected_text(iq.fft.to_string()).show_ui(ui, |ui| {
+            for f in FFTS {
+                ui.selectable_value(&mut iq.fft, f, f.to_string());
+            }
+        });
+        ui.label("Colours from");
+        ui.add(egui::DragValue::new(&mut iq.db.0).range(-200.0..=iq.db.1 - 1.0).suffix(" dB"));
+        ui.label("to");
+        ui.add(egui::DragValue::new(&mut iq.db.1).range(iq.db.0 + 1.0..=20.0).suffix(" dB"));
+        });
     });
 
     // Spectrogram: time across, frequency up.
@@ -709,7 +718,7 @@ fn ism_label(c: &Capture, last: &mut Option<Vec<u32>>) -> String {
 /// The level trigger: arm it on the selected receiver's channel; its captures open on the Analyse
 /// page or go to the Protocol page.
 fn trigger(ui: &mut egui::Ui, iq: &mut IqView, acts: &mut Vec<Act>) {
-    theme::section_help(ui, "Capture from the receiver", "Watches the selected receiver's channel on the running radio and keeps a time window of it each time its level rises above the trigger level: a little before, the rest after. The last 50 are kept here, to analyse here or send to the Protocol page. On the 315, 433 and 868 MHz ISM bands each one also says what the 433/868 MHz identifier makes of it and, pressing a remote's button twice, whether its code is fixed or rolling (the bits are never shown).");
+    theme::section_help(ui, "Capture from the receiver", "Watches the selected receiver's channel on the running radio and keeps a time window of it each time its level rises above the trigger level: a little before, the rest after. The last 50 are kept here, to analyse here or send to the Protocol page. On the 315, 433 and 868 MHz ISM bands each one also says what the 433/868 MHz identifier makes of it, by name only (the bits are never shown).");
     let now = iq.armed.as_ref().map(|a| {
         let mut a = a.lock().unwrap();
         for c in a.captures.drain(..) {
@@ -734,7 +743,7 @@ fn trigger(ui: &mut egui::Ui, iq: &mut IqView, acts: &mut Vec<Act>) {
             if ui.button("Stop").clicked() {
                 acts.push(Act::Disarm);
             }
-        } else if ui.button("Arm").on_hover_text("Uses the selected receiver's frequency and bandwidth; the radio must be running").clicked() {
+        } else if ui.add(super::analysis::primary("Arm")).on_hover_text("Uses the selected receiver's frequency and bandwidth; the radio must be running").clicked() {
             acts.push(Act::Arm);
         }
         if let Some(db) = now {
@@ -745,7 +754,7 @@ fn trigger(ui: &mut egui::Ui, iq: &mut IqView, acts: &mut Vec<Act>) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{}. at {:.3} s, {}, peak {:.1} dBFS, {:.1} ms", i + 1, c.at_s, fmt_hz(c.freq), c.peak_db, c.iq.len() as f64 / c.rate * 1e3)).monospace());
             if !what.is_empty() {
-                ui.label(RichText::new(what).small().color(theme::TEXT_DIM)).on_hover_text("What the 433/868 MHz identifier makes of it, by name only; pressing a remote's button twice tells a fixed code from a rolling one. The bits are never shown or kept.");
+                ui.label(RichText::new(what).small().color(theme::TEXT_DIM)).on_hover_text("What the 433/868 MHz identifier makes of it, by name only. The bits are never shown or kept.");
             }
             if ui.small_button("Analyse").on_hover_text("Open this capture on the Analyse page").clicked() {
                 acts.push(Act::OpenCapture(i));

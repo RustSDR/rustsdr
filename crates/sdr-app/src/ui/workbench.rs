@@ -127,11 +127,19 @@ impl App {
     }
 
     fn workbench_body(&mut self, ui: &mut egui::Ui) {
+        let open = !self.workbench.an.id.is_empty();
         ui.horizontal(|ui| {
             let page = &mut self.workbench.page;
             ui.selectable_value(page, Page::Analyse, RichText::new("Analyse").size(15.0)).on_hover_text("Find every emission in a recording and work out what each one is");
             ui.selectable_value(page, Page::Bursts, RichText::new("Protocol").size(15.0)).on_hover_text("Line up the messages of one device bit by bit, decode them and find their fields and checksum");
             ui.selectable_value(page, Page::Flyover, RichText::new("Aircraft Doppler").size(15.0)).on_hover_text("Where an audio recording was made, from the propeller aircraft and helicopters it caught");
+            // How the page works, on the same line (the empty Analyse page shows its steps large).
+            ui.separator();
+            match *page {
+                Page::Analyse if open => super::analyse::steps(ui, &["Open or capture a recording", "Pick a signal", "Read its card"], "Open a recording or capture a few seconds from the receiver: every emission in it is found, boxed and analysed. Pick one to see what it is, its numbers, why, its bits and who may use the band."),
+                Page::Bursts => super::analyse::steps(ui, &["Pick a device's messages", "Line them up", "Find fields and checksum"], "Line up the messages of a 433/868 MHz device no decoder reads, decode their bits step by step, name the fields and find the checksum. Groups come from the 433/868 MHz decoder's \"Not decoded yet\" list, or open a pulse file."),
+                _ => {}
+            }
         });
         match self.workbench.page {
             Page::Analyse => {
@@ -159,10 +167,11 @@ impl App {
             }
         }
         let mut pick_file = false;
+        let mut start_ism = false;
+        let has_radio = self.rig.device.is_some();
         let (wb, prefs) = (&mut self.workbench, &mut self.prefs.workbench);
         let mut changed = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.label(RichText::new("Line up the messages of a 433/868 MHz device no decoder reads, decode their bits step by step, name the fields and find the checksum. Groups come from the 433/868 MHz decoder's \"Not decoded yet\" list, or open a pulse file.").small().color(theme::TEXT_DIM));
             ui.horizontal_wrapped(|ui| {
                 let file_label = wb.file.as_ref().map_or("file".to_string(), |f| format!("📂 {}", f.name));
                 let label = |g: &str| if g == FILE { file_label.clone() } else { g.to_string() };
@@ -184,7 +193,9 @@ impl App {
                 if wb.bit_us == 0 {
                     wb.bit_us = 100;
                 }
-                ui.add(egui::DragValue::new(&mut wb.bit_us).range(1..=100_000).suffix(" µs/bit")).on_hover_text("URH bit files have no timing: the bit length they are given before going through the 433/868 MHz decoders. Open the file again after changing it.");
+                if wb.file.is_some() {
+                    ui.add(egui::DragValue::new(&mut wb.bit_us).range(1..=100_000).suffix(" µs/bit")).on_hover_text("URH bit files have no timing: the bit length they are given before going through the 433/868 MHz decoders. Open the file again after changing it.");
+                }
             });
             if let Some(f) = wb.file.as_ref().filter(|_| wb.group.as_deref() == Some(FILE)) {
                 theme::section(ui, &format!("What the 433/868 MHz decoders read in {}", f.name));
@@ -193,7 +204,18 @@ impl App {
                 }
             }
             let Some(group) = wb.group.clone() else {
-                ui.label(RichText::new("Nothing to look at yet: start the 433/868 MHz decoder and wait for a transmission it does not read, or open a pulse file.").color(theme::TEXT_DIM));
+                ui.add_space(8.0);
+                if groups.is_empty() {
+                    ui.label(RichText::new("Nothing to look at yet.").strong());
+                    ui.label(RichText::new("Start the 433/868 MHz decoder and wait for a transmission it does not read, or open a pulse file.").color(theme::TEXT_DIM));
+                    start_ism = ui
+                        .add_enabled(has_radio, super::analysis::primary("🔍  Start the 433/868 MHz decoder"))
+                        .on_hover_text("Its transmissions that no decoder reads show up in the list above, one group per kind")
+                        .on_disabled_hover_text("Open a radio, or the demo radio, first")
+                        .clicked();
+                } else {
+                    ui.label(RichText::new(format!("{} groups of messages are waiting: choose one above.", groups.len())).color(theme::TEXT_DIM));
+                }
                 return;
             };
             let (pulses, bit_msgs): (Vec<Vec<u32>>, Vec<Vec<bool>>) = match (&wb.file, group == FILE) {
@@ -212,6 +234,9 @@ impl App {
         if changed {
             self.save_prefs();
         }
+        if start_ism {
+            self.start_decoder("ism");
+        }
     }
 }
 
@@ -220,45 +245,47 @@ fn group_body(ui: &mut egui::Ui, wb: &mut Workbench, setup: &mut Setup, pulses: 
     // Demodulation.
     let auto = pulses.last().map(|p| Demod::auto(p)).unwrap_or_default();
     let urh = !bit_msgs.is_empty();
-    if !urh {
-        theme::section_help(ui, "Demodulation", "How the pulse widths become bits. Found from the newest burst; change any value and it stays for this group.");
-        let mut d = setup.demod.clone().unwrap_or_else(|| auto.clone());
-        ui.horizontal_wrapped(|ui| {
-            use bench::Coding;
-            for (c, name, tip) in [(Coding::Nrz, "NRZ", "Every mark and gap a whole number of bits"), (Coding::Pwm, "PWM", "The mark width is the bit: short 1, long 0"), (Coding::Ppm, "PPM", "The gap width is the bit: short 0, long 1")] {
-                ui.radio_value(&mut d.coding, c, name).on_hover_text(tip);
-            }
-            ui.separator();
-            match d.coding {
-                Coding::Nrz => {
-                    ui.label("Bit");
-                    ui.add(egui::DragValue::new(&mut d.symbol_us).range(0.5..=100_000.0).speed(0.5).suffix(" µs").max_decimals(1));
-                    ui.label(RichText::new(format!("{:.2} kbit/s", 1e3 / d.symbol_us.max(0.1))).small().color(theme::TEXT_DIM));
-                    ui.label("Tolerance");
-                    ui.add(egui::DragValue::new(&mut d.tolerance).range(0.05..=0.5).speed(0.01).max_decimals(2)).on_hover_text("How far from a whole number of bits a run may be before it counts as an error");
+    theme::more(ui, "demodulation and decoding steps", |ui| {
+        if !urh {
+            theme::section_help(ui, "Demodulation", "How the pulse widths become bits. Found from the newest burst; change any value and it stays for this group.");
+            let mut d = setup.demod.clone().unwrap_or_else(|| auto.clone());
+            ui.horizontal_wrapped(|ui| {
+                use bench::Coding;
+                for (c, name, tip) in [(Coding::Nrz, "NRZ", "Every mark and gap a whole number of bits"), (Coding::Pwm, "PWM", "The mark width is the bit: short 1, long 0"), (Coding::Ppm, "PPM", "The gap width is the bit: short 0, long 1")] {
+                    ui.radio_value(&mut d.coding, c, name).on_hover_text(tip);
                 }
-                _ => {
-                    ui.label("Short below");
-                    ui.add(egui::DragValue::new(&mut d.split_us).range(1..=100_000).suffix(" µs"));
+                ui.separator();
+                match d.coding {
+                    Coding::Nrz => {
+                        ui.label("Bit");
+                        ui.add(egui::DragValue::new(&mut d.symbol_us).range(0.5..=100_000.0).speed(0.5).suffix(" µs").max_decimals(1));
+                        ui.label(RichText::new(format!("{:.2} kbit/s", 1e3 / d.symbol_us.max(0.1))).small().color(theme::TEXT_DIM));
+                        ui.label("Tolerance");
+                        ui.add(egui::DragValue::new(&mut d.tolerance).range(0.05..=0.5).speed(0.01).max_decimals(2)).on_hover_text("How far from a whole number of bits a run may be before it counts as an error");
+                    }
+                    _ => {
+                        ui.label("Short below");
+                        ui.add(egui::DragValue::new(&mut d.split_us).range(1..=100_000).suffix(" µs"));
+                    }
                 }
-            }
-            ui.label("Pause");
-            ui.add(egui::DragValue::new(&mut d.pause_us).range(1..=1_000_000).suffix(" µs")).on_hover_text("A gap this long or longer ends a message");
-            if setup.demod.is_some() && ui.button("Auto").on_hover_text("Back to the settings found from the newest burst").clicked() {
-                setup.demod = None;
-            } else if d != auto || setup.demod.is_some() {
-                setup.demod = Some(d);
-            }
-        });
-    }
+                ui.label("Pause");
+                ui.add(egui::DragValue::new(&mut d.pause_us).range(1..=1_000_000).suffix(" µs")).on_hover_text("A gap this long or longer ends a message");
+                if setup.demod.is_some() && ui.button("Auto").on_hover_text("Back to the settings found from the newest burst").clicked() {
+                    setup.demod = None;
+                } else if d != auto || setup.demod.is_some() {
+                    setup.demod = Some(d);
+                }
+            });
+        }
+        theme::section_help(ui, "Decoding", "Steps applied to every message in order, top first.");
+        chain_editor(ui, &mut setup.chain);
+    });
     let demod = setup.demod.clone().unwrap_or(auto);
     let demodulated: Vec<bench::Message> = pulses.iter().flat_map(|p| demod.demodulate(p)).collect();
     let errors: usize = demodulated.iter().map(|m| m.errors).sum();
     let mut msgs: Vec<Vec<bool>> = if urh { bit_msgs.to_vec() } else { demodulated.into_iter().map(|m| m.bits).collect() };
 
-    // Decoding chain.
-    theme::section_help(ui, "Decoding", "Steps applied to every message in order, top first.");
-    chain_editor(ui, &mut setup.chain);
+    // Decoding chain (edited above).
     for m in &mut msgs {
         *m = bench::chain::run(&setup.chain, m);
     }
@@ -267,7 +294,7 @@ fn group_body(ui: &mut egui::Ui, wb: &mut Workbench, setup: &mut Setup, pulses: 
     let msgs = &msgs[skip..];
 
     // Burst table.
-    theme::section_help(ui, "Messages", "Every message of the group, oldest first, lined up on the sync word. Columns that differ between messages are yellow: what changes is the counter, the reading or the button.");
+    theme::section_help(ui, "Messages", "Every message of the group, oldest first, lined up on the sync word. Columns that differ between messages are yellow: what changes is the reading or the button.");
     let found_sync = bench::auto_sync(msgs);
     let sync = bench::parse_bits(&setup.sync).or(found_sync.clone());
     ui.horizontal_wrapped(|ui| {
@@ -281,7 +308,7 @@ fn group_body(ui: &mut egui::Ui, wb: &mut Workbench, setup: &mut Setup, pulses: 
         ui.label(RichText::new(format!("{} messages{}{}", msgs.len(), if skip > 0 { format!(" (the newest {MAX_ROWS})") } else { String::new() }, if errors > 0 { format!(" · {errors} runs off the bit grid") } else { String::new() })).small().color(theme::TEXT_DIM));
     });
     if let [.., a, b] = pulses {
-        ui.label(RichText::new(format!("The last two bursts: {}", bench::code_kind(a, b).text()))).on_hover_text("Press the remote's button twice: the same bits mean a fixed code, many changed bits a rolling one");
+        ui.label(RichText::new(format!("The last two bursts: {}", bench::code_kind(a, b).text()))).on_hover_text("Press the remote's button twice: the same bits mean a fixed code; many changed bits mean it changes on every press");
     }
     let table = Table::new(msgs, sync.as_deref());
     burst_table(ui, &table, &setup.fields, wb.view);
@@ -289,7 +316,7 @@ fn group_body(ui: &mut egui::Ui, wb: &mut Workbench, setup: &mut Setup, pulses: 
     // Fields.
     theme::section_help(ui, "Fields", "Name the parts of the message. Positions count bits from the table's left edge.");
     ui.horizontal(|ui| {
-        if ui.button("Find fields").on_hover_text("Preamble and sync from the lining-up, then a length byte, a counter, constant bytes (an address), the checksum (if found below) and the changing data").clicked() {
+        if ui.button("Find fields").on_hover_text("Preamble and sync from the lining-up, then a length byte, constant bytes (an address), the checksum (if found below) and the changing data").clicked() {
             setup.fields = fields::auto(&table, wb.found.first());
         }
         if ui.button("Add field").clicked() {

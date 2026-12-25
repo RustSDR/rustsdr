@@ -203,7 +203,7 @@ struct Over {
 
 pub(crate) struct Analyse {
     /// The open file's id ("" before one is opened).
-    id: String,
+    pub(crate) id: String,
     cur: FileState,
     /// Other files looked at before, with what was found in them.
     cache: HashMap<String, FileState>,
@@ -940,7 +940,6 @@ impl App {
         self.an_poll();
         let mut acts = Vec::new();
         self.an_keys(ui, &mut acts);
-        ui.label(RichText::new("Open a recording or capture a few seconds from the receiver: every emission in it is found, boxed and analysed. Pick one to see what it is, its numbers, why, its bits and who may use the band.").color(theme::TEXT_DIM));
         self.an_source_bar(ui, &mut acts);
         if self.workbench.an.capture {
             theme::card().show(ui, |ui| self.iq_capture(ui));
@@ -967,7 +966,7 @@ impl App {
                 ui.add_space(6.0);
                 card(ui, an, &around, &mut acts);
             }
-            plots(ui, an);
+            theme::more(ui, "modulation views", |ui| plots(ui, an));
             ui.add_space(6.0);
             let an = &mut self.workbench.an;
             ui.separator();
@@ -981,9 +980,13 @@ impl App {
                 }
             });
             if an.measure {
-                ui.label(RichText::new("For when the automatic analysis is wrong: drag a channel over the signal, set cursors over a number of symbols, slice and demodulate by hand, then re-analyse with your own settings.").small().color(theme::TEXT_DIM));
-                over_form(ui, an, &mut acts);
+                steps(ui, &["Mark the signal's band", "Set cursors over its symbols", "Slice, copy the bits or export"], "For when the automatic analysis is wrong: drag a channel over the signal, set cursors over a number of symbols, slice and demodulate by hand, then re-analyse with your own settings.");
                 self.iq_measure(ui);
+                let an = &mut self.workbench.an;
+                theme::more(ui, "re-analysis settings", |ui| {
+                    theme::section_help(ui, "Re-analyse", "Analyse the picked emission again with your own centre, width, class or symbol rate, e.g. from the marked channel.");
+                    over_form(ui, an, &mut acts);
+                });
             }
         }
         for a in acts {
@@ -998,7 +1001,7 @@ impl App {
         theme::card().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                if ui.button(RichText::new("📂  Open a recording…").strong()).on_hover_text("An IQ recording: WAV, SigMF, .sdriq or raw (.cu8, .cs16, .cf32…). It is read in pieces, never whole.").clicked() {
+                if ui.add(super::analysis::primary("📂  Open a recording…")).on_hover_text("An IQ recording: WAV, SigMF, .sdriq or raw (.cu8, .cs16, .cf32…). It is read in pieces, never whole.").clicked() {
                     acts.push(Act::Browse);
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1122,6 +1125,22 @@ fn recent(dir: &std::path::Path) -> Vec<String> {
     files.into_iter().take(12).map(|f| f.1).collect()
 }
 
+/// "How this works" in one line: numbered steps, the full story on hover.
+pub(crate) fn steps(ui: &mut egui::Ui, steps: &[&str], help: &str) {
+    ui.horizontal_wrapped(|ui| {
+        for (i, s) in steps.iter().enumerate() {
+            if i > 0 {
+                ui.label(RichText::new("›").color(theme::TEXT_FAINT));
+            }
+            ui.label(RichText::new(format!("{}", i + 1)).strong().color(theme::ACCENT));
+            ui.label(*s);
+        }
+        ui.label(RichText::new("ℹ").color(theme::TEXT_FAINT)).on_hover_text(help);
+    })
+    .response
+    .on_hover_text(help);
+}
+
 /// The empty page: three numbered steps and the ways in.
 fn onboarding(ui: &mut egui::Ui, acts: &mut Vec<Act>) {
     ui.add_space(12.0);
@@ -1152,7 +1171,8 @@ fn onboarding(ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                 acts.push(Act::Browse);
             }
         });
-        ui.label(RichText::new("Keys: the arrows move between emissions, F shows the whole recording, Enter analyses the selected one again.").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Keyboard shortcuts  ℹ").small().color(theme::TEXT_DIM))
+            .on_hover_text("The arrows move between emissions, F shows the whole recording, Enter analyses the selected one again.");
     });
 }
 
@@ -1214,7 +1234,8 @@ fn overview(ui: &mut egui::Ui, an: &mut Analyse, mem: &FileDevices, acts: &mut V
         })
         .response
         .on_hover_text("The colour range of the picture");
-        ui.label(RichText::new("Wheel: zoom time  ·  Ctrl + wheel: zoom frequency  ·  drag: pan  ·  click a box: pick it  ·  double-click: zoom to it").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Click a box to read its card  ℹ").small().color(theme::TEXT_DIM))
+            .on_hover_text("Wheel: zoom time  ·  Ctrl + wheel: zoom frequency  ·  drag: pan  ·  click a box: pick it  ·  double-click: zoom to it");
     });
     let db = an.db.unwrap_or(auto);
     let width = ui.available_width().max(200.0);
@@ -1886,7 +1907,7 @@ fn over_form(ui: &mut egui::Ui, an: &mut Analyse, acts: &mut Vec<Act>) {
         ui.add(egui::DragValue::new(&mut o.rate).range(0.0..=10_000_000.0).speed(1.0).suffix(" Bd")).on_hover_text("0: found by itself");
     });
     ui.horizontal_wrapped(|ui| {
-        if ui.button("From the marked channel").on_hover_text("The centre and width of the channel dragged in the viewer below").clicked() {
+        if ui.button("From the marked channel").on_hover_text("The centre and width of the channel marked in the picture above").clicked() {
             acts.push(Act::FromMarked);
         }
         if ui.button("Clear").on_hover_text("Everything back to found by itself").clicked() {

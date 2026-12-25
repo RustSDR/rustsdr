@@ -240,6 +240,27 @@ impl App {
     fn flow_body(&mut self, ui: &mut egui::Ui) {
         let check = sdr_ch_flow::check(&self.flow.graph);
         ui.horizontal(|ui| {
+            if self.running_flow() {
+                if ui.button("⏹ Stop").clicked() {
+                    self.stop_decoder();
+                }
+                ui.label(RichText::new("Running on the selected receiver; changes apply as you make them").color(theme::GOOD));
+            } else {
+                let run = ui.add_enabled(check.is_ok() && !self.flow.graph.blocks.is_empty(), super::analysis::primary("▶ Run on receiver"));
+                if run.on_hover_text("Run this graph on the selected receiver, as its decoder: drag the receiver to retune it").clicked() {
+                    self.flow_run();
+                }
+            }
+            if let Some((_, _, what)) = &self.flow.marked {
+                let hint = format!("Run this graph again on the marked {what}, as fast as it goes (mark another with {} in the waterfall)", super::mark::MARK_KEY);
+                if self.flow.marked_run.is_some() {
+                    ui.spinner();
+                    ui.label(RichText::new("Running on the marked signal…").color(theme::TEXT_DIM));
+                } else if ui.add_enabled(check.is_ok() && !self.running_flow(), egui::Button::new("▶ Run on marked signal")).on_hover_text(hint).clicked() {
+                    self.flow_run_marked();
+                }
+            }
+            ui.separator();
             let mut pick = None;
             ui.menu_button("Examples ⏷", |ui| {
                 for (name, g) in sdr_ch_flow::examples() {
@@ -262,6 +283,7 @@ impl App {
             if let Some(g) = pick {
                 self.flow.load(g);
             }
+            ui.separator();
             if ui.button("📂 Open…").on_hover_text("Open a flowgraph saved as JSON").clicked() {
                 self.choose_file("Flowgraph", &["json"], |app, name, bytes| match serde_json::from_slice::<Graph>(&bytes) {
                     Ok(g) => app.flow.load(g),
@@ -284,32 +306,12 @@ impl App {
             if ui.button("🗋 New").on_hover_text("Start an empty graph").clicked() {
                 self.flow.load(Graph::default());
             }
-            ui.separator();
-            if self.running_flow() {
-                if ui.button("⏹ Stop").clicked() {
-                    self.stop_decoder();
-                }
-                ui.label(RichText::new("Running on the selected receiver; changes apply as you make them").color(theme::GOOD));
-            } else {
-                let run = ui.add_enabled(check.is_ok() && !self.flow.graph.blocks.is_empty(), egui::Button::new("▶ Run on receiver"));
-                if run.on_hover_text("Run this graph on the selected receiver, as its decoder: drag the receiver to retune it").clicked() {
-                    self.flow_run();
-                }
-            }
-            if let Some((_, _, what)) = &self.flow.marked {
-                let hint = format!("Run this graph again on the marked {what}, as fast as it goes (mark another with {} in the waterfall)", super::mark::MARK_KEY);
-                if self.flow.marked_run.is_some() {
-                    ui.spinner();
-                    ui.label(RichText::new("Running on the marked signal…").color(theme::TEXT_DIM));
-                } else if ui.add_enabled(check.is_ok() && !self.running_flow(), egui::Button::new("▶ Run on marked signal")).on_hover_text(hint).clicked() {
-                    self.flow_run_marked();
-                }
-            }
         });
         if !self.running_flow() {
             let (text, color) = match &check {
                 Err(e) if !self.flow.graph.blocks.is_empty() => (e.as_str(), theme::BAD),
-                _ => ("Add blocks from the left; drag from an output dot to an input dot to connect, drag the background to pan", theme::TEXT_DIM),
+                _ if self.flow.graph.blocks.is_empty() => ("Start from Examples, or add blocks from the list on the left.", theme::TEXT_DIM),
+                _ => ("Drag from an output dot to an input dot to connect; drag the background to pan.", theme::TEXT_DIM),
             };
             ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
         }
@@ -567,7 +569,8 @@ impl App {
                 }
                 None => {
                     theme::section(ui, "Block");
-                    ui.label(RichText::new("Click a block to see what it does and change its parameters (hover a name for help). While the graph runs they change live.").small().color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Click a block to see and change its settings.").small().color(theme::TEXT_DIM))
+                        .on_hover_text("Hover a parameter's name for help. While the graph runs, changes apply live.");
                 }
             }
             flow_variables(ui, f);

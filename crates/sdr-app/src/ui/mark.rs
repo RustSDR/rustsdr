@@ -121,7 +121,7 @@ impl App {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.label(RichText::new(format!("{}  ·  {} wide  ·  {secs:.1} s", fmt_hz(m.centre()), sdr_core::format_hz(m.width()))).strong());
                 ui.horizontal(|ui| {
-                    if ui.button("🔬  What is this?").on_hover_text("Measure what you marked and look it up in your own signals, the signal database and (if set up) an AI model. The selected receiver moves onto it.").clicked() {
+                    if ui.add(super::analysis::primary("🔬  What is this?")).on_hover_text("Measure what you marked and look it up in your own signals, the signal database and (if set up) an AI model. The selected receiver moves onto it.").clicked() {
                         act = Some(1);
                     }
                     if ui.button("📼  Open as recording").on_hover_text("Open what you marked in a new tab as a recording that repeats, with a receiver on it, to listen or start any decoder").clicked() {

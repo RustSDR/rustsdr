@@ -571,8 +571,17 @@ fn analyse_signal() {
             .is_some(),
         "missing set-up hint"
     );
+    // The answer leads; in Simple mode the measurements fold away.
+    assert!(h.query_by_label("Most likely").is_some(), "no answer at the top");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "analysis");
+    }
+    h.state_mut().set_advanced(false);
+    run_for(&mut h, 200);
+    assert!(h.query_by_label_contains("Signal above noise").is_none(), "measurements not folded in Simple mode");
+    assert!(h.query_by_label("More measurements").is_some(), "measurements not a click away");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "analysis_simple");
     }
 }
 
@@ -2166,6 +2175,9 @@ fn signal_id_what_is_this() {
     assert!(h.query_by_label("0 Hz – 6 GHz").is_some(), "no details");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "signal_id");
+        h.state_mut().set_advanced(false);
+        run_for(&mut h, 200);
+        save(&mut h, "signal_id_simple");
     }
     _ = std::fs::remove_dir_all(&home);
 }
@@ -4213,10 +4225,24 @@ fn recording_viewer_opens_a_temp_recording() {
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("traces at").is_some()), "no channel traces after clicking the annotation");
     assert!(h.query_by_label_contains("Channel at 434.0200").is_some(), "the annotation's band is not the channel");
     save(&mut h, "recording_viewer");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        h.state_mut().set_advanced(false);
+        run_for(&mut h, 200);
+        save(&mut h, "recording_viewer_simple");
+        h.state_mut().set_advanced(true);
+        run_for(&mut h, 100);
+    }
     h.get_by_label("To the Protocol page").scroll_to_me();
     run_for(&mut h, 200);
     h.get_by_label("To the Protocol page").click();
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("WHAT THE 433/868 MHZ DECODERS READ").is_some()), "the slicer's pulses did not reach the Protocol page");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        run_for(&mut h, 200);
+        save(&mut h, "workbench_protocol");
+        h.state_mut().set_advanced(false);
+        run_for(&mut h, 200);
+        save(&mut h, "workbench_protocol_simple");
+    }
     _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4235,6 +4261,16 @@ fn analyse_page_guides_without_the_live_strip() {
     run_for(&mut h, 100);
     assert!(!h.state().strip_shown(), "the live strip shows above the Workbench");
     save(&mut h, "analyse_empty");
+    // The Protocol page says why it is empty and offers the decoder that fills it.
+    h.get_by_label("Protocol").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Nothing to look at yet.").is_some(), "no empty state on the Protocol page");
+    assert!(h.query_by_label("🔍  Start the 433/868 MHz decoder").is_some(), "no next step on the Protocol page");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "workbench_protocol_empty");
+    }
+    h.get_by_label("Analyse").click();
+    run_for(&mut h, 100);
     open_tool(&mut h, "📈 SID chart");
     assert!(wait_until(&mut h, |h| h.state().strip_shown()), "the live strip is gone from other tabs");
 }
