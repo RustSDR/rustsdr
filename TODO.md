@@ -20,7 +20,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Airspy HF+ (Dual port or Discovery): `sdr-dev-airspyhf` `live_airspyhf_streams` (the fine shift puts a known station on its frequency).
 - [ ] Any SoapySDR radio (libSoapySDR and its module installed): `sdr-dev-soapy` `live_radio_streams`; with an RTL-SDR or HackRF set `RUSTSDR_SOAPY_NATIVE=1`, as the bridge hides radios that have a native driver.
 - [ ] A NanoVNA (-H, -H4 or NanoVNA-X): `sdr-vna` `live_nanovna`; then the 📉 Antenna analyser on it (stock firmware's text `scan` and NanoVNA-X's `scan_bin`, a stall by pulling the cable mid-sweep, WebSerial in Chrome).
-- [ ] Screenshots in `ui_render` (`RUSTSDR_SHOTS=<dir>`), looked at by eye.
 
 ### Untested on real hardware
 - [ ] 📉 Antenna analyser › Use the radio with a real noise source and return-loss bridge, on an RTL-SDR and the Mini SDR: the OPEN-to-LOAD margin, whether the trimmed step edges (25 %) clear the tuner's filter, an antenna's SWR against a NanoVNA's; the vector mode on a KrakenSDR.
@@ -105,6 +104,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 ## 3. App
 
+- [ ] Position tab: its screenshot (`position_tab_shows_a_bearings_fix`) shows the spectrum strip above the tab, although `tabs.strip` is false on every frame; find what draws it there.
 - [ ] Conversation hunter: a second radio that listens while the first keeps sweeping (one radio now stops sweeping while it listens).
 - [ ] Activity monitor: Parquet export (the only Rust writer is the large Apache Arrow `parquet` crate).
 - [ ] Passive radar: GMSK demod-and-remodulate for a cleaner GSM reference with two receivers.
