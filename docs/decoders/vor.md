@@ -33,6 +33,8 @@ One line, updated every second:
 
 Which kind of ILS signal it is follows from the depth of the tones (40 % in total for a localizer, 80 % for a glideslope). The ident appears after the decoder has heard it once (two letters: twice).
 
+Each VOR reading also goes out as an event with `freq_hz`, `ident`, `radial_deg` (magnetic, FROM the station) and `quality`, for tools such as position finding.
+
 The demo radio has a VOR on 114.5 MHz (radial 123°, ident RSD) and a localizer on 110.3 MHz (ident IRS).
 
 ## Scan
@@ -45,6 +47,7 @@ No scan: pick the station's frequency in the band list or tune it by hand.
 - Tune the carrier to the centre of the channel; the decoder looks ±20 kHz around it.
 - A radial that wanders or a low quality figure means reflections or a weak signal: move the antenna or go higher.
 - The radial is magnetic. Compared with a map bearing it differs by the local magnetic variation, and by a few degrees on any VOR (its own alignment).
+- A recording of AM-demodulated audio can read low: a receiver that removes DC from its AM audio shifts the 30 Hz tone forward (about 20° for a filter near 13 Hz). Record IQ instead.
 - Nothing shows for a plain carrier or speech: only VOR and ILS signals give a reading.
 
 ## Legal and privacy

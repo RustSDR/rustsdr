@@ -198,6 +198,9 @@ fn real_capture() {
     if let Some(e) = last(&out, "dab_ensemble") {
         eprintln!("tii {} services {}", e["tii"], e["services"].as_array().unwrap().iter().map(|s| format!("{} {} {}", s["label"], s["apps"], s["announcements"])).collect::<Vec<_>>().join(" | "));
     }
+    for e in out.events.iter().filter(|e| e.kind == "dab_tii") {
+        eprintln!("dab_tii {}", e.payload);
+    }
     assert!(last(&out, "dab_ensemble").is_some(), "no ensemble");
 }
 
@@ -273,4 +276,30 @@ fn interferer(len: usize, power: f32) -> Vec<Complex32> {
     let have = z.iter().map(|c| c.norm_sqr()).sum::<f32>() / len as f32;
     let k = (power / have).sqrt();
     z.iter().map(|c| c * k).collect()
+}
+
+/// Three transmitters of a single-frequency network, the earliest not the strongest, at about
+/// 11 dB SNR, and an echo without TII 62.5 µs (three repeats of the TII comb) after one of them:
+/// each one's delay after the earliest from its TII and the impulse response.
+#[test]
+fn tii_delays_of_three_transmitters() {
+    let tx = [(5u8, 7u8, 0.7f32, 0.0f64), (12, 20, 1.0, 12.3), (40, 2, 0.5, 31.7)];
+    let echo = (70, 0, 0.15, 12.3 + 62.5);
+    let one = synth::ensemble(0xC0DE, "RustSDR DAB", &synth::demo_services(), 10);
+    let all = [tx[0], tx[1], tx[2], echo].map(|(m, s, a, us)| (m, s, a, us * ofdm::RATE / 1e6));
+    let one = synth::sfn(&one, &all);
+    let iq: Vec<Complex32> = one.iter().cycle().take(4 * one.len()).copied().collect();
+    let out = run(json!({}), &channel(&iq, 1_000.0, 0.25, ofdm::RATE), ofdm::RATE);
+    for (main, sub, _, us) in tx {
+        let t = out
+            .events
+            .iter()
+            .rev()
+            .find(|e| e.kind == "dab_tii" && e.payload["main"] == main && e.payload["sub"] == sub)
+            .unwrap_or_else(|| panic!("TII {main}/{sub} not heard"));
+        let p = &t.payload;
+        assert_eq!((p["eid"].as_u64(), p["delay_ok"].as_bool()), (Some(0xC0DE), Some(true)), "{p}");
+        let got = p["delay_us"].as_f64().unwrap();
+        assert!((got - us).abs() < 0.3, "TII {main}/{sub}: {got} µs, want {us}");
+    }
 }

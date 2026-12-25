@@ -101,12 +101,17 @@ impl Modulator {
 }
 
 /// One demodulated frame: soft bits (positive = 0) of the FIC (4 × 2 304) and the MSC (4 CIFs),
-/// and the null symbol's power spectrum (FFT bin order) for TII.
+/// and for TII the null symbol's spectrum (FFT bin order, window [`NULL_WINDOW`] samples into the
+/// frame) and the power of the channel impulse response (the PRS window, [`BACKOFF`] early).
 pub struct Frame {
     pub fic: Vec<f32>,
     pub msc: Vec<f32>,
-    pub null: Vec<f32>,
+    pub null: Vec<Complex32>,
+    pub cir: Vec<f32>,
 }
+
+/// Start of the null symbol's FFT window in the frame: its middle.
+pub const NULL_WINDOW: usize = (T_NULL - T_U) / 2;
 
 /// Receiver state, fed with IQ at 2.048 MS/s.
 pub struct Demod {
@@ -139,7 +144,7 @@ pub struct Demod {
 
 /// FFT windows start this many samples into the guard interval before the useful part, so the
 /// impulse response of an on-time frame peaks at this bin.
-const BACKOFF: usize = 48;
+pub const BACKOFF: usize = 48;
 
 impl Default for Demod {
     fn default() -> Self {
@@ -340,8 +345,16 @@ impl Demod {
             snr
         };
 
-        let null = self.fft_at(fs + (T_NULL - T_U) / 2, nco).iter().map(|c| c.norm_sqr()).collect();
+        let null = self.fft_at(fs + NULL_WINDOW, nco);
         let mut prev = self.fft_at(win(1), nco);
+        // The impulse response for TII delays, Hann-tapered over the carriers so a strong
+        // transmitter's sidelobes stay below the weaker ones.
+        for (b, (o, (y, z))) in self.scratch.iter_mut().zip(prev.iter().zip(&self.prs)).enumerate() {
+            let k = if b < T_U / 2 { b as f32 } else { b as f32 - T_U as f32 };
+            *o = y * z.conj() * (0.5 + 0.5 * (std::f32::consts::PI * k / 769.0).cos());
+        }
+        self.ifft.process(&mut self.scratch);
+        let cir = self.scratch.iter().map(|c| c.norm_sqr()).collect();
         let mut y = Vec::with_capacity(T_U);
         let mut ds = Vec::with_capacity((SYMBOLS - 1) * K);
         for l in 2..=SYMBOLS {
@@ -365,7 +378,7 @@ impl Demod {
         self.locked = true;
         self.skip(fs);
         let msc = bits.split_off(3 * SYMBOL_BITS);
-        Some(Frame { fic: bits, msc, null })
+        Some(Frame { fic: bits, msc, null, cir })
     }
 
     /// Soft-bit weight per carrier (mean 1) from this frame's DQPSK symbols `ds` (one row of K per

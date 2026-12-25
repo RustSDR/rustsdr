@@ -20,6 +20,9 @@
 //!   start, duration}, UTC seconds) from the ensemble's SPI service ([`spi`]), by the ensemble time.
 //! - `dab_slide` {sid, name, mime, data_b64}: a slideshow picture (JPEG or PNG) from MOT ([`mot`]),
 //!   from X-PAD or the service's own packet-mode sub-channel, at its TriggerTime by the ensemble time.
+//! - `dab_tii` {eid, main, sub, level_db, delay_us, delay_ok} per transmitter heard, every 1.5 s:
+//!   `delay_us` is its arrival after the earliest transmitter whose delay counts (`delay_ok`),
+//!   from the impulse response averaged over about 3 s ([`tii`]).
 //! - `dab_status` {sync, snr_db, fic_ok_ratio, freq_offset_hz, playing, audio, superframe_sync, error} 2×/s.
 // shortcut: packet-mode data is read for SPI and the playing service's slideshow only, and no
 // reconfiguration handling beyond re-reading FIG 0/1.
@@ -673,7 +676,22 @@ impl RxChannel for Dab {
             sym.clear();
         }
         for f in std::mem::take(&mut self.frames) {
-            self.tii.push(&f.null);
+            if self.tii.push(&f.null, &f.cir) {
+                for t in &self.tii.found {
+                    out.events.push(PluginEvent {
+                        source: 0,
+                        kind: "dab_tii".into(),
+                        payload: json!({
+                            "eid": self.ens.eid,
+                            "main": t.main,
+                            "sub": t.sub,
+                            "level_db": (t.level_db as f64 * 10.0).round() / 10.0,
+                            "delay_us": t.delay_us.map(|d| (d * 1000.0).round() / 1000.0),
+                            "delay_ok": t.delay_ok,
+                        }),
+                    });
+                }
+            }
             self.fic(&f.fic);
             if self.ens.time.is_some_and(|t| self.clock.is_none_or(|c| c.0 != t)) {
                 self.clock = self.ens.time.map(|t| (t, self.t));

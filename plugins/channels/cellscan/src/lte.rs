@@ -89,6 +89,8 @@ pub struct Found {
     pub pbch: Option<Pbch>,
     /// Where that subframe's PSS FFT window starts in the block.
     pub sf0: usize,
+    /// The fraction of a sample (±0.5) the PSS correlation peaks after `sf0`.
+    pub sf0_frac: f64,
 }
 
 /// Exact estimates placed on the multiple of 200 Hz the coarse ones point to; averaging the
@@ -221,8 +223,11 @@ impl LteRx {
         let pci = 3 * nid1 + r as u16;
         // The SSS before this PSS tells which half frame it is; subframe 0 is this one or the next.
         let sf0 = if sf5 { t + HALF } else { t };
+        let p2 = |u: usize| dot(u, exact_hz, 0..NFFT).norm_sqr() as f64;
+        let (a, b, c) = (p2(t - 1), p2(t), p2(t + 1));
+        let sf0_frac = if a - 2.0 * b + c < 0.0 { (0.5 * (a - c) / (a - 2.0 * b + c)).clamp(-0.5, 0.5) } else { 0.0 };
         let pbch = pbch(self.fft128.as_ref(), &shift(sf0, PBCH_SPAN.min(x.len() - sf0), exact_hz), 0, pci);
-        Some(Found { pci, coarse_hz, exact_hz, pbch, sf0 })
+        Some(Found { pci, coarse_hz, exact_hz, pbch, sf0, sf0_frac })
     }
 }
 

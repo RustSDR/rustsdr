@@ -17,6 +17,9 @@
 //! Events: `cell` (one per cell, refreshed: tech, arfcn/freq_hz, power_db, offset_hz, ppm, and
 //! bsic/mcc/mnc/lac/cid, or pci with earfcn/band/rsrp_db, the MIB fields and from SIB1
 //! mcc/mnc/tac/cid/enb_id/cell_barred/freq_band (plmns when shared), or psc on UMTS),
+//! and on GSM and LTE `rx_time_us`, a frame start of the cell by the receive clock (samples since
+//! the channel started over the rate) modulo the frame period (GSM 4.615 ms from the SCH burst,
+//! LTE 10 ms from the PSS/SSS), with `rx_at_s` that frame start unwrapped, and on GSM `power_dbfs`),
 //! `calibration` {ppm, stddev, samples, min, max} and, on GSM, `gsm_block` (each decoded BCCH
 //! block, hex) for GSMTAP export by the host.
 //!
@@ -324,6 +327,8 @@ struct GsmState {
     bursts: usize,
     power: (f64, usize),
     sch: Option<gsm::Sch>,
+    /// Start of the last SCH's frame, in samples at [`gsm::RATE`] since the channel started.
+    sch_at: Option<f64>,
     si: Option<gsm::SysInfo>,
     cid: Option<u16>,
 }
@@ -340,6 +345,10 @@ struct LteState {
     found: usize,
     mib: Option<lte::Mib>,
     rsrp_db: Option<f64>,
+    /// Start of the last frame found, in samples at [`lte::RATE`] since the channel started.
+    frame_at: Option<f64>,
+    /// Samples at [`lte::RATE`] since the channel started.
+    pos: u64,
     sib1: Option<lte::Sib1>,
     /// Input samples being kept for a SIB1 look, when the radio's rate covers the cell.
     raw: Option<Vec<Complex32>>,
@@ -464,6 +473,9 @@ impl RxChannel for Channel {
                                     ("mnc", json!(si.map(|s| &s.mnc))),
                                     ("lac", json!(si.map(|s| s.lac))),
                                     ("cid", json!(g.cid)),
+                                    ("power_dbfs", cell["power_db"].clone()),
+                                    ("rx_time_us", json!(g.sch_at.map(gsm::frame_time_us))),
+                                    ("rx_at_s", json!(g.sch_at.map(|a| a / gsm::RATE))),
                                 ] {
                                     cell[k] = v;
                                 }
@@ -471,7 +483,7 @@ impl RxChannel for Channel {
                                 out.events.push(event("calibration", cal));
                             }
                         }
-                        gsm::Found::Sch(s) => g.sch = Some(s),
+                        gsm::Found::Sch(s, at) => (g.sch, g.sch_at) = (Some(s), Some(at)),
                         gsm::Found::Block(m, fn_) => {
                             if let Some(si) = gsm::parse_si(&m) {
                                 g.cid = si.cid.or(g.cid);
@@ -485,6 +497,7 @@ impl RxChannel for Channel {
             }
             Tech::Lte(l) => {
                 for &s in &self.x {
+                    l.pos += 1;
                     if l.skip > 0 {
                         l.skip -= 1;
                         continue;
@@ -494,6 +507,8 @@ impl RxChannel for Channel {
                         continue;
                     }
                     if let Some(f) = l.rx.search(&l.buf) {
+                        // Subframe 0 starts 6.5 symbols before its PSS window.
+                        l.frame_at = Some((l.pos - lte::BLOCK as u64 + f.sf0 as u64) as f64 + f.sf0_frac - (lte::NFFT * 13 / 2) as f64);
                         if l.pci != Some(f.pci) {
                             (l.pci, l.coarse, l.exact, l.found, l.mib, l.sib1) = (Some(f.pci), Stats::default(), Stats::default(), 0, None, None);
                         }
@@ -509,6 +524,8 @@ impl RxChannel for Channel {
                             && let Some((mut cell, cal)) = report("lte", &Stats(lte::resolve(&l.coarse.0, &l.exact.0)), 50.0, freq, power)
                         {
                             cell["pci"] = f.pci.into();
+                            cell["rx_time_us"] = json!(l.frame_at.map(|a| (a / lte::RATE * 1e6).rem_euclid(10_000.0)));
+                            cell["rx_at_s"] = json!(l.frame_at.map(|a| a / lte::RATE));
                             lte_fields(&mut cell, freq, l.mib.as_ref(), l.rsrp_db);
                             if let Some(s) = &l.sib1 {
                                 sib1_fields(&mut cell, s);
@@ -613,12 +630,40 @@ mod tests {
         assert!(run(CellScan { kind: "gsm" }, freq, rate, &noise).is_empty());
     }
 
+    /// Two cells in one run, one starting its frames a known time after the other: the
+    /// difference of their frame times by the receive clock.
+    #[test]
+    fn gsm_frame_timing_between_two_cells() {
+        let (freq, rate) = (935.2e6, 2.0e6);
+        let rx_time = |iq: &[Complex32]| {
+            let ev = run(CellScan { kind: "gsm" }, freq, rate, iq);
+            let cell = &ev.iter().rev().find(|e| e.kind == "cell").expect("a cell").payload;
+            assert_eq!(cell["power_dbfs"], cell["power_db"]);
+            cell["rx_time_us"].as_f64().expect("rx_time_us")
+        };
+        let a = rx_time(&synth::c0(0x2D, &[gsm::tests::si3()], 51 * 5, rate, 1_500.0, 15.0, 7));
+        // Half-microsecond steps: a fraction of a working-rate sample (1.85 µs).
+        for d in [2_475, 5_001, 6_666] {
+            let mut rng = synth::Rng::new(d as u64);
+            let mut b: Vec<Complex32> = (0..d).map(|_| rng.gauss(0.01)).collect();
+            b.extend(synth::c0(0x11, &[gsm::tests::si3()], 51 * 5, rate, -2_500.0, 15.0, 8));
+            let want = (d as f64 / rate * 1e6).rem_euclid(4_615.385);
+            let got = (rx_time(&b) - a).rem_euclid(4_615.385);
+            assert!((got - want).abs() < 0.5, "{d} samples late: {got} µs, want {want}");
+        }
+        // No SCH heard: no frame time.
+        let mut rng = synth::Rng::new(3);
+        let noise: Vec<Complex32> = (0..300_000).map(|_| rng.gauss(0.1)).collect();
+        assert!(run(CellScan { kind: "gsm" }, freq, rate, &noise).is_empty());
+    }
+
     #[test]
     fn lte_pci_and_offset() {
         let freq = 1842.5e6;
-        for (pci, off) in [(0, 7_400.0), (1, -12_345.0), (152, 3_000.0), (302, 25_100.0), (503, -800.0)] {
+        let mut first = None;
+        for (pci, off, cut) in [(0, 7_400.0, 4321), (1, -12_345.0, 1000), (152, 3_000.0, 9_999), (302, 25_100.0, 19_000), (503, -800.0, 77)] {
             let mut iq = synth::lte(pci, 52, off, 10.0, pci as u64 + 1);
-            iq.drain(..4321);
+            iq.drain(..cut);
             let ev = run(CellScan { kind: "lte" }, freq, lte::RATE, &iq);
             let cell = &ev.iter().rev().find(|e| e.kind == "cell").unwrap_or_else(|| panic!("PCI {pci}: no cell")).payload;
             assert_eq!(cell["pci"], pci, "{cell}");
@@ -628,6 +673,10 @@ mod tests {
             assert_eq!((cell["earfcn"].as_u64(), cell["band"].as_str()), (Some(1575), Some("B3")));
             assert_eq!((cell["n_rb"].as_u64(), cell["bandwidth_mhz"].as_f64(), cell["ports"].as_u64()), (Some(50), Some(10.0), Some(1)), "{cell}");
             assert!(cell["rsrp_db"].is_f64());
+            // The frames start every 19 200 samples from sample 0 before the cut.
+            let late = cell["rx_time_us"].as_f64().unwrap() - (-(cut as f64) / lte::RATE * 1e6).rem_euclid(10_000.0);
+            let first = *first.get_or_insert(late);
+            assert!(((late - first + 5_000.0).rem_euclid(10_000.0) - 5_000.0).abs() < 0.5, "PCI {pci}: {late} µs late, the first {first}");
         }
     }
 

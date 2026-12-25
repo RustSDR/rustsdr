@@ -23,7 +23,7 @@ Once RustSDR locks onto an ensemble, it shows the ensemble name and its station 
 
 Under **Ensemble data** you see more of what the ensemble sends:
 
-- **Transmitters heard.** Many DAB transmitters add an ID to the short silence at the start of each frame (TII). RustSDR lists each ID it hears as main/sub (for example 3/5), with its level in dB below the strongest. RustSDR has no list of transmitter sites, so it shows only the IDs.
+- **Transmitters heard.** Many DAB transmitters add an ID to the short silence at the start of each frame (TII). RustSDR lists each ID it hears as main/sub (for example 3/5), with its level in dB below the strongest. RustSDR has no list of transmitter sites, so it shows only the IDs. For each ID it also measures how many microseconds after the first transmitter its signal arrives, every 1.5 seconds (`dab_tii` events with `eid`, `main`, `sub`, `level_db`, `delay_us` and `delay_ok`, which is false when the delay is unsure), for position finding.
 - **Announcements.** Which kinds of announcement each station takes part in (traffic, news, weather and so on), and any announcement on air now.
 - **Data.** The data services a station has, such as the slideshow or the programme guide.
 - **Service following.** Where the same stations are on other ensembles or on FM, with their frequencies.

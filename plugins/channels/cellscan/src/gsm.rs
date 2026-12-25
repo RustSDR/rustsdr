@@ -273,7 +273,9 @@ pub struct Fcch {
 /// What the receiver decoded.
 pub enum Found {
     Fcch(Fcch),
-    Sch(Sch),
+    /// The SCH and where its burst starts, the start of its TDMA frame: in samples at [`RATE`]
+    /// since the receiver started (fractional).
+    Sch(Sch, f64),
     /// A BCCH block (frames 2–5) and the frame number of its first burst.
     Block([u8; 23], u32),
 }
@@ -410,7 +412,7 @@ impl GsmRx {
                     let Some(b) = find_burst(&d, (start - from as f64) as isize, SEARCH, &SCH_TRAINING, 42) else { continue };
                     let soft: Vec<f32> = b.soft[3..42].iter().chain(&b.soft[106..145]).copied().collect();
                     if let Some(s) = sch_decode(&soft) {
-                        found.push(Found::Sch(s));
+                        found.push(Found::Sch(s, from as f64 + b.start));
                         if s.t3p == 0 {
                             self.jobs.push(Job::Bcch { start: from as f64 + b.start + 2.0 * FRAME as f64, offset, bcc: s.bsic & 7, fn_: s.frame_number() + 1 });
                         }
@@ -439,6 +441,12 @@ impl GsmRx {
             }
         }
     }
+}
+
+/// A TDMA frame start at sample `at` (see [`Found::Sch`]) as receive-clock time modulo the frame
+/// period (4.615 ms), in µs.
+pub fn frame_time_us(at: f64) -> f64 {
+    (at / RATE * 1e6).rem_euclid(FRAME as f64 / SYMBOL_RATE * 1e6)
 }
 
 /// GSM bands: (name, first ARFCN, last ARFCN, downlink MHz of the first). E-GSM is two rows.

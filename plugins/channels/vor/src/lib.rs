@@ -12,10 +12,12 @@
 //! Jon Beniston M7RCE): 30 Hz phases over one second, depths as tone amplitude over the carrier;
 //! cross-checked against martinber/vor-python-decoder `decoder.py` (MIT, © Martín Bernardi).
 //!
-//! Emits one `vor` event a second while a navaid is heard: `type` "vor" with `radial` (degrees,
-//! averaged over 5 s) and `quality` (0–1, how steady those 5 s were), or `type` "localizer" /
-//! "glideslope" (by the summed depth, 40 % or 80 %) with `ddm` and `sdm`; and `ident`, the Morse
-//! word heard most often.
+//! Emits one `vor` event a second while a navaid is heard: `type` "vor" with `radial_deg` (magnetic,
+//! FROM the station, averaged over 5 s; also as `radial`) and `quality` (0–1, how steady those 5 s
+//! were), or `type` "localizer" / "glideslope" (by the summed depth, 40 % or 80 %) with `ddm` and
+//! `sdm`; and `ident`, the Morse word heard most often, and `freq_hz` (the setting, null if unset).
+//!
+//! Settings `{freq_hz}`: the RF frequency, set by the host, only echoed in the events.
 
 use num_complex::{Complex32, Complex64};
 use sdr_core::{Error, PluginEvent, Result};
@@ -55,6 +57,7 @@ impl RxChannelPlugin for VorPlugin {
 }
 
 pub struct Vor {
+    freq_hz: Option<f64>,
     rate: f64,
     nco: Nco,
     /// Same factor for both: their delays cancel in the phase comparison.
@@ -85,6 +88,7 @@ impl Vor {
         let factor = ((input_rate / WORK_RATE).floor() as usize).max(1);
         let rate = input_rate / factor as f64;
         Self {
+            freq_hz: None,
             rate,
             nco: Nco::new(SUBCARRIER_HZ, input_rate),
             dec_env: Decimator::new(factor),
@@ -175,9 +179,12 @@ impl Vor {
                 self.radials.pop_front();
             }
             let mean = self.radials.iter().sum::<Complex64>() / self.radials.len() as f64;
+            let radial = mean.arg().to_degrees().rem_euclid(360.0);
             return Some(json!({
                 "type": "vor",
-                "radial": mean.arg().to_degrees().rem_euclid(360.0),
+                "freq_hz": self.freq_hz,
+                "radial": radial,
+                "radial_deg": radial,
                 "quality": mean.norm(),
                 "var_depth": var_depth,
                 "ref_dev_hz": ref_dev,
@@ -197,6 +204,7 @@ impl Vor {
         (sdm > 0.25).then(|| {
             json!({
                 "type": if sdm > 0.6 { "glideslope" } else { "localizer" },
+                "freq_hz": self.freq_hz,
                 "ddm": d90 - d150,
                 "sdm": sdm,
                 "depth90": d90,
@@ -247,14 +255,17 @@ impl RxChannel for Vor {
     }
 
     fn settings(&self) -> Value {
-        Value::Null
+        json!({ "freq_hz": self.freq_hz })
     }
 
     fn set_settings(&mut self, settings: Value) -> Result<()> {
         match settings {
             Value::Null => Ok(()),
-            Value::Object(m) if m.is_empty() => Ok(()),
-            _ => Err(Error::InvalidArgument("vor has no settings".into())),
+            Value::Object(m) if m.keys().all(|k| k == "freq_hz") => {
+                self.freq_hz = m.get("freq_hz").and_then(Value::as_f64).filter(|&f| f > 0.0);
+                Ok(())
+            }
+            _ => Err(Error::InvalidArgument("vor takes only freq_hz".into())),
         }
     }
 }
@@ -320,11 +331,11 @@ mod tests {
 
     #[test]
     fn vor_radials() {
-        for (radial, rate) in [(0.0, 48_000.0), (123.0, 40_000.0), (270.0, 96_000.0), (359.5, 48_000.0)] {
+        for (radial, rate) in [(0.0, 48_000.0), (37.0, 40_000.0), (90.0, 48_000.0), (123.0, 40_000.0), (180.0, 96_000.0), (270.0, 96_000.0), (359.5, 48_000.0)] {
             let ev = run(&iq(&synth::vor(radial, "CPH", 6.0, rate), rate, 150.0, 0.3), rate);
             let last = ev.last().expect("a reading");
             assert_eq!(last["type"], "vor", "{last}");
-            let got = last["radial"].as_f64().unwrap();
+            let got = last["radial_deg"].as_f64().unwrap();
             assert!(angle_diff(got, radial) < 1.0, "radial {radial}: read {got}");
             assert!(last["quality"].as_f64().unwrap() > 0.99, "{last}");
             assert!((last["ref_dev_hz"].as_f64().unwrap() - 480.0).abs() < 20.0, "{last}");
@@ -336,6 +347,21 @@ mod tests {
         let rate = 48_000.0;
         let ev = run(&iq(&synth::vor(45.0, "KAS", 25.0, rate), rate, 0.0, 0.2), rate);
         assert_eq!(ev.last().unwrap()["ident"], "KAS", "{:?}", ev.last());
+    }
+
+    #[test]
+    fn events_carry_the_frequency_setting() {
+        let rate = 48_000.0;
+        let mut ch = VorPlugin.create(json!({ "freq_hz": 114.5e6 }), rate).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq(&synth::vor(37.0, "RSD", 3.0, rate), rate, 0.0, 0.2).chunks(4_801) {
+            RxChannel::process(ch.as_mut(), c, &mut out);
+        }
+        let last = &out.events.last().expect("a reading").payload;
+        assert_eq!(last["freq_hz"], 114.5e6);
+        assert!(angle_diff(last["radial_deg"].as_f64().unwrap(), 37.0) < 1.0, "{last}");
+        assert!(ch.set_settings(json!({ "preset": "x" })).is_err());
+        assert!(VorPlugin.create(Value::Null, rate).is_ok());
     }
 
     #[test]
@@ -379,7 +405,10 @@ mod tests {
     }
 
     /// A real recording as a PCM WAV (8 or 16 bit): AM-demodulated audio (martinber/vor-python-decoder
-    /// `samples/*.wav`), or with `RUSTSDR_VOR_IQ=1` a stereo I/Q file (sigidwiki `Vor_IQ.zip`):
+    /// `samples/*.wav`; these read about 22° below the bearings in their names because the
+    /// recording's AM demodulator removed DC with a first-order high-pass near 13 Hz, seen in the
+    /// noise floor's roll-off below 15 Hz, which advances the AM 30 Hz tone by atan(13/30) ≈ 23°
+    /// and leaves the 9960 Hz subcarrier alone; IQ input has no such filter), or with `RUSTSDR_VOR_IQ=1` a stereo I/Q file (sigidwiki `Vor_IQ.zip`):
     /// `RUSTSDR_VOR_WAV=path cargo test -p sdr-ch-vor real_vor_recording -- --ignored --nocapture`.
     #[test]
     #[ignore]

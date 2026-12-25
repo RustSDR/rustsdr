@@ -7,10 +7,11 @@ use crate::fec::{Protection, conv_encode, prbs, unpack};
 use crate::fic::{Subchannel, build};
 use crate::mp2;
 use crate::msc::Encoder;
-use crate::ofdm::{CIF_BITS, Modulator, SYMBOL_BITS};
+use crate::ofdm::{CIF_BITS, K, Modulator, SYMBOL_BITS, T_F, T_NULL, T_U, prs};
 use crate::pad::{dls_groups, mot_pad_fields, pad_fields};
 use crate::tables::UEP_INDEX;
 use num_complex::Complex32;
+use rustfft::FftPlanner;
 use sdr_aac::Config;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,6 +257,51 @@ pub fn ensemble(eid: u16, label: &str, services: &[Service], frames: usize) -> V
             all.extend(msc);
             let blocks: Vec<Vec<u8>> = all.chunks(SYMBOL_BITS).map(<[u8]>::to_vec).collect();
             out.extend(modulator.frame(&blocks));
+        }
+    }
+    out
+}
+
+/// A null symbol with the TII carriers of `tx` (main, sub, amplitude) at the level of the other
+/// symbols' carriers (EN 300 401 §14.8): both carriers of a pair take the phase reference symbol's
+/// phase of the first, referenced to the last `T_U` samples (the rest is a cyclic prefix).
+pub fn tii_null(tx: &[(u8, u8, f32)]) -> Vec<Complex32> {
+    let (mut z, p) = (vec![Complex32::default(); T_U], prs());
+    let bin = |k: i32| k.rem_euclid(T_U as i32) as usize;
+    for &(main, sub, a) in tx {
+        for k in crate::tii::carriers(main, sub) {
+            z[bin(k)] = p[bin(k)] * a;
+            z[bin(k + 1)] = p[bin(k)] * a;
+        }
+    }
+    FftPlanner::new().plan_fft_inverse(T_U).process(&mut z);
+    let scale = 1.0 / (K as f32).sqrt();
+    (0..T_NULL).map(|n| z[(n + 2 * T_U - T_NULL) % T_U] * scale).collect()
+}
+
+/// A single-frequency network: the frames `iq` (an even number, repeating seamlessly) as received
+/// from each transmitter `(main, sub, amplitude, delay in samples)`, each with its TII in the null
+/// symbol of the odd frames (a main ID of 70 or more sends none: an echo). The delays are circular, so the result repeats seamlessly too.
+pub fn sfn(iq: &[Complex32], tx: &[(u8, u8, f32, f64)]) -> Vec<Complex32> {
+    let n = iq.len();
+    assert!(n.is_multiple_of(2 * T_F));
+    let mut planner = FftPlanner::new();
+    let (fft, ifft) = (planner.plan_fft_forward(n), planner.plan_fft_inverse(n));
+    let mut out = vec![Complex32::default(); n];
+    for &(main, sub, a, delay) in tx {
+        let mut x = iq.to_vec();
+        let null = tii_null(&[(main, sub, 1.0)]);
+        for f in (T_F..n).step_by(2 * T_F) {
+            x[f..f + T_NULL].copy_from_slice(&null);
+        }
+        fft.process(&mut x);
+        for (i, v) in x.iter_mut().enumerate() {
+            let f = if i < n / 2 { i as f64 } else { i as f64 - n as f64 };
+            *v *= Complex32::from_polar(a / n as f32, (-std::f64::consts::TAU * f * delay / n as f64) as f32);
+        }
+        ifft.process(&mut x);
+        for (o, v) in out.iter_mut().zip(x) {
+            *o += v;
         }
     }
     out

@@ -18,7 +18,9 @@
 //! implementation in `cellscan` (`sdr_ch_cellscan::gsm`); this crate adds the extra SI parsing
 //! ([`si`]), the cell-info event, and the export framing ([`export`]).
 //!
-//! Events: `gsm` (one merged cell record, refreshed) and `gsm_block` (each decoded BCCH block as
+//! Events: `gsm` (one merged cell record, refreshed, with `power_dbfs` and `rx_time_us`: the start
+//! of the last SCH's frame by the receive clock, samples since the channel started over the rate,
+//! modulo the 4.615 ms frame; `rx_at_s` unwrapped) and `gsm_block` (each decoded BCCH block as
 //! hex, for GSMTAP export by the host).
 
 pub mod export;
@@ -96,7 +98,7 @@ impl RxChannelPlugin for GsmPlugin {
 
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
         let settings: Settings = serde_json::from_value(settings).unwrap_or_default();
-        Ok(Box::new(Channel { settings, front: Front::new(input_rate), x: Vec::new(), rx: gsm::GsmRx::default(), cell: Map::new(), sch: None, power: (0.0, 0), blocks: 0 }))
+        Ok(Box::new(Channel { settings, front: Front::new(input_rate), x: Vec::new(), rx: gsm::GsmRx::default(), cell: Map::new(), sch: None, sch_at: None, power: (0.0, 0), blocks: 0 }))
     }
 }
 
@@ -108,6 +110,8 @@ struct Channel {
     /// The merged cell record, built up as SI messages arrive.
     cell: Map<String, Value>,
     sch: Option<gsm::Sch>,
+    /// Start of the last SCH's frame, in samples at [`gsm::RATE`] since the channel started.
+    sch_at: Option<f64>,
     /// (sum of |x|², count) for the power readout.
     power: (f64, usize),
     blocks: u32,
@@ -160,8 +164,13 @@ impl Channel {
             c.insert("bcc".into(), json!(s.bsic & 7));
             c.insert("fn".into(), json!(s.frame_number()));
         }
+        if let Some(at) = self.sch_at {
+            c.insert("rx_time_us".into(), json!(gsm::frame_time_us(at)));
+            c.insert("rx_at_s".into(), json!(at / gsm::RATE));
+        }
         if self.power.1 > 0 {
             c.insert("power_db".into(), json!(db(self.power.0 / self.power.1 as f64)));
+            c.insert("power_dbfs".into(), json!(db(self.power.0 / self.power.1 as f64)));
         }
         Value::Object(c)
     }
@@ -179,7 +188,7 @@ impl RxChannel for Channel {
         for f in found {
             match f {
                 gsm::Found::Fcch(_) => {}
-                gsm::Found::Sch(s) => self.sch = Some(s),
+                gsm::Found::Sch(s, at) => (self.sch, self.sch_at) = (Some(s), Some(at)),
                 gsm::Found::Block(m, fn_) => {
                     self.blocks += 1;
                     self.merge_si(&m);
@@ -254,6 +263,8 @@ mod tests {
         assert_eq!((cell["bsic"].as_u64(), cell["ncc"].as_u64(), cell["bcc"].as_u64()), (Some(0x2D), Some(5), Some(5)));
         assert_eq!(cell["neighbours"], json!(neighbours));
         assert!(cell["power_db"].as_f64().is_some());
+        assert_eq!(cell["power_dbfs"], cell["power_db"]);
+        assert!((0.0..4615.4).contains(&cell["rx_time_us"].as_f64().unwrap()), "{cell}");
 
         // Privacy self-check: no cleartext subscriber identity anywhere in the output.
         for e in &ev {
