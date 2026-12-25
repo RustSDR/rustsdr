@@ -35,7 +35,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] One-radio echo test on a strong FM station; passive radar with GSM on a real mast.
 - [ ] Room sweep + Save/Compare with a 433 MHz remote; typed digits and the mode menu.
 - [ ] TEMPEST: Sweep › This computer on real hardware: the load test and its span sweep, the screen lab on a real monitor with a HackRF, the keyboard lab on a real USB keyboard.
-- [ ] AI with a real key: "✨ Ask the AI to decode this" on a 433 MHz row, a sweep row and the whole sweep.
 - [ ] Browser build with WebUSB in Chrome on real radios; the web receiver on a real phone. The RTL-SDR passes in Chrome (sound, waterfall, RDS).
 - [ ] Mini SDR (MSi2500) in the browser: it connects (the chooser lists it as "RSP1"), but only about half the samples arrive at 2 MS/s with 14-bit samples, and it still failed with 8-bit ones. After an earlier session it may send nothing until unplugged; the page now resets it over USB first. Next: count the USB reads that come back per second against the expected rate, try 32 reads in flight (as the desktop), and check whether the page's 5 ms read loop or the WebUSB transfers are the bottleneck. The desktop driver is fine.
 - [ ] Airspy and Airspy HF+ over WebUSB in Chrome; the Airspy gain steps in dB; the HF+ calibration from flash and its AGC.
