@@ -48,6 +48,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Airspy and Airspy HF+ over WebUSB in Chrome; the Airspy gain steps in dB; the HF+ calibration from flash and its AGC.
 - [ ] Follow the rig's dial with a real rig through rigctld.
 - [ ] Packet BBS on air: a real rig (rigctld and VOX), a real OxideBBS, and callers using another TNC (a hardware TNC or other KISS software) at 1200 baud.
+- [ ] Packet BBS dry run on Windows: on Windows CI the dry-run WAV reads back with no frame although the burst was sent, so `dry_run_writes_the_answer_and_checks_the_licence` is skipped there; run it on a Windows machine and fix the cause.
 - [ ] A hardware smoke test per release, per OS and in Chrome: HackRF and RTL-SDR play FM broadcast (both pass from the command line on macOS, the HackRF with RDS and with no short reads at 2–20 MS/s); the waterfall in the app keeps up at 20 MS/s (HackRF) and 2.4 MS/s on the web.
 
 ### Decoders on air
