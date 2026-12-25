@@ -420,7 +420,7 @@ applied); an IDEN_UP_VU offset magnitude of 0 means "no uplink/simplex" for us. 
 (WACN, SYSID, RFSS, site): adjacent sites may define the same identifier differently. A grant whose identifier has no
 IDEN yet: keep the grant, emit `freq_hz` = none, and resolve when the IDEN arrives (IDENs repeat every few seconds).
 
-Manufacturer TSBKs (MFID ≠ 0) are skipped today. Optional: Motorola (MFID 0x90) opcode 0x02 "group regroup channel
+Manufacturer TSBKs (MFID ≠ 0): Motorola and L3Harris ones are named, their fields not read; others are skipped. Optional: Motorola (MFID 0x90) opcode 0x02 "group regroup channel
 grant" and 0x03 "channel update" (patch groups) use the same channel field positions as 0x00/0x02.
 
 ### 6.2 Voice channel link control (LDU1, TDULC)

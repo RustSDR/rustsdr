@@ -6,10 +6,11 @@
   - Test vectors are marked either **ref sample** (a payload printed in a comment of the file named; these come from real captures posted to the project) or **synthetic** (built by the spec author's scratch script from the layout in this spec, then decoded back by the same script; not committed). None come from our own hardware yet.
 
 ## Implementation status
-- **Implemented in:** `plugins/channels/ism/src/tpms.rs` (all sensors, line bits, codings, checks, ID hash), routed from `plugins/channels/ism/src/decoders.rs`; `plugins/channels/ism/src/lib.rs` drops `pulses_us` for `tpms_…` decodes. Demo Citroën sensor on 433.92 MHz in `plugins/devices/demo`. The §2 CRC-8 and CRC-16 are local functions in `tpms.rs`; the CRC-16 is the same MSB-first algorithm as the shared `crates/sdr-dsp/src/crc.rs` `crc16`, but does not call it yet.
+- **Implemented in:** `plugins/channels/ism/src/tpms.rs` (all sensors, line bits, codings, checks, ID hash), routed from `plugins/channels/ism/src/decoders.rs`; `plugins/channels/ism/src/lib.rs` drops `pulses_us` for `tpms_…` decodes. Demo Citroën sensor on 433.92 MHz in `plugins/devices/demo`. The §2 CRC-8 is a local function in `tpms.rs`; the CRC-16 is the shared `crates/sdr-dsp/src/crc.rs` `crc16`.
 - **Done:** §1 privacy (per-receiver keyed hash, 6 hex digits; no pulses, no raw dumps), §2–§3 (fitted clock within ±15 %, sync search anywhere, both FSK polarities, up to 3 padded closing-gap bits, next-sync retry), every decoder of §4 and §5.2–§5.26 in the §6 order, the two identify-only entries (`tpms_jansite`, `tpms_imars`), §7 output.
-- **Partial / Not implemented:** none of the listed sensors is missing. The Schrader motorcycle RDC3 (open question 5) is not implemented.
-- **Tests:** in `tpms.rs`: `every_vector_decodes_through_the_router` (every vector in the table below, at the pulse level), `a_flipped_bit_or_a_broken_cell_is_rejected`, `spec_line_bits_and_reference_rows`, `sensor_fields`, `inverted_fsk_polarity_decodes`, `noise_is_not_a_tyre_sensor`, `id_hash_is_per_receiver`; in `lib.rs`: `tyre_sensor_through_rf` (one event, hashed ID, no pulses). TyreGuard 400, Gear Hive, Sefis M3 and Jansite TY588 have no vector in this spec; the tests use vectors built from the layouts here.
+- **Partial / Not implemented:** none of the listed sensors is missing.
+- **Added beyond §4-§5:** the Schrader motorcycle RDC3 from open question 5 (`tpms_schrader_motorcycle`) and Jansite TY-468 (`tpms_jansite_ty468`, pressure and temperature, no ID), which §5 lists as identify-only.
+- **Tests:** in `tpms.rs`: `every_vector_decodes_through_the_router` (every vector in the table below, at the pulse level), `a_flipped_bit_or_a_broken_cell_is_rejected`, `spec_line_bits_and_reference_rows`, `sensor_fields`, `motorcycle_and_ty468`, `inverted_fsk_polarity_decodes`, `noise_is_not_a_tyre_sensor`, `id_hash_is_per_receiver`; in `lib.rs`: `tyre_sensor_through_rf` (one event, hashed ID, no pulses). TyreGuard 400, Gear Hive, Sefis M3 and Jansite TY588 have no vector in this spec; the tests use vectors built from the layouts here.
 - **Deviations from this spec:**
   - Per-frame counters (Citroën/Hyundai repeat, TRW sequence, Mercedes and Gear Hive counters) are not put in the values, so a burst's copies fold into one event.
   - Pulse-count gates (§4) are wider than the starting values: 52 µs MC families 60–420, DMC and other mid-length families 40–260, OOK Schrader 30–140; Jansite Solar and truck 60–1024.
@@ -25,7 +26,7 @@
 
 ### 1. Scope, purpose, privacy
 
-Every car sold in the EU since 2014 has a tyre-pressure system. Most measure directly: a sensor on each valve sends pressure, temperature and a few status bits on 433.92 MHz (315 MHz in the US, Japan and Korea). They send every 15–60 s while the car moves, a burst of 2–11 copies each time, a few times an hour or not at all while it is parked, and a burst on demand when a workshop tool wakes them with 125 kHz LF. RustSDR only **listens**; it never transmits and never sends the LF wake-up.
+Every car sold in the EU since 2014 has a tyre-pressure system. Most measure directly: a sensor on each valve sends pressure, temperature and a few status bits on 433.92 MHz (315 MHz in the US, Japan and Korea). They send every 15–60 s while the car moves, a burst of 2–11 copies each time, a few times an hour or not at all while it is parked, and a burst on demand when a workshop tool wakes them with 125 kHz LF. RustSDR only **listens** to TPMS; it never sends sensor frames or the LF wake-up.
 
 **Privacy.** The sensor ID is unique to one sensor and does not change for the 5–10 years the sensor lasts. It is sent unencrypted every minute, so it can be used to follow a car. RustSDR treats it as personal data:
 

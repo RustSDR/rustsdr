@@ -12,8 +12,8 @@
 
 - **Implemented in:** `plugins/devices/rtlsdr/src/` (`rtl.rs` driver over an async control-transfer port, `calc.rs` register maths, `fc2580.rs`, `fc0013.rs`, `lib.rs` device plugin for nusb and WebUSB). USB transport and bulk streaming: `adapters/usb/src/lib.rs`. The rtl_tcp server (`plugins/devices/rtltcp/src/server.rs`) shares a local stick over the network.
 - **Done:** 1 (ids, endpoint, cu8 format), 2, 3, 4, 5 (an unknown tuner opens in direct sampling mode 1), E4000 and FC0012 (ported from osmocom's `tuner_e4k.c` and `tuner_fc0012.c` in `e4k.rs` and `fc0012.rs`, not in this spec; untested on hardware), 6, 7, 8 (R820T/R820T2/R828D, Blog V4 and V4L input switching, generic R828D input), 9.1–9.5, 10.1, 10.3 (GPIO 0), 10.5, 11, 12 and 13.
-- **Partial:** 10.4: EEPROM read only (`Rtl::read_eeprom`, not called by the app); no write. 8.8: the IF filter follows the sample rate; there is no separate bandwidth setting. 5.2: no user crystal override.
-- **Not implemented:** 10.2, 12.9, 13.10 offset tuning; Blog fork automatic direct sampling (10.1); EEPROM-forced bias tee (10.3); isochronous or other transfer types.
+- **Partial:** 8.8: a separate bandwidth setting (`bandwidth_hz`, 200 kHz to 8 MHz) sets the IF filter on R82xx and E4000; without it the filter follows the sample rate. 5.2: no user crystal override.
+- **Not implemented:** 10.2, 12.9, 13.10 offset tuning; Blog fork automatic direct sampling (10.1); EEPROM read and write (10.4) and the EEPROM-forced bias tee (10.3); isochronous or other transfer types.
 - **Added (not in this spec):** a `dither` setting (R0x12 bit 4, 1 = off) that coherent receivers turn off; a check that stops with an error when the stick keeps replaying one sample block (`repeats` in `lib.rs`).
 - **Tests:** `calc.rs`: `fir_matches_spec`, `if_registers_match_spec`, `resampler_matches_spec`, `ppm_matches_spec`, `pll_matches_worked_examples`, `mux_rows`, `bandwidth_matches_spec`, `gains_match_spec`. `rtl.rs` (recording fake USB): `open_detects_r820t_and_matches_shadow_after_init`, `baseband_init_writes_fir_and_dummy_reads`, `tune_100mhz_writes_example_a_burst`, `rate_2048k_then_tune_matches_example_c`, `gain_manual_and_auto`, `direct_sampling_selects_i_or_q_branch`, `bias_tee_toggles_gpio0_level`. `fc2580.rs`: `spec_12_11_vectors`, `crystal_28_8_and_filter_bytes`, `hz_resolution_and_range`. `fc0013.rs`: `spec_13_12_vectors`, `range_edges_and_gap`, `tracking_and_gain`. `lib.rs`: `start_then_only_changed_settings_reach_the_stick`, `cu8_centres_on_127_5`, `finds_a_replayed_block_only`, and the hardware-only `live_dongle_streams_without_drops` (ignored by default).
 - **Deviations from this spec:**
@@ -28,7 +28,7 @@
   - `rtl.rs`: no 5 ms wait before each FC2580 filter-calibration poll; USB latency covers it.
   - `rtl.rs`: FC2580 uses the band's own filter after each tune (VHF 6.8, UHF 7.8, L 1.53 MHz), not one picked from a wanted bandwidth.
   - `lib.rs` (browser): tuning and setting errors come back from the next `read` and stop the source.
-  - `plugins/devices/rtltcp/src/lib.rs`: the rtl_tcp client knows only the R820T/R828D gain table; no browser support (no raw TCP).
+  - `plugins/devices/rtltcp/src/lib.rs`: rtl_tcp does not say if a stick is a Blog V4, so HF up-conversion below 24 MHz is refused on an R82xx; no browser support (no raw TCP).
 
 Conventions in this document:
 

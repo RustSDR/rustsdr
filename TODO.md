@@ -4,7 +4,7 @@ What is missing or still required, by theme. Design decisions and history are in
 
 Legend: 📡 needs hardware · ⏸ later, by choice
 
-Done so far: the receiver, the decoders, sweeps and the Monitor, MCP, the web receiver and the browser build are built and tested on the demo radio; README.md lists what works.
+Done so far: the receiver, the decoders, sweeps and the Monitor, MCP, the web receiver and the browser build are built and tested on the demo radio; docs/guide.md describes what works.
 
 What blocks the rest:
 - **Hardware or real recordings** (§ 1, and the "on a real recording" and "no frame facts" lines in § 2 and § 8): radios, antennas, a dish, real networks, and captures of the ISM devices whose frames are not published. Most DMR, TETRA and GNSS `shortcut:` comments wait on real captures too.
@@ -128,7 +128,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 ### Flowgraph (design and order in docs/specs/flowgraph.md)
 - [ ] Long tail: impairment blocks, generic OFDM, wavelets, socket/ZeroMQ outputs, a per-instance sample-rate hook in `sdr-plugin-api`.
 - [ ] The opened graphs ("Open as flowgraph") tested on golden recordings, not only on synthetic signals.
-- [ ] Transmit blocks (modulators, encoders, radio sinks) behind `sdr_core::tx::check`, after the HackRF transmit core (§ 4).
+- [ ] Transmit blocks (modulators, encoders, radio sinks) behind `sdr_core::tx::check`, the gate the HackRF transmit core uses (§ 4).
 
 ## 4. Devices and remote
 
@@ -179,17 +179,17 @@ Receive-only; test only on equipment you own. This is not legal advice.
 - [ ] Golden tests on real recordings (`testdata/golden.sh`): ADS-B, FT8, cubesats, HFDL, aero, STD-C, VDL2, SARSAT, ISM, APT and APRS so far. Still open: DSC and DAB, the known gaps in testdata/README.md (VDL2 bursts that fade over the sync, second-generation SARSAT, URH's two-participant FSK capture); no open AIS or RDS recording found yet.
 - [ ] ⏸ Secrets in the OS keychain: secrets.json is AES-encrypted with a built-in password, which only stops casual reading.
 
-### Debt: `shortcut:` comments (203 in code)
+### Debt: `shortcut:` comments (223 in code)
 Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 - [ ] `plugins/channels/dmr` (digital voice and trunking): 24, many `[U]` vendor layouts to check against real captures.
-- [ ] `crates/sdr-app` (UI): 34 (2 in the browser worker).
+- [ ] `crates/sdr-app` (UI): 40.
 - [ ] `plugins/channels/tetra`: 6 (ETSI clauses still to confirm).
-- [ ] `crates/sdr-session`: 5.
+- [ ] `crates/sdr-session`: 6.
 - [ ] `plugins/channels/gnss`: 6.
-- [ ] `plugins/channels/sonde` 4, `drm` 4, `ism` 7, `acars` 5.
-- [ ] `crates/sdr-server` 4, `crates/sdr-dsp` 6, `crates/js8` 2, `crates/sdr-remoteid` 1, other crates 8.
-- [ ] `plugins/channels/packets` 5, `dvbt` 3, `atv` 4, `cellscan` 3, `dab` 6, other channel plugins 15.
-- [ ] Device plugins 10 (`rtlsdr` 3, `rtltcp` 2, `coherent` 2, `hackrf`, `node`, `rawiq`); adapters 9 (`rig` 3, `licences` 1, …).
+- [ ] `plugins/channels/sonde` 4, `drm` 3, `ism` 21, `acars` 5.
+- [ ] `crates/sdr-server` 4, `crates/sdr-dsp` 7, `crates/js8` 2, `crates/sdr-remoteid` 2, other crates 10.
+- [ ] `plugins/channels/packets` 9, `dvbt` 3, `atv` 4, `cellscan` 3, `dab` 6, other channel plugins 27.
+- [ ] Device plugins 19 (`rtlsdr` 3, `node` 3, `rtltcp` 2, `coherent` 2, `hackrf` 2, `airspy` 2, …); adapters 12 (`rig` 4, `packet` 1, `licences` 1, …).
 
 ## 9. Open questions
 

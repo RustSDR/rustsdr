@@ -18,9 +18,8 @@
   `remote_id_advert`; `adapters/wifi`: `remote_id_beacon_and_hints_without_addresses`, `remote_id_in_nan`,
   `fpv_link_and_occupancy`; `adapters/bluetooth`: `service_data_becomes_remote_id`.
 - **Deviations from this spec:** none known.
-- **`shortcut:` limits in the code:** `crates/sdr-remoteid/src/lib.rs`: app code 0x0D, beacon vendor type 0x0D
-  and the NAN service name are marked unverified (the comments for the app code and NAN name predate their
-  the verification above). `adapters/wifi/src/lib.rs`: Service Descriptor Attribute field order from
+- **`shortcut:` limits in the code:** `crates/sdr-remoteid/src/lib.rs`: the beacon vendor type 0x0D is marked
+  unverified. `adapters/wifi/src/lib.rs`: Service Descriptor Attribute field order from
   general knowledge. `adapters/bluetooth/src/lib.rs`: no passive-scan switch, so the OS may send scan requests.
 
 ## Identifiers

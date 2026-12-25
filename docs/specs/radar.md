@@ -7,10 +7,10 @@ Credit: sync-then-retune approach as described for Multi-RTL by Piotr Krysik.
 
 ## Implementation status
 - **Implemented in:** `plugins/devices/coherent/src/` (`lib.rs`, `align.rs`, `synth.rs`); `crates/sdr-radar/src/`
-  (`eca.rs`, `caf.rs`, `cfar.rs`, `track.rs`, `geometry.rs`, `pipeline.rs`, `recording.rs`, `render.rs`);
+  (`eca.rs`, `caf.rs`, `cfar.rs`, `track.rs`, `geometry.rs`, `pipeline.rs`, `recording.rs`, `render.rs`, `iq.rs`);
   CLI `crates/sdr-server/src/radar.rs`; app view `crates/sdr-app/src/ui/radar.rs`.
 - **Done:** coherent and synchronised modes, alignment, resync after a stall; ECA, NLMS, batch CAF, CA-CFAR,
-  α-β tracker, bistatic geometry and ADS-B truth; cf32 recording with JSON sidecar; Doppler-only mode;
+  α-β tracker, bistatic geometry and ADS-B truth; I/Q balance of both channels (`iq::balance`) before clutter removal; cf32 recording with JSON sidecar; Doppler-only mode;
   one-receiver FM mode (`regenerate_fm`: the reference is the surveillance scaled to unit magnitude), used by
   the app view.
 - **Not implemented:** DAB/DVB-T reference regeneration (the CLI says so and uses the raw reference).

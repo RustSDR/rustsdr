@@ -2,8 +2,10 @@
 
 For every RustSDR decoder, this lists the open-source software that decodes the same signals, its license and
 whether RustSDR may use it, what it has that RustSDR lacks, the real recordings it publishes, and what to do. It also
-lists the radio signals open-source software decodes that RustSDR does not yet. It is a map for the work ahead: nothing
-here has been ported yet.
+lists the radio signals open-source software decodes that RustSDR does not yet. It began as a map for the work ahead.
+Much of it has been built since: the Status columns, the "Since then" notes and the rows marked done say what, and
+[THIRD_PARTY.md](../THIRD_PARTY.md) lists every port. The project tables further down (the GitHub search) keep their
+verdicts as found.
 
 - **Licenses.** Code may be ported only from projects whose license is compatible with AGPL-3.0-only (see
   [THIRD_PARTY.md](../THIRD_PARTY.md), which also says how a port is recorded). "AGPL-OK" in the tables says so per
@@ -12,7 +14,7 @@ here has been ported yet.
   (among them `DMRSlot.cpp`, `DMRTA.cpp`, `DMRTrellis.cpp`, `YSFPayload.cpp`, `P25Trellis.cpp`) that must not be used.
 - **Recordings** without a license are used locally to test, never committed.
 - **Excluded** whatever another project does: proprietary codecs (HD Radio audio, ProVoice, PACTOR II–IV, VARA,
-  CLOVER, …), transmitting (see [TRANSMISSION.md](../TRANSMISSION.md)), decryption without the user's own key (also
+  CLOVER, …), transmitting outside the HackRF learning gate (see [TRANSMISSION.md](../TRANSMISSION.md)), decryption without the user's own key (also
   with a publicly known or maker-wide key), and storing or replaying rolling codes; see [PURPOSE.md](../PURPOSE.md).
 - **Maintained** is written as active (pushed within a year), slow (one to three years) or stale.
 
@@ -33,15 +35,15 @@ here has been ported yet.
 | wxsat | Meteor-M N2-3/N2-4 send NRZ-M (differential) OQPSK; the receiver has no differential decoding, so it most likely never locks on a real pass. Add it and the 80k mode | meteor_decode (MIT), SatDump (GPL-3.0) | Done: NRZ-M differential decoding; Meteor-M N2-3/N2-4 LRPT decodes |
 | drm | Replace the stand-in tables with the real ES 201 980 tables, coding and interleaving; test on Dream's on-air recordings | SDRangel `modemdrm` (GPL-3.0-or-later) | Done: real ES 201 980 tables, coding and interleaving |
 | tetra | Real physical-layer and coding tables in place of the placeholders | osmo-tetra (AGPL-3.0) | Done: real burst layouts, coding and cell messages |
-| digital | Run every protocol on real IQ files; BER and RSSI per call, missing CSBK names | dsd-neo recordings (GPL-3.0+), MMDVMHost or-later files | Partly: bit error rate per call and more CSBKs; real IQ per protocol open |
+| digital | Run every protocol on real IQ files; BER and RSSI per call, missing CSBK names | dsd-neo recordings (GPL-3.0+), MMDVMHost or-later files | Partly: bit error rate per call, the MMDVMHost CSBK names, P25 tables matched to SDRTrunk and P25 phase 1 decoded off air (ignored test `real_recording`); real IQ for the other protocols open |
 | ft8 / wspr / js8 | Run the published real WAVs; stronger FT8 decoding (OSD, a-priori) | ft8_lib (MIT), WSJT-X samples, mfsk-core (GPL-3.0) | Partly: FT8 golden test on real WAVs; OSD and a-priori open |
-| aprs | Several slicers in parallel and bit-flip retry; 9600 baud and FX.25 | Dire Wolf (GPL-2.0-or-later) | Partly: 9600 baud G3RUH; slicers, bit-flip retry and FX.25 open |
+| aprs | Several slicers in parallel and bit-flip retry; 9600 baud and FX.25 | Dire Wolf (GPL-2.0-or-later) | Partly: 9600 baud G3RUH, weather and telemetry values, golden test on real WAVs; slicers, bit-flip retry and FX.25 open |
 | ism | 868 MHz FSK weather sensors, then the common 433 MHz weather stations, each checked on rtl_433_tests (local only) | rtl_433 (GPL-2.0-or-later) | Done: 868 MHz and common 433 MHz weather sensors |
 | rds | AF list, PTYN, EON, RT+, long PS, full character table, test vectors | redsea (MIT) | Done: AF, PTYN, EON, RT+, long PS, character table, checked on redsea vectors |
 | pager | FLEX from the newer multimon-ng demodulator; real P2000 and POCSAG recordings | multimon-ng (GPL-3.0+) | Done: FLEX at 1600/3200/6400 bit/s |
 | adsb | First real test on `modes1.bin`; Comm-B EHS registers (mandatory in Europe), surface positions | antirez dump1090 (BSD-3), xng (MIT/Apache-2.0), pyModeS (GPL-3.0) | Done: golden test on modes1; Comm-B registers |
-| ais | Several sampling phases / MLSE; more message types | AIS-catcher (GPL-3.0), xng | Partly: all 27 message types; several sampling phases / MLSE open |
-| dvbt | Check on real captures; DVB-T2 (Denmark's only terrestrial TV) | SDRangel `modemdvb` (GPL-3.0) | Open |
+| ais | Several sampling phases / MLSE; more message types | AIS-catcher (GPL-3.0), xng | Partly: all 27 message types, DAC 1 FI 31 met/hydro, several bit-clock phases side by side (ship162, MIT), NMEA forwarding; MLSE open |
+| dvbt | Check on real captures; DVB-T2 (Denmark's only terrestrial TV) | SDRangel `modemdvb` (GPL-3.0) | Open (DVB-T2 is recognised from its P1 only) |
 | gnss | First real recording; Galileo OSNMA; SBAS/EGNOS | PocketSDR (BSD-2), galileo-osnma (Apache-2.0) | Open |
 
 **Missing decoders, most worth adding** (by value for a listener in Denmark, then effort):
@@ -50,19 +52,19 @@ here has been ported yet.
 |---|---|---|---|---|
 | DVB-T2 | L | HackRF | SDRangel (GPL-3.0) | Open |
 | LoRa APRS (433.775 MHz) | S | RTL-SDR | existing LoRa + APRS decoders | Done |
-| LTE cell info (PCI, MIB; SIB1 with a HackRF) | M | RTL-SDR / HackRF | srsRAN 4G, LTE-Cell-Scanner (AGPL-3.0) | Partly: PCI; MIB open |
-| PSK31/63 and the fldigi modes (Olivia, MFSK, Thor, Hell, …) | M | RTL-SDR + HF | fldigi (GPL-3.0), sdroxide (GPL-3.0) | Partly: PSK31/63/125; other fldigi modes open |
+| LTE cell info (PCI, MIB; SIB1 with a HackRF) | M | RTL-SDR / HackRF | srsRAN 4G, LTE-Cell-Scanner (AGPL-3.0) | Done: PCI, MIB and SIB1 in `cellscan`; also UMTS and 5G NR cell search |
+| PSK31/63 and the fldigi modes (Olivia, MFSK, Thor, Hell, …) | M | RTL-SDR + HF | fldigi (GPL-3.0), sdroxide (GPL-3.0) | Partly: PSK31 to PSK500, QPSK31/63, PSK125R/250R/500R; other fldigi modes open |
 | HFDL | M | HF | dumphfdl (GPL-3.0), xng | Done |
 | Cubesat telemetry (AX.25 9k6, GMSK/BPSK) | M | RTL-SDR | gr-satellites (GPL-3.0), satnogs-decoders (AGPL-3.0) | Done (BPSK and per-satellite values open) |
-| COSPAS-SARSAT 406 MHz beacons | S | RTL-SDR | dec406 (MIT) | Done (first generation) |
+| COSPAS-SARSAT 406 MHz beacons | S | RTL-SDR | dec406 (MIT) | Done (first and second generation) |
 | Inmarsat aero | M | RTL-SDR + L-band | JAERO (MIT), xng | Done |
-| DAB data services (SPI/EPG, Journaline, TII) | M | RTL-SDR | SDRangel (GPL-3.0) | Partly: SPI/EPG and TII; Journaline open |
+| DAB data services (SPI/EPG, Journaline, TII) | M | RTL-SDR | SDRangel (GPL-3.0) | Partly: SPI/EPG, TII, DL Plus, packet-mode slideshow, announcements and service following; Journaline open |
 | MDC1200 / FleetSync, then MPT1327 | S–M | RTL-SDR | SDRTrunk (GPL-3.0) | Done |
 | DVB-S/S2 DATV on QO-100 | L | LNB + RTL-SDR | SDRangel, leandvb (GPL-3.0) | Done (QPSK/8PSK, single TS; APSK, S2X and GSE open; no on-air test yet) |
 | VOR/ILS | M | RTL-SDR | SDRangel (GPL-3.0) | Done |
 | More WSJT modes (FST4W, Q65, MSK144, JT65/JT9) | M | RTL-SDR + HF | WSJT-X / mfsk-core (GPL-3.0) | Open |
 | Wi-Fi beacons from IQ | M | HackRF | FutureSDR (Apache-2.0) | Open |
-| BLE sensor adverts (BTHome, Xiaomi, Govee) | S | existing BLE | BTHome (MIT) | Open |
+| BLE sensor adverts (BTHome, Xiaomi, Govee) | S | existing BLE | BTHome (MIT) | Done: BTHome, MiBeacon, Govee, Ruuvi, SwitchBot and many more (`packets/src/ble_sensors*.rs`) |
 
 The full tables follow, group by group. After them, every open TODO.md item is mapped to the project or document that answers it (or marked as plain engineering, hardware or excluded), and every source KNOWLEDGE.md names is re-checked for code that may now be ported. Last, a GitHub search per decoder lists every repository found, with a verdict for each. Projects that were read are logged in
 [KNOWLEDGE.md § Provenance](../KNOWLEDGE.md#provenance).
@@ -103,6 +105,11 @@ Verdict: **gaps.** First, test on a real recording (`modes1.bin`). Then port the
 Mode S EHS is required in much of Europe, so Danish traffic replies with them. Also port TC 5–8 surface positions (Kastrup
 ground traffic), TC 28/29/31, Gillham altitude, and an SBS/Beast output port.
 
+**Since then:** the Comm-B registers (BDS 1,0 to 6,0), surface position, airspeed, status, target state, operational
+status and TIS-B/ADS-R are ported from rs1090 (MIT) and pyModeS (`adsb/src/modes.rs`), `modes1.bin` is a golden test
+(`testdata/golden.sh`), and UAT 978 MHz with FIS-B is in the same plugin. Still open: Gillham altitude, Mode A/C and an
+SBS/Beast output.
+
 ### acars — ACARS & VDL2
 Our decoder: ACARS (AM MSK 2400 bit/s, ARINC 618 blocks, multi-block join) and VDL2 (D8PSK, header FEC, RS, AVLC).
 Only ACARS carried over AVLC is shown; XID and X.25/ATN frames are skipped. One channel per instance. Two parts are
@@ -123,6 +130,10 @@ scrambler and the ACARS CRC. Then port libacars (MIT) for ADS-C positions, which
 and add multichannel ACARS (already in TODO). Showing CPDLC text is a question for the user under the same "company
 communications" rule as ACARS.
 
+**Since then:** ADS-C basic reports put aircraft on the map, HFDL (several channels of one capture at once) and Inmarsat
+Classic Aero (P- and T-channel) are in the same plugin, and xng's off-air VDL2, HFDL and aero recordings are golden
+tests. XID and ATN frames are still skipped, and positions in message text are not read.
+
 ### ais — Ships (AIS)
 Our decoder: both channels at ±25 kHz, FM discriminator, one zero-crossing bit clock, NRZI/HDLC/CRC. Message types
 parsed: 1–3, 4, 5, 18, 19, 21, 24 and 27. Raw `!AIVDM` text only on the command line, with no UDP/TCP NMEA output (TODO:
@@ -142,6 +153,11 @@ Verdict: **gaps.** The most useful additions are a better demodulator (several s
 AIS-catcher/xng) and the missing types. Type 9 (SAR aircraft) and type 14 (safety text, including AIS-SART "SART ACTIVE")
 matter most for safety. MMSI 970/972/974 should be tagged as SART/MOB/EPIRB. ASM met/hydro (6/8, DAC 1 FI 31) and an NMEA
 UDP output come next.
+
+**Since then:** message types 6–27 and the inland data are ported from ship162 (MIT), DAC 1 FI 31 met/hydro from gpsd's
+document (BSD-2, its `sample.aivdm` is the test fixture), several bit-clock phases run side by side, type 14 shows as
+"AIS-SART active", and the `!AIVDM` sentences go to a chart plotter over UDP (`crates/sdr-app/src/ui/nmea.rs`). MLSE
+and SART/MOB/EPIRB tagging by MMSI are open.
 
 ### dsc — Digital Selective Calling
 Our decoder: VHF ch 70 (1200 Bd AFSK) and MF/HF (100 Bd), DX/RX copies, format, category, MMSI, nature of distress,
@@ -195,6 +211,10 @@ decoded from start to end yet.**
 Verdict: **unverified on air.** Run on sigidwiki's `Inmarsat-C_TDM_EGC_IQ.zip` (CC BY-SA, so keep it out of the repo
 unless that license is accepted for test data). Add soft-decision Viterbi and port xng's area-to-coordinates decode.
 
+**Since then:** circle and rectangle area broadcasts are decoded and go on the map (`stdc/src/egc.rs`; the rectangle
+extent's unit is unverified), and xng's off-air slice is a golden test (it holds a frame but no EGC message). The
+Viterbi is still hard-decision.
+
 ### sonde — Radiosondes (type coverage only)
 Our decoder: RS41 (full), RS92 (serial only), DFM-06/09/17 (+PS-15), M10/M20, iMet-4 and iMet-54. There is no PTU for
 DFM/M10/M20 and no RS92 position (both in TODO).
@@ -209,6 +229,10 @@ Verdict: **gaps (types).** For Denmark: RS92 position (rare now), MRZ-H1/MP3-H1 
 into the Baltic), SRS-C50 (Switzerland) and DFM/M10/M20 PTU are the useful ones. LMS6/Meisei/CF-06/GTH-6/WxR are for other
 regions. RS92 position also fits the GNSS solver planned in `docs/specs/gnss.md`.
 
+**Since then:** RS92 position (xng's GPS solver, MIT, with an almanac or RINEX file the user downloads), DFM/M10/M20
+measurements (zilog80, GPL-3.0), Meisei iMS-100/RS-11G, Meteolabor SRS-C50, Meteo-Radiy MRZ and Horus Binary are
+decoded (`plugins/channels/sonde`). Still open: RS92 PTU, LMS6, MTS01, CF-06, GTH-6, WxR.
+
 ---
 
 ### Missing decoders in this area
@@ -218,22 +242,22 @@ needs only config.
 
 | Signal | Band | Best open-source source (license) | Effort S/M/L | Value H/M/L | RTL-SDR can receive? | Notes / EXCLUDED reason |
 |---|---|---|---|---|---|---|
-| Mode S EHS / Comm-B (BDS 4,0/5,0/6,0) | 1090 MHz | pyModeS (GPL-3.0), xng (MIT/Apache) | S | H | yes | Not a new decoder: an extension of `adsb`. Required in Europe, so most Danish traffic sends it (selected altitude, IAS/Mach, heading, roll) |
-| ACARS application layer (ADS-C, CPDLC, MIAM) | VHF/VDL2/HF/satcom | libacars (MIT) | M | H | yes | Extends `acars`. ADS-C gives positions over oceans. CPDLC content falls under the same "do not publish" caution as ACARS |
-| HFDL (HF ACARS) | 2.9–22 MHz | dumphfdl (GPL-3.0), xng (MIT/Apache) | L | H | with direct sampling/upconverter (HackRF from 1 MHz) | ARINC 635, M-PSK 300–1800 bit/s. Squitters, aircraft positions, ACARS. Shannon/Reykjavik ground stations reach DK well. Best with several channels at once |
-| Inmarsat Aero (P-channel 600/1200/10500) | 1545–1547 MHz | JAERO (MIT, slow), xng (MIT/Apache), DecAero (GPL-3.0, Rust) | M–L | H | yes (same patch + LNA as STD-C) | ACARS/ADS-C over satellite. Fits the existing STD-C front end. C-channel voice (AMBE) is **EXCLUDED**: private cockpit calls, the same scope rule as STD-C addressed traffic. The encrypted correction carriers are EXCLUDED |
-| COSPAS-SARSAT 406 MHz beacons (ELT/EPIRB/PLB, 1st + 2nd gen) | 406.0–406.1 MHz | moricef/dec406 (MIT), xng (MIT/Apache) | M | M | yes | Beacon ID, country, position. Real alerts are rare. Real bursts: sigidwiki `Epirbsignal.zip`, dec406's F4MLV SGB recordings (MIT repo). Next to the sonde band |
-| VOR bearing / ILS DDM + Morse ident | 108–118 MHz (GS 329–335) | SDRangel `demodvor`/`demodils` (GPL-3.0), martinber/vor-python-decoder (MIT, stale), asgaut/dumpils (MIT, stale), xng navaid (MIT/Apache) | S–M | M | yes | Radial from the station. Fun with the map. TLeconte/vortrack is GPL-2.0-only (LICENSE file, no header): **not** usable |
-| SELCAL | HF aero (Shanwick) + VHF AM | SDRangel `demodselcal` (GPL-3.0), techn0mad/selcald (BSD-3, active) | S | L | VHF yes; HF needs direct sampling | Two simultaneous tone pairs from 16 tones. Reuse `crates/sdr-dsp/src/selcall.rs` Goertzel style. Already in TODO |
-| AIS ASM / VDES ASM channels | 161.950/162.050 MHz + types 6/8 | pyais (MIT), libais (Apache-2.0), xng `vdes` (MIT/Apache) | S (types 6/8) / M (VDES) | M / L | yes | Met/hydro and area notices from coast stations. VDES has few transmitters so far |
+| Mode S EHS / Comm-B (BDS 4,0/5,0/6,0) | 1090 MHz | pyModeS (GPL-3.0), xng (MIT/Apache) | S | H | yes | **Done** (`adsb/src/modes.rs`). Not a new decoder: an extension of `adsb`. Required in Europe, so most Danish traffic sends it (selected altitude, IAS/Mach, heading, roll) |
+| ACARS application layer (ADS-C, CPDLC, MIAM) | VHF/VDL2/HF/satcom | libacars (MIT) | M | H | yes | **Partly done:** ADS-C basic reports. Extends `acars`. ADS-C gives positions over oceans. CPDLC content falls under the same "do not publish" caution as ACARS |
+| HFDL (HF ACARS) | 2.9–22 MHz | dumphfdl (GPL-3.0), xng (MIT/Apache) | L | H | with direct sampling/upconverter (HackRF from 1 MHz) | **Done** (`acars/src/hfdl.rs`). ARINC 635, M-PSK 300–1800 bit/s. Squitters, aircraft positions, ACARS. Shannon/Reykjavik ground stations reach DK well. Best with several channels at once |
+| Inmarsat Aero (P-channel 600/1200/10500) | 1545–1547 MHz | JAERO (MIT, slow), xng (MIT/Apache), DecAero (GPL-3.0, Rust) | M–L | H | yes (same patch + LNA as STD-C) | **Done** (`acars/src/aero.rs`). ACARS/ADS-C over satellite. Fits the existing STD-C front end. C-channel voice (AMBE) is **EXCLUDED**: private cockpit calls, the same scope rule as STD-C addressed traffic. The encrypted correction carriers are EXCLUDED |
+| COSPAS-SARSAT 406 MHz beacons (ELT/EPIRB/PLB, 1st + 2nd gen) | 406.0–406.1 MHz | moricef/dec406 (MIT), xng (MIT/Apache) | M | M | yes | **Done**, both generations (`plugins/channels/sarsat`). Beacon ID, country, position. Real alerts are rare. Real bursts: sigidwiki `Epirbsignal.zip`, dec406's F4MLV SGB recordings (MIT repo). Next to the sonde band |
+| VOR bearing / ILS DDM + Morse ident | 108–118 MHz (GS 329–335) | SDRangel `demodvor`/`demodils` (GPL-3.0), martinber/vor-python-decoder (MIT, stale), asgaut/dumpils (MIT, stale), xng navaid (MIT/Apache) | S–M | M | yes | **Done** (`plugins/channels/vor`). Radial from the station. Fun with the map. TLeconte/vortrack is GPL-2.0-only (LICENSE file, no header): **not** usable |
+| SELCAL | HF aero (Shanwick) + VHF AM | SDRangel `demodselcal` (GPL-3.0), techn0mad/selcald (BSD-3, active) | S | L | VHF yes; HF needs direct sampling | **Done** (`tones/src/selcal.rs`). Two simultaneous tone pairs from 16 tones. Reuse `crates/sdr-dsp/src/selcall.rs` Goertzel style. Already in TODO |
+| AIS ASM / VDES ASM channels | 161.950/162.050 MHz + types 6/8 | pyais (MIT), libais (Apache-2.0), xng `vdes` (MIT/Apache) | S (types 6/8) / M (VDES) | M / L | yes | **Partly done:** types 6/8 and DAC 1 FI 31 met/hydro; VDES open. Met/hydro and area notices from coast stations. VDES has few transmitters so far |
 | AIS long-range (type 27 on ch 75/76) | 156.775/156.825 MHz | xng (MIT/Apache) | S | L | yes | Mostly for satellites. Ground reception is rare. We already parse type 27 |
-| Iridium (ring alerts, IBC, ACARS over SBD) | 1616–1626.5 MHz | gr-iridium (GPL-3.0-or-later, hdr), iridium-toolkit (BSD-2, README), xng (MIT/Apache) | L | M | yes, partly (2.4 MHz of the 10.5 MHz band; patch + LNA) | Satellite positions and ACARS only. Voice, pager/SMS, GSM IMSI/TMSI and IP data are **EXCLUDED**: private personal communications, and xng's credential recovery must never be ported |
+| Iridium (ring alerts, IBC, ACARS over SBD) | 1616–1626.5 MHz | gr-iridium (GPL-3.0-or-later, hdr), iridium-toolkit (BSD-2, README), xng (MIT/Apache) | L | M | yes, partly (2.4 MHz of the 10.5 MHz band; patch + LNA) | **Partly done:** ring alerts (`plugins/channels/iridium`). Satellite positions and ACARS only. Voice, pager/SMS, GSM IMSI/TMSI and IP data are **EXCLUDED**: private personal communications, and xng's credential recovery must never be ported |
 | DME / TACAN pulse pairs + ident | 962–1213 MHz | xng (MIT/Apache) | M | L | yes | Pair rate and Morse ident |
 | Mode A/C (SSR replies) | 1090 MHz | dump1090-fa (GPL-2.0-or-later) | S | L | yes | Squawk and altitude from old transponders, without an address |
 | Mode S uplink | 1030 MHz | pyModeS `uplink` (GPL-3.0) | S | L | yes | Radar interrogations and TCAS |
 | ADS-L (EASA SRD860) | 868.2/868.4/869.525 MHz | xng (MIT/Apache, synthetic only) | M | M | yes | Gliders and GA in Europe. It uses the published standard's own XXTEA step, not a user secret: check against the "own keys only" rule before porting |
 | FLARM | 868 MHz | none open (OGN's receiver is a closed binary) | — | — | — | **EXCLUDED**: proprietary scrambled protocol, no user key |
-| UAT 978 MHz (ADS-B + FIS-B) | 978 MHz | flightaware/dump978 (BSD-2, active; `sample-data.txt.gz`), xng (MIT/Apache) | M | L | yes | US only: no UAT in Europe |
+| UAT 978 MHz (ADS-B + FIS-B) | 978 MHz | flightaware/dump978 (BSD-2, active; `sample-data.txt.gz`), xng (MIT/Apache) | M | L | yes | **Done** (`adsb/src/uat.rs`, `fisb.rs`). US only: no UAT in Europe |
 | ATIS / VOLMET / airband voice | 118–137 MHz, HF | — | — | — | — | Voice: skipped as briefed (the existing AM receiver covers listening) |
 | NAVDAT (500 kHz OFDM, NAVTEX successor) | 500 kHz / HF | none found | — | L | with direct sampling | Few stations yet. No open decoder found |
 
@@ -302,11 +326,18 @@ Verdict: **unverified on air.**
 2. Then port the MMDVMHost per-call BER and the missing CSBK names, and SDRTrunk's P25 PDU and talker alias.
 3. After that come Capacity Max, DMR rate-1 data and NXDN UDCH data.
 
+**Since then:** MMDVMHost's call alert, radio check, emergency, ACKU and MAINT CSBKs, SDRTrunk's Capacity Max CSBK
+names, vendor voice LCs, DMR rate 1 and confirmed data, the LRRP and LIP layouts, a bit error rate per call and YSF GPS
+sentences (YSFGateway `GPS.cpp`) are in, and the P25 tables match SDRTrunk's (test `tables_match_sdrtrunk`). The
+ignored test `real_recording` (`plugins/channels/dmr/src/tests.rs`) runs any recording through the channel; P25 phase 1
+control and voice channels recorded off air decode with it. MPT1327 is decoded too. Still open: NXDN UDCH data, RSSI
+per call, the GPS position error, Capacity Max beyond CSBK names, and the dsd-neo and GopherTrunk fixtures as tests.
+
 #### DMR and Pi-Star (MMDVMHost, MMDVM firmware, Pi-Star dashboard)
 
 Pi-Star is a Raspberry Pi image built around **MMDVMHost**, with the **MMDVM firmware** doing the demodulation on
 the modem board. DMRGateway, YSFGateway, DAPNET/POCSAG transmit and all network linking are hotspot/gateway features
-and are **EXCLUDED** (RustSDR is receive-only). What follows is the receive side only.
+and are **EXCLUDED** (RustSDR is receive-first; its only transmit path is the HackRF learning gate in TRANSMISSION.md). What follows is the receive side only.
 
 **What MMDVMHost decodes from RF, compared with ours (per its `DMRSlot.cpp` log lines and `DMRDefines.h`):**
 
@@ -319,18 +350,18 @@ and are **EXCLUDED** (RustSDR is receive-only). What follows is the receive side
 | Talker alias (header + 3 blocks, 7-bit/ISO-8/UTF-8/UTF-16) | yes (`DMRTA.cpp`, **GPL-2.0-only**) | yes, all four formats | no |
 | GPS Info LC | lat/lon plus position-error text | lat/lon only; position error dropped | small: show the error |
 | Short LC / CACH | builds it for TX only | decodes it (TACT, SLC, Tier III/Cap+) | no, ours is ahead |
-| CSBK | names UU_V_REQ, UU_ANS_RSP, preamble (data/voice + blocks to follow), NACK, **Call Alert, Call Alert Ack, Radio Check req/ack, Call Emergency, ACKU, MAINT**; grants only to send them | names 6 opcodes plus all trunking ones | **yes: the bold names**, ~20 lines |
+| CSBK | names UU_V_REQ, UU_ANS_RSP, preamble (data/voice + blocks to follow), NACK, **Call Alert, Call Alert Ack, Radio Check req/ack, Call Emergency, ACKU, MAINT**; grants only to send them | all of these now (ported from MMDVMHost), plus the trunking and Capacity Max ones | done |
 | Data header | DPF, blocks; payload only forwarded | full: UDT, short data, rate ½/¾, confirmed, IP/UDP, LRRP, TMS, NMEA | no, ours is ahead |
-| Rate 1 data (DT 10) | defined, forwarded | not decoded (shortcut) | use DSD-FME `dmr_block.c` instead |
+| Rate 1 data (DT 10) | defined, forwarded | decoded (layout from SDRTrunk) | done |
 | Rate ¾ trellis | `DMRTrellis.cpp` (**GPL-2.0-only**) | yes (own) | no |
 | PI header (privacy) | passes it on | flags encrypted, but does not show the algorithm or key ID | small: show ALG and KID like P25 phase 2 (metadata, never a key) |
-| **BER per call** | yes: AMBE FEC regenerated and corrected bits counted (`AMBEFEC.cpp`, or-later); "end of voice transmission … 3.2 seconds, BER: 0.4%" | no; the vocoder already returns the error count per frame (`et`), but nothing sums it | **yes, S** |
+| **BER per call** | yes: AMBE FEC regenerated and corrected bits counted (`AMBEFEC.cpp`, or-later); "end of voice transmission … 3.2 seconds, BER: 0.4%" | yes: `ber` on voice events, summed per call from the vocoder's error counts | done |
 | **RSSI per call** | min/max/avg dBm via a calibration table | no per-call level | **yes, S** (channel power at call end) |
 | Radio ID → callsign/name | DMRIds.dat (RadioID) | yes (RadioID download, Directory, DSD+ import) | no |
 | D-Star slow data (text, DPRS/GPS) | yes (`DStarSlowData.cpp`, or-later) | yes | no |
-| YSF FICH / GPS in DT frames | FICH yes; GPS is in YSFGateway `GPS.cpp` (or-later) | FICH yes; **no YSF GPS or data** (shortcut) | **yes: port `YSFClients/YSFGateway/GPS.cpp`** |
+| YSF FICH / GPS in DT frames | FICH yes; GPS is in YSFGateway `GPS.cpp` (or-later) | FICH and GPS (ported from YSFGateway `GPS.cpp`); Data FR not decoded | done for GPS |
 | NXDN data (UDCH) | yes (`NXDNUDCH.cpp`, or-later) | not decoded (shortcut) | yes |
-| P25 HDU/LDU/TSDU FEC | yes (`P25Data.cpp`, `P25Utils.cpp`, or-later) | yes, but tables from memory | use it to check our tables |
+| P25 HDU/LDU/TSDU FEC | yes (`P25Data.cpp`, `P25Utils.cpp`, or-later) | yes; the tables match SDRTrunk's (test `tables_match_sdrtrunk`) | done |
 | M17 | removed from current MMDVMHost | yes | no |
 
 The MMDVM firmware's receive DSP (`DMRSlotRX.cpp`, GPL-2.0-or-later) uses an RRC matched filter, sync correlation
@@ -374,6 +405,10 @@ Verdict: **gaps, and not able to decode a real cell.** Top port: osmo-tetra's PH
 tables, checked with telive's "Hello Tetra" frames. The old spec rule "must not read the GPL projects" is outdated
 since the licence change in commit a3265ee.
 
+**Since then:** the real EN 300 392-2 burst layouts, scrambling, RCPC coding, interleaving, CRC and AACH are ported from
+osmo-tetra, so real cells decode, and SDS and LIP follow dsd-neo (`plugins/channels/tetra`). Still open: MAC-FRAG/END
+reassembly and real ACELP speech (the tables are still simplified).
+
 ---
 
 ### pager — POCSAG / FLEX
@@ -396,6 +431,9 @@ Verdict: **gaps.** POCSAG is probably fine; FLEX is unverified. Top port: multim
 its real P2000 FLEX recording and three POCSAG recordings. A smaller gain: a numeric/alpha content guess for POCSAG
 networks that misuse the function bits.
 
+**Since then:** FLEX is ported from multimon-ng `demod_flex_next.c` (long addresses, fragments, K and signature checks),
+and GSC pagers are decoded (`plugins/channels/pager`).
+
 ---
 
 ### tones — CTCSS / DCS / DTMF / selcall
@@ -413,6 +451,9 @@ CTCSS (50 tones) and DCS (Golay 23,12) live in the NFM radio channel (`sdr-dsp/t
 
 Verdict: **complete for what it claims, but untested on air.** The top addition is an FFSK 1200 data modem with
 MDC1200 and FleetSync (from SDRTrunk or GopherTrunk). The same modem also serves MPT1327.
+
+**Since then:** MDC1200 and FleetSync (from Newspicel/sdrmm, AGPL-3.0) share one FFSK modem (`crates/sdr-dsp/src/ffsk.rs`)
+with MPT1327 and end-of-train; two-tone sequential paging and aviation SELCAL are in `plugins/channels/tones`.
 
 ---
 
@@ -437,15 +478,15 @@ Verdict: **unverified on air, and nothing to port within our scope.** The top ac
 
 | Signal | Band | Best open-source source (license) | Effort S/M/L | Value H/M/L | RTL-SDR can receive? | Notes / EXCLUDED reason |
 |---|---|---|---|---|---|---|
-| MDC1200 / FleetSync II / Tait 1200 (FFSK ID bursts) | VHF/UHF analog business channels | SDRTrunk (GPL-3.0+), GopherTrunk (Apache-2.0) | S | M | yes | One shared 1200 Bd FFSK modem; shows unit IDs, emergency, status on analog channels |
-| MPT1327 trunking | VHF/UHF (e.g. 160–170, 410–430 MHz) | multimon-ng `demod_mpt1327.c` (GPL-2.0+, with 44 kB unit tests), SDRTrunk (GPL-3.0+), GopherTrunk (Apache-2.0) | S–M | M | yes | Same FFSK modem; still used in parts of Europe, Asia and Australia; control channel plus analog voice follow |
-| DMR Capacity Max | 400–470 MHz | dsd-neo (GPL-3.0+), GopherTrunk (Apache-2.0) | M | M | yes | Already listed as "not covered" in `docs/specs/trunking.md`; used by European utilities and ports |
+| MDC1200 / FleetSync II / Tait 1200 (FFSK ID bursts) | VHF/UHF analog business channels | SDRTrunk (GPL-3.0+), GopherTrunk (Apache-2.0) | S | M | yes | **Done** for MDC1200 and FleetSync (Tait 1200 open). One shared 1200 Bd FFSK modem; shows unit IDs, emergency, status on analog channels |
+| MPT1327 trunking | VHF/UHF (e.g. 160–170, 410–430 MHz) | multimon-ng `demod_mpt1327.c` (GPL-2.0+, with 44 kB unit tests), SDRTrunk (GPL-3.0+), GopherTrunk (Apache-2.0) | S–M | M | yes | **Done** (`dmr/src/mpt1327.rs`). Same FFSK modem; still used in parts of Europe, Asia and Australia; control channel plus analog voice follow |
+| DMR Capacity Max | 400–470 MHz | dsd-neo (GPL-3.0+), GopherTrunk (Apache-2.0) | M | M | yes | **Partly done:** CSBK names only. Already listed as "not covered" in `docs/specs/trunking.md`; used by European utilities and ports |
 | TETRA DMO (direct mode) | 380–400 MHz | dsd-neo (GPL-3.0+), GopherTrunk (Apache-2.0, experimental) | M | L | yes | Needs a working TMO first; mostly encrypted in DK |
 | FMS (German BOS status) | 4 m / 2 m BOS | multimon-ng `fms.c` (GPL-2.0+) | S | L | yes | Mostly replaced by TETRA; heard near the German border |
 | TR-BOS DUALTONE (siren alarm) | 4 m / 2 m BOS | multimon-ng `demod_dualtone.c` (GPL-2.0+) | S | L | yes | Small add to `tones` |
-| Two-tone sequential paging (Quick Call II etc.) | VHF fire paging (US) | GopherTrunk `toneout` (Apache-2.0) | S | L | yes | Small add to `tones` |
+| Two-tone sequential paging (Quick Call II etc.) | VHF fire paging (US) | GopherTrunk `toneout` (Apache-2.0) | S | L | yes | **Done** (`tones/src/twotone.rs`). Small add to `tones` |
 | More selcall sets (CCITT, EURO, NATEL, VDEW, MODAT) | VHF/UHF | tone tables from public descriptions; none in multimon-ng | S | L | yes | Table rows in `sdr-dsp/selcall.rs` |
-| Golay / GSC pager | VHF/UHF (US legacy) | multimon-ng `demod_gsc.c` (GPL-2.0+) | S | L | yes | Real captures in multimon-ng `test/samples/gsc_*.flac` |
+| Golay / GSC pager | VHF/UHF (US legacy) | multimon-ng `demod_gsc.c` (GPL-2.0+) | S | L | yes | **Done** (`pager/src/gsc.rs`). Real captures in multimon-ng `test/samples/gsc_*.flac` |
 | EAS / SAME | 162.40–162.55 MHz NOAA (US/Canada) | **sameold (Apache-2.0, Rust crate)**, multimon-ng `demod_eas.c` (GPL-2.0+) | S | L (H for US users) | yes | Not on air in DK; a Rust crate exists |
 | Motorola Type II / SmartZone | 800/900 MHz (US) | OP25 `tk_smartnet.py` (GPL-3.0+), SDRTrunk, GopherTrunk (Apache-2.0) | M | L | yes | No such systems in DK |
 | EDACS | 800 MHz (US) | SDRTrunk (GPL-3.0+), GopherTrunk (Apache-2.0) | M | L | yes | Avoid dsd-neo `edacs-bch3.c` (non-commercial). ProVoice voice is **EXCLUDED** (proprietary codec) |
@@ -456,7 +497,7 @@ Verdict: **unverified on air, and nothing to port within our scope.** The top ac
 | Tetrapol | 70–80 / 380–400 MHz (FR, CZ, ES, CH) | tetrapol-kit (bare GPL-2.0; Parnoud's GPL-3.0 relicense is doubtful) | L | L | yes | Licence unclear, so facts only; mostly encrypted, so control channel metadata only |
 | ERMES pager | 169.4–169.8 MHz | none found | — | L | yes | **EXCLUDED:** no open-source decoder, networks shut down |
 | ProVoice (EDACS digital voice) | 800 MHz | — | — | — | yes | **EXCLUDED:** proprietary vocoder |
-| Hotspot/gateway features (DMRGateway, YSFGateway, DAPNET TX, network linking) | — | MMDVMHost family | — | — | — | **EXCLUDED:** RustSDR is receive-only |
+| Hotspot/gateway features (DMRGateway, YSFGateway, DAPNET TX, network linking) | — | MMDVMHost family | — | — | — | **EXCLUDED:** RustSDR is no hotspot or gateway; its only transmit path is the HackRF learning gate |
 | TETRA/DMR/P25 decryption (dsd-fme/dsd-neo crypt-*, waveshark `tea`, MidnightBlue TETRA_crypto) | — | — | — | — | — | **EXCLUDED:** decryption without the user's own key |
 
 ## Group C: ISM and IoT
@@ -522,6 +563,13 @@ WH1080/WH24/WH25/WH31/WS80/WS90). Then Oregon, Hideki, Prologue/Rubicson/TFA/Aur
 identify) Somfy RTS, Funkbus, Silvercrest, Blyss and LightwaveRF from rtl_433. Use the rtl_433_tests .cu8 + .json pairs
 as local, uncommitted regression input for every port. The same set would give TPMS its first real captures.
 
+**Since then:** most of ranks 1–10 are decoded, ported from rtl_433 and listed in THIRD_PARTY.md: the 868 MHz FSK and
+433 MHz weather families, remotes and blinds (Somfy RTS shows address and button only), alarm sensors (Cavius,
+Visonic, Yale, Risco), energy monitors (Sparsnäs, Efergy, CurrentCost, OWL, ec3k, EMT7110), meters, thermostats (Danfoss,
+Vaillant, Honeywell CM921), EnOcean ERP1, FS20, Insteon and car-key fixed fields (`plugins/channels/ism/src/*.rs`). URH's
+captures are golden tests. Still open: field layouts for the remaining identify-only families, Paradox, Baylan, and the
+generic flex decoder.
+
 ---
 
 ### zwave — Z-Wave (plugins/channels/packets/src/zwave*.rs)
@@ -559,6 +607,9 @@ else from the air is recorded.
 Verdict: **gaps**. Port wmbusmeters' per-maker payload decoding (Kamstrup compact frames, Techem/Qundis) and its
 driver test telegrams. Test the PHY on rtl-wmbus's samples. Mode N (169 MHz) is missing (see the missing-decoders table).
 
+**Since then:** modes R2, F2 and N (except the 4-GFSK channel g) and Itron/Sappel RADIAN walk-by meters are decoded
+(`packets/src/wmbus.rs`). The per-maker payloads (Kamstrup compact frames, Techem, Qundis) are still open.
+
 ---
 
 ### ble_adv — Bluetooth LE advertising (plugins/channels/packets/src/ble.rs)
@@ -583,6 +634,10 @@ knows Find My, Fast Pair, SmartTag and Tile. Synthetic tests only.
 Verdict: **gaps**. Top port: per-model advert values (BTHome first, then other per-model tables). After that, LE extended
 adverts plus coded PHY, built from the Core Spec. That also covers long-range Remote ID.
 
+**Since then:** advert values are decoded for BTHome v1/v2, Xiaomi MiBeacon, the ATC/PVVX firmware, Govee, Inkbird,
+SwitchBot, RuuviTag, Aranet, Qingping and many more (`packets/src/ble_sensors*.rs`); encrypted ones only with the
+owner's key. Extended adverts and coded PHY are still open.
+
 ---
 
 ### remote_id — drones (crates/sdr-remoteid, ble.rs, adapters/wifi)
@@ -600,6 +655,9 @@ identifiers in the code are still marked "unverified" (KNOWLEDGE.md: Wi-Fi beaco
 Verdict: **unverified on air**, otherwise complete for ASTM/EN. Top action: use opendroneid-core-c (Apache-2.0) to confirm
 the vendor type 0x0D and remove the shortcut comment. Then add extended-advert / coded-PHY reception and, opt-in, DJI
 DroneID from DroneSecurity (AGPL-3.0).
+
+**Since then:** DJI DroneID is decoded, opt-in (`packets/src/droneid.rs`, checked on DroneSecurity's recordings). The Wi-Fi
+vendor type is still a `shortcut:` in `crates/sdr-remoteid/src/lib.rs`.
 
 ---
 
@@ -619,6 +677,10 @@ is unencrypted; encrypted frames are marked. 64-bit addresses are hashed. No dec
 Verdict: **unverified on air**. Top port: ZCL attribute values from zigbee-herdsman (MIT) or Wireshark, so unencrypted
 reports show values, plus 6LoWPAN/Thread header recognition (Matter-over-Thread presence is on TODO). Sub-GHz 868 MHz
 BPSK Zigbee is rare in Europe (low).
+
+**Since then:** 802.15.4-2015 frame version 2 headers, Thread (MAC security and MLE with the network key the user entered,
+6LoWPAN, CoAP, Matter by port; `packets/src/thread.rs`) and the Wi-SUN SUN-FSK PHY (`packets/src/wisun.rs`) are in. ZCL
+attribute values are still not decoded.
 
 ---
 
@@ -645,38 +707,41 @@ Verdict: **gaps** (small). Top port: gr-lora_sdr's soft-decision decoding. Then 
 protobufs, and LoRaWAN header parsing. LoRaWAN EU868 needs SF7–12 on 8 channels at once, so it needs multi-SF detection
 (L).
 
+**Since then:** LoRa APRS frames become `aprs` events. Soft decisions, the extra Meshtastic port numbers and a LoRaWAN header
+parser are still open.
+
 ---
 
 ### Missing decoders in this area
 
 | Signal | Band | Best open-source source (license) | Effort S/M/L | Value H/M/L | RTL-SDR can receive? | Notes / EXCLUDED reason |
 |---|---|---|---|---|---|---|
-| 868 MHz FSK weather sensors (LaCrosse IT+, Bresser 5/6/7-in-1, Fine Offset/Ecowitt) | 868.3 MHz | rtl_433 lacrosse_tx35.c, bresser_*.c, fineoffset*.c (GPL-2.0-or-later) | S each, M for the set | H | yes | Our fsk.rs already finds the frames; only the field layouts are missing |
-| LoRa APRS | 433.775 MHz | richonguzman/LoRa_APRS_* (GPL-3.0) for framing; our own aprs plugin for TNC2 | S | H | yes | SF12 BW125 CR4/5 sync 0x12: one more LoRa preset, then the existing APRS parser. Very active in EU |
-| Somfy RTS (full decode) | 433.42 MHz | rtl_433 somfy_rts.c (GPL-2.0-or-later) | S | H | yes | Show the fixed address and button only, never the rolling counter. Today identify-only |
-| Oregon Scientific v2.1/v3, Hideki, Prologue/Rubicson/TFA/Auriol | 433.92 MHz | rtl_433 oregon_scientific.c, hideki.c, prologue.c, … (GPL-2.0-or-later) | M | H | yes | Many cheap EU stations |
-| BLE sensor adverts (BTHome, Xiaomi/ATC, Govee, Ruuvi, Inkbird) | 2.4 GHz | bthome-ble (MIT), xiaomi-ble (Apache-2.0) | S–M | H | no (HackRF or OS Bluetooth) | Encrypted MiBeacon/BTHome only with the user's own bindkey |
-| wM-Bus mode N (169 MHz): Wize, Italian and French gas meters (GRDF Gazpar, Italgas) | 169.4 MHz | EN 13757-4 (textbook); wmbusmeters link layer (GPL-3.0). No SDR source found | M | M (H in FR/IT) | yes | Mostly encrypted: list meters only, decrypt with the user's key |
-| Thread / 6LoWPAN / Matter headers, WirelessHART, ISA100 | 2.4 GHz (802.15.4) | Wireshark dissectors (GPL-2.0-or-later), openthread (BSD-3) | S (PHY exists) | M | no | Payloads are encrypted: headers, PAN and hashed addresses only. Presence per network |
-| EnOcean ERP1 | 868.3 MHz (ASK 125 kbps) | rtl_433 enocean_erp1.c (GPL-2.0-or-later); EEP profiles from kipe/enocean (MIT, archived) | S–M | M | yes | Battery-free switches and sensors, common in DE/AT offices |
-| HomeMatic BidCoS | 868.3 MHz (FSK 10 kbps) | Homegear-HomeMaticBidCoS (GPL-3.0-or-later with exception), RFFHEM/SIGNALduino (GPL-3.0) | M | M (H in DE) | yes | Whitening plus a published byte scramble (not a key). AES-signed frames show as signed |
+| 868 MHz FSK weather sensors (LaCrosse IT+, Bresser 5/6/7-in-1, Fine Offset/Ecowitt) | 868.3 MHz | rtl_433 lacrosse_tx35.c, bresser_*.c, fineoffset*.c (GPL-2.0-or-later) | S each, M for the set | H | yes | **Done.** Our fsk.rs already finds the frames; only the field layouts are missing |
+| LoRa APRS | 433.775 MHz | richonguzman/LoRa_APRS_* (GPL-3.0) for framing; our own aprs plugin for TNC2 | S | H | yes | **Done.** SF12 BW125 CR4/5 sync 0x12: one more LoRa preset, then the existing APRS parser. Very active in EU |
+| Somfy RTS (full decode) | 433.42 MHz | rtl_433 somfy_rts.c (GPL-2.0-or-later) | S | H | yes | **Done** (`ism/src/blinds.rs`). Show the fixed address and button only, never the rolling counter |
+| Oregon Scientific v2.1/v3, Hideki, Prologue/Rubicson/TFA/Auriol | 433.92 MHz | rtl_433 oregon_scientific.c, hideki.c, prologue.c, … (GPL-2.0-or-later) | M | H | yes | **Done.** Many cheap EU stations |
+| BLE sensor adverts (BTHome, Xiaomi/ATC, Govee, Ruuvi, Inkbird) | 2.4 GHz | bthome-ble (MIT), xiaomi-ble (Apache-2.0) | S–M | H | no (HackRF or OS Bluetooth) | **Done.** Encrypted MiBeacon/BTHome only with the user's own bindkey |
+| wM-Bus mode N (169 MHz): Wize, Italian and French gas meters (GRDF Gazpar, Italgas) | 169.4 MHz | EN 13757-4 (textbook); wmbusmeters link layer (GPL-3.0). No SDR source found | M | M (H in FR/IT) | yes | **Done** except the 19.2 kbit/s channel g; checked only against our own transmitter. Mostly encrypted: list meters only, decrypt with the user's key |
+| Thread / 6LoWPAN / Matter headers, WirelessHART, ISA100 | 2.4 GHz (802.15.4) | Wireshark dissectors (GPL-2.0-or-later), openthread (BSD-3) | S (PHY exists) | M | no | **Partly done:** Thread, 6LoWPAN and Matter by port (`packets/src/thread.rs`); WirelessHART and ISA100 open. Payloads are encrypted: headers, PAN and hashed addresses only. Presence per network |
+| EnOcean ERP1 | 868.3 MHz (ASK 125 kbps) | rtl_433 enocean_erp1.c (GPL-2.0-or-later); EEP profiles from kipe/enocean (MIT, archived) | S–M | M | yes | **Done** (`ism/src/remotes_b.rs`). Battery-free switches and sensors, common in DE/AT offices |
+| HomeMatic BidCoS | 868.3 MHz (FSK 10 kbps) | Homegear-HomeMaticBidCoS (GPL-3.0-or-later with exception), RFFHEM/SIGNALduino (GPL-3.0) | M | M (H in DE) | yes | **Done** (`packets/src/homeauto.rs`). Whitening plus a published byte scramble (not a key). AES-signed frames show as signed |
 | HomeMatic IP | 868.3 MHz | none open for SDR; Homegear has no HmIP | M | M (DE) | yes | AES-CCM payload: header and addresses only (hashed) |
-| FS20 / FHT (ELV) | 868.35 MHz | rtl_433 fs20.c (GPL-2.0-or-later) | S | M (DE) | yes | Older German home automation |
-| Cavius / Visonic / Yale / Risco / Paradox alarm sensors | 433 / 868 MHz | rtl_433 cavius.c, visonic_powercode.c, yale_hsa.c, risco_agility.c, paradox_magellan.c (GPL-2.0-or-later) | S each | M | yes | Private home status: show as such, no logging by default |
-| Energy monitors (Sparsnäs, Efergy, CurrentCost, OWL, ec3k, EMT7110) | 433 / 868 MHz | rtl_433 ikea_sparsnas.c, efergy_*.c, current_cost.c, ec3k.c, esic_emt7110.c (GPL-2.0-or-later) | S each | M | yes | Sparsnäs payload needs the sensor's own ID: user enters it. OWL is on TODO |
-| Apator / RADIAN / Arad / Baylan meters | 433 / 868 MHz | rtl_433 apator_metra_*.c, radian.c, … (GPL-2.0-or-later) | S each | M (PL, FR) | yes | – |
-| KNX-RF | 868.3 MHz (same PHY as wM-Bus S) | thelsing/knx (GPL-3.0), RF part | M | L–M | yes | Reuses our S1 receiver; different data link (KNX RF 1.1) |
-| DJI DroneID | 2.4 / 5.8 GHz, 10 MHz bursts | RUB-SysSec/DroneSecurity (AGPL-3.0), proto17/dji_droneid (MIT) | L | M | no (HackRF) | Opt-in (TODO). Newer DJI links may not carry it in clear |
+| FS20 / FHT (ELV) | 868.35 MHz | rtl_433 fs20.c (GPL-2.0-or-later) | S | M (DE) | yes | **Done** (`ism/src/remotes_b.rs`). Older German home automation |
+| Cavius / Visonic / Yale / Risco / Paradox alarm sensors | 433 / 868 MHz | rtl_433 cavius.c, visonic_powercode.c, yale_hsa.c, risco_agility.c, paradox_magellan.c (GPL-2.0-or-later) | S each | M | yes | **Done** except Paradox (`ism/src/alarms.rs`). Private home status: show as such, no logging by default |
+| Energy monitors (Sparsnäs, Efergy, CurrentCost, OWL, ec3k, EMT7110) | 433 / 868 MHz | rtl_433 ikea_sparsnas.c, efergy_*.c, current_cost.c, ec3k.c, esic_emt7110.c (GPL-2.0-or-later) | S each | M | yes | **Done** (`ism/src/energy.rs`). Sparsnäs payload needs the sensor's own ID: user enters it. OWL is on TODO |
+| Apator / RADIAN / Arad / Baylan meters | 433 / 868 MHz | rtl_433 apator_metra_*.c, radian.c, … (GPL-2.0-or-later) | S each | M (PL, FR) | yes | **Done** except Baylan (Apator and Arad in `ism/src/meters.rs`, RADIAN in `packets/src/wmbus.rs`) |
+| KNX-RF | 868.3 MHz (same PHY as wM-Bus S) | thelsing/knx (GPL-3.0), RF part | M | L–M | yes | **Done** (`packets/src/homeauto.rs`). Reuses our S1 receiver; different data link (KNX RF 1.1) |
+| DJI DroneID | 2.4 / 5.8 GHz, 10 MHz bursts | RUB-SysSec/DroneSecurity (AGPL-3.0), proto17/dji_droneid (MIT) | L | M | no (HackRF) | **Done**, opt-in (`packets/src/droneid.rs`). Newer DJI links may not carry it in clear |
 | BLE extended adverts + coded PHY (also long-range Remote ID) | 2.4 GHz | Bluetooth Core Spec (textbook); Sniffle host parsing (GPL-3.0) | M | M | no | ice9 is GPL-2.0-only: do not use |
 | Bluetooth Classic (BR) presence via access codes (LAP) | 2.4 GHz | libbtbb / gr-bluetooth (GPL-2.0-or-later) | M–L | L–M | no | LAP is part of the device address: hashed counts only, no piconet following |
 | Sigfox uplink | 868.13 MHz (EU), DBPSK 100 bps | Sigfox public radio specification (doc). Jeija/renard and renard-phy have **no license**: do not port | M | L–M | yes | Device ID, sequence number and payload are clear; the MAC token is shown but not checked |
 | LoRaWAN EU868 frames | 867–868.5 MHz, SF7–12 | lora-packet (MIT), TTN lorawan-stack (Apache-2.0) | M–L | M | yes | Needs multi-SF/multi-channel. Payload encrypted: header and FPort only, DevAddr/DevEUI hashed |
-| ANT / ANT+ | 2.4 GHz, 1 Mbps GFSK | rtl_433 ant_antplus.c (GPL-2.0-or-later) | S | L | no | Raw pages and the network ID only. Sports sensors |
+| ANT / ANT+ | 2.4 GHz, 1 Mbps GFSK | rtl_433 ant_antplus.c (GPL-2.0-or-later) | S | L | no | **Done** (`packets/src/ant.rs`). Raw pages and the network ID only. Sports sensors |
 | 802.11 beacons from the SDR | 2.4 GHz | bastibl/gr-ieee802-11 (GPL-3.0, active) | L | L | no | Wi-Fi monitor-mode adapter already covers this |
-| ERT SCM / SCM+ / IDM, Neptune R900 | 902–928 MHz | bemasher/rtlamr (AGPL-3.0), rtl_433 ert_*.c | S | L (North America only) | yes | No EU deployment |
-| Insteon, X10 RF | 915 / 310 MHz | rtl_433 insteon.c, x10_rf.c (GPL-2.0-or-later) | S | L | yes | US. X10 is identify-only in our list today |
+| ERT SCM / SCM+ / IDM, Neptune R900 | 902–928 MHz | bemasher/rtlamr (AGPL-3.0), rtl_433 ert_*.c | S | L (North America only) | yes | **Done** (`ism/src/meters.rs`). No EU deployment |
+| Insteon, X10 RF | 915 / 310 MHz | rtl_433 insteon.c, x10_rf.c (GPL-2.0-or-later) | S | L | yes | **Done** (`ism/src/remotes.rs`, `remotes_b.rs`). US |
 | Generic "flex" decoder (user-defined OOK/FSK rules) | any | rtl_433 flex.c + 92 conf files (GPL-2.0-or-later) | M | M | yes | Lets users add devices without code |
-| Car key fixed IDs (Honda, Ford, Security+, HCS361/362) | 315 / 433 MHz | rtl_433 (GPL-2.0-or-later) | S | L | yes | Fixed serial/button only. Any rolling-code recovery, storage or replay is EXCLUDED |
+| Car key fixed IDs (Honda, Ford, Security+, HCS361/362) | 315 / 433 MHz | rtl_433 (GPL-2.0-or-later) | S | L | yes | **Done** (`ism/src/carkeys.rs`, `gates.rs`). Fixed serial/button only. Any rolling-code recovery, storage or replay is EXCLUDED |
 | Zigbee default-key decryption | 2.4 GHz | (KillerBee) | – | – | – | EXCLUDED: decrypts without the user's own key |
 | Diehl IZAR PRIOS descrambling | 868.95 MHz | (wmbusmeters) | – | – | – | EXCLUDED: one fixed key for every meter of that maker (PURPOSE.md) |
 
@@ -709,6 +774,9 @@ Our decoder: `crates/ft8` decodes FT8 and FT4. It finds candidates with a Costas
 
 Verdict: **gaps.** The top port is OSD + AP decoding, via mfsk-core or WSJT-X. Then measure on the full ft8_lib corpus (target: every message jt9 finds) and check FT4 against the WSJT-X sample.
 
+**Since then:** all 62 ft8_lib periods are a golden test (at least 85 % of WSJT-X's decodes, `testdata/golden.sh`). OSD and
+AP are still open.
+
 ### wspr — WSPR
 Our decoder: `crates/wspr` decodes Type 1 messages. It uses a sync search over time, frequency and linear drift, Rician soft bits, a textbook Fano decoder, and subtraction with repeat passes. Type 2/3 (compound and hashed calls) are left as a `shortcut`. KNOWLEDGE.md says the sync vector has not been checked against an on-air recording, so it is only tested on synthetic slots at −20 dB.
 
@@ -732,6 +800,8 @@ Our decoder: `crates/js8` handles all five submodes (Normal, Fast, Turbo, Slow, 
 
 Verdict: **unverified on air.** First use the JS8Call-improved test WAVs with their expected counts, then port MULTI decode and SIC.
 
+**Since then:** OSD runs after belief propagation (`crates/js8/src/ldpc.rs`). The real-WAV test is still open.
+
 ### rtty — RTTY (ITA2)
 Our decoder: `plugins/channels/fsk/src/rtty.rs` locks onto the strongest tone pair within ±3 kHz. It finds the baud (45.45, 50 or 75), the shift (170, 425, 450 or 850 Hz) and the polarity on its own, and supports a DWD preset. It decodes one signal at a time with no AFC tracking. No on-air check is recorded.
 
@@ -743,6 +813,8 @@ Our decoder: `plugins/channels/fsk/src/rtty.rs` locks onto the strongest tone pa
 | digirs, sdroxide `rtty.rs` | GPL-3.0 | yes | Rust | active | Same-language RTTY with AFC | — | Optional |
 
 Verdict: **gaps.** The top port is a multi-channel RTTY skimmer from csdr-cwskimmer, with an ATC slicer and AFC from fldigi/MMTTY. No licensed recordings were found; record DWD on 10.1007 MHz.
+
+**Since then:** a skimmer decodes every CW or RTTY signal in the channel at once (`plugins/channels/fsk/src/skimmer.rs`).
 
 ### cw — Morse
 Our decoder: `crates/sdr-dsp/src/cw.rs` (295 lines) runs inside the radio's CW mode. It uses the envelope, an adaptive threshold, dit-length tracking and the ITU timing rules. The user must tune the tone into the narrow filter, and it decodes one signal. It is tested on synthetic keying with noise.
@@ -759,6 +831,8 @@ Our decoder: `crates/sdr-dsp/src/cw.rs` (295 lines) runs inside the radio's CW m
 | CW Skimmer (VE3NEA) | closed | **no** | — | — | The reference skimmer | — | EXCLUDED (closed source) |
 
 Verdict: **gaps.** The top port is a multi-channel skimmer (csdr-cwskimmer) plus automatic pitch finding (ggmorse, MIT). No open recordings were found; use the IBP beacons (14.100 MHz etc.) as an on-air test.
+
+**Since then:** the CW skimmer is in (`plugins/channels/fsk/src/skimmer.rs`); automatic pitch finding is still open.
 
 ### aprs — APRS / AX.25 1200 baud
 Our decoder: `plugins/channels/aprs` handles AFSK 1200 baud (Bell 202) only:
@@ -777,6 +851,10 @@ Our decoder: `plugins/channels/aprs` handles AFSK 1200 baud (Bell 202) only:
 | aprs-deviceid `tocalls.yaml` (aprsorg) | CC BY-SA 2.0 (README) | **no** (not on the list) | data | active | Device names from the destination call | — | Download on request only, never bundled |
 
 Verdict: **gaps.** The top port is Dire Wolf's multi-slicer demodulator with bit-fixing (the biggest gain in decoded packets), then 9600 G3RUH (already in TODO), then FX.25/IL2P.
+
+**Since then:** 9600 baud G3RUH runs on the same channel, weather and telemetry are read out as values, gr-APRS's WAVs
+are a golden test, and a receive-only APRS-IS iGate passes packets on (`crates/sdr-app/src/ui/igate.rs`). The multi-slicer,
+bit-fixing, FX.25, IL2P and 300 baud are still open.
 
 ### sstv — SSTV and weather fax
 Our decoder: `plugins/channels/sstv` handles:
@@ -805,16 +883,16 @@ Verdict: **gaps.** The top port is Robot36's VIS-less mode detection (0BSD). The
 
 | Signal | Band | Best open-source source (license) | Effort S/M/L | Value H/M/L | RTL-SDR can receive? | Notes / EXCLUDED reason |
 |---|---|---|---|---|---|---|
-| PSK31/63/125, QPSK, PSKR | HF (14.070, 7.040) | fldigi (GPL-3.0+); digirs (Rust, GPL-3.0); csdr bpsk31 (GPL-3.0) | S–M | H | HF: DS/upconv | Still the most common keyboard mode after FT8; already in TODO §72 |
+| PSK31/63/125, QPSK, PSKR | HF (14.070, 7.040) | fldigi (GPL-3.0+); digirs (Rust, GPL-3.0); csdr bpsk31 (GPL-3.0) | S–M | H | HF: DS/upconv | **Done** (`plugins/channels/psk`). Still the most common keyboard mode after FT8 |
 | FST4W | LF/MF/HF (136 kHz, 474 kHz) | mfsk-core (Rust, GPL-3.0-only); WSJT-X (GPL-3.0) | S (reuses WSPR) | M | DS | WSPR successor on 2200 m / 630 m |
 | Q65 | 6 m, EME, VHF scatter | mfsk-core; WSJT-X | M | M | 50 MHz yes | WSJT-X sample folders per sub-mode |
 | MSK144 (meteor scatter) | 50.280, 144.360 | mfsk-core; WSJT-X | M | M | yes | `samples/MSK144/*.wav` |
 | JT65 / JT9 / FST4 | HF, EME | mfsk-core; WSJT-X | S (with mfsk-core) | L | DS | Old modes; one WSJT-family crate covers them all |
 | JTTY | HF | mfsk-core; WSJT-X 3.2 | S | L | DS | New WSJT-X mode |
 | PI4 beacons | 50/70/144/432 MHz | sdroxide (GPL-3.0+); public PI4 spec (pi4.info) | M | M | yes | Danish OZ7IGY beacons send PI4: local value |
-| CW skimmer | all HF | csdr-cwskimmer (GPL-3.0); ggmorse (MIT) | M | H | yes | See the cw section; TODO §110 |
-| RTTY skimmer | HF | csdr-cwskimmer (GPL-3.0) | M | M | yes | See the rtty section |
-| AX.25 9600 G3RUH | 70 cm, satellites | Dire Wolf (GPL-2.0+); multimon-ng (GPL-2.0+) | M | M | yes | TODO §73; needs a wider FM channel |
+| CW skimmer | all HF | csdr-cwskimmer (GPL-3.0); ggmorse (MIT) | M | H | yes | **Done** (`fsk/src/skimmer.rs`). See the cw section |
+| RTTY skimmer | HF | csdr-cwskimmer (GPL-3.0) | M | M | yes | **Done** (`fsk/src/skimmer.rs`). See the rtty section |
+| AX.25 9600 G3RUH | 70 cm, satellites | Dire Wolf (GPL-2.0+); multimon-ng (GPL-2.0+) | M | M | yes | **Done** (`sdr_dsp::packet::G3ruhDemod`, in `aprs` and `cubesat`) |
 | FX.25 / IL2P | 2 m packet | Dire Wolf (GPL-2.0+) | M | L–M | yes | FX.25 frames already read as AX.25; RS gives better reception |
 | HF packet 300 baud | 10.1476 (HF APRS), 14.105 | Dire Wolf; digirs; sdroxide | S | M | DS | Same HDLC layer, different modem. Robust Packet (RPR) is EXCLUDED: proprietary SCS |
 | Olivia / Contestia | HF | fldigi (GPL-3.0+); digirs; sdroxide | M | M | DS | Olivia is also used by "Shortwave Radiogram" broadcasts |
@@ -881,6 +959,10 @@ and waterfalls; I did not check their licence.
 Verdict: **gaps, unverified on air.** First port NRZ-M differential decoding (and its encoded ASM) for N2-3/N2-4 from meteor_decode (MIT)
 or SatDump. Without it the two Meteor presets most likely decode nothing. The 80k interleaved mode costs little to add in the same change. After that: RGB composites
 and a map overlay. Also fix the one-VCDU-counter-for-all-VCs item already in TODO.
+
+**Since then:** NRZ-M decoding and the 80k interleaved mode (`lrpt80`, checked on synthetic soft bits only) are in, the
+VCDU counter is kept per virtual channel, and a real Meteor-M N2-4 recording (all 20 frames SatDump finds) and a NOAA APT
+pass are golden tests. NOAA HRPT, MetOp AHRPT and GOES HRIT are decoded too, so far on synthetic signals only.
 
 ---
 
@@ -954,9 +1036,9 @@ Build the LDPC/BCH once so DVB-S2 can reuse it. Before that, check our DVB-T cha
 ### Missing decoders in this area
 | Signal | Band | Best open-source source (license) | Effort S/M/L | Value H/M/L | RTL-SDR can receive? | Notes / EXCLUDED reason |
 |---|---|---|---|---|---|---|
-| Meteor-M N2-3/N2-4 LRPT with NRZ-M (fix to wxsat, not new) | 137.1/137.9 MHz | meteor_decode (MIT), SatDump (GPL-3.0) | S | H | yes | Without it the live Meteor satellites very likely fail. 80k interleaved mode in the same change |
+| Meteor-M N2-3/N2-4 LRPT with NRZ-M (fix to wxsat, not new) | 137.1/137.9 MHz | meteor_decode (MIT), SatDump (GPL-3.0) | S | H | yes | **Done** (`wxsat/src/lrpt.rs`), with the 80k interleaved mode |
 | DVB-T2 receiver | UHF 470–694 MHz | SDRangel demoddvb (GPL-3.0+), gr-dvbs2rx (GPL-3.0), OnAir t2 (GPL-3.0+) | L | H | no (8 MHz; finder only); HackRF yes | Denmark's only terrestrial TV. LDPC/BCH shared with DVB-S2. Output stays `.ts` (no video codec) |
-| Cubesat telemetry: AX.25 1k2 AFSK / 9k6 G3RUH FSK, then GMSK/BPSK families (AX100, CCSDS, USP, AO-40 FEC…) | 145.8–146, 435–438 MHz | gr-satellites (GPL-3.0; 423 SatYAML satellite files, ~45 deframer families), satnogs-decoders (AGPL-3.0, GitLab; 173 Kaitai Struct telemetry layouts), gr-satnogs (GPL-3.0+) | M (G3RUH + AX.25 S, families M–L) | H | yes | RustSDR's APRS already has HDLC/AX.25. Test WAVs: daniestevez/satellite-recordings (Unlicense, 94 files, about 82 MB, 48 kHz). The SatNOGS DB transmitter list must be downloaded on request only, never bundled |
+| Cubesat telemetry: AX.25 1k2 AFSK / 9k6 G3RUH FSK, then GMSK/BPSK families (AX100, CCSDS, USP, AO-40 FEC…) | 145.8–146, 435–438 MHz | gr-satellites (GPL-3.0; 423 SatYAML satellite files, ~45 deframer families), satnogs-decoders (AGPL-3.0, GitLab; 173 Kaitai Struct telemetry layouts), gr-satnogs (GPL-3.0+) | M (G3RUH + AX.25 S, families M–L) | H | yes | **Done** (`plugins/channels/cubesat`: AFSK, G3RUH, BPSK, AX100, CCSDS, AO-40 FEC, SatNOGS layouts the user loads). RustSDR's APRS already has HDLC/AX.25. Test WAVs: daniestevez/satellite-recordings (Unlicense, 94 files, about 82 MB, 48 kHz). The SatNOGS DB transmitter list must be downloaded on request only, never bundled |
 | DVB-S/S2 DATV on QO-100 (beacon 10491.5 MHz, 1.5 MS/s DVB-S2) | 10.49 GHz via LNB (IF ~739–749 MHz) | SDRangel demoddvb/demoddatv (GPL-3.0+), leansdr/leandvb (GPL-3.0, stale), gr-dvbs2rx (GPL-3.0), xdsopl/LDPC (0BSD) | L (DVB-S alone M) | H for dish owners | yes for ≤1.5 MS/s with LNB + bias-T (TODO notes 13–18 V); wider needs HackRF | Done: plugins/channels/datv (DVB-S, DVB-S2 QPSK/8PSK, normal and short frames, service names, .ts recording). Shares LDPC/BCH with DVB-T2. DATV-Express and longmynd/Minitiouner are TX or dedicated hardware: not applicable |
 | Galileo OSNMA (navigation message authentication) | L1 1575.42 MHz | daniestevez/galileo-osnma (Apache-2.0, Rust) | S | H | yes | Uses the I/NAV we already decode. Public key and Merkle root are downloaded by the user (registration at the GSC). This is verification, not decryption |
 | SBAS / EGNOS on L1 | 1575.42 MHz | RTKLIB `sbas.c` (BSD-2), PocketSDR (BSD-2), GNSS-SDR (GPL-3.0) | S–M | M | yes (same capture as GPS) | 250 bps, K=7 Viterbi (already in repo). Integrity and corrections, about metre-level gain |
@@ -964,10 +1046,10 @@ Build the LDPC/BCH once so DVB-S2 can reuse it. Before that, check our DVB-T cha
 | GPS L5 / Galileo E5a, GPS L2C | 1176.45 / 1227.6 MHz | PocketSDR (BSD-2), GNSS-SDR (GPL-3.0) | M–L | M | tunes yes; a full 10.23 Mchip/s lobe needs ~20 MS/s (HackRF). Needs an L5-capable antenna | Dual-frequency ionosphere removal |
 | GNSS jamming/spoofing indicator | L1 | galmon (GPL-3.0), OnAir gnss_interf (GPL-3.0+) | S–M | M | yes | AGC/noise-floor and C/N0 jumps. Relevant around the Baltic. Not a new decoder |
 | Meteor-M HRPT | 1700 MHz, 665.4 kbit/s | SatDump (GPL-3.0), LeanHRPT-Decode/Demod (GPL-3.0+, header read; stale) | M | M | yes at 2.4 MS/s, but needs a tracked dish + LNA | Reuses the RS and CCSDS parts of wxsat. MSU-MR at full 1 km resolution |
-| MetOp-B/C AHRPT | 1701.3 MHz, 2.33 Mbit/s QPSK | SatDump (GPL-3.0) | M | M | marginal; HackRF/Airspy better | Tracked dish. Reuses wxsat Viterbi + RS (CCSDS). TODO already lists it |
+| MetOp-B/C AHRPT | 1701.3 MHz, 2.33 Mbit/s QPSK | SatDump (GPL-3.0) | M | M | marginal; HackRF/Airspy better | **Done** (`ahrpt`, synthetic signals only). Tracked dish. Reuses wxsat Viterbi + RS (CCSDS) |
 | FengYun-3 AHRPT/MPT | 1704.5 MHz | SatDump (GPL-3.0) | M–L | L | marginal | Tracked dish |
-| NOAA HRPT | 1698/1707 MHz | SatDump, LeanHRPT (GPL-3.0) | M | L | yes | NOAA-15/18/19 are switched off (as the wxsat doc says), so this is for old recordings only |
-| GOES-R HRIT/EMWIN | 1694.1 MHz | goestools (BSD-2, slow), SatDump | M | L | yes with dish | Below the horizon from Denmark (GOES-East at 75°W) |
+| NOAA HRPT | 1698/1707 MHz | SatDump, LeanHRPT (GPL-3.0) | M | L | yes | **Done** (`hrpt`). NOAA-15/18/19 are switched off (as the wxsat doc says), so this is for old recordings only |
+| GOES-R HRIT/EMWIN | 1694.1 MHz | goestools (BSD-2, slow), SatDump | M | L | yes with dish | **Done** (`hrit`, synthetic signals only). Below the horizon from Denmark (GOES-East at 75°W) |
 | GK-2A LRIT | 1692.14 MHz | xrit-rx (MIT, slow), SatDump | M | L | yes with dish | Below the horizon from Europe (128.2°E) |
 | Elektro-L LRIT/HRIT | 1691 MHz | SatDump (GPL-3.0) | M | L | yes with dish | About 5° elevation from Denmark (76°E slot): marginal |
 | EUMETCast (Meteosat/MTG data) | Ku-band DVB-S2 | — | — | — | — | EXCLUDED: needs EUMETSAT's key unit and a closed client (decrypting without the user's own key) |
@@ -1004,6 +1086,11 @@ Our decoder: The decoder covers the Mode I OFDM frame, the FIC (FIG 0/0, 0/1, 0/
 
 Verdict: **unverified on air**. First, decode one real Band III capture (a 2.048 MS/s rtl_sdr recording, in welle.io raw format). Then port TII and three-symbol detection from SDRangel `modemdab`, and DL Plus, packet mode and SPI from `modemdr`.
 
+**Since then:** TII with per-transmitter delays, SPI/EPG (ported from SDRangel `modemdr`), DL Plus, the slideshow from a
+packet-mode sub-channel at its TriggerTime, announcements, service following and per-carrier soft-bit weighting are in
+(`plugins/channels/dab`). A real ensemble, its DAB+ audio, the label and the slideshow decode on air. Journaline is still
+open.
+
 ### drm — Digital Radio Mondiale (DRM30)
 Our decoder: Sync, mode detection (A–D), equaliser, QAM demapping and Viterbi work. The pilot lattice, the cell partition, puncturing, interleaving and the FAC/SDC bit layouts are a self-consistent stand-in, not the ES 201 980 tables. It therefore decodes only its own synthetic signal, never real air. Missing as well: MLC, the long interleaver, xHE-AAC, text messages, Journaline and mode E.
 
@@ -1016,6 +1103,10 @@ Our decoder: Sync, mode detection (A–D), equaliser, QAM demapping and Viterbi 
 | libdrmplus / qt-drmplus (Opendigitalradio) | libdrmplus dual GPL-2.0 / LGPL-2.1 (COPYING); the Qt app GPL-2.0-only | lib: probably YES (LGPL-2.1 §3 allows conversion to the GPL), app: NO | C | stale (archived) | DRM+ (mode E) only | — | Skip; SDRangel already covers mode E |
 
 Verdict: **gaps (cannot decode real air)**. Port the ES 201 980 cell maps, MLC, interleaver and SDC/FAC layouts from SDRangel `modemdrm`. Then make every Dream SourceForge recording decode as a regression test.
+
+**Since then:** the ES 201 980 cell tables, coding, interleavers and FAC/SDC/MSC layouts are ported from SDRangel
+`modemdrm`, and xHE-AAC plays through libxaac (Apache-2.0, `adapters/aac`); ignored tests run real recordings
+(`real_drm_recording`, `real_xhe_aac_recording`). Text messages, Journaline and mode E are still open.
 
 ### rds — FM RDS
 Our decoder: `crates/sdr-dsp/src/rds.rs` decodes PI, PTY (RDS and RBDS tables), TP/TA, PS (0A/0B), AF (methods A and B), ECC country (1A), RadioText (2A/2B) with RadioText+, CT (4A), PTYN (10A), EON (14) and long PS (15A), with the full G0 character table (ported from redsea). It corrects bursts of up to 2 bits; a corrected block is used only once it repeats, and a group whose B block needed correction counts only for its PI (a weak real station showed these corrections to be wrong now and then). Tests use synthetic groups and redsea's hex vectors. A live FM test exists, and `real_rds_recording` runs the FM receiver on a local recording (none stored).
@@ -1031,6 +1122,8 @@ Our decoder: `crates/sdr-dsp/src/rds.rs` decodes PI, PTY (RDS and RBDS tables), 
 
 Verdict: **gaps**. From redsea, port the AF list, ECC, PTYN, EON, RT+, Long PS, the Annex E charset and the RBDS PTY table. TMC comes after that. Its location tables are third-party data and must be downloaded on request, never bundled.
 
+**Since then:** TMC (ALERT-C in group 8A) is decoded too (`crates/sdr-dsp/src/rds/tmc.rs`). RDS2 is still open.
+
 ### cellscan — clock calibration from GSM (and LTE)
 Our decoder: GSM: FCCH and SCH (BSIC); the offset gives ppm, with CLI band scans of E-GSM, GSM900/850, DCS and PCS. LTE: PSS/SSS cell search at 1.92 MS/s for ppm. Below about 10 dB SNR the LTE search can pick the wrong 200 Hz multiple, and no MIB is decoded. Tests are synthetic only; no stored real capture.
 
@@ -1042,6 +1135,9 @@ Our decoder: GSM: FCCH and SCH (BSIC); the offset gives ppm, with CLI band scans
 | gr-gsm `grgsm_scanner` | GPL-3.0-or-later (SPDX header) | YES | C++ / Python | active | Band scan with ppm | see gsm | — |
 
 Verdict: **complete for GSM; LTE has gaps**. Add PBCH/MIB from LTE-Cell-Scanner or srsRAN, and test with srsRAN's 1.92 MS/s vectors.
+
+**Since then:** the LTE MIB and, with the whole bandwidth, SIB1 are decoded, and UMTS and 5G NR (SSB, PCI, MIB) cell search
+were added (`plugins/channels/cellscan/src/{lte,umts,nr}.rs`).
 
 ### gsm — GSM broadcast cell info
 Our decoder: FCCH, SCH and BCCH (CS-1). It reads SI3 and SI4, plus SI2 neighbours in bitmap-0 format only, and exports GSMTAP/pcap. Missing: an MLSE equaliser (one gain per burst), Fire-code correction, SI1, SI2bis/ter/quater, SI13 and the GPRS indicator. Tests are synthetic only; there has been no off-air test.
@@ -1057,16 +1153,16 @@ Verdict: **gaps (unverified on air)**. Port the MLSE equaliser from gr-gsm and t
 ### Missing decoders in this area
 | Signal | Band | Best open-source source (license) | Effort S/M/L | Value H/M/L | RTL-SDR can receive? | Notes / EXCLUDED reason |
 |---|---|---|---|---|---|---|
-| LTE cell info: PCI, MIB (bandwidth, SFN) | 700/800/900/1800 MHz | srsRAN 4G `ue_mib` (AGPL-3.0); LTE-Cell-Scanner (AGPL-3.0) | M | H | Yes (MIB needs only the centre 1.08 MHz at 1.92 MS/s; 1800 MHz is near the R820T limit) | Builds on `cellscan/lte.rs`. 2G is closing, so LTE becomes the main cell-identity source |
-| LTE SIB1 (MCC/MNC, TAC, cell ID) and SIB12 (EU-Alert public warnings) | same | srsRAN 4G `pdsch_ue` (AGPL-3.0); NG-Scope (AGPL-3.0) as reference only | L | H | **Only for 1.4/3 MHz cells.** 10/20 MHz cells need 15.36/30.72 MS/s, which means a HackRF | Needs PCFICH, PDCCH with SI-RNTI, PDSCH and a turbo decoder. Only SI-RNTI and broadcast; never C-RNTI or paging (as with GSM). LTESniffer and NG-Scope user tracking: EXCLUDED (subscriber data) |
+| LTE cell info: PCI, MIB (bandwidth, SFN) | 700/800/900/1800 MHz | srsRAN 4G `ue_mib` (AGPL-3.0); LTE-Cell-Scanner (AGPL-3.0) | M | H | Yes (MIB needs only the centre 1.08 MHz at 1.92 MS/s; 1800 MHz is near the R820T limit) | **Done** (`cellscan/src/lte.rs`). 2G is closing, so LTE becomes the main cell-identity source |
+| LTE SIB1 (MCC/MNC, TAC, cell ID) and SIB12 (EU-Alert public warnings) | same | srsRAN 4G `pdsch_ue` (AGPL-3.0); NG-Scope (AGPL-3.0) as reference only | L | H | **Done for SIB1** (`cellscan/src/lte.rs`); SIB12 open. **Only for 1.4/3 MHz cells.** 10/20 MHz cells need 15.36/30.72 MS/s, which means a HackRF | Needs PCFICH, PDCCH with SI-RNTI, PDSCH and a turbo decoder. Only SI-RNTI and broadcast; never C-RNTI or paging (as with GSM). LTESniffer and NG-Scope user tracking: EXCLUDED (subscriber data) |
 | NB-IoT anchor cell (MIB-NB, PCI) | in LTE bands | srsRAN 4G `cell_search_nbiot` (AGPL-3.0); test `signal_nbiot_*.bin` (15–300 kB) | M | L | Yes (180 kHz) | Cheap once LTE MIB exists |
-| 5G NR SSB: PCI, SSB index, MIB | n28 700 MHz, n78 3.5 GHz | srsRAN 4G `sync/ssb.c` + `phch/pbch_nr.c` (AGPL-3.0); py3gpp (AGPL-3.0, active); NR-Scope (AGPL-3.0) for SIB1 | M (SSB + MIB), L (SIB1) | M | Barely: SSB is 3.6 MHz at 15 kHz SCS, which needs at least 3.84 MS/s, so not reliable on RTL-SDR. HackRF yes. n78 is out of RTL range | **Real recordings:** catkira/open5G_rx `tests/` (AGPL-3.0): `763450KHz_7680KSPS_low_gain.sigmf` (22.7 MB), `772850KHz_3840KSPS_low_gain.sigmf` (5.3 MB), `3627MHz_30720KSPS_short.sigmf` (24.6 MB). Also srsRAN `ue_dl_nr_*.dat` (46 kB each). free5GRAN (Apache-2.0, stale) has a cell scanner too. OCUDU (the former srsRAN Project) is a gNB under a BSD-3 variant (GitLab API), transmit side |
-| UMTS / WCDMA cell info (scrambling code, BCH) | 900/2100 MHz | No maintained open receiver found; OpenBTS-UMTS (AGPL-3.0, NodeB side) for codes and channel coding | L | L | Partly (5 MHz signal, 2.4 MS/s too narrow for a full decode) | 3G is largely switched off in Denmark and Europe |
-| DAB data: SPI/EPG, Journaline, DL Plus, TII, announcements, packet mode | Band III | SDRangel `modemdr` / `modemdab` (GPL-3.0+); AbracaDABra app layer (MIT) | M | M | Yes | Same port as in the dab row. TII names need a transmitter list: download only. TPEG over DAB: no open decoder found |
-| RDS ODAs: RT+, EON, AF, ECC, PTYN, Long PS; TMC (Alert-C) | 87.5–108 MHz | redsea (MIT); RDS Surveyor (LGPL-3.0+); SDRangel rdstmc (GPL-3.0+) | S (ODAs), M (TMC) | M | Yes | TMC location tables are third-party data, published per country: download only. Check the Danish table's terms |
+| 5G NR SSB: PCI, SSB index, MIB | n28 700 MHz, n78 3.5 GHz | srsRAN 4G `sync/ssb.c` + `phch/pbch_nr.c` (AGPL-3.0); py3gpp (AGPL-3.0, active); NR-Scope (AGPL-3.0) for SIB1 | M (SSB + MIB), L (SIB1) | M | **SSB and MIB done** (`cellscan/src/nr.rs`); SIB1 open. Barely: SSB is 3.6 MHz at 15 kHz SCS, which needs at least 3.84 MS/s, so not reliable on RTL-SDR. HackRF yes. n78 is out of RTL range | **Real recordings:** catkira/open5G_rx `tests/` (AGPL-3.0): `763450KHz_7680KSPS_low_gain.sigmf` (22.7 MB), `772850KHz_3840KSPS_low_gain.sigmf` (5.3 MB), `3627MHz_30720KSPS_short.sigmf` (24.6 MB). Also srsRAN `ue_dl_nr_*.dat` (46 kB each). free5GRAN (Apache-2.0, stale) has a cell scanner too. OCUDU (the former srsRAN Project) is a gNB under a BSD-3 variant (GitLab API), transmit side |
+| UMTS / WCDMA cell info (scrambling code, BCH) | 900/2100 MHz | No maintained open receiver found; OpenBTS-UMTS (AGPL-3.0, NodeB side) for codes and channel coding | L | L | Partly (5 MHz signal, 2.4 MS/s too narrow for a full decode) | **Cell search done** (scrambling code, RSCP; `cellscan/src/umts.rs`), no BCH. 3G is largely switched off in Denmark and Europe |
+| DAB data: SPI/EPG, Journaline, DL Plus, TII, announcements, packet mode | Band III | SDRangel `modemdr` / `modemdab` (GPL-3.0+); AbracaDABra app layer (MIT) | M | M | Yes | **Done** except Journaline (see the dab row). TII names need a transmitter list: download only. TPEG over DAB: no open decoder found |
+| RDS ODAs: RT+, EON, AF, ECC, PTYN, Long PS; TMC (Alert-C) | 87.5–108 MHz | redsea (MIT); RDS Surveyor (LGPL-3.0+); SDRangel rdstmc (GPL-3.0+) | S (ODAs), M (TMC) | M | Yes | **Done**, TMC included. TMC location tables are third-party data, published per country: download only. Check the Danish table's terms |
 | RDS2 (extra subcarriers 66.5 / 71.25 / 76 kHz, logos) | 87.5–108 MHz | redsea (MIT); RDS Surveyor 2 (GPL-3.0) | M | L | Yes | Few stations send it. Needs MPX kept to about 80 kHz |
 | DRM+ (mode E, 100 kHz) | VHF bands I–III | SDRangel `modemdrm` (GPL-3.0+) | S once DRM30 real tables are in | L | Yes | No Danish transmitters. Comes almost free with the DRM port |
-| xHE-AAC audio (DRM) | HF | FFmpeg native USAC decoder (LGPL-2.1+; verify version) | M | M | n/a | FDK-AAC (used by SDRangel and Dream) is not AGPL-compatible: do not use it |
+| xHE-AAC audio (DRM) | HF | FFmpeg native USAC decoder (LGPL-2.1+; verify version) | M | M | n/a | **Done** with libxaac (Apache-2.0, `adapters/aac`). FDK-AAC (used by SDRangel and Dream) is not AGPL-compatible: do not use it |
 | AM stereo C-QUAM | MW | gr-cquam (spithash, GPL-3.0, slow) | S | L | With direct sampling or an upconverter | Few stations left, none in Denmark |
 | FM SCA subcarriers | FM | — | — | — | — | **Already in RustSDR** (`radio` WFM `Sca` option); FM stereo too |
 | DVB-T2 | UHF | sdr_receiver_dvb_t2 (Oleg-Malyutin, GPL-3.0, active) | L | H (Denmark broadcasts DVB-T2) | No (needs 8 MHz, so a HackRF) | Group E; RustSDR has T2 P1 detection in `dvbt/src/p1.rs` |
@@ -1100,11 +1196,11 @@ slow or stale. Repo claims were checked by grepping the RustSDR code and docs.
 | **srsRAN** (srsRAN_4G; srsRAN_Project) | 4G: eNB, UE and EPC. 5G: gNB CU/DU. | srsRAN_4G: AGPL-3.0 (gh spdx). srsRAN_Project is **archived**. Its README says development moved to **OCUDU** (gitlab.com/ocudu/ocudu). The OCUDU LICENSE file is BSD-3-Clause style (GitLab reports it as "BSD 3-Clause Open MPI variant"). | yes / yes | 4G active; Project archived; OCUDU active | Cell search, PSS/SSS, MIB and SIB1 decoding (srsUE `cell_search`, `cell_measurement`, `pdsch_ue` examples). Another agent covers cellular receive. RustSDR already has `plugins/channels/cellscan`. | Leave to the cellular agent. Transmit side: Part 2. |
 | **Open5G-PHY** | Most likely **catkira/open5G_phy**: a "resource-efficient, synthesizable 5G NR lower PHY in Verilog", UE side (PSS/SSS detection, PBCH), for Zynq + AD9361. Its README says the client tools were dropped over licensing, and an issue reports that the companion repos are gone. A second, less likely candidate is SourceForge "open5G" (C++/GNU Radio GSCN scanner, license not checked). Other names that fit: OpenAirInterface 5G PHY, whose LICENSE file is the OAI "Collaborative Standards Software License v1.0", which is **not** on the allowed list. NVIDIA Aerial is a proprietary SDK. | catkira/open5G_phy: AGPL-3.0 (gh spdx). OAI: CSSL v1.0 (LICENSE file). | open5G_phy yes; OAI **no** | open5G_phy: slow, archived. OAI: active. | Low. FPGA only, and 5G SSB receive is the cellular agent's area. | None. Mention only. |
 | **gps-sdr-sim** (osqzss) | Command-line tool that turns a GPS broadcast ephemeris (RINEX nav) and a position or trajectory into GPS L1 C/A baseband IQ. | MIT (gh spdx) | yes | slow, **archived** (read-only) | **Receive-side test source** for `plugins/channels/gnss`: see the note below. | Use offline to make test files. Never transmit. Optional one-line fix: accept `.bin` or `cs16` in the GNSS capture test (see note). |
-| **GNU Radio** | Flow-graph DSP framework (C++/Python). | GPL-3.0 (gh spdx) | yes | active | Reference blocks: gr-digital (Costas loop, symbol_sync, constellation receiver), gr-dtv (DVB-T receive; DVB-T2 is transmit only there), gr-filter. Out-of-tree modules: **gr-satellites** (GPL-3.0, active; many satellite telemetry formats and FEC), gr-ieee802-11 (above), **gr-lora_sdr** (GPL-3.0, active), **gr-gsm** (spdx NOASSERTION, COPYING is GPL-3.0, header `SPDX GPL-3.0-or-later`, active), gr-rds (GPL-3.0, active), gr-inspector (GPL-3.0, slow; signal detection and OFDM parameter estimation). Recordings: **daniestevez/satellite-recordings** (Unlicense, about 70 MB repo, many satellite IQ and WAV files): good test vectors. | **File formats:** a GNU Radio `.cfile` is headerless interleaved complex float32, which is the same as RustSDR's `cf32`. But `plugins/devices/file/src/lib.rs` maps only `cf32`/`fc32`/`raw`, so `.cfile` currently fails with "unknown IQ format" unless `?fmt=cf32` is added. **SigMF is not read**: the grep finds only `crates/sdr-radar/src/recording.rs`, which writes "SigMF-style fields, not the SigMF schema". | (1) Map `"cfile"` to Cf32 (one line). (2) Read `.sigmf-meta` (core:datatype ci16_le / cf32_le / ci8 / cu8, core:sample_rate, captures[0].core:frequency) with serde_json, which is already a dependency. Effort S, value H: SigMF is the common exchange format (GNU Radio, gqrx's I/Q tool, SDRangel `sigmffilesink`, SigDigger, MATLAB). The spec is CC-BY-SA-4.0 text; implement from the spec. |
+| **GNU Radio** | Flow-graph DSP framework (C++/Python). | GPL-3.0 (gh spdx) | yes | active | Reference blocks: gr-digital (Costas loop, symbol_sync, constellation receiver), gr-dtv (DVB-T receive; DVB-T2 is transmit only there), gr-filter. Out-of-tree modules: **gr-satellites** (GPL-3.0, active; many satellite telemetry formats and FEC), gr-ieee802-11 (above), **gr-lora_sdr** (GPL-3.0, active), **gr-gsm** (spdx NOASSERTION, COPYING is GPL-3.0, header `SPDX GPL-3.0-or-later`, active), gr-rds (GPL-3.0, active), gr-inspector (GPL-3.0, slow; signal detection and OFDM parameter estimation). Recordings: **daniestevez/satellite-recordings** (Unlicense, about 70 MB repo, many satellite IQ and WAV files): good test vectors. | **File formats:** a GNU Radio `.cfile` is headerless interleaved complex float32, which is the same as RustSDR's `cf32`. **Since then both are done:** `plugins/devices/file/src/lib.rs` maps `.cfile` to cf32 and reads `.sigmf-meta`/`.sigmf-data` pairs, and recordings can be written as SigMF. | Done: (1) Map `"cfile"` to Cf32 (one line). (2) Read `.sigmf-meta` (core:datatype ci16_le / cf32_le / ci8 / cu8, core:sample_rate, captures[0].core:frequency) with serde_json, which is already a dependency. Effort S, value H: SigMF is the common exchange format (GNU Radio, gqrx's I/Q tool, SDRangel `sigmffilesink`, SigDigger, MATLAB). The spec is CC-BY-SA-4.0 text; implement from the spec. |
 | **SDR#** (Airspy SDRSharp) | Windows receiver, closed freeware. | Proprietary | no | active | Feature and UI reference only. Plugins are mostly closed DLLs. A short search found no plugin with a verified compatible license worth porting. Old SDR# sources were reportedly MIT with Ms-RSL DSP parts (unverified, and Ms-RSL is not open source). | None (reference only). |
 | **SDRangel** (f4exb) | Rx/Tx SDR suite: 50+ RX and 20+ TX channel plugins plus shared modem libraries. | GPL-3.0 (gh spdx) | yes | active | **Highest-value code source now that code may be read.** See the note below. | Port in the order given in the note. |
 | **Matlab Simulink** | Proprietary modelling and simulation. | Proprietary | no | n/a | Interoperability only. MATLAB reads raw binary (fread) and SigMF through community readers, and writes `.mat`. | Use SigMF (cf32_le) as the exchange format; that covers MATLAB too. Skip `.mat`. If ever needed, sigutils `src/sigutils/matfile.c` (LGPL-3.0) is a small MAT v5 writer to port. |
-| **Gqrx** (gqrx-sdr) | GNU Radio receiver with one demodulator, RDS, AFSK1200, rigctl remote control and UDP audio. | GPL-3.0 (gh spdx) | yes | active | RustSDR already has RDS (`docs/decoders/rds.md`), AFSK1200/APRS (`plugins/channels/aprs`) and a rigctl server on 7356 (`crates/sdr-rigctl`). Worth porting now that code may be read: **`src/dsp/correct_iq_cc.cpp`** (IQ imbalance / image correction: none found in RustSDR), and the noise blanker and AGC only to compare with RustSDR's own. Gqrx's rigctl extensions (`RDS`, `RECORD`, I/Q record start/stop, `AOS`/`LOS`) are listed as gaps in KNOWLEDGE.md. Its I/Q tool writes SigMF. | Port the IQ correction (S). Add the rigctl RDS and IQ-record verbs (S). Use the SigMF reader above. |
+| **Gqrx** (gqrx-sdr) | GNU Radio receiver with one demodulator, RDS, AFSK1200, rigctl remote control and UDP audio. | GPL-3.0 (gh spdx) | yes | active | RustSDR already has RDS (`docs/decoders/rds.md`), AFSK1200/APRS (`plugins/channels/aprs`) and a rigctl server on 7356 (`crates/sdr-rigctl`). Worth porting now that code may be read: **`src/dsp/correct_iq_cc.cpp`** (IQ imbalance / image correction; since then RustSDR has its own IQ balance, ported from rustradio, `crates/sdr-dsp/src/filter.rs`), and the noise blanker and AGC only to compare with RustSDR's own. Gqrx's rigctl extensions (`RDS`, `RECORD`, I/Q record start/stop, `AOS`/`LOS`) were gaps; since then `crates/sdr-rigctl` answers them. Its I/Q tool writes SigMF. | Done: IQ balance, the rigctl RDS, record and AOS/LOS verbs, the SigMF reader. |
 | **STASAGEN** | **Not found.** Nothing on the web, GitHub repos or GitHub code. The review only calls it "a signal generator framework for testing". It may be a vendor tool or a misspelling. | unknown | no (unverified) | unknown | None found. | None. Ask the board vendor if it matters. |
 | **DragonOS** (cemaxecuter) | Ubuntu-based SDR distribution (Noble 24.04, FocalX 22.04, Focal 20.04, Pi64), hosted on SourceForge (no GitHub repo). | Distro of mixed third-party licenses. No code to port. | n/a | active (current Ubuntu builds listed on SourceForge) | Bundles tools RustSDR already covers: GNU Radio, Gqrx, SDR++, SDRangel, multimon-ng, rtl_433, dump1090, rtl-ais, acarsdec, dumpvdl2, DSD-FME, SatDump, gr-gsm, LTESniffer, SigDigger, inspectrum, Gpredict, RTLSDR-Airband. Also bundles transmit tools that RustSDR excludes: OpenBTS, YateBTS, HackRF GPS sim. NRSC5 is excluded too (HD Radio codec). | **Getting in:** no formal process. New tools are suggested through SourceForge tickets or by contacting cemaxecuter, who adds them per release. A separate PPA is used for upgrades. Make it easy: a `.deb` or AppImage for amd64 and arm64 with a stable download URL and a one-line install. Then open a SourceForge ticket. |
 | **SigDigger** (BatchDrake) + suscan + sigutils | Qt signal analyser. Channel detector, **PSK/FSK/ASK inspectors** (carrier and clock recovery, equaliser, constellation, symbol view), baud-rate estimation, cyclostationary spectrum sources, recording and SigMF. | SigDigger LGPL-3.0, suscan LGPL-3.0 (gh spdx). sigutils: gh spdx GPL-3.0, but source headers (e.g. `clock.c`) say LGPL-3.0 "version 3". Both are allowed. | yes | SigDigger active, suscan active, sigutils slow | **Directly fills gaps in Identify.** See the note below. | Port the estimators and the PSK inspector chain (note). |
@@ -1124,9 +1220,12 @@ slow or stale. Repo claims were checked by grepping the RustSDR code and docs.
 
 ### analysis — Identify and signal analysis, compared with SigDigger
 RustSDR (`plugins/channels/analyser/src/lib.rs`, `crates/sdr-app/src/ui/analysis.rs`) measures SNR, occupied
-bandwidth, envelope variation, OOK pulse and gap clusters, FSK tones and shift, and duty cycle. It estimates a
-**symbol rate only from pulse or tone timing**, and its guess is one of OOK, 2-FSK, AM, FM, "FM / PSK (constant
-envelope)" or carrier. It has no PSK order, no PSK baud estimate, no constellation or eye view, and no inspector.
+bandwidth, envelope variation, OOK pulse and gap clusters, FSK tones and shift, and duty cycle. When surveyed it estimated a
+**symbol rate only from pulse or tone timing**, and its guess was one of OOK, 2-FSK, AM, FM, "FM / PSK (constant
+envelope)" or carrier, with no PSK order, no PSK baud estimate, no constellation or eye view, and no inspector.
+**Since then:** the analyser gives the PSK order from the x², x⁴ and x⁸ spectra, the cyclostationary cycle frequency and
+guesses like "QPSK at 2400 Bd", and the Workbench Analyse page (`crates/sdr-app/src/ui/analyse.rs`) has constellation,
+eye, cyclostationary and autocorrelation plots.
 
 What to port, in order:
 1. **Baud-rate estimators**, from suscan `analyzer/estimators/` and sigutils `detect.c`:
@@ -1142,7 +1241,9 @@ What to port, in order:
 4. Optional: the `multicarrier.c` OFDM parameter estimate. gr-inspector (GPL-3.0) also has one.
 
 ### Note: SDRangel code worth reading (RX)
-RustSDR has none of these (checked by grep of `plugins/` and `crates/`):
+RustSDR had none of these when surveyed (checked by grep of `plugins/` and `crates/`). Since then VOR/ILS, PSK31, the DRM
+tables, time-signal clocks, end-of-train, DJI DroneID, channel power, heat maps and the SID chart are built; DVB-T2,
+FreeDV, radio astronomy and noise figure are still open:
 - **DVB-T2 receive.** `modemdvb/dvbt2*.cpp`, about 470 KB: OFDM, demap, LDPC with SIMD kernels, BCH, TS. The `demoddvb` plugin now also does DVB-S/S2/S2X. Value **H**: Danish terrestrial TV is DVB-T2-only, and RustSDR's finder detects T2 but cannot list programmes. Effort L.
 - **DRM tables.** RustSDR's DRM receiver uses a self-consistent placeholder for the pilot-lattice, QAM, puncturing and cell tables (KNOWLEDGE.md provenance, `shortcut:`). The exact tables could come from SDRangel's `modemdrm`. Value H, effort M.
 - **VOR** (`demodvor`, `demodvormc`, feature `vorlocalizer`) and **ILS** (`demodils`): aviation navigation aids. Value M, effort S/M.
@@ -1167,7 +1268,7 @@ RustSDR has none of these (checked by grep of `plugins/` and `crates/`):
   - M17, DSD digital voice, ChirpChat/LoRa, Meshtastic
   - Inmarsat C, 802.15.4/Zigbee
 
-  Meshcore is in RustSDR's demo radio only (grep). Port `modemmeshcore` if wanted.
+  MeshCore is decoded too (`plugins/channels/lora/src/meshcore.rs`).
 - **HFDL:** not in SDRangel. Use dumphfdl (another group).
 
 ### Note: gps-sdr-sim as a GNSS test source (offline, no RF)
@@ -1213,8 +1314,8 @@ Kinds:
 | P25 Phase 2 on a real system; NXDN control channel on a real site | research | dsd-neo fixtures `p25p2_cc.iq`, `nxdn48.iq`, `nxdn96.iq`; OP25 `p25p2_tdma.cc` | GPL-3.0 / GPL-3.0-or-later | yes | The first P25p2 and NXDN control-channel frames that are not our own synthesis. The fixtures are not labelled real or synthetic, so check their JSON sidecars | dsd-neo fixtures (GPL-3.0) |
 | Trunked DMR/P25/NXDN: call following, LRRP; Cap+/Con+/XPT/LRRP `[U]` | research + hardware | SDRTrunk `module/decode/dmr/message/data/csbk/motorola/CapacityPlusSiteStatus.java`, `ConnectPlus*Grant.java`, `ConnectPlusTerminateChannelGrant.java`, `csbk/hytera/HyteraXPTSiteState.java`, `lc/shorty/*`, `ip/mototrbo/lrrp/token/*` | GPL-3.0-or-later | yes | Settles every vendor layout (rows in the dmr debt table below). Following a call live still needs a trunked site in range | Tier III: dsd-neo `dmr_t3_cc.iq` (GPL-3.0), GopherTrunk `dmr-t3-cc.cfile` (Apache-2.0). No public Cap+/Con+/XPT IQ found: needs our own capture |
 | Real off-air digital voice: DMR, dPMR, NXDN, P25, YSF, D-Star, M17 | research | survey § digital (dsd-neo fixtures, GopherTrunk real DMR simplex) | GPL-3.0 / Apache-2.0 | yes | Already mapped in the survey. Add one ignored test per mode, the way `real_rs41_recording` works | GopherTrunk `dmr-directmode-446500-*.cs16` (Apache-2.0, real) |
-| DAB slideshow on a real station (MOT `[unverified]`); first real DAB and DVB-T decode | research + hardware | MOT: EN 301 234 and TS 101 499 PDFs in `williamyang98/DAB-Radio` `docs/`; SDRangel `modemdr`. DVB-T: survey § dvbt | MIT / GPL-3.0 | yes | Resolves the MOT field layouts from the standard. A live decode needs a Band III / UHF antenna | gr-dtv `adv16.cfile`/`adv64.cfile` (no licence, local only). No public DAB IQ with a licence: record a 2.048 MS/s Band III capture |
-| STD-C: one real capture end to end | research | xng `tests/data/stdc_egc_14s.i16` (survey § stdc) | Apache-2.0 / MIT | yes | End-to-end EGC check without an L-band patch | sigidwiki slice (CC BY-SA) |
+| DAB slideshow on a real station (MOT `[unverified]`); first real DAB and DVB-T decode | done for DAB (label, audio and slideshow on air); DVB-T open | MOT: EN 301 234 and TS 101 499 PDFs in `williamyang98/DAB-Radio` `docs/`; SDRangel `modemdr`. DVB-T: survey § dvbt | MIT / GPL-3.0 | yes | Resolves the MOT field layouts from the standard. A live decode needs a Band III / UHF antenna | gr-dtv `adv16.cfile`/`adv64.cfile` (no licence, local only). No public DAB IQ with a licence: record a 2.048 MS/s Band III capture |
+| STD-C: one real capture end to end | done (golden test on the xng slice) | xng `tests/data/stdc_egc_14s.i16` (survey § stdc) | Apache-2.0 / MIT | yes | End-to-end EGC check without an L-band patch | sigidwiki slice (CC BY-SA) |
 | TPMS on a real car: polarity, Kia check, SMD3MA4/NIS315G3 scale, 315 MHz | research | `merbanan/rtl_433_tests` `tests/tpms_*`; rtl_433 `tpms_kia.c`, `tpms_nissan.c` | tests: none; rtl_433 GPL-2.0-or-later | tests: local only | Real `.cu8` captures with expected JSON settle polarity per family and the Kia 3-bit question (tpms.md open questions 1, 2, 4) | rtl_433_tests (no licence, never commit) |
 | GNSS with an active L-band antenna; DRM on an HF path | hardware | Active L-band antenna with bias-T; HF antenna (direct sampling or upconverter). Offline first: survey § gnss and § drm | — | — | Live reception only. The decoders can be checked offline first | GNSS-SDR CTTC file, PocketSDR `sample/` (BSD-2); Dream SourceForge recordings (no licence, local) |
 | GPS/Galileo/GLONASS: navigation messages on a real capture (fix, week, time) | research | PocketSDR `sample/L1_*_I.bin`; RTKLIB `src/rcvraw.c` (`decode_frame`, `decode_glostr`) as the field oracle | BSD-2-Clause | yes | Subframe fields, scale factors, the GLONASS string layout and the week number from a real capture (gnss debt rows) | PocketSDR samples (BSD-2); CTTC 4 MS/s (no licence, local) |
@@ -1228,140 +1329,140 @@ Kinds:
 | TODO item / shortcut | Kind | Where to look | License | AGPL-OK | What it settles / what to port | Test data (licence) |
 |---|---|---|---|---|---|---|
 | Work through survey § What to do first | research | survey | — | — | Already mapped | — |
-| Missing decoders from the survey (LoRa APRS, LTE, 406 MHz, cubesats, aero, MDC/MPT, DAB SPI/TII, RDS, 868 FSK) | research | survey § Missing decoders | — | — | Already mapped | — |
-| YSF data and GPS frames | research | `g4klx/YSFClients` `YSFGateway/GPS.cpp`; DSD-FME YSF data (survey) | GPL-2.0-or-later (header read) | yes | The DT-frame GPS format and the radio-ID text. Closes `ysf.rs:6` | dsd-neo `ysf.iq` (GPL-3.0) |
-| DMR confirmed data; DMR rate 1 data | research | SDRTrunk `dmr/message/data/block/DataBlock1Rate.java`, `ConfirmedDataBlock.java`, test `ConfirmedDataBlockCRCTest.java`; DSD-FME `dmr_block.c` | GPL-3.0-or-later; DSD-FME ISC/GPL-3 | yes | Rate-1 block layout, the confirmed-block serial and CRC-9. Closes `dmr.rs:591` | SDRTrunk unit-test vectors (GPL-3.0) |
+| Missing decoders from the survey (LoRa APRS, LTE, 406 MHz, cubesats, aero, MDC/MPT, DAB SPI/TII, RDS, 868 FSK) | done | survey § Missing decoders | — | — | Already mapped | — |
+| YSF data and GPS frames | done for GPS (Data FR still open) | `g4klx/YSFClients` `YSFGateway/GPS.cpp`; DSD-FME YSF data (survey) | GPL-2.0-or-later (header read) | yes | The DT-frame GPS format and the radio-ID text. Closes `ysf.rs:6` | dsd-neo `ysf.iq` (GPL-3.0) |
+| DMR confirmed data; DMR rate 1 data | done | SDRTrunk `dmr/message/data/block/DataBlock1Rate.java`, `ConfirmedDataBlock.java`, test `ConfirmedDataBlockCRCTest.java`; DSD-FME `dmr_block.c` | GPL-3.0-or-later; DSD-FME ISC/GPL-3 | yes | Rate-1 block layout, the confirmed-block serial and CRC-9. Closes `dmr.rs:591` | SDRTrunk unit-test vectors (GPL-3.0) |
 | DVB-T2; watching DVB-T needs a licence-compatible video decoder | research | survey § dvbt (SDRangel `demoddvb`); ETSI EN 302 755 (free download); `cisco/openh264` | GPL-3.0; BSD-2-Clause | yes | T2 is mapped in the survey. openh264 is BSD-2 and can be used. Cisco's binary is fine; building openh264 from source is fine too | w6rz.net T2 streams (no licence, local) |
-| DRM: xHE-AAC/USAC detected, not played | research | FFmpeg `libavcodec/aac/aacdec_usac.c` | LGPL-2.1-or-later (header read) | yes | A USAC decoder that is AGPL-compatible. FDK-AAC is not. Closes `drm/lib.rs:18,203` | Dream `FMGold_xHE_ModeB_9khz` (no licence, local) |
-| DAB slideshow in its own packet-mode sub-channel; future trigger times | research | SDRangel `modemdr` (packet mode, MOT directory); dablin; EN 301 234 in DAB-Radio `docs/` | GPL-3.0-or-later; MIT | yes | Packet-mode reassembly and the MOT TriggerTime parameter | none public with a licence |
-| LRPT uses one VCDU counter for all virtual channels | engineering | CCSDS 732.0-B (AOS, free); `dbdexter-dev/meteor_decode` | MIT | yes | One counter per VCID, a plain fix | survey § wxsat recordings |
-| MeshCore hop labels share their numbering with node labels | engineering | `meshcore-dev/MeshCore` (path hash) | MIT | yes | UI numbering only | — |
-| Catalogue: KNX-RF / EnOcean | research | rtl_433 `enocean_erp1.c`. KNX-RF: no open decoder found; the KNX spec needs KNX Association membership | GPL-2.0-or-later | yes | EnOcean ERP1 can be ported. KNX-RF stays identify-only | rtl_433_tests `enocean` (local) |
+| DRM: xHE-AAC/USAC detected, not played | done (libxaac, Apache-2.0, in `adapters/aac`) | FFmpeg `libavcodec/aac/aacdec_usac.c` | LGPL-2.1-or-later (header read) | yes | A USAC decoder that is AGPL-compatible. FDK-AAC is not. Closes `drm/lib.rs:18,203` | Dream `FMGold_xHE_ModeB_9khz` (no licence, local) |
+| DAB slideshow in its own packet-mode sub-channel; future trigger times | done | SDRangel `modemdr` (packet mode, MOT directory); dablin; EN 301 234 in DAB-Radio `docs/` | GPL-3.0-or-later; MIT | yes | Packet-mode reassembly and the MOT TriggerTime parameter | none public with a licence |
+| LRPT uses one VCDU counter for all virtual channels | done | CCSDS 732.0-B (AOS, free); `dbdexter-dev/meteor_decode` | MIT | yes | One counter per VCID, a plain fix | survey § wxsat recordings |
+| MeshCore hop labels share their numbering with node labels | done | `meshcore-dev/MeshCore` (path hash) | MIT | yes | UI numbering only | — |
+| Catalogue: KNX-RF / EnOcean | done (EnOcean ERP1 in `ism`, KNX RF 1.1 in `packets/src/homeauto.rs`) | rtl_433 `enocean_erp1.c`. KNX-RF: no open decoder found; the KNX spec needs KNX Association membership | GPL-2.0-or-later | yes | EnOcean ERP1 can be ported. KNX-RF stays identify-only | rtl_433_tests `enocean` (local) |
 | Catalogue: Sigfox | research (document only) | Euchner's public Sigfox protocol write-up; the `Jeija/renard` code has no licence | none | **no** (code) | Only facts from the write-up may be used; write a clean spec first | none |
-| Catalogue: NRF24, DECT NR+, Matter-over-Thread, Wi-Fi beacon list | hardware + research | `BastilleResearch/gr-nordic` (nRF24); ETSI TS 103 636 (DECT NR+, free); Wireshark 802.15.4/Thread dissectors | GPL-3.0; GPL-2.0-or-later | yes | Protocol facts are available. All are at 1.9/2.4 GHz and need the HackRF | — |
-| Catalogue: Z-Wave Long Range headers; wM-Bus N mode (169 MHz) | research | Z-Wave Alliance public specification package (G.9959 and LR); `Z-Wave-Alliance/z-wave-zniffer-specs`. N mode: EN 13757-4 (paid). wmbusmeters parses N1 telegrams from dongles; `rtl-wmbus` has no N mode | BSD-3 (zniffer); GPL-3.0-or-later; BSD-2 | yes | LR header fields from the Alliance spec; check whether LR is used in the EU. N mode has no open SDR PHY: write it from the standard | none |
+| Catalogue: NRF24, DECT NR+, Matter-over-Thread, Wi-Fi beacon list | partly done: nRF24 and Thread/Matter decoders; DECT NR+ and Wi-Fi open | `BastilleResearch/gr-nordic` (nRF24); ETSI TS 103 636 (DECT NR+, free); Wireshark 802.15.4/Thread dissectors | GPL-3.0; GPL-2.0-or-later | yes | Protocol facts are available. All are at 1.9/2.4 GHz and need the HackRF | — |
+| Catalogue: Z-Wave Long Range headers; wM-Bus N mode (169 MHz) | partly done: N mode except channel g; Z-Wave LR open | Z-Wave Alliance public specification package (G.9959 and LR); `Z-Wave-Alliance/z-wave-zniffer-specs`. N mode: EN 13757-4 (paid). wmbusmeters parses N1 telegrams from dongles; `rtl-wmbus` has no N mode | BSD-3 (zniffer); GPL-3.0-or-later; BSD-2 | yes | LR header fields from the Alliance spec; check whether LR is used in the EU. N mode has no open SDR PHY: write it from the standard | none |
 | Catalogue: BLE 2M/coded PHY, Zigbee 868/915 BPSK, Zigbee network map | research | survey § ble_adv (Sniffle); SDRangel `plugins/channelrx/demod802.15.4` (BPSK modes) | GPL-3.0-or-later (header read) | yes | The BPSK 868/915 chip mapping and filters. The map is engineering | — |
-| Catalogue: LTE MIB/SIB and band scan; BeiDou B1I | research | survey § cellscan (srsRAN), § gnss (PocketSDR); BDS-SIS-ICD-B1I (public) | AGPL-3.0; BSD-2 | yes | Already mapped | srsRAN `signal.1.92M.dat` (AGPL) |
-| Radiosondes: RS92 position; DFM/M10/M20 PTU; charts | research | survey § sonde (xng `rs92/gps.rs`, rs1729 PTU); SDRangel `demodradiosonde` for charts | MIT/Apache; GPL-3.0 | yes | Already mapped. Charts are UI work | xng `sonde_96k.cf32` |
-| PSK31, FreeDV, HFDL, UAT, VOR/ILS, SELCAL, end-of-train, GSC, DCF77/MSF/TDF/WWVB, Falcon 9/RyFi, EDACS, JT65…, SITOR-B selective | research | SDRangel `demodpsk31`, `demodfreedv`, `demodvor`, `demodils`, `demodselcal`, `demodendoftrain`, `demodradiopaging`, `radioclock`; SDR++ (`AlexandreRouma/SDRPlusPlus`) for Falcon 9/RyFi; survey for the rest | GPL-3.0(-or-later) | yes | Each has a GPL-3 reference. **ProVoice voice is excluded** (proprietary codec, survey). EDACS: not from dsd-neo `edacs-bch3.c` (non-commercial); use SDRTrunk | multimon-ng `gsc_*.flac` (no licence, local) |
-| APRS 9600 (G3RUH), satellite packet, weather/telemetry values, APRS-IS iGate upload | research | Dire Wolf `src/demod_9600.c`, `fx25_*`; gr-satellites; aprs-is.net protocol pages | GPL-2.0-or-later (header read); GPL-3.0 | yes | G3RUH scrambler and the FX.25 tags. iGate upload is a network upload, not RF transmit, so it is allowed (off by default) | gr-satellites `satyaml` sample links |
-| AIS: NMEA forwarding to OpenCPN | engineering | NMEA 0183 AIVDM; pyais (MIT) for the checksum | MIT | yes | UDP/TCP output of AIVDM sentences | — |
+| Catalogue: LTE MIB/SIB and band scan; BeiDou B1I | partly done: LTE MIB and SIB1; BeiDou open | survey § cellscan (srsRAN), § gnss (PocketSDR); BDS-SIS-ICD-B1I (public) | AGPL-3.0; BSD-2 | yes | Already mapped | srsRAN `signal.1.92M.dat` (AGPL) |
+| Radiosondes: RS92 position; DFM/M10/M20 PTU; charts | done | survey § sonde (xng `rs92/gps.rs`, rs1729 PTU); SDRangel `demodradiosonde` for charts | MIT/Apache; GPL-3.0 | yes | Already mapped. Charts are UI work | xng `sonde_96k.cf32` |
+| PSK31, FreeDV, HFDL, UAT, VOR/ILS, SELCAL, end-of-train, GSC, DCF77/MSF/TDF/WWVB, Falcon 9/RyFi, EDACS, JT65…, SITOR-B selective | partly done: PSK31, HFDL, UAT, VOR/ILS, SELCAL, end-of-train, GSC and the radio clocks; the rest open | SDRangel `demodpsk31`, `demodfreedv`, `demodvor`, `demodils`, `demodselcal`, `demodendoftrain`, `demodradiopaging`, `radioclock`; SDR++ (`AlexandreRouma/SDRPlusPlus`) for Falcon 9/RyFi; survey for the rest | GPL-3.0(-or-later) | yes | Each has a GPL-3 reference. **ProVoice voice is excluded** (proprietary codec, survey). EDACS: not from dsd-neo `edacs-bch3.c` (non-commercial); use SDRTrunk | multimon-ng `gsc_*.flac` (no licence, local) |
+| APRS 9600 (G3RUH), satellite packet, weather/telemetry values, APRS-IS iGate upload | done (FX.25 still open) | Dire Wolf `src/demod_9600.c`, `fx25_*`; gr-satellites; aprs-is.net protocol pages | GPL-2.0-or-later (header read); GPL-3.0 | yes | G3RUH scrambler and the FX.25 tags. iGate upload is a network upload, not RF transmit, so it is allowed (off by default) | gr-satellites `satyaml` sample links |
+| AIS: NMEA forwarding to OpenCPN | done (UDP) | NMEA 0183 AIVDM; pyais (MIT) for the checksum | MIT | yes | UDP/TCP output of AIVDM sentences | — |
 | Constellations for M17 and the other digital modes; LRPT soft symbols | engineering | — | — | — | UI and file output | — |
-| NOAA HRPT, GOES HRIT, MetOp AHRPT, LRPT/APT overlay, DJI DroneID, DVB-S/S2/S2X, HbbTV, SECAM encoder | hardware + research | SatDump (HRPT/AHRPT/HRIT); SDRangel `demoddroneid`, `demoddatv` | GPL-3.0 | yes | Dish, LNA or LNB and HackRF needed. SECAM in the encoder is for synthetic tests only; sending it on air is **excluded** (transmit) | SatDump users' baseband files (no licence, local) |
-| STD-C area positions on the map (lat/lon packing) | research | xng `xng-mode-stdc` EGC area decode (survey § stdc) | Apache-2.0 / MIT | yes | Rectangle/circle/NAVAREA → coordinates | xng `stdc_egc_14s.i16` |
+| NOAA HRPT, GOES HRIT, MetOp AHRPT, LRPT/APT overlay, DJI DroneID, DVB-S/S2/S2X, HbbTV, SECAM encoder | partly done: HRPT, HRIT, AHRPT, DroneID and DVB-S/S2 decoders; S2X, HbbTV and SECAM open | SatDump (HRPT/AHRPT/HRIT); SDRangel `demoddroneid`, `demoddatv` | GPL-3.0 | yes | Dish, LNA or LNB and HackRF needed. SECAM in the encoder is for synthetic tests only; sending it on air is **excluded** (transmit) | SatDump users' baseband files (no licence, local) |
+| STD-C area positions on the map (lat/lon packing) | done (rectangle extent unit unverified) | xng `xng-mode-stdc` EGC area decode (survey § stdc) | Apache-2.0 / MIT | yes | Rectangle/circle/NAVAREA → coordinates | xng `stdc_egc_14s.i16` |
 | ISM: field decoding for identify-only families (decoders.rs:8) | research | rtl_433 `src/devices/` per family (survey § ism ranks); RFFHEM for families rtl_433 lacks | GPL-2.0-or-later; GPL-3.0 | yes | Field layout and check per family. In rtl_433: `alecto.c`, `auriol_*.c`, `hideki.c` (Cresta), `oregon_scientific.c` (+OWL), `lacrosse*.c`, `fineoffset*.c`, `tfa_*.c`, `somfy_rts.c`, `intertechno.c`, `elro_db286a.c`, `brennenstuhl_rcs_2044.c` | rtl_433_tests (local) |
 | ISM: X2D family and other 868 MHz devices (Tybox, Calybox, Deltia…) | hardware | No open X2D decoder found in rtl_433 or RFFHEM | — | — | Needs a capture of a real X2D device | none |
-| ISM: per-model BLE sensor values (BTHome, Xiaomi/ATC, Govee, RuuviTag) | research | `Bluetooth-Devices/bthome-ble`, `xiaomi-ble`, `govee-ble`; `ruuvi/ruuvi.endpoints.c` | MIT; Apache-2.0; Apache-2.0; BSD-3 | yes | Object tables per model. Encrypted MiBeacon/BTHome only with the user's own bindkey | each repo's unit-test payloads |
-| ISM: NRF24/CC2500 links; ISM 2.4 GHz (MiLight, MySensors, NRF nodes, Living Colors, Ansluta) | hardware + research | gr-nordic (nRF24 ESB); `sidoh/esp8266_milight_hub` (PL1167 framing); MySensors is GPL-2.0-only | GPL-3.0; MIT; **NO** | partly | MiLight framing can be ported. Read MySensors only as a protocol description. Needs the HackRF | — |
-| ISM: log file for decodes; switching protocols off in the UI | engineering | — | — | — | — | — |
+| ISM: per-model BLE sensor values (BTHome, Xiaomi/ATC, Govee, RuuviTag) | done | `Bluetooth-Devices/bthome-ble`, `xiaomi-ble`, `govee-ble`; `ruuvi/ruuvi.endpoints.c` | MIT; Apache-2.0; Apache-2.0; BSD-3 | yes | Object tables per model. Encrypted MiBeacon/BTHome only with the user's own bindkey | each repo's unit-test payloads |
+| ISM: NRF24/CC2500 links; ISM 2.4 GHz (MiLight, MySensors, NRF nodes, Living Colors, Ansluta) | partly done: nRF24; the rest open | gr-nordic (nRF24 ESB); `sidoh/esp8266_milight_hub` (PL1167 framing); MySensors is GPL-2.0-only | GPL-3.0; MIT; **NO** | partly | MiLight framing can be ported. Read MySensors only as a protocol description. Needs the HackRF | — |
+| ISM: log file for decodes; switching protocols off in the UI | done | — | — | — | — | — |
 | ISM not decoded yet: HT12E/MC145026, Chuango, DPM, Legrand CAD, Arlec, Brel, Mertik, Falmec, BFT, blinds list | research | rtl_433 `chuango.c` and the flex confs; HT12E/MC145026 pulse formats in the chip datasheets | GPL-2.0-or-later | yes | Chuango can be ported; HT12E/MC145026 are textbook PWM. The rest have no open decoder found: they need captures | rtl_433_tests (local) |
 | ISM sensors: OWL, Alecto V4, Auriol V2+, TFA 30.3222.02, Imagintronix/Opus, meat thermometers, Atech, Unitec, Rubicson 48957, Rainpoint, Tellstick T/H, DIY nodes | research | rtl_433 `oregon_scientific.c`, `alecto.c`, `auriol_*.c`, `tfa_30_3221.c`, `opus_xt300.c`, `maverick_*.c`, `thermopro_*.c`, `rubicson*.c`, `rainpoint*.c` | GPL-2.0-or-later | yes | Most of the list; check each model name against the file's model table | rtl_433_tests (local) |
 | ISM alarms and doorbells (KD101, FA20RF, Kerui, Visonic, Elro DB270, Byron…) | research | rtl_433 `kerui.c`, `chuango.c`, `smoke_gs558.c`, `kidde_smoke.c`, `elro_db286a.c`, `honeywell_wdb.c`, `visonic_powercode.c` | GPL-2.0-or-later | yes | Fixed-code sensor IDs and states only | rtl_433_tests (local) |
-| ISM 868: X2D, Atlantic, Hörmann, Visonic, Danfoss TP4000, Vaillant, WS3900, thermostats | research + excluded | rtl_433 `vaillant_vrt340f.c`, `danfoss.c`, `visonic_powercode.c`, `honeywell_cm921.c` | GPL-2.0-or-later | yes | Port these four. **Hörmann:** fixed fields only, never the rolling part (PURPOSE.md) | rtl_433_tests (local) |
-| ISM building blocks (Manchester, parity/XOR, CRC-16, units); ISM tools (trace, pulse text, force family, RSSI threshold, corpus, antenna note) | engineering | rtl_433 `docs/` pulse-data format as a model | GPL-2.0-or-later | yes | The regression corpus stays local (no licence) | — |
-| Shared Scan engine for the rest | engineering | — | — | — | — | — |
+| ISM 868: X2D, Atlantic, Hörmann, Visonic, Danfoss TP4000, Vaillant, WS3900, thermostats | partly done: Vaillant, Danfoss, Visonic, Honeywell CM921, Hörmann fixed fields; X2D, Atlantic, WS3900 open | rtl_433 `vaillant_vrt340f.c`, `danfoss.c`, `visonic_powercode.c`, `honeywell_cm921.c` | GPL-2.0-or-later | yes | Port these four. **Hörmann:** fixed fields only, never the rolling part (PURPOSE.md) | rtl_433_tests (local) |
+| ISM building blocks (Manchester, parity/XOR, CRC-16, units); ISM tools (trace, pulse text, force family, RSSI threshold, corpus, antenna note) | done for the trace, the pulse text, running one protocol and the weak-burst threshold; the corpus open | rtl_433 `docs/` pulse-data format as a model | GPL-2.0-or-later | yes | The regression corpus stays local (no licence) | — |
+| Shared Scan engine for the rest | done | — | — | — | — | — |
 
 ### 5. JS8Call
 
 | TODO item | Kind | Where to look | License | AGPL-OK | What it settles / what to port | Test data (licence) |
 |---|---|---|---|---|---|---|
 | Check against real JS8Call: WAV round trip, low SNR (spec oq 2) | research | `JS8Call-improved` `media/tests/*.wav` (survey § js8) | GPL-3.0 | yes | Black-box decode with the expected counts in the file names | 9 WAVs (GPL-3.0) |
-| MULTI decode, "JS8 40", Ultra, OSD, coherent likelihood, SIC, soft combining, frequency tracker | research | JS8Call-improved `JS8_Mode/` (`decoder_aided_redemod.h`), `tools/sic_*`; WSJT-X `lib/ft8/osd174_91.f90` (adapt to (174,87)); `jl1nie/mfsk-core` | GPL-3.0 | yes | Port MULTI first, then OSD and SIC. Also settles js8.md oq 3 (fork differences) | same WAVs |
+| MULTI decode, "JS8 40", Ultra, OSD, coherent likelihood, SIC, soft combining, frequency tracker | partly done: OSD, subtraction passes, the Ultra submode | JS8Call-improved `JS8_Mode/` (`decoder_aided_redemod.h`), `tools/sic_*`; WSJT-X `lib/ft8/osd174_91.f90` (adapt to (174,87)); `jl1nie/mfsk-core` | GPL-3.0 | yes | Port MULTI first, then OSD and SIC. Also settles js8.md oq 3 (fork differences) | same WAVs |
 | Clock-drift tools, DT, offset/band filters, no TX below 500 Hz | engineering | JS8Call-improved `JS8_Mainwindow` as a behaviour reference | GPL-3.0 | yes | — | — |
 | Composer (typeahead, macros, Tune, reply targets, `HW CPY?`…); repeating heartbeat and CQ | engineering + excluded | JS8Call-improved | GPL-3.0 | yes | **Repeating heartbeat/CQ is excluded:** it sends without a click (PURPOSE.md, TRANSMISSION.md). The rest is UI | — |
-| Call activity table, per-band DB, offset markers, UTC clock, meter, WAV save, blocklist | engineering | AD1C `cty.dat` for DXCC (download only) | data licence: free use | n/a | — | — |
+| Call activity table, per-band DB, offset markers, UTC clock, meter, WAV save, blocklist | done except the relay-through icon and a clear-all button | AD1C `cty.dat` for DXCC (download only) | data licence: free use | n/a | — | — |
 | Groups, INFO/STATUS texts, allow/block lists, @ALLCALL opt-out; HB ACK (rate, intelligent) | engineering + excluded | JS8Call-improved | GPL-3.0 | yes | **An automatic HB ACK is excluded** (it would send without a click). Keep it as a preview | — |
 | Inbox management, `RETRIEVE MSG`, message counts, Latin-1 check | engineering | js8-messaging.md | — | — | — | — |
 | PTT by DTR/RTS or command, CAT, split, TCI/DXLab/HRD, QSY, 60/160 m, sound cards, instances, band hopping | engineering | Hamlib `src/rig.c` (CAT); Expert Electronics TCI protocol PDF | LGPL-2.1-or-later (header read) | yes | Only within the one transmit path in TRANSMISSION.md (an explicit click on a licensed operator's rig) | — |
-| ADIF + DXCC, Log QSO, notifications, watchdog, APRS-IS/JS8NET, WSJT-X UDP, N1MM/N3FJP | research | adif.org spec; WSJT-X `Network/NetworkMessage.hpp`; N1MM UDP broadcast documentation | GPL-3.0 (WSJT-X) | yes | Wire formats | — |
-| PSKReporter | research | pskreporter.info developer page (IPFIX format) | document | n/a | Upload format for spots (receive reports, no RF) | — |
-| API: JSON over TCP/UDP port 2242 | research | JS8Call-improved `docs/API.md` | GPL-3.0 | yes | Every message type | — |
+| ADIF + DXCC, Log QSO, notifications, watchdog, APRS-IS/JS8NET, WSJT-X UDP, N1MM/N3FJP | mostly done; APRS-IS relaying of `@APRSIS CMD` and checks against the real services open | adif.org spec; WSJT-X `Network/NetworkMessage.hpp`; N1MM UDP broadcast documentation | GPL-3.0 (WSJT-X) | yes | Wire formats | — |
+| PSKReporter | done | pskreporter.info developer page (IPFIX format) | document | n/a | Upload format for spots (receive reports, no RF) | — |
+| API: JSON over TCP/UDP port 2242 | done | JS8Call-improved `docs/API.md` | GPL-3.0 | yes | Every message type | — |
 | JS8 60 | research | JS8Call-improved `JS8_Mode/` | GPL-3.0 | yes | Tone spacing, period and the LDPC use for the 60 s mode | test WAVs if present |
 
 ### 6. Security research (own equipment only)
 
 | TODO item | Kind | Where to look | License | AGPL-OK | What it settles / what to port | Test data (licence) |
 |---|---|---|---|---|---|---|
-| TEMPEST: wide-span waterfall correlated with own screen/keyboard/CPU activity | engineering | Correlate a spectrum with a known on/off load pattern; no outside source needed | — | — | — | own recordings |
-| TEMPEST: screen-emanation view (pixel-clock harmonic, recovered frame), HackRF | research + hardware | `git-artes/gr-tempest` (sync and resampling blocks); `martinmarinov/TempestSDR` + its thesis PDF (`documentation/acs-dissertation.pdf`); `emidan19/deep-tempest` (learned restoration) | GPL-3.0-or-later (header read); GPL-3.0; GPL-3.0 (COPYING) | yes | Line and frame rate search and the 2-D sync. Needs the HackRF's bandwidth | gr-tempest `examples/` recordings (GPL-3.0) |
-| TEMPEST: keyboard-emanation demo (arXiv 2509.00043) | research | arXiv 2509.00043, "Keystroke Detection by Exploiting Unintended RF Emission from Repaired USB Keyboards" | CC BY 4.0 (paper); no code | n/a | Band, normalisation, peak detection and template matching, written from the paper. Own keyboard only | none published |
+| TEMPEST: wide-span waterfall correlated with own screen/keyboard/CPU activity | done (`crates/sdr-app/src/ui/emissions.rs`) | Correlate a spectrum with a known on/off load pattern; no outside source needed | — | — | — | own recordings |
+| TEMPEST: screen-emanation view (pixel-clock harmonic, recovered frame), HackRF | done in code (`ui/tempest.rs`, `sdr-dsp/src/tempest.rs`); real hardware check open | `git-artes/gr-tempest` (sync and resampling blocks); `martinmarinov/TempestSDR` + its thesis PDF (`documentation/acs-dissertation.pdf`); `emidan19/deep-tempest` (learned restoration) | GPL-3.0-or-later (header read); GPL-3.0; GPL-3.0 (COPYING) | yes | Line and frame rate search and the 2-D sync. Needs the HackRF's bandwidth | gr-tempest `examples/` recordings (GPL-3.0) |
+| TEMPEST: keyboard-emanation demo (arXiv 2509.00043) | done in code (keyboard lab); real keyboard check open | arXiv 2509.00043, "Keystroke Detection by Exploiting Unintended RF Emission from Repaired USB Keyboards" | CC BY 4.0 (paper); no code | n/a | Band, normalisation, peak detection and template matching, written from the paper. Own keyboard only | none published |
 | TEMPEST guardrails (notice, no stored captures of others, never aimed at a named person) | engineering | PURPOSE.md | — | — | — | — |
-| Fixed-code / rolling-code flag (two presses compared), RSSI-trigger capture | engineering (bounded) | Compare two presses in memory and keep only the flag. rtl_433 `secplus_v*.c` and KeeLoq-style frame fields show which bits are fixed | GPL-2.0-or-later | yes | **Storing or replaying the hopping part is excluded** (PURPOSE.md). The flag and the fixed serial are fine | none needed |
+| Fixed-code / rolling-code flag (two presses compared), RSSI-trigger capture | done for the two-press flag (`ui/workbench.rs`) | Compare two presses in memory and keep only the flag. rtl_433 `secplus_v*.c` and KeeLoq-style frame fields show which bits are fixed | GPL-2.0-or-later | yes | **Storing or replaying the hopping part is excluded** (PURPOSE.md). The flag and the fixed serial are fine | none needed |
 
 ### Debt: `shortcut:` comments in channel plugins (only those that mark something unverified or a missing feature with an outside source)
 
 | Shortcut (file:line) | Kind | Where to look | License | AGPL-OK | What it settles / what to port | Test data (licence) |
 |---|---|---|---|---|---|---|
-| dmr/dmr.rs:200 ISO-8859 parts read as Latin-1 | research | `encoding_rs` (ISO-8859-2..16 tables) or the unicode.org mapping files | (Apache-2.0 OR MIT) AND BSD-3 | yes | Exact tables. The project does not use it yet (it is not in Cargo.lock); 15 static tables would avoid the dependency | — |
-| dmr/dmr.rs:492 `[U]` vendor LC address positions | research | SDRTrunk `lc/full/motorola/CapacityPlusVoiceChannelUser.java`, `CapacityPlusWideAreaVoiceChannelUser.java`, `MotorolaGroupVoiceChannelUser.java`, `lc/full/hytera/*` | GPL-3.0-or-later | yes | Field positions per FID | no public vendor IQ |
-| dmr/dmr.rs:591 rate-1 data | research | see §2 "DMR confirmed data" | — | — | — | — |
+| dmr/dmr.rs:200 ISO-8859 parts read as Latin-1 | done (`sdr_dsp::text::iso8859`) | `encoding_rs` (ISO-8859-2..16 tables) or the unicode.org mapping files | (Apache-2.0 OR MIT) AND BSD-3 | yes | Exact tables. The project does not use it yet (it is not in Cargo.lock); 15 static tables would avoid the dependency | — |
+| dmr/dmr.rs:492 `[U]` vendor LC address positions | done (ported from SDRTrunk) | SDRTrunk `lc/full/motorola/CapacityPlusVoiceChannelUser.java`, `CapacityPlusWideAreaVoiceChannelUser.java`, `MotorolaGroupVoiceChannelUser.java`, `lc/full/hytera/*` | GPL-3.0-or-later | yes | Field positions per FID | no public vendor IQ |
+| dmr/dmr.rs:591 rate-1 data | done | see §2 "DMR confirmed data" | — | — | — | — |
 | dmr/dmr.rs:607 RS(12,9) check only | engineering | SDRTrunk `edac/ReedSolomonErasureDecoder.java`; MMDVMHost `RS129.cpp` (or-later, survey) | GPL-3.0-or-later / GPL-2.0-or-later | yes | Erasure decoding if weak signals need it | — |
 | dmr/dmr.rs:773 UDT appended-block CRC mask | research | ETSI TS 102 361-1 Annex B (CRC masks, free); SDRTrunk `data/header/UDTHeader.java`, `packet/UDTShortMessageService.java` | GPL-3.0-or-later | yes | The mask value | — |
 | dmr/dmr.rs:1102 `[U]` XPT state 3 + address 0 | research | SDRTrunk `lc/shorty/HyteraXPTChannel.java`, `csbk/hytera/HyteraXPTSiteState.java`; dsd-neo `examples/hytera_xpt_chan.csv` | GPL-3.0-or-later | yes | XPT state and address semantics | no public XPT IQ |
 | dmr/dpmr.rs:169 no encryption flag, no SLD text | research | dsd-neo `src/protocol/dpmr/dpmr_data.c`, `dpmr_header.c`; SDRTrunk `module/decode/dpmr/message/*`; ETSI TS 102 658 (free) | GPL-3.0-or-later | yes | SLD text assembly and any header flag for scrambling. Flag only, never descramble | dsd-neo `dpmr.iq` (GPL-3.0) |
 | dmr/dpmr.rs:291 version bits after the mode | research | ETSI TS 102 658 header field map; SDRTrunk `dpmr/message/CommunicationMode.java` | GPL-3.0-or-later | yes | The real bit position | dsd-neo `dpmr.iq` |
 | dmr/dstar.rs:263 / :265 late entry from slow data; last partial superframe | engineering | MMDVMHost `DStarSlowData.cpp` (or-later, survey); JARL D-STAR spec (English, public) | GPL-2.0-or-later | yes | Header rebuilt from the slow-data mini-headers | dsd-neo `dstar.iq` |
-| dmr/fec.rs:527 rate-¾ trellis table from memory | research | SDRTrunk `edac/trellis/DMR_3_4_Node.java`, `ViterbiDecoder_3_4_DMR.java`, test `DataBlock3_4RateTrellisTest.java`; ETSI TS 102 361-1 (free). Not MMDVMHost `DMRTrellis.cpp` (GPL-2.0-only) | GPL-3.0-or-later | yes | Compare the transition and constellation tables | SDRTrunk test vectors |
+| dmr/fec.rs:527 rate-¾ trellis table from memory | done (test `trellis34_matches_sdrtrunk`) | SDRTrunk `edac/trellis/DMR_3_4_Node.java`, `ViterbiDecoder_3_4_DMR.java`, test `DataBlock3_4RateTrellisTest.java`; ETSI TS 102 361-1 (free). Not MMDVMHost `DMRTrellis.cpp` (GPL-2.0-only) | GPL-3.0-or-later | yes | Compare the transition and constellation tables | SDRTrunk test vectors |
 | dmr/lib.rs:911 call identity per block | engineering | — | — | — | — | — |
-| dmr/lrrp.rs:86 `[U]` LRRP token layouts | research | SDRTrunk `ip/mototrbo/lrrp/token/*.java` (31 tokens); dsd-neo `tests/protocol/dmr/test_dmr_lrrp_coordinate_formulas.c` | GPL-3.0-or-later | yes | Every token ID, its length and the coordinate scaling | dsd-neo unit tests |
-| dmr/m17.rs:385 lost frames not filled | engineering | M17 spec (FN counter) | — | — | Fill FN gaps with silence | dsd-neo `m17_lsf_weak.iq` |
+| dmr/lrrp.rs:86 `[U]` LRRP token layouts | done (ported from SDRTrunk) | SDRTrunk `ip/mototrbo/lrrp/token/*.java` (31 tokens); dsd-neo `tests/protocol/dmr/test_dmr_lrrp_coordinate_formulas.c` | GPL-3.0-or-later | yes | Every token ID, its length and the coordinate scaling | dsd-neo unit tests |
+| dmr/m17.rs:385 lost frames not filled | done (lost frames play as silence) | M17 spec (FN counter) | — | — | Fill FN gaps with silence | dsd-neo `m17_lsf_weak.iq` |
 | dmr/nxdn.rs:403 UDCH/FACCH2 not decoded | research | MMDVMHost `NXDNUDCH.cpp` (or-later, survey); SDRTrunk `nxdn/layer3/call/DataCall*.java` | GPL-2.0-or-later / GPL-3.0-or-later | yes | Data-frame coding and payload | dsd-neo `nxdn96.iq` |
 | dmr/nxdn.rs:546 channel mode before SITE_INFO | engineering | SDRTrunk `nxdn/NXDNChannelInfoPreloadData.java` (preload idea) | GPL-3.0-or-later | yes | — | — |
 | dmr/nxdn.rs:655, :713, :788 (move timing, counter, INFO3) | engineering | NXDN TS 1-A/1-B (public from the NXDN Forum) | — | — | — | — |
-| dmr/p25.rs:6 Hamming/Golay/trellis from memory | research | SDRTrunk `edac/Hamming10.java`, `Golay24.java`, `trellis/P25_1_2_Node.java`, `P25_3_4_Node.java`; MMDVMHost `P25Utils.cpp`, `P25Data.cpp` (or-later). Not `P25Trellis.cpp` (GPL-2.0-only) | GPL-3.0-or-later / GPL-2.0-or-later | yes | Table-by-table comparison | GopherTrunk `mmr-*-cc.cfile` (Apache-2.0, real) |
+| dmr/p25.rs:6 Hamming/Golay/trellis from memory | done (test `tables_match_sdrtrunk`) | SDRTrunk `edac/Hamming10.java`, `Golay24.java`, `trellis/P25_1_2_Node.java`, `P25_3_4_Node.java`; MMDVMHost `P25Utils.cpp`, `P25Data.cpp` (or-later). Not `P25Trellis.cpp` (GPL-2.0-only) | GPL-3.0-or-later / GPL-2.0-or-later | yes | Table-by-table comparison | GopherTrunk `mmr-*-cc.cfile` (Apache-2.0, real) |
 | dmr/p25.rs:559, :582 (voice before the call is named, 4V numbering) | engineering | OP25 `p25p2_tdma.cc` | GPL-3.0-or-later | yes | — | dsd-neo `p25p2_cc.iq` |
-| dmr/p25.rs:899 MFID ≠ 0 TSBKs skipped | research | SDRTrunk `p25/phase1/message/tsbk/motorola/*` (22), `tsbk/harris/*` (6); OP25 `tk_p25.py` | GPL-3.0-or-later | yes | Motorola/Harris grants and patches | GopherTrunk real P25 CC |
+| dmr/p25.rs:899 MFID ≠ 0 TSBKs skipped | partly done: Motorola and L3Harris TSBKs named, their fields not read | SDRTrunk `p25/phase1/message/tsbk/motorola/*` (22), `tsbk/harris/*` (6); OP25 `tk_p25.py` | GPL-3.0-or-later | yes | Motorola/Harris grants and patches | GopherTrunk real P25 CC |
 | dmr/p25p2.rs:207 punctured parity zero-filled | engineering | SDRTrunk `edac/ReedSolomon_63_P25.java`, `ReedSolomonErasureDecoder.java` | GPL-3.0-or-later | yes | Erasure decoding | dsd-neo `p25p2_cc.iq` |
-| dmr/synth.rs:389, trunk_dmr.rs:110 `[U]` Cap+ layout and site status | research | SDRTrunk `csbk/motorola/CapacityPlusSiteStatus.java`, `CapacityPlusNeighbors.java`, `lc/shorty/CapacityPlusRestChannel.java` | GPL-3.0-or-later | yes | Rest channel, LSN bitmap and site fields | no public Cap+ IQ |
-| dmr/trunk_dmr.rs:112 `[U]` Con+ grant/terminate | research | SDRTrunk `ConnectPlusVoiceChannelUser.java`, `ConnectPlusTerminateChannelGrant.java`, `lc/shorty/ConnectPlusControlChannel.java`; dsd-neo `examples/connect_plus_chan.csv` | GPL-3.0-or-later | yes | Grant and terminate layout | none |
+| dmr/synth.rs:389, trunk_dmr.rs:110 `[U]` Cap+ layout and site status | done (vendor fields ported from SDRTrunk) | SDRTrunk `csbk/motorola/CapacityPlusSiteStatus.java`, `CapacityPlusNeighbors.java`, `lc/shorty/CapacityPlusRestChannel.java` | GPL-3.0-or-later | yes | Rest channel, LSN bitmap and site fields | no public Cap+ IQ |
+| dmr/trunk_dmr.rs:112 `[U]` Con+ grant/terminate | done except one private-call octet taken from one capture | SDRTrunk `ConnectPlusVoiceChannelUser.java`, `ConnectPlusTerminateChannelGrant.java`, `lc/shorty/ConnectPlusControlChannel.java`; dsd-neo `examples/connect_plus_chan.csv` | GPL-3.0-or-later | yes | Grant and terminate layout | none |
 | dmr/trunk_dmr.rs:137 `[U]` XPT site status | research | SDRTrunk `HyteraXPTSiteState.java`, `HyteraXPTAdjacentSites.java` | GPL-3.0-or-later | yes | — | none |
-| dmr/trunk_dmr.rs:179 `[U]` LSN 9–16 bitmap always present | research | SDRTrunk `CapacityPlusSiteStatus.java` (fragment handling) | GPL-3.0-or-later | yes | When the second bitmap is present | none |
-| dmr/trunk_dmr.rs:233 `[U]` vendor Short LC fields | research | SDRTrunk `lc/shorty/*` (Cap+, Con+, XPT) | GPL-3.0-or-later | yes | — | none |
-| dmr/ysf.rs:6 DT/Data FR not decoded | research | see §2 "YSF data and GPS" | — | — | — | — |
+| dmr/trunk_dmr.rs:179 `[U]` LSN 9–16 bitmap always present | done | SDRTrunk `CapacityPlusSiteStatus.java` (fragment handling) | GPL-3.0-or-later | yes | When the second bitmap is present | none |
+| dmr/trunk_dmr.rs:233 `[U]` vendor Short LC fields | done (ported from SDRTrunk) | SDRTrunk `lc/shorty/*` (Cap+, Con+, XPT) | GPL-3.0-or-later | yes | — | none |
+| dmr/ysf.rs:6 DT/Data FR not decoded | done for GPS; Data FR still open | see §2 "YSF data and GPS" | — | — | — | — |
 | tetra/acelp.rs:8, :108 simplified tables, bit allocation | research | GopherTrunk TETRA ACELP (clean-room, said to be bit-exact); ETSI EN 300 395-2 (free). Avoid copying the JMBE/mbelib-neo ACELP tables (ETSI rights, survey) | Apache-2.0 | yes | Real quantiser tables and the post-filter | telive `testfile.acelp` (GPL-3.0); dsd-neo `hello_tetra.codec` |
-| tetra/burst.rs:7, lib.rs:229 no RRC matched filter | engineering | osmo-tetra `src/demod/` (π/4-DQPSK receiver); dsd-neo TETRA CQPSK demod | AGPL-3.0; GPL-3.0-or-later | yes | — | dsd-neo `tetra_*_real_air_*.iq` (Apache-2.0) |
-| tetra/burst.rs:29 dibit → phase mapping | research | osmo-tetra `src/phy/tetra_burst.c`, `tetra_burst_sync.c` | AGPL-3.0 | yes | Mapping and training sequences | same real-air IQ |
-| tetra/coding.rs:17 CRC init/feed order | research | osmo-tetra `src/lower_mac/crc_simple.c` (+ `src/crc_test.c`) | AGPL-3.0 | yes | Exact CRC-16 | `crc_test.c` vectors |
-| tetra/coding.rs:28 K=5 generators | research | osmo-tetra `src/lower_mac/tetra_conv_enc.c`, `viterbi*.c` | AGPL-3.0 | yes | The real mother code | `conv_enc_test.c` |
-| tetra/coding.rs:61 puncturing | research | osmo-tetra `tetra_conv_enc.c` (puncturer tables) | AGPL-3.0 | yes | Per-rate index lists | — |
-| tetra/coding.rs:149 interleaver | research | osmo-tetra `src/lower_mac/tetra_interleave.c` | AGPL-3.0 | yes | Block interleaver i = f(k) | — |
-| tetra/coding.rs:188 scrambler seed | research | osmo-tetra `src/lower_mac/tetra_scramb.c` | AGPL-3.0 | yes | Colour-code LFSR seed and taps | — |
+| tetra/burst.rs:7, lib.rs:229 no RRC matched filter | done (RRC matched filter in `burst.rs`) | osmo-tetra `src/demod/` (π/4-DQPSK receiver); dsd-neo TETRA CQPSK demod | AGPL-3.0; GPL-3.0-or-later | yes | — | dsd-neo `tetra_*_real_air_*.iq` (Apache-2.0) |
+| tetra/burst.rs:29 dibit → phase mapping | done (ported from osmo-tetra) | osmo-tetra `src/phy/tetra_burst.c`, `tetra_burst_sync.c` | AGPL-3.0 | yes | Mapping and training sequences | same real-air IQ |
+| tetra/coding.rs:17 CRC init/feed order | done (ported from osmo-tetra) | osmo-tetra `src/lower_mac/crc_simple.c` (+ `src/crc_test.c`) | AGPL-3.0 | yes | Exact CRC-16 | `crc_test.c` vectors |
+| tetra/coding.rs:28 K=5 generators | done (ported from osmo-tetra) | osmo-tetra `src/lower_mac/tetra_conv_enc.c`, `viterbi*.c` | AGPL-3.0 | yes | The real mother code | `conv_enc_test.c` |
+| tetra/coding.rs:61 puncturing | done (ported from osmo-tetra) | osmo-tetra `tetra_conv_enc.c` (puncturer tables) | AGPL-3.0 | yes | Per-rate index lists | — |
+| tetra/coding.rs:149 interleaver | done (ported from osmo-tetra) | osmo-tetra `src/lower_mac/tetra_interleave.c` | AGPL-3.0 | yes | Block interleaver i = f(k) | — |
+| tetra/coding.rs:188 scrambler seed | done (ported from osmo-tetra) | osmo-tetra `src/lower_mac/tetra_scramb.c` | AGPL-3.0 | yes | Colour-code LFSR seed and taps | — |
 | tetra/lib.rs:66 no address type | research | osmo-tetra `src/tetra_mac_pdu.c` (address types); SDRTrunk `tetra/` MAC | AGPL-3.0 | yes | SSI/GSSI/USSI split | — |
-| tetra/pdu.rs:283 LIP widths and scaling `[verify]` | research | SDRTrunk `tetra/message/sds/lip/LipShortLocationReport.java`, `LipLongLocationReport.java`, test `LipTest.java`; osmo-tetra-sq5bpf (survey); ETSI TS 100 392-18-1 (free) | GPL-3.0-or-later; AGPL-3.0 | yes | Field widths and lat/lon scaling | `LipTest.java` vectors |
+| tetra/pdu.rs:283 LIP widths and scaling `[verify]` | done (ported from dsd-neo) | SDRTrunk `tetra/message/sds/lip/LipShortLocationReport.java`, `LipLongLocationReport.java`, test `LipTest.java`; osmo-tetra-sq5bpf (survey); ETSI TS 100 392-18-1 (free) | GPL-3.0-or-later; AGPL-3.0 | yes | Field widths and lat/lon scaling | `LipTest.java` vectors |
 | gnss/code.rs:76 PRN table transcribed | research | IS-GPS-200 (gps.gov, public); PocketSDR `src/sdr_code.c` | BSD-2 | yes | All 32 G2 delays cross-checked | PocketSDR samples |
 | gnss/glonass.rs:6 Hamming map and string fields | research | GLONASS ICD L1/L2 (public); RTKLIB `src/rcvraw.c` `decode_glostr` | BSD-2 | yes | Field positions and the Hamming check | PocketSDR `sample/` L1 files (BSD-2); check that they cover the GLONASS L1OF band |
 | gnss/glonass.rs:32 7 of 14 channels at 4 MS/s | engineering | Mini SDR runs 8 MS/s (hardware on hand) | — | — | — | — |
 | gnss/lib.rs:10, nav.rs:4 ephemeris scale factors and subframe layout | research | IS-GPS-200; RTKLIB `rcvraw.c` `decode_subfrm1..3` | BSD-2 | yes | Oracle on the same subframes | CTTC capture (local) |
 | gnss/nav.rs:162 week era | engineering | — | — | — | Already handled by the clock rule | — |
-| sonde/dfm.rs:152 serial channel heuristic | research | `rs1729/RS` `demod/mod/dfm09mod.c`; radiosonde_auto_rx `autorx/` DFM ID handling | GPL-3.0 | yes | How the serial is assembled and aged | xng `sonde_96k.cf32` (RS41 only) |
+| sonde/dfm.rs:152 serial channel heuristic | done | `rs1729/RS` `demod/mod/dfm09mod.c`; radiosonde_auto_rx `autorx/` DFM ID handling | GPL-3.0 | yes | How the serial is assembled and aged | xng `sonde_96k.cf32` (RS41 only) |
 | sonde/dfm.rs:220 ellipsoid vs MSL height | research | `rs1729/RS` `dfm09mod.c` (height output per mode) | GPL-3.0 | yes | sonde.md oq 6 | — |
 | sonde/imet4.rs:210, :217, :229 ID ageing, frequency in hash, altitude datum | research | radiosonde_auto_rx iMet ID scheme (as SondeHub uses it); `rs1729/RS` `imet/imet1rs_dft.c` | GPL-3.0 | yes | IDs that match SondeHub's, and the datum | — |
-| sonde/m10.rs:8 one slicer for 9616/9600 | research | `rs1729/RS` `demod/mod/m10mod.c`, `mXXmod.c` (M20) | GPL-3.0 | yes | Rates and the M20 frame | auto_rx samples (no licence, local) |
-| sonde/rs92.rs:89 bytes 0A–0B undocumented | research | `rs1729/RS` `rs92/rs92mod.c` | GPL-3.0 | yes | — | — |
-| drm/modes.rs:122, :9, :75, frame.rs:4 stand-in cell tables | research | survey § drm (SDRangel `modemdrm` `drmcellmap.cpp`, `drmfac`, `drmsdc`) | GPL-3.0-or-later | yes | Already mapped | Dream SourceForge recordings (local) |
-| drm/lib.rs:18, :203 xHE-AAC | research | see §2 "DRM xHE-AAC" | — | — | — | — |
-| drm/ofdm.rs:6 flat-channel estimate | research | Dream `src/chanest/ChannelEstimation.cpp` (2-D Wiener) | GPL-2.0-or-later (survey) | yes | Wiener interpolation over the pilot lattice | Dream test cases (local) |
+| sonde/m10.rs:8 one slicer for 9616/9600 | done | `rs1729/RS` `demod/mod/m10mod.c`, `mXXmod.c` (M20) | GPL-3.0 | yes | Rates and the M20 frame | auto_rx samples (no licence, local) |
+| sonde/rs92.rs:89 bytes 0A–0B undocumented | done | `rs1729/RS` `rs92/rs92mod.c` | GPL-3.0 | yes | — | — |
+| drm/modes.rs:122, :9, :75, frame.rs:4 stand-in cell tables | done (ported from SDRangel `modemdrm`) | survey § drm (SDRangel `modemdrm` `drmcellmap.cpp`, `drmfac`, `drmsdc`) | GPL-3.0-or-later | yes | Already mapped | Dream SourceForge recordings (local) |
+| drm/lib.rs:18, :203 xHE-AAC | done (libxaac) | see §2 "DRM xHE-AAC" | — | — | — | — |
+| drm/ofdm.rs:6 flat-channel estimate | partly done: linear interpolation of the gain references in time and frequency (`ofdm.rs:13`) | Dream `src/chanest/ChannelEstimation.cpp` (2-D Wiener) | GPL-2.0-or-later (survey) | yes | Wiener interpolation over the pilot lattice | Dream test cases (local) |
 | ism/decoders.rs:8 identify-only families | research | see §2 ISM rows | — | — | — | — |
 | ism/tpms.rs:13 per-frame counters dropped | engineering | — | — | — | — | — |
 | ism/tpms.rs:293 truck temperature sign | research | rtl_433 `tpms_truck.c` | GPL-2.0-or-later | yes | Signed or unsigned (tpms.md oq 7) | rtl_433_tests `tpms_truck` if present (local) |
 | ism/tpms.rs:548 Steelmate row length | engineering | — | — | — | — | — |
 | ism/tpms.rs:593 TyreGuard 400 kPa vs PSI | research | rtl_433 `tpms_tyreguard400.c` (output key and unit) | GPL-2.0-or-later | yes | The unit | rtl_433_tests (local) |
 | ism/tpms.rs:606 SmarTire sync | engineering | rtl_433 `tpms_smartire.c` | GPL-2.0-or-later | yes | — | — |
-| acars/lib.rs:6 no positions from message text | research | libacars, xng label parsers, `acars-decoder-typescript` (survey § acars) | MIT | yes | Already mapped | — |
+| acars/lib.rs:6 no positions from message text | partly done: ADS-C basic reports; positions in other message text open | libacars, xng label parsers, `acars-decoder-typescript` (survey § acars) | MIT | yes | Already mapped | — |
 | acars/lib.rs:128 XID/ATN skipped | research | dumpvdl2 `xid.c`, `x25.c` (survey) | GPL-3.0 | yes | Already mapped | xng `vdl2_opflasher_105k.cs16` (no licence) |
 | acars/lib.rs:130 ACARS inside AVLC | engineering | dumpvdl2 `acars.c` | GPL-3.0 | yes | — | same |
-| acars/message.rs:63 CRC bit order and init | research | xng `xng-mode-acars` CRC; libacars. Not acarsdec (LGPL-2.0-only) | Apache-2.0/MIT; MIT | yes | Bit order and init value | xng `acars_100k.cs16` (no licence, local) |
+| acars/message.rs:63 CRC bit order and init | shortcut removed: CRC-16 lsb first, init 0 (no ACARS golden test yet) | xng `xng-mode-acars` CRC; libacars. Not acarsdec (LGPL-2.0-only) | Apache-2.0/MIT; MIT | yes | Bit order and init value | xng `acars_100k.cs16` (no licence, local) |
 | acars/vdl2.rs scrambler taps (settled: X^15+X+1, checked on xng's off-air VDL2 recording) | research | dumpvdl2 `decode.c` (descrambler); xng `xng-mode-vdl2` | GPL-3.0; Apache/MIT | yes | Taps and seed | xng VDL2 recording |
 | acars/vdl2.rs:332 differential detection, no Gardner | engineering | dumpvdl2 `demod.c` | GPL-3.0 | yes | Carrier PLL and timing loop | same |
 | packets/wmbus/app.rs:342 0x8F receiver address | research | wmbusmeters `src/wmbus.cc` (ELL parsing); OMS Specification Vol. 2 (free from OMS-Group) | GPL-3.0-or-later (header read) | yes | The 0x8F layout | wmbusmeters `simulations/` telegrams (GPL-3.0) |
 | packets/wmbus/app.rs:368 PayloadCRC when ENC=0 | research | same | same | yes | Whether the CRC is there | same |
 | packets/zigbee.rs:125 slicer not frozen | engineering | — | — | — | — | — |
-| packets/zigbee.rs:196 802.15.4-2015 addressing and IEs | research | Wireshark `epan/dissectors/packet-ieee802154.c`; IEEE 802.15.4 (free via IEEE GET) | GPL-2.0-or-later | yes | PAN-ID compression table for frame version 2 and the IE parsing | Wireshark sample captures wiki (various) |
+| packets/zigbee.rs:196 802.15.4-2015 addressing and IEs | done (frame version 2 PAN ID rules and IEs) | Wireshark `epan/dissectors/packet-ieee802154.c`; IEEE 802.15.4 (free via IEEE GET) | GPL-2.0-or-later | yes | PAN-ID compression table for frame version 2 and the IE parsing | Wireshark sample captures wiki (various) |
 | packets/zwave.rs:265 routing header inferred; R3 routed frames | research | Z-Wave Alliance public specification (G.9959 MAC + routing); `z-wave-zniffer-specs` | BSD-3 (zniffer) | yes | Routing header extension | own recordings |
 | dvbt/fec.rs:150 scalar Viterbi | engineering | — | — | — | — | — |
 | dvbt/rx.rs:82 no hierarchical streams | research | survey § dvbt (SDRangel) | GPL-3.0-or-later | yes | Low value in the Nordics | — |
 | dvbt/rx.rs:127 DC tracker | engineering | — | — | — | — | — |
-| dvbt/ts.rs:136 ISO 6937 / ISO 8859 parts | research | ETSI EN 300 468 Annex A (free); `encoding_rs` for ISO-8859-x | (Apache-2.0 OR MIT) AND BSD-3 | yes | Character tables. Also fixes the RDS accents debt (redsea, survey § rds) | — |
+| dvbt/ts.rs:136 ISO 6937 / ISO 8859 parts | done (EN 300 468 annex A tables) | ETSI EN 300 468 Annex A (free); `encoding_rs` for ISO-8859-x | (Apache-2.0 OR MIT) AND BSD-3 | yes | Character tables. Also fixes the RDS accents debt (redsea, survey § rds) | — |
 | atv/lib.rs:688 first-order loop | engineering | — | — | — | — | — |
 | atv/lib.rs:839 one pole/zero, not Rec. 405 | research | ITU-R BT.470 / CCIR Rec. 405 pre-emphasis network (free ITU download) | document | n/a | Exact network | PALindrome captures (MIT, survey) |
 | atv/synth.rs:202 no SECAM, no band-limiting "before real TX" | engineering + excluded | ITU-R BT.470 | document | n/a | Filters for the synthetic test source. **Real TX is excluded** (TRANSMISSION.md) | — |
@@ -1393,21 +1494,21 @@ Not listed: `dmr/p25.rs:64` and `p25.rs:332`. They are deliberate design choices
 
 | # | Item | Source | Effort |
 |---|---|---|---|
-| 1 | TETRA: replace every `[verify]` table (coding.rs, burst.rs, lib.rs:66) | osmo-tetra (AGPL-3.0, same licence) + dsd-neo real-air IQ | M |
-| 2 | DMR `[U]` vendor layouts: Cap+, Con+, XPT, vendor LC, Short LC (8 shortcuts) | SDRTrunk `dmr/message/data/{csbk,lc}/{motorola,hytera}` | M |
-| 3 | LRRP token layouts (lrrp.rs:86) | SDRTrunk `lrrp/token/*` + dsd-neo LRRP tests | S |
-| 4 | P25 FEC tables from memory (p25.rs:6) + MFID TSBKs (p25.rs:899) | SDRTrunk `edac/*`, `tsbk/motorola|harris`; GopherTrunk real P25 CC | S |
-| 5 | DMR rate-¾ trellis check (fec.rs:527) + rate-1/confirmed data | SDRTrunk trellis + `DataBlock1Rate`, `ConfirmedDataBlock` with tests | S |
+| 1 | **Done:** TETRA: replace every `[verify]` table (coding.rs, burst.rs, lib.rs:66) | osmo-tetra (AGPL-3.0, same licence) + dsd-neo real-air IQ | M |
+| 2 | **Mostly done** (one XPT `[U]` left): DMR `[U]` vendor layouts: Cap+, Con+, XPT, vendor LC, Short LC (8 shortcuts) | SDRTrunk `dmr/message/data/{csbk,lc}/{motorola,hytera}` | M |
+| 3 | **Done:** LRRP token layouts (lrrp.rs:86) | SDRTrunk `lrrp/token/*` + dsd-neo LRRP tests | S |
+| 4 | **Done** (MFID TSBKs named only): P25 FEC tables from memory (p25.rs:6) + MFID TSBKs (p25.rs:899) | SDRTrunk `edac/*`, `tsbk/motorola|harris`; GopherTrunk real P25 CC | S |
+| 5 | **Done:** DMR rate-¾ trellis check (fec.rs:527) + rate-1/confirmed data | SDRTrunk trellis + `DataBlock1Rate`, `ConfirmedDataBlock` with tests | S |
 | 6 | GNSS nav fields, scale factors, GLONASS strings, PRN table | RTKLIB `rcvraw.c`, PocketSDR `sdr_code.c` + samples (BSD-2) | M |
-| 7 | JS8: real-WAV test, then MULTI/OSD/SIC, API, JS8 60 | JS8Call-improved (GPL-3.0) | S (test) / L (decoder) |
-| 8 | TETRA LIP widths (pdu.rs:283) and ACELP tables | SDRTrunk `LipTest.java`; GopherTrunk ACELP + telive vectors | M |
-| 9 | ACARS CRC (message.rs:63) and VDL2 scrambler (vdl2.rs:27) | xng recordings + dumpvdl2 | S |
-| 10 | YSF GPS/data and NXDN UDCH | YSFGateway `GPS.cpp`, MMDVMHost `NXDNUDCH.cpp` (both or-later) | S |
+| 7 | **Partly done** (OSD): JS8: real-WAV test, then MULTI/OSD/SIC, API, JS8 60 | JS8Call-improved (GPL-3.0) | S (test) / L (decoder) |
+| 8 | **Partly done** (LIP): TETRA LIP widths (pdu.rs:283) and ACELP tables | SDRTrunk `LipTest.java`; GopherTrunk ACELP + telive vectors | M |
+| 9 | **Partly done** (VDL2 scrambler settled on a golden test): ACARS CRC (message.rs:63) and VDL2 scrambler (vdl2.rs:27) | xng recordings + dumpvdl2 | S |
+| 10 | **Partly done** (YSF GPS): YSF GPS/data and NXDN UDCH | YSFGateway `GPS.cpp`, MMDVMHost `NXDNUDCH.cpp` (both or-later) | S |
 | 11 | dPMR SLD text and version bits | dsd-neo `dpmr_data.c`, SDRTrunk dPMR, ETSI TS 102 658 | S |
 | 12 | wM-Bus ELL 0x8F and PayloadCRC | wmbusmeters `wmbus.cc` + OMS Vol. 2 | S |
-| 13 | Sonde shortcuts (DFM serial and height, M10/M20 rate, iMet ID, RS92 bytes) | rs1729/RS, radiosonde_auto_rx (GPL-3.0) | S |
-| 14 | DAB MOT `[unverified]` fields and packet-mode slideshow | EN 301 234 / TS 101 499 PDFs in DAB-Radio; SDRangel `modemdr` | M |
-| 15 | TEMPEST screen view | gr-tempest (GPL-3.0-or-later headers), TempestSDR thesis | L |
+| 13 | **Partly done** (DFM serial, M10/M20 rates, RS92 bytes): Sonde shortcuts (DFM serial and height, M10/M20 rate, iMet ID, RS92 bytes) | rs1729/RS, radiosonde_auto_rx (GPL-3.0) | S |
+| 14 | **Done** (slideshow decodes on air): DAB MOT `[unverified]` fields and packet-mode slideshow | EN 301 234 / TS 101 499 PDFs in DAB-Radio; SDRangel `modemdr` | M |
+| 15 | **Done in code** (real hardware check open): TEMPEST screen view | gr-tempest (GPL-3.0-or-later headers), TempestSDR thesis | L |
 
 Close next, at no cost: Remote ID 0x0D is already settled by opendroneid-core-c (S). 2G in Denmark can be read from Mastedatabasen.dk (S). GSM Fire-code correction comes from libosmocore (S).
 
@@ -1459,149 +1560,149 @@ Licences that block reuse: none of the sources below is GPL-2.0-only. The SpySer
 
 | TODO item | Kind | Where to look | License | AGPL-OK | What to take |
 |---|---|---|---|---|---|
-| Sweep/Monitor: "Hide as known" | engineering | — | — | n/a | — |
-| Sweep/Monitor: pinning | engineering | — | — | n/a | — |
-| Sweep/Monitor filter: min dB | engineering | — | — | n/a | — |
-| Sweep/Monitor filter: continuous/bursty | engineering | — | — | n/a | Duty-cycle from existing activity data |
-| Sweep/Monitor filter: only new | engineering | — | — | n/a | — |
-| TEMPEST "Try them all" queue with retune settle | engineering | — | — | n/a | — |
-| Monitor Rings: "rising" for logged signals | engineering | — | — | n/a | — |
+| Sweep/Monitor: "Hide as known" | done | — | — | n/a | — |
+| Sweep/Monitor: pinning | done | — | — | n/a | — |
+| Sweep/Monitor filter: min dB | done | — | — | n/a | — |
+| Sweep/Monitor filter: continuous/bursty | done | — | — | n/a | Duty-cycle from existing activity data |
+| Sweep/Monitor filter: only new | done | — | — | n/a | — |
+| TEMPEST "Try them all" queue with retune settle | done | — | — | n/a | — |
+| Monitor Rings: "rising" for logged signals | done | — | — | n/a | — |
 | Monitor settings saved between runs | engineering | — | — | n/a | — |
 | Trunked voice channel error banner on source switch | engineering | `crates/sdr-app/src/app.rs` | — | n/a | — |
 | Lent radio keeps only newest SetDeviceSettings | engineering | `engine.rs` shortcut | — | n/a | Merge keys instead of replace |
 | Trunk following only for front tab | engineering | — | — | n/a | — |
-| Conversation hunter: wide sweep logging bursts | research | SDR++ `misc_modules/scanner/src/main.cpp`; SDRangel `plugins/channelrx/freqscanner/` | GPL-3.0 | yes | Level threshold vs noise floor, hop/settle timing |
-| Conversation hunter: second receiver jumps and stays while squelch open | research | SDRangel `freqscanner` (tune a channel, hold while active) | GPL-3.0 | yes | Hold/resume state machine |
-| Conversation hunter: ignore constant carriers | engineering | — | — | n/a | Duty-cycle test over N sweeps |
-| Conversation hunter: activity list, lockouts | research | SDRangel `freqscanner` frequency table with enable/ignore | GPL-3.0 | yes | Lockout list semantics |
-| Activity: "busier than usual" trends | engineering | — | — | n/a | Per-hour-of-week baseline, z-score |
-| Activity: week grid | engineering | — | — | n/a | — |
-| Activity: 1 s rows on disk, tiered retention | engineering | — | — | n/a | RRD-style roll-ups (1 s 7 d, 1 min 90 d, 1 h) |
-| Activity: gap before a transmission ends | engineering | — | — | n/a | Hang time |
-| Activity: busiest list | engineering | — | — | n/a | — |
-| Activity: webhook notifications | engineering | — | — | n/a | — |
-| Activity: desktop notifications | research | hoodie/notify-rust | Apache-2.0/MIT | yes | Crate |
-| Activity: IQ/audio snippets of new activity, click-to-listen | engineering | — | — | n/a | Reuse recorder ring buffer |
-| Activity: zoomable 1 s timeline | engineering | — | — | n/a | — |
+| Conversation hunter: wide sweep logging bursts | done | SDR++ `misc_modules/scanner/src/main.cpp`; SDRangel `plugins/channelrx/freqscanner/` | GPL-3.0 | yes | Level threshold vs noise floor, hop/settle timing |
+| Conversation hunter: second receiver jumps and stays while squelch open | done with one radio (it pauses the sweep); a second radio that listens while the first sweeps is open | SDRangel `freqscanner` (tune a channel, hold while active) | GPL-3.0 | yes | Hold/resume state machine |
+| Conversation hunter: ignore constant carriers | done | — | — | n/a | Duty-cycle test over N sweeps |
+| Conversation hunter: activity list, lockouts | done | SDRangel `freqscanner` frequency table with enable/ignore | GPL-3.0 | yes | Lockout list semantics |
+| Activity: "busier than usual" trends | done | — | — | n/a | Per-hour-of-week baseline, z-score |
+| Activity: week grid | done | — | — | n/a | — |
+| Activity: 1 s rows on disk, tiered retention | done | — | — | n/a | RRD-style roll-ups (1 s 7 d, 1 min 90 d, 1 h) |
+| Activity: gap before a transmission ends | done | — | — | n/a | Hang time |
+| Activity: busiest list | done | — | — | n/a | — |
+| Activity: webhook notifications | done | — | — | n/a | — |
+| Activity: desktop notifications | done | hoodie/notify-rust | Apache-2.0/MIT | yes | Crate |
+| Activity: IQ/audio snippets of new activity, click-to-listen | done | — | — | n/a | Reuse recorder ring buffer |
+| Activity: zoomable 1 s timeline | done | — | — | n/a | — |
 | Activity: Parquet export | research | apache/arrow-rs (`parquet` crate) | Apache-2.0 | yes | Crate |
 | Activity: second radio sweeping while first listens | engineering | — | — | n/a | — |
-| Channels: frequency ranges in activity monitor and scanner | engineering | — | — | n/a | — |
+| Channels: frequency ranges in activity monitor and scanner | done | — | — | n/a | — |
 | Passive radar: GMSK demod-and-remodulate GSM reference | research | 3GPP TS 45.004 (GMSK BT 0.3), TS 45.002 (training sequences) | public spec | yes | Gaussian filter, phase accumulation, TSC for re-modulation |
-| Signal ID: resume a stopped download | engineering | — | — | n/a | HTTP Range |
+| Signal ID: resume a stopped download | done | — | — | n/a | HTTP Range |
 | Space weather: MUF / E-skip | research (data terms unverified) | GIRO DIDBase / prop.kc2g.com maps; SWPC JSON undocumented | unverified | check | Download-on-request only if terms allow |
 | Licence registers: US import ~1 GB in memory | engineering | — | — | n/a | External sort or streaming insert |
 | Licence registers: hover on selected receiver | engineering | — | — | n/a | — |
-| Spectrum: min hold | research | gqrx `src/qtgui/plotter.cpp` (`m_MinHoldActive`) | GPL-3.0 | yes | Min-hold buffer reset rules |
-| Spectrum: FFT window choice | research | SDRangel `sdrbase/dsp/fftwindow.cpp` | GPL-3.0 | yes | Window formulas, coherent gain/ENBW per window (Harris) |
-| Spectrum: overlap | research | SDRangel `sdrbase/dsp/spectrumvis.cpp` (`m_fftOverlap`) | GPL-3.0 | yes | Overlap buffer handling |
-| Spectrum: averaging modes | research | SDRangel `spectrumvis.cpp` (AveragingMode none/moving/fixed/max); gqrx `PLOT_MODE_AVG/MAX` | GPL-3.0 | yes | Moving vs fixed vs max averaging in dB vs linear |
-| Spectrum: colour maps | research | SDR++ `root/res/colormaps/*.json`; viridis family (CC0, matplotlib `_cm_listed.py` data); Google Turbo | GPL-3.0; CC0; Apache-2.0 | yes | 256-entry LUTs |
+| Spectrum: min hold | done | gqrx `src/qtgui/plotter.cpp` (`m_MinHoldActive`) | GPL-3.0 | yes | Min-hold buffer reset rules |
+| Spectrum: FFT window choice | done | SDRangel `sdrbase/dsp/fftwindow.cpp` | GPL-3.0 | yes | Window formulas, coherent gain/ENBW per window (Harris) |
+| Spectrum: overlap | done | SDRangel `sdrbase/dsp/spectrumvis.cpp` (`m_fftOverlap`) | GPL-3.0 | yes | Overlap buffer handling |
+| Spectrum: averaging modes | done | SDRangel `spectrumvis.cpp` (AveragingMode none/moving/fixed/max); gqrx `PLOT_MODE_AVG/MAX` | GPL-3.0 | yes | Moving vs fixed vs max averaging in dB vs linear |
+| Spectrum: colour maps | done | SDR++ `root/res/colormaps/*.json`; viridis family (CC0, matplotlib `_cm_listed.py` data); Google Turbo | GPL-3.0; CC0; Apache-2.0 | yes | 256-entry LUTs |
 | Spectrum: FPS cap | engineering | SDRangel `m_fpsPeriodMs` | — | n/a | — |
-| Spectrum: peak-hold speed | research | SDRangel `glspectrumview.cpp` (`m_decay`, `m_decayDivisor`) | GPL-3.0 | yes | Decay per frame |
-| Spectrum: Fill/Histogram modes and trace styles | research | gqrx `PLOT_MODE_FILLED/HISTOGRAM`; SDRangel `SpectrumStyle` | GPL-3.0 | yes | Fill gradient, histogram bins |
-| Spectrum: dBm/dBV scale | research | gqrx `PLOT_SCALE_DBFS/DBMW/DBV` | GPL-3.0 | yes | Conversion with calibration offset and 50 Ω |
-| Spectrum: linear scale | engineering | SDRangel `m_linear` | — | n/a | — |
-| Spectrum: separate plot and waterfall dB ranges | research | gqrx `plotter.cpp`; SDR++ `core/src/gui/widgets/waterfall.cpp` (`setWaterfallMin/Max`) | GPL-3.0 | yes | — |
-| Spectrum: zoom on power and time axes | research | gqrx `plotter.cpp` (drag on dB axis) | GPL-3.0 | yes | — |
+| Spectrum: peak-hold speed | done | SDRangel `glspectrumview.cpp` (`m_decay`, `m_decayDivisor`) | GPL-3.0 | yes | Decay per frame |
+| Spectrum: Fill/Histogram modes and trace styles | done | gqrx `PLOT_MODE_FILLED/HISTOGRAM`; SDRangel `SpectrumStyle` | GPL-3.0 | yes | Fill gradient, histogram bins |
+| Spectrum: dBm/dBV scale | done | gqrx `PLOT_SCALE_DBFS/DBMW/DBV` | GPL-3.0 | yes | Conversion with calibration offset and 50 Ω |
+| Spectrum: linear scale | done | SDRangel `m_linear` | — | n/a | — |
+| Spectrum: separate plot and waterfall dB ranges | done | gqrx `plotter.cpp`; SDR++ `core/src/gui/widgets/waterfall.cpp` (`setWaterfallMin/Max`) | GPL-3.0 | yes | — |
+| Spectrum: zoom on power and time axes | done | gqrx `plotter.cpp` (drag on dB axis) | GPL-3.0 | yes | — |
 | Spectrum: zoom buttons | engineering | — | — | n/a | — |
-| Spectrum: grid intensity | engineering | SDRangel `m_displayGridIntensity` | — | n/a | — |
+| Spectrum: grid intensity | done | SDRangel `m_displayGridIntensity` | — | n/a | — |
 | Spectrum: band-plan overlay (22 plans) | research | SDR++ `root/res/bandplans/*.json`, drawing in `waterfall.cpp` | GPL-3.0 | yes | JSON schema (name/start/end/type); fetch on request |
-| Spectrum: saved channels with tags and colours | research | gqrx `src/qtgui/bookmarkstaglist.cpp` + `plotter.cpp`; SDR++ `misc_modules/frequency_manager/src/main.cpp` | GPL-3.0 | yes | Label stacking so tags don't overlap |
-| Spectrum: peak markers | research | SDRangel `sdrbase/dsp/spectrummarkers.h`; gqrx peak detection | GPL-3.0 | yes | Marker types (histogram/waterfall/annotation) |
-| Spectrum: channel power | research | SDRangel `sdrgui/gui/glspectrumview.cpp` (MeasurementChannelPower) | GPL-3.0 | yes | Bin-sum with ENBW correction |
-| Spectrum: SNR | research | SDRangel `glspectrumview.cpp` (MeasurementSNR) | GPL-3.0 | yes | Signal vs noise bins |
-| Spectrum: occupied bandwidth | research | SDRangel (MeasurementOccupiedBandwidth) | GPL-3.0 | yes | 99 % power method |
-| Spectrum: ACP | research | SDRangel (MeasurementAdjacentChannelPower) | GPL-3.0 | yes | Left/right channel ratios |
-| Spectrum: THD | research | SDRangel `glspectrumview.cpp` (THD in SNR measurement) | GPL-3.0 | yes | Harmonic bin search |
-| Spectrum: SINAD | research | SDRangel (same) | GPL-3.0 | yes | — |
-| Spectrum: SFDR | research | SDRangel (same) | GPL-3.0 | yes | Largest spur vs carrier |
-| Spectrum: mask test | research | SDRangel (MeasurementMask) | GPL-3.0 | yes | Mask pass/fail counting |
-| Spectrum: calibration | research | SDRangel `sdrbase/dsp/spectrumcalibrationpoint.h` | GPL-3.0 | yes | Points per frequency, linear or log interpolation |
-| Spectrum: status line with RBW and cursor power | engineering | — | — | n/a | RBW = ENBW·fs/N |
-| Spectrum: phosphor display | research | SDRangel `glspectrumview.cpp` (histogram + stroke/decay) | GPL-3.0 | yes | 2-D hit histogram with decay |
-| Spectrum: 3D spectrogram | research | SDRangel `glspectrumview.cpp` (SpectrogramStyle) | GPL-3.0 | yes | Mesh layout; egui custom paint callback |
-| Spectrum: spectrum memories | research | SDRangel `spectrumsettings.h` (`SpectrumMemory`) | GPL-3.0 | yes | Stored trace, colour, label |
-| Spectrum: export as CSV | engineering | — | — | n/a | — |
-| Spectrum: export as image | engineering | — | — | n/a | `ViewportCommand::Screenshot` |
-| Waterfall: timestamps and time span | research | gqrx `plotter.cpp`; SDRangel `WaterfallTimeUnits` | GPL-3.0 | yes | — |
-| Waterfall: Avg/Sync modes | research | gqrx `WATERFALL_MODE_AVG/MAX/SYNC` | GPL-3.0 | yes | Line-per-period vs sync to FFT rate |
-| Waterfall: save as image | research | gqrx `plotter.cpp` (waterfall PNG with frequency/time) | GPL-3.0 | yes | — |
+| Spectrum: saved channels with tags and colours | done | gqrx `src/qtgui/bookmarkstaglist.cpp` + `plotter.cpp`; SDR++ `misc_modules/frequency_manager/src/main.cpp` | GPL-3.0 | yes | Label stacking so tags don't overlap |
+| Spectrum: peak markers | done | SDRangel `sdrbase/dsp/spectrummarkers.h`; gqrx peak detection | GPL-3.0 | yes | Marker types (histogram/waterfall/annotation) |
+| Spectrum: channel power | done | SDRangel `sdrgui/gui/glspectrumview.cpp` (MeasurementChannelPower) | GPL-3.0 | yes | Bin-sum with ENBW correction |
+| Spectrum: SNR | done | SDRangel `glspectrumview.cpp` (MeasurementSNR) | GPL-3.0 | yes | Signal vs noise bins |
+| Spectrum: occupied bandwidth | done | SDRangel (MeasurementOccupiedBandwidth) | GPL-3.0 | yes | 99 % power method |
+| Spectrum: ACP | done | SDRangel (MeasurementAdjacentChannelPower) | GPL-3.0 | yes | Left/right channel ratios |
+| Spectrum: THD | done | SDRangel `glspectrumview.cpp` (THD in SNR measurement) | GPL-3.0 | yes | Harmonic bin search |
+| Spectrum: SINAD | done | SDRangel (same) | GPL-3.0 | yes | — |
+| Spectrum: SFDR | done | SDRangel (same) | GPL-3.0 | yes | Largest spur vs carrier |
+| Spectrum: mask test | done | SDRangel (MeasurementMask) | GPL-3.0 | yes | Mask pass/fail counting |
+| Spectrum: calibration | done | SDRangel `sdrbase/dsp/spectrumcalibrationpoint.h` | GPL-3.0 | yes | Points per frequency, linear or log interpolation |
+| Spectrum: status line with RBW and cursor power | done | — | — | n/a | RBW = ENBW·fs/N |
+| Spectrum: phosphor display | done | SDRangel `glspectrumview.cpp` (histogram + stroke/decay) | GPL-3.0 | yes | 2-D hit histogram with decay |
+| Spectrum: 3D spectrogram | done | SDRangel `glspectrumview.cpp` (SpectrogramStyle) | GPL-3.0 | yes | Mesh layout; egui custom paint callback |
+| Spectrum: spectrum memories | done | SDRangel `spectrumsettings.h` (`SpectrumMemory`) | GPL-3.0 | yes | Stored trace, colour, label |
+| Spectrum: export as CSV | done | — | — | n/a | — |
+| Spectrum: export as image | done | — | — | n/a | `ViewportCommand::Screenshot` |
+| Waterfall: timestamps and time span | done | gqrx `plotter.cpp`; SDRangel `WaterfallTimeUnits` | GPL-3.0 | yes | — |
+| Waterfall: Avg/Sync modes | done | gqrx `WATERFALL_MODE_AVG/MAX/SYNC` | GPL-3.0 | yes | Line-per-period vs sync to FFT rate |
+| Waterfall: save as image | done | gqrx `plotter.cpp` (waterfall PNG with frequency/time) | GPL-3.0 | yes | — |
 | Waterfall: clear | engineering | — | — | n/a | — |
 | Waterfall: show/hide | engineering | — | — | n/a | — |
 | Waterfall: placement | engineering | SDRangel `m_invertedWaterfall`, `m_waterfallShare` | — | n/a | — |
-| Receiver: filter shapes | research | gqrx `src/dsp/rx_filter.cpp` (soft/normal/sharp transition widths) | GPL-3.0 | yes | Transition width per shape |
-| Receiver: asymmetric cut | research | gqrx `rx_filter.cpp` (complex band-pass low/high cut) | GPL-3.0 | yes | — |
-| Receiver: SSB filter bank | research | SDRangel `plugins/channelrx/demodssb/ssbdemodsink.cpp` (filter bank presets) | GPL-3.0 | yes | — |
-| Receiver: RIT | engineering | — | — | n/a | — |
-| Receiver: binaural and flip | research | SDRangel `ssbdemodsink.cpp` (binaural, flip channels) | GPL-3.0 | yes | I→left, Q→right |
-| Receiver: NB2 | research | gqrx `src/dsp/rx_noise_blanker_cc.cpp`; SDRangel `wdsp/nob.cpp` | GPL-3.0; GPL-2.0-or-later | yes | Second blanker algorithm and thresholds |
-| Receiver: WFM OIRT stereo | research | ITU-R BS.450 (polar-modulation system description) | public spec | yes | 31.25 kHz polar subcarrier |
-| Receiver: stereo blend | research | SDR++ `core/src/dsp/demod/broadcast_fm.h` | GPL-3.0 | yes | Blend vs pilot SNR |
-| Receiver: RDS AF list | research | redsea `src/group.cc` (AF method A/B) | MIT | yes | AF code → frequency table |
-| Receiver: noise reduction for NFM/WFM | research | SDR++ `core/src/dsp/noise_reduction/fm_if.h` | GPL-3.0 | yes | FFT IF noise reduction |
-| Receiver: squelch gate and delta squelch | research | SDRangel `plugins/channelrx/demodnfm/nfmdemodsink.cpp` (`m_deltaSquelch`, `m_squelchGate`) | GPL-3.0 | yes | Out-of-band noise vs in-band ratio; gate hold |
-| Receiver: CTCSS notch | research | SDR++ `core/src/dsp/noise_reduction/ctcss_squelch.h`; SDRangel nfm | GPL-3.0 | yes | 300 Hz high-pass |
-| Receiver: audio high-pass | engineering | RBJ biquad cookbook | — | n/a | — |
-| Receiver: AM boxcar filter | engineering | — | — | n/a | — |
-| Receiver: receive profiles | engineering | — | — | n/a | — |
-| Receiver: audio FFT/waterfall | engineering | — | — | n/a | Reuse spectrum widget |
-| Receiver: AFC | research | SDRangel `plugins/feature/afc/` | GPL-3.0 | yes | Tracking loop on channel offset |
+| Receiver: filter shapes | done | gqrx `src/dsp/rx_filter.cpp` (soft/normal/sharp transition widths) | GPL-3.0 | yes | Transition width per shape |
+| Receiver: asymmetric cut | done | gqrx `rx_filter.cpp` (complex band-pass low/high cut) | GPL-3.0 | yes | — |
+| Receiver: SSB filter bank | done | SDRangel `plugins/channelrx/demodssb/ssbdemodsink.cpp` (filter bank presets) | GPL-3.0 | yes | — |
+| Receiver: RIT | done | — | — | n/a | — |
+| Receiver: binaural and flip | done | SDRangel `ssbdemodsink.cpp` (binaural, flip channels) | GPL-3.0 | yes | I→left, Q→right |
+| Receiver: NB2 | done | gqrx `src/dsp/rx_noise_blanker_cc.cpp`; SDRangel `wdsp/nob.cpp` | GPL-3.0; GPL-2.0-or-later | yes | Second blanker algorithm and thresholds |
+| Receiver: WFM OIRT stereo | done | ITU-R BS.450 (polar-modulation system description) | public spec | yes | 31.25 kHz polar subcarrier |
+| Receiver: stereo blend | done | SDR++ `core/src/dsp/demod/broadcast_fm.h` | GPL-3.0 | yes | Blend vs pilot SNR |
+| Receiver: RDS AF list | done | redsea `src/group.cc` (AF method A/B) | MIT | yes | AF code → frequency table |
+| Receiver: noise reduction for NFM/WFM | done | SDR++ `core/src/dsp/noise_reduction/fm_if.h` | GPL-3.0 | yes | FFT IF noise reduction |
+| Receiver: squelch gate and delta squelch | done | SDRangel `plugins/channelrx/demodnfm/nfmdemodsink.cpp` (`m_deltaSquelch`, `m_squelchGate`) | GPL-3.0 | yes | Out-of-band noise vs in-band ratio; gate hold |
+| Receiver: CTCSS notch | done | SDR++ `core/src/dsp/noise_reduction/ctcss_squelch.h`; SDRangel nfm | GPL-3.0 | yes | 300 Hz high-pass |
+| Receiver: audio high-pass | done | RBJ biquad cookbook | — | n/a | — |
+| Receiver: AM boxcar filter | done | — | — | n/a | — |
+| Receiver: receive profiles | done | — | — | n/a | — |
+| Receiver: audio FFT/waterfall | done | — | — | n/a | Reuse spectrum widget |
+| Receiver: AFC | done | SDRangel `plugins/feature/afc/` | GPL-3.0 | yes | Tracking loop on channel offset |
 | Receiver: demod scope | research | SDRangel `sdrgui/gui/glscope.cpp` | GPL-3.0 | yes | Trigger modes |
 | Receiver: audio analyser | research | SDRangel `plugins/feature/demodanalyzer/` | GPL-3.0 | yes | — |
-| Receiver: "no limits" tuning | engineering | — | — | n/a | — |
+| Receiver: "no limits" tuning | done | — | — | n/a | — |
 | Receiver: off switch per receiver | engineering | — | — | n/a | — |
-| Receiver: RNNoise-style denoiser | research | jneem/nnnoiseless (pure Rust port); xiph/rnnoise; SDRangel `plugins/feature/denoiser/`; SDRangel `wdsp/emnr.cpp` | BSD-3; BSD-3; GPL-3.0; GPL-2.0-or-later | yes | nnnoiseless crate at 48 kHz frames of 480; EMNR as non-ML option |
-| Recording: per-VFO sound files | research | SDR++ `misc_modules/recorder/src/main.cpp` | GPL-3.0 | yes | Per-stream naming template |
-| Recording: skip silence | engineering | — | — | n/a | — |
-| Recording: level meter | engineering | — | — | n/a | — |
-| Recording: choice of folder | research | PolyMeilex/rfd | MIT | yes | Crate |
-| Recording: only while squelch open | research | gqrx audio recording "squelch triggered" (`src/qtgui/dockaudio.cpp`) | GPL-3.0 | yes | Min-length/hang |
+| Receiver: RNNoise-style denoiser | done | jneem/nnnoiseless (pure Rust port); xiph/rnnoise; SDRangel `plugins/feature/denoiser/`; SDRangel `wdsp/emnr.cpp` | BSD-3; BSD-3; GPL-3.0; GPL-2.0-or-later | yes | nnnoiseless crate at 48 kHz frames of 480; EMNR as non-ML option |
+| Recording: per-VFO sound files | done | SDR++ `misc_modules/recorder/src/main.cpp` | GPL-3.0 | yes | Per-stream naming template |
+| Recording: skip silence | done | — | — | n/a | — |
+| Recording: level meter | done | — | — | n/a | — |
+| Recording: choice of folder | done | PolyMeilex/rfd | MIT | yes | Crate |
+| Recording: only while squelch open | done | gqrx audio recording "squelch triggered" (`src/qtgui/dockaudio.cpp`) | GPL-3.0 | yes | Min-length/hang |
 | Recording: on a schedule | research | SDR++ `misc_modules/scheduler/` | GPL-3.0 | yes | Task model |
-| Recording: −6 dB headroom | engineering | — | — | n/a | — |
-| Recording: SigMF IQ | research | sigmf/SigMF `sigmf-spec.md` | CC-BY-SA-4.0 (spec text; implementing the format is fine, do not copy text) | yes | `.sigmf-meta` core fields, datatype names, captures/annotations |
-| Recording: `.sdriq` | research | SDRangel `sdrbase/dsp/filerecord.cpp` | GPL-3.0 | yes | Header: rate, centre, start time, sample size, CRC32 |
+| Recording: −6 dB headroom | done | — | — | n/a | — |
+| Recording: SigMF IQ | done | sigmf/SigMF `sigmf-spec.md` | CC-BY-SA-4.0 (spec text; implementing the format is fine, do not copy text) | yes | `.sigmf-meta` core fields, datatype names, captures/annotations |
+| Recording: `.sdriq` | done | SDRangel `sdrbase/dsp/filerecord.cpp` | GPL-3.0 | yes | Header: rate, centre, start time, sample size, CRC32 |
 | Recording: playback seek/loop | engineering | — | — | n/a | — |
-| Recording: WAV playback through the audio panel | engineering | — | — | n/a | — |
-| Window: fullscreen F11 | engineering | — | — | n/a | `ViewportCommand::Fullscreen` |
-| Window: light and other themes | research | SDR++ `root/res/themes/*.json` | GPL-3.0 | yes | Colour slot list |
-| Window: manual high-DPI scale | engineering | — | — | n/a | `ctx.set_zoom_factor` |
-| Window: editable VFO colours | engineering | SDR++ `core/src/gui/menus/display.cpp` | — | n/a | — |
+| Recording: WAV playback through the audio panel | done | — | — | n/a | — |
+| Window: fullscreen F11 | done | — | — | n/a | `ViewportCommand::Fullscreen` |
+| Window: light and other themes | done | SDR++ `root/res/themes/*.json` | GPL-3.0 | yes | Colour slot list |
+| Window: manual high-DPI scale | done | — | — | n/a | `ctx.set_zoom_factor` |
+| Window: editable VFO colours | done | SDR++ `core/src/gui/menus/display.cpp` | — | n/a | — |
 | Window: gqrx-style hotkeys | research | gqrx `src/applications/gqrx/mainwindow.cpp` (shortcuts) | GPL-3.0 | yes | Key map list |
 | Window: configurable key bindings | engineering | — | — | n/a | — |
 | Window: named configurations | engineering | — | — | n/a | — |
 | Window: feature presets | engineering | — | — | n/a | — |
 | Window: saved panel layout and tiled workspaces | research | rerun-io/egui_tiles | Apache-2.0/MIT | yes | Crate with serde layout |
 | Window: reorderable side panel | engineering | — | — | n/a | — |
-| Window: scroll to tune | engineering | — | — | n/a | — |
-| Window: release update check | engineering | GitHub releases API | — | n/a | — |
-| Map: rotator control GS-232 | research | SDRangel `plugins/feature/gs232controller/` | GPL-3.0 | yes | GS-232A/B commands (W/C2/S) |
-| Map: rotator control SPID | research | SDRangel `gs232controller` (SPID Rot2Prog) | GPL-3.0 | yes | 13-byte frames, pulses per degree |
-| Map: rotator control rotctld | research | Hamlib/Hamlib `doc/man1/rotctld.1` | LGPL-2.1+/GPL-2.0+ (LICENSE) | yes | `P az el`, `p`, `S` |
-| Map: star tracker | research | SDRangel `plugins/feature/startracker/` | GPL-3.0 | yes | RA/Dec↔Az/El, refraction (Meeus) |
-| Map: sky map | research | SDRangel `plugins/feature/skymap/` | GPL-3.0 | yes | — |
+| Window: scroll to tune | done | — | — | n/a | — |
+| Window: release update check | done | GitHub releases API | — | n/a | — |
+| Map: rotator control GS-232 | done | SDRangel `plugins/feature/gs232controller/` | GPL-3.0 | yes | GS-232A/B commands (W/C2/S) |
+| Map: rotator control SPID | done | SDRangel `gs232controller` (SPID Rot2Prog) | GPL-3.0 | yes | 13-byte frames, pulses per degree |
+| Map: rotator control rotctld | done | Hamlib/Hamlib `doc/man1/rotctld.1` | LGPL-2.1+/GPL-2.0+ (LICENSE) | yes | `P az el`, `p`, `S` |
+| Map: star tracker | done | SDRangel `plugins/feature/startracker/` | GPL-3.0 | yes | RA/Dec↔Az/El, refraction (Meeus) |
+| Map: sky map | done | SDRangel `plugins/feature/skymap/` | GPL-3.0 | yes | — |
 | Map: radio astronomy | research | SDRangel `plugins/channelrx/radioastronomy/` | GPL-3.0 | yes | Hydrogen-line integration, LAB survey compare |
 | Map: noise figure | research | SDRangel `plugins/channelrx/noisefigure/` | GPL-3.0 | yes | Y-factor with ENR table |
-| Map: SID chart | research | SDRangel `plugins/feature/sid/`; NOAA SWPC GOES X-ray JSON | GPL-3.0; US public domain data | yes | VLF level + X-ray flux overlay |
-| Map: aircraft database | research | OpenSky aircraft DB (download) | data terms | check | Download on request only |
-| Map: airport database | research | davidmegginson/ourairports-data | Unlicense | yes | CSV |
-| Map: weather | research | SDRangel `plugins/feature/map/` (tile layers) | GPL-3.0 | yes | Tile source chosen by user |
-| Map: OpenSky | research | openskynetwork/opensky-api (REST docs) | GPL-3.0 (client); data terms | yes | `/states/all` fields |
-| Map: ACARS merged into aircraft list | engineering | — | — | n/a | Key by ICAO/registration |
-| Map: 3D globe | research | SDRangel map (Cesium, Apache-2.0) | GPL-3.0 | yes | Ideas only; egui rendering is new work (L) |
-| Map: heat maps | research | SDRangel `plugins/channelrx/heatmap/` | GPL-3.0 | yes | Power-per-position grid |
-| Map: imagery | engineering | podusowski/walkers (if tiles are used) | MIT | yes | Crate |
+| Map: SID chart | done | SDRangel `plugins/feature/sid/`; NOAA SWPC GOES X-ray JSON | GPL-3.0; US public domain data | yes | VLF level + X-ray flux overlay |
+| Map: aircraft database | done | OpenSky aircraft DB (download) | data terms | check | Download on request only |
+| Map: airport database | done | davidmegginson/ourairports-data | Unlicense | yes | CSV |
+| Map: weather | done for METARs; a weather radar overlay is open | SDRangel `plugins/feature/map/` (tile layers) | GPL-3.0 | yes | Tile source chosen by user |
+| Map: OpenSky | done | openskynetwork/opensky-api (REST docs) | GPL-3.0 (client); data terms | yes | `/states/all` fields |
+| Map: ACARS merged into aircraft list | done | — | — | n/a | Key by ICAO/registration |
+| Map: 3D globe | not planned | SDRangel map (Cesium, Apache-2.0) | GPL-3.0 | yes | Ideas only; egui rendering is new work (L) |
+| Map: heat maps | done | SDRangel `plugins/channelrx/heatmap/` | GPL-3.0 | yes | Power-per-position grid |
+| Map: imagery | not planned | podusowski/walkers (if tiles are used) | MIT | yes | Crate |
 | Map overlay: repeaters | engineering | existing repeater list | — | n/a | — |
 | Map overlay: EiBi | research | eibispace.de CSV (download only) | data | check | Column layout |
 | Map overlay: other web SDRs | research | OWRX+ `owrx/markers.py`, `owrx/receiverid.py` | AGPL-3.0 | yes | Public receiver list sources |
-| DX cluster spots on the spectrum | research | gqrx `src/qtgui/dxc_spots.cpp`, `dxc_options.cpp` | GPL-3.0 | yes | Telnet login, "DX de" line parse, spot expiry |
+| DX cluster spots on the spectrum | done | gqrx `src/qtgui/dxc_spots.cpp`, `dxc_options.cpp` | GPL-3.0 | yes | Telnet login, "DX de" line parse, spot expiry |
 | Offset and SNR tooltips | engineering | — | — | n/a | — |
 | Dropped-frame indicator | engineering | — | — | n/a | — |
-| Skimmer: CW | research | OWRX+ `owrx/skimmer.py`; luarvique/csdr-cwskimmer | AGPL-3.0; GPL-3.0 | yes | Many-channel FFT bank + per-bin decoders |
-| Skimmer: RTTY | research | same | AGPL-3.0; GPL-3.0 | yes | — |
+| Skimmer: CW | done | OWRX+ `owrx/skimmer.py`; luarvique/csdr-cwskimmer | AGPL-3.0; GPL-3.0 | yes | Many-channel FFT bank + per-bin decoders |
+| Skimmer: RTTY | done | same | AGPL-3.0; GPL-3.0 | yes | — |
 | Chat | engineering | OWRX+ (feature idea) | — | n/a | — |
 | Callsign lookup | research | OWRX+ `owrx/lookup.py`; HamQTH XML API (free) | AGPL-3.0 | yes | Session login + XML fields |
-| PSKReporter upload | research | pskreporter.info `pskdev.html` (public IPFIX spec); OWRX+ `owrx/reporting/pskreporter.py` | public spec; AGPL-3.0 | yes | Template IDs, field encodings, 5-min batching |
-| WSPRnet upload | research | OWRX+ `owrx/reporting/wsprnet.py` | AGPL-3.0 | yes | POST fields |
+| PSKReporter upload | done | pskreporter.info `pskdev.html` (public IPFIX spec); OWRX+ `owrx/reporting/pskreporter.py` | public spec; AGPL-3.0 | yes | Template IDs, field encodings, 5-min batching |
+| WSPRnet upload | done | OWRX+ `owrx/reporting/wsprnet.py` | AGPL-3.0 | yes | POST fields |
 | Scanner: level, linger time, interval | research | SDR++ `misc_modules/scanner/src/main.cpp` | GPL-3.0 | yes | Tuning/linger/level state machine |
 | Scanner: multi-frequency scan list in CLI | research | osmocom/rtl-sdr `src/rtl_fm.c` | GPL-2.0-or-later (header) | yes | `-f` list, squelch-gated hop |
 | Transcription: CUDA/Vulkan Whisper builds | research | tazz4843/whisper-rs `Cargo.toml` features `cuda`, `vulkan` | Unlicense | yes | Feature flags; CI build matrix |
@@ -1617,11 +1718,11 @@ Licences that block reuse: none of the sources below is GPL-2.0-only. The SpySer
 | UX: same meter scale and units desktop/web | engineering | — | — | n/a | — |
 | UX: audio resampling for non-48 kHz cards | research | HEnquist/rubato | MIT/Apache-2.0 (LICENSE.txt) | yes | Crate |
 | UX: file/audio clock-drift correction | research | rubato async resampler with ratio adjust | MIT/Apache-2.0 | yes | Buffer-fill PI loop driving the ratio |
-| Antenna: Yagi | research | DL6WU long-Yagi design rules (textbook) | — | n/a | Element lengths/spacings |
-| Antenna: discone | research | textbook formulas | — | n/a | — |
-| Antenna: QFH | research | textbook formulas | — | n/a | — |
-| Antenna: dish calculator | research | SDRangel `plugins/feature/antennatools/antennatoolsgui.cpp` | GPL-3.0 | yes | Gain, beamwidth, focal length |
-| Antenna: SWR/bandwidth estimate | engineering | — | — | n/a | — |
+| Antenna: Yagi | done | DL6WU long-Yagi design rules (textbook) | — | n/a | Element lengths/spacings |
+| Antenna: discone | done | textbook formulas | — | n/a | — |
+| Antenna: QFH | done | textbook formulas | — | n/a | — |
+| Antenna: dish calculator | done | SDRangel `plugins/feature/antennatools/antennatoolsgui.cpp` | GPL-3.0 | yes | Gain, beamwidth, focal length |
+| Antenna: SWR/bandwidth estimate | done | — | — | n/a | — |
 | Digital FPV ground station: RTP video | research | RFC 3550, RFC 6184 (H.264 RTP) | public spec | yes | Only if wanted |
 | Digital FPV ground station: MAVLink | research | mavlink/rust-mavlink | Apache-2.0/MIT | yes | Crate (generated code MIT per mavlink exception) |
 | SDRangel long tail: PER tester | excluded (transmits test packets) | SDRangel `plugins/feature/pertester/` | GPL-3.0 | — | Receive half only, if ever |
@@ -1637,37 +1738,37 @@ Licences that block reuse: none of the sources below is GPL-2.0-only. The SpySer
 
 | TODO item | Kind | Where to look | License | AGPL-OK | What to take |
 |---|---|---|---|---|---|
-| rtl_tcp "Share this radio" button | engineering | existing `rustsdr rtl-tcp` | — | n/a | — |
-| Remote listening: HTTPS | engineering | rustls already in Cargo.lock | — | n/a | — |
+| rtl_tcp "Share this radio" button | done | existing `rustsdr rtl-tcp` | — | n/a | — |
+| Remote listening: HTTPS | done | rustls already in Cargo.lock | — | n/a | — |
 | Remote listening: Opus audio | research | xiph/opus (libopus) via SpaceManiac/opus-rs or lakelezz/audiopus; browser side WebCodecs `AudioDecoder` (W3C) | BSD-3 (COPYING); Apache-2.0/MIT; ISC | yes | 20 ms frames at 48 kHz, ~24–32 kbit/s mono |
 | Remote listening: UDP audio in stereo | research | SDR++ `sink_modules/network_sink/src/main.cpp`; gqrx `src/interfaces/udp_sink_f.cpp` | GPL-3.0 | yes | Raw s16 PCM packetisation |
 | Remote listening: audio over TCP | research | SDR++ `network_sink` (TCP server/client mode) | GPL-3.0 | yes | — |
 | One output device per VFO | research | SDR++ `sink_modules/audio_sink/` (per-stream sink) | GPL-3.0 | yes | Per-stream device choice; cpal |
 | Web receiver: aircraft map | research | Leaflet/Leaflet | BSD-2 | yes | Tile URL from operator |
-| Borrowing tools → `RadioJob`s (DAB/DVB-T/band/DV scan, MCP) | engineering | FPV scan pattern | — | n/a | — |
-| Browser: DSP in a Web Worker | research | wasm-bindgen guide, example `wasm-in-web-worker` | MIT/Apache-2.0 | yes | Worker + SharedArrayBuffer/postMessage split |
+| Borrowing tools → `RadioJob`s (DAB/DVB-T/band/DV scan, MCP) | done | FPV scan pattern | — | n/a | — |
+| Browser: DSP in a Web Worker | done | wasm-bindgen guide, example `wasm-in-web-worker` | MIT/Apache-2.0 | yes | Worker + SharedArrayBuffer/postMessage split |
 | Browser: AI analysis via fetch() | engineering | — | — | n/a | — |
 | MCP: trunk following | engineering | — | — | n/a | — |
 | MCP: drone/radar/DF | hardware: HackRF, KrakenSDR | — | — | n/a | — |
 | MCP: recording size check before job start | engineering | — | — | n/a | — |
 | Network input: SpyServer | research | SDRangel `plugins/samplesource/remotetcpinput/spyserver.h`, `remotetcpinput.cpp`; SDR++ `source_modules/spyserver_source/src/spyserver_client.cpp` | GPL-3.0 (SDR++'s `spyserver_protocol.h` has no grant: don't copy) | yes | Hello/command IDs, stream modes, message header, gain/decimation |
-| Network input: rsp_tcp | research | SDRplay/RSPTCPServer `rsp_tcp.c` | GPL-3.0 | yes | rtl_tcp header + extended command IDs |
-| Network input: KiwiSDR | research | jks-prv/kiwiclient `kiwi/client.py`, `kiwi/wsclient.py`; SDRangel `plugins/samplesource/kiwisdr/` | GPL-2.0-or-later (LICENSE); GPL-3.0 | yes | WebSocket handshake, `SET` commands, SND/IQ frames, ADPCM |
-| Network input: SDR++ Server | research | SDR++ `core/src/server_protocol.h`, `core/src/server.cpp`, `source_modules/sdrpp_server_source/src/sdrpp_server_client.cpp` | GPL-3.0 | yes | Packet/command types, sample formats, compression |
-| Network input: raw IQ over TCP/UDP | research | SDR++ `source_modules/network_source/` | GPL-3.0 | yes | — |
-| Network input: sound card as IQ | engineering | SDRangel `plugins/samplesource/audioinput/` (idea) | — | n/a | cpal stereo → IQ |
-| Network input: SigMF file input | research | SigMF spec; SDRangel `plugins/samplesource/sigmffileinput/` | CC-BY-SA-4.0 spec; GPL-3.0 | yes | Meta parsing, multi-capture seek |
-| Network input: local loopback input/output | engineering | SDRangel `localinput`, `localoutput` (idea) | — | n/a | — |
+| Network input: rsp_tcp | done | SDRplay/RSPTCPServer `rsp_tcp.c` | GPL-3.0 | yes | rtl_tcp header + extended command IDs |
+| Network input: KiwiSDR | done (password and the browser build open) | jks-prv/kiwiclient `kiwi/client.py`, `kiwi/wsclient.py`; SDRangel `plugins/samplesource/kiwisdr/` | GPL-2.0-or-later (LICENSE); GPL-3.0 | yes | WebSocket handshake, `SET` commands, SND/IQ frames, ADPCM |
+| Network input: SDR++ Server | done (settings and zstd open) | SDR++ `core/src/server_protocol.h`, `core/src/server.cpp`, `source_modules/sdrpp_server_source/src/sdrpp_server_client.cpp` | GPL-3.0 | yes | Packet/command types, sample formats, compression |
+| Network input: raw IQ over TCP/UDP | done | SDR++ `source_modules/network_source/` | GPL-3.0 | yes | — |
+| Network input: sound card as IQ | done | SDRangel `plugins/samplesource/audioinput/` (idea) | — | n/a | cpal stereo → IQ |
+| Network input: SigMF file input | done | SigMF spec; SDRangel `plugins/samplesource/sigmffileinput/` | CC-BY-SA-4.0 spec; GPL-3.0 | yes | Meta parsing, multi-capture seek |
+| Network input: local loopback input/output | done | SDRangel `localinput`, `localoutput` (idea) | — | n/a | — |
 | UDP transport for nodes | engineering | — | — | n/a | — |
-| IQ out: IQ over UDP | research | SDRangel `plugins/channelrx/udpsink/` | GPL-3.0 | yes | Format/packet size |
+| IQ out: IQ over UDP | done | SDRangel `plugins/channelrx/udpsink/` | GPL-3.0 | yes | Format/packet size |
 | IQ out: per-channel IQ sink with SigMF | research | SDRangel `plugins/channelrx/sigmffilesink/` | GPL-3.0 | yes | Trigger-based capture |
 | IQ out: remote sink with FEC | research | SDRangel `plugins/channelrx/remotesink/` + f4exb/cm256cc | GPL-3.0 | yes | Cauchy MDS block FEC framing |
-| IQ out: per-channel rtl_tcp or WebSocket IQ | research | SDRangel `plugins/channelrx/remotetcpsink/` | GPL-3.0 | yes | RTL0/SDRA protocol, WSS |
-| Input: invert IQ | engineering | — | — | n/a | — |
+| IQ out: per-channel rtl_tcp or WebSocket IQ | done | SDRangel `plugins/channelrx/remotetcpsink/` | GPL-3.0 | yes | RTL0/SDRA protocol, WSS |
+| Input: invert IQ | done | — | — | n/a | — |
 | Input: user decimation | engineering | — | — | n/a | — |
 | Input: IQ/DC correction and balance toggles | research | gqrx `src/dsp/correct_iq_cc.cpp`; SDRangel `sdrbase/dsp/dspdevicesourceengine.cpp` | GPL-3.0 | yes | Adaptive DC + IQ imbalance estimator |
 | Input: fractional PPM on every radio | engineering | — | — | n/a | — |
-| Input: offset tuning | engineering | librtlsdr already done | — | n/a | — |
+| Input: offset tuning | done | librtlsdr already done | — | n/a | — |
 | Input: baseband filter bandwidth | engineering | SoapySDR `setBandwidth` already reachable | — | n/a | — |
 | Input: antenna choice | engineering | SoapySDR `listAntennas` | — | n/a | — |
 | Input: SDRplay IF mode and notch | research | pothosware/SoapySDRPlay3 settings keys (SDRplay API itself closed) | MIT | yes | Setting names via Soapy |
@@ -1695,28 +1796,28 @@ Licences that block reuse: none of the sources below is GPL-2.0-only. The SpySer
 | XTRX | research | myriadrf/libxtrx | Apache-2.0 | yes | — |
 | FreeSRP | research | freesrp/libfreesrp | GPL-3.0-or-later (COPYING) | yes | — |
 | UmTRX | research | EttusResearch/uhd (UmTRX via Fairwaves fork) | GPL-3.0 (LICENSE.md) | yes | — |
-| rigctl `RECORD`/`IQRECORD` | research | gqrx `src/applications/gqrx/remote_control.cpp` (~L783–861) | GPL-3.0 | yes | `U RECORD 1`, `u RECORD`, `\dump_state` list |
-| rigctl `AOS`/`LOS` | research | gqrx `remote_control.cpp` (~L251) | GPL-3.0 | yes | Gpredict AOS/LOS handling |
-| rigctl `RDS`, `p RDS_*` | research | gqrx `remote_control.cpp` (~L789, 861) | GPL-3.0 | yes | `p RDS_PI`, `RDS_PS_NAME`, `RDS_RADIOTEXT` |
+| rigctl `RECORD`/`IQRECORD` | done | gqrx `src/applications/gqrx/remote_control.cpp` (~L783–861) | GPL-3.0 | yes | `U RECORD 1`, `u RECORD`, `\dump_state` list |
+| rigctl `AOS`/`LOS` | done | gqrx `remote_control.cpp` (~L251) | GPL-3.0 | yes | Gpredict AOS/LOS handling |
+| rigctl `RDS`, `p RDS_*` | done | gqrx `remote_control.cpp` (~L789, 861) | GPL-3.0 | yes | `p RDS_PI`, `RDS_PS_NAME`, `RDS_RADIOTEXT` |
 | rigctl allowlist for other hosts | engineering | — | — | n/a | — |
-| rigctl client following the rig's dial | research | SDR++ `misc_modules/rigctl_client/src/main.cpp`; Hamlib rigctld protocol | GPL-3.0; LGPL-2.1+ | yes | Poll `f`, IF offset handling |
-| REST API with SwaggerUI | research | SDRangel `sdrbase/resources/webapi/doc/swagger/swagger.yaml`; juhaku/utoipa | GPL-3.0; Apache-2.0/MIT | yes | Resource layout; utoipa for OpenAPI generation |
+| rigctl client following the rig's dial | done | SDR++ `misc_modules/rigctl_client/src/main.cpp`; Hamlib rigctld protocol | GPL-3.0; LGPL-2.1+ | yes | Poll `f`, IF offset handling |
+| REST API with SwaggerUI | done as a plain `/api/docs` page, no SwaggerUI | SDRangel `sdrbase/resources/webapi/doc/swagger/swagger.yaml`; juhaku/utoipa | GPL-3.0; Apache-2.0/MIT | yes | Resource layout; utoipa for OpenAPI generation |
 | Reverse API | research | SDRangel (reverse API: settings POSTed to a URL) | GPL-3.0 | yes | Payload shape |
 | Scripting API | research | rhaiscript/rhai | Apache-2.0/MIT | yes | Embedded scripting crate |
 | WebSocket spectrum server | research | SDRangel `sdrbase/websockets/wsspectrum.cpp` | GPL-3.0 | yes | Binary frame layout |
 | MCP tools that manage configurations | engineering | — | — | n/a | — |
-| Pi node: setup file on boot partition | research | Raspberry Pi Imager `custom.toml`/firstrun conventions | — | n/a | Read a TOML from `/boot/firmware` |
+| Pi node: setup file on boot partition | done | Raspberry Pi Imager `custom.toml`/firstrun conventions | — | n/a | Read a TOML from `/boot/firmware` |
 | Pi node: logs in RAM | research | azlux/log2ram | MIT | yes | tmpfs + periodic sync |
-| Pi node: watchdog | engineering | systemd `WatchdogSec` + sd_notify | — | n/a | — |
+| Pi node: watchdog | done | systemd `WatchdogSec` + sd_notify | — | n/a | — |
 | Pi node: A/B updates | research | rauc/rauc | LGPL-2.1 | yes | Slot layout, bundle signing |
 | Pi node: WebSocket transport | engineering | snapview/tungstenite-rs | Apache-2.0/MIT | yes | — |
 | Pi node: several listeners per radio | engineering | — | — | n/a | — |
 | Pi node: Pi's Bluetooth in presence counter | engineering | bluez/bluer | BSD-2 | yes | Hashed identity rule applies |
-| HackRF transmit: modulators | excluded (research only, TRANSMISSION.md) | — | — | — | — |
-| HackRF transmit: PTT interlock | excluded | — | — | — | — |
-| HackRF transmit: other TX outputs | excluded | — | — | — | — |
-| HackRF transmit: JS8 and ATV | excluded | — | — | — | — |
-| HackRF transmit: as own devices | excluded | — | — | — | — |
+| HackRF transmit: modulators | done (`crates/sdr-txmodes`, behind the transmit gate) | — | — | — | — |
+| HackRF transmit: PTT interlock | done (`crates/sdr-session/src/transmit.rs`) | — | — | — | — |
+| HackRF transmit: other TX outputs | partly done: CW, RTTY, PSK31, FT8/FT4, WSPR, SSTV, APRS, POCSAG; others open | — | — | — | — |
+| HackRF transmit: JS8 and ATV | done for JS8; ATV and DATV open | — | — | — | — |
+| HackRF transmit: as own devices | open (TRANSMISSION.md) | — | — | — | — |
 
 ### 7. Release and repository
 
@@ -1726,15 +1827,15 @@ Licences that block reuse: none of the sources below is GPL-2.0-only. The SpySer
 | Windows code signing | research + account | SignPath Foundation (free for OSS) or Azure Trusted Signing | service | n/a | Identity verification required: same clash |
 | Windows packaging verification | research | crabnebula-dev/cargo-packager (NSIS/WiX); volks73/cargo-wix | Apache-2.0/MIT | yes | MSI/NSIS config |
 | Linux AppImage | research | linuxdeploy/linuxdeploy; AppImage/appimagetool; cargo-packager | MIT; MIT (LICENSE); Apache-2.0/MIT | yes | AppDir layout |
-| Linux .deb with udev rule | research | kornelski/cargo-deb; existing `scripts/pi/99-rustsdr.rules`; SDR++ `make_debian_package.sh` | MIT; GPL-3.0 | yes | `[package.metadata.deb]` assets + postinst `udevadm` |
+| Linux .deb with udev rule | done | kornelski/cargo-deb; existing `scripts/pi/99-rustsdr.rules`; SDR++ `make_debian_package.sh` | MIT; GPL-3.0 | yes | `[package.metadata.deb]` assets + postinst `udevadm` |
 | Snap/Flatpak | research | Flathub manifest docs; snapcraft | tool | n/a | Neither can install udev rules: document host rule |
-| Prebuilt packages and nightly builds | research | axodotdev/cargo-dist; release on every green CI run in `.github/workflows/release.yml` | Apache-2.0/MIT | yes | Installer generation, checksums |
+| Prebuilt packages and nightly builds | done | axodotdev/cargo-dist; release on every green CI run in `.github/workflows/release.yml` | Apache-2.0/MIT | yes | Installer generation, checksums |
 | Pi package for the desktop app | research | cargo-deb + cross-rs/cross for aarch64 | MIT; Apache-2.0/MIT | yes | — |
-| Docker image | engineering | — | — | n/a | Multi-stage, USB passthrough note |
-| CHANGELOG.md | research | orhun/git-cliff | Apache-2.0/MIT | yes | Version-only headings (no dates rule) |
-| SECURITY.md | engineering | GitHub private vulnerability reporting | — | n/a | — |
-| CONTRIBUTING.md | engineering | THIRD_PARTY.md rules | — | n/a | — |
-| Issue and PR templates | engineering | GitHub issue forms | — | n/a | — |
+| Docker image | done | — | — | n/a | Multi-stage, USB passthrough note |
+| CHANGELOG.md | done | orhun/git-cliff | Apache-2.0/MIT | yes | Version-only headings (no dates rule) |
+| SECURITY.md | done | GitHub private vulnerability reporting | — | n/a | — |
+| CONTRIBUTING.md | done | THIRD_PARTY.md rules | — | n/a | — |
+| Issue and PR templates | done | GitHub issue forms | — | n/a | — |
 | Dependency majors | engineering | `cargo outdated` | — | n/a | — |
 | Port: Android | research | SDR++ `android/` (USB permission + fd hand-off); martinmarinov/rtl_tcp_andro- | GPL-3.0; GPL-2.0-or-later (headers) | yes | USB host permission flow, fd → libusb/nusb wrap |
 | Port: BSD | engineering | — | — | n/a | — |
@@ -1743,20 +1844,20 @@ Licences that block reuse: none of the sources below is GPL-2.0-only. The SpySer
 
 | TODO item | Kind | Where to look | License | AGPL-OK | What to take |
 |---|---|---|---|---|---|
-| Overnight soak test | engineering | — | — | n/a | — |
+| Overnight soak test | done | — | — | n/a | — |
 | Accessibility: AccessKit labels on custom widgets | engineering | AccessKit/accesskit; egui `Response::widget_info` | BSD-3/MIT/Apache | yes | Role/label per custom widget |
 | Accessibility: screen-reader use | engineering | — | — | n/a | Test with VoiceOver/NVDA |
 | Golden IQ files in `testdata/` | research | recordings listed in the decoder sections above | per file | check | — |
-| CAT test against `rigctld -m 1` in CI | research | Hamlib (`apt install libhamlib-utils`) | LGPL-2.1+/GPL-2.0+ (LICENSE) | yes (tool) | Dummy rig model 1 |
-| Test with a real panicking plugin | engineering | — | — | n/a | — |
+| CAT test against `rigctld -m 1` in CI | done | Hamlib (`apt install libhamlib-utils`) | LGPL-2.1+/GPL-2.0+ (LICENSE) | yes (tool) | Dummy rig model 1 |
+| Test with a real panicking plugin | done | — | — | n/a | — |
 | Shared code: RS(63,35), RS(44,16), CRC-12, Viterbis, CRC-16s, `round_1km` | engineering | — | — | n/a | Move to sdr-dsp |
 | Stale `shortcut:` comments in sdr-remoteid | engineering | — | — | n/a | — |
 | Secrets in the OS keychain | research | open-source-cooperative/keyring-rs | Apache-2.0/MIT | yes | Crate |
-| CPU: GNSS tracking `sin_cos` per sample | research | PocketSDR `src/sdr_func.c` (carrier mix tables), `src/sdr_ch.c`; gnss-sdr `dll_pll_veml_tracking.cc` | BSD-2; GPL-3.0 | yes | Rotating phasor/LUT NCO; chip index stepped per period |
+| CPU: GNSS tracking `sin_cos` per sample | done | PocketSDR `src/sdr_func.c` (carrier mix tables), `src/sdr_ch.c`; gnss-sdr `dll_pll_veml_tracking.cc` | BSD-2; GPL-3.0 | yes | Rotating phasor/LUT NCO; chip index stepped per period |
 | CPU: GNSS acquisition | research | PocketSDR `src/sdr_func.c` (code FFT cached, parallel code search); gnss-sdr `pcps_acquisition.cc` | BSD-2; GPL-3.0 | yes | Cache conj(FFT(code)); Doppler by bin shift; slow sweep when tracked |
 | CPU: channels at same offset mix/decimate twice | engineering | `Session::pump` | — | n/a | — |
 | CPU: LoRa header re-demodulated | engineering | `lora/src/phy.rs` | — | n/a | — |
-| CPU: resampler table interpolation per tap | research | liquid `src/filter/src/firpfb.proto.c`, `resamp.proto.c`; SDR++ `core/src/dsp/multirate/polyphase_resampler.h` | MIT; GPL-3.0 | yes | Polyphase bank build and phase stepping |
+| CPU: resampler table interpolation per tap | done | liquid `src/filter/src/firpfb.proto.c`, `resamp.proto.c`; SDR++ `core/src/dsp/multirate/polyphase_resampler.h` | MIT; GPL-3.0 | yes | Polyphase bank build and phase stepping |
 | CPU: `Fir` complex taps that are real | engineering | — | — | n/a | — |
 | CPU: FT8/JS8/WSPR channel filters | research | liquid `src/filter/src/firdecim.proto.c`; kgoba/ft8_lib (FFT waterfall, no per-channel FIR) | MIT; MIT | yes | Decimate first |
 | CPU: Meteor LRPT window norm | engineering | `wxsat/src/lrpt.rs` | — | n/a | — |
@@ -1785,15 +1886,15 @@ Licences that block reuse: none of the sources below is GPL-2.0-only. The SpySer
 | Debt: sdr-server, sdr-dsp, js8, sdr-remoteid, others | engineering | — | — | n/a | — |
 | Debt: packets, dvbt, atv, cellscan, others | engineering | — | — | n/a | — |
 | Debt: device plugins and adapters | engineering | — | — | n/a | — |
-| Audio output fails without resampling | research | HEnquist/rubato | MIT/Apache-2.0 | yes | Crate; pick device rate from cpal config |
+| Audio output fails without resampling | done | HEnquist/rubato | MIT/Apache-2.0 | yes | Crate; pick device rate from cpal config |
 | Open squelch on noise counts as speech | research | snakers4/silero-vad (ONNX model); kaegi/webrtc-vad; wiseman/py-webrtcvad | MIT; MIT; MIT (LICENSE) | yes | Silero model or WebRTC GMM VAD before Whisper |
 | Trunked voice error toast on source switch | engineering | `crates/sdr-app/src/app.rs` | — | n/a | — |
 | Rig address test blocks UI 2 s; marking mixes on UI thread | engineering | `ui/transmit.rs`, `ui/mark.rs` | — | n/a | Move to thread |
 | Marked recording kept in memory | engineering | `ui/mark.rs` | — | n/a | — |
-| Weather-fax charts cut at GPU texture limit | engineering | `ui/decoders.rs` | — | n/a | Tile by `max_texture_side` |
+| Weather-fax charts cut at GPU texture limit | done | `ui/decoders.rs` | — | n/a | Tile by `max_texture_side` |
 | Web receiver uncompressed PCM | research | libopus/opus-rs + WebCodecs (see Opus row) | BSD-3; Apache-2.0/MIT | yes | — |
 | `rustsdr remote` http only | engineering | rustls in tree | — | n/a | — |
-| RDS accented letters | research | redsea `src/text/rdsstring.cc` (G0 code table) | MIT | yes | 256-entry RDS → Unicode map |
+| RDS accented letters | done | redsea `src/text/rdsstring.cc` (G0 code table) | MIT | yes | 256-entry RDS → Unicode map |
 | DVB-T service-name accents | research | ETSI EN 300 468 Annex A (free); hsivonen/encoding_rs | public spec; Apache-2.0/MIT | yes | Leading byte selects ISO 8859-x; default ISO 6937 needs own table |
 | RBDS uses European PTY table | research | redsea `src/tables.cc` (`getPTYNameStringRBDS`) | MIT | yes | US PTY names |
 | M17 lost frames not filled with silence | engineering | M17-Project/M17_spec (frame timing) | GPL-2.0 (spec text, not code) | n/a | 40 ms per frame |
@@ -1803,26 +1904,26 @@ Licences that block reuse: none of the sources below is GPL-2.0-only. The SpySer
 
 | # | Item | Source | Effort |
 |---|---|---|---|
-| 1 | Polyphase resampler bank | liquid `firpfb.proto.c` (MIT) | S |
-| 2 | RDS accents + RBDS PTY table | redsea `rdsstring.cc`, `tables.cc` (MIT) | S |
-| 3 | DVB-T service-name character sets | ETSI EN 300 468 Annex A + encoding_rs | S |
-| 4 | Audio output resampling for non-48 kHz cards | rubato (MIT/Apache) | S |
-| 5 | GNSS tracking phasor NCO | PocketSDR `sdr_func.c` (BSD-2) | S |
-| 6 | Waterfall Max/Avg/Sync + timestamps, min hold, plot modes, dBm/dBV | gqrx `plotter.cpp` (GPL-3.0) | S |
-| 7 | Colour maps | viridis family (CC0), Turbo (Apache), SDR++ colormaps | S |
-| 8 | rigctl RECORD/IQRECORD/AOS/LOS/RDS | gqrx `remote_control.cpp` | S |
-| 9 | Delta squelch + squelch gate | SDRangel `nfmdemodsink.cpp` | S |
-| 10 | RNNoise denoiser | nnnoiseless (BSD-3) | S |
-| 11 | VAD before transcription | Silero VAD / webrtc-vad (MIT) | S |
-| 12 | Scanner level/linger/interval | SDR++ `scanner/src/main.cpp` | S |
-| 13 | DX cluster spots | gqrx `dxc_spots.cpp` | S |
-| 14 | Hamlib dummy rig in CI | Hamlib `rigctld -m 1` | S |
+| 1 | **Done:** Polyphase resampler bank | liquid `firpfb.proto.c` (MIT) | S |
+| 2 | **Done:** RDS accents + RBDS PTY table | redsea `rdsstring.cc`, `tables.cc` (MIT) | S |
+| 3 | **Done:** DVB-T service-name character sets | ETSI EN 300 468 Annex A + encoding_rs | S |
+| 4 | **Done:** Audio output resampling for non-48 kHz cards | rubato (MIT/Apache) | S |
+| 5 | **Done:** GNSS tracking phasor NCO | PocketSDR `sdr_func.c` (BSD-2) | S |
+| 6 | **Done:** Waterfall Max/Avg/Sync + timestamps, min hold, plot modes, dBm/dBV | gqrx `plotter.cpp` (GPL-3.0) | S |
+| 7 | **Done:** Colour maps | viridis family (CC0), Turbo (Apache), SDR++ colormaps | S |
+| 8 | **Done:** rigctl RECORD/IQRECORD/AOS/LOS/RDS | gqrx `remote_control.cpp` | S |
+| 9 | **Done:** Delta squelch + squelch gate | SDRangel `nfmdemodsink.cpp` | S |
+| 10 | **Done:** RNNoise denoiser | nnnoiseless (BSD-3) | S |
+| 11 | **Done:** VAD before transcription | Silero VAD / webrtc-vad (MIT) | S |
+| 12 | **Done:** Scanner level/linger/interval | SDR++ `scanner/src/main.cpp` | S |
+| 13 | **Done:** DX cluster spots | gqrx `dxc_spots.cpp` | S |
+| 14 | **Done:** Hamlib dummy rig in CI | Hamlib `rigctld -m 1` | S |
 | 15 | GNSS acquisition with cached code FFT | PocketSDR `sdr_func.c` | M |
-| 16 | Spectrum measurements (channel power, OBW, SNR, ACP) | SDRangel `glspectrumview.cpp` | M |
+| 16 | **Done:** Spectrum measurements (channel power, OBW, SNR, ACP) | SDRangel `glspectrumview.cpp` | M |
 | 17 | Opus web audio | libopus + opus crate + WebCodecs | M |
-| 18 | SigMF record and file input | SigMF spec | M |
-| 19 | SpyServer + KiwiSDR clients | SDRangel `remotetcpinput`, kiwiclient | M |
-| 20 | PSKReporter / WSPRnet upload | pskdev IPFIX spec, OWRX+ `reporting/` | M |
+| 18 | **Done:** SigMF record and file input | SigMF spec | M |
+| 19 | **Half done** (KiwiSDR; SpyServer open): SpyServer + KiwiSDR clients | SDRangel `remotetcpinput`, kiwiclient | M |
+| 20 | **Done:** PSKReporter / WSPRnet upload | pskdev IPFIX spec, OWRX+ `reporting/` | M |
 
 Not verified: exact line numbers in gqrx, the krakensdr_pr licence, data terms for OpenSky/EiBi/KC2G, whether nusb works on Android.
 
@@ -2076,26 +2177,26 @@ gpredict `src/sgpsdp/sgp4sdp4.c` ("All Rights Reserved"), DSD+ and UniTrunker (c
 |---|---|---|---|---|
 | 1 | Turn the KrakenSDR noise-source shortcut into a cited fact: GPIO 0 (bias-tee line) on serial 1000, and the noise source is switched on that channel only | heimdall_daq_fw `rtl_daq.c`, `kraken_default/daq_chain_config.ini` (GPL-3.0) | `plugins/devices/coherent/src/lib.rs:60` | S |
 | 2 | Add dmrgo's real repeater captures as an ignored real-recording DMR test, with its burst-level golden files; also the SMS/APRS layer-2 bins as data-path vectors | dmrgo `v2/cmd/dmrrf/testdata/*`, `v2/layer2/testdata/*` (MIT) | `plugins/channels/dmr` | S |
-| 3 | HackRF firmware sweep mode (INIT_SWEEP 26, mode 5, 0x7F7F block header) for `rustsdr power` and the room sweep | libhackrf `hackrf.c` (BSD-3), `hackrf_sweep.c` (GPL-2.0-or-later) | `plugins/devices/hackrf/src/hackrf.rs`, `crates/sdr-server/src/power.rs` | M |
+| 3 | **Done:** HackRF firmware sweep mode (INIT_SWEEP 26, mode 5, 0x7F7F block header) for `rustsdr power` and the room sweep | libhackrf `hackrf.c` (BSD-3), `hackrf_sweep.c` (GPL-2.0-or-later) | `plugins/devices/hackrf/src/hackrf.rs`, `crates/sdr-server/src/power.rs` | M |
 | 4 | SpyServer client | SDR++ `spyserver_source` (GPL-3.0); protocol constants as facts | new network device plugin | M |
-| 5 | E4000 and FC0012 tuner drivers (both are already detected) | osmocom `tuner_e4k.c`, `tuner_fc0012.c` (GPL-2.0-or-later); Linux `e4000.c` as second reference | `plugins/devices/rtlsdr` | M |
-| 6 | rtl_tcp client: gain tables for every tuner type | osmocom `librtlsdr.c` gain lists (GPL-2.0-or-later) | `plugins/devices/rtltcp/src/lib.rs:161` | S |
+| 5 | **Done** (`e4k.rs`, `fc0012.rs`): E4000 and FC0012 tuner drivers (both are already detected) | osmocom `tuner_e4k.c`, `tuner_fc0012.c` (GPL-2.0-or-later); Linux `e4000.c` as second reference | `plugins/devices/rtlsdr` | M |
+| 6 | **Done** (`sdr_dev_rtlsdr::tuner_gains`): rtl_tcp client: gain tables for every tuner type | osmocom `librtlsdr.c` gain lists (GPL-2.0-or-later) | `plugins/devices/rtltcp/src/lib.rs:161` | S |
 | 7 | Check `DUMP_STATE` with a port of Hamlib's reader; add the protocol-1 `key=value … done` tail if Hamlib 4.x clients need it | Hamlib `rigs/dummy/netrigctl.c` (LGPL-2.1-or-later) | `crates/sdr-rigctl` | S |
-| 8 | AIS golden-vector test from gpsd's sample file (all types, expected values) | gpsd `test/sample.aivdm`, `.js.chk` (BSD-2, can be committed) | `plugins/channels/ais` | S |
+| 8 | **Done:** AIS golden-vector test from gpsd's sample file (all types, expected values) | gpsd `test/sample.aivdm`, `.js.chk` (BSD-2, can be committed) | `plugins/channels/ais` | S |
 | 9 | M17 demod/sync regression test on OpenRTX's baseband with expected sync positions | OpenRTX `tests/unit/assets/M17_test_baseband*.raw/.txt` (GPL-3.0-or-later) | `plugins/channels/dmr/src/m17.rs` | S |
-| 10 | DFM/M10/M20/RS92 robustness from zilog80 (header with bit errors, separate M10/M20 rates, serial channel rule, RS92 bytes 0A–0B) | rs1729/RS `m10m20mod.c`, `dfm09mod.c`, `rs92mod.c` (GPL-3.0) | `plugins/channels/sonde` | M |
-| 11 | KiwiSDR client | jks-prv/kiwiclient `kiwi/client.py` (GPL-2.0-or-later) | new network device plugin | M |
-| 12 | Passive radar: centroid + sub-bin interpolation + delay/Doppler tracker | 30hours/blah2 `Centroid.cpp`, `Interpolate.cpp`, `Tracker.cpp` (MIT) | `crates/sdr-radar` | M |
+| 10 | **Done:** DFM/M10/M20/RS92 robustness from zilog80 (header with bit errors, separate M10/M20 rates, serial channel rule, RS92 bytes 0A–0B) | rs1729/RS `m10m20mod.c`, `dfm09mod.c`, `rs92mod.c` (GPL-3.0) | `plugins/channels/sonde` | M |
+| 11 | **Done** (`plugins/devices/remote/src/kiwi.rs`): KiwiSDR client | jks-prv/kiwiclient `kiwi/client.py` (GPL-2.0-or-later) | new network device plugin | M |
+| 12 | **Partly done** (parabolic sub-bin peak; tracker uses the Doppler range rate): Passive radar: centroid + sub-bin interpolation + delay/Doppler tracker | 30hours/blah2 `Centroid.cpp`, `Interpolate.cpp`, `Tracker.cpp` (MIT) | `crates/sdr-radar` | M |
 | 13 | ExpressLRS channel grids and SF/BW per rate in the control-link hint | ExpressLRS `FHSS.cpp`, `common.cpp` (GPL-3.0) | `crates/sdr-session/src/classify.rs`, `config/drone-bands.json` | S |
-| 14 | NFM/WFM IF noise reduction | SDR++ `core/src/dsp/noise_reduction/fm_if.h` (GPL-3.0) | `plugins/channels/radio` | S |
+| 14 | **Done:** NFM/WFM IF noise reduction | SDR++ `core/src/dsp/noise_reduction/fm_if.h` (GPL-3.0) | `plugins/channels/radio` | S |
 | 15 | Ignored real-chip vocoder test with G4KLX prompts (incl. `dk_DK.ambe`) and greyfox's chip level file; keep the files local | g4klx/DMRGateway `Audio/*.ambe`, ircDDBGateway `Data/*.ambe` (GPL-2.0-or-later), greyfox `test/refframes` (GPL-3.0) | `crates/sdr-vocoder` | S |
 | 16 | Direction finding (Bartlett/MUSIC) on the coherent receiver | krakensdr_doa `estimate_DOA`, pyArgus `directionEstimation.py` (GPL-3.0) | new, on `plugins/devices/coherent` | M–L |
 | 17 | Compare align.rs with heimdall's delay/phase calibration; port its unit-test generators | heimdall `delay_sync.py`, `_testing/unit_test/test_delay_sync.py` (GPL-3.0) | `plugins/devices/coherent/src/align.rs` | S |
-| 18 | SDR++ Server client | SDR++ `sdrpp_server_source/src/sdrpp_server_client.cpp` (GPL-3.0) | new network device plugin | M |
+| 18 | **Done** (`plugins/devices/remote/src/sdrpp.rs`): SDR++ Server client | SDR++ `sdrpp_server_source/src/sdrpp_server_client.cpp` (GPL-3.0) | new network device plugin | M |
 | 19 | Native SoapyRemote client with SSDP discovery (no libSoapySDR needed) | SoapyRemote `common/SoapyRPC*.cpp`, `SoapyStreamEndpoint.cpp` (BSL-1.0) | next to `plugins/devices/soapy` | M |
 | 20 | Diff our dial-frequency table against OpenWebRX+'s IARU R1 band file. Also settle the codec2 all-zero-frame shortcut with reference `c2dec` | OpenWebRX+ `bands-r1.json` (AGPL-3.0); codec2 (LGPL-2.1) | `config/decoder-bands.json`; `crates/sdr-vocoder/src/codec2.rs:310` | S |
 
-Excluded throughout: anything that transmits (rpitx, PiTX, hackrf TX), decrypts without the user's own key (wfb-ng
+Excluded throughout: anything that transmits outside the HackRF learning gate (rpitx, PiTX), decrypts without the user's own key (wfb-ng
 without the link owner's key, TETRA/DMR crypto), and rolling-code fields (RF_Rosetta's rolling-code entries).
 
 ## GitHub search: every project found per decoder

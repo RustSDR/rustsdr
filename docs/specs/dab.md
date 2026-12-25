@@ -22,7 +22,7 @@
   - faad2 2.11.4: only `include/neaacdec.h` (public API), `README`, `COPYING` and `CMakeLists.txt` (build defines).
 
 ## Implementation status
-- **Implemented in:** `plugins/channels/dab` (`ofdm.rs`, `fec.rs`, `fic.rs`, `msc.rs`, `mp2.rs`, `dabplus.rs`, `pad.rs`, `mot.rs`, `tables.rs`, `synth.rs`, `lib.rs`); HE-AAC through `adapters/aac` (vendored faad2 2.11.4, built by `build.rs`; no C build on wasm32). Input from 2.048 MS/s up to 3.2 MS/s, resampled to 2.048 MS/s.
+- **Implemented in:** `plugins/channels/dab` (`ofdm.rs`, `fec.rs`, `fic.rs`, `msc.rs`, `mp2.rs`, `dabplus.rs`, `pad.rs`, `mot.rs`, `tii.rs`, `spi.rs`, `tables.rs`, `synth.rs`, `lib.rs`); HE-AAC through `adapters/aac` (vendored faad2 2.11.4, built by `build.rs`; no C build on wasm32). Input from 2.048 MS/s up to 3.2 MS/s, resampled to 2.048 MS/s.
 - **Shared code:** RS(120,110) uses the one Reed-Solomon GF(2^8) coder in `crates/sdr-dsp/src/rs.rs` (also DVB-T RS(204,188)); the FIB/PAD/AU/MOT CRC-16 is `crates/sdr-dsp/src/crc.rs`. The rate-1/4 Viterbi and the Fire code stay DAB's own in `fec.rs`; the K = 7 r = 1/2 decoder in `crates/sdr-dsp/src/viterbi.rs` is not used.
 - **Done:** transmission frame, PRS, frequency and time interleaving, energy dispersal, convolutional code with EEP and UEP, FIC (FIG 0/0, 0/1, 0/2, 0/3, 0/6, 0/8, 0/10, 0/13, 0/18, 0/19, 0/21, 0/24, 1/0, 1/1), TII (main and sub ID with relative level, `tii.rs`), packet mode (`msc.rs`), MOT directory mode (`mot.rs`), SPI programme information for now/next (`spi.rs`), DL Plus tags (`pad.rs`), MPEG Layer II, DAB+ super frames and AUs to faad2, PAD with dynamic label, and the MOT slideshow (header mode) in X-PAD or in the playing service's own packet-mode sub-channel (FIG 0/13 user application 2), held until its TriggerTime by the ensemble time (FIG 0/10).
 - **Not implemented:** packet-mode FEC, a slideshow carried by another service than the playing one, SPI service information (names, logos), compressed MOT directories and bodies, MOT header updates (content type 5).
@@ -431,5 +431,5 @@ header [unverified]; the CRC values were computed with the CRC of `fec::crc16`.
   from packets (`msc::Packets`); found through FIG 0/13 (user application 2) on a packet component of
   the playing service.
 - Compressed bodies (CompressionType parameter, gzip per [756] table 18) are not expected for slideshow; ignore.
-- FIG 0/13 is not decoded yet, so the AppTy pair is assumed to be 12/13. Still open: `pad.rs` routes
+- FIG 0/13 is decoded now (`fic.rs`), but X-PAD still assumes the AppTy pair 12/13. Still open: `pad.rs` routes
   AppTy 1, 12 and 13 to MOT unconditionally.

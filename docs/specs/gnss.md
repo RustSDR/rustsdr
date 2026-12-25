@@ -11,7 +11,7 @@ ICD, the GLONASS ICD, the BeiDou B1I ICD) and from standard spread-spectrum / le
 A later implementer builds from this file and the cited standards, not from any receiver's source.
 
 ## Implementation status
-- **Implemented in:** `plugins/channels/gnss/src/` (`code.rs`, `acquire.rs`, `track.rs`, `nav.rs`, `pvt.rs`,
+- **Implemented in:** `plugins/channels/gnss/src/` (`code.rs`, `acquire.rs`, `track.rs`, `nav.rs`, `inav.rs`, `pvt.rs`,
   `glonass.rs`, `synth.rs`, `lib.rs`), not a separate `crates/sdr-gnss`. App view `crates/sdr-app/src/ui/gnss.rs`
   (sky plot, clock panel; the fix goes on the shared map). MCP rounding in `crates/sdr-mcp/src/live.rs`.
 - **Done:** §2 C/A codes; §3 FFT code-phase + Doppler acquisition over 10 ms (powers of every code period added, so noise stays below the 35 dB-Hz gate; one period let noise through as ~39 dB-Hz); a channel whose carrier-lock indicator stays under 0.2 is dropped; §4 DLL + FLL-assisted Costas PLL;

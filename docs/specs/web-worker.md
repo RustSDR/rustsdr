@@ -41,6 +41,7 @@ The worker posts at most one batch per 5 ms step.
 | `Job(id, JobSpec)`, `StopJob(id)`, `Live(id, ranges)`: radio jobs | `Usb(Result<DeviceInfo, String>)`: the USB radio is listed, or why not |
 | `Usb { vid, pid, serial }`: open the radio the page was granted | `Mixed { id, iq, rate, meas }`: a marked box, mixed down and measured |
 | `Mix { id, iq, off_hz, rate, bw }`: mix a marked box | |
+| `Flow { id, graph, iq, rate }`: run a flowgraph over marked IQ | `Flowed { id, run }`: its events, or why it cannot run |
 
 Sound goes worker, page, the `cpal` ring: `cpal`'s WebAudio output lives on the page, so a
 `MessagePort` straight to an `AudioWorklet` would mean replacing it; the page's `onmessage` runs
@@ -57,7 +58,8 @@ unread batches; after that it drops spectra (counted in the status bar), as the 
   the same job from, and the tool's message type, which derives serde. `EngineHandle::start(spec)`
   returns the tab's stop flag and receiver either way; the desktop builds the job on the spot as
   before. `JobSpec` lists them: the room sweep, the monitor (with its watch list, which the page
-  keeps up to date with `Live`), the FM calibration and the shared scan engine's `ScanSpec` (DAB,
+  keeps up to date with `Live`), the FM calibration, the Antenna analyser's scalar sweep
+  (`ScalarSpec`) and the shared scan engine's `ScanSpec` (DAB,
   DVB-T, cells, FPV, the digital voice survey, the decoders' band scans with each band's settings,
   the FM station list); each scan module has a plan function the spec calls, so the detector
   closures are built inside the worker. The page sends `StopJob` when a tab sets its stop flag.
@@ -66,8 +68,9 @@ unread batches; after that it drops spectra (counted in the status bar), as the 
 - Done (step 5): WebUSB. `requestDevice` needs a user gesture on the page, so the page keeps the
   chooser; the worker then finds the same radio with `navigator.usb.getDevices()`
   (`sdr_usb::granted`, by vendor, product and serial number) and starts its driver there.
-- Marking: the mix and measurement of a marked box (`engine::mix`) run on a thread on the desktop and
-  in the worker in the browser (the box's IQ goes there as a block).
+- Marking: the mix and measurement of a marked box (`engine::mix`), and a flowgraph run over marked IQ
+  (`engine::run_flow`), run on a thread on the desktop and in the worker in the browser (the box's IQ goes
+  there as a block).
 
 ## Order of work
 1. Done: worker binary and message loop for `Command`, `Event` and spectra, behind `?worker`; the

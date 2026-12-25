@@ -4,7 +4,7 @@
 - **Implementer:** the implementer. Implement from this document, `js8.md` and `js8-tables.md` only; never open the JS8Call sources.
 - **Sources:** JS8Call, https://github.com/js8call/js8call at commit `a7ff1be0b389` (GPL-3.0), the same commit `js8.md` was written from. Files read for facts only: `mainwindow.cpp` (command processing, auto-replies, relay, store-and-forward, heartbeat acknowledgement, transmit queue, macros, `since`), `varicode.cpp` (command table and sets, SNR format, callsign/grid helpers, checksums), `Inbox.cpp` / `Inbox.h` (inbox store), `messagewindow.cpp` (inbox display and reply), `messagereplydialog.cpp`, `Radio.cpp` (base callsign), `Configuration.cpp` (defaults only), `TransmitTextEdit.cpp` (upper-casing). Nothing was copied; tables of commands, formats and constants are reproduced as facts. Row in `KNOWLEDGE.md` § Provenance.
 - **Worked examples** (section 9) were produced with **our own** `js8` crate (`build_frames`, `unpack`, `Reassembler`), which reproduces the reference vectors TV1–TV8 of `js8.md` bit for bit. The reply texts in them were derived by hand from the rules in this spec. They were not run through real JS8Call (open question 1).
-- **Ground rules:** RustSDR is receive-only (`PURPOSE.md`). This spec adds decoding, display, an inbox, and a **preview** of the text JS8Call *would* send. Nothing here transmits, queues a transmission or keys a radio. The preview is text for the user to copy into their own transmitter software.
+- **Ground rules:** RustSDR is receive-first (`PURPOSE.md`). This spec adds decoding, display, an inbox, and a **preview** of the text JS8Call *would* send. Nothing here transmits, queues a transmission or keys a radio. The preview is text for the user to copy into their own transmitter software.
   - The `js8` crate still sends nothing. The app adds a **Send** button next to Copy. It hands the reply to RustSDR's existing JS8 transmit box, and the reply goes out in the next period only on that click. `PURPOSE.md` and `TRANSMISSION.md` now describe this one transmit path: a licensed operator's own rig, an explicit click, the built-in band plan. Nothing is ever sent automatically.
 
 ## Implementation status
@@ -15,7 +15,7 @@
 - **Partial:**
   - `<MYVERSION>` is the user-entered version string; a reply that needs it while it is empty is marked approximate.
   - 5.2: personal messages only. There is no group fallback.
-- **Not implemented:** automatic replies (on purpose: receive-only, see Ground rules).
+- **Not implemented:** automatic replies (on purpose: a reply goes out only on Send, see Ground rules).
 - **Tests:** `crates/js8/src/directed.rs`: `e1_snr_query` … `e9_compound` (the worked examples of section 9), `base_and_to_me`, `relay_paths`, `all_32_commands_parse`, `station_settings_and_gates`. `crates/sdr-app/tests/ui_render.rs`: `js8_inbox_and_reply_preview`. `plugins/channels/js8`: `decodes_a_two_frame_message_from_iq` (the header frame's period is kept).
 - **Deviations from this spec:**
   - 4.3: the example path `R2>R1>K1ORIG` does not follow the spec's own rule 3.1 (see the note in 4.3).
@@ -341,11 +341,11 @@ After that, any remaining `<…>` token is deleted. RustSDR cannot know `<MYVERS
 
 ---
 
-## 7. What RustSDR builds (receive-only)
+## 7. What RustSDR builds (no automatic sending)
 
 ### 7.1 Inbox (messages for the user)
 
-Settings: `MYCALL`, grid, joined groups (default none), info text, status text, version string, "heartbeat acknowledgements" (default on), "relaying" (default on), "avoid @ALLCALL" (default off). If the app already holds a station callsign and grid (e.g. `TxPrefs` in `crates/sdr-app/src/ui/transmit.rs`), reuse them rather than adding a second copy. The inbox uses `TxPrefs` call and grid. The other settings listed here do not exist yet; their defaults are assumed (see Implementation status).
+Settings: `MYCALL`, grid, joined groups (default none), info text, status text, version string, "heartbeat acknowledgements" (default on), "relaying" (default on), "avoid @ALLCALL" (default off). If the app already holds a station callsign and grid (e.g. `TxPrefs` in `crates/sdr-app/src/ui/transmit.rs`), reuse them rather than adding a second copy. The inbox uses `TxPrefs` call and grid. The other settings live in `directed::Station` (Settings › Transmit › JS8 station; see Implementation status).
 
 Entries are created from records (section 2), one per event:
 

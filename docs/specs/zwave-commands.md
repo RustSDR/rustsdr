@@ -3,7 +3,7 @@
 - **Spec author:** a spec author (clean room). **Must not implement this spec.** No implementation of any Z-Wave stack (GPL, LGPL or otherwise) was read; nothing here paraphrases code.
 - **Scope:** everything after the MPDU header that `plugins/channels/packets/src/zwave.rs` already parses (HomeID, source, frame control, length, destination, multicast mask, routing header, checksum/CRC; see `docs/specs/packets.md`). This spec starts at the first payload byte (the command class byte) of a frame whose checksum is good.
 - **Sources:** see the "Sources" section at the end. Rows still need to be added to `KNOWLEDGE.md` § Provenance (this spec's author was told to write only this file). Done: `KNOWLEDGE.md` § Provenance has rows for this spec and for its implementation.
-- **Ground rules (unchanged from the project):** receive-only, never transmit, never answer a Nonce Get, never join a network. Decryption is only with network keys the user typed in for their own network (section 9). Without keys, S0/S2 payloads are shown as "encrypted" and only their plaintext fields are decoded.
+- **Ground rules for this feature:** receive-only (nothing in this feature transmits; see `PURPOSE.md`), never answer a Nonce Get, never join a network. Decryption is only with network keys the user typed in for their own network (section 9). Without keys, S0/S2 payloads are shown as "encrypted" and only their plaintext fields are decoded.
 
 Conventions in this document:
 - Byte offsets count from the command class byte (offset 0 = CC, offset 1 = command, offset 2 = first parameter).

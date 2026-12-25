@@ -20,26 +20,31 @@ unsigned 24-bit, "f32" = IEEE-754 single.
 
 ## Implementation status
 - **Implemented in:** `plugins/channels/sonde/src/` (`dfm.rs`, `m10.rs` for M10 and M20, `rs92.rs`, `imet4.rs`,
-  `imet54.rs`; shared front end, slicer, plausibility check and the RS41 in `lib.rs`). CRC-16 (poly 0x1021) is the
+  `imet54.rs`; shared front end, slicer, plausibility check and the RS41 in `lib.rs`; RS92 position in `gps.rs`).
+  Meisei, SRS-C50, MRZ and Horus are in the same folder but not in this spec. CRC-16 (poly 0x1021) is the
   shared `sdr_dsp::crc::crc16` (`crates/sdr-dsp/src/crc.rs`), used for the RS41, RS92 (init 0xFFFF) and iMet-4
   (init 0x1D0F).
 - **Done:** §0.1 `model` field (RS41 included) and the plausibility drop; §1 DFM frame, Hamming, DAT/CONF, serial,
   model hint; §2-§3 M10 (0x9F/0x8F and Gtop 0xAF) and M20 with the 16-bit checksum; §4 RS92 serial and frame
   number from the CRC-checked config block; §5 iMet-4 packets, CRC, derived ID, PTU; §6 iMet-54 with its
   humidity correction; `docs/decoders/sonde.md` and the channel name (§8).
-- **Partial:** §1.6 / §2.4 / §3.2 optional PTU and battery for DFM, M10 and M20 are not decoded (left `None`).
-- **RS92 position** (Open question 4): `gps.rs` solves the raw pseudoranges with a SEM almanac the user downloads.
+- **PTU and battery** (§1.6 / §2.4 / §3.2): ported from rs1729/RS (GPL-3.0, listed in `THIRD_PARTY.md`), not
+  taken from this spec: DFM temperature, battery and the serial channel rule; M10 temperature, humidity and
+  battery; M20 temperature, humidity, pressure (where fitted) and battery.
+- **RS92 position** (Open question 4): `gps.rs` solves the raw pseudoranges with a SEM almanac or RINEX broadcast
+  ephemerides the user downloads.
 - **Not implemented:** §4 RS92 PTU; §4.4 RS92 Reed-Solomon (the shared
-  `sdr_dsp::rs` uses the same field and roots but is not wired in); §8 ageing of per-sonde state after ~60 s.
+  `sdr_dsp::rs` uses the same field and roots, and the RS41 uses it, but the RS92 does not); §8 ageing of
+  per-sonde state after ~60 s.
 - **Tests:** `dfm.rs`: `worked_example_frame`, `worked_example_event`, `hamming_corrects_one_drops_two`,
-  `counter_jump_drops_the_second`; `m10.rs`: `checksum_check_values`, `m10_worked_example`, `m20_worked_example`,
-  `gtop_layout`; `rs92.rs`: `worked_example`, `sync_chips_match_the_spec`; `imet4.rs`: `crc_check_value`,
+  `counter_jump_drops_the_second`, `temperature_battery_and_serial_channel`; `m10.rs`: `checksum_check_values`,
+  `m10_worked_example`, `m20_worked_example`, `m10_ptu`, `m20_ptu`, `gtop_layout`; `rs92.rs`: `worked_example`,
+  `sync_chips_match_the_spec`, `real_frame_position`, `almanac_and_ephemeris_settings`; `imet4.rs`: `crc_check_value`,
   `worked_example`, `id_rule`; `imet54.rs`: `interleave_vector`, `worked_example`; each type also has
   `decodes_off_air_through_the_plugin` (synthetic FM IQ through the plugin); `lib.rs`: `implausible_fix_dropped`.
 - **Deviations from this spec:** M10 and M20 share one slicer at 9608 chips/s instead of 9616 and 9600.
-- **`shortcut:` limits in the code:** `dfm.rs`: the serial channel is the highest one seen, and state never ages;
-  `dfm.rs`: altitude is reported as sent (ellipsoid in mode 2, MSL in modes 3/4). `m10.rs`: one 9608 chips/s slicer
-  for both. `rs92.rs`: test frames put spaces in the undocumented bytes 0A-0B. `imet4.rs`: the ID is kept until the
+- **`shortcut:` limits in the code:** `dfm.rs`: altitude is reported as sent (ellipsoid in mode 2, MSL in modes
+  3/4). `imet4.rs`: the ID is kept until the
   packet number goes backwards (no 60 s ageing, iMet-1-RS not told apart); 0.000 MHz goes into the ID hash when
   the app gives no tuned frequency; altitude reported as sent.
 

@@ -474,8 +474,9 @@ Each step is usable on its own.
    channel-impairment blocks for testing decoders, drift and power inspectors (done), generic OFDM,
    wavelets, socket/ZeroMQ outputs (desktop only), and a per-instance sample-rate hook in
    `sdr-plugin-api`.
-9. **Later, only when transmit is opened (TRANSMISSION.md):** modulators, encoders and radio sinks,
-   every one behind `sdr_core::tx::check`. None is in the palette now.
+9. **Later, if the flowgraph gets a transmit path (TRANSMISSION.md):** modulators, encoders and radio
+   sinks, every one behind the transmit gate (`crates/sdr-session/src/transmit.rs`). None is in the
+   palette now; the Transmit tab has its own modulators.
 
 Ported code goes into THIRD_PARTY.md, and each ported block gets a unit test against a synthetic
 signal.
