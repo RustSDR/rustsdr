@@ -159,7 +159,7 @@ fn add_source_page_and_cancel() {
     run_for(&mut h, 100);
     h.get_by_label("➕  Add source").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Add a source").is_some()), "no new-source page");
-    assert!(h.query_by_label("Try the demo").is_none(), "showed the start page");
+    assert!(h.query_by_label("Learn with the demo").is_none(), "showed the start page");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "add_source");
     }
@@ -275,7 +275,7 @@ fn render_welcome_and_channels() {
     let mut h = harness(None);
     run_for(&mut h, 1500);
     save(&mut h, "welcome");
-    h.get_by_label("Try the demo").click();
+    h.get_by_label("Learn with the demo").click();
     assert!(wait_until(&mut h, |h| h
         .query_by_label("📻  Presets")
         .is_some()));
@@ -285,6 +285,25 @@ fn render_welcome_and_channels() {
     run_for(&mut h, 300);
     save(&mut h, "channels");
     let _ = (Key::Enter, Modifiers::NONE);
+}
+
+/// A start-page journey lands where it says: "Follow ships" opens the demo radio when no radio
+/// is plugged in and starts the AIS decoder there. Skipped with a real radio attached, so the
+/// test never opens hardware.
+#[test]
+fn journey_follow_ships_starts_ais() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    run_for(&mut h, 1500);
+    if h.query_all_by_label_contains("Opens the demo radio").next().is_none() {
+        eprintln!("a radio is plugged in: skipped");
+        return;
+    }
+    h.get_by_label("Follow ships").click();
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains("Radio: Ships (AIS)").count() > 0),
+        "the journey did not start the AIS decoder"
+    );
 }
 
 /// Typing digits anywhere opens the frequency entry; Enter tunes the VFO.
@@ -364,14 +383,14 @@ fn render_menu_and_settings() {
     );
 }
 
-/// The whole "Try the demo" card is a button, and P freezes the display.
+/// The whole "Learn with the demo" card is a button, and P freezes the display.
 #[test]
 fn demo_card_click_and_pause() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(None);
     run_for(&mut h, 300);
     h.get_by(|n| {
-        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Try the demo")
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Learn with the demo")
     })
     .click();
     let opened = wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some());
@@ -440,7 +459,7 @@ fn analyse_signal() {
     let mut h = harness(None);
     run_for(&mut h, 300);
     h.get_by(|n| {
-        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Try the demo")
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Learn with the demo")
     })
     .click();
     assert!(
@@ -618,7 +637,7 @@ fn space_tap_and_space_drag() {
     let mut h = harness(None);
     run_for(&mut h, 300);
     h.get_by(|n| {
-        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Try the demo")
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Learn with the demo")
     })
     .click();
     assert!(wait_until(&mut h, |h| h
@@ -2023,7 +2042,7 @@ fn signal_id_what_is_this() {
     h.state_mut().set_sigid_home(home.clone());
     run_for(&mut h, 300);
     h.get_by(|n| {
-        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Try the demo")
+        n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Learn with the demo")
     })
     .click();
     assert!(
@@ -3401,8 +3420,8 @@ fn antenna_analyser_on_the_demo() {
 fn start_page_opens_the_antenna_analyser() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(None);
-    assert!(wait_until(&mut h, |h| h.query_by_label("📉  Antenna analyser…").is_some()), "no analyser on the start page");
-    h.get_by_label("📉  Antenna analyser…").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Measure an antenna").is_some()), "no analyser on the start page");
+    h.get_by_label("Measure an antenna").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Try the demo analyser").is_some()), "the analyser did not open");
 }
 

@@ -48,7 +48,7 @@ are.
 
 ## Quick start
 
-1. Start RustSDR and choose **Try the demo**, or plug in a radio and pick it on the start page.
+1. Start RustSDR and pick a radio, or what you want to do under **I want to…** (with no radio plugged in, those open the demo radio; **Learn with the demo** does so directly).
 2. Click a signal on the spectrum or waterfall to tune to it. Pick the mode (WFM, NFM, AM…) in the top bar.
 3. Open **🔍 Decode** to start a decoder, or **🛡 Survey** to watch a band or sweep a room.
 4. Radio not found? *Radio not listed or not working? Diagnose…* on the start page writes a report you can send.

@@ -78,6 +78,10 @@ What changed for users, newest first. The git history has the detail.
 - `rustsdr listen --decode` without `--mode` plays only the decoders' own sound.
 
 ### App
+- The start page asks what you want to do: listen, see aircraft, follow ships, read sensors, identify
+  a signal, play a recording, learn with the demo, measure an antenna or watch for drones. Each opens
+  your radio (or the demo radio) and goes straight there; rarer ways to connect sit under
+  *More ways to connect*.
 - Antenna analyser without a NanoVNA: your own SDR with a noise source and a bridge, phase from two
   coherent receivers, and a noise bridge on the demo radio.
 - The Yagi, discone, QFH and dish are in the main antenna picker.

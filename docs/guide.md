@@ -72,7 +72,7 @@ Gain is the radio's overall gain (or its AGC); the baseband filter and the anten
 where the module reports them (see Input corrections); RTL-SDR, HackRF and Airspy keep their native drivers (with SoapyAirspy
 installed an Airspy is listed twice: pick the native one).
 
-Raw IQ from another program works as a radio too (desktop; start page › *Or a raw IQ stream*, or
+Raw IQ from another program works as a radio too (desktop; start page › *More ways to connect* › *Raw IQ stream or sound card*, or
 `--device` on the command line). Type where it comes from; nothing connects or listens until you do:
 `iqtcp://HOST:PORT` connects to a program that sends IQ over TCP, `iqudp://HOST:PORT` listens for
 IQ datagrams on that address only (127.0.0.1 accepts them from this computer only), and
@@ -82,7 +82,7 @@ UDP) and `&freq=` its centre frequency, e.g. `iqtcp://192.168.1.5:5000?fmt=cs16&
 `loopback://NAME` opens a receiver's IQ that this window sends as a loopback (📡 Radio › *Selected
 receiver's IQ to › Loopback*), to run more decoders on just that receiver in a tab of its own.
 
-Radios other computers share (desktop; start page › *Or a radio on the network*, or `--device`):
+Radios other computers share (desktop; start page › *More ways to connect* › *rtl_tcp, rsp_tcp, KiwiSDR or SDR++ Server*, or `--device`):
 `host:port` is an rtl_tcp server; `rsptcp://host:port` an SDRplay RSP shared with `rsp_tcp -E`
 (its extended mode: 16-bit samples, the RSP's own AGC and bias tee); `kiwi://host[:port]` one
 channel of a KiwiSDR (port 8073) as about 12 kHz of IQ, tunable up to 30 MHz (public Kiwis need no

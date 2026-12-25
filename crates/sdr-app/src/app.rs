@@ -164,6 +164,8 @@ pub(crate) struct Rig {
     pub(crate) adsb_pending: bool,
     /// A preset picked while there was no receiver: applied when the one added for it appears.
     pub(crate) preset_pending: Option<sdr_ch_radio::presets::Preset>,
+    /// A start-page journey waiting for the radio it opened: run when its receiver appears.
+    pub(crate) journey_pending: Option<Journey>,
     pub(crate) adsb_messages: u64,
     pub(crate) aircraft: std::collections::BTreeMap<String, crate::ui::aircraft::Plane>,
     /// JS8 / ISM / APRS / LoRa decoder running next to a VFO, and what it heard.
@@ -266,6 +268,7 @@ impl Rig {
             last_open: None,
             adsb_pending: false,
             preset_pending: None,
+            journey_pending: None,
             adsb_messages: 0,
             aircraft: Default::default(),
             dec: Default::default(),
@@ -1298,6 +1301,9 @@ impl App {
                     self.rig.selected = Some(id);
                     if let Some(p) = self.rig.preset_pending.take() {
                         self.apply_preset(&p);
+                    }
+                    if let Some(j) = self.rig.journey_pending.take() {
+                        self.finish_journey(j);
                     }
                 }
             }
@@ -3217,7 +3223,7 @@ impl App {
             self.last_scan = self.now;
             self.rig.engine.send(Command::ListDevices);
         }
-        let width = 640.0f32.min(ui.available_width() - 32.0);
+        let width = 760.0f32.min(ui.available_width() - 32.0);
         let in_use = self.devices_in_use();
         let radios: Vec<DeviceInfo> = self
             .devices
@@ -3226,12 +3232,13 @@ impl App {
             .cloned()
             .collect();
         let mut action: Option<Result<DeviceInfo, u8>> = None;
+        let mut journey: Option<(Journey, Option<DeviceInfo>)> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() * 0.08).max(20.0));
                 ui.label(RichText::new("RustSDR").size(40.0).strong().color(theme::TEXT));
                 ui.add_space(4.0);
-                ui.label(RichText::new("Explore the radio spectrum. Choose where the signal comes from to begin.").size(16.0).color(theme::TEXT_DIM));
+                ui.label(RichText::new("Explore the radio spectrum. Open a radio, or pick what you want to do.").size(16.0).color(theme::TEXT_DIM));
                 ui.add_space(26.0);
             });
             ui.horizontal(|ui| {
@@ -3256,9 +3263,6 @@ impl App {
                         #[cfg(target_arch = "wasm32")]
                         if ui.button("🔌  Connect a USB radio…").on_hover_text("Choose an RTL-SDR or HackRF plugged into this computer. Needs Chrome or Edge, and the page served over https or from localhost.").clicked() {
                             self.connect_usb(ui.ctx());
-                        }
-                        if ui.small_button("🔍  Radio not listed or not working? Diagnose…").on_hover_text("Make a report on the connected USB radios, to send to the developers so a driver can be added").clicked() {
-                            self.diagnose.open = true;
                         }
                         for (i, d) in radios.iter().enumerate() {
                             if i > 0 {
@@ -3285,64 +3289,117 @@ impl App {
                                 action = Some(Ok(d.clone()));
                             }
                         }
+                        ui.add_space(2.0);
+                        if ui.small_button("🔍  Radio not listed or not working? Diagnose…").on_hover_text("Make a report on the connected USB radios, to send to the developers so a driver can be added").clicked() {
+                            self.diagnose.open = true;
+                        }
                     });
                     ui.add_space(22.0);
-                    ui.label(RichText::new("OTHER WAYS TO START").small().strong().color(theme::TEXT_DIM));
-                    ui.add_space(4.0);
-                    ui.columns(2, |cols| {
-                        let open_tip = format!("Choose an IQ file (.wav, .cu8, .cs8, .cs16, .cf32) and play it back as if it were a live radio. ({})", crate::ui::settings::cmd("O"));
-                        let cards = [
-                            ("📁", "Open a recording", "IQ files from SDR++, SDRangel, gqrx, rtl_sdr or hackrf_transfer. Or drop a file anywhere.", open_tip.as_str()),
-                            ("✨", "Try the demo", "A virtual radio with FM, airband, Morse, aircraft, ships, pagers and more. No hardware needed.", "Open the demo radio to learn the controls: it tunes anywhere and every decoder in the Decode tab has something to show."),
-                        ];
-                        for (k, (ui, (icon, title, body, tip))) in cols.iter_mut().zip(cards).enumerate() {
-                            let resp = theme::clickable(ui, theme::card(), true, title, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.set_height(86.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(icon).size(24.0));
-                                    ui.label(RichText::new(title).size(16.0).strong().color(theme::TEXT));
-                                });
-                                ui.add(egui::Label::new(RichText::new(body).color(theme::TEXT_DIM)).wrap());
-                            });
-                            if resp.on_hover_text(tip).clicked() {
-                                action = Some(Err(k as u8));
-                            }
-                        }
-                    });
-                    ui.add_space(12.0);
-                    if self.path_row(ui, "Or type a path:") {
-                        action = Some(Err(2));
-                    }
+                    // The radio a journey opens: the first one free, else the demo.
+                    let radio = radios.iter().find(|d| !in_use.contains(&d.id)).cloned();
+                    let uses = radio.as_ref().map_or("Opens the demo radio when one is needed: no radio is plugged in".to_string(), |d| format!("Opens your {} when a radio is needed", d.label));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Or measure an antenna with a NanoVNA, no radio needed:").color(theme::TEXT_DIM));
-                        if ui.button("📉  Antenna analyser…").on_hover_text("What is this antenna for? Connect a NanoVNA and click Analyse antenna").clicked() {
-                            self.go_to("vna");
-                        }
+                        ui.label(RichText::new("I WANT TO…").small().strong().color(theme::TEXT_DIM));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(uses).small().color(theme::TEXT_FAINT));
+                        });
                     });
-                    if cfg!(not(target_arch = "wasm32")) {
-                        self.node_row(ui, "Or a Raspberry Pi (rustsdr-node):");
-                        if self.rtltcp_row(ui, "Or a radio on the network (rtl_tcp, rsp_tcp, KiwiSDR, SDR++ Server):") {
-                            action = Some(Err(3));
-                        }
-                        if self.rawiq_row(ui, "Or a raw IQ stream or a sound card:") {
-                            action = Some(Err(4));
-                        }
-                        if let Some(d) = self.atsmini_row(ui, "Or an ATS-Mini receiver (USB serial + sound card):") {
-                            action = Some(Ok(d));
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Or watch for drones with this computer's Bluetooth, no radio needed:").color(theme::TEXT_DIM));
-                            if ui.button("Drones…").on_hover_text("Open the drone list: Remote ID heard by this computer's Bluetooth or, on Linux, a Wi-Fi dongle in monitor mode").clicked() {
-                                self.drones.show = true;
+                    ui.add_space(4.0);
+                    let shown: Vec<_> = JOURNEYS.iter().filter(|j| cfg!(not(target_arch = "wasm32")) || !matches!(j.3, Journey::Drones)).collect();
+                    for row in shown.chunks(3) {
+                        ui.columns(3, |cols| {
+                            for (ui, (icon, title, body, j)) in cols.iter_mut().zip(row) {
+                                let needs = match j {
+                                    Journey::Demo | Journey::Antenna | Journey::Drones => "No radio needed",
+                                    _ => "",
+                                };
+                                let resp = theme::clickable(ui, theme::card(), true, title, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.set_height(86.0);
+                                    // Columns justify text; descriptions read better ragged.
+                                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(*icon).size(20.0));
+                                            ui.label(RichText::new(*title).size(15.0).strong().color(theme::TEXT));
+                                        });
+                                        ui.add(egui::Label::new(RichText::new(*body).color(theme::TEXT_DIM)).wrap());
+                                        if !needs.is_empty() {
+                                            ui.label(RichText::new(needs).small().color(theme::ACCENT));
+                                        }
+                                    });
+                                });
+                                if resp.clicked() {
+                                    journey = Some((*j, radio.clone()));
+                                }
                             }
                         });
+                        ui.add_space(6.0);
                     }
+                    ui.add_space(14.0);
+                    egui::CollapsingHeader::new(RichText::new("More ways to connect").color(theme::TEXT_DIM))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(RichText::new("For radios on another computer, streams from other programs, and files typed by path.").small().color(theme::TEXT_FAINT)).wrap());
+                            ui.add_space(6.0);
+                            if cfg!(not(target_arch = "wasm32")) {
+                                ui.label(RichText::new("A radio on another computer").strong().color(theme::TEXT));
+                                self.node_row(ui, "Raspberry Pi (rustsdr-node):");
+                                if self.rtltcp_row(ui, "rtl_tcp, rsp_tcp, KiwiSDR or SDR++ Server:") {
+                                    action = Some(Err(3));
+                                }
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Another program or receiver").strong().color(theme::TEXT));
+                                if self.rawiq_row(ui, "Raw IQ stream or sound card:") {
+                                    action = Some(Err(4));
+                                }
+                                if let Some(d) = self.atsmini_row(ui, "ATS-Mini (USB serial + sound card):") {
+                                    action = Some(Ok(d));
+                                }
+                                ui.add_space(8.0);
+                            }
+                            ui.label(RichText::new("A recording by its path").strong().color(theme::TEXT));
+                            if self.path_row(ui, "Path:") {
+                                action = Some(Err(2));
+                            }
+                        });
                 });
             });
         });
         if let Some(a) = action {
             self.start_source(ui.ctx(), a);
+        }
+        if let Some((j, radio)) = journey {
+            self.start_journey(ui.ctx(), j, radio);
+        }
+    }
+
+    /// Starts a start-page journey: opens what it needs, and runs the rest once the radio's
+    /// receiver appears ([`Self::finish_journey`]).
+    fn start_journey(&mut self, ctx: &egui::Context, j: Journey, radio: Option<DeviceInfo>) {
+        match j {
+            Journey::Recording => self.pick_file(ctx),
+            Journey::Demo => self.open_demo(),
+            Journey::Antenna => self.go_to("vna"),
+            Journey::Drones => self.drones.show = true,
+            Journey::Listen | Journey::Aircraft | Journey::Decoder(_) | Journey::Identify => {
+                match radio {
+                    Some(d) => self.open_device(&d.driver, d.id),
+                    None => self.open_demo(),
+                }
+                self.rig.journey_pending = Some(j);
+            }
+        }
+    }
+
+    fn finish_journey(&mut self, j: Journey) {
+        match j {
+            Journey::Aircraft => self.start_adsb(),
+            Journey::Decoder(id) => {
+                self.start_decoder(id);
+                self.go_to("decoded");
+            }
+            Journey::Identify => self.go_to("identify"),
+            _ => {}
         }
     }
 
@@ -4630,3 +4687,29 @@ mod tests {
         assert_eq!((c.offset_hz, c.sent_offsets.len()), (-50.0, 0));
     }
 }
+
+/// What the start page offers to do ("I want to…").
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Journey {
+    Listen,
+    Aircraft,
+    Decoder(&'static str),
+    Identify,
+    Recording,
+    Demo,
+    Antenna,
+    Drones,
+}
+
+/// (icon, title, what it does, journey), in the order shown.
+const JOURNEYS: [(&str, &str, &str, Journey); 9] = [
+    ("📻", "Listen to the radio", "FM music, aircraft talking, shortwave: tune and listen.", Journey::Listen),
+    ("✈", "See aircraft overhead", "Planes near you on a map, from their 1090 MHz signals.", Journey::Aircraft),
+    ("⚓", "Follow ships", "Ships near the coast on a map, from their AIS signals.", Journey::Decoder("ais")),
+    ("🏠", "Read sensors nearby", "Weather stations, doorbells and other 433 MHz devices.", Journey::Decoder("ism")),
+    ("🔍", "Find out what a signal is", "Point at something on the waterfall and get its name.", Journey::Identify),
+    ("📁", "Play a recording", "IQ files from RustSDR, SDR++, SDRangel, gqrx or rtl_sdr; or drop a file anywhere.", Journey::Recording),
+    ("✨", "Learn with the demo", "A virtual radio with FM, airband, aircraft, ships, pagers and more.", Journey::Demo),
+    ("📉", "Measure an antenna", "What is this antenna good for? SWR and bands from a NanoVNA.", Journey::Antenna),
+    ("🔭", "Watch for drones", "Drones' Remote ID broadcasts, heard by this computer.", Journey::Drones),
+];

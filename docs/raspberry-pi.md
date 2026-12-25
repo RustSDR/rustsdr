@@ -74,7 +74,7 @@ presence = yes
 - **On the same network:**
   - The Pi shows up by itself under **Your radios**, e.g. "roof-pi · RTL-SDR".
   - Click it. The first time, RustSDR asks for the pairing code and remembers it.
-- **Elsewhere:** type the Pi's address on the start page under **Or a Raspberry Pi**, e.g. `roof-pi.local`, `192.168.1.20` or a Tailscale name.
+- **Elsewhere:** type the Pi's address on the start page under **More ways to connect › Raspberry Pi**, e.g. `roof-pi.local`, `192.168.1.20` or a Tailscale name.
 - **More Pis:** click **➕ Add source** for a new tab and pick the next Pi. Every tab keeps receiving and playing in the background.
 
 **Listening along.** A radio another computer is using shows as "in use". Open it anyway to listen
