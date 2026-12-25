@@ -20,6 +20,8 @@ pub(crate) async fn connect_usb(d: sdr_usb::UsbDevice) -> Result<sdr_core::Devic
         sdr_dev_airspy::connect(d).await
     } else if sdr_dev_airspyhf::IDS.contains(&id) {
         sdr_dev_airspyhf::connect(d).await
+    } else if sdr_dev_msi2500::IDS.contains(&id) {
+        sdr_dev_msi2500::connect(d).await
     } else {
         sdr_dev_rtlsdr::connect(d).await
     }

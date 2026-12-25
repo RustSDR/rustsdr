@@ -240,15 +240,215 @@ impl DevicePlugin for MsiPlugin {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub use web::connect;
+
+/// Browser: "Connect a USB radio…" runs `connect`, which opens and sets up the Mini SDR over WebUSB
+/// and leaves a task owning the driver. The plugin then hands out that device once.
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use super::*;
+    use sdr_usb::{Link, UsbDevice};
+    use std::sync::Mutex;
+
+    const TRANSFERS: usize = 16;
+    const TRANSFER_LEN: usize = 16 * 1024;
+    /// Bytes kept while the app falls behind: about 0.5 s at 2 MS/s (1024-byte blocks of 252 pairs).
+    const BUFFER: usize = 4 << 20;
+
+    pub enum Cmd {
+        Start,
+        Freq(f64),
+        Rate(f64),
+        Gain(u32, bool),
+    }
+
+    pub struct WebMsi {
+        info: DeviceInfo,
+        link: Link<Cmd>,
+        rate: f64,
+        freq: f64,
+        format: msi::Format,
+        settings: Settings,
+        started: bool,
+        bytes: Vec<u8>,
+        samples: Vec<Complex32>,
+        pos: usize,
+    }
+
+    /// Connected and set up, not opened yet.
+    static READY: Mutex<Vec<WebMsi>> = Mutex::new(Vec::new());
+
+    pub fn ready() -> Vec<DeviceInfo> {
+        READY.lock().unwrap().iter().map(|d| d.info.clone()).collect()
+    }
+
+    pub fn take(id: &str) -> Result<WebMsi> {
+        let mut ready = READY.lock().unwrap();
+        let i = ready.iter().position(|d| d.info.id == id).ok_or_else(|| Error::NotFound("Mini SDR not connected: use “Connect a USB radio…” again".into()))?;
+        Ok(ready.remove(i))
+    }
+
+    /// Opens a Mini SDR picked with `sdr_usb::request` and runs the same start-up as native.
+    pub async fn connect(dev: UsbDevice) -> std::result::Result<DeviceInfo, String> {
+        let id = sdr_usb::device_id(&dev);
+        if dev.opened() {
+            return match ready().into_iter().find(|i| i.id == id) {
+                Some(info) => Ok(info),
+                None => Err("This radio is already open in another source.".into()),
+            };
+        }
+        let r = setup(&dev, id).await;
+        if r.is_err() {
+            sdr_usb::close(&dev).await;
+        }
+        r
+    }
+
+    // shortcut: no USB reset before opening (§6 step 2, done natively): if the bridge ignores us
+    // after an earlier session, unplugging it helps; add `UsbDevice.reset()` if that comes up.
+    async fn setup(dev: &UsbDevice, id: String) -> std::result::Result<DeviceInfo, String> {
+        let usb = sdr_usb::open(dev).await?;
+        usb.set_alt_setting(3).await?;
+        let bulk = usb.bulk_in(0x81, TRANSFERS, TRANSFER_LEN)?;
+        let m = msi::Msi::open(usb).await?;
+        let info = DeviceInfo { driver: "msi2500".into(), id, label: "Mini SDR (MSi2500)".into() };
+        let link = Link::with_unit(BUFFER, msi::BLOCK);
+        let (rate, freq, format) = (m.rate, m.freq, m.format);
+        sdr_usb::spawn(run(dev.clone(), m, bulk, link.clone()));
+        let w = WebMsi { info: info.clone(), link, rate, freq, format, settings: Settings::default(), started: false, bytes: Vec::new(), samples: Vec::new(), pos: 0 };
+        READY.lock().unwrap().push(w);
+        Ok(info)
+    }
+
+    /// Owns the driver: applies commands in order until the device is dropped, then powers down.
+    async fn run(dev: UsbDevice, mut m: msi::Msi<sdr_usb::Usb>, bulk: sdr_usb::BulkIn, link: Link<Cmd>) {
+        let mut bulk = Some(bulk);
+        while let Some(cmd) = link.recv().await {
+            let r = match cmd {
+                Cmd::Start => {
+                    if let Some(b) = bulk.take() {
+                        b.start(link.clone());
+                    }
+                    m.start().await
+                }
+                Cmd::Freq(hz) => m.set_frequency(hz).await,
+                // §4.4: the stream stops for the change; reads already in flight wait meanwhile.
+                Cmd::Rate(hz) => async {
+                    m.stop().await?;
+                    m.set_sample_rate(hz).await?;
+                    m.start().await
+                }
+                .await,
+                Cmd::Gain(g, bias_tee) => async {
+                    if bias_tee != m.bias_tee {
+                        m.bias_tee = bias_tee;
+                        m.set_frequency(m.freq).await?;
+                    }
+                    m.set_gain(g).await
+                }
+                .await,
+            };
+            if let Err(e) = r {
+                link.fail(e);
+            }
+        }
+        let _ = m.stop().await;
+        let _ = m.close().await;
+        sdr_usb::close(&dev).await;
+    }
+
+    impl Drop for WebMsi {
+        fn drop(&mut self) {
+            self.link.close();
+        }
+    }
+
+    // shortcut: after a rate change, blocks already buffered in the old sample format decode
+    // wrongly for a moment (about one transfer); drop them by counter if it shows.
+    impl Device for WebMsi {
+        fn info(&self) -> &DeviceInfo {
+            &self.info
+        }
+        fn sample_rate(&self) -> f64 {
+            self.rate
+        }
+        fn set_sample_rate(&mut self, hz: f64) -> Result<()> {
+            if !(1.3e6..=10e6).contains(&hz) {
+                return Err(Error::InvalidArgument(format!("{:.3} MS/s is outside 1.3–10 MS/s", hz / 1e6)));
+            }
+            self.format = msi::Format::for_rate(hz);
+            self.rate = msi::rate_regs(hz, self.format).2;
+            (self.samples, self.pos) = (Vec::new(), 0);
+            self.link.send(Cmd::Rate(hz));
+            Ok(())
+        }
+        fn frequency(&self) -> f64 {
+            self.freq
+        }
+        fn set_frequency(&mut self, hz: f64) -> Result<()> {
+            self.freq = hz;
+            self.link.send(Cmd::Freq(hz));
+            Ok(())
+        }
+        /// What has arrived so far (possibly nothing): the browser cannot wait.
+        fn read(&mut self, buf: &mut [Complex32]) -> Result<usize> {
+            if let Some(e) = self.link.take_error() {
+                return Err(Error::Device(e));
+            }
+            if self.link.is_closed() {
+                return Err(Error::Device("the Mini SDR was disconnected: connect it again".into()));
+            }
+            if !self.started {
+                self.started = true;
+                self.link.send(Cmd::Start);
+            }
+            if self.pos >= self.samples.len() {
+                // Whole 1024-byte blocks only (the link keeps them aligned), about as many as asked for.
+                let blocks = buf.len().div_ceil(self.format.pairs() as usize).max(1);
+                self.link.take(blocks * msi::BLOCK, &mut self.bytes);
+                (self.samples, self.pos) = (Vec::new(), 0);
+                for block in self.bytes.as_chunks::<{ msi::BLOCK }>().0 {
+                    msi::decode_block(self.format, block, &mut self.samples);
+                }
+            }
+            let n = (self.samples.len() - self.pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.samples[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+        fn frequency_ranges(&self) -> Vec<(f64, f64)> {
+            vec![msi::RANGE]
+        }
+        fn sample_rates(&self) -> Vec<f64> {
+            SAMPLE_RATES.to_vec()
+        }
+        fn settings(&self) -> Value {
+            serde_json::to_value(&self.settings).expect("settings serialize")
+        }
+        fn set_settings(&mut self, v: Value) -> Result<()> {
+            let new: Settings = serde_json::from_value(v).map_err(|e| Error::InvalidArgument(e.to_string()))?;
+            let g = new.gain_db.ok_or_else(|| Error::InvalidArgument("this device has no automatic gain; choose a gain".into()))?;
+            if !(0.0..=102.0).contains(&g) {
+                return Err(Error::InvalidArgument("gain is 0–102 dB".into()));
+            }
+            self.link.send(Cmd::Gain(g.round() as u32, new.bias_tee));
+            self.settings.gain_db = Some(g.round());
+            self.settings.bias_tee = new.bias_tee;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 impl DevicePlugin for MsiPlugin {
     fn id(&self) -> &'static str {
         "msi2500"
     }
     fn enumerate(&self) -> Vec<DeviceInfo> {
-        Vec::new()
+        web::ready()
     }
-    fn open(&self, _info: &DeviceInfo) -> Result<Box<dyn Device>> {
-        Err(Error::Device("The mini SDR in the browser is not supported yet".into()))
+    fn open(&self, info: &DeviceInfo) -> Result<Box<dyn Device>> {
+        Ok(Box::new(web::take(&info.id)?))
     }
 }
 

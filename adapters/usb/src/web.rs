@@ -69,10 +69,26 @@ pub fn device_id(d: &UsbDevice) -> String {
 
 /// Open a picked device and claim interface 0.
 pub async fn open(d: &UsbDevice) -> Result<Usb, String> {
-    let device = nusb::Device::from_js(d.clone()).await.map_err(|e| format!("cannot open the device: {e}"))?;
+    // Opened and configured here first: nusb replaces the browser's reason with "see logs", which
+    // the page never shows, and it reads descriptors, which the browser refuses while the device has
+    // no configuration (macOS leaves some radios unconfigured, the Mini SDR among them).
+    let why = |what: &str, e: web_sys::wasm_bindgen::JsValue| format!("{what} ({}: {})", js_name(&e), js_message(&e));
+    JsFuture::from(d.open()).await.map_err(|e| why("cannot open the device", e))?;
     if d.configuration().is_none() {
-        device.set_configuration(1).await.map_err(|e| format!("cannot configure the device: {e}"))?;
+        JsFuture::from(d.select_configuration(1)).await.map_err(|e| why("cannot configure the device", e))?;
     }
+    let device = match nusb::Device::from_js(d.clone()).await {
+        Ok(device) => device,
+        Err(e) => {
+            // The same first request nusb makes, to show the browser's reason.
+            let setup = web_sys::UsbControlTransferParameters::new(0, web_sys::UsbRecipient::Device, 6, web_sys::UsbRequestType::Standard, 0x0100);
+            let reason = match JsFuture::from(d.control_transfer_in(&setup, 18)).await {
+                Err(e) => format!("{}: {}", js_name(&e), js_message(&e)),
+                Ok(_) => e.to_string(),
+            };
+            return Err(format!("the device opened, but reading its USB descriptors failed ({reason})"));
+        }
+    };
     let iface = device.claim_interface(0).await;
     iface.map(Usb).map_err(|e| format!("cannot claim the device (is another program or tab using it? On Windows it needs the WinUSB driver): {e}"))
 }
@@ -83,6 +99,11 @@ pub async fn close(d: &UsbDevice) {
 }
 
 impl Usb {
+    /// Select an alternate setting of interface 0 (some devices only expose their bulk endpoint there).
+    pub async fn set_alt_setting(&self, alt: u8) -> Result<(), String> {
+        self.0.set_alt_setting(alt).await.map_err(|e| format!("cannot select USB alternate setting {alt}: {e}"))
+    }
+
     pub fn bulk_in(&self, endpoint: u8, transfers: usize, transfer_len: usize) -> Result<BulkIn, String> {
         let ep = self.0.endpoint::<Bulk, In>(endpoint).map_err(|e| e.to_string())?;
         Ok(BulkIn { ep, transfers, transfer_len })

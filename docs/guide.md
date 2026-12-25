@@ -1371,7 +1371,7 @@ prepare a message in the Transmit box, within the bands your licence allows; it 
 ## The browser build and WebUSB
 
 Radios in the browser (WebUSB): *Connect a USB radio…* in the source menu (or on the start page) opens the browser's
-device chooser for RTL-SDR sticks, HackRFs and Airspys (R2, Mini, HF+); the same driver code as the desktop app then runs over WebUSB. Chrome or
+device chooser for RTL-SDR sticks, HackRFs, Airspys (R2, Mini, HF+) and the Mini SDR (MSi2500); the same driver code as the desktop app then runs over WebUSB. Chrome or
 Edge only (others say "Your browser has no WebUSB"), and the page must be served over https or from `localhost`
 (`trunk serve` is). On Linux the user needs access to the device (a udev rule, as for the desktop app) and the DVB
 kernel driver must not hold an RTL-SDR (`rmmod dvb_usb_rtl28xxu` or blacklist it); on Windows the radio needs the WinUSB

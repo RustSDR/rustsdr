@@ -14,6 +14,8 @@ struct State<C> {
     waker: Option<Waker>,
     bytes: VecDeque<u8>,
     cap: usize,
+    /// Bytes are dropped and handed out in whole units of this size, so the data stays aligned.
+    unit: usize,
     error: Option<String>,
     closed: bool,
 }
@@ -27,7 +29,12 @@ impl<C> Clone for Link<C> {
 impl<C> Link<C> {
     /// Keeps at most `cap` sample bytes: when the reader falls behind, the oldest are dropped.
     pub fn new(cap: usize) -> Self {
-        Self(Arc::new(Mutex::new(State { cmds: VecDeque::new(), waker: None, bytes: VecDeque::new(), cap, error: None, closed: false })))
+        Self::with_unit(cap, 4)
+    }
+
+    /// As [`Link::new`], dropping and handing out bytes in whole `unit`s (a radio's sample block).
+    pub fn with_unit(cap: usize, unit: usize) -> Self {
+        Self(Arc::new(Mutex::new(State { cmds: VecDeque::new(), waker: None, bytes: VecDeque::new(), cap, unit, error: None, closed: false })))
     }
 
     fn state(&self) -> MutexGuard<'_, State<C>> {
@@ -76,19 +83,19 @@ impl<C> Link<C> {
         .await
     }
 
-    /// Appends received bytes, dropping the oldest beyond the cap in whole 4-byte units (an I/Q pair
-    /// of 16-bit samples, two of 8-bit ones), so the samples after a drop stay aligned.
+    /// Appends received bytes, dropping the oldest beyond the cap in whole units (by default 4 bytes:
+    /// an I/Q pair of 16-bit samples, two of 8-bit ones), so the samples after a drop stay aligned.
     pub fn push(&self, data: &[u8]) {
         let mut s = self.state();
         s.bytes.extend(data);
-        let over = s.bytes.len().saturating_sub(s.cap).next_multiple_of(4).min(s.bytes.len());
+        let over = s.bytes.len().saturating_sub(s.cap).next_multiple_of(s.unit).min(s.bytes.len());
         s.bytes.drain(..over);
     }
 
-    /// Moves up to `max` bytes (whole 4-byte units) into `out`, replacing what it held.
+    /// Moves up to `max` bytes (whole units) into `out`, replacing what it held.
     pub fn take(&self, max: usize, out: &mut Vec<u8>) {
         let mut s = self.state();
-        let n = s.bytes.len().min(max) & !3;
+        let n = s.bytes.len().min(max) / s.unit * s.unit;
         out.clear();
         out.extend(s.bytes.drain(..n));
     }
@@ -125,6 +132,22 @@ mod tests {
         l.send(4);
         l.close();
         assert_eq!(pollster::block_on(l.recv()), None);
+    }
+
+    #[test]
+    fn a_larger_unit_keeps_whole_blocks() {
+        let l: Link<()> = Link::with_unit(2048, 1024);
+        l.push(&[1; 1024]);
+        l.push(&[2; 1024]);
+        l.push(&[3; 1024]);
+        l.push(&[4; 500]);
+        let mut out = Vec::new();
+        l.take(4000, &mut out);
+        // Over the cap, whole blocks went from the front; only whole blocks come out.
+        assert_eq!(out.len(), 1024);
+        assert!(out.iter().all(|&b| b == 3));
+        l.take(4000, &mut out);
+        assert!(out.is_empty(), "a part block stays until it is whole");
     }
 
     #[test]

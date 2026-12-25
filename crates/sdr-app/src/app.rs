@@ -1613,7 +1613,7 @@ impl App {
                 *usb.lock().unwrap() = Some(r);
                 ctx.request_repaint();
             };
-            let ids: Vec<(u16, u16)> = [sdr_dev_rtlsdr::IDS, sdr_dev_hackrf::IDS, sdr_dev_airspy::IDS, sdr_dev_airspyhf::IDS].concat();
+            let ids: Vec<(u16, u16)> = [sdr_dev_rtlsdr::IDS, sdr_dev_hackrf::IDS, sdr_dev_airspy::IDS, sdr_dev_airspyhf::IDS, sdr_dev_msi2500::IDS].concat();
             let d = match sdr_usb::request(&ids).await {
                 Ok(Some(d)) => d,
                 Ok(None) => return,
