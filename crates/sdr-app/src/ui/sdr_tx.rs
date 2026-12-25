@@ -376,22 +376,20 @@ mod desktop {
             let gate = self.sdr_tx_gate();
             let busy = self.sdr_tx.sending.is_some();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.label(RichText::new("Test signals from a HackRF, for learning: into a cable or dummy load, in the licence-free SRD segments, or on the amateur bands with your licence. Aviation, marine, 406 MHz, GNSS and mobile bands are refused in every mode. Nothing is sent without a click; assistants cannot send.").small().color(theme::TEXT_DIM));
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.checkbox(&mut self.sdr_tx.enabled, RichText::new("Enable transmit").strong())
-                        .on_hover_text("For this session only: never saved, off again at every start");
-                });
-                ui.label(RichText::new("This sends radio signals. Only where you may: a wrong frequency or too much power can disturb others, and that is your responsibility.").small().color(theme::WARN));
+                super::super::sweep::page_intro(ui, "Send a test signal from a HackRF, to learn how transmitting works.", "Into a cable or dummy load, in the licence-free SRD segments, or on the amateur bands with your licence. Nothing is sent without a click; assistants cannot send. Every transmission is checked by the gate below and stops by itself at the timeout.");
+                ui.label(RichText::new("⚠ You answer for what you send. Aviation, marine, 406 MHz, GNSS and mobile bands are refused in every mode.").small().color(theme::WARN))
+                    .on_hover_text("A wrong frequency or too much power can disturb others. Only send where you may.");
 
-                theme::section(ui, "Mode");
+                theme::section(ui, "1  How it is sent");
                 ui.add_enabled_ui(!busy, |ui| {
                     let t = &mut self.sdr_tx;
-                    ui.radio_value(&mut t.kind, Kind::Conducted, "Conducted: a dummy load, a cable with at least 40 dB attenuation, or a shielded box");
+                    ui.radio_value(&mut t.kind, Kind::Conducted, "Into a cable or dummy load (conducted)").on_hover_text("A dummy load, a cable with at least 40 dB attenuation, or a shielded box: nothing is radiated");
                     ui.horizontal(|ui| {
-                        ui.radio_value(&mut t.kind, Kind::Srd, "SRD: over the air in the licence-free segments, antenna gain");
+                        ui.radio_value(&mut t.kind, Kind::Srd, "Over the air, licence-free (SRD)").on_hover_text("The licence-free short-range device segments, with the power kept under their limits");
+                        ui.label(RichText::new("antenna gain").small().color(theme::TEXT_DIM));
                         ui.add(egui::DragValue::new(&mut t.antenna_dbi).range(-10.0..=30.0).speed(0.1).suffix(" dBi")).on_hover_text("The power cap keeps the radiated power under the segment's limit for this antenna");
                     });
-                    ui.radio_value(&mut t.kind, Kind::Amateur, "Amateur: the amateur bands, with your licence and callsign");
+                    ui.radio_value(&mut t.kind, Kind::Amateur, "On the amateur bands (your licence and callsign)");
                 });
                 let call = self.prefs.tx.call.trim().to_uppercase();
                 let reminder = match self.sdr_tx.kind {
@@ -402,50 +400,11 @@ mod desktop {
                 };
                 ui.label(RichText::new(reminder).small().color(theme::WARN));
 
-                theme::section(ui, "Signal");
+                theme::section(ui, "2  What to send");
                 let (verdict, cap, amp_ok) = gate.unwrap_or((Err("the gate is busy".into()), sdr_session::transmit::GAIN_MAX_DB, false));
                 ui.add_enabled_ui(!busy, |ui| {
                     let t = &mut self.sdr_tx;
                     egui::Grid::new("sdr_tx_form").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                        ui.label("Radio");
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut t.demo, false, "HackRF");
-                            ui.radio_value(&mut t.demo, true, "Demo radio (sends nowhere)");
-                        });
-                        ui.end_row();
-                        ui.label("Frequency");
-                        let mut mhz = t.freq_hz / 1e6;
-                        let r = ui.add(egui::DragValue::new(&mut mhz).range(1.0..=6000.0).speed(0.01).max_decimals(6).suffix(" MHz"));
-                        if theme::named(r, "Transmit frequency").changed() {
-                            t.freq_hz = (mhz * 1e6).round();
-                        }
-                        ui.end_row();
-                        ui.label("Sample rate");
-                        let mut ms = t.rate / 1e6;
-                        if ui.add(egui::DragValue::new(&mut ms).range(2.0..=20.0).speed(0.1).suffix(" MS/s")).changed() {
-                            t.rate = (ms * 1e6).round();
-                        }
-                        ui.end_row();
-                        ui.label("Gain");
-                        ui.horizontal(|ui| {
-                            t.gain_db = t.gain_db.min(cap);
-                            ui.add(egui::DragValue::new(&mut t.gain_db).range(0..=cap).suffix(" dB"));
-                            ui.label(RichText::new(format!("cap {cap} dB here")).small().color(theme::TEXT_DIM));
-                        });
-                        ui.end_row();
-                        ui.label("Amplifier");
-                        t.amp &= amp_ok;
-                        ui.add_enabled(amp_ok, egui::Checkbox::new(&mut t.amp, "RF amplifier")).on_disabled_hover_text("Not allowed here: off in conducted mode, and where it would go over the segment's limit");
-                        ui.end_row();
-                        ui.label("Length");
-                        match message_s {
-                            Some(m) => ui.label(format!("{m:.1} s (the message's own length)")),
-                            None => theme::named(ui.add(egui::DragValue::new(&mut t.seconds).range(0.01..=600.0).speed(0.1).suffix(" s")), "Transmit length"),
-                        };
-                        ui.end_row();
-                        ui.label("Timeout");
-                        ui.add(egui::DragValue::new(&mut t.timeout_s).range(1.0..=600.0).speed(1.0).suffix(" s")).on_hover_text("No transmission runs longer than this (60 s unless you raise it)");
-                        ui.end_row();
                         ui.label("Signal");
                         ui.horizontal(|ui| {
                             theme::named(ui.add(egui::TextEdit::singleline(&mut t.signal).desired_width(280.0)), "Transmit signal").on_hover_text("Offsets in Hz from the centre, negative below it. Add ,id=CALL to end with a CW identification.");
@@ -464,12 +423,53 @@ mod desktop {
                             });
                         });
                         ui.end_row();
-                        ui.label("Dry run");
+                        ui.label("Frequency");
+                        let mut mhz = t.freq_hz / 1e6;
+                        let r = ui.add(egui::DragValue::new(&mut mhz).range(1.0..=6000.0).speed(0.01).max_decimals(6).suffix(" MHz"));
+                        if theme::named(r, "Transmit frequency").changed() {
+                            t.freq_hz = (mhz * 1e6).round();
+                        }
+                        ui.end_row();
+                        ui.label("Power");
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut t.dry_run, "Write the IQ (cs8) to a file instead of sending");
-                            theme::named(ui.add_enabled(t.dry_run, egui::TextEdit::singleline(&mut t.out).hint_text("transmit-dry-run.cs8 in the settings folder").desired_width(260.0)), "Dry run file");
+                            t.gain_db = t.gain_db.min(cap);
+                            ui.add(egui::DragValue::new(&mut t.gain_db).range(0..=cap).suffix(" dB")).on_hover_text("The HackRF's transmit gain");
+                            ui.label(RichText::new(format!("at most {cap} dB here")).small().color(theme::TEXT_DIM));
+                            t.amp &= amp_ok;
+                            ui.add_enabled(amp_ok, egui::Checkbox::new(&mut t.amp, "RF amplifier")).on_disabled_hover_text("Not allowed here: off in conducted mode, and where it would go over the segment's limit");
                         });
                         ui.end_row();
+                        ui.label("Length");
+                        match message_s {
+                            Some(m) => ui.label(format!("{m:.1} s (the message's own length)")),
+                            None => theme::named(ui.add(egui::DragValue::new(&mut t.seconds).range(0.01..=600.0).speed(0.1).suffix(" s")), "Transmit length"),
+                        };
+                        ui.end_row();
+                        ui.label("Radio");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut t.demo, false, "HackRF");
+                            ui.radio_value(&mut t.demo, true, "Demo radio (sends nowhere)");
+                        });
+                        ui.end_row();
+                    });
+                    theme::more(ui, "transmit settings", |ui| {
+                        egui::Grid::new("sdr_tx_more").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                            ui.label("Sample rate");
+                            let mut ms = t.rate / 1e6;
+                            if ui.add(egui::DragValue::new(&mut ms).range(2.0..=20.0).speed(0.1).suffix(" MS/s")).changed() {
+                                t.rate = (ms * 1e6).round();
+                            }
+                            ui.end_row();
+                            ui.label("Timeout");
+                            ui.add(egui::DragValue::new(&mut t.timeout_s).range(1.0..=600.0).speed(1.0).suffix(" s")).on_hover_text("No transmission runs longer than this (60 s unless you raise it)");
+                            ui.end_row();
+                            ui.label("Dry run");
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut t.dry_run, "Write the IQ (cs8) to a file instead of sending");
+                                theme::named(ui.add_enabled(t.dry_run, egui::TextEdit::singleline(&mut t.out).hint_text("transmit-dry-run.cs8 in the settings folder").desired_width(260.0)), "Dry run file");
+                            });
+                            ui.end_row();
+                        });
                     });
                 });
 
@@ -480,15 +480,15 @@ mod desktop {
                     ui.label(RichText::new("It starts when you click Send, not at the next UTC slot: click on a slot boundary (FT8 and JS8 every 15 s, FT4 every 7.5 s, WSPR at the start of an even minute).").small().color(theme::WARN));
                 }
 
-                theme::section(ui, "Gate");
-                match &verdict {
-                    Ok(v) => ui.label(RichText::new(format!("Allowed: {v}")).color(theme::GOOD)),
-                    Err(e) => ui.label(RichText::new(format!("Refused: {e}")).color(theme::BAD)),
-                };
+                theme::section(ui, "3  Send");
                 ui.horizontal(|ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.checkbox(&mut self.sdr_tx.enabled, RichText::new("Enable transmit").strong())
+                            .on_hover_text("For this session only: never saved, off again at every start");
+                    });
                     let can = self.sdr_tx.enabled && verdict.is_ok() && !busy;
                     let label = if self.sdr_tx.dry_run { "▶  Dry run" } else { "▶  Send" };
-                    if theme::named(ui.add_enabled(can, egui::Button::new(RichText::new(label).strong())), "Send").on_disabled_hover_text("Tick Enable transmit, and the gate must allow it").clicked()
+                    if theme::named(ui.add_enabled(can, super::super::sweep::primary(label, false)), "Send").on_disabled_hover_text("Tick Enable transmit, and the gate must allow it").clicked()
                         && let Err(e) = self.sdr_tx_send()
                     {
                         self.error(format!("Transmit: {e}"));
@@ -496,11 +496,14 @@ mod desktop {
                     if busy && ui.button("■  Stop").clicked() {
                         self.sdr_tx_stop();
                     }
-                    if let Some(s) = self.sdr_tx.sending.as_ref().filter(|s| s.dry) {
-                        ui.label(RichText::new(format!("Writing the dry run: {}", s.what)).small());
-                    }
                 });
-
+                match &verdict {
+                    Ok(v) => ui.label(RichText::new(format!("Allowed: {v}")).color(theme::GOOD)),
+                    Err(e) => ui.label(RichText::new(format!("Refused: {e}")).color(theme::BAD)),
+                };
+                if let Some(s) = self.sdr_tx.sending.as_ref().filter(|s| s.dry) {
+                    ui.label(RichText::new(format!("Writing the dry run: {}", s.what)).small());
+                }
                 theme::section(ui, "This session's transmissions");
                 let gate = self.rig.engine.transmitter();
                 let mut rows: Vec<(TxLog, bool)> = gate.try_lock().map(|g| g.log().iter().map(|l| (l.clone(), false)).collect()).unwrap_or_default();

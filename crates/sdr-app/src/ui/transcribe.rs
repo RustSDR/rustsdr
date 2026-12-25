@@ -257,17 +257,20 @@ impl App {
         } else {
             "Not transcribing. Press 💬 next to a receiver in the Listen tab to start.".into()
         };
-        ui.label(RichText::new(status).small().color(theme::TEXT_DIM));
+        ui.label(RichText::new(status).color(if active > 0 { theme::GOOD } else { theme::TEXT_DIM }))
+            .on_hover_text("What was said on the receivers you transcribe, one line per transmission, saved in the recordings folder");
         let dir = self.prefs.stt.dir();
-        theme::search_field(ui, &mut self.transcripts.query, "Search transcripts: words, MHz or mode", "Search transcripts");
-        let mut with_saved = self.transcripts.saved.is_some();
-        if ui
-            .add_enabled(dir.is_some(), egui::Checkbox::new(&mut with_saved, "Include saved days"))
-            .on_hover_text("Also list every line saved in the recordings folder on earlier days (transcript.jsonl per day), not only this session's")
-            .changed()
-        {
-            self.transcripts.saved = with_saved.then(|| (record::load_all(dir.as_deref().expect("enabled only with a folder")), self.transcripts.lines.len()));
-        }
+        ui.horizontal(|ui| {
+            let mut with_saved = self.transcripts.saved.is_some();
+            if ui
+                .add_enabled(dir.is_some(), egui::Checkbox::new(&mut with_saved, "Include saved days"))
+                .on_hover_text("Also list every line saved in the recordings folder on earlier days (transcript.jsonl per day), not only this session's")
+                .changed()
+            {
+                self.transcripts.saved = with_saved.then(|| (record::load_all(dir.as_deref().expect("enabled only with a folder")), self.transcripts.lines.len()));
+            }
+            theme::search_field(ui, &mut self.transcripts.query, "Search transcripts: words, MHz or mode", "Search transcripts");
+        });
         let query = self.transcripts.query.trim().to_string();
         let t = &mut self.transcripts;
         let from: ShownFrom = (t.lines.len(), t.lines.last().map_or(0, |l| l.unix.to_bits()), t.saved.as_ref().map(|s| (s.0.len(), s.1)), query.clone());
@@ -305,6 +308,7 @@ impl App {
                     Err(e) => self.toast(format!("Could not export to {}: {e}", path.display()), true),
                 }
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add_enabled(!self.transcripts.lines.is_empty(), egui::Button::new("🗑  Clear"))
                 .on_hover_text("Empty this session's list. Files already saved in the recordings folder stay.")
@@ -328,6 +332,7 @@ impl App {
             {
                 crate::ui::channel_lists::reveal(d);
             }
+            });
         });
         ui.checkbox(&mut self.prefs.stt.record_audio, "Record audio with the transcript").on_hover_text(
             "Also save each transmission as a WAV file with a matching .srt subtitle file, so you can listen to what was said and check the text. Off: only the text is saved (transcript.jsonl in the recordings folder).",
@@ -339,7 +344,7 @@ impl App {
             .show(ui, |ui| {
                 if shown.is_empty() {
                     let empty = if query.is_empty() {
-                        "Transcribed speech appears here, one line per transmission.".to_string()
+                        "Nothing yet: each transmission on a transcribed receiver appears here as a line.".to_string()
                     } else {
                         format!("No line matches \u{201c}{query}\u{201d}.")
                     };
@@ -365,10 +370,10 @@ impl App {
     }
 
     pub(crate) fn transcription_settings(&mut self, ui: &mut egui::Ui) {
-        ui.label("Writes down what is said on a receiver (💬 next to it in the Listen tab). It uses OpenAI's Whisper speech model, run on this computer: nothing is sent over the internet.");
+        ui.label(RichText::new("Press 💬 next to a receiver to write down what is said. The Whisper speech model runs on this computer: nothing is sent over the internet.").color(theme::TEXT_DIM));
         let cfg = crate::app::config_dir();
-        theme::section(ui, "Speech model");
-        ui.label(RichText::new("Bigger models understand weak and accented speech better but need more memory and a faster computer. Start with base; on Apple Silicon or with a GPU, large-v3-turbo works live.").small().color(theme::TEXT_DIM));
+        theme::section_help(ui, "Speech model", "Bigger models understand weak and accented speech better but need more memory and a faster computer. On Apple Silicon or with a GPU, large-v3-turbo works live.");
+        ui.label(RichText::new("Start with base: download it once, then press 💬.").small().color(theme::TEXT_DIM));
         let mut start = None;
         egui::ScrollArea::vertical().max_height(170.0).id_salt("models").show(ui, |ui| {
             egui::Grid::new("models").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -429,14 +434,6 @@ impl App {
             .on_hover_text("What language is spoken. Automatic detection works well for clear speech; pick the language if short or noisy transmissions come out in the wrong language. The .en models only understand English.")
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Transcription language"));
 
-        theme::section(ui, "Speed");
-        let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
-        ui.horizontal(|ui| {
-            ui.label("CPU threads");
-            ui.add(egui::DragValue::new(&mut self.prefs.stt.threads).range(1..=cpus))
-                .on_hover_text("How many processor cores Whisper may use. More is faster, but leave some for the radio if the sound stutters. With a GPU (Apple Silicon) this matters less.");
-        });
-
         theme::section(ui, "Recordings");
         let dir = self.prefs.stt.dir();
         ui.horizontal(|ui| {
@@ -455,6 +452,13 @@ impl App {
         });
         ui.checkbox(&mut self.prefs.stt.record_audio, "Record audio with the transcript")
             .on_hover_text("Also save each transmission as a WAV file with a matching .srt subtitle file. Off: only the text is saved.");
+        theme::more(ui, "transcription settings: speed and old recordings", |ui| {
+        let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
+        ui.horizontal(|ui| {
+            ui.label("CPU threads");
+            ui.add(egui::DragValue::new(&mut self.prefs.stt.threads).range(1..=cpus))
+                .on_hover_text("How many processor cores Whisper may use. More is faster, but leave some for the radio if the sound stutters. With a GPU (Apple Silicon) this matters less.");
+        });
         ui.horizontal(|ui| {
             let mut keep = self.prefs.stt.keep_days.is_some();
             if ui.checkbox(&mut keep, "Delete recordings older than")
@@ -471,6 +475,7 @@ impl App {
             {
                 self.prefs.stt.keep_days = Some(days);
             }
+        });
         });
     }
 

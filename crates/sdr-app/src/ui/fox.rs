@@ -173,11 +173,10 @@ impl App {
     }
 
     fn fox_body(&mut self, ui: &mut egui::Ui) {
-        let dim = |t: &str| RichText::new(t).small().color(theme::TEXT_DIM);
+        super::sweep::page_intro(ui, "Find a transmitter: walk with the radio and watch the level rise.", "The selected receiver's level, large, with the highest level held. Turn a directional antenna and walk towards where it peaks; tick the tone to hear the level rise and fall without looking. Near the transmitter the radio overloads: lower the gain in the Radio tab, or take the antenna off.");
         theme::section(ui, "Signal level");
-        ui.label(dim("The selected receiver's level, large, with the highest level held. Turn a directional antenna and walk towards where it peaks; tick the tone to hear the level rise and fall without looking. Near the transmitter the radio overloads: lower the gain in the Radio tab, or take the antenna off."));
         match self.selected_channel().map(|c| c.level_db) {
-            None => _ = ui.label("Add a receiver on the signal to measure it."),
+            None => _ = ui.label(RichText::new("No receiver selected: click the signal in the spectrum to put one on it.").color(theme::TEXT_DIM)),
             Some(level) => {
                 let width = ui.available_width().min(680.0);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 56.0), egui::Sense::hover());
@@ -211,10 +210,10 @@ impl App {
             }
         }
         ui.add_space(12.0);
-        theme::section(ui, "Bug detector");
-        ui.label(dim("Steps the radio through the bands hidden transmitters use and beeps when a band's strongest signal is above its level (dB above the noise). Your own phone, Wi-Fi and Bluetooth count too: switch them off or leave the room with them first. The radio's receivers hear other frequencies while it steps; the tuning comes back on Stop."));
+        theme::section_help(ui, "Bug detector", "Steps the radio through the bands hidden transmitters use and beeps when a band's strongest signal is above its level (dB above the noise). The radio's receivers hear other frequencies while it steps; the tuning comes back on Stop.");
+        ui.label(RichText::new("Looks for hidden transmitters in a room. Switch off your own phone, Wi-Fi and Bluetooth first.").small().color(theme::TEXT_DIM));
         let hunting = self.fox.hunt.is_some();
-        if ui.add_enabled(self.rig.device.is_some() || hunting, egui::Button::new(if hunting { "⏹  Stop" } else { "▶  Start" }))
+        if ui.add_enabled(self.rig.device.is_some() || hunting, super::sweep::primary(if hunting { "⏹  Stop" } else { "▶  Start" }, hunting))
             .on_disabled_hover_text("Open a radio first")
             .clicked()
         {

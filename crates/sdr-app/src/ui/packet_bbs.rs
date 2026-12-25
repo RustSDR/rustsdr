@@ -272,7 +272,7 @@ impl App {
         let status = self.packet.run.as_ref().map(|r| r.status());
         let running = status.is_some();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.label(RichText::new("Packet callers connect over the air (AX.25, 1200 or 9600 baud) to your callsign-SSID and are passed to a telnet BBS on this computer or your network, such as OxideBBS. Other packet software can use RustSDR as a KISS TNC. Transmits only through your own rig, only while armed.").small().color(theme::TEXT_DIM));
+            super::sweep::page_intro(ui, "Let packet radio callers reach a BBS through your rig.", "Packet callers connect over the air (AX.25, 1200 or 9600 baud) to your callsign-SSID and are passed to a telnet BBS on this computer or your network. Other packet software can use RustSDR as a KISS TNC. Transmits only through your own rig, only while armed.");
             ui.horizontal(|ui| {
                 if running {
                     if ui.button("Stop the station").on_hover_text("Stop listening; releases PTT and ends every session").clicked() {
@@ -288,7 +288,7 @@ impl App {
                     {
                         self.packet_halt();
                     }
-                } else if ui.button("▶  Start the station").on_hover_text("Listen on the packet channel (and serve KISS). Answering callers needs the arm switch too.").clicked()
+                } else if ui.add(super::sweep::primary("▶  Start the station", false)).on_hover_text("Listen on the packet channel (and serve KISS). Answering callers needs the arm switch too.").clicked()
                     && let Err(e) = self.packet_start()
                 {
                     self.error(format!("Packet BBS: {e}"));
@@ -297,6 +297,7 @@ impl App {
             self.packet_arm_switch(ui);
             if let Some(s) = &status {
                 packet_status(ui, s, self.prefs.packet.dial_hz);
+                packet_lists(ui, s);
             }
 
             theme::section(ui, "Channel");
@@ -322,7 +323,7 @@ impl App {
                 });
             });
             let width = if self.prefs.packet.baud == 9600 { "9600 baud packet uses FM: the whole 25 kHz channel, on 2 m and up," } else { "1200 baud packet uses FM: the whole 12.5 kHz channel" };
-            ui.label(RichText::new(format!("{width} must lie in an amateur band your licence allows (Settings › Transmit).")).small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("Must lie in an amateur band your licence allows.").small().color(theme::TEXT_DIM)).on_hover_text(format!("{width} must lie in an amateur band your licence allows (Settings › Transmit)."));
             ui.horizontal(|ui| {
                 ui.label("Gateway");
                 ui.label(RichText::new(format!("{}-", self.prefs.tx.call.trim().to_uppercase())).monospace());
@@ -372,8 +373,8 @@ impl App {
             ui.add_enabled(!running, egui::Checkbox::new(&mut self.prefs.packet.dry_run, "Dry run: write the audio to a WAV file instead of keying"))
                 .on_hover_text("packet-bbs-dry-run.wav in the settings folder; every check and limit still applies");
 
-            theme::section(ui, "Settings");
             let p = &mut self.prefs.packet;
+            theme::more(ui, "station settings: BBS, limits, beacon and KISS", |ui| {
             ui.add_enabled_ui(!running, |ui| {
                 egui::Grid::new("packet_settings").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("BBS (telnet)");
@@ -423,9 +424,7 @@ impl App {
             if running {
                 ui.label(RichText::new("Stop the station to change these.").small().color(theme::TEXT_DIM));
             }
-            if let Some(s) = &status {
-                packet_lists(ui, s);
-            }
+            });
         });
     }
 }

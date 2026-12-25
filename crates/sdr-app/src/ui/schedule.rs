@@ -248,9 +248,8 @@ impl App {
 
     fn schedule_body(&mut self, ui: &mut egui::Ui) {
         let dim = |t: &str| RichText::new(t).small().color(theme::TEXT_DIM);
-        theme::section(ui, "Decode on a schedule");
-        ui.label(dim("Run a decoder at set times or whenever a satellite passes, for example FT8 every evening or Meteor weather pictures on every good pass. RustSDR starts it, then stops it and puts your tuning back. It waits while you are decoding something yourself, and only runs while the radio is on."));
-        ui.add_space(6.0);
+        super::sweep::page_intro(ui, "Run a decoder by itself at set times or on every satellite pass.", "For example FT8 every evening or Meteor weather pictures on every good pass. RustSDR starts it, then stops it and puts your tuning back. It waits while you are decoding something yourself, and only runs while the radio is on.");
+        let add = ui.add(super::sweep::primary("➕  Add a job", false)).clicked();
         match &self.schedule.active {
             Some(a) => {
                 let name = self.prefs.schedule.get(a.job).and_then(|j| def(&j.decoder)).map_or("?", |d| d.title);
@@ -258,6 +257,9 @@ impl App {
             }
             None if !self.rig.running => {
                 ui.label(RichText::new("The radio is off: scheduled jobs wait until you press Start.").color(theme::WARN));
+            }
+            None if self.prefs.schedule.is_empty() => {
+                ui.label(RichText::new("No jobs yet. Add one, for example FT8 every evening.").color(theme::TEXT_DIM));
             }
             None => {}
         }
@@ -324,7 +326,7 @@ impl App {
                             });
                             ui.label("at least");
                             changed |= ui.add(egui::DragValue::new(min_el).range(0.0..=90.0).suffix("°")).changed();
-                            ui.label(dim("up (needs your location on the map, and the satellite's orbit downloaded)"));
+                            ui.label(dim("up")).on_hover_text("Needs your location on the map, and the satellite's orbit downloaded");
                         }
                     }
                 });
@@ -335,7 +337,7 @@ impl App {
             self.schedule_removed(i, &gone);
             changed = true;
         }
-        if ui.button("➕  Add a job").clicked() {
+        if add {
             self.prefs.schedule.push(Job { decoder: "ft8".into(), band: 0, when: When::Daily { start: 19 * 60, end: 21 * 60 }, on: true });
             changed = true;
         }

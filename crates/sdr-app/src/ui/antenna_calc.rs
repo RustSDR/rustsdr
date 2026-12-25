@@ -167,7 +167,7 @@ pub(crate) fn more_ui(ui: &mut egui::Ui, m: &mut More, lo: f64, centre: f64, dia
     let lambda = C / centre;
     match calc {
         Calc::Yagi => {
-            ui.label(dim("A beam: hears well in one direction and little behind. Point it at a repeater, a TV or FM transmitter for passive radar, or a satellite (with a rotator). For the centre frequency above, elements of the thickness above."));
+            super::catalogue::summary_label(ui, "A beam: hears well in one direction and little behind. Point it at a repeater, a TV or FM transmitter for passive radar, or a satellite (with a rotator). For the centre frequency above, elements of the thickness above.");
             ui.horizontal(|ui| {
                 ui.label("Elements");
                 ui.add(egui::DragValue::new(&mut m.yagi_n).range(3..=6));
@@ -180,7 +180,7 @@ pub(crate) fn more_ui(ui: &mut egui::Ui, m: &mut More, lo: f64, centre: f64, dia
             grid(ui, "yagi", rows);
         }
         Calc::Discone => {
-            ui.label(dim("A wideband vertical for scanning: one antenna from the lowest frequency of the range above to about ten times that. Hears all around."));
+            super::catalogue::summary_label(ui, "A wideband vertical for scanning: one antenna from the lowest frequency of the range above to about ten times that. Hears all around.");
             let d = discone(lo);
             grid(ui, "discone", vec![
                 ("Cone".into(), format!("sides {} (λ/4 at {lo:.1} MHz), 60° cone, base {} across", cm(d.side), cm(d.base))),
@@ -191,7 +191,7 @@ pub(crate) fn more_ui(ui: &mut egui::Ui, m: &mut More, lo: f64, centre: f64, dia
             ]);
         }
         Calc::Qfh => {
-            ui.label(dim("A quadrifilar helix: two loops twisted into a helix, for weather and other satellites at 137 MHz. Circularly polarised and hears the whole sky. For the centre frequency and conductor thickness above."));
+            super::catalogue::summary_label(ui, "A quadrifilar helix: two loops twisted into a helix, for weather and other satellites at 137 MHz. Circularly polarised and hears the whole sky. For the centre frequency and conductor thickness above.");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Turns");
                 ui.add(egui::DragValue::new(&mut m.qfh_turns).range(0.5..=1.0).speed(0.5));

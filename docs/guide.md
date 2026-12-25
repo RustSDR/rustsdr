@@ -309,7 +309,8 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   gets its dimensions, all from textbook formulas. *Measure it with an analyser* opens the Antenna analyser on that range.
 - **📉 Antenna analyser:** sweeps an antenna or cable with a NanoVNA (NanoVNA-H, -H4 or NanoVNA-X on USB; WebSerial
   in Chrome or Edge) or the demo analyser. *🔍 Analyse antenna* measures everything the NanoVNA covers in one click
-  and says in plain words what the antenna is tuned for (also `rustsdr antenna`, and the MCP tool `analyse_antenna`).
+  and says in plain words what the antenna is tuned for (also `rustsdr antenna`, and the MCP tool `analyse_antenna`);
+  the sweep, charts and calibration are under *More measurements* in Simple mode.
   It also works with no analyser at all: *Use the radio* sweeps your own SDR on a
   return-loss bridge fed by a noise source (SWR and return loss, calibrated with an open or short and a 50 Ω load;
   the demo radio has a noise bridge scene), and two coherent receivers on the bridge add the phase. It shows
@@ -484,8 +485,10 @@ Tools › 📶 Transmit sends test signals from a HackRF, through the same gate 
 only, never saved. Pick the mode: *conducted* (a dummy load, a cable with at least 40 dB attenuation
 or a shielded box; gain at most 20 dB, amplifier off), *SRD* (the licence-free segments, with your
 antenna's gain in dBi; the gain is capped and the duty cycle counted) or *amateur* (your callsign
-from Settings › Transmit; put a filter for the band on the HackRF). Set the frequency, sample rate,
-gain (the cap for this plan shows beside it), length and timeout, and the signal: pick one from the
+from Settings › Transmit; put a filter for the band on the HackRF). The tab takes three steps: how it
+is sent, what to send, then Enable and Send. Set the frequency, power (the gain; the cap for this plan
+shows beside it) and length; the sample rate, timeout and dry run are under *More transmit settings*
+in Simple mode. Set the signal: pick one from the
 list (the test signals, voice from a WAV file, CW, RTTY, PSK31, FT8, FT4, JS8, WSPR, SSTV, APRS,
 POCSAG, or one of your own recordings) or type it as for `--signal`. A message sends for its own
 length, shown in the tab, with a warning when it is longer than the timeout (long SSTV modes need a

@@ -586,8 +586,9 @@ impl App {
 
     pub(crate) fn radar_body(&mut self, ui: &mut egui::Ui) {
         // Small grey text under a control: what it does, in plain words.
+        // Its first sentence; all of it on hover.
         let explain = |ui: &mut egui::Ui, text: &str| {
-            ui.add(egui::Label::new(RichText::new(text).small().color(theme::TEXT_DIM)).wrap());
+            super::catalogue::summary_label(ui, text);
             ui.add_space(6.0);
         };
         ui.horizontal(|ui| {
@@ -602,7 +603,7 @@ impl App {
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.label(RichText::new("See things that move (aircraft, cars, ships) by their echoes").strong().size(15.0));
-        explain(ui, "A strong transmitter you can already hear lights up everything around it. Things that move send back faint echoes whose pitch is shifted by their speed (the Doppler effect, like a passing siren). The radar compares the echoes with the station itself and shows what moves and how fast. Your radio only listens: nothing is transmitted.");
+        super::sweep::page_intro(ui, "Your radio only listens: nothing is transmitted.", "A strong transmitter you can already hear lights up everything around it. Things that move send back faint echoes whose pitch is shifted by their speed (the Doppler effect, like a passing siren). The radar compares the echoes with the station itself and shows what moves and how fast.");
 
         theme::section(ui, "Start with one radio");
         let running = self.radar.run.is_some();
@@ -637,7 +638,7 @@ impl App {
                     ui.label("Tuning to it…");
                 }
             } else if ui
-                .add_enabled(can, egui::Button::new(RichText::new("▶  Start radar with this radio (speeds only)").strong()))
+                .add_enabled(can, super::sweep::primary("▶  Start radar with this radio (speeds only)", false))
                 .on_disabled_hover_text("Open a radio first (Sources), with a receiver selected")
                 .clicked()
             {
@@ -646,7 +647,7 @@ impl App {
         });
         let how = match at {
             Some(f) if (lo..=hi).contains(&f) => format!("Uses the station your receiver is on, {}. To find the strongest one instead, tune the receiver outside the band first.", crate::app::fmt_hz(f)),
-            _ => format!("Works with one radio, such as your Mini SDR: it receives the Doppler (speed) of the echoes, not their distance. Steps your radio across {:.1}–{:.1} MHz (about {:.0} s), picks the strongest station and listens to it live. Or tune a receiver to a station first and that one is used.", lo / 1e6, hi / 1e6, ((hi - lo) / (self.rig.rate * 0.8)).ceil() * 1.1),
+            _ => format!("Steps your radio across {:.1}–{:.1} MHz{}, picks the strongest station and listens to it live. Works with one radio, such as your Mini SDR: it receives the Doppler (speed) of the echoes, not their distance. Or tune a receiver to a station first and that one is used.", lo / 1e6, hi / 1e6, if self.rig.rate > 0.0 { format!(" (about {:.0} s)", ((hi - lo) / (self.rig.rate * 0.8)).ceil() * 1.1) } else { String::new() }),
         };
         explain(ui, &how);
         if !self.radar.note.is_empty() {
@@ -709,8 +710,9 @@ impl App {
             explain(ui, "Speeds are how fast the echo's path (station ➡ thing ➡ you) changes: about twice the thing's own speed when it heads straight at you with the station behind you, less when it moves sideways.");
         }
 
-        theme::section(ui, "Settings");
         let before = (self.radar.params.clone(), self.radar.doppler_only);
+        theme::more(ui, "radar settings", |ui| {
+        theme::section(ui, "Settings");
         let f = self.radar.freq;
         let p = &mut self.radar.params;
         let speed_step = C / f / p.cpi_s * 3.6;
@@ -740,6 +742,7 @@ impl App {
         explain(ui, "How much stronger than the background noise a spot must be to be marked and listed as a mover. Lower finds weaker echoes but also marks noise; raise it when the list fills with things that come and go at random.");
         ui.checkbox(&mut self.radar.doppler_only, "Speed only (no distance)");
         explain(ui, "On: speed against time, the view for one radio and for close movers such as cars and people. Off: distance and speed together, which needs two receivers (below), because with one antenna the station drowns the distance information.");
+        });
         let after = (self.radar.params.clone(), self.radar.doppler_only);
         if after != before {
             if let Some(run) = &self.radar.run

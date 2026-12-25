@@ -2633,8 +2633,8 @@ fn radar_one_radio_echo_test() {
     run_for(&mut h, 1000);
     open_tool(&mut h, "📡 Radar");
     run_for(&mut h, 300);
-    // Every setting explains itself.
-    assert!(h.query_by_label_contains("Longer finds weaker echoes").is_some(), "no explanation under the listening time");
+    // Every setting explains itself: its first sentence, the rest on hover.
+    assert!(h.query_by_label_contains("Each picture is made from this much signal").is_some(), "no explanation under the listening time");
     h.get_by_label("▶  Start radar with this radio (speeds only)").click();
     let ran = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("MS/s: range bin").is_some()));
     assert!(ran, "the one-radio pipeline did not start");
@@ -3281,6 +3281,7 @@ fn search_saved_transcripts() {
     run_for(&mut h, 300);
     h.get_by_label("Include saved days").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Tower, ready for departure").is_some() && h.query_by_label("Kom ind").is_some()), "saved lines not listed");
+    save(&mut h, "transcript");
     h.get_by_label("Search transcripts").click();
     run_for(&mut h, 100);
     h.get_by_label("Search transcripts").type_text("446.0");
@@ -3445,6 +3446,13 @@ fn antenna_build_spec() {
     open_tool(&mut h, "📐 Antenna");
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("50.0 cm").next().is_some()), "no dipole arm length");
     save(&mut h, "antenna_dipole");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        h.state_mut().set_advanced(false);
+        run_for(&mut h, 200);
+        save(&mut h, "antenna_dipole_simple");
+        h.state_mut().set_advanced(true);
+        run_for(&mut h, 200);
+    }
     h.get_by_label("Quarter-wave ground plane").click();
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("4 × 52.5 cm at 45°").next().is_some()), "no radials");
     save(&mut h, "antenna_groundplane");
@@ -3564,6 +3572,13 @@ fn analyse_antenna_on_the_demo() {
     assert!(said(&h, "Best at 14.2 MHz"), "the dipole's best frequency");
     assert!(h.query_by_label("🔍  Analyse the antenna again").is_some());
     save(&mut h, "vna_analyse");
+    // Simple mode: Analyse antenna leads; the sweep and its plots are one click away.
+    h.state_mut().set_advanced(false);
+    run_for(&mut h, 200);
+    save(&mut h, "vna_analyse_simple");
+    assert!(h.query_by_label("▶  Sweep once").is_none(), "the sweep is not folded in Simple mode");
+    h.get_by_label("More measurements: sweep, SWR, Smith chart, cable (TDR) and calibration").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("▶  Sweep once").is_some()), "More does not open the sweep");
 }
 
 /// The Antenna analyser with the radio itself: the demo radio's noise bridge scene, a scalar
@@ -3594,6 +3609,22 @@ fn antenna_analyser_with_the_radio_on_the_demo() {
     assert!((at - 14.2).abs() < 0.05, "lowest SWR at {at} MHz, not near the dipole's 14.2 MHz: {summary}");
     assert!(h.query_all_by_label_contains("need the phase").next().is_some(), "the phase charts are not explained");
     save(&mut h, "vna_radio");
+}
+
+/// The Level meter on the demo: the selected receiver's level, large, with Reset peak; the bug
+/// detector's Start below it.
+#[test]
+fn level_meter_and_bug_detector() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
+    open_tool(&mut h, "📊 Level meter");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Reset peak").is_some()), "no level meter");
+    assert!(h.query_by_label("▶  Start").is_some(), "no bug detector Start");
+    save(&mut h, "level_meter");
+    h.state_mut().set_advanced(false);
+    run_for(&mut h, 200);
+    save(&mut h, "level_meter_simple");
 }
 
 /// The Sky tab: a typed location gives the sky map and the Sun's direction; the rotator is off
@@ -4469,6 +4500,14 @@ fn transmit_tab_gate_dry_run_and_stop() {
     assert!(h.query_by_label_contains("not enabled").is_some(), "the gate's verdict before Enable");
     assert!(!enabled(&h), "Send before Enable");
     save(&mut h, "transmit_tab");
+    // Simple mode: the three steps show; the expert settings (rate, timeout, dry run) fold under More.
+    h.state_mut().set_advanced(false);
+    run_for(&mut h, 200);
+    save(&mut h, "transmit_tab_simple");
+    assert!(h.query_by_label("Write the IQ (cs8) to a file instead of sending").is_none(), "the dry run is not folded in Simple mode");
+    assert!(h.query_by_label("Enable transmit").is_some() && h.query_by_label("Send").is_some(), "Enable and Send hidden in Simple mode");
+    h.state_mut().set_advanced(true);
+    run_for(&mut h, 200);
     // Never the HackRF in a test.
     h.get_by_label("Demo radio (sends nowhere)").click();
     run_for(&mut h, 40);
@@ -4508,6 +4547,30 @@ fn transmit_tab_gate_dry_run_and_stop() {
     assert!(wait_until(&mut h, |h| h.query_by_label("stopped").is_some()), "no stopped transmission in the log");
     // The demo receiver had to let go of the radio, and has it back.
     assert!(wait_until(&mut h, |h| h.state().running_and_view().0), "the receiver did not come back");
+}
+
+/// Packet BBS opens with Start the station (its settings under More in Simple mode), and
+/// Settings › Transmit keeps the packet gateway and JS8 station under More.
+#[test]
+fn packet_bbs_and_transmit_settings() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
+    h.state_mut().set_advanced(false);
+    run_for(&mut h, 100);
+    open_tool(&mut h, "📟 Packet BBS");
+    assert!(wait_until(&mut h, |h| h.query_by_label("▶  Start the station").is_some()), "no Start the station");
+    assert!(h.query_by_label("Callers at once").is_none(), "the station settings are not folded in Simple mode");
+    save(&mut h, "packet_bbs_simple");
+    h.state_mut().set_advanced(true);
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Callers at once").is_some(), "the station settings are missing in Advanced mode");
+    save(&mut h, "packet_bbs");
+    open_tool(&mut h, "⚙ Settings");
+    h.get_by_label("📡  Transmit (radio)").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Callsign").is_some(), "no Transmit settings page");
+    save(&mut h, "settings_transmit");
 }
 
 /// Position: two listed VORs whose radials are heard give a bearings fix and a combined one in the

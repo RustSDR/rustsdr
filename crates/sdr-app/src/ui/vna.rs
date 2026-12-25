@@ -503,27 +503,24 @@ impl App {
     }
 
     fn vna_body(&mut self, ui: &mut egui::Ui) {
-        let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
         let ctx = ui.ctx().clone();
-        let plan = self.band_plan().or(super::overlays::plans().first());
-        let narrow = self.narrow().is_some();
         let v = &mut self.vna;
-        theme::section(ui, "Analyser");
+        super::sweep::page_intro(ui, "What is this antenna good for? Connect a NanoVNA (or try the demo) and press Analyse antenna.", "The analyser measures what the antenna reflects at each frequency and says in plain words where it works well. The SWR, Smith chart and cable (TDR) plots and the calibration are under the measurements below.");
         ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Measure with").color(theme::TEXT_DIM));
             let mut s = v.source;
-            ui.radio_value(&mut s, Source::Nano, "NanoVNA");
-            ui.radio_value(&mut s, Source::Radio, "Use the radio (noise source and bridge)");
+            ui.radio_value(&mut s, Source::Nano, "NanoVNA").on_hover_text("A NanoVNA (NanoVNA-H, -H4 or NanoVNA-X) on USB measures what an antenna reflects at each frequency. Connect the antenna's cable to port 1 (CH0).");
+            ui.radio_value(&mut s, Source::Radio, "Use the radio (noise source and bridge)").on_hover_text("No analyser needed: a wideband noise source (the common 1 MHz–3.5 GHz board) feeds a return-loss bridge, the antenna goes on the bridge's DUT port and the bridge's reflected port into this radio, through an attenuator. RustSDR does not transmit: the noise source is a separate part you switch on. This measures the size of the reflection (SWR, return loss), not its phase. Parts: docs/vna.md.");
             #[cfg(not(target_arch = "wasm32"))]
-            ui.radio_value(&mut s, Source::Pair, "Two coherent receivers (vector)");
+            ui.radio_value(&mut s, Source::Pair, "Two coherent receivers (vector)").on_hover_text("Two receivers on one clock: the bridge's forward port (or a second coupler's incident port) on the first, its reflected port on the second. With the phase between them this gives the impedance, the Smith chart and the cable (TDR) too. The phase is set at each step by the receivers' own noise source, so this needs a KrakenSDR (type kraken); two plain clock-shared RTL-SDRs lose it at every retune.");
             if s != v.source {
                 v.set_source(s);
             }
         });
-        match v.source {
-            Source::Nano => ui.label(dim("A NanoVNA (NanoVNA-H, -H4 or NanoVNA-X) on USB measures what an antenna reflects at each frequency. Connect the antenna's cable to port 1 (CH0).")),
-            Source::Radio => ui.label(dim("No analyser needed: a wideband noise source (the common 1 MHz–3.5 GHz board) feeds a return-loss bridge, the antenna goes on the bridge's DUT port and the bridge's reflected port into this radio, through an attenuator. RustSDR does not transmit: the noise source is a separate part you switch on. This measures the size of the reflection (SWR, return loss), not its phase. Parts: docs/vna.md.")),
-            Source::Pair => ui.label(dim("Two receivers on one clock: the bridge's forward port (or a second coupler's incident port) on the first, its reflected port on the second. With the phase between them this gives the impedance, the Smith chart and the cable (TDR) too. The phase is set at each step by the receivers' own noise source, so this needs a KrakenSDR (type kraken); two plain clock-shared RTL-SDRs lose it at every retune.")),
-        };
+        if v.source == Source::Nano {
+            ui.label(RichText::new("⚠ The analyser sends a weak test signal into the antenna (a few µW), only when you click.").small().color(theme::WARN))
+                .on_hover_text("A continuous sweep stops when this tab closes.");
+        }
         if v.source != Source::Nano {
             vna_radio::wiring(ui, v.source == Source::Pair);
         }
@@ -595,12 +592,12 @@ impl App {
                         let several = v.ports.len() > 1;
                         for name in v.ports.clone() {
                             let label = if several { format!("🔌  Connect the NanoVNA on {name}") } else { "🔌  Connect the NanoVNA".to_string() };
-                            if ui.button(label).on_hover_text(format!("The analyser on serial port {name}")).clicked() {
+                            if ui.add(super::sweep::primary(&label, false)).on_hover_text(format!("The analyser on serial port {name}")).clicked() {
                                 v.connect(&ctx, async move { sdr_vna::serial::open(&name).map(Device::Serial) });
                             }
                         }
                         if v.ports.is_empty() {
-                            ui.label(RichText::new("No NanoVNA found (USB 0483:5740).").color(theme::TEXT_DIM));
+                            ui.label(RichText::new("No NanoVNA found on USB.").color(theme::TEXT_DIM)).on_hover_text("Plug it in and switch it on (USB 0483:5740), then Look again.");
                         }
                         if ui.button("Look again").clicked() {
                             v.ports = sdr_vna::serial::find();
@@ -610,7 +607,12 @@ impl App {
                     if ui.button("🔌  Connect a NanoVNA…").on_hover_text("Chrome or Edge: pick the analyser in the browser's list (WebSerial)").clicked() {
                         v.connect(&ctx, sdr_vna::web::request());
                     }
-                    if ui.button("Try the demo analyser").on_hover_text("A simulated NanoVNA with a dipole, an open, a short and a 50 Ω load to switch between").clicked() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let none = v.ports.is_empty();
+                    #[cfg(target_arch = "wasm32")]
+                    let none = false;
+                    let demo = if none { super::sweep::primary("Try the demo analyser", false) } else { egui::Button::new("Try the demo analyser") };
+                    if ui.add(demo).on_hover_text("A simulated NanoVNA with a dipole, an open, a short and a 50 Ω load to switch between").clicked() {
                         let load = Load::Dipole.shared();
                         let sim = Sim::new(load.clone());
                         v.demo = Some(load);
@@ -641,7 +643,7 @@ impl App {
                         let idle = v.analysing.is_none() && !v.link.as_ref().is_some_and(|l| l.busy());
                         let label = if v.report.is_some() { "🔍  Analyse the antenna again" } else { "🔍  Analyse antenna" };
                         if ui
-                            .add_enabled(idle, egui::Button::new(RichText::new(label).strong()).min_size(vec2(0.0, 28.0)))
+                            .add_enabled(idle, super::sweep::primary(label, false))
                             .on_hover_text("Measures everything the analyser covers and says, in plain words, what the antenna on port 1 (CH0) is tuned for")
                             .clicked()
                         {
@@ -673,7 +675,20 @@ impl App {
                 }
             }
         }
+        // With a NanoVNA, Analyse antenna is the way in; the sweep, plots and calibration are a click away.
+        if v.source == Source::Nano {
+            theme::more(ui, "measurements: sweep, SWR, Smith chart, cable (TDR) and calibration", |ui| self.vna_measure(ui));
+        } else {
+            self.vna_measure(ui);
+        }
+    }
 
+    /// The sweep, its calibration and its result: the charts, markers, reference and files.
+    fn vna_measure(&mut self, ui: &mut egui::Ui) {
+        let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
+        let plan = self.band_plan().or(super::overlays::plans().first());
+        let narrow = self.narrow().is_some();
+        let v = &mut self.vna;
         theme::section(ui, "Sweep");
         ui.horizontal_wrapped(|ui| {
             ui.label("Band");
@@ -720,10 +735,8 @@ impl App {
                 ui.spinner();
             }
         });
-        if v.source == Source::Nano {
-            ui.label(RichText::new("⚠ The analyser sends a weak test signal into the antenna (a few µW): it sweeps only when you click, and a continuous sweep stops when this tab closes.").small().color(theme::WARN));
-        } else {
-            ui.label(dim("RustSDR only listens here: the noise source is a separate part that you switch on and off. A continuous sweep stops when this tab closes."));
+        if v.source != Source::Nano {
+            ui.label(dim("RustSDR only listens here: the noise source is a separate part you switch on and off.")).on_hover_text("A continuous sweep stops when this tab closes.");
         }
         if let Some(e) = &v.error {
             ui.label(RichText::new(e).color(theme::BAD));
@@ -904,7 +917,7 @@ impl App {
                     None => "No reflection: a matched load or an endless cable".into(),
                 });
                 let res = rf::C0 * v.vf / (2.0 * span_hz.max(1.0));
-                ui.label(dim(&format!("Resolution about {res:.2} m; distances repeat after {repeat:.0} m. A wide span sees finer (for a cable sweep 1 MHz to the analyser's top), more points see further. Faults such as a crushed or wet spot show as reflections before the end.")));
+                ui.label(dim(&format!("Resolution about {res:.2} m; distances repeat after {repeat:.0} m."))).on_hover_text("A wide span sees finer (for a cable sweep 1 MHz to the analyser's top), more points see further. Faults such as a crushed or wet spot show as reflections before the end.");
                 if res > v.tdr_m / 10.0 {
                     ui.label(RichText::new("This span is too narrow to see along the cable: sweep a wider span.").small().color(theme::WARN));
                 }

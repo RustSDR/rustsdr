@@ -452,8 +452,8 @@ impl App {
         let tuned = self.selected_channel().map(|c| self.rig.center_hz + c.offset_hz);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let a = &mut self.antenna;
-            theme::section(ui, "Build an antenna");
-            ui.label(RichText::new("Type the frequencies you want to hear and the thickness of your wire or rod; the lengths, choke and build spec update as you type.").small().color(theme::TEXT_DIM));
+            super::sweep::page_intro(ui, "Pick what you want to hear and an antenna: get the lengths to cut.", "Type the frequencies you want to hear and the thickness of your wire or rod; the lengths, choke and build spec update as you type. Material, coax and choke settings are under More.");
+            theme::section(ui, "1  What do you want to hear?");
             ui.horizontal_wrapped(|ui| {
                 ui.label("From");
                 ui.add(egui::DragValue::new(&mut a.lo_mhz).range(0.1..=6000.0).speed(0.1).suffix(" MHz").max_decimals(3));
@@ -465,31 +465,35 @@ impl App {
                     let f = hz / 1e6;
                     (a.lo_mhz, a.hi_mhz) = (f / 1.005, f * 1.005); // centred (geometric mean) on f
                 }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Element thickness");
+                ui.add_space(12.0);
+                ui.label("Wire or rod");
                 ui.add(egui::DragValue::new(&mut a.dia_mm).range(0.1..=50.0).speed(0.05).suffix(" mm").max_decimals(2))
                     .on_hover_text("Diameter of the wire, rod or tube. Thicker elements are cut a little shorter and cover a wider range.");
-                ui.label("Material");
-                egui::ComboBox::from_id_salt("ant-material").selected_text(MATERIALS[a.material].0).show_ui(ui, |ui| {
-                    for (i, m) in MATERIALS.iter().enumerate() {
-                        ui.selectable_value(&mut a.material, i, m.0);
-                    }
-                })
-                .response
-                .on_hover_text("The metal barely changes the length; it changes how much is lost as heat. Iron and nickel are magnetic, so RF crowds into a much thinner skin and loses far more.");
                 ui.checkbox(&mut a.insulated, "Insulated wire")
                     .on_hover_text("A plastic jacket slows the wave: cut about 3 % shorter (0.95–0.98 depending on the jacket).");
-                ui.label("Coax");
-                egui::ComboBox::from_id_salt("ant-coax").selected_text(COAX[a.coax].0).show_ui(ui, |ui| {
-                    for (i, c) in COAX.iter().enumerate() {
-                        ui.selectable_value(&mut a.coax, i, c.0);
-                    }
-                });
-                ui.label("Choke pipe");
-                ui.add(egui::DragValue::new(&mut a.former_mm).range(10.0..=200.0).speed(1.0).suffix(" mm"))
-                    .on_hover_text("Outer diameter of the pipe the coax is wound on for a coil choke.");
             });
+            theme::more(ui, "build settings: material, coax and choke", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Material");
+                    egui::ComboBox::from_id_salt("ant-material").selected_text(MATERIALS[a.material].0).show_ui(ui, |ui| {
+                        for (i, m) in MATERIALS.iter().enumerate() {
+                            ui.selectable_value(&mut a.material, i, m.0);
+                        }
+                    })
+                    .response
+                    .on_hover_text("The metal barely changes the length; it changes how much is lost as heat. Iron and nickel are magnetic, so RF crowds into a much thinner skin and loses far more.");
+                    ui.label("Coax");
+                    egui::ComboBox::from_id_salt("ant-coax").selected_text(COAX[a.coax].0).show_ui(ui, |ui| {
+                        for (i, c) in COAX.iter().enumerate() {
+                            ui.selectable_value(&mut a.coax, i, c.0);
+                        }
+                    });
+                    ui.label("Choke pipe");
+                    ui.add(egui::DragValue::new(&mut a.former_mm).range(10.0..=200.0).speed(1.0).suffix(" mm"))
+                        .on_hover_text("Outer diameter of the pipe the coax is wound on for a coil choke.");
+                });
+            });
+            theme::section(ui, "2  Which antenna?");
             ui.horizontal_wrapped(|ui| {
                 for k in Kind::ALL {
                     if ui.selectable_label(a.more.calc.is_none() && a.kind == k, k.name()).clicked() {
@@ -508,57 +512,36 @@ impl App {
                 super::antenna_calc::more_ui(ui, &mut a.more, lo, d.centre_mhz, a.dia_mm, 2.0 * d.element);
                 return;
             }
-            ui.label(RichText::new(a.kind.about()).small().color(theme::TEXT_DIM));
-            ui.add_space(6.0);
-            theme::section(ui, "What it is good for");
             let g = a.kind.guide();
-            egui::Grid::new("ant-guide").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                for (k, v) in [("Good for", g.good_for), ("Works best", g.best_why), ("Pattern", g.pattern), ("Strengths", g.strengths), ("Weaknesses", g.weaknesses)] {
-                    ui.label(RichText::new(k).color(theme::TEXT_DIM));
-                    ui.add(egui::Label::new(v).wrap());
-                    ui.end_row();
-                }
-            });
+            ui.label(RichText::new(a.kind.about()).small().color(theme::TEXT_DIM)).on_hover_text(format!("Good for: {}", g.good_for));
             match fit(a.kind, d.centre_mhz) {
                 Ok(t) => ui.label(RichText::new(format!("✔ {t}")).color(theme::GOOD)),
                 Err(t) => ui.label(RichText::new(format!("⚠ {t}")).color(theme::WARN)),
             };
-            ui.add_space(6.0);
+
+            theme::section(ui, "3  What to cut");
             drawing(ui, a, &d);
             ui.add_space(6.0);
+            let row = |ui: &mut egui::Ui, k: &str, v: String| {
+                ui.label(RichText::new(k).color(theme::TEXT_DIM));
+                ui.label(v);
+                ui.end_row();
+            };
             egui::Grid::new("ant-calc").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                let mut row = |k: &str, v: String| {
-                    ui.label(RichText::new(k).color(theme::TEXT_DIM));
-                    ui.label(v);
-                    ui.end_row();
-                };
-                row("Centre", format!("{:.3} MHz · λ = {:.3} m", d.centre_mhz, d.lambda));
-                row("Thickness factor K", format!("{:.4}  (λ/d = {:.0})", d.k, d.lambda * 1000.0 / a.dia_mm));
-                row(
-                    "Material",
-                    format!(
-                        "{} · length factor {:.4}{} · loss {:.2} Ω · {:.1} % radiated ({:.2} dB)",
-                        MATERIALS[a.material].0, d.material_factor,
-                        if a.insulated { format!(" · insulation × {INSULATION}") } else { String::new() },
-                        d.loss_ohm, d.efficiency * 100.0, -10.0 * d.efficiency.log10()
-                    ),
-                );
                 if a.kind == Kind::JPole {
-                    row("Long element", format!("{:.1} cm, of which the top {:.1} cm radiates", d.element * 300.0, d.element * 200.0));
-                    row("Stub", format!("{:.1} cm, {:.1} cm from the long element (centre to centre)", d.stub * 100.0, d.gap * 100.0));
-                    row("Feed tap", format!("{:.1} cm above the shorted base (slide to tune)", d.tap * 100.0));
+                    row(ui, "Long element", format!("{:.1} cm, of which the top {:.1} cm radiates", d.element * 300.0, d.element * 200.0));
+                    row(ui, "Stub", format!("{:.1} cm, {:.1} cm from the long element (centre to centre)", d.stub * 100.0, d.gap * 100.0));
+                    row(ui, "Feed tap", format!("{:.1} cm above the shorted base (slide to tune)", d.tap * 100.0));
                 } else {
                     let what = if a.kind == Kind::GroundPlane { "Radiator" } else { "Each arm" };
-                    row(what, format!("{:.1} cm  (cut {:.1} cm, then trim)", d.element * 100.0, d.element * 103.0));
+                    row(ui, what, format!("{:.1} cm  (cut {:.1} cm, then trim)", d.element * 100.0, d.element * 103.0));
                 }
                 if d.radial > 0.0 {
-                    row("Radials", format!("4 × {:.1} cm at 45°", d.radial * 100.0));
+                    row(ui, "Radials", format!("4 × {:.1} cm at 45°", d.radial * 100.0));
                 }
-                row("Feed impedance", d.impedance.to_string());
-                row("SWR and bandwidth", swr_text(&d, COAX[a.coax].0));
-                row("Choke", d.choke.advice.to_string());
-                row("Coil choke", format!("{} turns on a {:.0} mm pipe · {:.2} µH · {:.2} m of coax", d.choke.turns, a.former_mm, d.choke.l_uh, d.choke.coil_coax));
-                row("Sleeve choke", format!("{:.1} cm (≈ {:.1} cm over a PVC jacket)", d.choke.sleeve * 100.0, d.choke.sleeve * 95.0));
+                row(ui, "Feed impedance", d.impedance.to_string());
+                row(ui, "SWR and bandwidth", swr_text(&d, COAX[a.coax].0));
+                row(ui, "Choke", d.choke.advice.to_string());
             });
             if d.span > 0.2 {
                 ui.label(RichText::new("This range is wide for one resonant antenna: the ends will be weaker. A discone suits wide ranges.").small().color(theme::WARN));
@@ -579,9 +562,37 @@ impl App {
                     self.go_to("vna");
                 }
             });
-            ui.add_space(4.0);
-            ui.collapsing("Build spec", |ui| {
-                ui.add(egui::Label::new(RichText::new(spec).monospace().size(12.0)).wrap());
+            let a = &self.antenna;
+            theme::more(ui, "details: what it is good for, losses, chokes and the build spec", |ui| {
+                theme::section(ui, "What it is good for");
+                egui::Grid::new("ant-guide").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                    for (k, v) in [("Good for", g.good_for), ("Works best", g.best_why), ("Pattern", g.pattern), ("Strengths", g.strengths), ("Weaknesses", g.weaknesses)] {
+                        ui.label(RichText::new(k).color(theme::TEXT_DIM));
+                        ui.add(egui::Label::new(v).wrap());
+                        ui.end_row();
+                    }
+                });
+                theme::section(ui, "Details");
+                egui::Grid::new("ant-detail").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                    row(ui, "Centre", format!("{:.3} MHz · λ = {:.3} m", d.centre_mhz, d.lambda));
+                    row(ui, "Thickness factor K", format!("{:.4}  (λ/d = {:.0})", d.k, d.lambda * 1000.0 / a.dia_mm));
+                    row(
+                        ui,
+                        "Material",
+                        format!(
+                            "{} · length factor {:.4}{} · loss {:.2} Ω · {:.1} % radiated ({:.2} dB)",
+                            MATERIALS[a.material].0, d.material_factor,
+                            if a.insulated { format!(" · insulation × {INSULATION}") } else { String::new() },
+                            d.loss_ohm, d.efficiency * 100.0, -10.0 * d.efficiency.log10()
+                        ),
+                    );
+                    row(ui, "Coil choke", format!("{} turns on a {:.0} mm pipe · {:.2} µH · {:.2} m of coax", d.choke.turns, a.former_mm, d.choke.l_uh, d.choke.coil_coax));
+                    row(ui, "Sleeve choke", format!("{:.1} cm (≈ {:.1} cm over a PVC jacket)", d.choke.sleeve * 100.0, d.choke.sleeve * 95.0));
+                });
+                ui.add_space(4.0);
+                ui.collapsing("Build spec", |ui| {
+                    ui.add(egui::Label::new(RichText::new(a.spec()).monospace().size(12.0)).wrap());
+                });
             });
         });
     }
