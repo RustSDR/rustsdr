@@ -1,11 +1,14 @@
-# Builds every platform on a v* tag and publishes them as a GitHub release. Run by hand or nightly
-# it only builds: the packages are the run's artifacts.
+# Builds every platform at one version and, called by CI after every green push to radio-use,
+# publishes them as a GitHub release and deploys the browser build at the same version. The version
+# is the next patch after the newest v<major>.<minor>.* tag, major.minor from Cargo.toml; raise
+# those there by hand. Run by hand it only builds: the packages are the run's artifacts.
 name: Release
 on:
-  push:
-    tags: ["v*"]
-  schedule:
-    - cron: "0 3 * * *"
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -17,7 +20,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          mm=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"$/\1/p' Cargo.toml | head -1)
+          last=$(git ls-remote --tags origin "v$mm.*" | sed -n "s|.*refs/tags/v$mm\.\([0-9]*\)\$|\1|p" | sort -n | tail -1)
+          echo "version=$mm.$(( ${last:--1} + 1 ))" >> "$GITHUB_OUTPUT"
+
   macos:
+    needs: version
     strategy:
       matrix:
         include:
@@ -30,10 +46,15 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # After the cache step, so its key stays the same from release to release.
+      - run: sh scripts/set-version.sh ${{ needs.version.outputs.version }}
+        shell: bash
       - run: scripts/macos-app.sh
       - run: cargo build --release -p sdr-server -p sdr-node
+      - run: test "$(target/release/rustsdr --version)" = "rustsdr ${{ needs.version.outputs.version }}"
+        shell: bash
       - run: |
-          d="RustSDR-${{ github.ref_name }}-macos-${{ matrix.arch }}"
+          d="RustSDR-v${{ needs.version.outputs.version }}-macos-${{ matrix.arch }}"
           mkdir "$d"
           ditto target/release/RustSDR.app "$d/RustSDR.app"
           cp target/release/rustsdr target/release/rustsdr-node "$d/"
@@ -44,6 +65,7 @@ jobs:
           path: RustSDR-*.zip
 
   windows:
+    needs: version
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,9 +73,14 @@ jobs:
       # bindgen (whisper-rs) finds libclang in the LLVM that windows-latest ships.
       - run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@v2
+      # After the cache step, so its key stays the same from release to release.
+      - run: sh scripts/set-version.sh ${{ needs.version.outputs.version }}
+        shell: bash
       - run: cargo build --release -p sdr-app -p sdr-server -p sdr-node
+      - run: test "$(target/release/rustsdr --version)" = "rustsdr ${{ needs.version.outputs.version }}"
+        shell: bash
       - run: |
-          $d = "RustSDR-${{ github.ref_name }}-windows-x86_64"
+          $d = "RustSDR-v${{ needs.version.outputs.version }}-windows-x86_64"
           New-Item -ItemType Directory $d | Out-Null
           Copy-Item target/release/sdr-app.exe "$d/RustSDR.exe"
           Copy-Item target/release/rustsdr.exe, target/release/rustsdr-node.exe $d
@@ -75,6 +102,7 @@ jobs:
           - { runner: ubuntu-22.04, arch: x86_64 }
           # 22.04 (glibc 2.35), not 24.04: the binaries must run on Raspberry Pi OS bookworm (glibc 2.36).
           - { runner: ubuntu-22.04-arm, arch: aarch64 }
+    needs: version
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -83,9 +111,14 @@ jobs:
           rustup toolchain install
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libpcap-dev pkg-config cmake clang libclang-dev
       - uses: Swatinem/rust-cache@v2
+      # After the cache step, so its key stays the same from release to release.
+      - run: sh scripts/set-version.sh ${{ needs.version.outputs.version }}
+        shell: bash
       - run: cargo build --release -p sdr-app -p sdr-server -p sdr-node
+      - run: test "$(target/release/rustsdr --version)" = "rustsdr ${{ needs.version.outputs.version }}"
+        shell: bash
       - run: |
-          d="RustSDR-${{ github.ref_name }}-linux-${{ matrix.arch }}"
+          d="RustSDR-v${{ needs.version.outputs.version }}-linux-${{ matrix.arch }}"
           mkdir "$d"
           cp target/release/sdr-app "$d/rustsdr-gui"
           cp target/release/rustsdr target/release/rustsdr-node "$d/"
@@ -100,7 +133,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deb
-      - run: cargo deb -p sdr-app --no-build --output "RustSDR-${{ github.ref_name }}-linux-${{ matrix.arch }}.deb"
+      - run: cargo deb -p sdr-app --no-build --output "RustSDR-v${{ needs.version.outputs.version }}-linux-${{ matrix.arch }}.deb"
       - uses: actions/upload-artifact@v4
         with:
           name: RustSDR-linux-${{ matrix.arch }}
@@ -108,14 +141,35 @@ jobs:
             RustSDR-*.tar.gz
             RustSDR-*.deb
 
+  # The browser build at https://rustsdr.github.io/rustsdr/, deployed once the release is out.
   web:
-    uses: ./.github/workflows/pages.yml
-    with:
-      skip_deploy: true
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # After the cache step, so its key stays the same from release to release.
+      - run: sh scripts/set-version.sh ${{ needs.version.outputs.version }}
+        shell: bash
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      # trunk 0.22 finds the crate only from its own folder; it writes crates/sdr-app/dist.
+      - run: trunk build --release --public-url /rustsdr/
+        working-directory: crates/sdr-app
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: crates/sdr-app/dist
+      - run: cd crates/sdr-app/dist && zip -r "../../../RustSDR-v${{ needs.version.outputs.version }}-web.zip" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustSDR-web
+          path: RustSDR-*-web.zip
 
   release:
-    needs: [macos, windows, linux, web]
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [version, macos, windows, linux, web]
+    if: inputs.publish
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -126,6 +180,12 @@ jobs:
       - run: cd out && sha256sum RustSDR-* > SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ needs.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: RustSDR v${{ needs.version.outputs.version }}
+          make_latest: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true
           files: out/*
           body: |
             These builds are unsigned, so each system asks once before it opens them. Check a download with `sha256sum -c SHA256SUMS --ignore-missing`.
@@ -134,3 +194,16 @@ jobs:
             - **Windows**: unzip and start RustSDR.exe; at the SmartScreen warning click **More info**, then **Run anyway**. USB radios need the WinUSB driver, installed once with [Zadig](https://zadig.akeo.ie).
             - **Linux** (`x86_64`, `aarch64` for a Raspberry Pi 4/5 with a 64-bit OS): `sudo apt install ./RustSDR-*-linux-<arch>.deb` (app in the menu, udev rule included; replug the radio), or `tar xzf` and run `./rustsdr-gui`; README-linux.txt has the udev rule and the node service.
             - **Browser**: https://rustsdr.github.io/rustsdr/ (USB radios need Chrome or Edge, for WebUSB).
+
+  pages:
+    needs: release
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

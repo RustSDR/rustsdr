@@ -1728,7 +1728,7 @@ Licences that block reuse: none of the sources below is GPL-2.0-only. The SpySer
 | Linux AppImage | research | linuxdeploy/linuxdeploy; AppImage/appimagetool; cargo-packager | MIT; MIT (LICENSE); Apache-2.0/MIT | yes | AppDir layout |
 | Linux .deb with udev rule | research | kornelski/cargo-deb; existing `scripts/pi/99-rustsdr.rules`; SDR++ `make_debian_package.sh` | MIT; GPL-3.0 | yes | `[package.metadata.deb]` assets + postinst `udevadm` |
 | Snap/Flatpak | research | Flathub manifest docs; snapcraft | tool | n/a | Neither can install udev rules: document host rule |
-| Prebuilt packages and nightly builds | research | axodotdev/cargo-dist; scheduled job in `.github/workflows/release.yml` | Apache-2.0/MIT | yes | Installer generation, checksums |
+| Prebuilt packages and nightly builds | research | axodotdev/cargo-dist; release on every green CI run in `.github/workflows/release.yml` | Apache-2.0/MIT | yes | Installer generation, checksums |
 | Pi package for the desktop app | research | cargo-deb + cross-rs/cross for aarch64 | MIT; Apache-2.0/MIT | yes | — |
 | Docker image | engineering | — | — | n/a | Multi-stage, USB passthrough note |
 | CHANGELOG.md | research | orhun/git-cliff | Apache-2.0/MIT | yes | Version-only headings (no dates rule) |

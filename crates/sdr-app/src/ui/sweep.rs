@@ -280,7 +280,7 @@ pub(crate) fn system_notice(title: &str, text: &str) {
         .arg(format!("display notification \"{}\" with title \"RustSDR\" subtitle \"{}\"", clean(text), clean(title)))
         .spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let cmd = std::process::Command::new("notify-send").args(["RustSDR: ".to_string() + &clean(title), clean(text)]).spawn();
+    let cmd = std::process::Command::new("notify-send").args([format!("RustSDR: {}", clean(title)), clean(text)]).spawn();
     #[cfg(any(target_os = "macos", all(unix, not(target_os = "macos"))))]
     if let Ok(mut c) = cmd {
         // Reap it off the UI thread.

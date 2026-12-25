@@ -8,7 +8,9 @@
 //! `RUSTSDR_SOAK_MINUTES=480 cargo test --release -p sdr-app --test soak -- --ignored --nocapture`
 
 /// What takes turns with the radio, and how long each has it.
+#[cfg(unix)]
 const TURNS: &[&str] = &["monitor", "js8", "ft8", "ism", "adsb", "pager", "lora", "acars", "digital"];
+#[cfg(unix)]
 const TURN_S: u64 = 30;
 
 /// Least-squares slope of `y` over `x`.
@@ -49,6 +51,7 @@ fn usage() -> Option<(f64, f64)> {
 }
 
 /// macOS: this process's physical footprint (MB), compressed pages included.
+#[cfg(unix)]
 fn footprint() -> Option<f64> {
     if !cfg!(target_os = "macos") {
         return None;

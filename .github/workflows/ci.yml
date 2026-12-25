@@ -1,6 +1,12 @@
 name: CI
 on: [push, pull_request]
 
+# A newer push cancels an older run, except on radio-use: there runs queue, so a release in progress
+# is never cut off.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/radio-use' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -67,3 +73,15 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses
+
+  # Every green push to radio-use becomes a release: all platforms at one new version.
+  release:
+    needs: [test, wasm, layers, licenses]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/radio-use'
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/release.yml
+    with:
+      publish: true

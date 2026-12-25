@@ -75,6 +75,11 @@ RUSTSDR_SOAK_MINUTES=480 cargo test --release -p sdr-app --test soak -- --ignore
 scripts/macos-app.sh                               # macOS app bundle in target/release/RustSDR.app
 ```
 
+**Releases:** every push to `radio-use` that passes CI is released for macOS, Windows, Linux and the
+browser at one new version, the next patch after the newest tag (`v0.1.0`, `v0.1.1`, ...). To start
+a new major or minor version, change `version` in the root `Cargo.toml`. The app checks for newer
+releases (Settings › Window › Updates).
+
 ### Project layout
 
 The code follows clean architecture: dependencies point inward, from the app to the domain.
