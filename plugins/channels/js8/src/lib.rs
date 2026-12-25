@@ -555,7 +555,8 @@ mod tests {
         let mut out = ChannelOutput::default();
         let heard = |out: &ChannelOutput| out.events.iter().filter(|e| e.kind == "js8").count();
         let wait = |ch: &mut Js8, out: &mut ChannelOutput, n: usize| {
-            for _ in 0..600 {
+            // Up to 30 s: a debug build on a slow CI runner takes several seconds a period.
+            for _ in 0..3000 {
                 if heard(out) >= n {
                     break;
                 }

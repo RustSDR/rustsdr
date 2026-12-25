@@ -1164,7 +1164,7 @@ fn ble_and_zigbee_scans_on_the_demo() {
 fn hf_band_hopping_on_the_demo() {
     use egui_kittest::kittest::Queryable;
     let mut h = band_scan_finds("RTTY (radioteletype)", "14.080 MHz · ");
-    assert!(h.query_by_label_contains("until you stop it").is_some(), "no hopping note");
+    assert!(h.query_all_by_label_contains("until you stop it").next().is_some(), "no hopping note");
     save(&mut h, "rtty_band_hopping");
     h.get_by_label("■  Stop scan").click();
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("Scan done").is_some()), "Stop did not end the hopping");
