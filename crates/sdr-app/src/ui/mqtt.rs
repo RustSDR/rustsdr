@@ -49,7 +49,7 @@ pub(crate) struct Mqtt {
 
 impl Mqtt {
     /// The link, once a (re)connect since the last call has made every config go out again.
-    fn link(&mut self, ha: &mut Bridge) -> Option<&sdr_mqtt::Link> {
+    pub(crate) fn link(&mut self, ha: &mut Bridge) -> Option<&sdr_mqtt::Link> {
         let link = self.link.as_ref()?;
         let connects = link.state().connects;
         if connects != self.connects {

@@ -4,7 +4,7 @@ Every external link and reference read or cited while building RustSDR, grouped 
 Government/standards bodies and public specs are the primary sources. Open-source code under a license
 compatible with AGPL-3.0-only may be read and reused; whatever is copied or ported into this repository is
 listed in [THIRD_PARTY.md](THIRD_PARTY.md), with the rules for adding to it. Data sources (SigID, RadioID,
-licence registers) are downloaded by the user on request, never bundled. The check for a newer release
+licence registers, navaids, OpenCellID) are downloaded by the user on request, never bundled. The check for a newer release
 (https://api.github.com/repos/RustSDR/rustsdr/releases/latest) is on by default and can be switched off in
 Settings › Window: a plain GET with the User-Agent `RustSDR` and nothing that identifies the user, at start
 and then daily on the desktop, on page load and then every 6 hours in the browser.
@@ -77,6 +77,11 @@ Which source was read, by whom and for what is logged row by row in [§ Provenan
 - gr-gsm (calibration how-to): https://github.com/ptrkrysik/gr-gsm · https://github.com/ptrkrysik/gr-gsm/wiki/RTL-SDR-setup-and-calibration
 - kalibrate-rtl: https://github.com/steve-m/kalibrate-rtl
 - LTE-Cell-Scanner: https://github.com/JiaoXianjun/LTE-Cell-Scanner
+
+## Own position (Position tab, `crates/sdr-position`)
+- OurAirports navaids (VOR frequency, ident, position, magnetic and slaved variation; public domain, downloaded on request): https://ourairports.com/data/ · https://davidmegginson.github.io/ourairports-data/navaids.csv
+- OpenCellID cell positions (CC BY-SA 4.0, downloaded on request with the user's own token): https://opencellid.org · downloads https://opencellid.org/ocid/downloads?token=<token>&type=mcc&file=<mcc>.csv.gz · licence https://creativecommons.org/licenses/by-sa/4.0/
+- Methods from textbooks: weighted least squares and Gauss-Newton (any numerical-methods text), bearing fixes and the error ellipse (Bowditch, *American Practical Navigator*), hyperbolic positioning (Kaplan & Hegarty, *Understanding GPS/GNSS*), the log-distance path-loss model (Rappaport, *Wireless Communications*), WGS84 (NIMA TR8350.2).
 
 ## Devices, drivers, radios
 - RTL-SDR (osmocom): https://osmocom.org/projects/rtl-sdr/wiki · blog driver https://github.com/rtlsdrblog/rtl-sdr-blog · https://github.com/osmocom/rtl-sdr
@@ -317,6 +322,10 @@ TODO.md; finished task lists are in git history.
   with a USB AMBE-3000 dongle; a software vocoder was built instead (see `docs/specs/ambe.md` §14 for the
   licence notes). M17 uses Codec 2.
 - Personal data (operator positions, meter readings, device addresses) is hidden, rounded or hashed by default.
+- Own position (🎯 Position tab, `rustsdr position`): the receiver's estimated position is personal data. It stays in
+  the tab, on the Map and on the command line's output; it goes to MQTT or assistants (MCP) only with Settings ›
+  Network › *Share my estimated position*, off by default. The web receiver never gets it. Cell calibrations and the
+  transmitter list stay in the settings folder.
 - Where heard (Map) keeps this station's position only with fixed stations (cells, survey repeaters, VOR beacons,
   weather sensors, meters), chosen by a list of kinds in `ui::heard`; phones, trackers, tyre sensors, remotes and
   Bluetooth never get a position, so nothing that moves with a person is mapped.
@@ -731,3 +740,4 @@ The earlier rows were written under a clean-room rule: one person or agent read 
 | NanoVNA Saver https://github.com/NanoVNA-Saver/nanovna-saver @ 3445a0a (GPL-3.0-or-later): `src/NanoVNASaver/Hardware/Hardware.py` (USB ids, `detect_version`), `Serial.py`, `VNA.py` (`exec_command`, `readValues`), `NanoVNA.py` (scan mask, `sweep` method), `NanoVNA_H.py`, `NanoVNA_H4.py`, `Calibration.py` (`_calc_port_1`, `correct11`), `Touchstone.py` (`saves`), `Windows/Files.py` | USB ids 0483:5740, skipping the echo, the scan-mask and `sweep`/`frequencies`/`data` paths, the .s2p layout with S12 and S22 as 0 | Read and ported under the AGPL-compatible-code rule (THIRD_PARTY.md row). Its SOL formulas were only compared: RustSDR's are the textbook three-term model for ideal standards |
 | General knowledge, no source read: transmission-line input reflection (Γ·e^(−2γl)), SWR, return loss, series L/C and Q, Foster's reactance theorem (series resonance where X rises through zero), the one-port three-term error model with ideal short/open/load, bandpass TDR as a Hann-windowed inverse DFT with parabolic peak interpolation, Touchstone 1.1, RG-58 loss and velocity factor; scalar return loss from a noise source and a bridge (reflected power against an open, a 50 Ω load as the directivity floor, the noise floor taken off in linear power), the Welch cross-spectrum over the auto-spectrum as a transfer function | Antenna analyser maths (adapters/vna/src/rf.rs, radio.rs), the coherent transfer function (plugins/devices/coherent/src/transfer.rs), the demo dipole and the demo radio's noise bridge | Written anew; checked by known values in the tests (100 Ω gives SWR 2, a quarter-wave open stub is a short, SOL recovers a known load, TDR finds a 10 m cable) |
 | ETSI EN 300 421 (DVB-S) and EN 302 307-1 (DVB-S2); leansdr/leandvb https://github.com/pabr/leansdr @ 84c59e1 (GPL-3.0-or-later): `src/leansdr/dvbs2.h`, `bch.h`, `crc.h`, `sdr.h`; xdsopl/LDPC https://github.com/xdsopl/LDPC @ 32357d8 (0BSD): `dvb_s2_tables.hh` | Amateur DATV receiver (plugins/channels/datv): DVB-S outer and inner coding (shared with DVB-T), DVB-S2 PL header, pilots, scrambling, QPSK/8PSK mapping and bit interleaver, LDPC tables, BCH generators, BBHEADER and user-packet CRC-8 | Facts from the standards; PLS code, PL scrambling and the BB framer ported from leandvb and the LDPC tables converted from xdsopl (both in THIRD_PARTY.md) |
+| OurAirports `navaids.csv` header and rows (column names; `magnetic_variation_deg` east positive, e.g. Newfoundland negative); OpenCellID's export column order (radio, mcc, net, area, cell, unit, lon, lat, …) from general knowledge; the textbooks in § Own position | Position (`crates/sdr-position`, `crates/sdr-app/src/ui/position.rs`, `rustsdr position`): solvers, transmitter list import, calibrated cell timing | Written anew; the data is downloaded on request and never bundled |

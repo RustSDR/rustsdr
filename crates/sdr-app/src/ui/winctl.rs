@@ -84,6 +84,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
     ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves"),
     ("flow", "🔀 Flowgraph", "Flowgraph: wire DSP blocks on a canvas and run them on a receiver"),
     ("workbench", "🔧 Workbench", "Signal workbench: line up undecoded 433/868 MHz messages, decode their bits, name fields, find the checksum; look at IQ recordings"),
+    ("position", "🎯 Position", "Position: where this receiver is, from VOR bearings, DAB network delays, cell timing and signal strengths"),
     ("keys", "🔑 Keys", "Decryption keys for your own meters and devices"),
 ];
 
@@ -257,6 +258,7 @@ impl App {
             "vna" => self.vna.open = true,
             "sky" => self.sky.open = true,
             "sid" => self.sid.open = true,
+            "position" => self.position.open = true,
             "spectro3d" => self.spectro3d.open = true,
             "schedule" => self.schedule.open = true,
             "flow" => self.flow.open = true,

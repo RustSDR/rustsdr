@@ -457,6 +457,7 @@ impl App {
             .selected_channel()
             .map(|c| self.rig.center_hz + c.offset_hz);
         let drones = self.drones_map();
+        let fixes = if sat { Vec::new() } else { self.position_layers() };
         let my_loc = self.prefs.location;
         // A decoder row's "View on map".
         let goto = if sat { None } else { self.rig.dec.map_goto.take() };
@@ -911,6 +912,7 @@ impl App {
                             );
                         }
                         crate::ui::drones::paint(painter, &pt, &drones);
+                        crate::ui::position::paint(painter, &pt, &fixes);
                         for p in &located {
                             if map.selected.as_deref() == Some(p.a.icao.as_str()) {
                                 let c = projector.project(lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap())).to_pos2();

@@ -8,6 +8,7 @@ mod calibrate;
 mod licences;
 mod mcp;
 mod packet_bbs;
+mod position;
 mod radioid;
 mod remote;
 mod rtltcp;
@@ -165,6 +166,12 @@ enum Cmd {
     /// Example (own session): rustsdr mcp --device demo
     /// Example (control the running app): rustsdr mcp --connect http://127.0.0.1:7357/mcp
     Mcp(mcp::McpArgs),
+    /// Estimate your own position from known transmitters: VOR bearings, DAB single-frequency
+    /// network delays, cell timing (calibrated at a known place) and signal strength.
+    ///
+    /// Example: rustsdr position --device rtlsdr --freq 114.5M --decode vor --seconds 30 --db navaids.csv
+    /// Calibrate cells where you know you are: rustsdr position --device rtlsdr --freq 935.2M --decode cellscan --calibrate 55.676,12.568
+    Position(position::PositionArgs),
     /// Download RadioID.net's amateur DMR/NXDN ID and repeater lists (only changed ones), or look up an ID.
     ///
     /// Example: rustsdr radioid download   then   rustsdr radioid 2620001
@@ -228,6 +235,7 @@ async fn main() {
         Cmd::PacketBbs(args) => tokio::task::spawn_blocking(move || packet_bbs::run(&args, &stop)).await.expect("packet-bbs task"),
         Cmd::Licences(args) => tokio::task::spawn_blocking(move || licences::run(&args, &stop)).await.expect("licences task"),
         Cmd::Mcp(args) => tokio::task::spawn_blocking(move || mcp::run(args, &stop)).await.expect("mcp task"),
+        Cmd::Position(args) => tokio::task::spawn_blocking(move || position::run(&args, &stop)).await.expect("position task"),
         Cmd::Radioid(args) => tokio::task::spawn_blocking(move || radioid::run(&args)).await.expect("radioid task"),
         Cmd::Sigid(args) => tokio::task::spawn_blocking(move || sigid::run(&args, &stop)).await.expect("sigid task"),
         Cmd::Bits(args) => tokio::task::spawn_blocking(move || bits::run(&args, &stop)).await.expect("bits task"),

@@ -1044,7 +1044,7 @@ impl App {
         let label = dvbt.as_ref().and_then(|s| s["freq_hz"].as_f64()).or(picked).map_or(label.to_string(), fmt_hz);
         let settings = if let Some(s) = dvbt {
             s
-        } else if matches!(id, "cellscan" | "gsm" | "sonde") {
+        } else if matches!(id, "cellscan" | "gsm" | "sonde" | "vor") {
             json!({ "freq_hz": hz })
         } else if matches!(id, "wxsat" | "acars") {
             json!({ "mode": preset })

@@ -4196,3 +4196,30 @@ fn transmit_tab_gate_dry_run_and_stop() {
     // The demo receiver had to let go of the radio, and has it back.
     assert!(wait_until(&mut h, |h| h.state().running_and_view().0), "the receiver did not come back");
 }
+
+/// Position: two listed VORs whose radials are heard give a bearings fix and a combined one in the
+/// tab; a measurement from a VOR not in the list is shown as such.
+#[test]
+fn position_tab_shows_a_bearings_fix() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    open_tool(&mut h, "🎯 Position");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Nothing measured yet.").is_some()), "no Position tab");
+    // A receiver at 55.700 N 12.300 E: KAS is due north-east of it, RSD south-east (radials from the station, magnetic, 2° east variation).
+    let csv = "kind,id,name,lat,lon,freq_hz,mag_var_deg\nvor,KAS,Kastrup,55.912,12.678,112500000,2\nvor,RSD,Roskilde,55.488,12.678,114500000,2\n";
+    let radial = |from: (f64, f64)| {
+        let (p1, p2, dl) = (from.0.to_radians(), 55.7f64.to_radians(), (12.3 - from.1).to_radians());
+        (dl.sin() * p2.cos()).atan2(p1.cos() * p2.sin() - p1.sin() * p2.cos() * dl.cos()).to_degrees().rem_euclid(360.0) - 2.0
+    };
+    let ev = |id: &str, f: f64, at: (f64, f64)| ("vor", serde_json::json!({ "radial_deg": radial(at), "quality": 1.0, "ident": id, "freq_hz": f }));
+    h.state_mut().inject_position(csv, &[
+        ev("KAS", 112.5e6, (55.912, 12.678)),
+        ev("RSD", 114.5e6, (55.488, 12.678)),
+        ("vor", serde_json::json!({ "radial_deg": 10.0, "quality": 1.0, "ident": "ZZZ", "freq_hz": 117.0e6 })),
+    ]);
+    // The bearings fix and the combined one.
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("55.70000° N, 12.30000° E").count() == 2), "no fix at the receiver");
+    assert!(h.query_by_label("Combined").is_some(), "no combined fix");
+    assert!(h.query_by_label("Kastrup").is_some() && h.query_by_label("not in the list").is_some(), "measurement table");
+    save(&mut h, "position");
+}

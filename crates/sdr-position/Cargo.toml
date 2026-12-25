@@ -1,0 +1,12 @@
+[package]
+name = "sdr-position"
+description = "The receiver's own position from known fixed transmitters: VOR bearings, single-frequency-network delays (TDOA), cell timing calibrated at a known place, and signal strength, fused into one fix with error ellipses. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

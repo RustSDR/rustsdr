@@ -18,6 +18,7 @@ Chrome or Edge.
 | **Listen** | WFM with stereo and RDS, NFM, AM, SSB, CW · several receivers per radio · recording · speech-to-text transcripts |
 | **Decode** | Digital voice (DMR, P25, NXDN, D-Star, YSF, M17) with trunk following · aircraft (ADS-B, ACARS, VDL2, HFDL, Inmarsat aero) · VOR and ILS navaids · ships (AIS) · pagers · APRS · DAB+ and DRM radio · weather satellites · radiosondes · 406 MHz distress beacons · GPS/Galileo position · TETRA · DECT · GSM cell info · Inmarsat-C · LoRa/Meshtastic and LoRa APRS · ISM sensors · JS8, FT8 and WSPR |
 | **Watch** | 🛡 Survey › 📶 Band monitor: live or swept bands, signal log, rings view, overnight watch · 🔎 Room: find unknown transmitters in a room, compare with a saved normal, what your computer gives off (load test waterfall, screen and keyboard labs on your own equipment) · drone links, Remote ID and DJI DroneID (opt-in) |
+| **Position** | 🎯 Where your receiver is without GPS: VOR bearings, DAB network delays, cell timing calibrated at a known place and signal strengths, each with its error ellipse on the map and combined; stays on your computer |
 | **Measure** | 📉 Antenna analyser with a NanoVNA or your own SDR plus a noise source and bridge: SWR, impedance, Smith chart, cable length and faults, calibration, Touchstone files ([docs/vna.md](docs/vna.md)) · 📐 antenna calculator |
 | **Experiment** | 🔀 Flowgraph: wire filters, demodulators, bit and packet blocks and probes on a canvas, GNU Radio style, and run the graph on a receiver |
 | **Identify** | The Identify tab: measure a signal and match it against the Signal Identification Wiki database, and the AI when nothing matches · official licence registers · harmonics and spurs grouped under their source |
@@ -85,6 +86,7 @@ The code follows clean architecture: dependencies point inward, from the app to 
 | `sdr-plugin-api` | Plugin contract (`DevicePlugin`, `RxChannelPlugin`, `Registry`, `test_rx_channel`) |
 | `sdr-session` | Use cases: plugin host, DSP pipeline (shift → decimate → channel), spectrum |
 | `sdr-vocoder` | Speech decoders for digital voice: AMBE+2 3600x2450, D-Star AMBE 3600x2400, IMBE 7200x4400, Codec 2 3200/1600 (M17) |
+| `sdr-position` | The receiver's own position from known transmitters: bearings, TDOA, calibrated cell timing, signal strength and their fusion, with error ellipses (no I/O) |
 | `sdr-sat` | Satellites from TLEs: SGP4 position/track, look angles, pass prediction, Doppler, footprint (no I/O) |
 | `sdr-catalog` | Presets as JSON: the built-in `config/*.json` documents merged with the user's own files by key |
 | `sdr-txmodes` | Transmit signals from text for the HackRF: voice from WAV files (AM, NFM, WFM, SSB) and the amateur digital modes built with the encoders in the tree |

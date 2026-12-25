@@ -435,6 +435,7 @@ pub struct App {
     pub(crate) vna: crate::ui::vna::Vna,
     pub(crate) sky: crate::ui::sky::Sky,
     pub(crate) sid: crate::ui::sid::Sid,
+    pub(crate) position: crate::ui::position::Position,
     pub(crate) spectro3d: crate::ui::spectro3d::Spectro3d,
     pub(crate) mapdata: crate::ui::mapdata::MapData,
     /// Where aircraft positions came from this session, for the Map's coverage heat map.
@@ -665,6 +666,7 @@ impl App {
             vna: crate::ui::vna::Vna::new(opts.audio),
             sky: Default::default(),
             sid: Default::default(),
+            position: Default::default(),
             spectro3d: Default::default(),
             mapdata: Default::default(),
             heat: Default::default(),
@@ -1100,6 +1102,7 @@ impl App {
                 None => _ = self.rig.dec.kinds.insert(p.kind.clone(), (1, p.payload.clone())),
             }
             self.presence_observe(&p.kind, &p.payload);
+            self.position_observe(p.source, &p.kind, &p.payload);
             if p.kind == "digital" {
                 self.trunk_event(p.source, &p.payload);
             }
@@ -3937,6 +3940,8 @@ pub(crate) struct Prefs {
     /// Keep the last minute of raw radio, to mark a signal after it has gone (Option-drag). Off by
     /// default: it costs work on the radio's thread for every block.
     pub(crate) keep_iq: bool,
+    /// Send the Position tab's estimate to MQTT and assistants (off: it stays local).
+    pub(crate) share_position: bool,
     /// Hide the colour controls under the waterfall (🎨 Colours in the status bar).
     pub(crate) hide_colours: bool,
     /// Spectrum: keep each frequency's highest level (a second line), and average this many
@@ -4438,6 +4443,7 @@ impl eframe::App for App {
         self.vna_frame(&ctx);
         self.sky_frame(&ctx);
         self.sid_frame(&ctx);
+        self.position_frame(&ctx);
         self.spectro3d_frame(&ctx);
         self.schedule_frame(&ctx);
         self.flow_frame(&ctx);

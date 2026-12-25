@@ -6,7 +6,9 @@ keeps its own license and copyright notice as well.
 
 Libraries that Cargo downloads at build time are not in the repository and are not listed here: CI checks their
 licenses with `cargo deny check licenses` ([deny.toml](deny.toml)). Sources that were only read (standards,
-manuals, other projects' code) are logged in [KNOWLEDGE.md § Provenance](KNOWLEDGE.md#provenance).
+manuals, other projects' code) are logged in [KNOWLEDGE.md § Provenance](KNOWLEDGE.md#provenance). Data the app downloads only when the user asks
+is not in the repository either; its sources and licences are in KNOWLEDGE.md (for example the Position tab's
+OurAirports navaids, public domain, and OpenCellID cells, CC BY-SA 4.0, fetched with the user's own token).
 
 | Software or data | Version | License | Where in this repo | What it is used for | Changes |
 |---|---|---|---|---|---|

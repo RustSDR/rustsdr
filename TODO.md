@@ -51,6 +51,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] A hardware smoke test per release, per OS and in Chrome: HackRF and RTL-SDR play FM broadcast (both pass from the command line on macOS, the HackRF with RDS and with no short reads at 2–20 MS/s); the waterfall in the app keeps up at 20 MS/s (HackRF) and 2.4 MS/s on the web.
 
 ### Decoders on air
+- [ ] 🎯 Position on air (checked on generated signals and hand-built events only): two or three real VORs (bearings against a known spot; the VOR reading 21–23° low below matters here), DAB TII delays in a real single-frequency network (do the sites' static delays need listing?), and cells: calibrate at home with the cell scan, move a few km, compare. The receiver's clock drift between cells timed seconds apart is taken out with the median carrier ppm (checked on generated timings); check how well that holds over a band scan of a minute.
 - [ ] M17 voice against a real capture (levels, frame order).
 - [ ] P25 Phase 2 on a real system; NXDN control channel on a real site.
 - [ ] A trunked DMR/P25/NXDN system: call following and LRRP; Cap+/Con+/XPT and LRRP token layouts are `shortcut: [U]`.
@@ -83,6 +84,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 - [ ] Work through [docs/open-source-survey.md](docs/open-source-survey.md) § What to do first: every decoder still unchecked on a real recording gets one from the survey's list.
 - [ ] RDS TMC: check quantifiers, supplementary information, length of route and start/stop times against a recording; supplementary codes outside the short own-wording list show as numbers.
+- [ ] DVB-T single-frequency networks for 🎯 Position TDOA: per-transmitter delays from the channel impulse response (the cell id in TPS identifies no single site), emitted like DAB's `dab_tii`.
 - [ ] DVB-T2 (Denmark uses T2; SDRangel): needs ETSI EN 302 755 first. Watching DVB-T in the app needs a licence-compatible video decoder (openh264 for H.264).
 - [ ] LRPT: the 80k interleaved mode is checked only on synthetic soft bits; it needs a real recording. No openly licensed one was found: SatDump, meteor_decode and meteor_demod ship none, and the public Meteor repos hold only 72k IQ or decoded CADUs.
 - [ ] Protocol catalogue: EnOcean, Sigfox, DECT NR+, a Wi-Fi beacon list from the SDR (only if worth it); Z-Wave Long Range (headers), wM-Bus N mode channel g (19.2 kbit/s 4-GFSK); BLE 2M/coded PHY, Zigbee 868/915 BPSK (SDRangel), a Zigbee network map; GNSS BeiDou B1I.

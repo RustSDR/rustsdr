@@ -5458,6 +5458,7 @@ dependencies = [
  "sdr-mqtt",
  "sdr-packet",
  "sdr-plugin-api",
+ "sdr-position",
  "sdr-radar",
  "sdr-radioid",
  "sdr-remoteid",
@@ -6349,6 +6350,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-position"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sdr-radar"
 version = "0.1.0"
 dependencies = [
@@ -6478,6 +6487,7 @@ dependencies = [
  "sdr-mcp",
  "sdr-packet",
  "sdr-plugin-api",
+ "sdr-position",
  "sdr-radar",
  "sdr-radioid",
  "sdr-remoteid",

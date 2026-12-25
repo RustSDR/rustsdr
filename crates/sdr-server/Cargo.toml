@@ -67,6 +67,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 sdr-diagnose = { path = "../sdr-diagnose" }
 sdr-mcp = { path = "../sdr-mcp" }
 sdr-radioid = { path = "../../adapters/radioid" }
+sdr-position = { path = "../sdr-position" }
 sdr-sigid = { path = "../../adapters/sigid" }
 sdr-dev-hackrf = { path = "../../plugins/devices/hackrf" }
 sdr-dev-airspy = { path = "../../plugins/devices/airspy" }
