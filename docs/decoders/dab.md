@@ -23,7 +23,7 @@ Once RustSDR locks onto an ensemble, it shows the ensemble name and its station 
 
 Under **Ensemble data** you see more of what the ensemble sends:
 
-- **Transmitters heard.** Many DAB transmitters add an ID to the short silence at the start of each frame (TII). RustSDR lists each ID it hears as main/sub (for example 3/5), with its level in dB below the strongest. RustSDR has no list of transmitter sites, so it shows only the IDs. For each ID it also measures how many microseconds after the first transmitter its signal arrives, every 1.5 seconds (`dab_tii` events with `eid`, `main`, `sub`, `level_db`, `delay_us` and `delay_ok`, which is false when the delay is unsure), for position finding.
+- **Transmitters heard.** Many DAB transmitters add an ID to the short silence at the start of each frame (TII). RustSDR lists each ID it hears as main/sub (for example 3/5), with its level in dB below the strongest. RustSDR has no list of transmitter sites, so it shows only the IDs. For each ID it also measures how many microseconds after the first transmitter its signal arrives, every 1.5 seconds (`dab_tii` events with `eid`, `main`, `sub`, `level_db`, `delay_us` and `delay_ok`, which is false when the delay is unsure). The 🎯 Position tab uses the delays between transmitters of one network, and the levels, to work out where you are; see [Your own position](../guide.md#your-own-position--position).
 - **Announcements.** Which kinds of announcement each station takes part in (traffic, news, weather and so on), and any announcement on air now.
 - **Data.** The data services a station has, such as the slideshow or the programme guide.
 - **Service following.** Where the same stations are on other ensembles or on FM, with their frequencies.
@@ -34,7 +34,7 @@ dots on the diagonals mean a clean signal.
 
 ## Scan
 
-**Available now:** *Scan ensembles* sweeps the Band III blocks 5A–13F and lists every DAB ensemble it hears, with its stations and signal quality. The radio is busy for 20–90 seconds while it scans. It needs a radio (or the demo radio), not a recording, and is not in the browser build.
+**Available now:** *Scan ensembles* sweeps the Band III blocks 5A–13F and lists every DAB ensemble it hears, with its stations and signal quality. The radio is busy for 20–90 seconds while it scans. It needs a radio (or the demo radio), not a recording.
 
 ## Recordings
 

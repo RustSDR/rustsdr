@@ -27,7 +27,7 @@ Each network (home ID) and node appears in the device table with the frame type 
 
 ## Scan
 
-There is no scan for Z-Wave yet. Hopping between the 868 MHz sub-bands is planned. The two European frequencies are fixed, so pick one.
+*🔍 Scan bands* on the card listens 11 s on each band in its list (bands close together at once) and lists those where something was decoded; click one to start the decoder there. The radio is busy until it is done.
 
 ## Nothing decodes?
 

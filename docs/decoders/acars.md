@@ -31,7 +31,7 @@ Each message shows whether it came by ACARS, VDL2 or AERO (satellite), the aircr
 
 ## Scan
 
-There is no scan yet. Listening to all European ACARS channels at once is planned. Pick 131.725 MHz for ACARS or 136.975 MHz for VDL2 to start.
+*🔍 Scan bands* on the card listens 21 s on each band in its list (bands close together at once) and lists those where something was decoded; click one to start the decoder there. The radio is busy until it is done. Without a scan, pick 131.725 MHz for ACARS or 136.975 MHz for VDL2 to start.
 
 ## Nothing decodes?
 

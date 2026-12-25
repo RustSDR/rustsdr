@@ -32,7 +32,7 @@ A list of cells, each with its channel number (ARFCN), location area and cell ID
 - **Layout:** whether the control channels are combined, and the neighbour channels (ARFCN list).
 - **Power:** the received level.
 
-Each cell event also carries `power_dbfs` (the level against the radio's full scale) and `rx_time_us`: when the cell's frames start by the receiver's own clock, modulo the 4.615 ms frame (with `rx_at_s`, that time in seconds since the decoder started), for position finding from timing differences between cells.
+Each cell event also carries `power_dbfs` (the level against the radio's full scale) and `rx_time_us`: when the cell's frames start by the receiver's own clock, modulo the 4.615 ms frame (with `rx_at_s`, that time in seconds since the decoder started), for position finding from timing differences between cells: the 🎯 Position tab uses them, against a calibration you make at a known place, and the power as a rough distance; see [Your own position](../guide.md#your-own-position--position).
 
 Under **Export** you can save the decoded System Information as a Wireshark `.pcap` file (GSMTAP), or stream it live to Wireshark on `127.0.0.1:4729`. A button copies the Wireshark command to run. Only broadcast System Information is written; paging is never exported. Saving and streaming work in the desktop app.
 

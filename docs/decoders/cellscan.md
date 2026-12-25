@@ -26,7 +26,7 @@ Masts send day and night. Look in the spectrum for a strong, steady carrier abou
 
 A table of cells with their channel, the offset at which they are heard, the error in ppm, the base station code, network, area and cell number. When the measurement is steady, the result shows the error and its spread. **Apply** sets the correction for this one dongle (by driver and serial number), keeps it, and measures again. The correction is then applied every time that dongle is opened.
 
-Each `cell` event also carries `rx_time_us`: when the cell's frames start by the receiver's own clock, modulo the frame (4.615 ms on GSM, 10 ms on LTE), with `rx_at_s` (that time in seconds since the decoder started), and on GSM `power_dbfs`, for position finding from timing differences between cells.
+Each `cell` event also carries `rx_time_us`: when the cell's frames start by the receiver's own clock, modulo the frame (4.615 ms on GSM, 10 ms on LTE), with `rx_at_s` (that time in seconds since the decoder started), and on GSM `power_dbfs`, for position finding from timing differences between cells: the 🎯 Position tab uses them, against a calibration you make at a known place, and the power as a rough distance; see [Your own position](../guide.md#your-own-position--position).
 
 ## Scan
 

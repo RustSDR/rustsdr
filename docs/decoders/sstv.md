@@ -31,7 +31,7 @@ When a picture starts, it appears and grows line by line, with its mode and size
 
 ## Scan
 
-There is no scan for SSTV or fax yet. Hopping between HF bands on a schedule is planned. For the ISS, use the map's next passes instead.
+*🔍 Scan bands* on the card hops round the bands in its list, 120 s on each, until you stop it, and lists what was decoded on each band in the latest round; click one to start the decoder there. Only the dial changes: nothing is sent. The radio is busy meanwhile. For the ISS, use the map's next passes instead.
 
 ## Nothing decodes?
 

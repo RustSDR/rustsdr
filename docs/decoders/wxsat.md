@@ -35,6 +35,8 @@ While a satellite passes, the picture appears line by line. AHRPT and HRPT give 
 
 For Meteor LRPT, *Save soft symbols* writes what the demodulator hears to a `.s` file in the recordings folder (signed bytes, I and Q in turn, as SDR++'s Meteor demodulator writes them), so SatDump or another decoder can work on the pass later.
 
+A Meteor pass can also tell where you are: the 🎯 Position tab's *Satellite Doppler* section measures the LRPT carrier's Doppler slide through a pass and works out your position from it. See [Satellite Doppler](../guide.md#satellite-doppler-your-position-from-satellite-passes).
+
 ## Scan
 
 A scan does not fit satellites. Instead, the 🗺 Map's satellite panel shows the next passes over you once you have set your location and fetched the satellite's orbit (*Update orbit*; nothing is downloaded until you click). During a pass, *Track Doppler* there keeps correcting the tuning for the satellite's Doppler shift. The 🕑 Schedule tab can start this decoder by itself during every pass of a satellite above a height you choose, and put your tuning back afterwards.

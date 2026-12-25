@@ -44,7 +44,7 @@ Programs written for JS8Call can read what RustSDR hears: turn on Settings › N
 - Changed on request: `STATION.SET_GRID`, `STATION.SET_INFO`, `STATION.SET_STATUS`, `MODE.SET_SPEED`, `RIG.SET_FREQ` (moves only the receiver and your audio offset), `INBOX.STORE_MESSAGE` (held for that station, answered with `INBOX.MESSAGE` and its `ID`).
 - `TX.SEND_MESSAGE` and `TX.SET_TEXT` only put the text in the transmit box, when transmitting is set up; nothing goes out until you click Send.
 
-Settings › Network also sends to other logging programs, each off by default: **WSJT-X UDP messages** (every decode, a heartbeat every 15 s and each logged QSO, to 127.0.0.1:2237), the **N1MM Logger+** ADIF broadcast of each logged QSO (127.0.0.1:2333), and each logged QSO to **N3FJP**'s logging API (TCP, 127.0.0.1:1100). Under *Report what you hear*, **JS8NET** gets what you hear as JS8Call sends it (spot.js8call.com, once a minute), and **APRS-IS** gets the position of a station that sends its locator to `@APRSIS`, filed under your callsign.
+Settings › Network also sends to other logging programs, each off by default: **WSJT-X UDP messages** (every decode, a heartbeat every 15 s and each logged QSO, to 127.0.0.1:2237), the **N1MM Logger+** ADIF broadcast of each logged QSO (127.0.0.1:2333), and each logged QSO to **N3FJP**'s logging API (TCP, 127.0.0.1:1100). Under *Report what you hear*, **PSK Reporter** gets the stations you hear, **JS8NET** gets what you hear as JS8Call sends it (spot.js8call.com, once a minute), and **APRS-IS** gets the position of a station that sends its locator to `@APRSIS`, filed under your callsign.
 
 ## Inbox
 
@@ -61,7 +61,7 @@ Under it, **What JS8Call would answer** shows, for each request to you (`SNR?`, 
 
 ## Scan
 
-There is no scan for JS8 yet. Hopping between HF bands on a schedule is planned. For now, pick the band that suits the time of day.
+*🔍 Scan bands* on the card hops round the bands in its list, 32 s on each, until you stop it, and lists what was decoded on each band in the latest round; click one to start the decoder there. Only the dial changes: nothing is sent. The radio is busy meanwhile.
 
 ## Nothing decodes?
 

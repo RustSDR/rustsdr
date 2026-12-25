@@ -38,7 +38,7 @@ Long addresses and the IPv6 addresses made from them are never shown. The key is
 
 ## Scan
 
-There is no scan for Zigbee yet. Stepping through channels 11–26 is planned. For now, try the listed channels one by one.
+*🔍 Scan bands* on the card listens 8 s on each band in its list and every other Zigbee channel, 11 to 26 (bands close together at once) and lists those where something was decoded; click one to start the decoder there. The radio is busy until it is done.
 
 ## Nothing decodes?
 

@@ -51,7 +51,7 @@ A device that sends part of its data in the scan response (SwitchBot) is read wi
 
 ## Scan
 
-There is no scan for BLE yet. Cycling through channels 37–39 is planned, but one channel already shows nearly every device.
+*🔍 Scan bands* on the card listens 3 s on each band in its list (bands close together at once) and lists those where something was decoded; click one to start the decoder there. The radio is busy until it is done. One channel already shows nearly every device.
 
 ## Nothing decodes?
 

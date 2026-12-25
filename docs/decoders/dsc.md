@@ -25,7 +25,7 @@ Each call shows its format and category (routine, safety, urgency, distress), th
 
 ## Scan
 
-No scan is needed for channel 70. Including 2187.5 kHz in planned HF band hopping is on the list.
+No scan is needed for channel 70. *🔍 Scan bands* on the card hops round the bands in its list, 60 s on each, until you stop it, and lists what was decoded on each band in the latest round; click one to start the decoder there. Only the dial changes: nothing is sent. The radio is busy meanwhile. It visits channel 70 and 2187.5 kHz.
 
 ## Nothing decodes?
 

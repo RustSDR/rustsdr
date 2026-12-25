@@ -36,7 +36,7 @@ FLEX, POCSAG and GSC were checked on real recordings: Dutch P2000 FLEX at 1600 b
 
 ## Scan
 
-There is no scan for pager bands yet; it is planned. For now, use the 📶 Band monitor to find busy frequencies, then start the decoder there.
+*🔍 Scan bands* on the card listens 12 s on each band in its list (bands close together at once) and lists those where something was decoded; click one to start the decoder there. The radio is busy until it is done. To find other busy frequencies, use the 📶 Band monitor, then start the decoder there.
 
 ## Nothing decodes?
 

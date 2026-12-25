@@ -84,6 +84,14 @@ the alternatives list the classes that also fit. Below about 6 dB SNR nothing is
 
 ## How to use it
 
+In the app, the 🔧 Workbench opens on its **Analyse** page. *Open a recording…* (WAV, SigMF,
+.sdriq or raw), pick one from *Recent*, *Capture from receiver*, or *Try a demo signal*. Every
+emission is boxed on a zoomable overview and listed, with its groups. Pick one to see its card:
+the class and how sure, the numbers, why, the bits, and the decoders, services and Signal ID
+entries that fit, with the modulation views under it. *Export report*, *Export emission* (SigMF),
+*Send bits to Protocol*, *Analyse all* and *Measure by hand* (the manual tools) are on the page.
+See the [guide](../guide.md) under 🔧 Workbench for every button.
+
 From the command line:
 
 ```

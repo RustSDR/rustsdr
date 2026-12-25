@@ -28,11 +28,11 @@ Listen in USB on the dial frequency. The beacons sit in a 200 Hz window about 1.
 
 ## What you will see in RustSDR
 
-Every two minutes, each beacon heard in that slot appears with its call sign, grid square, reported power (30 dBm is 1 W), signal-to-noise ratio, frequency drift and, once your location is set, its distance. Spots also appear on the map. WSPR decodes down to about −29 dB signal-to-noise.
+Every two minutes, each beacon heard in that slot appears with its call sign, grid square, reported power (30 dBm is 1 W), signal-to-noise ratio, frequency drift and, once your location is set, its distance. Spots also appear on the map. WSPR decodes down to about −29 dB signal-to-noise. Settings › Network › *Report what you hear* (off by default) uploads your decodes to WSPRnet under your callsign and locator. Nothing is sent by radio.
 
 ## Scan
 
-There is no scan for WSPR yet. Hopping between bands on a schedule, as many WSPR listeners do, is planned.
+*🔍 Scan bands* on the card hops round the bands in its list, 242 s on each, until you stop it, and lists what was decoded on each band in the latest round; click one to start the decoder there. Only the dial changes: nothing is sent. The radio is busy meanwhile. Each stop lasts two WSPR periods.
 
 ## Nothing decodes?
 

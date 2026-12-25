@@ -31,7 +31,7 @@ RDS is part of FM broadcast radio, **87.5–108 MHz**. In Denmark, as in the res
 
 ## What you will see in RustSDR
 
-There is no separate decoder to start: RDS is decoded by the receiver in **WFM** mode. Tune to an FM station and the panel above the receiver controls shows the station name in large letters, a STEREO mark when the station sends stereo cleanly, the long name, the programme type (and its own words for it), the country, and the radio text below. Below the text: "Now playing" with artist and title when the station tags them, the other frequencies of the programme, and the broadcaster's other stations. Accented letters such as æ, ø and å come out right. On the command line and for AI assistants, the PI code, traffic flags, clock time and regional frequencies are available too.
+There is no separate decoder to start: RDS is decoded by the receiver in **WFM** mode. Tune to an FM station and the panel above the receiver controls shows the station name in large letters, a STEREO mark when the station sends stereo cleanly, the long name, the programme type (and its own words for it), the country, and the radio text below. Below the text: "Now playing" with artist and title when the station tags them, the other frequencies of the programme, and the broadcaster's other stations. When a station sends other frequencies, *Follow when it fades* (off by default) moves to a stronger one after the station stays weak for 3 s, and comes back if it is not 6 dB better. Accented letters such as æ, ø and å come out right. On the command line and for AI assistants, the PI code, traffic flags, clock time and regional frequencies are available too.
 
 Stations that send traffic messages (TMC) get a **Traffic messages (TMC)** list below: what is happening (with amounts such as the speed in a queue or the length of a delay, and advice such as "drive carefully"), the place, how far along the road it reaches and for how many kilometres, how long it should last and from when until when, a speed limit and a diversion when the message has them. A place is a number in the country's location table. The tables belong to the road authorities, so RustSDR does not ship them: download the table for your country from its road authority (a zip in the TMC exchange format) and pick it with **Open location table…** in the desktop app. It is kept in the settings folder, and places then show their road and name, with a button to see them on the map. Some services encrypt their places; those stay hidden.
 
@@ -39,7 +39,7 @@ In North America stations use RBDS, where the programme type numbers mean other 
 
 ## Scan
 
-There is no FM station scan yet. Listing every FM station with its RDS name is planned. For now, click on peaks in the spectrum between 87.5 and 108 MHz, or use the 📶 Band monitor.
+**Available now:** in WFM, the receiver's panel has a *Station list*: *🔍 Scan FM band* sweeps 87.5–108 MHz and lists every station with its frequency, its RDS name, whether it is in stereo and its level. Click a station to listen there. The radio is busy for about half a minute.
 
 ## Nothing decodes?
 

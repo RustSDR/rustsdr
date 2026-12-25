@@ -26,7 +26,7 @@ Each message is shown with the station letter, message type and number, and its 
 
 ## Scan
 
-There is no scan for NAVTEX. The three frequencies are fixed. HF band hopping on a schedule is planned and will include 4209.5 kHz.
+The three frequencies are fixed. *🔍 Scan bands* on the card hops round the bands in its list, 60 s on each, until you stop it, and lists what was decoded on each band in the latest round; click one to start the decoder there. Only the dial changes: nothing is sent. The radio is busy meanwhile.
 
 ## Nothing decodes?
 

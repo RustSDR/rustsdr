@@ -29,7 +29,7 @@ Text appears as it is received, letter by letter. RustSDR finds the speed (45 to
 
 ## Scan
 
-There is no scan for RTTY yet. Hopping between HF bands on a schedule is planned.
+*🔍 Scan bands* on the card hops round the bands in its list, 30 s on each, until you stop it, and lists what was decoded on each band in the latest round; click one to start the decoder there. Only the dial changes: nothing is sent. The radio is busy meanwhile.
 
 ## Nothing decodes?
 

@@ -43,7 +43,7 @@ Each entry is a channel name and its key in base64, as the Meshtastic and MeshCo
 
 ## Scan
 
-There is no scan for LoRa yet. Hopping between the EU 868 MHz channels is planned.
+*🔍 Scan bands* on the card listens 30 s on each band in its list and the eight LoRaWAN channels of EU868, which are only counted (bands close together at once) and lists those where something was decoded; click one to start the decoder there. The radio is busy until it is done.
 
 ## Nothing decodes?
 

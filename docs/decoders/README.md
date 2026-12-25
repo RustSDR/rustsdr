@@ -4,7 +4,7 @@ Background pages for every decoder and signal tool in RustSDR: what the signal i
 
 Every decoder's list shows when each message came, as your local clock time. "Save every decode to a daily log file" on any decoder's card writes each decoded message as one JSON line (`{"time", "kind", "data"}`) to `Recordings/Decoded/<decoder>-<date>.jsonl`, one file per decoder and day; the switch is the same for all of them. Drones have their own log switch, which hides operator IDs and rounds positions (see [Remote ID](remote_id.md)).
 
-The APRS, ISM, pager, RTTY, AIS and weather-satellite cards have 🔀 Open as flowgraph: the decoder's signal processing as blocks in the Flowgraph tab, ending in its protocol block, so you can watch and change each step. In a flowgraph every decoder is also a block of its own, behind any filter you like.
+The APRS, ISM, pager, RTTY, AIS, DTMF & selective call and weather-satellite cards have 🔀 Open as flowgraph: the decoder's signal processing as blocks in the Flowgraph tab, ending in its protocol block, so you can watch and change each step. In a flowgraph every decoder is also a block of its own, behind any filter you like.
 
 ## Aviation
 
@@ -58,7 +58,10 @@ The APRS, ISM, pager, RTTY, AIS and weather-satellite cards have 🔀 Open as fl
 - [868 MHz home automation](homeauto.md): MAX! and Homematic thermostats, KNX RF switches and sensors, PCA 301 energy plugs.
 - [Zigbee](zigbee.md): Zigbee lights and sensors on 2.4 GHz.
 - [Wi-SUN](wisun.md): smart electricity meters and street lights on 868 MHz.
+- [Badger ORION water meters (915 MHz)](badger_orion.md): North American water meters of the fast GIF2020 kind.
 - [Bluetooth LE adverts](ble_adv.md): phones, watches, trackers and beacons announcing themselves.
+- [nRF24 links (2.4 GHz)](nrf24.md): MySensors home sensors, DIY sensor nodes and wireless keyboards and mice.
+- [ANT+ sports sensors](ant.md): heart-rate straps and bike speed, cadence and power sensors.
 - [LoRa · Meshtastic · MeshCore](lora.md): off-grid text messages and positions, and LoRa APRS.
 
 ## Weather and satellites
@@ -78,6 +81,7 @@ The APRS, ISM, pager, RTTY, AIS and weather-satellite cards have 🔀 Open as fl
 ## Drones
 
 - [Drones (Remote ID)](remote_id.md): drones' electronic number plates.
+- [DJI DroneID (opt-in)](remote_id.md#dji-droneid-opt-in): position and pilot position from older DJI drones' own broadcast; off until you switch it on in Settings › Tuning.
 - See also [Analog TV and FPV video](atv.md) and the drone-links mode of the [📶 Band monitor](activity.md).
 
 ## Mobile networks

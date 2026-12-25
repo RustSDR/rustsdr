@@ -25,7 +25,7 @@ Each meter appears in the device table with its maker (a three-letter code), met
 
 ## Scan
 
-There is no scan for meters yet. Hopping between the 868 MHz sub-bands is planned. Start with 868.95 MHz.
+*🔍 Scan bands* on the card listens 13 s on each band in its list (bands close together at once) and lists those where something was decoded; click one to start the decoder there. The radio is busy until it is done. Without a scan, start with 868.95 MHz.
 
 ## Nothing decodes?
 

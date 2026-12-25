@@ -33,7 +33,7 @@ One line, updated every second:
 
 Which kind of ILS signal it is follows from the depth of the tones (40 % in total for a localizer, 80 % for a glideslope). The ident appears after the decoder has heard it once (two letters: twice).
 
-Each VOR reading also goes out as an event with `freq_hz`, `ident`, `radial_deg` (magnetic, FROM the station) and `quality`, for tools such as position finding.
+Each VOR reading also goes out as an event with `freq_hz`, `ident`, `radial_deg` (magnetic, FROM the station) and `quality`. The 🎯 Position tab takes the bearings of two or more VORs (readings with a quality under 0.5 are left out) to work out where you are; see [Your own position](../guide.md#your-own-position--position).
 
 The demo radio has a VOR on 114.5 MHz (radial 123°, ident RSD) and a localizer on 110.3 MHz (ident IRS).
 

@@ -30,9 +30,11 @@ On a busy evening you can see dozens of stations in one period.
 
 At the end of each period, the decoded messages appear: signal-to-noise ratio, time offset, audio frequency, and the message itself, such as `CQ OZ1ABC JO55`. RustSDR picks out the calling and called station, the grid square and the signal report. Licensed amateurs who have set up transmitting (Settings › Transmit) get a compose box above the list; click a station to reply to it. A message goes out only when you click **Send** or one of the ready-made message buttons; pressing Enter does not send. Without CAT control (VOX), you first tick *My rig's dial is on …* once per session, and again when the dial changes. AI assistants (MCP) can only put a message in the box; you still click Send.
 
+Settings › Network › *Report what you hear* (off by default) uploads the stations you decode to PSK Reporter under your callsign and locator, as WSJT-X does. Nothing is sent by radio.
+
 ## Scan
 
-There is no scan for FT8 yet. Hopping between HF bands on a schedule is planned. For now, choose a band that is open at this time of day.
+*🔍 Scan bands* on the card hops round the bands in its list, 32 s on each, until you stop it, and lists what was decoded on each band in the latest round; click one to start the decoder there. Only the dial changes: nothing is sent. The radio is busy meanwhile.
 
 ## Nothing decodes?
 

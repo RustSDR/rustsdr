@@ -67,7 +67,7 @@ Every car sold in the EU since 2014 has a pressure sensor in each tyre valve, se
 
 ## Scan
 
-There is no scan for these bands yet; hopping between sub-bands is planned. The 📶 Band monitor can show where in the band signals appear.
+*🔍 Scan bands* on the card listens 20 s on each band in its list (bands close together at once) and lists those where something was decoded; click one to start the decoder there. The radio is busy until it is done. The 📶 Band monitor can show where in the band signals appear.
 
 ## Nothing decodes?
 

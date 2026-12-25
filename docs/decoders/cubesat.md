@@ -40,6 +40,8 @@ Look up the satellite's downlink frequency (gr-satellites and SatNOGS list them)
 
 Use one, not both. An outside tracker such as Gpredict can steer the frequency through the rigctl server instead.
 
+The same Doppler slide can also tell where you are: the 🎯 Position tab's *Satellite Doppler* section measures a cubesat beacon's carrier through a pass and works out your position from it. See [Satellite Doppler](../guide.md#satellite-doppler-your-position-from-satellite-passes).
+
 ## What you need
 
 - An RTL-SDR or another receiver for 145 and 435 MHz.

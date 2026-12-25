@@ -24,7 +24,7 @@ Start Morse/CW on the Decode tab. It switches the selected receiver to CW. Tune 
 
 ## Scan
 
-There is no scan for CW. The 📶 Band monitor can show where signals are on a band, and HF band hopping on a schedule is planned.
+There is no scan for CW. The [Skimmer](skimmer.md) lists every CW station in a band segment at once. The 📶 Band monitor can show where signals are on a band, and HF band hopping on a schedule is planned.
 
 ## Nothing decodes?
 
