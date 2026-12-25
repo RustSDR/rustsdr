@@ -16,7 +16,6 @@ What blocks the rest:
 
 ### Hardware tests (`#[ignore]`)
 Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --nocapture`.
-- [ ] Mini SDR (MSi2500): `sdr-dev-msi2500` `live_dongle_streams`.
 - [ ] Airspy R2 or Mini: `sdr-dev-airspy` `live_airspy_streams` (packed 12-bit samples, the real-to-IQ conversion, the spectrum the right way round).
 - [ ] Airspy HF+ (Dual port or Discovery): `sdr-dev-airspyhf` `live_airspyhf_streams` (the fine shift puts a known station on its frequency).
 - [ ] RTL-SDR and Mini SDR together: `sdr-app --test end_to_end` `live_two_devices_at_once` (an RTL-SDR with a HackRF passes: `RUSTSDR_DRIVER2=hackrf`).
