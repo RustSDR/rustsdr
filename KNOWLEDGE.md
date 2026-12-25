@@ -4,7 +4,7 @@ Every external link and reference read or cited while building RustSDR, grouped 
 Government/standards bodies and public specs are the primary sources. Open-source code under a license
 compatible with AGPL-3.0-only may be read and reused; whatever is copied or ported into this repository is
 listed in [THIRD_PARTY.md](THIRD_PARTY.md), with the rules for adding to it. Data sources (SigID, RadioID,
-licence registers, navaids, OpenCellID) are downloaded by the user on request, never bundled. The check for a newer release
+licence registers, navaids, OpenCellID, adsb.lol aircraft tracks) are downloaded by the user on request, never bundled. The check for a newer release
 (https://api.github.com/repos/RustSDR/rustsdr/releases/latest) is on by default and can be switched off in
 Settings › Window: a plain GET with the User-Agent `RustSDR` and nothing that identifies the user, at start
 and then daily on the desktop, on page load and then every 6 hours in the browser.
@@ -50,7 +50,7 @@ Which source was read, by whom and for what is logged row by row in [§ Provenan
 - OpenEar Windows TETRA decoder: https://www.rtl-sdr.com/openear-an-easy-to-use-windows-tetra-voice-decoder/
 - Physical layer π/4-DQPSK 18 ksym/s, 25 kHz carriers, 4 timeslots; codec ETSI EN 300 395-2 (ACELP); ciphers TEA1–4 (algorithms restricted). osmo-tetra / tetra-kit / telive are GPL references (facts only). Decrypting TEA traffic is a separate, legally sensitive step and out of scope.
 
-## Unintended RF emissions / TEMPEST (built: Sweep › This computer: load test with span waterfall, screen lab, keyboard lab; `crates/sdr-dsp/src/tempest.rs`)
+## Unintended RF emissions / TEMPEST (built: Survey › This computer: load test with span waterfall, screen lab, keyboard lab; `crates/sdr-dsp/src/tempest.rs`)
 - Keystroke detection from USB keyboard RF (arXiv 2509.00043, CC BY 4.0): https://arxiv.org/html/2509.00043v1
 - Spying keyboard presses with SDR: https://www.rtl-sdr.com/spying-keyboard-presses-software-defined-radio/
 - Stealing keys via EM emissions (Tel Aviv Univ.): https://www.rtl-sdr.com/stealing-encryption-keys-from-pcs-using-software-defined-radio-and-unintentional-electromagnetic-emissions/ · http://www.tau.ac.il/~tromer/radioexp/
@@ -127,8 +127,8 @@ Every rtl-sdr.com tutorial the user listed was read. Status: ✅ built (Round 10
 - Radiosonde — 400–406 MHz NFM; RTL-SDR; views: temp/humidity/pressure graphs + position map (KML). https://www.rtl-sdr.com/receiving-weather-balloon-data-with-rtl-sdr/ — ✅ sonde
 - NOAA APT — 137 MHz WFM (NOAA 15/18/19 now decommissioned); RTL-SDR + RHCP antenna; views: live image, false colour, pass list. https://www.rtl-sdr.com/rtl-sdr-tutorial-receiving-noaa-weather-satellite-images/ — ✅ wxsat APT
 - Meteor-M LRPT — 137.9 MHz QPSK (~12× APT res); RTL-SDR; views: multichannel image. https://www.rtl-sdr.com/rtl-sdr-tutorial-receiving-meteor-m-n2-lrpt-weather-satellite-images-rtl-sdr/ — ✅ wxsat LRPT
-- GOES-16/17 & GK-2A LRIT/HRIT — 1.694 GHz geostationary; **needs dish + SAWbird LNA + bias tee**; views: full-disk false-colour images every 10–30 min, timelapses, Viterbi error for alignment. https://www.rtl-sdr.com/rtl-sdr-com-goes-16-17-and-gk-2a-weather-satellite-reception-comprehensive-tutorial/ — 🧊 backlog (dish)
-- HRPT — ~1.7 GHz L-band; **needs dish/Yagi + LNA + wideband SDR**; views: high-res multichannel image. https://www.rtl-sdr.com/a-video-tutorial-about-receiving-hrpt-weather-satellite-images/ — 🧊 backlog (dish)
+- GOES-16/17 & GK-2A LRIT/HRIT — 1.694 GHz geostationary; **needs dish + SAWbird LNA + bias tee**; views: full-disk false-colour images every 10–30 min, timelapses, Viterbi error for alignment. https://www.rtl-sdr.com/rtl-sdr-com-goes-16-17-and-gk-2a-weather-satellite-reception-comprehensive-tutorial/ — ✅ wxsat GOES HRIT (needs the dish; GK-2A not built)
+- HRPT — ~1.7 GHz L-band; **needs dish/Yagi + LNA + wideband SDR**; views: high-res multichannel image. https://www.rtl-sdr.com/a-video-tutorial-about-receiving-hrpt-weather-satellite-images/ — ✅ wxsat NOAA HRPT and MetOp AHRPT (needs the dish)
 - Dead/zombie satellites — 136–138 / 150–400 MHz carriers; RTL-SDR + QFH + Gpredict (TLE/Doppler); views: waterfall presence, audio, tracking. https://www.rtl-sdr.com/receiving-dead-satellites-rtl-sdr/ — ✅ sat pass-predictor + Doppler; catalogue 🧊
 
 **Navigation (GNSS)**
@@ -230,15 +230,19 @@ TODO.md; finished task lists are in git history.
 - Web: Chromium with WebUSB, the radio on the browser's own machine, about 2–3 MS/s. WebUSB is Chromium only;
   a HackRF at full rate will not keep up in the browser; on Windows the radio needs WinUSB first (Zadig, see README).
 - JS8 transmit was first planned two ways: an HF rig (sound card + CAT) and direct from the HackRF. What is built:
-  JS8 and FT8/FT4 through the user's own transceiver only, on a click of Send. HackRF transmit was research only
-  at first; it is now decided for learning (next point).
+  JS8 and FT8/FT4 through the user's own transceiver on a click of Send, and from the HackRF under the transmit
+  gate (next point). HackRF transmit was research only at first; it is now decided for learning.
 - HackRF transmit for learning (TRANSMISSION.md): three modes, each enabled per session and never saved:
   conducted (dummy load, cable with at least 40 dB attenuation, or a shielded box; the band gate is lifted, the
   amplifier stays off), the licence-free SRD segments (power cap for the stated antenna, duty cycle counted) and
   the amateur bands (licence and callsign, a filter reminder). Aviation, marine, 406 MHz, GNSS and mobile bands
   are refused in every mode, as software cannot tell a cable from an antenna; their decoders keep using generated
   IQ files. The *Never* list (jamming, rolling codes, other people's devices, safety and navigation signals) stays
-  closed.
+  closed. Built as one gate, `sdr_session::transmit::Transmitter::transmit`, that every HackRF transmission goes
+  through (Transmit tab `crates/sdr-app/src/ui/sdr_tx.rs`, `rustsdr transmit-sdr`): the protected bands
+  (`config/transmit-protected.json`) are checked in every mode, conducted mode caps the gain at 20 dB, SRD mode caps
+  it from the stated antenna gain, and a transmission stops at the timeout (60 s by default). The modulators
+  (`crates/sdr-txmodes`, `sdr_dsp::modulate`) know how wide their signal is, so the gate checks the whole signal.
 - The second transmit path is the packet BBS gateway (`crates/ax25`, `adapters/packet`, `sdr_rig::packet`): it
   answers callers by itself, so it runs only while armed (never saved), on the operator's own rig, with an amateur
   licence, 10 s per keying, a duty-cycle cap, a lockout after rig failures and carrier detect. The BBS is any
@@ -258,20 +262,23 @@ TODO.md; finished task lists are in git history.
   Rust, no I/O, no async runtime, no egui) ← `sdr-session` (use cases: device sets, VFOs, channel lifecycle,
   recording, scheduling, scanner, TX interlocks; the plugin host and event bus) ← adapters (drivers, audio via
   cpal, rig, net, storage) ← frontends (`sdr-app` egui native + web, `sdr-server` headless).
-- Ports are traits in `sdr-core` (`Device`, `RxStream`/`TxStream`, `AudioSink`/`AudioSource`, `RigControl`,
-  `Clock`, `SettingsStore`, `Spotter`, `UsbTransport`). Use cases see only the traits, so they are tested with fakes.
+- Ports are traits: `Device` and `MultiDevice` in `sdr-core`, `TxDevice` and the channel traits in
+  `sdr-plugin-api`, USB access (`Control`, `BulkWrite`) in `adapters/usb`. The first plan had more ports in
+  `sdr-core` (streams, audio, rig, clock, settings, spotter); they were not built as traits there. Use cases see
+  only the traits, so they are tested with fakes.
 - Frontends speak only `Command`/`Event` enums (serde) to `sdr-session`. The REST API, the web worker boundary
   and the egui UI share one protocol.
 - `sdr-dsp` is a leaf library of pure functions and blocks (rustfft: pure Rust, works on wasm).
-- `sdr-plugin-api` is the one crate every plugin depends on; it depends only on `sdr-core` and `sdr-dsp`.
-  Plugin kinds as in SDRangel: device, RX channel, TX channel, feature (event bus, no IQ) and an optional egui panel.
+- `sdr-plugin-api` is the one crate every plugin depends on; it depends only on `sdr-core` (and serde_json).
+  Plugin kinds built: device (`DevicePlugin`, with `TxDevice` for transmit) and RX channel. SDRangel's TX
+  channel and feature kinds were planned; transmit goes through the transmit gate instead.
 - Plugin settings are one serde struct per instance; the host saves them, exposes them over REST and syncs them
   to the web worker, with no per-plugin plumbing. Decoded output is a typed `PluginEvent` on the bus, so the map,
   loggers and spotters work without knowing which decoder produced it.
 - Plugins register statically (`register(reg)` behind a Cargo feature), because wasm cannot `dlopen`. No
   third-party plugins loaded at run time in v1; if wanted later, a WASM-component host over the same traits.
 - JS8Call is a plugin group (receive channel, transmit channel, station feature); its logic is the plain `js8` crate.
-- Every crate except `sdr-server`, `soapy` and the serial adapter must build for `wasm32-unknown-unknown`; CI
+- Every crate except `sdr-server`, `sdr-node` and `sdr-mqtt` must build for `wasm32-unknown-unknown`; CI
   checks it, and a dependency-direction check fails the build if an inner layer depends on an outer one.
 - Threading: native has one DSP thread per device, a UI thread and an audio callback, linked by lock-free SPSC
   rings (`rtrb`). The web plan is DSP in a Web Worker with transferable `postMessage` (no SharedArrayBuffer or
@@ -282,8 +289,8 @@ TODO.md; finished task lists are in git history.
   and raw IQ are settings, not new modes. Audio is interleaved stereo; the web stream stays mono.
 - Channel lists: built-ins stay in code; users add `<config>/channels/*.jsonl` files (one object per line, applied
   in name order; same group and name replaces, `hide` removes). A `ChannelStore` port with pure parse/merge and
-  adapters for the folder, browser storage and the server (`GET/PUT /channels`, PUT only with `--edit-channels`,
-  at most 10 000 entries). Ranges expand to at most 100 000 steps. No CSV.
+  adapters for the folder, browser storage and the server (`GET/PUT /channels`, PUT only with `--edit-presets`,
+  alias `--edit-channels`, at most 10 000 entries). Ranges expand to at most 100 000 steps. No CSV.
 - Presets and frequency tables are JSON in `config/*.json` through `sdr-catalog`; user files override by key.
   The transmit band plan is built in only: a user file cannot widen it.
 
@@ -306,8 +313,10 @@ TODO.md; finished task lists are in git history.
   if the whole signal lies inside an allowed segment of a licence the user switched on. Defaults: the CEPT
   licence-free SRD bands (433.05–434.79, 868.0–868.6, 869.4–869.65 MHz, 2.4 GHz, with power limits) and the
   IARU Region 1 amateur bands (off until the user switches the licence on and types a callsign). Never allowed:
-  air band, marine, PMR446, broadcast, GNSS, mobile networks, emergency services. Every TX path must use it.
-  It was first planned as a user-editable segment list; now it is built in only.
+  air band, marine, PMR446, broadcast, GNSS, mobile networks, emergency services. Every over-the-air TX path
+  must use it (the rig paths, and the HackRF in SRD and amateur mode); conducted mode skips it but still refuses
+  the protected bands (`sdr_core::tx::check_protected`). It was first planned as a user-editable segment list;
+  now it is built in only.
 - A TX path also needs: an explicit "Enable transmit" with a warning, a power limit per segment, a duty-cycle
   limit for SRD bands, a timeout, a visible ON AIR state, and the engine refusing TX when the check fails, so no
   plugin or API can get around it. Transmit is only for the user's own devices: never jamming, never replaying
@@ -343,13 +352,14 @@ TODO.md; finished task lists are in git history.
   hidden by default or rounded to 1 km, a switch reveals them for the session only, logging is off by default
   with a retention limit, serials are shown and operator IDs hashed in logs. Classifier labels are hints with a
   confidence, never verdicts. MAC addresses are never shown or stored raw. Detection is not mitigation.
-- Transcription is local only (whisper.cpp through `whisper-rs`, MIT); no cloud option (decided).
+- Transcription is local only (whisper.cpp, MIT, through `whisper-rs`, Unlicense); no cloud option (decided).
 - MQTT only as an opt-in Home Assistant bridge to the user's own broker (`adapters/mqtt`): decoded devices including trackers, tags, phones, watches, wearables, tyre sensors and body readings (the user's decision: it is their broker); Bluetooth adverts that name a model, local name or known vendor go with their level for presence; aircraft and drones as `device_tracker`s under a separate switch, off by default. Only failed checks and readings without the owner's key are refused (`ha::device`). Bluetooth, ANT, nRF24 and 868 MHz home automation devices go by an AES keyed hash of the address under a per-install salt kept with the secrets, added by the decoder (Bluetooth and home automation always, as a key entered on a device row goes by it; ANT and nRF24 only while sending is on) and taken out of the event before anything else sees it (`App::apply`), kept in memory on the device row only; rotating phone addresses are not followed. Drone operator positions go rounded unless the session switch shows them. EEPROM serial writing is not needed: identical dongles are told apart by USB port.
 
 **Why this and not that**
 - RTL-SDR: the tuner init has no public datasheet, so it needed the two-person spec; getting it wrong means poor
   sensitivity.
-- SpyServer and KiwiSDR clients wait for a public protocol description; only other projects' source exists.
+- KiwiSDR and SDR++ Server clients are built (`plugins/devices/remote`), read from the open-source clients. A
+  SpyServer client still waits for a public protocol description; only other projects' source exists.
 - TV: an RTL-SDR captures about 3 MHz, while DVB-T needs 8 MHz and DVB-S about 27 MHz. TV sticks such as the
   EyeTV Hybrid give decoded TV, not raw samples. DVB-T stops at MPEG-TS (record a .ts for VLC): there is no
   licence-compatible video decoder in the app (openh264, BSD-2, would do H.264; H.265 deferred). Broadcast analog
@@ -386,14 +396,28 @@ TODO.md; finished task lists are in git history.
   a comb, 3 in a row are enough at the tuning step, and the comb then takes its weak members too. Parents and
   comb members come from the 300 strongest only. On that sweep it leaves about 800 to look closer at, in about
   15 groups.
+- Own position fusion (`crates/sdr-position`): each method gives its own fix with an east-north covariance
+  (weighted least squares, Gauss-Newton with Levenberg-Marquardt damping), and the combined fix
+  (`solve::combine`) is the covariance-weighted mean, so a tight fix outweighs a coarse one; it is marked coarse
+  only when every input is. Signal strength alone is always coarse (log-distance model, the receiver's gain
+  solved along). Cell timing needs a calibration at a known place first, as GSM and most LTE cells' clocks are
+  not locked to each other. Wi-Fi and Bluetooth, acoustic Doppler and satellite Doppler fixes are made elsewhere
+  and added with `Report::add`; a satellite fix with several mirror places is not combined until a pass of
+  another satellite settles it.
 
 **Verification approach**
 - DSP unit tests against synthetic signals; use cases run against fake ports; each plugin gets a conformance test
   from `sdr-plugin-api` (rates, settings round trip through serde, no panic on empty blocks).
 - Golden IQ files per decoder, JS8 black-box interop both ways, CAT against `rigctld -m 1`, and a manual hardware
   smoke test per release (open items in TODO.md).
-- Gate for every merge: clippy native and wasm with `-D warnings`, `cargo test --workspace`, the history check,
-  commits with the trailer, no push.
+- Gate for every merge (CI): clippy native and wasm with `-D warnings`, `cargo test --workspace`, the browser
+  build (`trunk build`), the layer check and `cargo deny check licenses`.
+- Releases: every push to `radio-use` that passes CI builds every platform (macOS aarch64 and x86_64, Windows
+  x86_64, Linux x86_64 and aarch64 as .tar.gz and .deb, the browser) at one version: the next patch after the
+  newest `v<major>.<minor>.*` tag, major.minor from the root Cargo.toml (`.github/workflows/release.yml`).
+  `scripts/set-version.sh` writes it into Cargo.toml before each build, and each desktop build checks
+  `rustsdr --version` against it, so every package and the browser build report the same version and the update
+  check compares like with like.
 - Web receiver (`rustsdr serve`) parity list: channel picker and step/filter controls; decoders (Morse, aircraft
   list); several VFOs with their own audio; error banners with explanations; sample rate and device settings;
   phone layout. All six have a first version.
@@ -454,12 +478,13 @@ in the comparison tables. Every feature RustSDR still lacks is in TODO.md, tagge
   by pulse count, sync and timing (±25 %).
 - The inventory has about 90 OOK families on 315/433/868 MHz (about 60 with timing detail, 30 named only),
   6 868 MHz groups and 7 2.4 GHz groups.
-- Decoded (13): ARC/Kaku tri-state, PT2262, EV1527, HT6P20, NewKaku/AC, the Bosch-type remote, Kambrook, TR009,
+- First decoded (13): ARC/Kaku tri-state, PT2262, EV1527, HT6P20, NewKaku/AC, the Bosch-type remote, Kambrook, TR009,
   Dooya v4, Alecto V3/XT200/Fine Offset (CRC-8 0x31), the Conrad 9771 pool thermometer, and KeeLoq remotes
   as ID only (HCS200/300/301 66-bit and HCS361/362 67-bit with its 2-bit CRC: serial, button, battery, repeat; the
   hopping code is neither shown nor kept), and the Wavin AHC 8000 room thermostat as a transmission only
   (868.45 MHz, 9.6 kchip/s Manchester, 66-bit frame repeated, different every time). Plus about 30 tyre-sensor (TPMS) families on
-  315/433 MHz, FSK or OOK, with IDs as a keyed hash.
+  315/433 MHz, FSK or OOK, with IDs as a keyed hash. Later decoders (gate, garage and alarm remotes, energy
+  monitors, heating, more weather sensors) are listed in docs/decoders/ism.md.
 - Unencrypted counter-based car-alarm remotes (433.92 MHz OOK PWM, 4-chip bits, 1 = 3/4 mark, 0 = 1/4 mark, about
   41 bits, no preamble) are named only as `car_alarm_remote`, ID `-`: no bits, counters or random part are read,
   shown or kept. The timing gate comes from the published description, not a capture.
@@ -508,7 +533,7 @@ in the comparison tables. Every feature RustSDR still lacks is in TODO.md, tagge
 
 ## Provenance
 
-Every fact or piece of code that came from outside this repo gets a row here; rows are in the order the sources were read. Sources are manuals, wikis, datasheets, published papers, standards, black-box observation (running the real app on recorded IQ/WAV), and source code under a license compatible with AGPL-3.0-only (see THIRD_PARTY.md for which licenses). Never patents.
+Every fact or piece of code that came from outside this repo gets a row here; rows are in the order the sources were read. Sources are manuals, wikis, datasheets, published papers, standards, black-box observation (running the real app on recorded IQ/WAV), and source code under a license compatible with AGPL-3.0-only (see THIRD_PARTY.md for which licenses); designs from standards, papers and textbooks only.
 
 The earlier rows were written under a clean-room rule: one person or agent read a reference and wrote a spec in `docs/specs/` (see `docs/specs/TEMPLATE.md`), and a different one implemented from that spec only. That still works well where there is no public spec, but it is no longer required: code may be read and reused directly. Anything copied, ported or translated gets a row in THIRD_PARTY.md as well.
 
@@ -750,3 +775,6 @@ The earlier rows were written under a clean-room rule: one person or agent read 
 | ETSI EN 300 421 (DVB-S) and EN 302 307-1 (DVB-S2); leansdr/leandvb https://github.com/pabr/leansdr @ 84c59e1 (GPL-3.0-or-later): `src/leansdr/dvbs2.h`, `bch.h`, `crc.h`, `sdr.h`; xdsopl/LDPC https://github.com/xdsopl/LDPC @ 32357d8 (0BSD): `dvb_s2_tables.hh` | Amateur DATV receiver (plugins/channels/datv): DVB-S outer and inner coding (shared with DVB-T), DVB-S2 PL header, pilots, scrambling, QPSK/8PSK mapping and bit interleaver, LDPC tables, BCH generators, BBHEADER and user-packet CRC-8 | Facts from the standards; PLS code, PL scrambling and the BB framer ported from leandvb and the LDPC tables converted from xdsopl (both in THIRD_PARTY.md) |
 | OurAirports `navaids.csv` header and rows (column names; `magnetic_variation_deg` east positive, e.g. Newfoundland negative); OpenCellID's export column order (radio, mcc, net, area, cell, unit, lon, lat, …) from general knowledge; the textbooks in § Own position | Position (`crates/sdr-position`, `crates/sdr-app/src/ui/position.rs`, `rustsdr position`): solvers, transmitter list import, calibrated cell timing | Written anew; the data is downloaded on request and never bundled |
 | dopplertrack https://github.com/mjshiggins/dopplertrack (MIT, LICENSE read): `src/dopplertrack/*.py`, `README.md`, `docs/experiments.md`, its example event and known-point files in `docs/results/`; adsb.lol's globe_history release layout (GitHub API) | Aircraft Doppler (`crates/sdr-flyover`, `rustsdr flyover`, a Workbench page whose fix goes to the Position tab): the receiver's place from aircraft Doppler curves matched to tracks | Ported under the AGPL-compatible-code rule (THIRD_PARTY.md row). Checked on generated flyovers (detect, fit, a two-flight scene among distractors, an empty scene) only; the source's readsb test trace was not copied (a generated one instead). Its example event files were read and checked locally against tracks generated with its known point's distances and speeds: the true pair passes the gates there, and with audio made from those tracks and fitted in the same windows the search locates the point within 20 m among 200 distractors. No recording came with them, so the scoring was not repeated on real audio. The ICAO aircraft type table is not used (licence unclear): a user list and a speed/height rule drop jets |
+| PortaPack Mayhem firmware https://github.com/portapack-mayhem/mayhem-firmware @ 670d1ce34d (GPL-3.0): `firmware/baseband/fprotos/s-*.hpp`, `w-wendox-w6726.hpp`, `firmware/application/apps/ui_subghzd.cpp`, `weather_readings.hpp`; rf-protocols https://github.com/home-assistant-libs/rf-protocols @ 6aad041849 (MIT): `rf_protocols/commands/novy.py`, `harbor_breeze_a25.py`, `pilota_casa.py`, `came.py`, `hormann.py`, `marantec.py`, `rf_protocols/codes/*` | Gate, garage, alarm, pager, Wendox W6726 and home-gadget decoders (`plugins/channels/ism/src/gates.rs`) | Ported under the AGPL-compatible-code rule (THIRD_PARTY.md rows); rolling, counter and encrypted fields are not read |
+| BeaconDB https://beacondb.net and its privacy page; the Ichnaea geolocate API documentation (https://ichnaea.readthedocs.io/en/latest/api/geolocate.html) | Wi-Fi and Bluetooth position (`adapters/beacondb`, the Position tab, `rustsdr position --beacondb`): request fields, `considerIp` and fallbacks off, the `_nomap` rule; the user's own access point list solved locally | Written anew; a service asked only on the user's explicit press, nothing from it bundled (§ Own position) |
+| Textbook methods, as the code names them; no other project's code is credited there: Transit/Argos Doppler positioning; the modulation-recognition features (envelope variance and kurtosis, xⁿ spectral lines, the cyclostationary spectrum, occupied bandwidth); AM, FM with pre-emphasis and stereo pilot, SSB and keyed-carrier modulation | Satellite Doppler (`crates/sdr-dsp/src/carrier.rs`, `plugins/channels/satdoppler`, `crates/sdr-sat/src/doppler_fix.rs`, `rustsdr satfix`); the Workbench Analyse page (`plugins/channels/analyser`, `crates/sdr-app/src/ui/analyse.rs`, `rustsdr analyse`); the transmit modulators (`crates/sdr-dsp/src/modulate.rs`, `crates/sdr-txmodes`) | Written anew |
