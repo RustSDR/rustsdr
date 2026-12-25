@@ -3375,6 +3375,24 @@ fn antenna_analyser_on_the_demo() {
     assert!(h.query_by_label("Sweep continuously").is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::False)), "continuous sweep still on");
 }
 
+/// Analyse antenna on the demo analyser: one click sweeps everything it covers and says in plain
+/// words that the demo dipole is tuned to 20 m.
+#[test]
+fn analyse_antenna_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    open_tool(&mut h, "📉 Antenna analyser");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Try the demo analyser").is_some()), "no analyser tab");
+    h.get_by_label("Try the demo analyser").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍  Analyse antenna").is_some()), "no Analyse antenna button");
+    h.get_by_label("🔍  Analyse antenna").click();
+    let said = |h: &Harness<'static, App>, t: &str| h.query_all_by_label_contains(t).next().is_some();
+    assert!((0..6).any(|_| wait_until(&mut h, |h| said(h, "the 20 m amateur band"))), "no plain-words report");
+    assert!(said(&h, "Best at 14.2 MHz"), "the dipole's best frequency");
+    assert!(h.query_by_label("🔍  Analyse the antenna again").is_some());
+    save(&mut h, "vna_analyse");
+}
+
 /// The Antenna analyser with the radio itself: the demo radio's noise bridge scene, a scalar
 /// calibration (OPEN, LOAD) and a sweep of the demo dipole, whose lowest SWR lands at its 14.2 MHz
 /// resonance; the charts that need phase are greyed out.

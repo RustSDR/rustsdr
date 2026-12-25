@@ -26,6 +26,27 @@ Firmware with `scan_bin` (NanoVNA-X) is read in binary; firmware with `scan` as 
 and joined. When the analyser stops sending in the middle of an answer, the sweep ends with a message after a
 timeout, an empty line gets the analyser's prompt back, and the next sweep works again.
 
+## Analyse antenna
+
+What is this antenna for? Put the antenna on port 1 (CH0), connect, and click **🔍 Analyse antenna**.
+The analyser measures everything it covers (50 kHz to 1.5 GHz on a -H4 or NanoVNA-X, to 900 MHz on a
+-H) in three sweeps, a few seconds in all, and the tab says in plain words:
+
+- where the antenna is tuned, how well (SWR, and how much of the power goes into it), and the range
+  where it is good and where it is still usable;
+- which common bands that covers (amateur bands, FM and DAB radio, airband, marine, 433 and 868 MHz
+  devices, PMR446, digital TV, mobile, ADS-B, …);
+- what kind of antenna the pattern suggests: single-band, a plain wire or whip (tuned near multiples
+  of one frequency), multi-band, wideband, or not tuned in the range at all (made for higher
+  frequencies, an active antenna, or a broken cable);
+- the length of a quarter-wave whip and a half-wave dipole for the main band, to compare with the
+  antenna;
+- when the SWR drifts low all the way to the top, that this is the cable's loss, not a tuned range.
+
+The analyser's own calibration is used, so calibrate it on its screen over its whole range first for
+the best readings. From the command line, with the app closed:
+`cargo test --release -p sdr-vna -- --ignored --nocapture live_analyse_antenna`.
+
 ## Sweeping
 
 Pick a band (the amateur bands of the band plan chosen in Settings › Display, IARU Region 1 if none), or type the

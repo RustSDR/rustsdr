@@ -61,3 +61,21 @@ fn live_nanovna() {
     let best = super::rf::min_swr(&p).unwrap();
     println!("lowest SWR {:.2} at {:.3} MHz", super::rf::swr(p[best].s11), p[best].hz / 1e6);
 }
+
+/// With an antenna on a NanoVNA's port 1: `cargo test --release -p sdr-vna -- --ignored --nocapture live_analyse_antenna`.
+#[test]
+#[ignore]
+fn live_analyse_antenna() {
+    let name = find().into_iter().next().expect("no NanoVNA found (USB 0483:5740)");
+    let mut sh = super::Shell::new(super::Device::Serial(open(&name).unwrap()));
+    pollster::block_on(sh.connect()).unwrap();
+    let mut all = Vec::new();
+    for span in super::analyse::plan(super::analyse::max_hz(&sh.about)) {
+        all.extend(pollster::block_on(sh.sweep(&span, false)).unwrap());
+    }
+    let r = super::analyse::analyse(&all);
+    println!("{}: {} points\n{}", sh.about, all.len(), r.text.join("\n\n"));
+    for d in &r.dips {
+        println!("  dip {:.3} MHz SWR {:.2}, usable {:.3}–{:.3} MHz", d.best_hz / 1e6, d.swr, d.usable.0 / 1e6, d.usable.1 / 1e6);
+    }
+}

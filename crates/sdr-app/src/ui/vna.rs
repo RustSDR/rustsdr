@@ -12,7 +12,7 @@ use crate::app::App;
 use crate::platform::Store;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use sdr_vna::sim::{Load, Sim};
-use sdr_vna::{C64, Device, Link, Point, Reply, Span, radio, rf};
+use sdr_vna::{C64, Device, Link, Point, Reply, Span, analyse, radio, rf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -87,6 +87,9 @@ pub(crate) struct Vna {
     demo: Option<Arc<AtomicU8>>,
     #[cfg(not(target_arch = "wasm32"))]
     ports: Vec<String>,
+    /// Analyse antenna: the sweeps still to make (last first) and the points so far.
+    analysing: Option<(Vec<Span>, Vec<Point>)>,
+    report: Option<analyse::Report>,
     pub(crate) start_mhz: f64,
     pub(crate) stop_mhz: f64,
     points: usize,
@@ -144,6 +147,8 @@ impl Vna {
             demo: None,
             #[cfg(not(target_arch = "wasm32"))]
             ports: Vec::new(),
+            analysing: None,
+            report: None,
             start_mhz: 13.9,
             stop_mhz: 14.5,
             points: 201,
@@ -215,7 +220,18 @@ impl Vna {
 
     fn disconnect(&mut self) {
         self.stop_radio();
-        (self.link, self.about, self.demo, self.continuous, self.measuring) = (None, None, None, false, None);
+        (self.link, self.about, self.demo, self.continuous, self.measuring, self.analysing) = (None, None, None, false, None, None);
+    }
+
+    /// Sweeps everything the analyser covers, in a few spans; the report follows the last.
+    fn analyse_antenna(&mut self) {
+        let Some(Ok(about)) = &self.about else { return };
+        let mut plan = analyse::plan(analyse::max_hz(about));
+        plan.reverse();
+        let Some(first) = plan.pop() else { return };
+        if self.link.as_mut().is_some_and(|l| l.sweep(first, false)) {
+            (self.analysing, self.report, self.continuous, self.measuring) = (Some((plan, Vec::new())), None, false, None);
+        }
     }
 
     fn set_source(&mut self, s: Source) {
@@ -333,6 +349,19 @@ impl Vna {
                 }
                 Reply::Swept(Ok(p)) => {
                     self.error = None;
+                    if let Some((mut left, mut got)) = self.analysing.take() {
+                        got.extend(p);
+                        match left.pop() {
+                            Some(next) => {
+                                if let Some(l) = self.link.as_mut() {
+                                    l.sweep(next, false);
+                                }
+                                self.analysing = Some((left, got));
+                            }
+                            None => self.report = Some(analyse::analyse(&got)),
+                        }
+                        continue;
+                    }
                     let span = self.asked.unwrap_or_else(|| self.wanted());
                     if self.span != Some(span) && !self.cal.as_ref().is_some_and(|c| c.fits(&span)) {
                         self.cal = self.store.as_ref().and_then(|s| s.read(&self.cal_file(&span))).and_then(|t| serde_json::from_str(&t).ok());
@@ -606,6 +635,31 @@ impl App {
                         v.disconnect();
                     }
                 });
+                if v.source == Source::Nano {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let idle = v.analysing.is_none() && !v.link.as_ref().is_some_and(|l| l.busy());
+                        let label = if v.report.is_some() { "🔍  Analyse the antenna again" } else { "🔍  Analyse antenna" };
+                        if ui
+                            .add_enabled(idle, egui::Button::new(RichText::new(label).strong()).min_size(vec2(0.0, 28.0)))
+                            .on_hover_text("Measures everything the analyser covers and says, in plain words, what the antenna on port 1 (CH0) is tuned for")
+                            .clicked()
+                        {
+                            v.analyse_antenna();
+                        }
+                        if let Some((left, _)) = &v.analysing {
+                            ui.spinner();
+                            ui.label(format!("Measuring… {} part{} to go", left.len() + 1, if left.is_empty() { "" } else { "s" }));
+                        }
+                    });
+                    if let Some(r) = &v.report {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            for (i, t) in r.text.iter().enumerate() {
+                                ui.label(if i == 0 { RichText::new(t).strong() } else { RichText::new(t) });
+                            }
+                        });
+                    }
+                }
                 if let Some(load) = v.demo.clone() {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("On the demo's port:");
