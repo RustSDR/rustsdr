@@ -272,6 +272,8 @@ mod web {
         format: msi::Format,
         settings: Settings,
         started: bool,
+        /// Reads in a row that found no bytes.
+        empty: u32,
         bytes: Vec<u8>,
         samples: Vec<Complex32>,
         pos: usize,
@@ -306,18 +308,21 @@ mod web {
         r
     }
 
-    // shortcut: no USB reset before opening (§6 step 2, done natively): if the bridge ignores us
-    // after an earlier session, unplugging it helps; add `UsbDevice.reset()` if that comes up.
     async fn setup(dev: &UsbDevice, id: String) -> std::result::Result<DeviceInfo, String> {
+        // §6 step 2: without a reset the bridge ignores us after an earlier session (it sent nothing).
+        sdr_usb::reset(dev).await?;
         let usb = sdr_usb::open(dev).await?;
         usb.set_alt_setting(3).await?;
         let bulk = usb.bulk_in(0x81, TRANSFERS, TRANSFER_LEN)?;
-        let m = msi::Msi::open(usb).await?;
+        let mut m = msi::Msi::open(usb).await?;
+        // The browser loses half of the 8 MB/s that 14-bit samples need at 2 MS/s; 8-bit ones are 4 MB/s.
+        m.eight_bit = true;
+        m.set_sample_rate(m.rate).await?;
         let info = DeviceInfo { driver: "msi2500".into(), id, label: "Mini SDR (MSi2500)".into() };
         let link = Link::with_unit(BUFFER, msi::BLOCK);
         let (rate, freq, format) = (m.rate, m.freq, m.format);
         sdr_usb::spawn(run(dev.clone(), m, bulk, link.clone()));
-        let w = WebMsi { info: info.clone(), link, rate, freq, format, settings: Settings::default(), started: false, bytes: Vec::new(), samples: Vec::new(), pos: 0 };
+        let w = WebMsi { info: info.clone(), link, rate, freq, format, settings: Settings::default(), started: false, empty: 0, bytes: Vec::new(), samples: Vec::new(), pos: 0 };
         READY.lock().unwrap().push(w);
         Ok(info)
     }
@@ -335,10 +340,14 @@ mod web {
                 }
                 Cmd::Freq(hz) => m.set_frequency(hz).await,
                 // §4.4: the stream stops for the change; reads already in flight wait meanwhile.
+                // Before Start (a saved rate applied at open) it must not start: no reads are queued yet.
                 Cmd::Rate(hz) => async {
-                    m.stop().await?;
+                    let streaming = bulk.is_none();
+                    if streaming {
+                        m.stop().await?;
+                    }
                     m.set_sample_rate(hz).await?;
-                    m.start().await
+                    if streaming { m.start().await } else { Ok(()) }
                 }
                 .await,
                 Cmd::Gain(g, bias_tee) => async {
@@ -378,8 +387,12 @@ mod web {
             if !(1.3e6..=10e6).contains(&hz) {
                 return Err(Error::InvalidArgument(format!("{:.3} MS/s is outside 1.3–10 MS/s", hz / 1e6)));
             }
-            self.format = msi::Format::for_rate(hz);
-            self.rate = msi::rate_regs(hz, self.format).2;
+            let format = msi::Format::S8;
+            let rate = msi::rate_regs(hz, format).2;
+            if rate == self.rate {
+                return Ok(());
+            }
+            (self.format, self.rate) = (format, rate);
             (self.samples, self.pos) = (Vec::new(), 0);
             self.link.send(Cmd::Rate(hz));
             Ok(())
@@ -408,6 +421,15 @@ mod web {
                 // Whole 1024-byte blocks only (the link keeps them aligned), about as many as asked for.
                 let blocks = buf.len().div_ceil(self.format.pairs() as usize).max(1);
                 self.link.take(blocks * msi::BLOCK, &mut self.bytes);
+                self.empty = if self.bytes.is_empty() { self.empty + 1 } else { 0 };
+                // About 5 s of empty reads (the page reads every 5 ms): say what the USB side saw.
+                if self.empty == 1000 {
+                    let s = self.link.stats();
+                    return Err(Error::Device(format!(
+                        "the Mini SDR stopped sending samples ({} USB reads came back, {} bytes). Unplug it, plug it in again and connect it again",
+                        s.transfers, s.bytes
+                    )));
+                }
                 (self.samples, self.pos) = (Vec::new(), 0);
                 for block in self.bytes.as_chunks::<{ msi::BLOCK }>().0 {
                     msi::decode_block(self.format, block, &mut self.samples);

@@ -18,6 +18,14 @@ struct State<C> {
     unit: usize,
     error: Option<String>,
     closed: bool,
+    stats: Stats,
+}
+
+/// What the transfer task has seen, for an error message when no samples arrive.
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    pub transfers: u64,
+    pub bytes: u64,
 }
 
 impl<C> Clone for Link<C> {
@@ -34,7 +42,7 @@ impl<C> Link<C> {
 
     /// As [`Link::new`], dropping and handing out bytes in whole `unit`s (a radio's sample block).
     pub fn with_unit(cap: usize, unit: usize) -> Self {
-        Self(Arc::new(Mutex::new(State { cmds: VecDeque::new(), waker: None, bytes: VecDeque::new(), cap, unit, error: None, closed: false })))
+        Self(Arc::new(Mutex::new(State { cmds: VecDeque::new(), waker: None, bytes: VecDeque::new(), cap, unit, error: None, closed: false, stats: Stats::default() })))
     }
 
     fn state(&self) -> MutexGuard<'_, State<C>> {
@@ -87,6 +95,8 @@ impl<C> Link<C> {
     /// an I/Q pair of 16-bit samples, two of 8-bit ones), so the samples after a drop stay aligned.
     pub fn push(&self, data: &[u8]) {
         let mut s = self.state();
+        s.stats.transfers += 1;
+        s.stats.bytes += data.len() as u64;
         s.bytes.extend(data);
         let over = s.bytes.len().saturating_sub(s.cap).next_multiple_of(s.unit).min(s.bytes.len());
         s.bytes.drain(..over);
@@ -98,6 +108,10 @@ impl<C> Link<C> {
         let n = s.bytes.len().min(max) / s.unit * s.unit;
         out.clear();
         out.extend(s.bytes.drain(..n));
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.state().stats.clone()
     }
 
     /// Reports an error to the reader; the first one is kept until taken.

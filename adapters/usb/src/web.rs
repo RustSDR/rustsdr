@@ -67,6 +67,17 @@ pub fn device_id(d: &UsbDevice) -> String {
     }
 }
 
+/// USB reset, as the desktop does before opening some radios: a bridge left in a state by an
+/// earlier session may otherwise ignore the next one.
+pub async fn reset(d: &UsbDevice) -> Result<(), String> {
+    let why = |what: &str, e: web_sys::wasm_bindgen::JsValue| format!("{what} ({}: {})", js_name(&e), js_message(&e));
+    if !d.opened() {
+        JsFuture::from(d.open()).await.map_err(|e| why("cannot open the device", e))?;
+    }
+    JsFuture::from(d.reset()).await.map_err(|e| why("cannot reset the device", e))?;
+    Ok(())
+}
+
 /// Open a picked device and claim interface 0.
 pub async fn open(d: &UsbDevice) -> Result<Usb, String> {
     // Opened and configured here first: nusb replaces the browser's reason with "see logs", which

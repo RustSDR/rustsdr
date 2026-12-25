@@ -184,6 +184,8 @@ pub struct Msi<U> {
     pub rate: f64,
     pub freq: f64,
     pub format: Format,
+    /// Always 8-bit samples (half the USB data at 2 MS/s), for a link that cannot carry 14-bit ones.
+    pub eight_bit: bool,
     pub gain: u32,
     pub bias_tee: bool,
     am: bool,
@@ -204,7 +206,7 @@ impl<U: Control> Msi<U> {
 
     /// §6 steps 3, 5, 6 (reset, claim and alt setting are the caller's job).
     pub async fn open(usb: U) -> Result<Self> {
-        let mut m = Msi { usb, rate: 0.0, freq: 0.0, format: Format::S14, gain: 43, bias_tee: false, am: false };
+        let mut m = Msi { usb, rate: 0.0, freq: 0.0, format: Format::S14, eight_bit: false, gain: 43, bias_tee: false, am: false };
         let _ = m.usb.control_out(STOP, 0, 0, &[]).await;
         let _ = m.wreg(0x0100_0003).await;
         // 2 MS/s, not 2.048: a whole multiple of 48 MHz, so no fractional-synthesiser spurs.
@@ -218,7 +220,7 @@ impl<U: Control> Msi<U> {
         if !(1.3e6..=10e6).contains(&r) {
             return Err(format!("{:.3} MS/s is outside 1.3–10 MS/s", r / 1e6));
         }
-        let fmt = Format::for_rate(r);
+        let fmt = if self.eight_bit { Format::S8 } else { Format::for_rate(r) };
         for w in [0x0060_8008, 0x0000_0c05, 0x0002_0000, 0x0048_0102, 0x00f3_8008, fmt.reg7()] {
             self.wreg(w).await?;
         }

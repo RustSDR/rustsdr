@@ -80,6 +80,11 @@ pub fn explain(raw: &str) -> (&'static str, &'static str) {
             "This radio cannot tune there",
             "Pick a frequency inside the radio's range: RTL-SDR about 26 MHz – 1.7 GHz (lower with direct sampling; a stick with an FC2580 tuner 146–308 and 438–924 MHz), Mini SDR 0.15 – 30, 64 – 960 and 1450 – 1680 MHz, HackRF 1 MHz – 6 GHz.",
         )
+    } else if has(&["the radio delivers only"]) {
+        (
+            "The radio is losing samples",
+            "Lower the view width (sample rate) in the Radio tab. If it stays at 0 %, the radio sends nothing: unplug it, plug it in again and press Retry.",
+        )
     } else if has(&["sample rate", "samplerate"]) {
         (
             "That sample rate is not supported",
@@ -132,6 +137,8 @@ mod tests {
             "No sound output"
         );
         assert_eq!(explain("weird").0, "Something went wrong");
+        assert_eq!(explain("The radio delivers only 0 % of its 2.00 MS/s: samples are lost. Lower the view width (sample rate)").0, "The radio is losing samples");
+        assert_eq!(explain("device error: the Mini SDR stopped sending samples (0 USB reads came back, 0 bytes). Unplug it").0, "The radio stopped sending");
         assert_eq!(explain("device error: the RTL-SDR keeps sending the same samples over and over instead of radio: unplug it").0, "The radio is stuck");
         assert_eq!(explain("device error: E4000 tuner detected; only R820T/R820T2/R828D, FC2580 and FC0013 tuners are supported").0, "This radio's tuner is not supported yet");
     }
