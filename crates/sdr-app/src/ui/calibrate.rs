@@ -417,8 +417,7 @@ impl App {
             .device
             .as_ref()
             .map_or(String::new(), |d| d.label.clone());
-        ui.label(RichText::new(label).strong());
-        ui.label(format!("Correction now: {cur:+} ppm"));
+        ui.label(RichText::new(format!("{label}  ·  correction now {cur:+} ppm")).strong());
         match self.prefs.calibrations.get(&key).cloned() {
             Some(c) => {
                 ui.horizontal_wrapped(|ui| {
@@ -438,7 +437,7 @@ impl App {
         ui.separator();
 
         ui.label(RichText::new("Automatic: FM broadcast stations").strong());
-        ui.add(egui::Label::new(RichText::new("Broadcast FM stations sit on a fixed channel grid, so each one shows how far off the radio is. The radio steps across 88–108 MHz, measures every station it hears and takes the middle value: about ±1 ppm in about a minute (faster on wide radios), no frequency to type.").small().color(theme::TEXT_DIM)).wrap());
+        super::catalogue::summary_label(ui, "Steps across 88–108 MHz and measures every FM station it hears, in about a minute. Broadcast FM stations sit on a fixed channel grid, so each one shows how far off the radio is; the middle value is kept: about ±1 ppm (faster on wide radios), no frequency to type.");
         match self.rig.calibrate.job.as_ref().map(|j| j.done) {
             Some(done) => {
                 ui.horizontal(|ui| {
@@ -449,14 +448,23 @@ impl App {
                 });
             }
             None => {
-                if ui.add_enabled(self.rig.calibrate.run.is_none() && self.narrow().is_none(), egui::Button::new("⚡  Measure on FM stations")).on_disabled_hover_text(if self.narrow().is_some() { super::scan::NARROW_TIP } else { "A measurement is running" }).clicked() {
+                if ui.add_enabled(self.rig.calibrate.run.is_none() && self.narrow().is_none(), egui::Button::new("⚡  Measure on FM stations").fill(theme::ACCENT.linear_multiply(0.5))).on_disabled_hover_text(if self.narrow().is_some() { super::scan::NARROW_TIP } else { "A measurement is running" }).clicked() {
                     self.start_auto();
                 }
             }
         }
+        if self.rig.calibrate.auto.is_some() {
+            self.calibration_saved(ui, cur);
+        }
+        ui.add_space(6.0);
+        theme::more(ui, "ways to measure", |ui| self.manual_calibration(ui, cur));
+    }
+
+    /// The other ways: a known signal, a phone mast, GPS satellites.
+    fn manual_calibration(&mut self, ui: &mut egui::Ui, cur: i64) {
         ui.separator();
         ui.label(RichText::new("1. A signal whose exact frequency you know").strong());
-        ui.add(egui::Label::new(RichText::new("Best: an unmodulated carrier or a Morse beacon whose frequency is published (narrow). An FM broadcast station works too, but only to about ±2 ppm. Avoid tone-modulated signals: the tone biases the centre. Works on every radio and band.").small().color(theme::TEXT_DIM)).wrap());
+        super::catalogue::summary_label(ui, "Best: an unmodulated carrier or a Morse beacon whose frequency is published (narrow). An FM broadcast station works too, but only to about ±2 ppm. Avoid tone-modulated signals: the tone biases the centre. Works on every radio and band.");
         let measuring = self.rig.calibrate.run.is_some();
         ui.add_enabled_ui(!measuring, |ui| {
             ui.horizontal(|ui| {
@@ -487,6 +495,28 @@ impl App {
                 self.start_measuring();
             }
         });
+        if self.rig.calibrate.auto.is_none() {
+            self.calibration_saved(ui, cur);
+        }
+        ui.separator();
+        ui.label(RichText::new("2. A mobile phone mast (most precise)").strong());
+        super::catalogue::summary_label(ui, "GSM 900 and LTE masts are accurate to 0.05 ppm. The receiver goes to a GSM channel; if no mast is heard there, tune it to a strong, always-on 200 kHz carrier and start again. Needs a radio that reaches 935–960 MHz (GSM) or the LTE band.");
+        if self.rig.dec.running == Some("cellscan") {
+            self.calibration_line(ui);
+            if ui.button("Stop").clicked() {
+                self.stop_decoders();
+            }
+        } else if ui.button("Measure on a phone mast").clicked() {
+            self.start_decoder("cellscan");
+            // Stay here to watch the result; the cells it hears stay one click away (Decoded tab).
+            self.rig.dec.show = false;
+        }
+        ui.separator();
+        self.gps_calibration(ui, cur);
+    }
+
+    /// The last measurement (FM sweep or a known signal) and its Save button.
+    fn calibration_saved(&mut self, ui: &mut egui::Ui, cur: i64) {
         match self.rig.calibrate.result.clone() {
             Some(Ok((seen, spread))) => {
                 let new = cur - seen.round() as i64;
@@ -523,21 +553,6 @@ impl App {
             }
             None => {}
         }
-        ui.separator();
-        ui.label(RichText::new("2. A mobile phone mast (most precise)").strong());
-        ui.add(egui::Label::new(RichText::new("GSM 900 and LTE masts are accurate to 0.05 ppm. The receiver goes to a GSM channel; if no mast is heard there, tune it to a strong, always-on 200 kHz carrier and start again. Needs a radio that reaches 935–960 MHz (GSM) or the LTE band.").small().color(theme::TEXT_DIM)).wrap());
-        if self.rig.dec.running == Some("cellscan") {
-            self.calibration_line(ui);
-            if ui.button("Stop").clicked() {
-                self.stop_decoders();
-            }
-        } else if ui.button("Measure on a phone mast").clicked() {
-            self.start_decoder("cellscan");
-            // Stay here to watch the result; the cells it hears stay one click away (Decoded tab).
-            self.rig.dec.show = false;
-        }
-        ui.separator();
-        self.gps_calibration(ui, cur);
     }
 }
 
@@ -546,7 +561,7 @@ impl App {
     /// what is left over is this radio's error.
     fn gps_calibration(&mut self, ui: &mut egui::Ui, cur: i64) {
         ui.label(RichText::new("3. GPS satellites (L1, 1575.42 MHz)").strong());
-        ui.add(egui::Label::new(RichText::new("Satellite clocks are atomic, and once the GPS decoder knows where you are it knows each satellite's Doppler: the rest is this radio's error, the same on every satellite. Needs an active GPS antenna (turn on Antenna power) with a view of the sky, and a radio that reaches 1575 MHz; the first position takes a minute or more.").small().color(theme::TEXT_DIM)).wrap());
+        super::catalogue::summary_label(ui, "Uses the satellites' atomic clocks; needs an active GPS antenna that sees the sky. Satellite clocks are atomic, and once the GPS decoder knows where you are it knows each satellite's Doppler: the rest is this radio's error, the same on every satellite. Needs an active GPS antenna (turn on Antenna power) with a view of the sky, and a radio that reaches 1575 MHz; the first position takes a minute or more.");
         if self.rig.dec.running != Some("gnss") {
             if ui.button("Start the GPS decoder").clicked() {
                 self.start_decoder("gnss");

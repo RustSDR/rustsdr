@@ -268,42 +268,43 @@ impl App {
             }
         });
 
-        theme::section(ui, "Receiver colours");
-        ui.horizontal(|ui| {
-            let mut cols = self.prefs.window.vfo_colors.unwrap_or(theme::VFO_COLORS.map(|c| [c.r(), c.g(), c.b()]));
-            for (i, c) in cols.iter_mut().enumerate() {
-                if ui.color_edit_button_srgb(c).on_hover_text(format!("Receiver {} (and every sixth after it)", i + 1)).changed() {
-                    self.prefs.window.vfo_colors = Some(cols);
-                    changed = true;
-                    break;
-                }
-            }
-            if self.prefs.window.vfo_colors.is_some() && ui.button("Default").on_hover_text("The original colours").clicked() {
-                self.prefs.window.vfo_colors = None;
-                changed = true;
-            }
-        });
-
         theme::section(ui, "Mouse wheel over the spectrum");
         ui.radio_value(&mut self.prefs.window.scroll_tunes, false, "Zooms").on_hover_text("Scroll to zoom around the pointer");
         ui.radio_value(&mut self.prefs.window.scroll_tunes, true, "Tunes by the step (Cmd/Ctrl + wheel zooms)").on_hover_text("Like a tuning knob: each notch moves the selected receiver one tuning step");
 
-        theme::section_help(ui, "Keys", "Click a key to change it, then press the new one (Esc cancels). Most are gqrx's. Keys do nothing while you type in a field.");
-        self.key_table(ui);
-
-        theme::section_help(ui, "Named configurations", "Every setting under a name of your own (theme, keys, tools, radios, network), to switch between set-ups such as 'Portable' and 'Home'. Loading one reopens the radio with its settings.");
-        self.configurations(ui);
-
-        theme::section(ui, "Layout");
-        ui.label(RichText::new("The panel widths and the order of the side panel's tabs (drag a tab onto another) are kept.").small().color(theme::TEXT_DIM));
-        if ui.button("Reset the layout").on_hover_text("The side tabs back to their first order now, the panels to their first sizes from the next start").clicked() {
-            self.win.reset_layout = true;
-            self.prefs.window.panels.clear();
-            self.prefs.window.side_order.clear();
-        }
-
         theme::section(ui, "Updates");
         self.update_settings(ui);
+
+        theme::more(ui, "window settings", |ui| {
+            theme::section(ui, "Receiver colours");
+            ui.horizontal(|ui| {
+                let mut cols = self.prefs.window.vfo_colors.unwrap_or(theme::VFO_COLORS.map(|c| [c.r(), c.g(), c.b()]));
+                for (i, c) in cols.iter_mut().enumerate() {
+                    if ui.color_edit_button_srgb(c).on_hover_text(format!("Receiver {} (and every sixth after it)", i + 1)).changed() {
+                        self.prefs.window.vfo_colors = Some(cols);
+                        changed = true;
+                        break;
+                    }
+                }
+                if self.prefs.window.vfo_colors.is_some() && ui.button("Default").on_hover_text("The original colours").clicked() {
+                    self.prefs.window.vfo_colors = None;
+                    changed = true;
+                }
+            });
+
+            theme::section_help(ui, "Keys", "Click a key to change it, then press the new one (Esc cancels). Most are gqrx's. Keys do nothing while you type in a field.");
+            self.key_table(ui);
+
+            theme::section_help(ui, "Named configurations", "Every setting under a name of your own (theme, keys, tools, radios, network), to switch between set-ups such as 'Portable' and 'Home'. Loading one reopens the radio with its settings.");
+            self.configurations(ui);
+
+            theme::section(ui, "Layout");
+            if ui.button("Reset the layout").on_hover_text("The panel widths and the order of the side panel's tabs (drag a tab onto another) are kept. This puts the side tabs back in their first order now, and the panels at their first sizes from the next start.").clicked() {
+                self.win.reset_layout = true;
+                self.prefs.window.panels.clear();
+                self.prefs.window.side_order.clear();
+            }
+        });
 
         if changed {
             self.apply_window();

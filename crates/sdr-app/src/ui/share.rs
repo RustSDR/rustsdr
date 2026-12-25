@@ -67,6 +67,23 @@ impl App {
         }
     }
 
+    /// The Radio tab's ways to pass the radio on: in view while one runs, otherwise under More.
+    pub(crate) fn sharing_section(&mut self, ui: &mut egui::Ui) {
+        let rows = |app: &mut Self, ui: &mut egui::Ui| {
+            if app.rig.device.as_ref().is_some_and(|d| d.driver != "file") {
+                app.share_row(ui);
+            }
+            app.udp_out_row(ui);
+            app.chan_out_row(ui);
+        };
+        if theme::advanced() || self.rig.share.is_some() || self.rig.udp_out.is_some() || self.rig.chan_out.is_some() {
+            theme::section_help(ui, "Sharing", "This radio, its IQ or a receiver's IQ going to other programs.");
+            rows(self, ui);
+        } else {
+            theme::more(ui, "ways to share this radio", |ui| rows(self, ui));
+        }
+    }
+
     pub(crate) fn share_row(&mut self, ui: &mut egui::Ui) {
         if let Some(why) = self.rig.share.as_ref().and_then(|s| s.done.try_recv().ok()) {
             self.rig.share = None;

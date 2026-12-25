@@ -155,52 +155,55 @@ impl App {
     }
 
     pub(crate) fn mqtt_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Home Assistant (MQTT)");
-        ui.label("Sends the devices the decoders read to an MQTT broker, where Home Assistant finds them by itself: 433/868 MHz sensors and tyre sensors, meters you hold the key for, Bluetooth devices from the SDR or this computer's own Bluetooth (sensors, scales, heart-rate straps, and tags, trackers, phones and watches by their signal level), ANT+ sports sensors, MySensors nodes, MAX!, Homematic, KNX RF and PCA 301 devices; aircraft and drones if you tick them below. Phones change their Bluetooth address every few minutes, so each one turns up as a new device: deny or forget those. The presence counter is not sent.");
+        theme::section_help(ui, "Home Assistant (MQTT)", "Sends the devices the decoders read to an MQTT broker, where Home Assistant finds them by itself: 433/868 MHz sensors and tyre sensors, meters you hold the key for, Bluetooth devices from the SDR or this computer's own Bluetooth (sensors, scales, heart-rate straps, and tags, trackers, phones and watches by their signal level), ANT+ sports sensors, MySensors nodes, MAX!, Homematic, KNX RF and PCA 301 devices; aircraft and drones if you tick them below. Phones change their Bluetooth address every few minutes, so each one turns up as a new device: deny or forget those. The presence counter is not sent.");
+        ui.label(RichText::new("Sends the devices the decoders hear to Home Assistant.").color(theme::TEXT_DIM));
         let on = self.mqtt.link.is_some();
         let mut changed = false;
-        egui::Grid::new("mqtt").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            let p = &mut self.prefs.mqtt;
+        ui.horizontal(|ui| {
             ui.label("Broker");
-            ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.broker).hint_text("homeassistant.local:1883").desired_width(220.0))
+            ui.add_enabled(!on, egui::TextEdit::singleline(&mut self.prefs.mqtt.broker).hint_text("homeassistant.local:1883").desired_width(220.0))
                 .on_hover_text("The MQTT broker's address, with :port if not 1883 (8883 with TLS). Home Assistant's Mosquitto add-on listens on homeassistant.local:1883, and on 8883 once you give it a certificate.")
                 .on_disabled_hover_text("Turn sending off to change the connection");
-            ui.end_row();
-            ui.label("");
-            ui.add_enabled(!on, egui::Checkbox::new(&mut p.tls, "Use TLS"))
-                .on_hover_text("Encrypt the connection and check the broker's certificate, for a broker outside your home network or a network you do not trust")
-                .on_disabled_hover_text("Turn sending off to change the connection");
-            ui.end_row();
-            if p.tls {
-                ui.label("CA file");
-                ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.ca_file).hint_text("empty: the system's certificates").desired_width(220.0))
-                    .on_hover_text("Path to the broker's CA certificate (PEM), for a broker with a self-signed certificate. Leave empty for a certificate from a public authority.")
+        });
+        theme::more(ui, "connection settings", |ui| {
+            egui::Grid::new("mqtt").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                let p = &mut self.prefs.mqtt;
+                ui.label("");
+                ui.add_enabled(!on, egui::Checkbox::new(&mut p.tls, "Use TLS"))
+                    .on_hover_text("Encrypt the connection and check the broker's certificate, for a broker outside your home network or a network you do not trust")
                     .on_disabled_hover_text("Turn sending off to change the connection");
                 ui.end_row();
-            }
-            ui.label("User");
-            ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.user).desired_width(220.0)).on_disabled_hover_text("Turn sending off to change the connection");
-            ui.end_row();
-            ui.label("Password");
-            let mut pass = self.ai_keys.get(PASSWORD).cloned().unwrap_or_default();
-            if ui
-                .add_enabled(!on, egui::TextEdit::singleline(&mut pass).password(true).desired_width(220.0))
-                .on_hover_text("Kept with the other secrets on this computer")
-                .on_disabled_hover_text("Turn sending off to change the connection")
-                .changed()
-            {
-                self.ai_keys.insert(PASSWORD.into(), pass);
-                if self.save_secrets().is_err() {
-                    self.error("Could not save the MQTT password");
+                if p.tls {
+                    ui.label("CA file");
+                    ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.ca_file).hint_text("empty: the system's certificates").desired_width(220.0))
+                        .on_hover_text("Path to the broker's CA certificate (PEM), for a broker with a self-signed certificate. Leave empty for a certificate from a public authority.")
+                        .on_disabled_hover_text("Turn sending off to change the connection");
+                    ui.end_row();
                 }
-            }
-            ui.end_row();
-            let p = &mut self.prefs.mqtt;
-            ui.label("Topic prefix");
-            ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.ha.prefix).hint_text("rustsdr").desired_width(220.0))
-                .on_hover_text("Readings go to <prefix>/<protocol>/<channel>/<id> as JSON")
-                .on_disabled_hover_text("Turn sending off to change the connection");
-            ui.end_row();
+                ui.label("User");
+                ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.user).desired_width(220.0)).on_disabled_hover_text("Turn sending off to change the connection");
+                ui.end_row();
+                ui.label("Password");
+                let mut pass = self.ai_keys.get(PASSWORD).cloned().unwrap_or_default();
+                if ui
+                    .add_enabled(!on, egui::TextEdit::singleline(&mut pass).password(true).desired_width(220.0))
+                    .on_hover_text("Kept with the other secrets on this computer")
+                    .on_disabled_hover_text("Turn sending off to change the connection")
+                    .changed()
+                {
+                    self.ai_keys.insert(PASSWORD.into(), pass);
+                    if self.save_secrets().is_err() {
+                        self.error("Could not save the MQTT password");
+                    }
+                }
+                ui.end_row();
+                let p = &mut self.prefs.mqtt;
+                ui.label("Topic prefix");
+                ui.add_enabled(!on, egui::TextEdit::singleline(&mut p.ha.prefix).hint_text("rustsdr").desired_width(220.0))
+                    .on_hover_text("Readings go to <prefix>/<protocol>/<channel>/<id> as JSON")
+                    .on_disabled_hover_text("Turn sending off to change the connection");
+                ui.end_row();
+            });
         });
         if ui
             .checkbox(&mut self.prefs.mqtt.on, "Send detected devices")

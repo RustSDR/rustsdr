@@ -170,8 +170,9 @@ impl App {
     }
 
     pub(crate) fn network_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Remote control (rigctl)");
-        ui.label("Lets other programs tune this radio over the network, the same way they control gqrx: gpredict for satellite Doppler, Hamlib clients, loggers.");
+        // Home Assistant first: the most asked-for link; the programs' links after it.
+        self.mqtt_settings(ui);
+        theme::section_help(ui, "Remote control (rigctl)", "Lets other programs tune this radio over the network, the same way they control gqrx: gpredict for satellite Doppler, Hamlib clients, loggers.");
         let mut changed = false;
         ui.horizontal(|ui| {
             changed |= ui
@@ -197,8 +198,7 @@ impl App {
         };
         ui.label(RichText::new(status.0).small().color(status.1));
 
-        theme::section(ui, "Audio over the network (UDP)");
-        ui.label("Sends what you hear as 16-bit mono 48 kHz UDP packets, like gqrx, for decoder programs such as multimon-ng or fldigi.");
+        theme::section_help(ui, "Audio over the network (UDP)", "Sends what you hear as 16-bit mono 48 kHz UDP packets, like gqrx, for decoder programs such as multimon-ng or fldigi.");
         ui.horizontal(|ui| {
             changed |= ui
                 .checkbox(&mut self.prefs.net.udp, "Send audio to")
@@ -221,6 +221,15 @@ impl App {
             );
         }
 
+        if changed {
+            self.apply_network();
+        }
+        theme::more(ui, "network settings", |ui| self.more_network_settings(ui));
+    }
+
+    /// The rarer links: the JS8Call API and log, spotting networks, position, DX cluster, iGate.
+    fn more_network_settings(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
         theme::section(ui, "JS8Call API");
         changed |= ui
             .checkbox(&mut self.prefs.js8.api, format!("Serve the JS8Call API on port {}", super::js8call::PORT))
@@ -231,13 +240,12 @@ impl App {
         }
         self.js8_log_settings(ui);
 
-        theme::section(ui, "Share this radio (rtl_tcp)");
-        ui.label(RichText::new("To let another computer use this radio, close it here and run  rustsdr rtl-tcp --device rtlsdr --listen 0.0.0.0:1234  (no button for that yet). To use a radio shared by another computer, type its address on the start page under “Or a radio on the network”.").small().color(theme::TEXT_DIM));
         if changed {
             self.apply_network();
         }
+        theme::section_help(ui, "Share this radio (rtl_tcp)", "Radio tab › Share this radio lends it to programs on your network. To use a radio another computer shares, add a source and open More ways to connect.");
+        ui.label(RichText::new("On the Radio tab: Share this radio.").color(theme::TEXT_DIM));
         self.spots_settings(ui);
-        self.mqtt_settings(ui);
         self.position_settings(ui);
         self.dx_settings(ui);
         self.igate_settings(ui);

@@ -266,9 +266,7 @@ impl App {
     }
 
     fn settings_body(&mut self, ui: &mut egui::Ui) {
-        // The menu's right edge drags to make it wider.
-        egui::Panel::left("settings_nav").resizable(true).default_size(190.0).min_size(130.0).max_size(420.0).show(ui, |ui| {
-                for (tab, label, tip) in [
+        let pages = [
                     (
                         SettingsTab::Tuning,
                         "🎯  Tuning",
@@ -329,7 +327,10 @@ impl App {
                         "💾  Saved settings",
                         "Where settings are stored, and resetting them",
                     ),
-                ] {
+                ];
+        // The menu's right edge drags to make it wider.
+        egui::Panel::left("settings_nav").resizable(true).default_size(190.0).min_size(130.0).max_size(420.0).show(ui, |ui| {
+                for &(tab, label, tip) in &pages {
                     let sel = self.settings_tab == tab;
                     if ui
                         .add(
@@ -346,12 +347,20 @@ impl App {
         egui::Frame::new().inner_margin(egui::Margin { left: 16, ..Default::default() }).show(ui, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // The page's name and what it is for, as the menu says it.
+                if let Some(&(_, label, tip)) = pages.iter().find(|p| p.0 == self.settings_tab) {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(label.split_once("  ").map_or(label, |l| l.1)).size(20.0).strong().color(theme::TEXT));
+                        ui.label(RichText::new(tip).color(theme::TEXT_DIM));
+                    });
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     if ui.button("✖  Close settings").on_hover_text("Back to where you were (or ✖ on the Settings tab)").clicked() {
                         self.tabs.close = Some("settings");
                     }
                 });
             });
+            ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.set_min_size(Vec2::new(420.0, 330.0));
                 match self.settings_tab {
@@ -393,135 +402,122 @@ impl App {
             &mut self.prefs.snap_clicks,
             "Snap clicks to the tuning step",
         )
-        .on_hover_text("Clicks land on the nearest channel (a multiple of the tuning step in the Listen tab), e.g. exactly 145.500 MHz instead of 145.4987 MHz.");
-        ui.label(
-            RichText::new(
-                "Off: tune exactly where you click. Hold Shift while clicking for the opposite.",
+        .on_hover_text("Clicks land on the nearest channel (a multiple of the tuning step in the Sound tab), e.g. exactly 145.500 MHz instead of 145.4987 MHz. Off: tune exactly where you click. Hold Shift while clicking for the opposite.");
+        theme::section_help(ui, "Typing a frequency", "Just start typing digits anywhere (or press Enter). 433.92 and 145.5 are MHz; add k, M or G for other units: 7074k, 1.09G.");
+        ui.label(RichText::new("Type digits anywhere: 145.5 is MHz, 7074k is kHz.").color(theme::TEXT_DIM));
+
+        theme::more(ui, "tuning settings", |ui| {
+            theme::section(ui, "Tuning range");
+            if ui
+                .checkbox(&mut self.prefs.no_limits, "No limits: tune outside the radio's stated range")
+                .on_hover_text("Lets any frequency through to the radio. Many tuners still work somewhat past what their driver states; where they do not, the radio just hears nothing. Off: frequencies outside the range are refused with a message.")
+                .changed()
+                && self.rig.device.is_some()
+            {
+                let on = self.prefs.no_limits;
+                self.rig.engine.send(sdr_core::Command::SetDeviceSettings(serde_json::json!({ "no_limits": on })));
+            }
+
+            theme::section(ui, "Decoder sound");
+            ui.checkbox(
+                &mut self.prefs.hear_data_audio,
+                "Play raw audio from data decoders",
             )
-            .small()
-            .color(theme::TEXT_DIM),
-        );
-        theme::section(ui, "Typing a frequency");
-        ui.label(RichText::new("Just start typing digits anywhere (or press Enter). 433.92 and 145.5 are MHz; add k, M or G for other units: 7074k, 1.09G.").color(theme::TEXT_DIM));
+            .on_hover_text("Data-only decoders (ADS-B, AIS, pagers, radiosondes, FT8/JS8/WSPR, ISM, GNSS…) carry no sound of their own, so their raw demod is just hiss or buzz. Off (default) keeps the speaker silent while one runs; on lets you hear the raw signal. Voice and broadcast decoders (digital voice, TETRA, DRM, DAB, ATV) always play their own decoded audio instead.");
 
-        theme::section(ui, "Tuning range");
-        if ui
-            .checkbox(&mut self.prefs.no_limits, "No limits: tune outside the radio's stated range")
-            .on_hover_text("Lets any frequency through to the radio. Many tuners still work somewhat past what their driver states; where they do not, the radio just hears nothing. Off: frequencies outside the range are refused with a message.")
-            .changed()
-            && self.rig.device.is_some()
-        {
-            let on = self.prefs.no_limits;
-            self.rig.engine.send(sdr_core::Command::SetDeviceSettings(serde_json::json!({ "no_limits": on })));
-        }
-
-        theme::section(ui, "Decoder sound");
-        ui.checkbox(
-            &mut self.prefs.hear_data_audio,
-            "Play raw audio from data decoders",
-        )
-        .on_hover_text("Data-only decoders (ADS-B, AIS, pagers, radiosondes, FT8/JS8/WSPR, ISM, GNSS…) carry no sound of their own, so their raw demod is just hiss or buzz. Off (default) keeps the speaker silent while one runs; on lets you hear the raw signal. Voice and broadcast decoders (digital voice, TETRA, DRM, DAB, ATV) always play their own decoded audio instead.");
-
-        theme::section(ui, "DJI DroneID");
-        ui.checkbox(&mut self.prefs.droneid, "Allow the DJI DroneID decoder (off by default)")
-            .on_hover_text("DJI drones send their position, their take-off point and where the pilot's phone is. Switch this on only where you may receive it, for drones you have a reason to watch. Serial numbers are never shown, and pilot and take-off positions are rounded to about 1 km unless you choose otherwise in the drone list. Needs a HackRF at 15.36 MS/s.");
+            theme::section(ui, "DJI DroneID");
+            ui.checkbox(&mut self.prefs.droneid, "Allow the DJI DroneID decoder (off by default)")
+                .on_hover_text("DJI drones send their position, their take-off point and where the pilot's phone is. Switch this on only where you may receive it, for drones you have a reason to watch. Serial numbers are never shown, and pilot and take-off positions are rounded to about 1 km unless you choose otherwise in the drone list. Needs a HackRF at 15.36 MS/s.");
+        });
     }
 
     fn display_settings(&mut self, ui: &mut egui::Ui) {
         if self.rig.device.is_none() {
-            ui.label(
-                RichText::new("Open a source to change how its spectrum is shown.")
-                    .color(theme::TEXT_DIM),
-            );
+            ui.label(RichText::new("Open a source to change how its spectrum is shown.").color(theme::TEXT_DIM));
+            if ui.button("✨  Open the demo radio").on_hover_text("A virtual radio, to try these settings on").clicked() {
+                self.open_demo();
+            }
             return;
         }
-        egui::Grid::new("display")
-            .num_columns(2)
-            .spacing([12.0, 10.0])
-            .show(ui, |ui| {
-                ui.label("Resolution");
-                egui::ComboBox::from_id_salt("fft")
-                    .selected_text(format!("{}", self.rig.fft_size))
-                    .show_ui(ui, |ui| {
-                        for n in [1024, 2048, 4096, 8192, 16384] {
-                            let per_bin = if self.rig.rate > 0.0 {
-                                format!(
-                                    "  ({} per bin)",
-                                    crate::app::fmt_hz(self.rig.rate / n as f64)
-                                )
-                            } else {
-                                String::new()
-                            };
-                            if ui
-                                .selectable_value(
-                                    &mut self.rig.fft_size,
-                                    n,
-                                    format!("{n}{per_bin}"),
-                                )
-                                .changed()
-                            {
-                                self.rig.engine.send(Command::SetFftSize(n));
-                                self.rig.waterfall.clear();
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text("How many points the spectrum has across the band. More points show finer detail and separate close signals, but use more CPU and the waterfall scrolls slower.")
-                    .widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Resolution")
-                    });
-                ui.end_row();
-                ui.label("Zoom");
-                let mut zoom = (self.rig.rate / self.rig.view.span).max(1.0);
-                if ui
-                    .add(
-                        egui::Slider::new(&mut zoom, 1.0..=512.0)
-                            .logarithmic(true)
-                            .suffix("×")
-                            .max_decimals(1),
-                    )
-                    .on_hover_text("How far the spectrum is zoomed in around the selected receiver. Or scroll over the spectrum; right-drag to pan, double-click to zoom out fully.")
-                    .changed()
-                    && self.rig.rate > 0.0
-                {
-                    self.zoom(self.rig.rate / zoom / self.rig.view.span, None);
-                }
-                ui.end_row();
-                ui.label("Colours");
-                ui.vertical(|ui| {
-                    ui.set_max_width(420.0);
-                    self.colour_controls(ui);
-                });
-                ui.end_row();
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    ui.label("Last minute");
-                    ui.vertical(|ui| {
-                        ui.set_max_width(420.0);
-                        if ui.checkbox(&mut self.prefs.keep_iq, "Keep the last minute of radio").changed() {
-                            self.save_prefs();
-                        }
-                        ui.add(egui::Label::new(RichText::new("Keeps the raw radio of the last minute in memory (up to 320 MB), so you can Option-drag a box around a signal in the waterfall after it has gone and listen to it or look it up. Off by default: it adds work for every block the radio sends, which can slow a busy computer. The one-radio radar turns it on by itself while it runs.").small().color(theme::TEXT_DIM)).wrap());
-                    });
-                    ui.end_row();
-                }
-            });
-        self.spectrum_settings(ui);
+        theme::section_help(ui, "Waterfall colours", "Turn up colour gain to make weak signals stand out; noise darkness hides the noise. Also under 🎨 Colours below the waterfall.");
+        self.colour_controls_in(ui, true);
+        theme::section(ui, "Zoom");
+        let mut zoom = (self.rig.rate / self.rig.view.span).max(1.0);
+        if ui
+            .add(
+                egui::Slider::new(&mut zoom, 1.0..=512.0)
+                    .logarithmic(true)
+                    .suffix("×")
+                    .max_decimals(1),
+            )
+            .on_hover_text("How far the spectrum is zoomed in around the selected receiver. Or scroll over the spectrum; right-drag to pan, double-click to zoom out fully.")
+            .changed()
+            && self.rig.rate > 0.0
+        {
+            self.zoom(self.rig.rate / zoom / self.rig.view.span, None);
+        }
         ui.add_space(6.0);
-        ui.label(
-            RichText::new("Resolution, zoom, colours and the level range apply to the current source tab; the rest to every tab.")
-                .small()
-                .color(theme::TEXT_DIM),
-        );
+        theme::more(ui, "display settings", |ui| {
+            egui::Grid::new("display")
+                .num_columns(2)
+                .spacing([12.0, 10.0])
+                .show(ui, |ui| {
+                    ui.label("Resolution");
+                    egui::ComboBox::from_id_salt("fft")
+                        .selected_text(format!("{}", self.rig.fft_size))
+                        .show_ui(ui, |ui| {
+                            for n in [1024, 2048, 4096, 8192, 16384] {
+                                let per_bin = if self.rig.rate > 0.0 {
+                                    format!(
+                                        "  ({} per bin)",
+                                        crate::app::fmt_hz(self.rig.rate / n as f64)
+                                    )
+                                } else {
+                                    String::new()
+                                };
+                                if ui
+                                    .selectable_value(
+                                        &mut self.rig.fft_size,
+                                        n,
+                                        format!("{n}{per_bin}"),
+                                    )
+                                    .changed()
+                                {
+                                    self.rig.engine.send(Command::SetFftSize(n));
+                                    self.rig.waterfall.clear();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("How many points the spectrum has across the band. More points show finer detail and separate close signals, but use more CPU and the waterfall scrolls slower.")
+                        .widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Resolution")
+                        });
+                    ui.end_row();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        ui.label("Last minute");
+                        ui.vertical(|ui| {
+                            ui.set_max_width(420.0);
+                            if ui.checkbox(&mut self.prefs.keep_iq, "Keep the last minute of radio").on_hover_text("Keeps the raw radio of the last minute in memory (up to 320 MB), so you can Option-drag a box around a signal in the waterfall after it has gone and listen to it or look it up. Off by default: it adds work for every block the radio sends, which can slow a busy computer. The one-radio radar turns it on by itself while it runs.").changed() {
+                                self.save_prefs();
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            self.spectrum_settings(ui);
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Resolution, zoom, colours and the level range apply to the current source tab; the rest to every tab.")
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+        });
     }
 
-    /// Waterfall colours: automatic with colour gain and noise brightness, or a fixed range.
-    /// In Settings › Display and under 🎨 Colours below the spectrum.
-    pub(crate) fn colour_controls(&mut self, ui: &mut egui::Ui) {
-        self.colour_controls_in(ui, false);
-    }
-
-    /// Waterfall colours; `across`: one row (under the waterfall) with the explanations on hover,
+    /// Waterfall colours: automatic with colour gain and noise brightness, or a fixed range. In
+    /// Settings › Display and under 🎨 Colours below the spectrum. `across`: explanations on hover,
     /// otherwise stacked with each explanation shown under its control.
     pub(crate) fn colour_controls_in(&mut self, ui: &mut egui::Ui, across: bool) {
         let explain = |ui: &mut egui::Ui, r: egui::Response, text: &str| {
@@ -580,20 +576,22 @@ impl App {
                 .small()
                 .color(theme::TEXT_DIM),
         );
-        theme::section(ui, "Notification sounds");
-        ui.horizontal_wrapped(|ui| {
-            let s = &mut self.prefs.sounds;
-            ui.checkbox(&mut s.alarms, "Satellite pass alarms");
-            ui.checkbox(&mut s.alerts, "Device and watch alerts").on_hover_text("A device getting closer, and the Monitor's overnight watch");
-            ui.checkbox(&mut s.messages, "JS8 messages for you");
-            ui.checkbox(&mut s.errors, "Error notices");
-        });
-        ui.label(RichText::new("A short tone with the notice, through the sound output above. All off by default.").small().color(theme::TEXT_DIM));
         self.recording_settings(ui);
+        theme::more(ui, "sound settings", |ui| {
+            theme::section_help(ui, "Notification sounds", "A short tone with the notice, through the sound output above. All off by default.");
+            ui.horizontal_wrapped(|ui| {
+                let s = &mut self.prefs.sounds;
+                ui.checkbox(&mut s.alarms, "Satellite pass alarms");
+                ui.checkbox(&mut s.alerts, "Device and watch alerts").on_hover_text("A device getting closer, and the Monitor's overnight watch");
+                ui.checkbox(&mut s.messages, "JS8 messages for you");
+                ui.checkbox(&mut s.errors, "Error notices");
+            });
+        });
     }
 
     fn saved_settings(&mut self, ui: &mut egui::Ui) {
-        ui.label("RustSDR remembers, per kind of radio, the frequency, gain, sample rate and receivers, plus your sound output and the options here. They are saved automatically.");
+        ui.label(RichText::new("Everything is saved by itself.").color(theme::TEXT_DIM))
+            .on_hover_text("RustSDR remembers, per kind of radio, the frequency, gain, sample rate and receivers, plus your sound output and the options here.");
         if let Some(dir) = crate::app::config_dir() {
             ui.add_space(6.0);
             ui.horizontal(|ui| {

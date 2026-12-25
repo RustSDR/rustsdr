@@ -373,9 +373,15 @@ fn type_a_frequency() {
 #[test]
 #[ignore]
 fn render_error_banner() {
+    use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("/nonexistent/capture.cu8"));
     run_for(&mut h, 800);
     save(&mut h, "error_banner");
+    // The short line on the strip; Details opens the whole advice and Copy error.
+    h.get_by_label("Details").click();
+    run_for(&mut h, 100);
+    assert!(h.query_by_label("📋  Copy error").is_some(), "no Copy error under Details");
+    save(&mut h, "error_banner_details");
 }
 
 #[test]
@@ -413,6 +419,52 @@ fn render_menu_and_settings() {
         h.query_by_label_contains("Cannot transmit: set your callsign")
             .is_some()
     );
+}
+
+/// The side panel's Sources, Radio and Receivers tabs, the new-source page and every Settings page,
+/// in Advanced (`<name>`) and Simple (`<name>_simple`) mode.
+#[test]
+#[ignore]
+fn render_side_panel_and_settings() {
+    use egui_kittest::kittest::Queryable;
+    for advanced in [true, false] {
+        let mut h = harness(Some("demo"));
+        h.state_mut().set_advanced(advanced);
+        let tag = if advanced { "" } else { "_simple" };
+        assert!(wait_until(&mut h, |h| h.query_by_label("📡 Radio").is_some()), "demo did not open");
+        run_for(&mut h, 500);
+        for (tab, name) in [("📡 Radio", "radio_tab"), ("🎧 Receivers (VFO)", "receivers_tab"), ("🔌 Sources", "sources_tab")] {
+            h.get_by_label(tab).click();
+            run_for(&mut h, 200);
+            save(&mut h, &format!("{name}{tag}"));
+        }
+        h.get_by_label("➕  Add source").click();
+        run_for(&mut h, 300);
+        save(&mut h, &format!("add_source{tag}"));
+        h.get_by_label("Cancel").click();
+        run_for(&mut h, 200);
+        h.get_by_label("Menu").click();
+        run_for(&mut h, 200);
+        h.get_by_label_contains("Settings…").click();
+        run_for(&mut h, 200);
+        for (page, name) in [
+            ("🎯  Tuning", "tuning"),
+            ("🖥  Display", "display"),
+            ("🎨  Window", "window"),
+            ("🎧  Sound", "sound"),
+            ("🔬  AI analysis", "ai"),
+            ("🌐  Network", "network"),
+            ("💬  Transcription", "transcription"),
+            ("📡  Transmit (radio)", "transmit"),
+            ("✨  Assistants (MCP)", "assistants"),
+            ("📜  Licences", "licences"),
+            ("💾  Saved settings", "saved"),
+        ] {
+            h.get_by_label(page).click();
+            run_for(&mut h, 200);
+            save(&mut h, &format!("settings_{name}{tag}"));
+        }
+    }
 }
 
 /// The whole "Learn with the demo" card is a button, and P freezes the display.
@@ -1946,7 +1998,7 @@ fn reopening_a_source_stops_its_receivers() {
     assert!(left.is_empty(), "old receivers still running: {left:?}");
     assert_eq!(after["decoders_running"], json!([]), "{after}");
     assert_eq!(h.state().decoder_running(), None);
-    assert!(h.query_by_label("📋  Copy error").is_none(), "an error on the way");
+    assert!(h.query_by_label("Dismiss error").is_none(), "an error on the way");
 }
 
 /// The Drones card on the demo radio: the demo drone's serial number appears in the drone list.
@@ -3118,6 +3170,8 @@ fn iq_over_udp_and_input_corrections() {
     assert!(h.query_by_label("Send").is_some());
     assert!(h.query_by_label("Offset tuning").is_some(), "no offset tuning");
     // The selected receiver's own IQ as a loopback, which a raw IQ source opens.
+    h.get_by_label("Loopback").scroll_to_me();
+    run_for(&mut h, 100);
     h.get_by_label("Loopback").click();
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("goes to loopback://rx").is_some()), "no loopback");
     run_for(&mut h, 300);
@@ -3609,7 +3663,7 @@ fn a_damaged_js8_inbox_is_moved_aside() {
     h.get_by_label("Start JS8 chat").scroll_to_me();
     run_for(&mut h, 200);
     h.get_by_label("Start JS8 chat").click();
-    assert!(wait_until(&mut h, |h| h.query_by_label("📋  Copy error").is_some()), "no error shown");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Dismiss error").is_some()), "no error shown");
     assert_eq!(std::fs::read_to_string(&bad).ok().as_deref(), Some("{ not json"), "not kept aside");
     assert!(!file.exists());
     _ = std::fs::remove_file(&bad);

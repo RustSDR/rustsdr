@@ -59,17 +59,10 @@ impl App {
     }
 
     fn diagnose_body(&mut self, ui: &mut egui::Ui) {
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "For a radio RustSDR does not list, or lists but cannot open. This looks at the USB devices that could be radios \
-                     and, for RTL-SDR sticks, asks which tuner chip is inside. It only reads: nothing on the radio is changed. \
-                     Send the report to the RustSDR developers, or give it to an AI assistant to help write a driver. \
-                     Serial numbers are left out.",
-                )
-                .color(theme::TEXT_DIM),
-            )
-            .wrap(),
+        ui.label(RichText::new("Makes a report on the USB radios plugged in, for the developers.").color(theme::TEXT_DIM)).on_hover_text(
+            "For a radio RustSDR does not list, or lists but cannot open. This looks at the USB devices that could be radios \
+             and, for RTL-SDR sticks, asks which tuner chip is inside. It only reads: nothing on the radio is changed. \
+             Send the report to the RustSDR developers so a driver can be added. Serial numbers are left out.",
         );
         ui.add_space(6.0);
         let busy = usb_radios_open(self);
@@ -97,7 +90,7 @@ impl App {
         ui.horizontal(|ui| {
             let running = self.diagnose.running.is_some();
             if ui
-                .add_enabled(!running, egui::Button::new("▶  Run diagnostics"))
+                .add_enabled(!running, egui::Button::new("▶  Run diagnostics").fill(theme::ACCENT.linear_multiply(0.5)))
                 .on_hover_text("Takes a few seconds")
                 .clicked()
             {

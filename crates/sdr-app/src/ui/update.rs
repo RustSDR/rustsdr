@@ -146,14 +146,14 @@ impl App {
     /// Settings › Window › Updates.
     pub(crate) fn update_settings(&mut self, ui: &mut egui::Ui) {
         let when = if cfg!(target_arch = "wasm32") { "when the page loads and every 6 hours" } else { "at start and once a day" };
-        if ui
-            .checkbox(&mut self.prefs.window.check_updates, "Check for new versions")
-            .on_hover_text(format!("Asks GitHub which RustSDR release is the newest, {when}. A plain request: nothing about you or this computer is sent."))
-            .changed()
-        {
-            self.save_prefs();
-        }
         ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut self.prefs.window.check_updates, "Check for new versions")
+                .on_hover_text(format!("Asks GitHub which RustSDR release is the newest, {when}. A plain request: nothing about you or this computer is sent."))
+                .changed()
+            {
+                self.save_prefs();
+            }
             if ui.add_enabled(self.win.update.pending.is_none(), egui::Button::new("Check now")).on_hover_text("Asks GitHub now which RustSDR release is the newest").clicked() {
                 self.update_start(true);
             }

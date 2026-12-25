@@ -2473,14 +2473,7 @@ impl App {
     /// The receivers (VFOs) on this source: select, remove, transcribe, add.
     fn receivers_section(&mut self, ui: &mut egui::Ui) {
         self.source_picker(ui);
-        theme::section(ui, "Receivers (VFO)");
-        ui.label(
-            RichText::new(
-                "Each receiver (VFO, variable-frequency oscillator) listens to its own frequency inside the band the radio sees. You hear all of them together.",
-            )
-            .small()
-            .color(theme::TEXT_DIM),
-        );
+        theme::section_help(ui, "Receivers (VFO)", "Each receiver (VFO, variable-frequency oscillator) listens to its own frequency inside the band the radio sees. You hear all of them together. Click one to select it; the Sound tab then acts on it.");
         let mut remove = None;
         let mut select = None;
         let mut switch = None;
@@ -2564,8 +2557,9 @@ impl App {
         if let Some(id) = transcribe {
             self.toggle_transcribe(id);
         }
+        ui.add_space(4.0);
         if ui
-            .button("➕  Add receiver")
+            .add(egui::Button::new("➕  Add receiver").fill(theme::ACCENT.linear_multiply(0.5)))
             .on_hover_text(
                 "Listen to another signal at the same time. The new receiver appears in the middle of the view with the current mode; drag it onto a signal.",
             )
@@ -2915,29 +2909,15 @@ impl App {
         if self.rig.dev_settings["atsmini"].is_object() {
             self.atsmini_section(ui);
         }
-        theme::section(ui, "Radio hardware");
         let mut s = self.rig.dev_settings.clone();
         let mut hand_ppm = None;
         let mut changed = false;
-        egui::Grid::new("receiver").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-            if !self.rig.frequency_ranges.is_empty() {
-                ui.label("Tunes");
-                ui.label(sdr_core::describe_ranges(&self.rig.frequency_ranges))
-                    .on_hover_text("Where this radio can tune (with the converter's shift). Other frequencies are refused with a message, and the radio is not retuned.");
-                ui.end_row();
-            }
-            if !self.rig.sample_rates.is_empty() {
-                ui.label("View width").on_hover_text(VIEW_WIDTH_TIP);
-                egui::ComboBox::from_id_salt("rate").selected_text(fmt_hz(self.rig.rate)).show_ui(ui, |ui| {
-                    for r in self.rig.sample_rates.clone() {
-                        if ui.selectable_label((r - self.rig.rate).abs() < 1.0, crate::ui::nodes::rate_label(&self.rig, r)).clicked() {
-                            self.rig.engine.send(Command::SetSampleRate { hz: r });
-                            self.rig.dec.raised_from = None; // the user's choice stays
-                        }
-                    }
-                }).response.on_hover_text(VIEW_WIDTH_TIP).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "View width (sample rate)"));
-                ui.end_row();
-            }
+        // The two things people change: how loud the radio hears, and how wide the view is.
+        let has_gain = ["gains_db", "lna_db", "vga_db", "amp", "lna"].iter().any(|k| !s[*k].is_null());
+        if has_gain {
+            theme::section_help(ui, "Gain", GAIN_TIP);
+        }
+        egui::Grid::new("receiver-gain").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
             if let Some(gains) = s["gains_db"].as_array().map(|g| g.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>()).filter(|g| !g.is_empty()) {
                 ui.label("Gain").on_hover_text(GAIN_TIP);
                 ui.vertical(|ui| {
@@ -3013,171 +2993,192 @@ impl App {
                 }
                 ui.end_row();
             }
-            if let Some(mut ppm) = s["ppm"].as_i64() {
-                let tip = "Crystal error in parts per million. If stations sit slightly off their known frequency, adjust until they line up. Drag sideways or click to type; most dongles need -5 to +5 ppm, cheap ones up to about 50.";
-                ui.label("Correction").on_hover_text(tip);
-                ui.horizontal(|ui| {
-                    if ui.add(egui::DragValue::new(&mut ppm).range(-200..=200).suffix(" ppm")).on_hover_text(tip).changed() {
-                        s["ppm"] = ppm.into();
-                        changed = true;
-                        hand_ppm = Some(ppm);
+        });
+        if !self.rig.sample_rates.is_empty() {
+            theme::section_help(ui, "View width", VIEW_WIDTH_TIP);
+            egui::ComboBox::from_id_salt("rate").width(ui.available_width().min(260.0)).selected_text(crate::ui::nodes::rate_label(&self.rig, self.rig.rate)).show_ui(ui, |ui| {
+                for r in self.rig.sample_rates.clone() {
+                    if ui.selectable_label((r - self.rig.rate).abs() < 1.0, crate::ui::nodes::rate_label(&self.rig, r)).clicked() {
+                        self.rig.engine.send(Command::SetSampleRate { hz: r });
+                        self.rig.dec.raised_from = None; // the user's choice stays
                     }
-                    if ui.small_button("Calibrate…").on_hover_text("Measure the error against a known signal or a phone mast, and keep the correction for this dongle").clicked() {
-                        self.rig.calibrate.open = true;
-                    }
-                });
-                ui.end_row();
-            }
-            if let Some(ds) = s["direct_sampling"].as_u64() {
-                let tip = "Direct sampling receives HF (below ~14 MHz) without the tuner. Needs a dongle with an HF input, e.g. RTL-SDR Blog V3: use the Q input. Leave Off for VHF/UHF.";
-                ui.label("Shortwave").on_hover_text(tip);
-                let names = ["Off", "I input", "Q input (Blog V3)"];
-                egui::ComboBox::from_id_salt("ds").selected_text(names[ds.min(2) as usize]).show_ui(ui, |ui| {
-                    for (i, n) in names.iter().enumerate() {
-                        if ui.selectable_label(ds == i as u64, *n).clicked() && ds != i as u64 {
-                            s["direct_sampling"] = i.into();
-                            changed = true;
-                        }
-                    }
-                }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Shortwave"));
-                ui.end_row();
-            }
-            // Radios with several inputs (through SoapySDR) name them; pick the one the antenna is on.
-            let antennas: Vec<String> = s["antennas"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
-            if antennas.len() > 1 {
-                let tip = "Which of the radio's inputs to receive on: the socket your antenna is plugged into. The names are the radio driver's.";
-                let now = s["antenna"].as_str().unwrap_or("").to_string();
-                ui.label("Antenna").on_hover_text(tip);
-                egui::ComboBox::from_id_salt("antenna").selected_text(&now).show_ui(ui, |ui| {
-                    for a in &antennas {
-                        if ui.selectable_label(*a == now, a).clicked() && *a != now {
-                            s["antenna"] = a.as_str().into();
-                            changed = true;
-                        }
-                    }
-                }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Antenna"));
-                ui.end_row();
-            }
-            if let Some(mut on) = s["bias_tee"].as_bool() {
-                let tip = "Sends DC power up the antenna cable for an active antenna or LNA. Leave off for passive antennas: it can damage equipment that is not designed for it.";
-                ui.label("Antenna power").on_hover_text(tip);
-                if ui.checkbox(&mut on, "Bias tee").on_hover_text(tip).changed() {
-                    s["bias_tee"] = on.into();
-                    changed = true;
                 }
-                ui.end_row();
+            }).response.on_hover_text(VIEW_WIDTH_TIP).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "View width (sample rate)"));
+        }
+        ui.add_space(8.0);
+        theme::more(ui, "radio settings", |ui| {
+            if theme::advanced() {
+                theme::section_help(ui, "Radio settings", "Frequency correction, antenna, shortwave input and fixes for the radio's converter. Kept per kind of radio.");
             }
-            if let Some(d) = s["decimation"].as_u64() {
-                ui.label("Corrections").on_hover_text("Fixes for what the radio's converter gets wrong. They work on every radio and are kept per kind of radio.");
-                ui.horizontal_wrapped(|ui| {
-                    for (key, text, tip) in [
-                        ("swap_iq", "Swap I/Q", "Swaps the I and Q samples, which mirrors the spectrum: for a sound card or a stream wired the other way round, where signals sit on the wrong side of the centre and sideband modes are reversed."),
-                        ("dc_block", "Remove DC", "Removes the spike at the centre of the spectrum that the radio's own offset makes."),
-                        ("iq_balance", "IQ balance", "Learns the gain and phase mismatch between I and Q and takes it out, so strong signals no longer show a weaker mirror image on the other side of the centre. Also removes DC."),
-                    ] {
-                        let mut on = s[key].as_bool().unwrap_or(false);
-                        if ui.checkbox(&mut on, text).on_hover_text(tip).changed() {
-                            s[key] = on.into();
-                            changed = true;
-                        }
-                    }
-                });
-                ui.end_row();
-                let tip = "Narrows the view: the radio keeps its sample rate and the samples are filtered and thinned by this factor, for finer detail around the centre and less work for the decoders.";
-                ui.label("Decimation").on_hover_text(tip);
-                let name = |f: u64| if f == 1 { "Off".to_string() } else { format!("÷{f}  ({:.3} MS/s)", self.rig.rate * d as f64 / f as f64 / 1e6) };
-                egui::ComboBox::from_id_salt("decimation").selected_text(name(d)).show_ui(ui, |ui| {
-                    for f in [1u64, 2, 4, 8, 16, 32, 64] {
-                        if ui.selectable_label(f == d, name(f)).clicked() && f != d {
-                            s["decimation"] = f.into();
-                            changed = true;
-                        }
-                    }
-                }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Decimation"));
-                ui.end_row();
-                if let Some(mut ppm) = s["fine_ppm"].as_f64() {
-                    let tip = "A fractional crystal correction in parts per million, on top of the radio's own whole-number one: for when a station sits a few hertz off even after calibrating. Any radio; same sign as Correction.";
-                    ui.label("Fine correction").on_hover_text(tip);
-                    if ui.add(egui::DragValue::new(&mut ppm).speed(0.01).range(-100.0..=100.0).fixed_decimals(2).suffix(" ppm")).on_hover_text(tip).changed() {
-                        s["fine_ppm"] = ppm.into();
-                        changed = true;
-                    }
+            egui::Grid::new("receiver").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                if !self.rig.frequency_ranges.is_empty() {
+                    ui.label("Tunes");
+                    ui.label(sdr_core::describe_ranges(&self.rig.frequency_ranges))
+                        .on_hover_text("Where this radio can tune (with the converter's shift). Other frequencies are refused with a message, and the radio is not retuned.");
                     ui.end_row();
                 }
-                if let Some(hz) = s["offset_hz"].as_f64() {
-                    let tip = "Offset tuning: the radio tunes this far above the centre and RustSDR shifts the samples back, so the spike every radio has at its own centre moves out of the way of a signal you watch there. 0 = off. Up to a quarter of the radio's sample rate.";
-                    let quarter = (self.rig.rate * d as f64 / 4.0 / 1e3).floor();
-                    let mut khz = hz / 1e3;
-                    ui.label("Offset tuning").on_hover_text(tip);
-                    if ui.add(egui::DragValue::new(&mut khz).speed(1.0).range(-quarter..=quarter).suffix(" kHz")).on_hover_text(tip).changed() {
-                        s["offset_hz"] = (khz * 1e3).into();
-                        changed = true;
-                    }
+                if let Some(mut ppm) = s["ppm"].as_i64() {
+                    let tip = "Crystal error in parts per million. If stations sit slightly off their known frequency, adjust until they line up. Drag sideways or click to type; most dongles need -5 to +5 ppm, cheap ones up to about 50.";
+                    ui.label("Correction").on_hover_text(tip);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::DragValue::new(&mut ppm).range(-200..=200).suffix(" ppm")).on_hover_text(tip).changed() {
+                            s["ppm"] = ppm.into();
+                            changed = true;
+                            hand_ppm = Some(ppm);
+                        }
+                        if ui.small_button("Calibrate…").on_hover_text("Measure the error against a known signal or a phone mast, and keep the correction for this dongle").clicked() {
+                            self.rig.calibrate.open = true;
+                        }
+                    });
                     ui.end_row();
                 }
-            }
-            // Null: the driver picks the filter from the rate; a number: the user's.
-            if let Some(bw) = s.get("bandwidth_hz").map(|v| v.as_f64()) {
-                let tip = "The radio's own filter before its converter. Automatic follows the sample rate; a narrower one keeps a strong signal just outside the view from overloading it.";
-                ui.label("Filter").on_hover_text(tip);
-                ui.horizontal(|ui| {
-                    let mut auto = bw.is_none();
-                    if ui.checkbox(&mut auto, "Automatic").on_hover_text(tip).changed() {
-                        s["bandwidth_hz"] = if auto { serde_json::Value::Null } else { (self.rig.rate.clamp(1.75e6, 8e6)).into() };
-                        changed = true;
-                    }
-                    if let Some(hz) = bw {
-                        let mut mhz = hz / 1e6;
-                        if ui.add(egui::DragValue::new(&mut mhz).speed(0.05).range(0.2..=28.0).fixed_decimals(2).suffix(" MHz")).on_hover_text(tip).changed() {
-                            s["bandwidth_hz"] = (mhz * 1e6).into();
-                            changed = true;
-                        }
-                    }
-                });
-                ui.end_row();
-            }
-            if let Some(lo) = s["converter_hz"].as_f64() {
-                let tip = "A converter in front of the radio: an LNB on a satellite dish, or an up-converter for shortwave. Frequencies are then shown and typed as the real ones. QO-100: 9750 MHz LNB (needs an LNB power injector; the bias tee is too weak).";
-                static KINDS: std::sync::OnceLock<Vec<sdr_catalog::Converter>> = std::sync::OnceLock::new();
-                let kinds = KINDS.get_or_init(|| sdr_catalog::load_once("converters"));
-                ui.label("Converter").on_hover_text(tip);
-                ui.horizontal(|ui| {
-                    let name = kinds.iter().find(|k| (k.hz - lo).abs() < 1.0).map_or("Custom", |k| k.name.as_str());
-                    egui::ComboBox::from_id_salt("converter").selected_text(name).show_ui(ui, |ui| {
-                        for k in kinds {
-                            let (n, hz) = (k.name.as_str(), k.hz);
-                            if ui.selectable_label((hz - lo).abs() < 1.0, n).clicked() {
-                                s["converter_hz"] = hz.into();
+                if let Some(ds) = s["direct_sampling"].as_u64() {
+                    let tip = "Direct sampling receives HF (below ~14 MHz) without the tuner. Needs a dongle with an HF input, e.g. RTL-SDR Blog V3: use the Q input. Leave Off for VHF/UHF.";
+                    ui.label("Shortwave").on_hover_text(tip);
+                    let names = ["Off", "I input", "Q input (Blog V3)"];
+                    egui::ComboBox::from_id_salt("ds").selected_text(names[ds.min(2) as usize]).show_ui(ui, |ui| {
+                        for (i, n) in names.iter().enumerate() {
+                            if ui.selectable_label(ds == i as u64, *n).clicked() && ds != i as u64 {
+                                s["direct_sampling"] = i.into();
                                 changed = true;
                             }
                         }
-                    }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Converter"));
-                    let mut mhz = lo / 1e6;
-                    if ui.add(egui::DragValue::new(&mut mhz).speed(1.0).range(-100_000.0..=100_000.0).suffix(" MHz")).on_hover_text("Real frequency minus the radio's frequency: the LNB's LO, or minus the up-converter's LO").changed() {
-                        s["converter_hz"] = (mhz * 1e6).into();
+                    }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Shortwave"));
+                    ui.end_row();
+                }
+                // Radios with several inputs (through SoapySDR) name them; pick the one the antenna is on.
+                let antennas: Vec<String> = s["antennas"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
+                if antennas.len() > 1 {
+                    let tip = "Which of the radio's inputs to receive on: the socket your antenna is plugged into. The names are the radio driver's.";
+                    let now = s["antenna"].as_str().unwrap_or("").to_string();
+                    ui.label("Antenna").on_hover_text(tip);
+                    egui::ComboBox::from_id_salt("antenna").selected_text(&now).show_ui(ui, |ui| {
+                        for a in &antennas {
+                            if ui.selectable_label(*a == now, a).clicked() && *a != now {
+                                s["antenna"] = a.as_str().into();
+                                changed = true;
+                            }
+                        }
+                    }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Antenna"));
+                    ui.end_row();
+                }
+                if let Some(mut on) = s["bias_tee"].as_bool() {
+                    let tip = "Sends DC power up the antenna cable for an active antenna or LNA. Leave off for passive antennas: it can damage equipment that is not designed for it.";
+                    ui.label("Antenna power").on_hover_text(tip);
+                    if ui.checkbox(&mut on, "Bias tee").on_hover_text(tip).changed() {
+                        s["bias_tee"] = on.into();
                         changed = true;
                     }
-                });
-                ui.end_row();
+                    ui.end_row();
+                }
+                if let Some(d) = s["decimation"].as_u64() {
+                    ui.label("Corrections").on_hover_text("Fixes for what the radio's converter gets wrong. They work on every radio and are kept per kind of radio.");
+                    ui.vertical(|ui| {
+                        for (key, text, tip) in [
+                            ("swap_iq", "Swap I/Q", "Swaps the I and Q samples, which mirrors the spectrum: for a sound card or a stream wired the other way round, where signals sit on the wrong side of the centre and sideband modes are reversed."),
+                            ("dc_block", "Remove DC", "Removes the spike at the centre of the spectrum that the radio's own offset makes."),
+                            ("iq_balance", "IQ balance", "Learns the gain and phase mismatch between I and Q and takes it out, so strong signals no longer show a weaker mirror image on the other side of the centre. Also removes DC."),
+                        ] {
+                            let mut on = s[key].as_bool().unwrap_or(false);
+                            if ui.checkbox(&mut on, text).on_hover_text(tip).changed() {
+                                s[key] = on.into();
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    let tip = "Narrows the view: the radio keeps its sample rate and the samples are filtered and thinned by this factor, for finer detail around the centre and less work for the decoders.";
+                    ui.label("Decimation").on_hover_text(tip);
+                    let name = |f: u64| if f == 1 { "Off".to_string() } else { format!("÷{f}  ({:.3} MS/s)", self.rig.rate * d as f64 / f as f64 / 1e6) };
+                    egui::ComboBox::from_id_salt("decimation").selected_text(name(d)).show_ui(ui, |ui| {
+                        for f in [1u64, 2, 4, 8, 16, 32, 64] {
+                            if ui.selectable_label(f == d, name(f)).clicked() && f != d {
+                                s["decimation"] = f.into();
+                                changed = true;
+                            }
+                        }
+                    }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Decimation"));
+                    ui.end_row();
+                    if let Some(mut ppm) = s["fine_ppm"].as_f64() {
+                        let tip = "A fractional crystal correction in parts per million, on top of the radio's own whole-number one: for when a station sits a few hertz off even after calibrating. Any radio; same sign as Correction.";
+                        ui.label("Fine correction").on_hover_text(tip);
+                        if ui.add(egui::DragValue::new(&mut ppm).speed(0.01).range(-100.0..=100.0).fixed_decimals(2).suffix(" ppm")).on_hover_text(tip).changed() {
+                            s["fine_ppm"] = ppm.into();
+                            changed = true;
+                        }
+                        ui.end_row();
+                    }
+                    if let Some(hz) = s["offset_hz"].as_f64() {
+                        let tip = "Offset tuning: the radio tunes this far above the centre and RustSDR shifts the samples back, so the spike every radio has at its own centre moves out of the way of a signal you watch there. 0 = off. Up to a quarter of the radio's sample rate.";
+                        let quarter = (self.rig.rate * d as f64 / 4.0 / 1e3).floor();
+                        let mut khz = hz / 1e3;
+                        ui.label("Offset tuning").on_hover_text(tip);
+                        if ui.add(egui::DragValue::new(&mut khz).speed(1.0).range(-quarter..=quarter).suffix(" kHz")).on_hover_text(tip).changed() {
+                            s["offset_hz"] = (khz * 1e3).into();
+                            changed = true;
+                        }
+                        ui.end_row();
+                    }
+                }
+                // Null: the driver picks the filter from the rate; a number: the user's.
+                if let Some(bw) = s.get("bandwidth_hz").map(|v| v.as_f64()) {
+                    let tip = "The radio's own filter before its converter. Automatic follows the sample rate; a narrower one keeps a strong signal just outside the view from overloading it.";
+                    ui.label("Filter").on_hover_text(tip);
+                    ui.horizontal(|ui| {
+                        let mut auto = bw.is_none();
+                        if ui.checkbox(&mut auto, "Automatic").on_hover_text(tip).changed() {
+                            s["bandwidth_hz"] = if auto { serde_json::Value::Null } else { (self.rig.rate.clamp(1.75e6, 8e6)).into() };
+                            changed = true;
+                        }
+                        if let Some(hz) = bw {
+                            let mut mhz = hz / 1e6;
+                            if ui.add(egui::DragValue::new(&mut mhz).speed(0.05).range(0.2..=28.0).fixed_decimals(2).suffix(" MHz")).on_hover_text(tip).changed() {
+                                s["bandwidth_hz"] = (mhz * 1e6).into();
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.end_row();
+                }
+                if let Some(lo) = s["converter_hz"].as_f64() {
+                    let tip = "A converter in front of the radio: an LNB on a satellite dish, or an up-converter for shortwave. Frequencies are then shown and typed as the real ones. QO-100: 9750 MHz LNB (needs an LNB power injector; the bias tee is too weak).";
+                    static KINDS: std::sync::OnceLock<Vec<sdr_catalog::Converter>> = std::sync::OnceLock::new();
+                    let kinds = KINDS.get_or_init(|| sdr_catalog::load_once("converters"));
+                    ui.label("Converter").on_hover_text(tip);
+                    ui.horizontal(|ui| {
+                        let name = kinds.iter().find(|k| (k.hz - lo).abs() < 1.0).map_or("Custom", |k| k.name.as_str());
+                        egui::ComboBox::from_id_salt("converter").selected_text(name).show_ui(ui, |ui| {
+                            for k in kinds {
+                                let (n, hz) = (k.name.as_str(), k.hz);
+                                if ui.selectable_label((hz - lo).abs() < 1.0, n).clicked() {
+                                    s["converter_hz"] = hz.into();
+                                    changed = true;
+                                }
+                            }
+                        }).response.on_hover_text(tip).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Converter"));
+                        let mut mhz = lo / 1e6;
+                        if ui.add(egui::DragValue::new(&mut mhz).speed(1.0).range(-100_000.0..=100_000.0).suffix(" MHz")).on_hover_text("Real frequency minus the radio's frequency: the LNB's LO, or minus the up-converter's LO").changed() {
+                            s["converter_hz"] = (mhz * 1e6).into();
+                            changed = true;
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+            if let Some(t) = s["tuner"].as_str().filter(|t| !t.is_empty()) {
+                ui.label(
+                    egui::RichText::new(format!("Tuner chip: {t}"))
+                        .small()
+                        .color(theme::TEXT_FAINT),
+                );
             }
         });
-        if let Some(t) = s["tuner"].as_str().filter(|t| !t.is_empty()) {
-            ui.label(
-                egui::RichText::new(format!("Tuner chip: {t}"))
-                    .small()
-                    .color(theme::TEXT_FAINT),
-            );
-        }
         #[cfg(not(target_arch = "wasm32"))]
-        if self.rig.device.as_ref().is_some_and(|d| d.driver != "file") {
-            self.share_row(ui);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        self.udp_out_row(ui);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.chan_out_row(ui);
+        self.sharing_section(ui);
         #[cfg(target_arch = "wasm32")]
-        ui.label(egui::RichText::new("IQ out (UDP, rtl_tcp) is desktop-only: a web page cannot open UDP or TCP sockets. A `rustsdr serve` server sends receivers' IQ over its /api/iq WebSocket instead.").small().color(theme::TEXT_FAINT));
+        theme::more(ui, "ways to share this radio", |ui| {
+            ui.label(egui::RichText::new("IQ out (UDP, rtl_tcp) is desktop-only: a web page cannot open UDP or TCP sockets. A `rustsdr serve` server sends receivers' IQ over its /api/iq WebSocket instead.").small().color(theme::TEXT_FAINT));
+        });
         if changed {
             self.rig.dev_settings = s.clone();
             self.rig.engine.send(Command::SetDeviceSettings(s));
@@ -3191,13 +3192,10 @@ impl App {
         // Right side first, so the key hints only get the space that is left and never overlap it.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.rig.rate > 0.0 && self.rig.device.is_some() {
-                    let txt = format!(
-                        "Centre {}  ·  {:.3} MS/s  ·  {} per bin  ·  {:.1}× zoom",
-                        fmt_hz(self.rig.center_hz),
-                        self.rig.rate / 1e6,
-                        fmt_hz(self.rig.rate / self.rig.fft_size as f64),
-                        self.rig.rate / self.rig.view.span
-                    );
+                    let mut txt = format!("Centre {}  ·  {:.3} MS/s", fmt_hz(self.rig.center_hz), self.rig.rate / 1e6);
+                    if theme::advanced() {
+                        txt += &format!("  ·  {} per bin  ·  {:.1}× zoom", fmt_hz(self.rig.rate / self.rig.fft_size as f64), self.rig.rate / self.rig.view.span);
+                    }
                     ui.label(RichText::new(txt).size(11.5).color(theme::TEXT_DIM)).on_hover_text("Centre: the frequency the hardware is tuned to (middle of the band).\nMS/s: sample rate, which sets the view width.\nPer bin: the finest detail the spectrum shows (Settings › Display › Resolution).\nZoom: how far in you are; double-click the spectrum to zoom out fully.");
                 }
                 let (_, lost, at) = self.rig.frames_lost;
@@ -3500,14 +3498,14 @@ impl App {
         .inner
     }
 
-    /// The page of a source added with ➕ Add source: what a source is, the ones already open, and
-    /// every way to add one, each saying when you would use it.
+    /// The page of a source added with ➕ Add source, laid out like the start page: the radios
+    /// first, then the common ways in as cards, the rare ones under More ways to connect.
     fn new_source_page(&mut self, ui: &mut egui::Ui) {
         if cfg!(not(target_arch = "wasm32")) && self.now - self.last_scan > 4.0 {
             self.last_scan = self.now;
             self.rig.engine.send(Command::ListDevices);
         }
-        let width = 880.0f32.min(ui.available_width() - 32.0);
+        let width = 760.0f32.min(ui.available_width() - 32.0);
         // The other sources: (index, title, device id).
         let others: Vec<(usize, String, Option<String>)> = (0..self.rigs.len())
             .filter(|&i| i != self.active)
@@ -3534,90 +3532,125 @@ impl App {
                             }
                         });
                     });
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(RichText::new("A source is where the signal comes from: a radio, a recording, or a radio on another computer. Every source keeps receiving in the background while you look at another one, so you can record aircraft on one radio while you listen to FM on a second, or compare two antennas.").color(theme::TEXT_DIM)).wrap());
-                    let open: Vec<&str> = others.iter().filter(|o| o.2.is_some()).map(|o| o.1.as_str()).collect();
-                    if !open.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("Open now: {}", open.join("  ·  "))).small().color(theme::TEXT_DIM));
-                    }
-                    ui.add_space(16.0);
-                    ui.columns(2, |cols| {
-                        source_card(&mut cols[0], "local", "📡", "A radio on this computer", "A USB radio plugged in here: RTL-SDR, HackRF or Mini SDR. Each radio can be open in one source at a time.", |ui| {
-                            if radios.is_empty() {
-                                ui.label(RichText::new("No radio found. Plug one in (directly, not through an unpowered hub); it appears here by itself.").color(theme::TEXT));
+                    ui.label(RichText::new("Open another radio or recording. Every source keeps receiving in the background.").color(theme::TEXT_DIM))
+                        .on_hover_text("Record aircraft on one radio while you listen to FM on a second, or compare two antennas. Switch between sources on the Sources tab.");
+                    ui.add_space(18.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("YOUR RADIOS").small().strong().color(theme::TEXT_DIM));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("🔄  Rescan").on_hover_text("Look for newly plugged-in devices").clicked() {
+                                self.rig.engine.send(Command::ListDevices);
                             }
-                            for d in &radios {
-                                let busy = others.iter().find(|o| o.2.as_deref() == Some(d.id.as_str()));
-                                let row = theme::clickable(ui, egui::Frame::new().inner_margin(6), true, &format!("Open {}", d.label), |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(driver_icon(&d.driver)).size(22.0));
-                                        ui.vertical(|ui| {
-                                            ui.label(RichText::new(&d.label).strong().color(theme::TEXT));
-                                            ui.add(egui::Label::new(RichText::new(driver_blurb(&d.driver)).small().color(theme::TEXT_DIM)).wrap());
-                                            if busy.is_some() {
-                                                ui.label(RichText::new("Already open · show it  ›").small().strong().color(theme::ACCENT));
-                                            } else {
-                                                ui.label(RichText::new("Open  ›").small().strong().color(theme::ACCENT));
-                                            }
-                                        });
+                        });
+                    });
+                    ui.add_space(4.0);
+                    theme::card().show(ui, |ui| {
+                        ui.set_width(width - 26.0);
+                        if radios.is_empty() {
+                            ui.label(RichText::new("No radio found").strong().color(theme::TEXT));
+                            ui.label(RichText::new("Plug in an RTL-SDR, HackRF or Mini SDR, directly or through a powered hub. It appears here by itself.").color(theme::TEXT_DIM));
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        if ui.button("🔌  Connect a USB radio…").on_hover_text("Choose an RTL-SDR or HackRF plugged into this computer. Needs Chrome or Edge, and the page served over https or from localhost.").clicked() {
+                            self.connect_usb(ui.ctx());
+                        }
+                        for (i, d) in radios.iter().enumerate() {
+                            if i > 0 {
+                                ui.separator();
+                            }
+                            let busy = others.iter().find(|o| o.2.as_deref() == Some(d.id.as_str()));
+                            let tip = if busy.is_some() { "This radio is already open in another source: go there." } else { "Open this radio in this source and start receiving." };
+                            let row = theme::clickable(ui, egui::Frame::new().inner_margin(6), true, &format!("Open {}", d.label), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(driver_icon(&d.driver)).size(22.0));
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width((ui.available_width() - 150.0).max(120.0));
+                                        ui.add(egui::Label::new(RichText::new(&d.label).strong().color(theme::TEXT)).wrap());
+                                        ui.add(egui::Label::new(RichText::new(driver_blurb(&d.driver)).small().color(theme::TEXT_DIM)).wrap());
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let txt = if busy.is_some() { "Already open · show it  ›" } else { "Open  ›" };
+                                        ui.label(RichText::new(txt).strong().color(theme::ACCENT));
                                     });
                                 });
-                                let tip = if busy.is_some() { "This radio is already open in another source: go there." } else { "Open this radio in this source and start receiving." };
-                                if row.on_hover_text(tip).clicked() {
-                                    match busy {
-                                        Some(o) => show = Some(o.0),
-                                        None => action = Some(Ok(d.clone())),
-                                    }
+                            });
+                            if row.on_hover_text(tip).clicked() {
+                                match busy {
+                                    Some(o) => show = Some(o.0),
+                                    None => action = Some(Ok(d.clone())),
                                 }
                             }
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.small_button("🔄  Rescan").on_hover_text("Look for newly plugged-in devices").clicked() {
-                                    self.rig.engine.send(Command::ListDevices);
-                                }
-                                if ui.small_button("🔍  Not listed? Diagnose…").on_hover_text("Make a report on the connected USB radios, to send to the developers so a driver can be added").clicked() {
-                                    self.diagnose.open = true;
-                                }
-                            });
-                        });
-                        if cfg!(not(target_arch = "wasm32")) {
-                            source_card(&mut cols[1], "local", "🌐", "A radio on another computer", "The radio is somewhere else: a Raspberry Pi running rustsdr-node next to your antenna (Pis on this network appear under the radios by themselves), any computer sharing a radio with rtl_tcp, rsp_tcp or SDR++ Server, or a KiwiSDR.", |ui| {
-                                self.node_row(ui, "Raspberry Pi:");
-                                if self.rtltcp_row(ui, "Network radio:") {
-                                    action = Some(Err(3));
-                                }
-                                if self.rawiq_row(ui, "Raw IQ stream:") {
-                                    action = Some(Err(4));
-                                }
-                                if let Some(d) = self.atsmini_row(ui, "ATS-Mini:") {
-                                    action = Some(Ok(d));
-                                }
-                            });
+                        }
+                        ui.add_space(2.0);
+                        if ui.small_button("🔍  Radio not listed or not working? Diagnose…").on_hover_text("Make a report on the connected USB radios, to send to the developers so a driver can be added").clicked() {
+                            self.diagnose.open = true;
                         }
                     });
-                    ui.columns(2, |cols| {
-                        source_card(&mut cols[0], "file", "📁", "A recording", "An IQ file made with RustSDR, SDR++, SDRangel, gqrx, rtl_sdr or hackrf_transfer. It plays like a live radio, so every decoder works on it: good for looking at a catch again. You can also drop a file on the window.", |ui| {
-                            if ui.button("Choose a file…").on_hover_text(format!("Choose an IQ file (.wav, .cu8, .cs8, .cs16, .cf32). ({})", crate::ui::settings::cmd("O"))).clicked() {
-                                action = Some(Err(0));
+                    ui.add_space(22.0);
+                    ui.label(RichText::new("OR").small().strong().color(theme::TEXT_DIM));
+                    ui.add_space(4.0);
+                    // (icon, title, one line, button name, what it opens)
+                    let mut cards: Vec<(&str, &str, &str, &str, u8)> = vec![
+                        ("📁", "Play a recording", "An IQ file from RustSDR, SDR++, gqrx or rtl_sdr; or drop one here.", "Choose a file…", 0),
+                        ("✨", "The demo radio", "A virtual radio with FM, aircraft, ships and more.", "Open the demo", 1),
+                    ];
+                    if cfg!(not(target_arch = "wasm32")) {
+                        cards.push(("🔭", "Watch for drones", "Drones' Remote ID, heard by this computer's Bluetooth.", "Drones…", 5));
+                    }
+                    let n = cards.len();
+                    ui.columns(n, |cols| {
+                        for (ui, (icon, title, body, name, what)) in cols.iter_mut().zip(&cards) {
+                            let tip = match what {
+                                0 => format!("Choose an IQ file (.wav, .cu8, .cs8, .cs16, .cf32). It plays like a live radio, so every decoder works on it. ({})", crate::ui::settings::cmd("O")),
+                                1 => "Good for learning the controls; it can stay open next to a real radio.".to_string(),
+                                _ => "No radio needed: watch for drones' Remote ID broadcasts nearby.".to_string(),
+                            };
+                            let resp = theme::clickable(ui, theme::card(), true, name, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.set_height(70.0);
+                                ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(*icon).size(20.0));
+                                        ui.label(RichText::new(*title).size(15.0).strong().color(theme::TEXT));
+                                    });
+                                    ui.add(egui::Label::new(RichText::new(*body).color(theme::TEXT_DIM)).wrap());
+                                });
+                            });
+                            if resp.on_hover_text(tip).clicked() {
+                                match what {
+                                    5 => self.drones.show = true,
+                                    w => action = Some(Err(*w)),
+                                }
                             }
-                            if self.path_row(ui, "or its path:") {
+                        }
+                    });
+                    ui.add_space(14.0);
+                    egui::CollapsingHeader::new(RichText::new("More ways to connect").color(theme::TEXT_DIM))
+                        .default_open(theme::advanced())
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Radios on another computer, streams from other programs, and files typed by path.").small().color(theme::TEXT_FAINT));
+                            ui.add_space(6.0);
+                            if cfg!(not(target_arch = "wasm32")) {
+                                ui.label(RichText::new("A radio on another computer").strong().color(theme::TEXT));
+                                self.node_row(ui, "Raspberry Pi (rustsdr-node):");
+                                if self.rtltcp_row(ui, "rtl_tcp, rsp_tcp, KiwiSDR or SDR++ Server:") {
+                                    action = Some(Err(3));
+                                }
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Another program or receiver").strong().color(theme::TEXT));
+                                if self.rawiq_row(ui, "Raw IQ stream or sound card:") {
+                                    action = Some(Err(4));
+                                }
+                                if let Some(d) = self.atsmini_row(ui, "ATS-Mini (USB serial + sound card):") {
+                                    action = Some(Ok(d));
+                                }
+                                ui.add_space(8.0);
+                            }
+                            ui.label(RichText::new("A recording by its path").strong().color(theme::TEXT));
+                            if self.path_row(ui, "Path:") {
                                 action = Some(Err(2));
                             }
                         });
-                        source_card(&mut cols[1], "file", "✨", "The demo radio", "A virtual radio with FM, airband, Morse, aircraft, ships, pagers and more. Good for learning the controls; it can stay open next to a real radio.", |ui| {
-                            if ui.button("Open the demo").clicked() {
-                                action = Some(Err(1));
-                            }
-                        });
-                    });
-                    if cfg!(not(target_arch = "wasm32")) {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("No radio at all? This computer's Bluetooth can watch for drones (Remote ID):").color(theme::TEXT_DIM));
-                            if ui.button("Drones…").clicked() {
-                                self.drones.show = true;
-                            }
-                        });
-                    }
                 });
             });
         });
@@ -3888,8 +3921,7 @@ impl App {
 
     /// The Sources tab: every open radio or recording, one row each, and Add source.
     fn sources_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Sources");
-        ui.label(RichText::new("Each source is a separate radio or recording. All of them keep receiving and playing in the background; click one to show it.").small().color(theme::TEXT_DIM));
+        theme::section_help(ui, "Open sources", "Each source is a separate radio or recording. All of them keep receiving and playing in the background; click one to show it, 🗑 closes it.");
         ui.vertical(|ui| {
             let mut action = None;
             for i in 0..self.rigs.len() {
@@ -3942,7 +3974,7 @@ impl App {
             }
             ui.add_space(4.0);
             if ui
-                .button("➕  Add source")
+                .add(egui::Button::new("➕  Add source").fill(theme::ACCENT.linear_multiply(0.5)))
                 .on_hover_text(format!("Open another device or recording and use it at the same time. ({})", crate::ui::settings::cmd("T")))
                 .clicked()
             {
@@ -4658,37 +4690,6 @@ fn driver_blurb(driver: &str) -> &'static str {
         "atsmini" => "Pocket receiver, 150 kHz – 30 MHz and 64 – 108 MHz: its sound through a sound card's input (3 kHz, no wide view), its dial over USB",
         _ => "SDR receiver",
     }
-}
-
-/// One way to add a source on the new-source page: icon, title, when you would use it, its
-/// controls. Cards sharing a `row` get the height of the tallest one (as measured last frame).
-fn source_card(ui: &mut egui::Ui, row: &str, icon: &str, title: &str, when: &str, body: impl FnOnce(&mut egui::Ui)) {
-    let id = egui::Id::unique(("source-card-row", row));
-    let frame = ui.ctx().cumulative_frame_nr();
-    // (tallest last frame, this frame's number, tallest so far this frame)
-    let (last, at, now) = ui.ctx().data(|d| d.get_temp::<(f32, u64, f32)>(id)).unwrap_or((0.0, frame, 0.0));
-    let (last, now) = if at == frame { (last, now) } else { (now, 0.0) };
-    let mut height = 0.0;
-    theme::card().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.set_min_height(last);
-        // Left-aligned, not the columns' justified layout: no stretched words or buttons.
-        height = ui
-            .with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon).size(22.0));
-                    ui.label(RichText::new(title).size(16.0).strong().color(theme::TEXT));
-                });
-                ui.add(egui::Label::new(RichText::new(when).color(theme::TEXT_DIM)).wrap());
-                ui.add_space(8.0);
-                body(ui);
-            })
-            .response
-            .rect
-            .height();
-    });
-    ui.ctx().data_mut(|d| d.insert_temp(id, (last, frame, now.max(height))));
-    ui.add_space(12.0);
 }
 
 /// A quiet 🗑 button inside a list card (remove a receiver, close a source).
