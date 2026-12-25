@@ -3853,6 +3853,19 @@ fn flowgraph_opens_a_decoder_as_blocks() {
     assert!(wait_until(&mut h, |h| h.state().decoder_running().is_none()), "the flowgraph did not stop");
 }
 
+/// Flowgraph: a block added from the palette says in words what it takes and gives, and its
+/// unconnected input says how to wire it.
+#[test]
+fn flowgraph_explains_blocks_and_errors() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    open_tool(&mut h, "🔀 Flowgraph");
+    h.get_by_label("Low-pass").click();
+    run_for(&mut h, 100);
+    assert!(h.query_by_label_contains("Takes: complex IQ samples").is_some(), "no ports in words");
+    assert!(h.query_by_label_contains("Drag from another block's output dot").is_some(), "no hint on how to fix the graph");
+}
+
 /// A screen reader finds the custom-drawn views by name: the spectrum and waterfall, and the
 /// signal meter.
 #[test]

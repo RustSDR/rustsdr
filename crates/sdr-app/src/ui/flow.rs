@@ -247,6 +247,7 @@ impl App {
                         pick = Some(g);
                         ui.close();
                     }
+                    example_note(ui, name);
                 }
                 ui.separator();
                 ui.label(RichText::new("Decoders as flowgraphs").small().color(theme::TEXT_DIM));
@@ -255,6 +256,7 @@ impl App {
                         pick = Some(g);
                         ui.close();
                     }
+                    example_note(ui, name);
                 }
             });
             if let Some(g) = pick {
@@ -293,11 +295,6 @@ impl App {
                 if run.on_hover_text("Run this graph on the selected receiver, as its decoder: drag the receiver to retune it").clicked() {
                     self.flow_run();
                 }
-                let (text, color) = match &check {
-                    Err(e) if !self.flow.graph.blocks.is_empty() => (e.as_str(), theme::BAD),
-                    _ => ("Add blocks from the left; drag from an output dot to an input dot to connect, drag the background to pan", theme::TEXT_DIM),
-                };
-                ui.label(RichText::new(text).color(color));
             }
             if let Some((_, _, what)) = &self.flow.marked {
                 let hint = format!("Run this graph again on the marked {what}, as fast as it goes (mark another with {} in the waterfall)", super::mark::MARK_KEY);
@@ -309,6 +306,13 @@ impl App {
                 }
             }
         });
+        if !self.running_flow() {
+            let (text, color) = match &check {
+                Err(e) if !self.flow.graph.blocks.is_empty() => (e.as_str(), theme::BAD),
+                _ => ("Add blocks from the left; drag from an output dot to an input dot to connect, drag the background to pan", theme::TEXT_DIM),
+            };
+            ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+        }
         ui.add_space(4.0);
         let full = ui.available_rect_before_wrap();
         let left = Rect::from_min_size(full.min, vec2(150.0, full.height()));
@@ -395,7 +399,7 @@ impl App {
                 let p = port_pos(r, j, inputs.len(), false);
                 painter.circle_filled(p, 5.0, port_color(*t));
                 let pr = ui.interact(Rect::from_center_size(p, Vec2::splat(14.0)), egui::Id::unique(("flow_in", &b.id, j)), Sense::click());
-                if pr.on_hover_text(format!("{} input; click to disconnect", t.name())).clicked() {
+                if pr.on_hover_text(format!("Input: {}. Drag a wire from an output dot to here; click to disconnect", t.help())).clicked() {
                     disconnect = Some((b.id.clone(), j));
                 }
             }
@@ -403,6 +407,7 @@ impl App {
                 let p = port_pos(r, j, outputs.len(), true);
                 painter.circle_filled(p, 5.0, port_color(*t));
                 let pr = ui.interact(Rect::from_center_size(p, Vec2::splat(14.0)), egui::Id::unique(("flow_out", &b.id, j)), Sense::drag());
+                let pr = pr.on_hover_text(format!("Output: {}. Drag from here to another block's input dot to connect", t.help()));
                 if pr.drag_started() {
                     f.wire = Some((b.id.clone(), j));
                 }
@@ -443,8 +448,13 @@ impl App {
         {
             f.delete(&id);
         }
+        let font = egui::FontId::proportional(14.0);
         if f.graph.blocks.is_empty() {
-            painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Pick a block on the left, or load one of the Examples", egui::FontId::proportional(14.0), *theme::TEXT_DIM);
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Pick a block on the left, or load one of the Examples", font.clone(), *theme::TEXT_DIM);
+            painter.text(rect.center() + vec2(0.0, 22.0), egui::Align2::CENTER_CENTER, CONNECT_HINT, font, *theme::TEXT_FAINT);
+        } else if f.graph.blocks.iter().any(|b| (0..ports(b).0.len()).any(|q| !f.graph.edges.iter().any(|e| e.2 == b.id && e.3 == q))) {
+            // A block still waits for a signal on an input.
+            painter.text(rect.center_bottom() - vec2(0.0, 10.0), egui::Align2::CENTER_BOTTOM, CONNECT_HINT, font, *theme::TEXT_DIM);
         }
     }
 
@@ -459,12 +469,20 @@ impl App {
                     let Some(k) = kind_of(&b.kind) else { return };
                     theme::section(ui, k.name);
                     ui.label(RichText::new(k.help).small().color(theme::TEXT_DIM));
-                    let names = |ts: Vec<PortType>| ts.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ");
                     let (ins, outs) = ports(b);
-                    ui.label(RichText::new(format!("In: {}  ·  Out: {}", names(ins), names(outs))).small().color(theme::TEXT_FAINT));
+                    let takes = format!("Takes: {}", ports_text(&ins, "nothing (it is a source: it makes its own signal)"));
+                    let gives = format!("Gives: {}", ports_text(&outs, "nothing (it ends the graph: it shows, plays, saves or decodes)"));
+                    for t in [takes, gives] {
+                        ui.add(egui::Label::new(RichText::new(t).small()).wrap()).on_hover_text(port_glossary());
+                    }
                     egui::Grid::new("flow_param_grid").num_columns(2).show(ui, |ui| {
                         for p in k.params {
-                            ui.label(p.label);
+                            ui.horizontal(|ui| {
+                                ui.label(p.label);
+                                ui.label(RichText::new("?").small().color(theme::TEXT_FAINT));
+                            })
+                            .response
+                            .on_hover_text(p.help);
                             if p.text.is_some() {
                                 let mut t = b.text(p.key);
                                 let edit = if p.key == "code" { egui::TextEdit::multiline(&mut t).code_editor().desired_rows(6).desired_width(170.0) } else { egui::TextEdit::singleline(&mut t) };
@@ -476,7 +494,7 @@ impl App {
                                     let expr = matches!(b.params.get(p.key), Some(Value::String(_)));
                                     if expr {
                                         let mut t = b.text(p.key);
-                                        if ui.add(egui::TextEdit::singleline(&mut t).desired_width(110.0)).on_hover_text("Arithmetic on the variables, such as rate / 4").changed() {
+                                        if ui.add(egui::TextEdit::singleline(&mut t).desired_width(110.0)).on_hover_text("A variable's name, or arithmetic on the variables such as rate / 4").changed() {
                                             b.params.insert(p.key.into(), t.into());
                                         }
                                     } else {
@@ -486,7 +504,11 @@ impl App {
                                             b.params.insert(p.key.into(), v.into());
                                         }
                                     }
-                                    let (label, hint) = if expr { ("123", "Back to a number") } else { ("x=", "Use an expression of the variables") };
+                                    let (label, hint) = if expr {
+                                        ("123", "Back to a plain number")
+                                    } else {
+                                        ("x=", "Set this from a variable instead of a fixed number: type a variable's name or arithmetic such as rate / 4. Add variables under Variables below; moving a variable's slider then changes this while the graph runs")
+                                    };
                                     if ui.small_button(label).on_hover_text(hint).clicked() {
                                         let v = if expr { json!(p.default) } else { json!(b.num(p.key).to_string()) };
                                         b.params.insert(p.key.into(), v);
@@ -545,7 +567,7 @@ impl App {
                 }
                 None => {
                     theme::section(ui, "Block");
-                    ui.label(RichText::new("Click a block to see and change its parameters. While the graph runs they change live.").small().color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Click a block to see what it does and change its parameters (hover a name for help). While the graph runs they change live.").small().color(theme::TEXT_DIM));
                 }
             }
             flow_variables(ui, f);
@@ -571,6 +593,31 @@ impl App {
         if let Some(text) = save {
             self.save_as("symbols.txt", text.as_bytes());
         }
+    }
+}
+
+const CONNECT_HINT: &str = "To connect: drag from a block's output dot (right side) to another block's input dot (left side)";
+
+/// A list of ports in words: `none` when there are none.
+fn ports_text(ts: &[PortType], none: &str) -> String {
+    match ts {
+        [] => none.to_string(),
+        [t] => t.help().to_string(),
+        _ => ts.iter().enumerate().map(|(i, t)| format!("{}) {}", i + 1, t.help())).collect::<Vec<_>>().join("; "),
+    }
+}
+
+/// What each kind of port carries, for the ports' hover text.
+fn port_glossary() -> String {
+    let lines = PortType::ALL.iter().map(|t| format!("{}: {}", t.name(), t.help()));
+    std::iter::once("What flows between blocks; only dots of one colour connect.".to_string()).chain(lines).collect::<Vec<_>>().join("\n")
+}
+
+/// An Examples entry's one-line description, under its button.
+fn example_note(ui: &mut egui::Ui, name: &str) {
+    let about = sdr_ch_flow::example_about(name);
+    if !about.is_empty() {
+        ui.label(RichText::new(about).small().color(theme::TEXT_DIM));
     }
 }
 

@@ -72,6 +72,31 @@ impl PortType {
             PortType::Packets => "packets",
         }
     }
+
+    /// What flows through a port of this type, in plain words.
+    pub fn help(self) -> &'static str {
+        match self {
+            PortType::Complex => "complex IQ samples (the radio signal with I and Q, as the receiver gives it)",
+            PortType::Real => "real samples (one number each: audio, a level or soft bits)",
+            PortType::Bytes => "bits (one bit or symbol each, as a slicer gives them)",
+            PortType::Packets => "packets (whole frames of bytes, as a deframer gives them)",
+        }
+    }
+}
+
+/// Which block turns an `out` port into an `inp` port, for the hint of a mismatched connection.
+fn bridge(out: PortType, inp: PortType) -> &'static str {
+    use PortType::*;
+    match (out, inp) {
+        (Complex, Real) => "a demodulator (AM, FM) or Complex to real",
+        (Real, Complex) => "Hilbert or Real to complex",
+        (Complex, Bytes) => "PSK slicer or FSK demod",
+        (Real, Bytes) => "Binary slicer",
+        (Bytes, Packets) => "Pack bits or HDLC deframe",
+        (Packets, Bytes) => "Unpack bits",
+        (Bytes, Complex) => "Chunks to symbols",
+        _ => "a block that turns one into the other",
+    }
 }
 
 /// One block in the graph: a unique id, its kind, parameters (numbers, or a choice's name) and
@@ -210,7 +235,7 @@ fn substitute(b: &mut BlockSpec, vars: &BTreeMap<String, Value>) -> std::result:
     for p in k.params.iter().filter(|p| p.text.is_none()) {
         let Some(Value::String(s)) = b.params.get(p.key) else { continue };
         let v = if p.choices.is_empty() {
-            json!(eval(s, &|n| vars.get(n).and_then(Value::as_f64)).map_err(|e| format!("{}: {}: {e}", b.id, p.label))?)
+            json!(eval(s, &|n| vars.get(n).and_then(Value::as_f64)).map_err(|e| format!("{}: {}: {e}; use a variable's name or arithmetic such as rate / 4, or press 123 for a plain number", b.id, p.label))?)
         } else if let Some(v) = vars.get(s) {
             v.clone()
         } else {
@@ -229,7 +254,7 @@ pub fn resolve(g: &Graph) -> std::result::Result<Graph, String> {
 
 fn flatten(g: &Graph, over: &BTreeMap<String, Value>, prefix: &str, depth: usize) -> std::result::Result<Graph, String> {
     if depth > 8 {
-        return Err("sub-graphs nest more than 8 deep".into());
+        return Err("sub-graphs nest more than 8 deep; use fewer graphs inside graphs".into());
     }
     let vars = variables(g, over);
     let mut flat = Graph::default();
@@ -244,7 +269,7 @@ fn flatten(g: &Graph, over: &BTreeMap<String, Value>, prefix: &str, depth: usize
             flat.blocks.push(b);
             continue;
         }
-        let inner = b.inner().ok_or_else(|| format!("{}: its sub-graph cannot be read", b.id))?;
+        let inner = b.inner().ok_or_else(|| format!("{}: its sub-graph cannot be read; delete it and add the graph again with Graph as block…", b.id))?;
         // The block's parameters set the sub-graph's variables.
         let over = b.params.iter().filter(|(k, _)| *k != "graph").map(|(k, v)| (k.clone(), value_of(v, &vars))).collect();
         let sub = flatten(&inner, &over, &format!("{prefix}{}/", b.id), depth + 1)?;
@@ -283,6 +308,27 @@ pub fn examples() -> Vec<(&'static str, Graph)> {
     .into_iter()
     .filter_map(|(name, json)| Some((name, serde_json::from_str(json).ok()?)))
     .collect()
+}
+
+/// One line on what each example and decoder graph does, by menu name ("" for none).
+pub fn example_about(name: &str) -> &'static str {
+    match name {
+        "NFM receiver to audio" => "Narrow FM voice: filter, squelch, FM demod and your speakers",
+        "AFSK1200 packet (AX.25/APRS) to text" => "1200 baud packet radio: tones to bits to AX.25 frames, listed as text",
+        "QPSK by hand: FLL, AGC, RRC, symbol sync, Costas" => "An unknown QPSK signal taken apart step by step into a constellation and bits",
+        "APRS (AFSK 1200)" => "APRS positions and messages from 1200 baud packet radio",
+        "ISM 433 MHz OOK front end" => "On/off sensors and remotes: magnitude, smoothing, threshold, then the ISM protocols",
+        "NFM receiver" => "Narrow FM voice to your speakers, as the radio plays it",
+        "AM receiver" => "AM voice (airband, broadcast) to your speakers",
+        "SSB (USB) receiver" => "Upper sideband voice: keep 300 to 3000 Hz above the tuned frequency",
+        "POCSAG 1200" => "Pager messages: FM demod, bit clock and the POCSAG decoder",
+        "RTTY 45.45 Bd, 170 Hz" => "Amateur radio teletype: two tones 170 Hz apart to text",
+        "FFSK 1200 (MDC1200, FleetSync)" => "Radio IDs sent as short 1200 baud bursts at the start or end of a call",
+        "AIS channel A" => "Ship positions from AIS channel A: GMSK at 9600 baud to HDLC frames",
+        "ADS-B" => "Aircraft at 1090 MHz from the pulses' magnitude",
+        "NOAA APT" => "NOAA weather satellite pictures from the 2400 Hz tone's envelope",
+        _ => "",
+    }
 }
 
 /// "Open as flowgraph": the simple decoders built from blocks, each ending in its protocol half
@@ -415,40 +461,45 @@ fn plan(g: &Graph) -> std::result::Result<Plan, String> {
     let index = |id: &str| g.blocks.iter().position(|b| b.id == id);
     for (i, b) in g.blocks.iter().enumerate() {
         if index(&b.id) != Some(i) {
-            return Err(format!("two blocks are called \"{}\"", b.id));
+            return Err(format!("two blocks are called \"{}\"; delete one of them", b.id));
         }
         match b.kind.as_str() {
-            "pad_in" | "pad_out" => return Err(format!("{}: pads are the ports of a graph used as a block in another", b.id)),
-            "placeholder" => return Err(format!("{}: stands in for GNU Radio's {}; replace or delete it", b.id, b.text("grc_id"))),
+            "pad_in" | "pad_out" => return Err(format!("{}: pads are the ports of a graph used as a block in another; save this graph and add it elsewhere with Graph as block…, or delete the pad to run it here", b.id)),
+            "placeholder" => return Err(format!("{}: stands in for GNU Radio's {}; put a matching block from the palette in its place, or delete it", b.id, b.text("grc_id"))),
             _ => {}
         }
-        kind_of(&b.kind).ok_or_else(|| format!("{}: unknown block kind \"{}\"", b.id, b.kind))?;
+        kind_of(&b.kind).ok_or_else(|| format!("{}: unknown block kind \"{}\"; delete it and pick a block from the palette", b.id, b.kind))?;
     }
     let io: Vec<(Vec<PortType>, Vec<PortType>)> = g.blocks.iter().map(ports).collect();
     if g.blocks.iter().filter(|b| b.kind == "audio_out").count() > 1 {
-        return Err("only one Audio out per graph".into());
+        return Err("only one Audio out per graph; delete the extra one".into());
     }
     let mut inputs: Vec<Vec<Option<(usize, usize)>>> = io.iter().map(|(i, _)| vec![None; i.len()]).collect();
     for (from, op, to, ip) in &g.edges {
         let (Some(f), Some(t)) = (index(from), index(to)) else {
-            return Err(format!("a connection names a block that is not there ({from} ➡ {to})"));
+            return Err(format!("a connection names a block that is not there ({from} ➡ {to}); delete the block at the other end and add it again"));
         };
         let (Some(out), Some(inp)) = (io[f].1.get(*op), io[t].0.get(*ip)) else {
-            return Err(format!("{from} ➡ {to}: no such port"));
+            return Err(format!("{from} ➡ {to}: no such port; click {to}'s input dot to disconnect it, then wire it again"));
         };
         if out != inp {
-            return Err(format!("{from} ➡ {to}: {} output into a {} input", out.name(), inp.name()));
+            return Err(format!("{from} ➡ {to}: {} output into a {} input; only dots of one colour connect, so put {} between them", out.name(), inp.name(), bridge(*out, *inp)));
         }
         if inputs[t][*ip].replace((f, *op)).is_some() {
-            return Err(format!("{to}: input {} is connected twice", ip + 1));
+            return Err(format!("{to}: input {} is connected twice; click that input dot to disconnect it, then wire one output to it", ip + 1));
         }
     }
     let inputs: Vec<Vec<(usize, usize)>> = inputs
         .into_iter()
         .enumerate()
         .map(|(i, ins)| {
-            let none = || format!("{}: an input is not connected", g.blocks[i].id);
-            ins.into_iter().map(|x| x.ok_or_else(none)).collect::<std::result::Result<_, _>>()
+            let id = &g.blocks[i].id;
+            let n = ins.len();
+            let none = |q: usize| {
+                let which = if n == 1 { "its input".to_string() } else { format!("input {} of {n}", q + 1) };
+                format!("{id}: {which} is not connected, so it has no signal. Drag from another block's output dot (right side) to {id}'s input dot (left side)")
+            };
+            ins.into_iter().enumerate().map(|(q, x)| x.ok_or_else(|| none(q))).collect::<std::result::Result<_, _>>()
         })
         .collect::<std::result::Result<_, _>>()?;
     // Kahn's topological sort; among ready blocks the earlier in the list runs first.
@@ -457,7 +508,7 @@ fn plan(g: &Graph) -> std::result::Result<Plan, String> {
     while order.len() < g.blocks.len() {
         let next = (0..g.blocks.len()).find(|&i| !done[i] && inputs[i].iter().all(|&(f, _)| done[f]));
         let Some(i) = next else {
-            return Err("the graph has a loop; feedback belongs inside a block".into());
+            return Err("the graph has a loop; feedback belongs inside a block, so click an input dot on the loop to disconnect it".into());
         };
         done[i] = true;
         order.push(i);
@@ -478,7 +529,7 @@ impl Flow {
             let in_rate = ins.first().map_or(input_rate, |&(n, _)| nodes[n].out_rate);
             // A block with two inputs pairs their samples one to one, so both must run at one rate.
             if ins.iter().any(|&(n, _)| nodes[n].out_rate != in_rate) {
-                return Err(format!("{}: its inputs run at different rates", spec.id));
+                return Err(format!("{}: its inputs run at different rates; give both paths the same decimation or resampling before they meet", spec.id));
             }
             let (block, out_rate) = blocks::make(spec, in_rate)?;
             let outputs = ports(spec).1;

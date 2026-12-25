@@ -23,6 +23,21 @@ fn examples_load_and_check() {
     }
 }
 
+/// Every block and parameter explains itself in plain words, and every example says what it does.
+#[test]
+fn every_block_and_parameter_has_help() {
+    for k in KINDS {
+        assert!(k.help.chars().count() >= 60, "{}: help shorter than 60 characters", k.id);
+        for p in k.params {
+            assert!(!p.help.is_empty(), "{}: parameter {} has no help", k.id, p.key);
+        }
+    }
+    let names = examples().into_iter().map(|e| e.0).chain(decoder_graphs().into_iter().map(|d| d.1));
+    for name in names {
+        assert!(!example_about(name).is_empty(), "{name}: no description");
+    }
+}
+
 /// Blocks run sources first whatever order the list has them in.
 #[test]
 fn runs_in_topological_order() {
@@ -43,8 +58,11 @@ fn rejects_bad_graphs() {
     let iq = json!({ "id": "iq", "kind": "iq_in" });
     let e = err(json!({ "blocks": [iq, { "id": "s", "kind": "scope" }], "edges": [["iq", 0, "s", 0]] }));
     assert!(e.contains("complex output into a real input"), "{e}");
+    assert!(e.contains("Complex to real"), "the hint names a converter: {e}");
     let e = err(json!({ "blocks": [{ "id": "fm", "kind": "fm_demod" }] }));
-    assert!(e.contains("not connected"), "{e}");
+    assert!(e.contains("not connected") && e.contains("to fm's input dot"), "{e}");
+    let e = err(json!({ "blocks": [iq, { "id": "sum", "kind": "add" }], "edges": [["iq", 0, "sum", 0]] }));
+    assert!(e.contains("input 2 of 2 is not connected"), "{e}");
     let e = err(json!({ "blocks": [{ "id": "x", "kind": "warp_drive" }] }));
     assert!(e.contains("unknown block kind"), "{e}");
     let e = err(json!({

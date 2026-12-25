@@ -485,6 +485,27 @@ sends nothing. The browser build cannot transmit yet.
 
 Build your own receiver from blocks, the way GNU Radio does, and run it on a receiver (🔀 Flowgraph in the rail).
 
+**How the Flow tab works.** A graph is a chain of blocks that each do one job to the signal: pick
+out a channel, demodulate it, find the bits, show or play the result.
+
+1. **Blocks:** click a name in the palette on the left to add it; hover a name first to read what
+   it does. Most graphs start with Receiver IQ (the radio's signal) and end in Audio out, Text out,
+   a decoder or a probe that draws what it sees.
+2. **Dots:** the dots on a block's left side are its inputs, those on the right its outputs. Their
+   colour says what flows: complex IQ (the radio signal), real samples (audio or a level), bits, or
+   packets (whole frames). Only dots of one colour connect. Hover a dot to read what it carries.
+3. **Dragging:** drag from an output dot to another block's input dot to connect them; click an
+   input dot to disconnect it. Drag a block to move it, the background to pan. If a block's input
+   is left empty, the line under the toolbar names it and says how to fix it.
+4. **Parameters:** click a block to see, on the right, what it does, what it takes and gives, and
+   its settings; hover a setting's name (the small ?) for what it changes and a typical value.
+5. **Variables (x=):** ➕ Variable adds a named value with a slider, a choice or a box. Press
+   **x=** next to a number to type a variable's name or arithmetic such as `rate / 4` instead;
+   moving the slider then changes every block that uses it, live. **123** turns it back into a
+   plain number.
+6. **Run on receiver:** ▶ Run on receiver runs the graph on the selected receiver's signal, as its
+   decoder; drag the receiver to retune. Changes take effect while it runs.
+
 - **Blocks:** pick one in the palette on the left: Receiver IQ, a signal or noise source to try a
   graph without a signal, and File source (a SigMF, WAV or raw recording); filters (low-, high- and
   band-pass, band-reject, frequency-translating and interpolating FIR, IIR, FFT low-pass, RRC, IQ
