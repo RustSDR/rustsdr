@@ -3313,6 +3313,12 @@ impl App {
                     if self.path_row(ui, "Or type a path:") {
                         action = Some(Err(2));
                     }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Or measure an antenna with a NanoVNA, no radio needed:").color(theme::TEXT_DIM));
+                        if ui.button("📉  Antenna analyser…").on_hover_text("What is this antenna for? Connect a NanoVNA and click Analyse antenna").clicked() {
+                            self.go_to("vna");
+                        }
+                    });
                     if cfg!(not(target_arch = "wasm32")) {
                         self.node_row(ui, "Or a Raspberry Pi (rustsdr-node):");
                         if self.rtltcp_row(ui, "Or a radio on the network (rtl_tcp, rsp_tcp, KiwiSDR, SDR++ Server):") {

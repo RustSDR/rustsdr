@@ -3375,6 +3375,16 @@ fn antenna_analyser_on_the_demo() {
     assert!(h.query_by_label("Sweep continuously").is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::False)), "continuous sweep still on");
 }
 
+/// The start page opens the Antenna analyser with no radio: a NanoVNA needs none.
+#[test]
+fn start_page_opens_the_antenna_analyser() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(None);
+    assert!(wait_until(&mut h, |h| h.query_by_label("📉  Antenna analyser…").is_some()), "no analyser on the start page");
+    h.get_by_label("📉  Antenna analyser…").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Try the demo analyser").is_some()), "the analyser did not open");
+}
+
 /// Analyse antenna on the demo analyser: one click sweeps everything it covers and says in plain
 /// words that the demo dipole is tuned to 20 m.
 #[test]
