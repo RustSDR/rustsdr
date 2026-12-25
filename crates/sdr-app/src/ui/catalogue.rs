@@ -190,6 +190,27 @@ impl Card {
     }
 }
 
+/// A card's description cut to its first sentence (or the part before a colon in a long one); the
+/// whole text goes in the hover.
+pub(crate) fn summary(text: &str) -> &str {
+    let first = text.find(". ").map_or(text, |i| &text[..=i]);
+    match first.find(": ") {
+        Some(i) if first.len() > 140 => &first[..i],
+        _ => first,
+    }
+}
+
+/// The description line of a card: its first sentence, all of it on hover.
+pub(crate) fn summary_label(ui: &mut egui::Ui, text: &str) {
+    let r = ui.add(egui::Label::new(RichText::new(summary(text)).small().color(theme::TEXT_DIM)).wrap());
+    if summary(text).len() < text.len() {
+        r.on_hover_text(text);
+    }
+}
+
+/// The cards the Decode list offers first in Simple mode: what most people come for.
+const POPULAR: &[&str] = &["adsb", "ais", "ism", "pager", "wxsat", "sonde", "aprs", "ft8"];
+
 /// One full card: title, what it does, a Start/Stop button and its status. Returns true when pressed.
 fn simple_card(ui: &mut egui::Ui, title: &str, what: &str, on: bool, status: &str, why_not: Option<&str>) -> bool {
     let mut pressed = false;
@@ -208,7 +229,7 @@ fn simple_card(ui: &mut egui::Ui, title: &str, what: &str, on: bool, status: &st
                 });
             });
         });
-        ui.add(egui::Label::new(RichText::new(what).small().color(theme::TEXT_DIM)).wrap());
+        summary_label(ui, what);
         if on && !status.is_empty() {
             ui.label(RichText::new(status).small().color(theme::GOOD));
         }
@@ -418,14 +439,25 @@ impl App {
                 self.card_row(ui, c, page);
             }
         }
+        let advanced = theme::advanced();
+        if !advanced && !searching {
+            theme::section(ui, "Popular");
+            for &k in POPULAR {
+                if let Some(&c) = rest.iter().find(|c| c.key() == k) {
+                    self.card_row(ui, c, page);
+                }
+            }
+            ui.add_space(4.0);
+            theme::section(ui, "Everything, by topic");
+        }
         for g in GROUPS {
             let items: Vec<Card> = rest.iter().copied().filter(|c| c.group() == *g).collect();
             if items.is_empty() {
                 continue;
             }
             egui::CollapsingHeader::new(RichText::new(format!("{g}  ({})", items.len())).strong())
-                .id_salt(("decode-group", *g))
-                .default_open(true)
+                .id_salt(("decode-group", *g, advanced))
+                .default_open(advanced)
                 .open(searching.then_some(true))
                 .show(ui, |ui| {
                     for c in items {
@@ -528,6 +560,17 @@ mod tests {
     fn the_ai_knows_every_decoder() {
         for d in super::DECODERS {
             assert!(sdr_ai::DECODERS.contains(&d.id), "{} missing from sdr_ai::DECODERS", d.id);
+        }
+    }
+
+    #[test]
+    fn a_summary_is_the_first_sentence() {
+        assert_eq!(summary("Ships report their position. Ships in range appear."), "Ships report their position.");
+        assert_eq!(summary("One sentence only"), "One sentence only");
+        let long = format!("Radio amateurs talking with FreeDV: {}. Then more.", "x".repeat(150));
+        assert_eq!(summary(&long), "Radio amateurs talking with FreeDV");
+        for k in POPULAR {
+            assert!(Card::all().iter().any(|c| c.key() == *k), "{k} is not a card");
         }
     }
 

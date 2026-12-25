@@ -2175,7 +2175,7 @@ impl App {
                     });
                 });
             });
-            ui.add(egui::Label::new(RichText::new(d.what).small().color(theme::TEXT_DIM)).wrap());
+            crate::ui::catalogue::summary_label(ui, d.what);
             let mut band = *self.rig.dec.band.get(d.id).unwrap_or(&0);
             egui::ComboBox::from_id_salt(("band", d.id))
                 .width((ui.available_width() - 30.0).max(120.0))

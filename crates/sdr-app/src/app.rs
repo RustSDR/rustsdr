@@ -364,6 +364,10 @@ pub struct App {
     side_tab: crate::ui::settings::SideTab,
     /// The left panel folded away (click the active tab to fold or unfold it).
     side_hidden: bool,
+    /// Simple mode: the rail's More tools opened for this session.
+    tools_open: bool,
+    /// Simple mode: the colour controls under the waterfall opened for this session.
+    colours_open: bool,
     path: String,
     pub(crate) now: f64,
     /// The device shown now; the others keep running in `rigs` (the active slot is `None`).
@@ -609,6 +613,8 @@ impl App {
             settings_tab: Default::default(),
             side_tab: Default::default(),
             side_hidden: false,
+            tools_open: false,
+            colours_open: false,
             path: String::new(),
             now: 0.0,
             rig,
@@ -847,6 +853,18 @@ impl App {
         let Some(p) = self.channels.all.iter().find(|p| p.name == name).cloned() else { return false };
         self.apply_preset(&p);
         true
+    }
+
+    /// The colour controls under the waterfall: kept as set in Advanced mode, opened on request in
+    /// Simple mode.
+    fn colours_shown(&self) -> bool {
+        if self.prefs.advanced { !self.prefs.hide_colours } else { self.colours_open }
+    }
+
+    /// Simple or Advanced mode, as the rail's switch sets it (tests pick one).
+    #[doc(hidden)]
+    pub fn set_advanced(&mut self, on: bool) {
+        self.prefs.advanced = on;
     }
 
     #[doc(hidden)]
@@ -2149,7 +2167,7 @@ impl App {
             }
         }
 
-        theme::section_help(ui, "All receivers", "Volume and mute for everything this radio tab plays, all its receivers together. Each receiver keeps its own volume below and in the Receivers tab.");
+        theme::section_help(ui, "Volume", "Volume and mute for everything this radio tab plays, all its receivers together. Each receiver keeps its own volume in the Receivers tab.");
         ui.horizontal(|ui| {
             let (mut v, mut muted) = self.rig.master;
             let label = format!("{:.0} %", v * 100.0);
@@ -2159,6 +2177,27 @@ impl App {
                 self.rig.engine.set_master(if muted { 0.0 } else { v });
             }
         });
+
+        let (mut af, mut follow) = (None, false);
+        if let Some(c) = self.selected_channel() {
+            af = crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
+            follow = s.mode == Mode::Wfm && c.heard.rds.as_ref().is_some_and(|r| r["af_khz"].as_array().is_some_and(|a| !a.is_empty()));
+        }
+        if follow {
+            af = af.or(self.af_follow_ui(ui));
+        }
+        if let Some(c) = self.selected_channel() {
+            if s.mode == Mode::Wfm && s.sca != Sca::Off {
+                crate::ui::sound::mpx_view(ui, &c.heard);
+            }
+            if s.mode == Mode::Wfm {
+                self.tmc_panel(ui);
+                self.fm_stations(ui);
+            }
+        }
+        if let Some(hz) = af {
+            self.tune_to(hz);
+        }
 
         theme::section_help(
             ui,
@@ -2218,14 +2257,25 @@ impl App {
                 }
             }
         });
-        let mut khz = s.bandwidth_hz / 1e3;
-        if ui
-            .add(egui::Slider::new(&mut khz, 0.1..=250.0).logarithmic(true).suffix(" kHz").max_decimals(2))
-            .on_hover_text("Any filter width for the selected receiver. Wider lets more of the signal in; narrower cuts noise and interference. Too narrow makes voices muffled or garbled. You can also drag the receiver's edges in the spectrum.")
-            .changed()
-        {
-            s.bandwidth_hz = khz * 1e3;
-        }
+        theme::more(ui, "filter settings", |ui| {
+            let mut khz = s.bandwidth_hz / 1e3;
+            if ui
+                .add(egui::Slider::new(&mut khz, 0.1..=250.0).logarithmic(true).suffix(" kHz").max_decimals(2))
+                .on_hover_text("Any filter width for the selected receiver. Wider lets more of the signal in; narrower cuts noise and interference. Too narrow makes voices muffled or garbled. You can also drag the receiver's edges in the spectrum.")
+                .changed()
+            {
+                s.bandwidth_hz = khz * 1e3;
+            }
+            ui.horizontal(|ui| {
+                use sdr_ch_radio::FilterShape;
+                ui.label("Edges").on_hover_text("How steep the filter's edges are");
+                ui.selectable_value(&mut s.filter_shape, FilterShape::Soft, "Soft").on_hover_text("Gentle edges: less ringing on clicks and CW, but neighbours leak in more");
+                ui.selectable_value(&mut s.filter_shape, FilterShape::Normal, "Normal");
+                ui.selectable_value(&mut s.filter_shape, FilterShape::Sharp, "Sharp").on_hover_text("Steep edges: keeps a station right next door out, at a little more processing");
+        });
+        ui.add(egui::Slider::new(&mut s.filter_shift_hz, -3000.0..=3000.0).suffix(" Hz").text("shift"))
+            .on_hover_text("Moves the passband against the frequency, for an asymmetric cut. In USB and LSB a positive shift raises the low cut away from the carrier (less rumble); in other modes the band moves up or down to dodge a neighbour on one side.");
+        });
         if matches!(s.mode, Mode::Usb | Mode::Lsb) {
             // SSB filter bank: width and low cut together, as on a transceiver.
             ui.horizontal_wrapped(|ui| {
@@ -2243,15 +2293,6 @@ impl App {
                 }
             });
         }
-        ui.horizontal(|ui| {
-            use sdr_ch_radio::FilterShape;
-            ui.label("Edges").on_hover_text("How steep the filter's edges are");
-            ui.selectable_value(&mut s.filter_shape, FilterShape::Soft, "Soft").on_hover_text("Gentle edges: less ringing on clicks and CW, but neighbours leak in more");
-            ui.selectable_value(&mut s.filter_shape, FilterShape::Normal, "Normal");
-            ui.selectable_value(&mut s.filter_shape, FilterShape::Sharp, "Sharp").on_hover_text("Steep edges: keeps a station right next door out, at a little more processing");
-        });
-        ui.add(egui::Slider::new(&mut s.filter_shift_hz, -3000.0..=3000.0).suffix(" Hz").text("shift"))
-            .on_hover_text("Moves the passband against the frequency, for an asymmetric cut. In USB and LSB a positive shift raises the low cut away from the carrier (less rumble); in other modes the band moves up or down to dodge a neighbour on one side.");
 
         theme::section_help(
             ui,
@@ -2280,68 +2321,47 @@ impl App {
             )
             .on_hover_text("Sound plays only while the signal is stronger than this. Set it just above the noise (watch the signal meter at the top, or click the meter to set it there). Too high and weak stations stay silent; too low and the hiss comes back.");
         }
-        ui.add(egui::Slider::new(&mut s.squelch_gate_ms, 0.0..=500.0).suffix(" ms").text("gate"))
-            .on_hover_text("The squelch opens or closes only after the signal has stayed past the threshold this long: short noise bursts stay muted and short fades do not chop speech. 0 reacts at once.");
-        if s.mode == Mode::Nfm {
-            let mut delta = s.delta_squelch_db.is_some();
-            if ui
-                .checkbox(&mut delta, "Delta squelch (by noise, not level)")
-                .on_hover_text("Opens on the drop in noise above the voice band that a real FM signal causes, whatever the noise floor: weak but clean signals open it, strong noise does not.")
-                .changed()
-            {
-                s.delta_squelch_db = delta.then_some(-20.0);
+        let heard = self.selected_channel().map(|c| (c.heard.noise_db, c.digital));
+        theme::more(ui, "squelch settings", |ui| {
+            ui.add(egui::Slider::new(&mut s.squelch_gate_ms, 0.0..=500.0).suffix(" ms").text("gate"))
+                .on_hover_text("The squelch opens or closes only after the signal has stayed past the threshold this long: short noise bursts stay muted and short fades do not chop speech. 0 reacts at once.");
+            if s.mode == Mode::Nfm {
+                let mut delta = s.delta_squelch_db.is_some();
+                if ui
+                    .checkbox(&mut delta, "Delta squelch (by noise, not level)")
+                    .on_hover_text("Opens on the drop in noise above the voice band that a real FM signal causes, whatever the noise floor: weak but clean signals open it, strong noise does not.")
+                    .changed()
+                {
+                    s.delta_squelch_db = delta.then_some(-20.0);
+                }
+                if let Some(d) = &mut s.delta_squelch_db {
+                    let now = heard.and_then(|h| h.0).map_or(String::new(), |n| format!(" (now {n:.0} dB)"));
+                    ui.add(egui::Slider::new(d, -60.0..=0.0).suffix(" dB").text(format!("noise{now}")))
+                        .on_hover_text("Sound plays while the noise above the voice is below this. Lower needs a cleaner signal to open.");
+                }
+                ui.checkbox(&mut s.mute_digital, "Mute on digital radio reception")
+                    .on_hover_text("Silences the harsh buzz of digital voice (DMR, dPMR, NXDN, P25, YSF, D-Star, M17) on this frequency, so you only hear analog speech. To hear what digital radios say, use Digital voice in Decode instead.");
+                if s.mute_digital && heard.is_some_and(|h| h.1) {
+                    ui.label(RichText::new("Muted: digital voice on this frequency").small().color(theme::WARN));
+                }
             }
-            if let Some(d) = &mut s.delta_squelch_db {
-                let now = self.selected_channel().and_then(|c| c.heard.noise_db).map_or(String::new(), |n| format!(" (now {n:.0} dB)"));
-                ui.add(egui::Slider::new(d, -60.0..=0.0).suffix(" dB").text(format!("noise{now}")))
-                    .on_hover_text("Sound plays while the noise above the voice is below this. Lower needs a cleaner signal to open.");
-            }
-            ui.checkbox(&mut s.mute_digital, "Mute on digital radio reception")
-                .on_hover_text("Silences the harsh buzz of digital voice (DMR, dPMR, NXDN, P25, YSF, D-Star, M17) on this frequency, so you only hear analog speech. To hear what digital radios say, use Digital voice in Decode instead.");
-            if s.mute_digital && self.selected_channel().is_some_and(|c| c.digital) {
-                ui.label(RichText::new("Muted: digital voice on this frequency").small().color(theme::WARN));
-            }
+        });
+
+        theme::section_help(ui, "Clean up the sound", "One-click fixes for noisy reception. More sound settings has the noise blankers, AGC and audio filters.");
+        ui.checkbox(&mut s.rnnoise, "Speech denoiser").on_hover_text(
+            "A small neural network trained on speech (RNNoise) removes noise between and behind the words. Best on voice; music and data come out mangled. Adds 10 ms of delay.",
+        );
+        if s.mode != Mode::Cw {
+            ui.checkbox(&mut s.auto_notch, "Remove whistles").on_hover_text(
+                "Finds and removes steady tones (carriers, heterodyne whistles) by itself (auto notch). Not for CW: it would remove the Morse tone.",
+            );
         }
 
-        let (mut af, mut follow) = (None, false);
-        if let Some(c) = self.selected_channel() {
-            af = crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
-            follow = s.mode == Mode::Wfm && c.heard.rds.as_ref().is_some_and(|r| r["af_khz"].as_array().is_some_and(|a| !a.is_empty()));
-        }
-        if follow {
-            af = af.or(self.af_follow_ui(ui));
-        }
-        if let Some(c) = self.selected_channel() {
-            if s.mode == Mode::Wfm && s.sca != Sca::Off {
-                crate::ui::sound::mpx_view(ui, &c.heard);
-            }
-            if s.mode == Mode::Wfm {
-                self.tmc_panel(ui);
-                self.fm_stations(ui);
-            }
-        }
-        if let Some(hz) = af {
-            self.tune_to(hz);
-        }
-        crate::ui::sound::controls(ui, &mut s);
+        theme::more(ui, "sound settings", |ui| crate::ui::sound::controls(ui, &mut s));
         if s.audio_view
             && let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == id)
         {
             crate::ui::sound::audio_view(ui, &mut c.heard);
-        }
-
-        theme::section_help(ui, "Fine tuning", "Listen a little off the receiver's frequency, or let it follow a drifting carrier.");
-        let mut rit = s.rit_hz != 0.0;
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut rit, "RIT").on_hover_text("Receive incremental tuning: listen a little off the receiver's frequency without moving it, e.g. to a station that is slightly off.").changed() {
-                s.rit_hz = if rit { 100.0 } else { 0.0 };
-            }
-            if rit {
-                ui.add(egui::DragValue::new(&mut s.rit_hz).range(-5000.0..=5000.0).speed(5.0).suffix(" Hz"));
-            }
-        });
-        if matches!(s.mode, Mode::Nfm | Mode::Wfm | Mode::Am | Mode::Cw) {
-            ui.checkbox(&mut s.afc, "AFC (follow the carrier)").on_hover_text("Automatic frequency control: follows a transmitter that drifts or is a little off, within the filter. Not for SSB, which has no carrier.");
         }
 
         if s.mode == Mode::Cw {
@@ -2352,6 +2372,22 @@ impl App {
             );
             ui.add(egui::Slider::new(&mut s.cw_pitch_hz, 300.0..=1200.0).suffix(" Hz"))
                 .on_hover_text("Pitch of the beep you hear for Morse. Pick whatever is comfortable; 600–800 Hz is common.");
+        }
+
+        ui.add_space(6.0);
+        theme::more(ui, "tuning settings", |ui| {
+            theme::section_help(ui, "Fine tuning", "Listen a little off the receiver's frequency, or let it follow a drifting carrier.");
+            let mut rit = s.rit_hz != 0.0;
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut rit, "RIT").on_hover_text("Receive incremental tuning: listen a little off the receiver's frequency without moving it, e.g. to a station that is slightly off.").changed() {
+                    s.rit_hz = if rit { 100.0 } else { 0.0 };
+                }
+                if rit {
+                    ui.add(egui::DragValue::new(&mut s.rit_hz).range(-5000.0..=5000.0).speed(5.0).suffix(" Hz"));
+                }
+        });
+        if matches!(s.mode, Mode::Nfm | Mode::Wfm | Mode::Am | Mode::Cw) {
+            ui.checkbox(&mut s.afc, "AFC (follow the carrier)").on_hover_text("Automatic frequency control: follows a transmitter that drifts or is a little off, within the filter. Not for SSB, which has no carrier.");
         }
 
         self.profiles_section(ui, &mut s);
@@ -2381,6 +2417,7 @@ impl App {
             .response
             .on_hover_text("How far one step moves the selected receiver: the ⬅ / ➡ keys tune by one step, and clicks in the spectrum snap to it when snapping is on (Settings › Tuning, or hold Shift). Changing the mode picks a typical step: 100 kHz for broadcast FM, 12.5 kHz for NFM, 100 Hz for SSB and CW.")
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Tuning step"));
+        });
 
         if Some(&s) != self.selected_channel().map(|c| &c.settings) {
             self.send_settings(id, s);
@@ -3172,8 +3209,12 @@ impl App {
                     self.record_button(ui);
                 }
                 if self.rig.device.is_some() {
-                    if ui.add(egui::Button::selectable(!self.prefs.hide_colours, "🎨  Colours")).on_hover_text("Show or hide the waterfall colour controls under the waterfall (Spectrum tab): colour gain to make weak signals stand out, and noise darkness").clicked() {
-                        self.prefs.hide_colours = !self.prefs.hide_colours;
+                    if ui.add(egui::Button::selectable(self.colours_shown(), "🎨  Colours")).on_hover_text("Show or hide the waterfall colour controls under the waterfall (Spectrum tab): colour gain to make weak signals stand out, and noise darkness").clicked() {
+                        if self.prefs.advanced {
+                            self.prefs.hide_colours = !self.prefs.hide_colours;
+                        } else {
+                            self.colours_open = !self.colours_open;
+                        }
                         self.save_prefs();
                     }
                     let (label, tip) = if self.rig.paused { ("▶  Resume display", "Let the spectrum and waterfall move again (P)") } else { ("⏸  Pause display", "Freeze the spectrum and waterfall to study them; sound keeps playing (P)") };
@@ -3718,10 +3759,25 @@ impl App {
             }
         }
         ui.add_space(10.0);
-        ui.label(RichText::new("TOOLS").small().color(theme::TEXT_FAINT));
-        for &(key, label, tip) in crate::ui::winctl::TOOLS {
-            if item(ui, front == Some(key), label, tip) {
-                self.go_to(key);
+        let tools = crate::ui::winctl::TOOLS;
+        let tool_front = tools.iter().any(|t| front == Some(t.0));
+        let open = self.prefs.advanced || self.tools_open || tool_front;
+        if self.prefs.advanced {
+            ui.label(RichText::new("TOOLS").small().color(theme::TEXT_FAINT));
+        } else if item(ui, false, if open { "⏷ Fewer tools" } else { "⏵ More tools" }, "Level meter, antenna analyser, transcript, schedule, sky map and more. Advanced mode (below) keeps them all in view.") {
+            self.tools_open = !open;
+        }
+        if open {
+            let mut group = "";
+            for &(key, label, tip, g) in tools {
+                if g != group {
+                    group = g;
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(g).small().color(theme::TEXT_FAINT));
+                }
+                if ui.add(egui::Button::selectable(front == Some(key), RichText::new(label).size(13.0)).min_size(Vec2::new(ui.available_width(), 26.0))).on_hover_text(tip).clicked() {
+                    self.go_to(key);
+                }
             }
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -3729,6 +3785,15 @@ impl App {
             if item(ui, front == Some("settings"), "⚙ Settings", "Settings: sound, display, location, data folders and more") {
                 self.go_to("settings");
             }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let w = (ui.available_width() - 2.0) / 2.0;
+                for (adv, name, tip) in [(false, "Simple", "The main controls, with the rest a click away"), (true, "Advanced", "Every tool and setting in view")] {
+                    if ui.add(egui::Button::selectable(self.prefs.advanced == adv, RichText::new(name).small()).min_size(Vec2::new(w, 22.0))).on_hover_text(tip).clicked() {
+                        self.prefs.advanced = adv;
+                    }
+                }
+            });
         });
     }
 
@@ -4041,6 +4106,9 @@ pub(crate) struct Prefs {
     /// Play the raw analog demod while a data-only decoder (ADS-B, pager, FT8…) runs. Off by
     /// default so those modes don't hiss; voice/broadcast decoders always replace the analog sound.
     pub(crate) hear_data_audio: bool,
+    /// Advanced mode: every tool and setting in view. Off (Simple), the rail keeps the tools under
+    /// More tools and panels show their main controls, with the rest a click away.
+    pub(crate) advanced: bool,
     radios: std::collections::HashMap<String, RadioPrefs>,
     /// Frequency correction per dongle ("driver:id"), applied whenever that dongle opens.
     pub(crate) calibrations: std::collections::HashMap<String, crate::ui::calibrate::Calibration>,
@@ -4288,6 +4356,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let (dt, now) = ctx.input(|i| (i.unstable_dt as f64, i.time));
         self.now = now;
+        theme::set_advanced(self.prefs.advanced);
         for ev in self.rig.engine.poll(dt) {
             self.apply(ev);
         }
@@ -4425,7 +4494,7 @@ impl eframe::App for App {
                 }
                 if self.tabs.active.is_none() {
                     if self.rig.device.is_some() {
-                        if self.prefs.hide_colours {
+                        if !self.colours_shown() {
                             self.spectrum_view(ui);
                         } else {
                             // Colours and spectrum line options across the bottom, under the waterfall, live.

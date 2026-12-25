@@ -491,11 +491,6 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
             if v == 0.0 { "off".into() } else { format!("{:.0} %", v * 100.0) }
         }))
         .on_hover_text("Reduces steady hiss so voices stand out. Too much makes speech sound watery; 30–60 % is a good start.");
-        if s.mode != Mode::Cw {
-            ui.checkbox(&mut s.auto_notch, "Remove whistles (auto notch)").on_hover_text(
-                "Finds and removes steady tones (carriers, heterodyne whistles) by itself. Not for CW: it would remove the Morse tone.",
-            );
-        }
     }
 
     theme::section_help(
@@ -525,9 +520,6 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
         }
     });
     theme::section_help(ui, "Sound", "Shape what you hear after the receiver.");
-    ui.checkbox(&mut s.rnnoise, "Speech denoiser (RNNoise)").on_hover_text(
-        "A small neural network trained on speech removes noise between and behind the words. Best on voice; music and data come out mangled. Adds 10 ms of delay.",
-    );
     let mut hp = s.highpass_hz.is_some();
     ui.horizontal(|ui| {
         if ui.checkbox(&mut hp, "Cut below").on_hover_text("An audio high-pass: removes hum and rumble below this pitch.").changed() {

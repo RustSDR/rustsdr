@@ -95,6 +95,29 @@ thread_local! {
     // Per thread: tests draw in parallel threads, each with its own theme; the app draws on one.
     static THEME: std::cell::Cell<Theme> = const { std::cell::Cell::new(Theme::Dark) };
     static VFO: std::cell::Cell<[Color32; 6]> = const { std::cell::Cell::new(VFO_COLORS) };
+    static ADVANCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Advanced mode (the rail's Simple | Advanced): every setting in view. Set once per frame.
+pub fn set_advanced(on: bool) {
+    ADVANCED.with(|c| c.set(on));
+}
+
+pub fn advanced() -> bool {
+    ADVANCED.with(std::cell::Cell::get)
+}
+
+/// Settings used now and then, under a "More …" line: closed in Simple mode until opened, always
+/// open in Advanced mode. `what` names them ("filter settings").
+pub fn more(ui: &mut egui::Ui, what: &str, body: impl FnOnce(&mut egui::Ui)) {
+    if advanced() {
+        body(ui);
+        return;
+    }
+    egui::CollapsingHeader::new(egui::RichText::new(format!("More {what}")).small().color(TEXT_DIM))
+        .id_salt(("more", what))
+        .default_open(false)
+        .show(ui, body);
 }
 
 /// Switches the theme and restyles every widget.
@@ -208,13 +231,18 @@ pub fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(2.0);
 }
 
-/// A section set off by a rule, with a line saying what it is for.
+/// A section set off by a rule; what it is for shows when the pointer is on its ℹ.
 pub fn section_help(ui: &mut egui::Ui, title: &str, help: &str) {
     ui.add_space(6.0);
     ui.separator();
-    section(ui, title);
-    ui.add(egui::Label::new(egui::RichText::new(help).small().color(TEXT_DIM)).wrap());
-    ui.add_space(4.0);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(title.to_uppercase()).size(11.0).color(TEXT_DIM).strong());
+        ui.label(egui::RichText::new("ℹ").size(11.0).color(TEXT_FAINT)).on_hover_text(help);
+    })
+    .response
+    .on_hover_text(help);
+    ui.add_space(2.0);
 }
 
 /// A quiet copy button (two pages, one over the other) that copies `v` as pretty JSON.

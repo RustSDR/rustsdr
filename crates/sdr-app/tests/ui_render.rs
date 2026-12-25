@@ -44,6 +44,8 @@ fn harness_sized(open: Option<&str>, size: (f32, f32)) -> Harness<'static, App> 
         .allow_missing_glyphs()
         .with_size(eframe::egui::Vec2::new(size.0, size.1))
         .build_eframe(move |cc| App::new(cc, Options { open, audio: false }));
+    // Everything in view, as the tests click through it; simple_mode_* tests switch back.
+    h.state_mut().set_advanced(true);
     // The source opens on the engine thread. Until it has a receiver and a first spectrum the
     // side panel says "Waiting for the source…", and when they arrive the layout shifts; a slow
     // machine (CI) would otherwise click into that change. A source that never opens is left to
@@ -83,6 +85,11 @@ fn open_band_monitor(h: &mut Harness<'static, App>) {
 /// Opens a view from the Tools menu in the main tab bar.
 fn open_tool(h: &mut Harness<'static, App>, label: &str) {
     use egui_kittest::kittest::Queryable;
+    // Simple mode keeps the tools under More tools.
+    if h.query_by_label(label).is_none() && h.query_by_label("⏵ More tools").is_some() {
+        h.get_by_label("⏵ More tools").click();
+        run_for(h, 100);
+    }
     assert!(wait_until(h, |h| h.query_by_label(label).is_some()), "no {label} in the rail");
     h.get_by_label(label).click();
     run_for(h, 200);
@@ -304,6 +311,31 @@ fn journey_follow_ships_starts_ais() {
         wait_until(&mut h, |h| h.query_all_by_label_contains("Radio: Ships (AIS)").count() > 0),
         "the journey did not start the AIS decoder"
     );
+}
+
+/// Simple mode: the rail keeps the tools under More tools, the Decode list offers the popular
+/// decoders with the topics closed, and the Sound panel keeps its expert settings under More.
+#[test]
+fn simple_mode_hides_the_rare_things() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    h.state_mut().set_advanced(false);
+    run_for(&mut h, 100);
+    assert!(h.query_by_label("📉 Antenna analyser").is_none() && h.query_by_label("⏵ More tools").is_some(), "tools not folded");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("POPULAR").is_some(), "no Popular group");
+    assert!(h.query_by_label("Start TETRA (professional radio)").is_none(), "topics open in Simple mode");
+    h.get_by_label("📻 Listen").click();
+    run_for(&mut h, 100);
+    h.get_by_label("🔊 Sound").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Speech denoiser").is_some(), "no one-click clean-up");
+    assert!(h.query_by_label("Soft").is_none() && h.query_by_label_contains("More filter settings").is_some(), "filter edges not folded");
+    save(&mut h, "simple_sound");
+    h.state_mut().set_advanced(true);
+    run_for(&mut h, 100);
+    assert!(h.query_by_label("Soft").is_some(), "Advanced mode does not show the filter edges");
 }
 
 /// Typing digits anywhere opens the frequency entry; Enter tunes the VFO.

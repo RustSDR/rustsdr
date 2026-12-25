@@ -69,25 +69,26 @@ impl Tabs {
 
 /// Views used now and then, listed under Tools in the rail; a tab only while open
 /// (key, rail label, full name for the hover text).
-pub(crate) const TOOLS: &[(&str, &str, &str)] = &[
+/// The rail's tools: (key, label, tip, group), grouped by what you would use them for.
+pub(crate) const TOOLS: &[(&str, &str, &str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
-    ("radar", "📡 Radar", "Passive radar: see aircraft by their echoes of FM or TV transmitters"),
+    ("transcript", "💬 Transcript", "Transcript: speech from the receivers as text", "RECORD AND FOLLOW"),
+    ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves", "RECORD AND FOLLOW"),
     #[cfg(not(target_arch = "wasm32"))]
-    ("transcript", "💬 Transcript", "Transcript: speech from the receivers as text"),
-    ("fox", "📊 Level meter", "Level meter and fox hunt: a large meter with peak hold and a tone, and a bug detector that steps through the GSM, LTE, ISM and 2.4 GHz bands"),
+    ("packet_bbs", "📟 Packet BBS", "Packet BBS: packet radio callers reach a telnet BBS through your own rig; a KISS TNC", "RECORD AND FOLLOW"),
+    ("keys", "🔑 Keys", "Decryption keys for your own meters and devices", "RECORD AND FOLLOW"),
+    ("fox", "📊 Level meter", "Level meter and fox hunt: a large meter with peak hold and a tone, and a bug detector that steps through the GSM, LTE, ISM and 2.4 GHz bands", "MEASURE"),
+    ("vna", "📉 Antenna analyser", "Antenna analyser: SWR, impedance, Smith chart and cable length with a NanoVNA, or your radio with a noise source and bridge", "MEASURE"),
+    ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more", "MEASURE"),
+    ("position", "🎯 Position", "Position: where this receiver is, from VOR bearings, DAB network delays, cell timing and signal strengths", "MEASURE"),
+    ("spectro3d", "🗻 3D spectrogram", "3D spectrogram: the waterfall as a surface, frequency across, time going back and level up; drag to turn it", "LOOK CLOSER"),
+    ("sid", "📈 SID chart", "SID chart: a VLF transmitter's level over the day, to see solar flares", "LOOK CLOSER"),
+    ("sky", "🔭 Sky", "Sky map, star tracker and antenna rotator: the Sun, Moon, stars, radio sources and satellites from your location", "LOOK CLOSER"),
     #[cfg(not(target_arch = "wasm32"))]
-    ("packet_bbs", "📟 Packet BBS", "Packet BBS: packet radio callers reach a telnet BBS through your own rig; a KISS TNC"),
-    ("sdr_tx", "📶 Transmit", "Transmit: test signals from a HackRF, for learning, through the transmit gate"),
-    ("antenna", "📐 Antenna", "Antenna calculator: lengths for dipoles, verticals and more"),
-    ("vna", "📉 Antenna analyser", "Antenna analyser: SWR, impedance, Smith chart and cable length with a NanoVNA, or your radio with a noise source and bridge"),
-    ("sky", "🔭 Sky", "Sky map, star tracker and antenna rotator: the Sun, Moon, stars, radio sources and satellites from your location"),
-    ("spectro3d", "🗻 3D spectrogram", "3D spectrogram: the waterfall as a surface, frequency across, time going back and level up; drag to turn it"),
-    ("sid", "📈 SID chart", "SID chart: a VLF transmitter's level over the day, to see solar flares"),
-    ("schedule", "🕑 Schedule", "Schedule: recordings and decoders that start by themselves"),
-    ("flow", "🔀 Flowgraph", "Flowgraph: wire DSP blocks on a canvas and run them on a receiver"),
-    ("workbench", "🔧 Workbench", "Signal workbench: find and analyse every emission in an IQ recording; line up a device's messages, decode their bits, name fields, find the checksum"),
-    ("position", "🎯 Position", "Position: where this receiver is, from VOR bearings, DAB network delays, cell timing and signal strengths"),
-    ("keys", "🔑 Keys", "Decryption keys for your own meters and devices"),
+    ("radar", "📡 Radar", "Passive radar: see aircraft by their echoes of FM or TV transmitters", "LOOK CLOSER"),
+    ("workbench", "🔧 Workbench", "Signal workbench: find and analyse every emission in an IQ recording; line up a device's messages, decode their bits, name fields, find the checksum", "BUILD AND TEST"),
+    ("flow", "🔀 Flowgraph", "Flowgraph: wire DSP blocks on a canvas and run them on a receiver", "BUILD AND TEST"),
+    ("sdr_tx", "📶 Transmit", "Transmit: test signals from a HackRF, for learning, through the transmit gate", "BUILD AND TEST"),
 ];
 
 impl App {
