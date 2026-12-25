@@ -18,7 +18,7 @@ What blocks the rest:
 Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --nocapture`.
 - [ ] Airspy R2 or Mini: `sdr-dev-airspy` `live_airspy_streams` (packed 12-bit samples, the real-to-IQ conversion, the spectrum the right way round).
 - [ ] Airspy HF+ (Dual port or Discovery): `sdr-dev-airspyhf` `live_airspyhf_streams` (the fine shift puts a known station on its frequency).
-- [ ] NanoVNA: the live test and the 📉 Antenna analyser pass on a NanoVNA-H4 (firmware 1.2.52, text `scan`), and pulling the cable mid-sweep now offers Connect again; still open: NanoVNA-X's `scan_bin`, and WebSerial in Chrome.
+- [ ] NanoVNA-X: its binary `scan_bin` sweep on a real NanoVNA-X (the -H4 with stock firmware 1.2.52 passes the live test, the analyser, Analyse antenna, a pulled cable and WebSerial in Chrome).
 
 ### Untested on real hardware
 - [ ] 📉 Antenna analyser › Use the radio with a real noise source and return-loss bridge, on an RTL-SDR and the Mini SDR: the OPEN-to-LOAD margin, whether the trimmed step edges (25 %) clear the tuner's filter, an antenna's SWR against a NanoVNA's; the vector mode on a KrakenSDR.
