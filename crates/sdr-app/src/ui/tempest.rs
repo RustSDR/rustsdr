@@ -132,7 +132,8 @@ impl App {
 
     /// Survey › This computer › Screen.
     pub(crate) fn screen_lab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Rebuilds the picture of your own monitor from what it radiates, as TempestSDR does: pick your monitor's mode and refresh rate, tune to a harmonic of its pixel clock with the antenna near the monitor or its cable, and press Start. RustSDR finds the exact frame rate and averages 16 frames into a grey picture. Use a wide radio (a HackRF at 10–20 MS/s): the picture is only as sharp as the sample rate.").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Pick your monitor's mode, tune to a harmonic of its pixel clock, press Start.").small().color(theme::TEXT_DIM))
+            .on_hover_text("Rebuilds the picture of your own monitor from what it radiates, as TempestSDR does: keep the antenna near the monitor or its cable. RustSDR finds the exact frame rate and averages 16 frames into a grey picture. Use a wide radio (a HackRF at 10–20 MS/s): the picture is only as sharp as the sample rate.");
         let demo = self.rig.device.as_ref().is_some_and(|d| d.driver == "demo");
         let running = self.rig.emissions.lab.screen.is_some();
         let before = self.rig.emissions.lab.timing;
@@ -151,13 +152,15 @@ impl App {
                 }
             });
         });
-        ui.horizontal(|ui| {
-            ui.label("Pixels per line, blanking included");
-            ui.add(egui::DragValue::new(&mut t.htotal).range(16..=8000));
-            ui.label("lines");
-            ui.add(egui::DragValue::new(&mut t.vtotal).range(16..=5000));
-            ui.label("refresh");
-            ui.add(egui::DragValue::new(&mut t.refresh_hz).range(20.0..=360.0).speed(0.01).max_decimals(3).suffix(" Hz"));
+        theme::more(ui, "mode settings", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Pixels per line, blanking included");
+                ui.add(egui::DragValue::new(&mut t.htotal).range(16..=8000));
+                ui.label("lines");
+                ui.add(egui::DragValue::new(&mut t.vtotal).range(16..=5000));
+                ui.label("refresh");
+                ui.add(egui::DragValue::new(&mut t.refresh_hz).range(20.0..=360.0).speed(0.01).max_decimals(3).suffix(" Hz"));
+            });
         });
         let t = *t;
         if running && t != before {
@@ -187,12 +190,12 @@ impl App {
         }
         ui.horizontal(|ui| {
             if !running {
-                if ui.add_enabled(rate > 0.0, egui::Button::new("▶  Start")).on_disabled_hover_text("Open a radio first").clicked() {
+                if ui.add_enabled(rate > 0.0, super::sweep::primary("▶  Start", false)).on_disabled_hover_text("Open a radio first").clicked() {
                     self.screen_start();
                 }
                 return;
             }
-            if ui.button("■  Stop the picture").clicked() {
+            if ui.add(super::sweep::primary("■  Stop the picture", true)).clicked() {
                 self.screen_stop();
             }
             if ui.button("Search again").on_hover_text("Finds the frame rate again and starts a new picture").clicked() {
@@ -229,14 +232,15 @@ impl App {
 
     /// Survey › This computer › Keyboard.
     pub(crate) fn keys_lab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("A lab exercise on your own keyboard (after arXiv 2509.00043): a USB keyboard's 12 Mbit/s frames radiate between about 10 and 18 MHz. Tune there with the antenna near your keyboard's cable (a radio that reaches HF, as wide a view as it has), press Listen, then record templates: press each key when asked. Afterwards every burst heard is normalised, its peaks are found and its edge pattern is matched against your templates. Templates live in memory for this session only and are never saved; nothing else is matched.").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Tune to 10–18 MHz near your own USB keyboard's cable, press Listen, then record templates.").small().color(theme::TEXT_DIM))
+            .on_hover_text("A lab exercise on your own keyboard (after arXiv 2509.00043): a USB keyboard's 12 Mbit/s frames radiate between about 10 and 18 MHz. Use a radio that reaches HF, as wide a view as it has. Record templates by pressing each key when asked; afterwards every burst heard is normalised, its peaks are found and its edge pattern is matched against your templates. Templates live in memory for this session only and are never saved; nothing else is matched.");
         let rate = self.rig.rate;
         ui.horizontal(|ui| {
             if self.rig.emissions.lab.keys.is_none() {
-                if ui.add_enabled(rate > 0.0, egui::Button::new("▶  Listen")).on_disabled_hover_text("Open a radio first").clicked() {
+                if ui.add_enabled(rate > 0.0, super::sweep::primary("▶  Listen", false)).on_disabled_hover_text("Open a radio first").clicked() {
                     self.keys_start();
                 }
-            } else if ui.button("■  Stop listening").clicked() {
+            } else if ui.add(super::sweep::primary("■  Stop listening", true)).clicked() {
                 self.keys_stop();
             }
             if rate > 0.0 {

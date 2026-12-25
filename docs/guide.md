@@ -619,7 +619,7 @@ on Stop the radio comes back tuned to the band's centre. The tab shows a bar per
 chart, a frequency × time strip, the overnight watch and a signal log (the newest 5000): *By frequency*
 (one row per channel: times heard, airtime, strongest, last heard, with harmonics and spurs folded under
 their source), *Newest first*, or *Rings* (a dot per channel, nearer the centre when stronger, pulsing when
-6 dB stronger within a minute). Filters above the log: *Strongest at least*, *Continuous only* or
+6 dB stronger within a minute). Filters above the log (under *More filters* in Simple mode): *Strongest at least*, *Continuous only* or
 *Bursty only* (continuous: on air at least half the time between first and last heard, over 10 s or
 more), *Only new* (first heard after you tick it), and signals you hid as known (right-click a row,
 *Hide as known*) shown again or forgotten. *Pin to the top* (right-click) keeps a channel first and
@@ -706,12 +706,12 @@ keyboard burst heard afterwards is normalised, its peaks found and its edge patt
 templates. Templates and pictures stay in memory for the session and are never saved, nothing is matched
 against anything you did not record, and none of it can be started from the assistant endpoint or the REST API.
 The report groups signals by service (else band), the ones to look closer at first and open; within a group,
-neighbours within 200 kHz fold into one row and the ten oddest rows show. Harmonics, mixing products and the
+neighbours within 200 kHz fold into one row and the ten oddest rows show. Each row reads frequency, what the signal probably is (and why it stands out), how strong in words (very strong, strong, moderate, weak) with its dB above the noise, then *Tune radio*, 📌 and *Hide as known* on the right; every detail is on hover. Harmonics, mixing products and the
 radio's own spurs (a crystal comb, a spur at the same place in each tuning step even if some steps miss it,
 a HackRF's spurs on a 625 kHz grid) fold under the signal they come from and do
 not count as look closer. *Rings* shows each signal as a dot, the stronger the nearer the centre, around the
 dial by frequency; click one to tune there. "Appeared during the sweep" needs two passes without it, then two
-with it. The report has the same filters as the band monitor's log: strongest at least (dB above the noise),
+with it. The report has the same filters as the band monitor's log (under *More filters* in Simple mode): strongest at least (dB above the noise),
 continuous only (seen in at least 80 % of its band's passes) or bursty only, only new (appeared during the
 sweep, or new since normal when comparing), and *Hide as known*; 📌 pins a signal above the groups. Known and
 pinned signals are shared with the band monitor and kept in the settings.

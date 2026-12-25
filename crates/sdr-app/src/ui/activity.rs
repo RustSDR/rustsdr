@@ -810,12 +810,7 @@ impl App {
             self.log_by_channel(ui);
             return;
         }
-        ui.label(
-            RichText::new(
-                "Signals, newest first (times UTC). Click one to tune the selected receiver there; right-click to watch it.",
-            )
-            .small(),
-        );
+        ui.label(RichText::new("Signals, newest first · click one to tune there, right-click to watch it").small().color(theme::TEXT_DIM)).on_hover_text("Times are UTC: start, frequency, width, strongest, how long, and now while on air.");
         let a = &self.rig.activity;
         let rows = a.active.len() + a.log.len();
         let row_h = (ui.text_style_height(&egui::TextStyle::Monospace) + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y);
@@ -940,7 +935,10 @@ impl App {
             }
             ui.label(RichText::new("Green: on air now · grey: heard earlier · amber/red pulsing ⬆: 6 dB or more stronger within a minute. Click a dot to tune there.").small().color(theme::TEXT_DIM));
         } else {
-            ui.label(RichText::new(format!("{} channel(s) (+{} related): frequency, times heard, airtime, strongest, last heard (UTC). Click one to tune the selected receiver there; right-click to watch it.", parents.len(), ch.len() - parents.len())).small());
+            ui.label(RichText::new(format!("{} channel(s) (+{} related) · click one to tune there, right-click for more", parents.len(), ch.len() - parents.len())).small().color(theme::TEXT_DIM))
+                .on_hover_text("Click a row to tune the selected receiver there; right-click it to watch it, hide it as known or pin it to the top. Times are UTC.");
+            // Column names, spaced as the rows below.
+            ui.label(RichText::new(format!("  {:>15}  {:>5}  {:>9}  {:>9}  {:>8}", "Frequency", "Heard", "Airtime", "Strongest", "Last")).monospace().color(theme::TEXT_DIM));
             // Each parent, then its related signals when shown.
             let mut rows: Vec<(usize, bool)> = Vec::new();
             for &p in &parents {
@@ -1011,14 +1009,17 @@ impl App {
     /// Strength, continuous/bursty, new-only and known filters over the log by channel.
     fn log_filters(&mut self, ui: &mut egui::Ui, now: f64) {
         let (known, pinned) = (self.prefs.known_signals.len(), self.prefs.pinned_signals.len());
-        let (forget, unpin) = self.rig.activity.filters.bar(
-            ui,
-            now,
-            (known, pinned),
-            -60.0,
-            "Leave out channels whose strongest signal stayed below this level",
-            "Only channels first heard after you tick this: what appears from now on",
-        );
+        let (mut forget, mut unpin) = (false, false);
+        theme::more(ui, "filters", |ui| {
+            (forget, unpin) = self.rig.activity.filters.bar(
+                ui,
+                now,
+                (known, pinned),
+                -60.0,
+                "Leave out channels whose strongest signal stayed below this level",
+                "Only channels first heard after you tick this: what appears from now on",
+            );
+        });
         if forget {
             self.prefs.known_signals.clear();
         }

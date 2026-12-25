@@ -2803,6 +2803,12 @@ fn sweep_room_and_compare_with_normal() {
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Signal ID: Everywhere beacon?").count() > 0), "no Signal ID guess on the flagged rows");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "sweep_room");
+        // Simple mode: the filters and the sweep's settings fold under More.
+        h.state_mut().set_advanced(false);
+        run_for(&mut h, 200);
+        save(&mut h, "sweep_room_simple");
+        h.state_mut().set_advanced(true);
+        run_for(&mut h, 200);
     }
     // Rings: one dot per signal; clicking the bug's dot tunes there with the strength meter.
     h.get_by_label("Rings").click();
@@ -2868,6 +2874,9 @@ fn band_monitor_tetra_getting_closer() {
     assert!(h.query_by_label_contains(" 0 channel(s) heard").is_none(), "no channel heard");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "band_monitor");
+        h.state_mut().set_advanced(false);
+        run_for(&mut h, 200);
+        save(&mut h, "band_monitor_simple");
     }
 }
 
@@ -3219,6 +3228,13 @@ fn own_emissions_screen_test() {
     h.get_by_label("💻 This computer").click();
     run_for(&mut h, 200);
     assert!(h.query_by_label_contains("defensive testing only").is_some(), "no own-equipment notice");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        h.state_mut().set_advanced(false);
+        run_for(&mut h, 200);
+        save(&mut h, "emissions_load_test_simple");
+        h.state_mut().set_advanced(true);
+        run_for(&mut h, 200);
+    }
     h.get_by(|n| n.value().is_some_and(|v| v == "Tune the radio to…")).click();
     run_for(&mut h, 200);
     h.get_by_label_contains("241.5 MHz · Screen 2560").click();

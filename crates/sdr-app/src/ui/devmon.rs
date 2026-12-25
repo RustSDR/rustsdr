@@ -252,14 +252,14 @@ impl App {
         let on = self.rig.sweep.dev.is_some();
         ui.horizontal(|ui| {
             let label = if on { "Stop watching" } else { "▶  Start watching" };
-            let b = egui::Button::new(RichText::new(label).strong().size(15.0)).fill(if on { theme::BAD.linear_multiply(0.6) } else { theme::ACCENT.linear_multiply(0.5) }).min_size(egui::vec2(170.0, 30.0));
-            if ui.add(b).on_hover_text("Lists each device or channel with its signal level and alerts when one gets 10 dB stronger within a minute").clicked() {
+            if ui.add(super::sweep::primary(label, on)).on_hover_text("Lists each device or channel with its signal level and alerts when one gets 10 dB stronger within a minute").clicked() {
                 self.devmon_toggle();
             }
         });
         match source {
             Source::Bluetooth => {
-                ui.label(RichText::new("This computer's own Bluetooth: every device that advertises, with its signal level. Devices are shown as BT #N (numbered for this session), with their kind and advertised name; addresses are never shown or kept.").small().color(theme::TEXT_DIM));
+                ui.label(RichText::new("Uses this computer's Bluetooth: every device that advertises, with its signal level.").small().color(theme::TEXT_DIM))
+                    .on_hover_text("Devices are shown as BT #N (numbered for this session), with their kind and advertised name; addresses are never shown or kept.");
                 let mut kinds: Vec<&'static str> = self.drones.ble.values().map(|(p, _)| ble_kind(p)).collect();
                 kinds.sort_unstable();
                 kinds.dedup();
@@ -280,10 +280,12 @@ impl App {
             }
             Source::Wifi => {
                 #[cfg(target_os = "linux")]
-                ui.label(RichText::new("A Wi-Fi dongle in monitor mode (turn it on in the Drones card): each Wi-Fi channel's strongest signal and how many devices use it.").small().color(theme::TEXT_DIM));
+                ui.label(RichText::new("Uses a Wi-Fi dongle in monitor mode: each channel's strongest signal and how many devices use it.").small().color(theme::TEXT_DIM))
+                    .on_hover_text("Turn monitor mode on in the Drones card.");
                 #[cfg(target_os = "macos")]
                 {
-                    ui.label(RichText::new("This Mac's own Wi-Fi: it scans for nearby networks every 15 s (each scan briefly takes the Wi-Fi connection off its channel). Networks are shown as Wi-Fi #N (numbered for this session) with their name; addresses are never shown or kept.").small().color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Uses this Mac's Wi-Fi: nearby networks, scanned every 15 s.").small().color(theme::TEXT_DIM))
+                        .on_hover_text("Each scan briefly takes the Wi-Fi connection off its channel. Networks are shown as Wi-Fi #N (numbered for this session) with their name; addresses are never shown or kept.");
                     let loc = sdr_wifi::location_status();
                     if loc != sdr_wifi::Location::Granted {
                         ui.label(RichText::new("Without Location access macOS hides network names and addresses, so levels are shown per channel (the strongest network on each). Your location is not used or stored.").color(theme::WARN));
@@ -312,7 +314,7 @@ impl App {
             Source::Wifi => "channel(s)",
             _ => "device(s)",
         };
-        ui.label(RichText::new(format!("{} {what} heard in the last 2 minutes · {} alert(s) · alerts when one gets 10 dB stronger within a minute", rows.len(), w.alerts)).color(theme::GOOD));
+        ui.label(RichText::new(format!("{} {what} heard in the last 2 minutes · {} alert(s)", rows.len(), w.alerts)).color(theme::GOOD)).on_hover_text("Alerts when one gets 10 dB stronger within a minute.");
         let blips: Vec<super::rings::Blip> = rows
             .iter()
             .filter_map(|(id, t)| {
@@ -331,7 +333,8 @@ impl App {
                     ui.label(RichText::new(format!("■  {k}  {n}")).color(col));
                 }
                 ui.add_space(6.0);
-                ui.label(RichText::new("Nearer the centre is louder: roughly closer. The direction of a dot means nothing (one receiver cannot tell where a device is), so each keeps a fixed angle. ⬆ and a ring: getting stronger. Faded: not heard for 30 s.").small().color(theme::TEXT_DIM));
+                ui.label(RichText::new("Nearer the centre: louder, roughly closer.").small().color(theme::TEXT_DIM))
+                    .on_hover_text("The direction of a dot means nothing (one receiver cannot tell where a device is), so each keeps a fixed angle. ⬆ and a ring: getting stronger. Faded: not heard for 30 s.");
             });
         });
         egui::Grid::new("devmon").num_columns(4).striped(true).spacing([16.0, 4.0]).show(ui, |ui| {

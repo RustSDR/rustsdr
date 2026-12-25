@@ -355,6 +355,50 @@ fn file_name(place: &str) -> String {
     if s.trim().is_empty() { "place".into() } else { s.trim().into() }
 }
 
+/// A Survey page's opening: what it is for in one line, the rest on its ℹ.
+pub(super) fn page_intro(ui: &mut egui::Ui, line: &str, help: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(line).color(theme::TEXT_DIM));
+        ui.label(RichText::new("ℹ").color(theme::TEXT_FAINT)).on_hover_text(help);
+    });
+    ui.add_space(4.0);
+}
+
+/// A page's one main action: the accent button, red while what it started runs.
+pub(super) fn primary(label: &str, running: bool) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).strong().size(15.0))
+        .fill(if running { theme::BAD.linear_multiply(0.6) } else { theme::ACCENT.linear_multiply(0.5) })
+        .min_size(Vec2::new(200.0, 30.0))
+}
+
+/// How strong a signal is, in words, from its level above the noise.
+pub(super) fn strength(above_db: f32) -> &'static str {
+    match above_db {
+        d if d >= 40.0 => "very strong",
+        d if d >= 25.0 => "strong",
+        d if d >= 12.0 => "moderate",
+        _ => "weak",
+    }
+}
+
+/// A fixed-width cell of a row, its content left-aligned (and truncated by a truncating label).
+fn cell(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let h = ui.spacing().interact_size.y;
+    ui.allocate_ui_with_layout(Vec2::new(w.max(0.0), h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_width(w.max(0.0));
+        add(ui);
+    });
+}
+
+/// A group's header: its name, then a quieter summary.
+fn group_head(ui: &egui::Ui, name: &str, colour: impl Into<egui::Color32>, rest: &str) -> egui::WidgetText {
+    let mut job = egui::text::LayoutJob::default();
+    let (style, font) = (ui.style(), egui::FontSelection::Default);
+    RichText::new(name).strong().color(colour).append_to(&mut job, style, font.clone(), egui::Align::Center);
+    RichText::new(format!("  {rest}")).small().color(theme::TEXT_DIM).append_to(&mut job, style, font, egui::Align::Center);
+    job.into()
+}
+
 /// Sweeps every band `PASSES` times (or until `stop`), sending what it found after each band.
 /// The engine steps it with the radio (see [`RadioJob`]).
 struct Job {
@@ -928,8 +972,11 @@ impl App {
 
     fn sweep_body(&mut self, ui: &mut egui::Ui) {
         let running = self.rig.sweep.run.is_some();
-        ui.heading("Survey: what is around you");
-        ui.label(RichText::new("Receive only: levels, frequencies and kinds. Nothing is decoded and no device identities are kept. A job keeps running (♦) whichever page is shown, until this tab closes.").small().color(theme::TEXT_DIM));
+        ui.horizontal(|ui| {
+            ui.heading("Survey");
+            ui.label(RichText::new("ℹ").color(theme::TEXT_FAINT)).on_hover_text("Receive only: levels, frequencies and kinds. Nothing is decoded and no device identities are kept. A job keeps running (♦) whichever page is shown, until this tab closes.");
+        });
+        ui.label(RichText::new("Find what transmits around you: in this room, at a place, on a band or from this computer.").small().color(theme::TEXT_DIM));
         // Inner tabs; ♦ marks the one whose job runs (jobs keep running whichever is shown).
         let comparing = running && self.rig.sweep.compare.is_some();
         #[cfg(not(target_arch = "wasm32"))]
@@ -937,6 +984,12 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         let computer = false;
         let busy = [running && !comparing, comparing || self.rig.sweep.save_when_done, self.rig.sweep.watch.is_some(), computer];
+        let tips = [
+            "Sweep this room for bugs, trackers and video senders",
+            "Save a place's normal radio picture, then compare with it later",
+            "Watch one band, Bluetooth or Wi-Fi and see what gets closer",
+            "Find what this computer, its screen or its keyboard gives off",
+        ];
         ui.horizontal(|ui| {
             for (k, name) in ["🔎 Room", "📌 Places", "📶 Band monitor", "💻 This computer"].into_iter().enumerate() {
                 // The browser cannot see this computer's own emissions.
@@ -944,7 +997,7 @@ impl App {
                     continue;
                 }
                 let text = if busy[k] { format!("{name} ♦") } else { name.to_string() };
-                ui.selectable_value(&mut self.rig.sweep.page, k, text);
+                ui.selectable_value(&mut self.rig.sweep.page, k, text).on_hover_text(tips[k]);
             }
         });
         ui.separator();
@@ -959,19 +1012,25 @@ impl App {
 
     /// Sweep this room, the meter and the report.
     fn room_page(&mut self, ui: &mut egui::Ui, running: bool) {
+        page_intro(ui, "Look for bugs, trackers, video senders and baby monitors in this room.", "Sweeps the bands bugs, phone-network bugs, video senders and baby monitors use, about 5 minutes. The spectrum pauses meanwhile. Strong signals that are odd for their band are listed first, under Look closer.");
         ui.horizontal(|ui| {
             let label = if running { "■  Stop the sweep" } else { "🔎  Sweep this room" };
             let can = running || (self.rig.device.is_some() && self.narrow().is_none());
             let why = if self.narrow().is_some() { super::scan::NARROW_TIP } else { "Open a radio (or the demo) first" };
-            if ui.add_enabled(can, egui::Button::new(RichText::new(label).size(15.0)).min_size(Vec2::new(260.0, 30.0))).on_disabled_hover_text(why).clicked() {
+            if ui.add_enabled(can, primary(label, running)).on_disabled_hover_text(why).clicked() {
                 if running { self.stop_room_sweep() } else { self.rig.sweep.compare = None; self.start_room_sweep() }
             }
-            ui.label(RichText::new("Sweeps the bands bugs, phone-network bugs, video senders and baby monitors use, about 5 minutes. The spectrum pauses meanwhile.").small());
+            if !running {
+                let note = if self.rig.device.is_none() { "Open a radio (or the demo) first" } else { "About 5 minutes" };
+                ui.label(RichText::new(note).small().color(theme::TEXT_DIM));
+            }
         });
-        let mut bt = !self.rig.sweep.no_bluetooth;
-        if ui.checkbox(&mut bt, "Also look for Bluetooth trackers (AirTag, Tile, SmartTag)").on_hover_text("Uses this computer's Bluetooth. Kinds and counts only, never addresses.").changed() {
-            self.rig.sweep.no_bluetooth = !bt;
-        }
+        theme::more(ui, "sweep settings", |ui| {
+            let mut bt = !self.rig.sweep.no_bluetooth;
+            if ui.checkbox(&mut bt, "Also look for Bluetooth trackers (AirTag, Tile, SmartTag)").on_hover_text("Uses this computer's Bluetooth. Kinds and counts only, never addresses.").changed() {
+                self.rig.sweep.no_bluetooth = !bt;
+            }
+        });
         self.find_view(ui);
         self.report(ui);
     }
@@ -985,6 +1044,7 @@ impl App {
             let v = self.places().list().into_iter().filter_map(|n| n.strip_suffix(".json").map(str::to_string)).collect();
             self.rig.sweep.places = Some(v);
         }
+        page_intro(ui, "Save how a place normally looks, then check later for anything new or stronger.", "A place's normal is its radio picture: levels per 100 kHz, the signals and Bluetooth kinds, kept in the settings folder. No addresses, no content. Comparing sweeps again and lists what is new or 10 dB stronger.");
         ui.horizontal(|ui| {
             let s = &mut self.rig.sweep;
             ui.label("Place");
@@ -997,20 +1057,30 @@ impl App {
                 }
             });
         });
+        // Comparing is the main step once this place has a normal; saving one comes first.
+        let saved = self.rig.sweep.places.iter().flatten().any(|p| *p == file_name(&self.rig.sweep.place));
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(RichText::new("📌  Save as normal for this place").size(15.0)).min_size(Vec2::new(260.0, 30.0))).on_hover_text("Saves the last sweep (or sweeps first) as this place's normal RF picture: levels per 100 kHz, the signals and Bluetooth kinds. No addresses, no content.").clicked() {
+            let save = egui::Button::new(RichText::new("📌  Save as normal for this place").size(15.0)).min_size(Vec2::new(240.0, 30.0));
+            let save = if saved { save } else { save.fill(theme::ACCENT.linear_multiply(0.5)) };
+            if ui.add(save).on_hover_text("Saves the last sweep (or sweeps first) as this place's normal RF picture: levels per 100 kHz, the signals and Bluetooth kinds. No addresses, no content.").clicked() {
                 self.save_normal();
             }
             if running {
-                if ui.add(egui::Button::new(RichText::new("■  Stop the sweep").size(15.0)).min_size(Vec2::new(200.0, 30.0))).clicked() {
+                if ui.add(primary("■  Stop the sweep", true)).clicked() {
                     self.stop_room_sweep();
                 }
-            } else if ui.add(egui::Button::new(RichText::new("Compare with normal").size(15.0)).min_size(Vec2::new(200.0, 30.0))).on_hover_text("Sweeps again and lists what is new or 10 dB stronger than this place's normal").clicked() {
-                self.compare_normal();
+            } else {
+                let compare = egui::Button::new(RichText::new("Compare with normal").size(15.0)).min_size(Vec2::new(200.0, 30.0));
+                let compare = if saved { compare.fill(theme::ACCENT.linear_multiply(0.5)) } else { compare };
+                if ui.add(compare).on_hover_text("Sweeps again and lists what is new or 10 dB stronger than this place's normal").clicked() {
+                    self.compare_normal();
+                }
             }
         });
         if self.rig.sweep.save_when_done {
             ui.label(RichText::new(format!("Will be saved as normal for {} when the sweep ends.", self.rig.sweep.place)).small().color(theme::WARN));
+        } else if !saved && !running {
+            ui.label(RichText::new(format!("{} has no normal yet: save one here first.", self.rig.sweep.place)).small().color(theme::TEXT_DIM));
         }
         self.find_view(ui);
         self.report(ui);
@@ -1033,8 +1103,7 @@ impl App {
     }
 
     fn monitor_body(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Band monitor");
-        ui.label(RichText::new("Watches every channel of a band, or every Bluetooth device or Wi-Fi channel, at once, and logs each signal. A signal's strength shows roughly how close its transmitter is: a rising one is getting closer. For TETRA, watch the uplink, where handsets and vehicle radios send; the base stations on the downlink stay constant.").small().color(theme::TEXT_DIM));
+        page_intro(ui, "Watch a band, Bluetooth or Wi-Fi and see which transmitters get closer.", "Watches every channel of a band, or every Bluetooth device or Wi-Fi channel, at once, and logs each signal. A signal's strength shows roughly how close its transmitter is: a rising one is getting closer. For TETRA, watch the uplink, where handsets and vehicle radios send; the base stations on the downlink stay constant.");
         #[cfg(not(target_arch = "wasm32"))]
         {
             use super::devmon::Source;
@@ -1059,15 +1128,15 @@ impl App {
             }
         }
         let on = self.rig.sweep.watch.is_some() || self.hunt_listening();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = if on { "Stop watching" } else { "▶  Start watching" };
-            let b = egui::Button::new(RichText::new(label).strong().size(15.0)).fill(if on { theme::BAD.linear_multiply(0.6) } else { theme::ACCENT.linear_multiply(0.5) }).min_size(Vec2::new(170.0, 30.0));
-            if ui.add(b).on_hover_text("Tunes the radio to the band (or sweeps it, if it is wider than the radio sees at once), lists each channel's strength, logs each signal and alerts when the strongest one gets 10 dB stronger within a minute. Stops any other monitor (Room sweep, Bluetooth/Wi-Fi) and decoder.").clicked() {
+            if ui.add(primary(label, on)).on_hover_text("Tunes the radio to the band (or sweeps it, if it is wider than the radio sees at once), lists each channel's strength, logs each signal and alerts when the strongest one gets 10 dB stronger within a minute. Stops any other monitor (Room sweep, Bluetooth/Wi-Fi) and decoder.").clicked() {
                 if let Some(h) = self.rig.activity.hunt.as_mut().filter(|_| !on) {
                     h.restart();
                 }
                 self.monitor_toggle();
             }
+            self.monitor_status(ui);
         });
         self.monitor_catalogue();
         if self.channels.all.is_empty() {
@@ -1102,42 +1171,47 @@ impl App {
                 }
             });
             ui.end_row();
-            ui.label("Range");
-            ui.horizontal(|ui| {
-                let custom = s.mon.band.is_none();
-                let (mut lo, mut hi) = (s.mon.lo / 1e6, s.mon.hi / 1e6);
-                ui.add_enabled(custom, egui::DragValue::new(&mut lo).range(0.1..=6000.0).speed(0.01).suffix(" MHz").max_decimals(4));
-                ui.label("to");
-                ui.add_enabled(custom, egui::DragValue::new(&mut hi).range(0.1..=6000.0).speed(0.01).suffix(" MHz").max_decimals(4));
-                if custom {
+            // A preset's range is in its name: the numbers show for your own range only.
+            if s.mon.band.is_none() {
+                ui.label("Range");
+                ui.horizontal(|ui| {
+                    let (mut lo, mut hi) = (s.mon.lo / 1e6, s.mon.hi / 1e6);
+                    ui.add(egui::DragValue::new(&mut lo).range(0.1..=6000.0).speed(0.01).suffix(" MHz").max_decimals(4));
+                    ui.label("to");
+                    ui.add(egui::DragValue::new(&mut hi).range(0.1..=6000.0).speed(0.01).suffix(" MHz").max_decimals(4));
                     (s.mon.lo, s.mon.hi) = (lo.min(hi) * 1e6, (hi.max(lo) * 1e6).max(lo.min(hi) * 1e6 + 1e3));
-                }
-                ui.label("channels");
+                });
+                ui.end_row();
+            }
+        });
+        let mut edit = false;
+        theme::more(ui, "monitor settings", |ui| {
+            egui::Grid::new("monitor_more").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                ui.label("Channel width");
                 let mut khz = s.mon.ch_hz / 1e3;
                 ui.add(egui::DragValue::new(&mut khz).range(0.1..=2000.0).speed(0.05).suffix(" kHz").max_decimals(3))
                     .on_hover_text("Channel width: 3 kHz for SSB, 6.25, 8.33, 12.5 or 25 kHz for voice, 125 kHz for LoRa; one bar per channel.");
                 // At most 5000 bars.
                 s.mon.ch_hz = (khz * 1e3).max((s.mon.hi - s.mon.lo) / 5000.0);
+                ui.end_row();
+                ui.label("Signals that count");
+                egui::ComboBox::from_id_salt("monitor_protocol").selected_text(s.cat.kind(&s.mon.kind).name.clone()).width(380.0).height(500.0).show_ui(ui, |ui| {
+                    for k in &s.cat.kinds {
+                        ui.selectable_value(&mut s.mon.kind, k.name.clone(), &k.name).on_hover_text(&k.about);
+                    }
+                });
+                ui.end_row();
             });
-            ui.end_row();
-            ui.label("Signals that count");
-            egui::ComboBox::from_id_salt("monitor_protocol").selected_text(s.cat.kind(&s.mon.kind).name.clone()).width(380.0).height(500.0).show_ui(ui, |ui| {
-                for k in &s.cat.kinds {
-                    ui.selectable_value(&mut s.mon.kind, k.name.clone(), &k.name).on_hover_text(&k.about);
+            ui.label(RichText::new(&s.cat.kind(&s.mon.kind).about).small().color(theme::TEXT_DIM));
+            ui.horizontal(|ui| {
+                // The browser has no settings folder.
+                edit = !cfg!(target_arch = "wasm32") && ui.small_button("✏  My bands…").on_hover_text("Add or change bands in monitor-bands.json (and signal kinds in signal-kinds.json) in the settings folder; an entry with a built-in name replaces it. Read again when saved.").clicked();
+                if let Some(e) = &s.cat.err {
+                    ui.label(RichText::new(format!("⚠ {e}: using the built-in list")).small().color(theme::WARN));
                 }
             });
-            ui.end_row();
         });
         let kind = s.cat.kind(&s.mon.kind);
-        ui.label(RichText::new(&kind.about).small().color(theme::TEXT_DIM));
-        let mut edit = false;
-        ui.horizontal(|ui| {
-            // The browser has no settings folder.
-            edit = !cfg!(target_arch = "wasm32") && ui.small_button("✏  My bands…").on_hover_text("Add or change bands in monitor-bands.json (and signal kinds in signal-kinds.json) in the settings folder; an entry with a built-in name replaces it. Read again when saved.").clicked();
-            if let Some(e) = &s.cat.err {
-                ui.label(RichText::new(format!("⚠ {e}: using the built-in list")).small().color(theme::WARN));
-            }
-        });
         let bin_hz = self.rig.rate / self.rig.fft_size.max(1) as f64;
         if kind.min_hz > 0.0 && kind.min_hz < 3.0 * bin_hz {
             ui.label(RichText::new(format!("The spectrum's bins are {:.0} Hz wide here, too coarse to judge a signal this narrow: some will be missed.", bin_hz)).small().color(theme::WARN));
@@ -1146,8 +1220,10 @@ impl App {
         if edit {
             self.edit_monitor_bands();
         }
-        self.drone_links_controls(ui, on);
-        self.hunt_controls(ui, on);
+        theme::more(ui, "ways to watch (drone links, conversation hunter)", |ui| {
+            self.drone_links_controls(ui, on);
+            self.hunt_controls(ui, on);
+        });
         let s = &mut self.rig.sweep;
         // Another band or kind while watching: start over.
         if on && s.mon != before {
@@ -1157,6 +1233,17 @@ impl App {
             self.monitor_toggle();
             self.monitor_toggle();
         }
+        if let Some(note) = self.narrow_sweep_note(self.rig.sweep.mon.lo, self.rig.sweep.mon.hi) {
+            ui.add(egui::Label::new(RichText::new(note).small().color(theme::WARN)).wrap());
+        }
+        ui.label(RichText::new("Signal strength only: no content and no identities.").small().color(theme::TEXT_DIM)).on_hover_text("Radio detectors may be restricted in some countries; follow local law.");
+        self.monitor_view(ui);
+        self.monitor_channels(ui);
+        self.activity_results(ui);
+    }
+
+    /// The band monitor's status, beside its Start button: what it watches and how much it heard.
+    fn monitor_status(&self, ui: &mut egui::Ui) {
         if let Some(w) = &self.rig.sweep.watch {
             let (lo, hi) = (self.rig.sweep.mon.lo, self.rig.sweep.mon.hi);
             let sweep_s = self.rig.activity.sweep_s;
@@ -1165,22 +1252,16 @@ impl App {
                 (true, false) => "Sweeping".into(),
                 _ => "Watching".into(),
             };
-            ui.label(RichText::new(format!("📶  {how}: {:.3}–{:.3} MHz · {} channel(s) heard · alerts when a transmitter gets 10 dB stronger within a minute", lo / 1e6, hi / 1e6, w.channels.len())).color(theme::GOOD));
+            let mut tip = "Alerts when a transmitter gets 10 dB stronger within a minute.".to_string();
             if w.swept {
-                ui.label(RichText::new("Wider than the radio sees at once, so it is swept: each hop retunes the radio, so a pass takes a moment; the spectrum line updates hop by hop, the waterfall gets one line per pass; receivers pause until you press Stop, and each channel is measured once per sweep.").small().color(theme::TEXT_DIM));
+                tip += " Wider than the radio sees at once, so it is swept: each hop retunes the radio, so a pass takes a moment; the spectrum line updates hop by hop, the waterfall gets one line per pass; receivers pause until you press Stop, and each channel is measured once per sweep.";
             }
+            ui.label(RichText::new(format!("📶  {how}: {:.3}–{:.3} MHz · {} channel(s) heard", lo / 1e6, hi / 1e6, w.channels.len())).color(theme::GOOD)).on_hover_text(tip);
         } else if self.rig.device.is_none() {
             ui.label(RichText::new("Open a radio (or the demo) first.").color(theme::WARN));
         } else if !self.monitor_fits() {
-            ui.label(RichText::new("This range is wider than the radio sees at once: it will be swept: the spectrum shows the band one sweep at a time, and receivers pause while it runs.").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("Wider than the radio sees at once: it will be swept.").small().color(theme::TEXT_DIM)).on_hover_text("The spectrum shows the band one sweep at a time, and receivers pause while it runs.");
         }
-        if let Some(note) = self.narrow_sweep_note(self.rig.sweep.mon.lo, self.rig.sweep.mon.hi) {
-            ui.add(egui::Label::new(RichText::new(note).small().color(theme::WARN)).wrap());
-        }
-        ui.label(RichText::new("Signal strength only: no content and no identities. Radio detectors may be restricted in some countries; follow local law.").small().color(theme::TEXT_DIM));
-        self.monitor_view(ui);
-        self.monitor_channels(ui);
-        self.activity_results(ui);
     }
 
     /// Every channel of the band as a bar: strength now (dB above the noise), the peak as a
@@ -1348,14 +1429,17 @@ impl App {
             ui.selectable_value(&mut self.rig.sweep.rings, true, "Rings").on_hover_text("Each signal as a dot: the stronger, the nearer the centre; its angle is its frequency");
         });
         let (known_n, pinned_n) = (self.prefs.known_signals.len(), self.prefs.pinned_signals.len());
-        let (forget, unpin) = self.rig.sweep.filters.bar(
-            ui,
-            unix_now(),
-            (known_n, pinned_n),
-            10.0,
-            "Leave out signals less than this many dB above the noise",
-            "Only signals that appeared during the sweep, or, when comparing, those new since the place's normal",
-        );
+        let (mut forget, mut unpin) = (false, false);
+        theme::more(ui, "filters", |ui| {
+            (forget, unpin) = self.rig.sweep.filters.bar(
+                ui,
+                unix_now(),
+                (known_n, pinned_n),
+                10.0,
+                "Leave out signals less than this many dB above the noise",
+                "Only signals that appeared during the sweep, or, when comparing, those new since the place's normal",
+            );
+        });
         if forget {
             self.prefs.known_signals.clear();
         }
@@ -1369,45 +1453,67 @@ impl App {
         let (known, pins) = (&self.prefs.known_signals, &self.prefs.pinned_signals);
         // The report's resolution: a known or pinned signal is one within 100 kHz.
         let pinned = |i: usize| near(pins, s.found.signals[i].center_hz(), KNOWN_HZ);
-        // A row; `kids` ("1 harmonic") ends it with a toggle that shows its related signals. Returns whether they show.
-        let mut row = |ui: &mut egui::Ui, i: usize, text: String, kids: String| {
+        // One signal per row: its frequency, what it probably is (`what`, then `why` it stands out,
+        // quieter), how strong in words, then its actions on the right; `full` holds every detail, on
+        // hover and as its accessibility label. `kids` ("1 harmonic") adds a toggle that shows its
+        // related signals. Returns whether they show.
+        let mut row = |ui: &mut egui::Ui, i: usize, (what, why, full): (String, String, String), kids: String, odd: bool| {
             let x = &s.found.signals[i];
             let key = format!("{:.4}", x.center_hz() / 1e6);
             let id = egui::Id::unique(("sweep_related", &key));
             let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-            ui.horizontal_wrapped(|ui| {
-                if ui.small_button("🎯  Tune radio").on_hover_text("Stop the sweep, tune the radio there and show a strength meter (a hot/cold beep if you tick it)").clicked() {
-                    find = Some(x.center_hz());
-                }
-                if ui.small_button(if pinned(i) { "📌  Unpin" } else { "📌" }).on_hover_text("Pin it to the top of the report: a pinned signal always shows, whatever the filters").clicked() {
-                    pin = Some(x.center_hz());
-                }
-                if ui.small_button("Hide as known").on_hover_text("A signal you know (your own router, a local repeater): leave it out of the report from now on").clicked() {
-                    hide = Some(x.center_hz());
-                }
-                if let Some(cfg) = &ai_cfg
-                    && !matches!(s.ai.get(&key), Some(Ai::Running(_) | Ai::Done(Ok(_))))
-                    && ui.small_button("✨  Ask the AI").on_hover_text(format!("Ask {} what this could be. Sends only these numbers (frequency, width, strength, why it was flagged), never audio or IQ.", cfg.provider.label())).clicked()
-                {
-                    let v = s.found.name(i);
-                    let m = serde_json::json!({
-                        "source": "a sweep of the user's own room for devices that could be listening or watching (counter-surveillance, receive only); this signal was flagged 'look closer'",
-                        "center_mhz": x.center_hz() / 1e6,
-                        "width_khz": x.width_hz() / 1e3,
-                        "above_noise_db": x.above_db,
-                        "why_flagged": v.reasons,
-                        "band_service_guess": v.service,
-                        "licence_register": s.licensed.get(&i),
-                        "signal_id_database_guess": s.sigid.get(&i),
-                        "question": "What kind of transmitter is this most likely, is it expected in a home or hotel, and how could the user tell a bug from an ordinary device?",
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(cfg) = &ai_cfg
+                        && !matches!(s.ai.get(&key), Some(Ai::Running(_) | Ai::Done(Ok(_))))
+                        && ui.small_button("✨  Ask the AI").on_hover_text(format!("Ask {} what this could be. Sends only these numbers (frequency, width, strength, why it was flagged), never audio or IQ.", cfg.provider.label())).clicked()
+                    {
+                        let v = s.found.name(i);
+                        let m = serde_json::json!({
+                            "source": "a sweep of the user's own room for devices that could be listening or watching (counter-surveillance, receive only); this signal was flagged 'look closer'",
+                            "center_mhz": x.center_hz() / 1e6,
+                            "width_khz": x.width_hz() / 1e3,
+                            "above_noise_db": x.above_db,
+                            "why_flagged": v.reasons,
+                            "band_service_guess": v.service,
+                            "licence_register": s.licensed.get(&i),
+                            "signal_id_database_guess": s.sigid.get(&i),
+                            "question": "What kind of transmitter is this most likely, is it expected in a home or hotel, and how could the user tell a bug from an ordinary device?",
+                        });
+                        ask = Some((key.clone(), m, x.center_hz()));
+                    }
+                    if ui.small_button("Hide as known").on_hover_text("A signal you know (your own router, a local repeater): leave it out of the report from now on").clicked() {
+                        hide = Some(x.center_hz());
+                    }
+                    let pin_r = ui.small_button(if pinned(i) { "📌  Unpin" } else { "📌" }).on_hover_text("Pin it to the top of the report: a pinned signal always shows, whatever the filters");
+                    if theme::named(pin_r, if pinned(i) { "Unpin" } else { "Pin to the top" }).clicked() {
+                        pin = Some(x.center_hz());
+                    }
+                    if ui.small_button("🎯  Tune radio").on_hover_text("Stop the sweep, tune the radio there and show a strength meter (a hot/cold beep if you tick it)").clicked() {
+                        find = Some(x.center_hz());
+                    }
+                    if !kids.is_empty() && ui.small_button(format!("{} {kids}", if open { "⏷" } else { "▶" })).on_hover_text("Signals that come from this one (harmonics, mixing products): show or hide them").clicked() {
+                        open = !open;
+                        ui.data_mut(|d| d.insert_temp(id, open));
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        cell(ui, 104.0, |ui| {
+                            let r = ui.label(RichText::new(format!("{:.4} MHz", x.center_hz() / 1e6)).monospace().strong()).on_hover_text(&full);
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &full));
+                        });
+                        let w = ui.available_width() - 130.0;
+                        cell(ui, w, |ui| {
+                            ui.add(egui::Label::new(RichText::new(&what).color(if odd { theme::WARN } else { theme::TEXT })).truncate()).on_hover_text(&full);
+                            if !why.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(&why).small().color(theme::TEXT_DIM)).truncate()).on_hover_text(&full);
+                            }
+                        });
+                        cell(ui, 122.0, |ui| {
+                            ui.label(strength(x.above_db)).on_hover_text("How far it stands above the noise: very strong usually means close by");
+                            ui.label(RichText::new(format!("{:.0} dB", x.above_db)).small().color(theme::TEXT_DIM));
+                        });
                     });
-                    ask = Some((key.clone(), m, x.center_hz()));
-                }
-                ui.add(egui::Label::new(RichText::new(text).monospace()).wrap());
-                if !kids.is_empty() && ui.small_button(format!("{} {kids}", if open { "⏷" } else { "▶" })).on_hover_text("Signals that come from this one (harmonics, mixing products): show or hide them").clicked() {
-                    open = !open;
-                    ui.data_mut(|d| d.insert_temp(id, open));
-                }
+                });
             });
             match s.ai.get(&key) {
                 Some(Ai::Running(_)) => {
@@ -1481,6 +1587,46 @@ impl App {
             }
             text
         };
+        // What it probably is, in words: a label from its shape, the service its band is for, a
+        // suspect band's name, else a Signal ID guess.
+        let what = |i: usize| -> String {
+            let v = &names[i];
+            if let Some(l) = v.reasons.iter().find_map(|r| r.strip_prefix("looks like ")) {
+                return format!("Looks like {l}");
+            }
+            if let Some(service) = v.service {
+                return service.to_string();
+            }
+            match (v.reasons.first(), s.sigid.get(&i)) {
+                // Only a suspect band's name comes first with rank 1 and no service.
+                (Some(r), _) if v.rank == 1 => r.split(": ").next().unwrap_or(r).to_string(),
+                (_, Some(g)) => format!("Maybe {g}"),
+                _ => "Unknown signal".into(),
+            }
+        };
+        // Why it stands out (the reasons `what` and the strength column do not already say), its relation, its licence.
+        let why = |i: usize| -> String {
+            let v = &names[i];
+            let mut out: Vec<String> = Vec::new();
+            if flag(i) > 0 {
+                for (k, r) in v.reasons.iter().enumerate() {
+                    if k == 0 && v.service.is_none() && v.rank == 1 {
+                        out.extend(r.split_once(": ").map(|(_, rest)| rest.to_string()));
+                    } else if !(r.starts_with("looks like ") || r.starts_with("very strong") || r == "unknown kind") {
+                        out.push(r.clone());
+                    }
+                }
+            }
+            // "Not expected here" says least: the reason after it says it better.
+            if out.len() > 1 {
+                out.retain(|r| r != "not a service expected here");
+            }
+            if rel[i].is_some() {
+                out.push(related(i));
+            }
+            out.extend(s.licensed.get(&i).cloned());
+            out.join(" · ")
+        };
         let changes = s.compare.as_ref().map(|(_, base)| base.compare(&s.found, &bt)).unwrap_or_default();
         if let Some((place, base)) = &s.compare {
             let when = date(base.saved_unix);
@@ -1488,13 +1634,17 @@ impl App {
             diff_strip(ui, base, &s.found);
             for c in changes.iter().filter(|_| !s.rings) {
                 match c {
-                    Change::New(i) => _ = row(ui, *i, format!("{} · new since normal was saved on {when}", line(*i)), String::new()),
-                    Change::Stronger(i, d) => _ = row(ui, *i, format!("{} · {d:.0} dB stronger than normal", line(*i)), String::new()),
+                    Change::New(i) => _ = row(ui, *i, (what(*i), format!("new since normal was saved on {when}"), format!("{} · new since normal was saved on {when}", line(*i))), String::new(), true),
+                    Change::Stronger(i, d) => _ = row(ui, *i, (what(*i), format!("{d:.0} dB stronger than normal"), format!("{} · {d:.0} dB stronger than normal", line(*i))), String::new(), true),
                     Change::Bluetooth(kind, n) => _ = ui.label(RichText::new(format!("Bluetooth: {n} × {kind}, more than normal")).color(theme::WARN)),
                 }
             }
         } else {
-            ui.label(RichText::new(format!("Look closer ({})", look.len())).strong().color(if look.is_empty() { theme::GOOD } else { theme::WARN }));
+            ui.horizontal_wrapped(|ui| {
+                let (text, colour) = if look.is_empty() { ("nothing odd found".to_string(), theme::GOOD) } else { ("odd for their band, oddest first".to_string(), theme::WARN) };
+                ui.label(RichText::new(format!("Look closer ({}): {text}", look.len())).strong().color(colour));
+                ui.label(RichText::new(format!("{} signal(s) in all", sigs.len())).small().color(theme::TEXT_DIM));
+            });
             if ai_cfg.is_none() && !look.is_empty() {
                 ui.label(RichText::new("Add an AI key in ☰ › Settings › AI analysis to ask the AI about each signal.").small().color(theme::TEXT_DIM));
             }
@@ -1547,10 +1697,10 @@ impl App {
             groups.sort_by_key(|g| std::cmp::Reverse((oddest(&g.1), g.0 == "Unknown")));
             // A signal and the signals related to it.
             let mut one = |ui: &mut egui::Ui, i: usize| {
-                if row(ui, i, text(i), kids_text(i)) {
+                if row(ui, i, (what(i), why(i), text(i)), kids_text(i), flag(i) > 0) {
                     ui.indent(("sweep_kids", i), |ui| {
                         for k in kids(i) {
-                            row(ui, k, format!("{} · {}", line(k), related(k)), String::new());
+                            row(ui, k, (related(k), String::new(), format!("{} · {}", line(k), related(k))), String::new(), false);
                         }
                     });
                 }
@@ -1563,15 +1713,18 @@ impl App {
                 }
             }
             for (name, mut members, extra) in groups {
+                // Name first; then, quieter, how many to look closer at, how many in all and the strongest in words.
                 let flagged = members.iter().filter(|&&i| flag(i) > 0).count();
-                let mut head = format!("{name} · {} signal{}", members.len(), if members.len() == 1 { "" } else { "s" });
-                if extra > 0 {
-                    head += &format!(" (+{extra} related)");
-                }
-                head += &format!(" · strongest {:.0} dB above noise", strongest(&members));
+                let top = strongest(&members);
+                let mut rest = format!("{} signal{}", members.len(), if members.len() == 1 { "" } else { "s" });
                 if flagged > 0 {
-                    head = format!("⚠ {head} · {flagged} to look closer");
+                    rest = format!("{flagged} to look closer · {rest}");
                 }
+                if extra > 0 {
+                    rest += &format!(" (+{extra} related)");
+                }
+                rest += &format!(" · strongest {} ({top:.0} dB above noise)", strength(top));
+                let title = if flagged > 0 { format!("⚠ {name}") } else { name.to_string() };
                 // Neighbours within 200 kHz fold into one cluster row (3 or more); oddest, then strongest, first.
                 members.sort_by(|&a, &b| sigs[a].0.total_cmp(&sigs[b].0));
                 let mut items: Vec<Vec<usize>> = Vec::new();
@@ -1583,17 +1736,19 @@ impl App {
                 }
                 let mut items: Vec<Vec<usize>> = items.into_iter().flat_map(|c| if c.len() >= 3 { vec![c] } else { c.into_iter().map(|i| vec![i]).collect() }).collect();
                 items.sort_by(|a, b| oddest(b).cmp(&oddest(a)).then(strongest(b).total_cmp(&strongest(a))));
-                let head = RichText::new(head).color(if flagged > 0 { theme::WARN } else { theme::TEXT });
+                let head = group_head(ui, &title, if flagged > 0 { theme::WARN } else { theme::TEXT }, &rest);
                 egui::CollapsingHeader::new(head).id_salt(("sweep_group", name)).default_open(flagged > 0).show(ui, |ui| {
                     let mut item = |ui: &mut egui::Ui, c: &[usize]| {
                         if let [i] = c {
                             return one(ui, *i);
                         }
                         let flagged = c.iter().filter(|&&i| flag(i) > 0).count();
-                        let mut head = format!("{} signals {:.2}–{:.2} MHz, strongest {:.0} dB", c.len(), sigs[c[0]].0 / 1e6, sigs[c[c.len() - 1]].0 / 1e6, strongest(c));
+                        let title = format!("{}{} signals, {:.2}–{:.2} MHz", if flagged > 0 { "⚠ " } else { "" }, c.len(), sigs[c[0]].0 / 1e6, sigs[c[c.len() - 1]].0 / 1e6);
+                        let mut rest = format!("strongest {} ({:.0} dB)", strength(strongest(c)), strongest(c));
                         if flagged > 0 {
-                            head = format!("⚠ {head} · {flagged} to look closer");
+                            rest = format!("{flagged} to look closer · {rest}");
                         }
+                        let head = group_head(ui, &title, if flagged > 0 { theme::WARN } else { theme::TEXT }, &rest);
                         egui::CollapsingHeader::new(head).id_salt(("sweep_cluster", c[0])).show(ui, |ui| {
                             for &i in c {
                                 one(ui, i);
@@ -1621,10 +1776,12 @@ impl App {
                 ui.label(RichText::new(format!("{n} × {kind}")).small());
             }
         }
-        theme::section(ui, "What a sweep cannot tell");
-        for l in LIMITS {
-            ui.label(RichText::new(format!("· {l}")).small().color(theme::TEXT_DIM));
-        }
+        ui.add_space(6.0);
+        theme::more(ui, "about what a sweep cannot tell", |ui| {
+            for l in LIMITS {
+                ui.label(RichText::new(format!("· {l}")).small().color(theme::TEXT_DIM));
+            }
+        });
         // Built only when copied, saved or sent.
         let report = || {
             let closer: std::collections::HashSet<usize> = look.iter().copied().collect();

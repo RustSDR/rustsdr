@@ -399,29 +399,31 @@ impl App {
             }
         };
         if self.rig.emissions.queue.as_ref().is_none_or(|q| q.left.is_empty() && q.settling.is_none() && q.testing.is_none()) {
-            let rate = self.rig.rate;
-            ui.horizontal(|ui| {
-                ui.label(format!("Try them all ({} this radio reaches):", list.len()));
-                loads(ui, !busy && !list.is_empty() && rate > 0.0, "each suggested frequency", &mut start);
+            theme::more(ui, "ways to test (try them all, sweep a span)", |ui| {
+                let rate = self.rig.rate;
+                ui.horizontal(|ui| {
+                    ui.label(format!("Try them all ({} this radio reaches):", list.len()));
+                    loads(ui, !busy && !list.is_empty() && rate > 0.0, "each suggested frequency", &mut start);
+                });
+                if self.rig.emissions.span == (0.0, 0.0) {
+                    self.rig.emissions.span = ((self.rig.center_hz - rate / 2.0) / 1e6, (self.rig.center_hz + rate / 2.0) / 1e6);
+                }
+                let steps = span_steps(self.rig.emissions.span, rate);
+                ui.horizontal(|ui| {
+                    let span = &mut self.rig.emissions.span;
+                    ui.label("Sweep from");
+                    ui.add(egui::DragValue::new(&mut span.0).range(0.0..=6000.0).speed(0.1).suffix(" MHz"));
+                    ui.label("to");
+                    ui.add(egui::DragValue::new(&mut span.1).range(0.0..=6000.0).speed(0.1).suffix(" MHz"));
+                    ui.label(RichText::new(format!("{} step(s), about {} min:", steps.len(), (steps.len() * 35).div_ceil(60))).small().color(theme::TEXT_DIM))
+                        .on_hover_text("Each step is 80 % of the radio's view: a wide radio (a HackRF at 20 MS/s) sweeps a span in far fewer steps");
+                    loads(ui, !busy && !steps.is_empty() && steps.len() <= MAX_STEPS, "each step of the span", &mut sweep);
+                });
+                if let Some(load) = sweep {
+                    start = Some(load);
+                    list = steps;
+                }
             });
-            if self.rig.emissions.span == (0.0, 0.0) {
-                self.rig.emissions.span = ((self.rig.center_hz - rate / 2.0) / 1e6, (self.rig.center_hz + rate / 2.0) / 1e6);
-            }
-            let steps = span_steps(self.rig.emissions.span, rate);
-            ui.horizontal(|ui| {
-                let span = &mut self.rig.emissions.span;
-                ui.label("Sweep from");
-                ui.add(egui::DragValue::new(&mut span.0).range(0.0..=6000.0).speed(0.1).suffix(" MHz"));
-                ui.label("to");
-                ui.add(egui::DragValue::new(&mut span.1).range(0.0..=6000.0).speed(0.1).suffix(" MHz"));
-                ui.label(RichText::new(format!("{} step(s), about {} min:", steps.len(), (steps.len() * 35).div_ceil(60))).small().color(theme::TEXT_DIM))
-                    .on_hover_text("Each step is 80 % of the radio's view: a wide radio (a HackRF at 20 MS/s) sweeps a span in far fewer steps");
-                loads(ui, !busy && !steps.is_empty() && steps.len() <= MAX_STEPS, "each step of the span", &mut sweep);
-            });
-            if let Some(load) = sweep {
-                start = Some(load);
-                list = steps;
-            }
         }
         if let Some(load) = start {
             let e = &mut self.rig.emissions;
@@ -480,12 +482,13 @@ impl App {
     /// The Survey tab's page on this computer's own emissions: the load test, the screen lab and
     /// the keyboard lab, each under the same notice.
     pub(crate) fn emissions_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "This computer");
+        super::sweep::page_intro(ui, "Find what this computer, its screen or its keyboard gives off.", "RustSDR switches a load on and off and lists the frequencies that follow it (Load test), rebuilds your own screen's picture from what it radiates (Screen), or matches your own keyboard's bursts (Keyboard).");
         ui.horizontal(|ui| {
             let busy = [self.emissions_running(), self.rig.emissions.lab.screen_on(), self.rig.emissions.lab.keys_on()];
+            let tips = ["Switch a load on and off and list what follows it", "See your own screen's picture from what it radiates", "Match your own keyboard's bursts to the keys"];
             for (k, name) in ["Load test", "Screen", "Keyboard"].into_iter().enumerate() {
                 let text = if busy[k] { format!("{name} ♦") } else { name.to_string() };
-                ui.selectable_value(&mut self.rig.emissions.page, k, text);
+                ui.selectable_value(&mut self.rig.emissions.page, k, text).on_hover_text(tips[k]);
             }
         });
         notice(ui);
@@ -540,7 +543,8 @@ impl App {
 
     /// The load test: switch a load on and off and list what followed it.
     fn load_test_page(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Finds what this computer, its screen or its keyboard gives off: RustSDR switches a load on and off every 2 seconds for half a minute (or asks you to type) and lists the frequencies that rise and fall with it. Keep the antenna near the computer and the radio on one band meanwhile; a sweep steps across a wider span and shows it all as one waterfall.").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Tune near one of this computer's clocks, then test a part: what rises and falls with it is listed.").small().color(theme::TEXT_DIM))
+            .on_hover_text("RustSDR switches a load on and off every 2 seconds for half a minute (or asks you to type) and lists the frequencies that rise and fall with it. Keep the antenna near the computer and the radio on one band meanwhile; a sweep steps across a wider span and shows it all as one waterfall.");
         // Where this computer's clocks are likely to show (config/tempest.json and your own tempest.json).
         static CLOCKS: std::sync::OnceLock<Vec<sdr_catalog::Clock>> = std::sync::OnceLock::new();
         let clocks = CLOCKS.get_or_init(|| sdr_catalog::load_once("tempest"));
@@ -563,6 +567,27 @@ impl App {
         if let Some(hz) = tune {
             self.tune_centred(hz);
         }
+        // One part at a time, the usual way in; trying them all and sweeping a span are under More.
+        let idle = self.rig.emissions.run.is_none() && self.rig.emissions.queue.as_ref().is_none_or(|q| q.left.is_empty() && q.settling.is_none() && q.testing.is_none());
+        if idle {
+            let can = self.rig.rate > 0.0;
+            let mut start = None;
+            ui.horizontal(|ui| {
+                if ui.add_enabled(can, egui::Button::new("🖥  Test the processor")).on_hover_text("Runs half the processor cores flat out for 2 s, idle for 2 s, eight times. Power regulators and clocks change what they radiate with the load.").clicked() {
+                    start = Some(Load::Cpu);
+                }
+                if ui.add_enabled(can, egui::Button::new("🔲  Test the screen")).on_hover_text("Covers this window with fine black-and-white stripes for 2 s, then shows it normally for 2 s, eight times. A screen and its cable radiate harmonics of the pixel clock that change with what is shown.").clicked() {
+                    start = Some(Load::Screen);
+                }
+                if ui.add_enabled(can, egui::Button::new("⌨  Test the keyboard")).on_hover_text("Asks you to type for 2 s, then to stop for 2 s, eight times. A keyboard and its cable radiate while keys are pressed.").clicked() {
+                    start = Some(Load::Keys);
+                }
+            });
+            if let Some(load) = start {
+                (self.rig.emissions.strips, self.rig.emissions.wf) = (Vec::new(), None);
+                self.start_emissions(load);
+            }
+        }
         let now = self.now;
         if self.emissions_queue_ui(ui, clocks) {
             return;
@@ -577,23 +602,6 @@ impl App {
                 }
             });
             return;
-        }
-        let can = self.rig.rate > 0.0;
-        let mut start = None;
-        ui.horizontal(|ui| {
-            if ui.add_enabled(can, egui::Button::new("🖥  Test the processor")).on_hover_text("Runs half the processor cores flat out for 2 s, idle for 2 s, eight times. Power regulators and clocks change what they radiate with the load.").clicked() {
-                start = Some(Load::Cpu);
-            }
-            if ui.add_enabled(can, egui::Button::new("🔲  Test the screen")).on_hover_text("Covers this window with fine black-and-white stripes for 2 s, then shows it normally for 2 s, eight times. A screen and its cable radiate harmonics of the pixel clock that change with what is shown.").clicked() {
-                start = Some(Load::Screen);
-            }
-            if ui.add_enabled(can, egui::Button::new("⌨  Test the keyboard")).on_hover_text("Asks you to type for 2 s, then to stop for 2 s, eight times. A keyboard and its cable radiate while keys are pressed.").clicked() {
-                start = Some(Load::Keys);
-            }
-        });
-        if let Some(load) = start {
-            (self.rig.emissions.strips, self.rig.emissions.wf) = (Vec::new(), None);
-            self.start_emissions(load);
         }
         let Some(found) = self.rig.emissions.found.clone() else { return };
         if !self.rig.emissions.note.is_empty() {
@@ -617,7 +625,8 @@ impl App {
 
 /// The notice every page of this computer's emissions shows.
 pub(crate) fn notice(ui: &mut egui::Ui) {
-    ui.label(RichText::new("⚠ For your own equipment and defensive testing only. Never aim it at another person's computer, screen or keyboard; no captures of anyone else's emissions are stored. Receive only; nothing here is saved.").small().color(*theme::WARN));
+    ui.label(RichText::new("⚠ For your own equipment and defensive testing only.").small().color(*theme::WARN))
+        .on_hover_text("Never aim it at another person's computer, screen or keyboard; no captures of anyone else's emissions are stored. Receive only; nothing here is saved.");
 }
 
 #[cfg(test)]

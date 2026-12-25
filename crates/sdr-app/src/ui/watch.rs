@@ -282,7 +282,7 @@ impl App {
     /// Watch list, trends, heatmap, settings and export, inside the activity monitor.
     pub(crate) fn watch_body(&mut self, ui: &mut egui::Ui, from_mhz: f64, to_mhz: f64) {
         self.watch_sync();
-        egui::CollapsingHeader::new("👁  Watch list, trends and heatmap").default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new("👁  Watch list, trends and heatmap").default_open(theme::advanced()).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("➕  Watch this range").on_hover_text("Add the From–To range above to the watch list (make From and To equal for one channel). Right-click a signal below to watch just that signal.").clicked() {
                     self.watch_add(from_mhz * 1e6, to_mhz * 1e6);
@@ -335,44 +335,46 @@ impl App {
                 self.watch_sync();
             }
             if self.prefs.watch.items.is_empty() {
-                ui.label(RichText::new("Nothing watched yet.").small().color(theme::TEXT_DIM));
+                ui.label(RichText::new("Nothing watched yet: Watch this range keeps a busy % trend for it.").small().color(theme::TEXT_DIM));
             }
-            ui.horizontal_wrapped(|ui| {
-                let w = &mut self.prefs.watch;
-                ui.label("Alert after");
-                ui.add(egui::DragValue::new(&mut w.alert_s).range(0.0..=600.0).speed(0.5).suffix(" s"));
-                ui.label("active.");
-                let mut keep = w.keep_days > 0;
-                if ui.checkbox(&mut keep, "Keep history on disk").on_hover_text("Off by default. Writes frequencies and levels only, to the activity folder in the settings folder: a row per second kept 7 days, then thinned to a row per minute kept 90 days, then a row per hour kept for ever. Read back at the next start, for the trends and the week grid.").changed() {
-                    w.keep_days = if keep { 7 } else { 0 };
-                }
-                ui.checkbox(&mut w.desktop, "Desktop notification").on_hover_text("Alerts also show as a system notification (macOS and Linux)");
-            });
-            #[cfg(not(target_arch = "wasm32"))]
-            ui.horizontal_wrapped(|ui| {
-                let w = &mut self.prefs.watch;
-                ui.label("Webhook");
-                ui.add(egui::TextEdit::singleline(&mut w.webhook).hint_text("off (type a URL to post alerts to)").desired_width(320.0))
-                    .on_hover_text("Off when empty. Each alert is posted as JSON (text, title, detail, item, from_hz, to_hz) to this URL and nowhere else: only the item's name, range and level leave the machine.");
-                if !w.webhook.trim().is_empty() && !webhook_ok(w.webhook.trim()) {
-                    ui.label(RichText::new("Not an http:// or https:// URL: nothing is sent").small().color(theme::WARN));
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("💾  Export rollups CSV…").on_hover_text("Every watch item's rollups at the period shown").clicked() {
-                    let mut csv = format!("{CSV_HEADER}\n");
-                    for item in &self.prefs.watch.items {
-                        for r in self.watch.history.get(&item.name).into_iter().flat_map(|h| &h.levels[period]) {
-                            csv += &format!("{}\n", r.csv(&item.name, PERIODS[period].0));
-                        }
+            theme::more(ui, "watch settings (alerts, history, webhook, export)", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let w = &mut self.prefs.watch;
+                    ui.label("Alert after");
+                    ui.add(egui::DragValue::new(&mut w.alert_s).range(0.0..=600.0).speed(0.5).suffix(" s"));
+                    ui.label("active.");
+                    let mut keep = w.keep_days > 0;
+                    if ui.checkbox(&mut keep, "Keep history on disk").on_hover_text("Off by default. Writes frequencies and levels only, to the activity folder in the settings folder: a row per second kept 7 days, then thinned to a row per minute kept 90 days, then a row per hour kept for ever. Read back at the next start, for the trends and the week grid.").changed() {
+                        w.keep_days = if keep { 7 } else { 0 };
                     }
-                    self.save_csv("rustsdr-watch-rollups.csv", &csv);
-                }
-                if ui.button("💾  Export signals CSV…").on_hover_text("The signal list below").clicked() {
-                    let a = &self.rig.activity;
-                    let csv = signals_csv(a.log.iter().chain(&a.active));
-                    self.save_csv("rustsdr-signals.csv", &csv);
-                }
+                    ui.checkbox(&mut w.desktop, "Desktop notification").on_hover_text("Alerts also show as a system notification (macOS and Linux)");
+                });
+                #[cfg(not(target_arch = "wasm32"))]
+                ui.horizontal_wrapped(|ui| {
+                    let w = &mut self.prefs.watch;
+                    ui.label("Webhook");
+                    ui.add(egui::TextEdit::singleline(&mut w.webhook).hint_text("off (type a URL to post alerts to)").desired_width(320.0))
+                        .on_hover_text("Off when empty. Each alert is posted as JSON (text, title, detail, item, from_hz, to_hz) to this URL and nowhere else: only the item's name, range and level leave the machine.");
+                    if !w.webhook.trim().is_empty() && !webhook_ok(w.webhook.trim()) {
+                        ui.label(RichText::new("Not an http:// or https:// URL: nothing is sent").small().color(theme::WARN));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("💾  Export rollups CSV…").on_hover_text("Every watch item's rollups at the period shown").clicked() {
+                        let mut csv = format!("{CSV_HEADER}\n");
+                        for item in &self.prefs.watch.items {
+                            for r in self.watch.history.get(&item.name).into_iter().flat_map(|h| &h.levels[period]) {
+                                csv += &format!("{}\n", r.csv(&item.name, PERIODS[period].0));
+                            }
+                        }
+                        self.save_csv("rustsdr-watch-rollups.csv", &csv);
+                    }
+                    if ui.button("💾  Export signals CSV…").on_hover_text("The signal list below").clicked() {
+                        let a = &self.rig.activity;
+                        let csv = signals_csv(a.log.iter().chain(&a.active));
+                        self.save_csv("rustsdr-signals.csv", &csv);
+                    }
+                });
             });
             let heat = &mut self.rig.activity.heat;
             if !heat.rows.is_empty() {

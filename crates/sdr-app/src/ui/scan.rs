@@ -989,7 +989,6 @@ impl App {
     /// Under a decoder's card: scan its bands, and start the decoder on a band that had traffic.
     pub(crate) fn band_scan_card(&mut self, ui: &mut egui::Ui, id: &'static str, hw: bool) {
         let dwell = BAND_SCANS.iter().find(|s| s.0 == id).map_or(0.0, |s| s.1);
-        ui.label(RichText::new("Band scan").strong());
         let more = match id {
             "lora" => " and the eight LoRaWAN channels of EU868 (only counted)",
             "zigbee" => " and every other Zigbee channel, 11 to 26",
@@ -1000,7 +999,12 @@ impl App {
         } else {
             format!("Listens {dwell:.0} s on each band of the list above{more} (bands close together at once) and lists those where something was decoded. The radio is busy until it is done.")
         };
-        ui.add(egui::Label::new(RichText::new(note).small().color(theme::TEXT_DIM)).wrap());
+        // What it does is on the ℹ: the card already says enough.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Band scan").strong());
+            ui.label(RichText::new("Find which of these bands are busy now").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("ℹ").color(theme::TEXT_FAINT)).on_hover_text(&note);
+        });
         if self.narrow().is_some() {
             ui.add(egui::Label::new(RichText::new(NARROW_BANDS).small().color(theme::WARN)).wrap());
         }
