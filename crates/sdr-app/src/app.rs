@@ -2167,17 +2167,18 @@ impl App {
             }
         }
 
-        theme::section_help(ui, "Volume", "Volume and mute for everything this radio tab plays, all its receivers together. Each receiver keeps its own volume in the Receivers tab.");
-        ui.horizontal(|ui| {
-            let (mut v, mut muted) = self.rig.master;
-            let label = format!("{:.0} %", v * 100.0);
-            let moved = ui.add_enabled(!muted, egui::Slider::new(&mut v, 0.0..=2.0).show_value(false).text(label)).on_hover_text("Master volume of this radio tab").changed();
-            if moved || ui.checkbox(&mut muted, "Mute all").on_hover_text("Silence this radio tab; the receivers keep their own settings").changed() {
-                self.rig.master = (v, muted);
-                self.rig.engine.set_master(if muted { 0.0 } else { v });
-            }
-        });
+        if theme::fold(ui, "Volume", "Volume and mute for everything this radio tab plays, all its receivers together. Each receiver keeps its own volume in the Receivers tab.") {
+            ui.horizontal(|ui| {
+                let (mut v, mut muted) = self.rig.master;
+                let label = format!("{:.0} %", v * 100.0);
+                let moved = ui.add_enabled(!muted, egui::Slider::new(&mut v, 0.0..=2.0).show_value(false).text(label)).on_hover_text("Master volume of this radio tab").changed();
+                if moved || ui.checkbox(&mut muted, "Mute all").on_hover_text("Silence this radio tab; the receivers keep their own settings").changed() {
+                    self.rig.master = (v, muted);
+                    self.rig.engine.set_master(if muted { 0.0 } else { v });
+                }
+            });
 
+        }
         let (mut af, mut follow) = (None, false);
         if let Some(c) = self.selected_channel() {
             af = crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
@@ -2199,164 +2200,156 @@ impl App {
             self.tune_to(hz);
         }
 
-        theme::section_help(
-            ui,
-            "Mode",
-            "How the sound is carried on the radio wave. Pick the one the station uses: FM for broadcast and walkie-talkies, AM for aircraft and shortwave broadcast, USB/LSB for hams and HF utility, CW for Morse.",
-        );
-        egui::Grid::new("modes").spacing([6.0, 6.0]).show(ui, |ui| {
-            for (i, m) in Mode::ALL.into_iter().enumerate() {
-                let (label, desc, ..) = mode_info(m);
-                let selected = s.mode == m;
-                let btn = egui::Button::new(RichText::new(label).strong().color(if selected {
-                    Color32::WHITE
-                } else {
-                    *theme::TEXT
-                }))
-                .fill(if selected {
-                    color.linear_multiply(0.55)
-                } else {
-                    *theme::RAISED
-                })
-                .min_size(Vec2::new(56.0, 30.0));
-                let tip = format!("{desc}.\nSwitches the selected receiver to {label} and picks a typical filter width and tuning step for it.");
-                if ui.add(btn).on_hover_text(tip).clicked() && !selected {
-                    s.mode = m;
-                    s.bandwidth_hz = m.default_bandwidth();
-                    self.rig.step_hz = mode_info(m).3;
-                }
-                if i % 4 == 3 {
-                    ui.end_row();
-                }
-            }
-        });
-        ui.label(
-            RichText::new(mode_info(s.mode).1)
-                .small()
-                .color(theme::TEXT_DIM),
-        );
-
-        theme::section_help(
-            ui,
-            "Filter width",
-            "How much of the band around the frequency you hear. Match the channel: too wide adds noise and neighbouring stations, too narrow muffles or garbles the voice.",
-        );
-        ui.horizontal_wrapped(|ui| {
-            for &bw in mode_info(s.mode).2 {
-                let label = if bw >= 1e3 {
-                    format!("{} kHz", bw / 1e3)
-                } else {
-                    format!("{bw} Hz")
-                };
-                if ui
-                    .selectable_label((s.bandwidth_hz - bw).abs() < 1.0, label)
-                    .on_hover_text("A common filter width for this mode. Wider lets in more of the signal (fuller sound, but more noise and neighbours); narrower cuts noise and stations next door.")
-                    .clicked()
-                {
-                    s.bandwidth_hz = bw;
-                }
-            }
-        });
-        theme::more(ui, "filter settings", |ui| {
-            let mut khz = s.bandwidth_hz / 1e3;
-            if ui
-                .add(egui::Slider::new(&mut khz, 0.1..=250.0).logarithmic(true).suffix(" kHz").max_decimals(2))
-                .on_hover_text("Any filter width for the selected receiver. Wider lets more of the signal in; narrower cuts noise and interference. Too narrow makes voices muffled or garbled. You can also drag the receiver's edges in the spectrum.")
-                .changed()
-            {
-                s.bandwidth_hz = khz * 1e3;
-            }
-            ui.horizontal(|ui| {
-                use sdr_ch_radio::FilterShape;
-                ui.label("Edges").on_hover_text("How steep the filter's edges are");
-                ui.selectable_value(&mut s.filter_shape, FilterShape::Soft, "Soft").on_hover_text("Gentle edges: less ringing on clicks and CW, but neighbours leak in more");
-                ui.selectable_value(&mut s.filter_shape, FilterShape::Normal, "Normal");
-                ui.selectable_value(&mut s.filter_shape, FilterShape::Sharp, "Sharp").on_hover_text("Steep edges: keeps a station right next door out, at a little more processing");
-        });
-        ui.add(egui::Slider::new(&mut s.filter_shift_hz, -3000.0..=3000.0).suffix(" Hz").text("shift"))
-            .on_hover_text("Moves the passband against the frequency, for an asymmetric cut. In USB and LSB a positive shift raises the low cut away from the carrier (less rumble); in other modes the band moves up or down to dodge a neighbour on one side.");
-        });
-        if matches!(s.mode, Mode::Usb | Mode::Lsb) {
-            // SSB filter bank: width and low cut together, as on a transceiver.
-            ui.horizontal_wrapped(|ui| {
-                for (name, bw, low, tip) in [
-                    ("Narrow", 1800.0, 300.0, "300–2100 Hz: cuts noise and neighbours hard, speech stays readable"),
-                    ("Normal", 2400.0, 200.0, "200–2600 Hz: the usual SSB voice filter"),
-                    ("Wide", 2800.0, 100.0, "100–2900 Hz: fuller voice on a quiet band"),
-                    ("Hi-fi", 3200.0, 50.0, "50–3250 Hz: for strong signals and AM-like quality"),
-                    ("Data", 3000.0, 100.0, "100–3100 Hz: room for FT8, JS8 and other digital modes"),
-                ] {
-                    let on = (s.bandwidth_hz - bw).abs() < 1.0 && (s.filter_shift_hz - low).abs() < 1.0;
-                    if ui.selectable_label(on, name).on_hover_text(tip).clicked() {
-                        (s.bandwidth_hz, s.filter_shift_hz) = (bw, low);
+        if theme::fold(ui, "Mode", "How the sound is carried on the radio wave. Pick the one the station uses: FM for broadcast and walkie-talkies, AM for aircraft and shortwave broadcast, USB/LSB for hams and HF utility, CW for Morse.") {
+            egui::Grid::new("modes").spacing([6.0, 6.0]).show(ui, |ui| {
+                for (i, m) in Mode::ALL.into_iter().enumerate() {
+                    let (label, desc, ..) = mode_info(m);
+                    let selected = s.mode == m;
+                    let btn = egui::Button::new(RichText::new(label).strong().color(if selected {
+                        Color32::WHITE
+                    } else {
+                        *theme::TEXT
+                    }))
+                    .fill(if selected {
+                        color.linear_multiply(0.55)
+                    } else {
+                        *theme::RAISED
+                    })
+                    .min_size(Vec2::new(56.0, 30.0));
+                    let tip = format!("{desc}.\nSwitches the selected receiver to {label} and picks a typical filter width and tuning step for it.");
+                    if ui.add(btn).on_hover_text(tip).clicked() && !selected {
+                        s.mode = m;
+                        s.bandwidth_hz = m.default_bandwidth();
+                        self.rig.step_hz = mode_info(m).3;
+                    }
+                    if i % 4 == 3 {
+                        ui.end_row();
                     }
                 }
             });
-        }
+            ui.label(
+                RichText::new(mode_info(s.mode).1)
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
 
-        theme::section_help(
-            ui,
-            "Squelch",
-            "Keeps the receiver quiet until something is actually transmitted, so you are not listening to hiss between calls.",
-        );
-        let mut on = s.squelch_db.is_some();
-        if ui
-            .checkbox(&mut on, "Mute when there is no signal")
-            .on_hover_text("Silences the hiss between transmissions, so you only hear someone when they talk. Starts just above the current noise level; fine-tune it with the threshold below.")
-            .changed()
-        {
-            // Just above the noise: silent between transmissions, open as soon as someone talks.
-            s.squelch_db = on.then(|| {
-                self.selected_channel()
-                    .and_then(|c| c.floor_db)
-                    .map(|f| (f + 6.0).round())
-                    .unwrap_or(-60.0)
+        }
+        if theme::fold(ui, "Filter width", "How much of the band around the frequency you hear. Match the channel: too wide adds noise and neighbouring stations, too narrow muffles or garbles the voice.") {
+            ui.horizontal_wrapped(|ui| {
+                for &bw in mode_info(s.mode).2 {
+                    let label = if bw >= 1e3 {
+                        format!("{} kHz", bw / 1e3)
+                    } else {
+                        format!("{bw} Hz")
+                    };
+                    if ui
+                        .selectable_label((s.bandwidth_hz - bw).abs() < 1.0, label)
+                        .on_hover_text("A common filter width for this mode. Wider lets in more of the signal (fuller sound, but more noise and neighbours); narrower cuts noise and stations next door.")
+                        .clicked()
+                    {
+                        s.bandwidth_hz = bw;
+                    }
+                }
             });
-        }
-        if let Some(sq) = &mut s.squelch_db {
-            ui.add(
-                egui::Slider::new(sq, -120.0..=0.0)
-                    .suffix(" dBFS")
-                    .text("threshold"),
-            )
-            .on_hover_text("Sound plays only while the signal is stronger than this. Set it just above the noise (watch the signal meter at the top, or click the meter to set it there). Too high and weak stations stay silent; too low and the hiss comes back.");
-        }
-        let heard = self.selected_channel().map(|c| (c.heard.noise_db, c.digital));
-        theme::more(ui, "squelch settings", |ui| {
-            ui.add(egui::Slider::new(&mut s.squelch_gate_ms, 0.0..=500.0).suffix(" ms").text("gate"))
-                .on_hover_text("The squelch opens or closes only after the signal has stayed past the threshold this long: short noise bursts stay muted and short fades do not chop speech. 0 reacts at once.");
-            if s.mode == Mode::Nfm {
-                let mut delta = s.delta_squelch_db.is_some();
+            theme::more(ui, "filter settings", |ui| {
+                let mut khz = s.bandwidth_hz / 1e3;
                 if ui
-                    .checkbox(&mut delta, "Delta squelch (by noise, not level)")
-                    .on_hover_text("Opens on the drop in noise above the voice band that a real FM signal causes, whatever the noise floor: weak but clean signals open it, strong noise does not.")
+                    .add(egui::Slider::new(&mut khz, 0.1..=250.0).logarithmic(true).suffix(" kHz").max_decimals(2))
+                    .on_hover_text("Any filter width for the selected receiver. Wider lets more of the signal in; narrower cuts noise and interference. Too narrow makes voices muffled or garbled. You can also drag the receiver's edges in the spectrum.")
                     .changed()
                 {
-                    s.delta_squelch_db = delta.then_some(-20.0);
+                    s.bandwidth_hz = khz * 1e3;
                 }
-                if let Some(d) = &mut s.delta_squelch_db {
-                    let now = heard.and_then(|h| h.0).map_or(String::new(), |n| format!(" (now {n:.0} dB)"));
-                    ui.add(egui::Slider::new(d, -60.0..=0.0).suffix(" dB").text(format!("noise{now}")))
-                        .on_hover_text("Sound plays while the noise above the voice is below this. Lower needs a cleaner signal to open.");
-                }
-                ui.checkbox(&mut s.mute_digital, "Mute on digital radio reception")
-                    .on_hover_text("Silences the harsh buzz of digital voice (DMR, dPMR, NXDN, P25, YSF, D-Star, M17) on this frequency, so you only hear analog speech. To hear what digital radios say, use Digital voice in Decode instead.");
-                if s.mute_digital && heard.is_some_and(|h| h.1) {
-                    ui.label(RichText::new("Muted: digital voice on this frequency").small().color(theme::WARN));
-                }
+                ui.horizontal(|ui| {
+                    use sdr_ch_radio::FilterShape;
+                    ui.label("Edges").on_hover_text("How steep the filter's edges are");
+                    ui.selectable_value(&mut s.filter_shape, FilterShape::Soft, "Soft").on_hover_text("Gentle edges: less ringing on clicks and CW, but neighbours leak in more");
+                    ui.selectable_value(&mut s.filter_shape, FilterShape::Normal, "Normal");
+                    ui.selectable_value(&mut s.filter_shape, FilterShape::Sharp, "Sharp").on_hover_text("Steep edges: keeps a station right next door out, at a little more processing");
+            });
+            ui.add(egui::Slider::new(&mut s.filter_shift_hz, -3000.0..=3000.0).suffix(" Hz").text("shift"))
+                .on_hover_text("Moves the passband against the frequency, for an asymmetric cut. In USB and LSB a positive shift raises the low cut away from the carrier (less rumble); in other modes the band moves up or down to dodge a neighbour on one side.");
+            });
+            if matches!(s.mode, Mode::Usb | Mode::Lsb) {
+                // SSB filter bank: width and low cut together, as on a transceiver.
+                ui.horizontal_wrapped(|ui| {
+                    for (name, bw, low, tip) in [
+                        ("Narrow", 1800.0, 300.0, "300–2100 Hz: cuts noise and neighbours hard, speech stays readable"),
+                        ("Normal", 2400.0, 200.0, "200–2600 Hz: the usual SSB voice filter"),
+                        ("Wide", 2800.0, 100.0, "100–2900 Hz: fuller voice on a quiet band"),
+                        ("Hi-fi", 3200.0, 50.0, "50–3250 Hz: for strong signals and AM-like quality"),
+                        ("Data", 3000.0, 100.0, "100–3100 Hz: room for FT8, JS8 and other digital modes"),
+                    ] {
+                        let on = (s.bandwidth_hz - bw).abs() < 1.0 && (s.filter_shift_hz - low).abs() < 1.0;
+                        if ui.selectable_label(on, name).on_hover_text(tip).clicked() {
+                            (s.bandwidth_hz, s.filter_shift_hz) = (bw, low);
+                        }
+                    }
+                });
             }
-        });
 
-        theme::section_help(ui, "Clean up the sound", "One-click fixes for noisy reception. More sound settings has the noise blankers, AGC and audio filters.");
-        ui.checkbox(&mut s.rnnoise, "Speech denoiser").on_hover_text(
-            "A small neural network trained on speech (RNNoise) removes noise between and behind the words. Best on voice; music and data come out mangled. Adds 10 ms of delay.",
-        );
-        if s.mode != Mode::Cw {
-            ui.checkbox(&mut s.auto_notch, "Remove whistles").on_hover_text(
-                "Finds and removes steady tones (carriers, heterodyne whistles) by itself (auto notch). Not for CW: it would remove the Morse tone.",
-            );
         }
+        if theme::fold(ui, "Squelch", "Keeps the receiver quiet until something is actually transmitted, so you are not listening to hiss between calls.") {
+            let mut on = s.squelch_db.is_some();
+            if ui
+                .checkbox(&mut on, "Mute when there is no signal")
+                .on_hover_text("Silences the hiss between transmissions, so you only hear someone when they talk. Starts just above the current noise level; fine-tune it with the threshold below.")
+                .changed()
+            {
+                // Just above the noise: silent between transmissions, open as soon as someone talks.
+                s.squelch_db = on.then(|| {
+                    self.selected_channel()
+                        .and_then(|c| c.floor_db)
+                        .map(|f| (f + 6.0).round())
+                        .unwrap_or(-60.0)
+                });
+            }
+            if let Some(sq) = &mut s.squelch_db {
+                ui.add(
+                    egui::Slider::new(sq, -120.0..=0.0)
+                        .suffix(" dBFS")
+                        .text("threshold"),
+                )
+                .on_hover_text("Sound plays only while the signal is stronger than this. Set it just above the noise (watch the signal meter at the top, or click the meter to set it there). Too high and weak stations stay silent; too low and the hiss comes back.");
+            }
+            let heard = self.selected_channel().map(|c| (c.heard.noise_db, c.digital));
+            theme::more(ui, "squelch settings", |ui| {
+                ui.add(egui::Slider::new(&mut s.squelch_gate_ms, 0.0..=500.0).suffix(" ms").text("gate"))
+                    .on_hover_text("The squelch opens or closes only after the signal has stayed past the threshold this long: short noise bursts stay muted and short fades do not chop speech. 0 reacts at once.");
+                if s.mode == Mode::Nfm {
+                    let mut delta = s.delta_squelch_db.is_some();
+                    if ui
+                        .checkbox(&mut delta, "Delta squelch (by noise, not level)")
+                        .on_hover_text("Opens on the drop in noise above the voice band that a real FM signal causes, whatever the noise floor: weak but clean signals open it, strong noise does not.")
+                        .changed()
+                    {
+                        s.delta_squelch_db = delta.then_some(-20.0);
+                    }
+                    if let Some(d) = &mut s.delta_squelch_db {
+                        let now = heard.and_then(|h| h.0).map_or(String::new(), |n| format!(" (now {n:.0} dB)"));
+                        ui.add(egui::Slider::new(d, -60.0..=0.0).suffix(" dB").text(format!("noise{now}")))
+                            .on_hover_text("Sound plays while the noise above the voice is below this. Lower needs a cleaner signal to open.");
+                    }
+                    ui.checkbox(&mut s.mute_digital, "Mute on digital radio reception")
+                        .on_hover_text("Silences the harsh buzz of digital voice (DMR, dPMR, NXDN, P25, YSF, D-Star, M17) on this frequency, so you only hear analog speech. To hear what digital radios say, use Digital voice in Decode instead.");
+                    if s.mute_digital && heard.is_some_and(|h| h.1) {
+                        ui.label(RichText::new("Muted: digital voice on this frequency").small().color(theme::WARN));
+                    }
+                }
+            });
 
+        }
+        if theme::fold(ui, "Clean up the sound", "One-click fixes for noisy reception. More sound settings has the noise blankers, AGC and audio filters.") {
+            ui.checkbox(&mut s.rnnoise, "Speech denoiser").on_hover_text(
+                "A small neural network trained on speech (RNNoise) removes noise between and behind the words. Best on voice; music and data come out mangled. Adds 10 ms of delay.",
+            );
+            if s.mode != Mode::Cw {
+                ui.checkbox(&mut s.auto_notch, "Remove whistles").on_hover_text(
+                    "Finds and removes steady tones (carriers, heterodyne whistles) by itself (auto notch). Not for CW: it would remove the Morse tone.",
+                );
+            }
+
+        }
         theme::more(ui, "sound settings", |ui| crate::ui::sound::controls(ui, &mut s));
         if s.audio_view
             && let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == id)
@@ -2364,12 +2357,7 @@ impl App {
             crate::ui::sound::audio_view(ui, &mut c.heard);
         }
 
-        if s.mode == Mode::Cw {
-            theme::section_help(
-                ui,
-                "Tone pitch",
-                "Morse is a carrier switched on and off; the receiver turns it into a beep at this pitch.",
-            );
+        if s.mode == Mode::Cw && theme::fold(ui, "Tone pitch", "Morse is a carrier switched on and off; the receiver turns it into a beep at this pitch.") {
             ui.add(egui::Slider::new(&mut s.cw_pitch_hz, 300.0..=1200.0).suffix(" Hz"))
                 .on_hover_text("Pitch of the beep you hear for Morse. Pick whatever is comfortable; 600–800 Hz is common.");
         }

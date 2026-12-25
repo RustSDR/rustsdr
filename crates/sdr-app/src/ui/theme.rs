@@ -40,19 +40,22 @@ pub const FIELD: Colour = Colour(12);
 pub const ERROR_BG: Colour = Colour(13);
 /// Behind text drawn over the spectrum (the cursor readout).
 pub const SHADE: Colour = Colour(14);
+/// Behind section headings: a bar set off from the panel and from buttons.
+pub const HEADING: Colour = Colour(15);
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
 /// One row per [`Theme`], in the order of the colour constants above.
-const PALETTES: [[Color32; 15]; 3] = [
+const PALETTES: [[Color32; 16]; 3] = [
     // Dark.
     [
         rgb(11, 14, 19), rgb(19, 24, 32), rgb(28, 35, 47), rgb(38, 47, 62), rgb(44, 54, 70),
         rgb(222, 229, 238), rgb(138, 150, 168), rgb(110, 124, 144),
         rgb(64, 186, 255), rgb(52, 199, 120), rgb(255, 196, 61), rgb(255, 92, 92),
         rgb(7, 9, 13), rgb(58, 24, 28), Color32::from_black_alpha(200),
+        rgb(27, 42, 62),
     ],
     // Light.
     [
@@ -60,6 +63,7 @@ const PALETTES: [[Color32; 15]; 3] = [
         rgb(22, 27, 34), rgb(74, 84, 99), rgb(96, 106, 121),
         rgb(0, 104, 180), rgb(18, 128, 66), rgb(160, 100, 0), rgb(198, 36, 36),
         rgb(255, 255, 255), rgb(252, 224, 224), Color32::from_rgba_premultiplied(235, 235, 235, 235),
+        rgb(214, 226, 241),
     ],
     // Night: dim reds only, so the eyes stay used to the dark.
     [
@@ -67,6 +71,7 @@ const PALETTES: [[Color32; 15]; 3] = [
         rgb(255, 120, 100), rgb(236, 84, 72), rgb(215, 70, 60),
         rgb(255, 64, 44), rgb(220, 140, 60), rgb(255, 172, 64), rgb(255, 40, 40),
         rgb(4, 0, 0), rgb(60, 6, 6), Color32::from_black_alpha(210),
+        rgb(36, 7, 7),
     ],
 ];
 
@@ -219,30 +224,59 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
-/// Section title used in the side panel.
+/// A section heading: a full-width bar in the heading colour. Use [`fold`] where the section's
+/// content can sit in an `if`, so the bar folds it.
 pub fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(6.0);
-    ui.label(
-        egui::RichText::new(title.to_uppercase())
-            .size(11.0)
-            .color(TEXT_DIM)
-            .strong(),
-    );
-    ui.add_space(2.0);
+    heading_bar(ui, title, "", None);
 }
 
-/// A section set off by a rule; what it is for shows when the pointer is on its ℹ.
+/// A section heading whose purpose shows on hover (the bar's ℹ).
 pub fn section_help(ui: &mut egui::Ui, title: &str, help: &str) {
+    heading_bar(ui, title, help, None);
+}
+
+/// A section heading that folds its section: click the bar to close or open it (open at first,
+/// remembered). True while open: `if theme::fold(ui, "Squelch", "…") { … }`. `help` may be empty.
+pub fn fold(ui: &mut egui::Ui, title: &str, help: &str) -> bool {
+    let id = ui.make_persistent_id(("fold", title));
+    let open = ui.data_mut(|d| *d.get_persisted_mut_or(id, true));
+    if heading_bar(ui, title, help, Some(open)).clicked() {
+        ui.data_mut(|d| d.insert_persisted(id, !open));
+        return !open;
+    }
+    open
+}
+
+fn heading_bar(ui: &mut egui::Ui, title: &str, help: &str, open: Option<bool>) -> egui::Response {
     ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(title.to_uppercase()).size(11.0).color(TEXT_DIM).strong());
-        ui.label(egui::RichText::new("ℹ").size(11.0).color(TEXT_FAINT)).on_hover_text(help);
-    })
-    .response
-    .on_hover_text(help);
-    ui.add_space(2.0);
+    let upper = title.to_uppercase();
+    let sense = if open.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
+    // In a row (a heading beside its buttons) the bar only spans its text, so the buttons stay in view.
+    let w = if ui.layout().main_dir().is_horizontal() {
+        ui.painter().layout_no_wrap(upper.clone(), egui::FontId::proportional(12.0), *TEXT).size().x + if help.is_empty() { 22.0 } else { 40.0 } + if open.is_some() { 15.0 } else { 0.0 }
+    } else {
+        ui.available_width()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 22.0), sense);
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let fill = if open.is_some() && resp.hovered() { *HOVER } else { *HEADING };
+        p.rect_filled(rect, 3.0, fill);
+        let cy = rect.center().y;
+        let mut x = rect.left() + 9.0;
+        if let Some(o) = open {
+            p.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, if o { "⏷" } else { "⏵" }, egui::FontId::proportional(10.0), *TEXT_DIM);
+            x += 15.0;
+        }
+        let r = p.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, &upper, egui::FontId::proportional(12.0), *TEXT);
+        if !help.is_empty() {
+            p.text(egui::pos2(r.right() + 7.0, cy), egui::Align2::LEFT_CENTER, "ℹ", egui::FontId::proportional(11.0), *TEXT_DIM);
+        }
+    }
+    let kind = if open.is_some() { egui::Role::Button } else { egui::Role::Label };
+    resp.widget_info(|| egui::WidgetInfo::labeled(kind, true, &upper));
+    ui.add_space(3.0);
+    if help.is_empty() { resp } else { resp.on_hover_text(help) }
 }
 
 /// A quiet copy button (two pages, one over the other) that copies `v` as pretty JSON.
