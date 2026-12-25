@@ -18,7 +18,6 @@ What blocks the rest:
 Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --nocapture`.
 - [ ] Airspy R2 or Mini: `sdr-dev-airspy` `live_airspy_streams` (packed 12-bit samples, the real-to-IQ conversion, the spectrum the right way round).
 - [ ] Airspy HF+ (Dual port or Discovery): `sdr-dev-airspyhf` `live_airspyhf_streams` (the fine shift puts a known station on its frequency).
-- [ ] Any SoapySDR radio (libSoapySDR and its module installed): `sdr-dev-soapy` `live_radio_streams`; with an RTL-SDR or HackRF set `RUSTSDR_SOAPY_NATIVE=1`, as the bridge hides radios that have a native driver.
 - [ ] A NanoVNA (-H, -H4 or NanoVNA-X): `sdr-vna` `live_nanovna`; then the 📉 Antenna analyser on it (stock firmware's text `scan` and NanoVNA-X's `scan_bin`, a stall by pulling the cable mid-sweep, WebSerial in Chrome).
 
 ### Untested on real hardware
@@ -38,7 +37,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] TEMPEST: Sweep › This computer on real hardware: the load test and its span sweep, the screen lab on a real monitor with a HackRF, the keyboard lab on a real USB keyboard.
 - [ ] AI with a real key: "✨ Ask the AI to decode this" on a 433 MHz row, a sweep row and the whole sweep.
 - [ ] Browser build with WebUSB in Chrome on real radios; the web receiver on a real phone.
-- [ ] SoapySDR bridge on a real radio.
 - [ ] Airspy and Airspy HF+ over WebUSB in Chrome; the Airspy gain steps in dB; the HF+ calibration from flash and its AGC.
 - [ ] Follow the rig's dial with a real rig through rigctld.
 - [ ] Packet BBS on air: a real rig (rigctld and VOX), a real OxideBBS, and callers using another TNC (a hardware TNC or other KISS software) at 1200 baud.

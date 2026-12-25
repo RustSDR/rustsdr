@@ -80,11 +80,25 @@ api! {
 pub fn load_from(paths: &[&str]) -> Option<Api> {
     paths.iter().find_map(|p| {
         // SAFETY: loading runs the library's initialisers; libSoapySDR's only register its own state.
-        let lib = unsafe { Library::new(p) }.ok()?;
+        let lib = unsafe { open_global(p) }.ok()?;
         // SAFETY: SoapySDR_getABIVersion() -> const char*, a static string.
         let abi = unsafe { lib.get::<unsafe extern "C" fn() -> *const c_char>(b"SoapySDR_getABIVersion\0").ok().map(|f| cstr(f())) }?;
         if abi_supported(&abi) { Api::from_lib(lib) } else { None }
     })
+}
+
+/// Opens a library. On Unix its symbols are made global: SoapySDR's modules (librtlsdrSupport.so, …)
+/// look up libSoapySDR's C++ symbols there, and fail to load when it was opened privately.
+unsafe fn open_global(p: &str) -> std::result::Result<Library, libloading::Error> {
+    #[cfg(unix)]
+    {
+        use libloading::os::unix::{Library as Unix, RTLD_GLOBAL, RTLD_NOW};
+        unsafe { Unix::open(Some(p), RTLD_NOW | RTLD_GLOBAL) }.map(Library::from)
+    }
+    #[cfg(not(unix))]
+    unsafe {
+        Library::new(p)
+    }
 }
 
 pub fn api() -> Option<&'static Api> {
