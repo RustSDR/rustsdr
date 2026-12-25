@@ -102,7 +102,6 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 
 ## 3. App
 
-- [ ] Position tab: its screenshot (`position_tab_shows_a_bearings_fix`) shows the spectrum strip above the tab, although `tabs.strip` is false on every frame; find what draws it there.
 - [ ] Conversation hunter: a second radio that listens while the first keeps sweeping (one radio now stops sweeping while it listens).
 - [ ] Activity monitor: Parquet export (the only Rust writer is the large Apache Arrow `parquet` crate).
 - [ ] Passive radar: GMSK demod-and-remodulate for a cleaner GSM reference with two receivers.
