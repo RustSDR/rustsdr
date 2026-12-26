@@ -5187,3 +5187,35 @@ fn sonde_overload_steps_the_gain_down_and_back() {
     run_for(&mut h, 20);
     assert_eq!(gain(&mut h), Some(40.0));
 }
+
+#[test]
+fn every_sonde_in_view_on_the_demo() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 5200.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.state_mut().choose_band("sonde", "Every sonde in view");
+    // The first start may only add a receiver (the demo then wants Start again).
+    for _ in 0..4 {
+        if h.query_by_label("Stop Radiosondes (weather balloons)").is_some() {
+            break;
+        }
+        to_list(&mut h, "Start Radiosondes (weather balloons)");
+        h.get_by_label("Start Radiosondes (weather balloons)").scroll_to_me();
+        run_for(&mut h, 200);
+        h.get_by_label("Start Radiosondes (weather balloons)").click();
+        run_for(&mut h, 300);
+    }
+    assert!(wait_until(&mut h, |h| h.state().centre_and_offset() == (403_005_000.0, 0.0)), "not tuned");
+    assert_eq!(h.state().centre_and_offset(), (403_005_000.0, 0.0), "the radio on the band centre, the receiver in the middle");
+    // The demo's balloons around 405 MHz (404.5, 405.1, 405.3, 405.9), off the centre: each found
+    // and decoded on its own channel.
+    h.state_mut().set_frequency(405_000_000.0);
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("V3920848").is_some()), "the balloon was not decoded");
+    assert!(
+        wait_until(&mut h, |h| ["404.500", "405.100", "405.300", "405.900"].iter().all(|f| h.query_by_label_contains(&format!("{f} MHz (")).is_some())),
+        "not every balloon has its channel: {:?}",
+        h.state().event_kinds().get("sonde_status")
+    );
+}

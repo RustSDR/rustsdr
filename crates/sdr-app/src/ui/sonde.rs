@@ -335,6 +335,8 @@ pub(crate) struct Sonde {
     /// before it and the gain set.
     status: std::collections::VecDeque<(f64, u64, u64)>,
     gain_cut: Option<(f64, f64)>,
+    /// Every sonde at once: the open channels (MHz, frames decoded).
+    pub(crate) channels: Vec<(f64, u64)>,
     nearby_dl: Option<Download>,
     nearby_confirm: bool,
     nearby: Option<Vec<Nearby>>,
@@ -528,6 +530,7 @@ impl crate::app::App {
                 self.sonde_set_gain(base);
             }
             self.rig.dec.sonde.status.clear();
+            self.rig.dec.sonde.channels.clear();
             return;
         }
         let (Some(id), Some(f)) = (self.rig.dec.channel, self.decoder_dial()) else {
@@ -689,6 +692,11 @@ impl App {
 
     pub(crate) fn sonde_body(&mut self, ui: &mut egui::Ui) {
         self.sonde_nearby(ui);
+        let ch = &self.rig.dec.sonde.channels;
+        if !ch.is_empty() {
+            let list: Vec<String> = ch.iter().map(|&(f, n)| if n > 0 { format!("{f:.3} MHz ({n} frames)") } else { format!("{f:.3} MHz (nothing yet)") }).collect();
+            ui.label(RichText::new(format!("Listening on {} carrier{}: {}", ch.len(), if ch.len() == 1 { "" } else { "s" }, list.join(" · "))).small().color(theme::TEXT_DIM));
+        }
         let mut goto = None;
         self.sonde_rows(ui, &mut goto);
         if goto.is_some() {

@@ -46,6 +46,7 @@ pub mod m10;
 pub mod meisei;
 pub mod mrz;
 pub mod rs92;
+mod all;
 mod frametime;
 mod rs41ptu;
 mod track;
@@ -597,6 +598,9 @@ struct Sonde {
     status: Status,
     /// A finished `sonde_status` payload, for the channel to send.
     report: Option<Value>,
+    /// Every sonde in the capture at once (`all.rs`), instead of the one at the centre.
+    all: Option<Box<all::All>>,
+    input_rate: f64,
     /// Seconds of signal processed so far.
     clock_s: f64,
 }
@@ -647,6 +651,8 @@ impl Sonde {
             frame_time: frametime::FrameTime::default(),
             status: Status::default(),
             report: None,
+            all: None,
+            input_rate,
             clock_s: 0.0,
         }
     }
@@ -899,6 +905,12 @@ impl RxChannelPlugin for SondePlugin {
         }
     }
 
+    /// The whole capture up to about 2.6 MS/s, for every sonde at once; one sonde is decimated
+    /// down inside (as the host would otherwise do).
+    fn max_sample_rate(&self) -> Option<f64> {
+        Some(2_600_000.0)
+    }
+
     fn create(&self, settings: Value, input_rate: f64) -> Result<Box<dyn RxChannel>> {
         let mut s = Sonde::new(input_rate);
         s.set_settings(settings)?;
@@ -908,6 +920,20 @@ impl RxChannelPlugin for SondePlugin {
 
 impl RxChannel for Sonde {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
+        if let Some(a) = &mut self.all {
+            for t in a.process(iq) {
+                out.events.push(PluginEvent { source: 0, kind: "sonde".into(), payload: serde_json::to_value(&t).unwrap_or_default() });
+            }
+            // Every 5 s: the open channels (no sync counts, so no overload step).
+            self.status.secs += iq.len() as f64 / self.input_rate;
+            if self.status.secs >= STATUS_S {
+                self.status.secs = 0.0;
+                let base = self.imet4.freq_hz;
+                let chans: Vec<Value> = a.channels().into_iter().map(|(o, n)| serde_json::json!({ "offset_hz": o, "freq_mhz": base.map(|b| ((b + o) / 1e3).round() / 1e3), "frames": n })).collect();
+                out.events.push(PluginEvent { source: 0, kind: "sonde_status".into(), payload: serde_json::json!({ "channels": chans, "secs": STATUS_S }) });
+            }
+            return;
+        }
         for t in self.process(iq) {
             out.events.push(PluginEvent {
                 source: 0,
@@ -921,7 +947,14 @@ impl RxChannel for Sonde {
     }
 
     fn settings(&self) -> Value {
-        self.imet4.freq_hz.map_or(Value::Null, |f| serde_json::json!({ "freq_hz": f }))
+        let mut s = serde_json::Map::new();
+        if let Some(f) = self.imet4.freq_hz {
+            s.insert("freq_hz".into(), f.into());
+        }
+        if self.all.is_some() {
+            s.insert("all".into(), true.into());
+        }
+        if s.is_empty() { Value::Null } else { Value::Object(s) }
     }
 
     fn set_settings(&mut self, settings: Value) -> Result<()> {
@@ -930,9 +963,17 @@ impl RxChannel for Sonde {
         match settings {
             Value::Null => Ok(()),
             Value::Object(m) if m.is_empty() => Ok(()),
-            Value::Object(m) if m.keys().all(|k| k == "freq_hz" || k == "gps_almanac" || k == "gps_rinex") => {
+            Value::Object(m) if m.keys().all(|k| ["freq_hz", "gps_almanac", "gps_rinex", "all"].contains(&k.as_str())) => {
                 if let Some(f) = m.get("freq_hz") {
                     self.imet4.freq_hz = Some(f.as_f64().ok_or_else(|| Error::InvalidArgument("freq_hz is a number".into()))?);
+                }
+                match m.get("all").map(|a| a.as_bool().ok_or_else(|| Error::InvalidArgument("all is true or false".into()))).transpose()? {
+                    Some(true) if self.all.is_none() => self.all = Some(Box::new(all::All::new(self.input_rate, self.imet4.freq_hz))),
+                    Some(false) => self.all = None,
+                    _ => {}
+                }
+                if let (Some(a), Some(f)) = (&mut self.all, self.imet4.freq_hz) {
+                    a.set_base(f);
                 }
                 // The almanac and the broadcast ephemerides are kept side by side: an ephemeris
                 // while it is valid, the almanac otherwise.
@@ -945,9 +986,12 @@ impl RxChannel for Sonde {
                         self.rs92.nav.get_or_insert_with(Default::default).merge(nav);
                     }
                 }
+                if let Some(a) = &mut self.all {
+                    a.set_nav(self.rs92.nav.clone());
+                }
                 Ok(())
             }
-            _ => Err(Error::InvalidArgument("sonde takes only {\"freq_hz\": number, \"gps_almanac\": SEM text, \"gps_rinex\": RINEX text}".into())),
+            _ => Err(Error::InvalidArgument("sonde takes only {\"freq_hz\": number, \"gps_almanac\": SEM text, \"gps_rinex\": RINEX text, \"all\": bool}".into())),
         }
     }
 }
@@ -1421,6 +1465,38 @@ mod tests {
             assert!((t.lat.unwrap() - 55.6).abs() < 1e-3, "rate {rate}: lat {:?}", t.lat);
             assert!((t.alt_m.unwrap() - 25_000.0).abs() < 50.0, "rate {rate}");
         }
+    }
+
+    /// Two RS41s 100 kHz apart in one capture, neither at the centre: each gets its own channel,
+    /// and their frames carry their own frequency.
+    #[test]
+    fn every_sonde_in_the_capture() {
+        let rate = 192_000.0;
+        let track = |first: u32| {
+            let mut freq = Vec::new();
+            for n in 0..5 {
+                let (f, _) = demo_frame(first + n, 55.6, 12.6, 21_000.0, -50.0);
+                let mut sec = gfsk_freq(&on_air_bits(&f), rate, 2_400.0);
+                sec.resize(rate as usize, 0.0);
+                freq.extend(sec);
+            }
+            freq
+        };
+        let a = synth::fm_iq(&track(10), rate, -50_000.0);
+        let b = synth::fm_iq(&track(40), rate, 50_000.0);
+        let noise = testutil::iq(&[], rate, 0.0);
+        let iq: Vec<Complex32> = a.iter().zip(&b).zip(noise.iter().cycle()).map(|((x, y), n)| (x + y) * 0.5 + n).chain(noise.iter().cycle().take(rate as usize / 4).copied()).collect();
+        let mut ch: Box<dyn RxChannel> = SondePlugin.create(serde_json::json!({ "all": true, "freq_hz": 403_000_000.0 }), rate).unwrap();
+        assert_eq!(ch.settings()["all"], true, "kept over a rebuild");
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(9600) {
+            ch.process(c, &mut out);
+        }
+        let got: Vec<(u32, f64)> = out.events.iter().filter(|e| e.kind == "sonde").map(|e| (e.payload["frame"].as_u64().unwrap() as u32, e.payload["freq_mhz"].as_f64().unwrap())).collect();
+        assert!(got.iter().any(|&(n, f)| (11..15).contains(&n) && f == 402.95), "{got:?}");
+        assert!(got.iter().any(|&(n, f)| (41..45).contains(&n) && f == 403.05), "{got:?}");
+        let status = out.events.iter().rfind(|e| e.kind == "sonde_status").expect("a status");
+        assert_eq!(status.payload["channels"].as_array().unwrap().len(), 2, "{}", status.payload);
     }
 
     #[test]

@@ -1075,8 +1075,9 @@ impl App {
             }
             self.rig.view.center = 0.0;
             self.rig.dec.datv = Default::default();
-        } else if id == "dect" && preset == "band" {
-            // The band centre in the middle of the span.
+        } else if (id == "dect" && preset == "band") || (id == "sonde" && preset == "all") {
+            // The band centre in the middle of the span (every sonde: the plugin finds the carriers
+            // in the whole capture).
             self.rig.engine.send(Command::SetFrequency { hz });
             if let Some(v) = self.rig.selected {
                 self.set_offset(v, 0.0);
@@ -1376,7 +1377,10 @@ impl App {
             return;
         }
         if kind == "sonde_status" {
-            self.sonde_status(&p);
+            match p["channels"].as_array() {
+                Some(ch) => self.rig.dec.sonde.channels = ch.iter().map(|c| (c["freq_mhz"].as_f64().unwrap_or(0.0), c["frames"].as_u64().unwrap_or(0))).collect(),
+                None => self.sonde_status(&p),
+            }
             return;
         }
         if kind == "wxsat_soft" {

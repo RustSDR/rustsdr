@@ -888,14 +888,20 @@ impl App {
         crate::ui::heard::note(&mut self.prefs.where_heard, key.into(), name.into(), pos, db, 0.0);
     }
 
-    /// A decoder's event, handled as if the decoder had sent it, with the WSJT-X output on and sent
-    /// to `wsjtx` (tests listen there).
+    /// Tune the radio's centre (for UI tests).
+    #[doc(hidden)]
+    pub fn set_frequency(&mut self, hz: f64) {
+        self.rig.engine.send(Command::SetFrequency { hz });
+    }
+
     /// A decoder event as if the running decoder sent it (for UI tests).
     #[doc(hidden)]
     pub fn decoded(&mut self, kind: &str, payload: serde_json::Value) {
         self.on_decoded(kind, payload, None);
     }
 
+    /// A decoder's event, handled as if the decoder had sent it, with the WSJT-X output on and sent
+    /// to `wsjtx` (tests listen there).
     #[cfg(not(target_arch = "wasm32"))]
     #[doc(hidden)]
     pub fn decoded_with_wsjtx(&mut self, wsjtx: &str, kind: &str, payload: serde_json::Value) {
@@ -1525,6 +1531,7 @@ impl App {
                         | "dsc"
                         | "ais"
                         | "sonde"
+                        | "sonde_status"
                         | "same"
                         | "sarsat"
                         | "iridium"

@@ -1070,6 +1070,14 @@
     "about": "A common radiosonde frequency; the demo balloon is here"
    },
    {
+    "label": "Every sonde in view · 402–404 MHz",
+    "hz": 403005000,
+    "about": "Every radiosonde within about ±1 MHz at once, each on its own channel (an RTL-SDR at 2.4 MS/s); centred 5 kHz off 403.000 so no sonde sits on the centre spike",
+    "preset": "all",
+    "sample_rate_hz": 2400000,
+    "settings": { "all": true }
+   },
+   {
     "label": "404.000 MHz",
     "hz": 404000000,
     "about": "Radiosonde frequency used at many European stations"

@@ -128,6 +128,16 @@ overloads the tuner while the converter still reads about −30 dBFS, so clip de
 below where it was, then 3 dB back up per 15 s once nothing reaches 25 dB; only with the gain set by hand, and
 the gain goes back when the decoder stops.
 
+Every sonde at once (setting `all`, the channel at the radio's centre; the plugin takes the capture up to
+2.6 MS/s, its `max_sample_rate`, and in the one-sonde mode decimates to about 96 kS/s itself): once a second a
+Hann-windowed spectrum of about 500 Hz bins, the strongest FFT per bin, has the centre ±2 kHz filled with its
+median, is smoothed over 5 kHz, and every run at least 10 dB above the median within 40 % of the rate of the
+centre is a carrier at its power-weighted centre. A carrier within 10 kHz of an open channel is that channel;
+otherwise it gets a one-sonde receiver mixed to it (at most 8). A channel closes after 120 s without a frame; a
+carrier that never gave one waits 1 minute before it is tried again, doubling each time up to 30, and forgets
+the wait once it decodes. Frames carry their channel's `freq_mhz`; the 5 s `sonde_status` lists the channels
+(`offset_hz`, `freq_mhz`, `frames`) instead of the sync counts.
+
 RS41 calibration table (816 bytes, 51 fragments of 16): besides the temperature coefficients, `extra` gets
 `subtype` (ASCII at 0x218, 10 bytes), `mainboard` (0x222, 10), `firmware` (u32 LE at 0x015 = 10000·major +
 100·minor + patch, shown "2.02.15"), `burst_kill` (byte 0x02B ≠ 0) and `kill_countdown_s` (u16 LE at 0x320,
