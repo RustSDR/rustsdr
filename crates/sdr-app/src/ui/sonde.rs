@@ -326,6 +326,59 @@ pub(crate) struct Sonde {
     gps_rinex: List<String>,
     /// Each balloon's profile, oldest first, and its last fix (lat, lon, app time).
     pub(crate) profile: HashMap<String, (Vec<Level>, Option<Fix>)>,
+    /// Nearby sondes from SondeHub: the request on its way, the notice being shown, the last answer.
+    nearby_dl: Option<Download>,
+    nearby_confirm: bool,
+    nearby: Option<Vec<Nearby>>,
+}
+
+/// SondeHub asks clients not to poll: one request per press, for the last hour within 300 km.
+const NEARBY_KM: f64 = 300.0;
+
+/// A sonde SondeHub's receivers heard near this station.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Nearby {
+    pub name: String,
+    pub mhz: Option<f64>,
+    pub alt: Option<f64>,
+    pub climb: Option<f64>,
+    pub km: f64,
+    /// "HH:MM" UTC of its last report.
+    pub when: String,
+}
+
+/// The request: the position rounded to 0.1° (about 10 km), so SondeHub never learns it exactly.
+pub(crate) fn nearby_url((lat, lon): (f64, f64)) -> String {
+    let r = |v: f64| (v * 10.0).round() / 10.0;
+    format!("https://api.v2.sondehub.org/sondes?lat={:.1}&lon={:.1}&distance={}&last=3600", r(lat), r(lon), (NEARBY_KM * 1000.0) as u32)
+}
+
+/// SondeHub's answer (an object keyed by serial; each value a telemetry record, or, as its docs
+/// also say, records keyed by time, the latest taken), nearest first.
+pub(crate) fn parse_nearby(b: &[u8], (lat, lon): (f64, f64)) -> Result<Vec<Nearby>, String> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("SondeHub's answer could not be read: {e}"))?;
+    let obj = v.as_object().ok_or("SondeHub's answer was not a list of sondes")?;
+    let mut out: Vec<Nearby> = obj
+        .iter()
+        .filter_map(|(serial, rec)| {
+            let rec = if rec.get("lat").is_some() { rec } else { rec.as_object()?.iter().max_by(|a, b| a.0.cmp(b.0))?.1 };
+            let (la, lo) = (rec["lat"].as_f64()?, rec["lon"].as_f64()?);
+            let model = rec["subtype"].as_str().or(rec["type"].as_str()).unwrap_or("");
+            let dla = (la - lat).to_radians();
+            let dlo = (lo - lon).to_radians();
+            let a = (dla / 2.0).sin().powi(2) + lat.to_radians().cos() * la.to_radians().cos() * (dlo / 2.0).sin().powi(2);
+            Some(Nearby {
+                name: format!("{model} {serial}").trim().to_string(),
+                mhz: rec["frequency"].as_f64(),
+                alt: rec["alt"].as_f64(),
+                climb: rec["vel_v"].as_f64(),
+                km: 6371.0 * 2.0 * a.sqrt().asin(),
+                when: rec["datetime"].as_str().and_then(|d| d.get(11..16)).unwrap_or("").to_string(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.km.total_cmp(&b.km));
+    Ok(out)
 }
 
 impl Sonde {
@@ -363,7 +416,78 @@ pub(crate) fn label(p: &Value) -> String {
 }
 
 impl App {
+    /// Nearby sondes on request: SondeHub is asked once per press, after a one-time notice, with
+    /// this station's position rounded to about 10 km; a click tunes.
+    pub(crate) fn sonde_nearby(&mut self, ui: &mut egui::Ui) {
+        const SENT: &str = "Asks SondeHub (sondehub.org, the amateur radiosonde tracking network) which sondes its receivers heard in the last hour within 300 km. Sent: this station's position rounded to 0.1° (about 10 km). SondeHub sees your IP address. Nothing is sent until you press the button, once per press.";
+        let pos = self.station_position();
+        let s = &mut self.rig.dec.sonde;
+        if let Some(d) = &s.nearby_dl {
+            match d.check() {
+                Got::Waiting => {}
+                Got::Done(r) => {
+                    s.nearby_dl = None;
+                    match r.and_then(|b| parse_nearby(&b, pos.unwrap_or_default())) {
+                        Ok(l) => s.nearby = Some(l),
+                        Err(e) => self.toast(format!("SondeHub: {e}"), true),
+                    }
+                }
+                Got::Gone => self.rig.dec.sonde.nearby_dl = None,
+            }
+        }
+        let s = &mut self.rig.dec.sonde;
+        let busy = s.nearby_dl.is_some();
+        let tip = if pos.is_some() { SENT.to_string() } else { format!("{SENT}\n\nNeeds this station's position: a GNSS fix, or the location in Settings.") };
+        if ui.add_enabled(pos.is_some() && !busy, egui::Button::new(if busy { "Asking SondeHub…" } else { "Nearby sondes (SondeHub)" })).on_hover_text(tip).clicked() {
+            if self.prefs.sondehub_noticed {
+                s.nearby_dl = pos.map(|p| crate::platform::download(&self.ctx, &nearby_url(p)));
+            } else {
+                s.nearby_confirm = true;
+            }
+        }
+        let s = &mut self.rig.dec.sonde;
+        if s.nearby_confirm {
+            ui.label(RichText::new("Send this station's position, rounded to about 10 km, to SondeHub (sondehub.org) to list the sondes heard near it? This question is asked once.").color(theme::WARN));
+            ui.horizontal(|ui| {
+                if ui.button("Send").clicked() {
+                    self.prefs.sondehub_noticed = true;
+                    s.nearby_confirm = false;
+                    s.nearby_dl = pos.map(|p| crate::platform::download(&self.ctx, &nearby_url(p)));
+                }
+                if ui.button("Cancel").clicked() {
+                    s.nearby_confirm = false;
+                }
+            });
+        }
+        let mut tune = None;
+        if let Some(list) = &s.nearby {
+            if list.is_empty() {
+                ui.label(RichText::new("SondeHub heard no sondes within 300 km in the last hour.").small().color(theme::TEXT_DIM));
+            }
+            egui::Grid::new("sonde_nearby").striped(true).show(ui, |ui| {
+                for n in list.iter().take(20) {
+                    ui.label(&n.name);
+                    ui.label(n.mhz.map_or("—".into(), |f| format!("{f:.3} MHz")));
+                    let climb = n.climb.map_or("", |c| if c > 1.0 { " ↑" } else if c < -1.0 { " ↓" } else { "" });
+                    ui.label(n.alt.map_or("—".into(), |a| format!("{a:.0} m{climb}")));
+                    ui.label(format!("{:.0} km", n.km));
+                    ui.label(RichText::new(format!("{} UTC", n.when)).color(theme::TEXT_DIM));
+                    if let Some(f) = n.mhz
+                        && ui.small_button("Tune").on_hover_text("Tune the receiver to this sonde").clicked()
+                    {
+                        tune = Some(f * 1e6);
+                    }
+                    ui.end_row();
+                }
+            });
+        }
+        if let Some(hz) = tune {
+            self.tune_to(hz);
+        }
+    }
+
     pub(crate) fn sonde_body(&mut self, ui: &mut egui::Ui) {
+        self.sonde_nearby(ui);
         let mut goto = None;
         self.sonde_rows(ui, &mut goto);
         if goto.is_some() {
@@ -716,6 +840,26 @@ mod tests {
         assert!(xml.contains("<name>RS41 V1234567</name>") && xml.matches("<time>").count() == 1);
         let no_fix = super::Level { alt: 1.0, temp: None, hum: None, wind: None, pos: None, time: None };
         assert!(super::gpx("x", &[no_fix]).is_none());
+    }
+
+    #[test]
+    fn nearby_sondes_request_and_answer() {
+        // The position goes out rounded to 0.1°: never more exact than about 10 km.
+        let url = super::nearby_url((55.67612, 12.56834));
+        assert_eq!(url, "https://api.v2.sondehub.org/sondes?lat=55.7&lon=12.6&distance=300000&last=3600");
+        let ans = br#"{
+            "S1234567": {"serial": "S1234567", "type": "RS41", "subtype": "RS41-SGP", "frequency": 404.5, "lat": 56.5, "lon": 12.57, "alt": 12345.6, "vel_v": 5.2, "datetime": "2024-01-01T11:30:42.000Z"},
+            "123456": {"serial": "123456", "type": "DFM", "frequency": 405.3, "lat": 55.8, "lon": 12.6, "alt": 900.0, "vel_v": -6.0, "datetime": "2024-01-01T11:31:00Z"},
+            "nofix": {"serial": "nofix", "type": "M10"},
+            "T1": {"2024-01-01T11:00:00Z": {"type": "M20", "lat": 55.0, "lon": 12.0, "alt": 1.0}, "2024-01-01T11:05:00Z": {"type": "M20", "lat": 55.1, "lon": 12.0, "alt": 2.0, "datetime": "2024-01-01T11:05:00Z"}}
+        }"#;
+        let l = super::parse_nearby(ans, (55.676, 12.568)).unwrap();
+        let names: Vec<&str> = l.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["DFM 123456", "M20 T1", "RS41-SGP S1234567"], "nearest first, no position dropped");
+        assert_eq!((l[0].mhz, l[0].when.as_str()), (Some(405.3), "11:31"));
+        assert!((l[2].km - 91.6).abs() < 0.5, "{}", l[2].km);
+        assert_eq!(l[1].alt, Some(2.0), "the latest of a time-keyed record");
+        assert!(super::parse_nearby(b"[1,2]", (0.0, 0.0)).is_err());
     }
 
     #[test]

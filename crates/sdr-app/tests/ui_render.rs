@@ -1272,6 +1272,28 @@ fn fm_station_list_on_the_demo() {
 
 /// The pager card's band scan on the demo: it listens on each pager band and lists DAPNET, where the
 /// demo pages every 10 s; clicking the row starts the pager decoder there.
+/// Nearby sondes asks before anything goes to SondeHub: the button shows the one-time question,
+/// and Cancel leaves it unanswered with nothing sent (the test never presses Send: no network).
+#[test]
+fn nearby_sondes_asks_before_sending() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    assert!(!h.state_mut().set_location((55.68, 12.57)), "the notice starts unanswered");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    open_page(&mut h, "Radiosondes (weather balloons)");
+    assert!(wait_until(&mut h, |h| h.query_by_label("Nearby sondes (SondeHub)").is_some()), "no Nearby sondes button: {:?}", on_screen(&h));
+    h.get_by_label("Nearby sondes (SondeHub)").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label_contains("rounded to about 10 km, to SondeHub").is_some(), "no notice: {:?}", on_screen(&h));
+    assert!(h.query_by_label("Asking SondeHub…").is_none(), "sent before the answer");
+    h.get_by_label("Cancel").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label_contains("rounded to about 10 km, to SondeHub").is_none(), "the notice stayed");
+    assert!(!h.state_mut().set_location((55.68, 12.57)), "Cancel accepted the notice");
+}
+
 #[test]
 fn pager_band_scan_on_the_demo() {
     use egui_kittest::kittest::Queryable;

@@ -2389,6 +2389,14 @@ impl App {
             });
             ui.add_space(6.0);
         }
+        // Before the decoder runs (when it runs, its Table has the same list): which sondes are up.
+        if d.id == "sonde" && self.rig.dec.running != Some("sonde") {
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.sonde_nearby(ui);
+            });
+            ui.add_space(6.0);
+        }
         if d.id == "ism" {
             if theme::fold(ui, "Which devices", "Hide Z-Wave or home automation, decode one protocol only, leave out weak bursts, or switch protocols off") {
                 self.ism_protocols_card(ui);

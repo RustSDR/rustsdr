@@ -35,7 +35,9 @@ Weather services launch them from sites across Europe, at least twice a day, sho
 
 - **An RTL-SDR or a HackRF.** Any sample rate works.
 - **An antenna for 400 MHz.** A 70 cm amateur antenna or a vertical quarter-wave whip of about 18 cm. Outdoors and high up is best.
-- **The right frequency** for the sonde you want. Check SondeHub or look in the waterfall.
+- **The right frequency** for the sonde you want. Press **Nearby sondes (SondeHub)** on the Radiosondes page to list the sondes SondeHub's receivers heard within 300 km in the last hour, with a Tune button each, or look in the waterfall.
+
+**What SondeHub gets.** Only when you press the button (the first time after a question you answer once), one request goes to `api.v2.sondehub.org` with this station's position rounded to 0.1° (about 10 km), from a GNSS fix or the location in Settings. As with any web server, SondeHub sees your IP address. Nothing is asked by itself or repeated: SondeHub asks programs not to poll it, so press again for a fresh list.
 
 ## What you will see in RustSDR
 

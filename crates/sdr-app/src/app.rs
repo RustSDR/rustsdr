@@ -874,6 +874,14 @@ impl App {
         self.prefs.advanced = on;
     }
 
+    /// The station's location as Settings sets it, and whether the SondeHub notice was accepted
+    /// (for UI tests).
+    #[doc(hidden)]
+    pub fn set_location(&mut self, pos: (f64, f64)) -> bool {
+        self.prefs.location = Some(pos);
+        self.prefs.sondehub_noticed
+    }
+
     /// A fixed station heard strongest at `pos`, as a decoder notes it (tests fill the Map with it).
     #[doc(hidden)]
     pub fn note_heard(&mut self, key: &str, name: &str, pos: (f64, f64), db: f32) {
@@ -4127,6 +4135,8 @@ pub(crate) struct Prefs {
     pub(crate) chasemapper: bool,
     /// The one-time notice before the first BeaconDB lookup was accepted.
     pub(crate) beacondb_noticed: bool,
+    /// The one-time notice before the first SondeHub nearby-sondes request was accepted.
+    pub(crate) sondehub_noticed: bool,
     /// Hide the colour controls under the waterfall (🎨 Colours in the status bar).
     pub(crate) hide_colours: bool,
     /// Spectrum: keep each frequency's highest level (a second line), and average this many

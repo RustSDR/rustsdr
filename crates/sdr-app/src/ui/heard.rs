@@ -84,7 +84,7 @@ pub(crate) fn note(list: &mut BTreeMap<String, Heard>, key: String, name: String
 
 impl App {
     /// This station's position: a recent GNSS fix, else the location typed in Settings.
-    fn station_position(&self) -> Option<(f64, f64)> {
+    pub(crate) fn station_position(&self) -> Option<(f64, f64)> {
         let fix = self.rig.dec.stations.get("gnss fix").filter(|s| self.now - s.seen < FIX_S);
         fix.and_then(|s| Some((s.lat?, s.lon?))).or(self.prefs.location)
     }
