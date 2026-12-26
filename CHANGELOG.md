@@ -76,6 +76,8 @@ What changed for users, newest first. The git history has the detail.
 - An encrypted RS41-SGM sonde says "encrypted" instead of "no fix".
 - Radiosondes show the time each frame was sent, and the date where the sonde sends one; Chasemapper
   gets the sonde's own time.
+- RS41 sondes show their subtype (RS41-SG, -SGP, -SGM), firmware, mainboard, whether burst kill
+  is on and the kill countdown once it runs.
 - RS92 sondes give their temperature, humidity and pressure once their calibration is in.
 - A balloon's track can be saved as GPX (position, height and the sonde's time) from the
   Radiosondes panel.
