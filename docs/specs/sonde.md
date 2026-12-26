@@ -22,8 +22,9 @@ unsigned 24-bit, "f32" = IEEE-754 single.
 - **Implemented in:** `plugins/channels/sonde/src/` (`dfm.rs`, `m10.rs` for M10 and M20, `rs92.rs`, `imet4.rs`,
   `imet54.rs`; shared front end, slicer, plausibility check and the RS41 in `lib.rs`; the track check in
   `track.rs`; RS92 position in `gps.rs`).
-  Meisei, SRS-C50, MRZ and Horus are in the same folder but not in this spec; GTH3, PS-B3 and RD41 (`gth3.rs`,
-  `psb3.rs`, `rd41.rs`) are summarised in §9–§11. CRC-16 (poly 0x1021) is the
+  Meisei, SRS-C50, MRZ and Horus are in the same folder but not in this spec. The LMS6, CF-06, MTS01 and
+  WxR-301D (`lms6.rs`, `cf06.rs`, `mts01.rs`, `wxr.rs`) are ported from xng (MIT, see `THIRD_PARTY.md`); §9-§12
+  sum them up; GTH3, PS-B3 and RD41 (`gth3.rs`, `psb3.rs`, `rd41.rs`, from ra-firmware) are in §13-§15. CRC-16 (poly 0x1021) is the
   shared `sdr_dsp::crc::crc16` (`crates/sdr-dsp/src/crc.rs`), used for the RS41, RS92 (init 0xFFFF) and iMet-4
   (init 0x1D0F).
 - **Done:** §0.1 `model` field (RS41 included) and the plausibility drop; §1 DFM frame, Hamming, DAT/CONF, serial,
@@ -105,8 +106,9 @@ sonde silent for 6 h is forgotten. A new M10/M20 serial must read `YMM-P-SNNNN` 
 twice within 60 s before it is reported.
 
 Frame time: `extra.time_utc` HH:MM:SS, plus `extra.date_utc` YYYY-MM-DD where the sonde sends a date or GPS
-week. GPS-time types (RS41 block 0x7C, M20, RS92) subtract 18 leap seconds; the M10 Trimble subtracts the leap
-seconds it sends at 0x1F; the DFM, M10 Gtop, iMet, MRZ-H1, SRS-C50, Meisei, PS-B3 and Horus are taken as UTC. The RS92's
+week. GPS-time types (RS41 block 0x7C, M20, RS92, LMS6) subtract 18 leap seconds; the M10 Trimble subtracts the leap
+seconds it sends at 0x1F; the DFM, M10 Gtop, iMet, MRZ-H1, SRS-C50, Meisei, Horus, CF-06, MTS01, WxR-301D and PS-B3 are
+taken as UTC. The RS92's
 week comes from the receiver's clock, so it is only stamped once a fix is solved. Meisei (frame kind = high byte of
 value 7, 0x30 the GPS frame): the iMS-100's GPS frame has milliseconds into the minute (value 10, big-endian),
 hour and minute bytes (11) and the date as decimal DD·1000 + MM·10 + the year's last digit (12), the decade from
@@ -643,7 +645,39 @@ first 64-bit block on air (8N1 bits removed), packed MSB-first: `12 79 4E 78 4F 
 - Keep per-sonde state (DFM serial halves and packet cycle, iMet ID) keyed by (`model`, `serial`) or, before the serial
   is known, by type; drop stale state after ~60 s without frames.
 
-## 9. Changfeng GTH3 (`gth3.rs`)
+## 9. Lockheed Martin LMS6-403 (`lms6.rs`)
+2-FSK at 4800 symbols/s, one continuous stream under the rate 1/2, K = 7 convolutional code (generators 171 and
+133 octal, the second output inverted); decoded bytes LSB first. 260-byte blocks: `00`, sync `58 F3 3F B8`, an
+RS(255,223) codeword (field 0x187, roots (α^11)^112..143, the CCSDS code in the conventional basis). The blocks'
+223 message bytes are one byte stream carrying a 223-byte frame a second: `24 54 00 00` (`00 05`: LMS6-403-2),
+CRC-16 0x1021 init 0 over 221 bytes, big-endian. Fields BE: serial (low 24 bits at 0x04), counter u16 0x08, GPS
+time of week ms u32 0x0A, lat/lon i32 0x12/0x16 (2^31 = 180°), height above the ellipsoid mm i32 0x1A, velocity
+east/north/up i24 mm/s 0x1E/0x21/0x24. No GPS week: time of day only. `model` "LMS6", serial decimal.
+
+## 10. Changfeng CF-06, 600 bit/s (`cf06.rs`)
+2-FSK at 599 bit/s, tones about ±3.65 kHz, NRZ, MSB first, idling on the low tone. Preamble `AA AA AA AA`, sync
+`2D D4 2E`, 44-byte payload, CRC-16/XMODEM BE. Payload LE: hour (byte 0, 5 bits), minute (byte 1, 6 bits; its top
+2 bits are bits 8-9 of the tenths), tenths of a second (byte 2), lon/lat f32 radians at 4/8, height above sea level
+dm u32 at 12, velocity north/east/up i16 cm/s at 16/18/20, counter u16 at 38, serial u24 BE at 41. No PTU. Sliced
+at the midpoint of the tones' peak envelopes (a DC block would follow the idle tone).
+
+## 11. Meteosis MTS01 (`mts01.rs`)
+2-FSK at 1200 bit/s, tones about ±550 Hz, NRZ, MSB first; a frame every 2 s: `AA AA B4 2B`, `80`, 128 bytes of
+comma-separated ASCII padded with NULs, CRC-16 (0x8005, init 0xFFFF, MSB first, result bit-reversed) LE. Fields: id,
+?, counter, `YYMMDDhhmmss` UTC, battery mV, lat, lon, height above sea level, heading, speed, satellites, two
+thermistor readings in kΩ (temperature by 1/T = 1/T0 + ln(R/R0)/B, R0 = 15 kΩ at 0 °C, B = 3000 K, an estimate),
+raw humidity (`extra.raw_humidity`). Each frame is sliced again from its raw samples (the NUL padding slips a
+tracking clock): tone midpoint from the levels, symbol period and phase fitted to its transitions.
+
+## 12. Weathex WxR-301D (`wxr.rs`)
+Wide 2-FSK (about 64 kHz), NRZ, MSB first; its own discriminator over the whole decimated band. Plain: 4800 bit/s,
+`AA AA AA 2D D4`, data at 6; PN9: 5000 bit/s, `AA AA AA C1 94`, data at 8, bytes from 6 on XORed with the CC1101
+PN9 sequence. 69 bytes from the preamble; data LE: serial u32, counter u16 at 4, id at 6; id 2: hhmmss UTC (low 18
+bits of 24 at 7), height above sea level dm (bits 4-23 of 24 at 13), lat and lon ×1e5 (bits 7-31 of 32 at 15, low 26
+bits of 32 at 19); XOR and sum of the 53 data bytes. A GPS frame is reported only after its id 1 frame (same serial
+and counter) checked, or once its serial was confirmed so.
+
+## 13. Changfeng GTH3 (`gth3.rs`)
 Ported from ra-firmware `src/china1/gth3*` (BSD-3-Clause, see `THIRD_PARTY.md`); not checked on a recording.
 2-FSK 2400 bit/s, 2.4 kHz deviation, NRZ, bytes MSB first; preamble of `01` bytes, sync `B4 2B` (the receiver
 matches `01 01 B4 2B`, up to 1 bit wrong, either polarity), then 102 bytes, LE: header `63 7F FF FF EE`, BCD
@@ -653,7 +687,7 @@ the same CRC of bytes 00–63 is then always 0xEB87, sent at 64, and that is the
 the time and no frame counter is known, so `frame` is 0. No PTU. The slicing level is the midpoint of the
 discriminator's peak envelopes, held while a packet is read.
 
-## 10. PS-B3 (`psb3.rs`)
+## 14. PS-B3 (`psb3.rs`)
 Ported from ra-firmware `src/vikram/psb3*` (BSD-3-Clause); not checked on a recording. 2-FSK 768 chips/s
 Manchester (a 1 is `01`; the other polarity is the complement sync), 384 bit/s, 5 kHz deviation, continuous:
 sync `F9 A4 2B B1`, 44 bytes MSB first, one frame a second. BE u16 frame number at 00, temperature ADC at 04,
@@ -666,7 +700,7 @@ raw / (65536 − raw) × 56.2 kΩ, 1/T = 1/298.15 + ln(R / 1 kΩ) / 2800; humidi
 1.25 × 62.5 / 15, RH = (V / 5 − 0.16) / 0.0062 / (1.0546 − 0.00216 T). Both coefficient sets are ra-firmware's
 guesses from flights. No serial is known: `serial` is "unknown". The date bytes are not decoded.
 
-## 11. NCAR RD41 dropsonde (`rd41.rs`)
+## 15. NCAR RD41 dropsonde (`rd41.rs`)
 Ported from ra-firmware `src/ncar/*` (BSD-3-Clause); not checked on a recording. 2-FSK 4800 chips/s Manchester
 (a 1 is `01`), 1200 bit/s in 8N1 characters (LSB first), 2.4 kHz deviation, continuous: sync `1A CF FC 1D`
 (matched as the last 64 of its 80 chips), then 116 characters, two frames a second. Blocks of 5, 18, 19, 14, 15,
@@ -679,7 +713,7 @@ taken with block 4 when both hold. Block 6: 2 Hz wind, not used. Block 7: BE u16
 is in this block somewhere, not decoded: `serial` is "unknown". RD94 frames (5-byte first block with a Fletcher
 sum, type 1) are not decoded.
 
-## 12. SondeHub upload (app side, `crates/sdr-app/src/ui/sondehub.rs`)
+## 16. SondeHub upload (app side, `crates/sdr-app/src/ui/sondehub.rs`)
 From the sondehub-infra wiki pages "SondeHub Telemetry Format" and "API (Beta)" (facts only).
 
 - **Telemetry:** `PUT https://api.v2.sondehub.org/sondes/telemetry`, body a JSON array of telemetry objects, gzip'd

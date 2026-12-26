@@ -5957,6 +5957,7 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "num-complex",
+ "sdr-ch-wxsat",
  "sdr-core",
  "sdr-dsp",
  "sdr-plugin-api",

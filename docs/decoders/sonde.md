@@ -18,6 +18,10 @@ The most common sonde in Europe is the Vaisala RS41. It sends GFSK at 4800 bit/s
 | **Meisei iMS-100 / RS-11G** | Japan | Position, height, speed, temperature, humidity (RS-11G also climb) |
 | **Meteolabor SRS-C50** | Switzerland | Position, height, temperature, humidity |
 | **Meteo-Radiy MRZ-H1 (MP3-H1)** | Russia and Belarus; can drift over the Baltic | Position, height, speed, climb, satellites, temperature, humidity |
+| **Lockheed Martin LMS6-403** | The United States | Position, height, speed, climb |
+| **Changfeng CF-06** (the 600 bit/s wind-only sonde) | Belarus (Brest) | Position, height, speed, climb |
+| **Meteosis MTS01** | Turkey | Position, height, speed, satellites, battery, temperature (an estimate: the sonde's calibration is not published), raw humidity |
+| **Weathex WxR-301D** (plain and the PN9 variant) | Malaysia | Position, height |
 | **Changfeng GTH3** | China | Serial, position, height, speed, climb (it sends no weather readings) |
 | **PS-B3** | India | Frame number, time, position, height, speed, satellites, temperature, humidity (both approximate) |
 | **NCAR RD41 dropsonde** | Dropped from research and hurricane-hunter aircraft | Frame number, position, height, speed, fall rate, pressure, temperature, battery |
@@ -26,7 +30,7 @@ The most common sonde in Europe is the Vaisala RS41. It sends GFSK at 4800 bit/s
 
 Horus balloons are amateur payloads, not weather sondes: 4FSK at 100 baud, one packet every few seconds, received here straight from the radio (tune the channel to the signal; no USB audio needed). They send a payload ID number; the *Horus callsigns* button downloads Project Horus's list of IDs and callsigns once, on request, and the list then shows next to the ID. Horus Binary v3 sends its callsign and named values itself, and they show under *Payload's own values*. For v2, the *Horus custom fields* button downloads Project Horus's list of what each balloon's nine custom bytes mean, once and on request. Without the list they show as hex.
 
-The DFM model (DFM-09 or DFM-17) is a guess from what the sonde sends; it shows as plain "DFM" when unsure. The iMet sends no serial number, so RustSDR makes one the way SondeHub does (from its switch-on time and frequency), so the two match. A Meisei or an MRZ-H1 sends its serial in pieces, so it appears after a few seconds (up to 32 s for the MRZ-H1, shown as SondeHub does, e.g. 5667-39155). The MRZ-H1 decoder is checked on frames of a real flight; the Meisei and SRS-C50 decoders have not yet been checked on a real recording, nor have the GTH3, PS-B3 and RD41 ones. The PS-B3 and RD41 show with the serial "unknown": where they send one is not known yet.
+The DFM model (DFM-09 or DFM-17) is a guess from what the sonde sends; it shows as plain "DFM" when unsure. The iMet sends no serial number, so RustSDR makes one the way SondeHub does (from its switch-on time and frequency), so the two match. A Meisei or an MRZ-H1 sends its serial in pieces, so it appears after a few seconds (up to 32 s for the MRZ-H1, shown as SondeHub does, e.g. 5667-39155). The MRZ-H1, LMS6, CF-06, MTS01 and WxR-301D decoders are checked on frames of real sondes; the Meisei, SRS-C50, GTH3, PS-B3 and RD41 decoders have not yet been checked on a real recording. The PS-B3 and RD41 show with the serial "unknown": where they send one is not known yet. The WxR-301D is about 64 kHz wide: tune to the middle of its signal, not to one of its two tones, and give the radio a sample rate of at least 96 kHz.
 
 ## Where and when to hear it
 
@@ -71,7 +75,7 @@ There is no scan for radiosondes. Pick a frequency from the list, or look in the
 **A balloon close by** (on its way down near you, or just launched) can be so strong it overloads the receiver: its signal shows clearly but nothing decodes. With the gain set by hand, RustSDR notices this (a strong signal whose frame starts are heard but whose frames never decode for 15 s), turns the gain down 6 dB at a time (at most 20 dB) with a note on screen, and turns it back up once the strong signal is gone or the decoder is stopped. With automatic gain on it leaves the gain alone.
 
 - Check the time. Most sondes are in the air only for about two hours after each launch.
-- Check the type on SondeHub. An RS92 shows a position only after you download the GPS almanac, and only from a fresh one (a few weeks at most). Other types (Lockheed Martin LMS6, Meteosis, Changfeng, …) are not decoded.
+- Check the type on SondeHub. An RS92 shows a position only after you download the GPS almanac, and only from a fresh one (a few weeks at most). Other types (the LMS6-1680 on 1680 MHz, the Changfeng CF-06AH and the GTH sondes, …) are not decoded.
 - Tune to within about 3 kHz of the sonde's frequency, and correct the clock error first (📡 Radio › *Calibrate…*). RustSDR repairs up to 12 wrong bytes in each half of an RS41 frame and follows a small frequency offset from frame to frame, but the first frame needs the receiver close.
 - Move the antenna outdoors or higher. A sonde low on the horizon or close to landing is much weaker.
 - Lower the gain if strong signals nearby overload the dongle.

@@ -2,12 +2,14 @@
 //! DFM-06/09/17 ([`dfm`]), Meteomodem M10/M20 ([`m10`]), Vaisala RS92 ([`rs92`], serial and frame
 //! only: it sends raw GPS, no position), InterMet iMet-4 ([`imet4`]) and iMet-54 ([`imet54`]),
 //! Meisei iMS-100 and RS-11G ([`meisei`]), Meteolabor SRS-C50 ([`c50`]), Meteo-Radiy MRZ-H1
-//! ([`mrz`]), Changfeng GTH3 ([`gth3`]), PS-B3 ([`psb3`]) and the NCAR RD41 dropsonde ([`rd41`]),
-//! and the Horus Binary v1/v2/v3 telemetry of amateur balloons ([`horus`]).
-//! One shared front end (mix, decimate, a narrow and a wide channel filter, FM discriminator) feeds
-//! every type's demodulator at once, so whichever sonde is on the tuned frequency decodes. The other
-//! types follow docs/specs/sonde.md, with the DFM, M10 and M20 measurements ported from zilog80's
-//! decoders (see their modules).
+//! ([`mrz`]), Lockheed Martin LMS6-403 ([`lms6`]), Changfeng CF-06 ([`cf06`]) and GTH3 ([`gth3`]),
+//! Meteosis MTS01 ([`mts01`]), Weathex WxR-301D ([`wxr`]), PS-B3 ([`psb3`]) and the NCAR RD41
+//! dropsonde ([`rd41`]), and the Horus Binary v1/v2/v3 telemetry of amateur
+//! balloons ([`horus`]). One shared front end (mix, decimate, a narrow and a wide channel filter and
+//! the whole decimated band, each FM-demodulated) feeds every type's demodulator at once, so
+//! whichever sonde is on the tuned frequency decodes. The other types follow docs/specs/sonde.md,
+//! with the DFM, M10 and M20 measurements ported from zilog80's decoders and the LMS6, CF-06, MTS01
+//! and WxR-301D from xng and the GTH3, PS-B3 and RD41 from ra-firmware (see their modules).
 //!
 //! The RS41 is the most common sonde and the best documented. It sends one 320-byte frame per second as GFSK at 4800 bit/s, on a carrier in
 //! the 400-406 MHz meteorological-aids band, NFM.
@@ -38,18 +40,22 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 pub mod c50;
+pub mod cf06;
 pub mod dfm;
 pub mod gps;
 pub mod gth3;
 pub mod horus;
 pub mod imet4;
 pub mod imet54;
+pub mod lms6;
 pub mod m10;
 pub mod meisei;
 pub mod mrz;
+pub mod mts01;
 pub mod psb3;
 pub mod rd41;
 pub mod rs92;
+pub mod wxr;
 mod all;
 mod frametime;
 mod rs41ptu;
@@ -125,7 +131,8 @@ fn crc16_init(init: u16, data: &[u8]) -> u16 {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Telemetry {
     /// "RS41", "RS92", "DFM-06", "DFM-09", "DFM-17", "DFM", "PS-15", "M10", "M20", "iMet-4", "iMet-1-RS", "iMet-54",
-    /// "iMS-100", "RS-11G", "SRS-C50", "MRZ-H1", "GTH3", "PS-B3", "RD41", "Horus v1", "Horus v2", "Horus v3".
+    /// "iMS-100", "RS-11G", "SRS-C50", "MRZ-H1", "LMS6", "CF-06", "MTS01", "WxR-301D", "GTH3", "PS-B3",
+    /// "RD41", "Horus v1", "Horus v2", "Horus v3".
     pub model: String,
     /// The serial printed on the sonde, e.g. "P2740387" (RS41), "621347" (DFM), "903-2-12034" (M10);
     /// the payload ID number for Horus v1/v2, the callsign for Horus v3.
@@ -156,10 +163,10 @@ pub struct Telemetry {
     pub custom_hex: Option<String>,
     /// The frame's own UTC time, "time_utc" (HH:MM:SS), on every type but the Meisei, and
     /// "date_utc" (YYYY-MM-DD) on those that send a date or GPS week (RS41, RS92, DFM, M10, M20,
-    /// and MRZ-H1 and SRS-C50 once the date is in). Horus v3: further values the balloon sends
-    /// ("ext_temperature_c", "solar_v", "counts", "gnss_power_save", "sensor_0".."sensor_3" as
-    /// {name, values}). RS41-SGM: "encrypted". RS41 with instruments (XDATA, `xdata.rs`): "xdata" and
-    /// the ozone values ("ozone_mpa", "ozone_ppbv", …).
+    /// MTS01, and MRZ-H1 and SRS-C50 once the date is in). MTS01: "raw_humidity". Horus v3: further
+    /// values the balloon sends ("ext_temperature_c", "solar_v", "counts", "gnss_power_save",
+    /// "sensor_0".."sensor_3" as {name, values}). RS41-SGM: "encrypted". RS41 with instruments
+    /// (XDATA, `xdata.rs`): "xdata" and the ozone values ("ozone_mpa", "ozone_ppbv", …).
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, Value>,
 }
@@ -374,6 +381,28 @@ impl Slicer {
     }
 }
 
+/// The slicing level of a discriminator whose data is mostly one tone (where a DC block would drag
+/// the level off): the midpoint of two peak envelopes, each jumping to a new peak and relaxing
+/// towards the signal over about `bits` symbols.
+struct Centre {
+    env: [f32; 2],
+    a: f32,
+}
+
+impl Centre {
+    fn new(baud: f64, rate: f64, bits: f64) -> Self {
+        Self { env: [0.0; 2], a: (baud / rate / bits) as f32 }
+    }
+
+    /// The sample less the level.
+    fn push(&mut self, d: f32) -> f32 {
+        let [hi, lo] = &mut self.env;
+        *hi = if d > *hi { d } else { *hi + (d - *hi) * self.a };
+        *lo = if d < *lo { d } else { *lo + (d - *lo) * self.a };
+        d - (*hi + *lo) / 2.0
+    }
+}
+
 /// Whether the last `n` symbols of `window` are the sync `pat` (`Some(false)`) or its complement
 /// (`Some(true)`, a discriminator of the other sign), with at most `tol` symbols wrong.
 fn sync(window: u64, pat: u64, n: u32, tol: u32) -> Option<bool> {
@@ -535,8 +564,9 @@ fn descramble(frame: &mut [u8]) {
 }
 
 /// One sonde channel: mix to DC, decimate, then a narrow (RS41, DFM, RS92, iMet-54, Meisei,
-/// MRZ-H1, GTH3, PS-B3, RD41) and a wide (M10/M20, iMet-4, SRS-C50) channel filter, each FM-demodulated; every type's demodulator runs on its
-/// stream at once. The RS41 part recovers the bit clock, finds the frame sync, packs and
+/// MRZ-H1, LMS6, CF-06, MTS01, GTH3, PS-B3, RD41) and a wide (M10/M20, iMet-4, SRS-C50) channel filter and the whole
+/// decimated band (WxR-301D), each FM-demodulated; every type's demodulator runs on its stream at
+/// once. The RS41 part recovers the bit clock, finds the frame sync, packs and
 /// descrambles, then parses; its calibration (needed for temperature) is kept per serial.
 /// Signal-to-noise of the wide (±12 kHz) channel from the envelope's second and fourth moments
 /// (M2M4: every sonde is FSK, so its envelope is constant and the spread is noise), in 50 ms blocks.
@@ -614,6 +644,14 @@ struct Sonde {
     gth3: gth3::Gth3,
     psb3: psb3::Psb3,
     rd41: rd41::Rd41,
+    lms6: lms6::Lms6,
+    cf06: cf06::Cf06,
+    mts01: mts01::Mts01,
+    /// The WxR-301D, plain and PN9, on their own discriminator of the whole decimated band (they
+    /// occupy about 64 kHz).
+    wxr: [wxr::Wxr; 2],
+    fm_x: FmDiscriminator,
+    disc_x: Vec<f32>,
     horus: horus::Horus,
     iq: Vec<Complex32>,
     dec_out: Vec<Complex32>,
@@ -674,6 +712,12 @@ impl Sonde {
             gth3: gth3::Gth3::new(rate),
             psb3: psb3::Psb3::new(rate),
             rd41: rd41::Rd41::new(rate),
+            lms6: lms6::Lms6::new(rate),
+            cf06: cf06::Cf06::new(rate),
+            mts01: mts01::Mts01::new(rate),
+            wxr: [wxr::Wxr::new(rate, false), wxr::Wxr::new(rate, true)],
+            fm_x: FmDiscriminator::new(rate, 4_800.0),
+            disc_x: Vec::new(),
             horus: horus::Horus::new(rate),
             iq: Vec::new(),
             dec_out: Vec::new(),
@@ -724,6 +768,8 @@ impl Sonde {
         self.dec.process(&self.iq, &mut self.dec_out);
         self.wide_out.clear();
         self.wide_out.extend_from_slice(&self.dec_out);
+        self.disc_x.clear();
+        self.fm_x.process(&self.dec_out, &mut self.disc_x);
         self.narrow.process(&mut self.dec_out);
         self.wide.process(&mut self.wide_out);
         self.snr.push(&self.wide_out);
@@ -742,6 +788,9 @@ impl Sonde {
             out.extend(self.demod(d, w, r));
         }
         (self.disc, self.disc_w, self.raw) = (disc, disc_w, raw);
+        for &x in &self.disc_x {
+            out.extend(self.wxr[0].push(x).into_iter().chain(self.wxr[1].push(x)));
+        }
         out.extend(self.horus.process(&self.dec_out));
         let st = &mut self.status;
         st.syncs = st.syncs.wrapping_add(SYNCS.with(std::cell::Cell::get).wrapping_sub(syncs));
@@ -778,6 +827,9 @@ impl Sonde {
             self.imet54.push(r),
             self.meisei.push(d),
             self.mrz.push(d),
+            self.lms6.push(d),
+            self.mts01.push(d, r),
+            self.cf06.push(r),
             self.m10.push(w),
             self.imet4.push(w),
             self.c50.push(w),

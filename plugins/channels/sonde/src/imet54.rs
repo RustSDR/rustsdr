@@ -3,7 +3,7 @@
 //! each an 8×8 transpose of Hamming codewords, giving 108 bytes. There is no trusted CRC: a frame
 //! counts only if every codeword of bytes 00-33 is exact and the status bits agree.
 
-use super::{Slicer, Telemetry, be, stamp, sync};
+use super::{Centre, Slicer, Telemetry, be, stamp, sync};
 
 pub const BAUD: f64 = 4800.0;
 const BLOCKS: usize = 27;
@@ -90,9 +90,8 @@ pub fn decode(f: &[u8], exact: &[bool]) -> Option<Telemetry> {
 
 /// One iMet-54 receiver.
 pub struct Imet54 {
-    /// Peak envelopes of the discriminator: their midpoint is the slicing level. The 8N1 data is
-    /// mostly zeros (and 00 codewords), so a DC block would drag the level off.
-    env: [f32; 2],
+    /// The 8N1 data is mostly zeros (and 00 codewords), so a DC block would drag the level off.
+    centre: Centre,
     slicer: Slicer,
     window: u64,
     /// When armed: (inverted, bits after the sync).
@@ -101,17 +100,12 @@ pub struct Imet54 {
 
 impl Imet54 {
     pub fn new(rate: f64) -> Self {
-        Self { env: [0.0; 2], slicer: Slicer::new(BAUD, rate), window: 0, bits: None }
+        Self { centre: Centre::new(BAUD, rate, 20.0), slicer: Slicer::new(BAUD, rate), window: 0, bits: None }
     }
 
     /// Feeds one discriminator sample, without DC removal.
     pub fn push(&mut self, d: f32) -> Option<Telemetry> {
-        // Each envelope jumps to a new peak and relaxes towards the signal over ~20 bits.
-        let a = self.slicer.step as f32 / 20.0;
-        let [hi, lo] = &mut self.env;
-        *hi = if d > *hi { d } else { *hi + (d - *hi) * a };
-        *lo = if d < *lo { d } else { *lo + (d - *lo) * a };
-        let b = self.slicer.push(d - (*hi + *lo) / 2.0)? > 0.0;
+        let b = self.slicer.push(self.centre.push(d))? > 0.0;
         self.window = (self.window << 1) | b as u64;
         if let Some((inv, bits)) = &mut self.bits {
             bits.push(b ^ *inv);
