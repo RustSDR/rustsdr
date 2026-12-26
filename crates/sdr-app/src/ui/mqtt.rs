@@ -135,6 +135,14 @@ impl App {
         ev
     }
 
+    /// A balloon burst (once per balloon, when it is noticed): its own message while connected.
+    pub(crate) fn mqtt_sonde_burst(&mut self, key: &str) {
+        let s = &self.rig.dec.sonde;
+        let (Some(link), Some(top)) = (&self.mqtt.link, s.bursts.get(key)) else { return };
+        let p = s.heard.get(key).map_or(&serde_json::Value::Null, |h| &h.1);
+        link.send(vec![sonde_burst(&self.prefs.mqtt.ha.prefix, key, p, top)]);
+    }
+
     /// Every 10 s, when aircraft are sent too: each aircraft and drone heard in the last minute.
     pub(crate) fn mqtt_poll(&mut self) {
         let now = self.now;
@@ -302,5 +310,32 @@ impl App {
             });
         }
         link.send(out);
+    }
+}
+
+/// A burst on `<prefix>/sonde/burst`, not retained: an event, not a device, so no discovery config
+/// (as raw signals). `p` is the balloon's latest frame, for its model and serial.
+fn sonde_burst(prefix: &str, key: &str, p: &serde_json::Value, top: &super::sonde::Level) -> sdr_mqtt::ha::Msg {
+    let mut m = serde_json::json!({ "kind": "sonde_burst", "name": key, "model": p["model"], "serial": p["serial"], "alt_m": top.alt,
+        "lat": top.pos.map(|p| p.0), "lon": top.pos.map(|p| p.1), "time_utc": top.time });
+    if let Some(o) = m.as_object_mut() {
+        o.retain(|_, v| !v.is_null());
+    }
+    sdr_mqtt::ha::Msg { topic: format!("{prefix}/sonde/burst"), payload: m.to_string(), retain: false }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_burst_is_one_message_with_where_and_when() {
+        let top = crate::ui::sonde::Level { alt: 31_000.0, pos: Some((55.002, 12.0)), time: Some("2024-01-01T12:02:00Z".into()), ..Default::default() };
+        let p = serde_json::json!({ "model": "RS41", "serial": "S1" });
+        let m = super::sonde_burst("rustsdr", "RS41 S1", &p, &top);
+        assert_eq!((m.topic.as_str(), m.retain), ("rustsdr/sonde/burst", false));
+        let v: serde_json::Value = serde_json::from_str(&m.payload).unwrap();
+        assert_eq!(v, serde_json::json!({ "kind": "sonde_burst", "name": "RS41 S1", "model": "RS41", "serial": "S1", "alt_m": 31_000.0, "lat": 55.002, "lon": 12.0, "time_utc": "2024-01-01T12:02:00Z" }));
+        // No fix or time at the top: those are left out.
+        let bare = super::sonde_burst("x", "DFM 1", &serde_json::Value::Null, &crate::ui::sonde::Level { alt: 20_000.0, ..Default::default() });
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&bare.payload).unwrap(), serde_json::json!({ "kind": "sonde_burst", "name": "DFM 1", "alt_m": 20_000.0 }));
     }
 }

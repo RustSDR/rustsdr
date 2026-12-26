@@ -5188,6 +5188,31 @@ fn sonde_overload_steps_the_gain_down_and_back() {
     assert_eq!(gain(&mut h), Some(40.0));
 }
 
+/// A balloon that rose to 31 km and fell 500 m: the Burst row says where and when, and the
+/// Balloons map lists its 💥 marker.
+#[test]
+fn sonde_burst_row_and_map_marker() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 5200.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    // The balloon list shows while the decoder runs; this balloon comes first, so it is the one picked.
+    h.state_mut().run_decoder(Some("sonde"));
+    let at = |alt: f64, k: u32| serde_json::json!({ "model": "RS41", "serial": "S1", "frame": k, "alt_m": alt, "lat": 55.0 + f64::from(k) * 1e-3, "lon": 12.0, "extra": { "date_utc": "2024-01-01", "time_utc": format!("12:{k:02}:00") } });
+    for (k, alt) in [(0, 30_000.0), (1, 30_500.0), (2, 31_000.0), (3, 30_600.0), (4, 30_400.0)] {
+        h.state_mut().decoded("sonde", at(alt, k));
+    }
+    h.get_by_label("🔍 Decode").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("at 31000 m, 12:02 UTC").is_some()), "no Burst row: {:?}", on_screen(&h));
+    h.get_by_label("Show on the map").click();
+    run_for(&mut h, 200);
+    let balloons = |h: &Harness<'static, App>| h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("🎈  Balloons"))).next().is_some();
+    assert!(wait_until(&mut h, balloons), "no Balloons tab: {:?}", on_screen(&h));
+    if !map_tab_on(&h, "🎈  Balloons") {
+        h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("🎈  Balloons"))).next().unwrap().click();
+    }
+    assert!(wait_until(&mut h, |h| h.query_by_label("💥 RS41 S1 · burst at 31000 m, 12:02 UTC").is_some()), "no burst marker: {:?}", on_screen(&h));
+}
+
 #[test]
 fn every_sonde_in_view_on_the_demo() {
     use egui_kittest::kittest::Queryable;

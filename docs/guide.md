@@ -431,6 +431,9 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   signed µs (gaps negative), `frequency`, `modulation: "OOK"`. Home Assistant's own radio_frequency
   receivers come from ESPHome or Broadlink adapters, so this topic is for automations or a future
   MQTT receiver; RustSDR does not pose as an ESPHome device.
+  A weather balloon's burst goes once per balloon to `<prefix>/sonde/burst` (not retained, no
+  discovery: an event, not a device): `kind: "sonde_burst"`, `name`, `model`, `serial`, `alt_m`,
+  `lat`, `lon` and the sonde's own `time_utc` where it sent them.
 - **Stations:** the list of stations a decoder heard belongs to that decoder: starting another clears
   it, and it keeps the 2000 heard most recently.
 - **When something breaks:** a decoder that crashes is removed with an error, and the radio carries

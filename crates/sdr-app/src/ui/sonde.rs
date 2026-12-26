@@ -346,9 +346,10 @@ pub(crate) struct Sonde {
     /// Landing predictions: the one on its way (for which balloon), and the last per balloon.
     predict_dl: Option<(String, Download)>,
     pub(crate) predictions: HashMap<String, Prediction>,
-    /// Where each balloon burst (the top of its profile), and the notice not yet shown.
+    /// Where each balloon burst (the top of its profile), and the bursts not yet announced
+    /// (balloon, notice): a toast, and a message to the MQTT broker.
     pub(crate) bursts: BTreeMap<String, Level>,
-    burst_note: Option<String>,
+    burst_note: Vec<(String, String)>,
 }
 
 /// A predicted flight from SondeHub's Tawhiri predictor: the path (ascent, then descent), where
@@ -579,8 +580,10 @@ impl crate::app::App {
     /// carries it, and the iMet serial is built from it. Once it stops, a gain stepped down for an
     /// overload goes back.
     pub(crate) fn sonde_freq_sync(&mut self) {
-        if let Some(note) = self.rig.dec.sonde.burst_note.take() {
+        for (_key, note) in std::mem::take(&mut self.rig.dec.sonde.burst_note) {
             self.toast(note, false);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.mqtt_sonde_burst(&_key);
         }
         if self.rig.dec.running != Some("sonde") {
             self.rig.dec.sonde.freq_sent = None;
@@ -697,7 +700,7 @@ impl Sonde {
             && let Some(top) = burst_of(levels).cloned()
         {
             let at = top.time.as_deref().and_then(|t| t.get(11..16)).map(|t| format!(" at {t} UTC")).unwrap_or_default();
-            self.burst_note = Some(format!("💥  {key} burst at {:.0} m{at}", top.alt));
+            self.burst_note.push((key.to_string(), format!("💥  {key} burst at {:.0} m{at}", top.alt)));
             self.bursts.insert(key.to_string(), top);
         }
     }
@@ -1255,15 +1258,15 @@ mod tests {
         for (k, alt) in [(0, 30_000.0), (1, 30_500.0), (2, 31_000.0), (3, 30_600.0)] {
             s.on_event(at(alt, k), f64::from(k));
         }
-        assert!(s.bursts.is_empty() && s.burst_note.is_none());
+        assert!(s.bursts.is_empty() && s.burst_note.is_empty());
         s.on_event(at(30_400.0, 4), 4.0);
         let b = &s.bursts["RS41 S1"];
         assert_eq!((b.alt, b.pos), (31_000.0, Some((55.002, 12.0))));
-        assert_eq!(s.burst_note.as_deref(), Some("💥  RS41 S1 burst at 31000 m at 12:02 UTC"));
+        assert_eq!(s.burst_note, [("RS41 S1".to_string(), "💥  RS41 S1 burst at 31000 m at 12:02 UTC".to_string())]);
         // Once only.
-        s.burst_note = None;
+        s.burst_note.clear();
         s.on_event(at(20_000.0, 5), 5.0);
-        assert!(s.burst_note.is_none());
+        assert!(s.burst_note.is_empty());
         // Heard only on the way down, or only rising: no burst.
         let only_down: Vec<super::Level> = [20_000.0, 19_000.0].iter().map(|&alt| super::Level { alt, ..Default::default() }).collect();
         assert!(super::burst_of(&only_down).is_none());

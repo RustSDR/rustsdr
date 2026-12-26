@@ -42,7 +42,7 @@ Weather services launch them from sites across Europe, at least twice a day, sho
 
 **What SondeHub gets.** Only when you press the button (the first time after a question you answer once), one request goes to `api.v2.sondehub.org` with this station's position rounded to 0.1° (about 10 km), from a GNSS fix or the location in Settings. As with any web server, SondeHub sees your IP address. Nothing is asked by itself or repeated: SondeHub asks programs not to poll it, so press again for a fresh list.
 
-**Burst.** When a balloon you followed on its way up has fallen 500 m below its highest point, RustSDR says it burst, shows where in the Telemetry panel (Burst) and puts a 💥 marker at that point on the Balloons map.
+**Burst.** When a balloon you followed on its way up has fallen 500 m below its highest point, RustSDR says it burst, shows where in the Telemetry panel (Burst) and puts a 💥 marker at that point on the Balloons map. With Home Assistant (MQTT) on, the burst also goes to your broker once, on `<prefix>/sonde/burst`.
 
 **Where will it land?** With a balloon selected, **Predict landing** asks SondeHub's flight predictor (Tawhiri, which uses the latest weather model) and draws the path on the map as a dashed line, with a ring where it bursts and a cross where it lands, and the landing place and time under the panel. A rising balloon is assumed to burst at 30 km, which varies from flight to flight, so the prediction firms up after the burst; a falling one uses its own descent rate. Only the balloon's position, height, climb rate and time are sent, nothing about you. Press again for a fresh prediction.
 
