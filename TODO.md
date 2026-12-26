@@ -211,7 +211,7 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 - [ ] SoapySDR bridge: per-stage gains, device settings (SDRplay notch and IF mode, bias tee), ppm and DC/IQ correction. S–M.
 - [ ] `rustsdr test`: count dropped USB bytes exactly with the RTL2832U test-mode counter. S.
 - [ ] RDS: RDS2 (the extra subcarriers) and station logos. L.
-- [ ] DAB: SPI and slideshow carried in X-PAD; Journaline; check the 9 `[unverified]` MOT tags in `docs/specs/dab.md` against TS 101 499 and EN 301 234, which now download. S–M.
+- [ ] DAB: SPI and slideshow carried in X-PAD (no received ensemble announces SPI/EPG, see § 1); Journaline in a standalone/secondary packet-mode component (X-PAD Journaline and the MOT tag checks are done). S.
 - [ ] New device types: Nissan, Schrader FSK, solar valve-cap and Jeep tyre sensors (rtl_433, GPL-2.0-or-later). S each.
 - [ ] rtl_433 flex decoder specs: an interpreter so users can add OOK/FSK devices and load `conf/*.conf` files. M.
 - [ ] Orbcomm on 137 MHz (from SatDump), its ephemeris feeding Satellite Doppler. M.

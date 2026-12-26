@@ -79,6 +79,8 @@ What changed for users, newest first. The git history has the detail.
 - HFDL finds weak bursts it missed and retries bursts whose messages fail their check.
 - DAB weighs each carrier by its own noise, so a station still plays next to a narrowband
   interferer.
+- DAB decodes Journaline text news: the root menu and the news and message pages a station
+  broadcasts, with the menu links between them.
 - 868 MHz: noise no longer shows as failed Wi-SUN or PCA 301 frames.
 - The 5G cell scanner finds sync blocks up to 100 kHz off tune; the live LTE channel reads SIB1
   from real cells with a HackRF.
