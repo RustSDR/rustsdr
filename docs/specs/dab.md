@@ -12,8 +12,9 @@
     for MOT: DSCTy (table 2b), user application types (table 16), MOT content types (table 17), ContentName
     charsets (table 19).
   - MOT slideshow: EN 300 401 §5.3.3 (MSC data groups), §6.3.6 (FIG 0/13), §7.4.5.1 (MSC data groups in X-PAD).
-    ETSI EN 301 234 (MOT) and TS 101 499 (SlideShow) could not be fetched (etsi.org 403); facts from them are the
-    spec author's general knowledge, tagged [unverified] in that section.
+    ETSI EN 301 234 V2.1.1 (MOT) and ETSI TS 101 499 V3.1.1 (SlideShow) have now been read; the
+    MOT data group, header, parameter and time layouts in that section are checked against them (tags [234]/[499]).
+  - Journaline: ETSI TS 102 979 V1.1.1, read: §5 (JML object and content format), §8.1 (DAB transport).
   - Band III block centre frequencies (5A … 13F): Wikipedia "Band III" / "Digital Audio Broadcasting" channel table.
   - AAC: the AudioSpecificConfig layout (object type, sampling-frequency index, channel configuration,
     GASpecificConfig frame-length flag, hierarchical SBR/PS signalling) and the raw_data_block element ids, from
@@ -216,11 +217,11 @@ Source tags used in this section:
 - **[401]** ETSI EN 300 401 V2.1.1 (2017-01), read: §5.3.3, §6.3.6, §7.4.2–§7.4.5.1.
 - **[756]** ETSI TS 101 756 V2.4.1 (2020-08), read: table 16 (user application types), table 17 (MOT content
   types), table 19 (ContentName character sets), table 2b (DSCTy).
-- **[unverified]** ETSI EN 301 234 (MOT) and ETSI TS 101 499 (SlideShow) could **not** be read: every etsi.org
-  deliver URL returned HTTP 403 to automated fetches and no other standards-body copy was found. Facts with this
-  tag are the spec author's general knowledge of those two documents (no decoder source was involved). They are
-  believed right but must be checked against EN 301 234 V2.1.1 (2006-05) and TS 101 499 (V3.1.1 2015-01 or
-  V3.2.1 2023-07) before the implementation is called conformant. See "Open questions".
+- **[234]** ETSI EN 301 234 V2.1.1 (MOT), read: §5.1 (MSC data group types and segmentation header),
+  §6.1 (header core), §6.2 (header extension, PLI, parameter coding table 2), §6.2.4.1 (time parameter coding),
+  §7.1 (header mode). The public PDF now downloads from etsi.org/deliver. No MOT decoder source was read.
+- **[499]** ETSI TS 101 499 V3.1.1 (SlideShow), read: §6.2 / table 3 (the application's MOT parameter
+  Ids), §9.3 (image size and display limits). No decoder source was read.
 
 All multi-bit fields are MSB first; multi-byte fields are big-endian; b7 is the MSB of a byte. Byte order
 reversal applies only to the X-PAD field as a whole (see PAD above); everything below is in logical order.
@@ -300,7 +301,7 @@ ones, result complemented, sent MSB first) computed over header + session header
 applies unchanged to the whole group when the CRC flag is 1. Drop groups that fail; when the CRC flag is 0 accept
 the group unchecked.
 
-MOT use of the header [unverified]: Data group types: **3 = MOT header**, **4 = MOT body (unscrambled)**, 5 = MOT
+MOT use of the header [234, §5.1]: Data group types: **3 = MOT header**, **4 = MOT body (unscrambled)**, 5 = MOT
 body (scrambled, ignore), **6 = MOT directory (uncompressed)**, 7 = MOT directory (compressed). MOT data groups
 always carry the segment field and a user access field with a Transport Id; groups of types 3–7 without both are
 ignored. Every data field begins with a 2-byte *segmentation header*:
@@ -313,7 +314,7 @@ ignored. Every data field begins with a 2-byte *segmentation header*:
 The segment data is `data_field[2 .. 2 + segment_size]`; reject the group if `2 + segment_size` exceeds the data
 field.
 
-### Step 3: segment reassembly per Transport Id [unverified for the MOT rules, numbering from 401]
+### Step 3: segment reassembly per Transport Id [234, §5.1; numbering from 401]
 - Keep a small table of objects keyed by Transport Id (≥ 2 entries; header mode sends one object at a time but
   an encoder may interleave the next one; evict the oldest).
 - Two independent segment sets per object: header (type 3) and body (type 4). Store segment `k` by segment
@@ -326,7 +327,7 @@ field.
   its Transport Id as "done" so repetitions are not shown again; a header with a new Transport Id starts a new
   object.
 
-### Step 4: MOT header core and extension [unverified; field positions of content type/subtype per 756 table 17]
+### Step 4: MOT header core and extension [234, §6.1–§6.2; content type/subtype values per 756 table 17]
 Header core, 7 bytes (56 bits, MSB first):
 
 | bits (of 56) | field | width |
@@ -350,21 +351,27 @@ Parameters a slideshow uses:
 |---|---|---|---|
 | 0x0C | ContentName | 3; byte 0: charset (b7–b4) + Rfa (b3–b0), then the name bytes | name of the slide (file name); charset per [756] table 19: 0 = EBU Latin (annex C), 4 = ISO 8859-1, 15 = UTF-8 |
 | 0x05 | TriggerTime | 2 (4 bytes) or 3 (6 bytes) | when to show; see below |
-| 0x04 | Expiration | 1 (relative) or 2/3 (absolute) | optional; a basic receiver may ignore it |
+| 0x04 | ExpireTime | 2/3 (absolute UTC, coded like TriggerTime) | optional; a basic receiver may ignore it |
 | 0x25 | CategoryID/SlideID | 3 or 1/2; CategoryID (8) + SlideID (8) | optional, categorised slideshow |
 | 0x26 | CategoryTitle | 3 | optional |
 | 0x27 | ClickThroughURL | 3 | optional |
 | 0x28 | AlternativeLocationURL | 3 | optional |
 
-(ParamIds 0x04, 0x05, 0x0C are from EN 301 234; 0x25–0x28 from TS 101 499; all [unverified].)
+(ParamId 0x0C ContentName is from EN 301 234 [234, table 2]. ParamIds 0x04 ExpireTime, 0x05 TriggerTime and
+0x25–0x28 are **SlideShow** application parameters defined in TS 101 499 [499, table 3] — EN 301 234 only lists
+0x05 as "user-application specific, see [5]". Correction from the previous [unverified] note: 0x04/0x05 are
+TS 101 499 parameters, not EN 301 234, and 0x04 is the SlideShow **ExpireTime**, not EN 301 234's own
+**Expiration** parameter, which is ParamId **0x09** [234, table 2] and is not used by the slideshow. The code
+reads only 0x05, 0x11 CompressionType and 0x23 CAInfo, whose Ids are confirmed correct, so no code value changed.)
 ~~The `fic::text` decoder handles charsets 0 and 15; ContentName also needs 4 (ISO 8859-1: byte = code point).~~
 `fic::text` handles charsets 0, 4 (ISO 8859-1: byte = code point), 6 and 15; ContentName uses it.
 
-Time fields (TriggerTime, absolute Expiration) [unverified]: Validity flag (1), MJD (17), Rfu (2), UTC flag (1),
-UTC time: UTC flag 0 → hours (5) + minutes (6) (whole field 4 bytes); UTC flag 1 → hours (5), minutes (6),
-seconds (6), milliseconds (10) (6 bytes). **Validity flag 0 means "now"**; the sender then sends 4 zero bytes.
+Time fields (TriggerTime, ExpireTime) [234, §6.2.4.1, figure 28]: Validity flag (1), MJD (17), Rfu (2), UTC flag
+(1), UTC time: UTC flag 0 → hours (5) + minutes (6) (whole field 4 bytes); UTC flag 1 → hours (5), minutes (6),
+seconds (6), milliseconds (10) (6 bytes). **Validity flag 0 means "now"**; MJD and UTC are then 0 (4 zero bytes).
+(TS 101 499 codes TriggerTime and ExpireTime "in the form given in EN 301 234 clause 6.2.4.1", with milliseconds 0.)
 
-### Step 5: slideshow presentation (header mode) [unverified except as tagged]
+### Step 5: slideshow presentation (header mode) [234, §7.1; sizes 499, §9.3]
 - SlideShow uses MOT **header mode**: each object is one header (type 3) + one body (type 4) linked by the
   Transport Id. **Directory mode** (type 6/7) instead sends one directory listing the headers of all objects in a
   carousel, with bodies in type 4; it is used by other MOT applications (e.g. SPI). A basic slideshow receiver
@@ -372,8 +379,10 @@ seconds (6), milliseconds (10) (6 bytes). **Validity flag 0 means "now"**; the s
 - Accept ContentType 2 with ContentSubType 1 (JPEG) or 3 (PNG) [756 values]; ignore other types. ContentType 5
   (MOT transport) subtype 0 = header update, 1 = header only [756]: a header update carries new parameters (e.g.
   a TriggerTime) for an object already received with the same Transport Id; optional.
-- Size limits: body ≤ 50 kB (51 200 bytes); slide 320 × 240 pixels (4:3), scaled by the receiver if different;
-  ContentName ≤ 128 bytes. Drop bodies over the limit (also protects memory).
+- Size limits [499, §9.3]: a receiver shall decode images up to 50 kB (51 200 bytes); display resolution
+  320 × 240 pixels (¼-VGA), rescaled by the receiver if different (the enhanced profile raises the image limit to
+  450 kB). The 128-byte ContentName limit stated earlier was not found in TS 101 499 V3.1.1 and is dropped.
+  Drop bodies over the limit (also protects memory).
   The implementation drops bodies over 256 kB instead (`MAX_BODY` in `mot.rs`) because some
   stations send more than 50 kB; it does not scale or check the picture size.
 - Show a slide when header and body are complete and TriggerTime is absent, "now" (validity flag 0) or not in
@@ -415,21 +424,63 @@ Short X-PAD frames (logical order, before reversal) for the body group: `01 00 1
 `C1 00 00 00` (no CI), `0C 74 00 80` (CI AppTy 12), then CI-less `00 12 12 34`, `00 05 41 42`, `43 44 45 01`,
 `7A 00 00 00`.
 
-The data group and length-indicator bytes use only [401] rules except the type value 4 and the segmentation
-header [unverified]; the CRC values were computed with the CRC of `fec::crc16`.
+The data group and length-indicator bytes use only [401] rules except the type value 4 [234, §5.1.2] and the
+segmentation header [234, §5.1.1, figure 7: RepetitionCount (3) + SegmentSize (13)]; the CRC values were computed
+with the CRC of `fec::crc16`.
 
 ### Open questions
-- EN 301 234 and TS 101 499 were unreachable (etsi.org 403). To verify from them: data group type numbers
-  3/4/5/6/7; segmentation header widths (3 + 13); header core widths (28/13/6/9; 6/9 match [756] table 17's
-  b14–b9/b8–b0); PLI coding and the Ext-flag length indicator; ParamIds 0x04, 0x05, 0x0C, 0x25–0x28; the time
-  field layout and that 4 zero bytes mean "now"; that SlideShow mandates header mode; the 50 kB, 320 × 240 and
-  128-byte limits; whether TriggerTime is mandatory in the current TS 101 499.
-  Still open: `mot.rs` follows these layouts, but its tests only check them against this spec's own
-  worked example, not against EN 301 234 or TS 101 499.
-- Whether TS 101 499 V3.x defines special ContentName values or a "delete/clear" behaviour.
+- Checked against the standards (no longer open): data group type numbers 3/4/5/6/7 [234, §5.1]; segmentation
+  header widths (3 + 13) [234, §5.1.1]; header core widths (28/13/6/9; 6/9 match [756] table 17's b14–b9/b8–b0)
+  [234, §6.1]; PLI coding and the Ext-flag length indicator [234, §6.2]; ParamIds 0x0C [234, table 2] and
+  0x04/0x05/0x25–0x28 [499, table 3]; the time field layout and that validity flag 0 (4 zero bytes) means "now"
+  [234, §6.2.4.1]; that SlideShow uses MOT header mode [234, §7.1]; the 50 kB and 320 × 240 limits [499, §9.3].
+  Still open: `mot.rs` follows these layouts, but its tests only check them against this spec's own worked
+  example, not against a real EN 301 234 / TS 101 499 conformance vector.
+- Not found in the read standards: a 128-byte ContentName limit (TS 101 499 V3.1.1 states no such limit — dropped
+  above); whether TS 101 499 defines special ContentName values or a "delete/clear" behaviour.
 - MOT over packet mode (slideshow in its own sub-channel): the same data groups as in X-PAD, joined
   from packets (`msc::Packets`); found through FIG 0/13 (user application 2) on a packet component of
   the playing service.
 - Compressed bodies (CompressionType parameter, gzip per [756] table 18) are not expected for slideshow; ignore.
 - FIG 0/13 is decoded now (`fic.rs`), but X-PAD still assumes the AppTy pair 12/13. Still open: `pad.rs` routes
   AppTy 1, 12 and 13 to MOT unconditionally.
+
+## Journaline (TS 102 979)
+
+Source tag: **[979]** ETSI TS 102 979 V1.1.1, read: §5 (JML object and content format), §8.1 (DAB
+transport). Public PDF from etsi.org/deliver; no decoder source was read. Implemented in `journaline.rs`.
+
+Journaline is a text news service: a tree of self-contained **JML objects** ("Journaline Markup Language", an
+XML-based binary coding). Object ID **0x0000** is the root / point of entry, typically a menu; menu items link to
+other object IDs, which hold more menus or messages. Up to 20 hierarchy levels, 32 link items per menu.
+
+**DAB transport [979, §8.1.1].** Every JML object is carried as **one MSC data group** — over the same X-PAD data
+channel (AppTy 1/12/13) or packet mode as the slideshow, so the groups arrive via `pad.rs`'s `mot_groups`. The
+group header is fixed to 2 bytes with Ext = 0, **CRC = 1**, Segment = 0, UserAccess = 0 (no session header, no
+segmentation); the CRC is the usual `fec::crc16`. Data group type **0000 = one JML object**, **0110 = one
+management-data block** (TOC etc.; skipped — objects are self-describing). The data group field (≤ 4092 bytes) is
+the JML object. Because Journaline groups have no segment/user-access field, the slideshow's MOT reassembly (which
+needs types 3/4 with those fields) ignores them, and the Journaline decoder ignores slideshow groups (type 3/4),
+so both can read the same `mot_groups` stream.
+
+**JML object [979, §5].** Standard header (3 bytes): Object ID (16), then an object descriptor byte = Object Type
+(3) + Static flag (1) + Compress flag (1) + Revision index (3). Object Type: 1 = menu, 2 = plain-text message,
+3 = title-only message (ticker), 4 = list message; 0 and 5–7 reserved (ignored). An optional extended header of a
+size fixed per service follows, signalled in FIG 0/13 user-application data — **assumed length 0** here (shortcut).
+If the Compress flag is set, a compression-method byte (0x08 = deflate) precedes a deflated content section — such
+objects are **dropped** (shortcut: no deflate decoder in the crate). The content section is UTF-8 text structured
+by 1-byte **JML codes** 0x00–0x0F: 0x00 end, 0x01 title (mandatory, ≥ 1 char), 0x02 link item (2-byte target
+object ID + label text, menus only), 0x03 body text (plain-text message), 0x04 list item (one line), 0x05 list
+column separator. **Escape sequences** 0x10–0x1F carry formatting (line/word breaks, highlight, data sections
+with a 1-byte length, 2-byte extended codes); the decoder skips them, emitting plain text. Control codes never
+split a UTF-8 character (every continuation byte is ≥ 0x80).
+
+`journaline.rs` decodes each object into `{id, kind, static, title, items:[{target,label}], text}` and caches it
+by object ID, emitting `dab_journaline` once per change (an unchanged carousel repeat is suppressed by comparing
+to the cache). The root menu (object 0) and the message objects its items link to are all decoded; `group_bytes`
+is the matching encoder for the round-trip test.
+
+- shortcut: `journaline.rs` decodes from the playing service's X-PAD only; a standalone/secondary **packet-mode**
+  Journaline component is not yet selected (the same decoder would serve it — wire a selector like `select_spi`).
+- shortcut: management data (TOC, timeouts, favourites, text-to-speech and location data sections) is not used;
+  JML objects render fully without it.

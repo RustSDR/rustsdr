@@ -20,6 +20,9 @@
 //!   start, duration}, UTC seconds) from the ensemble's SPI service ([`spi`]), by the ensemble time.
 //! - `dab_slide` {sid, name, mime, data_b64}: a slideshow picture (JPEG or PNG) from MOT ([`mot`]),
 //!   from X-PAD or the service's own packet-mode sub-channel, at its TriggerTime by the ensemble time.
+//! - `dab_journaline` {sid, id, kind, static, title, items: [{target, label}], text}: one Journaline
+//!   text object ([`journaline`], TS 102 979) from the playing service's X-PAD MOT; object id 0 is the
+//!   root menu, `items` are menu links to other object ids, `text` is a message body or list lines.
 //! - `dab_tii` {eid, main, sub, level_db, delay_us, delay_ok} per transmitter heard, every 1.5 s:
 //!   `delay_us` is its arrival after the earliest transmitter whose delay counts (`delay_ok`),
 //!   from the impulse response averaged over about 3 s ([`tii`]).
@@ -33,6 +36,7 @@ pub mod fic;
 pub mod mp2;
 pub mod msc;
 pub mod ofdm;
+pub mod journaline;
 pub mod mot;
 pub mod pad;
 pub mod spi;
@@ -109,6 +113,8 @@ struct Player {
     mot: mot::Mot,
     /// The service's slideshow in its own packet-mode sub-channel (FIG 0/13 user application 2).
     slides: Option<(fic::PacketComponent, msc::Decoder, msc::Packets)>,
+    /// Journaline decoded from the same X-PAD MOT data groups as the slideshow.
+    jnl: journaline::Journaline,
     audio: String,
 }
 
@@ -334,6 +340,7 @@ impl Dab {
             pad: pad::Pad::default(),
             mot: mot::Mot::default(),
             slides: None,
+            jnl: journaline::Journaline::default(),
             audio,
         });
     }
@@ -456,10 +463,25 @@ impl Dab {
                 }
             }
         }
-        let new: Vec<mot::Slide> = std::mem::take(&mut p.pad.mot_groups)
-            .iter()
-            .filter_map(|g| p.mot.group(g))
-            .collect();
+        let groups = std::mem::take(&mut p.pad.mot_groups);
+        // Journaline shares the X-PAD MOT data groups: its objects are data group type 0, which the
+        // slideshow's reassembly ignores (it needs the segment + user-access fields of types 3/4).
+        for obj in groups.iter().filter_map(|g| p.jnl.group(g)) {
+            out.events.push(PluginEvent {
+                source: 0,
+                kind: "dab_journaline".into(),
+                payload: json!({
+                    "sid": p.sid,
+                    "id": obj.id,
+                    "kind": obj.kind.name(),
+                    "static": obj.still,
+                    "title": obj.title,
+                    "items": obj.items.iter().map(|l| json!({ "target": l.target, "label": l.label })).collect::<Vec<_>>(),
+                    "text": obj.text,
+                }),
+            });
+        }
+        let new: Vec<mot::Slide> = groups.iter().filter_map(|g| p.mot.group(g)).collect();
         for s in p.mot.due(new, now) {
             use base64::Engine;
             out.events.push(PluginEvent {
