@@ -1316,6 +1316,8 @@ pub(crate) fn call(
             Ok(json!({ "channels": channels(&h.live().lock().unwrap()) }))
         })(),
         "search_presets" => search_presets(h, a),
+        // Installing a library and opening a serial port need a desktop; the browser build has neither.
+        #[cfg(not(target_arch = "wasm32"))]
         "freedv_install" => (|| {
             let config = sdr_freedv::config_dir().ok_or("no home folder for the settings")?;
             if let Some(v) = sdr_freedv::install::installed(&config) {
@@ -1324,6 +1326,7 @@ pub(crate) fn call(
             let lib = sdr_freedv::install::install(&config, |_| {}, || false)?;
             Ok(json!({ "installed": sdr_freedv::install::VERSION, "library": lib, "already": false }))
         })(),
+        #[cfg(not(target_arch = "wasm32"))]
         "analyse_antenna" => sdr_vna::serial::analyse_antenna().map(|(about, r)| json!({ "analyser": about, "report": r })),
         "identify_signal" => identify_signal(a),
         "radioid_lookup" => radioid_lookup(a),
