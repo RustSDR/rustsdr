@@ -32,7 +32,7 @@ The DFM model (DFM-09 or DFM-17) is a guess from what the sonde sends; it shows 
 
 Sondes use **400–406 MHz**. Each launch site uses its own frequency; the buttons tune to common ones (401, 403, 404, 405.1 and just below 406 MHz).
 
-Weather services launch them from sites across Europe, at least twice a day, shortly before **00:00 and 12:00 UTC**. Some sites launch more often. In Denmark, DMI launches sondes, and sondes from neighbouring countries often drift over Denmark. At altitude, a sonde can be heard several hundred kilometres away. [SondeHub](https://sondehub.org/) shows the balloons in the air now and their frequencies.
+Weather services launch them from sites across Europe, at least twice a day, shortly before **00:00 and 12:00 UTC**. Some sites launch more often. Sondes launched in neighbouring countries often drift across borders. At altitude, a sonde can be heard several hundred kilometres away. [SondeHub](https://sondehub.org/) shows the balloons in the air now and their frequencies.
 
 ## What you need
 
