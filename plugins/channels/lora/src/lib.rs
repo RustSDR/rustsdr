@@ -65,6 +65,18 @@ pub struct Settings {
     /// The carrier frequency, Hz, when known: corrects the symbol drift of a transmitter whose
     /// crystal is off (long packets at SF11 and SF12 fail without it).
     pub rf_hz: Option<f64>,
+    /// Frames without a header (implicit-header mode): their length, coding rate and CRC flag come
+    /// from here. None: every frame has an explicit header.
+    pub implicit_header: Option<ImplicitHeader>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ImplicitHeader {
+    /// Payload bytes, 1..=255.
+    pub len: u8,
+    /// Coding rate 4/(4+cr), cr 1..=4.
+    pub cr: u8,
+    pub crc: bool,
 }
 
 impl Default for Settings {
@@ -77,6 +89,7 @@ impl Default for Settings {
             meshtastic_keys: Vec::new(),
             meshcore_keys: Vec::new(),
             rf_hz: None,
+            implicit_header: None,
         }
     }
 }
@@ -102,6 +115,11 @@ impl Settings {
                 "bandwidth {} Hz needs an input rate of at least that",
                 self.bw_hz
             )));
+        }
+        if let Some(h) = self.implicit_header
+            && (h.len == 0 || !(1..=4).contains(&h.cr))
+        {
+            return Err(Error::InvalidArgument("implicit header needs a length of 1-255 and a coding rate of 1-4".into()));
         }
         Ok(self)
     }
@@ -172,6 +190,7 @@ impl Lora {
             .collect::<std::result::Result<_, _>>()
             .map_err(Error::InvalidArgument)?;
         let mut rx = phy::Receiver::new(settings.sf, settings.sync_word, phy::ldro_needed(settings.sf, settings.bw_hz));
+        rx.implicit = settings.implicit_header.map(|h| (h.len as usize, h.cr as usize, h.crc));
         rx.clock = settings.rf_hz.filter(|f| *f > 0.0).map_or(0.0, |f| settings.bw_hz / f);
         Ok(Self {
             re: Resampler::new(input_rate, settings.bw_hz),
@@ -535,6 +554,7 @@ mod tests {
         let s: Settings = serde_json::from_value(ch.settings()).unwrap();
         assert_eq!((s.sf, s.bw_hz, s.sync_word), (7, 500e3, SYNC_MESHTASTIC));
         assert!(LoraPlugin.create(json!({ "preset": "Nope" }), 1e6).is_err());
+        assert!(LoraPlugin.create(json!({ "implicit_header": { "len": 0, "cr": 1, "crc": true } }), 1e6).is_err());
         assert!(
             LoraPlugin
                 .create(json!({ "meshtastic_keys": [["x", "!!"]] }), 1e6)
@@ -545,6 +565,24 @@ mod tests {
                 .create(json!({ "meshcore_keys": [["x", "AQ=="]] }), 1e6)
                 .is_err()
         );
+    }
+
+    /// Implicit-header frames decode once the setting is given, and the setting round-trips.
+    #[test]
+    fn implicit_header_setting() {
+        let payload = b"no header here";
+        let t = tx(9, 2, 125e3);
+        let iq = t.iq_symbols(&t.encode(payload, true), 1e6, 800.0, 0.0, 0.01, 0.05, 0.0, 3);
+        let mut ch = LoraPlugin.create(settings(9, 125e3, 0x42), 1e6).unwrap();
+        let mut set = ch.settings();
+        set["implicit_header"] = json!({ "len": payload.len(), "cr": 2, "crc": true });
+        ch.set_settings(set.clone()).unwrap();
+        assert_eq!(ch.settings(), set);
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(7_777) {
+            ch.process(c, &mut out);
+        }
+        assert_eq!(payloads(&out.events), [hex(payload)]);
     }
 
     #[test]

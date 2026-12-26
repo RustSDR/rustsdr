@@ -2,8 +2,10 @@
 //!
 //! Dechirp + FFT; preamble = consecutive upchirp windows on the same bin; integer and fractional
 //! CFO/STO from the preamble upchirps (bin, phase step) and the SFD downchirps; sync-word check;
-//! explicit header (8 reduced-rate symbols, CR 4/8); Gray demapping with the -1 shift; diagonal
-//! deinterleaving; Hamming decoding; dewhitening; payload CRC-16. Sources in KNOWLEDGE.md § Provenance.
+//! explicit or implicit header (the first 8 symbols at reduced rate, CR 4/8); soft decisions: per-bit
+//! log-likelihood ratios through the Gray demapping (with the -1 shift) and the diagonal
+//! deinterleaving, then maximum-likelihood Hamming decoding; dewhitening; payload CRC-16. Sources in
+//! KNOWLEDGE.md § Provenance.
 
 use num_complex::Complex64;
 use rustfft::{Fft, FftPlanner};
@@ -60,7 +62,8 @@ struct SyncScan {
     weak: u32,
 }
 
-/// What a packet's explicit header said, kept while the rest of the packet comes in.
+/// What a packet's header said (or the implicit-header setting), kept while the rest of the packet
+/// comes in; `nibs` are the payload nibbles of the first block.
 struct Header {
     start: u64,
     nibs: Vec<u8>,
@@ -102,6 +105,10 @@ pub struct Receiver {
     skip: u64,
     scan: SyncScan,
     header: Option<Header>,
+    /// Implicit-header mode: (payload length, coding rate 1..=4, CRC present) for every frame.
+    pub implicit: Option<(usize, usize, bool)>,
+    /// Hard decisions (the peak bin only), to measure what the soft decisions gain.
+    hard: bool,
 }
 
 /// Low data rate optimisation is mandatory when a symbol lasts longer than 16 ms.
@@ -137,6 +144,8 @@ impl Receiver {
             skip: 0,
             scan: SyncScan::default(),
             header: None,
+            implicit: None,
+            hard: false,
         }
     }
 
@@ -400,8 +409,9 @@ impl Receiver {
         Some(Some((x.floor() as u64, x - x.floor(), f)))
     }
 
-    /// Symbol `i` of the packet whose header starts at `start + frac`: (bin, signal power, noise power).
-    fn symbol(&self, start: u64, frac: f64, cfo: f64, i: usize) -> (usize, f64, f64) {
+    /// Symbol `i` of the packet whose header starts at `start + frac`: (bit LLRs, signal power,
+    /// noise power); `reduced` for a reduced-rate symbol.
+    fn symbol(&self, start: u64, frac: f64, cfo: f64, i: usize, reduced: bool) -> (Vec<f32>, f64, f64) {
         let (n, nu) = (self.n as i64, self.n);
         // A fast transmitter clock (positive offset) brings each symbol that share of a symbol early.
         let at = frac - cfo * self.clock * i as f64;
@@ -409,36 +419,68 @@ impl Receiver {
         let s = self.spectrum((start as i64 + i as i64 * n + whole as i64) as u64, at - whole, cfo, false);
         let (k, p, tot) = peak(&s);
         let nb = (tot - p) / (nu - 1) as f32;
-        (k, (p - nb) as f64, (nb * nu as f32) as f64)
+        (self.llrs(&s, k, reduced), (p - nb) as f64, (nb * nu as f32) as f64)
     }
 
-    /// Demodulates and checks the explicit header; None: bad header.
+    /// Max-log bit LLRs (positive: bit 1, most significant first) from the dechirped spectrum: the
+    /// strongest bin whose demapped value has the bit set against the strongest without. The
+    /// magnitude stands in for the noncoherent likelihood ln I0(2√Es·|X|/N0), nearly linear in |X|
+    /// at the SNRs where frames decode; its scale is the same over a packet, so it cannot change
+    /// the codeword decision.
+    fn llrs(&self, s: &[Complex32], k: usize, reduced: bool) -> Vec<f32> {
+        let (nu, bits) = (self.n, if reduced { self.sf - 2 } else { self.sf });
+        let value = |b: usize| if reduced { reduced_value(b, nu) } else { gray((b + nu - 1) % nu) };
+        let bit = |v: usize, j: usize| (v >> (bits - 1 - j)) & 1;
+        if self.hard {
+            let v = value(k);
+            return (0..bits).map(|j| bit(v, j) as f32 * 2.0 - 1.0).collect();
+        }
+        let mut best = vec![[0f32; 2]; bits];
+        for (b, c) in s.iter().enumerate() {
+            let (m, v) = (c.norm(), value(b));
+            for (j, x) in best.iter_mut().enumerate() {
+                let x = &mut x[bit(v, j)];
+                *x = x.max(m);
+            }
+        }
+        best.iter().map(|x| x[1] - x[0]).collect()
+    }
+
+    /// Demodulates the first block and checks the explicit header (or takes the implicit-header
+    /// setting); None: bad header.
     fn read_header(&self, start: u64, frac: f64, cfo: f64) -> Option<Header> {
-        let (sf, nu) = (self.sf, self.n);
+        let sf = self.sf;
         let (mut sig, mut noise) = (0.0, 0.0);
-        let hdr: Vec<u16> = (0..8)
+        let hdr: Vec<Vec<f32>> = (0..8)
             .map(|i| {
-                let (k, s, z) = self.symbol(start, frac, cfo, i);
+                let (l, s, z) = self.symbol(start, frac, cfo, i, true);
                 (sig, noise) = (sig + s, noise + z);
-                reduced(k, nu)
+                l
             })
             .collect();
-        let nibs: Vec<u8> = deinterleave(&hdr, sf - 2)
-            .into_iter()
+        let mut nibs: Vec<u8> = deinterleave(&hdr, sf - 2)
+            .iter()
             .map(|c| hamming_decode(c, 4))
             .collect();
-        let len = (nibs[0] << 4 | nibs[1]) as usize;
-        let cr = (nibs[2] >> 1) as usize;
-        let has_crc = nibs[2] & 1 == 1;
-        if header_checksum(nibs[0], nibs[1], nibs[2]) != (nibs[3] & 1) << 4 | nibs[4]
-            || !(1..=4).contains(&cr)
-            || len == 0
-        {
-            return None;
-        }
+        let (len, cr, has_crc) = match self.implicit {
+            Some(h) => h,
+            None => {
+                let len = (nibs[0] << 4 | nibs[1]) as usize;
+                let cr = (nibs[2] >> 1) as usize;
+                if header_checksum(nibs[0], nibs[1], nibs[2]) != (nibs[3] & 1) << 4 | nibs[4]
+                    || !(1..=4).contains(&cr)
+                    || len == 0
+                {
+                    return None;
+                }
+                let has_crc = nibs[2] & 1 == 1;
+                nibs.drain(..5);
+                (len, cr, has_crc)
+            }
+        };
         let sf_app = if self.ldro { sf - 2 } else { sf };
         let total = 2 * (len + 2 * has_crc as usize);
-        let blocks = total.saturating_sub(sf - 7).div_ceil(sf_app);
+        let blocks = total.saturating_sub(nibs.len()).div_ceil(sf_app);
         let n_sym = 8 + blocks * (4 + cr);
         Some(Header { start, nibs, len, cr, has_crc, blocks, n_sym, sig, noise })
     }
@@ -452,20 +494,16 @@ impl Receiver {
         }
         let sf_app = if self.ldro { self.sf - 2 } else { self.sf };
         let (mut sig, mut noise) = (h.sig, h.noise);
-        let mut nibbles = h.nibs[5..].to_vec();
+        let mut nibbles = h.nibs.clone();
         for blk in 0..h.blocks {
-            let syms: Vec<u16> = (0..4 + cr)
+            let syms: Vec<Vec<f32>> = (0..4 + cr)
                 .map(|i| {
-                    let (b, s, z) = self.symbol(start, frac, cfo, 8 + blk * (4 + cr) + i);
+                    let (l, s, z) = self.symbol(start, frac, cfo, 8 + blk * (4 + cr) + i, self.ldro);
                     (sig, noise) = (sig + s, noise + z);
-                    if self.ldro { reduced(b, nu) } else { gray((b + nu - 1) % nu) as u16 }
+                    l
                 })
                 .collect();
-            nibbles.extend(
-                deinterleave(&syms, sf_app)
-                    .into_iter()
-                    .map(|c| hamming_decode(c, cr)),
-            );
+            nibbles.extend(deinterleave(&syms, sf_app).iter().map(|c| hamming_decode(c, cr)));
         }
         let bytes: Vec<u8> = nibbles
             .chunks(2)
@@ -498,8 +536,8 @@ impl Receiver {
 }
 
 /// A reduced-rate symbol (header, or payload with low data rate optimisation) from its bin.
-fn reduced(b: usize, nu: usize) -> u16 {
-    gray(((b + 1) % nu) >> 2) as u16
+fn reduced_value(b: usize, nu: usize) -> usize {
+    gray(((b + 1) % nu) >> 2)
 }
 
 /// (bin, power, total power) of the strongest bin.
@@ -539,25 +577,27 @@ pub(crate) fn hamming_encode(nib: u8, cr: usize) -> u8 {
     bits[..4 + cr].iter().fold(0, |a, b| (a << 1) | b)
 }
 
-/// 4/7 and 4/8 correct one bit (nearest codeword); 4/5 and 4/6 can only detect, so take the data bits.
-pub(crate) fn hamming_decode(cw: u8, cr: usize) -> u8 {
-    if cr >= 3 {
-        (0..16)
-            .min_by_key(|&v| (hamming_encode(v, cr) ^ cw).count_ones())
-            .unwrap()
-    } else {
-        (0..4).fold(0, |a, i| a | (((cw >> (3 + cr - i)) & 1) << i))
-    }
+/// Soft maximum likelihood over the 16 codewords: the nibble whose codeword agrees best with the
+/// bit LLRs (first transmitted bit first). Even 4/5 and 4/6, which cannot correct a hard error,
+/// gain from it: a failed parity flips the least reliable bit.
+pub(crate) fn hamming_decode(llr: &[f32], cr: usize) -> u8 {
+    let score = |v: u8| -> f32 {
+        let cw = hamming_encode(v, cr);
+        llr.iter()
+            .enumerate()
+            .map(|(i, l)| if (cw >> (3 + cr - i)) & 1 == 1 { *l } else { -*l })
+            .sum()
+    };
+    (0..16).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap()
 }
 
-/// Symbol `i` bit `j` (MSB first) carries bit `i` of codeword `(i - j - 1) mod sf_app`.
-pub(crate) fn deinterleave(syms: &[u16], sf_app: usize) -> Vec<u8> {
-    let cr_app = syms.len();
-    let mut cw = vec![0u8; sf_app];
+/// Symbol `i` bit `j` (MSB first) carries bit `i` of codeword `(i - j - 1) mod sf_app`: the
+/// codewords' bit LLRs from the symbols'.
+pub(crate) fn deinterleave(syms: &[Vec<f32>], sf_app: usize) -> Vec<Vec<f32>> {
+    let mut cw = vec![vec![0.0; syms.len()]; sf_app];
     for (i, s) in syms.iter().enumerate() {
-        for j in 0..sf_app {
-            let bit = ((s >> (sf_app - 1 - j)) & 1) as u8;
-            cw[(i + 2 * sf_app - j - 1) % sf_app] |= bit << (cr_app - 1 - i);
+        for (j, l) in s.iter().enumerate() {
+            cw[(i + 2 * sf_app - j - 1) % sf_app][i] = *l;
         }
     }
     cw
@@ -630,6 +670,11 @@ pub mod synth {
     impl Tx {
         /// Header and payload symbols (FFT bins).
         pub fn symbols(&self, payload: &[u8]) -> Vec<usize> {
+            self.encode(payload, false)
+        }
+
+        /// As [`Tx::symbols`]; `implicit`: no header, the first block carries payload instead.
+        pub fn encode(&self, payload: &[u8], implicit: bool) -> Vec<usize> {
             let (sf, cr, n) = (self.sf as usize, self.cr as usize, 1usize << self.sf);
             let ldro = ldro_needed(self.sf, self.bw);
             let mut data: Vec<u8> = payload
@@ -644,8 +689,8 @@ pub mod synth {
             let len = payload.len() as u8;
             let n2 = (self.cr << 1) | self.crc as u8;
             let chk = header_checksum(len >> 4, len & 0xF, n2);
-            let mut first = vec![len >> 4, len & 0xF, n2, chk >> 4, chk & 0xF];
-            let take = nibs.len().min(sf - 7);
+            let mut first = if implicit { Vec::new() } else { vec![len >> 4, len & 0xF, n2, chk >> 4, chk & 0xF] };
+            let take = nibs.len().min(sf - 2 - first.len());
             first.extend(nibs.drain(..take));
             first.resize(sf - 2, 0);
             let reduced = |v: u16| (4 * gray_inv(v as usize) + 1) % n;
@@ -695,6 +740,22 @@ pub mod synth {
             snr_db: f64,
             seed: u64,
         ) -> Vec<Complex32> {
+            self.iq_symbols(&self.symbols(payload), fs, cfo_hz, ppm, lead_s, tail_s, snr_db, seed)
+        }
+
+        /// As [`Tx::iq_clock`], for the given header and payload symbols.
+        #[allow(clippy::too_many_arguments)]
+        pub fn iq_symbols(
+            &self,
+            symbols: &[usize],
+            fs: f64,
+            cfo_hz: f64,
+            ppm: f64,
+            lead_s: f64,
+            tail_s: f64,
+            snr_db: f64,
+            seed: u64,
+        ) -> Vec<Complex32> {
             let chip_rate = self.bw * (1.0 + ppm * 1e-6);
             let nf = (1u64 << self.sf) as f64;
             // (start chip, length in chips, Some(symbol) for an upchirp / None for a downchirp)
@@ -710,7 +771,7 @@ pub mod synth {
             push(nf, Some((self.sync_word as usize >> 4) * 8));
             push(nf, Some((self.sync_word as usize & 0xF) * 8));
             push(2.25 * nf, None);
-            for s in self.symbols(payload) {
+            for &s in symbols {
                 push(nf, Some(s));
             }
             let dur = at / chip_rate;
@@ -767,16 +828,22 @@ mod tests {
         for cr in 1..=4 {
             for v in 0..16 {
                 let cw = hamming_encode(v, cr);
-                assert_eq!(hamming_decode(cw, cr), v);
+                // Hard bits as ±1 LLRs, first transmitted first.
+                let hard = |cw: u8| -> Vec<f32> { (0..4 + cr).map(|i| ((cw >> (3 + cr - i)) & 1) as f32 * 2.0 - 1.0).collect() };
+                assert_eq!(hamming_decode(&hard(cw), cr), v);
                 if cr >= 3 {
                     for bit in 0..4 + cr {
                         assert_eq!(
-                            hamming_decode(cw ^ (1 << bit), cr),
+                            hamming_decode(&hard(cw ^ (1 << bit)), cr),
                             v,
                             "cr {cr} v {v} bit {bit}"
                         );
                     }
                 }
+                // A soft decision keeps 4/5 and 4/6 too: the flipped bit is the least reliable.
+                let mut l = hard(cw ^ 1);
+                l[3 + cr] *= 0.2;
+                assert_eq!(hamming_decode(&l, cr), v, "soft cr {cr} v {v}");
             }
         }
         // Known start of the whitening sequence.
@@ -799,5 +866,54 @@ mod tests {
         let (k, ..) = peak(&s);
         assert_eq!(k, 10);
         assert!((rx.frac(&s, k) - 0.3).abs() < 0.02, "{}", rx.frac(&s, k));
+    }
+
+    fn tx(sf: u8, cr: u8) -> synth::Tx {
+        synth::Tx { sf, cr, bw: 125e3, sync_word: 0x12, preamble: 8, crc: true }
+    }
+
+    fn decoded(mut rx: Receiver, iq: &[Complex32], payload: &[u8]) -> bool {
+        rx.process(iq).iter().any(|f| f.crc_ok == Some(true) && f.payload == payload)
+    }
+
+    /// The same noisy frames through hard and soft decisions, at known timing so that only the
+    /// demodulation differs (the preamble search gives up first at these SNRs): the soft path
+    /// reaches the same success rate at least 1 dB lower.
+    #[test]
+    fn soft_decisions_gain() {
+        let (sf, payload) = (8u8, b"soft decision test");
+        let t = tx(sf, 4);
+        let start = ((t.preamble as f64 + 4.25) * (1u64 << sf) as f64) as u64;
+        let rate = |snr: f64, hard: bool| {
+            (0..32u64)
+                .filter(|&seed| {
+                    let rx = Receiver { hard, buf: t.iq(payload, t.bw, 0.0, 0.0, 0.01, snr, seed + 1), ..Receiver::new(sf, 0x12, false) };
+                    rx.read_header(start, 0.0, 0.0)
+                        .and_then(|h| rx.packet(0.0, 0.0, &h))
+                        .is_some_and(|(f, _)| f.crc_ok == Some(true) && f.payload == payload)
+                })
+                .count()
+        };
+        let snrs: Vec<f64> = (0..14).map(|i| -16.0 + 0.5 * i as f64).collect();
+        let (soft, hard): (Vec<usize>, Vec<usize>) = snrs.iter().map(|&s| (rate(s, false), rate(s, true))).unzip();
+        // Lowest SNR from which on at least 24 of 32 decode.
+        let threshold = |r: &[usize]| snrs[r.iter().rposition(|&k| k < 24).map_or(0, |i| i + 1).min(snrs.len() - 1)];
+        let (ts, th) = (threshold(&soft), threshold(&hard));
+        assert!(ts <= th - 1.0, "soft {ts} dB, hard {th} dB: {snrs:?} soft {soft:?} hard {hard:?}");
+        eprintln!("24/32 decoded: soft {ts} dB, hard {th} dB; soft {soft:?} hard {hard:?}");
+    }
+
+    /// An implicit-header frame (no header, payload from the first block on) decodes with the
+    /// setting, and not without it.
+    #[test]
+    fn implicit_header_round_trip() {
+        for (sf, cr) in [(7u8, 1u8), (9, 3), (12, 4)] {
+            let payload: Vec<u8> = (0..23).map(|i| (i * 29 + sf as usize) as u8).collect();
+            let t = tx(sf, cr);
+            let iq = t.iq_symbols(&t.encode(&payload, true), t.bw, -1_200.0, 0.0, 0.01, 0.05, 0.0, sf as u64);
+            let rx = Receiver { implicit: Some((payload.len(), cr as usize, true)), ..Receiver::new(sf, 0x12, sf == 12) };
+            assert!(decoded(rx, &iq, &payload), "SF{sf} CR4/{}", 4 + cr);
+            assert!(!decoded(Receiver::new(sf, 0x12, sf == 12), &iq, &payload), "SF{sf} without the setting");
+        }
     }
 }
