@@ -177,7 +177,7 @@ impl Card {
             "digital" | "tetra" | "dect" | "freedv" => "Digital voice",
             "dab" | "dvbt" | "datv" | "drm" | "atv" | "timesig" => "Broadcast and TV",
             "ism" | "zwave" | "wmbus" | "zigbee" | "ble_adv" | "nrf24" | "ant" | "badger_orion" | "homeauto" | "wisun" | "lora" => "Smart home, meters and mesh radio",
-            "wxsat" | "cubesat" | "sonde" | "gnss" | "iridium" => "Weather and satellites",
+            "wxsat" | "cubesat" | "sonde" | "gnss" | "iridium" | "same" => "Weather and satellites",
             "pager" | "tones" => "Pagers and tones",
             "remote_id" | "droneid" => "Drones",
             "cellscan" | "gsm" => "Mobile networks",

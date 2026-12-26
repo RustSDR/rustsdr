@@ -1012,6 +1012,46 @@
   ]
  },
  {
+  "decoder": "same",
+  "bands": [
+   {
+    "label": "NOAA Weather Radio 162.550 MHz",
+    "hz": 162550000,
+    "about": "US NWR channel (WX1)"
+   },
+   {
+    "label": "NOAA Weather Radio 162.400 MHz",
+    "hz": 162400000,
+    "about": "US NWR channel (WX2)"
+   },
+   {
+    "label": "NOAA Weather Radio 162.475 MHz",
+    "hz": 162475000,
+    "about": "US NWR channel (WX3)"
+   },
+   {
+    "label": "NOAA Weather Radio 162.425 MHz",
+    "hz": 162425000,
+    "about": "US NWR channel (WX4)"
+   },
+   {
+    "label": "NOAA Weather Radio 162.450 MHz",
+    "hz": 162450000,
+    "about": "US NWR channel (WX5)"
+   },
+   {
+    "label": "NOAA Weather Radio 162.500 MHz",
+    "hz": 162500000,
+    "about": "US NWR channel (WX6)"
+   },
+   {
+    "label": "NOAA Weather Radio 162.525 MHz",
+    "hz": 162525000,
+    "about": "US NWR channel (WX7)"
+   }
+  ]
+ },
+ {
   "decoder": "iridium",
   "bands": [
    {

@@ -1302,6 +1302,20 @@
   "decode": [{"id": "sarsat"}]
  },
  {
+  "id": "same",
+  "name": "Weather radio alerts (NOAA Weather Radio, SAME)",
+  "group": "Safety",
+  "about": "US NOAA Weather Radio: NBFM voice on seven channels at 162.400–162.550 MHz; a warning starts with a SAME data burst (520.83 baud AFSK, 2083.3 / 1562.5 Hz, sent three times) and ends with NNNN.",
+  "ranges_hz": [[162400000, 162550000]],
+  "raster_hz": 25000.0,
+  "width_hz": [10000.0, 16000.0],
+  "modulation": "NFM",
+  "symbol_rate": [520.83],
+  "afsk_hz": [2083.333, 1562.5],
+  "listen": {"mode": "Nfm", "bandwidth_hz": 16000.0},
+  "decode": [{"id": "same"}]
+ },
+ {
   "id": "time_signals",
   "name": "Radio time signals (DCF77, MSF, TDF, WWVB)",
   "group": "Broadcast",
