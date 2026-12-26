@@ -9,9 +9,11 @@
 //!   digits) heard, if any, the AFC correction and the NFM noise above the voice band (delta squelch).
 //! - "audio" `{db, scope, rms_db, peak_db, tone_hz, sinad_db}` 10×/s while `audio_view` is on: the
 //!   output's spectrum (256 bins, 0..24 kHz), its last 10 ms, and level, strongest tone and SINAD.
-//! - "rds" `{pi, ps, rt, pty, pty_name, tp, ta, ct, ptyn, long_ps, country, af_khz, af_regional_khz,
-//!   rt_plus, eon, tmc_ltn, tmc}` when WFM RDS data changes (`pi` as hex text, `ct` as local ISO 8601
-//!   time with offset, `rt_plus` as {content type: text}, `eon` as [{pi, ps, af_khz, pty_name, tp,
+//! - "rds" `{pi, callsign, ps, rt, ert, pty, pty_name, tp, ta, ct, pin, ptyn, long_ps, country, af_khz,
+//!   af_regional_khz, rt_plus, eon, tmc_ltn, tmc}` when WFM RDS data changes (`pi` as hex text,
+//!   `callsign` for RBDS stations, `ert` the enhanced RadioText, `ct` as local ISO 8601 time with
+//!   offset, `pin` as "day D, HH:MM" when the programme started, `rt_plus` as {content type: text},
+//!   `eon` as [{pi, ps, af_khz, pty_name, tp,
 //!   ta}], `tmc` as traffic messages [{text, events, location, extent, duration, diversion,
 //!   diversion_route, speed_limit_kmh, length, starts, until, supplementary}], `location` null when
 //!   the service encrypts it).
@@ -472,8 +474,9 @@ impl RxChannel for Radio {
                     source: 0,
                     kind: "rds".into(),
                     payload: serde_json::json!({
-                        "pi": st.pi.map(|pi| format!("{pi:04X}")), "ps": st.ps(), "rt": st.rt(), "pty": st.pty, "pty_name": st.pty_name(),
-                        "tp": st.tp, "ta": st.ta, "ct": st.ct, "ptyn": st.ptyn(), "long_ps": st.long_ps(),
+                        "pi": st.pi.map(|pi| format!("{pi:04X}")), "callsign": st.callsign(), "ps": st.ps(), "rt": st.rt(), "ert": st.ert(),
+                        "pty": st.pty, "pty_name": st.pty_name(), "tp": st.tp, "ta": st.ta, "ct": st.ct,
+                        "pin": st.pin.map(|(d, h, m)| format!("day {d}, {h:02}:{m:02}")), "ptyn": st.ptyn(), "long_ps": st.long_ps(),
                         "country": st.country(), "af_khz": st.af, "af_regional_khz": st.af_regional,
                         "rt_plus": st.rt_plus.iter().map(|(k, v)| (k.to_string(), Value::from(v.as_str()))).collect::<serde_json::Map<_, _>>(),
                         "eon": st.eon.iter().map(|(pi, on)| serde_json::json!({

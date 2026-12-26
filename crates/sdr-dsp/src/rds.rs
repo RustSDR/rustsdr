@@ -5,14 +5,17 @@
 //! integrate-and-dump at the 2375/s chip rate with early-late timing → pair chips into bits →
 //! differential decode → block sync on the 10-bit offset words → error correction → groups.
 //! Decoded: PI, PTY (RDS or North American RBDS names), TP, TA, PS (0A/0B), alternative
-//! frequencies (0A, methods A and B), extended country code (1A), RadioText (2A/2B), RadioText+
-//! (via 3A), clock-time (4A), programme type name (10A), other networks (EON, 14A/14B),
-//! long PS (15A) and TMC traffic messages (8A, see [`tmc`]). Text uses the full RDS character table, so accented letters come out right.
+//! frequencies (0A, methods A and B), extended country code and programme item number (1A/1B),
+//! RadioText (2A/2B), RadioText+ and enhanced RadioText (via 3A), clock-time (4A), programme type
+//! name (10A), other networks (EON, 14A/14B), long PS (15A), the North American call sign from the
+//! PI, and TMC traffic messages (8A, see [`tmc`]). Text uses the full RDS character table, so
+//! accented letters come out right. A 15B group whose block B is lost is read from its block D.
 //!
 //! Ported from redsea (github.com/windytan/redsea, `src/text/rdsstring.cc`, `src/tables.cc`,
-//! `src/station.cc`, `src/util/util.cc`; ISC/MIT, © Oona Räisänen): the G0 character table, the
-//! RBDS PTY names, the ECC country table, the RadioText+ content types, the AF list rules and the
-//! group 1A/3A/10A/14/15A layouts. The tests use redsea's `test/components-hex.cc` groups.
+//! `src/station.cc`, `src/group.cc`, `src/util/util.cc`; ISC/MIT, © Oona Räisänen): the G0
+//! character table, the RBDS PTY names and call letters, the ECC country table, the RadioText+
+//! content types, the AF list rules, the group 1A/3A/10A/14/15A and eRT layouts and the 15B
+//! block D fallback. The tests use redsea's `test/components-hex.cc` groups.
 
 pub mod tmc;
 
@@ -157,6 +160,57 @@ const RT_PLUS_TYPES: [&str; 64] = [
     "unknown", "place", "appointment", "identifier", "purchase", "get_data",
 ];
 
+/// North American three-letter call signs, by PI (NRSC-4-B D.7).
+#[rustfmt::skip]
+const RBDS_THREE_LETTER: [(u16, &str); 72] = [
+    (0x9950, "KEX"), (0x9951, "KFH"), (0x9952, "KFI"), (0x9953, "KGA"), (0x9954, "KGO"), (0x9955, "KGU"),
+    (0x9956, "KGW"), (0x9957, "KGY"), (0x9958, "KID"), (0x9959, "KIT"), (0x995A, "KJR"), (0x995B, "KLO"),
+    (0x995C, "KLZ"), (0x995D, "KMA"), (0x995E, "KMJ"), (0x995F, "KNX"), (0x9960, "KOA"), (0x9964, "KQV"),
+    (0x9965, "KSL"), (0x9966, "KUJ"), (0x9967, "KVI"), (0x9968, "KWG"), (0x996B, "KYW"), (0x996D, "WBZ"),
+    (0x996E, "WDZ"), (0x996F, "WEW"), (0x9971, "WGL"), (0x9972, "WGN"), (0x9973, "WGR"), (0x9975, "WHA"),
+    (0x9976, "WHB"), (0x9977, "WHK"), (0x9978, "WHO"), (0x997A, "WIP"), (0x997B, "WJR"), (0x997C, "WKY"),
+    (0x997D, "WLS"), (0x997E, "WLW"), (0x9981, "WOC"), (0x9983, "WOL"), (0x9984, "WOR"), (0x9988, "WWJ"),
+    (0x9989, "WWL"), (0x9990, "KDB"), (0x9991, "KGB"), (0x9992, "KOY"), (0x9993, "KPQ"), (0x9994, "KSD"),
+    (0x9995, "KUT"), (0x9996, "KXL"), (0x9997, "KXO"), (0x9999, "WBT"), (0x999A, "WGH"), (0x999B, "WGY"),
+    (0x999C, "WHP"), (0x999D, "WIL"), (0x999E, "WMC"), (0x999F, "WMT"), (0x99A0, "WOI"), (0x99A1, "WOW"),
+    (0x99A2, "WRR"), (0x99A3, "WSB"), (0x99A4, "WSM"), (0x99A5, "KBW"), (0x99A6, "KCY"), (0x99A7, "KDF"),
+    (0x99AA, "KHQ"), (0x99AB, "KOB"), (0x99B3, "WIS"), (0x99B4, "WJW"), (0x99B5, "WJZ"), (0x99B9, "WRC"),
+];
+
+/// The call sign a North American (RBDS) PI code stands for (NRSC-4-B D.7), or the network of a
+/// nationally linked code (B, area digit, network number).
+pub fn rbds_call_sign(pi: u16) -> Option<String> {
+    // A zero digit is sent moved behind an A or AF prefix.
+    let pi = if pi & 0xFFF0 == 0xAFA0 && pi & 15 < 10 {
+        pi << 12
+    } else if pi & 0xFF00 == 0xAF00 {
+        pi << 8
+    } else if pi & 0xF000 == 0xA000 {
+        (pi & 0x0F00) << 4 | pi & 0xFF
+    } else {
+        pi
+    };
+    let letters = |n: u16| (b'A' + (n % 26) as u8) as char;
+    match pi {
+        0x1000..=0x994F => {
+            let (first, n) = if pi <= 0x54A7 { ('K', pi - 0x1000) } else { ('W', pi - 0x54A8) };
+            Some([first, letters(n / 676), letters(n / 26), letters(n)].iter().collect())
+        }
+        0x9950..=0x9EFF => RBDS_THREE_LETTER.iter().find(|r| r.0 == pi).map(|r| r.1.to_string()),
+        _ if pi >> 12 == 0xB => match pi & 0xFF {
+            0x001 => Some("NPR-1".into()),
+            0x002 => Some("CBC Radio One".into()),
+            0x003 => Some("CBC Radio Two".into()),
+            0x004 => Some("Radio-Canada Première".into()),
+            0x005 => Some("Radio-Canada Espace musique".into()),
+            0x006..=0x009 => Some("CBC".into()),
+            n @ 0x00A..=0x00E => Some(format!("NPR-{}", n - 8)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Another station of the same broadcaster (EON, group 14).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OtherNetwork {
@@ -206,6 +260,9 @@ pub struct RdsState {
     pub tmc_ltn: Option<u8>,
     /// TMC traffic messages, oldest first; an update of an event at a location replaces it.
     pub tmc: Vec<tmc::TmcMessage>,
+    /// When the current programme item started (group 1, block D): (day of month, hour, minute).
+    pub pin: Option<(u8, u8, u8)>,
+    ert: [u8; 128],
 }
 
 /// One RDS byte through the G0 table.
@@ -321,6 +378,8 @@ impl Default for RdsState {
             rbds: false,
             tmc_ltn: None,
             tmc: Vec::new(),
+            pin: None,
+            ert: [0; 128],
         }
     }
 }
@@ -352,6 +411,18 @@ impl RdsState {
         String::from_utf8_lossy(&self.long_ps[..end])
             .trim()
             .to_string()
+    }
+
+    /// Enhanced RadioText (eRT): up to 128 bytes of UTF-8, ended by 0x0D or zero padding.
+    // shortcut: an eRT service flagged UCS-2 in its 3A group is read as UTF-8; decode UCS-2 if a station sends it.
+    pub fn ert(&self) -> String {
+        let end = self.ert.iter().position(|&c| c == 0x0D || c == 0).unwrap_or(128);
+        String::from_utf8_lossy(&self.ert[..end]).trim().to_string()
+    }
+
+    /// The station's call sign, worked out from its PI code; only for North American (RBDS) stations.
+    pub fn callsign(&self) -> Option<String> {
+        self.pi.filter(|_| self.is_rbds()).and_then(rbds_call_sign)
     }
 
     /// Country from the extended country code and the PI's first digit.
@@ -420,6 +491,8 @@ pub struct RdsDecoder {
     /// Group type code that carries TMC, from group 3A, and the message being assembled.
     tmc_group: Option<u16>,
     tmc: tmc::Assembler,
+    /// Group type code that carries enhanced RadioText, from group 3A.
+    ert_group: Option<u16>,
     /// The PI of the last group, so a station is only taken once two groups in a row agree.
     last_pi: Option<u16>,
     /// Which blocks of the current group needed error correction.
@@ -555,10 +628,17 @@ impl RdsDecoder {
         if let Some(pi) = pi {
             Self::set(&mut st.pi, Some(pi), ch);
         }
-        let Some(b) = b else { return };
+        // A 15B group repeats block B in block D, so a lost B comes back from D when C' says version B.
+        let (b, b_fixed) = match b {
+            Some(b) => (b, fixed[1]),
+            None => match d.filter(|d| self.c_prime && c.is_some() && d >> 11 == 0x1F) {
+                Some(d) => (d, fixed[3]),
+                None => return,
+            },
+        };
         // A correction of a noisy block is wrong now and then: a corrected B block may name the
         // wrong group or segment, and a corrected C or D block is only taken when it repeats.
-        if fixed[1] {
+        if b_fixed {
             return;
         }
         let before = self.seen.insert(b, [c, d]).unwrap_or_default();
@@ -595,9 +675,18 @@ impl RdsDecoder {
                     Self::set(&mut st.ps[i + 1], d as u8, ch);
                 }
             }
-            1 if !version_b => {
+            1 => {
+                // Programme item number: day 5 bits, hour 5, minute 6; 0 means none.
+                if let Some(d) = d {
+                    let (day, hour, minute) = ((d >> 11) as u8, (d >> 6 & 31) as u8, (d & 63) as u8);
+                    if d == 0 {
+                        Self::set(&mut st.pin, None, ch);
+                    } else if day >= 1 && hour <= 23 && minute <= 59 {
+                        Self::set(&mut st.pin, Some((day, hour, minute)), ch);
+                    }
+                }
                 // Slow labelling code variant 0: the extended country code.
-                if let Some(c) = c.filter(|c| c >> 12 & 7 == 0 && c & 0xFF != 0) {
+                if let Some(c) = c.filter(|c| !version_b && c >> 12 & 7 == 0 && c & 0xFF != 0) {
                     Self::set(&mut st.ecc, Some(c as u8), ch);
                 }
             }
@@ -622,10 +711,12 @@ impl RdsDecoder {
                 }
             }
             3 if !version_b => {
-                // Open data application announcement: RadioText+ (AID 0x4BD7) and TMC
-                // (0xCD46/0xCD47, whose system message variant 0 carries the location table).
+                // Open data application announcement: RadioText+ (AID 0x4BD7), enhanced RadioText
+                // (0x6552) and TMC (0xCD46/0xCD47, whose system message variant 0 carries the
+                // location table).
                 match d {
                     Some(0x4BD7) => self.rt_plus_group = Some(b & 31),
+                    Some(0x6552) => self.ert_group = Some(b & 31),
                     Some(0xCD46 | 0xCD47) => {
                         self.tmc_group = Some(b & 31);
                         if let Some(c) = c.filter(|c| c >> 14 == 0) {
@@ -730,6 +821,16 @@ impl RdsDecoder {
                 st.tmc.push(m);
                 *ch = true;
             }
+            // Enhanced RadioText: 32 segments of 4 bytes.
+            _ if self.ert_group == Some(b >> 11) => {
+                let i = (b & 31) as usize * 4;
+                for (k, w) in [(0, c), (2, d)] {
+                    if let Some(w) = w {
+                        Self::set(&mut st.ert[i + k], (w >> 8) as u8, ch);
+                        Self::set(&mut st.ert[i + k + 1], w as u8, ch);
+                    }
+                }
+            }
             _ if self.rt_plus_group == Some(b >> 11) => {
                 let item = (b >> 4 & 1 == 1, b >> 3 & 1 == 1);
                 if self.rt_plus_item != Some(item) {
@@ -768,7 +869,8 @@ impl RdsDecoder {
                     Self::set(&mut st.rt_plus, tags, ch);
                 }
             }
-            15 if !version_b => {
+            15 if version_b => Self::set(&mut st.ta, b >> 4 & 1 == 1, ch),
+            15 => {
                 let i = (b & 7) as usize * 4;
                 for (k, w) in [(0, c), (2, d)] {
                     if let Some(w) = w {
@@ -1275,6 +1377,74 @@ pub(crate) mod tests {
 
             let st = hex(&[0x53C5_E554_E2AD_53C6, 0x53C5_E554_C2CD_53C6]);
             assert_eq!(st.eon[&0x53C6].af, [104_800, 106_900]);
+        }
+
+        #[test]
+        fn enhanced_radiotext() {
+            // 3A announces eRT (AID 0x6552, UTF-8) on group 12A; then six 12A segments.
+            let st = hex(&[
+                0x6255_3538_0001_6552, 0x6255_C520_4AC3_A472, 0x6255_C521_7669_7261, 0x6255_C522_6469_6F20,
+                0x6255_C523_5244_5332, 0x6255_C524_2045_5254, 0x6255_C525_0D0D_0D0D,
+            ]);
+            assert_eq!(st.ert(), "Järviradio RDS2 ERT");
+            // Without the announcement the 12A groups mean nothing.
+            assert_eq!(hex(&[0x6255_C520_4AC3_A472]).ert(), "");
+        }
+
+        #[test]
+        fn programme_item_number() {
+            // PIN 0x7C54: day 15, 17:20.
+            assert_eq!(hex(&[0x6201_10E0_00E1_7C54]).pin, Some((15, 17, 20)));
+            // 0 means no programme item; day 0 is not valid and is ignored.
+            assert_eq!(hex(&[0x6201_10E0_00E1_7C54, 0x6201_10E0_00E1_0000]).pin, None);
+            assert_eq!(hex(&[0x6201_10E0_00E1_7C54, 0x6201_10E0_00E1_0454]).pin, Some((15, 17, 20)));
+        }
+
+        #[test]
+        fn call_signs() {
+            let mut st = hex(&[0x4569_00C8_CDCD_416E]);
+            assert_eq!(st.callsign(), None, "only for RBDS stations");
+            st.rbds = true;
+            assert_eq!(st.callsign().as_deref(), Some("KUFX"));
+            assert_eq!(rbds_call_sign(0x16C6).as_deref(), Some("KCOS"));
+            assert_eq!(rbds_call_sign(0xB203).as_deref(), Some("CBC Radio Two"));
+        }
+
+        #[test]
+        fn type_b_group_with_block_b_lost() {
+            // A 15B group, block B not received: C' carries the PI and D repeats B (PTY 9, no TP).
+            let mut dec = RdsDecoder::new();
+            for _ in 0..3 {
+                for b in [block(0x7827, 0), 0, block(0x7827, 4), block(0xF928, 3)] {
+                    (0..26).rev().for_each(|k| dec.push_bit(b >> k & 1 == 1));
+                }
+            }
+            assert_eq!((dec.state.pi, dec.state.pty, dec.state.tp), (Some(0x7827), 9, false));
+            // Blocks A and B both lost: the station stays and TA comes from D.
+            dec.group = [None, None, Some(0x7827), Some(0xF938)];
+            dec.c_prime = true;
+            dec.decode_group();
+            assert_eq!((dec.state.pi, dec.state.ta), (Some(0x7827), true));
+        }
+    }
+
+    /// Expectations from the NRSC-4-B D.7 rules: K stations are 0x1000 + 676·L2 + 26·L3 + L4 and W
+    /// stations 0x54A8 + the same (A = 0 … Z = 25); a zero digit is sent behind an A or AF prefix;
+    /// three-letter calls come from their table.
+    #[test]
+    fn rbds_call_signs_follow_the_rules() {
+        for (pi, call) in [
+            (0x1000, "KAAA"), (0x54A7, "KZZZ"), (0x54A8, "WAAA"), (0x994F, "WZZZ"),
+            // 0x1000 + 676·6 + 26·19 + 21 = 0x21DB; 0x54A6 is one below KZZZ.
+            (0x21DB, "KGTV"), (0x54A6, "KZZY"), (0x54C4, "WABC"),
+            // AFA1 → 1000, A1B2 → 10B2 (0xB2 = 26·6 + 22), AF12 → 1200 (0x200 = 26·19 + 18).
+            (0xAFA1, "KAAA"), (0xA1B2, "KAGW"), (0xAF12, "KATS"),
+            (0x9978, "WHO"), (0x99B9, "WRC"), (0xB10A, "NPR-2"),
+        ] {
+            assert_eq!(rbds_call_sign(pi).as_deref(), Some(call), "{pi:04X}");
+        }
+        for pi in [0x0FFF, 0x9961, 0x9EFF, 0xC201, 0xB0FF] {
+            assert_eq!(rbds_call_sign(pi), None, "{pi:04X}");
         }
     }
 }

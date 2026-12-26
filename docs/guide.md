@@ -187,7 +187,8 @@ OIRT stereo and blending to mono for weak WFM stations, clickable RDS alternativ
 *Follow when it fades* (off by default: after 3 s below the level you set it tries the station's
 strongest other frequency, stays only if that is 6 dB better after 2 s and otherwise comes back;
 *Back to …* returns to where it started), RDS characters the font lacks shown as close ones (‖ as ¦,
-arrows as ⬅ ⬆ ➡ ⬇),
+arrows as ⬅ ⬆ ➡ ⬇), RDS enhanced radio text, the programme's start time (PIN) and North
+American call signs,
 receive profiles (settings saved under a name), and *Show the sound*: the audio's spectrum,
 waterfall and scope with its level, strongest tone and SINAD. Each receiver can be switched off in
 the Receivers tab. Settings › Tuning › *No limits* lets any frequency through to the radio. The sound

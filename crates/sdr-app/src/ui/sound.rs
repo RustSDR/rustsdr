@@ -206,10 +206,12 @@ pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) {
                         );
                 }
                 for (key, tip) in [
+                    ("callsign", "Call sign, worked out from the station's PI code (North American RBDS)"),
                     ("long_ps", "Long station name (RDS)"),
                     ("pty_name", "Programme type (RDS)"),
                     ("ptyn", "Programme type in the station's own words (RDS)"),
                     ("country", "Country, from the station's country code (RDS)"),
+                    ("pin", "When the programme on now started: day of the month and time (RDS programme item number)"),
                 ] {
                     if let Some(t) = text(key) {
                         ui.label(RichText::new(t).small().color(theme::TEXT_DIM))
@@ -220,6 +222,10 @@ pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) {
             if let Some(rt) = text("rt") {
                 ui.add(egui::Label::new(RichText::new(rt).color(theme::TEXT_DIM)).wrap())
                     .on_hover_text("Radio text: song, show or news, sent by the station (RDS)");
+            }
+            if let Some(ert) = text("ert") {
+                ui.add(egui::Label::new(RichText::new(ert).color(theme::TEXT_DIM)).wrap())
+                    .on_hover_text("Enhanced radio text: a longer text in any script (RDS eRT)");
             }
             // RadioText+ marks which part of the radio text is the artist and the title.
             let tag = |k: &str| rds.and_then(|r| r["rt_plus"][k].as_str()).unwrap_or("");
