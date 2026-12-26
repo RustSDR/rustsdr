@@ -134,6 +134,15 @@ pub struct InteropArgs {
     /// Also stream audio over UDP as gqrx does (S16LE mono 48 kHz), e.g. 127.0.0.1:7355.
     #[arg(long, value_name = "HOST:PORT")]
     pub udp: Option<String>,
+    /// With --decode adsb: serve each Mode S frame in the Beast binary format on this TCP port, as
+    /// dump1090 does on 30005, for feeders and tar1090/readsb clients. A port is this computer only;
+    /// HOST:PORT (e.g. 0.0.0.0:30005) lets other computers in.
+    #[arg(long, num_args = 0..=1, default_missing_value = "30005", value_name = "[HOST:]PORT")]
+    pub beast: Option<String>,
+    /// With --decode adsb: serve BaseStation (SBS) text lines on this TCP port, as dump1090 does on
+    /// 30003, for Virtual Radar Server, PlanePlotter and the like. Same addresses as --beast.
+    #[arg(long, num_args = 0..=1, default_missing_value = "30003", value_name = "[HOST:]PORT")]
+    pub sbs: Option<String>,
 }
 
 /// A running rigctl server and the rig state to feed events into; keep both alive.
@@ -148,6 +157,11 @@ impl InteropArgs {
         let server = sdr_rigctl::net::spawn(("127.0.0.1", port), rig.clone(), move |c| _ = commands.send(c)).map_err(|e| format!("rigctl port {port}: {e}"))?;
         eprintln!("rigctl (gqrx-compatible) on {}", server.addr());
         Ok(Some((rig, server)))
+    }
+
+    /// Starts the ADS-B Beast and SBS servers asked for; feed it every event.
+    pub fn start_feed(&self) -> Result<sdr_ch_adsb::feed::Feed, String> {
+        sdr_ch_adsb::feed::Feed::start(self.beast.as_deref(), self.sbs.as_deref())
     }
 
     /// Wraps `sink` so the same audio also goes out over UDP when `--udp` is given.
@@ -331,6 +345,7 @@ pub fn listen(src: &SourceArgs, radio: &RadioArgs, interop: &InteropArgs, out: O
     let (tx, rx) = mpsc::channel();
     let retune = tx.clone();
     let rigctl = interop.start_rigctl(&seen, tx)?;
+    let feed = interop.start_feed()?;
     // --scan: the shared scanner, fed the squelch; the level counts 0.3 s after a retune.
     let list: Vec<(f64, bool)> = scan.iter().map(|&hz| (hz, false)).collect();
     let mut scanner = sdr_session::scan::Scanner::new(0.6, 3.0);
@@ -357,6 +372,9 @@ pub fn listen(src: &SourceArgs, radio: &RadioArgs, interop: &InteropArgs, out: O
     run_engine(engine, &rx, seconds, stop, |e| {
         if let Some((rig, _)) = &rigctl {
             rig.lock().unwrap().update(e);
+        }
+        if let Event::Plugin(p) = e {
+            feed.send(&p.kind, &p.payload);
         }
         // Decoded messages (from --decode) go to stdout as JSON lines; status stays on stderr.
         if let Event::Plugin(p) = e
@@ -520,7 +538,7 @@ mod tests {
     fn scan_hops_while_squelched() {
         use std::io::{BufRead, BufReader};
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let interop = InteropArgs { rigctl: Some(port), udp: None };
+        let interop = InteropArgs { rigctl: Some(port), ..Default::default() };
         let wav = std::env::temp_dir().join("rustsdr_scan_test.wav");
         // Runs until the test has seen both frequencies (a slow machine takes a while to start).
         let stop = Arc::new(AtomicBool::new(false));
@@ -555,7 +573,7 @@ mod tests {
         let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         udp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let interop = InteropArgs { rigctl: Some(port), udp: Some(udp.local_addr().unwrap().to_string()) };
+        let interop = InteropArgs { rigctl: Some(port), udp: Some(udp.local_addr().unwrap().to_string()), ..Default::default() };
         let wav = std::env::temp_dir().join("rustsdr_rigctl_test.wav");
         let listener = std::thread::spawn(move || {
             let src = SourceArgs { device: "demo".into(), freq: None, rate: None, gain: None, sets: vec![] };
@@ -579,6 +597,41 @@ mod tests {
         assert_eq!(ask("f", 1)[0].parse::<f64>().unwrap(), f + 100e3);
         assert_eq!(ask("m", 2), ["AM", "8000"]);
         assert!(ask("l STRENGTH", 1)[0].parse::<f64>().unwrap() > -150.0);
+        listener.join().unwrap().unwrap();
+    }
+
+    /// `listen --decode adsb --beast --sbs` on the demo's aircraft: both ports send what it decodes.
+    #[test]
+    fn adsb_outputs_serve_demo_aircraft() {
+        use std::io::{BufRead, BufReader, Read};
+        let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (beast, sbs) = (free(), free());
+        let interop = InteropArgs { beast: Some(beast.to_string()), sbs: Some(sbs.to_string()), ..Default::default() };
+        let wav = std::env::temp_dir().join("rustsdr_adsb_feed_test.wav");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let listener = std::thread::spawn(move || {
+            let src = SourceArgs { device: "demo".into(), freq: Some(1090e6), rate: Some(2.4e6), gain: None, sets: vec![] };
+            let radio = RadioArgs { mode: None, bandwidth: None, offset: None, squelch: None, volume: 1.0, decode: vec!["adsb".into()] };
+            listen(&src, &radio, &interop, Some(wav), Some(60.0), None, &[], &stop2)
+        });
+        let connect = |port: u16| {
+            let s = (0..100).find_map(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                std::net::TcpStream::connect(("127.0.0.1", port)).ok()
+            }).expect("ADS-B output did not start");
+            s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            s
+        };
+        let (mut b, s) = (connect(beast), connect(sbs));
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).unwrap();
+        let mut head = [0u8; 2];
+        b.read_exact(&mut head).unwrap();
+        stop.store(true, Ordering::Relaxed);
+        assert!(line.starts_with("MSG,") && line.ends_with("\r\n"), "{line:?}");
+        assert_eq!(head[0], 0x1a);
+        assert!(matches!(head[1], b'2' | b'3'), "{head:?}");
         listener.join().unwrap().unwrap();
     }
 }

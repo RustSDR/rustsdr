@@ -165,10 +165,19 @@ pub async fn serve(src: SourceArgs, radio: RadioArgs, interop: InteropArgs, args
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let rigctl = interop.start_rigctl(&opened, cmd_tx.clone())?;
     let rig = rigctl.as_ref().map(|(rig, _)| rig.clone());
+    let feed = interop.start_feed()?;
+    let tick = move |e: &Event| {
+        if let Some(rig) = &rig {
+            rig.lock().unwrap().update(e);
+        }
+        if let Event::Plugin(p) = e {
+            feed.send(&p.kind, &p.payload);
+        }
+    };
     let mut engine = Engine::from_session(session);
     // Browsers get each receiver's own audio (taps); the mix only feeds `--udp`.
     engine.set_audio(interop.with_udp(Box::new(|_| {}))?);
-    spawn_engine(engine, cmd_rx, out.clone(), iq.clone(), snapshot.clone(), rig, stop.clone());
+    spawn_engine(engine, cmd_rx, out.clone(), iq.clone(), snapshot.clone(), tick, stop.clone());
 
     let app = App { commands: Arc::new(Mutex::new(cmd_tx)), out, iq, snapshot, token: token.clone().map(Into::into), read_only: args.read_only, channels: args.presets.map(Into::into), edit_channels: args.edit_presets, map_tiles: args.map_tiles.map(Into::into) };
     let listener = tokio::net::TcpListener::bind(args.listen).await.map_err(|e| format!("cannot listen on {}: {e}", args.listen))?;
@@ -330,8 +339,8 @@ fn vfo_iq(iq_out: broadcast::Sender<Message>, id: u32) -> sdr_session::IqTap {
     })
 }
 
-/// Runs the engine on its own thread, fanning events out to every browser (and the rigctl state).
-fn spawn_engine(mut engine: Engine, commands: mpsc::Receiver<Command>, out: broadcast::Sender<Message>, iq: broadcast::Sender<Message>, snapshot: Arc<Mutex<Snapshot>>, rig: Option<Arc<Mutex<sdr_rigctl::Rig>>>, stop: Arc<AtomicBool>) {
+/// Runs the engine on its own thread, fanning events out to every browser (and `tick`: rigctl, ADS-B outputs).
+fn spawn_engine(mut engine: Engine, commands: mpsc::Receiver<Command>, out: broadcast::Sender<Message>, iq: broadcast::Sender<Message>, snapshot: Arc<Mutex<Snapshot>>, mut tick: impl FnMut(&Event) + Send + 'static, stop: Arc<AtomicBool>) {
     std::thread::Builder::new()
         .name("dsp".into())
         .spawn(move || {
@@ -366,9 +375,7 @@ fn spawn_engine(mut engine: Engine, commands: mpsc::Receiver<Command>, out: broa
                         Event::ChannelRemoved { .. } => channels = channels.saturating_sub(1),
                         _ => {}
                     }
-                    if let Some(rig) = &rig {
-                        rig.lock().unwrap().update(&e);
-                    }
+                    tick(&e);
                     match &e {
                         Event::Spectrum { center_hz, sample_rate, db } => {
                             if last_frame.elapsed().as_secs_f64() >= 1.0 / NET_FPS {
@@ -385,6 +392,8 @@ fn spawn_engine(mut engine: Engine, commands: mpsc::Receiver<Command>, out: broa
                     }
                     match &e {
                         Event::Spectrum { .. } => {}
+                        // One per aircraft frame: for the Beast/SBS ports only.
+                        Event::Plugin(p) if p.kind == sdr_ch_adsb::FRAME_KIND => {}
                         // The same plain-language title and advice as the desktop app's error banner.
                         Event::Error(raw) => {
                             let (title, fix) = sdr_diagnose::explain(raw);

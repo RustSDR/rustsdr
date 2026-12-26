@@ -27,6 +27,10 @@ The details show more when the aircraft sends it:
 - **From ADS-B.** Aircraft on the ground (taxiing at the airport), airspeed and heading, emergency state (medical, minimum fuel, no radio …), collision-avoidance advisories (ACAS RA), autopilot settings and modes, and the ADS-B version and position quality (NACp, NIC, SIL). Ground positions need your location in the settings, or an earlier airborne position of the same aircraft.
 - **Relayed traffic.** In some countries ground stations repeat traffic on 1090 MHz: *TIS-B* (from radar) and *ADS-R* (from other ADS-B links). These are marked *Relayed by*. A relayed aircraft without an ICAO address is shown with a `~` before its number.
 
+## Feeding other programs
+
+RustSDR can serve the aircraft the way dump1090 does, so feeders and plotting programs (Virtual Radar Server, tar1090 and readsb clients, PlanePlotter, the FlightAware and ADS-B Exchange feeders) can use it as their receiver. Settings › Network › Other programs › *Aircraft feed* turns on two TCP ports, both off by default: **Beast** (port 30005) sends every good Mode S frame in the Beast binary format, and **BaseStation (SBS)** (port 30003) sends text lines (`MSG,1` call sign, `MSG,3` position, `MSG,4` speed, `MSG,5` and `MSG,6` altitude and squawk), with times in UTC. Only programs on this computer can connect unless you tick *Let other computers connect*. On the command line: `rustsdr listen -d rtlsdr -f 1090M -r 2.4M --decode adsb --beast --sbs` or `rustsdr-node --decode adsb@1090M --beast --sbs`; give `HOST:PORT` (e.g. `--beast 0.0.0.0:30005`) to let other computers in. Frames with one wrong bit, or two weak ones, are repaired by the checksum before they are sent.
+
 The aircraft tracks heard here are also what Workbench › *Aircraft Doppler* (desktop) matches against the engine tones in an audio recording of your own, to say where it was made. See [Aircraft Doppler](../guide.md#aircraft-doppler-where-a-recording-was-made).
 
 ## Scan

@@ -69,6 +69,15 @@ struct Args {
     /// The radio the decoders use (an id from --devices; default: the first one free).
     #[arg(long)]
     decode_device: Option<String>,
+    /// With --decode adsb@1090M: serve each Mode S frame in the Beast binary format on this TCP port,
+    /// as dump1090 does on 30005, for feeders and tar1090/readsb clients. A port is this computer
+    /// only; HOST:PORT (e.g. 0.0.0.0:30005) lets other computers in.
+    #[arg(long, num_args = 0..=1, default_missing_value = "30005", value_name = "[HOST:]PORT", requires = "decode")]
+    beast: Option<String>,
+    /// With --decode adsb@1090M: serve BaseStation (SBS) text lines on this TCP port, as dump1090
+    /// does on 30003, for Virtual Radar Server, PlanePlotter and the like. Same addresses as --beast.
+    #[arg(long, num_args = 0..=1, default_missing_value = "30003", value_name = "[HOST:]PORT", requires = "decode")]
+    sbs: Option<String>,
     /// List the radios and exit.
     #[arg(long)]
     devices: bool,
@@ -102,7 +111,7 @@ fn parse_decode(s: &str) -> Result<(String, f64), String> {
 /// start: Raspberry Pi OS mounts it at /boot/firmware, older releases at /boot.
 const SETUP_FILES: [&str; 2] = ["/boot/firmware/rustsdr-node.txt", "/boot/rustsdr-node.txt"];
 /// What it may set: the long options, without their dashes.
-const SETUP_KEYS: &[&str] = &["name", "port", "bind", "ws", "rtl-tcp", "rtl-tcp-device", "max-rate", "no-mdns", "demo", "decode", "presence", "decode-device"];
+const SETUP_KEYS: &[&str] = &["name", "port", "bind", "ws", "rtl-tcp", "rtl-tcp-device", "max-rate", "no-mdns", "demo", "decode", "presence", "decode-device", "beast", "sbs"];
 const SETUP_FLAGS: &[&str] = &["no-mdns", "demo", "presence"];
 
 /// `key = value` lines (`#` starts a comment) as command-line options: `name = Roof Pi` gives
@@ -508,7 +517,8 @@ fn run(args: Args) -> Result<(), String> {
                 .clone()
         };
         eprintln!("Decoding on {}: {}", info.label, node.feeds.join(", "));
-        start_decoders(&node, info, args.decode.clone(), args.demo, args.presence);
+        let feed = sdr_ch_adsb::feed::Feed::start(args.beast.as_deref(), args.sbs.as_deref())?;
+        start_decoders(&node, info, args.decode.clone(), args.demo, args.presence, Arc::new(feed));
     }
     if let Some(port) = args.ws {
         let ws = TcpListener::bind(SocketAddr::new(args.bind, port)).map_err(|e| format!("cannot listen on WebSocket port {port}: {e}"))?;
@@ -697,6 +707,7 @@ fn start_decoders(
     list: Vec<(String, f64)>,
     demo: bool,
     presence: bool,
+    feed: Arc<sdr_ch_adsb::feed::Feed>,
 ) {
     node.busy
         .lock()
@@ -706,7 +717,7 @@ fn start_decoders(
     std::thread::spawn(move || {
         loop {
             node.beat.store(unix_now(), Ordering::Relaxed);
-            if let Err(e) = run_decoders(&node, &info, &list, demo, presence) {
+            if let Err(e) = run_decoders(&node, &info, &list, demo, presence, &feed) {
                 eprintln!("decoders: {e}; starting again in 10 s");
             }
             std::thread::sleep(Duration::from_secs(10));
@@ -720,6 +731,7 @@ fn run_decoders(
     list: &[(String, f64)],
     demo: bool,
     presence: bool,
+    feed: &sdr_ch_adsb::feed::Feed,
 ) -> Result<(), String> {
     let error = |ev: &[Event]| {
         ev.iter()
@@ -798,6 +810,9 @@ fn run_decoders(
         for e in events {
             if let (Some(c), Event::Plugin(p)) = (&mut counter, &e) {
                 c.observe(t as u64, &p.kind, &p.payload);
+            }
+            if let Event::Plugin(p) = &e {
+                feed.send(&p.kind, &p.payload);
             }
             match e {
                 Event::Error(m) => return Err(m),
@@ -1401,7 +1416,7 @@ mod tests {
             .into_iter()
             .find(|d| d.driver == "demo")
             .unwrap();
-        start_decoders(&node, demo, vec![("adsb".into(), 1090e6)], true, false);
+        start_decoders(&node, demo, vec![("adsb".into(), 1090e6)], true, false, Default::default());
         let addr = serve(node).to_string();
         sdr_dev_node::set_key("n2", "ccccdddd");
         sdr_dev_node::remember(&addr);

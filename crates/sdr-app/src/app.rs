@@ -401,6 +401,9 @@ pub struct App {
     last_scan: f64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) rigctl: Option<crate::ui::network::Rigctl>,
+    /// The aircraft decoder's Beast and SBS servers, while on.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) adsb_feed: sdr_ch_adsb::feed::Feed,
     pub(crate) space: crate::ui::space::Space,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) transcripts: crate::ui::transcribe::Transcripts,
@@ -639,6 +642,8 @@ impl App {
             last_scan: 0.0,
             #[cfg(not(target_arch = "wasm32"))]
             rigctl: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            adsb_feed: Default::default(),
             space: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             transcripts: Default::default(),
@@ -1131,6 +1136,10 @@ impl App {
         let ev = self.name_call(ev);
         #[cfg(not(target_arch = "wasm32"))]
         self.rigctl_event(&ev);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Event::Plugin(p) = &ev {
+            self.adsb_feed.send(&p.kind, &p.payload);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.mcp_event(&ev);
         if let Event::Plugin(p) = &ev {

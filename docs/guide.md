@@ -1208,6 +1208,7 @@ rustsdr listen -d hackrf -f 145.5M -m nfm --squelch -60 --gain 40 --set amp=true
 rustsdr listen -d rtlsdr -f 446M -m nfm --squelch -60 --scan 446.00625M,446.01875M,446.03125M   # stop where the squelch opens
 rustsdr record -d rtlsdr -f 433.92M -r 2.048M --seconds 10 --out keyfob.cu8
 rustsdr listen -d "keyfob.cu8?rate=2048000&freq=433920000" -m am
+rustsdr listen -d rtlsdr -f 1090M -r 2.4M --decode adsb --beast --sbs   # aircraft for feeders and plotters, as dump1090's ports 30005 (Beast) and 30003 (SBS); HOST:PORT lets other computers in
 rustsdr power -d rtlsdr -f 88M:108M -b 256 -t 1 --format csv -o fm.csv   # sweep a range (rtl_power-style CSV)
 rustsdr satfix pass.wav --tle weather.txt --norad 57166 --mode qpsk   # your position from a satellite pass
 rustsdr flyover spectrogram rec.wav rec.spec   # where a recording was made, from aircraft flyovers (see Aircraft Doppler)

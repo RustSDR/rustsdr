@@ -96,6 +96,7 @@ pub fn is_message(kind: &str) -> bool {
         kind,
         "level"
             | "adsb"
+            | "modes_frame"
             | "uat_status"
             | "analysis"
             | "video"

@@ -8,6 +8,7 @@ use super::record::Kind;
 use super::theme;
 use crate::app::App;
 use eframe::egui::{self, RichText};
+use sdr_ch_adsb::feed::Feed;
 use sdr_core::{Command, Event};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -25,6 +26,13 @@ pub(crate) struct NetPrefs {
     /// JS8 spots to JS8Call's JS8NET, and `@APRSIS GRID` reports to APRS-IS (`ui::spots`).
     pub js8net: bool,
     pub aprsis: bool,
+    /// The aircraft decoder's frames as dump1090 serves them: Beast binary and BaseStation (SBS) text.
+    pub beast: bool,
+    pub beast_port: u16,
+    pub sbs: bool,
+    pub sbs_port: u16,
+    /// Let other computers connect to those two ports (else this computer only).
+    pub adsb_lan: bool,
 }
 
 impl Default for NetPrefs {
@@ -38,6 +46,11 @@ impl Default for NetPrefs {
             wsprnet: false,
             js8net: false,
             aprsis: false,
+            beast: false,
+            beast_port: 30005,
+            sbs: false,
+            sbs_port: 30003,
+            adsb_lan: false,
         }
     }
 }
@@ -101,6 +114,16 @@ impl App {
             }
             (Some(_), false) => self.rigctl = None,
             _ => {}
+        }
+        let host = if want.adsb_lan { std::net::Ipv4Addr::UNSPECIFIED } else { std::net::Ipv4Addr::LOCALHOST };
+        let at = |on: bool, port: u16| on.then(|| std::net::SocketAddr::from((host, port)));
+        if let Err(e) = Feed::serve(&mut self.adsb_feed.beast, at(want.beast, want.beast_port)) {
+            self.prefs.net.beast = false;
+            self.error(format!("Beast output port {}: {e}", want.beast_port));
+        }
+        if let Err(e) = Feed::serve(&mut self.adsb_feed.sbs, at(want.sbs, want.sbs_port)) {
+            self.prefs.net.sbs = false;
+            self.error(format!("SBS output port {}: {e}", want.sbs_port));
         }
         let mut udp = UDP.lock().unwrap();
         if want.udp && udp.is_none() {
@@ -256,6 +279,31 @@ impl App {
                     .color(theme::GOOD),
             );
         }
+        }
+
+        if theme::fold(ui, "Aircraft feed (Beast, SBS)", "Serves what the aircraft decoder receives the way dump1090 does, for feeders and plotting programs: Virtual Radar Server, tar1090, PlanePlotter, FlightAware and ADS-B Exchange feeders.") {
+            let net = &mut self.prefs.net;
+            for (on, port, label, tip) in [
+                (&mut net.beast, &mut net.beast_port, "Beast on port", "Every Mode S frame the aircraft decoder receives, in the Beast binary format, like dump1090's port 30005: for feeders and tar1090/readsb."),
+                (&mut net.sbs, &mut net.sbs_port, "BaseStation (SBS) on port", "Text lines in the BaseStation format, like dump1090's port 30003: for Virtual Radar Server, PlanePlotter and similar programs."),
+            ] {
+                ui.horizontal(|ui| {
+                    changed |= ui.checkbox(on, label).on_hover_text(tip).changed();
+                    ui.add_enabled(!*on, egui::DragValue::new(port).range(1024..=65535))
+                        .on_hover_text("TCP port; dump1090 uses 30005 for Beast and 30003 for SBS")
+                        .on_disabled_hover_text("Turn it off to change the port");
+                });
+            }
+            changed |= ui
+                .checkbox(&mut net.adsb_lan, "Let other computers connect")
+                .on_hover_text("Off: only programs on this computer can connect. On: any computer that can reach this one, for a feeder or plotter elsewhere on your network.")
+                .changed();
+            let running: Vec<String> = [&self.adsb_feed.beast, &self.adsb_feed.sbs].into_iter().flatten().map(|b| b.addr().to_string()).collect();
+            let status = match running.is_empty() {
+                true => ("Off".into(), theme::TEXT_DIM),
+                false => (format!("Listening on {}. Start the aircraft decoder for data.", running.join(" and ")), theme::GOOD),
+            };
+            ui.label(RichText::new(status.0).small().color(status.1));
         }
 
         theme::more(ui, "links for JS8 programs", |ui| {

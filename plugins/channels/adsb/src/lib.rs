@@ -1,10 +1,12 @@
 //! ADS-B / Mode S receiver channel for 1090 MHz. Emits `aircraft` events (one JSON object per
-//! aircraft, a few times a second) and an `adsb` stats event.
+//! aircraft, a few times a second), an `adsb` stats event, and a [`FRAME_KIND`] event per good
+//! frame for the Beast and SBS outputs ([`feed`]).
 //!
 //! Demodulation: magnitude, linearly resampled to 8 MS/s (4 samples per 0.5 µs chip), preamble
 //! search at both sample phases, PPM bits with a confidence each, CRC-24 with one-bit repair and
 //! two-bit repair among the least confident bits for DF17/18.
 
+pub mod feed;
 pub mod fisb;
 pub mod modes;
 pub mod synth;
@@ -21,6 +23,10 @@ pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(AdsbPlugin);
     reg.add_rx_channel(uat::UatPlugin);
 }
+
+/// Event kind of each good Mode S frame: `hex`, `t` (s, sample clock), `signal` (magnitude) and the
+/// BaseStation fields `icao`, `msg` and what the frame says (see [`feed::sbs`]). Too frequent for logs.
+pub const FRAME_KIND: &str = "modes_frame";
 
 /// Mode S downlink frequency.
 pub const FREQ_HZ: f64 = 1_090_000_000.0;
@@ -208,7 +214,7 @@ impl Adsb {
         }
         self.resample();
         self.now_s += self.abs.len() as f64 / (self.step * SPU as f64 * 1e6);
-        let used = self.scan();
+        let used = self.scan(out);
         self.mag.drain(..used);
         if self.now_s >= self.next_report_s {
             self.next_report_s = self.now_s + REPORT_S;
@@ -217,7 +223,7 @@ impl Adsb {
     }
 
     /// Scans `self.mag` for messages, keeping the tail that may hold a message cut off by the block end.
-    fn scan(&mut self) -> usize {
+    fn scan(&mut self, out: &mut ChannelOutput) -> usize {
         let m = &self.mag;
         let mut found = Vec::new();
         let mut i = 0;
@@ -255,7 +261,10 @@ impl Adsb {
                 });
                 if let Some((bits, icao, fixed, n, start)) = decoded {
                     self.repaired += fixed as u32;
-                    found.push((bits, icao));
+                    // Start time (the block end is `now_s`) and the preamble pulses' level.
+                    let t = self.now_s - (m.len() - start) as f64 / (SPU as f64 * 1e6);
+                    let signal = [0.0, 1.0, 3.5, 4.5].map(|u| chip(m, start, u)).iter().sum::<f32>() / 4.0;
+                    found.push((bits, icao, t, signal));
                     i = start + (8 + n) * SPU;
                     continue;
                 }
@@ -267,9 +276,10 @@ impl Adsb {
             let avg = (sum / i as f64) as f32;
             self.noise = if self.noise == 0.0 { avg } else { 0.99 * self.noise + 0.01 * avg };
         }
-        for (bits, icao) in found {
+        for (bits, icao, t, signal) in found {
             self.good += 1;
-            self.update(&bits, icao);
+            let info = self.update(&bits, icao);
+            out.events.push(PluginEvent { source: 0, kind: FRAME_KIND.into(), payload: self.frame(&bits, &info, t, signal) });
         }
         i
     }
@@ -324,7 +334,51 @@ impl Adsb {
         })
     }
 
-    fn update(&mut self, bits: &[u8], icao: u32) {
+    /// The [`FRAME_KIND`] payload of a frame just added to its track.
+    fn frame(&self, bits: &[u8], info: &Info, t: f64, signal: f32) -> Value {
+        let df = field(bits, 0, 5);
+        let tc = field(bits, 32, 5);
+        let msg = match df {
+            17 | 18 => match tc {
+                1..=4 => 1,
+                5..=8 => 2,
+                9..=18 | 20..=22 => 3,
+                19 => 4,
+                _ => 0,
+            },
+            4 | 20 => 5,
+            5 | 21 => 6,
+            0 | 16 => 7,
+            11 => 8,
+            _ => 0,
+        };
+        let track = &self.tracks[&(info.icao | (info.non_icao as u32) << 24)].a;
+        // Flight status of a surveillance reply: alert (code changed or emergency), SPI, on the ground.
+        let fs = matches!(df, 4 | 5 | 20 | 21).then(|| field(bits, 5, 3));
+        let pos = matches!(msg, 2 | 3);
+        serde_json::json!({
+            "hex": modes::to_hex(bits),
+            "t": t,
+            "signal": signal,
+            "icao": track.icao,
+            "msg": msg,
+            "callsign": info.callsign,
+            "altitude_ft": info.altitude_ft,
+            "speed_kt": info.speed_kt,
+            "track_deg": info.track_deg,
+            // The aircraft's latest fix: CPR needs its earlier frames.
+            "lat": track.lat.filter(|_| pos),
+            "lon": track.lon.filter(|_| pos),
+            "vrate_fpm": info.vrate_fpm,
+            "squawk": info.squawk,
+            "alert": fs.map(|f| matches!(f, 2..=4)),
+            "emergency": info.squawk.filter(|_| msg == 6).map(|s| matches!(s, 7500 | 7600 | 7700)),
+            "spi": fs.map(|f| matches!(f, 4 | 5)),
+            "on_ground": info.on_ground.or(fs.filter(|f| *f < 4).map(|f| f & 1 == 1)),
+        })
+    }
+
+    fn update(&mut self, bits: &[u8], icao: u32) -> Info {
         let info: Info = modes::decode_with(bits, icao, &self.known(icao));
         let now = self.now_s;
         let receiver = self.settings.receiver;
@@ -371,7 +425,7 @@ impl Adsb {
                 t.a.lat = Some(la);
                 t.a.lon = Some(lo);
             }
-            return;
+            return info;
         }
         if let Some((odd, lat, lon)) = info.cpr {
             if odd {
@@ -402,6 +456,7 @@ impl Adsb {
                 }
             }
         }
+        info
     }
 
     fn report(&mut self, out: &mut ChannelOutput) {

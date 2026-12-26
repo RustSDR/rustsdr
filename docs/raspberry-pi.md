@@ -141,9 +141,11 @@ bytes instead of megabits.
 rustsdr-node --decode adsb@1090M                       # aircraft
 rustsdr-node --decode ais@162M                         # ships (both AIS channels)
 rustsdr-node --decode ism@433.92M                      # weather stations, sensors
+rustsdr-node --decode adsb@1090M --beast --sbs         # aircraft for a feeder or plotter (dump1090's ports 30005, 30003)
 ```
 - Decoders: adsb, ais, aprs, digital (DMR, dPMR, NXDN, P25, YSF, D-Star, M17), ism, lora, pager, tones.
 - They share one radio (`--decode-device ID`, default the first free one), so their frequencies must lie within 2 MHz of each other. That radio shows as "in use".
+- `--beast` and `--sbs` (with adsb) serve the aircraft as dump1090 does: Beast frames on port 30005 and BaseStation text lines on port 30003, to a feeder or plotter on the Pi itself; `--beast 0.0.0.0:30005` lets other computers connect.
 - Every message goes to the log as a JSON line: `journalctl -u rustsdr-node -o cat | grep kind`.
 - A paired RustSDR picks them up by itself and shows them under **🌐 Pis** in the top bar, from every Pi at once.
 - `--presence` (opt-in) adds a **presence counter**: once a minute a `presence` event with how many distinct
@@ -159,7 +161,7 @@ To add options to the service, run `sudo systemctl edit --full rustsdr-node` and
 ```
 rustsdr-node [--name "Roof Pi"] [--port 7373] [--bind 0.0.0.0] [--ws 7374] [--max-rate 1.2M]
              [--rtl-tcp 1234 [--rtl-tcp-device ID]] [--no-mdns] [--demo]
-             [--decode PLUGIN@FREQ ... [--decode-device ID] [--presence]]
+             [--decode PLUGIN@FREQ ... [--decode-device ID] [--presence] [--beast [HOST:]PORT] [--sbs [HOST:]PORT]]
              [--devices] [--show-code] [--key-file PATH]
 ```
 `--demo` adds the virtual demo radio, for trying the setup without hardware.
