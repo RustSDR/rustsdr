@@ -215,7 +215,6 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 - [ ] Meteor LRPT RGB composites (123 and 125), north-up flip, then a map projection from the orbit data. S, then M.
 - [ ] Meshtastic: more port numbers (traceroute, neighbour info, waypoint, map report, routing, power and air-quality telemetry), and the frequency slot computed from region and preset. S each.
 - [ ] LoRaWAN header for sync word 0x34 frames: DevAddr hashed, payload left opaque. S.
-- [ ] IQ files: read the centre frequency from the WAV `auxi` chunk and HDSDR file names. S.
 - [ ] RDS: enhanced RadioText, RBDS call signs, PIN, and type-B groups when block 2 is lost (redsea, MIT); RDS2 and station logos later. S each, RDS2 L.
 - [ ] DAB: SPI and slideshow carried in X-PAD; Journaline; check the 9 `[unverified]` MOT tags in `docs/specs/dab.md` against TS 101 499 and EN 301 234, which now download. S–M.
 - [ ] RS41: calibrated humidity and pressure, XDATA (ozone sensors) and the configuration block (rs41mod.c, GPL-3.0; the calibration is cleanest from ra-firmware `src/rs41/rs41metrology.c` and `rs41calibconfig.c`, BSD-3-Clause). M.

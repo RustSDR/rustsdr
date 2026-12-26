@@ -92,12 +92,13 @@ impl FileDevices {
         let (name, query) = info.id.split_once('?').unwrap_or((&info.id, ""));
         let param = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')).map(str::to_string);
         let mem = self.memory.lock().unwrap().get(name).cloned();
-        let src: Box<dyn Source> = match mem {
+        let mut src: Box<dyn Source> = match mem {
             Some(b) => Box::new(Cursor::new(Bytes(b))),
             None => Box::new(BufReader::new(std::fs::File::open(name).map_err(|e| Error::Device(format!("{name}: {e}")))?)),
         };
         let (name_freq, name_rate) = from_file_name(name);
-        let freq = param("freq").and_then(|v| v.parse().ok()).or(name_freq).unwrap_or(0.0);
+        let freq_given = param("freq").and_then(|v| v.parse().ok()).or(name_freq);
+        let mut freq = freq_given.unwrap_or(0.0);
         let rate_param = param("rate").and_then(|v| v.parse().ok()).or(name_rate);
         let lower = name.to_lowercase();
 
@@ -130,6 +131,9 @@ impl FileDevices {
         }
 
         let (reader, rate) = if lower.ends_with(".wav") {
+            if freq_given.is_none() {
+                freq = wav_auxi_freq(&mut src).unwrap_or(freq);
+            }
             let wav = hound::WavReader::new(src).map_err(|e| Error::Device(format!("{name}: {e}")))?;
             let spec = wav.spec();
             if spec.channels != 2 {
@@ -284,15 +288,57 @@ fn sigmf_meta(bytes: &[u8]) -> std::result::Result<Meta, String> {
     Ok(Meta { fmt, rate: g["core:sample_rate"].as_f64(), freq: v["captures"][0]["core:frequency"].as_f64(), annotations })
 }
 
-/// (center frequency, sample rate) from SDR++ or gqrx recording names.
+/// (center frequency, sample rate) from SDR++, gqrx or HDSDR recording names.
 fn from_file_name(path: &str) -> (Option<f64>, Option<f64>) {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let parts: Vec<&str> = name.split(['_', '.']).collect();
     if parts.first() == Some(&"gqrx") && parts.len() >= 6 {
         return (parts[3].parse().ok(), parts[4].parse().ok());
     }
-    let freq = parts.iter().find_map(|p| p.strip_suffix("Hz")?.parse().ok());
+    // HDSDR writes e.g. `HDSDR_20240101_120000Z_7075kHz_RF.wav`; SDR++ `..._145500000Hz_...`.
+    let freq = parts.iter().find_map(|p| parse_hz(p));
     (freq, None)
+}
+
+/// A number with a frequency unit, e.g. `7075kHz` or `145500000Hz`, as Hz. `MHz` and `kHz` end in
+/// `Hz`, so the larger units are tried first.
+fn parse_hz(p: &str) -> Option<f64> {
+    for (suffix, scale) in [("MHz", 1e6), ("kHz", 1e3), ("Hz", 1.0)] {
+        if let Some(n) = p.strip_suffix(suffix) {
+            return Some(n.parse::<f64>().ok()? * scale);
+        }
+    }
+    None
+}
+
+/// The centre frequency (Hz) from a WAV `auxi` chunk, as HDSDR, SDR-Radio and SpectraVue write it.
+/// After the 12-byte RIFF/WAVE header, each chunk is a 4-byte id, a little-endian u32 size and that
+/// many data bytes (padded to even). The `auxi` data is two 16-byte SYSTEMTIMEs then CenterFreq, a
+/// u32 at offset 32. Leaves `src` back at the start for the WAV reader.
+/// shortcut: CenterFreq is a u32, so this caps at ~4.29 GHz; widen if a writer stores it as u64.
+fn wav_auxi_freq(src: &mut Box<dyn Source>) -> Option<f64> {
+    fn scan(src: &mut Box<dyn Source>) -> Option<f64> {
+        let mut head = [0u8; 12];
+        src.read_exact(&mut head).ok()?;
+        if &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" {
+            return None;
+        }
+        loop {
+            let mut ch = [0u8; 8];
+            src.read_exact(&mut ch).ok()?;
+            let size = u32::from_le_bytes(ch[4..8].try_into().unwrap()) as u64;
+            if &ch[0..4] == b"auxi" {
+                let mut data = [0u8; 36];
+                src.read_exact(&mut data).ok()?;
+                let f = u32::from_le_bytes(data[32..36].try_into().unwrap());
+                return (f > 0).then_some(f as f64);
+            }
+            src.seek(SeekFrom::Current((size + (size & 1)) as i64)).ok()?;
+        }
+    }
+    let freq = scan(src);
+    let _ = src.seek(SeekFrom::Start(0));
+    freq
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -624,6 +670,43 @@ mod tests {
         let mut buf = [Complex32::default(); 2];
         d.read(&mut buf).unwrap();
         assert_eq!(buf[0], Complex32::new(0.5, -0.5));
+    }
+
+    #[test]
+    fn wav_auxi_and_hdsdr_name() {
+        // A 2-channel WAV with an `auxi` chunk (HDSDR-style) carrying CenterFreq = 100 MHz.
+        let mut auxi = [0u8; 36];
+        auxi[32..36].copy_from_slice(&100_000_000u32.to_le_bytes());
+        let mut fmt = Vec::new();
+        for v in [1u16, 2] {
+            fmt.extend_from_slice(&v.to_le_bytes()); // PCM, 2 channels
+        }
+        fmt.extend_from_slice(&48_000u32.to_le_bytes()); // sample rate
+        fmt.extend_from_slice(&(48_000u32 * 4).to_le_bytes()); // byte rate
+        for v in [4u16, 16] {
+            fmt.extend_from_slice(&v.to_le_bytes()); // block align, bits per sample
+        }
+        let data: Vec<u8> = [16384i16, -16384, 0, 32767].iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut body = Vec::new();
+        for (id, chunk) in [(b"auxi", &auxi[..]), (b"fmt ", &fmt[..]), (b"data", &data[..])] {
+            body.extend_from_slice(id);
+            body.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+            body.extend_from_slice(chunk);
+        }
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&((4 + body.len()) as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(&body);
+
+        let dev = FileDevices::default();
+        // The name says 7075 kHz, so it wins over the auxi chunk's 100 MHz.
+        dev.add_bytes("HDSDR_20240101_120000Z_7075kHz_RF.wav", wav.clone());
+        let d = open(&dev, "HDSDR_20240101_120000Z_7075kHz_RF.wav").unwrap();
+        assert_eq!((d.sample_rate(), d.frequency()), (48_000.0, 7_075_000.0));
+        // With no frequency in the name, the auxi chunk gives it.
+        dev.add_bytes("capture.wav", wav);
+        assert_eq!(open(&dev, "capture.wav").unwrap().frequency(), 100_000_000.0);
     }
 
     #[test]
