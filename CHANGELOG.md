@@ -80,6 +80,11 @@ What changed for users, newest first. The git history has the detail.
   measured pressure; before the calibration is in, no guessed values are shown.
 - RS41 sondes show their subtype (RS41-SG, -SGP, -SGM), firmware, mainboard, whether burst kill
   is on and the kill countdown once it runs.
+- Radiosondes: balloon bursts are noticed (a message, a Burst row, and a 💥 marker on the Balloons map at the top
+  of the flight). The Meteo-Radiy decoder is the MRZ-H1 (MP3-H1), checked on frames of a real flight, with the
+  serial as SondeHub shows it, each second reported once, and the latitude/longitude frame variant. The RS41's
+  configuration table is checked by its own CRC and adds the set frequency, the mainboard and pressure-sensor
+  serials and the launch altitude.
 - Sonde scan: a band that steps through 400–406 MHz in four steps, every sonde in each, longer
   where sondes are usually heard, and holding while one comes down within 30 km.
 - Every sonde in view: a band that decodes every radiosonde within about ±1 MHz at once, each
