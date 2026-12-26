@@ -122,6 +122,17 @@ only when the subtype ends in P; humidity is corrected with that pressure, else 
 GPS height, else 30 hPa, and then moved from the element's temperature to the air's with the Hyland–Wexler
 saturation pressure. Before the calibration is in, the RS41 reports no temperature, humidity or pressure.
 
+RS41 XDATA (block 0x7E, `xdata.rs`, ported from xng): instruments on the sonde's serial port. Data byte 0 is
+skipped; the rest is ASCII up to a NUL: instrument type (2 hex digits), chain position (2), then the instrument's
+fields. Each packet goes into `extra.xdata` as `"NAME#chain: fields"` (unknown types as `0xNN`). OIF411 (0x05),
+16 hex digits: pump temperature (4, sign bit 0x8000, 0.01 °C), cell current (5, 10 nA), battery (2, 0.1 V), pump
+current (3, mA), external voltage (2, 0.1 V); with a 17th character `I` it is an ID packet instead (serial 8 ASCII,
+diagnostics 4 hex, software version 4 hex in hundredths). ECC (0x01), 6 hex bytes: cell current u16 BE nA, pump
+temperature i16 BE 0.01 °C, pump current mA, battery 0.1 V. CFH (0x08): four raw hex fields (6, 6, 4, 4), scaling
+not public. Ozone partial pressure P = 4.307e-3 · I(µA) · T_pump(K) · 28.5 s (the usual flow time per 100 ml, no
+background-current correction) mPa → `ozone_mpa`; mixing ratio P · 10⁴ / p(hPa) → `ozone_ppbv`, with the sonde's
+pressure or the standard atmosphere at its height.
+
 ## 1. Graw DFM-06, DFM-09, DFM-17 (and PS-15)
 
 ### 1.1 Physical layer

@@ -48,6 +48,7 @@ pub mod mrz;
 pub mod rs92;
 mod rs41ptu;
 mod track;
+mod xdata;
 
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(SondePlugin);
@@ -145,7 +146,8 @@ pub struct Telemetry {
     /// "date_utc" (YYYY-MM-DD) on those that send a date or GPS week (RS41, RS92, DFM, M10, M20,
     /// and MRZ-N1 and SRS-C50 once the date is in). Horus v3: further values the balloon sends
     /// ("ext_temperature_c", "solar_v", "counts", "gnss_power_save", "sensor_0".."sensor_3" as
-    /// {name, values}). RS41-SGM: "encrypted".
+    /// {name, values}). RS41-SGM: "encrypted". RS41 with instruments (XDATA, `xdata.rs`): "xdata" and
+    /// the ozone values ("ozone_mpa", "ozone_ppbv", …).
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, Value>,
 }
@@ -701,6 +703,11 @@ impl Sonde {
         if let Some(c) = self.cal.get(&serial) {
             c.info(&mut t);
         }
+        // Ozone and other instruments on the sonde's serial port, with the air pressure for ozone.
+        let p = t.pressure_hpa.or_else(|| t.alt_m.and_then(rs41ptu::standard_pressure));
+        for x in bs.iter().filter(|b| b.id == xdata::BLOCK) {
+            xdata::add(x.data, p, &mut t);
+        }
         // An RS41-SGM encrypts its position in a 0x80 block: mark it so the UI says "encrypted"
         // rather than treating a healthy frame as a missing fix.
         if t.lat.is_none() && bs.iter().any(|b| b.id == B_ENCRYPTED) {
@@ -1177,6 +1184,17 @@ mod tests {
         // A plain frame with no 0x80 block is not flagged.
         let plain = frame(&[(B_STATUS, status(7, SERIAL, 2.6, 0, &[0u8; 16]))]);
         assert!(!Sonde::new(48_000.0).decode(&plain).unwrap().extra.contains_key("encrypted"));
+    }
+
+    #[test]
+    fn xdata_ozone_through_the_frame() {
+        // An OIF411 packet in a 0x7E block, at 16 km (standard atmosphere about 103.5 hPa).
+        let e = geodetic_to_ecef(55.0, 12.0, 16_000.0).map(|v| (v * 100.0).round() as i32);
+        let f = frame(&[(B_STATUS, status(7, SERIAL, 2.6, 0, &[0u8; 16])), (B_GPSPOS, gpspos(e, [0, 0, 500], 9)), (xdata::BLOCK, b"\x0005010A003D0908C06490".to_vec())]);
+        let t = Sonde::new(48_000.0).decode(&f).unwrap();
+        assert_eq!(t.extra["xdata"][0], "OIF411#1: 0A003D0908C06490");
+        let ppbv = t.extra["ozone_ppbv"].as_f64().unwrap();
+        assert!((ppbv - 91.679e4 / 103.5).abs() < 10.0, "{ppbv}");
     }
 
     #[test]

@@ -78,6 +78,8 @@ pub(crate) struct Level {
     pub wind: Option<(f64, f64)>,
     pub pos: Option<(f64, f64)>,
     pub time: Option<String>,
+    /// Ozone partial pressure, mPa, from an ozone sonde on an RS41 (XDATA).
+    pub ozone: Option<f64>,
 }
 
 /// A balloon's track as GPX 1.1 (one track, a point per fix, with height and the sonde's time
@@ -495,7 +497,7 @@ impl Sonde {
             *last = Some((la, lo, now));
         }
         let time = p["extra"]["date_utc"].as_str().zip(p["extra"]["time_utc"].as_str()).map(|(d, t)| format!("{d}T{t}Z"));
-        levels.push(Level { alt, temp: p["temperature_c"].as_f64(), hum: p["humidity_pct"].as_f64(), wind, pos: fix, time });
+        levels.push(Level { alt, temp: p["temperature_c"].as_f64(), hum: p["humidity_pct"].as_f64(), wind, pos: fix, time, ozone: p["extra"]["ozone_mpa"].as_f64() });
         if levels.len() > PROFILE_MAX {
             levels.drain(..levels.len() - PROFILE_MAX);
         }
@@ -731,6 +733,9 @@ impl App {
                     profile_chart(ui, "Humidity", "%", levels, |l| l.hum);
                     profile_chart(ui, "Wind", "m/s", levels, |l| l.wind.map(|w| w.0));
                     profile_chart(ui, "Wind from", "°", levels, |l| l.wind.map(|w| w.1));
+                    if levels.iter().any(|l| l.ozone.is_some()) {
+                        profile_chart(ui, "Ozone", "mPa", levels, |l| l.ozone);
+                    }
                 });
             }
             // Horus: v2's custom bytes under the payload's layout, v3's further values.
@@ -752,7 +757,7 @@ impl App {
                     }
                 });
             }
-            ui.label(RichText::new("RS41 and RS92: temperature, humidity and (where fitted) pressure from each sonde's own factory calibration, which arrives in pieces over the first minute. iMet sondes send calibrated values. DFM (temperature, battery), M10 and M20 (temperature, humidity, M20 pressure where fitted) use the sensors' published curves. An RS92 sends no position (only raw GPS data without the satellite orbits).").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("RS41 and RS92: temperature, humidity and (where fitted) pressure from each sonde's own factory calibration, which arrives in pieces over the first minute. iMet sondes send calibrated values. An ozone sonde on an RS41 adds its readings; its ozone figure is an estimate with the usual pump flow rate. DFM (temperature, battery), M10 and M20 (temperature, humidity, M20 pressure where fitted) use the sensors' published curves. An RS92 sends no position (only raw GPS data without the satellite orbits).").small().color(theme::TEXT_DIM));
         }
     }
 
@@ -963,7 +968,7 @@ mod tests {
         assert_eq!(xml.matches("<trkpt ").count(), 6);
         assert!(xml.contains(r#"<trkpt lat="55.000500" lon="12.000000"><ele>1030.0</ele><time>2024-01-01T11:30:42Z</time></trkpt>"#), "{xml}");
         assert!(xml.contains("<name>RS41 V1234567</name>") && xml.matches("<time>").count() == 1);
-        let no_fix = super::Level { alt: 1.0, temp: None, hum: None, wind: None, pos: None, time: None };
+        let no_fix = super::Level { alt: 1.0, temp: None, hum: None, wind: None, pos: None, time: None, ozone: None };
         assert!(super::gpx("x", &[no_fix]).is_none());
     }
 

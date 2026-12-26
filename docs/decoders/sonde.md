@@ -47,6 +47,8 @@ Each balloon is a row with its type and serial number (the one printed on the so
 
 On an RS41, temperature appears once the sonde's calibration has arrived, which is sent in pieces over many frames. Its humidity follows once the rest of the calibration is in (about 45 frames), corrected for the pressure: the RS41-SGP's own sensor, or the standard atmosphere at the GPS height on the others. DFM, M10 and M20 temperature and humidity come from the sensors' published curves rather than each sonde's factory calibration, so they are less exact than a type that sends calibrated values; a PS-15 sends no measurements. Altitude is height above the WGS84 ellipsoid for the RS41, M10, M20 and older DFMs, and above sea level for newer DFMs, the iMet-54 and the SRS-C50 (the two differ by tens of metres, depending on where you are).
 
+Some RS41 flights carry an extra instrument on the sonde's serial port, most often an ozone sonde. RustSDR names it and lists what it sends under *Payload's own values*; for an ozone sonde (OIF411 or ECC) it shows the cell and pump readings and the ozone amount, which also gets its own chart against height. The ozone figure is an estimate: it assumes the usual pump flow rate, while the real one is measured before each launch.
+
 ## Scan
 
 There is no scan for radiosondes. Pick a frequency from the list, or look in the waterfall for a narrow signal in 400–406 MHz that pulses once a second.
