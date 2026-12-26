@@ -208,7 +208,6 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 
 - [ ] Real recordings as golden tests, fetched by `testdata/golden.sh` and never committed: WSJT-X's WSPR sample (GPL-3.0); sdrmm's JJY, WWVB and DCF77, Meteor HRPT, GOES HRIT, GPS L1, UAT, Horus v1–v3 and end-of-train files (GPL-3.0). sdrmm's ISM and most wM-Bus files have no licence: local use only. S each.
 - [ ] TETRA speech: replace the simplified `plugins/channels/tetra/src/acelp.rs` with a decoder that matches the ETSI reference (OpenACELP, GPL-3.0, or mbelib-neo's TETRA decoder as the reference); codebook tables from the ETSI standard text. M.
-- [ ] APRS/AX.25: parallel slicers with bit-flip retry, then FX.25 (ideas from Dire Wolf, GPL-2.0-or-later). M.
 - [ ] SoapySDR bridge: per-stage gains, device settings (SDRplay notch and IF mode, bias tee), ppm and DC/IQ correction. S–M.
 - [ ] `rustsdr test`: count dropped USB bytes exactly with the RTL2832U test-mode counter. S.
 - [ ] Meshtastic: tune to a private channel's frequency slot from a region, preset and channel name picked in the app (the rule is `meshtastic::frequency_hz`). S.

@@ -99,6 +99,8 @@ What changed for users, newest first. The git history has the detail.
   serial as SondeHub shows it, each second reported once, and the latitude/longitude frame variant. The RS41's
   configuration table is checked by its own CRC and adds the set frequency, the mainboard and pressure-sensor
   serials and the launch altitude.
+- APRS at 1200 baud: parallel slicers for tilted (de-emphasised or pre-emphasised) audio, single
+  and double bit errors repaired, and FX.25 packets corrected, each packet reported once.
 - Four more radiosondes: Lockheed Martin LMS6-403, Changfeng CF-06 (600 bit/s), Meteosis MTS01 and
   Weathex WxR-301D (plain and PN9), with position and height (and speed, climb, battery and
   temperature where the type sends them), checked on frames of real sondes.

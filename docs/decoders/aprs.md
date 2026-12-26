@@ -8,7 +8,7 @@ The Automatic Packet Reporting System was created by Bob Bruninga (WB4APR) in th
 
 ## Where and when to hear it
 
-- **Europe, 144.800 MHz (FM):** the APRS frequency in Denmark and the rest of Europe. Packets come every few minutes from fixed stations and more often from moving ones.
+- **Europe, 144.800 MHz (FM):** the APRS frequency across Europe. Packets come every few minutes from fixed stations and more often from moving ones.
 - **North America, 144.390 MHz:** for listeners there.
 - **ISS digipeater, 145.825 MHz:** the space station relays packets while it passes over. Expect a burst of activity for a few minutes per pass.
 - **LoRa APRS, 433.775 MHz:** APRS packets sent with LoRa instead of FM tones. Decode these with the LoRa decoder and its *LoRa APRS* band (see [lora.md](lora.md)); they show in the same way, on the map too.
@@ -25,6 +25,13 @@ Activity is usually higher near cities and along main roads, and wherever a digi
 
 The decoder hears 1200 baud (the usual APRS) and 9600 baud G3RUH packets on the same channel, with
 no setting; 9600 baud needs a 25 kHz wide channel. It only receives.
+
+To get more out of weak or badly filtered signals, the 1200 baud decoder listens with several
+slicers at once, each tuned to a different balance between the two tones (radios that over- or
+under-filter the audio tilt it), and reports each packet once. A packet with one wrong bit, or
+two neighbouring ones, is repaired when the result is still a well-formed packet. Packets sent
+with FX.25 (error-correction code added in front of a normal packet, as some modern TNCs do) are
+corrected first, so they get through with several damaged bytes.
 
 Each packet appears in the list with the sender's call sign and what it carried: a position, a weather report or a message. Weather reports show as values in metric units (temperature, humidity, pressure, wind, rain), and telemetry with the names, units and scaling the station sends for it. The card counts the stations heard. Stations that send a position appear on the map (*Show on the map*).
 
