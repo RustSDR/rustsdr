@@ -1213,10 +1213,8 @@ fn texture(ctx: &egui::Context, name: &str, cols: &[Vec<f32>], db: (f32, f32)) -
 
 /// The overview: the whole recording's spectrogram with every emission boxed and labelled.
 fn overview(ui: &mut egui::Ui, an: &mut Analyse, mem: &FileDevices, acts: &mut Vec<Act>) {
-    // The spectrogram tracks the window height (bounded), so a tall window gives a taller picture.
-    let ov_h = (ui.ctx().content_rect().height() * 0.40).clamp(OV_H, 520.0);
     let Some(ov) = an.cur.ov.clone() else {
-        ui.allocate_exact_size(vec2(ui.available_width(), ov_h + AXIS_H), egui::Sense::hover());
+        ui.allocate_exact_size(vec2(ui.available_width(), OV_H + AXIS_H), egui::Sense::hover());
         return;
     };
     let full = [0.0, ov.dur_s, ov.f_lo, ov.f_lo + ov.rate];
@@ -1247,7 +1245,7 @@ fn overview(ui: &mut egui::Ui, an: &mut Analyse, mem: &FileDevices, acts: &mut V
     });
     let db = an.db.unwrap_or(auto);
     let width = ui.available_width().max(200.0);
-    let (outer, resp) = ui.allocate_exact_size(vec2(width, ov_h + AXIS_H), egui::Sense::click_and_drag());
+    let (outer, resp) = ui.allocate_exact_size(vec2(width, OV_H + AXIS_H), egui::Sense::click_and_drag());
     let rect = Rect::from_min_max(pos2(outer.left() + AXIS_W, outer.top()), pos2(outer.right(), outer.bottom() - AXIS_H));
     let [mut t0, mut t1, mut f0, mut f1] = an.view.unwrap_or(full);
 
