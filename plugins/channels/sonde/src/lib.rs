@@ -78,6 +78,9 @@ const HEADER_RAW: [u8; 8] = [0x10, 0xB6, 0xCA, 0x11, 0x22, 0x96, 0x12, 0xF8];
 const B_STATUS: u8 = 0x79;
 const B_MEAS: u8 = 0x7A;
 const B_GPSPOS: u8 = 0x7B;
+/// The RS41-SGM (military) variant carries its position and PTU in this encrypted block instead of
+/// the plaintext GPSPOS/MEAS blocks, so a valid frame can have a serial but no fix.
+const B_ENCRYPTED: u8 = 0x80;
 
 /// 64-bit sync word: the header bytes on air, each sent least-significant bit first, oldest bit in
 /// the most significant position.
@@ -614,6 +617,11 @@ impl Sonde {
         if let Some(m) = bs.iter().find(|b| b.id == B_MEAS) {
             ptu(m.data, self.cal.get(&serial), &mut t);
         }
+        // An RS41-SGM encrypts its position in a 0x80 block: mark it so the UI says "encrypted"
+        // rather than treating a healthy frame as a missing fix.
+        if t.lat.is_none() && bs.iter().any(|b| b.id == B_ENCRYPTED) {
+            t.extra.insert("encrypted".into(), Value::Bool(true));
+        }
         Some(t)
     }
 }
@@ -1058,6 +1066,19 @@ mod tests {
         assert!((t.lat.unwrap() - lat).abs() < 1e-4 && (t.alt_m.unwrap() - alt).abs() < 2.0);
         assert_eq!(t.sats, Some(8));
         assert!(t.climb_ms.unwrap() < 0.0, "descending"); // vz negative -> sinking
+    }
+
+    #[test]
+    fn encrypted_sgm_is_flagged_not_a_missing_fix() {
+        // An RS41-SGM frame: a STATUS block and a 0x80 encrypted block, no plaintext GPSPOS.
+        let f = frame(&[(B_STATUS, status(7, SERIAL, 2.6, 0, &[0u8; 16])), (B_ENCRYPTED, vec![0u8; 16])]);
+        let t = Sonde::new(48_000.0).decode(&f).unwrap();
+        assert_eq!(t.serial, SERIAL);
+        assert_eq!(t.lat, None, "no plaintext position");
+        assert_eq!(t.extra.get("encrypted"), Some(&Value::Bool(true)));
+        // A plain frame with no 0x80 block is not flagged.
+        let plain = frame(&[(B_STATUS, status(7, SERIAL, 2.6, 0, &[0u8; 16]))]);
+        assert!(!Sonde::new(48_000.0).decode(&plain).unwrap().extra.contains_key("encrypted"));
     }
 
     #[test]

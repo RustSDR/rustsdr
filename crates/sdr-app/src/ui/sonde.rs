@@ -398,9 +398,10 @@ impl App {
                 ui.label(p["temperature_c"].as_f64().map_or("–".into(), |c| format!("{c:.1} °C")));
                 ui.horizontal(|ui| {
                     let pos = p["lat"].as_f64().zip(p["lon"].as_f64());
+                    let miss = if p["extra"]["encrypted"].as_bool() == Some(true) { "encrypted" } else { "no fix" };
                     ui.label(match pos {
                         Some((la, lo)) => RichText::new(format!("{la:.4}, {lo:.4}")).monospace(),
-                        _ => RichText::new("no fix").color(theme::TEXT_DIM),
+                        _ => RichText::new(miss).color(theme::TEXT_DIM),
                     });
                     super::decoders::map_button(ui, pos, goto);
                 });
