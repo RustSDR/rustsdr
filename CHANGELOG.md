@@ -149,6 +149,8 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Meshtastic: pick a region, preset and channel name in the decryption-keys panel to tune the
+  receiver to that channel's exact frequency slot.
 - Space weather also shows the F10.7 solar flux, the solar wind speed and Bz, the Kp forecast,
   D-RAP HF absorption and the aurora chance and oval edge at your location.
 - ADS-B: RustSDR feeds Virtual Radar Server, tar1090, PlanePlotter and the FlightAware or ADS-B

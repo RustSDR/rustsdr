@@ -210,7 +210,6 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 - [ ] TETRA speech: replace the simplified `plugins/channels/tetra/src/acelp.rs` with a decoder that matches the ETSI reference (OpenACELP, GPL-3.0, or mbelib-neo's TETRA decoder as the reference); codebook tables from the ETSI standard text. M.
 - [ ] SoapySDR bridge: per-stage gains, device settings (SDRplay notch and IF mode, bias tee), ppm and DC/IQ correction. S–M.
 - [ ] `rustsdr test`: count dropped USB bytes exactly with the RTL2832U test-mode counter. S.
-- [ ] Meshtastic: tune to a private channel's frequency slot from a region, preset and channel name picked in the app (the rule is `meshtastic::frequency_hz`). S.
 - [ ] RDS: RDS2 (the extra subcarriers) and station logos. L.
 - [ ] DAB: SPI and slideshow carried in X-PAD; Journaline; check the 9 `[unverified]` MOT tags in `docs/specs/dab.md` against TS 101 499 and EN 301 234, which now download. S–M.
 - [ ] New device types: Nissan, Schrader FSK, solar valve-cap and Jeep tyre sensors (rtl_433, GPL-2.0-or-later). S each.
