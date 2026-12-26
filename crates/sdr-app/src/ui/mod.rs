@@ -94,6 +94,8 @@ pub mod position_wifi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod flyover;
 pub mod sonde;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sondehub;
 pub mod tetra;
 pub mod tmc;
 pub mod stdc;

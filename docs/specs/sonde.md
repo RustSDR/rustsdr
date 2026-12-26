@@ -679,6 +679,36 @@ taken with block 4 when both hold. Block 6: 2 Hz wind, not used. Block 7: BE u16
 is in this block somewhere, not decoded: `serial` is "unknown". RD94 frames (5-byte first block with a Fletcher
 sum, type 1) are not decoded.
 
+## 12. SondeHub upload (app side, `crates/sdr-app/src/ui/sondehub.rs`)
+From the sondehub-infra wiki pages "SondeHub Telemetry Format" and "API (Beta)" (facts only).
+
+- **Telemetry:** `PUT https://api.v2.sondehub.org/sondes/telemetry`, body a JSON array of telemetry objects, gzip'd
+  (`Content-Encoding: gzip`, `Content-Type: application/json`), with a `Date` header (RFC 7231, UTC; the server uses
+  it to correct the receiver's clock) and `User-Agent: RustSDR-<version>`. One PUT every 2 s with the frames since.
+- **Required fields:** `software_name` ("RustSDR"), `software_version`, `uploader_callsign`, `time_received` (this
+  computer's UTC, `YYYY-MM-DDTHH:MM:SS.ffffffZ`), `manufacturer`, `type`, `serial`, `frame`, `datetime` (the sonde's
+  own time in the same format: our `extra.date_utc` + `extra.time_utc`; never the computer's clock), `lat`, `lon`,
+  `alt` (m). A frame without a date and time of its own, or with `extra.time_estimated`, or without a position, is not
+  sent.
+- **Optional fields sent when known:** `subtype`, `temp` (°C), `humidity` (%), `pressure` (hPa), `vel_v`, `vel_h`
+  (m/s), `sats`, `batt` (V), `frequency` (MHz, where the receiver was tuned), `snr` (dB), `uploader_antenna`,
+  `uploader_position` (`[lat, lon, alt]`, only when the user shares the position; alt 0), and `dev` (a string; any
+  value tells SondeHub not to store the frame). `heading`, `rssi`, `burst_timer`, `xdata`, `tx_frequency`,
+  `ref_position` and `ref_datetime` are not sent.
+- **Types:** RS41 → Vaisala / RS41 / RS41-SG, -SGP or -SGM when the sonde sent it; DFM-06, -09, -17 → Graw / DFM /
+  DFM06, DFM09, DFM17; PS-15 → Graw / DFM / PS-15; DFM → Graw / DFM; M10, M20 → Meteomodem / M10, M20; iMet-4,
+  iMet-54 → Intermet Systems / iMet-4, iMet-54 (the iMet-4 serial without our "IMET-" prefix); MRZ-H1 → Meteo-Radiy /
+  MRZ / MRZ-H1; iMS-100, RS-11G → Meisei. Not sent: RS92 (its position here can be km off), iMet-1-RS and SRS-C50 (no
+  SondeHub type), Horus payloads (not radiosondes).
+- **Frame:** the sonde's frame counter, except DFM, M10 and M20, whose `frame` is `datetime` as Unix seconds.
+- **Answers:** 2xx done; 429 or 5xx retried, after the Retry-After seconds when given, else 4 s doubling up to 5 min,
+  and a batch is dropped after 5 failures in a row (the API asks for at most 5 tries); any other status is shown to
+  the user with the server's text and the batch dropped. At most 1000 frames wait; the oldest go first.
+- **Listener:** `PUT https://api.v2.sondehub.org/listeners`, plain JSON, every 15 minutes while the decoder runs on
+  the user's own radio and Testing is off: `software_name`, `software_version`, `uploader_callsign`,
+  `uploader_position` (`[lat, lon, 0]`, or null, which hides the station from the map), `uploader_radio`,
+  `uploader_antenna`, `mobile: false`.
+
 ## Open questions
 1. **No off-air check yet.** Every worked example was built from this spec; none was compared with a real capture or with
    the reference programs' output (only the iMet-54 bytes are real, and their decoded values match the field notes).

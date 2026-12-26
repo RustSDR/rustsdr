@@ -222,6 +222,7 @@ impl App {
             NetTab::Programs => self.program_links(ui),
             NetTab::Ham => {
                 self.spots_settings(ui);
+                self.sondehub_settings(ui);
                 self.dx_settings(ui);
                 self.igate_settings(ui);
             }

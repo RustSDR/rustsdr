@@ -101,6 +101,36 @@ pub(crate) fn post_json(url: &str, json: String) {
     });
 }
 
+/// A PUT's answer: the status, its Retry-After in seconds (when given as seconds) and its text.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type Put = Pending<Result<(u16, Option<f64>, String), String>>;
+
+/// PUTs a JSON `body` (gzip'd when `gzip`) to `url` off the UI thread, with a `Date` header (a
+/// server may use it to correct for this computer's clock) and `agent` as the User-Agent.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn put_json(ctx: &egui::Context, url: &str, body: Vec<u8>, gzip: bool, agent: String) -> Put {
+    let (done, pending) = waking(ctx);
+    let url = url.to_string();
+    std::thread::spawn(move || {
+        let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let r = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .user_agent(agent)
+            .build()
+            .and_then(|c| {
+                let req = c.put(url).header("content-type", "application/json").header("date", date);
+                if gzip { req.header("content-encoding", "gzip") } else { req }.body(body).send()
+            })
+            .map_err(|e| e.to_string())
+            .map(|r| {
+                let after = r.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
+                (r.status().as_u16(), after, r.text().unwrap_or_default())
+            });
+        done(r)
+    });
+    pending
+}
+
 /// Posts an `application/x-www-form-urlencoded` body to `url` now (blocks the calling thread).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn post_form(url: &str, body: String) -> Result<(), String> {

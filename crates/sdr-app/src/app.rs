@@ -430,6 +430,9 @@ pub struct App {
     /// The APRS-IS iGate connection, while connected.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) igate: Option<crate::ui::igate::Igate>,
+    /// The SondeHub upload queue.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) sondehub: crate::ui::sondehub::Sondehub,
     /// Why the last decode could not be written to the daily log.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) decode_log_error: Option<String>,
@@ -668,6 +671,8 @@ impl App {
             dx: None,
             #[cfg(not(target_arch = "wasm32"))]
             igate: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            sondehub: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             decode_log_error: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1183,6 +1188,8 @@ impl App {
             self.spot_event(&p.kind, &p.payload);
             #[cfg(not(target_arch = "wasm32"))]
             self.igate_event(&p.kind, &p.payload);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.sondehub_event(&p.kind, &p.payload);
         }
         match ev {
             Event::InputLevel { peak_dbfs, clipped } => {
@@ -4219,6 +4226,9 @@ pub(crate) struct Prefs {
     /// The APRS-IS iGate's callsign and server (the passcode is with the secrets).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) igate: crate::ui::igate::IgatePrefs,
+    /// The SondeHub upload: off, and marked as test data, until the user changes them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) sondehub: crate::ui::sondehub::SondehubPrefs,
     /// The Packet BBS gateway (its arm switch is not saved).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) packet: crate::ui::packet_bbs::PacketPrefs,
@@ -4464,6 +4474,8 @@ impl eframe::App for App {
         self.dx_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.igate_poll();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sondehub_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.spots_poll();
         self.handle_files(&ctx);
