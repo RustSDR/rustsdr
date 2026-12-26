@@ -207,9 +207,9 @@ impl App {
     // Its bytes are freed when its tab closes (`free_marked`).
     fn mark_open(&mut self) {
         let Some(m) = self.rig.mark.marked.take() else { return };
-        // 16-bit I/Q: half the size of f32 and finer than the 8 bits kept.
-        let peak = m.slice.iq.iter().map(|z| z.re.abs().max(z.im.abs())).fold(1e-12f32, f32::max);
-        let k = 32767.0 / peak;
+        // 16-bit I/Q: half the size of f32 and finer than the 8 bits kept. At the radio's own level
+        // (full scale 1.0): scaled up to full scale, every box looked like an overloaded radio.
+        let k = 32767.0;
         let bytes: Vec<u8> = m.slice.iq.iter().flat_map(|z| [((z.re * k) as i16).to_le_bytes(), ((z.im * k) as i16).to_le_bytes()]).flatten().collect();
         let name = format!("{MARKED} {} at {}", fmt_hz(m.centre()), crate::platform::local(crate::ui::decoders::unix_now()).format("%H:%M:%S"));
         self.files.add_bytes(&name, bytes);

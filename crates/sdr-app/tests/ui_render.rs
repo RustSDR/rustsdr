@@ -2716,6 +2716,14 @@ fn mark_a_signal_in_the_waterfall() {
         wait_until(&mut h, |h| h.query_all_by_label_contains("Marked ").count() > 0),
         "the recording tab did not open"
     );
+    // It plays: the new tab receives and shows a spectrum.
+    assert!(
+        wait_until(&mut h, |h| h.state().running_and_view().0 && !h.state().shown_spectrum().is_empty()),
+        "the marked recording does not play"
+    );
+    // At the radio's own level, not blown up to full scale: no false overload warning.
+    run_for(&mut h, 500);
+    assert!(h.query_by_label_contains("radio overloaded").is_none(), "the marked recording looks overloaded");
     // Closing its tab frees the recording.
     assert!(h.state().memory_files().iter().any(|n| n.starts_with("Marked ")));
     side_tab(&mut h, "🔌 Sources (2)");
