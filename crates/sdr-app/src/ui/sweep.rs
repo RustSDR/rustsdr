@@ -272,10 +272,43 @@ impl Chan {
     }
 }
 
+/// A notice in Notification Centre from RustSDR itself, so clicking it brings RustSDR forward.
+/// macOS allows that only to an app bundle (RustSDR.app); `false` for a bare binary (`cargo run`).
+#[cfg(target_os = "macos")]
+fn mac_notice(title: &str, text: &str) -> bool {
+    use objc2_foundation::{NSBundle, NSError, NSString};
+    use objc2_user_notifications::{UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter};
+    // Without a bundle identifier the notification centre aborts the process.
+    if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        return false;
+    }
+    let centre = UNUserNotificationCenter::currentNotificationCenter();
+    // macOS asks the user once; until they allow it, notices are not shown.
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    ASKED.call_once(|| {
+        let done = block2::RcBlock::new(|_: objc2::runtime::Bool, _: *mut NSError| {});
+        centre.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &done);
+    });
+    let content = UNMutableNotificationContent::new();
+    content.setTitle(&NSString::from_str("RustSDR"));
+    content.setSubtitle(&NSString::from_str(title));
+    content.setBody(&NSString::from_str(text));
+    // The title as its identifier: a newer notice of the same thing replaces the older one.
+    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(title), &content, None);
+    centre.addNotificationRequest_withCompletionHandler(&request, None);
+    true
+}
+
 /// A desktop notification: macOS Notification Centre or Linux notify-send; nothing elsewhere or
 /// when it fails. Our own fixed text only, so quoting is simple.
 pub(crate) fn system_notice(title: &str, text: &str) {
+    #[cfg(target_os = "macos")]
+    if mac_notice(title, text) {
+        return;
+    }
     let clean = |s: &str| s.replace(['"', '\\'], "");
+    // shortcut: a bare binary posts through osascript, so macOS credits Script Editor and a click
+    // opens it; the RustSDR.app bundle (every release) does not use this path.
     #[cfg(target_os = "macos")]
     let cmd = std::process::Command::new("osascript")
         .arg("-e")

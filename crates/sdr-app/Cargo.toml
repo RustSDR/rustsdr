@@ -152,7 +152,10 @@ sdr-txmodes = { path = "../sdr-txmodes" }
 [target.'cfg(target_os = "macos")'.dependencies]
 # Name the macOS application menu (About/Hide/Quit) "RustSDR" instead of the binary name.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString"] }
+objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "NSBundle", "NSError"] }
+# Notification Centre notices from RustSDR itself, so a click brings RustSDR forward.
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationTrigger"] }
+block2 = "0.6"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # "Connect a USB radio…": the WebUSB device chooser.
