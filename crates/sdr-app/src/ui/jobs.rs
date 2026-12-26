@@ -59,8 +59,8 @@ impl App {
             "transcript" => std::iter::once(&app.rig).chain(app.rigs.iter().flatten()).any(|r| !r.stt.0.is_empty()),
             _ => false,
         };
+        // No width cap: a row of cards is wider than one, and every heading bar must match.
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_max_width(980.0);
             theme::page(ui, "Tools", "Measure, record, look closer and build: pick a tool to open it.", "");
             let groups: Vec<&str> = super::winctl::TOOLS.iter().fold(Vec::new(), |mut g, t| {
                 if !g.contains(&t.3) {
