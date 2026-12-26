@@ -65,80 +65,22 @@ pub fn decode(llr: &[f32; 174], max_iter: usize) -> Option<([u8; 174], usize)> {
     sdr_dsp::ldpc::decode(&tables().checks, llr, max_iter)
 }
 
-/// Ordered-statistics decoding (Fossorier and Lin's OSD, textbook): the codeword re-encoded from
-/// the hard decisions on the 87 most reliable independent bits, then with every one of those bits
-/// flipped (order 1) and every pair among the `pairs` least reliable of them (order 2). Returns
-/// the candidate closest to `llr` (smallest sum of |LLR| where it disagrees) and its hard errors.
-/// It always returns a codeword: the caller must check the CRC and how far it is.
+/// Ordered-statistics decoding ([`sdr_dsp::ldpc::osd`]): the codeword closest to `llr` near the
+/// hard decisions on its most reliable bits, and its hard errors. It always returns a codeword:
+/// the caller must check the CRC and how far it is.
 pub fn osd(llr: &[f32; 174], pairs: usize) -> ([u8; 174], usize) {
-    type Row = [u64; 3];
-    let get = |r: &Row, i: usize| (r[i / 64] >> (i % 64)) & 1 == 1;
-    let flip = |r: &mut Row, i: usize| r[i / 64] ^= 1 << (i % 64);
-    let xor = |a: &mut Row, b: &Row| (0..3).for_each(|k| a[k] ^= b[k]);
     // Generator rows: message bit j is codeword bit 87 + j plus its parity column.
     let g = &tables().generator;
-    let mut rows: Vec<Row> = (0..87)
+    let rows: Vec<sdr_dsp::ldpc::Row> = (0..87)
         .map(|j| {
             let mut r = [0u64; 3];
-            flip(&mut r, 87 + j);
-            (0..87).filter(|i| g[*i][j] == 1).for_each(|i| flip(&mut r, i));
+            for i in (0..87).filter(|i| g[*i][j] == 1).chain([87 + j]) {
+                r[i / 64] |= 1 << (i % 64);
+            }
             r
         })
         .collect();
-    let mut order: Vec<usize> = (0..174).collect();
-    order.sort_by(|a, b| llr[*b].abs().total_cmp(&llr[*a].abs()));
-    // Gauss-Jordan on the columns in order of reliability: row k gets pivot column `pivots[k]`.
-    let mut pivots = Vec::with_capacity(87);
-    for &col in &order {
-        let k = pivots.len();
-        if k == 87 {
-            break;
-        }
-        let Some(p) = (k..87).find(|r| get(&rows[*r], col)) else { continue };
-        rows.swap(k, p);
-        let pivot = rows[k];
-        for (r, row) in rows.iter_mut().enumerate() {
-            if r != k && get(row, col) {
-                xor(row, &pivot);
-            }
-        }
-        pivots.push(col);
-    }
-    let mut hard = [0u64; 3];
-    (0..174).filter(|i| llr[*i] > 0.0).for_each(|i| flip(&mut hard, i));
-    let cost = |c: &Row| {
-        (0..174).filter(|i| get(c, *i) != get(&hard, *i)).map(|i| llr[i].abs()).sum::<f32>()
-    };
-    let mut base = [0u64; 3];
-    for (k, &col) in pivots.iter().enumerate() {
-        if get(&hard, col) {
-            xor(&mut base, &rows[k]);
-        }
-    }
-    let mut best = (cost(&base), base);
-    let mut consider = |c: Row| {
-        let d = cost(&c);
-        if d < best.0 {
-            best = (d, c);
-        }
-    };
-    for row in &rows[..pivots.len()] {
-        let mut c = base;
-        xor(&mut c, row);
-        consider(c);
-    }
-    let weak = pivots.len().saturating_sub(pairs)..pivots.len();
-    for a in weak.clone() {
-        for b in a + 1..weak.end {
-            let mut c = base;
-            xor(&mut c, &rows[a]);
-            xor(&mut c, &rows[b]);
-            consider(c);
-        }
-    }
-    let cw: [u8; 174] = std::array::from_fn(|i| get(&best.1, i) as u8);
-    let nh = (0..174).filter(|i| (cw[*i] == 1) != (llr[*i] > 0.0)).count();
-    (cw, nh)
+    sdr_dsp::ldpc::osd(&rows, llr, pairs)
 }
 
 #[cfg(test)]

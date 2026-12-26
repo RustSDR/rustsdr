@@ -2,7 +2,8 @@
 //!
 //! Same structure as our JS8 decoder (`crates/js8/src/decode.rs`): coarse Costas search on a
 //! spectrogram, then per candidate a narrow complex baseband, fine time/frequency on the sync
-//! symbols, per-symbol tone powers → bit LLRs (three metrics), LDPC belief propagation, CRC-14.
+//! symbols, per-symbol tone powers → bit LLRs (three metrics), LDPC belief propagation, then
+//! ordered-statistics and a-priori decoding (WSJT-X's AP types 1–3), CRC-14.
 //! Decoded signals are subtracted and the search repeated so weaker ones underneath show up.
 
 use crate::ldpc;
@@ -24,6 +25,11 @@ pub struct Options {
     pub max_hz: f64,
     /// Decode passes (each after subtracting what the previous ones found).
     pub passes: usize,
+    /// The user's call and the station being worked, for a-priori decoding: CQ always, calls to
+    /// `my_call` when set, and `my_call dx_call` near `tx_hz` (the user's tone-0 frequency).
+    pub my_call: Option<String>,
+    pub dx_call: Option<String>,
+    pub tx_hz: Option<f64>,
 }
 
 impl Default for Options {
@@ -32,6 +38,9 @@ impl Default for Options {
             min_hz: 100.0,
             max_hz: 3_000.0,
             passes: 3,
+            my_call: None,
+            dx_call: None,
+            tx_hz: None,
         }
     }
 }
@@ -49,7 +58,16 @@ pub struct Decoded {
     pub snr_db: i32,
     /// LDPC hard errors corrected.
     pub errors: usize,
+    /// A-priori type it needed (WSJT-X's "a1" … "a3"), 0 for none.
+    pub ap: u8,
 }
+
+/// OSD runs only on signals with at least this many of 21 sync symbols right…
+const OSD_SYNC: usize = 8;
+/// …and OSD and AP codewords are accepted only with at most this many hard errors (as WSJT-X).
+const MAX_ERRORS: usize = 36;
+/// AP type 3 is tried only this close to the user's transmit frequency (Hz), as WSJT-X does.
+const AP3_HZ: f64 = 50.0;
 
 struct Params {
     nsps: usize,
@@ -112,6 +130,8 @@ struct Decoder<'a> {
     /// `twiddle[tone][t] = e^{-i 2π tone t / nds}`.
     twiddle: Vec<Vec<Complex32>>,
     data: Vec<usize>,
+    /// A-priori types tried, each with its known codeword bits (index, value).
+    ap: Vec<(u8, Vec<(usize, u8)>)>,
 }
 
 /// Decodes every signal of `mode` in `audio`: 12 kHz samples starting at a period boundary
@@ -146,6 +166,27 @@ pub fn decode(audio: &[f32], mode: Mode, opts: &Options) -> Vec<Decoded> {
     found
 }
 
+/// WSJT-X's a-priori types 1 (CQ ??? ???), 2 (MyCall ??? ???) and 3 (MyCall DxCall ???): the
+/// first 29 or 58 message bits and the message type (i3 = 1), as sent (FT4 scrambled).
+fn ap_bits(mode: Mode, opts: &Options) -> Vec<(u8, Vec<(usize, u8)>)> {
+    let me = opts.my_call.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    let dx = opts.dx_call.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    let mut out = Vec::new();
+    for (ap, text, n) in [
+        (1, Some("CQ K1ABC".to_string()), 29),
+        (2, me.map(|m| format!("{m} K1ABC")), 29),
+        (3, me.zip(dx).map(|(m, d)| format!("{m} {d}")), 58),
+    ] {
+        // Only standard calls (a type 1 message): others go by hash or in another message type.
+        let Some(bits) = text.and_then(|t| crate::pack(&t)).filter(|b| b[74..] == [0, 0, 1]) else {
+            continue;
+        };
+        let sent = mode.scramble(&bits);
+        out.push((ap, (0..n).chain(74..77).map(|i| (i, sent[i])).collect()));
+    }
+    out
+}
+
 impl<'a> Decoder<'a> {
     fn new(mode: Mode, opts: &'a Options) -> Self {
         let p = Params::new(mode);
@@ -163,6 +204,7 @@ impl<'a> Decoder<'a> {
             planner: FftPlanner::new(),
             twiddle,
             data: mode.data_symbols(),
+            ap: ap_bits(mode, opts),
         }
     }
 
@@ -444,19 +486,20 @@ impl<'a> Decoder<'a> {
             l.iter_mut().for_each(|x| *x *= 2.83 / sd);
         }
 
-        for llr in [&llr_c, &llr_a, &llr_b] {
-            let Some((cw, nh)) = ldpc::decode(llr, 30) else {
-                continue;
-            };
-            if nh >= 60 {
-                continue;
-            }
+        let ndown = self.p.ndown as isize;
+        let accept = |cw: &[u8; ldpc::N], nh: usize, ap: u8| {
             let crc = cw[77..91].iter().fold(0u16, |a, b| a * 2 + *b as u16);
-            if crc14(&cw[..77]) != crc {
-                continue;
+            if cw.iter().all(|b| *b == 0) || crc14(&cw[..77]) != crc {
+                return None;
             }
             let sent: [u8; 77] = cw[..77].try_into().unwrap();
             let bits = mode.scramble(&sent);
+            // Message types no sender makes (WSJT-X's checks): i3 above 5, or i3 0 with n3 2 or above 6.
+            let field = |r: std::ops::Range<usize>| bits[r].iter().fold(0, |a, b| a * 2 + *b);
+            let (n3, i3) = (field(71..74), field(74..77));
+            if i3 > 5 || (i3 == 0 && (n3 == 2 || n3 > 6)) {
+                return None;
+            }
             let tones = mode.encode(&bits);
             // SNR: tone power above the mean of the other bins, scaled from one bin (= baud) to 2500 Hz.
             let (mut sp, mut np) = (0f64, 0f64);
@@ -467,7 +510,11 @@ impl<'a> Decoder<'a> {
             }
             let ratio = ((sp - np) / np.max(1e-30)).max(1e-6) * mode.baud() / 2500.0;
             let snr_db = (10.0 * ratio.log10()).round().max(-60.0) as i32;
-            let s0 = i0 * self.p.ndown as isize;
+            // Weak sync and below -24 dB: most likely a false decode (WSJT-X bails out the same way).
+            if hard_sync * 21 <= 10 * nsync && snr_db < -24 {
+                return None;
+            }
+            let s0 = i0 * ndown;
             let d = Decoded {
                 mode,
                 bits: bits.to_vec(),
@@ -475,8 +522,63 @@ impl<'a> Decoder<'a> {
                 dt_s: s0 as f64 / RATE - mode.start_s(),
                 snr_db,
                 errors: nh,
+                ap,
             };
-            return Some(Found { d, tones, s0 });
+            Some(Found { d, tones, s0 })
+        };
+        for llr in [&llr_c, &llr_a, &llr_b] {
+            if let Some((cw, nh)) = ldpc::decode(llr, 30)
+                && nh < 60
+                && let Some(f) = accept(&cw, nh, 0)
+            {
+                return Some(f);
+            }
+        }
+        // Ordered-statistics decoding only for signals that are clearly there (as in JS8).
+        let clear = hard_sync * 21 >= OSD_SYNC * nsync;
+        #[cfg(test)]
+        if tests::BP_ONLY.get() {
+            return None;
+        }
+        if clear {
+            for llr in [&llr_c, &llr_a, &llr_b] {
+                let (cw, nh) = ldpc::osd(llr, 16);
+                if nh <= MAX_ERRORS
+                    && let Some(f) = accept(&cw, nh, 0)
+                {
+                    return Some(f);
+                }
+            }
+        }
+        // A-priori decoding: the bits a CQ, or a call to the user, would have are forced, then BP and OSD again.
+        let mean = llr_c.iter().map(|x| x.abs()).sum::<f32>() / ldpc::N as f32;
+        let apmag = llr_c.iter().fold(0f32, |a, x| a.max(x.abs())) * 1.01;
+        for (ap, known) in &self.ap {
+            if *ap == 3 && self.opts.tx_hz.is_none_or(|t| (t - f1).abs() > AP3_HZ) {
+                continue;
+            }
+            let mut llr = llr_c;
+            for &(i, b) in known {
+                llr[i] = if b == 1 { apmag } else { -apmag };
+            }
+            let bp = ldpc::decode(&llr, 30).filter(|(_, nh)| *nh < 60);
+            for (cw, _) in bp.into_iter().chain(clear.then(|| ldpc::osd(&llr, 16))) {
+                // Errors and distance on the unforced bits only, the distance in units of the mean
+                // |LLR|: WSJT-X marks AP decodes with 1 − (errors + distance)/60 below 0.17, we drop them.
+                let (mut nh, mut dist) = (0, 0.0);
+                for i in (0..ldpc::N).filter(|i| known.iter().all(|k| k.0 != *i)) {
+                    if (cw[i] == 1) != (llr_c[i] > 0.0) {
+                        nh += 1;
+                        dist += llr_c[i].abs() / mean.max(1e-30);
+                    }
+                }
+                if nh <= MAX_ERRORS
+                    && (nh as f32 + dist) / 60.0 <= 0.83
+                    && let Some(f) = accept(&cw, nh, *ap)
+                {
+                    return Some(f);
+                }
+            }
         }
         None
     }
@@ -530,6 +632,11 @@ pub(crate) mod tests {
     use super::*;
     use crate::message::{CallHashes, pack, unpack};
 
+    thread_local! {
+        /// Belief propagation only (no OSD, no AP), to show what those add.
+        pub static BP_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     /// Gaussian noise from a fixed seed (xorshift + Box–Muller).
     pub fn noise(n: usize, sigma: f64, seed: u64) -> Vec<f32> {
         let mut x = seed.max(1);
@@ -580,7 +687,7 @@ pub(crate) mod tests {
         Options {
             min_hz: 200.0,
             max_hz: 3000.0,
-            passes: 3,
+            ..Default::default()
         }
     }
 
@@ -621,6 +728,48 @@ pub(crate) mod tests {
     fn noise_alone_decodes_nothing() {
         for mode in Mode::ALL {
             assert!(decode(&window(mode, -10.0, 99), mode, &opts()).is_empty());
+        }
+    }
+
+    /// Both ways of decoding `text` at `snr_db`: belief propagation only, and everything.
+    fn bp_and_full(text: &str, snr_db: f64, seed: u64, f0: f64, o: &Options) -> (Vec<Decoded>, Vec<Decoded>) {
+        let mut win = window(Mode::Ft8, snr_db, seed);
+        add_signal(&mut win, text, Mode::Ft8, f0, 0.1, 1.0);
+        BP_ONLY.set(true);
+        let bp = decode(&win, Mode::Ft8, o);
+        BP_ONLY.set(false);
+        (bp, decode(&win, Mode::Ft8, o))
+    }
+
+    #[test]
+    fn osd_decodes_what_belief_propagation_misses() {
+        let (bp, full) = bp_and_full("K1ABC W9XYZ EN37", -20.0, 404, 1040.0, &opts());
+        assert!(bp.is_empty());
+        assert_eq!(texts(&full), ["K1ABC W9XYZ EN37"]);
+        assert_eq!(full[0].ap, 0);
+    }
+
+    #[test]
+    fn a_priori_decodes_a_weak_cq() {
+        let (bp, full) = bp_and_full("CQ K1ABC FN42", -21.0, 402, 1020.0, &opts());
+        assert!(bp.is_empty());
+        assert_eq!(texts(&full), ["CQ K1ABC FN42"]);
+        assert_eq!(full[0].ap, 1);
+    }
+
+    #[test]
+    fn noise_decodes_nothing_with_every_a_priori_type() {
+        // AP type 3 across the band, the worst case.
+        for mode in Mode::ALL {
+            for s in 0..100 {
+                let o = Options {
+                    my_call: Some("W9XYZ".into()),
+                    dx_call: Some("K1ABC".into()),
+                    tx_hz: Some(200.0 + 26.0 * s as f64),
+                    ..opts()
+                };
+                assert!(decode(&window(mode, -10.0, 19_000 + s), mode, &o).is_empty(), "{mode:?} {s}");
+            }
         }
     }
 

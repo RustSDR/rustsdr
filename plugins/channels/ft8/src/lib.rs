@@ -1,7 +1,7 @@
 //! FT8/FT4 receiver channel. USB-demodulates its slice (tones 0 … 3.2 kHz above the channel
 //! centre = dial frequency), resamples to 12 kHz, cuts the audio into UTC-aligned periods and
 //! decodes each period when it ends. Emits one `ft8` event per decoded message:
-//! `{mode, text, call_to, call_de, grid, report_db, snr_db, dt_s, freq_hz, utc}` (see [`event`]).
+//! `{mode, text, call_to, call_de, grid, report_db, snr_db, dt_s, freq_hz, utc, ap}` (see [`event`]).
 
 use ft8::decode::{Options, RATE};
 use ft8::{CallHashes, Decoded, Message, Mode};
@@ -25,11 +25,16 @@ const MAX_DRIFT_S: f64 = 2.0;
 #[serde(default)]
 pub struct Settings {
     pub mode: Mode,
+    /// The user's call and the station being worked, and the user's transmit audio frequency
+    /// (Hz), for a-priori decoding (see [`ft8::decode::Options`]).
+    pub my_call: String,
+    pub dx_call: String,
+    pub tx_hz: Option<f64>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { mode: Mode::Ft8 }
+        Self { mode: Mode::Ft8, my_call: String::new(), dx_call: String::new(), tx_hz: None }
     }
 }
 
@@ -97,6 +102,9 @@ pub struct Ft8 {
     ),
     #[cfg(target_arch = "wasm32")]
     done: Vec<Batch>,
+    /// The last decode thread: the next one reports after it, so periods arrive in order.
+    #[cfg(not(target_arch = "wasm32"))]
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Ft8 {
@@ -125,6 +133,8 @@ impl Ft8 {
             done: std::sync::mpsc::channel(),
             #[cfg(target_arch = "wasm32")]
             done: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            worker: None,
         })
     }
 
@@ -140,12 +150,21 @@ impl Ft8 {
             min_hz: 100.0,
             max_hz: AUDIO_TOP_HZ - mode.bandwidth(),
             passes: 3,
+            my_call: Some(self.settings.my_call.clone()),
+            dx_call: Some(self.settings.dx_call.clone()),
+            tx_hz: self.settings.tx_hz,
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
             // A period takes up to a second to decode: keep it off the DSP thread.
-            let tx = self.done.0.clone();
-            std::thread::spawn(move || tx.send((utc, ft8::decode(&audio, mode, &opts))));
+            let (tx, prev) = (self.done.0.clone(), self.worker.take());
+            self.worker = Some(std::thread::spawn(move || {
+                let out = ft8::decode(&audio, mode, &opts);
+                if let Some(p) = prev {
+                    let _ = p.join();
+                }
+                let _ = tx.send((utc, out));
+            }));
         }
         // shortcut: no threads in the browser, so decode inline; move to a web worker if it stutters.
         #[cfg(target_arch = "wasm32")]
@@ -190,6 +209,8 @@ pub fn event(m: &Message, d: &Decoded, utc: f64) -> PluginEvent {
         "dt_s": d.dt_s,
         "freq_hz": d.freq_hz,
         "utc": utc,
+        // WSJT-X's "a1" … "a3": the a-priori type the decode needed (0: none).
+        "ap": d.ap,
     });
     PluginEvent {
         source: 0,
@@ -249,7 +270,15 @@ impl RxChannel for Ft8 {
     }
 
     fn set_settings(&mut self, v: Value) -> Result<()> {
-        let new = parse(v)?;
+        // A partial update (the station being worked) keeps the other fields.
+        let new = match v.as_object() {
+            Some(o) => {
+                let mut merged = self.settings();
+                merged.as_object_mut().expect("settings are an object").extend(o.clone());
+                parse(merged)?
+            }
+            None => parse(v)?,
+        };
         if new.mode != self.settings.mode {
             self.period = None;
         }
@@ -278,6 +307,10 @@ mod tests {
             Mode::Ft4
         );
         assert!(parse(serde_json::json!({"mode": "FT9"})).is_err());
+        // The station being worked arrives alone and keeps the mode.
+        let mut ch = Ft8::new(Settings { mode: Mode::Ft4, ..Default::default() }, RATE, Box::new(|| 0.0)).unwrap();
+        ch.set_settings(serde_json::json!({"dx_call": "K1ABC"})).unwrap();
+        assert_eq!((ch.settings.mode, ch.settings.dx_call.as_str()), (Mode::Ft4, "K1ABC"));
     }
 
     /// Complex baseband: `texts` sent in consecutive periods at `f0` Hz above the centre (DT 0),
@@ -332,7 +365,7 @@ mod tests {
         let now = Arc::new(AtomicU64::new(t_start.to_bits()));
         let clock_now = now.clone();
         let mut ch = Ft8::new(
-            Settings { mode },
+            Settings { mode, ..Default::default() },
             rate,
             Box::new(move || f64::from_bits(clock_now.load(Ordering::Relaxed))),
         )

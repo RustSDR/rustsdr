@@ -8,14 +8,14 @@ FT8 was designed by Joe Taylor (K1JT) and Steve Franke (K9AN) and appeared in 20
 
 ## Where and when to hear it
 
-Listen in USB on the dial frequency. From Denmark:
+Listen in USB on the dial frequency:
 
 - **40 m, 7.074 MHz:** the busiest band, day and night, all of Europe.
 - **20 m, 14.074 MHz:** daytime, often worldwide.
 - **80 m, 3.573 MHz:** evenings and nights, nearby countries.
 - **30 m, 10.136 MHz:** day and night.
 - **17 m, 15 m, 10 m** (18.100, 21.074, 28.074 MHz): daytime, when the sun is active.
-- **6 m, 50.313 MHz:** mostly summer, when sporadic-E openings link Denmark with the rest of Europe.
+- **6 m, 50.313 MHz:** mostly summer, when sporadic-E openings link stations 1000–2000 km apart.
 - **FT4:** 7.0475 and 14.080 MHz, busiest during contest weekends.
 
 On a busy evening you can see dozens of stations in one period.
@@ -29,6 +29,8 @@ On a busy evening you can see dozens of stations in one period.
 ## What you will see in RustSDR
 
 At the end of each period, the decoded messages appear: signal-to-noise ratio, time offset, audio frequency, and the message itself, such as `CQ OZ1ABC JO55`. RustSDR picks out the calling and called station, the grid square and the signal report. Licensed amateurs who have set up transmitting (Settings › Transmit) get a compose box above the list; click a station to reply to it. A message goes out only when you click **Send** or one of the ready-made message buttons; pressing Enter does not send. Without CAT control (VOX), you first tick *My rig's dial is on …* once per session, and again when the dial changes. AI assistants (MCP) can only put a message in the box; you still click Send.
+
+Weak signals get two more tries after the usual decoding, as in WSJT-X: a deeper search of the likeliest messages (ordered-statistics decoding), and a-priori decoding, which assumes parts of the message it expects: a CQ (marked `a1`), a call to you (`a2`, with your callsign set under Settings › Transmit) and, near your transmit frequency, the reply of the station you clicked (`a3`). The first gains about half a decibel, a-priori decoding about 1 dB more; a-priori decodes must pass stricter checks than plain ones, so noise does not turn into false messages.
 
 Settings › Network › *Report what you hear* (off by default) uploads the stations you decode to PSK Reporter under your callsign and locator, as WSJT-X does. Settings › Network › *WSJT-X UDP messages* (off by default) sends every decode, with the dial frequency and mode, to programs on this computer that listen to WSJT-X, such as GridTracker and JTAlert. Nothing is sent by radio.
 

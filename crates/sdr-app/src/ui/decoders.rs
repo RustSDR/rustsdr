@@ -1204,7 +1204,16 @@ impl App {
         } else if id == "sstv" {
             json!({ "demod": preset })
         } else if id == "ft8" {
-            json!({ "mode": if preset.is_empty() { "FT8" } else { preset } })
+            let s = json!({ "mode": if preset.is_empty() { "FT8" } else { preset } });
+            #[cfg(not(target_arch = "wasm32"))]
+            let s = {
+                let mut s = s;
+                if let (Some(o), Some(calls)) = (s.as_object_mut(), self.ft8_calls().as_object()) {
+                    o.extend(calls.clone());
+                }
+                s
+            };
+            s
         } else if id == "js8" {
             #[cfg(not(target_arch = "wasm32"))]
             let s = self.js8_channel_settings();
@@ -1869,8 +1878,10 @@ impl App {
                 return;
             }
             "ft8" => {
+                // An a-priori decode is marked as WSJT-X marks it ("a1" … "a3").
+                let ap = p["ap"].as_u64().filter(|a| *a > 0).map_or(String::new(), |a| format!("  a{a}"));
                 let line = format!(
-                    "{:>+4.0} dB  {:>4.1}  {:>5.0} Hz  {}",
+                    "{:>+4.0} dB  {:>4.1}  {:>5.0} Hz  {}{ap}",
                     p["snr_db"].as_f64().unwrap_or(0.0),
                     p["dt_s"].as_f64().unwrap_or(0.0),
                     p["freq_hz"].as_f64().unwrap_or(0.0),

@@ -52,6 +52,24 @@ pub fn decode(llr: &[f32; N], max_iter: usize) -> Option<([u8; N], usize)> {
     sdr_dsp::ldpc::decode(&tables().checks, llr, max_iter)
 }
 
+/// Ordered-statistics decoding ([`sdr_dsp::ldpc::osd`], as in our JS8 decoder): the codeword
+/// closest to `llr` near the hard decisions on its most reliable bits, and its hard errors. It
+/// always returns a codeword: the caller must check the CRC and how far it is.
+pub fn osd(llr: &[f32; N], pairs: usize) -> ([u8; N], usize) {
+    // Generator rows: message bit j is codeword bit j plus its parity column.
+    let g = &tables().generator;
+    let rows: Vec<sdr_dsp::ldpc::Row> = (0..K)
+        .map(|j| {
+            let mut r = [0u64; 3];
+            for i in (0..M).filter(|i| g[*i][j] == 1).map(|i| K + i).chain([j]) {
+                r[i / 64] |= 1 << (i % 64);
+            }
+            r
+        })
+        .collect();
+    sdr_dsp::ldpc::osd(&rows, llr, pairs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,5 +105,17 @@ mod tests {
         let (out, nh) = decode(&llr, 30).expect("decodes");
         assert_eq!(out, cw);
         assert_eq!(nh, 12);
+    }
+
+    #[test]
+    fn osd_finds_the_codeword_belief_propagation_misses() {
+        let cw = encode(&msg(4));
+        let mut llr: [f32; N] = std::array::from_fn(|i| if cw[i] == 1 { 3.0 } else { -3.0 });
+        // 29 wrong bits, nearly as sure as the right ones: too many for BP, but none among the most reliable.
+        for i in (1..N).step_by(6) {
+            llr[i] = -llr[i] * 0.9;
+        }
+        assert!(decode(&llr, 30).is_none_or(|(c, _)| c != cw));
+        assert_eq!(osd(&llr, 16), (cw, 29));
     }
 }

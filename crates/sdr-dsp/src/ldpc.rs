@@ -49,6 +49,76 @@ pub fn decode<const N: usize>(checks: &[Vec<(usize, usize)>], llr: &[f32; N], ma
     None
 }
 
+/// A codeword of up to 192 bits, bit i at `[i / 64] >> (i % 64)`.
+pub type Row = [u64; 3];
+
+/// Ordered-statistics decoding (Fossorier and Lin's OSD, textbook) for a code given by its
+/// generator `rows` (one codeword per message bit): the codeword re-encoded from the hard decisions
+/// on the most reliable independent bits, then with every one of those bits flipped (order 1) and
+/// every pair among the `pairs` least reliable of them (order 2). Returns the candidate closest to
+/// `llr` (smallest sum of |LLR| where it disagrees) and its hard errors. It always returns a
+/// codeword: the caller must check the CRC and how far it is.
+pub fn osd<const N: usize>(rows: &[Row], llr: &[f32; N], pairs: usize) -> ([u8; N], usize) {
+    assert!(N <= 192);
+    let get = |r: &Row, i: usize| (r[i / 64] >> (i % 64)) & 1 == 1;
+    let flip = |r: &mut Row, i: usize| r[i / 64] ^= 1 << (i % 64);
+    let xor = |a: &mut Row, b: &Row| (0..3).for_each(|k| a[k] ^= b[k]);
+    let mut rows = rows.to_vec();
+    let k_max = rows.len();
+    let mut order: Vec<usize> = (0..N).collect();
+    order.sort_by(|a, b| llr[*b].abs().total_cmp(&llr[*a].abs()));
+    // Gauss-Jordan on the columns in order of reliability: row k gets pivot column `pivots[k]`.
+    let mut pivots = Vec::with_capacity(k_max);
+    for &col in &order {
+        let k = pivots.len();
+        if k == k_max {
+            break;
+        }
+        let Some(p) = (k..k_max).find(|r| get(&rows[*r], col)) else { continue };
+        rows.swap(k, p);
+        let pivot = rows[k];
+        for (r, row) in rows.iter_mut().enumerate() {
+            if r != k && get(row, col) {
+                xor(row, &pivot);
+            }
+        }
+        pivots.push(col);
+    }
+    let mut hard = [0u64; 3];
+    (0..N).filter(|i| llr[*i] > 0.0).for_each(|i| flip(&mut hard, i));
+    let cost = |c: &Row| (0..N).filter(|i| get(c, *i) != get(&hard, *i)).map(|i| llr[i].abs()).sum::<f32>();
+    let mut base = [0u64; 3];
+    for (k, &col) in pivots.iter().enumerate() {
+        if get(&hard, col) {
+            xor(&mut base, &rows[k]);
+        }
+    }
+    let mut best = (cost(&base), base);
+    let mut consider = |c: Row| {
+        let d = cost(&c);
+        if d < best.0 {
+            best = (d, c);
+        }
+    };
+    for row in &rows[..pivots.len()] {
+        let mut c = base;
+        xor(&mut c, row);
+        consider(c);
+    }
+    let weak = pivots.len().saturating_sub(pairs)..pivots.len();
+    for a in weak.clone() {
+        for b in a + 1..weak.end {
+            let mut c = base;
+            xor(&mut c, &rows[a]);
+            xor(&mut c, &rows[b]);
+            consider(c);
+        }
+    }
+    let cw: [u8; N] = std::array::from_fn(|i| get(&best.1, i) as u8);
+    let nh = (0..N).filter(|i| (cw[*i] == 1) != (llr[*i] > 0.0)).count();
+    (cw, nh)
+}
+
 /// Normalised min-sum belief propagation for any LDPC code given by its parity checks (the
 /// flowgraph's LDPC block, DVB-S2): each check tells each of its bits the sign product and the
 /// smallest magnitude of its other bits, times 0.75, until every check holds. The checks are kept

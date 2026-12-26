@@ -263,6 +263,21 @@ impl App {
             snr,
             utc: p["utc"].as_f64().unwrap_or(0.0),
         });
+        self.resend_ft8();
+    }
+
+    /// The FT8 decoder's a-priori calls: the user's, the picked station's, and where the user transmits.
+    pub(crate) fn ft8_calls(&self) -> Value {
+        let dx = self.tx.to.as_ref().map_or(String::new(), |t| t.call.clone());
+        serde_json::json!({ "my_call": self.prefs.tx.call.trim().to_uppercase(), "dx_call": dx, "tx_hz": self.prefs.tx.offset_hz })
+    }
+
+    /// Sends them to the running FT8 decoder.
+    fn resend_ft8(&mut self) {
+        if let Some(id) = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("ft8")) {
+            let settings = self.ft8_calls();
+            self.rig.engine.send(sdr_core::Command::SetChannelSettings { id, settings });
+        }
     }
 
     pub(crate) fn start_tx(&mut self, mode: Mode, text: String, dial: f64, parity: Option<u64>) {
@@ -413,8 +428,13 @@ impl App {
             }
             // JS8Call never transmits below 500 Hz.
             let lowest = if let Mode::Js8(_) = mode { MIN_TX_OFFSET_HZ } else { 200.0 };
-            ui.add(egui::DragValue::new(&mut self.prefs.tx.offset_hz).range(lowest..=2800.0).speed(10.0).prefix("audio ").suffix(" Hz"))
-                .on_hover_text(format!("Where in the passband your signal goes. Pick a quiet spot in the waterfall. Not below {lowest:.0} Hz{}.", if lowest > 200.0 { ", as in JS8Call" } else { "" }));
+            if ui
+                .add(egui::DragValue::new(&mut self.prefs.tx.offset_hz).range(lowest..=2800.0).speed(10.0).prefix("audio ").suffix(" Hz"))
+                .on_hover_text(format!("Where in the passband your signal goes. Pick a quiet spot in the waterfall. Not below {lowest:.0} Hz{}.", if lowest > 200.0 { ", as in JS8Call" } else { "" }))
+                .changed()
+            {
+                self.resend_ft8();
+            }
             if let Mode::Js8(_) = mode {
                 egui::ComboBox::from_id_salt("js8speed")
                     .selected_text(self.prefs.tx.js8_speed.name())
@@ -431,6 +451,7 @@ impl App {
                     ui.label(format!("to {}", t.call));
                     if ui.small_button("🗙").on_hover_text("Reply to nobody (general call)").clicked() {
                         self.tx.to = None;
+                        self.resend_ft8();
                     }
                 }
                 None => {
