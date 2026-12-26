@@ -2330,7 +2330,7 @@ fn drm_station() -> IqEmitter {
                     sbr: true,
                     stereo: false,
                     ps: false,
-                    text: false,
+                    text: true,
                     stream: 0,
                     usac_config: Vec::new(),
                 }],
@@ -2338,7 +2338,7 @@ fn drm_station() -> IqEmitter {
             };
             let aus: Vec<Vec<u8>> = (0..5).map(|k| vec![0x21, k, 0xAB, 0xCD, 0xEF, 0x10, 0x20]).collect();
             let stream = sdr_ch_drm::frame::super_frame(&aus);
-            let mut iq = sdr_ch_drm::synth(sdr_ch_drm::modes::Mode::B, &station, &[stream], 10);
+            let mut iq = sdr_ch_drm::synth(sdr_ch_drm::modes::Mode::B, &station, &[stream], "Welcome to the RustSDR DRM demo", 10);
             // The OFDM synthesis is not unit power; scale it so `level` is its RMS, like the others.
             let rms = (iq.iter().map(|z| z.norm_sqr()).sum::<f32>() / iq.len() as f32).sqrt();
             iq.iter_mut().for_each(|z| *z /= rms);

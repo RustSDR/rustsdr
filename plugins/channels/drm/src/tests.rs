@@ -205,7 +205,7 @@ fn interleaver_is_a_permutation() {
 fn ofdm_sync_mode_b() {
     let station = demo_station();
     let streams = vec![demo_super_frame()];
-    let (d, got) = run(&synth(Mode::B, &station, &streams, 4), 4096);
+    let (d, got) = run(&synth(Mode::B, &station, &streams, "", 4), 4096);
     assert_eq!(d.mode(), Some(Mode::B), "mode B detected");
     let dec = got.expect("recovered a super frame");
     assert_eq!(dec.station.services[0].label, "RustSDR DRM");
@@ -221,7 +221,7 @@ fn ofdm_sync_mode_b() {
 fn ofdm_all_modes() {
     for mode in Mode::ALL {
         let streams = vec![demo_super_frame()];
-        let (_, got) = run(&synth(mode, &demo_station(), &streams, 4), 4096);
+        let (_, got) = run(&synth(mode, &demo_station(), &streams, "", 4), 4096);
         let dec = got.unwrap_or_else(|| panic!("{mode:?}: no super frame"));
         assert_eq!(dec.station.services[0].label, "RustSDR DRM", "{mode:?}");
         assert_eq!(dec.frames[2][0], streams[0], "{mode:?}");
@@ -232,7 +232,7 @@ fn ofdm_all_modes() {
 #[test]
 fn ofdm_with_offset_and_noise() {
     let streams = vec![demo_super_frame()];
-    let clean = synth(Mode::B, &demo_station(), &streams, 5);
+    let clean = synth(Mode::B, &demo_station(), &streams, "", 5);
     let rms = (clean.iter().map(|c| c.norm_sqr()).sum::<f32>() / clean.len() as f32).sqrt();
     let mut rng = Rng(0xBEEF);
     let foff = 3.0 * Mode::B.spacing_hz() + 7.0;
@@ -257,7 +257,7 @@ fn ofdm_with_offset_and_noise() {
 #[test]
 fn ofdm_with_strong_tone() {
     let streams = vec![demo_super_frame()];
-    let clean = synth(Mode::B, &demo_station(), &streams, 5);
+    let clean = synth(Mode::B, &demo_station(), &streams, "", 5);
     let rms = (clean.iter().map(|c| c.norm_sqr()).sum::<f32>() / clean.len() as f32).sqrt();
     let mut rng = Rng(0x5EED);
     let tone = 1234.5;
@@ -351,7 +351,9 @@ fn xhe_super_frames_split_into_audio_frames() {
 fn plugin_decodes_resampled() {
     use sdr_plugin_api::{ChannelOutput, RxChannelPlugin};
     let streams = vec![demo_super_frame()];
-    let iq12 = synth(Mode::B, &demo_station(), &streams, 6);
+    let mut station = demo_station();
+    station.services[0].text = true;
+    let iq12 = synth(Mode::B, &station, &streams, "Text from the demo", 8);
     // Upsample 12 kHz → 12.5 kHz, the rate the host delivers after decimating 250 kS/s by 20.
     let (re, im): (Vec<f32>, Vec<f32>) = iq12.iter().map(|c| (c.re, c.im)).unzip();
     let mut rr = sdr_dsp::Resampler::new(12_000.0, 12_500.0);
@@ -362,15 +364,66 @@ fn plugin_decodes_resampled() {
     let iq: Vec<Complex32> = ro.iter().zip(&io).map(|(&a, &b)| Complex32::new(a, b)).collect();
 
     let mut ch = DrmPlugin.create(serde_json::Value::Null, 12_500.0).unwrap();
-    let mut found = false;
+    let (mut found, mut text) = (false, false);
     for c in iq.chunks(2048) {
         let mut out = ChannelOutput::default();
         ch.process(c, &mut out);
-        if out.events.iter().any(|e| e.kind == "drm_station" && e.payload["services"][0]["label"] == "RustSDR DRM") {
-            found = true;
+        for e in out.events.iter().filter(|e| e.kind == "drm_station") {
+            found |= e.payload["services"][0]["label"] == "RustSDR DRM";
+            text |= e.payload["text"] == "Text from the demo";
         }
     }
     assert!(found, "plugin emitted a drm_station for the demo station");
+    assert!(text, "the station event carries the two-segment text message");
+}
+
+fn feed(t: &mut frame::TextMessage, pieces: &[[u8; 4]]) {
+    pieces.iter().for_each(|p| t.push(p));
+}
+
+/// Text message segments (§6.5): one and several segments, padding, idle 0x00 pieces, a bad CRC, a
+/// toggle change (a new message), the clear command.
+#[test]
+fn text_message_segments() {
+    let mut t = frame::TextMessage::default();
+    feed(&mut t, &[[0; 4], [1, 2, 3, 4]]);
+    assert_eq!(t.text, "", "nothing before a segment marker");
+    let one = frame::text_pieces("Hello", false);
+    // Marker, then header 2 + body 5 + CRC 2 padded to 12 bytes.
+    assert_eq!((one.len(), one[0], one[1][..2].to_vec()), (4, [0xFF; 4], vec![0x64, 0xF0]));
+    feed(&mut t, &one);
+    assert_eq!(t.text, "Hello");
+
+    // Three segments, the middle one sent late; a damaged copy of the first is ignored.
+    let msg = "A longer message that needs three segments";
+    let p = frame::text_pieces(msg, false);
+    assert_eq!(p.iter().filter(|x| **x == [0xFF; 4]).count(), 3);
+    let mut t = frame::TextMessage::default();
+    let mut bad = p.clone();
+    bad[2][1] ^= 0x01;
+    let first_end = 1 + p[1..].iter().position(|x| *x == [0xFF; 4]).unwrap();
+    feed(&mut t, &bad[..first_end]);
+    let second_end = first_end + 1 + p[first_end + 1..].iter().position(|x| *x == [0xFF; 4]).unwrap();
+    feed(&mut t, &p[second_end..]);
+    assert_eq!(t.text, "", "first segment bad, second missing");
+    feed(&mut t, &p[..first_end]);
+    assert_eq!(t.text, "", "second segment still missing");
+    feed(&mut t, &[[0; 4]]);
+    feed(&mut t, &p[first_end..second_end]);
+    assert_eq!(t.text, msg);
+
+    // A new message (toggle flipped): the old segments are dropped, the old text stays until the
+    // new one is whole.
+    let next = frame::text_pieces("Second message, two parts", true);
+    let half = 1 + next[1..].iter().position(|x| *x == [0xFF; 4]).unwrap();
+    feed(&mut t, &next[..half]);
+    assert_eq!(t.text, msg);
+    feed(&mut t, &next[half..]);
+    assert_eq!(t.text, "Second message, two parts");
+
+    // Clear display: command flag, field 1 = 0001, no body.
+    feed(&mut t, &frame::text_segment([0x80 | 0x60 | 0x10 | 0x01, 0xF0], &[]));
+    assert_eq!(t.text, "");
 }
 
 #[test]

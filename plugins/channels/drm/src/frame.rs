@@ -656,3 +656,103 @@ impl XheFramer {
         (crc16(&crate::fec::unpack(&f)) == crc).then_some(f)
     }
 }
+
+/// The text message application (§6.5): the last 4 bytes of each audio logical frame. Each segment
+/// starts after a piece of four 0xFF bytes: header (toggle, first, last, command flags, field 1,
+/// field 2, rfa), up to 16 body bytes and a CRC-16, padded with 0x00 to a whole piece. Up to 8
+/// segments make one UTF-8 message.
+#[derive(Default)]
+pub struct TextMessage {
+    /// Bytes of the segment in progress, since its 0xFF marker.
+    seg: Option<Vec<u8>>,
+    toggle: Option<bool>,
+    parts: [Option<Vec<u8>>; 8],
+    last: Option<usize>,
+    /// The message to show; empty when none (or after the clear command).
+    pub text: String,
+}
+
+impl TextMessage {
+    /// Takes one frame's 4 text bytes.
+    pub fn push(&mut self, piece: &[u8]) {
+        if piece == [0xFF; 4] {
+            self.seg = Some(Vec::new());
+            return;
+        }
+        let Some(seg) = &mut self.seg else { return };
+        seg.extend_from_slice(piece);
+        // Header, body (field 1 + 1 bytes, none for a command) and CRC.
+        let need = if seg[0] & 0x10 != 0 { 4 } else { 2 + (seg[0] & 0x0F) as usize + 1 + 2 };
+        if seg.len() >= need {
+            let seg = self.seg.take().unwrap_or_default();
+            self.segment(&seg[..need]);
+        }
+    }
+
+    fn segment(&mut self, s: &[u8]) {
+        let n = s.len() - 2;
+        if crc16(&crate::fec::unpack(&s[..n])) != u16::from_be_bytes([s[n], s[n + 1]]) {
+            return;
+        }
+        let (toggle, first, last, command) = (s[0] & 0x80 != 0, s[0] & 0x40 != 0, s[0] & 0x20 != 0, s[0] & 0x10 != 0);
+        if self.toggle != Some(toggle) {
+            // A different message: drop the segments of the old one.
+            self.toggle = Some(toggle);
+            self.parts = Default::default();
+            self.last = None;
+        }
+        if command {
+            if s[0] & 0x0F == 1 {
+                self.text.clear();
+            }
+            return;
+        }
+        // Field 2 of a later segment: rfa bit, then SegNum (0 is reserved).
+        let num = if first { 0 } else { (s[1] >> 4 & 7) as usize };
+        if !first && num == 0 {
+            return;
+        }
+        self.parts[num] = Some(s[2..n].to_vec());
+        if last {
+            self.last = Some(num);
+        }
+        let Some(l) = self.last else { return };
+        if self.parts[..=l].iter().all(Option::is_some) {
+            // 0x0B ends a headline, 0x1F is a preferred word break.
+            let bytes: Vec<u8> = self.parts[..=l]
+                .iter()
+                .flatten()
+                .flatten()
+                .filter(|&&b| b != 0x1F)
+                .map(|&b| if b == 0x0B { b'\n' } else { b })
+                .collect();
+            self.text = String::from_utf8_lossy(&bytes).into_owned();
+        }
+    }
+}
+
+/// One text message segment (header and body) as the 4-byte pieces that send it: the 0xFF marker,
+/// the segment with its CRC-16, 0x00 padding.
+pub fn text_segment(header: [u8; 2], body: &[u8]) -> Vec<[u8; 4]> {
+    let mut v = vec![0xFF; 4];
+    v.extend_from_slice(&header);
+    v.extend_from_slice(body);
+    v.extend(crc16(&crate::fec::unpack(&v[4..])).to_be_bytes());
+    v.resize(v.len().div_ceil(4) * 4, 0);
+    v.as_chunks::<4>().0.to_vec()
+}
+
+/// The pieces that send `msg` (at most 8 × 16 bytes) as one text message.
+pub fn text_pieces(msg: &str, toggle: bool) -> Vec<[u8; 4]> {
+    let chunks: Vec<&[u8]> = msg.as_bytes().chunks(16).take(8).collect();
+    let n = chunks.len();
+    chunks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, body)| {
+            let (first, last) = (i == 0, i + 1 == n);
+            let h0 = (toggle as u8) << 7 | (first as u8) << 6 | (last as u8) << 5 | (body.len() as u8 - 1);
+            text_segment([h0, if first { 0xF0 } else { (i as u8) << 4 }], body)
+        })
+        .collect()
+}

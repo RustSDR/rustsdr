@@ -158,12 +158,18 @@ const TX_SDC_MODE: u8 = 0;
 
 /// Builds `super_frames` transmission super frames of mode `mode` at 12 kHz: the FAC describes the
 /// channel and the services, the SDC the station, and the MSC carries one stream per service
-/// (`msc_streams`, the same logical frame every 400 ms).
-pub fn modulate(mode: Mode, station: &Station, msc_streams: &[Vec<u8>], super_frames: usize) -> Vec<Complex32> {
+/// (`msc_streams`, the same logical frame every 400 ms). A service with `text` set gets the next
+/// 4-byte piece of `text` (see [`frame::text_pieces`]) appended to each of its frames.
+pub fn modulate(mode: Mode, station: &Station, msc_streams: &[Vec<u8>], text: &[[u8; 4]], super_frames: usize) -> Vec<Complex32> {
     let grid = Grid::new(mode, TX_SO).expect("SO 3 exists in every mode");
     let (fft, guard, ns) = (mode.fft(), mode.guard(), mode.symbols_per_frame());
     let mut st = station.clone();
-    st.mux = Mux { prot_a: 0, prot_b: TX_PROT, streams: msc_streams.iter().map(|s| (0, s.len() as u16)).collect() };
+    let with_text = |piece: &[u8; 4]| -> Vec<Vec<u8>> {
+        let text = |i: usize| station.services.get(i).is_some_and(|s| s.text);
+        msc_streams.iter().enumerate().map(|(i, s)| if text(i) { [&s[..], piece].concat() } else { s.clone() }).collect()
+    };
+    let frames: Vec<Vec<Vec<u8>>> = if text.is_empty() { vec![with_text(&[0; 4])] } else { text.iter().map(with_text).collect() };
+    st.mux = Mux { prot_a: 0, prot_b: TX_PROT, streams: frames[0].iter().map(|s| (0, s.len() as u16)).collect() };
     for (i, s) in st.services.iter_mut().enumerate() {
         s.stream = i.min(3) as u8;
     }
@@ -180,14 +186,16 @@ pub fn modulate(mode: Mode, station: &Station, msc_streams: &[Vec<u8>], super_fr
     let (nsfa, nmux) = modes::msc_capacity(mode, TX_SO).expect("MSC capacity");
     let (mq, mlv) = msc_levels(TX_MSC_MODE, &st.mux, nmux).expect("MSC levels");
     let info: usize = mlv.iter().map(|l| l.punct.info_len()).sum();
-    let mut bits = fec::unpack(&msc_streams.concat());
-    assert!(bits.len() <= info, "MSC streams too long: {} > {info} bits", bits.len());
-    bits.resize(info, 0);
-    fec::disperse(&mut bits);
-    let mux_cells = fec::mlc_encode(mq, &mlv, &split_levels(&mlv, &bits));
-    let tx = fec::interleave(&mux_cells, 5);
-    let mut msc_cells: Vec<Complex32> = (0..FRAMES).flat_map(|_| tx.iter().copied()).collect();
-    msc_cells.resize(nsfa, Complex32::new(std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2));
+    let tx: Vec<Vec<Complex32>> = frames
+        .iter()
+        .map(|streams| {
+            let mut bits = fec::unpack(&streams.concat());
+            assert!(bits.len() <= info, "MSC streams too long: {} > {info} bits", bits.len());
+            bits.resize(info, 0);
+            fec::disperse(&mut bits);
+            fec::interleave(&fec::mlc_encode(mq, &mlv, &split_levels(&mlv, &bits)), 5)
+        })
+        .collect();
 
     let count = st.services.len().clamp(1, 4);
     let services_code = if count == 4 { 0 } else { (count as u8) << 2 };
@@ -195,6 +203,8 @@ pub fn modulate(mode: Mode, station: &Station, msc_streams: &[Vec<u8>], super_fr
     let mut out = Vec::new();
     let mut frame_no = 0usize;
     for _ in 0..super_frames {
+        let mut msc_cells: Vec<Complex32> = (0..FRAMES).flat_map(|f| tx[(frame_no + f) % tx.len()].iter().copied()).collect();
+        msc_cells.resize(nsfa, Complex32::new(std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2));
         let mut msc_it = msc_cells.iter();
         for f in 0..FRAMES {
             let svc = st.services.get(frame_no % count);

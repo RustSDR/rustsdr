@@ -369,7 +369,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "drm",
         title: "DRM (Digital Radio Mondiale, shortwave)",
-        what: "Plays DRM digital shortwave/medium-wave broadcasts (robustness modes A–D) and shows the station label, country and services, a live constellation with MER/SNR, and the detected mode. Because DRM is below 30 MHz, a plain RTL-SDR needs its direct-sampling mode (Settings › Device) or an upconverter; the Blog V4 has a built-in one. The demo radio has a station on 3.965 MHz. (Not DMR.)",
+        what: "Plays DRM digital shortwave/medium-wave broadcasts (robustness modes A–D) and shows the station label, country, services and text message, a live constellation with MER/SNR, and the detected mode. Because DRM is below 30 MHz, a plain RTL-SDR needs its direct-sampling mode (Settings › Device) or an upconverter; the Blog V4 has a built-in one. The demo radio has a station on 3.965 MHz. (Not DMR.)",
         mode: Mode::Am,
         bandwidth_hz: 10_000.0,
     },
@@ -2874,6 +2874,10 @@ impl App {
         }
         if let Some(a) = st["audio"].as_str().filter(|a| !a.is_empty()) {
             ui.label(RichText::new(a).small().color(theme::TEXT_DIM));
+        }
+        if let Some(t) = station["text"].as_str().filter(|t| !t.is_empty()) {
+            ui.add(egui::Label::new(RichText::new(t).italics()).wrap())
+                .on_hover_text("The text message the station sends with the sound.");
         }
         constellation(ui, &st["constellation"]);
         if let (Some(id), Some(sid)) = (self.rig.dec.channel, pick) {

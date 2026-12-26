@@ -1111,7 +1111,7 @@ fn dab_card_on_the_demo() {
 }
 
 /// Starting the DRM decoder on the demo radio tunes to the 3965 kHz station and the station-info
-/// panel shows its label.
+/// panel shows its label and its text message.
 #[test]
 fn drm_station_on_the_demo() {
     use egui_kittest::kittest::Queryable;
@@ -1128,6 +1128,10 @@ fn drm_station_on_the_demo() {
     assert!(
         wait_until(&mut h, |h| h.query_all_by_label_contains("RustSDR DRM").count() > 0),
         "the DRM station-info panel never showed the demo station"
+    );
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label_contains("Welcome to the RustSDR DRM demo").is_some()),
+        "the DRM page never showed the demo station's text message"
     );
 }
 

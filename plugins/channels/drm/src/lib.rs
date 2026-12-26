@@ -12,7 +12,8 @@
 //! HF reception needs the RTL-SDR `direct_sampling` setting (or an upconverter); see the Decode card.
 //!
 //! Settings `{service}`: the service id to play (`null` = the first audio service). Events:
-//! - `drm_station` {label, country, language, mode, so_khz, services:[{id, label, codec, dac_rate}]}
+//! - `drm_station` {label, country, language, mode, so_khz, services:[{id, label, codec, dac_rate}],
+//!   text} — `text` is the played service's text message (§6.5), empty when none.
 //! - `drm_status` {fac_lock, sdc_lock, audio_lock, mode, so_khz, snr_db, mer_db, freq_offset_hz,
 //!   audio, constellation, error} ~2×/s.
 //!
@@ -152,6 +153,7 @@ struct Drm {
     /// xHE-AAC decoder and its AudioSpecificConfig, and the audio frames in progress.
     xhe: Option<(Vec<u8>, Box<dyn sdr_aac::AacDecoder>)>,
     xhe_frames: frame::XheFramer,
+    text: frame::TextMessage,
     /// Access units faad2 decoded.
     aus: u32,
     audio: AudioOut,
@@ -180,6 +182,7 @@ impl Drm {
             aac: None,
             xhe: None,
             xhe_frames: frame::XheFramer::default(),
+            text: frame::TextMessage::default(),
             aus: 0,
             audio: AudioOut { buffering: true, ..Default::default() },
             audio_desc: String::new(),
@@ -211,6 +214,9 @@ impl Drm {
             let svc = &station.services[i];
             let part_a = station.mux.streams.get(svc.stream as usize).map_or(0, |s| s.0 as usize);
             for frame in &dec.frames {
+                if svc.text && frame[i].len() >= 4 {
+                    self.text.push(&frame[i][frame[i].len() - 4..]);
+                }
                 match svc.codec {
                     _ if !svc.audio => self.audio_desc = "data service (not played)".into(),
                     Codec::XHeAac => self.decode_xhe(svc, &frame[i]),
@@ -341,6 +347,7 @@ impl Drm {
             "mode": self.demod.mode().map(|m| format!("{m:?}")),
             "so_khz": self.demod.fac.as_ref().map(|f| modes::so_bandwidth_khz(f.so)),
             "services": services,
+            "text": self.text.text,
         })
     }
 
@@ -416,6 +423,7 @@ impl RxChannel for Drm {
             self.s = s;
             self.aac = None;
             self.xhe = None;
+            self.text = frame::TextMessage::default();
             self.audio.fifo.clear();
             self.audio.buffering = true;
         }
@@ -425,9 +433,10 @@ impl RxChannel for Drm {
 
 /// Builds a synthetic DRM baseband signal (12 kHz) for the demo radio and tests: one station with
 /// the given services, repeated for `super_frames` × 1.2 s. `streams` is one MSC logical frame (an
-/// AAC super frame, see [`frame::super_frame`]) per service, sent every 400 ms.
-pub fn synth(mode: modes::Mode, station: &Station, streams: &[Vec<u8>], super_frames: usize) -> Vec<Complex32> {
-    ofdm::modulate(mode, station, streams, super_frames)
+/// AAC super frame, see [`frame::super_frame`]) per service, sent every 400 ms. Services with
+/// `text` set send `text` as their text message.
+pub fn synth(mode: modes::Mode, station: &Station, streams: &[Vec<u8>], text: &str, super_frames: usize) -> Vec<Complex32> {
+    ofdm::modulate(mode, station, streams, &frame::text_pieces(text, false), super_frames)
 }
 
 #[cfg(test)]
