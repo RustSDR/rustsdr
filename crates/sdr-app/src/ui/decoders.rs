@@ -398,7 +398,7 @@ fn constellation(ui: &mut egui::Ui, points: &Value) {
     let size = 170.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, theme::PANEL);
+    painter.rect_filled(rect, 0.0, theme::PANEL);
     let c = rect.center();
     let axis = (0.5, theme::BORDER);
     painter.line_segment([egui::pos2(rect.left(), c.y), egui::pos2(rect.right(), c.y)], axis);
@@ -419,7 +419,7 @@ fn symbol_diagram(ui: &mut egui::Ui, p: &Value) {
     let (w, h) = (300.0, 110.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, theme::PANEL);
+    painter.rect_filled(rect, 0.0, theme::PANEL);
     let y = |x: f32| rect.center().y - x * h / 2.0 / 1.4;
     for l in [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0] {
         painter.line_segment([egui::pos2(rect.left(), y(l)), egui::pos2(rect.right(), y(l))], (0.5, theme::BORDER));
@@ -2544,7 +2544,7 @@ impl App {
             let max = bars.iter().copied().max().unwrap_or(0).max(1) as f32;
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), egui::Sense::hover());
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 2.0, theme::PANEL);
+            painter.rect_filled(rect, 0.0, theme::PANEL);
             let w = rect.width() / (HISTORY_MINUTES + 1) as f32;
             for (i, n) in bars.iter().rev().enumerate() {
                 let x = rect.right() - (i + 1) as f32 * w;

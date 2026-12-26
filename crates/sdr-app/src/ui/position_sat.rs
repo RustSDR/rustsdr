@@ -404,7 +404,7 @@ impl App {
         let (lo, hi) = (lo - 1.0, hi + 1.0);
         let (resp, painter) = ui.allocate_painter(egui::vec2(ui.available_width().min(640.0), 120.0), egui::Sense::hover());
         let r = resp.rect;
-        painter.rect_stroke(r, 2.0, Stroke::new(1.0, theme::TEXT_DIM.gamma_multiply(0.4)), egui::StrokeKind::Inside);
+        painter.rect_stroke(r, 0.0, Stroke::new(1.0, theme::TEXT_DIM.gamma_multiply(0.4)), egui::StrokeKind::Inside);
         let pt = |t: f64, y: f64| egui::pos2(r.left() + ((t - t0) / (t1 - t0)) as f32 * r.width(), r.bottom() - ((y - lo) / (hi - lo)) as f32 * r.height());
         if predicted.len() > 1 {
             painter.add(egui::Shape::line(predicted.iter().map(|p| pt(p.0, p.1)).collect(), Stroke::new(1.5, Color32::from_rgb(200, 160, 20))));

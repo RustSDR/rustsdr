@@ -557,7 +557,7 @@ fn profile_chart(ui: &mut egui::Ui, title: &str, unit: &str, levels: &[Level], v
     let (w, h) = (170.0, 220.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, theme::PANEL);
+    painter.rect_filled(rect, 0.0, theme::PANEL);
     let font = egui::FontId::proportional(11.0);
     painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, format!("{title} ({unit})"), font.clone(), *theme::TEXT_DIM);
     if pts.is_empty() {

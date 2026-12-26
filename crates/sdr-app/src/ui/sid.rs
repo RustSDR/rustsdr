@@ -123,7 +123,7 @@ fn chart(ui: &mut egui::Ui, points: &[(f64, f32)], now: f64, loc: Option<(f64, f
     let w = ui.available_width().max(300.0);
     let (resp, p) = ui.allocate_painter(Vec2::new(w, 280.0), Sense::hover());
     let r = resp.rect.shrink2(Vec2::new(36.0, 18.0));
-    p.rect_filled(resp.rect, 4.0, *theme::PANEL);
+    p.rect_filled(resp.rect, 0.0, *theme::PANEL);
     let day0 = (now / 86_400.0).floor() * 86_400.0;
     if let Some((lat, lon)) = loc {
         let obs = sdr_sat::Geo { lat, lon, alt_km: 0.0 };

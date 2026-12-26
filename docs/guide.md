@@ -39,7 +39,7 @@ Every page opens with its title, one line on what it is for and its main button;
 and each heading is a bar you can click to fold. A page opened from a job (a tool, a decoder) has a
 ⬅ row back to it. Jobs that use the radio show a strip of the spectrum on top (drag its lower edge to
 resize it). What uses the radio is named in the top bar with ■ Stop, and switching jobs does not stop
-it. Clicking Listen again hides its side panel. In Advanced mode, ⬈ *Open in a window* puts a page in
+it. In Advanced mode, ⬈ *Open in a window* puts a page in
 its own window. Calibrating the radio (FM stations, a known signal, a phone mast or GPS) is under
 Radio settings › *Calibrate…*.
 

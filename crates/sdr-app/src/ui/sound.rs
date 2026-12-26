@@ -531,7 +531,7 @@ pub(crate) fn mpx_view(ui: &mut egui::Ui, h: &Heard) {
     let w = ui.available_width().min(380.0);
     let (resp, painter) = ui.allocate_painter(egui::vec2(w, 96.0), egui::Sense::hover());
     let rect = resp.rect;
-    painter.rect_filled(rect, 2.0, theme::BG);
+    painter.rect_filled(rect, 0.0, theme::BG);
     let (lo, hi) = (-90.0f32, 0.0f32);
     let n = db.len();
     let x_at = |f: f64| rect.left() + (f / nyquist).clamp(0.0, 1.0) as f32 * rect.width();
@@ -611,7 +611,7 @@ pub(crate) fn audio_view(ui: &mut egui::Ui, h: &mut Heard) {
     // Spectrum.
     let (resp, painter) = ui.allocate_painter(egui::vec2(w, 70.0), egui::Sense::hover());
     let r = resp.rect;
-    painter.rect_filled(r, 2.0, theme::BG);
+    painter.rect_filled(r, 0.0, theme::BG);
     if let Some(db) = h.audio_rows.front().filter(|d| d.len() > 1) {
         let n = db.len();
         let pts: Vec<egui::Pos2> = db.iter().enumerate().map(|(i, &v)| egui::pos2(r.left() + i as f32 / (n - 1) as f32 * r.width(), r.bottom() - ((v - lo) / (hi - lo)).clamp(0.0, 1.0) * r.height())).collect();
@@ -647,7 +647,7 @@ pub(crate) fn audio_view(ui: &mut egui::Ui, h: &mut Heard) {
     // Scope.
     let (resp, painter) = ui.allocate_painter(egui::vec2(w, 60.0), egui::Sense::hover());
     let r = resp.rect;
-    painter.rect_filled(r, 2.0, theme::BG);
+    painter.rect_filled(r, 0.0, theme::BG);
     painter.hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, theme::BORDER));
     if let Some(sc) = p["scope"].as_array().filter(|a| a.len() > 1) {
         let n = sc.len();

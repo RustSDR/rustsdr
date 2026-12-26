@@ -365,7 +365,7 @@ impl App {
     fn flow_canvas(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let bg = ui.interact(rect, egui::Id::unique("flow_bg"), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 4.0, theme::BG);
+        painter.rect_filled(rect, 0.0, theme::BG);
         let f = &mut self.flow;
         if bg.clicked() {
             f.selected = None;
@@ -390,8 +390,8 @@ impl App {
             let r = block_rect(b, origin);
             let resp = ui.interact(r, egui::Id::unique(("flow_block", &b.id)), Sense::click_and_drag());
             let selected = f.selected.as_deref() == Some(b.id.as_str());
-            painter.rect_filled(r, 5.0, if selected { theme::HOVER } else { theme::RAISED });
-            painter.rect_stroke(r, 5.0, Stroke::new(1.0, if selected { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Inside);
+            painter.rect_filled(r, 0.0, if selected { theme::HOVER } else { theme::RAISED });
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, if selected { theme::ACCENT } else { theme::BORDER }), egui::StrokeKind::Inside);
             painter.text(r.left_top() + vec2(8.0, 5.0), egui::Align2::LEFT_TOP, block_title(b, k), egui::FontId::proportional(13.0), *theme::TEXT);
             painter.text(r.left_top() + vec2(8.0, 22.0), egui::Align2::LEFT_TOP, &b.id, egui::FontId::proportional(11.0), *theme::TEXT_FAINT);
             if is_probe(k) {
@@ -634,7 +634,7 @@ fn draw_filter(ui: &mut egui::Ui, v: &Value) {
     let w = ui.available_width();
     let (r, _) = ui.allocate_exact_size(vec2(w, 120.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(r, 2.0, theme::BG);
+    p.rect_filled(r, 0.0, theme::BG);
     // 0 dB at the top, −120 dB at the bottom, a faint line every 20 dB.
     let y = |d: f32| r.top() + r.height() * (-d.clamp(-120.0, 0.0)) / 120.0;
     for d in (1..6).map(|k| -20.0 * k as f32) {
@@ -649,7 +649,7 @@ fn draw_filter(ui: &mut egui::Ui, v: &Value) {
     ui.label(RichText::new("Taps").small().color(theme::TEXT_DIM));
     let (r, _) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(r, 2.0, theme::BG);
+    p.rect_filled(r, 0.0, theme::BG);
     let peak = taps.iter().fold(1e-9f32, |m, t| m.max(t.abs()));
     let step = r.width() / taps.len().max(1) as f32;
     for (i, t) in taps.iter().enumerate() {
@@ -733,7 +733,7 @@ fn flow_variables(ui: &mut egui::Ui, f: &mut FlowView) {
 /// as two-symbol traces on top of each other, histogram as bars, bit raster as rows of lit cells,
 /// number as text, time probe as coloured traces with the trigger dashed.
 pub(crate) fn draw_probe(p: &egui::Painter, r: Rect, v: Option<&Value>) {
-    p.rect_filled(r, 2.0, theme::BG);
+    p.rect_filled(r, 0.0, theme::BG);
     let Some(v) = v else {
         p.text(r.center(), egui::Align2::CENTER_CENTER, "no data yet", egui::FontId::proportional(10.0), *theme::TEXT_FAINT);
         return;

@@ -420,7 +420,7 @@ fn chart(ui: &mut egui::Ui, lines: &[(Vec<[f64; 2]>, Color32)], x: (f64, f64), y
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(300.0), 300.0), Sense::click());
     let resp = theme::named(resp, name);
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 4.0, *theme::RAISED);
+    p.rect_filled(rect, 0.0, *theme::RAISED);
     let plot = Rect::from_min_max(rect.min + vec2(56.0, 10.0), rect.max - vec2(12.0, 24.0));
     let px = |v: f64| plot.left() + ((v - x.0) / (x.1 - x.0).max(1e-12)) as f32 * plot.width();
     let py = |v: f64| plot.bottom() - ((v.clamp(y.0, y.1) - y.0) / (y.1 - y.0).max(1e-12)) as f32 * plot.height();

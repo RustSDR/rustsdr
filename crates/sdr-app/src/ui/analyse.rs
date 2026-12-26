@@ -1365,7 +1365,7 @@ fn overview(ui: &mut egui::Ui, an: &mut Analyse, mem: &FileDevices, acts: &mut V
             let text = format!("{} {}{}", class, short_mhz(centre(e)), if e.continuous { " · continuous" } else { "" });
             let g = clip.layout_no_wrap(text, font.clone(), colour);
             let at = pos2(b.left(), (b.top() - g.size().y - 1.0).max(rect.top()));
-            clip.rect_filled(Rect::from_min_size(at, g.size()).expand(1.0), 2.0, Color32::from_black_alpha(170));
+            clip.rect_filled(Rect::from_min_size(at, g.size()).expand(1.0), 0.0, Color32::from_black_alpha(170));
             clip.galley(at, g, colour);
         }
     }
@@ -1841,7 +1841,7 @@ fn line_plot(ui: &mut egui::Ui, series: &[(Vec<[f64; 2]>, Color32, &str)], fx: &
             let text = format!("{}  ·  {}", fx(q[0]), fy(q[1]));
             let g = p.layout_no_wrap(text, font.clone(), *theme::TEXT);
             let at = pos2(rect.center().x - g.size().x / 2.0, rect.top() + 2.0);
-            p.rect_filled(Rect::from_min_size(at, g.size()).expand(2.0), 2.0, Color32::from_black_alpha(180));
+            p.rect_filled(Rect::from_min_size(at, g.size()).expand(2.0), 0.0, Color32::from_black_alpha(180));
             p.galley(at, g, *theme::TEXT);
         }
     }

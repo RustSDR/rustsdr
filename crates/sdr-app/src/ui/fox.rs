@@ -195,9 +195,9 @@ impl App {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 56.0), egui::Sense::hover());
                 let p = ui.painter_at(rect);
                 let bar = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + 36.0));
-                p.rect_filled(bar, 4.0, theme::BG);
+                p.rect_filled(bar, 0.0, theme::BG);
                 let x = |db: f32| bar.left() + bar.width() * frac(db);
-                p.rect_filled(egui::Rect::from_min_max(bar.min, egui::pos2(x(level), bar.bottom())), 4.0, if level > -10.0 { theme::WARN } else { theme::GOOD });
+                p.rect_filled(egui::Rect::from_min_max(bar.min, egui::pos2(x(level), bar.bottom())), 0.0, if level > -10.0 { theme::WARN } else { theme::GOOD });
                 if let Some(peak) = self.fox.peak {
                     p.line_segment([egui::pos2(x(peak), bar.top()), egui::pos2(x(peak), bar.bottom())], Stroke::new(3.0, theme::ACCENT));
                 }

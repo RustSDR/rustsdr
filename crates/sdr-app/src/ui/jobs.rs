@@ -72,14 +72,15 @@ impl App {
                 if !theme::fold(ui, group, "") {
                     continue;
                 }
-                ui.horizontal_wrapped(|ui| {
+                // Top-aligned, so the cards of a row line up.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true), |ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(8.0);
                     for &(key, label, tip, _) in super::winctl::TOOLS.iter().filter(|t| t.3 == group) {
                         let what = tip.split_once(": ").map_or(tip, |t| t.1);
                         let what = what[..1].to_uppercase() + &what[1..];
                         let (icon, name) = label.split_once(' ').unwrap_or(("", label));
                         let on = running(self, key);
-                        let frame = egui::Frame::new().fill(*theme::RAISED).corner_radius(6).inner_margin(12);
+                        let frame = egui::Frame::new().fill(*theme::RAISED).inner_margin(12);
                         let card = theme::clickable(ui, frame, true, label, |ui| {
                             ui.set_width(280.0);
                             ui.set_min_height(52.0);

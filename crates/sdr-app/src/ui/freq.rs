@@ -220,7 +220,7 @@ pub fn frequency_display(ui: &mut egui::Ui, hz: f64, color: Color32, enabled: bo
             resp
         };
         if sel == Some(i) {
-            painter.rect_filled(r, 2.0, theme::ACCENT.linear_multiply(0.35));
+            painter.rect_filled(r, 0.0, theme::ACCENT.linear_multiply(0.35));
             painter.line_segment([r.left_bottom() + Vec2::new(2.0, -2.0), r.right_bottom() + Vec2::new(-2.0, -2.0)], Stroke::new(2.0, theme::ACCENT));
         }
         if enabled && resp.clicked() {

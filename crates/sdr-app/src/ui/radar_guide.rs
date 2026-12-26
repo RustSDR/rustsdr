@@ -18,7 +18,7 @@ fn picture(ui: &mut egui::Ui, h: f32) -> (Rect, egui::Painter) {
     let w = ui.available_width().min(720.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 6.0, theme::PANEL);
+    p.rect_filled(rect, 0.0, theme::PANEL);
     (rect, p)
 }
 
@@ -70,7 +70,7 @@ pub(crate) fn guide(ui: &mut egui::Ui, edge_kmh: Option<f64>) {
     if theme::fold(ui, "2 · Reading the speed waterfall", "") {
     let (r, p) = picture(ui, 240.0);
     let plot = Rect::from_min_max(r.min + vec2(40.0, 28.0), r.max - vec2(40.0, 30.0));
-    p.rect_filled(plot, 2.0, Color32::from_rgb(10, 14, 60));
+    p.rect_filled(plot, 0.0, Color32::from_rgb(10, 14, 60));
     let mut seed = 7u32;
     for _ in 0..260 {
         seed ^= seed << 13;

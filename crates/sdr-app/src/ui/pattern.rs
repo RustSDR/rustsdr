@@ -87,7 +87,7 @@ pub(crate) fn measurements(r: &Value, times: usize) -> Value {
 fn wave(ui: &mut egui::Ui, p: &[u64], t0: u64, t1: u64, h: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::hover());
     let pt = ui.painter_at(rect);
-    pt.rect_filled(rect, 3.0, theme::BG);
+    pt.rect_filled(rect, 0.0, theme::BG);
     let span = (t1 - t0).max(1) as f32;
     let x = |t: u64| rect.left() + (t.clamp(t0, t1) - t0) as f32 / span * rect.width();
     let (hi, lo) = (rect.top() + 5.0, rect.bottom() - 5.0);
@@ -112,7 +112,7 @@ fn wave(ui: &mut egui::Ui, p: &[u64], t0: u64, t1: u64, h: f32) {
 fn histogram(ui: &mut egui::Ui, p: &[u64]) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 90.0), egui::Sense::hover());
     let pt = ui.painter_at(rect);
-    pt.rect_filled(rect, 3.0, theme::BG);
+    pt.rect_filled(rect, 0.0, theme::BG);
     let mid = rect.center().y;
     let x = |us: f32| rect.left() + 4.0 + (us.max(10.0).log10() - 1.0) / 4.0 * (rect.width() - 8.0);
     let bins = 120usize;
@@ -151,7 +151,7 @@ fn bits(ui: &mut egui::Ui, hex: &str) {
     let pt = ui.painter_at(rect);
     for (i, &b) in bits.iter().enumerate() {
         let r = egui::Rect::from_min_size(rect.min + Vec2::new((i % 64) as f32 * cell, (i / 64) as f32 * cell), Vec2::splat(cell - 1.0));
-        pt.rect_filled(r, 1.0, if b { *MARK } else { *theme::RAISED });
+        pt.rect_filled(r, 0.0, if b { *MARK } else { *theme::RAISED });
     }
 }
 

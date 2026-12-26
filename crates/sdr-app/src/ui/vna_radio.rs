@@ -169,8 +169,8 @@ pub(crate) fn wiring(ui: &mut egui::Ui, vector: bool) {
     let at = |x: f32, y: f32, bw: f32, bh: f32| Rect::from_center_size(pos2(rect.left() + x * w, rect.top() + y * h), vec2(bw, bh));
     let (line, font) = (Stroke::new(1.4, theme::TEXT_DIM), egui::FontId::proportional(11.0));
     let boxed = |r: Rect, t: &str| {
-        p.rect_filled(r, 3.0, *theme::RAISED);
-        p.rect_stroke(r, 3.0, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+        p.rect_filled(r, 0.0, *theme::RAISED);
+        p.rect_stroke(r, 0.0, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
         p.text(r.center(), egui::Align2::CENTER_CENTER, t, font.clone(), *theme::TEXT);
     };
     let (noise, bridge) = (at(0.12, 0.5, 100.0, 34.0), at(0.42, 0.5, 96.0, 96.0));

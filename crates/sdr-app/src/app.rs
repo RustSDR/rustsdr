@@ -360,8 +360,6 @@ pub struct App {
     pub(crate) show_about: bool,
     pub(crate) settings_tab: crate::ui::settings::SettingsTab,
     side_tab: crate::ui::settings::SideTab,
-    /// The left panel folded away (click the active tab to fold or unfold it).
-    side_hidden: bool,
     /// Simple mode: the rail's More tools opened for this session.
     /// The decoder list, the Tools home and the Radio page are open (views of their own).
     pub(crate) decode_open: bool,
@@ -614,7 +612,6 @@ impl App {
             show_about: false,
             settings_tab: Default::default(),
             side_tab: Default::default(),
-            side_hidden: false,
             decode_open: false,
             tools_home: false,
             radio_open: false,
@@ -3709,7 +3706,6 @@ impl App {
         self.switch_to(self.rigs.len() - 1);
         // The new tab opens on its Add a source page.
         self.tabs.active = None;
-        self.side_hidden = false;
     }
 
     /// Close a tab, which stops its engine and releases its device. The last tab goes back to the welcome screen.
@@ -3766,10 +3762,8 @@ impl App {
         }
     }
 
-    /// The left rail: the one job you are doing. Picking one replaces the whole main area; Listen
-    /// clicked again hides its side panel.
+    /// The left rail: the one job you are doing. Picking one replaces the whole main area.
     fn rail(&mut self, ui: &mut egui::Ui) {
-        let shown = !self.side_hidden;
         let front = self.tabs.active;
         // Exactly one item is lit: the job of the view in front.
         let job = front.and_then(crate::ui::winctl::job_of);
@@ -3780,8 +3774,7 @@ impl App {
         };
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.y = 2.0;
-        if item(ui, front.is_none() || job.is_none(), "📻 Listen", "The spectrum and waterfall, with tuning and sound beside them. Click again to hide the side panel.") {
-            self.side_hidden = front.is_none() && shown;
+        if item(ui, front.is_none() || job.is_none(), "📻 Listen", "The spectrum and waterfall, with tuning and sound beside them.") {
             self.tabs.active = None;
         }
         if item(ui, job == Some("decode"), "🔍 Decode", "Turn signals into data: pick a decoder; what it decodes fills the page. One decoder runs at a time.") && job != Some("decode") {
@@ -4471,7 +4464,7 @@ impl eframe::App for App {
             self.keep_panel("rail", r.response.rect.width());
         }
         // Only Listen has a side panel: every other job gets the full width.
-        if (self.rigs.len() > 1 || self.rig.device.is_some()) && !self.side_hidden && self.tabs.active.is_none() {
+        if (self.rigs.len() > 1 || self.rig.device.is_some()) && self.tabs.active.is_none() {
             let r = egui::Panel::left("side")
                 .default_size(self.prefs.window.panel("side", 300.0))
                 .min_size(250.0)

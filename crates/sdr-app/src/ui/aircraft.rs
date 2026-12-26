@@ -147,7 +147,7 @@ fn paint_layers(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, md
         let min = if zoom >= 10.0 { 1 } else if zoom >= 7.0 { 2 } else { 3 };
         for a in md.airports.iter().filter(|a| a.size >= min && inside(a.lat, a.lon)).take(3000) {
             let p = pt(a.lat, a.lon);
-            painter.rect_filled(egui::Rect::from_center_size(p, Vec2::splat(2.0 + 2.0 * a.size as f32)), 1.0, Color32::from_gray(70));
+            painter.rect_filled(egui::Rect::from_center_size(p, Vec2::splat(2.0 + 2.0 * a.size as f32)), 0.0, Color32::from_gray(70));
             if zoom >= 8.0 {
                 painter.text(p + Vec2::new(6.0, 0.0), egui::Align2::LEFT_CENTER, &a.ident, font.clone(), Color32::from_gray(50));
             }
@@ -166,7 +166,7 @@ fn paint_layers(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, md
         if let (Some((m, _)), Some(h)) = (near, hover) {
             let g = painter.layout(m.raw.clone(), font.clone(), Color32::BLACK, 320.0);
             let at = h + Vec2::new(12.0, 8.0);
-            painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(3.0), 2.0, Color32::from_white_alpha(230));
+            painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(3.0), 0.0, Color32::from_white_alpha(230));
             painter.galley(at, g, Color32::BLACK);
         }
     }
@@ -1456,8 +1456,8 @@ fn instruments_body(ui: &mut egui::Ui, a: &Aircraft, traffic: &[(f64, f64, bool)
             let (r, resp) = ui.allocate_exact_size(Vec2::new(w, H), Sense::hover());
             resp.on_hover_text(tip);
             let p = ui.painter_at(r);
-            p.rect_filled(r, 4.0, theme::RAISED);
-            p.rect_stroke(r, 4.0, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
+            p.rect_filled(r, 0.0, theme::RAISED);
+            p.rect_stroke(r, 0.0, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
             draw(&p, r);
             ui.add_space(6.0);
             ui.label(RichText::new(value).size(18.0).strong().color(theme::TEXT));

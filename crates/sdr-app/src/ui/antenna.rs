@@ -357,7 +357,7 @@ fn drawing(ui: &mut egui::Ui, a: &Antenna, d: &Design) {
     let w = ui.available_width().min(560.0);
     let (resp, p) = ui.allocate_painter(vec2(w, 300.0), egui::Sense::hover());
     let r = resp.rect;
-    p.rect_filled(r, 6.0, theme::PANEL);
+    p.rect_filled(r, 0.0, theme::PANEL);
     let wire = Stroke::new(3.0, theme::ACCENT);
     let coax = Stroke::new(4.0, Color32::from_gray(90));
     let dim = Stroke::new(1.0, theme::TEXT_DIM);
@@ -427,7 +427,7 @@ fn drawing(ui: &mut egui::Ui, a: &Antenna, d: &Design) {
     p.line_segment([feed, pos2(feed.x, r.bottom() - 16.0)], coax);
     p.circle_filled(feed, 5.0, theme::WARN);
     let chk = egui::Rect::from_center_size(choke_top + vec2(0.0, 18.0), vec2(34.0, 36.0));
-    p.rect_stroke(chk, 4.0, Stroke::new(2.0, theme::WARN), egui::StrokeKind::Middle);
+    p.rect_stroke(chk, 0.0, Stroke::new(2.0, theme::WARN), egui::StrokeKind::Middle);
     let what = if d.centre_mhz >= 300.0 { "sleeve".to_string() } else if d.centre_mhz >= 30.0 { "ferrite beads".to_string() } else { format!("{} turns", d.choke.turns) };
     p.text(chk.right_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, format!("choke: {what}"), font.clone(), *theme::WARN);
     if a.kind != Kind::JPole {

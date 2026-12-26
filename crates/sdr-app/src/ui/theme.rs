@@ -261,7 +261,7 @@ fn heading_bar(ui: &mut egui::Ui, title: &str, help: &str, open: Option<bool>) -
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let fill = if open.is_some() && resp.hovered() { *HOVER } else { *HEADING };
-        p.rect_filled(rect, 3.0, fill);
+        p.rect_filled(rect, 0.0, fill);
         let cy = rect.center().y;
         let mut x = rect.left() + 9.0;
         if let Some(o) = open {
@@ -360,7 +360,7 @@ pub fn copy_json_with(ui: &mut egui::Ui, v: impl FnOnce() -> serde_json::Value) 
     }
     if ui.is_rect_visible(rect) {
         if r.hovered() {
-            ui.painter().rect_filled(rect, 3.0, HOVER);
+            ui.painter().rect_filled(rect, 0.0, HOVER);
         }
         let c = rect.center();
         if copied {
@@ -373,9 +373,9 @@ pub fn copy_json_with(ui: &mut egui::Ui, v: impl FnOnce() -> serde_json::Value) 
             // Back page up and to the right, front page down and to the left over it.
             let back = egui::Rect::from_center_size(c + egui::vec2(1.5, -1.5), page);
             let front = egui::Rect::from_center_size(c + egui::vec2(-1.5, 1.5), page);
-            ui.painter().rect_stroke(back, 1.5, stroke, egui::StrokeKind::Middle);
-            ui.painter().rect_filled(front, 1.5, if r.hovered() { HOVER } else { PANEL });
-            ui.painter().rect_stroke(front, 1.5, stroke, egui::StrokeKind::Middle);
+            ui.painter().rect_stroke(back, 0.0, stroke, egui::StrokeKind::Middle);
+            ui.painter().rect_filled(front, 0.0, if r.hovered() { HOVER } else { PANEL });
+            ui.painter().rect_stroke(front, 0.0, stroke, egui::StrokeKind::Middle);
         }
     }
 }

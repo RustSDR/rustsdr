@@ -45,7 +45,7 @@ impl App {
             let (xa, xb) = (x_of(b.lo_hz - c).max(strip.left()), x_of(b.hi_hz - c).min(strip.right()));
             let r = Rect::from_x_y_ranges(xa..=xb.max(xa + 1.0), strip.y_range());
             let col = kind_colour(&b.kind);
-            painter.rect_filled(r, 2.0, col.gamma_multiply(0.4));
+            painter.rect_filled(r, 0.0, col.gamma_multiply(0.4));
             let g = painter.layout_no_wrap(b.name.clone(), FontId::proportional(10.0), Color32::WHITE);
             if g.size().x + 6.0 < r.width() {
                 painter.galley(Pos2::new(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);

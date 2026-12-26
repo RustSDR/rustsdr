@@ -519,7 +519,7 @@ impl App {
         let sigs: Vec<&Signal> = a.log.iter().chain(&a.active).collect();
         let boxes = timeline_boxes(&sigs, now, span, (a.lo, a.hi));
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, 2.0, theme::BG);
+        p.rect_filled(rect, 0.0, theme::BG);
         let at = |f: (f32, f32)| Pos2::new(rect.left() + f.0 * rect.width(), rect.top() + f.1 * rect.height());
         let mut hit = None;
         for &(i, x0, x1, y0, y1) in &boxes {

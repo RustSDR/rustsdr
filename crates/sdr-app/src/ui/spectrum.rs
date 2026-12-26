@@ -276,7 +276,7 @@ pub(crate) fn freq_tags<S: AsRef<str>>(painter: &egui::Painter, top: f32, mut he
         let at = Pos2::new(x + 3.0, top + 1.0 + row as f32 * row_h);
         row_end[row] = at.x + g.size().x;
         painter.vline(x, top..=at.y + row_h - 2.0, Stroke::new(1.0, col));
-        painter.rect_filled(Rect::from_min_size(at, g.size()).expand(1.0), 2.0, theme::BG.gamma_multiply(0.8));
+        painter.rect_filled(Rect::from_min_size(at, g.size()).expand(1.0), 0.0, theme::BG.gamma_multiply(0.8));
         painter.galley(at, g, col);
     }
 }

@@ -102,7 +102,7 @@ pub(crate) fn paint_pin(painter: &egui::Painter, tip: Pos2) {
     painter.circle_filled(head, 3.5, Color32::WHITE);
     let galley = painter.layout_no_wrap("You".into(), egui::FontId::proportional(11.5), Color32::BLACK);
     let at = head + Vec2::new(12.0, -galley.size().y / 2.0);
-    painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand(2.0), 2.0, Color32::from_white_alpha(215));
+    painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand(2.0), 0.0, Color32::from_white_alpha(215));
     painter.galley(at, galley, Color32::BLACK);
 }
 

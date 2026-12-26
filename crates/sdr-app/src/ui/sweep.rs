@@ -1376,7 +1376,7 @@ impl App {
         let pts = &pts[pts.len().saturating_sub(120)..];
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 80.0), egui::Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, 2.0, theme::PANEL);
+        p.rect_filled(rect, 0.0, theme::PANEL);
         if let (Some(lo), Some(hi)) = (pts.iter().map(|x| x.1).reduce(f32::min), pts.iter().map(|x| x.1).reduce(f32::max)) {
             let span = (hi - lo).max(10.0);
             let line = pts.iter().enumerate().map(|(i, x)| {

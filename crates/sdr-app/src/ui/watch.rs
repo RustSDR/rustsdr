@@ -407,7 +407,7 @@ fn busy_colour(share: f32) -> Color32 {
 fn trend(ui: &mut egui::Ui, q: Option<&std::collections::VecDeque<Rollup>>, period: f64) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), egui::Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 2.0, theme::PANEL);
+    p.rect_filled(rect, 0.0, theme::PANEL);
     let (Some(q), Some(last)) = (q, q.and_then(|q| q.back())) else { return };
     let n = (rect.width() / 3.0) as usize;
     for r in q.iter().rev().take_while(|r| r.start_s > last.start_s - n as f64 * period) {
@@ -443,7 +443,7 @@ fn week(ui: &mut egui::Ui, grid: Option<[[Option<f32>; 24]; 7]>) {
 fn heatmap(ui: &mut egui::Ui, heat: &mut Heat, period: usize) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 128.0), egui::Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 2.0, theme::PANEL);
+    p.rect_filled(rect, 0.0, theme::PANEL);
     let step = PERIODS[period].0;
     let Some(newest) = heat.rows.iter().filter_map(|h| h.levels[period].back()).map(|r| r.start_s).reduce(f64::max) else { return };
     // One pixel per period (4 points wide) and frequency column, as a picture.
