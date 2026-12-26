@@ -1,6 +1,7 @@
 //! Reed-Solomon over GF(2^8), shortened from n = 255; the first byte of a codeword is the
 //! highest-degree coefficient. [`DVB`]: p(x) = x^8 + x^4 + x^3 + x^2 + 1 (0x11D) with generator
-//! roots α^0 … α^(npar−1), for DAB+ RS(120,110) and DVB-T RS(204,188). [`UAT`]:
+//! roots α^0 … α^(npar−1), for DAB+ RS(120,110) and DVB-T RS(204,188); [`FX25`] the same field
+//! with roots from α^1. [`UAT`]:
 //! p(x) = x^8 + x^7 + x^2 + x + 1 (0x187) with roots from α^120, for the 978 MHz UAT downlink.
 
 const fn tables(poly: u16) -> ([u8; 512], [u8; 256]) {
@@ -29,6 +30,8 @@ pub struct Rs {
 
 pub const DVB: Rs = Rs { t: tables(0x11D), fcr: 0 };
 pub const UAT: Rs = Rs { t: tables(0x187), fcr: 120 };
+/// FX.25: the [`DVB`] field with roots from α^1.
+pub const FX25: Rs = Rs { t: tables(0x11D), fcr: 1 };
 
 /// The `npar` parity bytes for `data` ([`DVB`]).
 pub fn rs_parity(data: &[u8], npar: usize) -> Vec<u8> {

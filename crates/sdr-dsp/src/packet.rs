@@ -1,8 +1,8 @@
 //! Packet-radio modem pieces: AFSK tone discriminator, zero-crossing clock recovery with a data
-//! carrier detect, NRZI and the HDLC deframer with its CRC-16/X.25 check, the Bell 202 AFSK 1200
-//! demodulator and modulator, and the G3RUH 9600 baud FSK modem (scrambler x^17 + x^12 + 1, NRZI,
+//! carrier detect, NRZI and the HDLC deframer with its CRC-16/X.25 check and bit-flip retry, the
+//! Bell 202 AFSK 1200 demodulator (parallel slicers, FX.25) and modulator, and the G3RUH 9600 baud FSK modem (scrambler x^17 + x^12 + 1, NRZI,
 //! baseband FSK). The APRS decoder, the cubesat receiver, the flowgraph and the packet station share
-//! them. Written from the public Bell 202, AX.25 2.2 and G3RUH modem descriptions.
+//! them. Written from the public Bell 202, AX.25 2.2, FX.25 and G3RUH modem descriptions.
 
 use num_complex::Complex32;
 use std::collections::VecDeque;
@@ -28,17 +28,23 @@ impl ToneDiscriminator {
     }
 
     pub fn process(&mut self, audio: &[f32], out: &mut Vec<f32>) {
-        for &a in audio {
-            let m = Complex32::from_polar(a, -self.mark.0);
-            let s = Complex32::from_polar(a, -self.space.0);
-            self.mark.0 = (self.mark.0 + self.mark.1) % TAU;
-            self.space.0 = (self.space.0 + self.space.1) % TAU;
-            let (om, os) = self.hist.pop_front().unwrap_or_default();
-            self.hist.push_back((m, s));
-            self.sum.0 += m - om;
-            self.sum.1 += s - os;
-            out.push(self.sum.0.norm() - self.sum.1.norm());
-        }
+        out.extend(audio.iter().map(|&a| {
+            let (m, s) = self.step(a);
+            m - s
+        }));
+    }
+
+    /// One sample in; the mark and space magnitudes out.
+    fn step(&mut self, a: f32) -> (f32, f32) {
+        let m = Complex32::from_polar(a, -self.mark.0);
+        let s = Complex32::from_polar(a, -self.space.0);
+        self.mark.0 = (self.mark.0 + self.mark.1) % TAU;
+        self.space.0 = (self.space.0 + self.space.1) % TAU;
+        let (om, os) = self.hist.pop_front().unwrap_or_default();
+        self.hist.push_back((m, s));
+        self.sum.0 += m - om;
+        self.sum.1 += s - os;
+        (self.sum.0.norm(), self.sum.1.norm())
     }
 }
 
@@ -120,6 +126,8 @@ pub fn crc16_x25(data: &[u8]) -> u16 {
 pub struct HdlcDeframer {
     /// Another frame check than CRC-16/X.25, on the frame with its last two bytes.
     check: Option<fn(&[u8]) -> bool>,
+    /// Bit-flip retry on AX.25 frames whose CRC fails.
+    fix: bool,
     ones: u32,
     byte: u8,
     nbits: u32,
@@ -131,6 +139,12 @@ impl HdlcDeframer {
     /// A deframer whose frames pass `check` (given the frame with its two check bytes).
     pub fn with_check(check: fn(&[u8]) -> bool) -> Self {
         Self { check: Some(check), ..Self::default() }
+    }
+
+    /// An AX.25 deframer that also repairs a frame with one or two adjacent wrong bits (see
+    /// [`fix_bits`]).
+    pub fn ax25_fixing() -> Self {
+        Self { fix: true, ..Self::default() }
     }
 
     /// Feeds one bit; returns a frame whose CRC checks (without the CRC bytes) when a flag ends one.
@@ -157,6 +171,8 @@ impl HdlcDeframer {
                     let f = std::mem::take(&mut self.frame);
                     if self.check.unwrap_or(crc_ok)(&f) {
                         out = Some(f[..f.len() - 2].to_vec());
+                    } else if self.fix && self.check.is_none() {
+                        out = fix_bits(&f);
                     }
                 }
                 self.frame.clear();
@@ -192,6 +208,103 @@ impl HdlcDeframer {
 fn crc_ok(f: &[u8]) -> bool {
     let n = f.len();
     n >= 3 && crc16_x25(&f[..n - 2]) == u16::from_le_bytes([f[n - 2], f[n - 1]])
+}
+
+/// The CRC-16/X.25 register after a frame and its own FCS.
+const X25_GOOD: u16 = 0xF0B8;
+
+/// Bit-flip retry for a frame (with its FCS) whose CRC failed: one wrong bit, then two adjacent
+/// ones (one wrong symbol flips two bits after NRZI). The CRC is linear, so each flip's effect on
+/// the register is known from its distance to the end and every candidate costs one XOR; a match
+/// counts only if the address field still looks like AX.25, since 16 bits of CRC alone would
+/// accept a wrong fix now and then.
+// shortcut: flips the unstuffed bits, so an error that makes or breaks a stuffed zero stays
+// unfixed; flip the line bits and unstuff again if that shows up off air.
+fn fix_bits(f: &[u8]) -> Option<Vec<u8>> {
+    let r = crate::crc::crc16_lsb(f, 0x8408, 0xFFFF);
+    let n = f.len() * 8;
+    // d[k]: what flipping the bit k places from the end does to the register.
+    let mut d = vec![0x8408u16; n];
+    for k in 1..n {
+        d[k] = if d[k - 1] & 1 == 1 { d[k - 1] >> 1 ^ 0x8408 } else { d[k - 1] >> 1 };
+    }
+    let singles = (0..n).filter(|&k| r ^ d[k] == X25_GOOD).map(|k| (n - 1 - k, 1));
+    let pairs = (1..n).filter(|&k| r ^ d[k] ^ d[k - 1] == X25_GOOD).map(|k| (n - 1 - k, 2));
+    singles.chain(pairs).find_map(|(at, len)| {
+        let mut g = f.to_vec();
+        (at..at + len).for_each(|b| g[b / 8] ^= 1 << (b % 8));
+        g.truncate(g.len() - 2);
+        ax25_sane(&g).then_some(g)
+    })
+}
+
+/// An AX.25 address field: 2 to 10 addresses of six callsign characters (A–Z, 0–9, space, each
+/// shifted left one) and an SSID byte, the end-of-address bit on the last only, then a control byte.
+fn ax25_sane(f: &[u8]) -> bool {
+    let Some(end) = (6..f.len().min(70)).step_by(7).find(|&i| f[i] & 1 == 1) else { return false };
+    end >= 13
+        && end + 1 < f.len()
+        && f[..end].iter().enumerate().all(|(i, &b)| {
+            i % 7 == 6 || (b & 1 == 0 && matches!(b >> 1, b'A'..=b'Z' | b'0'..=b'9' | b' '))
+        })
+}
+
+/// FX.25 correlation tags 1 to 11 (FX.25 spec): tag, block bytes on air, data bytes of them.
+const FX25_TAGS: [(u64, usize, usize); 11] = [
+    (0xB74D_B7DF_8A53_2F3E, 255, 239),
+    (0x26FF_60A6_00CC_8FDE, 144, 128),
+    (0xC7DC_0508_F3D9_B09E, 80, 64),
+    (0x8F05_6EB4_3696_60EE, 48, 32),
+    (0x6E26_0B1A_C583_5FAE, 255, 223),
+    (0xFF94_DC63_4F1C_FF4E, 160, 128),
+    (0x1EB7_B9CD_BC09_C00E, 96, 64),
+    (0xDBF8_69BD_2DBB_1776, 64, 32),
+    (0x3ADB_0C13_DEAE_2836, 255, 191),
+    (0xAB69_DB6A_5431_88D6, 192, 128),
+    (0x4A4A_BEC4_A724_B796, 128, 64),
+];
+
+/// FX.25 receiver on the NRZI-decoded bits: a correlation tag, then a Reed-Solomon block whose data
+/// bytes hold a flagged, bit-stuffed AX.25 frame. Bytes go LSB first, as in HDLC.
+#[derive(Default)]
+struct Fx25Rx {
+    reg: u64,
+    /// (block bytes, data bytes) after a tag.
+    want: Option<(usize, usize)>,
+    block: Vec<u8>,
+    byte: u8,
+    nbits: u32,
+}
+
+impl Fx25Rx {
+    fn push(&mut self, bit: bool) -> Option<Vec<u8>> {
+        let Some((n, k)) = self.want else {
+            self.reg = self.reg >> 1 | (bit as u64) << 63;
+            // The tags are 32 bits apart: up to 8 wrong bits still name the right one.
+            self.want = FX25_TAGS.iter().find(|t| (t.0 ^ self.reg).count_ones() <= 8).map(|t| (t.1, t.2));
+            self.block.clear();
+            self.nbits = 0;
+            return None;
+        };
+        self.byte = self.byte >> 1 | (bit as u8) << 7;
+        self.nbits += 1;
+        if !self.nbits.is_multiple_of(8) {
+            return None;
+        }
+        self.block.push(self.byte);
+        if self.block.len() < n {
+            return None;
+        }
+        (self.want, self.reg) = (None, 0);
+        // A shortened code leaves out the zeros between its data and check bytes.
+        let npar = n - k;
+        let mut cw = [0u8; 255];
+        cw[..k].copy_from_slice(&self.block[..k]);
+        cw[255 - npar..].copy_from_slice(&self.block[k..]);
+        crate::rs::FX25.decode(&mut cw, npar)?;
+        let mut hdlc = HdlcDeframer::default();
+        cw[..k].iter().flat_map(|&b| (0..8).map(move |i| b >> i & 1 == 1)).find_map(|b| hdlc.push(b))
+    }
 }
 
 /// HDLC transmit side: `pre` flags, each frame (with its FCS) bit-stuffed LSB first with one flag
@@ -247,41 +360,80 @@ pub fn afsk_modulate(bits: &[bool], rate: f64) -> Vec<f32> {
     out
 }
 
-/// Bell 202 AFSK 1200 demodulator and HDLC deframer for audio (FM-demodulated or a sound card).
-pub struct AfskDemod {
-    tones: ToneDiscriminator,
+/// One AFSK slicer: mark × `gain` against space, with its own clock, NRZI, HDLC and FX.25.
+struct Slicer {
+    gain: f32,
     clock: ZeroCrossingClock,
     nrzi: Nrzi,
     hdlc: HdlcDeframer,
-    soft: Vec<f32>,
-    symbols: Vec<f32>,
+    fx25: Fx25Rx,
+}
+
+/// Mark gains of the slicers: FM de-emphasis (or a missing one) tilts the two tones apart, and the
+/// slicer whose gain undoes the tilt gets the cleanest bits. Leakage between the tones over one bit
+/// makes gains outside about 0.4 to 2 useless.
+const SLICER_GAINS: [f32; 4] = [1.0, 0.5, 0.7, 1.4];
+
+/// Bell 202 AFSK 1200 demodulator for audio (FM-demodulated or a sound card): parallel slicers at
+/// several mark/space ratios, each with HDLC (with bit-flip retry) and FX.25, a frame reported once.
+pub struct AfskDemod {
+    tones: ToneDiscriminator,
+    slicers: Vec<Slicer>,
+    /// Frames already reported and the sample they came at.
+    recent: VecDeque<(u64, Vec<u8>)>,
+    t: u64,
+    /// Two seconds of samples: the slicers find one frame within a few bits of each other, but
+    /// FX.25 only at the end of its block, up to 2100 bits after the plain HDLC copy.
+    window: u64,
+    sym: Vec<f32>,
 }
 
 impl AfskDemod {
     pub fn new(audio_rate: f64) -> Self {
-        Self {
-            tones: ToneDiscriminator::new(audio_rate, AFSK_MARK, AFSK_SPACE, AFSK_BAUD),
+        let slicer = |gain| Slicer {
+            gain,
             clock: ZeroCrossingClock::new(audio_rate, AFSK_BAUD),
             nrzi: Nrzi::default(),
-            hdlc: HdlcDeframer::default(),
-            soft: Vec::new(),
-            symbols: Vec::new(),
+            hdlc: HdlcDeframer::ax25_fixing(),
+            fx25: Fx25Rx::default(),
+        };
+        Self {
+            tones: ToneDiscriminator::new(audio_rate, AFSK_MARK, AFSK_SPACE, AFSK_BAUD),
+            slicers: SLICER_GAINS.map(slicer).into(),
+            recent: VecDeque::new(),
+            t: 0,
+            window: (audio_rate * 2.0) as u64,
+            sym: Vec::new(),
         }
     }
 
     /// Feeds audio; returns every frame whose CRC checks (without the CRC bytes).
     pub fn process(&mut self, audio: &[f32]) -> Vec<Vec<u8>> {
-        self.soft.clear();
-        self.tones.process(audio, &mut self.soft);
-        self.symbols.clear();
-        self.clock.process(&self.soft, &mut self.symbols);
-        let (nrzi, hdlc) = (&mut self.nrzi, &mut self.hdlc);
-        self.symbols.iter().filter_map(|&d| hdlc.push(nrzi.decode(d > 0.0))).collect()
+        let mut out = Vec::new();
+        for &a in audio {
+            let (m, s) = self.tones.step(a);
+            self.t += 1;
+            for sl in &mut self.slicers {
+                self.sym.clear();
+                sl.clock.process(&[sl.gain * m - s], &mut self.sym);
+                let Some(&x) = self.sym.first() else { continue };
+                let bit = sl.nrzi.decode(x > 0.0);
+                for f in [sl.fx25.push(bit), sl.hdlc.push(bit)].into_iter().flatten() {
+                    if !self.recent.iter().any(|(t, g)| *g == f && self.t - t < self.window) {
+                        self.recent.push_back((self.t, f.clone()));
+                        out.push(f);
+                    }
+                }
+            }
+        }
+        let (t, window) = (self.t, self.window);
+        self.recent.retain(|(at, _)| t - at < window);
+        out
     }
 
     /// Data carrier detect: someone is sending packet on the channel now.
     pub fn dcd(&self) -> bool {
-        self.clock.locked()
+        self.slicers[0].clock.locked()
     }
 }
 
@@ -503,6 +655,102 @@ mod tests {
         d.process(&vec![0.0; 4800]);
         assert!(!d.dcd(), "after the packet");
     }
+    /// A UI frame from OZ1ABC-9 to APRS with `info`, without FCS.
+    fn ax25(info: &str) -> Vec<u8> {
+        let mut f: Vec<u8> = b"APRS  ".iter().map(|b| b << 1).collect();
+        f.push(0x60);
+        f.extend(b"OZ1ABC".iter().map(|b| b << 1));
+        f.extend([0x60 | 9 << 1 | 1, 0x03, 0xF0]);
+        f.extend(info.bytes());
+        f
+    }
+
+    /// One wrong bit, or two adjacent ones, decode only with the retry; a fix that breaks the
+    /// address field is refused.
+    #[test]
+    fn hdlc_bit_flip_retry() {
+        let f = ax25("!5540.12N/01234.56E>bit flips");
+        for flips in [&[100][..], &[211, 212], &[0, 1], &[f.len() * 8 + 3]] {
+            let mut g = with_fcs(&f);
+            flips.iter().for_each(|&b| g[b / 8] ^= 1 << (b % 8));
+            let bits = hdlc_bits(&[&g], 2, 2);
+            let mut plain = HdlcDeframer::default();
+            assert!(bits.iter().all(|&b| plain.push(b).is_none()), "{flips:?}");
+            let mut fixing = HdlcDeframer::ax25_fixing();
+            let got: Vec<_> = bits.iter().filter_map(|&b| fixing.push(b)).collect();
+            assert_eq!(got, vec![f.clone()], "{flips:?}");
+        }
+        // Not an AX.25 address: the CRC fix exists but is refused.
+        let mut g = with_fcs(b"not an AX.25 frame at all");
+        g[4] ^= 0x10;
+        let mut fixing = HdlcDeframer::ax25_fixing();
+        assert!(hdlc_bits(&[&g], 2, 2).iter().all(|&b| fixing.push(b).is_none()));
+    }
+
+    /// FX.25 line bits: flags, the tag, the RS block (data: the flagged, stuffed frame padded
+    /// with flags), flags.
+    fn fx25_bits(frame: &[u8], tag: usize, errors: &[usize]) -> Vec<bool> {
+        let (t, n, k) = FX25_TAGS[tag];
+        let stuffed = hdlc_bits(&[&with_fcs(frame)], 1, 1);
+        let mut data = vec![0x7Eu8; k];
+        for (i, &b) in stuffed.iter().enumerate() {
+            data[i / 8] = data[i / 8] & !(1 << (i % 8)) | (b as u8) << (i % 8);
+        }
+        let mut full = data.clone();
+        full.resize(255 - (n - k), 0);
+        data.extend(crate::rs::FX25.parity(&full, n - k));
+        errors.iter().for_each(|&i| data[i] ^= 0x5A);
+        let lsb = |b: u8| (0..8).map(move |i| b >> i & 1 == 1);
+        let mut bits = hdlc_bits(&[], 20, 0);
+        bits.extend(t.to_le_bytes().into_iter().flat_map(lsb));
+        bits.extend(data.into_iter().flat_map(lsb));
+        bits.extend(hdlc_bits(&[], 4, 0));
+        bits
+    }
+
+    /// An FX.25 frame with byte errors comes out whole (the plain HDLC path cannot), and once
+    /// when clean, though FX.25 and HDLC both find it.
+    #[test]
+    fn fx25_corrects_errors() {
+        let f = ax25("!5540.12N/01234.56E>forward error correction");
+        for (tag, errors) in [(0, &[3, 20, 40, 60, 200, 250, 251][..]), (1, &[10, 11, 30, 130]), (5, &[0, 5, 50, 70, 90, 100, 120, 150]), (9, &[])] {
+            let audio = afsk_modulate(&fx25_bits(&f, tag, errors), 24_000.0);
+            let mut d = AfskDemod::new(24_000.0);
+            let got: Vec<_> = audio.chunks(700).flat_map(|c| d.process(c)).collect();
+            assert_eq!(got, vec![f.clone()], "tag {}", tag + 1);
+        }
+        let audio = afsk_modulate(&fx25_bits(&f, 0, &[3, 20, 40, 60, 200, 250, 251]), 24_000.0);
+        let mut d = AfskDemod::new(24_000.0);
+        d.slicers.iter_mut().for_each(|s| s.fx25.want = Some((usize::MAX, 0)));
+        assert!(d.process(&audio).is_empty(), "without FX.25");
+    }
+
+    /// Strongly de-emphasised audio (space tone far below mark) in noise: the single mark = space
+    /// slicer loses the frame, the parallel slicers keep it.
+    #[test]
+    fn slicers_handle_de_emphasis() {
+        let f = ax25("!5540.12N/01234.56E>de-emphasis test, a longer frame to make it hard");
+        let rate = 24_000.0;
+        let mut audio = afsk_modulate(&hdlc_bits(&[&with_fcs(&f)], 30, 4), rate);
+        // Two 300 Hz poles: the space tone about 10 dB below mark.
+        let a = 1.0 - (-std::f32::consts::TAU * 300.0 / rate as f32).exp();
+        for _ in 0..2 {
+            let mut y = 0.0;
+            audio.iter_mut().for_each(|x| {
+                y += a * (*x - y);
+                *x = y;
+            });
+        }
+        let peak = audio.iter().fold(0f32, |m, x| m.max(x.abs()));
+        let mut seed = 5;
+        let n = noise(audio.len(), 0.2 * peak, &mut seed);
+        audio.iter_mut().zip(n).for_each(|(x, n)| *x += n);
+        let mut one = AfskDemod::new(rate);
+        one.slicers.truncate(1);
+        assert!(one.process(&audio).is_empty(), "one slicer");
+        assert_eq!(AfskDemod::new(rate).process(&audio), vec![f]);
+    }
+
     /// 9600 baud: modulator, noise and the demodulator, two frames in one burst; DCD follows.
     #[test]
     fn g3ruh_round_trip_in_noise() {
