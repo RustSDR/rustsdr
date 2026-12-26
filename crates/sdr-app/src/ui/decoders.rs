@@ -1931,12 +1931,14 @@ impl App {
             }
             "sarsat" => {
                 let id = p["hex_id"].as_str().unwrap_or("?").to_string();
+                let fixed: u64 = p["corrected"].as_array().map_or(0, |a| a.iter().filter_map(|v| v.as_u64()).sum());
                 let what = format!(
-                    "{} · country {} · {}{}",
+                    "{} · country {} · {}{}{}",
                     p["protocol"].as_str().unwrap_or(""),
                     p["country"],
                     if p["self_test"] == true { "self-test" } else { "ALERT" },
-                    if p["bch2_ok"] == false { " · second check failed" } else { "" }
+                    if p["bch2_ok"] == false { " · second check failed" } else { "" },
+                    if fixed > 0 { format!(" · {fixed} bits corrected") } else { String::new() }
                 );
                 if let (Some(la), Some(lo)) = (p["lat"].as_f64(), p["lon"].as_f64()) {
                     let s = st.stations.entry(format!("beacon {id}")).or_insert_with(|| Station::new(id.clone(), "beacon", now));

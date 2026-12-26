@@ -62,102 +62,10 @@ pub fn parity(info: &[u8]) -> [u8; 48] {
     std::array::from_fn(|i| (r >> (47 - i) & 1) as u8)
 }
 
-/// GF(2^8) with the primitive polynomial 0x11D.
-struct Gf {
-    exp: [u8; 512],
-    log: [u8; 256],
-}
-
-impl Gf {
-    fn new() -> Self {
-        let (mut exp, mut log, mut x) = ([0u8; 512], [0u8; 256], 1u16);
-        for (i, e) in exp.iter_mut().take(255).enumerate() {
-            *e = x as u8;
-            log[x as usize] = i as u8;
-            x <<= 1;
-            if x & 0x100 != 0 {
-                x ^= 0x11D;
-            }
-        }
-        for i in 255..512 {
-            exp[i] = exp[i - 255];
-        }
-        Self { exp, log }
-    }
-    fn mul(&self, a: u8, b: u8) -> u8 {
-        if a == 0 || b == 0 {
-            0
-        } else {
-            self.exp[self.log[a as usize] as usize + self.log[b as usize] as usize]
-        }
-    }
-    fn div(&self, a: u8, b: u8) -> u8 {
-        if a == 0 {
-            0
-        } else {
-            self.exp[(self.log[a as usize] as usize + 255 - self.log[b as usize] as usize) % 255]
-        }
-    }
-}
-
 /// Corrects `cw` (250 bits, `cw[0]` the coefficient of x^249) in place: the number of bits
 /// fixed, or `None` when there are more errors than the code can find.
 pub fn correct(cw: &mut [u8]) -> Option<usize> {
-    let gf = Gf::new();
-    let mut s = [0u8; 12];
-    for (i, _) in cw.iter().enumerate().filter(|b| *b.1 == 1) {
-        for (j, sj) in s.iter_mut().enumerate() {
-            *sj ^= gf.exp[((249 - i) * (j + 1)) % 255];
-        }
-    }
-    if s.iter().all(|&x| x == 0) {
-        return Some(0);
-    }
-    // Berlekamp-Massey.
-    let (mut c, mut b, mut l, mut m, mut bb) = ([0u8; 13], [0u8; 13], 0usize, 1usize, 1u8);
-    (c[0], b[0]) = (1, 1);
-    for n in 0..12 {
-        let mut d = s[n];
-        for i in 1..=l {
-            d ^= gf.mul(c[i], s[n - i]);
-        }
-        if d == 0 {
-            m += 1;
-            continue;
-        }
-        let coef = gf.div(d, bb);
-        let t = c;
-        for i in m..13 {
-            c[i] ^= gf.mul(coef, b[i - m]);
-        }
-        if 2 * l <= n {
-            (l, b, bb, m) = (n + 1 - l, t, d, 1);
-        } else {
-            m += 1;
-        }
-    }
-    if l > 6 {
-        return None;
-    }
-    // Chien search over the 250 positions.
-    let pos: Vec<usize> = (0..MSG_BITS)
-        .filter(|&i| {
-            let x = gf.exp[(255 - (249 - i)) % 255];
-            let (mut v, mut xp) = (0u8, 1u8);
-            for &ck in &c[..=l] {
-                v ^= gf.mul(ck, xp);
-                xp = gf.mul(xp, x);
-            }
-            v == 0
-        })
-        .collect();
-    if pos.len() != l {
-        return None;
-    }
-    for &p in &pos {
-        cw[p] ^= 1;
-    }
-    Some(l)
+    message::bch_correct(cw, 8, 0x11D, 6)
 }
 
 const TYPES: [&str; 8] = [
@@ -215,6 +123,7 @@ pub fn parse(cw: &[u8], self_test: bool) -> Beacon {
         long: true,
         bch1_ok: true,
         bch2_ok: None,
+        corrected: vec![0],
         lat,
         lon,
     }
@@ -361,8 +270,8 @@ impl Receiver {
             return None;
         }
         let mut bits = self.demod(w, tau as f64, f, mode)?;
-        correct(&mut bits)?;
-        Some(parse(&bits, mode == 1))
+        let n = correct(&mut bits)?;
+        Some(Beacon { corrected: vec![n], ..parse(&bits, mode == 1) })
     }
 
     /// The 250 message bits of a burst whose first chip starts near `tau` (samples into `w`),

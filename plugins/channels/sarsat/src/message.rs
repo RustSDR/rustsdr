@@ -14,7 +14,7 @@ const G2: u64 = 0b1010100111001;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Beacon {
-    /// The whole message as received, sync bits included (28 or 36 hex characters).
+    /// The whole message after BCH correction, sync bits included (28 or 36 hex characters).
     pub message_hex: String,
     /// 15 hex characters: bits 26-85 with the position bits set to their defaults.
     pub hex_id: String,
@@ -23,9 +23,13 @@ pub struct Beacon {
     pub protocol: &'static str,
     pub self_test: bool,
     pub long: bool,
+    /// PDF-1 is valid after error correction.
     pub bch1_ok: bool,
-    /// Long messages only (orbitography beacons carry no PDF-2 check).
+    /// PDF-2 is valid after error correction; long messages only (orbitography beacons carry no
+    /// PDF-2 check).
     pub bch2_ok: Option<bool>,
+    /// Bits fixed in each checked field (0 for a field that could not be corrected).
+    pub corrected: Vec<usize>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
 }
@@ -43,6 +47,81 @@ pub fn bch_rem(bits: &[u8], g: u64, deg: u32) -> u64 {
         let r = r << 1 | x as u64;
         if r >> deg & 1 == 1 { r ^ g } else { r }
     })
+}
+
+/// Binary BCH decoder over GF(2^m) with primitive polynomial `poly` and roots α^1..α^2t (syndromes,
+/// Berlekamp-Massey, Chien search). Corrects `cw` (`cw[0]` the coefficient of the highest power; a
+/// shortened code is fine) in place: the number of bits fixed, or `None` when there are more
+/// errors than the code can find.
+pub fn bch_correct(cw: &mut [u8], m: u32, poly: u16, t: usize) -> Option<usize> {
+    let n = (1usize << m) - 1;
+    let (mut exp, mut log, mut x) = (vec![0u8; 2 * n], vec![0usize; n + 1], 1u16);
+    for i in 0..n {
+        (exp[i], exp[i + n], log[x as usize]) = (x as u8, x as u8, i);
+        x <<= 1;
+        if x >> m & 1 == 1 {
+            x ^= poly;
+        }
+    }
+    let mul = |a: u8, b: u8| {
+        if a == 0 || b == 0 { 0 } else { exp[log[a as usize] + log[b as usize]] }
+    };
+    let top = cw.len() - 1;
+    let mut s = vec![0u8; 2 * t];
+    for (i, _) in cw.iter().enumerate().filter(|b| *b.1 == 1) {
+        for (j, sj) in s.iter_mut().enumerate() {
+            *sj ^= exp[(top - i) * (j + 1) % n];
+        }
+    }
+    if s.iter().all(|&x| x == 0) {
+        return Some(0);
+    }
+    // Berlekamp-Massey.
+    let (mut c, mut b) = (vec![0u8; 2 * t + 1], vec![0u8; 2 * t + 1]);
+    let (mut l, mut gap, mut bb) = (0usize, 1usize, 1u8);
+    (c[0], b[0]) = (1, 1);
+    for k in 0..2 * t {
+        let mut d = s[k];
+        for i in 1..=l {
+            d ^= mul(c[i], s[k - i]);
+        }
+        if d == 0 {
+            gap += 1;
+            continue;
+        }
+        let coef = exp[(log[d as usize] + n - log[bb as usize]) % n];
+        let prev = c.clone();
+        for i in gap..=2 * t {
+            c[i] ^= mul(coef, b[i - gap]);
+        }
+        if 2 * l <= k {
+            (l, b, bb, gap) = (k + 1 - l, prev, d, 1);
+        } else {
+            gap += 1;
+        }
+    }
+    if l > t {
+        return None;
+    }
+    // Chien search over the positions the (shortened) code has.
+    let pos: Vec<usize> = (0..cw.len())
+        .filter(|&i| {
+            let x = exp[(n - (top - i) % n) % n];
+            let (mut v, mut xp) = (0u8, 1u8);
+            for &ck in &c[..=l] {
+                v ^= mul(ck, xp);
+                xp = mul(xp, x);
+            }
+            v == 0
+        })
+        .collect();
+    if pos.len() != l {
+        return None;
+    }
+    for &p in &pos {
+        cw[p] ^= 1;
+    }
+    Some(l)
 }
 
 /// Fills BCH-1 and, for a long message, BCH-2 (for tests and the demo radio).
@@ -95,7 +174,9 @@ fn signed(b: &[u8], flag_bit: usize, deg: f64) -> f64 {
 
 /// Decodes a 112- or 144-bit message (bit and frame sync included). `None` if the frame sync is
 /// neither pattern (one wrong bit allowed) or the length is wrong.
-pub fn parse(b: &[u8]) -> Option<Beacon> {
+pub fn parse(rx: &[u8]) -> Option<Beacon> {
+    let mut fixed = rx.to_vec();
+    let b = &mut fixed[..];
     let long = b.len() == LONG_BITS;
     if !long && b.len() != SHORT_BITS {
         return None;
@@ -109,11 +190,18 @@ pub fn parse(b: &[u8]) -> Option<Beacon> {
         (_, 0..=1) => true,
         _ => return None,
     };
+    // BCH(82,61) is BCH(127,106) shortened (3 errors), BCH(38,26) is BCH(63,51) shortened (2).
+    let c1 = bch_correct(&mut b[24..106], 7, 0x89, 3);
+    let mut corrected = vec![c1.unwrap_or(0)];
     let user = b[25] == 1;
     let code = if user { get(b, 37, 3) } else { get(b, 37, 4) };
-    let bch1_ok = bch_rem(&b[24..106], G1, 21) == 0;
     let orbitography = user && code == 0;
-    let bch2_ok = (long && !orbitography).then(|| bch_rem(&b[106..144], G2, 12) == 0);
+    let bch2_ok = (long && !orbitography).then(|| {
+        let c2 = bch_correct(&mut b[106..144], 6, 0x43, 2);
+        corrected.push(c2.unwrap_or(0));
+        c2.is_some()
+    });
+    let b = &*b;
     let pdf2 = bch2_ok == Some(true);
 
     // Base position in PDF-1, composite with the PDF-2 offset; (lat, lon) in degrees.
@@ -184,8 +272,9 @@ pub fn parse(b: &[u8]) -> Option<Beacon> {
         protocol: protocol(user, code),
         self_test,
         long,
-        bch1_ok,
+        bch1_ok: c1.is_some(),
         bch2_ok,
+        corrected,
         lat: pos.map(|p| p.0),
         lon: pos.map(|p| p.1),
     })
@@ -253,14 +342,57 @@ mod tests {
             (false, true, "serial user")
         );
 
-        // One wrong bit in PDF-1, then in PDF-2.
-        let mut x = bits("FFFED0CE2E0004900001309197C020000582");
-        x[50] ^= 1;
-        assert!(!parse(&x).unwrap().bch1_ok);
-        x[50] ^= 1;
-        x[110] ^= 1;
+    }
+
+    #[test]
+    fn bch_corrects_up_to_three_and_two_errors() {
+        let good = bits("FFFE2F8E3200000030004524F6B5840108C0");
+        let want = parse(&good).unwrap();
+        assert_eq!(want.corrected, [0, 0]);
+        // PDF-1/BCH-1 is bits 25-106, PDF-2/BCH-2 bits 107-144.
+        for (flips, n) in [
+            (&[30][..], [1, 0]),
+            (&[24, 105], [2, 0]),
+            (&[40, 70, 99], [3, 0]),
+            (&[106], [0, 1]),
+            (&[110, 143], [0, 2]),
+            (&[26, 60, 90, 120, 130], [3, 2]),
+        ] {
+            let mut x = good.clone();
+            flips.iter().for_each(|&i| x[i] ^= 1);
+            let b = parse(&x).unwrap();
+            assert_eq!(b.corrected, n, "{flips:?}");
+            assert_eq!(Beacon { corrected: want.corrected.clone(), ..b }, want, "{flips:?}");
+        }
+        // Three errors in PDF-2 are past what BCH(38,26) can fix: flagged, no offset used.
+        let mut x = good.clone();
+        [108, 115, 140].iter().for_each(|&i| x[i] ^= 1);
         let b = parse(&x).unwrap();
-        assert_eq!((b.bch1_ok, b.bch2_ok, b.lat), (true, Some(false), None));
+        assert_eq!((b.bch1_ok, b.bch2_ok), (true, Some(false)));
+    }
+
+    #[test]
+    fn four_errors_in_pdf1_are_never_passed_off_as_clean() {
+        let good = bits("FFFE2F8E3200000030004524F6B5840108C0");
+        let (mut failed, mut patterns) = (0, 0);
+        for a in (24..106).step_by(7) {
+            for d in [3, 11, 29] {
+                let mut x = good.clone();
+                for i in [a, a + d, a + 2 * d, a + 3 * d] {
+                    x[24 + (i - 24) % 82] ^= 1;
+                }
+                let b = parse(&x).unwrap();
+                patterns += 1;
+                // Four errors are at distance 3 or more from any other codeword.
+                if b.bch1_ok {
+                    assert_eq!(b.corrected[0], 3);
+                    assert_ne!(b.hex_id, parse(&good).unwrap().hex_id);
+                } else {
+                    failed += 1;
+                }
+            }
+        }
+        assert!(failed * 2 > patterns, "{failed} of {patterns} rejected");
     }
 
     #[test]

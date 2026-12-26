@@ -206,7 +206,10 @@ fn demod(w: &[Complex32], rate: f64, f: f64) -> Option<(message::Beacon, usize)>
         if bits[24] == 0 {
             bits.truncate(message::SHORT_BITS);
         }
-        if let Some(b) = message::parse(&bits).filter(|b| b.bch1_ok) {
+        // With up to 3 bits corrected, one block of noise in 20 passes BCH-1: the 15-bit bit sync
+        // must hold too.
+        let sync_ok = (message::get(&bits, 1, 15) ^ 0x7FFF).count_ones() <= 2;
+        if let Some(b) = message::parse(&bits).filter(|b| b.bch1_ok && sync_ok) {
             return Some((b, (t + bits.len() as f64 * 2.0 * h) as usize));
         }
     }
