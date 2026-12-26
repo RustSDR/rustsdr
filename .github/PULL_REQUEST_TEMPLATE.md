@@ -4,4 +4,4 @@
 
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 - [ ] Code taken from another project is AGPL-3.0-compatible and listed in THIRD_PARTY.md
-- [ ] Receive-only: nothing transmits
+- [ ] Transmit: nothing new sends, or it goes through `sdr_core::tx::check` and TRANSMISSION.md
