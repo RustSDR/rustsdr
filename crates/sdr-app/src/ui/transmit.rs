@@ -434,7 +434,7 @@ impl App {
                     }
                 }
                 None => {
-                    ui.label(RichText::new("click a line below to reply to that station").small().color(theme::TEXT_DIM));
+                    ui.label(RichText::new("pick a station in the Table to reply to it").small().color(theme::TEXT_DIM));
                 }
             }
         });

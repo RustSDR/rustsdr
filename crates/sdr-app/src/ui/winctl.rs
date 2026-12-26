@@ -195,7 +195,10 @@ impl App {
                         None => self.tabs.active = None,
                     }
                 }
-                if let Some((_, title)) = self.tabs.list.iter().find(|t| t.0 == key) {
+                // Most pages open with their own title; these few are named here instead.
+                if matches!(key, "channels" | "directory" | "repeaters" | "instruments")
+                    && let Some((_, title)) = self.tabs.list.iter().find(|t| t.0 == key)
+                {
                     ui.label(egui::RichText::new(title).strong());
                 }
             }

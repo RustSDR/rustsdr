@@ -2476,7 +2476,9 @@ impl App {
     /// The receivers (VFOs) on this source: select, remove, transcribe, add.
     fn receivers_section(&mut self, ui: &mut egui::Ui) {
         self.source_picker(ui);
-        theme::section_help(ui, "Receivers (VFO)", "Each receiver (VFO, variable-frequency oscillator) listens to its own frequency inside the band the radio sees. You hear all of them together. Click one to select it; the Sound tab then acts on it.");
+        if !theme::fold(ui, "Receivers (VFO)", "Each receiver (VFO, variable-frequency oscillator) listens to its own frequency inside the band the radio sees. You hear all of them together. Click one to select it; the Sound tab then acts on it.") {
+            return;
+        }
         let mut remove = None;
         let mut select = None;
         let mut switch = None;
