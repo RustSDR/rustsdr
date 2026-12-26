@@ -80,6 +80,8 @@ What changed for users, newest first. The git history has the detail.
   measured pressure; before the calibration is in, no guessed values are shown.
 - RS41 sondes show their subtype (RS41-SG, -SGP, -SGM), firmware, mainboard, whether burst kill
   is on and the kill countdown once it runs.
+- Every sonde frame carries its frequency and signal-to-noise ratio, shown with the telemetry;
+  Meisei sondes now send their time and date; iMet serials use the real frequency (it was 0).
 - RS41 sondes with an ozone sonde or other instrument on board: the instrument is named, its
   readings listed, and ozone gets an estimate and its own profile chart.
 - Landing prediction: a button asks SondeHub's flight predictor where the selected balloon will
