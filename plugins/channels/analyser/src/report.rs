@@ -24,7 +24,7 @@ use sdr_ch_ism::bench::{self, Coding, Demod};
 use sdr_dev_file::view;
 use sdr_dsp::baud::{BaudEstimator, BaudMethod, feature_line};
 use sdr_dsp::constellation::Constellation;
-use sdr_dsp::{Decimator, Nco, cyclo, lowpass_taps, rrc_taps};
+use sdr_dsp::{Decimator, Nco, acf, cyclo, lowpass_taps, rrc_taps};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
@@ -96,6 +96,12 @@ pub struct Ofdm {
     pub spacing_hz: f64,
     pub guard_frac: f64,
     pub carriers: usize,
+    /// Cyclic-prefix ML (Van de Beek) symbol start, a sample offset within one symbol period.
+    #[serde(default)]
+    pub sym_start: Option<usize>,
+    /// Cyclic-prefix ML fractional carrier-frequency offset, in subcarrier spacings.
+    #[serde(default)]
+    pub cfo_subcarriers: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1107,10 +1113,17 @@ pub fn analyse(iq: &[Complex32], rate: f64, centre_hz: f64) -> Report {
         }
         "OFDM" => {
             let (spacing, guard, carriers, peak) = ofdm.unwrap();
+            // Beside the autocorrelation: the Van de Beek cyclic-prefix ML symbol start and
+            // fractional carrier offset, once N (useful length) and L (guard) are known.
+            let n_fft = (rate / spacing).round() as usize;
+            let l_cp = (guard * n_fft as f64).round() as usize;
+            let ml = acf::ofdm_cp_ml(heavy, n_fft, l_cp);
             r.ofdm = Some(Ofdm {
                 spacing_hz: spacing.round(),
                 guard_frac: (guard * 1000.0).round() / 1000.0,
                 carriers,
+                sym_start: ml.map(|(s, _)| s),
+                cfo_subcarriers: ml.map(|(_, c)| (c * 1000.0).round() / 1000.0),
             });
             let sym = spacing / (1.0 + guard);
             r.symbol_rate_methods
@@ -1122,6 +1135,12 @@ pub fn analyse(iq: &[Complex32], rate: f64, centre_hz: f64) -> Report {
                 khz(spacing),
                 guard
             ));
+            if let Some((start, cfo)) = ml {
+                r.evidence.push(format!(
+                    "The cyclic-prefix ML estimate (Van de Beek) puts the symbol start at {start} samples ({:.1} µs) with a fractional carrier offset of {cfo:+.3} subcarriers.",
+                    start as f64 / rate * 1e6,
+                ));
+            }
         }
         "AM" => {
             let mut v = a_core.clone();

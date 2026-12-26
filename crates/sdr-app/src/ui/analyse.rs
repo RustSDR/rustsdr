@@ -521,6 +521,9 @@ fn tiles(e: &Emission, r: &Report) -> Vec<(&'static str, String)> {
     }
     if let Some(o) = &r.ofdm {
         t.push(("OFDM", format!("{} carriers, {} apart, guard {:.0} %", o.carriers, fmt_hz(o.spacing_hz), o.guard_frac * 100.0)));
+        if let (Some(s), Some(c)) = (o.sym_start, o.cfo_subcarriers) {
+            t.push(("OFDM CP ML", format!("start {s} samples, offset {c:+.3} subcarriers")));
+        }
     }
     if let Some(sb) = &r.sideband {
         t.push(("Sideband", sb.clone()));
