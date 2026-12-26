@@ -995,7 +995,7 @@ impl DecoderState {
             // APT: image A of the line (sync and telemetry beside it).
             "AB" => ((86.0, 995.0), 55.4),
             // Meteor MSU-MR.
-            "64" | "65" | "66" | "67" | "68" | "69" | "123" | "125" => ((0.0, 1568.0), 54.0),
+            "64" | "65" | "66" | "67" | "68" | "69" | "123" | "125" => ((0.0, 1568.0), 55.37),
             // AVHRR from HRPT and AHRPT.
             "1" | "2" | "3" | "4" | "5" => ((0.0, 2048.0), 55.4),
             _ => return None,
@@ -1730,8 +1730,8 @@ impl App {
                     let ch = p["channel"].as_str().unwrap_or("?").to_string();
                     let e = st.wx.entry(ch.clone()).or_insert((w as usize, Vec::new()));
                     // shortcut: keeps at most 4000 rows per channel (a full pass); older rows are dropped.
-                    // shortcut: a row's time is when it arrived, so a played-back recording maps to now.
-                    let time = unix_now();
+                    // shortcut: without the scan time (all but Meteor-M N2-3 and N2-4) a row's time is when it arrived, so a played-back recording maps to now.
+                    let time = p["time"].as_f64().unwrap_or_else(unix_now);
                     let line = p["line"].as_u64().unwrap_or(0);
                     if px.len() == e.0 {
                         let first = st.wx_first.entry(ch.clone()).or_insert(line);
@@ -4253,6 +4253,33 @@ mod tests {
         super::flip_rgb(&mut rgb);
         let want: Vec<u8> = (1..=4).rev().flat_map(|v| [v, 10 * v, 100 + v]).collect();
         assert_eq!(rgb, want);
+    }
+
+    /// A composite laid on the map along a known pass: its middle column lands under the
+    /// satellite at each line's own scan time, though the channels started on different lines.
+    #[test]
+    fn composite_centre_column_follows_the_ground_track() {
+        let sat = &sdr_sat::parse_tle(
+            "ISS (ZARYA)\n1 25544U 98067A   08264.51782528 -.00002182  00000-0 -11606-4 0  2927\n2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537",
+        )[0];
+        let t0 = sat.epoch_unix();
+        let at = |line: u64| t0 + line as f64 * 0.2;
+        let mut st = super::DecoderState::default();
+        for (c, first) in [("64", 0u64), ("65", 16), ("66", 8)] {
+            let n = 200;
+            st.wx.insert(c.into(), (1568, vec![0; 1568 * n as usize]));
+            st.wx_first.insert(c.into(), first);
+            st.wx_times.insert(c.into(), (first..first + n).map(at).collect());
+        }
+        st.wx_show = Some("123".into());
+        let ((x0, x1), half, times) = st.wx_scan().unwrap();
+        assert_eq!(times.len(), 184, "lines 16 to 200, the red channel's from its 17th row");
+        for (y, &t) in times.iter().enumerate().step_by(37) {
+            let mid = sat.scan_line(t, &[f64::from(2.0 * ((x0 + x1) / 2.0 - x0) / (x1 - x0) - 1.0)], half)[0].unwrap();
+            let g = sat.position(at(16 + y as u64)).unwrap();
+            let km = 6371.0 * ((mid.0 - g.lat).to_radians().powi(2) + ((mid.1 - g.lon).to_radians() * g.lat.to_radians().cos()).powi(2)).sqrt();
+            assert!(km < 2.0, "line {y}: {km} km off the track");
+        }
     }
 
     #[test]
