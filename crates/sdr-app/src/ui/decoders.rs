@@ -2963,7 +2963,10 @@ impl App {
                     .on_hover_text("Open the map with every station that sent its position")
                     .clicked()
             {
-                (self.show_aircraft, self.map_sats) = (true, false); // show_map(), with `st` borrowed
+                // show_map_on(Aircraft), with `st` borrowed: in front even when the Map was open behind.
+                self.show_aircraft = true;
+                self.mapdata.want = Some(crate::ui::aircraft::MapKind::Aircraft);
+                self.tabs.active = Some("aircraft");
             }
         });
         ui.separator();
