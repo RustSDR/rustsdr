@@ -592,6 +592,11 @@ impl App {
                 };
                 Some((s.lat?, s.lon?, s.call.clone(), col, MapKind::of_symbol(&s.symbol)))
             })
+            .chain(self.rig.dec.sonde.bursts.iter().filter_map(|(name, top)| {
+                let at = top.time.as_deref().and_then(|t| t.get(11..16)).map(|t| format!(", {t} UTC")).unwrap_or_default();
+                let (la, lo) = top.pos?;
+                Some((la, lo, format!("💥 {name} · burst at {:.0} m{at}", top.alt), Color32::from_rgb(190, 120, 240), Some(MapKind::Balloons)))
+            }))
             .chain(self.prefs.where_heard.values().filter(|_| !self.prefs.hide_heard).map(|h| {
                 (h.lat, h.lon, format!("{} · heard strongest here, {:.0} dB", h.name, h.db), Color32::from_rgb(0, 170, 170), Some(MapKind::Stations))
             }))

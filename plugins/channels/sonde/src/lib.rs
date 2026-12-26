@@ -1,7 +1,7 @@
 //! Radiosonde (weather balloon) decoders: the Vaisala RS41 here, and in their own modules the Graw
 //! DFM-06/09/17 ([`dfm`]), Meteomodem M10/M20 ([`m10`]), Vaisala RS92 ([`rs92`], serial and frame
 //! only: it sends raw GPS, no position), InterMet iMet-4 ([`imet4`]) and iMet-54 ([`imet54`]),
-//! Meisei iMS-100 and RS-11G ([`meisei`]), Meteolabor SRS-C50 ([`c50`]) and Meteo-Radiy MRZ-N1
+//! Meisei iMS-100 and RS-11G ([`meisei`]), Meteolabor SRS-C50 ([`c50`]) and Meteo-Radiy MRZ-H1
 //! ([`mrz`]), and the Horus Binary v1/v2/v3 telemetry of amateur balloons ([`horus`]).
 //! One shared front end (mix, decimate, a narrow and a wide channel filter, FM discriminator) feeds
 //! every type's demodulator at once, so whichever sonde is on the tuned frequency decodes. The other
@@ -121,7 +121,7 @@ fn crc16_init(init: u16, data: &[u8]) -> u16 {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Telemetry {
     /// "RS41", "RS92", "DFM-06", "DFM-09", "DFM-17", "DFM", "PS-15", "M10", "M20", "iMet-4", "iMet-1-RS", "iMet-54",
-    /// "iMS-100", "RS-11G", "SRS-C50", "MRZ-N1", "Horus v1", "Horus v2", "Horus v3".
+    /// "iMS-100", "RS-11G", "SRS-C50", "MRZ-H1", "Horus v1", "Horus v2", "Horus v3".
     pub model: String,
     /// The serial printed on the sonde, e.g. "P2740387" (RS41), "621347" (DFM), "903-2-12034" (M10);
     /// the payload ID number for Horus v1/v2, the callsign for Horus v3.
@@ -152,7 +152,7 @@ pub struct Telemetry {
     pub custom_hex: Option<String>,
     /// The frame's own UTC time, "time_utc" (HH:MM:SS), on every type but the Meisei, and
     /// "date_utc" (YYYY-MM-DD) on those that send a date or GPS week (RS41, RS92, DFM, M10, M20,
-    /// and MRZ-N1 and SRS-C50 once the date is in). Horus v3: further values the balloon sends
+    /// and MRZ-H1 and SRS-C50 once the date is in). Horus v3: further values the balloon sends
     /// ("ext_temperature_c", "solar_v", "counts", "gnss_power_save", "sensor_0".."sensor_3" as
     /// {name, values}). RS41-SGM: "encrypted". RS41 with instruments (XDATA, `xdata.rs`): "xdata" and
     /// the ozone values ("ozone_mpa", "ozone_ppbv", …).
@@ -165,6 +165,8 @@ struct Cal {
     /// 51 fragments of 16 bytes.
     data: [u8; 816],
     got: [bool; 51],
+    /// The table's own CRC (bytes 0–1, over 2..0x320) matched once fragments 0–49 were in.
+    checked: bool,
 }
 
 impl Default for Cal {
@@ -172,15 +174,29 @@ impl Default for Cal {
         Self {
             data: [0; 816],
             got: [false; 51],
+            checked: false,
         }
     }
 }
 
+/// The calibration table's CRC covers bytes 2..0x320; fragment 50 (kill countdown, launch
+/// altitude) changes in flight and is left out.
+const CAL_CRC_END: usize = 0x320;
+
 impl Cal {
+    /// A fragment; each is replaced on every reception (fragment 50 changes in flight). Once
+    /// fragments 0–49 are in, the table's own CRC must match, or the table starts over.
     fn add(&mut self, index: usize, fragment: &[u8]) {
         if index < 51 && fragment.len() == 16 {
             self.data[index * 16..index * 16 + 16].copy_from_slice(fragment);
             self.got[index] = true;
+        }
+        if !self.checked && self.got[..CAL_CRC_END / 16].iter().all(|&g| g) {
+            if u16::from_le_bytes([self.data[0], self.data[1]]) == crc16(&self.data[2..CAL_CRC_END]) {
+                self.checked = true;
+            } else {
+                *self = Self::default();
+            }
         }
     }
 
@@ -212,7 +228,9 @@ impl Cal {
 
     /// The table's named fields into `extra` as they come in (offsets from xng's `calib.rs`, after
     /// ra-firmware's `rs41private.h`): "subtype" (RS41-SG, -SGP, -SGM), "firmware", "mainboard",
-    /// "burst_kill" (switching off after burst is on) and "kill_countdown_s" while it runs.
+    /// "mainboard_serial", "pressure_serial" (an SGP's sensor), "sonde_freq_mhz" (what it is set
+    /// to send on), "burst_kill" (switching off after burst is on), "kill_countdown_s" while it
+    /// runs and "launch_alt_m".
     fn info(&self, t: &mut Telemetry) {
         let mut put = |k: &str, v: Option<Value>| {
             if let Some(v) = v {
@@ -226,6 +244,12 @@ impl Cal {
         put("burst_kill", self.bytes(0x02B, 1).map(|b| Value::Bool(b[0] != 0)));
         let kill = self.bytes(0x320, 2).map(|b| u16::from_le_bytes([b[0], b[1]])).filter(|&v| v != 0xFFFF);
         put("kill_countdown_s", kill.map(Value::from));
+        // The frequency the sonde is set to: 400 MHz + n × 10 kHz / 64.
+        let f = self.bytes(0x002, 2).map(|b| u16::from_le_bytes([b[0], b[1]])).filter(|&n| n > 0);
+        put("sonde_freq_mhz", f.map(|n| Value::from(((400.0 + n as f64 / 6400.0) * 1000.0).round() / 1000.0)));
+        put("mainboard_serial", self.ascii(0x22C, 9).map(Value::from));
+        put("pressure_serial", self.ascii(0x243, 8).filter(|s| s.chars().any(|c| c != '0')).map(Value::from));
+        put("launch_alt_m", self.bytes(0x322, 2).map(|b| Value::from(i16::from_le_bytes([b[0], b[1]]))));
     }
 }
 
@@ -507,7 +531,7 @@ fn descramble(frame: &mut [u8]) {
 }
 
 /// One sonde channel: mix to DC, decimate, then a narrow (RS41, DFM, RS92, iMet-54, Meisei,
-/// MRZ-N1) and a wide (M10/M20, iMet-4, SRS-C50) channel filter, each FM-demodulated; every type's demodulator runs on its
+/// MRZ-H1) and a wide (M10/M20, iMet-4, SRS-C50) channel filter, each FM-demodulated; every type's demodulator runs on its
 /// stream at once. The RS41 part recovers the bit clock, finds the frame sync, packs and
 /// descrambles, then parses; its calibration (needed for temperature) is kept per serial.
 /// Signal-to-noise of the wide (±12 kHz) channel from the envelope's second and fourth moments
@@ -1094,6 +1118,10 @@ pub mod synth {
         put(&mut sub, 0x079, 1.0);
         put(&mut sub, 0x07D, 50.0);
         put(&mut sub, 0x07D + 24, 100.0);
+        // 405.1 MHz, and the table's own CRC.
+        sub[0x002..0x004].copy_from_slice(&((5.1f64 * 6400.0).round() as u16).to_le_bytes());
+        let crc = crc16(&sub[2..CAL_CRC_END]);
+        sub[0..2].copy_from_slice(&crc.to_le_bytes());
         let mut frags = [[0u8; 16]; 51];
         for (i, f) in frags.iter_mut().enumerate() {
             f.copy_from_slice(&sub[i * 16..i * 16 + 16]);
@@ -1346,6 +1374,12 @@ mod tests {
         table[0x015..0x019].copy_from_slice(&20_215u32.to_le_bytes());
         table[0x02B] = 1;
         table[0x320..0x322].copy_from_slice(&8_000u16.to_le_bytes());
+        table[0x002..0x004].copy_from_slice(&19_200u16.to_le_bytes()); // 403.000 MHz
+        table[0x22C..0x235].copy_from_slice(b"T1830546 ");
+        table[0x243..0x24B].copy_from_slice(b"S4321098");
+        table[0x322..0x324].copy_from_slice(&(-12i16).to_le_bytes());
+        let crc = crc16(&table[2..CAL_CRC_END]);
+        table[0..2].copy_from_slice(&crc.to_le_bytes());
         let mut ch = Sonde::new(48_000.0);
         let send = |ch: &mut Sonde, table: &[u8; 816], i: usize| {
             let frag: [u8; 16] = table[16 * i..][..16].try_into().unwrap();
@@ -1357,9 +1391,15 @@ mod tests {
         let t = (0..51).map(|i| send(&mut ch, &table, i)).last().unwrap();
         assert_eq!((&t.extra["subtype"], &t.extra["mainboard"]), (&"RS41-SGP".into(), &"RSM412".into()));
         assert_eq!(t.extra["kill_countdown_s"], 8_000);
-        // 0xFFFF: the countdown is not running.
+        assert_eq!((&t.extra["sonde_freq_mhz"], &t.extra["mainboard_serial"], &t.extra["pressure_serial"], &t.extra["launch_alt_m"]), (&403.0.into(), &"T1830546".into(), &"S4321098".into(), &(-12).into()));
+        // 0xFFFF: the countdown is not running (fragment 50 is replaced on every reception).
         table[0x320..0x322].copy_from_slice(&[0xFF, 0xFF]);
         assert!(!send(&mut ch, &table, 50).extra.contains_key("kill_countdown_s"));
+        // A table whose own CRC does not match starts over once fragment 49 is in.
+        table[0x100] ^= 1;
+        let mut bad = Sonde::new(48_000.0);
+        let t = (0..51).map(|i| send(&mut bad, &table, i)).last().unwrap();
+        assert!(!t.extra.contains_key("subtype") && !t.extra.contains_key("firmware"), "{:?}", t.extra);
     }
 
     #[test]

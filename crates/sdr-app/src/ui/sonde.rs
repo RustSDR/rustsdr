@@ -70,7 +70,7 @@ pub(crate) type Fix = (f64, f64, f64);
 /// One point of a balloon's profile: altitude (m), temperature (°C), humidity (%), and the wind
 /// (m/s, and the direction it blows from, degrees); with its position and the sonde's own UTC time
 /// ("YYYY-MM-DDTHH:MM:SSZ", only when it sent a date) for the GPX track.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Level {
     pub alt: f64,
     pub temp: Option<f64>,
@@ -346,6 +346,9 @@ pub(crate) struct Sonde {
     /// Landing predictions: the one on its way (for which balloon), and the last per balloon.
     predict_dl: Option<(String, Download)>,
     pub(crate) predictions: HashMap<String, Prediction>,
+    /// Where each balloon burst (the top of its profile), and the notice not yet shown.
+    pub(crate) bursts: BTreeMap<String, Level>,
+    burst_note: Option<String>,
 }
 
 /// A predicted flight from SondeHub's Tawhiri predictor: the path (ascent, then descent), where
@@ -416,6 +419,13 @@ pub(crate) fn parse_tawhiri(b: &[u8]) -> Result<Prediction, String> {
         landing: (la, lo),
         when: last["datetime"].as_str().and_then(|d| d.get(11..16)).unwrap_or("").to_string(),
     })
+}
+
+/// A balloon has burst once it fell 500 m below the highest point of a climb of 500 m or more:
+/// that highest point. (The top of a profile that only fell, or only rose, is not a burst.)
+pub(crate) fn burst_of(levels: &[Level]) -> Option<&Level> {
+    let top = levels.iter().max_by(|a, b| a.alt.total_cmp(&b.alt))?;
+    (top.alt - levels.first()?.alt >= 500.0 && top.alt - levels.last()?.alt >= 500.0).then_some(top)
 }
 
 /// The predicted paths on the map: a dashed line, a burst ring and a landing cross.
@@ -569,6 +579,9 @@ impl crate::app::App {
     /// carries it, and the iMet serial is built from it. Once it stops, a gain stepped down for an
     /// overload goes back.
     pub(crate) fn sonde_freq_sync(&mut self) {
+        if let Some(note) = self.rig.dec.sonde.burst_note.take() {
+            self.toast(note, false);
+        }
         if self.rig.dec.running != Some("sonde") {
             self.rig.dec.sonde.freq_sent = None;
             // Stopped while stepped down for an overload: the gain goes back.
@@ -679,6 +692,13 @@ impl Sonde {
         levels.push(Level { alt, temp: p["temperature_c"].as_f64(), hum: p["humidity_pct"].as_f64(), wind, pos: fix, time, ozone: p["extra"]["ozone_mpa"].as_f64() });
         if levels.len() > PROFILE_MAX {
             levels.drain(..levels.len() - PROFILE_MAX);
+        }
+        if !self.bursts.contains_key(key)
+            && let Some(top) = burst_of(levels).cloned()
+        {
+            let at = top.time.as_deref().and_then(|t| t.get(11..16)).map(|t| format!(" at {t} UTC")).unwrap_or_default();
+            self.burst_note = Some(format!("💥  {key} burst at {:.0} m{at}", top.alt));
+            self.bursts.insert(key.to_string(), top);
         }
     }
 }
@@ -894,9 +914,13 @@ impl App {
             }
         });
         // Telemetry panel for the selected sonde.
-        if let Some((_, p)) = s.selected.as_ref().and_then(|k| s.heard.get(k))
+        if let Some((key, (_, p))) = s.selected.as_ref().and_then(|k| Some(k).zip(s.heard.get(k)))
             && theme::fold(ui, "Telemetry", "The latest readings of the balloon picked above")
         {
+            let burst = s.bursts.get(key).map_or("–".into(), |b| {
+                let at = b.time.as_deref().and_then(|t| t.get(11..16)).map(|t| format!(", {t} UTC")).unwrap_or_default();
+                format!("at {:.0} m{at}", b.alt)
+            });
             let f = |v: &Value, k: &str, unit: &str, dp: usize| {
                 v[k].as_f64().map(|x| format!("{x:.*} {unit}", dp)).unwrap_or_else(|| "–".into())
             };
@@ -913,6 +937,7 @@ impl App {
                     ("Frame", p["frame"].as_u64().map_or("–".into(), |n| n.to_string())),
                     ("Frequency", f(p, "freq_mhz", "MHz", 3)),
                     ("Signal (SNR)", f(p, "snr_db", "dB", 1)),
+                    ("Burst", burst.clone()),
                 ] {
                     ui.label(RichText::new(label).color(theme::TEXT_DIM));
                     ui.label(RichText::new(value).monospace());
@@ -1220,6 +1245,29 @@ mod tests {
         ] {
             assert!(super::landing(&heard(p.clone(), t), centre, station, 120.0).is_none(), "{p} {t} {centre} {station:?}");
         }
+    }
+
+    #[test]
+    fn a_burst_is_the_top_once_it_fell_500_m() {
+        let mut s = super::Sonde::default();
+        let at = |alt: f64, k: u32| serde_json::json!({ "model": "RS41", "serial": "S1", "alt_m": alt, "lat": 55.0 + f64::from(k) * 1e-3, "lon": 12.0, "extra": { "date_utc": "2024-01-01", "time_utc": format!("12:{k:02}:00") } });
+        // Up to 31 000 m, then 400 m down: not yet.
+        for (k, alt) in [(0, 30_000.0), (1, 30_500.0), (2, 31_000.0), (3, 30_600.0)] {
+            s.on_event(at(alt, k), f64::from(k));
+        }
+        assert!(s.bursts.is_empty() && s.burst_note.is_none());
+        s.on_event(at(30_400.0, 4), 4.0);
+        let b = &s.bursts["RS41 S1"];
+        assert_eq!((b.alt, b.pos), (31_000.0, Some((55.002, 12.0))));
+        assert_eq!(s.burst_note.as_deref(), Some("💥  RS41 S1 burst at 31000 m at 12:02 UTC"));
+        // Once only.
+        s.burst_note = None;
+        s.on_event(at(20_000.0, 5), 5.0);
+        assert!(s.burst_note.is_none());
+        // Heard only on the way down, or only rising: no burst.
+        let only_down: Vec<super::Level> = [20_000.0, 19_000.0].iter().map(|&alt| super::Level { alt, ..Default::default() }).collect();
+        assert!(super::burst_of(&only_down).is_none());
+        assert!(super::burst_of(&only_down.iter().rev().cloned().collect::<Vec<_>>()).is_none());
     }
 
     #[test]

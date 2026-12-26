@@ -105,7 +105,7 @@ twice within 60 s before it is reported.
 
 Frame time: `extra.time_utc` HH:MM:SS, plus `extra.date_utc` YYYY-MM-DD where the sonde sends a date or GPS
 week. GPS-time types (RS41 block 0x7C, M20, RS92) subtract 18 leap seconds; the M10 Trimble subtracts the leap
-seconds it sends at 0x1F; the DFM, M10 Gtop, iMet, MRZ-N1, SRS-C50, Meisei and Horus are taken as UTC. The RS92's
+seconds it sends at 0x1F; the DFM, M10 Gtop, iMet, MRZ-H1, SRS-C50, Meisei and Horus are taken as UTC. The RS92's
 week comes from the receiver's clock, so it is only stamped once a fix is solved. Meisei (frame kind = high byte of
 value 7, 0x30 the GPS frame): the iMS-100's GPS frame has milliseconds into the minute (value 10, big-endian),
 hour and minute bytes (11) and the date as decimal DD·1000 + MM·10 + the year's last digit (12), the decade from
@@ -147,8 +147,14 @@ position (none without a position).
 
 RS41 calibration table (816 bytes, 51 fragments of 16): besides the temperature coefficients, `extra` gets
 `subtype` (ASCII at 0x218, 10 bytes), `mainboard` (0x222, 10), `firmware` (u32 LE at 0x015 = 10000·major +
-100·minor + patch, shown "2.02.15"), `burst_kill` (byte 0x02B ≠ 0) and `kill_countdown_s` (u16 LE at 0x320,
-0xFFFF = not running), each once the fragments it spans are in.
+100·minor + patch, shown "2.02.15"), `burst_kill` (byte 0x02B ≠ 0), `kill_countdown_s` (u16 LE at 0x320,
+0xFFFF = not running), `sonde_freq_mhz` (u16 LE at 0x002: 400 + n/6400 MHz), `mainboard_serial` (0x22C, 9),
+`pressure_serial` (0x243, 8; all zeros = none) and `launch_alt_m` (i16 LE at 0x322), each once the fragments it
+spans are in. Bytes 0–1 are a CRC-16 (0x1021, init 0xFFFF, LE) over 2..0x320: once fragments 0–49 are in it must
+match, or the table starts over. Fragment 50 changes in flight and is replaced on every reception.
+
+Burst (the app): a balloon's profile whose highest point is at least 500 m above both its first and its latest
+point; the highest point is the burst (once per balloon), shown as a notice, a row and a map marker.
 
 RS41 humidity and pressure (`rs41ptu.rs`, ported from xng): measurement triples at 0x00 (air temperature), 0x09
 (humidity), 0x12 (the humidity element's temperature), 0x1B (pressure), and the pressure module's temperature (i16,

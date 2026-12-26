@@ -176,6 +176,8 @@ mod tests {
         let mut pm = [0f32; 18];
         (pm[0], pm[1], pm[6]) = (850.0, 100.0, 1.0);
         put(OFF_MATRIX_P, &pm);
+        let crc = crate::crc16(&data[2..crate::CAL_CRC_END]);
+        data[..2].copy_from_slice(&crc.to_le_bytes());
         for i in 0..51 {
             cal.add(i, &data[16 * i..][..16]);
         }
