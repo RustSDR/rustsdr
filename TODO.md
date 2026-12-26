@@ -380,3 +380,50 @@ Read: arXiv 2608.05247 (control channels of TETRA, TETRAPOL and P25) and arXiv 2
 - [ ] TETRAPOL control channel (GMSK, 8 kbit/s, BT 0.3; descrambling, rate-1/2 convolutional code, BCH/PCH/RCH channels): system and cell information and neighbours only, like the other trunked systems; only if an open specification gives the layout. M.
 - [ ] ISM decoders known for false hits on EV1527-type remotes (Akhan-100F14, Smoke-GS558): off by default when RustSDR has them, or a stricter check. S.
 - [ ] "What your own devices give away": for devices the user marks as their own (tyre sensors, remotes, alarm sensors), how often each fixed ID is heard and at which hours, so they see what a neighbour's receiver could log. S.
+
+### From airframes-mcp (MIT) and Airframes' ACARS decoder (MIT)
+Read: github.com/IanWesterGitHub/airframes-mcp (README, file list); its decoder is airframesio/acars-decoder-typescript (MIT). Code may be ported and listed in THIRD_PARTY.md when it is.
+- [ ] Positions from ACARS message text (today a shortcut in `plugins/channels/acars/src/lib.rs`): ARINC `POS`, `POSA1`, KLM-style `POS`, label 16, `FST01`, CPDLC/ADS-C logons, labels 83 and 1L, with temperature and wind where ARINC reports carry them; only layouts checked against real traffic; a flight track from them on the Map. M.
+- [ ] ACARS, VDL2 and HFDL housekeeping: copies of one message heard by several of the user's stations merged ("heard by"), link-level labels (`_d`, `Q0`, `SQ`) hidden unless asked, and whole-word alert keywords (emergency, medical, diversion, fire or smoke, security, severe weather) to notices and MQTT. S.
+- [ ] MCP tools over RustSDR's own decodes (`crates/sdr-mcp`): find an aircraft by registration or ICAO address, a flight by number in any form (old ACARS prefixes too), recent messages with label and text filters, a flight's track, flights near a point, a station summary (totals, unique aircraft, messages per hour, labels, farthest). Airframes.io itself only on request with the user's key. S–M.
+
+### From the Inmarsat-C signal meter (sigint-systems.de; free, closed)
+- [ ] Pointing aid for any carrier: a needle with peak hold, a tone whose pitch follows the level (point by ear), a ±25 kHz mini spectrum, azimuth and elevation of each satellite from the user's location with an arrow on the Map and an elevation sketch; presets for Inmarsat-C (1537.100 MHz IOR/Alphasat 25° E, 1541.450 MHz AOR-E 54° W and POR 143.5° E, 1537.700 MHz AOR-W 98° W; about 8 dB decodes well), and the weather and L-band satellites. Opens from the STD-C card. S.
+
+### From ATSC 1.0 TV RTL-SDR (GPL-3.0)
+Read: github.com/compuristicit/atsc-1.0-tv-rtl-sdr (README).
+- [ ] ATSC 1.0 (8VSB, 6 MHz) beside DVB-T: full rate on a HackRF, Airspy or SDRplay; on an RTL-SDR at 3.2 MS/s with the parts of the channel that do not fit folded back onto the rest and sorted out by the equaliser (about 10 dB worse than a TV tuner, so strong stations only), on the GPU through wgpu; every sub-channel, captions, a transport-stream and per-program recording, and a tuning pass that finds channels and the best gain for each. Nothing written to the dongle. L.
+
+### From the Dragon Labs CR-8 host driver (LGPL-3.0)
+Read: github.com/dragonlabsltd/cr8-host-preview (README).
+- [ ] CR-8 coherent 8-channel receiver as a source: its host library (libusb, libvolk; LGPL-3.0) loaded at run time, channels enabled one by one, tuning, gains and the clock source; feeds `plugins/devices/coherent` (direction finding, passive radar) and the multichannel calibration item above. M.
+
+### From Wavescribe (Apache-2.0)
+Read: wavescribe.org (home, privacy, offline radio) and github.com/Kaspler/wavescribe (README); code may be ported and listed in THIRD_PARTY.md when it is. RustSDR transcribes already (`crates/sdr-app/src/ui/transcribe.rs`).
+- [ ] Several stations transcribed at once, one per receiver in a capture and across receivers, each line with station and time, songs skipped; any line plays again from its moment. M.
+- [ ] Translation of each line into the reader's language with a local model, the original a click away. M.
+- [ ] Alerts on transcripts: keyword rules and rules in plain language judged by the local model ("roads closed"), to notices, spoken alerts, ntfy, a webhook, MQTT and a Meshtastic message; ask a question and get an answer citing station and time; a summary of what was said while away. M.
+- [ ] A read-only page for other devices on the home network to read and listen along; MCP tools to search transcripts, ask, summarise and wait for an alert. S.
+
+### From BlueWatch (MIT)
+Read: github.com/PolarPatch/BlueWatch (README); started from bluehood (MIT). Code may be ported and listed in THIRD_PARTY.md when it is. RustSDR has the Bluetooth radar and device list with hashed keys.
+- [ ] Triage: devices sorted into the user's own nested categories (drag and drop), known ones filtered out so a new device stands out at once; arrive and depart events per device; sticky alerts for chosen device types that stay until dismissed and come back when the device returns; a watch list. S–M.
+- [ ] Hourly rollups so the statistics stay fast with thousands of devices; old observations written to one CSV file per day and removed (off by default). S.
+- [ ] The user's own devices recognised through their identity-resolving keys (entered by the user, like the own-keys rule for decryption), so phones with random addresses stay one device. S.
+- [ ] Home-network devices found through mDNS beside the Bluetooth ones; zones for several receivers (nodes, ESP32 listeners) around a property with "coming in" alerts; other places with their own RustSDR shown on the main one. M.
+
+### From webrtlsdr (Apache-2.0)
+- [ ] Compare RustSDR's WebUSB RTL-SDR driver with webrtlsdr (github.com/jtarrio/webrtlsdr; R820/R828/R860 tuners, the driver under radio.ea1iti.es and RAQIA): retune speed, buffered samples dropped at retune, tuner register setup; take what is better and list it in THIRD_PARTY.md. S.
+
+### From Meridian TDoA (GPL-3.0, Rust)
+Read: github.com/s1lviu/meridian-tdoa (README); Rust code may be ported and listed in THIRD_PARTY.md when it is.
+- [ ] TDoA from public KiwiSDRs with GPS-timed samples, respecting each operator's access policy and a per-receiver time budget: FT8 arrival measured by correlating the waveform regenerated from the decoded message, DCF77 by its phase code; at least four receivers for a unique fix with a 95 % region, ambiguous fixes shown as regions A, B, …, "heard without a region" otherwise; fixes checked afterwards against grid squares and known transmitters (DCF77: median 10.5 km over 32 fixes). Feeds 🎯 Position (`crates/sdr-position`). M–L.
+
+### From FART over LinHT (M17 Project, GPL-3.0)
+Read: the M17 Project's posts on TCP/IP over the air with LinHT and on FART's release (site text CC BY-NC 4.0); github.com/M17-Project/FART (GPL-3.0, work in progress, no protocol specification yet).
+- [ ] FART monitor, receive only: frames on 70 cm (narrow 25 kHz profiles 14–88 kbit/s, wide about 110 kHz 142–400 kbit/s, LDPC, retransmissions Chase-combined), BEACON and JOIN control frames with their Ed25519 signatures checked, peers and hotspots listed; when the protocol settles. M.
+- [ ] SX1255 HAT on a Raspberry Pi as a receive source for the node. S–M.
+
+### From PhoneInfoga (GPL-3.0) and NetMonster (closed)
+- [ ] Phone numbers in decoded text (pager, SMS over trunked radio, ACARS): recognised and shown in national and E.164 form with country and line type, offline; on request per number, PhoneInfoga-style checks: carrier and line type with the user's own number-verification key, OVH's VoIP ranges, and search links generated for the user to open (not fetched). S.
+- [ ] Cell map from RustSDR's own cell scans (NetMonster-like): cells by PCI, ARFCN and cell ID with levels, tower positions estimated from measurements at several places (nodes, a moving receiver), and cell lists imported and exported (CSV; NetMonster's `.ntm` if its format is published). M.
