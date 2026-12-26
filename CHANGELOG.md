@@ -78,6 +78,12 @@ What changed for users, newest first. The git history has the detail.
 - `rustsdr listen --decode` without `--mode` plays only the decoders' own sound.
 
 ### App
+- ADS-B: RustSDR feeds Virtual Radar Server, tar1090, PlanePlotter and the FlightAware or ADS-B
+  Exchange feeders as dump1090 does: Beast on port 30005 and BaseStation (SBS) on port 30003, under
+  Settings › Network › Other programs or with `--beast` / `--sbs` on `rustsdr listen`, `rustsdr serve`
+  and `rustsdr-node`. Off by default, and this computer only unless you allow others.
+- ADS-B: messages with two weak bits wrong are repaired (one wrong bit already was), and noise is
+  less often taken for the start of a message, so a little more traffic gets through.
 - AIS: AIS-SART, man-overboard and EPIRB-AIS devices are recognised by their MMSI and tagged in
   the ship list and on the map; a real one pops up a notice once, test transmissions are marked as tests.
 - 406 MHz beacons: first-generation bursts with up to three wrong bits in the first part and two in

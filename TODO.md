@@ -108,7 +108,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Passive radar: GMSK demod-and-remodulate for a cleaner GSM reference with two receivers.
 - [ ] Space weather: no MUF/E-skip (no documented SWPC JSON feed).
 - [ ] Window (SDR++, SDRangel): more than two views tiled, and dragging tabs into a layout (two views side by side are done; egui_dock 0.23, MIT, supports egui 0.38).
-- [ ] Map and space (SDRangel): radio astronomy and noise figure; a weather radar overlay (METARs are done). Map overlays: repeaters (RadioID's repeater list and the Signal ID wiki carry no positions, so they need another source), EiBi, other web SDRs (OpenWebRX+). Not planned: the 3D globe and imagery. Rotators on a local serial port go through rotctld (no serial-port code).
+- [ ] Map and space (SDRangel): radio astronomy (a hydrogen-line spectrometer, Radio JOVE at 20.1 MHz, VLF sferics and whistlers) and noise figure; a weather radar overlay (METARs are done). Map overlays: repeaters (RadioID's repeater list and the Signal ID wiki carry no positions, so they need another source), EiBi, other web SDRs (OpenWebRX+). Not planned: the 3D globe and imagery. Rotators on a local serial port go through rotctld (no serial-port code).
 - [ ] Chat and callsign lookup (OpenWebRX+).
 - [ ] Transcription: CUDA/Vulkan builds of Whisper.
 - [ ] UX leftovers: drawn icons instead of emoji.
@@ -200,9 +200,7 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 
 What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use yet, best value for effort first. Effort S/M/L. Check each source's file headers before porting code; GPL-2.0-only sources give ideas, not code.
 
-- [ ] ADS-B Beast (TCP 30005) and SBS (TCP 30003) output for feeders and plotting tools. S–M.
 - [ ] Real recordings as golden tests, fetched by `testdata/golden.sh` and never committed: WSJT-X's WSPR sample (GPL-3.0); sdrmm's JJY, WWVB and DCF77, Meteor HRPT, GOES HRIT, GPS L1, UAT, Horus v1–v3 and end-of-train files (GPL-3.0). sdrmm's ISM and most wM-Bus files have no licence: local use only. S each.
-- [ ] ADS-B: repair two-bit CRC errors using each bit's confidence, and check the Mode S preamble more strictly. S.
 - [ ] FT8/FT4 ordered-statistics decoding after belief propagation, adapted from the OSD in `crates/js8`; a-priori decoding after that. M.
 - [ ] LoRa soft-decision demapping and Hamming decoding, and implicit-header frames (gr-lora_sdr, GPL-3.0): about 1–2 dB at the sensitivity limit. M.
 - [ ] TETRA speech: replace the simplified `plugins/channels/tetra/src/acelp.rs` with a decoder that matches the ETSI reference (OpenACELP, GPL-3.0, or mbelib-neo's TETRA decoder as the reference); codebook tables from the ETSI standard text. M.
@@ -215,11 +213,45 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 - [ ] IQ files: read the centre frequency from the WAV `auxi` chunk and HDSDR file names. S.
 - [ ] RDS: enhanced RadioText, RBDS call signs, PIN, and type-B groups when block 2 is lost (redsea, MIT); RDS2 and station logos later. S each, RDS2 L.
 - [ ] DAB: SPI and slideshow carried in X-PAD; Journaline; check the 9 `[unverified]` MOT tags in `docs/specs/dab.md` against TS 101 499 and EN 301 234, which now download. S–M.
-- [ ] RS41: calibrated humidity and pressure, XDATA (ozone sensors) and the configuration block (rs41mod.c, GPL-3.0). M.
-- [ ] New device types: MRZ-H1/MP3-H1 sondes; Nissan, Schrader FSK, solar valve-cap and Jeep tyre sensors (rtl_433, GPL-2.0-or-later); the missing Victron BLE records (inverter, Smart Lithium, Multi RS, Lynx BMS, VE.Bus, DC energy meter; victron-ble, Unlicense). S each.
+- [ ] RS41: calibrated humidity and pressure, XDATA (ozone sensors) and the configuration block (rs41mod.c, GPL-3.0; the calibration is cleanest from ra-firmware `src/rs41/rs41metrology.c` and `rs41calibconfig.c`, BSD-3-Clause). M.
+- [ ] New device types: MRZ-H1/MP3-H1 sondes (rdz_ttgo_sonde `RX_FSK/src/MP3H.cpp`, GPL-2.0-or-later); Nissan, Schrader FSK, solar valve-cap and Jeep tyre sensors (rtl_433, GPL-2.0-or-later); the missing Victron BLE records (inverter, Smart Lithium, Multi RS, Lynx BMS, VE.Bus, DC energy meter; victron-ble, Unlicense). S each.
 - [ ] rtl_433 flex decoder specs: an interpreter so users can add OOK/FSK devices and load `conf/*.conf` files. M.
 - [ ] Space weather: F10.7, solar wind Bz and speed, the Kp forecast, D-RAP HF absorption and the aurora oval. S.
 - [ ] Orbcomm on 137 MHz (from SatDump), its ephemeris feeding Satellite Doppler. M.
 - [ ] ATS-Mini: the TS-2000 CAT or FM-DX back end of firmware 2.47+, for absolute tuning and RDS from the radio. M.
 - [ ] FT4 start-offset check against WSJT-X's FT4 sample; FST4W for LF/MF. S, M.
 - [ ] Smaller: airport frequencies from OurAirports on the Map; a DX-cluster telnet port for skimmer spots; GDL90 output for flight apps; DVB-T time, now/next and network name; DRM time and alternative frequencies; TETRA fragment reassembly and SDS character sets; SBAS/EGNOS; GSM cell broadcast; more radio clocks (JJY, BPC, CHU, WWV); Iridium IBC/ITL and ACARS over Iridium; KiwiSDR TDOA from the GPS time in each IQ frame (L).
+
+### Radiosondes (from OpenWXSDR, rdz_ttgo_sonde and ra-firmware)
+Read: OpenWXSDR (each file's own header decides: the files without one are MIT, those saying GPL-2.0 without "or later" and its web UI are ideas only; its decoders are ports of rs1729 and rdz_ttgo_sonde, so take those from the originals). Best value for effort first; details and constants in KNOWLEDGE.md § Provenance.
+- [ ] Track plausibility filter: each frame against the last accepted one of the same serial (distance ≤ speed × 2 × dt + 500 m, height ≤ ascent × 2 × dt + 150 m, floors 10 and 8 m/s, 100 and 60 m/s without a velocity); a rejected frame never becomes the reference, three agreeing rejects become the new one, a serial is forgotten after 6 h; a new M10/M20 serial must match its pattern and be seen twice within 60 s. Today `sane()` checks absolute limits only and the RS41 skips even that. S.
+- [ ] Each frame's own time, frequency, SNR and subtype for every type (RS41 block 0x7C GPS time, X-series block 0x82 UTC, M10 UTC = GPS − the leap-second byte at 0x1F, DFM sends UTC; a frame without its time block takes the last time plus the frame difference): needed by the three items below. S.
+- [ ] Landing prediction on request: a button asks SondeHub's Tawhiri predictor and draws ascent, burst and landing on the map; a falling sonde uses burst = its height + 2 m and its descent rate scaled to sea level. S–M.
+- [ ] auto_rx / Chasemapper UDP: the PAYLOAD_SUMMARY JSON out on port 55672 (shared with SO_REUSEPORT), for Chasemapper and other chase tools. S.
+- [ ] RS41 extra fields: block 0x80 marks an encrypted RS41-SGM (show "encrypted" instead of "no position"), the subtype, the burst/kill timer, mainboard and firmware. S.
+- [ ] iMet-1 and iMet-4 told apart by the frame counter (2 per second on an iMet-1), which closes the shortcut in `plugins/channels/sonde/src/imet4.rs` so IDs match SondeHub's. S.
+- [ ] Nearby sondes on request: ask SondeHub's /sondes API by position and radius and list them with their frequencies, a click tunes. S.
+- [ ] Gain step-down on overload: a channel ≥ 25 dB SNR whose sync catches ≥ 5 frames but decodes none in 15 s steps the gain down 6 dB (at most 20 dB below the setting) and back up 3 dB once quiet; a close sonde overloads the tuner while the ADC still reads about −30 dBFS, so clip detection misses it. S–M.
+- [ ] SondeHub upload, opt-in with a callsign: gzip JSON array PUT to /sondes/telemetry, the listener PUT every 15 min, retry with backoff that honours Retry-After; never a frame without the sonde's own time. Ask SondeHub before going live and use their test flag while testing. M.
+- [ ] Decode every sonde in the receiver's window at once: a channel per carrier ≥ 10 dB above the noise, closed after 120 s without a good frame, with a doubling cooldown for carriers that never decode (HFDL's whole-band decoding is the pattern). L.
+- [ ] A sonde scan once the above exists: 400–406 MHz in four 2.4 MS/s segments, each tuned ±20 kHz off centre in turn to uncover the DC spike; a landing pin holds the segment while a sonde is below 3000 m, within 30 km and falling; the busiest channels learned with a 14-day half-life. M.
+- [ ] Smaller: RS92 temperature, humidity and pressure; GPX track export; IQ recording of undecoded carriers with a pre-trigger ring (plain carriers dropped: > 90 % of the power within ±400 Hz); an SNR that stays steady across scan hops.
+- [ ] Survey ra-firmware (github.com/einergehtnochrein/ra-firmware, BSD-3-Clause) for the types RustSDR lacks: LMS6, CF-06, GTH3, MTS01, Jinyang, PilotSonde, Windsond, Vikram, NCAR dropsondes.
+
+### From qFT8 (features only)
+Read: qFT8's web page and LICENSE (github.com/lquesada/qFT8): no source is published and it is "all rights reserved", so ideas only; the open sources named below are where code may come from. Best value for effort first.
+- [ ] The fldigi keyboard modes, receive only: Olivia, Contestia, MFSK, DominoEX, THOR, MT63, Throb, FSQ, IFKP, Feld Hell (fldigi, GPL-3.0, may be ported), and RS ID, fldigi's short burst that names the mode that follows, so the app can switch to it. M, S each once the first is in.
+- [ ] QRSS, DFCW and slow-Hell beacons: a slow waterfall that integrates for seconds to minutes around the grabber frequencies (10.140 MHz and others), as QRSS grabbers show. S.
+- [ ] SAME / EAS weather-alert headers (162 MHz weather radio: AFSK 520.83 baud, `ZCZC-ORG-EEE-PSSCCC+TTTT-JJJHHMM-LLLLLLLL-`, the public 47 CFR § 11.31 layout). S.
+- [ ] CQ and ITU zones on the Map, and each station's zone and DXCC entity beside it (zone outlines: hamradio-zones-geojson, MIT, downloaded on request; entities from cty.dat, already loaded). S.
+- [ ] A MUF and foF2 map from the CCIR coefficients (CCIR Report 340, as distributed with the International Reference Ionosphere; downloaded on request; check the IRI notice first): closes "no MUF/E-skip" in § 3. M.
+- [ ] Meteor showers: which are active, their rates and where the radiant is, from published shower parameters, for meteor-scatter listening. S.
+- [ ] A heard log for every decoder (call, mode, band, time, receiver), exported as ADIF or CSV, with the SOTA SWL format. S–M.
+- [ ] POTA, SOTA and WWFF spots and references on the Map, fetched on request from their public APIs. S.
+- [ ] HamDRM (digital SSTV pictures on a DRM-like OFDM) on top of the DRM decoder. M.
+- [ ] HF data monitoring, receive only: SITOR-A/AMTOR ARQ and FEC, PACTOR-I, ARDOP, ALE 2G (openALE, MIT). M each.
+- [ ] VDES ASM (ITU-R M.2092) beside AIS. M.
+- [ ] Inputs: multicast RTP from ka9q-radio, FlexRadio DAX IQ, a sound card as I/Q input (SoftRock, FUNcube Pro), the IC-R8600's I/Q over USB, HydraSDR RFOne. S–M each.
+- [ ] Rig back ends for JS8: Icom LAN (wfview, GPL-3.0, has the protocol), Kenwood LAN, Elecraft K4 Ethernet, a serial port over the network (RFC 2217), Bluetooth serial. M.
+- [ ] Files over the keyboard modes, receive only, once those exist: FLAMP blocks and flmsg forms (ICS-213). S.
+- [ ] Smaller: JT4 and PI4 next to the WSJT modes in § 2; qFT8's own LQ8 family only if its paper gives the full layout; awards from your own log (stars per mode, band, DXCC and grid, also for what you heard); loran-C and DGPS beacons; QSO uploads to QRZ, LoTW, eQSL, Club Log and Wavelog for JS8 QSOs, opt-in.
