@@ -89,6 +89,9 @@ What changed for users, newest first. The git history has the detail.
   serial as SondeHub shows it, each second reported once, and the latitude/longitude frame variant. The RS41's
   configuration table is checked by its own CRC and adds the set frequency, the mainboard and pressure-sensor
   serials and the launch altitude.
+- Radiosondes: the Changfeng GTH3 (serial and position), the Indian PS-B3 (position, temperature and
+  humidity) and the NCAR RD41 dropsonde (position, fall rate, pressure, temperature and battery) are
+  decoded too, built from their formats without a recording to check them on.
 - Sonde scan: a band that steps through 400–406 MHz in four steps, every sonde in each, longer
   where sondes are usually heard, and holding while one comes down within 30 km.
 - Every sonde in view: a band that decodes every radiosonde within about ±1 MHz at once, each
