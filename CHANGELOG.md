@@ -78,6 +78,19 @@ What changed for users, newest first. The git history has the detail.
 - `rustsdr listen --decode` without `--mode` plays only the decoders' own sound.
 
 ### App
+- One job at a time: the rail picks Listen, Decode, Identify, Survey, Map, Tools or Settings and it
+  fills the screen; there is no tab bar and nothing is drawn side by side. What uses the radio shows
+  in the top bar with Stop, and switching jobs never stops it. Every page opens with its title, one
+  line and its main button, its sub-tasks are tabs, and every heading is a full-width bar that folds.
+- Listen is the only job with a side panel: Tune, Sound and Station (Receivers in Advanced). The
+  source button opens the Radio page: Sources, Radio settings and Share.
+- A decoder has one page: before it starts, what it is, its band and Start; while it runs, its name,
+  a live count and Stop, and the tabs it needs from Table, Map (only its own stations), Signal (the
+  picked row's pulses and bits), Send and Settings. Starting a second decoder asks first.
+- The Map shows one kind at a time: Aircraft, Ships, Stations, Balloons, Drones or Satellites, opening
+  on what is being decoded; View on map opens the right kind with the thing picked.
+- Tools opens a home of cards grouped by task; the band monitor's live view, log and watch list,
+  Identify's pages, and the Window and Network settings are tabs.
 - The start page asks what you want to do: listen, see aircraft, follow ships, read sensors, identify
   a signal, play a recording, learn with the demo, measure an antenna or watch for drones. Each opens
   your radio (or the demo radio) and goes straight there; rarer ways to connect sit under

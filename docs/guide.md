@@ -18,10 +18,12 @@ Everything RustSDR does, feature by feature. Install and quick start are in the 
 
 ### Finding your way
 
-The rail on the left has the six areas:
+The rail on the left picks the one job you are doing, and that job fills the screen:
 
-- **📻 Listen**: the spectrum and waterfall. The side panel has 🔌 Sources, 📡 Radio, 🎧 Receivers and
-  🔊 Sound (mode, filter, squelch).
+- **📻 Listen**: the spectrum and waterfall, with the only side panel: 📻 Tune (mode, filter width,
+  step), 🔊 Sound (volume, squelch, clean up) and 📰 Station (broadcast FM), plus 🎧 Receivers in
+  Advanced mode. The source button in the top bar opens the Radio page: Sources, Radio settings
+  and Share.
 - **🔍 Decode**: the decoders, with the search on top, Popular first and topics that fold. A decoder's page says what it is, with its band and Start; once it runs, the same page shows what it has so far next to its name and Stop, and tabs for what it received (Table), where (Map), the signal itself (Signal), sending (Send) and its Settings, where they apply. Starting a second decoder asks first.
 - **🔬 Identify**: what a signal is (measure it, likely matches, ask the AI) and the signal database.
 - **🛡 Survey**: what is around you (🔎 Room, 📌 Places, 📶 Band monitor, 💻 This computer).
@@ -31,12 +33,15 @@ The rail on the left has the six areas:
   strongest: your GNSS fix, else the location set on the Map, with the level. Only those kinds are kept,
   never phones, trackers, tyre sensors, remotes or anything that moves with a person; up to 500, in
   the settings; *Clear* forgets them.
-- **Tools**: passive radar, transcripts, the level meter, the packet BBS, 📶 Transmit, the antenna calculator and analyser, the sky map, the 3D spectrogram, the SID chart, the schedule, the flowgraph, the 🔧 Workbench, 🎯 Position and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail. Drag the rail's right edge to make it wider.
+- **🛠 Tools**: a home of cards grouped by task: passive radar, transcripts, the level meter, the packet BBS, 📶 Transmit, the antenna calculator and analyser, the sky map, the 3D spectrogram, the SID chart, the schedule, the flowgraph, the 🔧 Workbench, 🎯 Position and decryption keys, always listed under the five areas. **⚙ Settings** sits at the bottom of the rail. Drag the rail's right edge to make it wider.
 
-Clicking Listen or Decode again hides the side panel. Views open as tabs above the main area, under a strip
-of the spectrum (drag its lower edge to resize it; the Workbench and Position have no strip); ⬈ *Pop out* puts one in its own window, and
-*Side by side…* tiles a second open view to the right of the one in front (*One view* undoes it). Calibrating the radio (FM stations, a known signal,
-a phone mast or GPS) is under 📡 Radio › *Calibrate…*.
+Every page opens with its title, one line on what it is for and its main button; its parts are tabs,
+and each heading is a bar you can click to fold. A page opened from a job (a tool, a decoder) has a
+⬅ row back to it. Jobs that use the radio show a strip of the spectrum on top (drag its lower edge to
+resize it). What uses the radio is named in the top bar with ■ Stop, and switching jobs does not stop
+it. Clicking Listen again hides its side panel. In Advanced mode, ⬈ *Open in a window* puts a page in
+its own window. Calibrating the radio (FM stations, a known signal, a phone mast or GPS) is under
+Radio settings › *Calibrate…*.
 
 ### First start
 
@@ -112,11 +117,11 @@ page pick it under *Or an ATS-Mini receiver*, with its serial port and that soun
   usual mode: LSB below 10 MHz and USB above on the amateur bands, AM elsewhere, FM on VHF.
 - **The remote:** RustSDR reads the radio's status log over USB serial: dial, band, mode, signal (RSSI, and
   SNR from firmware 2.20). Turn the knob and the view follows. Every tune from RustSDR (typing a frequency, a
-  click outside the 3 kHz, a bookmark, a scan, the API, or the Radio tab's *Frequencies* list, which also starts
+  click outside the 3 kHz, a bookmark, a scan, the API, or the Radio page's *Frequencies* list, which also starts
   the right decoder) sends the radio's own keys in one go: the band (an amateur band that holds the frequency,
   else a broadcast band from 11M to 90M, else ALL or VHF), then the receiver's mode, then `F<Hz>` on firmware
   2.34 and newer, or encoder steps (with step changes) on older firmware. The
-  step can leave the dial a little off (the Radio tab says by how much); the view shows the real dial. Stepping
+  step can leave the dial a little off (Radio settings says by how much); the view shows the real dial. Stepping
   takes some seconds (it waits for the radio after each round of keys) and stops with a message after 500 turns. Nothing is written to the radio beyond what
   its own knob and buttons change.
 - **Scans:** it hears only its few kHz, so scans step its dial and wait until it says it is there
@@ -132,7 +137,7 @@ page pick it under *Or an ATS-Mini receiver*, with its serial port and that soun
 - **The status log toggles** (`t`): RustSDR listens for a second first and only sends `t` when no log runs, and
   sends it again on closing only if it switched the log on.
 - **Firmware:** 2.34 and newer ship with the remote off: on the radio set *Settings › USB Port › Ad hoc*.
-  Older firmware (2.11, say) always listens. If no status comes within about 2 s the Radio tab says what to check
+  Older firmware (2.11, say) always listens. If no status comes within about 2 s Radio settings says what to check
   and the source runs with the dial typed by hand (*Dial* and *Mode* there).
 - **Reset safety:** the serial port is opened with DTR and RTS left as the system sets them (both together);
   RustSDR never drives either, so the ESP32 is never reset or put in its bootloader, and nothing is flashed.
@@ -264,7 +269,7 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 {"group":"PMR446","name":"PMR ch 1","mhz":446.00625,"hide":true}
 ```
 
-### More tools
+### Recording, presets and the other tools
 
 - **⏺ Record** (status bar): the sound, or raw IQ as WAV, SigMF or `.sdriq`, to `~/RustSDR/Recordings`
   or a folder chosen in Settings › Sound. A file never overwrites another: a name that exists gets
@@ -1263,7 +1268,7 @@ an IQ file on the browser page. Raw IQ files need their rate (and optionally fre
 `capture.cu8?rate=2048000&freq=100e6`. Formats: WAV, SigMF (open the `.sigmf-meta` or `.sigmf-data`;
 rate, frequency and data type come from the metadata, little-endian only), SDRangel `.sdriq`, raw `cu8`, `cs8`, `cs16`,
 `cs32`, `cf32`, `cf64`, and real-only `ru8`, `ri8`, `ri16`, `rf32` (`fmt=` names the format when the
-extension does not). While a recording plays, the Radio tab has a position slider, jumps of 1 and
+extension does not). While a recording plays, Radio settings has a position slider, jumps of 1 and
 10 s, a loop over a stretch you mark, and the SigMF annotations to jump to.
 
 `rustsdr bits` runs the 433/868 MHz front end over a recording (or reads a Flipper Zero `.sub` RAW
