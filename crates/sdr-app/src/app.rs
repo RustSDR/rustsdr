@@ -4150,6 +4150,9 @@ pub(crate) struct Prefs {
     pub(crate) beacondb_noticed: bool,
     /// The one-time notice before the first SondeHub nearby-sondes request was accepted.
     pub(crate) sondehub_noticed: bool,
+    /// Radiosondes heard per 10 kHz channel (kHz → weight, Unix time of the last), fading with a
+    /// 14-day half-life: the sonde scan stays longer where they usually are.
+    pub(crate) sonde_busy: std::collections::BTreeMap<u32, (f64, f64)>,
     /// Hide the colour controls under the waterfall (🎨 Colours in the status bar).
     pub(crate) hide_colours: bool,
     /// Spectrum: keep each frequency's highest level (a second line), and average this many

@@ -1078,6 +1078,14 @@
     "settings": { "all": true }
    },
    {
+    "label": "Sonde scan · 400–406 MHz",
+    "hz": 400770000,
+    "about": "The whole radiosonde band in four steps of about 2 MHz, every sonde in each at once; longer where sondes are usually heard, and it stays put while one comes down within 30 km (needs your position)",
+    "preset": "scan",
+    "sample_rate_hz": 2400000,
+    "settings": { "all": true }
+   },
+   {
     "label": "404.000 MHz",
     "hz": 404000000,
     "about": "Radiosonde frequency used at many European stations"

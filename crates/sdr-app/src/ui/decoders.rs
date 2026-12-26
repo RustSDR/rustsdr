@@ -1075,7 +1075,7 @@ impl App {
             }
             self.rig.view.center = 0.0;
             self.rig.dec.datv = Default::default();
-        } else if (id == "dect" && preset == "band") || (id == "sonde" && preset == "all") {
+        } else if (id == "dect" && preset == "band") || (id == "sonde" && matches!(preset, "all" | "scan")) {
             // The band centre in the middle of the span (every sonde: the plugin finds the carriers
             // in the whole capture).
             self.rig.engine.send(Command::SetFrequency { hz });
@@ -1274,6 +1274,10 @@ impl App {
         if id == "stdc" {
             st.stdc = Default::default();
         }
+        // After the reset above: the scan runs with its band only.
+        if id == "sonde" {
+            self.sonde_scan_start(preset == "scan");
+        }
         self.toast(format!("{} on {label}", d.title), false);
     }
 
@@ -1402,6 +1406,14 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if kind == "sonde" {
             self.chasemapper_send(&p);
+        }
+        // A sonde not heard before this run: the scan learns its channel.
+        if kind == "sonde"
+            && let Some(mhz) = p["freq_mhz"].as_f64()
+            && p["serial"].as_str().is_some_and(|s| !s.is_empty())
+            && !self.rig.dec.sonde.heard.contains_key(&super::sonde::label(&p))
+        {
+            super::sonde::learn(&mut self.prefs.sonde_busy, mhz, unix_now());
         }
         self.heard_event(kind, &p);
         #[cfg(not(target_arch = "wasm32"))]

@@ -138,6 +138,13 @@ carrier that never gave one waits 1 minute before it is tried again, doubling ea
 the wait once it decodes. Frames carry their channel's `freq_mhz`; the 5 s `sonde_status` lists the channels
 (`offset_hz`, `freq_mhz`, `frames`) instead of the sync counts.
 
+Sonde scan (the app, on top of `all`): segments centred on 400.75, 402.25, 403.75 and 405.25 MHz, each visit
+tuned 20 kHz above or below its centre in turn (so the centre spike moves). A segment holds for 12 s plus 36 s ×
+its share of the busiest segment's learned weight: each sonde first heard in a run adds 1 to its 10 kHz channel,
+the weights fading with a 14-day half-life (kept in the settings). The scan holds its segment while a sonde heard
+in the last minute within 1 MHz of the centre is below 3000 m, falling and within 30 km of the station's
+position (none without a position).
+
 RS41 calibration table (816 bytes, 51 fragments of 16): besides the temperature coefficients, `extra` gets
 `subtype` (ASCII at 0x218, 10 bytes), `mainboard` (0x222, 10), `firmware` (u32 LE at 0x015 = 10000·major +
 100·minor + patch, shown "2.02.15"), `burst_kill` (byte 0x02B ≠ 0) and `kill_countdown_s` (u16 LE at 0x320,

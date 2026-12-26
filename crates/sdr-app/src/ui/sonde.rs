@@ -337,6 +337,9 @@ pub(crate) struct Sonde {
     gain_cut: Option<(f64, f64)>,
     /// Every sonde at once: the open channels (MHz, frames decoded).
     pub(crate) channels: Vec<(f64, u64)>,
+    /// The sonde scan, while it runs, and why it holds its segment (a sonde landing nearby).
+    pub(crate) scan: Option<Scan>,
+    pin: Option<String>,
     nearby_dl: Option<Download>,
     nearby_confirm: bool,
     nearby: Option<Vec<Nearby>>,
@@ -447,6 +450,49 @@ pub(crate) struct Nearby {
     pub when: String,
 }
 
+/// The sonde scan: 400–406 MHz in four segments (Hz), each window about ±1 MHz at 2.4 MS/s.
+pub(crate) const SCAN_SEGMENTS: [f64; 4] = [400_750_000.0, 402_250_000.0, 403_750_000.0, 405_250_000.0];
+/// Each visit is tuned this far above or below the segment's centre in turn, so the radio's centre
+/// spike never sits on the same frequency twice.
+const SCAN_SHIFT_HZ: f64 = 20_000.0;
+const BUSY_HALF_LIFE_S: f64 = 14.0 * 86_400.0;
+
+/// Where the scan is: the segment, how many visits so far, and when it moves on (app clock).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Scan {
+    pub seg: usize,
+    pub visits: u32,
+    pub until: f64,
+}
+
+/// A new sonde heard on `mhz`: its 10 kHz channel's weight fades to now and gains one.
+pub(crate) fn learn(busy: &mut BTreeMap<u32, (f64, f64)>, mhz: f64, now_unix: f64) {
+    let e = busy.entry(((mhz * 100.0).round() * 10.0) as u32).or_insert((0.0, now_unix));
+    *e = (e.0 * 0.5f64.powf((now_unix - e.1).max(0.0) / BUSY_HALF_LIFE_S) + 1.0, now_unix);
+}
+
+/// Seconds on segment `seg`: 12, and up to 36 more the larger its share of the sondes learned.
+pub(crate) fn scan_dwell(busy: &BTreeMap<u32, (f64, f64)>, seg: usize, now_unix: f64) -> f64 {
+    let w: Vec<f64> = SCAN_SEGMENTS
+        .iter()
+        .map(|&c| busy.range(((c - 750_000.0) / 1e3) as u32..((c + 750_000.0) / 1e3) as u32).map(|(_, &(w, t))| w * 0.5f64.powf((now_unix - t).max(0.0) / BUSY_HALF_LIFE_S)).sum())
+        .collect();
+    let max = w.iter().copied().fold(0.0, f64::max);
+    12.0 + if max > 0.0 { 36.0 * w[seg] / max } else { 0.0 }
+}
+
+/// Why the scan should hold where it is (`centre` Hz): a sonde heard in the last minute inside the
+/// window, below 3000 m, falling, and within 30 km of this station.
+pub(crate) fn landing(heard: &BTreeMap<String, (f64, Value)>, centre: f64, station: Option<(f64, f64)>, now: f64) -> Option<String> {
+    let here = station?;
+    heard.iter().find_map(|(name, (t, p))| {
+        let near = (p["freq_mhz"].as_f64()? * 1e6 - centre).abs() < 1e6;
+        let (alt, climb) = (p["alt_m"].as_f64()?, p["climb_ms"].as_f64()?);
+        let d = km(here, (p["lat"].as_f64()?, p["lon"].as_f64()?));
+        (now - t < 60.0 && near && alt < 3000.0 && climb < 0.0 && d < 30.0).then(|| format!("{name} is coming down {d:.0} km away, at {alt:.0} m"))
+    })
+}
+
 /// SNR (dB) at which a sonde that syncs but does not decode counts as overloading the tuner.
 const OVERLOAD_SNR_DB: f64 = 25.0;
 
@@ -531,8 +577,10 @@ impl crate::app::App {
             }
             self.rig.dec.sonde.status.clear();
             self.rig.dec.sonde.channels.clear();
+            (self.rig.dec.sonde.scan, self.rig.dec.sonde.pin) = (None, None);
             return;
         }
+        self.sonde_scan_tick();
         let (Some(id), Some(f)) = (self.rig.dec.channel, self.decoder_dial()) else {
             self.rig.dec.sonde.freq_sent = None;
             return;
@@ -545,6 +593,29 @@ impl crate::app::App {
 }
 
 impl crate::app::App {
+    /// The sonde scan's next step: hold while a sonde lands nearby, else on to the next segment
+    /// once this one's time is up.
+    fn sonde_scan_tick(&mut self) {
+        let Some(sc) = self.rig.dec.sonde.scan else { return };
+        let pin = landing(&self.rig.dec.sonde.heard, self.rig.center_hz, self.station_position(), self.now);
+        self.rig.dec.sonde.pin = pin;
+        if self.rig.dec.sonde.pin.is_some() || self.now < sc.until {
+            return;
+        }
+        let (seg, visits) = ((sc.seg + 1) % SCAN_SEGMENTS.len(), sc.visits + 1);
+        let hz = SCAN_SEGMENTS[seg] + if visits % 2 == 0 { SCAN_SHIFT_HZ } else { -SCAN_SHIFT_HZ };
+        let until = self.now + scan_dwell(&self.prefs.sonde_busy, seg, super::decoders::unix_now());
+        self.rig.dec.sonde.scan = Some(Scan { seg, visits, until });
+        self.rig.engine.send(sdr_core::Command::SetFrequency { hz });
+    }
+
+    /// Starting the sonde decoder: the scan runs with its band, not with any other.
+    pub(crate) fn sonde_scan_start(&mut self, on: bool) {
+        let until = self.now + scan_dwell(&self.prefs.sonde_busy, 0, super::decoders::unix_now());
+        self.rig.dec.sonde.scan = on.then_some(Scan { seg: 0, visits: 0, until });
+        self.rig.dec.sonde.pin = None;
+    }
+
     fn sonde_set_gain(&mut self, g: f64) {
         self.rig.dev_settings["gain_db"] = g.into();
         self.rig.gain_changed_at = self.now;
@@ -692,6 +763,14 @@ impl App {
 
     pub(crate) fn sonde_body(&mut self, ui: &mut egui::Ui) {
         self.sonde_nearby(ui);
+        if let Some(sc) = self.rig.dec.sonde.scan {
+            let at = format!("{:.3} MHz, segment {} of {}", self.rig.center_hz / 1e6, sc.seg + 1, SCAN_SEGMENTS.len());
+            let what = match &self.rig.dec.sonde.pin {
+                Some(why) => format!("Sonde scan holding at {at}: {why}"),
+                None => format!("Sonde scan of 400–406 MHz: {at}, next in {:.0} s", (sc.until - self.now).max(0.0)),
+            };
+            ui.label(RichText::new(what).small().color(theme::TEXT_DIM));
+        }
         let ch = &self.rig.dec.sonde.channels;
         if !ch.is_empty() {
             let list: Vec<String> = ch.iter().map(|&(f, n)| if n > 0 { format!("{f:.3} MHz ({n} frames)") } else { format!("{f:.3} MHz (nothing yet)") }).collect();
@@ -1105,6 +1184,42 @@ mod tests {
         assert!((l[2].km - 91.6).abs() < 0.5, "{}", l[2].km);
         assert_eq!(l[1].alt, Some(2.0), "the latest of a time-keyed record");
         assert!(super::parse_nearby(b"[1,2]", (0.0, 0.0)).is_err());
+    }
+
+    #[test]
+    fn scan_learns_dwells_and_holds_for_a_landing() {
+        use std::collections::BTreeMap;
+        let day = 86_400.0;
+        let mut busy = BTreeMap::new();
+        // Nothing learned: 12 s everywhere.
+        assert_eq!(super::scan_dwell(&busy, 2, 0.0), 12.0);
+        for _ in 0..4 {
+            super::learn(&mut busy, 403.7, 0.0); // segment 3 (403.0–404.5 MHz)
+        }
+        super::learn(&mut busy, 400.5, 0.0); // segment 1
+        assert_eq!(busy.get(&403_700), Some(&(4.0, 0.0)));
+        assert_eq!(super::scan_dwell(&busy, 2, 0.0), 48.0);
+        assert_eq!(super::scan_dwell(&busy, 0, 0.0), 21.0);
+        assert_eq!(super::scan_dwell(&busy, 1, 0.0), 12.0);
+        // 14 days on, a new sonde on 403.7: the old four count as two.
+        super::learn(&mut busy, 403.7, 14.0 * day);
+        assert!((busy[&403_700].0 - 3.0).abs() < 1e-9);
+        // Landing: below 3000 m, falling, within 30 km, heard this minute, in the window.
+        let sonde = |alt: f64, climb: f64, lat: f64, freq: f64| serde_json::json!({ "lat": lat, "lon": 12.0, "alt_m": alt, "climb_ms": climb, "freq_mhz": freq });
+        let heard = |p: serde_json::Value, t: f64| BTreeMap::from([("RS41 S1".to_string(), (t, p))]);
+        let here = Some((55.0, 12.0));
+        let pin = super::landing(&heard(sonde(1500.0, -6.0, 55.1, 403.7), 100.0), 403.75e6, here, 120.0);
+        assert_eq!(pin.as_deref(), Some("RS41 S1 is coming down 11 km away, at 1500 m"));
+        for (p, t, centre, station) in [
+            (sonde(4000.0, -6.0, 55.1, 403.7), 100.0, 403.75e6, here), // too high
+            (sonde(1500.0, 5.0, 55.1, 403.7), 100.0, 403.75e6, here),  // rising
+            (sonde(1500.0, -6.0, 55.5, 403.7), 100.0, 403.75e6, here), // 56 km away
+            (sonde(1500.0, -6.0, 55.1, 403.7), 30.0, 403.75e6, here),  // 90 s ago
+            (sonde(1500.0, -6.0, 55.1, 403.7), 100.0, 405.25e6, here), // another segment
+            (sonde(1500.0, -6.0, 55.1, 403.7), 100.0, 403.75e6, None), // no position
+        ] {
+            assert!(super::landing(&heard(p.clone(), t), centre, station, 120.0).is_none(), "{p} {t} {centre} {station:?}");
+        }
     }
 
     #[test]

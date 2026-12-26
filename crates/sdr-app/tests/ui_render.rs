@@ -5219,3 +5219,28 @@ fn every_sonde_in_view_on_the_demo() {
         h.state().event_kinds().get("sonde_status")
     );
 }
+
+#[test]
+fn sonde_scan_steps_through_the_band() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness_sized(Some("demo"), (1440.0, 5200.0));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()), "demo did not open");
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 200);
+    h.state_mut().choose_band("sonde", "Sonde scan");
+    for _ in 0..4 {
+        if h.query_by_label("Stop Radiosondes (weather balloons)").is_some() {
+            break;
+        }
+        to_list(&mut h, "Start Radiosondes (weather balloons)");
+        h.get_by_label("Start Radiosondes (weather balloons)").scroll_to_me();
+        run_for(&mut h, 200);
+        h.get_by_label("Start Radiosondes (weather balloons)").click();
+        run_for(&mut h, 300);
+    }
+    // The first segment, 20 kHz above its centre, the receiver in the middle.
+    assert!(wait_until(&mut h, |h| h.state().centre_and_offset() == (400_770_000.0, 0.0)), "not on the first segment: {:?}", h.state().centre_and_offset());
+    assert!(wait_until(&mut h, |h| h.query_by_label_contains("Sonde scan of 400–406 MHz: 400.770 MHz, segment 1 of 4").is_some()), "no scan line");
+    // After its 12 s (nothing learned yet): the second segment, 20 kHz below its centre this time.
+    assert!(wait_until(&mut h, |h| h.state().centre_and_offset().0 == 402_230_000.0), "did not move on: {:?}", h.state().centre_and_offset());
+}
