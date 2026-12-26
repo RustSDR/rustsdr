@@ -362,6 +362,45 @@ impl App {
                 }
             }
         });
+        // Tune to a channel's exact slot from region, preset and channel name
+        // (meshtastic::frequency_hz; a blank name is the preset's default channel).
+        ui.separator();
+        ui.label(RichText::new("Tune to a Meshtastic channel's frequency").strong());
+        let mut tune = None;
+        {
+            let t = &mut self.keys.typing;
+            let region = t.entry("mesh:region".into()).or_insert_with(|| "EU_868".into()).clone();
+            let preset = t.entry("mesh:preset".into()).or_insert_with(|| "LongFast".into()).clone();
+            let name = t.entry("mesh:slot".into()).or_default().trim().to_string();
+            let freq = sdr_ch_lora::meshtastic::frequency_hz(&region, &preset, &name);
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("mesh_region").selected_text(region.as_str()).show_ui(ui, |ui| {
+                    for &(_, r, _, _) in sdr_ch_lora::meshtastic::REGIONS {
+                        ui.selectable_value(t.get_mut("mesh:region").unwrap(), r.into(), r);
+                    }
+                });
+                egui::ComboBox::from_id_salt("mesh_preset").selected_text(preset.as_str()).show_ui(ui, |ui| {
+                    for p in sdr_ch_lora::PRESETS {
+                        ui.selectable_value(t.get_mut("mesh:preset").unwrap(), p.0.into(), p.0);
+                    }
+                });
+                theme::named(ui.add(egui::TextEdit::singleline(t.get_mut("mesh:slot").unwrap()).hint_text("channel name (blank = default)").desired_width(180.0)), "Meshtastic channel name to tune");
+            });
+            ui.horizontal(|ui| match freq {
+                Some(hz) => {
+                    ui.label(RichText::new(format!("{:.3} MHz", hz / 1e6)).color(theme::GOOD));
+                    if theme::named(ui.button("Tune").on_hover_text("Tune the receiver to this channel's slot"), "Tune the receiver to this Meshtastic channel").clicked() {
+                        tune = Some(hz);
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("This preset is wider than the region's band.").small().color(theme::WARN));
+                }
+            });
+        }
+        if let Some(hz) = tune {
+            self.tune_centred(hz);
+        }
         let t = &mut self.keys.typing;
         ui.horizontal(|ui| {
             let net = t.entry("mesh:net".into()).or_insert_with(|| "meshtastic".into());
