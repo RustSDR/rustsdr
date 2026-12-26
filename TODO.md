@@ -218,7 +218,7 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 - [ ] LoRaWAN header for sync word 0x34 frames: DevAddr hashed, payload left opaque. S.
 - [ ] RDS: enhanced RadioText, RBDS call signs, PIN, and type-B groups when block 2 is lost (redsea, MIT); RDS2 and station logos later. S each, RDS2 L.
 - [ ] DAB: SPI and slideshow carried in X-PAD; Journaline; check the 9 `[unverified]` MOT tags in `docs/specs/dab.md` against TS 101 499 and EN 301 234, which now download. S–M.
-- [ ] RS41: calibrated humidity and pressure, XDATA (ozone sensors) and the configuration block (rs41mod.c, GPL-3.0; xng `crates/xng-mode-sonde/src/ptu.rs` and `calib.rs`, MIT, already has the calibrated PTU from ra-firmware and is the easiest port; the calibration is cleanest from ra-firmware `src/rs41/rs41metrology.c` and `rs41calibconfig.c`, BSD-3-Clause). M.
+- [ ] RS41: XDATA (ozone sensors) and the rest of the configuration block (rs41mod.c, GPL-3.0; xng `crates/xng-mode-sonde/src/xdata.rs`, MIT; calibrated humidity and pressure, subtype and firmware are done). M.
 - [ ] New device types: MRZ-H1/MP3-H1 sondes (rdz_ttgo_sonde `RX_FSK/src/MP3H.cpp`, GPL-2.0-or-later); Nissan, Schrader FSK, solar valve-cap and Jeep tyre sensors (rtl_433, GPL-2.0-or-later); the missing Victron BLE records (inverter, Smart Lithium, Multi RS, Lynx BMS, VE.Bus, DC energy meter; victron-ble, Unlicense). S each.
 - [ ] rtl_433 flex decoder specs: an interpreter so users can add OOK/FSK devices and load `conf/*.conf` files. M.
 - [ ] Space weather: F10.7, solar wind Bz and speed, the Kp forecast, D-RAP HF absorption and the aurora oval. S.
