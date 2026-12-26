@@ -216,7 +216,7 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 - [ ] Meshtastic: tune to a private channel's frequency slot from a region, preset and channel name picked in the app (the rule is `meshtastic::frequency_hz`). S.
 - [ ] RDS: RDS2 (the extra subcarriers) and station logos. L.
 - [ ] DAB: SPI and slideshow carried in X-PAD; Journaline; check the 9 `[unverified]` MOT tags in `docs/specs/dab.md` against TS 101 499 and EN 301 234, which now download. S–M.
-- [ ] New device types: Nissan, Schrader FSK, solar valve-cap and Jeep tyre sensors (rtl_433, GPL-2.0-or-later); the missing Victron BLE records (inverter, Smart Lithium, Multi RS, Lynx BMS, VE.Bus, DC energy meter; victron-ble, Unlicense). S each.
+- [ ] New device types: Nissan, Schrader FSK, solar valve-cap and Jeep tyre sensors (rtl_433, GPL-2.0-or-later). S each.
 - [ ] rtl_433 flex decoder specs: an interpreter so users can add OOK/FSK devices and load `conf/*.conf` files. M.
 - [ ] Orbcomm on 137 MHz (from SatDump), its ephemeris feeding Satellite Doppler. M.
 - [ ] ATS-Mini: the TS-2000 CAT or FM-DX back end of firmware 2.47+, for absolute tuning and RDS from the radio. M.

@@ -127,6 +127,8 @@ What changed for users, newest first. The git history has the detail.
   Network, marked as test data until you untick Testing, and your position only if you share it.
 - Radiosonde fixes can go to Chasemapper and other sonde-chase programs (horus_udp, UDP 55672),
   off until switched on in the Radiosondes panel.
+- Victron with your key: inverters, Smart Lithium batteries, Lynx Smart BMS, Multi RS, VE.Bus
+  inverter/chargers and DC energy meters (ported from victron-ble, Unlicense).
 
 ### Radios
 - ATS-Mini pocket receiver as a source: its headphone audio becomes IQ, RustSDR tunes it and sets
