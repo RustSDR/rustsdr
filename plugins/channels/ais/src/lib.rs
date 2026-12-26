@@ -77,6 +77,10 @@ pub struct Message {
     pub dest_mmsi: Option<u32>,
     /// Safety-related text (types 12 and 14).
     pub text: Option<String>,
+    /// Survival craft device from its MMSI: "AIS-SART", "Man overboard" or "EPIRB-AIS".
+    pub distress: Option<String>,
+    /// The distress device says it is only testing (when the message tells).
+    pub distress_test: Option<bool>,
     /// UTC from a base station or a mobile's time reply, "YYYY-MM-DDTHH:MM:SSZ".
     pub time: Option<String>,
     /// Altitude of a search and rescue aircraft (m).
@@ -569,6 +573,22 @@ pub fn decode(bits: &[bool]) -> Message {
         }
         _ => {}
     }
+    // Survival craft MMSIs 970/972/974 (ITU-R M.585). In test mode they send "SART TEST" or
+    // "MOB TEST" text and navigational status 15 instead of 14 (active).
+    m.distress = match m.mmsi / 1_000_000 {
+        970 => Some("AIS-SART"),
+        972 => Some("Man overboard"),
+        974 => Some("EPIRB-AIS"),
+        _ => None,
+    }
+    .map(Into::into);
+    if m.distress.is_some() {
+        m.distress_test = match (&m.text, msg_type) {
+            (Some(t), _) => Some(t.contains("TEST")),
+            (None, 1..=3) => Some(b.u(38, 4) == 15),
+            _ => None,
+        };
+    }
     m
 }
 
@@ -980,6 +1000,40 @@ mod tests {
         "!AIVDM,2,1,3,B,55P5TL01VIaAL@7WKO@mBplU@<PDhh000000001S;AJ::4A80?4i@E53,0*3E",
         "!AIVDM,2,2,3,B,1@0000000000000,2*55",
     ];
+
+    #[test]
+    fn survival_craft_mmsi_is_tagged() {
+        for (mmsi, tag) in [
+            (970_123_456, Some("AIS-SART")),
+            (972_123_456, Some("Man overboard")),
+            (974_123_456, Some("EPIRB-AIS")),
+            (219_000_123, None),
+        ] {
+            let mut bits = position(mmsi, 10.0, 20.0, 0.0, 0.0, 0);
+            // Navigational status 14: AIS-SART active.
+            bits[38..42].copy_from_slice(&[true, true, true, false]);
+            let m = decode(&bits);
+            assert_eq!(m.distress.as_deref(), tag, "{mmsi}");
+            assert_eq!(m.distress_test, tag.map(|_| false), "{mmsi}");
+        }
+        let safety = |mmsi: u32, text: &str| {
+            let mut b = Vec::new();
+            put(&mut b, 14, 6);
+            put(&mut b, 0, 2);
+            put(&mut b, mmsi as i64, 30);
+            put(&mut b, 0, 2);
+            put_text(&mut b, text, text.len());
+            decode(&b)
+        };
+        let m = safety(970_123_456, "SART TEST");
+        assert_eq!((m.distress.as_deref(), m.distress_test), (Some("AIS-SART"), Some(true)));
+        let m = safety(972_123_456, "MOB ACTIVE");
+        assert_eq!((m.distress.as_deref(), m.distress_test), (Some("Man overboard"), Some(false)));
+        // A test-mode position report has navigational status 15.
+        let mut bits = position(970_123_456, 10.0, 20.0, 0.0, 0.0, 0);
+        bits[38..42].fill(true);
+        assert_eq!(decode(&bits).distress_test, Some(true));
+    }
 
     #[test]
     fn crc_known_value() {

@@ -22,6 +22,8 @@ Denmark is a very good place for AIS. Busy shipping lanes pass through the Øres
 
 Each ship is listed by name and MMSI, with its speed, course, navigation status, ship type and destination as they arrive. Ships that have sent a position appear on the map (*Show on the map*). Every AIS message type is read: besides ships you see base stations, buoys and lighthouses (with their kind, also virtual ones), search and rescue aircraft with their altitude, safety messages as text, weather and sea state from coast stations (wind, temperature, pressure, water level, waves), and inland vessel data. Other binary messages keep their application number and raw data. On the command line (`--decode ais`) each message also carries its raw `!AIVDM` sentences, the standard text form other programs read. The presence counter (on the 433/868 MHz devices card) can count ships heard per minute and hour, without keeping who they were.
 
+Survival craft devices are recognised by their MMSI: an AIS-SART (970…), a man-overboard unit (972…) or an EPIRB-AIS (974…) is tagged in its row, the log and on the map, and the first time a real one is heard a notice pops up. A device in test mode ("SART TEST", "MOB TEST") is tagged as a test and raises no notice.
+
 **Send to a chart plotter** (in the card) sends every decoded message as NMEA 0183 `!AIVDM` sentences over UDP, so the ships appear in OpenCPN or another plotter. In OpenCPN add a network connection: UDP, port 10110 (the default target is 127.0.0.1:10110, this computer).
 
 Tick **🔬 Probes inside** on the AIS card to see the eye of each channel's FM discriminator:

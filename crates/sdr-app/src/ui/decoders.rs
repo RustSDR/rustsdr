@@ -1433,6 +1433,14 @@ impl App {
         {
             return;
         }
+        // A real (not test) survival craft device: say so once, when its row gets the warning tag.
+        if kind == "ais"
+            && let Some(d) = p["distress"].as_str()
+            && p["distress_test"] != true
+            && self.rig.dec.stations.get(&format!("ship {}", p["mmsi"])).is_none_or(|s| !s.call.starts_with('⚠'))
+        {
+            self.toast(format!("🚨  {d} {} is transmitting: someone may need rescue", p["mmsi"]), false);
+        }
         let now = self.now;
         let st = &mut self.rig.dec;
         match kind {
@@ -1449,7 +1457,9 @@ impl App {
                     .or_insert_with(|| Station::new(mmsi.clone(), "ship", now));
                 s.count += 1;
                 s.seen = now;
-                if let Some(name) = p["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
+                if let Some(d) = p["distress"].as_str() {
+                    s.call = if p["distress_test"] == true { format!("{d} test ({mmsi})") } else { format!("⚠ {d} ({mmsi})") };
+                } else if let Some(name) = p["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
                     s.call = format!("{name} ({mmsi})");
                 }
                 if let (Some(la), Some(lo)) = (p["lat"].as_f64(), p["lon"].as_f64()) {
