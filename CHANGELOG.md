@@ -114,6 +114,9 @@ What changed for users, newest first. The git history has the detail.
 - RS92 sondes give their temperature, humidity and pressure once their calibration is in.
 - A balloon's track can be saved as GPX (position, height and the sonde's time) from the
   Radiosondes panel.
+- SondeHub upload: the sondes you decode go to SondeHub's map under your callsign, every 2 s, only
+  frames from your own radio with the sonde's own time; off until switched on in Settings ›
+  Network, marked as test data until you untick Testing, and your position only if you share it.
 - Radiosonde fixes can go to Chasemapper and other sonde-chase programs (horus_udp, UDP 55672),
   off until switched on in the Radiosondes panel.
 

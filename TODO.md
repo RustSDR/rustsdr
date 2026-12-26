@@ -229,7 +229,7 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 
 ### Radiosondes (from OpenWXSDR, rdz_ttgo_sonde and ra-firmware)
 Read: OpenWXSDR (each file's own header decides: the files without one are MIT, those saying GPL-2.0 without "or later" and its web UI are ideas only; its decoders are ports of rs1729 and rdz_ttgo_sonde, so take those from the originals). Best value for effort first; details and constants in KNOWLEDGE.md § Provenance.
-- [ ] SondeHub upload, opt-in with a callsign: gzip JSON array PUT to /sondes/telemetry, the listener PUT every 15 min, retry with backoff that honours Retry-After; never a frame without the sonde's own time. Ask SondeHub before going live and use their test flag while testing. M.
+- [ ] SondeHub upload (built, Settings › Network, Testing on by default): ask SondeHub to accept RustSDR's uploads, then switch the Testing box off by default and drop the warning under it. S.
 - [ ] Smaller: IQ recording of undecoded carriers with a pre-trigger ring (plain carriers dropped: > 90 % of the power within ±400 Hz); an SNR that stays steady across scan hops.
 - [ ] More sonde types (KNOWLEDGE.md § Provenance, ra-firmware row): port LMS6, CF-06, MTS01 and WxR-301D from xng (MIT). Jinyang, PilotSonde and Windsond wait for a recording or a fuller source.
 
