@@ -109,6 +109,11 @@ sonde sends a date or GPS week. GPS-time types (RS41 block 0x7C, M20, RS92) subt
 Trimble subtracts the leap seconds it sends at 0x1F; the DFM, M10 Gtop, iMet, MRZ-N1, SRS-C50 and Horus send UTC.
 The RS92's week comes from the receiver's clock, so it is only stamped once a fix is solved.
 
+RS41 calibration table (816 bytes, 51 fragments of 16): besides the temperature coefficients, `extra` gets
+`subtype` (ASCII at 0x218, 10 bytes), `mainboard` (0x222, 10), `firmware` (u32 LE at 0x015 = 10000·major +
+100·minor + patch, shown "2.02.15"), `burst_kill` (byte 0x02B ≠ 0) and `kill_countdown_s` (u16 LE at 0x320,
+0xFFFF = not running), each once the fragments it spans are in.
+
 ## 1. Graw DFM-06, DFM-09, DFM-17 (and PS-15)
 
 ### 1.1 Physical layer

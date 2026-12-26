@@ -187,6 +187,36 @@ impl Cal {
             f32::from_le_bytes(b) as f64
         })
     }
+
+    /// `len` bytes at `off`, once every fragment they span is in.
+    fn bytes(&self, off: usize, len: usize) -> Option<&[u8]> {
+        let (lo, hi) = (off / 16, (off + len - 1) / 16);
+        (hi < 51 && (lo..=hi).all(|i| self.got[i])).then(|| &self.data[off..off + len])
+    }
+
+    /// Printable ASCII up to the first NUL, trimmed; `None` if empty.
+    fn ascii(&self, off: usize, len: usize) -> Option<String> {
+        let s: String = self.bytes(off, len)?.iter().take_while(|&&b| b != 0).filter(|b| b.is_ascii_graphic() || **b == b' ').map(|&b| b as char).collect();
+        Some(s.trim().to_string()).filter(|s| !s.is_empty())
+    }
+
+    /// The table's named fields into `extra` as they come in (offsets from xng's `calib.rs`, after
+    /// ra-firmware's `rs41private.h`): "subtype" (RS41-SG, -SGP, -SGM), "firmware", "mainboard",
+    /// "burst_kill" (switching off after burst is on) and "kill_countdown_s" while it runs.
+    fn info(&self, t: &mut Telemetry) {
+        let mut put = |k: &str, v: Option<Value>| {
+            if let Some(v) = v {
+                t.extra.insert(k.into(), v);
+            }
+        };
+        put("subtype", self.ascii(0x218, 10).map(Value::from));
+        put("mainboard", self.ascii(0x222, 10).map(Value::from));
+        let fw = self.bytes(0x015, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|&v| v > 0);
+        put("firmware", fw.map(|v| format!("{}.{:02}.{:02}", v / 10_000, v / 100 % 100, v % 100).into()));
+        put("burst_kill", self.bytes(0x02B, 1).map(|b| Value::Bool(b[0] != 0)));
+        let kill = self.bytes(0x320, 2).map(|b| u16::from_le_bytes([b[0], b[1]])).filter(|&v| v != 0xFFFF);
+        put("kill_countdown_s", kill.map(Value::from));
+    }
 }
 
 /// Reads a little-endian unsigned integer of `n` bytes from `data` at `off`.
@@ -668,6 +698,9 @@ impl Sonde {
         if let Some(m) = bs.iter().find(|b| b.id == B_MEAS) {
             ptu(m.data, self.cal.get(&serial), &mut t);
         }
+        if let Some(c) = self.cal.get(&serial) {
+            c.info(&mut t);
+        }
         // An RS41-SGM encrypts its position in a 0x80 block: mark it so the UI says "encrypted"
         // rather than treating a healthy frame as a missing fix.
         if t.lat.is_none() && bs.iter().any(|b| b.id == B_ENCRYPTED) {
@@ -1130,6 +1163,30 @@ mod tests {
         // A plain frame with no 0x80 block is not flagged.
         let plain = frame(&[(B_STATUS, status(7, SERIAL, 2.6, 0, &[0u8; 16]))]);
         assert!(!Sonde::new(48_000.0).decode(&plain).unwrap().extra.contains_key("encrypted"));
+    }
+
+    #[test]
+    fn calibration_table_names_firmware_and_burst_kill() {
+        let mut table = [0u8; 816];
+        table[0x218..0x220].copy_from_slice(b"RS41-SGP");
+        table[0x222..0x228].copy_from_slice(b"RSM412");
+        table[0x015..0x019].copy_from_slice(&20_215u32.to_le_bytes());
+        table[0x02B] = 1;
+        table[0x320..0x322].copy_from_slice(&8_000u16.to_le_bytes());
+        let mut ch = Sonde::new(48_000.0);
+        let send = |ch: &mut Sonde, table: &[u8; 816], i: usize| {
+            let frag: [u8; 16] = table[16 * i..][..16].try_into().unwrap();
+            ch.decode(&frame(&[(B_STATUS, status(i as u32, SERIAL, 2.6, i as u8, &frag))])).unwrap()
+        };
+        // Fragments 0-3 hold the firmware (0x015) and burst kill (0x02B); the subtype (0x218) comes later.
+        let early = (0..4).map(|i| send(&mut ch, &table, i)).last().unwrap();
+        assert!(!early.extra.contains_key("subtype") && early.extra["firmware"] == "2.02.15" && early.extra["burst_kill"] == true);
+        let t = (0..51).map(|i| send(&mut ch, &table, i)).last().unwrap();
+        assert_eq!((&t.extra["subtype"], &t.extra["mainboard"]), (&"RS41-SGP".into(), &"RSM412".into()));
+        assert_eq!(t.extra["kill_countdown_s"], 8_000);
+        // 0xFFFF: the countdown is not running.
+        table[0x320..0x322].copy_from_slice(&[0xFF, 0xFF]);
+        assert!(!send(&mut ch, &table, 50).extra.contains_key("kill_countdown_s"));
     }
 
     #[test]
