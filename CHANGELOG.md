@@ -123,7 +123,7 @@ What changed for users, newest first. The git history has the detail.
 - The demo radio no longer reads as overloaded.
 
 ### Project
-- Every push to `radio-use` that passes CI is released for macOS, Windows, Linux and the browser
+- Every merge to `main` (through a pull request) that passes CI is released for macOS, Windows, Linux and the browser
   at one new version.
 - Debug builds no longer stop on arithmetic overflow.
 

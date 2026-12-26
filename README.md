@@ -80,7 +80,7 @@ RUSTSDR_SOAK_MINUTES=480 cargo test --release -p sdr-app --test soak -- --ignore
 scripts/macos-app.sh                               # macOS app bundle in target/release/RustSDR.app
 ```
 
-**Releases:** every push to `radio-use` that passes CI is released for macOS, Windows, Linux and the
+**Releases:** changes reach `main` through pull requests, and every merge that passes CI is released for macOS, Windows, Linux and the
 browser at one new version: the next patch after the newest `v<major>.<minor>.*` tag (`v0.1.0`, `v0.1.1`, ...),
 with major and minor taken from `version` in the root `Cargo.toml`. To start a new major or minor version,
 change it there. The app checks for newer

@@ -412,7 +412,7 @@ TODO.md; finished task lists are in git history.
   smoke test per release (open items in TODO.md).
 - Gate for every merge (CI): clippy native and wasm with `-D warnings`, `cargo test --workspace`, the browser
   build (`trunk build`), the layer check and `cargo deny check licenses`.
-- Releases: every push to `radio-use` that passes CI builds every platform (macOS aarch64 and x86_64, Windows
+- Releases: every merge to `main` (through a pull request) that passes CI builds every platform (macOS aarch64 and x86_64, Windows
   x86_64, Linux x86_64 and aarch64 as .tar.gz and .deb, the browser) at one version: the next patch after the
   newest `v<major>.<minor>.*` tag, major.minor from the root Cargo.toml (`.github/workflows/release.yml`).
   `scripts/set-version.sh` writes it into Cargo.toml before each build, and each desktop build checks

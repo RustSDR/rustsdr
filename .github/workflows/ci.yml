@@ -1,11 +1,11 @@
 name: CI
 on: [push, pull_request]
 
-# A newer push cancels an older run, except on radio-use: there runs queue, so a release in progress
-# is never cut off.
+# A newer push cancels an older run, except on main: there runs queue, so a release in progress is
+# never cut off.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/radio-use' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -74,10 +74,10 @@ jobs:
         with:
           command: check licenses
 
-  # Every green push to radio-use becomes a release: all platforms at one new version.
+  # Every green push to main (a merged pull request) becomes a release: all platforms at one new version.
   release:
     needs: [test, wasm, layers, licenses]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/radio-use'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
       pages: write

@@ -59,8 +59,8 @@ change to one subject, and say in the pull request how it was tested.
 
 ## Releases
 
-Every push to `radio-use` that passes CI is released at the next patch version, for every platform at
-once. Maintainers start a new major or minor version by changing `version` in the root `Cargo.toml`;
+Changes reach `main` through pull requests; every merge to `main` that passes CI is released at the
+next patch version, for every platform at once. Maintainers start a new major or minor version by changing `version` in the root `Cargo.toml`;
 patch numbers are counted from the tags.
 
 ## Security

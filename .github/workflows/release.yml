@@ -1,4 +1,4 @@
-# Builds every platform at one version and, called by CI after every green push to radio-use,
+# Builds every platform at one version and, called by CI after every green push to main,
 # publishes them as a GitHub release and deploys the browser build at the same version. The version
 # is the next patch after the newest v<major>.<minor>.* tag, major.minor from Cargo.toml; raise
 # those there by hand. Run by hand it only builds: the packages are the run's artifacts.

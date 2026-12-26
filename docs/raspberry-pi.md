@@ -26,7 +26,7 @@ from the `.tar.gz`.
 **Option B, build on the Pi.** It takes about 15–30 minutes on a Pi 4.
 ```sh
 curl https://sh.rustup.rs -sSf | sh        # Rust, if not installed
-git clone -b radio-use https://github.com/RustSDR/rustsdr rustsdr && cd rustsdr
+git clone https://github.com/RustSDR/rustsdr rustsdr && cd rustsdr
 cargo build --release -p sdr-node
 ./scripts/pi/install.sh target/release/rustsdr-node
 ```
