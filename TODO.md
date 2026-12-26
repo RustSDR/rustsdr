@@ -232,7 +232,6 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 ### Radiosondes (from OpenWXSDR, rdz_ttgo_sonde and ra-firmware)
 Read: OpenWXSDR (each file's own header decides: the files without one are MIT, those saying GPL-2.0 without "or later" and its web UI are ideas only; its decoders are ports of rs1729 and rdz_ttgo_sonde, so take those from the originals). Best value for effort first; details and constants in KNOWLEDGE.md § Provenance.
 - [ ] SondeHub upload, opt-in with a callsign: gzip JSON array PUT to /sondes/telemetry, the listener PUT every 15 min, retry with backoff that honours Retry-After; never a frame without the sonde's own time. Ask SondeHub before going live and use their test flag while testing. M.
-- [ ] A sonde scan once the above exists: 400–406 MHz in four 2.4 MS/s segments, each tuned ±20 kHz off centre in turn to uncover the DC spike; a landing pin holds the segment while a sonde is below 3000 m, within 30 km and falling; the busiest channels learned with a 14-day half-life. M.
 - [ ] Smaller: IQ recording of undecoded carriers with a pre-trigger ring (plain carriers dropped: > 90 % of the power within ±400 Hz); an SNR that stays steady across scan hops.
 - [ ] Survey ra-firmware (github.com/einergehtnochrein/ra-firmware, BSD-3-Clause) for the types RustSDR lacks: LMS6, CF-06, GTH3, MTS01, Jinyang, PilotSonde, Windsond, Vikram, NCAR dropsondes.
 
