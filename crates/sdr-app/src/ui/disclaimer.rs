@@ -55,7 +55,7 @@ impl App {
             ui.label(RichText::new(format!("Your answer is kept in {} and you are asked only once.", log.display())).small().color(theme::TEXT_DIM));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                accept = ui.button(RichText::new("I understand and accept").strong()).clicked();
+                accept = ui.add(theme::primary("I understand and accept", false)).clicked();
                 quit = ui.button("Quit").clicked();
             });
         });

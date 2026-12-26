@@ -278,7 +278,7 @@ impl App {
                     (
                         SettingsTab::Window,
                         "🎨  Window",
-                        "Theme, size of everything, receiver colours, keys, named configurations and the layout",
+                        "How RustSDR looks, its keys and mouse, saved set-ups and updates",
                     ),
                     (
                         SettingsTab::Sound,
@@ -294,7 +294,7 @@ impl App {
                     (
                         SettingsTab::Network,
                         "🌐  Network",
-                        "Remote control by other programs (rigctl), audio over UDP, and Home Assistant over MQTT",
+                        "Home Assistant, other programs on this computer and the ham radio networks",
                     ),
                     #[cfg(not(target_arch = "wasm32"))]
                     (
@@ -347,10 +347,7 @@ impl App {
             ui.horizontal(|ui| {
                 // The page's name and what it is for, as the menu says it.
                 if let Some(&(_, label, tip)) = pages.iter().find(|p| p.0 == self.settings_tab) {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(label.split_once("  ").map_or(label, |l| l.1)).size(20.0).strong().color(theme::TEXT));
-                        ui.label(RichText::new(tip).color(theme::TEXT_DIM));
-                    });
+                    ui.vertical(|ui| theme::page(ui, label.split_once("  ").map_or(label, |l| l.1), tip, ""));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     if ui.button("✖  Close settings").on_hover_text("Back to where you were (or ✖ on the Settings tab)").clicked() {
@@ -384,7 +381,7 @@ impl App {
     }
 
     fn tuning_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Clicking in the spectrum");
+        if theme::fold(ui, "Clicking in the spectrum", "What happens when you click a signal in the spectrum or the waterfall.") {
         ui.radio_value(&mut self.prefs.click_centres, false, "Keep the view still")
             .on_hover_text("The receiver jumps to where you click; the spectrum does not move. Best for hopping between signals you can see.");
         ui.radio_value(
@@ -401,12 +398,14 @@ impl App {
             "Snap clicks to the tuning step",
         )
         .on_hover_text("Clicks land on the nearest channel (a multiple of the tuning step in the Sound tab), e.g. exactly 145.500 MHz instead of 145.4987 MHz. Off: tune exactly where you click. Hold Shift while clicking for the opposite.");
-        theme::section_help(ui, "Typing a frequency", "Just start typing digits anywhere (or press Enter). 433.92 and 145.5 are MHz; add k, M or G for other units: 7074k, 1.09G.");
-        ui.label(RichText::new("Type digits anywhere: 145.5 is MHz, 7074k is kHz.").color(theme::TEXT_DIM));
+        }
+        if theme::fold(ui, "Typing a frequency", "Just start typing digits anywhere (or press Enter). 433.92 and 145.5 are MHz; add k, M or G for other units: 7074k, 1.09G.") {
+            ui.label(RichText::new("Type digits anywhere: 145.5 is MHz, 7074k is kHz.").color(theme::TEXT_DIM));
+        }
 
         theme::more(ui, "tuning settings", |ui| {
-            theme::section(ui, "Tuning range");
-            if ui
+            if theme::fold(ui, "Tuning range", "")
+                && ui
                 .checkbox(&mut self.prefs.no_limits, "No limits: tune outside the radio's stated range")
                 .on_hover_text("Lets any frequency through to the radio. Many tuners still work somewhat past what their driver states; where they do not, the radio just hears nothing. Off: frequencies outside the range are refused with a message.")
                 .changed()
@@ -416,16 +415,18 @@ impl App {
                 self.rig.engine.send(sdr_core::Command::SetDeviceSettings(serde_json::json!({ "no_limits": on })));
             }
 
-            theme::section(ui, "Decoder sound");
+            if theme::fold(ui, "Decoder sound", "") {
             ui.checkbox(
                 &mut self.prefs.hear_data_audio,
                 "Play raw audio from data decoders",
             )
             .on_hover_text("Data-only decoders (ADS-B, AIS, pagers, radiosondes, FT8/JS8/WSPR, ISM, GNSS…) carry no sound of their own, so their raw demod is just hiss or buzz. Off (default) keeps the speaker silent while one runs; on lets you hear the raw signal. Voice and broadcast decoders (digital voice, TETRA, DRM, DAB, ATV) always play their own decoded audio instead.");
+            }
 
-            theme::section(ui, "DJI DroneID");
+            if theme::fold(ui, "DJI DroneID", "") {
             ui.checkbox(&mut self.prefs.droneid, "Allow the DJI DroneID decoder (off by default)")
                 .on_hover_text("DJI drones send their position, their take-off point and where the pilot's phone is. Switch this on only where you may receive it, for drones you have a reason to watch. Serial numbers are never shown, and pilot and take-off positions are rounded to about 1 km unless you choose otherwise in the drone list. Needs a HackRF at 15.36 MS/s.");
+            }
         });
     }
 
@@ -437,9 +438,10 @@ impl App {
             }
             return;
         }
-        theme::section_help(ui, "Waterfall colours", "Turn up colour gain to make weak signals stand out; noise darkness hides the noise. Also under 🎨 Colours below the waterfall.");
-        self.colour_controls_in(ui, true);
-        theme::section(ui, "Zoom");
+        if theme::fold(ui, "Waterfall colours", "Turn up colour gain to make weak signals stand out; noise darkness hides the noise. Also under 🎨 Colours below the waterfall.") {
+            self.colour_controls_in(ui, true);
+        }
+        if theme::fold(ui, "Zoom", "How far the spectrum is zoomed in around the selected receiver.") {
         let mut zoom = (self.rig.rate / self.rig.view.span).max(1.0);
         if ui
             .add(
@@ -453,6 +455,7 @@ impl App {
             && self.rig.rate > 0.0
         {
             self.zoom(self.rig.rate / zoom / self.rig.view.span, None);
+        }
         }
         ui.add_space(6.0);
         theme::more(ui, "display settings", |ui| {
@@ -551,7 +554,7 @@ impl App {
     }
 
     fn sound_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Play sound through");
+        if theme::fold(ui, "Play sound through", "Which speakers or headphones play the sound of every source.") {
         if ui
             .radio(self.audio_output.is_none(), "System default")
             .on_hover_text("Follow the output chosen in your operating system's sound settings")
@@ -574,9 +577,10 @@ impl App {
                 .small()
                 .color(theme::TEXT_DIM),
         );
+        }
         self.recording_settings(ui);
         theme::more(ui, "sound settings", |ui| {
-            theme::section_help(ui, "Notification sounds", "A short tone with the notice, through the sound output above. All off by default.");
+            if theme::fold(ui, "Notification sounds", "A short tone with the notice, through the sound output above. All off by default.") {
             ui.horizontal_wrapped(|ui| {
                 let s = &mut self.prefs.sounds;
                 ui.checkbox(&mut s.alarms, "Satellite pass alarms");
@@ -584,6 +588,7 @@ impl App {
                 ui.checkbox(&mut s.messages, "JS8 messages for you");
                 ui.checkbox(&mut s.errors, "Error notices");
             });
+            }
         });
     }
 

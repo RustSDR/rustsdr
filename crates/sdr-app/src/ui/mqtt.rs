@@ -155,7 +155,9 @@ impl App {
     }
 
     pub(crate) fn mqtt_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section_help(ui, "Home Assistant (MQTT)", "Sends the devices the decoders read to an MQTT broker, where Home Assistant finds them by itself: 433/868 MHz sensors and tyre sensors, meters you hold the key for, Bluetooth devices from the SDR or this computer's own Bluetooth (sensors, scales, heart-rate straps, and tags, trackers, phones and watches by their signal level), ANT+ sports sensors, MySensors nodes, MAX!, Homematic, KNX RF and PCA 301 devices; aircraft and drones if you tick them below. Phones change their Bluetooth address every few minutes, so each one turns up as a new device: deny or forget those. The presence counter is not sent.");
+        if !theme::fold(ui, "Home Assistant (MQTT)", "Sends the devices the decoders read to an MQTT broker, where Home Assistant finds them by itself: 433/868 MHz sensors and tyre sensors, meters you hold the key for, Bluetooth devices from the SDR or this computer's own Bluetooth (sensors, scales, heart-rate straps, and tags, trackers, phones and watches by their signal level), ANT+ sports sensors, MySensors nodes, MAX!, Homematic, KNX RF and PCA 301 devices; aircraft and drones if you tick them below. Phones change their Bluetooth address every few minutes, so each one turns up as a new device: deny or forget those. The presence counter is not sent.") {
+            return;
+        }
         ui.label(RichText::new("Sends the devices the decoders hear to Home Assistant.").color(theme::TEXT_DIM));
         let on = self.mqtt.link.is_some();
         let mut changed = false;

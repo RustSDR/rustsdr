@@ -367,8 +367,8 @@ pub struct App {
     pub(crate) decode_open: bool,
     pub(crate) tools_home: bool,
     pub(crate) radio_open: bool,
-    /// The Radio page shows its Sources tab (else the radio's settings).
-    pub(crate) radio_sources: bool,
+    /// The Radio page's tab: Sources, Radio settings or Share.
+    pub(crate) radio_tab: crate::ui::jobs::RadioTab,
     /// Simple mode: the colour controls under the waterfall opened for this session.
     colours_open: bool,
     path: String,
@@ -618,7 +618,7 @@ impl App {
             decode_open: false,
             tools_home: false,
             radio_open: false,
-            radio_sources: false,
+            radio_tab: Default::default(),
             colours_open: false,
             path: String::new(),
             now: 0.0,
@@ -2183,10 +2183,13 @@ impl App {
         if (wfm && tab == SideTab::Station) || (!wfm && tab == SideTab::Sound) {
             let (mut af, mut follow) = (None, false);
             if let Some(c) = self.selected_channel() {
-                af = crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
+                crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
                 follow = s.mode == Mode::Wfm && c.heard.rds.as_ref().is_some_and(|r| r["af_khz"].as_array().is_some_and(|a| !a.is_empty()));
             }
-            if follow {
+            if follow && theme::fold(ui, "Same programme elsewhere", "Other frequencies with the same programme (RDS alternative frequencies): tune to one, or let the receiver follow the station when it fades.") {
+                if let Some(c) = self.selected_channel() {
+                    af = crate::ui::sound::af_buttons(ui, &c.heard);
+                }
                 af = af.or(self.af_follow_ui(ui));
             }
             if let Some(c) = self.selected_channel() {
@@ -2371,7 +2374,7 @@ impl App {
         if tab == SideTab::Tune {
         ui.add_space(6.0);
         theme::more(ui, "tuning settings", |ui| {
-            theme::section_help(ui, "Fine tuning", "Listen a little off the receiver's frequency, or let it follow a drifting carrier.");
+            if theme::fold(ui, "Fine tuning", "Listen a little off the receiver's frequency, or let it follow a drifting carrier.") {
             let mut rit = s.rit_hz != 0.0;
             ui.horizontal(|ui| {
                 if ui.checkbox(&mut rit, "RIT").on_hover_text("Receive incremental tuning: listen a little off the receiver's frequency without moving it, e.g. to a station that is slightly off.").changed() {
@@ -2384,14 +2387,15 @@ impl App {
         if matches!(s.mode, Mode::Nfm | Mode::Wfm | Mode::Am | Mode::Cw) {
             ui.checkbox(&mut s.afc, "AFC (follow the carrier)").on_hover_text("Automatic frequency control: follows a transmitter that drifts or is a little off, within the filter. Not for SSB, which has no carrier.");
         }
+            }
 
         self.profiles_section(ui, &mut s);
 
-        theme::section_help(
+        if theme::fold(
             ui,
             "Tuning step",
             "How far the frequency moves per arrow key or snapped click. Channels sit on a fixed grid, so match it and every step lands on a channel.",
-        );
+        ) {
         egui::ComboBox::from_id_salt("step")
             .selected_text(fmt_hz(self.rig.step_hz))
             .show_ui(ui, |ui| {
@@ -2412,6 +2416,7 @@ impl App {
             .response
             .on_hover_text("How far one step moves the selected receiver: the ⬅ / ➡ keys tune by one step, and clicks in the spectrum snap to it when snapping is on (Settings › Tuning, or hold Shift). Changing the mode picks a typical step: 100 kHz for broadcast FM, 12.5 kHz for NFM, 100 Hz for SSB and CW.")
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Tuning step"));
+        }
         });
         }
 
@@ -2423,7 +2428,9 @@ impl App {
     /// Receive profiles: the receiver's settings saved under a name and applied in one click
     /// (volume stays as it is).
     fn profiles_section(&mut self, ui: &mut egui::Ui, s: &mut RadioSettings) {
-        theme::section_help(ui, "Profiles", "Save how this receiver is set up (mode, filter, squelch, noise tools) under a name, and put it back in one click.");
+        if !theme::fold(ui, "Profiles", "Save how this receiver is set up (mode, filter, squelch, noise tools) under a name, and put it back in one click.") {
+            return;
+        }
         let mut gone = None;
         for (name, p) in &self.prefs.profiles {
             ui.horizontal(|ui| {
@@ -2568,6 +2575,10 @@ impl App {
     /// The Radio page's settings tab: the source picker and the hardware, or playback for a recording.
     pub(crate) fn radio_settings(&mut self, ui: &mut egui::Ui) {
         self.source_picker(ui);
+        if self.rig.device.is_none() {
+            ui.label(RichText::new("No radio is open in this source yet: pick one on the start page, or switch to another source above.").color(theme::TEXT_DIM));
+            return;
+        }
         if let Some(len) = self.rig.dev_settings["length_s"].as_f64() {
             self.playback_section(ui, len);
         } else if !self.rig.sample_rates.is_empty() || self.rig.dev_settings.is_object() {
@@ -2918,9 +2929,7 @@ impl App {
         let mut changed = false;
         // The two things people change: how loud the radio hears, and how wide the view is.
         let has_gain = ["gains_db", "lna_db", "vga_db", "amp", "lna"].iter().any(|k| !s[*k].is_null());
-        if has_gain {
-            theme::section_help(ui, "Gain", GAIN_TIP);
-        }
+        if !has_gain || theme::fold(ui, "Gain", GAIN_TIP) {
         egui::Grid::new("receiver-gain").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
             if let Some(gains) = s["gains_db"].as_array().map(|g| g.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>()).filter(|g| !g.is_empty()) {
                 ui.label("Gain").on_hover_text(GAIN_TIP);
@@ -2998,8 +3007,8 @@ impl App {
                 ui.end_row();
             }
         });
-        if !self.rig.sample_rates.is_empty() {
-            theme::section_help(ui, "View width", VIEW_WIDTH_TIP);
+        }
+        if !self.rig.sample_rates.is_empty() && theme::fold(ui, "View width", VIEW_WIDTH_TIP) {
             egui::ComboBox::from_id_salt("rate").width(ui.available_width().min(260.0)).selected_text(crate::ui::nodes::rate_label(&self.rig, self.rig.rate)).show_ui(ui, |ui| {
                 for r in self.rig.sample_rates.clone() {
                     if ui.selectable_label((r - self.rig.rate).abs() < 1.0, crate::ui::nodes::rate_label(&self.rig, r)).clicked() {
@@ -3011,8 +3020,8 @@ impl App {
         }
         ui.add_space(8.0);
         theme::more(ui, "radio settings", |ui| {
-            if theme::advanced() {
-                theme::section_help(ui, "Radio settings", "Frequency correction, antenna, shortwave input and fixes for the radio's converter. Kept per kind of radio.");
+            if theme::advanced() && !theme::fold(ui, "Radio settings", "Frequency correction, antenna, shortwave input and fixes for the radio's converter. Kept per kind of radio.") {
+                return;
             }
             egui::Grid::new("receiver").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                 if !self.rig.frequency_ranges.is_empty() {
@@ -3176,12 +3185,6 @@ impl App {
                         .color(theme::TEXT_FAINT),
                 );
             }
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        self.sharing_section(ui);
-        #[cfg(target_arch = "wasm32")]
-        theme::more(ui, "ways to share this radio", |ui| {
-            ui.label(egui::RichText::new("IQ out (UDP, rtl_tcp) is desktop-only: a web page cannot open UDP or TCP sockets. A `rustsdr serve` server sends receivers' IQ over its /api/iq WebSocket instead.").small().color(theme::TEXT_FAINT));
         });
         if changed {
             self.rig.dev_settings = s.clone();
@@ -3874,7 +3877,9 @@ impl App {
             .map(|i| if i == self.active { self.rig.title() } else { self.rigs[i].as_ref().map_or_else(String::new, Rig::title) })
             .collect();
         let mut pick = None;
-        theme::section(ui, "Source");
+        if !theme::fold(ui, "Source", "The radio or recording these settings belong to.") {
+            return;
+        }
         egui::ComboBox::from_id_salt("source-pick")
             .width(ui.available_width())
             .selected_text(&titles[self.active])
@@ -3902,7 +3907,16 @@ impl App {
 
     /// The Sources tab: every open radio or recording, one row each, and Add source.
     pub(crate) fn sources_section(&mut self, ui: &mut egui::Ui) {
-        theme::section_help(ui, "Open sources", "Each source is a separate radio or recording. All of them keep receiving and playing in the background; click one to show it, 🗑 closes it.");
+        if ui
+            .add(theme::primary("➕  Add source", false))
+            .on_hover_text(format!("Open another device or recording and use it at the same time. ({})", crate::ui::settings::cmd("T")))
+            .clicked()
+        {
+            self.add_rig();
+        }
+        if !theme::fold(ui, "Open sources", "Each source is a separate radio or recording. All of them keep receiving and playing in the background; click one to show it, 🗑 closes it.") {
+            return;
+        }
         ui.vertical(|ui| {
             let mut action = None;
             for i in 0..self.rigs.len() {
@@ -3952,14 +3966,6 @@ impl App {
                     action = Some((i, false));
                 }
                 ui.add_space(4.0);
-            }
-            ui.add_space(4.0);
-            if ui
-                .add(egui::Button::new("➕  Add source").fill(theme::ACCENT.linear_multiply(0.5)))
-                .on_hover_text(format!("Open another device or recording and use it at the same time. ({})", crate::ui::settings::cmd("T")))
-                .clicked()
-            {
-                self.add_rig();
             }
             match action {
                 Some((i, true)) => self.close_rig(i),

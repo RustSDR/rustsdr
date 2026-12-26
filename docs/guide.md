@@ -1212,7 +1212,7 @@ rustsdr activity -d rtlsdr -f 446.0M:446.2M --rollup 1m --format csv -o pmr.csv 
 rustsdr activity -d hackrf -r 20M --band 2.4G   # drone links: adds a hint per signal (FHSS, LoRa, OFDM, analog FPV, Wi-Fi), receive only
 rustsdr test -d rtlsdr -r 2.4M --seconds 30   # measured vs nominal sample rate (ppm), short reads
 rustsdr survey 438M 439M -d rtlsdr --passes 5   # digital-voice carriers: MHz, protocol, colour code/NAC/RAN, level, seen
-rustsdr rtl-tcp -d rtlsdr --listen 0.0.0.0:1234   # share the radio with SDR++, gqrx, SDR#… (only this machine may switch the bias tee; in the app: Radio tab › 📡 Share this radio)
+rustsdr rtl-tcp -d rtlsdr --listen 0.0.0.0:1234   # share the radio with SDR++, gqrx, SDR#… (only this machine may switch the bias tee; in the app: the Radio page’s Share tab › 📡 Share this radio)
 rustsdr calibrate -d rtlsdr --band EGSM --gsmtap [::1]:4729   # clock error from GSM masts; GSMTAP to an IPv4 or IPv6 address
 rustsdr position -d rtlsdr -f 114.5M --decode vor --seconds 30 --db navaids.csv   # your position from VORs, DAB TII and cells (see Your own position)
 rustsdr bits keyfob.cu8 --rate 2.048M --chain man1   # each burst's messages as bits and hex (also .sub and URH files)

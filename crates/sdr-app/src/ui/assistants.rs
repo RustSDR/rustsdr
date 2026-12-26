@@ -382,8 +382,9 @@ impl App {
     }
 
     fn assistant_body(&mut self, ui: &mut egui::Ui) {
+        let url = install::local_url(self.prefs.mcp.port);
+        if theme::fold(ui, "1. Turn it on", "Lets AI assistants use this radio through the Model Context Protocol (MCP): tune, read the spectrum, start decoders and read what they heard. They control the tab in front.") {
         let p = &mut self.prefs.mcp;
-        theme::section_help(ui, "1. Turn it on", "Lets AI assistants use this radio through the Model Context Protocol (MCP): tune, read the spectrum, start decoders and read what they heard. They control the tab in front.");
         let mut changed = false;
         ui.horizontal(|ui| {
             changed |= ui
@@ -402,7 +403,6 @@ impl App {
         {
             self.toast("Assistants may now prepare messages with your callsign. They go out only when you press Send.", false);
         }
-        let url = install::local_url(self.prefs.mcp.port);
         let (status, color) = match &self.mcp {
             Some(_) if self.prefs.mcp.allow_lan => (
                 format!(
@@ -418,8 +418,9 @@ impl App {
         if changed {
             self.apply_mcp();
         }
+        }
 
-        theme::section_help(ui, "2. Add RustSDR to an assistant", "Each button sets the assistant up to start the rustsdr program installed with this app, which connects to the endpoint above with the token (it never goes into their settings).");
+        if theme::fold(ui, "2. Add RustSDR to an assistant", "Each button sets the assistant up to start the rustsdr program installed with this app, which connects to the endpoint above with the token (it never goes into their settings).") {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Add to Claude Desktop").on_hover_text("Adds RustSDR to Claude Desktop's config file (a backup of it is made first; other servers are kept). Restart Claude Desktop afterwards.").clicked() {
                 self.install_result(add_claude_desktop(&url));
@@ -450,20 +451,24 @@ impl App {
         if !self.prefs.mcp.enabled {
             ui.label(RichText::new("Turn on “Let assistants use this radio” too, or the assistant cannot reach it.").small().color(theme::WARN));
         }
+        }
 
         theme::more(ui, "assistant settings", |ui| self.more_assistant_settings(ui, &url));
     }
 
     /// Other computers on the network, and assistants that only reach servers on the internet.
     fn more_assistant_settings(&mut self, ui: &mut egui::Ui, url: &str) {
-        theme::section(ui, "Network");
+        if theme::fold(ui, "Other computers", "") {
         let p = &mut self.prefs.mcp;
         ui.add_enabled_ui(!p.enabled, |ui| {
             ui.checkbox(&mut p.allow_lan, "Also allow other computers on the network")
                 .on_hover_text("Listen on every network interface instead of this computer only. Anyone on the network with the token can then control the radio.")
                 .on_disabled_hover_text("Turn the endpoint off to change this");
         });
-        theme::section(ui, "ChatGPT");
+        }
+        if !theme::fold(ui, "ChatGPT", "") {
+            return;
+        }
         ui.label("ChatGPT only connects to MCP servers on the internet over HTTPS: turn on developer mode (Settings › Apps & Connectors › Advanced), then create a connector with the address below.");
         ui.label(RichText::new("Exposing your radio to the internet is your choice and your responsibility. RustSDR ships no tunnel: put the endpoint behind HTTPS yourself (e.g. Tailscale Funnel, or a Caddy/nginx reverse proxy to the local address), and keep the token secret: anyone with it controls the radio.").small().color(theme::WARN));
         egui::Grid::new("chatgpt")

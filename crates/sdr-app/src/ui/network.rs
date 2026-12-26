@@ -1,6 +1,7 @@
 //! Remote control and audio for other programs: a gqrx-compatible rigctl server (gpredict,
 //! Hamlib clients, loggers) and UDP audio (decoders such as multimon-ng, fldigi, WSJT-X helpers);
-//! Home Assistant over MQTT has its section here too (`ui::mqtt`).
+//! Settings › Network shows them in tabs with Home Assistant over MQTT (`ui::mqtt`) and the amateur
+//! radio networks.
 //! Desktop only. Both follow the radio tab in front.
 
 use super::record::Kind;
@@ -47,6 +48,15 @@ pub(crate) struct Rigctl {
     commands: Receiver<Command>,
     /// Which tab the rig state describes.
     tab: usize,
+}
+
+/// Settings › Network's tabs.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum NetTab {
+    #[default]
+    Home,
+    Programs,
+    Ham,
 }
 
 /// One UDP target for the whole app; every tab's sound sink sends through it.
@@ -169,11 +179,36 @@ impl App {
         }
     }
 
+    /// One link per tab: Home Assistant first (the most asked-for), then programs on this computer,
+    /// then the amateur radio networks.
     pub(crate) fn network_settings(&mut self, ui: &mut egui::Ui) {
-        // Home Assistant first: the most asked-for link; the programs' links after it.
-        self.mqtt_settings(ui);
-        theme::section_help(ui, "Remote control (rigctl)", "Lets other programs tune this radio over the network, the same way they control gqrx: gpredict for satellite Doppler, Hamlib clients, loggers.");
+        theme::tabs(
+            ui,
+            &mut self.win.net_tab,
+            &[
+                (NetTab::Home, "🏠 Home Assistant", "Decoded devices to an MQTT broker, and your estimated position"),
+                (NetTab::Programs, "🔌 Other programs", "Remote control (rigctl), audio over UDP, the JS8Call API and logging programs"),
+                (NetTab::Ham, "📶 Ham networks", "Report what you hear, the DX cluster and the APRS-IS iGate"),
+            ],
+        );
+        match self.win.net_tab {
+            NetTab::Home => {
+                self.mqtt_settings(ui);
+                self.position_settings(ui);
+            }
+            NetTab::Programs => self.program_links(ui),
+            NetTab::Ham => {
+                self.spots_settings(ui);
+                self.dx_settings(ui);
+                self.igate_settings(ui);
+            }
+        }
+    }
+
+    /// rigctl, UDP audio, the JS8Call API and log, and where the radio itself is shared.
+    fn program_links(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
+        if theme::fold(ui, "Remote control (rigctl)", "Lets other programs tune this radio over the network, the same way they control gqrx: gpredict for satellite Doppler, Hamlib clients, loggers.") {
         ui.horizontal(|ui| {
             changed |= ui
                 .checkbox(&mut self.prefs.net.rigctl, "Allow remote control on port")
@@ -197,8 +232,9 @@ impl App {
             None => ("Off".into(), theme::TEXT_DIM),
         };
         ui.label(RichText::new(status.0).small().color(status.1));
+        }
 
-        theme::section_help(ui, "Audio over the network (UDP)", "Sends what you hear as 16-bit mono 48 kHz UDP packets, like gqrx, for decoder programs such as multimon-ng or fldigi.");
+        if theme::fold(ui, "Audio over the network (UDP)", "Sends what you hear as 16-bit mono 48 kHz UDP packets, like gqrx, for decoder programs such as multimon-ng or fldigi.") {
         ui.horizontal(|ui| {
             changed |= ui
                 .checkbox(&mut self.prefs.net.udp, "Send audio to")
@@ -220,17 +256,10 @@ impl App {
                     .color(theme::GOOD),
             );
         }
-
-        if changed {
-            self.apply_network();
         }
-        theme::more(ui, "network settings", |ui| self.more_network_settings(ui));
-    }
 
-    /// The rarer links: the JS8Call API and log, spotting networks, position, DX cluster, iGate.
-    fn more_network_settings(&mut self, ui: &mut egui::Ui) {
-        let mut changed = false;
-        theme::section(ui, "JS8Call API");
+        theme::more(ui, "links for JS8 programs", |ui| {
+        if theme::fold(ui, "JS8Call API", "") {
         changed |= ui
             .checkbox(&mut self.prefs.js8.api, format!("Serve the JS8Call API on port {}", super::js8call::PORT))
             .on_hover_text("For programs written for JS8Call: JSON messages over TCP on 127.0.0.1:2242 and by UDP to 127.0.0.1:2242, this computer only. They get what the JS8 decoder hears (RX.ACTIVITY, RX.DIRECTED, RX.SPOT) and can ask for your callsign, grid, frequency, band and call activity. A TX.SEND_MESSAGE only puts the text in the transmit box: nothing goes out until you press Send.")
@@ -238,16 +267,15 @@ impl App {
         if self.js8api.is_some() {
             ui.label(RichText::new(format!("Listening on 127.0.0.1:{} (this computer only)", super::js8call::PORT)).small().color(theme::GOOD));
         }
+        }
         self.js8_log_settings(ui);
+        });
 
         if changed {
             self.apply_network();
         }
-        theme::section_help(ui, "Share this radio (rtl_tcp)", "Radio tab › Share this radio lends it to programs on your network. To use a radio another computer shares, add a source and open More ways to connect.");
-        ui.label(RichText::new("On the Radio tab: Share this radio.").color(theme::TEXT_DIM));
-        self.spots_settings(ui);
-        self.position_settings(ui);
-        self.dx_settings(ui);
-        self.igate_settings(ui);
+        if theme::fold(ui, "Share this radio (rtl_tcp)", "The Radio page's Share tab lends it to programs on your network. To use a radio another computer shares, add a source and open More ways to connect.") {
+            ui.label(RichText::new("On the Radio page (the source button at the top): Share.").color(theme::TEXT_DIM));
+        }
     }
 }

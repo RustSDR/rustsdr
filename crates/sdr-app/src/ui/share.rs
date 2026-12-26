@@ -67,20 +67,16 @@ impl App {
         }
     }
 
-    /// The Radio tab's ways to pass the radio on: in view while one runs, otherwise under More.
-    pub(crate) fn sharing_section(&mut self, ui: &mut egui::Ui) {
-        let rows = |app: &mut Self, ui: &mut egui::Ui| {
-            if app.rig.device.as_ref().is_some_and(|d| d.driver != "file") {
-                app.share_row(ui);
-            }
-            app.udp_out_row(ui);
-            app.chan_out_row(ui);
-        };
-        if theme::advanced() || self.rig.share.is_some() || self.rig.udp_out.is_some() || self.rig.chan_out.is_some() {
-            theme::section_help(ui, "Sharing", "This radio, its IQ or a receiver's IQ going to other programs.");
-            rows(self, ui);
-        } else {
-            theme::more(ui, "ways to share this radio", |ui| rows(self, ui));
+    /// The Radio page's Share tab: the radio, its IQ or a receiver's IQ going to other programs.
+    pub(crate) fn share_tab(&mut self, ui: &mut egui::Ui) {
+        if self.rig.device.as_ref().is_some_and(|d| d.driver != "file") && theme::fold(ui, "Lend this radio (rtl_tcp)", "Another program on your network (SDR++, gqrx, SDR#, another RustSDR) uses this radio; the view here pauses meanwhile.") {
+            self.share_row(ui);
+        }
+        if theme::fold(ui, "The radio's IQ over UDP", "The whole view as raw IQ to another program while you keep listening here.") {
+            self.udp_out_row(ui);
+        }
+        if theme::fold(ui, "A receiver's IQ", "Only the selected receiver's own band, to rtl_tcp programs or as a loopback another source opens.") {
+            self.chan_out_row(ui);
         }
     }
 
@@ -101,7 +97,7 @@ impl App {
             }
             None => {
                 if ui
-                    .button("📡  Share this radio")
+                    .add(theme::primary("📡  Share this radio", false))
                     .on_hover_text(format!("Lend this radio to programs on your network that speak rtl_tcp (SDR++, gqrx, SDR#, another RustSDR) on port {PORT}. One program at a time; there is no password, so anyone who can reach this computer can use it. Antenna power (bias tee) stays with this computer."))
                     .clicked()
                 {

@@ -1,5 +1,5 @@
-//! Settings › Window: the theme, the size of everything, receiver colours, keys, named
-//! configurations, the panel layout and the check for a newer release. Also the keys themselves.
+//! Settings › Window, in tabs: Look (theme, size, receiver colours), Keys and mouse, Set-ups (named
+//! configurations, the panel layout) and Updates. Also the keys themselves.
 
 use super::theme::{self, Theme};
 use crate::app::{App, Prefs};
@@ -150,9 +150,24 @@ fn hit(i: &egui::InputState, sc: &KeyboardShortcut, released: bool) -> bool {
         && (!shift_counts(k) || m.shift == sc.modifiers.shift)
 }
 
+/// Settings › Window's tabs.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum WinTab {
+    #[default]
+    Look,
+    Keys,
+    Setups,
+    Updates,
+}
+
 /// Window state that is not saved.
 #[derive(Default)]
 pub(crate) struct WindowState {
+    /// The tab Settings › Window shows.
+    pub tab: WinTab,
+    /// The tab Settings › Network shows.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub net_tab: super::network::NetTab,
     /// The action waiting for its new key.
     pub capture: Option<&'static str>,
     pub config_name: String,
@@ -245,66 +260,84 @@ impl App {
 
     pub(crate) fn window_settings(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
-        theme::section(ui, "Theme");
-        ui.horizontal(|ui| {
-            for t in Theme::ALL {
-                changed |= ui.selectable_value(&mut self.prefs.window.theme, t, t.name()).on_hover_text(match t {
-                    Theme::Dark => "Dark panels, light text (the default)",
-                    Theme::Light => "Light panels, dark text, for bright rooms",
-                    Theme::Night => "Only dim reds, so your eyes stay used to the dark at night",
-                }).changed();
-            }
-        });
-
-        theme::section(ui, "Size of everything");
-        ui.horizontal(|ui| {
-            let r = ui.add(egui::Slider::new(&mut self.prefs.window.scale, 0.5..=3.0).step_by(0.05).fixed_decimals(2).suffix("×"));
-            // Apply on release: rescaling while dragging moves the slider under the pointer.
-            changed |= r.drag_stopped() || (r.changed() && !r.dragged());
-            r.on_hover_text("Text and controls bigger or smaller, on top of your display's own scaling: for a high-resolution screen, or to see more at once. Cmd/Ctrl with + and − change it too.");
-            if ui.button("1×").on_hover_text("Back to the display's own size").clicked() {
-                self.prefs.window.scale = 1.0;
-                changed = true;
-            }
-        });
-
-        theme::section(ui, "Mouse wheel over the spectrum");
-        ui.radio_value(&mut self.prefs.window.scroll_tunes, false, "Zooms").on_hover_text("Scroll to zoom around the pointer");
-        ui.radio_value(&mut self.prefs.window.scroll_tunes, true, "Tunes by the step (Cmd/Ctrl + wheel zooms)").on_hover_text("Like a tuning knob: each notch moves the selected receiver one tuning step");
-
-        theme::section(ui, "Updates");
-        self.update_settings(ui);
-
-        theme::more(ui, "window settings", |ui| {
-            theme::section(ui, "Receiver colours");
-            ui.horizontal(|ui| {
-                let mut cols = self.prefs.window.vfo_colors.unwrap_or(theme::VFO_COLORS.map(|c| [c.r(), c.g(), c.b()]));
-                for (i, c) in cols.iter_mut().enumerate() {
-                    if ui.color_edit_button_srgb(c).on_hover_text(format!("Receiver {} (and every sixth after it)", i + 1)).changed() {
-                        self.prefs.window.vfo_colors = Some(cols);
-                        changed = true;
-                        break;
+        theme::tabs(
+            ui,
+            &mut self.win.tab,
+            &[
+                (WinTab::Look, "🎨 Look", "Theme, the size of everything and the receiver colours"),
+                (WinTab::Keys, "⌨ Keys and mouse", "What the mouse wheel and each key do"),
+                (WinTab::Setups, "💾 Set-ups", "Named configurations and the panel layout"),
+                (WinTab::Updates, "🔄 Updates", "The check for a newer release"),
+            ],
+        );
+        match self.win.tab {
+            WinTab::Look => {
+                if theme::fold(ui, "Theme", "") {
+                    ui.horizontal(|ui| {
+                        for t in Theme::ALL {
+                            changed |= ui.selectable_value(&mut self.prefs.window.theme, t, t.name()).on_hover_text(match t {
+                                Theme::Dark => "Dark panels, light text (the default)",
+                                Theme::Light => "Light panels, dark text, for bright rooms",
+                                Theme::Night => "Only dim reds, so your eyes stay used to the dark at night",
+                            }).changed();
+                        }
+                    });
+                }
+                if theme::fold(ui, "Size of everything", "") {
+                    ui.horizontal(|ui| {
+                        let r = ui.add(egui::Slider::new(&mut self.prefs.window.scale, 0.5..=3.0).step_by(0.05).fixed_decimals(2).suffix("×"));
+                        // Apply on release: rescaling while dragging moves the slider under the pointer.
+                        changed |= r.drag_stopped() || (r.changed() && !r.dragged());
+                        r.on_hover_text("Text and controls bigger or smaller, on top of your display's own scaling: for a high-resolution screen, or to see more at once. Cmd/Ctrl with + and − change it too.");
+                        if ui.button("1×").on_hover_text("Back to the display's own size").clicked() {
+                            self.prefs.window.scale = 1.0;
+                            changed = true;
+                        }
+                    });
+                }
+                theme::more(ui, "look settings", |ui| {
+                    if theme::fold(ui, "Receiver colours", "") {
+                        ui.horizontal(|ui| {
+                            let mut cols = self.prefs.window.vfo_colors.unwrap_or(theme::VFO_COLORS.map(|c| [c.r(), c.g(), c.b()]));
+                            for (i, c) in cols.iter_mut().enumerate() {
+                                if ui.color_edit_button_srgb(c).on_hover_text(format!("Receiver {} (and every sixth after it)", i + 1)).changed() {
+                                    self.prefs.window.vfo_colors = Some(cols);
+                                    changed = true;
+                                    break;
+                                }
+                            }
+                            if self.prefs.window.vfo_colors.is_some() && ui.button("Default").on_hover_text("The original colours").clicked() {
+                                self.prefs.window.vfo_colors = None;
+                                changed = true;
+                            }
+                        });
                     }
-                }
-                if self.prefs.window.vfo_colors.is_some() && ui.button("Default").on_hover_text("The original colours").clicked() {
-                    self.prefs.window.vfo_colors = None;
-                    changed = true;
-                }
-            });
-
-            theme::section_help(ui, "Keys", "Click a key to change it, then press the new one (Esc cancels). Most are gqrx's. Keys do nothing while you type in a field.");
-            self.key_table(ui);
-
-            theme::section_help(ui, "Named configurations", "Every setting under a name of your own (theme, keys, tools, radios, network), to switch between set-ups such as 'Portable' and 'Home'. Loading one reopens the radio with its settings.");
-            self.configurations(ui);
-
-            theme::section(ui, "Layout");
-            if ui.button("Reset the layout").on_hover_text("The panel widths and the order of the side panel's tabs (drag a tab onto another) are kept. This puts the side tabs back in their first order now, and the panels at their first sizes from the next start.").clicked() {
-                self.win.reset_layout = true;
-                self.prefs.window.panels.clear();
-                self.prefs.window.side_order.clear();
+                });
             }
-        });
+            WinTab::Keys => {
+                if theme::fold(ui, "Mouse wheel over the spectrum", "") {
+                    ui.radio_value(&mut self.prefs.window.scroll_tunes, false, "Zooms").on_hover_text("Scroll to zoom around the pointer");
+                    ui.radio_value(&mut self.prefs.window.scroll_tunes, true, "Tunes by the step (Cmd/Ctrl + wheel zooms)").on_hover_text("Like a tuning knob: each notch moves the selected receiver one tuning step");
+                }
+                if theme::fold(ui, "Keys", "Click a key to change it, then press the new one (Esc cancels). Most are gqrx's. Keys do nothing while you type in a field.") {
+                    self.key_table(ui);
+                }
+            }
+            WinTab::Setups => {
+                if theme::fold(ui, "Named configurations", "Every setting under a name of your own (theme, keys, tools, radios, network), to switch between set-ups such as 'Portable' and 'Home'. Loading one reopens the radio with its settings.") {
+                    ui.label(RichText::new("Keep every setting under a name, such as Home or Portable.").color(theme::TEXT_DIM));
+                    self.configurations(ui);
+                }
+                if theme::fold(ui, "Layout", "The panel widths and the order of Listen's side tabs (drag a tab onto another) are kept.")
+                    && ui.button("Reset the layout").on_hover_text("This puts Listen's side tabs (Tune, Sound, Station, Receivers) back in their first order now, and the panels at their first sizes from the next start.").clicked()
+                {
+                    self.win.reset_layout = true;
+                    self.prefs.window.panels.clear();
+                    self.prefs.window.side_order.clear();
+                }
+            }
+            WinTab::Updates => self.update_settings(ui),
+        }
 
         if changed {
             self.apply_window();

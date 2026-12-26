@@ -150,7 +150,7 @@ impl App {
     pub(crate) fn licence_settings(&mut self, ui: &mut egui::Ui) {
         let cfg = crate::app::config_dir();
         let mut start = None;
-        theme::section_help(ui, "Registers", "Hover over the spectrum to see who is licensed to transmit there (\"Licensed to: …\"), from official open government registers. A register is downloaded only when you press its button; nothing about you is sent. Amateur licences are not included. Set your location on the Map (Set your location, or type it) to see nearby stations first.");
+        if theme::fold(ui, "Registers", "Hover over the spectrum to see who is licensed to transmit there (\"Licensed to: …\"), from official open government registers. A register is downloaded only when you press its button; nothing about you is sent. Amateur licences are not included. Set your location on the Map (Set your location, or type it) to see nearby stations first.") {
         ui.label(RichText::new("Download your country's register; the spectrum then names who transmits there.").color(theme::TEXT_DIM));
         egui::Grid::new("licences").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
             for src in SOURCES {
@@ -196,6 +196,7 @@ impl App {
                 ui.end_row();
             }
         });
+        }
         if let (Some(src), Some(cfg)) = (start, cfg) {
             let d = Download {
                 src,

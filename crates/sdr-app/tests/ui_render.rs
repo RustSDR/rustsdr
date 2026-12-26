@@ -105,12 +105,12 @@ fn open_tool(h: &mut Harness<'static, App>, label: &str) {
     run_for(h, 200);
 }
 
-/// Clicks a tab of Listen's side panel, or of the Radio page (Sources, Radio), which opens from
-/// the source button in the top bar.
+/// Clicks a tab of Listen's side panel, or of the Radio page (Sources, Radio settings, Share), which
+/// opens from the source button in the top bar.
 fn side_tab(h: &mut Harness<'static, App>, label: &str) {
     use egui_kittest::kittest::Queryable;
     if h.query_by_label(label).is_none() {
-        if label.starts_with("📡 Radio") || label.starts_with("🔌 Sources") {
+        if ["📡 Radio", "🔌 Sources", "📤 Share"].iter().any(|t| label.starts_with(t)) {
             let chip = h
                 .query_all_by(|n| n.label().is_some_and(|l| l.ends_with("  ⏷") && ["📡  ", "📁  ", "○  "].iter().any(|i| l.starts_with(i))))
                 .next()
@@ -124,6 +124,9 @@ fn side_tab(h: &mut Harness<'static, App>, label: &str) {
         run_for(h, 200);
     }
     assert!(wait_until(h, |h| h.query_by_label(label).is_some()), "no {label} tab");
+    // Hover first: a click right after another moves the pointer and can be lost.
+    h.get_by_label(label).hover();
+    run_for(h, 20);
     h.get_by_label(label).click();
     run_for(h, 100);
 }
@@ -232,7 +235,7 @@ fn add_source_page_and_cancel() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
     assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
-    side_tab(&mut h, "📡 Radio");
+    side_tab(&mut h, "📡 Radio settings");
     run_for(&mut h, 100);
     assert!(h.query_by_label("Source").is_some(), "no source picker on the Radio tab");
     side_tab(&mut h, "🔌 Sources");
@@ -498,8 +501,8 @@ fn render_menu_and_settings() {
     );
 }
 
-/// The side panel's Sources, Radio and Receivers tabs, the new-source page and every Settings page,
-/// in Advanced (`<name>`) and Simple (`<name>_simple`) mode.
+/// The Radio page's tabs, Listen's side-panel tabs, the new-source page and every Settings page and
+/// tab, in Advanced (`<name>`) and Simple (`<name>_simple`) mode.
 #[test]
 #[ignore]
 fn render_side_panel_and_settings() {
@@ -510,9 +513,14 @@ fn render_side_panel_and_settings() {
         let tag = if advanced { "" } else { "_simple" };
         assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
         run_for(&mut h, 500);
-        for (tab, name) in [("📡 Radio", "radio_tab"), ("🎧 Receivers (VFO)", "receivers_tab"), ("🔌 Sources", "sources_tab")] {
+        let mut tabs = vec![("📡 Radio settings", "radio_tab"), ("📤 Share", "share_tab"), ("📰 Station", "station_tab"), ("🔊 Sound", "sound_tab"), ("📻 Tune", "tune_tab")];
+        if advanced {
+            tabs.push(("🎧 Receivers (VFO)", "receivers_tab"));
+        }
+        tabs.push(("🔌 Sources", "sources_tab"));
+        for (tab, name) in tabs {
             side_tab(&mut h, tab);
-            run_for(&mut h, 200);
+            run_for(&mut h, 300);
             save(&mut h, &format!("{name}{tag}"));
         }
         h.get_by_label("➕  Add source").click();
@@ -540,6 +548,18 @@ fn render_side_panel_and_settings() {
             h.get_by_label(page).click();
             run_for(&mut h, 200);
             save(&mut h, &format!("settings_{name}{tag}"));
+            let sub: &[(&str, &str)] = match name {
+                "window" => &[("⌨ Keys and mouse", "keys"), ("💾 Set-ups", "setups"), ("🔄 Updates", "updates"), ("🎨 Look", "look")],
+                "network" => &[("🔌 Other programs", "programs"), ("📶 Ham networks", "ham"), ("🏠 Home Assistant", "home")],
+                _ => &[],
+            };
+            for (label, sub) in sub {
+                h.get_by_label(label).hover();
+                run_for(&mut h, 20);
+                h.get_by_label(label).click();
+                run_for(&mut h, 200);
+                save(&mut h, &format!("settings_{name}_{sub}{tag}"));
+            }
         }
     }
 }
@@ -1266,7 +1286,7 @@ fn atsmini_typed_frequency_sets_band_and_mode() {
     use egui_kittest::kittest::Queryable;
     let mut h = atsmini_demo();
     assert!(wait_until(&mut h, |h| h.state().receiver_mode_and_width().is_some()), "no receiver");
-    side_tab(&mut h, "📡 Radio");
+    side_tab(&mut h, "📡 Radio settings");
     assert!(wait_until(&mut h, |h| h.query_by_label("Frequencies").is_some()), "the Radio tab's ATS-Mini part");
     h.get_by_label("USB").click();
     assert!(wait_until(&mut h, |h| h.state().receiver_mode_and_width().is_some_and(|m| m.0 == "Usb")), "the receiver did not follow the radio: {:?}", h.state().atsmini_state());
@@ -1841,7 +1861,7 @@ fn calibration_finds_the_demo_offset() {
     );
     h.state_mut()
         .set_device_settings(serde_json::json!({ "ppm": 10 }));
-    side_tab(&mut h, "📡 Radio");
+    side_tab(&mut h, "📡 Radio settings");
     assert!(
         wait_until(&mut h, |h| h.query_by_label("Calibrate…").is_some()),
         "no Calibrate button"
@@ -3367,20 +3387,23 @@ fn record_sound_and_iq_on_the_demo() {
     _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Radio tab: the input corrections are there for every radio, and IQ over UDP reaches a listener
-/// on this computer while the radio keeps running.
+/// Radio page: the input corrections are on Radio settings for every radio, and IQ over UDP (Share)
+/// reaches a listener on this computer while the radio keeps running.
 #[test]
 fn iq_over_udp_and_input_corrections() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
     assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
-    side_tab(&mut h, "📡 Radio");
+    side_tab(&mut h, "📡 Radio settings");
     run_for(&mut h, 100);
-    for label in ["Swap I/Q", "Remove DC", "IQ balance", "Send"] {
+    for label in ["Swap I/Q", "Remove DC", "IQ balance", "Offset tuning"] {
         assert!(h.query_by_label(label).is_some(), "no {label}");
     }
     h.get_by_label("Remove DC").click();
     assert!(wait_until(&mut h, |h| h.state().device_settings()["dc_block"] == true), "DC removal did not reach the radio");
+    // Sending the radio's IQ elsewhere is the Radio page's Share tab.
+    side_tab(&mut h, "📤 Share");
+    assert!(h.query_by_label("Send").is_some(), "no Send on the Share tab");
     let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let info = sdr_core::DeviceInfo { driver: "iqudp".into(), id: format!("iqudp://127.0.0.1:{port}?fmt=cs16&rate=2048000"), label: String::new() };
     let mut rx = sdr_plugin_api::DevicePlugin::open(&sdr_dev_rawiq::RawIq("iqudp"), &info).unwrap();
@@ -3394,7 +3417,6 @@ fn iq_over_udp_and_input_corrections() {
     h.get_by_label("Stop").click();
     run_for(&mut h, 100);
     assert!(h.query_by_label("Send").is_some());
-    assert!(h.query_by_label("Offset tuning").is_some(), "no offset tuning");
     // The selected receiver's own IQ as a loopback, which a raw IQ source opens.
     h.get_by_label("Loopback").scroll_to_me();
     run_for(&mut h, 100);
@@ -4118,7 +4140,7 @@ fn calibration_on_fm_stations_needs_no_frequency() {
     let mut h = harness(Some("demo"));
     assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
     h.state_mut().set_device_settings(serde_json::json!({ "ppm": 10 }));
-    side_tab(&mut h, "📡 Radio");
+    side_tab(&mut h, "📡 Radio settings");
     assert!(wait_until(&mut h, |h| h.query_by_label("Calibrate…").is_some()), "no Calibrate button");
     h.get_by_label("Calibrate…").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("⚡  Measure on FM stations").is_some()), "no automatic button");
@@ -4403,7 +4425,7 @@ fn sharing_the_radio_over_rtl_tcp() {
     use sdr_plugin_api::DevicePlugin;
     let mut h = harness(Some("demo"));
     assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
-    side_tab(&mut h, "📡 Radio");
+    side_tab(&mut h, "📤 Share");
     run_for(&mut h, 100);
     assert!(h.query_by_label("📡  Share this radio").is_some(), "no share button");
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -4682,7 +4704,7 @@ fn atsmini_demo_tunes_follows_and_shows_one_sideband() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("atsmini://demo"));
     assert!(wait_until(&mut h, |h| h.state().centre_and_offset().0 == 13_920_000.0), "the radio's dial: {:?}", h.state().atsmini_state());
-    side_tab(&mut h, "📡 Radio");
+    side_tab(&mut h, "📡 Radio settings");
     save(&mut h, "atsmini_radio");
     assert!(wait_until(&mut h, |h| h.query_by_label("Frequencies").is_some()), "the Radio tab's ATS-Mini part");
     h.state_mut().atsmini_pick("FT8", 14074.0);

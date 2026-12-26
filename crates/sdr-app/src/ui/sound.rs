@@ -182,10 +182,8 @@ pub(crate) fn rds_drawable(v: &mut Value) {
 }
 
 /// Station info for broadcast FM (RDS) and detected sub-audible tones. Shown above the controls.
-/// Returns an RDS alternative frequency (Hz) the user clicked, to retune there.
-pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) -> Option<f64> {
-    let mut go = None;
-    if mode == Mode::Wfm {
+pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) {
+    if mode == Mode::Wfm && theme::fold(ui, "Station", "The station's name and programme, as it sends them itself (RDS).") {
         let rds = h.rds.as_ref();
         let text = |key: &str| {
             rds.and_then(|r| r[key].as_str())
@@ -193,8 +191,9 @@ pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) -> Option<f6
                 .filter(|s| !s.is_empty())
         };
         let ps = text("ps");
-        if ps.is_some() || h.stereo {
-            theme::section(ui, "Station");
+        if ps.is_none() && !h.stereo {
+            ui.label(RichText::new("Waiting for the station's name (RDS). It needs a clear signal: tune to a strong station, or scan the band in the station list below.").color(theme::TEXT_DIM));
+        } else {
             ui.horizontal(|ui| {
                 if let Some(ps) = ps {
                     ui.label(RichText::new(ps).strong().size(16.0).color(theme::TEXT))
@@ -238,19 +237,6 @@ pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) -> Option<f6
                     .map(|a| a.iter().filter_map(Value::as_f64).map(|k| format!("{:.1}", k / 1000.0)).collect::<Vec<_>>().join(", "))
                     .unwrap_or_default()
             };
-            let afs: Vec<f64> = rds.and_then(|r| r["af_khz"].as_array()).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-            if !afs.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Same programme on").small().color(theme::TEXT_DIM))
-                        .on_hover_text("Other frequencies with the same programme (RDS alternative frequencies)");
-                    for k in afs {
-                        if ui.small_button(format!("{:.1}", k / 1000.0)).on_hover_text("Tune there: the same programme, maybe stronger").clicked() {
-                            go = Some(k * 1e3);
-                        }
-                    }
-                    ui.label(RichText::new("MHz").small().color(theme::TEXT_DIM));
-                });
-            }
             let others: Vec<String> = rds
                 .and_then(|r| r["eon"].as_array())
                 .map(|a| {
@@ -290,6 +276,20 @@ pub(crate) fn heard_panel(ui: &mut egui::Ui, mode: Mode, h: &Heard) -> Option<f6
         ui.label(RichText::new(format!("AFC {hz:+.0} Hz")).small().color(theme::TEXT_DIM))
             .on_hover_text("How far the automatic frequency control has moved to follow the carrier");
     }
+}
+
+/// The station's other frequencies (RDS alternative frequencies) as buttons; the one clicked (Hz).
+pub(crate) fn af_buttons(ui: &mut egui::Ui, h: &Heard) -> Option<f64> {
+    let afs: Vec<f64> = h.rds.as_ref().and_then(|r| r["af_khz"].as_array()).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+    let mut go = None;
+    ui.horizontal_wrapped(|ui| {
+        for k in afs {
+            if ui.small_button(format!("{:.1}", k / 1000.0)).on_hover_text("Tune there: the same programme, maybe stronger").clicked() {
+                go = Some(k * 1e3);
+            }
+        }
+        ui.label(RichText::new("MHz").small().color(theme::TEXT_DIM));
+    });
     go
 }
 
@@ -316,11 +316,7 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
                 .id_salt("wfm-settings")
                 .default_open(false)
                 .show(ui, |ui| {
-                    theme::section_help(
-                        ui,
-                        "Broadcast sound",
-                        "How FM broadcast stations are played.",
-                    );
+                    if theme::fold(ui, "Broadcast sound", "How FM broadcast stations are played.") {
                     ui.checkbox(&mut s.stereo, "Stereo").on_hover_text(
                         "Play stations in stereo when they send it and the signal is clean. Turn off for weak, hissy stations: mono is much quieter.",
                     );
@@ -334,11 +330,8 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
                         "The Eastern European stereo system on the old OIRT band (polar modulation on 31.25 kHz). Leave off for the normal 87.5–108 MHz band.",
                     );
                     fm_nr(ui, &mut s.fm_nr);
-                    theme::section_help(
-                        ui,
-                        "SCA subcarrier",
-                        "Some FM stations hide an extra programme (background music, reading services) above the main sound. Pick its frequency to hear it.",
-                    );
+                    }
+                    if theme::fold(ui, "SCA subcarrier", "Some FM stations hide an extra programme (background music, reading services) above the main sound. Pick its frequency to hear it.") {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut s.sca, Sca::Off, "Off")
                             .on_hover_text("Play the normal programme.");
@@ -348,25 +341,19 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
                         ui.selectable_value(&mut s.sca, Sca::F92, "92 kHz")
                             .on_hover_text("Tune the hidden 92 kHz SCA subcarrier instead of the main programme.");
                     });
-                    theme::section_help(
-                        ui,
-                        "De-emphasis",
-                        "Undoes the treble boost FM stations add before transmitting. Choose your region: the wrong one sounds dull or harsh.",
-                    );
+                    }
+                    if theme::fold(ui, "De-emphasis", "Undoes the treble boost FM stations add before transmitting. Choose your region: the wrong one sounds dull or harsh.") {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut s.deemphasis_us, 50.0, "50 µs · Europe")
                             .on_hover_text("For FM broadcast in Europe, Asia, Africa and Australia. The wrong setting makes stations sound dull or harsh.");
                         ui.selectable_value(&mut s.deemphasis_us, 75.0, "75 µs · Americas")
                             .on_hover_text("For FM broadcast in North and South America and South Korea. The wrong setting makes stations sound dull or harsh.");
                     });
+                    }
                 });
         }
         Mode::Nfm => {
-            theme::section_help(
-                ui,
-                "FM",
-                "How far this transmitter swings its frequency, and an optional tone that only opens the sound for one group of users.",
-            );
+            if theme::fold(ui, "FM", "How far this transmitter swings its frequency, and an optional tone that only opens the sound for one group of users.") {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut s.nfm_deviation_hz, 5000.0, "Normal (5 kHz)")
                     .on_hover_text("For 25 kHz and most 12.5 kHz channels: marine, PMR446, amateur, business radio.");
@@ -378,13 +365,10 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
                 "Cuts the low hidden CTCSS/DCS tone (below 300 Hz) out of what you hear, so it does not hum.",
             );
             fm_nr(ui, &mut s.fm_nr);
+            }
         }
         Mode::Am => {
-            theme::section_help(
-                ui,
-                "AM",
-                "How the receiver recovers the sound from the carrier.",
-            );
+            if theme::fold(ui, "AM", "How the receiver recovers the sound from the carrier.") {
             ui.checkbox(&mut s.am_sync, "Synchronous (sync AM)").on_hover_text(
                 "Locks onto the station's carrier instead of following the envelope. Reduces distortion when the signal fades (shortwave) and lets you pick one sideband.",
             );
@@ -399,13 +383,9 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
             ui.checkbox(&mut s.am_boxcar, "Boxcar audio filter").on_hover_text(
                 "A simple averaging low-pass whose first null sits at the filter edge: softer treble, less hiss and splatter from the next channel.",
             );
+            }
         }
-        Mode::Cw => {
-            theme::section_help(
-                ui,
-                "CW sideband",
-                "Which side of the frequency Morse signals are heard on. Swap it to dodge a station next door.",
-            );
+        Mode::Cw if theme::fold(ui, "CW sideband", "Which side of the frequency Morse signals are heard on. Swap it to dodge a station next door.") => {
             sideband(
                 ui,
                 &mut s.cw_sideband,
@@ -417,11 +397,7 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
     }
 
     if ssb_like {
-        theme::section_help(
-            ui,
-            "Volume control (AGC)",
-            "Keeps loud and quiet stations at a similar volume, so a strong signal does not blast you after a weak one.",
-        );
+        if theme::fold(ui, "Volume control (AGC)", "Keeps loud and quiet stations at a similar volume, so a strong signal does not blast you after a weak one.") {
         let agc_name = |a: &AgcMode| match a {
             AgcMode::Off => "Off (fixed gain)",
             AgcMode::Fast => "Fast",
@@ -457,12 +433,8 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
             ui.add(egui::Slider::new(&mut s.manual_gain_db, -20.0..=60.0).suffix(" dB").text("gain"))
                 .on_hover_text("Fixed audio gain while AGC is off. Raise it for weak signals; lower it if strong ones distort.");
         }
-
-        theme::section_help(
-            ui,
-            "Noise",
-            "Cleans up the sound: clicks from electrical gear, steady hiss and whistles.",
-        );
+        }
+        if theme::fold(ui, "Noise", "Cleans up the sound: clicks from electrical gear, steady hiss and whistles.") {
         let mut nb = s.nb_threshold.is_some();
         if ui
             .checkbox(&mut nb, "Noise blanker")
@@ -491,13 +463,10 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
             if v == 0.0 { "off".into() } else { format!("{:.0} %", v * 100.0) }
         }))
         .on_hover_text("Reduces steady hiss so voices stand out. Too much makes speech sound watery; 30–60 % is a good start.");
+        }
     }
 
-    theme::section_help(
-        ui,
-        "Whistle notch",
-        "Cuts one pitch out of the sound, for a whistle that stays put.",
-    );
+    if theme::fold(ui, "Whistle notch", "Cuts one pitch out of the sound, for a whistle that stays put.") {
     let mut notch = s.notch_hz.is_some();
     ui.horizontal(|ui| {
         if ui
@@ -519,7 +488,8 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
             .on_hover_text("Drag or type the pitch of the whistle to remove");
         }
     });
-    theme::section_help(ui, "Sound", "Shape what you hear after the receiver.");
+    }
+    if theme::fold(ui, "Shape the sound", "Shape what you hear after the receiver.") {
     let mut hp = s.highpass_hz.is_some();
     ui.horizontal(|ui| {
         if ui.checkbox(&mut hp, "Cut below").on_hover_text("An audio high-pass: removes hum and rumble below this pitch.").changed() {
@@ -538,14 +508,12 @@ pub(crate) fn controls(ui: &mut egui::Ui, s: &mut Settings) {
     ui.checkbox(&mut s.audio_view, "Show the sound (spectrum, waterfall, scope)").on_hover_text(
         "Draws the receiver's audio below: its spectrum and waterfall up to 24 kHz, the waveform, the level and, for a test tone, the SINAD.",
     );
-    theme::section_help(
-        ui,
-        "For other programs",
-        "Feed this receiver to another decoder program through the sound output.",
-    );
+    }
+    if theme::fold(ui, "For other programs", "Feed this receiver to another decoder program through the sound output.") {
     ui.checkbox(&mut s.raw_iq, "Raw IQ to the sound output").on_hover_text(
         "Sends the receiver's filtered signal itself (I left, Q right) instead of sound, for other programs that decode it. You will hear noise.",
     );
+    }
 }
 
 /// Baseband MPX spectrum (0..Nyquist) with the chosen SCA subcarrier marked. A tab-body view on
@@ -557,7 +525,9 @@ pub(crate) fn mpx_view(ui: &mut egui::Ui, h: &Heard) {
     if db.len() < 2 || *nyquist <= 0.0 {
         return;
     }
-    theme::section(ui, "MPX spectrum");
+    if !theme::fold(ui, "MPX spectrum", "The FM signal before it becomes sound, with the subcarrier you picked marked.") {
+        return;
+    }
     let w = ui.available_width().min(380.0);
     let (resp, painter) = ui.allocate_painter(egui::vec2(w, 96.0), egui::Sense::hover());
     let rect = resp.rect;
@@ -630,7 +600,9 @@ pub(crate) fn audio_view(ui: &mut egui::Ui, h: &mut Heard) {
         ui.label(RichText::new("Waiting for sound…").small().color(theme::TEXT_FAINT));
         return;
     };
-    theme::section(ui, "Sound");
+    if !theme::fold(ui, "Sound picture", "What you hear, drawn: its spectrum and waterfall, the waveform and the level.") {
+        return;
+    }
     let num = |k: &str| p[k].as_f64().unwrap_or(f64::NAN);
     ui.label(RichText::new(format!("Level {:.0} dB · peak {:.0} dB · strongest {:.0} Hz · SINAD {:.1} dB", num("rms_db"), num("peak_db"), num("tone_hz"), num("sinad_db"))).small().color(theme::TEXT_DIM))
         .on_hover_text("Level and peak in dB of full scale. SINAD compares the strongest tone with everything else: feed a test tone and a higher number means a cleaner receiver.");

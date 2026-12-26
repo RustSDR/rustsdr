@@ -414,7 +414,7 @@ impl App {
     pub(crate) fn spectrum_settings(&mut self, ui: &mut egui::Ui) {
         let before = self.prefs.spec.fft;
         let dim = |ui: &mut egui::Ui, t: &str| ui.label(RichText::new(t).small().color(theme::TEXT_DIM));
-        theme::section(ui, "Spectrum");
+        if theme::fold(ui, "Spectrum", "How the spectrum line is measured and drawn.") {
         egui::Grid::new("spectrum-opts").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             let s = &mut self.prefs.spec;
             ui.label("FFT window");
@@ -562,8 +562,9 @@ impl App {
                 self.save_spectrum_png();
             }
         });
+        }
 
-        theme::section(ui, "Waterfall");
+        if theme::fold(ui, "Waterfall", "How the waterfall scrolls and which colours it uses.") {
         egui::Grid::new("waterfall-opts").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             let s = &mut self.prefs.spec;
             ui.label("Colours");
@@ -614,6 +615,7 @@ impl App {
                 self.save_waterfall();
             }
         });
+        }
         if self.prefs.spec.fft != before {
             self.rig.engine.send(Command::SetSpectrumOptions(self.prefs.spec.fft));
         }
