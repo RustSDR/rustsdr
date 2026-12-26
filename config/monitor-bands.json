@@ -9,6 +9,14 @@
  },
  {
   "group": "TETRA",
+  "name": "TETRA downlink, Europe emergency services · 390–395 MHz",
+  "lo_hz": 390000000,
+  "hi_hz": 395000000,
+  "channel_hz": 25000,
+  "kind": "TETRA"
+ },
+ {
+  "group": "TETRA",
   "name": "TETRA uplink · 410–430 MHz",
   "lo_hz": 410000000,
   "hi_hz": 430000000,
