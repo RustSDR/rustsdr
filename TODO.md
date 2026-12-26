@@ -303,7 +303,6 @@ Read: github.com/arthurtumanyan/digital-radio-monitor (GPL-3.0, Python; README);
 - [ ] Talkgroup and radio-ID names imported from CSV: dsd-fme `group.csv`, trunk-recorder, RadioReference exports, unit tags; and exported. S.
 - [ ] A centre for several receivers on one dongle: at least 20 kHz from the DC spike, and every receiver's mirror image (2 × centre − f; an RTL-SDR rejects it by only 25–40 dB) at least 25 kHz from every other receiver (`pick_center` in `server/channelizer.py`); offered when receivers are added or "fit all receivers" is pressed. S.
 - [ ] Squelch in front of the decoders with 0.5 s pre-roll and 1.5 s hang (saves CPU on quiet channels); a watchdog that restarts the radio when samples keep dropping. S.
-- [ ] Prometheus `/metrics` on `rustsdr serve` and the node (channel health, decodes, calls, alerts, drops), behind the existing token. S.
 - [ ] Uploads of finished calls to Rdio Scanner, OpenMHz or Broadcastify Calls, per talkgroup allow and deny; off by default and only where sharing such recordings is legal. S–M.
 
 ### From JR-D Receiver (closed, paid; features only)
