@@ -766,7 +766,7 @@ impl App {
                 for n in list.iter().take(20) {
                     ui.label(&n.name);
                     ui.label(n.mhz.map_or("—".into(), |f| format!("{f:.3} MHz")));
-                    let climb = n.climb.map_or("", |c| if c > 1.0 { " ↑" } else if c < -1.0 { " ↓" } else { "" });
+                    let climb = n.climb.map_or("", |c| if c > 1.0 { " ⬆" } else if c < -1.0 { " ⬇" } else { "" });
                     ui.label(n.alt.map_or("—".into(), |a| format!("{a:.0} m{climb}")));
                     ui.label(format!("{:.0} km", n.km));
                     ui.label(RichText::new(format!("{} UTC", n.when)).color(theme::TEXT_DIM));
