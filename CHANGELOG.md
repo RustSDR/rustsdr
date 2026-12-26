@@ -80,6 +80,8 @@ What changed for users, newest first. The git history has the detail.
   measured pressure; before the calibration is in, no guessed values are shown.
 - RS41 sondes show their subtype (RS41-SG, -SGP, -SGM), firmware, mainboard, whether burst kill
   is on and the kill countdown once it runs.
+- Landing prediction: a button asks SondeHub's flight predictor where the selected balloon will
+  land and draws the path, burst and landing on the map; only the balloon's own data is sent.
 - Nearby sondes: one button asks SondeHub which sondes were heard within 300 km in the last hour,
   with your position rounded to about 10 km and only after a one-time question; a click tunes.
 - The SAME/EAS decoder is in the AI's decoder list, the band list (the seven NOAA Weather Radio
