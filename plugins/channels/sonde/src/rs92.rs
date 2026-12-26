@@ -3,11 +3,12 @@
 //! blocks. The RS92 sends raw GPS pseudoranges, not a position: with a GPS almanac the user
 //! downloaded (never bundled) [`crate::gps`] solves them to a fix; without one the event carries
 //! the serial and frame number only. The GPS block layout (PRN packing, the PRN 32 quirk, chip and
-//! Doppler scales) is ported from xng's `rs92/mod.rs` (MIT OR Apache-2.0, see THIRD_PARTY.md).
-//! PTU needs the 512-byte calibration and is not decoded.
+//! Doppler scales) is ported from xng's `rs92/mod.rs` (MIT OR Apache-2.0, see THIRD_PARTY.md), and
+//! so is the PTU: once all 32 calibration fragments are in, temperature, humidity and pressure.
 
 use super::{GPS_LEAP_S, Slicer, Telemetry, crc16, le, stamp, sync};
 use crate::gps::{self, Measurement, NavData};
+use std::collections::HashMap;
 
 pub const CHIP_RATE: f64 = 4800.0;
 pub const FRAME_LEN: usize = 240;
@@ -117,6 +118,65 @@ pub fn gps_raw(g: &[u8]) -> Option<(u32, Vec<Measurement>)> {
     Some((tow_ms, meas))
 }
 
+/// One sonde's 512-byte calibration, sent 16 bytes a frame (fragment index at 0x17, bytes at 0x18,
+/// inside the CRC-checked configuration block).
+struct Cal {
+    bytes: [u8; 512],
+    have: u32,
+}
+
+impl Default for Cal {
+    fn default() -> Self {
+        Self { bytes: [0; 512], have: 0 }
+    }
+}
+
+impl Cal {
+    fn add(&mut self, f: &[u8]) {
+        if let (Some(&k), Some(frag)) = (f.get(0x17), f.get(0x18..0x28))
+            && k < 32
+        {
+            self.bytes[16 * k as usize..][..16].copy_from_slice(frag);
+            self.have |= 1 << k;
+        }
+    }
+
+    /// The coefficients by index, once complete: from 0x40, 66 records of an index byte and an f32.
+    fn coeffs(&self) -> Option<[f32; 256]> {
+        (self.have == u32::MAX).then(|| {
+            let mut c = [0f32; 256];
+            for r in self.bytes[0x40..0x40 + 66 * 5].as_chunks::<5>().0 {
+                c[r[0] as usize] = f32::from_le_bytes([r[1], r[2], r[3], r[4]]);
+            }
+            c
+        })
+    }
+}
+
+/// Temperature (°C), humidity (%) and pressure (hPa) from the PTU block's eight 24-bit channels:
+/// each sensor channel against reference channels 3 and 6 or 7, `x = 1 / (c[k+7] - (ref1 - ch) /
+/// (ref1 - ref))`, then the 5th-degree polynomial `c[k..k+6]` in `x` (temperature k = 30, humidity
+/// 40 and 50 (the higher), pressure 10).
+fn ptu(c: &[f32; 256], m: &[u8]) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let ch = |k: usize| le(m, 3 * k, 3).unwrap_or(0) as f64;
+    let (ref1, ref3, ref4) = (ch(3), ch(6), ch(7));
+    let value = |reading: f64, reference: f64, base: usize| {
+        let span = ref1 - reference;
+        let x = 1.0 / (c[base + 7] as f64 - (ref1 - reading) / span);
+        let p = (0..6).rev().fold(0.0, |acc, k| acc * x + c[base + k] as f64);
+        (span != 0.0 && p.is_finite()).then_some(p)
+    };
+    let t = value(ch(0), ref4, 30).filter(|t| (-120.0..80.0).contains(t));
+    let rh = match (value(ch(1), ref3, 40), value(ch(2), ref3, 50)) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+    .filter(|h| (-20.0..150.0).contains(h))
+    .map(|h| h.clamp(0.0, 100.0));
+    let p = value(ch(5), ref4, 10).filter(|p| (0.0..1200.0).contains(p));
+    (t, rh, p)
+}
+
 /// One RS92 receiver.
 pub struct Rs92 {
     slicer: Slicer,
@@ -125,11 +185,25 @@ pub struct Rs92 {
     chips: Option<(bool, Vec<f32>)>,
     /// The GPS almanac the user downloaded, for positions.
     pub nav: Option<NavData>,
+    /// Calibration per serial.
+    cal: HashMap<String, Cal>,
 }
 
 impl Rs92 {
     pub fn new(rate: f64) -> Self {
-        Self { slicer: Slicer::new(CHIP_RATE, rate), window: 0, chips: None, nav: None }
+        Self { slicer: Slicer::new(CHIP_RATE, rate), window: 0, chips: None, nav: None, cal: HashMap::new() }
+    }
+
+    /// A whole frame: decode it, collect its calibration fragment, and add the PTU once complete.
+    fn frame(&mut self, f: &[u8], now: f64) -> Option<Telemetry> {
+        let mut t = decode(f, self.nav.as_ref().map(|n| (n, now)))?;
+        let cal = self.cal.entry(t.serial.clone()).or_default();
+        cal.add(f);
+        let m = f.get(0x2C..0x44).filter(|m| f[0x2A..0x2C] == [0x69, 0x0C] && crc16(m) as u64 == le(f, 0x44, 2).unwrap_or(0));
+        if let (Some(c), Some(m)) = (cal.coeffs(), m) {
+            (t.temperature_c, t.humidity_pct, t.pressure_hpa) = ptu(&c, m);
+        }
+        Some(t)
     }
 
     /// Feeds one discriminator sample.
@@ -147,7 +221,7 @@ impl Rs92 {
             f.extend(chips.chunks(20).map(|b| (0..8).fold(0u8, |a, k| a | ((b[2 * k + 3] > b[2 * k + 2]) as u8) << k)));
             // GPS time: Unix time from 1980-01-06 plus the 18 leap seconds since.
             let now = crate::imet4::system_clock() - 315_964_800.0 + 18.0;
-            return decode(&f, self.nav.as_ref().map(|n| (n, now)));
+            return self.frame(&f, now);
         }
         if let Some(inv) = sync(self.window, SYNC, 60, 2) {
             self.chips = Some((inv, Vec::with_capacity(20 * FRAME_LEN)));
@@ -173,13 +247,18 @@ pub mod synth {
         f[0x1A..0x1C].copy_from_slice(&freq_value.to_le_bytes());
         f[0x1C..0x1E].copy_from_slice(&[0xFF, 0xFF]);
         f[0x48..0x4C].copy_from_slice(&tow_ms.to_le_bytes());
+        seal(&mut f);
+        f
+    }
+
+    /// Writes every block's header and CRC (after changing its data).
+    pub fn seal(f: &mut [u8; FRAME_LEN]) {
         for (at, id, words) in [(0x06, 0x65, 0x10), (0x2A, 0x69, 0x0C), (0x46, 0x67, 0x3D), (0xC4, 0x68, 0x05)] {
             let end = at + 2 + 2 * words as usize;
             (f[at], f[at + 1]) = (id, words);
             let c = crc16(&f[at + 2..end]).to_le_bytes();
             f[end..end + 2].copy_from_slice(&c);
         }
-        f
     }
 
     /// On-air chips: a few more preamble bytes, then the frame, each byte 8N1 in Manchester.
@@ -199,6 +278,42 @@ mod tests {
 
     fn hex(s: &str) -> Vec<u8> {
         s.split_whitespace().map(|h| u8::from_str_radix(h, 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn ptu_once_the_calibration_is_in() {
+        // Coefficients: temperature -50 + 10x, humidity 55 and 60 (the higher wins), pressure 850,
+        // each with c[k+7] = 1.5 so a reading halfway between its references gives x = 1.
+        let mut table = [0u8; 512];
+        let coef = [(30, -50.0f32), (31, 10.0), (37, 1.5), (40, 55.0), (47, 1.5), (50, 60.0), (57, 1.5), (10, 850.0), (17, 1.5)];
+        for (r, (k, v)) in table[0x40..].as_chunks_mut::<5>().0.iter_mut().zip(coef) {
+            r[0] = k;
+            r[1..].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut rs = Rs92::new(48_000.0);
+        let with = |k: usize, ptu: &[u32; 8]| {
+            let mut f = frame(k as u16, "M1234567", 0, 0);
+            f[0x17] = k as u8;
+            f[0x18..0x28].copy_from_slice(&table[16 * k..][..16]);
+            for (i, v) in ptu.iter().enumerate() {
+                f[0x2C + 3 * i..][..3].copy_from_slice(&v.to_le_bytes()[..3]);
+            }
+            seal(&mut f);
+            f
+        };
+        // ref1 (channel 3) 1000, the other references (6, 7) 0, every sensor at 500.
+        let ptu = [500, 500, 500, 1000, 0, 500, 0, 0];
+        for k in 0..31 {
+            let t = rs.frame(&with(k, &ptu), 0.0).unwrap();
+            assert_eq!(t.temperature_c, None, "fragment {k}: not complete yet");
+        }
+        let t = rs.frame(&with(31, &ptu), 0.0).unwrap();
+        assert_eq!((t.temperature_c, t.humidity_pct, t.pressure_hpa), (Some(-40.0), Some(60.0), Some(850.0)));
+        // A PTU block with a bad CRC gives no readings, the rest of the frame stays.
+        let mut bad = with(5, &ptu);
+        bad[0x30] ^= 1;
+        let t = rs.frame(&bad, 0.0).unwrap();
+        assert_eq!((t.serial.as_str(), t.temperature_c), ("M1234567", None));
     }
 
     #[test]

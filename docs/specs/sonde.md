@@ -413,7 +413,11 @@ Bytes D8–EF (24 bytes) are Reed-Solomon parity (optional, see §4.4).
 **Position: not sent.** The RS92 sends raw GPS pseudoranges (bytes 4E–C1: PRN list, status, 12 × 8-byte measurements);
 the receiver must solve the position itself with GPS orbit data (almanac or broadcast ephemeris). That is out of scope:
 a minimal RS92 decoder emits `model "RS92"`, `serial`, `frame` and leaves `lat`/`lon`/`alt_m`/speed `None` (Open question
-4). PTU needs the 512-byte calibration and is **not** decoded (`None`).
+4). PTU (implemented, from xng): once all 32 fragments are in, the 512-byte table holds from 0x40 66 five-byte
+records (coefficient index, f32 LE). The PTU block (2C–43, its own CRC) has eight 24-bit LE channels: temperature 0,
+humidity 1 and 2, reference 3, pressure 5, references 6 and 7. A channel is `x = 1 / (c[k+7] − (ref3 − ch) /
+(ref3 − ref))`, then `c[k] + c[k+1]·x + … + c[k+5]·x⁵`: temperature k = 30 against channel 7, humidity k = 40 and 50
+against channel 6 (the higher of the two, clamped to 0–100 %), pressure k = 10 against channel 7.
 
 Emit when the configuration block CRC is good (serial and frame number come from it).
 
