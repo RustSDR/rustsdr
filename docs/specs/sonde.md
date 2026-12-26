@@ -22,7 +22,8 @@ unsigned 24-bit, "f32" = IEEE-754 single.
 - **Implemented in:** `plugins/channels/sonde/src/` (`dfm.rs`, `m10.rs` for M10 and M20, `rs92.rs`, `imet4.rs`,
   `imet54.rs`; shared front end, slicer, plausibility check and the RS41 in `lib.rs`; the track check in
   `track.rs`; RS92 position in `gps.rs`).
-  Meisei, SRS-C50, MRZ and Horus are in the same folder but not in this spec. CRC-16 (poly 0x1021) is the
+  Meisei, SRS-C50, MRZ and Horus are in the same folder but not in this spec; GTH3, PS-B3 and RD41 (`gth3.rs`,
+  `psb3.rs`, `rd41.rs`) are summarised in §9–§11. CRC-16 (poly 0x1021) is the
   shared `sdr_dsp::crc::crc16` (`crates/sdr-dsp/src/crc.rs`), used for the RS41, RS92 (init 0xFFFF) and iMet-4
   (init 0x1D0F).
 - **Done:** §0.1 `model` field (RS41 included) and the plausibility drop; §1 DFM frame, Hamming, DAT/CONF, serial,
@@ -105,7 +106,7 @@ twice within 60 s before it is reported.
 
 Frame time: `extra.time_utc` HH:MM:SS, plus `extra.date_utc` YYYY-MM-DD where the sonde sends a date or GPS
 week. GPS-time types (RS41 block 0x7C, M20, RS92) subtract 18 leap seconds; the M10 Trimble subtracts the leap
-seconds it sends at 0x1F; the DFM, M10 Gtop, iMet, MRZ-H1, SRS-C50, Meisei and Horus are taken as UTC. The RS92's
+seconds it sends at 0x1F; the DFM, M10 Gtop, iMet, MRZ-H1, SRS-C50, Meisei, PS-B3 and Horus are taken as UTC. The RS92's
 week comes from the receiver's clock, so it is only stamped once a fix is solved. Meisei (frame kind = high byte of
 value 7, 0x30 the GPS frame): the iMS-100's GPS frame has milliseconds into the minute (value 10, big-endian),
 hour and minute bytes (11) and the date as decimal DD·1000 + MM·10 + the year's last digit (12), the decade from
@@ -122,7 +123,7 @@ learned from its timed frames (at least 10 frames apart, 0.2–2.5 s a frame, ga
 `extra.time_estimated`.
 
 Every 5 s the receiver sends a `sonde_status` event: `syncs` (sync words caught, by every type using the shared
-sync search: RS41, RS92, DFM, M10/M20, iMet-54, Meisei, MRZ), `frames` (decoded), `snr_db` (the best) and `secs`.
+sync search: RS41, RS92, DFM, M10/M20, iMet-54, Meisei, MRZ, GTH3, PS-B3, RD41), `frames` (decoded), `snr_db` (the best) and `secs`.
 The app steps the gain down 6 dB when 15 s of them show SNR ≥ 25 dB, 5 or more syncs and no frame (a close sonde
 overloads the tuner while the converter still reads about −30 dBFS, so clip detection misses it), at most 20 dB
 below where it was, then 3 dB back up per 15 s once nothing reaches 25 dB; only with the gain set by hand, and
@@ -641,6 +642,42 @@ first 64-bit block on air (8N1 bits removed), packed MSB-first: `12 79 4E 78 4F 
   fixed vectors.
 - Keep per-sonde state (DFM serial halves and packet cycle, iMet ID) keyed by (`model`, `serial`) or, before the serial
   is known, by type; drop stale state after ~60 s without frames.
+
+## 9. Changfeng GTH3 (`gth3.rs`)
+Ported from ra-firmware `src/china1/gth3*` (BSD-3-Clause, see `THIRD_PARTY.md`); not checked on a recording.
+2-FSK 2400 bit/s, 2.4 kHz deviation, NRZ, bytes MSB first; preamble of `01` bytes, sync `B4 2B` (the receiver
+matches `01 01 B4 2B`, up to 1 bit wrong, either polarity), then 102 bytes, LE: header `63 7F FF FF EE`, BCD
+serial at 05–08 (8 digits), f32 longitude and latitude in radians at 0E and 12, u32 altitude ×0.1 m at 16, i16
+north, east, up velocity ×0.01 m/s at 1A, 1C, 1E. CRC-16 (poly 0x1021, init 0, reflected) of bytes 01–61 at 62;
+the same CRC of bytes 00–63 is then always 0xEB87, sent at 64, and that is the check. Bytes 0A–0C are probably
+the time and no frame counter is known, so `frame` is 0. No PTU. The slicing level is the midpoint of the
+discriminator's peak envelopes, held while a packet is read.
+
+## 10. PS-B3 (`psb3.rs`)
+Ported from ra-firmware `src/vikram/psb3*` (BSD-3-Clause); not checked on a recording. 2-FSK 768 chips/s
+Manchester (a 1 is `01`; the other polarity is the complement sync), 384 bit/s, 5 kHz deviation, continuous:
+sync `F9 A4 2B B1`, 44 bytes MSB first, one frame a second. BE u16 frame number at 00, temperature ADC at 04,
+CRC at 06, humidity ADC at 08; BCD speed (knots, 3 digits . 3 digits) at 0A, course at 0D (high nibble: month),
+day 10, PDOP 11, year 12, hour, minute, second 13–15, latitude DD MM.MMMM at 16, longitude DDD MM.MMMM at 1A (the
+last nibble flags: 8 south, 4 west), satellites 1F, altitude (MSL, 5 digits . 1) at 20; 23–2B parity of an
+unknown code (not checked). CRC-16 poly 0x8005, init 0, over 00–22 with 06–07 zeroed, sent BE: ra-firmware's
+comment says LSB first but its code runs the CRC unit MSB first, which is followed here. Temperature: NTC, R =
+raw / (65536 − raw) × 56.2 kΩ, 1/T = 1/298.15 + ln(R / 1 kΩ) / 2800; humidity: HIH-4021, V = raw / 65536 ×
+1.25 × 62.5 / 15, RH = (V / 5 − 0.16) / 0.0062 / (1.0546 − 0.00216 T). Both coefficient sets are ra-firmware's
+guesses from flights. No serial is known: `serial` is "unknown". The date bytes are not decoded.
+
+## 11. NCAR RD41 dropsonde (`rd41.rs`)
+Ported from ra-firmware `src/ncar/*` (BSD-3-Clause); not checked on a recording. 2-FSK 4800 chips/s Manchester
+(a 1 is `01`), 1200 bit/s in 8N1 characters (LSB first), 2.4 kHz deviation, continuous: sync `1A CF FC 1D`
+(matched as the last 64 of its 80 chips), then 116 characters, two frames a second. Blocks of 5, 18, 19, 14, 15,
+29, 16 bytes, each ending in a BE CRC-16 (poly 0x1021, init 0) of the rest, so the CRC over a whole good block is
+zero. Block 1: type (3 = RD41) and BE u16 frame number; the frame counts only when this block holds. Block 2: LE
+f32 pressure (hPa) and temperature (°C), two more floats unknown. Block 3: speed, direction, climb, altitude and
+the GPS time (hour & 0x1F, minute, second, hundredths at 09–0C), not used. Block 4: BE i32 latitude and longitude
+×1e-7°. Block 5: BE u16 speed ×0.01 m/s, BE i16 climb ×0.01 m/s at 04, BE 24-bit altitude (MSL) ×0.01 m at 06;
+taken with block 4 when both hold. Block 6: 2 Hz wind, not used. Block 7: BE u16 battery in mV at 06; the serial
+is in this block somewhere, not decoded: `serial` is "unknown". RD94 frames (5-byte first block with a Fletcher
+sum, type 1) are not decoded.
 
 ## Open questions
 1. **No off-air check yet.** Every worked example was built from this spec; none was compared with a real capture or with

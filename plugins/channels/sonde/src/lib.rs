@@ -1,8 +1,9 @@
 //! Radiosonde (weather balloon) decoders: the Vaisala RS41 here, and in their own modules the Graw
 //! DFM-06/09/17 ([`dfm`]), Meteomodem M10/M20 ([`m10`]), Vaisala RS92 ([`rs92`], serial and frame
 //! only: it sends raw GPS, no position), InterMet iMet-4 ([`imet4`]) and iMet-54 ([`imet54`]),
-//! Meisei iMS-100 and RS-11G ([`meisei`]), Meteolabor SRS-C50 ([`c50`]) and Meteo-Radiy MRZ-H1
-//! ([`mrz`]), and the Horus Binary v1/v2/v3 telemetry of amateur balloons ([`horus`]).
+//! Meisei iMS-100 and RS-11G ([`meisei`]), Meteolabor SRS-C50 ([`c50`]), Meteo-Radiy MRZ-H1
+//! ([`mrz`]), Changfeng GTH3 ([`gth3`]), PS-B3 ([`psb3`]) and the NCAR RD41 dropsonde ([`rd41`]),
+//! and the Horus Binary v1/v2/v3 telemetry of amateur balloons ([`horus`]).
 //! One shared front end (mix, decimate, a narrow and a wide channel filter, FM discriminator) feeds
 //! every type's demodulator at once, so whichever sonde is on the tuned frequency decodes. The other
 //! types follow docs/specs/sonde.md, with the DFM, M10 and M20 measurements ported from zilog80's
@@ -39,12 +40,15 @@ use std::collections::HashMap;
 pub mod c50;
 pub mod dfm;
 pub mod gps;
+pub mod gth3;
 pub mod horus;
 pub mod imet4;
 pub mod imet54;
 pub mod m10;
 pub mod meisei;
 pub mod mrz;
+pub mod psb3;
+pub mod rd41;
 pub mod rs92;
 mod all;
 mod frametime;
@@ -121,7 +125,7 @@ fn crc16_init(init: u16, data: &[u8]) -> u16 {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Telemetry {
     /// "RS41", "RS92", "DFM-06", "DFM-09", "DFM-17", "DFM", "PS-15", "M10", "M20", "iMet-4", "iMet-1-RS", "iMet-54",
-    /// "iMS-100", "RS-11G", "SRS-C50", "MRZ-H1", "Horus v1", "Horus v2", "Horus v3".
+    /// "iMS-100", "RS-11G", "SRS-C50", "MRZ-H1", "GTH3", "PS-B3", "RD41", "Horus v1", "Horus v2", "Horus v3".
     pub model: String,
     /// The serial printed on the sonde, e.g. "P2740387" (RS41), "621347" (DFM), "903-2-12034" (M10);
     /// the payload ID number for Horus v1/v2, the callsign for Horus v3.
@@ -531,7 +535,7 @@ fn descramble(frame: &mut [u8]) {
 }
 
 /// One sonde channel: mix to DC, decimate, then a narrow (RS41, DFM, RS92, iMet-54, Meisei,
-/// MRZ-H1) and a wide (M10/M20, iMet-4, SRS-C50) channel filter, each FM-demodulated; every type's demodulator runs on its
+/// MRZ-H1, GTH3, PS-B3, RD41) and a wide (M10/M20, iMet-4, SRS-C50) channel filter, each FM-demodulated; every type's demodulator runs on its
 /// stream at once. The RS41 part recovers the bit clock, finds the frame sync, packs and
 /// descrambles, then parses; its calibration (needed for temperature) is kept per serial.
 /// Signal-to-noise of the wide (±12 kHz) channel from the envelope's second and fourth moments
@@ -607,6 +611,9 @@ struct Sonde {
     meisei: meisei::Meisei,
     mrz: mrz::Mrz,
     c50: c50::C50,
+    gth3: gth3::Gth3,
+    psb3: psb3::Psb3,
+    rd41: rd41::Rd41,
     horus: horus::Horus,
     iq: Vec<Complex32>,
     dec_out: Vec<Complex32>,
@@ -664,6 +671,9 @@ impl Sonde {
             meisei: meisei::Meisei::new(rate),
             mrz: mrz::Mrz::new(rate),
             c50: c50::C50::new(rate),
+            gth3: gth3::Gth3::new(rate),
+            psb3: psb3::Psb3::new(rate),
+            rd41: rd41::Rd41::new(rate),
             horus: horus::Horus::new(rate),
             iq: Vec::new(),
             dec_out: Vec::new(),
@@ -771,6 +781,9 @@ impl Sonde {
             self.m10.push(w),
             self.imet4.push(w),
             self.c50.push(w),
+            self.gth3.push(r),
+            self.psb3.push(d),
+            self.rd41.push(d),
         ]
         .into_iter()
         .flatten()
