@@ -1,6 +1,8 @@
 //! Space weather window: what the Sun and the Earth's magnetic field are doing to HF propagation
-//! now. NOAA SWPC's public JSON (planetary K index, NOAA R/S/G scales, GOES X-ray flux, alerts),
-//! fetched only while the window is open and at most every 15 minutes.
+//! now. NOAA SWPC's public products (planetary K index and its forecast, NOAA R/S/G scales, GOES
+//! X-ray flux, alerts, F10.7, solar wind, D-RAP absorption, the OVATION aurora), fetched only while
+//! the window is open and at most every 15 minutes. The station's position stays here: the products
+//! are global and read locally.
 // shortcut: no MUF or E-skip maps; SWPC publishes no JSON feed for them. Add one if a documented public feed turns up.
 
 use super::theme;
@@ -26,6 +28,17 @@ pub(crate) struct Report {
     xray: Option<(String, String)>,
     /// Newest alerts first: (issued, headline).
     alerts: Vec<(String, String)>,
+    /// 10.7 cm solar flux, sfu.
+    f107: Option<f64>,
+    /// Solar wind at L1: (Bz GSM, Bt) in nT, and the speed in km/s.
+    bz_bt: Option<(f64, f64)>,
+    wind_speed: Option<f64>,
+    /// The forecast's highest Kp each coming day: (date, Kp).
+    kp_forecast: Vec<(String, f64)>,
+    /// D-RAP's highest frequency affected by absorption, MHz, and whether it is at the station (else anywhere).
+    haf: Option<(f64, bool)>,
+    /// Aurora probability at the station, %, and the oval's equatorward edge latitude at its longitude.
+    aurora: Option<(f64, Option<f64>)>,
 }
 
 #[derive(Default)]
@@ -36,8 +49,23 @@ pub(crate) struct SpaceWeather {
     pending: Vec<(Download, Option<String>)>,
 }
 
-/// The planetary K index, the NOAA scales, the GOES X-ray flux and the alerts.
-const FEEDS: [&str; 4] = ["products/noaa-planetary-k-index.json", "products/noaa-scales.json", "json/goes/primary/xrays-6-hour.json", "products/alerts.json"];
+/// The planetary K index, the NOAA scales, the GOES X-ray flux, the alerts, F10.7, the solar wind
+/// field and speed, the Kp forecast, D-RAP and the OVATION aurora, in the order `report` reads them.
+const FEEDS: [&str; 10] = [
+    "products/noaa-planetary-k-index.json",
+    "products/noaa-scales.json",
+    "json/goes/primary/xrays-6-hour.json",
+    "products/alerts.json",
+    "products/summary/10cm-flux.json",
+    "products/summary/solar-wind-mag-field.json",
+    "products/summary/solar-wind-speed.json",
+    "products/noaa-planetary-k-index-forecast.json",
+    "text/drap_global_frequencies.txt",
+    "json/ovation_aurora_latest.json",
+];
+
+/// The aurora probability, %, taken as the oval's edge.
+const OVAL_EDGE: f64 = 10.0;
 
 /// "A5.0", "C2.4", "X1.2": the GOES class of a 0.1–0.8 nm flux in W/m².
 fn flare_class(flux: f64) -> String {
@@ -103,11 +131,82 @@ fn parse(kp: &str, scales: &str, xray: &str, alerts: &str) -> Report {
                 (text(&a["issue_datetime"]).chars().take(16).collect(), head)
             })
             .collect(),
+        ..Report::default()
     }
+}
+
+/// All of `FEEDS` read; `at` is the station's position, if known.
+fn report(t: &[String], at: Option<(f64, f64)>) -> Report {
+    Report {
+        f107: summary(&t[4], "flux"),
+        bz_bt: summary(&t[5], "bz_gsm").zip(summary(&t[5], "bt")),
+        wind_speed: summary(&t[6], "proton_speed"),
+        kp_forecast: kp_forecast(&t[7]),
+        haf: drap_haf(&t[8], at).map(|f| (f, at.is_some())),
+        aurora: at.and_then(|p| aurora(&t[9], p)),
+        ..parse(&t[0], &t[1], &t[2], &t[3])
+    }
+}
+
+/// A value from a one-entry SWPC summary like `[{"flux":92,"time_tag":"…"}]`.
+fn summary(s: &str, key: &str) -> Option<f64> {
+    serde_json::from_str::<Value>(s).ok()?[0][key].as_f64()
+}
+
+/// The highest predicted Kp of each day in the 3-day forecast.
+fn kp_forecast(s: &str) -> Vec<(String, f64)> {
+    let v: Value = serde_json::from_str(s).unwrap_or_default();
+    let mut days: Vec<(String, f64)> = Vec::new();
+    for e in v.as_array().into_iter().flatten().filter(|e| e["observed"] == "predicted") {
+        let (Some(day), Some(kp)) = (e["time_tag"].as_str().and_then(|t| t.get(..10)), e["kp"].as_f64()) else { continue };
+        match days.last_mut() {
+            Some(d) if d.0 == day => d.1 = d.1.max(kp),
+            _ => days.push((day.to_string(), kp)),
+        }
+    }
+    days
+}
+
+/// D-RAP's highest frequency affected by 1 dB of absorption (MHz) in the grid cell nearest `at`,
+/// else the highest anywhere. The text grid: a longitude header, then `lat | value…` rows.
+fn drap_haf(s: &str, at: Option<(f64, f64)>) -> Option<f64> {
+    let mut lines = s.lines().filter(|l| !l.starts_with('#') && !l.starts_with("--") && !l.trim().is_empty());
+    let lons: Vec<f64> = lines.next()?.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    let rows: Vec<(f64, Vec<f64>)> = lines
+        .filter_map(|l| {
+            let (lat, vals) = l.split_once('|')?;
+            Some((lat.trim().parse().ok()?, vals.split_whitespace().filter_map(|x| x.parse().ok()).collect()))
+        })
+        .collect();
+    let Some((la, lo)) = at else {
+        return rows.iter().flat_map(|r| r.1.iter().copied()).reduce(f64::max);
+    };
+    let gap = |a: f64| (a - lo).rem_euclid(360.0).min((lo - a).rem_euclid(360.0));
+    let row = rows.iter().min_by(|a, b| (a.0 - la).abs().total_cmp(&(b.0 - la).abs()))?;
+    let col = (0..lons.len()).min_by(|&a, &b| gap(lons[a]).total_cmp(&gap(lons[b])))?;
+    row.1.get(col).copied()
+}
+
+/// OVATION's `[lon 0–359, lat, %]` points.
+#[derive(serde::Deserialize)]
+struct Ovation {
+    coordinates: Vec<[f64; 3]>,
+}
+
+/// The aurora probability (%) at the grid point nearest `at`, and the first latitude going poleward
+/// from the equator along its longitude, in its hemisphere, where the probability reaches `OVAL_EDGE`.
+fn aurora(s: &str, (la, lo): (f64, f64)) -> Option<(f64, Option<f64>)> {
+    let o: Ovation = serde_json::from_str(s).ok()?;
+    let lon = lo.round().rem_euclid(360.0);
+    let mut col: Vec<[f64; 3]> = o.coordinates.into_iter().filter(|c| c[0] == lon && c[1] * la.signum() >= 0.0).collect();
+    col.sort_by(|a, b| a[1].abs().total_cmp(&b[1].abs()));
+    let here = col.iter().find(|c| c[1] == la.round())?[2];
+    Some((here, col.iter().find(|c| c[2] >= OVAL_EDGE).map(|c| c[1])))
 }
 
 impl App {
     pub(crate) fn space_weather_window(&mut self, ctx: &egui::Context) {
+        let at = self.station_position();
         let sw = &mut self.space_weather;
         let mut failed = None;
         for (p, got) in sw.pending.iter_mut().filter(|(_, g)| g.is_none()) {
@@ -122,7 +221,7 @@ impl App {
             (sw.report, sw.pending) = (Some((Instant::now(), Err(e))), Vec::new());
         } else if !sw.pending.is_empty() && sw.pending.iter().all(|(_, g)| g.is_some()) {
             let t: Vec<String> = std::mem::take(&mut sw.pending).into_iter().filter_map(|(_, g)| g).collect();
-            sw.report = Some((Instant::now(), Ok(parse(&t[0], &t[1], &t[2], &t[3]))));
+            sw.report = Some((Instant::now(), Ok(report(&t, at))));
         }
         if !sw.show {
             return;
@@ -137,7 +236,7 @@ impl App {
             "space-weather",
             "☀  Space weather",
             &mut open,
-            [560.0, 460.0],
+            [560.0, 560.0],
             |app, ui| app.space_weather_body(ui),
         );
         self.space_weather.show = open;
@@ -202,6 +301,30 @@ impl App {
                 if let Some((t, class)) = &r.xray {
                     row("X-ray flux (GOES)", format!("{class} at {t}"));
                 }
+                if let Some(f) = r.f107 {
+                    row("Solar flux (F10.7)", format!("{f:.0} sfu"));
+                }
+                if r.wind_speed.is_some() || r.bz_bt.is_some() {
+                    let speed = r.wind_speed.map(|v| format!("{v:.0} km/s  ")).unwrap_or_default();
+                    let field = r.bz_bt.map(|(bz, bt)| format!("Bz {bz:+.0} nT{} (Bt {bt:.0} nT)", if bz < 0.0 { " southward" } else { "" })).unwrap_or_default();
+                    row("Solar wind", format!("{speed}{field}"));
+                }
+                if !r.kp_forecast.is_empty() {
+                    let days: Vec<String> = r.kp_forecast.iter().map(|(d, kp)| format!("{} {kp:.1}", d.get(5..).unwrap_or(d))).collect();
+                    row("Kp forecast (highest)", days.join("  ·  "));
+                }
+                if let Some((f, here)) = r.haf {
+                    let place = if here { "here" } else { "anywhere" };
+                    row("HF absorption (D-RAP)", if f > 0.0 { format!("up to {f:.1} MHz {place}") } else { format!("none {place}") });
+                }
+                match r.aurora {
+                    Some((p, edge)) => {
+                        let edge = edge.map_or_else(|| format!("nowhere {OVAL_EDGE:.0} % at your longitude"), |l| format!("oval edge ({OVAL_EDGE:.0} %) at {:.0}°{} at your longitude", l.abs(), if l < 0.0 { 'S' } else { 'N' }));
+                        row("Aurora here", format!("{p:.0} %, {edge}"));
+                    }
+                    None if r.haf.is_some_and(|h| !h.1) => row("Aurora here", "set your location in Settings".into()),
+                    None => {}
+                }
             });
         if theme::fold(ui, "Alerts and warnings", "NOAA's latest alerts, watches and warnings") {
             if r.alerts.is_empty() {
@@ -246,6 +369,28 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_new_products() {
+        assert_eq!(summary(r#"[{"flux":92,"time_tag":"2026-12-26T20:00:00"}]"#, "flux"), Some(92.0));
+        assert_eq!(summary(r#"[{"bt": 5, "bz_gsm": -3, "time_tag": "2026-12-26T22:44:00Z"}]"#, "bz_gsm"), Some(-3.0));
+        assert_eq!(summary("[]", "flux"), None);
+        let kp = r#"[{"time_tag":"2026-12-26T21:00:00","kp":3.00,"observed":"observed","noaa_scale":null},
+            {"time_tag":"2026-12-27T00:00:00","kp":1.67,"observed":"predicted","noaa_scale":null},
+            {"time_tag":"2026-12-27T03:00:00","kp":5.00,"observed":"predicted","noaa_scale":"G1"},
+            {"time_tag":"2026-12-28T00:00:00","kp":2.33,"observed":"predicted","noaa_scale":null}]"#;
+        assert_eq!(kp_forecast(kp), [("2026-12-27".into(), 5.0), ("2026-12-28".into(), 2.33)]);
+        let drap = "# DRAP Tabular Values\n# Frequency (MHz) as a function of Latitude and Longitude\n#\n      -178 -174    2    6\n---------------------\n 89 |  0.0  0.0  0.0  0.0\n  1 |  0.0  0.0  4.5  9.0\n -1 |  0.0  0.0  4.0 12.5\n";
+        assert_eq!(drap_haf(drap, None), Some(12.5));
+        assert_eq!(drap_haf(drap, Some((0.4, 5.0))), Some(9.0));
+        assert_eq!(drap_haf(drap, Some((-0.4, 179.0))), Some(0.0));
+        assert_eq!(drap_haf("", None), None);
+        let ov = r#"{"Observation Time": "2026-12-26T22:42:00Z", "Data Format": "[Longitude, Latitude, Aurora]", "coordinates":
+            [[12, -60, 30], [12, 0, 0], [12, 55, 2], [12, 56, 4], [12, 57, 11], [12, 58, 40], [12, 89, 0], [13, 56, 99]], "type": "MultiPoint"}"#;
+        assert_eq!(aurora(ov, (55.8, 12.4)), Some((4.0, Some(57.0))));
+        assert_eq!(aurora(ov, (-60.0, 12.0)), Some((30.0, Some(-60.0))));
+        assert_eq!(aurora(ov, (10.0, 12.0)), None);
+    }
+
+    #[test]
     fn flare_classes() {
         assert_eq!(flare_class(2.4e-6), "C2.4");
         assert_eq!(flare_class(1.2e-4), "X1.2");
@@ -257,7 +402,9 @@ mod tests {
     #[ignore]
     fn live_feeds() {
         let t: Vec<String> = FEEDS.iter().map(|f| String::from_utf8(crate::platform::get(&format!("{BASE}{f}")).unwrap()).unwrap()).collect();
-        let r = parse(&t[0], &t[1], &t[2], &t[3]);
+        let r = report(&t, Some((51.5, -0.1)));
         assert!(r.kp.is_some() && r.scales.len() == 3 && r.xray.is_some(), "{r:?}");
+        assert!(r.f107.is_some() && r.bz_bt.is_some() && r.wind_speed.is_some() && !r.kp_forecast.is_empty(), "{r:?}");
+        assert!(r.haf.is_some() && r.aurora.is_some(), "{r:?}");
     }
 }

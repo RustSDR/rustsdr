@@ -1084,8 +1084,12 @@ Licence-free devices (433/868 MHz sensors, PMR446) have no licence to find.
 
 ### Space weather
 
-☰ › *Space weather…* shows NOAA SWPC's K index, R/S/G scales, X-ray flux and alerts, fetched only
-while it is open.
+☰ › *Space weather…* shows NOAA SWPC's K index, R/S/G scales, X-ray flux and alerts, the F10.7
+solar flux, the solar wind speed and Bz (southward Bz feeds storms), the highest Kp forecast for
+each coming day, D-RAP's highest frequency affected by HF absorption at your location (anywhere if
+no location is set), and from the OVATION model the aurora chance at your location and the latitude
+where the oval reaches 10 % at your longitude. Everything is fetched only while the window is open,
+at most every 15 minutes; your location is not sent, the global products are read on your computer.
 
 ### Who is licensed on this frequency?
 
