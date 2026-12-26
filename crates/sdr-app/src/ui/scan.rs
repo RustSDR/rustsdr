@@ -745,7 +745,7 @@ pub(crate) const BAND_SCANS: [(&str, f64); 15] = [
 const HOPPING: [&str; 7] = ["ft8", "wspr", "js8", "rtty", "sstv", "navtex", "dsc"];
 
 /// Channels a card's band scan visits besides the card's bands: LoRaWAN's eight EU868 channels
-/// (SF7, the public sync word; only counted) and the Zigbee channels the card leaves out.
+/// (SF7, the public sync word; frame headers only) and the Zigbee channels the card leaves out.
 fn extra_bands(id: &str) -> &'static [sdr_catalog::DecoderBand] {
     static EXTRA: std::sync::OnceLock<[Vec<sdr_catalog::DecoderBand>; 2]> = std::sync::OnceLock::new();
     let [lora, zigbee] = EXTRA.get_or_init(|| {
@@ -990,7 +990,7 @@ impl App {
     pub(crate) fn band_scan_card(&mut self, ui: &mut egui::Ui, id: &'static str, hw: bool) {
         let dwell = BAND_SCANS.iter().find(|s| s.0 == id).map_or(0.0, |s| s.1);
         let more = match id {
-            "lora" => " and the eight LoRaWAN channels of EU868 (only counted)",
+            "lora" => " and the eight LoRaWAN channels of EU868 (frame headers only)",
             "zigbee" => " and every other Zigbee channel, 11 to 26",
             _ => "",
         };

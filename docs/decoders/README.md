@@ -63,7 +63,7 @@ The APRS, ISM, pager, RTTY, AIS, DTMF & selective call and weather-satellite car
 - [Bluetooth LE adverts](ble_adv.md): phones, watches, trackers and beacons announcing themselves.
 - [nRF24 links (2.4 GHz)](nrf24.md): MySensors home sensors, DIY sensor nodes and wireless keyboards and mice.
 - [ANT+ sports sensors](ant.md): heart-rate straps and bike speed, cadence and power sensors.
-- [LoRa · Meshtastic · MeshCore](lora.md): off-grid text messages and positions, and LoRa APRS.
+- [LoRa · Meshtastic · MeshCore](lora.md): off-grid text messages and positions, LoRa APRS, and LoRaWAN frame headers.
 
 ## Weather and satellites
 

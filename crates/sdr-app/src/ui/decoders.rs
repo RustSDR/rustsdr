@@ -333,7 +333,7 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
     DecoderDef {
         id: "lora",
         title: "LoRa · Meshtastic · MeshCore",
-        what: "Off-grid text messages, positions and sensor data from Meshtastic and MeshCore mesh radios nearby, and radio amateur positions sent with LoRa APRS on 433.775 MHz. Messages are decoded on the channels whose key you enter in Decryption keys (one click adds the public default channels), others show as encrypted. Nodes that send their position appear on the map.",
+        what: "Off-grid text messages, positions and sensor data from Meshtastic and MeshCore mesh radios nearby, and radio amateur positions sent with LoRa APRS on 433.775 MHz. Messages are decoded on the channels whose key you enter in Decryption keys (one click adds the public default channels), others show as encrypted. Nodes that send their position appear on the map. LoRaWAN sensor frames show their header only, with devices as labels.",
         mode: Mode::Nfm,
         bandwidth_hz: 12_500.0,
     },

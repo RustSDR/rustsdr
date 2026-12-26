@@ -2,10 +2,12 @@
 //!
 //! The channel slice is resampled to the LoRa bandwidth (one sample per chip) and handed to the PHY
 //! receiver. Every frame becomes a `lora` event; frames that parse as Meshtastic (sync word 0x2B) or
-//! MeshCore (sync word 0x12) packets also become a `mesh` event; for those two sync words the
-//! `lora` event keeps `payload_hex` empty (it would show node numbers in clear). LoRa APRS frames
+//! MeshCore (sync word 0x12) packets, and LoRaWAN frames (public sync word 0x34) by their header
+//! only, also become a `mesh` event; for those three sync words the `lora` event keeps
+//! `payload_hex` empty (it would show node numbers or device addresses in clear). LoRa APRS frames
 //! (payload `<` 0xFF 0x01 then a TNC2 text packet) become `aprs` events like the 2 m APRS decoder's.
 
+pub mod lorawan;
 pub mod meshcore;
 pub mod meshtastic;
 pub mod phy;
@@ -22,6 +24,7 @@ pub fn register(reg: &mut Registry) {
 
 pub const SYNC_MESHTASTIC: u8 = 0x2B;
 pub const SYNC_MESHCORE: u8 = 0x12;
+pub const SYNC_LORAWAN: u8 = 0x34;
 /// LoRa APRS shares MeshCore's sync word; its payload prefix tells them apart.
 pub const LORA_APRS_PREFIX: &[u8] = b"<\xff\x01";
 
@@ -111,7 +114,7 @@ impl RxChannelPlugin for LoraPlugin {
         // Enough for the widest (500 kHz) LoRa bandwidth with room for the resampler's filter.
         ChannelDescriptor {
             id: "lora",
-            name: "LoRa (Meshtastic, MeshCore, APRS)",
+            name: "LoRa (Meshtastic, MeshCore, APRS, LoRaWAN)",
             min_sample_rate: 1_000_000.0,
         }
     }
@@ -136,7 +139,8 @@ pub struct Lora {
     meshcore_keys: Vec<meshcore::Key>,
     /// Node ids are shown as "Node #N", never raw.
     labels: Labels,
-    /// MeshCore repeaters on a packet's path are shown as "Repeater #N", numbered on their own.
+    /// MeshCore repeaters on a packet's path ("Repeater #N") and LoRaWAN join servers ("join server #N"),
+    /// numbered apart from nodes and devices.
     hops: Labels,
     /// Packets that failed their CRC, and the counts last reported in a `lora_heard` event.
     damaged: u64,
@@ -187,8 +191,8 @@ impl Lora {
 
     fn emit(&mut self, f: phy::Frame, out: &mut ChannelOutput) {
         let s = &self.settings;
-        // Mesh frames carry node numbers and public keys in clear: only their length goes out raw.
-        let mesh_sync = matches!(s.sync_word, SYNC_MESHTASTIC | SYNC_MESHCORE);
+        // Mesh and LoRaWAN frames carry node numbers, public keys and device addresses in clear: only their length goes out raw.
+        let mesh_sync = matches!(s.sync_word, SYNC_MESHTASTIC | SYNC_MESHCORE | SYNC_LORAWAN);
         let hex: String = if mesh_sync { String::new() } else { f.payload.iter().map(|b| format!("{b:02x}")).collect() };
         let freq_hz = f.cfo_bins * s.bw_hz / (1u64 << s.sf) as f64;
         out.events.push(PluginEvent {
@@ -212,6 +216,7 @@ impl Lora {
         let mesh = match s.sync_word {
             SYNC_MESHTASTIC => meshtastic::decode(&f.payload, &self.keys, &mut self.labels),
             SYNC_MESHCORE => meshcore::decode(&f.payload, &self.meshcore_keys, &mut self.labels, &mut self.hops),
+            SYNC_LORAWAN => lorawan::decode(&f.payload, &mut self.labels, &mut self.hops),
             _ => None,
         };
         if let Some(mut m) = mesh {
@@ -298,7 +303,7 @@ mod tests {
             sf,
             cr,
             bw,
-            sync_word: 0x34,
+            sync_word: 0x42,
             preamble: 8,
             crc: true,
         }
@@ -315,7 +320,7 @@ mod tests {
         let mut failed = Vec::new();
         for ppm in [0.0, 10.0, -10.0, 20.0, -20.0, 30.0, -30.0] {
             let iq = t.iq_clock(&payload, fs, ppm * 1e-6 * 869.525e6, ppm, 0.02, 0.05, 0.0, 9);
-            let mut set = settings(sf, bw, 0x34);
+            let mut set = settings(sf, bw, 0x42);
             set["rf_hz"] = json!(869.525e6);
             if payloads(&run(set, fs, &iq)) != [hex(&payload)] {
                 failed.push(ppm);
@@ -344,7 +349,7 @@ mod tests {
                     0.0,
                     sf as u64 * 10 + cr as u64,
                 );
-                let ev = run(settings(sf, bw, 0x34), 2.0 * bw, &iq);
+                let ev = run(settings(sf, bw, 0x42), 2.0 * bw, &iq);
                 assert_eq!(
                     payloads(&ev),
                     [hex(&payload)],
@@ -382,7 +387,7 @@ mod tests {
                     snr,
                     99 + seed,
                 );
-                good += (payloads(&run(settings(sf, bw, 0x34), 2.0 * bw, &iq)) == [hex(payload)])
+                good += (payloads(&run(settings(sf, bw, 0x42), 2.0 * bw, &iq)) == [hex(payload)])
                     as u32;
             }
             assert!(good >= 3, "SF{sf} at {snr} dB: {good}/4");
@@ -402,7 +407,7 @@ mod tests {
             }
             .iq(b"lorawan", 4.0 * bw, 0.0, 0.0, 0.02, 10.0, 3),
         );
-        let ev = run(settings(8, bw, 0x34), 4.0 * bw, &iq);
+        let ev = run(settings(8, bw, 0x42), 4.0 * bw, &iq);
         assert_eq!(payloads(&ev), [hex(b"first"), hex(b"second packet")]);
         // The other network's packet is counted, so reception shows even when nothing decodes.
         let heard = &ev.iter().rfind(|e| e.kind == "lora_heard").unwrap().payload;
@@ -435,6 +440,19 @@ mod tests {
         let ev = run(Value::Null, 1e6, &iq);
         let mesh = &ev.iter().find(|e| e.kind == "mesh").unwrap().payload;
         assert_eq!(mesh["kind"], "encrypted");
+    }
+
+    #[test]
+    fn lorawan_uplink_end_to_end() {
+        let mut pkt = vec![0x40, 0x3C, 0x1F, 0x01, 0x26, 0x00, 0x07, 0x00, 2];
+        pkt.extend(b"opaque\xEE\xEE\xEE\xEE");
+        let iq = Tx { sync_word: SYNC_LORAWAN, ..tx(7, 1, 125e3) }.iq(&pkt, 1e6, 1_000.0, 0.01, 0.02, 10.0, 7);
+        let ev = run(settings(7, 125e3, SYNC_LORAWAN), 1e6, &iq);
+        let lora = &ev.iter().find(|e| e.kind == "lora").unwrap_or_else(|| panic!("{ev:?}")).payload;
+        assert_eq!((lora["payload_hex"].as_str(), lora["payload_len"].as_u64()), (Some(""), Some(19)));
+        let mesh = &ev.iter().find(|e| e.kind == "mesh").unwrap().payload;
+        assert_eq!((mesh["network"].as_str(), mesh["kind"].as_str(), mesh["from"].as_str()), (Some("lorawan"), Some("uplink"), Some("device #1")));
+        assert_eq!((mesh["fport"].as_u64(), mesh["payload_len"].as_u64()), (Some(2), Some(6)));
     }
 
     #[test]
