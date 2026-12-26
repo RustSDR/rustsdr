@@ -117,7 +117,7 @@ fn crc16_init(init: u16, data: &[u8]) -> u16 {
 /// null). Balloons are keyed by (`model`, `serial`): a bare DFM serial could clash with another type.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Telemetry {
-    /// "RS41", "RS92", "DFM-06", "DFM-09", "DFM-17", "DFM", "PS-15", "M10", "M20", "iMet-4", "iMet-54",
+    /// "RS41", "RS92", "DFM-06", "DFM-09", "DFM-17", "DFM", "PS-15", "M10", "M20", "iMet-4", "iMet-1-RS", "iMet-54",
     /// "iMS-100", "RS-11G", "SRS-C50", "MRZ-N1", "Horus v1", "Horus v2", "Horus v3".
     pub model: String,
     /// The serial printed on the sonde, e.g. "P2740387" (RS41), "621347" (DFM), "903-2-12034" (M10);

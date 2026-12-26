@@ -163,8 +163,16 @@ pub struct Imet4 {
     afsk: Afsk,
     bytes: Vec<u8>,
     gps: Option<Gps>,
-    /// The ID, with the packet number it was last seen at.
-    id: Option<(String, u16)>,
+    /// The sonde being heard: its ID and model once known, and the packet number and GPS time of
+    /// day it was first and last seen at.
+    id: Option<Sonde>,
+}
+
+struct Sonde {
+    /// ID and model, decided from the second PTU packet with a later GPS time.
+    known: Option<(String, &'static str)>,
+    first: (u16, i64),
+    last: (u16, i64),
 }
 
 impl Imet4 {
@@ -230,22 +238,33 @@ impl Imet4 {
     fn ptu(&mut self, p: &[u8]) -> Option<Telemetry> {
         let g = self.gps?;
         let no = u16::from_le_bytes([p[2], p[3]]);
-        // shortcut: the ID is kept until the packet number goes backwards (a new sonde); no 60 s
-        // ageing. iMet-1-RS (two packets a second) is not told apart, so its ID differs from SondeHub's.
-        if self.id.as_ref().is_none_or(|(_, last)| no < *last) {
+        // A new sonde when the packet number goes backwards or nothing came for 60 s of GPS time.
+        let gap = |s: &Sonde| (g.tod - s.last.1).rem_euclid(86_400);
+        if self.id.as_ref().is_none_or(|s| no < s.last.0 || gap(s) > 60) {
+            self.id = Some(Sonde { known: None, first: (no, g.tod), last: (no, g.tod) });
+        }
+        let s = self.id.as_mut()?;
+        s.last = (no, g.tod);
+        if s.known.is_none() {
+            // The iMet-1-RS counts two packets a second, the iMet-4 one: wait for a later GPS second.
+            let secs = (g.tod - s.first.1).rem_euclid(86_400);
+            if secs == 0 {
+                return None;
+            }
+            let imet1 = (no - s.first.0) as f64 / secs as f64 >= 1.5;
             // The GPS time of day on the receiver's date, whichever day is nearest its clock.
             let now = (self.clock)() as i64;
             let mut t = now.div_euclid(86_400) * 86_400 + g.tod;
             t += if t - now > 43_200 { -86_400 } else if now - t > 43_200 { 86_400 } else { 0 };
+            let count = if imet1 { no / 2 } else { no };
             // shortcut: without a tuned frequency from the app, 0.000 MHz goes into the hash.
-            self.id = Some((serial(t, no, self.freq_hz.unwrap_or(0.0)), no));
+            s.known = Some((serial(t, count, self.freq_hz.unwrap_or(0.0)), if imet1 { "iMet-1-RS" } else { "iMet-4" }));
         }
-        let id = self.id.as_mut()?;
-        id.1 = no;
+        let (id, model) = s.known.clone()?;
         let pressure = (p[4] as u32 | (p[5] as u32) << 8 | (p[6] as u32) << 16) as f64 / 100.0;
         let mut t = Telemetry {
-            model: "iMet-4".into(),
-            serial: id.0.clone(),
+            model: model.into(),
+            serial: id,
             frame: no as u32,
             lat: Some(g.lat),
             lon: Some(g.lon),
@@ -359,8 +378,13 @@ mod tests {
         assert_eq!(ptu, hex("01 04 D2 04 6C 4E 01 2E FB B1 1C 3A 66 08 00 FE EC FA 68 CC"));
         let mut im = Imet4::new(48_000.0);
         (im.clock, im.freq_hz) = (clock, Some(403.02e6));
-        let bytes: Vec<u8> = gps(&fix()).into_iter().chain(ptu).collect();
-        let t = bytes.into_iter().filter_map(|b| im.packet(b)).last().unwrap();
+        // The type (and so the ID) is decided from the second GPS second: one second earlier first.
+        let mut before = fix();
+        before.time[5] -= 1;
+        let bytes: Vec<u8> = gps(&before).into_iter().chain(ptu_enhanced(1233, PTU.0, PTU.1)).chain(gps(&fix())).chain(ptu).collect();
+        let got: Vec<_> = bytes.into_iter().filter_map(|b| im.packet(b)).collect();
+        assert_eq!(got.len(), 1, "the first packet is held until the type is known");
+        let t = &got[0];
         assert_eq!((t.model.as_str(), t.serial.as_str(), t.frame, t.sats), ("iMet-4", "IMET-BAF239C0", 1234, Some(9)));
         assert!((t.lat.unwrap() - 55.6761).abs() < 1e-5 && (t.lon.unwrap() - 12.5683).abs() < 1e-5);
         assert_eq!(t.alt_m, Some(1235.0));
@@ -374,6 +398,37 @@ mod tests {
         // 2026-12-15 11:30:42 UTC − 1234 s.
         let t = (crate::days(2026, 12, 15) * 86_400) + 11 * 3600 + 30 * 60 + 42;
         assert_eq!(serial(t, 1234, 403.0e6), "IMET-BAF239C0");
+    }
+
+    /// Two packets per GPS second: an iMet-1-RS, whose power-on time uses half the packet number.
+    /// A 60 s silence starts a new sonde.
+    #[test]
+    fn imet1_counts_twice_a_second_and_a_silence_starts_over() {
+        let mut im = Imet4::new(48_000.0);
+        (im.clock, im.freq_hz) = (clock, Some(403.02e6));
+        let at = |s: u32| {
+            let mut f = fix();
+            f.time[5] = s;
+            gps(&f)
+        };
+        let feed = |im: &mut Imet4, bytes: Vec<u8>| bytes.into_iter().filter_map(|b| im.packet(b)).collect::<Vec<_>>();
+        let ptu = |no| ptu_enhanced(no, PTU.0, PTU.1);
+        let mut got = feed(&mut im, [at(41), ptu(2466), ptu(2467), at(42), ptu(2468), ptu(2469)].concat());
+        assert_eq!(got.len(), 2, "{got:?}");
+        let t = got.remove(0);
+        // 11:30:42 − 2468 / 2 = 1234 s: the iMet-4 example's power-on time, so the same ID.
+        assert_eq!((t.model.as_str(), t.serial.as_str(), t.frame), ("iMet-1-RS", "IMET-BAF239C0", 2468));
+        // The packet number restarting is a new sonde, typed afresh: one a second is an iMet-4.
+        let got = feed(&mut im, [at(43), ptu(10), at(44), ptu(11)].concat());
+        assert_eq!(got.iter().map(|t| t.model.as_str()).collect::<Vec<_>>(), ["iMet-4"]);
+        // Over 60 s of GPS time with nothing heard: a new sonde again, even with the number climbing.
+        let mut late = fix();
+        (late.time[4], late.time[5]) = (32, 0);
+        let mut later = late;
+        later.time[5] = 1;
+        let got = feed(&mut im, [gps(&late), ptu(100), gps(&later), ptu(101)].concat());
+        assert_eq!(got.len(), 1, "held again while it is typed");
+        assert_ne!(got[0].serial, "IMET-BAF239C0");
     }
 
     #[test]
@@ -391,9 +446,10 @@ mod tests {
         // Through the plugin, with the frequency the app passes; the date comes from the real clock.
         let got = crate::testutil::run(&iq, rate, serde_json::json!({ "freq_hz": 403.0e6 }));
         let im: Vec<_> = got.iter().filter(|t| t.model == "iMet-4").collect();
-        assert_eq!((im.len(), got.len()), (3, 3), "{got:?}");
+        // The first of three is held while the type is decided.
+        assert_eq!((im.len(), got.len()), (2, 2), "{got:?}");
         assert!(im.iter().all(|t| t.serial.starts_with("IMET-") && t.serial == im[0].serial));
-        assert_eq!(im[2].frame, 1236);
-        assert_eq!(im[2].pressure_hpa, Some(856.12));
+        assert_eq!(im[1].frame, 1236);
+        assert_eq!(im[1].pressure_hpa, Some(856.12));
     }
 }

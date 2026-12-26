@@ -45,8 +45,7 @@ unsigned 24-bit, "f32" = IEEE-754 single.
   `decodes_off_air_through_the_plugin` (synthetic FM IQ through the plugin); `lib.rs`: `implausible_fix_dropped`.
 - **Deviations from this spec:** M10 and M20 share one slicer at 9608 chips/s instead of 9616 and 9600.
 - **`shortcut:` limits in the code:** `dfm.rs`: altitude is reported as sent (ellipsoid in mode 2, MSL in modes
-  3/4). `imet4.rs`: the ID is kept until the
-  packet number goes backwards (no 60 s ageing, iMet-1-RS not told apart); 0.000 MHz goes into the ID hash when
+  3/4). `imet4.rs`: 0.000 MHz goes into the ID hash when
   the app gives no tuned frequency; altitude reported as sent.
 
 ## 0. Scope, priority, what to build
@@ -490,7 +489,10 @@ number seconds) — the date comes from the receiver's clock; the iMet-1-RS coun
 packet number / 2 for it. Frequency = the tuned frequency rounded to the nearest 100 kHz, formatted as `%.3f MHz`
 (e.g. `403.000 MHz`). String = power-on time as `YYYY-MM-DDTHH:MM:SSZ` + the frequency string + `SONDE`. Serial =
 `IMET-` + the **last 8 hex digits, upper case, of the SHA-256** of that ASCII string. Recompute only when the sonde
-appears; keep it for the flight. Model `"iMet-4"`.
+appears (the packet number goes backwards, or no packet for 60 s of GPS time); keep it for the flight. The type is
+decided at the first PTU packet whose GPS time is later than the sonde's first: a packet number climbing at 1.5 per
+second or more is an iMet-1-RS (model `"iMet-1-RS"`, packet number / 2), otherwise model `"iMet-4"`; packets before
+that are not reported.
 
 ### 5.4 Worked example
 GPS packet (lat 55.6761, lon 12.5683 as f32, 1235 m, 9 sats, 11:30:42):
