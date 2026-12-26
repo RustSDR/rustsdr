@@ -24,7 +24,7 @@ The Radio Data System (RDS) was introduced in Europe in the 1980s. It hides a sl
 
 ## Where and when to hear it
 
-RDS is part of FM broadcast radio, **87.5–108 MHz**. In Denmark, as in the rest of Europe, almost all FM stations send RDS: national stations like DR's, and many local and commercial stations. It runs whenever the station is on the air, day and night.
+RDS is part of FM broadcast radio, **87.5–108 MHz**. In Europe almost all FM stations send RDS: national stations and many local and commercial ones. It runs whenever the station is on the air, day and night.
 
 ## What you need
 
