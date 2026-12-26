@@ -330,6 +330,96 @@ pub(crate) struct Sonde {
     nearby_dl: Option<Download>,
     nearby_confirm: bool,
     nearby: Option<Vec<Nearby>>,
+    /// Landing predictions: the one on its way (for which balloon), and the last per balloon.
+    predict_dl: Option<(String, Download)>,
+    pub(crate) predictions: HashMap<String, Prediction>,
+}
+
+/// A predicted flight from SondeHub's Tawhiri predictor: the path (ascent, then descent), where
+/// the balloon bursts if it is still rising, and where and when ("HH:MM" UTC) it lands.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Prediction {
+    pub path: Vec<(f64, f64)>,
+    pub burst: Option<(f64, f64, f64)>,
+    pub landing: (f64, f64),
+    pub when: String,
+}
+
+/// Air density in the ICAO standard atmosphere, kg/m³, up to 47 km (above: the top layer's).
+fn density(h: f64) -> f64 {
+    // (base height m, base temperature K, lapse K/m, base pressure Pa)
+    const LAYERS: [(f64, f64, f64, f64); 4] = [(0.0, 288.15, -0.0065, 101_325.0), (11_000.0, 216.65, 0.0, 22_632.1), (20_000.0, 216.65, 0.001, 5_474.89), (32_000.0, 228.65, 0.0028, 868.019)];
+    const G: f64 = 9.806_65;
+    const R: f64 = 287.053;
+    let h = h.clamp(0.0, 47_000.0);
+    let &(hb, tb, l, pb) = LAYERS.iter().rev().find(|x| h >= x.0).unwrap_or(&LAYERS[0]);
+    let t = tb + l * (h - hb);
+    let p = if l == 0.0 { pb * (-G * (h - hb) / (R * tb)).exp() } else { pb * (tb / t).powf(G / (R * l)) };
+    p / (R * t)
+}
+
+/// The predictor request for a balloon's latest frame: from where it is now. Rising: its climb
+/// rate to an assumed 30 km burst (or 1 km above it, if higher already) and the usual 5 m/s under
+/// the parachute at sea level. Falling: burst just above it (+2 m) and its descent rate scaled to
+/// sea level (terminal speed goes as 1/√density). `None` without a fix, height and climb rate, or
+/// when it is barely moving up or down (landed, or not yet launched). Only the sonde's own data is
+/// sent.
+pub(crate) fn tawhiri_url(p: &Value, now_unix: f64) -> Option<String> {
+    let (lat, lon, alt, climb) = (p["lat"].as_f64()?, p["lon"].as_f64()?, p["alt_m"].as_f64()?, p["climb_ms"].as_f64()?);
+    if climb.abs() < 0.5 {
+        return None;
+    }
+    let when = p["extra"]["date_utc"].as_str().zip(p["extra"]["time_utc"].as_str()).map(|(d, t)| format!("{d}T{t}Z")).unwrap_or_else(|| {
+        chrono::DateTime::from_timestamp(now_unix as i64, 0).unwrap_or_default().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    });
+    let (ascent, burst, descent) = if climb > 0.0 {
+        (climb.clamp(1.0, 15.0), if alt < 29_000.0 { 30_000.0 } else { alt + 1000.0 }, 5.0)
+    } else {
+        (5.0, alt + 2.0, -climb * (density(alt) / 1.225).sqrt())
+    };
+    Some(format!(
+        "https://api.v2.sondehub.org/tawhiri?profile=standard_profile&launch_latitude={lat:.5}&launch_longitude={:.5}&launch_altitude={alt:.0}&launch_datetime={when}&ascent_rate={ascent:.2}&burst_altitude={burst:.0}&descent_rate={descent:.2}",
+        lon.rem_euclid(360.0)
+    ))
+}
+
+/// The predictor's answer; its own error message when it gives one.
+pub(crate) fn parse_tawhiri(b: &[u8]) -> Result<Prediction, String> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("the predictor's answer could not be read: {e}"))?;
+    if let Some(e) = v.get("error") {
+        return Err(e["description"].as_str().unwrap_or("the predictor gave an error").to_string());
+    }
+    let stages = v["prediction"].as_array().ok_or("the predictor sent no prediction")?;
+    let pt = |q: &Value| Some(((q["latitude"].as_f64()?), (q["longitude"].as_f64()? + 180.0).rem_euclid(360.0) - 180.0, q["altitude"].as_f64()?));
+    let traj = |name: &str| -> Vec<(f64, f64, f64)> {
+        stages.iter().filter(|s| s["stage"] == name).flat_map(|s| s["trajectory"].as_array().into_iter().flatten()).filter_map(pt).collect()
+    };
+    let (up, down) = (traj("ascent"), traj("descent"));
+    let last = stages.iter().rev().find_map(|s| s["trajectory"].as_array()?.last()).ok_or("the predicted path is empty")?;
+    let (la, lo, _) = pt(last).ok_or("the predicted landing has no position")?;
+    Ok(Prediction {
+        path: up.iter().chain(&down).map(|&(la, lo, _)| (la, lo)).collect(),
+        burst: (!down.is_empty() && up.len() > 1).then(|| up.last().copied()).flatten(),
+        landing: (la, lo),
+        when: last["datetime"].as_str().and_then(|d| d.get(11..16)).unwrap_or("").to_string(),
+    })
+}
+
+/// The predicted paths on the map: a dashed line, a burst ring and a landing cross.
+pub(crate) fn paint_predictions(painter: &egui::Painter, pt: &dyn Fn(f64, f64) -> egui::Pos2, preds: &[Prediction]) {
+    let col = egui::Color32::from_rgb(190, 120, 240);
+    for p in preds {
+        let pts: Vec<egui::Pos2> = p.path.iter().map(|&(la, lo)| pt(la, lo)).collect();
+        painter.extend(egui::Shape::dashed_line(&pts, egui::Stroke::new(1.5, col), 6.0, 4.0));
+        if let Some((la, lo, _)) = p.burst {
+            painter.circle_stroke(pt(la, lo), 5.0, egui::Stroke::new(1.5, col));
+        }
+        let c = pt(p.landing.0, p.landing.1);
+        let s = egui::Stroke::new(2.0, col);
+        painter.line_segment([c + egui::vec2(-6.0, -6.0), c + egui::vec2(6.0, 6.0)], s);
+        painter.line_segment([c + egui::vec2(-6.0, 6.0), c + egui::vec2(6.0, -6.0)], s);
+        painter.text(c + egui::vec2(0.0, 8.0), egui::Align2::CENTER_TOP, format!("landing {} UTC", p.when), egui::FontId::proportional(11.0), egui::Color32::BLACK);
+    }
 }
 
 /// SondeHub asks clients not to poll: one request per press, for the last hour within 300 km.
@@ -345,6 +435,13 @@ pub(crate) struct Nearby {
     pub km: f64,
     /// "HH:MM" UTC of its last report.
     pub when: String,
+}
+
+/// Great-circle distance, km.
+fn km(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dla, dlo) = ((b.0 - a.0).to_radians(), (b.1 - a.1).to_radians());
+    let h = (dla / 2.0).sin().powi(2) + a.0.to_radians().cos() * b.0.to_radians().cos() * (dlo / 2.0).sin().powi(2);
+    6371.0 * 2.0 * h.sqrt().asin()
 }
 
 /// The request: the position rounded to 0.1° (about 10 km), so SondeHub never learns it exactly.
@@ -364,15 +461,12 @@ pub(crate) fn parse_nearby(b: &[u8], (lat, lon): (f64, f64)) -> Result<Vec<Nearb
             let rec = if rec.get("lat").is_some() { rec } else { rec.as_object()?.iter().max_by(|a, b| a.0.cmp(b.0))?.1 };
             let (la, lo) = (rec["lat"].as_f64()?, rec["lon"].as_f64()?);
             let model = rec["subtype"].as_str().or(rec["type"].as_str()).unwrap_or("");
-            let dla = (la - lat).to_radians();
-            let dlo = (lo - lon).to_radians();
-            let a = (dla / 2.0).sin().powi(2) + lat.to_radians().cos() * la.to_radians().cos() * (dlo / 2.0).sin().powi(2);
             Some(Nearby {
                 name: format!("{model} {serial}").trim().to_string(),
                 mhz: rec["frequency"].as_f64(),
                 alt: rec["alt"].as_f64(),
                 climb: rec["vel_v"].as_f64(),
-                km: 6371.0 * 2.0 * a.sqrt().asin(),
+                km: km((lat, lon), (la, lo)),
                 when: rec["datetime"].as_str().and_then(|d| d.get(11..16)).unwrap_or("").to_string(),
             })
         })
@@ -502,6 +596,21 @@ impl App {
             super::decoders::waiting(ui, "Listening… a radiosonde sends one frame a second, so it shows up within a few seconds once you are tuned to it. Balloons are usually launched around 00:00 and 12:00 UTC; the demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.");
             return;
         }
+        let s = &mut self.rig.dec.sonde;
+        if let Some((key, d)) = &s.predict_dl {
+            match d.check() {
+                Got::Waiting => {}
+                Got::Done(r) => {
+                    let key = key.clone();
+                    s.predict_dl = None;
+                    match r.and_then(|b| parse_tawhiri(&b)) {
+                        Ok(p) => _ = s.predictions.insert(key, p),
+                        Err(e) => self.toast(format!("Landing prediction: {e}"), true),
+                    }
+                }
+                Got::Gone => s.predict_dl = None,
+            }
+        }
         ui.horizontal(|ui| {
             if ui
                 .button("Show on the map")
@@ -522,10 +631,26 @@ impl App {
                     Err(e) => self.toast(e, true),
                 }
             }
+            if let Some(key) = &sel {
+                let url = self.rig.dec.sonde.heard.get(key).and_then(|(_, p)| tawhiri_url(p, super::decoders::unix_now()));
+                let busy = self.rig.dec.sonde.predict_dl.is_some();
+                let b = ui
+                    .add_enabled(url.is_some() && !busy, egui::Button::new(if busy { "Predicting…" } else { "Predict landing" }))
+                    .on_hover_text("Ask SondeHub's flight predictor (Tawhiri) where this balloon will land, from its position, height and climb rate now (rising: burst assumed at 30 km). Sent: the balloon's data only, nothing about you. Drawn on the map.")
+                    .on_disabled_hover_text("Needs the balloon's position, height and climb rate, with it rising or falling");
+                if let Some(u) = url.filter(|_| b.clicked()) {
+                    self.rig.dec.sonde.predict_dl = Some((key.clone(), crate::platform::download(&self.ctx, &u)));
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             ui.checkbox(&mut self.prefs.chasemapper, "Send to Chasemapper")
                 .on_hover_text("Broadcast each fix as a horus_udp PAYLOAD_SUMMARY on UDP 55672, for Chasemapper and other sonde-chase tools on this machine or the LAN. Off by default.");
         });
+        let here = self.station_position();
+        if let Some(p) = self.rig.dec.sonde.selected.as_ref().and_then(|k| self.rig.dec.sonde.predictions.get(k)) {
+            let away = here.map(|h| format!(", {:.0} km from this station", km(h, p.landing))).unwrap_or_default();
+            ui.label(format!("Predicted landing {:.4}, {:.4} at {} UTC{away}", p.landing.0, p.landing.1, p.when));
+        }
         if self.rig.dec.sonde.heard.keys().any(|k| k.starts_with("Horus v1") || k.starts_with("Horus v2")) {
             self.horus_lists(ui);
         }
@@ -860,6 +985,36 @@ mod tests {
         assert!((l[2].km - 91.6).abs() < 0.5, "{}", l[2].km);
         assert_eq!(l[1].alt, Some(2.0), "the latest of a time-keyed record");
         assert!(super::parse_nearby(b"[1,2]", (0.0, 0.0)).is_err());
+    }
+
+    #[test]
+    fn landing_prediction_request_and_answer() {
+        // Standard-atmosphere density reference points.
+        for (h, rho) in [(0.0, 1.225), (11_000.0, 0.3639), (20_000.0, 0.0880)] {
+            assert!((super::density(h) - rho).abs() < 0.001, "{h} m: {}", super::density(h));
+        }
+        let rising = serde_json::json!({ "lat": 55.68, "lon": -3.25, "alt_m": 12_000.0, "climb_ms": 5.2, "extra": { "date_utc": "2024-01-01", "time_utc": "11:30:42" } });
+        let u = super::tawhiri_url(&rising, 0.0).unwrap();
+        assert!(u.starts_with("https://api.v2.sondehub.org/tawhiri?profile=standard_profile&"), "{u}");
+        for part in ["launch_latitude=55.68000", "launch_longitude=356.75000", "launch_altitude=12000", "launch_datetime=2024-01-01T11:30:42Z", "ascent_rate=5.20", "burst_altitude=30000", "descent_rate=5.00"] {
+            assert!(u.contains(part), "{part} missing from {u}");
+        }
+        // Falling at 20 m/s at 11 km: burst 2 m above, the descent scaled to sea level (×√(0.364/1.225)).
+        let falling = serde_json::json!({ "lat": 55.0, "lon": 12.0, "alt_m": 11_000.0, "climb_ms": -20.0 });
+        let u = super::tawhiri_url(&falling, 1_704_108_642.0).unwrap();
+        assert!(u.contains("burst_altitude=11002") && u.contains("descent_rate=10.90") && u.contains("launch_datetime=2024-01-01T11:30:42Z"), "{u}");
+        // Not moving up or down, or no climb rate: nothing to predict.
+        assert!(super::tawhiri_url(&serde_json::json!({ "lat": 55.0, "lon": 12.0, "alt_m": 80.0, "climb_ms": 0.1 }), 0.0).is_none());
+        assert!(super::tawhiri_url(&serde_json::json!({ "lat": 55.0, "lon": 12.0, "alt_m": 80.0 }), 0.0).is_none());
+        let ans = br#"{"prediction": [
+            {"stage": "ascent", "trajectory": [{"latitude": 55.68, "longitude": 356.75, "altitude": 12000, "datetime": "2024-01-01T11:30:42Z"}, {"latitude": 55.7, "longitude": 357.5, "altitude": 30000, "datetime": "2024-01-01T12:30:00Z"}]},
+            {"stage": "descent", "trajectory": [{"latitude": 55.7, "longitude": 357.5, "altitude": 30000, "datetime": "2024-01-01T12:30:00Z"}, {"latitude": 55.9, "longitude": 358.25, "altitude": 50, "datetime": "2024-01-01T13:05:10Z"}]}
+        ], "request": {}, "metadata": {}}"#;
+        let p = super::parse_tawhiri(ans).unwrap();
+        assert_eq!((p.landing, p.when.as_str(), p.path.len()), ((55.9, -1.75), "13:05", 4));
+        assert_eq!(p.burst, Some((55.7, -2.5, 30_000.0)));
+        let err = br#"{"error": {"type": "RequestException", "description": "Parameter 'launch_datetime' not provided in request."}, "metadata": {}}"#;
+        assert_eq!(super::parse_tawhiri(err).unwrap_err(), "Parameter 'launch_datetime' not provided in request.");
     }
 
     #[test]

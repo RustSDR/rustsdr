@@ -597,6 +597,7 @@ impl App {
             }))
             .collect();
         let drones = self.drones_map();
+        let predictions: Vec<crate::ui::sonde::Prediction> = self.rig.dec.sonde.predictions.values().cloned().collect();
         // A decoder row's "View on map": the map opens on the kind of what is there, with it picked.
         let goto = self.rig.dec.map_goto.take();
         let at_goto = |la: f64, lo: f64| goto.is_some_and(|(a, b)| (a - la).abs() < 1e-6 && (b - lo).abs() < 1e-6);
@@ -1232,6 +1233,9 @@ impl App {
                                 painter.circle_stroke(pt(d.0.0, d.0.1), 14.0, Stroke::new(2.0, theme::ACCENT));
                             }
                             crate::ui::drones::paint(painter, &pt, &drones);
+                        }
+                        if kind == MapKind::Balloons {
+                            crate::ui::sonde::paint_predictions(painter, &pt, &predictions);
                         }
                         crate::ui::position::paint(painter, &pt, &fixes);
                         for p in &located {
