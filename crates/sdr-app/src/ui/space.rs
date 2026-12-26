@@ -488,33 +488,35 @@ pub(crate) fn space_panel(
 ) -> Option<SpaceAction> {
     let mut action = None;
     let dim = |t: String| RichText::new(t).small().color(theme::TEXT_DIM);
-    theme::section(ui, "Satellite");
+    let open = theme::fold(ui, "Satellite", "Which satellite, and when it is over you next");
     let entry = sp.entry()?;
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("sat-pick")
-            .width(ui.available_width().min(260.0))
-            .selected_text(entry.name.as_str())
-            .show_ui(ui, |ui| {
-                for e in &sp.cat {
-                    let bell = if alarms.contains(&e.norad) { "🔔 " } else { "" };
-                    if ui.selectable_label(e.norad == entry.norad, format!("{bell}{}", e.name)).clicked() && e.norad != entry.norad {
-                        action = Some(SpaceAction::SelectSat(e.norad));
+    if open {
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("sat-pick")
+                .width(ui.available_width().min(260.0))
+                .selected_text(entry.name.as_str())
+                .show_ui(ui, |ui| {
+                    for e in &sp.cat {
+                        let bell = if alarms.contains(&e.norad) { "🔔 " } else { "" };
+                        if ui.selectable_label(e.norad == entry.norad, format!("{bell}{}", e.name)).clicked() && e.norad != entry.norad {
+                            action = Some(SpaceAction::SelectSat(e.norad));
+                        }
                     }
-                }
-            })
-            .response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Satellite"));
-        if ui.button("✏  My satellites…").on_hover_text("Add satellites yourself: opens satellites.json in your editor (made with one example the first time). Each entry needs a NORAD number and a name; downlinks (label, hz, mode: fm, usb, lsb, cw, am, wfm) and two TLE lines are optional. Saved changes show up here at once.").clicked() {
-            action = Some(SpaceAction::EditList);
+                })
+                .response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Satellite"));
+            if ui.button("✏  My satellites…").on_hover_text("Add satellites yourself: opens satellites.json in your editor (made with one example the first time). Each entry needs a NORAD number and a name; downlinks (label, hz, mode: fm, usb, lsb, cw, am, wfm) and two TLE lines are optional. Saved changes show up here at once.").clicked() {
+                action = Some(SpaceAction::EditList);
+            }
+        });
+        if let Some(e) = &sp.cat_err {
+            ui.label(RichText::new(e).small().color(theme::WARN));
         }
-    });
-    if let Some(e) = &sp.cat_err {
-        ui.label(RichText::new(e).small().color(theme::WARN));
+        if !entry.about.is_empty() {
+            ui.label(dim(entry.about.clone()));
+        }
+        ui.add_space(8.0);
     }
-    if !entry.about.is_empty() {
-        ui.label(dim(entry.about.clone()));
-    }
-    ui.add_space(8.0);
 
     let now = unix_now();
     let Some(sat) = sp.sat.as_ref() else {
@@ -540,33 +542,35 @@ pub(crate) fn space_panel(
     let current = sp.passes.iter().find(|p| p.rise <= now && now < p.set);
     let next_good = sp.passes.iter().find(|p| p.rise > now && p.max_elevation >= 30.0);
     let headline = current.or(next_good).or(sp.passes.first());
-    if let Some(l) = sat.look(obs, now).filter(|l| l.elevation > 0.0) {
-        ui.label(RichText::new(format!("Overhead now · {:.0}° up in the {}", l.elevation, compass(l.azimuth))).size(16.0).strong().color(theme::GOOD))
-            .on_hover_text("How high above the horizon it is, and which way to look or point a directional antenna.");
-        if let Some(p) = current {
-            ui.label(dim(format!("Goes down in the {} at {} ({})", path(sat, obs, p).rsplit(' ').next().unwrap_or(""), hhmm(p.set), countdown(p.set - now))));
+    if open {
+        if let Some(l) = sat.look(obs, now).filter(|l| l.elevation > 0.0) {
+            ui.label(RichText::new(format!("Overhead now · {:.0}° up in the {}", l.elevation, compass(l.azimuth))).size(16.0).strong().color(theme::GOOD))
+                .on_hover_text("How high above the horizon it is, and which way to look or point a directional antenna.");
+            if let Some(p) = current {
+                ui.label(dim(format!("Goes down in the {} at {} ({})", path(sat, obs, p).rsplit(' ').next().unwrap_or(""), hhmm(p.set), countdown(p.set - now))));
+            }
+        } else if let Some(p) = headline {
+            ui.label(dim(if p.max_elevation >= 30.0 { "Next good pass".into() } else { "Next pass".into() }));
+            ui.label(RichText::new(format!("{}  ·  {}", clock(p.rise, now), countdown(p.rise - now))).size(16.0).strong());
+            ui.label(format!("{:.0} min · up to {:.0}° · {}", (p.set - p.rise) / 60.0, p.max_elevation, path(sat, obs, p)))
+                .on_hover_text("How long it is above your horizon, how high it gets (90° is straight overhead; 30° or more is easy to hear), and where it comes up and goes down.");
+        } else {
+            ui.label(dim("No passes over you in the next 24 hours.".into()));
         }
-    } else if let Some(p) = headline {
-        ui.label(dim(if p.max_elevation >= 30.0 { "Next good pass".into() } else { "Next pass".into() }));
-        ui.label(RichText::new(format!("{}  ·  {}", clock(p.rise, now), countdown(p.rise - now))).size(16.0).strong());
-        ui.label(format!("{:.0} min · up to {:.0}° · {}", (p.set - p.rise) / 60.0, p.max_elevation, path(sat, obs, p)))
-            .on_hover_text("How long it is above your horizon, how high it gets (90° is straight overhead; 30° or more is easy to hear), and where it comes up and goes down.");
-    } else {
-        ui.label(dim("No passes over you in the next 24 hours.".into()));
+        let mut on = alarms.contains(&entry.norad);
+        if ui
+            .checkbox(&mut on, "🔔  Tell me 5 min before each pass")
+            .on_hover_text("A notice (also from the system when RustSDR is in the background) five minutes before every pass that gets at least 10° up. Works while the map is closed.")
+            .changed()
+        {
+            action = Some(SpaceAction::Alarm(entry.norad, on));
+        }
+        ui.add_space(8.0);
     }
-    let mut on = alarms.contains(&entry.norad);
-    if ui
-        .checkbox(&mut on, "🔔  Tell me 5 min before each pass")
-        .on_hover_text("A notice (also from the system when RustSDR is in the background) five minutes before every pass that gets at least 10° up. Works while the map is closed.")
-        .changed()
-    {
-        action = Some(SpaceAction::Alarm(entry.norad, on));
-    }
-    ui.add_space(8.0);
 
     // What to do with it: the main action, right under the headline.
-    theme::section(ui, "Listen");
-    if !entry.downlinks.is_empty() {
+    let listen = theme::fold(ui, "Listen", "Tune to it and follow its Doppler shift while it passes");
+    if listen && !entry.downlinks.is_empty() {
         for d in &entry.downlinks {
             let (label, hz) = (&d.label, d.hz);
             let mode = d.mode.to_ascii_uppercase();
@@ -580,7 +584,7 @@ pub(crate) fn space_panel(
                 action = Some(if following { SpaceAction::Unfollow } else { SpaceAction::Tune(d.clone()) });
             }
         }
-    } else {
+    } else if listen {
         ui.label(dim("Tune it yourself or start a decoder in the Decode tab (the weather-satellite decoder tunes its own downlink), then turn on Doppler tracking here while it passes.".into()));
         if let Some(hz) = tuned_hz {
             let following = sp.follow.is_some();
@@ -593,8 +597,7 @@ pub(crate) fn space_panel(
     ui.add_space(8.0);
 
     // Every pass; click one to see its path across the sky.
-    if !sp.passes.is_empty() {
-        theme::section(ui, "Passes in the next 24 hours");
+    if !sp.passes.is_empty() && theme::fold(ui, "Passes in the next 24 hours", "Click one to see its path across the sky") {
         let picked = sp.pass_sel.and_then(|r| sp.passes.iter().find(|p| (p.rise - r).abs() < 120.0)).or(headline);
         egui::Grid::new("passes").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
             for h in ["When", "Length", "Height", "Path"] {

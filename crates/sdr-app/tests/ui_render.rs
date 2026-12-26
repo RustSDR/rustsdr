@@ -669,6 +669,12 @@ fn analyse_signal() {
     }
 }
 
+/// The Map's kind tab whose label starts with `label` is the one picked.
+fn map_tab_on(h: &Harness<'static, App>, label: &str) -> bool {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with(label))).any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+}
+
 /// The demo RS41 radiosonde decodes end to end: its serial and telemetry show in the decoder view,
 /// and it is placed on the map.
 #[test]
@@ -708,11 +714,11 @@ fn demo_sonde_on_map() {
         h.query_by_label("TELEMETRY").is_some(),
         "no telemetry panel for the selected balloon"
     );
-    // And it is shown on the map.
+    // And it is shown on the map, which opens on the balloons.
     h.get_by_label("Show on the map").click();
     assert!(
-        wait_until(&mut h, |h| h.query_by_label("Layers  ⏷").is_some()),
-        "map did not open with the balloon"
+        wait_until(&mut h, |h| map_tab_on(h, "🎈  Balloons")),
+        "map did not open on the balloons"
     );
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "sonde");
@@ -1801,6 +1807,8 @@ fn location_on_the_map_and_satellites_apart() {
         "tle": ["1 25544U 98067A   08264.51782528 -.00002182  00000-0 -11606-4 0  2927",
                 "2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537"]}]"#).unwrap();
     h.state_mut().set_satellites_dir(dir.clone());
+    h.get_by_label("🌍  Satellites").hover();
+    run_for(&mut h, 20);
     h.get_by_label("🌍  Satellites").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Satellite").is_some()), "no satellite panel");
     save(&mut h, "satellites");
@@ -2150,6 +2158,7 @@ fn drones_card_on_the_demo() {
         wait_until(&mut h, |h| h.query_by_label("1596DEMODRONE01 · 60 m").is_some()),
         "the drone is not on the map"
     );
+    assert!(map_tab_on(&h, "🚁  Drones"), "the map is not on the drones");
     save(&mut h, "drones_map");
 }
 
@@ -2843,7 +2852,7 @@ fn view_on_map_from_a_decoder_row() {
     assert!(heard, "no row with a View on map button");
     h.query_all_by_label("🗺  View on map").next().unwrap().click();
     run_for(&mut h, 500);
-    assert!(h.query_by_label("Layers  ⏷").is_some(), "the Map tab did not open");
+    assert!(map_tab_on(&h, "📻  Stations"), "the Map did not open on the stations");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "view_on_map");
     }
@@ -4571,14 +4580,26 @@ fn map_layers_are_offered_not_fetched() {
     let mut h = harness(Some("demo"));
     assert!(wait_until(&mut h, |h| h.query_by_label("🗺 Map").is_some()), "no Map in the rail");
     h.get_by_label("🗺 Map").click();
-    // An empty map offers what fills it.
+    // An empty map offers what fills it, one kind at a time.
     assert!(wait_until(&mut h, |h| h.query_by_label("✈  Start aircraft").is_some()), "no journeys on the empty map");
-    assert!(h.query_by_label("⚓  Start ships").is_some(), "no ships journey");
+    assert!(h.query_by_label("⚓  Start ships").is_none(), "ships on the aircraft map");
     assert!(h.query_by_label("OpenSky aircraft").is_none(), "the layers show before Layers is opened");
     h.state_mut().set_advanced(false);
     run_for(&mut h, 100);
     save(&mut h, "map_simple");
+    h.get_by_label("⚓  Ships").hover();
+    run_for(&mut h, 20);
+    h.get_by_label("⚓  Ships").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("⚓  Start ships").is_some()), "no ships journey");
+    assert!(h.query_by_label("Layers  ⏷").is_none(), "aircraft layers on the ships map");
+    save(&mut h, "map_ships_simple");
     h.state_mut().set_advanced(true);
+    h.get_by_label("✈  Aircraft").hover();
+    run_for(&mut h, 20);
+    h.get_by_label("✈  Aircraft").click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("Layers  ⏷").is_some()), "no layers on the aircraft map");
+    h.get_by_label("Layers  ⏷").hover();
+    run_for(&mut h, 20);
     h.get_by_label("Layers  ⏷").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("OpenSky aircraft").is_some()), "no map layers");
     for l in ["OpenSky aircraft", "Weather (METAR)"] {
@@ -4712,6 +4733,16 @@ fn packet_bbs_and_transmit_settings() {
     save(&mut h, "settings_transmit");
 }
 
+/// Clicks one of the Position page's tabs.
+fn position_tab(h: &mut Harness<'static, App>, label: &str) {
+    use egui_kittest::kittest::Queryable;
+    assert!(wait_until(h, |h| h.query_by_label(label).is_some()), "no {label} tab");
+    h.get_by_label(label).hover();
+    run_for(h, 20);
+    h.get_by_label(label).click();
+    run_for(h, 100);
+}
+
 /// Position: two listed VORs whose radials are heard give a bearings fix and a combined one in the
 /// tab; a measurement from a VOR not in the list is shown as such.
 #[test]
@@ -4737,8 +4768,9 @@ fn position_tab_shows_a_bearings_fix() {
     assert!(h.query_by_label("Combined").is_some(), "no combined fix");
     assert!(h.query_by_label("Kastrup").is_some() && h.query_by_label("not in the list").is_some(), "measurement table");
     save(&mut h, "position");
-    // Simple mode folds each way's details under its title.
+    // Simple mode folds each way's details under its title, on the Measure tab.
     h.state_mut().set_advanced(false);
+    position_tab(&mut h, "▶ Measure");
     assert!(wait_until(&mut h, |h| h.query_by_label("SATELLITE DOPPLER").is_none()), "Satellite Doppler open in Simple mode");
     assert!(h.query_by_label("Satellite Doppler").is_some(), "no folded Satellite Doppler");
     save(&mut h, "position_simple");
@@ -4751,6 +4783,7 @@ fn position_tab_wifi_from_own_list() {
     use egui_kittest::kittest::Queryable;
     let mut h = harness(Some("demo"));
     open_tool(&mut h, "🎯 Position");
+    position_tab(&mut h, "▶ Measure");
     assert!(wait_until(&mut h, |h| h.query_by_label("Look up with BeaconDB").is_some()), "no BeaconDB section");
     h.state_mut().inject_nearby(
         &[("00:11:22:33:44:55", "Home", -50), ("00:11:22:33:44:66", "Shop", -50), ("00:11:22:33:44:77", "Cafe_nomap", -40)],
@@ -4758,6 +4791,7 @@ fn position_tab_wifi_from_own_list() {
     );
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("2 Wi-Fi networks and 0 Bluetooth beacons may be sent").is_some()), "no counts");
     assert!(h.query_by_label_contains("1 _nomap or _optout").is_some(), "no exclusion reasons");
+    position_tab(&mut h, "🎯 Where you are");
     assert!(wait_until(&mut h, |h| h.query_by_label("Wi-Fi and Bluetooth").is_some()), "no Wi-Fi fix row");
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("55.70000° N, 12.30000° E").count() >= 2), "no fix at the access points");
     assert!(h.query_by_label("Combined").is_some(), "not combined");
@@ -4793,16 +4827,19 @@ fn position_tab_satellite_doppler_fix() {
     let mut h = harness(Some("demo"));
     h.state_mut().set_satellites_dir(dir.clone());
     open_tool(&mut h, "🎯 Position");
+    position_tab(&mut h, "▶ Measure");
     assert!(wait_until(&mut h, |h| h.query_by_label("SATELLITE DOPPLER").is_some()), "no Satellite Doppler section");
     h.state_mut().inject_position("", &pass(TLE[0].1, 137.9e6));
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("places fit, either side").is_some()), "no mirror places");
     assert!(h.query_all_by_label_contains("Place ").count() >= 2, "the mirror places are not listed");
+    position_tab(&mut h, "🎯 Where you are");
     assert!(h.query_by_label_contains("mirror places fit: not combined").is_some(), "no Satellite Doppler row");
     assert!(h.query_by_label("Combined").is_some() && h.query_by_label("no fix yet").is_some(), "a mirror was combined");
     h.state_mut().inject_position("", &pass(TLE[1].1, 137.1e6));
+    assert!(wait_until(&mut h, |h| h.query_by_label("no fix yet").is_none()), "not combined");
+    assert!(h.query_by_label("Satellite Doppler").is_some(), "no Satellite Doppler row in the fixes");
+    position_tab(&mut h, "▶ Measure");
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("Fix: 52.1").is_some() || h.query_by_label_contains("Fix: 52.09").is_some()), "no settled fix");
-    assert!(wait_until(&mut h, |h| h.query_by_label("Satellite Doppler").is_some()), "no Satellite Doppler row in the fixes");
-    assert!(h.query_by_label("no fix yet").is_none(), "not combined");
     assert!(h.query_by_label("Clear passes").is_some());
     save(&mut h, "position_satellite_doppler");
     let _ = std::fs::remove_dir_all(&dir);

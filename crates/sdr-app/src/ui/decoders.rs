@@ -3085,7 +3085,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match id {
             "wspr" => {
                 if st.log.is_empty() {
-                    ui.label(RichText::new("Listening… spots appear at the end of each 2-minute slot (even UTC minutes). To see distances, set your location on the Map tab (Place pin on map, or type it).").color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Listening… spots appear at the end of each 2-minute slot (even UTC minutes). To see distances, set your location on the Map tab (Set your location, or type it).").color(theme::TEXT_DIM));
                 }
                 egui::Grid::new("wspr").striped(true).num_columns(8).spacing([12.0, 4.0]).show(ui, |ui| {
                     for (h, tip) in [

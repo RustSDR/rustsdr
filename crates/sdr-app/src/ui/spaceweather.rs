@@ -144,6 +144,12 @@ impl App {
     }
 
     fn space_weather_body(&mut self, ui: &mut egui::Ui) {
+        theme::page(
+            ui,
+            "Space weather",
+            "How the Sun is treating shortwave right now.",
+            "Radio blackouts (R) fade HF on the day side; geomagnetic storms (G, high Kp) disturb HF most near the poles and can bring aurora and VHF openings.",
+        );
         let sw = &self.space_weather;
         let Some((when, r)) = &sw.report else {
             ui.horizontal(|ui| {
@@ -156,10 +162,12 @@ impl App {
             Ok(r) => r,
             Err(e) => {
                 ui.colored_label(theme::BAD, e);
+                if ui.button("Retry").on_hover_text("Ask NOAA again").clicked() {
+                    self.space_weather.report = None;
+                }
                 return;
             }
         };
-        ui.label(RichText::new("How the Sun is treating shortwave right now. Radio blackouts (R) fade HF on the day side; geomagnetic storms (G, high Kp) disturb HF most near the poles and can bring aurora and VHF openings.").color(theme::TEXT_DIM));
         egui::Grid::new("sw")
             .num_columns(2)
             .spacing([16.0, 4.0])
@@ -195,12 +203,13 @@ impl App {
                     row("X-ray flux (GOES)", format!("{class} at {t}"));
                 }
             });
-        theme::section(ui, "Alerts and warnings");
-        if r.alerts.is_empty() {
-            ui.label("None.");
-        }
-        for (t, head) in &r.alerts {
-            ui.label(format!("{t}  {head}"));
+        if theme::fold(ui, "Alerts and warnings", "NOAA's latest alerts, watches and warnings") {
+            if r.alerts.is_empty() {
+                ui.label("None.");
+            }
+            for (t, head) in &r.alerts {
+                ui.label(format!("{t}  {head}"));
+            }
         }
         ui.add_space(6.0);
         let mins = when.elapsed().as_secs() / 60;

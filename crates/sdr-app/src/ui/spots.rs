@@ -451,9 +451,15 @@ impl App {
 
     /// Settings › Network: the two upload switches.
     pub(crate) fn spots_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Report what you hear (PSK Reporter, WSPRnet, JS8NET, APRS-IS)");
-        ui.label("Uploads the stations your FT8, FT4 and JS8 decoders hear to PSK Reporter, and your WSPR decodes to WSPRnet, under your callsign and locator, as WSJT-X does. Nothing is sent by radio. Off until you tick it.");
         let p = &mut self.prefs;
+        // Checked folded or not: the callsign and locator are also set under Transmit.
+        if p.tx.call.trim().is_empty() || p.tx.grid.trim().is_empty() {
+            (p.net.pskreporter, p.net.wsprnet, p.net.js8net, p.net.aprsis) = (false, false, false, false);
+        }
+        if !theme::fold(ui, "Report what you hear (PSK Reporter, WSPRnet, JS8NET, APRS-IS)", "Uploads the stations your FT8, FT4 and JS8 decoders hear to PSK Reporter, and your WSPR decodes to WSPRnet, under your callsign and locator, as WSJT-X does. Nothing is sent by radio. Off until you tick it.") {
+            return;
+        }
+        ui.label(RichText::new("Share what your decoders hear, under your callsign. Nothing is sent by radio; off until you tick it.").color(theme::TEXT_DIM));
         egui::Grid::new("spot_station").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label("Callsign");
             ui.add(egui::TextEdit::singleline(&mut p.tx.call).hint_text("OZ1ABC").desired_width(120.0))

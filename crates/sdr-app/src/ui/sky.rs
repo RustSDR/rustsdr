@@ -122,9 +122,10 @@ impl App {
 
     fn sky_body(&mut self, ui: &mut egui::Ui) {
         let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
-        super::sweep::page_intro(
+        theme::page(
             ui,
-            "Where the Sun, Moon, bright stars, radio sources and your satellite are now, to aim an antenna.",
+            "Sky",
+            "Where the Sun, Moon, stars, radio sources and your satellite are now, to aim an antenna.",
             "Seen from your location now: zenith in the middle, the horizon at the edge, north up. Stars are white, radio sources blue, the satellite picked in the Map pink. The red cross is where the rotator points. Click an object to make it the target.",
         );
         let Some((lat, lon)) = self.prefs.location else {
@@ -144,6 +145,10 @@ impl App {
         let obs = Geo { lat, lon, alt_km: 0.0 };
         let objs = objects(obs, now, self.sat_look_now());
         let rot = self.sky.pos.filter(|_| self.rotator_linked());
+        // Nothing to aim at yet: the page's first step.
+        if self.sky.target.is_none() && ui.add(theme::primary("☀  Aim at the Sun", false)).on_hover_text("Make the Sun the target: the easiest radio source for a dish").clicked() {
+            self.sky.target = Some("Sun".into());
+        }
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_max_width(440.0);
@@ -152,27 +157,25 @@ impl App {
                 }
             });
             ui.vertical(|ui| {
-                theme::section(ui, "Target");
                 let target = self.sky.target.as_ref().and_then(|t| objs.iter().find(|o| &o.0 == t)).map(|o| (o.0.clone(), o.1, o.2));
-                match &target {
-                    Some((name, az, alt)) => {
-                        let where_ = if *alt < 0.0 { " · below the horizon".to_string() } else { String::new() };
-                        ui.label(RichText::new(name).strong().size(16.0));
-                        ui.label(format!("Azimuth {az:.1}° · elevation {alt:.1}°{where_}"))
-                            .on_hover_text("Azimuth: the compass direction (0° north, 90° east). Elevation: how high above the horizon (90° straight up).");
-                    }
-                    None => {
-                        if ui.add(super::sweep::primary("Aim at the Sun", false)).on_hover_text("Make the Sun the target: the easiest radio source for a dish").clicked() {
-                            self.sky.target = Some("Sun".into());
+                if theme::fold(ui, "Target", "What the antenna (and the rotator) aims at") {
+                    match &target {
+                        Some((name, az, alt)) => {
+                            let where_ = if *alt < 0.0 { " · below the horizon".to_string() } else { String::new() };
+                            ui.label(RichText::new(name).strong().size(16.0));
+                            ui.label(format!("Azimuth {az:.1}° · elevation {alt:.1}°{where_}"))
+                                .on_hover_text("Azimuth: the compass direction (0° north, 90° east). Elevation: how high above the horizon (90° straight up).");
                         }
-                        ui.label(dim("or click anything on the sky map or in the list."));
+                        None => _ = ui.label(dim("None yet: click anything on the sky map or in the list.")),
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    theme::more(ui, "rotator settings", |ui| self.rotator_ui(ui, target.as_ref().map(|t| (t.1, t.2))));
+                    #[cfg(target_arch = "wasm32")]
+                    ui.label(dim("Rotator control needs the desktop app."));
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                theme::more(ui, "rotator settings", |ui| self.rotator_ui(ui, target.as_ref().map(|t| (t.1, t.2))));
-                #[cfg(target_arch = "wasm32")]
-                ui.label(dim("Rotator control needs the desktop app."));
-                theme::section(ui, "Above the horizon");
+                if !theme::fold(ui, "Above the horizon", "Everything up now, highest first: click one to aim at it") {
+                    return;
+                }
                 let mut up: Vec<&Object> = objs.iter().filter(|o| o.2 >= 0.0).collect();
                 up.sort_by(|a, b| b.2.total_cmp(&a.2));
                 egui::Grid::new("sky-list").striped(true).num_columns(3).spacing([16.0, 3.0]).show(ui, |ui| {

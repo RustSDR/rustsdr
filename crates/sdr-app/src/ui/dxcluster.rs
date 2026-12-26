@@ -160,8 +160,10 @@ impl App {
     }
 
     pub(crate) fn dx_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "DX cluster");
-        ui.label("Shows the stations other listeners report (spots) on the spectrum, from a DX cluster you name. Type its address as host:port and your callsign, which clusters ask for at login.");
+        if !theme::fold(ui, "DX cluster", "Shows the stations other listeners report (spots) on the spectrum, from a DX cluster you name. Type its address as host:port and your callsign, which clusters ask for at login.") {
+            return;
+        }
+        ui.label(RichText::new("Spots from other listeners on the spectrum: the cluster's host:port and your callsign.").color(theme::TEXT_DIM));
         let on = self.dx.is_some();
         ui.horizontal(|ui| {
             ui.add_enabled(!on, egui::TextEdit::singleline(&mut self.prefs.dx.host).hint_text("host:port").desired_width(200.0));

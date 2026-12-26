@@ -209,6 +209,10 @@ pub(crate) struct MapData {
     metar_at: f64,
     opensky_at: f64,
     pub(crate) status: Option<String>,
+    /// The kind the Map is asked to open on (a "Show on the map"), taken on its next draw.
+    pub(crate) want: Option<crate::ui::aircraft::MapKind>,
+    /// The frame the Map last drew in: a gap means it has just come to the front.
+    pub(crate) drawn: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -338,7 +342,9 @@ impl MapData {
     pub(crate) fn panel(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
-        theme::section(ui, "Map layers");
+        if !theme::fold(ui, "Map layers", "") {
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             if self.airports.is_empty() {
                 let r = ui.add_enabled(!self.busy(Job::Airports), egui::Button::new("Download airports"));

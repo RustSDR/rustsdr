@@ -31,7 +31,7 @@ Each satellite passes over Denmark a few times a day, at roughly the same local 
 
 While a satellite passes, the picture appears line by line. AHRPT and HRPT give AVHRR channels 1 to 5: 1 and 2 visible and near infrared, 3 to 5 infrared. HRIT shows each image file as it completes, with Save PNG; other files are counted in the status.
 
-*Show on the map* opens the Map's satellite view and lays the picture over the ground it shows: pick the satellite that sent it there. Each line goes where the satellite was when the line came, so it works while you receive a pass. A recording played back later lands where the satellite is now. The status shows lock, signal-to-noise ratio and how many frames passed their checks. You can switch between the camera channels: visible light gives the familiar picture, and infrared also works at night. Save a picture as a PNG in Pictures/RustSDR in your home folder.
+*Show on the map* opens the Map on its Satellites tab and lays the picture over the ground it shows: pick the satellite that sent it there. Each line goes where the satellite was when the line came, so it works while you receive a pass. A recording played back later lands where the satellite is now. The status shows lock, signal-to-noise ratio and how many frames passed their checks. You can switch between the camera channels: visible light gives the familiar picture, and infrared also works at night. Save a picture as a PNG in Pictures/RustSDR in your home folder.
 
 For Meteor LRPT, *Save soft symbols* writes what the demodulator hears to a `.s` file in the recordings folder (signed bytes, I and Q in turn, as SDR++'s Meteor demodulator writes them), so SatDump or another decoder can work on the pass later.
 

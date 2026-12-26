@@ -1,4 +1,5 @@
-//! ADS-B: starting the decoder on a radio, and the Aircraft window (map + list).
+//! ADS-B: starting the decoder on a radio, and the Map page: one kind of thing at a time (aircraft,
+//! ships, stations, balloons, drones or satellites), its list beside the map.
 
 use super::theme;
 use crate::app::App;
@@ -188,6 +189,100 @@ pub(super) fn ago(s: f64) -> String {
     }
 }
 
+/// What the Map shows: one kind of thing at a time, picked in its tabs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) enum MapKind {
+    #[default]
+    Aircraft,
+    Ships,
+    Stations,
+    Balloons,
+    Drones,
+    Satellites,
+}
+
+/// An empty kind's text: title, one line, and its Start button (label, hover, journey).
+struct Empty {
+    title: &'static str,
+    line: &'static str,
+    start: Option<(&'static str, &'static str, crate::app::Journey)>,
+}
+
+impl MapKind {
+    const ALL: [MapKind; 6] = [Self::Aircraft, Self::Ships, Self::Stations, Self::Balloons, Self::Drones, Self::Satellites];
+
+    /// The kind a station's map symbol belongs to; `None` is your own GNSS fix, shown on every map
+    /// but the satellites'.
+    fn of_symbol(symbol: &str) -> Option<Self> {
+        Some(match symbol {
+            "gnss" => return None,
+            "ship" | "stdc" | "beacon" => Self::Ships,
+            "sonde" => Self::Balloons,
+            "hfdl" => Self::Aircraft,
+            "iridium" | "iridium_beam" => Self::Satellites,
+            // APRS symbols, mesh nodes, WSPR beacons, TETRA and digital radios.
+            _ => Self::Stations,
+        })
+    }
+
+    /// The kind a decoder puts on the map.
+    pub(crate) fn of_decoder(id: &str) -> Option<Self> {
+        Some(match id {
+            "adsb" | "uat" | "acars" | "hfdl" => Self::Aircraft,
+            "ais" | "dsc" | "stdc" | "sarsat" => Self::Ships,
+            "aprs" | "lora" | "wspr" | "tetra" | "digital" => Self::Stations,
+            "sonde" => Self::Balloons,
+            "remote_id" | "droneid" => Self::Drones,
+            "wxsat" | "cubesat" | "iridium" => Self::Satellites,
+            _ => return None,
+        })
+    }
+
+    /// The tab's label and hover text.
+    fn tab(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Aircraft => ("✈  Aircraft", "Planes from their ADS-B (and UAT, ACARS, HFDL), with the airport and weather layers"),
+            Self::Ships => ("⚓  Ships", "Ships from AIS, DSC and Inmarsat-C, and distress beacons"),
+            Self::Stations => ("📻  Stations", "APRS stations, mesh nodes, WSPR beacons and radios that send their position"),
+            Self::Balloons => ("🎈  Balloons", "Weather balloons (radiosondes) and where they fly"),
+            Self::Drones => ("🚁  Drones", "Drones that send Remote ID, with their tracks"),
+            Self::Satellites => ("🌍  Satellites", "A satellite's track, the area that can hear it, its passes over you and Doppler tuning"),
+        }
+    }
+
+    fn empty(self) -> Empty {
+        use crate::app::Journey::{Aircraft, Decoder};
+        match self {
+            Self::Aircraft => Empty {
+                title: "No aircraft yet",
+                line: "Planes within a few hundred km show here, from their ADS-B on 1090 MHz.",
+                start: Some(("✈  Start aircraft", "Tune the radio to 1090 MHz and decode planes' ADS-B", Aircraft)),
+            },
+            Self::Ships => Empty {
+                title: "No ships heard yet",
+                line: "Ships within 20–40 km of a coast or big river show here, from AIS on 162 MHz.",
+                start: Some(("⚓  Start ships", "Decode ships' AIS on 162 MHz (near a coast or big river)", Decoder("ais"))),
+            },
+            Self::Stations => Empty {
+                title: "No stations yet",
+                line: "APRS stations, mesh nodes and other radios that send their position show here.",
+                start: Some(("📻  Start APRS", "Decode APRS: radio amateurs' positions on 144.800 MHz (144.390 in North America)", Decoder("aprs"))),
+            },
+            Self::Balloons => Empty {
+                title: "No balloons yet",
+                line: "Weather balloons on 400–406 MHz show here; most go up around 00:00 and 12:00 UTC.",
+                start: Some(("🎈  Start balloons", "Decode radiosondes: weather balloons' position, height and readings", Decoder("sonde"))),
+            },
+            Self::Drones => Empty {
+                title: "No drones yet",
+                line: "Drones that send Remote ID on 2.4 GHz show here; this computer's Bluetooth hears them too.",
+                start: Some(("🚁  Start drones", "Decode drones' Remote ID on 2.4 GHz (needs a radio that reaches 2.4 GHz)", Decoder("remote_id"))),
+            },
+            Self::Satellites => Empty { title: "", line: "", start: None },
+        }
+    }
+}
+
 pub(crate) struct MapView {
     tiles: HttpTiles,
     memory: MapMemory,
@@ -202,6 +297,8 @@ pub(crate) struct MapView {
     homed: bool,
     /// The aircraft picked in the list or on the map (ICAO): its details show under the list.
     selected: Option<String>,
+    /// Another kind's thing picked in the list or on the map (its name): ringed on the map.
+    picked: Option<String>,
     /// Shade where aircraft positions came from.
     heat: bool,
     /// Lay the weather picture being received on the satellite view.
@@ -230,6 +327,7 @@ impl MapView {
             menu_at: None,
             homed: false,
             selected: None,
+            picked: None,
             follow: None,
             heat: false,
             wx: true,
@@ -343,10 +441,36 @@ impl App {
         }
     }
 
-    /// Opens the Map on the stations around you (aircraft, ships, APRS, mesh nodes…).
+    /// Opens the Map in front, on the kind being decoded or the last one picked.
     pub(crate) fn show_map(&mut self) {
-        self.show_aircraft = true;
-        self.map_sats = false;
+        self.go_to("aircraft");
+    }
+
+    /// Opens the Map in front on one kind.
+    pub(crate) fn show_map_on(&mut self, kind: MapKind) {
+        self.mapdata.want = Some(kind);
+        self.go_to("aircraft");
+    }
+
+    /// The kind the Map shows this frame: the one asked for (a "Show on the map", the thing a "View
+    /// on map" points at), else on coming to the front the kind being decoded, else the last picked.
+    fn map_kind(&mut self, ui: &egui::Ui, goto_kind: Option<MapKind>) -> MapKind {
+        let id = egui::Id::unique("map_kind");
+        let mut kind = ui.data_mut(|d| *d.get_persisted_mut_or(id, MapKind::Aircraft));
+        let frame = ui.ctx().cumulative_frame_nr();
+        if self.mapdata.drawn + 1 < frame
+            && let Some(k) = self.rig.dec.running.and_then(MapKind::of_decoder).or(self.rig.adsb.is_some().then_some(MapKind::Aircraft))
+        {
+            kind = k;
+        }
+        self.mapdata.drawn = frame;
+        // The weather picture's "Show on the map" asks for the satellites.
+        if std::mem::take(&mut self.map_sats) {
+            kind = MapKind::Satellites;
+        }
+        kind = self.mapdata.want.take().or(goto_kind).unwrap_or(kind);
+        ui.data_mut(|d| d.insert_persisted(id, kind));
+        kind
     }
 
     pub(crate) fn aircraft_window(&mut self, ctx: &egui::Context) {
@@ -354,6 +478,10 @@ impl App {
         self.sat_follow();
         if !self.show_aircraft {
             return;
+        }
+        // Asked for the satellites while the Map was behind another job: bring it forward.
+        if self.map_sats {
+            self.tabs.active = Some("aircraft");
         }
         self.map.get_or_insert_with(|| MapView::new(ctx));
         self.sat_map.get_or_insert_with(|| {
@@ -363,17 +491,7 @@ impl App {
             m
         });
         let mut open = true;
-        self.managed_window(
-            ctx,
-            "aircraft",
-            "🗺  Map",
-            &mut open,
-            [1040.0, 640.0],
-            |app, ui| {
-                let sat = app.map_sats;
-                app.aircraft_body(ui, sat)
-            },
-        );
+        self.managed_window(ctx, "aircraft", "🗺  Map", &mut open, [1040.0, 640.0], |app, ui| app.aircraft_body(ui));
         if !open {
             // Decoders keep running; the cards in the Decode tab stop them.
             self.show_aircraft = false;
@@ -424,24 +542,15 @@ impl App {
         set
     }
 
-    fn aircraft_body(&mut self, ui: &mut egui::Ui, sat: bool) {
-        // The track and a day of passes: only the Map's satellite view shows them.
-        if sat {
-            self.update_space();
-            self.rig.dec.refresh_wx(ui.ctx());
-        }
-        let overlay = if sat { self.sat_overlay() } else { None };
-        if !sat {
-            self.mapdata.frame(ui.ctx(), self.now);
-        }
-        // APRS stations (red), mesh nodes (green), ships (blue), WSPR beacons (amber), Iridium satellites
-        // (white) and their spot beams (grey) with a position.
-        let stations: Vec<(f64, f64, String, Color32)> = self
+    fn aircraft_body(&mut self, ui: &mut egui::Ui) {
+        // Every station with a position and its kind: APRS (red), mesh nodes (green), ships (blue),
+        // WSPR beacons (amber), balloons (purple), Iridium satellites (white) and their spot beams
+        // (grey), and fixed stations where they were heard strongest (turquoise).
+        let all: Vec<(f64, f64, String, Color32, Option<MapKind>)> = self
             .rig
             .dec
             .stations
             .values()
-            .filter(|_| !sat)
             .filter_map(|s| {
                 let col = match s.symbol.as_str() {
                     "mesh" => Color32::from_rgb(40, 200, 120),
@@ -456,25 +565,54 @@ impl App {
                     "stdc" => Color32::from_rgb(240, 110, 170),
                     _ => Color32::from_rgb(230, 80, 80),
                 };
-                Some((s.lat?, s.lon?, s.call.clone(), col))
+                Some((s.lat?, s.lon?, s.call.clone(), col, MapKind::of_symbol(&s.symbol)))
             })
-            .chain(self.prefs.where_heard.values().filter(|_| !sat && !self.prefs.hide_heard).map(|h| {
-                (h.lat, h.lon, format!("{} · heard strongest here, {:.0} dB", h.name, h.db), Color32::from_rgb(0, 170, 170))
+            .chain(self.prefs.where_heard.values().filter(|_| !self.prefs.hide_heard).map(|h| {
+                (h.lat, h.lon, format!("{} · heard strongest here, {:.0} dB", h.name, h.db), Color32::from_rgb(0, 170, 170), Some(MapKind::Stations))
             }))
             .collect();
+        let drones = self.drones_map();
+        // A decoder row's "View on map": the map opens on the kind of what is there, with it picked.
+        let goto = self.rig.dec.map_goto.take();
+        let at_goto = |la: f64, lo: f64| goto.is_some_and(|(a, b)| (a - la).abs() < 1e-6 && (b - lo).abs() < 1e-6);
+        let goto_hit: Option<(MapKind, String)> = self
+            .rig
+            .aircraft
+            .values()
+            .find(|p| p.a.lat.zip(p.a.lon).is_some_and(|(la, lo)| at_goto(la, lo)))
+            .map(|p| (MapKind::Aircraft, p.a.icao.clone()))
+            .or_else(|| all.iter().find(|s| s.4.is_some() && at_goto(s.0, s.1)).map(|s| (s.4.unwrap_or_default(), s.2.clone())))
+            .or_else(|| drones.drones.iter().find(|d| at_goto(d.0.0, d.0.1)).map(|d| (MapKind::Drones, d.2.replace('\n', " · "))));
+        let kind = self.map_kind(ui, goto_hit.as_ref().map(|h| h.0));
+        let sat = kind == MapKind::Satellites;
+        // The track and a day of passes: only the satellites' map shows them.
+        if sat {
+            self.update_space();
+            self.rig.dec.refresh_wx(ui.ctx());
+        }
+        let overlay = if sat { self.sat_overlay() } else { None };
+        if kind == MapKind::Aircraft {
+            self.mapdata.frame(ui.ctx(), self.now);
+        }
+        let count = |k: MapKind| all.iter().filter(|s| s.4 == Some(k)).count();
+        // This kind's stations on the map; your own GNSS fix on every map but the satellites'.
+        let stations: Vec<&(f64, f64, String, Color32, Option<MapKind>)> = all.iter().filter(|s| s.4 == Some(kind) || (s.4.is_none() && !sat)).collect();
+        let listed: Vec<(f64, f64, String)> = if kind == MapKind::Drones {
+            drones.drones.iter().map(|d| (d.0.0, d.0.1, d.2.replace('\n', " · "))).collect()
+        } else {
+            stations.iter().filter(|s| s.4 == Some(kind)).map(|s| (s.0, s.1, s.2.clone())).collect()
+        };
         let heard_n = self.prefs.where_heard.len();
         let mut clear_heard = false;
         let mut space_action = None;
         let tuned_hz = self
             .selected_channel()
             .map(|c| self.rig.center_hz + c.offset_hz);
-        let drones = self.drones_map();
         let fixes = if sat { Vec::new() } else { self.position_layers() };
         let my_loc = self.prefs.location;
-        // A decoder row's "View on map".
-        let goto = if sat { None } else { self.rig.dec.map_goto.take() };
         let mut new_loc = None;
         let mut switch = None;
+        let decoding = self.rig.dec.running.and_then(MapKind::of_decoder) == Some(kind) || (kind == MapKind::Aircraft && self.rig.adsb.is_some());
         // The weather picture, laid along the selected satellite's track.
         let wx = sat.then(|| self.rig.dec.wx_scan().zip(self.space.sat.as_ref())).flatten();
         let wx_tex = &self.rig.dec.wx_tex;
@@ -492,9 +630,9 @@ impl App {
         // Set when an aircraft is picked in the list; applied after the map borrow ends.
         let mut open_instr: Option<String> = None;
         let (stats_msgs, planes) = (self.rig.adsb_messages, &self.rig.aircraft);
-        let mut sorted: Vec<&Plane> = planes.values().filter(|_| !sat).collect();
+        let mut sorted: Vec<&Plane> = planes.values().collect();
         let known: Vec<(&str, Option<&str>)> = sorted.iter().map(|p| (p.a.icao.as_str(), p.a.callsign.as_deref())).collect();
-        let acars = if sat { Vec::new() } else { acars_only(self.rig.dec.log.iter().chain(self.rigs.iter().flatten().flat_map(|r| r.dec.log.iter())), &known) };
+        let acars = acars_only(self.rig.dec.log.iter().chain(self.rigs.iter().flatten().flat_map(|r| r.dec.log.iter())), &known);
         let heat = &self.heat;
         let fisb = &self.fisb_map;
         sorted.sort_by(|a, b| {
@@ -504,11 +642,7 @@ impl App {
                 .then(a.a.callsign.cmp(&b.a.callsign))
                 .then(a.a.icao.cmp(&b.a.icao))
         });
-        let located: Vec<&Plane> = sorted
-            .iter()
-            .copied()
-            .filter(|p| p.a.lat.is_some())
-            .collect();
+        let located: Vec<&Plane> = if kind == MapKind::Aircraft { sorted.iter().copied().filter(|p| p.a.lat.is_some()).collect() } else { Vec::new() };
         if !map.framed
             && let Some(p) = located.first()
         {
@@ -518,7 +652,7 @@ impl App {
             map.framed = true;
         }
         if !map.framed
-            && !sat
+            && kind == MapKind::Drones
             && let Some((p, ..)) = drones.drones.first()
         {
             map.memory.center_at(lat_lon(p.0, p.1));
@@ -529,6 +663,11 @@ impl App {
             map.memory.center_at(lat_lon(la, lo));
             let _ = map.memory.set_zoom(13.0);
             (map.framed, map.follow) = (true, None);
+            match goto_hit {
+                Some((MapKind::Aircraft, icao)) => map.selected = Some(icao),
+                Some((_, name)) => map.picked = Some(name),
+                None => {}
+            }
         }
         if let Some(icao) = &map.follow
             && let Some(p) = planes.get(icao).filter(|p| p.a.lat.is_some())
@@ -536,71 +675,134 @@ impl App {
             map.memory
                 .center_at(lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap()));
         }
-        let listening = self.rig.adsb.is_some();
         let on_demo = self.rig.device.as_ref().is_some_and(|d| d.driver == "demo");
         // What an empty map's buttons start, run once the map is let go.
         let mut journey: Option<crate::app::Journey> = None;
         let mut try_demo = false;
-        // The views, then on the right your location and the layers.
-        ui.horizontal(|ui| {
-            if ui.add(egui::Button::selectable(!sat, "✈  Around you")).on_hover_text("Aircraft, ships, APRS stations, mesh nodes, balloons, drones and your GPS fix").clicked() {
-                switch = Some(false);
-            }
-            if ui.add(egui::Button::selectable(sat, "🌍  Satellites")).on_hover_text("A satellite's track, the area that can hear it, its passes over you and Doppler tuning").clicked() {
-                switch = Some(true);
-            }
-            if sat {
-                ui.label(RichText::new("ℹ").color(theme::TEXT_FAINT))
-                    .on_hover_text("The selected satellite: where it is now (white), its path (pink) and the area that can hear it (green).");
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !sat {
-                    egui::containers::menu::MenuButton::new("Layers  ⏷")
-                        .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
-                        .ui(ui, |ui| {
-                            ui.set_min_width(300.0);
-                            md.panel(ui);
-                            if heard_n > 0 {
-                                ui.horizontal(|ui| {
-                                    let mut show = !self.prefs.hide_heard;
-                                    ui.checkbox(&mut show, format!("Where heard ({heard_n})"))
-                                        .on_hover_text("Fixed stations (mobile and TETRA cells, repeaters, VOR beacons, weather sensors, meters) at the place you heard each strongest: your GNSS fix, else your location. Turquoise on the map.");
-                                    self.prefs.hide_heard = !show;
-                                    clear_heard = ui.small_button("Clear").on_hover_text("Forget where every fixed station was heard").clicked();
-                                });
-                            }
-                            if !heat.cells.is_empty() {
-                                ui.checkbox(&mut map.heat, format!("Coverage heat map ({} km cells)", (HEAT_CELL * 111.0).round()))
-                                    .on_hover_text("Shades where aircraft positions were received from this session: blue for a few, red for many. Shows how far your antenna hears in each direction.");
-                            }
-                            if !fisb.is_empty() {
-                                ui.checkbox(&mut map.fisb, "FIS-B weather radar and airspace").on_hover_text(format!(
-                                    "From UAT ground stations (USA, 978 MHz): NEXRAD rain from light green to magenta ({} radar blocks), and the outlines of temporary flight restrictions (TFRs) and other airspace in red ({}). For information only, never for navigation.",
-                                    fisb.blocks.len(),
-                                    fisb.shapes.len()
-                                ));
-                            }
-                        })
-                        .0
-                        .on_hover_text("Airports, aircraft types, airport weather, OpenSky and coverage on the map");
-                }
-                if let Some((la, lo)) = my_loc.filter(|_| !map.placing) {
-                    if ui.small_button("Centre").on_hover_text("Show your location on the map").clicked() {
-                        map.memory.center_at(lat_lon(la, lo));
+        theme::page(
+            ui,
+            "Map",
+            "Where what you receive is, one kind at a time.",
+            "Pick a kind in the tabs: its list is on the left, its markers on the map. Click a row or a marker for its details; right-click the map to set your location there. Your location, your GNSS fix and the Position tool's fixes show on every map but the satellites'.",
+        );
+        let labels: Vec<(MapKind, String, &str)> = MapKind::ALL
+            .iter()
+            .map(|&k| {
+                let n = match k {
+                    MapKind::Aircraft => planes.len() + acars.len() + count(k),
+                    MapKind::Drones => drones.drones.len(),
+                    _ => count(k),
+                };
+                let (label, tip) = k.tab();
+                (k, if n > 0 { format!("{label} ({n})") } else { label.to_string() }, tip)
+            })
+            .collect();
+        let mut picked_kind = kind;
+        let items: Vec<(MapKind, &str, &str)> = labels.iter().map(|(k, l, t)| (*k, l.as_str(), *t)).collect();
+        if theme::tabs(ui, &mut picked_kind, &items) {
+            switch = Some(picked_kind);
+        }
+        // What is on this map, then on the right your location and the layers that fit it.
+        let has_layers = kind == MapKind::Aircraft || (kind == MapKind::Stations && heard_n > 0);
+        let what = match kind {
+            MapKind::Aircraft if !planes.is_empty() => format!("{} aircraft · {} on the map · {} messages", planes.len(), located.len(), stats_msgs),
+            MapKind::Satellites => "The selected satellite: where it is now (white), its path (pink) and the area that can hear it (green).".to_string(),
+            _ if !listed.is_empty() => format!("{} on the map", listed.len()),
+            _ => String::new(),
+        };
+        // Nothing to say and nothing to set: no row.
+        if !what.is_empty() || has_layers || (my_loc.is_some() && !map.placing) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(what).small().color(theme::TEXT_DIM));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if has_layers {
+                        egui::containers::menu::MenuButton::new("Layers  ⏷")
+                            .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+                            .ui(ui, |ui| {
+                                ui.set_min_width(300.0);
+                                if kind == MapKind::Aircraft {
+                                    md.panel(ui);
+                                    if !heat.cells.is_empty() {
+                                        ui.checkbox(&mut map.heat, format!("Coverage heat map ({} km cells)", (HEAT_CELL * 111.0).round()))
+                                            .on_hover_text("Shades where aircraft positions were received from this session: blue for a few, red for many. Shows how far your antenna hears in each direction.");
+                                    }
+                                    if !fisb.is_empty() {
+                                        ui.checkbox(&mut map.fisb, "FIS-B weather radar and airspace").on_hover_text(format!(
+                                            "From UAT ground stations (USA, 978 MHz): NEXRAD rain from light green to magenta ({} radar blocks), and the outlines of temporary flight restrictions (TFRs) and other airspace in red ({}). For information only, never for navigation.",
+                                            fisb.blocks.len(),
+                                            fisb.shapes.len()
+                                        ));
+                                    }
+                                }
+                                if kind == MapKind::Stations && heard_n > 0 {
+                                    ui.horizontal(|ui| {
+                                        let mut show = !self.prefs.hide_heard;
+                                        ui.checkbox(&mut show, format!("Where heard ({heard_n})"))
+                                            .on_hover_text("Fixed stations (mobile and TETRA cells, repeaters, VOR beacons, weather sensors, meters) at the place you heard each strongest: your GNSS fix, else your location. Turquoise on the map.");
+                                        self.prefs.hide_heard = !show;
+                                        clear_heard = ui.small_button("Clear").on_hover_text("Forget where every fixed station was heard").clicked();
+                                    });
+                                }
+                            })
+                            .0
+                            .on_hover_text(if kind == MapKind::Aircraft { "Airports, aircraft types, airport weather, OpenSky and coverage on the map" } else { "Where fixed stations were heard strongest" });
                     }
-                    let text = format!("🏠 {} · {}", crate::ui::location::format(la, lo), crate::ui::location::maidenhead(la, lo));
-                    let r = ui.add(egui::Button::new(RichText::new(text).small().color(theme::TEXT_DIM)).frame(false));
-                    if r.on_hover_text("Your location: used for distances, satellite passes, Doppler and nearby licences. Stored on this computer only. Click to change it.").clicked() {
-                        map.placing = true;
+                    if let Some((la, lo)) = my_loc.filter(|_| !map.placing) {
+                        if ui.small_button("Centre").on_hover_text("Show your location on the map").clicked() {
+                            map.memory.center_at(lat_lon(la, lo));
+                        }
+                        let text = format!("🏠 {} · {}", crate::ui::location::format(la, lo), crate::ui::location::maidenhead(la, lo));
+                        let r = ui.add(egui::Button::new(RichText::new(text).small().color(theme::TEXT_DIM)).frame(false));
+                        if r.on_hover_text("Your location: used for distances, satellite passes, Doppler and nearby licences. Stored on this computer only. Click to change it.").clicked() {
+                            map.placing = true;
+                        }
                     }
-                }
+                });
             });
-        });
+        }
         new_loc = new_loc.or(Self::location_bar(ui, map, my_loc));
         ui.add_space(4.0);
-        // Lists on the left, the map on the right.
+        // An empty kind: why, and the button that fills it (or what it is listening for).
+        let mut empty = |ui: &mut egui::Ui| {
+            if decoding {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    let what = if kind == MapKind::Aircraft { "Listening for aircraft on 1090 MHz…" } else { "Listening… they show here as they are heard." };
+                    ui.label(RichText::new(what).color(theme::TEXT_DIM));
+                });
+                return;
+            }
+            let e = kind.empty();
+            ui.add_space(8.0);
+            ui.label(RichText::new(e.title).strong().size(15.0));
+            ui.add(egui::Label::new(RichText::new(e.line).color(theme::TEXT_DIM)).wrap());
+            ui.add_space(6.0);
+            if let Some((label, tip, j)) = e.start
+                && ui.add(theme::primary(label, false)).on_hover_text(tip).clicked()
+            {
+                journey = Some(j);
+            }
+            if !on_demo && ui.button("✨  Try the demo radio").on_hover_text("A virtual radio with aircraft, ships, balloons and more: no radio needed").clicked() {
+                try_demo = true;
+            }
+        };
+        // The kind's list on the left, the map on the right.
         egui::Panel::left(if sat { "satellite_panel" } else { "aircraft_list" }).resizable(true).default_size(330.0).min_size(220.0).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                // This kind's stations (ships, balloons…), or under the aircraft those heard on HF.
+                let rows = |ui: &mut egui::Ui, map: &mut MapView| {
+                    let h = ui.spacing().interact_size.y;
+                    for (la, lo, name) in &listed {
+                        if theme::off_screen(ui, h) {
+                            continue;
+                        }
+                        let on = map.picked.as_deref() == Some(name.as_str());
+                        if ui.selectable_label(on, name).on_hover_text("Click to pick it and centre the map on it").clicked() {
+                            map.picked = (!on).then(|| name.clone());
+                            map.memory.center_at(lat_lon(*la, *lo));
+                        }
+                    }
+                };
                 if sat {
                     if wx.is_some() {
                         ui.checkbox(&mut map.wx, "Weather picture on the map").on_hover_text(
@@ -608,62 +810,26 @@ impl App {
                         );
                     }
                     space_action = crate::ui::space::space_panel(&self.space, self.prefs.location, ui, tuned_hz, &self.prefs.sat_alarms);
+                    if !listed.is_empty() && theme::fold(ui, "Iridium", "Iridium satellites and their spot beams, from the Iridium decoder") {
+                        rows(ui, map);
+                    }
                     return;
                 }
-                // Stations, ships and drones, under the aircraft.
-                let others = |ui: &mut egui::Ui, map: &mut MapView| {
-                    if !stations.is_empty() {
-                        theme::section(ui, "Stations, mesh nodes and ships");
-                        let h = ui.spacing().interact_size.y;
-                        for (la, lo, name, _) in &stations {
-                            if theme::off_screen(ui, h) {
-                                continue;
-                            }
-                            if ui.selectable_label(false, name).on_hover_text("Click to centre the map on it").clicked() {
-                                map.memory.center_at(lat_lon(*la, *lo));
-                            }
-                        }
+                if kind != MapKind::Aircraft {
+                    if listed.is_empty() {
+                        empty(ui);
+                    } else {
+                        rows(ui, map);
                     }
-                    if !drones.drones.is_empty() {
-                        theme::section(ui, "Drones (Remote ID)");
-                        for ((la, lo), _, name, _) in &drones.drones {
-                            if ui.selectable_label(false, name.replace('\n', " · ")).on_hover_text("Click to centre the map on it").clicked() {
-                                map.memory.center_at(lat_lon(*la, *lo));
-                            }
-                        }
-                    }
-                };
+                    return;
+                }
                 if planes.is_empty() && acars.is_empty() {
-                    if listening {
-                        theme::section(ui, "Aircraft");
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spinner();
-                            ui.label(RichText::new("Listening for aircraft on 1090 MHz…").color(theme::TEXT_DIM))
-                                .on_hover_text("Aircraft appear when they are in range: up to a few hundred km with a good antenna.");
-                        });
-                    } else if stations.is_empty() && drones.drones.is_empty() {
-                        ui.add_space(8.0);
-                        ui.label(RichText::new("Nothing on the map yet").strong().size(15.0));
-                        ui.add(egui::Label::new(RichText::new("Aircraft, ships, APRS stations, balloons and drones show here as they are heard.").color(theme::TEXT_DIM)).wrap());
-                        ui.add_space(6.0);
-                        if ui.add(crate::ui::sweep::primary("✈  Start aircraft", false)).on_hover_text("Tune the radio to 1090 MHz and decode planes' ADS-B").clicked() {
-                            journey = Some(crate::app::Journey::Aircraft);
-                        }
-                        if ui.button("⚓  Start ships").on_hover_text("Decode ships' AIS on 162 MHz (near a coast or big river)").clicked() {
-                            journey = Some(crate::app::Journey::Decoder("ais"));
-                        }
-                        if !on_demo && ui.button("✨  Try the demo radio").on_hover_text("A virtual radio with aircraft, ships and more: no radio needed").clicked() {
-                            try_demo = true;
-                        }
-                        ui.add(egui::Label::new(RichText::new("APRS, balloons and drones start from their decoders in the Decode tab.").small().color(theme::TEXT_FAINT)).wrap());
-                    } else if ui.small_button("✈  Start aircraft").on_hover_text("Add planes to the map: tunes the radio to 1090 MHz").clicked() {
-                        journey = Some(crate::app::Journey::Aircraft);
+                    empty(ui);
+                    if !listed.is_empty() && theme::fold(ui, "Heard on HF (HFDL)", "Aircraft that sent their position over HF data link") {
+                        rows(ui, map);
                     }
-                    others(ui, map);
                     return;
                 }
-                theme::section(ui, "Aircraft");
-                ui.label(RichText::new(format!("{} aircraft · {} on the map · {} messages", planes.len(), located.len(), stats_msgs)).small().color(theme::TEXT_DIM));
                 egui::Grid::new("planes").striped(true).num_columns(6).spacing([10.0, 6.0]).show(ui, |ui| {
                     for (h, tip) in [
                         ("Flight", "Callsign, or the ICAO address when the plane has not sent one. 📍 = position known"),
@@ -734,9 +900,10 @@ impl App {
                         ui.end_row();
                     }
                 });
-                if let Some(p) = map.selected.as_ref().and_then(|k| planes.get(k)) {
+                if let Some(p) = map.selected.as_ref().and_then(|k| planes.get(k))
+                    && theme::fold(ui, &format!("✈  {}", p.a.callsign.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| p.a.icao.clone())), "")
+                {
                     let a = &p.a;
-                    theme::section(ui, &format!("✈  {}", a.callsign.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| a.icao.clone())));
                     let mut rows: Vec<(&str, String)> = vec![("ICAO address", a.icao.clone())];
                     if let Some(t) = md.aircraft(&a.icao) {
                         rows.push(("Aircraft", t.to_string()));
@@ -803,7 +970,9 @@ impl App {
                         }
                     }
                 }
-                others(ui, map);
+                if !listed.is_empty() && theme::fold(ui, "Heard on HF (HFDL)", "Aircraft that sent their position over HF data link") {
+                    rows(ui, map);
+                }
             });
         });
         egui::CentralPanel::default()
@@ -835,18 +1004,22 @@ impl App {
                                 map.placing = false;
                             }
                         }
-                        // A click on a plane picks it (its details show in the list).
+                        // A click on a plane picks it (its details show in the list), or on another
+                        // kind's marker (ringed, and lit in the list).
                         if !map.placing
                             && resp.clicked()
                             && let Some(at) = resp.interact_pointer_pos()
                         {
+                            let d = |la: f64, lo: f64| projector.project(lat_lon(la, lo)).to_pos2().distance(at);
                             let near = located
                                 .iter()
-                                .map(|p| (p, projector.project(lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap())).to_pos2().distance(at)))
+                                .map(|p| (p, d(p.a.lat.unwrap(), p.a.lon.unwrap())))
                                 .filter(|(_, d)| *d < 16.0)
                                 .min_by(|a, b| a.1.total_cmp(&b.1));
                             if let Some((p, _)) = near {
                                 map.selected = Some(p.a.icao.clone());
+                            } else if let Some((name, _)) = listed.iter().map(|s| (&s.2, d(s.0, s.1))).filter(|(_, d)| *d < 16.0).min_by(|a, b| a.1.total_cmp(&b.1)) {
+                                map.picked = Some(name.clone());
                             }
                         }
                         if resp.secondary_clicked() {
@@ -863,7 +1036,7 @@ impl App {
                         });
                         let painter = ui.painter();
                         let pt = |la: f64, lo: f64| projector.project(lat_lon(la, lo)).to_pos2();
-                        if !sat {
+                        if kind == MapKind::Aircraft {
                             let (nw, se) = (at(resp.rect.left_top()), at(resp.rect.right_bottom()));
                             md.bounds = Some((se.0, nw.1, nw.0, se.1));
                             let local: Vec<String> = located.iter().map(|p| p.a.icao.to_ascii_lowercase()).collect();
@@ -927,7 +1100,7 @@ impl App {
                                 Color32::BLACK,
                             );
                         }
-                        if map.heat {
+                        if map.heat && kind == MapKind::Aircraft {
                             for (sw, ne, w) in heat.cells() {
                                 let r = egui::Rect::from_two_pos(pt(sw.0, sw.1), pt(ne.0, ne.1));
                                 if painter.clip_rect().intersects(r) {
@@ -935,7 +1108,7 @@ impl App {
                                 }
                             }
                         }
-                        if map.fisb {
+                        if map.fisb && kind == MapKind::Aircraft {
                             for (nw, se, col) in fisb.cells() {
                                 let r = egui::Rect::from_two_pos(pt(nw.0, nw.1), pt(se.0, se.1));
                                 if painter.clip_rect().intersects(r) {
@@ -962,12 +1135,15 @@ impl App {
                                 painter.text(c + Vec2::new(4.0, -4.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(11.0), Color32::from_rgb(220, 30, 30));
                             }
                         }
-                        for (la, lo, name, col) in &stations {
-                            let c = pt(*la, *lo);
+                        for &&(la, lo, ref name, col, _) in &stations {
+                            let c = pt(la, lo);
                             if !painter.clip_rect().expand(80.0).contains(c) {
                                 continue;
                             }
-                            painter.circle_filled(c, 5.0, *col);
+                            if map.picked.as_deref() == Some(name.as_str()) {
+                                painter.circle_stroke(c, 12.0, Stroke::new(2.0, theme::ACCENT));
+                            }
+                            painter.circle_filled(c, 5.0, col);
                             painter.circle_stroke(c, 5.0, Stroke::new(1.0, Color32::BLACK));
                             painter.text(
                                 c + Vec2::new(8.0, 0.0),
@@ -977,7 +1153,12 @@ impl App {
                                 Color32::BLACK,
                             );
                         }
-                        crate::ui::drones::paint(painter, &pt, &drones);
+                        if kind == MapKind::Drones {
+                            for d in drones.drones.iter().filter(|d| map.picked.as_deref() == Some(d.2.replace('\n', " · ").as_str())) {
+                                painter.circle_stroke(pt(d.0.0, d.0.1), 14.0, Stroke::new(2.0, theme::ACCENT));
+                            }
+                            crate::ui::drones::paint(painter, &pt, &drones);
+                        }
                         crate::ui::position::paint(painter, &pt, &fixes);
                         for p in &located {
                             if map.selected.as_deref() == Some(p.a.icao.as_str()) {
@@ -1065,8 +1246,8 @@ impl App {
         if clear_heard {
             self.prefs.where_heard.clear();
         }
-        if let Some(s) = switch {
-            self.map_sats = s;
+        if let Some(k) = switch {
+            ui.data_mut(|d| d.insert_persisted(egui::Id::unique("map_kind"), k));
         }
         if try_demo {
             self.open_demo();
@@ -1113,8 +1294,7 @@ impl App {
         let (home, seen_s) = (self.prefs.location, self.now - plane.seen);
         self.managed_window(ctx, "instruments", &title, &mut open, [820.0, 420.0], |app, ui| {
             if instruments_body(ui, &a, &traffic, home, seen_s) {
-                app.show_aircraft = true;
-                app.tabs.active = Some("aircraft");
+                app.show_map_on(MapKind::Aircraft);
             }
         });
         if !open {

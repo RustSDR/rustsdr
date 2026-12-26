@@ -441,6 +441,7 @@ impl App {
             &mut open,
             [820.0, 460.0],
             |app, ui| {
+                theme::page(ui, "Drones", "Drones heard by any source: an SDR on 2.4 GHz, this computer's Bluetooth or a Wi-Fi dongle.", RECEIVE_ONLY);
                 app.sensor_controls(ui);
                 ui.separator();
                 app.drones_body(ui);
@@ -467,7 +468,7 @@ impl App {
                 .on_hover_text("Open the map with the drones' positions and tracks")
                 .clicked()
             {
-                self.show_map();
+                self.show_map_on(crate::ui::aircraft::MapKind::Drones);
             }
             if ui
                 .button("Clear")

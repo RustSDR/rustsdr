@@ -96,9 +96,19 @@ impl Form {
     }
 }
 
+/// The Position page's tabs: the answer, the ways to measure, and the transmitters they use.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Tab {
+    #[default]
+    Result,
+    Measure,
+    Transmitters,
+}
+
 #[derive(Default)]
 pub(crate) struct Position {
     pub(crate) open: bool,
+    tab: Tab,
     col: Collector,
     db: Vec<Transmitter>,
     loaded: bool,
@@ -152,8 +162,9 @@ fn job_text(job: Job, b: Vec<u8>) -> Result<String, String> {
 /// mode; what it does shows on the title's hover.
 pub(super) fn method(ui: &mut egui::Ui, title: &str, help: &str, body: impl FnOnce(&mut egui::Ui)) {
     if theme::advanced() {
-        theme::section_help(ui, title, help);
-        body(ui);
+        if theme::fold(ui, title, help) {
+            body(ui);
+        }
         return;
     }
     egui::CollapsingHeader::new(title).id_salt(("position-method", title)).default_open(false).show(ui, body).header_response.on_hover_text(help);
@@ -392,7 +403,9 @@ impl App {
     /// The opt-in switch, in Settings › Network.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn position_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Your estimated position");
+        if !theme::fold(ui, "Your estimated position", "Where the Position tool works out this receiver is, and who may see it") {
+            return;
+        }
         ui.checkbox(&mut self.prefs.share_position, "Share my estimated position")
             .on_hover_text("Off: the position the 🎯 Position tab works out stays in that tab and on the Map. On: its combined fix goes to your MQTT broker (as a device tracker) and to connected assistants every 10 s.");
     }
@@ -423,26 +436,44 @@ impl App {
         }
         let mut open = true;
         self.managed_window(ctx, "position", "🎯  Position", &mut open, [980.0, 640.0], |app, ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| app.position_body(ui));
+            theme::page(
+                ui,
+                "Position",
+                "Where is this receiver? Worked out from transmitters whose places are known.",
+                "From the bearings of two or more VORs, the delays between DAB transmitters of one network, cell timing against a calibration made at a known place, (roughly) signal strengths, satellite Doppler, and Wi-Fi networks. Start a way to measure under Measure; what it measures gathers under Where you are, from any tab.\n\nYour estimated position stays on this computer: it is not sent to MQTT or assistants unless you turn on Settings › Network › Share my estimated position.",
+            );
+            theme::tabs(
+                ui,
+                &mut app.position.tab,
+                &[
+                    (Tab::Result, "🎯 Where you are", "The fix from each way of measuring, combined, and what was measured"),
+                    (Tab::Measure, "▶ Measure", "Start a way to measure: VOR, DAB, cell timing, satellite Doppler or Wi-Fi"),
+                    (Tab::Transmitters, "📡 Transmitters", "The places of the VORs, DAB transmitters and cells the measurements are worked out from"),
+                ],
+            );
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match app.position.tab {
+                Tab::Result => app.position_result(ui),
+                Tab::Measure => app.position_measure(ui),
+                Tab::Transmitters => app.position_transmitters_body(ui),
+            });
         });
         self.position.open = open;
     }
 
-    fn position_body(&mut self, ui: &mut egui::Ui) {
-        super::sweep::page_intro(
-            ui,
-            "Where is this receiver? Worked out from transmitters whose places are known.",
-            "From the bearings of two or more VORs, the delays between DAB transmitters of one network, cell timing against a calibration made at a known place, (roughly) signal strengths, satellite Doppler, and Wi-Fi networks. Start a way to measure below; what it measures gathers here, from any tab.\n\nYour estimated position stays on this computer: it is not sent to MQTT or assistants unless you turn on Settings › Network › Share my estimated position.",
-        );
-        theme::section(ui, "Your position");
+    /// Where you are: each way's fix, the combined one, and what was measured.
+    fn position_result(&mut self, ui: &mut egui::Ui) {
         let mut goto = None;
-        let empty = self.position.report.is_none();
         match self.position.report.clone() {
             None => {
+                ui.add_space(8.0);
                 ui.label(RichText::new("Nothing measured yet.").strong());
                 ui.label(RichText::new("Start a way to measure: what it hears gathers here.").color(theme::TEXT_DIM));
+                ui.add_space(6.0);
+                if ui.add(theme::primary("▶  Start measuring", false)).on_hover_text("Pick a way to measure: VOR, DAB, cell timing, satellite Doppler or Wi-Fi").clicked() {
+                    self.position.tab = Tab::Measure;
+                }
             }
-            Some(r) => {
+            Some(r) if theme::fold(ui, "Your position", "Each way's fix and the combined one, with its 95 % circle") => {
                 egui::Grid::new("position_fixes").num_columns(2).spacing([16.0, 4.0]).striped(true).show(ui, |ui| {
                     for m in &r.methods {
                         ui.label(RichText::new(m.method.name()).color(colour(Some(m.method))));
@@ -481,7 +512,9 @@ impl App {
                         (self.position.report, self.position.dirty) = (None, true);
                     }
                 });
-                theme::section(ui, "Measurements");
+                if !theme::fold(ui, "Measurements", "What each decoder measured, and the transmitter it was matched to") {
+                    return;
+                }
                 egui::Grid::new("position_rows").num_columns(4).spacing([16.0, 3.0]).striped(true).show(ui, |ui| {
                     for h in ["Method", "Heard", "Measured", "Transmitter"] {
                         ui.label(RichText::new(h).small().strong());
@@ -499,29 +532,36 @@ impl App {
                     }
                 });
             }
+            Some(_) => {}
         }
-        theme::section_help(ui, "Ways to measure", "Each decoder measures while it runs, in any tab. VOR, DAB and cell timing need the transmitters' places: download or import them under Transmitters.");
+    }
+
+    /// The ways to measure: each starts its decoder or shows its own steps.
+    fn position_measure(&mut self, ui: &mut egui::Ui) {
+        let empty = self.position.report.is_none();
         let mut start = None;
-        egui::Grid::new("position_ways").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
-            for (i, (m, what, id, button)) in [
-                (Method::Bearings, "Radials of two or more VOR beacons (108–118 MHz)", "vor", "Start VOR"),
-                (Method::Tdoa, "Delays between DAB transmitters of one network", "dab", "Start DAB"),
-                (Method::Timing, "Mobile cell timing, after calibrating at a known place", "cellscan", "Start cell scan"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                ui.label(RichText::new(m.name()).color(colour(Some(m))));
-                ui.label(RichText::new(what).color(theme::TEXT_DIM));
-                // The first way is the page's first step while nothing is measured.
-                let b = egui::Button::new(button);
-                let b = if empty && i == 0 { b.fill(theme::ACCENT.linear_multiply(0.5)) } else { b };
-                if ui.add(b).on_hover_text("Start this decoder on the radio of this tab").clicked() {
-                    start = Some(id);
+        if theme::fold(ui, "Ways to measure", "Each decoder measures while it runs, in any tab. VOR, DAB and cell timing need the transmitters' places: download or import them under Transmitters.") {
+            egui::Grid::new("position_ways").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+                for (i, (m, what, id, button)) in [
+                    (Method::Bearings, "Radials of two or more VOR beacons (108–118 MHz)", "vor", "Start VOR"),
+                    (Method::Tdoa, "Delays between DAB transmitters of one network", "dab", "Start DAB"),
+                    (Method::Timing, "Mobile cell timing, after calibrating at a known place", "cellscan", "Start cell scan"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    ui.label(RichText::new(m.name()).color(colour(Some(m))));
+                    ui.label(RichText::new(what).color(theme::TEXT_DIM));
+                    // The first way is the page's first step while nothing is measured.
+                    let b = egui::Button::new(button);
+                    let b = if empty && i == 0 { b.fill(theme::ACCENT.linear_multiply(0.5)) } else { b };
+                    if ui.add(b).on_hover_text("Start this decoder on the radio of this tab").clicked() {
+                        start = Some(id);
+                    }
+                    ui.end_row();
                 }
-                ui.end_row();
-            }
-        });
+            });
+        }
         if let Some(id) = start {
             self.start_decoder(id);
         }
@@ -529,7 +569,6 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         self.position_wifi_ui(ui);
         self.position_calibrate_ui(ui);
-        self.position_transmitters_ui(ui);
     }
 
     fn position_calibrate_ui(&mut self, ui: &mut egui::Ui) {
@@ -560,10 +599,7 @@ impl App {
         });
     }
 
-    fn position_transmitters_ui(&mut self, ui: &mut egui::Ui) {
-        method(ui, "Transmitters", "The places of the VORs, DAB transmitters and cells the measurements are worked out from. Never bundled: downloaded when you ask, imported from a CSV, or typed in.", |ui| self.position_transmitters_body(ui));
-    }
-
+    /// The transmitters' places: never bundled, downloaded when you ask, imported from a CSV, or typed in.
     fn position_transmitters_body(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
@@ -634,7 +670,9 @@ impl App {
     }
 
     fn position_form_ui(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, if self.position.editing.is_some() { "Edit transmitter" } else { "Add a transmitter" });
+        if !theme::fold(ui, if self.position.editing.is_some() { "Edit transmitter" } else { "Add a transmitter" }, "") {
+            return;
+        }
         let f = &mut self.position.form;
         egui::Grid::new("position_form").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
             ui.label("Kind");
