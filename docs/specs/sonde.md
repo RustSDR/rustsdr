@@ -104,6 +104,11 @@ of the frame kept. A rejected fix never becomes the reference, three rejects tha
 sonde silent for 6 h is forgotten. A new M10/M20 serial must read `YMM-P-SNNNN` with a month of 01–12 and be heard
 twice within 60 s before it is reported.
 
+Frame time (every type but the Meisei): `extra.time_utc` HH:MM:SS, plus `extra.date_utc` YYYY-MM-DD where the
+sonde sends a date or GPS week. GPS-time types (RS41 block 0x7C, M20, RS92) subtract 18 leap seconds; the M10
+Trimble subtracts the leap seconds it sends at 0x1F; the DFM, M10 Gtop, iMet, MRZ-N1, SRS-C50 and Horus send UTC.
+The RS92's week comes from the receiver's clock, so it is only stamped once a fix is solved.
+
 ## 1. Graw DFM-06, DFM-09, DFM-17 (and PS-15)
 
 ### 1.1 Physical layer

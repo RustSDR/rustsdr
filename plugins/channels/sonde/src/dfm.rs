@@ -6,7 +6,7 @@
 //! The serial channel rule, the temperature and the battery voltage are ported from zilog80's
 //! rs1729/RS `demod/mod/dfm09mod.c` (`conf_out`, `get_Temp`; GPL-3.0, © zilog80; see THIRD_PARTY.md).
 
-use super::{Slicer, Telemetry, gps_epoch_secs, steinhart, sync};
+use super::{Slicer, Telemetry, gps_epoch_secs, stamp, steinhart, sync};
 
 pub const CHIP_RATE: f64 = 2500.0;
 /// Sync word 0x45CF as Manchester chips (1 -> 01, 0 -> 10).
@@ -230,7 +230,7 @@ impl Dfm {
             return None;
         }
         let (ch, serial) = self.serial?;
-        Some(Telemetry {
+        let mut t = Telemetry {
             model: model(ch).into(),
             serial: serial.to_string(),
             frame,
@@ -245,7 +245,9 @@ impl Dfm {
             temperature_c: self.temperature(ch),
             battery_v: self.battery(ch),
             ..Default::default()
-        })
+        };
+        stamp(&mut t, frame as i64, true); // the DFM sends UTC
+        Some(t)
     }
 
     /// Whether the temperature sits on channels 1, 5, 6 (sondes with a pressure sensor) rather
@@ -445,6 +447,7 @@ mod tests {
         }
         let t = got.last().expect("an event once the serial is in");
         assert_eq!((t.model.as_str(), t.serial.as_str(), t.frame), ("DFM-09", "621347", 1_481_369_442));
+        assert_eq!((&t.extra["date_utc"], &t.extra["time_utc"]), (&"2026-12-15".into(), &"11:30:42".into()));
         assert!((t.lat.unwrap() - 55.6761).abs() < 1e-9 && (t.lon.unwrap() - 12.5683).abs() < 1e-9);
         assert_eq!(t.sats, Some(9));
         assert!((t.alt_m.unwrap() - 12_345.67).abs() < 1e-6);

@@ -26,7 +26,7 @@
 
 mod v3;
 
-use crate::{Telemetry, crc16};
+use crate::{Telemetry, crc16, stamp};
 use num_complex::{Complex32, Complex64};
 use sdr_dsp::Decimator;
 use sdr_dsp::spectrum::{PowerAverager, hann};
@@ -169,7 +169,7 @@ pub fn parse(p: &[u8]) -> Option<Telemetry> {
     }
     let (id, o) = if version == 1 { (p[0] as u16, 1) } else { (u16::from_le_bytes([p[0], p[1]]), 2) };
     let f32_at = |i: usize| f32::from_le_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]) as f64;
-    Some(Telemetry {
+    let mut t = Telemetry {
         model: format!("Horus v{version}"),
         serial: id.to_string(),
         frame: u16::from_le_bytes([p[o], p[o + 1]]) as u32,
@@ -182,7 +182,9 @@ pub fn parse(p: &[u8]) -> Option<Telemetry> {
         battery_v: Some(p[o + 18] as f64 * 5.0 / 255.0),
         custom_hex: (version == 2).then(|| p[o + 19..o + 28].iter().map(|b| format!("{b:02X}")).collect()),
         ..Default::default()
-    })
+    };
+    stamp(&mut t, p[o + 2] as i64 * 3600 + p[o + 3] as i64 * 60 + p[o + 4] as i64, false);
+    Some(t)
 }
 
 /// The 4FSK demodulator and frame finder, fed the sonde channel's narrow-filtered IQ.
@@ -434,6 +436,7 @@ mod tests {
         assert_eq!((a.alt_m, a.sats, a.temperature_c), (Some(25_123.0), Some(9), Some(-40.0)));
         assert!((a.speed_ms.unwrap() - 10.0).abs() < 1e-9 && (a.battery_v.unwrap() - 4.0).abs() < 1e-9, "{a:?}");
         assert_eq!((b.model.as_str(), b.serial.as_str(), b.frame, b.alt_m), ("Horus v2", "1023", 77, Some(31_000.0)));
+        assert_eq!((&a.extra["time_utc"], &b.extra["time_utc"]), (&"12:34:56".into(), &"01:02:03".into()));
     }
 
     #[test]

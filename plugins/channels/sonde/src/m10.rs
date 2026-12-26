@@ -7,7 +7,7 @@
 //! `demod/mod/m10mod.c` (M10) and `demod/mod/mXXmod.c` (M20; its humidity formula credits DF9DQ)
 //! (`get_Temp`, `get_Tntc2`, `get_RH`, `get_P`, `get_BatV`; GPL-3.0, © zilog80; see THIRD_PARTY.md).
 
-use super::{Slicer, Telemetry, be, gps_epoch_secs, le, steinhart, sync};
+use super::{GPS_LEAP_S, Slicer, Telemetry, be, gps_epoch_secs, le, stamp, steinhart, sync};
 
 /// One slicer between the M10's 9614-9616 and the M20's 9600-9604 chips/s (zilog80's measured
 /// rates): its clock loop absorbs the 0.1 % either way, as the test at both real rates shows.
@@ -75,6 +75,10 @@ fn trimble(f: &[u8]) -> Option<Telemetry> {
         frame: u32::try_from(week * 604_800 + be(f, 0x0A, 4)? / 1000).ok()?,
         ..Default::default()
     };
+    // UTC = GPS time minus the leap seconds the sonde sends (the usual value if that is implausible).
+    let leap = f.get(0x1F).map(|&l| l as i64).filter(|l| (10..=40).contains(l)).unwrap_or(GPS_LEAP_S);
+    let secs = t.frame as i64 - leap;
+    stamp(&mut t, secs, true);
     if f[2] == 0x20 {
         let deg = 360.0 / 4_294_967_296.0;
         (t.lat, t.lon) = (Some(i32_be(f, 0x0E)? * deg), Some(i32_be(f, 0x12)? * deg));
@@ -152,6 +156,7 @@ fn gtop(f: &[u8]) -> Option<Telemetry> {
         alt_m: Some(alt as f64 * 0.01),
         ..Default::default()
     };
+    stamp(&mut t, frame as i64, true); // the Gtop GPS sends UTC
     velocity(&mut t, i16_be(f, 0x0F)? * 0.01, i16_be(f, 0x11)? * 0.01, i16_be(f, 0x13)? * 0.01);
     Some(t)
 }
@@ -176,6 +181,8 @@ fn m20(f: &[u8]) -> Option<Telemetry> {
         ..Default::default()
     };
     velocity(&mut t, i16_be(f, 0x0B)? * 0.01, i16_be(f, 0x0D)? * 0.01, i16_be(f, 0x18)? * 0.01);
+    let secs = t.frame as i64 - GPS_LEAP_S;
+    stamp(&mut t, secs, true);
     m20_ptu(f, &mut t);
     Some(t)
 }
@@ -323,6 +330,7 @@ mod tests {
         assert_eq!(f, spec);
         let t = decode(&f).unwrap();
         assert_eq!((t.model.as_str(), t.serial.as_str(), t.frame, t.sats), ("M10", "903-2-12034", 1_481_369_460, Some(9)));
+        assert_eq!((&t.extra["date_utc"], &t.extra["time_utc"]), (&"2026-12-15".into(), &"11:30:42".into()), "GPS minus the sent 18 s");
         assert!((t.lat.unwrap() - 55.6761).abs() < 1e-6 && (t.lon.unwrap() - 12.5683).abs() < 1e-6);
         assert!((t.alt_m.unwrap() - 1234.567).abs() < 1e-9);
         assert!((t.speed_ms.unwrap() - 8.296).abs() < 1e-3 && (t.climb_ms.unwrap() - 5.12).abs() < 1e-9);
@@ -348,6 +356,7 @@ mod tests {
         assert_eq!(checksum(&bc), 0x742C);
         let t = decode(&f).unwrap();
         assert_eq!((t.model.as_str(), t.serial.as_str(), t.frame), ("M20", "701-2-10345", 1_481_369_460));
+        assert_eq!(t.extra["time_utc"], "11:30:42");
         assert!((t.alt_m.unwrap() - 1234.56).abs() < 1e-9 && (t.lat.unwrap() - 55.6761).abs() < 1e-9);
         assert!((t.speed_ms.unwrap() - 8.296).abs() < 1e-3 && (t.climb_ms.unwrap() - 5.12).abs() < 1e-9);
         assert_eq!(t.pressure_hpa, None);
@@ -402,6 +411,7 @@ mod tests {
         f[0x63..].copy_from_slice(&c.to_be_bytes());
         let t = decode(&f).unwrap();
         assert_eq!((t.model.as_str(), t.frame), ("M10", 1_481_369_442));
+        assert_eq!((&t.extra["date_utc"], &t.extra["time_utc"]), (&"2026-12-15".into(), &"11:30:42".into()), "Gtop sends UTC");
         assert!((t.alt_m.unwrap() + 12.34).abs() < 1e-9 && (t.climb_ms.unwrap() - 5.12).abs() < 1e-9);
         assert!((t.lat.unwrap() - 55.6761).abs() < 1e-9 && (t.lon.unwrap() - 12.5683).abs() < 1e-9);
     }

@@ -3,7 +3,7 @@
 //! each an 8×8 transpose of Hamming codewords, giving 108 bytes. There is no trusted CRC: a frame
 //! counts only if every codeword of bytes 00-33 is exact and the status bits agree.
 
-use super::{Slicer, Telemetry, be, sync};
+use super::{Slicer, Telemetry, be, stamp, sync};
 
 pub const BAUD: f64 = 4800.0;
 const BLOCKS: usize = 27;
@@ -71,7 +71,7 @@ pub fn decode(f: &[u8], exact: &[bool]) -> Option<Telemetry> {
     let f32b = |o| be(f, o, 4).map(|v| v as u32).filter(|&v| v != NO_SENSOR).map(|v| f32::from_bits(v) as f64);
     let time = i32b(0x04)? / 1000; // HHMMSS
     let (t, raw, t_rh) = (f32b(0x1C), f32b(0x20), f32b(0x24));
-    Some(Telemetry {
+    let mut tm = Telemetry {
         model: "iMet-54".into(),
         serial: be(f, 0, 4)?.to_string(),
         frame: (time / 10_000 * 3600 + time / 100 % 100 * 60 + time % 100) as u32,
@@ -82,7 +82,10 @@ pub fn decode(f: &[u8], exact: &[bool]) -> Option<Telemetry> {
         temperature_c: t,
         humidity_pct: t.zip(raw).zip(t_rh).map(|((t, raw), trh)| (raw * es(trh + 273.15) / es(t + 273.15)).clamp(0.0, 100.0)),
         ..Default::default()
-    })
+    };
+    let secs = tm.frame as i64;
+    stamp(&mut tm, secs, false);
+    Some(tm)
 }
 
 /// One iMet-54 receiver.
@@ -185,6 +188,8 @@ mod tests {
         let t = decode(&f, &exact).unwrap();
         assert_eq!((t.model.as_str(), t.serial.as_str()), ("iMet-54", "55064506"));
         assert_eq!(t.frame, 11 * 3600 + 35 * 60 + 18);
+        assert_eq!(t.extra["time_utc"], "11:35:18");
+        assert!(!t.extra.contains_key("date_utc"), "the iMet-54 sends no date");
         assert!((t.lat.unwrap() + 25.91298).abs() < 1e-5 && (t.lon.unwrap() - 28.20926).abs() < 1e-5, "{t:?}");
         assert!((t.alt_m.unwrap() - 2627.3).abs() < 1e-9);
         assert!((t.temperature_c.unwrap() - 14.907).abs() < 1e-3);

@@ -9,7 +9,7 @@
 //! complete); see THIRD_PARTY.md.
 
 use super::imet4::Afsk;
-use super::{Telemetry, gps_epoch_secs};
+use super::{Telemetry, gps_epoch_secs, stamp};
 
 const BAUD: f64 = 2400.0;
 
@@ -90,7 +90,7 @@ impl C50 {
                     Some((y, mo, d)) => gps_epoch_secs(y, mo, d, h, mi, s)?,
                     None => (h * 3600 + mi * 60 + s) as u32,
                 };
-                return Some(Telemetry {
+                let mut t = Telemetry {
                     model: "SRS-C50".into(),
                     serial: self.serial?.to_string(),
                     frame,
@@ -101,7 +101,9 @@ impl C50 {
                     temperature_c: self.temp.take(),
                     humidity_pct: self.rh.take(),
                     ..Default::default()
-                });
+                };
+                stamp(&mut t, frame as i64, self.date.is_some());
+                return Some(t);
             }
             _ => {}
         }
@@ -164,6 +166,7 @@ mod tests {
         let t = &got[0];
         assert_eq!((t.model.as_str(), t.serial.as_str()), ("SRS-C50", "1234"));
         assert_eq!(t.frame, gps_epoch_secs(2017, 1, 26, 11, 57, 41).unwrap());
+        assert_eq!((&t.extra["date_utc"], &t.extra["time_utc"]), (&"2017-01-26".into(), &"11:57:41".into()));
         assert!((t.lat.unwrap() - 46.943298).abs() < 1e-6 && (t.lon.unwrap() - 6.7185332).abs() < 1e-6, "{t:?}");
         assert_eq!((t.alt_m, t.temperature_c, t.humidity_pct), (Some(20_612.6), Some(-52.5), Some(23.0)));
         assert_eq!(checksum(&packet(0x15, 115_741)[2..7]), u16::from_be_bytes([packet(0x15, 115_741)[7], packet(0x15, 115_741)[8]]));

@@ -3,7 +3,7 @@
 //! starting with SOH 0x01 and closed by a CRC-16 (init 0x1D0F, stored big-endian). PTU comes in
 //! engineering units. The iMet sends no serial: the ID is derived as SondeHub does (§5.3).
 
-use super::{Telemetry, crc16_init};
+use super::{Telemetry, crc16_init, stamp};
 use num_complex::Complex64;
 use sha2::{Digest, Sha256};
 use std::f64::consts::TAU;
@@ -243,7 +243,7 @@ impl Imet4 {
         let id = self.id.as_mut()?;
         id.1 = no;
         let pressure = (p[4] as u32 | (p[5] as u32) << 8 | (p[6] as u32) << 16) as f64 / 100.0;
-        Some(Telemetry {
+        let mut t = Telemetry {
             model: "iMet-4".into(),
             serial: id.0.clone(),
             frame: no as u32,
@@ -259,7 +259,9 @@ impl Imet4 {
             humidity_pct: Some(u16::from_le_bytes([p[9], p[10]]) as f64 / 100.0),
             pressure_hpa: Some(pressure),
             ..Default::default()
-        })
+        };
+        stamp(&mut t, g.tod, false);
+        Some(t)
     }
 }
 
@@ -362,6 +364,7 @@ mod tests {
         assert_eq!((t.model.as_str(), t.serial.as_str(), t.frame, t.sats), ("iMet-4", "IMET-BAF239C0", 1234, Some(9)));
         assert!((t.lat.unwrap() - 55.6761).abs() < 1e-5 && (t.lon.unwrap() - 12.5683).abs() < 1e-5);
         assert_eq!(t.alt_m, Some(1235.0));
+        assert_eq!(t.extra["time_utc"], "11:30:42");
         assert_eq!((t.temperature_c, t.humidity_pct, t.pressure_hpa, t.battery_v), (Some(-12.34), Some(73.45), Some(856.12), Some(5.8)));
         assert_eq!(t.speed_ms, None, "packet 02 has no velocity");
     }

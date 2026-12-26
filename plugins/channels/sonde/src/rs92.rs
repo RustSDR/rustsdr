@@ -6,7 +6,7 @@
 //! Doppler scales) is ported from xng's `rs92/mod.rs` (MIT OR Apache-2.0, see THIRD_PARTY.md).
 //! PTU needs the 512-byte calibration and is not decoded.
 
-use super::{Slicer, Telemetry, crc16, le, sync};
+use super::{GPS_LEAP_S, Slicer, Telemetry, crc16, le, stamp, sync};
 use crate::gps::{self, Measurement, NavData};
 
 pub const CHIP_RATE: f64 = 4800.0;
@@ -52,8 +52,11 @@ pub fn decode(f: &[u8], nav: Option<(&NavData, f64)>) -> Option<Telemetry> {
     if let (Some((nav, now)), Some(g)) = (nav, gps)
         && let Some((tow_ms, meas)) = gps_raw(&g[2..124])
         && let tow = tow_ms as f64 / 1000.0
-        && let Some(fix) = gps::solve(nav, ((now - tow) / gps::WEEK).round() * gps::WEEK + tow, &meas)
+        && let gps_t = ((now - tow) / gps::WEEK).round() * gps::WEEK + tow
+        && let Some(fix) = gps::solve(nav, gps_t, &meas)
     {
+        // The week comes from the receiver's clock (nearest to the sonde's time of week).
+        stamp(&mut t, gps_t as i64 - GPS_LEAP_S, true);
         (t.lat, t.lon, t.alt_m, t.sats) = (Some(fix.lat), Some(fix.lon), Some(fix.alt), Some(fix.sats as u8));
         if let Some([e, n, u]) = fix.enu_vel {
             (t.speed_ms, t.climb_ms) = (Some(e.hypot(n)), Some(u));

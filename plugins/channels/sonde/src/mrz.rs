@@ -6,7 +6,7 @@
 //! Ported from dbdexter-dev's sondedump `sonde/mrz-n1/` (MIT, © dbdexter-dev; see
 //! THIRD_PARTY.md).
 
-use super::{Slicer, Telemetry, ecef_to_geodetic, gps_epoch_secs, le, speed_climb, sync};
+use super::{Slicer, Telemetry, ecef_to_geodetic, gps_epoch_secs, le, speed_climb, stamp, sync};
 
 pub const CHIP_RATE: f64 = 2400.0;
 const SYNC: u64 = 0x6666_6666_6555_A599;
@@ -79,7 +79,7 @@ impl Mrz {
             Some(d) => gps_epoch_secs(2000 + d % 100, d / 100 % 100, d / 10_000, h, m, s)?,
             None => (h * 3600 + m * 60 + s) as u32,
         };
-        Some(Telemetry {
+        let mut t = Telemetry {
             model: "MRZ-N1".into(),
             serial,
             frame,
@@ -92,7 +92,9 @@ impl Mrz {
             temperature_c: i16f(30),
             humidity_pct: i16f(32),
             ..Default::default()
-        })
+        };
+        stamp(&mut t, frame as i64, date.is_some());
+        Some(t)
     }
 }
 
@@ -167,6 +169,8 @@ mod tests {
         let t = got.last().unwrap();
         assert_eq!((t.model.as_str(), t.serial.as_str(), t.frame), ("MRZ-N1", "0912345", 1_481_369_442));
         assert_eq!(got[0].frame, 11 * 3600 + 30 * 60 + 42, "time of day before the date");
+        assert!(got[0].extra["time_utc"] == "11:30:42" && !got[0].extra.contains_key("date_utc"));
+        assert_eq!(t.extra["date_utc"], "2026-12-15");
         assert!((t.lat.unwrap() - 55.6761).abs() < 1e-6 && (t.lon.unwrap() - 12.5683).abs() < 1e-6);
         assert!((t.alt_m.unwrap() - 15_432.1).abs() < 0.05);
         assert_eq!((t.temperature_c, t.humidity_pct, t.sats), (Some(-45.67), Some(12.5), Some(8)));

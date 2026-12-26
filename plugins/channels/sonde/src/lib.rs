@@ -79,6 +79,8 @@ const HEADER_RAW: [u8; 8] = [0x10, 0xB6, 0xCA, 0x11, 0x22, 0x96, 0x12, 0xF8];
 const B_STATUS: u8 = 0x79;
 const B_MEAS: u8 = 0x7A;
 const B_GPSPOS: u8 = 0x7B;
+/// GPS week (u16) and time of week in ms (u32) at its start.
+const B_GPSINFO: u8 = 0x7C;
 /// The RS41-SGM (military) variant carries its position and PTU in this encrypted block instead of
 /// the plaintext GPSPOS/MEAS blocks, so a valid frame can have a serial but no fix.
 const B_ENCRYPTED: u8 = 0x80;
@@ -139,8 +141,11 @@ pub struct Telemetry {
     /// Horus: the bytes the payload's owner defines (v2's nine custom bytes, v3's `customData`), hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_hex: Option<String>,
-    /// Horus v3: further values the balloon sends ("time_utc", "ext_temperature_c", "solar_v",
-    /// "counts", "gnss_power_save", "sensor_0".."sensor_3" as {name, values}).
+    /// The frame's own UTC time, "time_utc" (HH:MM:SS), on every type but the Meisei, and
+    /// "date_utc" (YYYY-MM-DD) on those that send a date or GPS week (RS41, RS92, DFM, M10, M20,
+    /// and MRZ-N1 and SRS-C50 once the date is in). Horus v3: further values the balloon sends
+    /// ("ext_temperature_c", "solar_v", "counts", "gnss_power_save", "sensor_0".."sensor_3" as
+    /// {name, values}). RS41-SGM: "encrypted".
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, Value>,
 }
@@ -225,6 +230,35 @@ fn days(y: i64, m: i64, d: i64) -> i64 {
     let yoe = y - era * 400;
     let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// The Gregorian date of a day count since 1970-01-01 (the inverse of `days`).
+fn civil(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    (yoe + era * 400 + (m <= 2) as i64, m, d)
+}
+
+/// GPS time runs ahead of UTC by the leap seconds since 1980 (18 since the start of 2017).
+/// shortcut: fixed; the M10 sends its own value, the others would need the almanac's — update on
+/// the next leap second.
+const GPS_LEAP_S: i64 = 18;
+
+/// Sets the frame's own UTC time in `extra`: "time_utc" (HH:MM:SS) always and "date_utc"
+/// (YYYY-MM-DD) when `dated`, where `secs` counts UTC seconds from the GPS epoch (as
+/// `gps_epoch_secs`); undated, `secs` is the time of day.
+fn stamp(t: &mut Telemetry, secs: i64, dated: bool) {
+    let s = secs.rem_euclid(86_400);
+    t.extra.insert("time_utc".into(), format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60).into());
+    if dated {
+        let (y, m, d) = civil(days(1980, 1, 6) + secs.div_euclid(86_400));
+        t.extra.insert("date_utc".into(), format!("{y:04}-{m:02}-{d:02}").into());
+    }
 }
 
 /// Seconds since the GPS epoch (1980-01-06 00:00 UTC, no leap seconds) of a UTC date and time, as
@@ -624,6 +658,12 @@ impl Sonde {
         }
         if let Some(g) = bs.iter().find(|b| b.id == B_GPSPOS) {
             gps(g.data, &mut t);
+        }
+        if let Some(i) = bs.iter().find(|b| b.id == B_GPSINFO)
+            && let (Some(week), Some(tow_ms)) = (le(i.data, 0, 2), le(i.data, 2, 4))
+            && week > 0
+        {
+            stamp(&mut t, (week * 604_800 + tow_ms / 1000) as i64 - GPS_LEAP_S, true);
         }
         if let Some(m) = bs.iter().find(|b| b.id == B_MEAS) {
             ptu(m.data, self.cal.get(&serial), &mut t);
@@ -1090,6 +1130,19 @@ mod tests {
         // A plain frame with no 0x80 block is not flagged.
         let plain = frame(&[(B_STATUS, status(7, SERIAL, 2.6, 0, &[0u8; 16]))]);
         assert!(!Sonde::new(48_000.0).decode(&plain).unwrap().extra.contains_key("encrypted"));
+    }
+
+    #[test]
+    fn frame_time_from_the_gps_info_block_and_the_date_helpers() {
+        // GPS week 2449, 214 260 s into it = 2026-12-15 11:31:00 GPS = 11:30:42 UTC.
+        let info: Vec<u8> = 2449u16.to_le_bytes().into_iter().chain(214_260_000u32.to_le_bytes()).collect();
+        let f = frame(&[(B_STATUS, status(7, SERIAL, 2.6, 0, &[0u8; 16])), (B_GPSINFO, info)]);
+        let t = Sonde::new(48_000.0).decode(&f).unwrap();
+        assert_eq!((&t.extra["date_utc"], &t.extra["time_utc"]), (&"2026-12-15".into(), &"11:30:42".into()));
+        // `civil` undoes `days` across leap years, century rules and month ends.
+        for (y, m, d) in [(1970, 1, 1), (1980, 1, 6), (2000, 2, 29), (2100, 3, 1), (2024, 12, 31), (1969, 12, 31)] {
+            assert_eq!(civil(days(y, m, d)), (y, m, d));
+        }
     }
 
     #[test]

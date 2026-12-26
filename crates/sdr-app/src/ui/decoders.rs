@@ -4065,7 +4065,8 @@ fn payload_summary(p: &Value, secs: u64) -> Option<Value> {
         "speed": p["speed_ms"].as_f64().map_or(-1.0, |v| v * 3.6),
         "heading": -1.0,
         "ascent_rate": p["climb_ms"].as_f64().unwrap_or(0.0),
-        "time": format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60),
+        // The sonde's own time when it sent one, else the receiver's clock.
+        "time": p["extra"]["time_utc"].as_str().map(str::to_owned).unwrap_or_else(|| format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60)),
         "comment": model,
         "model": model,
     });
@@ -4088,6 +4089,9 @@ mod tests {
         assert_eq!(m["latitude"], 55.7);
         assert!((m["speed"].as_f64().unwrap() - 36.0).abs() < 1e-9); // 10 m/s -> 36 km/h
         assert_eq!(m["time"], "12:34:56");
+        let mut own = p.clone();
+        own["extra"] = serde_json::json!({ "time_utc": "01:02:03" });
+        assert_eq!(super::payload_summary(&own, 12 * 3600 + 34 * 60 + 56).unwrap()["time"], "01:02:03", "the sonde's own time wins");
         assert_eq!(m["temp"], -55.0);
         assert_eq!(m["sats"], 8);
         assert!(m.get("batt").is_none(), "absent fields are omitted");
