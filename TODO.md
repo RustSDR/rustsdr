@@ -231,7 +231,7 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 
 ### Radiosondes (from OpenWXSDR, rdz_ttgo_sonde and ra-firmware)
 Read: OpenWXSDR (each file's own header decides: the files without one are MIT, those saying GPL-2.0 without "or later" and its web UI are ideas only; its decoders are ports of rs1729 and rdz_ttgo_sonde, so take those from the originals). Best value for effort first; details and constants in KNOWLEDGE.md § Provenance.
-- [ ] Each frame's own time, frequency, SNR and subtype for every type (RS41 block 0x7C GPS time, X-series block 0x82 UTC, M10 UTC = GPS − the leap-second byte at 0x1F, DFM sends UTC; a frame without its time block takes the last time plus the frame difference): needed by the three items below. S.
+- [ ] Each frame's frequency, SNR and subtype for every type (the frame's own UTC time is done, but not on the Meisei, and a frame without its time block does not yet take the last time plus the frame difference): needed with the time by the three items below. S.
 - [ ] Landing prediction on request: a button asks SondeHub's Tawhiri predictor and draws ascent, burst and landing on the map; a falling sonde uses burst = its height + 2 m and its descent rate scaled to sea level. S–M.
 - [ ] RS41 extra fields from the calibration subframe: the subtype, the burst/kill timer, mainboard and firmware (the encrypted-SGM 0x80 flag is done). Needs verified calibration offsets. S.
 - [ ] iMet-1 and iMet-4 told apart by the frame counter (2 per second on an iMet-1), which closes the shortcut in `plugins/channels/sonde/src/imet4.rs` so IDs match SondeHub's. S.

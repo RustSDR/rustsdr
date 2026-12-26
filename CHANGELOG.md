@@ -74,6 +74,8 @@ What changed for users, newest first. The git history has the detail.
   and the frame's other readings kept, so one bad frame no longer throws a sonde across the map; a
   new M10 or M20 shows from its second frame, so a bit error no longer invents a sonde.
 - An encrypted RS41-SGM sonde says "encrypted" instead of "no fix".
+- Radiosondes show the time each frame was sent, and the date where the sonde sends one; Chasemapper
+  gets the sonde's own time.
 - Radiosonde fixes can go to Chasemapper and other sonde-chase programs (horus_udp, UDP 55672),
   off until switched on in the Radiosondes panel.
 
