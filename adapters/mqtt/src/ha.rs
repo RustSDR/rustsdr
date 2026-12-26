@@ -176,6 +176,28 @@ pub fn aircraft(a: &Value) -> Option<Device> {
     })
 }
 
+/// A radiosonde (the sonde decoder's frame) as a map tracker, keyed by model and serial (sent for
+/// anyone to read); `None` without a serial or a position. Altitude in m, speeds in m/s, and the
+/// weather it measures.
+pub fn balloon(p: &Value) -> Option<Device> {
+    let serial = p["serial"].as_str().filter(|s| !s.is_empty())?;
+    let model = p["model"].as_str().unwrap_or("Sonde");
+    let (lat, lon) = (p["lat"].as_f64()?, p["lon"].as_f64()?);
+    let values = attrs(json!({ "altitude_m": p["alt_m"], "climb_m_s": p["climb_ms"], "temperature_c": p["temperature_c"],
+        "humidity_pct": p["humidity_pct"], "pressure_hpa": p["pressure_hpa"], "battery_v": p["battery_v"] }));
+    let position = attrs(json!({ "latitude": lat, "longitude": lon, "altitude": p["alt_m"], "speed": p["speed_ms"],
+        "climb": p["climb_ms"], "frequency_mhz": p["freq_mhz"], "serial": serial }));
+    Some(Device {
+        key: format!("sonde/0/{}", slug(&format!("{model} {serial}"))),
+        name: format!("{model} {serial}"),
+        manufacturer: "Radiosonde".into(),
+        model: model.into(),
+        values,
+        cmd: None,
+        position: Some(position),
+    })
+}
+
 /// A drone (its fields in the drone list, from Remote ID) as a map tracker, keyed by its UAS ID
 /// (a serial number or registration, broadcast for exactly this); `None` before its Basic ID or a
 /// position. The operator's position goes along only when the drone sent one (the caller rounds it).
@@ -915,6 +937,19 @@ mod tests {
         assert!(aircraft(&json!({ "icao": "4ca124", "altitude_ft": 3000 })).is_none());
         assert!(aircraft(&json!({ "icao": "~4ca125", "lat": 1.0, "lon": 1.0 })).is_none());
         assert!(b.relink_candidates("adsb/0/4ca126", 1e6).is_empty());
+    }
+
+    #[test]
+    fn balloon_tracker() {
+        let p = json!({ "model": "RS41", "serial": "V3920848", "lat": 55.1, "lon": 12.2, "alt_m": 15_000.0, "climb_ms": 5.1,
+                        "speed_ms": 12.0, "temperature_c": -55.2, "humidity_pct": 12.0, "freq_mhz": 405.1 });
+        let d = balloon(&p).unwrap();
+        assert_eq!((d.key.as_str(), d.name.as_str(), d.model.as_str()), ("sonde/0/rs41_v3920848", "RS41 V3920848", "RS41"));
+        assert_eq!((d.values["altitude_m"].as_f64(), d.values["temperature_c"].as_f64()), (Some(15_000.0), Some(-55.2)));
+        assert!(d.values.get("pressure_hpa").is_none(), "unknown values are left out");
+        assert_eq!(d.position.as_ref().unwrap()["frequency_mhz"], 405.1);
+        assert!(balloon(&json!({ "model": "RS41", "serial": "V1", "alt_m": 1.0 })).is_none());
+        assert!(balloon(&json!({ "model": "RS41", "serial": "", "lat": 1.0, "lon": 1.0 })).is_none());
     }
 
     #[test]

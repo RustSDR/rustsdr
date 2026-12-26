@@ -143,7 +143,7 @@ impl App {
         link.send(vec![sonde_burst(&self.prefs.mqtt.ha.prefix, key, p, top)]);
     }
 
-    /// Every 10 s, when aircraft are sent too: each aircraft and drone heard in the last minute.
+    /// Every 10 s, when aircraft are sent too: each aircraft, drone and radiosonde heard in the last minute.
     pub(crate) fn mqtt_poll(&mut self) {
         let now = self.now;
         if !self.prefs.mqtt.aircraft || self.mqtt.link.is_none() || now - self.mqtt.tracked_at < 10.0 {
@@ -156,6 +156,7 @@ impl App {
         // The operator's position as the app shows it: rounded unless "Show operator positions" is on.
         let exact = self.drones.show_operator;
         devices.extend(self.drones.list.values().filter(|d| now - d.seen < 60.0).filter_map(|d| sdr_mqtt::ha::drone(&d.json(exact))));
+        devices.extend(self.rig.dec.sonde.heard.values().filter(|(t, _)| now - t < 60.0).filter_map(|(_, p)| sdr_mqtt::ha::balloon(p)));
         let ha = &mut self.prefs.mqtt.ha;
         if let Some(link) = self.mqtt.link(ha) {
             link.send(devices.into_iter().flat_map(|d| ha.send(d, now)).collect());
@@ -163,7 +164,7 @@ impl App {
     }
 
     pub(crate) fn mqtt_settings(&mut self, ui: &mut egui::Ui) {
-        if !theme::fold(ui, "Home Assistant (MQTT)", "Sends the devices the decoders read to an MQTT broker, where Home Assistant finds them by itself: 433/868 MHz sensors and tyre sensors, meters you hold the key for, Bluetooth devices from the SDR or this computer's own Bluetooth (sensors, scales, heart-rate straps, and tags, trackers, phones and watches by their signal level), ANT+ sports sensors, MySensors nodes, MAX!, Homematic, KNX RF and PCA 301 devices; aircraft and drones if you tick them below. Phones change their Bluetooth address every few minutes, so each one turns up as a new device: deny or forget those. The presence counter is not sent.") {
+        if !theme::fold(ui, "Home Assistant (MQTT)", "Sends the devices the decoders read to an MQTT broker, where Home Assistant finds them by itself: 433/868 MHz sensors and tyre sensors, meters you hold the key for, Bluetooth devices from the SDR or this computer's own Bluetooth (sensors, scales, heart-rate straps, and tags, trackers, phones and watches by their signal level), ANT+ sports sensors, MySensors nodes, MAX!, Homematic, KNX RF and PCA 301 devices; aircraft, drones and weather balloons if you tick them below. Phones change their Bluetooth address every few minutes, so each one turns up as a new device: deny or forget those. The presence counter is not sent.") {
             return;
         }
         ui.label(RichText::new("Sends the devices the decoders hear to Home Assistant.").color(theme::TEXT_DIM));
@@ -228,8 +229,8 @@ impl App {
                 }
             }
         }
-        ui.checkbox(&mut self.prefs.mqtt.aircraft, "Also send aircraft and drones")
-            .on_hover_text("Every 10 s, each aircraft (ADS-B decoder) and drone (Remote ID) heard in the last minute goes to Home Assistant as a tracker on its map, with altitude and speed sensors, by its ICAO address or UAS ID (both broadcast so anyone can tell who it is). A drone operator's position goes along when the drone sends one, rounded to about 1 km unless Show operator positions is on. Off by default: a busy sky is hundreds of devices, and in a discovery window every one of them is announced.");
+        ui.checkbox(&mut self.prefs.mqtt.aircraft, "Also send aircraft, drones and balloons")
+            .on_hover_text("Every 10 s, each aircraft (ADS-B decoder), drone (Remote ID) and weather balloon (radiosonde decoder) heard in the last minute goes to Home Assistant as a tracker on its map, with altitude and speed sensors (and a balloon's weather readings), by its ICAO address, UAS ID or sonde serial (all broadcast so anyone can tell what it is). A drone operator's position goes along when the drone sends one, rounded to about 1 km unless Show operator positions is on. Off by default: a busy sky is hundreds of devices, and in a discovery window every one of them is announced.");
         ui.horizontal(|ui| {
             let p = &mut self.prefs.mqtt;
             ui.checkbox(&mut p.raw, "Also send raw 433/868 MHz signals")

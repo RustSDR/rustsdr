@@ -411,8 +411,8 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   and tags, trackers, phones and watches with their signal level (`rssi_db`), so Home Assistant sees
   when they are near. Phones change their Bluetooth address every few minutes, so each change turns
   up as a new device; RustSDR does not try to follow them, and they go unavailable after an hour:
-  deny or forget them. *Also send aircraft and drones* (off by default, as a busy sky is hundreds of
-  devices) sends every 10 s each aircraft and Remote ID drone heard in the last minute as a
+  deny or forget them. *Also send aircraft, drones and balloons* (off by default, as a busy sky is hundreds of
+  devices) sends every 10 s each aircraft, Remote ID drone and radiosonde heard in the last minute as a
   `device_tracker` on Home Assistant's map (`source_type: gps`, position, altitude, speed, heading,
   callsign, squawk or UAS ID as attributes on `…/attributes`) with altitude and speed sensors, by
   its ICAO address or UAS ID; a drone operator's position goes along when sent, rounded to about
