@@ -137,6 +137,8 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Space weather also shows the F10.7 solar flux, the solar wind speed and Bz, the Kp forecast,
+  D-RAP HF absorption and the aurora chance and oval edge at your location.
 - ADS-B: RustSDR feeds Virtual Radar Server, tar1090, PlanePlotter and the FlightAware or ADS-B
   Exchange feeders as dump1090 does: Beast on port 30005 and BaseStation (SBS) on port 30003, under
   Settings › Network › Other programs or with `--beast` / `--sbs` on `rustsdr listen`, `rustsdr serve`
