@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod disclaimer;
+pub mod jobs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod assistants;
 pub mod aircraft;

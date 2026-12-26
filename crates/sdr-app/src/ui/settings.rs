@@ -86,16 +86,14 @@ pub(crate) enum SettingsTab {
     Saved,
 }
 
-/// The side panel's tabs (shown in the row under the top bar): what you hear, the receivers, the
-/// radio hardware, decoders, and the open sources.
+/// Listen's side-panel tabs.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SideTab {
     #[default]
-    Listen,
+    Tune,
+    Sound,
+    Station,
     Receivers,
-    Radio,
-    Decode,
-    Sources,
 }
 
 /// Cmd on macOS, Ctrl elsewhere, for menu hints.

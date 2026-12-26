@@ -1,6 +1,7 @@
-//! Tool views (map, activity, signal ID, …) as main-area tabs under a compact spectrum strip, or
-//! popped out into a real OS window (own title bar, minimize, maximize, move to another screen).
-//! The browser has a single canvas, so there they are tabs only.
+//! The main area shows one job at a time: the rail picks it (Listen, Decode, Identify, Survey, Map,
+//! Tools, Settings) and nothing piles up. A view opened from inside a job (a decoder's page, the
+//! Radio page, an aircraft's instruments) gets a Back row to its job. In Advanced mode a view can
+//! pop out into its own OS window, for a second screen; the browser has one canvas, so not there.
 
 use super::theme;
 use crate::app::App;
@@ -11,7 +12,7 @@ pub(crate) struct WinState {
     popped: bool,
 }
 
-/// The main-area tabs: which view shows, and the docked views that drew last frame.
+/// The view in front, and the docked views that drew last frame (kept, so going back keeps their state).
 #[derive(Default)]
 pub(crate) struct Tabs {
     /// The view shown under the spectrum strip; `None` is the full spectrum.
@@ -21,10 +22,8 @@ pub(crate) struct Tabs {
     seen: Vec<(&'static str, String)>,
     /// Where the active view draws, set by the central panel each frame.
     pub(crate) rect: Option<Rect>,
-    /// ✖ was clicked on this tab: its view closes on its next draw.
+    /// Back was clicked on this view: it closes on its next draw.
     pub(crate) close: Option<&'static str>,
-    /// A second view tiled to the right of the active one.
-    pub(crate) beside: Option<&'static str>,
     /// The live spectrum strip was drawn above the active view this frame.
     pub(crate) strip: bool,
 }
@@ -43,28 +42,37 @@ impl Tabs {
         if self.active.is_some_and(|k| !self.list.iter().any(|t| t.0 == k)) {
             self.active = None;
         }
-        if self.beside.is_some_and(|k| !self.list.iter().any(|t| t.0 == k)) {
-            self.beside = None;
-        }
     }
 
-    /// Where view `key` draws in `rect`: all of it when it is the only view in front, the left or
-    /// right half when two are tiled, nowhere when it is behind.
+    /// Where view `key` draws: all of `rect` when it is in front, nowhere otherwise.
     pub(crate) fn place(&self, key: &str, rect: Rect) -> Option<Rect> {
-        let active = self.active?;
-        let beside = self.beside.filter(|b| *b != active);
-        let gap = 6.0;
-        let (left, right) = (
-            Rect::from_min_max(rect.min, egui::pos2(rect.center().x - gap / 2.0, rect.max.y)),
-            Rect::from_min_max(egui::pos2(rect.center().x + gap / 2.0, rect.min.y), rect.max),
-        );
-        match (key == active, beside) {
-            (true, None) => Some(rect),
-            (true, Some(_)) => Some(left),
-            (false, Some(b)) if b == key => Some(right),
-            _ => None,
-        }
+        (self.active == Some(key)).then_some(rect)
     }
+}
+
+/// The rail job a view belongs to (the rail lights it up; `None` is Listen). A view that is not a
+/// job itself gets a Back row to its job.
+pub(crate) fn job_of(key: &str) -> Option<&'static str> {
+    match key {
+        "decode" | "decoded" | crate::ui::catalogue::PAGE | "directory" | "repeaters" => Some("decode"),
+        "identify" => Some("identify"),
+        "sweep" => Some("sweep"),
+        "aircraft" | "instruments" | "drones" | "space-weather" => Some("aircraft"),
+        "settings" => Some("settings"),
+        k if k == "tools" || TOOLS.iter().any(|t| t.0 == k) => Some("tools"),
+        _ => None,
+    }
+}
+
+/// The views that are rail jobs themselves, so they need no Back row. A tool is a page under the
+/// Tools home: its Back row closes it, which lets go of what it holds (an analyser, a sweep).
+fn is_job(key: &str) -> bool {
+    matches!(key, "decode" | "identify" | "sweep" | "aircraft" | "settings" | "tools")
+}
+
+/// The views that show the live spectrum strip above them: those you use while the radio receives.
+pub(crate) fn wants_strip(key: &str) -> bool {
+    matches!(key, "decode" | "decoded" | crate::ui::catalogue::PAGE | "identify" | "sweep" | "fox" | "sid" | "flow" | "transcript" | "calibrate" | "channels" | "radar")
 }
 
 /// Views used now and then, listed under Tools in the rail; a tab only while open
@@ -162,84 +170,48 @@ impl App {
         self.windows.insert(key, st);
     }
 
-    /// 📻 Spectrum and the views that are open; ✖ closes a view, ⬈ pops it out.
-    pub(crate) fn main_tab_bar(&mut self, ui: &mut egui::Ui) {
-        let tab = |ui: &mut egui::Ui, on: bool, label: &str| ui.add(egui::Button::selectable(on, label));
-        let close = |ui: &mut egui::Ui| {
-            theme::named(
-                ui.add(egui::Button::new(egui::RichText::new("✖").small()).frame(false))
-                    .on_hover_text("Close this view"),
-                "Close tab",
-            )
-            .clicked()
-        };
-        // Wraps onto a second row rather than pushing tabs (and their ✖) off screen.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            if tab(ui, self.tabs.active.is_none(), "📻  Spectrum")
-                .on_hover_text("The full spectrum and waterfall")
-                .clicked()
-            {
-                self.tabs.active = None;
-            }
-            let open: Vec<(&'static str, String)> = self.tabs.list.clone();
-            if !open.is_empty() || self.rig.dec.running.is_some() {
-                ui.separator();
-            }
-            // While a decoder runs, what it decodes is one click away even after its tab was closed.
-            if self.rig.dec.running.is_some() && !open.iter().any(|t| t.0 == "decoded") && tab(ui, false, "🔍  Decoded").clicked() {
-                self.open_view("decoded");
-            }
-            for (key, title) in open {
-                // Clicking the tab in front again goes back to the spectrum.
-                // The decoder's own name is on the tab's view; the tab keeps one short name.
-                let title = if key == "decoded" { "🔍  Decoded".to_string() } else { title };
-                if tab(ui, self.tabs.active == Some(key), &title).clicked() {
-                    self.tabs.active = (self.tabs.active != Some(key)).then_some(key);
-                }
-                if close(ui) {
+    /// The row above a view: Back to its job for a view opened from inside one, and (Advanced mode,
+    /// desktop) Open in a window. Nothing for a job's own page in Simple mode.
+    pub(crate) fn needs_page_bar(&self, ctx: &egui::Context) -> bool {
+        self.tabs.active.is_some_and(|k| !is_job(k) || (self.prefs.advanced && !ctx.embed_viewports()))
+    }
+
+    pub(crate) fn page_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(key) = self.tabs.active else { return };
+        ui.horizontal(|ui| {
+            if !is_job(key) {
+                let back = match job_of(key) {
+                    Some("decode") if key == "decoded" || key == crate::ui::catalogue::PAGE => "All decoders",
+                    Some("decode") => "Decode",
+                    Some("aircraft") => "Map",
+                    Some("tools") => "Tools",
+                    _ => "Listen",
+                };
+                if ui.button(format!("⬅  {back}")).on_hover_text(format!("Close this and go back to {back}")).clicked() {
                     self.tabs.close = Some(key);
+                    match job_of(key) {
+                        Some("decode") if key == "decoded" || key == crate::ui::catalogue::PAGE => self.go_to("decode"),
+                        Some(job) => self.go_to(job),
+                        None => self.tabs.active = None,
+                    }
                 }
-                ui.add_space(6.0);
+                if let Some((_, title)) = self.tabs.list.iter().find(|t| t.0 == key) {
+                    ui.label(egui::RichText::new(title).strong());
+                }
             }
-            if let Some(key) = self.tabs.active {
+            if self.prefs.advanced && !ui.ctx().embed_viewports() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !ui.ctx().embed_viewports()
-                        && ui
-                            .small_button("⬈  Pop out")
-                            .on_hover_text("Open this view in its own window: move it to another screen, minimize or maximize it")
-                            .clicked()
+                    if ui
+                        .small_button("⬈  Open in a window")
+                        .on_hover_text("Show this page in its own window: move it to another screen, minimize or maximize it")
+                        .clicked()
                     {
                         self.windows.entry(key).or_default().popped = true;
+                        self.tabs.active = None;
                     }
-                    self.tile_menu(ui, key);
                 });
             }
         });
-    }
-
-    /// "Side by side": another open view tiled to the right of `front`, or back to one view.
-    fn tile_menu(&mut self, ui: &mut egui::Ui, front: &'static str) {
-        let others: Vec<(&'static str, String)> = self.tabs.list.iter().filter(|t| t.0 != front).cloned().collect();
-        let beside = self.tabs.beside.filter(|b| *b != front);
-        if beside.is_some() {
-            if ui.small_button("One view").on_hover_text("Show only the view in front again").clicked() {
-                self.tabs.beside = None;
-            }
-        } else if !others.is_empty() {
-            egui::ComboBox::from_id_salt("tile-beside")
-                .selected_text("Side by side…")
-                .show_ui(ui, |ui| {
-                    for (key, title) in others {
-                        if ui.selectable_label(false, title).clicked() {
-                            self.tabs.beside = Some(key);
-                        }
-                    }
-                })
-                .response
-                .on_hover_text("Tile another open view to the right of this one")
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Side by side"));
-        }
     }
 
     /// Shows a view: brings its tab forward, or opens it (its tab appears when it next draws).
@@ -254,6 +226,9 @@ impl App {
     fn open_view(&mut self, key: &str) {
         match key {
             "decoded" => self.rig.dec.show = true,
+            "decode" => self.decode_open = true,
+            "tools" => self.tools_home = true,
+            "radio" => self.radio_open = true,
             "aircraft" => self.show_aircraft = true,
             "settings" => self.show_settings = true,
             "antenna" => self.antenna.open = true,
@@ -289,23 +264,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tiled_views_share_the_tab_area() {
+    fn one_view_in_front() {
         let r = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(206.0, 100.0));
         let mut t = Tabs::default();
         assert_eq!(t.place("sid", r), None, "the spectrum is in front");
         t.active = Some("sid");
         assert_eq!(t.place("sid", r), Some(r));
         assert_eq!(t.place("sky", r), None);
-        t.beside = Some("sky");
-        assert_eq!(t.place("sid", r).map(|r| (r.min.x, r.max.x)), Some((0.0, 100.0)));
-        assert_eq!(t.place("sky", r).map(|r| (r.min.x, r.max.x)), Some((106.0, 206.0)));
-        assert_eq!(t.place("map", r), None);
-        // The tiled view brought to the front is shown alone.
-        t.active = Some("sky");
-        assert_eq!(t.place("sky", r), Some(r));
-        // A closed view leaves the tiling.
-        t.seen = vec![("sid", "SID".into())];
-        t.end_frame();
-        assert_eq!((t.active, t.beside), (None, None));
+        assert_eq!(job_of("sid"), Some("tools"));
+        assert_eq!(job_of("decoded"), Some("decode"));
+        assert_eq!(job_of("radio"), None);
+        assert!(!is_job("decoded") && !is_job("sid") && is_job("tools"));
     }
 }

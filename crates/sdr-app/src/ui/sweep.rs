@@ -355,21 +355,7 @@ fn file_name(place: &str) -> String {
     if s.trim().is_empty() { "place".into() } else { s.trim().into() }
 }
 
-/// A Survey page's opening: what it is for in one line, the rest on its ℹ.
-pub(super) fn page_intro(ui: &mut egui::Ui, line: &str, help: &str) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(line).color(theme::TEXT_DIM));
-        ui.label(RichText::new("ℹ").color(theme::TEXT_FAINT)).on_hover_text(help);
-    });
-    ui.add_space(4.0);
-}
-
-/// A page's one main action: the accent button, red while what it started runs.
-pub(super) fn primary(label: &str, running: bool) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(label).strong().size(15.0))
-        .fill(if running { theme::BAD.linear_multiply(0.6) } else { theme::ACCENT.linear_multiply(0.5) })
-        .min_size(Vec2::new(200.0, 30.0))
-}
+pub(super) use super::theme::{page_intro, primary};
 
 /// How strong a signal is, in words, from its level above the noise.
 pub(super) fn strength(above_db: f32) -> &'static str {

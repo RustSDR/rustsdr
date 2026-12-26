@@ -352,8 +352,6 @@ pub struct App {
     pub(crate) show_settings: bool,
     /// What is typed in the Decode tab's search field.
     pub(crate) decoder_search: String,
-    /// The running decoders stay above the Decode list (pinned) or scroll with it.
-    pub(crate) running_unpinned: bool,
     /// The decoder whose page is open as a tab (its catalogue key).
     pub(crate) dec_page: Option<&'static str>,
     pub(crate) windows: std::collections::HashMap<&'static str, crate::ui::winctl::WinState>,
@@ -365,7 +363,12 @@ pub struct App {
     /// The left panel folded away (click the active tab to fold or unfold it).
     side_hidden: bool,
     /// Simple mode: the rail's More tools opened for this session.
-    tools_open: bool,
+    /// The decoder list, the Tools home and the Radio page are open (views of their own).
+    pub(crate) decode_open: bool,
+    pub(crate) tools_home: bool,
+    pub(crate) radio_open: bool,
+    /// The Radio page shows its Sources tab (else the radio's settings).
+    pub(crate) radio_sources: bool,
     /// Simple mode: the colour controls under the waterfall opened for this session.
     colours_open: bool,
     path: String,
@@ -605,7 +608,6 @@ impl App {
             show_pi_log: false,
             show_settings: false,
             decoder_search: String::new(),
-            running_unpinned: false,
             dec_page: None,
             windows: Default::default(),
             tabs: Default::default(),
@@ -613,7 +615,10 @@ impl App {
             settings_tab: Default::default(),
             side_tab: Default::default(),
             side_hidden: false,
-            tools_open: false,
+            decode_open: false,
+            tools_home: false,
+            radio_open: false,
+            radio_sources: false,
             colours_open: false,
             path: String::new(),
             now: 0.0,
@@ -1903,6 +1908,11 @@ impl App {
             };
             ui.menu_button(RichText::new(format!("{icon}  {src}  ⏷")).size(13.5), |ui| {
                 ui.set_min_width(220.0);
+                if ui.button("📡  Radio and sources…").on_hover_text("The open sources, the radio's gain, view width and correction, and sharing it on the network.").clicked() {
+                    self.go_to("radio");
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("📁  Open a recording…").on_hover_text("Play back an IQ file (.wav, .cu8, .cs16, .cf32…) in this tab instead of a live radio.").clicked() {
                     self.pick_file(ui.ctx());
                     ui.close();
@@ -1937,6 +1947,7 @@ impl App {
             })
             .response
             .on_hover_text("The source of this tab: a radio, a recording or the demo. Click to switch to another one, rescan for radios, or close it.");
+            self.radio_use_status(ui);
 
             ui.add_space(12.0);
             ui.separator();
@@ -1993,7 +2004,12 @@ impl App {
             }
 
             if ui.button(RichText::new("📻  Presets").size(13.5)).on_hover_text("Pick a preset from a searchable list of known channels: airband, marine, PMR446, TETRA, amateur… The selected receiver tunes there with the right mode and filter. (C)").clicked() {
-                self.channels.open = !self.channels.open;
+                // Open, or bring forward when it is open behind another job, or close when in front.
+                if self.channels.open && self.tabs.active != Some("channels") {
+                    self.tabs.active = Some("channels");
+                } else {
+                    self.channels.open = !self.channels.open;
+                }
                 self.channels.focus = true;
             }
 
@@ -2135,39 +2151,22 @@ impl App {
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
         use crate::ui::settings::SideTab;
-        if self.side_tab == SideTab::Sources {
-            self.sources_section(ui);
-            return;
-        }
         let Some(c) = self.selected_channel() else {
             ui.label(RichText::new("Waiting for the source…").color(theme::TEXT_DIM));
             return;
         };
         let (id, mut s, color) = (c.id, c.settings.clone(), c.color);
-        match self.side_tab {
-            SideTab::Listen | SideTab::Sources => {}
+        let tab = self.side_tab;
+        let wfm = s.mode == Mode::Wfm;
+        match tab {
+            SideTab::Tune | SideTab::Sound | SideTab::Station => {}
             SideTab::Receivers => {
                 self.receivers_section(ui);
                 return;
             }
-            SideTab::Radio => {
-                self.source_picker(ui);
-                if let Some(len) = self.rig.dev_settings["length_s"].as_f64() {
-                    self.playback_section(ui, len);
-                } else if !self.rig.sample_rates.is_empty() || self.rig.dev_settings.is_object() {
-                    self.receiver_section(ui);
-                } else {
-                    ui.label(RichText::new("A recording has no radio settings: its frequency and sample rate were fixed when it was made.").color(theme::TEXT_DIM));
-                }
-                return;
-            }
-            SideTab::Decode => {
-                self.decoders_section(ui);
-                return;
-            }
         }
 
-        if theme::fold(ui, "Volume", "Volume and mute for everything this radio tab plays, all its receivers together. Each receiver keeps its own volume in the Receivers tab.") {
+        if tab == SideTab::Sound && theme::fold(ui, "Volume", "Volume and mute for everything this radio tab plays, all its receivers together. Each receiver keeps its own volume in the Receivers tab.") {
             ui.horizontal(|ui| {
                 let (mut v, mut muted) = self.rig.master;
                 let label = format!("{:.0} %", v * 100.0);
@@ -2179,28 +2178,32 @@ impl App {
             });
 
         }
-        let (mut af, mut follow) = (None, false);
-        if let Some(c) = self.selected_channel() {
-            af = crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
-            follow = s.mode == Mode::Wfm && c.heard.rds.as_ref().is_some_and(|r| r["af_khz"].as_array().is_some_and(|a| !a.is_empty()));
-        }
-        if follow {
-            af = af.or(self.af_follow_ui(ui));
-        }
-        if let Some(c) = self.selected_channel() {
-            if s.mode == Mode::Wfm && s.sca != Sca::Off {
-                crate::ui::sound::mpx_view(ui, &c.heard);
+        // What is heard: on its own Station tab for broadcast FM, at the top of Sound otherwise
+        // (tones, carrier offset).
+        if (wfm && tab == SideTab::Station) || (!wfm && tab == SideTab::Sound) {
+            let (mut af, mut follow) = (None, false);
+            if let Some(c) = self.selected_channel() {
+                af = crate::ui::sound::heard_panel(ui, s.mode, &c.heard);
+                follow = s.mode == Mode::Wfm && c.heard.rds.as_ref().is_some_and(|r| r["af_khz"].as_array().is_some_and(|a| !a.is_empty()));
             }
-            if s.mode == Mode::Wfm {
-                self.tmc_panel(ui);
-                self.fm_stations(ui);
+            if follow {
+                af = af.or(self.af_follow_ui(ui));
             }
-        }
-        if let Some(hz) = af {
-            self.tune_to(hz);
+            if let Some(c) = self.selected_channel() {
+                if s.mode == Mode::Wfm && s.sca != Sca::Off {
+                    crate::ui::sound::mpx_view(ui, &c.heard);
+                }
+                if s.mode == Mode::Wfm {
+                    self.tmc_panel(ui);
+                    self.fm_stations(ui);
+                }
+            }
+            if let Some(hz) = af {
+                self.tune_to(hz);
+            }
         }
 
-        if theme::fold(ui, "Mode", "How the sound is carried on the radio wave. Pick the one the station uses: FM for broadcast and walkie-talkies, AM for aircraft and shortwave broadcast, USB/LSB for hams and HF utility, CW for Morse.") {
+        if tab == SideTab::Tune && theme::fold(ui, "Mode", "How the sound is carried on the radio wave. Pick the one the station uses: FM for broadcast and walkie-talkies, AM for aircraft and shortwave broadcast, USB/LSB for hams and HF utility, CW for Morse.") {
             egui::Grid::new("modes").spacing([6.0, 6.0]).show(ui, |ui| {
                 for (i, m) in Mode::ALL.into_iter().enumerate() {
                     let (label, desc, ..) = mode_info(m);
@@ -2234,7 +2237,7 @@ impl App {
             );
 
         }
-        if theme::fold(ui, "Filter width", "How much of the band around the frequency you hear. Match the channel: too wide adds noise and neighbouring stations, too narrow muffles or garbles the voice.") {
+        if tab == SideTab::Tune && theme::fold(ui, "Filter width", "How much of the band around the frequency you hear. Match the channel: too wide adds noise and neighbouring stations, too narrow muffles or garbles the voice.") {
             ui.horizontal_wrapped(|ui| {
                 for &bw in mode_info(s.mode).2 {
                     let label = if bw >= 1e3 {
@@ -2289,7 +2292,7 @@ impl App {
             }
 
         }
-        if theme::fold(ui, "Squelch", "Keeps the receiver quiet until something is actually transmitted, so you are not listening to hiss between calls.") {
+        if tab == SideTab::Sound && theme::fold(ui, "Squelch", "Keeps the receiver quiet until something is actually transmitted, so you are not listening to hiss between calls.") {
             let mut on = s.squelch_db.is_some();
             if ui
                 .checkbox(&mut on, "Mute when there is no signal")
@@ -2339,7 +2342,7 @@ impl App {
             });
 
         }
-        if theme::fold(ui, "Clean up the sound", "One-click fixes for noisy reception. More sound settings has the noise blankers, AGC and audio filters.") {
+        if tab == SideTab::Sound && theme::fold(ui, "Clean up the sound", "One-click fixes for noisy reception. More sound settings has the noise blankers, AGC and audio filters.") {
             ui.checkbox(&mut s.rnnoise, "Speech denoiser").on_hover_text(
                 "A small neural network trained on speech (RNNoise) removes noise between and behind the words. Best on voice; music and data come out mangled. Adds 10 ms of delay.",
             );
@@ -2350,18 +2353,22 @@ impl App {
             }
 
         }
-        theme::more(ui, "sound settings", |ui| crate::ui::sound::controls(ui, &mut s));
-        if s.audio_view
+        if tab == SideTab::Sound {
+            theme::more(ui, "sound settings", |ui| crate::ui::sound::controls(ui, &mut s));
+        }
+        if tab == SideTab::Sound
+            && s.audio_view
             && let Some(c) = self.rig.channels.iter_mut().find(|c| c.id == id)
         {
             crate::ui::sound::audio_view(ui, &mut c.heard);
         }
 
-        if s.mode == Mode::Cw && theme::fold(ui, "Tone pitch", "Morse is a carrier switched on and off; the receiver turns it into a beep at this pitch.") {
+        if tab == SideTab::Sound && s.mode == Mode::Cw && theme::fold(ui, "Tone pitch", "Morse is a carrier switched on and off; the receiver turns it into a beep at this pitch.") {
             ui.add(egui::Slider::new(&mut s.cw_pitch_hz, 300.0..=1200.0).suffix(" Hz"))
                 .on_hover_text("Pitch of the beep you hear for Morse. Pick whatever is comfortable; 600–800 Hz is common.");
         }
 
+        if tab == SideTab::Tune {
         ui.add_space(6.0);
         theme::more(ui, "tuning settings", |ui| {
             theme::section_help(ui, "Fine tuning", "Listen a little off the receiver's frequency, or let it follow a drifting carrier.");
@@ -2406,6 +2413,7 @@ impl App {
             .on_hover_text("How far one step moves the selected receiver: the ⬅ / ➡ keys tune by one step, and clicks in the spectrum snap to it when snapping is on (Settings › Tuning, or hold Shift). Changing the mode picks a typical step: 100 kHz for broadcast FM, 12.5 kHz for NFM, 100 Hz for SSB and CW.")
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Tuning step"));
         });
+        }
 
         if Some(&s) != self.selected_channel().map(|c| &c.settings) {
             self.send_settings(id, s);
@@ -2557,8 +2565,16 @@ impl App {
         }
     }
 
-    fn decoders_section(&mut self, ui: &mut egui::Ui) {
-        self.decode_catalogue(ui);
+    /// The Radio page's settings tab: the source picker and the hardware, or playback for a recording.
+    pub(crate) fn radio_settings(&mut self, ui: &mut egui::Ui) {
+        self.source_picker(ui);
+        if let Some(len) = self.rig.dev_settings["length_s"].as_f64() {
+            self.playback_section(ui, len);
+        } else if !self.rig.sample_rates.is_empty() || self.rig.dev_settings.is_object() {
+            self.receiver_section(ui);
+        } else {
+            ui.label(RichText::new("A recording has no radio settings: its frequency and sample rate were fixed when it was made.").color(theme::TEXT_DIM));
+        }
     }
 
     /// Morse on (selected VFO to CW) or off (every CW VFO back to USB).
@@ -3212,7 +3228,6 @@ impl App {
                     self.show_decoder = true;
                 }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                self.radio_use_status(ui);
                 let hints: &[(&str, &str, &str)] = if self.rig.device.is_some() {
                     &[
                         ("Click", "tune", "Click a signal in the spectrum or waterfall to tune the selected receiver to it. Clicking another receiver selects it."),
@@ -3681,7 +3696,8 @@ impl App {
         }
         self.rigs.push(Some(rig));
         self.switch_to(self.rigs.len() - 1);
-        self.side_tab = crate::ui::settings::SideTab::Sources;
+        // The new tab opens on its Add a source page.
+        self.tabs.active = None;
         self.side_hidden = false;
     }
 
@@ -3739,16 +3755,13 @@ impl App {
         }
     }
 
-    /// The left rail: where to go. Spectrum and Decode pick what the side panel shows (click the
-    /// one in front again to hide the panel); Identify, Survey and Map open their tab; Tools lists
-    /// the views used now and then.
+    /// The left rail: the one job you are doing. Picking one replaces the whole main area; Listen
+    /// clicked again hides its side panel.
     fn rail(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::settings::SideTab;
-        let decode = self.side_tab == SideTab::Decode;
         let shown = !self.side_hidden;
         let front = self.tabs.active;
-        // Exactly one item is lit: the one whose view is in front.
-        let decode_front = decode && matches!(front, None | Some("decoded" | crate::ui::catalogue::PAGE));
+        // Exactly one item is lit: the job of the view in front.
+        let job = front.and_then(crate::ui::winctl::job_of);
         let item = |ui: &mut egui::Ui, on: bool, label: &str, tip: &str| {
             ui.add(egui::Button::selectable(on, RichText::new(label).size(14.0)).min_size(Vec2::new(ui.available_width(), 32.0)))
                 .on_hover_text(tip)
@@ -3756,54 +3769,26 @@ impl App {
         };
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.y = 2.0;
-        if item(ui, !decode && front.is_none(), "📻 Listen", "The spectrum and waterfall; the side panel has the radio, its receivers and what you hear. Click again to hide the side panel.") {
-            self.side_hidden = !decode && shown && front.is_none();
-            if decode {
-                self.side_tab = SideTab::Listen;
-            }
+        if item(ui, front.is_none() || job.is_none(), "📻 Listen", "The spectrum and waterfall, with tuning and sound beside them. Click again to hide the side panel.") {
+            self.side_hidden = front.is_none() && shown;
             self.tabs.active = None;
         }
-        if item(ui, decode_front, "🔍 Decode", "Turn signals into data: pick a decoder in the side panel; what it decodes shows in its Decoded tab. One decoder runs at a time. Click again to hide the side panel.") {
-            self.side_hidden = decode_front && shown;
-            self.side_tab = SideTab::Decode;
-            if !decode_front {
-                self.tabs.active = self.tabs.list.iter().find(|t| t.0 == "decoded").map(|t| t.0);
-            }
+        if item(ui, job == Some("decode"), "🔍 Decode", "Turn signals into data: pick a decoder; what it decodes fills the page. One decoder runs at a time.") && job != Some("decode") {
+            self.go_to(if self.rig.dec.running.is_some() { "decoded" } else { "decode" });
         }
         for (key, label, tip) in [
             ("identify", "🔬 Identify", "What is this signal? Measure it, see its likely matches, ask the AI, or browse the signal database."),
             ("sweep", "🛡 Survey", "What is around you: sweep a room, compare with a place's normal, watch a band (or Bluetooth and Wi-Fi), and what this computer gives off."),
             ("aircraft", "🗺 Map", "Where things are: aircraft, ships, stations, balloons, drones and your GPS fix, or the satellites and their passes."),
+            ("tools", "🛠 Tools", "Level meter, antenna analyser, transcript, schedule, sky map and more, each on a page of its own."),
         ] {
-            if item(ui, front == Some(key), label, tip) {
+            if item(ui, job == Some(key), label, tip) {
                 self.go_to(key);
-            }
-        }
-        ui.add_space(10.0);
-        let tools = crate::ui::winctl::TOOLS;
-        let tool_front = tools.iter().any(|t| front == Some(t.0));
-        let open = self.prefs.advanced || self.tools_open || tool_front;
-        if self.prefs.advanced {
-            ui.label(RichText::new("TOOLS").small().color(theme::TEXT_FAINT));
-        } else if item(ui, false, if open { "⏷ Fewer tools" } else { "⏵ More tools" }, "Level meter, antenna analyser, transcript, schedule, sky map and more. Advanced mode (below) keeps them all in view.") {
-            self.tools_open = !open;
-        }
-        if open {
-            let mut group = "";
-            for &(key, label, tip, g) in tools {
-                if g != group {
-                    group = g;
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(g).small().color(theme::TEXT_FAINT));
-                }
-                if ui.add(egui::Button::selectable(front == Some(key), RichText::new(label).size(13.0)).min_size(Vec2::new(ui.available_width(), 26.0))).on_hover_text(tip).clicked() {
-                    self.go_to(key);
-                }
             }
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(8.0);
-            if item(ui, front == Some("settings"), "⚙ Settings", "Settings: sound, display, location, data folders and more") {
+            if item(ui, job == Some("settings"), "⚙ Settings", "Settings: sound, display, location, data folders and more") {
                 self.go_to("settings");
             }
             ui.horizontal(|ui| {
@@ -3818,25 +3803,33 @@ impl App {
         });
     }
 
-    /// The radio's own tabs at the top of the side panel: four equal tabs, icon over name, that
-    /// fit one row at any panel width. Screen readers get the full name.
+    /// Listen's tabs at the top of the side panel: equal tabs, icon over name, that fit one row at
+    /// any panel width. Station shows for broadcast FM, Receivers in Advanced mode. Screen readers
+    /// get the full name.
     fn radio_tabs(&mut self, ui: &mut egui::Ui) {
         use crate::ui::settings::SideTab;
-        let n = self.rigs.len();
-        let sources = if n > 1 { format!("🔌 Sources ({n})") } else { "🔌 Sources".into() };
-        let short_sources = if n > 1 { format!("Sources {n}") } else { "Sources".into() };
+        let wfm = self.selected_channel().is_some_and(|c| c.settings.mode == Mode::Wfm);
         let tabs = [
-            (SideTab::Sources, "🔌", short_sources.as_str(), sources.as_str(), "The radios and recordings that are open: switch between them, close one, or add another. All of them keep receiving in the background."),
-            (SideTab::Radio, "📡", "Radio", "📡 Radio", "The radio hardware: gain, view width (sample rate), frequency correction and antenna power. Recordings have none of these."),
+            (SideTab::Tune, "📻", "Tune", "📻 Tune", "How to receive: mode, filter width and tuning step for the selected receiver."),
+            (SideTab::Sound, "🔊", "Sound", "🔊 Sound", "What you hear: volume, squelch and cleaning up noise."),
+            (SideTab::Station, "📰", "Station", "📰 Station", "The station you hear: its name and programme, the station list, traffic messages."),
             (SideTab::Receivers, "🎧", "Receivers", "🎧 Receivers (VFO)", "The receivers on this source (other radio apps call them VFOs): select, add, remove, transcribe."),
-            (SideTab::Listen, "🔊", "Sound", "🔊 Sound", "What you hear: mode, filter width, squelch and tuning step for the selected receiver."),
         ];
+        let shows = |t: SideTab| match t {
+            SideTab::Station => wfm,
+            SideTab::Receivers => self.prefs.advanced,
+            _ => true,
+        };
+        if !shows(self.side_tab) {
+            self.side_tab = SideTab::Tune;
+        }
+        let n = tabs.iter().filter(|t| shows(t.0)).count() as f32;
         let gap = 4.0;
-        let w = ((ui.available_width() - gap * 3.0) / 4.0).max(40.0);
+        let w = ((ui.available_width() - gap * (n - 1.0)) / n).max(40.0);
         let order = self.prefs.window.side_order(tabs.len());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for &i in &order {
+            for &i in order.iter().filter(|&&i| shows(tabs[i].0)) {
                 let (tab, icon, name, full, tip) = tabs[i];
                 let on = self.side_tab == tab;
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), egui::Sense::click_and_drag());
@@ -3908,7 +3901,7 @@ impl App {
     }
 
     /// The Sources tab: every open radio or recording, one row each, and Add source.
-    fn sources_section(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn sources_section(&mut self, ui: &mut egui::Ui) {
         theme::section_help(ui, "Open sources", "Each source is a separate radio or recording. All of them keep receiving and playing in the background; click one to show it, 🗑 closes it.");
         ui.vertical(|ui| {
             let mut action = None;
@@ -4463,7 +4456,8 @@ impl eframe::App for App {
                 .show(ui, |ui| self.rail(ui));
             self.keep_panel("rail", r.response.rect.width());
         }
-        if (self.rigs.len() > 1 || self.rig.device.is_some()) && !self.side_hidden {
+        // Only Listen has a side panel: every other job gets the full width.
+        if (self.rigs.len() > 1 || self.rig.device.is_some()) && !self.side_hidden && self.tabs.active.is_none() {
             let r = egui::Panel::left("side")
                 .default_size(self.prefs.window.panel("side", 300.0))
                 .min_size(250.0)
@@ -4471,14 +4465,6 @@ impl eframe::App for App {
                 .frame(egui::Frame::new().fill(*theme::PANEL).inner_margin(14))
                 .show(ui, |ui| {
                     self.radio_tabs(ui);
-                    // The decoder search stays at the top while the catalogue scrolls.
-                    if self.side_tab == crate::ui::settings::SideTab::Decode && self.selected_channel().is_some() {
-                        theme::search_field(ui, &mut self.decoder_search, "Search decoders: a name, band or MHz", "Search decoders");
-                        ui.add_space(4.0);
-                        if !self.running_unpinned {
-                            self.decode_running(ui);
-                        }
-                    }
                     egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
                 });
             self.keep_panel("side", r.response.rect.width());
@@ -4507,10 +4493,10 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(*theme::BG))
             .show(ui, |ui| {
                 (self.tabs.rect, self.tabs.strip) = (None, false);
-                if self.rig.device.is_some() || !self.tabs.list.is_empty() {
+                if self.needs_page_bar(ui.ctx()) {
                     egui::Frame::new()
                         .inner_margin(egui::Margin::symmetric(10, 4))
-                        .show(ui, |ui| self.main_tab_bar(ui));
+                        .show(ui, |ui| self.page_bar(ui));
                 }
                 if self.tabs.active.is_none() {
                     if self.rig.device.is_some() {
@@ -4542,8 +4528,7 @@ impl eframe::App for App {
                 } else {
                     let full = ui.available_rect_before_wrap();
                     let mut top = full.top();
-                    // Not above the Workbench: its analysis is of recordings, not of the live radio.
-                    self.tabs.strip = self.rig.device.is_some() && !matches!(self.tabs.active, Some("workbench" | "position"));
+                    self.tabs.strip = self.rig.device.is_some() && self.tabs.active.is_some_and(crate::ui::winctl::wants_strip);
                     if self.tabs.strip {
                         // A spectrum + waterfall strip stays above every tab; drag its lower edge to resize it.
                         let id = egui::Id::unique("strip-height");
@@ -4564,6 +4549,8 @@ impl eframe::App for App {
                         }
                         top = strip.bottom() + 6.0;
                     }
+                    // A page with no strip starts under a little air.
+                    let top = if self.tabs.strip { top } else { top + 8.0 };
                     self.tabs.rect = Some(egui::Rect::from_min_max(
                         egui::pos2(full.left() + 10.0, top),
                         full.max - Vec2::new(10.0, 6.0),
@@ -4618,6 +4605,9 @@ impl eframe::App for App {
         self.flow_frame(&ctx);
         self.workbench_frame(&ctx);
         self.decoder_page_window(&ctx);
+        self.decode_frame(&ctx);
+        self.tools_frame(&ctx);
+        self.radio_frame(&ctx);
         self.directory_window(&ctx);
         self.drones_window(&ctx);
         #[cfg(not(target_arch = "wasm32"))]

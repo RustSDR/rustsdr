@@ -141,19 +141,30 @@ impl App {
         }
     }
 
-    /// Status bar: what has the radio, and a Stop button.
+    /// Top bar: what has the radio (click it to go to its page) and a Stop button. Switching jobs
+    /// never stops it; only this does.
     pub(crate) fn radio_use_status(&mut self, ui: &mut egui::Ui) {
         let users = self.radio_users();
-        if users.is_empty() {
-            return;
-        }
+        let Some(&(first, _)) = users.first() else { return };
         let names: Vec<&str> = users.iter().map(|u| u.1.as_str()).collect();
+        let label = egui::RichText::new(format!("Radio: {}", names.join(", "))).size(13.0).color(super::theme::ACCENT);
+        if ui
+            .add(egui::Button::new(label).frame(false))
+            .on_hover_text("What is using the radio now. Click to go to its page. One thing at a time: starting another stops this one.")
+            .clicked()
+        {
+            self.go_to(match first {
+                k if super::decoders::def(k).is_some() => "decoded",
+                "monitor" | "sweep" => "sweep",
+                "sat" => "aircraft",
+                "satfix" => "position",
+                k => k,
+            });
+        }
         let stop = ui.small_button("■  Stop").on_hover_text("Stop everything that is retuning or borrowing the radio");
         if super::theme::named(stop, "Stop radio use").clicked() {
             self.stop_decoders();
         }
-        ui.label(egui::RichText::new(format!("Radio: {}", names.join(", "))).size(11.5).color(super::theme::ACCENT))
-            .on_hover_text("What is retuning, hopping or borrowing the radio now. One thing at a time: starting another stops this one.");
     }
 }
 

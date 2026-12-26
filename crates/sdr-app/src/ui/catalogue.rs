@@ -380,35 +380,33 @@ impl App {
         self.tabs.active = Some(PAGE);
     }
 
-    /// The running decoders: pinned above the scroll area so they stay in view, or unpinned at the
-    /// top of the list so a tall card can scroll.
+    /// The running decoder's name and Stop, above what it decoded (its full card is the Settings tab).
+    pub(crate) fn running_header(&mut self, ui: &mut egui::Ui) {
+        let running: Vec<Card> = Card::all().into_iter().filter(|&c| self.card_on(c)).collect();
+        for c in running {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(c.title()).size(18.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let b = ui.add(egui::Button::new(RichText::new("■  Stop").color(egui::Color32::WHITE)).fill(theme::BAD.linear_multiply(0.7))).on_hover_text("Stop this decoder");
+                    if theme::named(b, &format!("Stop {}", c.title())).clicked() {
+                        self.card_toggle(c);
+                    }
+                });
+            });
+        }
+    }
+
+    /// The running decoder's card (Stop, band, what it has decoded): on top of its own page and of
+    /// the decoder list.
     pub(crate) fn decode_running(&mut self, ui: &mut egui::Ui) {
         let page = self.dec_page.filter(|_| self.tabs.active == Some(PAGE));
         let running: Vec<Card> = Card::all().into_iter().filter(|&c| self.card_on(c)).collect();
         if running.is_empty() {
             return;
         }
-        ui.horizontal(|ui| {
+        if self.tabs.active != Some("decoded") {
             theme::section(ui, "Running");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let pinned = !self.running_unpinned;
-                let (name, tip) = if pinned {
-                    ("Unpin the running decoders", "Pinned: stays at the top while the list scrolls. Click to let it scroll with the list.")
-                } else {
-                    ("Pin the running decoders", "Scrolls with the list. Click to keep it at the top.")
-                };
-                let b = ui.add(egui::Button::selectable(pinned, RichText::new("📌").color(egui::Color32::TRANSPARENT)).frame_when_inactive(false)).on_hover_text(tip);
-                // The glyph leans; pinned stands it upright (pushed in), turned about the button's centre.
-                let col = if pinned { ui.visuals().selection.stroke.color } else { ui.visuals().text_color() };
-                let galley = ui.painter().layout_no_wrap("📌".into(), egui::TextStyle::Button.resolve(ui.style()), col);
-                let angle = if pinned { -std::f32::consts::FRAC_PI_4 } else { 0.0 };
-                let pos = b.rect.center() - egui::emath::Rot2::from_angle(angle) * (galley.size() / 2.0);
-                ui.painter().add(egui::epaint::TextShape::new(pos, galley, col).with_angle(angle));
-                if theme::named(b, name).clicked() {
-                    self.running_unpinned = pinned;
-                }
-            });
-        });
+        }
         for c in running {
             if page == Some(c.key()) {
                 ui.label(RichText::new(format!("{}: open in the tab", c.title())).color(theme::GOOD));
@@ -430,9 +428,6 @@ impl App {
         let (lo, hi) = (self.rig.center_hz - self.rig.rate / 2.0, self.rig.center_hz + self.rig.rate / 2.0);
         let here = |c: &Card| self.rig.rate > 0.0 && c.freqs().iter().any(|f| (lo..=hi).contains(f));
         let (suggested, rest): (Vec<Card>, Vec<Card>) = rest.into_iter().partition(here);
-        if self.running_unpinned {
-            self.decode_running(ui);
-        }
         if !suggested.is_empty() {
             theme::section(ui, "Suggested for this frequency");
             for c in suggested {

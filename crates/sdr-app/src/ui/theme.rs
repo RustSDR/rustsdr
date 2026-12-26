@@ -279,6 +279,49 @@ fn heading_bar(ui: &mut egui::Ui, title: &str, help: &str, open: Option<bool>) -
     if help.is_empty() { resp } else { resp.on_hover_text(help) }
 }
 
+/// A page's title, with what it is for in one line and the rest on its ℹ.
+pub fn page(ui: &mut egui::Ui, title: &str, line: &str, help: &str) {
+    ui.label(egui::RichText::new(title).size(20.0).strong().color(*TEXT));
+    page_intro(ui, line, help);
+}
+
+/// What a page is for in one line, the rest on its ℹ (no ℹ when `help` is empty).
+pub fn page_intro(ui: &mut egui::Ui, line: &str, help: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(line).color(*TEXT_DIM));
+        if !help.is_empty() {
+            ui.label(egui::RichText::new("ℹ").color(*TEXT_FAINT)).on_hover_text(help);
+        }
+    });
+    ui.add_space(4.0);
+}
+
+/// A page's one main action: the accent button, red while what it started runs.
+pub fn primary(label: &str, running: bool) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(label).strong().size(15.0))
+        .fill(if running { BAD.linear_multiply(0.6) } else { ACCENT.linear_multiply(0.5) })
+        .min_size(egui::vec2(200.0, 30.0))
+}
+
+/// One row of tabs for a page's sub-tasks; true when the tab changed.
+pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, current: &mut T, items: &[(T, &str, &str)]) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        for &(v, label, tip) in items {
+            let mut b = ui.add(egui::Button::selectable(*current == v, egui::RichText::new(label).size(14.0)).min_size(egui::vec2(0.0, 28.0)));
+            if !tip.is_empty() {
+                b = b.on_hover_text(tip);
+            }
+            if b.clicked() && *current != v {
+                *current = v;
+                changed = true;
+            }
+        }
+    });
+    ui.separator();
+    changed
+}
+
 /// A quiet copy button (two pages, one over the other) that copies `v` as pretty JSON.
 /// For long lists: true when a row `h` high at the cursor is out of view. The row then only takes
 /// its space (the scroll bar stays right) and nothing is formatted or laid out; in a `Grid`, end

@@ -719,6 +719,8 @@ const PROBED: [&str; 4] = ["digital", "ais", "dvbt", "dab"];
 #[derive(Default)]
 pub(crate) struct DecoderState {
     pub running: Option<&'static str>,
+    /// The decoder's page shows its Settings tab (band, options, scans) instead of what it decoded.
+    pub settings_tab: bool,
     /// The probes inside the decoder are open, and their latest views by name.
     pub probes: bool,
     pub inside: BTreeMap<String, Value>,
@@ -2588,7 +2590,23 @@ impl App {
             &title,
             &mut open,
             [760.0, 460.0],
-            |app, ui| app.decoded_body(ui, id),
+            |app, ui| {
+                // What it decoded, or its settings: one at a time, so the decoded list has the room.
+                let settings = app.rig.dec.settings_tab;
+                if !settings {
+                    app.running_header(ui);
+                }
+                theme::tabs(
+                    ui,
+                    &mut app.rig.dec.settings_tab,
+                    &[(false, "Decoded", "What the decoder has received"), (true, "Settings", "Band, options, band scan and the daily log")],
+                );
+                if settings {
+                    egui::ScrollArea::vertical().id_salt("decoder_settings").auto_shrink([false, false]).show(ui, |ui| app.decode_running(ui));
+                } else {
+                    app.decoded_body(ui, id);
+                }
+            },
         );
         if !open {
             self.rig.dec.show = false;
