@@ -68,13 +68,36 @@ fn unpack_rinex(bytes: &[u8]) -> Option<String> {
 pub(crate) type Fix = (f64, f64, f64);
 
 /// One point of a balloon's profile: altitude (m), temperature (°C), humidity (%), and the wind
-/// (m/s, and the direction it blows from, degrees).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// (m/s, and the direction it blows from, degrees); with its position and the sonde's own UTC time
+/// ("YYYY-MM-DDTHH:MM:SSZ", only when it sent a date) for the GPX track.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Level {
     pub alt: f64,
     pub temp: Option<f64>,
     pub hum: Option<f64>,
     pub wind: Option<(f64, f64)>,
+    pub pos: Option<(f64, f64)>,
+    pub time: Option<String>,
+}
+
+/// A balloon's track as GPX 1.1 (one track, a point per fix, with height and the sonde's time
+/// where it sent one); `None` without a single fix.
+pub(crate) fn gpx(name: &str, levels: &[Level]) -> Option<String> {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let pts: String = levels
+        .iter()
+        .filter_map(|l| {
+            let (lat, lon) = l.pos?;
+            let time = l.time.as_ref().map(|t| format!("<time>{}</time>", esc(t))).unwrap_or_default();
+            Some(format!("      <trkpt lat=\"{lat:.6}\" lon=\"{lon:.6}\"><ele>{:.1}</ele>{time}</trkpt>\n", l.alt))
+        })
+        .collect();
+    (!pts.is_empty()).then(|| {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"RustSDR\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n  <trk>\n    <name>{}</name>\n    <trkseg>\n{pts}    </trkseg>\n  </trk>\n</gpx>\n",
+            esc(name)
+        )
+    })
 }
 
 /// The wind from two fixes `dt` seconds apart: a balloon drifts with the air.
@@ -324,7 +347,8 @@ impl Sonde {
         if let Some((la, lo)) = fix {
             *last = Some((la, lo, now));
         }
-        levels.push(Level { alt, temp: p["temperature_c"].as_f64(), hum: p["humidity_pct"].as_f64(), wind });
+        let time = p["extra"]["date_utc"].as_str().zip(p["extra"]["time_utc"].as_str()).map(|(d, t)| format!("{d}T{t}Z"));
+        levels.push(Level { alt, temp: p["temperature_c"].as_f64(), hum: p["humidity_pct"].as_f64(), wind, pos: fix, time });
         if levels.len() > PROFILE_MAX {
             levels.drain(..levels.len() - PROFILE_MAX);
         }
@@ -361,6 +385,18 @@ impl App {
                 .clicked()
             {
                 self.show_map();
+            }
+            let sel = self.rig.dec.sonde.selected.clone();
+            let track = sel.as_ref().and_then(|k| Some((k, &self.rig.dec.sonde.profile.get(k)?.0))).and_then(|(k, l)| Some((k, gpx(k, l)?)));
+            if let Some((name, xml)) = track
+                && ui.button("Save track (GPX)").on_hover_text("Save the selected balloon's path, with height and the sonde's time, for mapping and flight-analysis tools").clicked()
+            {
+                let file = format!("{}.gpx", name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_"));
+                match crate::platform::save_file(&file, xml.as_bytes()) {
+                    Ok(Some(at)) => self.toast(format!("Saved {at}"), false),
+                    Ok(None) => {}
+                    Err(e) => self.toast(e, true),
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             ui.checkbox(&mut self.prefs.chasemapper, "Send to Chasemapper")
@@ -670,6 +706,16 @@ mod tests {
         let (v, from) = levels[4].wind.unwrap();
         assert!((v - 11.12).abs() < 0.05 && (from - 180.0).abs() < 0.1);
         assert!((levels[4].temp.unwrap() - (15.0 - 1020.0 / 150.0)).abs() < 1e-9);
+        // The GPX track: a point per fix, the sonde's time only where it sent a date.
+        let mut timed = frame(1030.0, 55.0005);
+        timed["extra"] = serde_json::json!({ "date_utc": "2024-01-01", "time_utc": "11:30:42" });
+        s.on_event(timed, 7.0);
+        let xml = super::gpx("RS41 V1234567", &s.profile["RS41 V1234567"].0).unwrap();
+        assert_eq!(xml.matches("<trkpt ").count(), 6);
+        assert!(xml.contains(r#"<trkpt lat="55.000500" lon="12.000000"><ele>1030.0</ele><time>2024-01-01T11:30:42Z</time></trkpt>"#), "{xml}");
+        assert!(xml.contains("<name>RS41 V1234567</name>") && xml.matches("<time>").count() == 1);
+        let no_fix = super::Level { alt: 1.0, temp: None, hum: None, wind: None, pos: None, time: None };
+        assert!(super::gpx("x", &[no_fix]).is_none());
     }
 
     #[test]
