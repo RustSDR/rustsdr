@@ -94,6 +94,7 @@ sdr-ch-dect = { path = "../../plugins/channels/dect" }
 sdr-ch-dvbt = { path = "../../plugins/channels/dvbt" }
 sdr-ch-datv = { path = "../../plugins/channels/datv" }
 sdr-ch-sonde = { path = "../../plugins/channels/sonde" }
+sdr-ch-same = { path = "../../plugins/channels/same" }
 sdr-ch-sarsat = { path = "../../plugins/channels/sarsat" }
 sdr-ch-iridium = { path = "../../plugins/channels/iridium" }
 sdr-ch-vor = { path = "../../plugins/channels/vor" }

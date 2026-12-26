@@ -247,7 +247,6 @@ Read: OpenWXSDR (each file's own header decides: the files without one are MIT, 
 Read: qFT8's web page and LICENSE (github.com/lquesada/qFT8): no source is published and it is "all rights reserved", so ideas only; the open sources named below are where code may come from. Best value for effort first.
 - [ ] The fldigi keyboard modes, receive only: Olivia, Contestia, MFSK, DominoEX, THOR, MT63, Throb, FSQ, IFKP, Feld Hell (fldigi, GPL-3.0, may be ported), and RS ID, fldigi's short burst that names the mode that follows, so the app can switch to it. M, S each once the first is in.
 - [ ] QRSS, DFCW and slow-Hell beacons: a slow waterfall that integrates for seconds to minutes around the grabber frequencies (10.140 MHz and others), as QRSS grabbers show. S.
-- [ ] SAME / EAS weather-alert headers (162 MHz weather radio: AFSK 520.83 baud, `ZCZC-ORG-EEE-PSSCCC+TTTT-JJJHHMM-LLLLLLLL-`, the public 47 CFR § 11.31 layout). S.
 - [ ] CQ and ITU zones on the Map, and each station's zone and DXCC entity beside it (zone outlines: hamradio-zones-geojson, MIT, downloaded on request; entities from cty.dat, already loaded). S.
 - [ ] A MUF and foF2 map from the CCIR coefficients (CCIR Report 340, as distributed with the International Reference Ionosphere; downloaded on request; check the IRI notice first): closes "no MUF/E-skip" in § 3. M.
 - [ ] Meteor showers: which are active, their rates and where the radiant is, from published shower parameters, for meteor-scatter listening. Add each radiant's altitude through the night, taken at the midpoint of the great circle between receiver and transmitter (where forward scatter happens), with rising, high and setting windows (20–55°, above 65°, 55–20° as in the protocol above), and the expected rate beside the counted one from the echo counter below. S.
@@ -362,7 +361,7 @@ Read: github.com/ferrellsl/OpenDial (README and release notes) and github.com/ca
 - [ ] AM stereo (C-QUAM) beside the synchronous AM detector, and the right de-emphasis per band plan (75 or 50 µs). S.
 - [ ] FM RadioText Plus (RT+) artist and title tags, and the optional cover-art lookup (off by default) for RT+ as for DAB DL Plus; after 15 s on analog show the RDS song instead of the last digital one. S.
 - [ ] Album-art and slide blocking: right-click a picture to block it (stations send ads as art), and a list to clear. S.
-- [ ] NOAA Weather Radio SAME alerts (Airwaves): the 520.83 baud AFSK header (ZCZC … NNNN, three times), event codes, areas and times, as notices and MQTT. S.
+- [ ] SAME/EAS alerts to MQTT and as pop-up notices (the decode — header, event codes, areas, times, ZCZC…NNNN three times — is done; this is the output wiring). S.
 - [ ] Audio casting to network speakers (Sonos, AirPlay) and a web player with media-session keys (Airwaves); off by default. M.
 
 ### From pi-radar (HLK-LD2450 24 GHz radar sensor, MIT)

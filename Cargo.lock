@@ -5441,6 +5441,7 @@ dependencies = [
  "sdr-ch-pager",
  "sdr-ch-psk",
  "sdr-ch-radio",
+ "sdr-ch-same",
  "sdr-ch-sarsat",
  "sdr-ch-satdoppler",
  "sdr-ch-sonde",
@@ -5910,6 +5911,17 @@ dependencies = [
  "sdr-dsp",
  "sdr-plugin-api",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sdr-ch-same"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "sdr-core",
+ "sdr-dsp",
+ "sdr-plugin-api",
  "serde_json",
 ]
 

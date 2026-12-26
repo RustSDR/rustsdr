@@ -1,0 +1,15 @@
+[package]
+name = "sdr-ch-same"
+description = "SAME/EAS alert-header decoder: the AFSK burst that opens an Emergency Alert System or NOAA Weather Radio message (NBFM, 520.83 baud, 2083.3/1562.5 Hz). Reads the originator, event, affected areas (FIPS codes), valid period, issue time and sending station from the ZCZC header, and flags the NNNN end-of-message."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+sdr-core.workspace = true
+sdr-dsp.workspace = true
+sdr-plugin-api.workspace = true
+num-complex.workspace = true
+serde_json.workspace = true

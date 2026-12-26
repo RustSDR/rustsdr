@@ -1511,6 +1511,7 @@ impl App {
                         | "dsc"
                         | "ais"
                         | "sonde"
+                        | "same"
                         | "sarsat"
                         | "iridium"
                         | "vor"

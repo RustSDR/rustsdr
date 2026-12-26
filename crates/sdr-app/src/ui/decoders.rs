@@ -296,6 +296,13 @@ pub(crate) const DECODERS: &[DecoderDef] = &[
         bandwidth_hz: 150_000.0,
     },
     DecoderDef {
+        id: "same",
+        title: "Weather & emergency alerts (SAME/EAS)",
+        what: "The data burst that opens an Emergency Alert System or NOAA Weather Radio warning (NWR is 162.400–162.550 MHz NBFM). Reads the alert header: who sent it, the event (tornado, flash flood, test…), the counties it covers (FIPS codes), how long it is valid, when it was issued and the sending station. The spoken message that follows is just the radio's audio. Tune to your local NWR channel (162.400–162.550 MHz, NBFM).",
+        mode: Mode::Nfm,
+        bandwidth_hz: 16_000.0,
+    },
+    DecoderDef {
         id: "iridium",
         title: "Iridium satellites (ring alerts)",
         what: "The ring alerts every Iridium satellite sends on 1626.27 MHz: the satellite's number, the spot beam, and on the map both where the satellite is and where the beam's centre falls on the ground. How many phones a ring alert pages is shown; who they are is not decoded. Works with an RTL-SDR and an L-band antenna (a GPS or Inmarsat patch works) with a clear view of the sky.",

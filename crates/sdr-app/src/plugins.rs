@@ -61,6 +61,7 @@ fn channels(reg: &mut Registry) {
     sdr_ch_datv::register(reg);
     sdr_ch_sonde::register(reg);
     sdr_ch_sarsat::register(reg);
+    sdr_ch_same::register(reg);
     sdr_ch_iridium::register(reg);
     sdr_ch_vor::register(reg);
     sdr_ch_gsm::register(reg);
