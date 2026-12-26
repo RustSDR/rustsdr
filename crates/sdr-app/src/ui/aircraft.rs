@@ -305,7 +305,13 @@ pub(crate) struct MapView {
     wx: bool,
     /// Draw FIS-B radar and TFR/airspace shapes.
     fisb: bool,
+    /// A clicked group of markers: where its list opens, the names in it, and the place to zoom
+    /// into when they are spread out (none when they sit on one spot).
+    cluster: Option<Cluster>,
 }
+
+/// A clicked group's list: where it opens, its names, and where to zoom when they are spread out.
+type Cluster = (egui::Pos2, Vec<String>, Option<(f64, f64)>);
 
 impl MapView {
     fn new(ctx: &egui::Context) -> Self {
@@ -332,8 +338,27 @@ impl MapView {
             heat: false,
             wx: true,
             fisb: true,
+            cluster: None,
         }
     }
+}
+
+/// Markers closer than `radius` on screen, grouped so they draw as one: each point joins the first
+/// group whose first point is near enough. `first` (the picked one) leads, so its group comes first.
+fn group(points: &[egui::Pos2], first: Option<usize>, radius: f32) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for i in first.into_iter().chain((0..points.len()).filter(|&i| Some(i) != first)) {
+        match groups.iter_mut().find(|g| points[g[0]].distance(points[i]) < radius) {
+            Some(g) => g.push(i),
+            None => groups.push(vec![i]),
+        }
+    }
+    groups
+}
+
+/// A station's name without what follows " · " (the full text is in the list and on hover).
+fn short(name: &str) -> &str {
+    name.split(" · ").next().unwrap_or(name)
 }
 
 impl App {
@@ -982,9 +1007,16 @@ impl App {
                     .first()
                     .map(|p| lat_lon(p.a.lat.unwrap(), p.a.lon.unwrap()))
                     .unwrap_or(lat_lon(54.0, 10.0));
+                let mut zoom_to = None;
                 Map::new(Some(&mut map.tiles), &mut map.memory, center).show(
                     ui,
                     |ui, resp, projector, _mem| {
+                        // Stations close together on screen draw as one marker with a count;
+                        // recomputed each frame, so zooming in splits them apart.
+                        let screen: Vec<egui::Pos2> = stations.iter().map(|s| projector.project(lat_lon(s.0, s.1)).to_pos2()).collect();
+                        let picked_i = stations.iter().position(|s| map.picked.as_deref() == Some(s.2.as_str()));
+                        let groups = group(&screen, picked_i, 18.0);
+                        let group_at = |p: egui::Pos2| groups.iter().filter(|g| screen[g[0]].distance(p) < 16.0).min_by(|a, b| screen[a[0]].distance(p).total_cmp(&screen[b[0]].distance(p)));
                         // Placing the pin: the next click on the map, or the right-click menu.
                         let at = |p: egui::Pos2| {
                             let g = projector.unproject(p.to_vec2());
@@ -1016,11 +1048,39 @@ impl App {
                                 .map(|p| (p, d(p.a.lat.unwrap(), p.a.lon.unwrap())))
                                 .filter(|(_, d)| *d < 16.0)
                                 .min_by(|a, b| a.1.total_cmp(&b.1));
+                            map.cluster = None;
                             if let Some((p, _)) = near {
                                 map.selected = Some(p.a.icao.clone());
+                            } else if kind != MapKind::Drones
+                                && let Some(g) = group_at(at)
+                            {
+                                // Only this kind's stations can be picked (not your own GNSS fix).
+                                let names: Vec<&str> = g.iter().filter(|&&i| stations[i].4 == Some(kind)).map(|&i| stations[i].2.as_str()).collect();
+                                match names[..] {
+                                    [] => {}
+                                    [one] => map.picked = Some(one.to_string()),
+                                    _ => {
+                                        let geo: Vec<(f64, f64)> = g.iter().map(|&i| (stations[i].0, stations[i].1)).collect();
+                                        let spread = geo.iter().any(|p| (p.0 - geo[0].0).abs() > 1e-4 || (p.1 - geo[0].1).abs() > 1e-4);
+                                        map.cluster = Some((at, names.iter().map(|n| n.to_string()).collect(), spread.then_some(geo[0])));
+                                    }
+                                }
                             } else if let Some((name, _)) = listed.iter().map(|s| (&s.2, d(s.0, s.1))).filter(|(_, d)| *d < 16.0).min_by(|a, b| a.1.total_cmp(&b.1)) {
                                 map.picked = Some(name.clone());
                             }
+                        }
+                        if let Some(p) = resp.hover_pos()
+                            && let Some(g) = group_at(p)
+                        {
+                            let names: Vec<&str> = g.iter().map(|&i| stations[i].2.as_str()).collect();
+                            resp.clone().on_hover_ui_at_pointer(|ui| {
+                                for n in names.iter().take(12) {
+                                    ui.label(*n);
+                                }
+                                if names.len() > 12 {
+                                    ui.label(RichText::new(format!("and {} more", names.len() - 12)).color(theme::TEXT_DIM));
+                                }
+                            });
                         }
                         if resp.secondary_clicked() {
                             map.menu_at = resp.interact_pointer_pos().map(at);
@@ -1135,23 +1195,37 @@ impl App {
                                 painter.text(c + Vec2::new(4.0, -4.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(11.0), Color32::from_rgb(220, 30, 30));
                             }
                         }
-                        for &&(la, lo, ref name, col, _) in &stations {
-                            let c = pt(la, lo);
+                        // One dot per group, a count on groups, and a label only where it overlaps none
+                        // drawn before (the picked one's group comes first, so its label always shows).
+                        let mut taken: Vec<egui::Rect> = Vec::new();
+                        for g in &groups {
+                            let c = screen[g[0]];
                             if !painter.clip_rect().expand(80.0).contains(c) {
                                 continue;
                             }
-                            if map.picked.as_deref() == Some(name.as_str()) {
-                                painter.circle_stroke(c, 12.0, Stroke::new(2.0, theme::ACCENT));
+                            let first = stations[g[0]];
+                            let picked_here = picked_i.is_some_and(|p| g.contains(&p));
+                            let r = if g.len() == 1 { 5.0 } else { 9.0 };
+                            if picked_here {
+                                painter.circle_stroke(c, r + 7.0, Stroke::new(2.0, theme::ACCENT));
                             }
-                            painter.circle_filled(c, 5.0, col);
-                            painter.circle_stroke(c, 5.0, Stroke::new(1.0, Color32::BLACK));
-                            painter.text(
-                                c + Vec2::new(8.0, 0.0),
-                                egui::Align2::LEFT_CENTER,
-                                name,
-                                egui::FontId::proportional(11.5),
-                                Color32::BLACK,
-                            );
+                            let col = if g.iter().all(|&i| stations[i].3 == first.3) { first.3 } else { Color32::from_gray(110) };
+                            painter.circle_filled(c, r, col);
+                            painter.circle_stroke(c, r, Stroke::new(1.0, Color32::BLACK));
+                            let label = match (g.len(), picked_i.filter(|_| picked_here)) {
+                                (1, _) => short(&first.2).to_string(),
+                                (n, Some(p)) => format!("{} and {} more", short(&stations[p].2), n - 1),
+                                (n, None) => format!("{n} here"),
+                            };
+                            if g.len() > 1 {
+                                painter.text(c, egui::Align2::CENTER_CENTER, g.len().to_string(), egui::FontId::proportional(10.5), Color32::WHITE);
+                            }
+                            let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.5), Color32::BLACK);
+                            let at = egui::Rect::from_min_size(c + Vec2::new(r + 3.0, -galley.size().y / 2.0), galley.size());
+                            if !taken.iter().any(|t| t.intersects(at)) {
+                                painter.galley(at.min, galley, Color32::BLACK);
+                                taken.push(at);
+                            }
                         }
                         if kind == MapKind::Drones {
                             for d in drones.drones.iter().filter(|d| map.picked.as_deref() == Some(d.2.replace('\n', " · ").as_str())) {
@@ -1231,6 +1305,35 @@ impl App {
                         if let Some((la, lo)) = new_loc.or(my_loc) {
                             crate::ui::location::paint_pin(painter, pt(la, lo));
                         }
+                        // A clicked group's list: pick one, or zoom in when they are spread out.
+                        if let Some((at, names, spread)) = map.cluster.clone() {
+                            let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            egui::Area::new(egui::Id::unique("map_group"))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(at + Vec2::new(12.0, 12.0))
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                        ui.label(RichText::new(format!("{} here", names.len())).strong());
+                                        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                                            for n in &names {
+                                                if ui.selectable_label(map.picked.as_deref() == Some(n.as_str()), n).clicked() {
+                                                    map.picked = Some(n.clone());
+                                                    close = true;
+                                                }
+                                            }
+                                        });
+                                        if let Some(c) = spread
+                                            && ui.button("🔍  Zoom in").on_hover_text("Zoom in until they stand apart").clicked()
+                                        {
+                                            zoom_to = Some(c);
+                                            close = true;
+                                        }
+                                    });
+                                });
+                            if close {
+                                map.cluster = None;
+                            }
+                        }
                         // OpenStreetMap licence: attribution must be visible.
                         let r = ui.max_rect();
                         painter.text(
@@ -1242,6 +1345,10 @@ impl App {
                         );
                     },
                 );
+                if let Some((la, lo)) = zoom_to {
+                    map.memory.center_at(lat_lon(la, lo));
+                    let _ = map.memory.set_zoom(map.memory.zoom() + 2.0);
+                }
             });
         if clear_heard {
             self.prefs.where_heard.clear();
@@ -1466,6 +1573,17 @@ fn instruments_body(ui: &mut egui::Ui, a: &Aircraft, traffic: &[(f64, f64, bool)
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn markers_close_on_screen_group_with_the_picked_one_first() {
+        let p = |x: f32, y: f32| egui::pos2(x, y);
+        let pts = [p(0.0, 0.0), p(5.0, 3.0), p(300.0, 0.0), p(10.0, -6.0)];
+        assert_eq!(group(&pts, None, 18.0), vec![vec![0, 1, 3], vec![2]]);
+        // The picked one leads its group, and its group comes first.
+        assert_eq!(group(&pts, Some(2), 18.0), vec![vec![2], vec![0, 1, 3]]);
+        assert_eq!(group(&pts, Some(3), 18.0), vec![vec![3, 0, 1], vec![2]]);
+        assert_eq!(short("Meter KAM 75209984 · heard strongest here, -43 dB"), "Meter KAM 75209984");
+    }
 
     #[test]
     fn ago_in_words() {

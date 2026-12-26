@@ -190,6 +190,12 @@ fn open_page(h: &mut Harness<'static, App>, title: &str) {
     run_for(h, 300);
 }
 
+/// The labels on screen, for a failure message that shows where a test was.
+fn on_screen(h: &Harness<'static, App>) -> Vec<String> {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    h.query_all_by(|n| n.label().is_some_and(|l| !l.is_empty())).filter_map(|n| n.accesskit_node().label()).take(60).collect()
+}
+
 /// Saves a screenshot when RUSTSDR_SHOTS names a folder. Otherwise nothing is rendered: a GPU
 /// render (software on CI) only makes the picture, and can time out on a busy machine.
 fn save(h: &mut Harness<'static, App>, name: &str) {
@@ -1671,6 +1677,13 @@ fn drone_links_and_fpv_scan_on_the_demo() {
         save(&mut h, "drone_links");
     }
     open_page(&mut h, "Analog TV and FPV video");
+    // A slow runner can still be drawing the page; open it once more before giving up, and say
+    // what was on screen if the button never shows.
+    let scan = |h: &Harness<'static, App>| h.query_by_label("🔍  Scan FPV channels").is_some();
+    if !wait_until(&mut h, scan) {
+        open_page(&mut h, "Analog TV and FPV video");
+    }
+    assert!(wait_until(&mut h, scan), "no FPV scan button; on screen: {:?}", on_screen(&h));
     h.get_by_label("🔍  Scan FPV channels").scroll_to_me();
     run_for(&mut h, 200);
     h.get_by_label("🔍  Scan FPV channels").click();
@@ -4718,6 +4731,44 @@ fn spectrogram_3d_replaces_the_sid_chart() {
     );
     save(&mut h, "spectro3d");
     assert!(h.query_by_label("0 minutes logged").is_none(), "the SID chart shows behind the 3D view");
+}
+
+/// Stations heard at one spot draw as one marker with a count, and clicking it lists them to pick
+/// from (before, their labels were drawn on top of each other).
+#[test]
+fn map_groups_stations_at_one_spot() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🗺 Map").is_some()), "no Map in the rail");
+    for i in 0..5 {
+        h.state_mut().note_heard(&format!("test:{i}"), &format!("Weather sensor {i}"), (50.0, 10.0), -20.0 - i as f32);
+    }
+    h.get_by_label("🗺 Map").click();
+    run_for(&mut h, 200);
+    let stations = |h: &Harness<'static, App>| h.query_all_by_label_contains("Stations").next().is_some();
+    assert!(wait_until(&mut h, stations), "no Stations tab");
+    h.query_all_by_label_contains("Stations").next().unwrap().click();
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Weather sensor").count() == 5), "the five stations are not listed");
+    // Picking a row centres the map on it, so the group sits in the middle of the map.
+    h.query_all_by_label_contains("Weather sensor 0").next().unwrap().click();
+    run_for(&mut h, 300);
+    save(&mut h, "map_grouped");
+    // The map is the one large unnamed node; a click on its middle hits the group.
+    let map = h.query_all_by(|n| n.label().is_none() && n.raw_bounds().is_some_and(|b| b.width() > 500.0 && b.height() > 300.0)).next().expect("no map").accesskit_node().raw_bounds().unwrap();
+    let mid = egui::pos2(((map.x0 + map.x1) / 2.0) as f32, ((map.y0 + map.y1) / 2.0) as f32);
+    h.event(egui::Event::PointerMoved(mid));
+    run_for(&mut h, 40);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: mid, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+    assert!(wait_until(&mut h, |h| h.query_by_label("5 here").is_some()), "a click on the group did not list it");
+    save(&mut h, "map_group_list");
+    // Its list repeats the names; the last match is in the list that opened.
+    h.query_all_by_label_contains("Weather sensor 3").last().unwrap().click();
+    assert!(wait_until(&mut h, |h| h.query_by_label("5 here").is_none()), "picking did not close the list");
+    let picked = |h: &Harness<'static, App>| h.query_all_by_label_contains("Weather sensor 3").any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+    assert!(wait_until(&mut h, picked), "the station picked in the group is not picked in the list");
 }
 
 /// The Map offers its downloaded layers; nothing is fetched until asked and OpenSky starts off.

@@ -88,7 +88,9 @@ What changed for users, newest first. The git history has the detail.
   a live count and Stop, and the tabs it needs from Table, Map (only its own stations), Signal (the
   picked row's pulses and bits), Send and Settings. Starting a second decoder asks first.
 - The Map shows one kind at a time: Aircraft, Ships, Stations, Balloons, Drones or Satellites, opening
-  on what is being decoded; View on map opens the right kind with the thing picked.
+  on what is being decoded; View on map opens the right kind with the thing picked. Stations at one spot
+  (sensors and meters heard strongest where you are, ships in a harbour) draw as one marker with a
+  count, labels never overlap, and a click on a group lists it to pick from or zoom into.
 - Tools opens a home of cards grouped by task; the band monitor's live view, log and watch list,
   Identify's pages, and the Window and Network settings are tabs.
 - The start page asks what you want to do: listen, see aircraft, follow ships, read sensors, identify

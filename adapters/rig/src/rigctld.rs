@@ -554,7 +554,12 @@ mod tests {
 
     /// Polls until `f` gives something or a second passes.
     fn wait<T>(f: impl Fn() -> Option<T>) -> Option<T> {
-        (0..100).find_map(|_| {
+        wait_for(1, f)
+    }
+
+    /// Polls until `f` gives something or `secs` pass.
+    fn wait_for<T>(secs: u64, f: impl Fn() -> Option<T>) -> Option<T> {
+        (0..secs * 100).find_map(|_| {
             std::thread::sleep(Duration::from_millis(10));
             f()
         })
@@ -576,7 +581,8 @@ mod tests {
         assert!(f.error().is_none());
         drop(f);
         let gone = Follow::start("127.0.0.1:1", Duration::from_millis(5));
-        assert!(wait(|| gone.error()).is_some_and(|e| e.contains("127.0.0.1:1")));
+        // Windows takes about 2 s to refuse a closed local port.
+        assert!(wait_for(5, || gone.error()).is_some_and(|e| e.contains("127.0.0.1:1")));
         assert_eq!(gone.changed(), None);
     }
 

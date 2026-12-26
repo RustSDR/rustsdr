@@ -872,6 +872,12 @@ impl App {
         self.prefs.advanced = on;
     }
 
+    /// A fixed station heard strongest at `pos`, as a decoder notes it (tests fill the Map with it).
+    #[doc(hidden)]
+    pub fn note_heard(&mut self, key: &str, name: &str, pos: (f64, f64), db: f32) {
+        crate::ui::heard::note(&mut self.prefs.where_heard, key.into(), name.into(), pos, db, 0.0);
+    }
+
     #[doc(hidden)]
     pub fn centre_and_offset(&self) -> (f64, f64) {
         (self.rig.center_hz, self.selected_channel().map_or(f64::NAN, |c| c.offset_hz))
