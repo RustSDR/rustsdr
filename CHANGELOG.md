@@ -80,6 +80,8 @@ What changed for users, newest first. The git history has the detail.
   measured pressure; before the calibration is in, no guessed values are shown.
 - RS41 sondes show their subtype (RS41-SG, -SGP, -SGM), firmware, mainboard, whether burst kill
   is on and the kill countdown once it runs.
+- RS41 sondes with an ozone sonde or other instrument on board: the instrument is named, its
+  readings listed, and ozone gets an estimate and its own profile chart.
 - Landing prediction: a button asks SondeHub's flight predictor where the selected balloon will
   land and draws the path, burst and landing on the map; only the balloon's own data is sent.
 - Nearby sondes: one button asks SondeHub which sondes were heard within 300 km in the last hour,
