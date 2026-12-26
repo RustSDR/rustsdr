@@ -105,6 +105,16 @@ fn open_tool(h: &mut Harness<'static, App>, label: &str) {
     run_for(h, 200);
 }
 
+/// Shows a tool page's tab by its exact label (hovered first: a click right after another can be lost).
+fn tool_tab(h: &mut Harness<'static, App>, label: &str) {
+    use egui_kittest::kittest::Queryable;
+    assert!(wait_until(h, |h| h.query_by_label(label).is_some()), "no {label} tab");
+    h.get_by_label(label).hover();
+    run_for(h, 20);
+    h.get_by_label(label).click();
+    run_for(h, 100);
+}
+
 /// Clicks a tab of Listen's side panel, or of the Radio page (Sources, Radio settings, Share), which
 /// opens from the source button in the top bar.
 fn side_tab(h: &mut Harness<'static, App>, label: &str) {
@@ -2798,7 +2808,9 @@ fn radar_one_radio_echo_test() {
     open_tool(&mut h, "📡 Radar");
     run_for(&mut h, 300);
     // Every setting explains itself: its first sentence, the rest on hover.
+    tool_tab(&mut h, "Radar settings");
     assert!(h.query_by_label_contains("Each picture is made from this much signal").is_some(), "no explanation under the listening time");
+    tool_tab(&mut h, "Radar");
     h.get_by_label("▶  Start radar with this radio (speeds only)").click();
     let ran = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("MS/s: range bin").is_some()));
     assert!(ran, "the one-radio pipeline did not start");
@@ -3727,6 +3739,7 @@ fn antenna_analyser_on_the_demo() {
     assert!(h.query_all_by_label_contains("The analyser sends a weak test signal into the antenna").next().is_some(), "no test-signal notice");
     h.get_by_label("Try the demo analyser").click();
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("NanoVNA-H 4 (simulated)").next().is_some()), "the demo analyser did not connect");
+    tool_tab(&mut h, "Sweep");
     // 20 m with the band preset of the band plan.
     let combo = |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Amateur band");
     h.get_by(combo).click();
@@ -3750,6 +3763,7 @@ fn antenna_analyser_on_the_demo() {
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Strongest reflection").next().is_some()), "no TDR reading");
     save(&mut h, "vna_tdr");
     // Calibration made here: put each standard on the demo's port and measure it.
+    tool_tab(&mut h, "Calibrate");
     h.get_by_label("Made here (short, open, load)").click();
     run_for(&mut h, 100);
     for (load, button) in [("Short", "Measure the short"), ("Open", "Measure the open"), ("50 Ω load", "Measure the load")] {
@@ -3760,6 +3774,7 @@ fn antenna_analyser_on_the_demo() {
     }
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Calibrated for this span").next().is_some()), "no calibration");
     h.get_by_label("Dipole for 20 m on 10 m of coax").click();
+    tool_tab(&mut h, "Sweep");
     h.get_by_label("Sweep continuously").click();
     run_for(&mut h, 300);
     assert!(h.query_all_by_label_contains("Lowest SWR 1.17").next().is_some(), "calibrated sweep differs on the ideal demo");
@@ -3769,6 +3784,7 @@ fn antenna_analyser_on_the_demo() {
     assert!(h.query_by_label("Try the demo analyser").is_none());
     open_tool(&mut h, "📉 Antenna analyser");
     assert!(wait_until(&mut h, |h| h.query_by_label("Try the demo analyser").is_some()), "still connected after closing the tab");
+    tool_tab(&mut h, "Sweep");
     assert!(h.query_by_label("Sweep continuously").is_some_and(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::False)), "continuous sweep still on");
 }
 
@@ -3798,13 +3814,13 @@ fn analyse_antenna_on_the_demo() {
     assert!(said(&h, "Best at 14.2 MHz"), "the dipole's best frequency");
     assert!(h.query_by_label("🔍  Analyse the antenna again").is_some());
     save(&mut h, "vna_analyse");
-    // Simple mode: Analyse antenna leads; the sweep and its plots are one click away.
+    // Simple mode: Analyse antenna leads; the sweep and its plots are one click away, on their tab.
     h.state_mut().set_advanced(false);
     run_for(&mut h, 200);
     save(&mut h, "vna_analyse_simple");
-    assert!(h.query_by_label("▶  Sweep once").is_none(), "the sweep is not folded in Simple mode");
-    h.get_by_label("More measurements: sweep, SWR, Smith chart, cable (TDR) and calibration").click();
-    assert!(wait_until(&mut h, |h| h.query_by_label("▶  Sweep once").is_some()), "More does not open the sweep");
+    assert!(h.query_by_label("▶  Sweep once").is_none(), "the sweep shows on the Analyse tab");
+    tool_tab(&mut h, "Sweep");
+    assert!(wait_until(&mut h, |h| h.query_by_label("▶  Sweep once").is_some()), "the Sweep tab does not show the sweep");
 }
 
 /// The Antenna analyser with the radio itself: the demo radio's noise bridge scene, a scalar
@@ -3819,6 +3835,7 @@ fn antenna_analyser_with_the_radio_on_the_demo() {
     assert!(wait_until(&mut h, |h| h.query_by_label("Noise bridge scene").is_some()), "no noise bridge scene on the demo radio");
     h.get_by_label("Noise bridge scene").click();
     assert!(wait_until(&mut h, |h| h.query_by_label("50 Ω load").is_some()), "no loads for the bridge");
+    tool_tab(&mut h, "Calibrate");
     for (load, button) in [("Open", "Measure OPEN or SHORT"), ("50 Ω load", "Measure LOAD (50 Ω)")] {
         h.get_by_label(load).click();
         run_for(&mut h, 200);
@@ -3828,6 +3845,7 @@ fn antenna_analyser_with_the_radio_on_the_demo() {
     assert!(h.query_all_by_label_contains("Margin: the LOAD reads").next().is_some(), "no margin shown");
     h.get_by_label("Dipole for 20 m on 10 m of coax").click();
     run_for(&mut h, 200);
+    tool_tab(&mut h, "Sweep");
     h.get_by_label("▶  Sweep once").click();
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("Lowest SWR").next().is_some()), "no scalar result");
     let summary = h.query_all_by_label_contains("Lowest SWR").next().and_then(|n| n.accesskit_node().label().or_else(|| n.accesskit_node().value())).unwrap_or_default();
@@ -3835,6 +3853,46 @@ fn antenna_analyser_with_the_radio_on_the_demo() {
     assert!((at - 14.2).abs() < 0.05, "lowest SWR at {at} MHz, not near the dipole's 14.2 MHz: {summary}");
     assert!(h.query_all_by_label_contains("need the phase").next().is_some(), "the phase charts are not explained");
     save(&mut h, "vna_radio");
+}
+
+/// The Tools home and every tool page on it, in Advanced and in Simple mode: each card opens its
+/// page and the page opens with its title.
+#[test]
+fn tools_home_and_every_tool_page() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
+    h.get_by_label("🛠 Tools").click();
+    run_for(&mut h, 200);
+    save(&mut h, "tools_home");
+    let tools = [
+        ("💬 Transcript", "transcript"),
+        ("🕑 Schedule", "schedule"),
+        ("📟 Packet BBS", "packet_bbs"),
+        ("🔑 Keys", "keys"),
+        ("📊 Level meter", "fox"),
+        ("📉 Antenna analyser", "vna"),
+        ("📐 Antenna", "antenna"),
+        ("🗻 3D spectrogram", "spectro3d"),
+        ("📈 SID chart", "sid"),
+        ("📡 Radar", "radar"),
+        ("🔀 Flowgraph", "flow"),
+        ("📶 Transmit", "sdr_tx"),
+    ];
+    for advanced in [true, false] {
+        h.state_mut().set_advanced(advanced);
+        for (card, name) in tools {
+            open_tool(&mut h, card);
+            assert!(wait_until(&mut h, |h| h.query_by_label("⬅  Tools").is_some()), "{card} has no Back row");
+            run_for(&mut h, 200);
+            save(&mut h, &format!("tool_{name}{}", if advanced { "" } else { "_simple" }));
+            h.get_by_label("⬅  Tools").hover();
+            run_for(&mut h, 20);
+            h.get_by_label("⬅  Tools").click();
+            run_for(&mut h, 100);
+        }
+    }
+    save(&mut h, "tools_home_simple");
 }
 
 /// The Level meter on the demo: the selected receiver's level, large, with Reset peak; the bug
@@ -3846,11 +3904,13 @@ fn level_meter_and_bug_detector() {
     assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
     open_tool(&mut h, "📊 Level meter");
     assert!(wait_until(&mut h, |h| h.query_by_label("Reset peak").is_some()), "no level meter");
-    assert!(h.query_by_label("▶  Start").is_some(), "no bug detector Start");
     save(&mut h, "level_meter");
     h.state_mut().set_advanced(false);
     run_for(&mut h, 200);
     save(&mut h, "level_meter_simple");
+    tool_tab(&mut h, "Bug detector");
+    assert!(wait_until(&mut h, |h| h.query_by_label("▶  Start").is_some()), "no bug detector Start");
+    save(&mut h, "bug_detector_simple");
 }
 
 /// The Sky tab: a typed location gives the sky map and the Sun's direction; the rotator is off
@@ -4791,6 +4851,8 @@ fn transmit_tab_gate_dry_run_and_stop() {
     save(&mut h, "transmit_on_air");
     h.get_by_label("■  Stop transmitting").click();
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("ON AIR").is_none()), "ON AIR after Stop");
+    assert!(wait_until(&mut h, |h| labels_with(h, &["Last: ", "stopped"]) > 0), "no last transmission under Send");
+    tool_tab(&mut h, "Log (2)");
     assert!(wait_until(&mut h, |h| h.query_by_label("stopped").is_some()), "no stopped transmission in the log");
     // The demo receiver had to let go of the radio, and has it back.
     assert!(wait_until(&mut h, |h| h.state().running_and_view().0), "the receiver did not come back");
@@ -4809,6 +4871,8 @@ fn packet_bbs_and_transmit_settings() {
     assert!(wait_until(&mut h, |h| h.query_by_label("▶  Start the station").is_some()), "no Start the station");
     assert!(h.query_by_label("Callers at once").is_none(), "the station settings are not folded in Simple mode");
     save(&mut h, "packet_bbs_simple");
+    tool_tab(&mut h, "Station settings");
+    assert!(h.query_by_label("Callers at once").is_none(), "the station settings are not folded in Simple mode");
     h.state_mut().set_advanced(true);
     run_for(&mut h, 200);
     assert!(h.query_by_label("Callers at once").is_some(), "the station settings are missing in Advanced mode");

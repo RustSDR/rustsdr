@@ -148,12 +148,12 @@ impl App {
             }
         }
         let table = self.tmc.tables.get(&ltn).and_then(Option::as_ref);
-        theme::section_help(
+        let mut goto = None;
+        if theme::fold(
             ui,
             "Traffic messages (TMC)",
             "Road traffic messages the station sends for car navigation (RDS-TMC). Places are numbers in the country's location table; open that table to see names.",
-        );
-        let mut goto = None;
+        ) {
         for m in msgs.iter().rev() {
             ui.add(egui::Label::new(RichText::new(m["text"].as_str().unwrap_or("")).color(theme::TEXT)).wrap());
             let place = m["location"].as_u64().map(|l| l as u16);
@@ -193,6 +193,7 @@ impl App {
                 .clicked()
         {
             self.tmc.pick = Some(crate::platform::open_file(&self.ctx, "TMC location table", &["zip"]));
+        }
         }
         if goto.is_some() {
             self.rig.dec.map_goto = goto;

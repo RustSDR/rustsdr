@@ -672,7 +672,7 @@ impl App {
 
     pub(crate) fn transmit_settings(&mut self, ui: &mut egui::Ui) {
         let p = &mut self.prefs.tx;
-        theme::section_help(ui, "Your station", "You are responsible for following your licence. Sending stays inside the amateur bands, with the whole signal (dial + audio offset ± its width) checked.");
+        if theme::fold(ui, "Your station", "You are responsible for following your licence. Sending stays inside the amateur bands, with the whole signal (dial + audio offset ± its width) checked.") {
         egui::Grid::new("txstation")
             .num_columns(2)
             .spacing([12.0, 8.0])
@@ -702,10 +702,11 @@ impl App {
                 });
                 ui.end_row();
             });
+        }
         self.radio_control_settings(ui);
         let p = &mut self.prefs.tx;
 
-        theme::section_help(ui, "Sound to the radio", "The rig's USB sound card carries the audio RustSDR sends.");
+        if theme::fold(ui, "Sound to the radio", "The rig's USB sound card carries the audio RustSDR sends.") {
         egui::ComboBox::from_id_salt("txout")
             .selected_text(p.output.clone().unwrap_or("System default".into()))
             .width(300.0)
@@ -721,10 +722,12 @@ impl App {
             .on_hover_text("Audio level sent to the rig");
         ui.label(RichText::new("⚠ Start low; keep the rig's ALC meter near zero.").small().color(theme::WARN))
             .on_hover_text("Raise the level until the rig gives the power you want with the ALC meter showing little or nothing: overdriving makes the signal splatter over other stations.");
+        }
 
         theme::more(ui, "station settings: packet gateway and JS8", |ui| {
-            theme::section_help(ui, "Packet BBS gateway", "Packet callers reach a telnet BBS through your rig (the Packet BBS tab under Tools). It transmits by itself only while this is ticked: off by default and again at every start.");
-            self.packet_arm_switch(ui);
+            if theme::fold(ui, "Packet BBS gateway", "Packet callers reach a telnet BBS through your rig (the Packet BBS tool under Tools). It transmits by itself only while this is ticked: off by default and again at every start.") {
+                self.packet_arm_switch(ui);
+            }
             self.js8_station_settings(ui);
         });
     }
@@ -734,7 +737,9 @@ impl App {
     /// Settings › Transmit › Radio control: rigctld (one the user runs, or one RustSDR starts with
     /// the rig's serial settings and PTT line), a PTT command or VOX; split; the PTT test.
     fn radio_control_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section_help(ui, "Radio control", "How RustSDR keys your rig and sets its dial: Hamlib's rigctld (CAT), a PTT command of your own, or the rig's VOX.");
+        if !theme::fold(ui, "Radio control", "How RustSDR keys your rig and sets its dial: Hamlib's rigctld (CAT), a PTT command of your own, or the rig's VOX.") {
+            return;
+        }
         let p = &mut self.prefs.tx;
         let mut how = if p.vox { 2 } else if p.command { 1 } else { 0 };
         ui.radio_value(&mut how, 0, "Hamlib rigctld (CAT)").on_hover_text("RustSDR sets the dial and data mode and keys PTT through rigctld");

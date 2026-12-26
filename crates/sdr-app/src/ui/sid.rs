@@ -25,7 +25,7 @@ const KEEP_S: f64 = 2.0 * 86_400.0;
 #[derive(Default)]
 pub(crate) struct Sid {
     pub(crate) open: bool,
-    recording: bool,
+    pub(crate) recording: bool,
     /// (Unix time of the minute's middle, mean level dBFS).
     points: Vec<(f64, f32)>,
     /// The minute being averaged: its number, the sum and count of levels.
@@ -76,8 +76,9 @@ impl App {
 
     fn sid_body(&mut self, ui: &mut egui::Ui) {
         let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
-        super::sweep::page_intro(
+        theme::page(
             ui,
+            "SID chart",
             "See solar flares as jumps in the level of a distant VLF transmitter, logged all day.",
             "Sudden ionospheric disturbances (SID). Tune the selected receiver (AM or CW, narrow) to a VLF transmitter and start logging; leave it running all day. A solar flare makes the level jump within minutes on the day side; sunrise and sunset show as dips. VLF needs a radio that reaches 15–50 kHz (direct sampling, an upconverter or a sound card) and a loop or long wire away from mains noise.",
         );

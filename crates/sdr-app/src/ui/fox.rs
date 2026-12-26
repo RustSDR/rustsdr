@@ -37,21 +37,23 @@ pub(crate) struct Fox {
     /// Play a tone whose pitch follows the level.
     tone: bool,
     last_tone: f64,
-    hunt: Option<Hunt>,
+    pub(crate) hunt: Option<Hunt>,
+    /// The Bug detector tab is in front (else the meter).
+    bugs: bool,
     /// Beep level per band (as [`BANDS`]), dB above the noise floor.
     levels: Vec<f32>,
 }
 
 impl Default for Fox {
     fn default() -> Self {
-        Self { open: false, peak: None, tone: false, last_tone: 0.0, hunt: None, levels: vec![BEEP_DB; BANDS.len()] }
+        Self { open: false, peak: None, tone: false, last_tone: 0.0, hunt: None, bugs: false, levels: vec![BEEP_DB; BANDS.len()] }
     }
 }
 
 /// The bug-detector round: the steps (band, radio centre), where it is, when that step was tuned,
 /// the strongest level above the noise per band this round and in the last full round, and the
 /// tuning to put back.
-struct Hunt {
+pub(crate) struct Hunt {
     steps: Vec<(usize, f64)>,
     at: usize,
     since: f64,
@@ -173,8 +175,19 @@ impl App {
     }
 
     fn fox_body(&mut self, ui: &mut egui::Ui) {
-        super::sweep::page_intro(ui, "Find a transmitter: walk with the radio and watch the level rise.", "The selected receiver's level, large, with the highest level held. Turn a directional antenna and walk towards where it peaks; tick the tone to hear the level rise and fall without looking. Near the transmitter the radio overloads: lower the gain in the Radio tab, or take the antenna off.");
-        theme::section(ui, "Signal level");
+        theme::page(ui, "Level meter", "Find a transmitter: walk with the radio and watch the level rise.", "The selected receiver's level, large, with the highest level held. Turn a directional antenna and walk towards where it peaks; tick the tone to hear the level rise and fall without looking. Near the transmitter the radio overloads: lower the gain in the Radio tab, or take the antenna off.");
+        let hunting = self.fox.hunt.is_some();
+        theme::tabs(
+            ui,
+            &mut self.fox.bugs,
+            &[
+                (false, "Level", "The selected receiver's level, large, with peak hold and a tone"),
+                (true, if hunting { "Bug detector •" } else { "Bug detector" }, "Steps through the bands hidden transmitters use and beeps on a strong signal"),
+            ],
+        );
+        if self.fox.bugs {
+            return self.fox_bugs(ui);
+        }
         match self.selected_channel().map(|c| c.level_db) {
             None => _ = ui.label(RichText::new("No receiver selected: click the signal in the spectrum to put one on it.").color(theme::TEXT_DIM)),
             Some(level) => {
@@ -209,11 +222,13 @@ impl App {
                 });
             }
         }
-        ui.add_space(12.0);
-        theme::section_help(ui, "Bug detector", "Steps the radio through the bands hidden transmitters use and beeps when a band's strongest signal is above its level (dB above the noise). The radio's receivers hear other frequencies while it steps; the tuning comes back on Stop.");
-        ui.label(RichText::new("Looks for hidden transmitters in a room. Switch off your own phone, Wi-Fi and Bluetooth first.").small().color(theme::TEXT_DIM));
+    }
+
+    /// The bug detector: Start, then each band's level against its beep level.
+    fn fox_bugs(&mut self, ui: &mut egui::Ui) {
+        theme::page_intro(ui, "Looks for hidden transmitters in a room. Switch off your own phone, Wi-Fi and Bluetooth first.", "Steps the radio through the bands hidden transmitters use and beeps when a band's strongest signal is above its level (dB above the noise). The radio's receivers hear other frequencies while it steps; the tuning comes back on Stop.");
         let hunting = self.fox.hunt.is_some();
-        if ui.add_enabled(self.rig.device.is_some() || hunting, super::sweep::primary(if hunting { "⏹  Stop" } else { "▶  Start" }, hunting))
+        if ui.add_enabled(self.rig.device.is_some() || hunting, theme::primary(if hunting { "⏹  Stop" } else { "▶  Start" }, hunting))
             .on_disabled_hover_text("Open a radio first")
             .clicked()
         {

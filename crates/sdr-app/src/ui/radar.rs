@@ -96,7 +96,7 @@ struct Find {
     best: Option<(f32, f64)>,
 }
 
-struct Run {
+pub(crate) struct Run {
     stop: Arc<AtomicBool>,
     params: Arc<Mutex<Params>>,
     rx: Receiver<Msg>,
@@ -122,13 +122,13 @@ pub(crate) struct Radar {
     freq: f64,
     /// Per Doppler bin: how many recent pictures had a peak there (+2 per hit, −1 per miss).
     steady: (Vec<u32>, Vec<u32>),
-    run: Option<Run>,
+    pub(crate) run: Option<Run>,
     note: String,
     last: Option<(Box<Cpi>, Vec<Truth>)>,
     waterfall: Waterfall,
     tex: Option<egui::TextureHandle>,
-    /// Showing "How to read it" instead of the radar.
-    guide: bool,
+    /// The tab in front: 0 the radar, 1 its settings, 2 "How to read it".
+    tab: u8,
 }
 
 impl Default for Radar {
@@ -155,7 +155,7 @@ impl Default for Radar {
             last: None,
             waterfall: Waterfall::default(),
             tex: None,
-            guide: false,
+            tab: 0,
         }
     }
 }
@@ -591,23 +591,28 @@ impl App {
             super::catalogue::summary_label(ui, text);
             ui.add_space(6.0);
         };
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.radar.guide, false, "📡  Radar");
-            ui.selectable_value(&mut self.radar.guide, true, "❓  How to read it").on_hover_text("Pictures of what the radar shows and what it leaves out");
-        });
-        ui.separator();
-        if self.radar.guide {
+        theme::page(ui, "Passive radar", "See things that move (aircraft, cars, ships) by their echoes. Your radio only listens: nothing is transmitted.", "A strong transmitter you can already hear lights up everything around it. Things that move send back faint echoes whose pitch is shifted by their speed (the Doppler effect, like a passing siren). The radar compares the echoes with the station itself and shows what moves and how fast.");
+        theme::tabs(
+            ui,
+            &mut self.radar.tab,
+            &[
+                (0, "Radar", "Start it and see what moves"),
+                (1, "Radar settings", "Listening time, clutter removal, two receivers or a recording"),
+                (2, "How to read it", "Pictures of what the radar shows and what it leaves out"),
+            ],
+        );
+        let running = self.radar.run.is_some();
+        let searching = self.radar.find.is_some() || self.radar.start_at.is_some();
+        if self.radar.tab == 1 {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.radar_settings(ui, running, searching));
+            return;
+        }
+        if self.radar.tab == 2 {
             let edge = self.radar.last.as_ref().map(|(cpi, _)| cpi.map.doppler_step * (cpi.map.dopplers / 2) as f64 * C / self.radar.freq.max(1.0) * 3.6);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| super::radar_guide::guide(ui, edge));
             return;
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        ui.label(RichText::new("See things that move (aircraft, cars, ships) by their echoes").strong().size(15.0));
-        super::sweep::page_intro(ui, "Your radio only listens: nothing is transmitted.", "A strong transmitter you can already hear lights up everything around it. Things that move send back faint echoes whose pitch is shifted by their speed (the Doppler effect, like a passing siren). The radar compares the echoes with the station itself and shows what moves and how fast.");
-
-        theme::section(ui, "Start with one radio");
-        let running = self.radar.run.is_some();
-        let searching = self.radar.find.is_some() || self.radar.start_at.is_some();
         let mut illum = self.radar.illum;
         ui.horizontal(|ui| {
             ui.label("Transmitter to use");
@@ -657,8 +662,9 @@ impl App {
         // What it shows, then what moves, in words.
         let r = &self.radar;
         let lambda = C / r.freq.max(1.0);
-        if let (Some(tex), Some((cpi, truth))) = (&r.tex, &r.last) {
-            theme::section(ui, "What it sees");
+        if let (Some(tex), Some((cpi, truth))) = (&r.tex, &r.last)
+            && theme::fold(ui, "What it sees", "")
+        {
             let size = Vec2::new(ui.available_width(), 260.0);
             ui.add(egui::Image::new((tex.id(), size)).fit_to_exact_size(size));
             let span = cpi.map.doppler_step * (cpi.map.dopplers / 2) as f64;
@@ -708,11 +714,21 @@ impl App {
                 ui.label(RichText::new(format!("✈ {name}: {:.1} km of extra path, {}", t.range_m / 1e3, if t.matched { "its echo is seen" } else { "no echo seen yet" })).color(theme::TEXT_DIM));
             }
             explain(ui, "Speeds are how fast the echo's path (station ➡ thing ➡ you) changes: about twice the thing's own speed when it heads straight at you with the station behind you, less when it moves sideways.");
+        } else if r.last.is_none() && !running && !searching {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Nothing to show yet: press Start radar above. The picture of what moves appears here.").color(theme::TEXT_DIM));
         }
+        });
+    }
 
+    /// The radar's settings, and two receivers or a recording instead of one radio.
+    fn radar_settings(&mut self, ui: &mut egui::Ui, running: bool, searching: bool) {
+        let explain = |ui: &mut egui::Ui, text: &str| {
+            super::catalogue::summary_label(ui, text);
+            ui.add_space(6.0);
+        };
         let before = (self.radar.params.clone(), self.radar.doppler_only);
-        theme::more(ui, "radar settings", |ui| {
-        theme::section(ui, "Settings");
+        if theme::fold(ui, "Picture", "How each picture is made and what it marks") {
         let f = self.radar.freq;
         let p = &mut self.radar.params;
         let speed_step = C / f / p.cpi_s * 3.6;
@@ -742,7 +758,7 @@ impl App {
         explain(ui, "How much stronger than the background noise a spot must be to be marked and listed as a mover. Lower finds weaker echoes but also marks noise; raise it when the list fills with things that come and go at random.");
         ui.checkbox(&mut self.radar.doppler_only, "Speed only (no distance)");
         explain(ui, "On: speed against time, the view for one radio and for close movers such as cars and people. Off: distance and speed together, which needs two receivers (below), because with one antenna the station drowns the distance information.");
-        });
+        }
         let after = (self.radar.params.clone(), self.radar.doppler_only);
         if after != before {
             if let Some(run) = &self.radar.run
@@ -754,7 +770,7 @@ impl App {
         }
 
         let mut start = None;
-        egui::CollapsingHeader::new("Two receivers, or a recording (advanced)").id_salt("radar_adv").show(ui, |ui| {
+        if theme::fold(ui, "Two receivers, or a recording", "Distance and tracks too, with two receivers on one clock") {
             explain(ui, "With two receivers that share one clock, each with its own antenna (one pointed at the transmitter, one at the area to watch), the radar also measures distance and follows tracks. That is a KrakenSDR, or two RTL-SDRs fed from one clock. These also work with DAB and DVB-T transmitters.");
             let r = &mut self.radar;
             ui.horizontal(|ui| {
@@ -787,11 +803,11 @@ impl App {
                 (_, n) => format!("{n} ADS-B aircraft decoded."),
             };
             explain(ui, &format!("Where the station's mast is. With your own location, the aircraft this tab's ADS-B decoder hears are marked green where their echoes should appear, to check what the radar sees. {why}"));
-        });
+        }
         if let Some(src) = start {
             self.radar_start(src);
+            self.radar.tab = 0;
         }
-        });
     }
 }
 

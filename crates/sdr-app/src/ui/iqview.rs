@@ -483,8 +483,7 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
         t += step;
     }
 
-    if !rec.annotations.is_empty() {
-        theme::section_help(ui, "Annotations", "From the recording's SigMF file. Click one to zoom to it; one with a band also becomes the channel.");
+    if !rec.annotations.is_empty() && theme::fold(ui, "Annotations", "From the recording's SigMF file. Click one to zoom to it; one with a band also becomes the channel.") {
         ui.horizontal_wrapped(|ui| {
             for a in &rec.annotations {
                 let label = if a.label.is_empty() { "(no label)" } else { a.label.as_str() };
@@ -505,7 +504,9 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
         ui.label(RichText::new("Choose \"mark a channel\" and drag over a signal for its traces.").color(theme::TEXT_DIM));
         return export(ui, iq, acts);
     };
-    theme::section_help(ui, "Channel", "The marked band, mixed to 0 Hz and filtered to its width, over the time on screen.");
+    if !theme::fold(ui, "Channel", "The marked band, mixed to 0 Hz and filtered to its width, over the time on screen.") {
+        return export(ui, iq, acts);
+    }
     let n = span.min(len.saturating_sub(iq.start));
     if n > MAX_TRACE {
         ui.label(RichText::new(format!("Zoom in to {:.3} s or less to see the channel's traces.", MAX_TRACE as f64 / rate)).color(theme::TEXT_DIM));
@@ -562,7 +563,7 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
 
     // Cursors.
     let mut symbols = None;
-    theme::section_help(ui, "Cursors", "Drag over a whole number of symbols with \"set cursors\" and say how many: the period and symbol rate follow, and the trace's value in the middle of each symbol can be copied.");
+    if theme::fold(ui, "Cursors", "Drag over a whole number of symbols with \"set cursors\" and say how many: the period and symbol rate follow, and the trace's value in the middle of each symbol can be copied.") {
     ui.horizontal_wrapped(|ui| {
         ui.label("Symbols between the cursors");
         ui.add(egui::DragValue::new(&mut iq.symbols).range(1..=100_000));
@@ -579,6 +580,7 @@ fn recording_in(ui: &mut egui::Ui, iq: &mut IqView, rec: &mut Recording, acts: &
     });
     if let Some((a, b, period)) = symbols {
         demodulate(ui, &mut iq.symbols_as, iq.slice_on, iq.symbols, tr, rate, (a, b, period), level, acts);
+    }
     }
     export(ui, iq, acts);
 }
@@ -631,7 +633,9 @@ fn demodulate(ui: &mut egui::Ui, how: &mut SymbolsAs, slice_on: Trace, n: usize,
 }
 
 fn export(ui: &mut egui::Ui, iq: &IqView, acts: &mut Vec<Act>) {
-    theme::section_help(ui, "Export", "The span between the cursors, or else the one on screen, saved as a file you pick: raw IQ and the filtered channel as 2-channel float WAV that RustSDR and other SDR programs open, the trace as a 1-channel float WAV.");
+    if !theme::fold(ui, "Export", "The span between the cursors, or else the one on screen, saved as a file you pick: raw IQ and the filtered channel as 2-channel float WAV that RustSDR and other SDR programs open, the trace as a 1-channel float WAV.") {
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         if ui.button("Raw IQ…").clicked() {
             acts.push(Act::Export(0));
@@ -718,7 +722,6 @@ fn ism_label(c: &Capture, last: &mut Option<Vec<u32>>) -> String {
 /// The level trigger: arm it on the selected receiver's channel; its captures open on the Analyse
 /// page or go to the Protocol page.
 fn trigger(ui: &mut egui::Ui, iq: &mut IqView, acts: &mut Vec<Act>) {
-    theme::section_help(ui, "Capture from the receiver", "Watches the selected receiver's channel on the running radio and keeps a time window of it each time its level rises above the trigger level: a little before, the rest after. The last 50 are kept here, to analyse here or send to the Protocol page. On the 315, 433 and 868 MHz ISM bands each one also says what the 433/868 MHz identifier makes of it, by name only (the bits are never shown).");
     let now = iq.armed.as_ref().map(|a| {
         let mut a = a.lock().unwrap();
         for c in a.captures.drain(..) {
@@ -729,6 +732,9 @@ fn trigger(ui: &mut egui::Ui, iq: &mut IqView, acts: &mut Vec<Act>) {
     });
     let over = iq.captures.len().saturating_sub(MAX_CAPTURES);
     iq.captures.drain(..over);
+    if !theme::fold(ui, "Capture from the receiver", "Watches the selected receiver's channel on the running radio and keeps a time window of it each time its level rises above the trigger level: a little before, the rest after. The last 50 are kept here, to analyse here or send to the Protocol page. On the 315, 433 and 868 MHz ISM bands each one also says what the 433/868 MHz identifier makes of it, by name only (the bits are never shown).") {
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         let armed = now.is_some();
         ui.add_enabled_ui(!armed, |ui| {

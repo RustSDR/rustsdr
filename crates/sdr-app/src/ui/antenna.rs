@@ -452,8 +452,8 @@ impl App {
         let tuned = self.selected_channel().map(|c| self.rig.center_hz + c.offset_hz);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let a = &mut self.antenna;
-            super::sweep::page_intro(ui, "Pick what you want to hear and an antenna: get the lengths to cut.", "Type the frequencies you want to hear and the thickness of your wire or rod; the lengths, choke and build spec update as you type. Material, coax and choke settings are under More.");
-            theme::section(ui, "1  What do you want to hear?");
+            theme::page(ui, "Antenna calculator", "Pick what you want to hear and an antenna: get the lengths to cut.", "Type the frequencies you want to hear and the thickness of your wire or rod; the lengths, choke and build spec update as you type. Material, coax and choke settings are under More.");
+            if theme::fold(ui, "1  What do you want to hear?", "") {
             ui.horizontal_wrapped(|ui| {
                 ui.label("From");
                 ui.add(egui::DragValue::new(&mut a.lo_mhz).range(0.1..=6000.0).speed(0.1).suffix(" MHz").max_decimals(3));
@@ -493,7 +493,9 @@ impl App {
                         .on_hover_text("Outer diameter of the pipe the coax is wound on for a coil choke.");
                 });
             });
-            theme::section(ui, "2  Which antenna?");
+            }
+            let which = theme::fold(ui, "2  Which antenna?", "");
+            if which {
             ui.horizontal_wrapped(|ui| {
                 for k in Kind::ALL {
                     if ui.selectable_label(a.more.calc.is_none() && a.kind == k, k.name()).clicked() {
@@ -506,6 +508,7 @@ impl App {
                     }
                 }
             });
+            }
             let d = a.design();
             if a.more.calc.is_some() {
                 let lo = a.lo_mhz.min(a.hi_mhz).max(0.1);
@@ -513,20 +516,22 @@ impl App {
                 return;
             }
             let g = a.kind.guide();
+            if which {
             ui.label(RichText::new(a.kind.about()).small().color(theme::TEXT_DIM)).on_hover_text(format!("Good for: {}", g.good_for));
             match fit(a.kind, d.centre_mhz) {
                 Ok(t) => ui.label(RichText::new(format!("✔ {t}")).color(theme::GOOD)),
                 Err(t) => ui.label(RichText::new(format!("⚠ {t}")).color(theme::WARN)),
             };
+            }
 
-            theme::section(ui, "3  What to cut");
-            drawing(ui, a, &d);
-            ui.add_space(6.0);
             let row = |ui: &mut egui::Ui, k: &str, v: String| {
                 ui.label(RichText::new(k).color(theme::TEXT_DIM));
                 ui.label(v);
                 ui.end_row();
             };
+            if theme::fold(ui, "3  What to cut", "") {
+            drawing(ui, a, &d);
+            ui.add_space(6.0);
             egui::Grid::new("ant-calc").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                 if a.kind == Kind::JPole {
                     row(ui, "Long element", format!("{:.1} cm, of which the top {:.1} cm radiates", d.element * 300.0, d.element * 200.0));
@@ -546,6 +551,7 @@ impl App {
             if d.span > 0.2 {
                 ui.label(RichText::new("This range is wide for one resonant antenna: the ends will be weaker. A discone suits wide ranges.").small().color(theme::WARN));
             }
+            }
             ui.add_space(6.0);
             let spec = a.spec();
             ui.horizontal(|ui| {
@@ -564,7 +570,7 @@ impl App {
             });
             let a = &self.antenna;
             theme::more(ui, "details: what it is good for, losses, chokes and the build spec", |ui| {
-                theme::section(ui, "What it is good for");
+                if theme::fold(ui, "What it is good for", "") {
                 egui::Grid::new("ant-guide").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                     for (k, v) in [("Good for", g.good_for), ("Works best", g.best_why), ("Pattern", g.pattern), ("Strengths", g.strengths), ("Weaknesses", g.weaknesses)] {
                         ui.label(RichText::new(k).color(theme::TEXT_DIM));
@@ -572,7 +578,10 @@ impl App {
                         ui.end_row();
                     }
                 });
-                theme::section(ui, "Details");
+                }
+                if !theme::fold(ui, "Details", "") {
+                    return;
+                }
                 egui::Grid::new("ant-detail").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                     row(ui, "Centre", format!("{:.3} MHz · λ = {:.3} m", d.centre_mhz, d.lambda));
                     row(ui, "Thickness factor K", format!("{:.4}  (λ/d = {:.0})", d.k, d.lambda * 1000.0 / a.dia_mm));

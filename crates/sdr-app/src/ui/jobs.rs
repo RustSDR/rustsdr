@@ -3,7 +3,7 @@
 
 use super::theme;
 use crate::app::App;
-use eframe::egui::{self, RichText, Sense, Vec2};
+use eframe::egui::{self, RichText, Vec2};
 
 /// The Radio page's tabs.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -42,9 +42,26 @@ impl App {
 
     /// Every tool as a card, grouped by what you would use it for; a card opens the tool's page.
     fn tools_body(&mut self, ui: &mut egui::Ui) {
+        // What a tool has running while its page is closed, shown on its card.
+        let running = |app: &App, key: &str| match key {
+            "fox" => app.fox.hunt.is_some(),
+            "sid" => app.sid.recording,
+            "schedule" => app.schedule.active.is_some(),
+            "vna" => app.vna.continuous,
+            "flow" => app.rig.dec.running == Some("flow"),
+            #[cfg(not(target_arch = "wasm32"))]
+            "sdr_tx" => app.sdr_tx.sending.is_some(),
+            #[cfg(not(target_arch = "wasm32"))]
+            "packet_bbs" => app.packet.running(),
+            #[cfg(not(target_arch = "wasm32"))]
+            "radar" => app.radar.run.is_some(),
+            #[cfg(not(target_arch = "wasm32"))]
+            "transcript" => std::iter::once(&app.rig).chain(app.rigs.iter().flatten()).any(|r| !r.stt.0.is_empty()),
+            _ => false,
+        };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.set_max_width(980.0);
-            theme::page(ui, "Tools", "Measure, record, look closer and build: each tool opens on a page of its own.", "");
+            theme::page(ui, "Tools", "Measure, record, look closer and build: pick a tool to open it.", "");
             let groups: Vec<&str> = super::winctl::TOOLS.iter().fold(Vec::new(), |mut g, t| {
                 if !g.contains(&t.3) {
                     g.push(t.3);
@@ -52,20 +69,35 @@ impl App {
                 g
             });
             for group in groups {
-                theme::section(ui, group);
+                if !theme::fold(ui, group, "") {
+                    continue;
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(8.0);
                     for &(key, label, tip, _) in super::winctl::TOOLS.iter().filter(|t| t.3 == group) {
                         let what = tip.split_once(": ").map_or(tip, |t| t.1);
-                        let card = egui::Frame::new().fill(*theme::RAISED).corner_radius(6).inner_margin(12).show(ui, |ui| {
+                        let what = what[..1].to_uppercase() + &what[1..];
+                        let (icon, name) = label.split_once(' ').unwrap_or(("", label));
+                        let on = running(self, key);
+                        let frame = egui::Frame::new().fill(*theme::RAISED).corner_radius(6).inner_margin(12);
+                        let card = theme::clickable(ui, frame, true, label, |ui| {
                             ui.set_width(280.0);
-                            ui.set_min_height(64.0);
-                            let b = ui.add(egui::Button::new(RichText::new(label).size(15.0).strong()).frame(false)).on_hover_text(tip);
-                            super::catalogue::summary_label(ui, what);
-                            b.clicked()
+                            ui.set_min_height(52.0);
+                            ui.horizontal(|ui| {
+                                ui.add_sized([34.0, 34.0], egui::Label::new(RichText::new(icon).size(24.0).color(*theme::ACCENT)).selectable(false));
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::Label::new(RichText::new(name).size(15.0).strong()).selectable(false));
+                                        if on {
+                                            ui.label(RichText::new("• running").small().color(theme::GOOD));
+                                        }
+                                    });
+                                    // One line; all of it on hover.
+                                    ui.add(egui::Label::new(RichText::new(what).small().color(theme::TEXT_DIM)).truncate().selectable(false));
+                                });
+                            });
                         });
-                        let whole = ui.interact(card.response.rect, egui::Id::unique(("tool-card", key)), Sense::click());
-                        if card.inner || whole.clicked() {
+                        if card.on_hover_text(tip).clicked() {
                             self.go_to(key);
                         }
                     }

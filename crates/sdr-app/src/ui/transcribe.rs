@@ -117,6 +117,8 @@ pub(crate) struct Transcripts {
     /// The lines the list shows and what they were picked from (line count and newest, saved days,
     /// query): filtered again only when one of those changes, not every frame.
     shown: Option<(ShownFrom, std::sync::Arc<[record::Row]>)>,
+    /// The Speech settings tab is in front (else the transcript).
+    settings_tab: bool,
 }
 
 type ShownFrom = (usize, u64, Option<(usize, usize)>, String);
@@ -255,10 +257,19 @@ impl App {
                 self.prefs.stt.model
             )
         } else {
-            "Not transcribing. Press 💬 next to a receiver in the Listen tab to start.".into()
+            "Not transcribing. Press 💬 next to a receiver under Listen › Receivers to start.".into()
         };
-        ui.label(RichText::new(status).color(if active > 0 { theme::GOOD } else { theme::TEXT_DIM }))
-            .on_hover_text("What was said on the receivers you transcribe, one line per transmission, saved in the recordings folder");
+        theme::page(ui, "Transcript", "Speech from the receivers as text, one line per transmission.", "What was said on the receivers you transcribe, saved in the recordings folder. The speech model runs on this computer: nothing is sent anywhere.");
+        ui.label(RichText::new(status).color(if active > 0 { theme::GOOD } else { theme::TEXT_DIM }));
+        theme::tabs(
+            ui,
+            &mut self.transcripts.settings_tab,
+            &[(false, "Transcript", "What was said, searchable, to copy or export"), (true, "Speech settings", "The speech model, the language and where transcripts are saved")],
+        );
+        if self.transcripts.settings_tab {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.transcription_settings(ui));
+            return;
+        }
         let dir = self.prefs.stt.dir();
         ui.horizontal(|ui| {
             let mut with_saved = self.transcripts.saved.is_some();
@@ -334,9 +345,6 @@ impl App {
             }
             });
         });
-        ui.checkbox(&mut self.prefs.stt.record_audio, "Record audio with the transcript").on_hover_text(
-            "Also save each transmission as a WAV file with a matching .srt subtitle file, so you can listen to what was said and check the text. Off: only the text is saved (transcript.jsonl in the recordings folder).",
-        );
         ui.separator();
         egui::ScrollArea::vertical()
             .stick_to_bottom(true)
@@ -372,7 +380,7 @@ impl App {
     pub(crate) fn transcription_settings(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Press 💬 next to a receiver to write down what is said. The Whisper speech model runs on this computer: nothing is sent over the internet.").color(theme::TEXT_DIM));
         let cfg = crate::app::config_dir();
-        theme::section_help(ui, "Speech model", "Bigger models understand weak and accented speech better but need more memory and a faster computer. On Apple Silicon or with a GPU, large-v3-turbo works live.");
+        if theme::fold(ui, "Speech model", "Bigger models understand weak and accented speech better but need more memory and a faster computer. On Apple Silicon or with a GPU, large-v3-turbo works live.") {
         ui.label(RichText::new("Start with base: download it once, then press 💬.").small().color(theme::TEXT_DIM));
         let mut start = None;
         egui::ScrollArea::vertical().max_height(170.0).id_salt("models").show(ui, |ui| {
@@ -415,8 +423,9 @@ impl App {
         if let (Some(m), Some(cfg)) = (start, cfg) {
             self.start_download(m, cfg);
         }
+        }
 
-        theme::section(ui, "Language");
+        if theme::fold(ui, "Language", "") {
         let label = |code: &str| {
             LANGUAGES
                 .iter()
@@ -433,8 +442,9 @@ impl App {
             .response
             .on_hover_text("What language is spoken. Automatic detection works well for clear speech; pick the language if short or noisy transmissions come out in the wrong language. The .en models only understand English.")
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Transcription language"));
+        }
 
-        theme::section(ui, "Recordings");
+        if theme::fold(ui, "Recordings", "") {
         let dir = self.prefs.stt.dir();
         ui.horizontal(|ui| {
             ui.label(RichText::new(dir.as_ref().map_or("(no folder)".into(), |d| d.display().to_string())).monospace().small())
@@ -452,6 +462,7 @@ impl App {
         });
         ui.checkbox(&mut self.prefs.stt.record_audio, "Record audio with the transcript")
             .on_hover_text("Also save each transmission as a WAV file with a matching .srt subtitle file. Off: only the text is saved.");
+        }
         theme::more(ui, "transcription settings: speed and old recordings", |ui| {
         let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
         ui.horizontal(|ui| {

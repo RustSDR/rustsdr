@@ -83,6 +83,8 @@ pub(crate) struct Packet {
     pub armed: bool,
     /// VOX: the dial the user confirmed the rig is on, this session.
     vox_dial: Option<f64>,
+    /// The tab in front: 0 the station, 1 its traffic, 2 its settings.
+    tab: u8,
 }
 
 impl Packet {
@@ -271,36 +273,54 @@ impl App {
     fn packet_body(&mut self, ui: &mut egui::Ui) {
         let status = self.packet.run.as_ref().map(|r| r.status());
         let running = status.is_some();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            super::sweep::page_intro(ui, "Let packet radio callers reach a BBS through your rig.", "Packet callers connect over the air (AX.25, 1200 or 9600 baud) to your callsign-SSID and are passed to a telnet BBS on this computer or your network. Other packet software can use RustSDR as a KISS TNC. Transmits only through your own rig, only while armed.");
-            ui.horizontal(|ui| {
-                if running {
-                    if ui.button("Stop the station").on_hover_text("Stop listening; releases PTT and ends every session").clicked() {
-                        self.packet_stop();
-                    }
-                    // Only something to stop while armed, on air or with callers connected.
-                    let live = status.as_ref().is_some_and(|s| s.armed || s.keyed || !s.sessions.is_empty());
-                    if ui
-                        .add_enabled(live, egui::Button::new(RichText::new("■  Stop transmitting").strong().color(Color32::WHITE)).fill(theme::BAD))
-                        .on_hover_text("Release PTT now, end every session and disarm; keep listening")
-                        .on_disabled_hover_text("Nothing to stop: the station is not armed, not on air and has no callers. It is only listening; Stop the station ends that.")
-                        .clicked()
-                    {
-                        self.packet_halt();
-                    }
-                } else if ui.add(super::sweep::primary("▶  Start the station", false)).on_hover_text("Listen on the packet channel (and serve KISS). Answering callers needs the arm switch too.").clicked()
-                    && let Err(e) = self.packet_start()
-                {
-                    self.error(format!("Packet BBS: {e}"));
+        theme::page(ui, "Packet BBS", "Let packet radio callers reach a BBS through your rig.", "Packet callers connect over the air (AX.25, 1200 or 9600 baud) to your callsign-SSID and are passed to a telnet BBS on this computer or your network. Other packet software can use RustSDR as a KISS TNC. Transmits only through your own rig, only while armed.");
+        ui.horizontal(|ui| {
+            if running {
+                if ui.button("Stop the station").on_hover_text("Stop listening; releases PTT and ends every session").clicked() {
+                    self.packet_stop();
                 }
-            });
-            self.packet_arm_switch(ui);
-            if let Some(s) = &status {
-                packet_status(ui, s, self.prefs.packet.dial_hz);
-                packet_lists(ui, s);
+                // Only something to stop while armed, on air or with callers connected.
+                let live = status.as_ref().is_some_and(|s| s.armed || s.keyed || !s.sessions.is_empty());
+                if ui
+                    .add_enabled(live, egui::Button::new(RichText::new("■  Stop transmitting").strong().color(Color32::WHITE)).fill(theme::BAD))
+                    .on_hover_text("Release PTT now, end every session and disarm; keep listening")
+                    .on_disabled_hover_text("Nothing to stop: the station is not armed, not on air and has no callers. It is only listening; Stop the station ends that.")
+                    .clicked()
+                {
+                    self.packet_halt();
+                }
+            } else if ui.add(super::sweep::primary("▶  Start the station", false)).on_hover_text("Listen on the packet channel (and serve KISS). Answering callers needs the arm switch too.").clicked()
+                && let Err(e) = self.packet_start()
+            {
+                self.error(format!("Packet BBS: {e}"));
             }
-
-            theme::section(ui, "Channel");
+        });
+        self.packet_arm_switch(ui);
+        if let Some(s) = &status {
+            packet_status(ui, s, self.prefs.packet.dial_hz);
+        }
+        let callers = status.as_ref().map_or(0, |s| s.sessions.len());
+        let callers = if callers > 0 { format!("Callers ({callers})") } else { "Callers".to_string() };
+        theme::tabs(
+            ui,
+            &mut self.packet.tab,
+            &[
+                (0, callers.as_str(), "Who is connected to the BBS through your rig"),
+                (1, "Traffic", "What the station sent and heard"),
+                (2, "Station settings", "Channel, receive, transmit, the BBS and limits"),
+            ],
+        );
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            match (self.packet.tab, &status) {
+                (2, _) => {}
+                (0, Some(s)) => return packet_sessions(ui, s),
+                (_, Some(s)) => return packet_traffic(ui, s),
+                (_, None) => {
+                    ui.label(RichText::new("The station is off. Press Start the station to listen on the packet channel; set it up under Station settings first.").color(theme::TEXT_DIM));
+                    return;
+                }
+            }
+            if theme::fold(ui, "Channel", "") {
             let p = &mut self.prefs.packet;
             ui.horizontal(|ui| {
                 ui.label("Frequency");
@@ -329,8 +349,9 @@ impl App {
                 ui.label(RichText::new(format!("{}-", self.prefs.tx.call.trim().to_uppercase())).monospace());
                 ui.add_enabled(!running, egui::DragValue::new(&mut self.prefs.packet.ssid).range(0..=15)).on_hover_text("SSID: callers connect to your callsign with this suffix");
             });
+            }
 
-            theme::section(ui, "Receive");
+            if theme::fold(ui, "Receive", "") {
             let p = &mut self.prefs.packet;
             ui.add_enabled_ui(!running, |ui| {
                 ui.radio_value(&mut p.sdr_input, true, "The selected SDR receiver").on_hover_text("Put a receiver on the packet channel in NFM (25 kHz wide for 9600 baud) and select it before starting");
@@ -347,8 +368,9 @@ impl App {
                         });
                 }
             });
+            }
 
-            theme::section(ui, "Transmit");
+            if theme::fold(ui, "Transmit", "") {
             let t = &self.prefs.tx;
             let rig = match t.link() {
                 Link::Vox => "VOX (no CAT): set the rig's dial and FM by hand".to_string(),
@@ -372,6 +394,7 @@ impl App {
             }
             ui.add_enabled(!running, egui::Checkbox::new(&mut self.prefs.packet.dry_run, "Dry run: write the audio to a WAV file instead of keying"))
                 .on_hover_text("packet-bbs-dry-run.wav in the settings folder; every check and limit still applies");
+            }
 
             let p = &mut self.prefs.packet;
             theme::more(ui, "station settings: BBS, limits, beacon and KISS", |ui| {
@@ -450,10 +473,10 @@ fn packet_status(ui: &mut egui::Ui, s: &sdr_packet::Status, dial_hz: f64) {
     });
 }
 
-fn packet_lists(ui: &mut egui::Ui, s: &sdr_packet::Status) {
-    theme::section(ui, "Sessions");
+fn packet_sessions(ui: &mut egui::Ui, s: &sdr_packet::Status) {
     if s.sessions.is_empty() {
-        ui.label(RichText::new("Nobody connected").small().color(theme::TEXT_DIM));
+        let why = if s.armed { "Nobody connected yet: callers appear here when they connect to your callsign." } else { "Nobody connected. Tick the gateway switch above to answer callers." };
+        ui.label(RichText::new(why).color(theme::TEXT_DIM));
     }
     egui::Grid::new("packet_sessions").num_columns(5).striped(true).show(ui, |ui| {
         if !s.sessions.is_empty() {
@@ -471,7 +494,13 @@ fn packet_lists(ui: &mut egui::Ui, s: &sdr_packet::Status) {
             ui.end_row();
         }
     });
-    theme::section(ui, "Transmissions");
+}
+
+fn packet_traffic(ui: &mut egui::Ui, s: &sdr_packet::Status) {
+    if theme::fold(ui, "Transmissions", "The last 20, newest first") {
+    if s.log.is_empty() {
+        ui.label(RichText::new("Nothing sent yet").small().color(theme::TEXT_DIM));
+    }
     for r in s.log.iter().rev().take(20) {
         let t = chrono::DateTime::from_timestamp(r.utc as i64, 0).map_or(String::new(), |d| d.format("%H:%M:%S UTC").to_string());
         let (res, colour) = match &r.result {
@@ -480,10 +509,15 @@ fn packet_lists(ui: &mut egui::Ui, s: &sdr_packet::Status) {
         };
         ui.label(RichText::new(format!("{t}  {}  {:.1} s  {} B  to {}  {res}", fmt_hz(r.dial_hz), r.secs, r.bytes, r.to.join(", "))).monospace().small().color(colour));
     }
-    theme::section(ui, "Traffic");
+    }
+    if theme::fold(ui, "Heard on the channel", "Every packet frame heard, newest at the bottom") {
+    if s.monitor.is_empty() {
+        ui.label(RichText::new("Nothing heard yet").small().color(theme::TEXT_DIM));
+    }
     egui::ScrollArea::vertical().id_salt("packet_monitor").max_height(260.0).stick_to_bottom(true).show(ui, |ui| {
         for l in &s.monitor {
             ui.label(RichText::new(l).monospace().small());
         }
     });
+    }
 }

@@ -239,6 +239,7 @@ impl App {
 
     fn flow_body(&mut self, ui: &mut egui::Ui) {
         let check = sdr_ch_flow::check(&self.flow.graph);
+        theme::page(ui, "Flowgraph", "Wire signal blocks on a canvas and run them on a receiver.", "Pick blocks on the left, drag from an output dot to an input dot to connect them, and set each block on the right. Run on receiver makes the graph the selected receiver's decoder; changes apply while it runs.");
         ui.horizontal(|ui| {
             if self.running_flow() {
                 if ui.button("⏹ Stop").clicked() {
@@ -574,8 +575,7 @@ impl App {
                 }
             }
             flow_variables(ui, f);
-            if !f.report.is_empty() {
-                theme::section(ui, "GNU Radio import");
+            if !f.report.is_empty() && theme::fold(ui, "GNU Radio import", "") {
                 for r in &f.report {
                     ui.add(egui::Label::new(RichText::new(r).small().color(theme::WARN)).wrap());
                 }
@@ -583,8 +583,7 @@ impl App {
                     f.report.clear();
                 }
             }
-            if !f.texts.is_empty() || f.graph.blocks.iter().any(|b| b.kind == "text_out") {
-                theme::section(ui, "Text out");
+            if (!f.texts.is_empty() || f.graph.blocks.iter().any(|b| b.kind == "text_out")) && theme::fold(ui, "Text out", "") {
                 if f.texts.is_empty() {
                     ui.label(RichText::new("Nothing yet").small().color(theme::TEXT_DIM));
                 }
@@ -662,7 +661,9 @@ fn draw_filter(ui: &mut egui::Ui, v: &Value) {
 /// The graph's variables with their live controls (slider, choice or entry): a change retunes the
 /// blocks that use them while the graph runs.
 fn flow_variables(ui: &mut egui::Ui, f: &mut FlowView) {
-    theme::section(ui, "Variables");
+    if !theme::fold(ui, "Variables", "Named values the blocks' settings can use; a slider changes them while the graph runs") {
+        return;
+    }
     let mut remove = None;
     for (i, v) in f.graph.variables.iter_mut().enumerate() {
         ui.push_id(("flow_var", i), |ui| {

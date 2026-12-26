@@ -404,8 +404,9 @@ impl App {
     }
 
     fn calibrate_body(&mut self, ui: &mut egui::Ui) {
+        theme::page(ui, "Calibrate this radio", "Measure how far off the radio's frequency is, and correct it for good.", "Cheap radios are a little off frequency, by a few parts per million (ppm). The correction measured here is kept for this dongle and applied every time it opens.");
         let Some(key) = dongle_key(self) else {
-            ui.label("Open a radio first. Recordings need no calibration.");
+            ui.label(RichText::new("Open a radio first (the source button at the top): recordings need no calibration.").color(theme::TEXT_DIM));
             return;
         };
         let Some(cur) = self.rig.dev_settings["ppm"].as_i64() else {
@@ -436,8 +437,7 @@ impl App {
         }
         ui.separator();
 
-        ui.label(RichText::new("Automatic: FM broadcast stations").strong());
-        super::catalogue::summary_label(ui, "Steps across 88–108 MHz and measures every FM station it hears, in about a minute. Broadcast FM stations sit on a fixed channel grid, so each one shows how far off the radio is; the middle value is kept: about ±1 ppm (faster on wide radios), no frequency to type.");
+        super::catalogue::summary_label(ui, "Automatic: steps across 88–108 MHz and measures every FM station it hears, in about a minute. Broadcast FM stations sit on a fixed channel grid, so each one shows how far off the radio is; the middle value is kept: about ±1 ppm (faster on wide radios), no frequency to type.");
         match self.rig.calibrate.job.as_ref().map(|j| j.done) {
             Some(done) => {
                 ui.horizontal(|ui| {
@@ -448,7 +448,7 @@ impl App {
                 });
             }
             None => {
-                if ui.add_enabled(self.rig.calibrate.run.is_none() && self.narrow().is_none(), egui::Button::new("⚡  Measure on FM stations").fill(theme::ACCENT.linear_multiply(0.5))).on_disabled_hover_text(if self.narrow().is_some() { super::scan::NARROW_TIP } else { "A measurement is running" }).clicked() {
+                if ui.add_enabled(self.rig.calibrate.run.is_none() && self.narrow().is_none(), theme::primary("⚡  Measure on FM stations", false)).on_disabled_hover_text(if self.narrow().is_some() { super::scan::NARROW_TIP } else { "A measurement is running" }).clicked() {
                     self.start_auto();
                 }
             }

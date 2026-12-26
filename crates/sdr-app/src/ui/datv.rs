@@ -76,7 +76,7 @@ impl App {
         if let Some(e) = s["error"].as_str() {
             ui.label(RichText::new(e).color(theme::BAD));
         }
-        theme::section(ui, "Services");
+        if theme::fold(ui, "Services", "") {
         if st.services.is_empty() {
             ui.label(RichText::new("The list appears once the service tables have been received.").color(theme::TEXT_DIM));
         }
@@ -89,6 +89,7 @@ impl App {
                 ui.end_row();
             }
         });
+        }
         let mut record = None;
         if !cfg!(target_arch = "wasm32") {
             ui.add_space(6.0);

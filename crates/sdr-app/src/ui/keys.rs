@@ -194,6 +194,10 @@ pub(crate) struct Keys {
     typing: BTreeMap<String, String>,
     /// The device row whose key editor is open in a decoder's device list ("<protocol> <id>").
     pub row: Option<String>,
+    /// The tab in front: 0 meters and Z-Wave, 1 mesh channels, 2 Bluetooth, 3 Thread.
+    tab: u8,
+    /// Open last frame, to see it being opened.
+    was_open: bool,
 }
 
 impl App {
@@ -227,7 +231,9 @@ impl App {
         if names.is_empty() {
             return;
         }
-        theme::section(ui, "Keys entered on device rows");
+        if !theme::fold(ui, "Keys entered on device rows", "") {
+            return;
+        }
         for name in names {
             let Some((kind, sid)) = name.split_once(":sid:") else { continue };
             let what = if kind == "ble_adv" { "Bluetooth" } else { "tado°" };
@@ -312,7 +318,9 @@ impl App {
     /// Meshtastic and MeshCore channels: the saved ones, one click for the public channels, and a
     /// row to add another (channel name and its base64 key from the app's channel settings).
     fn mesh_keys_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        theme::section_help(ui, "Mesh channels (Meshtastic, MeshCore)", "LoRa mesh messages are encrypted per channel. The public default channels use published keys; add them to read what is sent there, and your own channel with the key your Meshtastic or MeshCore app shows.");
+        if !theme::fold(ui, "Mesh channels (Meshtastic, MeshCore)", "LoRa mesh messages are encrypted per channel. The public default channels use published keys; add them to read what is sent there, and your own channel with the key your Meshtastic or MeshCore app shows.") {
+            return false;
+        }
         egui::CollapsingHeader::new("How to add a key, key formats and where to listen").id_salt("mesh-keys-help").show(ui, |ui| {
             for line in [
                 "Channel name: exactly as in the app; capitals matter. A Meshtastic default channel is named after its preset (LongFast, MediumFast, …).",
@@ -391,7 +399,9 @@ impl App {
     /// Bluetooth sensors (Xiaomi MiBeacon, BTHome, Victron): a key per device address. The address
     /// is shown only here, where the owner typed it; the decoder never reports addresses.
     fn ble_keys_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        theme::section_help(ui, "Bluetooth sensors (Xiaomi, BTHome, Victron)", "Encrypted Xiaomi MiBeacon, BTHome (Shelly BLU) and Victron Instant Readout adverts are read with the key of your own device. The Bluetooth decoder never shows addresses, so type the device's address as its app shows it.");
+        if !theme::fold(ui, "Bluetooth sensors (Xiaomi, BTHome, Victron)", "Encrypted Xiaomi MiBeacon, BTHome (Shelly BLU) and Victron Instant Readout adverts are read with the key of your own device. The Bluetooth decoder never shows addresses, so type the device's address as its app shows it.") {
+            return false;
+        }
         egui::CollapsingHeader::new("Where to find the key").id_salt("ble-keys-help").show(ui, |ui| {
             for line in [
                 "Xiaomi: the 32-digit bind key of a MiBeacon v4/v5 sensor (LYWSD03MMC and others), from your Xiaomi account's device list.",
@@ -441,7 +451,9 @@ impl App {
     /// Thread: one network key for the 802.15.4 decoder. It opens the MAC layer and MLE; Matter's
     /// own session keys are not the network key, so Matter stays encrypted.
     fn thread_key_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        theme::section_help(ui, "Thread network", "Thread devices (Matter over Thread, tado° X, Nanoleaf, Eve and others) encrypt every frame with the network key of their Thread network. With the key of your own network, the Zigbee / IEEE 802.15.4 decoder shows what the frames carry: MLE (who is router or leader) and network management messages. Matter messages have keys of their own and stay encrypted.");
+        if !theme::fold(ui, "Thread network", "Thread devices (Matter over Thread, tado° X, Nanoleaf, Eve and others) encrypt every frame with the network key of their Thread network. With the key of your own network, the Zigbee / IEEE 802.15.4 decoder shows what the frames carry: MLE (who is router or leader) and network management messages. Matter messages have keys of their own and stay encrypted.") {
+            return false;
+        }
         egui::CollapsingHeader::new("Where to find the key").id_salt("thread-key-help").show(ui, |ui| {
             for line in [
                 "OpenThread border router (Home Assistant's OpenThread Border Router add-on, a Raspberry Pi with a Thread radio): ot-ctl networkkey prints the 32-digit key.",
@@ -504,12 +516,43 @@ impl App {
 
     pub(crate) fn keys_frame(&mut self, ctx: &egui::Context) {
         let mut open = self.keys.show;
+        if open && !self.keys.was_open {
+            // Just opened: on the tab for the decoder that runs, so its keys are in front.
+            self.keys.tab = match self.rig.dec.running {
+                Some("lora") => 1,
+                Some("ble_adv") => 2,
+                Some("zigbee") => 3,
+                Some("wmbus" | "zwave") => 0,
+                _ => self.keys.tab,
+            };
+        }
         if open {
             self.managed_window(ctx, "keys", "🔑  Decryption keys", &mut open, [620.0, 460.0], |app, ui| {
+                theme::page(ui, "Decryption keys", "Read your own encrypted devices: enter the key for your meter, network or sensor.", "Encrypted meters, Z-Wave networks, mesh channels, Bluetooth sensors and Thread networks heard by the decoders. Enter the key for your own device and its readings are decoded like any other. Your water, heat or electricity supplier gives you the key for your meter on request; a Z-Wave controller can export its network keys.");
+                ui.label(RichText::new("🔒 Kept on this computer only: never shown again, exported or sent.").small().color(theme::TEXT_DIM))
+                    .on_hover_text("Keys are stored in a file only you can read.");
+                theme::tabs(
+                    ui,
+                    &mut app.keys.tab,
+                    &[
+                        (0, "Meters and Z-Wave", "Utility meters (Wireless M-Bus) and Z-Wave networks heard by the decoders"),
+                        (1, "Mesh channels", "Meshtastic and MeshCore channel keys"),
+                        (2, "Bluetooth", "Xiaomi, BTHome and Victron sensors, and keys entered on device rows"),
+                        (3, "Thread", "The network key of your own Thread network"),
+                    ],
+                );
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    app.keys_body(ui);
-                    // Last, below the devices heard, so their rows keep their place.
-                    if app.thread_key_ui(ui) {
+                    let changed = match app.keys.tab {
+                        0 => return app.keys_body(ui),
+                        1 => app.mesh_keys_ui(ui),
+                        2 => {
+                            let c = app.ble_keys_ui(ui);
+                            app.row_keys_ui(ui);
+                            c
+                        }
+                        _ => app.thread_key_ui(ui),
+                    };
+                    if changed {
                         if app.save_secrets().is_err() {
                             app.toast("Could not save the key file", true);
                         }
@@ -519,13 +562,10 @@ impl App {
             });
         }
         self.keys.show = open;
+        self.keys.was_open = open;
     }
 
     fn keys_body(&mut self, ui: &mut egui::Ui) {
-        super::sweep::page_intro(ui, "Read your own encrypted devices: enter the key for your meter or network.", "Encrypted meters and Z-Wave networks heard by the decoders. Enter the key for your own device and its readings are decoded like any other. Your water, heat or electricity supplier gives you the key for your meter on request; a Z-Wave controller can export its network keys.");
-        ui.label(RichText::new("🔒 Kept on this computer only: never shown again, exported or sent.").small().color(theme::TEXT_DIM))
-            .on_hover_text("Keys are stored in a file only you can read.");
-        ui.add_space(6.0);
         // Heard this session, plus devices with a saved key that have not been heard yet.
         let mut rows: Vec<(String, String)> = self.keys.heard.keys().cloned().collect();
         for name in self.ai_keys.keys() {
@@ -539,11 +579,16 @@ impl App {
             }
         }
         if rows.is_empty() {
-            ui.label(RichText::new("No encrypted device heard yet. Start Utility meters (Wireless M-Bus) or Z-Wave smart home in the Decode tab; encrypted ones appear here.").color(theme::TEXT_DIM));
+            ui.label(RichText::new("No encrypted meter or Z-Wave device heard yet. Start Utility meters (Wireless M-Bus) or Z-Wave smart home; encrypted ones appear here.").color(theme::TEXT_DIM));
+            if ui.button("🔍  Open Decode").on_hover_text("The decoder list, to start one").clicked() {
+                self.go_to("decode");
+            }
         }
         let mut changed = false;
         for (kind, id) in rows {
-            theme::section(ui, if kind == "zwave" { "Z-Wave" } else { "Wireless M-Bus" });
+            if !theme::fold(ui, &format!("{} {id}", if kind == "zwave" { "Z-Wave" } else { "Wireless M-Bus" }), "") {
+                continue;
+            }
             let heard = self.keys.heard.get(&(kind.clone(), id.clone()));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&id).monospace().strong());
@@ -615,15 +660,6 @@ impl App {
             }
             self.send_keys();
         }
-        theme::more(ui, "keys: mesh channels, Bluetooth sensors, Thread and device rows", |ui| {
-            if self.mesh_keys_ui(ui) | self.ble_keys_ui(ui) {
-                if self.save_secrets().is_err() {
-                    self.toast("Could not save the key file", true);
-                }
-                self.send_keys();
-            }
-            self.row_keys_ui(ui);
-        });
     }
 }
 

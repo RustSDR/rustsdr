@@ -7,7 +7,7 @@
 use crate::app::App;
 use eframe::egui;
 #[cfg(not(target_arch = "wasm32"))]
-use desktop::Sending;
+pub(crate) use desktop::Sending;
 
 /// Where the signal goes (the gate's [`sdr_session::transmit::Mode`] without its details).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -40,7 +40,7 @@ pub(crate) struct SdrTx {
     /// The dry run's file (empty: transmit-dry-run.cs8 in the settings folder).
     pub out: String,
     #[cfg(not(target_arch = "wasm32"))]
-    sending: Option<Sending>,
+    pub(crate) sending: Option<Sending>,
     /// Dry runs, which use a gate of their own: they are not on air, so not in its duty cycle.
     #[cfg(not(target_arch = "wasm32"))]
     dry_log: Vec<sdr_session::transmit::TxLog>,
@@ -48,6 +48,9 @@ pub(crate) struct SdrTx {
     /// for the endless test signals): parsing reads files and builds whole messages.
     #[cfg(not(target_arch = "wasm32"))]
     measured: Option<((String, f64), Measured)>,
+    /// The Log tab is in front (else Send).
+    #[cfg(not(target_arch = "wasm32"))]
+    log_tab: bool,
 }
 
 /// A signal's width, Hz, and a message's own length, s; or why it cannot be sent.
@@ -77,6 +80,8 @@ impl Default for SdrTx {
             dry_log: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             measured: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            log_tab: false,
         }
     }
 }
@@ -119,7 +124,7 @@ mod desktop {
     /// Peak level of generated signals, as the command line: 0.7 of full scale.
     const LEVEL: f32 = 0.7;
 
-    pub(super) struct Sending {
+    pub(crate) struct Sending {
         done: std::sync::mpsc::Receiver<(Result<TxLog, String>, Option<TxLog>)>,
         stop: Arc<AtomicBool>,
         /// Stop was clicked: kept set until it ends (the gate clears the flag as it starts).
@@ -375,12 +380,25 @@ mod desktop {
             let message_s = self.sdr_tx_measure().ok().and_then(|m| m.1);
             let gate = self.sdr_tx_gate();
             let busy = self.sdr_tx.sending.is_some();
+            theme::page(ui, "Transmit", "Send a test signal from a HackRF, to learn how transmitting works.", "Into a cable or dummy load, in the licence-free SRD segments, or on the amateur bands with your licence. Nothing is sent without a click; assistants cannot send. Every transmission is checked by the gate below and stops by itself at the timeout.");
+            let gate_log = self.rig.engine.transmitter();
+            let mut rows: Vec<(TxLog, bool)> = gate_log.try_lock().map(|g| g.log().iter().map(|l| (l.clone(), false)).collect()).unwrap_or_default();
+            rows.extend(self.sdr_tx.dry_log.iter().map(|l| (l.clone(), true)));
+            let log = if rows.is_empty() { "Log".to_string() } else { format!("Log ({})", rows.len()) };
+            theme::tabs(
+                ui,
+                &mut self.sdr_tx.log_tab,
+                &[(false, "Send a signal", "How it is sent, what to send, then Enable and Send"), (true, log.as_str(), "This session's transmissions and dry runs")],
+            );
+            if self.sdr_tx.log_tab {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| tx_log(ui, rows));
+                return;
+            }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                super::super::sweep::page_intro(ui, "Send a test signal from a HackRF, to learn how transmitting works.", "Into a cable or dummy load, in the licence-free SRD segments, or on the amateur bands with your licence. Nothing is sent without a click; assistants cannot send. Every transmission is checked by the gate below and stops by itself at the timeout.");
                 ui.label(RichText::new("⚠ You answer for what you send. Aviation, marine, 406 MHz, GNSS and mobile bands are refused in every mode.").small().color(theme::WARN))
                     .on_hover_text("A wrong frequency or too much power can disturb others. Only send where you may.");
 
-                theme::section(ui, "1  How it is sent");
+                if theme::fold(ui, "1  How it is sent", "") {
                 ui.add_enabled_ui(!busy, |ui| {
                     let t = &mut self.sdr_tx;
                     ui.radio_value(&mut t.kind, Kind::Conducted, "Into a cable or dummy load (conducted)").on_hover_text("A dummy load, a cable with at least 40 dB attenuation, or a shielded box: nothing is radiated");
@@ -399,9 +417,10 @@ mod desktop {
                     Kind::Amateur => format!("A low-pass or band-pass filter for the band must be on the HackRF's output; identify as {call} as your licence requires."),
                 };
                 ui.label(RichText::new(reminder).small().color(theme::WARN));
+                }
 
-                theme::section(ui, "2  What to send");
                 let (verdict, cap, amp_ok) = gate.unwrap_or((Err("the gate is busy".into()), sdr_session::transmit::GAIN_MAX_DB, false));
+                if theme::fold(ui, "2  What to send", "") {
                 ui.add_enabled_ui(!busy, |ui| {
                     let t = &mut self.sdr_tx;
                     egui::Grid::new("sdr_tx_form").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
@@ -479,6 +498,7 @@ mod desktop {
                 if ["ft8:", "ft4:", "js8:", "wspr:"].iter().any(|k| self.sdr_tx.signal.starts_with(k)) {
                     ui.label(RichText::new("It starts when you click Send, not at the next UTC slot: click on a slot boundary (FT8 and JS8 every 15 s, FT4 every 7.5 s, WSPR at the start of an even minute).").small().color(theme::WARN));
                 }
+                }
 
                 theme::section(ui, "3  Send");
                 ui.horizontal(|ui| {
@@ -504,35 +524,39 @@ mod desktop {
                 if let Some(s) = self.sdr_tx.sending.as_ref().filter(|s| s.dry) {
                     ui.label(RichText::new(format!("Writing the dry run: {}", s.what)).small());
                 }
-                theme::section(ui, "This session's transmissions");
-                let gate = self.rig.engine.transmitter();
-                let mut rows: Vec<(TxLog, bool)> = gate.try_lock().map(|g| g.log().iter().map(|l| (l.clone(), false)).collect()).unwrap_or_default();
-                rows.extend(self.sdr_tx.dry_log.iter().map(|l| (l.clone(), true)));
-                rows.sort_by(|a, b| b.0.unix_s.total_cmp(&a.0.unix_s));
-                if rows.is_empty() {
-                    ui.label(RichText::new("None yet").small().color(theme::TEXT_DIM));
+                // The last one, so its end shows without leaving this tab.
+                if let Some((l, dry)) = rows.iter().max_by(|a, b| a.0.unix_s.total_cmp(&b.0.unix_s)) {
+                    ui.label(RichText::new(format!("Last: {}{} at {}, {:.2} s, {}", l.mode, if *dry { " (dry run)" } else { "" }, fmt_hz(l.freq_hz), l.seconds, end_text(&l.end))).small().color(theme::TEXT_DIM));
                 }
-                egui::Grid::new("sdr_tx_log").num_columns(7).striped(true).show(ui, |ui| {
-                    if !rows.is_empty() {
-                        for h in ["Time", "Frequency", "Width", "Mode", "Gain", "Length", "End"] {
-                            ui.label(RichText::new(h).strong());
-                        }
-                        ui.end_row();
-                    }
-                    for (l, dry) in rows {
-                        let t = chrono::DateTime::from_timestamp(l.unix_s as i64, 0).map_or(String::new(), |d| d.format("%H:%M:%S UTC").to_string());
-                        ui.label(RichText::new(t).monospace());
-                        ui.label(fmt_hz(l.freq_hz));
-                        ui.label(fmt_hz(l.width_hz));
-                        ui.label(if dry { format!("{} (dry run)", l.mode) } else { l.mode.to_string() });
-                        ui.label(format!("{} dB{}", l.gain_db, if l.amp { " + amp" } else { "" }));
-                        ui.label(format!("{:.2} s", l.seconds));
-                        ui.label(end_text(&l.end));
-                        ui.end_row();
-                    }
-                });
             });
         }
+    }
+
+    /// This session's transmissions and dry runs, newest first.
+    fn tx_log(ui: &mut egui::Ui, mut rows: Vec<(TxLog, bool)>) {
+        rows.sort_by(|a, b| b.0.unix_s.total_cmp(&a.0.unix_s));
+        if rows.is_empty() {
+            ui.label(RichText::new("Nothing sent yet: each transmission and dry run of this session is listed here.").color(theme::TEXT_DIM));
+        }
+        egui::Grid::new("sdr_tx_log").num_columns(7).striped(true).show(ui, |ui| {
+            if !rows.is_empty() {
+                for h in ["Time", "Frequency", "Width", "Mode", "Gain", "Length", "End"] {
+                    ui.label(RichText::new(h).strong());
+                }
+                ui.end_row();
+            }
+            for (l, dry) in rows {
+                let t = chrono::DateTime::from_timestamp(l.unix_s as i64, 0).map_or(String::new(), |d| d.format("%H:%M:%S UTC").to_string());
+                ui.label(RichText::new(t).monospace());
+                ui.label(fmt_hz(l.freq_hz));
+                ui.label(fmt_hz(l.width_hz));
+                ui.label(if dry { format!("{} (dry run)", l.mode) } else { l.mode.to_string() });
+                ui.label(format!("{} dB{}", l.gain_db, if l.amp { " + amp" } else { "" }));
+                ui.label(format!("{:.2} s", l.seconds));
+                ui.label(end_text(&l.end));
+                ui.end_row();
+            }
+        });
     }
 
     #[cfg(test)]

@@ -166,7 +166,9 @@ impl App {
         if let Some(e) = s["error"].as_str() {
             ui.label(RichText::new(e).color(theme::BAD));
         }
-        theme::section(ui, "Programmes");
+        if !theme::fold(ui, "Programmes", "") {
+            return;
+        }
         if st.services.is_empty() {
             ui.label(RichText::new("The list appears once the service tables have been received (a few seconds).").color(theme::TEXT_DIM));
         }

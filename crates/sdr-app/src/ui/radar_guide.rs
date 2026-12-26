@@ -41,7 +41,7 @@ pub(crate) fn guide(ui: &mut egui::Ui, edge_kmh: Option<f64>) {
         ui.add(egui::Label::new(RichText::new(s).color(theme::TEXT_DIM)).wrap());
         ui.add_space(8.0);
     };
-    theme::section(ui, "1 · Where the echoes come from");
+    if theme::fold(ui, "1 · Where the echoes come from", "") {
     let (r, p) = picture(ui, 190.0);
     let station = pos2(r.left() + 70.0, r.bottom() - 40.0);
     let you = pos2(r.right() - 70.0, r.bottom() - 40.0);
@@ -65,8 +65,9 @@ pub(crate) fn guide(ui: &mut egui::Ui, edge_kmh: Option<f64>) {
         ui,
         "Your radio hears the station directly and, about a million times weaker, its signal bouncing off things around you. The radar removes the direct signal and everything that stands still. What is left are echoes of things that move: when the path station ➡ thing ➡ you gets shorter, the echo's pitch rises a little (the Doppler effect, like a passing siren), and when it gets longer, it falls.",
     );
+    }
 
-    theme::section(ui, "2 · Reading the speed waterfall");
+    if theme::fold(ui, "2 · Reading the speed waterfall", "") {
     let (r, p) = picture(ui, 240.0);
     let plot = Rect::from_min_max(r.min + vec2(40.0, 28.0), r.max - vec2(40.0, 30.0));
     p.rect_filled(plot, 2.0, Color32::from_rgb(10, 14, 60));
@@ -122,8 +123,9 @@ pub(crate) fn guide(ui: &mut egui::Ui, edge_kmh: Option<f64>) {
         row(ui, *theme::TEXT_DIM, "At the edges", "The end of the speed range, where the filter folds signals in. Left out.");
     });
     ui.add_space(8.0);
+    }
 
-    theme::section(ui, "3 · What the speed means");
+    if theme::fold(ui, "3 · What the speed means", "") {
     text(
         ui,
         "The speed shown is how fast the echo's path (station ➡ thing ➡ you) gets shorter or longer, not the thing's own speed. With the station behind you and the thing heading straight at you, the path changes twice as fast as the thing moves; sideways, less. So the thing moves at least half the speed shown.",
@@ -136,13 +138,15 @@ pub(crate) fn guide(ui: &mut egui::Ui, edge_kmh: Option<f64>) {
         }
     });
     ui.add_space(8.0);
+    }
 
-    theme::section(ui, "4 · What one radio cannot tell");
+    if theme::fold(ui, "4 · What one radio cannot tell", "") {
     text(
         ui,
         "With one radio the radar measures speed only: not how far away a thing is, nor in which direction. Two moving things at the same speed look like one. A coherent two-channel receiver (one antenna at the station, one at the sky) adds the distance of each echo; then the map shows distance upwards and green marks where aircraft from ADS-B should appear.",
     );
     ui.add_space(4.0);
+    }
     let _ = Vec2::ZERO;
 }
 

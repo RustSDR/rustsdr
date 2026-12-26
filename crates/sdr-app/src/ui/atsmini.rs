@@ -123,7 +123,7 @@ impl App {
     /// The ATS-Mini's part of the Radio tab, from its settings.
     pub(crate) fn atsmini_section(&mut self, ui: &mut egui::Ui) {
         let a = self.rig.dev_settings["atsmini"].clone();
-        theme::section(ui, "ATS-Mini");
+        if theme::fold(ui, "ATS-Mini", "") {
         ui.add(egui::Label::new(RichText::new(WIRING).small().color(theme::TEXT_DIM)).wrap());
         ui.add(egui::Label::new(RichText::new("Only the radio's audio comes in: about 3 kHz above the dial (below it in LSB), no wide view. The radio demodulates: the receiver plays its sound as it comes, whatever its mode.").small().color(theme::TEXT_DIM)).wrap());
         let live = a["link"] == "live";
@@ -180,8 +180,11 @@ impl App {
                 }).response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Sound input"));
             });
         }
+        }
 
-        theme::section(ui, "Frequencies");
+        if !theme::fold(ui, "Frequencies", "Tune the radio and start the matching decoder") {
+            return;
+        }
         let mut pick = None;
         egui::ComboBox::from_id_salt("atsmini_freqs").selected_text("Tune and decode…").width(240.0).show_ui(ui, |ui| {
             for (i, g) in GROUPS.iter().enumerate() {

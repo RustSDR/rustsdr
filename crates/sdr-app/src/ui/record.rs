@@ -695,7 +695,9 @@ impl App {
 
     /// Settings › Sound › Recording.
     pub(crate) fn recording_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Recording");
+        if !theme::fold(ui, "Recording", "") {
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         ui.horizontal(|ui| {
             let dir = self.prefs.rec.dir.clone().or_else(sdr_mcp::recordings_dir);

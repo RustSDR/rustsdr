@@ -32,7 +32,7 @@ pub(crate) struct Job {
 
 /// What a running job changed: its index, the source tab it runs on, its window (start, end, Unix s),
 /// and the tuning to put back: radio centre and the selected receiver's id, offset and settings.
-struct Active {
+pub(crate) struct Active {
     job: usize,
     rig: usize,
     window: (f64, f64),
@@ -45,7 +45,7 @@ type PassWindow = (f64, f64, f64);
 #[derive(Default)]
 pub(crate) struct Schedule {
     pub(crate) open: bool,
-    active: Option<Active>,
+    pub(crate) active: Option<Active>,
     /// Windows already run (job index, window key from `job_window`), so a stopped job is not restarted in them.
     done: HashSet<(usize, i64)>,
     checked: f64,
@@ -248,7 +248,7 @@ impl App {
 
     fn schedule_body(&mut self, ui: &mut egui::Ui) {
         let dim = |t: &str| RichText::new(t).small().color(theme::TEXT_DIM);
-        super::sweep::page_intro(ui, "Run a decoder by itself at set times or on every satellite pass.", "For example FT8 every evening or Meteor weather pictures on every good pass. RustSDR starts it, then stops it and puts your tuning back. It waits while you are decoding something yourself, and only runs while the radio is on.");
+        theme::page(ui, "Schedule", "Run a decoder by itself at set times or on every satellite pass.", "For example FT8 every evening or Meteor weather pictures on every good pass. RustSDR starts it, then stops it and puts your tuning back. It waits while you are decoding something yourself, and only runs while the radio is on.");
         let add = ui.add(super::sweep::primary("➕  Add a job", false)).clicked();
         match &self.schedule.active {
             Some(a) => {
@@ -259,7 +259,7 @@ impl App {
                 ui.label(RichText::new("The radio is off: scheduled jobs wait until you press Start.").color(theme::WARN));
             }
             None if self.prefs.schedule.is_empty() => {
-                ui.label(RichText::new("No jobs yet. Add one, for example FT8 every evening.").color(theme::TEXT_DIM));
+                ui.label(RichText::new("No jobs yet. Press Add a job: it starts as FT8 every evening, which you can change.").color(theme::TEXT_DIM));
             }
             None => {}
         }

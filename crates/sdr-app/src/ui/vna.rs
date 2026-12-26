@@ -90,11 +90,13 @@ pub(crate) struct Vna {
     /// Analyse antenna: the sweeps still to make (last first) and the points so far.
     analysing: Option<(Vec<Span>, Vec<Point>)>,
     report: Option<analyse::Report>,
+    /// The tab in front: 0 Analyse (NanoVNA only), 1 Sweep, 2 Calibrate.
+    tab: u8,
     pub(crate) start_mhz: f64,
     pub(crate) stop_mhz: f64,
     points: usize,
     s21: bool,
-    continuous: bool,
+    pub(crate) continuous: bool,
     /// The span asked for, and the last sweep as the analyser sent it, on `span`.
     asked: Option<Span>,
     span: Option<Span>,
@@ -149,6 +151,7 @@ impl Vna {
             ports: Vec::new(),
             analysing: None,
             report: None,
+            tab: 0,
             start_mhz: 13.9,
             stop_mhz: 14.5,
             points: 201,
@@ -505,7 +508,7 @@ impl App {
     fn vna_body(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let v = &mut self.vna;
-        super::sweep::page_intro(ui, "What is this antenna good for? Connect a NanoVNA (or try the demo) and press Analyse antenna.", "The analyser measures what the antenna reflects at each frequency and says in plain words where it works well. The SWR, Smith chart and cable (TDR) plots and the calibration are under the measurements below.");
+        theme::page(ui, "Antenna analyser", "What is this antenna good for? Connect a NanoVNA (or try the demo) and press Analyse antenna.", "The analyser measures what the antenna reflects at each frequency and says in plain words where it works well. The SWR, Smith chart and cable (TDR) plots are on the Sweep tab, the calibration on Calibrate.");
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Measure with").color(theme::TEXT_DIM));
             let mut s = v.source;
@@ -637,31 +640,6 @@ impl App {
                         v.disconnect();
                     }
                 });
-                if v.source == Source::Nano {
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let idle = v.analysing.is_none() && !v.link.as_ref().is_some_and(|l| l.busy());
-                        let label = if v.report.is_some() { "🔍  Analyse the antenna again" } else { "🔍  Analyse antenna" };
-                        if ui
-                            .add_enabled(idle, super::sweep::primary(label, false))
-                            .on_hover_text("Measures everything the analyser covers and says, in plain words, what the antenna on port 1 (CH0) is tuned for")
-                            .clicked()
-                        {
-                            v.analyse_antenna();
-                        }
-                        if let Some((left, _)) = &v.analysing {
-                            ui.spinner();
-                            ui.label(format!("Measuring… {} part{} to go", left.len() + 1, if left.is_empty() { "" } else { "s" }));
-                        }
-                    });
-                    if let Some(r) = &v.report {
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            for (i, t) in r.text.iter().enumerate() {
-                                ui.label(if i == 0 { RichText::new(t).strong() } else { RichText::new(t) });
-                            }
-                        });
-                    }
-                }
                 if let Some(load) = v.demo.clone() {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("On the demo's port:");
@@ -675,21 +653,57 @@ impl App {
                 }
             }
         }
-        // With a NanoVNA, Analyse antenna is the way in; the sweep, plots and calibration are a click away.
-        if v.source == Source::Nano {
-            theme::more(ui, "measurements: sweep, SWR, Smith chart, cable (TDR) and calibration", |ui| self.vna_measure(ui));
-        } else {
-            self.vna_measure(ui);
+        // With a NanoVNA, Analyse antenna is the way in; the sweep, plots and calibration are tabs.
+        let nano = v.source == Source::Nano;
+        if !nano && v.tab == 0 {
+            v.tab = 1;
+        }
+        let mut tabs = vec![(1, "Sweep", "Sweep a span: SWR, return loss, Smith chart, cable (TDR), markers and files"), (2, "Calibrate", "Measure a short, an open and a load, so the readings are true at the end of your cable")];
+        if nano {
+            tabs.insert(0, (0, "Analyse", "One click: what the antenna is good for, in plain words"));
+        }
+        ui.add_space(4.0);
+        theme::tabs(ui, &mut v.tab, &tabs);
+        if v.tab != 0 {
+            let cal = v.tab == 2;
+            return self.vna_measure(ui, cal);
+        }
+        if v.link.is_none() || v.about.is_none() {
+            ui.label(RichText::new("Connect the NanoVNA above, or try the demo analyser, then press Analyse antenna here.").color(theme::TEXT_DIM));
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            let idle = v.analysing.is_none() && !v.link.as_ref().is_some_and(|l| l.busy());
+            let label = if v.report.is_some() { "🔍  Analyse the antenna again" } else { "🔍  Analyse antenna" };
+            if ui
+                .add_enabled(idle, super::sweep::primary(label, false))
+                .on_hover_text("Measures everything the analyser covers and says, in plain words, what the antenna on port 1 (CH0) is tuned for")
+                .clicked()
+            {
+                v.analyse_antenna();
+            }
+            if let Some((left, _)) = &v.analysing {
+                ui.spinner();
+                ui.label(format!("Measuring… {} part{} to go", left.len() + 1, if left.is_empty() { "" } else { "s" }));
+            }
+        });
+        if let Some(r) = &v.report {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                for (i, t) in r.text.iter().enumerate() {
+                    ui.label(if i == 0 { RichText::new(t).strong() } else { RichText::new(t) });
+                }
+            });
         }
     }
 
-    /// The sweep, its calibration and its result: the charts, markers, reference and files.
-    fn vna_measure(&mut self, ui: &mut egui::Ui) {
+    /// The sweep and its result (the charts, markers, reference and files), or with `cal` the
+    /// calibration for the span.
+    fn vna_measure(&mut self, ui: &mut egui::Ui, cal: bool) {
         let dim = |t: &str| RichText::new(t.to_string()).small().color(theme::TEXT_DIM);
         let plan = self.band_plan().or(super::overlays::plans().first());
         let narrow = self.narrow().is_some();
         let v = &mut self.vna;
-        theme::section(ui, "Sweep");
+        if theme::fold(ui, "Span", if cal { "A calibration is kept for each span: set the one you will sweep" } else { "The frequencies to sweep" }) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Band");
             egui::ComboBox::from_id_salt("vna-band").selected_text("Amateur band…").show_ui(ui, |ui| {
@@ -713,6 +727,7 @@ impl App {
                 ui.checkbox(&mut v.s21, "S21 too").on_hover_text("Also measure what comes out at port 2 (CH1), for filters and cables between the two ports");
             }
         });
+        }
         let scalar = v.source == Source::Radio;
         if scalar && narrow {
             ui.label(RichText::new(super::scan::NARROW_TIP).small().color(theme::WARN));
@@ -724,17 +739,19 @@ impl App {
             let busy = v.link.as_ref().is_some_and(|l| l.busy()) && v.about.is_some();
             (up, up && !busy, busy)
         };
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(ready && !v.continuous, egui::Button::new("▶  Sweep once")).clicked() {
-                v.sweep();
-            }
-            if ui.add_enabled(connected, egui::Checkbox::new(&mut v.continuous, "Sweep continuously")).changed() && v.continuous && ready {
-                v.sweep();
-            }
-            if busy {
-                ui.spinner();
-            }
-        });
+        if !cal {
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(ready && !v.continuous, super::sweep::primary("▶  Sweep once", false)).clicked() {
+                    v.sweep();
+                }
+                if ui.add_enabled(connected, egui::Checkbox::new(&mut v.continuous, "Sweep continuously")).changed() && v.continuous && ready {
+                    v.sweep();
+                }
+                if busy {
+                    ui.spinner();
+                }
+            });
+        }
         if v.source != Source::Nano {
             ui.label(dim("RustSDR only listens here: the noise source is a separate part you switch on and off.")).on_hover_text("A continuous sweep stops when this tab closes.");
         }
@@ -742,8 +759,15 @@ impl App {
             ui.label(RichText::new(e).color(theme::BAD));
         }
 
+        let help = if scalar {
+            "Made here for each span and each radio, and kept: put an OPEN (nothing) or a SHORT on the bridge's port where the antenna goes and measure it, then a 50 Ω LOAD. Optionally switch the noise source off and measure the radio's own noise, which is then taken off every reading. Keep the radio's gain the same for the calibration and the sweeps."
+        } else if v.source == Source::Nano {
+            "The analyser's own calibration is used by default (calibrate it on its screen for the band you measure). For a calibration at the end of your cable, measure a short, an open and a 50 Ω load here, one after the other, on the span above: it is kept for that span."
+        } else {
+            "Two receivers read the bridge's raw ratio: measure a short, an open and a 50 Ω load on the bridge's port, one after the other, on the span above. The calibration is kept for that span."
+        };
+        if cal && theme::fold(ui, "Calibration", help) {
         if scalar {
-            theme::section_help(ui, "Calibration", "Made here for each span and each radio, and kept: put an OPEN (nothing) or a SHORT on the bridge's port where the antenna goes and measure it, then a 50 Ω LOAD. Optionally switch the noise source off and measure the radio's own noise, which is then taken off every reading. Keep the radio's gain the same for the calibration and the sweeps.");
             let span = v.wanted();
             v.scal_for(span);
             let c = v.scal.clone();
@@ -775,8 +799,6 @@ impl App {
             if let Err(e) = v.scalar() {
                 ui.label(RichText::new(e).color(theme::BAD));
             }
-        } else {
-            theme::section_help(ui, "Calibration", if v.source == Source::Nano { "The analyser's own calibration is used by default (calibrate it on its screen for the band you measure). For a calibration at the end of your cable, measure a short, an open and a 50 Ω load here, one after the other, on the span above: it is kept for that span." } else { "Two receivers read the bridge's raw ratio: measure a short, an open and a 50 Ω load on the bridge's port, one after the other, on the span above. The calibration is kept for that span." });
         }
         if v.source == Source::Nano {
             ui.horizontal_wrapped(|ui| {
@@ -803,6 +825,10 @@ impl App {
                 format!("Not calibrated for this span yet: measure the three standards. Until then {} is shown.", if v.source == Source::Nano { "the analyser's own calibration" } else { "the bridge's raw ratio" })
             }));
         }
+        }
+        if cal {
+            return;
+        }
 
         let shown = v.shown();
         if shown.is_empty() {
@@ -814,7 +840,9 @@ impl App {
             }));
             return;
         }
-        theme::section(ui, "Result");
+        if !theme::fold(ui, "Result", "") {
+            return;
+        }
         let best = rf::min_swr(&shown).map(|i| shown[i]);
         let mut summary = Vec::new();
         if let Some(b) = best {

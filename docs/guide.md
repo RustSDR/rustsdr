@@ -301,7 +301,7 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
   job fires once per local day, also across daylight-saving changes.
 - **📊 Level meter:** the selected receiver's level, large, with the highest level held (*Reset
   peak*) and an optional tone whose pitch rises with the level, for finding a transmitter with a
-  directional antenna (a fox hunt). Its *Bug detector* steps the radio through the bands hidden
+  directional antenna (a fox hunt). Its *Bug detector* tab steps the radio through the bands hidden
   transmitters use (433 and 868 MHz ISM, the LTE 800, GSM 900 and GSM 1800 uplinks, 2.4 GHz; bands
   the radio does not reach are skipped), shows each band's strongest signal above the noise now and
   in the last round, and beeps when one is above that band's level. Receivers hear other
@@ -315,7 +315,7 @@ are `<config>/channels/*.jsonl` (in the browser build: its local storage), one J
 - **📉 Antenna analyser:** sweeps an antenna or cable with a NanoVNA (NanoVNA-H, -H4 or NanoVNA-X on USB; WebSerial
   in Chrome or Edge) or the demo analyser. *🔍 Analyse antenna* measures everything the NanoVNA covers in one click
   and says in plain words what the antenna is tuned for (also `rustsdr antenna`, and the MCP tool `analyse_antenna`);
-  the sweep, charts and calibration are under *More measurements* in Simple mode.
+  the sweep and its charts are on the *Sweep* tab, the calibration on *Calibrate*.
   It also works with no analyser at all: *Use the radio* sweeps your own SDR on a
   return-loss bridge fed by a noise source (SWR and return loss, calibrated with an open or short and a 50 Ω load;
   the demo radio has a noise bridge scene), and two coherent receivers on the bridge add the phase. It shows
