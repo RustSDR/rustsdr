@@ -207,7 +207,6 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use yet, best value for effort first. Effort S/M/L. Check each source's file headers before porting code; GPL-2.0-only sources give ideas, not code.
 
 - [ ] Real recordings as golden tests, fetched by `testdata/golden.sh` and never committed: WSJT-X's WSPR sample (GPL-3.0); sdrmm's JJY, WWVB and DCF77, Meteor HRPT, GOES HRIT, GPS L1, UAT, Horus v1–v3 and end-of-train files (GPL-3.0). sdrmm's ISM and most wM-Bus files have no licence: local use only. S each.
-- [ ] LoRa soft-decision demapping and Hamming decoding, and implicit-header frames (gr-lora_sdr, GPL-3.0): about 1–2 dB at the sensitivity limit. M.
 - [ ] TETRA speech: replace the simplified `plugins/channels/tetra/src/acelp.rs` with a decoder that matches the ETSI reference (OpenACELP, GPL-3.0, or mbelib-neo's TETRA decoder as the reference); codebook tables from the ETSI standard text. M.
 - [ ] APRS/AX.25: parallel slicers with bit-flip retry, then FX.25 (ideas from Dire Wolf, GPL-2.0-or-later). M.
 - [ ] SoapySDR bridge: per-stage gains, device settings (SDRplay notch and IF mode, bias tee), ppm and DC/IQ correction. S–M.

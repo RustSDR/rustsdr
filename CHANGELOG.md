@@ -64,6 +64,8 @@ What changed for users, newest first. The git history has the detail.
 - FT8 and FT4 decode weaker signals: ordered-statistics decoding after belief propagation (about
   0.5 dB), then a-priori decoding of CQs, calls to you and the station you work (about 1 dB more,
   marked a1–a3).
+- LoRa: soft decisions in the demodulation and error correction decode weak frames about 1.5 dB
+  further down, and frames without a header decode with their length, coding rate and CRC flag set.
 - Cubesats: CAPE-3 FEC frames, Swiatowid image packets, many more BY70-1 frames, and no false
   BEESAT-1 frames.
 - Meteor LRPT keeps every frame of a real N2-4 pass.
