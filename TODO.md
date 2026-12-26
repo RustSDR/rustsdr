@@ -231,7 +231,7 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 Read: OpenWXSDR (each file's own header decides: the files without one are MIT, those saying GPL-2.0 without "or later" and its web UI are ideas only; its decoders are ports of rs1729 and rdz_ttgo_sonde, so take those from the originals). Best value for effort first; details and constants in KNOWLEDGE.md § Provenance.
 - [ ] SondeHub upload (built, Settings › Network, Testing on by default): ask SondeHub to accept RustSDR's uploads, then switch the Testing box off by default and drop the warning under it. S.
 - [ ] Smaller: IQ recording of undecoded carriers with a pre-trigger ring (plain carriers dropped: > 90 % of the power within ±400 Hz); an SNR that stays steady across scan hops.
-- [ ] More sonde types (KNOWLEDGE.md § Provenance, ra-firmware row): port LMS6, CF-06, MTS01 and WxR-301D from xng (MIT). Jinyang, PilotSonde and Windsond wait for a recording or a fuller source.
+- [ ] More sonde types: Jinyang, PilotSonde and Windsond wait for a recording or a fuller source (KNOWLEDGE.md § Provenance, ra-firmware row); the LMS6-1680 and xng's 2400 bit/s CF-06AH/HT03G likewise.
 
 ### From qFT8 (features only)
 Read: qFT8's web page and LICENSE (github.com/lquesada/qFT8): no source is published and it is "all rights reserved", so ideas only; the open sources named below are where code may come from. Best value for effort first.
