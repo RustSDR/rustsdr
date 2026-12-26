@@ -14,6 +14,7 @@ pub fn rows(words: &[u16], line: u32, out: &mut Vec<Row>) {
             apid: c as u16 + 1,
             line,
             pixels: (0..WIDTH).map(|i| (words[i * 5 + c] >> 2) as u8).collect(),
+            time: None,
         });
     }
 }

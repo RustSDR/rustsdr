@@ -71,14 +71,21 @@ pub struct Stats {
 /// One finished image row of an MSU-MR channel.
 pub struct Row {
     pub apid: u16,
+    /// MSU-MR: counted from the first strip of any channel, so the channels line up.
     pub line: u32,
     pub pixels: Vec<u8>,
+    /// When the row was scanned (Unix seconds), from the packets of the satellites that send the
+    /// day (Meteor-M N2-3, N2-4).
+    pub time: Option<f64>,
 }
 
 struct Channel {
     rows: Vec<u8>,
     last_mcu: Option<u8>,
-    line: u32,
+    /// The strip being built: its packet time (seconds; day, ms and µs as sent).
+    time: f64,
+    /// The last strip emitted.
+    strip: Option<u32>,
 }
 
 pub struct Lrpt {
@@ -106,6 +113,10 @@ pub struct Lrpt {
     partial: [Option<Vec<u8>>; 64],
     jpeg: jpeg::Decoder,
     channels: Vec<(u16, Channel)>,
+    /// MSU-MR strip clock: the first strip's time, the strip period seen, the highest strip so far.
+    t0: Option<f64>,
+    period: Option<f64>,
+    max_strip: u32,
     pub stats: Stats,
     kind: Kind,
     /// BPSK (GOES): one soft symbol per demodulated symbol, kept from the I arm.
@@ -170,6 +181,9 @@ impl Lrpt {
             partial: std::array::from_fn(|_| None),
             jpeg: jpeg::Decoder::default(),
             channels: Vec::new(),
+            t0: None,
+            period: None,
+            max_strip: 0,
             stats: Stats::default(),
             kind,
             bpsk,
@@ -462,6 +476,9 @@ impl Lrpt {
         if mcu as usize * 8 + 8 * jpeg::BLOCKS > WIDTH {
             return;
         }
+        // Scan time: day, ms of the day, µs, the same in every channel's packets of one strip.
+        let be = |b: &[u8]| b.iter().fold(0u64, |a, &x| a << 8 | x as u64) as f64;
+        let time = be(&p[6..8]) * 86400.0 + be(&p[8..12]) / 1e3 + be(&p[12..14]) / 1e6;
         let ch = match self.channels.iter().position(|c| c.0 == apid) {
             Some(i) => &mut self.channels[i].1,
             None => {
@@ -470,14 +487,32 @@ impl Lrpt {
                     Channel {
                         rows: vec![0; 8 * WIDTH],
                         last_mcu: None,
-                        line: 0,
+                        time,
+                        strip: None,
                     },
                 ));
                 &mut self.channels.last_mut().expect("just pushed").1
             }
         };
         if ch.last_mcu.is_some_and(|l| mcu <= l) {
-            flush(apid, ch, rows);
+            // A new strip: the step from the last one is the strip period, or a multiple of it
+            // after a lost strip.
+            let dt = time - ch.time;
+            if (0.5..5.0).contains(&dt) {
+                self.period = Some(self.period.map_or(dt, |p| p.min(dt)));
+            }
+            let t0 = *self.t0.get_or_insert(ch.time);
+            let next = ch.strip.map_or(0, |s| s + 1);
+            // Placed by its time; a time that is missing, goes back or jumps far keeps the count.
+            let strip = self
+                .period
+                .map(|p| ((ch.time - t0) / p).round())
+                .filter(|&k| k >= next as f64 && k <= (self.max_strip + 64) as f64)
+                .map_or(next, |k| k as u32);
+            self.max_strip = self.max_strip.max(strip);
+            ch.strip = Some(strip);
+            flush(apid, ch, strip, self.period.unwrap_or(0.0) / 8.0, rows);
+            ch.time = time;
         }
         ch.last_mcu = Some(mcu);
         let mut strip = [0u8; STRIP];
@@ -490,15 +525,21 @@ impl Lrpt {
     }
 }
 
-/// Emits the 8 rows of a finished strip and clears it.
-fn flush(apid: u16, ch: &mut Channel, rows: &mut Vec<Row>) {
-    for r in ch.rows.chunks(WIDTH) {
+/// Seconds from 1970 to the day before the first day the N2-3 and N2-4 packets count (as SatDump
+/// reads them).
+const DAY_EPOCH: f64 = 11322.0 * 86400.0;
+
+/// Emits the 8 rows of a finished strip (number `strip`, rows `line_s` apart) and clears it.
+fn flush(apid: u16, ch: &mut Channel, strip: u32, line_s: f64, rows: &mut Vec<Row>) {
+    // Without the day (older satellites) the time is of a day in Moscow: not given.
+    let t0 = (ch.time >= 86400.0).then_some(DAY_EPOCH + ch.time);
+    for (y, r) in ch.rows.chunks(WIDTH).enumerate() {
         rows.push(Row {
             apid,
-            line: ch.line,
+            line: strip * 8 + y as u32,
             pixels: r.to_vec(),
+            time: t0.map(|t| t + y as f64 * line_s),
         });
-        ch.line += 1;
     }
     ch.rows.fill(0);
 }
@@ -800,5 +841,39 @@ mod tests {
         // The lost frame is followed by another continuation frame: wait for the next header.
         let f = frames(&[3000, 300]);
         assert_eq!(packets(&[&f[0], &f[2], &f[3]]), 1);
+    }
+
+    /// Channels that start on different strips, and a strip lost in one of them, come out on
+    /// the lines of their scan time; with the day sent, each row has its time.
+    #[test]
+    fn channels_line_up_by_scan_time() {
+        let mut l = Lrpt::new(250_000.0, 72_000.0, false, false);
+        let enc = jpeg::Decoder::default();
+        let data = enc.encode(&[100; 8 * 8 * jpeg::BLOCKS], 80);
+        let mut rows = Vec::new();
+        // Day 9000, strips 1.2 s apart from 10:00; 64 sends strips 0–4 but loses 2, 66 joins at 1.
+        let ms0 = 36_000_000u32;
+        for s in 0..5u32 {
+            for apid in [64u8, 66] {
+                if (apid, s) == (64, 2) || (apid, s) == (66, 0) {
+                    continue;
+                }
+                for mcu in (0..196).step_by(14) {
+                    let mut p = vec![0x08, apid, 0xC0, 0, 0, 0];
+                    p.extend(9000u16.to_be_bytes());
+                    p.extend((ms0 + s * 1200).to_be_bytes());
+                    p.extend([0, 0, mcu as u8, 0, 0, 0xFF, 0xF0, 80]);
+                    p.extend(&data);
+                    l.packet(&p, &mut rows);
+                }
+            }
+        }
+        let lines = |a: u16| rows.iter().filter(|r| r.apid == a).map(|r| r.line).collect::<Vec<_>>();
+        // The last strip of each is still open.
+        assert_eq!(lines(64), [(0..16).collect::<Vec<_>>(), (24..32).collect()].concat());
+        assert_eq!(lines(66), (8..32).collect::<Vec<_>>());
+        let r = rows.iter().find(|r| r.apid == 66 && r.line == 9).unwrap();
+        let want = DAY_EPOCH + 9000.0 * 86400.0 + 36_001.2 + 0.15;
+        assert!((r.time.unwrap() - want).abs() < 1e-6, "{:?}", r.time);
     }
 }

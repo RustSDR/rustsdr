@@ -1008,7 +1008,9 @@ a pass alarm (🔔, a notice 5 minutes before each pass above 10°) refresh thei
 once a day. Nothing is bundled. For the ISS, one click tunes a downlink (FM) and keeps
 correcting its Doppler shift while it passes; for the weather satellites, tune the LRPT downlink in
 the Decode tab (*Weather satellite pictures*, 137.100/137.900 MHz) and turn on *Track Doppler* so
-the receiver follows the shift through the pass. It works in the browser build too.
+the receiver follows the shift through the pass; the picture shows each camera channel or the
+RGB 123 and 125 false-colour composites, and turns a northbound pass north up ([weather
+satellites](decoders/wxsat.md)). It works in the browser build too.
 
 ### Satellite Doppler (your position from satellite passes)
 

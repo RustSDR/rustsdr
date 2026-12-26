@@ -41,12 +41,18 @@ impl Tiles {
 
     /// Draws the whole picture scaled to `size`.
     pub(crate) fn show(&self, ui: &mut egui::Ui, size: Vec2, sense: Sense) -> Response {
+        self.show_turned(ui, size, sense, false)
+    }
+
+    /// The same, turned 180° when `turned`.
+    pub(crate) fn show_turned(&self, ui: &mut egui::Ui, size: Vec2, sense: Sense, turned: bool) -> Response {
         let (r, resp) = ui.allocate_exact_size(size, sense);
         let k = size / self.size.max(Vec2::splat(1.0));
-        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let (a, b) = if turned { (Pos2::new(1.0, 1.0), Pos2::ZERO) } else { (Pos2::ZERO, Pos2::new(1.0, 1.0)) };
+        let uv = Rect::from_min_max(a, b);
         for (at, t) in &self.tiles {
-            let px = Rect::from_min_size(r.min + at.min.to_vec2() * k, at.size() * k);
-            ui.painter().image(t.id(), px, uv, Color32::WHITE);
+            let min = if turned { r.max - at.max.to_vec2() * k } else { r.min + at.min.to_vec2() * k };
+            ui.painter().image(t.id(), Rect::from_min_size(min, at.size() * k), uv, Color32::WHITE);
         }
         resp
     }

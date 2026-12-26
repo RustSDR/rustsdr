@@ -9,8 +9,10 @@
 //! - `wxsat_line` `{ mode, line, width, channel, pixels_b64 }`: one 8-bit grey row. APT sends
 //!   the full 2080-word line (sync A, space, image A, telemetry A, then the same for B) with
 //!   `channel: "AB"`; LRPT sends 1568-px rows per MSU-MR channel with `channel` = the APID
-//!   ("64".."69"), eight rows at a time when a strip completes; HRPT and AHRPT send 2048-px AVHRR
-//!   rows with `channel` "1".."5".
+//!   ("64".."69"), eight rows at a time when a strip completes, `line` counted from the first
+//!   strip of any channel so the channels line up, and `time` (Unix seconds, when the row was
+//!   scanned) from the satellites that send the day; HRPT and AHRPT send 2048-px AVHRR rows with
+//!   `channel` "1".."5".
 //! - `wxsat_file` `{ mode, name, file_type, size, width, height, pixels_b64 }`: an xRIT file (HRIT);
 //!   the picture fields only for 8-bit images.
 //! - `wxsat_soft` `{ mode, data_b64 }`: LRPT only, while `soft_out` is set: the demodulator's
@@ -263,8 +265,11 @@ impl RxChannel for Wxsat {
             }
         }
         for r in std::mem::take(&mut self.rows) {
-            out.events
-                .push(self.line_event(r.line as u64, &r.apid.to_string(), &r.pixels));
+            let mut e = self.line_event(r.line as u64, &r.apid.to_string(), &r.pixels);
+            if let Some(t) = r.time {
+                e.payload["time"] = t.into();
+            }
+            out.events.push(e);
             self.lines += 1;
         }
         self.since_status += iq.len() as f64;

@@ -189,6 +189,25 @@ impl App {
         }
     }
 
+    /// Turns the weather picture north up by itself, once 20 s of it show which way the satellite
+    /// of the band decoded flew; without its orbit the picture stays as sent.
+    pub(crate) fn wx_auto_flip(&mut self) {
+        let Some((_, _, times)) = self.rig.dec.wx_scan().filter(|_| self.rig.dec.wx_flip.is_none()) else { return };
+        let (t0, t1) = (times[0], times[times.len() - 1]);
+        if t1 - t0 < 20.0 {
+            return;
+        }
+        self.space.refresh_catalogue(crate::ui::space::unix_now());
+        let band = self.rig.dec.band.get("wxsat").copied().unwrap_or(0);
+        let sat = wx_sats(&self.space.cat)
+            .into_iter()
+            .find(|s| s.2 == band)
+            .and_then(|s| self.space.cat.iter().find(|e| e.norad == s.0))
+            .and_then(|e| crate::ui::space::load_orbit(e, &self.space.store()));
+        let north = sat.and_then(|s| Some(s.position(t1)?.lat > s.position(t0)?.lat));
+        self.rig.dec.wx_flip = Some(north.unwrap_or(false));
+    }
+
     /// Every few seconds: end the running job when its window closes, or start the first job whose
     /// window is open (only with the radio running and no decoder of yours on).
     pub(crate) fn schedule_poll(&mut self) {

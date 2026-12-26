@@ -643,6 +643,14 @@ fn save_png(mode: &str, rgb: &[u8], width: usize) -> Result<String, String> {
     crate::platform::save_file(&name, &png).map(|at| at.unwrap_or(name))
 }
 
+/// Turns RGB rows 180°: the last pixel first.
+fn flip_rgb(rgb: &mut [u8]) {
+    rgb.reverse();
+    for p in rgb.as_chunks_mut::<3>().0 {
+        p.swap(0, 2);
+    }
+}
+
 /// The SSTV, fax and HRIT pictures: the one picked, thumbnails of the rest, and Save PNG; what a
 /// save did, for a toast.
 fn pictures_view(ui: &mut egui::Ui, st: &mut DecoderState, waiting: &str) -> Option<Result<String, String>> {
@@ -823,10 +831,15 @@ pub(crate) struct DecoderState {
     pub wx: BTreeMap<String, (usize, Vec<u8>)>,
     /// When each of those rows came (Unix seconds), to put the picture on the map.
     pub wx_times: BTreeMap<String, Vec<f64>>,
+    /// The decoder's line number of each channel's first row kept, to line channels up.
+    pub wx_first: BTreeMap<String, u64>,
     pub wx_status: Value,
+    /// A channel, or an RGB composite (`WX_RGB`).
     pub wx_show: Option<String>,
     pub wx_tex: super::tiles::Tiles,
     pub wx_dirty: bool,
+    /// The picture is shown turned 180° (north up on a northbound pass); `None` until decided.
+    pub wx_flip: Option<bool>,
     /// Last `calibration` event of the cell scanner.
     pub cal: Value,
     /// Last `lora_heard` event: packets found, damaged, unreadable headers, other networks.
@@ -890,15 +903,77 @@ pub(crate) struct DecoderState {
 
 const LOG_MAX: usize = 500;
 
+/// Meteor MSU-MR RGB composites: name, and the channels (APIDs 64–69 are channels 1–6) for red,
+/// green and blue. Infrared is shown as sent, as the single channels are.
+pub(crate) const WX_RGB: [(&str, [&str; 3]); 2] = [("123", ["64", "65", "66"]), ("125", ["64", "65", "68"])];
+
+/// A channel's first line and its rows.
+type WxPart<'a> = (u64, &'a [u8]);
+
+/// The lines every channel has (first, end), each channel its first line and rows `w` wide.
+fn common_lines(w: usize, chans: &[(u64, &[u8])]) -> Option<(u64, u64)> {
+    let (a, b) = chans.iter().fold((0, u64::MAX), |(a, b), (f, px)| (a.max(*f), b.min(f + (px.len() / w.max(1)) as u64)));
+    (a < b).then_some((a, b))
+}
+
+/// An RGB picture of three channels lined up by line number, over the lines all three have:
+/// its first line and the RGB rows.
+fn composite(w: usize, chans: [(u64, &[u8]); 3]) -> Option<(u64, Vec<u8>)> {
+    let (a, b) = common_lines(w, &chans)?;
+    let mut rgb = Vec::with_capacity((b - a) as usize * w * 3);
+    for l in a..b {
+        let [r, g, bl] = chans.map(|(f, px)| &px[(l - f) as usize * w..][..w]);
+        for x in 0..w {
+            rgb.extend([r[x], g[x], bl[x]]);
+        }
+    }
+    Some((a, rgb))
+}
+
 impl DecoderState {
+    /// The channels behind what is shown: one, or a composite's three; each its first line and rows.
+    fn wx_parts(&self) -> Option<(usize, Vec<WxPart<'_>>)> {
+        let c = self.wx_show.as_deref()?;
+        let one = [c];
+        let names = WX_RGB.iter().find(|r| r.0 == c).map_or(&one[..], |r| &r.1[..]);
+        let mut w = 0;
+        let parts = names
+            .iter()
+            .map(|n| {
+                let (cw, px) = self.wx.get(*n)?;
+                w = *cw;
+                Some((self.wx_first.get(*n).copied().unwrap_or(0), px.as_slice()))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (w > 0).then_some((w, parts))
+    }
+
+    /// The picture shown as RGB rows and its width, turned when `wx_flip` says so.
+    fn wx_rgb(&self) -> Option<(usize, Vec<u8>)> {
+        let (w, parts) = self.wx_parts()?;
+        let mut rgb = match parts[..] {
+            [a, b, c] => composite(w, [a, b, c])?.1,
+            [(_, px)] => px[..px.len() / w * w].iter().flat_map(|&v| [v; 3]).collect(),
+            _ => return None,
+        };
+        if self.wx_flip == Some(true) {
+            flip_rgb(&mut rgb);
+        }
+        Some((w, rgb))
+    }
+
     /// Brings the weather picture's texture up to date with the channel shown.
     pub(crate) fn refresh_wx(&mut self, ctx: &egui::Context) {
-        if std::mem::take(&mut self.wx_dirty)
-            && let Some((w, rows)) = self.wx_show.as_ref().and_then(|c| self.wx.get(c))
-            && *w > 0
-            && rows.len() >= *w
-        {
-            let img = egui::ColorImage::from_gray([*w, rows.len() / w], &rows[..rows.len() / w * w]);
+        if !std::mem::take(&mut self.wx_dirty) {
+            return;
+        }
+        let Some((w, parts)) = self.wx_parts() else { return };
+        let img = match parts[..] {
+            [a, b, c] => composite(w, [a, b, c]).map(|(_, rgb)| egui::ColorImage::from_rgb([w, rgb.len() / 3 / w], &rgb)),
+            [(_, rows)] if rows.len() >= w => Some(egui::ColorImage::from_gray([w, rows.len() / w], &rows[..rows.len() / w * w])),
+            _ => None,
+        };
+        if let Some(img) = img {
             self.wx_tex.set(ctx, "wxsat", &img);
         }
     }
@@ -908,17 +983,24 @@ impl DecoderState {
     /// the map needs. `None` for a picture that is not a scan from orbit.
     pub(crate) fn wx_scan(&self) -> Option<((f32, f32), f64, &[f64])> {
         let c = self.wx_show.as_deref()?;
-        let times = self.wx_times.get(c)?;
+        let mut times = self.wx_times.get(c).map(Vec::as_slice);
+        // A composite: the red channel's times over the lines it covers.
+        if let (Some((_, [r, ..])), Some((w, parts))) = (WX_RGB.iter().find(|x| x.0 == c), self.wx_parts()) {
+            let (a, b) = common_lines(w, &parts)?;
+            let f = self.wx_first.get(*r).copied().unwrap_or(0);
+            times = self.wx_times.get(*r).and_then(|t| t.get((a - f) as usize..(b - f) as usize));
+        }
+        let times = times?;
         let (cols, half) = match c {
             // APT: image A of the line (sync and telemetry beside it).
             "AB" => ((86.0, 995.0), 55.4),
             // Meteor MSU-MR.
-            "64" | "65" | "66" | "67" | "68" | "69" => ((0.0, 1568.0), 54.0),
+            "64" | "65" | "66" | "67" | "68" | "69" | "123" | "125" => ((0.0, 1568.0), 54.0),
             // AVHRR from HRPT and AHRPT.
             "1" | "2" | "3" | "4" | "5" => ((0.0, 2048.0), 55.4),
             _ => return None,
         };
-        (!times.is_empty()).then_some((cols, half, times.as_slice()))
+        (!times.is_empty()).then_some((cols, half, times))
     }
 }
 
@@ -1649,13 +1731,23 @@ impl App {
                     let e = st.wx.entry(ch.clone()).or_insert((w as usize, Vec::new()));
                     // shortcut: keeps at most 4000 rows per channel (a full pass); older rows are dropped.
                     // shortcut: a row's time is when it arrived, so a played-back recording maps to now.
+                    let time = unix_now();
+                    let line = p["line"].as_u64().unwrap_or(0);
                     if px.len() == e.0 {
-                        e.1.extend_from_slice(&px);
+                        let first = st.wx_first.entry(ch.clone()).or_insert(line);
                         let times = st.wx_times.entry(ch.clone()).or_default();
-                        times.push(unix_now());
+                        // Lines a channel lost stay black, so the channels keep lining up.
+                        let gap = line.saturating_sub(*first + times.len() as u64) as usize;
+                        if gap <= 512 {
+                            e.1.resize(e.1.len() + gap * e.0, 0);
+                            times.resize(times.len() + gap, time);
+                        }
+                        e.1.extend_from_slice(&px);
+                        times.push(time);
                         let cap = e.0 * 4000;
                         if e.1.len() > cap {
                             e.1.drain(..e.1.len() - cap);
+                            *first += (times.len() - 4000) as u64;
                             times.drain(..times.len() - 4000);
                         }
                     }
@@ -3018,6 +3110,8 @@ impl App {
                 st.stations.clear();
                 st.wx.clear();
                 st.wx_times.clear();
+                st.wx_first.clear();
+                st.wx_flip = None;
                 st.wx_show = None;
                 st.wx_tex = Default::default();
                 st.text.clear();
@@ -3115,6 +3209,16 @@ impl App {
                         st.wx_dirty = true;
                     }
                 }
+                for (name, chans) in WX_RGB {
+                    if chans.iter().all(|c| st.wx.contains_key(*c))
+                        && ui.selectable_label(st.wx_show.as_deref() == Some(name), format!("RGB {name}"))
+                            .on_hover_text(format!("False colour: channels {} as red, green and blue, lined up line by line", name.chars().map(String::from).collect::<Vec<_>>().join(", ")))
+                            .clicked()
+                    {
+                        st.wx_show = Some(name.into());
+                        st.wx_dirty = true;
+                    }
+                }
             });
             #[cfg(not(target_arch = "wasm32"))]
             if matches!(a["mode"].as_str(), Some("lrpt" | "lrpt80")) {
@@ -3131,6 +3235,7 @@ impl App {
                     self.toggle_wx_soft();
                 }
             }
+            self.wx_auto_flip();
             let st = &mut self.rig.dec;
             let a = &st.wx_status;
             if a["mode"] == "hrit" {
@@ -3145,11 +3250,25 @@ impl App {
             st.refresh_wx(ui.ctx());
             let size = st.wx_tex.size();
             if size.x > 0.0 {
+                let mut saved = None;
+                ui.horizontal(|ui| {
+                    let mut flip = st.wx_flip == Some(true);
+                    if ui.checkbox(&mut flip, "Turn 180°").on_hover_text("A pass going north comes upside down: turned, north is up. Set by itself from the satellite's orbit when it is downloaded (Map, satellite view)").changed() {
+                        st.wx_flip = Some(flip);
+                    }
+                    if ui.button("Save PNG").on_hover_text("Save the picture shown in Pictures/RustSDR in your home folder").clicked()
+                        && let Some((w, rgb)) = st.wx_rgb()
+                    {
+                        saved = Some(save_png(&format!("wxsat {}", st.wx_show.as_deref().unwrap_or("")), &rgb, w));
+                    }
+                });
                 let w = ui.available_width();
+                let turned = st.wx_flip == Some(true);
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| st.wx_tex.show(ui, egui::vec2(w, w * size.y / size.x), egui::Sense::hover()));
+                    .show(ui, |ui| st.wx_tex.show_turned(ui, egui::vec2(w, w * size.y / size.x), egui::Sense::hover(), turned));
+                self.saved_toast(saved);
             } else {
                 waiting(ui, "The picture appears here line by line while a satellite passes.");
             }
@@ -4108,6 +4227,34 @@ fn payload_summary(p: &Value, secs: u64) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    /// Three channels starting on different lines: the composite covers the lines all three have,
+    /// each pixel from its own line.
+    #[test]
+    fn composite_lines_channels_up() {
+        let w = 4;
+        // Channel k's pixel on line l is 10·k + l; channel 0 starts on line 2, 1 on 0, 2 on 1.
+        let ch = |k: u8, first: u64, n: u64| (first, (first..first + n).flat_map(|l| [10 * k + l as u8; 4]).collect::<Vec<u8>>());
+        let (a, b, c) = (ch(0, 2, 5), ch(1, 0, 6), ch(2, 1, 5));
+        let (first, rgb) = super::composite(w, [(a.0, &a.1), (b.0, &b.1), (c.0, &c.1)]).unwrap();
+        assert_eq!(first, 2);
+        assert_eq!(rgb.len(), 4 * w * 3, "lines 2 to 5");
+        for (y, row) in rgb.chunks(w * 3).enumerate() {
+            let l = 2 + y as u8;
+            assert_eq!(&row[..3], [l, 10 + l, 20 + l]);
+        }
+        // No line in common: none.
+        assert!(super::composite(w, [(0, &a.1[..4]), (5, &b.1[..4]), (0, &c.1[..4])]).is_none());
+    }
+
+    #[test]
+    fn turning_reverses_rows_and_columns() {
+        // 2×2 RGB: pixels 1, 2 / 3, 4.
+        let mut rgb: Vec<u8> = (1..=4).flat_map(|v| [v, 10 * v, 100 + v]).collect();
+        super::flip_rgb(&mut rgb);
+        let want: Vec<u8> = (1..=4).rev().flat_map(|v| [v, 10 * v, 100 + v]).collect();
+        assert_eq!(rgb, want);
+    }
+
     #[test]
     fn chasemapper_payload_summary_maps_fields() {
         let p = serde_json::json!({ "model": "RS41", "serial": "P2740387", "lat": 55.7, "lon": 12.5, "alt_m": 18000.0, "speed_ms": 10.0, "climb_ms": 4.5, "temperature_c": -55.0, "sats": 8 });
