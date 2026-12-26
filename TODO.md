@@ -342,3 +342,39 @@ Read: github.com/upv/Pavel-s_SDR (MIT; README, `Code_TT/zc_part2.py`, `nr_pusch_
 - [ ] OFDM lab tab: a known test frame (Zadoff–Chu preamble, OFDM symbols with pilots, a noise-only guard) generated in software or sent by the user's own HackRF under the transmit gate into a dummy load, received back, with channel estimates (least squares, windowed, LMMSE), the equalised constellation, EVM and BER, and impairments (offset, delay, noise) added on purpose; SDR Lab's MIT impaired test capture as a fixture. M.
 - [ ] Native ANTSDR E310/E316 (AD9361 boards on Ethernet with Pluto firmware) through the native Pluto driver in § 4, with AD936x digital loopback as a self-test that sends nothing. S.
 - [ ] Multichannel phase calibration for 8 channels and beyond from the testbed report (CC BY 4.0, read before porting), for the coherent receiver plugin (`plugins/devices/coherent`) once boards with more than two channels are supported. M.
+
+### From Layer400 (community drone network; closed, read only)
+Read: layer400.com (home, features, developers and hardware pages) and rtl-sdr.com's article on its r/RTLSDR post (the post itself could not be fetched). Free service, receiver software for ARM64 Linux with no licence or source stated; ideas only.
+- [ ] Track state on every Map object (live, coasting, ended) with the age of the last reception, and "heard by N stations" when the user's nodes hear the same drone, aircraft or ship. S.
+- [ ] Remote ID test broadcasts kept apart from real flights; emergency status from Remote ID shown in red with the path. S.
+- [ ] Short-term path prediction (up to 30 s ahead) for drones and aircraft, swarm detection (several drones moving together for a while), and drone–aircraft separation, observed and projected; review aids only, never a collision warning. M.
+- [ ] Watch areas on the Map (circle, polygon, corridor) with notices, MQTT and a webhook when a drone or low aircraft enters. S.
+- [ ] Spoofed Remote ID flags: a drone whose position moves impossibly, contradicts its signal level, or appears at several stations with levels that do not fit; the MIT `remoteid` crate (crates.io; repository not reachable when read) is a lead, read before reusing. S–M.
+- [ ] Drone links without Remote ID, from a HackRF (Layer400's "SENSE": DJI DroneID, analog FPV video previews, RF fingerprints of encrypted control and video links by burst timing, bandwidth and hopping); RustSDR has DJI DroneID and the FPV scan, so this is the fingerprint table and a "known link type" label, receive only. M.
+
+### From OnAir (GPL-3.0-or-later with an attribution term)
+Read: rtl-sdr.com's article and github.com/adswill/OnAir-SDR (README, ARCHITECTURE.md). Its licence adds a GPL section 7(b) term: works using its code keep an attribution line in their About or licence screen; that is compatible, and RustSDR's About would carry it if code is taken.
+- [ ] Sources RustSDR lacks: Hermes Lite 2, Red Pitaya, RX888, RFNM and Fobos; TCI and SDR++ server as network sources; two-channel WAV and cu16 as IQ files. One item per source when hardware is at hand. M each.
+- [ ] A network tuner for TV: DVB-T services offered as an M3U playlist with XMLTV guide data (HDHomeRun-style), so media players can watch through `rustsdr serve`. M.
+- [ ] Its 400+ modes as a checklist: compare its mode list with RustSDR's catalogue and add the missing ones that have open specifications as separate items. S.
+
+### From OpenDial (HD Radio and analog for RTL-SDR, GPL-3.0) and Airwaves (GPL-3.0)
+Read: github.com/ferrellsl/OpenDial (README and release notes) and github.com/cartertemm/airwaves (README and file list). Both play HD Radio through nrsc5.
+- [ ] HD Radio (NRSC-5, FM and AM hybrid): nrsc5 (GPL-3.0) as an optional library found at run time, not bundled, like faad2 for DAB: HD1–HD8 programs, station name, song, logo and album art, and a blend with the analog signal (time and level aligned after about 10 s, the HD audio decoded 2.5 s ahead so a dropout is known before it is heard, the dongle's clock drift measured against the station's and corrected); after 30 s without HD look again only 3 s in every 30. L.
+- [ ] AM stereo (C-QUAM) beside the synchronous AM detector, and the right de-emphasis per band plan (75 or 50 µs). S.
+- [ ] FM RadioText Plus (RT+) artist and title tags, and the optional cover-art lookup (off by default) for RT+ as for DAB DL Plus; after 15 s on analog show the RDS song instead of the last digital one. S.
+- [ ] Album-art and slide blocking: right-click a picture to block it (stations send ads as art), and a list to clear. S.
+- [ ] NOAA Weather Radio SAME alerts (Airwaves): the 520.83 baud AFSK header (ZCZC … NNNN, three times), event codes, areas and times, as notices and MQTT. S.
+- [ ] Audio casting to network speakers (Sonos, AirPlay) and a web player with media-session keys (Airwaves); off by default. M.
+
+### From pi-radar (HLK-LD2450 24 GHz radar sensor, MIT)
+Read: github.com/jpekala/pi-radar (README, `radar.py`); code may be ported and listed in THIRD_PARTY.md when it is.
+- [ ] HLK-LD2450 as a sensor in the Radar tab: serial at 256000 baud, frames `AA FF 03 00`, three 8-byte targets (x, y, speed in cm/s, resolution; little-endian, bit 15 set means positive, the rest the magnitude), tail `55 CC`; a plan view with coverage wedges, trails, a 90° rotation, a front and a rear sensor, and the raw frame as JSON; to MQTT. S.
+
+### From two papers on what passive receivers learn (both CC BY-NC-ND 4.0; ideas only)
+Read: arXiv 2608.05247 (control channels of TETRA, TETRAPOL and P25) and arXiv 2609.27803 (time patterns of sub-GHz devices). RustSDR does not build their inferences about people (unit movements, organisations, households, vehicles grouped by sensor IDs).
+- [ ] Trunked calls from the start: with the voice channel inside a wide capture, keep a short IQ ring per capture and, when a grant arrives, decode the voice channel from the samples buffered before it, so no call loses its first syllables (`crates/sdr-session/src/trunk.rs`). M.
+- [ ] One polyphase channeliser for a wide capture feeding every control-channel decoder in it, each in its own worker. M.
+- [ ] TETRAPOL control channel (GMSK, 8 kbit/s, BT 0.3; descrambling, rate-1/2 convolutional code, BCH/PCH/RCH channels): system and cell information and neighbours only, like the other trunked systems; only if an open specification gives the layout. M.
+- [ ] ISM decoders known for false hits on EV1527-type remotes (Akhan-100F14, Smoke-GS558): off by default when RustSDR has them, or a stricter check. S.
+- [ ] "What your own devices give away": for devices the user marks as their own (tyre sensors, remotes, alarm sensors), how often each fixed ID is heard and at which hours, so they see what a neighbour's receiver could log. S.
