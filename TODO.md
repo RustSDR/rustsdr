@@ -31,6 +31,7 @@ Run with the radio plugged in: `cargo test --release -p <crate> -- --ignored --n
 - [ ] Unexplained pairs in a room sweep, 2.16 MHz apart: 41.906/44.066 MHz and 51.569/53.725 MHz.
 - [ ] RTL-SDR spec open questions on the dongle: PLL lock, register 0x05 bit 7.
 - [ ] RTL-SDR Blog V4.
+- [ ] RTL-SDR with the FC0013 tuner (so far: it streams 2.4 MS/s with no short reads): the usable range at both ends (the driver tunes about 13.4–1897 MHz, the osmocom tuner table says about 22–1100 MHz), the real −3 dB widths of the 6, 7 and 8 MHz IF filter settings, whether reading the VCO calibration with no wait holds, whether demod p0 0x08 powers on at the value the driver assumes, and how even the gain steps are (`docs/specs/rtlsdr.md` open questions 19, 23 and 24).
 - [ ] The 📶 Monitor on the TETRA uplink (swept on an RTL-SDR, live on a Mini SDR).
 - [ ] One-radio echo test on a strong FM station; passive radar with GSM on a real mast.
 - [ ] Room sweep + Save/Compare with a 433 MHz remote; typed digits and the mode menu.
@@ -230,7 +231,6 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 
 ### Radiosondes (from OpenWXSDR, rdz_ttgo_sonde and ra-firmware)
 Read: OpenWXSDR (each file's own header decides: the files without one are MIT, those saying GPL-2.0 without "or later" and its web UI are ideas only; its decoders are ports of rs1729 and rdz_ttgo_sonde, so take those from the originals). Best value for effort first; details and constants in KNOWLEDGE.md § Provenance.
-- [ ] Track plausibility filter: each frame against the last accepted one of the same serial (distance ≤ speed × 2 × dt + 500 m, height ≤ ascent × 2 × dt + 150 m, floors 10 and 8 m/s, 100 and 60 m/s without a velocity); a rejected frame never becomes the reference, three agreeing rejects become the new one, a serial is forgotten after 6 h; a new M10/M20 serial must match its pattern and be seen twice within 60 s. Today `sane()` checks absolute limits only and the RS41 skips even that. S.
 - [ ] Each frame's own time, frequency, SNR and subtype for every type (RS41 block 0x7C GPS time, X-series block 0x82 UTC, M10 UTC = GPS − the leap-second byte at 0x1F, DFM sends UTC; a frame without its time block takes the last time plus the frame difference): needed by the three items below. S.
 - [ ] Landing prediction on request: a button asks SondeHub's Tawhiri predictor and draws ascent, burst and landing on the map; a falling sonde uses burst = its height + 2 m and its descent rate scaled to sea level. S–M.
 - [ ] RS41 extra fields from the calibration subframe: the subtype, the burst/kill timer, mainboard and firmware (the encrypted-SGM 0x80 flag is done). Needs verified calibration offsets. S.

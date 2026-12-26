@@ -54,6 +54,9 @@ What changed for users, newest first. The git history has the detail.
   and the `freedv_install` assistant tool do the same from outside the app.
 - Amateur digital TV: DVB-S and DVB-S2 for QO-100 and 70/23 cm DATV, finding the standard and
   MODCOD by itself and recording the transport stream; the QO-100 beacon is on the demo radio.
+- Weather and emergency alerts (SAME/EAS): the data burst that opens a NOAA Weather Radio or EAS
+  warning, read as who sent it, the event, the counties it covers, how long it is valid, when it was
+  issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
 - Cubesats: CAPE-3 FEC frames, Swiatowid image packets, many more BY70-1 frames, and no false
@@ -67,6 +70,12 @@ What changed for users, newest first. The git history has the detail.
 - The 5G cell scanner finds sync blocks up to 100 kHz off tune; the live LTE channel reads SIB1
   from real cells with a HackRF.
 - The FM station list no longer misses a station caught in a quiet moment.
+- Radiosondes: a fix further from the last good one than the balloon could have moved is dropped
+  and the frame's other readings kept, so one bad frame no longer throws a sonde across the map; a
+  new M10 or M20 shows from its second frame, so a bit error no longer invents a sonde.
+- An encrypted RS41-SGM sonde says "encrypted" instead of "no fix".
+- Radiosonde fixes can go to Chasemapper and other sonde-chase programs (horus_udp, UDP 55672),
+  off until switched on in the Radiosondes panel.
 
 ### Radios
 - ATS-Mini pocket receiver as a source: its headphone audio becomes IQ, RustSDR tunes it and sets
@@ -76,6 +85,8 @@ What changed for users, newest first. The git history has the detail.
   up at 10–20 MS/s.
 - IQ recordings round to the nearest level, so a weak signal recorded as .cs8 still decodes.
 - `rustsdr listen --decode` without `--mode` plays only the decoders' own sound.
+- IQ recordings from HDSDR, SDR-Radio and SpectraVue open at their own frequency, read from the
+  WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
 - ADS-B: RustSDR feeds Virtual Radar Server, tar1090, PlanePlotter and the FlightAware or ADS-B
@@ -121,6 +132,9 @@ What changed for users, newest first. The git history has the detail.
 - The 3D spectrogram zooms with the wheel or a pinch, pans with Space and drag, and resets on a
   double-click.
 - The demo radio no longer reads as overloaded.
+- The Band monitor has the TETRA downlink (390–395 MHz) beside the uplink.
+- Workbench Analyse: the picked emission's card and modulation views sit beside the emission list,
+  and the capture panel folds away once a recording is loaded.
 
 ### Project
 - Every merge to `main` (through a pull request) that passes CI is released for macOS, Windows, Linux and the browser
