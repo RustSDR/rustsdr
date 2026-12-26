@@ -1024,7 +1024,9 @@ impl App {
     /// The Listen tab in broadcast FM: the station list.
     pub(crate) fn fm_stations(&mut self, ui: &mut egui::Ui) {
         let hw = self.rig.device.as_ref().is_some_and(|d| d.driver != "file");
-        theme::section(ui, "Station list");
+        if !theme::fold(ui, "Station list", "Every FM station the scan found, with its name; click one to tune there") {
+            return;
+        }
         if self.narrow().is_some() {
             ui.add(egui::Label::new(RichText::new(NARROW_FM).small().color(theme::WARN)).wrap());
         }

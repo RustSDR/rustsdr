@@ -408,6 +408,7 @@ impl App {
     /// Brings the Identify tab forward on the measured signal, or on the signal database.
     pub(crate) fn show_identify(&mut self, db: bool) {
         self.identify_db = db;
+        self.workbench.in_identify = false;
         #[cfg(not(target_arch = "wasm32"))]
         if db {
             self.sigid.show = true;
@@ -433,23 +434,27 @@ impl App {
         }
         let mut open = true;
         self.managed_window(ctx, "identify", "🔬  Identify", &mut open, [1000.0, 680.0], |app, ui| {
+            theme::page(ui, "Identify", "What is this signal? Measure it, then compare it with the signal database.", "");
+            // This signal, the database and (Advanced) the Workbench: one at a time.
+            let mut tab = if app.workbench.in_identify && theme::advanced() { 2 } else if app.identify_db && cfg!(not(target_arch = "wasm32")) { 1 } else { 0 };
+            let mut items = vec![(0u8, "This signal", "Measure the selected receiver's signal: what it most likely is, then its details")];
             #[cfg(not(target_arch = "wasm32"))]
-            {
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Button::selectable(!app.identify_db, "This signal")).on_hover_text("Measure the selected receiver's signal: what it looks like, its likely matches and the AI's view").clicked() {
-                        app.show_identify(false);
-                    }
-                    if ui.add(egui::Button::selectable(app.identify_db, "Signal database")).on_hover_text("Browse and filter the Signal Identification Wiki and your own signals").clicked() {
-                        app.show_identify(true);
-                    }
-                });
-                ui.separator();
-                if app.identify_db {
-                    app.sigid_body(ui);
-                    return;
+            items.push((1, "Signal database", "Search and filter the Signal Identification Wiki and your own signals"));
+            if theme::advanced() {
+                items.push((2, "🔧 Workbench", "Find and analyse every emission in a recording, or line up a device's messages bit by bit"));
+            }
+            if items.len() > 1 && theme::tabs(ui, &mut tab, &items) {
+                match tab {
+                    2 => app.workbench.in_identify = true,
+                    t => app.show_identify(t == 1),
                 }
             }
-            app.analysis_body(ui);
+            match tab {
+                #[cfg(not(target_arch = "wasm32"))]
+                1 => app.sigid_body(ui),
+                2 => app.workbench_body(ui, false),
+                _ => app.analysis_body(ui),
+            }
         });
         if !open {
             self.show_analysis = false;
@@ -475,12 +480,10 @@ impl App {
         let (db, downloading): (Option<Option<DbMatches>>, bool) = (None, false);
         let mut download = false;
         let Some(a) = &self.analysis else {
-            ui.label(RichText::new("What is this signal?").size(18.0).strong());
-            ui.label(RichText::new("Put a receiver on the signal in the waterfall, then measure it.").color(theme::TEXT_DIM));
-            ui.add_space(6.0);
-            if ui.add(primary("🔬  Measure the selected receiver")).on_hover_text("Measures its width, shape, timing and modulation, and says what it most likely is").clicked() {
+            if ui.add(theme::primary("🔬  Measure the selected receiver", false)).on_hover_text("Measures its width, shape, timing and modulation, and says what it most likely is").clicked() {
                 self.start_analysis();
             }
+            ui.label(RichText::new("Nothing measured yet. Click the signal in the waterfall to put a receiver on it, then measure it.").color(theme::TEXT_DIM));
             return;
         };
         let mut apply = None;
@@ -494,12 +497,13 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.label(
-                    RichText::new(fmt_hz(a.freq_hz))
-                        .monospace()
-                        .size(18.0)
-                        .strong(),
-                );
+                // The main action first, then the answer.
+                ui.horizontal(|ui| {
+                    if a.measurements.is_some() && ui.add(theme::primary("↻  Measure again", false)).on_hover_text("Measure the signal again, e.g. after retuning or once it transmits again").clicked() {
+                        again = true;
+                    }
+                    ui.label(RichText::new(fmt_hz(a.freq_hz)).monospace().size(18.0).strong());
+                });
                 let Some(m) = &a.measurements else {
                     if a.timed_out {
                         ui.label(RichText::new("Nothing came on in 2 minutes.").strong());
@@ -551,21 +555,18 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         match (matches.first(), &db) {
                             (Some((_, _, dir)), _) => {
-                                if ui.add(primary("🔎  Compare in the database")).on_hover_text("See its waterfall picture, hear its sound and read about it, next to what you measured").clicked() {
+                                if ui.button("🔎  Compare in the database").on_hover_text("See its waterfall picture, hear its sound and read about it, next to what you measured").clicked() {
                                     lookup = Some((m.clone(), Some(dir.clone())));
                                 }
                             }
                             (None, Some(None)) if !downloading => {
-                                download = ui.add(primary("⬇  Download the signal database")).on_hover_text("The Signal Identification Wiki database, about 300 MB from GitHub, downloaded once; every signal you measure is then matched against it. Nothing is downloaded until you press this.").clicked();
+                                download = ui.button("⬇  Download the signal database").on_hover_text("The Signal Identification Wiki database, about 300 MB from GitHub, downloaded once; every signal you measure is then matched against it. Nothing is downloaded until you press this.").clicked();
                             }
                             _ => {}
                         }
                         #[cfg(not(target_arch = "wasm32"))]
                         if ui.button("💾  Save to My signals").on_hover_text("Keep it with its waterfall picture, a sound clip, this recording (IQ) and these measurements, then name and describe it. Your own signals are matched first next time.").clicked() {
                             classify = true;
-                        }
-                        if ui.button("↻  Analyse again").on_hover_text("Measure the signal again, e.g. after retuning or once it transmits again").clicked() {
-                            again = true;
                         }
                     });
                     if db.is_some() && downloading {
@@ -578,34 +579,35 @@ impl App {
                     }
                 });
 
-                theme::section_help(ui, "AI explanation", "An AI model's view of the measurements. Only the numbers are sent, never audio or recordings. Treat it as a hint, not proof.");
-                match &a.ai {
-                    Ai::Off(why) => {
-                        ui.label(RichText::new(why).small().color(theme::TEXT_DIM));
-                    }
-                    Ai::Running(_) => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(format!(
-                                "Asking {}… (only the measurements are sent)",
-                                self.prefs.ai.provider.label()
-                            ));
-                        });
-                    }
-                    Ai::Done(Err(e)) => {
-                        ui.label(RichText::new(format!("⚠  {e}")).color(theme::BAD));
-                    }
-                    Ai::Done(Ok(r)) => {
-                        if let Some(x) = show_answer(ui, r, true) {
-                            apply = Some(x);
+                if theme::fold(ui, "AI explanation", "An AI model's view of the measurements. Only the numbers are sent, never audio or recordings. Treat it as a hint, not proof.") {
+                    match &a.ai {
+                        Ai::Off(why) => {
+                            ui.label(RichText::new(why).small().color(theme::TEXT_DIM));
+                        }
+                        Ai::Running(_) => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(format!(
+                                    "Asking {}… (only the measurements are sent)",
+                                    self.prefs.ai.provider.label()
+                                ));
+                            });
+                        }
+                        Ai::Done(Err(e)) => {
+                            ui.label(RichText::new(format!("⚠  {e}")).color(theme::BAD));
+                        }
+                        Ai::Done(Ok(r)) => {
+                            if let Some(x) = show_answer(ui, r, true) {
+                                apply = Some(x);
+                            }
                         }
                     }
                 }
 
                 ui.add_space(6.0);
                 theme::more(ui, "likely matches", |ui| {
-                    if theme::advanced() {
-                        theme::section(ui, "Other matches");
+                    if theme::advanced() && !theme::fold(ui, "Other matches", "") {
+                        return;
                     }
                     for c in &kinds {
                         ui.label(RichText::new(format!("•  {}  ·  {:.0} %", c.name, c.confidence * 100.0)).color(theme::TEXT_DIM))
@@ -625,8 +627,8 @@ impl App {
                     }
                 });
                 theme::more(ui, "measurements", |ui| {
-                    if theme::advanced() {
-                        theme::section(ui, "Measurements");
+                    if theme::advanced() && !theme::fold(ui, "Measurements", "") {
+                        return;
                     }
                 let num = |k: &str| m[k].as_f64();
                 egui::Grid::new("meas")
@@ -849,7 +851,9 @@ impl App {
         if cfg!(target_arch = "wasm32") {
             ui.label(RichText::new("In the browser, your key is kept in this browser's storage only and sent from this page straight to the provider. Use a key you can revoke, and do not enter it on a shared computer.").small().color(theme::WARN));
         }
-        theme::section(ui, "Provider");
+        if !theme::fold(ui, "Provider", "") {
+            return;
+        }
         for p in sdr_ai::Provider::ALL {
             let tip = if p == sdr_ai::Provider::Ollama {
                 "Runs a model on your own computer: free and private, needs Ollama installed"

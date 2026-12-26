@@ -484,11 +484,11 @@ impl App {
         }
     }
 
-    /// Search first; measuring the receiver next to it; the database and sharing a click away.
+    /// Measuring the receiver first, the search under it; the database and sharing a click away.
     pub(crate) fn sigid_body(&mut self, ui: &mut egui::Ui) {
-        theme::search_field(ui, &mut self.sigid.filter.text, "Search signals by name or text, e.g. STANAG, buzzer, radar", "Search signals");
-        ui.add_space(4.0);
         self.sigid_analyse_card(ui);
+        ui.add_space(4.0);
+        theme::search_field(ui, &mut self.sigid.filter.text, "Search signals by name or text, e.g. STANAG, buzzer, radar", "Search signals");
         // Not installed yet, or downloading: in view, as that is the next step.
         let ready = self.sigid.installed.is_some() && self.sigid.job.as_ref().is_none_or(|j| !j.downloading);
         if !ready {
@@ -600,7 +600,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             // Without a database, downloading it is the one primary action.
             let label = "🔬  Analyse this frequency";
-            let b = if self.sigid.installed.is_some() { super::analysis::primary(label) } else { egui::Button::new(label) };
+            let b = if self.sigid.installed.is_some() { theme::primary(label, false) } else { egui::Button::new(label) };
             analyse = ui
                 .add_enabled(can_measure, b)
                 .on_hover_text(format!("{what}\nListens for 3 s, measures its width, modulation and repetition, and lists the signals that match"))

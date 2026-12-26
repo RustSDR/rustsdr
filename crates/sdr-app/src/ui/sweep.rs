@@ -199,6 +199,8 @@ pub(crate) struct RoomSweep {
     filters: super::filters::Filters,
     /// The inner tab shown: 0 Room, 1 Places, 2 Band monitor, 3 This computer.
     page: usize,
+    /// The band monitor's tab: 0 Live, 1 Log, 2 Watch list.
+    mon_tab: u8,
     /// How each found signal relates to another (`sdr_session::relate`), worked out as the sweep reports.
     rel: Related,
     /// What each found signal is (normal here or look closer), worked out with `rel`.
@@ -958,11 +960,7 @@ impl App {
 
     fn sweep_body(&mut self, ui: &mut egui::Ui) {
         let running = self.rig.sweep.run.is_some();
-        ui.horizontal(|ui| {
-            ui.heading("Survey");
-            ui.label(RichText::new("ℹ").color(theme::TEXT_FAINT)).on_hover_text("Receive only: levels, frequencies and kinds. Nothing is decoded and no device identities are kept. A job keeps running (♦) whichever page is shown, until this tab closes.");
-        });
-        ui.label(RichText::new("Find what transmits around you: in this room, at a place, on a band or from this computer.").small().color(theme::TEXT_DIM));
+        theme::page(ui, "Survey", "Find what transmits around you: in this room, at a place, on a band or from this computer.", "Receive only: levels, frequencies and kinds. Nothing is decoded and no device identities are kept. A job keeps running (♦) whichever tab is shown.");
         // Inner tabs; ♦ marks the one whose job runs (jobs keep running whichever is shown).
         let comparing = running && self.rig.sweep.compare.is_some();
         #[cfg(not(target_arch = "wasm32"))]
@@ -976,17 +974,11 @@ impl App {
             "Watch one band, Bluetooth or Wi-Fi and see what gets closer",
             "Find what this computer, its screen or its keyboard gives off",
         ];
-        ui.horizontal(|ui| {
-            for (k, name) in ["🔎 Room", "📌 Places", "📶 Band monitor", "💻 This computer"].into_iter().enumerate() {
-                // The browser cannot see this computer's own emissions.
-                if cfg!(target_arch = "wasm32") && k == 3 {
-                    continue;
-                }
-                let text = if busy[k] { format!("{name} ♦") } else { name.to_string() };
-                ui.selectable_value(&mut self.rig.sweep.page, k, text).on_hover_text(tips[k]);
-            }
-        });
-        ui.separator();
+        // The browser cannot see this computer's own emissions.
+        let n = if cfg!(target_arch = "wasm32") { 3 } else { 4 };
+        let names: Vec<String> = ["🔎 Room", "📌 Places", "📶 Band monitor", "💻 This computer"].iter().zip(busy).map(|(name, b)| if b { format!("{name} ♦") } else { name.to_string() }).collect();
+        let items: Vec<(usize, &str, &str)> = (0..n).map(|k| (k, names[k].as_str(), tips[k])).collect();
+        theme::tabs(ui, &mut self.rig.sweep.page, &items);
         match self.rig.sweep.page {
             1 => self.places_page(ui, running),
             2 => self.monitor_body(ui),
@@ -1089,7 +1081,7 @@ impl App {
     }
 
     fn monitor_body(&mut self, ui: &mut egui::Ui) {
-        page_intro(ui, "Watch a band, Bluetooth or Wi-Fi and see which transmitters get closer.", "Watches every channel of a band, or every Bluetooth device or Wi-Fi channel, at once, and logs each signal. A signal's strength shows roughly how close its transmitter is: a rising one is getting closer. For TETRA, watch the uplink, where handsets and vehicle radios send; the base stations on the downlink stay constant.");
+        page_intro(ui, "Watch a band, Bluetooth or Wi-Fi and see which transmitters get closer. Signal strength only: no content and no identities.", "Radio detectors may be restricted in some countries; follow local law. Watches every channel of a band, or every Bluetooth device or Wi-Fi channel, at once, and logs each signal. A signal's strength shows roughly how close its transmitter is: a rising one is getting closer. For TETRA, watch the uplink, where handsets and vehicle radios send; the base stations on the downlink stay constant.");
         #[cfg(not(target_arch = "wasm32"))]
         {
             use super::devmon::Source;
@@ -1222,10 +1214,37 @@ impl App {
         if let Some(note) = self.narrow_sweep_note(self.rig.sweep.mon.lo, self.rig.sweep.mon.hi) {
             ui.add(egui::Label::new(RichText::new(note).small().color(theme::WARN)).wrap());
         }
-        ui.label(RichText::new("Signal strength only: no content and no identities.").small().color(theme::TEXT_DIM)).on_hover_text("Radio detectors may be restricted in some countries; follow local law.");
-        self.monitor_view(ui);
-        self.monitor_channels(ui);
-        self.activity_results(ui);
+        self.activity_sync(ui);
+        // Live, the log and the watch list: three views of what the monitor hears, one at a time.
+        let logged = self.rig.activity.log.len() + self.rig.activity.active.len();
+        let log = if logged > 0 { format!("📜 Log ({logged})") } else { "📜 Log".to_string() };
+        let watched = self.prefs.watch.items.len();
+        let list = if watched > 0 { format!("👁 Watch list ({watched})") } else { "👁 Watch list".to_string() };
+        theme::tabs(
+            ui,
+            &mut self.rig.sweep.mon_tab,
+            &[
+                (0, "📈 Live", "The band now: the strongest signal's trend and every channel's strength"),
+                (1, log.as_str(), "Every signal heard, by channel or newest first, on a timeline or as rings"),
+                (2, list.as_str(), "Ranges and channels you watch: busy % trends, a heatmap, alerts and export"),
+            ],
+        );
+        match self.rig.sweep.mon_tab {
+            1 => self.activity_log(ui),
+            2 => {
+                let (from, to) = (self.rig.sweep.mon.lo / 1e6, self.rig.sweep.mon.hi / 1e6);
+                self.watch_body(ui, from, to);
+            }
+            _ => {
+                if self.rig.sweep.watch.is_none() && !self.activity_running() {
+                    let why = if self.rig.device.is_none() { "Open a radio (or the demo), then press Start watching." } else { "Press Start watching: the band's channels and the strongest signal's trend show here." };
+                    ui.label(RichText::new(format!("Not watching yet. {why}")).color(theme::TEXT_DIM));
+                }
+                self.monitor_view(ui);
+                self.monitor_channels(ui);
+                self.activity_strip(ui);
+            }
+        }
     }
 
     /// The band monitor's status, beside its Start button: what it watches and how much it heard.
@@ -1259,7 +1278,9 @@ impl App {
         let (lo, hi, step) = (s.mon.lo, s.mon.hi, s.mon.ch_hz);
         let now = unix_now();
         let n = ((hi - lo) / step).round() as usize;
-        theme::section(ui, &format!("Channels: {} heard", w.channels.len()));
+        if !theme::fold(ui, "Channels", "Each channel's strength now (dB above the noise), its peak as a tick, red when rising. Hover a bar for its details.") {
+            return;
+        }
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 180.0), egui::Sense::hover());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Channel strengths"));
         let plot = egui::Rect::from_min_max(rect.min + Vec2::new(34.0, 4.0), rect.max - Vec2::new(0.0, 18.0));
@@ -1370,7 +1391,9 @@ impl App {
 
     fn find_view(&mut self, ui: &mut egui::Ui) {
         let Some(hz) = self.rig.sweep.find else { return };
-        theme::section(ui, "Tuned to");
+        if !theme::fold(ui, "Tuned to", "Walk around with the radio: the bar shows how strong the signal is here") {
+            return;
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{:.4} MHz", hz / 1e6)).size(18.0).monospace());
             ui.checkbox(&mut self.rig.sweep.find_beep, "🔊  Beep, higher when stronger");
@@ -1399,7 +1422,9 @@ impl App {
         if s.run.is_none() && s.found.passes.iter().all(|&p| p == 0) && s.error.is_none() {
             return;
         }
-        theme::section(ui, "Report");
+        if !theme::fold(ui, "Report", "What the sweep found: odd signals to look closer at first, then the rest by service") {
+            return;
+        }
         if s.run.is_some() {
             ui.add(egui::ProgressBar::new(s.progress).text(s.step.as_str()));
         }

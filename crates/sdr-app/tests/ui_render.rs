@@ -82,6 +82,17 @@ fn open_band_monitor(h: &mut Harness<'static, App>) {
     run_for(h, 100);
 }
 
+/// Shows one of the band monitor's tabs (Live, Log, Watch list) by the start of its label, which
+/// may end in a count.
+fn monitor_tab(h: &mut Harness<'static, App>, start: &str) {
+    use egui_kittest::kittest::Queryable;
+    assert!(wait_until(h, |h| h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with(start))).count() > 0), "no {start} tab in the band monitor");
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with(start))).next().unwrap().hover();
+    run_for(h, 20);
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with(start))).next().unwrap().click();
+    run_for(h, 100);
+}
+
 /// Opens a view from the Tools menu in the main tab bar.
 fn open_tool(h: &mut Harness<'static, App>, label: &str) {
     use egui_kittest::kittest::Queryable;
@@ -639,8 +650,18 @@ fn analyse_signal() {
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "analysis");
     }
+    // Advanced mode: the Workbench is Identify's third tab.
+    h.get_by_label("🔧 Workbench").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Aircraft Doppler").is_some(), "no Workbench in Identify");
+    h.get_by_label("This signal").hover();
+    run_for(&mut h, 20);
+    h.get_by_label("This signal").click();
+    run_for(&mut h, 200);
+    assert!(h.query_by_label("Most likely").is_some(), "not back on the measurement");
     h.state_mut().set_advanced(false);
     run_for(&mut h, 200);
+    assert!(h.query_by_label("🔧 Workbench").is_none(), "the Workbench tab shows in Simple mode");
     assert!(h.query_by_label_contains("Signal above noise").is_none(), "measurements not folded in Simple mode");
     assert!(h.query_by_label("More measurements").is_some(), "measurements not a click away");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
@@ -1415,7 +1436,9 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
     h.state_mut().monitor_range(96e6, 104e6);
     run_for(&mut h, 200);
     assert!(h.query_by_label_contains("it will be swept").is_some(), "no note that it sweeps");
+    assert!(h.query_by_label_contains("Not watching yet.").is_some(), "the Live tab does not say how to start");
     // Watch the whole range: its trend, the heatmap and an alert follow from the always-on stations.
+    monitor_tab(&mut h, "👁 Watch list");
     h.get_by_label("➕  Watch this range").click();
     run_for(&mut h, 200);
     assert!(h.query_by_label("no data yet").is_some(), "no watch item");
@@ -1425,14 +1448,18 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
         "not sweeping"
     );
     assert!(
-        wait_until(&mut h, |h| h.query_all_by_label_contains(" MHz ").count() > 0
-            && h.query_all_by_label_contains("now").count() > 0),
-        "no signal listed"
-    );
-    assert!(
         wait_until(&mut h, |h| h.query_by_label_contains("% busy · peak").is_some()
             && h.query_by_label_contains("Occupancy heatmap").is_some()),
         "no trend or heatmap"
+    );
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        save(&mut h, "monitor_watch_list");
+    }
+    monitor_tab(&mut h, "📜 Log");
+    assert!(
+        wait_until(&mut h, |h| h.query_all_by_label_contains(" MHz ").count() > 0
+            && h.query_all_by_label_contains("now").count() > 0),
+        "no signal listed"
     );
     assert!(h.query_by_label("Signal timeline").is_some(), "no timeline of the log");
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("is active (").is_some()), "no alert");
@@ -1442,6 +1469,8 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
     );
     // The radio is out on loan: the spectrum and waterfall show the swept band instead.
     assert_eq!(h.state_mut().swept_view(), Some((100e6, 8e6)), "the spectrum does not show the swept band");
+    monitor_tab(&mut h, "📈 Live");
+    assert!(h.query_by_label("Channel strengths").is_some(), "no channel bars on the Live tab");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "monitor_swept");
     }
@@ -1473,6 +1502,7 @@ fn monitor_sweeps_wide_ranges_and_watches_narrow_ones_live() {
     );
     // The station goes on all the time, so it is heard once: the rows heard most often (short
     // fragments of its sidebands) come first, and the window is tall enough to show them all.
+    monitor_tab(&mut h, "📜 Log");
     let station = |h: &Harness<'static, App>| {
         h.query_all_by(|n| {
             let mhz = n.label().and_then(|l| l.split_whitespace().next().and_then(|f| f.parse::<f64>().ok()));
@@ -1536,6 +1566,7 @@ fn monitor_keeps_running_in_a_background_tab() {
     run_for(&mut h, 200);
     h.state_mut().monitor_range(96e6, 104e6);
     run_for(&mut h, 200);
+    monitor_tab(&mut h, "👁 Watch list");
     h.get_by_label("➕  Watch this range").click();
     run_for(&mut h, 200);
     // The alert comes 2 s after the stations are first heard: by then another tab is in front.
@@ -1578,6 +1609,8 @@ fn drone_links_and_fpv_scan_on_the_demo() {
     // The Drones card on the Decode tab says it too, so there can be more than one.
     assert!(h.query_all_by_label_contains("Receive only: RustSDR listens").count() > 0, "no receive-only note");
     h.get_by_label("▶  Start watching").click();
+    // The labels are on the log's rows.
+    monitor_tab(&mut h, "📜 Log");
     let labelled = (0..4).any(|_| {
         wait_until(&mut h, |h| {
             h.query_all_by_label_contains("LoRa control link (ELRS/Crossfire-like)")
@@ -4441,18 +4474,31 @@ fn analyse_page_demo_signal() {
     assert!(wait_until(&mut h, |h| { let s = h.state().analyse_state(); s.0 >= 4 && s.1 == s.0 }), "the demo's emissions were not found and analysed: {:?}", h.state().analyse_state());
     let (_, _, groups, sel, class) = h.state().analyse_state();
     assert!(groups >= 1, "no groups");
-    assert!(h.query_by_label_contains("G1  ").is_some(), "no group list");
     let class = class.expect("no class on the card");
     assert!(h.query_all_by_label(&class).next().is_some() && h.query_all_by_label_contains("% sure").next().is_some(), "the card does not show its class");
     save(&mut h, "analyse_demo");
+    if std::env::var_os("RUSTSDR_SHOTS").is_some() {
+        h.state_mut().set_advanced(false);
+        run_for(&mut h, 200);
+        save(&mut h, "analyse_demo_simple");
+        h.state_mut().set_advanced(true);
+        run_for(&mut h, 200);
+    }
+    // The groups are the list's other tab.
+    assert!(h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Groups ("))).count() > 0, "no Groups tab");
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Groups ("))).next().unwrap().hover();
+    run_for(&mut h, 20);
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Groups ("))).next().unwrap().click();
+    run_for(&mut h, 100);
+    assert!(h.query_by_label_contains("G1  ").is_some(), "no group list");
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Emissions ("))).next().unwrap().hover();
+    run_for(&mut h, 20);
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Emissions ("))).next().unwrap().click();
+    run_for(&mut h, 100);
 
     // Another row: the time cell shown once (the selected one also shows on the card).
     let times: Vec<String> = h.query_all_by_label_contains(" s").filter_map(|n| n.accesskit_node().label()).filter(|l| l.len() == 8 && l.ends_with(" s") && l.starts_with("0.")).collect();
     let other = times.iter().find(|t| times.iter().filter(|u| u == t).count() == 1).expect("no other row").clone();
-    // The page scrolls first, so the row is clear of the table's floating scrollbar at the edge.
-    h.query_by_label_contains("G1  ").unwrap().hover();
-    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -300.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE });
-    run_for(&mut h, 100);
     h.query_all_by_label(&other).next().unwrap().hover();
     run_for(&mut h, 20);
     h.query_all_by_label(&other).next().unwrap().click();

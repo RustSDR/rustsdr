@@ -754,12 +754,22 @@ impl App {
         }
     }
 
-    /// The Monitor's results: the frequency × time strip, the overnight watch, and the signal log.
-    pub(crate) fn activity_results(&mut self, ui: &mut egui::Ui) {
+    /// The Monitor's error, and a new range starts the signal log again (whichever tab shows).
+    pub(crate) fn activity_sync(&mut self, ui: &mut egui::Ui) {
         if let Some(e) = &self.rig.activity.error {
             ui.colored_label(theme::BAD, e);
         }
-        // Occupancy strip: frequency across, newest sweep on top.
+        let a = &mut self.rig.activity;
+        let range = Some((self.rig.sweep.mon.lo, self.rig.sweep.mon.hi));
+        if a.log_range.is_some_and(|r| Some(r) != range) {
+            a.log.clear();
+            a.fold = None;
+        }
+        a.log_range = range;
+    }
+
+    /// The Live tab's occupancy strip: frequency across, newest sweep on top.
+    pub(crate) fn activity_strip(&mut self, ui: &mut egui::Ui) {
         let a = &mut self.rig.activity;
         if !a.strip.is_empty() {
             let (rect, _) = ui.allocate_exact_size(
@@ -775,19 +785,20 @@ impl App {
                 });
             });
         }
-        self.activity_timeline(ui);
-        let (from, to) = (self.rig.sweep.mon.lo / 1e6, self.rig.sweep.mon.hi / 1e6);
-        self.watch_body(ui, from, to);
-        ui.separator();
-        let a = &mut self.rig.activity;
-        let range = Some((self.rig.sweep.mon.lo, self.rig.sweep.mon.hi));
-        if a.log_range.is_some_and(|r| Some(r) != range) {
-            a.log.clear();
-            a.fold = None;
+    }
+
+    /// The Log tab: the signals heard on a timeline, then by channel, newest first or as rings.
+    pub(crate) fn activity_log(&mut self, ui: &mut egui::Ui) {
+        let a = &self.rig.activity;
+        if a.log.is_empty() && a.active.is_empty() {
+            let why = if self.rig.sweep.watching() || a.run.is_some() { "Listening: each signal heard is listed here as it ends." } else { "Press Start watching: every signal heard is listed here." };
+            ui.label(RichText::new(format!("Nothing logged yet. {why}")).color(theme::TEXT_DIM));
+            return;
         }
-        a.log_range = range;
+        self.activity_timeline(ui);
+        let a = &mut self.rig.activity;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut a.rings, false, "Log");
+            ui.selectable_value(&mut a.rings, false, "List");
             ui.selectable_value(&mut a.rings, true, "Rings").on_hover_text("Each channel as a dot: the stronger, the nearer the centre; its angle is its frequency");
             // A dot sits at its frequency and strength: the rings have no order to choose.
             if !a.rings {

@@ -483,14 +483,11 @@ impl App {
     /// the keyboard lab, each under the same notice.
     pub(crate) fn emissions_section(&mut self, ui: &mut egui::Ui) {
         super::sweep::page_intro(ui, "Find what this computer, its screen or its keyboard gives off.", "RustSDR switches a load on and off and lists the frequencies that follow it (Load test), rebuilds your own screen's picture from what it radiates (Screen), or matches your own keyboard's bursts (Keyboard).");
-        ui.horizontal(|ui| {
-            let busy = [self.emissions_running(), self.rig.emissions.lab.screen_on(), self.rig.emissions.lab.keys_on()];
-            let tips = ["Switch a load on and off and list what follows it", "See your own screen's picture from what it radiates", "Match your own keyboard's bursts to the keys"];
-            for (k, name) in ["Load test", "Screen", "Keyboard"].into_iter().enumerate() {
-                let text = if busy[k] { format!("{name} ♦") } else { name.to_string() };
-                ui.selectable_value(&mut self.rig.emissions.page, k, text).on_hover_text(tips[k]);
-            }
-        });
+        let busy = [self.emissions_running(), self.rig.emissions.lab.screen_on(), self.rig.emissions.lab.keys_on()];
+        let tips = ["Switch a load on and off and list what follows it", "See your own screen's picture from what it radiates", "Match your own keyboard's bursts to the keys"];
+        let names: Vec<String> = ["Load test", "Screen", "Keyboard"].iter().zip(busy).map(|(name, b)| if b { format!("{name} ♦") } else { name.to_string() }).collect();
+        let items: Vec<(usize, &str, &str)> = (0..3).map(|k| (k, names[k].as_str(), tips[k])).collect();
+        theme::tabs(ui, &mut self.rig.emissions.page, &items);
         notice(ui);
         match self.rig.emissions.page {
             1 => self.screen_lab(ui),

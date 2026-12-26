@@ -42,6 +42,8 @@ pub(crate) enum Page {
 #[derive(Default)]
 pub(crate) struct Workbench {
     pub(crate) open: bool,
+    /// Shown as Identify's Workbench tab (Advanced mode).
+    pub(crate) in_identify: bool,
     pub(crate) page: Page,
     pub(crate) iq: super::iqview::IqView,
     pub(crate) an: super::analyse::Analyse,
@@ -71,7 +73,7 @@ impl App {
             return;
         }
         let mut open = true;
-        self.managed_window(ctx, "workbench", "🔧  Workbench", &mut open, [980.0, 760.0], |app, ui| app.workbench_body(ui));
+        self.managed_window(ctx, "workbench", "🔧  Workbench", &mut open, [980.0, 760.0], |app, ui| app.workbench_body(ui, true));
         if !open {
             self.workbench.open = false;
         }
@@ -126,21 +128,27 @@ impl App {
         wb.page = Page::Bursts;
     }
 
-    fn workbench_body(&mut self, ui: &mut egui::Ui) {
+    /// The Workbench's tabs and page; `titled` on its own page (not as Identify's tab).
+    pub(crate) fn workbench_body(&mut self, ui: &mut egui::Ui, titled: bool) {
         let open = !self.workbench.an.id.is_empty();
-        ui.horizontal(|ui| {
-            let page = &mut self.workbench.page;
-            ui.selectable_value(page, Page::Analyse, RichText::new("Analyse").size(15.0)).on_hover_text("Find every emission in a recording and work out what each one is");
-            ui.selectable_value(page, Page::Bursts, RichText::new("Protocol").size(15.0)).on_hover_text("Line up the messages of one device bit by bit, decode them and find their fields and checksum");
-            ui.selectable_value(page, Page::Flyover, RichText::new("Aircraft Doppler").size(15.0)).on_hover_text("Where an audio recording was made, from the propeller aircraft and helicopters it caught");
-            // How the page works, on the same line (the empty Analyse page shows its steps large).
-            ui.separator();
-            match *page {
-                Page::Analyse if open => super::analyse::steps(ui, &["Open or capture a recording", "Pick a signal", "Read its card"], "Open a recording or capture a few seconds from the receiver: every emission in it is found, boxed and analysed. Pick one to see what it is, its numbers, why, its bits and who may use the band."),
-                Page::Bursts => super::analyse::steps(ui, &["Pick a device's messages", "Line them up", "Find fields and checksum"], "Line up the messages of a 433/868 MHz device no decoder reads, decode their bits step by step, name the fields and find the checksum. Groups come from the 433/868 MHz decoder's \"Not decoded yet\" list, or open a pulse file."),
-                _ => {}
-            }
-        });
+        if titled {
+            theme::page(ui, "Workbench", "Look closely at recorded signals: what each emission is, what a device sends, where a recording was made.", "");
+        }
+        theme::tabs(
+            ui,
+            &mut self.workbench.page,
+            &[
+                (Page::Analyse, "Analyse", "Find every emission in a recording and work out what each one is"),
+                (Page::Bursts, "Protocol", "Line up the messages of one device bit by bit, decode them and find their fields and checksum"),
+                (Page::Flyover, "Aircraft Doppler", "Where an audio recording was made, from the propeller aircraft and helicopters it caught"),
+            ],
+        );
+        // How the page works in one line (the empty Analyse page shows its steps large).
+        match self.workbench.page {
+            Page::Analyse if open => super::analyse::steps(ui, &["Open or capture a recording", "Pick a signal", "Read its card"], "Open a recording or capture a few seconds from the receiver: every emission in it is found, boxed and analysed. Pick one to see what it is, its numbers, why, its bits and who may use the band."),
+            Page::Bursts => super::analyse::steps(ui, &["Pick a device's messages", "Line them up", "Find fields and checksum"], "Line up the messages of a 433/868 MHz device no decoder reads, decode their bits step by step, name the fields and find the checksum. Groups come from the 433/868 MHz decoder's \"Not decoded yet\" list, or open a pulse file."),
+            _ => {}
+        }
         match self.workbench.page {
             Page::Analyse => {
                 egui::ScrollArea::vertical().id_salt("wb_iq").auto_shrink([false, false]).show(ui, |ui| self.analyse_body(ui));
@@ -197,8 +205,9 @@ impl App {
                     ui.add(egui::DragValue::new(&mut wb.bit_us).range(1..=100_000).suffix(" µs/bit")).on_hover_text("URH bit files have no timing: the bit length they are given before going through the 433/868 MHz decoders. Open the file again after changing it.");
                 }
             });
-            if let Some(f) = wb.file.as_ref().filter(|_| wb.group.as_deref() == Some(FILE)) {
-                theme::section(ui, &format!("What the 433/868 MHz decoders read in {}", f.name));
+            if let Some(f) = wb.file.as_ref().filter(|_| wb.group.as_deref() == Some(FILE))
+                && theme::fold(ui, "What the 433/868 MHz decoders read", &format!("In {}", f.name))
+            {
                 for l in f.decoded.iter().take(50) {
                     ui.label(RichText::new(l).small().monospace());
                 }
@@ -246,8 +255,7 @@ fn group_body(ui: &mut egui::Ui, wb: &mut Workbench, setup: &mut Setup, pulses: 
     let auto = pulses.last().map(|p| Demod::auto(p)).unwrap_or_default();
     let urh = !bit_msgs.is_empty();
     theme::more(ui, "demodulation and decoding steps", |ui| {
-        if !urh {
-            theme::section_help(ui, "Demodulation", "How the pulse widths become bits. Found from the newest burst; change any value and it stays for this group.");
+        if !urh && theme::fold(ui, "Demodulation", "How the pulse widths become bits. Found from the newest burst; change any value and it stays for this group.") {
             let mut d = setup.demod.clone().unwrap_or_else(|| auto.clone());
             ui.horizontal_wrapped(|ui| {
                 use bench::Coding;
@@ -277,8 +285,9 @@ fn group_body(ui: &mut egui::Ui, wb: &mut Workbench, setup: &mut Setup, pulses: 
                 }
             });
         }
-        theme::section_help(ui, "Decoding", "Steps applied to every message in order, top first.");
-        chain_editor(ui, &mut setup.chain);
+        if theme::fold(ui, "Decoding", "Steps applied to every message in order, top first.") {
+            chain_editor(ui, &mut setup.chain);
+        }
     });
     let demod = setup.demod.clone().unwrap_or(auto);
     let demodulated: Vec<bench::Message> = pulses.iter().flat_map(|p| demod.demodulate(p)).collect();
@@ -294,39 +303,43 @@ fn group_body(ui: &mut egui::Ui, wb: &mut Workbench, setup: &mut Setup, pulses: 
     let msgs = &msgs[skip..];
 
     // Burst table.
-    theme::section_help(ui, "Messages", "Every message of the group, oldest first, lined up on the sync word. Columns that differ between messages are yellow: what changes is the reading or the button.");
     let found_sync = bench::auto_sync(msgs);
     let sync = bench::parse_bits(&setup.sync).or(found_sync.clone());
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Sync");
-        let hint = found_sync.as_ref().map_or("none found".to_string(), |s| format!("found: 0x{}", bench::show(&s.iter().map(|&b| Some(b)).collect::<Vec<_>>(), View::Hex)));
-        ui.add(egui::TextEdit::singleline(&mut setup.sync).hint_text(hint).desired_width(160.0)).on_hover_text("Bits (0110…) or hex (0x2DD4) to line the messages up on; empty: found by itself");
-        ui.separator();
-        for (v, name) in [(View::Bits, "Bits"), (View::Hex, "Hex"), (View::Ascii, "ASCII")] {
-            ui.radio_value(&mut wb.view, v, name);
-        }
-        ui.label(RichText::new(format!("{} messages{}{}", msgs.len(), if skip > 0 { format!(" (the newest {MAX_ROWS})") } else { String::new() }, if errors > 0 { format!(" · {errors} runs off the bit grid") } else { String::new() })).small().color(theme::TEXT_DIM));
-    });
-    if let [.., a, b] = pulses {
-        ui.label(RichText::new(format!("The last two bursts: {}", bench::code_kind(a, b).text()))).on_hover_text("Press the remote's button twice: the same bits mean a fixed code; many changed bits mean it changes on every press");
-    }
     let table = Table::new(msgs, sync.as_deref());
-    burst_table(ui, &table, &setup.fields, wb.view);
+    if theme::fold(ui, "Messages", "Every message of the group, oldest first, lined up on the sync word. Columns that differ between messages are yellow: what changes is the reading or the button.") {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Sync");
+            let hint = found_sync.as_ref().map_or("none found".to_string(), |s| format!("found: 0x{}", bench::show(&s.iter().map(|&b| Some(b)).collect::<Vec<_>>(), View::Hex)));
+            ui.add(egui::TextEdit::singleline(&mut setup.sync).hint_text(hint).desired_width(160.0)).on_hover_text("Bits (0110…) or hex (0x2DD4) to line the messages up on; empty: found by itself");
+            ui.separator();
+            for (v, name) in [(View::Bits, "Bits"), (View::Hex, "Hex"), (View::Ascii, "ASCII")] {
+                ui.radio_value(&mut wb.view, v, name);
+            }
+            ui.label(RichText::new(format!("{} messages{}{}", msgs.len(), if skip > 0 { format!(" (the newest {MAX_ROWS})") } else { String::new() }, if errors > 0 { format!(" · {errors} runs off the bit grid") } else { String::new() })).small().color(theme::TEXT_DIM));
+        });
+        if let [.., a, b] = pulses {
+            ui.label(RichText::new(format!("The last two bursts: {}", bench::code_kind(a, b).text()))).on_hover_text("Press the remote's button twice: the same bits mean a fixed code; many changed bits mean it changes on every press");
+        }
+        burst_table(ui, &table, &setup.fields, wb.view);
+    }
 
     // Fields.
-    theme::section_help(ui, "Fields", "Name the parts of the message. Positions count bits from the table's left edge.");
-    ui.horizontal(|ui| {
-        if ui.button("Find fields").on_hover_text("Preamble and sync from the lining-up, then a length byte, constant bytes (an address), the checksum (if found below) and the changing data").clicked() {
-            setup.fields = fields::auto(&table, wb.found.first());
-        }
-        if ui.button("Add field").clicked() {
-            setup.fields.push(Field::new(fields::Kind::Data, table.data_col, 8));
-        }
-    });
-    fields_editor(ui, &mut setup.fields, &table);
+    if theme::fold(ui, "Fields", "Name the parts of the message. Positions count bits from the table's left edge.") {
+        ui.horizontal(|ui| {
+            if ui.button("Find fields").on_hover_text("Preamble and sync from the lining-up, then a length byte, constant bytes (an address), the checksum (if found below) and the changing data").clicked() {
+                setup.fields = fields::auto(&table, wb.found.first());
+            }
+            if ui.button("Add field").clicked() {
+                setup.fields.push(Field::new(fields::Kind::Data, table.data_col, 8));
+            }
+        });
+        fields_editor(ui, &mut setup.fields, &table);
+    }
 
     // Checksum.
-    theme::section_help(ui, "Checksum", "Which check sits at the end of the messages: the bytes after the sync are tried against common CRCs, sums and XORs, or every CRC-8/16 polynomial.");
+    if !theme::fold(ui, "Checksum", "Which check sits at the end of the messages: the bytes after the sync are tried against common CRCs, sums and XORs, or every CRC-8/16 polynomial.") {
+        return;
+    }
     let frames = table.frames();
     ui.horizontal_wrapped(|ui| {
         if ui.button("Try common checks").clicked() {

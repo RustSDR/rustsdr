@@ -28,7 +28,7 @@ Leave it running for an hour or a day to see patterns. Opening the tab never sta
 
 ## What you will see in RustSDR
 
-Each channel's strength as a bar, the strongest signal's level over the last two minutes, a strip that shows which frequencies were busy over time, and the signal log, with times in UTC. The log keeps the newest 5000 signals. It has three views:
+Three tabs show what it hears. **Live**: each channel's strength as a bar, the strongest signal's level over the last two minutes and a strip that shows which frequencies were busy over time. **Log**: the signals heard, on a timeline and in a list, with times in UTC; it keeps the newest 5000 signals and has three views:
 
 - **By frequency** (the default): one row per channel, with how often and how long it was heard, its strongest level and when it was last heard. Sort by most heard, strongest or most recent. A harmonic, a mixing product of two stronger signals, a mirror image or the radio's own spur is folded under the signal it comes from: the row ends with, say, "▶ 1 harmonic", and a click on that shows them.
 - **Newest first:** every signal as it was logged.
@@ -40,7 +40,7 @@ Filters, shared with the room report, narrow the log: *Strongest at least*, *Con
 
 On a swept band, *IQ snippets of new signals* records a short piece of IQ at each new signal, in memory only, to play or save as a sound or IQ WAV. The *Conversation hunter* stops at each new burst, lets the selected receiver listen while its squelch is open, then sweeps on; *Skip* and *Lock out* steer it, and constant carriers are ignored.
 
-*👁 Watch list, trends and heatmap* keeps named ranges and channels (right-click a signal to watch it): how busy each was per second, minute and hour, a heatmap of the swept range, a *Week grid* of busy % by weekday and hour, and a note when one is busier than usual. *Alert* shows a notice when a watched item has been active for the time you set; a *Desktop notification* (macOS and Linux) and a *Webhook* URL you type in are optional, and only the item's name, range and level are sent. *Keep history on disk* (off by default) keeps frequencies and levels only: a row a second for 7 days, a row a minute for 90 days, then a row an hour. The Monitor remembers its band, range and channel width between runs.
+The **Watch list** tab keeps named ranges and channels (right-click a signal to watch it): how busy each was per second, minute and hour, a heatmap of the swept range, a *Week grid* of busy % by weekday and hour, and a note when one is busier than usual. *Alert* shows a notice when a watched item has been active for the time you set; a *Desktop notification* (macOS and Linux) and a *Webhook* URL you type in are optional, and only the item's name, range and level are sent. *Keep history on disk* (off by default) keeps frequencies and levels only: a row a second for 7 days, a row a minute for 90 days, then a row an hour. The Monitor remembers its band, range and channel width between runs.
 
 **Listen with** *This computer's Bluetooth* or *Wi-Fi* (a monitor-mode dongle on Linux, nearby networks on a Mac) instead of the radio: each device or Wi-Fi channel shows its level, as "BT #N" or "Wi-Fi #N" numbered for this session, and addresses are never shown or kept. A level that rises 10 dB within a minute to −80 dBm or more alerts: a transmitter is getting closer. Not in the browser build.
 

@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 /// Columns and FFT size of the whole-file picture detection works on.
 const OV_COLS: usize = 1024;
 const OV_FFT: usize = 1024;
-const OV_H: f32 = 300.0;
+const OV_H: f32 = 220.0;
 const AXIS_W: f32 = 78.0;
 const AXIS_H: f32 = 18.0;
 const PLOT_H: f32 = 200.0;
@@ -230,6 +230,8 @@ pub(crate) struct Analyse {
     pub(crate) capture: bool,
     /// The Measure panel is open.
     measure: bool,
+    /// Beside the card: the groups instead of the emissions table.
+    groups_tab: bool,
     #[cfg(not(target_arch = "wasm32"))]
     recent: Option<Vec<String>>,
 }
@@ -257,6 +259,7 @@ impl Default for Analyse {
             over: Over::default(),
             capture: false,
             measure: false,
+            groups_tab: false,
             #[cfg(not(target_arch = "wasm32"))]
             recent: None,
         }
@@ -956,13 +959,11 @@ impl App {
             // Side by side when there is room, else the card under the list.
             if ui.available_width() >= 1100.0 {
                 ui.columns(2, |c| {
-                    groups(&mut c[0], an, &mut acts);
-                    table(&mut c[0], an, &mut acts);
+                    lists(&mut c[0], an, &mut acts);
                     card(&mut c[1], an, &around, &mut acts);
                 });
             } else {
-                groups(ui, an, &mut acts);
-                table(ui, an, &mut acts);
+                lists(ui, an, &mut acts);
                 ui.add_space(6.0);
                 card(ui, an, &around, &mut acts);
             }
@@ -984,7 +985,9 @@ impl App {
                 self.iq_measure(ui);
                 let an = &mut self.workbench.an;
                 theme::more(ui, "re-analysis settings", |ui| {
-                    theme::section_help(ui, "Re-analyse", "Analyse the picked emission again with your own centre, width, class or symbol rate, e.g. from the marked channel.");
+                    if theme::advanced() && !theme::fold(ui, "Re-analyse", "Analyse the picked emission again with your own centre, width, class or symbol rate, e.g. from the marked channel.") {
+                        return;
+                    }
                     over_form(ui, an, &mut acts);
                 });
             }
@@ -1189,7 +1192,7 @@ fn status(ui: &mut egui::Ui, an: &Analyse) {
     } else if let Some(ov) = &an.cur.ov {
         let n = an.cur.emissions.len();
         let done = an.cur.found.iter().flatten().count();
-        let text = if n == 0 { "No emissions found above the noise.".to_string() } else { format!("{n} emissions found, {done} analysed. Strongest first in the table; click one to read its card.") };
+        let text = if n == 0 { "No emissions found above the noise. Open another recording, or capture again with more gain.".to_string() } else { format!("{n} emissions found, {done} analysed. Click one in the list or the picture to read its card.") };
         ui.label(RichText::new(text).color(theme::TEXT_DIM)).on_hover_text(format!("Searched {} columns of {} each across {}", ov.cols.len(), fmt_hz(ov.bin_hz), fmt_hz(ov.rate)));
     }
 }
@@ -1428,9 +1431,26 @@ fn sorted(an: &Analyse) -> Vec<usize> {
     order
 }
 
+/// Beside the card: the emissions table or the groups, one at a time, so the rows show without scrolling.
+fn lists(ui: &mut egui::Ui, an: &mut Analyse, acts: &mut Vec<Act>) {
+    let (e, g) = (format!("Emissions ({})", an.cur.emissions.len()), format!("Groups ({})", an.cur.groups.len()));
+    theme::tabs(
+        ui,
+        &mut an.groups_tab,
+        &[
+            (false, e.as_str(), "Every emission found: click one to read its card, click a column to sort"),
+            (true, g.as_str(), "Emissions that look like one emitter: click a group to mark its members"),
+        ],
+    );
+    if an.groups_tab {
+        groups(ui, an, acts);
+    } else {
+        table(ui, an, acts);
+    }
+}
+
 /// The groups: emissions that look like one emitter (signal OSINT).
 fn groups(ui: &mut egui::Ui, an: &mut Analyse, acts: &mut Vec<Act>) {
-    theme::section(ui, "Groups");
     if an.cur.groups.is_empty() {
         ui.label(RichText::new("No repeating emitter yet: emissions with the same frequency and kind group here once analysed.").small().color(theme::TEXT_DIM));
         return;
@@ -1453,14 +1473,13 @@ fn groups(ui: &mut egui::Ui, an: &mut Analyse, acts: &mut Vec<Act>) {
 }
 
 fn table(ui: &mut egui::Ui, an: &mut Analyse, acts: &mut Vec<Act>) {
-    theme::section(ui, "Emissions");
     if an.cur.emissions.is_empty() {
         return;
     }
     let order = sorted(an);
     let members: Vec<usize> = an.group_hl.and_then(|g| an.cur.groups.get(g)).map(|g| g.members.clone()).unwrap_or_default();
     let mut sort = an.sort;
-    egui::ScrollArea::both().id_salt("an_table").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+    egui::ScrollArea::both().id_salt("an_table").max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
         egui::Grid::new("an_rows").striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
             for (k, h) in ["Time", "Frequency", "Bandwidth", "Duration", "Class", "Rate", "SNR", "Group"].iter().enumerate() {
                 let on = sort.0 == k;
@@ -1554,14 +1573,12 @@ fn card(ui: &mut egui::Ui, an: &mut Analyse, around: &Around, acts: &mut Vec<Act
                 }
             }
         });
-        if !r.evidence.is_empty() {
-            theme::section(ui, "Why");
+        if !r.evidence.is_empty() && theme::fold(ui, "Why", "What in the measurements points to this class") {
             for l in &r.evidence {
                 ui.label(format!("•  {l}"));
             }
         }
-        if !r.bits.is_empty() {
-            theme::section(ui, "Bits");
+        if !r.bits.is_empty() && theme::fold(ui, "Bits", "The bits recovered from the emission, its preamble and sync word marked") {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Preamble").small().background_color(theme::ACCENT.gamma_multiply(0.35)));
                 ui.label(RichText::new("Sync word").small().background_color(theme::GOOD.gamma_multiply(0.35)));
@@ -1578,49 +1595,50 @@ fn card(ui: &mut egui::Ui, an: &mut Analyse, around: &Around, acts: &mut Vec<Act
                 ui.add(egui::Label::new(RichText::new(format!("0x{}", &r.hex[..r.hex.len().min(512)])).monospace()).wrap());
             }
         }
-        theme::section(ui, "Identify");
-        let line = |ui: &mut egui::Ui, head: &str, text: &str| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(head).strong());
-                ui.label(text);
-            });
-        };
-        if f.identify.is_empty() {
-            line(ui, "Decoders:", "none in RustSDR is listed for this band");
-        }
-        for l in &f.identify {
-            line(ui, "Decoders:", l);
-        }
-        for s in &around.services {
-            line(ui, "Service:", s);
-        }
-        for b in &around.bands {
-            line(ui, "Band:", b);
-        }
-        if let Some(s) = &around.seen {
-            line(ui, "Seen before:", s);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        match &around.sigid {
-            None if around.downloading => _ = ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Downloading the Signal ID wiki…");
-            }),
-            None => {
-                if ui.button("Download Signal ID wiki").on_hover_text("Fetches the signal identification wiki's database once, to look up signals like this one by frequency, width and timing").clicked() {
-                    acts.push(Act::SigidDownload);
-                }
+        if theme::fold(ui, "Identify", "Which decoders, services and bands fit, whether it was heard before, and the Signal ID wiki's candidates") {
+            let line = |ui: &mut egui::Ui, head: &str, text: &str| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(head).strong());
+                    ui.label(text);
+                });
+            };
+            if f.identify.is_empty() {
+                line(ui, "Decoders:", "none in RustSDR is listed for this band");
             }
-            Some(list) if list.is_empty() => line(ui, "Signal ID wiki:", "no close match"),
-            Some(list) => {
-                for (title, why, dir) in list {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Signal ID wiki:").strong());
-                        if ui.link(title).on_hover_text("Open it in Identify").clicked() {
-                            acts.push(Act::SigidOpen(dir.clone()));
-                        }
-                        ui.label(RichText::new(why).small().color(theme::TEXT_DIM));
-                    });
+            for l in &f.identify {
+                line(ui, "Decoders:", l);
+            }
+            for s in &around.services {
+                line(ui, "Service:", s);
+            }
+            for b in &around.bands {
+                line(ui, "Band:", b);
+            }
+            if let Some(s) = &around.seen {
+                line(ui, "Seen before:", s);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            match &around.sigid {
+                None if around.downloading => _ = ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Downloading the Signal ID wiki…");
+                }),
+                None => {
+                    if ui.button("Download Signal ID wiki").on_hover_text("Fetches the signal identification wiki's database once, to look up signals like this one by frequency, width and timing").clicked() {
+                        acts.push(Act::SigidDownload);
+                    }
+                }
+                Some(list) if list.is_empty() => line(ui, "Signal ID wiki:", "no close match"),
+                Some(list) => {
+                    for (title, why, dir) in list {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Signal ID wiki:").strong());
+                            if ui.link(title).on_hover_text("Open it in Identify").clicked() {
+                                acts.push(Act::SigidOpen(dir.clone()));
+                            }
+                            ui.label(RichText::new(why).small().color(theme::TEXT_DIM));
+                        });
+                    }
                 }
             }
         }
@@ -1645,7 +1663,9 @@ fn card(ui: &mut egui::Ui, an: &mut Analyse, around: &Around, acts: &mut Vec<Act
 /// The modulation views of the selected emission's report.
 fn plots(ui: &mut egui::Ui, an: &mut Analyse) {
     let Some(r) = an.sel.and_then(|i| an.cur.found.get(i)?.as_ref()).map(|f| &f.report) else { return };
-    theme::section(ui, "Modulation views");
+    if theme::advanced() && !theme::fold(ui, "Modulation views", "") {
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         for p in Plot::ALL {
             ui.selectable_value(&mut an.plot, p, RichText::new(p.name()).size(14.0)).on_hover_text(p.help());

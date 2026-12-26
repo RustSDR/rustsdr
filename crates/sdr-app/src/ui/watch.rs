@@ -279,12 +279,12 @@ impl App {
         }
     }
 
-    /// Watch list, trends, heatmap, settings and export, inside the activity monitor.
+    /// Watch list, trends, heatmap, settings and export: the band monitor's Watch list tab.
     pub(crate) fn watch_body(&mut self, ui: &mut egui::Ui, from_mhz: f64, to_mhz: f64) {
         self.watch_sync();
-        egui::CollapsingHeader::new("👁  Watch list, trends and heatmap").default_open(theme::advanced()).show(ui, |ui| {
+        ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("➕  Watch this range").on_hover_text("Add the From–To range above to the watch list (make From and To equal for one channel). Right-click a signal below to watch just that signal.").clicked() {
+                if ui.button("➕  Watch this range").on_hover_text("Add the band or range above to the watch list. Right-click a signal in the Log to watch just that signal.").clicked() {
                     self.watch_add(from_mhz * 1e6, to_mhz * 1e6);
                 }
                 ui.label("Show");
@@ -369,7 +369,7 @@ impl App {
                         }
                         self.save_csv("rustsdr-watch-rollups.csv", &csv);
                     }
-                    if ui.button("💾  Export signals CSV…").on_hover_text("The signal list below").clicked() {
+                    if ui.button("💾  Export signals CSV…").on_hover_text("The signal log").clicked() {
                         let a = &self.rig.activity;
                         let csv = signals_csv(a.log.iter().chain(&a.active));
                         self.save_csv("rustsdr-signals.csv", &csv);
