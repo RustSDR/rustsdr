@@ -216,7 +216,7 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 - [ ] Meteor LRPT RGB composites (123 and 125), north-up flip, then a map projection from the orbit data. S, then M.
 - [ ] Meshtastic: more port numbers (traceroute, neighbour info, waypoint, map report, routing, power and air-quality telemetry), and the frequency slot computed from region and preset. S each.
 - [ ] LoRaWAN header for sync word 0x34 frames: DevAddr hashed, payload left opaque. S.
-- [ ] RDS: enhanced RadioText, RBDS call signs, PIN, and type-B groups when block 2 is lost (redsea, MIT); RDS2 and station logos later. S each, RDS2 L.
+- [ ] RDS: RDS2 (the extra subcarriers) and station logos. L.
 - [ ] DAB: SPI and slideshow carried in X-PAD; Journaline; check the 9 `[unverified]` MOT tags in `docs/specs/dab.md` against TS 101 499 and EN 301 234, which now download. S–M.
 - [ ] New device types: Nissan, Schrader FSK, solar valve-cap and Jeep tyre sensors (rtl_433, GPL-2.0-or-later); the missing Victron BLE records (inverter, Smart Lithium, Multi RS, Lynx BMS, VE.Bus, DC energy meter; victron-ble, Unlicense). S each.
 - [ ] rtl_433 flex decoder specs: an interpreter so users can add OOK/FSK devices and load `conf/*.conf` files. M.

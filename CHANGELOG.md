@@ -70,6 +70,8 @@ What changed for users, newest first. The git history has the detail.
 - The 5G cell scanner finds sync blocks up to 100 kHz off tune; the live LTE channel reads SIB1
   from real cells with a HackRF.
 - The FM station list no longer misses a station caught in a quiet moment.
+- RDS shows enhanced radio text, when the programme started (PIN) and North American call signs,
+  and a 15B group that loses its second block is read from its fourth.
 - Radiosondes: a fix further from the last good one than the balloon could have moved is dropped
   and the frame's other readings kept, so one bad frame no longer throws a sonde across the map; a
   new M10 or M20 shows from its second frame, so a bit error no longer invents a sonde.
