@@ -202,9 +202,6 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 
 - [ ] ADS-B Beast (TCP 30005) and SBS (TCP 30003) output for feeders and plotting tools. S–M.
 - [ ] Real recordings as golden tests, fetched by `testdata/golden.sh` and never committed: WSJT-X's WSPR sample (GPL-3.0); sdrmm's JJY, WWVB and DCF77, Meteor HRPT, GOES HRIT, GPS L1, UAT, Horus v1–v3 and end-of-train files (GPL-3.0). sdrmm's ISM and most wM-Bus files have no licence: local use only. S each.
-- [ ] AIS: tag AIS-SART, man-overboard and EPIRB-AIS by their MMSI prefixes 970, 972 and 974, not only by type 14 text. S.
-- [ ] DRM text messages: the 4 bytes per frame are split off in `plugins/channels/drm/src/lib.rs` and dropped. S.
-- [ ] 406 MHz first-generation beacons: BCH error correction with the decoder already in `plugins/channels/sarsat/src/sgb.rs`, not only the check. S.
 - [ ] ADS-B: repair two-bit CRC errors using each bit's confidence, and check the Mode S preamble more strictly. S.
 - [ ] FT8/FT4 ordered-statistics decoding after belief propagation, adapted from the OSD in `crates/js8`; a-priori decoding after that. M.
 - [ ] LoRa soft-decision demapping and Hamming decoding, and implicit-header frames (gr-lora_sdr, GPL-3.0): about 1–2 dB at the sensitivity limit. M.

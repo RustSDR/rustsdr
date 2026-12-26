@@ -667,11 +667,14 @@ fn analyse_signal() {
         wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
         "side panel did not appear"
     );
-    h.get_by_label("🔍 Decode").click();
-    assert!(
-        wait_until(&mut h, |h| h.query_by_label("Start What is this signal?").is_some()),
-        "the Decode page did not show What is this signal?"
-    );
+    // Hover first, and once more if a busy machine lost the click.
+    let decode = |h: &mut Harness<'static, App>| {
+        h.get_by_label("🔍 Decode").hover();
+        run_for(h, 20);
+        h.get_by_label("🔍 Decode").click();
+        wait_until(h, |h| h.query_by_label("Start What is this signal?").is_some())
+    };
+    assert!(decode(&mut h) || decode(&mut h), "the Decode page did not show What is this signal?");
     to_list(&mut h, "Start What is this signal?");
     h.get_by_label("Start What is this signal?").scroll_to_me();
     run_for(&mut h, 200);
@@ -2319,11 +2322,14 @@ fn signal_id_what_is_this() {
         wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()),
         "side panel did not appear"
     );
-    h.get_by_label("🔍 Decode").click();
-    assert!(
-        wait_until(&mut h, |h| h.query_by_label("Start What is this signal?").is_some()),
-        "the Decode page did not show What is this signal?"
-    );
+    // Hover first, and once more if a busy machine lost the click.
+    let decode = |h: &mut Harness<'static, App>| {
+        h.get_by_label("🔍 Decode").hover();
+        run_for(h, 20);
+        h.get_by_label("🔍 Decode").click();
+        wait_until(h, |h| h.query_by_label("Start What is this signal?").is_some())
+    };
+    assert!(decode(&mut h) || decode(&mut h), "the Decode page did not show What is this signal?");
     to_list(&mut h, "Start What is this signal?");
     h.get_by_label("Start What is this signal?").scroll_to_me();
     run_for(&mut h, 200);

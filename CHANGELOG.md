@@ -78,6 +78,12 @@ What changed for users, newest first. The git history has the detail.
 - `rustsdr listen --decode` without `--mode` plays only the decoders' own sound.
 
 ### App
+- AIS: AIS-SART, man-overboard and EPIRB-AIS devices are recognised by their MMSI and tagged in
+  the ship list and on the map; a real one pops up a notice once, test transmissions are marked as tests.
+- 406 MHz beacons: first-generation bursts with up to three wrong bits in the first part and two in
+  the second are corrected and decoded, and the line says how many bits were fixed.
+- DRM: the text message a station sends with its audio now shows on the DRM page, and the demo DRM
+  station sends one.
 - macOS notifications come from RustSDR itself: clicking one brings RustSDR forward instead of
   opening Script Editor (when started as RustSDR.app, as releases are).
 - FT8, FT4 and WSPR decodes go to programs that listen to WSJT-X (GridTracker, JTAlert,
