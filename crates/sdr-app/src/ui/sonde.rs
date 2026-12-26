@@ -331,6 +331,10 @@ pub(crate) struct Sonde {
     /// Nearby sondes from SondeHub: the request on its way, the notice being shown, the last answer.
     /// The dial frequency last sent to the running decoder.
     freq_sent: Option<f64>,
+    /// Overload: the last three `sonde_status` reports (15 s), and while stepped down the gain
+    /// before it and the gain set.
+    status: std::collections::VecDeque<(f64, u64, u64)>,
+    gain_cut: Option<(f64, f64)>,
     nearby_dl: Option<Download>,
     nearby_confirm: bool,
     nearby: Option<Vec<Nearby>>,
@@ -441,6 +445,39 @@ pub(crate) struct Nearby {
     pub when: String,
 }
 
+/// SNR (dB) at which a sonde that syncs but does not decode counts as overloading the tuner.
+const OVERLOAD_SNR_DB: f64 = 25.0;
+
+/// The overload rule on 15 s of `sonde_status` reports `(best SNR, syncs, frames)`: a sonde at
+/// least 25 dB above the noise whose sync words keep coming (5 or more) but whose frames do not
+/// steps the gain down 6 dB, at most 20 dB below `base` (the gain before the first step); once
+/// nothing strong is there it steps back up 3 dB at a time to `base`. `gains` are the device's
+/// steps (empty: any value); the nearest step past the target in that direction is taken.
+pub(crate) fn overload_step(gains: &[f64], g: f64, base: f64, window: &[(f64, u64, u64)]) -> Option<f64> {
+    let strong = window.iter().map(|w| w.0).fold(f64::NEG_INFINITY, f64::max) >= OVERLOAD_SNR_DB;
+    let (syncs, frames) = window.iter().fold((0, 0), |a, w| (a.0 + w.1, a.1 + w.2));
+    let pick = |want: f64, down: bool| -> Option<f64> {
+        if gains.is_empty() {
+            return Some(want);
+        }
+        let ok = |x: &&f64| if down { **x < g - 0.05 && **x >= base - 20.05 } else { **x > g + 0.05 && **x <= base + 0.05 };
+        let past: Vec<f64> = gains.iter().filter(ok).copied().filter(|&x| if down { x <= want + 0.05 } else { x >= want - 0.05 }).collect();
+        let any: Vec<f64> = gains.iter().filter(ok).copied().collect();
+        if down {
+            past.into_iter().reduce(f64::max).or_else(|| any.into_iter().reduce(f64::min))
+        } else {
+            past.into_iter().reduce(f64::min).or_else(|| any.into_iter().reduce(f64::max))
+        }
+    };
+    if strong && syncs >= 5 && frames == 0 && g > base - 19.95 {
+        pick((g - 6.0).max(base - 20.0), true)
+    } else if !strong && g < base - 0.05 {
+        pick((g + 3.0).min(base), false)
+    } else {
+        None
+    }
+}
+
 /// Great-circle distance, km.
 fn km(a: (f64, f64), b: (f64, f64)) -> f64 {
     let (dla, dlo) = ((b.0 - a.0).to_radians(), (b.1 - a.1).to_radians());
@@ -481,16 +518,66 @@ pub(crate) fn parse_nearby(b: &[u8], (lat, lon): (f64, f64)) -> Result<Vec<Nearb
 
 impl crate::app::App {
     /// The running sonde decoder learns where it is tuned, now and after every retune: each frame
-    /// carries it, and the iMet serial is built from it.
+    /// carries it, and the iMet serial is built from it. Once it stops, a gain stepped down for an
+    /// overload goes back.
     pub(crate) fn sonde_freq_sync(&mut self) {
-        let id = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("sonde"));
-        let (Some(id), Some(f)) = (id, self.decoder_dial()) else {
+        if self.rig.dec.running != Some("sonde") {
+            self.rig.dec.sonde.freq_sent = None;
+            // Stopped while stepped down for an overload: the gain goes back.
+            if let Some((base, _)) = self.rig.dec.sonde.gain_cut.take() {
+                self.sonde_set_gain(base);
+            }
+            self.rig.dec.sonde.status.clear();
+            return;
+        }
+        let (Some(id), Some(f)) = (self.rig.dec.channel, self.decoder_dial()) else {
             self.rig.dec.sonde.freq_sent = None;
             return;
         };
         if self.rig.dec.sonde.freq_sent != Some(f) {
             self.rig.dec.sonde.freq_sent = Some(f);
             self.rig.engine.send(sdr_core::Command::SetChannelSettings { id, settings: serde_json::json!({ "freq_hz": f }) });
+        }
+    }
+}
+
+impl crate::app::App {
+    fn sonde_set_gain(&mut self, g: f64) {
+        self.rig.dev_settings["gain_db"] = g.into();
+        self.rig.gain_changed_at = self.now;
+        self.rig.engine.send(sdr_core::Command::SetDeviceSettings(serde_json::json!({ "gain_db": g })));
+    }
+
+    /// A `sonde_status` report: the overload rule ([`overload_step`]) on the last 15 s. Only with
+    /// the gain set by hand (automatic gain would undo it); a gain the user changes meanwhile
+    /// becomes the new starting point.
+    pub(crate) fn sonde_status(&mut self, p: &Value) {
+        let Some(g) = self.rig.dev_settings["gain_db"].as_f64().filter(|_| !self.rig.auto_gain) else {
+            self.rig.dec.sonde.status.clear();
+            return;
+        };
+        let s = &mut self.rig.dec.sonde;
+        if s.gain_cut.is_some_and(|(_, set)| (set - g).abs() > 0.05) {
+            s.gain_cut = None;
+        }
+        s.status.push_back((p["snr_db"].as_f64().unwrap_or(-30.0), p["syncs"].as_u64().unwrap_or(0), p["frames"].as_u64().unwrap_or(0)));
+        if s.status.len() > 3 {
+            s.status.pop_front();
+        }
+        if s.status.len() < 3 {
+            return;
+        }
+        let base = s.gain_cut.map_or(g, |c| c.0);
+        let gains: Vec<f64> = self.rig.dev_settings["gains_db"].as_array().map(|g| g.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+        let window: Vec<_> = s.status.iter().copied().collect();
+        let Some(t) = overload_step(&gains, g, base, &window) else { return };
+        s.status.clear();
+        s.gain_cut = ((t - base).abs() > 0.05).then_some((base, t));
+        self.sonde_set_gain(t);
+        if t < g {
+            self.toast(format!("A strong sonde is overloading the receiver (heard but not decoding): gain down to {t:.1} dB"), false);
+        } else if (t - base).abs() <= 0.05 {
+            self.toast(format!("Overload over: gain back to {t:.1} dB"), false);
         }
     }
 }
@@ -1010,6 +1097,30 @@ mod tests {
         assert!((l[2].km - 91.6).abs() < 0.5, "{}", l[2].km);
         assert_eq!(l[1].alt, Some(2.0), "the latest of a time-keyed record");
         assert!(super::parse_nearby(b"[1,2]", (0.0, 0.0)).is_err());
+    }
+
+    #[test]
+    fn overload_steps_down_and_back() {
+        use super::overload_step as step;
+        let jammed = [(40.0, 3, 0), (41.0, 2, 0), (39.0, 4, 0)];
+        let gains = [0.9, 7.7, 14.4, 20.7, 29.7, 37.2, 43.4, 49.6];
+        // 6 dB down to the next step at or below, then again, never more than 20 dB below 49.6.
+        assert_eq!(step(&gains, 49.6, 49.6, &jammed), Some(43.4));
+        assert_eq!(step(&gains, 37.2, 49.6, &jammed), Some(29.7));
+        assert_eq!(step(&gains, 29.7, 49.6, &jammed), None, "20.7 would be 28.9 dB below");
+        assert_eq!(step(&[], 40.0, 40.0, &jammed), Some(34.0));
+        assert_eq!(step(&[], 22.0, 40.0, &jammed), Some(20.0));
+        // Decoding, too few syncs, or too weak: no step down.
+        assert_eq!(step(&gains, 49.6, 49.6, &[(40.0, 3, 0), (41.0, 2, 1), (39.0, 4, 0)]), None);
+        assert_eq!(step(&gains, 49.6, 49.6, &[(40.0, 1, 0), (41.0, 1, 0), (39.0, 1, 0)]), None);
+        assert_eq!(step(&gains, 49.6, 49.6, &[(20.0, 3, 0), (21.0, 2, 0), (19.0, 4, 0)]), None);
+        // Quiet again: 3 dB up at a time (the next step at or above), never past the start.
+        let quiet = [(5.0, 0, 0), (6.0, 0, 0), (4.0, 0, 0)];
+        assert_eq!(step(&gains, 29.7, 49.6, &quiet), Some(37.2));
+        assert_eq!(step(&gains, 43.4, 49.6, &quiet), Some(49.6));
+        assert_eq!(step(&gains, 49.6, 49.6, &quiet), None);
+        // Still strong but decoding now: hold.
+        assert_eq!(step(&gains, 37.2, 49.6, &[(40.0, 3, 3), (41.0, 2, 2), (39.0, 4, 4)]), None);
     }
 
     #[test]

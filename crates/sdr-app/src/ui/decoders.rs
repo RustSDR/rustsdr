@@ -1375,6 +1375,10 @@ impl App {
             self.rig.dec.symbols = p;
             return;
         }
+        if kind == "sonde_status" {
+            self.sonde_status(&p);
+            return;
+        }
         if kind == "wxsat_soft" {
             #[cfg(not(target_arch = "wasm32"))]
             self.save_wx_soft(&p);

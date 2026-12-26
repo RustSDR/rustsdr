@@ -5151,3 +5151,39 @@ fn aircraft_doppler_page_sends_its_fix_to_position() {
     assert!(wait_until(&mut h, |h| h.query_by_label("Acoustic Doppler (aircraft)").is_some()), "no acoustic fix row");
     assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("55.70000° N, 12.30000° E").count() == 2), "the fix and the combined one");
 }
+
+#[test]
+fn sonde_overload_steps_the_gain_down_and_back() {
+    let mut h = harness(Some("demo"));
+    run_for(&mut h, 100);
+    h.state_mut().run_decoder(Some("sonde"));
+    run_for(&mut h, 100);
+    h.state_mut().set_device_settings(serde_json::json!({ "gain_db": 40.0 }));
+    run_for(&mut h, 50);
+    let gain = |h: &mut Harness<'static, App>| h.state().device_settings()["gain_db"].as_f64();
+    assert_eq!(gain(&mut h), Some(40.0), "the demo radio keeps a gain set for the test");
+    let status = |snr: f64, syncs: u64, frames: u64| serde_json::json!({ "snr_db": snr, "syncs": syncs, "frames": frames, "secs": 5.0 });
+    // 15 s of a strong sonde whose sync words come but whose frames do not: 6 dB down.
+    for _ in 0..3 {
+        h.state_mut().decoded("sonde_status", status(40.0, 3, 0));
+    }
+    run_for(&mut h, 20);
+    assert_eq!(gain(&mut h), Some(34.0));
+    // Quiet: 3 dB back up per 15 s, to where it was.
+    for want in [37.0, 40.0] {
+        for _ in 0..3 {
+            h.state_mut().decoded("sonde_status", status(5.0, 0, 0));
+        }
+        run_for(&mut h, 20);
+        assert_eq!(gain(&mut h), Some(want));
+    }
+    // Stopped while stepped down: the gain goes back.
+    for _ in 0..3 {
+        h.state_mut().decoded("sonde_status", status(40.0, 3, 0));
+    }
+    run_for(&mut h, 20);
+    assert_eq!(gain(&mut h), Some(34.0));
+    h.state_mut().run_decoder(None);
+    run_for(&mut h, 20);
+    assert_eq!(gain(&mut h), Some(40.0));
+}

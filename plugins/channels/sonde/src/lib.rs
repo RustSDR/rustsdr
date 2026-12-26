@@ -46,6 +46,7 @@ pub mod m10;
 pub mod meisei;
 pub mod mrz;
 pub mod rs92;
+mod frametime;
 mod rs41ptu;
 mod track;
 mod xdata;
@@ -349,13 +350,37 @@ impl Slicer {
 fn sync(window: u64, pat: u64, n: u32, tol: u32) -> Option<bool> {
     let mask = if n >= 64 { !0 } else { (1u64 << n) - 1 };
     let w = window & mask;
-    if (w ^ pat).count_ones() <= tol {
+    let got = if (w ^ pat).count_ones() <= tol {
         Some(false)
     } else if (w ^ !pat & mask).count_ones() <= tol {
         Some(true)
     } else {
         None
+    };
+    if got.is_some() {
+        SYNCS.with(|c| c.set(c.get().wrapping_add(1)));
     }
+    got
+}
+
+thread_local! {
+    /// Sync words caught on this thread; `Sonde::process` takes the difference over its own call,
+    /// which runs on one thread, so channels on other threads do not mix in.
+    static SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How often the receiver reports its state (`sonde_status`).
+const STATUS_S: f64 = 5.0;
+
+/// Sync words caught, frames decoded and the best SNR since the last `sonde_status`, and the
+/// seconds that covers: a strong sonde whose syncs come but whose frames do not is overloading
+/// the tuner (the app then steps the gain down).
+#[derive(Default)]
+struct Status {
+    syncs: u32,
+    frames: u32,
+    snr: Option<f64>,
+    secs: f64,
 }
 
 /// The spec's plausibility rule: a fix out of range (or lat = lon = 0, "no fix") is dropped, the
@@ -567,6 +592,11 @@ struct Sonde {
     raw: Vec<f32>,
     /// Each sonde's last accepted fix, to drop implausible jumps; timed by `clock_s`.
     tracks: track::Tracks,
+    /// Each sonde's timed frames, to time those that came without.
+    frame_time: frametime::FrameTime,
+    status: Status,
+    /// A finished `sonde_status` payload, for the channel to send.
+    report: Option<Value>,
     /// Seconds of signal processed so far.
     clock_s: f64,
 }
@@ -614,6 +644,9 @@ impl Sonde {
             disc_w: Vec::new(),
             raw: Vec::new(),
             tracks: track::Tracks::default(),
+            frame_time: frametime::FrameTime::default(),
+            status: Status::default(),
+            report: None,
             clock_s: 0.0,
         }
     }
@@ -663,12 +696,25 @@ impl Sonde {
         self.fm_w.process(&self.wide_out, &mut self.disc_w);
         self.dc_w.process(&mut self.disc_w);
         let mut out = Vec::new();
+        let syncs = SYNCS.with(std::cell::Cell::get);
         let (disc, disc_w, raw) = (std::mem::take(&mut self.disc), std::mem::take(&mut self.disc_w), std::mem::take(&mut self.raw));
         for ((&d, &w), &r) in disc.iter().zip(&disc_w).zip(&raw) {
             out.extend(self.demod(d, w, r));
         }
         (self.disc, self.disc_w, self.raw) = (disc, disc_w, raw);
         out.extend(self.horus.process(&self.dec_out));
+        let st = &mut self.status;
+        st.syncs = st.syncs.wrapping_add(SYNCS.with(std::cell::Cell::get).wrapping_sub(syncs));
+        st.frames += out.len() as u32;
+        st.snr = match (st.snr, self.snr.db()) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        st.secs += self.dec_out.len() as f64 / self.rate;
+        if st.secs >= STATUS_S {
+            let st = std::mem::take(&mut self.status);
+            self.report = Some(serde_json::json!({ "syncs": st.syncs, "frames": st.frames, "snr_db": st.snr, "secs": st.secs }));
+        }
         // The spec's absolute limits are for the other types (the RS41 is CRC-gated); the track
         // check is for every type.
         out.iter_mut().filter(|t| t.model != "RS41").for_each(sane);
@@ -678,6 +724,7 @@ impl Sonde {
         let (snr, freq) = (self.snr.db(), self.imet4.freq_hz.map(|f| (f / 1e3).round() / 1e3));
         for t in &mut out {
             (t.snr_db, t.freq_mhz) = (snr, freq);
+            self.frame_time.fill(t, now);
         }
         out
     }
@@ -867,6 +914,9 @@ impl RxChannel for Sonde {
                 kind: "sonde".into(),
                 payload: serde_json::to_value(&t).unwrap_or_default(),
             });
+        }
+        if let Some(payload) = self.report.take() {
+            out.events.push(PluginEvent { source: 0, kind: "sonde_status".into(), payload });
         }
     }
 
@@ -1156,13 +1206,7 @@ pub(crate) mod testutil {
         for c in iq.chunks(4096) {
             ch.process(c, &mut out);
         }
-        out.events
-            .into_iter()
-            .map(|e| {
-                assert_eq!(e.kind, "sonde");
-                serde_json::from_value(e.payload).unwrap()
-            })
-            .collect()
+        out.events.into_iter().filter(|e| e.kind == "sonde").map(|e| serde_json::from_value(e.payload).unwrap()).collect()
     }
 }
 
@@ -1377,6 +1421,27 @@ mod tests {
             assert!((t.lat.unwrap() - 55.6).abs() < 1e-3, "rate {rate}: lat {:?}", t.lat);
             assert!((t.alt_m.unwrap() - 25_000.0).abs() < 50.0, "rate {rate}");
         }
+    }
+
+    #[test]
+    fn status_every_five_seconds() {
+        let rate = 48_000.0;
+        let (f, _) = demo_frame(7, 55.6, 12.6, 25_000.0, -60.0);
+        let mut iq = testutil::iq(&gfsk_freq(&on_air_bits(&f), rate, 2_400.0), rate, 1_200.0);
+        let quiet = testutil::iq(&[], rate, 0.0);
+        while iq.len() < (rate * 5.5) as usize {
+            iq.extend(&quiet);
+        }
+        let mut ch: Box<dyn RxChannel> = SondePlugin.create(Value::Null, rate).unwrap();
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(4800) {
+            ch.process(c, &mut out);
+        }
+        let status: Vec<&Value> = out.events.iter().filter(|e| e.kind == "sonde_status").map(|e| &e.payload).collect();
+        assert_eq!(status.len(), 1, "one report in 5.5 s");
+        let st = status[0];
+        assert_eq!(st["frames"], 1);
+        assert!(st["syncs"].as_u64().unwrap() >= 1 && st["snr_db"].as_f64().unwrap() > 15.0, "{st}");
     }
 
     #[test]

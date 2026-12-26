@@ -55,6 +55,8 @@ There is no scan for radiosondes. Pick a frequency from the list, or look in the
 
 ## Nothing decodes?
 
+**A balloon close by** (on its way down near you, or just launched) can be so strong it overloads the receiver: its signal shows clearly but nothing decodes. With the gain set by hand, RustSDR notices this (a strong signal whose frame starts are heard but whose frames never decode for 15 s), turns the gain down 6 dB at a time (at most 20 dB) with a note on screen, and turns it back up once the strong signal is gone or the decoder is stopped. With automatic gain on it leaves the gain alone.
+
 - Check the time. Most sondes are in the air only for about two hours after each launch.
 - Check the type on SondeHub. An RS92 shows a position only after you download the GPS almanac, and only from a fresh one (a few weeks at most). Other types (Lockheed Martin LMS6, Meteo-Radiy MRZ-H1, Meteosis, Changfeng, …) are not decoded.
 - Tune to within about 3 kHz of the sonde's frequency, and correct the clock error first (📡 Radio › *Calibrate…*). RustSDR repairs up to 12 wrong bytes in each half of an RS41 frame and follows a small frequency offset from frame to frame, but the first frame needs the receiver close.

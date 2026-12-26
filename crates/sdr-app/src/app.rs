@@ -890,6 +890,12 @@ impl App {
 
     /// A decoder's event, handled as if the decoder had sent it, with the WSJT-X output on and sent
     /// to `wsjtx` (tests listen there).
+    /// A decoder event as if the running decoder sent it (for UI tests).
+    #[doc(hidden)]
+    pub fn decoded(&mut self, kind: &str, payload: serde_json::Value) {
+        self.on_decoded(kind, payload, None);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[doc(hidden)]
     pub fn decoded_with_wsjtx(&mut self, wsjtx: &str, kind: &str, payload: serde_json::Value) {

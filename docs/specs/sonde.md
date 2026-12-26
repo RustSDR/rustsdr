@@ -117,6 +117,17 @@ Every frame also carries `freq_mhz`, the `freq_hz` setting to the kHz (the app s
 every retune), and `snr_db`: the wide (±12 kHz) channel's SNR from the envelope's second and fourth moments
 (M2M4, as FSK keeps the envelope constant) in 50 ms blocks, the best of the last second's 20.
 
+A frame without its own time takes the sonde's last timed frame plus the frame difference times the period
+learned from its timed frames (at least 10 frames apart, 0.2–2.5 s a frame, gaps up to 60 frames), marked
+`extra.time_estimated`.
+
+Every 5 s the receiver sends a `sonde_status` event: `syncs` (sync words caught, by every type using the shared
+sync search: RS41, RS92, DFM, M10/M20, iMet-54, Meisei, MRZ), `frames` (decoded), `snr_db` (the best) and `secs`.
+The app steps the gain down 6 dB when 15 s of them show SNR ≥ 25 dB, 5 or more syncs and no frame (a close sonde
+overloads the tuner while the converter still reads about −30 dBFS, so clip detection misses it), at most 20 dB
+below where it was, then 3 dB back up per 15 s once nothing reaches 25 dB; only with the gain set by hand, and
+the gain goes back when the decoder stops.
+
 RS41 calibration table (816 bytes, 51 fragments of 16): besides the temperature coefficients, `extra` gets
 `subtype` (ASCII at 0x218, 10 bytes), `mainboard` (0x222, 10), `firmware` (u32 LE at 0x015 = 10000·major +
 100·minor + patch, shown "2.02.15"), `burst_kill` (byte 0x02B ≠ 0) and `kill_countdown_s` (u16 LE at 0x320,
