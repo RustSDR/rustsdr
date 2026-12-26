@@ -80,6 +80,8 @@ What changed for users, newest first. The git history has the detail.
   measured pressure; before the calibration is in, no guessed values are shown.
 - RS41 sondes show their subtype (RS41-SG, -SGP, -SGM), firmware, mainboard, whether burst kill
   is on and the kill countdown once it runs.
+- iMet-1-RS sondes are told apart from the iMet-4 and get the same ID SondeHub gives them; a
+  sonde silent for a minute is treated as new.
 - RS92 sondes give their temperature, humidity and pressure once their calibration is in.
 - A balloon's track can be saved as GPX (position, height and the sonde's time) from the
   Radiosondes panel.
