@@ -87,7 +87,7 @@ sources (`bench-fixtures-v1` release assets).
 ---
 
 ### adsb — Aircraft map (ADS-B / Mode S)
-Our decoder: 1090 MHz PPM at 8 MS/s internally, CRC-24 with 1-bit repair (DF17/18 only), DF4/5/20/21 altitude and squawk,
+Our decoder: 1090 MHz PPM at 8 MS/s internally, CRC-24 with 1-bit repair and 2-bit repair of the least confident bits (DF17/18 only), DF4/5/20/21 altitude and squawk,
 and ADS-B TC 1–4 (callsign), TC 9–18 (airborne position, global and local CPR) and TC 19 subtypes 1–2 (ground velocity).
 Nothing else is parsed. The only recording it was checked on is synthetic: `TODO.md` still lists "ADS-B with a 1090 MHz
 antenna" as open.

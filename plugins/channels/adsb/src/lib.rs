@@ -2,7 +2,8 @@
 //! aircraft, a few times a second) and an `adsb` stats event.
 //!
 //! Demodulation: magnitude, linearly resampled to 8 MS/s (4 samples per 0.5 µs chip), preamble
-//! search at both sample phases, PPM bits, CRC-24 with single-bit repair for DF17/18.
+//! search at both sample phases, PPM bits with a confidence each, CRC-24 with one-bit repair and
+//! two-bit repair among the least confident bits for DF17/18.
 
 pub mod fisb;
 pub mod modes;
@@ -33,6 +34,23 @@ const STALE_S: f64 = 60.0;
 const REPORT_S: f64 = 0.25;
 /// Global CPR fixes further than ~300 NM from the receiver are rejected as decode errors.
 const MAX_RANGE_KM: f64 = 555.0;
+/// Two-bit repair tries pairs among this many least confident bits (66 pairs).
+const REPAIR_BITS: usize = 12;
+
+/// Energy in the centre of the 0.5 µs chip starting `us` after start sample `at`.
+fn chip(m: &[f32], at: usize, us: f64) -> f32 {
+    let k = at + (us * SPU as f64) as usize;
+    (m[k + 1] + m[k + 2]) * 0.5
+}
+
+/// The preamble's shape at a start sample: each quiet chip away from the pulses (2-3 µs, 5.5-7.5 µs)
+/// below half the pulses' mean, and at least three of the four pulses (0, 1, 3.5, 4.5 µs) above the
+/// loudest of them (real bursts often lose the first pulse).
+fn preamble(m: &[f32], at: usize) -> bool {
+    let p = [0.0, 1.0, 3.5, 4.5].map(|u| chip(m, at, u));
+    let quiet = [2.0, 2.5, 5.5, 6.0, 6.5, 7.0].map(|u| chip(m, at, u)).into_iter().fold(0.0f32, f32::max);
+    quiet < p.iter().sum::<f32>() / 8.0 && p.iter().filter(|&&x| x > quiet).count() >= 3
+}
 
 /// Equirectangular distance (km) between two lat/lon points; good enough at a few hundred km.
 fn approx_km(a: (f64, f64), b: (f64, f64)) -> f64 {
@@ -140,6 +158,8 @@ pub struct Adsb {
     tracks: HashMap<u32, Track>,
     syndromes: Vec<u32>,
     good: u32,
+    /// Good messages that needed a bit repair.
+    repaired: u32,
     /// This block's magnitudes, each worked out once (resampling reads each about 3 times at 2.4 MS/s).
     abs: Vec<f32>,
 }
@@ -154,7 +174,7 @@ impl Adsb {
                 crc_remainder(&b)
             })
             .collect();
-        Self { settings, step: input_rate / (SPU as f64 * 1e6), pos: 0.0, prev: 0.0, mag: Vec::new(), noise: 0.0, now_s: 0.0, next_report_s: 0.0, tracks: HashMap::new(), syndromes, good: 0, abs: Vec::new() }
+        Self { settings, step: input_rate / (SPU as f64 * 1e6), pos: 0.0, prev: 0.0, mag: Vec::new(), noise: 0.0, now_s: 0.0, next_report_s: 0.0, tracks: HashMap::new(), syndromes, good: 0, repaired: 0, abs: Vec::new() }
     }
 
     /// The magnitudes in `self.abs` resampled to 8 MS/s, appended to `self.mag`.
@@ -204,11 +224,7 @@ impl Adsb {
         let mut sum = 0.0f64;
         while i + MSG_SAMPLES + 3 * SPU < m.len() {
             sum += m[i] as f64;
-            // Energy in the centre of the 0.5 µs chip starting at `us`, for a start sample `at`.
-            let c = |at: usize, us: f64| {
-                let k = at + (us * SPU as f64) as usize;
-                (m[k + 1] + m[k + 2]) * 0.5
-            };
+            let c = |at: usize, us: f64| chip(m, at, us);
             // Preamble: pulses at 0, 1, 3.5, 4.5 µs, gaps elsewhere until the data at 8 µs.
             let contrast = |at: usize| {
                 let high = (c(at, 0.0) + c(at, 1.0) + c(at, 3.5) + c(at, 4.5)) / 4.0;
@@ -224,17 +240,21 @@ impl Adsb {
                     let (hb, lb) = contrast(b);
                     (ha - la).total_cmp(&(hb - lb))
                 }).unwrap();
-                let decoded = (best.saturating_sub(2).max(i)..=best + 2).find_map(|start| {
-                    // PPM: each 1 µs bit is a pulse in its first (1) or second (0) half.
+                let decoded = (best.saturating_sub(2).max(i)..=best + 2).filter(|&start| preamble(m, start)).find_map(|start| {
+                    // PPM: each 1 µs bit is a pulse in its first (1) or second (0) half; how far apart
+                    // the two halves are is the bit's confidence.
                     let bit = |k: usize| {
                         let s = start + (8 + k) * SPU;
-                        (m[s + 1] + m[s + 2] > m[s + 5] + m[s + 6]) as u8
+                        let (a, b) = (m[s + 1] + m[s + 2], m[s + 5] + m[s + 6]);
+                        ((a > b) as u8, (a - b).abs())
                     };
-                    let df = (0..5).fold(0, |a, k| (a << 1) | bit(k) as u32);
+                    let df = (0..5).fold(0, |a, k| (a << 1) | bit(k).0 as u32);
                     let n = len_for_df(df);
-                    self.check((0..n).map(bit).collect()).map(|(bits, icao)| (bits, icao, n, start))
+                    let (bits, conf): (Vec<u8>, Vec<f32>) = (0..n).map(bit).unzip();
+                    self.check(bits, &conf).map(|(bits, icao, fixed)| (bits, icao, fixed, n, start))
                 });
-                if let Some((bits, icao, n, start)) = decoded {
+                if let Some((bits, icao, fixed, n, start)) = decoded {
+                    self.repaired += fixed as u32;
                     found.push((bits, icao));
                     i = start + (8 + n) * SPU;
                     continue;
@@ -254,8 +274,10 @@ impl Adsb {
         i
     }
 
-    /// CRC check (with one-bit repair for ADS-B). Returns the message and its aircraft address.
-    fn check(&self, mut bits: Vec<u8>) -> Option<(Vec<u8>, u32)> {
+    /// CRC check, with repair for ADS-B: one flipped bit anywhere, or two among the least confident
+    /// (`conf`: one per bit, larger is surer; empty for none). Returns the message, its aircraft address
+    /// and whether it was repaired.
+    fn check(&self, mut bits: Vec<u8>, conf: &[f32]) -> Option<(Vec<u8>, u32, bool)> {
         let df = field(&bits, 0, 5);
         let rem = crc_remainder(&bits);
         match df {
@@ -263,18 +285,28 @@ impl Adsb {
             18 if matches!(field(&bits, 5, 3), 4 | 7) => None,
             17 | 18 => {
                 if rem != 0 {
-                    let k = self.syndromes.iter().position(|s| *s == rem)?;
-                    if k < 5 {
-                        return None; // a repaired DF would change the format; not trustworthy
+                    // The CRC is linear: a pair's syndrome is the XOR of the two single-bit ones. The DF
+                    // bits are left out: a repaired DF would change the format; not trustworthy.
+                    let one = self.syndromes.iter().position(|s| *s == rem).filter(|&k| k >= 5).map(|k| vec![k]);
+                    let two = || {
+                        let mut weak: Vec<usize> = (5..conf.len().min(bits.len())).collect();
+                        weak.sort_by(|&a, &b| conf[a].total_cmp(&conf[b]));
+                        weak.truncate(REPAIR_BITS);
+                        weak.iter().enumerate().find_map(|(x, &a)| weak[x + 1..].iter().find(|&&b| self.syndromes[a] ^ self.syndromes[b] == rem).map(|&b| vec![a, b]))
+                    };
+                    for k in one.or_else(two)? {
+                        bits[k] ^= 1;
                     }
-                    bits[k] ^= 1;
                 }
                 let icao = field(&bits, 8, 24);
-                Some((bits, icao))
+                Some((bits, icao, rem != 0))
             }
-            11 => (rem & !0x7F == 0).then(|| (field(&bits, 8, 24), bits)).map(|(a, b)| (b, a)),
+            11 => (rem & !0x7F == 0).then(|| {
+                let icao = field(&bits, 8, 24);
+                (bits, icao, false)
+            }),
             // Address/parity overlay: only trust addresses we already know from DF11/17/18.
-            0 | 4 | 5 | 16 | 20 | 21 => self.tracks.contains_key(&rem).then_some((bits, rem)),
+            0 | 4 | 5 | 16 | 20 | 21 => self.tracks.contains_key(&rem).then_some((bits, rem, false)),
             _ => None,
         }
     }
@@ -387,7 +419,7 @@ impl Adsb {
             }
             !stale
         });
-        out.events.push(PluginEvent { source: 0, kind: "adsb".into(), payload: serde_json::json!({ "messages": self.good, "aircraft": self.tracks.len() }) });
+        out.events.push(PluginEvent { source: 0, kind: "adsb".into(), payload: serde_json::json!({ "messages": self.good, "repaired": self.repaired, "aircraft": self.tracks.len() }) });
     }
 }
 
@@ -505,6 +537,77 @@ mod tests {
         assert_eq!(planes[0].callsign.as_deref(), Some("KLM1023"));
     }
 
+    #[test]
+    fn repairs_two_unsure_bits_only() {
+        let ch = Adsb::new(Settings::default(), 2_000_000.0);
+        let good = modes::from_hex("8D4840D6202CC371C32CE0576098");
+        let mut bad = good.clone();
+        bad[40] ^= 1;
+        bad[77] ^= 1;
+        // The two flipped bits are the least confident: repaired back to the frame that was sent.
+        let mut conf = vec![1.0; 112];
+        conf[40] = 0.05;
+        conf[77] = 0.1;
+        assert_eq!(ch.check(bad.clone(), &conf), Some((good.clone(), 0x4840D6, true)));
+        // The flipped bits look sure and others look unsure: no pair of the unsure ones has this
+        // syndrome (that would need a four-bit codeword), so the frame is dropped, not mis-repaired.
+        let mut conf = vec![1.0; 112];
+        for k in (10..34).step_by(2) {
+            conf[k] = 0.05;
+        }
+        assert_eq!(ch.check(bad.clone(), &conf), None);
+        // Without confidences only one-bit repair is tried.
+        assert_eq!(ch.check(bad, &[]), None);
+        // Through the demodulator: the same pair with both halves of each bit nearly equal.
+        let mut iq = burst("8D4840D6202CC371C32CE0576098", 8_000_000.0, 30.0);
+        for k in [40, 77] {
+            // At 8 MS/s each bit is 8 samples from 8 µs + 30 µs lead; the wrong half slightly stronger.
+            let s = (30 + 8 + k) * 8;
+            let (on, off) = if good[k] == 1 { (s + 4, s) } else { (s, s + 4) };
+            for j in 0..4 {
+                iq[on + j] = Complex32::new(0.30, 0.0);
+                iq[off + j] = Complex32::new(0.25, 0.0);
+            }
+        }
+        iq.extend(vec![Complex32::default(); 2_400_000]);
+        let mut ch = Adsb::new(Settings::default(), 8_000_000.0);
+        let mut out = ChannelOutput::default();
+        for c in iq.chunks(16_384) {
+            ch.process(c, &mut out);
+        }
+        assert_eq!((ch.good, ch.repaired), (1, 1));
+        assert_eq!(ch.tracks[&0x4840D6].a.callsign.as_deref(), Some("KLM1023"));
+    }
+
+    #[test]
+    fn preamble_rejects_noise_and_broken_shapes() {
+        let mut x = 7u32;
+        let noise: Vec<f32> = (0..200_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as f32 / u32::MAX as f32
+            })
+            .collect();
+        // At most a stray start in 100k (the noise floor check also has to pass before this one).
+        assert!((0..noise.len() - MSG_SAMPLES).filter(|&i| preamble(&noise, i)).count() < 3);
+        let shape = |pulses: &[f64], level: f32| {
+            let mut m = vec![0.01f32; MSG_SAMPLES];
+            for &u in pulses {
+                let k = (u * SPU as f64) as usize;
+                m[k..k + SPU / 2].fill(level);
+            }
+            m
+        };
+        assert!(preamble(&shape(&[0.0, 1.0, 3.5, 4.5], 1.0), 0));
+        assert!(preamble(&shape(&[1.0, 3.5, 4.5], 1.0), 0), "first pulse lost");
+        // Two pulses missing, energy in the gaps, or a carrier.
+        assert!(!preamble(&shape(&[1.0, 4.5], 1.0), 0));
+        assert!(!preamble(&shape(&[0.0, 1.0, 2.0, 2.5, 3.5, 4.5, 6.0, 6.5], 1.0), 0));
+        assert!(!preamble(&vec![1.0; MSG_SAMPLES], 0));
+    }
+
     /// Aircraft seen, and how many of them have each field set.
     fn summary(planes: &[Aircraft]) -> String {
         let mut n: std::collections::BTreeMap<String, usize> = Default::default();
@@ -542,7 +645,7 @@ mod tests {
             println!("{a:?}");
         }
         // What this decoder read from the file when the check was added: fewer is a regression.
-        assert!(ch.good >= 319, "{} messages", ch.good);
+        assert!(ch.good >= 324, "{} messages", ch.good);
         let [a] = &planes[..] else { panic!("{} aircraft", planes.len()) };
         assert_eq!((a.icao.as_str(), a.callsign.as_deref()), ("4D2023", Some("AMC421")));
         assert!((a.lat.unwrap() - 36.956).abs() < 0.01 && (a.lon.unwrap() - 13.858).abs() < 0.01);
@@ -564,7 +667,7 @@ mod tests {
                 continue;
             }
             lines += 1;
-            if let Some((bits, icao)) = ch.check(modes::from_hex(hex)) {
+            if let Some((bits, icao, _)) = ch.check(modes::from_hex(hex), &[]) {
                 used += 1;
                 let i = modes::decode_with(&bits, icao, &ch.known(icao));
                 let df = field(&bits, 0, 5);
