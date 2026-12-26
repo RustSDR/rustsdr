@@ -59,6 +59,8 @@ What changed for users, newest first. The git history has the detail.
   issued and the sending station, plus the end of message; the three copies of a burst show once.
 
 ### Decoders improved
+- LoRa: Meshtastic traceroutes, neighbour lists, waypoints, map reports, acknowledgements and
+  routing errors, power and air-quality telemetry; LoRaWAN frame headers with devices as labels.
 - Cubesats: CAPE-3 FEC frames, Swiatowid image packets, many more BY70-1 frames, and no false
   BEESAT-1 frames.
 - Meteor LRPT keeps every frame of a real N2-4 pass.
