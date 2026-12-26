@@ -329,6 +329,8 @@ pub(crate) struct Sonde {
     /// Each balloon's profile, oldest first, and its last fix (lat, lon, app time).
     pub(crate) profile: HashMap<String, (Vec<Level>, Option<Fix>)>,
     /// Nearby sondes from SondeHub: the request on its way, the notice being shown, the last answer.
+    /// The dial frequency last sent to the running decoder.
+    freq_sent: Option<f64>,
     nearby_dl: Option<Download>,
     nearby_confirm: bool,
     nearby: Option<Vec<Nearby>>,
@@ -475,6 +477,22 @@ pub(crate) fn parse_nearby(b: &[u8], (lat, lon): (f64, f64)) -> Result<Vec<Nearb
         .collect();
     out.sort_by(|a, b| a.km.total_cmp(&b.km));
     Ok(out)
+}
+
+impl crate::app::App {
+    /// The running sonde decoder learns where it is tuned, now and after every retune: each frame
+    /// carries it, and the iMet serial is built from it.
+    pub(crate) fn sonde_freq_sync(&mut self) {
+        let id = self.rig.dec.channel.filter(|_| self.rig.dec.running == Some("sonde"));
+        let (Some(id), Some(f)) = (id, self.decoder_dial()) else {
+            self.rig.dec.sonde.freq_sent = None;
+            return;
+        };
+        if self.rig.dec.sonde.freq_sent != Some(f) {
+            self.rig.dec.sonde.freq_sent = Some(f);
+            self.rig.engine.send(sdr_core::Command::SetChannelSettings { id, settings: serde_json::json!({ "freq_hz": f }) });
+        }
+    }
 }
 
 impl Sonde {
@@ -719,6 +737,8 @@ impl App {
                     ("Battery", f(p, "battery_v", "V", 1)),
                     ("Satellites", p["sats"].as_u64().map_or("–".into(), |n| n.to_string())),
                     ("Frame", p["frame"].as_u64().map_or("–".into(), |n| n.to_string())),
+                    ("Frequency", f(p, "freq_mhz", "MHz", 3)),
+                    ("Signal (SNR)", f(p, "snr_db", "dB", 1)),
                 ] {
                     ui.label(RichText::new(label).color(theme::TEXT_DIM));
                     ui.label(RichText::new(value).monospace());

@@ -757,6 +757,12 @@ fn demo_sonde_on_map() {
         h.query_by_label("TELEMETRY").is_some(),
         "no telemetry panel for the selected balloon"
     );
+    // The decoder was told where it is tuned, so the frames carry it (the SNR value is checked in
+    // the plugin's tests).
+    assert!(
+        wait_until(&mut h, |h| h.query_by_label("405.100 MHz").is_some()),
+        "the frames carry no frequency"
+    );
     // And it is shown on the map, which opens on the balloons.
     h.get_by_label("Show on the map").click();
     assert!(

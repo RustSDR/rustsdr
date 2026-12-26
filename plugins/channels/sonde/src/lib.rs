@@ -139,6 +139,12 @@ pub struct Telemetry {
     pub humidity_pct: Option<f64>,
     /// Air pressure, hPa, on sondes with a pressure sensor (RS41-SGP, some M20).
     pub pressure_hpa: Option<f64>,
+    /// Where the receiver was tuned (the `freq_hz` setting), MHz to the kHz.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freq_mhz: Option<f64>,
+    /// Signal-to-noise in the ±12 kHz channel, dB, from the envelope moments (M2M4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snr_db: Option<f64>,
     /// Horus: the bytes the payload's owner defines (v2's nine custom bytes, v3's `customData`), hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_hex: Option<String>,
@@ -478,7 +484,48 @@ fn descramble(frame: &mut [u8]) {
 /// MRZ-N1) and a wide (M10/M20, iMet-4, SRS-C50) channel filter, each FM-demodulated; every type's demodulator runs on its
 /// stream at once. The RS41 part recovers the bit clock, finds the frame sync, packs and
 /// descrambles, then parses; its calibration (needed for temperature) is kept per serial.
+/// Signal-to-noise of the wide (±12 kHz) channel from the envelope's second and fourth moments
+/// (M2M4: every sonde is FSK, so its envelope is constant and the spread is noise), in 50 ms blocks.
+/// A frame reports the best block of the last second, so the noise after a burst does not count.
+#[derive(Default)]
+struct Snr {
+    block: usize,
+    m2: f64,
+    m4: f64,
+    n: usize,
+    recent: std::collections::VecDeque<f64>,
+}
+
+impl Snr {
+    fn new(rate: f64) -> Self {
+        Self { block: (rate / 20.0) as usize, ..Default::default() }
+    }
+
+    fn push(&mut self, x: &[Complex32]) {
+        for z in x {
+            let p = z.norm_sqr() as f64;
+            (self.m2, self.m4, self.n) = (self.m2 + p, self.m4 + p * p, self.n + 1);
+            if self.n == self.block {
+                let (m2, m4) = (self.m2 / self.n as f64, self.m4 / self.n as f64);
+                let s = (2.0 * m2 * m2 - m4).max(0.0).sqrt();
+                self.recent.push_back(if m2 > 0.0 { 10.0 * (s / (m2 - s).max(1e-12 * m2)).log10() } else { -30.0 });
+                if self.recent.len() > 20 {
+                    self.recent.pop_front();
+                }
+                (self.m2, self.m4, self.n) = (0.0, 0.0, 0);
+            }
+        }
+    }
+
+    /// The best of the last second's blocks, dB to 0.1, at most 60 (the estimate's useful range).
+    fn db(&self) -> Option<f64> {
+        let best = self.recent.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        best.is_finite().then(|| (best.clamp(-30.0, 60.0) * 10.0).round() / 10.0)
+    }
+}
+
 struct Sonde {
+    snr: Snr,
     nco: Nco,
     dec: Decimator,
     narrow: Fir,
@@ -531,6 +578,7 @@ impl Sonde {
         let rate = input_rate / factor as f64;
         let taps = ((rate / 1_500.0) as usize) | 1;
         Self {
+            snr: Snr::new(rate),
             nco: Nco::new(0.0, input_rate),
             dec: Decimator::new(factor),
             // GFSK 4800 bit/s, ~2.4 kHz deviation: ~±7 kHz occupied (DFM and RS92 fit too).
@@ -605,6 +653,7 @@ impl Sonde {
         self.wide_out.extend_from_slice(&self.dec_out);
         self.narrow.process(&mut self.dec_out);
         self.wide.process(&mut self.wide_out);
+        self.snr.push(&self.wide_out);
         self.disc.clear();
         self.fm_n.process(&self.dec_out, &mut self.disc);
         self.raw.clear();
@@ -626,6 +675,10 @@ impl Sonde {
         self.clock_s += self.dec_out.len() as f64 / self.rate;
         let now = self.clock_s;
         out.retain_mut(|t| self.tracks.check(t, now));
+        let (snr, freq) = (self.snr.db(), self.imet4.freq_hz.map(|f| (f / 1e3).round() / 1e3));
+        for t in &mut out {
+            (t.snr_db, t.freq_mhz) = (snr, freq);
+        }
         out
     }
 
@@ -1310,11 +1363,17 @@ mod tests {
         for rate in [48_000.0, 240_000.0] {
             let (f, _) = demo_frame(7, 55.6, 12.6, 25_000.0, -60.0);
             let freq = gfsk_freq(&on_air_bits(&f), rate, 2_400.0);
-            let got = testutil::run(&testutil::iq(&freq, rate, 1_200.0), rate, Value::Null);
+            let got = testutil::run(&testutil::iq(&freq, rate, 1_200.0), rate, serde_json::json!({ "freq_hz": 403_000_400.0 }));
             let t = got.last().expect("decoded a frame off air");
             assert_eq!(t.model, "RS41");
             assert_eq!(t.serial, SERIAL);
             assert_eq!(t.frame, 7);
+            // Unit signal, white noise of 0.015 over the input's band, 24 kHz of it kept: 21.2 dB at
+            // 48 kS/s, 28.2 at 240.
+            let want = 10.0 * (rate / (0.015 * 24_000.0f64)).log10();
+            let snr = t.snr_db.expect("an SNR");
+            assert!((snr - want).abs() < 1.5, "rate {rate}: SNR {snr}, want {want:.1}");
+            assert_eq!(t.freq_mhz, Some(403.0));
             assert!((t.lat.unwrap() - 55.6).abs() < 1e-3, "rate {rate}: lat {:?}", t.lat);
             assert!((t.alt_m.unwrap() - 25_000.0).abs() < 50.0, "rate {rate}");
         }

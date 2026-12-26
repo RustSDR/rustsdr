@@ -103,10 +103,19 @@ of the frame kept. A rejected fix never becomes the reference, three rejects tha
 sonde silent for 6 h is forgotten. A new M10/M20 serial must read `YMM-P-SNNNN` with a month of 01–12 and be heard
 twice within 60 s before it is reported.
 
-Frame time (every type but the Meisei): `extra.time_utc` HH:MM:SS, plus `extra.date_utc` YYYY-MM-DD where the
-sonde sends a date or GPS week. GPS-time types (RS41 block 0x7C, M20, RS92) subtract 18 leap seconds; the M10
-Trimble subtracts the leap seconds it sends at 0x1F; the DFM, M10 Gtop, iMet, MRZ-N1, SRS-C50 and Horus send UTC.
-The RS92's week comes from the receiver's clock, so it is only stamped once a fix is solved.
+Frame time: `extra.time_utc` HH:MM:SS, plus `extra.date_utc` YYYY-MM-DD where the sonde sends a date or GPS
+week. GPS-time types (RS41 block 0x7C, M20, RS92) subtract 18 leap seconds; the M10 Trimble subtracts the leap
+seconds it sends at 0x1F; the DFM, M10 Gtop, iMet, MRZ-N1, SRS-C50, Meisei and Horus are taken as UTC. The RS92's
+week comes from the receiver's clock, so it is only stamped once a fix is solved. Meisei (frame kind = high byte of
+value 7, 0x30 the GPS frame): the iMS-100's GPS frame has milliseconds into the minute (value 10, big-endian),
+hour and minute bytes (11) and the date as decimal DD·1000 + MM·10 + the year's last digit (12), the decade from
+the receiver's clock; the RS-11G's time is in its 0x31 frame (milliseconds little-endian, then hour and minute) and
+its date in the next GPS frame (year byte + 0x700 at value 22's low byte, month and day in 23), stamped only when
+that frame directly follows, with the half second between them added.
+
+Every frame also carries `freq_mhz`, the `freq_hz` setting to the kHz (the app sends its dial at start and on
+every retune), and `snr_db`: the wide (±12 kHz) channel's SNR from the envelope's second and fourth moments
+(M2M4, as FSK keeps the envelope constant) in 50 ms blocks, the best of the last second's 20.
 
 RS41 calibration table (816 bytes, 51 fragments of 16): besides the temperature coefficients, `extra` gets
 `subtype` (ASCII at 0x218, 10 bytes), `mainboard` (0x222, 10), `firmware` (u32 LE at 0x015 = 10000·major +

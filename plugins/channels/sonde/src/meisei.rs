@@ -9,7 +9,7 @@
 //! rs1729/RS `demod/mod/meisei100mod.c` (GPL-3.0, © zilog80; the BCH generator, the field notes and
 //! the temperature and humidity from the calibration table); see THIRD_PARTY.md.
 
-use super::{Slicer, Telemetry, sync};
+use super::{Slicer, Telemetry, days, stamp, sync};
 
 pub const CHIP_RATE: f64 = 2400.0;
 const SYNC: u64 = 0xAAA5_6A65_9A99;
@@ -124,11 +124,29 @@ pub struct Meisei {
     cal: Cal,
     /// The thermistor reference count.
     f_ref: Option<u16>,
+    /// RS-11G: the time of day (s) its odd frame sent, with that frame's number.
+    tod: Option<(u16, f64)>,
+}
+
+/// The year ending in `digit` at or before `now_year` (the iMS-100 sends only the last digit).
+fn year_of(digit: i64, now_year: i64) -> i64 {
+    now_year - (now_year - digit).rem_euclid(10)
+}
+
+/// Seconds since the GPS epoch of a UTC date and second of the day, if the date is a real one.
+fn epoch_secs(y: i64, mo: i64, d: i64, sod: i64) -> Option<i64> {
+    ((1..=12).contains(&mo) && (1..=31).contains(&d) && (0..86_400).contains(&sod)).then(|| (days(y, mo, d) - days(1980, 1, 6)) * 86_400 + sod)
+}
+
+/// Hour and minute bytes (value 11) and milliseconds into the minute as a second of the day.
+fn second_of_day(hm: u16, ms: u16) -> Option<f64> {
+    let (h, m) = ((hm >> 8) as f64, (hm & 0xFF) as f64);
+    (h < 24.0 && m < 60.0 && ms < 60_000).then(|| h * 3600.0 + m * 60.0 + ms as f64 / 1000.0)
 }
 
 impl Meisei {
     pub fn new(rate: f64) -> Self {
-        Self { slicer: Slicer::new(CHIP_RATE, rate), window: 0, chips: None, cal: [None; 64], f_ref: None }
+        Self { slicer: Slicer::new(CHIP_RATE, rate), window: 0, chips: None, cal: [None; 64], f_ref: None, tod: None }
     }
 
     /// Feeds one discriminator sample.
@@ -168,6 +186,12 @@ impl Meisei {
             3 if ims => self.f_ref = v[6].or(self.f_ref),
             _ => {}
         }
+        // The frame kind (high byte of value 7): 0x30 the GPS frame, 0x31 the other one, which on
+        // the RS-11G carries the time of day (milliseconds little-endian).
+        let kind = v[7]? >> 8;
+        if !ims && kind == 0x31 {
+            self.tod = v[10].zip(v[11]).and_then(|(ms, hm)| second_of_day(hm, ms.swap_bytes())).map(|s| (seq, s));
+        }
         if seq % 2 == 1 {
             return None;
         }
@@ -190,12 +214,31 @@ impl Meisei {
             t.alt_m = i32v(17).map(|a| (a >> 8) as f64 / 100.0);
             // Knots × 100.
             t.speed_ms = v[22].map(|s| s as f64 / 194.3844);
+            // UTC: milliseconds into the minute (10), hour and minute (11), the date as decimal
+            // DD·1000 + MM·10 + the year's last digit (12).
+            if kind == 0x30
+                && let (Some(sod), Some(date)) = (v[10].zip(v[11]).and_then(|(ms, hm)| second_of_day(hm, ms)), v[12])
+            {
+                let (d, mo, yd) = (date as i64 / 1000, date as i64 / 10 % 100, date as i64 % 10);
+                let now_year = super::civil((super::imet4::system_clock() / 86_400.0) as i64).0;
+                if let Some(secs) = epoch_secs(year_of(yd, now_year), mo, d, sod as i64) {
+                    stamp(&mut t, secs, true);
+                }
+            }
         } else {
             t.lat = i32v(13).map(|a| a as f64 / 1e7);
             t.lon = i32v(15).map(|a| a as f64 / 1e7);
             t.alt_m = i32v(17).map(|a| a as f64 / 100.0);
             t.speed_ms = v[19].map(|s| s as f64 / 100.0);
             t.climb_ms = v[21].map(|c| c as i16 as f64 / 100.0);
+            // The date here (year byte + 0x700, month, day), the time from the frame just before,
+            // half a second earlier.
+            if let (0x30, Some(ym), Some(md), Some((at, sod))) = (kind, v[22], v[23], self.tod)
+                && at.wrapping_add(1) == seq
+                && let Some(secs) = epoch_secs((ym & 0xFF) as i64 + 0x700, (md >> 8) as i64, (md & 0xFF) as i64, (sod + 0.5) as i64 % 86_400)
+            {
+                stamp(&mut t, secs, true);
+            }
         }
         Some(t)
     }
@@ -288,6 +331,7 @@ mod tests {
             [v[15], v[16]] = [(12_340_980u32 >> 16) as u16, 12_340_980u32 as u16];
             [v[17], v[18]] = [(1_234_567u32 >> 8) as u16, (1_234_567u32 << 8) as u16];
             v[22] = 1944; // 10 m/s in knots × 100
+            (v[10], v[11], v[12]) = (42_000, 11 << 8 | 30, 26_126); // 11:30:42, 26 December, year …6
             out.push(v);
         }
         out
@@ -302,9 +346,27 @@ mod tests {
         assert!((t.lat.unwrap() - 55.6761).abs() < 1e-6 && (t.lon.unwrap() - 12.5683).abs() < 1e-6, "{t:?}");
         assert!((t.alt_m.unwrap() - 12_345.67).abs() < 1e-9 && (t.speed_ms.unwrap() - 10.0).abs() < 0.01);
         assert_eq!((t.temperature_c, t.humidity_pct), (Some(30.0), Some(50.0)));
+        assert_eq!((&t.extra["time_utc"], &t.extra["date_utc"]), (&"11:30:42".into(), &format!("{}-12-26", year_of(6, crate::civil((crate::imet4::system_clock() / 86_400.0) as i64).0)).into()));
+        assert_eq!((year_of(6, 2026), year_of(6, 2029), year_of(7, 2026)), (2026, 2026, 2017));
         // Inside the table: 44.9 kΩ lies between 40 kΩ (0 °C) and 50 kΩ (−10 °C).
         let mid = temperature(&m.cal, 417, 1000, 53, 33, 12).unwrap();
         assert!((-10.0..0.0).contains(&mid), "{mid}");
+    }
+
+    #[test]
+    fn rs11g_time_from_the_odd_frame_and_date_from_the_even() {
+        let mut m = Meisei::new(48_000.0);
+        m.cal[0] = Some(54_321.0);
+        let mut odd = [0u16; 24];
+        (odd[0], odd[7], odd[10], odd[11]) = (9, 0x31A2, 41_500u16.swap_bytes(), 11 << 8 | 30); // 11:30:41.5
+        assert!(m.frame(&odd.map(Some)).is_none());
+        let mut even = [0u16; 24];
+        (even[0], even[7], even[22], even[23]) = (10, 0x30A2, 2026 - 0x700, 12 << 8 | 26);
+        let t = m.frame(&even.map(Some)).unwrap();
+        assert_eq!((t.model.as_str(), &t.extra["time_utc"], &t.extra["date_utc"]), ("RS-11G", &"11:30:42".into(), &"2026-12-26".into()));
+        // A frame missed in between: no time.
+        even[0] = 12;
+        assert!(!m.frame(&even.map(Some)).unwrap().extra.contains_key("time_utc"));
     }
 
     #[test]

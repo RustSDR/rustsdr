@@ -4422,6 +4422,7 @@ impl eframe::App for App {
         }
         self.trunk_tick();
         self.narrow_mode_sync();
+        self.sonde_freq_sync();
         for e in sdr_catalog::take_errors() {
             self.error(e);
         }
