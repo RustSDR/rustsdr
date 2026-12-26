@@ -80,6 +80,8 @@ What changed for users, newest first. The git history has the detail.
   measured pressure; before the calibration is in, no guessed values are shown.
 - RS41 sondes show their subtype (RS41-SG, -SGP, -SGM), firmware, mainboard, whether burst kill
   is on and the kill countdown once it runs.
+- Every sonde in view: a band that decodes every radiosonde within about ±1 MHz at once, each
+  balloon on its own channel, with the frequencies listed in the panel.
 - A sonde close enough to overload the receiver (heard but not decoding) turns the gain down
   6 dB at a time, and back once it is gone; sonde frames without their own time get one from
   the frames around them, marked as estimated.
