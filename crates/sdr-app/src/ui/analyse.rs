@@ -701,6 +701,7 @@ impl App {
             an.cache.remove(id);
         }
         an.id = id.to_string();
+        an.capture = false; // a recording is loaded; fold the capture panel away from the signal
         (an.sel, an.group_hl, an.view, an.db, an.tex, an.tile, an.tile_tex, an.tile_asked) = (None, None, None, None, None, None, None, None);
         match an.cache.remove(id) {
             Some(mut fs) => {
@@ -956,18 +957,20 @@ impl App {
             status(ui, an);
             overview(ui, an, &wb.iq.mem, &mut acts);
             ui.add_space(6.0);
-            // Side by side when there is room, else the card under the list.
+            // Split workspace: the spectrogram above, then the emission list on the left with the
+            // picked emission's card and modulation views together on the right. Narrow: stacked.
             if ui.available_width() >= 1100.0 {
                 ui.columns(2, |c| {
                     lists(&mut c[0], an, &mut acts);
                     card(&mut c[1], an, &around, &mut acts);
+                    theme::more(&mut c[1], "modulation views", |ui| plots(ui, an));
                 });
             } else {
                 lists(ui, an, &mut acts);
                 ui.add_space(6.0);
                 card(ui, an, &around, &mut acts);
+                theme::more(ui, "modulation views", |ui| plots(ui, an));
             }
-            theme::more(ui, "modulation views", |ui| plots(ui, an));
             ui.add_space(6.0);
             let an = &mut self.workbench.an;
             ui.separator();
@@ -1210,8 +1213,10 @@ fn texture(ctx: &egui::Context, name: &str, cols: &[Vec<f32>], db: (f32, f32)) -
 
 /// The overview: the whole recording's spectrogram with every emission boxed and labelled.
 fn overview(ui: &mut egui::Ui, an: &mut Analyse, mem: &FileDevices, acts: &mut Vec<Act>) {
+    // The spectrogram tracks the window height (bounded), so a tall window gives a taller picture.
+    let ov_h = (ui.ctx().content_rect().height() * 0.40).clamp(OV_H, 520.0);
     let Some(ov) = an.cur.ov.clone() else {
-        ui.allocate_exact_size(vec2(ui.available_width(), OV_H + AXIS_H), egui::Sense::hover());
+        ui.allocate_exact_size(vec2(ui.available_width(), ov_h + AXIS_H), egui::Sense::hover());
         return;
     };
     let full = [0.0, ov.dur_s, ov.f_lo, ov.f_lo + ov.rate];
@@ -1242,7 +1247,7 @@ fn overview(ui: &mut egui::Ui, an: &mut Analyse, mem: &FileDevices, acts: &mut V
     });
     let db = an.db.unwrap_or(auto);
     let width = ui.available_width().max(200.0);
-    let (outer, resp) = ui.allocate_exact_size(vec2(width, OV_H + AXIS_H), egui::Sense::click_and_drag());
+    let (outer, resp) = ui.allocate_exact_size(vec2(width, ov_h + AXIS_H), egui::Sense::click_and_drag());
     let rect = Rect::from_min_max(pos2(outer.left() + AXIS_W, outer.top()), pos2(outer.right(), outer.bottom() - AXIS_H));
     let [mut t0, mut t1, mut f0, mut f1] = an.view.unwrap_or(full);
 
