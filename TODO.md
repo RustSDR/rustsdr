@@ -213,7 +213,6 @@ What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use ye
 - [ ] APRS/AX.25: parallel slicers with bit-flip retry, then FX.25 (ideas from Dire Wolf, GPL-2.0-or-later). M.
 - [ ] SoapySDR bridge: per-stage gains, device settings (SDRplay notch and IF mode, bias tee), ppm and DC/IQ correction. S–M.
 - [ ] `rustsdr test`: count dropped USB bytes exactly with the RTL2832U test-mode counter. S.
-- [ ] Meteor LRPT RGB composites (123 and 125), north-up flip, then a map projection from the orbit data. S, then M.
 - [ ] Meshtastic: tune to a private channel's frequency slot from a region, preset and channel name picked in the app (the rule is `meshtastic::frequency_hz`). S.
 - [ ] RDS: RDS2 (the extra subcarriers) and station logos. L.
 - [ ] DAB: SPI and slideshow carried in X-PAD; Journaline; check the 9 `[unverified]` MOT tags in `docs/specs/dab.md` against TS 101 499 and EN 301 234, which now download. S–M.

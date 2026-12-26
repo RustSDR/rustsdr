@@ -64,6 +64,9 @@ What changed for users, newest first. The git history has the detail.
 - Cubesats: CAPE-3 FEC frames, Swiatowid image packets, many more BY70-1 frames, and no false
   BEESAT-1 frames.
 - Meteor LRPT keeps every frame of a real N2-4 pass.
+- Meteor LRPT shows RGB 123 and 125 false-colour pictures with the channels lined up by scan time,
+  turns a northbound pass north up (by itself from the orbit, or by hand) and saves the picture
+  shown as PNG; N2-3 and N2-4 pictures land in the right place on the map also from a recording.
 - Inmarsat aero reads the aircraft's own T-channel bursts and no longer loses the last frame.
 - HFDL finds weak bursts it missed and retries bursts whose messages fail their check.
 - DAB weighs each carrier by its own noise, so a station still plays next to a narrowband
