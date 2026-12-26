@@ -715,12 +715,59 @@ fn rate_beside_spike(bw: f64) -> f64 {
 /// Decoders with probes inside (`sdr_plugin_api::Probe`).
 const PROBED: [&str; 4] = ["digital", "ais", "dvbt", "dab"];
 
+/// The tabs of a running decoder's page, one view at a time.
+#[derive(Default, Clone, Copy, PartialEq)]
+pub(crate) enum DecTab {
+    #[default]
+    Table,
+    Map,
+    Signal,
+    Send,
+    Settings,
+}
+
+/// Decoders whose page has a Send tab: JS8 and FT8 answer (desktop), APRS and WSPR test signals.
+fn sends(id: &str) -> bool {
+    (matches!(id, "js8" | "ft8") && !cfg!(target_arch = "wasm32")) || matches!(id, "aprs" | "wspr")
+}
+
+/// Decoders whose Table lists devices by ID, with their pulses or bits in the Signal tab.
+const DEVICE_LISTS: [&str; 10] = ["ism", "zwave", "wmbus", "ble_adv", "zigbee", "nrf24", "ant", "badger_orion", "homeauto", "wisun"];
+
+/// Station symbols another decoder puts on the map; APRS stations carry any other one.
+const OWN_SYMBOLS: [&str; 12] = ["ship", "sonde", "gnss", "tetra", "stdc", "wspr", "hfdl", "beacon", "iridium", "iridium_beam", "radio", "mesh"];
+
+/// Whether a station with `symbol` belongs to decoder `id` (for its Map tab); `None`: the decoder has no map.
+fn on_its_map(id: &str, symbol: &str) -> Option<bool> {
+    Some(match id {
+        "ais" | "dsc" => symbol == "ship",
+        "sarsat" => symbol == "beacon",
+        "iridium" => symbol.starts_with("iridium"),
+        "digital" => symbol == "radio",
+        "lora" => symbol == "mesh" || !OWN_SYMBOLS.contains(&symbol),
+        "aprs" => !OWN_SYMBOLS.contains(&symbol),
+        "sonde" | "gnss" | "tetra" | "stdc" | "wspr" | "hfdl" => symbol == id,
+        _ => return None,
+    })
+}
+
+/// The Map tab's map: OpenStreetMap tiles (cached as the main Map caches them) and its view.
+pub(crate) struct DecMap {
+    tiles: walkers::HttpTiles,
+    memory: walkers::MapMemory,
+    framed: bool,
+}
+
 /// What a tab's decoder is doing and what it heard.
 #[derive(Default)]
 pub(crate) struct DecoderState {
     pub running: Option<&'static str>,
-    /// The decoder's page shows its Settings tab (band, options, scans) instead of what it decoded.
-    pub settings_tab: bool,
+    /// The tab the decoder's page shows: what it decoded, its map, its signal, sending or settings.
+    pub tab: DecTab,
+    /// A Start pressed while another decoder runs: the decoder (card key) waiting for "Stop it and start".
+    pub confirm: Option<&'static str>,
+    /// The Map tab's own map (tiles and where it looks).
+    pub map: Option<DecMap>,
     /// The probes inside the decoder are open, and their latest views by name.
     pub probes: bool,
     pub inside: BTreeMap<String, Value>,
@@ -891,6 +938,9 @@ impl App {
     pub(crate) fn start_decoder(&mut self, id: &'static str) {
         let at = self.rig.dec.at.take();
         let Some(d) = def(id) else { return };
+        if self.rig.dec.last_started != Some(id) {
+            self.rig.dec.tab = DecTab::Table;
+        }
         self.claim_radio(id);
         self.show_analysis = false;
         if self.rig.dec.running.is_some() {
@@ -2145,124 +2195,100 @@ impl App {
 
     /// Cards for the channel decoders in the Decode tab.
     /// One catalogue decoder's card (the Decode list sorts these with the other cards by title).
-    pub(crate) fn decoder_card(&mut self, ui: &mut egui::Ui, search: &mut Search, d: &DecoderDef) {
-        let hw = self.rig.device.as_ref().is_some_and(|d| d.driver != "file");
-        let mut texts = vec![d.title, d.what];
-        texts.extend(d.bands().iter().map(|b| b.0));
-        if !search.shows(&texts) {
-            return;
-        }
+    /// The band a decoder listens on, as a menu; picking another while it runs retunes the radio.
+    pub(crate) fn band_picker(&mut self, ui: &mut egui::Ui, d: &'static DecoderDef) {
         let on = self.rig.dec.running == Some(d.id);
-        let mut pressed = false;
-        theme::card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (label, fill, tip) = if on {
-                        ("Stop", theme::BAD.linear_multiply(0.6), "Stop this decoder. The receiver stays where it is.")
-                    } else {
-                        ("Start", theme::ACCENT.linear_multiply(0.5), "Tune the selected receiver to the frequency below and start decoding. Any other running decoder stops first.")
-                    };
-                    let btn = egui::Button::new(RichText::new(label).strong()).fill(fill).min_size(Vec2::new(64.0, 26.0));
-                    pressed = theme::named(
-                        ui.add_enabled(hw || on, btn)
-                            .on_hover_text(tip)
-                            .on_disabled_hover_text("Needs a radio (RTL-SDR, HackRF…) or the demo radio: a recording cannot be retuned to this frequency."),
-                        &format!("{label} {}", d.title),
-                    )
-                    .clicked();
-                    // The title takes what the button leaves, wrapping instead of running under it.
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(d.title).strong().size(14.5)).wrap());
-                    });
-                });
-            });
-            crate::ui::catalogue::summary_label(ui, d.what);
-            let mut band = *self.rig.dec.band.get(d.id).unwrap_or(&0);
-            egui::ComboBox::from_id_salt(("band", d.id))
-                .width((ui.available_width() - 30.0).max(120.0))
-                .truncate()
-                .selected_text(d.bands().get(band).map_or("", |b| b.0))
-                .show_ui(ui, |ui| {
-                    for (i, (label, _, why, _)) in d.bands().iter().enumerate() {
-                        ui.selectable_value(&mut band, i, *label).on_hover_text(*why);
-                    }
-                })
-                .response
-                .on_hover_text("Which frequency to listen on. Changing it while running retunes the radio.");
-            if band != *self.rig.dec.band.get(d.id).unwrap_or(&0) {
-                self.rig.dec.band.insert(d.id, band);
-                if on {
-                    self.start_decoder(d.id);
+        let mut band = *self.rig.dec.band.get(d.id).unwrap_or(&0);
+        egui::ComboBox::from_id_salt(("band", d.id))
+            .width(ui.available_width().clamp(120.0, 320.0))
+            .truncate()
+            .selected_text(d.bands().get(band).map_or("", |b| b.0))
+            .show_ui(ui, |ui| {
+                for (i, (label, _, why, _)) in d.bands().iter().enumerate() {
+                    ui.selectable_value(&mut band, i, *label).on_hover_text(*why);
                 }
-            }
-            if let Some((_, name, g)) = sdr_ch_flow::decoder_graphs().into_iter().find(|g| g.0 == d.id)
-                && ui.small_button("🔀 Open as flowgraph").on_hover_text(format!("This decoder's signal processing as blocks in the Flowgraph tab ({name}), ending in its protocol block")).clicked()
-            {
-                self.flow.load(g);
-                self.go_to("flow");
-            }
-            if PROBED.contains(&d.id) {
-                self.probes_inside(ui, d.id, on);
-            }
-            if d.id == "nrf24" {
-                self.shockburst_control(ui);
-            }
-            if d.id == "digital" {
-                self.speech_controls(ui);
-                self.directory_controls(ui);
-                self.trunk_controls(ui);
-            }
+            })
+            .response
+            .on_hover_text("Which frequency to listen on. Changing it while running retunes the radio.");
+        if band != *self.rig.dec.band.get(d.id).unwrap_or(&0) {
+            self.rig.dec.band.insert(d.id, band);
             if on {
-                let mut n = match d.id {
-                    "ism" | "zwave" | "wmbus" | "ble_adv" | "zigbee" | "ant" | "badger_orion" | "homeauto" | "wisun" => format!("{} devices heard", self.rig.dec.devices.values().filter(|x| x.kind == d.id).count()),
-                    "nrf24" => {
-                        let devs: Vec<&Device> = self.rig.dec.devices.values().filter(|x| x.kind == "nrf24").collect();
-                        let busy: std::collections::BTreeSet<u64> = devs.iter().filter_map(|x| x.last["channel"].as_u64()).collect();
-                        let busy: Vec<String> = busy.iter().map(u64::to_string).collect();
-                        format!("{} devices heard · busy channels: {}", devs.len(), if busy.is_empty() { "none yet".into() } else { busy.join(", ") })
-                    }
-                    "aprs" => format!("{} stations heard", self.rig.dec.stations.len()),
-                    "remote_id" | "droneid" => format!("{} drones heard", self.drones.list.len()),
-                    "dect" => format!("{} base stations heard", self.rig.dec.dect.bases.len()),
-                    "gnss" => format!(
-                        "{} satellites",
-                        self.rig.dec.gnss.snapshot.as_ref().and_then(|s| s["svs"].as_array().map(Vec::len)).unwrap_or(0)
-                    ),
-                    "lora" => format!("{} nodes · {} messages", self.rig.dec.stations.len(), self.rig.dec.log.len()),
-                    "vor" => vor_line(&self.rig.dec.vor.1),
-                    "rtty" => format!("{} characters", self.rig.dec.text.len()),
-                    "psk" => format!("{} signals", self.rig.dec.psk.len()),
-                    "sstv" => format!("{} pictures", self.rig.dec.pics.len()),
-                    "dab" => format!("{} stations", self.rig.dec.dab["ensemble"]["services"].as_array().map_or(0, Vec::len)),
-                    "freedv" => crate::ui::freedv::summary(&self.rig.dec.freedv),
-                    "drm" => self.rig.dec.drm["station"]["label"].as_str().filter(|s| !s.is_empty()).map_or_else(|| "searching…".into(), |l| l.to_string()),
-                    _ => match self.rig.dec.log.len() {
-                        1 => "1 message".into(),
-                        n => format!("{n} messages"),
-                    },
-                };
-                if d.id == "cellscan" {
-                    self.calibration_line(ui);
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                if d.id == "gnss" {
-                    self.galileo_codes(ui, true);
-                }
-                if d.id == "dvbt" {
-                    n = format!("{} multiplexes found", self.rig.dec.dvbt.found.values().filter(|p| p["kind"] != "none").count());
-                }
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(n).small().color(theme::GOOD));
-                    if !self.rig.dec.show && ui.small_button("Show").on_hover_text("Open the window with everything decoded so far").clicked() {
-                        self.rig.dec.show = true;
-                    }
-                });
+                self.start_decoder(d.id);
             }
-        });
+        }
+    }
+
+    /// What a running decoder has so far, in words: "4 devices heard", "6 satellites", "Following TG 9".
+    pub(crate) fn decoder_count(&self, d: &DecoderDef) -> String {
+        if self.rig.dec.scans.get(d.id).is_some_and(|s| s.scan_stop().is_some()) {
+            return "Scanning the bands…".into();
+        }
+        let st = &self.rig.dec;
+        match d.id {
+            id if DEVICE_LISTS.contains(&id) && id != "nrf24" => format!("{} heard", plural(st.devices.values().filter(|x| x.kind == id).count(), "device")),
+            "nrf24" => {
+                let devs: Vec<&Device> = st.devices.values().filter(|x| x.kind == "nrf24").collect();
+                let busy: std::collections::BTreeSet<u64> = devs.iter().filter_map(|x| x.last["channel"].as_u64()).collect();
+                let busy: Vec<String> = busy.iter().map(u64::to_string).collect();
+                format!("{} heard · busy channels: {}", plural(devs.len(), "device"), if busy.is_empty() { "none yet".into() } else { busy.join(", ") })
+            }
+            "aprs" => format!("{} heard", plural(st.stations.len(), "station")),
+            "remote_id" | "droneid" => format!("{} heard", plural(self.drones.list.len(), "drone")),
+            "dect" => format!("{} heard", plural(st.dect.bases.len(), "base station")),
+            "gnss" => plural(st.gnss.snapshot.as_ref().and_then(|s| s["svs"].as_array().map(Vec::len)).unwrap_or(0), "satellite"),
+            "lora" => format!("{} nodes · {} messages", st.stations.len(), st.log.len()),
+            "vor" => vor_line(&st.vor.1),
+            "rtty" => format!("{} characters", st.text.len()),
+            "psk" => format!("{} signals", st.psk.len()),
+            "sstv" => format!("{} pictures", st.pics.len()),
+            "dab" => format!("{} stations", st.dab["ensemble"]["services"].as_array().map_or(0, Vec::len)),
+            "freedv" => crate::ui::freedv::summary(&st.freedv),
+            "drm" => st.drm["station"]["label"].as_str().filter(|s| !s.is_empty()).map_or_else(|| "searching…".into(), |l| l.to_string()),
+            "dvbt" => format!("{} multiplexes found", st.dvbt.found.values().filter(|p| p["kind"] != "none").count()),
+            "digital" if st.follow && st.trunk.call.is_some() => {
+                let (g, ..) = st.trunk.call.as_ref().expect("checked");
+                format!("Following {}{}", if g.call == "group" { "TG " } else { "" }, g.dst)
+            }
+            _ => match st.log.len() {
+                1 => "1 message".into(),
+                n => format!("{n} messages"),
+            },
+        }
+    }
+
+    /// The running decoder's Settings tab: its options, band scan, protocol lists and daily log
+    /// (the band, Start and Stop sit in the page's header).
+    pub(crate) fn decoder_settings(&mut self, ui: &mut egui::Ui, d: &'static DecoderDef) {
+        let hw = self.rig.device.as_ref().is_some_and(|d| d.driver != "file");
+        let on = self.rig.dec.running == Some(d.id);
+        if let Some((_, name, g)) = sdr_ch_flow::decoder_graphs().into_iter().find(|g| g.0 == d.id)
+            && ui.small_button("🔀 Open as flowgraph").on_hover_text(format!("This decoder's signal processing as blocks in the Flowgraph tab ({name}), ending in its protocol block")).clicked()
+        {
+            self.flow.load(g);
+            self.go_to("flow");
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if d.id == "js8" {
+            self.js8_filters_ui(ui);
+            self.js8_tools_ui(ui);
+        }
+        if d.id == "nrf24" {
+            self.shockburst_control(ui);
+        }
+        if d.id == "digital" {
+            self.speech_controls(ui);
+            self.directory_controls(ui);
+            self.trunk_controls(ui);
+        }
+        if on && d.id == "cellscan" {
+            self.calibration_line(ui);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if on && d.id == "gnss" {
+            self.galileo_codes(ui, true);
+        }
         ui.add_space(6.0);
         if d.id == "dvbt" {
-            // Inside the card frame would need the frame's closure to borrow `self` twice.
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 self.dvbt_card(ui, hw);
@@ -2319,23 +2345,18 @@ impl App {
             ui.add_space(6.0);
         }
         if d.id == "ism" {
-            self.ism_protocols_card(ui);
-            self.presence_card(ui);
-            ui.add_space(6.0);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if d.id == "ais" {
-            self.nmea_card(ui);
-            ui.add_space(6.0);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        self.decode_log_card(ui);
-        if pressed {
-            if on {
-                self.stop_decoder();
-            } else {
-                self.start_decoder(d.id);
+            if theme::fold(ui, "Which devices", "Hide Z-Wave or home automation, decode one protocol only, leave out weak bursts, or switch protocols off") {
+                self.ism_protocols_card(ui);
             }
+            self.presence_card(ui);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if d.id == "ais" && theme::fold(ui, "Chart plotter", "Send the ships to OpenCPN or another chart plotter") {
+            self.nmea_card(ui);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if theme::fold(ui, "Daily log", "Keep every decode in a file per decoder and day") {
+            self.decode_log_card(ui);
         }
     }
 
@@ -2495,10 +2516,11 @@ impl App {
     fn presence_card(&mut self, ui: &mut egui::Ui) {
         const RULES: &str = "Counts distinct devices from the IDs the running decoders hear: 433/868 MHz sensors and remotes, AIS ships, ADS-B aircraft.\n\nEach ID is hashed with a random salt that lives only in memory and is replaced at every UTC midnight, so a device cannot be linked from one day to the next. The hashes are kept only for the current minute, hour and day, and dropped when those roll over. Only counts are shown: no ID or hash is stored, exported, sent or displayed, and no single device can be followed.";
         let now = unix_now() as u64;
+        if !theme::fold(ui, "Presence counter", RULES) {
+            return;
+        }
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Presence counter").strong().size(14.5))
-                .on_hover_text(RULES);
             ui.add(egui::Label::new(RichText::new("How many devices are around, never which: IDs are hashed with a salt that changes daily, and only counts are kept.").small().color(theme::TEXT_DIM)).wrap())
                 .on_hover_text(RULES);
             let Some(p) = self.rig.dec.presence.as_mut() else {
@@ -2577,40 +2599,139 @@ impl App {
         }
     }
 
+    /// The running decoder's page (the same page as before it started, now with its tabs).
     pub(crate) fn decoded_window(&mut self, ctx: &egui::Context) {
         let Some(id) = self.rig.dec.running.filter(|_| self.rig.dec.show) else {
             return;
         };
         let Some(d) = def(id) else { return };
         let mut open = true;
-        let title = format!("{} · decoded", d.title);
-        self.managed_window(
-            ctx,
-            "decoded",
-            &title,
-            &mut open,
-            [760.0, 460.0],
-            |app, ui| {
-                // What it decoded, or its settings: one at a time, so the decoded list has the room.
-                let settings = app.rig.dec.settings_tab;
-                if !settings {
-                    app.running_header(ui);
-                }
-                theme::tabs(
-                    ui,
-                    &mut app.rig.dec.settings_tab,
-                    &[(false, "Decoded", "What the decoder has received"), (true, "Settings", "Band, options, band scan and the daily log")],
-                );
-                if settings {
-                    egui::ScrollArea::vertical().id_salt("decoder_settings").auto_shrink([false, false]).show(ui, |ui| app.decode_running(ui));
-                } else {
-                    app.decoded_body(ui, id);
-                }
-            },
-        );
+        self.managed_window(ctx, "decoded", d.title, &mut open, [760.0, 460.0], |app, ui| app.decoder_page(ui, super::catalogue::Card::Dec(d)));
         if !open {
             self.rig.dec.show = false;
         }
+    }
+
+    /// Under the running decoder's header: the tabs that apply to it and the one in front. Table is
+    /// what it received; Map, Signal and Send only where it has positions, pulses or a transmit form.
+    pub(crate) fn decoder_tabs(&mut self, ui: &mut egui::Ui, d: &'static DecoderDef) {
+        let id = d.id;
+        let table = match id {
+            "wxsat" | "sstv" => "Pictures",
+            "atv" => "Video",
+            "rtty" | "psk" => "Text",
+            _ => "Table",
+        };
+        let mut items = vec![(DecTab::Table, table, "What it has received")];
+        if on_its_map(id, "").is_some() {
+            items.push((DecTab::Map, "Map", "Where the stations it heard are, and nothing else"));
+        }
+        if DEVICE_LISTS.contains(&id) || PROBED.contains(&id) {
+            items.push((DecTab::Signal, "Signal", "The signal itself: pulses and bits of the device picked in the Table, or the decoder's own views of the signal"));
+        }
+        if sends(id) {
+            items.push((DecTab::Send, "Send", "Transmit with your own rig or HackRF, through the transmit settings and checks"));
+        }
+        items.push((DecTab::Settings, "Settings", "Options, band scan, protocol lists and the daily log"));
+        if !items.iter().any(|t| t.0 == self.rig.dec.tab) {
+            self.rig.dec.tab = DecTab::Table;
+        }
+        theme::tabs(ui, &mut self.rig.dec.tab, &items);
+        match self.rig.dec.tab {
+            DecTab::Table => self.decoded_body(ui, id),
+            DecTab::Map => self.decoder_map(ui, id),
+            DecTab::Signal => {
+                egui::ScrollArea::vertical().id_salt("decoder_signal").auto_shrink([false, false]).show(ui, |ui| {
+                    if id == "digital" && !self.rig.dec.symbols.is_null() {
+                        symbol_diagram(ui, &self.rig.dec.symbols);
+                    }
+                    if PROBED.contains(&id) {
+                        self.probes_inside(ui, id, true);
+                    }
+                    if DEVICE_LISTS.contains(&id) {
+                        self.device_signal(ui, id);
+                    }
+                });
+            }
+            DecTab::Send => {
+                egui::ScrollArea::vertical().id_salt("decoder_send").auto_shrink([false, false]).show(ui, |ui| self.decoder_send(ui, id));
+            }
+            DecTab::Settings => {
+                egui::ScrollArea::vertical().id_salt("decoder_settings").auto_shrink([false, false]).show(ui, |ui| self.decoder_settings(ui, d));
+            }
+        }
+    }
+
+    /// The Send tab: JS8 and FT8 answer from here; APRS and WSPR test signals go out from Transmit.
+    fn decoder_send(&mut self, ui: &mut egui::Ui, id: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(id, "js8" | "ft8") {
+            self.tx_compose(ui, id);
+            if id == "js8" {
+                ui.separator();
+                self.js8_inbox_ui(ui);
+                self.js8_log_ui(ui);
+            }
+            return;
+        }
+        let what = if id == "aprs" { "an APRS packet" } else { "a WSPR beacon" };
+        ui.label(RichText::new(format!("Send {what} as a test signal from a HackRF, for learning, through the transmit checks.")).color(theme::TEXT_DIM));
+        if ui.add(theme::primary("📶  Open Transmit", false)).clicked() {
+            self.go_to("sdr_tx");
+        }
+    }
+
+    /// The Map tab: only this decoder's stations with a position, on the same map tiles as the Map.
+    fn decoder_map(&mut self, ui: &mut egui::Ui, id: &str) {
+        let pts: Vec<(f64, f64, String)> = self
+            .rig
+            .dec
+            .stations
+            .values()
+            .filter(|s| on_its_map(id, &s.symbol) == Some(true))
+            .filter_map(|s| Some((s.lat?, s.lon?, s.call.clone())))
+            .collect();
+        ui.horizontal(|ui| {
+            ui.label(match pts.len() {
+                0 => "Nothing with a position yet: stations show here once one sends where it is.".to_string(),
+                1 => "1 station with a position".to_string(),
+                n => format!("{n} stations with a position"),
+            });
+            if ui.button("🗺  Open the full Map").on_hover_text("Everything heard, with its layers, satellites and your location").clicked() {
+                match super::aircraft::MapKind::of_decoder(id) {
+                    Some(kind) => self.show_map_on(kind),
+                    None => self.go_to("aircraft"),
+                }
+            }
+        });
+        let ctx = ui.ctx().clone();
+        let m = self.rig.dec.map.get_or_insert_with(|| {
+            #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+            let mut options = walkers::HttpOptions::default();
+            // OpenStreetMap's tile policy asks clients to cache tiles, as the main Map does.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                options.cache = crate::app::config_dir().map(|d| d.join("tiles"));
+            }
+            let mut memory = walkers::MapMemory::default();
+            let _ = memory.set_zoom(8.0);
+            DecMap { tiles: walkers::HttpTiles::with_options(walkers::sources::OpenStreetMap, options, ctx), memory, framed: false }
+        });
+        let home = self.prefs.location.or(pts.first().map(|p| (p.0, p.1))).unwrap_or((54.0, 10.0));
+        if !m.framed
+            && let Some(p) = pts.first()
+        {
+            m.memory.center_at(walkers::lat_lon(p.0, p.1));
+            m.framed = true;
+        }
+        walkers::Map::new(Some(&mut m.tiles), &mut m.memory, walkers::lat_lon(home.0, home.1)).show(ui, |ui, _resp, projector, _mem| {
+            let painter = ui.painter();
+            for (la, lo, name) in &pts {
+                let at = projector.project(walkers::lat_lon(*la, *lo)).to_pos2();
+                painter.circle_filled(at, 5.0, theme::ACCENT);
+                painter.text(at + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(11.0), *theme::TEXT);
+            }
+        });
     }
 
     /// DAB: reception status, the ensemble's stations (click to play one) and the playing one's text.
@@ -2789,21 +2910,11 @@ impl App {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if matches!(id, "js8" | "ft8") {
-            self.tx_compose(ui, id);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
         if id == "js8" {
-            self.js8_inbox_ui(ui);
-            self.js8_filters_ui(ui);
-            self.js8_tools_ui(ui);
             self.js8_activity_ui(ui);
-            self.js8_log_ui(ui);
-            ui.separator();
         }
         let now = self.now;
         let ago = |t: f64| clock(now, t);
-        let ai_cfg = self.ai_ready().then(|| self.ai_config());
         let no_mesh_keys = self.mesh_keys("meshtastic").is_empty() && self.mesh_keys("meshcore").is_empty();
         let (home, dial) = (self.prefs.location, self.decoder_dial());
         let st = &mut self.rig.dec;
@@ -2845,7 +2956,8 @@ impl App {
             {
                 (self.show_aircraft, self.map_sats) = (true, true);
             }
-            if matches!(id, "aprs" | "lora" | "ais" | "wspr" | "dsc" | "sarsat" | "iridium" | "hfdl" | "uat")
+            // The others have their own Map tab, which opens the full Map too.
+            if id == "uat"
                 && ui
                     .button("Show on the map")
                     .on_hover_text("Open the map with every station that sent its position")
@@ -2959,12 +3071,7 @@ impl App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| st.wx_tex.show(ui, egui::vec2(w, w * size.y / size.x), egui::Sense::hover()));
             } else {
-                ui.label(
-                    RichText::new(
-                        "The picture appears here line by line while a satellite passes.",
-                    )
-                    .color(theme::TEXT_DIM),
-                );
+                waiting(ui, "The picture appears here line by line while a satellite passes.");
             }
             return;
         }
@@ -3055,7 +3162,7 @@ impl App {
         }
         if id == "psk" {
             if st.psk.is_empty() {
-                ui.label(RichText::new("Searching for PSK signals…").color(theme::TEXT_DIM));
+                waiting(ui, "Searching for PSK signals…");
             }
             let mut rows: Vec<_> = st.psk.values().collect();
             rows.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -3075,9 +3182,6 @@ impl App {
         }
         // A JS8/FT8 line clicked: reply to that station.
         let mut picked: Option<Value> = None;
-        // From the "Not decoded yet" list: a decoder to start, or a Markdown overview to save.
-        let (mut start, mut export): (Option<&'static str>, Option<String>) = (None, None);
-        let mut bench: Option<String> = None;
         let mut open_keys = false;
         let mut key_change = None;
         let mut sat_doppler = false;
@@ -3085,7 +3189,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match id {
             "wspr" => {
                 if st.log.is_empty() {
-                    ui.label(RichText::new("Listening… spots appear at the end of each 2-minute slot (even UTC minutes). To see distances, set your location on the Map tab (Set your location, or type it).").color(theme::TEXT_DIM));
+                    waiting(ui, "Listening… spots appear at the end of each 2-minute slot (even UTC minutes). To see distances, set your location on the Map tab (Set your location, or type it).");
                 }
                 egui::Grid::new("wspr").striped(true).num_columns(8).spacing([12.0, 4.0]).show(ui, |ui| {
                     for (h, tip) in [
@@ -3123,7 +3227,7 @@ impl App {
             }
             "navtex" => {
                 if st.log.is_empty() {
-                    ui.label(RichText::new("Listening… each coast station sends in its own 10-minute slot every 4 hours; messages appear when they are complete.").color(theme::TEXT_DIM));
+                    waiting(ui, "Listening… each coast station sends in its own 10-minute slot every 4 hours; messages appear when they are complete.");
                 }
                 let mut groups = BTreeMap::<(String, String), Vec<_>>::new();
                 // Only NAVTEX messages (they carry a station letter); other decoders' lines never show here.
@@ -3161,7 +3265,7 @@ impl App {
                         "homeauto" => "Listening… thermostats report every few minutes; turn a radiator knob or open a window to test. PCA 301 plugs are on 868.95 MHz, tado° on 868.32 MHz.",
                         _ => "Listening… devices appear when they transmit (most sensors every 30–60 s; press a remote to test).",
                     };
-                    ui.label(RichText::new(hint).color(theme::TEXT_DIM));
+                    waiting(ui, hint);
                 }
                 egui::Grid::new("devices").striped(true).num_columns(6).spacing([12.0, 6.0]).show(ui, |ui| {
                     ui.label("");
@@ -3191,8 +3295,9 @@ impl App {
                         if d.last["pulses_us"].is_array() || d.last["frame_hex"].is_string() {
                             let key = format!("dev {} {}", d.protocol, d.id);
                             let open = st.patterns.selected.as_deref() == Some(key.as_str());
-                            if ui.selectable_label(open, format!("{} {}", if open { "⏷" } else { "⏵" }, d.protocol)).on_hover_text("Show its pulses or bits, and ask the AI to explain them").clicked() {
-                                st.patterns.selected = (!open).then_some(key);
+                            if ui.selectable_label(open, format!("{} {}", if open { "⏷" } else { "⏵" }, d.protocol)).on_hover_text("Show its pulses or bits in the Signal tab, and ask the AI to explain them").clicked() {
+                                st.patterns.selected = Some(key);
+                                st.tab = DecTab::Signal;
                             }
                         } else if let Some(maker) = d.protocol.strip_prefix("tpms_") {
                             ui.label(format!("Tyre sensor ({maker})")).on_hover_text("Car tyre-pressure sensor. Its ID is shown only as a code that is new every session");
@@ -3237,64 +3342,18 @@ impl App {
                         }
                     }
                 });
-                if let Some(d) = st.devices.values().filter(|d| d.kind == id).find(|d| st.patterns.selected.as_deref() == Some(format!("dev {} {}", d.protocol, d.id).as_str())) {
-                    let key = format!("dev {} {}", d.protocol, d.id);
-                    theme::section(ui, &format!("{} {} · {}", d.protocol, d.id, readings(&d.last)));
-                    super::pattern::detail(ui, &mut st.patterns, &key, &d.last, d.count as usize, dial, ai_cfg.clone());
-                }
                 if !st.raw.is_empty() {
-                    theme::section(ui, "Not decoded yet");
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Transmissions no decoder understood, grouped by kind. Click one to see its pulses and ask the AI what it could be.").small().color(theme::TEXT_DIM));
-                        if ui.button("📝  Export all").on_hover_text("Save every group as one Markdown overview (timings, bits, frequency) to give to an AI yourself. Nothing is sent anywhere.").clicked() {
-                            export = Some(raw_markdown(&st.raw, dial, now));
+                        ui.label(RichText::new(format!("{} transmissions no decoder understood.", st.raw.len())).color(theme::TEXT_DIM));
+                        if ui.button("Look at them").on_hover_text("Their pulses and bits, in the Signal tab").clicked() {
+                            st.tab = DecTab::Signal;
                         }
                     });
-                    // (description, newest time, count, newest payload), newest group first.
-                    let mut groups: Vec<(String, f64, usize, &Value)> = Vec::new();
-                    for (t, r) in &st.raw {
-                        let d = raw_kind(r, dial);
-                        match groups.iter_mut().find(|g| g.0 == d) {
-                            Some(g) => g.2 += 1,
-                            None => groups.push((d, *t, 1, r)),
-                        }
-                    }
-                    for (d, t, n, r) in groups.iter().take(15) {
-                        // Thousands of numbers: put together only on hover.
-                        let detail = |ui: &mut egui::Ui| {
-                            ui.label(match r["frame"]["hex"].as_str() {
-                                Some(hex) => format!("Newest frame, hex:\n{hex}"),
-                                None => format!(
-                                    "Pulse and gap lengths in µs:\n{}",
-                                    r["pulses_us"].as_array().map(|p| p.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
-                                ),
-                            });
-                        };
-                        let open = st.patterns.selected.as_deref() == Some(d.as_str());
-                        if ui.selectable_label(open, format!("{} {}  ·  {n}×  ·  {d}", if open { "⏷" } else { "⏵" }, ago(*t))).on_hover_ui(detail).clicked() {
-                            st.patterns.selected = (!open).then(|| d.clone());
-                        }
-                        if open {
-                            if let Some((what, decoder)) = likely(&r["frame"], dial.map(|f| f + r["freq_hz"].as_f64().unwrap_or(0.0))) {
-                                let title = def(decoder).map_or(decoder, |d| d.title);
-                                if ui.button(format!("▶  Start the {title} decoder")).on_hover_text(format!("Its bit rate, coding and frequency match {what}, which this decoder does not read.")).clicked() {
-                                    start = Some(decoder);
-                                }
-                            }
-                            if ui.button("🔧  Open in the workbench").on_hover_text("Line up this group's messages, decode their bits step by step, name the fields and find the checksum").clicked() {
-                                bench = Some(d.clone());
-                            }
-                            super::pattern::detail(ui, &mut st.patterns, d, r, *n, dial, ai_cfg.clone());
-                        }
-                    }
                 }
             }
             "digital" => {
-                if !st.symbols.is_null() {
-                    symbol_diagram(ui, &st.symbols);
-                }
                 if st.log.is_empty() {
-                    ui.label(RichText::new("Listening… calls appear when someone keys up. Repeaters send both time slots; IDs are radio IDs (DMR, NXDN, P25) or callsigns (YSF, D-Star, M17). P25 and MPT 1327 control channels list grants and site information.").color(theme::TEXT_DIM));
+                    waiting(ui, "Listening… calls appear when someone keys up. Repeaters send both time slots; IDs are radio IDs (DMR, NXDN, P25) or callsigns (YSF, D-Star, M17). P25 and MPT 1327 control channels list grants and site information.");
                 }
                 egui::Grid::new("calls").striped(true).num_columns(8).spacing([12.0, 6.0]).show(ui, |ui| {
                     ui.label("");
@@ -3395,7 +3454,7 @@ impl App {
                     } else {
                         "Listening… APRS stations send every few minutes. An outdoor 2 m antenna helps a lot."
                     };
-                    ui.label(RichText::new(hint).color(theme::TEXT_DIM));
+                    waiting(ui, hint);
                 }
                 if id == "lora" && !st.lora.is_null() {
                     let n = |k: &str| st.lora[k].as_u64().unwrap_or(0);
@@ -3451,6 +3510,7 @@ impl App {
                         };
                         if ui.add(text).on_hover_ui(tip).clicked() {
                             picked = Some(raw.clone());
+                            st.tab = DecTab::Send;
                         }
                     });
                 }
@@ -3459,12 +3519,6 @@ impl App {
         if let Some(_p) = picked {
             #[cfg(not(target_arch = "wasm32"))]
             self.tx_pick(&_p);
-        }
-        if let Some(id) = start {
-            self.start_decoder(id);
-        }
-        if let Some(g) = bench {
-            self.open_workbench(g);
         }
         if open_keys {
             self.keys.show = true;
@@ -3475,6 +3529,81 @@ impl App {
         if let Some((name, key)) = key_change {
             self.set_key(name, key);
         }
+    }
+
+    /// The Signal tab of a device list: the picked device's pulses or bits, and the transmissions
+    /// no decoder understood, grouped by kind.
+    fn device_signal(&mut self, ui: &mut egui::Ui, id: &str) {
+        let now = self.now;
+        let ago = |t: f64| clock(now, t);
+        let ai_cfg = self.ai_ready().then(|| self.ai_config());
+        let dial = self.decoder_dial();
+        // From the "Not decoded yet" list: a decoder to start, or a Markdown overview to save.
+        let (mut start, mut export): (Option<&'static str>, Option<String>) = (None, None);
+        let mut bench: Option<String> = None;
+        let st = &mut self.rig.dec;
+        let picked = st.devices.values().any(|d| d.kind == id && st.patterns.selected.as_deref() == Some(format!("dev {} {}", d.protocol, d.id).as_str()));
+        if !picked && st.raw.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Pick a device in the Table to see its pulses or bits. Transmissions no decoder understood show here too.").color(theme::TEXT_DIM));
+                if ui.button("Go to the Table").clicked() {
+                    st.tab = DecTab::Table;
+                }
+            });
+        }
+        if let Some(d) = st.devices.values().filter(|d| d.kind == id).find(|d| st.patterns.selected.as_deref() == Some(format!("dev {} {}", d.protocol, d.id).as_str())) {
+            let key = format!("dev {} {}", d.protocol, d.id);
+            ui.label(RichText::new(format!("{} {} · {}", d.protocol, d.id, readings(&d.last))).strong());
+            super::pattern::detail(ui, &mut st.patterns, &key, &d.last, d.count as usize, dial, ai_cfg.clone());
+        }
+        if !st.raw.is_empty() && theme::fold(ui, "Not decoded yet", "Transmissions no decoder understood, grouped by kind. Click one to see its pulses and ask the AI what it could be.") {
+            if ui.button("📝  Export all").on_hover_text("Save every group as one Markdown overview (timings, bits, frequency) to give to an AI yourself. Nothing is sent anywhere.").clicked() {
+                export = Some(raw_markdown(&st.raw, dial, now));
+            }
+            // (description, newest time, count, newest payload), newest group first.
+            let mut groups: Vec<(String, f64, usize, &Value)> = Vec::new();
+            for (t, r) in &st.raw {
+                let d = raw_kind(r, dial);
+                match groups.iter_mut().find(|g| g.0 == d) {
+                    Some(g) => g.2 += 1,
+                    None => groups.push((d, *t, 1, r)),
+                }
+            }
+            for (d, t, n, r) in groups.iter().take(15) {
+                // Thousands of numbers: put together only on hover.
+                let detail = |ui: &mut egui::Ui| {
+                    ui.label(match r["frame"]["hex"].as_str() {
+                        Some(hex) => format!("Newest frame, hex:\n{hex}"),
+                        None => format!(
+                            "Pulse and gap lengths in µs:\n{}",
+                            r["pulses_us"].as_array().map(|p| p.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+                        ),
+                    });
+                };
+                let open = st.patterns.selected.as_deref() == Some(d.as_str());
+                if ui.selectable_label(open, format!("{} {}  ·  {n}×  ·  {d}", if open { "⏷" } else { "⏵" }, ago(*t))).on_hover_ui(detail).clicked() {
+                    st.patterns.selected = (!open).then(|| d.clone());
+                }
+                if open {
+                    if let Some((what, decoder)) = likely(&r["frame"], dial.map(|f| f + r["freq_hz"].as_f64().unwrap_or(0.0))) {
+                        let title = def(decoder).map_or(decoder, |d| d.title);
+                        if ui.button(format!("▶  Start the {title} decoder")).on_hover_text(format!("Its bit rate, coding and frequency match {what}, which this decoder does not read.")).clicked() {
+                            start = Some(decoder);
+                        }
+                    }
+                    if ui.button("🔧  Open in the workbench").on_hover_text("Line up this group's messages, decode their bits step by step, name the fields and find the checksum").clicked() {
+                        bench = Some(d.clone());
+                    }
+                    super::pattern::detail(ui, &mut st.patterns, d, r, *n, dial, ai_cfg.clone());
+                }
+            }
+        }
+        if let Some(id) = start {
+            self.start_decoder(id);
+        }
+        if let Some(g) = bench {
+            self.open_workbench(g);
+        }
         if let Some(md) = export {
             match crate::platform::save_file("undecoded-signals.md", md.as_bytes()) {
                 Ok(Some(at)) => self.toast(format!("Saved {at}"), false),
@@ -3482,6 +3611,20 @@ impl App {
                 Err(e) => self.toast(e, true),
             }
         }
+    }
+}
+
+/// "1 device", "4 devices".
+fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A waiting or empty state in one line: its first sentence, all of it on hover.
+pub(crate) fn waiting(ui: &mut egui::Ui, text: &str) {
+    let line = super::catalogue::summary(text);
+    let r = ui.label(RichText::new(line).color(theme::TEXT_DIM));
+    if line.len() < text.len() {
+        r.on_hover_text(text);
     }
 }
 

@@ -33,7 +33,7 @@ GPS and GLONASS are too far apart for one capture, so RustSDR uses either GPS an
 
 ## What you will see in RustSDR
 
-The Decoded tab shows a **sky plot**: a circle with north at the top, where each satellite sits at its direction and height above the horizon. GPS satellites are green (G01…), Galileo blue (E01…) and GLONASS red (R01…; shown as its channel, for example "R k+2", until its slot number is decoded).
+The Table tab shows a **sky plot**: a circle with north at the top, where each satellite sits at its direction and height above the horizon. GPS satellites are green (G01…), Galileo blue (E01…) and GLONASS red (R01…; shown as its channel, for example "R k+2", until its slot number is decoded).
 
 The **Position & clock** panel shows the status (acquiring, fixing or 3D fix), how many satellites are tracked and used, the GPS week, the time of week and UTC, and once there is a fix your latitude, longitude and altitude, the dilution of precision (PDOP, HDOP, VDOP) and the receiver's clock error.
 

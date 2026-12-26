@@ -215,8 +215,7 @@ impl App {
                         ib.entries.remove(i);
                         changed = true;
                     }
-                    if !ib.held.is_empty() {
-                        theme::section(ui, "Held for others");
+                    if !ib.held.is_empty() && theme::fold(ui, "Held for others", "Messages left with you for another station, to pass on when they ask") {
                         for h in ib.held.iter_mut().rev() {
                             ui.horizontal(|ui| {
                                 changed |= ui.checkbox(&mut h.delivered, "sent").on_hover_text("Tick once you have sent it to them (a QUERY MSG answer)").changed();
@@ -224,10 +223,8 @@ impl App {
                             });
                         }
                     }
-                    if !ib.previews.is_empty() {
-                        theme::section_help(ui, "What JS8Call would answer", "With its default settings JS8Call answers these by itself (after you confirm). RustSDR never does: copy the text, or click Send.");
-                    }
-                    for (i, p) in ib.previews.iter().enumerate().take(20) {
+                    let answers = !ib.previews.is_empty() && theme::fold(ui, "What JS8Call would answer", "With its default settings JS8Call answers these by itself (after you confirm). RustSDR never does: copy the text, or click Send.");
+                    for (i, p) in ib.previews.iter().enumerate().take(if answers { 20 } else { 0 }) {
                         ui.label(RichText::new(format!("{}  {}", hms(p.utc), p.request.replace(sdr_ch_js8::js8::message::EOT, &self.prefs.js8.eot))).monospace().small().color(theme::TEXT_DIM));
                         let (label, text) = match &p.outcome {
                             Outcome::Reply(t) => ("Would reply", t),

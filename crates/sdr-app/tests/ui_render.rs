@@ -140,25 +140,29 @@ fn to_list(h: &mut Harness<'static, App>, label: &str) {
     }
 }
 
-/// Shows the running decoder's Settings tab: its full card (band, options, scans, what it counts).
-fn decoder_settings(h: &mut Harness<'static, App>) {
+/// Shows a tab of the running decoder's page: Table, Map, Signal, Send or Settings.
+fn decoder_tab(h: &mut Harness<'static, App>, label: &str) {
     use egui_kittest::kittest::Queryable;
-    if wait_until(h, |h| h.query_by_label("Settings").is_some()) {
+    if wait_until(h, |h| h.query_by_label(label).is_some()) {
         // Hover first: a click right after another moves the pointer and can be lost.
-        h.get_by_label("Settings").hover();
+        h.get_by_label(label).hover();
         run_for(h, 20);
-        h.get_by_label("Settings").click();
+        h.get_by_label(label).click();
         run_for(h, 200);
     }
 }
 
-/// Shows the running decoder's Decoded tab (what it has received).
-fn decoder_decoded(h: &mut Harness<'static, App>) {
+/// Answers "… is running. Stop it and start …?" with Start, when a decoder was started while
+/// another one ran.
+fn confirm_switch(h: &mut Harness<'static, App>) {
     use egui_kittest::kittest::Queryable;
-    if h.query_by_label("Decoded").is_some() {
-        h.get_by_label("Decoded").hover();
+    run_for(h, 100);
+    let button = |h: &Harness<'static, App>| h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Stop it and start"))).next().is_some();
+    if button(h) {
+        let b = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Stop it and start"))).next().unwrap();
+        b.hover();
         run_for(h, 20);
-        h.get_by_label("Decoded").click();
+        h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Stop it and start"))).next().unwrap().click();
         run_for(h, 200);
     }
 }
@@ -1689,7 +1693,7 @@ fn presence_counter_on_the_demo() {
     h.get_by_label("Start 433 / 868 MHz devices").scroll_to_me();
     run_for(&mut h, 200);
     h.get_by_label("Start 433 / 868 MHz devices").click();
-    decoder_settings(&mut h);
+    decoder_tab(&mut h, "Settings");
     // The demo devices send every 20–45 s.
     let heard = (0..3).any(|_| {
         wait_until(&mut h, |h| {
@@ -1723,6 +1727,7 @@ fn zwave_and_meters_on_the_demo() {
         h.get_by_label(card).scroll_to_me();
         run_for(&mut h, 200);
         h.get_by_label(card).click();
+        confirm_switch(&mut h);
         // The demo sends every 10–12 s.
         let heard = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label(device).is_some()));
         assert!(heard, "{device} not in the device table");
@@ -1749,7 +1754,8 @@ fn zwave_and_meters_on_the_demo() {
     assert!(wait_until(&mut h, |h| h.query_by_label("The frame's bits (after sync), 64 per row").is_some()), "the meter row did not open");
     assert!(h.query_by_label("Add an AI key in ☰ › Settings › AI analysis to have this pattern explained and its bits decoded.").is_some(), "no AI hint in the opened row");
     save(&mut h, "meter_open");
-    // The copy button confirms the click.
+    // The copy button (in the Table) confirms the click.
+    decoder_tab(&mut h, "Table");
     h.query_all_by_label("Copy JSON").next().unwrap().click();
     assert!(wait_until(&mut h, |h| h.query_by_label("Copied").is_some()), "no Copied confirmation");
     save(&mut h, "meters");
@@ -2354,7 +2360,7 @@ fn digital_voice_survey_on_the_demo() {
     h.get_by_label("▶  Scan").click();
     let heard = (0..4).any(|_| wait_until(&mut h, |h| h.query_by_label("DMR · CC 1").is_some()));
     assert!(heard, "the scan heard no DMR call");
-    decoder_settings(&mut h);
+    decoder_tab(&mut h, "Settings");
     assert!(h.query_by_label("■  Stop scan").is_some());
 }
 
@@ -2403,10 +2409,10 @@ fn dect_card_on_the_demo() {
     h.get_by_label(card).scroll_to_me();
     run_for(&mut h, 200);
     h.get_by_label(card).click();
-    decoder_settings(&mut h);
+    decoder_tab(&mut h, "Settings");
     let heard = (0..2).any(|_| wait_until(&mut h, |h| h.query_by_label("2 base stations heard").is_some()));
     assert!(heard, "the demo's two DECT bases were not counted");
-    decoder_decoded(&mut h);
+    decoder_tab(&mut h, "Table");
     assert!(wait_until(&mut h, |h| h.query_by_label("on").is_some()), "no encrypted call shown");
     save(&mut h, "dect");
 }
@@ -2443,13 +2449,13 @@ fn trunked_call_followed_on_the_demo() {
     let r = h.state_mut().follow_trunk(Some(true)).unwrap();
     assert_eq!(r["following"], true, "{r}");
     // The site repeats every 18 s: the call starts 3 s in, the position report 12 s in.
-    decoder_settings(&mut h);
+    decoder_tab(&mut h, "Settings");
     let followed = (0..3).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Following TG 9").is_some()));
     assert!(followed, "the TG 9 call was not followed");
     let r = h.state_mut().follow_trunk(None).unwrap();
     assert_eq!(r["call"]["to"], 9, "{r}");
     assert!(h.query_by_label_contains("System DMR T3 small 37/3").is_some(), "no system shown");
-    decoder_decoded(&mut h);
+    decoder_tab(&mut h, "Table");
     let located = (0..3).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains("55.6761, 12.5683").count() > 0));
     assert!(located, "no LRRP position");
 }
@@ -2525,12 +2531,12 @@ fn p25_phase2_call_followed_on_the_demo() {
     run_for(&mut h, 200);
     h.get_by_label(CARD).click();
     run_for(&mut h, 200);
-    decoder_settings(&mut h);
+    decoder_tab(&mut h, "Settings");
     h.get_by_label("Follow trunked calls").click();
     // The site repeats every 18 s; the Phase 2 grant (TG 2002, slot 2) is from 11 s to 16 s.
     let followed = (0..4).any(|_| wait_until(&mut h, |h| h.query_by_label_contains("Following TG 2002").is_some()));
     assert!(followed, "the Phase 2 call was not followed");
-    decoder_decoded(&mut h);
+    decoder_tab(&mut h, "Table");
     assert!(h.query_all_by_label_contains("Phase 2").count() > 0, "no Phase 2 label in the call list");
 }
 
@@ -2553,14 +2559,14 @@ fn gnss_sky_plot_shows_satellites() {
     h.get_by_label(CARD).click();
     // Acquisition sweeps every PRN within a fraction of a second; the snapshot event follows ~1 s
     // later. Four or more of the demo's six satellites should come up.
-    decoder_settings(&mut h);
+    decoder_tab(&mut h, "Settings");
     let acquired = (0..3).any(|_| {
         wait_until(&mut h, |h| {
             (4..=14).any(|n| h.query_by_label(&format!("{n} satellites")).is_some())
         })
     });
     assert!(acquired, "the demo's GNSS satellites were not acquired");
-    decoder_decoded(&mut h);
+    decoder_tab(&mut h, "Table");
     // The Decoded view opened on Start: its satellite table and clock panel render the acquired SVs.
     assert!(
         wait_until(&mut h, |h| h.query_by_label("Elevation").is_some()),
@@ -2705,7 +2711,7 @@ fn search_decoders_and_close_settings() {
     assert!(h.query_by_label("🎯  Tuning").is_none(), "settings did not close");
 }
 
-/// The GPS decoder's Decoded view lists the demo's satellites, and Stop there ends it.
+/// The GPS decoder's Table lists the demo's satellites, and Stop there ends it.
 #[test]
 fn gps_tab() {
     use egui_kittest::kittest::Queryable;
@@ -2720,8 +2726,8 @@ fn gps_tab() {
         run_for(&mut h, 3000);
         save(&mut h, "gps");
     }
-    // The view's own Stop (the status bar may have one too).
-    h.query_all_by_label("Stop").next().unwrap().click();
+    // The page's own Stop (the top bar has one too).
+    h.get_by_label("Stop Satellite navigation (GPS + Galileo)").click();
     assert!(wait_until(&mut h, |h| h.state().decoder_running().is_none()), "did not stop");
 }
 
@@ -2738,6 +2744,8 @@ fn unknown_pattern_detail() {
     h.get_by_label(CARD).scroll_to_me();
     run_for(&mut h, 200);
     h.get_by_label(CARD).click();
+    // Undecoded bursts are in the Signal tab.
+    decoder_tab(&mut h, "Signal");
     let heard = (0..6).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains("unknown pattern").count() > 0));
     assert!(heard, "no undecoded burst listed");
     h.query_all_by_label_contains("unknown pattern").next().unwrap().click();
@@ -2749,9 +2757,10 @@ fn unknown_pattern_detail() {
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "unknown_pattern");
     }
-    // A decoded device opens the same way (its row's protocol has ⏵).
-    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("⏵ ").count() > 1), "no decoded device to open");
+    // A decoded device opens the same way (its row's protocol in the Table has ⏵, and opens in Signal).
     let n = h.query_all_by_label_contains("The whole burst").count();
+    decoder_tab(&mut h, "Table");
+    assert!(wait_until(&mut h, |h| h.query_all_by_label_contains("⏵ ").count() > 0), "no decoded device to open");
     h.query_all_by_label_contains("⏵ ").next().unwrap().click();
     run_for(&mut h, 300);
     assert!(h.query_all_by_label_contains("The whole burst").count() >= n, "no pulse plot for the decoded device");
@@ -2861,6 +2870,7 @@ fn view_on_map_from_a_decoder_row() {
     h.get_by_label("Start Ships (AIS)").scroll_to_me();
     run_for(&mut h, 200);
     h.get_by_label("Start Ships (AIS)").click();
+    confirm_switch(&mut h);
     run_for(&mut h, 500);
     // On the Decoded tab (the map keeps its stations, which is right).
     h.get_by_label("🔍 Decode").click();
@@ -2875,6 +2885,7 @@ fn view_on_map_from_a_decoder_row() {
         if let Some(b) = h.query_by_label(CARD) {
             b.click();
         }
+        confirm_switch(&mut h);
         wait_until(&mut h, |h| h.query_by_label("Stop APRS (radio amateur positions)").is_some())
     });
     assert!(started, "APRS did not start again");
@@ -2899,6 +2910,7 @@ fn navtex_on_the_demo_after_another_decoder() {
         h.get_by_label(card).scroll_to_me();
         run_for(&mut h, 200);
         h.get_by_label(card).click();
+        confirm_switch(&mut h);
         let _ = wait_until(&mut h, |h| h.query_all_by_label_contains("RustSDR demo").count() > 0);
     }
     let heard = (0..10).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains("OERESUND").count() > 0));
@@ -3150,7 +3162,7 @@ fn decode_catalogue_and_a_decoder_page() {
     h.get_by_label("🔍 Decode").click();
     run_for(&mut h, 300);
     // The demo opens on FM broadcast (100 MHz): nothing there to suggest besides what is in range.
-    assert!(h.query_by_label_contains("Aviation").is_some(), "no Aviation group");
+    assert!(h.query_by_label_contains("AVIATION").is_some(), "no Aviation group");
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "decode_catalogue");
     }
@@ -3160,6 +3172,56 @@ fn decode_catalogue_and_a_decoder_page() {
     if std::env::var_os("RUSTSDR_SHOTS").is_some() {
         save(&mut h, "decoder_page");
     }
+}
+
+/// Every decoder screen in both modes, for review: the list, a decoder's page before it starts,
+/// and its tabs once it runs; starting a second decoder asks first.
+#[test]
+#[ignore]
+fn render_decoder_screens() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(Some("demo"));
+    assert!(wait_until(&mut h, |h| h.query_by_label("🔍 Decode").is_some()));
+    let both = |h: &mut Harness<'static, App>, name: &str| {
+        h.state_mut().set_advanced(false);
+        run_for(h, 200);
+        save(h, &format!("{name}_simple"));
+        h.state_mut().set_advanced(true);
+        run_for(h, 200);
+        save(h, name);
+    };
+    h.get_by_label("🔍 Decode").click();
+    run_for(&mut h, 300);
+    both(&mut h, "dec_list");
+    open_page(&mut h, "433 / 868 MHz devices");
+    both(&mut h, "dec_page");
+    h.get_by_label("Start 433 / 868 MHz devices").click();
+    let _ = (0..6).any(|_| wait_until(&mut h, |h| h.query_all_by_label_contains("devices heard").count() > 0 && h.query_all_by_label_contains("⏵ ").count() > 0));
+    both(&mut h, "dec_ism_table");
+    decoder_tab(&mut h, "Signal");
+    both(&mut h, "dec_ism_signal");
+    decoder_tab(&mut h, "Settings");
+    both(&mut h, "dec_ism_settings");
+    for (card, name) in [("Start Satellite navigation (GPS + Galileo)", "dec_gnss"), ("Start JS8 chat", "dec_js8"), ("Start APRS (radio amateur positions)", "dec_aprs")] {
+        to_list(&mut h, card);
+        h.get_by_label(card).scroll_to_me();
+        run_for(&mut h, 200);
+        h.get_by_label(card).hover();
+        run_for(&mut h, 20);
+        h.get_by_label(card).click();
+        run_for(&mut h, 200);
+        if name == "dec_gnss" {
+            save(&mut h, "dec_switch_question");
+        }
+        confirm_switch(&mut h);
+        run_for(&mut h, 4000);
+        both(&mut h, name);
+    }
+    decoder_tab(&mut h, "Map");
+    run_for(&mut h, 1000);
+    both(&mut h, "dec_aprs_map");
+    to_list(&mut h, "Start JS8 chat");
+    save(&mut h, "dec_list_running");
 }
 
 /// Peak hold and averaging sit under the waterfall; a right-click on the spectrum puts a marker
@@ -3833,6 +3895,8 @@ fn js8_inbox_and_reply_preview() {
     h.get_by_label("Start JS8 chat").scroll_to_me();
     run_for(&mut h, 200);
     h.get_by_label("Start JS8 chat").click();
+    // The inbox is in the Send tab, under the transmit box.
+    decoder_tab(&mut h, "Send");
     assert!(wait_until(&mut h, |h| h.query_by_label_contains("Set your callsign to see messages").is_some()), "no callsign hint");
     h.state_mut().set_station("OZ7TST", "JO65");
     // The message repeats every 45 s and takes two 15 s periods, plus decoding in a debug build.
@@ -3841,7 +3905,8 @@ fn js8_inbox_and_reply_preview() {
     assert!(seen, "no reply preview for DL2XYZ's message");
     assert!(h.query_all_by_label_contains("Message · DL2XYZ").next().is_some(), "no inbox entry");
     assert!(h.query_all_by_label("📋 Copy").next().is_some(), "no copy button");
-    assert!(h.query_all_by_label("Send").count() <= 1, "a preview Send button without a licence");
+    // The Send tab and the transmit box's Send: no preview Send button without a licence.
+    assert!(h.query_all_by_label("Send").count() <= 2, "a preview Send button without a licence");
     let saved = std::fs::read_to_string(&file).expect("inbox saved in the temp file");
     assert!(saved.contains("OZ7TST") && saved.contains("\"HI\""), "{saved}");
     _ = std::fs::remove_file(&file);
@@ -4319,7 +4384,7 @@ fn ism_protocols_can_be_switched_off() {
     h.get_by_label("Start 433 / 868 MHz devices").click();
     let n = sdr_ch_ism::decoders::names().count();
     let all_on = format!("Protocols ({n} of {n} on)");
-    decoder_settings(&mut h);
+    decoder_tab(&mut h, "Settings");
     assert!(wait_until(&mut h, |h| h.query_by_label_contains(&all_on).is_some()), "no protocol list");
     h.get_by_label_contains(&all_on).click();
     run_for(&mut h, 300);

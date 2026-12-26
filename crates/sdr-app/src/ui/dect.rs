@@ -42,7 +42,7 @@ impl App {
         let d = &self.rig.dec.dect;
         ui.label(RichText::new(PRIVACY).small().color(theme::TEXT_DIM));
         if d.bases.is_empty() {
-            ui.label(RichText::new("Listening… bases send their beacon every 10 ms, so they show up within a few seconds on their carrier. Needs a HackRF: the RTL-SDR does not reach 1.88 GHz.").color(theme::TEXT_DIM));
+            super::decoders::waiting(ui, "Listening… bases send their beacon every 10 ms, so they show up within a few seconds on their carrier. Needs a HackRF: the RTL-SDR does not reach 1.88 GHz.");
         }
         let mut rows: Vec<&(f64, Value)> = d.bases.values().collect();
         rows.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -92,9 +92,7 @@ impl App {
                     ui.end_row();
                 }
             });
-            if !d.carriers.is_empty() {
-                theme::section(ui, "Carriers and slots");
-                ui.label(RichText::new("# busy, · free. Left: slots 0–11 (base to handset), right: 12–23 (handset to base). The whole-band setting visits each carrier for 1 s in turn.").small().color(theme::TEXT_DIM));
+            if !d.carriers.is_empty() && theme::fold(ui, "Carriers and slots", "# busy, · free. Left: slots 0–11 (base to handset), right: 12–23 (handset to base). The whole-band setting visits each carrier for 1 s in turn.") {
                 egui::Grid::new("dect_slots").num_columns(4).spacing([12.0, 2.0]).show(ui, |ui| {
                     for (c, (t, p)) in &d.carriers {
                         let name = p["freq_hz"].as_f64().map_or("this carrier".into(), |f| format!("{c} · {:.3} MHz", f / 1e6));

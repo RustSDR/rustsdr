@@ -96,7 +96,7 @@ impl App {
         let ago = |t: f64| crate::ui::decoders::clock(now, t);
         let g = &mut self.rig.dec.gsm;
         if g.cells.is_empty() {
-            ui.label(RichText::new("Listening… a GSM cell broadcasts its System Information continuously, so a locked cell appears within a few seconds once you are tuned to a strong 200 kHz beacon carrier. Only the public network and cell identity is decoded — never calls, messages or any subscriber identity. The demo radio has a cell on 947.0 MHz.").color(theme::TEXT_DIM));
+            super::decoders::waiting(ui, "Listening… a GSM cell broadcasts its System Information continuously, so a locked cell appears within a few seconds once you are tuned to a strong 200 kHz beacon carrier. Only the public network and cell identity is decoded — never calls, messages or any subscriber identity. The demo radio has a cell on 947.0 MHz.");
         }
         // Cell list (most recently refreshed first).
         if !g.cells.is_empty() {
@@ -132,8 +132,9 @@ impl App {
             });
         }
         // Cell-info panel for the selected cell.
-        if let Some((_, p)) = g.selected.as_ref().and_then(|k| g.cells.get(k)) {
-            theme::section(ui, "Cell info");
+        if let Some((_, p)) = g.selected.as_ref().and_then(|k| g.cells.get(k))
+            && theme::fold(ui, "Cell info", "What the picked cell broadcasts about itself")
+        {
             let num = |k: &str| p[k].as_i64().or(p[k].as_u64().map(|v| v as i64));
             egui::Grid::new("gsm_cell_info").num_columns(2).spacing([16.0, 3.0]).show(ui, |ui| {
                 let mut row = |label: &str, value: String| {
@@ -173,9 +174,10 @@ impl App {
 
     /// The pcap / GSMTAP export control (tab body, not a pop-up).
     fn gsm_export(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Export (pcap / GSMTAP)");
+        if !theme::fold(ui, "Export (pcap / GSMTAP)", "Write the decoded System Information blocks to a Wireshark-readable .pcap as GSMTAP, or stream them live to Wireshark on the loopback. Only BCCH/SI broadcast frames are written.") {
+            return;
+        }
         let g = &mut self.rig.dec.gsm;
-        ui.label(RichText::new("Write the decoded System Information blocks to a Wireshark-readable .pcap as GSMTAP, or stream them live to Wireshark on the loopback. Only BCCH/SI broadcast frames are written.").small().color(theme::TEXT_DIM));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut g.mode_ethernet, false, "GSMTAP-UM (217)").on_hover_text("Native: each record is a bare GSMTAP packet. GSM only.");
             ui.selectable_value(&mut g.mode_ethernet, true, "Ethernet-mixed (1)").on_hover_text("Each record is Eth/IP/UDP to port 4729, so one file can also carry other RustSDR decoders.");

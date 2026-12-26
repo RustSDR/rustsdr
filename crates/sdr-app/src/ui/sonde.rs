@@ -351,7 +351,7 @@ impl App {
         let now = self.now;
         let ago = |t: f64| crate::ui::decoders::clock(now, t);
         if self.rig.dec.sonde.heard.is_empty() {
-            ui.label(RichText::new("Listening… a radiosonde sends one frame a second, so it shows up within a few seconds once you are tuned to it. Balloons are usually launched around 00:00 and 12:00 UTC; the demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.").color(theme::TEXT_DIM));
+            super::decoders::waiting(ui, "Listening… a radiosonde sends one frame a second, so it shows up within a few seconds once you are tuned to it. Balloons are usually launched around 00:00 and 12:00 UTC; the demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.");
             return;
         }
         if ui
@@ -409,8 +409,9 @@ impl App {
             }
         });
         // Telemetry panel for the selected sonde.
-        if let Some((_, p)) = s.selected.as_ref().and_then(|k| s.heard.get(k)) {
-            theme::section(ui, "Telemetry");
+        if let Some((_, p)) = s.selected.as_ref().and_then(|k| s.heard.get(k))
+            && theme::fold(ui, "Telemetry", "The latest readings of the balloon picked above")
+        {
             let f = |v: &Value, k: &str, unit: &str, dp: usize| {
                 v[k].as_f64().map(|x| format!("{x:.*} {unit}", dp)).unwrap_or_else(|| "–".into())
             };
@@ -431,8 +432,9 @@ impl App {
                     ui.end_row();
                 }
             });
-            if let Some((levels, _)) = s.selected.as_ref().and_then(|k| s.profile.get(k)).filter(|(l, _)| l.len() >= 2) {
-                theme::section(ui, "Profile");
+            if let Some((levels, _)) = s.selected.as_ref().and_then(|k| s.profile.get(k)).filter(|(l, _)| l.len() >= 2)
+                && theme::fold(ui, "Profile", "Temperature, humidity and wind against height, as the balloon rose")
+            {
                 ui.horizontal_wrapped(|ui| {
                     profile_chart(ui, "Temperature", "°C", levels, |l| l.temp);
                     profile_chart(ui, "Humidity", "%", levels, |l| l.hum);
@@ -450,8 +452,7 @@ impl App {
             let extra: Vec<(String, String)> = p["extra"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), show(v))).collect();
             let raw = (layout.is_none()).then(|| p["custom_hex"].as_str()).flatten().map(|h| ("Custom data".to_string(), h.to_string()));
             let rows: Vec<(String, String)> = layout.into_iter().flatten().chain(extra).chain(raw).collect();
-            if !rows.is_empty() {
-                theme::section(ui, "Payload's own values");
+            if !rows.is_empty() && theme::fold(ui, "Payload's own values", "Values this payload sends besides the standard ones") {
                 egui::Grid::new("sonde_custom").num_columns(2).spacing([16.0, 3.0]).show(ui, |ui| {
                     for (label, value) in rows {
                         ui.label(RichText::new(label).color(theme::TEXT_DIM));

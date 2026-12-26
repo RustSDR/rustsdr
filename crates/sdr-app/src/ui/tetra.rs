@@ -60,13 +60,14 @@ impl App {
         }
         let t = &self.rig.dec.tetra;
         if t.cell.is_none() && t.messages.is_empty() {
-            ui.label(RichText::new("Listening for a TETRA cell… the base station transmits continuously, so the cell appears within a second or two once you are tuned to its carrier. The demo radio has a cell on 390.0 MHz.").color(theme::TEXT_DIM));
+            super::decoders::waiting(ui, "Listening for a TETRA cell… the base station transmits continuously, so the cell appears within a second or two once you are tuned to its carrier. The demo radio has a cell on 390.0 MHz.");
             return;
         }
 
         // Cell / network panel.
-        if let Some(c) = t.cell.clone() {
-            theme::section(ui, "Cell / network");
+        if let Some(c) = t.cell.clone()
+            && theme::fold(ui, "Cell / network", "What the base station broadcasts about its network")
+        {
             let field = |ui: &mut egui::Ui, label: &str, value: String| {
                 ui.label(RichText::new(label).color(theme::TEXT_DIM));
                 ui.label(RichText::new(value).monospace());
@@ -87,10 +88,9 @@ impl App {
             });
         }
 
-        if self.rig.dec.tetra.messages.is_empty() {
+        if self.rig.dec.tetra.messages.is_empty() || !theme::fold(ui, "Calls & messages", "Calls, short data messages and position reports heard on the cell") {
             return;
         }
-        theme::section(ui, "Calls & messages");
         if ui
             .button("Show on the map")
             .on_hover_text("Open the map with every TETRA position report (LIP)")

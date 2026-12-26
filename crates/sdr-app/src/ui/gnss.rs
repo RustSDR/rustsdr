@@ -52,24 +52,17 @@ fn sys_color(sys: &str) -> Color32 {
 }
 
 impl App {
-    /// The GPS decoder's Decoded view: the sky plot, your position and clock, and a row per
+    /// The GPS decoder's Table tab: the sky plot, your position and clock, and a row per
     /// satellite.
     pub(crate) fn gps_body(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Satellite navigation");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new("Stop").fill(theme::BAD.linear_multiply(0.6))).clicked() {
-                    self.stop_decoders();
-                }
-                if ui.button("Show on the map").clicked() {
-                    self.show_map();
-                }
-            });
-        });
+        // The page's header has the name and Stop.
+        if ui.button("Show on the map").on_hover_text("Open the Map on your position").clicked() {
+            self.show_map();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.galileo_codes(ui, true);
         let Some(snap) = self.rig.dec.gnss.snapshot.clone() else {
-            ui.label(RichText::new("Listening… satellites appear within a few seconds with an active L-band antenna (bias tee on). The demo radio has a set of satellites here.").color(theme::TEXT_DIM));
+            super::decoders::waiting(ui, "Listening… satellites appear within a few seconds with an active L-band antenna (bias tee on). The demo radio has a set of satellites here.");
             return;
         };
         let empty = Vec::new();
@@ -80,10 +73,12 @@ impl App {
             sky_plot(ui, svs, size);
             ui.add_space(16.0);
             ui.vertical(|ui| {
-                theme::section(ui, "Position & clock");
-                clock_panel(ui, &snap);
-                theme::section(ui, "Satellites");
-                sat_table(ui, svs);
+                if theme::fold(ui, "Position & clock", "Your receiver's position and the time, computed from the satellites") {
+                    clock_panel(ui, &snap);
+                }
+                if theme::fold(ui, "Satellites", "One row per satellite: where it is in the sky and how strong") {
+                    sat_table(ui, svs);
+                }
             });
         });
     }

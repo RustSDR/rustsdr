@@ -5,7 +5,7 @@
 use super::decoders::{DecoderDef, Search, DECODERS};
 use super::theme;
 use crate::app::App;
-use eframe::egui::{self, RichText, Vec2};
+use eframe::egui::{self, RichText};
 use sdr_ch_radio::Mode;
 
 /// Every decoder and signal tool the Decode tab offers.
@@ -211,33 +211,6 @@ pub(crate) fn summary_label(ui: &mut egui::Ui, text: &str) {
 /// The cards the Decode list offers first in Simple mode: what most people come for.
 const POPULAR: &[&str] = &["adsb", "ais", "ism", "pager", "wxsat", "sonde", "aprs", "ft8"];
 
-/// One full card: title, what it does, a Start/Stop button and its status. Returns true when pressed.
-fn simple_card(ui: &mut egui::Ui, title: &str, what: &str, on: bool, status: &str, why_not: Option<&str>) -> bool {
-    let mut pressed = false;
-    theme::card().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (label, fill) = if on { ("Stop", theme::BAD.linear_multiply(0.6)) } else { ("Start", theme::ACCENT.linear_multiply(0.5)) };
-                let btn = egui::Button::new(RichText::new(label).strong()).fill(fill).min_size(Vec2::new(64.0, 26.0));
-                let tip = if on { "Stop this decoder." } else { "Start this decoder. Only one decoder runs at a time, so any other one stops." };
-                let name = format!("{label} {}", title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim());
-                pressed = theme::named(ui.add_enabled(why_not.is_none(), btn).on_hover_text(tip).on_disabled_hover_text(why_not.unwrap_or_default()), &name).clicked();
-                // The title takes what the button leaves, wrapping instead of running under it.
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(title).strong().size(14.5)).wrap());
-                });
-            });
-        });
-        summary_label(ui, what);
-        if on && !status.is_empty() {
-            ui.label(RichText::new(status).small().color(theme::GOOD));
-        }
-    });
-    ui.add_space(6.0);
-    pressed
-}
-
 impl App {
     fn hw(&self) -> bool {
         self.rig.device.as_ref().is_some_and(|d| d.driver != "file")
@@ -269,9 +242,17 @@ impl App {
         }
     }
 
-    /// Start it (stopping any other) or stop it.
+    /// Start it (stopping any other) or stop it. Starting while another one runs asks first
+    /// (`switch_question`); assistants call `start_decoder` and are not asked.
     fn card_toggle(&mut self, c: Card) {
         let on = self.card_on(c);
+        // The band monitor and radar only open their page here; their own Start takes the radio.
+        let starts = matches!(c, Card::Dec(_) | Card::Adsb | Card::Cw | Card::What);
+        if !on && starts && self.rig.dec.confirm.is_none() && Card::all().into_iter().any(|o| o != c && self.card_on(o)) {
+            self.rig.dec.confirm = Some(c.key());
+            return;
+        }
+        self.rig.dec.confirm = None;
         match c {
             Card::Adsb => {
                 if on {
@@ -321,34 +302,17 @@ impl App {
         }
     }
 
-    /// A card in full: band, settings, scans, Start/Stop and its status.
-    fn full_card(&mut self, ui: &mut egui::Ui, c: Card) {
-        if let Card::Dec(d) = c {
-            return self.decoder_card(ui, &mut Search::new(""), d);
-        }
-        let on = self.card_on(c);
-        let status = match c {
+    /// What a running card has so far, in words, shown next to its name.
+    fn card_status(&self, c: Card) -> String {
+        match c {
+            Card::Dec(d) => self.decoder_count(d),
             Card::Adsb => format!("{} aircraft · {} messages", self.rig.aircraft.len(), self.rig.adsb_messages),
             Card::Cw => {
                 let wpm = self.rig.channels.iter().find(|c| c.settings.mode == Mode::Cw).map_or(0.0, |c| c.wpm);
                 if wpm > 0.0 { format!("about {wpm:.0} words per minute") } else { "listening…".into() }
             }
             Card::What => String::new(),
-            _ => if on { "running: see its tab".into() } else { String::new() },
-        };
-        let title = match c {
-            Card::Adsb => "✈  Aircraft (ADS-B)",
-            Card::What => "🔬  What is this signal?",
-            Card::Activity => "📶  Band monitor",
-            #[cfg(not(target_arch = "wasm32"))]
-            Card::Radar => "📡  Passive radar",
-            _ => c.title(),
-        };
-        if simple_card(ui, title, c.what(), on, &status, self.card_blocked(c)) {
-            self.card_toggle(c);
-        }
-        if c == Card::Adsb && on && !self.show_aircraft && ui.button("Show the map").on_hover_text("Open the window with the aircraft map and list.").clicked() {
-            self.show_map();
+            _ => "running: see its page".into(),
         }
     }
 
@@ -375,46 +339,99 @@ impl App {
         });
     }
 
+    /// Opens a decoder's page: its tabs when it runs, else what it is, its band and Start.
     pub(crate) fn open_page(&mut self, c: Card) {
+        if matches!(c, Card::Dec(_)) && self.card_on(c) {
+            self.rig.dec.show = true;
+            return self.go_to("decoded");
+        }
         self.dec_page = Some(c.key());
         self.tabs.active = Some(PAGE);
     }
 
-    /// The running decoder's name and Stop, above what it decoded (its full card is the Settings tab).
-    pub(crate) fn running_header(&mut self, ui: &mut egui::Ui) {
-        let running: Vec<Card> = Card::all().into_iter().filter(|&c| self.card_on(c)).collect();
-        for c in running {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(c.title()).size(18.0).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let b = ui.add(egui::Button::new(RichText::new("■  Stop").color(egui::Color32::WHITE)).fill(theme::BAD.linear_multiply(0.7))).on_hover_text("Stop this decoder");
-                    if theme::named(b, &format!("Stop {}", c.title())).clicked() {
-                        self.card_toggle(c);
-                    }
-                });
-            });
+    /// A decoder's one page. Before it starts: what it is, its band and Start, its background
+    /// folded below. Running: its name with what it has so far, its band and Stop, then its tabs.
+    pub(crate) fn decoder_page(&mut self, ui: &mut egui::Ui, c: Card) {
+        let on = self.card_on(c);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(c.title()).size(20.0).strong().color(*theme::TEXT));
+            if on {
+                ui.label(RichText::new(self.card_status(c)).color(theme::GOOD));
+            }
+        });
+        if !on {
+            let line = summary(c.what());
+            theme::page_intro(ui, line, if line.len() < c.what().len() { c.what() } else { "" });
         }
+        let why = if on { None } else { self.card_blocked(c) };
+        ui.horizontal(|ui| {
+            if let Card::Dec(d) = c {
+                self.band_picker(ui, d);
+            }
+            let (label, tip) = if on {
+                ("■  Stop", "Stop this decoder. The receiver stays where it is.")
+            } else {
+                ("▶  Start", "Tune to this band and start decoding. One decoder runs at a time.")
+            };
+            let b = ui.add_enabled(why.is_none(), theme::primary(label, on)).on_hover_text(tip).on_disabled_hover_text(why.unwrap_or_default());
+            if theme::named(b, &format!("{} {}", if on { "Stop" } else { "Start" }, c.title())).clicked() {
+                self.card_toggle(c);
+                // Stopped: the same page again, ready to start.
+                if on && matches!(c, Card::Dec(_)) {
+                    self.open_page(c);
+                }
+            }
+        });
+        if let Some(why) = why {
+            ui.label(RichText::new(why).color(theme::WARN));
+        }
+        if on && let Card::Dec(d) = c {
+            return self.decoder_tabs(ui, d);
+        }
+        if on && c == Card::Adsb && ui.button("🗺  Show the map").on_hover_text("The aircraft map and list").clicked() {
+            self.show_map_on(super::aircraft::MapKind::Aircraft);
+        }
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.set_max_width(760.0);
+            // Band scans, passes and options work before starting too.
+            if let Card::Dec(d) = c {
+                theme::more(ui, "settings: band scan, options and the daily log", |ui| self.decoder_settings(ui, d));
+            }
+            if theme::fold(ui, "About", "How it works, the frequencies and the background") {
+                match c.doc() {
+                    Some(text) => markdown(ui, text),
+                    None => {
+                        ui.add(egui::Label::new(c.what()).wrap());
+                    }
+                }
+            }
+        });
     }
 
-    /// The running decoder's card (Stop, band, what it has decoded): on top of its own page and of
-    /// the decoder list.
+    /// The running decoders on top of the decoder list: one line each, its page and Stop.
     pub(crate) fn decode_running(&mut self, ui: &mut egui::Ui) {
-        let page = self.dec_page.filter(|_| self.tabs.active == Some(PAGE));
         let running: Vec<Card> = Card::all().into_iter().filter(|&c| self.card_on(c)).collect();
-        if running.is_empty() {
-            return;
-        }
-        if self.tabs.active != Some("decoded") {
-            theme::section(ui, "Running");
-        }
         for c in running {
-            if page == Some(c.key()) {
-                ui.label(RichText::new(format!("{}: open in the tab", c.title())).color(theme::GOOD));
-            } else {
-                self.full_card(ui, c);
-            }
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Running: {}", c.title())).strong());
+                    ui.label(RichText::new(self.card_status(c)).small().color(theme::GOOD));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let b = ui.add(egui::Button::new(RichText::new("■  Stop").color(egui::Color32::WHITE)).fill(theme::BAD.linear_multiply(0.7))).on_hover_text("Stop this decoder");
+                        if theme::named(b, &format!("Stop {}", c.title())).clicked() {
+                            self.card_toggle(c);
+                        }
+                        let open = ui.button("Open").on_hover_text("Its page: what it has received, its map and settings");
+                        if theme::named(open, &format!("Open {}", c.title())).clicked() {
+                            self.open_page(c);
+                        }
+                    });
+                });
+            });
+            ui.add_space(4.0);
         }
-        ui.add_space(4.0);
     }
 
     /// The Decode side tab's list, under the search field and the running decoders.
@@ -425,69 +442,102 @@ impl App {
         let cards = Card::all();
         let running: Vec<Card> = cards.iter().copied().filter(|&c| self.card_on(c)).collect();
         let rest: Vec<Card> = cards.into_iter().filter(|c| !running.contains(c) && search.shows(&c.texts())).collect();
+        let advanced = theme::advanced();
+        let popular: Vec<Card> = if advanced || searching { Vec::new() } else { POPULAR.iter().filter_map(|k| rest.iter().find(|c| c.key() == *k).copied()).collect() };
+        if !popular.is_empty() && theme::fold(ui, "Popular", "What most people come for") {
+            for &c in &popular {
+                self.card_row(ui, c, page);
+            }
+        }
         let (lo, hi) = (self.rig.center_hz - self.rig.rate / 2.0, self.rig.center_hz + self.rig.rate / 2.0);
-        let here = |c: &Card| self.rig.rate > 0.0 && c.freqs().iter().any(|f| (lo..=hi).contains(f));
+        let here = |c: &Card| self.rig.rate > 0.0 && !popular.contains(c) && c.freqs().iter().any(|f| (lo..=hi).contains(f));
         let (suggested, rest): (Vec<Card>, Vec<Card>) = rest.into_iter().partition(here);
-        if !suggested.is_empty() {
-            theme::section(ui, "Suggested for this frequency");
+        if !suggested.is_empty() && theme::fold(ui, "Suggested for this frequency", "Decoders for what the radio is tuned to now") {
             for c in suggested {
                 self.card_row(ui, c, page);
             }
         }
-        let advanced = theme::advanced();
-        if !advanced && !searching {
-            theme::section(ui, "Popular");
-            for &k in POPULAR {
-                if let Some(&c) = rest.iter().find(|c| c.key() == k) {
-                    self.card_row(ui, c, page);
+        // Each topic folds, closed at first in Simple mode; a search shows every match.
+        ui.push_id(("decode-groups", advanced), |ui| {
+            for g in GROUPS {
+                let items: Vec<Card> = rest.iter().copied().filter(|c| c.group() == *g).collect();
+                if items.is_empty() {
+                    continue;
                 }
-            }
-            ui.add_space(4.0);
-            theme::section(ui, "Everything, by topic");
-        }
-        for g in GROUPS {
-            let items: Vec<Card> = rest.iter().copied().filter(|c| c.group() == *g).collect();
-            if items.is_empty() {
-                continue;
-            }
-            egui::CollapsingHeader::new(RichText::new(format!("{g}  ({})", items.len())).strong())
-                .id_salt(("decode-group", *g, advanced))
-                .default_open(advanced)
-                .open(searching.then_some(true))
-                .show(ui, |ui| {
+                let open = if searching {
+                    theme::section(ui, g);
+                    true
+                } else {
+                    // shortcut: seeds theme::fold's remembered state (its id) so a topic starts closed in Simple mode; if that id changes, topics start open.
+                    let id = ui.make_persistent_id(("fold", *g));
+                    ui.data_mut(|d| _ = d.get_persisted_mut_or(id, advanced));
+                    theme::fold(ui, g, "")
+                };
+                if open {
                     for c in items {
                         self.card_row(ui, c, page);
                     }
-                });
-        }
+                }
+            }
+        });
         if search.shown == 0 && running.is_empty() {
             ui.label(RichText::new(format!("No decoder matches \u{201c}{}\u{201d}.", self.decoder_search.trim())).strong());
             ui.label(RichText::new("Try a name (FM, aircraft, pager), a band (433, airband) or a frequency in MHz.").small().color(theme::TEXT_DIM));
         }
     }
 
-    /// The page of the decoder last opened from the catalogue, as a main-area tab.
-    pub(crate) fn decoder_page_window(&mut self, ctx: &egui::Context) {
-        let Some(c) = self.dec_page.and_then(|k| Card::all().into_iter().find(|c| c.key() == k)) else {
+    /// "JS8 chat is running. Stop it and start Aircraft?": asked when Start is pressed while
+    /// another decoder runs.
+    fn switch_question(&mut self, ctx: &egui::Context) {
+        let Some(k) = self.rig.dec.confirm else { return };
+        let new = Card::all().into_iter().find(|c| c.key() == k);
+        let old = Card::all().into_iter().find(|&c| c.key() != k && self.card_on(c));
+        let (Some(new), Some(old)) = (new, old) else {
+            // The other one stopped meanwhile: nothing to ask.
+            if let Some(c) = new.filter(|&c| !self.card_on(c)) {
+                self.card_toggle(c);
+            }
+            self.rig.dec.confirm = None;
             return;
         };
-        let mut open = true;
-        self.managed_window(ctx, PAGE, c.title(), &mut open, [820.0, 640.0], |app, ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.set_max_width(760.0);
-                ui.heading(c.title());
-                ui.label(RichText::new(c.group()).small().color(theme::TEXT_DIM));
-                theme::section(ui, "Use");
-                app.full_card(ui, c);
-                theme::section(ui, "About");
-                match c.doc() {
-                    Some(text) => markdown(ui, text),
-                    None => {
-                        ui.add(egui::Label::new(c.what()).wrap());
-                    }
+        let mut answer = None;
+        let m = egui::Modal::new(egui::Id::unique("decoder-switch")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.label(RichText::new(format!("{} is running. Stop it and start {}?", old.title(), new.title())).strong());
+            ui.label(RichText::new("One decoder runs at a time.").small().color(theme::TEXT_DIM));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if theme::named(ui.add(theme::primary("Start", false)), &format!("Stop it and start {}", new.title())).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
                 }
             });
         });
+        if m.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        match answer {
+            Some(true) => self.card_toggle(new),
+            Some(false) => self.rig.dec.confirm = None,
+            None => {}
+        }
+    }
+
+    /// The page of a decoder that is not running (opened from the list, or left after Stop); once
+    /// it runs, its page is the "decoded" view, the same page with its tabs.
+    pub(crate) fn decoder_page_window(&mut self, ctx: &egui::Context) {
+        self.switch_question(ctx);
+        let Some(c) = self.dec_page.and_then(|k| Card::all().into_iter().find(|c| c.key() == k)) else {
+            return;
+        };
+        if matches!(c, Card::Dec(_)) && self.card_on(c) && self.rig.dec.show {
+            self.dec_page = None;
+            return;
+        }
+        let mut open = true;
+        self.managed_window(ctx, PAGE, c.title(), &mut open, [820.0, 640.0], |app, ui| app.decoder_page(ui, c));
         if !open {
             self.dec_page = None;
         }

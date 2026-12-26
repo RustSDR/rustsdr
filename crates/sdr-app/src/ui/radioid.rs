@@ -186,12 +186,9 @@ impl App {
 
     /// In the Directory window: download or update the lists.
     pub(crate) fn radioid_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Amateur radio IDs and repeaters");
-        ui.label(
-            RichText::new("Callsigns for DMR and NXDN radio IDs and a list of DMR repeaters, from RadioID.net. Downloaded only when you press the button (about 25 MB), then used offline; your own names win.")
-                .small()
-                .color(theme::TEXT_DIM),
-        );
+        if !theme::fold(ui, "Amateur radio IDs and repeaters", "Callsigns for DMR and NXDN radio IDs and a list of DMR repeaters, from RadioID.net. Downloaded only when you press the button (about 25 MB), then used offline; your own names win.") {
+            return;
+        }
         let Some(cfg) = self.radioid.cfg.clone() else {
             ui.label(RichText::new("No settings folder to keep the lists in.").color(theme::TEXT_DIM));
             return;

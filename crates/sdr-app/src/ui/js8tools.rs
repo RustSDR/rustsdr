@@ -416,7 +416,9 @@ impl App {
 
     /// Settings › Transmit: what JS8Call would answer, and the RX block list.
     pub(crate) fn js8_station_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section_help(ui, "JS8 station", "JS8Call's station settings. RustSDR never answers by itself: these change the replies it shows under the inbox (what JS8Call would send) and the texts of the CQ, HB and reply buttons.");
+        if !theme::fold(ui, "JS8 station", "JS8Call's station settings. RustSDR never answers by itself: these change the replies it shows under the inbox (what JS8Call would send) and the texts of the CQ, HB and reply buttons.") {
+            return;
+        }
         let edits = &mut self.js8.list_edits;
         let st = &mut self.prefs.js8.station;
         let mut list = |ui: &mut egui::Ui, key: &'static str, v: &mut Vec<String>, hint: &str, tip: &str| {

@@ -147,8 +147,10 @@ impl App {
     }
 
     pub(crate) fn igate_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "APRS-IS iGate");
-        ui.label("Passes the APRS packets your APRS and LoRa APRS decoders hear on to the APRS internet system (aprs.fi and others), under your callsign, as a receive-only iGate. Nothing comes back and nothing is sent by radio. Not from the demo radio, a recording or someone else's shared radio (KiwiSDR, SDR++ Server). Needs your APRS-IS passcode.");
+        if !theme::fold(ui, "APRS-IS iGate", "Passes the APRS packets your APRS and LoRa APRS decoders hear on to the APRS internet system (aprs.fi and others), under your callsign, as a receive-only iGate. Nothing comes back and nothing is sent by radio. Not from the demo radio, a recording or someone else's shared radio (KiwiSDR, SDR++ Server). Needs your APRS-IS passcode.") {
+            return;
+        }
+        ui.label("Passes the APRS packets you decode on to aprs.fi and the rest of APRS-IS, receive only.");
         let on = self.igate.is_some();
         egui::Grid::new("igate").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             let p = &mut self.prefs.igate;

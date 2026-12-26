@@ -22,7 +22,7 @@ The rail on the left has the six areas:
 
 - **📻 Listen**: the spectrum and waterfall. The side panel has 🔌 Sources, 📡 Radio, 🎧 Receivers and
   🔊 Sound (mode, filter, squelch).
-- **🔍 Decode**: the decoders, in the side panel; what one decodes shows in its 🔍 Decoded tab. The running decoder stays at the top while the list scrolls.
+- **🔍 Decode**: the decoders, with the search on top, Popular first and topics that fold. A decoder's page says what it is, with its band and Start; once it runs, the same page shows what it has so far next to its name and Stop, and tabs for what it received (Table), where (Map), the signal itself (Signal), sending (Send) and its Settings, where they apply. Starting a second decoder asks first.
 - **🔬 Identify**: what a signal is (measure it, likely matches, ask the AI) and the signal database.
 - **🛡 Survey**: what is around you (🔎 Room, 📌 Places, 📶 Band monitor, 💻 This computer).
 - **🗺 Map**: where things are (aircraft, ships, stations, balloons, drones, your GPS fix) and the satellites.

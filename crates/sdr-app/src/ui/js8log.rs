@@ -485,8 +485,10 @@ impl App {
 
     /// Settings › Network: the WSJT-X and N1MM outputs.
     pub(crate) fn js8_log_settings(&mut self, ui: &mut egui::Ui) {
+        if !theme::fold(ui, "Logging programs (JS8)", "Send JS8 decodes and the QSOs you log to other programs") {
+            return;
+        }
         let l = &mut self.prefs.js8log;
-        theme::section(ui, "Logging programs (JS8)");
         ui.horizontal(|ui| {
             ui.checkbox(&mut l.wsjtx, "WSJT-X UDP messages to").on_hover_text("For programs that listen to WSJT-X (GridTracker, JTAlert, loggers): every JS8 decode, a heartbeat every 15 s, and each QSO you log.");
             ui.add(egui::TextEdit::singleline(&mut l.wsjtx_addr).desired_width(150.0));

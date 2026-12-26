@@ -81,7 +81,7 @@ impl App {
         ui.separator();
 
         if self.rig.dec.stdc.messages.is_empty() {
-            ui.label(RichText::new("Listening for EGC broadcasts (SafetyNET and FleetNET). STD-C is a weak L-band signal; one TDM frame is 8.64 s, so the first broadcast can take a few frames to lock. The demo radio carries one on 1537.70 MHz.").color(theme::TEXT_DIM));
+            super::decoders::waiting(ui, "Listening for EGC broadcasts (SafetyNET and FleetNET). STD-C is a weak L-band signal; one TDM frame is 8.64 s, so the first broadcast can take a few frames to lock. The demo radio carries one on 1537.70 MHz.");
             return;
         }
 
@@ -145,8 +145,8 @@ impl App {
         // Full text of the selected broadcast.
         if let Some(i) = self.rig.dec.stdc.selected
             && let Some((_, p)) = self.rig.dec.stdc.messages.get(i)
+            && theme::fold(ui, "Broadcast", "The full text of the broadcast picked above")
         {
-            theme::section(ui, "Broadcast");
             egui::Grid::new("stdc_detail").num_columns(2).spacing([16.0, 3.0]).show(ui, |ui| {
                 for (k, v) in [
                     ("Service", p["service"].as_str().unwrap_or("").to_string()),

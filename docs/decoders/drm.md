@@ -28,7 +28,7 @@ Lower frequencies (49 m) work best in the evening and at night. Higher ones (19 
 
 ## What you will see in RustSDR
 
-The Decoded tab shows a status line. While searching it says "Searching for a DRM signal…". Once locked it shows the robustness mode, the bandwidth in kHz, the SNR and the MER (both in dB). Below that come the station label, its country and language, and the list of services with their codec. Click a service to play it; otherwise the first audio service plays. A live constellation shows the received data points: tight dots mean a clean signal.
+The Table tab shows a status line. While searching it says "Searching for a DRM signal…". Once locked it shows the robustness mode, the bandwidth in kHz, the SNR and the MER (both in dB). Below that come the station label, its country and language, and the list of services with their codec. Click a service to play it; otherwise the first audio service plays. A live constellation shows the received data points: tight dots mean a clean signal.
 
 RustSDR plays AAC, HE-AAC and xHE-AAC audio (xHE-AAC through the libxaac decoder). It has played an xHE-AAC recording of FM Gold from start to end. The old CELP and HVXC speech codecs are not supported either. DRM+ (the VHF version, 100 kHz wide) is not supported.
 
