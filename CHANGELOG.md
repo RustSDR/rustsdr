@@ -46,6 +46,9 @@ What changed for users, newest first. The git history has the detail.
   emissions from one sender; with SigMF export and a demo signal.
 - The Flow tab explains itself: help on every block and parameter, wiring errors that say how to
   fix them, and described examples.
+- The Analyser now gives an unknown OFDM signal its cyclic-prefix maximum-likelihood symbol start
+  and fractional carrier offset (in subcarriers) beside the existing autocorrelation spacing and
+  guard.
 
 ### New decoders
 - FreeDV digital voice (RADE V1 and V2) on shortwave, with transcription like any receiver. The
