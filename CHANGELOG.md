@@ -84,6 +84,8 @@ What changed for users, newest first. The git history has the detail.
   measured pressure; before the calibration is in, no guessed values are shown.
 - RS41 sondes show their subtype (RS41-SG, -SGP, -SGM), firmware, mainboard, whether burst kill
   is on and the kill countdown once it runs.
+- Radiosondes go to Home Assistant over MQTT as map trackers (with height, climb and weather) when *Also send
+  aircraft, drones and balloons* is ticked.
 - Radiosondes: balloon bursts are noticed (a message, a Burst row, and a 💥 marker on the Balloons map at the top
   of the flight, and one MQTT message per balloon on `<prefix>/sonde/burst` when Home Assistant is on). The Meteo-Radiy decoder is the MRZ-H1 (MP3-H1), checked on frames of a real flight, with the
   serial as SondeHub shows it, each second reported once, and the latitude/longitude frame variant. The RS41's
