@@ -46,6 +46,7 @@ pub mod m10;
 pub mod meisei;
 pub mod mrz;
 pub mod rs92;
+mod track;
 
 pub fn register(reg: &mut Registry) {
     reg.add_rx_channel(SondePlugin);
@@ -451,6 +452,10 @@ struct Sonde {
     disc_w: Vec<f32>,
     /// The narrow discriminator before its DC block, for the iMet-54.
     raw: Vec<f32>,
+    /// Each sonde's last accepted fix, to drop implausible jumps; timed by `clock_s`.
+    tracks: track::Tracks,
+    /// Seconds of signal processed so far.
+    clock_s: f64,
 }
 
 impl Sonde {
@@ -494,6 +499,8 @@ impl Sonde {
             disc: Vec::new(),
             disc_w: Vec::new(),
             raw: Vec::new(),
+            tracks: track::Tracks::default(),
+            clock_s: 0.0,
         }
     }
 
@@ -547,8 +554,12 @@ impl Sonde {
         }
         (self.disc, self.disc_w, self.raw) = (disc, disc_w, raw);
         out.extend(self.horus.process(&self.dec_out));
-        // The spec's plausibility rule is for the other types; the RS41 stays as it was (CRC-gated).
+        // The spec's absolute limits are for the other types (the RS41 is CRC-gated); the track
+        // check is for every type.
         out.iter_mut().filter(|t| t.model != "RS41").for_each(sane);
+        self.clock_s += self.dec_out.len() as f64 / self.rate;
+        let now = self.clock_s;
+        out.retain_mut(|t| self.tracks.check(t, now));
         out
     }
 

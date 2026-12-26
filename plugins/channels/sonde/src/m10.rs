@@ -409,20 +409,27 @@ mod tests {
     #[test]
     fn decodes_off_air_through_the_plugin() {
         let rate = 96_000.0;
-        // Each at its real rate (zilog80: M10 9614-9616, M20 9600-9604 chips/s).
-        let mut m10 = chips(&m10_frame(&fix(), 2449, 214_260_000, [0x02, 0x00, 0x93, 0xF2, 0x27], 0x2A));
-        m10.extend(vec![false; 400]); // the receiver reads up to the longest frame
+        // Each at its real rate (zilog80: M10 9614-9616, M20 9600-9604 chips/s), two frames each:
+        // a new M10/M20 serial is reported from its second frame (track.rs).
         let mut fx = fix();
         fx.alt = 1234.56;
-        let mut m20 = chips(&m20_frame(&fx, 2449, 214_261, 0x8564D4, 0x2B));
-        m20.extend(vec![false; 400]);
-        let mut freq = crate::synth::gfsk_freq_at(&m10, 9616.0, rate, 5_800.0);
-        freq.extend(vec![0.0; 4800]); // a pause between the two sondes
-        freq.extend(crate::synth::gfsk_freq_at(&m20, 9600.0, rate, 5_800.0));
+        let mut freq = Vec::new();
+        for k in 0..2u32 {
+            let mut m10 = chips(&m10_frame(&fix(), 2449, 214_260_000 + 1000 * k, [0x02, 0x00, 0x93, 0xF2, 0x27], 0x2A + k as u8));
+            m10.extend(vec![false; 400]); // the receiver reads up to the longest frame
+            freq.extend(crate::synth::gfsk_freq_at(&m10, 9616.0, rate, 5_800.0));
+            freq.extend(vec![0.0; 4800]); // a pause between frames
+        }
+        for k in 0..2u32 {
+            let mut m20 = chips(&m20_frame(&fx, 2449, 214_261 + k, 0x8564D4, 0x2B + k as u8));
+            m20.extend(vec![false; 400]);
+            freq.extend(crate::synth::gfsk_freq_at(&m20, 9600.0, rate, 5_800.0));
+            freq.extend(vec![0.0; 4800]);
+        }
         let got = crate::testutil::run(&crate::testutil::iq(&freq, rate, -1_500.0), rate, serde_json::Value::Null);
         let models: Vec<&str> = got.iter().map(|t| t.model.as_str()).collect();
         assert_eq!(models, ["M10", "M20"], "{got:?}");
-        assert_eq!(got[1].frame, 1_481_369_461);
+        assert_eq!(got[1].frame, 1_481_369_462);
         assert!((got[0].lat.unwrap() - 55.6761).abs() < 1e-6);
     }
 }

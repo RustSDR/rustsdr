@@ -20,7 +20,8 @@ unsigned 24-bit, "f32" = IEEE-754 single.
 
 ## Implementation status
 - **Implemented in:** `plugins/channels/sonde/src/` (`dfm.rs`, `m10.rs` for M10 and M20, `rs92.rs`, `imet4.rs`,
-  `imet54.rs`; shared front end, slicer, plausibility check and the RS41 in `lib.rs`; RS92 position in `gps.rs`).
+  `imet54.rs`; shared front end, slicer, plausibility check and the RS41 in `lib.rs`; the track check in
+  `track.rs`; RS92 position in `gps.rs`).
   Meisei, SRS-C50, MRZ and Horus are in the same folder but not in this spec. CRC-16 (poly 0x1021) is the
   shared `sdr_dsp::crc::crc16` (`crates/sdr-dsp/src/crc.rs`), used for the RS41, RS92 (init 0xFFFF) and iMet-4
   (init 0x1D0F).
@@ -95,6 +96,13 @@ and `speed_ms`/`climb_ms` where the type sends velocity. Exception: the RS92, wh
 Only emit an event when the frame (or the DFM second, §1.7) passed its integrity check (CRC, checksum, or the
 Hamming rule for types without one) **and** the serial is known (as the RS41 does). Drop fixes that fail plausibility:
 |lat| ≤ 90, |lon| ≤ 180, −500 m < alt < 60 000 m, speed < 300 m/s, |climb| < 200 m/s, and lat = lon = 0 means no fix.
+
+Track check (every type, the RS41 included; `track.rs`): a fix must lie within speed × 2 × dt + 500 m horizontally
+and ascent × 2 × dt + 150 m vertically of the same sonde's last accepted fix, the speeds taken from that accepted
+fix with floors of 10 and 8 m/s (100 and 60 m/s when it had no velocity); otherwise the fix is dropped and the rest
+of the frame kept. A rejected fix never becomes the reference, three rejects that agree with each other do, and a
+sonde silent for 6 h is forgotten. A new M10/M20 serial must read `YMM-P-SNNNN` with a month of 01–12 and be heard
+twice within 60 s before it is reported.
 
 ## 1. Graw DFM-06, DFM-09, DFM-17 (and PS-15)
 
