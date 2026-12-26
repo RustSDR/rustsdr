@@ -462,9 +462,15 @@ fn victron(a: &Adv) -> Option<(&'static str, Values)> {
     let model = match m[6] {
         0x01 => "victron_solar_charger",
         0x02 => "victron_battery_monitor",
+        0x03 => "victron_inverter",
         0x04 => "victron_dc_dc_converter",
+        0x05 => "victron_smart_lithium",
         0x08 => "victron_ac_charger",
         0x09 => "victron_battery_protect",
+        0x0A => "victron_lynx_smart_bms",
+        0x0B => "victron_multi_rs",
+        0x0C => "victron_ve_bus",
+        0x0D => "victron_dc_energy_meter",
         0x0F => "victron_orion_xs",
         _ => "victron",
     };
@@ -492,6 +498,8 @@ fn victron_ctr(k: &[u8; 16], nonce: [u8; 2], data: &[u8]) -> Vec<u8> {
 }
 
 /// Victron's device state numbers (VE.Direct protocol, "State of operation").
+// shortcut: the Multi RS calls 247 "auto equalize" and 249 "load detect"; split per record type
+// if its users ask.
 fn victron_state(s: u64) -> Value {
     match s {
         0 => "off".into(),
@@ -502,15 +510,66 @@ fn victron_state(s: u64) -> Value {
         5 => "float".into(),
         6 => "storage".into(),
         7 => "equalize".into(),
+        8 => "passthru".into(),
         9 => "inverting".into(),
+        10 => "assisting".into(),
         11 => "power supply".into(),
+        244 => "sustain".into(),
         245 => "starting up".into(),
         246 => "repeated absorption".into(),
         247 => "recondition".into(),
         248 => "battery safe".into(),
         249 => "active".into(),
+        250 => "blocked".into(),
+        251 => "test".into(),
         252 => "external control".into(),
         _ => s.into(),
+    }
+}
+
+/// Battery temperature in whole degrees from -40, 0x7F not available.
+fn victron_temp(v: &mut Values, t: Option<u64>) {
+    if let Some(t) = t.filter(|&t| t != 0x7F) {
+        put(v, "temperature_c", t as i64 - 40);
+    }
+}
+
+/// Which AC input a Multi RS or VE.Bus device runs from.
+fn victron_ac_in(i: u64) -> &'static str {
+    ["AC in 1", "AC in 2", "not connected"][i as usize]
+}
+
+fn victron_balancer(b: u64) -> Value {
+    match b {
+        0 => "unknown".into(),
+        1 => "balanced".into(),
+        2 => "balancing".into(),
+        3 => "imbalance".into(),
+        _ => b.into(),
+    }
+}
+
+/// What a DC energy meter measures: negative types are sources, positive ones loads.
+fn victron_meter(t: i16) -> Value {
+    match t {
+        -9 => "solar charger".into(),
+        -8 => "wind charger".into(),
+        -7 => "shaft generator".into(),
+        -6 => "alternator".into(),
+        -5 => "fuel cell".into(),
+        -4 => "water generator".into(),
+        -3 => "DC-DC charger".into(),
+        -2 => "AC charger".into(),
+        -1 => "generic source".into(),
+        1 => "generic load".into(),
+        2 => "electric drive".into(),
+        3 => "fridge".into(),
+        4 => "water pump".into(),
+        5 => "bilge pump".into(),
+        6 => "DC system".into(),
+        7 => "inverter".into(),
+        8 => "water heater".into(),
+        _ => t.into(),
     }
 }
 
@@ -550,13 +609,23 @@ fn victron_record(v: &mut Values, ty: u8, p: &[u8]) {
             f(v, 64, 16, false, 1.0, "pv_power_w");
             f(v, 80, 9, false, 0.1, "load_current_a");
         }
-        0x02 => {
-            f(v, 0, 16, false, 1.0, "time_to_go_min");
-            f(v, 16, 16, true, 0.01, "battery_voltage_v");
+        // The DC energy meter shares the battery monitor's voltage, alarm, aux input and current;
+        // its first field is the meter type, and it has no midpoint input.
+        0x02 | 0x0D => {
+            let (volt, amp) = if ty == 0x02 {
+                f(v, 0, 16, false, 1.0, "time_to_go_min");
+                ("battery_voltage_v", "battery_current_a")
+            } else {
+                if let Some(t) = raw(0, 16) {
+                    put(v, "meter_type", victron_meter(t as u16 as i16));
+                }
+                ("voltage_v", "current_a")
+            };
+            f(v, 16, 16, true, 0.01, volt);
             // Aux input 0: starter voltage, 1: midpoint voltage, 2: temperature (0.01 K), 3: none.
             match raw(64, 2) {
                 Some(0) => f(v, 48, 16, true, 0.01, "starter_voltage_v"),
-                Some(1) => f(v, 48, 16, false, 0.01, "midpoint_voltage_v"),
+                Some(1) if ty == 0x02 => f(v, 48, 16, false, 0.01, "midpoint_voltage_v"),
                 Some(2) => {
                     if let Some(t) = raw(48, 16).filter(|&t| t != 0xFFFF) {
                         put(v, "temperature_c", ((t as f64 - 27315.0).round()) / 100.0);
@@ -566,10 +635,76 @@ fn victron_record(v: &mut Values, ty: u8, p: &[u8]) {
             }
             // The 22-bit current's NA value is all ones.
             if raw(66, 22).is_some_and(|r| r != 0x3F_FFFF) {
-                f(v, 66, 22, true, 0.001, "battery_current_a");
+                f(v, 66, 22, true, 0.001, amp);
             }
-            f(v, 88, 20, false, -0.1, "consumed_ah");
-            f(v, 108, 10, false, 0.1, "battery_pct");
+            if ty == 0x02 {
+                f(v, 88, 20, false, -0.1, "consumed_ah");
+                f(v, 108, 10, false, 0.1, "battery_pct");
+            }
+        }
+        0x03 => {
+            f(v, 24, 16, true, 0.01, "battery_voltage_v");
+            f(v, 40, 16, false, 1.0, "ac_power_va");
+            f(v, 56, 15, false, 0.01, "ac_voltage_v");
+            f(v, 71, 11, false, 0.1, "ac_current_a");
+        }
+        0x05 => {
+            for (at, n, k) in [(0, 32, "bms_flags"), (32, 16, "error_flags")] {
+                if let Some(r) = raw(at, n) {
+                    put(v, k, r);
+                }
+            }
+            // 0 is below 2.61 V, 0x7E above 3.85 V, 0x7F not available.
+            // shortcut: out-of-range cells are left out, add a range flag if anyone needs them.
+            for n in 0..8 {
+                if let Some(c) = raw(48 + 7 * n, 7).filter(|c| (1..0x7E).contains(c)) {
+                    put(v, &format!("cell_{}_voltage_v", n + 1), (260 + c) as f64 / 100.0);
+                }
+            }
+            f(v, 104, 12, false, 0.01, "battery_voltage_v");
+            if let Some(b) = raw(116, 4).filter(|&b| b != 0xF) {
+                put(v, "balancer", victron_balancer(b));
+            }
+            victron_temp(v, raw(120, 7));
+        }
+        0x0A => {
+            if let Some(e) = raw(0, 8) {
+                put(v, "error_flags", e);
+            }
+            f(v, 8, 16, false, 1.0, "time_to_go_min");
+            f(v, 24, 16, true, 0.01, "battery_voltage_v");
+            f(v, 40, 16, true, 0.1, "battery_current_a");
+            for (at, n, k) in [(56, 16, "io_status"), (72, 18, "alarm_flags")] {
+                if let Some(r) = raw(at, n) {
+                    put(v, k, r);
+                }
+            }
+            f(v, 90, 10, false, 0.1, "battery_pct");
+            // Counted up from zero here, where the battery monitor sends it negative.
+            f(v, 100, 20, false, 0.1, "consumed_ah");
+            victron_temp(v, raw(120, 7));
+        }
+        // Multi RS and VE.Bus: battery current and voltage, then the active AC input and its
+        // power; the Multi RS's powers are 16 bits, VE.Bus's 19.
+        0x0B | 0x0C => {
+            f(v, 16, 16, true, 0.1, "battery_current_a");
+            f(v, 32, 14, false, 0.01, "battery_voltage_v");
+            if let Some(i) = raw(46, 2).filter(|&i| i != 3) {
+                put(v, "ac_in", victron_ac_in(i));
+            }
+            let n = if ty == 0x0B { 16 } else { 19 };
+            f(v, 48, n, true, 1.0, "ac_in_power_w");
+            f(v, 48 + n, n, true, 1.0, "ac_out_power_w");
+            if ty == 0x0B {
+                f(v, 80, 16, false, 1.0, "pv_power_w");
+                f(v, 96, 16, false, 0.01, "yield_today_kwh");
+            } else {
+                if let Some(a) = raw(86, 2).filter(|&a| a != 3) {
+                    put(v, "alarm", ["none", "warning", "alarm"][a as usize]);
+                }
+                victron_temp(v, raw(88, 7));
+                f(v, 95, 7, false, 1.0, "battery_pct");
+            }
         }
         0x04 => {
             f(v, 16, 16, false, 0.01, "input_voltage_v");
@@ -592,9 +727,7 @@ fn victron_record(v: &mut Values, ty: u8, p: &[u8]) {
                     &format!("battery_current_a{sfx}"),
                 );
             }
-            if let Some(t) = raw(88, 7).filter(|&t| t != 0x7F) {
-                put(v, "temperature_c", t as i64 - 40);
-            }
+            victron_temp(v, raw(88, 7));
             f(v, 95, 9, false, 0.1, "ac_current_a");
         }
         // The document numbers this record from bit 8, not 32: state is the first decrypted byte.
@@ -611,26 +744,27 @@ fn victron_record(v: &mut Values, ty: u8, p: &[u8]) {
         }
         _ => return,
     }
-    // Device state and error code: 8 bits each, first (the battery monitor has neither); the
-    // Battery Protect has its output state between them.
-    if ty != 0x02 {
-        let (err_at, out) = if ty == 0x09 {
-            (16, raw(8, 8))
-        } else {
-            (8, None)
-        };
-        if let Some(s) = raw(0, 8).filter(|&s| s != 0xFF) {
-            put(v, "state", victron_state(s));
-        }
-        if let Some(o) = out.filter(|&o| o != 0xFF) {
-            put(v, "output_on", o == 1);
-        }
-        if let Some(e) = raw(err_at, 8).filter(|&e| e != 0xFF) {
-            put(v, "error_code", e);
-        }
+    // Device state and error code: 8 bits each, first. The battery monitor, Smart Lithium, Lynx
+    // BMS and DC energy meter have neither, the inverter its alarm in the error code's place, and
+    // the Battery Protect its output state between them.
+    let (state, err_at) = match ty {
+        0x02 | 0x05 | 0x0A | 0x0D => (false, None),
+        0x03 => (true, None),
+        0x09 => (true, Some(16)),
+        _ => (true, Some(8)),
+    };
+    if let Some(s) = raw(0, 8).filter(|&s| state && s != 0xFF) {
+        put(v, "state", victron_state(s));
+    }
+    if let Some(o) = raw(8, 8).filter(|&o| ty == 0x09 && o != 0xFF) {
+        put(v, "output_on", o == 1);
+    }
+    if let Some(e) = err_at.and_then(|at| raw(at, 8)).filter(|&e| e != 0xFF) {
+        put(v, "error_code", e);
     }
     let alarm = match ty {
-        0x02 => Some(32),
+        0x02 | 0x0D => Some(32),
+        0x03 => Some(8),
         0x09 => Some(24),
         _ => None,
     };
@@ -1166,6 +1300,61 @@ mod tests {
             "error_code": 0, "output_voltage_v": 13.62, "output_current_a": 8.1,
             "input_voltage_v": 12.95, "off_reason": 1});
         assert_eq!(r, ("victron_orion_xs", want));
+    }
+
+    /// Adverts, keys and expected values from victron-ble's tests.
+    #[test]
+    fn victron_dc_meter_multi_rs_ve_bus() {
+        let r = victron_keyed(
+            "100289a30d787fafde83ccec982199fd815286",
+            "aff4d0995b7d1e176c0c33ecb9e70dcd",
+        );
+        let want = json!({"product_id": "A389", "record_type": 13, "meter_type": "DC-DC charger",
+            "voltage_v": 12.52, "alarm_reason": 0, "starter_voltage_v": -0.01, "current_a": 0.0});
+        assert_eq!(r, ("victron_dc_energy_meter", want));
+        let r = victron_keyed(
+            "100043a40bf4e434af0e46c3b8eb68e08e616993f70c",
+            "346c410e8c824dd723c0f5b13b9eabc8",
+        );
+        let want = json!({"product_id": "A443", "record_type": 11, "state": "inverting",
+            "error_code": 0, "battery_current_a": -12.8, "battery_voltage_v": 51.71,
+            "ac_in": "not connected", "ac_in_power_w": 0.0, "ac_out_power_w": 722.0,
+            "pv_power_w": 0.0, "yield_today_kwh": 5.32});
+        assert_eq!(r, ("victron_multi_rs", want));
+        let r = victron_keyed(
+            "100380270c1252dad26f0b8eb39162074d140df410",
+            "da3f5fa2860cb1cf86ba7a6d1d16b9dd",
+        );
+        let want = json!({"product_id": "2780", "record_type": 12, "state": "float",
+            "error_code": 0, "alarm": "none", "battery_voltage_v": 14.45,
+            "battery_current_a": 23.2, "ac_in": "AC in 1", "ac_in_power_w": 1459.0,
+            "ac_out_power_w": 1046.0, "temperature_c": 32});
+        assert_eq!(r, ("victron_ve_bus", want));
+    }
+
+    /// A decrypted record of type `ty` read on its own.
+    fn victron_plain(ty: u8, rec: &str) -> Value {
+        let mut v = super::Values::new();
+        super::victron_record(&mut v, ty, &bytes(rec));
+        Value::Object(v)
+    }
+
+    /// Smart Lithium and Lynx Smart BMS: decrypted records and values from victron-ble's
+    /// tests; the inverter (no published record) built from its layout: inverting, 12.80 V,
+    /// 250 VA, 230.00 V, 1.1 A.
+    #[test]
+    fn victron_smart_lithium_lynx_inverter() {
+        let want = json!({"bms_flags": 100663296, "error_flags": 0, "cell_1_voltage_v": 3.31,
+            "cell_2_voltage_v": 3.31, "cell_3_voltage_v": 3.31, "cell_4_voltage_v": 3.31,
+            "battery_voltage_v": 13.24, "balancer": "imbalance", "temperature_c": 13});
+        assert_eq!(victron_plain(5, "000000060000c7e3f1f8ffffff2c35b5"), want);
+        let want = json!({"error_flags": 0, "time_to_go_min": 14400.0, "battery_voltage_v": 26.99,
+            "battery_current_a": -0.6, "io_status": 5525, "alarm_flags": 5205, "battery_pct": 99.5,
+            "consumed_ah": 4.4});
+        assert_eq!(victron_plain(0x0A, "0040388b0afaff951555148ccf0200ff"), want);
+        let want = json!({"state": "inverting", "alarm_reason": 0, "battery_voltage_v": 12.8,
+            "ac_power_va": 250.0, "ac_voltage_v": 230.0, "ac_current_a": 1.1});
+        assert_eq!(victron_plain(3, "0900000005fa00d8d90500"), want);
     }
 
     #[test]

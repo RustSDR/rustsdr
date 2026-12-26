@@ -45,7 +45,9 @@ Readings from these sensors are shown without connecting to them, straight from 
 - **Tilt** and **Tilt Pro** and the **RAPT Pill** hydrometers.
 - **eufy** and **OKOK** scales, **Xiaomi** scales.
 - **Chef iQ** CQ60 meat probe, **Kegtron** keg monitor and the **Fjäråskupan** cooker hood.
-- **Victron** chargers and battery monitors, with your key.
+- **Victron** solar, AC and DC-DC chargers, battery monitors, Battery Protect, Orion XS, inverters,
+  Smart Lithium batteries, Lynx Smart BMS, Multi RS, VE.Bus inverter/chargers and DC energy meters,
+  with your key.
 
 A device that sends part of its data in the scan response (SwitchBot) is read with its advert.
 
