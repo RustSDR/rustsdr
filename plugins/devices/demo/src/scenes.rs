@@ -1850,7 +1850,8 @@ fn ais_ships() -> Vec<Emitter> {
 }
 
 /// A Vaisala RS41 radiosonde on 405.100 MHz: one GFSK frame per second, ascending over the Øresund.
-/// Each frame carries one calibration fragment, so the air temperature appears after a few seconds.
+/// Each frame carries one calibration fragment (cycling through those that hold coefficients), so
+/// the air temperature appears after a few seconds and the humidity after about 20.
 /// A DFM-09 and an M10 fly near it on their own frequencies ([`dfm_sonde`], [`m10_sonde`]).
 fn sonde() -> Emitter {
     use sdr_ch_sonde::synth as rs;
@@ -1861,8 +1862,10 @@ fn sonde() -> Emitter {
         let (ref1, ref2) = (100_000u32, 900_000u32);
         let frags = rs::cal_subframe(rf1, rf2, co0, co1);
         let (lat, lon) = (55.68, 12.57);
+        let order: Vec<usize> = (3..=20).chain(42..=46).collect();
         let mut bursts = Vec::new();
         for k in 0..28u32 {
+            let i = order[k as usize % order.len()];
             let t = 0.3 + k as f64 * 1.0;
             let alt = 1_000.0 + k as f64 * 300.0; // ~300 m/s up in demo time, to climb visibly
             let (la, lo) = travel(lat, lon, 70.0, k as f64 * 400.0);
@@ -1870,9 +1873,9 @@ fn sonde() -> Emitter {
             let tc = rs::temp_count(temp_c, rf1 as f64, rf2 as f64, co0 as f64, co1 as f64, ref1, ref2);
             let ecef = rs::geodetic_to_ecef(la, lo, alt).map(|v| (v * 100.0).round() as i32);
             let frame = rs::frame(&[
-                (0x79, rs::status(k, "V3920848", 2.7, (k % 51) as u8, &frags[(k % 51) as usize])),
+                (0x79, rs::status(k, "V3920848", 2.7, i as u8, &frags[i])),
                 (0x7B, rs::gpspos(ecef, [300, 0, 30_000], 9)),
-                (0x7A, rs::meas([tc, ref1, ref2], [600_000, ref1, ref2], [0, 0, 0], [0, 0, 0])),
+                (0x7A, rs::meas([tc, ref1, ref2], [600_000, ref1, ref2], [tc, ref1, ref2], [0, 0, 0])),
             ]);
             let freq = rs::gfsk_freq(&rs::on_air_bits(&frame), rate, 2_400.0);
             bursts.push((t, Track::fm(rate, freq)));

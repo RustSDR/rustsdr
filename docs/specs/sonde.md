@@ -114,6 +114,15 @@ RS41 calibration table (816 bytes, 51 fragments of 16): besides the temperature 
 100·minor + patch, shown "2.02.15"), `burst_kill` (byte 0x02B ≠ 0) and `kill_countdown_s` (u16 LE at 0x320,
 0xFFFF = not running), each once the fragments it spans are in.
 
+RS41 humidity and pressure (`rs41ptu.rs`, ported from xng): measurement triples at 0x00 (air temperature), 0x09
+(humidity), 0x12 (the humidity element's temperature), 0x1B (pressure), and the pressure module's temperature (i16,
+centi-°C) at 0x26. Table offsets: reference resistors 0x03D, reference capacitors 0x045, humidity normalisation
+0x075, the 7 × 6 humidity matrix 0x07D, the element thermistor's quadratic 0x125 and scale plus correction 0x131,
+the SGP pressure matrix 0x25E (18 f32), the pressure-correction vector 0x2A6 and matrix 0x2BA. Pressure is read
+only when the subtype ends in P; humidity is corrected with that pressure, else the ICAO standard atmosphere at the
+GPS height, else 30 hPa, and then moved from the element's temperature to the air's with the Hyland–Wexler
+saturation pressure. Before the calibration is in, the RS41 reports no temperature, humidity or pressure.
+
 ## 1. Graw DFM-06, DFM-09, DFM-17 (and PS-15)
 
 ### 1.1 Physical layer

@@ -46,6 +46,7 @@ pub mod m10;
 pub mod meisei;
 pub mod mrz;
 pub mod rs92;
+mod rs41ptu;
 mod track;
 
 pub fn register(reg: &mut Registry) {
@@ -133,10 +134,9 @@ pub struct Telemetry {
     pub climb_ms: Option<f64>,
     pub sats: Option<u8>,
     pub temperature_c: Option<f64>,
-    /// Relative humidity, %. Approximate on the RS41 (uncalibrated raw ratio).
+    /// Relative humidity, %. On the RS41 from the factory calibration (`rs41ptu.rs`).
     pub humidity_pct: Option<f64>,
-    /// Air pressure, hPa, on sondes with a pressure sensor (RS41-SGP, some M20). Approximate on
-    /// the RS41.
+    /// Air pressure, hPa, on sondes with a pressure sensor (RS41-SGP, some M20).
     pub pressure_hpa: Option<f64>,
     /// Horus: the bytes the payload's owner defines (v2's nine custom bytes, v3's `customData`), hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -753,14 +753,16 @@ const CAL_CO: [usize; 3] = [0x4D, 0x51, 0x55];
 const CAL_T: [usize; 3] = [0x59, 0x5D, 0x61];
 
 /// Fills temperature (calibrated when the subframe is in), and the approximate humidity / pressure.
+/// Temperature, then (once the calibration is in) pressure from an RS41-SGP's sensor and humidity
+/// corrected for that pressure, or the standard atmosphere's at the GPS height (`t.alt_m` is set
+/// first). Nothing is guessed before the calibration arrives.
 fn ptu(data: &[u8], cal: Option<&Cal>, t: &mut Telemetry) {
-    t.temperature_c = cal.and_then(|c| temperature(data, c));
-    // Humidity: raw capacitance ratio as a percentage (uncalibrated).
-    t.humidity_pct = ratio(data, 0x09).map(|r| (r * 100.0).clamp(0.0, 100.0));
-    // Pressure (RS41-SGP only): the raw triple is zero on sondes without the sensor.
-    if u24(data, 0x1B) != Some(0.0) {
-        t.pressure_hpa = ratio(data, 0x1B).map(|r| r * 1000.0);
-    }
+    let Some(cal) = cal else { return };
+    t.temperature_c = temperature(data, cal);
+    let sgp = cal.ascii(0x218, 10).is_some_and(|v| v.ends_with('P'));
+    t.pressure_hpa = sgp.then(|| rs41ptu::pressure(data, cal)).flatten();
+    let p = t.pressure_hpa.or_else(|| t.alt_m.and_then(rs41ptu::standard_pressure));
+    t.humidity_pct = t.temperature_c.and_then(|ta| rs41ptu::humidity(data, cal, ta, p));
 }
 
 /// Air temperature in °C from the measurement triple and the factory calibration: the main sensor
@@ -926,6 +928,18 @@ pub mod synth {
         put(&mut sub, CAL_T[0], 1.0);
         put(&mut sub, CAL_T[1], 0.0);
         put(&mut sub, CAL_T[2], 0.0);
+        // Humidity: the element's thermistor calibrated like the air sensor (so it reads the air
+        // temperature when sent the same counts), 40-60 pF references, and rh = 50 + 100·cp with
+        // cp = cap / 50 - 1, no pressure correction. Fragments 3-20 and 42-46 carry it all.
+        put(&mut sub, 0x125, co0);
+        put(&mut sub, 0x129, co1);
+        put(&mut sub, 0x131, 1.0);
+        put(&mut sub, 0x045, 40.0);
+        put(&mut sub, 0x049, 60.0);
+        put(&mut sub, 0x075, 50.0);
+        put(&mut sub, 0x079, 1.0);
+        put(&mut sub, 0x07D, 50.0);
+        put(&mut sub, 0x07D + 24, 100.0);
         let mut frags = [[0u8; 16]; 51];
         for (i, f) in frags.iter_mut().enumerate() {
             f.copy_from_slice(&sub[i * 16..i * 16 + 16]);
@@ -1116,7 +1130,7 @@ mod tests {
         let f = frame(&[
             (B_STATUS, status(frame_no, SERIAL, 2.6, (frame_no % 51) as u8, &frags[(frame_no % 51) as usize])),
             (B_GPSPOS, gpspos(ecef_cm, [0, 0, 500], 9)),
-            (B_MEAS, meas([tc, REF1, REF2], [550_000, 100_000, 900_000], [0, 0, 0], [0, 0, 0])),
+            (B_MEAS, meas([tc, REF1, REF2], [550_000, 100_000, 900_000], [tc, REF1, REF2], [0, 0, 0])),
         ]);
         (f, frags)
     }
@@ -1218,7 +1232,8 @@ mod tests {
         assert!((t.lat.unwrap() - 55.7).abs() < 1e-4 && (t.lon.unwrap() - 12.5).abs() < 1e-4);
         assert!((t.alt_m.unwrap() - 18_000.0).abs() < 2.0);
         assert!((t.temperature_c.unwrap() - -55.0).abs() < 0.2, "temp {:?}", t.temperature_c);
-        assert!(t.humidity_pct.unwrap() > 0.0);
+        // 550 000 between 100 000 and 900 000: 51.25 pF, cp 0.025, 52.5 % (element at the air's -55 °C).
+        assert!((t.humidity_pct.unwrap() - 52.5).abs() < 0.01, "{:?}", t.humidity_pct);
         assert_eq!(t.pressure_hpa, None); // no pressure sensor in this frame
     }
 

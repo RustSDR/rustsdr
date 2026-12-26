@@ -10,7 +10,7 @@ The most common sonde in Europe is the Vaisala RS41. It sends GFSK at 4800 bit/s
 
 | Type | Where you hear it | What RustSDR shows |
 |---|---|---|
-| **Vaisala RS41** | Most of Europe, Denmark included | Position, height, speed, climb, battery, temperature; approximate humidity and pressure |
+| **Vaisala RS41** | Most of Europe | Position, height, speed, climb, battery, temperature, humidity; pressure on the RS41-SGP; subtype, firmware and burst-kill state |
 | **Graw DFM-06 / DFM-09 / DFM-17** (and PS-15) | Germany, Czechia, the Netherlands | Position, height, speed, climb, satellites, temperature; battery from the DFM-09 on |
 | **Meteomodem M10 / M20** | France, Belgium, Italy, Spain | Position, height, speed, climb, temperature, humidity, battery (M10 also satellites; M20 pressure where fitted) |
 | **InterMet iMet-4** | Some military and research launches | Position, height, temperature, humidity, pressure, battery |
@@ -41,7 +41,7 @@ Weather services launch them from sites across Europe, at least twice a day, sho
 
 Each balloon is a row with its type and serial number (the one printed on the sonde), altitude, temperature, position and the time since its last frame. Click a row to open its telemetry: temperature, humidity, pressure, altitude, ground speed, climb rate, battery voltage, number of satellites and frame number. *Show on the map* opens the map with every balloon that sent a position, and each row has its own map button. Below the telemetry, charts show the balloon's temperature, humidity, wind speed and the direction the wind blows from against its altitude, a dot per frame since it was first heard: a sounding of the air it rose through. The wind is the balloon's own drift between two fixes.
 
-On an RS41, temperature appears once the sonde's calibration has arrived, which is sent in pieces over many frames. Its humidity and pressure are approximate, because the full factory calibration for those sensors is not public. DFM, M10 and M20 temperature and humidity come from the sensors' published curves rather than each sonde's factory calibration, so they are less exact than a type that sends calibrated values; a PS-15 sends no measurements. Altitude is height above the WGS84 ellipsoid for the RS41, M10, M20 and older DFMs, and above sea level for newer DFMs, the iMet-54 and the SRS-C50 (the two differ by about 40 m in Denmark).
+On an RS41, temperature appears once the sonde's calibration has arrived, which is sent in pieces over many frames. Its humidity follows once the rest of the calibration is in (about 45 frames), corrected for the pressure: the RS41-SGP's own sensor, or the standard atmosphere at the GPS height on the others. DFM, M10 and M20 temperature and humidity come from the sensors' published curves rather than each sonde's factory calibration, so they are less exact than a type that sends calibrated values; a PS-15 sends no measurements. Altitude is height above the WGS84 ellipsoid for the RS41, M10, M20 and older DFMs, and above sea level for newer DFMs, the iMet-54 and the SRS-C50 (the two differ by tens of metres, depending on where you are).
 
 ## Scan
 

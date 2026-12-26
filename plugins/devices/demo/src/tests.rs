@@ -655,7 +655,8 @@ fn sonde_balloon() {
         "sonde",
         Value::Null,
         rate,
-        &tuned(405.1e6, rate, 0.0, 12.0),
+        // 26 s: the humidity needs 23 calibration fragments, one a second.
+        &tuned(405.1e6, rate, 0.0, 26.0),
     );
     let s = of_kind(&ev, "sonde");
     assert!(!s.is_empty(), "no sonde decoded: {ev:?}");
@@ -666,6 +667,9 @@ fn sonde_balloon() {
         .expect("a GPS position");
     assert!((pos["lat"].as_f64().unwrap() - 55.68).abs() < 0.1, "{pos}");
     assert!(pos["alt_m"].as_f64().unwrap() > 900.0, "{pos}");
+    // Once the humidity fragments are in: 600 000 between 100 000 and 900 000 is 55 %.
+    let rh = s.iter().rev().find_map(|m| m["humidity_pct"].as_f64()).expect("a calibrated humidity");
+    assert!((rh - 55.0).abs() < 0.5, "{rh}");
 }
 
 #[test]
