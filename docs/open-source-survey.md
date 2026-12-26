@@ -902,6 +902,7 @@ Verdict: **gaps.** The top port is Robot36's VIS-less mode detection (0BSD). The
 | Feld Hell (and FSK Hell variants) | HF | fldigi; sdroxide | S | L | DS | Shown as a scrolling raster, not text |
 | MT63 | HF (US emergency comms) | fldigi; hf (DavidGriffith/hf, GPL-2.0+, stale); sdroxide | M | L | DS | |
 | FreeDV RADE V1 | 14.236, 7.177 | radae / rade_c (BSD-2); freedv-gui (LGPL-2.1) | L | M | DS | Neural (FARGAN, inside Opus, BSD) needs a big model/runtime; `wav/all_radev1.wav` (0.8 MB) |
+| Mondrian 1 (neural HF voice) | wherever FreeDV is heard, USB | ibelinp/mondrian-vocoder (MIT, C99) | M | M | DS | Learned values on 47 OFDM carriers, 2.4 kHz wide; weights 15 MB (Lite 3.2 MB) downloaded on request; test vectors in `c/testdata` |
 | FreeDV 700D / 700E / 1600 | HF | codec2 (LGPL-2.1, can be relicensed to GPL-3 under §3) | M–L | L–M | DS | Needs codec2 700C and 1300 (we have only 3200/1600) plus the OFDM/FDMDV modems; `freedv-gui/wav/ve9qrp_{700d,700e,1600}.wav` (~1.8 MB each) |
 | Digital SSTV (HamDRM / EasyPal) | 14.233 etc. | QSSTV (GPL-2.0+) | M | M | DS | Reuses RustSDR's DRM demodulator (`plugins/channels/drm`) |
 | SSTV extra modes (P3/5/7, PD160/240/290, MMSSTV MP/MR/ML, Robot 24) | HF / VHF | QSSTV; Robot36 (0BSD); MMSSTV (LGPL-3.0+) | S | M | yes | Timing tables only |
