@@ -4121,6 +4121,9 @@ pub(crate) struct Prefs {
     pub(crate) keep_iq: bool,
     /// Send the Position tab's estimate to MQTT and assistants (off: it stays local).
     pub(crate) share_position: bool,
+    /// Broadcast each radiosonde fix as a Chasemapper/horus_udp PAYLOAD_SUMMARY on UDP 55672 (off:
+    /// no network output), for sonde-chase software on this machine or the LAN.
+    pub(crate) chasemapper: bool,
     /// The one-time notice before the first BeaconDB lookup was accepted.
     pub(crate) beacondb_noticed: bool,
     /// Hide the colour controls under the waterfall (🎨 Colours in the status bar).

@@ -354,13 +354,18 @@ impl App {
             super::decoders::waiting(ui, "Listening… a radiosonde sends one frame a second, so it shows up within a few seconds once you are tuned to it. Balloons are usually launched around 00:00 and 12:00 UTC; the demo radio has an RS41 on 405.1 MHz, a DFM-09 on 405.3 and an M10 on 404.5.");
             return;
         }
-        if ui
-            .button("Show on the map")
-            .on_hover_text("Open the map with every balloon that sent its position")
-            .clicked()
-        {
-            self.show_map();
-        }
+        ui.horizontal(|ui| {
+            if ui
+                .button("Show on the map")
+                .on_hover_text("Open the map with every balloon that sent its position")
+                .clicked()
+            {
+                self.show_map();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ui.checkbox(&mut self.prefs.chasemapper, "Send to Chasemapper")
+                .on_hover_text("Broadcast each fix as a horus_udp PAYLOAD_SUMMARY on UDP 55672, for Chasemapper and other sonde-chase tools on this machine or the LAN. Off by default.");
+        });
         if self.rig.dec.sonde.heard.keys().any(|k| k.starts_with("Horus v1") || k.starts_with("Horus v2")) {
             self.horus_lists(ui);
         }

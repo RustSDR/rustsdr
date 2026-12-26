@@ -1384,6 +1384,10 @@ impl App {
         if matches!(kind, "wmbus" | "zwave") {
             self.keys_heard(kind, &p);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if kind == "sonde" {
+            self.chasemapper_send(&p);
+        }
         self.heard_event(kind, &p);
         #[cfg(not(target_arch = "wasm32"))]
         if kind == "js8_status" {
@@ -2206,6 +2210,24 @@ impl App {
             if let Some(k) = oldest {
                 st.stations.remove(&k);
             }
+        }
+    }
+
+    /// Broadcasts one sonde fix as a Chasemapper/horus_udp PAYLOAD_SUMMARY on UDP 55672 (off by
+    /// default; position output stays off until the user opts in). Unknown speed/heading are sent
+    /// as -1, the horus_udp convention. Best-effort: a send that fails is dropped silently.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn chasemapper_send(&self, p: &Value) {
+        if !self.prefs.chasemapper {
+            return;
+        }
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let Some(msg) = payload_summary(p, secs) else {
+            return; // no fix (e.g. an encrypted sonde): nothing to map
+        };
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            let _ = sock.set_broadcast(true);
+            let _ = sock.send_to(msg.to_string().as_bytes(), "255.255.255.255:55672");
         }
     }
 
@@ -4019,8 +4041,53 @@ fn js8_line(p: &Value, text: &str) -> String {
     format!("{:>+5.0} dB  {dt}  {:>5.0} Hz  {text}", p["snr"].as_f64().unwrap_or(0.0), p["freq_hz"].as_f64().unwrap_or(0.0))
 }
 
+/// A sonde telemetry event as a Chasemapper/horus_udp `PAYLOAD_SUMMARY` object, or `None` when the
+/// sonde has no fix. `secs` is the UTC second-of-day source (Unix seconds). Speed is km/h; unknown
+/// speed and heading are -1, the horus_udp convention. Temperature, battery and sats are added only
+/// when present.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn payload_summary(p: &Value, secs: u64) -> Option<Value> {
+    let (lat, lon) = (p["lat"].as_f64()?, p["lon"].as_f64()?);
+    let model = p["model"].as_str().unwrap_or("");
+    let mut msg = json!({
+        "type": "PAYLOAD_SUMMARY",
+        "callsign": p["serial"].as_str().unwrap_or("SONDE"),
+        "latitude": lat,
+        "longitude": lon,
+        "altitude": p["alt_m"].as_f64().unwrap_or(0.0),
+        "speed": p["speed_ms"].as_f64().map_or(-1.0, |v| v * 3.6),
+        "heading": -1.0,
+        "ascent_rate": p["climb_ms"].as_f64().unwrap_or(0.0),
+        "time": format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60),
+        "comment": model,
+        "model": model,
+    });
+    for (k, v) in [("temp", &p["temperature_c"]), ("batt", &p["battery_v"]), ("sats", &p["sats"])] {
+        if !v.is_null() {
+            msg[k] = v.clone();
+        }
+    }
+    Some(msg)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chasemapper_payload_summary_maps_fields() {
+        let p = serde_json::json!({ "model": "RS41", "serial": "P2740387", "lat": 55.7, "lon": 12.5, "alt_m": 18000.0, "speed_ms": 10.0, "climb_ms": 4.5, "temperature_c": -55.0, "sats": 8 });
+        let m = super::payload_summary(&p, 12 * 3600 + 34 * 60 + 56).unwrap();
+        assert_eq!(m["type"], "PAYLOAD_SUMMARY");
+        assert_eq!(m["callsign"], "P2740387");
+        assert_eq!(m["latitude"], 55.7);
+        assert!((m["speed"].as_f64().unwrap() - 36.0).abs() < 1e-9); // 10 m/s -> 36 km/h
+        assert_eq!(m["time"], "12:34:56");
+        assert_eq!(m["temp"], -55.0);
+        assert_eq!(m["sats"], 8);
+        assert!(m.get("batt").is_none(), "absent fields are omitted");
+        // No position (encrypted sonde): nothing to send.
+        assert!(super::payload_summary(&serde_json::json!({ "serial": "X", "model": "RS41" }), 0).is_none());
+    }
+
     #[test]
     fn undecoded_frames_name_z_wave_and_export_as_markdown() {
         let frame = |rate: f64, manchester: bool| serde_json::json!({ "bitrate": rate, "manchester": manchester, "sync": "5555", "hex": "F0A1B2C3" });
