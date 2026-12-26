@@ -206,12 +206,46 @@ pub(crate) fn wsjtx_heartbeat() -> Vec<u8> {
     w.0
 }
 
-/// Decode (type 2) of a `js8` event: its text, SNR, DT and audio offset.
-pub(crate) fn wsjtx_decode(p: &Value, text: &str) -> Vec<u8> {
+/// Decode (type 2) of a `js8` or `ft8` event: its text, SNR, DT and audio offset. `mode` is
+/// WSJT-X's mode letter (`~` FT8, `+` FT4); JS8 sends its name.
+pub(crate) fn wsjtx_decode(p: &Value, mode: &str, text: &str) -> Vec<u8> {
+    let num = |a: &str, b: &str| p[a].as_f64().or(p[b].as_f64()).unwrap_or(0.0);
     let mut w = Wsjtx::new(2);
-    w.flag(true).time(p["utc"].as_f64().unwrap_or(0.0)).u32(p["snr"].as_i64().unwrap_or(0) as i32 as u32);
-    w.0.extend(p["dt"].as_f64().unwrap_or(0.0).to_be_bytes());
-    w.u32(p["freq_hz"].as_f64().unwrap_or(0.0) as u32).text("JS8").text(text).flag(false).flag(false);
+    w.flag(true).time(p["utc"].as_f64().unwrap_or(0.0)).u32(num("snr", "snr_db").round() as i32 as u32);
+    w.0.extend(num("dt", "dt_s").to_be_bytes());
+    w.u32(num("freq_hz", "").max(0.0) as u32).text(mode).text(text).flag(false).flag(false);
+    w.0
+}
+
+/// WSPRDecode (type 10) of a `wspr` event; `dial` is the receiver's dial frequency in Hz.
+pub(crate) fn wsjtx_wspr(p: &Value, dial: f64) -> Vec<u8> {
+    let mut w = Wsjtx::new(10);
+    w.flag(true).time(p["time"].as_f64().unwrap_or(0.0)).u32(p["snr"].as_f64().unwrap_or(0.0) as i32 as u32);
+    w.0.extend(p["dt_s"].as_f64().unwrap_or(0.0).to_be_bytes());
+    w.0.extend(((dial + p["freq_hz"].as_f64().unwrap_or(0.0)).max(0.0).round() as u64).to_be_bytes());
+    w.u32(p["drift"].as_f64().unwrap_or(0.0).round() as i32 as u32);
+    w.text(p["call"].as_str().unwrap_or("")).text(p["grid"].as_str().unwrap_or(""));
+    w.u32(p["dbm"].as_i64().unwrap_or(0) as i32 as u32).flag(false);
+    w.0
+}
+
+/// Status (type 1): the dial frequency and mode, so listeners know the band. Receive only: never
+/// transmitting, transmit off.
+pub(crate) fn wsjtx_status(dial: f64, mode: &str, call: &str, grid: &str) -> Vec<u8> {
+    let mut w = Wsjtx::new(1);
+    w.0.extend((dial.max(0.0).round() as u64).to_be_bytes());
+    // Mode, DX call, report, Tx mode; Tx enabled, transmitting, decoding; Rx DF, Tx DF.
+    w.text(mode).text("").text("").text(mode).flag(false).flag(false).flag(true).u32(0).u32(0);
+    // DE call and grid, DX grid; Tx watchdog, sub-mode, fast mode, special operation (none).
+    w.text(call).text(grid).text("").flag(false).text("").flag(false);
+    w.0.push(0);
+    // Frequency tolerance (none), T/R period, configuration name, Tx message.
+    let period = match mode {
+        "FT4" => 7,
+        "WSPR" => 120,
+        _ => 15,
+    };
+    w.u32(u32::MAX).u32(period).text("").text("");
     w.0
 }
 
@@ -311,6 +345,8 @@ pub(crate) struct Js8Log {
     pub cty_tried: bool,
     udp: Option<UdpSocket>,
     heartbeat: f64,
+    /// The dial and mode last sent in a Status.
+    status: (u64, String),
 }
 
 impl App {
@@ -329,18 +365,50 @@ impl App {
         }
     }
 
-    /// A `js8` event: to WSJT-X listeners as a Decode, with a heartbeat every 15 s.
+    /// A `js8` event: to WSJT-X listeners as a Decode.
     pub(crate) fn js8_log_heard(&mut self, p: &Value, text: &str) {
+        self.wsjtx_send("JS8", &wsjtx_decode(p, "JS8", text));
+    }
+
+    /// An `ft8` or `wspr` event: to WSJT-X listeners as a Decode or a WSPRDecode.
+    pub(crate) fn wsjtx_heard(&mut self, kind: &str, p: &Value) {
+        if !self.prefs.js8log.wsjtx {
+            return;
+        }
+        let msg = if kind == "wspr" {
+            wsjtx_wspr(p, self.decoder_dial().unwrap_or(0.0))
+        } else {
+            let ft4 = p["mode"].as_str() == Some("FT4");
+            wsjtx_decode(p, if ft4 { "+" } else { "~" }, p["text"].as_str().unwrap_or(""))
+        };
+        let mode = match kind {
+            "wspr" => "WSPR",
+            _ => p["mode"].as_str().unwrap_or("FT8"),
+        };
+        self.wsjtx_send(mode, &msg);
+    }
+
+    /// Sends one message to WSJT-X listeners, after a heartbeat every 15 s and a Status whenever the
+    /// dial or mode changed (and with each heartbeat).
+    fn wsjtx_send(&mut self, mode: &str, msg: &[u8]) {
         let l = self.prefs.js8log.clone();
         if !l.wsjtx {
             return;
         }
         let now = super::decoders::unix_now();
-        if now - self.js8log.heartbeat >= 15.0 {
+        let beat = now - self.js8log.heartbeat >= 15.0;
+        if beat {
             self.js8log.heartbeat = now;
             self.udp_send(&l.wsjtx_addr, &wsjtx_heartbeat());
         }
-        self.udp_send(&l.wsjtx_addr, &wsjtx_decode(p, text));
+        let dial = self.decoder_dial().unwrap_or(0.0);
+        let now_status = (dial.max(0.0).round() as u64, mode.to_string());
+        if beat || self.js8log.status != now_status {
+            let (call, grid) = (self.prefs.tx.call.trim().to_uppercase(), self.prefs.tx.grid.trim().to_uppercase());
+            self.udp_send(&l.wsjtx_addr, &wsjtx_status(dial, mode, &call, &grid));
+            self.js8log.status = now_status;
+        }
+        self.udp_send(&l.wsjtx_addr, msg);
     }
 
     /// Writes the form's QSO to the log and tells the other programs.
@@ -485,12 +553,12 @@ impl App {
 
     /// Settings › Network: the WSJT-X and N1MM outputs.
     pub(crate) fn js8_log_settings(&mut self, ui: &mut egui::Ui) {
-        if !theme::fold(ui, "Logging programs (JS8)", "Send JS8 decodes and the QSOs you log to other programs") {
+        if !theme::fold(ui, "Logging programs", "Send decodes and the QSOs you log to other programs") {
             return;
         }
         let l = &mut self.prefs.js8log;
         ui.horizontal(|ui| {
-            ui.checkbox(&mut l.wsjtx, "WSJT-X UDP messages to").on_hover_text("For programs that listen to WSJT-X (GridTracker, JTAlert, loggers): every JS8 decode, a heartbeat every 15 s, and each QSO you log.");
+            ui.checkbox(&mut l.wsjtx, "WSJT-X UDP messages to").on_hover_text("For programs that listen to WSJT-X (GridTracker, JTAlert, loggers): every FT8, FT4, WSPR and JS8 decode, the dial frequency and mode, a heartbeat every 15 s, and each JS8 QSO you log.");
             ui.add(egui::TextEdit::singleline(&mut l.wsjtx_addr).desired_width(150.0));
         });
         ui.horizontal(|ui| {
@@ -549,7 +617,7 @@ mod tests {
         assert_eq!(&hb[..12], &[0xAD, 0xBC, 0xCB, 0xDA, 0, 0, 0, 2, 0, 0, 0, 0]);
         assert_eq!(&hb[12..23], b"\0\0\0\x07RustSDR");
         let p = serde_json::json!({ "utc": 1_700_000_040.0 + 0.5, "snr": -12, "dt": 0.25, "freq_hz": 1210.0 });
-        let d = wsjtx_decode(&p, "W9XYZ: K1ABC SNR?");
+        let d = wsjtx_decode(&p, "JS8", "W9XYZ: K1ABC SNR?");
         let body = &d[23..];
         assert_eq!(body[0], 1, "new");
         assert_eq!(u32::from_be_bytes(body[1..5].try_into().unwrap()), (22 * 3600 + 14 * 60) * 1000 + 500);
@@ -564,6 +632,38 @@ mod tests {
         assert_eq!(i64::from_be_bytes(l[23..31].try_into().unwrap()), 2_460_263);
         assert_eq!(l[35], 1, "UTC");
         assert!(String::from_utf8_lossy(&wsjtx_adif("<CALL:5>W9XYZ <EOR>")).contains("<EOH>\n<CALL:5>W9XYZ <EOR>"));
+    }
+
+    #[test]
+    fn wsjtx_ft8_wspr_and_status() {
+        let be32 = |b: &[u8], at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
+        // FT8 fields are named snr_db and dt_s; FT8's mode letter is "~".
+        let p = serde_json::json!({ "utc": 0.0, "snr_db": -7.4, "dt_s": 0.1, "freq_hz": 1500.0, "mode": "FT8", "text": "CQ K1ABC FN42" });
+        let d = wsjtx_decode(&p, "~", "CQ K1ABC FN42");
+        assert_eq!(be32(&d, 8), 2);
+        assert_eq!(be32(&d, 28) as i32, -7);
+        assert_eq!(f64::from_be_bytes(d[32..40].try_into().unwrap()), 0.1);
+        assert_eq!(be32(&d, 40), 1500);
+        assert_eq!(&d[44..49], b"\0\0\0\x01~");
+        // WSPR: the RF frequency is the dial plus the audio offset.
+        let p = serde_json::json!({ "call": "K1ABC", "grid": "FN42", "dbm": 37, "snr": -21.0, "freq_hz": 1496.4, "drift": -1.0, "dt_s": 0.5, "time": 120.0 });
+        let w = wsjtx_wspr(&p, 14_095_600.0);
+        assert_eq!(be32(&w, 8), 10);
+        assert_eq!(w[23], 1, "new");
+        assert_eq!(be32(&w, 24), 120_000, "slot start in ms after midnight");
+        assert_eq!(be32(&w, 28) as i32, -21);
+        assert_eq!(u64::from_be_bytes(w[40..48].try_into().unwrap()), 14_097_096);
+        assert_eq!(be32(&w, 48) as i32, -1);
+        assert!(w.ends_with(b"\0\0\0\x05K1ABC\0\0\0\x04FN42\0\0\0\x25\0"));
+        // Status: dial, then the mode; never transmitting.
+        let s = wsjtx_status(14_074_000.0, "FT8", "W1AW", "FN31");
+        assert_eq!(be32(&s, 8), 1);
+        assert_eq!(u64::from_be_bytes(s[23..31].try_into().unwrap()), 14_074_000);
+        assert_eq!(&s[31..38], b"\0\0\0\x03FT8");
+        // Mode, DX call, report, Tx mode, then Tx enabled, transmitting, decoding.
+        let flags = 31 + 7 + 4 + 4 + 7;
+        assert_eq!(&s[flags..flags + 3], &[0, 0, 1]);
+        assert!(s.ends_with(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0]));
     }
 
     #[test]

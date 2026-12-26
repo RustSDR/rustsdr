@@ -2754,6 +2754,46 @@ fn search_decoders_and_close_settings() {
     assert!(h.query_by_label("🎯  Tuning").is_none(), "settings did not close");
 }
 
+/// FT8, FT4 and WSPR decodes reach programs that listen to WSJT-X: a heartbeat, a Status with the
+/// dial and mode whenever they change, then the Decode or WSPRDecode.
+#[test]
+fn wsjtx_output_for_ft8_and_wspr() {
+    let mut h = harness(Some("demo"));
+    // Without a receiver the first start adds one, as on the Decode tab.
+    h.state_mut().run_decoder(Some("ft8"));
+    run_for(&mut h, 500);
+    if h.state().decoder_running() != Some("ft8") {
+        h.state_mut().run_decoder(Some("ft8"));
+    }
+    assert!(wait_until(&mut h, |h| h.state().decoder_running() == Some("ft8")), "FT8 did not start");
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let to = sock.local_addr().unwrap().to_string();
+    let next = || {
+        let mut b = [0u8; 2048];
+        let n = sock.recv(&mut b).expect("no WSJT-X message");
+        (u32::from_be_bytes(b[8..12].try_into().unwrap()), b[..n].to_vec())
+    };
+    let has = |m: &[u8], s: &str| m.windows(s.len()).any(|w| w == s.as_bytes());
+    let ft8 = serde_json::json!({ "mode": "FT8", "text": "CQ K1ABC FN42", "snr_db": -7.0, "dt_s": 0.1, "freq_hz": 1500.0, "utc": 1_700_000_040.0 });
+    h.state_mut().decoded_with_wsjtx(&to, "ft8", ft8);
+    assert_eq!(next().0, 0, "heartbeat first");
+    let (kind, status) = next();
+    assert_eq!(kind, 1, "then a Status");
+    assert!(u64::from_be_bytes(status[23..31].try_into().unwrap()) > 0, "the Status names the dial");
+    assert!(has(&status, "FT8"));
+    let (kind, decode) = next();
+    assert_eq!(kind, 2, "then the Decode");
+    assert!(has(&decode, "CQ K1ABC FN42"));
+    // A new mode sends a new Status before the spot.
+    let wspr = serde_json::json!({ "call": "K1ABC", "grid": "FN42", "dbm": 37, "snr": -21.0, "freq_hz": 1496.0, "drift": 0.0, "dt_s": 0.5, "time": 1_700_000_040.0 });
+    h.state_mut().decoded_with_wsjtx(&to, "wspr", wspr);
+    let (kind, status) = next();
+    assert!(kind == 1 && has(&status, "WSPR"), "a Status for WSPR");
+    let (kind, spot) = next();
+    assert!(kind == 10 && has(&spot, "K1ABC"), "then the WSPRDecode");
+}
+
 /// The GPS decoder's Table lists the demo's satellites, and Stop there ends it.
 #[test]
 fn gps_tab() {

@@ -875,6 +875,15 @@ impl App {
         crate::ui::heard::note(&mut self.prefs.where_heard, key.into(), name.into(), pos, db, 0.0);
     }
 
+    /// A decoder's event, handled as if the decoder had sent it, with the WSJT-X output on and sent
+    /// to `wsjtx` (tests listen there).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn decoded_with_wsjtx(&mut self, wsjtx: &str, kind: &str, payload: serde_json::Value) {
+        (self.prefs.js8log.wsjtx, self.prefs.js8log.wsjtx_addr) = (true, wsjtx.into());
+        self.on_decoded(kind, payload, None);
+    }
+
     #[doc(hidden)]
     pub fn centre_and_offset(&self) -> (f64, f64) {
         (self.rig.center_hz, self.selected_channel().map_or(f64::NAN, |c| c.offset_hz))

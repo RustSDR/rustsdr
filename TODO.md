@@ -200,7 +200,6 @@ Each names its limit and when to upgrade. `git grep -n "shortcut:" <path>`:
 
 What the sources in KNOWLEDGE.md § Provenance have that RustSDR does not use yet, best value for effort first. Effort S/M/L. Check each source's file headers before porting code; GPL-2.0-only sources give ideas, not code.
 
-- [ ] WSJT-X UDP output for FT8, FT4 and WSPR (Decode, Status, WSPRDecode), so GridTracker and loggers see them; today only JS8 uses the writer in `crates/sdr-app/src/ui/js8log.rs`. S.
 - [ ] ADS-B Beast (TCP 30005) and SBS (TCP 30003) output for feeders and plotting tools. S–M.
 - [ ] Real recordings as golden tests, fetched by `testdata/golden.sh` and never committed: WSJT-X's WSPR sample (GPL-3.0); sdrmm's JJY, WWVB and DCF77, Meteor HRPT, GOES HRIT, GPS L1, UAT, Horus v1–v3 and end-of-train files (GPL-3.0). sdrmm's ISM and most wM-Bus files have no licence: local use only. S each.
 - [ ] AIS: tag AIS-SART, man-overboard and EPIRB-AIS by their MMSI prefixes 970, 972 and 974, not only by type 14 text. S.

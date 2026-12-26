@@ -78,6 +78,8 @@ What changed for users, newest first. The git history has the detail.
 - `rustsdr listen --decode` without `--mode` plays only the decoders' own sound.
 
 ### App
+- FT8, FT4 and WSPR decodes go to programs that listen to WSJT-X (GridTracker, JTAlert,
+  loggers), with the dial frequency and mode, when Settings › Network › *WSJT-X UDP messages* is on.
 - One job at a time: the rail picks Listen, Decode, Identify, Survey, Map, Tools or Settings and it
   fills the screen; there is no tab bar and nothing is drawn side by side. What uses the radio shows
   in the top bar with Stop, and switching jobs never stops it. Every page opens with its title, one

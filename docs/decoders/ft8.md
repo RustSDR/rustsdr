@@ -30,7 +30,7 @@ On a busy evening you can see dozens of stations in one period.
 
 At the end of each period, the decoded messages appear: signal-to-noise ratio, time offset, audio frequency, and the message itself, such as `CQ OZ1ABC JO55`. RustSDR picks out the calling and called station, the grid square and the signal report. Licensed amateurs who have set up transmitting (Settings › Transmit) get a compose box above the list; click a station to reply to it. A message goes out only when you click **Send** or one of the ready-made message buttons; pressing Enter does not send. Without CAT control (VOX), you first tick *My rig's dial is on …* once per session, and again when the dial changes. AI assistants (MCP) can only put a message in the box; you still click Send.
 
-Settings › Network › *Report what you hear* (off by default) uploads the stations you decode to PSK Reporter under your callsign and locator, as WSJT-X does. Nothing is sent by radio.
+Settings › Network › *Report what you hear* (off by default) uploads the stations you decode to PSK Reporter under your callsign and locator, as WSJT-X does. Settings › Network › *WSJT-X UDP messages* (off by default) sends every decode, with the dial frequency and mode, to programs on this computer that listen to WSJT-X, such as GridTracker and JTAlert. Nothing is sent by radio.
 
 ## Scan
 

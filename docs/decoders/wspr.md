@@ -28,7 +28,7 @@ Listen in USB on the dial frequency. The beacons sit in a 200 Hz window about 1.
 
 ## What you will see in RustSDR
 
-Every two minutes, each beacon heard in that slot appears with its call sign, grid square, reported power (30 dBm is 1 W), signal-to-noise ratio, frequency drift and, once your location is set, its distance. Spots also appear on the map. WSPR decodes down to about −29 dB signal-to-noise. Settings › Network › *Report what you hear* (off by default) uploads your decodes to WSPRnet under your callsign and locator. Nothing is sent by radio.
+Every two minutes, each beacon heard in that slot appears with its call sign, grid square, reported power (30 dBm is 1 W), signal-to-noise ratio, frequency drift and, once your location is set, its distance. Spots also appear on the map. WSPR decodes down to about −29 dB signal-to-noise. Settings › Network › *Report what you hear* (off by default) uploads your decodes to WSPRnet under your callsign and locator. Settings › Network › *WSJT-X UDP messages* (off by default) sends each spot to programs on this computer that listen to WSJT-X, such as GridTracker. Nothing is sent by radio.
 
 ## Scan
 

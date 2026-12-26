@@ -1410,6 +1410,10 @@ impl App {
             self.js8_heard(&p);
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if matches!(kind, "ft8" | "wspr") {
+            self.wsjtx_heard(kind, &p);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if kind == "ais" {
             self.forward_ais(&p);
         }
