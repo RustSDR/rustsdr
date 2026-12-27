@@ -1447,7 +1447,7 @@ fn two_metre_sstv_and_tone_calls() {
 #[ignore = "slow in debug builds: a whole FT4 cycle"]
 fn ft4_on_20m() {
     let ev = one_period(14.08e6, MINUTE, 16.0, 2, |clock| {
-        Box::new(sdr_ch_ft8::Ft8::new(sdr_ch_ft8::Settings { mode: ft8::Mode::Ft4 }, 250e3, clock).unwrap())
+        Box::new(sdr_ch_ft8::Ft8::new(sdr_ch_ft8::Settings { mode: ft8::Mode::Ft4, ..Default::default() }, 250e3, clock).unwrap())
     });
     let texts: Vec<&str> = ev.iter().filter_map(|e| e.payload["text"].as_str()).collect();
     assert!(texts.contains(&"CQ OZ1RST JO65"), "{ev:?}");

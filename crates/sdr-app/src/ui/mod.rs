@@ -5,7 +5,9 @@ pub mod jobs;
 pub mod assistants;
 pub mod aircraft;
 pub mod analysis;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod bandopen;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod decodewatch;
 pub mod antenna;
 pub mod antenna_calc;

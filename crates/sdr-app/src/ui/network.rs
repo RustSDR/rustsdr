@@ -230,6 +230,7 @@ impl App {
         match self.win.net_tab {
             NetTab::Home => {
                 self.mqtt_settings(ui);
+                #[cfg(not(target_arch = "wasm32"))]
                 self.decodewatch_settings(ui);
                 self.position_settings(ui);
             }

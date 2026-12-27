@@ -25,9 +25,9 @@ mod tests {
 
         // One second just under vs just over the 0.2 % limit: neither is 10 % of a longer run,
         // but the peak is reported either way.
-        assert_eq!(overloaded(&[0.0019]).0, false);
+        assert!(!overloaded(&[0.0019]).0);
         assert_eq!(overloaded(&[0.0019]).1, 0.0019);
-        assert_eq!(overloaded(&[0.0021]).0, true); // 1 of 1 clips
+        assert!(overloaded(&[0.0021]).0); // 1 of 1 clips
         assert_eq!(overloaded(&[0.0021]).1, 0.0021);
 
         // Exactly 0.2 % does not clip (strictly greater).

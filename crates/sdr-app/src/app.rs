@@ -429,6 +429,7 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) bandopen: crate::ui::bandopen::BandOpen,
     /// Watch-list debounce times and the add-rule draft (`ui::decodewatch`).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) decodewatch: crate::ui::decodewatch::DecodeWatch,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nmea: crate::ui::nmea::NmeaOut,
@@ -682,6 +683,7 @@ impl App {
             heardlog: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             bandopen: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             decodewatch: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             nmea: Default::default(),
@@ -4342,6 +4344,7 @@ pub(crate) struct Prefs {
     /// ACARS/VDL2/HFDL alert keywords: a message whose text holds one raises a notice and an MQTT alert.
     pub(crate) acars_alerts: AcarsAlerts,
     /// Watch rules over decodes (`ui::decodewatch`): a match raises a notice, MQTT and an opt-in push.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) decode_watch: crate::ui::decodewatch::DecodeWatchPrefs,
 }
 

@@ -212,7 +212,7 @@ mod tests {
         let listen = vec![(0.0, 0.9 * HOUR)];
         assert_eq!(opening(&good_events(), &listen, &Cfg::default()), None);
         // Both halves must be covered.
-        assert_eq!(opening(&good_events(), &vec![(1.1 * HOUR, 2.0 * HOUR)], &Cfg::default()), None);
+        assert_eq!(opening(&good_events(), &[(1.1 * HOUR, 2.0 * HOUR)], &Cfg::default()), None);
     }
 
     #[test]
@@ -220,7 +220,7 @@ mod tests {
         let cfg = Cfg::default();
         // Half an hour of quiet: too short.
         let short = vec![h(0.0, "A", None), h(0.5 * HOUR, "B", None), h(0.5 * HOUR + 15.0, "C", None), h(0.5 * HOUR + 30.0, "D", None)];
-        assert_eq!(opening(&short, &vec![(0.0, 0.6 * HOUR)], &cfg), None);
+        assert_eq!(opening(&short, &[(0.0, 0.6 * HOUR)], &cfg), None);
         // Seven hours of quiet: too long.
         let long = vec![h(0.0, "A", None), h(7.0 * HOUR, "B", None), h(7.0 * HOUR + 15.0, "C", None), h(7.0 * HOUR + 30.0, "D", None)];
         let listen = vec![(0.0, 3.5 * HOUR), (3.6 * HOUR, 7.0 * HOUR)];
