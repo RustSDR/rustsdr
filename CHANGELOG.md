@@ -49,6 +49,9 @@ What changed for users, newest first. The git history has the detail.
 - The Analyser now gives an unknown OFDM signal its cyclic-prefix maximum-likelihood symbol start
   and fractional carrier offset (in subcarriers) beside the existing autocorrelation spacing and
   guard.
+- A QRSS slow waterfall (Tools) integrates each row over a chosen dwell (3–60 s) across a narrow
+  span around the tuned frequency, so very slow CW (QRSS), DFCW and slow Hellschreiber beacons on
+  the grabber frequencies draw out; average or highest, with preset buttons for the common dials.
 
 ### New decoders
 - Flex decoder for ISM devices: add your own 433/868 MHz OOK/FSK device by describing it in an
