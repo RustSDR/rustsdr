@@ -3691,7 +3691,7 @@ fn own_emissions_screen_and_keyboard_labs() {
     h.get_by_label("Screen").click();
     run_for(&mut h, 200);
     assert!(h.query_by_label_contains("defensive testing only").is_some(), "no notice on Screen");
-    h.get_by(|n| n.value().is_some_and(|v| v == "2200 × 1125 total")).click();
+    h.get_by(|n| n.value().is_some_and(|v| v == "1920 × 1080 (2200 × 1125 total)")).click();
     run_for(&mut h, 200);
     h.get_by_label("The demo radio's test screen (300 MHz)").click();
     assert!(

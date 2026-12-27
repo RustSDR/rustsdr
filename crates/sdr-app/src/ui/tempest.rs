@@ -141,7 +141,13 @@ impl App {
         let mut demo_tune = false;
         ui.horizontal(|ui| {
             ui.label("Your monitor's mode");
-            egui::ComboBox::from_id_salt("tempest_mode").selected_text(format!("{} × {} total", t.htotal, t.vtotal)).height(500.0).show_ui(ui, |ui| {
+            // Show the chosen visible mode beside the total it expands to (1920 × 1080 adds blanking
+            // to 2200 × 1125), so picking a mode does not look like it jumped to an unrelated number.
+            let selected = match MODES.iter().find(|m| m.1 == t.htotal && m.2 == t.vtotal) {
+                Some(m) => format!("{} ({} × {} total)", m.0, t.htotal, t.vtotal),
+                None => format!("{} × {} total", t.htotal, t.vtotal),
+            };
+            egui::ComboBox::from_id_salt("tempest_mode").selected_text(selected).height(500.0).show_ui(ui, |ui| {
                 if demo && ui.selectable_label(*t == DEMO_SCREEN, "The demo radio's test screen (300 MHz)").clicked() {
                     (*t, demo_tune) = (DEMO_SCREEN, true);
                 }

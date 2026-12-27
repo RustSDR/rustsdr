@@ -186,6 +186,10 @@ What changed for users, newest first. The git history has the detail.
   WAV's auxi chunk or from kHz or MHz in an HDSDR file name.
 
 ### App
+- Screen (TEMPEST) mode picker now shows the chosen visible resolution beside the total it expands
+  to, e.g. "1920 × 1080 (2200 × 1125 total)", so picking a mode no longer looks like it jumped to an
+  unrelated number: the total adds the blanking the monitor clocks out, and its pixel clock is what
+  the radio tunes.
 - Raw-radio (IQ) recording set to "leave out squelched" now writes only while the squelch is open,
   with a pre-roll before and a hang after so nothing is clipped; a long recording can also roll over
   to a fresh file once a day at an hour you choose instead of at midnight.
