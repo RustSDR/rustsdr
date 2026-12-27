@@ -420,6 +420,9 @@ pub struct App {
     pub(crate) js8api: Option<crate::ui::js8call::Api>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) js8log: crate::ui::js8log::Js8Log,
+    /// The general heard log: a bounded, in-memory row per decoded contact.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) heardlog: crate::ui::heardlog::HeardLog,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nmea: crate::ui::nmea::NmeaOut,
     #[cfg(not(target_arch = "wasm32"))]
@@ -663,6 +666,8 @@ impl App {
             js8api: None,
             #[cfg(not(target_arch = "wasm32"))]
             js8log: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            heardlog: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             nmea: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]

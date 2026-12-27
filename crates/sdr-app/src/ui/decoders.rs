@@ -1508,6 +1508,8 @@ impl App {
         }
         self.heard_event(kind, &p);
         #[cfg(not(target_arch = "wasm32"))]
+        self.heardlog_note(kind, &p);
+        #[cfg(not(target_arch = "wasm32"))]
         if kind == "js8_status" {
             self.js8.receiving = p["receiving"].as_array().into_iter().flatten().filter_map(|r| r["to"].as_str().map(str::to_string)).collect();
             return;
@@ -2533,6 +2535,10 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if theme::fold(ui, "Daily log", "Keep every decode in a file per decoder and day") {
             self.decode_log_card(ui);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if theme::fold(ui, "Heard log", "A row per decode (call or id, mode, band, time, receiver); export as ADIF, CSV or the SOTA SWL CSV") {
+            self.heardlog_card(ui);
         }
     }
 

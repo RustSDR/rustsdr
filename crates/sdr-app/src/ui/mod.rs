@@ -85,6 +85,8 @@ pub mod js8call;
 pub mod js8tools;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod js8log;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod heardlog;
 pub mod pattern;
 pub mod freedv;
 pub mod position;

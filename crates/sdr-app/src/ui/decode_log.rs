@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// Not messages: status, meters, picture lines and slides (large, and saved as pictures instead).
-fn logged(kind: &str) -> bool {
+pub(crate) fn logged(kind: &str) -> bool {
     sdr_dev_node::proto::is_message(kind)
         && !kind.ends_with("_status")
         && !matches!(kind, "dect_occupancy" | "lora_heard" | "dab_slide" | "picture")

@@ -64,18 +64,23 @@ pub(crate) fn band(hz: f64) -> Option<&'static str> {
     BANDS.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&mhz)).map(|b| b.2)
 }
 
-fn field(out: &mut String, name: &str, value: &str) {
+/// One ADIF field `<NAME:len>value `, written only when the value is non-empty.
+pub(crate) fn field(out: &mut String, name: &str, value: &str) {
     if !value.is_empty() {
         out.push_str(&format!("<{name}:{}>{value} ", value.len()));
     }
+}
+
+/// ADIF is ASCII: anything else (and control characters) is dropped.
+pub(crate) fn ascii(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).collect()
 }
 
 /// The ADIF record of a QSO (JS8 is ADIF's MFSK mode, submode JS8), ending in `<EOR>`.
 pub(crate) fn adif(q: &Qso) -> String {
     let (on, off) = (sdr_ch_js8::utc_stamp(q.on_utc), sdr_ch_js8::utc_stamp(q.off_utc));
     let mut r = String::new();
-    // ADIF is ASCII: anything else is dropped.
-    let a = |s: &str| s.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).collect::<String>();
+    let a = ascii;
     for (name, value) in [
         ("CALL", a(&q.call.to_uppercase())),
         ("GRIDSQUARE", a(&q.grid.to_uppercase())),
