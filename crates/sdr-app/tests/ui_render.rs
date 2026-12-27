@@ -2902,7 +2902,7 @@ fn unknown_pattern_detail() {
 #[test]
 fn radar_one_radio_echo_test() {
     use egui_kittest::kittest::Queryable;
-    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    let mut h = harness_sized(Some("demo"), (2000.0, 1400.0));
     run_for(&mut h, 1000);
     open_tool(&mut h, "📡 Radar");
     run_for(&mut h, 300);
@@ -2926,7 +2926,7 @@ fn radar_one_radio_echo_test() {
 #[test]
 fn radar_finds_a_gsm_mast() {
     use egui_kittest::kittest::Queryable;
-    let mut h = harness_sized(Some("demo"), (1440.0, 1400.0));
+    let mut h = harness_sized(Some("demo"), (2000.0, 1400.0));
     run_for(&mut h, 1000);
     open_tool(&mut h, "📡 Radar");
     run_for(&mut h, 300);
@@ -3959,7 +3959,7 @@ fn antenna_analyser_with_the_radio_on_the_demo() {
 #[test]
 fn tools_home_and_every_tool_page() {
     use egui_kittest::kittest::Queryable;
-    let mut h = harness(Some("demo"));
+    let mut h = harness_sized(Some("demo"), (2000.0, 1400.0));
     assert!(wait_until(&mut h, |h| h.query_by_label("🔊 Sound").is_some()), "demo did not open");
     h.get_by_label("🛠 Tools").click();
     run_for(&mut h, 200);

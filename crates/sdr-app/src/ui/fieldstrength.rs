@@ -1,4 +1,4 @@
-//! 📡 Field strength (Tools): the electric field at the antenna in dBµV/m, from the selected
+//! ⚡ Field strength (Tools): the electric field at the antenna in dBµV/m, from the selected
 //! receiver's level, the antenna factor you enter and your cable loss. Logs readings over time and
 //! saves them as CSV.
 //!
@@ -135,7 +135,7 @@ impl App {
             return;
         }
         let mut open = true;
-        self.managed_window(ctx, "fieldstrength", "📡  Field strength", &mut open, [840.0, 620.0], |app, ui| {
+        self.managed_window(ctx, "fieldstrength", "⚡  Field strength", &mut open, [840.0, 620.0], |app, ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| app.fieldstrength_body(ui));
         });
         self.fieldstrength.open = open;

@@ -1,4 +1,4 @@
-//! 📈 QRSS slow waterfall (Tools): a waterfall whose every row integrates the spectrum over
+//! 🔬 QRSS slow waterfall (Tools): a waterfall whose every row integrates the spectrum over
 //! seconds to minutes, over a narrow span around the tuned frequency, so very slow CW (QRSS),
 //! dual-frequency CW (DFCW) and slow Hellschreiber beacons on the grabber frequencies draw out as
 //! readable patterns. Receive/display only; it reuses the spectrum's FFT, colour map and the
@@ -86,7 +86,7 @@ impl App {
             return;
         }
         let mut open = true;
-        self.managed_window(ctx, "qrss", "📈  QRSS slow waterfall", &mut open, [720.0, 620.0], |app, ui| app.qrss_body(ui));
+        self.managed_window(ctx, "qrss", "🔬  QRSS slow waterfall", &mut open, [720.0, 620.0], |app, ui| app.qrss_body(ui));
         self.qrss.open = open;
     }
 
