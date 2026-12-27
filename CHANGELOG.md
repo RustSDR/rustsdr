@@ -198,6 +198,9 @@ What changed for users, newest first. The git history has the detail.
 - Clicking an airport on the map now opens its tower, ground, ATIS and other frequencies as buttons:
   click one to tune the radio there in AM, instead of reading the numbers off the hover and dialling
   them in by hand.
+- Wireless M-Bus "listening" hint now notes that some heat-cost allocators (Metrona, Brunata) send
+  only a few times a day and a few need a button press, so you are not left waiting on a meter that
+  will not speak for hours.
 - Raw-radio (IQ) recording set to "leave out squelched" now writes only while the squelch is open,
   with a pre-roll before and a hang after so nothing is clipped; a long recording can also roll over
   to a fresh file once a day at an hour you choose instead of at midnight.
