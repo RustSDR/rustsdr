@@ -29,9 +29,12 @@
 //! `src/mfsk/interleave.cxx` and `src/mfsk/mfskvaricode.cxx` (its decode table, ASCII part), all
 //! GPL-3.0-or-later, © Dave Freese W1HKJ and the fldigi authors.
 
+pub mod mfsk;
+pub mod rsid;
+
 use num_complex::{Complex32, Complex64};
 use sdr_core::{PluginEvent, Result};
-use sdr_dsp::{Decimator, Fir, PowerAverager, hann};
+use sdr_dsp::{Decimator, Fir, PowerAverager, Resampler, hann};
 use sdr_plugin_api::{ChannelDescriptor, ChannelOutput, Registry, RxChannel, RxChannelPlugin};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -675,6 +678,12 @@ struct Psk {
     lines: Vec<f64>,
     chans: Vec<Chan>,
     next_id: u32,
+    /// RSID burst detector, fed the real part of the baseband resampled to 11025 Hz. It names the
+    /// mode and centre offset of a signal that is about to start, so the app can switch to it.
+    rsid: rsid::Rsid,
+    rsid_resampler: Resampler,
+    rsid_audio: Vec<f32>,
+    rsid_real: Vec<f32>,
 }
 
 impl Psk {
@@ -696,6 +705,10 @@ impl Psk {
             lines: Vec::new(),
             chans: Vec::new(),
             next_id: 0,
+            rsid: rsid::Rsid::new(),
+            rsid_resampler: Resampler::new(rate, rsid::RSID_SAMPLE_RATE),
+            rsid_audio: Vec::new(),
+            rsid_real: Vec::new(),
         }
     }
 
@@ -768,6 +781,21 @@ impl RxChannel for Psk {
     fn process(&mut self, iq: &[Complex32], out: &mut ChannelOutput) {
         self.buf.clear();
         self.dec.process(iq, &mut self.buf);
+        // RSID: the real part of the baseband, resampled to 11025 Hz, is a one-sided audio signal
+        // for the detector. shortcut: a baseband tone and its mirror both land at |offset|, so the
+        // reported offset is unsigned; a proper USB/LSB-aware front end would resolve the side.
+        self.rsid_real.clear();
+        self.rsid_real.extend(self.buf.iter().map(|c| c.re));
+        self.rsid_audio.clear();
+        self.rsid_resampler
+            .process(&self.rsid_real, &mut self.rsid_audio);
+        if let Some(d) = self.rsid.push(&self.rsid_audio) {
+            out.events.push(PluginEvent {
+                source: 0,
+                kind: "rsid".into(),
+                payload: json!({ "mode": d.mode, "freq_hz": (d.freq_hz * 10.0).round() / 10.0 }),
+            });
+        }
         for c in &mut self.chans {
             c.process(&self.buf, self.rate);
         }

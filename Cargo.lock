@@ -5895,6 +5895,7 @@ name = "sdr-ch-psk"
 version = "0.1.0"
 dependencies = [
  "num-complex",
+ "rustfft",
  "sdr-core",
  "sdr-dsp",
  "sdr-plugin-api",
