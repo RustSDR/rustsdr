@@ -54,6 +54,9 @@ What changed for users, newest first. The git history has the detail.
 - Flex decoder for ISM devices: add your own 433/868 MHz OOK/FSK device by describing it in an
   rtl_433-style spec, and load whole `conf/*.conf` files of them from a setting; matching bursts
   report their named fields like any built-in decoder. No conf files are bundled.
+- RSID: the short burst that names a digital mode and its centre frequency is read in the passband,
+  so the app can say "this is Olivia 8/250 at 1500 Hz". The MFSK16 keyboard mode's error-correction
+  and varicode are in place; its live audio front end is still to come.
 - FreeDV digital voice (RADE V1 and V2) on shortwave, with transcription like any receiver. The
   decoder is the FreeDV project's own librade: RustSDR builds it on your computer when you press
   Install (or `rustsdr freedv install`) and does not include it. `rustsdr listen --decode freedv`

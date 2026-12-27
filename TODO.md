@@ -228,7 +228,7 @@ Read: OpenWXSDR (each file's own header decides: the files without one are MIT, 
 
 ### From qFT8 (features only)
 Read: qFT8's web page and LICENSE (github.com/lquesada/qFT8): no source is published and it is "all rights reserved", so ideas only; the open sources named below are where code may come from. Best value for effort first.
-- [ ] The fldigi keyboard modes, receive only: Olivia, Contestia, MFSK, DominoEX, THOR, MT63, Throb, FSQ, IFKP, Feld Hell (fldigi, GPL-3.0, may be ported), and RS ID, fldigi's short burst that names the mode that follows, so the app can switch to it. M, S each once the first is in.
+- [ ] The fldigi keyboard modes, receive only: MFSK16 (its error-correction and varicode are ported and round-trip-tested; it still needs a live audio front end — per-symbol tone FFT, AFC, symbol timing), then Olivia, Contestia, DominoEX, THOR, MT63, Throb, FSQ, IFKP, Feld Hell (fldigi, GPL-3.0, may be ported). M, S each once the first is in. RSID (the mode-identifier burst) is done.
 - [ ] QRSS, DFCW and slow-Hell beacons: a slow waterfall that integrates for seconds to minutes around the grabber frequencies (10.140 MHz and others), as QRSS grabbers show. S.
 - [ ] CQ and ITU zones on the Map, and each station's zone and DXCC entity beside it (zone outlines: hamradio-zones-geojson, MIT, downloaded on request; entities from cty.dat, already loaded). S.
 - [ ] A MUF and foF2 map from the CCIR coefficients (CCIR Report 340, as distributed with the International Reference Ionosphere; downloaded on request; check the IRI notice first): closes "no MUF/E-skip" in § 3. M.
