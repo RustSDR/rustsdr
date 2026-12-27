@@ -184,6 +184,9 @@ What changed for users, newest first. The git history has the detail.
   opening Script Editor (when started as RustSDR.app, as releases are).
 - FT8, FT4 and WSPR decodes go to programs that listen to WSJT-X (GridTracker, JTAlert,
   loggers), with the dial frequency and mode, when Settings › Network › *WSJT-X UDP messages* is on.
+- A heard log: every decode that names a station adds a row (call or id, mode, band, time,
+  receiver) to a bounded in-memory log on each decoder page, exported as ADIF, CSV or the SOTA
+  shortwave-listener (SWL) CSV.
 - One job at a time: the rail picks Listen, Decode, Identify, Survey, Map, Tools or Settings and it
   fills the screen; there is no tab bar and nothing is drawn side by side. What uses the radio shows
   in the top bar with Stop, and switching jobs never stops it. Every page opens with its title, one
