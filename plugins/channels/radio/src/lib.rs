@@ -1,5 +1,5 @@
-//! Analog demodulator channel ("radio"): WFM (stereo + RDS), NFM, AM (envelope or synchronous),
-//! DSB, USB, LSB, CW, and raw IQ.
+//! Analog demodulator channel ("radio"): WFM (stereo + RDS), NFM, AM (envelope, synchronous, or
+//! C-QUAM stereo), DSB, USB, LSB, CW, and raw IQ.
 //! Chain: noise blanker → decimate to an IF rate for the mode → passband filter → demod →
 //! noise reduction / notches → AGC → resample to audio.
 //!
@@ -25,6 +25,7 @@ use sdr_dsp::audio::{
     SpectralNr,
 };
 use sdr_dsp::filter::Hilbert;
+use sdr_dsp::cquam::CquamDecoder;
 use sdr_dsp::cw::CwDecoder;
 use sdr_dsp::rds::Rds;
 use sdr_dsp::stereo::StereoDecoder;
@@ -205,6 +206,11 @@ pub struct Settings {
     pub notch_hz: Option<f64>,
     /// AM: synchronous detection (PLL on the carrier) instead of the envelope.
     pub am_sync: bool,
+    /// AM: decode C-QUAM (Motorola) AM stereo — L+R from the envelope, L−R from the cos-corrected
+    /// quadrature, switched to stereo only when the 25 Hz pilot is present (plain AM stays mono).
+    pub am_stereo: bool,
+    /// AM de-emphasis time constant in µs (75 for the AM broadcast band, 50 elsewhere); 0 disables.
+    pub am_deemphasis_us: f64,
     /// Synchronous AM: which sideband(s) to listen to (one sideband dodges adjacent interference).
     pub sam_sideband: Sideband,
     /// CW: Upper (CW-U, default) or Lower (CW-L, signals above the VFO give lower tones).
@@ -282,6 +288,8 @@ impl Default for Settings {
             auto_notch: false,
             notch_hz: None,
             am_sync: false,
+            am_stereo: false,
+            am_deemphasis_us: 75.0,
             sam_sideband: Sideband::Both,
             cw_sideband: Sideband::Upper,
             nfm_deviation_hz: 5_000.0,
@@ -367,6 +375,7 @@ fn parse(v: Value) -> Result<Settings> {
         && s.bandwidth_hz > 0.0
         && (0.0..=2.0).contains(&s.volume)
         && s.deemphasis_us >= 0.0
+        && s.am_deemphasis_us >= 0.0
         && agc_ok
         && tone_ok
         && s.manual_gain_db.is_finite()
@@ -543,6 +552,8 @@ enum Demod {
         agc: bool,
         dc: DcBlock,
     },
+    /// C-QUAM AM stereo: own carrier PLL, recovers L and R (mono L+R when no 25 Hz pilot).
+    CQuam(CquamDecoder),
     /// Real part of a (possibly one-sided) filtered signal: DSB, USB, LSB, CW. `lower` mirrors CW.
     Real {
         bfo: Option<Nco>,
@@ -728,6 +739,10 @@ struct Chain {
     /// NFM: high-pass above the voice band, and the noise it measured last block (dB).
     noise_hp: Option<[Biquad; 2]>,
     noise_db: Option<f32>,
+    /// AM de-emphasis for the main (and, in C-QUAM stereo, the right) audio path.
+    am_deemph: Option<[Deemphasis; 2]>,
+    /// C-QUAM: whether the 25 Hz pilot was present in the last block (stereo vs mono output).
+    am_stereo_lock: bool,
     stereo_blend: bool,
     /// Spectral noise reduction on the output, left and right.
     fm_nr: Option<[SpectralNr; 2]>,
@@ -781,6 +796,10 @@ impl Chain {
                 Demod::Fm(FmDiscriminator::new(rate, s.nfm_deviation_hz), None),
                 None,
             ),
+            Mode::Am if s.am_stereo => (
+                Demod::CQuam(CquamDecoder::new(rate, carrier_tau.unwrap_or(0.5))),
+                None,
+            ),
             Mode::Am if s.am_sync => {
                 let side = match s.sam_sideband {
                     Sideband::Both => None,
@@ -827,8 +846,13 @@ impl Chain {
         let fm = matches!(demod, Demod::Fm(..));
         let voice = matches!(
             demod,
-            Demod::Am(..) | Demod::Sam { .. } | Demod::Real { .. }
+            Demod::Am(..) | Demod::Sam { .. } | Demod::CQuam(_) | Demod::Real { .. }
         );
+        // AM de-emphasis (NRSC: 75 µs in the AM broadcast band), on the recovered audio.
+        let am_deemph = (matches!(s.mode, Mode::Am) && s.am_deemphasis_us > 0.0).then(|| {
+            let d = || Deemphasis::new(rate, s.am_deemphasis_us * 1e-6);
+            [d(), d()]
+        });
         let wfm = fm && s.mode == Mode::Wfm;
         let sca = wfm
             .then(|| s.sca.freq())
@@ -839,7 +863,7 @@ impl Chain {
             let dec = if s.oirt { StereoDecoder::oirt(rate) } else { StereoDecoder::new(rate) };
             (dec, deemph())
         });
-        let two_paths = stereo.is_some() || s.raw_iq;
+        let two_paths = stereo.is_some() || s.raw_iq || matches!(demod, Demod::CQuam(_));
         let oirt_stereo = s.oirt && stereo.is_some();
         let hp_hz = match (s.ctcss_notch, s.highpass_hz) {
             (true, Some(f)) => Some(f.max(300.0)),
@@ -892,6 +916,8 @@ impl Chain {
             // Above 4.5 kHz an NFM voice channel carries only noise; the IF must reach that high.
             noise_hp: (fm && s.mode == Mode::Nfm && rate > 10_000.0).then(|| Biquad::highpass4(rate, 4_500.0)),
             noise_db: None,
+            am_deemph,
+            am_stereo_lock: false,
             stereo_blend: s.stereo_blend,
             fm_nr: (fm && s.fm_nr > 0.0).then(|| [SpectralNr::new(AUDIO_RATE, s.fm_nr), SpectralNr::new(AUDIO_RATE, s.fm_nr)]),
             rnnoise: (s.rnnoise && !s.raw_iq).then(|| [Rnn::new(), Rnn::new()]),
@@ -1018,6 +1044,10 @@ impl Chain {
                 }
                 dc.process(&mut self.audio);
             }
+            Demod::CQuam(dec) => {
+                self.am_stereo_lock =
+                    dec.process(&mut self.if_buf, &mut self.audio, &mut self.audio2);
+            }
             Demod::Real { bfo, lower } => {
                 if let Some(cw) = &mut self.cw {
                     cw.process(&self.if_buf);
@@ -1034,6 +1064,10 @@ impl Chain {
                 self.audio.extend(self.if_buf.iter().map(|s| s.re));
                 self.audio2.extend(self.if_buf.iter().map(|s| s.im));
             }
+        }
+        if let Some([l, r]) = &mut self.am_deemph {
+            l.process(&mut self.audio);
+            r.process(&mut self.audio2);
         }
         if let Some([a, b]) = &mut self.highpass {
             a.iter_mut().for_each(|f| f.process(&mut self.audio));
@@ -1067,9 +1101,14 @@ impl Chain {
         if let Some(r) = &mut self.resampler2 {
             r.process(&self.audio2, &mut self.out_r);
         }
-        let stereo = match &self.stereo {
-            Some((dec, _)) => dec.locked(),
-            None => self.resampler2.is_some(),
+        let stereo = if matches!(&self.demod, Demod::CQuam(_)) {
+            // C-QUAM outputs L/R directly; stereo only while the 25 Hz pilot is present.
+            self.am_stereo_lock
+        } else {
+            match &self.stereo {
+                Some((dec, _)) => dec.locked(),
+                None => self.resampler2.is_some(),
+            }
         };
         if stereo && self.stereo.is_some() {
             // Matrix: L = M + S, R = M − S.
@@ -1457,6 +1496,30 @@ mod tests {
             both > 0.3 && upper > 0.3 && lower < 0.05,
             "both {both} upper {upper} lower {lower}"
         );
+    }
+
+    #[test]
+    fn cquam_am_stereo_splits_left_and_right_and_mono_stays_mono() {
+        // C-QUAM: 1 kHz on the left, 2 kHz on the right, with the 25 Hz stereo pilot in L−R.
+        let cquam = |t: f64| {
+            let l = 0.3 * (TAU * 1000.0 * t).sin();
+            let r = 0.3 * (TAU * 2000.0 * t).sin();
+            let m = l + r; // L+R envelope
+            let s = (l - r) + 0.1 * (TAU * 25.0 * t).sin(); // L−R + pilot
+            Complex32::from_polar((0.3 * (1.0 + m)) as f32, s.atan2(1.0 + m) as f32)
+        };
+        let (l, r, _) = run_with(serde_json::json!({ "mode": "Am", "am_stereo": true }), 2.0, cquam);
+        assert!(!r.is_empty(), "no stereo detected");
+        let (l1, l2) = (tone_level(&l, 1000.0), tone_level(&l, 2000.0));
+        let (r1, r2) = (tone_level(&r, 1000.0), tone_level(&r, 2000.0));
+        assert!(l1 > 0.1 && r2 > 0.08, "weak channels L1k {l1} R2k {r2}");
+        assert!(l2 < 0.3 * l1 && r1 < 0.3 * r2, "crosstalk L2k {l2} R1k {r1}");
+
+        // Plain AM through the same mode: no 25 Hz pilot, so it must stay mono.
+        let mono = |t: f64| Complex32::new((0.3 * (1.0 + 0.5 * (TAU * 1000.0 * t).sin())) as f32, 0.0);
+        let (lm, rm, _) = run_with(serde_json::json!({ "mode": "Am", "am_stereo": true }), 2.0, mono);
+        assert!(rm.is_empty(), "false stereo on mono AM");
+        assert!(tone_level(&lm, 1000.0) > 0.1, "mono tone lost");
     }
 
     #[test]
