@@ -454,6 +454,24 @@ pub fn acars_alert(prefix: &str, p: &Value, keyword: &str) -> Msg {
     Msg { topic: format!("{prefix}/acars/alert"), payload: m.to_string(), retain: false }
 }
 
+/// A band that reopened: FT8/FT4 stations heard again after a quiet spell, as an event on
+/// `<prefix>/band/open` (not retained). Carries the band, the mode, how many stations were heard,
+/// the hours of quiet, and the farthest station's call and distance when one alone triggered it.
+pub fn band_open(prefix: &str, band: &str, mode: &str, stations: usize, quiet_h: f64, far: Option<(&str, f64)>) -> Msg {
+    let mut m = json!({
+        "kind": "band_open",
+        "band": band,
+        "mode": mode,
+        "stations": stations,
+        "quiet_h": (quiet_h * 10.0).round() / 10.0,
+    });
+    if let Some((call, km)) = far {
+        m["far_call"] = json!(call);
+        m["far_km"] = json!(km.round());
+    }
+    Msg { topic: format!("{prefix}/band/open"), payload: m.to_string(), retain: false }
+}
+
 /// The bridge: what is kept between runs (prefix, station, sent, denied, re-linked devices) and,
 /// skipped when saving, what this session has seen.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

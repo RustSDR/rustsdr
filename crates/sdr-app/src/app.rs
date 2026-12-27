@@ -423,6 +423,9 @@ pub struct App {
     /// The general heard log: a bounded, in-memory row per decoded contact.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) heardlog: crate::ui::heardlog::HeardLog,
+    /// Per-band FT8/FT4 tracking behind the band-opening alert.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) bandopen: crate::ui::bandopen::BandOpen,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) nmea: crate::ui::nmea::NmeaOut,
     #[cfg(not(target_arch = "wasm32"))]
@@ -671,6 +674,8 @@ impl App {
             js8log: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             heardlog: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            bandopen: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             nmea: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -4510,6 +4515,8 @@ impl eframe::App for App {
         self.sondehub_poll();
         #[cfg(not(target_arch = "wasm32"))]
         self.spots_poll();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.bandopen_listen();
         self.handle_files(&ctx);
         self.menu_shortcuts(&ctx);
         self.keyboard(&ctx);

@@ -1571,6 +1571,10 @@ impl App {
             self.wsjtx_heard(kind, &p);
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if kind == "ft8" {
+            self.bandopen_heard(&p);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if kind == "ais" {
             self.forward_ais(&p);
         }

@@ -5,6 +5,7 @@ pub mod jobs;
 pub mod assistants;
 pub mod aircraft;
 pub mod analysis;
+pub mod bandopen;
 pub mod antenna;
 pub mod antenna_calc;
 pub mod location;

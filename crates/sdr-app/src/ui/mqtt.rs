@@ -149,6 +149,13 @@ impl App {
         ev
     }
 
+    /// Sends ready-made messages if the broker is connected; a no-op otherwise.
+    pub(crate) fn mqtt_send(&self, msgs: Vec<sdr_mqtt::ha::Msg>) {
+        if let Some(link) = &self.mqtt.link {
+            link.send(msgs);
+        }
+    }
+
     /// A balloon burst (once per balloon, when it is noticed): its own message while connected.
     pub(crate) fn mqtt_sonde_burst(&mut self, key: &str) {
         let s = &self.rig.dec.sonde;
