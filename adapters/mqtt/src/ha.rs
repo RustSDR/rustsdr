@@ -445,6 +445,15 @@ pub fn eas_alert(prefix: &str, p: &Value) -> Option<Msg> {
     Some(Msg { topic: format!("{prefix}/same/alert"), payload: m.to_string(), retain: false })
 }
 
+/// An ACARS/VDL2/HFDL message whose text matched an alert keyword, as an event on
+/// `<prefix>/acars/alert` (not retained). Carries the matched keyword and the whole decoded message.
+pub fn acars_alert(prefix: &str, p: &Value, keyword: &str) -> Msg {
+    let mut m = p.clone();
+    m["kind"] = json!("acars_alert");
+    m["keyword"] = json!(keyword);
+    Msg { topic: format!("{prefix}/acars/alert"), payload: m.to_string(), retain: false }
+}
+
 /// The bridge: what is kept between runs (prefix, station, sent, denied, re-linked devices) and,
 /// skipped when saving, what this session has seen.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -981,6 +990,16 @@ mod tests {
         assert_eq!(v["station"], "KCLE/NWS");
         // The end-of-message and non-alerts are not published.
         assert!(eas_alert("rustsdr", &json!({ "type": "eom" })).is_none());
+    }
+
+    #[test]
+    fn acars_alert_event() {
+        let p = json!({ "reg": "OY-RSA", "flight": "SK1234", "label": "H1", "text": "ENGINE FIRE WARNING" });
+        let m = acars_alert("rustsdr", &p, "fire");
+        assert_eq!((m.topic.as_str(), m.retain), ("rustsdr/acars/alert", false));
+        let v: Value = serde_json::from_str(&m.payload).unwrap();
+        assert_eq!((v["kind"].as_str(), v["keyword"].as_str()), (Some("acars_alert"), Some("fire")));
+        assert_eq!((v["reg"].as_str(), v["text"].as_str()), (Some("OY-RSA"), Some("ENGINE FIRE WARNING")));
     }
 
     #[test]

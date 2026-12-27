@@ -4283,6 +4283,23 @@ pub(crate) struct Prefs {
     pub(crate) window: crate::ui::window::WindowPrefs,
     /// Events that play a sound with their notice.
     pub(crate) sounds: crate::ui::settings::Sounds,
+    /// ACARS/VDL2/HFDL alert keywords: a message whose text holds one raises a notice and an MQTT alert.
+    pub(crate) acars_alerts: AcarsAlerts,
+}
+
+/// Whole-word keywords whose appearance in an ACARS/VDL2/HFDL message raises an alert, and whether
+/// they are watched. The words are comma-separated; matching ignores case and requires whole words.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct AcarsAlerts {
+    pub on: bool,
+    pub words: String,
+}
+
+impl Default for AcarsAlerts {
+    fn default() -> Self {
+        Self { on: true, words: sdr_ch_acars::message::ALERT_KEYWORDS.join(", ") }
+    }
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

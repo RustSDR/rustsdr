@@ -167,6 +167,35 @@ pub fn adsc_position(text: &str) -> Option<(f64, f64, i32)> {
     Some((field(0, 21) as f64 * deg, field(21, 21) as f64 * deg, field(42, 16) as i32 * 4))
 }
 
+/// Built-in alert keywords, matched as whole words by [`alert_keyword`]; the user's setting starts
+/// with these.
+pub const ALERT_KEYWORDS: &[&str] =
+    &["emergency", "mayday", "pan-pan", "medical", "diversion", "divert", "fire", "smoke", "security", "severe weather"];
+
+/// Link-level / acknowledgement labels (ARINC 618 housekeeping, not message content): the general
+/// response `_d`, the link test `Q0` and the squitter `SQ`.
+pub const LINK_LEVEL_LABELS: &[&str] = &["_d", "Q0", "SQ"];
+
+/// The first of `keywords` that appears in `text` as a whole word (case-insensitive): bounded by a
+/// non-alphanumeric character or an end of the text, so "fire" matches "ENGINE FIRE" and "fire."
+/// but not "fired" or "acquired". A keyword may hold spaces or hyphens ("severe weather", "pan-pan")
+/// and then matches that literal run. `None` for no match.
+pub fn alert_keyword<'a>(text: &str, keywords: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let hay = text.to_ascii_lowercase();
+    let bytes = hay.as_bytes();
+    let boundary = |at: usize| bytes.get(at).is_none_or(|c| !c.is_ascii_alphanumeric());
+    keywords.into_iter().find(|kw| {
+        let needle = kw.trim().to_ascii_lowercase();
+        !needle.is_empty() && hay.match_indices(&needle).any(|(i, _)| (i == 0 || boundary(i - 1)) && boundary(i + needle.len()))
+    })
+}
+
+/// Whether `label` is a link-level/acknowledgement label (see [`LINK_LEVEL_LABELS`]), housekeeping
+/// to hide from the message list unless asked for.
+pub fn is_link_level(label: &str) -> bool {
+    LINK_LEVEL_LABELS.contains(&label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +238,31 @@ mod tests {
         assert!((lat + 24.07345).abs() < 1e-4 && (lon + 165.08417).abs() < 1e-4 && alt == 32_000, "{lat} {lon} {alt}");
         assert_eq!(adsc_position(&t.replace("19F4", "19F5")), None);
         assert_eq!(adsc_position("/BNECAYA.ADS.HL82170801140A241FAA"), None);
+    }
+
+    #[test]
+    fn alert_keywords_are_whole_words() {
+        let k = || ALERT_KEYWORDS.iter().copied();
+        assert_eq!(alert_keyword("ENGINE FIRE WARNING", k()), Some("fire"));
+        assert_eq!(alert_keyword("REQUIRE MEDICAL", k()), Some("medical"));
+        assert_eq!(alert_keyword("SMOKE IN CABIN", k()), Some("smoke"));
+        assert_eq!(alert_keyword("END OF FIRE.", k()), Some("fire"));
+        assert_eq!(alert_keyword("SEVERE WEATHER AHEAD", k()), Some("severe weather"));
+        // No substring hits: "fire" is inside "acquired"/"fired", "quire" inside "acquired".
+        assert_eq!(alert_keyword("ACQUIRED", k()), None);
+        assert_eq!(alert_keyword("FIRED UP", k()), None);
+        assert_eq!(alert_keyword("ACQUIRED", ["quire"]), None);
+        assert_eq!(alert_keyword("", k()), None);
+    }
+
+    #[test]
+    fn link_level_labels_are_classified() {
+        for l in ["_d", "Q0", "SQ"] {
+            assert!(is_link_level(l), "{l}");
+        }
+        for l in ["H1", "5Z", "B6", ""] {
+            assert!(!is_link_level(l), "{l}");
+        }
     }
 
     #[test]

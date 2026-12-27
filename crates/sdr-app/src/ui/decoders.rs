@@ -850,6 +850,8 @@ pub(crate) struct DecoderState {
     pub kinds: BTreeMap<String, (usize, Value)>,
     /// ACARS log filter: registration, flight or ICAO address.
     pub filter: String,
+    /// Show the link-level/acknowledgement labels (`_d`, `Q0`, `SQ`); off, they are hidden as housekeeping.
+    pub show_link_level: bool,
     /// Cubesat: the satellite name the user typed, put on each frame received.
     pub sat: String,
     /// Cubesat: the SatNOGS telemetry layout for the frames' values.
@@ -1571,6 +1573,16 @@ impl App {
             && let Some(text) = same_notice(&p)
         {
             self.toast(text, false);
+        }
+        // An ACARS/VDL2/HFDL message whose text trips an alert keyword: a notice, like the SAME path.
+        if matches!(kind, "acars" | "hfdl")
+            && self.prefs.acars_alerts.on
+            && let Some(text) = p["text"].as_str()
+            && let Some(word) = sdr_ch_acars::message::alert_keyword(text, self.prefs.acars_alerts.words.split(',').map(str::trim))
+        {
+            let who = p["flight"].as_str().filter(|s| !s.is_empty()).or_else(|| p["reg"].as_str().filter(|s| !s.is_empty())).unwrap_or("An aircraft");
+            let notice = format!("⚠  {who} mentions \"{}\": {}", word.to_uppercase(), text.replace(['\r', '\n'], " "));
+            self.toast(notice, false);
         }
         let now = self.now;
         let st = &mut self.rig.dec;
@@ -3408,6 +3420,9 @@ impl App {
         let mut open_keys = false;
         let mut key_change = None;
         let mut sat_doppler = false;
+        // Edited against local copies (the message list below holds `st`); written back after the list.
+        let mut alert_on = self.prefs.acars_alerts.on;
+        let mut alert_words = self.prefs.acars_alerts.words.clone();
         let pickable = matches!(id, "js8" | "ft8") && !cfg!(target_arch = "wasm32");
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match id {
             "wspr" => {
@@ -3701,6 +3716,14 @@ impl App {
                         ui.label("Filter");
                         ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("registration, flight or ICAO address").desired_width(220.0))
                             .on_hover_text("Show only messages whose registration, flight or aircraft address contains this");
+                        ui.checkbox(&mut st.show_link_level, "Show link-level messages")
+                            .on_hover_text("Acknowledgements and link housekeeping (labels _d, Q0, SQ) are hidden by default; turn this on to see them");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut alert_on, "Alert on keywords")
+                            .on_hover_text("Raise a notice and an MQTT alert when a message's text contains one of these whole words (any case)");
+                        ui.add_enabled(alert_on, egui::TextEdit::singleline(&mut alert_words).hint_text("comma-separated keywords").desired_width(360.0))
+                            .on_hover_text("Comma-separated; a keyword may hold spaces or hyphens (severe weather, pan-pan)");
                     });
                 }
                 if id == "cubesat" {
@@ -3716,7 +3739,11 @@ impl App {
                         .changed();
                 }
                 let f = st.filter.trim().to_uppercase();
-                for (t, line, raw) in st.log.iter().filter(|(_, _, p)| !matches!(id, "acars" | "hfdl") || f.is_empty() || ["reg", "flight", "icao"].iter().any(|k| p[k].as_str().is_some_and(|v| v.to_uppercase().contains(&f)))) {
+                let hide_link = matches!(id, "acars" | "hfdl") && !st.show_link_level;
+                for (t, line, raw) in st.log.iter().filter(|(_, _, p)| {
+                    let text_ok = !matches!(id, "acars" | "hfdl") || f.is_empty() || ["reg", "flight", "icao"].iter().any(|k| p[k].as_str().is_some_and(|v| v.to_uppercase().contains(&f)));
+                    text_ok && !(hide_link && sdr_ch_acars::message::is_link_level(p["label"].as_str().unwrap_or("")))
+                }) {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(ago(*t)).small().color(theme::TEXT_DIM));
                         theme::copy_json(ui, raw);
@@ -3739,6 +3766,10 @@ impl App {
                 }
             }
         });
+        if matches!(id, "acars" | "hfdl") {
+            self.prefs.acars_alerts.on = alert_on;
+            self.prefs.acars_alerts.words = alert_words;
+        }
         if let Some(_p) = picked {
             #[cfg(not(target_arch = "wasm32"))]
             self.tx_pick(&_p);

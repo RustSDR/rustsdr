@@ -130,6 +130,14 @@ impl App {
         {
             link.send(vec![m]);
         }
+        // An ACARS/VDL2/HFDL message whose text trips an alert keyword: its own topic, like SAME.
+        if matches!(p.kind.as_str(), "acars" | "hfdl")
+            && self.prefs.acars_alerts.on
+            && let Some(text) = p.payload["text"].as_str()
+            && let Some(word) = sdr_ch_acars::message::alert_keyword(text, self.prefs.acars_alerts.words.split(',').map(str::trim))
+        {
+            link.send(vec![sdr_mqtt::ha::acars_alert(&pr.ha.prefix, &p.payload, word)]);
+        }
         // Remote ID is not here: one message per advert, so drones go from the drone list (`mqtt_poll`).
         if !matches!(p.kind.as_str(), "ism" | "zwave" | "wmbus" | "ble_adv" | "ble_device" | "zigbee" | "ant" | "nrf24" | "badger_orion" | "homeauto") {
             return ev;
