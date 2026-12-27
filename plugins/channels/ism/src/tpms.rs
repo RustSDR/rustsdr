@@ -49,6 +49,9 @@ pub static PROTOCOLS: &[Proto] = &[
     p("tpms_porsche", MID, None, Pwm(52, 104), Some(porsche)),
     p("tpms_jansite_solar", LONG, None, Pwm(51, 102), Some(jansite_solar)),
     p("tpms_schrader", SHORT, None, Any, Some(schrader)),
+    p("tpms_schrader_fsk", MC, None, Pwm(52, 104), Some(schrader_fsk)),
+    // Before the Schrader SMD3MA4 OOK slicer: that sensor's sync 0x555E also sits in Nissan's preamble.
+    p("tpms_nissan", MID, None, Any, Some(nissan)),
     p("tpms_pmv107j", MID, None, Any, Some(pmv107j)),
     p("tpms_trw", MID, None, Pwm(52, 104), Some(trw)),
     p("tpms_mercedes", MID, None, Pwm(25, 50), Some(mercedes)),
@@ -70,6 +73,7 @@ pub static PROTOCOLS: &[Proto] = &[
     // 2-bit checks and fixed bits only.
     p("tpms_schrader_smd3ma4", SHORT, None, Any, Some(schrader_smd3ma4)),
     p("tpms_schrader_mrxbc5a4", SHORT, None, Any, Some(schrader_mrxbc5a4)),
+    p("tpms_valvecap_solar", LONG, None, Pwm(111, 222), Some(valvecap_solar)),
     p("tpms_gear_hive", MID, None, Any, Some(gear_hive)),
     p("tpms_jansite_ty588", MC, None, Pwm(51, 102), Some(jansite_ty588)),
     p("tpms_jansite_ty468", MID, None, Pwm(50, 100), Some(jansite_ty468)),
@@ -687,6 +691,70 @@ fn jansite_ty468(p: &[u32]) -> Option<Decoded> {
     Some(tpms("tpms_jansite_ty468", String::new(), Some((p0 - b[5].wrapping_add(b[6]) as f64) * 2.5), Some(t)))
 }
 
+/// Schrader FSK (Hyundai i20, part AFFPA4 / BG6FD4): FSK MC-A after the 0x55…56 preamble, 9 bytes,
+/// 9-bit pressure (× 0.25 PSI), temperature − 55, sum(b0…b7) = b8. Ported from rtl_433
+/// `tpms_schrader_fsk.c`: the "inverse IEEE 802.3" Manchester is this module's MC-A, same as the VDO
+/// family. The weak sum is backed by temperature plausibility and the two always-zero b5 bits.
+fn schrader_fsk(p: &[u32]) -> Option<Decoded> {
+    let b = first(vdo(p, 16), 0..72, |b| {
+        sum(&b[..8]) == b[8] && b[5] & 0x48 == 0 && b[..4] != [0; 4] && (-40..=125).contains(&(b[6] as i32 - 55))
+    })?;
+    let psi = (((b[4] as u16) << 1) | (b[5] >> 7) as u16) as f64 * 0.25;
+    let d = tpms("tpms_schrader_fsk", id(&b[..4]), Some(psi * PSI), Some(b[6] as f64 - 55.0))
+        .value("burst_repeat", json!((b[5] >> 4) & 3))
+        .value("sequence", json!(b[5] & 7))
+        .value("mode", json!(b[7]));
+    Some(with_psi(d, psi))
+}
+
+/// Nissan: FSK MC-A after the 36-bit preamble 0xF5555555E, 37 bits (3-bit mode, 24-bit ID, 8-bit
+/// pressure, 2 unknown), `sum2N` 2-bit checksum. Ported from rtl_433 `tpms_nissan.c` (its
+/// Manchester-decode-then-invert is this module's MC-A). Pressure is PSI = raw / 4 − 3; no temperature.
+/// shortcut: half-bit taken as rtl_433's 120 µs, not yet checked against an off-air capture.
+fn nissan(p: &[u32]) -> Option<Decoded> {
+    let f = frames(p, 120.0, true, &bits_of(0xF_5555_555E, 36), 0, Code::A).into_iter().find(|f| {
+        f.len() >= 37 && {
+            let b = bytes(&[&f[..37], &[false; 3][..]].concat());
+            nissan_ok(&b) && (b[0] & 0x1F != 0 || b[1..4].iter().any(|&x| x != 0))
+        }
+    })?;
+    let b = bytes(&[&f[..37], &[false; 3][..]].concat());
+    let id = ((b[0] as u32 & 0x1F) << 19) | (b[1] as u32) << 11 | (b[2] as u32) << 3 | (b[3] >> 5) as u32;
+    let psi = (((b[3] & 0x1F) << 3) | (b[4] >> 5)) as f64 / 4.0 - 3.0;
+    let d = tpms("tpms_nissan", format!("{id:06X}"), Some(psi * PSI), None)
+        .value("mode", json!(b[0] >> 5))
+        .value("unknown", json!((b[4] & 0x1F) >> 3));
+    Some(with_psi(d, psi))
+}
+
+/// rtl_433's `tpms_nissan_checksum`: a sum-of-shifts that must leave `~chk & 3 == 0`.
+fn nissan_ok(b: &[u8]) -> bool {
+    let mut chk = 0u8;
+    for &x in &b[..4] {
+        chk = chk.wrapping_add(x >> 7).wrapping_add(x >> 5).wrapping_add(x >> 3).wrapping_add(x >> 1).wrapping_add(x << 1);
+    }
+    chk = chk.wrapping_add(b[4] >> 7).wrapping_add(b[4] >> 5).wrapping_add(b[4] >> 3);
+    !chk & 3 == 0
+}
+
+/// Generic solar TPMS with external valve-cap sensors (433.92 MHz OOK MC-A, ~111 µs half-bit, 64-bit
+/// scrambled frame after sync 0xAA9). Ported from rtl_433 `tpms_valvecap_solar.c`: a per-transmission
+/// key in b0 (10xxxxxx) descrambles the low 7 bits of each byte (odd − key, even + key), b7's low 7
+/// bits repeat the key as the only integrity check.
+/// shortcut: rtl_433 also requires the frame's two copies in a burst to match; the single-burst router
+/// cannot, so this leans on the key echo plus 64 clean Manchester cells. No bit-level flip is caught.
+fn valvecap_solar(p: &[u32]) -> Option<Decoded> {
+    let fr = frames(p, 111.0, false, &bits_of(0xAA9, 12), 4, Code::A);
+    let b = first(fr, 0..64, |b| b[0] >> 6 == 0b10 && b[7] & 0x7F == b[0] & 0x7F)?;
+    let key = b[0] & 0x7F;
+    let temp = 106 - (b[2].wrapping_add(key) & 0x7F) as i32;
+    let (id1, id2, id3) = ((b[3].wrapping_sub(key) & 0x7F) as u32, (b[4].wrapping_add(key) & 0x7F) as u32, (b[5].wrapping_sub(key) & 0x7F) as u32);
+    let id = ((b[4] as u32 & 0x80) << 16) | ((b[5] as u32 & 0x80) << 15) | ((b[6] as u32 & 0x80) << 14) | id1 << 14 | id2 << 7 | id3;
+    let praw = b[6].wrapping_add(key) & 0x7F;
+    let kpa = (praw != 0x7E).then(|| (127 - praw as i32) as f64 * 5.0);
+    Some(tpms("tpms_valvecap_solar", format!("{id:06X}"), kpa, Some(temp as f64)).value("flags", json!(b[1].wrapping_sub(key) & 0x7F)))
+}
+
 /// Line bits and pulse trains of TPMS frames, for tests and the demo radio.
 pub mod synth {
     use super::*;
@@ -812,7 +880,8 @@ mod tests {
             v("tpms_porsche", 52, n(0b11_0011_0011_0011_0011_0011_0011_0010, 30), &s("23d7ad23623bbb02f05f"), D, "23D7AD23", Some(145.0), Some(19.0)),
             v("tpms_schrader", 120, vec![], &c(n(7, 4), s("f6703a38b2004949")), A, "03A38B2", Some(0.0), Some(23.0)),
             v("tpms_schrader_eg53ma4", 123, vec![], &c(n(0, 40), s("000000001a2b3c5c4421")), A, "1A2B3C", Some(230.0), Some(20.0)),
-            v("tpms_schrader_smd3ma4", 120, n(0xF_5555_555E >> 2, 34), &c(vec![true], hbits("698e08eb48", 37)), A, "4C7047", None, None),
+            // Leading 0101 (not 1111): a real preamble is alternating, so Nissan's 0xF… sync cannot sit in it.
+            v("tpms_schrader_smd3ma4", 120, n(0x1_5555_5557, 34), &c(vec![true], hbits("698e08eb48", 37)), A, "4C7047", None, None),
             v("tpms_schrader_mrxbc5a4", 123, vec![], &hbits("7fff0345678e6230", 61), A, "1A2B3C", Some(230.0), Some(20.0)),
             v("tpms_jansite_solar", 51, n(0x5555_5555, 32), &s("dd331a2b3c004b9000bcbd"), A, "1A2B3C", Some(230.4), Some(20.0)),
             v("tpms_truck", 52, c([0x55u8; 28].iter().flat_map(|&b| n(b as u64, 8)).collect(), n(0x56, 8)), &c(n(0xA, 4), s("0581b2810230001e9b")), A, "0581B281", Some(0.0), Some(30.0)),
@@ -832,6 +901,11 @@ mod tests {
             v("tpms_gear_hive", 120, vec![], &c(n(0x2594, 16), gear_hive_raw()), A, "1A2B3C", Some(231.3), Some(22.0)),
             v("tpms_sefis_m3", 52, n(0x6699_96A6, 32), &sefis_bits(), A, "", Some(230.0), Some(20.0)),
             v("tpms_jansite_ty588", 51, n(0x99A_A5A6_A9AA, 44), &s("47173b1020645247"), B, "", Some(230.0), Some(20.0)),
+            // Schrader FSK: the "Rolling" reference row from rtl_433's tpms_schrader_fsk.c (42 PSI, 33 °C).
+            v("tpms_schrader_fsk", 52, vdo32(), &s("9187740a5407581c65"), A, "9187740A", Some(289.6), Some(33.0)),
+            // Nissan and valvecap-solar have no reference row; built from the layout and checksum.
+            v("tpms_nissan", 120, n(0xF_5555_555E, 36), &s("0345678b80"), A, "1A2B3C", Some(137.9), None),
+            v("tpms_valvecap_solar", 111, n(0xAAAA, 16), &s("b333233d685f1e33"), A, "028DAC", Some(230.0), Some(20.0)),
         ]
     }
 
@@ -879,8 +953,9 @@ mod tests {
     fn a_flipped_bit_or_a_broken_cell_is_rejected() {
         let key = Key::new();
         for x in vectors() {
-            // Gear Hive has no check to fail.
-            if x.proto == "tpms_gear_hive" {
+            // Gear Hive has no check to fail, and valvecap-solar relies on the two-copy repeat (its
+            // key echo does not cover a flip in the middle bytes).
+            if x.proto == "tpms_gear_hive" || x.proto == "tpms_valvecap_solar" {
                 continue;
             }
             // Not bit 7 of a byte: EezTire's sum check cannot see those once the sum passes 255.
