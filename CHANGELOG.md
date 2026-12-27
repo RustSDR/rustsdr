@@ -84,6 +84,9 @@ What changed for users, newest first. The git history has the detail.
 - FT8 and FT4 decode weaker signals: ordered-statistics decoding after belief propagation (about
   0.5 dB), then a-priori decoding of CQs, calls to you and the station you work (about 1 dB more,
   marked a1–a3).
+- Band opening alert: one notice (and MQTT message) when FT8/FT4 stations are heard on a band again
+  after one to six hours of quiet, for three or more stations or a single one beyond a set distance,
+  and only when the band was genuinely being listened to through both halves of the quiet spell.
 - LoRa: soft decisions in the demodulation and error correction decode weak frames about 1.5 dB
   further down, and frames without a header decode with their length, coding rate and CRC flag set.
 - Cubesats: CAPE-3 FEC frames, Swiatowid image packets, many more BY70-1 frames, and no false
