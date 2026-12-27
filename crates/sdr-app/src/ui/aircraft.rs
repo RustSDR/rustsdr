@@ -353,10 +353,14 @@ pub(crate) struct MapView {
     /// A clicked group of markers: where its list opens, the names in it, and the place to zoom
     /// into when they are spread out (none when they sit on one spot).
     cluster: Option<Cluster>,
+    /// A clicked airport: where its frequency list opens, its name, and the (label, MHz) to tune.
+    airport: Option<AirportTune>,
 }
 
 /// A clicked group's list: where it opens, its names, and where to zoom when they are spread out.
 type Cluster = (egui::Pos2, Vec<String>, Option<(f64, f64)>);
+/// A clicked airport's frequency list: where it opens, the airport name, and its (label, MHz) rows.
+type AirportTune = (egui::Pos2, String, Vec<(String, f64)>);
 
 impl MapView {
     fn new(ctx: &egui::Context) -> Self {
@@ -384,6 +388,7 @@ impl MapView {
             wx: true,
             fisb: true,
             cluster: None,
+            airport: None,
         }
     }
 }
@@ -695,6 +700,8 @@ impl App {
         let heard_n = self.prefs.where_heard.len();
         let mut clear_heard = false;
         let mut clear_now = false;
+        let mut tune_airport = None;
+        let can_tune = self.rig.selected.is_some();
         let mut space_action = None;
         let tuned_hz = self
             .selected_channel()
@@ -1119,8 +1126,22 @@ impl App {
                                 .filter(|(_, d)| *d < 16.0)
                                 .min_by(|a, b| a.1.total_cmp(&b.1));
                             map.cluster = None;
+                            map.airport = None;
+                            // The nearest airport that has frequencies, when the airport layer is on.
+                            let airport = (kind == MapKind::Aircraft && md.show_airports)
+                                .then(|| {
+                                    md.airports
+                                        .iter()
+                                        .filter_map(|a| Some((a, md.airport_freqs.get(&a.ident).filter(|f| !f.is_empty())?)))
+                                        .map(|(a, f)| (a, f, d(a.lat, a.lon)))
+                                        .filter(|(.., dist)| *dist < 10.0)
+                                        .min_by(|x, y| x.2.total_cmp(&y.2))
+                                })
+                                .flatten();
                             if let Some((p, _)) = near {
                                 map.selected = Some(p.a.icao.clone());
+                            } else if let Some((a, f, _)) = airport {
+                                map.airport = Some((at, format!("{} ({})", a.name, a.ident), f.clone()));
                             } else if kind != MapKind::Drones
                                 && let Some(g) = group_at(at)
                             {
@@ -1429,6 +1450,32 @@ impl App {
                                 map.cluster = None;
                             }
                         }
+                        // A clicked airport's frequencies: each one tunes the radio there, in AM.
+                        if let Some((at, name, freqs)) = map.airport.clone() {
+                            let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            egui::Area::new(egui::Id::unique("map_airport"))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(at + Vec2::new(12.0, 12.0))
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                        ui.label(RichText::new(name).strong());
+                                        for (ty, mhz) in &freqs {
+                                            if ui
+                                                .add_enabled(can_tune, egui::Button::new(format!("{ty}  {mhz:.3} MHz")))
+                                                .on_hover_text("Tune the radio here, in AM")
+                                                .on_disabled_hover_text("Open a radio first")
+                                                .clicked()
+                                            {
+                                                tune_airport = Some(mhz * 1e6);
+                                                close = true;
+                                            }
+                                        }
+                                    });
+                                });
+                            if close {
+                                map.airport = None;
+                            }
+                        }
                         // OpenStreetMap licence: attribution must be visible.
                         let r = ui.max_rect();
                         painter.text(
@@ -1450,6 +1497,9 @@ impl App {
         }
         if clear_now {
             self.clear_map(kind);
+        }
+        if let Some(hz) = tune_airport {
+            self.tune_am(hz);
         }
         if let Some(k) = switch {
             ui.data_mut(|d| d.insert_persisted(egui::Id::unique("map_kind"), k));

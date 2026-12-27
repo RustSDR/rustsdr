@@ -1080,6 +1080,18 @@ impl App {
         }
     }
 
+    /// Tune to a voice frequency and switch to AM, for the airport tower/ATIS/ground frequencies on
+    /// the map (airband is AM voice). Does nothing until a radio channel is open, like any tune.
+    pub(crate) fn tune_am(&mut self, hz: f64) {
+        self.tune_centred(hz);
+        if let Some(c) = self.selected_channel() {
+            let (id, mut s) = (c.id, c.settings.clone());
+            s.mode = Mode::Am;
+            s.bandwidth_hz = Mode::Am.default_bandwidth();
+            self.send_settings(id, s);
+        }
+    }
+
     /// Like [`tune_to`](Self::tune_to), but keeps the channel (`bw` wide) at least 150 kHz from the
     /// radio's centre and band edge: a zero-IF radio (Mini SDR, HackRF) has a DC spike there that
     /// hides weak device bursts. A radio too slow for that tunes the channel centred. When it has to retune, the receiver goes a quarter of the span beside the centre and

@@ -195,6 +195,9 @@ What changed for users, newest first. The git history has the detail.
 - Map now has a "Clear" button at the top (beside Centre and Layers) that forgets the detected markers
   of the kind you are viewing — aircraft, ships, stations, balloons or drones — leaving your location
   and the other kinds alone; live decoding fills them in again as it hears each anew.
+- Clicking an airport on the map now opens its tower, ground, ATIS and other frequencies as buttons:
+  click one to tune the radio there in AM, instead of reading the numbers off the hover and dialling
+  them in by hand.
 - Raw-radio (IQ) recording set to "leave out squelched" now writes only while the squelch is open,
   with a pre-roll before and a hang after so nothing is clipped; a long recording can also roll over
   to a fresh file once a day at an hour you choose instead of at midnight.
