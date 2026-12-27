@@ -64,6 +64,7 @@ pub mod sdr_tx;
 pub mod settings;
 pub mod update;
 pub mod satnogs;
+pub mod meteors;
 pub mod sid;
 pub mod sky;
 pub mod catalogue;

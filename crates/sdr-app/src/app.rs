@@ -451,6 +451,7 @@ pub struct App {
     pub(crate) fox: crate::ui::fox::Fox,
     pub(crate) vna: crate::ui::vna::Vna,
     pub(crate) sky: crate::ui::sky::Sky,
+    pub(crate) meteors: crate::ui::meteors::Meteors,
     pub(crate) sid: crate::ui::sid::Sid,
     pub(crate) position: crate::ui::position::Position,
     pub(crate) spectro3d: crate::ui::spectro3d::Spectro3d,
@@ -692,6 +693,7 @@ impl App {
             fox: Default::default(),
             vna: crate::ui::vna::Vna::new(opts.audio),
             sky: Default::default(),
+            meteors: Default::default(),
             sid: Default::default(),
             position: Default::default(),
             spectro3d: Default::default(),
@@ -4691,6 +4693,7 @@ impl eframe::App for App {
         self.fox_frame(&ctx);
         self.vna_frame(&ctx);
         self.sky_frame(&ctx);
+        self.meteors_frame(&ctx);
         self.sid_frame(&ctx);
         self.position_frame(&ctx);
         self.spectro3d_frame(&ctx);

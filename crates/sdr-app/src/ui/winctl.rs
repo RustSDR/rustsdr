@@ -93,6 +93,7 @@ pub(crate) const TOOLS: &[(&str, &str, &str, &str)] = &[
     ("qrss", "📈 QRSS", "QRSS slow waterfall: integrates each row over seconds so very slow CW (QRSS), DFCW and slow Hell beacons on the grabber frequencies draw out", "LOOK CLOSER"),
     ("sid", "📈 SID chart", "SID chart: a VLF transmitter's level over the day, to see solar flares", "LOOK CLOSER"),
     ("sky", "🔭 Sky", "Sky map, star tracker and antenna rotator: the Sun, Moon, stars, radio sources and satellites from your location", "LOOK CLOSER"),
+    ("meteors", "☄ Meteors", "Meteor showers: which are active, their expected rate, and the radiant's altitude tonight at the forward-scatter point for meteor-scatter listening", "LOOK CLOSER"),
     #[cfg(not(target_arch = "wasm32"))]
     ("radar", "📡 Radar", "Passive radar: see aircraft by their echoes of FM or TV transmitters", "LOOK CLOSER"),
     ("workbench", "🔧 Workbench", "Signal workbench: find and analyse every emission in an IQ recording; line up a device's messages, decode their bits, name fields, find the checksum", "BUILD AND TEST"),
@@ -239,6 +240,7 @@ impl App {
             "fox" => self.fox.open = true,
             "vna" => self.vna.open = true,
             "sky" => self.sky.open = true,
+            "meteors" => self.meteors.open = true,
             "sid" => self.sid.open = true,
             "position" => self.position.open = true,
             "spectro3d" => self.spectro3d.open = true,
