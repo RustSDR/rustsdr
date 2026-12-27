@@ -6305,6 +6305,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdr-eibi"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+]
+
+[[package]]
 name = "sdr-flyover"
 version = "0.1.0"
 dependencies = [
